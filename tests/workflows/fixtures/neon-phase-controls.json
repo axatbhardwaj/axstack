@@ -8,6 +8,7 @@
    "preset": "mixed",
    "source": "control",
    "driver": {
+    "threadId": "driver-x-accessible-mixed",
     "providerInstanceId": "claudeAgent",
     "model": "claude-opus-5-5",
     "options": [{"id": "effort", "value": "high"}]
@@ -30,6 +31,7 @@
    "preset": "mixed",
    "source": "control",
    "driver": {
+    "threadId": "driver-x-inaccessible-mixed",
     "providerInstanceId": "claudeAgent",
     "model": "claude-opus-5-5",
     "options": [{"id": "effort", "value": "high"}]
@@ -52,6 +54,7 @@
    "preset": "codex-only",
    "source": "control",
    "driver": {
+    "threadId": "driver-x-accessible-codex-only",
     "providerInstanceId": "claudeAgent",
     "model": "claude-opus-5-5",
     "options": [{"id": "effort", "value": "high"}]
@@ -74,6 +77,7 @@
    "preset": "codex-only",
    "source": "control",
    "driver": {
+    "threadId": "driver-x-inaccessible-codex-only",
     "providerInstanceId": "claudeAgent",
     "model": "claude-opus-5-5",
     "options": [{"id": "effort", "value": "high"}]
@@ -96,6 +100,7 @@
    "preset": "claude-only",
    "source": "control",
    "driver": {
+    "threadId": "driver-x-accessible-claude-only",
     "providerInstanceId": "claudeAgent",
     "model": "claude-opus-5-5",
     "options": [{"id": "effort", "value": "high"}]
@@ -118,6 +123,7 @@
    "preset": "claude-only",
    "source": "control",
    "driver": {
+    "threadId": "driver-x-inaccessible-claude-only",
     "providerInstanceId": "claudeAgent",
     "model": "claude-opus-5-5",
     "options": [{"id": "effort", "value": "high"}]
@@ -140,6 +146,7 @@
    "preset": "codex-only",
    "source": "control",
    "driver": {
+    "threadId": "driver-brainstorm-fresh-codex-only",
     "providerInstanceId": "codex",
     "model": "gpt-6.2-sol",
     "options": [{"id": "reasoningEffort", "value": "high"}]
@@ -162,6 +169,7 @@
    "preset": "claude-only",
    "source": "control",
    "driver": {
+    "threadId": "driver-brainstorm-fresh-claude-only",
     "providerInstanceId": "claudeAgent",
     "model": "claude-opus-5-5",
     "options": [{"id": "effort", "value": "high"}]
@@ -184,6 +192,7 @@
    "preset": "mixed",
    "source": "control",
    "driver": {
+    "threadId": "driver-arena-rung2-opus-self-vote",
     "providerInstanceId": "antigravity",
     "model": "gemini-4-neon",
     "options": [{"id": "thought_level", "value": "medium"}]
@@ -216,6 +225,7 @@
    "preset": "mixed",
    "source": "control",
    "driver": {
+    "threadId": "driver-arena-neon-exhausted",
     "providerInstanceId": "claudeAgent",
     "model": "claude-opus-5-5",
     "options": [{"id": "effort", "value": "high"}]
@@ -240,6 +250,7 @@
    "preset": "mixed",
    "source": "control",
    "driver": {
+    "threadId": "driver-scout-two-facets-mixed",
     "providerInstanceId": "claudeAgent",
     "model": "claude-opus-5-5",
     "options": [{"id": "effort", "value": "high"}]
@@ -265,6 +276,7 @@
    "preset": "mixed",
    "source": "control",
    "driver": {
+    "threadId": "driver-scout-two-facets-neon-absent",
     "providerInstanceId": "claudeAgent",
     "model": "claude-opus-5-5",
     "options": [{"id": "effort", "value": "high"}]
@@ -291,6 +303,7 @@
    "preset": "mixed",
    "source": "control",
    "driver": {
+    "threadId": "driver-spec-neon-driver-deviation",
     "providerInstanceId": "antigravity",
     "model": "gemini-4-neon",
     "options": [{"id": "thought_level", "value": "medium"}]
@@ -315,6 +328,7 @@
    "preset": "mixed",
    "source": "control",
    "driver": {
+    "threadId": "driver-spec-opus-driver",
     "providerInstanceId": "claudeAgent",
     "model": "claude-opus-5-5",
     "options": [{"id": "effort", "value": "high"}]
@@ -337,6 +351,7 @@
    "preset": "mixed",
    "source": "control",
    "driver": {
+    "threadId": "driver-spec-planner-unavailable",
     "providerInstanceId": "antigravity",
     "model": "gemini-4-neon",
     "options": [{"id": "thought_level", "value": "medium"}]
@@ -360,6 +375,7 @@
    "preset": "mixed",
    "source": "control",
    "driver": {
+    "threadId": "driver-brainstorm-standalone",
     "providerInstanceId": "antigravity",
     "model": "gemini-4-neon",
     "options": [{"id": "thought_level", "value": "medium"}]
