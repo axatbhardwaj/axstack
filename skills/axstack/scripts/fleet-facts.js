@@ -112,7 +112,7 @@ export function telemetry(sample, now) {
 const versionsMatch = (a, b) => record(a) && record(b) && text(a.t3) && text(a.axstack)
   && a.t3 === b.t3 && a.axstack === b.axstack;
 
-export function routeReasons(route, host, destination, facts, input, now) {
+export function routeReasons(route, host, destination, facts, input, now, pinned = false) {
   const reasons = [];
   const add = (code) => { if (!reasons.includes(code)) reasons.push(code); };
   const remote = route.environmentId !== input.origin.environmentId;
@@ -142,8 +142,9 @@ export function routeReasons(route, host, destination, facts, input, now) {
         || destination.project.workspaceRoot !== r.scope.workspaceRoot))) add('project-mismatch');
     const e = destination.execution;
     if (!record(e) || e.available !== true) add('execution-unproven');
-    else if (e.providerInstanceId !== r.providerInstanceId || e.model !== r.model
-      || e.runtimeMode !== r.runtimeMode || canonical(e.options) !== canonical(r.options)) add('execution-mismatch');
+    // A planner pin is validated against exact destination catalog bytes instead.
+    else if (e.runtimeMode !== r.runtimeMode || (!pinned && (e.providerInstanceId !== r.providerInstanceId
+      || e.model !== r.model || canonical(e.options) !== canonical(r.options)))) add('execution-mismatch');
   }
   const required = [...r.requiredCapabilities, ...(r.role === 'author' ? ['worktree-isolation'] : [])];
   for (const name of required) {
