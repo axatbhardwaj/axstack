@@ -14,7 +14,8 @@ const selection = { instanceId: 'antigravity', model: 'gemini-4-neon', options: 
 // The local launch identity (request, raw launch result, first run) is verified separately.
 const launched = { request: { clientRequestId: 'run:driver:a1', environmentId: 'env-local', projectId: 'project-local',
   title: 'Driver', modelSelection: selection, runtimeMode: 'full-access' }, launch: { projectId: 'project-local', threadId: 'driver-thread', runId: 'run-1',
-  status: 'running', modelSelection: selection }, recentRuns: [{ runId: 'run-1', ordinal: 1, status: 'running', startedAt: '2026-11-29T13:40:05Z' }] };
+  status: 'running', modelSelection: selection }, recentRuns: [{ runId: 'run-1', ordinal: 1, status: 'running', startedAt: '2026-11-29T13:40:05Z',
+  providerInstanceId: 'antigravity', model: 'gemini-4-neon' }] };
 const configure = (change = {}) => ({ threadId: 'driver-thread', modelSelection: { instanceId: 'antigravity',
   model: 'gemini-4-neon', options: neon }, runtimeMode: 'full-access', interactionMode: 'default', ...change });
 
