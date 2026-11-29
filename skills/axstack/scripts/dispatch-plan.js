@@ -86,9 +86,14 @@ Driver intake launches emit environmentId/projectId, delegatedFrom (including ti
 clientRequestId, title and an acceptance-only message from the checked intake plan.
 Driver --verify additionally uses native thread.title/projectId and recentRuns from
 t3_thread_read (T3 0.1.13 rows: runId, ordinal, status, providerInstanceId, model, executedModel,
-startedAt). The launch's first run must be ordinal 1, started and not failed, on the binding
-(instance, model, any executedModel), with no later run on another binding; a saved raw launch
-result names that run. A null executedModel reports execution unknown without holding.
+requestedAt, startedAt, completedAt). The first run is the unique ordinal-1 row with a unique runId,
+a started status (starting/running/waiting/completed) with startedAt, and its instance and model on
+the binding; no later row may leave the binding. A saved raw launch result also joins threadId,
+runId, an accepted status (preparing/queued or a started one), projectId and modelSelection
+(options when present); without one (fleet lost reply) the unique row identifies the run.
+rolled_back/failed/cancelled/interrupted fail; missing or unrecognized values hold. A null
+executedModel reports execution unknown without holding. Under run instance pins a launch needs
+the remote's own snapshot (the planner's snapshotAdmission rule).
 Only axstack-owner takes a driver decision (local or plan-carried); other roles hold.
 Local driver --verify also needs request (the submitted t3_thread_launch request, full-access),
 launch (its raw result {projectId,threadId,runId,status,modelSelection}, not failed) and
