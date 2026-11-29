@@ -2,7 +2,7 @@ import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { inspectFleetReceipt } from './fleet-receipt.js';
 import { bindFleet } from './fleet-dispatch.js';
 import { canonical } from './fleet-config.js';
-import { bindIntakePlan } from './fleet-route-plan.js';
+import { bindIntakePlan, planIntake } from './fleet-route-plan.js';
 import { selectDriver } from './driver-select.js';
 import { grokRetiredIn, isArtifact, isRetired, legacyFromRun, legacyNativeFields, validLegacy } from './fleet-scope.js';
 
@@ -293,6 +293,25 @@ function legacyGrant(args, roleId, emitted, binding) {
   return { record: grant.record, clientRequestId: grant.record.clientRequestId, title: grant.title };
 }
 
+// Replay a selected-local stay plan and its local driver decision; the stay itself grants no launch,
+// so only the replayed bind decision on the origin's own saved catalog proceeds.
+function bindLocalStay(input, saved, args) {
+  if (args['--kind'] !== 'launch') hold('driver-launch-only');
+  if (args['--config-digest'] !== input.configDigest) hold('config-digest-mismatch');
+  const now = Number(args['--now']);
+  const current = /** @type {{ localDriver?: { facts: object, decision: object }, reason: string }} */ (planIntake(input, now));
+  if (canonical(saved) !== canonical(current)) hold('intake-plan-mismatch');
+  if (!current.localDriver) hold(current.reason);
+  const catalogText = readFileSync(args['--capabilities'], 'utf8');
+  if (catalogText !== input.nativeDestinations?.[input.origin.environmentId]?.capabilities?.valueText) {
+    hold('capabilities-mismatch: --capabilities is not the origin catalog');
+  }
+  const decision = selectDriver(current.localDriver.facts, catalogText, now);
+  if (canonical(decision) !== canonical(current.localDriver.decision)) hold('driver-decision-mismatch');
+  if (decision.disposition !== 'bind') hold(`driver-decision-${decision.disposition}: ${decision.reason}`);
+  return { decision, facts: current.localDriver.facts };
+}
+
 function plan(argv, io) {
   if (argv.includes('--help')) {
     io.stdout(help);
@@ -345,10 +364,26 @@ function plan(argv, io) {
   const recommendation = recommendationJSON === null ? null : JSON.parse(recommendationJSON);
   // A driver decision supplies the model; its replay below must still match.
   let decision = null;
+  let localFacts = null;
   if (args['--driver-facts']) {
-    decision = selectDriver(readJSON(args['--driver-facts']), readFileSync(args['--capabilities'], 'utf8'), Number(args['--now']));
+    localFacts = readJSON(args['--driver-facts']);
+    decision = selectDriver(localFacts, readFileSync(args['--capabilities'], 'utf8'), Number(args['--now']));
     if (canonical(decision) !== canonical(readJSON(args['--decision']))) hold('driver-decision-mismatch');
     if (decision.disposition !== 'bind') hold(`driver-decision-${decision.disposition}: ${decision.reason}`);
+  }
+  // A mixed intake plan staffs from the run-pinned role snapshot: --roles must be exactly those bytes.
+  let stay = false;
+  if (recommendation?.kind === 'intake-plan') {
+    const intakeInput = readJSON(args['--fleet-input']);
+    if (intakeInput?.driverSelection !== undefined) {
+      const digest = new Bun.CryptoHasher('sha256').update(readFileSync(args['--roles'])).digest('hex');
+      if (digest !== intakeInput.roleSnapshot?.digest) hold('role-snapshot-mismatch: --roles is not the run-pinned roleSnapshot');
+    }
+    // A selected-local stay launches its replayed plan-carried local driver on the origin catalog.
+    if (recommendation.disposition === 'stay') {
+      ({ decision, facts: localFacts } = bindLocalStay(intakeInput, recommendation, args));
+      stay = true;
+    }
   }
   if ((decision || (recommendation?.kind === 'intake-plan' && recommendation.selected?.driver)) && role.id !== DRIVER_ROLE) {
     hold(`driver role: only ${DRIVER_ROLE} takes a mixed driver decision, not ${role.id}`);
@@ -365,7 +400,7 @@ function plan(argv, io) {
     resolution = JSON.parse(resolved.stdout.toString());
   }
   let fleet;
-  if (recommendation) {
+  if (recommendation && !stay) {
     const binder = recommendation?.kind === 'intake-plan' ? bindIntakePlan : bindFleet;
     fleet = binder(readJSON(args['--fleet-input']), recommendation,
       args['--config-digest'], Number(args['--now']), readFileSync(args['--capabilities'], 'utf8'),
@@ -392,7 +427,7 @@ function plan(argv, io) {
     model, options: Object.fromEntries(options.map(({ id, value }) => [id, value])) }) : null;
   if (args['--verify']) {
     const verification = verify(readJSON(args['--verify']), providerInstanceId, model, options, fleet,
-      decision ? { environmentId: readJSON(args['--driver-facts'])?.environmentId } : undefined);
+      decision ? { environmentId: localFacts?.environmentId } : undefined);
     emit(verification);
     return verification.mismatches.length ? 2 : 0;
   }
