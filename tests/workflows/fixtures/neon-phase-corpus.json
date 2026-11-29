@@ -6,96 +6,114 @@
   "mixed": {
    "axstack-advisor-codex": {
     "providerInstanceId": "codex",
-    "modelPrefix": "gpt-6-astra",
+    "model": "gpt-\\d+(?:\\.\\d+)*-astra",
+    "effortKey": "reasoningEffort",
     "effort": "high"
    },
    "axstack-advisor-claude": {
     "providerInstanceId": "claudeAgent",
-    "modelPrefix": "claude-fable-5-2",
+    "model": "claude-fable-5-2",
+    "effortKey": "effort",
     "effort": "high"
    },
    "axstack-arena-candidate-opus": {
     "providerInstanceId": "claudeAgent",
-    "modelPrefix": "claude-opus-",
+    "model": "claude-opus-5-5",
+    "effortKey": "effort",
     "effort": "high"
    },
    "axstack-arena-candidate-neon": {
     "providerInstanceId": "antigravity",
-    "modelPrefix": "gemini-4-neon",
+    "model": "gemini-4-neon",
+    "effortKey": "thought_level",
     "effort": "high"
    },
    "axstack-escalation-fable": {
     "providerInstanceId": "claudeAgent",
-    "modelPrefix": "claude-fable-",
+    "model": "claude-fable-\\d+-\\d+",
+    "effortKey": "effort",
     "effort": "high"
    },
    "axstack-arena-judge-opus": {
     "providerInstanceId": "claudeAgent",
-    "modelPrefix": "claude-opus-",
+    "model": "claude-opus-\\d+-\\d+",
+    "effortKey": "effort",
     "effort": "xhigh"
    },
    "axstack-arena-judge-astra": {
     "providerInstanceId": "codex",
-    "modelPrefix": "gpt-6-astra",
+    "model": "gpt-\\d+(?:\\.\\d+)*-astra",
+    "effortKey": "reasoningEffort",
     "effort": "xhigh"
    },
    "axstack-research-web": {
     "providerInstanceId": "claudeAgent",
-    "modelPrefix": "claude-sonnet-",
+    "model": "claude-sonnet-\\d+-\\d+",
+    "effortKey": "effort",
     "effort": "high"
    },
    "axstack-research-web-sol": {
     "providerInstanceId": "codex",
-    "modelPrefix": "gpt-",
+    "model": "gpt-\\d+(?:\\.\\d+)*-sol",
+    "effortKey": "reasoningEffort",
     "effort": "high"
    },
    "axstack-research-web-neon": {
     "providerInstanceId": "antigravity",
-    "modelPrefix": "gemini-4-neon",
+    "model": "gemini-4-neon",
+    "effortKey": "thought_level",
     "effort": "medium"
    },
    "axstack-explore-codebase": {
     "providerInstanceId": "claudeAgent",
-    "modelPrefix": "claude-sonnet-",
+    "model": "claude-sonnet-\\d+-\\d+",
+    "effortKey": "effort",
     "effort": "high"
    },
    "axstack-explore-codebase-terra": {
     "providerInstanceId": "codex",
-    "modelPrefix": "gpt-",
+    "model": "gpt-\\d+(?:\\.\\d+)*-sol",
+    "effortKey": "reasoningEffort",
     "effort": "high"
    },
    "axstack-explore-codebase-neon": {
     "providerInstanceId": "antigravity",
-    "modelPrefix": "gemini-4-neon",
+    "model": "gemini-4-neon",
+    "effortKey": "thought_level",
     "effort": "medium"
    },
    "axstack-planner-opus": {
     "providerInstanceId": "claudeAgent",
-    "modelPrefix": "claude-opus-",
+    "model": "claude-opus-5-5",
+    "effortKey": "effort",
     "effort": "high"
    }
   },
   "codex-only": {
    "axstack-advisor-codex": {
     "providerInstanceId": "codex",
-    "modelPrefix": "gpt-6-astra",
+    "model": "gpt-\\d+(?:\\.\\d+)*-astra",
+    "effortKey": "reasoningEffort",
     "effort": "high"
    },
    "axstack-research-web": {
     "providerInstanceId": "codex",
-    "modelPrefix": "gpt-",
+    "model": "gpt-\\d+(?:\\.\\d+)*-sol",
+    "effortKey": "reasoningEffort",
     "effort": "low"
    }
   },
   "claude-only": {
    "axstack-advisor-claude": {
     "providerInstanceId": "claudeAgent",
-    "modelPrefix": "claude-fable-5-2",
+    "model": "claude-fable-5-2",
+    "effortKey": "effort",
     "effort": "high"
    },
    "axstack-research-web": {
     "providerInstanceId": "claudeAgent",
-    "modelPrefix": "claude-sonnet-",
+    "model": "claude-sonnet-\\d+-\\d+",
+    "effortKey": "effort",
     "effort": "medium"
    }
   }
