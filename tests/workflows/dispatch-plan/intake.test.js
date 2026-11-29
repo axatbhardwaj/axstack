@@ -22,7 +22,8 @@ function driver() {
     thread: { threadId: 'destination-driver', projectId: 'project-worker-a', title: saved.launch.title,
       providerInstanceId: 'codex', model: 'gpt-6.1-sol', runtimeMode: 'full-access',
       options: [{ id: 'reasoningEffort', value: 'high' }], latestRunId: 'acceptance-run' },
-    recentRuns: [{ runId: 'acceptance-run', ordinal: 1, startedAt: '2026-11-03T00:00:00Z', status: 'running' }] });
+    recentRuns: [{ runId: 'acceptance-run', ordinal: 1, startedAt: '2026-11-03T00:00:00Z', status: 'running',
+      providerInstanceId: 'codex', model: 'gpt-6.1-sol' }] });
   return { ...s, input, saved, args, readback };
 }
 
@@ -52,10 +53,10 @@ test('launch verification consumes T1 native thread shape and proves the run sta
 
 test.each([
   ['missing run', (r) => { delete r.recentRuns; }, 'run-started: unknown'],
-  ['queued run', (r) => { r.recentRuns[0].startedAt = null; }, 'run-started: fail'],
+  ['queued run', (r) => { r.recentRuns[0].startedAt = null; }, 'run-started-status: fail'],
   ['wrong run', (r) => { r.recentRuns[0].ordinal = 2; }, 'run-started: unknown'],
-  ['failed run', (r) => { r.recentRuns[0].status = 'failed'; }, 'run-started: fail'],
-  ['missing startedAt', (r) => { delete r.recentRuns[0].startedAt; }, 'run-started: unknown'],
+  ['failed run', (r) => { r.recentRuns[0].status = 'failed'; }, 'run-started-status: fail'],
+  ['missing startedAt', (r) => { delete r.recentRuns[0].startedAt; }, 'run-started-status: fail'],
   ['wrong title', (r) => { r.thread.title = 'another task'; }, 'launch-title: fail'],
   ['wrong project', (r) => { r.thread.projectId = 'other'; }, 'launch-project: fail'],
   ['missing options', (r) => { delete r.thread.options; }, 'options: unknown'],
