@@ -315,6 +315,65 @@ test('reports n/a for illustrative JSON and ignores lookalike openings inside ot
   expect(result.terms).toEqual([expect.objectContaining({ id: 'applicability', status: 'n/a' })]);
 });
 
+test.each([
+  ['a nested list', '- Design\n    - Split\n\n', '      ', 4],
+  ['a blockquote', '', '> ', 1],
+  ['a list inside a quote', '> 1. Design\n>\n', '>    ', 3],
+])('checks the contradiction in a matrix within %s and keeps a later top-level sibling', (_label, prefix, indent, line) => {
+  const matrix = { ...diagonal(), split: 'contained' };
+  matrix.rows[0].cells.format = 'X';
+  const inside = fence(matrix).trimEnd().split('\n').map((text) => indent + text).join('\n');
+  const result = check(`${prefix}${inside}\n\n${fence(diagonal())}`);
+  expect(result.code).toBe(0);
+  expect(fact(result, 'applicability').evidence.blocks).toBe(2);
+  expect(fact(result, 'format', 'contained')).toMatchObject({ status: 'pass', evidence: { line } });
+  expect(fact(result, 'claim', 'contained')).toMatchObject({
+    status: 'fail',
+    evidence: { declared: 'uncoupled', computed: 'ordered' },
+  });
+  expect(fact(result, 'claim', 'report').status).toBe('pass');
+});
+
+test('ignores matrix text inside Markdown literal examples', () => {
+  const example = fence(diagonal()).trimEnd();
+  const examples = [
+    'Prose quotes "> ```axstack-matrix" and uses ``` `axstack-matrix` ``` inline.',
+    ['````markdown', `- Design\n\n${example.split('\n').map((line) => `    ${line}`).join('\n')}`, example, '````'].join('\n'),
+    example.split('\n').map((line) => `    ${line}`).join('\n'),
+    ['> ````text', ...example.split('\n').map((line) => `> ${line}`), '> ````'].join('\n'),
+    ['<pre>', example, '</pre>'].join('\n'),
+    ['<!--', example, '-->'].join('\n'),
+  ];
+  const result = check(examples.join('\n\n'));
+  expect(result.code).toBe(0);
+  expect(result.terms).toEqual([expect.objectContaining({ id: 'applicability', status: 'n/a' })]);
+});
+
+test('a dedented fence cannot close a matrix opened inside a blockquote', () => {
+  const result = check([
+    '> ```axstack-matrix',
+    `> ${JSON.stringify(diagonal())}`,
+    '```',
+    '```',
+    '',
+    fence({ ...diagonal(), split: 'sibling' }),
+  ].join('\n'));
+  expect(result.code).toBe(2);
+  expect(fact(result, 'format')).toMatchObject({ status: 'fail', evidence: { line: 1 } });
+  expect(fact(result, 'classification', 'sibling').status).toBe('pass');
+});
+
+test('a fence indented inside a matrix body remains literal JSON input', () => {
+  const result = check([
+    '   ```axstack-matrix',
+    `   ${JSON.stringify(diagonal())}`,
+    '    ```',
+    '   ```',
+  ].join('\n'));
+  expect(result.code).toBe(2);
+  expect(fact(result, 'format')).toMatchObject({ status: 'fail', evidence: { line: 1 } });
+});
+
 test('reads Markdown tilde fences with CRLF and closes on a longer marker', () => {
   const doc = ['  ~~~axstack-matrix', JSON.stringify(diagonal()), ' ~~~~~  ', ''].join('\r\n');
   const result = check(doc);
