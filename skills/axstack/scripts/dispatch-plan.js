@@ -13,8 +13,12 @@ const flags = ['--role', '--roles', '--capabilities', '--kind', '--verify', '--o
   ...legacyFlags];
 // Only the driver role takes a mixed driver decision; purpose-bound roles keep their own binding.
 const DRIVER_ROLE = 'axstack-owner';
-// Affirmative native run or launch failure states; anything else is judged by its other fields.
-const FAILED_RUNS = new Set(['failed', 'error', 'cancelled', 'canceled', 'interrupted', 'aborted', 'rejected']);
+// T3 0.1.13 OrchestrationV2RunStatus (thread rows and the raw t3_thread_launch status); any other
+// or missing value is unknown. A raw launch reply may report an earlier stage than its later row.
+const RUN_FAILED = new Set(['interrupted', 'failed', 'cancelled', 'rolled_back']);
+const ROW_STARTED = new Set(['starting', 'running', 'waiting', 'completed']);
+const RAW_ACCEPTED = new Set(['preparing', 'queued', ...ROW_STARTED]);
+const RUN_STATUSES = new Set([...RAW_ACCEPTED, ...RUN_FAILED]);
 const nonempty = (value) => typeof value === 'string' && value.trim().length > 0;
 const help = `Usage: bun dispatch-plan.js --role <id> --roles <roles.json>
   --capabilities <saved.json> --kind task|launch
@@ -190,20 +194,36 @@ function verify(configuration, provider, model, options, fleet, local) {
   // The launch's actual first native run: ordinal 1, started, not failed, on the binding. Later runs
   // may follow on the same binding. A missing executedModel leaves execution unknown, never a mismatch.
   let executionEvidence;
+  const known = (status) => (RUN_STATUSES.has(status) ? status : undefined);
   const firstRun = (code, runs, runId) => {
     const list = Array.isArray(runs) ? runs : [];
-    const run = runId === undefined ? list.find((r) => r?.ordinal === 1) : list.find((r) => r?.runId === runId);
-    const observed = run === undefined || run.startedAt === undefined ? undefined
-      : { runId: run.runId, ordinal: run.ordinal, status: run.status, startedAt: run.startedAt };
-    compare(code, 'started first run (ordinal 1), not failed', observed,
-      run?.ordinal === 1 && nonempty(run?.startedAt) && !FAILED_RUNS.has(run?.status));
-    if (run?.providerInstanceId != null) compare(`${code}-instance`, provider, run.providerInstanceId);
-    if (run?.model != null) compare(`${code}-model`, model, run.model);
+    const firsts = list.filter((r) => r?.ordinal === 1);
+    const byId = (id) => list.filter((r) => nonempty(id) && r?.runId === id);
+    const run = runId === undefined ? (firsts.length === 1 ? firsts[0] : undefined)
+      : (byId(runId).length === 1 ? byId(runId)[0] : undefined);
+    compare(code, 'exactly one ordinal-1 row with a unique nonempty runId', run && { runId: run.runId, ordinal: run.ordinal },
+      run !== undefined && run.ordinal === 1 && firsts.length === 1 && byId(run.runId).length === 1);
+    compare(`${code}-status`, 'started (starting/running/waiting/completed with startedAt)', known(run?.status),
+      ROW_STARTED.has(run?.status) && nonempty(run?.startedAt));
+    compare(`${code}-instance`, provider, run?.providerInstanceId);
+    compare(`${code}-model`, model, run?.model);
     if (run?.executedModel != null) compare(`${code}-executed-model`, model, run.executedModel);
     else if (run) executionEvidence = `execution: unknown; ${run.runId} reports no executedModel`;
-    const off = list.filter((r) => r !== run && Number(r?.ordinal) > 1 && [[r?.providerInstanceId, provider],
-      [r?.model, model], [r?.executedModel, model]].some(([seen, want]) => seen != null && seen !== want));
+    // Rows always carry instance and model; a later row missing or changing them contradicts the launch.
+    const off = list.filter((r) => r !== run && Number(r?.ordinal) > 1 && (r?.providerInstanceId !== provider
+      || r?.model !== model || (r?.executedModel != null && r.executedModel !== model)));
     compare(`${code}-later`, 'later runs on the same binding', off.length ? off : null, off.length === 0);
+  };
+  // The raw t3_thread_launch result {threadId, link?, projectId, modelSelection, runId, status}.
+  const rawLaunch = (launched, expectedProject) => {
+    const selected = launched?.modelSelection;
+    compare('launch-thread', launched?.threadId, thread?.threadId, nonempty(launched?.threadId) && launched.threadId === thread?.threadId);
+    compare('launch-status', 'accepted run status', known(launched?.status), RAW_ACCEPTED.has(launched?.status));
+    compare('launch-result-project', expectedProject, launched?.projectId,
+      nonempty(expectedProject) && launched?.projectId === expectedProject);
+    compare('launch-result-selection', { instanceId: provider, model, options }, selected ?? undefined,
+      selected?.instanceId === provider && selected?.model === model
+      && (selected.options == null || normalizedOptions(selected.options) === normalizedOptions(options)));
   };
   // A local new driver is the thread this launch created: the submitted request, the raw
   // t3_thread_launch result {projectId,threadId,runId,status,modelSelection} and its own reads.
@@ -216,14 +236,11 @@ function verify(configuration, provider, model, options, fleet, local) {
       nonempty(request?.clientRequestId) && nonempty(request?.title) && nonempty(request?.projectId));
     compare('launch-request-selection', { instanceId: provider, model, options }, request?.modelSelection, same(request?.modelSelection));
     compare('launch-environment', local.environmentId, request?.environmentId);
-    compare('launch-thread', launch?.threadId, thread?.threadId, nonempty(launch?.threadId) && launch.threadId === thread?.threadId);
-    compare('launch-status', 'started, not failed', launch?.status, launch?.status != null && !FAILED_RUNS.has(launch.status));
+    rawLaunch(launch, request?.projectId);
     firstRun('launch-run', runs, launch?.runId ?? null);
     compare('launch-request-mode', 'full-access', request?.runtimeMode);
-    compare('launch-project', request?.projectId, launch?.projectId, nonempty(request?.projectId) && request.projectId === launch?.projectId
-      && request.projectId === thread?.projectId);
+    compare('launch-project', request?.projectId, thread?.projectId, nonempty(request?.projectId) && request.projectId === thread?.projectId);
     compare('launch-title', request?.title, thread?.title);
-    compare('launch-result-selection', { instanceId: provider, model, options }, launch?.modelSelection, same(launch?.modelSelection));
   }
   if (fleet) {
     for (const [field, expected] of Object.entries(fleet.destination)) compare(field, expected, configuration?.[field]);
@@ -233,10 +250,9 @@ function verify(configuration, provider, model, options, fleet, local) {
       compare('launch-project', fleet.destination.projectId, thread?.projectId);
       // The acceptance handshake runs first; a raw launch result, when saved, names that run.
       const launched = configuration?.launch;
-      if (launched !== undefined) {
-        compare('launch-thread', launched?.threadId, thread?.threadId, nonempty(launched?.threadId) && launched.threadId === thread?.threadId);
-        compare('launch-status', 'started, not failed', launched?.status, launched?.status != null && !FAILED_RUNS.has(launched.status));
-      }
+      // Without a saved reply (lost-reply reconciliation) the unique ordinal-1 row identifies the run;
+      // a present reply, even partial, must join completely.
+      if (launched !== undefined) rawLaunch(launched, fleet.destination.projectId);
       firstRun('run-started', configuration?.recentRuns, launched === undefined ? undefined : (launched?.runId ?? null));
     }
     if (fleet.artifactScope) {
