@@ -2,7 +2,7 @@ import { resolveAncestry } from './design-matrix-ancestry.js';
 import { classifyMatrix } from './design-matrix-classify.js';
 import { isId, parseMatrices } from './design-matrix-parse.js';
 
-const helperVersion = '1.0.0';
+const helperVersion = '1.0.1';
 const help = `Usage: bun skills/axstack/scripts/design-matrix.js --input <markdown-path>
   --input <markdown-path>  Read axstack-matrix blocks from a local Markdown file.
   --help                  Show this help.
