@@ -1,4 +1,7 @@
 import { expect, test } from 'bun:test';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { makeTempDir } from '../temp-dir.js';
+import { invoke } from './dispatch-plan/fixtures.js';
 import { recommend } from '../../skills/axstack/scripts/fleet-route.js';
 import { inspectFleetReceipt } from '../../skills/axstack/scripts/fleet-receipt.js';
 import * as scope from '../../skills/axstack/scripts/fleet-scope.js';
@@ -25,15 +28,36 @@ function fresh(role, workflow) {
   return f;
 }
 
-// The original run resumes its own pending dispatch inside its own private run root.
-function resume(role, workflow) {
+// The original run resumes its own pending dispatch inside its own private run root, which holds
+// its run record, pinned snapshot and saved capabilities. dispatch-plan converts that record.
+function resume(role, workflow, { pending = true } = {}) {
   const f = fresh(role, workflow);
+  const workspaceRoot = realpathSync(makeTempDir(`${process.env.TMPDIR ?? '/tmp'}/legacy-workspace-`));
+  f.scope.workspaceRoot = workspaceRoot;
+  for (const d of f.input.destinations) d.project.workspaceRoot = workspaceRoot;
+  f.input.nativeDestination.project.value.workspaceRoot = workspaceRoot;
+  f.input.nativeDestination.projectList[0].value.projects[0].workspaceRoot = workspaceRoot;
   const runId = '20261120-grok-pending';
-  const runRoot = `${f.scope.workspaceRoot}/${runId}`;
+  const runRoot = `${workspaceRoot}/${runId}`;
+  const clientRequestId = `${runId}:${role}:a1`;
+  mkdirSync(runRoot);
+  writeFileSync(`${runRoot}/progress.md`, `# Run ${runId}\n\nRuntime: io + T3 0.1.5 + Axstack 0.89.0/2026-11-20T10:00Z\n`
+    + `Pending: launch ${pending ? clientRequestId : 'none'}\n`);
   Object.assign(f.scope, { artifactRoot: `${runRoot}/artifacts/a1`, evidenceRoot: `${runRoot}/evidence/a1`,
     legacy: { runId, runRoot, axstackVersion: '0.89.0', workflow, roleId: role,
-      rolesSnapshotDigest: digest(JSON.stringify(f.roles)), clientRequestId: `${runId}:${role}:a1`,
+      rolesSnapshotDigest: digest(JSON.stringify(f.roles)), clientRequestId,
       binding: { providerInstanceId: 'grok', model: 'grok-4.7', options: { reasoningEffort: 'high' } } } });
+  // Each call saves the current snapshot and catalog inside the run root, as the original run did.
+  f.run = (r = role, kind = 'task', readback, saved = recommend(f.input, NOW), legacy = true) => {
+    writeFileSync(`${runRoot}/roles.json`, JSON.stringify(f.roles));
+    writeFileSync(`${runRoot}/capabilities.json`, JSON.stringify(f.capabilities));
+    const args = ['--role', r, '--roles', `${runRoot}/roles.json`, '--kind', kind,
+      '--capabilities', `${runRoot}/capabilities.json`, '--fleet-input', f.save('input', f.input),
+      '--recommendation', f.save('recommendation', saved), '--now', String(NOW), '--config-digest', f.input.configDigest];
+    if (legacy) args.push('--legacy-run', runRoot, '--legacy-workflow', workflow, '--client-request-id', clientRequestId);
+    if (readback) args.push('--verify', f.save('readback', readback));
+    return invoke(args);
+  };
   return f;
 }
 
@@ -67,6 +91,29 @@ test.each(cases)('original pre-upgrade run resumes pending %s in %s', (role, wor
   expect(plan.isolation).toBe('shared');
   expect(plan.artifactScope).toEqual(f.scope);
   expect(plan.target).toMatchObject({ providerInstanceId: 'grok', model: 'grok-4.7' });
+});
+
+// The No-project route carries scope.legacy, but dispatch still converts the actual run record.
+test.each(cases)('legacy %s in %s holds without the original run record', (role, workflow) => {
+  const result = resume(role, workflow).run(role, 'task', undefined, undefined, false);
+  expect(result.status).toBe(2);
+  expect(result.output).toBe('');
+  expect(result.error).toMatch(/retired/);
+});
+
+test.each(cases)('legacy %s in %s holds when its run no longer has the request pending', (role, workflow) => {
+  const result = resume(role, workflow, { pending: false }).run();
+  expect(result.status).toBe(2);
+  expect(result.output).toBe('');
+});
+
+test.each(cases)('legacy %s in %s holds when the supplied roles bytes differ from the pinned snapshot', (role, workflow) => {
+  const f = resume(role, workflow);
+  expect(f.run().status).toBe(0);
+  f.roles.roles.push({ ...oldRoles[0], id: 'axstack-extra' });
+  const result = f.run();
+  expect(result.status).toBe(2);
+  expect(result.output).toBe('');
 });
 
 test.each(cases)('legacy %s in %s keeps its original absence hold without substitution', (role, workflow) => {
