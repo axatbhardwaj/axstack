@@ -11,21 +11,24 @@ import { makeTempRoot, runCli } from '../installer/helpers.js';
 const repo = join(import.meta.dir, '..', '..');
 const read = (path) => readFileSync(join(repo, path), 'utf8');
 const ids = (text) => [...new Set([...text.matchAll(/`(axstack-[a-z0-9-]+)`/g)].map(([, id]) => id))];
+// Sections are found by heading keywords, tolerant of renumbering and case; a missing heading fails loudly.
 function section(path, start, end) {
   const text = read(path);
-  const from = text.indexOf(start);
+  const from = text.search(start);
   expect(from, `${path}: ${start}`).toBeGreaterThan(-1);
-  const to = text.indexOf(end, from + start.length);
-  return text.slice(from, to < 0 ? undefined : to);
+  const rest = text.slice(from + 1);
+  const to = rest.search(end);
+  return text.slice(from, to < 0 ? undefined : from + 1 + to);
 }
+const step = (word) => new RegExp(`^\\s*\\d+\\. \\*\\*${word}`, 'im');
 const arena = 'skills/axstack-brainstorm/references/arena.md';
-const fanOut = () => ids(section(arena, '2. **Fan out.**', 'Before scoring'));
-const judges = () => ids(section(arena, '3. **Cross-judge', '4. **Pick'));
-const webReaders = () => ids(section('skills/axstack-research/SKILL.md', '2. **Fan out', '3. **Gather'))
+const fanOut = () => ids(section(arena, step('Fan[- ]?out'), /Before scoring/i));
+const judges = () => ids(section(arena, step('Cross[- ]judge'), step('Pick')));
+const webReaders = () => ids(section('skills/axstack-research/SKILL.md', step('Fan[- ]?out'), step('Gather')))
   .filter((id) => /^axstack-research-web(?:-|$)/.test(id));
-const scoutSeats = (preset) => section('skills/axstack-scout/SKILL.md', '## 2.', '## 3.')
-  .split(/\n(?=- )/).filter((bullet) => bullet.startsWith(`- In ${preset},`)).flatMap(ids);
-const planner = () => ids(section('skills/axstack-spec/SKILL.md', '3. **Draft', '**3a.'))
+const scoutSeats = (preset) => section('skills/axstack-scout/SKILL.md', /^## 2\./m, /^## 3\./m)
+  .split(/\n(?=- )/).filter((bullet) => new RegExp(`^- in \`?${preset}\`?,`, 'i').test(bullet)).flatMap(ids);
+const planner = () => ids(section('skills/axstack-spec/SKILL.md', step('Draft'), /\*\*\d+a\./))
   .filter((id) => id.startsWith('axstack-planner-'));
 const retired = ['axstack-arena-candidate-grok', 'axstack-research-x'];
 
