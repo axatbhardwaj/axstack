@@ -244,9 +244,13 @@ export function selectDriver(facts, catalogText, now) {
     const current = facts.manual.current;
     const wanted = facts.explicit ? explicitManual(catalog, facts.explicit, version) : { driver, binding: resolveBinding(catalog, ...target(driver), version) };
     const allowed = allowedCurrent(catalog, current, version);
-    const change = { pickerChange: { from: current, to: wanted.binding ?? null } };
+    // Name a picker change only to a binding this catalog serves; otherwise explain availability.
+    const change = wanted.binding ? { pickerChange: { from: current, to: wanted.binding } }
+      : { availability: { requested: facts.explicit ?? wanted.driver, state: 'unavailable',
+        reason: 'no executable full-access binding with the requested options in this catalog' } };
     if (allowed === 'google-disallowed') return out('hold', 'disallowed-google-binding', wanted.driver ?? null, null, change);
     if (wanted.hold) return out('hold', wanted.hold, null, null, change);
+    if (facts.explicit && !wanted.binding) return out('hold', 'explicit-binding-unavailable', wanted.driver, null, change);
     if (allowed !== 'allowed') return out('hold', 'manual-binding-unavailable', wanted.driver, null, change);
     const matches = !!wanted.binding && satisfies(current, wanted.binding);
     if (!matches && facts.explicit) return out('hold', 'manual-explicit-mismatch', wanted.driver, null, change);
