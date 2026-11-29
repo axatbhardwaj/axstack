@@ -51,7 +51,7 @@ Plan uses the schema-1 recommendation inputs below, extended as follows:
 | `intake.taskText` | Exact user task text |
 | `intake.scope` | `{identity,content}` or `{identity,destinationRef}` readable on destination; acceptance run verifies readability |
 | `intake.authority`, `intake.grantCitation` | Exact bounded authority and citation of explicit user request or accepted standing grant |
-| `staffing` | `{author:{providerInstanceId,model},reviewer:{providerInstanceId,model},advisers:[{providerInstanceId,model},...]}`; author/reviewer driverKind must differ |
+| `staffing` | `{author:{providerInstanceId,model,options},reviewer:{...},advisers:[{...}]}`; author/reviewer driverKind must differ. Mixed plans require each pin's exact effort options; every pin must be executable in full access on the destination (one instance, child-capable, unconstrained, each option value advertised) |
 | `nativeDestinations` | Map keyed by environmentId, each value is the saved nativeDestination read envelope set below, including fully paginated projectList and exact capabilities.valueText |
 | `config.intakeRouting` | true enables automatic decisions; missing = false; explicit named host (pilot) bypasses the switch and support-record gate |
 | `driverSelection` | Mixed-preset selection, when present, `{preset,explicit?,pilot?,destinations}`, where driverSelection.destinations holds per-environment usage, identity and exhaustion facts for driver-select.js (see its --help) |
@@ -269,7 +269,9 @@ Optional `nativeDestination.projectList` is the complete ordered native project-
 page envelopes used to join a cold project-read repository identity; preserve
 raw reads and catalogs. Conflicting identities/workspaces or incomplete pages hold.
 T3 0.1.5 native provider mode omissions require the documented caller/provider
-authority evidence, never synthesized catalog fields.
+authority evidence, never synthesized catalog fields. Omitted `runtimeModes` count as
+unrestricted only on verified T3 versions: 0.1.5 for Codex/Claude and 0.1.13 for every
+driver; any other version is unproven.
 The same reference defines terminal receipt validation and its supplied-evidence
 limitation. Live drivers require these observed facts, not synthetic caller claims.
 Legacy normalized input remains unchanged. Remote coordinator remains disabled.
