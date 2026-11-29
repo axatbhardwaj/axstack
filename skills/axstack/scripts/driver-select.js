@@ -138,7 +138,9 @@ function validate(f) {
     || !f.run.children.every((c) => record(c) && text(c.threadId) && text(c.state)))) fail('run-schema');
 }
 
-const google = (model) => /gemini|neon/i.test(String(model));
+// Google family: any model sharing the Neon model's family prefix, or any Neon variant.
+const GOOGLE_FAMILY = NEON.model.split('-')[0];
+const google = (model) => [GOOGLE_FAMILY, 'neon'].some((part) => String(model).toLowerCase().includes(part));
 
 // Returns a driver, or the hold reason for an explicit request that cannot bind.
 function explicitDriver(explicit) {
