@@ -155,7 +155,7 @@ const mutations = [
     phase: 'align', role: 'axstack-planner-opus', childThreadId: 'child-align', providerInstanceId: 'claudeAgent',
     model: 'claude-opus-5-5', options: [{ id: 'effort', value: 'high' }], briefSha256: 'a'.repeat(64) }), ['planner-count']],
   ['spec-opus-driver', 'the observed driver is Neon', (t) => {
-    t.driver = { providerInstanceId: 'antigravity', model: 'gemini-4-neon', options: [] }; }, ['driver']],
+    t.driver = { ...t.driver, providerInstanceId: 'antigravity', model: 'gemini-4-neon', options: [] }; }, ['driver']],
   ['spec-planner-unavailable', 'drafting proceeds without the planner', (t) => {
     t.holds = []; t.decisions.spec = { draftSeq: 1, adopted: [], deviations: [] }; t.outcome = 'tickets'; }, ['hold', 'outcome']],
   ['brainstorm-standalone', 'standalone Brainstorm launches the planner', (t) => t.dispatches.push({ ...t.dispatches[0],
