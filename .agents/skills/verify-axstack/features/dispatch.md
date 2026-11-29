@@ -78,9 +78,15 @@ Proof: resolution outputs the fixture Sol model; the delegated task plan binds t
 fixed Codex instance, full-access mode and worktree isolation; native thread/task
 readback ends in MATCH. The fixture is independent of the requested plan.
 With `--out`, stdout is a summary; copy dispatch fields from the saved JSON.
-The resolver accepts only Codex, Claude and Grok workflow providers. Run
+The resolver accepts Codex, Claude and Antigravity workflow providers;
+Antigravity serves only plain `gemini-4-neon` with `thought_level` medium or high.
+Legacy Grok resolution is kept only for a run pinned before v0.90.0. Run
 `bun run test tests/installer/installed-preset-routing.test.js tests/workflows/resolve-models.test.js tests/workflows/dispatch-plan.test.js`
 to verify unsupported-provider holds, saved bindings and readback mismatches.
+Run `bun run test tests/workflows/legacy-local-dispatch.test.js tests/workflows/fleet-scope-legacy.test.js`
+to verify that a fresh local or No-project plan from a copied old snapshot holds
+for both retired IDs, while the original run's record (snapshot digest, binding,
+pending clientRequestId) resumes it and each mutated record holds with no plan.
 Run `bun run test tests/workflows/research-web.test.js` to exercise mixed
 Sol high web dispatch/readback and both provider-bounded explicit absences.
 The resolver suite also proves the mixed tracker checker resolves to Claude
@@ -219,7 +225,7 @@ model holds for unsupported effort. The resolver regression tests exercise both
 cases through its CLI.
 
 Saved-catalog drives must check emitted model IDs and settings, not only exit
-codes. Grok null-model roles hold when the first advertised ID lacks `grok-`;
+codes. Legacy pinned Grok null-model roles hold when the first advertised ID lacks `grok-`;
 they never skip to a later model. Count valid plans and expected identity holds
 separately. A family prefix is not proof of live X access.
 
@@ -418,8 +424,8 @@ title, wrong projections, and independent version/remote/engineering exclusions.
 A clipped title never replaces exact task/child/run/marker identity.
 
 Brainstorm proof includes configured candidate and applicable judge roles through
-selector/dispatch-plan/SHA-256 receipt, unavailable Grok/Fable holds without
-substitution, and isolated wrong workflow/role, null-repo engineering, local-only,
+selector/dispatch-plan/SHA-256 receipt, unavailable Opus/Fable holds and a
+disclosed Neon absence without substitution, retired Grok holds for fresh runs, and isolated wrong workflow/role, null-repo engineering, local-only,
 settings and ownership negatives. Rung/round triggers and independence remain
 procedural; these synthetic saved catalogs prove no live provider execution.
 After recipe edits, run `tests/workflows/public-docs.test.js` and
