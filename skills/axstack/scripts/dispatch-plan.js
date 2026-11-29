@@ -3,6 +3,7 @@ import { inspectFleetReceipt } from './fleet-receipt.js';
 import { bindFleet } from './fleet-dispatch.js';
 import { canonical } from './fleet-config.js';
 import { bindIntakePlan, planIntake } from './fleet-route-plan.js';
+import { snapshotAdmission } from './mixed-staffing.js';
 import { selectDriver } from './driver-select.js';
 import { grokRetiredIn, isArtifact, isRetired, legacyFromRun, legacyNativeFields, validLegacy } from './fleet-scope.js';
 
@@ -402,11 +403,10 @@ function plan(argv, io) {
       const rolesBytes = readFileSync(args['--roles']);
       const digest = new Bun.CryptoHasher('sha256').update(rolesBytes).digest('hex');
       if (digest !== pinned) hold('role-snapshot-mismatch: --roles is not the effective host roleSnapshot');
-      // Run instance pins never apply to another host; such a remote needs its own snapshot.
-      if (recommendation.disposition === 'launch' && evidence?.destinationRoleSnapshotDigest == null
-        && snapshot.roles.some((r) => Object.hasOwn(r ?? {}, 'providerInstanceId'))) {
-        hold('destination role snapshot required: the run roles carry instance pins for another host');
-      }
+      // The planner's eligibility rule, reused: run instance pins need the remote's own snapshot.
+      const admission = recommendation.disposition === 'launch'
+        ? snapshotAdmission(snapshot.roles, evidence?.destinationRoleSnapshotDigest != null) : { admitted: true };
+      if (!admission.admitted) hold(`destination role snapshot required: ${admission.reason}`);
     }
     // A selected-local stay launches its replayed plan-carried local driver on the origin catalog.
     if (recommendation.disposition === 'stay') {
