@@ -28,6 +28,11 @@ export function inspectFleetReceipt(receipt, expected) {
   !text(a?.origin?.threadId) || r.attempt?.origin == null);
   term('receipt-attempt', text(a?.key) && text(a?.clientRequestId) && text(a?.origin?.taskId)
     && same(r.attempt, a), r.attempt);
+  // A retired seat completes only as the original run's pending request.
+  const legacy = artifact ? request.scope.legacy : undefined;
+  if (legacy !== undefined) term('receipt-legacy', text(a?.clientRequestId)
+    && a.clientRequestId === legacy?.clientRequestId && r.attempt?.clientRequestId === a.clientRequestId,
+  r.attempt?.clientRequestId, !text(a?.clientRequestId) || r.attempt?.clientRequestId == null);
   term('receipt-recommendation', r.recommendationJSON === expected.recommendationJSON, r.recommendationJSON);
   term('receipt-config', r.configDigest === expected.recommendation.configDigest, r.configDigest);
   const status = r.status?.value;
