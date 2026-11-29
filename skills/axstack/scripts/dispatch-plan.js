@@ -77,6 +77,12 @@ Driver intake launches emit environmentId/projectId, delegatedFrom (including ti
 clientRequestId, title and an acceptance-only message from the checked intake plan.
 Driver --verify additionally uses native thread.title/projectId/latestRunId and
 recentRuns from t3_thread_read (runId and nonempty startedAt); missing stays unknown.
+Only axstack-owner takes a driver decision (local or plan-carried); other roles hold.
+Local driver --verify also needs request (the submitted t3_thread_launch request),
+launch (its raw result {projectId,threadId,runId,status,modelSelection}) and recentRuns:
+request environment = the observed facts environment, launch threadId/runId = the
+verified thread and its started first run, project and title joined from the request.
+Thread and configure reads prove settings, not provider execution.
 Terms report pass/fail/unknown/n/a with evidence; never an authority verdict.
 Exit codes: 0 ok, 1 error, 2 hold (including incomplete read-back).
 `;
