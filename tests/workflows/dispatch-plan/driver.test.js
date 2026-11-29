@@ -117,8 +117,14 @@ test.each([
 
 test('local verification compares the effective thread with the decision binding', () => {
   const f = local();
-  const thread = (options) => ({ thread: { threadId: 'new-driver', providerInstanceId: 'antigravity',
-    model: 'gemini-4-neon', runtimeMode: 'full-access', options } });
+  // The launch identity (submitted request, raw launch result, first run) joins the new thread.
+  const selection = { instanceId: 'antigravity', model: 'gemini-4-neon', options: neon };
+  const thread = (options) => ({ thread: { threadId: 'new-driver', projectId: 'project-local', title: 'Driver',
+    latestRunId: 'run-1', providerInstanceId: 'antigravity', model: 'gemini-4-neon', runtimeMode: 'full-access', options },
+  request: { clientRequestId: 'run:driver:a1', environmentId: 'env-local', projectId: 'project-local', title: 'Driver',
+    modelSelection: selection },
+  launch: { projectId: 'project-local', threadId: 'new-driver', runId: 'run-1', status: 'running', modelSelection: selection },
+  recentRuns: [{ runId: 'run-1', startedAt: '2026-11-29T13:40:05Z' }] });
   expect(invoke([...f.args(), '--verify', f.save('readback', thread(neon))]).status).toBe(0);
   const r = invoke([...f.args(), '--verify', f.save('readback', thread([{ id: 'thought_level', value: 'low' }]))]);
   expect(r.status).toBe(2);
