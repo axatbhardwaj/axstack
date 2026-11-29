@@ -69,3 +69,15 @@ test('the rollback procedure drains or holds pending Neon runs and recovers them
     'Never rebind or substitute its model.', [[/never/i, 'always']], keep.slice(1));
   expect(rollback).toMatch(/receipts/i);
 });
+
+// Review F1 follow-up: each pending retired-seat route has an executable way to finish.
+test('retired-seat guidance routes No-project and repository pending dispatches to a finish', () => {
+  const text = read('skills/axstack/references/local-artifacts.md').replace(/\s+/g, ' ');
+  const repository = [/repository/i, /v0\.89\.0/, /preserved/i, /dispatch-plan/, /same run/i, /snapshot/i, /saved plan/i];
+  checkRule(text, (t) => requires(t, ...repository),
+    'Finish a pending repository dispatch in the same run with the preserved v0.89.0 dispatch-plan on its snapshot, matching its saved plan.',
+    [[/preserved/i, 'current']], repository.slice(0, 3));
+  const operations = read('docs/host-operations.md').replace(/\s+/g, ' ');
+  expect(operations).toMatch(/releases\/0\.89\.0\/package\/skills\/axstack\/scripts\/dispatch-plan\.js/);
+  expect(operations).toMatch(/No-project[^.]*--legacy-run/);
+});
