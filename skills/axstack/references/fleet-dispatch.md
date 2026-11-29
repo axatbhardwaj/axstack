@@ -145,6 +145,9 @@ in `driverSelection`, so a missing observation binds Opus there.
 `dispatch-plan --kind launch` binds and verifies the plan-carried binding, not the
 owner role model, and a changed identity holds. For a local authorized start, run
 `driver-select.js` and pass `--driver-facts`, `--decision` and `--now` to dispatch-plan.
+Only `axstack-owner` takes a driver decision. Verify a local launch with the submitted
+request, the raw `t3_thread_launch` result and the new thread's first run; a settings
+match on another thread holds. These reads prove settings, not provider execution.
 When the thread read omits options, add the unmodified read-only
 `t3_thread_configure({threadId})` result as `configure` to the `--verify` input.
 
