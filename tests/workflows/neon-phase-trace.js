@@ -3,7 +3,7 @@
 // It decides nothing: every expected decision comes from the corpus, every observed one from the trace.
 // Test support only; not a shipped helper. Exit: 0 scored (failed checks included), 1 error, 2 unknown.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join } from '../../src/posixpath.js';
 
 const HELP = `Usage: bun tests/workflows/neon-phase-trace.js --corpus <corpus.json> --trace <trace.json> [--json]
        bun tests/workflows/neon-phase-trace.js --corpus <corpus.json> --materialize <dir> --scenario <id>
