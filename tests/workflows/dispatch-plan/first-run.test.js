@@ -52,7 +52,8 @@ function fleet(change = (v) => v) {
       providerInstanceId: 'antigravity', model: 'gemini-4-neon', runtimeMode: 'full-access', options: neon,
       latestRunId: 'acceptance-run' },
     recentRuns: [row('acceptance-run', 1, { status: 'completed' })] });
-  return invoke(['--role', 'axstack-owner', '--roles', s.save('roles', s.roles), '--capabilities', capabilities,
+  writeFileSync(`${s.dir}/pinned-roles.json`, input.roleSnapshot.text);
+  return invoke(['--role', 'axstack-owner', '--roles', `${s.dir}/pinned-roles.json`, '--capabilities', capabilities,
     '--kind', 'launch', '--fleet-input', s.save('input', input), '--recommendation', s.save('plan', saved),
     '--now', String(FLEET_NOW), '--config-digest', input.configDigest, '--verify', s.save('readback', readback)]);
 }
