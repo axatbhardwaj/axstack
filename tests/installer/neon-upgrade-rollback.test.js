@@ -91,7 +91,11 @@ for (const preset of ['mixed', 'claude-only', 'codex-only']) {
     expect(ids(h.roles())).toEqual(expect.arrayContaining(RETIRED));
     const upgrade = h.install(CURRENT, preset);
     expect(upgrade.out).toMatch(new RegExp(`preset ${preset}: ready`, 'i'));
-    expect(upgrade.out).not.toMatch(/grok/i);
+    // The upgrade reports the retirement once; no other line (readiness included) names Grok.
+    const lines = upgrade.out.split('\n');
+    const removed = lines.find((line) => line.startsWith('removed role IDs: '));
+    expect(removed?.slice('removed role IDs: '.length).split(', ').sort()).toEqual([...RETIRED].sort());
+    expect(lines.filter((line) => /grok/i.test(line) && !line.startsWith('removed role IDs:'))).toEqual([]);
     const { roles } = JSON.parse(h.roles());
     expect(roles.filter((r) => RETIRED.includes(r.id) || r.provider === 'grok')).toEqual([]);
     for (const id of RETIRED) expect(plan(h, h.rolesPath, caps, id).status, id).toBe(2);
