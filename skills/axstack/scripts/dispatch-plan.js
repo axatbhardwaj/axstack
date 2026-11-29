@@ -398,9 +398,12 @@ function plan(argv, io) {
   if (!decision && !(recommendation?.kind === 'intake-plan' && recommendation.selected?.driver)) {
     const modelArgs = typeof role.model === 'string' ? ['--model', role.model]
       : role.modelClass ? ['--class', role.modelClass] : ['--model', String(role.model)];
+    // A run-pinned role's explicit providerInstanceId binds that exact instance.
+    if (Object.hasOwn(role, 'providerInstanceId') && !nonempty(role.providerInstanceId)) hold(`instance pin invalid for role ${role.id}`);
+    const instanceArgs = Object.hasOwn(role, 'providerInstanceId') ? ['--instance', role.providerInstanceId] : [];
     const resolved = Bun.spawnSync([process.execPath, `${import.meta.dir}/resolve-models.js`,
       '--provider', role.provider, '--capabilities', args['--capabilities'],
-      '--effort', role.thinkingOptionId, ...modelArgs], { stdout: 'pipe', stderr: 'pipe' });
+      '--effort', role.thinkingOptionId, ...modelArgs, ...instanceArgs], { stdout: 'pipe', stderr: 'pipe' });
     if (resolved.stderr.length) io.stderr(resolved.stderr.toString());
     if (resolved.exitCode !== 0) return resolved.exitCode === 1 ? 2 : 1;
     resolution = JSON.parse(resolved.stdout.toString());
