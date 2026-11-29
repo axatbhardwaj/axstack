@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { BUN_BIN, makeTempRoot } from '../installer/helpers.js';
 import { checkRule, loadedReferences, requires } from './prose-contract.js';
 
 const skills = `${import.meta.dir}/../../skills`;
@@ -70,7 +71,26 @@ rule(spec, 'Spec carries the selected design and substantive decision evidence i
   'Bring the selected design, substantive findings, alternative and evidence into the authoritative spec and disclose unresolved claims at approval.');
 rule(spec, 'Spec checks new and changed matrices with the helper',
   /check|run/i, [/first (?:written|authored) in Spec/i, /changed matri/i, /design-matrix\.js/i, /--input/],
-  'Check changed matrices and a split first written in Spec with `bun skills/axstack/scripts/design-matrix.js --input draft.md`.');
+  'Check changed matrices and a split first written in Spec by running `bun "$checker" --input spec.md` with the installed [design-matrix.js](../scripts/design-matrix.js) path.');
+
+test('the Spec checker invocation works from a consumer project', () => {
+  const href = spec.match(/\[[^\]]+\]\(([^)\s]+\/design-matrix\.js)\)/)?.[1];
+  const command = spec.match(/`bun ("\$\w+"|\S+) (--input) ([\w.-]+\.md)`/);
+  expect(command, 'Spec must document the Bun checker invocation').not.toBeNull();
+  const [, documentedPath, flag, input] = command;
+  const checker = href && documentedPath.startsWith('"$')
+    ? Bun.fileURLToPath(new URL(href, Bun.pathToFileURL(guidePath)))
+    : documentedPath;
+  const cwd = makeTempRoot('axstack-spec-consumer-');
+  writeFileSync(`${cwd}/${input}`, guide);
+  const result = Bun.spawnSync([BUN_BIN, '--no-env-file', checker, flag, input], { cwd, timeout: 10_000 });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(href).toMatch(/^\.\.?\//);
+  const facts = JSON.parse(result.stdout.toString());
+  expect(facts.documentSha256).toBe(new Bun.CryptoHasher('sha256').update(guide).digest('hex'));
+  expect(facts.terms).toContainEqual(expect.objectContaining({ split: 'report', id: 'claim', status: 'pass' }));
+});
+
 rule(spec, 'receipt reuse requires exact bytes and same helper version',
   /reuse/i, [/only (?:when|with)/i, /(?:exact (?:document |input )?bytes|byte.identical input) and (?:the same|an identical) helper version/i],
   'Reuse the receipt only with byte-identical input and an identical helper version.');
