@@ -54,6 +54,8 @@ Plan uses the schema-1 recommendation inputs below, extended as follows:
 | `staffing` | `{author:{providerInstanceId,model},reviewer:{providerInstanceId,model},advisers:[{providerInstanceId,model},...]}`; author/reviewer driverKind must differ |
 | `nativeDestinations` | Map keyed by environmentId, each value is the saved nativeDestination read envelope set below, including fully paginated projectList and exact capabilities.valueText |
 | `config.intakeRouting` | true enables automatic decisions; missing = false; explicit named host (pilot) bypasses the switch and support-record gate |
+| `driverSelection` | Mixed-preset selection, when present, `{preset,explicit?,pilot?,destinations}`, where driverSelection.destinations holds per-environment usage, identity and exhaustion facts for driver-select.js (see its --help) |
+| `config.driverSelection` | `{automaticNeon:boolean,evidence}` in reviewed bytes, where missing = held and automaticNeon:true requires the recorded activation proof |
 | `config.intakeSupport` | Array of `{environmentId,providerInstanceId,supported,evidence}`. Automatic unnamed hand-offs without a record stay local with `routing unsupported`; malformed records are `intake-support-schema` |
 
 From a successful named-host pilot outcome, the driver must write a support
@@ -84,6 +86,9 @@ For `launch`, `selected` binds host/environment/project, exact destination catal
 digest, snapshot, model/options/mode and evidence. `launch` carries native destination,
 `delegatedFrom:{environmentId,threadId,title}`, clientRequestId, title and an
 acceptance-only message with task/scope/authority/routed marker/grant citation.
+With driverSelection, `selected.driver` is that host's decision and the message adds
+`driverBinding`. A pinned host is checked against exact catalog bytes, not the request
+execution pin. Any non-bind decision excludes its host, and no remaining host holds.
 Use `dispatch-plan --kind launch --recommendation <plan.json> --fleet-input
 <input.json> --now <same-time> --config-digest <same-pin>` plus role snapshot and
 selected raw catalog and `--role axstack-owner` (or the run's accepted driver role
