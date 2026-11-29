@@ -90,6 +90,7 @@ for both retired IDs. Only the original run resumes: its saved dispatch-plan rep
 (named once on Pending, role-labelled title) must equal the emitted target, mode,
 isolation, destination and parent; the plan reuses that clientRequestId. Changed
 workflow, project, kind, alternate same-root snapshot or missing evidence holds.
+A repository dispatch holds too: v0.89.0 recorded no workflow for it.
 Run `bun run test tests/workflows/dispatch-plan/configure-readback.test.js tests/workflows/dispatch-plan/driver-identity.test.js`
 to verify that a `t3_thread_configure` envelope supplies options only for its own
 thread, only `axstack-owner` takes a driver decision, and a local launch verifies only
