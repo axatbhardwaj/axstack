@@ -107,6 +107,45 @@ an uncertain reply or any unresolved identity also holds. Never start a second
 driver while the first may exist. Reconcile the exact original attempt before
 any further execution; no rerouting, replacement driver or model substitution.
 
+## Mixed driver selection
+
+At an authorized new mixed-preset start, choose the driver once.
+Bind plain Neon Medium only when both the five-hour and weekly windows of the
+serving Antigravity account show at least 50% remaining, otherwise, including
+when either is unknown, bind Opus 5.5 High. Never round up, average accounts or
+infer one window from the other.
+At intake run the official `agy -p "/usage" --output-format json` once on that
+destination, record the capture time and keep only the Gemini Models group with
+both raw remaining_fraction values and reset times. Missing, cached, stale,
+duplicate, unrelated-bucket, malformed and invalid-reset reads are unknown or fail.
+The payload carries no account identity. Same host, binary, `oauth-personal` or a
+caller label never establish the serving account. T3 serves Antigravity from a
+separate provider home, so without a separately verified serving-account ref the
+account term is unknown, the percentages are information only and Opus binds.
+
+Automatic Neon stays held until the reviewed `fleet-routing.json` records
+`driverSelection.automaticNeon:true` with proof evidence, and missing means false.
+One explicitly authorized pilot start with `pilot.grantCitation` can bind automatic
+Neon to produce that proof: both real account-matched windows, effective Neon Medium
+on the accepted driver, an eligible worker dispatch, its receipt and a cited finding
+in its synthesis. Explicit plain Neon (Medium by default, or High) overrides the
+reserve, including unknown quota. Google bindings allow only `gemini-4-neon` with
+`thought_level` medium or high. Confirmed exhaustion or an unavailable or unsupported
+binding holds the start with its cause, and the driver must never switch models.
+A manual thread never launches: a matching binding proceeds, an automatic mismatch
+proceeds with disclosure, and an explicit mismatch or disallowed Google binding
+holds with the exact picker change. During a run the driver stays pinned across
+threshold crossings: on confirmed exhaustion pause with progress and child
+identities preserved, then resume on the same pin after reset. Reconcile uncertain
+children before any retry and start no takeover. Global New Chat defaults,
+single-provider presets and in-flight runs stay unchanged.
+
+For a fleet hand-off, each destination uses only its own observation and catalog
+in `driverSelection`, so a missing observation binds Opus there.
+`dispatch-plan --kind launch` binds and verifies the plan-carried binding, not the
+owner role model, and a changed identity holds. For a local authorized start, run
+`driver-select.js` and pass `--driver-facts`, `--decision` and `--now` to dispatch-plan.
+
 ## Legacy nonwriter dispatch and receipts (C3a)
 
 This contract joins C1 recommendation and C2 sampling to native T3 execution.
