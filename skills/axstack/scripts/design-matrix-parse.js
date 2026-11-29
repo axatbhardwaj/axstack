@@ -5,6 +5,14 @@ const isObject = (value) => value !== null && typeof value === 'object' && !Arra
 export const isId = (value) => typeof value === 'string' && value.trim().length > 0;
 export const isParent = (parent) => isObject(parent) && isId(parent.split) && isId(parent.fr);
 
+const containerPrefix = String.raw`[ \t]*(?:>[ \t]*|(?:[-+*]|\d{1,9}[.)])[ \t]+)*`;
+const fenceMarker = '(`{3,}|~{3,})';
+const sourceOpening = new RegExp(`^(${containerPrefix})${fenceMarker}([ \t]*)axstack-matrix(?=[ \t]|$)`);
+const sourceClosing = new RegExp(String.raw`^([ \t]*(?:>[ \t]*)*)${fenceMarker}[ \t]*$`);
+// Outside the Latin-1 range used to preserve the original bytes.
+const sourceTag = '\uE000';
+const taggedLabel = new RegExp(`${sourceTag}\\d+`, 'g');
+
 function openingFence(line) {
   const opener = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
   if (!opener) return;
@@ -13,15 +21,18 @@ function openingFence(line) {
   return { marker, matrix: /^[ \t]*axstack-matrix(?:[ \t]|$)/.test(info) };
 }
 
-function* matrixBlocks(bytes) {
-  // A byte-preserving view lets each block be decoded independently after finding ASCII fences.
-  const lines = Buffer.from(bytes).toString('latin1').replace(/^\xef\xbb\xbf/, '').split(/\r\n|\n|\r/);
+function closes(opener, closer) {
+  return closer?.[0] === opener[0] && closer.length >= opener.length;
+}
+
+// Recover readable siblings after a missing closer, where Markdown sees a single code block.
+function* recoverBlocks(lines, start) {
   let fence;
   for (const [index, line] of lines.entries()) {
     if (fence) {
       const closer = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
-      if (closer?.[1][0] === fence.marker[0] && closer[1].length >= fence.marker.length) {
-        if (fence.matrix) yield { line: fence.start + 1, body: lines.slice(fence.start + 1, index).join('\n') };
+      if (closes(fence.marker, closer?.[1])) {
+        if (fence.matrix) yield { line: start + fence.start + 1, body: lines.slice(fence.start + 1, index).join('\n') };
         fence = undefined;
         continue;
       }
@@ -30,10 +41,59 @@ function* matrixBlocks(bytes) {
     const opener = openingFence(line);
     if (!opener || (fence && !opener.matrix)) continue;
     // A labeled fence cannot be a line in valid JSON. Resume at the next split.
-    if (fence) yield { line: fence.start + 1 };
+    if (fence) yield { line: start + fence.start + 1 };
     fence = { start: index, ...opener };
   }
-  if (fence?.matrix) yield { line: fence.start + 1 };
+  if (fence?.matrix) yield { line: start + fence.start + 1 };
+}
+
+function readCodeBlocks(lines, headers) {
+  const blocks = new Map();
+  Bun.markdown.render(lines.join('\n'), {
+    code(body, info) {
+      const header = headers.get(info?.language);
+      if (header) blocks.set(header, body);
+      return '';
+    },
+  });
+  return blocks;
+}
+
+function* matrixBlocks(bytes) {
+  // Keep the bytes reversible until each Markdown code body can be decoded as UTF-8.
+  const source = Buffer.from(bytes).toString('latin1').replace(/^\xef\xbb\xbf/, '');
+  const headers = new Map();
+  const closers = new Map();
+  const lines = source.split(/\r\n|\n|\r/).map((line, index) => {
+    const closer = sourceClosing.exec(line);
+    if (closer) {
+      // Markdown also accepts implicit closures. Mark the preceding body line
+      // with the same container prefix to prove an explicit closer belongs here.
+      const probe = `${sourceTag}end-${index}`;
+      closers.set(probe, closer[2]);
+      return `${closer[1]}${probe}\n${line}`;
+    }
+    return line.replace(sourceOpening, (_match, prefix, marker, space) => {
+      const label = `${sourceTag}${index}`;
+      headers.set(label, { index, marker });
+      return `${prefix}${marker}${space}${label}`;
+    });
+  });
+  if (!headers.size) return;
+
+  for (const [header, body] of readCodeBlocks(lines, headers)) {
+    const bodyLines = body.replace(/\n$/, '').split('\n');
+    const closer = closers.get(bodyLines.at(-1).trim());
+    const restored = bodyLines.filter((line) => !closers.has(line.trim()))
+      .map((line) => line.replace(taggedLabel, 'axstack-matrix'));
+    if (restored.some((line) => openingFence(line)?.matrix)) {
+      const recovered = [`${header.marker}axstack-matrix`, ...restored];
+      if (closer) recovered.push(closer);
+      yield* recoverBlocks(recovered, header.index);
+    } else {
+      yield { line: header.index + 1, body: closes(header.marker, closer) ? restored.join('\n') : undefined };
+    }
+  }
 }
 
 function duplicateKey(json) {
