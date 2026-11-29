@@ -128,15 +128,6 @@
       "notes": "Intentional single-provider absence: the mixed Sol web pair is unavailable in this preset. Record the absence and use the base web researcher without substitution."
     },
     {
-      "id": "axstack-research-x",
-      "name": "Axstack research X (unavailable)",
-      "provider": "codex",
-      "model": null,
-      "modeId": "full-access",
-      "thinkingOptionId": "high",
-      "notes": "Intentional single-provider absence: X/Twitter research via Grok is unavailable in codex-only. The explicit null holds this route without provider substitution."
-    },
-    {
       "id": "axstack-explainer",
       "name": "Axstack explainer",
       "provider": "codex",
@@ -288,15 +279,6 @@
       "modeId": "full-access",
       "thinkingOptionId": "xhigh",
       "notes": "Read-only round 2 arena judge. Receives the rubric and every candidate by label, scores each criterion, and recommends a base with rationale. Never authors a candidate, never cross-reads another judge, never mutates; the driver compares its verdict without averaging. Intentionally absent in the codex-only preset; round 2 holds without substitution."
-    },
-    {
-      "id": "axstack-arena-candidate-grok",
-      "name": "Axstack arena candidate Grok (unavailable)",
-      "provider": "codex",
-      "model": null,
-      "modeId": "full-access",
-      "thinkingOptionId": "high",
-      "notes": "Record the intentional single-provider absence of optional Grok in codex-only. Never substitute another model. Required candidate and judge absences still hold their applicable question or round."
     }
   ]
 }
