@@ -1,8 +1,10 @@
-import { expect, test } from 'bun:test';
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { afterAll, expect, test } from 'bun:test';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 
 const script = `${import.meta.dir}/../../skills/axstack/scripts/design-matrix.js`;
 const fixtures = mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/design-matrix-`);
+afterAll(() => rmSync(fixtures, { recursive: true }));
+
 const raw = (json) => ['```axstack-matrix', json, '```', ''].join('\n');
 const fence = (matrix) => raw(JSON.stringify(matrix));
 
