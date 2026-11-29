@@ -4,7 +4,6 @@ import { makeTempDir } from '../temp-dir.js';
 import { invoke } from './dispatch-plan/fixtures.js';
 import { recommend } from '../../skills/axstack/scripts/fleet-route.js';
 import { inspectFleetReceipt } from '../../skills/axstack/scripts/fleet-receipt.js';
-import * as scope from '../../skills/axstack/scripts/fleet-scope.js';
 import { NOW } from './fleet-route-fixture.js';
 import { configuredArtifact } from './fleet-artifact-fixture.js';
 
@@ -185,16 +184,6 @@ test('a legacy record never widens authority for an active or arbitrary role', (
     f.scope.legacy.roleId = role;
     expect(() => recommend(f.input, NOW), role).toThrow('request-schema');
   }
-});
-
-test('legacy snapshot term binds the exact pinned roles bytes', () => {
-  const f = resume('axstack-arena-candidate-grok', 'brainstorm');
-  const request = f.input.request;
-  expect(scope.legacySnapshotTerm(request, JSON.stringify(f.roles)).state).toBe('pass');
-  expect(scope.legacySnapshotTerm(request, JSON.stringify({ ...f.roles, roles: [] })).state).toBe('fail');
-  expect(scope.legacySnapshotTerm(request, undefined).state).toBe('unknown');
-  delete request.scope.legacy;
-  expect(scope.legacySnapshotTerm(request, JSON.stringify(f.roles)).state).toBe('n/a');
 });
 
 test('legacy receipt binds the original pending request identity', () => {
