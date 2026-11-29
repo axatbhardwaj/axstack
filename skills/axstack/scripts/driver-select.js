@@ -131,7 +131,7 @@ function explicitDriver(explicit) {
 function allowedCurrent(catalog, b) {
   const p = Array.isArray(catalog?.providers) ? catalog.providers.find((v) => v?.providerInstanceId === b?.providerInstanceId) : null;
   if (p?.driverKind === NEON.driverKind || b?.model?.startsWith?.('gemini')) {
-    return b.model === NEON.model && NEON_LEVELS.includes(b.options?.[NEON.optionId]) && !!p ? 'allowed' : 'google-disallowed';
+    return b.model === NEON.model && NEON_LEVELS.includes(b.options?.[NEON.optionId]) && p ? 'allowed' : 'google-disallowed';
   }
   return p && Array.isArray(p.models) && p.models.some((m) => m?.id === b?.model) ? 'allowed' : 'unavailable';
 }
