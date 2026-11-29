@@ -34,7 +34,7 @@ function launched(change = (v) => v) {
     launch: { projectId: 'project-local', threadId: 'new-driver', runId: 'run-1', status: 'running', modelSelection: selection },
     thread: { threadId: 'new-driver', projectId: 'project-local', title: 'Driver · mixed task', latestRunId: 'run-1',
       providerInstanceId: 'antigravity', model: 'gemini-4-neon', runtimeMode: 'full-access' },
-    recentRuns: [{ runId: 'run-1', startedAt: '2026-11-29T13:40:05Z' }],
+    recentRuns: [{ runId: 'run-1', ordinal: 1, status: 'running', startedAt: '2026-11-29T13:40:05Z' }],
     configure: { threadId: 'new-driver', modelSelection: selection, runtimeMode: 'full-access', interactionMode: 'default' },
   });
 }
@@ -72,7 +72,7 @@ test.each([
   ['an unrelated pre-existing thread with the same settings', (v) => ({ ...v,
     thread: { ...v.thread, threadId: 'old-thread' }, configure: { ...v.configure, threadId: 'old-thread' } }), /launch-thread: fail/],
   ['a run other than the launch run', (v) => ({ ...v, thread: { ...v.thread, latestRunId: 'run-0' },
-    recentRuns: [{ runId: 'run-0', startedAt: '2026-11-29T13:00:00Z' }] }), /launch-run: fail/],
+    recentRuns: [{ runId: 'run-0', ordinal: 1, status: 'completed', startedAt: '2026-11-29T13:00:00Z' }] }), /launch-run: unknown/],
   ['a request to another environment than the observed one', (v) => ({ ...v, request: { ...v.request, environmentId: 'env-other' } }),
     /launch-environment: fail/],
   ['a launch into another project', (v) => ({ ...v, launch: { ...v.launch, projectId: 'project-other' } }), /launch-project: fail/],
