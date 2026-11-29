@@ -11,6 +11,8 @@ const driverFlags = ['--driver-facts', '--decision'];
 const legacyFlags = ['--legacy-run', '--legacy-plan', '--legacy-dispatch'];
 const flags = ['--role', '--roles', '--capabilities', '--kind', '--verify', '--out', ...fleetFlags, ...driverFlags,
   ...legacyFlags];
+// Only the driver role takes a mixed driver decision; purpose-bound roles keep their own binding.
+const DRIVER_ROLE = 'axstack-owner';
 const nonempty = (value) => typeof value === 'string' && value.trim().length > 0;
 const help = `Usage: bun dispatch-plan.js --role <id> --roles <roles.json>
   --capabilities <saved.json> --kind task|launch
@@ -125,7 +127,7 @@ function normalizedOptions(options) {
   return JSON.stringify(entries.sort(([left], [right]) => left.localeCompare(right)));
 }
 
-function verify(configuration, provider, model, options, fleet) {
+function verify(configuration, provider, model, options, fleet, local) {
   const mismatches = [];
   const terms = [];
   const { thread, task, configure } = configuration ?? {};
@@ -172,6 +174,25 @@ function verify(configuration, provider, model, options, fleet) {
   const labels = sources.map((source) => source.provider).filter((value) => value != null);
   for (const label of labels) compare('provider', provider, label,
     (label === 'claude' ? 'claudeAgent' : label) === provider);
+  // A local new driver is the thread this launch created: the submitted request, the raw
+  // t3_thread_launch result {projectId,threadId,runId,status,modelSelection} and its own reads.
+  if (local) {
+    const { request, launch } = configuration ?? {};
+    const runs = Array.isArray(configuration?.recentRuns) ? configuration.recentRuns : [];
+    const same = (selection) => selection?.instanceId === provider && selection?.model === model
+      && normalizedOptions(selection?.options) === normalizedOptions(options);
+    compare('launch-request', 'submitted t3_thread_launch request', request ?? undefined,
+      nonempty(request?.clientRequestId) && nonempty(request?.title) && nonempty(request?.projectId));
+    compare('launch-request-selection', { instanceId: provider, model, options }, request?.modelSelection, same(request?.modelSelection));
+    compare('launch-environment', local.environmentId, request?.environmentId);
+    compare('launch-thread', launch?.threadId, thread?.threadId, nonempty(launch?.threadId) && launch.threadId === thread?.threadId);
+    compare('launch-run', launch?.runId, thread?.latestRunId, nonempty(launch?.runId) && launch.runId === thread?.latestRunId
+      && runs.some((run) => run?.runId === launch.runId && nonempty(run?.startedAt)));
+    compare('launch-project', request?.projectId, launch?.projectId, nonempty(request?.projectId) && request.projectId === launch?.projectId
+      && request.projectId === thread?.projectId);
+    compare('launch-title', request?.title, thread?.title);
+    compare('launch-result-selection', { instanceId: provider, model, options }, launch?.modelSelection, same(launch?.modelSelection));
+  }
   if (fleet) {
     for (const [field, expected] of Object.entries(fleet.destination)) compare(field, expected, configuration?.[field]);
     for (const [field, expected] of Object.entries(fleet.fleetBinding)) compare(field, expected, configuration?.fleetBinding?.[field]);
@@ -293,6 +314,9 @@ function plan(argv, io) {
     if (canonical(decision) !== canonical(readJSON(args['--decision']))) hold('driver-decision-mismatch');
     if (decision.disposition !== 'bind') hold(`driver-decision-${decision.disposition}: ${decision.reason}`);
   }
+  if ((decision || (recommendation?.kind === 'intake-plan' && recommendation.selected?.driver)) && role.id !== DRIVER_ROLE) {
+    hold(`driver role: only ${DRIVER_ROLE} takes a mixed driver decision, not ${role.id}`);
+  }
   let resolution = { model: undefined, effortOption: undefined, providerInstanceId: undefined };
   if (!decision && !(recommendation?.kind === 'intake-plan' && recommendation.selected?.driver)) {
     const modelArgs = typeof role.model === 'string' ? ['--model', role.model]
@@ -331,7 +355,8 @@ function plan(argv, io) {
   const legacy = isRetired(role.id) || args['--legacy-run'] ? legacyGrant(args, role.id, payload, { providerInstanceId,
     model, options: Object.fromEntries(options.map(({ id, value }) => [id, value])) }) : null;
   if (args['--verify']) {
-    const verification = verify(readJSON(args['--verify']), providerInstanceId, model, options, fleet);
+    const verification = verify(readJSON(args['--verify']), providerInstanceId, model, options, fleet,
+      decision ? { environmentId: readJSON(args['--driver-facts'])?.environmentId } : undefined);
     emit(verification);
     return verification.mismatches.length ? 2 : 0;
   }
