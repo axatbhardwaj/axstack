@@ -259,11 +259,11 @@ The complete bundle is validated before writes:
 - each preset is a real JSON file with version 1, a non-empty `roles` array,
   the filename's selected identity supplied by the caller, and the same role-ID
   set as its peers;
-- every role has valid preserved fields; `axstack-research-x` and the Grok
-  arena candidate explicitly permit `model: null`;
+- every role has valid preserved fields;
   in each single-provider preset, the unavailable adviser and round-2 seat
-  explicitly permit `model: null`, as do the X research route
-  and the Grok arena candidate;
+  explicitly permit `model: null`;
+- no preset carries the retired `axstack-research-x` or
+  `axstack-arena-candidate-grok` seat;
 - obsolete runtime configuration flags fail before mutation with migration
   guidance.
 
@@ -313,10 +313,14 @@ The paired seats run independently on one brief and the driver reconciles
 their findings.
 
 The mixed checker uses the Claude Sonnet class at low effort, resolved from
-saved capabilities. Mixed `axstack-research-x` uses `grok` with
-`model: null`; T3 resolves its exact model from the first entry for that provider
-in saved capabilities. The single-provider presets configure the checker and
-keep X research as an intentional absence. Their
+saved capabilities. Mixed Neon seats (`axstack-research-web-neon`,
+`axstack-research-code-neon`, `axstack-explore-codebase-neon`, their `-high`
+variants and `axstack-arena-candidate-neon`) bind `antigravity` with the exact
+`gemini-4-neon` model and a `thought_level`; mixed `axstack-author`,
+`axstack-arena-candidate-opus` and `axstack-planner-opus` use Opus high.
+Single-provider presets request none of these mixed seats and configure the
+checker. Upgrading removes the retired Grok seats for new runs, and no new run
+or host readiness check needs the Grok CLI. Their
 unavailable adviser and round-2 seat remain explicit same-provider
 `model: null` roles, which do not make installation unready;
 Align and Spec still hold until both Codex and Claude advisers can return independent
@@ -330,18 +334,20 @@ the affected work. Run helper examples below from trusted cwd `/`, resolving
 reads the saved T3 capabilities catalog below; missing or malformed catalogs hold.
 
 ```text
-bun --no-env-file <installed-axstack>/scripts/resolve-models.js --provider <codex|claude|grok> --capabilities <saved-json> <--class <class>|--model <id|null>> --effort <level> [--exclude <id>]
+bun --no-env-file <installed-axstack>/scripts/resolve-models.js --provider <codex|claude|antigravity> --capabilities <saved-json> <--class <class>|--model <id|null>> --effort <level> [--exclude <id>]
 ```
 
 `--class` resolves a class; `--model` selects an exact ID or an explicitly
 configured null role. `--exclude` can repeat to omit recorded IDs; it grants
 no substitute-model authority. The resolver prints a JSON binding on exit 0
-and reports a resolution hold on exit 1.
+and reports a resolution hold on exit 1. A run pinned before v0.90.0 may still
+pass `--provider grok` for its legacy seat.
 
 A preset model is used as given; class rows resolve to the newest
 matching catalog ID. Resume retains the recorded snapshot without re-resolution.
 Rejection, timeout, quota, and auth failures hold;
-no subscription inference, quota routing, or alternative-model retry applies.
+no subscription inference or alternative-model retry applies, and Antigravity
+quota informs only the one-time mixed intake driver choice.
 Follow [Provider bindings](../skills/axstack/references/t3-runtime.md#preflight-and-binding)
 for fixed provider instances and usage-limit holds.
 
