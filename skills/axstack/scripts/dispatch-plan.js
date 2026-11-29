@@ -244,6 +244,10 @@ function legacyGrant(args, roleId, emitted, binding) {
   const [runRoot, rolesPath, capabilitiesPath, planPath, dispatchPath] = [args['--legacy-run'], args['--roles'],
     args['--capabilities'], args['--legacy-plan'], args['--legacy-dispatch']].map(real);
   const report = json(planPath);
+  // v0.89.0 recorded a workflow only in a No-project artifactScope; a repository dispatch has none.
+  if (report?.artifactScope == null) {
+    hold(`legacy-run: no recorded original workflow for ${roleId}; v0.89.0 repository dispatches need manual reconciliation`);
+  }
   const native = Object.fromEntries(legacyNativeFields.map((field) => [field, emitted[field]]));
   const grant = runRoot ? legacyFromRun({ runRoot, progressText: read(`${runRoot}/progress.md`), roleId,
     kind: args['--kind'], rolesPath, rolesText: read(rolesPath), capabilitiesPath, planPath, report,
