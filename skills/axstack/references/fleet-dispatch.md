@@ -134,8 +134,9 @@ reserve, including unknown quota. Google bindings allow only `gemini-4-neon` wit
 binding holds the start with its cause, and the driver must never switch models.
 A manual thread never launches: a matching binding proceeds, an automatic mismatch
 proceeds with disclosure, and an explicit mismatch or disallowed Google binding
-holds with the exact picker change. A manual explicit choice may be Neon/Opus or an
-executable non-Google model with its advertised effort; one the catalog cannot serve
+holds with the exact picker change. A manual explicit choice may be Neon/Opus (alias or exact
+`gemini-4-neon`/`claude-opus-5-5`, on its named instance when given) or an executable
+non-Google model with its advertised effort; one the catalog cannot serve
 holds with its availability, never an unservable picker target. During a run the driver stays pinned across
 threshold crossings: on confirmed exhaustion pause with progress and child
 identities preserved, then resume on the same pin after reset. Reconcile uncertain
@@ -146,7 +147,9 @@ For a fleet hand-off, each destination uses only its own observation and catalog
 in `driverSelection`, so a missing observation binds Opus there.
 `dispatch-plan --kind launch` binds and verifies the plan-carried binding, not the
 owner role model, and a changed identity holds. For a local authorized start, run
-`driver-select.js` and pass `--driver-facts`, `--decision` and `--now` to dispatch-plan.
+`driver-select.js` and pass `--driver-facts`, `--decision` and `--now` to dispatch-plan; a
+selected-local stay may instead pass its saved stay plan as `--recommendation` on the origin
+catalog. Mixed plans launch only with `--roles` equal to the plan's `roleSnapshot` bytes.
 Only `axstack-owner` takes a driver decision. Verify a local launch with the submitted
 request, the raw `t3_thread_launch` result and the new thread's first run (ordinal 1, started,
 not failed, on the binding); a settings match on another thread holds. These reads prove
