@@ -177,7 +177,7 @@ role.
 
 | Preset | Author | Ordered peer reviewers | Codex / Claude advisers | Auditor |
 | --- | --- | --- | --- | --- |
-| `mixed` | Sol xhigh | Sol high; Opus medium | Astra high / Fable 5.2 high | Sonnet high + Sol high |
+| `mixed` | Opus high | Sol high; Opus medium | Astra high / Fable 5.2 high | Sonnet high + Sol high |
 | `codex-only` | Sol xhigh | Sol high; Luna xhigh | Astra high / unavailable | Luna xhigh + Sol high |
 | `claude-only` | Opus medium | Opus medium; Sonnet medium | unavailable / Fable 5.2 high | Sonnet medium (Sol absent) |
 
@@ -194,7 +194,18 @@ with optional `axstack-research-web-sol` (Sol high), independently on the same
 bounded brief without cross-reading. Both single-provider presets explicitly
 mark the web pair absent and keep their base web researcher. Optional launch
 failures retain fencing and the mixed research provider floor.
-The mixed X route uses Grok.
+Mixed also runs a standing Neon comparison seat beside the incumbents on the
+same brief: `axstack-research-web-neon` and `axstack-research-code-neon` for
+web and code questions, and `axstack-explore-codebase-neon` for each Scout facet.
+They use Medium; the driver picks the `-high` variants before dispatch for a
+materially harder brief. Neon never fills a required Claude or Codex seat,
+and a definitively unavailable Neon seat is recorded absent, never substituted.
+A completed Neon branch can count as a distinct provider where Research requires
+any two. X posts that change an answer are opened by the web readers, cited with
+URL and date and corroborated; unverifiable parts are named.
+The retired Grok seats (`axstack-research-x`, `axstack-arena-candidate-grok`)
+are absent from every preset; only an original run pinned before v0.90.0 resumes
+a pending Grok dispatch from its own snapshot.
 The mixed `axstack-auditor` uses the Sonnet class at high effort without an exact
 model pin; missing model or effort holds without substitution. The mixed
 `axstack-explainer-review` uses Sol high; `axstack-explainer` pins
@@ -235,14 +246,15 @@ The unavailable adviser in each single-provider preset stays explicitly
 `model: null` within that provider's bounds. Installer readiness accepts that
 intentional absence, but Align and Spec hold because both independent receipts
 are required. The mixed checker uses the Claude Sonnet class at low effort,
-resolved from saved capabilities. The X route
-uses `grok` with `model: null` and resolves the exact model from the first
-provider entry in saved T3 capabilities. Missing or
+resolved from saved capabilities. Neon roles bind the exact Antigravity
+`gemini-4-neon` model with a pinned `thought_level`. A pinned pre-v0.90.0
+legacy Grok role still resolves `model: null` from the first Grok entry in its
+saved capabilities. Missing or
 unavailable roles hold only affected work. Requested model, effort, and
 permission values need actual T3 configuration read-back; stored `modeId` is
 neither permission parity nor a sandbox. Rejection, timeout, quota, and auth
-failures hold; no subscription inference, quota
-routing, or alternative retry applies.
+failures hold; no subscription inference or alternative retry applies, and
+Antigravity quota informs only the one-time mixed intake driver choice.
 
 ## T3 runtime boundary
 
@@ -292,7 +304,7 @@ Use `t3_pending_request_read`, then confirm the request is still pending with
 using `t3_pending_request_respond`; a second ask holds.
 Independent review rounds require fresh `delegate_task` calls.
 Only author continuation and an answer to a child's own question use the same child.
-Providers without a question tool (grok) and launched writers keep
+Providers without a question tool (legacy Grok) and launched writers keep
 the `AXSTACK-QUESTION` marker route.
 
 Trust, permission, authentication, and provider safety prompts are holds;
@@ -310,8 +322,11 @@ for explicit ownership transfer.
   Rung 1 or 2 design question it loads `axstack-brainstorm` inline and reuses
   its receipt instead of consulting twice; Align owns the interview.
 - `axstack-brainstorm` validates an approach standalone or inline in the driver,
-  report-only. Every invocation compares independent Astra, Fable 5.2 and Grok
-  candidates, including premise and smallest-change/do-nothing
+  report-only. Every invocation compares independent Astra and Fable 5.2
+  candidates; mixed adds a required fresh Opus High candidate
+  (`axstack-arena-candidate-opus`) and always attempts a Neon High candidate
+  (`axstack-arena-candidate-neon`), disclosing a confirmed Neon absence. Each
+  includes premise and smallest-change/do-nothing
   checks. The driver scores, picks and grafts; Rung 1 uses no judges. At Rung 2,
   `axstack-escalation-fable` judges round 1; disagreement on the base or caller
   re-invocation with the user's rejection triggers fresh Opus/Astra round 2.
@@ -323,6 +338,10 @@ for explicit ownership transfer.
   user-approved revision baseline. Its [shared format](../skills/axstack-spec/references/format.md)
   opens with the human decision brief, groups binding requirements by capability,
   and separates evidence/history. Review checks readability alongside completeness.
+  At mixed repository Spec entry, a non-Opus driver gets a fresh report-only
+  Opus plan (`axstack-planner-opus`) before drafting, and adopts it or records
+  each deviation; an Opus driver refines the plan itself. Tickets consumes the
+  approved plan without another planner. Standalone Brainstorm stops at synthesis.
   Linear through the executor MCP is the
   default only for `defi-com` repositories; GitHub Issues and repository
   Markdown are explicit alternatives and the stores for other repositories.
