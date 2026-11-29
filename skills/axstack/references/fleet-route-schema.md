@@ -89,11 +89,18 @@ acceptance-only message with task/scope/authority/routed marker/grant citation.
 With driverSelection, `selected.driver` is that host's decision and the message adds
 `driverBinding`. A pinned host is checked against exact catalog bytes, not the request
 execution pin. Any non-bind decision excludes its host, and no remaining host holds.
+driverSelection takes effect only for the mixed preset, so single-provider plans keep
+legacy placement and staffing. A selected-local stay checks origin staffing on the origin
+pin and returns `localDriver:{facts,decision}` for a replayed local start through
+`dispatch-plan --driver-facts`, without launch authority.
 Use `dispatch-plan --kind launch --recommendation <plan.json> --fleet-input
 <input.json> --now <same-time> --config-digest <same-pin>` plus role snapshot and
 selected raw catalog and `--role axstack-owner` (or the run's accepted driver role
 with the same exact pins); it replays and checks the complete intake plan before binding
 the role model/options. Never copy plan evidence fields to native launch arguments.
+Immediately before launch, refresh the separately verified destination account read and
+compare its accountRef with the saved one, then launch from the same saved plan and input,
+and hold when the account is changed, missing or stale.
 
 `dispatch-plan --verify` preserves T1's `{thread,task?}` native-read shape. For
 intake launches also save `recentRuns` from the same `t3_thread_read` and the
