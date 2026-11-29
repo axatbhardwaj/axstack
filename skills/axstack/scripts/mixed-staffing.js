@@ -1,17 +1,20 @@
-// Mixed whole-task staffing derived from the run-pinned role snapshot and resolved
-// against one destination's own catalog. No I/O or state.
-import { executable, offered, optionValues } from './t3-catalog.js';
+// Mixed whole-task staffing: requirements come from the run-pinned role snapshot;
+// each destination resolves them with the ordinary dispatch resolver against its own
+// catalog. A destination's own selected role snapshot may add explicit
+// providerInstanceId pins; nothing else may differ. No I/O or state.
+import { offered } from './t3-catalog.js';
+import { resolveModel } from './resolve-models.js';
 
 const record = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const sha256 = (v) => new Bun.CryptoHasher('sha256').update(v).digest('hex');
-const DRIVER = { claude: 'claudeAgent', codex: 'codex' };
-const EFFORT_IDS = ['reasoningEffort', 'effort', 'thought_level'];
 // The accepted mixed preset (r4 §2): Opus High author, independent Sol High reviewer.
 const REQUIRED = {
   author: { id: 'axstack-author', provider: 'claude', model: 'claude-opus-5-5', effort: 'high' },
   reviewer: { id: 'axstack-reviewer-primary', provider: 'codex', modelClass: 'sol', effort: 'high' },
 };
 const ADVISER = /^axstack-(?:advisor-[a-z]+|escalation-[a-z]+)$/;
+// Mirrors dispatch-plan's mode gate: full access, or Claude's bypassPermissions.
+const MODES = { codex: ['full-access'], claude: ['full-access', 'bypassPermissions'] };
 
 // Exact snapshot bytes and digest; malformed or mismatched input is an error.
 export function parseRoleSnapshot(snapshot) {
@@ -24,46 +27,44 @@ export function parseRoleSnapshot(snapshot) {
   return { ...parsed, digest: snapshot.digest };
 }
 
-const versionOf = (id, pattern) => id.match(pattern)[1].split(/[.-]/).map(Number);
-const compare = (a, b) => { for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) - (b[i] ?? 0); return 0; };
-
-// One role -> this host's exact pin: exactly one executable instance of the provider
-// offering the role model (or the newest model of its class) with the role effort advertised.
+// One role -> this host's exact pin through the same resolver and arguments as
+// dispatch-plan (plus the class check), then executable in full access here.
 function resolveRole(catalog, role, serverVersion) {
-  const driverKind = DRIVER[role?.provider];
-  const pattern = typeof role?.model === 'string' ? null : typeof role?.modelClass === 'string' && /^[a-z]+$/.test(role.modelClass)
-    ? (role.provider === 'codex' ? new RegExp(`^gpt-(\\d+(?:\\.\\d+)*)-${role.modelClass}$`) : new RegExp(`^claude-${role.modelClass}-(\\d+-\\d+)$`)) : null;
-  if (!driverKind || (!pattern && typeof role?.model !== 'string')) return null;
-  const candidates = [];
-  for (const p of Array.isArray(catalog?.providers) ? catalog.providers : []) {
-    if (p?.driverKind !== driverKind || !executable(catalog, p.providerInstanceId, 'full-access', serverVersion)) continue;
-    for (const m of Array.isArray(p.models) ? p.models : []) {
-      if (pattern ? pattern.test(m?.id ?? '') : m?.id === role.model) candidates.push({ provider: p, model: m });
-    }
-  }
-  const newest = pattern ? candidates.map((c) => c.model.id).sort((a, b) => compare(versionOf(b, pattern), versionOf(a, pattern)))[0] : role.model;
-  const chosen = candidates.filter((c) => c.model.id === newest);
-  if (chosen.length !== 1) return null;
-  const { provider, model } = chosen[0];
-  const effortId = EFFORT_IDS.find((id) => optionValues(model, id).includes(role.thinkingOptionId));
-  if (!effortId) return null;
-  const pin = { providerInstanceId: provider.providerInstanceId, model: model.id,
-    options: { [effortId]: role.thinkingOptionId }, runtimeMode: 'full-access' };
+  if (!role || !MODES[role.provider]?.includes(role.modeId)) return null;
+  if (Object.hasOwn(role, 'providerInstanceId') && (typeof role.providerInstanceId !== 'string' || !role.providerInstanceId.trim())) return null;
+  let r;
+  try {
+    r = resolveModel(catalog, { provider: role.provider, effort: role.thinkingOptionId, excluded: [],
+      ...(typeof role.model === 'string' ? { model: role.model } : {}),
+      ...(typeof role.modelClass === 'string' ? { class: role.modelClass } : {}),
+      ...(Object.hasOwn(role, 'providerInstanceId') ? { instance: role.providerInstanceId } : {}) });
+  } catch { return null; }
+  const pin = { providerInstanceId: r.providerInstanceId, model: r.model,
+    options: { [r.effortOption.id]: r.effortOption.value }, runtimeMode: 'full-access' };
   return offered(catalog, pin, serverVersion) ? pin : null;
 }
 
 const fits = (role, required) => role?.provider === required.provider && role.thinkingOptionId === required.effort
   && (required.model ? role.model === required.model : role.modelClass === required.modelClass);
-// A historical global pin may restate a host pin (instance aside), never weaken it.
+// A historical global pin may restate a host pin's model and options, never weaken
+// them, and never chooses the instance.
 const restates = (pin, global) => global === undefined || (record(global) && global.model === pin.model
   && record(global.options) && JSON.stringify(Object.entries(global.options).sort()) === JSON.stringify(Object.entries(pin.options).sort()));
+const withoutPins = (roles) => JSON.stringify(roles.map(({ providerInstanceId, ...rest }) => rest));
 
-// Returns { state: pass|fail|unknown, evidence } for one destination.
-export function mixedStaffing(snapshot, staffing, catalog, serverVersion) {
+// Returns { state: pass|fail|unknown, evidence } for one destination. `own` is that
+// destination's selected role snapshot, if supplied; it must match the run roles
+// except for providerInstanceId. Without it, run-pinned instance metadata is dropped
+// and the canonical instances bind.
+export function mixedStaffing(snapshot, staffing, catalog, serverVersion, own = null) {
   if (!snapshot) return { state: 'unknown', evidence: { reason: 'role-snapshot-missing' } };
-  const evidence = { roleSnapshotDigest: snapshot.digest, preset: snapshot.preset ?? null };
-  const role = (id) => { const r = snapshot.roles.filter((v) => v?.id === id); return r.length === 1 ? r[0] : null; };
-  if (snapshot.preset !== 'mixed') return { state: 'fail', evidence: { ...evidence, reason: 'role-snapshot-not-mixed' } };
+  const evidence = { roleSnapshotDigest: snapshot.digest, destinationRoleSnapshotDigest: own?.digest ?? null, preset: snapshot.preset ?? null };
+  if (snapshot.preset !== 'mixed' || (own && own.preset !== 'mixed')) return { state: 'fail', evidence: { ...evidence, reason: 'role-snapshot-not-mixed' } };
+  if (own && withoutPins(own.roles) !== withoutPins(snapshot.roles)) {
+    return { state: 'fail', evidence: { ...evidence, reason: 'destination-roles-differ' } };
+  }
+  const roles = own ? own.roles : snapshot.roles.map(({ providerInstanceId, ...rest }) => rest);
+  const role = (id) => { const r = roles.filter((v) => v?.id === id); return r.length === 1 ? r[0] : null; };
   for (const [name, required] of Object.entries(REQUIRED)) {
     if (!fits(role(required.id), required)) return { state: 'fail', evidence: { ...evidence, reason: `${name}-role-not-accepted` } };
   }
