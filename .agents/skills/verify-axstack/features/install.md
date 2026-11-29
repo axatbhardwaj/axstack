@@ -36,6 +36,11 @@ reinstalls after validated null/stale legacy metadata, checking explicit-preset
 role selection and inert provenance preservation. It also exercises the real mixed
 bundle through its installed dispatch helper, verifying Sol high/full-access for
 all six rebound seats and UI verifier holds when its model or effort is missing.
+Upgrade/rollback keeper: `tests/installer/neon-upgrade-rollback.test.js` installs
+v0.89.0 from local Git history with its own CLI, upgrades to the candidate and
+rolls back. It checks the exact Neon/Opus seats, retired Grok IDs, unchanged
+in-flight snapshots and the prior intake plan. A shallow checkout skips it, so
+the recipe requires full history and rejects that skip.
 Preset-validation fixtures allow the mixed Scout Sol seat ID
 (`axstack-explore-codebase-terra`) to replace Luna and reject other role-ID
 mismatches. Verify the written snapshot uses the actual preset IDs, not the
@@ -81,9 +86,13 @@ if (installed.version !== 1 || installed.preset !== process.env.PRESET ||
 ROUTING_STATUS=0
 bun run test tests/installer/installed-preset-routing.test.js \
   tests/installer/preset-bundle-validation.test.js tests/installer/preset-selection.test.js \
+  tests/installer/neon-upgrade-rollback.test.js \
   > "$EVIDENCE/install-routing.log" 2>&1 || ROUTING_STATUS=$?
 printf '%s\n' "$ROUTING_STATUS" > "$EVIDENCE/install-routing-exit.txt"
 test "$ROUTING_STATUS" -eq 0
+if grep -q 'neon-upgrade-rollback: skipped' "$EVIDENCE/install-routing.log"; then
+  echo 'rollback acceptance skipped: fetch full Git history' >&2; exit 1
+fi
 doctor > "$EVIDENCE/install-fleet-doctor.log" 2>&1
 bun run test tests/installer/fleet-instructions.test.js tests/installer/instructions.test.js \
   tests/workflows/host-bound-intake.test.js \
