@@ -75,6 +75,25 @@ describe('preset bundle validation', () => {
     await expect(validateBundle(bundle, 'mixed')).rejects.toThrow(/identical.*id/i);
   });
 
+  test('admits mixed-only Neon and Opus seats only in the mixed preset', async () => {
+    const root = makeTempRoot('axstack-mixed-only-preset-bundle-');
+    const shared = profile('axstack-driver');
+    const neon = { id: 'axstack-research-web-neon', name: 'Neon web', provider: 'antigravity',
+      model: 'gemini-4-neon', thinkingOptionId: 'medium' };
+    const planner = { ...profile('axstack-planner-opus', 'claude'), model: 'claude-opus-5-5' };
+    const bundle = writeFixtureBundle(root, {
+      presets: { mixed: [shared, neon, planner], 'codex-only': [shared], 'claude-only': [shared] },
+    });
+    const validated = await validateBundle(bundle, 'mixed');
+    expect(validated.bundleRoles).toEqual([shared, neon, planner]);
+    expect(validated.readiness).toEqual({ ready: true, gaps: [] });
+
+    // A single-provider preset can never carry a mixed-only seat.
+    writeFileSync(join(bundle, 'profiles', 'presets', 'claude-only.json'),
+      JSON.stringify({ version: 1, roles: [shared, planner] }));
+    await expect(validateBundle(bundle, 'mixed')).rejects.toThrow(/identical.*id/i);
+  });
+
   test('rejects malformed, misnamed, empty, and non-file preset payloads', async () => {
     const cases = [
       ['malformed JSON', (path) => writeFileSync(path, '{ nope'), /valid JSON/i],
