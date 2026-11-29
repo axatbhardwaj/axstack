@@ -7,7 +7,9 @@ const OPUS = { driverKind: 'claudeAgent', model: 'claude-opus-5-5', optionId: 'e
 const NEON_LEVELS = ['medium', 'high'];
 const NEON_MEMBER = 'Gemini 4 Neon';
 const MAX_AGE_MS = 300000;
-const WINDOWS = { fiveHour: { window: '5h', durationMs: 18000000 }, weekly: { window: 'weekly', durationMs: 604800000 } };
+// Each Neon window must be its paired Gemini bucket ID, never another group's bucket.
+const WINDOWS = { fiveHour: { window: '5h', id: 'gemini-5h', durationMs: 18000000 },
+  weekly: { window: 'weekly', id: 'gemini-weekly', durationMs: 604800000 } };
 const ENTRIES = ['new-thread', 'fleet', 'manual', 'resume'];
 const REF = /^sha256:[a-f0-9]{64}$/;
 
@@ -44,10 +46,11 @@ export function readUsage(usage, expected, now) {
   const known = Object.values(WINDOWS).map((w) => w.window);
   if (!Array.isArray(g.buckets) || g.buckets.some((b) => !known.includes(b?.window))) return both('unknown', 'bucket-shape');
   const result = { group: g.name ?? null };
-  for (const [key, { window, durationMs }] of Object.entries(WINDOWS)) {
+  for (const [key, { window, id, durationMs }] of Object.entries(WINDOWS)) {
     const matches = g.buckets.filter((b) => b.window === window);
     if (matches.length !== 1) { result[key] = unusable('unknown', matches.length ? 'duplicate-bucket' : 'missing-bucket'); continue; }
     const b = matches[0];
+    if (b.id !== id) { result[key] = unusable('fail', 'bucket-id-mismatch'); continue; }
     const fraction = b.remaining_fraction;
     const reset = typeof b.reset_time === 'string' ? Date.parse(b.reset_time) : Number.NaN;
     if (typeof fraction !== 'number' || !Number.isFinite(fraction) || fraction < 0 || fraction > 1) result[key] = unusable('fail', 'malformed-fraction');
@@ -62,9 +65,11 @@ export function readUsage(usage, expected, now) {
   return result;
 }
 
-// Two separately observed sanitized refs: the quota read's account and the
-// account serving the T3 provider instance. Host, binary or auth method never count.
-export function verifyIdentity(identity, expected, capturedAt) {
+// Two separately observed sanitized refs: the quota read's account (stamped with
+// the same capturedAt as the usage read) and an independent read of the account
+// serving the T3 provider instance, stamped observedAt by its caller and fresh
+// within MAX_AGE_MS of now. Host, binary, auth method or an evidence label never count.
+export function verifyIdentity(identity, expected, capturedAt, now) {
   if (!record(identity)) return term('account-identity', 'unknown', null);
   if (identity.environmentId !== expected.environmentId || identity.providerInstanceId !== expected.providerInstanceId) {
     return term('account-identity', 'fail', { reason: 'identity-destination-mismatch' });
@@ -73,6 +78,10 @@ export function verifyIdentity(identity, expected, capturedAt) {
   const { quota, dispatch } = identity;
   const evidence = { quota: side(quota) ? quota.accountRef : null, dispatch: side(dispatch) ? dispatch.accountRef : null };
   if (!side(quota) || !side(dispatch)) return term('account-identity', 'unknown', { ...evidence, reason: 'identity-unverified' });
+  const seen = dispatch.observedAt;
+  if (seen === undefined) return term('account-identity', 'unknown', { ...evidence, reason: 'dispatch-observation-missing' });
+  if (!time(seen) || seen > now) return term('account-identity', 'fail', { ...evidence, reason: 'dispatch-observation-time' });
+  if (now - seen > MAX_AGE_MS) return term('account-identity', 'unknown', { ...evidence, reason: 'dispatch-observation-stale' });
   if (quota.capturedAt !== capturedAt) return term('account-identity', 'fail', { ...evidence, reason: 'identity-from-other-read' });
   if (quota.accountRef !== dispatch.accountRef) return term('account-identity', 'fail', { ...evidence, reason: 'account-mismatch' });
   return term('account-identity', 'pass', evidence);
@@ -99,8 +108,7 @@ function resolveBinding(catalog, pin, level) {
   const p = providers[0];
   if (Array.isArray(p.runtimeModes) && !p.runtimeModes.includes('full-access')) return null;
   const option = (p.models.find((m) => m.id === pin.model).options ?? []).find((o) => o?.id === pin.optionId);
-  const values = option?.values ?? option?.options?.map((v) => v?.id) ?? [];
-  if (!values.includes(level)) return null;
+  if (!optionValues({ options: option ? [option] : [] }, pin.optionId).includes(level)) return null;
   return { providerInstanceId: p.providerInstanceId, model: pin.model, options: { [pin.optionId]: level }, runtimeMode: 'full-access' };
 }
 
@@ -112,6 +120,7 @@ function validate(f) {
   if (!record(f) || f.schemaVersion !== 1 || f.kind !== 'driver-selection') fail('schema-version: facts');
   if (!text(f.preset) || !ENTRIES.includes(f.entry) || !text(f.environmentId)) fail('facts-schema');
   if (f.explicit !== undefined && (!record(f.explicit) || !text(f.explicit.model)
+    || Object.keys(f.explicit).some((k) => !['model', 'effort'].includes(k))
     || (f.explicit.effort !== undefined && !text(f.explicit.effort)))) fail('explicit-schema');
   if (f.pilot !== undefined && (!record(f.pilot) || !text(f.pilot.grantCitation))) fail('pilot-schema');
   if (f.exhaustion !== undefined && (!Array.isArray(f.exhaustion)
@@ -121,19 +130,33 @@ function validate(f) {
     || !f.run.children.every((c) => record(c) && text(c.threadId) && text(c.state)))) fail('run-schema');
 }
 
+// Returns a driver, or the hold reason for an explicit request that cannot bind.
 function explicitDriver(explicit) {
-  if (explicit.model === 'opus') return 'opus-high';
-  const level = explicit.effort ?? 'medium';
-  return explicit.model === 'neon' && NEON_LEVELS.includes(level) ? `neon-${level}` : null;
+  if (explicit.model === 'opus') return [undefined, 'high'].includes(explicit.effort) ? { driver: 'opus-high' } : { hold: 'unsupported-explicit-binding' };
+  if (explicit.model === 'neon') {
+    const level = explicit.effort ?? 'medium';
+    return NEON_LEVELS.includes(level) ? { driver: `neon-${level}` } : { hold: 'disallowed-google-binding' };
+  }
+  return { hold: /gemini|neon/i.test(explicit.model) ? 'disallowed-google-binding' : 'unsupported-explicit-binding' };
 }
 
-// Google bindings allow only plain Neon at medium/high; others must be in the catalog.
+const optionValues = (model, id) => {
+  const option = (Array.isArray(model?.options) ? model.options : []).find((o) => o?.id === id);
+  return option?.values ?? option?.options?.map((v) => v?.id) ?? [];
+};
+
+// A Google binding is allowed only as plain Neon medium/high on exactly its
+// Antigravity instance, which must offer that model and level. Others must be in the catalog.
 function allowedCurrent(catalog, b) {
-  const p = Array.isArray(catalog?.providers) ? catalog.providers.find((v) => v?.providerInstanceId === b?.providerInstanceId) : null;
-  if (p?.driverKind === NEON.driverKind || b?.model?.startsWith?.('gemini')) {
-    return b.model === NEON.model && NEON_LEVELS.includes(b.options?.[NEON.optionId]) && p ? 'allowed' : 'google-disallowed';
+  const providers = Array.isArray(catalog?.providers) ? catalog.providers.filter((v) => v?.providerInstanceId === b?.providerInstanceId) : [];
+  const p = providers.length === 1 ? providers[0] : null;
+  const model = Array.isArray(p?.models) ? p.models.find((m) => m?.id === b?.model) : null;
+  if (p?.driverKind === NEON.driverKind || /gemini|neon/i.test(String(b?.model))) {
+    const level = b?.options?.[NEON.optionId];
+    return p?.driverKind === NEON.driverKind && b.model === NEON.model && model && NEON_LEVELS.includes(level)
+      && Object.keys(b.options).length === 1 && optionValues(model, NEON.optionId).includes(level) ? 'allowed' : 'google-disallowed';
   }
-  return p && Array.isArray(p.models) && p.models.some((m) => m?.id === b?.model) ? 'allowed' : 'unavailable';
+  return model ? 'allowed' : 'unavailable';
 }
 
 export function selectDriver(facts, catalogText, now) {
@@ -147,7 +170,7 @@ export function selectDriver(facts, catalogText, now) {
   if (neonInstance.length === 1) expected.providerInstanceId = neonInstance[0].providerInstanceId;
   const usage = readUsage(facts.usage, expected, now);
   const windows = { fiveHour: usage.fiveHour, weekly: usage.weekly };
-  const identity = verifyIdentity(facts.identity, expected, facts.usage?.capture?.capturedAt);
+  const identity = verifyIdentity(facts.identity, expected, facts.usage?.capture?.capturedAt, now);
   const terms = [
     ...Object.entries(windows).map(([k, w]) => term(`quota-${k}`, w.state, { reason: w.reason, remainingFraction: w.remainingFraction, resetTime: w.resetTime })),
     identity, term('activation', activation.state === 'active' ? 'pass' : 'n/a', activation),
@@ -163,19 +186,28 @@ export function selectDriver(facts, catalogText, now) {
     counts: Object.fromEntries(['pass', 'fail', 'unknown', 'n/a'].map((s) => [s, terms.filter((t) => t.state === s).length])),
   });
   if (facts.preset !== 'mixed') return out('legacy', 'preset-not-mixed');
+  // Confirmed exhaustion of the binding actually in use: a provider fact for its
+  // instance, or an account-verified zero window when it is Neon.
+  const verifiedZero = identity.state === 'pass' && Object.values(windows).some((w) => w.state === 'pass' && w.remainingFraction === 0);
+  const exhaustion = (b, extra = []) => {
+    const found = [...extra, ...(facts.exhaustion ?? []).filter((e) => e.providerInstanceId === b.providerInstanceId)];
+    if (!found.length && !(b.model === NEON.model && verifiedZero)) return false;
+    terms.push(term('driver-exhaustion', 'fail', found.length ? found : 'account-verified zero remaining'));
+    return true;
+  };
   if (facts.entry === 'resume') {
     const { binding, children } = facts.run;
     if (allowedCurrent(catalog, binding) !== 'allowed') return out('hold', 'pinned-binding-unavailable', null, null, { children });
     if (children.some((c) => c.state === 'uncertain')) return out('hold', 'reconcile-children', null, binding, { children });
-    if (record(facts.run.exhaustion) && text(facts.run.exhaustion.evidence)) {
-      return out('pause', 'driver-exhausted-paused', null, binding, { children });
-    }
+    const own = record(facts.run.exhaustion) && text(facts.run.exhaustion.evidence) ? [facts.run.exhaustion] : [];
+    if (exhaustion(binding, own)) return out('pause', 'driver-exhausted-paused', null, binding, { children });
     return out('resume', 'pinned-driver', null, binding, { children });
   }
-  let driver; let reason;
+  let driver = null; let reason;
   if (facts.explicit) {
-    driver = explicitDriver(facts.explicit);
-    reason = driver && `explicit-${driver.split('-')[0]}`;
+    const chosen = explicitDriver(facts.explicit);
+    if (chosen.hold) reason = chosen.hold;
+    else { driver = chosen.driver; reason = `explicit-${driver.split('-')[0]}`; }
   } else if (recommended === 'neon-medium') {
     driver = pilot === 'held' ? 'opus-high' : 'neon-medium';
     reason = { active: 'automatic-neon', pilot: 'automatic-neon-pilot', held: 'automatic-neon-held' }[pilot];
@@ -183,33 +215,35 @@ export function selectDriver(facts, catalogText, now) {
     driver = 'opus-high';
     reason = !known ? 'quota-unknown' : !reserve ? 'quota-below-reserve' : 'account-unverified';
   }
-  const recommendedBinding = resolveBinding(catalog, ...target(facts.explicit ? (driver ?? recommended) : driver));
+  const binding = resolveBinding(catalog, ...target(driver ?? recommended));
   if (facts.entry === 'manual') {
     const current = facts.manual.current;
     const allowed = allowedCurrent(catalog, current);
-    const to = recommendedBinding;
-    if (allowed === 'google-disallowed' || !driver) return out('hold', 'disallowed-google-binding', driver, null, { pickerChange: { from: current, to } });
-    if (allowed !== 'allowed') return out('hold', 'manual-binding-unavailable', driver, null, { pickerChange: { from: current, to } });
-    if (same(current, to)) return out('proceed', 'manual-match', driver, current);
-    if (facts.explicit) return out('hold', 'manual-explicit-mismatch', driver, null, { pickerChange: { from: current, to } });
-    return out('proceed', 'manual-automatic-mismatch', driver, current, { disclosure: { current, recommended: to } });
+    const change = { pickerChange: { from: current, to: binding } };
+    if (allowed === 'google-disallowed') return out('hold', 'disallowed-google-binding', driver, null, change);
+    if (!driver) return out('hold', reason, driver, null, change);
+    if (allowed !== 'allowed') return out('hold', 'manual-binding-unavailable', driver, null, change);
+    const matches = same(current, binding);
+    if (!matches && facts.explicit) return out('hold', 'manual-explicit-mismatch', driver, null, change);
+    if (exhaustion(current)) return out('hold', 'driver-exhausted', driver, null, change);
+    if (matches) return out('proceed', 'manual-match', driver, current);
+    return out('proceed', 'manual-automatic-mismatch', driver, current, { disclosure: { current, recommended: binding } });
   }
-  if (!driver) return out('hold', 'disallowed-google-binding');
-  const binding = recommendedBinding;
+  if (!driver) return out('hold', reason);
   terms.push(term('driver-catalog', binding ? 'pass' : 'fail', { driver, binding }));
   if (!binding) return out('hold', 'driver-unavailable', driver);
-  const verifiedZero = identity.state === 'pass' && Object.values(windows).some((w) => w.state === 'pass' && w.remainingFraction === 0);
-  const exhausted = (facts.exhaustion ?? []).filter((e) => e.providerInstanceId === binding.providerInstanceId);
-  if (exhausted.length || (driver.startsWith('neon') && verifiedZero)) {
-    terms.push(term('driver-exhaustion', 'fail', exhausted.length ? exhausted : 'account-verified zero remaining'));
-    return out('hold', 'driver-exhausted', driver);
-  }
+  if (exhaustion(binding)) return out('hold', 'driver-exhausted', driver);
   return out('bind', reason, driver, binding);
 }
 
 const help = `Usage: bun driver-select.js --facts <driver-selection.json> --capabilities <catalog.json> --now <epoch-ms>
 
 --facts         Saved schema-1 driver-selection facts (sanitized usage capture, identity refs, entry)
+                usage.capture.capturedAt: caller-stamped epoch-ms of the agy /usage read;
+                identity.quota.capturedAt must equal it. identity.dispatch is a separate
+                read of the account serving the T3 instance: sha256 accountRef plus its own
+                caller-stamped observedAt. Both reads must be <= --now and at most 5 min old;
+                missing or stale is unknown, future or malformed fails. Labels never verify.
 --capabilities  Exact saved orchestrator_capabilities bytes for that destination
 --now           Required nonnegative integer evaluation time; no ambient clock
 --help          Show this interface
