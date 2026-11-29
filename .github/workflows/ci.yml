@@ -29,4 +29,7 @@ jobs:
       - run: bun run lint
       - run: bun run typecheck
       - run: bun test
+        # Upgrade/rollback acceptance fails here, not in the shallow publish job, without prior history.
+        env:
+          AXSTACK_REQUIRE_PRIOR_RELEASE: '1'
       - run: bun pm pack --dry-run
