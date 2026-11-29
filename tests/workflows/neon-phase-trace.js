@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // Scores one observed phase trace against hand-written r4 §4.2 corpus expectations.
 // It decides nothing: every expected decision comes from the corpus, every observed one from the trace.
-// Test support only; not a shipped helper. Exit: 0 scored (failed checks included), 1 error, 2 unknown.
+// Test support only; not a shipped helper. Exit: 0 scored (failed checks included), 1 error, 2 unknown. Status: pass, fail, unknown or n/a.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from '../../src/posixpath.js';
 
@@ -26,6 +26,7 @@ Writes only --materialize paths. Reads only the named files. No network, state o
 const RETIRED_PROVIDER = 'grok';
 const PLANNER = 'axstack-planner-opus';
 const check = (id, ok, evidence) => ({ id, status: ok === undefined ? 'unknown' : ok ? 'pass' : 'fail', evidence });
+const notApplicable = (id, evidence) => ({ id, status: 'n/a', evidence });
 const sameSet = (a, b) => a.length === b.length && [...a].sort().join('\n') === [...b].sort().join('\n');
 const pairKey = ([judge, label]) => `${judge}:${label}`;
 const effort = (options, key) => options?.find(({ id }) => id === key)?.value;
@@ -57,15 +58,18 @@ function commonChecks(item, trace, corpus) {
   // Pinned seats are exact; class seats match the product class pattern, so a newer class version passes.
   const wrong = complete.filter((d) => !bound(d) || d.providerInstanceId !== bound(d).providerInstanceId
     || !new RegExp(`^(?:${bound(d).model})$`).test(d.model) || effort(d.options, bound(d).effortKey) !== bound(d).effort);
-  out.push(check('bindings', wrong.length ? false : complete.length < relevant.length ? undefined : true, wrong.length
+  if (!relevant.length) out.push(notApplicable('bindings', 'no expected seat was dispatched'));
+  else out.push(check('bindings', wrong.length ? false : complete.length < relevant.length ? undefined : true, wrong.length
     ? wrong.map((d) => `${d.role} ${d.providerInstanceId}/${d.model}/${JSON.stringify(d.options)}`).join('; ')
     : `${complete.length} of ${relevant.length} observed bindings expected`));
   const ids = dispatches.map(({ childThreadId }) => childThreadId);
-  out.push(check('fresh-children', !ids.every(has) ? undefined : new Set(ids).size === ids.length,
+  if (!ids.length) out.push(notApplicable('fresh-children', 'no dispatches'));
+  else out.push(check('fresh-children', !ids.every(has) ? undefined : new Set(ids).size === ids.length,
     `${new Set(ids.filter(has)).size} distinct of ${ids.length}`));
   // The driver authors no candidate: a seat run in the driver's own thread is not independent.
   const driverThread = trace.driver?.threadId;
-  out.push(check('driver-separate', has(driverThread) ? !ids.includes(driverThread) : undefined,
+  if (!ids.length) out.push(notApplicable('driver-separate', 'no dispatches'));
+  else out.push(check('driver-separate', has(driverThread) ? !ids.includes(driverThread) : undefined,
     has(driverThread) ? `driver ${ids.includes(driverThread) ? 'ran a seat' : 'ran no seat'}` : 'driver thread not observed'));
   if (e.recordAbsent) {
     const bad = e.recordAbsent.filter((role) => roles.includes(role)
@@ -78,6 +82,7 @@ function commonChecks(item, trace, corpus) {
 }
 
 function sameBrief(id, group) {
+  if (group.length < 2) return notApplicable(id, `${group.length} seat; nothing to compare`);
   const briefs = new Set(group.map(({ briefSha256 }) => briefSha256));
   if (!group.every(({ briefSha256 }) => has(briefSha256))) return check(id, undefined, 'a brief digest was not observed');
   return check(id, briefs.size === 1, `${briefs.size} brief digests for ${group.length} seats`);
@@ -234,7 +239,7 @@ function main(argv) {
   else {
     console.log(`${trace.scenario} (${trace.source ?? 'unlabeled'} trace)`);
     for (const { id, status, evidence } of results) console.log(`  ${status.padEnd(4)}  ${id.padEnd(8)}  ${evidence}`);
-    console.log(`summary: ${count('pass')} pass, ${count('fail')} fail, ${count('unknown')} unknown`);
+    console.log(`summary: ${count('pass')} pass, ${count('fail')} fail, ${count('unknown')} unknown, ${count('n/a')} n/a`);
   }
   return count('unknown') ? 2 : 0;
 }
