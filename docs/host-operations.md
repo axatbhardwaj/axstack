@@ -326,3 +326,10 @@ separately. Record iosatellite provisioning and closed-lid verification separate
 Under recorded rollback authority, drain or cancel the workflow, reconcile
 outstanding host actions, then restore the explicitly chosen earlier release
 through the manual installer and verify those same receipts.
+
+Before restoring a release older than v0.90.0, drain or hold every run with a
+pending Neon or other mixed-only seat dispatch: let it finish first, or record it
+held with its exact pin. The earlier helpers cannot resolve those pins and hold
+them, and new runs then use the earlier preset. Resume a held run only on the same
+pin after reinstalling a release that serves it. Never rebind or substitute its
+model. Keep its role snapshot, receipts and original request identities unchanged.
