@@ -27,3 +27,21 @@ test('workflow docs name Opus high as the mixed author and the Neon seats', () =
 test('concepts bind Neon to the exact Antigravity model', () => {
   expect(read('docs/concepts.md')).toMatch(/`antigravity`[^.]*`gemini-4-neon`[^.]*`thought_level`/);
 });
+
+// Repository verification recipes must exercise the new cross-package fixtures, not mis-test the roles.
+const recipe = (name) => read(`.agents/skills/verify-axstack/features/${name}.md`);
+test('install recipe runs upgrade/rollback acceptance and refuses its history skip', () => {
+  const install = recipe('install');
+  expect(install).toContain('tests/installer/neon-upgrade-rollback.test.js');
+  expect(install).toMatch(/grep[^\n]*neon-upgrade-rollback: skipped/);
+});
+
+test('dispatch recipe covers Antigravity and legacy-only Grok dispatch', () => {
+  const dispatch = recipe('dispatch');
+  for (const path of ['tests/workflows/legacy-local-dispatch.test.js', 'tests/workflows/fleet-scope-legacy.test.js']) {
+    expect(dispatch, path).toContain(path);
+  }
+  expect(dispatch).not.toMatch(/accepts only Codex, Claude and Grok/);
+  const active = sentences(dispatch).filter((s) => /grok/i.test(s) && !legacyOnly.test(s));
+  expect(active).toEqual([]);
+});
