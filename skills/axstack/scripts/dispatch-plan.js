@@ -77,13 +77,16 @@ and --verify use that exact binding; only a bind decision emits a launch payload
 The driver field is evidence only, never a native argument.
 Driver intake launches emit environmentId/projectId, delegatedFrom (including title),
 clientRequestId, title and an acceptance-only message from the checked intake plan.
-Driver --verify additionally uses native thread.title/projectId/latestRunId and
-recentRuns from t3_thread_read (runId and nonempty startedAt); missing stays unknown.
+Driver --verify additionally uses native thread.title/projectId and recentRuns from
+t3_thread_read (T3 0.1.13 rows: runId, ordinal, status, providerInstanceId, model, executedModel,
+startedAt). The launch's first run must be ordinal 1, started and not failed, on the binding
+(instance, model, any executedModel), with no later run on another binding; a saved raw launch
+result names that run. A null executedModel reports execution unknown without holding.
 Only axstack-owner takes a driver decision (local or plan-carried); other roles hold.
-Local driver --verify also needs request (the submitted t3_thread_launch request),
-launch (its raw result {projectId,threadId,runId,status,modelSelection}) and recentRuns:
-request environment = the observed facts environment, launch threadId/runId = the
-verified thread and its started first run, project and title joined from the request.
+Local driver --verify also needs request (the submitted t3_thread_launch request, full-access),
+launch (its raw result {projectId,threadId,runId,status,modelSelection}, not failed) and
+recentRuns: request environment = the observed facts environment, launch threadId/runId = the
+verified thread and its first run, project and title joined from the request.
 Thread and configure reads prove settings, not provider execution.
 Terms report pass/fail/unknown/n/a with evidence; never an authority verdict.
 Exit codes: 0 ok, 1 error, 2 hold (including incomplete read-back).
