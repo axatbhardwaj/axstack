@@ -72,17 +72,28 @@ test('installed Arena and delivery phases can hand off the checked report design
     expect(loadsDesignHandoff(replaceDirective(`Never ${equivalent}`))).toBe(false);
     expect(loadsDesignHandoff(replaceDirective(equivalent))).toBe(true);
   }
-  expect(readFileSync(`${skills}/axstack/references/axiomatic-design.md`, 'utf8').trim().length).toBeGreaterThan(0);
-
   const brainstorm = readFileSync(`${skills}/axstack-brainstorm/SKILL.md`, 'utf8');
   expect(loadedReferences(brainstorm)).toContain('references/arena.md');
-  const arena = readFileSync(`${skills}/axstack-brainstorm/references/arena.md`, 'utf8');
-  expect(arena.replace(/\s+/g, ' ')).toMatch(/design-matrix\.js`? --input/);
-  const helper = `${skills}/axstack/scripts/design-matrix.js`;
+  const arenaPath = `${skills}/axstack-brainstorm/references/arena.md`;
+  const arena = readFileSync(arenaPath, 'utf8');
+  const checkerLink = arena.match(/\[[^\]]+\]\(([^)\s]*\/design-matrix\.js)\)/)?.[1];
+  expect(checkerLink).toBeDefined();
+  const helper = Bun.fileURLToPath(new URL(checkerLink, Bun.pathToFileURL(arenaPath)));
+  expect(helper).toBe(`${skills}/axstack/scripts/design-matrix.js`);
   const approval = `${scratch}/approval.md`;
   const approvalBytes = report('uncoupled', false);
   writeFileSync(approval, approvalBytes);
   const check = (input) => JSON.parse(run([bun, '--no-env-file', helper, '--input', input], scratch));
+  const fact = (receipt, id, split = 'report') =>
+    receipt.terms.find((term) => term.id === id && term.split === split);
+
+  const phaseExample = check(`${skills}/axstack/references/axiomatic-design.md`);
+  expect(fact(phaseExample, 'classification', 'calculation')).toMatchObject({
+    status: 'pass', evidence: { value: 'ordered' },
+  });
+  expect(fact(phaseExample, 'claim', 'display')).toMatchObject({
+    status: 'pass', evidence: { declared: 'coupled', computed: 'coupled' },
+  });
 
   const baseline = check(approval);
   expect(baseline.documentSha256).toBe(digest(approvalBytes));
@@ -99,15 +110,21 @@ test('installed Arena and delivery phases can hand off the checked report design
   expect(graft.documentSha256).toBe(digest(graftBytes));
   expect(graft.documentSha256).not.toBe(baseline.documentSha256);
   expect(graft.helperVersion).toBe(baseline.helperVersion);
-  const claim = (receipt) => receipt.terms.find((term) => term.id === 'claim' && term.split === 'report');
-  expect(claim(baseline)).toMatchObject({ status: 'pass' });
-  expect(claim(graft)).toMatchObject({ status: 'fail' });
+  expect(fact(baseline, 'claim')).toMatchObject({ status: 'pass', evidence: { computed: 'uncoupled' } });
+  expect(fact(graft, 'claim')).toMatchObject({
+    status: 'fail', evidence: { declared: 'uncoupled', computed: 'coupled' },
+  });
 
   const coupledBytes = report('coupled', true);
   writeFileSync(synthesis, coupledBytes);
   const coupled = check(synthesis);
   expect(coupled.documentSha256).toBe(digest(coupledBytes));
-  expect(claim(coupled)).toMatchObject({ status: 'pass' });
+  expect(fact(coupled, 'claim')).toMatchObject({
+    status: 'pass', evidence: { declared: 'coupled', computed: 'coupled' },
+  });
+  const cycle = fact(coupled, 'classification').evidence.cycle;
+  expect(cycle[0]).toBe(cycle.at(-1));
+  expect(new Set(cycle.slice(0, -1))).toEqual(new Set(['total', 'precision']));
   expect(readFileSync(approval, 'utf8')).toBe(approvalBytes);
   expect(readFileSync(receiptPath, 'utf8')).toBe(receiptBytes);
-});
+}, 15_000);
