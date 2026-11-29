@@ -85,8 +85,12 @@ Legacy Grok resolution is kept only for a run pinned before v0.90.0. Run
 to verify unsupported-provider holds, saved bindings and readback mismatches.
 Run `bun run test tests/workflows/legacy-local-dispatch.test.js tests/workflows/fleet-scope-legacy.test.js`
 to verify that a fresh local or No-project plan from a copied old snapshot holds
-for both retired IDs, while the original run's record (snapshot digest, binding,
-pending clientRequestId) resumes it and each mutated record holds with no plan.
+for both retired IDs. Only the original run resumes, joined to its saved requested
+arguments (named once on Pending by ID or pointer, role-labelled title, pinned
+target), and the plan reuses that clientRequestId; each mutated record holds.
+Run `bun run test tests/workflows/dispatch-plan/configure-readback.test.js` to verify
+that an unmodified `t3_thread_configure` envelope supplies driver options only for
+its own thread.
 Run `bun run test tests/workflows/research-web.test.js` to exercise mixed
 Sol high web dispatch/readback and both provider-bounded explicit absences.
 The resolver suite also proves the mixed tracker checker resolves to Claude
