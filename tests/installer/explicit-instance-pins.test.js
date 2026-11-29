@@ -171,11 +171,13 @@ test('a caller staffing pin cannot switch the destination pin', () => {
   expect(r.staffing('env-worker-b').evidence.pins.author.providerInstanceId).toBe('claudeAgent-b');
 });
 
-test('run-pinned origin instance metadata never applies to another destination', () => {
+test('pinned run roles never stand in for a remote: it needs its own installed snapshot before ranking', () => {
   const s = setup();
   s.f.input.roleSnapshot = s.pinned.snapshot; // origin roles carry pins; worker-a has none of its own
   const r = plan(s);
-  expect(r.staffing('env-worker-a')).toMatchObject({ state: 'pass', evidence: { pins: { author: { providerInstanceId: 'claudeAgent' } } } });
+  expect(r.staffing('env-worker-a')).toMatchObject({ state: 'unknown', evidence: { reason: 'destination-role-snapshot-required' } });
+  expect(r.report).toMatchObject({ disposition: 'launch', selected: { hostId: 'worker-b' } });
+  expect(JSON.parse(r.report.launch.message).roleSnapshotDigest).toBe(s.pinned.snapshot.digest);
 });
 
 test('canonical-only: a lone sibling is never inferred and the canonical case still emits', () => {
