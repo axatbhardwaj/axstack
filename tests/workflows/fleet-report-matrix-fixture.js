@@ -2,12 +2,20 @@
 export const auditors = ['axstack-auditor', 'axstack-auditor-sol'];
 const sources = ['axstack-research-requirements', 'axstack-research-code', 'axstack-research-code-sol',
   'axstack-explore-execution', 'axstack-explore-execution-sol', 'axstack-research-web',
-  'axstack-research-web-sol', 'axstack-research-x', 'axstack-diligence'];
+  'axstack-research-web-sol', 'axstack-diligence'];
+// Mixed Neon readers join Research only; Explain/Publish keep their incumbent sources.
+export const neonReaders = ['axstack-research-code-neon', 'axstack-research-code-neon-high',
+  'axstack-research-web-neon', 'axstack-research-web-neon-high'];
+// Retired Grok seats and every Scout reader stay outside fresh No-project authority.
+export const retired = ['axstack-research-x', 'axstack-arena-candidate-grok'];
+export const scouts = ['axstack-explore-codebase', 'axstack-explore-codebase-terra',
+  'axstack-explore-codebase-neon', 'axstack-explore-codebase-neon-high'];
 const articleRoles = ['axstack-explainer', 'axstack-explainer-review', 'axstack-ui-verifier', 'axstack-ui-verifier-sonnet'];
-const arena = ['axstack-advisor-codex', 'axstack-advisor-claude', 'axstack-arena-candidate-grok',
+const arena = ['axstack-advisor-codex', 'axstack-advisor-claude', 'axstack-arena-candidate-opus',
+  'axstack-arena-candidate-neon',
   'axstack-arena-judge-opus', 'axstack-escalation-fable', 'axstack-arena-judge-astra'];
 export const reportWorkflows = {
-  research: [...sources, ...auditors], explain: [...sources, ...articleRoles, ...auditors],
+  research: [...sources, ...neonReaders, ...auditors], explain: [...sources, ...articleRoles, ...auditors],
   publish: [...sources, ...articleRoles, ...auditors], brainstorm: [...arena, ...auditors],
   align: ['axstack-advisor-codex', 'axstack-advisor-claude', ...auditors],
   improve: ['axstack-research-code', 'axstack-research-code-sol', 'axstack-ui-verifier', 'axstack-ui-verifier-sonnet', ...auditors],
