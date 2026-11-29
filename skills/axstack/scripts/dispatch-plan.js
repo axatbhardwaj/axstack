@@ -28,7 +28,9 @@ Example: bun dispatch-plan.js --role axstack-author --roles roles.json --capabil
 --verify        Compare saved native thread/task reads; print evidence then MATCH or each mismatch
 --out           Save the payload as full JSON here; stdout is an input/path/omitted-count summary
 --recommendation Saved fleet-route recommendation; requires all following fleet flags
-                 Also accepts a fleet-route plan result for a driver intake launch
+                 Also accepts a fleet-route plan result for a driver intake launch, or a
+                 selected-local stay plan (replayed on the origin catalog). A mixed plan requires
+                 --roles to be exactly its fleet-input roleSnapshot bytes
 --fleet-input   Saved complete selector input, including exact reviewed config bytes
 --now           Injected nonnegative epoch-ms evaluation time matching the recommendation
 --config-digest Run-pinned config SHA-256; must match facts and recommendation
