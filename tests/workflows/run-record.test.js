@@ -196,6 +196,7 @@ test('run-record helpers stay in packaged skills; evidence archival has no runti
     `${root}/skills/axstack/scripts/schedule-drift.js`,
     `${root}/skills/axstack/scripts/scratch.js`,
     `${root}/skills/axstack/scripts/single-server.js`,
+    `${root}/skills/axstack/scripts/t3-catalog.js`,
     `${root}/skills/axstack/scripts/t3-workflow-read.js`,
     `${root}/skills/axstack/scripts/test-repository.js`,
     `${root}/skills/axstack/scripts/usage-split.js`,
