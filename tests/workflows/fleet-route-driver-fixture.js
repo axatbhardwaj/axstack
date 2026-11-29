@@ -1,9 +1,17 @@
+import { readFileSync } from 'node:fs';
 import { catalog, observation } from './driver-select-fixture.js';
 import { intakeFixture, NOW } from './fleet-route-intake-fixture.js';
 
 export const sha = (v) => new Bun.CryptoHasher('sha256').update(v).digest('hex');
 export const neon = { providerInstanceId: 'antigravity', model: 'gemini-4-neon', options: { thought_level: 'medium' }, runtimeMode: 'full-access' };
 export const opus = { providerInstanceId: 'claudeAgent', model: 'claude-opus-5-5', options: { effort: 'high' }, runtimeMode: 'full-access' };
+
+// Run-pinned installed-style snapshot of the accepted mixed preset (exact bytes + digest).
+export function roleSnapshot(change = (roles) => roles) {
+  const preset = JSON.parse(readFileSync(`${import.meta.dir}/../../profiles/presets/mixed.json`, 'utf8'));
+  const text = JSON.stringify({ version: 1, preset: 'mixed', roles: change(preset.roles) });
+  return { text, digest: sha(text) };
+}
 
 // One destination's own account-bound reading, timed against the fleet fixture clock.
 export function reading(environmentId, [fiveHour, weekly]) {
@@ -19,9 +27,9 @@ export function reading(environmentId, [fiveHour, weekly]) {
 export function driverFixture({ a = [0.8, 0.8], b = [0.2, 0.2], automaticNeon = true } = {}) {
   const f = intakeFixture();
   if (automaticNeon !== null) f.config.driverSelection = { automaticNeon, evidence: 'fixture://driver-proof' };
-  // Mixed staffing pins carry their exact advertised effort.
-  f.input.staffing = { author: { providerInstanceId: 'codex', model: 'gpt-6.2-sol', options: { reasoningEffort: 'high' } },
-    reviewer: { providerInstanceId: 'claudeAgent', model: 'claude-opus-5-5', options: { effort: 'high' } }, advisers: [] };
+  // Mixed staffing derives from the run-pinned role snapshot; no global instance pins.
+  f.input.staffing = { advisers: [] };
+  f.input.roleSnapshot = roleSnapshot();
   const valueText = JSON.stringify(catalog());
   for (const d of f.input.destinations) {
     d.capabilitiesDigest = sha(valueText);
