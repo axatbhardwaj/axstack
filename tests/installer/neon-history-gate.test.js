@@ -23,7 +23,10 @@ test('the tag-like publish run skips the acceptance without prior history', () =
   const r = acceptanceWithoutHistory({ GITHUB_WORKFLOW: 'publish' });
   expect(r.status, r.out).toBe(0);
   expect(r.out).toContain('neon-upgrade-rollback: skipped');
-  expect(r.out).toMatch(/\b5 skip\b/);
+  // Every gated case skips; none runs or fails, whatever the number of cases.
+  expect(r.out).toMatch(/\b0 pass\b/);
+  expect(r.out).toMatch(/\b0 fail\b/);
+  expect(r.out).toMatch(/\b[1-9]\d* skip\b/);
 });
 
 test('the ci.yml test step fails the acceptance without prior history', () => {
