@@ -27,6 +27,8 @@ const missing = `prior release ${PRIOR.version} (${PRIOR.commit}) is absent from
 // A shallow checkout reports a skip. Only the ci.yml test step sets AXSTACK_REQUIRE_PRIOR_RELEASE,
 // so PR CI fails loudly without history while the shallow tag-publish checkout still skips.
 const gated = test.skipIf(!prior);
+// Each case runs several real installs (prior and current releases); CI runners need more than 5s.
+const MULTI_INSTALL_TIMEOUT_MS = 60_000;
 if (!prior && Bun.env.AXSTACK_REQUIRE_PRIOR_RELEASE === '1') {
   test('CI checkout includes the prior release for upgrade and rollback acceptance', () => {
     throw new Error(`${missing}; set fetch-depth: 0 on actions/checkout`);
@@ -82,7 +84,7 @@ gated('upgrading a prior mixed install gives new runs exact Neon and Opus seats 
   expect(readFileSync(originalRun, 'utf8')).toBe(original);
   expect(intake(h, (f) => { f.input.intake.routed = true; }).report)
     .toMatchObject({ disposition: 'stay', reason: 'already-routed' });
-});
+}, MULTI_INSTALL_TIMEOUT_MS);
 
 for (const preset of ['mixed', 'claude-only', 'codex-only']) {
   gated(`upgrading a prior ${preset} install leaves no Grok seat or readiness dependency for new runs`, () => {
@@ -101,7 +103,7 @@ for (const preset of ['mixed', 'claude-only', 'codex-only']) {
     expect(roles.filter((r) => RETIRED.includes(r.id) || r.provider === 'grok')).toEqual([]);
     for (const id of RETIRED) expect(plan(h, h.rolesPath, caps, id).status, id).toBe(2);
     if (preset !== 'mixed') expect(roles.filter((r) => r.provider === 'antigravity')).toEqual([]);
-  });
+  }, MULTI_INSTALL_TIMEOUT_MS);
 }
 
 gated('rolling back restores the prior mixed preset and intake for new runs while in-flight pins never repin', () => {
@@ -137,4 +139,4 @@ gated('rolling back restores the prior mixed preset and intake for new runs whil
   const pinned = plan(h, inFlightRun, caps, 'axstack-arena-candidate-neon');
   expect(pinned.status).toBe(2);
   expect(pinned.out).toBe('');
-});
+}, MULTI_INSTALL_TIMEOUT_MS);
