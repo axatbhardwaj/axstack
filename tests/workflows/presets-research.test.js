@@ -13,6 +13,12 @@ test('presets: no preset ships the retired X research or Grok candidate seat', (
   }
 });
 
+test('presets: X posts use the web readers, not a retired Grok route', () => {
+  const research = readFileSync(`${root}/skills/axstack-research/SKILL.md`, 'utf8');
+  expect(research).not.toMatch(/axstack-research-x|\bGrok\b/i);
+  expect(research.replace(/\s+/g, ' ')).toMatch(/answer-changing X post[^.]*web readers open the original[^.]*URL and date/i);
+});
+
 test('presets: research sizes dispatch to claims and keeps independent source pairs', () => {
   const research = readFileSync(`${root}/skills/axstack-research/SKILL.md`, 'utf8');
   const fanout = research.split(/2\. \*\*[^\n]+\*\*/)[1]?.split(/3\. \*\*/)[0];
@@ -51,11 +57,6 @@ test('presets: research sizes dispatch to claims and keeps independent source pa
       concepts: [/requirements/i, /only when|only if/i, /scope/i, /unclear|ambiguous/i],
       rewording: 'Dispatch requirements only if scope is ambiguous.',
       inversions: [[/only when|only if/i, 'even if'], [/unclear|ambiguous/i, 'clear']],
-    },
-    {
-      concepts: [/\bX\b/, /only when|only if/i, /claim/i, /depends? on|requires?/i, /posts/i],
-      rewording: 'Dispatch X only if a claim requires X posts.',
-      inversions: [[/only when|only if/i, 'even if']],
     },
     {
       concepts: [/record/i, /each|every/i, /skipped branch/i, /not needed \(<reason>\)/i],
