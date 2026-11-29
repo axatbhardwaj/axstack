@@ -8,7 +8,13 @@ import { invoke, setup } from './fixtures.js';
 
 const neon = [{ id: 'thought_level', value: 'medium' }];
 // Observed native shapes: thread read without options, configure with modelSelection.
-const thread = { threadId: 'driver-thread', providerInstanceId: 'antigravity', model: 'gemini-4-neon', runtimeMode: 'full-access' };
+const thread = { threadId: 'driver-thread', projectId: 'project-local', title: 'Driver', latestRunId: 'run-1',
+  providerInstanceId: 'antigravity', model: 'gemini-4-neon', runtimeMode: 'full-access' };
+const selection = { instanceId: 'antigravity', model: 'gemini-4-neon', options: neon };
+// The local launch identity (request, raw launch result, first run) is verified separately.
+const launched = { request: { clientRequestId: 'run:driver:a1', environmentId: 'env-local', projectId: 'project-local',
+  title: 'Driver', modelSelection: selection }, launch: { projectId: 'project-local', threadId: 'driver-thread', runId: 'run-1',
+  status: 'running', modelSelection: selection }, recentRuns: [{ runId: 'run-1', startedAt: '2026-11-29T13:40:05Z' }] };
 const configure = (change = {}) => ({ threadId: 'driver-thread', modelSelection: { instanceId: 'antigravity',
   model: 'gemini-4-neon', options: neon }, runtimeMode: 'full-access', interactionMode: 'default', ...change });
 
@@ -25,13 +31,13 @@ function verify(readback) {
 }
 
 test('a thread read without options stays an unknown hold', () => {
-  const r = verify({ thread });
+  const r = verify({ ...launched, thread });
   expect(r.status).toBe(2);
   expect(r.output).toMatch(/options: unknown/);
 });
 
 test('the unmodified configure envelope for the same thread supplies effective options', () => {
-  const r = verify({ thread, configure: configure() });
+  const r = verify({ ...launched, thread, configure: configure() });
   expect(r.status, r.output).toBe(0);
   expect(r.output).toMatch(/MATCH/);
 });
@@ -45,7 +51,7 @@ test.each([
   ['no effective options', configure({ modelSelection: { instanceId: 'antigravity', model: 'gemini-4-neon' } }),
     /options: unknown/],
 ])('a configure envelope with %s holds', (_, envelope, reason) => {
-  const r = verify({ thread, configure: envelope });
+  const r = verify({ ...launched, thread, configure: envelope });
   expect(r.status).toBe(2);
   expect(r.output).toMatch(reason);
 });
