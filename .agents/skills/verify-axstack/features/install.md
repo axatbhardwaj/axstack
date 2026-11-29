@@ -41,6 +41,8 @@ v0.89.0 from local Git history with its own CLI, upgrades to the candidate and
 rolls back. It checks the exact Neon/Opus seats, retired Grok IDs, unchanged
 in-flight snapshots and the prior intake plan. A shallow checkout skips it, so
 the recipe requires full history and rejects that skip.
+`tests/installer/neon-installed-intake.test.js` drives the mixed intake driver choice
+through the installed driver-select and dispatch-plan helpers from fixture facts.
 Preset-validation fixtures allow the mixed Scout Sol seat ID
 (`axstack-explore-codebase-terra`) to replace Luna and reject other role-ID
 mismatches. Verify the written snapshot uses the actual preset IDs, not the
@@ -87,6 +89,7 @@ ROUTING_STATUS=0
 bun run test tests/installer/installed-preset-routing.test.js \
   tests/installer/preset-bundle-validation.test.js tests/installer/preset-selection.test.js \
   tests/installer/neon-upgrade-rollback.test.js \
+  tests/installer/neon-installed-intake.test.js \
   > "$EVIDENCE/install-routing.log" 2>&1 || ROUTING_STATUS=$?
 printf '%s\n' "$ROUTING_STATUS" > "$EVIDENCE/install-routing-exit.txt"
 test "$ROUTING_STATUS" -eq 0
