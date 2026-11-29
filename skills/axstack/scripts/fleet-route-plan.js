@@ -44,11 +44,14 @@ function staffingTerms(input, environmentId, request = input.request) {
 
 // Mixed-preset driver decision per destination, from that destination's own
 // account-bound observation and exact catalog bytes. Activation comes from config bytes.
+// Other presets keep legacy placement and staffing: selection is inert for them.
 function driverDecisions(input, config, now) {
   const s = input.driverSelection;
-  if (s === undefined) return null;
+  if (s === undefined) return { decisions: null, replay: {} };
   if (!record(s) || !record(s.destinations)) throw new Error('driver-selection-schema');
+  if (s.preset !== 'mixed') return { decisions: null, replay: {} };
   const decisions = {};
+  const replay = {}; // exact facts per environment, for a replayed local start
   for (const host of config.hosts) {
     const capabilitiesText = input.nativeDestinations?.[host.environmentId]?.capabilities?.valueText;
     if (typeof capabilitiesText !== 'string') continue;
@@ -57,16 +60,16 @@ function driverDecisions(input, config, now) {
       environmentId: host.environmentId, configText: input.configText, configDigest: input.configDigest,
       ...Object.fromEntries(['explicit', 'pilot'].filter((k) => s[k] !== undefined).map((k) => [k, s[k]])),
       ...Object.fromEntries(['usage', 'identity', 'exhaustion'].filter((k) => own?.[k] !== undefined).map((k) => [k, own[k]])) };
-    try { decisions[host.environmentId] = selectDriver(facts, capabilitiesText, now); }
+    try { decisions[host.environmentId] = selectDriver(facts, capabilitiesText, now); replay[host.environmentId] = facts; }
     catch (error) { if (error.message !== 'capabilities-json') throw error; }
   }
-  return decisions;
+  return { decisions, replay };
 }
 
 export function planIntake(input, now) {
   const config = parseFleetConfig(input.configText, input.configDigest);
   if (input.request?.role !== 'driver') throw new Error('driver-role-required');
-  const decisions = driverDecisions(input, config, now);
+  const { decisions, replay } = driverDecisions(input, config, now);
   const pins = decisions && Object.fromEntries(Object.entries(decisions)
     .filter(([, d]) => d.disposition === 'bind').map(([e, d]) => [e, d.binding]));
   const pinned = (environmentId) => pins?.[environmentId] ? { ...input.request, ...pins[environmentId] } : input.request;
@@ -76,8 +79,8 @@ export function planIntake(input, now) {
     state: e.reasons.some((r) => /unproven|missing/.test(r)) ? 'unknown' : 'fail',
     environmentId: e.environmentId, evidence: e }));
   const intake = input.intake ?? {};
-  const local = () => {
-    const localTerms = staffingTerms(input, input.origin.environmentId);
+  const local = (request = input.request) => {
+    const localTerms = staffingTerms(input, input.origin.environmentId, request);
     terms.push(...localTerms.map((t) => ({ ...t, environmentId: input.origin.environmentId })));
     return localTerms.every((t) => t.state === 'pass');
   };
@@ -87,7 +90,7 @@ export function planIntake(input, now) {
     counts: Object.fromEntries(['pass', 'fail', 'unknown', 'n/a'].map((s) => [s, terms.filter((t) => t.state === s).length])),
     ...extra,
   });
-  const stay = (reason) => local() ? result('stay', reason) : result('hold', 'local-staffing-unproven');
+  const stay = (reason, request, extra) => local(request) ? result('stay', reason, null, extra) : result('hold', 'local-staffing-unproven');
   if (intake.routed === true) return stay('already-routed');
   if (intake.kind !== 'new-task' || intake.willDispatch !== true) return stay('not-intake');
   const named = intake.namedHost;
@@ -142,7 +145,12 @@ export function planIntake(input, now) {
   if (!selected) return stay('no-eligible-host');
   const driver = decisions?.[selected.environmentId];
   if (driver) selected.driver = driver;
-  if (selected.environmentId === input.origin.environmentId) return stay('selected-local');
+  // A selected origin keeps its own pin: staffing uses it and the outcome carries the
+  // exact facts for a replayed local start. A stay carries no launch authority.
+  if (selected.environmentId === input.origin.environmentId) {
+    return driver ? stay('selected-local', pinned(selected.environmentId),
+      { localDriver: { facts: replay[selected.environmentId], decision: driver } }) : stay('selected-local');
+  }
   const launch = { environmentId: selected.environmentId, projectId: selected.projectId,
     clientRequestId: intake.launchKey, title: `${input.origin.title} [${intake.launchKey}]`,
     delegatedFrom: { environmentId: input.origin.environmentId, threadId: input.origin.threadId, title: input.origin.title },
