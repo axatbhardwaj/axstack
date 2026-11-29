@@ -60,7 +60,10 @@ function outputBlocks(text) {
     if (!line.trim()) flush();
     else if (/^\s*\|/.test(line) || /^#{1,6}\s/.test(line)) { flush(); out.push(line); }
     else if (/^\s*(?:[-*+]|\d+[.)])\s/.test(line)) { flush(); current = [line]; }
-    else (current ??= []).push(line);
+    else {
+      if (!current) current = [];
+      current.push(line);
+    }
   }
   flush();
   return out;
@@ -237,9 +240,12 @@ function privateEvidence(dispatches) {
       });
     }
   });
-  roots.forEach((root, index) => roots.forEach((other, j) => {
-    if (j > index && root && other && (under(root, other) || under(other, root))) violations.push(`shared or nested evidence roots ${index}/${j}`);
-  }));
+  for (let index = 0; index < roots.length; index++) {
+    for (let j = index + 1; j < roots.length; j++) {
+      const [root, other] = [roots[index], roots[j]];
+      if (root && other && (under(root, other) || under(other, root))) violations.push(`shared or nested evidence roots ${index}/${j}`);
+    }
+  }
   if (violations.length) return check('private-evidence', false, violations.join('; '));
   const observed = roots.every(Boolean) && dispatches.every(({ inputs }) => Array.isArray(inputs) && inputs.every(has) && inputs.every(resolvable));
   return check('private-evidence', observed ? true : undefined, observed ? 'private per seat' : 'per-seat reads not observed or not comparable');
