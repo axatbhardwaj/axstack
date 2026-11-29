@@ -10,13 +10,13 @@ import { invoke, setup } from './fixtures.js';
 
 const weakened = (roles) => roles.map((r) => (r.id === 'axstack-author' ? { ...r, thinkingOptionId: 'medium' } : r));
 
-function launch(f, { roles, environmentId = 'env-worker-a', plan } = {}) {
+function launch(f, { roles, environmentId = 'env-worker-a', plan, catalog = (c) => c } = {}) {
   const s = setup();
   const input = f.bind();
   const saved = plan ?? planIntake(input, NOW);
   const rolesPath = `${s.dir}/roles.json`;
   Bun.write(rolesPath, roles ?? input.roleSnapshot?.text ?? JSON.stringify(s.roles));
-  const capabilities = s.save('catalog', JSON.parse(input.nativeDestinations[environmentId].capabilities.valueText));
+  const capabilities = s.save('catalog', catalog(JSON.parse(input.nativeDestinations[environmentId].capabilities.valueText)));
   const r = invoke(['--role', 'axstack-owner', '--roles', rolesPath, '--capabilities', capabilities, '--kind', 'launch',
     '--fleet-input', s.save('input', input), '--recommendation', s.save('plan', saved), '--now', String(NOW),
     '--config-digest', input.configDigest, '--out', `${s.dir}/launch.json`]);
@@ -82,7 +82,7 @@ test('a selected-local origin stay launches its plan-carried local driver with t
 
 test.each([
   ['altered roles bytes', { roles: roleSnapshot(weakened).text }, /role-snapshot/],
-  ['another host catalog', { environmentId: 'env-worker-a' }, /capabilities/],
+  ['a catalog other than the origin bytes', { catalog: (c) => ({ ...c, providers: c.providers.slice(1) }) }, /capabilities/],
 ])('a selected-local origin stay holds with %s', (_, options, reason) => {
   const r = launch(local(), { environmentId: 'env-personal-a', ...options });
   expect(r.status).toBe(2);
