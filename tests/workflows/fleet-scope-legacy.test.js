@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { makeTempDir } from '../temp-dir.js';
 import { invoke } from './dispatch-plan/fixtures.js';
 import { recommend } from '../../skills/axstack/scripts/fleet-route.js';
@@ -30,7 +30,8 @@ function fresh(role, workflow) {
 // The original run resumes its own pending dispatch inside its own private run root, which holds
 // its run record, pinned snapshot, saved capabilities and, as v0.89.0 saved them, the dispatch-plan
 // report and the requested native arguments. dispatch-plan joins those facts.
-function resume(role, workflow, { pending = true, requestedRole = role, requestedChange = (r) => r } = {}) {
+function resume(role, workflow, { pending = true, requestedRole = role, requestedChange = (r) => r,
+  reportChange = (r) => r, progress = null } = {}) {
   const f = fresh(role, workflow);
   const workspaceRoot = realpathSync(makeTempDir(`${process.env.TMPDIR ?? '/tmp'}/legacy-workspace-`));
   f.scope.workspaceRoot = workspaceRoot;
@@ -43,7 +44,8 @@ function resume(role, workflow, { pending = true, requestedRole = role, requeste
   mkdirSync(`${runRoot}/evidence/a1`, { recursive: true });
   const requested = `${runRoot}/evidence/a1/requested.json`;
   const report = `${runRoot}/evidence/a1/plan.json`;
-  writeFileSync(`${runRoot}/progress.md`, `# Run ${runId}\n\nRuntime: io + T3 0.1.5 + Axstack 0.89.0/2026-11-20T10:00Z\n`
+  writeFileSync(`${runRoot}/progress.md`, progress?.({ runId, clientRequestId })
+    ?? `# Run ${runId}\n\nRuntime: io + T3 0.1.5 + Axstack 0.89.0/2026-11-20T10:00Z\n`
     + `Pending: launch ${pending ? clientRequestId : 'none'}\n`);
   Object.assign(f.scope, { artifactRoot: `${runRoot}/artifacts/a1`, evidenceRoot: `${runRoot}/evidence/a1`,
     legacy: { runId, runRoot, axstackVersion: '0.89.0', workflow, roleId: role,
@@ -54,19 +56,22 @@ function resume(role, workflow, { pending = true, requestedRole = role, requeste
   const { legacy: _added, ...originalScope } = f.scope;
   const target = { providerInstanceId: 'grok', model: 'grok-4.7', options: [{ id: 'reasoningEffort', value: 'high' }],
     environmentId: selected.environmentId, projectId: selected.projectId };
-  writeFileSync(report, JSON.stringify({ inputs: { role, roles: `${runRoot}/roles.json`,
+  writeFileSync(report, JSON.stringify(reportChange({ inputs: { role, roles: `${runRoot}/roles.json`,
     capabilities: `${runRoot}/capabilities.json`, kind: 'task' }, target, runtimeMode: 'full-access',
-  artifactScope: originalScope, isolation: 'shared' }));
+  artifactScope: originalScope, isolation: 'shared' })));
   writeFileSync(requested, JSON.stringify(requestedChange({ title: `${requestedRole}: ${runId} a1`, clientRequestId,
     target, runtimeMode: 'full-access', isolation: 'shared' })));
   // Each call saves the current snapshot and catalog inside the run root, as the original run did.
-  f.run = (r = role, kind = 'task', readback, saved = recommend(f.input, NOW), legacy = true) => {
+  Object.assign(f, { runRoot, report, requested });
+  f.run = (r = role, kind = 'task', readback, saved = recommend(f.input, NOW), legacy = true, paths = {}) => {
     writeFileSync(`${runRoot}/roles.json`, JSON.stringify(f.roles));
     writeFileSync(`${runRoot}/capabilities.json`, JSON.stringify(f.capabilities));
-    const args = ['--role', r, '--roles', `${runRoot}/roles.json`, '--kind', kind,
-      '--capabilities', `${runRoot}/capabilities.json`, '--fleet-input', f.save('input', f.input),
+    const args = ['--role', r, '--roles', paths.roles ?? `${runRoot}/roles.json`, '--kind', kind,
+      '--capabilities', paths.capabilities ?? `${runRoot}/capabilities.json`, '--fleet-input', f.save('input', f.input),
       '--recommendation', f.save('recommendation', saved), '--now', String(NOW), '--config-digest', f.input.configDigest];
-    if (legacy) args.push('--legacy-run', runRoot, '--legacy-plan', report, '--legacy-dispatch', requested);
+    if (legacy) {
+      args.push('--legacy-run', runRoot, '--legacy-plan', paths.report ?? report, '--legacy-dispatch', paths.requested ?? requested);
+    }
     if (readback) args.push('--verify', f.save('readback', readback));
     return invoke(args);
   };
@@ -112,6 +117,58 @@ test.each(cases)('legacy %s in %s holds without the original run record', (role,
   expect(result.status).toBe(2);
   expect(result.output).toBe('');
   expect(result.error).toMatch(/retired/);
+});
+
+test.each(cases)('legacy %s in %s resumes through a Pending path pointer to its saved request', (role, workflow) => {
+  const f = resume(role, workflow, { progress: ({ runId }) => `# Run ${runId}\nRuntime: io + Axstack 0.89.0/t\n`
+    + 'Pending: launch evidence/a1/requested.json\n' });
+  const result = f.run();
+  expect(result.status, result.error).toBe(0);
+  expect(JSON.parse(result.output).clientRequestId).toBe(f.scope.legacy.clientRequestId);
+});
+
+// Moved from the local route, where v0.89.0 recorded no workflow: each evidence gap holds here.
+const X = ['axstack-research-x', 'research'];
+const pending = ({ runId, clientRequestId }) => `# Run ${runId}\nRuntime: io + Axstack 0.89.0/t\nPending: launch ${clientRequestId}\n`;
+test.each([
+  ['conflicting installed versions', { progress: (v) => pending(v).replace('Axstack 0.89.0', 'Axstack 0.89.0 + Axstack 0.88.0') }],
+  ['no installed version', { progress: (v) => pending(v).replace(/Runtime:.*\n/, '') }],
+  ['an ambiguous Pending line', { progress: (v) => pending(v).replace(/\n$/, ' evidence/a1/requested.json\n') }],
+  ['a request labelled for two retired roles',
+    { requestedChange: (r) => ({ ...r, title: 'axstack-research-x + axstack-arena-candidate-grok: a1' }) }],
+  ['a requested target unlike the saved plan', { requestedChange: (r) => ({ ...r, target: { ...r.target, model: 'grok-4.6' } }) }],
+  ['a request without its clientRequestId', { requestedChange: (r) => ({ ...r, clientRequestId: null }) }],
+  ['a saved plan for another role', { reportChange: (r) => ({ ...r, inputs: { ...r.inputs, role: 'axstack-research-web' } }) }],
+  ['a saved plan without its kind', { reportChange: (r) => ({ ...r, inputs: { ...r.inputs, kind: undefined } }) }],
+  ['a saved plan without its scope', { reportChange: ({ artifactScope: _s, ...r }) => r }],
+])('legacy resume holds on %s', (_, options) => {
+  const result = resume(...X, options).run();
+  expect(result.status).toBe(2);
+  expect(result.output).toBe('');
+});
+
+test('an alternate snapshot or catalog inside the same run root is not the recorded pin', () => {
+  const f = resume(...X);
+  writeFileSync(`${f.runRoot}/roles-alt.json`, JSON.stringify(f.roles));
+  writeFileSync(`${f.runRoot}/capabilities-alt.json`, JSON.stringify(f.capabilities));
+  for (const paths of [{ roles: `${f.runRoot}/roles-alt.json` }, { capabilities: `${f.runRoot}/capabilities-alt.json` }]) {
+    const result = f.run(undefined, 'task', undefined, undefined, true, paths);
+    expect(result.status).toBe(2);
+    expect(result.output).toBe('');
+  }
+});
+
+test('saved evidence outside the run root or missing evidence cannot claim the run', () => {
+  const f = resume(...X);
+  const elsewhere = realpathSync(makeTempDir(`${process.env.TMPDIR ?? '/tmp'}/legacy-copy-`));
+  writeFileSync(`${elsewhere}/requested.json`, readFileSync(f.requested));
+  writeFileSync(`${elsewhere}/plan.json`, readFileSync(f.report));
+  for (const paths of [{ requested: `${elsewhere}/requested.json` }, { report: `${elsewhere}/plan.json` },
+    { report: `${f.runRoot}/missing.json` }]) {
+    const result = f.run(undefined, 'task', undefined, undefined, true, paths);
+    expect(result.status).toBe(2);
+    expect(result.output).toBe('');
+  }
 });
 
 test('a saved Research request cannot resume under another allowed workflow', () => {
