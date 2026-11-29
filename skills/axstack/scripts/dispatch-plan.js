@@ -43,7 +43,9 @@ Results name input paths. Plan output over 4096 bytes requires --out.
 Large verification retains its exit code, prints mismatches and advises --out on stderr.
 An unwritable --out still prints verification mismatches and retains exit 2.
 An omitted provider label is unknown; exact instance/model/options/mode checks still apply.
-Verification input: {"thread": <t3_thread_read.thread>, "task": <task_status (optional)>}.
+Verification input: {"thread": <t3_thread_read.thread>, "task": <task_status (optional)>,
+  "configure": <unmodified t3_thread_configure({threadId}) result (optional)>}.
+configure supplies modelSelection options a thread read omits; its threadId must match.
 Save structured native data, not message text or requested dispatch settings.
 thread fields: threadId (required non-empty ID), providerInstanceId, model, runtimeMode, options (if returned).
 task fields: childThreadId (or remoteChild.threadId), providerInstanceId, model, options (if returned).
@@ -124,8 +126,7 @@ function normalizedOptions(options) {
 function verify(configuration, provider, model, options, fleet) {
   const mismatches = [];
   const terms = [];
-  const { thread, task } = configuration ?? {};
-  const sources = [thread, task].filter((source) => source && typeof source === 'object');
+  const { thread, task, configure } = configuration ?? {};
   const compare = (field, expected, observed, equal = expected === observed) => {
     if (fleet?.launch) terms.push({ code: field, state: equal ? 'pass' : observed == null || expected == null ? 'unknown' : 'fail',
       evidence: { expected, observed: observed ?? null } });
@@ -133,6 +134,16 @@ function verify(configuration, provider, model, options, fleet) {
       + `expected ${JSON.stringify(expected)}; observed ${JSON.stringify(observed) ?? 'missing'}`);
   };
   compare('threadId', 'non-empty native thread ID', thread?.threadId, nonempty(thread?.threadId));
+  // An unmodified read-only t3_thread_configure({threadId}) result supplies effective settings
+  // that t3_thread_read omits; it counts only for the same native thread.
+  let configured;
+  if (configure !== undefined) {
+    compare('configure.threadId', thread?.threadId, configure?.threadId,
+      nonempty(thread?.threadId) && configure?.threadId === thread.threadId);
+    const m = configure?.modelSelection;
+    configured = { providerInstanceId: m?.instanceId, model: m?.model, options: m?.options, runtimeMode: configure?.runtimeMode };
+  }
+  const sources = [thread, task, configured].filter((source) => source && typeof source === 'object');
   // A field is unknown only when neither native read returns it.
   for (const [field, nativeField, expected] of [
     ['instanceId', 'providerInstanceId', provider], ['model', 'model', model],
