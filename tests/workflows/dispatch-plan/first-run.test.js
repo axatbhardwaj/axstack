@@ -81,7 +81,7 @@ test('a later run on the same binding keeps the local first run verified', () =>
 
 test.each([
   ['a failed launch', (v) => ({ ...v, launch: { ...v.launch, status: 'failed' } }), /launch-status: fail/],
-  ['a failed first run', (v) => ({ ...v, recentRuns: [row('run-1', 1, { status: 'failed' })] }), /launch-run: fail/],
+  ['a failed first run', (v) => ({ ...v, recentRuns: [row('run-1', 1, { status: 'failed' })] }), /launch-run-status: fail/],
   ['a second run presented as the first', (v) => ({ ...v, recentRuns: [row('run-1', 2)] }), /launch-run: fail/],
   ['a first run recorded on another model', (v) => ({ ...v, recentRuns: [row('run-1', 1, { model: 'claude-opus-5-5' })] }),
     /launch-run-model: fail/],
@@ -109,7 +109,7 @@ test('a fleet acceptance first run verifies, and a later proceed run on the bind
 });
 
 test.each([
-  ['a failed acceptance run', (v) => ({ ...v, recentRuns: [row('acceptance-run', 1, { status: 'failed' })] }), /run-started: fail/],
+  ['a failed acceptance run', (v) => ({ ...v, recentRuns: [row('acceptance-run', 1, { status: 'failed' })] }), /run-started-status: fail/],
   ['no ordinal-1 run', (v) => ({ ...v, recentRuns: [row('acceptance-run', 2)] }), /run-started: unknown/],
   ['an acceptance run on another model', (v) => ({ ...v, recentRuns: [row('acceptance-run', 1, { model: 'claude-opus-5-5' })] }),
     /run-started-model: fail/],
