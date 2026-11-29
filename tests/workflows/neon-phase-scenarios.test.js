@@ -89,6 +89,8 @@ const tally = (results) => ({ plans: results.filter(({ status }) => status === 0
   holds: results.filter(({ status }) => status === 2).length,
   receipts: results.filter(({ receipt }) => receipt === 'MATCH').length,
   grok: results.filter(({ target }) => target?.providerInstanceId === 'grok').length });
+// Each scenario installs presets and spawns the installed helper many times; slow runners exceed 5s.
+const SCENARIO_TIMEOUT_MS = 60_000;
 const record = (name, value) => console.log(`scenario ${name} ${JSON.stringify(value)}`);
 
 test('rung 2: Opus proposes and judges; only its own-model judging is excluded', () => {
@@ -116,7 +118,7 @@ test('rung 2: Opus proposes and judges; only its own-model judging is excluded',
     (target) => ({ ...target, options: [{ id: 'effort', value: 'high' }] }));
   expect(drift.receipt).toBe('mismatch');
   record('rung2', { ...counts, ownModel, assessing, labels });
-});
+}, SCENARIO_TIMEOUT_MS);
 
 test('brainstorm absences: an unavailable Opus holds, an exhausted Neon is absent', () => {
   const withoutOpus = fanOut().map((id) => dispatch('mixed', id, capabilities({ opus: false })));
@@ -128,7 +130,7 @@ test('brainstorm absences: an unavailable Opus holds, an exhausted Neon is absen
   const providers = new Set(withoutNeon.filter(({ status }) => status === 0).map(({ target }) => target.providerInstanceId));
   expect([...providers].sort()).toEqual(['claudeAgent', 'codex']);
   record('brainstorm-absence', { opusUnavailable: tally(withoutOpus), neonUnavailable: tally(withoutNeon) });
-});
+}, SCENARIO_TIMEOUT_MS);
 
 for (const preset of ['mixed', 'codex-only', 'claude-only']) {
   test(`${preset}: a fresh brainstorm and an X question make zero Grok attempts`, () => {
@@ -144,7 +146,7 @@ for (const preset of ['mixed', 'codex-only', 'claude-only']) {
     expect(counts.brainstorm.grok + counts.web.grok).toBe(0);
     expect(counts.web.receipts).toBe(counts.web.plans);
     record(`x-${preset}`, counts);
-  });
+  }, SCENARIO_TIMEOUT_MS);
 }
 
 test('mixed research: Neon reader is Medium, -high for a hard brief, absent without Neon', () => {
@@ -155,7 +157,7 @@ test('mixed research: Neon reader is Medium, -high for a hard brief, absent with
   const without = webReaders().map((id) => dispatch('mixed', id, capabilities({ neon: false })));
   expect(tally(without)).toMatchObject({ plans: 2, holds: 1, grok: 0 });
   record('research-neon', { ordinary: ordinary.target.options, hard: hard.target.options, withoutNeon: tally(without) });
-});
+}, SCENARIO_TIMEOUT_MS);
 
 for (const [preset, incumbents] of [['mixed', 2], ['codex-only', 2], ['claude-only', 1]]) {
   test(`${preset}: two Scout facets each keep their incumbent seats`, () => {
@@ -173,7 +175,7 @@ for (const [preset, incumbents] of [['mixed', 2], ['codex-only', 2], ['claude-on
       record('scout-mixed-neon-absent', tally(exhausted.flat()));
     }
     record(`scout-${preset}`, tally(all));
-  });
+  }, SCENARIO_TIMEOUT_MS);
 }
 
 test('Spec entry: Neon driver gets one Opus planner; Opus driver, Brainstorm and Tickets add none', () => {
@@ -197,4 +199,4 @@ test('Spec entry: Neon driver gets one Opus planner; Opus driver, Brainstorm and
   expect(tickets.filter((id) => id.startsWith('axstack-planner-'))).toEqual([]);
   record('spec-entry', { neonDriver: { planner: 1, receipt: neonDriven.receipt }, opusDriver: { planner: 0 },
     plannerAbsent: absent.status, standalonePlanner: 0, ticketsPlanner: 0 });
-});
+}, SCENARIO_TIMEOUT_MS);
