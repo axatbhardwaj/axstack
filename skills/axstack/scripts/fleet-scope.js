@@ -41,11 +41,11 @@ const before = (value, limit) => {
 
 export const isRetired = (roleId) => Object.hasOwn(retiredRoles, roleId);
 
-// A legacy record names its original workflow (null on the repository route), pre-retirement
-// version, run identity, pinned snapshot digest, pending request and exact binding.
+// A legacy record names its original workflow, pre-retirement version, run identity,
+// pinned snapshot digest, pending request and exact binding.
 export function validLegacy(l, roleId, binding) {
   return l !== null && typeof l === 'object' && !Array.isArray(l)
-    && isRetired(roleId) && (l.workflow === null || retiredRoles[roleId].includes(l.workflow)) && l.roleId === roleId
+    && isRetired(roleId) && retiredRoles[roleId].includes(l.workflow) && l.roleId === roleId
     && before(l.axstackVersion, grokRetiredIn)
     && typeof l.runId === 'string' && /^\d{8}-[a-z0-9-]+$/.test(l.runId)
     && path(l.runRoot) && l.runRoot.endsWith(`/${l.runId}`)
@@ -60,7 +60,7 @@ export const legacyNativeFields = ['target', 'modelSelection', 'runtimeMode', 'i
 // Convert an original run's v0.89.0 evidence into its legacy grant. Inputs are real paths and parsed
 // JSON: progress.md (one installed version; Pending names this request once by clientRequestId or
 // run-relative pointer), the saved dispatch-plan report (role, kind, snapshot and catalog pointers,
-// No-project artifactScope) and the requested native arguments (role-labelled title, clientRequestId).
+// and the No-project artifactScope that alone records a workflow) and the requested native arguments.
 // Both saved files must equal the emitted native fields. Missing or mismatched evidence gives null.
 export function legacyFromRun({ runRoot, progressText, roleId, kind, rolesPath, rolesText, capabilitiesPath,
   planPath, report, reportRoles, reportCapabilities, dispatchPath, requested, emitted, binding }) {
@@ -79,11 +79,11 @@ export function legacyFromRun({ runRoot, progressText, roleId, kind, rolesPath, 
     || versions.length !== 1 || named.length !== 1 || typeof rolesText !== 'string' || !text(id)
     || labels.length !== 1 || labels[0] !== roleId || report?.inputs?.role !== roleId || report.inputs.kind !== kind
     || reportRoles !== rolesPath || reportCapabilities !== capabilitiesPath || !reproduced
-    || (scope !== null && (scope?.roleId !== roleId || typeof scope.workflow !== 'string'))) {
+    || scope?.roleId !== roleId || typeof scope.workflow !== 'string') {
     return null;
   }
   return { scope, title: requested.title, record: { runId: runRoot.slice(runRoot.lastIndexOf('/') + 1), runRoot,
-    axstackVersion: versions[0], workflow: scope?.workflow ?? null, roleId,
+    axstackVersion: versions[0], workflow: scope.workflow, roleId,
     rolesSnapshotDigest: new Bun.CryptoHasher('sha256').update(rolesText).digest('hex'), clientRequestId: id, binding } };
 }
 
