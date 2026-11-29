@@ -87,15 +87,17 @@ export function legacyFromRun({ runRoot, progressText, roleId, kind, rolesPath, 
     rolesSnapshotDigest: new Bun.CryptoHasher('sha256').update(rolesText).digest('hex'), clientRequestId: id, binding } };
 }
 
-// The original run resumes its own pending dispatch inside its own run root.
+// The original run resumes its own pending dispatch. v0.89.0 kept a No-project run record either
+// nested in the workspace or in private host state beside it, with attempt roots in the workspace;
+// the saved plan report joins those roots. The record must never sit inside an attempt root.
 // An old role ID or copied snapshot supplied to another run never satisfies this.
+const owns = (root, path) => path === root || inside(path, root);
 function legacyRun(request) {
   const s = request.scope;
   const l = s.legacy;
   return validLegacy(l, s.roleId, { providerInstanceId: request.providerInstanceId,
     model: request.model, options: request.options })
-    && l.workflow === s.workflow && inside(l.runRoot, s.workspaceRoot)
-    && inside(s.artifactRoot, l.runRoot) && inside(s.evidenceRoot, l.runRoot);
+    && l.workflow === s.workflow && !owns(s.artifactRoot, l.runRoot) && !owns(s.evidenceRoot, l.runRoot);
 }
 
 export function validScope(request) {
