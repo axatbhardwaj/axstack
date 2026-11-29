@@ -17,6 +17,13 @@ function retirementIssues(path, text) {
   }).map(({ reason }) => reason);
 }
 
+// An exception whose text left its file no longer protects anything; retire it with the code.
+test('every retirement exception still names text present in its file', () => {
+  const stale = retired.flatMap(({ exceptions }) => exceptions)
+    .filter(({ path, text }) => !readFileSync(`${root}/${path}`, 'utf8').includes(text));
+  expect(stale).toEqual([]);
+});
+
 test('active guidance and presets omit retired workflow roles and provider', () => {
   for (const path of paths) {
     expect(retirementIssues(path, readFileSync(`${root}/${path}`, 'utf8')), path).toEqual([]);
