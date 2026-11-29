@@ -379,11 +379,18 @@ function plan(argv, io) {
   if (recommendation?.kind === 'intake-plan') {
     const intakeInput = readJSON(args['--fleet-input']);
     const bound = recommendation.disposition === 'stay' ? intakeInput?.origin?.environmentId : recommendation.selected?.environmentId;
-    const pinned = recommendation.terms?.find((t) => t?.code === 'local-staffing' && t.environmentId === bound)
-      ?.evidence?.roleSnapshotDigest;
+    // The effective host snapshot: the destination's own roleSnapshots entry, else the run snapshot.
+    const evidence = recommendation.terms?.find((t) => t?.code === 'local-staffing' && t.environmentId === bound)?.evidence;
+    const pinned = evidence?.destinationRoleSnapshotDigest ?? evidence?.roleSnapshotDigest;
     if (recommendation.selected?.driver || recommendation.localDriver || pinned !== undefined) {
-      const digest = new Bun.CryptoHasher('sha256').update(readFileSync(args['--roles'])).digest('hex');
-      if (digest !== pinned) hold('role-snapshot-mismatch: --roles is not the run-pinned roleSnapshot');
+      const rolesBytes = readFileSync(args['--roles']);
+      const digest = new Bun.CryptoHasher('sha256').update(rolesBytes).digest('hex');
+      if (digest !== pinned) hold('role-snapshot-mismatch: --roles is not the effective host roleSnapshot');
+      // Run instance pins never apply to another host; such a remote needs its own snapshot.
+      if (recommendation.disposition === 'launch' && evidence?.destinationRoleSnapshotDigest == null
+        && snapshot.roles.some((r) => Object.hasOwn(r ?? {}, 'providerInstanceId'))) {
+        hold('destination role snapshot required: the run roles carry instance pins for another host');
+      }
     }
     // A selected-local stay launches its replayed plan-carried local driver on the origin catalog.
     if (recommendation.disposition === 'stay') {
@@ -398,9 +405,11 @@ function plan(argv, io) {
   if (!decision && !(recommendation?.kind === 'intake-plan' && recommendation.selected?.driver)) {
     const modelArgs = typeof role.model === 'string' ? ['--model', role.model]
       : role.modelClass ? ['--class', role.modelClass] : ['--model', String(role.model)];
-    // A run-pinned role's explicit providerInstanceId binds that exact instance.
-    if (Object.hasOwn(role, 'providerInstanceId') && !nonempty(role.providerInstanceId)) hold(`instance pin invalid for role ${role.id}`);
-    const instanceArgs = Object.hasOwn(role, 'providerInstanceId') ? ['--instance', role.providerInstanceId] : [];
+    // A mixed run-pinned role's explicit providerInstanceId binds that exact instance; other presets
+    // keep their canonical instance binding.
+    const pinsInstance = snapshot.preset === 'mixed' && Object.hasOwn(role, 'providerInstanceId');
+    if (pinsInstance && !nonempty(role.providerInstanceId)) hold(`instance pin invalid for role ${role.id}`);
+    const instanceArgs = pinsInstance ? ['--instance', role.providerInstanceId] : [];
     const resolved = Bun.spawnSync([process.execPath, `${import.meta.dir}/resolve-models.js`,
       '--provider', role.provider, '--capabilities', args['--capabilities'],
       '--effort', role.thinkingOptionId, ...modelArgs, ...instanceArgs], { stdout: 'pipe', stderr: 'pipe' });
