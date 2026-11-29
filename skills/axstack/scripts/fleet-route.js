@@ -3,7 +3,9 @@ import { parseFleetConfig, validateInput } from './fleet-config.js';
 import { assignmentCounts, routeReasons, telemetry } from './fleet-facts.js';
 export { parseFleetConfig } from './fleet-config.js';
 
-export function recommend(input, now) {
+// pins: optional per-environment driver bindings computed by the intake planner,
+// never read from supplied facts. Each host is checked against its own pin.
+export function recommend(input, now, pins = null) {
   // Drivers place the whole task; their authors use local worktree isolation.
   const driver = input?.request?.role === 'driver';
   const placement = driver ? { ...input, request: { ...input.request, role: 'reader',
@@ -23,7 +25,10 @@ export function recommend(input, now) {
     let accepted = null;
     for (const route of routes) {
       const facts = input.routeFacts.find((f) => f.routeId === route.id);
-      const reasons = routeReasons(route, host, destination, facts, placement, now);
+      const pin = pins?.[host.environmentId];
+      const hostInput = pin ? { ...placement, request: { ...placement.request, ...pin } } : placement;
+      const reasons = routeReasons(route, host, destination, facts, hostInput, now, !!pin);
+      if (pins && !pin) reasons.push('driver-binding-unproven');
       if (reasons.length) {
         excluded.push({ hostId, environmentId: host.environmentId, routeId: route.id, reasons,
           exclusion: (Object.hasOwn(input.exclusions.hosts, hostId) ? input.exclusions.hosts[hostId] : null)
