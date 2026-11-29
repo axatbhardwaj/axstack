@@ -13,7 +13,7 @@ const term = (code, pass, evidence) => ({ code,
 // The driver pin must be executable in full access with each option advertised.
 // Legacy staffing uses the supplied pins. Mixed staffing (roles = parsed run-pinned
 // snapshot) derives each role's exact pin from this host's own catalog.
-function staffingTerms(input, environmentId, request = input.request, roles = undefined) {
+function staffingTerms(input, environmentId, request = input.request, roles = undefined, own = null) {
   const o = input.nativeDestinations?.[environmentId];
   let catalog;
   try { catalog = JSON.parse(o?.capabilities?.valueText); } catch { /* unknown catalog */ }
@@ -22,7 +22,7 @@ function staffingTerms(input, environmentId, request = input.request, roles = un
     ? offered(catalog, { ...pin, runtimeMode: 'full-access' }, version) : null;
   const driver = term('driver-model', !!resolve(request) && request.runtimeMode === 'full-access', catalog);
   if (roles !== undefined) {
-    const staff = catalog?.runtimeMode === 'full-access' ? mixedStaffing(roles, input.staffing, catalog, version)
+    const staff = catalog?.runtimeMode === 'full-access' ? mixedStaffing(roles, input.staffing, catalog, version, own)
       : { state: catalog ? 'fail' : 'unknown', evidence: { reason: 'catalog-not-full-access' } };
     return [driver, { code: 'local-staffing', state: staff.state, evidence: { ...staff.evidence, serverVersion: version ?? null } }];
   }
@@ -66,6 +66,13 @@ export function planIntake(input, now) {
   const { decisions, replay } = driverDecisions(input, config, now);
   // Mixed plans staff from the run-pinned role snapshot; legacy plans keep supplied pins.
   const roles = decisions ? parseRoleSnapshot(input.roleSnapshot) : undefined;
+  // A destination's own selected role snapshot (exact bytes + digest) may carry explicit
+  // instance pins for that destination only; the origin's own snapshot is the run snapshot.
+  if (decisions && input.roleSnapshots !== undefined && !record(input.roleSnapshots)) throw new Error('role-snapshot-schema');
+  const ownRoles = decisions ? Object.fromEntries(Object.entries(input.roleSnapshots ?? {})
+    .map(([environmentId, snapshot]) => [environmentId, parseRoleSnapshot(snapshot)])) : {};
+  const own = (environmentId) => ownRoles[environmentId]
+    ?? (environmentId === input.origin.environmentId ? roles : null) ?? null;
   const pins = decisions && Object.fromEntries(Object.entries(decisions)
     .filter(([, d]) => d.disposition === 'bind').map(([e, d]) => [e, d.binding]));
   const pinned = (environmentId) => pins?.[environmentId] ? { ...input.request, ...pins[environmentId] } : input.request;
@@ -76,7 +83,7 @@ export function planIntake(input, now) {
     environmentId: e.environmentId, evidence: e }));
   const intake = input.intake ?? {};
   const local = (request = input.request) => {
-    const localTerms = staffingTerms(input, input.origin.environmentId, request, roles);
+    const localTerms = staffingTerms(input, input.origin.environmentId, request, roles, own(input.origin.environmentId));
     terms.push(...localTerms.map((t) => ({ ...t, environmentId: input.origin.environmentId })));
     return localTerms.every((t) => t.state === 'pass');
   };
@@ -123,7 +130,7 @@ export function planIntake(input, now) {
     if (!selected) continue;
     const observation = input.nativeDestinations?.[host.environmentId];
     const capabilitiesText = observation?.capabilities?.valueText;
-    const checks = staffingTerms(input, host.environmentId, pinned(host.environmentId), roles);
+    const checks = staffingTerms(input, host.environmentId, pinned(host.environmentId), roles, own(host.environmentId));
     checks.push(term('project-list', Array.isArray(observation?.projectList)
       && observation.projectList.length > 0, observation?.projectList));
     checks.push(term('catalog-digest', typeof capabilitiesText === 'string'
@@ -153,6 +160,7 @@ export function planIntake(input, now) {
     message: JSON.stringify({ taskText: intake.taskText, scope: intake.scope, authority: intake.authority,
       routed: true, grantCitation: intake.grantCitation, launchKey: intake.launchKey,
       ...(driver ? { driverBinding: driver.binding } : {}),
+      ...(roles ? { roleSnapshotDigest: (own(selected.environmentId) ?? roles).digest } : {}),
       acceptanceOnly: 'Check scope/authority, readable inputs and local staffing (author, different-provider reviewer, advisers if needed). '
         + 'Do no implementation. End with exactly AXSTACK-ACCEPT or AXSTACK-HANDBACK <reason>. Wait for proceed.' }) };
   return result('launch', 'whole-task-intake', selected, { launch });
