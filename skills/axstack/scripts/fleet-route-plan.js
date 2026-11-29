@@ -4,25 +4,31 @@ import { inspectDestination } from './fleet-destination.js';
 import { canonical, record, text } from './fleet-config.js';
 import { selectDriver } from './driver-select.js';
 import { offered } from './t3-catalog.js';
+import { mixedStaffing, parseRoleSnapshot } from './mixed-staffing.js';
 
 const hash = (value) => new Bun.CryptoHasher('sha256').update(value).digest('hex');
 const term = (code, pass, evidence) => ({ code,
   state: pass ? 'pass' : evidence == null ? 'unknown' : 'fail', evidence: evidence ?? null });
 
-// Every required pin (driver and staff) must be executable in full access with each
-// option value advertised. Mixed staffing must also pin its exact effort options.
-function staffingTerms(input, environmentId, request = input.request, mixed = false) {
+// The driver pin must be executable in full access with each option advertised.
+// Legacy staffing uses the supplied pins. Mixed staffing (roles = parsed run-pinned
+// snapshot) derives each role's exact pin from this host's own catalog.
+function staffingTerms(input, environmentId, request = input.request, roles = undefined) {
   const o = input.nativeDestinations?.[environmentId];
   let catalog;
   try { catalog = JSON.parse(o?.capabilities?.valueText); } catch { /* unknown catalog */ }
   const version = o?.environment?.value?.serverVersion;
-  const resolve = (pin, pinned = mixed) => catalog?.runtimeMode === 'full-access' && record(pin)
-    && (!pinned || (record(pin.options) && Object.keys(pin.options).length > 0))
+  const resolve = (pin) => catalog?.runtimeMode === 'full-access' && record(pin)
     ? offered(catalog, { ...pin, runtimeMode: 'full-access' }, version) : null;
-  const driver = resolve(request, false);
+  const driver = term('driver-model', !!resolve(request) && request.runtimeMode === 'full-access', catalog);
+  if (roles !== undefined) {
+    const staff = catalog?.runtimeMode === 'full-access' ? mixedStaffing(roles, input.staffing, catalog, version)
+      : { state: catalog ? 'fail' : 'unknown', evidence: { reason: 'catalog-not-full-access' } };
+    return [driver, { code: 'local-staffing', state: staff.state, evidence: { ...staff.evidence, serverVersion: version ?? null } }];
+  }
   const author = resolve(input.staffing?.author);
   const reviewer = resolve(input.staffing?.reviewer);
-  return [term('driver-model', !!driver && request.runtimeMode === 'full-access', catalog),
+  return [driver,
     term('local-staffing', !!author && !!reviewer && author.provider.driverKind !== reviewer.provider.driverKind
       && Array.isArray(input.staffing?.advisers) && input.staffing.advisers.every((a) => resolve(a)),
     { staffing: input.staffing ?? null, catalog: catalog ?? null, serverVersion: version ?? null })];
@@ -58,6 +64,8 @@ export function planIntake(input, now) {
   const config = parseFleetConfig(input.configText, input.configDigest);
   if (input.request?.role !== 'driver') throw new Error('driver-role-required');
   const { decisions, replay } = driverDecisions(input, config, now);
+  // Mixed plans staff from the run-pinned role snapshot; legacy plans keep supplied pins.
+  const roles = decisions ? parseRoleSnapshot(input.roleSnapshot) : undefined;
   const pins = decisions && Object.fromEntries(Object.entries(decisions)
     .filter(([, d]) => d.disposition === 'bind').map(([e, d]) => [e, d.binding]));
   const pinned = (environmentId) => pins?.[environmentId] ? { ...input.request, ...pins[environmentId] } : input.request;
@@ -68,7 +76,7 @@ export function planIntake(input, now) {
     environmentId: e.environmentId, evidence: e }));
   const intake = input.intake ?? {};
   const local = (request = input.request) => {
-    const localTerms = staffingTerms(input, input.origin.environmentId, request, !!decisions);
+    const localTerms = staffingTerms(input, input.origin.environmentId, request, roles);
     terms.push(...localTerms.map((t) => ({ ...t, environmentId: input.origin.environmentId })));
     return localTerms.every((t) => t.state === 'pass');
   };
@@ -115,7 +123,7 @@ export function planIntake(input, now) {
     if (!selected) continue;
     const observation = input.nativeDestinations?.[host.environmentId];
     const capabilitiesText = observation?.capabilities?.valueText;
-    const checks = staffingTerms(input, host.environmentId, pinned(host.environmentId), !!decisions);
+    const checks = staffingTerms(input, host.environmentId, pinned(host.environmentId), roles);
     checks.push(term('project-list', Array.isArray(observation?.projectList)
       && observation.projectList.length > 0, observation?.projectList));
     checks.push(term('catalog-digest', typeof capabilitiesText === 'string'
