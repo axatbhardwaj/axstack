@@ -13,6 +13,8 @@ const flags = ['--role', '--roles', '--capabilities', '--kind', '--verify', '--o
   ...legacyFlags];
 // Only the driver role takes a mixed driver decision; purpose-bound roles keep their own binding.
 const DRIVER_ROLE = 'axstack-owner';
+// Affirmative native run or launch failure states; anything else is judged by its other fields.
+const FAILED_RUNS = new Set(['failed', 'error', 'cancelled', 'canceled', 'interrupted', 'aborted', 'rejected']);
 const nonempty = (value) => typeof value === 'string' && value.trim().length > 0;
 const help = `Usage: bun dispatch-plan.js --role <id> --roles <roles.json>
   --capabilities <saved.json> --kind task|launch
@@ -180,6 +182,24 @@ function verify(configuration, provider, model, options, fleet, local) {
   const labels = sources.map((source) => source.provider).filter((value) => value != null);
   for (const label of labels) compare('provider', provider, label,
     (label === 'claude' ? 'claudeAgent' : label) === provider);
+  // The launch's actual first native run: ordinal 1, started, not failed, on the binding. Later runs
+  // may follow on the same binding. A missing executedModel leaves execution unknown, never a mismatch.
+  let executionEvidence;
+  const firstRun = (code, runs, runId) => {
+    const list = Array.isArray(runs) ? runs : [];
+    const run = runId === undefined ? list.find((r) => r?.ordinal === 1) : list.find((r) => r?.runId === runId);
+    const observed = run === undefined || run.startedAt === undefined ? undefined
+      : { runId: run.runId, ordinal: run.ordinal, status: run.status, startedAt: run.startedAt };
+    compare(code, 'started first run (ordinal 1), not failed', observed,
+      run?.ordinal === 1 && nonempty(run?.startedAt) && !FAILED_RUNS.has(run?.status));
+    if (run?.providerInstanceId != null) compare(`${code}-instance`, provider, run.providerInstanceId);
+    if (run?.model != null) compare(`${code}-model`, model, run.model);
+    if (run?.executedModel != null) compare(`${code}-executed-model`, model, run.executedModel);
+    else if (run) executionEvidence = `execution: unknown; ${run.runId} reports no executedModel`;
+    const off = list.filter((r) => r !== run && Number(r?.ordinal) > 1 && [[r?.providerInstanceId, provider],
+      [r?.model, model], [r?.executedModel, model]].some(([seen, want]) => seen != null && seen !== want));
+    compare(`${code}-later`, 'later runs on the same binding', off.length ? off : null, off.length === 0);
+  };
   // A local new driver is the thread this launch created: the submitted request, the raw
   // t3_thread_launch result {projectId,threadId,runId,status,modelSelection} and its own reads.
   if (local) {
@@ -192,8 +212,9 @@ function verify(configuration, provider, model, options, fleet, local) {
     compare('launch-request-selection', { instanceId: provider, model, options }, request?.modelSelection, same(request?.modelSelection));
     compare('launch-environment', local.environmentId, request?.environmentId);
     compare('launch-thread', launch?.threadId, thread?.threadId, nonempty(launch?.threadId) && launch.threadId === thread?.threadId);
-    compare('launch-run', launch?.runId, thread?.latestRunId, nonempty(launch?.runId) && launch.runId === thread?.latestRunId
-      && runs.some((run) => run?.runId === launch.runId && nonempty(run?.startedAt)));
+    compare('launch-status', 'started, not failed', launch?.status, launch?.status != null && !FAILED_RUNS.has(launch.status));
+    firstRun('launch-run', runs, launch?.runId ?? null);
+    compare('launch-request-mode', 'full-access', request?.runtimeMode);
     compare('launch-project', request?.projectId, launch?.projectId, nonempty(request?.projectId) && request.projectId === launch?.projectId
       && request.projectId === thread?.projectId);
     compare('launch-title', request?.title, thread?.title);
@@ -205,11 +226,13 @@ function verify(configuration, provider, model, options, fleet, local) {
     if (fleet.launch) {
       compare('launch-title', fleet.launch.title, thread?.title);
       compare('launch-project', fleet.destination.projectId, thread?.projectId);
-      const runs = configuration?.recentRuns;
-      const run = Array.isArray(runs) ? runs.find((r) => r.runId === thread?.latestRunId) : null;
-      const runEvidence = thread?.latestRunId === undefined || (run && run.startedAt === undefined) ? undefined : runs;
-      compare('run-started', 'native latest run with startedAt', runEvidence,
-        nonempty(thread?.latestRunId) && nonempty(run?.startedAt));
+      // The acceptance handshake runs first; a raw launch result, when saved, names that run.
+      const launched = configuration?.launch;
+      if (launched !== undefined) {
+        compare('launch-thread', launched?.threadId, thread?.threadId, nonempty(launched?.threadId) && launched.threadId === thread?.threadId);
+        compare('launch-status', 'started, not failed', launched?.status, launched?.status != null && !FAILED_RUNS.has(launched.status));
+      }
+      firstRun('run-started', configuration?.recentRuns, launched === undefined ? undefined : (launched?.runId ?? null));
     }
     if (fleet.artifactScope) {
       compare('artifactScope', fleet.artifactScope, configuration?.artifactScope,
@@ -225,7 +248,7 @@ function verify(configuration, provider, model, options, fleet, local) {
     });
     for (const term of receiptTerms) if (term.state !== 'pass') mismatches.push(`${term.code}: ${term.state}; evidence ${JSON.stringify(term.evidence)}`);
   }
-  return { mismatches, ...(fleet?.launch ? { terms } : {}), ...(receiptTerms ? { receiptTerms } : {}), ...(!labels.length ? {
+  return { mismatches, ...(executionEvidence ? { executionEvidence } : {}), ...(fleet?.launch ? { terms } : {}), ...(receiptTerms ? { receiptTerms } : {}), ...(!labels.length ? {
     providerEvidence: `provider: unknown; expected ${JSON.stringify(provider)}; observed missing; `
       + 'provider binding checked via instanceId and saved capabilities',
   } : {}) };
@@ -278,7 +301,7 @@ function plan(argv, io) {
     const full = { inputs, ...result };
     const inline = result.mismatches
       ? `${[JSON.stringify({ inputs }), result.terms ? JSON.stringify({ terms: result.terms }) : null,
-        result.providerEvidence, result.mismatches.join('\n') || 'MATCH'].filter(Boolean).join('\n')}\n`
+        result.providerEvidence, result.executionEvidence, result.mismatches.join('\n') || 'MATCH'].filter(Boolean).join('\n')}\n`
       : `${JSON.stringify(full)}\n`;
     if (!args['--out']) {
       if (new TextEncoder().encode(inline).length > 4096) {
