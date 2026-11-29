@@ -225,7 +225,7 @@ test('structural: host operations records current setup requirements', () => {
   expect(host).toContain('t3 pair');
   for (const [concepts, holdout] of [
     [[/hosts/i, /can delete author worktrees/i, /merge/i, /storageCleanup\.worktreeOnMerge/], 'Hosts can delete author worktrees at merge using storageCleanup.worktreeOnMerge.'],
-    [[/Grok CLI/i, /(?:>=|≥)1\.0\.13/], 'Grok CLI must be >=1.0.13.'],
+    [[/legacy/i, /Grok CLI/i, /(?:>=|≥)1\.0\.13/], 'A pinned legacy Grok dispatch needs Grok CLI >=1.0.13.'],
   ]) {
     const accepts = (text) => requires(text, ...concepts);
     expect(accepts(host)).toBe(true);
