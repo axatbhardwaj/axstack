@@ -19,8 +19,9 @@ export function reading(environmentId, [fiveHour, weekly]) {
 export function driverFixture({ a = [0.8, 0.8], b = [0.2, 0.2], automaticNeon = true } = {}) {
   const f = intakeFixture();
   if (automaticNeon !== null) f.config.driverSelection = { automaticNeon, evidence: 'fixture://driver-proof' };
-  f.input.staffing = { author: { providerInstanceId: 'codex', model: 'gpt-6.2-sol' },
-    reviewer: { providerInstanceId: 'claudeAgent', model: 'claude-opus-5-5' }, advisers: [] };
+  // Mixed staffing pins carry their exact advertised effort.
+  f.input.staffing = { author: { providerInstanceId: 'codex', model: 'gpt-6.2-sol', options: { reasoningEffort: 'high' } },
+    reviewer: { providerInstanceId: 'claudeAgent', model: 'claude-opus-5-5', options: { effort: 'high' } }, advisers: [] };
   const valueText = JSON.stringify(catalog());
   for (const d of f.input.destinations) {
     d.capabilitiesDigest = sha(valueText);
