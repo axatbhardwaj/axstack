@@ -42,6 +42,8 @@ same brief without cross-reading.
 - In mixed, each facet requires an independent pair:
   `axstack-explore-codebase` (Sonnet high) and
   `axstack-explore-codebase-terra` (Sol high).
+  In mixed, each facet also dispatches `axstack-explore-codebase-neon` (Neon medium, `-high` for
+  a harder facet) on the same brief, and both incumbent seats stay required.
 - In codex-only, each facet requires an independent Sol and Luna pair:
   `axstack-explore-codebase` (Sol high) and
   `axstack-explore-codebase-luna` (Luna xhigh).
@@ -53,6 +55,8 @@ rejected required seat holds Scout without substitution. The first dispatch
 for each provider/model/effort must reach a running or completed run before
 siblings launch, and its rejection stops siblings of that configuration.
 
+Record a definitively unavailable Neon seat absent with its facet, binding and
+reason, and carry the required pair's evidence forward.
 Reconcile an uncertain dispatch natively before proceeding with Scout.
 
 ## 3. Pin evidence and report
