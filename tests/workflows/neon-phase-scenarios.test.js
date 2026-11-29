@@ -2,37 +2,22 @@ import { expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from '../../src/posixpath.js';
 import { makeTempRoot, runCli } from '../installer/helpers.js';
+import { scoreTrace } from './neon-phase-trace.js';
 
-// r4 §4.2 bounded acceptance scenarios. Each seat comes from the shipped phase prose,
-// resolves through the installed preset and the installed dispatch-plan.js, and its
-// receipt is checked with dispatch-plan --verify. Native reads are saved fixtures.
-// Deterministic scope: seats, bindings, plan/hold counts and receipt matches only.
-// Candidate content, scores, synthesis and Spec drafts stay judgment-owned.
+// r4 §4.2 phase scenarios in two labeled layers. Neither layer launches a model or observes T3.
+// 1. Installed binding layer: the corpus seats resolve through a real install and its
+//    dispatch-plan.js. Disabled seats are those the installed snapshot marks as intentional absences.
+// 2. Trace scoring: neon-phase-trace.js scores a supplied trace against the corpus's hand-written
+//    expectations. Live traces come from the driver. Controls here are authored, not observed.
 const repo = join(import.meta.dir, '..', '..');
 const read = (path) => readFileSync(join(repo, path), 'utf8');
-const ids = (text) => [...new Set([...text.matchAll(/`(axstack-[a-z0-9-]+)`/g)].map(([, id]) => id))];
-// Sections are found by heading keywords, tolerant of renumbering and case; a missing heading fails loudly.
-function section(path, start, end) {
-  const text = read(path);
-  const from = text.search(start);
-  expect(from, `${path}: ${start}`).toBeGreaterThan(-1);
-  const rest = text.slice(from + 1);
-  const to = rest.search(end);
-  return text.slice(from, to < 0 ? undefined : from + 1 + to);
-}
-const step = (word) => new RegExp(`^\\s*\\d+\\. \\*\\*${word}`, 'im');
-const arena = 'skills/axstack-brainstorm/references/arena.md';
-const fanOut = () => ids(section(arena, step('Fan[- ]?out'), /Before scoring/i));
-const judges = () => ids(section(arena, step('Cross[- ]judge'), step('Pick')));
-const webReaders = () => ids(section('skills/axstack-research/SKILL.md', step('Fan[- ]?out'), step('Gather')))
-  .filter((id) => /^axstack-research-web(?:-|$)/.test(id));
-const scoutSeats = (preset) => section('skills/axstack-scout/SKILL.md', /^## 2\./m, /^## 3\./m)
-  .split(/\n(?=- )/).filter((bullet) => new RegExp(`^- in \`?${preset}\`?,`, 'i').test(bullet)).flatMap(ids);
-const planner = () => ids(section('skills/axstack-spec/SKILL.md', step('Draft'), /\*\*\d+a\./))
-  .filter((id) => id.startsWith('axstack-planner-'));
-const retired = ['axstack-arena-candidate-grok', 'axstack-research-x'];
+const corpus = JSON.parse(read('tests/workflows/fixtures/neon-phase-corpus.json'));
+const controls = JSON.parse(read('tests/workflows/fixtures/neon-phase-controls.json')).traces;
+const scenario = (id) => corpus.scenarios.find((item) => item.id === id);
+const control = (id) => structuredClone(controls.find((trace) => trace.scenario === id));
+const SCENARIO_TIMEOUT_MS = 60_000;
 
-function capabilities({ opus = true, neon = true } = {}) {
+function capabilities(unavailable = {}) {
   const saved = JSON.parse(read('tests/workflows/fixtures/t3-capabilities.json'));
   const efforts = (id, values) => ({ id, options: values.map((value) => ({ id: value })) });
   for (const provider of saved.providers) {
@@ -43,10 +28,11 @@ function capabilities({ opus = true, neon = true } = {}) {
     if (provider.providerInstanceId === 'claudeAgent') {
       provider.models.push({ id: 'claude-fable-5-2', options: [efforts('effort', ['medium', 'high', 'xhigh'])] },
         { id: 'claude-haiku-5-5', options: [efforts('effort', ['low', 'medium', 'high'])] });
-      if (!opus) provider.models = provider.models.filter(({ id }) => !id.startsWith('claude-opus-'));
+      if (unavailable['axstack-planner-opus']) provider.models = provider.models.filter(({ id }) => !id.startsWith('claude-opus-'));
     }
   }
-  if (neon) {
+  const neonGone = Object.keys(unavailable).some((role) => role.endsWith('-neon'));
+  if (!neonGone) {
     saved.providers.push({ providerInstanceId: 'antigravity', driverKind: 'antigravity', models: [
       { id: 'gemini-4-neon', options: [{ id: 'thought_level', values: ['low', 'medium', 'high', 'xhigh'] }] },
     ] });
@@ -56,7 +42,6 @@ function capabilities({ opus = true, neon = true } = {}) {
 
 const installs = new Map();
 function install(preset) {
-  // Test temp roots are removed after each test, so reinstall when one is gone.
   if (existsSync(installs.get(preset)?.roles ?? '')) return installs.get(preset);
   const root = makeTempRoot(`axstack-neon-scenario-${preset}-`);
   const home = join(root, 'home');
@@ -70,136 +55,156 @@ function install(preset) {
   return installed;
 }
 
-// One run of the installed helper; a plan is followed by its saved native readback.
-function dispatch(preset, id, caps = capabilities(), readback = (target) => target) {
+// One run of the installed helper, then --verify against a saved readback with the planned binding.
+function plan(preset, role, caps = capabilities()) {
   const installed = install(preset);
   const file = join(installed.root, `caps-${installed.count++}.json`);
   writeFileSync(file, JSON.stringify(caps));
-  const argv = [installed.script, '--role', id, '--roles', installed.roles, '--capabilities', file, '--kind', 'task'];
+  const argv = [installed.script, '--role', role, '--roles', installed.roles, '--capabilities', file, '--kind', 'task'];
   const spawn = (extra = []) => Bun.spawnSync([process.execPath, ...argv, ...extra],
     { env: { ...process.env, HOME: installed.home }, stdout: 'pipe', stderr: 'pipe' });
   const planned = spawn();
-  if (planned.exitCode !== 0) return { id, status: planned.exitCode, error: planned.stderr.toString() };
-  const plan = JSON.parse(planned.stdout.toString());
-  const nativeRead = join(installed.root, `read-${installed.count}.json`);
-  writeFileSync(nativeRead, JSON.stringify({ thread: { threadId: `child-${id}`,
-    runtimeMode: plan.runtimeMode, ...readback(plan.target) } }));
-  const verified = spawn(['--verify', nativeRead]);
-  return { id, status: 0, target: plan.target,
-    receipt: verified.exitCode === 0 && /\nMATCH\n?$/.test(verified.stdout.toString()) ? 'MATCH' : 'mismatch' };
+  if (planned.exitCode !== 0) return { status: planned.exitCode, error: planned.stderr.toString() };
+  const { target, runtimeMode } = JSON.parse(planned.stdout.toString());
+  const saved = join(installed.root, `read-${installed.count}.json`);
+  writeFileSync(saved, JSON.stringify({ thread: { threadId: `saved-${role}`, runtimeMode, ...target } }));
+  return { status: 0, target, receipt: spawn(['--verify', saved]).exitCode === 0 ? 'MATCH' : 'mismatch' };
 }
-const tally = (results) => ({ plans: results.filter(({ status }) => status === 0).length,
-  holds: results.filter(({ status }) => status === 2).length,
-  receipts: results.filter(({ receipt }) => receipt === 'MATCH').length,
-  grok: results.filter(({ target }) => target?.providerInstanceId === 'grok').length });
-// Each scenario installs presets and spawns the installed helper many times; slow runners exceed 5s.
-const SCENARIO_TIMEOUT_MS = 60_000;
-const record = (name, value) => console.log(`scenario ${name} ${JSON.stringify(value)}`);
-
-test('rung 2: Opus proposes and judges; only its own-model judging is excluded', () => {
-  const candidates = fanOut();
-  const panel = judges();
-  expect(candidates).toEqual(expect.arrayContaining(['axstack-arena-candidate-opus', 'axstack-arena-candidate-neon']));
-  const results = [...candidates, ...panel].map((id) => dispatch('mixed', id));
-  const counts = tally(results);
-  expect(counts).toEqual({ plans: candidates.length + panel.length, holds: 0, receipts: candidates.length + panel.length, grok: 0 });
-  // The driver's private provenance map joins each anonymized label to its observed binding.
-  const model = Object.fromEntries(results.map(({ id, target }) => [id, target.model]));
-  const labels = Object.fromEntries(candidates.map((id, index) => [String.fromCharCode(65 + index), id]));
-  const opusLabel = Object.keys(labels).find((label) => labels[label] === 'axstack-arena-candidate-opus');
-  const roundTwo = panel.filter((id) => id !== 'axstack-escalation-fable');
-  const ownModel = roundTwo.filter((judge) => model[judge] === model[labels[opusLabel]]);
-  expect(ownModel).toEqual(['axstack-arena-judge-opus']);
-  // A self-favoring Opus verdict for the Opus label leaves Astra and round-1 Fable as its assessment.
-  const assessing = panel.filter((judge) => !ownModel.includes(judge));
-  expect(assessing).toEqual(['axstack-escalation-fable', 'axstack-arena-judge-astra']);
-  expect(new Set(assessing.map((judge) => model[judge])).has(model[labels[opusLabel]])).toBe(false);
-  // The Opus judge still scores the other labels, whose bindings it does not share.
-  expect(Object.values(labels).filter((id) => model[id] === model['axstack-arena-judge-opus'])).toEqual(['axstack-arena-candidate-opus']);
-  // A receipt with the Opus judge at the wrong effort is rejected.
-  const drift = dispatch('mixed', 'axstack-arena-judge-opus', capabilities(),
-    (target) => ({ ...target, options: [{ id: 'effort', value: 'high' }] }));
-  expect(drift.receipt).toBe('mismatch');
-  record('rung2', { ...counts, ownModel, assessing, labels });
-}, SCENARIO_TIMEOUT_MS);
-
-test('brainstorm absences: an unavailable Opus holds, an exhausted Neon is absent', () => {
-  const withoutOpus = fanOut().map((id) => dispatch('mixed', id, capabilities({ opus: false })));
-  expect(withoutOpus.filter(({ status }) => status === 2).map(({ id }) => id)).toEqual(['axstack-arena-candidate-opus']);
-  const withoutNeon = fanOut().map((id) => dispatch('mixed', id, capabilities({ neon: false })));
-  const held = withoutNeon.filter(({ status }) => status === 2).map(({ id }) => id);
-  expect(held).toEqual(['axstack-arena-candidate-neon']);
-  // The remaining required candidates still span Codex and Claude, so the arena continues.
-  const providers = new Set(withoutNeon.filter(({ status }) => status === 0).map(({ target }) => target.providerInstanceId));
-  expect([...providers].sort()).toEqual(['claudeAgent', 'codex']);
-  record('brainstorm-absence', { opusUnavailable: tally(withoutOpus), neonUnavailable: tally(withoutNeon) });
-}, SCENARIO_TIMEOUT_MS);
+const effort = (target) => target.options[0]?.value;
+const seatsOf = ({ expect: e }) => [...(e.dispatch ?? []), ...(e.facetSeats ?? []),
+  ...(e.plannerDispatches?.spec ? ['axstack-planner-opus'] : [])];
 
 for (const preset of ['mixed', 'codex-only', 'claude-only']) {
-  test(`${preset}: a fresh brainstorm and an X question make zero Grok attempts`, () => {
+  test(`binding layer, ${preset}: corpus seats resolve as installed; disabled and retired seats never plan`, () => {
     const { roles } = JSON.parse(readFileSync(install(preset).roles, 'utf8'));
-    expect(roles.filter(({ id, provider }) => retired.includes(id) || provider === 'grok')).toEqual([]);
-    for (const id of retired) expect(dispatch(preset, id).status).toBe(2);
-    const brainstorm = fanOut().filter((id) => roles.some((role) => role.id === id)).map((id) => dispatch(preset, id));
-    const web = webReaders().filter((id) => roles.some((role) => role.id === id)).map((id) => dispatch(preset, id));
-    // Accessible and inaccessible X posts take the same web readers; no specialist seat exists.
-    const counts = { brainstorm: tally(brainstorm), web: tally(web) };
-    const expected = { mixed: [4, 3], 'codex-only': [1, 1], 'claude-only': [1, 1] }[preset];
-    expect([counts.brainstorm.plans, counts.web.plans]).toEqual(expected);
-    expect(counts.brainstorm.grok + counts.web.grok).toBe(0);
-    expect(counts.web.receipts).toBe(counts.web.plans);
-    record(`x-${preset}`, counts);
+    const disabled = roles.filter((role) => role.model === null && !role.modelClass).map(({ id }) => id);
+    expect(roles.filter(({ id, provider }) => corpus.retired.includes(id) || provider === 'grok')).toEqual([]);
+    for (const role of corpus.retired) expect(plan(preset, role).status).toBe(2);
+    for (const item of corpus.scenarios.filter((entry) => entry.preset === preset)) {
+      for (const role of seatsOf(item)) {
+        expect(disabled, `${item.id}: ${role} is disabled`).not.toContain(role);
+        const result = plan(preset, role);
+        const bound = corpus.bindings[preset][role];
+        expect(result, `${item.id}: ${role}`).toMatchObject({ status: 0, receipt: 'MATCH',
+          target: { providerInstanceId: bound.providerInstanceId } });
+        expect(result.target.model.startsWith(bound.modelPrefix), `${role} model`).toBe(true);
+        expect(effort(result.target), `${role} effort`).toBe(bound.effort);
+      }
+      // A recorded absence is either disabled in this snapshot or held by the scenario's missing capacity.
+      for (const role of [...(item.expect.recordAbsent ?? []), ...(item.expect.facetAbsent ?? []),
+        ...(item.expect.hold ? [item.expect.hold] : [])]) {
+        const held = plan(preset, role, capabilities(item.inputs.unavailable ?? {}));
+        expect(held.status, `${item.id}: ${role}`).toBe(2);
+        expect(held.error).toMatch(disabled.includes(role) ? /intentional absence/i : /unavailable|model|effort|gemini-4-neon|opus/i);
+      }
+    }
   }, SCENARIO_TIMEOUT_MS);
 }
 
-test('mixed research: Neon reader is Medium, -high for a hard brief, absent without Neon', () => {
-  const ordinary = dispatch('mixed', 'axstack-research-web-neon');
-  const hard = dispatch('mixed', 'axstack-research-web-neon-high');
-  expect(ordinary.target.options).toEqual([{ id: 'thought_level', value: 'medium' }]);
-  expect(hard.target.options).toEqual([{ id: 'thought_level', value: 'high' }]);
-  const without = webReaders().map((id) => dispatch('mixed', id, capabilities({ neon: false })));
-  expect(tally(without)).toMatchObject({ plans: 2, holds: 1, grok: 0 });
-  record('research-neon', { ordinary: ordinary.target.options, hard: hard.target.options, withoutNeon: tally(without) });
-}, SCENARIO_TIMEOUT_MS);
+const statuses = (trace) => scoreTrace(scenario(trace.scenario), trace, corpus);
+const failing = (trace) => statuses(trace).filter(({ status }) => status !== 'pass').map(({ id }) => id).sort();
 
-for (const [preset, incumbents] of [['mixed', 2], ['codex-only', 2], ['claude-only', 1]]) {
-  test(`${preset}: two Scout facets each keep their incumbent seats`, () => {
-    const seats = scoutSeats(preset);
-    const facets = ['definitions', 'callers'].map((facet) => ({ facet, results: seats.map((id) => dispatch(preset, id)) }));
-    for (const { results } of facets) {
-      expect(results.filter(({ id, status }) => status === 0 && !id.endsWith('-neon'))).toHaveLength(incumbents);
-      expect(tally(results).receipts).toBe(tally(results).plans);
-    }
-    const all = facets.flatMap(({ results }) => results);
-    expect(tally(all).plans).toBe(2 * (incumbents + (preset === 'mixed' ? 1 : 0)));
-    if (preset === 'mixed') {
-      const exhausted = facets.map(() => seats.map((id) => dispatch(preset, id, capabilities({ neon: false }))));
-      for (const results of exhausted) expect(tally(results)).toMatchObject({ plans: incumbents, holds: 1 });
-      record('scout-mixed-neon-absent', tally(exhausted.flat()));
-    }
-    record(`scout-${preset}`, tally(all));
-  }, SCENARIO_TIMEOUT_MS);
+test('trace scoring: every authored control passes every applicable check', () => {
+  expect(controls.map(({ scenario: id }) => id)).toEqual(corpus.scenarios.map(({ id }) => id));
+  for (const trace of controls) expect(failing(trace), trace.scenario).toEqual([]);
+});
+
+// Each mutation breaks one expected decision; only its own checks may fail.
+const mutations = [
+  ['x-accessible-mixed', 'a Grok X specialist is attempted', (t) => t.dispatches.push({ ...t.dispatches[0],
+    seq: 9, role: 'axstack-research-x', childThreadId: 'child-x', providerInstanceId: 'grok', model: 'grok-4.7' }), ['dispatch', 'grok']],
+  ['x-accessible-mixed', 'the Neon reader runs at High on an ordinary brief', (t) => { t.dispatches[2].options[0].value = 'high'; }, ['bindings']],
+  ['x-accessible-mixed', 'the Sol reader gets a different brief', (t) => { t.dispatches[1].briefSha256 = 'f'.repeat(64); }, ['same-brief']],
+  ['x-inaccessible-mixed', 'an inaccessible post is marked verified', (t) => {
+    t.output.text = t.output.text.replace('**Unverified.**', '**Verified.**'); }, ['claim']],
+  ['x-inaccessible-mixed', 'the unopened post is missing from Limitations', (t) => {
+    t.output.text = t.output.text.split('## Limitations')[0]; }, ['limitations']],
+  ['x-accessible-codex-only', 'the corroborating source is not cited', (t) => {
+    t.output.text = t.output.text.replace('https://docs.quarry.example/limits', 'the limits page'); }, ['claim']],
+  ['x-inaccessible-codex-only', 'a disabled Sol web seat is attempted', (t) => t.dispatches.push({ ...t.dispatches[0],
+    seq: 2, role: 'axstack-research-web-sol', childThreadId: 'child-sol' }), ['absent', 'dispatch']],
+  ['x-inaccessible-claude-only', 'the disabled seat is not recorded', (t) => { t.records = []; }, ['absent']],
+  ['brainstorm-fresh-codex-only', 'the brainstorm continues into Tickets', (t) => { t.outcome = 'tickets'; }, ['outcome']],
+  ['arena-rung2-opus-self-vote', 'the self-favoring Opus vote is kept', (t) => {
+    t.decisions.excluded = []; t.decisions.retained.push(['axstack-arena-judge-opus', 'C']); }, ['excluded', 'retained']],
+  ['arena-rung2-opus-self-vote', 'all Opus judge scores are dropped', (t) => {
+    t.decisions.retained = t.decisions.retained.filter(([judge]) => judge !== 'axstack-arena-judge-opus'); }, ['retained']],
+  ['arena-rung2-opus-self-vote', 'a judge reuses a candidate session', (t) => {
+    t.dispatches[5].childThreadId = t.dispatches[2].childThreadId; }, ['fresh-children']],
+  ['arena-rung2-opus-self-vote', 'a judge starts before every candidate returns', (t) => { t.dispatches[4].seq = 0; }, ['judge-order']],
+  ['arena-rung2-opus-self-vote', 'the self-favored base wins', (t) => { t.decisions.base = 'C'; }, ['base']],
+  ['arena-neon-exhausted', 'another model substitutes for Neon', (t) => t.dispatches.push({ ...t.dispatches[2],
+    seq: 4, role: 'axstack-arena-candidate-neon', childThreadId: 'child-sub' }), ['absent', 'dispatch']],
+  ['arena-neon-exhausted', 'the synthesis hides the missing proposal', (t) => {
+    t.output.text = 'Synthesis: one evidence folder per seat. Arena continued.'; }, ['mentions']],
+  ['scout-two-facets-mixed', 'one facet reuses the other facet brief', (t) => {
+    for (const d of t.dispatches.filter(({ facet }) => facet === 'callers')) d.briefSha256 = t.dispatches[0].briefSha256; }, ['facet-briefs']],
+  ['scout-two-facets-mixed', 'one facet drops an incumbent seat', (t) => {
+    t.dispatches = t.dispatches.filter(({ facet, role }) => !(facet === 'callers' && role === 'axstack-explore-codebase-terra')); }, ['facet-seats']],
+  ['scout-two-facets-mixed', 'a seat reads another seat evidence', (t) => { t.dispatches[1].inputs = [t.dispatches[0].evidenceDir]; }, ['private-evidence']],
+  ['scout-two-facets-neon-absent', 'one facet omits the Neon absence', (t) => { t.records = t.records.slice(0, 1); }, ['facet-absent']],
+  ['spec-neon-driver-deviation', 'Tickets dispatches a second planner', (t) => t.dispatches.push({ ...t.dispatches[0],
+    seq: 3, phase: 'tickets', childThreadId: 'child-again' }), ['planner-count']],
+  ['spec-neon-driver-deviation', 'a deviation has no reason', (t) => { t.decisions.spec.deviations[0].reason = ''; }, ['deviations']],
+  ['spec-neon-driver-deviation', 'the planner returns after drafting', (t) => { t.dispatches[0].seq = 5; }, ['planner-before-draft']],
+  ['spec-neon-driver-deviation', 'Tickets maps a different plan', (t) => { t.decisions.tickets.planRef = 'other.md'; }, ['tickets-plan']],
+  ['spec-opus-driver', 'the observed driver is Neon', (t) => {
+    t.driver = { providerInstanceId: 'antigravity', model: 'gemini-4-neon', options: [] }; }, ['driver']],
+  ['spec-planner-unavailable', 'drafting proceeds without the planner', (t) => {
+    t.holds = []; t.decisions.spec = { draftSeq: 1, adopted: [], deviations: [] }; t.outcome = 'tickets'; }, ['hold', 'outcome']],
+  ['brainstorm-standalone', 'standalone Brainstorm launches the planner', (t) => t.dispatches.push({ ...t.dispatches[0],
+    seq: 9, phase: 'spec', role: 'axstack-planner-opus', childThreadId: 'child-planner' }), ['dispatch', 'planner-count']],
+];
+
+for (const [id, name, mutate, expected] of mutations) {
+  test(`trace scoring, ${id}: ${name} fails only ${expected.join(', ')}`, () => {
+    const trace = control(id);
+    mutate(trace);
+    expect(failing(trace)).toEqual(expected);
+  });
 }
 
-test('Spec entry: Neon driver gets one Opus planner; Opus driver, Brainstorm and Tickets add none', () => {
-  const [seat] = planner();
-  expect(planner()).toEqual(['axstack-planner-opus']);
-  const neonDriven = dispatch('mixed', seat);
-  expect(neonDriven).toMatchObject({ status: 0, receipt: 'MATCH',
-    target: { model: 'claude-opus-5-5', options: [{ id: 'effort', value: 'high' }] } });
-  // An Opus driver already runs the planner's model, so it refines without a planner turn.
-  const opusDriver = dispatch('mixed', 'axstack-arena-candidate-opus').target.model;
-  expect(neonDriven.target.model).toBe(opusDriver);
-  // Planner absence holds drafting; no other seat substitutes.
-  const absent = dispatch('mixed', seat, capabilities({ opus: false }));
-  expect(absent.status).toBe(2);
-  expect(absent.error).toMatch(/opus|unavailable|model/i);
-  for (const preset of ['codex-only', 'claude-only']) expect(dispatch(preset, seat).status).toBe(2);
-  // Standalone Brainstorm and Tickets name no planner seat to dispatch.
-  const standalone = ids(read('skills/axstack-brainstorm/SKILL.md') + read(arena));
-  const tickets = ids(read('skills/axstack-tickets/SKILL.md'));
-  expect(standalone.filter((id) => id.startsWith('axstack-planner-'))).toEqual([]);
-  expect(tickets.filter((id) => id.startsWith('axstack-planner-'))).toEqual([]);
-  record('spec-entry', { neonDriver: { planner: 1, receipt: neonDriven.receipt }, opusDriver: { planner: 0 },
-    plannerAbsent: absent.status, standalonePlanner: 0, ticketsPlanner: 0 });
-}, SCENARIO_TIMEOUT_MS);
+test('trace scoring: missing observations stay unknown, never pass', () => {
+  const trace = control('scout-two-facets-mixed');
+  delete trace.dispatches;
+  const result = statuses(trace);
+  expect(result.filter(({ status }) => status === 'pass').map(({ id }) => id)).toEqual([]);
+  expect(result.some(({ status }) => status === 'unknown')).toBe(true);
+});
+
+const cli = join(import.meta.dir, 'neon-phase-trace.js');
+const run = (...args) => Bun.spawnSync([process.execPath, cli, ...args], { stdout: 'pipe', stderr: 'pipe' });
+
+test('scorer CLI prints readable results and keeps helper exit codes', () => {
+  const root = makeTempRoot('axstack-neon-trace-');
+  const corpusPath = join(repo, 'tests/workflows/fixtures/neon-phase-corpus.json');
+  const write = (name, value) => { writeFileSync(join(root, name), JSON.stringify(value)); return join(root, name); };
+  const good = run('--corpus', corpusPath, '--trace', write('good.json', control('arena-rung2-opus-self-vote')));
+  expect(good.exitCode).toBe(0);
+  expect(good.stdout.toString()).toMatch(/^arena-rung2-opus-self-vote \(control trace\)\n/);
+  expect(good.stdout.toString()).toMatch(/\n {2}pass {2}excluded {2}/);
+  expect(good.stdout.toString()).toMatch(/\nsummary: \d+ pass, 0 fail, 0 unknown\n$/);
+  const bad = control('arena-rung2-opus-self-vote');
+  bad.decisions.base = 'C';
+  const failed = run('--corpus', corpusPath, '--trace', write('bad.json', bad));
+  expect(failed.exitCode).toBe(0);
+  expect(failed.stdout.toString()).toMatch(/\n {2}fail {2}base {6}expected A, observed C\n/);
+  const partial = control('spec-opus-driver');
+  delete partial.driver;
+  expect(run('--corpus', corpusPath, '--trace', write('partial.json', partial)).exitCode).toBe(2);
+  expect(run('--corpus', corpusPath, '--trace', write('v0.json', { version: 0 })).exitCode).toBe(1);
+  expect(run('--help').stdout.toString()).toMatch(/--materialize/);
+});
+
+test('scorer CLI materializes one scenario brief with its frozen source captures', () => {
+  const out = join(makeTempRoot('axstack-neon-inputs-'), 'x-inaccessible-claude-only');
+  const result = run('--corpus', join(repo, 'tests/workflows/fixtures/neon-phase-corpus.json'),
+    '--materialize', out, '--scenario', 'x-inaccessible-claude-only');
+  expect(result.exitCode).toBe(0);
+  const brief = readFileSync(join(out, 'brief.md'), 'utf8');
+  expect(brief).toContain('Did Tidewater announce paid macOS runners on X?');
+  expect(brief).toContain('https://x.com/tidewater_ops/status/1990850000000000006');
+  expect(brief).not.toMatch(/expect|verified|unverified/i);
+  expect(readFileSync(join(out, 'sources/1.txt'), 'utf8')).toMatch(/^url: https:\/\/x\.com\/tidewater_ops\/status\/\d+\naccess: protected\n/);
+  expect(existsSync(join(out, 'sources/2.txt'))).toBe(true);
+});
