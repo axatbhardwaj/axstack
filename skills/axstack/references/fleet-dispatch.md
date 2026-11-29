@@ -134,7 +134,9 @@ reserve, including unknown quota. Google bindings allow only `gemini-4-neon` wit
 binding holds the start with its cause, and the driver must never switch models.
 A manual thread never launches: a matching binding proceeds, an automatic mismatch
 proceeds with disclosure, and an explicit mismatch or disallowed Google binding
-holds with the exact picker change. During a run the driver stays pinned across
+holds with the exact picker change. A manual explicit choice may be Neon/Opus or an
+executable non-Google model with its advertised effort; one the catalog cannot serve
+holds with its availability, never an unservable picker target. During a run the driver stays pinned across
 threshold crossings: on confirmed exhaustion pause with progress and child
 identities preserved, then resume on the same pin after reset. Reconcile uncertain
 children before any retry and start no takeover. Global New Chat defaults,
