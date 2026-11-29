@@ -24,9 +24,10 @@ const NEW_SEATS = {
 };
 const prior = priorAvailable();
 const missing = `prior release ${PRIOR.version} (${PRIOR.commit}) is absent from Git history`;
-// Locally a shallow checkout reports a skip; CI must fetch full history and fails loudly without it.
+// A shallow checkout reports a skip. Only the ci.yml test step sets AXSTACK_REQUIRE_PRIOR_RELEASE,
+// so PR CI fails loudly without history while the shallow tag-publish checkout still skips.
 const gated = test.skipIf(!prior);
-if (!prior && Bun.env.CI) {
+if (!prior && Bun.env.AXSTACK_REQUIRE_PRIOR_RELEASE === '1') {
   test('CI checkout includes the prior release for upgrade and rollback acceptance', () => {
     throw new Error(`${missing}; set fetch-depth: 0 on actions/checkout`);
   });
