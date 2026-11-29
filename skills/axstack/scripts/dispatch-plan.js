@@ -373,13 +373,17 @@ function plan(argv, io) {
     if (canonical(decision) !== canonical(readJSON(args['--decision']))) hold('driver-decision-mismatch');
     if (decision.disposition !== 'bind') hold(`driver-decision-${decision.disposition}: ${decision.reason}`);
   }
-  // A mixed intake plan staffs from the run-pinned role snapshot: --roles must be exactly those bytes.
+  // An effectively mixed plan (it carries a driver decision) staffed the bound environment from the
+  // run-pinned role snapshot; --roles must be exactly those bytes. The replay below rejects tampered plans.
   let stay = false;
   if (recommendation?.kind === 'intake-plan') {
     const intakeInput = readJSON(args['--fleet-input']);
-    if (intakeInput?.driverSelection !== undefined) {
+    const bound = recommendation.disposition === 'stay' ? intakeInput?.origin?.environmentId : recommendation.selected?.environmentId;
+    const pinned = recommendation.terms?.find((t) => t?.code === 'local-staffing' && t.environmentId === bound)
+      ?.evidence?.roleSnapshotDigest;
+    if (recommendation.selected?.driver || recommendation.localDriver || pinned !== undefined) {
       const digest = new Bun.CryptoHasher('sha256').update(readFileSync(args['--roles'])).digest('hex');
-      if (digest !== intakeInput.roleSnapshot?.digest) hold('role-snapshot-mismatch: --roles is not the run-pinned roleSnapshot');
+      if (digest !== pinned) hold('role-snapshot-mismatch: --roles is not the run-pinned roleSnapshot');
     }
     // A selected-local stay launches its replayed plan-carried local driver on the origin catalog.
     if (recommendation.disposition === 'stay') {
