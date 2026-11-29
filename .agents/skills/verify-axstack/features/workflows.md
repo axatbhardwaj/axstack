@@ -1,5 +1,38 @@
 # Inspect workflow instruction contracts
 
+## Axiomatic design handoff
+
+Run this after integrating the checker, Arena, and phase guidance. Use the
+same pinned revision as the [package contents check](package.md).
+
+```bash
+doctor > "$EVIDENCE/axiomatic-doctor.log" 2>&1
+STATUS=0
+bun run test tests/workflows/axiomatic-integration.test.js tests/workflows/prose-size.test.js \
+  > "$EVIDENCE/axiomatic-handoff.log" 2>&1 || STATUS=$?
+printf '%s\n' "$STATUS" > "$EVIDENCE/axiomatic-handoff-exit.txt"
+test "$STATUS" -eq 0
+```
+
+The combined fixture starts with the packed installer. Check that installed
+Arena directs readers to the checker and that Spec, Tickets, and Implement
+load the shipped handoff instructions. The report requires an exact total of
+`0.008` at both display precisions. Run the installed checker on the original
+matrix, a graft that adds a cycle while claiming independence, and the same
+cycle declared as coupled. Compare the external receipt to the original bytes,
+verify a changed digest and failed claim for the graft, and recheck the coupled
+claim while preserving the original approval and receipt. A passing coupled
+claim describes the declared relationships. Feasibility still requires joint
+acceptance evidence.
+
+Run the checker, Arena, and phase owners' criteria from their verified package
+receipts at this revision, then run the full suite from [Launch](../SKILL.md).
+Keep semantic removal, inversion, and equivalent-wording results with the
+workflow logs. Record the exact candidate, facts, synthesis, and judge path for
+one separately authorized live Arena handoff. The offline fixture checks
+installed instructions and CLI output. Live model use and scenario feasibility
+require their own evidence.
+
 ## Optional work-chat context in VOA
 
 After Launch and Doctor, run `bun run test tests/workflows/voa-native-tools.test.js
