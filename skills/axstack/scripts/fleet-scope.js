@@ -53,19 +53,30 @@ export function validLegacy(l, roleId, binding) {
     && canonical(l.binding) === canonical(binding);
 }
 
-// Convert an original run's own record (progress.md Runtime and Pending lines), pinned snapshot
-// bytes and resolved binding into its legacy record. Missing or ambiguous facts give null.
-export function legacyFromRun({ runRoot, progressText, rolesText, roleId, workflow, clientRequestId, binding }) {
+// Convert an original run's v0.89.0 evidence into its legacy record: the progress.md Runtime line
+// (installed version), the Pending line naming this dispatch exactly once by clientRequestId or
+// by run-relative path, and that dispatch's saved requested native arguments (role-labelled
+// title, clientRequestId, target). Missing, ambiguous or cross-role evidence gives null.
+export function legacyFromRun({ runRoot, progressText, rolesText, roleId, workflow, dispatchPath, requested, binding }) {
   const lines = (name) => (progressText ?? '').split('\n').filter((line) => line.startsWith(`${name}:`));
   const [runtime, pending] = [lines('Runtime'), lines('Pending')];
   const versions = runtime.length === 1
     ? [...new Set([...runtime[0].matchAll(/\bAxstack\s+v?(\d+\.\d+\.\d+)\b/g)].map((m) => m[1]))] : [];
-  if (!path(runRoot) || versions.length !== 1 || pending.length !== 1 || typeof rolesText !== 'string'
-    || !text(clientRequestId) || !pending[0].slice('Pending:'.length).split(/[\s,;+|()]+/).includes(clientRequestId)) {
+  const id = requested?.clientRequestId;
+  const tokens = pending.length === 1 ? pending[0].slice('Pending:'.length).split(/[\s,;+|()]+/) : [];
+  const named = tokens.filter((t) => t === id || (inside(dispatchPath, runRoot) && t === dispatchPath.slice(runRoot.length + 1)));
+  const labels = typeof requested?.title === 'string' ? requested.title.split(/[^a-z0-9-]+/).filter(isRetired) : [];
+  const target = requested?.target ?? requested?.modelSelection;
+  const asked = Array.isArray(target?.options) && {
+    providerInstanceId: target.providerInstanceId ?? target.instanceId, model: target.model,
+    options: Object.fromEntries(target.options.map((o) => [o?.id, o?.value])) };
+  if (!path(runRoot) || !inside(dispatchPath, runRoot) || versions.length !== 1 || named.length !== 1
+    || typeof rolesText !== 'string' || !text(id) || labels.length !== 1 || labels[0] !== roleId
+    || canonical(asked) !== canonical(binding)) {
     return null;
   }
   return { runId: runRoot.slice(runRoot.lastIndexOf('/') + 1), runRoot, axstackVersion: versions[0], workflow, roleId,
-    rolesSnapshotDigest: new Bun.CryptoHasher('sha256').update(rolesText).digest('hex'), clientRequestId, binding };
+    rolesSnapshotDigest: new Bun.CryptoHasher('sha256').update(rolesText).digest('hex'), clientRequestId: id, binding };
 }
 
 // The original run resumes its own pending dispatch inside its own run root.
