@@ -47,15 +47,53 @@ test('origin bytes cannot stand in for a destination that has its own snapshot',
   expect(r.error).toMatch(/role-snapshot/);
 });
 
-test('a remote host without its own snapshot never accepts pinned origin bytes', () => {
+// Review r3 F2: eligibility shares the launch precondition. With origin instance pins, a remote
+// without its own snapshot is not placeable, so the plan never selects a host the adapter rejects.
+const effective = (f, environmentId) => (f.input.roleSnapshots?.[environmentId] ?? f.input.roleSnapshot).text;
+
+test('with origin pins, a ranked remote lacking its own snapshot yields to the valid host, one plan one payload', () => {
   const f = driverFixture();
   f.input.roleSnapshot = roleSnapshot(pin('axstack-author', 'claudeAgent'));
-  const r = launch(f, f.input.roleSnapshot.text);
-  expect(r.saved.disposition).toBe('launch');
-  expect(r.status).toBe(2);
-  expect(r.output).toBe('');
-  expect(r.error).toMatch(/destination role snapshot required/);
+  f.input.roleSnapshots = { 'env-worker-b': roleSnapshot(pin('axstack-author', 'claudeAgent')) };
+  const plan = planIntake(f.bind(), NOW);
+  expect(plan.terms.find((t) => t.code === 'local-staffing' && t.environmentId === 'env-worker-a')?.state).not.toBe('pass');
+  expect(plan).toMatchObject({ disposition: 'launch', selected: { environmentId: 'env-worker-b' } });
+  const r = launch(f, effective(f, 'env-worker-b'), 'env-worker-b');
+  expect(r.status, r.error).toBe(0);
+  expect(r.out).toMatchObject({ environmentId: 'env-worker-b', clientRequestId: f.input.intake.launchKey });
+  expect(JSON.parse(r.out.message).roleSnapshotDigest).toBe(f.input.roleSnapshots['env-worker-b'].digest);
 });
+
+test.each([null, 'worker-a'])('with origin pins and no remote own snapshot, no remote launches (named host %p)', (named) => {
+  const f = driverFixture();
+  f.input.roleSnapshot = roleSnapshot(pin('axstack-author', 'claudeAgent'));
+  if (named) f.input.intake.namedHost = named;
+  const plan = planIntake(f.bind(), NOW);
+  expect(plan.disposition).not.toBe('launch');
+  const r = launch(f, f.input.roleSnapshot.text);
+  expect(r.status).toBe(2);
+  expect(r.out).toBeNull();
+});
+
+// Class invariant: every launch the planner emits binds, on the same frozen facts, with its
+// selected host's effective bytes. Deleting the eligibility condition turns this red.
+const matrix = [false, true].flatMap((originPins) => [false, true].flatMap((own) =>
+  [null, 'worker-a'].map((named) => [originPins, own, named])));
+test.each(matrix)('origin pins %p, worker-a own snapshot %p, named %p: each launch binds from the same facts',
+  (originPins, own, named) => {
+    const f = driverFixture();
+    f.only('worker-a');
+    if (originPins) f.input.roleSnapshot = roleSnapshot(pin('axstack-author', 'claudeAgent'));
+    if (own) f.input.roleSnapshots = { 'env-worker-a': roleSnapshot(pin('axstack-author', 'claudeAgent')) };
+    if (named) f.input.intake.namedHost = named;
+    const plan = planIntake(f.bind(), NOW);
+    if (plan.disposition !== 'launch') {
+      expect(originPins && !own).toBe(true);
+      return;
+    }
+    const r = launch(f, effective(f, plan.selected.environmentId), plan.selected.environmentId);
+    expect(r.status, r.error).toBe(0);
+  });
 
 test('a selected-local origin stay keeps its own pinned origin snapshot', () => {
   const f = driverFixture();
