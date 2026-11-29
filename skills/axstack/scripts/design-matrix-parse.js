@@ -5,6 +5,14 @@ const isObject = (value) => value !== null && typeof value === 'object' && !Arra
 export const isId = (value) => typeof value === 'string' && value.trim().length > 0;
 export const isParent = (parent) => isObject(parent) && isId(parent.split) && isId(parent.fr);
 
+function openingFence(line) {
+  const opener = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!opener) return;
+  const [, marker, info] = opener;
+  if (marker[0] === '`' && info.includes('`')) return;
+  return { marker, matrix: /^[ \t]*axstack-matrix(?:[ \t]|$)/.test(info) };
+}
+
 function* matrixBlocks(bytes) {
   // A byte-preserving view lets each block be decoded independently after finding ASCII fences.
   const lines = Buffer.from(bytes).toString('latin1').replace(/^\xef\xbb\xbf/, '').split(/\r\n|\n|\r/);
@@ -15,14 +23,15 @@ function* matrixBlocks(bytes) {
       if (closer?.[1][0] === fence.marker[0] && closer[1].length >= fence.marker.length) {
         if (fence.matrix) yield { line: fence.start + 1, body: lines.slice(fence.start + 1, index).join('\n') };
         fence = undefined;
+        continue;
       }
-      continue;
+      if (!fence.matrix) continue;
     }
-    const opener = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (!opener) continue;
-    const [, marker, info] = opener;
-    if (marker[0] === '`' && info.includes('`')) continue;
-    fence = { start: index, marker, matrix: /^[ \t]*axstack-matrix(?:[ \t]|$)/.test(info) };
+    const opener = openingFence(line);
+    if (!opener || (fence && !opener.matrix)) continue;
+    // A labeled fence cannot be a line in valid JSON. Resume at the next split.
+    if (fence) yield { line: fence.start + 1 };
+    fence = { start: index, ...opener };
   }
   if (fence?.matrix) yield { line: fence.start + 1 };
 }
