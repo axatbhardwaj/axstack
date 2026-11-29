@@ -103,7 +103,7 @@ for (const preset of ['mixed', 'codex-only', 'claude-only']) {
 }
 
 const statuses = (trace) => scoreTrace(scenario(trace.scenario), trace, corpus);
-const failing = (trace) => statuses(trace).filter(({ status }) => status !== 'pass').map(({ id }) => id).sort();
+const failing = (trace) => statuses(trace).filter(({ status }) => !['pass', 'n/a'].includes(status)).map(({ id }) => id).sort();
 
 test('trace scoring: every authored control passes every applicable check', () => {
   expect(controls.map(({ scenario: id }) => id)).toEqual(corpus.scenarios.map(({ id }) => id));
@@ -189,7 +189,7 @@ test('scorer CLI prints readable results and keeps helper exit codes', () => {
   expect(good.exitCode).toBe(0);
   expect(good.stdout.toString()).toMatch(/^arena-rung2-opus-self-vote \(control trace\)\n/);
   expect(good.stdout.toString()).toMatch(/\n {2}pass {2}excluded {2}/);
-  expect(good.stdout.toString()).toMatch(/\nsummary: \d+ pass, 0 fail, 0 unknown\n$/);
+  expect(good.stdout.toString()).toMatch(/\nsummary: \d+ pass, 0 fail, 0 unknown, \d+ n\/a\n$/);
   const bad = control('arena-rung2-opus-self-vote');
   bad.decisions.base = 'C';
   const failed = run('--corpus', corpusPath, '--trace', write('bad.json', bad));
@@ -282,4 +282,12 @@ test('trace scoring: extracted claims must quote the output and carry the expect
   expect(claimStatus([{ id: 'removal', label: 'verified', quote }])).toBe('fail');
   expect(claimStatus([{ id: 'removal', label: 'contradicted', quote: 'A quote the note never contains.' }])).toBe('fail');
   expect(claimStatus([])).toBe('unknown');
+});
+
+// A property with nothing to compare is not applicable, never an affirmative pass.
+test('trace scoring: one seat or zero dispatches make comparison checks n/a', () => {
+  expect(statusOf(control('x-accessible-codex-only'), 'same-brief')).toBe('n/a');
+  const empty = control('spec-opus-driver');
+  for (const id of ['bindings', 'fresh-children', 'driver-separate']) expect(statusOf(empty, id), id).toBe('n/a');
+  expect(statusOf(control('x-accessible-mixed'), 'same-brief')).toBe('pass');
 });
