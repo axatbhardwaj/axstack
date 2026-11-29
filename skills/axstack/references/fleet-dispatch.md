@@ -77,7 +77,9 @@ The origin must remain the owner and owns the task until the destination accepts
 The destination first run must check only acceptance and end with exactly
 `AXSTACK-ACCEPT` or `AXSTACK-HANDBACK <reason>`. It checks scope/authority,
 readable inputs and local staffing (author, different-provider reviewer and
-advisers if needed), then ends without implementation and awaits `proceed`.
+advisers if needed), then ends without implementation and awaits `proceed`. For a mixed
+plan it first checks that the SHA-256 of its installed `skills/axstack/roles.json` equals the
+message's `roleSnapshotDigest`, otherwise it hands back.
 The origin waits on that exact first run with `t3_thread_wait`, reads its full
 untruncated final response and checks exactly one marker. A quoted marker,
 both markers or multiple markers is ambiguous and holds.
