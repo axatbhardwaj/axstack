@@ -32,11 +32,12 @@
     {
       "id": "axstack-author",
       "name": "Axstack author",
-      "provider": "codex",
-      "modeId": "full-access",
-      "thinkingOptionId": "xhigh",
-      "notes": "Ordinary isolated package implementation, integration and owner-specific repairs. Multiple packages can feed one PR; one writer owns each candidate and the combined branch has one integrator. All writers use the same supported snapshotted author binding. Uses strict red-green-refactor and remains the exclusive writer for a candidate. Resolve the class from saved T3 capabilities at run start; rejection and unavailable settings hold without substitution.",
-      "modelClass": "sol"
+      "provider": "claude",
+      "modeId": "bypassPermissions",
+      "thinkingOptionId": "high",
+      "notes": "Ordinary isolated package implementation, integration and owner-specific repairs; Opus 5.5 high is the primary mixed author and the high-stakes author. Multiple packages can feed one PR; one writer owns each candidate and the combined branch has one integrator. All writers use the same supported snapshotted author binding. Uses strict red-green-refactor and remains the exclusive writer for a candidate. Independent Sol high reviews Opus-authored work. T3 uses the exact claude-opus-5-5 pin from saved capabilities; a Claude rejection holds. Rejection and unavailable settings hold without substitution.",
+      "modelClass": "opus",
+      "model": "claude-opus-5-5"
     },
     {
       "id": "axstack-reviewer-primary",
@@ -127,15 +128,6 @@
       "thinkingOptionId": "high",
       "notes": "Independent Sol high web researcher on the same bounded brief as the Sonnet base seat without cross-reading. Cites primary sources for driver reconciliation per claim; optional seat failures follow the role roster.",
       "modelClass": "sol"
-    },
-    {
-      "id": "axstack-research-x",
-      "name": "Axstack research X",
-      "provider": "grok",
-      "model": null,
-      "modeId": "full-access",
-      "thinkingOptionId": "high",
-      "notes": "X/Twitter-only research branch: Grok can read X; use for questions where posts, threads, announcements, or sentiment on X are answer-changing evidence. Cites post URLs and dates; never the sole source for a verified claim; report-only, no writes. Use the T3 Grok provider and resolve the model from saved capabilities."
     },
     {
       "id": "axstack-explainer",
@@ -292,13 +284,87 @@
       "modelClass": "opus"
     },
     {
-      "id": "axstack-arena-candidate-grok",
-      "name": "Axstack arena candidate Grok",
-      "provider": "grok",
-      "model": null,
+      "id": "axstack-planner-opus",
+      "name": "Axstack planner Opus",
+      "provider": "claude",
+      "modeId": "bypassPermissions",
+      "thinkingOptionId": "high",
+      "notes": "Report-only Opus 5.5 high planner for repository-backed mixed Spec entry under a non-Opus driver: receives the selected design or aligned scope, constraints and open issues after the driver's initial assessment; returns an implementation sequence, dependencies and verification steps. Never authors a candidate, edits files or implements; stays separate from candidate sessions and the implementation author. T3 uses the exact claude-opus-5-5 pin from saved capabilities; a Claude rejection holds. An unavailable planner holds the affected Spec drafting without substitution.",
+      "modelClass": "opus",
+      "model": "claude-opus-5-5"
+    },
+    {
+      "id": "axstack-arena-candidate-opus",
+      "name": "Axstack arena candidate Opus",
+      "provider": "claude",
+      "modeId": "bypassPermissions",
+      "thinkingOptionId": "high",
+      "notes": "Required fresh Opus 5.5 high design candidate for every mixed brainstorm: receives the same frozen brief, rubric and inputs in a separate session without cross-reading; returns design, rationale and rejected alternatives. Its own-model judge score never counts in the official comparison. T3 uses the exact claude-opus-5-5 pin from saved capabilities; a Claude rejection holds. An unavailable candidate holds the affected brainstorm question without substitution.",
+      "modelClass": "opus",
+      "model": "claude-opus-5-5"
+    },
+    {
+      "id": "axstack-arena-candidate-neon",
+      "name": "Axstack arena candidate Neon",
+      "provider": "antigravity",
+      "model": "gemini-4-neon",
       "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Independent optional Grok design candidate for every light arena. Use the T3 Grok provider and resolve the model from saved capabilities. Receives the same brief without cross-reading; returns design, rationale, and rejected alternatives."
+      "notes": "Independent Neon high design candidate attempted at every mixed brainstorm, including under the driver reserve: same frozen brief, rubric and inputs in a separate session without cross-reading; returns design, rationale and rejected alternatives. Confirmed exhaustion or unavailability is disclosed as a missing proposal; an uncertain dispatch stays unresolved until reconciled. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level high, never Orchestrator (Neon); an unsupported or mismatched binding holds without substitution."
+    },
+    {
+      "id": "axstack-research-code-neon",
+      "name": "Axstack research code Neon",
+      "provider": "antigravity",
+      "model": "gemini-4-neon",
+      "modeId": "full-access",
+      "thinkingOptionId": "medium",
+      "notes": "Standing Neon medium comparison seat for a targeted code question: same bounded brief and pinned source identity as the Sonnet and Sol readers without cross-reading; traces behavior through callers, guards and consumers, cites paths and lines, and reports for driver reconciliation. Report-only. A definitive absence is recorded with the brief, requested binding and reason and never counts toward corroboration; reconcile an uncertain launch first. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level medium, never Orchestrator (Neon); an unsupported or mismatched binding holds without substitution."
+    },
+    {
+      "id": "axstack-research-code-neon-high",
+      "name": "Axstack research code Neon high",
+      "provider": "antigravity",
+      "model": "gemini-4-neon",
+      "modeId": "full-access",
+      "thinkingOptionId": "high",
+      "notes": "Neon high comparison seat for a targeted code question. Hard-brief variant selected and pinned before dispatch for a materially harder brief, such as reconciling conflicting primary sources or a cross-package behavior trace. Same bounded brief and pinned source identity as the Sonnet and Sol readers without cross-reading; cites paths and lines. Report-only. A definitive absence is recorded with the brief, requested binding and reason and never counts toward corroboration; reconcile an uncertain launch first. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level high, never Orchestrator (Neon); an unsupported or mismatched binding holds without substitution."
+    },
+    {
+      "id": "axstack-research-web-neon",
+      "name": "Axstack research web Neon",
+      "provider": "antigravity",
+      "model": "gemini-4-neon",
+      "modeId": "full-access",
+      "thinkingOptionId": "medium",
+      "notes": "Standing Neon medium comparison seat for a needed web source class: same bounded brief as the Sonnet and Sol readers without cross-reading; returns dated primary sources, claim-to-source matches, contradictions and unknowns and reopens cited material. Report-only. A definitive absence is recorded with the brief, requested binding and reason and never counts toward corroboration; reconcile an uncertain launch first. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level medium, never Orchestrator (Neon); an unsupported or mismatched binding holds without substitution."
+    },
+    {
+      "id": "axstack-research-web-neon-high",
+      "name": "Axstack research web Neon high",
+      "provider": "antigravity",
+      "model": "gemini-4-neon",
+      "modeId": "full-access",
+      "thinkingOptionId": "high",
+      "notes": "Neon high comparison seat for a needed web source class. Hard-brief variant selected and pinned before dispatch for a materially harder brief, such as reconciling conflicting primary sources or a cross-package behavior trace. Same bounded brief as the Sonnet and Sol readers without cross-reading; cites dated primary sources. Report-only. A definitive absence is recorded with the brief, requested binding and reason and never counts toward corroboration; reconcile an uncertain launch first. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level high, never Orchestrator (Neon); an unsupported or mismatched binding holds without substitution."
+    },
+    {
+      "id": "axstack-explore-codebase-neon",
+      "name": "Axstack codebase explorer Neon",
+      "provider": "antigravity",
+      "model": "gemini-4-neon",
+      "modeId": "full-access",
+      "thinkingOptionId": "medium",
+      "notes": "Standing Neon medium read-only Scout seat for each selected mixed facet: searches the whole pinned working tree for that concern on the same brief as the Sonnet and Sol explorers without cross-reading; returns verified findings, gaps and source locations under existing Scout limits. A definitive absence is recorded with the brief, requested binding and reason and never counts toward corroboration; reconcile an uncertain launch first. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level medium, never Orchestrator (Neon); an unsupported or mismatched binding holds without substitution."
+    },
+    {
+      "id": "axstack-explore-codebase-neon-high",
+      "name": "Axstack codebase explorer Neon high",
+      "provider": "antigravity",
+      "model": "gemini-4-neon",
+      "modeId": "full-access",
+      "thinkingOptionId": "high",
+      "notes": "Neon high read-only Scout seat for a selected mixed facet. Hard-brief variant selected and pinned before dispatch for a materially harder brief, such as reconciling conflicting primary sources or a cross-package behavior trace. Same brief as the Sonnet and Sol explorers without cross-reading; returns verified findings, gaps and source locations. A definitive absence is recorded with the brief, requested binding and reason and never counts toward corroboration; reconcile an uncertain launch first. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level high, never Orchestrator (Neon); an unsupported or mismatched binding holds without substitution."
     }
   ]
 }
