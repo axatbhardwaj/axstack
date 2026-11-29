@@ -49,6 +49,7 @@ Before mapping, load and follow [Independent delivery](../axstack/references/ind
    issues represent user-visible capabilities; one capability may span several
    tasks and PRs. GitHub capability issues link the approved spec issue and its
    SHA-256 body digest. Keep detailed execution breakdowns in the repository.
+   Tickets consumes the approved spec's Opus plan and dispatches no second planner.
    For recorded design splits, follow
    [Axiomatic design](../axstack/references/axiomatic-design.md#tickets).
    For every capability, derive acceptance checks from the pinned spec. Only
