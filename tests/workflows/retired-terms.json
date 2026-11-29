@@ -14,6 +14,34 @@
       {
         "path": "docs/installation.md",
         "text": "| Antigravity IDE / `agy` CLI | `~/.gemini/config/skills` | documented upstream |"
+      },
+      {
+        "path": "skills/axstack/scripts/driver-select.js",
+        "text": "'Gemini 4 Neon'"
+      },
+      {
+        "path": "skills/axstack/scripts/driver-select.js",
+        "text": "paired Gemini bucket ID"
+      },
+      {
+        "path": "skills/axstack/scripts/driver-select.js",
+        "text": "id: 'gemini-5h'"
+      },
+      {
+        "path": "skills/axstack/scripts/driver-select.js",
+        "text": "id: 'gemini-weekly'"
+      },
+      {
+        "path": "skills/axstack/scripts/driver-select.js",
+        "text": "/gemini|neon/i.test(explicit.model)"
+      },
+      {
+        "path": "skills/axstack/scripts/driver-select.js",
+        "text": "/gemini|neon/i.test(String(b?.model))"
+      },
+      {
+        "path": "skills/axstack/references/fleet-dispatch.md",
+        "text": "keep only the Gemini Models group"
       }
     ]
   },
