@@ -105,7 +105,8 @@ and hold when the account is changed, missing or stale.
 `dispatch-plan --verify` preserves T1's `{thread,task?}` native-read shape. For
 intake launches also save `recentRuns` from the same `t3_thread_read` and the
 environmentId/projectId/fleetBinding evidence envelope. It checks native thread
-title/project, latestRunId and a matching run with nonempty startedAt. Settings
+title/project and the launch's first run (ordinal 1): started, not failed, on the binding,
+with no later run on another binding; a null executedModel leaves execution unknown. Settings
 omitted by native reads remain unknown; no retired configuration API is used.
 This proves a started run, not acceptance: follow the exact-marker, wait `next`,
 ownership, idempotent proceed and lost-launch hold rules in
