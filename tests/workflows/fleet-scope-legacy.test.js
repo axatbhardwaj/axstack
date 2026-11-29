@@ -84,7 +84,7 @@ test.each([
   ['other run root', (l) => { l.runRoot = l.runRoot.replace('pending', 'other'); }],
   ['run id unbound to root', (l) => { l.runId = '20261121-grok-pending'; }],
   ['malformed run id', (l) => { l.runId = '../x'; }],
-  ['roots outside the run', (l, s) => { s.artifactRoot = `${s.workspaceRoot}/fresh/artifacts`; }],
+  ['roots outside the run', (_l, s) => { s.artifactRoot = `${s.workspaceRoot}/fresh/artifacts`; }],
   ['retirement version', (l) => { l.axstackVersion = '0.90.0'; }],
   ['later version', (l) => { l.axstackVersion = '1.0.0'; }],
   ['malformed version', (l) => { l.axstackVersion = '0.89'; }],
