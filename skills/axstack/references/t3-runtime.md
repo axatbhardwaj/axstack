@@ -63,7 +63,7 @@ An unavailable provider, model, role, mode or effort must hold that role with
 no substitution. Auth, quota, timeout and rejection do not select an alternative.
 Intentional absent seats remain recorded absences; availability is runtime proof.
 
-Grok's CLI requires ≥1.0.13.
+Only a legacy Grok dispatch requires CLI ≥1.0.13; new workflows and routine host readiness need no Grok CLI.
 Advertising Grok alone does not prove that its CLI runs.
 
 No OpenCode role enters this migration.
