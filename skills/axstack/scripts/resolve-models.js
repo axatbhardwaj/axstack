@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 
-const bindings = { codex: 'codex', claude: 'claudeAgent', grok: 'grok' };
-const effortIds = { codex: 'reasoningEffort', claude: 'effort', grok: 'reasoningEffort' };
+const bindings = { codex: 'codex', claude: 'claudeAgent', grok: 'grok', antigravity: 'antigravity' };
+const effortIds = { codex: 'reasoningEffort', claude: 'effort', grok: 'reasoningEffort', antigravity: 'thought_level' };
+// Every Axstack Google binding is plain Neon at medium or high; nothing else is eligible.
+const NEON = Object.freeze({ model: 'gemini-4-neon', efforts: ['medium', 'high'] });
 const nonempty = (value) => typeof value === 'string' && value.trim().length > 0;
 const optionValues = (option) => option.values ?? option.options?.map((value) => value.id);
 
@@ -22,7 +24,7 @@ function argumentsFrom(args) {
     }
   }
   if (!options.provider || !options.capabilities || !options.effort) {
-    throw new Error('expected --provider codex|claude|grok --capabilities path --effort level');
+    throw new Error('expected --provider codex|claude|grok|antigravity --capabilities path --effort level');
   }
   return options;
 }
@@ -90,6 +92,9 @@ function modelFrom(models, options) {
 export function resolveModel(catalog, options) {
   const { provider, effort } = options;
   if (!Object.hasOwn(bindings, provider)) throw new Error(`unknown provider ${provider}`);
+  if (provider === 'antigravity' && (options.class || options.model !== NEON.model)) {
+    throw new Error(`antigravity accepts only the exact ${NEON.model} pin with no class`);
+  }
   const instance = providerFrom(catalog, provider);
   const model = modelFrom(instance.models, options);
   if ((options.class === 'terra' || /^gpt-\d+(?:\.\d+)*-terra$/.test(model.id)) && effort !== 'high') {
@@ -97,7 +102,8 @@ export function resolveModel(catalog, options) {
   }
   const effortOptions = (model.options ?? []).filter((option) => option.id === effortIds[provider]);
   if (effortOptions.length !== 1 || !optionValues(effortOptions[0])?.includes(effort)
-    || (provider === 'grok' && effort === 'max')) {
+    || (provider === 'grok' && effort === 'max')
+    || (provider === 'antigravity' && !NEON.efforts.includes(effort))) {
     throw new Error(`unsupported effort ${effort} for ${provider}/${model.id}`);
   }
   const effortOption = { id: effortOptions[0].id, value: effort };
