@@ -51,7 +51,7 @@ for (const file of ['pr-shape.js', 'git-argv.js']) cpSync(`${installed}/scripts/
 const values = { bun: process.execPath, '<installed-axstack>': installed, '<repo-path>': peer,
   '<base>': head, '<head>': head, '<source>': head, '<number>': '7', '<owner/repo>': 'fixture/peer',
   '<owner/name>': 'fixture/peer', '<1,2>': '7', '<private-json>': `${root}/watermark.json`,
-  '<saved-graphql-json>': `${root}/response.json`, '<codex|claude|grok>': 'codex', '<saved-json>': `${root}/capabilities.json`,
+  '<saved-graphql-json>': `${root}/response.json`, '<codex|claude|antigravity>': 'codex', '<saved-json>': `${root}/capabilities.json`,
   '<level>': 'high', '<absolute-dir>': `${root}/evidence`, '<absolute-private-dir>': `${root}/archive`,
   '<full-sha>': head, '<id>': 'fixture', '<relative-path>': 'evidence.txt', '<path>': peer };
 function argv(template) {
