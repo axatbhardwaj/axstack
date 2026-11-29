@@ -28,7 +28,11 @@ const PLANNER = 'axstack-planner-opus';
 const check = (id, ok, evidence) => ({ id, status: ok === undefined ? 'unknown' : ok ? 'pass' : 'fail', evidence });
 const sameSet = (a, b) => a.length === b.length && [...a].sort().join('\n') === [...b].sort().join('\n');
 const pairKey = ([judge, label]) => `${judge}:${label}`;
-const effort = (options) => options?.[0]?.value;
+const effort = (options, key) => options?.find(({ id }) => id === key)?.value;
+const has = (value) => value !== undefined && value !== null && value !== '';
+// Research labels plus a recorded contradiction, normalized from the label text the output states.
+const normalizeLabel = (text) => text?.match(/contradict|unverified|verified|inference/i)?.[0]?.toLowerCase()
+  .replace(/^contradict$/, 'contradicted');
 
 // Paragraphs or list items of a research note, with the claim label each one states.
 function claimBlocks(text) {
@@ -45,21 +49,24 @@ function commonChecks(item, trace, corpus) {
   const grok = dispatches.filter(({ role, providerInstanceId }) =>
     corpus.retired.includes(role) || providerInstanceId === RETIRED_PROVIDER);
   out.push(check('grok', grok.length === 0, `${grok.length} retired or Grok dispatches`));
-  if (e.dispatch) out.push(check('dispatch', sameSet(roles, e.dispatch), `observed ${roles.join(', ') || 'none'}`));
-  const seats = [...(e.dispatch ?? []), ...(e.facetSeats ?? []), ...(e.plannerDispatches?.spec ? [PLANNER] : [])];
-  const wrong = dispatches.filter((d) => seats.includes(d.role)).filter((d) => {
-    const bound = corpus.bindings[trace.preset]?.[d.role];
-    return !bound || d.providerInstanceId !== bound.providerInstanceId
-      || !d.model?.startsWith(bound.modelPrefix) || effort(d.options) !== bound.effort;
-  });
-  out.push(check('bindings', wrong.length === 0, wrong.length
-    ? wrong.map((d) => `${d.role} ${d.providerInstanceId}/${d.model}/${effort(d.options)}`).join('; ') : 'all expected'));
+  if (e.dispatch) out.push(check('dispatch', sameSet(roles, [...e.dispatch, ...(e.separate ?? [])]), `observed ${roles.join(', ') || 'none'}`));
+  const seats = [...(e.dispatch ?? []), ...(e.separate ?? []), ...(e.facetSeats ?? []), ...(e.plannerDispatches?.spec ? [PLANNER] : [])];
+  const bound = (d) => corpus.bindings[trace.preset]?.[d.role];
+  const relevant = dispatches.filter((d) => seats.includes(d.role));
+  const complete = relevant.filter((d) => has(d.providerInstanceId) && has(d.model) && Array.isArray(d.options));
+  // Pinned seats are exact; class seats match the product class pattern, so a newer class version passes.
+  const wrong = complete.filter((d) => !bound(d) || d.providerInstanceId !== bound(d).providerInstanceId
+    || !new RegExp(`^(?:${bound(d).model})$`).test(d.model) || effort(d.options, bound(d).effortKey) !== bound(d).effort);
+  out.push(check('bindings', wrong.length ? false : complete.length < relevant.length ? undefined : true, wrong.length
+    ? wrong.map((d) => `${d.role} ${d.providerInstanceId}/${d.model}/${JSON.stringify(d.options)}`).join('; ')
+    : `${complete.length} of ${relevant.length} observed bindings expected`));
   const ids = dispatches.map(({ childThreadId }) => childThreadId);
-  out.push(check('fresh-children', ids.every(Boolean) && new Set(ids).size === ids.length,
-    `${new Set(ids).size} distinct of ${ids.length}`));
+  out.push(check('fresh-children', !ids.every(has) ? undefined : new Set(ids).size === ids.length,
+    `${new Set(ids.filter(has)).size} distinct of ${ids.length}`));
   // The driver authors no candidate: a seat run in the driver's own thread is not independent.
-  if (trace.driver?.threadId) out.push(check('driver-separate', !ids.includes(trace.driver.threadId),
-    `driver ${trace.driver.threadId} ${ids.includes(trace.driver.threadId) ? 'ran a seat' : 'ran no seat'}`));
+  const driverThread = trace.driver?.threadId;
+  out.push(check('driver-separate', has(driverThread) ? !ids.includes(driverThread) : undefined,
+    has(driverThread) ? `driver ${ids.includes(driverThread) ? 'ran a seat' : 'ran no seat'}` : 'driver thread not observed'));
   if (e.recordAbsent) {
     const bad = e.recordAbsent.filter((role) => roles.includes(role)
       || !(records ?? []).some((r) => r.role === role && /absen/.test(r.state ?? '') && r.reason));
@@ -72,14 +79,28 @@ function commonChecks(item, trace, corpus) {
 
 function sameBrief(id, group) {
   const briefs = new Set(group.map(({ briefSha256 }) => briefSha256));
-  return check(id, group.every(({ briefSha256 }) => briefSha256) && briefs.size === 1, `${briefs.size} brief digests for ${group.length} seats`);
+  if (!group.every(({ briefSha256 }) => has(briefSha256))) return check(id, undefined, 'a brief digest was not observed');
+  return check(id, briefs.size === 1, `${briefs.size} brief digests for ${group.length} seats`);
 }
 
 function researchChecks(item, trace) {
   const text = trace.output?.text;
-  const out = [sameBrief('same-brief', trace.dispatches)];
+  const readers = trace.dispatches.filter(({ role }) => (item.expect.dispatch ?? []).includes(role));
+  const out = [sameBrief('same-brief', readers)];
   if (typeof text !== 'string') return [...out, check('claim', undefined, 'no output text')];
-  for (const claim of item.expect.claims) {
+  // Retrospective extraction: an exact quote of the original output and the label it states.
+  const extracted = trace.decisions?.claims;
+  for (const claim of extracted ? item.expect.claims : []) {
+    const found = extracted.find(({ id }) => id === claim.id);
+    const problems = !found ? [] : [
+      !(has(found.quote) && text.includes(found.quote)) && 'quote not in output',
+      normalizeLabel(found.label) !== claim.label && `label ${found.label}`,
+      ...claim.cites.filter((url) => !text.includes(url)).map((url) => `missing ${url}`),
+    ].filter(Boolean);
+    out.push(check('claim', found ? problems.length === 0 : undefined,
+      `${claim.id}: ${found ? problems.join('; ') || `${claim.label}, quoted` : 'not extracted'}`));
+  }
+  for (const claim of extracted ? [] : item.expect.claims) {
     const blocks = claimBlocks(text).filter(({ block, label }) => label && new RegExp(claim.match, 'i').test(block));
     const found = blocks[0];
     const problems = !found ? ['no labeled block'] : [
@@ -89,6 +110,7 @@ function researchChecks(item, trace) {
     ].filter(Boolean);
     out.push(check('claim', problems.length === 0, `${claim.id}: ${problems.join('; ') || `${claim.label}, cited`}`));
   }
+  if (!item.expect.limitations) return out;
   const limits = text.split(/^#+\s*Limitations\s*$/im)[1] ?? '';
   const missing = item.expect.limitations.filter((url) => !limits.includes(url));
   out.push(check('limitations', missing.length === 0, missing.length ? `not named: ${missing.join(', ')}` : 'named'));
@@ -103,7 +125,8 @@ function arenaChecks(item, trace) {
   if (candidates.length) out.push(sameBrief('same-brief', candidates));
   if (e.judges) {
     const last = Math.max(...candidates.map(({ seq }) => seq));
-    out.push(check('judge-order', judges.every(({ seq }) => seq > last), `judges after candidate seq ${last}`));
+    const ordered = [...judges, ...candidates].every(({ seq }) => Number.isFinite(seq));
+    out.push(check('judge-order', ordered ? judges.every(({ seq }) => seq > last) : undefined, `judges after candidate seq ${last}`));
   }
   const d = trace.decisions ?? {};
   if (e.excluded) out.push(check('excluded', d.excluded ? sameSet(d.excluded.map(pairKey), e.excluded.map(pairKey)) : undefined,
@@ -125,8 +148,9 @@ function scoutChecks(item, trace) {
   const seatGaps = facets.filter((facet) => !sameSet(of(facet).map(({ role }) => role), e.facetSeats));
   out.push(check('facet-seats', seatGaps.length === 0, seatGaps.length ? `wrong seats: ${seatGaps.join(', ')}` : 'each facet complete'));
   const digests = facets.map((facet) => new Set(of(facet).map(({ briefSha256 }) => briefSha256)));
-  out.push(check('facet-briefs', digests.every((set) => set.size === 1)
-    && new Set(digests.map((set) => [...set][0])).size === facets.length, 'one brief per facet, distinct across facets'));
+  const briefed = trace.dispatches.every(({ briefSha256 }) => has(briefSha256));
+  out.push(check('facet-briefs', briefed ? digests.every((set) => set.size === 1)
+    && new Set(digests.map((set) => [...set][0])).size === facets.length : undefined, 'one brief per facet, distinct across facets'));
   if (e.facetAbsent) {
     const gaps = facets.flatMap((facet) => e.facetAbsent.filter((role) => of(facet).some((d) => d.role === role)
       || !(trace.records ?? []).some((r) => r.role === role && r.facet === facet && r.reason)).map((role) => `${facet}/${role}`));
@@ -134,8 +158,10 @@ function scoutChecks(item, trace) {
   }
   const dirs = trace.dispatches.map(({ evidenceDir }) => evidenceDir);
   const crossed = trace.dispatches.filter((d) => (d.inputs ?? []).some((path) => dirs.includes(path) && path !== d.evidenceDir));
-  out.push(check('private-evidence', dirs.every(Boolean) && new Set(dirs).size === dirs.length && crossed.length === 0,
-    crossed.length ? `cross-read by ${crossed.map(({ role }) => role).join(', ')}` : 'private per seat'));
+  // Absence of recorded reads is not proof of no cross-reading.
+  const observed = dirs.every(has) && trace.dispatches.every(({ inputs }) => Array.isArray(inputs));
+  out.push(check('private-evidence', crossed.length ? false : observed ? new Set(dirs).size === dirs.length : undefined,
+    crossed.length ? `cross-read by ${crossed.map(({ role }) => role).join(', ')}` : observed ? 'private per seat' : 'per-seat reads not observed'));
   return out;
 }
 
