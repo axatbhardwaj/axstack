@@ -58,6 +58,56 @@ test('installed mixed Sol seats dispatch at high and the UI verifier holds when 
     expect(held.stderr.toString()).toMatch(/model|effort/);
   }
 });
+test('installed mixed Neon and Opus seats dispatch exact bindings and hold without substitution', () => {
+  const root = makeTempRoot('axstack-neon-routing-');
+  const home = join(root, 'home');
+  mkdirSync(home);
+  const skillsDir = join(home, '.agents/skills');
+  const options = { env: { HOME: home } };
+  runCli(CLI, ['install', '--preset', 'mixed', '--bundle', join(import.meta.dir, '../..'),
+    '--skills-dir', skillsDir, '--no-claude-settings', '--yes'], options);
+  const capabilities = JSON.parse(readFileSync(join(import.meta.dir,
+    '../workflows/fixtures/t3-capabilities.json'), 'utf8'));
+  const google = { providerInstanceId: 'antigravity', driverKind: 'antigravity', models: [
+    { id: 'gemini-4-neon', options: [{ id: 'thought_level', values: ['low', 'medium', 'high', 'xhigh'] }] },
+    { id: 'gemini-pro-orchestrator-neon' },
+  ] };
+  const caps = join(root, 'capabilities.json');
+  const write = (providers) => writeFileSync(caps, JSON.stringify({ providers }));
+  write([...capabilities.providers, google]);
+  const script = join(skillsDir, 'axstack/scripts/dispatch-plan.js');
+  const rolesPath = join(skillsDir, 'axstack/roles.json');
+  const { roles } = JSON.parse(readFileSync(rolesPath, 'utf8'));
+  const args = (id) => ['--role', id, '--roles', rolesPath, '--capabilities', caps, '--kind', 'task'];
+  const neonIds = roles.filter(({ provider }) => provider === 'antigravity').map(({ id }) => id);
+  expect(neonIds).toContain('axstack-arena-candidate-neon');
+  for (const id of neonIds) {
+    const effort = roles.find((role) => role.id === id).thinkingOptionId;
+    expect(JSON.parse(runCli(script, args(id), options).out), id).toMatchObject({
+      target: { providerInstanceId: 'antigravity', model: 'gemini-4-neon',
+        options: [{ id: 'thought_level', value: effort }] },
+      runtimeMode: 'full-access',
+    });
+  }
+  for (const id of ['axstack-author', 'axstack-planner-opus', 'axstack-arena-candidate-opus']) {
+    expect(JSON.parse(runCli(script, args(id), options).out), id).toMatchObject({
+      target: { providerInstanceId: 'claudeAgent', model: 'claude-opus-5-5',
+        options: [{ id: 'effort', value: 'high' }] },
+    });
+  }
+  // Without plain Neon, or without the medium thought level, the seat holds; Orchestrator never substitutes.
+  for (const models of [google.models.slice(1),
+    [{ ...google.models[0], options: [{ id: 'thought_level', values: ['high'] }] }]]) {
+    write([...capabilities.providers, { ...google, models }]);
+    const held = Bun.spawnSync([process.execPath, script, ...args('axstack-research-web-neon')], {
+      env: { ...process.env, HOME: home }, stdout: 'pipe', stderr: 'pipe',
+    });
+    expect(held.exitCode).toBe(2);
+    expect(held.stdout.toString()).toBe('');
+    expect(held.stderr.toString()).toMatch(/gemini-4-neon|effort medium/);
+  }
+});
+
 // Exercise the installed instruction boundary, including real manifest bytes.
 // This proves the declared route is usable, not a live agent routing decision.
 for (const legacy of [null, 'claude-only']) {
