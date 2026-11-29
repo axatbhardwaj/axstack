@@ -77,3 +77,26 @@ test('schema documents per-destination driverSelection and the activation switch
   checkRule(schema, (s) => requires(s, /config\.driverSelection/, /automaticNeon/, /missing = held/i),
     'config.driverSelection.automaticNeon activates automatic Neon, and missing = held.', [[/missing = held/i, 'missing = active']]);
 });
+
+const schema = () => read('skills/axstack/references/fleet-route-schema.md');
+test('schema: driverSelection applies only to the mixed preset', () => {
+  const concepts = [/driverSelection/, /only/i, /mixed preset/i, /single-provider/i, /legacy placement/i, /staffing/i];
+  checkRule(schema(), (s) => requires(s, ...concepts),
+    'driverSelection takes effect only for the mixed preset, so single-provider plans keep legacy placement and staffing.',
+    [[/only/i, 'also outside']], concepts);
+});
+
+test('schema: a selected-local stay carries the origin pin without launch authority', () => {
+  const concepts = [/selected-local/, /localDriver/, /origin/i, /pin/i, /staffing/i, /replay/i, /authority/i];
+  checkRule(schema(), (s) => prohibits(s, /without/i, ...concepts),
+    'A selected-local stay checks origin staffing on its pin and returns localDriver for a replayed local start without launch authority.',
+    [[/without/i, 'with']], concepts);
+});
+
+test('schema: the destination account is reconciled immediately before launch from the same saved plan', () => {
+  const concepts = [/immediately before/i, /launch/i, /refresh/i, /separately verified/i, /account/i,
+    /same saved plan/i, /changed/i, /hold/i];
+  checkRule(schema(), (s) => requires(s, ...concepts),
+    'Refresh the separately verified destination account immediately before launch, launch from the same saved plan and hold when the account is changed, missing or stale.',
+    [[/immediately before/i, 'after'], [/same saved plan/i, 'a recomputed plan']], concepts);
+});
