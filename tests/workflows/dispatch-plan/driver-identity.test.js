@@ -54,7 +54,8 @@ test('a fleet driver plan never binds a non-driver role', () => {
   const input = f.bind();
   const capabilities = `${s.dir}/catalog.json`;
   writeFileSync(capabilities, input.nativeDestinations['env-worker-a'].capabilities.valueText);
-  const r = invoke(['--role', 'axstack-planner-opus', '--roles', s.save('roles', s.roles), '--capabilities', capabilities,
+  writeFileSync(`${s.dir}/pinned-roles.json`, input.roleSnapshot.text);
+  const r = invoke(['--role', 'axstack-planner-opus', '--roles', `${s.dir}/pinned-roles.json`, '--capabilities', capabilities,
     '--kind', 'launch', '--fleet-input', s.save('input', input), '--recommendation', s.save('plan', planIntake(input, FLEET_NOW)),
     '--now', String(FLEET_NOW), '--config-digest', input.configDigest]);
   expect(r.status).toBe(2);
