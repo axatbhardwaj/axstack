@@ -51,6 +51,7 @@ fresh request, even with a copied old snapshot, never activates them (exit-2 hol
 no launch). Only the original run pinned before v0.90.0 resumes its pending
 dispatch via `scope.legacy`; its receipt must carry the original clientRequestId.
 `dispatch-plan --legacy-run` must reproduce that run's saved plan and request; reuse its clientRequestId.
+Its run record may sit in the workspace or in private host state, never inside an attempt root.
 A pending repository dispatch holds here because v0.89.0 recorded no workflow for it.
 Finish that repository dispatch in the same run with the preserved v0.89.0 release's dispatch-plan on
 the run's snapshot and catalog, matching its saved plan, or reconcile with the user.
