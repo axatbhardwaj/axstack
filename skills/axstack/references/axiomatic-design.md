@@ -37,12 +37,12 @@ Declare `uncoupled`, `ordered`, `coupled`, or `unknown`, with evidence for the
 marks, including material zeroes. Use proposed contracts and planned checks
 where evidence is still needed.
 
-Check changed matrices and matrices first authored in Spec with
-`bun skills/axstack/scripts/design-matrix.js --input spec.md`. For a fixture,
-pass this reference as the input.
-Read the terms even on exit 0. Correct contradictions or identify missing
-evidence. Mechanical facts cover recorded relationships. Inspect the evidence
-and omitted effects. An unknown or abstained claim leaves independence unproven.
+Check changed matrices and those first authored in Spec with
+`bun "$checker" --input spec.md`, using the absolute installed path of
+[design-matrix.js](../scripts/design-matrix.js) for `checker`. For fixtures, pass this file.
+Read terms even on exit 0. Correct contradictions or name evidence gaps.
+Check evidence and look for omitted effects. Unknown and abstained claims
+leave independence unproven.
 Apply the coupled-design disposition even when the cycle's label is correct.
 Carry the selected design, substantive findings, alternative and evidence into
 the authoritative spec and disclose affected unresolved claims at approval.
