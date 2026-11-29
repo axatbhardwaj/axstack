@@ -1,7 +1,7 @@
 // Public caller docs describe the deployed #770 mixed roster; Grok appears only as legacy.
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { sentences } from './prose-contract.js';
+import { checkRule, prohibits, requires, sentences } from './prose-contract.js';
 
 const root = `${import.meta.dir}/../..`;
 const read = (path) => readFileSync(`${root}/${path}`, 'utf8');
@@ -51,4 +51,21 @@ test.each(['docs/workflows.md', 'docs/installation.md'])('%s explains the held m
   expect(text).toContain('fleet-dispatch.md#mixed-driver-selection');
   expect(text).toMatch(/Neon Medium[^.]*both[^.]*at least 50%[^.]*otherwise[^.]*Opus High/i);
   expect(text).toMatch(/automatic Neon stays held until/i);
+});
+
+// Review F5: a prior helper holds candidate-era pins, so rollback must drain or hold those runs first.
+test('the rollback procedure drains or holds pending Neon runs and recovers them on the same pin', () => {
+  const rollback = read('docs/host-operations.md').split('### Manual reinstall and rollback')[1]?.split('\n## ')[0] ?? '';
+  const drain = [/before/i, /restor/i, /drain or hold/i, /pending/i, /Neon/i];
+  checkRule(rollback, (text) => requires(text, ...drain),
+    'Before restoring the earlier release, drain or hold every run with a pending Neon dispatch.',
+    [[/drain or hold/i, 'ignore']], drain);
+  const recover = [/held run/i, /resume/i, /same pin/i, /reinstall/i];
+  checkRule(rollback, (text) => requires(text, ...recover),
+    'Resume a held run only on the same pin after reinstalling a release that serves it.',
+    [[/same pin/i, 'a new binding']], recover);
+  const keep = [/never/i, /rebind/i, /substitute/i];
+  checkRule(rollback, (text) => prohibits(text, ...keep),
+    'Never rebind or substitute its model.', [[/never/i, 'always']], keep.slice(1));
+  expect(rollback).toMatch(/receipts/i);
 });
