@@ -140,3 +140,28 @@ gated('rolling back restores the prior mixed preset and intake for new runs whil
   expect(pinned.status).toBe(2);
   expect(pinned.out).toBe('');
 }, MULTI_INSTALL_TIMEOUT_MS);
+
+// Review F5: a held candidate-era run recovers only on its same pin after the serving release returns.
+gated('a pending Neon run held across rollback resumes on its same pin after reinstalling, keeping receipts', () => {
+  const h = host();
+  const caps = h.save('capabilities.json', capabilities());
+  h.install(priorRelease(), 'mixed');
+  h.install(CURRENT, 'mixed');
+  const pinned = h.roles();
+  const run = snapshotOf(h, 'held-run-roles', pinned);
+  const receipt = h.save('held-run-receipt.json', { clientRequestId: 'run:neon:a1', status: 'completed', model: 'gemini-4-neon' });
+  const receiptBytes = readFileSync(receipt, 'utf8');
+
+  h.install(priorRelease(), 'mixed');
+  const held = plan(h, run, caps, 'axstack-arena-candidate-neon');
+  expect(held.status).toBe(2);
+  expect(held.out).toBe('');
+
+  h.install(CURRENT, 'mixed');
+  const resumed = plan(h, run, caps, 'axstack-arena-candidate-neon');
+  expect(resumed.status, resumed.err).toBe(0);
+  expect(JSON.parse(resumed.out).target).toEqual(NEW_SEATS['axstack-arena-candidate-neon']);
+  expect(readFileSync(run, 'utf8')).toBe(pinned);
+  expect(readFileSync(receipt, 'utf8')).toBe(receiptBytes);
+  expect(h.roles()).toBe(pinned);
+}, MULTI_INSTALL_TIMEOUT_MS);
