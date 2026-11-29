@@ -12,8 +12,10 @@ choices to replace the critique round for that question.
    nearest example and taking the shortest path that compiles. Require evidence
    before scoring these as defects. Candidates receive only the brief.
 2. **Fan out.** Produce one candidate per configured family from the same brief
-   without cross-reading (`axstack-advisor-codex`, `axstack-advisor-claude`,
-   `axstack-arena-candidate-grok`). Each gives a design, rationale and rejected
+   without cross-reading (`axstack-advisor-codex`, `axstack-advisor-claude`).
+   Mixed adds the required `axstack-arena-candidate-opus` and `axstack-arena-candidate-neon`,
+   the latter attempted at every mixed brainstorm even under reserve.
+   Shared model families never count as extra providers. Each gives a design, rationale and rejected
    alternatives. The driver authors no candidate.
    The driver drafts no recommendation until every candidate returns.
 
@@ -38,11 +40,15 @@ choices to replace the critique round for that question.
    the caller re-invokes with the user's rejection of the round-1 synthesis.
    In round 2, fresh `axstack-arena-judge-opus` and `axstack-arena-judge-astra`
    independently score the same anonymized candidates and rubric.
+   For an Opus candidate, the private provenance map lets the driver exclude the Opus
+   judge's score and recommendation for it from the official comparison. Only Astra
+   and earlier non-Opus judging supply its independent assessment.
    Judges never author, never cross-read each other, and never average verdicts.
    After round-2 verdicts return, the driver re-picks in step 4 and re-presents in step 6.
 4. **Pick.** The driver reads every candidate end to end, scores per criterion
    and compares all completed verdicts. Agreement confirms the base. On disagreement,
    reread rationales and give reasons. Never average verdicts or fabricate consensus.
+   At Rung 1 the driver records when the chosen base shares its own model.
 5. **Graft.** Revisit losing candidates once and graft one or two ideas by hand
    into the base under one coherent model. On convergence adopt the consensus
    shape, no graft. On wide divergence, reframe and rerun once without averaging.
@@ -63,9 +69,8 @@ verdicts per round) as `Decisions` rows in the
 [caller's run record](../../axstack/references/run-record.md) when one exists,
 otherwise include it in the returned verdict. Load
 [T3 runtime](../../axstack/references/t3-runtime.md) immediately before first candidate
-or judge dispatch. If an optional Grok candidate malfunctions (launch failure,
-trust/login prompt or prompt block), fence it, record `absent (<reason>)`, name
-it once at next read-back and continue without relay or substitution.
+or judge dispatch. On confirmed Neon exhaustion or unavailability, name the
+missing proposal and reason in the synthesis and continue if the required seats and floors hold.
 A required adviser, candidate, or judge unavailable at launch or returning a
 failed receipt holds that question without substitution. Record the gap and
 return a proposed question to the caller about whether to proceed. In mixed
