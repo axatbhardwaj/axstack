@@ -5,8 +5,8 @@ Entry points: `package.json.files`, `bin/axstack.js`, packaged `skills/` and
 checks: `tests/installer/package.test.js`, `tests/workflows/prose-size.test.js`
 and `tests/workflows/publication-repair.test.js`. Prerequisites: Launch, Bun >=1.3.14,
 Linux with Bash and POSIX grep.
-The built-in package keeper is deterministic and needs no npm or network.
-No install, publish, registry request or archive write is intended.
+The dry run needs no npm or network and performs no install, publish, registry
+request, or archive write.
 
 For dependency-lock changes, verify frozen install and this dry run on both the
 minimum Bun in `package.json.engines` and the authoring Bun. Confirm frozen
@@ -34,6 +34,8 @@ for MEMBER in skills/axstack-align/SKILL.md \
   skills/axstack-brainstorm/SKILL.md \
   skills/axstack-brainstorm/references/arena.md bin/axstack.js skills/axstack/scripts/dispatch-plan.js \
   skills/axstack/scripts/hooks-check.js \
+  skills/axstack/scripts/design-matrix.js skills/axstack/references/axiomatic-design.md \
+  skills/axstack-spec/SKILL.md skills/axstack-tickets/SKILL.md skills/axstack-implement/SKILL.md \
   skills/axstack/scripts/mermaid-check.js skills/axstack/scripts/mermaid-export.js \
   skills/axstack/scripts/mermaid-figure.js skills/axstack-explain/assets/diagram-viewer.css \
   skills/axstack-explain/assets/diagram-viewer.js \
@@ -110,6 +112,17 @@ transcript invocation under both harness install roots and
 `tests/workflows/work-chat-reader.test.js` for the private stdio transport,
 exact Slack and Teams scopes, bounded thread rows and refusal to read other pages. Run both
 after Doctor. These fixtures use no real browser, profile or chat workspace.
+
+## Axiomatic design package acceptance
+
+After the dry run, run the [axiomatic handoff check](workflows.md#axiomatic-design-handoff)
+at the same integrated revision. That check builds a separate archive in
+owned scratch, installs its assets into fixture skills, and invokes the
+installed checker on the report design. Keep the dry-run inventory and
+archive comparison alongside the test log. The package inventory covers
+member selection. The fixture exercises the helper and active phase
+instructions from the installed bytes. Record the installed helper on each
+host during ordinary release verification.
 
 ## Parallel-first package acceptance
 
