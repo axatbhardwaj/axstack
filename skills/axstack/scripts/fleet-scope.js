@@ -39,20 +39,44 @@ const before = (value, limit) => {
   return Boolean(a) && i >= 0 && a[i] < b[i];
 };
 
+export const isRetired = (roleId) => Object.hasOwn(retiredRoles, roleId);
+
+// A legacy record names its original workflow, pre-retirement version, run identity,
+// pinned snapshot digest, pending request and exact binding. Scope roots are checked by callers.
+export function validLegacy(l, roleId, binding) {
+  return l !== null && typeof l === 'object' && !Array.isArray(l)
+    && isRetired(roleId) && retiredRoles[roleId].includes(l.workflow) && l.roleId === roleId
+    && before(l.axstackVersion, grokRetiredIn)
+    && typeof l.runId === 'string' && /^\d{8}-[a-z0-9-]+$/.test(l.runId)
+    && path(l.runRoot) && l.runRoot.endsWith(`/${l.runId}`)
+    && /^[a-f0-9]{64}$/.test(l.rolesSnapshotDigest ?? '') && text(l.clientRequestId)
+    && canonical(l.binding) === canonical(binding);
+}
+
+// Convert an original run's own record (progress.md Runtime and Pending lines), pinned snapshot
+// bytes and resolved binding into its legacy record. Missing or ambiguous facts give null.
+export function legacyFromRun({ runRoot, progressText, rolesText, roleId, workflow, clientRequestId, binding }) {
+  const lines = (name) => (progressText ?? '').split('\n').filter((line) => line.startsWith(`${name}:`));
+  const [runtime, pending] = [lines('Runtime'), lines('Pending')];
+  const versions = runtime.length === 1
+    ? [...new Set([...runtime[0].matchAll(/\bAxstack\s+v?(\d+\.\d+\.\d+)\b/g)].map((m) => m[1]))] : [];
+  if (!path(runRoot) || versions.length !== 1 || pending.length !== 1 || typeof rolesText !== 'string'
+    || !text(clientRequestId) || !pending[0].slice('Pending:'.length).split(/[\s,;+|()]+/).includes(clientRequestId)) {
+    return null;
+  }
+  return { runId: runRoot.slice(runRoot.lastIndexOf('/') + 1), runRoot, axstackVersion: versions[0], workflow, roleId,
+    rolesSnapshotDigest: new Bun.CryptoHasher('sha256').update(rolesText).digest('hex'), clientRequestId, binding };
+}
+
 // The original run resumes its own pending dispatch inside its own run root.
 // An old role ID or copied snapshot supplied to another run never satisfies this.
 function legacyRun(request) {
   const s = request.scope;
   const l = s.legacy;
-  return l !== null && typeof l === 'object' && !Array.isArray(l)
-    && retiredRoles[s.roleId]?.includes(s.workflow) && l.roleId === s.roleId && l.workflow === s.workflow
-    && before(l.axstackVersion, grokRetiredIn)
-    && typeof l.runId === 'string' && /^\d{8}-[a-z0-9-]+$/.test(l.runId)
-    && inside(l.runRoot, s.workspaceRoot) && l.runRoot.endsWith(`/${l.runId}`)
-    && inside(s.artifactRoot, l.runRoot) && inside(s.evidenceRoot, l.runRoot)
-    && /^[a-f0-9]{64}$/.test(l.rolesSnapshotDigest ?? '') && text(l.clientRequestId)
-    && canonical(l.binding) === canonical({ providerInstanceId: request.providerInstanceId,
-      model: request.model, options: request.options });
+  return validLegacy(l, s.roleId, { providerInstanceId: request.providerInstanceId,
+    model: request.model, options: request.options })
+    && l.workflow === s.workflow && inside(l.runRoot, s.workspaceRoot)
+    && inside(s.artifactRoot, l.runRoot) && inside(s.evidenceRoot, l.runRoot);
 }
 
 // Bind a legacy dispatch to the exact pinned roles bytes it resolves from.
