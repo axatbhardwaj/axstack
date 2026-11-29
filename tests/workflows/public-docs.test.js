@@ -151,6 +151,8 @@ test('package recipe requires every entry point and both current publication ref
     'skills/axstack/scripts/fleet-receipt.js', 'skills/axstack/references/fleet-dispatch.md',
     'skills/axstack/references/fleet-verification.md',
     'skills/axstack-spec/references/format.md',
+    'skills/axstack/scripts/design-matrix.js', 'skills/axstack/references/axiomatic-design.md',
+    'skills/axstack-spec/SKILL.md', 'skills/axstack-tickets/SKILL.md', 'skills/axstack-implement/SKILL.md',
     'profiles/presets/mixed.json', 'skills/axstack/references/candidate-publication.md',
     'skills/axstack/references/preview.md', 'skills/axstack/references/pr-chain.md',
     'skills/axstack/scripts/single-server.js',

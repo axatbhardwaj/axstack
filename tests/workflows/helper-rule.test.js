@@ -4,23 +4,24 @@ import { checkRule, prohibits, requires, sentences } from './prose-contract.js';
 
 const guidance = () => sentences(readFileSync(`${import.meta.dir}/../../AGENTS.md`, 'utf8')
   .replace(/[`*]/g, '')).join('. ');
+const matrixHelper = /design[- ]matrix/i;
 const newHelperNames = [/usage-split/i, /evidence[- ](?:inspector|inspection)/i, /lane[- ]owner facts/i,
-  /pr-fresh/i, /image[- ]resource extraction/i, /scratch/i, /capture/i, /sandbox/i,
+  /pr-fresh/i, /image[- ]resource extraction/i, /scratch/i, /capture/i, /sandbox/i, matrixHelper,
   /drift[- ](?:check|inspection)/i, /quiet[- ]gate (?:facts|observations)/i];
 const writerConcepts = [/process(?:es)?\b/i, /file[- ]?system/i, /containers?\b/i, /networks?\b/i,
   /clean[- ]?up/i, /scratch (?:execution|running)/i, /capture/i, /sandbox (?:run\/reap|reap\/run)/i];
 
 const rules = [
   ['scope', (text) => requires(text, /only the new helpers/i, /dispatch-plan/, /pr-shape/, /readiness/, /run-init/, /hooks-check/, ...newHelperNames),
-    'Only the new helpers quiet gate observations, drift inspection, image resource extraction, sandbox, capture, scratch, pr-fresh, lane owner facts, evidence inspection, usage-split, hooks-check, run-init, readiness, pr-shape and dispatch-plan follow this rule.',
+    'Only the new helpers quiet gate observations, drift inspection, image resource extraction, sandbox, capture, scratch, pr-fresh, lane owner facts, evidence inspection, usage-split, hooks-check, design matrix, run-init, readiness, pr-shape and dispatch-plan follow this rule.',
     [[/only the new helpers/i, 'all scripts']], [/hooks-check/, ...newHelperNames]],
   ['legacy behavior', (text) => requires(text, /existing scripts/i, /retain|keep/i, /behavior/i),
     'The existing scripts keep their behavior.', [[/retain|keep/i, 'change']]],
   ['pure facts', (text) => prohibits(text, /no state between calls/i, /fact.*plan helpers/i,
-    /dispatch-plan/, /pr-shape/, /readiness without --run/, /hooks-check/, /explicit inputs/i, /read-only/i,
-    /git/, /gh/, /saved T3 JSON/, /SQLite (?:exports|snapshots)/i, /stdout/, /caller-given path/i),
-    'Fact and plan helpers dispatch-plan, pr-shape, hooks-check and readiness without --run consume explicit inputs, read-only git/gh or saved T3 JSON or SQLite snapshots, emit to stdout or a caller-given path, and retain no state between calls.',
-    [[/no state between calls/i, 'persistent state between calls'], [/read-only/i, 'read-write']], [/hooks-check/, /SQLite (?:exports|snapshots)/i]],
+    /dispatch-plan/, /pr-shape/, /readiness without --run/, /hooks-check/, matrixHelper, /explicit inputs/i, /read-only/i,
+    /git/, /gh/, /saved T3 JSON/, /SQLite (?:exports|snapshots)/i, /Markdown/i, /stdout/, /caller-given path/i),
+    'Fact and plan helpers dispatch-plan, pr-shape, hooks-check, design matrix and readiness without --run consume explicit inputs, read-only git/gh or saved T3 JSON, SQLite snapshots or Markdown, emit to stdout or a caller-given path, and retain no state between calls.',
+    [[/no state between calls/i, 'persistent state between calls'], [/read-only/i, 'read-write']], [/hooks-check/, matrixHelper, /SQLite (?:exports|snapshots)/i, /Markdown/i]],
   ['writer boundaries', (text) => requires(text, /writer helpers/i, /run-init/, /readiness --run/,
     /every side effect/i, /--help/, /write only (?:those|disclosed) paths/i, ...writerConcepts),
     'Writer helpers capture, scratch running, sandbox reap/run, readiness --run and run-init must list every side effect in --help covering processes, file system, containers, networks and clean-up, and write only disclosed paths.',

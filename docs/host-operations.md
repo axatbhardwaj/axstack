@@ -265,6 +265,22 @@ once and reconciles its run and host receipts.
   end the check. To rerun, use the same version payload with a fresh key such
   as `vX.Y.Z-2`. Starting with the same key returns the existing run.
 
+For a release that changes the design-matrix capability, run its shipped
+example from the installed skills on each host. The reinstall verifies
+`$HOME/.agents/skills` on all five hosts.
+
+```sh
+SKILLS_DIR="$HOME/.agents/skills"
+bun --no-env-file "$SKILLS_DIR/axstack/scripts/design-matrix.js" \
+  --input "$SKILLS_DIR/axstack/references/axiomatic-design.md"
+```
+
+Record the host, release version, exit code and full JSON. Expect exit 0 and
+passing claim terms for the uncoupled `report`, ordered `calculation` and
+coupled `display` splits. Match the document digest and helper version
+against the approved package verification. Record missing installed files
+or unavailable hosts explicitly.
+
 Resume a paused run after restoring access or repairing the host. For a failed
 install, resume performs readback only. To retry the install, start a run with
 the same version payload and a fresh key. A lost write reply retains the host

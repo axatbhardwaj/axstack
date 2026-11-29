@@ -51,7 +51,9 @@ Before drafting, load and follow [Independent delivery](../axstack/references/in
    mutation or fallback. Markdown mode skips external access preflight.
 3. **Draft with decision evidence.** Follow the
    [readable specification format](references/format.md) when drafting in the
-   selected store. Only when the scope identity
+   selected store. For meaningful choices or splits, follow
+   [Axiomatic design](../axstack/references/axiomatic-design.md#spec) for drafting
+   and approval. Only when the scope identity
    carries a sketch, include the [design lens](../axstack/references/design-lens.md)
    sketch in the approved revision's `Design` section and its `Usage` line in
    acceptance. First record the driver's
