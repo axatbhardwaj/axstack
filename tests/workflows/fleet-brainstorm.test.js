@@ -4,7 +4,8 @@ import { NOW } from './fleet-route-fixture.js';
 import { article } from './fleet-artifact-fixture.js';
 import { configuredBrainstorm, seats } from './fleet-brainstorm-fixture.js';
 
-const candidates = ['axstack-advisor-codex', 'axstack-advisor-claude', 'axstack-arena-candidate-grok'];
+const candidates = ['axstack-advisor-codex', 'axstack-advisor-claude', 'axstack-arena-candidate-opus',
+  'axstack-arena-candidate-neon'];
 const judges = ['axstack-arena-judge-opus', 'axstack-escalation-fable', 'axstack-arena-judge-astra'];
 function brainstorm(role = candidates[0]) {
   const f = article();
@@ -36,7 +37,8 @@ test.each(['research', 'explain', 'publish'])('Brainstorm seats cannot enter %s 
 });
 
 test.each(['axstack-research-web', 'axstack-diligence', 'axstack-explainer', 'axstack-owner',
-  'axstack-author', 'axstack-reviewer-primary', 'axstack-advisor-custom'])('Brainstorm rejects unrelated role %s', (role) => {
+  'axstack-author', 'axstack-reviewer-primary', 'axstack-advisor-custom', 'axstack-arena-candidate-grok',
+  'axstack-planner-opus', 'axstack-research-web-neon', 'axstack-explore-codebase-neon'])('Brainstorm rejects unrelated role %s', (role) => {
   const f = brainstorm(role);
   expect(() => recommend(f.input, NOW)).toThrow('request');
 });
@@ -75,7 +77,7 @@ test.each([
   expect(recommend(f.input, NOW).selected).toBeNull();
 });
 
-test.each([seats[2], seats[4]])('unavailable configured %s holds without substitution', (...seat) => {
+test.each(seats.filter((s) => s[0] === 'axstack-escalation-fable'))('unavailable configured %s holds without substitution', (...seat) => {
   const f = configuredBrainstorm(seat);
   expect(f.run().status).toBe(0);
   f.capabilities.providers.find((p) => p.providerInstanceId === seat[1]).models = [];
@@ -83,13 +85,12 @@ test.each([seats[2], seats[4]])('unavailable configured %s holds without substit
   const result = f.run();
   expect(result.status).toBe(2);
   expect(result.output).toBe('');
-  expect(result.error).toMatch(/missing first listed model|no matching fable model/);
+  expect(result.error).toMatch(/no matching fable model/);
 });
 
 test.each(['codex-only', 'claude-only'])('%s intentional absent seats cannot borrow a model', (preset) => {
-  for (const seat of seats.filter((s) => s[0] === 'axstack-arena-candidate-grok'
-    || (preset === 'codex-only' ? ['axstack-escalation-fable', 'axstack-arena-judge-opus'].includes(s[0])
-      : s[0] === 'axstack-arena-judge-astra'))) {
+  for (const seat of seats.filter((s) => (preset === 'codex-only'
+    ? ['axstack-escalation-fable', 'axstack-arena-judge-opus'].includes(s[0]) : s[0] === 'axstack-arena-judge-astra'))) {
     const f = configuredBrainstorm(seat, preset);
     const result = f.run();
     expect(result.status, seat[0]).toBe(2);
