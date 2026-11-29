@@ -153,9 +153,8 @@ owner role model, and a changed identity holds. For a local authorized start, ru
 selected-local stay may instead pass its saved stay plan as `--recommendation` on the origin
 catalog. Mixed plans launch only with `--roles` equal to the plan's `roleSnapshot` bytes.
 Only `axstack-owner` takes a driver decision. Verify a local launch with the submitted
-request, the raw `t3_thread_launch` result and the new thread's first run (the unique ordinal-1 row,
-started, on the binding, per the schema's first-run rule); a settings match on another thread or
-missing evidence holds. Under run instance pins only a remote with its own snapshot is placed. These reads prove
+request, the raw `t3_thread_launch` result and the new thread's first run (schema first-run rule);
+another thread or missing evidence holds. These reads prove
 settings; execution stays unknown unless the run reports its executed model.
 When the thread read omits options, add the unmodified read-only
 `t3_thread_configure({threadId})` result as `configure` to the `--verify` input.
