@@ -44,8 +44,9 @@ test('swapped pins keep worker-a and bind Opus through its omitted runtime modes
   expect(r.report).toMatchObject({ disposition: 'launch', selected: { hostId: 'worker-a', driver: { binding: opus } } });
   const out = `${r.dir}/launch.json`;
   writeFileSync(`${r.dir}/catalog.json`, ioText);
-  r.roles.roles.push({ ...r.roles.roles[0], id: 'axstack-owner' });
-  const launch = invoke(['--role', 'axstack-owner', '--roles', r.save('roles', r.roles), '--capabilities', `${r.dir}/catalog.json`,
+  // A mixed plan launches only with its run-pinned role snapshot bytes.
+  writeFileSync(`${r.dir}/pinned-roles.json`, r.input.roleSnapshot.text);
+  const launch = invoke(['--role', 'axstack-owner', '--roles', `${r.dir}/pinned-roles.json`, '--capabilities', `${r.dir}/catalog.json`,
     '--kind', 'launch', '--fleet-input', r.save('input', r.input), '--recommendation', r.save('plan', r.report),
     '--now', String(NOW), '--config-digest', r.input.configDigest, '--out', out]);
   expect(launch.status, launch.error).toBe(0);
