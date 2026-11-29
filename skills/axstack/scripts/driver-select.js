@@ -102,8 +102,9 @@ function activationFrom(facts) {
 }
 
 // Exactly one executable instance of the driver kind must offer the model and level.
-function resolveBinding(catalog, pin, level, version) {
+function resolveBinding(catalog, pin, level, version, instance = undefined) {
   const providers = Array.isArray(catalog?.providers) ? catalog.providers.filter((p) => p?.driverKind === pin.driverKind
+    && (instance === undefined || p.providerInstanceId === instance)
     && executable(catalog, p.providerInstanceId, 'full-access', version)
     && Array.isArray(p.models) && p.models.some((m) => m?.id === pin.model)) : [];
   if (providers.length !== 1) return null;
@@ -154,10 +155,13 @@ function explicitDriver(explicit) {
 
 // A manual picker choice: the Neon/Opus aliases, or any executable non-Google model
 // with its advertised effort, resolved against this catalog.
+// An alias or the exact plain Neon picker ID resolves on the named instance when given.
 function explicitManual(catalog, explicit, version) {
   if (['neon', 'opus'].includes(explicit.model) || google(explicit.model)) {
-    const chosen = explicitDriver(explicit);
-    return chosen.hold ? chosen : { binding: resolveBinding(catalog, ...target(chosen.driver), version), driver: chosen.driver };
+    const alias = explicit.model === NEON.model ? { ...explicit, model: 'neon' } : explicit;
+    const chosen = explicitDriver(alias);
+    return chosen.hold ? chosen : { driver: chosen.driver,
+      binding: resolveBinding(catalog, ...target(chosen.driver), version, explicit.providerInstanceId) };
   }
   const providers = Array.isArray(catalog?.providers) ? catalog.providers.filter((p) => p?.driverKind !== NEON.driverKind
     && (explicit.providerInstanceId === undefined || p?.providerInstanceId === explicit.providerInstanceId)
