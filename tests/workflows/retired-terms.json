@@ -1,15 +1,11 @@
 [
   {
-    "pattern": "\\b(?:gemini|antigravity)\\b|axstack-(?:research-web-google|explore-codebase-flash|arena-candidate-antigravity)\\b",
-    "reason": "Gemini, Antigravity and their retired workflow routes are no longer supported workflow choices.",
+    "pattern": "\\bgemini\\b(?!-4-neon\\b)|axstack-(?:research-web-google|explore-codebase-flash|arena-candidate-antigravity)\\b",
+    "reason": "Gemini models other than plain gemini-4-neon and the retired Google workflow routes are no longer supported workflow choices.",
     "exceptions": [
       {
         "path": "docs/installation.md",
         "text": "`--harness antigravity` defaults to `~/.gemini/GEMINI.md`."
-      },
-      {
-        "path": "docs/installation.md",
-        "text": "`antigravity` skill directory."
       },
       {
         "path": "docs/installation.md",
