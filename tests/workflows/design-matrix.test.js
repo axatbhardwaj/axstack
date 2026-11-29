@@ -231,6 +231,16 @@ test.each([
   expect(fact(result, 'classification').status).toBe('unknown');
 });
 
+test('an unclosed matrix block does not hide a later complete matrix', () => {
+  const result = check('```axstack-matrix\n{\n' + fence(diagonal()));
+  expect(result.code).toBe(2);
+  expect(fact(result, 'format')).toMatchObject({ status: 'fail', evidence: { line: 1 } });
+  expect(fact(result, 'classification', 'report')).toMatchObject({
+    status: 'pass',
+    evidence: { value: 'uncoupled' },
+  });
+});
+
 function nested(split, parent, fr = 'total') {
   return { ...diagonal(), split, parent: { split: parent, fr } };
 }
