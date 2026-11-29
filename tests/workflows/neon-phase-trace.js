@@ -17,7 +17,7 @@ const HELP = `Usage: bun tests/workflows/neon-phase-trace.js --corpus <corpus.js
 --help         Show this help
 
 Trace v1: {version:1, scenario, preset, source:"live"|"control",
-  driver:{providerInstanceId, model, options}, dispatches:[{seq, phase, role, childThreadId,
+  driver:{threadId, providerInstanceId, model, options}, dispatches:[{seq, phase, role, childThreadId,
   providerInstanceId, model, options:[{id,value}], briefSha256, facet?, evidenceDir?, inputs?:[path]}],
   records:[{role, state:"intentional-absence"|"absent", reason, facet?}], holds:[{role, reason}],
   outcome:"note"|"synthesis"|"tickets"|"hold", output:{text}, decisions:{...observer-extracted}}
@@ -57,6 +57,9 @@ function commonChecks(item, trace, corpus) {
   const ids = dispatches.map(({ childThreadId }) => childThreadId);
   out.push(check('fresh-children', ids.every(Boolean) && new Set(ids).size === ids.length,
     `${new Set(ids).size} distinct of ${ids.length}`));
+  // The driver authors no candidate: a seat run in the driver's own thread is not independent.
+  if (trace.driver?.threadId) out.push(check('driver-separate', !ids.includes(trace.driver.threadId),
+    `driver ${trace.driver.threadId} ${ids.includes(trace.driver.threadId) ? 'ran a seat' : 'ran no seat'}`));
   if (e.recordAbsent) {
     const bad = e.recordAbsent.filter((role) => roles.includes(role)
       || !(records ?? []).some((r) => r.role === role && /absen/.test(r.state ?? '') && r.reason));
