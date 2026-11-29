@@ -31,7 +31,6 @@ test('a destination catalog without its selected driver excludes only that host'
   const text = JSON.stringify(catalog({ opus: false }));
   f.input.nativeDestinations['env-worker-a'].capabilities.valueText = text;
   f.input.destinations[0].capabilitiesDigest = sha(text);
-  f.input.staffing.reviewer = { providerInstanceId: 'antigravity', model: 'gemini-4-neon', options: { thought_level: 'medium' } };
   const r = plan(f);
   expect(r.selected).toMatchObject({ hostId: 'worker-b', driver: { driver: 'opus-high' } });
   expect(r.terms).toContainEqual(expect.objectContaining({ code: 'driver-selection', state: 'fail', environmentId: 'env-worker-a' }));
