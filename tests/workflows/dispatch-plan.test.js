@@ -37,10 +37,12 @@ test('dispatch plans equal hand-built payloads for every provider and both tool 
   const cases = [
     ['axstack-author', 'codex', 'gpt-6.1-sol', [{ id: 'reasoningEffort', value: 'high' }]],
     ['axstack-reviewer', 'claudeAgent', 'claude-opus-5-5', [{ id: 'effort', value: 'medium' }]],
-    ['axstack-research-x', 'grok', 'grok-4.7', [{ id: 'reasoningEffort', value: 'high' }]],
+    ['fixture-grok-reader', 'grok', 'grok-4.7', [{ id: 'reasoningEffort', value: 'high' }]],
   ];
   for (const [role, instance, model, options] of cases) {
     const f = setup();
+    // The dormant Grok provider binding stays covered through a non-retired fixture seat.
+    f.roles.roles.push({ ...f.roles.roles.find((r) => r.id === 'axstack-research-x'), id: 'fixture-grok-reader' });
     for (const kind of ['task', 'launch']) {
       const result = f.run(role, kind);
       expect(result.status).toBe(0);
@@ -452,9 +454,17 @@ test('main accepts argv and captures plan, verification and errors through io in
 test.each(['task', 'launch'])('Grok role identity holds propagate through %s plans', (kind) => {
   const f = setup();
   const role = f.roles.roles.find((role) => role.id === 'axstack-research-x');
-  f.roles.roles.push({ ...role, id: 'axstack-arena-candidate-grok' });
+  const ids = ['fixture-grok-reader', 'fixture-grok-candidate'];
+  f.roles.roles.push(...ids.map((id) => ({ ...role, id })));
   const grok = f.capabilities.providers.find((provider) => provider.providerInstanceId === 'grok');
+  // Retired seat IDs hold on a fresh plan; legacy-local-dispatch covers their original-run resume.
   for (const id of ['axstack-research-x', 'axstack-arena-candidate-grok']) {
+    if (!f.roles.roles.some((r) => r.id === id)) f.roles.roles.push({ ...role, id });
+    const fresh = f.run(id, kind);
+    expect(fresh.status, id).toBe(2);
+    expect(fresh.error).toContain(`retired role ${id}`);
+  }
+  for (const id of ids) {
     const control = f.run(id, kind);
     expect(control.status).toBe(0);
     const plan = JSON.parse(control.output);
@@ -462,7 +472,7 @@ test.each(['task', 'launch'])('Grok role identity holds propagate through %s pla
       options: [{ id: 'reasoningEffort', value: 'high' }] });
   }
   grok.models.unshift({ ...structuredClone(grok.models[0]), id: 'claude-fable-5-1' });
-  for (const id of ['axstack-research-x', 'axstack-arena-candidate-grok']) {
+  for (const id of ids) {
     const result = f.run(id, kind);
     expect(result.status).toBe(2);
     expect(result.output).toBe('');
