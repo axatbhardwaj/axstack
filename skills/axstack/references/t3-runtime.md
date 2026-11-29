@@ -594,6 +594,8 @@ At a new task's intake, use one `fleet-route.js plan` decision under
 [Fleet dispatch and receipts](fleet-dispatch.md). Scheduled/status/follow-up
 work stays local; named hosts bypass automatic selection and routed tasks
 cannot route again. All workers inside that task dispatch locally on its host.
+A mixed-preset start selects its driver once under
+[Mixed driver selection](fleet-dispatch.md#mixed-driver-selection).
 C3a below is retained for explicitly scoped legacy use, not a per-dispatch
 requirement. The remote author coordinator stays disabled.
 
