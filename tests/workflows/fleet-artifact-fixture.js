@@ -41,8 +41,8 @@ export function article() {
     return raw;
   };
   refreshCatalog();
-  const run = (role = scope.roleId, kind = 'task', readback) => {
-    const saved = recommend(input, NOW);
+  // A caller may replay an earlier saved recommendation; dispatch-plan re-evaluates it.
+  const run = (role = scope.roleId, kind = 'task', readback, saved = recommend(input, NOW)) => {
     const args = ['--role', role, '--roles', f.save('roles', f.roles), '--kind', kind,
       '--capabilities', f.save('caps', f.capabilities), '--fleet-input', f.save('input', input),
       '--recommendation', f.save('recommendation', saved), '--now', String(NOW), '--config-digest', input.configDigest];
