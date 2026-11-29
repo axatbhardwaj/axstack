@@ -274,6 +274,8 @@ const help = `Usage: bun driver-select.js --facts <driver-selection.json> --capa
                 read of the account serving the T3 instance: sha256 accountRef plus its own
                 caller-stamped observedAt. Both reads must be <= --now and at most 5 min old;
                 missing or stale is unknown, future or malformed fails. Labels never verify.
+                serverVersion: the saved t3_environment_read version; required when a provider
+                omits runtimeModes (proven only for 0.1.5 Codex/Claude and 0.1.13 all drivers).
 --capabilities  Exact saved orchestrator_capabilities bytes for that destination
 --now           Required nonnegative integer evaluation time; no ambient clock
 --help          Show this interface
