@@ -31,7 +31,7 @@ A run started before v0.90.0 can still hold a pending retired Grok dispatch:
 
 | Pending dispatch | Route |
 | --- | --- |
-| No-project (Research, Explain, Publish, Brainstorm) | This release's `dispatch-plan --legacy-run` with the run's saved plan report and requested arguments |
+| No-project (Research, Explain, Publish, Brainstorm) | This release's `dispatch-plan --legacy-run` with the run's saved plan report and requested arguments; the run record may be nested in the workspace or in private host state |
 | Repository | Held here (no recorded workflow). In the same run, run `bun --no-env-file ~/.local/share/axstack/releases/0.89.0/package/skills/axstack/scripts/dispatch-plan.js` from `/` on the run's snapshot and catalog; its output must match the saved plan |
 | Fresh run, copied snapshot | Always held |
 
