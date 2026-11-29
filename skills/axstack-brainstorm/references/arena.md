@@ -1,69 +1,76 @@
 ## Arena
 
 Every brainstorm runs a light arena. At Rung 1, the driver scores, picks and
-grafts without a judge round. Only at Rung 2, run the judge rounds below for
-hard-to-reverse choices; they replace the critique round for that question.
+grafts without judges. Only at Rung 2, run judge rounds for hard-to-reverse
+choices to replace the critique round for that question.
 
-1. **Frame.** The driver writes the brief (the artifact, its constraints, the
-   settled decisions it must respect) and three to six gradeable rubric
-   criteria. Every brief requires a premise check and comparison with the
-   smallest change and doing nothing. The rubric uses agent-contributor red
-   flags as evidence prompts: seeing only opened files, copying the nearest
-   example, taking the shortest path that compiles. Treat them as prompts, not defects. Candidates receive only the brief; the rubric is for judging.
-2. **Fan out.** Produce one candidate per configured family independently from the same brief,
-   without cross-reading: `axstack-advisor-codex`, `axstack-advisor-claude`,
-   and `axstack-arena-candidate-grok`.
-   Each gives a design, rationale, and rejected alternatives. The driver authors no candidate.
+1. **Frame.** The driver briefs the artifact, constraints and settled decisions.
+   Set three to six gradeable rubric criteria. Every brief requires a premise
+   check and comparison with the smallest change and doing nothing.
+   Give every candidate the same problem and matrix convention for meaningful splits.
+   Rubric evidence prompts cover reading only opened files, copying the
+   nearest example and taking the shortest path that compiles. Candidates
+   receive only the brief. Keep the rubric for scoring.
+2. **Fan out.** Produce one candidate per configured family from the same brief
+   without cross-reading (`axstack-advisor-codex`, `axstack-advisor-claude`,
+   `axstack-arena-candidate-grok`). Each gives a design, rationale and rejected
+   alternatives. The driver authors no candidate.
    The driver drafts no recommendation until every candidate returns.
-3. **Cross-judge (Rung 2 only).** After candidates complete, give fresh round 1 judge
-   `axstack-escalation-fable` the anonymized, relabeled candidates and rubric to
-   score every candidate per criterion and recommend a base with a reason.
-   The driver compares its pick with the Fable verdict. Only if the driver
-   and the Fable judge disagree on the base, or the caller re-invokes with the user's rejection of the round-1
-   synthesis,
-   run round 2 with fresh sessions: `axstack-arena-judge-opus` and `axstack-arena-judge-astra`
-   independently score the same anonymized candidates and rubric. Judges never
-   author, never cross-read each other, and never average verdicts. After round-2
-   verdicts return, the driver re-picks in step 4 and re-presents in step 6.
-4. **Pick.** The driver reads every candidate end to end and scores per
-   criterion, not on holistic feel, then compares with the judge verdicts from
-   each completed round. Agreement confirms the base. On disagreement, re-read
-   the rationales and decide with a stated reason; never average verdicts or
-   fabricate consensus.
-5. **Graft.** Revisit losing candidates once; graft one or two ideas by hand
-   into the coherent base under one mental model. Convergence on the same shape is a strong
-   agreement signal: adopt the consensus shape, no graft. Wide divergence
-   means the frame was under-specified: reframe and rerun once, never
-   average.
-6. **Present.** Return the synthesized design to the caller with its
-   trade-off, judge verdicts per round, and what was grafted or rejected.
-   For candidate and judge threads, follow the [same-turn settle rule](../../axstack/references/workspace-hygiene.md#settlement).
-   The user still decides; spec approval remains the one human checkpoint.
 
-For a No-project arena, use the explicit `workflow:brainstorm` scope in
-[Local artifacts](../../axstack/references/local-artifacts.md). Each candidate
-owns separate artifact/evidence roots; judges receive independently owned
-byte-identical anonymized snapshots after candidates finish and write only
-reports. Preserve exact SHA-256 readbacks and independent sessions, including
-fresh round-2 judges. Shared isolation grants no cross-reading or remote
-artifact permission. The scope allowlist does not waive rung/round triggers.
+   Before scoring at either rung, the driver checks each exact candidate snapshot
+   with the [matrix checker](../../axstack/scripts/design-matrix.js)
+   (`bun <checker-path> --input <candidate.md>`). Scrub identifying details and
+   relabel anonymized candidates before checking. Give each judge byte-identical
+   checked snapshots with their compact facts. Keep the provenance map private
+   to the driver. Read facts even on exit 0. Score failures and unknowns as
+   submitted without a candidate repair dispatch. Keep unknowns visible in comparisons.
+
+   Scorers trace effects, material zeroes and decision-sensitive unknowns to
+   contracts, source or observations. Name missing evidence. Apply the
+   Independence Axiom to recorded and omitted dependencies. Use the Information
+   Axiom to compare joint success under the same operating conditions and requirements.
+   Reuse facts across reviewers only when the snapshot SHA-256 and helper version
+   both match. Keep receipts outside candidate and synthesis Markdown.
+3. **Cross-judge (Rung 2 only).** After candidates finish, fresh round 1 judge
+   `axstack-escalation-fable` uses anonymized, relabeled candidates and rubric to
+   score each candidate per criterion and recommend a base with reasons.
+   Run round 2 only if the driver and the Fable judge disagree on the base or
+   the caller re-invokes with the user's rejection of the round-1 synthesis.
+   In round 2, fresh `axstack-arena-judge-opus` and `axstack-arena-judge-astra`
+   independently score the same anonymized candidates and rubric.
+   Judges never author, never cross-read each other, and never average verdicts.
+   After round-2 verdicts return, the driver re-picks in step 4 and re-presents in step 6.
+4. **Pick.** The driver reads every candidate end to end, scores per criterion
+   and compares all completed verdicts. Agreement confirms the base. On disagreement,
+   reread rationales and give reasons. Never average verdicts or fabricate consensus.
+5. **Graft.** Revisit losing candidates once and graft one or two ideas by hand
+   into the base under one coherent model. On convergence adopt the consensus
+   shape, no graft. On wide divergence, reframe and rerun once without averaging.
+   Recheck after a correction or a change to input bytes or helper version.
+   Recheck a modifying graft even if both source candidates passed.
+6. **Present.** Return synthesis, current facts, open findings and trade-off
+   with the synthesis note. Follow the [same-turn settle rule](../../axstack/references/workspace-hygiene.md#settlement)
+   for candidate and judge threads. The user decides. Spec approval remains the one human checkpoint.
+
+For No-project scope, use `workflow:brainstorm` in
+[Local artifacts](../../axstack/references/local-artifacts.md). Give candidates
+separate artifact/evidence roots. Judges own their checked copies and write
+only reports. Keep SHA-256 readbacks and independent sessions. Shared isolation
+forbids cross-reading and remote artifact access. Rung/round triggers apply.
 
 Record the synthesis note (base, graft sources, rejections, dropouts, judge
 verdicts per round) as `Decisions` rows in the
 [caller's run record](../../axstack/references/run-record.md) when one exists,
 otherwise include it in the returned verdict. Load
-[T3 runtime](../../axstack/references/t3-runtime.md) immediately before the
-first candidate or judge dispatch. If an optional Grok candidate
-malfunctions (launch failure, trust/login prompt, or prompt block), fence it,
-record `absent (<reason>)`, name it once in the next
-read-back, and continue with available candidates without relay or substitution.
-A required adviser, candidate, or judge needed for this rung unavailable at
-launch or returning a failed receipt holds that question without substitution;
-record the gap and return a proposed question to the caller about whether to proceed. In mixed fan-out retain at least one Codex and one Claude
-seat, or hold the affected question.
+[T3 runtime](../../axstack/references/t3-runtime.md) immediately before first candidate
+or judge dispatch. If an optional Grok candidate malfunctions (launch failure,
+trust/login prompt or prompt block), fence it, record `absent (<reason>)`, name
+it once at next read-back and continue without relay or substitution.
+A required adviser, candidate, or judge unavailable at launch or returning a
+failed receipt holds that question without substitution. Record the gap and
+return a proposed question to the caller about whether to proceed. In mixed
+fan-out retain at least one Codex and one Claude seat or hold the question.
 Preserve configured candidate and judge seats and provider floors during
-decomposition; distinct work packages do not replace independent same-question
-candidates or judge rounds. Ready independent questions can progress without
-waiting for an unrelated question, while dependent synthesis waits for its inputs.
-For an uncertain dispatch, reconcile natively; it is never treated as absent.
-Unaffected fact work and questions continue.
+decomposition. Packages cannot replace independent same-question candidates or
+judge rounds. Dependent synthesis waits for inputs. For an uncertain dispatch,
+reconcile natively and ensure it is never treated as absent. Unaffected fact work and questions continue.
