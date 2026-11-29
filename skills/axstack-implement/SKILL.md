@@ -130,6 +130,9 @@ One persistent owner remains accountable for each PR; the driver coordinates
 integration and forge actions and never edits candidate source. Follow
 [Package ownership](../axstack/references/parallel-first.md#ownership): one
 isolated candidate has one active writer, while several candidates may feed one PR.
+For recorded design splits, follow
+[Axiomatic design](../axstack/references/axiomatic-design.md#implement)
+before dispatch and when verifying the candidate.
 Assign one integration author as sole writer of the final branch. Reuse a package
 author after its package duty ends and the driver records the exclusive scope
 transition, or use a separate native-created worktree; a single package needs no
