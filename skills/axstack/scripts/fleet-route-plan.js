@@ -3,43 +3,29 @@ import { recommend, parseFleetConfig } from './fleet-route.js';
 import { inspectDestination } from './fleet-destination.js';
 import { canonical, record, text } from './fleet-config.js';
 import { selectDriver } from './driver-select.js';
+import { offered } from './t3-catalog.js';
 
 const hash = (value) => new Bun.CryptoHasher('sha256').update(value).digest('hex');
 const term = (code, pass, evidence) => ({ code,
   state: pass ? 'pass' : evidence == null ? 'unknown' : 'fail', evidence: evidence ?? null });
 
-function modelIn(catalog, pin, serverVersion) {
-  const providers = Array.isArray(catalog?.providers)
-    ? catalog.providers.filter((p) => p?.providerInstanceId === pin?.providerInstanceId) : [];
-  const p = providers?.length === 1 ? providers[0] : null;
-  const models = Array.isArray(p?.models) ? p.models.filter((m) => m?.id === pin?.model) : [];
-  const unrestricted = p?.runtimeModes === undefined && serverVersion === '0.1.5'
-    && ['codex', 'claudeAgent'].includes(p?.driverKind);
-  return catalog?.runtimeMode === 'full-access' && p?.canRunChildTask === true && text(p.driverKind)
-    && Array.isArray(p.constraints) && p.constraints.length === 0
-    && (unrestricted || (Array.isArray(p.runtimeModes) && p.runtimeModes.includes('full-access')))
-    && models.length === 1 ? { provider: p, model: models[0] } : null;
-}
-
-function staffingTerms(input, environmentId, request = input.request) {
+// Every required pin (driver and staff) must be executable in full access with each
+// option value advertised. Mixed staffing must also pin its exact effort options.
+function staffingTerms(input, environmentId, request = input.request, mixed = false) {
   const o = input.nativeDestinations?.[environmentId];
   let catalog;
   try { catalog = JSON.parse(o?.capabilities?.valueText); } catch { /* unknown catalog */ }
-  const resolve = (pin) => modelIn(catalog, pin, o?.environment?.value?.serverVersion);
-  const driver = resolve(request);
+  const version = o?.environment?.value?.serverVersion;
+  const resolve = (pin, pinned = mixed) => catalog?.runtimeMode === 'full-access' && record(pin)
+    && (!pinned || (record(pin.options) && Object.keys(pin.options).length > 0))
+    ? offered(catalog, { ...pin, runtimeMode: 'full-access' }, version) : null;
+  const driver = resolve(request, false);
   const author = resolve(input.staffing?.author);
   const reviewer = resolve(input.staffing?.reviewer);
-  const options = request.options;
-  const supportedOptions = driver && Object.entries(options).every(([id, value]) => {
-    const definitions = Array.isArray(driver.model.options) ? driver.model.options.filter((v) => v?.id === id) : [];
-    const d = definitions?.length === 1 ? definitions[0] : null;
-    const values = d?.values ?? (Array.isArray(d?.options) ? d.options.map((v) => v?.id) : []);
-    return Array.isArray(values) && values.includes(value);
-  });
-  return [term('driver-model', !!driver && supportedOptions && request.runtimeMode === 'full-access', catalog),
+  return [term('driver-model', !!driver && request.runtimeMode === 'full-access', catalog),
     term('local-staffing', !!author && !!reviewer && author.provider.driverKind !== reviewer.provider.driverKind
-      && Array.isArray(input.staffing?.advisers) && input.staffing.advisers.every(resolve),
-    { staffing: input.staffing ?? null, catalog: catalog ?? null })];
+      && Array.isArray(input.staffing?.advisers) && input.staffing.advisers.every((a) => resolve(a)),
+    { staffing: input.staffing ?? null, catalog: catalog ?? null, serverVersion: version ?? null })];
 }
 
 // Mixed-preset driver decision per destination, from that destination's own
@@ -56,8 +42,10 @@ function driverDecisions(input, config, now) {
     const capabilitiesText = input.nativeDestinations?.[host.environmentId]?.capabilities?.valueText;
     if (typeof capabilitiesText !== 'string') continue;
     const own = s.destinations[host.environmentId];
+    const serverVersion = input.nativeDestinations?.[host.environmentId]?.environment?.value?.serverVersion;
     const facts = { schemaVersion: 1, kind: 'driver-selection', preset: s.preset, entry: 'fleet',
       environmentId: host.environmentId, configText: input.configText, configDigest: input.configDigest,
+      ...(typeof serverVersion === 'string' ? { serverVersion } : {}),
       ...Object.fromEntries(['explicit', 'pilot'].filter((k) => s[k] !== undefined).map((k) => [k, s[k]])),
       ...Object.fromEntries(['usage', 'identity', 'exhaustion'].filter((k) => own?.[k] !== undefined).map((k) => [k, own[k]])) };
     try { decisions[host.environmentId] = selectDriver(facts, capabilitiesText, now); replay[host.environmentId] = facts; }
@@ -80,7 +68,7 @@ export function planIntake(input, now) {
     environmentId: e.environmentId, evidence: e }));
   const intake = input.intake ?? {};
   const local = (request = input.request) => {
-    const localTerms = staffingTerms(input, input.origin.environmentId, request);
+    const localTerms = staffingTerms(input, input.origin.environmentId, request, !!decisions);
     terms.push(...localTerms.map((t) => ({ ...t, environmentId: input.origin.environmentId })));
     return localTerms.every((t) => t.state === 'pass');
   };
@@ -127,7 +115,7 @@ export function planIntake(input, now) {
     if (!selected) continue;
     const observation = input.nativeDestinations?.[host.environmentId];
     const capabilitiesText = observation?.capabilities?.valueText;
-    const checks = staffingTerms(input, host.environmentId, pinned(host.environmentId));
+    const checks = staffingTerms(input, host.environmentId, pinned(host.environmentId), !!decisions);
     checks.push(term('project-list', Array.isArray(observation?.projectList)
       && observation.projectList.length > 0, observation?.projectList));
     checks.push(term('catalog-digest', typeof capabilitiesText === 'string'
