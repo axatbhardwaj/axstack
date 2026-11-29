@@ -2,6 +2,7 @@
 import { recommend, parseFleetConfig } from './fleet-route.js';
 import { inspectDestination } from './fleet-destination.js';
 import { canonical, record, text } from './fleet-config.js';
+import { selectDriver } from './driver-select.js';
 
 const hash = (value) => new Bun.CryptoHasher('sha256').update(value).digest('hex');
 const term = (code, pass, evidence) => ({ code,
@@ -20,31 +21,56 @@ function modelIn(catalog, pin, serverVersion) {
     && models.length === 1 ? { provider: p, model: models[0] } : null;
 }
 
-function staffingTerms(input, environmentId) {
+function staffingTerms(input, environmentId, request = input.request) {
   const o = input.nativeDestinations?.[environmentId];
   let catalog;
   try { catalog = JSON.parse(o?.capabilities?.valueText); } catch { /* unknown catalog */ }
   const resolve = (pin) => modelIn(catalog, pin, o?.environment?.value?.serverVersion);
-  const driver = resolve(input.request);
+  const driver = resolve(request);
   const author = resolve(input.staffing?.author);
   const reviewer = resolve(input.staffing?.reviewer);
-  const options = input.request.options;
+  const options = request.options;
   const supportedOptions = driver && Object.entries(options).every(([id, value]) => {
     const definitions = Array.isArray(driver.model.options) ? driver.model.options.filter((v) => v?.id === id) : [];
     const d = definitions?.length === 1 ? definitions[0] : null;
     const values = d?.values ?? (Array.isArray(d?.options) ? d.options.map((v) => v?.id) : []);
     return Array.isArray(values) && values.includes(value);
   });
-  return [term('driver-model', !!driver && supportedOptions && input.request.runtimeMode === 'full-access', catalog),
+  return [term('driver-model', !!driver && supportedOptions && request.runtimeMode === 'full-access', catalog),
     term('local-staffing', !!author && !!reviewer && author.provider.driverKind !== reviewer.provider.driverKind
       && Array.isArray(input.staffing?.advisers) && input.staffing.advisers.every(resolve),
     { staffing: input.staffing ?? null, catalog: catalog ?? null })];
 }
 
+// Mixed-preset driver decision per destination, from that destination's own
+// account-bound observation and exact catalog bytes. Activation comes from config bytes.
+function driverDecisions(input, config, now) {
+  const s = input.driverSelection;
+  if (s === undefined) return null;
+  if (!record(s) || !record(s.destinations)) throw new Error('driver-selection-schema');
+  const decisions = {};
+  for (const host of config.hosts) {
+    const capabilitiesText = input.nativeDestinations?.[host.environmentId]?.capabilities?.valueText;
+    if (typeof capabilitiesText !== 'string') continue;
+    const own = s.destinations[host.environmentId];
+    const facts = { schemaVersion: 1, kind: 'driver-selection', preset: s.preset, entry: 'fleet',
+      environmentId: host.environmentId, configText: input.configText, configDigest: input.configDigest,
+      ...Object.fromEntries(['explicit', 'pilot'].filter((k) => s[k] !== undefined).map((k) => [k, s[k]])),
+      ...Object.fromEntries(['usage', 'identity', 'exhaustion'].filter((k) => own?.[k] !== undefined).map((k) => [k, own[k]])) };
+    try { decisions[host.environmentId] = selectDriver(facts, capabilitiesText, now); }
+    catch (error) { if (error.message !== 'capabilities-json') throw error; }
+  }
+  return decisions;
+}
+
 export function planIntake(input, now) {
   const config = parseFleetConfig(input.configText, input.configDigest);
   if (input.request?.role !== 'driver') throw new Error('driver-role-required');
-  const initial = recommend(input, now); // Validate and rank the unchanged supplied facts.
+  const decisions = driverDecisions(input, config, now);
+  const pins = decisions && Object.fromEntries(Object.entries(decisions)
+    .filter(([, d]) => d.disposition === 'bind').map(([e, d]) => [e, d.binding]));
+  const pinned = (environmentId) => pins?.[environmentId] ? { ...input.request, ...pins[environmentId] } : input.request;
+  const initial = recommend(input, now, pins); // Validate and rank the unchanged supplied facts.
   /** @type {{ code: string, state: string, environmentId?: string, evidence: unknown }[]} */
   const terms = initial.excluded.map((e) => ({ code: 'route-eligibility',
     state: e.reasons.some((r) => /unproven|missing/.test(r)) ? 'unknown' : 'fail',
@@ -87,6 +113,10 @@ export function planIntake(input, now) {
     intake.scope?.identity, intake.scope?.content ?? intake.scope?.destinationRef, intake.authority, intake.grantCitation].every(text);
   terms.push(term('launch-inputs', inputsReady, intake));
   if (!inputsReady) return result('hold', 'launch-inputs-unproven');
+  for (const [environmentId, d] of Object.entries(decisions ?? {})) terms.push({ code: 'driver-selection',
+    state: d.disposition === 'bind' ? 'pass' : 'fail', environmentId,
+    evidence: { disposition: d.disposition, reason: d.reason, driver: d.driver, recommended: d.recommended,
+      activation: d.activation, windows: d.windows, identity: d.identity } });
   const exclusions = structuredClone(input.exclusions);
   for (const host of config.hosts) {
     if (named != null && host.id !== named) exclusions.hosts[host.id] = 'explicit-named-host';
@@ -94,27 +124,31 @@ export function planIntake(input, now) {
     if (!selected) continue;
     const observation = input.nativeDestinations?.[host.environmentId];
     const capabilitiesText = observation?.capabilities?.valueText;
-    const checks = staffingTerms(input, host.environmentId);
+    const checks = staffingTerms(input, host.environmentId, pinned(host.environmentId));
     checks.push(term('project-list', Array.isArray(observation?.projectList)
       && observation.projectList.length > 0, observation?.projectList));
     checks.push(term('catalog-digest', typeof capabilitiesText === 'string'
       && hash(capabilitiesText) === selected.destinationCapabilitiesDigest, capabilitiesText));
     if (typeof capabilitiesText === 'string') {
-      try { checks.push(...inspectDestination(observation, { ...initial, selected }, capabilitiesText, now)); }
+      try { checks.push(...inspectDestination(observation, { ...initial, request: pinned(host.environmentId), selected }, capabilitiesText, now)); }
       catch { checks.push(term('native-destination', false, observation)); }
     } else checks.push(term('native-destination', false, observation));
     terms.push(...checks.map((t) => ({ ...t, environmentId: host.environmentId })));
     if (checks.some((t) => t.state !== 'pass')) exclusions.hosts[host.id] = 'pre-launch-unproven';
   }
-  const recommendation = recommend({ ...input, exclusions }, now);
+  const recommendation = recommend({ ...input, exclusions }, now, pins);
   const selected = recommendation.selected;
+  if (!selected && Object.values(decisions ?? {}).some((d) => d.disposition !== 'bind')) return result('hold', 'driver-selection-hold');
   if (!selected) return stay('no-eligible-host');
+  const driver = decisions?.[selected.environmentId];
+  if (driver) selected.driver = driver;
   if (selected.environmentId === input.origin.environmentId) return stay('selected-local');
   const launch = { environmentId: selected.environmentId, projectId: selected.projectId,
     clientRequestId: intake.launchKey, title: `${input.origin.title} [${intake.launchKey}]`,
     delegatedFrom: { environmentId: input.origin.environmentId, threadId: input.origin.threadId, title: input.origin.title },
     message: JSON.stringify({ taskText: intake.taskText, scope: intake.scope, authority: intake.authority,
       routed: true, grantCitation: intake.grantCitation, launchKey: intake.launchKey,
+      ...(driver ? { driverBinding: driver.binding } : {}),
       acceptanceOnly: 'Check scope/authority, readable inputs and local staffing (author, different-provider reviewer, advisers if needed). '
         + 'Do no implementation. End with exactly AXSTACK-ACCEPT or AXSTACK-HANDBACK <reason>. Wait for proceed.' }) };
   return result('launch', 'whole-task-intake', selected, { launch });
@@ -128,10 +162,12 @@ export function bindIntakePlan(input, saved, configDigest, now, capabilitiesText
   if (canonical(saved) !== canonical(current)) hold('intake-plan-mismatch');
   if (current.disposition !== 'launch') hold(current.reason);
   if (hash(capabilitiesText) !== current.selected.destinationCapabilitiesDigest) hold('capabilities-digest-mismatch');
-  const r = input.request;
-  if (r.providerInstanceId !== resolved.providerInstanceId || r.model !== resolved.model
-    || r.options[resolved.effortOption?.id] !== resolved.effortOption?.value) hold('settings-mismatch');
-  return { launch: current.launch, planTerms: current.terms,
+  // A plan-carried driver binding replaces the role model; otherwise the role must match the request pin.
+  const binding = current.selected.driver?.binding ?? null;
+  const r = binding ?? input.request;
+  if (!binding && (r.providerInstanceId !== resolved?.providerInstanceId || r.model !== resolved?.model
+    || r.options[resolved?.effortOption?.id] !== resolved?.effortOption?.value)) hold('settings-mismatch');
+  return { launch: current.launch, planTerms: current.terms, binding,
     options: Object.entries(r.options).sort(([a], [b]) => a.localeCompare(b)).map(([id, value]) => ({ id, value })),
     destination: { environmentId: current.selected.environmentId, projectId: current.selected.projectId },
     fleetBinding: { configDigest, destinationSnapshotId: current.selected.destinationSnapshotId,
