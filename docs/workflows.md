@@ -172,8 +172,13 @@ under `profiles/presets/` each contain exactly
 `{ "version": 1, "roles": [...] }` and list all role IDs for the selected preset.
 The role IDs are shared except for the mixed Scout Sol high seat replacing the Luna role ID.
 
-The current chat drives on whatever model runs it; no preset carries a driver
-role.
+An authorized new mixed start chooses its driver once under
+[Mixed driver selection](../skills/axstack/references/fleet-dispatch.md#mixed-driver-selection):
+Neon Medium only when both Antigravity windows of the serving account show at
+least 50% remaining, otherwise Opus High; explicit plain Neon overrides that
+reserve. Automatic Neon stays held until its recorded activation proof, and the
+run keeps that driver pinned. Otherwise the current chat drives on whatever
+model runs it; no preset carries a driver role.
 
 | Preset | Author | Ordered peer reviewers | Codex / Claude advisers | Auditor |
 | --- | --- | --- | --- | --- |
