@@ -23,7 +23,8 @@ Run `t3 serve --tailscale-serve` as a VPS user service and pair the Android
 app with `t3 pair`. T3 Connect is outside this setup. Service installation,
 network access, and pairing require their own authorized host checks.
 
-Grok CLI must be >=1.0.13 on desktop and VPS. T3 advertising Grok does not
+Routine installation and new workflows need no Grok CLI. Only a host serving a
+pinned legacy Grok dispatch needs Grok CLI >=1.0.13. T3 advertising Grok does not
 prove the CLI runs.
 
 See [Harness skill locations](installation.md#harness-skill-locations) for installer targets.
