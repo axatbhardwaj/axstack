@@ -50,7 +50,7 @@ Retired Grok seats `axstack-research-x` and `axstack-arena-candidate-grok`: a
 fresh request, even with a copied old snapshot, never activates them (exit-2 hold,
 no launch). Only the original run pinned before v0.90.0 resumes its pending
 dispatch via `scope.legacy`; its receipt must carry the original clientRequestId.
-`dispatch-plan --legacy-run` joins that run's saved request; reuse its clientRequestId.
+`dispatch-plan --legacy-run` must reproduce that run's saved plan and request; reuse its clientRequestId.
 
 Candidates must remain independent with the same bounded brief and no
 cross-reading. Judges never author candidates or cross-read judges. Rung 1 has
