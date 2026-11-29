@@ -171,6 +171,17 @@ test('saved evidence outside the run root or missing evidence cannot claim the r
   }
 });
 
+// Attempt roots need not sit under the record (v0.89.0 private host state), but must stay the saved ones.
+test.each(cases)('legacy %s in %s holds when its attempt roots differ from the saved plan', (role, workflow) => {
+  const f = resume(role, workflow);
+  f.scope.artifactRoot = `${f.scope.workspaceRoot}/fresh/artifacts`;
+  expect(recommend(f.input, NOW).selected).not.toBeNull();
+  const result = f.run();
+  expect(result.status).toBe(2);
+  expect(result.output).toBe('');
+  expect(result.error).toMatch(/request scope differs/);
+});
+
 test('a saved Research request cannot resume under another allowed workflow', () => {
   const f = resume('axstack-research-x', 'research');
   f.scope.workflow = 'publish';
@@ -230,7 +241,7 @@ test.each([
   ['other run root', (l) => { l.runRoot = l.runRoot.replace('pending', 'other'); }],
   ['run id unbound to root', (l) => { l.runId = '20261121-grok-pending'; }],
   ['malformed run id', (l) => { l.runId = '../x'; }],
-  ['roots outside the run', (_l, s) => { s.artifactRoot = `${s.workspaceRoot}/fresh/artifacts`; }],
+  ['a record inside an attempt root', (l, s) => { l.runRoot = `${s.evidenceRoot}/${l.runId}`; }],
   ['retirement version', (l) => { l.axstackVersion = '0.90.0'; }],
   ['later version', (l) => { l.axstackVersion = '1.0.0'; }],
   ['malformed version', (l) => { l.axstackVersion = '0.89'; }],
