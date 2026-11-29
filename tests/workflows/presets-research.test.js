@@ -4,21 +4,12 @@ import { checkRule, requires, sentences } from './prose-contract.js';
 
 const root = import.meta.dir.slice(0, -'/tests/workflows'.length);
 const readJson = (path) => JSON.parse(readFileSync(`${root}/${path}`, 'utf8'));
-test('presets: X research uses the Grok route only in mixed', () => {
-  const research = readFileSync(`${root}/skills/axstack-research/SKILL.md`, 'utf8');
-  expect(research).toContain(
-    '`axstack-research-x`: X (Twitter) posts and threads via Grok; cite post URLs and dates.',
-  );
-
-  const mixed = readJson('profiles/presets/mixed.json').roles
-    .find(({ id }) => id === 'axstack-research-x');
-  expect(mixed?.provider).toBe('grok');
-  expect(mixed?.model).toBeNull();
-  for (const preset of ['codex-only', 'claude-only']) {
-    const unavailable = readJson(`profiles/presets/${preset}.json`).roles
-      .find(({ id }) => id === 'axstack-research-x');
-    expect(unavailable?.model).toBeNull();
-    expect(unavailable?.notes).toMatch(/intentional single-provider absence/i);
+test('presets: no preset ships the retired X research or Grok candidate seat', () => {
+  for (const preset of ['mixed', 'codex-only', 'claude-only']) {
+    const { roles } = readJson(`profiles/presets/${preset}.json`);
+    for (const id of ['axstack-research-x', 'axstack-arena-candidate-grok']) {
+      expect(roles.find((role) => role.id === id), `${preset}: ${id}`).toBeUndefined();
+    }
   }
 });
 
