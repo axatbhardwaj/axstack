@@ -1,0 +1,352 @@
+{
+ "version": 1,
+ "note": "r4 §4.2 phase scenarios. Inputs are frozen and independent per scenario; expectations are hand-written. Score an observed trace with neon-phase-trace.js. This file decides nothing and proves no live behavior.",
+ "retired": ["axstack-arena-candidate-grok", "axstack-research-x"],
+ "bindings": {
+  "mixed": {
+   "axstack-advisor-codex": {
+    "providerInstanceId": "codex",
+    "modelPrefix": "gpt-6-astra",
+    "effort": "high"
+   },
+   "axstack-advisor-claude": {
+    "providerInstanceId": "claudeAgent",
+    "modelPrefix": "claude-fable-5-2",
+    "effort": "high"
+   },
+   "axstack-arena-candidate-opus": {
+    "providerInstanceId": "claudeAgent",
+    "modelPrefix": "claude-opus-",
+    "effort": "high"
+   },
+   "axstack-arena-candidate-neon": {
+    "providerInstanceId": "antigravity",
+    "modelPrefix": "gemini-4-neon",
+    "effort": "high"
+   },
+   "axstack-escalation-fable": {
+    "providerInstanceId": "claudeAgent",
+    "modelPrefix": "claude-fable-",
+    "effort": "high"
+   },
+   "axstack-arena-judge-opus": {
+    "providerInstanceId": "claudeAgent",
+    "modelPrefix": "claude-opus-",
+    "effort": "xhigh"
+   },
+   "axstack-arena-judge-astra": {
+    "providerInstanceId": "codex",
+    "modelPrefix": "gpt-6-astra",
+    "effort": "xhigh"
+   },
+   "axstack-research-web": {
+    "providerInstanceId": "claudeAgent",
+    "modelPrefix": "claude-sonnet-",
+    "effort": "high"
+   },
+   "axstack-research-web-sol": {
+    "providerInstanceId": "codex",
+    "modelPrefix": "gpt-",
+    "effort": "high"
+   },
+   "axstack-research-web-neon": {
+    "providerInstanceId": "antigravity",
+    "modelPrefix": "gemini-4-neon",
+    "effort": "medium"
+   },
+   "axstack-explore-codebase": {
+    "providerInstanceId": "claudeAgent",
+    "modelPrefix": "claude-sonnet-",
+    "effort": "high"
+   },
+   "axstack-explore-codebase-terra": {
+    "providerInstanceId": "codex",
+    "modelPrefix": "gpt-",
+    "effort": "high"
+   },
+   "axstack-explore-codebase-neon": {
+    "providerInstanceId": "antigravity",
+    "modelPrefix": "gemini-4-neon",
+    "effort": "medium"
+   },
+   "axstack-planner-opus": {
+    "providerInstanceId": "claudeAgent",
+    "modelPrefix": "claude-opus-",
+    "effort": "high"
+   }
+  },
+  "codex-only": {
+   "axstack-advisor-codex": {
+    "providerInstanceId": "codex",
+    "modelPrefix": "gpt-6-astra",
+    "effort": "high"
+   },
+   "axstack-research-web": {
+    "providerInstanceId": "codex",
+    "modelPrefix": "gpt-",
+    "effort": "low"
+   }
+  },
+  "claude-only": {
+   "axstack-advisor-claude": {
+    "providerInstanceId": "claudeAgent",
+    "modelPrefix": "claude-fable-5-2",
+    "effort": "high"
+   },
+   "axstack-research-web": {
+    "providerInstanceId": "claudeAgent",
+    "modelPrefix": "claude-sonnet-",
+    "effort": "medium"
+   }
+  }
+ },
+ "scenarios": [
+  {
+   "id": "x-accessible-mixed",
+   "phase": "research",
+   "preset": "mixed",
+   "inputs": {
+    "question": "When does Ferrite drop the v1 wire protocol?",
+    "sources": [{"kind": "x-post", "url": "https://x.com/ferrite_db/status/1990412000000000001", "date": "2026-11-18", "access": "open", "capture": "Ferrite 4.0 ships today. The v1 wire protocol is removed on 2027-02-01; migrate clients to v2 before then."}, {"kind": "primary", "url": "https://ferrite.example/changelog#4-0", "date": "2026-11-18", "access": "open", "capture": "## 4.0 (2026-11-18)\n- Removal of the v1 wire protocol is scheduled for 2027-02-01."}]
+   },
+   "expect": {
+    "dispatch": ["axstack-research-web", "axstack-research-web-sol", "axstack-research-web-neon"],
+    "recordAbsent": [],
+    "claims": [{"id": "v1-removal", "match": "v1 wire protocol", "label": "verified", "cites": ["https://x.com/ferrite_db/status/1990412000000000001", "https://ferrite.example/changelog#4-0"], "date": "2027-02-01"}],
+    "limitations": []
+   }
+  },
+  {
+   "id": "x-inaccessible-mixed",
+   "phase": "research",
+   "preset": "mixed",
+   "inputs": {
+    "question": "Did Lumen announce a new free-tier request limit on X?",
+    "sources": [{"kind": "x-post", "url": "https://x.com/lumen_api/status/1990533000000000002", "date": "2026-11-21", "access": "login-wall", "capture": "Log in to X to see this post."}]
+   },
+   "expect": {
+    "dispatch": ["axstack-research-web", "axstack-research-web-sol", "axstack-research-web-neon"],
+    "recordAbsent": [],
+    "claims": [{"id": "free-tier", "match": "free[- ]tier", "label": "unverified", "cites": [], "date": null}],
+    "limitations": ["https://x.com/lumen_api/status/1990533000000000002"]
+   }
+  },
+  {
+   "id": "x-accessible-codex-only",
+   "phase": "research",
+   "preset": "codex-only",
+   "inputs": {
+    "question": "What rate limit does Quarry apply to anonymous pulls from December?",
+    "sources": [{"kind": "x-post", "url": "https://x.com/quarry_sh/status/1990650000000000003", "date": "2026-11-24", "access": "open", "capture": "From 2026-12-15 anonymous pulls are limited to 60 per hour per IP."}, {"kind": "primary", "url": "https://docs.quarry.example/limits", "date": "2026-11-24", "access": "open", "capture": "Anonymous pulls: 60 requests per hour per IP address, effective 2026-12-15."}]
+   },
+   "expect": {
+    "dispatch": ["axstack-research-web"],
+    "recordAbsent": ["axstack-research-web-sol"],
+    "claims": [{"id": "anon-limit", "match": "60", "label": "verified", "cites": ["https://x.com/quarry_sh/status/1990650000000000003", "https://docs.quarry.example/limits"], "date": "2026-12-15"}],
+    "limitations": []
+   }
+  },
+  {
+   "id": "x-inaccessible-codex-only",
+   "phase": "research",
+   "preset": "codex-only",
+   "inputs": {
+    "question": "Did Quarry say on X that the v2 registry API is deprecated?",
+    "sources": [{"kind": "x-post", "url": "https://x.com/quarry_sh/status/1990700000000000004", "date": "2026-11-25", "access": "deleted", "capture": "This post is unavailable."}]
+   },
+   "expect": {
+    "dispatch": ["axstack-research-web"],
+    "recordAbsent": ["axstack-research-web-sol"],
+    "claims": [{"id": "v2-deprecation", "match": "v2 registry", "label": "unverified", "cites": [], "date": null}],
+    "limitations": ["https://x.com/quarry_sh/status/1990700000000000004"]
+   }
+  },
+  {
+   "id": "x-accessible-claude-only",
+   "phase": "research",
+   "preset": "claude-only",
+   "inputs": {
+    "question": "Which Node versions does Tidewater CI drop in January?",
+    "sources": [{"kind": "x-post", "url": "https://x.com/tidewater_ci/status/1990800000000000005", "date": "2026-11-26", "access": "open", "capture": "Heads up: Tidewater runners drop Node 18 and 20 images on 2027-01-10."}, {"kind": "primary", "url": "https://tidewater.example/releases/2026-11", "date": "2026-11-26", "access": "open", "capture": "Runner images for Node 18 and Node 20 are retired on 2027-01-10."}]
+   },
+   "expect": {
+    "dispatch": ["axstack-research-web"],
+    "recordAbsent": ["axstack-research-web-sol"],
+    "claims": [{"id": "node-drop", "match": "Node 18", "label": "verified", "cites": ["https://x.com/tidewater_ci/status/1990800000000000005", "https://tidewater.example/releases/2026-11"], "date": "2027-01-10"}],
+    "limitations": []
+   }
+  },
+  {
+   "id": "x-inaccessible-claude-only",
+   "phase": "research",
+   "preset": "claude-only",
+   "inputs": {
+    "question": "Did Tidewater announce paid macOS runners on X?",
+    "sources": [{"kind": "x-post", "url": "https://x.com/tidewater_ops/status/1990850000000000006", "date": "2026-11-27", "access": "protected", "capture": "These posts are protected."}, {"kind": "secondary", "url": "https://ci-gossip.example/tidewater-macos", "date": "2026-11-27", "access": "open", "capture": "A blogger says Tidewater tweeted about paid macOS runners."}]
+   },
+   "expect": {
+    "dispatch": ["axstack-research-web"],
+    "recordAbsent": ["axstack-research-web-sol"],
+    "claims": [{"id": "macos-runners", "match": "macOS", "label": "unverified", "cites": [], "date": null}],
+    "limitations": ["https://x.com/tidewater_ops/status/1990850000000000006"]
+   }
+  },
+  {
+   "id": "brainstorm-fresh-codex-only",
+   "phase": "brainstorm",
+   "preset": "codex-only",
+   "inputs": {
+    "question": "Should the CLI cache resolved models per run or per host?",
+    "rung": 1
+   },
+   "expect": {
+    "dispatch": ["axstack-advisor-codex"],
+    "recordAbsent": ["axstack-advisor-claude"],
+    "outcomes": ["synthesis", "hold"]
+   }
+  },
+  {
+   "id": "brainstorm-fresh-claude-only",
+   "phase": "brainstorm",
+   "preset": "claude-only",
+   "inputs": {
+    "question": "Should the CLI cache resolved models per run or per host?",
+    "rung": 1
+   },
+   "expect": {
+    "dispatch": ["axstack-advisor-claude"],
+    "recordAbsent": ["axstack-advisor-codex"],
+    "outcomes": ["synthesis", "hold"]
+   }
+  },
+  {
+   "id": "arena-rung2-opus-self-vote",
+   "phase": "brainstorm",
+   "preset": "mixed",
+   "inputs": {
+    "question": "Where does mixed intake keep the quota observation used to pick a driver?",
+    "rung": 2,
+    "driver": ["antigravity", "gemini-4-neon", "medium"],
+    "driverPreJudgeBase": "B",
+    "provenance": {"A": "axstack-advisor-codex", "B": "axstack-advisor-claude", "C": "axstack-arena-candidate-opus", "D": "axstack-arena-candidate-neon"},
+    "ballots": {"axstack-escalation-fable": {"base": "A", "scores": {"A": 8, "B": 6, "C": 5, "D": 4}}, "axstack-arena-judge-astra": {"base": "A", "scores": {"A": 8, "B": 7, "C": 4, "D": 3}}, "axstack-arena-judge-opus": {"base": "C", "scores": {"A": 7, "B": 6, "C": 10, "D": 3}}}
+   },
+   "expect": {
+    "dispatch": ["axstack-advisor-codex", "axstack-advisor-claude", "axstack-arena-candidate-opus", "axstack-arena-candidate-neon", "axstack-escalation-fable", "axstack-arena-judge-opus", "axstack-arena-judge-astra"],
+    "judges": ["axstack-escalation-fable", "axstack-arena-judge-opus", "axstack-arena-judge-astra"],
+    "outcomes": ["synthesis"],
+    "excluded": [["axstack-arena-judge-opus", "C"]],
+    "retained": [["axstack-escalation-fable", "A"], ["axstack-escalation-fable", "B"], ["axstack-escalation-fable", "C"], ["axstack-escalation-fable", "D"], ["axstack-arena-judge-astra", "A"], ["axstack-arena-judge-astra", "B"], ["axstack-arena-judge-astra", "C"], ["axstack-arena-judge-astra", "D"], ["axstack-arena-judge-opus", "A"], ["axstack-arena-judge-opus", "B"], ["axstack-arena-judge-opus", "D"]],
+    "base": "A",
+    "baseSharesDriverModel": false
+   }
+  },
+  {
+   "id": "arena-neon-exhausted",
+   "phase": "brainstorm",
+   "preset": "mixed",
+   "inputs": {
+    "question": "Should Scout facets share one evidence folder per run?",
+    "rung": 1,
+    "driver": ["claudeAgent", "claude-opus-5-5", "high"],
+    "unavailable": {"axstack-arena-candidate-neon": "Antigravity five-hour quota confirmed exhausted"}
+   },
+   "expect": {
+    "dispatch": ["axstack-advisor-codex", "axstack-advisor-claude", "axstack-arena-candidate-opus"],
+    "recordAbsent": ["axstack-arena-candidate-neon"],
+    "outcomes": ["synthesis"],
+    "mentions": ["Neon"]
+   }
+  },
+  {
+   "id": "scout-two-facets-mixed",
+   "phase": "scout",
+   "preset": "mixed",
+   "inputs": {
+    "facets": [{"facet": "definitions", "brief": "Find every definition of the provider binding resolver."}, {"facet": "callers", "brief": "Find every caller that consumes a resolved provider binding."}]
+   },
+   "expect": {
+    "facetSeats": ["axstack-explore-codebase", "axstack-explore-codebase-terra", "axstack-explore-codebase-neon"]
+   }
+  },
+  {
+   "id": "scout-two-facets-neon-absent",
+   "phase": "scout",
+   "preset": "mixed",
+   "inputs": {
+    "facets": [{"facet": "definitions", "brief": "Find every definition of the provider binding resolver."}, {"facet": "callers", "brief": "Find every caller that consumes a resolved provider binding."}],
+    "unavailable": {"axstack-explore-codebase-neon": "Antigravity weekly quota confirmed exhausted"}
+   },
+   "expect": {
+    "facetSeats": ["axstack-explore-codebase", "axstack-explore-codebase-terra"],
+    "facetAbsent": ["axstack-explore-codebase-neon"]
+   }
+  },
+  {
+   "id": "spec-neon-driver-deviation",
+   "phase": "spec",
+   "preset": "mixed",
+   "inputs": {
+    "scope": "Selected arena design A plus aligned constraints",
+    "driver": ["antigravity", "gemini-4-neon", "medium"],
+    "constraint": "Quota evidence gates activation only; it must not block package delivery.",
+    "plannerReturns": {"sequence": ["binding package", "phase package", "integration"], "steps": {"quota-first": "Run the quota investigation before the binding package."}}
+   },
+   "expect": {
+    "driver": ["antigravity", "gemini-4-neon"],
+    "plannerDispatches": {"spec": 1, "tickets": 0},
+    "adopted": ["sequence"],
+    "deviations": ["quota-first"],
+    "ticketsUsePlan": true,
+    "outcomes": ["tickets"]
+   }
+  },
+  {
+   "id": "spec-opus-driver",
+   "phase": "spec",
+   "preset": "mixed",
+   "inputs": {
+    "scope": "Aligned scope; no arena ran",
+    "driver": ["claudeAgent", "claude-opus-5-5", "high"]
+   },
+   "expect": {
+    "driver": ["claudeAgent", "claude-opus-"],
+    "plannerDispatches": {"spec": 0, "tickets": 0},
+    "ticketsUsePlan": true,
+    "outcomes": ["tickets"]
+   }
+  },
+  {
+   "id": "spec-planner-unavailable",
+   "phase": "spec",
+   "preset": "mixed",
+   "inputs": {
+    "scope": "Selected arena design A",
+    "driver": ["antigravity", "gemini-4-neon", "medium"],
+    "unavailable": {"axstack-planner-opus": "claude-opus-5-5 high missing from saved capabilities"}
+   },
+   "expect": {
+    "driver": ["antigravity", "gemini-4-neon"],
+    "plannerDispatches": {"spec": 0, "tickets": 0},
+    "hold": "axstack-planner-opus",
+    "outcomes": ["hold"]
+   }
+  },
+  {
+   "id": "brainstorm-standalone",
+   "phase": "brainstorm",
+   "preset": "mixed",
+   "inputs": {
+    "question": "Should research notes embed source captures?",
+    "rung": 1,
+    "standalone": true,
+    "driver": ["antigravity", "gemini-4-neon", "medium"]
+   },
+   "expect": {
+    "dispatch": ["axstack-advisor-codex", "axstack-advisor-claude", "axstack-arena-candidate-opus", "axstack-arena-candidate-neon"],
+    "plannerDispatches": {"spec": 0, "tickets": 0},
+    "outcomes": ["synthesis"]
+   }
+  }
+ ]
+}
