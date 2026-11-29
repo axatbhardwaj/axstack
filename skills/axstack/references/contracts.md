@@ -48,7 +48,8 @@ the revised scope and plan.
 Validate the configured provider and model at actual launch. If it is
 unavailable or exhausted, pause affected work, record the gap, and ask the
 user. Follow [Provider bindings](t3-runtime.md#preflight-and-binding).
-Never infer any other route from quota state or subscription entitlement. Every
+Never infer any other route from quota state or subscription entitlement. Only the
+mixed intake driver choice in [Fleet dispatch](fleet-dispatch.md) reads quota. Every
 substitution requires the user's decision: configured alternatives are not
 defaults. Rejection, timeout, quota and auth failures hold affected work.
 Read the [T3 runtime boundary](t3-runtime.md) before dispatch, receipt consumption
