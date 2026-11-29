@@ -1,6 +1,7 @@
 // Validate explicit saved native reads. These bindings do not authenticate input.
 import { isArtifact } from './fleet-scope.js';
 import { canonical, text, time } from './fleet-config.js';
+import { modeSupported } from './t3-catalog.js';
 
 export function inspectDestination(observation, recommendation, capabilitiesText, now) {
   const terms = [];
@@ -68,11 +69,9 @@ export function inspectDestination(observation, recommendation, capabilitiesText
   const providers = catalog.providers?.filter((v) => v.providerInstanceId === recommendation.request.providerInstanceId);
   const provider = providers?.length === 1 ? providers[0] : undefined;
   const mode = recommendation.request.runtimeMode;
-  // T3 0.1.5 resolveRuntimeMode/RuntimePolicy preserve modes without restrictions.
-  // Limit omission semantics to the observed version and native drivers we checked.
-  const unrestricted = provider?.runtimeModes === undefined && o.environment?.value?.serverVersion === '0.1.5'
-    && ['codex', 'claudeAgent'].includes(provider?.driverKind);
-  const supported = unrestricted || (Array.isArray(provider?.runtimeModes) && provider.runtimeModes.includes(mode));
+  // Runtime-mode omission is proven only for verified T3 versions (see t3-catalog.js).
+  const unrestricted = provider?.runtimeModes === undefined && modeSupported(provider, mode, o.environment?.value?.serverVersion);
+  const supported = modeSupported(provider, mode, o.environment?.value?.serverVersion);
   term('destination-execution', provider?.canRunChildTask === true && supported
     && catalog.runtimeMode === mode && Array.isArray(provider?.constraints) && provider.constraints.length === 0,
   { provider, runtimeMode: catalog.runtimeMode, serverVersion: o.environment?.value?.serverVersion },
