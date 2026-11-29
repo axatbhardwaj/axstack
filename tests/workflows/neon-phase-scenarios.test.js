@@ -148,6 +148,9 @@ const mutations = [
   ['spec-neon-driver-deviation', 'a deviation has no reason', (t) => { t.decisions.spec.deviations[0].reason = ''; }, ['deviations']],
   ['spec-neon-driver-deviation', 'the planner returns after drafting', (t) => { t.dispatches[0].seq = 5; }, ['planner-before-draft']],
   ['spec-neon-driver-deviation', 'Tickets maps a different plan', (t) => { t.decisions.tickets.planRef = 'other.md'; }, ['tickets-plan']],
+  ['spec-opus-driver', 'an Opus driver still launches a planner during Align', (t) => t.dispatches.push({ seq: 1,
+    phase: 'align', role: 'axstack-planner-opus', childThreadId: 'child-align', providerInstanceId: 'claudeAgent',
+    model: 'claude-opus-5-5', options: [{ id: 'effort', value: 'high' }], briefSha256: 'a'.repeat(64) }), ['planner-count']],
   ['spec-opus-driver', 'the observed driver is Neon', (t) => {
     t.driver = { providerInstanceId: 'antigravity', model: 'gemini-4-neon', options: [] }; }, ['driver']],
   ['spec-planner-unavailable', 'drafting proceeds without the planner', (t) => {
