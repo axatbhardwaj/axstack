@@ -349,6 +349,64 @@ test('ignores matrix text inside Markdown literal examples', () => {
   expect(result.terms).toEqual([expect.objectContaining({ id: 'applicability', status: 'n/a' })]);
 });
 
+const matrixTable = '| a |\n|---|\n';
+
+test.each([
+  ['table followed by backticks', matrixTable, '', '```', 3],
+  ['table followed by tildes', matrixTable, '', '~~~', 3],
+  ['table in a nested list', '- Design\n  - Split\n\n    | a |\n    |---|\n', '    ', '```', 6],
+  ['table in a blockquote', '> | a |\n> |---|\n', '> ', '```', 3],
+  ['referenced footnote', 'Split rationale[^1].\n\n[^1]: Evidence\n\n', '    ', '```', 5],
+])('checks the exact fence line for %s', (_name, intro, prefix, marker, line) => {
+  const matrix = { ...diagonal(), split: 'nested' };
+  matrix.rows[0].cells.format = 'X';
+  const contained = [`${marker}axstack-matrix`, JSON.stringify(matrix), marker]
+    .map((part) => prefix + part).join('\n');
+  const result = check(`${intro}${contained}\n\n${fence(diagonal())}`);
+  expect(result.code).toBe(0);
+  expect(fact(result, 'format', 'nested')).toMatchObject({ status: 'pass', evidence: { line } });
+  expect(fact(result, 'claim', 'nested')).toMatchObject({
+    status: 'fail',
+    evidence: { declared: 'uncoupled', computed: 'ordered' },
+  });
+  expect(fact(result, 'claim', 'report').status).toBe('pass');
+});
+
+test.each([
+  ['an outer fence', '````markdown\n', '\n````', ''],
+  ['an HTML comment', '<!--\n', '\n-->', ''],
+  ['raw HTML', '<details>\n', '\n</details>', ''],
+  ['indented code', '', '', '    '],
+])('keeps a table and apparent matrix inside %s literal', (_name, start, end, prefix) => {
+  const example = (matrixTable + fence(diagonal())).trimEnd().split('\n').map((line) => prefix + line).join('\n');
+  const result = check(`${start}${example}${end}\n`);
+  expect(result.code).toBe(0);
+  expect(result.terms).toEqual([expect.objectContaining({ id: 'applicability', status: 'n/a' })]);
+});
+
+test('preserves a partial contradiction immediately after a table', () => {
+  const matrix = { ...diagonal(), split: 'partial' };
+  matrix.columns.push('display');
+  matrix.rows[0].cells.format = 'X';
+  matrix.rows[0].cells.display = '?';
+  matrix.rows[1].cells.display = '0';
+  matrix.rows.push({ fr: 'display', dp: 'display', cells: { accumulate: '0', format: '0', display: 'X' } });
+  const result = check(matrixTable + fence(matrix));
+  expect(result.code).toBe(2);
+  expect(fact(result, 'format', 'partial')).toMatchObject({ status: 'pass', evidence: { line: 3 } });
+  expect(fact(result, 'classification', 'partial').status).toBe('unknown');
+  expect(fact(result, 'claim', 'partial').status).toBe('fail');
+});
+
+test('reports an unresolved apparent fence and retains a known sibling', () => {
+  const ambiguous = ['Paragraph with an indented continuation', '    ~~~axstack-matrix', '    {}', '    ~~~'];
+  const result = check([...ambiguous, '', fence(diagonal())].join('\n'));
+  expect(result.code).toBe(2);
+  expect(fact(result, 'format')).toMatchObject({ status: 'fail', evidence: { line: 2 } });
+  expect(fact(result, 'classification')).toMatchObject({ status: 'unknown', evidence: { line: 2 } });
+  expect(fact(result, 'claim', 'report').status).toBe('pass');
+});
+
 test('a dedented fence cannot close a matrix opened inside a blockquote', () => {
   const result = check([
     '> ```axstack-matrix',

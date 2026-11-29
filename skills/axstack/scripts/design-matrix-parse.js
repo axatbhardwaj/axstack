@@ -9,6 +9,7 @@ const containerPrefix = String.raw`[ \t]*(?:>[ \t]*|(?:[-+*]|\d{1,9}[.)])[ \t]+)
 const fenceMarker = '(`{3,}|~{3,})';
 const sourceOpening = new RegExp(`^(${containerPrefix})${fenceMarker}([ \t]*)axstack-matrix(?=[ \t]|$)`);
 const sourceClosing = new RegExp(String.raw`^([ \t]*(?:>[ \t]*)*)${fenceMarker}[ \t]*$`);
+const footnoteDefinition = new RegExp(String.raw`^(${containerPrefix})\[\^[^\s\]]+\]:[ \t]*(.*)$`);
 // Outside the Latin-1 range used to preserve the original bytes.
 const sourceTag = '\uE000';
 const taggedLabel = new RegExp(`${sourceTag}\\d+`, 'g');
@@ -49,14 +50,21 @@ function* recoverBlocks(lines, start) {
 
 function readCodeBlocks(lines, headers) {
   const blocks = new Map();
+  const literal = new Set();
+  function recordLiteral(body) {
+    for (const [label] of body.matchAll(taggedLabel)) literal.add(label);
+    return '';
+  }
+  // Bun tables can swallow fences that interrupt a table on GitHub.
   Bun.markdown.render(lines.join('\n'), {
     code(body, info) {
-      const header = headers.get(info?.language);
-      if (header) blocks.set(header, body);
-      return '';
+      if (headers.has(info?.language)) blocks.set(info.language, body);
+      return recordLiteral(body);
     },
-  });
-  return blocks;
+    codespan: recordLiteral,
+    html: recordLiteral,
+  }, { tables: false });
+  return { blocks, literal };
 }
 
 function* matrixBlocks(bytes) {
@@ -73,7 +81,12 @@ function* matrixBlocks(bytes) {
       closers.set(probe, closer[2]);
       return `${closer[1]}${probe}\n${line}`;
     }
-    return line.replace(sourceOpening, (_match, prefix, marker, space) => {
+    // Bun has no footnote containers. A list item with a four-space
+    // continuation exposes the footnote's blocks with the same indentation.
+    const withContainer = line.replace(footnoteDefinition, (_match, prefix, content) =>
+      `${prefix}-   ${content || sourceTag}`);
+    return withContainer.replace(sourceOpening, (match, prefix, marker, space) => {
+      if (marker[0] === '`' && withContainer.slice(match.length).includes('`')) return match;
       const label = `${sourceTag}${index}`;
       headers.set(label, { index, marker });
       return `${prefix}${marker}${space}${label}`;
@@ -81,7 +94,15 @@ function* matrixBlocks(bytes) {
   });
   if (!headers.size) return;
 
-  for (const [header, body] of readCodeBlocks(lines, headers)) {
+  const { blocks, literal } = readCodeBlocks(lines, headers);
+  for (const [label, header] of headers) {
+    const body = blocks.get(label);
+    if (body === undefined) {
+      if (!literal.has(label)) {
+        yield { line: header.index + 1, issue: { reason: 'Could not resolve axstack-matrix fence in Markdown' } };
+      }
+      continue;
+    }
     const bodyLines = body.replace(/\n$/, '').split('\n');
     const closer = closers.get(bodyLines.at(-1).trim());
     const restored = bodyLines.filter((line) => !closers.has(line.trim()))
@@ -149,7 +170,8 @@ function schemaIssue(matrix) {
   }
 }
 
-function parseBlock({ line, body }) {
+function parseBlock({ line, body, issue }) {
+  if (issue) return { line, issue };
   if (body === undefined) return { line, issue: { reason: 'Unclosed axstack-matrix fence' } };
   let json;
   try {
