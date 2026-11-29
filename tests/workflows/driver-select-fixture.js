@@ -19,14 +19,14 @@ export function usagePayload(fiveHour = 0.68, weekly = 0.55) {
           { id: '3p-5h', window: '5h', remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z' }] }] } } };
 }
 
-export function catalog({ neon = true, opus = true } = {}) {
+export function catalog({ neon = true, opus = true, neonLevels = ['low', 'medium', 'high', 'xhigh'], neonModel = 'gemini-4-neon' } = {}) {
   return { runtimeMode: 'full-access', providers: [
     ...(opus ? [{ providerInstanceId: 'claudeAgent', driverKind: 'claudeAgent', canRunChildTask: true, constraints: [],
       runtimeModes: ['full-access'], models: [{ id: 'claude-opus-5-5', options: [{ id: 'effort',
         options: [{ id: 'medium' }, { id: 'high' }] }] }] }] : []),
     ...(neon ? [{ providerInstanceId: 'antigravity', driverKind: 'antigravity', canRunChildTask: true, constraints: [],
       runtimeModes: ['full-access'], models: [
-        { id: 'gemini-4-neon', options: [{ id: 'thought_level', options: [{ id: 'low' }, { id: 'medium' }, { id: 'high' }, { id: 'xhigh' }] }] },
+        { id: neonModel, options: [{ id: 'thought_level', options: neonLevels.map((id) => ({ id })) }] },
         { id: 'gemini-pro-orchestrator-neon', options: [] }] }] : []),
     { providerInstanceId: 'codex', driverKind: 'codex', canRunChildTask: true, constraints: [], runtimeModes: ['full-access'],
       models: [{ id: 'gpt-6.2-sol', options: [{ id: 'reasoningEffort', options: [{ id: 'high' }] }] }] },
@@ -42,7 +42,8 @@ export function observation({ fiveHour, weekly, environmentId = 'env-local', cap
     payload: usagePayload(fiveHour, weekly) },
     identity: { environmentId, providerInstanceId: 'antigravity',
       quota: { accountRef: ACCOUNT, capturedAt, evidence: 'fixture://quota-identity' },
-      dispatch: { accountRef: ACCOUNT, evidence: 'fixture://dispatch-identity' } },
+      // Independent read of the account serving the T3 instance, stamped by its caller.
+      dispatch: { accountRef: ACCOUNT, observedAt: capturedAt, evidence: 'fixture://dispatch-identity' } },
   };
 }
 
