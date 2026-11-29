@@ -3,9 +3,11 @@ import { inspectFleetReceipt } from './fleet-receipt.js';
 import { bindFleet } from './fleet-dispatch.js';
 import { canonical } from './fleet-config.js';
 import { bindIntakePlan } from './fleet-route-plan.js';
+import { selectDriver } from './driver-select.js';
 
 const fleetFlags = ['--recommendation', '--fleet-input', '--now', '--config-digest'];
-const flags = ['--role', '--roles', '--capabilities', '--kind', '--verify', '--out', ...fleetFlags];
+const driverFlags = ['--driver-facts', '--decision'];
+const flags = ['--role', '--roles', '--capabilities', '--kind', '--verify', '--out', ...fleetFlags, ...driverFlags];
 const nonempty = (value) => typeof value === 'string' && value.trim().length > 0;
 const help = `Usage: bun dispatch-plan.js --role <id> --roles <roles.json>
   --capabilities <saved.json> --kind task|launch
@@ -23,6 +25,8 @@ Example: bun dispatch-plan.js --role axstack-author --roles roles.json --capabil
 --fleet-input   Saved complete selector input, including exact reviewed config bytes
 --now           Injected nonnegative epoch-ms evaluation time matching the recommendation
 --config-digest Run-pinned config SHA-256; must match facts and recommendation
+--driver-facts  Saved driver-select facts for a local authorized new-thread start (launch only)
+--decision      Saved driver-select decision for those facts; replayed with --capabilities and --now
 --help          Show all flags and exit codes
 
 Read-only inputs: reads supplied JSON, spawns adjacent resolve-models.js, writes stdout/stderr.
@@ -52,6 +56,9 @@ Artifact verification also requires artifactScope and independently checked isol
 Optional --verify fleetAttempt/fleetReceipt validates host-qualified terminal facts;
 --out retains per-term receipt evidence. Synthetic bindings cannot authenticate reads.
 Coordinator routes remain unsupported here. A plan grants no launch authority.
+A plan-carried or replayed driver decision binding replaces the role model: modelSelection
+and --verify use that exact binding; only a bind decision emits a launch payload.
+The driver field is evidence only, never a native argument.
 Driver intake launches emit environmentId/projectId, delegatedFrom (including title),
 clientRequestId, title and an acceptance-only message from the checked intake plan.
 Driver --verify additionally uses native thread.title/projectId/latestRunId and
@@ -77,7 +84,11 @@ function argumentsFrom(args) {
   for (const flag of ['--role', '--roles', '--capabilities', '--kind']) {
     if (!options[flag]) throw new Error(`expected ${flag}; pass ${flag} <value>`);
   }
-  if (fleetFlags.some((flag) => options[flag])) {
+  if (driverFlags.some((flag) => options[flag])) {
+    for (const flag of [...driverFlags, '--now']) if (!options[flag]) throw new Error(`expected ${flag} for driver binding`);
+    if (fleetFlags.some((flag) => flag !== '--now' && options[flag])) throw new Error('pass either fleet or driver flags, not both');
+    if (options['--kind'] !== 'launch') throw new Error('driver decisions bind --kind launch only');
+  } else if (fleetFlags.some((flag) => options[flag])) {
     for (const flag of fleetFlags) if (!options[flag]) throw new Error(`expected ${flag} for fleet binding`);
   }
   if (!['task', 'launch'].includes(options['--kind'])) throw new Error('expected --kind task|launch; pass --kind task or --kind launch');
@@ -215,20 +226,29 @@ function plan(argv, io) {
   if (!nonempty(role.model) && !nonempty(role.modelClass) && role.model !== null) {
     hold(`model unavailable for role ${role.id}`);
   }
-  const modelArgs = typeof role.model === 'string' ? ['--model', role.model]
-    : role.modelClass ? ['--class', role.modelClass] : ['--model', String(role.model)];
-  const resolved = Bun.spawnSync([process.execPath, `${import.meta.dir}/resolve-models.js`,
-    '--provider', role.provider, '--capabilities', args['--capabilities'],
-    '--effort', role.thinkingOptionId, ...modelArgs], { stdout: 'pipe', stderr: 'pipe' });
-  if (resolved.stderr.length) io.stderr(resolved.stderr.toString());
-  if (resolved.exitCode !== 0) return resolved.exitCode === 1 ? 2 : 1;
-  const resolution = JSON.parse(resolved.stdout.toString());
-  const { model, effortOption, providerInstanceId } = resolution;
+  if (args['--now'] && !/^\d+$/.test(args['--now'])) throw new Error('evaluation-time');
+  const recommendationJSON = args['--recommendation'] ? readFileSync(args['--recommendation'], 'utf8') : null;
+  const recommendation = recommendationJSON === null ? null : JSON.parse(recommendationJSON);
+  // A driver decision supplies the model; its replay below must still match.
+  let decision = null;
+  if (args['--driver-facts']) {
+    decision = selectDriver(readJSON(args['--driver-facts']), readFileSync(args['--capabilities'], 'utf8'), Number(args['--now']));
+    if (canonical(decision) !== canonical(readJSON(args['--decision']))) hold('driver-decision-mismatch');
+    if (decision.disposition !== 'bind') hold(`driver-decision-${decision.disposition}: ${decision.reason}`);
+  }
+  let resolution = { model: undefined, effortOption: undefined, providerInstanceId: undefined };
+  if (!decision && !(recommendation?.kind === 'intake-plan' && recommendation.selected?.driver)) {
+    const modelArgs = typeof role.model === 'string' ? ['--model', role.model]
+      : role.modelClass ? ['--class', role.modelClass] : ['--model', String(role.model)];
+    const resolved = Bun.spawnSync([process.execPath, `${import.meta.dir}/resolve-models.js`,
+      '--provider', role.provider, '--capabilities', args['--capabilities'],
+      '--effort', role.thinkingOptionId, ...modelArgs], { stdout: 'pipe', stderr: 'pipe' });
+    if (resolved.stderr.length) io.stderr(resolved.stderr.toString());
+    if (resolved.exitCode !== 0) return resolved.exitCode === 1 ? 2 : 1;
+    resolution = JSON.parse(resolved.stdout.toString());
+  }
   let fleet;
-  if (args['--recommendation']) {
-    if (!/^\d+$/.test(args['--now'])) throw new Error('evaluation-time');
-    const recommendationJSON = readFileSync(args['--recommendation'], 'utf8');
-    const recommendation = JSON.parse(recommendationJSON);
+  if (recommendation) {
     const binder = recommendation?.kind === 'intake-plan' ? bindIntakePlan : bindFleet;
     fleet = binder(readJSON(args['--fleet-input']), recommendation,
       args['--config-digest'], Number(args['--now']), readFileSync(args['--capabilities'], 'utf8'),
@@ -237,7 +257,10 @@ function plan(argv, io) {
     fleet.recommendationJSON = recommendationJSON;
     fleet.now = Number(args['--now']);
   }
-  const options = fleet?.options ?? (effortOption ? [effortOption] : []);
+  const binding = fleet?.binding ?? decision?.binding ?? null;
+  const { model, effortOption, providerInstanceId } = binding ?? resolution;
+  const options = fleet?.options ?? (binding ? Object.entries(binding.options).sort(([a], [b]) => a.localeCompare(b))
+    .map(([id, value]) => ({ id, value })) : effortOption ? [effortOption] : []);
   if (args['--verify']) {
     const verification = verify(readJSON(args['--verify']), providerInstanceId, model, options, fleet);
     emit(verification);
@@ -248,6 +271,8 @@ function plan(argv, io) {
   emit({ [args['--kind'] === 'launch' ? 'modelSelection' : 'target']: selection, runtimeMode: 'full-access',
     ...(fleet?.launch ?? {}),
     ...(fleet?.planTerms ? { terms: fleet.planTerms } : {}),
+    ...(decision ? { driver: { driver: decision.driver, reason: decision.reason, activation: decision.activation,
+      recommended: decision.recommended } } : {}),
     ...(fleet?.artifactScope ? { artifactScope: fleet.artifactScope, isolation: fleet.isolation } : {}),
     ...(fleet ? { fleetBinding: fleet.fleetBinding, ...(args['--kind'] === 'launch' ? fleet.destination : {}) } : {}),
     ...(args['--kind'] === 'task' && role.id === 'axstack-author' ? { isolation: 'worktree' } : {}) });
