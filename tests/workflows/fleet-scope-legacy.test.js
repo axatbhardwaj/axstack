@@ -1,0 +1,154 @@
+import { expect, test } from 'bun:test';
+import { recommend } from '../../skills/axstack/scripts/fleet-route.js';
+import { inspectFleetReceipt } from '../../skills/axstack/scripts/fleet-receipt.js';
+import * as scope from '../../skills/axstack/scripts/fleet-scope.js';
+import { NOW } from './fleet-route-fixture.js';
+import { configuredArtifact } from './fleet-artifact-fixture.js';
+
+// Pre-upgrade pinned role records, copied from the mixed preset at e3ba617f.
+// The current installed presets no longer need to carry them.
+// The legacy digest binds the exact roles bytes the fixture saves for dispatch-plan.
+const oldRoles = [
+  { id: 'axstack-research-x', name: 'Axstack research X', provider: 'grok', model: null,
+    modeId: 'full-access', thinkingOptionId: 'high' },
+  { id: 'axstack-arena-candidate-grok', name: 'Axstack arena candidate Grok', provider: 'grok', model: null,
+    modeId: 'full-access', thinkingOptionId: 'high' },
+];
+const digest = (text) => new Bun.CryptoHasher('sha256').update(text).digest('hex');
+const cases = [['axstack-research-x', 'research'], ['axstack-research-x', 'explain'],
+  ['axstack-research-x', 'publish'], ['axstack-arena-candidate-grok', 'brainstorm']];
+
+// A fresh request supplies the old snapshot but carries no original-run record.
+function fresh(role, workflow) {
+  const f = configuredArtifact([role, 'grok', 'grok-4.7', 'reasoningEffort', 'high'], workflow);
+  f.roles.roles = structuredClone(oldRoles);
+  return f;
+}
+
+// The original run resumes its own pending dispatch inside its own private run root.
+function resume(role, workflow) {
+  const f = fresh(role, workflow);
+  const runId = '20261120-grok-pending';
+  const runRoot = `${f.scope.workspaceRoot}/${runId}`;
+  Object.assign(f.scope, { artifactRoot: `${runRoot}/artifacts/a1`, evidenceRoot: `${runRoot}/evidence/a1`,
+    legacy: { runId, runRoot, axstackVersion: '0.89.0', workflow, roleId: role,
+      rolesSnapshotDigest: digest(JSON.stringify(f.roles)), clientRequestId: `${runId}:${role}:a1`,
+      binding: { providerInstanceId: 'grok', model: 'grok-4.7', options: { reasoningEffort: 'high' } } } });
+  return f;
+}
+
+// Fresh installed snapshots lack retired IDs: the ordinary missing-role hold.
+test.each(cases)('fresh %s in %s with the installed snapshot is the ordinary exit-2 hold', (role, workflow) => {
+  const f = fresh(role, workflow);
+  f.roles.roles = f.roles.roles.filter((r) => !oldRoles.some((o) => o.id === r.id));
+  const result = f.run(role, 'task', undefined, {});
+  expect(result.status).toBe(2);
+  expect(result.output).toBe('');
+  expect(result.error).toContain(`role ${role} unavailable`);
+});
+
+// A copied old snapshot and replayed legacy recommendation cannot activate a fresh run.
+test.each(cases)('fresh %s in %s with a copied old snapshot holds with no plan', (role, workflow) => {
+  const f = resume(role, workflow);
+  const saved = recommend(f.input, NOW);
+  delete f.scope.legacy;
+  expect(() => recommend(f.input, NOW)).toThrow('request-schema');
+  const result = f.run(role, 'task', undefined, saved);
+  expect(result.status).toBe(2);
+  expect(result.output).toBe('');
+  expect(result.error).toContain('request-schema');
+});
+
+test.each(cases)('original pre-upgrade run resumes pending %s in %s', (role, workflow) => {
+  const f = resume(role, workflow);
+  const result = f.run();
+  expect(result.status, result.error).toBe(0);
+  const plan = JSON.parse(result.output);
+  expect(plan.isolation).toBe('shared');
+  expect(plan.artifactScope).toEqual(f.scope);
+  expect(plan.target).toMatchObject({ providerInstanceId: 'grok', model: 'grok-4.7' });
+});
+
+test.each(cases)('legacy %s in %s keeps its original absence hold without substitution', (role, workflow) => {
+  const f = resume(role, workflow);
+  f.capabilities.providers.find((p) => p.providerInstanceId === 'grok').models = [];
+  f.refreshCatalog();
+  const result = f.run();
+  expect(result.status).toBe(2);
+  expect(result.output).toBe('');
+  expect(result.error).toMatch(/missing first listed model/);
+});
+
+// One changed fact per control: each must independently deny the resumed dispatch.
+test.each([
+  ['other run root', (l) => { l.runRoot = l.runRoot.replace('pending', 'other'); }],
+  ['run id unbound to root', (l) => { l.runId = '20261121-grok-pending'; }],
+  ['malformed run id', (l) => { l.runId = '../x'; }],
+  ['roots outside the run', (l, s) => { s.artifactRoot = `${s.workspaceRoot}/fresh/artifacts`; }],
+  ['retirement version', (l) => { l.axstackVersion = '0.90.0'; }],
+  ['later version', (l) => { l.axstackVersion = '1.0.0'; }],
+  ['malformed version', (l) => { l.axstackVersion = '0.89'; }],
+  ['workflow mismatch', (l) => { l.workflow = l.workflow === 'brainstorm' ? 'research' : 'brainstorm'; }],
+  ['role mismatch', (l) => { l.roleId = 'axstack-research-web'; }],
+  ['model binding', (l) => { l.binding.model = 'grok-4.6'; }],
+  ['effort binding', (l) => { l.binding.options = { reasoningEffort: 'low' }; }],
+  ['missing snapshot digest', (l) => { delete l.rolesSnapshotDigest; }],
+  ['missing original request', (l) => { delete l.clientRequestId; }],
+  ['array record', (l, s) => { s.legacy = [l]; }],
+])('legacy resume rejects %s', (_, change) => {
+  for (const [role, workflow] of cases) {
+    const f = resume(role, workflow);
+    const saved = recommend(f.input, NOW);
+    expect(saved.selected, role).not.toBeNull();
+    change(f.scope.legacy, f.scope);
+    expect(() => recommend(f.input, NOW), `${role} ${workflow}`).toThrow('request-schema');
+    const result = f.run(role, 'task', undefined, saved);
+    expect(result.status).toBe(2);
+    expect(result.output).toBe('');
+  }
+});
+
+test('a legacy record cannot carry a retired seat into an unrelated workflow', () => {
+  for (const [role, workflow] of [['axstack-research-x', 'brainstorm'], ['axstack-arena-candidate-grok', 'research'],
+    ['axstack-research-x', 'align'], ['axstack-research-x', 'improve'], ['axstack-arena-candidate-grok', 'advice']]) {
+    const f = resume(role, cases.find(([r]) => r === role)[1]);
+    Object.assign(f.scope, { workflow });
+    f.scope.legacy.workflow = workflow;
+    expect(() => recommend(f.input, NOW), `${role} ${workflow}`).toThrow('request-schema');
+  }
+});
+
+test('a legacy record never widens authority for an active or arbitrary role', () => {
+  for (const role of ['axstack-research-web', 'axstack-arena-candidate-neon', 'axstack-owner', 'axstack-grok-custom']) {
+    const f = resume('axstack-research-x', 'research');
+    f.scope.roleId = role;
+    f.scope.legacy.roleId = role;
+    expect(() => recommend(f.input, NOW), role).toThrow('request-schema');
+  }
+});
+
+test('legacy snapshot term binds the exact pinned roles bytes', () => {
+  const f = resume('axstack-arena-candidate-grok', 'brainstorm');
+  const request = f.input.request;
+  expect(scope.legacySnapshotTerm(request, JSON.stringify(f.roles)).state).toBe('pass');
+  expect(scope.legacySnapshotTerm(request, JSON.stringify({ ...f.roles, roles: [] })).state).toBe('fail');
+  expect(scope.legacySnapshotTerm(request, undefined).state).toBe('unknown');
+  delete request.scope.legacy;
+  expect(scope.legacySnapshotTerm(request, JSON.stringify(f.roles)).state).toBe('n/a');
+});
+
+test('legacy receipt binds the original pending request identity', () => {
+  const f = resume('axstack-research-x', 'research');
+  const recommendation = recommend(f.input, NOW);
+  const attempt = { clientRequestId: f.scope.legacy.clientRequestId };
+  const state = (a) => inspectFleetReceipt({ attempt: a }, { attempt: a, recommendation, now: NOW })
+    .find((t) => t.code === 'receipt-legacy')?.state;
+  expect(state(attempt)).toBe('pass');
+  expect(state({ clientRequestId: 'fresh-run:axstack-research-x:a1' })).toBe('fail');
+  expect(state({})).toBe('unknown');
+  delete f.scope.legacy;
+  f.scope.roleId = 'axstack-research-web';
+  const freshRecommendation = recommend(f.input, NOW);
+  expect(inspectFleetReceipt({ attempt }, { attempt, recommendation: freshRecommendation, now: NOW })
+    .some((t) => t.code === 'receipt-legacy')).toBe(false);
+});
