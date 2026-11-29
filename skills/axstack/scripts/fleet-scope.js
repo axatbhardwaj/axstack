@@ -41,11 +41,11 @@ const before = (value, limit) => {
 
 export const isRetired = (roleId) => Object.hasOwn(retiredRoles, roleId);
 
-// A legacy record names its original workflow, pre-retirement version, run identity,
-// pinned snapshot digest, pending request and exact binding. Scope roots are checked by callers.
+// A legacy record names its original workflow (null on the repository route), pre-retirement
+// version, run identity, pinned snapshot digest, pending request and exact binding.
 export function validLegacy(l, roleId, binding) {
   return l !== null && typeof l === 'object' && !Array.isArray(l)
-    && isRetired(roleId) && retiredRoles[roleId].includes(l.workflow) && l.roleId === roleId
+    && isRetired(roleId) && (l.workflow === null || retiredRoles[roleId].includes(l.workflow)) && l.roleId === roleId
     && before(l.axstackVersion, grokRetiredIn)
     && typeof l.runId === 'string' && /^\d{8}-[a-z0-9-]+$/.test(l.runId)
     && path(l.runRoot) && l.runRoot.endsWith(`/${l.runId}`)
@@ -53,11 +53,17 @@ export function validLegacy(l, roleId, binding) {
     && canonical(l.binding) === canonical(binding);
 }
 
-// Convert an original run's v0.89.0 evidence into its legacy record: the progress.md Runtime line
-// (installed version), the Pending line naming this dispatch exactly once by clientRequestId or
-// by run-relative path, and that dispatch's saved requested native arguments (role-labelled
-// title, clientRequestId, target). Missing, ambiguous or cross-role evidence gives null.
-export function legacyFromRun({ runRoot, progressText, rolesText, roleId, workflow, dispatchPath, requested, binding }) {
+// Native fields a resumed dispatch must reproduce from its original saved plan and request.
+export const legacyNativeFields = ['target', 'modelSelection', 'runtimeMode', 'isolation', 'environmentId',
+  'projectId', 'delegatedFrom'];
+
+// Convert an original run's v0.89.0 evidence into its legacy grant. Inputs are real paths and parsed
+// JSON: progress.md (one installed version; Pending names this request once by clientRequestId or
+// run-relative pointer), the saved dispatch-plan report (role, kind, snapshot and catalog pointers,
+// No-project artifactScope) and the requested native arguments (role-labelled title, clientRequestId).
+// Both saved files must equal the emitted native fields. Missing or mismatched evidence gives null.
+export function legacyFromRun({ runRoot, progressText, roleId, kind, rolesPath, rolesText, capabilitiesPath,
+  planPath, report, reportRoles, reportCapabilities, dispatchPath, requested, emitted, binding }) {
   const lines = (name) => (progressText ?? '').split('\n').filter((line) => line.startsWith(`${name}:`));
   const [runtime, pending] = [lines('Runtime'), lines('Pending')];
   const versions = runtime.length === 1
@@ -66,17 +72,19 @@ export function legacyFromRun({ runRoot, progressText, rolesText, roleId, workfl
   const tokens = pending.length === 1 ? pending[0].slice('Pending:'.length).split(/[\s,;+|()]+/) : [];
   const named = tokens.filter((t) => t === id || (inside(dispatchPath, runRoot) && t === dispatchPath.slice(runRoot.length + 1)));
   const labels = typeof requested?.title === 'string' ? requested.title.split(/[^a-z0-9-]+/).filter(isRetired) : [];
-  const target = requested?.target ?? requested?.modelSelection;
-  const asked = Array.isArray(target?.options) && {
-    providerInstanceId: target.providerInstanceId ?? target.instanceId, model: target.model,
-    options: Object.fromEntries(target.options.map((o) => [o?.id, o?.value])) };
-  if (!path(runRoot) || !inside(dispatchPath, runRoot) || versions.length !== 1 || named.length !== 1
-    || typeof rolesText !== 'string' || !text(id) || labels.length !== 1 || labels[0] !== roleId
-    || canonical(asked) !== canonical(binding)) {
+  const scope = report?.artifactScope ?? null;
+  const reproduced = legacyNativeFields.every((field) => canonical(report?.[field]) === canonical(emitted[field])
+    && canonical(requested?.[field]) === canonical(emitted[field]));
+  if (!path(runRoot) || ![rolesPath, capabilitiesPath, planPath, dispatchPath].every((p) => inside(p, runRoot))
+    || versions.length !== 1 || named.length !== 1 || typeof rolesText !== 'string' || !text(id)
+    || labels.length !== 1 || labels[0] !== roleId || report?.inputs?.role !== roleId || report.inputs.kind !== kind
+    || reportRoles !== rolesPath || reportCapabilities !== capabilitiesPath || !reproduced
+    || (scope !== null && (scope?.roleId !== roleId || typeof scope.workflow !== 'string'))) {
     return null;
   }
-  return { runId: runRoot.slice(runRoot.lastIndexOf('/') + 1), runRoot, axstackVersion: versions[0], workflow, roleId,
-    rolesSnapshotDigest: new Bun.CryptoHasher('sha256').update(rolesText).digest('hex'), clientRequestId: id, binding };
+  return { scope, title: requested.title, record: { runId: runRoot.slice(runRoot.lastIndexOf('/') + 1), runRoot,
+    axstackVersion: versions[0], workflow: scope?.workflow ?? null, roleId,
+    rolesSnapshotDigest: new Bun.CryptoHasher('sha256').update(rolesText).digest('hex'), clientRequestId: id, binding } };
 }
 
 // The original run resumes its own pending dispatch inside its own run root.
