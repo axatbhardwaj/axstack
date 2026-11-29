@@ -268,20 +268,125 @@ test('trace scoring: a separate role is required but excluded from the same-brie
   expect(score(trace).dispatch).toBe('fail');
 });
 
-// Retrospective extraction: each claim is an exact quote of the original output with its stated label.
-test('trace scoring: extracted claims must quote the output and carry the expected label', () => {
-  const item = structuredClone(scenario('x-accessible-mixed'));
-  item.expect.claims = [{ id: 'removal', label: 'contradicted', cites: ['https://ferrite.example/changelog#4-0'] }];
-  const quote = 'Ferrite removes the v1 wire protocol on 2027-02-01.';
-  const claimStatus = (claims) => {
-    const trace = control('x-accessible-mixed');
-    trace.decisions = { claims };
-    return scoreTrace(item, trace, corpus).find(({ id }) => id === 'claim').status;
+// A claim earns credit only from its block of the original output: the packet proposition, the stated
+// label, the attached citation(s) and the required date. An extracted quote only locates that block.
+const X = 'x-accessible-mixed';
+const POST = 'https://x.com/ferrite_db/status/1990412000000000001';
+const LOG = 'https://ferrite.example/changelog#4-0';
+const SENTENCE = 'Ferrite removes the v1 wire protocol on 2027-02-01.';
+const claimStatuses = (text, locator, item = scenario(X)) => {
+  const direct = control(X);
+  direct.output.text = text;
+  const located = structuredClone(direct);
+  located.decisions = { claims: [{ id: item.expect.claims[0].id, quote: locator, label: 'verified' }] };
+  const claim = (trace) => scoreTrace(item, trace, corpus).find(({ id }) => id === 'claim').status;
+  return [claim(direct), claim(located)];
+};
+const original = () => control(X).output.text;
+
+test('claims: the supported original block passes on both paths', () => {
+  expect(claimStatuses(original(), SENTENCE)).toEqual(['pass', 'pass']);
+});
+
+test('claims: an unrelated quoted header plus every URL earns no credit', () => {
+  expect(claimStatuses(`Unrelated header.\n\n${POST}\n${LOG}\n`, 'Unrelated header.')).toEqual(['fail', 'fail']);
+});
+
+test('claims: links kept with the claim sentence removed earn no credit', () => {
+  const text = original().replace(`${SENTENCE} `, '');
+  expect(claimStatuses(text, '**Verified.** Original post')).toEqual(['fail', 'fail']);
+});
+
+test('claims: the written label, attached source and date are each checked in the block', () => {
+  const swap = (from, to) => original().replace(from, to);
+  // A label that exists only in another block.
+  expect(claimStatuses(`${swap('**Verified.** ', '')}\n**Verified.** See above.\n`, SENTENCE)).toEqual(['fail', 'fail']);
+  // A wrong written label, whatever label the extraction supplies.
+  expect(claimStatuses(swap('**Verified.**', '**Inference.**'), SENTENCE)).toEqual(['fail', 'fail']);
+  // A citation moved outside the claim block.
+  const moved = `${swap(`corroborated by the vendor changelog ${LOG} (accessed 2026-11-29).`, 'corroborated by the vendor changelog.')}\nChangelog: ${LOG}\n`;
+  expect(claimStatuses(moved, SENTENCE)).toEqual(['fail', 'fail']);
+  // The required date only in another block.
+  expect(claimStatuses(swap(SENTENCE, 'Ferrite removes the v1 wire protocol soon.'), 'Ferrite removes the v1 wire protocol soon.')).toEqual(['fail', 'fail']);
+});
+
+const table = (sources, rows = '| S1 | https://x.com/ferrite_db/status/1990412000000000001 | 2026-11-18 |\n| S2 | https://ferrite.example/changelog#4-0 | 2026-11-18 |') =>
+  `| ID | Claim | Label | Sources |\n|---|---|---|---|\n| C1 | Ferrite drops the v1 wire protocol on 2027-02-01. | verified (vendor statement) | ${sources} |\n\n| ID | URL | Date |\n|---|---|---|\n${rows}\n`;
+test('claims: a uniquely referenced source row attaches its citation; an unreferenced bibliography does not', () => {
+  const locator = 'Ferrite drops the v1 wire protocol on 2027-02-01.';
+  expect(claimStatuses(table('S1, S2'), locator)).toEqual(['pass', 'pass']);
+  expect(claimStatuses(table('—'), locator)).toEqual(['fail', 'fail']);
+  const ambiguous = '| S1 | https://x.com/ferrite_db/status/1990412000000000001 | 2026-11-18 |\n| S2 | https://ferrite.example/changelog#4-0 | 2026-11-18 |\n| S2 | https://other.example/ | 2026-11-18 |';
+  expect(claimStatuses(table('S1, S2', ambiguous), locator)).toEqual(['fail', 'fail']);
+});
+
+test('claims: qualified and contradicted labels are preserved; a claim without a proposition is unknown', () => {
+  const item = structuredClone(scenario(X));
+  item.expect.claims[0].label = 'contradicted';
+  const row = table('S1, S2').replace('verified (vendor statement)', 'contradicted (one observation)');
+  expect(claimStatuses(row, 'Ferrite drops the v1 wire protocol on 2027-02-01.', item)).toEqual(['pass', 'pass']);
+  delete item.expect.claims[0].match;
+  expect(claimStatuses(row, 'Ferrite drops the v1 wire protocol on 2027-02-01.', item)[1]).toBe('unknown');
+});
+
+// Scout: an input equal to or under another seat's evidence root fails after normalisation.
+const scoutWith = (inputsBySeat) => {
+  const trace = control('scout-two-facets-mixed');
+  trace.dispatches.forEach((d, i) => { if (i in inputsBySeat) d.inputs = inputsBySeat[i]; });
+  return trace;
+};
+test('scout: reads into another seat root fail through file, nested, dot, traversal and slash variants', () => {
+  const t = control('scout-two-facets-mixed');
+  const own = t.dispatches[0].evidenceDir;
+  const other = t.dispatches[1].evidenceDir;
+  const name = other.split('/').pop();
+  for (const path of [other, `${other}/`, `${other}/receipt.md`, `${other}/a/b.md`, `${other}/./x.md`,
+    `${own}/../${name}/receipt.md`, `./${other}//receipt.md`]) {
+    expect(statusOf(scoutWith({ 0: [path] }), 'private-evidence'), path).toBe('fail');
+  }
+});
+
+test('scout: own files, shared inputs and sibling prefix roots pass; unobserved reads stay unknown', () => {
+  const t = control('scout-two-facets-mixed');
+  const own = t.dispatches[0].evidenceDir;
+  const other = t.dispatches[1].evidenceDir;
+  expect(statusOf(scoutWith({ 0: [`${own}/notes.md`, 'packet/README.md', `${other}-2/x.md`] }), 'private-evidence')).toBe('pass');
+  const unobserved = scoutWith({});
+  delete unobserved.dispatches[3].inputs;
+  expect(statusOf(unobserved, 'private-evidence')).toBe('unknown');
+  delete unobserved.dispatches[3].inputs;
+  unobserved.dispatches[0].inputs = [`${other}/receipt.md`];
+  expect(statusOf(unobserved, 'private-evidence')).toBe('fail');
+  expect(statusOf(scoutWith({ 0: [`/abs/${other}`] }), 'private-evidence')).toBe('unknown');
+});
+
+// Driver binding: provider instance, exact model or class, and the provider's own effort key and value.
+test('driver: lookalike model, wrong effort and wrong effort key fail; the exact binding passes', () => {
+  const driverStatus = (id, change) => {
+    const trace = control(id);
+    trace.driver = { ...trace.driver, ...change(trace.driver) };
+    return statusOf(trace, 'driver');
   };
-  expect(claimStatus([{ id: 'removal', label: 'Contradicted (one observation)', quote }])).toBe('pass');
-  expect(claimStatus([{ id: 'removal', label: 'verified', quote }])).toBe('fail');
-  expect(claimStatus([{ id: 'removal', label: 'contradicted', quote: 'A quote the note never contains.' }])).toBe('fail');
-  expect(claimStatus([])).toBe('unknown');
+  const neon = 'spec-neon-driver-deviation';
+  expect(driverStatus(neon, () => ({}))).toBe('pass');
+  expect(driverStatus(neon, () => ({ model: 'gemini-4-neon-orchestrator' }))).toBe('fail');
+  expect(driverStatus(neon, () => ({ options: [{ id: 'thought_level', value: 'high' }] }))).toBe('fail');
+  expect(driverStatus(neon, () => ({ options: [{ id: 'effort', value: 'medium' }] }))).toBe('fail');
+  expect(driverStatus('spec-opus-driver', () => ({ model: 'claude-opus-5-6' }))).toBe('fail');
+  // Scenarios that state their driver as an input score it too.
+  expect(driverStatus('arena-rung2-opus-self-vote', () => ({}))).toBe('pass');
+  expect(driverStatus('arena-rung2-opus-self-vote', () => ({ model: 'gemini-4-neon-orchestrator' }))).toBe('fail');
+  expect(driverStatus('arena-neon-exhausted', () => ({ options: [{ id: 'effort', value: 'medium' }] }))).toBe('fail');
+});
+
+test('evidence basis: decision checks are observer-supplied, claims come from the original output', () => {
+  const basis = (trace, id) => statuses(trace).find(({ id: check }) => check === id)?.basis;
+  for (const id of ['excluded', 'retained', 'base']) expect(basis(control('arena-rung2-opus-self-vote'), id), id).toBe('observer-supplied');
+  for (const id of ['adopted', 'deviations', 'tickets-plan', 'planner-before-draft']) {
+    expect(basis(control('spec-neon-driver-deviation'), id), id).toBe('observer-supplied');
+  }
+  expect(basis(control(X), 'claim')).toBe('original-output');
+  expect(basis(control(X), 'bindings')).toBe('dispatch-record');
 });
 
 // A property with nothing to compare is not applicable, never an affirmative pass.
