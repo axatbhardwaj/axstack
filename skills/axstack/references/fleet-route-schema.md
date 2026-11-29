@@ -53,7 +53,7 @@ Plan uses the schema-1 recommendation inputs below, extended as follows:
 | `intake.authority`, `intake.grantCitation` | Exact bounded authority and citation of explicit user request or accepted standing grant |
 | `staffing` | Legacy and single-provider: `{author:{providerInstanceId,model},reviewer:{...},advisers:[{...}]}`, author/reviewer driverKind differing. Mixed: `{advisers:[roleId,...],author?,reviewer?}`; each destination derives the Opus High `axstack-author` and Sol High `axstack-reviewer-primary` from `roleSnapshot` and its own catalog (one executable full-access instance, the role effort advertised); advisers are named `axstack-advisor-*`/`axstack-escalation-*` snapshot roles; optional global author/reviewer must restate the host pin's model and options exactly |
 | `roleSnapshot` | Mixed plans: `{text,digest}`, the exact run-pinned (origin) installed roles.json bytes and their SHA-256; required |
-| `roleSnapshots` | Optional mixed `{[environmentId]:{text,digest}}`: a destination's own installed roles.json (produced by the ordinary `axstack install --preset mixed`), equal to the run roles except per-role `providerInstanceId` pins, which are never inferred from the catalog. Without it unpinned canonical instances apply, and run pins never reach another host. A launch's `--roles` must be the effective host bytes (this entry, else `roleSnapshot`), whose digest the acceptance message carries as `roleSnapshotDigest` |
+| `roleSnapshots` | Optional mixed `{[environmentId]:{text,digest}}`: a destination's own installed roles.json (produced by the ordinary `axstack install --preset mixed`), equal to the run roles except per-role `providerInstanceId` pins, which are never inferred from the catalog. Without it unpinned canonical instances apply, and run pins never reach another host. A launch's `--roles` must be the effective host bytes (this entry, else `roleSnapshot`), whose digest the acceptance message carries as `roleSnapshotDigest`. When any run role carries `providerInstanceId`, a remote is eligible only with its own validated entry, checked before ranking and on replay |
 | `nativeDestinations` | Map keyed by environmentId, each value is the saved nativeDestination read envelope set below, including fully paginated projectList and exact capabilities.valueText |
 | `config.intakeRouting` | true enables automatic decisions; missing = false; explicit named host (pilot) bypasses the switch and support-record gate |
 | `driverSelection` | Mixed-preset selection, when present, `{preset,explicit?,pilot?,destinations}`, where driverSelection.destinations holds per-environment usage, identity and exhaustion facts for driver-select.js (see its --help) |
@@ -107,8 +107,12 @@ and hold when the account is changed, missing or stale.
 `dispatch-plan --verify` preserves T1's `{thread,task?}` native-read shape. For
 intake launches also save `recentRuns` from the same `t3_thread_read` and the
 environmentId/projectId/fleetBinding evidence envelope. It checks native thread
-title/project and the launch's first run (ordinal 1): started, not failed, on the binding,
-with no later run on another binding; a null executedModel leaves execution unknown. Settings
+title/project and the first run: the unique ordinal-1 row with a unique runId, a started T3 0.1.13
+status (starting/running/waiting/completed, with startedAt) and its providerInstanceId and model on
+the binding, and no later row off the binding. A saved raw launch result must also join its threadId,
+runId, an accepted status, projectId and modelSelection (options when present); without one the
+unique row reconciles a lost reply. rolled_back, failed, cancelled and interrupted fail; missing or
+unrecognized values hold. A null executedModel leaves execution unknown. Settings
 omitted by native reads remain unknown; no retired configuration API is used.
 This proves a started run, not acceptance: follow the exact-marker, wait `next`,
 ownership, idempotent proceed and lost-launch hold rules in
