@@ -56,6 +56,40 @@ function report(claim, coupled) {
 
 const digest = (bytes) => new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
 
+test('installed Spec checks a nested contradictory matrix from a downstream project', () => {
+  const scratch = makeTempRoot('axstack-spec-handoff-');
+  const skills = installedSkills(scratch);
+  const project = `${scratch}/downstream-project`;
+  mkdirSync(project, { mode: 0o700 });
+
+  const specEntry = `${skills}/axstack-spec/SKILL.md`;
+  const specLink = loadedReferences(readFileSync(specEntry, 'utf8')).find((href) => href === `${shared}#spec`);
+  expect(specLink).toBeDefined();
+  const specReference = new URL(specLink, Bun.pathToFileURL(specEntry));
+  const spec = readFileSync(specReference, 'utf8').match(/^## Spec\n([\s\S]*?)(?=^## )/m)?.[1];
+  expect(spec).toBeDefined();
+  const checkerLink = spec.match(/\[[^\]]+\]\(([^)\s]*\/design-matrix\.js)\)/)?.[1];
+  expect(checkerLink).toBeDefined();
+  const command = spec.replace(/\s+/g, ' ').match(/`bun (?:--no-env-file )?"\$checker" --input ([^\s`]+)`/);
+  expect(command).toBeDefined();
+  const checker = Bun.fileURLToPath(new URL(checkerLink, specReference));
+  expect(checker).toBe(`${skills}/axstack/scripts/design-matrix.js`);
+
+  const [title, check, ...fence] = report('uncoupled', true).trimEnd().split('\n');
+  const card = [title, '', check, '', '- Design', '    - Split', '', ...fence.map((line) => `      ${line}`), ''].join('\n');
+  writeFileSync(`${project}/spec.md`, card);
+
+  const facts = JSON.parse(run([bun, '--no-env-file', checker, '--input', command[1]], project));
+  expect(facts.documentSha256).toBe(digest(card));
+  expect({
+    applicability: facts.terms.find((term) => term.id === 'applicability'),
+    claim: facts.terms.find((term) => term.id === 'claim' && term.split === 'report'),
+  }).toMatchObject({
+    applicability: { status: 'pass' },
+    claim: { status: 'fail', evidence: { declared: 'uncoupled', computed: 'coupled' } },
+  });
+}, 15_000);
+
 test('installed Arena and delivery phases can hand off the checked report design', () => {
   const scratch = makeTempRoot('axstack-axiomatic-');
   const skills = installedSkills(scratch);
