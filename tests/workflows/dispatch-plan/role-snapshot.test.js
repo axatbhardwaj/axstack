@@ -89,3 +89,24 @@ test.each([
   expect(r.output).toBe('');
   expect(r.error).toMatch(reason);
 });
+
+// The selector ignores driverSelection for non-mixed presets, so such a plan is not mixed and
+// carries no role snapshot: an inert driverSelection must not hold the ordinary launch.
+test.each([
+  ['without driverSelection', () => {}],
+  ['with an inert non-mixed driverSelection', (input) => { input.driverSelection = { preset: 'codex-only', destinations: {} }; }],
+])('a non-mixed intake plan %s launches with ordinary roles and no roleSnapshot', (_, change) => {
+  const f = intakeFixture();
+  change(f.input);
+  const s = setup();
+  s.roles.roles.push({ ...s.roles.roles[0], id: 'axstack-driver', provider: 'codex', model: 'gpt-6.1-sol' });
+  const input = f.bind();
+  expect(input.roleSnapshot).toBeUndefined();
+  const plan = planIntake(input, NOW);
+  expect(plan.disposition).toBe('launch');
+  const capabilities = s.save('catalog', JSON.parse(input.nativeDestinations[plan.selected.environmentId].capabilities.valueText));
+  const r = invoke(['--role', 'axstack-driver', '--roles', s.save('roles', s.roles), '--capabilities', capabilities,
+    '--kind', 'launch', '--fleet-input', s.save('input', input), '--recommendation', s.save('plan', plan),
+    '--now', String(NOW), '--config-digest', input.configDigest, '--out', `${s.dir}/launch.json`]);
+  expect(r.status, r.error).toBe(0);
+});
