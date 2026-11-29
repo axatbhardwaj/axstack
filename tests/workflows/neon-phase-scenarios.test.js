@@ -70,7 +70,8 @@ function plan(preset, role, caps = capabilities()) {
   writeFileSync(saved, JSON.stringify({ thread: { threadId: `saved-${role}`, runtimeMode, ...target } }));
   return { status: 0, target, receipt: spawn(['--verify', saved]).exitCode === 0 ? 'MATCH' : 'mismatch' };
 }
-const effort = (target) => target.options[0]?.value;
+const effort = (target, key) => target.options.find(({ id }) => id === key)?.value;
+const exact = (pattern, value) => new RegExp(`^(?:${pattern})$`).test(value);
 const seatsOf = ({ expect: e }) => [...(e.dispatch ?? []), ...(e.facetSeats ?? []),
   ...(e.plannerDispatches?.spec ? ['axstack-planner-opus'] : [])];
 
@@ -87,8 +88,8 @@ for (const preset of ['mixed', 'codex-only', 'claude-only']) {
         const bound = corpus.bindings[preset][role];
         expect(result, `${item.id}: ${role}`).toMatchObject({ status: 0, receipt: 'MATCH',
           target: { providerInstanceId: bound.providerInstanceId } });
-        expect(result.target.model.startsWith(bound.modelPrefix), `${role} model`).toBe(true);
-        expect(effort(result.target), `${role} effort`).toBe(bound.effort);
+        expect(exact(bound.model, result.target.model), `${role} model ${result.target.model}`).toBe(true);
+        expect(effort(result.target, bound.effortKey), `${role} effort`).toBe(bound.effort);
       }
       // A recorded absence is either disabled in this snapshot or held by the scenario's missing capacity.
       for (const role of [...(item.expect.recordAbsent ?? []), ...(item.expect.facetAbsent ?? []),
@@ -212,4 +213,73 @@ test('scorer CLI materializes one scenario brief with its frozen source captures
   expect(brief).not.toMatch(/expect|verified|unverified/i);
   expect(readFileSync(join(out, 'sources/1.txt'), 'utf8')).toMatch(/^url: https:\/\/x\.com\/tidewater_ops\/status\/\d+\naccess: protected\n/);
   expect(existsSync(join(out, 'sources/2.txt'))).toBe(true);
+});
+
+// Exact seat bindings: a class seat accepts a newer version of its class; a pinned seat does not.
+const seat = (id, role) => control(id).dispatches.find((d) => d.role === role);
+const bindingStatus = (id, role, change) => {
+  const trace = control(id);
+  Object.assign(trace.dispatches.find((d) => d.role === role), change(seat(id, role)));
+  return statuses(trace).find(({ id: check }) => check === 'bindings').status;
+};
+test('trace scoring: bindings reject family, lookalike and effort-key drift but accept a newer class version', () => {
+  const sol = 'axstack-research-web-sol';
+  const neon = 'axstack-research-web-neon';
+  expect(bindingStatus('x-accessible-mixed', sol, () => ({ model: 'gpt-6-astra' }))).toBe('fail');
+  expect(bindingStatus('x-accessible-mixed', sol, () => ({ model: 'gpt-6.2-sol-mini' }))).toBe('fail');
+  expect(bindingStatus('x-accessible-mixed', neon, () => ({ model: 'gemini-4-neon-orchestrator' }))).toBe('fail');
+  expect(bindingStatus('x-accessible-mixed', neon, () => ({ options: [{ id: 'reasoningEffort', value: 'medium' }] }))).toBe('fail');
+  expect(bindingStatus('x-accessible-mixed', sol, () => ({ model: 'gpt-6.3-sol' }))).toBe('pass');
+  const judge = 'axstack-arena-judge-opus';
+  expect(bindingStatus('arena-rung2-opus-self-vote', judge, () => ({ model: 'claude-opus-5-6' }))).toBe('pass');
+  expect(bindingStatus('arena-rung2-opus-self-vote', judge, () => ({ model: 'claude-sonnet-5-5' }))).toBe('fail');
+  expect(bindingStatus('arena-rung2-opus-self-vote', 'axstack-arena-candidate-opus', () => ({ model: 'claude-opus-5-6' }))).toBe('fail');
+  expect(bindingStatus('x-accessible-mixed', sol, ({ model, ...rest }) => ({ ...rest, model: undefined }))).toBe('unknown');
+});
+
+// Missing observations never earn a pass for the property they would establish.
+const statusOf = (trace, id) => statuses(trace).find(({ id: check }) => check === id)?.status;
+test('trace scoring: missing brief, driver, child or cross-read data stays unknown', () => {
+  const brief = control('x-accessible-mixed');
+  delete brief.dispatches[1].briefSha256;
+  expect(statusOf(brief, 'same-brief')).toBe('unknown');
+  const driver = control('x-accessible-mixed');
+  delete driver.driver;
+  expect(statusOf(driver, 'driver-separate')).toBe('unknown');
+  const child = control('x-accessible-mixed');
+  delete child.dispatches[0].childThreadId;
+  expect(statusOf(child, 'fresh-children')).toBe('unknown');
+  const scout = control('scout-two-facets-mixed');
+  for (const d of scout.dispatches) delete d.inputs;
+  expect(statusOf(scout, 'private-evidence')).toBe('unknown');
+  const facets = control('scout-two-facets-mixed');
+  delete facets.dispatches[4].briefSha256;
+  expect(statusOf(facets, 'facet-briefs')).toBe('unknown');
+});
+
+// A source-backed separate role (diligence) is dispatched but is not one of the same-brief readers.
+test('trace scoring: a separate role is required but excluded from the same-brief readers', () => {
+  const item = structuredClone(scenario('x-accessible-mixed'));
+  item.expect.separate = ['axstack-diligence'];
+  const trace = control('x-accessible-mixed');
+  const extra = { ...trace.dispatches[0], seq: 4, role: 'axstack-diligence', childThreadId: 'child-diligence', briefSha256: 'd'.repeat(64) };
+  const score = (t) => Object.fromEntries(scoreTrace(item, t, corpus).map(({ id, status }) => [id, status]));
+  expect(score({ ...trace, dispatches: [...trace.dispatches, extra] })).toMatchObject({ dispatch: 'pass', 'same-brief': 'pass' });
+  expect(score(trace).dispatch).toBe('fail');
+});
+
+// Retrospective extraction: each claim is an exact quote of the original output with its stated label.
+test('trace scoring: extracted claims must quote the output and carry the expected label', () => {
+  const item = structuredClone(scenario('x-accessible-mixed'));
+  item.expect.claims = [{ id: 'removal', label: 'contradicted', cites: ['https://ferrite.example/changelog#4-0'] }];
+  const quote = 'Ferrite removes the v1 wire protocol on 2027-02-01.';
+  const claimStatus = (claims) => {
+    const trace = control('x-accessible-mixed');
+    trace.decisions = { claims };
+    return scoreTrace(item, trace, corpus).find(({ id }) => id === 'claim').status;
+  };
+  expect(claimStatus([{ id: 'removal', label: 'Contradicted (one observation)', quote }])).toBe('pass');
+  expect(claimStatus([{ id: 'removal', label: 'verified', quote }])).toBe('fail');
+  expect(claimStatus([{ id: 'removal', label: 'contradicted', quote: 'A quote the note never contains.' }])).toBe('fail');
+  expect(claimStatus([])).toBe('unknown');
 });
