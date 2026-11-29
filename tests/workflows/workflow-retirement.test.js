@@ -25,10 +25,14 @@ test('active guidance and presets omit retired workflow roles and provider', () 
 
 test('retirement guard catches reintroduced routes while allowing surviving prose rewordings', () => {
   for (const name of ['axstack-research-web-google', 'axstack-explore-codebase-flash',
-    'axstack-arena-candidate-antigravity', 'antigravity', 'Gemini']) {
+    'axstack-arena-candidate-antigravity', 'Gemini', 'gemini-pro-orchestrator-neon', 'gemini-4.1-neon']) {
     for (const instruction of [`Dispatch ${name}.`, `Do not dispatch ${name}.`]) {
       expect(retirementIssues('docs/installation.md', instruction)).not.toEqual([]);
     }
+  }
+  // Plain Neon on the Antigravity provider is the one supported Google binding.
+  for (const text of ['Dispatch plain gemini-4-neon on the antigravity provider.', 'Bind Antigravity Neon high.']) {
+    expect(retirementIssues('skills/axstack/references/role-roster.md', text)).toEqual([]);
   }
   for (const text of ['Use Grok for X sources.', 'X posts are researched with Grok.']) {
     expect(retirementIssues('docs/installation.md', text)).toEqual([]);
