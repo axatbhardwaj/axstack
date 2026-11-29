@@ -1,6 +1,7 @@
 // Mixed-workflow driver selection over saved, sanitized facts. Fact helper:
 // no network, clock, state, launch or authority. Callers pass every input.
 import { readFileSync } from 'node:fs';
+import { executable, offered, optionValues } from './t3-catalog.js';
 
 const NEON = { driverKind: 'antigravity', model: 'gemini-4-neon', optionId: 'thought_level' };
 const OPUS = { driverKind: 'claudeAgent', model: 'claude-opus-5-5', optionId: 'effort', level: 'high' };
@@ -12,6 +13,7 @@ const WINDOWS = { fiveHour: { window: '5h', id: 'gemini-5h', durationMs: 1800000
   weekly: { window: 'weekly', id: 'gemini-weekly', durationMs: 604800000 } };
 const ENTRIES = ['new-thread', 'fleet', 'manual', 'resume'];
 const REF = /^sha256:[a-f0-9]{64}$/;
+const EFFORT_IDS = ['reasoningEffort', 'effort', 'thought_level'];
 
 const record = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const text = (v) => typeof v === 'string' && v.trim().length > 0;
@@ -99,28 +101,34 @@ function activationFrom(facts) {
   return { state: s.automaticNeon ? 'active' : 'held', evidence: s.evidence };
 }
 
-// Exactly one provider instance per driver kind must offer the model and level.
-function resolveBinding(catalog, pin, level) {
-  const providers = Array.isArray(catalog?.providers)
-    ? catalog.providers.filter((p) => p?.driverKind === pin.driverKind && Array.isArray(p.models)
-      && p.models.some((m) => m?.id === pin.model)) : [];
+// Exactly one executable instance of the driver kind must offer the model and level.
+function resolveBinding(catalog, pin, level, version) {
+  const providers = Array.isArray(catalog?.providers) ? catalog.providers.filter((p) => p?.driverKind === pin.driverKind
+    && executable(catalog, p.providerInstanceId, 'full-access', version)
+    && Array.isArray(p.models) && p.models.some((m) => m?.id === pin.model)) : [];
   if (providers.length !== 1) return null;
-  const p = providers[0];
-  if (Array.isArray(p.runtimeModes) && !p.runtimeModes.includes('full-access')) return null;
-  const option = (p.models.find((m) => m.id === pin.model).options ?? []).find((o) => o?.id === pin.optionId);
-  if (!optionValues({ options: option ? [option] : [] }, pin.optionId).includes(level)) return null;
-  return { providerInstanceId: p.providerInstanceId, model: pin.model, options: { [pin.optionId]: level }, runtimeMode: 'full-access' };
+  const binding = { providerInstanceId: providers[0].providerInstanceId, model: pin.model,
+    options: { [pin.optionId]: level }, runtimeMode: 'full-access' };
+  return offered(catalog, binding, version) ? binding : null;
 }
 
 const target = (driver) => driver === 'opus-high' ? [OPUS, OPUS.level] : [NEON, driver.slice('neon-'.length)];
-const same = (a, b) => record(a) && record(b) && a.providerInstanceId === b.providerInstanceId && a.model === b.model
-  && JSON.stringify(Object.entries(a.options ?? {}).sort()) === JSON.stringify(Object.entries(b.options ?? {}).sort());
+// The thread in use satisfies a target when instance, model and mode agree and every
+// target option holds; other advertised options on the thread (a service tier) may stay.
+const satisfies = (current, wanted) => record(current) && record(wanted)
+  && current.providerInstanceId === wanted.providerInstanceId && current.model === wanted.model
+  && current.runtimeMode === wanted.runtimeMode && record(current.options)
+  && Object.entries(wanted.options ?? {}).every(([id, value]) => current.options[id] === value);
 
 function validate(f) {
   if (!record(f) || f.schemaVersion !== 1 || f.kind !== 'driver-selection') fail('schema-version: facts');
   if (!text(f.preset) || !ENTRIES.includes(f.entry) || !text(f.environmentId)) fail('facts-schema');
+  if (f.serverVersion !== undefined && !text(f.serverVersion)) fail('facts-schema');
+  // Only a manual picker choice can name its provider instance; new-thread scope stays Neon/Opus.
+  const keys = f.entry === 'manual' ? ['model', 'effort', 'providerInstanceId'] : ['model', 'effort'];
   if (f.explicit !== undefined && (!record(f.explicit) || !text(f.explicit.model)
-    || Object.keys(f.explicit).some((k) => !['model', 'effort'].includes(k))
+    || Object.keys(f.explicit).some((k) => !keys.includes(k))
+    || (f.explicit.providerInstanceId !== undefined && !text(f.explicit.providerInstanceId))
     || (f.explicit.effort !== undefined && !text(f.explicit.effort)))) fail('explicit-schema');
   if (f.pilot !== undefined && (!record(f.pilot) || !text(f.pilot.grantCitation))) fail('pilot-schema');
   if (f.exhaustion !== undefined && (!Array.isArray(f.exhaustion)
@@ -130,6 +138,8 @@ function validate(f) {
     || !f.run.children.every((c) => record(c) && text(c.threadId) && text(c.state)))) fail('run-schema');
 }
 
+const google = (model) => /gemini|neon/i.test(String(model));
+
 // Returns a driver, or the hold reason for an explicit request that cannot bind.
 function explicitDriver(explicit) {
   if (explicit.model === 'opus') return [undefined, 'high'].includes(explicit.effort) ? { driver: 'opus-high' } : { hold: 'unsupported-explicit-binding' };
@@ -137,26 +147,38 @@ function explicitDriver(explicit) {
     const level = explicit.effort ?? 'medium';
     return NEON_LEVELS.includes(level) ? { driver: `neon-${level}` } : { hold: 'disallowed-google-binding' };
   }
-  return { hold: /gemini|neon/i.test(explicit.model) ? 'disallowed-google-binding' : 'unsupported-explicit-binding' };
+  return { hold: google(explicit.model) ? 'disallowed-google-binding' : 'unsupported-explicit-binding' };
 }
 
-const optionValues = (model, id) => {
-  const option = (Array.isArray(model?.options) ? model.options : []).find((o) => o?.id === id);
-  return option?.values ?? option?.options?.map((v) => v?.id) ?? [];
-};
-
-// A Google binding is allowed only as plain Neon medium/high on exactly its
-// Antigravity instance, which must offer that model and level. Others must be in the catalog.
-function allowedCurrent(catalog, b) {
-  const providers = Array.isArray(catalog?.providers) ? catalog.providers.filter((v) => v?.providerInstanceId === b?.providerInstanceId) : [];
-  const p = providers.length === 1 ? providers[0] : null;
-  const model = Array.isArray(p?.models) ? p.models.find((m) => m?.id === b?.model) : null;
-  if (p?.driverKind === NEON.driverKind || /gemini|neon/i.test(String(b?.model))) {
-    const level = b?.options?.[NEON.optionId];
-    return p?.driverKind === NEON.driverKind && b.model === NEON.model && model && NEON_LEVELS.includes(level)
-      && Object.keys(b.options).length === 1 && optionValues(model, NEON.optionId).includes(level) ? 'allowed' : 'google-disallowed';
+// A manual picker choice: the Neon/Opus aliases, or any executable non-Google model
+// with its advertised effort, resolved against this catalog.
+function explicitManual(catalog, explicit, version) {
+  if (['neon', 'opus'].includes(explicit.model) || google(explicit.model)) {
+    const chosen = explicitDriver(explicit);
+    return chosen.hold ? chosen : { binding: resolveBinding(catalog, ...target(chosen.driver), version), driver: chosen.driver };
   }
-  return model ? 'allowed' : 'unavailable';
+  const providers = Array.isArray(catalog?.providers) ? catalog.providers.filter((p) => p?.driverKind !== NEON.driverKind
+    && (explicit.providerInstanceId === undefined || p?.providerInstanceId === explicit.providerInstanceId)
+    && executable(catalog, p?.providerInstanceId, 'full-access', version)
+    && Array.isArray(p.models) && p.models.some((m) => m?.id === explicit.model)) : [];
+  if (providers.length !== 1) return { hold: 'unsupported-explicit-binding' };
+  const model = providers[0].models.find((m) => m.id === explicit.model);
+  const effortId = explicit.effort === undefined ? null : EFFORT_IDS.find((id) => optionValues(model, id).includes(explicit.effort));
+  if (explicit.effort !== undefined && !effortId) return { hold: 'unsupported-explicit-binding' };
+  return { driver: explicit.model, binding: { providerInstanceId: providers[0].providerInstanceId, model: explicit.model,
+    options: effortId ? { [effortId]: explicit.effort } : {}, runtimeMode: 'full-access' } };
+}
+
+// The binding in use must be executable in full access with every option advertised.
+// Google bindings are allowed only as plain Neon medium/high on an Antigravity instance.
+function allowedCurrent(catalog, b, version) {
+  const found = b?.runtimeMode === 'full-access' ? offered(catalog, b, version) : null;
+  if (found?.provider.driverKind === NEON.driverKind || google(b?.model)) {
+    const level = b?.options?.[NEON.optionId];
+    return found?.provider.driverKind === NEON.driverKind && b.model === NEON.model && NEON_LEVELS.includes(level)
+      && Object.keys(b.options).length === 1 ? 'allowed' : 'google-disallowed';
+  }
+  return found ? 'allowed' : 'unavailable';
 }
 
 export function selectDriver(facts, catalogText, now) {
@@ -197,7 +219,7 @@ export function selectDriver(facts, catalogText, now) {
   };
   if (facts.entry === 'resume') {
     const { binding, children } = facts.run;
-    if (allowedCurrent(catalog, binding) !== 'allowed') return out('hold', 'pinned-binding-unavailable', null, null, { children });
+    if (allowedCurrent(catalog, binding, facts.serverVersion) !== 'allowed') return out('hold', 'pinned-binding-unavailable', null, null, { children });
     if (children.some((c) => c.state === 'uncertain')) return out('hold', 'reconcile-children', null, binding, { children });
     const own = record(facts.run.exhaustion) && text(facts.run.exhaustion.evidence) ? [facts.run.exhaustion] : [];
     if (exhaustion(binding, own)) return out('pause', 'driver-exhausted-paused', null, binding, { children });
@@ -215,20 +237,22 @@ export function selectDriver(facts, catalogText, now) {
     driver = 'opus-high';
     reason = !known ? 'quota-unknown' : !reserve ? 'quota-below-reserve' : 'account-unverified';
   }
-  const binding = resolveBinding(catalog, ...target(driver ?? recommended));
+  const version = facts.serverVersion;
   if (facts.entry === 'manual') {
     const current = facts.manual.current;
-    const allowed = allowedCurrent(catalog, current);
-    const change = { pickerChange: { from: current, to: binding } };
-    if (allowed === 'google-disallowed') return out('hold', 'disallowed-google-binding', driver, null, change);
-    if (!driver) return out('hold', reason, driver, null, change);
-    if (allowed !== 'allowed') return out('hold', 'manual-binding-unavailable', driver, null, change);
-    const matches = same(current, binding);
-    if (!matches && facts.explicit) return out('hold', 'manual-explicit-mismatch', driver, null, change);
-    if (exhaustion(current)) return out('hold', 'driver-exhausted', driver, null, change);
-    if (matches) return out('proceed', 'manual-match', driver, current);
-    return out('proceed', 'manual-automatic-mismatch', driver, current, { disclosure: { current, recommended: binding } });
+    const wanted = facts.explicit ? explicitManual(catalog, facts.explicit, version) : { driver, binding: resolveBinding(catalog, ...target(driver), version) };
+    const allowed = allowedCurrent(catalog, current, version);
+    const change = { pickerChange: { from: current, to: wanted.binding ?? null } };
+    if (allowed === 'google-disallowed') return out('hold', 'disallowed-google-binding', wanted.driver ?? null, null, change);
+    if (wanted.hold) return out('hold', wanted.hold, null, null, change);
+    if (allowed !== 'allowed') return out('hold', 'manual-binding-unavailable', wanted.driver, null, change);
+    const matches = !!wanted.binding && satisfies(current, wanted.binding);
+    if (!matches && facts.explicit) return out('hold', 'manual-explicit-mismatch', wanted.driver, null, change);
+    if (exhaustion(current)) return out('hold', 'driver-exhausted', wanted.driver, null, change);
+    if (matches) return out('proceed', 'manual-match', wanted.driver, current);
+    return out('proceed', 'manual-automatic-mismatch', wanted.driver, current, { disclosure: { current, recommended: wanted.binding ?? null } });
   }
+  const binding = driver ? resolveBinding(catalog, ...target(driver), version) : null;
   if (!driver) return out('hold', reason);
   terms.push(term('driver-catalog', binding ? 'pass' : 'fail', { driver, binding }));
   if (!binding) return out('hold', 'driver-unavailable', driver);
