@@ -28,8 +28,9 @@ function fresh(role, workflow) {
 }
 
 // The original run resumes its own pending dispatch inside its own private run root, which holds
-// its run record, pinned snapshot and saved capabilities. dispatch-plan converts that record.
-function resume(role, workflow, { pending = true, requestedRole = role } = {}) {
+// its run record, pinned snapshot, saved capabilities and, as v0.89.0 saved them, the dispatch-plan
+// report and the requested native arguments. dispatch-plan joins those facts.
+function resume(role, workflow, { pending = true, requestedRole = role, requestedChange = (r) => r } = {}) {
   const f = fresh(role, workflow);
   const workspaceRoot = realpathSync(makeTempDir(`${process.env.TMPDIR ?? '/tmp'}/legacy-workspace-`));
   f.scope.workspaceRoot = workspaceRoot;
@@ -40,17 +41,24 @@ function resume(role, workflow, { pending = true, requestedRole = role } = {}) {
   const runRoot = `${workspaceRoot}/${runId}`;
   const clientRequestId = `${runId}:${role}:a1`;
   mkdirSync(`${runRoot}/evidence/a1`, { recursive: true });
-  // v0.89.0 recorded each dispatch's requested native arguments: role-labelled title, stable ID, target.
   const requested = `${runRoot}/evidence/a1/requested.json`;
-  writeFileSync(requested, JSON.stringify({ title: `${requestedRole}: ${runId} a1`, clientRequestId,
-    target: { providerInstanceId: 'grok', model: 'grok-4.7', options: [{ id: 'reasoningEffort', value: 'high' }] },
-    runtimeMode: 'full-access', isolation: 'shared' }));
+  const report = `${runRoot}/evidence/a1/plan.json`;
   writeFileSync(`${runRoot}/progress.md`, `# Run ${runId}\n\nRuntime: io + T3 0.1.5 + Axstack 0.89.0/2026-11-20T10:00Z\n`
     + `Pending: launch ${pending ? clientRequestId : 'none'}\n`);
   Object.assign(f.scope, { artifactRoot: `${runRoot}/artifacts/a1`, evidenceRoot: `${runRoot}/evidence/a1`,
     legacy: { runId, runRoot, axstackVersion: '0.89.0', workflow, roleId: role,
       rolesSnapshotDigest: digest(JSON.stringify(f.roles)), clientRequestId,
       binding: { providerInstanceId: 'grok', model: 'grok-4.7', options: { reasoningEffort: 'high' } } } });
+  // The original v0.89.0 plan report and requested arguments, fixed at the original dispatch.
+  const { selected } = recommend(f.input, NOW);
+  const { legacy: _added, ...originalScope } = f.scope;
+  const target = { providerInstanceId: 'grok', model: 'grok-4.7', options: [{ id: 'reasoningEffort', value: 'high' }],
+    environmentId: selected.environmentId, projectId: selected.projectId };
+  writeFileSync(report, JSON.stringify({ inputs: { role, roles: `${runRoot}/roles.json`,
+    capabilities: `${runRoot}/capabilities.json`, kind: 'task' }, target, runtimeMode: 'full-access',
+  artifactScope: originalScope, isolation: 'shared' }));
+  writeFileSync(requested, JSON.stringify(requestedChange({ title: `${requestedRole}: ${runId} a1`, clientRequestId,
+    target, runtimeMode: 'full-access', isolation: 'shared' })));
   // Each call saves the current snapshot and catalog inside the run root, as the original run did.
   f.run = (r = role, kind = 'task', readback, saved = recommend(f.input, NOW), legacy = true) => {
     writeFileSync(`${runRoot}/roles.json`, JSON.stringify(f.roles));
@@ -58,7 +66,7 @@ function resume(role, workflow, { pending = true, requestedRole = role } = {}) {
     const args = ['--role', r, '--roles', `${runRoot}/roles.json`, '--kind', kind,
       '--capabilities', `${runRoot}/capabilities.json`, '--fleet-input', f.save('input', f.input),
       '--recommendation', f.save('recommendation', saved), '--now', String(NOW), '--config-digest', f.input.configDigest];
-    if (legacy) args.push('--legacy-run', runRoot, '--legacy-workflow', workflow, '--legacy-dispatch', requested);
+    if (legacy) args.push('--legacy-run', runRoot, '--legacy-plan', report, '--legacy-dispatch', requested);
     if (readback) args.push('--verify', f.save('readback', readback));
     return invoke(args);
   };
@@ -104,6 +112,28 @@ test.each(cases)('legacy %s in %s holds without the original run record', (role,
   expect(result.status).toBe(2);
   expect(result.output).toBe('');
   expect(result.error).toMatch(/retired/);
+});
+
+test('a saved Research request cannot resume under another allowed workflow', () => {
+  const f = resume('axstack-research-x', 'research');
+  f.scope.workflow = 'publish';
+  f.scope.legacy.workflow = 'publish';
+  expect(recommend(f.input, NOW).selected).not.toBeNull();
+  const result = f.run();
+  expect(result.status).toBe(2);
+  expect(result.output).toBe('');
+});
+
+test.each(cases)('legacy %s in %s holds when its saved request names another project', (role, workflow) => {
+  const result = resume(role, workflow, { requestedChange: (r) => ({ ...r, target: { ...r.target, projectId: 'other' } }) }).run();
+  expect(result.status).toBe(2);
+  expect(result.output).toBe('');
+});
+
+test.each(cases)('legacy %s in %s holds when its saved task is replayed as a launch', (role, workflow) => {
+  const result = resume(role, workflow).run(role, 'launch');
+  expect(result.status).not.toBe(0);
+  expect(result.output).toBe('');
 });
 
 test.each(cases)('legacy %s in %s holds when its saved request is labelled for another role', (role, workflow) => {
