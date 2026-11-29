@@ -45,3 +45,10 @@ test('dispatch recipe covers Antigravity and legacy-only Grok dispatch', () => {
   const active = sentences(dispatch).filter((s) => /grok/i.test(s) && !legacyOnly.test(s));
   expect(active).toEqual([]);
 });
+
+test.each(['docs/workflows.md', 'docs/installation.md'])('%s explains the held mixed intake driver choice', (path) => {
+  const text = read(path).replace(/\s+/g, ' ');
+  expect(text).toContain('fleet-dispatch.md#mixed-driver-selection');
+  expect(text).toMatch(/Neon Medium[^.]*both[^.]*at least 50%[^.]*otherwise[^.]*Opus High/i);
+  expect(text).toMatch(/automatic Neon stays held until/i);
+});
