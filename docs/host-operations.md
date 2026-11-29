@@ -266,10 +266,11 @@ once and reconciles its run and host receipts.
   as `vX.Y.Z-2`. Starting with the same key returns the existing run.
 
 For a release that changes the design-matrix capability, run its shipped
-example from the skills directory in each host's install receipt. Set
-`SKILLS_DIR` to that directory.
+example from the installed skills on each host. The reinstall verifies
+`$HOME/.agents/skills` on all five hosts.
 
 ```sh
+SKILLS_DIR="$HOME/.agents/skills"
 bun --no-env-file "$SKILLS_DIR/axstack/scripts/design-matrix.js" \
   --input "$SKILLS_DIR/axstack/references/axiomatic-design.md"
 ```
