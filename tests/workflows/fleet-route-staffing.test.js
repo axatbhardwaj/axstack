@@ -6,7 +6,7 @@ import { NOW } from './fleet-route-intake-fixture.js';
 
 // worker-a: genuine io 0.1.13 catalog (instances codex/claudeAgent/antigravity).
 // worker-b: a distinct catalog with disjoint instance IDs (codex-b/claude-b/neon-b).
-// Staffing comes only from the digest-bound mixed role snapshot, resolved per host.
+// Staffing comes only from digest-bound mixed role snapshots, resolved per host.
 const ioText = readFileSync(`${import.meta.dir}/fixtures/t3-0.1.13-io-capabilities.json`, 'utf8');
 const level = (id, values) => ({ id, values });
 const disjoint = JSON.stringify({ runtimeMode: 'full-access', providers: [
@@ -31,6 +31,10 @@ function hosts({ a, b } = {}) {
     own.usage.capture.providerInstanceId = id;
     own.identity.providerInstanceId = id;
   }
+  // worker-b's own selected role snapshot pins its host-local instances explicitly;
+  // they are never inferred from its catalog.
+  const pins = { 'axstack-author': 'claude-b', 'axstack-reviewer-primary': 'codex-b', 'axstack-advisor-codex': 'codex-b' };
+  f.input.roleSnapshots = { 'env-worker-b': roleSnapshot((roles) => roles.map((r) => pins[r.id] ? { ...r, providerInstanceId: pins[r.id] } : r)) };
   return f;
 }
 
