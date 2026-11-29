@@ -8,7 +8,7 @@ import { grokRetiredIn, inside, isArtifact, isRetired, legacyFromRun, validLegac
 
 const fleetFlags = ['--recommendation', '--fleet-input', '--now', '--config-digest'];
 const driverFlags = ['--driver-facts', '--decision'];
-const legacyFlags = ['--legacy-run', '--legacy-workflow', '--client-request-id'];
+const legacyFlags = ['--legacy-run', '--legacy-workflow', '--legacy-dispatch'];
 const flags = ['--role', '--roles', '--capabilities', '--kind', '--verify', '--out', ...fleetFlags, ...driverFlags,
   ...legacyFlags];
 const nonempty = (value) => typeof value === 'string' && value.trim().length > 0;
@@ -33,7 +33,8 @@ Example: bun dispatch-plan.js --role axstack-author --roles roles.json --capabil
 --legacy-run    Original run root for a retired seat; requires the two flags below. Reads its
                 progress.md; --roles and --capabilities must be that run's saved files
 --legacy-workflow   The original workflow of that pending dispatch
---client-request-id The original pending clientRequestId, named on the run's Pending line
+--legacy-dispatch   That dispatch's saved requested native arguments in the run root, named once
+                    on its Pending line; the plan reuses their clientRequestId and title
 --help          Show all flags and exit codes
 
 Read-only inputs: reads supplied JSON, spawns adjacent resolve-models.js, writes stdout/stderr.
@@ -199,16 +200,19 @@ function legacyGrant(args, roleId, binding) {
   }
   const real = (path) => { try { return realpathSync(path); } catch { return null; } };
   const read = (path) => { try { return readFileSync(path, 'utf8'); } catch { return undefined; } };
-  const [runRoot, roles, catalog] = [args['--legacy-run'], args['--roles'], args['--capabilities']].map(real);
+  const [runRoot, roles, catalog, dispatchPath] = [args['--legacy-run'], args['--roles'], args['--capabilities'],
+    args['--legacy-dispatch']].map(real);
+  let requested = null;
+  try { requested = JSON.parse(read(dispatchPath) ?? 'null'); } catch { /* unreadable evidence holds */ }
   const record = runRoot && inside(roles, runRoot) && inside(catalog, runRoot) ? legacyFromRun({ runRoot,
     progressText: read(`${runRoot}/progress.md`), rolesText: read(roles), roleId, workflow: args['--legacy-workflow'],
-    clientRequestId: args['--client-request-id'], binding }) : null;
+    dispatchPath, requested, binding }) : null;
   if (!validLegacy(record, roleId, binding)) hold(`legacy-run: the original run record does not authorize ${roleId}`);
   const request = args['--fleet-input'] ? readJSON(args['--fleet-input'])?.request : null;
   if (isArtifact(request) && canonical(request.scope.legacy) !== canonical(record)) {
     hold('legacy-run: the converted record differs from scope.legacy');
   }
-  return record;
+  return { record, clientRequestId: record.clientRequestId, title: requested.title };
 }
 
 function plan(argv, io) {
@@ -308,7 +312,7 @@ function plan(argv, io) {
     ...(decision ? { driver: { driver: decision.driver, reason: decision.reason, activation: decision.activation,
       recommended: decision.recommended } } : {}),
     ...(fleet?.artifactScope ? { artifactScope: fleet.artifactScope, isolation: fleet.isolation } : {}),
-    ...(legacy ? { legacyRun: legacy } : {}),
+    ...(legacy ? { clientRequestId: legacy.clientRequestId, title: legacy.title, legacyRun: legacy.record } : {}),
     ...(fleet ? { fleetBinding: fleet.fleetBinding, ...(args['--kind'] === 'launch' ? fleet.destination : {}) } : {}),
     ...(args['--kind'] === 'task' && role.id === 'axstack-author' ? { isolation: 'worktree' } : {}) });
   return 0;
