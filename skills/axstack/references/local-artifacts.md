@@ -31,18 +31,26 @@ in native T3 arguments.
 ```
 
 Research, Explain and Publish permit configured research requirements/code/code-sol/
-web/web-sol/X, explore-execution/explore-execution-sol and diligence. Explain and
-Publish add explainer, explainer-review and configured UI verifiers. Full
+web/web-sol, explore-execution/explore-execution-sol and diligence. Research alone
+adds mixed Neon code/web readers; no Scout reader can enter any artifact scope.
+Explain and Publish add explainer, explainer-review and configured UI verifiers. Full
 `axstack-` role IDs must match scope.roleId in dispatch-plan. Preserve preset
 availability and provider/model/effort/options/runtime authority. Exclude
 engineering authors, code reviewers, owners and unlisted roles.
 
 Brainstorm permits only candidates Astra (`axstack-advisor-codex`), Fable 5.2
-(`axstack-advisor-claude`) and Grok (`axstack-arena-candidate-grok`), and judges
+(`axstack-advisor-claude`), Opus (`axstack-arena-candidate-opus`) and Neon
+(`axstack-arena-candidate-neon`), and judges
 Opus (`axstack-arena-judge-opus`), Fable (`axstack-escalation-fable`) and Astra
 (`axstack-arena-judge-astra`). Outputs are report-only and never grant
 implementation or spec approval. These direct arena seats exclude arbitrary
 advisers and cannot cross into research/article scopes or admit their roles.
+
+Retired Grok seats `axstack-research-x` and `axstack-arena-candidate-grok`: a
+fresh request, even with a copied old snapshot, never activates them (exit-2 hold,
+no launch). Only the original run pinned before v0.90.0 resumes its pending
+dispatch via `scope.legacy`; its receipt must carry the original clientRequestId.
+The driver checks the original run record.
 
 Candidates must remain independent with the same bounded brief and no
 cross-reading. Judges never author candidates or cross-read judges. Rung 1 has
@@ -52,7 +60,7 @@ Before dispatch the driver verifies rung, round, independence and seat
 availability. Helpers validate role scope only.
 
 Use the preset's exact provider/model/effort/full-access bindings. Apply the
-arena's fenced absence rule to optional Grok and reconcile uncertain dispatch.
+arena's absence rule to the Neon candidate and reconcile uncertain dispatch.
 Fable is the required round-1 judge when that round applies. Missing required or intentionally
 null models hold the round without substitution, even for allowlisted roles.
 
@@ -68,7 +76,7 @@ UNKNOWN archive exception gives a degraded receipt with audit uncompleted.
 | --- | --- | --- | --- |
 | research | Source roles listed above | Both auditors | Cited, bounded research; no engineering |
 | explain, publish | Source and article roles listed above | Both auditors | Exact-byte review; publication still needs authority |
-| brainstorm | Six candidate/judge seats listed above | Both auditors | Independent report-only arena and applicable rounds |
+| brainstorm | Seven candidate/judge seats listed above | Both auditors | Independent report-only arena and applicable rounds |
 | align | `axstack-advisor-codex`, `axstack-advisor-claude` | Both auditors | Pre-repository scope advice; stop before execution |
 | improve | `axstack-research-code`, `axstack-research-code-sol`, `axstack-ui-verifier`, `axstack-ui-verifier-sonnet` | Both auditors | Named nonversioned code/UI discovery only; second UI seat only under its dual-run trigger |
 | audit | `axstack-auditor`, `axstack-auditor-sol` | None; terminal audit | Standalone audit of explicit nonrepo evidence; only assigned `audit.md` is writable |
