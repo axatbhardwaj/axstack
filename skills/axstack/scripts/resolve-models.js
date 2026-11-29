@@ -11,7 +11,7 @@ function argumentsFrom(args) {
   const options = { excluded: [] };
   for (let i = 0; i < args.length; i += 2) {
     const flag = args[i];
-    if (!['--provider', '--capabilities', '--class', '--model', '--effort', '--exclude'].includes(flag)) {
+    if (!['--provider', '--capabilities', '--class', '--model', '--effort', '--exclude', '--instance'].includes(flag)) {
       throw new Error(`unexpected argument ${flag}`);
     }
     const value = args[i + 1];
@@ -29,14 +29,18 @@ function argumentsFrom(args) {
   return options;
 }
 
-function providerFrom(catalog, provider) {
+// Without an explicit pin, only the fixed canonical instance ID binds (no sibling
+// inference). An explicit pin (a run-pinned role's providerInstanceId) binds exactly
+// that instance; it must be unique and of the provider's driver kind.
+function providerFrom(catalog, provider, pin) {
   if (!Array.isArray(catalog?.providers) || catalog.providers.some((p) =>
     !p || !nonempty(p.providerInstanceId) || !nonempty(p.driverKind))) {
     throw new Error('malformed capabilities providers');
   }
-  const matches = catalog.providers.filter((p) => p.providerInstanceId === bindings[provider]);
+  const id = pin ?? bindings[provider];
+  const matches = catalog.providers.filter((p) => p.providerInstanceId === id);
   if (matches.length !== 1 || matches[0].driverKind !== bindings[provider]) {
-    throw new Error(`unknown or ambiguous provider instance ${bindings[provider]}`);
+    throw new Error(`unknown or ambiguous provider instance ${id}`);
   }
   const instance = matches[0];
   if (!Array.isArray(instance.models) || instance.models.some((model) =>
@@ -48,6 +52,11 @@ function providerFrom(catalog, provider) {
     throw new Error('malformed capabilities models or options');
   }
   return instance;
+}
+
+export function classPattern(provider, modelClass) {
+  return provider === 'codex' ? new RegExp(`^gpt-(\\d+(?:\\.\\d+)*)-${modelClass}$`)
+    : new RegExp(`^claude-${modelClass}-(\\d+-\\d+)$`);
 }
 
 /** @param {{ provider?: string, model?: string, class?: string, excluded: string[] }} options */
@@ -71,9 +80,7 @@ function modelFrom(models, options) {
   if (!['codex', 'claude'].includes(provider) || !/^[a-z]+$/.test(modelClass)) {
     throw new Error(`unsupported model class ${modelClass} for ${provider}`);
   }
-  const pattern = provider === 'codex'
-    ? new RegExp(`^gpt-(\\d+(?:\\.\\d+)*)-${modelClass}$`)
-    : new RegExp(`^claude-${modelClass}-(\\d+-\\d+)$`);
+  const pattern = classPattern(provider, modelClass);
   const candidates = models.filter((model) => pattern.test(model.id) && !excluded.includes(model.id));
   candidates.sort((a, b) => {
     const left = a.id.match(pattern)[1].split(/[.-]/).map(Number);
@@ -88,17 +95,22 @@ function modelFrom(models, options) {
   return candidates[0];
 }
 
-/** @param {{provider?: string, model?: string, class?: string, effort?: string, excluded: string[]}} options */
+/** @param {{provider?: string, model?: string, class?: string, effort?: string, instance?: string, excluded: string[]}} options */
 export function resolveModel(catalog, options) {
   const { provider, effort } = options;
   if (!Object.hasOwn(bindings, provider)) throw new Error(`unknown provider ${provider}`);
   if (provider === 'antigravity' && (options.class || options.model !== NEON.model)) {
     throw new Error(`antigravity accepts only the exact ${NEON.model} pin with no class`);
   }
-  const instance = providerFrom(catalog, provider);
+  const instance = providerFrom(catalog, provider, options.instance);
   const model = modelFrom(instance.models, options);
   if ((options.class === 'terra' || /^gpt-\d+(?:\.\d+)*-terra$/.test(model.id)) && effort !== 'high') {
     throw new Error('Terra requires exactly high effort');
+  }
+  // An explicit model supplied with its class must belong to that accepted class.
+  if (options.class && options.model && options.model !== 'null'
+    && (!['codex', 'claude'].includes(provider) || !/^[a-z]+$/.test(options.class) || !classPattern(provider, options.class).test(model.id))) {
+    throw new Error(`model ${model.id} does not match class ${options.class}`);
   }
   const effortOptions = (model.options ?? []).filter((option) => option.id === effortIds[provider]);
   if (effortOptions.length !== 1 || !optionValues(effortOptions[0])?.includes(effort)
