@@ -1,13 +1,16 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { inspectFleetReceipt } from './fleet-receipt.js';
 import { bindFleet } from './fleet-dispatch.js';
 import { canonical } from './fleet-config.js';
 import { bindIntakePlan } from './fleet-route-plan.js';
 import { selectDriver } from './driver-select.js';
+import { grokRetiredIn, inside, isArtifact, isRetired, legacyFromRun, validLegacy } from './fleet-scope.js';
 
 const fleetFlags = ['--recommendation', '--fleet-input', '--now', '--config-digest'];
 const driverFlags = ['--driver-facts', '--decision'];
-const flags = ['--role', '--roles', '--capabilities', '--kind', '--verify', '--out', ...fleetFlags, ...driverFlags];
+const legacyFlags = ['--legacy-run', '--legacy-workflow', '--client-request-id'];
+const flags = ['--role', '--roles', '--capabilities', '--kind', '--verify', '--out', ...fleetFlags, ...driverFlags,
+  ...legacyFlags];
 const nonempty = (value) => typeof value === 'string' && value.trim().length > 0;
 const help = `Usage: bun dispatch-plan.js --role <id> --roles <roles.json>
   --capabilities <saved.json> --kind task|launch
@@ -27,6 +30,10 @@ Example: bun dispatch-plan.js --role axstack-author --roles roles.json --capabil
 --config-digest Run-pinned config SHA-256; must match facts and recommendation
 --driver-facts  Saved driver-select facts for a local authorized new-thread start (launch only)
 --decision      Saved driver-select decision for those facts; replayed with --capabilities and --now
+--legacy-run    Original run root for a retired seat; requires the two flags below. Reads its
+                progress.md; --roles and --capabilities must be that run's saved files
+--legacy-workflow   The original workflow of that pending dispatch
+--client-request-id The original pending clientRequestId, named on the run's Pending line
 --help          Show all flags and exit codes
 
 Read-only inputs: reads supplied JSON, spawns adjacent resolve-models.js, writes stdout/stderr.
@@ -83,6 +90,10 @@ function argumentsFrom(args) {
   }
   for (const flag of ['--role', '--roles', '--capabilities', '--kind']) {
     if (!options[flag]) throw new Error(`expected ${flag}; pass ${flag} <value>`);
+  }
+  if (legacyFlags.some((flag) => options[flag])) {
+    for (const flag of legacyFlags) if (!options[flag]) throw new Error(`expected ${flag} for a legacy resume`);
+    if (driverFlags.some((flag) => options[flag])) throw new Error('driver decisions never resume a retired seat');
   }
   if (driverFlags.some((flag) => options[flag])) {
     for (const flag of [...driverFlags, '--now']) if (!options[flag]) throw new Error(`expected ${flag} for driver binding`);
@@ -179,6 +190,27 @@ function verify(configuration, provider, model, options, fleet) {
   } : {}) };
 }
 
+// A retired seat dispatches only for its original run: the record is converted from that run's
+// own progress.md, pinned snapshot and saved catalog, never taken from the caller.
+function legacyGrant(args, roleId, binding) {
+  if (!isRetired(roleId)) hold(`legacy-run: ${roleId} is not a retired seat`);
+  if (!args['--legacy-run']) {
+    hold(`retired role ${roleId}: only its original run pinned before v${grokRetiredIn} resumes it; pass --legacy-run`);
+  }
+  const real = (path) => { try { return realpathSync(path); } catch { return null; } };
+  const read = (path) => { try { return readFileSync(path, 'utf8'); } catch { return undefined; } };
+  const [runRoot, roles, catalog] = [args['--legacy-run'], args['--roles'], args['--capabilities']].map(real);
+  const record = runRoot && inside(roles, runRoot) && inside(catalog, runRoot) ? legacyFromRun({ runRoot,
+    progressText: read(`${runRoot}/progress.md`), rolesText: read(roles), roleId, workflow: args['--legacy-workflow'],
+    clientRequestId: args['--client-request-id'], binding }) : null;
+  if (!validLegacy(record, roleId, binding)) hold(`legacy-run: the original run record does not authorize ${roleId}`);
+  const request = args['--fleet-input'] ? readJSON(args['--fleet-input'])?.request : null;
+  if (isArtifact(request) && canonical(request.scope.legacy) !== canonical(record)) {
+    hold('legacy-run: the converted record differs from scope.legacy');
+  }
+  return record;
+}
+
 function plan(argv, io) {
   if (argv.includes('--help')) {
     io.stdout(help);
@@ -261,6 +293,8 @@ function plan(argv, io) {
   const { model, effortOption, providerInstanceId } = binding ?? resolution;
   const options = fleet?.options ?? (binding ? Object.entries(binding.options).sort(([a], [b]) => a.localeCompare(b))
     .map(([id, value]) => ({ id, value })) : effortOption ? [effortOption] : []);
+  const legacy = isRetired(role.id) || args['--legacy-run'] ? legacyGrant(args, role.id, { providerInstanceId, model,
+    options: Object.fromEntries(options.map(({ id, value }) => [id, value])) }) : null;
   if (args['--verify']) {
     const verification = verify(readJSON(args['--verify']), providerInstanceId, model, options, fleet);
     emit(verification);
@@ -274,6 +308,7 @@ function plan(argv, io) {
     ...(decision ? { driver: { driver: decision.driver, reason: decision.reason, activation: decision.activation,
       recommended: decision.recommended } } : {}),
     ...(fleet?.artifactScope ? { artifactScope: fleet.artifactScope, isolation: fleet.isolation } : {}),
+    ...(legacy ? { legacyRun: legacy } : {}),
     ...(fleet ? { fleetBinding: fleet.fleetBinding, ...(args['--kind'] === 'launch' ? fleet.destination : {}) } : {}),
     ...(args['--kind'] === 'task' && role.id === 'axstack-author' ? { isolation: 'worktree' } : {}) });
   return 0;
