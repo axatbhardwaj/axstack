@@ -28,7 +28,8 @@ function fleet(options) {
       destinationCapabilitiesDigest: input.destinations[0].capabilitiesDigest },
     thread: { threadId: 'destination-driver', projectId: 'project-worker-a', title: saved.launch.title,
       providerInstanceId: instance, model, runtimeMode: 'full-access', options, latestRunId: 'acceptance-run' },
-    recentRuns: [{ runId: 'acceptance-run', ordinal: 1, status: 'completed', startedAt: '2026-11-29T13:40:00Z' }] });
+    recentRuns: [{ runId: 'acceptance-run', ordinal: 1, status: 'completed', startedAt: '2026-11-29T13:40:00Z',
+      providerInstanceId: instance, model }] });
   return { ...s, input, saved, args, readback };
 }
 
@@ -126,7 +127,7 @@ test('local verification compares the effective thread with the decision binding
   request: { clientRequestId: 'run:driver:a1', environmentId: 'env-local', projectId: 'project-local', title: 'Driver',
     modelSelection: selection, runtimeMode: 'full-access' },
   launch: { projectId: 'project-local', threadId: 'new-driver', runId: 'run-1', status: 'running', modelSelection: selection },
-  recentRuns: [{ runId: 'run-1', ordinal: 1, status: 'running', startedAt: '2026-11-29T13:40:05Z' }] });
+  recentRuns: [{ runId: 'run-1', ordinal: 1, status: 'running', startedAt: '2026-11-29T13:40:05Z', providerInstanceId: 'antigravity', model: 'gemini-4-neon', }] });
   expect(invoke([...f.args(), '--verify', f.save('readback', thread(neon))]).status).toBe(0);
   const r = invoke([...f.args(), '--verify', f.save('readback', thread([{ id: 'thought_level', value: 'low' }]))]);
   expect(r.status).toBe(2);
