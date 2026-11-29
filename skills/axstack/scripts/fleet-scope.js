@@ -90,15 +90,6 @@ function legacyRun(request) {
     && inside(s.artifactRoot, l.runRoot) && inside(s.evidenceRoot, l.runRoot);
 }
 
-// Bind a legacy dispatch to the exact pinned roles bytes it resolves from.
-export function legacySnapshotTerm(request, rolesText) {
-  const expected = request?.scope?.legacy?.rolesSnapshotDigest;
-  if (!isArtifact(request) || expected === undefined) return { code: 'legacy-snapshot', state: 'n/a', evidence: null };
-  if (typeof rolesText !== 'string') return { code: 'legacy-snapshot', state: 'unknown', evidence: { expected } };
-  const observed = new Bun.CryptoHasher('sha256').update(rolesText).digest('hex');
-  return { code: 'legacy-snapshot', state: observed === expected ? 'pass' : 'fail', evidence: { expected, observed } };
-}
-
 export function validScope(request) {
   const s = request.scope;
   if (s === undefined) return typeof request.repositoryId === 'string' && request.repositoryId.trim().length > 0;
