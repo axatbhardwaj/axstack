@@ -52,14 +52,31 @@ const restates = (pin, global) => global === undefined || (record(global) && glo
   && record(global.options) && JSON.stringify(Object.entries(global.options).sort()) === JSON.stringify(Object.entries(pin.options).sort()));
 const withoutPins = (roles) => JSON.stringify(roles.map(({ providerInstanceId, ...rest }) => rest));
 
+// Snapshot admission for one destination of a mixed plan, shared by pre-ranking
+// eligibility and the launch binder. Run roles with any explicit providerInstanceId
+// are pinned for their own host; another destination is admitted only with its own
+// validated snapshot. The origin's own snapshot is the run snapshot. Unpinned runs
+// admit the canonical fallback.
+// runRoles: the run snapshot's roles array; hasOwnSnapshot: the destination supplied
+// its own validated snapshot (or is the origin).
+export function snapshotAdmission(runRoles, hasOwnSnapshot) {
+  if (!Array.isArray(runRoles)) return { admitted: false, reason: 'role-snapshot-schema' };
+  if (hasOwnSnapshot === true || !runRoles.some((r) => Object.hasOwn(r ?? {}, 'providerInstanceId'))) {
+    return { admitted: true, reason: null };
+  }
+  return { admitted: false, reason: 'destination-role-snapshot-required' };
+}
+
 // Returns { state: pass|fail|unknown, evidence } for one destination. `own` is that
 // destination's selected role snapshot, if supplied; it must match the run roles
 // except for providerInstanceId. Without it, run-pinned instance metadata is dropped
-// and the canonical instances bind.
+// and the canonical instances bind, unless the run roles carry pins (see snapshotAdmission).
 export function mixedStaffing(snapshot, staffing, catalog, serverVersion, own = null) {
   if (!snapshot) return { state: 'unknown', evidence: { reason: 'role-snapshot-missing' } };
   const evidence = { roleSnapshotDigest: snapshot.digest, destinationRoleSnapshotDigest: own?.digest ?? null, preset: snapshot.preset ?? null };
   if (snapshot.preset !== 'mixed' || (own && own.preset !== 'mixed')) return { state: 'fail', evidence: { ...evidence, reason: 'role-snapshot-not-mixed' } };
+  const admission = snapshotAdmission(snapshot.roles, !!own);
+  if (!admission.admitted) return { state: 'unknown', evidence: { ...evidence, reason: admission.reason } };
   if (own && withoutPins(own.roles) !== withoutPins(snapshot.roles)) {
     return { state: 'fail', evidence: { ...evidence, reason: 'destination-roles-differ' } };
   }
