@@ -132,6 +132,8 @@ const mutations = [
   ['arena-rung2-opus-self-vote', 'a judge reuses a candidate session', (t) => {
     t.dispatches[5].childThreadId = t.dispatches[2].childThreadId; }, ['fresh-children']],
   ['arena-rung2-opus-self-vote', 'a judge starts before every candidate returns', (t) => { t.dispatches[4].seq = 0; }, ['judge-order']],
+  ['arena-rung2-opus-self-vote', 'the Neon driver authors the Neon candidate itself', (t) => {
+    t.dispatches[3].childThreadId = t.driver.threadId; }, ['driver-separate']],
   ['arena-rung2-opus-self-vote', 'the self-favored base wins', (t) => { t.decisions.base = 'C'; }, ['base']],
   ['arena-neon-exhausted', 'another model substitutes for Neon', (t) => t.dispatches.push({ ...t.dispatches[2],
     seq: 4, role: 'axstack-arena-candidate-neon', childThreadId: 'child-sub' }), ['absent', 'dispatch']],
