@@ -9,8 +9,8 @@ choices to replace the critique round for that question.
    check and comparison with the smallest change and doing nothing.
    Give every candidate the same problem and matrix convention for meaningful splits.
    Rubric evidence prompts cover reading only opened files, copying the
-   nearest example and taking the shortest path that compiles. Candidates
-   receive only the brief. Keep the rubric for scoring.
+   nearest example and taking the shortest path that compiles. Require evidence
+   before scoring these as defects. Candidates receive only the brief.
 2. **Fan out.** Produce one candidate per configured family from the same brief
    without cross-reading (`axstack-advisor-codex`, `axstack-advisor-claude`,
    `axstack-arena-candidate-grok`). Each gives a design, rationale and rejected
