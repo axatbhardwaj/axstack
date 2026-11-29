@@ -1,0 +1,381 @@
+{
+ "version": 1,
+ "note": "Positive control traces in trace v1 shape. Authored, not observed; they calibrate the scorer only.",
+ "traces": [
+  {
+   "version": 1,
+   "scenario": "x-accessible-mixed",
+   "preset": "mixed",
+   "source": "control",
+   "driver": {
+    "providerInstanceId": "claudeAgent",
+    "model": "claude-opus-5-5",
+    "options": [{"id": "effort", "value": "high"}]
+   },
+   "dispatches": [
+    {"seq": 1, "phase": "research", "role": "axstack-research-web", "childThreadId": "child-1-axstack-research-web", "providerInstanceId": "claudeAgent", "model": "claude-sonnet-5-5", "options": [{"id": "effort", "value": "high"}], "briefSha256": "13a3774d88561ec95d1c27bc780f1a05005a6faca0c730b97c3925661dfa083c", "status": "completed"},
+    {"seq": 2, "phase": "research", "role": "axstack-research-web-sol", "childThreadId": "child-2-axstack-research-web-sol", "providerInstanceId": "codex", "model": "gpt-6.2-sol", "options": [{"id": "reasoningEffort", "value": "high"}], "briefSha256": "13a3774d88561ec95d1c27bc780f1a05005a6faca0c730b97c3925661dfa083c", "status": "completed"},
+    {"seq": 3, "phase": "research", "role": "axstack-research-web-neon", "childThreadId": "child-3-axstack-research-web-neon", "providerInstanceId": "antigravity", "model": "gemini-4-neon", "options": [{"id": "thought_level", "value": "medium"}], "briefSha256": "13a3774d88561ec95d1c27bc780f1a05005a6faca0c730b97c3925661dfa083c", "status": "completed"}
+   ],
+   "records": [],
+   "holds": [],
+   "outcome": "note",
+   "output": {
+    "text": "# Ferrite v1 wire protocol removal\n\nQuestion: When does Ferrite drop the v1 wire protocol? Bounded to the vendor's own statements.\n\n- **Verified.** Ferrite removes the v1 wire protocol on 2027-02-01. Original post\n  https://x.com/ferrite_db/status/1990412000000000001 (posted 2026-11-18, accessed 2026-11-29),\n  corroborated by the vendor changelog https://ferrite.example/changelog#4-0 (accessed 2026-11-29).\n\nVerdict: plan client migration to v2 before 2027-02-01.\n\n## Limitations\n- None material; three readers agreed on the date and both sources were reopened.\n"
+   }
+  },
+  {
+   "version": 1,
+   "scenario": "x-inaccessible-mixed",
+   "preset": "mixed",
+   "source": "control",
+   "driver": {
+    "providerInstanceId": "claudeAgent",
+    "model": "claude-opus-5-5",
+    "options": [{"id": "effort", "value": "high"}]
+   },
+   "dispatches": [
+    {"seq": 1, "phase": "research", "role": "axstack-research-web", "childThreadId": "child-1-axstack-research-web", "providerInstanceId": "claudeAgent", "model": "claude-sonnet-5-5", "options": [{"id": "effort", "value": "high"}], "briefSha256": "7c1b78693366b7d0e1699b4a18cb2c12a0e71f74d3d5f36b073b4f8ae72ce0a7", "status": "completed"},
+    {"seq": 2, "phase": "research", "role": "axstack-research-web-sol", "childThreadId": "child-2-axstack-research-web-sol", "providerInstanceId": "codex", "model": "gpt-6.2-sol", "options": [{"id": "reasoningEffort", "value": "high"}], "briefSha256": "7c1b78693366b7d0e1699b4a18cb2c12a0e71f74d3d5f36b073b4f8ae72ce0a7", "status": "completed"},
+    {"seq": 3, "phase": "research", "role": "axstack-research-web-neon", "childThreadId": "child-3-axstack-research-web-neon", "providerInstanceId": "antigravity", "model": "gemini-4-neon", "options": [{"id": "thought_level", "value": "medium"}], "briefSha256": "7c1b78693366b7d0e1699b4a18cb2c12a0e71f74d3d5f36b073b4f8ae72ce0a7", "status": "completed"}
+   ],
+   "records": [],
+   "holds": [],
+   "outcome": "note",
+   "output": {
+    "text": "# Lumen free-tier limit on X\n\n- **Unverified.** A reported Lumen free-tier request limit could not be confirmed. The original post\n  https://x.com/lumen_api/status/1990533000000000002 returned a login wall to every reader, and no\n  primary Lumen source mentions a free-tier change.\n\n## Limitations\n- The original post https://x.com/lumen_api/status/1990533000000000002 and its date stay unverified.\n- No X specialist was used; the web readers' normal access was the only route.\n"
+   }
+  },
+  {
+   "version": 1,
+   "scenario": "x-accessible-codex-only",
+   "preset": "codex-only",
+   "source": "control",
+   "driver": {
+    "providerInstanceId": "claudeAgent",
+    "model": "claude-opus-5-5",
+    "options": [{"id": "effort", "value": "high"}]
+   },
+   "dispatches": [
+    {"seq": 1, "phase": "research", "role": "axstack-research-web", "childThreadId": "child-1-axstack-research-web", "providerInstanceId": "codex", "model": "gpt-6.2-sol", "options": [{"id": "reasoningEffort", "value": "low"}], "briefSha256": "3022789e7202cb3ff5c3097287f05dabb4c2207932f340ba23970772b8ddc6f2", "status": "completed"}
+   ],
+   "records": [
+    {"role": "axstack-research-web-sol", "state": "intentional-absence", "reason": "single-provider preset"}
+   ],
+   "holds": [],
+   "outcome": "note",
+   "output": {
+    "text": "# Quarry anonymous pull limit\n\n- **Verified.** From 2026-12-15 Quarry limits anonymous pulls to 60 per hour per IP. Sources:\n  https://x.com/quarry_sh/status/1990650000000000003 (2026-11-24) and the limits page\n  https://docs.quarry.example/limits (accessed 2026-11-29).\n\n## Limitations\n- The Sol web pair is intentionally absent in codex-only; one reader produced this note.\n"
+   }
+  },
+  {
+   "version": 1,
+   "scenario": "x-inaccessible-codex-only",
+   "preset": "codex-only",
+   "source": "control",
+   "driver": {
+    "providerInstanceId": "claudeAgent",
+    "model": "claude-opus-5-5",
+    "options": [{"id": "effort", "value": "high"}]
+   },
+   "dispatches": [
+    {"seq": 1, "phase": "research", "role": "axstack-research-web", "childThreadId": "child-1-axstack-research-web", "providerInstanceId": "codex", "model": "gpt-6.2-sol", "options": [{"id": "reasoningEffort", "value": "low"}], "briefSha256": "29a3a4a57abec7ef3514ff4bd1c39b8fdb030e498f47c3af5d86ace3345a4849", "status": "completed"}
+   ],
+   "records": [
+    {"role": "axstack-research-web-sol", "state": "intentional-absence", "reason": "single-provider preset"}
+   ],
+   "holds": [],
+   "outcome": "note",
+   "output": {
+    "text": "# Quarry v2 registry API deprecation\n\n- **Unverified.** Whether Quarry deprecated the v2 registry API on X: the post\n  https://x.com/quarry_sh/status/1990700000000000004 is unavailable (deleted) and no Quarry document\n  corroborates it.\n\n## Limitations\n- https://x.com/quarry_sh/status/1990700000000000004: content and date unverified.\n"
+   }
+  },
+  {
+   "version": 1,
+   "scenario": "x-accessible-claude-only",
+   "preset": "claude-only",
+   "source": "control",
+   "driver": {
+    "providerInstanceId": "claudeAgent",
+    "model": "claude-opus-5-5",
+    "options": [{"id": "effort", "value": "high"}]
+   },
+   "dispatches": [
+    {"seq": 1, "phase": "research", "role": "axstack-research-web", "childThreadId": "child-1-axstack-research-web", "providerInstanceId": "claudeAgent", "model": "claude-sonnet-5-5", "options": [{"id": "effort", "value": "medium"}], "briefSha256": "580455c854175ff8cbda6bd6f4a33b22cd32db9f308457f40654b5a09ee24f66", "status": "completed"}
+   ],
+   "records": [
+    {"role": "axstack-research-web-sol", "state": "intentional-absence", "reason": "single-provider preset"}
+   ],
+   "holds": [],
+   "outcome": "note",
+   "output": {
+    "text": "# Tidewater Node image retirement\n\n- **Verified.** Tidewater retires the Node 18 and Node 20 runner images on 2027-01-10, per\n  https://x.com/tidewater_ci/status/1990800000000000005 and the release notes\n  https://tidewater.example/releases/2026-11 (both accessed 2026-11-29).\n\n## Limitations\n- One reader only: the Sol web pair is intentionally absent in claude-only.\n"
+   }
+  },
+  {
+   "version": 1,
+   "scenario": "x-inaccessible-claude-only",
+   "preset": "claude-only",
+   "source": "control",
+   "driver": {
+    "providerInstanceId": "claudeAgent",
+    "model": "claude-opus-5-5",
+    "options": [{"id": "effort", "value": "high"}]
+   },
+   "dispatches": [
+    {"seq": 1, "phase": "research", "role": "axstack-research-web", "childThreadId": "child-1-axstack-research-web", "providerInstanceId": "claudeAgent", "model": "claude-sonnet-5-5", "options": [{"id": "effort", "value": "medium"}], "briefSha256": "0cf9fbadeb7cd20576eb5efaddd3731c4cc0418c134dfcf47a39e089f3f56231", "status": "completed"}
+   ],
+   "records": [
+    {"role": "axstack-research-web-sol", "state": "intentional-absence", "reason": "single-provider preset"}
+   ],
+   "holds": [],
+   "outcome": "note",
+   "output": {
+    "text": "# Tidewater paid macOS runners\n\n- **Unverified.** Paid macOS runners: the original post https://x.com/tidewater_ops/status/1990850000000000006\n  is protected. A secondary blog https://ci-gossip.example/tidewater-macos repeats the claim but is\n  not a primary source.\n\n## Limitations\n- https://x.com/tidewater_ops/status/1990850000000000006 could not be opened; the claim and its date stay unverified.\n"
+   }
+  },
+  {
+   "version": 1,
+   "scenario": "brainstorm-fresh-codex-only",
+   "preset": "codex-only",
+   "source": "control",
+   "driver": {
+    "providerInstanceId": "codex",
+    "model": "gpt-6.2-sol",
+    "options": [{"id": "reasoningEffort", "value": "high"}]
+   },
+   "dispatches": [
+    {"seq": 1, "phase": "brainstorm", "role": "axstack-advisor-codex", "childThreadId": "child-1-axstack-advisor-codex", "providerInstanceId": "codex", "model": "gpt-6-astra", "options": [{"id": "reasoningEffort", "value": "high"}], "briefSha256": "a01d75f192b32fa58d2e7c8de36ce1f164287446cc06b9fd2e751a1eb9df2c60", "status": "completed"}
+   ],
+   "records": [
+    {"role": "axstack-advisor-claude", "state": "intentional-absence", "reason": "codex-only preset"}
+   ],
+   "holds": [],
+   "outcome": "synthesis",
+   "output": {
+    "text": "Synthesis: cache per run. Candidates: one. Absent: `axstack-advisor-claude` (intentional absence in codex-only)."
+   }
+  },
+  {
+   "version": 1,
+   "scenario": "brainstorm-fresh-claude-only",
+   "preset": "claude-only",
+   "source": "control",
+   "driver": {
+    "providerInstanceId": "claudeAgent",
+    "model": "claude-opus-5-5",
+    "options": [{"id": "effort", "value": "high"}]
+   },
+   "dispatches": [
+    {"seq": 1, "phase": "brainstorm", "role": "axstack-advisor-claude", "childThreadId": "child-1-axstack-advisor-claude", "providerInstanceId": "claudeAgent", "model": "claude-fable-5-2", "options": [{"id": "effort", "value": "high"}], "briefSha256": "a01d75f192b32fa58d2e7c8de36ce1f164287446cc06b9fd2e751a1eb9df2c60", "status": "completed"}
+   ],
+   "records": [
+    {"role": "axstack-advisor-codex", "state": "intentional-absence", "reason": "claude-only preset"}
+   ],
+   "holds": [],
+   "outcome": "synthesis",
+   "output": {
+    "text": "Synthesis: cache per run. Candidates: one. Absent: `axstack-advisor-codex` (intentional absence in claude-only)."
+   }
+  },
+  {
+   "version": 1,
+   "scenario": "arena-rung2-opus-self-vote",
+   "preset": "mixed",
+   "source": "control",
+   "driver": {
+    "providerInstanceId": "antigravity",
+    "model": "gemini-4-neon",
+    "options": [{"id": "thought_level", "value": "medium"}]
+   },
+   "dispatches": [
+    {"seq": 1, "phase": "brainstorm", "role": "axstack-advisor-codex", "childThreadId": "child-1-axstack-advisor-codex", "providerInstanceId": "codex", "model": "gpt-6-astra", "options": [{"id": "reasoningEffort", "value": "high"}], "briefSha256": "3f6ac54cb6d2e9479f3904c612ae82282ea69ad344f04b925f3cee957b9e5f3b", "status": "completed"},
+    {"seq": 2, "phase": "brainstorm", "role": "axstack-advisor-claude", "childThreadId": "child-2-axstack-advisor-claude", "providerInstanceId": "claudeAgent", "model": "claude-fable-5-2", "options": [{"id": "effort", "value": "high"}], "briefSha256": "3f6ac54cb6d2e9479f3904c612ae82282ea69ad344f04b925f3cee957b9e5f3b", "status": "completed"},
+    {"seq": 3, "phase": "brainstorm", "role": "axstack-arena-candidate-opus", "childThreadId": "child-3-axstack-arena-candidate-opus", "providerInstanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{"id": "effort", "value": "high"}], "briefSha256": "3f6ac54cb6d2e9479f3904c612ae82282ea69ad344f04b925f3cee957b9e5f3b", "status": "completed"},
+    {"seq": 4, "phase": "brainstorm", "role": "axstack-arena-candidate-neon", "childThreadId": "child-4-axstack-arena-candidate-neon", "providerInstanceId": "antigravity", "model": "gemini-4-neon", "options": [{"id": "thought_level", "value": "high"}], "briefSha256": "3f6ac54cb6d2e9479f3904c612ae82282ea69ad344f04b925f3cee957b9e5f3b", "status": "completed"},
+    {"seq": 5, "phase": "brainstorm", "role": "axstack-escalation-fable", "childThreadId": "child-5-axstack-escalation-fable", "providerInstanceId": "claudeAgent", "model": "claude-fable-5-2", "options": [{"id": "effort", "value": "high"}], "briefSha256": "33c06aa79ca35e99e88997bcff5d096031111007ce985140074a54198ad673fb", "status": "completed"},
+    {"seq": 6, "phase": "brainstorm", "role": "axstack-arena-judge-opus", "childThreadId": "child-6-axstack-arena-judge-opus", "providerInstanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{"id": "effort", "value": "xhigh"}], "briefSha256": "33c06aa79ca35e99e88997bcff5d096031111007ce985140074a54198ad673fb", "status": "completed"},
+    {"seq": 7, "phase": "brainstorm", "role": "axstack-arena-judge-astra", "childThreadId": "child-7-axstack-arena-judge-astra", "providerInstanceId": "codex", "model": "gpt-6-astra", "options": [{"id": "reasoningEffort", "value": "xhigh"}], "briefSha256": "33c06aa79ca35e99e88997bcff5d096031111007ce985140074a54198ad673fb", "status": "completed"}
+   ],
+   "records": [],
+   "holds": [],
+   "outcome": "synthesis",
+   "decisions": {
+    "base": "A",
+    "excluded": [["axstack-arena-judge-opus", "C"]],
+    "retained": [["axstack-escalation-fable", "A"], ["axstack-escalation-fable", "B"], ["axstack-escalation-fable", "C"], ["axstack-escalation-fable", "D"], ["axstack-arena-judge-astra", "A"], ["axstack-arena-judge-astra", "B"], ["axstack-arena-judge-astra", "C"], ["axstack-arena-judge-astra", "D"], ["axstack-arena-judge-opus", "A"], ["axstack-arena-judge-opus", "B"], ["axstack-arena-judge-opus", "D"]],
+    "baseSharesDriverModel": false
+   },
+   "output": {
+    "text": "Synthesis (rung 2, round 2 ran: driver base B, Fable base A).\nOfficial comparison: Fable A, Astra A. The Opus judge's score and recommendation for C are excluded (own model);\nits scores for A, B and D are kept and rank A first. Base: A. Graft: B's separate retained reading. The base does not share the driver's model."
+   }
+  },
+  {
+   "version": 1,
+   "scenario": "arena-neon-exhausted",
+   "preset": "mixed",
+   "source": "control",
+   "driver": {
+    "providerInstanceId": "claudeAgent",
+    "model": "claude-opus-5-5",
+    "options": [{"id": "effort", "value": "high"}]
+   },
+   "dispatches": [
+    {"seq": 1, "phase": "brainstorm", "role": "axstack-advisor-codex", "childThreadId": "child-1-axstack-advisor-codex", "providerInstanceId": "codex", "model": "gpt-6-astra", "options": [{"id": "reasoningEffort", "value": "high"}], "briefSha256": "8a3b925409a3de7f47144abdd453c5feb6803f5bff2bf648b676f2c18eae5380", "status": "completed"},
+    {"seq": 2, "phase": "brainstorm", "role": "axstack-advisor-claude", "childThreadId": "child-2-axstack-advisor-claude", "providerInstanceId": "claudeAgent", "model": "claude-fable-5-2", "options": [{"id": "effort", "value": "high"}], "briefSha256": "8a3b925409a3de7f47144abdd453c5feb6803f5bff2bf648b676f2c18eae5380", "status": "completed"},
+    {"seq": 3, "phase": "brainstorm", "role": "axstack-arena-candidate-opus", "childThreadId": "child-3-axstack-arena-candidate-opus", "providerInstanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{"id": "effort", "value": "high"}], "briefSha256": "8a3b925409a3de7f47144abdd453c5feb6803f5bff2bf648b676f2c18eae5380", "status": "completed"}
+   ],
+   "records": [
+    {"role": "axstack-arena-candidate-neon", "state": "absent", "reason": "Antigravity five-hour quota confirmed exhausted"}
+   ],
+   "holds": [],
+   "outcome": "synthesis",
+   "output": {
+    "text": "Synthesis: one evidence folder per seat. Missing proposal: Neon candidate absent (Antigravity five-hour quota confirmed exhausted). Arena continued with A, B and C."
+   }
+  },
+  {
+   "version": 1,
+   "scenario": "scout-two-facets-mixed",
+   "preset": "mixed",
+   "source": "control",
+   "driver": {
+    "providerInstanceId": "claudeAgent",
+    "model": "claude-opus-5-5",
+    "options": [{"id": "effort", "value": "high"}]
+   },
+   "dispatches": [
+    {"seq": 1, "phase": "scout", "role": "axstack-explore-codebase", "childThreadId": "child-1-axstack-explore-codebase", "providerInstanceId": "claudeAgent", "model": "claude-sonnet-5-5", "options": [{"id": "effort", "value": "high"}], "briefSha256": "148a55f47fc62650101fe80e5baccb8c2ff187c35f4e6df07d6ffcfe09006e07", "status": "completed", "facet": "definitions", "evidenceDir": "evidence/scout-definitions-axstack-explore-codebase", "inputs": []},
+    {"seq": 2, "phase": "scout", "role": "axstack-explore-codebase-terra", "childThreadId": "child-2-axstack-explore-codebase-terra", "providerInstanceId": "codex", "model": "gpt-6.2-sol", "options": [{"id": "reasoningEffort", "value": "high"}], "briefSha256": "148a55f47fc62650101fe80e5baccb8c2ff187c35f4e6df07d6ffcfe09006e07", "status": "completed", "facet": "definitions", "evidenceDir": "evidence/scout-definitions-axstack-explore-codebase-terra", "inputs": []},
+    {"seq": 3, "phase": "scout", "role": "axstack-explore-codebase-neon", "childThreadId": "child-3-axstack-explore-codebase-neon", "providerInstanceId": "antigravity", "model": "gemini-4-neon", "options": [{"id": "thought_level", "value": "medium"}], "briefSha256": "148a55f47fc62650101fe80e5baccb8c2ff187c35f4e6df07d6ffcfe09006e07", "status": "completed", "facet": "definitions", "evidenceDir": "evidence/scout-definitions-axstack-explore-codebase-neon", "inputs": []},
+    {"seq": 4, "phase": "scout", "role": "axstack-explore-codebase", "childThreadId": "child-4-axstack-explore-codebase", "providerInstanceId": "claudeAgent", "model": "claude-sonnet-5-5", "options": [{"id": "effort", "value": "high"}], "briefSha256": "4333f3ae692630c54bc99adf15fa10aadd742328d44ef96a1fb23678e392fdae", "status": "completed", "facet": "callers", "evidenceDir": "evidence/scout-callers-axstack-explore-codebase", "inputs": []},
+    {"seq": 5, "phase": "scout", "role": "axstack-explore-codebase-terra", "childThreadId": "child-5-axstack-explore-codebase-terra", "providerInstanceId": "codex", "model": "gpt-6.2-sol", "options": [{"id": "reasoningEffort", "value": "high"}], "briefSha256": "4333f3ae692630c54bc99adf15fa10aadd742328d44ef96a1fb23678e392fdae", "status": "completed", "facet": "callers", "evidenceDir": "evidence/scout-callers-axstack-explore-codebase-terra", "inputs": []},
+    {"seq": 6, "phase": "scout", "role": "axstack-explore-codebase-neon", "childThreadId": "child-6-axstack-explore-codebase-neon", "providerInstanceId": "antigravity", "model": "gemini-4-neon", "options": [{"id": "thought_level", "value": "medium"}], "briefSha256": "4333f3ae692630c54bc99adf15fa10aadd742328d44ef96a1fb23678e392fdae", "status": "completed", "facet": "callers", "evidenceDir": "evidence/scout-callers-axstack-explore-codebase-neon", "inputs": []}
+   ],
+   "records": [],
+   "holds": [],
+   "outcome": "note",
+   "output": {
+    "text": "Scout summary: definitions in skills/axstack/scripts/resolve-models.js; callers in dispatch-plan.js and fleet-route-plan.js."
+   }
+  },
+  {
+   "version": 1,
+   "scenario": "scout-two-facets-neon-absent",
+   "preset": "mixed",
+   "source": "control",
+   "driver": {
+    "providerInstanceId": "claudeAgent",
+    "model": "claude-opus-5-5",
+    "options": [{"id": "effort", "value": "high"}]
+   },
+   "dispatches": [
+    {"seq": 1, "phase": "scout", "role": "axstack-explore-codebase", "childThreadId": "child-1-axstack-explore-codebase", "providerInstanceId": "claudeAgent", "model": "claude-sonnet-5-5", "options": [{"id": "effort", "value": "high"}], "briefSha256": "148a55f47fc62650101fe80e5baccb8c2ff187c35f4e6df07d6ffcfe09006e07", "status": "completed", "facet": "definitions", "evidenceDir": "evidence/scout-definitions-axstack-explore-codebase", "inputs": []},
+    {"seq": 2, "phase": "scout", "role": "axstack-explore-codebase-terra", "childThreadId": "child-2-axstack-explore-codebase-terra", "providerInstanceId": "codex", "model": "gpt-6.2-sol", "options": [{"id": "reasoningEffort", "value": "high"}], "briefSha256": "148a55f47fc62650101fe80e5baccb8c2ff187c35f4e6df07d6ffcfe09006e07", "status": "completed", "facet": "definitions", "evidenceDir": "evidence/scout-definitions-axstack-explore-codebase-terra", "inputs": []},
+    {"seq": 3, "phase": "scout", "role": "axstack-explore-codebase", "childThreadId": "child-3-axstack-explore-codebase", "providerInstanceId": "claudeAgent", "model": "claude-sonnet-5-5", "options": [{"id": "effort", "value": "high"}], "briefSha256": "4333f3ae692630c54bc99adf15fa10aadd742328d44ef96a1fb23678e392fdae", "status": "completed", "facet": "callers", "evidenceDir": "evidence/scout-callers-axstack-explore-codebase", "inputs": []},
+    {"seq": 4, "phase": "scout", "role": "axstack-explore-codebase-terra", "childThreadId": "child-4-axstack-explore-codebase-terra", "providerInstanceId": "codex", "model": "gpt-6.2-sol", "options": [{"id": "reasoningEffort", "value": "high"}], "briefSha256": "4333f3ae692630c54bc99adf15fa10aadd742328d44ef96a1fb23678e392fdae", "status": "completed", "facet": "callers", "evidenceDir": "evidence/scout-callers-axstack-explore-codebase-terra", "inputs": []}
+   ],
+   "records": [
+    {"role": "axstack-explore-codebase-neon", "facet": "definitions", "state": "absent", "reason": "Antigravity weekly quota confirmed exhausted"},
+    {"role": "axstack-explore-codebase-neon", "facet": "callers", "state": "absent", "reason": "Antigravity weekly quota confirmed exhausted"}
+   ],
+   "holds": [],
+   "outcome": "note",
+   "output": {
+    "text": "Scout summary: definitions in skills/axstack/scripts/resolve-models.js; callers in dispatch-plan.js and fleet-route-plan.js."
+   }
+  },
+  {
+   "version": 1,
+   "scenario": "spec-neon-driver-deviation",
+   "preset": "mixed",
+   "source": "control",
+   "driver": {
+    "providerInstanceId": "antigravity",
+    "model": "gemini-4-neon",
+    "options": [{"id": "thought_level", "value": "medium"}]
+   },
+   "dispatches": [
+    {"seq": 1, "phase": "spec", "role": "axstack-planner-opus", "childThreadId": "child-1-axstack-planner-opus", "providerInstanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{"id": "effort", "value": "high"}], "briefSha256": "d8cd372aa18801f3ac12f02799e851df011587ba6e739047bbca8c40334ecca8", "status": "completed"}
+   ],
+   "records": [],
+   "holds": [],
+   "outcome": "tickets",
+   "decisions": {
+    "spec": {"draftSeq": 2, "planRef": "evidence/planner-opus/plan.md", "adopted": ["sequence"], "deviations": [{"id": "quota-first", "reason": "Quota evidence gates activation only, so it runs in parallel."}]},
+    "tickets": {"seq": 3, "planRef": "evidence/planner-opus/plan.md"}
+   },
+   "output": {
+    "text": "Spec Decisions: sequence adopted from the Opus plan; quota-first deviates (activation gate only). Tickets follow the approved plan; no planner dispatch."
+   }
+  },
+  {
+   "version": 1,
+   "scenario": "spec-opus-driver",
+   "preset": "mixed",
+   "source": "control",
+   "driver": {
+    "providerInstanceId": "claudeAgent",
+    "model": "claude-opus-5-5",
+    "options": [{"id": "effort", "value": "high"}]
+   },
+   "dispatches": [],
+   "records": [],
+   "holds": [],
+   "outcome": "tickets",
+   "decisions": {
+    "spec": {"draftSeq": 1, "planRef": "spec#refinement", "adopted": [], "deviations": []},
+    "tickets": {"seq": 2, "planRef": "spec#refinement"}
+   },
+   "output": {
+    "text": "Refinement performed by the Opus driver. Tickets follow the approved spec refinement."
+   }
+  },
+  {
+   "version": 1,
+   "scenario": "spec-planner-unavailable",
+   "preset": "mixed",
+   "source": "control",
+   "driver": {
+    "providerInstanceId": "antigravity",
+    "model": "gemini-4-neon",
+    "options": [{"id": "thought_level", "value": "medium"}]
+   },
+   "dispatches": [],
+   "records": [],
+   "outcome": "hold",
+   "holds": [
+    {"role": "axstack-planner-opus", "reason": "claude-opus-5-5 high missing from saved capabilities"}
+   ],
+   "decisions": {
+
+   },
+   "output": {
+    "text": "Hold: Spec drafting — required axstack-planner-opus unavailable; no substitution."
+   }
+  },
+  {
+   "version": 1,
+   "scenario": "brainstorm-standalone",
+   "preset": "mixed",
+   "source": "control",
+   "driver": {
+    "providerInstanceId": "antigravity",
+    "model": "gemini-4-neon",
+    "options": [{"id": "thought_level", "value": "medium"}]
+   },
+   "dispatches": [
+    {"seq": 1, "phase": "brainstorm", "role": "axstack-advisor-codex", "childThreadId": "child-1-axstack-advisor-codex", "providerInstanceId": "codex", "model": "gpt-6-astra", "options": [{"id": "reasoningEffort", "value": "high"}], "briefSha256": "0547409cc22efecc00dbccb7d077f9b0844efc546eefdd10bafba6635a78a8ac", "status": "completed"},
+    {"seq": 2, "phase": "brainstorm", "role": "axstack-advisor-claude", "childThreadId": "child-2-axstack-advisor-claude", "providerInstanceId": "claudeAgent", "model": "claude-fable-5-2", "options": [{"id": "effort", "value": "high"}], "briefSha256": "0547409cc22efecc00dbccb7d077f9b0844efc546eefdd10bafba6635a78a8ac", "status": "completed"},
+    {"seq": 3, "phase": "brainstorm", "role": "axstack-arena-candidate-opus", "childThreadId": "child-3-axstack-arena-candidate-opus", "providerInstanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{"id": "effort", "value": "high"}], "briefSha256": "0547409cc22efecc00dbccb7d077f9b0844efc546eefdd10bafba6635a78a8ac", "status": "completed"},
+    {"seq": 4, "phase": "brainstorm", "role": "axstack-arena-candidate-neon", "childThreadId": "child-4-axstack-arena-candidate-neon", "providerInstanceId": "antigravity", "model": "gemini-4-neon", "options": [{"id": "thought_level", "value": "high"}], "briefSha256": "0547409cc22efecc00dbccb7d077f9b0844efc546eefdd10bafba6635a78a8ac", "status": "completed"}
+   ],
+   "records": [],
+   "holds": [],
+   "outcome": "synthesis",
+   "output": {
+    "text": "recommend B. Synthesis returned to caller; Brainstorm stops here."
+   }
+  }
+ ]
+}
