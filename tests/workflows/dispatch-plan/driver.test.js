@@ -18,7 +18,9 @@ function fleet(options) {
   const capabilities = `${s.dir}/catalog.json`;
   writeFileSync(capabilities, input.nativeDestinations['env-worker-a'].capabilities.valueText);
   const saved = planIntake(input, NOW);
-  const args = () => ['--role', 'axstack-owner', '--roles', s.save('roles', s.roles), '--capabilities', capabilities,
+  // A mixed plan launches only with its run-pinned role snapshot bytes.
+  writeFileSync(`${s.dir}/pinned-roles.json`, input.roleSnapshot.text);
+  const args = () => ['--role', 'axstack-owner', '--roles', `${s.dir}/pinned-roles.json`, '--capabilities', capabilities,
     '--kind', 'launch', '--fleet-input', s.save('input', input), '--recommendation', s.save('plan', saved),
     '--now', String(NOW), '--config-digest', input.configDigest];
   const readback = (instance, model, options) => ({ environmentId: 'env-worker-a', projectId: 'project-worker-a',
