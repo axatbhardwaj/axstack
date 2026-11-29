@@ -1,37 +1,8 @@
 import { expect, test } from 'bun:test';
 import { planIntake } from '../../skills/axstack/scripts/fleet-route-plan.js';
-import { catalog, observation } from './driver-select-fixture.js';
+import { catalog } from './driver-select-fixture.js';
+import { driverFixture, neon, opus, sha } from './fleet-route-driver-fixture.js';
 import { intakeFixture, NOW } from './fleet-route-intake-fixture.js';
-
-const sha = (v) => new Bun.CryptoHasher('sha256').update(v).digest('hex');
-const neon = { providerInstanceId: 'antigravity', model: 'gemini-4-neon', options: { thought_level: 'medium' }, runtimeMode: 'full-access' };
-const opus = { providerInstanceId: 'claudeAgent', model: 'claude-opus-5-5', options: { effort: 'high' }, runtimeMode: 'full-access' };
-
-// Two eligible worker hosts; each carries only its own account-bound reading.
-// Fixture readings are captured relative to the fleet fixture clock.
-export function driverFixture({ a = [0.8, 0.8], b = [0.2, 0.2], automaticNeon = true } = {}) {
-  const f = intakeFixture();
-  if (automaticNeon !== null) f.config.driverSelection = { automaticNeon, evidence: 'fixture://driver-proof' };
-  f.input.staffing = { author: { providerInstanceId: 'codex', model: 'gpt-6.2-sol' },
-    reviewer: { providerInstanceId: 'claudeAgent', model: 'claude-opus-5-5' }, advisers: [] };
-  const valueText = JSON.stringify(catalog());
-  for (const d of f.input.destinations) {
-    d.capabilitiesDigest = sha(valueText);
-    f.input.nativeDestinations[d.environmentId].capabilities.valueText = valueText;
-  }
-  const at = (environmentId, [fiveHour, weekly]) => {
-    const o = observation({ fiveHour, weekly, environmentId, capturedAt: NOW - 1000 });
-    for (const bucket of o.usage.payload.command.data.groups[0].buckets) {
-      bucket.reset_time = new Date(NOW + (bucket.window === '5h' ? 3600000 : 86400000)).toISOString();
-    }
-    return o;
-  };
-  f.input.driverSelection = { preset: 'mixed',
-    destinations: { 'env-worker-a': at('env-worker-a', a), 'env-worker-b': at('env-worker-b', b) } };
-  f.only = (...hosts) => { for (const h of f.config.hosts) if (!hosts.includes(h.id)) f.input.exclusions.hosts[h.id] = 'fixture: two-host case'; };
-  f.only('worker-a', 'worker-b');
-  return f;
-}
 
 const plan = (f) => planIntake(f.bind(), NOW);
 
