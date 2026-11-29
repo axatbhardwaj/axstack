@@ -23,9 +23,14 @@ const NEW_SEATS = {
   'axstack-explore-codebase-neon-high': neon('high'),
 };
 const prior = priorAvailable();
-// A shallow checkout lacks the prior release; the skip names the missing input.
+const missing = `prior release ${PRIOR.version} (${PRIOR.commit}) is absent from Git history`;
+// Locally a shallow checkout reports a skip; CI must fetch full history and fails loudly without it.
 const gated = test.skipIf(!prior);
-if (!prior) console.warn(`neon-upgrade-rollback: prior release ${PRIOR.version} (${PRIOR.commit}) unavailable`);
+if (!prior && Bun.env.CI) {
+  test('CI checkout includes the prior release for upgrade and rollback acceptance', () => {
+    throw new Error(`${missing}; set fetch-depth: 0 on actions/checkout`);
+  });
+} else if (!prior) console.warn(`neon-upgrade-rollback: skipped; ${missing}`);
 
 const ids = (text) => JSON.parse(text).roles.map((role) => role.id);
 const snapshotOf = (h, name, text) => h.save(`${name}.json`, text);
