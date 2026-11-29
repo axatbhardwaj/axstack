@@ -194,7 +194,7 @@ test('scorer CLI prints readable results and keeps helper exit codes', () => {
   bad.decisions.base = 'C';
   const failed = run('--corpus', corpusPath, '--trace', write('bad.json', bad));
   expect(failed.exitCode).toBe(0);
-  expect(failed.stdout.toString()).toMatch(/\n {2}fail {2}base {6}expected A, observed C\n/);
+  expect(failed.stdout.toString()).toMatch(/\n {2}fail {2}base {6}observer-supplied: expected A, observed C\n/);
   const partial = control('spec-opus-driver');
   delete partial.driver;
   expect(run('--corpus', corpusPath, '--trace', write('partial.json', partial)).exitCode).toBe(2);
