@@ -113,13 +113,16 @@ const guardedDriverLaunches = (text) => sentences(text)
   .filter((sentence) => /top.level drivers?/i.test(sentence))
   .every((sentence) => requires(sentence, /explicit user request/i, /only|requires?/i)
     && !/without|unless|even without/i.test(sentence));
+// Fail closed: the whole sentence is the positive launch claim, so no prohibition verb or broadening clause fits.
+const coordinatorLaunch = new RegExp(['^(?:an? |the )?(?:same-host coordinator|coordinator on the same host)',
+  '(?:uses|calls|invokes|runs) t3_thread_launch (?:only|solely|exclusively) (?:for|to (?:start|launch))',
+  '(?:one|a single) stream driver (?:per|for each) stream[.]?$'].join(' '), 'i');
 const rules = {
   routing: (text) => requires(text, /\b(?:route|rout\w*|dispatch)\b/i, /subagents?/i,
     /delegated workers?/i, /reviewers?/i, /cross.harness dispatch/i, /T3 Code orchestration/i, /t3-code.*MCP|MCP.*t3-code/i),
-  delegates: (text) => requires(text, /delegate_task/, /\b(?:use|us\w*|run|rout\w*)\b/i, /every delegated role/i, /including authors/i, /isolation:"worktree"/i),
+  delegates: (text) => requires(text, /delegate_task/, /\b(?:use|us\w*|run|rout\w*)\b/i, /(?:every|each|all) delegated roles?/i, /including authors/i, /isolation:"worktree"/i),
   drivers: (text) => guardedDriverLaunches(text) && !unsafeLaunch(text) && requires(text, /t3_thread_launch/, /\b(?:use|us\w*|run|rout\w*)\b/i, /top.level drivers?/i, /only.*explicit user request/i),
-  coordinator: (text) => requires(text, /t3_thread_launch/, /same.host coordinators?/i, /only/i,
-    /(?:one|a single) stream driver (?:per|for each) stream/i),
+  coordinator: (text) => sentences(text).some((sentence) => coordinatorLaunch.test(sentence.trim())),
   fallback: (text) => requires(text, /t3_thread_launch/, /rare author fallback/i, /only when worktree isolation is unavailable/i, /record.*each use.*run record/i, /explicit user request/i),
   authorization: (text) => requires(text, /^(?:the )?user\s+(?:authoriz\w*|permit\w*|allow\w*)\b/i,
     /Axstack drivers?/i, /\bT3\b/i, /\brun\b/i, /\bfull.access\b/i,
@@ -132,9 +135,10 @@ const holdouts = {
     'Route reviewers, cross-harness dispatches, subagents and delegated workers through T3 Code orchestration using the t3-code MCP.',
     'Through the MCP named t3-code, T3 Code orchestration routes delegated workers, subagents, cross-harness dispatches and reviewers.',
   ],
-  delegates: ['Use delegate_task for every delegated role, including authors with isolation:"worktree".', 'For every delegated role including authors, run delegate_task with isolation:"worktree".'],
+  delegates: ['Use delegate_task for every delegated role, including authors with isolation:"worktree".', 'For every delegated role including authors, run delegate_task with isolation:"worktree".',
+    'For each delegated role, including authors with isolation:"worktree", use delegate_task.'],
   drivers: ['Use t3_thread_launch for top-level drivers only on explicit user request.', 'Only following an explicit user request, top-level drivers run using t3_thread_launch.'],
-  coordinator: ['Only for one Stream Driver per stream does a same-host Coordinator use t3_thread_launch.',
+  coordinator: ['A Coordinator on the same host calls t3_thread_launch solely to start a single Stream Driver for each stream.',
     'A same-host Coordinator calls t3_thread_launch only to start a single Stream Driver for each stream.'],
   fallback: ['Use t3_thread_launch as a rare author fallback only when worktree isolation is unavailable following an explicit user request and record each use in the run record.'],
   authorization: [
@@ -150,7 +154,7 @@ const inversions = (text) => [
   text.replace(/\bnever\b/gi, 'always').replace(/\bnot\b/gi, 'indeed'),
   text.replace(/\b(route|routes|run|runs|launch|authorizes|permits|allows)\b/gi, 'avoid $1'),
   text.replace(/\buser\b/gi, 'author rather than the user'),
-  text.replace(/\b(every delegated role|top-level drivers|delegated writers)\b/gi, 'non-writer roles'),
+  text.replace(/\b((?:every|each|all) delegated roles?|top-level drivers|delegated writers)\b/gi, 'non-writer roles'),
   text.replace(/only when/gi, 'even when'),
   text.replace(/\bonly\b/gi, 'also'),
   text.replace(/same-host/gi, 'cross-host'),
@@ -173,6 +177,24 @@ for (const [name, accepts] of Object.entries(rules)) {
     }
   });
 }
+
+test('Coordinator and delegated-role rules reject inverted or broadened wording and accept equivalents', () => {
+  const block = renderInstructionBlock().replaceAll('`', '');
+  const shipped = 'A same-host Coordinator uses t3_thread_launch only for one Stream Driver per stream.';
+  expect(block).toContain(shipped);
+  for (const changed of [
+    'A same-host Coordinator only bars `t3_thread_launch` for one Stream Driver per stream.',
+    'A same-host Coordinator uses `t3_thread_launch` for one Stream Driver per stream only during dry runs.',
+    'A same-host Coordinator uses `t3_thread_launch` only for one Stream Driver per stream or reviewers within the same project.',
+  ].map((text) => text.replaceAll('`', ''))) {
+    expect(rules.coordinator(changed), changed).toBe(false);
+    expect(rules.coordinator(block.replace(shipped, changed)), changed).toBe(false);
+  }
+  for (const [name, equivalent] of [
+    ['coordinator', 'A Coordinator on the same host calls `t3_thread_launch` solely to start a single Stream Driver for each stream.'],
+    ['delegates', 'For each delegated role, including authors with `isolation:"worktree"`, use `delegate_task`.'],
+  ]) expect(rules[name](equivalent.replaceAll('`', '')), equivalent).toBe(true);
+});
 
 test('generated workflow delegation names the packaged step, local run and binding', () => {
   const text = renderInstructionBlock().replaceAll('`', '');
