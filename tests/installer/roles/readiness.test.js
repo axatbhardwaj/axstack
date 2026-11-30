@@ -391,3 +391,15 @@ test('readiness validates the Claude failover image of each Antigravity Claude s
     gaps: ['failover image: invalid bundle roles: model must be a non-empty string or explicit null'],
   });
 });
+
+test('failover image reports a gap it shares with primary readiness', () => {
+  const gap = 'mixed reviewer pair must use two distinct model families';
+  const result = assessRoleReadiness([
+    agClaude('axstack-research-web'),
+    { id: 'axstack-reviewer-primary', name: 'P', provider: 'codex', modelClass: 'sol' },
+    { id: 'axstack-reviewer-secondary', name: 'S', provider: 'codex', modelClass: 'luna' },
+  ], 'mixed');
+  expect(result.ready).toBe(false);
+  expect(result.gaps).toContain(gap);
+  expect(result.gaps).toContain(`failover image: ${gap}`);
+});
