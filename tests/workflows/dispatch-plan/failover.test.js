@@ -1,0 +1,342 @@
+// FLV-1.1/2/3/4 repo admission and TIR-2 coordinator guard over the live io 0.1.13 captures.
+import { expect, test } from 'bun:test';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import * as dispatchPlan from '../../../skills/axstack/scripts/dispatch-plan.js';
+import { invoke } from './fixtures.js';
+import { HOUR, IO_ENVIRONMENT_SHA256, IO_READBACK_SHA256, ioEnvironmentText, ioReadbackText, MODEL, OPT_SUCC,
+  report, repoFailover, SIGNATURES, sha, states, TERM_CODES } from './failover-fixture.js';
+import { held, IO_CATALOG_SHA256 } from './io-fixture.js';
+
+const evaluate = (facts, options) => dispatchPlan.evaluateFailover(facts, options);
+const state = (facts, code, signatures = SIGNATURES) => states(evaluate(facts, { quotaSignatures: signatures }).terms)[code];
+
+test('the io environment and claudeAgent readback fixtures are the verbatim live 0.1.13 captures', () => {
+  expect(sha(ioEnvironmentText)).toBe(IO_ENVIRONMENT_SHA256);
+  expect(sha(ioReadbackText)).toBe(IO_READBACK_SHA256);
+  expect(JSON.parse(ioEnvironmentText).serverVersion).toBe('0.1.13');
+});
+
+test('production quota signatures are empty and the CLI holds exhaustion-class unknown with no target', () => {
+  expect(dispatchPlan.QUOTA_SIGNATURES).toEqual([]);
+  const f = repoFailover();
+  const out = `${f.dir}/admission.json`;
+  const result = f.admit(['--out', out]);
+  expect(result.status, result.error).toBe(2);
+  const saved = report(out);
+  expect(saved.target).toBeUndefined();
+  expect(saved.pool).toBeUndefined();
+  expect(saved.terms.map((t) => t.code)).toEqual(TERM_CODES);
+  expect(saved.terms.filter((t) => t.state !== 'pass').map((t) => [t.code, t.state])).toEqual([['exhaustion-class', 'unknown']]);
+});
+
+test('the evaluator defaults to the production signatures and an empty list stays unknown', () => {
+  const f = repoFailover();
+  expect(states(evaluate(f.facts()).terms)['exhaustion-class']).toBe('unknown');
+  const result = evaluate(f.facts(), { quotaSignatures: [] });
+  expect(states(result.terms)['exhaustion-class']).toBe('unknown');
+  expect(result.target).toBeUndefined();
+  expect(result.pool).toBeUndefined();
+});
+
+test('an injected quota signature passes 10/10 on the live io catalog and emits the claudeAgent target', () => {
+  const f = repoFailover();
+  const result = evaluate(f.facts(), { quotaSignatures: SIGNATURES });
+  expect(result.terms.map((t) => [t.code, t.state])).toEqual(TERM_CODES.map((code) => [code, 'pass']));
+  expect(result.target).toEqual({ providerInstanceId: 'claudeAgent', model: MODEL, options: OPT_SUCC });
+  expect(result.pool).toEqual({ requested: 'antigravity', effective: 'claudeAgent', reason: 'quota',
+    dispatchKey: f.dk, scopeKind: 'repo', environmentId: f.environment.environmentId, serverVersion: '0.1.13',
+    capabilitiesDigest: IO_CATALOG_SHA256, projectId: f.projectId, sourceAttemptId: 'a1', sourceTaskId: 'task-a1',
+    sourceChildThreadId: 'child-a1', nativeFailureMs: f.nfm, firstSendDeadlineMs: f.nfm + HOUR,
+    successorKey: f.sk, expectedTitle: f.e.expectedTitle, nextEvidenceRoot: `${f.orer}/failover-${sha(f.sk)}`,
+    evidence: result.terms });
+});
+
+test.each([
+  ['quota signature on error text', [{ field: 'error', equals: 'Quota exceeded for this model' }], {}, 'pass'],
+  ['unmatched error', SIGNATURES, { code: 'INTERNAL', error: 'boom' }, 'unknown'],
+  ['missing error and code', SIGNATURES, { code: undefined, error: undefined }, 'unknown'],
+  ['auth', SIGNATURES, { error: 'authentication token expired' }, 'fail'],
+  ['timeout', SIGNATURES, { error: 'request timed out' }, 'fail'],
+  ['refusal', SIGNATURES, { error: 'the model refused the request' }, 'fail'],
+  ['permission', SIGNATURES, { code: 'PERMISSION_DENIED', error: undefined }, 'fail'],
+  ['malformed signature field', [{ field: 'message', equals: 'RESOURCE_EXHAUSTED' }], {}, 'unknown'],
+])('exhaustion-class: %s', (_, signatures, change, expected) => {
+  const f = repoFailover();
+  Object.assign(f.e.failedAttempt.taskStatus, change);
+  expect(state(f.facts(), 'exhaustion-class', signatures)).toBe(expected);
+});
+
+test.each([[-1, 'fail'], [0, 'pass'], [HOUR, 'pass'], [HOUR + 1, 'fail']])('primary clock --at = NFM + (%d) is %s', (delta, expected) => {
+  const f = repoFailover();
+  expect(state({ ...f.facts(), at: f.nfm + delta }, 'exhaustion-fresh')).toBe(expected);
+});
+
+test('the CLI admits the primary clock boundary and rejects an expired failover', () => {
+  const f = repoFailover();
+  const fresh = `${f.dir}/fresh.json`;
+  const late = `${f.dir}/late.json`;
+  expect(f.admit(['--out', fresh], f.nfm + HOUR).status).toBe(2);
+  expect(states(report(fresh).terms)['exhaustion-fresh']).toBe('pass');
+  expect(f.admit(['--out', late], f.nfm + HOUR + 1).status).toBe(2);
+  expect(states(report(late).terms)['exhaustion-fresh']).toBe('fail');
+});
+
+test.each([
+  ['missing native failure time', (e) => { delete e.failedAttempt.taskStatus.completedAt; delete e.failedAttempt.threadRead.recentRuns[0].completedAt; }, 'unknown'],
+  ['conflicting native failure times', (e) => { e.failedAttempt.threadRead.recentRuns[0].completedAt = '2026-11-30T08:00:01.000Z'; }, 'fail'],
+  ['run-only failure time', (e) => { delete e.failedAttempt.taskStatus.completedAt; }, 'pass'],
+  ['failedAt alias', (e) => { const ts = e.failedAttempt.taskStatus; ts.failedAt = ts.completedAt; delete ts.completedAt; }, 'pass'],
+])('exhaustion-fresh: %s', (_, change, expected) => {
+  const f = repoFailover();
+  change(f.e);
+  expect(state(f.facts(), 'exhaustion-fresh')).toBe(expected);
+});
+
+test.each([
+  ['an intent-stage record', (f) => { f.ar.stage = 'intent'; }, 'fail'],
+  ['an exhaustion for another dispatch key', (f) => { f.e.dispatchKey = 'run-1:axstack-research-code:task-8'; }, 'fail'],
+  ['an exhaustion for another role', (f) => { f.e.roleId = 'axstack-research-web'; }, 'fail'],
+  ['an exhaustion for another run', (f) => { f.e.runId = 'run-9'; }, 'fail'],
+  ['another submitted task', (f) => { f.ar.submittedTaskId = 'task-x'; }, 'fail'],
+  ['another submitted child thread', (f) => { f.ar.submittedChildThreadId = 'child-x'; }, 'fail'],
+  ['another submitted child run', (f) => { f.ar.submittedChildRunId = 'run-x'; }, 'fail'],
+  ['a failed thread in another project', (f) => { f.e.failedAttempt.threadRead.thread.projectId = 'other'; }, 'fail'],
+  ['a missing failed thread project', (f) => { delete f.e.failedAttempt.threadRead.thread.projectId; }, 'unknown'],
+  ['a wrong host', (f) => { f.ar.environmentId = 'env-other'; }, 'fail'],
+  ['a wrong server version', (f) => { f.ar.serverVersion = '0.1.5'; }, 'fail'],
+  ['a successor title equal to the primary title', (f) => { f.e.expectedTitle = f.ar.expectedTitle; }, 'fail'],
+  ['a missing successor title', (f) => { delete f.e.expectedTitle; }, 'unknown'],
+])('exhaustion-run holds on %s', (_, change, expected) => {
+  const f = repoFailover();
+  change(f);
+  expect(state(f.facts(), 'exhaustion-run')).toBe(expected);
+});
+
+test('an intent-stage attempt record holds the CLI with no target', () => {
+  const f = repoFailover();
+  f.ar.stage = 'intent';
+  const out = `${f.dir}/intent.json`;
+  expect(f.admit(['--out', out]).status).toBe(2);
+  expect(states(report(out).terms)['exhaustion-run']).toBe('fail');
+  expect(report(out).target).toBeUndefined();
+});
+
+test.each([
+  ['task status on another model', (fa) => { fa.taskStatus.model = 'claude-opus-5-5'; }, 'fail'],
+  ['task status on claudeAgent', (fa) => { fa.taskStatus.providerInstanceId = 'claudeAgent'; }, 'fail'],
+  ['thread read on another model', (fa) => { fa.threadRead.thread.model = 'gemini-4-neon'; }, 'fail'],
+  ['thread read for another child', (fa) => { fa.threadRead.thread.threadId = 'child-x'; }, 'fail'],
+  ['thread config on another instance', (fa) => { fa.threadConfig.result.modelSelection.instanceId = 'claudeAgent'; }, 'fail'],
+  ['another thought level', (fa) => { fa.taskStatus.options = [{ id: 'thought_level', value: 'medium' }]; }, 'fail'],
+  ['no returned thought level', (fa) => { delete fa.taskStatus.options; }, 'unknown'],
+  ['no thread read', (fa) => { delete fa.threadRead; }, 'unknown'],
+])('exhaustion-binding holds on %s', (_, change, expected) => {
+  const f = repoFailover();
+  change(f.e.failedAttempt);
+  expect(state(f.facts(), 'exhaustion-binding')).toBe(expected);
+});
+
+test.each([
+  ['a completed task', (fa) => { fa.taskStatus.status = 'completed'; }, 'fail'],
+  ['pending child runs', (fa) => { fa.taskStatus.hasPendingChildRuns = true; }, 'fail'],
+  ['an active run', (fa) => { fa.threadRead.thread.activeRunId = 'run-x'; }, 'fail'],
+  ['a running recent run', (fa) => { fa.threadRead.recentRuns.push({ runId: 'run-b', status: 'running' }); }, 'fail'],
+  ['unreturned pending child runs', (fa) => { delete fa.taskStatus.hasPendingChildRuns; }, 'unknown'],
+  ['an error terminal status', (fa) => { fa.taskStatus.status = 'error'; }, 'pass'],
+])('exhaustion-attempt holds on %s', (_, change, expected) => {
+  const f = repoFailover();
+  change(f.e.failedAttempt);
+  expect(state(f.facts(), 'exhaustion-attempt')).toBe(expected);
+});
+
+test.each([
+  ['a prior claudeAgent attempt', (e) => { e.attempts.unshift({ attemptId: 'a0', taskId: 'task-a0', providerInstanceId: 'claudeAgent', model: MODEL, status: 'failed' }); e.successorKey = e.successorKey.replace(/a2$/, 'a3'); }, 'fail'],
+  ['an active attempt', (e) => { e.attempts.push({ attemptId: 'a2', taskId: 'task-a2', providerInstanceId: 'antigravity', model: MODEL, status: 'running' }); e.successorKey = e.successorKey.replace(/a2$/, 'a3'); }, 'fail'],
+  ['an incomplete lineage', (e) => { e.lineageComplete = false; }, 'unknown'],
+  ['an empty lineage', (e) => { e.attempts = []; }, 'unknown'],
+  ['a lineage without the failed attempt', (e) => { e.attempts[0].attemptId = 'a9'; }, 'fail'],
+  ['a skipped successor ordinal', (e) => { e.successorKey = e.successorKey.replace(/a2$/, 'a3'); }, 'fail'],
+])('single-hop holds on %s', (_, change, expected) => {
+  const f = repoFailover();
+  change(f.e);
+  expect(state(f.facts(), 'single-hop')).toBe(expected);
+});
+
+const claudeAgent = (facts) => facts.catalog.providers.find((p) => p.providerInstanceId === 'claudeAgent');
+test.each([
+  ['an unobserved 0.2.0 host with omitted runtimeModes', (facts) => { facts.environment = { ...facts.environment, serverVersion: '0.2.0' }; facts.attemptRecord.serverVersion = '0.2.0'; }, 'unknown'],
+  ['explicit runtimeModes without full-access', (facts) => { claudeAgent(facts).runtimeModes = ['approval-required']; }, 'fail'],
+  ['a claudeAgent that cannot run child tasks', (facts) => { claudeAgent(facts).canRunChildTask = false; }, 'fail'],
+  ['claudeAgent constraints', (facts) => { claudeAgent(facts).constraints = ['disabled']; }, 'fail'],
+  ['a non-full-access catalog', (facts) => { facts.catalog.runtimeMode = 'approval-required'; }, 'fail'],
+  ['an unresolved successor', (facts) => { facts.resolution = null; }, 'fail'],
+  ['a different resolved model', (facts) => { facts.resolution = { ...facts.resolution, model: 'claude-opus-5-5' }; }, 'fail'],
+])('parity-model holds on %s', (_, change, expected) => {
+  const facts = repoFailover().facts();
+  change(facts);
+  expect(state(facts, 'parity-model')).toBe(expected);
+});
+
+test.each([
+  ['a different successor effort', (facts) => { facts.resolution = { ...facts.resolution, effortOption: { id: 'effort', value: 'medium' } }; }],
+  ['an extra fastMode on the primary', (facts) => { facts.exhaustion.failedAttempt.taskStatus.options.push({ id: 'fastMode', value: false }); }],
+  ['a duplicated primary option', (facts) => { facts.exhaustion.failedAttempt.taskStatus.options.push({ id: 'thought_level', value: 'high' }); }],
+])('parity-effort fails on %s', (_, change) => {
+  const facts = repoFailover().facts();
+  change(facts);
+  expect(state(facts, 'parity-effort')).toBe('fail');
+});
+
+test('role-failover requires an allowlisted Antigravity Claude seat with failover claude', () => {
+  const f = repoFailover();
+  const { failover: _, ...plain } = f.facts().role;
+  expect(state({ ...f.facts(), role: plain }, 'role-failover')).toBe('fail');
+  expect(state({ ...f.facts(), role: { ...f.facts().role, id: 'axstack-research-code-neon' } }, 'role-failover')).toBe('fail');
+});
+
+test('a shipped pre-flip Claude research row never fails over', () => {
+  const f = repoFailover();
+  f.replace(f.id, { provider: 'claude', modelClass: 'sonnet', modeId: 'bypassPermissions', thinkingOptionId: 'high' });
+  const result = f.admit();
+  expect(result.status).toBe(2);
+  expect(result.output).not.toContain('"target"');
+});
+
+test.each([
+  ['a non-SHA-256 next root', (f) => { f.e.nextEvidenceRoot = `${f.orer}/failover-${f.sk.replaceAll(':', '-')}`; }, 'fail'],
+  ['a next root outside the run evidence root', (f) => { f.e.nextEvidenceRoot = `${f.dir}/elsewhere/failover-${sha(f.sk)}`; }, 'fail'],
+  ['a failed root outside the run evidence root', (f) => { f.ar.ownedEvidenceRoot = f.e.failedAttempt.evidenceRoot = `${f.dir}/a1`; }, 'fail'],
+  ['a failed root that is not the owned root', (f) => { f.e.failedAttempt.evidenceRoot = `${f.orer}/a9`; }, 'fail'],
+  ['a dot-dot failed root', (f) => { f.ar.ownedEvidenceRoot = f.e.failedAttempt.evidenceRoot = `${f.orer}/x/../a1`; }, 'fail'],
+  ['a relative next root', (f) => { f.e.nextEvidenceRoot = `failover-${sha(f.sk)}`; }, 'fail'],
+  ['a missing next root', (f) => { delete f.e.nextEvidenceRoot; }, 'unknown'],
+  ['a missing run evidence root', (f) => { delete f.ar.ownedRunEvidenceRoot; }, 'unknown'],
+  ['a prior attempt inside the next root', (f) => { f.e.attempts[0].evidenceRoot = `${f.e.nextEvidenceRoot}/a1`; }, 'fail'],
+  ['an occupied next root', (f) => { mkdirSync(f.e.nextEvidenceRoot, { recursive: true }); writeFileSync(`${f.e.nextEvidenceRoot}/x`, 'x'); }, 'fail'],
+  ['an empty next root', (f) => { mkdirSync(f.e.nextEvidenceRoot, { recursive: true }); }, 'pass'],
+])('artifact-isolation (repo) holds on %s', (_, change, expected) => {
+  const f = repoFailover();
+  change(f);
+  expect(state(f.facts(), 'artifact-isolation')).toBe(expected);
+});
+
+test('punctuation-distinct successor keys hand off two distinct SHA-256 evidence directories', () => {
+  const roots = ['run-1:axstack-research-code:task/7', 'run-1:axstack-research-code:task_7'].map((dk) => {
+    const f = repoFailover();
+    const sk = `${dk}:a2`;
+    Object.assign(f.ar, { dispatchKey: dk, primaryClientRequestId: `${dk}:a1` });
+    Object.assign(f.e, { dispatchKey: dk, successorKey: sk, expectedTitle: `Research: ${sk}`,
+      nextEvidenceRoot: `${f.orer}/failover-${sha(sk)}` });
+    const result = evaluate({ ...f.facts(), dispatchKey: dk }, { quotaSignatures: SIGNATURES });
+    expect(result.terms.filter((t) => t.state !== 'pass')).toEqual([]);
+    expect(result.pool.nextEvidenceRoot).toBe(f.e.nextEvidenceRoot);
+    return result.pool.nextEvidenceRoot.slice(f.orer.length + 1);
+  });
+  expect(roots[0]).not.toBe(roots[1]);
+  for (const root of roots) expect(root).toMatch(/^failover-[a-f0-9]{64}$/);
+});
+
+test.each([
+  ['--pool'], ['--attempt-record'], ['--exhaustion'], ['--at'], ['--dispatch-key'],
+])('admission without %s is a usage error', (flag) => {
+  const f = repoFailover();
+  const args = f.poolArgs();
+  const index = args.indexOf(flag);
+  args.splice(index, 2);
+  const result = f.run(f.id, 'task', [...args, '--environment', f.environmentPath]);
+  expect(result.status, result.error).toBe(1);
+  expect(result.output).toBe('');
+});
+
+test.each([
+  ['an unknown pool mode', ['--pool', 'spillover']],
+  ['a negative --at', ['--at', '-1']],
+  ['a fractional --at', ['--at', '1.5']],
+  ['a non-numeric --at', ['--at', 'now']],
+])('admission with %s is a usage error', (_, change) => {
+  const f = repoFailover();
+  const args = f.poolArgs();
+  args[args.indexOf(change[0]) + 1] = change[1];
+  const result = f.run(f.id, 'task', [...args, '--environment', f.environmentPath]);
+  expect(result.status, result.error).toBe(1);
+});
+
+test.each([
+  ['--failover-receipt', ['--failover-receipt', 'admission.json']],
+  ['--verify', ['--verify', 'reads.json']],
+  ['--submission', ['--submission', 'submission.json']],
+])('admission excludes split verification flag %s', (_, extra) => {
+  const result = repoFailover().admit(extra);
+  expect(result.status, result.error).toBe(1);
+});
+
+test('a dispatch key without pool admission or a failover receipt is a usage error', () => {
+  const f = repoFailover();
+  expect(f.run(f.id, 'task', ['--dispatch-key', f.dk]).status).toBe(1);
+  expect(f.run(f.id, 'task', ['--environment', f.environmentPath]).status).toBe(1);
+});
+
+test('admission is task-only', () => {
+  const f = repoFailover();
+  held(f.run(f.id, 'launch', [...f.poolArgs(), '--environment', f.environmentPath]), 'failover-task-only');
+});
+
+test('repo admission requires the host environment read', () => {
+  const f = repoFailover();
+  held(f.run(f.id, 'task', f.poolArgs()), 'environment-required');
+});
+
+test.each([
+  ['a placement recommendation', ['--recommendation', 'r.json', '--fleet-input', 'i.json', '--now', '1', '--config-digest', 'a'.repeat(64)]],
+  ['a lone recommendation', ['--recommendation', 'r.json']],
+  ['a source recommendation', ['--source-recommendation', 's.json']],
+  ['a config digest', ['--config-digest', 'a'.repeat(64)]],
+])('repo admission rejects %s', (_, extra) => {
+  held(repoFailover().admit(extra), 'repo-mode-no-fleet-inputs');
+});
+
+test('a successor model missing from the base catalog holds without a target', () => {
+  const f = repoFailover();
+  f.catalog((data) => {
+    const provider = data.providers.find((p) => p.providerInstanceId === 'claudeAgent');
+    provider.models = provider.models.filter((m) => m.id !== MODEL);
+  });
+  const result = f.admit();
+  expect(result.status).toBe(2);
+  expect(result.output).toBe('');
+  expect(result.error).toContain(`missing requested model ${MODEL}`);
+});
+
+test.each(['axstack-research-requirements', 'axstack-research-code', 'axstack-research-web'])(
+  'a coordinator may fail over repo Research seat %s', (id) => {
+    const f = repoFailover(id);
+    const out = `${f.dir}/coordinator.json`;
+    const result = f.admit(['--caller', 'coordinator', '--out', out]);
+    expect(result.status, result.error).toBe(2);
+    expect(states(report(out).terms)['exhaustion-class']).toBe('unknown');
+    const success = evaluate(f.facts(), { quotaSignatures: SIGNATURES });
+    expect(success.terms.every((t) => t.state === 'pass')).toBe(true);
+  });
+
+test.each([
+  ['the explainer', 'axstack-explainer', 'task'],
+  ['a Neon triage seat', 'axstack-research-code-neon', 'task'],
+  ['an advisor', 'axstack-advisor-claude', 'task'],
+  ['a launch', 'axstack-research-code', 'launch'],
+])('a coordinator never fails over %s', (_, id, kind) => {
+  const f = repoFailover();
+  held(f.run(id, kind, [...f.poolArgs(), '--environment', f.environmentPath, '--caller', 'coordinator']),
+    'tier-coordinator-no-failover');
+});
+
+test('--help documents every failover flag, input and exit code', () => {
+  const { output, status } = invoke(['--help']);
+  expect(status).toBe(0);
+  for (const flag of ['--pool', '--attempt-record', '--exhaustion', '--at', '--dispatch-key', '--environment',
+    '--source-recommendation', '--failover-receipt', '--submission', '--expected-admission-digest']) {
+    expect(output).toMatch(new RegExp(`^${flag} `, 'm'));
+  }
+  for (const code of ['tier-coordinator-no-failover', 'environment-required', 'repo-mode-no-fleet-inputs',
+    'failover-task-only', ...TERM_CODES]) expect(output).toContain(code);
+  expect(output).toContain('Exit codes: 0 ok, 1 error, 2 hold');
+});
