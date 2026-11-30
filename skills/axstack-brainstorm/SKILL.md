@@ -28,3 +28,4 @@ Return `recommend | revise | reject | unresolved` with the
 `Open`, plus base, criterion scores, grafts, dropouts and completed judge rounds.
 Return proposed questions to the caller, who owns preferences, next steps and
 approval. Keep open blockers unresolved.
+Standalone Brainstorm ends at synthesis and dispatches no planner.

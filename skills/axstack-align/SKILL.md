@@ -49,7 +49,7 @@ substantial; apply routing's existing size reassessment rule.
    gaps, and map which decisions unlock others. When a fact needed for the
    frontier is not derivable from the local repo or docs by ordinary reading,
    dispatch `axstack-research` branches through T3 `delegate_task` by source type:
-   requirements, code, web, and, once configured, X. Give one owner per branch,
+   requirements, code and web. Give one owner per branch,
    use cross-harness routes where the roles allow, and require a cited note per
    the research skill's source standards. The driver folds verified claims into
    the frontier and records the receipts. Ordinary reading stays in-chat; a

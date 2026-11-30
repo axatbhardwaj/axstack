@@ -258,12 +258,11 @@ The complete bundle is validated before writes:
 - bundle and destination symlink/escape checks pass;
 - each preset is a real JSON file with version 1, a non-empty `roles` array,
   the filename's selected identity supplied by the caller, and the same role-ID
-  set as its peers;
-- every role has valid preserved fields; `axstack-research-x` and the Grok
-  arena candidate explicitly permit `model: null`;
-  in each single-provider preset, the unavailable adviser and round-2 seat
-  explicitly permit `model: null`, as do the X research route
-  and the Grok arena candidate;
+  set as its peers (except for the mixed Scout counterpart and mixed-only Opus/Neon seats);
+- every role has valid preserved fields; in each single-provider preset, the
+  unavailable adviser and round-2 seat explicitly permit `model: null`;
+- no preset carries the retired `axstack-research-x` or
+  `axstack-arena-candidate-grok` seat;
 - obsolete runtime configuration flags fail before mutation with migration
   guidance.
 
@@ -313,10 +312,13 @@ The paired seats run independently on one brief and the driver reconciles
 their findings.
 
 The mixed checker uses the Claude Sonnet class at low effort, resolved from
-saved capabilities. Mixed `axstack-research-x` uses `grok` with
-`model: null`; T3 resolves its exact model from the first entry for that provider
-in saved capabilities. The single-provider presets configure the checker and
-keep X research as an intentional absence. Their
+saved capabilities. Mixed Neon seats (`axstack-research-web-neon`,
+`axstack-research-code-neon`, `axstack-explore-codebase-neon`, their `-high`
+variants and `axstack-arena-candidate-neon`) bind the exact Antigravity
+`gemini-4-neon` model with `thought_level` `medium` or `high`, alongside the
+mixed Opus author, planner and arena candidate (`claude-opus-5-5`, high).
+Single-provider presets configure the checker and never ship the mixed-only
+Opus or Neon seats. Their
 unavailable adviser and round-2 seat remain explicit same-provider
 `model: null` roles, which do not make installation unready;
 Align and Spec still hold until both Codex and Claude advisers can return independent
@@ -326,11 +328,11 @@ if invoked, needs Opus and Astra; a required seat that is unavailable
 holds that round. The current chat drives on whatever
 model runs it; no preset carries a driver role. Every other missing, invalid, unsupported, or unavailable role value holds only
 the affected work. Run helper examples below from trusted cwd `/`, resolving
-`<installed-axstack>` in the installed skill tree. Codex and Claude class resolution
+`<installed-axstack>` in the installed skill tree. Model resolution
 reads the saved T3 capabilities catalog below; missing or malformed catalogs hold.
 
 ```text
-bun --no-env-file <installed-axstack>/scripts/resolve-models.js --provider <codex|claude|grok> --capabilities <saved-json> <--class <class>|--model <id|null>> --effort <level> [--exclude <id>]
+bun --no-env-file <installed-axstack>/scripts/resolve-models.js --provider <codex|claude|grok|antigravity> --capabilities <saved-json> <--class <class>|--model <id|null>> --effort <level> [--exclude <id>]
 ```
 
 `--class` resolves a class; `--model` selects an exact ID or an explicitly

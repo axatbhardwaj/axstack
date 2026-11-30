@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { recommend } from '../../skills/axstack/scripts/fleet-route.js';
 import { NOW } from './fleet-route-fixture.js';
 import { article } from './fleet-artifact-fixture.js';
-import { reportWorkflows } from './fleet-report-matrix-fixture.js';
+import { reportWorkflows, retired, scouts } from './fleet-report-matrix-fixture.js';
 
 function report(workflow, role) {
   const f = article();
@@ -21,7 +21,7 @@ for (const [workflow, roles] of Object.entries(reportWorkflows)) {
   });
   const unrelated = [...new Set(Object.values(reportWorkflows).flat())].filter((role) => !roles.includes(role));
   test.each([...unrelated, 'axstack-owner', 'axstack-author', 'axstack-reviewer-primary',
-    'axstack-checker', 'axstack-explore-codebase', 'axstack-advisor-custom'])(
+    'axstack-checker', 'axstack-planner-opus', 'axstack-advisor-custom', ...retired, ...scouts])(
     `${workflow} rejects unrelated seat %s`, (role) => {
       expect(() => recommend(report(workflow, role).input, NOW)).toThrow('request-schema');
     });

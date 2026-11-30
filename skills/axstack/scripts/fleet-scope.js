@@ -1,13 +1,15 @@
 // Explicit artifact authority, separate from repository engineering authority.
 const sourceRoles = ['axstack-research-requirements', 'axstack-research-code', 'axstack-research-code-sol',
   'axstack-explore-execution', 'axstack-explore-execution-sol',
-  'axstack-research-web', 'axstack-research-web-sol', 'axstack-research-x', 'axstack-diligence'];
+  'axstack-research-web', 'axstack-research-web-sol', 'axstack-diligence'];
+const neonResearchRoles = ['axstack-research-code-neon', 'axstack-research-code-neon-high',
+  'axstack-research-web-neon', 'axstack-research-web-neon-high'];
 const articleRoles = ['axstack-explainer', 'axstack-explainer-review', 'axstack-ui-verifier', 'axstack-ui-verifier-sonnet'];
-const brainstormRoles = ['axstack-advisor-codex', 'axstack-advisor-claude', 'axstack-arena-candidate-grok',
-  'axstack-arena-judge-opus', 'axstack-escalation-fable', 'axstack-arena-judge-astra'];
+const brainstormRoles = ['axstack-advisor-codex', 'axstack-advisor-claude', 'axstack-arena-candidate-opus',
+  'axstack-arena-candidate-neon', 'axstack-arena-judge-opus', 'axstack-escalation-fable', 'axstack-arena-judge-astra'];
 const auditRoles = ['axstack-auditor', 'axstack-auditor-sol'];
 const workflowRoles = {
-  research: [...sourceRoles, ...auditRoles],
+  research: [...sourceRoles, ...neonResearchRoles, ...auditRoles],
   explain: [...sourceRoles, ...articleRoles, ...auditRoles],
   publish: [...sourceRoles, ...articleRoles, ...auditRoles],
   brainstorm: [...brainstormRoles, ...auditRoles],

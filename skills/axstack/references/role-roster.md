@@ -15,7 +15,7 @@ This changes no configured seat, source independence or exact-byte review duty.
 Engineering authors and code reviewers cannot acquire this artifact authority.
 
 - Chat drives (no role ID); `axstack-owner` owns one PR and
-  `axstack-author` exclusively writes each isolated package or integration candidate.
+  `axstack-author` (Opus high in mixed) exclusively writes each isolated package or integration candidate.
   A PR can assemble multiple packages with one combined-branch integration writer.
   For own PRs, automatic merge is the default under the
   [watch predicate](../../axstack-watch/SKILL.md#5-state-readiness-precisely).
@@ -34,7 +34,8 @@ Engineering authors and code reviewers cannot acquire this artifact authority.
   | `claude-only` | `claude/opus` | `axstack-reviewer-secondary` (`claude/sonnet` medium) |
 - `axstack-advisor-codex` (Astra high in mixed/codex-only) and
   `axstack-advisor-claude` (Fable 5.2 high in mixed/claude-only) advise and author candidates;
-  `axstack-arena-candidate-grok` adds a family.
+  Mixed adds `axstack-arena-candidate-opus` (Opus high, required), `axstack-arena-candidate-neon`
+  (Neon high) and the report-only Spec planner `axstack-planner-opus` (Opus high).
   `axstack-escalation-fable` judges round 1; `axstack-arena-judge-opus`/`axstack-arena-judge-astra` judge round 2.
   Fable escalation starts at high effort in mixed/claude-only.
   High-stakes/trigger: fresh [contract](contracts.md) session.
@@ -64,6 +65,9 @@ Engineering authors and code reviewers cannot acquire this artifact authority.
   `axstack-research-code`/`axstack-research-web`/
   `axstack-explore-execution`:
   `claude/sonnet` high in mixed and medium in claude-only.
+- `axstack-research-web-neon`/`axstack-research-code-neon`/`axstack-explore-codebase-neon`:
+  Neon medium in mixed, with `-high` variants for hard briefs.
+  Single-provider presets never request mixed Opus or Neon seats.
 - `axstack-auditor`: `claude/sonnet` high in mixed, resolved from saved
   capabilities without an exact model pin. `claude/sonnet` medium in claude-only;
   `codex/luna` xhigh in codex-only. Missing model or effort holds without substitution.
@@ -84,8 +88,8 @@ Engineering authors and code reviewers cannot acquire this artifact authority.
   Sol high in mixed, independently on the same bounded brief without
   cross-reading, with driver reconciliation per claim. The `-sol` web seat is
   intentionally absent in both single-provider presets; use the base seat alone.
-- Optional seats: `axstack-arena-candidate-grok`,
-  `axstack-research-x`, `axstack-checker`, `axstack-research-code-sol`,
+- Optional seats: `axstack-arena-candidate-neon`, the Neon readers,
+  `axstack-checker`, `axstack-research-code-sol`,
   `axstack-research-web-sol`,
   `axstack-explore-execution-sol`, `axstack-auditor-sol`.
   Always dispatch optional seats when configured and available, except research
@@ -95,7 +99,8 @@ Engineering authors and code reviewers cannot acquire this artifact authority.
   launch failure, trust/login prompt, or prompt block makes one absent:
   fence the attempt, record `absent (<reason>)`, name it once in the next
   read-back, and skip it without a relay or substitution. An uncertain
-  dispatch is reconciled, not called absent. A sized mixed research fan-out
+  dispatch is reconciled, not called absent. Confirmed exhaustion also makes a
+  Neon seat absent. A sized mixed research fan-out
   requires dispatched branches spanning at least two different providers;
   otherwise hold that research fan-out. Same-binding package, integration and
   independent-PR authors are exempt from the blanket mixed fanout floor.

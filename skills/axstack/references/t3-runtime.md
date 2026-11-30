@@ -63,8 +63,8 @@ An unavailable provider, model, role, mode or effort must hold that role with
 no substitution. Auth, quota, timeout and rejection do not select an alternative.
 Intentional absent seats remain recorded absences; availability is runtime proof.
 
-Grok's CLI requires ≥1.0.13.
-Advertising Grok alone does not prove that its CLI runs.
+New workflows and routine host readiness need no Grok CLI.
+Neon binds only plain `gemini-4-neon` on T3 `antigravity` with `thought_level` `medium` or `high`.
 
 No OpenCode role enters this migration.
 

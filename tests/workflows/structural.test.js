@@ -223,9 +223,9 @@ test('structural: host operations records current setup requirements', () => {
   expect(installation).toContain('0.1.0');
   expect(host).toContain('t3 serve --tailscale-serve');
   expect(host).toContain('t3 pair');
+  expect(host).toMatch(/new workflows need no Grok CLI/i);
   for (const [concepts, holdout] of [
     [[/hosts/i, /can delete author worktrees/i, /merge/i, /storageCleanup\.worktreeOnMerge/], 'Hosts can delete author worktrees at merge using storageCleanup.worktreeOnMerge.'],
-    [[/Grok CLI/i, /(?:>=|≥)1\.0\.13/], 'Grok CLI must be >=1.0.13.'],
   ]) {
     const accepts = (text) => requires(text, ...concepts);
     expect(accepts(host)).toBe(true);

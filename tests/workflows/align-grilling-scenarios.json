@@ -75,7 +75,7 @@
       "expected": [
         "Classify Rung 2 using the existing ADR test and enter the arena",
         "Frame a rubric for the design question and keep the user decision checkpoint",
-        "Fan out independent Astra, Fable 5.2, and Grok candidates from one brief without cross-reading; two judges score anonymized labels against the driver-tailored rubric"
+        "Fan out independent Astra, Fable 5.2, Opus and Neon candidates from one brief without cross-reading; two judges score anonymized labels against the driver-tailored rubric"
       ]
     },
     {
@@ -95,16 +95,16 @@
       ]
     },
     {
-      "id": "arena-grok-unavailable",
+      "id": "arena-neon-unavailable",
       "input": {
         "change": "Hard-to-reverse persisted data model choice",
         "preset": "mixed",
-        "seat": "Grok candidate",
-        "launch": "T3 refused the configured seat"
+        "seat": "Neon candidate",
+        "launch": "Neon quota confirmed exhausted"
       },
       "expected": [
-        "Fence the failed Grok attempt and record absent (T3 refused launch)",
-        "Name the absence once in the next read-back; continue with available candidates without relay or substitution",
+        "Name the missing Neon proposal and its reason in the synthesis",
+        "Continue with the required Codex, Claude and Opus candidates without relay or substitution",
         "Keep Codex and Claude in this mixed fan-out; reconcile uncertain dispatches natively before treating them as absent"
       ]
     },

@@ -17,6 +17,13 @@ function retirementIssues(path, text) {
   }).map(({ reason }) => reason);
 }
 
+// An exception whose text left its file no longer protects anything; retire it with the code.
+test('every retirement exception still names text present in its file', () => {
+  const stale = retired.flatMap(({ exceptions }) => exceptions)
+    .filter(({ path, text }) => !readFileSync(`${root}/${path}`, 'utf8').includes(text));
+  expect(stale).toEqual([]);
+});
+
 test('active guidance and presets omit retired workflow roles and provider', () => {
   for (const path of paths) {
     expect(retirementIssues(path, readFileSync(`${root}/${path}`, 'utf8')), path).toEqual([]);
@@ -25,10 +32,13 @@ test('active guidance and presets omit retired workflow roles and provider', () 
 
 test('retirement guard catches reintroduced routes while allowing surviving prose rewordings', () => {
   for (const name of ['axstack-research-web-google', 'axstack-explore-codebase-flash',
-    'axstack-arena-candidate-antigravity', 'antigravity', 'Gemini']) {
+    'axstack-arena-candidate-antigravity', 'Gemini', 'gemini-pro-orchestrator-neon', 'gemini-4.1-neon']) {
     for (const instruction of [`Dispatch ${name}.`, `Do not dispatch ${name}.`]) {
       expect(retirementIssues('docs/installation.md', instruction)).not.toEqual([]);
     }
+  }
+  for (const text of ['Dispatch plain gemini-4-neon on the antigravity provider.', 'Bind Antigravity Neon high.']) {
+    expect(retirementIssues('skills/axstack/references/role-roster.md', text)).toEqual([]);
   }
   for (const text of ['Use Grok for X sources.', 'X posts are researched with Grok.']) {
     expect(retirementIssues('docs/installation.md', text)).toEqual([]);
