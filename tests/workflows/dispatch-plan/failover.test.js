@@ -1,6 +1,6 @@
 // FLV-1.1/2/3/4 repo admission and TIR-2 coordinator guard over the live io 0.1.13 captures.
 import { expect, test } from 'bun:test';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import * as dispatchPlan from '../../../skills/axstack/scripts/dispatch-plan.js';
 import { invoke } from './fixtures.js';
 import { HOUR, IO_ENVIRONMENT_SHA256, IO_READBACK_SHA256, ioEnvironmentText, ioReadbackText, MODEL, OPT_SUCC,
@@ -340,3 +340,95 @@ test('--help documents every failover flag, input and exit code', () => {
     'failover-task-only', ...TERM_CODES]) expect(output).toContain(code);
   expect(output).toContain('Exit codes: 0 ok, 1 error, 2 hold');
 });
+
+// Round-1 repairs: a gate passes only on identified, unambiguous evidence (H1, M1, M2, M3, M4).
+const noTarget = (facts) => expect(evaluate(facts, { quotaSignatures: SIGNATURES }).target).toBeUndefined();
+const prior = (row) => (e) => { e.attempts.unshift(row); e.successorKey = e.successorKey.replace(/a2$/, 'a3'); };
+test.each([
+  ['a prior row without a provider', prior({ attemptId: 'a0', taskId: 'task-a0', model: MODEL, status: 'failed' }), 'unknown'],
+  ['a prior row without an attempt ID', prior({ taskId: 'task-a0', providerInstanceId: 'antigravity', model: MODEL, status: 'failed' }), 'unknown'],
+  ['a failed attempt and its row without attempt IDs', (e) => { delete e.failedAttempt.attemptId; delete e.attempts[0].attemptId; }, 'unknown'],
+  ['an empty failed attempt ID', (e) => { e.failedAttempt.attemptId = ''; e.attempts[0].attemptId = ''; }, 'unknown'],
+  ['duplicate lineage attempt IDs', (e) => { e.attempts.push({ ...e.attempts[0], taskId: 'task-a1b' }); e.successorKey = e.successorKey.replace(/a2$/, 'a3'); }, 'fail'],
+  ['a prior row without a status', prior({ attemptId: 'a0', taskId: 'task-a0', providerInstanceId: 'antigravity', model: MODEL }), 'unknown'],
+])('single-hop never passes on %s', (_, change, expected) => {
+  const f = repoFailover();
+  change(f.e);
+  expect(state(f.facts(), 'single-hop')).toBe(expected);
+  noTarget(f.facts());
+});
+
+const primaryRun = (f) => f.e.failedAttempt.threadRead.recentRuns;
+test.each([
+  ['a native completed row for the submitted failed run', (f) => { primaryRun(f)[0].status = 'completed'; }, 'exhaustion-attempt', 'fail'],
+  ['an empty recentRuns with a known submitted run', (f) => { primaryRun(f).length = 0; }, 'exhaustion-attempt', 'unknown'],
+  ['recentRuns without the submitted run', (f) => { primaryRun(f)[0].runId = 'run-other'; }, 'exhaustion-attempt', 'unknown'],
+  ['duplicate contradictory submitted run rows', (f) => { primaryRun(f).push({ ...primaryRun(f)[0], status: 'completed' }); }, 'exhaustion-attempt', 'fail'],
+  ['a submitted run row without a status', (f) => { delete primaryRun(f)[0].status; }, 'exhaustion-attempt', 'unknown'],
+  ['no submitted run identity', (f) => { delete f.e.failedAttempt.taskStatus.childRunId; delete f.ar.submittedChildRunId; }, 'exhaustion-attempt', 'unknown'],
+  ['an unproved run with a task-only failure time', (f) => { primaryRun(f).length = 0; }, 'exhaustion-fresh', 'unknown'],
+  ['an absent primary title', (f) => { delete f.ar.expectedTitle; }, 'exhaustion-run', 'unknown'],
+  ['an absent primary client request ID', (f) => { delete f.ar.primaryClientRequestId; }, 'exhaustion-run', 'unknown'],
+  ['a primary client request ID equal to the successor key', (f) => { f.ar.primaryClientRequestId = f.sk; }, 'exhaustion-run', 'fail'],
+  ['a primary client request ID for another dispatch', (f) => { f.ar.primaryClientRequestId = 'run-9:axstack-research-code:task-7:a1'; }, 'exhaustion-run', 'fail'],
+  ['a task status for another client request', (f) => { f.e.failedAttempt.taskStatus.clientRequestId = 'other'; }, 'exhaustion-run', 'fail'],
+  ['a local-artifact attempt record evaluated as repo', (f) => { f.ar.scopeKind = 'local-artifact'; }, 'exhaustion-run', 'fail'],
+])('primary run proof holds on %s', (_, change, code, expected) => {
+  const f = repoFailover();
+  change(f);
+  expect(state(f.facts(), code)).toBe(expected);
+  noTarget(f.facts());
+});
+
+test('a task-only failure time still counts once the submitted run row is proved', () => {
+  const f = repoFailover();
+  delete primaryRun(f)[0].completedAt;
+  expect(evaluate(f.facts(), { quotaSignatures: SIGNATURES }).terms.every((t) => t.state === 'pass')).toBe(true);
+});
+
+const primaryThread = (f) => f.e.failedAttempt.threadRead.thread;
+test.each([
+  ['thread-only options with an extra fastMode', (f) => { delete f.e.failedAttempt.taskStatus.options; primaryThread(f).options = [{ id: 'thought_level', value: 'high' }, { id: 'fastMode', value: false }]; }],
+  ['duplicate conflicting thread thought_level entries', (f) => { primaryThread(f).options = [{ id: 'thought_level', value: 'high' }, { id: 'thought_level', value: 'low' }]; }],
+  ['a thread option map with an extra ultracode', (f) => { primaryThread(f).options = { thought_level: 'high', ultracode: false }; }],
+])('exhaustion-binding requires every populated option map to be exact: %s', (_, change) => {
+  const f = repoFailover();
+  change(f);
+  expect(state(f.facts(), 'exhaustion-binding')).toBe('fail');
+  expect(state(f.facts(), 'parity-effort')).toBe('fail');
+  noTarget(f.facts());
+});
+
+test('a matching thread option map keeps the primary binding', () => {
+  const f = repoFailover();
+  primaryThread(f).options = [{ id: 'thought_level', value: 'high' }];
+  expect(state(f.facts(), 'exhaustion-binding')).toBe('pass');
+});
+
+test('a dangling symlink at the repo next evidence root is never absent', () => {
+  const f = repoFailover();
+  symlinkSync(`${f.dir}/missing-target`, f.e.nextEvidenceRoot);
+  expect(state(f.facts(), 'artifact-isolation')).toBe('fail');
+  noTarget(f.facts());
+});
+
+test('an unresolved symlink ancestor of the repo next evidence root is never absent', () => {
+  const f = repoFailover();
+  const run = `${f.orer.slice(0, f.orer.lastIndexOf('/runs/'))}/runs/run-2`;
+  symlinkSync(`${f.dir}/missing-run`, run);
+  const orer = `${run}/evidence`;
+  Object.assign(f.ar, { ownedRunEvidenceRoot: orer, ownedEvidenceRoot: `${orer}/a1` });
+  f.e.failedAttempt.evidenceRoot = f.e.attempts[0].evidenceRoot = `${orer}/a1`;
+  f.e.nextEvidenceRoot = `${orer}/failover-${sha(f.sk)}`;
+  expect(state(f.facts(), 'artifact-isolation')).toBe('fail');
+  noTarget(f.facts());
+});
+
+test.each(['axstack-stream-driver', 'axstack-stream-driver-medium'])(
+  'a coordinator failover admission for Stream Driver %s holds tier-coordinator-no-failover', (id) => {
+    const f = repoFailover();
+    for (const kind of ['task', 'launch']) {
+      held(f.run(id, kind, [...f.poolArgs(), '--environment', f.environmentPath, '--caller', 'coordinator']),
+        'tier-coordinator-no-failover');
+    }
+  });
