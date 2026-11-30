@@ -25,19 +25,49 @@ function held(result, reason) {
   expect(result.error).toMatch(reason);
 }
 
-test('capabilities binds Codex and Claude classes with exact provenance and effort IDs', () => {
-  for (const [provider, modelClass, model, providerInstanceId, optionId] of [
-    ['codex', 'sol', 'gpt-6.1-sol', 'codex', 'reasoningEffort'],
-    ['codex', 'astra', 'gpt-6-astra', 'codex', 'reasoningEffort'],
-    ['claude', 'opus', 'claude-opus-5-5', 'claudeAgent', 'effort'],
-    ['claude', 'sonnet', 'claude-sonnet-5-5', 'claudeAgent', 'effort'],
-    ['claude', 'fable', 'claude-fable-5-1', 'claudeAgent', 'effort'],
+test('capabilities binds Codex and Claude classes with exact provenance, family and effort IDs', () => {
+  for (const [provider, modelClass, model, providerInstanceId, optionId, family] of [
+    ['codex', 'sol', 'gpt-6.1-sol', 'codex', 'reasoningEffort', 'codex'],
+    ['codex', 'astra', 'gpt-6-astra', 'codex', 'reasoningEffort', 'codex'],
+    ['claude', 'opus', 'claude-opus-5-5', 'claudeAgent', 'effort', 'claude'],
+    ['claude', 'sonnet', 'claude-sonnet-5-5', 'claudeAgent', 'effort', 'claude'],
+    ['claude', 'fable', 'claude-fable-5-1', 'claudeAgent', 'effort', 'claude'],
   ]) {
     const result = resolve(capabilities, ['--class', modelClass], provider);
     expect(result.status).toBe(0);
-    expect(JSON.parse(result.output)).toEqual({ provider, providerInstanceId, model,
+    expect(JSON.parse(result.output)).toEqual({ provider, providerInstanceId, model, family,
       effortOption: { id: optionId, value: 'high' }, source: 'capabilities', path: result.path });
   }
+});
+
+test('capabilities emits the grok family for a launch-by-agent-ID Grok binding', () => {
+  const result = resolve(capabilities, ['--model', 'null'], 'grok');
+  expect(result.status).toBe(0);
+  expect(JSON.parse(result.output)).toMatchObject({ providerInstanceId: 'grok', model: 'grok-4.7', family: 'grok' });
+});
+
+test.each([
+  ['--model pin', 'codex', ['--model', 'gpt-6-sol'], 0],
+  ['--class winner', 'codex', ['--class', 'sol'], 0],
+  ['--class Claude winner', 'claude', ['--class', 'opus'], 1],
+  ['Grok default', 'grok', ['--model', 'null'], 2],
+])('capabilities holds a duplicate (providerInstanceId, model.id) on the %s path', (_, provider, args, index) => {
+  const data = fresh();
+  const instance = data.providers[index];
+  const control = resolve(data, args, provider);
+  expect(control.status).toBe(0);
+  const { model } = JSON.parse(control.output);
+  instance.models.push(structuredClone(instance.models.find(({ id }) => id === model)));
+  held(resolve(data, args, provider),
+    new RegExp(`duplicate model ${model.replaceAll('.', '\\.')} in provider instance ${instance.providerInstanceId}`));
+});
+
+test('capabilities ignores a duplicate of a model it does not resolve', () => {
+  const data = fresh();
+  data.providers[0].models.push(structuredClone(data.providers[0].models[1]));
+  const result = resolve(data, ['--class', 'sol']);
+  expect(result.status).toBe(0);
+  expect(JSON.parse(result.output).model).toBe('gpt-6.1-sol');
 });
 
 test('capabilities orders version components numerically and ignores other classes and previews', () => {
@@ -217,7 +247,7 @@ test('capabilities preserves explicit rejection exclusions and holds when all ma
   held(resolve(capabilities, ['--class', 'sol', '--exclude']), /exclude/i);
 });
 
-test('capabilities rejects any Antigravity model except the exact plain Neon pin', () => {
+test('capabilities rejects any Antigravity model outside the pinned bindings', () => {
   const data = fresh();
   data.providers = data.providers.filter((p) => p.providerInstanceId !== 'antigravity');
   data.providers.push({ providerInstanceId: 'antigravity', driverKind: 'antigravity',
