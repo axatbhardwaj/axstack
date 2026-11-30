@@ -93,7 +93,8 @@ projectWorkspaceRoot (root strategy) and firstRun {runId, status, finalResponse,
 or complete first-run items with hasMore false. Paths compare by realpath on this host;
 an unresolvable path stays unknown. A required checkoutHead must be attached (symbolicBranch).
 After trailing checkpoint items, the last first-run item must be a completed assistant_message
-from expectedThreadId (sourceThreadId), visibility local and createdBy agent when returned.
+with sourceThreadId expectedThreadId, visibility "local" and createdBy "agent" (and any
+senderThreadId equal to expectedThreadId): a missing field is unknown, a conflicting one fails.
 It requires one standalone AXSTACK-ACCEPT <expectedStreamKey> <expectedThreadId> line
 and no AXSTACK-HANDBACK.
 Terms report pass/fail/unknown/n/a with evidence; never an authority verdict.
@@ -305,10 +306,14 @@ const pathSeen = (observed, ...resolved) => (observed == null || resolved.every(
 
 // Native activity metadata that may follow the final outbound message of a completed run.
 const TERMINAL_ITEM_TYPES = ['checkpoint'];
-// A Driver's own outbound message: native provenance fields, when returned, must say so.
-const outbound = (item, threadId) => (item.sourceThreadId === undefined || item.sourceThreadId === threadId)
-  && (item.visibility === undefined || item.visibility === 'local')
-  && (item.createdBy === undefined || item.createdBy === 'agent');
+// A Driver's own outbound message needs all three native provenance fields: a returned conflict
+// (including a foreign senderThreadId) fails; any missing field is unknown.
+function provenance(item, threadId) {
+  const fields = [[item.sourceThreadId, threadId], [item.visibility, 'local'], [item.createdBy, 'agent']];
+  if (fields.some(([seen, want]) => seen !== undefined && seen !== want)
+    || (item.senderThreadId !== undefined && item.senderThreadId !== threadId)) return 'fail';
+  return fields.some(([seen]) => seen === undefined) ? 'unknown' : 'pass';
+}
 
 // The Driver's final first-run response: a firstRun summary or complete native items.
 function firstResponse(reads, runId, threadId) {
@@ -326,11 +331,13 @@ function firstResponse(reads, runId, threadId) {
   const last = items[end - 1];
   const evidence = { hasMore: reads.hasMore, trailingTerminal: items.length - end, last: last ? { position: last.position,
     type: last.type, status: last.status, sourceThreadId: last.sourceThreadId, visibility: last.visibility,
-    createdBy: last.createdBy, textTruncated: last.textTruncated, nextTextOffset: last.nextTextOffset } : null };
+    createdBy: last.createdBy, senderThreadId: last.senderThreadId, textTruncated: last.textTruncated,
+    nextTextOffset: last.nextTextOffset } : null };
   if (reads.hasMore !== false || !last) return { state: 'unknown', evidence };
-  if (last.type !== 'assistant_message' || !outbound(last, threadId)) return { state: 'fail', evidence };
-  const complete = last.status === 'completed' && typeof last.text === 'string' && last.textTruncated !== true
-    && last.nextTextOffset == null;
+  const origin = provenance(last, threadId);
+  if (last.type !== 'assistant_message' || origin === 'fail') return { state: 'fail', evidence };
+  const complete = origin === 'pass' && last.status === 'completed' && typeof last.text === 'string'
+    && last.textTruncated !== true && last.nextTextOffset == null;
   return { state: complete ? 'pass' : 'unknown', evidence, text: complete ? last.text : undefined };
 }
 
