@@ -721,7 +721,102 @@ function writerCheck(o, ctx, c, terms) {
   return { mode: 'writer', claimId: c.claimId, attemptKey: k };
 }
 
-const HANDLERS = { anchor, acquire, bind, expand, check };
+// ---- release -------------------------------------------------------------------------------------
+const NATIVE = ['failed', 'error', 'cancelled', 'canceled', 'interrupted', 'rolled_back', 'rejected', 'completed'];
+function preprReceipt(o, a) {
+  const raw = o['--pre-pr-failed-receipt'];
+  if (!raw) throw new Hold('receipt', 'pre-pr-failed needs --pre-pr-failed-receipt');
+  let r;
+  try { r = JSON.parse(raw); } catch { throw new Hold('receipt', 'receipt is not JSON'); }
+  const bad = (why) => { throw new Hold('receipt', why); };
+  if (!isObj(r)) bad('receipt must be an object');
+  if (r.checkoutPath !== a.path || r.attemptKey !== a.attemptKey || r.threadId !== a.threadId || r.proofRunId !== a.proofRunId) bad('receipt names a different checkout or attempt (swapped)');
+  const turns = a.authorizedTurns.filter((t) => !t.retired);
+  const latest = turns.at(-1);
+  if (!latest) {
+    if (r.terminalTurnKey !== null || r.terminalRunId !== a.proofRunId) bad('no live turn: terminal must be the proof run');
+  } else if (!latest.runId) bad('latest live turn is unbound');
+  else if (r.terminalTurnKey !== latest.turnKey || r.terminalRunId !== latest.runId) bad('terminal turn is not the latest bound turn');
+  if (!NATIVE.includes(r.nativeStatus)) bad('unknown nativeStatus');
+  const done = r.nativeStatus === 'completed';
+  const last = a.authorizedTurns.at(-1);
+  const outcomeOk = r.outcome === 'axstack-failed' ? done && r.finalMarker === 'AXSTACK-FAILED'
+    : r.outcome === 'native-failure' ? !done
+      : r.outcome === 'unsubmitted-turn' ? !!last?.retired && last.turnKey === r.retiredTurnKey && nonEmpty(r.nonSubmissionProof)
+        && (!done || ['AXSTACK-PROOF', 'AXSTACK-QUESTION', 'AXSTACK-FAILED'].includes(r.finalMarker)) : false;
+  if (!outcomeOk) bad(`outcome ${r.outcome} does not fit nativeStatus/finalMarker/turns`);
+  if (r.noPendingWork !== true || r.noPr !== true || r.worktreeRemoved !== true) bad('noPendingWork, noPr and worktreeRemoved must be true');
+  if (r.disposition === 'zero-edits' ? r.salvageBundleSha256 !== undefined
+    : r.disposition !== 'salvaged' || !/^[0-9a-f]{64}$/.test(r.salvageBundleSha256 ?? '')) bad('disposition and salvageBundleSha256 disagree');
+}
+function release(o) {
+  return claimContext(o, true, (ctx) => {
+    const stale = o['--stale'];
+    const whole = o['--full'] || o['--pre-accept'] || stale;
+    if (whole) {
+      let id, gen;
+      if (stale) {
+        if (stale.length !== 2) throw new Usage('--stale takes <claimId> <generation>');
+        [id, gen] = [stale[0], Number(stale[1])];
+        requireFlag(o, '--confirm-no-live-writer', 'queued and in-flight work is reconciled');
+        requireFlag(o, '--confirm-no-retained-authors', 'author worktrees are idle and accounted for');
+      } else ({ id, gen } = claimId(o));
+      const c = ctx.claims.find((x) => x.claimId === id);
+      const claimsDfd = () => openAt(ctx.sDfd, 'claims');
+      if (ctx.rj.some((r) => r.claimId === id && r.generation === gen)) {
+        if (c && c.generation === gen) { const d = claimsDfd(); try { unlinkAt(d, `${id}.json`); } finally { closeFd(d); } }
+        return { action: 'replay', claimId: id, generation: gen };
+      }
+      if (!c || c.generation !== gen) throw new Hold('claim', `claim ${id}/${gen} is not present`);
+      if (o['--full']) {
+        if (c.state !== 'active' || c.ownerThreadId !== o['--owner-thread-id']) throw new Hold('actor', 'full release is the active owner\'s act');
+        if (c.scopeRef.authorCheckouts.length || c.scopeRef.prs.length) throw new Hold('claim', 'close PRs and drop author checkouts first');
+      } else if (o['--pre-accept']) {
+        if (c.state !== 'reserving' || c.coordinatorThreadId !== o['--coordinator-thread-id']) throw new Hold('actor', 'pre-accept release needs a reserving claim and its Coordinator');
+      }
+      replaceAt(ctx.sDfd, RJ, ser([...ctx.rj, { claimId: id, generation: gen, repositoryId: c.scopeRef.repositoryId }]));
+      const d = claimsDfd();
+      try { unlinkAt(d, `${id}.json`); } finally { closeFd(d); }
+      return { action: stale ? 'stale' : o['--full'] ? 'full' : 'pre-accept', claimId: id, generation: gen };
+    }
+    const c = activeClaim(ctx, o, '--owner-thread-id');
+    const s = c.scopeRef;
+    if (o['--drop-pr']) {
+      const n = Number(o['--drop-pr']);
+      if (!s.prs.some((p) => p.pr === n)) throw new Hold('scope', `pr ${n} is not in the claim`);
+      s.prs = s.prs.filter((p) => p.pr !== n);
+    } else if (o['--drop-branch']) {
+      const b = o['--drop-branch'];
+      if (!s.branches.includes(b)) throw new Hold('scope', `branch ${b} is not in the claim`);
+      if (s.prs.some((p) => p.headBranch === b)) throw new Hold('scope', `branch ${b} has an open pr`);
+      if (s.authorCheckouts.some((a) => a.branch === b)) throw new Hold('scope', `branch ${b} has an active author checkout`);
+      s.branches = s.branches.filter((x) => x !== b);
+      if (s.pinnedBranch === b) s.pinnedBranch = null;
+    } else if (o['--drop-author-checkout']) {
+      const path = o['--drop-author-checkout'];
+      const reason = o['--drop-reason'];
+      if (!['merged-pr', 'prototype', 'pre-pr-failed'].includes(reason)) throw new Hold('guard', '--drop-reason must be merged-pr, prototype or pre-pr-failed');
+      const aky = { path, attemptKey: need(o, '--attempt-key'), threadId: need(o, '--thread-id'), proofRunId: need(o, '--proof-run-id') };
+      const active = s.authorCheckouts.find((a) => a.attemptKey === aky.attemptKey);
+      if (!active && s.droppedAuthorAttempts.some((d) => canon(d) === canon(aky))) return { action: 'replay' };
+      if (!active) throw new Hold('author', `attempt ${aky.attemptKey} is not enrolled; hold an uncertain worktree for exact removal`);
+      if (active.path !== path || active.threadId !== aky.threadId || active.proofRunId !== aky.proofRunId) throw new Hold('author', 'drop names a different checkout or attempt');
+      if (lkind(path)) throw new Hold('worktree', `author checkout is still present at ${path}`);
+      const listed = gitOut(ctx.repo.top, 'worktree', 'list', '--porcelain').split('\n')
+        .filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9));
+      if (listed.includes(path)) throw new Hold('worktree', 'author worktree is still present in git worktree list (prunable); never pruned here');
+      if (reason === 'merged-pr' && s.prs.some((p) => p.headBranch === active.branch)) throw new Hold('scope', `branch ${active.branch} still has an open pr; drop it after merge or close`);
+      if (reason === 'pre-pr-failed') preprReceipt(o, active);
+      s.authorCheckouts = s.authorCheckouts.filter((a) => a !== active);
+      s.droppedAuthorAttempts.push(aky);
+    } else throw new Hold('guard', 'pass one release operation');
+    if (!hasSelector(s)) throw new Hold('scope', 'partial release would leave no selector; use --full');
+    ctx.write(c);
+    return { action: 'partial', claimId: c.claimId, generation: c.generation };
+  });
+}
+
+const HANDLERS = { anchor, acquire, bind, expand, check, release };
 
 export function main(argv, io = { stdout: (t) => process.stdout.write(t), stderr: (t) => process.stderr.write(t) }) {
   const sub = argv[0];
