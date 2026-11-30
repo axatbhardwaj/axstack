@@ -65,24 +65,54 @@ test('helper exit codes keep failed criteria separate from execution errors and 
     [[/0 ok \(including failed criteria\)/i, '0 ok (passing criteria only)'], [/2 hold or incomplete/i, '2 success']]);
 });
 
-// Role association: each verb pair is bound to its own role, in either order, as "are" or "as" wording.
-const factRoles = /\b(?:make and check|check and make) (?:are|as) (?:the )?fact helpers/i;
-const writerRoles = /\b(?:advance and ledger-apply|ledger-apply and advance) (?:are|as) (?:the )?writers/i;
-// Each user-state file stays bound to the ~/.local/state/axstack/ root, alone or inside its brace list.
-const stateFile = (name) => new RegExp(`~/\\.local/state/axstack/(?:${name}|\\{[^}]*\\b${name}[^}]*\\})`);
-const statePaths = [/only under/i, /<git-common-dir>\/axstack\/claims\//, /<git-common-dir>\/axstack\/runs\//,
-  stateFile('coordinator-runs/'), stateFile('repo-anchors\\.json')];
+// Roles by order-aware association per envelope.js sentence, not by phrase: a role binds the verbs waiting before it,
+// or opens binding for the verbs after it when none are waiting. Each verb must hold exactly its own role.
+// Known limit: a negated sentence, or mixed orientation with no sentence boundary, fails closed.
+const ROLE_ITEMS = /(?<![\w-])(?:(make|check|advance|ledger-apply)|(fact helpers?)|(writers?(?: helpers?)?))(?![\w-])/gi;
+const WANT_ROLES = { make: 'fact', check: 'fact', advance: 'writer', 'ledger-apply': 'writer' };
+function envelopeRoles(text) {
+  const held = new Map();
+  const bind = (verb, role) => held.set(verb, new Set([...(held.get(verb) ?? []), role]));
+  for (const sentence of sentences(text).filter((s) => requires(s, /envelope\.js/))) {
+    let waiting = [];
+    let open = null;
+    for (const [, verb, fact] of sentence.matchAll(ROLE_ITEMS)) {
+      if (verb) {
+        if (open) bind(verb.toLowerCase(), open);
+        else waiting.push(verb.toLowerCase());
+        continue;
+      }
+      const role = fact ? 'fact' : 'writer';
+      open = waiting.length ? null : role;
+      for (const v of waiting) bind(v, role);
+      waiting = [];
+    }
+  }
+  return held;
+}
+const rolesOk = (text) => {
+  const held = envelopeRoles(text);
+  return Object.entries(WANT_ROLES).every(([verb, role]) => held.get(verb)?.size === 1 && held.get(verb).has(role));
+};
+
+// State roots as an exact set: path tokens from the affirmative "only under" sentence, single-level brace lists
+// expanded against their own root, trailing slash and prose punctuation removed, compared as complete paths.
+const PATH_TOKEN = /(?<![^\s(])(?:~|<[\w-]+>)?\/(?:\{[^}]*\}|[^\s,{}])+/g;
+const expandBraces = (token) => {
+  const m = token.match(/^(.*)\{([^}]*)\}(.*)$/);
+  return m ? m[2].split(',').flatMap((part) => expandBraces(m[1] + part.trim() + m[3])) : [token];
+};
+const normalizePath = (path) => path.replace(/[.,;:)]+$/, '').replace(/\/+$/, '');
+const STATE_ROOTS = ['<git-common-dir>/axstack/claims', '<git-common-dir>/axstack/runs',
+  '~/.local/state/axstack/coordinator-runs', '~/.local/state/axstack/repo-anchors.json'];
+const statePathsOk = (text) => sentences(text).some((s) => requires(s, /only under/i)
+  && JSON.stringify([...new Set((s.match(PATH_TOKEN) ?? []).flatMap(expandBraces).map(normalizePath))].sort()) === JSON.stringify(STATE_ROOTS));
+
 const registrations = [
-  ['envelope kinds', [/envelope\.js/, factRoles, writerRoles],
-    'envelope.js check and make are fact helpers, while ledger-apply and advance are writers.',
-    [[/writers\b/gi, 'readers'], [/fact helpers/gi, 'writer helpers']]],
   ['scope-claim writer', [/scope-claim\.js/, /(?:is|as) a writer/i],
     'Treat scope-claim.js as a writer helper.', [[/(?:is|as) a writer/i, 'as a reader']]],
   ['messaging holds', [/hooks-check/, /envelope\.js/, /scope-claim\.js/, /failed criteria/i, /\bhold\b/i],
     'Failed criteria are a hold for scope-claim.js, envelope.js and hooks-check.', [[/\bhold\b/gi, 'success']]],
-  ['messaging state paths', statePaths,
-    'They keep state only under ~/.local/state/axstack/{coordinator-runs/,repo-anchors.json}, <git-common-dir>/axstack/runs/ and <git-common-dir>/axstack/claims/.',
-    [[/only under/gi, 'anywhere outside']]],
   ['direct driver', [/current T3 thread/i, /direct driver/i],
     'The direct driver is the current T3 thread.', [[/direct driver/gi, 'delegated worker']]],
   ['stream forge owner', [/Coordinator/, /stream Driver/, /owns/i, /forge/i],
@@ -96,25 +126,55 @@ for (const [name, concepts, rewording, inversions] of registrations) {
   });
 }
 
-test('AGENTS.md registration rejects swapped envelope roles and a dropped anchors store', () => {
-  const roles = (text) => requires(text, /envelope\.js/, factRoles, writerRoles);
-  expect(roles('envelope.js make and check are fact helpers, while advance and ledger-apply are writers.')).toBe(true);
-  expect(roles('envelope.js advance and ledger-apply are fact helpers, while make and check are writers.')).toBe(false);
-  expect(roles('envelope.js make and advance are fact helpers, while check and ledger-apply are writers.')).toBe(false);
-  const paths = (text) => requires(text, ...statePaths);
-  expect(paths(guidance())).toBe(true);
-  expect(paths('They keep state only under <git-common-dir>/axstack/runs/, <git-common-dir>/axstack/claims/ and ~/.local/state/axstack/coordinator-runs/.')).toBe(false);
-  expect(paths(guidance().replace(/repo-anchors\.json/g, ''))).toBe(false);
+test('AGENTS.md envelope roles survive rewording and reject removal, inversion or reassignment', () => {
+  checkRule(guidance(), rolesOk, 'envelope.js check and make are fact helpers, while ledger-apply and advance are writers.',
+    [[/writers\b/gi, 'readers'], [/fact helpers/gi, 'writer helpers']], [/envelope\.js/, /fact helpers/i, /writers/i]);
+  const accepted = [guidance(),
+    'envelope.js make and check are fact helpers, while advance and ledger-apply are writers.',
+    'envelope.js check and make are fact helpers, while ledger-apply and advance are writers.',
+    'envelope.js uses make and check as fact helpers and advance and ledger-apply as writers.',
+    'In envelope.js, make and check are fact helpers. In envelope.js, advance and ledger-apply are writers.',
+    'In envelope.js, advance and ledger-apply are writers. In envelope.js, make and check are fact helpers.',
+    'envelope.js make/check act as fact helpers; envelope.js advance/ledger-apply act as writer helpers.',
+    'For envelope.js the fact helpers are make and check and the writers are advance and ledger-apply.',
+    'envelope.js exposes the make and check subcommands as fact helpers, with advance and ledger-apply as its writers.',
+    'In envelope.js, make is a fact helper, check is a fact helper, advance is a writer and ledger-apply is a writer.'];
+  const rejected = ['envelope.js advance and ledger-apply are fact helpers, while make and check are writers.',
+    'envelope.js make and advance are fact helpers, while check and ledger-apply are writers.',
+    'envelope.js uses advance and ledger-apply as fact helpers and make and check as writers.',
+    'envelope.js make and check are writer helpers, while advance and ledger-apply are writers.',
+    'envelope.js make and check are fact helpers, while advance and ledger-apply are readers.',
+    'envelope.js make and check are fact helpers.', 'envelope.js advance and ledger-apply are writers.',
+    'In envelope.js, make and check are fact helpers. In scope-claim.js, advance and ledger-apply are writers.',
+    'In envelope.js, make and check are fact helpers. In envelope.js, make, advance and ledger-apply are writers.',
+    'envelope.js make, check, advance and ledger-apply are writers.',
+    'envelope.js make and check are not fact helpers, while advance and ledger-apply are writers.',
+    'For hooks-check, envelope.js and scope-claim.js, failed criteria are a hold.',
+    guidance().replace(/are fact helpers/g, 'are writers'), guidance().replace(/ledger-apply` are writers|ledger-apply are writers/g, 'ledger-apply are fact helpers')];
+  for (const text of accepted) expect(rolesOk(text), text.slice(0, 160)).toBe(true);
+  for (const text of rejected) expect(rolesOk(text), text.slice(0, 200)).toBe(false);
 });
 
-test('AGENTS.md registration accepts role paraphrases and binds each state file to its root', () => {
-  const roles = (text) => requires(text, /envelope\.js/, factRoles, writerRoles);
-  expect(roles('envelope.js uses make and check as fact helpers and advance and ledger-apply as writers.')).toBe(true);
-  expect(roles('envelope.js uses advance and ledger-apply as fact helpers and make and check as writers.')).toBe(false);
-  const paths = (text) => requires(text, ...statePaths);
+test('AGENTS.md state roots are an exact path set: wrong, missing, nested or suffixed members fail', () => {
+  checkRule(guidance(), statePathsOk,
+    'They keep state only under ~/.local/state/axstack/{coordinator-runs/,repo-anchors.json}, <git-common-dir>/axstack/runs/ and <git-common-dir>/axstack/claims/.',
+    [[/only under/gi, 'anywhere outside']], [/only under/i, /<git-common-dir>\/axstack\/claims\//, /<git-common-dir>\/axstack\/runs\//,
+      /coordinator-runs\//, /repo-anchors\.json/]);
   const good = 'They keep state only under <git-common-dir>/axstack/runs/, <git-common-dir>/axstack/claims/ and ~/.local/state/axstack/{coordinator-runs/,repo-anchors.json}.';
-  expect(paths(good)).toBe(true);
-  expect(paths('They keep state only under <git-common-dir>/axstack/runs/, <git-common-dir>/axstack/claims/, ~/.local/state/axstack/coordinator-runs/ and /tmp/repo-anchors.json.')).toBe(false);
-  expect(paths('They keep state only under <git-common-dir>/axstack/runs/, <git-common-dir>/axstack/claims/, ~/.local/state/axstack/repo-anchors.json and /tmp/coordinator-runs/.')).toBe(false);
-  expect(paths('They keep state only under <git-common-dir>/axstack/runs/, <git-common-dir>/axstack/claims/, ~/.local/state/axstack/coordinator-runs/ and ~/.local/state/axstack/repo-anchors.json.')).toBe(true);
+  const accepted = [good, guidance(),
+    'They keep state only under <git-common-dir>/axstack/runs/, <git-common-dir>/axstack/claims/, ~/.local/state/axstack/coordinator-runs/ and ~/.local/state/axstack/repo-anchors.json.',
+    'State lives only under ~/.local/state/axstack/{repo-anchors.json, coordinator-runs/}, <git-common-dir>/axstack/claims and <git-common-dir>/axstack/runs.',
+    'They write only under (<git-common-dir>/axstack/runs/, <git-common-dir>/axstack/claims/, ~/.local/state/axstack/coordinator-runs/, ~/.local/state/axstack/repo-anchors.json).'];
+  const rejected = [good.replace('repo-anchors.json', 'backup/repo-anchors.json'), good.replace('repo-anchors.json', 'repo-anchors.json.bak'),
+    good.replace('coordinator-runs/', 'coordinator-runs/backup/'), good.replace('coordinator-runs/,', ''), good.replace(',repo-anchors.json', ''),
+    good.replace('~/.local/state/axstack/{', '/tmp/{'), good.replace('}', ',extra/}'), good.replace('only under', 'under'),
+    good.replace('only under', 'never only under'),
+    'They keep state only under <git-common-dir>/axstack/runs/, <git-common-dir>/axstack/claims/, ~/.local/state/axstack/coordinator-runs/ and /tmp/repo-anchors.json.',
+    'They keep state only under <git-common-dir>/axstack/runs/, <git-common-dir>/axstack/claims/, ~/.local/state/axstack/repo-anchors.json and /tmp/coordinator-runs/.',
+    'They keep state only under <git-common-dir>/axstack/runs/, <git-common-dir>/axstack/claims/ and ~/.local/state/axstack/coordinator-runs/.',
+    good.replace('<git-common-dir>/axstack/claims/', '<git-common-dir>/axstack/claims-old/'),
+    good.replace('<git-common-dir>/axstack/runs/', '<git-dir>/axstack/runs/'), good.replace(/\.$/, ' and /var/tmp/axstack/.'),
+    guidance().replace(/repo-anchors\.json/g, '')];
+  for (const text of accepted) expect(statePathsOk(text), text.slice(0, 160)).toBe(true);
+  for (const text of rejected) expect(statePathsOk(text), text.slice(0, 200)).toBe(false);
 });
