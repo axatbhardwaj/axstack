@@ -232,7 +232,7 @@ export function assessRoleReadiness(roles, preset, { checkFailoverImage = true }
     const projected = roles.map((role) => (role.failover === 'claude' ? failoverImage(role) : role));
     try {
       const image = assessRoleReadiness(projected, preset, { checkFailoverImage: false });
-      gaps.push(...image.gaps.filter((gap) => !gaps.includes(gap)).map((gap) => `failover image: ${gap}`));
+      gaps.push(...image.gaps.map((gap) => `failover image: ${gap}`));
     } catch (error) {
       gaps.push(`failover image: ${error.message}`);
     }
