@@ -287,3 +287,44 @@ test('projected title never substitutes for exact child identity', () => {
   r.thread.value.thread.threadId = 'other';
   expect(failedCodes(r, e)).toEqual(['receipt-destination']);
 });
+
+// FLV-1.2: failover verification binds the selected T3 version to the native destination and pool.
+const parity = (r, e) => inspectFleetReceipt(r, e).find((t) => t.code === 'receipt-version-parity')?.state;
+function failoverTitleReceipt(change = {}) {
+  const pair = titleReceipt('x'.repeat(73));
+  pair.receipt.thread.value.thread.title = `${'x'.repeat(69)}...`;
+  Object.assign(pair.expected, { serverVersion: '0.1.5', poolServerVersion: '0.1.5', evaluatedAt: NOW }, change);
+  return pair;
+}
+
+test('a failover receipt on matching destination and pool versions keeps the 0.1.5 projection', () => {
+  const { receipt: r, expected: e } = failoverTitleReceipt();
+  expect(parity(r, e)).toBe('pass');
+  expect(failedCodes(r, e)).toEqual([]);
+});
+
+test.each([
+  ['native destination', { serverVersion: '0.1.13' }],
+  ['pool', { poolServerVersion: '0.1.13' }],
+])('a failover receipt whose %s version differs fails parity and loses the projection', (_, change) => {
+  const { receipt: r, expected: e } = failoverTitleReceipt(change);
+  expect(parity(r, e)).toBe('fail');
+  expect(failedCodes(r, e)).toEqual(['receipt-title', 'receipt-version-parity']);
+});
+
+test('a failover receipt without a selected T3 version holds unknown', () => {
+  const { receipt: r, expected: e } = failoverTitleReceipt();
+  delete e.recommendation.selected.versions.t3;
+  expect(parity(r, e)).toBe('unknown');
+});
+
+test('receipts without an expected server version keep their terms unchanged', () => {
+  const { receipt: r, expected: e } = titleReceipt('x'.repeat(73));
+  expect(parity(r, e)).toBeUndefined();
+});
+
+test('failover receipt reads must follow the recommendation evaluation', () => {
+  const { receipt: r, expected: e } = failoverTitleReceipt({ evaluatedAt: NOW + 1 });
+  expect(failedCodes(r, e)).toEqual(['receipt-observation', 'receipt-observation', 'receipt-observation',
+    'receipt-question']);
+});
