@@ -1,0 +1,205 @@
+// Dirfd-relative locking and atomic replacement over Linux/glibc libc.so.6 through bun:ffi.
+// Every syscall is relative to an O_NOFOLLOW directory fd, so symlinked or swapped
+// path components never redirect a read or write. Errors carry exit code 1 (platform)
+// or 2 (hold: symlink, non-directory, non-regular, busy lock or unexpected errno).
+import { dlopen, read } from 'bun:ffi';
+import { fstatSync, readdirSync, readSync, writeSync } from 'node:fs';
+
+export class FsLockError extends Error {
+  constructor(code, message) { super(message); this.code = code; }
+}
+const hold = (message) => new FsLockError(2, message);
+
+const ARCH_FLAGS = {
+  x64: { O_DIRECTORY: 0o200000, O_NOFOLLOW: 0o400000 },
+  arm64: { O_DIRECTORY: 0o40000, O_NOFOLLOW: 0o100000 },
+};
+const ERRNO = { 2: 'ENOENT', 11: 'EWOULDBLOCK', 17: 'EEXIST', 20: 'ENOTDIR', 21: 'EISDIR', 40: 'ELOOP' };
+const O_RDONLY = 0, O_WRONLY = 1, O_RDWR = 2, O_CREAT = 0o100, O_EXCL = 0o200, O_NONBLOCK = 0o4000, O_CLOEXEC = 0o2000000;
+const LOCK_EX = 2, LOCK_NB = 4, AT_FDCWD = -100;
+
+let ffi;
+function libc() {
+  if (ffi) return ffi;
+  const arch = ARCH_FLAGS[process.arch];
+  if (process.platform !== 'linux' || !arch) throw new FsLockError(1, `fs-lock needs Linux/glibc on x64 or arm64; got ${process.platform}/${process.arch}`);
+  let lib;
+  try {
+    lib = dlopen('libc.so.6', {
+      openat: { args: ['i32', 'cstring', 'i32', 'u32'], returns: 'i32' },
+      mkdirat: { args: ['i32', 'cstring', 'u32'], returns: 'i32' },
+      renameat: { args: ['i32', 'cstring', 'i32', 'cstring'], returns: 'i32' },
+      unlinkat: { args: ['i32', 'cstring', 'i32'], returns: 'i32' },
+      flock: { args: ['i32', 'i32'], returns: 'i32' },
+      fsync: { args: ['i32'], returns: 'i32' },
+      close: { args: ['i32'], returns: 'i32' },
+      __errno_location: { args: [], returns: 'ptr' },
+    });
+  } catch (error) {
+    throw new FsLockError(1, `cannot dlopen libc.so.6 (Linux/glibc required): ${error.message}`);
+  }
+  ffi = { ...lib.symbols, errno: () => read.i32(lib.symbols.__errno_location(), 0), DFLAGS: O_RDONLY | arch.O_DIRECTORY | arch.O_NOFOLLOW | O_CLOEXEC,
+    RFLAGS: O_RDONLY | arch.O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, NOFOLLOW: arch.O_NOFOLLOW };
+  return ffi;
+}
+const c = (text) => Buffer.from(`${text}\0`);
+
+// Calls one syscall and reads errno immediately after it; returns [result, errnoName|null].
+function sys(name, ...args) {
+  const f = libc();
+  const result = f[name](...args);
+  if (result >= 0) return [result, null];
+  const code = f.errno();
+  return [result, ERRNO[code] ?? `errno ${code}`];
+}
+function must(name, what, ...args) {
+  const [result, error] = sys(name, ...args);
+  if (error) throw hold(`${name} ${what}: ${error}`);
+  return result;
+}
+
+const SEGMENT = /^[^/\\\0]+$/;
+function validSegment(seg) {
+  return typeof seg === 'string' && SEGMENT.test(seg) && seg !== '.' && seg !== '..';
+}
+
+export function closeFd(fd) { if (fd >= 0) libc().close(fd); }
+function fsyncFd(fd, what) { must('fsync', what, fd); }
+
+// Opens root (no final symlink) and steps one validated segment at a time; returns the leaf dfd.
+export function walkAt(root, segs, create) {
+  if (typeof root !== 'string' || !root.startsWith('/')) throw hold(`root must be an absolute path: ${root}`);
+  for (const seg of segs) if (!validSegment(seg)) throw hold(`invalid path segment ${JSON.stringify(seg)}`);
+  const { DFLAGS } = libc();
+  let dfd = must('openat', root, AT_FDCWD, c(root), DFLAGS, 0);
+  try {
+    for (const seg of segs) {
+      let [next, error] = sys('openat', dfd, c(seg), DFLAGS, 0);
+      if (error === 'ENOENT' && create) {
+        const [, mkError] = sys('mkdirat', dfd, c(seg), 0o700);
+        if (mkError && mkError !== 'EEXIST') throw hold(`mkdirat ${seg}: ${mkError}`);
+        if (!mkError) fsyncFd(dfd, seg);
+        [next, error] = sys('openat', dfd, c(seg), DFLAGS, 0);
+        if (!error && !mkError) fsyncFd(next, seg);
+      }
+      if (error) throw hold(`openat ${seg}: ${error}`);
+      closeFd(dfd);
+      dfd = next;
+    }
+    return dfd;
+  } catch (error) {
+    closeFd(dfd);
+    throw error;
+  }
+}
+
+// Creates a 0700 directory below dfd when absent; an existing directory is accepted.
+export function mkdirAt(dfd, name) {
+  if (!validSegment(name)) throw hold(`invalid directory name ${JSON.stringify(name)}`);
+  const [, error] = sys('mkdirat', dfd, c(name), 0o700);
+  if (error && error !== 'EEXIST') throw hold(`mkdirat ${name}: ${error}`);
+  if (!error) fsyncFd(dfd, name);
+  closeFd(must('openat', name, dfd, c(name), libc().DFLAGS, 0));
+  return !error;
+}
+
+// Opens one directory entry below dfd without following symlinks; the caller closes it.
+export function openAt(dfd, name) {
+  if (!validSegment(name)) throw hold(`invalid directory name ${JSON.stringify(name)}`);
+  return must('openat', name, dfd, c(name), libc().DFLAGS, 0);
+}
+
+const isRegular = (fd) => fstatSync(fd).isFile();
+
+// Runs fn while holding an exclusive flock on dfd/lock. Never unlinks the lock file.
+export function klock(dfd, lock, fn) {
+  if (!validSegment(lock)) throw hold(`invalid lock name ${JSON.stringify(lock)}`);
+  const f = libc();
+  const fd = must('openat', lock, dfd, c(lock), O_CREAT | O_RDWR | f.NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600);
+  try {
+    if (!isRegular(fd)) throw hold(`${lock} is not a regular file`);
+    fsyncFd(dfd, lock);
+    let [, error] = sys('flock', fd, LOCK_EX | LOCK_NB);
+    if (error === 'EWOULDBLOCK') {
+      Bun.sleepSync(50);
+      [, error] = sys('flock', fd, LOCK_EX | LOCK_NB);
+    }
+    if (error === 'EWOULDBLOCK') throw hold(`${lock} busy: another writer holds it`);
+    if (error) throw hold(`flock ${lock}: ${error}`);
+    return fn();
+  } finally {
+    closeFd(fd);
+  }
+}
+
+// Reads a regular file below dfd; null when absent. FIFOs and symlinks hold without blocking.
+export function readAt(dfd, name) {
+  if (!validSegment(name)) throw hold(`invalid file name ${JSON.stringify(name)}`);
+  const [fd, error] = sys('openat', dfd, c(name), libc().RFLAGS, 0);
+  if (error === 'ENOENT') return null;
+  if (error) throw hold(`openat ${name}: ${error}`);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw hold(`${name} is not a regular file`);
+    const chunks = [];
+    for (;;) {
+      const chunk = Buffer.alloc(65536);
+      const read = readSync(fd, chunk, 0, chunk.length, null);
+      if (!read) break;
+      chunks.push(chunk.subarray(0, read));
+    }
+    return Buffer.concat(chunks);
+  } finally {
+    closeFd(fd);
+  }
+}
+
+// Lists entry names below dfd through its /proc/self/fd link; never follows a swapped path.
+export function listAt(dfd) {
+  return readdirSync(`/proc/self/fd/${dfd}`).sort();
+}
+// Returns 'file' | 'dir' | 'symlink' | 'other' | null for an entry below dfd without following it.
+export function statAt(dfd, name) {
+  if (!validSegment(name)) throw hold(`invalid entry name ${JSON.stringify(name)}`);
+  const [fd, error] = sys('openat', dfd, c(name), libc().RFLAGS, 0);
+  if (error === 'ENOENT') return null;
+  if (error === 'ELOOP') return 'symlink';
+  if (error) throw hold(`openat ${name}: ${error}`);
+  try {
+    const stat = fstatSync(fd);
+    return stat.isFile() ? 'file' : stat.isDirectory() ? 'dir' : 'other';
+  } finally {
+    closeFd(fd);
+  }
+}
+
+// Removes one entry this process created (its own tmp). Callers never pass live files or locks.
+export function unlinkAt(dfd, name) {
+  if (!validSegment(name)) throw hold(`invalid file name ${JSON.stringify(name)}`);
+  const [, error] = sys('unlinkat', dfd, c(name), 0);
+  if (error && error !== 'ENOENT') throw hold(`unlinkat ${name}: ${error}`);
+}
+
+// Atomically replaces dfd/name: own tmp (O_EXCL, 0600), write, fsync(tmp), renameat, fsync(dfd).
+export function replaceAt(dfd, name, bytes) {
+  const kind = statAt(dfd, name);
+  if (kind !== null && kind !== 'file') throw hold(`${name} is not a regular file (${kind})`);
+  const tmp = `.${name}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  const f = libc();
+  let fd = must('openat', tmp, dfd, c(tmp), O_CREAT | O_EXCL | O_WRONLY | f.NOFOLLOW | O_CLOEXEC, 0o600);
+  let renamed = false;
+  try {
+    const data = Buffer.from(bytes);
+    for (let offset = 0; offset < data.length;) offset += writeSync(fd, data, offset, data.length - offset);
+    fsyncFd(fd, tmp);
+    closeFd(fd);
+    fd = -1;
+    must('renameat', `${tmp} -> ${name}`, dfd, c(tmp), dfd, c(name));
+    renamed = true;
+    fsyncFd(dfd, name);
+  } finally {
+    closeFd(fd);
+    // Cleanup removes only this call's own tmp, never a foreign or live file.
+    if (!renamed) unlinkAt(dfd, tmp);
+  }
+}
