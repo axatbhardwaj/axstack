@@ -47,11 +47,13 @@ PRs/chains use Git and `gh pr`. With this harness target, check also reports the
 owned instruction binding. Any reported gap exits 1; follow
 [troubleshooting](installation.md#exit-codes-and-troubleshooting) before starting a task.
 
-Diagram-led explanations default to prose and native Mermaid fences in chat.
-Non-diagram layouts default to checked inline T3 pages.
+Workflow ceremonies, including spec approval readbacks, and diagram-led explanations
+default to Markdown or prose and native Mermaid fences in chat. Spec readbacks
+identify the revision you approve and use an inline page only on an explicit visual request.
+Visual non-diagram layouts in Explain default to checked inline T3 pages.
+Standalone HTML is the default for Publish articles.
 Use Anatomy only on an explicit isometric or physical-object figure request.
-Every Explain visual receives author and reviewer dispatches. Spec approval readbacks also
-use inline pages, identifying the revision you approve.
+Every Explain visual receives author and reviewer dispatches.
 
 Check does not prove live provider readiness, schedule activation or mobile delivery.
 Inside the driver thread, capability discovery, provider configuration read-back
