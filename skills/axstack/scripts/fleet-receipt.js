@@ -98,8 +98,11 @@ export function inspectFleetReceipt(receipt, expected) {
   term('receipt-effective', status?.providerInstanceId === request.providerInstanceId
     && status?.model === request.model && thread?.providerInstanceId === request.providerInstanceId
     && thread?.model === request.model && same(options(effectiveOptions), request.options)
+    // Every populated option map must be exact; an omitted thread map keeps the status evidence.
+    && (thread?.options === undefined || same(options(thread.options), request.options))
     && thread?.runtimeMode === request.runtimeMode, { provider: status?.providerInstanceId,
-    model: status?.model, options: effectiveOptions ?? null, runtimeMode: thread?.runtimeMode },
+    model: status?.model, options: effectiveOptions ?? null, threadOptions: thread?.options ?? null,
+    runtimeMode: thread?.runtimeMode },
   effectiveOptions == null || thread?.runtimeMode == null);
   const terminal = r.terminal?.value;
   term('receipt-terminal', status?.status === 'completed' && status?.latestTerminalStatus === 'completed'
@@ -121,7 +124,9 @@ export function inspectFleetReceipt(receipt, expected) {
     && questions.value.requests.length === 0, questions,
   questions == null || questions.value?.requests === undefined);
   const current = thread?.latestRunId;
-  const latest = Array.isArray(runs) ? runs.find((v) => v.runId === current) : null;
+  // The current run must be one unambiguous row; duplicate rows never pick the first.
+  const matching = Array.isArray(runs) ? runs.filter((v) => v?.runId === current) : [];
+  const latest = matching.length === 1 ? matching[0] : null;
   term('receipt-run', text(current) && (status?.latestTerminalRunId === current || initial)
     && terminal?.threadId === child(status) && terminal?.runId === current
     && (!terminal?.resultRun || (terminal.resultRun.runId === current && terminal.resultRun.status === 'completed'))
