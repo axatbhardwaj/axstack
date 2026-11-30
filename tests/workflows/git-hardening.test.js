@@ -106,3 +106,25 @@ test('staged-file inspection selects its repository explicitly and refuses an im
   expect(explicit.exitCode, explicit.stderr.toString()).toBe(0);
   expect(explicit.stdout.toString()).toBe('Staged-file token check passed.\n');
 });
+
+test('scope-claim anchors its explicit repo from a trusted cwd and ignores injected GIT_* controls', () => {
+  const repo = fixture();
+  git(repo, 'remote', 'set-url', 'origin', 'https://github.com/acme/peer.git');
+  const marker = `${root}/scope-filter-ran`;
+  writeFileSync(`${repo}/.gitattributes`, '* filter=attack\n');
+  writeFileSync(`${repo}/a`, 'edit\n');
+  const decoy = fixture();
+  git(decoy, 'remote', 'set-url', 'origin', 'https://github.com/acme/decoy.git');
+  const anchors = `${root}/anchors-${Date.now()}`;
+  Bun.spawnSync(['mkdir', '-p', anchors]);
+  const env = { ...process.env, TMPDIR: root, GIT_DIR: `${decoy}/.git`, GIT_WORK_TREE: decoy, GIT_COMMON_DIR: `${decoy}/.git`,
+    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'filter.attack.clean', GIT_CONFIG_VALUE_0: `touch '${marker}'; cat` };
+  const result = Bun.spawnSync([process.execPath, '--no-env-file', `${scripts}/scope-claim.js`, 'anchor', '--repo-root', repo,
+    '--repository-id', 'acme/peer', '--environment-id', 'env-1', '--anchors-file', `${anchors}/repo-anchors.json`], { cwd: root, env });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  const saved = JSON.parse(readFileSync(`${anchors}/repo-anchors.json`, 'utf8'));
+  expect(Object.keys(saved)).toEqual(['github.com/acme/peer']);
+  expect(saved['github.com/acme/peer'].canonicalCommonDir.endsWith(`${repo.slice(repo.lastIndexOf('/'))}/.git`)).toBe(true);
+  expect(existsSync(marker)).toBe(false);
+  expect(existsSync(`${decoy}/.git/axstack`)).toBe(false);
+});
