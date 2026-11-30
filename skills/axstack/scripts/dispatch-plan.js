@@ -6,14 +6,21 @@ import { bindIntakePlan } from './fleet-route-plan.js';
 import { ANTIGRAVITY_CLAUDE_ROLE_IDS, antigravityEfforts, modelFamily } from './model-binding.js';
 
 const fleetFlags = ['--recommendation', '--fleet-input', '--now', '--config-digest'];
-const flags = ['--role', '--roles', '--capabilities', '--kind', '--verify', '--out', ...fleetFlags];
+const tierFlags = ['--caller', '--caller-project-id', '--launch-context'];
+const flags = ['--role', '--roles', '--capabilities', '--kind', '--verify', '--out', ...fleetFlags, ...tierFlags];
 const nonempty = (value) => typeof value === 'string' && value.trim().length > 0;
 // Tier-1 Stream Driver rows and their only effort (ROL-2 bundle shape).
 const STREAM_DRIVER_EFFORTS = Object.freeze({ 'axstack-stream-driver': 'high', 'axstack-stream-driver-medium': 'medium' });
 const isStreamDriver = (id) => Object.hasOwn(STREAM_DRIVER_EFFORTS, id);
+// TIR-2: the closed mixed.json report-only triage seats a Tier-0 coordinator may task.
+const COORDINATOR_TRIAGE_ROLE_IDS = Object.freeze(['axstack-research-requirements',
+  ...['code', 'web'].flatMap((kind) => ['', '-sol', '-neon', '-neon-high'].map((s) => `axstack-research-${kind}${s}`)),
+  ...['', '-terra', '-neon', '-neon-high'].map((s) => `axstack-explore-codebase${s}`),
+  'axstack-advisor-codex', 'axstack-advisor-claude', 'axstack-advisor-neon', 'axstack-escalation-fable']);
 const help = `Usage: bun dispatch-plan.js --role <id> --roles <roles.json>
   --capabilities <saved.json> --kind task|launch
   [--verify <native-reads.json>] [--out <report.json>]
+  [--caller coordinator|driver [--caller-project-id <id>] [--launch-context <json>]]
 Example: bun dispatch-plan.js --role axstack-author --roles roles.json --capabilities capabilities.json --kind task
 
 --role          Role ID from the supplied snapshot
@@ -27,6 +34,17 @@ Example: bun dispatch-plan.js --role axstack-author --roles roles.json --capabil
 --fleet-input   Saved complete selector input, including exact reviewed config bytes
 --now           Injected nonnegative epoch-ms evaluation time matching the recommendation
 --config-digest Run-pinned config SHA-256; must match facts and recommendation
+--caller        Calling tier: coordinator (Tier 0) or driver (Tier 1); omitted keeps untiered plans.
+                Stream Drivers (axstack-stream-driver, -medium) never take --kind task and
+                launch only for --caller coordinator without --recommendation.
+                coordinator --kind task: only report-only triage seats (research-requirements,
+                research-{code,web}{,-sol,-neon,-neon-high}, explore-codebase{,-terra,-neon,-neon-high},
+                advisor-{codex,claude,neon}, escalation-fable).
+                driver --kind launch: only a fleet-route intake plan or axstack-author.
+--caller-project-id Coordinator's own projectId; with fleet inputs a coordinator task must
+                select its own environment (originEnvironmentId) and this project
+--launch-context Saved Stream Driver launch expectations; required for, and only valid with,
+                --caller coordinator --role <Stream Driver> --kind launch --verify
 --help          Show all flags and exit codes
 
 Read-only inputs: reads supplied JSON, spawns adjacent resolve-models.js, writes stdout/stderr.
@@ -55,7 +73,7 @@ artifactScope is preserved evidence only, never a native tool argument.
 Artifact verification also requires artifactScope and independently checked isolation.
 Optional --verify fleetAttempt/fleetReceipt validates host-qualified terminal facts;
 --out retains per-term receipt evidence. Synthetic bindings cannot authenticate reads.
-Coordinator routes remain unsupported here. A plan grants no launch authority.
+Remote coordinator routes remain unsupported here; --caller coordinator checks Tier-0 Stream Driver launches and report-only triage. A plan grants no launch authority.
 Driver intake launches emit environmentId/projectId, delegatedFrom (including title),
 clientRequestId, title and an acceptance-only message from the checked intake plan.
 Driver --verify additionally uses native thread.title/projectId/latestRunId and
@@ -85,7 +103,34 @@ function argumentsFrom(args) {
     for (const flag of fleetFlags) if (!options[flag]) throw new Error(`expected ${flag} for fleet binding`);
   }
   if (!['task', 'launch'].includes(options['--kind'])) throw new Error('expected --kind task|launch; pass --kind task or --kind launch');
+  const caller = options['--caller'];
+  if (caller !== undefined && !['coordinator', 'driver'].includes(caller)) {
+    throw new Error('expected --caller coordinator|driver; pass --caller coordinator or --caller driver');
+  }
+  if (options['--caller-project-id'] && caller !== 'coordinator') {
+    throw new Error('--caller-project-id requires --caller coordinator');
+  }
+  if (options['--launch-context'] && !(caller === 'coordinator' && isStreamDriver(options['--role'])
+    && options['--kind'] === 'launch' && options['--verify'])) {
+    throw new Error('--launch-context requires --caller coordinator --role <Stream Driver> --kind launch --verify');
+  }
   return options;
+}
+
+// TIR-1 (2) and TIR-2 caller tiers; omitted --caller leaves non-Stream-Driver plans unchanged.
+function tierGap(args) {
+  const { '--caller': caller, '--kind': kind, '--role': role } = args;
+  if (isStreamDriver(role)) {
+    if (kind === 'task') return 'tier-launch-only';
+    if (caller !== 'coordinator') return 'tier-coordinator-only';
+  }
+  if (caller === 'coordinator') {
+    if (kind === 'launch' && (!isStreamDriver(role) || args['--recommendation'])) return 'tier-coordinator-launch';
+    if (kind === 'task' && !COORDINATOR_TRIAGE_ROLE_IDS.includes(role)) return 'tier-coordinator-report-only';
+  }
+  if (caller === 'driver' && kind === 'launch' && !(args['--recommendation']
+    ? readJSON(args['--recommendation'])?.kind === 'intake-plan' : role === 'axstack-author')) return 'tier-driver-launch';
+  return null;
 }
 
 // Mirror the installed bundle allowlist (src/roles.js) for the row this plan or verification uses.
@@ -242,6 +287,8 @@ function plan(argv, io) {
     io.stdout(`${JSON.stringify({ inputs, reportPath: args['--out'],
       omittedPayloadFields: Object.keys(result).length, omittedMismatches: result.mismatches?.length ?? 0 })}\n`);
   };
+  const tier = tierGap(args);
+  if (tier) hold(tier);
   const snapshot = readJSON(args['--roles']);
   if (snapshot?.version !== 1 || !Array.isArray(snapshot.roles)) {
     throw new Error('roles snapshot must have version 1 and a roles array; pass --roles <valid roles.json>');
@@ -284,6 +331,9 @@ function plan(argv, io) {
     fleet.recommendation = recommendation;
     fleet.recommendationJSON = recommendationJSON;
     fleet.now = Number(args['--now']);
+    const { originEnvironmentId, selected } = recommendation;
+    if (args['--caller'] === 'coordinator' && (!args['--caller-project-id'] || selected?.environmentId !== originEnvironmentId
+      || selected?.projectId !== args['--caller-project-id'])) hold('tier-coordinator-local-only');
   }
   const options = fleet?.options ?? (effortOption ? [effortOption] : []);
   if (args['--verify']) {
