@@ -251,11 +251,17 @@ const COLUMNS = ['streamKey', 'grantGen', 'driverRole', 'displayTitle', 'userGra
   'projectId', 'baseRef/worktree', 'scopeRef', 'recordRef', 'lastMessageId', 'state', 'hold'];
 const HEADER = `| ${COLUMNS.join(' | ')} |`;
 const SEPARATOR = `|${COLUMNS.map(() => '---').join('|')}|`;
-const META = /^<!-- axstack-ledger-meta: (.*) -->$/;
-const cell = (v) => (v == null ? '' : String(v)).replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/[\r\n]+/g, ' ');
+// The metadata line is framed by exact sentinels shared by writer and reader, so every JSON-legal event id
+// (including raw U+2028/U+2029 from JSON.stringify) round-trips; no regex "." is involved.
+const META_OPEN = '<!-- axstack-ledger-meta: ';
+const META_CLOSE = ' -->';
+const metaJson = (line) => (typeof line === 'string' && line.length >= META_OPEN.length + META_CLOSE.length
+  && line.startsWith(META_OPEN) && line.endsWith(META_CLOSE) ? line.slice(META_OPEN.length, line.length - META_CLOSE.length) : null);
+// Cells are well-formed UTF-16 so the rendered row equals what a UTF-8 re-read returns (lone surrogates become U+FFFD).
+const cell = (v) => (v == null ? '' : String(v)).toWellFormed().replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/[\r\n]+/g, ' ');
 const renderRow = (row) => `| ${COLUMNS.map((c) => cell(row?.[c])).join(' | ')} |`;
 const rowKey = (line) => line.match(/^\| ((?:[^|\\]|\\.)*) \|/)?.[1].replace(/\\(.)/g, '$1');
-const metaLine = (applied, seqs) => `<!-- axstack-ledger-meta: ${JSON.stringify({ appliedEventIds: applied, streamEffectSeq: seqs })} -->`;
+const metaLine = (applied, seqs) => `${META_OPEN}${JSON.stringify({ appliedEventIds: applied, streamEffectSeq: seqs })}${META_CLOSE}`;
 const sectionLines = (rows, applied, seqs) => ['## Stream ledger', HEADER, SEPARATOR, ...rows, metaLine(applied, seqs)];
 const section = (rows, applied, seqs) => `${sectionLines(rows, applied, seqs).join('\n')}\n`;
 
@@ -271,10 +277,10 @@ function parseLedger(text, repoMode) {
   while (end < lines.length && !/^#{1,2} /.test(lines[end])) end++;
   const body = lines.slice(start + 1, end);
   while (body.length && body.at(-1) === '') body.pop();
-  const meta = body.at(-1)?.match(META);
-  if (body[0] !== HEADER || body[1] !== SEPARATOR || !meta) throw new Hold('ledger', 'stream ledger header, separator or meta is missing');
+  const meta = metaJson(body.at(-1));
+  if (body[0] !== HEADER || body[1] !== SEPARATOR || meta === null) throw new Hold('ledger', 'stream ledger header, separator or meta is missing');
   let parsed;
-  try { parsed = JSON.parse(meta[1]); } catch { throw new Hold('ledger', 'ledger meta is not JSON'); }
+  try { parsed = JSON.parse(meta); } catch { throw new Hold('ledger', 'ledger meta is not JSON'); }
   const { appliedEventIds: applied, streamEffectSeq: seqs } = parsed ?? {};
   if (!isObj(parsed) || Object.keys(parsed).length !== 2 || !Array.isArray(applied) || !applied.every(nonEmpty)
     || new Set(applied).size !== applied.length || !isObj(seqs)
@@ -334,7 +340,54 @@ function parseState(bytes) {
     && Number.isSafeInteger(e.effectSeq) && e.effectSeq > 0 && e.effectSeq < s.nextEffectSeq && isStreamKey(e.stream)
     && typeof e.applied === 'boolean' && validRow(e.rowSnapshot) && e.rowSnapshot.streamKey === e.stream)
     || !unique(s.pendingEffects.map((e) => e.eventId)) || !unique(s.pendingEffects.map((e) => e.effectSeq))) bad('pendingEffects');
+  checkRelations(s, bad);
   return { ...s, peers: dict(s.peers), streamRows: dict(s.streamRows), lastSenderSeq: dict(s.lastSenderSeq) };
+}
+// Relations the reducer maintains. Each advance is one atomic replace, so they are exact for reducer output.
+function checkRelations(s, bad) {
+  const exactKeys = (o, required, optional = []) => Object.keys(o).every((k) => required.includes(k) || optional.includes(k))
+    && required.every((k) => Object.hasOwn(o, k));
+  const pair = (sender, id) => JSON.stringify([sender, id]);
+  const canonical = (o) => JSON.stringify(Object.keys(o).sort().map((k) => [k, o[k]]));
+  const seen = new Set(s.seen.map((x) => pair(x.senderThreadId, x.id)));
+  if (!Object.values(s.peers).every((p) => exactKeys(p, ['tier', 'role', 'relation'], ['stream']))) bad('peer keys');
+  if (!s.seen.every((x) => exactKeys(x, ['senderThreadId', 'id', 'payloadSha256'])) || seen.size !== s.seen.length) bad('seen keys or duplicate pair');
+  if (!s.sent.every((x) => exactKeys(x, ['id', 'toThreadId', 'stream', 'expects', 'fulfilledByReplyId'])
+    && (x.fulfilledByReplyId === null || seen.has(pair(x.toThreadId, x.fulfilledByReplyId))))) bad('sent keys or unseen fulfilling reply');
+  // Every reservation agrees with exactly one retained sent row (sent ids are unique); delivery removes only the reservation.
+  const sentById = new Map(s.sent.map((x) => [x.id, x]));
+  for (const p of s.pendingSends) {
+    const { envelope: e } = parseWire(p.wireText);
+    const row = sentById.get(p.id);
+    if (!exactKeys(p, ['id', 'kind', 'wireText']) || !row || row.toThreadId !== e.to.threadId || row.stream !== e.stream
+      || row.expects !== e.expects || e.seq >= s.nextSeq) bad('pendingSends differ from their sent row');
+  }
+  const acked = new Set(s.ackedEventIds);
+  const derivedSeq = dict();
+  const latest = dict();
+  for (const e of s.pendingEffects) {
+    if (!exactKeys(e, ['effectSeq', 'eventId', 'itemId', 'senderThreadId', 'id', 'kind', 'stream', 'applied', 'rowSnapshot'])
+      || !nonEmpty(e.senderThreadId) || !nonEmpty(e.id) || e.eventId !== `${e.senderThreadId}:${e.id}` || e.applied !== acked.has(e.eventId)) {
+      bad('pendingEffects identity');
+    }
+    if (e.kind === 'local') {
+      if (e.itemId !== null) bad('local effect itemId');
+    } else {
+      const seq = Number(e.id.slice(e.id.lastIndexOf(':') + 1));
+      if (!KINDS.includes(e.kind) || !nonEmpty(e.itemId) || !seen.has(pair(e.senderThreadId, e.id)) || !Number.isSafeInteger(seq) || seq < 1
+        || e.id !== `${e.senderThreadId}:${e.stream}:${seq}`) bad('inbound effect identity');
+      const key = `${e.senderThreadId}:${e.stream}`;
+      derivedSeq[key] = Math.max(seq, own(derivedSeq, key) ? derivedSeq[key] : 0);
+    }
+    if (!own(latest, e.stream) || e.effectSeq > latest[e.stream].effectSeq) latest[e.stream] = e;
+  }
+  const effectIds = new Set(s.pendingEffects.map((e) => e.eventId));
+  if (![...acked].every((id) => effectIds.has(id))) bad('acked event without effect');
+  if (canonical(s.lastSenderSeq) !== canonical(derivedSeq)) bad('lastSenderSeq differs from inbound effects');
+  const rows = (o) => canonical(Object.fromEntries(Object.entries(o).map(([k, r]) => [k, canonical(r)])));
+  if (rows(s.streamRows) !== rows(Object.fromEntries(Object.entries(latest).map(([k, e]) => [k, e.rowSnapshot])))) {
+    bad('streamRows differ from the latest rowSnapshot');
+  }
 }
 const serialize = (state) => `${JSON.stringify(state, null, 2)}\n`;
 
@@ -508,12 +561,31 @@ function writer(sub, options) {
         if (!init && (result.out.noop || (!event && pm.start >= 0))) return { terms, sha256: options['--expected-sha256'], ...result.out, noop: true };
         text = writeLedger(pm, result.applied, result.seqs);
       }
+      roundtrip(sub, text, pm, state, rt);
       replaceAt(dfd, target, text);
       terms.push({ id: 'write', status: 'pass', evidence: `${target} replaced atomically` });
       return { terms, sha256: sha256(text), ...(sub === 'advance' ? result : result.out) };
     });
   } finally {
     closeFd(dfd);
+  }
+}
+
+// Never commit bytes the next invocation would reject: re-read the candidate through the production readers.
+function roundtrip(sub, text, pm, state, rt) {
+  try {
+    const bytes = Buffer.from(text);
+    if (bytes.toString('utf8') !== text) throw new Hold('roundtrip', 'candidate is not UTF-8 stable');
+    if (sub === 'advance') {
+      const again = parseState(bytes);
+      if (serialize(again) !== text) throw new Hold('roundtrip', 'state does not re-serialize identically');
+      checkProjection(again, pm);
+    } else {
+      checkProjection(state, parseLedger(text, rt.repoMode));
+    }
+  } catch (error) {
+    if (error instanceof Hold) throw new Hold('roundtrip', `candidate fails its own reader: ${error.message}`);
+    throw error;
   }
 }
 
