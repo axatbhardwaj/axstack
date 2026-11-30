@@ -42,7 +42,7 @@ engineering authors, code reviewers, owners and unlisted roles.
 Brainstorm permits only candidates Astra (`axstack-advisor-codex`), Fable 5.2
 (`axstack-advisor-claude`), Opus (`axstack-arena-candidate-opus`) and Neon
 (`axstack-arena-candidate-neon`), and judges
-Opus (`axstack-arena-judge-opus`), Fable (`axstack-escalation-fable`) and Astra
+Neon (`axstack-arena-judge-neon`), Fable (`axstack-escalation-fable`) and Astra
 (`axstack-arena-judge-astra`). Outputs are report-only and never grant
 implementation or spec approval. These direct arena seats exclude arbitrary
 advisers and cannot cross into research/article scopes or admit their roles.
@@ -72,10 +72,10 @@ UNKNOWN archive exception gives a degraded receipt with audit uncompleted.
 | research | Source roles listed above | Both auditors | Cited, bounded research; no engineering |
 | explain, publish | Source and article roles listed above | Both auditors | Exact-byte review; publication still needs authority |
 | brainstorm | Seven candidate/judge seats listed above | Both auditors | Independent report-only arena and applicable rounds |
-| align | `axstack-advisor-codex`, `axstack-advisor-claude` | Both auditors | Pre-repository scope advice; stop before execution |
+| align | `axstack-advisor-codex`, `axstack-advisor-claude`, `axstack-advisor-neon` | Both auditors | Pre-repository scope advice; stop before execution |
 | improve | `axstack-research-code`, `axstack-research-code-sol`, `axstack-ui-verifier`, `axstack-ui-verifier-sonnet` | Both auditors | Named nonversioned code/UI discovery only; second UI seat only under its dual-run trigger |
 | audit | `axstack-auditor`, `axstack-auditor-sol` | None; terminal audit | Standalone audit of explicit nonrepo evidence; only assigned `audit.md` is writable |
-| advice | `axstack-advisor-codex`, `axstack-advisor-claude`, `axstack-escalation-fable` | None; audit retains the supported parent's workflow | Only eligible existing shared advice; Fable retains its trigger |
+| advice | `axstack-advisor-codex`, `axstack-advisor-claude`, `axstack-advisor-neon`, `axstack-escalation-fable` | None; audit retains the supported parent's workflow | Only eligible existing shared advice; Fable retains its trigger |
 
 The advice workflow permits only existing advised-hold, high-stakes or bounded
 escalation consultations under [Standing contracts](contracts.md). It never
