@@ -526,7 +526,7 @@ const epochMs = (value) => (Number.isSafeInteger(value) && value >= 0 ? value
   : typeof value === 'string' && Number.isFinite(Date.parse(value)) ? Date.parse(value) : undefined);
 const optionValue = (options, id) => (Array.isArray(options) ? options.find((o) => o?.id === id)?.value : options?.[id]);
 
-// Read-only path probe: absent, empty, occupied, moved (a symlinked or non-directory path) or unknown.
+// Path metadata probe: absent, empty, occupied, moved (realpath differs or not a directory) or unknown.
 function probePath(path) {
   for (let p = path; p !== '/'; p = p.slice(0, p.lastIndexOf('/')) || '/') {
     let real;
