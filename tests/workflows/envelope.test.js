@@ -394,3 +394,168 @@ test('pending send survives a crash and is resent with the same clientRequestId'
   expect(adv(s, { type: 'sent', id: 'crd-1:alpha:1' }).code).toBe(0);
   expect(readState(s).sent).toHaveLength(1);
 });
+
+test('projection invariant holds divergent state/PM pairs with zero writes', () => {
+  const s = boot();
+  expect(adv(s, local('a1', { grantGen: 'g1' })).code).toBe(0);
+  applyAndAck(s, 'crd-1:a1');
+  const pmA1 = readFileSync(s.pm);
+  const stateA1 = readFileSync(s.state);
+  expect(adv(s, peer('driver-2', 'beta')).code).toBe(0);
+  expect(adv(s, local('b2', { grantGen: 'g1' }, 'beta')).code).toBe(0);
+  applyAndAck(s, 'crd-1:b2');
+  const stateB2 = readFileSync(s.state);
+  const pmB2 = readFileSync(s.pm);
+  const held = (fn) => {
+    const before = [readFileSync(s.state, 'utf8'), readFileSync(s.pm, 'utf8')];
+    const r = fn();
+    expect(r.code, JSON.stringify(r.out)).toBe(2);
+    expect([readFileSync(s.state, 'utf8'), readFileSync(s.pm, 'utf8')]).toEqual(before);
+  };
+  // Restore an older PM beside acked B2.
+  writeFileSync(s.pm, pmA1);
+  held(() => adv(s, local('a3', { hold: 'x' })));
+  held(() => led(s, null));
+  // Missing PM with acked effects.
+  rmSync(s.pm);
+  const lost = readFileSync(s.state, 'utf8');
+  expect(adv(s, local('a3', { hold: 'x' })).code).toBe(2);
+  expect([readFileSync(s.state, 'utf8'), existsSync(s.pm)]).toEqual([lost, false]);
+  writeFileSync(s.pm, pmB2);
+  // Lost msg-state.json beside an applied PM: --init holds.
+  rmSync(s.state);
+  expect(adv(s, peer(), { init: true }).code).toBe(2);
+  expect(existsSync(s.state)).toBe(false);
+  // Older msg-state.json beside a newer PM.
+  writeFileSync(s.state, stateA1);
+  held(() => adv(s, local('a3', { hold: 'x' })));
+  // Matched-prefix restore of both is undetectable without an external witness and proceeds.
+  writeFileSync(s.pm, pmA1);
+  expect(adv(s, local('a3', { hold: 'x' })).code).toBe(0);
+  // Back to B2; tamper with rows and meta.
+  writeFileSync(s.state, stateB2);
+  writeFileSync(s.pm, pmB2);
+  const text = pmB2.toString();
+  writeFileSync(s.pm, text.replace('| alpha | g1 |', '| alpha | g9 |'));
+  held(() => adv(s, local('a4', {})));
+  writeFileSync(s.pm, text.replace('<!-- axstack-ledger-meta', '| gamma | g1 | | | | | | | | | | | | | |\n<!-- axstack-ledger-meta'));
+  held(() => led(s, null));
+  writeFileSync(s.pm, text.replace('"beta":2', '"beta":1'));
+  held(() => adv(s, { type: 'ack', eventId: 'crd-1:b2' }));
+  writeFileSync(s.pm, text.replace(/<!-- axstack-ledger-meta[^\n]*\n/, ''));
+  held(() => adv(s, local('a4', {})));
+  writeFileSync(s.pm, text.replace('"streamEffectSeq"', '"streamSeq"'));
+  held(() => led(s, null));
+});
+
+test('PM ahead of acks proceeds; unissued, rolled-back and mismatched ledger events hold unchanged', () => {
+  const s = boot();
+  expect(adv(s, local('a1', { grantGen: 'g1' })).code).toBe(0);
+  const beforeA1 = readFileSync(s.state);
+  expect(led(s, effectEvent(s, 'crd-1:a1')).code).toBe(0);
+  expect(adv(s, local('a2', { grantGen: 'g2' })).code).toBe(0);
+  const ev2 = effectEvent(s, 'crd-1:a2');
+  const pm = readFileSync(s.pm, 'utf8');
+  expect(led(s, { ...ev2, rowSnapshot: { ...ev2.rowSnapshot, grantGen: 'g3' } }).code).toBe(2);
+  expect(led(s, { ...ev2, effectSeq: 9 }).code).toBe(2);
+  expect(led(s, { ...ev2, eventId: 'crd-1:zz' }).code).toBe(2);
+  expect(readFileSync(s.pm, 'utf8')).toBe(pm);
+  // Rolled-back state: the effect is no longer issued.
+  const current = readFileSync(s.state);
+  writeFileSync(s.state, beforeA1);
+  expect(led(s, ev2).code).toBe(2);
+  writeFileSync(s.state, current);
+  // Unissued event on --init.
+  const t = store();
+  expect(adv(t, peer(), { init: true }).code).toBe(0);
+  expect(led(t, ev2, { init: true }).code).toBe(2);
+  expect(existsSync(t.pm)).toBe(false);
+});
+
+test('--repo-root auto-sections an existing run record and keeps its prose', () => {
+  const repo = `${tmp}/repo-${++storeN}`;
+  mkdirSync(repo);
+  const git = (...a) => Bun.spawnSync(['git', '-C', repo, ...a], { env: scrubbed });
+  git('init', '-qb', 'main');
+  const runDir = `${repo}/.git/axstack/runs/20261201-x`;
+  mkdirSync(runDir, { recursive: true });
+  writeFileSync(`${runDir}/progress.md`, '# Run 20261201-x\n\nScope: demo\n');
+  const s = { rt: ['--repo-root', repo, '--run-dir', '20261201-x'], state: `${runDir}/msg-state.json`, pm: `${runDir}/progress.md` };
+  expect(adv(s, peer(), { init: true }).code).toBe(0);
+  const empty = led(s, null);
+  expect(empty.code, empty.err).toBe(0);
+  const text = readFileSync(s.pm, 'utf8');
+  expect(text.startsWith('# Run 20261201-x\n\nScope: demo\n')).toBe(true);
+  expect(text).toContain('## Stream ledger');
+  expect(adv(s, local('a1', { grantGen: 'g1' })).code).toBe(0);
+  applyAndAck(s, 'crd-1:a1');
+  // A subdirectory is not the top level.
+  expect(run('advance', '--repo-root', `${repo}/.git`, '--run-dir', '20261201-x', '--init', '--event', '{}').code).not.toBe(0);
+});
+
+test('--state-root ledger without a section holds', () => {
+  const s = store();
+  mkdirSync(s.dir, { recursive: true });
+  writeFileSync(s.pm, '# Coordinator run crd-1\n');
+  expect(led(s, null).code).toBe(2);
+  expect(adv(s, peer(), { init: true }).code).toBe(2);
+});
+
+test('bad roots and path segments hold before any filesystem operation', () => {
+  const s = store();
+  for (const id of ['..', '.', 'a/b', 'a\\b', '']) {
+    const r = run('ledger-apply', '--state-root', s.root, '--coord-thread-id', id, '--init');
+    expect(r.code, id).toBe(2);
+  }
+  expect(run('ledger-apply', '--state-root', 'relative/root', '--coord-thread-id', 'c', '--init').code).toBe(2);
+  expect(run('ledger-apply', '--state-root', `${tmp}/missing-root`, '--coord-thread-id', 'c', '--init').code).toBe(2);
+  expect(readdirSync(s.root)).toEqual([]);
+  expect(run('ledger-apply', '--state-root', s.root, '--coord-thread-id', 'c').code).not.toBe(0);
+  expect(run('advance', ...s.rt, '--init').code).toBe(1);
+  expect(run('ledger-apply', ...s.rt, '--init', '--path', '/tmp/x').code).toBe(1);
+});
+
+test('symlinked, non-directory and FIFO targets hold without hanging or output writes', () => {
+  const s = store();
+  mkdirSync(`${s.root}/axstack`);
+  mkdirSync(`${tmp}/elsewhere-${storeN}`);
+  symlinkSync(`${tmp}/elsewhere-${storeN}`, `${s.root}/axstack/coordinator-runs`);
+  expect(led(s, null, { init: true }).code).toBe(2);
+  expect(readdirSync(`${tmp}/elsewhere-${storeN}`)).toEqual([]);
+  const t = store();
+  mkdirSync(`${t.root}/axstack`);
+  writeFileSync(`${t.root}/axstack/coordinator-runs`, 'file');
+  expect(led(t, null, { init: true }).code).toBe(2);
+  const u = boot();
+  rmSync(u.state);
+  expect(Bun.spawnSync(['mkfifo', u.state]).exitCode).toBe(0);
+  const started = Date.now();
+  expect(adv(u, peer(), { init: true }).code).toBe(2);
+  expect(led(u, null).code).toBe(2);
+  expect(Date.now() - started).toBeLessThan(15000);
+  const v = boot();
+  rmSync(v.pm);
+  symlinkSync(v.state, v.pm);
+  expect(led(v, null, { expected: digest(v.state) }).code).toBe(2);
+  const root = `${tmp}/rootlink-${storeN}`;
+  symlinkSync(v.root, root);
+  expect(run('ledger-apply', '--state-root', root, '--coord-thread-id', 'zz', '--init').code).toBe(2);
+});
+
+test('flock is exclusive across processes and SIGKILL frees it without unlinking the lock', async () => {
+  const s = boot();
+  const holder = `${tmp}/holder-${storeN}.js`;
+  writeFileSync(holder, `import { walkAt, klock } from ${JSON.stringify(`${scripts}/fs-lock.js`)};
+const dfd = walkAt(process.argv[2], ['axstack', 'coordinator-runs', 'crd-1'], false);
+klock(dfd, 'msg-state.json.lock', () => { console.log('locked'); Bun.sleepSync(60000); });`);
+  const child = Bun.spawn([process.execPath, '--no-env-file', holder, s.root], { cwd: tmp, stdout: 'pipe' });
+  const reader = child.stdout.getReader();
+  expect(new TextDecoder().decode((await reader.read()).value)).toContain('locked');
+  const busy = adv(s, peer('driver-9', 'nine'));
+  expect(busy.code).toBe(2);
+  expect(JSON.stringify(busy.out)).toContain('busy');
+  child.kill('SIGKILL');
+  await child.exited;
+  expect(adv(s, peer('driver-9', 'nine')).code).toBe(0);
+  expect(readdirSync(s.dir)).toContain('msg-state.json.lock');
+});
