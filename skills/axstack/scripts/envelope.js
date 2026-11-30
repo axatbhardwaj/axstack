@@ -358,7 +358,6 @@ function advanceState(state, event, pm) {
       const eventId = `${st}:${e.id}`;
       const key = `${st}:${e.stream}`;
       const late = e.seq <= (state.lastSenderSeq[key] ?? 0);
-      if (late && e.kind !== 'reply') throw new Hold('inbound', `late ${e.kind} seq ${e.seq} <= lastSenderSeq ${state.lastSenderSeq[key]}`);
       state.seen.push({ senderThreadId: st, id: e.id, payloadSha256: r.payloadSha256 });
       if (e.kind === 'reply') state.sent.find((s) => s.id === e.re).fulfilledByReplyId = e.id;
       if (late) return { late: true, eventId, terms: r.terms };
