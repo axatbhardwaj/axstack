@@ -2,22 +2,31 @@
 import { recommend, parseFleetConfig } from './fleet-route.js';
 import { inspectDestination } from './fleet-destination.js';
 import { canonical, record, text } from './fleet-config.js';
+import { roleFamily } from './model-binding.js';
 
 const hash = (value) => new Bun.CryptoHasher('sha256').update(value).digest('hex');
-const term = (code, pass, evidence) => ({ code,
-  state: pass ? 'pass' : evidence == null ? 'unknown' : 'fail', evidence: evidence ?? null });
+const term = (code, pass, evidence, unknown = evidence == null) => ({ code,
+  state: pass ? 'pass' : unknown ? 'unknown' : 'fail', evidence: evidence ?? null });
+// T3 versions observed to omit runtimeModes for native drivers that preserve every mode (io 0.1.13 capture).
+const OMITTED_MODES_VERSIONS = ['0.1.5', '0.1.13'];
 
+// true, false, or undefined when an unobserved T3 version omits the modes.
+function fullAccess(p, serverVersion) {
+  if (p?.runtimeModes !== undefined) return Array.isArray(p.runtimeModes) && p.runtimeModes.includes('full-access');
+  if (!['codex', 'claudeAgent'].includes(p?.driverKind)) return false;
+  return OMITTED_MODES_VERSIONS.includes(serverVersion) ? true : undefined;
+}
+
+// Resolved pin, null when it fails, or undefined when only runtime-mode support is unknown.
 function modelIn(catalog, pin, serverVersion) {
   const providers = Array.isArray(catalog?.providers)
     ? catalog.providers.filter((p) => p?.providerInstanceId === pin?.providerInstanceId) : [];
   const p = providers?.length === 1 ? providers[0] : null;
   const models = Array.isArray(p?.models) ? p.models.filter((m) => m?.id === pin?.model) : [];
-  const unrestricted = p?.runtimeModes === undefined && serverVersion === '0.1.5'
-    && ['codex', 'claudeAgent'].includes(p?.driverKind);
-  return catalog?.runtimeMode === 'full-access' && p?.canRunChildTask === true && text(p.driverKind)
-    && Array.isArray(p.constraints) && p.constraints.length === 0
-    && (unrestricted || (Array.isArray(p.runtimeModes) && p.runtimeModes.includes('full-access')))
-    && models.length === 1 ? { provider: p, model: models[0] } : null;
+  const modes = fullAccess(p, serverVersion);
+  if (!(catalog?.runtimeMode === 'full-access' && p?.canRunChildTask === true && text(p.driverKind)
+    && Array.isArray(p.constraints) && p.constraints.length === 0 && models.length === 1 && modes !== false)) return null;
+  return modes ? { provider: p, model: models[0] } : undefined;
 }
 
 function staffingTerms(input, environmentId) {
@@ -35,10 +44,15 @@ function staffingTerms(input, environmentId) {
     const values = d?.values ?? (Array.isArray(d?.options) ? d.options.map((v) => v?.id) : []);
     return Array.isArray(values) && values.includes(value);
   });
-  return [term('driver-model', !!driver && supportedOptions && input.request.runtimeMode === 'full-access', catalog),
-    term('local-staffing', !!author && !!reviewer && author.provider.driverKind !== reviewer.provider.driverKind
-      && Array.isArray(input.staffing?.advisers) && input.staffing.advisers.every(resolve),
-    { staffing: input.staffing ?? null, catalog: catalog ?? null })];
+  const advisers = Array.isArray(input.staffing?.advisers) ? input.staffing.advisers.map(resolve) : null;
+  const staff = [author, reviewer, ...(advisers ?? [])];
+  const families = [input.staffing?.author, input.staffing?.reviewer].map(roleFamily);
+  return [term('driver-model', !!driver && supportedOptions && input.request.runtimeMode === 'full-access', catalog,
+    catalog == null || driver === undefined),
+  term('local-staffing', !!author && !!reviewer && author.provider.driverKind !== reviewer.provider.driverKind
+      && families.every(Boolean) && families[0] !== families[1] && !!advisers?.every(Boolean),
+    { staffing: input.staffing ?? null, catalog: catalog ?? null },
+    staff.includes(undefined) && !staff.includes(null))];
 }
 
 export function planIntake(input, now) {
@@ -115,7 +129,7 @@ export function planIntake(input, now) {
     delegatedFrom: { environmentId: input.origin.environmentId, threadId: input.origin.threadId, title: input.origin.title },
     message: JSON.stringify({ taskText: intake.taskText, scope: intake.scope, authority: intake.authority,
       routed: true, grantCitation: intake.grantCitation, launchKey: intake.launchKey,
-      acceptanceOnly: 'Check scope/authority, readable inputs and local staffing (author, different-provider reviewer, advisers if needed). '
+      acceptanceOnly: 'Check scope/authority, readable inputs and local staffing (author, different-family reviewer, advisers if needed). '
         + 'Do no implementation. End with exactly AXSTACK-ACCEPT or AXSTACK-HANDBACK <reason>. Wait for proceed.' }) };
   return result('launch', 'whole-task-intake', selected, { launch });
 }
