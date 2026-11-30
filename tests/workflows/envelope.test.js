@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import * as fsLock from '../../skills/axstack/scripts/fs-lock.js';
 
 const scripts = `${import.meta.dir}/../../skills/axstack/scripts`;
 const helper = `${scripts}/envelope.js`;
@@ -720,5 +721,72 @@ test('M8: malformed persisted msg-state.json holds both writers before any write
     expect(led(s, null, { init: true }).code, mutate.toString()).toBe(2);
     expect(existsSync(s.pm)).toBe(false);
     expect(readFileSync(s.state, 'utf8')).toBe(files[0]);
+  }
+});
+
+// ---- Round-2 review repairs ------------------------------------------------------------------
+test('M4: a creatable walk fsyncs child then parent at every step, even when the chain already exists', () => {
+  const root = `${tmp}/durable-${++storeN}`;
+  mkdirSync(`${root}/a/b`, { recursive: true });
+  const fsyncs = [];
+  const previous = fsLock.traceSyscalls?.((name, args) => {
+    if (name === 'fsync') fsyncs.push(readlinkSync(`/proc/self/fd/${args[0]}`));
+  });
+  try {
+    fsLock.closeFd(fsLock.walkAt(root, ['a', 'b'], true));
+    expect(fsyncs).toEqual([`${root}/a`, root, `${root}/a/b`, `${root}/a`]);
+    fsyncs.length = 0;
+    fsLock.closeFd(fsLock.walkAt(root, ['a', 'b'], false));
+    expect(fsyncs).toEqual([]);
+  } finally {
+    fsLock.traceSyscalls?.(previous ?? null);
+  }
+});
+
+test('M8: one string-only stream predicate guards inputs, saved rows, effects and pending sends', () => {
+  // Numeric 123 never becomes state.
+  const s = store();
+  const numeric = adv(s, { ...peer(), stream: 123 }, { init: true });
+  expect(numeric.code).toBe(2);
+  expect(existsSync(s.state)).toBe(false);
+  expect(adv(s, local('n1', { grantGen: 'g1' }, 123), { init: true }).code).toBe(2);
+  expect(existsSync(s.state)).toBe(false);
+  // String "123" passes the full advance -> ledger-apply -> ack loop.
+  const t = boot();
+  expect(adv(t, local('s1', { grantGen: 'g1' }, '123')).code).toBe(0);
+  applyAndAck(t, 'crd-1:s1');
+  expect(readFileSync(t.pm, 'utf8')).toContain('| 123 | g1 |');
+  // A restored effect whose rowSnapshot.streamKey disagrees with its stream holds ledger-apply --init with zero writes.
+  const u = boot();
+  expect(adv(u, local('r1', { grantGen: 'g1' })).code).toBe(0);
+  const st = readState(u);
+  st.pendingEffects[0].rowSnapshot.streamKey = 'other';
+  writeFileSync(u.state, JSON.stringify(st));
+  rmSync(u.pm);
+  expect(led(u, null, { init: true }).code).toBe(2);
+  expect(existsSync(u.pm)).toBe(false);
+  const ev = { eventId: 'crd-1:r1', stream: 'alpha', effectSeq: 1, rowSnapshot: { ...st.pendingEffects[0].rowSnapshot } };
+  expect(led(u, ev, { init: true }).code).toBe(2);
+  expect(existsSync(u.pm)).toBe(false);
+  // Saved rows must carry their own key; pending sends must hold a matching wire envelope.
+  const corrupt = [
+    (x) => { x.streamRows.alpha = { ...x.streamRows.alpha, streamKey: 'beta' }; },
+    (x) => { x.pendingSends.push({ id: 'crd-1:alpha:9', kind: 'notice', wireText: 'AXSTACK-MSG {}' }); },
+    (x) => { x.pendingSends.push({ id: 'crd-1:alpha:9', kind: 'launch', wireText: x.pendingSends[0]?.wireText ?? 'AXSTACK-MSG x' }); },
+    (x) => { x.pendingSends.push({ ...x.pendingSends[0], id: 'crd-1:alpha:99' }); },
+    (x) => { x.pendingEffects[0].stream = 7; },
+  ];
+  for (const mutate of corrupt) {
+    const w = boot();
+    expect(adv(w, local('c1', { grantGen: 'g1' })).code).toBe(0);
+    expect(adv(w, { type: 'send', envelope: { kind: 'notice', from: { threadId: 'crd-1', tier: 0, role: 'coordinator' },
+      to: { threadId: D1, environmentId: ENV }, stream: 'alpha', body: 'x' } }).code).toBe(0);
+    const x = readState(w);
+    mutate(x);
+    writeFileSync(w.state, JSON.stringify(x));
+    const before = readFileSync(w.state, 'utf8');
+    expect(adv(w, local('c2', {})).code, mutate.toString()).toBe(2);
+    expect(led(w, null).code, mutate.toString()).toBe(2);
+    expect(readFileSync(w.state, 'utf8')).toBe(before);
   }
 });
