@@ -351,10 +351,32 @@ test('reverse sender sequence: late bound reply logs seen+FBR without regressing
   expect(st.seen.map((x) => x.id)).toContain(`${D1}:alpha:1`);
   expect(st.streamRows.alpha).toEqual(rowAt3);
   expect(st.pendingEffects).toHaveLength(1);
-  // Restart: replay of the late reply is a duplicate; a distinct late seq 2 holds.
+  // Restart: replay of the late reply is a duplicate; a distinct second reply (seq 2) to the fulfilled request holds.
   expect(adv(s, late).out.duplicate).toBe(true);
-  expect(adv(s, inbound('notice', 2)).code).toBe(2);
+  const before = readFileSync(s.state, 'utf8');
+  const second = adv(s, inbound('reply', 2, { re: reqId, body: 'again' }));
+  expect([second.code, term(second.out, 'reply-bound')]).toEqual([2, 'fail']);
+  expect(readFileSync(s.state, 'utf8')).toBe(before);
   expect(readState(s).lastSenderSeq[`${D1}:alpha`]).toBe(3);
+  expect(readState(s).streamRows.alpha).toEqual(rowAt3);
+});
+
+test('late non-replies log seen without regressing the row, sequence or effects, and replay as duplicates', () => {
+  const s = boot();
+  expect(adv(s, inbound('milestone', 3)).code).toBe(0);
+  const rowAt3 = readState(s).streamRows.alpha;
+  for (const late of [inbound('notice', 1), inbound('request', 2, { ask: 'info' })]) {
+    const r = adv(s, late);
+    expect([r.code, r.out.late], JSON.stringify(r.out)).toEqual([0, true]);
+    const st = readState(s);
+    const id = JSON.parse(late.message.slice(12)).id;
+    expect(st.seen).toContainEqual({ senderThreadId: D1, id, payloadSha256: sha(late.message) });
+    expect(st.streamRows.alpha).toEqual(rowAt3);
+    expect(st.lastSenderSeq[`${D1}:alpha`]).toBe(3);
+    expect(st.pendingEffects).toHaveLength(1);
+    const replay = adv(s, late);
+    expect([replay.code, replay.out.duplicate]).toEqual([0, true]);
+  }
 });
 
 test('stale digest, crash mid/post rename, and a second row', () => {
