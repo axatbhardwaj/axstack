@@ -687,7 +687,7 @@ export async function installBundle({
           const changedRoleModels = bundle.bundleRoles.flatMap((role) => {
             const previous = oldById.get(role.id);
             if (!previous) return [];
-            const fields = ['modelClass', 'model'].filter((field) => previous[field] !== role[field]);
+            const fields = ['provider', 'modelClass', 'model', 'failover'].filter((field) => previous[field] !== role[field]);
             return fields.length ? [`${role.id} (${fields.join(', ')})`] : [];
           });
           summary.addedRoleIds = addedRoleIds;
