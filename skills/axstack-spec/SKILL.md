@@ -113,8 +113,8 @@ Before drafting, load and follow [Independent delivery](../axstack/references/in
    If the reviewed meaning changes, a fresh Fable session must review the revised result.
    Present one reviewable, identified revision for this checkpoint. Its user approval
    creates the execution baseline.
-   In a T3 thread, the driver presents the spec readback in chat as Markdown with
-   Mermaid when helpful, using an inline page under [Explain](../axstack-explain/SKILL.md)
+   In a T3 thread, the driver presents the spec readback as Markdown in chat, adding native
+   Mermaid fences when helpful, and uses an inline page under [Explain](../axstack-explain/SKILL.md)
    and [Inline pages](../axstack-explain/references/inline-pages.md) only on explicit visual request.
    The readback shows the revision ID, SHA-256, and store path.
    Approval binds to that revision, not to the readback.
