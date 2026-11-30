@@ -1,8 +1,22 @@
 const PROVIDER_BOUNDS = Object.freeze({
-  mixed: new Set(['codex', 'claude', 'grok']),
+  mixed: new Set(['codex', 'claude', 'antigravity']),
   'codex-only': new Set(['codex']),
   'claude-only': new Set(['claude']),
 });
+
+// Mixed-preset seats that single-provider presets never request.
+export const MIXED_ONLY_ROLE_IDS = Object.freeze([
+  'axstack-planner-opus', 'axstack-arena-candidate-opus', 'axstack-arena-candidate-neon',
+  'axstack-research-code-neon', 'axstack-research-code-neon-high',
+  'axstack-research-web-neon', 'axstack-research-web-neon-high',
+  'axstack-explore-codebase-neon', 'axstack-explore-codebase-neon-high',
+]);
+
+// Retired seats: presets never ship them.
+export const RETIRED_ROLE_IDS = Object.freeze(['axstack-arena-candidate-grok', 'axstack-research-x']);
+
+// The only eligible Google binding: plain Neon, never Orchestrator (Neon), at medium or high.
+export const NEON_BINDING = Object.freeze({ model: 'gemini-4-neon', efforts: Object.freeze(['medium', 'high']) });
 
 const CLASS_PROVIDERS = Object.freeze({
   fable: 'claude', opus: 'claude', sonnet: 'claude', haiku: 'claude',
@@ -66,6 +80,15 @@ export function assertBundleRoles(roles) {
     if (hasClass && typeof role.model === 'string' && deriveModelClass(role.model) !== role.modelClass) {
       throw new Error(`invalid bundle roles: ${role.id} model pin does not match model class`);
     }
+    if (role.provider === 'antigravity') {
+      if (hasClass) throw new Error(`invalid bundle roles: ${role.id} Antigravity takes no modelClass`);
+      if (role.model !== NEON_BINDING.model) {
+        throw new Error(`invalid bundle roles: ${role.id} Antigravity requires the exact ${NEON_BINDING.model} pin`);
+      }
+      if (!NEON_BINDING.efforts.includes(role.thinkingOptionId)) {
+        throw new Error(`invalid bundle roles: ${role.id} Neon requires thought_level medium or high`);
+      }
+    }
     if (roleClass(role) === 'terra' && role.thinkingOptionId !== 'high') {
       throw new Error(`invalid bundle roles: ${role.id} Terra requires exactly high effort`);
     }
@@ -90,12 +113,17 @@ export function assessRoleReadiness(roles, preset) {
   const byId = new Map(roles.map((role) => [role.id, role]));
   const gaps = [];
   const isIntentionalAbsence = (role) => role.model === null && (
-    (preset === 'mixed' && role.id === 'axstack-research-x' && role.provider === 'grok') ||
-    (preset === 'mixed' && role.id === 'axstack-arena-candidate-grok' && role.provider === 'grok') ||
-    (preset === 'codex-only' && ['axstack-advisor-claude', 'axstack-escalation-fable', 'axstack-arena-judge-opus', 'axstack-research-x', 'axstack-arena-candidate-grok', 'axstack-research-web-sol', 'axstack-ui-verifier-sonnet'].includes(role.id)) ||
-    (preset === 'claude-only' && ['axstack-advisor-codex', 'axstack-arena-judge-astra', 'axstack-research-x', 'axstack-arena-candidate-grok', 'axstack-auditor-sol', 'axstack-research-code-sol', 'axstack-explore-execution-sol', 'axstack-explore-codebase-luna', 'axstack-research-web-sol', 'axstack-ui-verifier-sonnet'].includes(role.id))
+    (preset === 'codex-only' && ['axstack-advisor-claude', 'axstack-escalation-fable', 'axstack-arena-judge-opus', 'axstack-research-web-sol', 'axstack-ui-verifier-sonnet'].includes(role.id)) ||
+    (preset === 'claude-only' && ['axstack-advisor-codex', 'axstack-arena-judge-astra', 'axstack-auditor-sol', 'axstack-research-code-sol', 'axstack-explore-execution-sol', 'axstack-explore-codebase-luna', 'axstack-research-web-sol', 'axstack-ui-verifier-sonnet'].includes(role.id))
   );
   for (const role of roles) {
+    if (RETIRED_ROLE_IDS.includes(role.id)) {
+      gaps.push(`retired role remains: ${role.id}`);
+      continue;
+    }
+    if (preset !== 'mixed' && MIXED_ONLY_ROLE_IDS.includes(role.id)) {
+      gaps.push(`mixed-only role in ${preset}: ${role.id}`);
+    }
     if (!bounds.has(role.provider)) {
       gaps.push(`${role.id} provider ${JSON.stringify(role.provider)} is outside ${preset} bounds (${[...bounds].join('|')})`);
     }
