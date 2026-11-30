@@ -814,3 +814,67 @@ test('M7: --help is honored only in flag position', () => {
   expect(r.text).not.toContain('Usage:');
   expect(run('acquire', '--help').text).toContain('Usage:');
 });
+
+// ---- Round-2 review repairs ------------------------------------------------------------------
+test('H2: a missing outer directory never hides a deeper committed gitlink or symlink', () => {
+  const x = repo();
+  const sha = git(x.dir, 'rev-parse', 'HEAD');
+  git(x.dir, 'update-index', '--add', '--cacheinfo', `160000,${sha},outer/mod`);
+  git(x.dir, 'update-index', '--add', '--cacheinfo', `120000,${git(x.dir, 'hash-object', '-w', '--stdin')},outer/link`);
+  git(x.dir, 'commit', '-qm', 'deep boundaries');
+  rmSync(`${x.dir}/outer`, { recursive: true, force: true });
+  ok(x.anchor());
+  for (const path of ['outer/mod/f', 'outer/link/f']) {
+    hold(x.acquire(`d-${path.split('/')[1]}`, '--owner-thread-id', DRV, '--checkout-path', x.dir, '--paths', path), path.includes('mod') ? '160000' : '120000');
+  }
+  expect(existsSync(`${x.S}/claims/d-mod.json`) || existsSync(`${x.S}/claims/d-link.json`)).toBe(false);
+});
+
+test('H4: an empty store owned or pending-reserved by one key never accepts a second key', () => {
+  const x = repo();
+  ok(x.anchor());
+  git(x.dir, 'remote', 'set-url', 'origin', 'https://github.com/acme/other.git');
+  const before = readFileSync(x.af, 'utf8');
+  hold(x.sc('anchor', '--repository-id', 'acme/other'), 'another repository');
+  expect(readFileSync(x.af, 'utf8')).toBe(before);
+  // A pending move reserves its destination too.
+  const af = `${mkdtempSync(`${tmp}/anchors-`)}/repo-anchors.json`;
+  const a = repo(undefined, { anchorsFile: af });
+  const b = repo('https://github.com/acme/gadget.git', { anchorsFile: af });
+  ok(a.anchor());
+  const ra = anchors(a);
+  ra['github.com/acme/widget'].pendingReplace = { environmentId: 'env-1', canonicalCommonDir: b.C };
+  writeFileSync(af, JSON.stringify(ra));
+  const pending = readFileSync(af, 'utf8');
+  hold(b.sc('anchor', '--repository-id', 'acme/gadget'), 'another repository');
+  expect(readFileSync(af, 'utf8')).toBe(pending);
+  // And a replace toward another key's empty store holds.
+  const af2 = `${mkdtempSync(`${tmp}/anchors-`)}/repo-anchors.json`;
+  const p = repo(undefined, { anchorsFile: af2 });
+  const q = repo('https://github.com/acme/gadget.git', { anchorsFile: af2 });
+  ok(p.anchor());
+  ok(q.sc('anchor', '--repository-id', 'acme/gadget'));
+  git(q.dir, 'remote', 'set-url', 'origin', 'https://github.com/acme/widget.git');
+  const both = readFileSync(af2, 'utf8');
+  hold(q.anchor('--replace-anchor'), 'another repository');
+  expect(readFileSync(af2, 'utf8')).toBe(both);
+});
+
+test('M5: partial release treats only ENOENT as checkout absence', () => {
+  const { x, exp } = fence();
+  const parent = `${tmp}/notdir-${n}`;
+  mkdirSync(parent);
+  const a1 = `${parent}/a1`;
+  git(x.dir, 'worktree', 'add', '-q', '-b', 'feat/a1', a1, x.base);
+  ok(exp('--add-author-checkout', a1, '--attempt-key', 'k1', '--thread-id', 't1', '--proof-run-id', 'p1', '--branch', 'feat/a1',
+    '--base-commit', x.base, '--paths', 'src/a'));
+  git(x.dir, 'worktree', 'remove', '--force', a1);
+  rmSync(parent, { recursive: true, force: true });
+  writeFileSync(parent, 'now a file\n');
+  hold(x.sc('release', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', DRV, '--drop-author-checkout', a1,
+    '--drop-reason', 'prototype', '--attempt-key', 'k1', '--thread-id', 't1', '--proof-run-id', 'p1'), 'ENOTDIR');
+  expect(x.claim('c1').scopeRef.authorCheckouts.map((a) => a.attemptKey)).toEqual(['k1']);
+  rmSync(parent);
+  ok(x.sc('release', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', DRV, '--drop-author-checkout', a1,
+    '--drop-reason', 'prototype', '--attempt-key', 'k1', '--thread-id', 't1', '--proof-run-id', 'p1'));
+});
