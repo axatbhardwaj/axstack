@@ -632,7 +632,96 @@ function expand(o) {
   });
 }
 
-const HANDLERS = { anchor, acquire, bind, expand };
+// ---- check (lockless, zero writes) ---------------------------------------------------------------
+function check(o, terms) {
+  return claimContext(o, false, (ctx) => {
+    const c = activeClaim(ctx, o, '--owner');
+    const s = c.scopeRef;
+    terms.push({ id: 'claim', status: 'pass', evidence: `${c.claimId}/${c.generation} active for ${c.ownerThreadId}` });
+    if (!o['--writer-checkout']) {
+      const cp = real(need(o, '--checkout-path'), '--checkout-path');
+      if (cp !== s.checkoutPath) throw new Hold('checkout', '--checkout-path is not the claim checkout');
+      const branch = branchAt(cp);
+      const head = gitOut(cp, 'rev-parse', 'HEAD');
+      if (o['--initial-start']) {
+        const pb = s.pinnedBranch, bc = s.baseCommit;
+        if (pb && (branch !== pb || (o['--branch'] && o['--branch'] !== pb))) throw new Hold('pin', `Git branch ${branch} / --branch ${o['--branch'] ?? '-'} vs pinned ${pb}`);
+        if (bc && (head !== bc || (o['--head'] && o['--head'] !== bc))) throw new Hold('pin', `Git HEAD ${head} / --head ${o['--head'] ?? '-'} vs pinned ${bc}`);
+        terms.push({ id: 'pinned-branch', status: pb ? 'pass' : 'n/a', evidence: pb ?? 'no pinned branch' });
+        terms.push({ id: 'base-commit', status: bc ? 'pass' : 'n/a', evidence: bc ?? 'no base commit' });
+      } else {
+        if (o['--head']) throw new Hold('pin', 'resume omits --head; use --initial-start for pins');
+        if (s.branches.length && !s.branches.includes(branch)) throw new Hold('branch', `branch ${branch} is not in the claim branches`);
+        terms.push({ id: 'resume', status: 'pass', evidence: s.branches.length ? `branch ${branch}` : 'discovery (no branches yet)' });
+      }
+      return { mode: 'driver', claimId: c.claimId };
+    }
+    return writerCheck(o, ctx, c, terms);
+  });
+}
+
+function writerCheck(o, ctx, c, terms) {
+  const s = c.scopeRef;
+  const mode = o['--write-mode'] ?? 'content';
+  if (!['link-entry', 'gitlink-entry', 'content'].includes(mode)) throw new Hold('write-mode', `unknown --write-mode ${mode}`);
+  const paths = o['--paths'] ?? [];
+  if (!paths.length) throw new Hold('paths', '--paths must name at least one target, even for repo-wide authors');
+  checkPaths(paths);
+  const k = need(o, '--attempt-key');
+  const a = s.authorCheckouts.find((x) => x.attemptKey === k);
+  if (!a) throw new Hold('author', `attempt ${k} is not an enrolled author (dropped or unknown)`);
+  const wc = real(need(o, '--writer-checkout'), '--writer-checkout');
+  const top = gitOut(wc, 'rev-parse', '--show-toplevel');
+  if (!(wc === top && top === real(need(o, '--expected-writer-checkout'), '--expected-writer-checkout') && top === real(a.path, 'author checkout'))) {
+    throw new Hold('checkout', 'writer checkout, its top level, the expected checkout and the enrolled path differ');
+  }
+  if (wc === s.checkoutPath) throw new Hold('checkout', 'the Driver checkout is never a writer checkout');
+  if (a.threadId !== o['--thread-id']) throw new Hold('author', 'thread does not own this attempt');
+  const last = a.authorizedTurns.at(-1);
+  if (a.authorizedTurns.length <= a.revokedBeforeTurn || !last) throw new Hold('turn', 'no live authorized turn (revoked or none)');
+  if (last.retired) throw new Hold('turn', `turn ${last.turnKey} is retired`);
+  if (last.turnKey !== o['--turn-key']) throw new Hold('turn', `latest turn is ${last.turnKey}`);
+  if (!last.runId) throw new Hold('turn', 'turn-run-unbound: bind the proven runId before switching or editing');
+  if (last.runId !== o['--run-id']) throw new Hold('turn', `turn is bound to a different run`);
+  terms.push({ id: 'author-turn', status: 'pass', evidence: `${k} ${last.turnKey} ${last.runId}` });
+  if (commonDir(wc) !== ctx.repo.C) throw new Hold('checkout', 'writer checkout does not share the anchored git-common-dir');
+  for (const other of ctx.live) if (other.claimId !== c.claimId && CHK(other).includes(wc)) throw new Hold('conflict', `checkout belongs to ${other.claimId}`);
+  const head = gitOut(wc, 'rev-parse', 'HEAD');
+  if (o['--pre-switch']) {
+    const proof = need(o, '--proof-head'), proposed = need(o, '--proposed-branch'), base = need(o, '--base-commit');
+    if (gitOut(wc, 'status', '--porcelain')) throw new Hold('git', 'writer worktree is not clean');
+    if (real(gitOut(wc, 'rev-parse', '--path-format=absolute', '--git-dir'), 'git-dir') === ctx.repo.C) throw new Hold('git', 'writer checkout is not a linked worktree');
+    if (head !== proof) throw new Hold('git', `HEAD ${head} is not the proof-head ${proof}`);
+    if (git(wc, 'rev-parse', '--verify', '-q', `${base}^{commit}`).out.trim() !== base) throw new Hold('git', '--base-commit is not a local commit');
+    if (proposed !== a.branch || base !== a.baseCommit) throw new Hold('git', 'proposed branch or base commit differ from the enrolled author');
+  } else {
+    const branch = branchAt(wc);
+    if (!branch || branch !== o['--writer-branch'] || branch !== a.branch) throw new Hold('git', `branch ${branch ?? '(detached)'} is not the author branch`);
+    if (head !== o['--writer-head']) throw new Hold('git', `HEAD ${head} is not --writer-head`);
+  }
+  terms.push({ id: 'git', status: 'pass', evidence: o['--pre-switch'] ? 'clean linked worktree at proof-head' : `${a.branch} at ${head}` });
+  for (const p of paths) {
+    if (!within(p, a)) throw new Hold('scope', `${p} is outside author ${k} scope`);
+    guardAncestors(wc, p);
+    const leaf = `${wc}/${p}`;
+    const gitlink = treeModes(wc, 'HEAD', [p]).get(p) === '160000' || !!lkind(`${leaf}/.git`);
+    if (mode === 'gitlink-entry') {
+      if (!gitlink) throw new Hold('paths', `${p} is not a gitlink entry`);
+      continue;
+    }
+    if (gitlink) throw new Hold('paths', `${p} is a 160000 gitlink or nested-repo leaf; use gitlink-entry`);
+    if (mode === 'content' && lkind(leaf) === 'symlink') {
+      let target;
+      try { target = realpathSync(leaf); } catch { throw new Hold('paths', `${p} is a dangling symlink`); }
+      const rel = target.startsWith(`${wc}/`) ? target.slice(wc.length + 1) : null;
+      if (!rel || !validPath(rel) || !within(rel, a)) throw new Hold('paths', `${p} resolves outside the author scope (escape)`);
+    }
+  }
+  terms.push({ id: 'targets', status: 'pass', evidence: `${paths.length} ${mode} targets inside ${k}` });
+  return { mode: 'writer', claimId: c.claimId, attemptKey: k };
+}
+
+const HANDLERS = { anchor, acquire, bind, expand, check };
 
 export function main(argv, io = { stdout: (t) => process.stdout.write(t), stderr: (t) => process.stderr.write(t) }) {
   const sub = argv[0];
