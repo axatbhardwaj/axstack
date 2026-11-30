@@ -197,3 +197,200 @@ test('reply binding: bound reply 0, duplicate 0, alternate 2, second distinct re
   const notAsked = check(r1, native(r1, { sender: B, self: A }), { self: aSelf, peers, sent: [{ ...sent[0], expects: 'none' }] });
   expect(term(notAsked.out, 'reply-bound')).toBe('fail');
 });
+
+// ---- dirfd flock CAS store -------------------------------------------------------------
+let storeN = 0;
+function store() {
+  const root = `${tmp}/state-${++storeN}`;
+  mkdirSync(root, { mode: 0o700 });
+  const dir = `${root}/axstack/coordinator-runs/crd-1`;
+  return { root, dir, rt: ['--state-root', root, '--coord-thread-id', 'crd-1'],
+    state: `${dir}/msg-state.json`, pm: `${dir}/progress.md` };
+}
+const digest = (path) => sha(readFileSync(path));
+function adv(s, event, { init = false, expected } = {}) {
+  const cas = init ? ['--init'] : ['--expected-sha256', expected ?? digest(s.state)];
+  return run('advance', ...s.rt, ...cas, '--event', JSON.stringify(event));
+}
+function led(s, event, { init = false, expected } = {}) {
+  const cas = init ? ['--init'] : ['--expected-sha256', expected ?? digest(s.pm)];
+  return run('ledger-apply', ...s.rt, ...cas, ...(event ? ['--event', JSON.stringify(event)] : []));
+}
+const readState = (s) => JSON.parse(readFileSync(s.state, 'utf8'));
+const effectEvent = (s, eventId) => {
+  const e = readState(s).pendingEffects.find((x) => x.eventId === eventId);
+  return { eventId: e.eventId, stream: e.stream, effectSeq: e.effectSeq, rowSnapshot: e.rowSnapshot };
+};
+const SELF = { threadId: 'crd-1', environmentId: ENV, tier: 0 };
+const D1 = 'driver-1';
+function inbound(kind, seq, extra = {}, sender = D1, stream = 'alpha') {
+  const text = wire({ kind, ...extra, from: { threadId: sender, tier: 1, role: 'axstack-stream-driver' },
+    to: { threadId: 'crd-1', environmentId: ENV }, stream, seq: String(seq) });
+  const itemId = `item-${sender}-${seq}-${kind}`;
+  return { type: 'inbound', message: text, messageId: itemId, self: SELF,
+    native: native(text, { itemId, sender, self: 'crd-1' }) };
+}
+const peer = (threadId = D1, stream = 'alpha') => ({ type: 'peer', threadId, tier: 1, role: 'axstack-stream-driver', relation: 'driver', stream });
+const local = (id, row, stream = 'alpha') => ({ type: 'local', senderThreadId: 'crd-1', id, stream, row });
+function boot() {
+  const s = store();
+  expect(adv(s, peer(), { init: true }).code).toBe(0);
+  expect(led(s, null, { init: true }).code).toBe(0);
+  return s;
+}
+function applyAndAck(s, eventId) {
+  const l = led(s, effectEvent(s, eventId));
+  expect(l.code, JSON.stringify(l.out) + l.err).toBe(0);
+  const a = adv(s, { type: 'ack', eventId });
+  expect(a.code, JSON.stringify(a.out) + a.err).toBe(0);
+}
+
+test('ledger-apply --init on an empty --state-root writes the pinned ledger skeleton with 0700 dirs', () => {
+  const s = store();
+  const r = led(s, null, { init: true });
+  expect(r.code, r.err).toBe(0);
+  const text = readFileSync(s.pm, 'utf8');
+  expect(text.startsWith('# Coordinator run crd-1\n\n## Stream ledger\n| streamKey | grantGen |')).toBe(true);
+  expect(text.trimEnd().endsWith('<!-- axstack-ledger-meta: {"appliedEventIds":[],"streamEffectSeq":{}} -->')).toBe(true);
+  expect(r.out.sha256).toBe(digest(s.pm));
+  for (const dir of [`${s.root}/axstack`, `${s.root}/axstack/coordinator-runs`, s.dir]) {
+    expect(Bun.spawnSync(['stat', '-c', '%a', dir]).stdout.toString().trim()).toBe('700');
+  }
+  expect(readdirSync(s.dir).sort()).toEqual(['progress.md', 'progress.md.lock']);
+  // Exists => hold, keeping rows.
+  expect(led(s, null, { init: true }).code).toBe(2);
+  expect(readFileSync(s.pm, 'utf8')).toBe(text);
+});
+
+test('competing --init and concurrent empty roots resolve 0/2, never 1', async () => {
+  for (const sub of ['advance', 'ledger-apply']) {
+    const s = store();
+    const args = sub === 'advance' ? ['advance', ...s.rt, '--init', '--event', JSON.stringify(peer())]
+      : ['ledger-apply', ...s.rt, '--init'];
+    const codes = (await Promise.all(Array.from({ length: 6 }, () => runAsync(...args)))).sort();
+    expect(codes).toEqual([0, 2, 2, 2, 2, 2]);
+  }
+});
+
+test('accepted inbound stamps one pending effect; partial restart allows ledger-apply but not ack', () => {
+  const s = boot();
+  const m = inbound('milestone', 1);
+  const r = adv(s, m);
+  expect(r.code, JSON.stringify(r.out) + r.err).toBe(0);
+  const st = readState(s);
+  expect(st.seen).toEqual([{ senderThreadId: D1, id: `${D1}:alpha:1`, payloadSha256: sha(m.message) }]);
+  expect(st.lastSenderSeq).toEqual({ [`${D1}:alpha`]: 1 });
+  expect(st.pendingEffects).toEqual([{ effectSeq: 1, eventId: `${D1}:${D1}:alpha:1`, itemId: m.messageId,
+    senderThreadId: D1, id: `${D1}:alpha:1`, kind: 'milestone', stream: 'alpha', applied: false,
+    rowSnapshot: st.streamRows.alpha }]);
+  expect(st.streamRows.alpha).toMatchObject({ streamKey: 'alpha', state: 'active', lastMessageId: `${D1}:alpha:1` });
+  expect(st.nextEffectSeq).toBe(2);
+  // Crash before the ledger: ack must wait for the projection.
+  expect(adv(s, { type: 'ack', eventId: `${D1}:${D1}:alpha:1` }).code).toBe(2);
+  applyAndAck(s, `${D1}:${D1}:alpha:1`);
+  expect(readState(s).ackedEventIds).toEqual([`${D1}:${D1}:alpha:1`]);
+  expect(readState(s).pendingEffects[0].applied).toBe(true);
+  // Idempotent re-ack and duplicate redelivery are no-ops.
+  const before = readFileSync(s.state, 'utf8');
+  expect(adv(s, { type: 'ack', eventId: `${D1}:${D1}:alpha:1` }).code).toBe(0);
+  const dup = adv(s, m);
+  expect([dup.code, dup.out.duplicate]).toEqual([0, true]);
+  expect(readFileSync(s.state, 'utf8')).toBe(before);
+  expect(readFileSync(s.pm, 'utf8')).toContain(`| alpha |`);
+});
+
+test('inbound rechecks peers under lock: removed peer and alternate payload hold with zero writes', () => {
+  const s = boot();
+  const m = inbound('blocker', 1);
+  expect(adv(s, { type: 'peer', threadId: D1, remove: true }).code).toBe(0);
+  const before = readFileSync(s.state, 'utf8');
+  expect(adv(s, m).code).toBe(2);
+  expect(readFileSync(s.state, 'utf8')).toBe(before);
+  expect(adv(s, peer()).code).toBe(0);
+  expect(adv(s, m).code).toBe(0);
+  const alt = inbound('blocker', 1, { body: 'changed' });
+  expect(adv(s, alt).code).toBe(2);
+});
+
+test('rowSnapshot folds local and inbound fields; out-of-order effects apply stale-only and replay is a no-op', () => {
+  const s = boot();
+  expect(adv(s, local('link', { driverLink: 'https://t3/thread/driver-1', driverThreadId: D1 })).code).toBe(0);
+  expect(adv(s, inbound('blocker', 1)).code).toBe(0);
+  const st = readState(s);
+  const [a, b] = st.pendingEffects;
+  expect(b.rowSnapshot).toMatchObject({ driverLink: 'https://t3/thread/driver-1', state: 'blocked' });
+  // B (effectSeq 2) lands first; A (1 <= 2) only appends its eventId.
+  expect(led(s, effectEvent(s, b.eventId)).code).toBe(0);
+  const stale = led(s, effectEvent(s, a.eventId));
+  expect([stale.code, stale.out.staleEffect]).toEqual([0, true]);
+  const pm = readFileSync(s.pm, 'utf8');
+  expect(pm).toContain('blocked');
+  const replay = led(s, effectEvent(s, a.eventId));
+  expect([replay.code, replay.out.noop]).toEqual([0, true]);
+  expect(readFileSync(s.pm, 'utf8')).toBe(pm);
+  for (const id of [a.eventId, b.eventId]) expect(adv(s, { type: 'ack', eventId: id }).code).toBe(0);
+});
+
+test('reverse sender sequence: late bound reply logs seen+FBR without regressing the row', () => {
+  const s = boot();
+  const send = adv(s, { type: 'send', envelope: { kind: 'request', ask: 'info', from: { threadId: 'crd-1', tier: 0, role: 'coordinator' },
+    to: { threadId: D1, environmentId: ENV }, stream: 'alpha', body: 'status?' } });
+  expect(send.code, JSON.stringify(send.out) + send.err).toBe(0);
+  const reqId = 'crd-1:alpha:1';
+  expect(send.out.clientRequestId).toBe(reqId);
+  expect(readState(s).pendingSends).toEqual([{ id: reqId, kind: 'request', wireText: send.out.wireText }]);
+  expect(adv(s, { type: 'sent', id: reqId }).code).toBe(0);
+  expect(readState(s).pendingSends).toEqual([]);
+  expect(adv(s, inbound('milestone', 3)).code).toBe(0);
+  const rowAt3 = readState(s).streamRows.alpha;
+  const late = inbound('reply', 1, { re: reqId });
+  const r = adv(s, late);
+  expect([r.code, r.out.late]).toEqual([0, true]);
+  const st = readState(s);
+  expect(st.sent[0].fulfilledByReplyId).toBe(`${D1}:alpha:1`);
+  expect(st.seen.map((x) => x.id)).toContain(`${D1}:alpha:1`);
+  expect(st.streamRows.alpha).toEqual(rowAt3);
+  expect(st.pendingEffects).toHaveLength(1);
+  // Restart: replay of the late reply is a duplicate; a distinct late seq 2 holds.
+  expect(adv(s, late).out.duplicate).toBe(true);
+  expect(adv(s, inbound('notice', 2)).code).toBe(2);
+  expect(readState(s).lastSenderSeq[`${D1}:alpha`]).toBe(3);
+});
+
+test('stale digest, crash mid/post rename, and a second row', () => {
+  const s = boot();
+  const old = digest(s.state);
+  const m = inbound('milestone', 1);
+  // Crash mid-rename: a foreign tmp remains and the target is unchanged; retry with the old digest wins and keeps it.
+  const foreign = `${s.dir}/.msg-state.json.999999.0f0f.tmp`;
+  writeFileSync(foreign, 'partial');
+  expect(adv(s, m, { expected: old }).code).toBe(0);
+  expect(existsSync(foreign)).toBe(true);
+  // Crash post-rename: the caller retries the old digest and gets a hold, then re-reads and finds a duplicate.
+  expect(adv(s, m, { expected: old }).code).toBe(2);
+  expect(adv(s, m).out.duplicate).toBe(true);
+  expect(adv(s, peer('driver-2', 'beta')).code).toBe(0);
+  expect(adv(s, inbound('milestone', 1, {}, 'driver-2', 'beta')).code).toBe(0);
+  applyAndAck(s, `${D1}:${D1}:alpha:1`);
+  applyAndAck(s, 'driver-2:driver-2:beta:1');
+  const pm = readFileSync(s.pm, 'utf8');
+  expect(pm).toContain('| alpha |');
+  expect(pm).toContain('| beta |');
+  expect(readdirSync(s.dir).filter((n) => n.endsWith('.tmp'))).toEqual(['.msg-state.json.999999.0f0f.tmp']);
+});
+
+test('pending send survives a crash and is resent with the same clientRequestId', () => {
+  const s = boot();
+  const env = { kind: 'notice', from: { threadId: 'crd-1', tier: 0, role: 'coordinator' },
+    to: { threadId: D1, environmentId: ENV }, stream: 'alpha', body: 'resume' };
+  const r = adv(s, { type: 'send', envelope: env });
+  expect(r.code).toBe(0);
+  // Simulated crash after fsync: a fresh process reads the reserved wire text verbatim.
+  const st = readState(s);
+  expect(st.pendingSends[0]).toEqual({ id: 'crd-1:alpha:1', kind: 'notice', wireText: r.out.wireText });
+  expect(st.sent[0]).toEqual({ id: 'crd-1:alpha:1', toThreadId: D1, stream: 'alpha', expects: 'none', fulfilledByReplyId: null });
+  expect(st.nextSeq).toBe(2);
+  expect(adv(s, { type: 'sent', id: 'crd-1:alpha:1' }).code).toBe(0);
+  expect(adv(s, { type: 'sent', id: 'crd-1:alpha:1' }).code).toBe(0);
+  expect(readState(s).sent).toHaveLength(1);
+});
