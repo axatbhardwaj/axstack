@@ -184,3 +184,157 @@ test('pendingReplace crash points retry exclusively; unexplained files hold with
     hold(c2.acquire('A', '--owner-thread-id', DRV, '--checkout-path', c2.dir, '--paths', 'src/a'));
   }
 });
+
+test('acquire validates selectors and paths and holds segment-boundary conflicts', () => {
+  const x = repo();
+  ok(x.anchor());
+  ok(x.acquire('c1', '--coordinator-thread-id', 'crd', '--checkout-path', x.dir, '--paths', 'src/a', '--branches', 'feat/a', '--issues', '7'));
+  expect(x.claim('c1')).toMatchObject({ claimId: 'c1', generation: 1, coordinatorThreadId: 'crd', ownerThreadId: null,
+    state: 'reserving', scopeRef: { repositoryId: 'github.com/acme/widget', checkoutPath: x.dir, paths: ['src/a'],
+      branches: ['feat/a'], issues: ['7'], prs: [], repoWide: false, authorCheckouts: [], droppedAuthorAttempts: [] } });
+  ok(x.acquire('c1', '--coordinator-thread-id', 'crd', '--checkout-path', x.dir, '--paths', 'src/a', '--branches', 'feat/a', '--issues', '7'));
+  hold(x.acquire('c1', '--coordinator-thread-id', 'crd', '--checkout-path', x.dir, '--paths', 'src/b'));
+  hold(x.sc('acquire', '--repository-id', 'acme/widget', '--claim-id', 'c1', '--generation', '2', '--coordinator-thread-id', 'crd', '--paths', 'docs', '--base-commit', x.base));
+  const other = (...args) => x.acquire('c2', '--coordinator-thread-id', 'crd', '--base-commit', x.base, ...args);
+  hold(other('--paths', 'src/a/x'), 'conflict');
+  hold(other('--paths', 'src'), 'conflict');
+  hold(other('--branches', 'feat/a'), 'conflict');
+  hold(other('--issues', '7'), 'conflict');
+  hold(other('--repo-wide'), 'conflict');
+  hold(x.acquire('c2', '--coordinator-thread-id', 'crd', '--checkout-path', x.dir, '--paths', 'docs'), 'conflict');
+  for (const bad of ['./skills', 'src//wallet', '/abs', 'src/b/', '..', 'src/../x', '.git/config', '.git', 'a\\b', '.claude/', 'a\u0001b']) {
+    hold(other('--paths', bad), /[\\\u0001]/.test(bad) ? undefined : bad);
+  }
+  hold(other());
+  hold(x.acquire('c2', '--coordinator-thread-id', 'crd', '--paths', 'docs'), 'base');
+  ok(other('--paths', 'src/ab', '.agents/skills/verify-axstack/SKILL.md'));
+  ok(x.acquire('retired', '--coordinator-thread-id', 'crd', '--issues', '99'));
+  hold(x.acquire('a/b', '--coordinator-thread-id', 'crd', '--issues', '98'));
+  hold(x.acquire('c3', '--coordinator-thread-id', 'crd', '--owner-thread-id', DRV, '--issues', '97'));
+});
+
+test('two issue streams: repo-wide expansion excludes later path scopes', () => {
+  const x = repo();
+  ok(x.anchor());
+  ok(x.acquire('i1', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--issues', '1'));
+  const y = `${tmp}/wt-issue2-${n}`;
+  git(x.dir, 'worktree', 'add', '-q', '-b', 'feat/i2', y, x.base);
+  ok(x.acquire('i2', '--owner-thread-id', 'driver-2', '--checkout-path', y, '--issues', '2'));
+  ok(x.sc('expand', '--claim-id', 'i1', '--generation', '1', '--owner-thread-id', DRV, '--repo-wide'));
+  hold(x.sc('expand', '--claim-id', 'i2', '--generation', '1', '--owner-thread-id', 'driver-2', '--paths', 'docs'), 'conflict');
+  hold(x.sc('expand', '--claim-id', 'i2', '--generation', '1', '--owner-thread-id', 'driver-2', '--repo-wide'), 'conflict');
+  hold(x.sc('expand', '--claim-id', 'i2', '--generation', '1', '--owner-thread-id', DRV, '--issues', '3'));
+});
+
+test('retired set: replay release, fresh generation and post-RJ pre-unlink crash', () => {
+  const x = repo();
+  ok(x.anchor());
+  const acq = (claim, gen) => x.sc('acquire', '--repository-id', 'acme/widget', '--claim-id', claim, '--generation', String(gen),
+    '--owner-thread-id', DRV, '--issues', `${claim}${gen}`);
+  const rel = (claim, gen) => x.sc('release', '--claim-id', claim, '--generation', String(gen), '--owner-thread-id', DRV, '--full');
+  ok(acq('A', 1));
+  hold(acq('A', 2), 'slot');
+  ok(rel('A', 1));
+  ok(acq('B', 1));
+  ok(rel('B', 1));
+  hold(acq('A', 1), 'retired');
+  ok(rel('A', 1));
+  ok(acq('A', 2));
+  // Crash after RJ append but before unlink: RJ wins over the leftover file.
+  ok(acq('D', 1));
+  writeFileSync(`${x.S}/retired.json`, JSON.stringify([...x.retired(), { claimId: 'D', generation: 1, repositoryId: 'github.com/acme/widget' }]));
+  hold(x.sc('check', '--claim-id', 'D', '--generation', '1', '--owner', DRV, '--checkout-path', x.dir), 'retired');
+  ok(acq('D', 2));
+  ok(rel('D', 1));
+  expect(x.claim('D').generation).toBe(2);
+  expect(x.retired().map((e) => `${e.claimId}/${e.generation}`)).toEqual(['A/1', 'B/1', 'D/1']);
+  // Foreign tmp files survive mutators and lockless checks.
+  writeFileSync(`${x.S}/.retired.json.4242.feed.tmp`, 'x');
+  writeFileSync(`${x.S}/claims/.A.json.4242.feed.tmp`, 'x');
+  ok(rel('A', 2));
+  hold(x.sc('check', '--claim-id', 'A', '--generation', '2', '--owner', DRV, '--checkout-path', x.dir));
+  expect(existsSync(`${x.S}/.retired.json.4242.feed.tmp`)).toBe(true);
+  expect(existsSync(`${x.S}/claims/.A.json.4242.feed.tmp`)).toBe(true);
+  expect(readdirSync(x.S).filter((e) => e.endsWith('.tmp'))).toEqual(['.retired.json.4242.feed.tmp']);
+});
+
+test('symlinked store, claims dir, retired set or admission lock hold with no writes', () => {
+  for (const target of ['S', 'claims', 'retired.json', 'admission.lock']) {
+    const x = repo();
+    ok(x.anchor());
+    const path = target === 'S' ? x.S : `${x.S}/${target}`;
+    const moved = `${tmp}/moved-${n}`;
+    Bun.spawnSync(['mv', path, moved]);
+    symlinkSync(moved, path);
+    hold(x.acquire('c1', '--owner-thread-id', DRV, '--issues', '1'));
+    expect(existsSync(`${moved}/claims/c1.json`) || existsSync(`${moved}/c1.json`)).toBe(false);
+  }
+});
+
+test('admission flock excludes concurrent mutators and SIGKILL frees it', async () => {
+  const x = repo();
+  ok(x.anchor());
+  const holder = `${tmp}/holder-${n}.js`;
+  writeFileSync(holder, `import { walkAt, klock } from ${JSON.stringify(`${scripts}/fs-lock.js`)};
+const dfd = walkAt(process.argv[2], ['axstack', 'claims'], false);
+klock(dfd, 'admission.lock', () => { console.log('locked'); Bun.sleepSync(60000); });`);
+  const child = Bun.spawn([process.execPath, '--no-env-file', holder, x.C], { cwd: tmp, stdout: 'pipe' });
+  expect(new TextDecoder().decode((await child.stdout.getReader().read()).value)).toContain('locked');
+  hold(x.acquire('c1', '--owner-thread-id', DRV, '--issues', '1'), 'busy');
+  child.kill('SIGKILL');
+  await child.exited;
+  ok(x.acquire('c1', '--owner-thread-id', DRV, '--issues', '1'));
+  expect(readdirSync(x.S)).toContain('admission.lock');
+});
+
+test('bind fills a worktree checkout once, records pins, and holds branch conflicts', () => {
+  const x = repo();
+  ok(x.anchor());
+  ok(x.acquire('held', '--owner-thread-id', 'driver-0', '--checkout-path', x.dir, '--branches', 'feat/q'));
+  ok(x.acquire('c1', '--coordinator-thread-id', 'crd', '--pinned-branch', 'feat/p', '--base-commit', x.base, '--paths', 'src/a'));
+  const wt = x.wt('p', 'feat/p');
+  const bind = (...args) => x.sc('bind', '--claim-id', 'c1', '--generation', '1', '--coordinator-thread-id', 'crd', '--driver-thread-id', DRV, ...args);
+  hold(bind('--checkout-path', x.dir), 'conflict');
+  ok(bind('--checkout-path', wt));
+  expect(x.claim('c1')).toMatchObject({ ownerThreadId: DRV, state: 'active', scopeRef: { checkoutPath: wt,
+    pinnedBranch: 'feat/p', baseCommit: x.base, initialPinReceipt: { branch: 'feat/p', baseCommit: x.base }, branches: ['feat/p'] } });
+  ok(bind('--checkout-path', wt));
+  hold(bind('--checkout-path', x.wt('p2', 'feat/p2')));
+  ok(x.acquire('c2', '--coordinator-thread-id', 'crd', '--pinned-branch', 'feat/q', '--base-commit', x.base, '--paths', 'docs'));
+  hold(x.sc('bind', '--claim-id', 'c2', '--generation', '1', '--coordinator-thread-id', 'crd', '--driver-thread-id', 'driver-2',
+    '--checkout-path', x.wt('q2', 'feat/q2')), 'conflict');
+  hold(x.sc('bind', '--claim-id', 'c2', '--generation', '1', '--coordinator-thread-id', 'other', '--driver-thread-id', 'driver-2',
+    '--checkout-path', x.wt('q3', 'feat/q3')));
+});
+
+test('Driver check: initial-start pins, resume branches and discovery', () => {
+  const x = repo();
+  ok(x.anchor());
+  const pins = { none: [], sha: ['--base-commit', x.base], branch: ['--pinned-branch', 'feat/s-branch'],
+    both: ['--pinned-branch', 'feat/s-both', '--base-commit', x.base] };
+  for (const [name, args] of Object.entries(pins)) {
+    const branch = args.includes('--pinned-branch') ? args[args.indexOf('--pinned-branch') + 1] : `feat/s-${name}`;
+    const wt = x.wt(name, branch);
+    ok(x.acquire(name, '--owner-thread-id', DRV, '--checkout-path', wt, '--paths', `docs/${name}`, ...args));
+    const check = (...more) => x.sc('check', '--claim-id', name, '--generation', '1', '--owner', DRV, '--checkout-path', wt, ...more);
+    ok(check('--initial-start', '--branch', branch, '--head', x.base));
+    if (name === 'sha' || name === 'both') hold(check('--initial-start', '--head', x.h0));
+    if (name === 'branch' || name === 'both') hold(check('--initial-start', '--branch', 'feat/other'));
+    ok(check());
+  }
+  // Wrong branch at the same SHA.
+  const wrong = x.wt('wrong', 'feat/wrong');
+  ok(x.acquire('w', '--owner-thread-id', DRV, '--checkout-path', wrong, '--paths', 'docs/w', '--pinned-branch', 'feat/right', '--base-commit', x.base));
+  hold(x.sc('check', '--claim-id', 'w', '--generation', '1', '--owner', DRV, '--checkout-path', wrong, '--initial-start', '--head', x.base));
+  // Resume: empty branches allows discovery; non-empty requires membership. A->B->drop A then resume B and acquire A elsewhere.
+  ok(x.sc('expand', '--claim-id', 'none', '--generation', '1', '--owner-thread-id', DRV, '--branches', 'feat/s-none', 'feat/b'));
+  const wtNone = `${tmp}/wt-${n}-none`;
+  git(wtNone, 'switch', '-q', '-c', 'feat/b');
+  ok(x.sc('release', '--claim-id', 'none', '--generation', '1', '--owner-thread-id', DRV, '--drop-branch', 'feat/s-none'));
+  ok(x.sc('check', '--claim-id', 'none', '--generation', '1', '--owner', DRV, '--checkout-path', wtNone));
+  git(wtNone, 'switch', '-q', 'feat/s-none');
+  hold(x.sc('check', '--claim-id', 'none', '--generation', '1', '--owner', DRV, '--checkout-path', wtNone));
+  ok(x.acquire('other', '--owner-thread-id', 'driver-3', '--branches', 'feat/s-none', '--issues', '5'));
+  hold(x.sc('check', '--claim-id', 'missing', '--generation', '1', '--owner', DRV, '--checkout-path', wtNone));
+  hold(x.sc('check', '--claim-id', 'none', '--generation', '1', '--checkout-path', wtNone));
+});
