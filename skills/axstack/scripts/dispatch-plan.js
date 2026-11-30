@@ -28,6 +28,10 @@ const help = `Usage: bun dispatch-plan.js --role <id> --roles <roles.json>
   --capabilities <saved.json> --kind task|launch
   [--verify <native-reads.json>] [--out <report.json>]
   [--caller coordinator|driver [--caller-project-id <id>] [--launch-context <json>]]
+  [--pool failover --attempt-record <a> --exhaustion <e> --at <ms> --dispatch-key <run:role:task>
+   (--environment <env> | --source-recommendation <src> <fleet flags>)]
+  [--verify <reads> --failover-receipt <admission> --submission <sub>
+   (--dispatch-key <key> | --expected-admission-digest <sha256>)]
 Example: bun dispatch-plan.js --role axstack-author --roles roles.json --capabilities capabilities.json --kind task
 
 --role          Role ID from the supplied snapshot
@@ -59,6 +63,39 @@ Example: bun dispatch-plan.js --role axstack-author --roles roles.json --capabil
                 (not equal to optional expectedBaseRef) and 40-hex expectedBaseCommit;
                 existing_worktree requires expectedWorktreePath; root requires expectedRepoRoot.
                 Optional expectedBranch/expectedBaseCommit pin checkoutHead in any strategy.
+--pool          failover: admit one quota-only hop from an Antigravity Claude seat (failover
+                "claude") to claudeAgent at the same model and effort. Requires --attempt-record,
+                --exhaustion, --at and --dispatch-key and --kind task (launch: failover-task-only).
+                Partial or unknown pool flags exit 1; excludes --verify and --failover-receipt.
+--attempt-record Saved primary attempt record: stage "submitted" (an "intent" record holds),
+                scopeKind repo|local-artifact, dispatchKey, roleId, environmentId, serverVersion,
+                projectId, primaryClientRequestId, expectedTitle, ownedEvidenceRoot,
+                submittedTaskId, submittedChildThreadId, submittedChildRunId?; repo adds
+                ownedRunEvidenceRoot; local-artifact adds ownedArtifactRoot, sourceWorkflow,
+                sourceRecommendationDigest and sourceReservedRoots.
+--exhaustion    Saved exhaustion evidence: dispatchKey, runId, roleId, failedAttempt {attemptId,
+                taskStatus, threadRead, threadConfig, evidenceRoot, attemptRoot?}, successorKey
+                ("<dispatchKey>:a<attempts+1>"), expectedTitle, nextEvidenceRoot, nextAttemptRoot?,
+                attempts [{attemptId, taskId, providerInstanceId, model, status, evidenceRoot?}]
+                and lineageComplete.
+--at            Failover decision time in epoch ms (digits only); at most one hour after the
+                native failure time (task_status or failed run completedAt/endedAt/failedAt)
+--dispatch-key  run:role:task key; with --failover-receipt it must equal pool.dispatchKey
+--environment   Saved t3_environment_read value {environmentId, serverVersion}. Repo admission
+                requires it (environment-required); local-artifact admission may pass it and it
+                must equal fleet-input nativeDestination.environment.value (environment-mismatch).
+--source-recommendation Primary local-artifact recommendation whose SHA-256 equals
+                sourceRecommendationDigest. Local-artifact admission also needs the successor
+                claudeAgent --recommendation with --fleet-input, --now and --config-digest
+                (any missing: artifact-failover-inputs-required); it must place on the origin host.
+                Repo admission and verification reject fleet inputs (repo-mode-no-fleet-inputs).
+--failover-receipt Frozen admission report (its exact bytes) for split --verify of the first
+                send; requires --verify, --submission (failover-submission-required) and
+                --dispatch-key or --expected-admission-digest (admission-key-required).
+                Local-artifact verification also requires the successor fleet flags.
+--submission    Saved {clientRequestId, expectedAdmissionDigest, environmentId, projectId,
+                nativeResponse {taskId, childThreadId, childRunId}} of the successor send.
+--expected-admission-digest SHA-256 of the frozen admission bytes, instead of --dispatch-key
 --help          Show all flags and exit codes
 
 Read-only inputs: reads supplied JSON, spawns adjacent resolve-models.js, writes stdout/stderr.
@@ -104,6 +141,28 @@ with sourceThreadId expectedThreadId, visibility "local" and createdBy "agent" (
 senderThreadId equal to expectedThreadId): a missing field is unknown, a conflicting one fails.
 It requires one standalone AXSTACK-ACCEPT <expectedStreamKey> <expectedThreadId> line
 and no AXSTACK-HANDBACK.
+Pool failover admission reports 10 terms in order: role-failover, exhaustion-run,
+exhaustion-binding, exhaustion-class, exhaustion-attempt, exhaustion-fresh, single-hop,
+parity-model, parity-effort, artifact-isolation. Only 10/10 pass emits the claudeAgent target
+(resolve-models.js --provider claude --model <role.model> --effort <role thinking>; one effort
+option, no fastMode or ultracode) with pool metadata {requested, effective, reason, dispatchKey,
+scopeKind, environmentId, serverVersion, capabilitiesDigest, projectId, sourceAttemptId,
+sourceTaskId, sourceChildThreadId, nativeFailureMs, firstSendDeadlineMs (+1 hour),
+successorKey, expectedTitle, nextEvidenceRoot, sourceWorkflow?, successorRecommendationDigest?,
+evidence}; any fail or unknown exits 2 with no target. exhaustion-class matches task_status
+error/code against built-in quota signatures. This release ships none, so it stays unknown;
+no flag adds one. Auth, timeout, refusal and permission errors fail.
+Repo nextEvidenceRoot is <ownedRunEvidenceRoot>/failover-<sha256(successorKey)>, absent or empty;
+local-artifact successors reserve the primary roots and keep its workflow and request.
+--caller coordinator fails over only repo axstack-research-{requirements,code,web}
+(else tier-coordinator-no-failover). Successor root probes read path metadata only.
+Split --verify (no plan) checks admission identity and catalog digest, submission identity,
+4-source executedModel agreement (task, matched recent run, receipt status, receipt thread;
+absent falls back to configured model and effort), the expected title (0.1.5 local-artifact
+projection only), and native requestedAt within [nativeFailureMs, firstSendDeadlineMs], even
+when verified later. Local-artifact verification replays the recommendation at its evaluatedAt
+(not after --now), binds selected, native destination and pool T3 versions, and joins
+fleetAttempt/fleetReceipt before promotion; without a receipt it is config-only.
 Terms report pass/fail/unknown/n/a with evidence; never an authority verdict.
 Exit codes: 0 ok, 1 error, 2 hold (including incomplete read-back).
 `;
