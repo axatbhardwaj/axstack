@@ -101,7 +101,7 @@ test('an installation without arena candidate reports its added ID', () => {
   const rootDir = makeTempRoot('axstack-role-upgrade-');
   const home = rootDir;
   const skillsDir = join(rootDir, 'installed');
-  const current = JSON.parse(readFileSync(`${root}/profiles/presets/mixed.json`, 'utf8')).roles.filter(({ id }) => !['axstack-arena-judge-opus', 'axstack-ui-verifier', 'axstack-diligence', ...solPairIds].includes(id));
+  const current = JSON.parse(readFileSync(`${root}/profiles/presets/mixed.json`, 'utf8')).roles.filter(({ id }) => !['axstack-arena-judge-neon', 'axstack-ui-verifier', 'axstack-diligence', ...solPairIds].includes(id));
   const old = current.filter(({ id }) => id !== 'axstack-arena-candidate-neon');
   const oldBundle = writeFixtureBundle(rootDir, { name: 'old', presets: { mixed: old } });
   const newBundle = writeFixtureBundle(rootDir, { name: 'new', presets: { mixed: current } });
@@ -126,11 +126,11 @@ test('an installation without arena candidate reports its added ID', () => {
   expect(JSON.parse(readFileSync(rolesPath, 'utf8')).roles).toHaveLength(old.length);
 });
 
-test('an installation without the Opus judge reports its added ID', () => {
-  const rootDir = makeTempRoot('axstack-opus-upgrade-');
+test('an installation without the Neon judge reports its added ID', () => {
+  const rootDir = makeTempRoot('axstack-neon-judge-upgrade-');
   const skillsDir = join(rootDir, 'installed');
   const current = JSON.parse(readFileSync(`${root}/profiles/presets/mixed.json`, 'utf8')).roles.filter(({ id }) => !['axstack-ui-verifier', 'axstack-diligence', ...solPairIds].includes(id));
-  const old = current.filter(({ id }) => id !== 'axstack-arena-judge-opus');
+  const old = current.filter(({ id }) => id !== 'axstack-arena-judge-neon');
   const oldBundle = writeFixtureBundle(rootDir, { name: 'old', presets: { mixed: old } });
   const newBundle = writeFixtureBundle(rootDir, { name: 'new', presets: { mixed: current } });
   const args = (bundle) => ['install', '--bundle', bundle, '--preset', 'mixed', '--skills-dir', skillsDir, '--no-claude-settings', '--yes'];
@@ -139,10 +139,10 @@ test('an installation without the Opus judge reports its added ID', () => {
   const before = readFileSync(rolesPath);
   expect(JSON.parse(before.toString()).roles).toHaveLength(old.length);
   expect(assessInstalledRoleSnapshot(before, 'mixed', current).gaps).toEqual([
-    'missing selected bundle role: axstack-arena-judge-opus',
+    'missing selected bundle role: axstack-arena-judge-neon',
   ]);
   const result = runCli(`${root}/bin/axstack.js`, args(newBundle), { env: { HOME: rootDir } });
-  expect(result.out).toContain('added role IDs: axstack-arena-judge-opus');
+  expect(result.out).toContain('added role IDs: axstack-arena-judge-neon');
   expect(JSON.parse(readFileSync(rolesPath, 'utf8')).roles).toHaveLength(current.length);
   expect(runCli(`${root}/bin/axstack.js`, args(newBundle), { env: { HOME: rootDir } }).out).not.toContain('added role IDs:');
 });
