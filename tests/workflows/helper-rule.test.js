@@ -7,13 +7,13 @@ const guidance = () => sentences(readFileSync(`${import.meta.dir}/../../AGENTS.m
 const matrixHelper = /design[- ]matrix/i;
 const newHelperNames = [/usage-split/i, /evidence[- ](?:inspector|inspection)/i, /lane[- ]owner facts/i,
   /pr-fresh/i, /image[- ]resource extraction/i, /scratch/i, /capture/i, /sandbox/i, matrixHelper,
-  /drift[- ](?:check|inspection)/i, /quiet[- ]gate (?:facts|observations)/i];
+  /drift[- ](?:check|inspection)/i, /quiet[- ]gate (?:facts|observations)/i, /envelope/i, /scope-claim/i];
 const writerConcepts = [/process(?:es)?\b/i, /file[- ]?system/i, /containers?\b/i, /networks?\b/i,
   /clean[- ]?up/i, /scratch (?:execution|running)/i, /capture/i, /sandbox (?:run\/reap|reap\/run)/i];
 
 const rules = [
   ['scope', (text) => requires(text, /only the new helpers/i, /dispatch-plan/, /pr-shape/, /readiness/, /run-init/, /hooks-check/, ...newHelperNames),
-    'Only the new helpers quiet gate observations, drift inspection, image resource extraction, sandbox, capture, scratch, pr-fresh, lane owner facts, evidence inspection, usage-split, hooks-check, design matrix, run-init, readiness, pr-shape and dispatch-plan follow this rule.',
+    'Only the new helpers scope-claim, envelope, quiet gate observations, drift inspection, image resource extraction, sandbox, capture, scratch, pr-fresh, lane owner facts, evidence inspection, usage-split, hooks-check, design matrix, run-init, readiness, pr-shape and dispatch-plan follow this rule.',
     [[/only the new helpers/i, 'all scripts']], [/hooks-check/, ...newHelperNames]],
   ['legacy behavior', (text) => requires(text, /existing scripts/i, /retain|keep/i, /behavior/i),
     'The existing scripts keep their behavior.', [[/retain|keep/i, 'change']]],
@@ -64,3 +64,27 @@ test('helper exit codes keep failed criteria separate from execution errors and 
     'New helper exit codes: 10 regression (readiness only), 2 hold or incomplete, 1 error, 0 ok (including failed criteria).',
     [[/0 ok \(including failed criteria\)/i, '0 ok (passing criteria only)'], [/2 hold or incomplete/i, '2 success']]);
 });
+
+const registrations = [
+  ['envelope kinds', [/envelope\.js/, /\bmake\b/, /\bcheck\b/, /fact/i, /advance/, /ledger-apply/, /writers?\b/i],
+    'envelope.js check and make are fact helpers, while ledger-apply and advance are writers.', [[/writers?\b/gi, 'readers']]],
+  ['scope-claim writer', [/scope-claim\.js/, /(?:is|as) a writer/i],
+    'Treat scope-claim.js as a writer helper.', [[/(?:is|as) a writer/i, 'as a reader']]],
+  ['messaging holds', [/hooks-check/, /envelope\.js/, /scope-claim\.js/, /failed criteria/i, /\bhold\b/i],
+    'Failed criteria are a hold for scope-claim.js, envelope.js and hooks-check.', [[/\bhold\b/gi, 'success']]],
+  ['messaging state paths', [/only under/i, /<git-common-dir>\/axstack\/claims\//, /<git-common-dir>\/axstack\/runs\//,
+    /~\/\.local\/state\/axstack\/(?:\{coordinator-runs\/,\s*repo-anchors\.json\}|coordinator-runs\/)/],
+    'They keep state only under ~/.local/state/axstack/{coordinator-runs/,repo-anchors.json}, <git-common-dir>/axstack/runs/ and <git-common-dir>/axstack/claims/.',
+    [[/only under/gi, 'anywhere outside']]],
+  ['direct driver', [/current T3 thread/i, /direct driver/i],
+    'The direct driver is the current T3 thread.', [[/direct driver/gi, 'delegated worker']]],
+  ['stream forge owner', [/Coordinator/, /stream Driver/, /owns/i, /forge/i],
+    "Under a Coordinator, each stream Driver owns its stream's forge mutations.", [[/stream Driver/g, 'Coordinator']]],
+  ['fs-lock interface', [/fs-lock\.js/, /requires|needs/i, /Linux\/glibc/, /libc\.so\.6/, /bun:ffi/],
+    'fs-lock.js needs Linux/glibc, loading libc.so.6 through bun:ffi.', [[/requires|needs/gi, 'skips']]],
+];
+for (const [name, concepts, rewording, inversions] of registrations) {
+  test(`AGENTS.md registration: ${name} survives rewording and rejects removal or inversion`, () => {
+    checkRule(guidance(), (text) => requires(text, ...concepts), rewording, inversions, concepts.slice(0, 3));
+  });
+}
