@@ -790,3 +790,150 @@ test('M8: one string-only stream predicate guards inputs, saved rows, effects an
     expect(readFileSync(w.state, 'utf8')).toBe(before);
   }
 });
+
+// ---- Round-3 class repairs: writer output must pass its own reader -------------------------
+const CORPUS = [['ascii', 'x'], ['U+2028', 'a b'], ['U+2029', 'a b'], ['U+0085', 'a\u0085b'], ['CR', 'a\rb'], ['LF', 'a\nb'],
+  ['tab', 'a\tb'], ['comment-close', 'a --> b'], ['pipe', 'a | b'], ['backslash', 'a\\'], ['backslash-pipe', 'a\\|b'],
+  ['lone-surrogate', 'a\ud800b'], ['trailing-space', 'a '], ['leading-space', ' a'], ['NUL', 'a\u0000b'], ['BOM', '﻿a'],
+  ['heading', '## Stream ledger'], ['colon', 'a:b:c'], ['emoji', '\u{1f600}']];
+
+test('corpus chain: an accepted local event never turns into a hold on the next call', () => {
+  const broken = [];
+  for (const field of ['id', 'senderThreadId', 'row.displayTitle', 'row.hold']) {
+    for (const [label, text] of CORPUS) {
+      const s = store();
+      expect(led(s, null, { init: true }).code).toBe(0);
+      const ev = { type: 'local', senderThreadId: 'crd-1', id: 'e1', stream: 'alpha', row: { displayTitle: 'T' } };
+      if (field.startsWith('row.')) ev.row[field.slice(4)] = text; else ev[field] = text;
+      const first = adv(s, ev, { init: true });
+      if (first.code !== 0) { expect(existsSync(s.state), `${field}/${label}`).toBe(false); continue; }
+      const { eventId, stream, effectSeq, rowSnapshot } = first.out.effect;
+      expect(eventId).toBe(`${ev.senderThreadId}:${ev.id}`);
+      const chain = [led(s, { eventId, stream, effectSeq, rowSnapshot }), adv(s, { type: 'ack', eventId })];
+      const pmBefore = readFileSync(s.pm, 'utf8');
+      chain.push(led(s, { eventId, stream, effectSeq, rowSnapshot }));
+      expect(readFileSync(s.pm, 'utf8')).toBe(pmBefore);
+      chain.push(adv(s, { type: 'local', senderThreadId: 'crd-1', id: 'e2', stream: 'alpha', row: { state: 'active' } }));
+      if (chain.some((r) => r.code !== 0)) broken.push(`${field}/${label}: ${chain.map((r) => r.code).join(',')}`);
+      else expect(readState(s).ackedEventIds).toEqual([eventId]);
+    }
+  }
+  expect(broken).toEqual([]);
+}, 120000);
+
+function reachable(after) {
+  const s = store();
+  const step = (label, r) => {
+    expect(r.code, `${label} ${JSON.stringify(r.out)}`).toBe(0);
+    after?.(s, label);
+    return r;
+  };
+  const from = { threadId: 'crd-1', tier: 0, role: 'coordinator' };
+  const to = { threadId: D1, environmentId: ENV };
+  step('pm-init', led(s, null, { init: true }));
+  step('peer', adv(s, peer(), { init: true }));
+  const send = step('send', adv(s, { type: 'send', envelope: { kind: 'request', ask: 'info', from, to, stream: 'alpha', body: 'Status?' } }));
+  const milestone = step('milestone', adv(s, inbound('milestone', 2)));
+  step('milestone-apply', led(s, effectEvent(s, milestone.out.eventId)));
+  step('milestone-ack', adv(s, { type: 'ack', eventId: milestone.out.eventId }));
+  step('reply-before-delivery', adv(s, inbound('reply', 3, { re: send.out.id })));
+  step('late-notice', adv(s, inbound('notice', 1)));
+  step('sent', adv(s, { type: 'sent', id: send.out.id }));
+  step('send-notice', adv(s, { type: 'send', envelope: { kind: 'notice', from, to, stream: 'alpha', body: 'fyi' } }));
+  step('local', adv(s, local('e1', { displayTitle: 'T' }, 'beta')));
+  step('peer-remove', adv(s, { type: 'peer', threadId: D1, remove: true }));
+  step('peer-add', adv(s, { type: 'peer', threadId: 'sib', tier: 0, role: 'coordinator', relation: 'coordinator' }));
+  return s;
+}
+
+test('reachable states: both writers accept every state the reducer produces', () => {
+  reachable((s, label) => {
+    const r = led(s, null);
+    expect(r.code, `ledger-apply after ${label}: ${JSON.stringify(r.out)}`).toBe(0);
+  });
+}, 60000);
+
+test('pending sends must agree with exactly one retained sent row; mismatches hold both writers with zero writes', () => {
+  const variants = {
+    absent: (x, i) => { x.sent.splice(i, 1); },
+    'wrong id': (x, i) => { x.sent[i].id = `${x.sent[i].id}x`; },
+    recipient: (x, i) => { x.sent[i].toThreadId = 'other'; },
+    stream: (x, i) => { x.sent[i].stream = 'beta'; },
+    expects: (x, i) => { x.sent[i].expects = x.sent[i].expects === 'reply' ? 'none' : 'reply'; },
+    duplicate: (x, i) => { x.sent.push({ ...x.sent[i] }); },
+  };
+  for (const kind of ['request', 'notice']) {
+    for (const [name, mutate] of Object.entries(variants)) {
+      const s = boot();
+      const envelope = { kind, ...(kind === 'request' ? { ask: 'info' } : {}), from: { threadId: 'crd-1', tier: 0, role: 'coordinator' },
+        to: { threadId: D1, environmentId: ENV }, stream: 'alpha', body: 'b' };
+      expect(adv(s, { type: 'send', envelope }).code).toBe(0);
+      const x = readState(s);
+      mutate(x, x.sent.findIndex((row) => row.id === x.pendingSends[0].id));
+      writeFileSync(s.state, JSON.stringify(x));
+      const files = [readFileSync(s.state, 'utf8'), readFileSync(s.pm, 'utf8')];
+      expect(adv(s, local('z', {})).code, `${kind}/${name} advance`).toBe(2);
+      expect(led(s, null).code, `${kind}/${name} ledger-apply`).toBe(2);
+      expect([readFileSync(s.state, 'utf8'), readFileSync(s.pm, 'utf8')]).toEqual(files);
+      rmSync(s.pm);
+      expect(led(s, null, { init: true }).code, `${kind}/${name} ledger-apply --init`).toBe(2);
+      expect(existsSync(s.pm)).toBe(false);
+    }
+  }
+});
+
+// Mutations a single file cannot witness, each with its reason; every other single-field change must hold.
+const FREE = {
+  'delete peers.sib': 'peers are independent configuration',
+  'change peers.sib.tier': 'peers are independent configuration',
+  'change peers.sib.role': 'peers are independent configuration',
+  'delete seen.2': 'a late seen row has no effect or fulfilment witness (unmirrored tail, r35 MSG-3)',
+  'change seen.2.senderThreadId': 'a late seen row has no effect or fulfilment witness',
+  'change seen.2.id': 'a late seen row has no effect or fulfilment witness',
+  'delete sent.0': 'a delivered, unreferenced sent row has no in-file witness',
+  'change sent.0.id': 'a delivered sent row is referenced only by the reply envelope text',
+  'change sent.0.stream': 'a delivered sent row has no in-file stream witness',
+  'change nextEffectSeq': 'counters may move upward; r35 asks only effectSeq < nextEffectSeq',
+  'change nextSeq': 'counters may move upward; reservations need seq < nextSeq',
+  'change pendingEffects.0.itemId': 'itemId is opaque native text',
+  'change pendingEffects.1.itemId': 'itemId is opaque native text',
+  'delete pendingSends.0': 'identical to a sent event',
+};
+test('single-field mutation sweep of a reachable state holds both writers except the reasoned free list', () => {
+  const ref = reachable();
+  const base = readFileSync(ref.state, 'utf8');
+  const pmBase = readFileSync(ref.pm, 'utf8');
+  const mutations = [];
+  const walk = (value, path) => {
+    const parent = (s) => path.slice(0, -1).reduce((o, k) => o[k], s);
+    const last = path.at(-1);
+    const label = path.join('.');
+    if (path.length) {
+      mutations.push([`delete ${label}`, (s) => { const o = parent(s); Array.isArray(o) ? o.splice(last, 1) : delete o[last]; }]);
+      if (Array.isArray(parent(JSON.parse(base)))) mutations.push([`duplicate ${label}`, (s) => { const o = parent(s); o.splice(last, 0, JSON.parse(JSON.stringify(o[last]))); }]);
+    }
+    if (Array.isArray(value)) value.forEach((v, i) => { walk(v, [...path, i]); });
+    else if (value && typeof value === 'object') {
+      for (const k of Object.keys(value)) walk(value[k], [...path, k]);
+      mutations.push([`add-key ${label || '<root>'}`, (s) => { (path.length ? parent(s)[last] : s).zzz = 'x'; }]);
+    } else {
+      mutations.push([`change ${label}`, (s) => {
+        const o = parent(s);
+        o[last] = typeof value === 'string' ? `${value}x` : typeof value === 'number' ? value + 1 : typeof value === 'boolean' ? !value : 'x';
+      }]);
+    }
+  };
+  walk(JSON.parse(base), []);
+  const admitted = [];
+  for (const [label, mutate] of mutations) {
+    const state = JSON.parse(base);
+    mutate(state);
+    writeFileSync(ref.pm, pmBase);
+    writeFileSync(ref.state, `${JSON.stringify(state, null, 2)}\n`);
+    const ledger = led(ref, null);
+    const advance = adv(ref, peer('p9', 'gamma'));
+    if (ledger.code !== 2 || advance.code !== 2) admitted.push(label);
+  }
+  expect(mutations.length).toBeGreaterThan(150);
+  expect(admitted.filter((label) => !Object.hasOwn(FREE, label))).toEqual([]);
+}, 180000);
