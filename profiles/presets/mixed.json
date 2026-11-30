@@ -374,6 +374,26 @@
       "modeId": "full-access",
       "thinkingOptionId": "high",
       "notes": "Read-only round 2 arena judge alongside Astra. Receives the rubric and every candidate by label, scores each criterion, and recommends a base with rationale. Never authors a candidate, never cross-reads another judge, never mutates; the driver compares verdicts without averaging. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level high, never Orchestrator (Neon); unsupported binding holds without substitution."
+    },
+    {
+      "id": "axstack-stream-driver",
+      "name": "Axstack Stream Driver",
+      "provider": "claude",
+      "modeId": "bypassPermissions",
+      "thinkingOptionId": "high",
+      "notes": "Opus 5.5 high Stream Driver for a Coordinator stream. Launched only by a same-host Coordinator through t3_thread_launch, one per stream, after the dispatch-plan coordinator launch check; never a delegate_task worker, never on Antigravity, and never named in a local-artifact scope. Owns its stream's PR, branch, worktree, watch and run record, delegates every worker through delegate_task, and reports to the Coordinator through AXSTACK-MSG. T3 uses the exact claude-opus-5-5 pin from saved capabilities; a Claude rejection holds without substitution.",
+      "modelClass": "opus",
+      "model": "claude-opus-5-5"
+    },
+    {
+      "id": "axstack-stream-driver-medium",
+      "name": "Axstack Stream Driver medium",
+      "provider": "claude",
+      "modeId": "bypassPermissions",
+      "thinkingOptionId": "medium",
+      "notes": "Opus 5.5 medium Stream Driver for a routine Coordinator stream. Launched only by a same-host Coordinator through t3_thread_launch, one per stream, after the dispatch-plan coordinator launch check; never a delegate_task worker, never on Antigravity, and never named in a local-artifact scope. Owns its stream's PR, branch, worktree, watch and run record, delegates every worker through delegate_task, and reports to the Coordinator through AXSTACK-MSG. T3 uses the exact claude-opus-5-5 pin from saved capabilities; a Claude rejection holds without substitution.",
+      "modelClass": "opus",
+      "model": "claude-opus-5-5"
     }
   ]
 }
