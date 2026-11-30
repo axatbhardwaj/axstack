@@ -364,9 +364,10 @@ test.each([[{}], ['x'], [false], [0], [''], [[null]], [[{ id: 42 }]]])(
 for (const preset of ['mixed', 'codex-only']) {
   test(`${preset} Astra/Sol seats select 6.2 when advertised and retain old-catalog resolution`, () => {
     const { roles } = JSON.parse(readFileSync(`${import.meta.dir}/../../profiles/presets/${preset}.json`, 'utf8'));
+    // Mixed authorship moved to the exact Opus 5.5 pin; codex-only keeps the Sol author.
     for (const [id, oldModel, newModel, effort] of [
       ['axstack-advisor-codex', 'gpt-6-astra', 'gpt-6.2-astra', 'high'],
-      ['axstack-author', 'gpt-6.1-sol', 'gpt-6.2-sol', 'xhigh'],
+      ...(preset === 'codex-only' ? [['axstack-author', 'gpt-6.1-sol', 'gpt-6.2-sol', 'xhigh']] : []),
     ]) {
       const role = roles.find((role) => role.id === id);
       const args = [...(role.model ? ['--model', role.model] : []), '--class', role.modelClass];
