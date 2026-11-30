@@ -61,6 +61,10 @@ const sha256 = (bytes) => new Bun.CryptoHasher('sha256').update(bytes).digest('h
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const nonEmpty = (v) => typeof v === 'string' && v.length > 0;
 const clone = (v) => JSON.parse(JSON.stringify(v));
+// Dictionaries keyed by thread IDs or stream keys are null-prototype, so "constructor" or "__proto__" stay data.
+const dict = (o = {}) => Object.assign(Object.create(null), o);
+const own = (o, key) => isObj(o) && Object.hasOwn(o, key);
+const HEX64 = /^[0-9a-f]{64}$/;
 
 const KINDS = ['notice', 'request', 'reply', 'milestone', 'blocker', 'handback'];
 const ASKS = ['pause', 'resume', 'reprioritize', 'dependency', 'info'];
@@ -84,6 +88,7 @@ function parse(sub, argv) {
   const options = {};
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
+    if (flag === '--help') { options[flag] = true; continue; }
     if (!FLAGS[sub].includes(flag)) throw new Usage(`unexpected argument ${flag}; use --help`);
     if (flag in options) throw new Usage(`duplicate ${flag}`);
     if (flag === '--init') { options[flag] = true; continue; }
@@ -160,9 +165,12 @@ function checkMessage({ message, messageId, native, self, peers, seen, sent }) {
   const add = (id, status, evidence) => terms.push({ id, status, evidence });
   const { envelope: e, issues } = parseWire(message);
   add('schema', issues.length ? 'fail' : 'pass', issues.length ? issues.join('; ') : 'canonical AXSTACK-MSG v1');
-  const items = Array.isArray(native?.items) ? native.items.filter((i) => i?.itemId === messageId) : [];
+  // Identity needs a non-empty --message-id and a non-empty native itemId; absence never matches absence.
+  const items = nonEmpty(messageId) && Array.isArray(native?.items)
+    ? native.items.filter((i) => nonEmpty(i?.itemId) && i.itemId === messageId) : [];
   const item = items.length === 1 ? items[0] : null;
-  if (!items.length) add('payload-match', 'unknown', `native item ${messageId} absent`);
+  if (!nonEmpty(messageId)) add('payload-match', 'unknown', '--message-id is absent or empty');
+  else if (!items.length) add('payload-match', 'unknown', `native item ${messageId} absent`);
   else if (items.length > 1) add('payload-match', 'fail', `native item ${messageId} appears ${items.length} times`);
   else {
     const lines = typeof item.text === 'string' ? item.text.split('\n').filter((l) => l.startsWith('AXSTACK-MSG ')) : [];
@@ -192,7 +200,7 @@ function checkMessage({ message, messageId, native, self, peers, seen, sent }) {
     add('recipient-match', bad.length ? 'fail' : 'pass', bad.join('; ') || 'addressed to self');
   }
 
-  const peer = isObj(peers) ? peers[e.from.threadId] : undefined;
+  const peer = own(peers, e.from.threadId) && isObj(peers[e.from.threadId]) ? peers[e.from.threadId] : undefined;
   if (!peer) add('peer-known', 'fail', `${e.from.threadId} is not a known peer`);
   else {
     const bad = [];
@@ -226,6 +234,7 @@ function checkMessage({ message, messageId, native, self, peers, seen, sent }) {
       const fbr = request.fulfilledByReplyId ?? null;
       if (fbr !== null && fbr !== e.id) bad.push(`request already fulfilled by ${fbr}`);
       if (fbr === e.id && !duplicateSeen) bad.push('request bound to this reply but the reply is unseen');
+      if (duplicateSeen && fbr !== e.id) bad.push('reply is seen but its request is not fulfilled by it');
     }
     add('reply-bound', bad.length ? 'fail' : 'pass', bad.join('; ') || `binds ${e.re}`);
   }
@@ -245,13 +254,14 @@ const cell = (v) => (v == null ? '' : String(v)).replace(/\\/g, '\\\\').replace(
 const renderRow = (row) => `| ${COLUMNS.map((c) => cell(row?.[c])).join(' | ')} |`;
 const rowKey = (line) => line.match(/^\| ((?:[^|\\]|\\.)*) \|/)?.[1].replace(/\\(.)/g, '$1');
 const metaLine = (applied, seqs) => `<!-- axstack-ledger-meta: ${JSON.stringify({ appliedEventIds: applied, streamEffectSeq: seqs })} -->`;
-const section = (rows, applied, seqs) => `${['## Stream ledger', HEADER, SEPARATOR, ...rows, metaLine(applied, seqs)].join('\n')}\n`;
+const sectionLines = (rows, applied, seqs) => ['## Stream ledger', HEADER, SEPARATOR, ...rows, metaLine(applied, seqs)];
+const section = (rows, applied, seqs) => `${sectionLines(rows, applied, seqs).join('\n')}\n`;
 
 function parseLedger(text, repoMode) {
   const lines = text.split('\n');
   const start = lines.indexOf('## Stream ledger');
   if (start < 0) {
-    if (repoMode) return { lines, start: -1, applied: [], seqs: {}, rows: {}, order: [] };
+    if (repoMode) return { lines, start: -1, metaAt: -1, applied: [], seqs: dict(), rows: dict(), order: [] };
     throw new Hold('ledger', 'progress.md has no "## Stream ledger" section');
   }
   if (lines.indexOf('## Stream ledger', start + 1) >= 0) throw new Hold('ledger', 'progress.md has two stream ledger sections');
@@ -266,41 +276,57 @@ function parseLedger(text, repoMode) {
   const { appliedEventIds: applied, streamEffectSeq: seqs } = parsed ?? {};
   if (!isObj(parsed) || Object.keys(parsed).length !== 2 || !Array.isArray(applied) || !applied.every(nonEmpty)
     || new Set(applied).size !== applied.length || !isObj(seqs)
-    || !Object.values(seqs).every((n) => Number.isSafeInteger(n) && n > 0)) throw new Hold('ledger', 'ledger meta is malformed');
-  const rows = {};
+    || !Object.entries(seqs).every(([k, n]) => STREAM.test(k) && Number.isSafeInteger(n) && n > 0)) throw new Hold('ledger', 'ledger meta is malformed');
+  const rows = dict();
   const order = [];
   for (const line of body.slice(2, -1)) {
     const key = rowKey(line);
-    if (!key || !line.endsWith(' |') || key in rows) throw new Hold('ledger', `bad or duplicate ledger row: ${line.slice(0, 60)}`);
+    if (!key || !line.endsWith(' |') || own(rows, key)) throw new Hold('ledger', `bad or duplicate ledger row: ${line.slice(0, 60)}`);
     rows[key] = line;
     order.push(key);
   }
-  return { lines, start, end, applied, seqs, rows, order };
+  return { lines, start, metaAt: start + body.length, applied, seqs: dict(seqs), rows, order };
 }
+// Replaces only the section heading..meta lines; every byte before and after (blank separators, later sections) is kept.
 function writeLedger(pm, applied, seqs) {
-  const text = section(pm.order.map((k) => pm.rows[k]), applied, seqs);
+  const lines = sectionLines(pm.order.map((k) => pm.rows[k]), applied, seqs);
   if (pm.start < 0) {
     const prefix = pm.lines.join('\n');
-    return `${prefix}${prefix.endsWith('\n') ? '' : '\n'}\n${text}`;
+    return `${prefix}${prefix.endsWith('\n') ? '' : '\n'}\n${lines.join('\n')}\n`;
   }
-  const before = pm.lines.slice(0, pm.start).join('\n');
-  const after = pm.end < pm.lines.length ? `\n${pm.lines.slice(pm.end).join('\n')}` : '';
-  return `${pm.start ? `${before}\n` : ''}${text}${after}`;
+  return [...pm.lines.slice(0, pm.start), ...lines, ...pm.lines.slice(pm.metaAt + 1)].join('\n');
 }
 
 // ---- msg-state.json ------------------------------------------------------------------------
-const initialState = () => ({ peers: {}, seen: [], sent: [], streamRows: {}, lastSenderSeq: {}, nextEffectSeq: 1,
+const initialState = () => ({ peers: dict(), seen: [], sent: [], streamRows: dict(), lastSenderSeq: dict(), nextEffectSeq: 1,
   ackedEventIds: [], pendingEffects: [], nextSeq: 1, pendingSends: [] });
+const unique = (list) => new Set(list).size === list.length;
+const validPeer = (p) => isObj(p) && [0, 1].includes(p.tier) && nonEmpty(p.role) && Object.values(RELATION).includes(p.relation)
+  && (p.stream === undefined || STREAM.test(p.stream));
+const validRow = (r) => isObj(r) && Object.entries(r).every(([k, v]) => COLUMNS.includes(k) && typeof v === 'string');
+// Every persisted field is validated before either writer trusts it, so a corrupt sibling holds before any write.
 function parseState(bytes) {
   let s;
   try { s = JSON.parse(bytes.toString('utf8')); } catch { throw new Hold('state', 'msg-state.json is not JSON'); }
+  const bad = (why) => { throw new Hold('state', `msg-state.json is malformed: ${why}`); };
   const keys = Object.keys(initialState()).sort();
-  if (!isObj(s) || JSON.stringify(Object.keys(s).sort()) !== JSON.stringify(keys) || !isObj(s.peers) || !isObj(s.streamRows)
-    || !isObj(s.lastSenderSeq) || !['seen', 'sent', 'ackedEventIds', 'pendingEffects', 'pendingSends'].every((k) => Array.isArray(s[k]))
-    || !Number.isSafeInteger(s.nextEffectSeq) || s.nextEffectSeq < 1 || !Number.isSafeInteger(s.nextSeq) || s.nextSeq < 1
-    || !s.pendingEffects.every((e) => isObj(e) && nonEmpty(e.eventId) && Number.isSafeInteger(e.effectSeq) && nonEmpty(e.stream)
-      && typeof e.applied === 'boolean' && isObj(e.rowSnapshot))) throw new Hold('state', 'msg-state.json is malformed');
-  return s;
+  if (!isObj(s) || JSON.stringify(Object.keys(s).sort()) !== JSON.stringify(keys)) bad('top-level keys');
+  if (!isObj(s.peers) || !Object.values(s.peers).every(validPeer)) bad('peers');
+  if (!Array.isArray(s.seen) || !s.seen.every((x) => isObj(x) && nonEmpty(x.senderThreadId) && nonEmpty(x.id) && HEX64.test(x.payloadSha256 ?? ''))) bad('seen');
+  if (!Array.isArray(s.sent) || !s.sent.every((x) => isObj(x) && nonEmpty(x.id) && nonEmpty(x.toThreadId) && STREAM.test(x.stream ?? '')
+    && ['reply', 'none'].includes(x.expects) && (x.fulfilledByReplyId === null || nonEmpty(x.fulfilledByReplyId)))
+    || !unique(s.sent.map((x) => x.id))) bad('sent');
+  if (!Array.isArray(s.pendingSends) || !s.pendingSends.every((x) => isObj(x) && nonEmpty(x.id) && nonEmpty(x.kind)
+    && typeof x.wireText === 'string' && x.wireText.startsWith('AXSTACK-MSG '))) bad('pendingSends');
+  if (!isObj(s.streamRows) || !Object.entries(s.streamRows).every(([k, r]) => STREAM.test(k) && validRow(r))) bad('streamRows');
+  if (!isObj(s.lastSenderSeq) || !Object.values(s.lastSenderSeq).every((n) => Number.isSafeInteger(n) && n > 0)) bad('lastSenderSeq');
+  if (!Number.isSafeInteger(s.nextEffectSeq) || s.nextEffectSeq < 1 || !Number.isSafeInteger(s.nextSeq) || s.nextSeq < 1) bad('counters');
+  if (!Array.isArray(s.ackedEventIds) || !s.ackedEventIds.every(nonEmpty) || !unique(s.ackedEventIds)) bad('ackedEventIds');
+  if (!Array.isArray(s.pendingEffects) || !s.pendingEffects.every((e) => isObj(e) && nonEmpty(e.eventId) && nonEmpty(e.kind)
+    && Number.isSafeInteger(e.effectSeq) && e.effectSeq > 0 && e.effectSeq < s.nextEffectSeq && STREAM.test(e.stream ?? '')
+    && typeof e.applied === 'boolean' && validRow(e.rowSnapshot))
+    || !unique(s.pendingEffects.map((e) => e.eventId)) || !unique(s.pendingEffects.map((e) => e.effectSeq))) bad('pendingEffects');
+  return { ...s, peers: dict(s.peers), streamRows: dict(s.streamRows), lastSenderSeq: dict(s.lastSenderSeq) };
 }
 const serialize = (state) => `${JSON.stringify(state, null, 2)}\n`;
 
@@ -314,11 +340,11 @@ function checkProjection(state, pm) {
   for (const id of st.ackedEventIds) if (!applied.has(id)) fail(`acked ${id} is not applied in progress.md`);
   for (const id of applied) if (!issued.has(id)) fail(`applied ${id} was never issued in msg-state.json`);
   if (!(st.nextEffectSeq > Math.max(0, ...Object.values(pm.seqs)))) fail('nextEffectSeq is not above every streamEffectSeq');
-  const proj = {};
+  const proj = dict();
   for (const id of applied) {
     const e = effects.get(id);
     if (!e) fail(`applied ${id} has no pending effect`);
-    if (!proj[e.stream] || e.effectSeq > proj[e.stream].effectSeq) proj[e.stream] = e;
+    if (!own(proj, e.stream) || e.effectSeq > proj[e.stream].effectSeq) proj[e.stream] = e;
   }
   const keys = (o) => JSON.stringify(Object.keys(o).sort());
   if (keys(pm.seqs) !== keys(proj) || keys(pm.rows) !== keys(proj)) fail('ledger streams differ from the applied projection');
@@ -357,12 +383,12 @@ function advanceState(state, event, pm) {
       const st = r.senderThreadId;
       const eventId = `${st}:${e.id}`;
       const key = `${st}:${e.stream}`;
-      const late = e.seq <= (state.lastSenderSeq[key] ?? 0);
+      const late = e.seq <= (own(state.lastSenderSeq, key) ? state.lastSenderSeq[key] : 0);
       state.seen.push({ senderThreadId: st, id: e.id, payloadSha256: r.payloadSha256 });
       if (e.kind === 'reply') state.sent.find((s) => s.id === e.re).fulfilledByReplyId = e.id;
       if (late) return { late: true, eventId, terms: r.terms };
       state.lastSenderSeq[key] = e.seq;
-      const row = { ...state.streamRows[e.stream], streamKey: e.stream, lastMessageId: e.id,
+      const row = { ...(own(state.streamRows, e.stream) ? state.streamRows[e.stream] : {}), streamKey: e.stream, lastMessageId: e.id,
         ...(STATE_BY_KIND[e.kind] ? { state: STATE_BY_KIND[e.kind] } : {}) };
       return { eventId, effect: stampEffect(state, { eventId, itemId: event.messageId, senderThreadId: st, id: e.id, kind: e.kind, stream: e.stream, row }), terms: r.terms };
     }
@@ -374,7 +400,7 @@ function advanceState(state, event, pm) {
       }
       const eventId = `${event.senderThreadId}:${event.id}`;
       if (issued(eventId)) return { duplicate: true, noop: true, eventId };
-      const row = { ...state.streamRows[event.stream], ...event.row, streamKey: event.stream };
+      const row = { ...(own(state.streamRows, event.stream) ? state.streamRows[event.stream] : {}), ...event.row, streamKey: event.stream };
       return { eventId, effect: stampEffect(state, { eventId, itemId: null, senderThreadId: event.senderThreadId, id: event.id, kind: 'local', stream: event.stream, row }) };
     }
     case 'ack': {
@@ -436,6 +462,8 @@ function writer(sub, options) {
   if (!init && !/^[0-9a-f]{64}$/.test(options['--expected-sha256'])) throw new Usage('--expected-sha256 must be 64 lowercase hex');
   if (sub === 'advance' && !('--event' in options)) throw new Usage('advance needs --event <json>');
   const event = '--event' in options ? json(options, '--event') : null;
+  // An explicit --event must be an object; null or false never falls through to an eventless ledger-apply.
+  if ('--event' in options && !isObj(event)) throw new Hold('event', '--event must be a JSON object');
   const rt = resolveRoot(options);
   const terms = [];
   const target = sub === 'advance' ? 'msg-state.json' : 'progress.md';
@@ -454,7 +482,7 @@ function writer(sub, options) {
       let state, pm, text, result;
       if (sub === 'advance') {
         state = init ? initialState() : parseState(current);
-        pm = siblingBytes ? parseLedger(siblingBytes.toString('utf8'), rt.repoMode) : { applied: [], seqs: {}, rows: {} };
+        pm = siblingBytes ? parseLedger(siblingBytes.toString('utf8'), rt.repoMode) : { applied: [], seqs: dict(), rows: dict() };
         checkProjection(init ? null : state, pm);
         terms.push({ id: 'projection', status: 'pass', evidence: 'acked <= applied <= issued; rows match max rowSnapshot' });
         const before = init ? null : serialize(state);
@@ -468,8 +496,9 @@ function writer(sub, options) {
         checkProjection(state, pm);
         terms.push({ id: 'projection', status: 'pass', evidence: 'acked <= applied <= issued; rows match max rowSnapshot' });
         result = ledgerApply(state, pm, event);
+        // Duplicates and eventless calls on an existing section return before any render or write.
+        if (!init && (result.out.noop || (!event && pm.start >= 0))) return { terms, sha256: options['--expected-sha256'], ...result.out, noop: true };
         text = writeLedger(pm, result.applied, result.seqs);
-        if (!init && text === source) return { terms, sha256: options['--expected-sha256'], ...result.out, noop: true };
       }
       replaceAt(dfd, target, text);
       terms.push({ id: 'write', status: 'pass', evidence: `${target} replaced atomically` });
@@ -482,7 +511,7 @@ function writer(sub, options) {
 
 function ledgerApply(state, pm, event) {
   const applied = [...pm.applied];
-  const seqs = { ...pm.seqs };
+  const seqs = dict(pm.seqs);
   if (!event) return { applied, seqs, out: {} };
   const e = state?.pendingEffects.find((x) => x.eventId === event.eventId);
   if (!e || e.stream !== event.stream || e.effectSeq !== event.effectSeq || e.effectSeq >= state.nextEffectSeq
@@ -491,9 +520,9 @@ function ledgerApply(state, pm, event) {
   }
   if (applied.includes(e.eventId)) return { applied, seqs, out: { noop: true, eventId: e.eventId } };
   applied.push(e.eventId);
-  if (e.effectSeq <= (seqs[e.stream] ?? 0)) return { applied, seqs, out: { staleEffect: true, eventId: e.eventId } };
+  if (e.effectSeq <= (own(seqs, e.stream) ? seqs[e.stream] : 0)) return { applied, seqs, out: { staleEffect: true, eventId: e.eventId } };
   seqs[e.stream] = e.effectSeq;
-  if (!(e.stream in pm.rows)) pm.order.push(e.stream);
+  if (!own(pm.rows, e.stream)) pm.order.push(e.stream);
   pm.rows[e.stream] = renderRow(e.rowSnapshot);
   return { applied, seqs, out: { eventId: e.eventId, effectSeq: e.effectSeq } };
 }
@@ -502,9 +531,10 @@ export function main(argv, io = { stdout: (t) => process.stdout.write(t), stderr
   const print = (value) => io.stdout(`${JSON.stringify(value)}\n`);
   const sub = argv[0];
   try {
-    if (argv.includes('--help') || !sub) { io.stdout(help); return sub ? 0 : 1; }
+    if (!sub || sub === '--help') { io.stdout(help); return sub ? 0 : 1; }
     if (!FLAGS[sub]) throw new Usage(`unknown subcommand ${sub}; use --help`);
     const options = parse(sub, argv.slice(1));
+    if (options['--help']) { io.stdout(help); return 0; }
     if (sub === 'make') {
       const seq = /^\d+$/.test(options['--seq'] ?? '') ? Number(options['--seq']) : options['--seq'];
       const fields = { kind: options['--kind'], ask: options['--ask'], re: options['--re'], from: json(options, '--from'),
