@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { intakeFixture, NOW } from './fleet-route-intake-fixture.js';
 import { setup } from './dispatch-plan/fixtures.js';
 
@@ -209,4 +209,114 @@ test('explicit named host still respects routed and destination eligibility chec
   expect(run(f).report.reason).toBe('already-routed');
   f.input.intake.routed = false; f.input.routeFacts[0].reachable = false;
   expect(run(f).report).toMatchObject({ disposition: 'stay', reason: 'no-eligible-host' });
+});
+
+// Local staffing only: every remote route is unreachable, so the origin catalog decides stay or hold.
+function localOnly(serverVersion, change = () => {}) {
+  const f = intakeFixture(); f.input.routeFacts.forEach((r) => { r.reachable = false; });
+  const o = f.input.nativeDestinations[f.input.origin.environmentId];
+  if (serverVersion === undefined) delete o.environment.value.serverVersion;
+  else o.environment.value.serverVersion = serverVersion;
+  const catalog = JSON.parse(o.capabilities.valueText);
+  catalog.providers.push({ providerInstanceId: 'antigravity', driverKind: 'antigravity', canRunChildTask: true,
+    constraints: [], runtimeModes: ['full-access'], models: [{ id: 'gemini-4-neon' }, { id: 'claude-opus-5-5' }] },
+  { providerInstanceId: 'opencode', driverKind: 'opencode', canRunChildTask: true, constraints: [],
+    runtimeModes: ['full-access'], models: [{ id: 'opencode/big-pickle' }] });
+  change(catalog, f.input.staffing, f.input.request);
+  o.capabilities.valueText = JSON.stringify(catalog);
+  return f;
+}
+const omitModes = (...ids) => (catalog) => catalog.providers
+  .filter((p) => ids.includes(p.providerInstanceId)).forEach((p) => { delete p.runtimeModes; });
+const staffingState = (r, code) => r.report.terms.find((t) => t.code === code
+  && t.environmentId === 'env-personal-a').state;
+
+test.each(['0.1.5', '0.1.13'])('observed T3 %s omitted native runtimeModes keep local staffing', (version) => {
+  const r = run(localOnly(version, omitModes('codex', 'claudeAgent')));
+  expect(r.status, r.error).toBe(0);
+  expect(r.report).toMatchObject({ disposition: 'stay', reason: 'no-eligible-host' });
+});
+
+test.each([['0.2.0', '0.2.0'], ['missing', undefined]])('unobserved T3 %s omitted runtimeModes are unknown and hold', (_, version) => {
+  const r = run(localOnly(version, omitModes('codex', 'claudeAgent')));
+  expect(r.status, r.error).toBe(2);
+  expect(r.report).toMatchObject({ disposition: 'hold', reason: 'local-staffing-unproven' });
+  expect(staffingState(r, 'driver-model')).toBe('unknown');
+  expect(staffingState(r, 'local-staffing')).toBe('unknown');
+});
+
+test('explicit runtimeModes win over the observed 0.1.13 omission fallback', () => {
+  const r = run(localOnly('0.1.13', (catalog) => {
+    catalog.providers.find((p) => p.providerInstanceId === 'claudeAgent').runtimeModes = ['approval-required'];
+  }));
+  expect(r.status, r.error).toBe(2);
+  expect(staffingState(r, 'local-staffing')).toBe('fail');
+});
+
+test.each(['0.1.5', '0.1.13'])('Antigravity never gets the %s omitted-runtimeModes fallback', (version) => {
+  const reviewer = (_catalog, staffing) => {
+    staffing.author = { providerInstanceId: 'claudeAgent', model: 'claude-opus-5-5' };
+    staffing.reviewer = { providerInstanceId: 'antigravity', model: 'gemini-4-neon' };
+  };
+  expect(run(localOnly(version, reviewer)).status).toBe(0);
+  const r = run(localOnly(version, (catalog, staffing) => { reviewer(catalog, staffing); omitModes('antigravity')(catalog); }));
+  expect(r.status, r.error).toBe(2);
+  expect(staffingState(r, 'local-staffing')).toBe('fail');
+});
+
+test.each([
+  ['same-family Antigravity Claude reviewer', 'local-staffing', (_catalog, staffing) => Object.assign(staffing, {
+    author: { providerInstanceId: 'claudeAgent', model: 'claude-opus-5-5' },
+    reviewer: { providerInstanceId: 'antigravity', model: 'claude-opus-5-5' } })],
+  ['one driverKind serving both seats', 'local-staffing', (catalog, staffing) => {
+    catalog.providers.find((p) => p.providerInstanceId === 'codex').models.push({ id: 'claude-opus-5-5' });
+    staffing.reviewer = { providerInstanceId: 'codex', model: 'claude-opus-5-5' };
+  }],
+  ['null advisers', 'local-staffing', (_catalog, staffing) => { staffing.advisers = null; }],
+  ['unadvertised driver option', 'driver-model', (_catalog, _staffing, request) => {
+    request.options.reasoningEffort = 'unadvertised';
+  }],
+])('a confirmed denial (%s) fails despite unobserved 0.2.0 mode omission', (_, code, change) => {
+  const r = run(localOnly('0.2.0', (catalog, staffing, request) => {
+    omitModes('codex', 'claudeAgent')(catalog); change(catalog, staffing, request);
+  }));
+  expect(r.status, r.error).toBe(2);
+  expect(staffingState(r, code)).toBe('fail');
+});
+
+test.each([
+  ['same-family Antigravity Claude reviewer for a claudeAgent author',
+    { providerInstanceId: 'claudeAgent', model: 'claude-opus-5-5' }, { providerInstanceId: 'antigravity', model: 'claude-opus-5-5' }, 2],
+  ['same driverKind across families', { providerInstanceId: 'antigravity', model: 'gemini-4-neon' },
+    { providerInstanceId: 'antigravity', model: 'claude-opus-5-5' }, 2],
+  ['unknown reviewer family', { providerInstanceId: 'codex', model: 'gpt-6.1-sol' },
+    { providerInstanceId: 'opencode', model: 'opencode/big-pickle' }, 2],
+  ['Neon reviewer for a Codex author', { providerInstanceId: 'codex', model: 'gpt-6.1-sol' },
+    { providerInstanceId: 'antigravity', model: 'gemini-4-neon' }, 0],
+])('family staffing: %s', (_, author, reviewer, status) => {
+  const r = run(localOnly('0.1.5', (_catalog, staffing) => Object.assign(staffing, { author, reviewer })));
+  expect(r.status, r.error).toBe(status);
+  expect(r.report.disposition).toBe(status === 0 ? 'stay' : 'hold');
+});
+
+test.each([['mixed', 0], ['codex-only', 2], ['claude-only', 2]])('%s preset author and primary reviewer staffing', (preset, status) => {
+  const { roles } = JSON.parse(readFileSync(`profiles/presets/${preset}.json`, 'utf8'));
+  const models = { opus: 'claude-opus-5-5', sonnet: 'claude-sonnet-5-5', sol: 'gpt-6.1-sol', terra: 'gpt-6.1-terra' };
+  const pin = (id) => {
+    const role = roles.find((v) => v.id === id);
+    return { providerInstanceId: role.provider === 'claude' ? 'claudeAgent' : 'codex',
+      model: role.model ?? models[role.modelClass], modelClass: role.modelClass };
+  };
+  const r = run(localOnly('0.1.13', (catalog, staffing) => {
+    omitModes('codex', 'claudeAgent')(catalog);
+    catalog.providers.find((p) => p.providerInstanceId === 'claudeAgent').models.push({ id: 'claude-sonnet-5-5' });
+    catalog.providers.find((p) => p.providerInstanceId === 'codex').models.push({ id: 'gpt-6.1-terra' });
+    Object.assign(staffing, { author: pin('axstack-author'), reviewer: pin('axstack-reviewer-primary') });
+  }));
+  expect(r.status, r.error).toBe(status);
+});
+
+test('launch acceptance asks for a different-family reviewer', () => {
+  const r = run(intakeFixture());
+  expect(JSON.parse(r.report.launch.message).acceptanceOnly).toContain('different-family reviewer');
 });
