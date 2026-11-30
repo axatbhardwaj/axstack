@@ -581,3 +581,144 @@ klock(dfd, 'msg-state.json.lock', () => { console.log('locked'); Bun.sleepSync(6
   expect(adv(s, peer('driver-9', 'nine')).code).toBe(0);
   expect(readdirSync(s.dir)).toContain('msg-state.json.lock');
 });
+
+// ---- Round-1 review repairs ------------------------------------------------------------------
+test('H1: trailing-slash, intermediate-symlink and non-canonical roots hold with no writes', () => {
+  const s = store();
+  const link = `${tmp}/root-link-${storeN}`;
+  symlinkSync(s.root, link);
+  const real = `${tmp}/real-${storeN}`;
+  mkdirSync(`${real}/inner`, { recursive: true });
+  const mid = `${tmp}/mid-link-${storeN}`;
+  symlinkSync(real, mid);
+  for (const root of [`${link}/`, `${link}//`, `${mid}/inner`, `${mid}/inner/`, `${s.root}/`, `${s.root}//`, `${s.root}/.`,
+    `${real}/inner/..`, `${tmp}//state-${storeN}`]) {
+    expect(run('ledger-apply', '--state-root', root, '--coord-thread-id', 'crd-1', '--init').code, root).toBe(2);
+  }
+  expect([readdirSync(s.root), readdirSync(`${real}/inner`)]).toEqual([[], []]);
+});
+
+test('H5: an absent or empty message id never selects a native item', () => {
+  const nat = native(U4_TEXT, { sender: CRD, self: U4_TO });
+  delete nat.items[0].itemId;
+  const base = ['check', '--message', U4_TEXT, '--native', JSON.stringify(nat), '--self', JSON.stringify(u4Self),
+    '--peers', JSON.stringify(u4Peers), '--seen', '[]'];
+  for (const args of [base, [...base, '--message-id', '']]) {
+    const r = run(...args);
+    expect([r.code, term(r.out, 'payload-match')]).toEqual([2, 'unknown']);
+  }
+  const s = boot();
+  const m = inbound('notice', 1);
+  delete m.native.items[0].itemId;
+  const before = readFileSync(s.state, 'utf8');
+  for (const event of [{ ...m, messageId: undefined }, { ...m, messageId: '' }]) expect(adv(s, event).code).toBe(2);
+  expect(readFileSync(s.state, 'utf8')).toBe(before);
+});
+
+test('H6: prototype-named streams and peers project, apply and ack end to end', () => {
+  const s = boot();
+  expect(adv(s, peer('driver-c', 'constructor')).code).toBe(0);
+  expect(adv(s, local('k1', { grantGen: 'g1' }, 'constructor')).code).toBe(0);
+  applyAndAck(s, 'crd-1:k1');
+  expect(readFileSync(s.pm, 'utf8')).toContain('| constructor | g1 |');
+  const m = inbound('blocker', 1, {}, 'driver-c', 'constructor');
+  expect(adv(s, m).code).toBe(0);
+  applyAndAck(s, `driver-c:driver-c:constructor:1`);
+  expect(readState(s).streamRows.constructor).toMatchObject({ state: 'blocked', grantGen: 'g1' });
+  expect(adv(s, { ...peer('__proto__', 'proto-x') }).code).toBe(0);
+  expect(Object.keys(readState(s).peers)).toContain('__proto__');
+  // An unknown peer named like a prototype member is never a known peer.
+  const text = wire({ kind: 'notice', from: { threadId: 'constructor', tier: 1, role: 'axstack-stream-driver' },
+    to: { threadId: 'crd-1', environmentId: ENV }, stream: 'alpha', seq: '1' });
+  const r = check(text, native(text, { sender: 'constructor', self: 'crd-1' }), { self: SELF, peers: {} });
+  expect([r.code, term(r.out, 'peer-known')]).toEqual([2, 'fail']);
+});
+
+test('M1: a seen reply is a duplicate only when its request is fulfilled by that reply', () => {
+  const req = `${A}:sb:1`;
+  const reply = wire({ kind: 'reply', re: req, from: { threadId: B, tier: 1, role: 'axstack-stream-driver' },
+    to: { threadId: A, environmentId: ENV }, stream: 'sb', seq: '2' });
+  const aSelf = { threadId: A, environmentId: ENV, tier: 0 };
+  const peers = { [B]: { tier: 1, role: 'axstack-stream-driver', relation: 'driver', stream: 'sb' } };
+  const seen = [{ senderThreadId: B, id: `${B}:sb:2`, payloadSha256: sha(reply) }];
+  const open = [{ id: req, toThreadId: B, stream: 'sb', expects: 'reply', fulfilledByReplyId: null }];
+  const r = check(reply, native(reply, { sender: B, self: A }), { self: aSelf, peers, sent: open, seen });
+  expect([r.code, r.out.duplicate, term(r.out, 'reply-bound')]).toEqual([2, false, 'fail']);
+  // Locked advance: a restored state with the reply seen but the request open holds with zero writes.
+  const s = boot();
+  const send = adv(s, { type: 'send', envelope: { kind: 'request', ask: 'info', from: { threadId: 'crd-1', tier: 0, role: 'coordinator' },
+    to: { threadId: D1, environmentId: ENV }, stream: 'alpha', body: 'q' } });
+  expect(send.code).toBe(0);
+  const answer = inbound('reply', 1, { re: 'crd-1:alpha:1' });
+  const st = readState(s);
+  st.seen.push({ senderThreadId: D1, id: `${D1}:alpha:1`, payloadSha256: sha(answer.message) });
+  writeFileSync(s.state, JSON.stringify(st));
+  const before = readFileSync(s.state, 'utf8');
+  expect(adv(s, answer).code).toBe(2);
+  expect(readFileSync(s.state, 'utf8')).toBe(before);
+});
+
+test('M2: duplicate ledger events do not rewrite progress.md and real updates keep neighbouring Markdown', () => {
+  const repo = `${tmp}/repo-m2-${++storeN}`;
+  mkdirSync(repo);
+  Bun.spawnSync(['git', '-C', repo, 'init', '-qb', 'main'], { env: scrubbed });
+  const runDir = `${repo}/.git/axstack/runs/20261201-m2`;
+  mkdirSync(runDir, { recursive: true });
+  writeFileSync(`${runDir}/progress.md`, '# Run 20261201-m2\n\nScope: demo\n');
+  const s = { rt: ['--repo-root', repo, '--run-dir', '20261201-m2'], state: `${runDir}/msg-state.json`, pm: `${runDir}/progress.md` };
+  expect(adv(s, peer(), { init: true }).code).toBe(0);
+  expect(led(s, null).code).toBe(0);
+  writeFileSync(s.pm, `${readFileSync(s.pm, 'utf8')}\n\n\n## Notes\n\nkeep me\n\n## Later\n- item\n`);
+  expect(adv(s, local('a1', { grantGen: 'g1' })).code).toBe(0);
+  const ev = effectEvent(s, 'crd-1:a1');
+  expect(led(s, ev).code).toBe(0);
+  const text = readFileSync(s.pm, 'utf8');
+  expect(text.startsWith('# Run 20261201-m2\n\nScope: demo\n\n## Stream ledger\n')).toBe(true);
+  expect(text).toMatch(/-->\n\n\n\n## Notes\n\nkeep me\n\n## Later\n- item\n$/);
+  expect(text).toContain('| alpha | g1 |');
+  const digestBefore = digest(s.pm);
+  const replay = led(s, ev);
+  expect([replay.code, replay.out.noop, replay.out.sha256]).toEqual([0, true, digestBefore]);
+  expect(replay.out.terms.map((t) => t.id)).not.toContain('write');
+  expect(readFileSync(s.pm, 'utf8')).toBe(text);
+});
+
+test('M7: --help is a flag only in flag position, and an explicit null or false --event holds', () => {
+  const r = make({ kind: 'notice', from: { threadId: 'a', tier: 1, role: 'axstack-stream-driver' },
+    to: { threadId: 'b', environmentId: ENV }, stream: 's1', seq: '1', body: '--help' });
+  expect(r.code, r.err).toBe(0);
+  expect(JSON.parse(r.out.wireText.slice(12)).body).toBe('--help');
+  expect(run('make', '--help').out).toContain('Usage:');
+  const s = boot();
+  const before = readFileSync(s.pm, 'utf8');
+  for (const value of ['null', 'false', '[]']) {
+    const l = run('ledger-apply', ...s.rt, '--expected-sha256', digest(s.pm), '--event', value);
+    expect(l.code, value).toBe(2);
+  }
+  expect(readFileSync(s.pm, 'utf8')).toBe(before);
+});
+
+test('M8: malformed persisted msg-state.json holds both writers before any write', () => {
+  const corrupt = [
+    (st) => { st.sent.push(null); }, (st) => { st.seen.push({ senderThreadId: 'x' }); }, (st) => { st.pendingSends.push(7); },
+    (st) => { st.peers.x = { tier: 5 }; }, (st) => { st.lastSenderSeq['x:s'] = -1; }, (st) => { st.streamRows.alpha = 'row'; },
+    (st) => { st.pendingEffects.push({ ...st.pendingEffects[0], effectSeq: 0, eventId: 'z' }); },
+    (st) => { st.pendingEffects.push({ ...st.pendingEffects[0] }); },
+    (st) => { st.ackedEventIds.push(st.ackedEventIds[0], st.ackedEventIds[0]); },
+  ];
+  for (const mutate of corrupt) {
+    const s = boot();
+    expect(adv(s, local('a1', { grantGen: 'g1' })).code).toBe(0);
+    applyAndAck(s, 'crd-1:a1');
+    const st = readState(s);
+    mutate(st);
+    writeFileSync(s.state, JSON.stringify(st));
+    const files = [readFileSync(s.state, 'utf8'), readFileSync(s.pm, 'utf8')];
+    expect(adv(s, local('a2', {})).code, mutate.toString()).toBe(2);
+    expect(led(s, null).code, mutate.toString()).toBe(2);
+    rmSync(s.pm);
+    expect(led(s, null, { init: true }).code, mutate.toString()).toBe(2);
+    expect(existsSync(s.pm)).toBe(false);
+    expect(readFileSync(s.state, 'utf8')).toBe(files[0]);
+  }
+});
