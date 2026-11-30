@@ -128,3 +128,45 @@ test('scope-claim anchors its explicit repo from a trusted cwd and ignores injec
   expect(existsSync(marker)).toBe(false);
   expect(existsSync(`${decoy}/.git/axstack`)).toBe(false);
 });
+
+test('scope-claim pre-switch status ignores injected GIT_* filters and repository redirects', () => {
+  const repo = fixture();
+  git(repo, 'remote', 'set-url', 'origin', 'https://github.com/acme/peer.git');
+  const base = git(repo, 'rev-parse', 'HEAD');
+  const wt = `${root}/author-${Date.now()}`;
+  git(repo, 'worktree', 'add', '-q', '-b', 'feat/w', wt, base);
+  const anchors = `${root}/anchors-pre-${Date.now()}`;
+  Bun.spawnSync(['mkdir', '-p', anchors]);
+  const sc = (env, ...args) => Bun.spawnSync([process.execPath, '--no-env-file', `${scripts}/scope-claim.js`, ...args,
+    '--repo-root', repo, '--environment-id', 'env-1', '--anchors-file', `${anchors}/repo-anchors.json`], { cwd: root, env });
+  const plain = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_'))), TMPDIR: root };
+  const step = (...args) => { const r = sc(plain, ...args); expect(r.exitCode, `${args[0]} ${r.stdout}${r.stderr}`).toBe(0); };
+  step('anchor', '--repository-id', 'acme/peer');
+  step('acquire', '--repository-id', 'acme/peer', '--claim-id', 'c', '--generation', '1', '--owner-thread-id', 'd',
+    '--checkout-path', repo, '--paths', 'a', '--branches', 'feat/w');
+  const exp = ['expand', '--claim-id', 'c', '--generation', '1', '--owner-thread-id', 'd'];
+  step(...exp, '--add-author-checkout', wt, '--attempt-key', 'k', '--thread-id', 't', '--proof-run-id', 'p', '--branch', 'feat/w',
+    '--base-commit', base, '--paths', 'a');
+  step(...exp, '--authorize-author-turn', 'k', '--thread-id', 't', '--turn-key', 'tk');
+  step(...exp, '--bind-author-run', 'k', '--thread-id', 't', '--turn-key', 'tk', '--run-id', 'R');
+  // A modified tracked file under a filter attribute makes `git status` run the clean filter.
+  writeFileSync(`${wt}/.gitattributes`, '* filter=attack\n');
+  writeFileSync(`${wt}/a`, 'edit\n');
+  const marker = `${root}/pre-switch-filter-ran`;
+  const decoy = fixture();
+  const injected = { ...plain, GIT_DIR: `${decoy}/.git`, GIT_WORK_TREE: decoy, GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'filter.attack.clean', GIT_CONFIG_VALUE_0: `touch '${marker}'; cat` };
+  // Negative control: plain git status in this worktree runs the injected filter.
+  const { GIT_DIR: _dir, GIT_WORK_TREE: _tree, ...filterOnly } = injected;
+  expect(Bun.spawnSync(['git', '-C', wt, 'status', '--porcelain'], { env: filterOnly }).exitCode).toBe(0);
+  expect(existsSync(marker)).toBe(true);
+  rmSync(marker);
+  const r = sc(injected, 'check', '--claim-id', 'c', '--generation', '1', '--owner', 'd', '--writer-checkout', wt,
+    '--expected-writer-checkout', wt, '--attempt-key', 'k', '--thread-id', 't', '--turn-key', 'tk', '--run-id', 'R',
+    '--pre-switch', '--proof-head', base, '--proposed-branch', 'feat/w', '--base-commit', base, '--paths', 'a');
+  // The helper reached its status boundary on the real worktree (not clean), never ran the filter, never followed GIT_DIR.
+  expect(r.exitCode, r.stderr.toString()).toBe(2);
+  expect(r.stdout.toString()).toContain('not clean');
+  expect(existsSync(marker)).toBe(false);
+  expect(existsSync(`${decoy}/.git/axstack`)).toBe(false);
+});
