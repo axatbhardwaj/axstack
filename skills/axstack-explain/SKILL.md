@@ -18,8 +18,7 @@ project documentation as evidence where relevant. It supersedes `axstack-docs` a
 `axstack-diagram` install: route their requests here only.
 
 Before acting, load [Standing contracts](../axstack/references/contracts.md),
-then follow its required lifecycle and audit pointers. Explanation work has no
-scope baseline. Ordinary work in the current chat needs no launch preflight;
+then follow its required lifecycle and audit pointers. Ordinary work in the current chat needs no launch preflight;
 load the [T3 runtime boundary](../axstack/references/t3-runtime.md) only
 immediately before an actual profile dispatch.
 
@@ -38,8 +37,8 @@ Factual steps, branches, edges and omissions remain blockers, never cosmetic.
 Cosmetic preferences alone never block Explain delivery.
 Deliver the Explain visual with each remaining cosmetic preference named.
 Decency, hard-rule and factual failures remain blockers.
-Follow [Delivery](references/delivery.md) for missing tools, reviewers, evidence
-and safety holds; interim prose status leaves the requested visual incomplete.
+Follow [Delivery](references/delivery.md) for missing tools, reviewers, evidence,
+repair and safety holds; interim prose status leaves the requested visual incomplete.
 
 For explicit local non-repository work, apply
 [Local artifacts](../axstack/references/local-artifacts.md) before native dispatch.
@@ -130,8 +129,9 @@ through [Anatomy](../axstack-anatomy/SKILL.md).
    an answer outside the description's conditions, or interim blocked status under Delivery.
    A diagram-led explanation uses the diagram to show its main content, such as a
    structure, flow, sequence, state or map, with prose as annotation.
-   Deliver workflow ceremonies and diagram-led explanations as Markdown and native Mermaid fences in chat.
-   Spec readbacks use inline pages only on explicit visual request.
+   Deliver diagram-led explanations as Markdown with native Mermaid fences in chat.
+   Deliver workflow ceremonies as Markdown in chat, adding native Mermaid fences when helpful;
+   spec readbacks use inline pages only on explicit visual request.
    Prototype pages and whiteboard defense keep their routes and formats.
 3. Create an inline page by default for non-diagram layouts that meet the description's conditions.
    Honor an explicitly requested artifact format.
@@ -169,8 +169,7 @@ through [Anatomy](../axstack-anatomy/SKILL.md).
 4. For a public artifact, remove private paths, identifiers, prompts,
    credentials, messages, and internal records. Local creation does not grant
    authority to publish.
-5. Follow [Delivery](references/delivery.md) for dependency and repair holds.
-   Deliver the smallest useful explanation. Explanation causes no automatic
+5. Deliver the smallest useful explanation. Explanation causes no automatic
    design and no automatic implementation; route later change work separately
    only when the user requests it.
 
