@@ -37,10 +37,9 @@ Preserve this phase's independent source/fact and exact-byte review requirements
 
 2. **Fan out research:** A single factual lookup stays in the current chat.
    For other runs, dispatch through T3 `delegate_task` only branches whose
-   source class (requirements, code, execution, web, X) an open answer-changing claim needs.
+   source class (requirements, code, execution, web) an open answer-changing claim needs.
    Dispatch requirements only when scope is unclear.
    Dispatch execution when a claim depends on runtime behavior.
-   Dispatch X only when a claim depends on X posts.
    Record each skipped branch as `not needed (<reason>)`.
    For each needed source class, retain two isolated branches where configured.
    In mixed, each needed source class retains branches from different providers.
@@ -50,7 +49,7 @@ Preserve this phase's independent source/fact and exact-byte review requirements
    `axstack-research-web-sol` (Sol high);
    the execution pair is `axstack-explore-execution` +
    `axstack-explore-execution-sol`. Requirements, code, and web use Sonnet high
-   in mixed, Sonnet medium in claude-only, and Codex in codex-only; X uses Grok.
+   in mixed, Sonnet medium in claude-only, and Codex in codex-only.
    Give each branch one owner, allow no cross-reading, and require a cited note
    with a URL and access date per claim; re-open sources and never trust a search
    summary. The driver reconciles agreements/disagreements per claim.
@@ -68,7 +67,6 @@ Preserve this phase's independent source/fact and exact-byte review requirements
    - `axstack-research-code-sol`: independent code investigation (Sol high in mixed and codex-only).
    - `axstack-research-web`: web and external sources.
    - `axstack-research-web-sol`: independent Sol high web reader in mixed; intentionally absent in both single-provider presets.
-   - `axstack-research-x`: X (Twitter) posts and threads via Grok; cite post URLs and dates.
    - For broad codebase mapping, use `axstack-scout`.
      Never dispatch `axstack-explore-codebase` directly for broad mapping.
    - `axstack-explore-execution`: execution and runtime traces.
@@ -77,10 +75,21 @@ Preserve this phase's independent source/fact and exact-byte review requirements
    When dispatching `axstack-research-web`, `axstack-research-code` or `axstack-explore-execution`,
    dispatch its `-sol` pair independently on the same bounded brief without
    cross-reading. The driver reconciles agreement and disagreement per claim,
-   never averaging findings. Record an intentionally absent pair and proceed
+   never averaging findings. For each seat, record distinct valid findings,
+   contradictions and material misses; agreement alone is insufficient. Record an intentionally absent pair and proceed
    with the base seat alone. The `-sol` pair is optional: fence a launch failure,
    trust/login prompt, or prompt block; record `absent (<reason>)`, and continue
-   with the base seat. A sized mixed research fan-out requires dispatched
+   with the base seat.
+   In mixed, a needed web or code class also dispatches `axstack-research-web-neon`
+   or `axstack-research-code-neon` on the same brief (Medium by default; pick `-high`
+   before dispatch for a materially harder brief and pin it).
+   A completed Neon branch counts as a distinct provider toward the two-provider floor,
+   never satisfies a required Claude or Codex seat, and never removes the Sol attempt.
+   Record an absent Neon seat with brief, binding and reason; never count it toward
+   corroboration or substitute another model.
+   For an answer-changing X post, web readers open the original through normal
+   access, cite its URL and date and corroborate material claims; name what stays
+   unverified and never add a substitute X specialist. A sized mixed research fan-out requires dispatched
    branches spanning at least two different providers; otherwise hold that fan-out.
    Apply the decomposition exception only to distinct-brief nonwriter packages and
    same-binding engineering writers under [Authority](../axstack/references/parallel-first.md#authority).
