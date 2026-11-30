@@ -162,7 +162,7 @@ test('pendingReplace crash points retry exclusively; unexplained files hold with
     ok(c1.acquire('A', '--owner-thread-id', DRV, '--checkout-path', c1.dir, '--paths', 'src/a'));
     ok(c1.sc('release', '--claim-id', 'A', '--generation', '1', '--owner-thread-id', DRV, '--full'));
     const ra = anchors(c1);
-    ra['github.com/acme/widget'].pendingReplace = { environmentId: 'env-1', canonicalCommonDir: crash === 'mismatch' ? c1.C + '-x' : c2.C };
+    ra['github.com/acme/widget'].pendingReplace = { environmentId: 'env-1', canonicalCommonDir: crash === 'mismatch' ? `${c1.C}-x` : c2.C };
     writeFileSync(af, JSON.stringify(ra));
     mkdirSync(c2.S, { recursive: true });
     writeFileSync(`${c2.S}/admission.lock`, '');
@@ -203,7 +203,7 @@ test('acquire validates selectors and paths and holds segment-boundary conflicts
   hold(other('--repo-wide'), 'conflict');
   hold(x.acquire('c2', '--coordinator-thread-id', 'crd', '--checkout-path', x.dir, '--paths', 'docs'), 'conflict');
   for (const bad of ['./skills', 'src//wallet', '/abs', 'src/b/', '..', 'src/../x', '.git/config', '.git', 'a\\b', '.claude/', 'a\u0001b']) {
-    hold(other('--paths', bad), /[\\\u0001]/.test(bad) ? undefined : bad);
+    hold(other('--paths', bad), bad.includes('\\') || bad.includes('\u0001') ? undefined : bad);
   }
   hold(other());
   hold(x.acquire('c2', '--coordinator-thread-id', 'crd', '--paths', 'docs'), 'base');
