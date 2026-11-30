@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { inspectFleetReceipt } from './fleet-receipt.js';
+import { inspectFleetReceipt, projectedTitle } from './fleet-receipt.js';
 import { bindFleet } from './fleet-dispatch.js';
-import { canonical, record } from './fleet-config.js';
+import { canonical, record, time } from './fleet-config.js';
 import { inside, isArtifact, normalizePath, overlaps } from './fleet-scope.js';
 import { bindIntakePlan } from './fleet-route-plan.js';
 import { ANTIGRAVITY_CLAUDE_ROLE_IDS, antigravityEfforts, modelFamily } from './model-binding.js';
@@ -296,7 +296,7 @@ function verify(configuration, provider, model, options, fleet) {
   if (fleet && configuration?.fleetReceipt !== undefined) {
     receiptTerms = inspectFleetReceipt(configuration.fleetReceipt, {
       attempt: configuration.fleetAttempt, recommendation: fleet.recommendation,
-      recommendationJSON: fleet.recommendationJSON, now: fleet.now,
+      recommendationJSON: fleet.recommendationJSON, now: fleet.now, ...fleet.failover,
     });
     for (const term of receiptTerms) if (term.state !== 'pass') mismatches.push(`${term.code}: ${term.state}; evidence ${JSON.stringify(term.evidence)}`);
   }
@@ -695,6 +695,137 @@ function admitFailover(args, role, resolution, emit) {
   return 0;
 }
 
+// FLV-1.2 split --verify terms: the frozen admission, the submission and the successor's native reads.
+function submissionTerms(c) {
+  const { args, role, resolution, pool, sub, frozen, fleet } = c;
+  const nr = sub?.nativeResponse ?? {};
+  const r = c.reads ?? {};
+  const thread = r.thread ?? {};
+  const task = r.task;
+  const terms = [];
+  const add = (code, pairs, evidence) => terms.push({ code, state: pairState(pairs), evidence: evidence ?? null });
+  const digest = sha256(frozen);
+  const key = args['--dispatch-key'];
+  const expectedDigest = args['--expected-admission-digest'];
+  add('admission-identity', [...(key === undefined ? [] : [[pool.dispatchKey === key, pool.dispatchKey ?? null]]),
+    ...(expectedDigest === undefined ? [] : [[digest === expectedDigest, digest]]),
+    [nonempty(pool.dispatchKey) && pool.dispatchKey.includes(`:${role.id}:`), pool.dispatchKey ?? null],
+    [sub?.expectedAdmissionDigest === digest, sub?.expectedAdmissionDigest ?? null],
+    [nonempty(sub?.clientRequestId) && sub.clientRequestId === pool.successorKey, sub?.clientRequestId ?? null],
+    [pool.requested === 'antigravity' && pool.effective === 'claudeAgent' && pool.reason === 'quota', pool.reason ?? null]],
+  { dispatchKey: pool.dispatchKey, admissionDigest: digest, clientRequestId: sub?.clientRequestId });
+  add('admission-binding', [[sha256(c.capabilitiesText) === pool.capabilitiesDigest, pool.capabilitiesDigest ?? null],
+    [role.provider === 'antigravity' && role.failover === 'claude' && ANTIGRAVITY_CLAUDE_ROLE_IDS.includes(role.id), role.id],
+    [resolution.providerInstanceId === 'claudeAgent' && resolution.model === role.model
+      && normalizedOptions([resolution.effortOption]) === normalizedOptions([{ id: 'effort', value: role.thinkingOptionId }]),
+    resolution.model],
+    ...(fleet ? [[sha256(fleet.recommendationJSON) === pool.successorRecommendationDigest,
+      pool.successorRecommendationDigest ?? null]] : [])],
+  { capabilitiesDigest: pool.capabilitiesDigest, resolved: resolution });
+  add('submission-destination', [[sub?.environmentId === pool.environmentId, sub?.environmentId],
+    ...(r.environmentId === undefined ? [] : [[r.environmentId === pool.environmentId, r.environmentId]]),
+    [sub?.projectId === pool.projectId, sub?.projectId], [thread.projectId === pool.projectId, thread.projectId]],
+  { environmentId: pool.environmentId, projectId: pool.projectId });
+  const runs = r.recentRuns;
+  const run = Array.isArray(runs) ? runs.find((v) => v?.runId === nr.childRunId) : undefined;
+  add('submission-identity', [[nonempty(nr.taskId) && task?.taskId === nr.taskId, task?.taskId],
+    [nonempty(nr.childThreadId) && thread.threadId === nr.childThreadId, thread.threadId],
+    ...(task?.childRunId == null ? [] : [[task.childRunId === nr.childRunId, task.childRunId]]),
+    [run !== undefined, Array.isArray(runs) && nonempty(nr.childRunId) ? nr.childRunId : undefined],
+    [nr.taskId !== pool.sourceTaskId, nr.taskId], [nr.childThreadId !== pool.sourceChildThreadId, nr.childThreadId]],
+  { nativeResponse: nr, sourceTaskId: pool.sourceTaskId, sourceChildThreadId: pool.sourceChildThreadId });
+  // All four sources agree on every populated binding; absent ones fall back to the configured reads.
+  const receipt = fleet ? r.fleetReceipt : undefined;
+  const receiptRuns = receipt?.thread?.value?.recentRuns;
+  const sources = [['task', task], ['recentRun', run], ['receiptStatus', receipt?.status?.value],
+    ['receiptThread', receipt?.thread?.value?.thread],
+    ['receiptRun', Array.isArray(receiptRuns) ? receiptRuns.find((v) => v?.runId === nr.childRunId) : undefined]];
+  const conflicts = [];
+  const absent = [];
+  for (const [field, expected] of [['providerInstanceId', 'claudeAgent'], ['model', role.model], ['executedModel', role.model]]) {
+    const seen = sources.filter(([, source]) => source?.[field] != null);
+    if (!seen.length) absent.push(field);
+    for (const [name, source] of seen) if (source[field] !== expected) conflicts.push(`${name}.${field}`);
+  }
+  terms.push({ code: 'executed-model', state: conflicts.length ? 'fail' : 'pass', evidence: { conflicts, absent,
+    executedModel: absent.includes('executedModel') ? 'absent' : role.model,
+    fallback: absent.length ? 'configured thread/task model and effort' : null } });
+  const t3 = fleet?.recommendation.selected?.versions?.t3;
+  const projected = Boolean(fleet) && pool.serverVersion === '0.1.5' && t3 === '0.1.5'
+    && projectedTitle(pool.expectedTitle, thread.title);
+  add('submission-title', [[nonempty(pool.expectedTitle) && (thread.title === pool.expectedTitle || projected), thread.title]],
+    { expectedTitle: pool.expectedTitle, title: thread.title, projected });
+  // Timely first send: the native requestedAt (never startedAt) within [nativeFailureMs, firstSendDeadlineMs].
+  const nfm = pool.nativeFailureMs;
+  const fsd = pool.firstSendDeadlineMs;
+  const requested = run?.requestedAtMs ?? run?.requestedAt;
+  const requestedAtMs = requested == null ? undefined : (epochMs(requested) ?? null);
+  add('first-send-deadline', [[time(nfm) && fsd === nfm + HOUR_MS, fsd ?? null],
+    [requestedAtMs !== null && requestedAtMs >= nfm && requestedAtMs <= fsd, requestedAtMs]],
+  { nativeFailureMs: nfm, firstSendDeadlineMs: fsd, requestedAtMs: requestedAtMs ?? null });
+  if (!fleet) return terms;
+  const nd = fleet.failover.serverVersion;
+  add('version-parity', [[t3 === nd, seenOf(nd, t3)], [t3 === pool.serverVersion, seenOf(pool.serverVersion, t3)]],
+    { selected: t3, nativeDestination: nd, pool: pool.serverVersion });
+  const attempt = r.fleetAttempt;
+  if (attempt === undefined && receipt === undefined) {
+    terms.push({ code: 'promotion', state: 'n/a', evidence: 'config-only MATCH; no fleetReceipt to promote' });
+    return terms;
+  }
+  const terminalRun = receipt?.terminal?.value?.runId;
+  add('promotion', [[attempt?.key === pool.successorKey, attempt?.key],
+    [attempt?.clientRequestId === sub?.clientRequestId, attempt?.clientRequestId],
+    [attempt?.origin?.taskId === nr.taskId, attempt?.origin?.taskId],
+    [receipt?.submission?.childThreadId === nr.childThreadId, receipt?.submission?.childThreadId],
+    [receipt?.thread?.value?.thread?.latestRunId === nr.childRunId, receipt?.thread?.value?.thread?.latestRunId],
+    [terminalRun === nr.childRunId, terminalRun],
+    [receipt?.recommendationJSON === fleet.recommendationJSON,
+      receipt?.recommendationJSON === undefined ? undefined : sha256(String(receipt.recommendationJSON))]],
+  { key: attempt?.key, taskId: attempt?.origin?.taskId, childRunId: nr.childRunId });
+  return terms;
+}
+
+// FLV-1.2: check the first send against the frozen admission; emits no plan.
+function verifyFailover(args, role, resolution, emit) {
+  const frozen = readFileSync(args['--failover-receipt']);
+  let admission;
+  try { admission = JSON.parse(frozen.toString('utf8')); } catch (error) {
+    throw new Error(`${error.message}; pass the frozen --failover-receipt admission report`);
+  }
+  const pool = admission?.pool;
+  if (!record(pool) || !['repo', 'local-artifact'].includes(pool.scopeKind)) {
+    throw new Error('failover receipt holds no pool admission; pass the frozen --failover-receipt admission report');
+  }
+  const sub = readJSON(args['--submission']);
+  const reads = readJSON(args['--verify']);
+  const capabilitiesText = readFileSync(args['--capabilities'], 'utf8');
+  const given = fleetFlags.filter((flag) => args[flag]);
+  let fleet;
+  if (pool.scopeKind === 'repo') {
+    if (given.length || reads?.fleetReceipt !== undefined || reads?.fleetAttempt !== undefined) hold('repo-mode-no-fleet-inputs');
+  } else {
+    if (given.length !== fleetFlags.length) hold('artifact-failover-inputs-required');
+    if (!/^\d+$/.test(args['--now'])) throw new Error('evaluation-time');
+    const verifyNow = Number(args['--now']);
+    const recommendationJSON = readFileSync(args['--recommendation'], 'utf8');
+    const recommendation = JSON.parse(recommendationJSON);
+    if (!time(recommendation?.evaluatedAt) || recommendation.evaluatedAt > verifyNow) hold('recommendation-evaluation-time');
+    // Replay placement at the recommendation's own evaluation time, never at --now.
+    const input = readJSON(args['--fleet-input']);
+    fleet = bindFleet(input, recommendation, args['--config-digest'], recommendation.evaluatedAt, capabilitiesText,
+      resolution, false, role.id, 'task');
+    Object.assign(fleet, { recommendation, recommendationJSON, now: verifyNow,
+      failover: { serverVersion: input.nativeDestination?.environment?.value?.serverVersion,
+        poolServerVersion: pool.serverVersion, evaluatedAt: recommendation.evaluatedAt } });
+  }
+  const base = verify(reads, 'claudeAgent', resolution.model, [resolution.effortOption], fleet);
+  const terms = submissionTerms({ args, role, resolution, pool, sub, reads, frozen, capabilitiesText, fleet });
+  const mismatches = [...base.mismatches, ...failedTerms(terms)];
+  emit({ mismatches, terms, ...(base.receiptTerms ? { receiptTerms: base.receiptTerms } : {}),
+    ...(base.providerEvidence ? { providerEvidence: base.providerEvidence } : {}) });
+  return mismatches.length ? 2 : 0;
+}
+
 function plan(argv, io) {
   if (argv.includes('--help')) {
     io.stdout(help);
@@ -731,6 +862,10 @@ function plan(argv, io) {
   if (tier) hold(tier);
   const failover = Boolean(args['--pool'] || args['--failover-receipt']);
   if (failover && args['--kind'] !== 'task') hold('failover-task-only');
+  if (args['--failover-receipt']) {
+    if (!args['--submission']) hold('failover-submission-required');
+    if (!args['--dispatch-key'] && !args['--expected-admission-digest']) hold('admission-key-required');
+  }
   const snapshot = readJSON(args['--roles']);
   if (snapshot?.version !== 1 || !Array.isArray(snapshot.roles)) {
     throw new Error('roles snapshot must have version 1 and a roles array; pass --roles <valid roles.json>');
@@ -752,7 +887,8 @@ function plan(argv, io) {
     // FLV-3: the successor resolves on claudeAgent at the seat's own model and effort, never a class.
     const successor = resolveRole(args, 'claude', ['--model', String(role.model)], role.thinkingOptionId, io);
     if (!successor.resolution) return successor.exitCode;
-    return admitFailover(args, role, successor.resolution, emit);
+    return args['--pool'] ? admitFailover(args, role, successor.resolution, emit)
+      : verifyFailover(args, role, successor.resolution, emit);
   }
   const launchVerify = args['--caller'] === 'coordinator' && isStreamDriver(args['--role']) && args['--verify'];
   if (launchVerify && !args['--launch-context']) hold('launch-context-required');
