@@ -197,6 +197,7 @@ test('a complete final assistant_message item carries the ACCEPT', () => {
 test('a native terminal checkpoint after the final outbound message still matches', () => {
   const h = harness();
   matched(h.verify(withItems(h, [item(10, 'assistant_message', ACCEPT), checkpoint(11)])));
+  matched(h.verify(withItems(h, [item(10, 'assistant_message', ACCEPT, { senderThreadId: 'driver-a' })])));
 });
 
 test.each([
@@ -214,6 +215,15 @@ test.each([
     false, 'fail'],
   ['a non-local ACCEPT', [item(1, 'assistant_message', ACCEPT, { visibility: 'inherited' })], false, 'fail'],
   ['a user-authored assistant item', [item(1, 'assistant_message', ACCEPT, { createdBy: 'user' })], false, 'fail'],
+  ['an omitted sourceThreadId', [item(1, 'assistant_message', ACCEPT, { sourceThreadId: undefined })], false, 'unknown'],
+  ['an omitted visibility', [item(1, 'assistant_message', ACCEPT, { visibility: undefined })], false, 'unknown'],
+  ['an omitted createdBy', [item(1, 'assistant_message', ACCEPT, { createdBy: undefined })], false, 'unknown'],
+  ['all provenance omitted', [item(1, 'assistant_message', ACCEPT,
+    { sourceThreadId: undefined, visibility: undefined, createdBy: undefined })], false, 'unknown'],
+  ['an incomplete item with a foreign senderThreadId', [item(1, 'assistant_message', ACCEPT,
+    { sourceThreadId: undefined, senderThreadId: 'other-thread' })], false, 'fail'],
+  ['a complete item with a foreign senderThreadId', [item(1, 'assistant_message', ACCEPT,
+    { senderThreadId: 'other-thread' })], false, 'fail'],
   ['a provisional ACCEPT followed by work and a checkpoint', [item(1, 'assistant_message', ACCEPT),
     item(2, 'tool_call', 'git status'), checkpoint(3)], false, 'fail'],
   ['an ACCEPT followed by a checkpoint and more work', [item(1, 'assistant_message', ACCEPT), checkpoint(2),
