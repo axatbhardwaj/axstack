@@ -28,10 +28,14 @@ const required = [
     [/Rung 1/i, /records?/i, /base/i, /shares/i, /model/i],
     'At Rung 1 the driver records whether the chosen base shares its own model.',
     [[/records?/i, 'hides']]],
-  ['round 2 excludes the Opus judge own-model vote', arena,
-    [/Opus candidate/i, /provenance map/i, /exclude/i, /Opus judge/i, /score/i, /recommendation/i, /official comparison/i],
-    'For an Opus candidate the driver excludes, via its private provenance map, the Opus judge score and recommendation for it from the official comparison.',
+  ['round 2 excludes the Neon judge own-model vote', arena,
+    [/Neon candidate/i, /provenance map/i, /exclude/i, /Neon judge/i, /score/i, /recommendation/i, /official comparison/i],
+    'For a Neon candidate the driver excludes, via its private provenance map, the Neon judge score and recommendation for it from the official comparison.',
     [[/exclude/i, 'include']]],
+  ['mixed advisers include Neon alongside Codex and Claude', align,
+    [/`axstack-advisor-codex`/, /`axstack-advisor-claude`/, /mixed/i, /`axstack-advisor-neon`/, /independently/i],
+    'Consult `axstack-advisor-codex`, `axstack-advisor-claude`, and in mixed `axstack-advisor-neon` independently.',
+    [[/independently/i, 'together']]],
   ['mixed Spec dispatches a fresh report-only Opus planner before drafting', spec,
     [/mixed/i, /before drafting/i, /non-Opus driver/i, /fresh/i, /report-only/i, /`axstack-planner-opus`/, /selected design/i, /aligned scope/i],
     'In mixed Spec, before drafting, a non-Opus driver passes the selected design or aligned scope to a fresh report-only `axstack-planner-opus`.',
@@ -88,10 +92,10 @@ for (const [name, path, prohibition, concepts, rewording] of forbidden) {
   });
 }
 
-test('neon phases: fresh phase prose requests no retired Grok seat', () => {
+test('neon phases: fresh phase prose requests no retired seat', () => {
   for (const path of [arena, brainstorm, spec, tickets, research, scout, roster, align]) {
     const text = read(path);
-    expect(text, path).not.toMatch(/axstack-(?:arena-candidate-grok|research-x)\b/);
+    expect(text, path).not.toMatch(/axstack-(?:arena-candidate-grok|research-x|arena-judge-opus)\b/);
     expect(text, path).not.toMatch(/\bGrok\b/i);
     expect(text, path).not.toMatch(/\(requirements, code, execution, web, X\)|once configured, X\b/);
   }
