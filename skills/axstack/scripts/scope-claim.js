@@ -206,7 +206,160 @@ function guardCommitted(top, rev, paths) {
   }
 }
 
-const HANDLERS = {  };
+// ---- Stores ----------------------------------------------------------------------------------
+function anchorsLocation(o) {
+  if (o['--anchors-file']) {
+    const file = o['--anchors-file'];
+    if (!file.startsWith('/')) throw new Usage('--anchors-file must be absolute');
+    const cut = file.lastIndexOf('/');
+    return { root: file.slice(0, cut) || '/', segs: [], name: file.slice(cut + 1) };
+  }
+  if (!process.env.HOME?.startsWith('/')) throw new Usage('HOME must be set to an absolute path');
+  return { root: process.env.HOME, segs: ['.local', 'state', 'axstack'], name: 'repo-anchors.json' };
+}
+function readAnchors(dfd, name) {
+  const bytes = readAt(dfd, name);
+  if (!bytes) return {};
+  let map;
+  try { map = JSON.parse(bytes.toString('utf8')); } catch { throw new Hold('anchors', `${name} is not JSON`); }
+  const entry = (e) => isObj(e) && nonEmpty(e.environmentId) && nonEmpty(e.canonicalCommonDir) && e.canonicalCommonDir.startsWith('/');
+  if (!isObj(map) || !Object.values(map).every((e) => entry(e) && (e.pendingReplace === undefined || entry(e.pendingReplace)))) {
+    throw new Hold('anchors', `${name} is malformed`);
+  }
+  return map;
+}
+function withAnchors(o, create, fn) {
+  const ra = anchorsLocation(o);
+  const dfd = walkAt(ra.root, ra.segs, create);
+  try { return klock(dfd, `${ra.name}.lock`, () => fn(readAnchors(dfd, ra.name), (map) => replaceAt(dfd, ra.name, ser(map)))); }
+  finally { closeFd(dfd); }
+}
+function readAnchorsLockless(o) {
+  const ra = anchorsLocation(o);
+  const dfd = walkAt(ra.root, ra.segs, false);
+  try { return readAnchors(dfd, ra.name); } finally { closeFd(dfd); }
+}
+function requireAnchor(map, repo) {
+  const a = map[repo.CK];
+  if (!a || a.pendingReplace || a.environmentId !== repo.env || a.canonicalCommonDir !== repo.C) {
+    throw new Hold('anchor', `non-canonical-clone: ${repo.CK} is not anchored to (${repo.env}, ${repo.C})`);
+  }
+}
+function readRetired(sDfd) {
+  const bytes = readAt(sDfd, RJ);
+  if (!bytes) return null;
+  let list;
+  try { list = JSON.parse(bytes.toString('utf8')); } catch { throw new Hold('store', `${RJ} is not JSON`); }
+  if (!Array.isArray(list) || !list.every((r) => isObj(r) && nonEmpty(r.claimId) && Number.isSafeInteger(r.generation) && nonEmpty(r.repositoryId))) {
+    throw new Hold('store', `${RJ} is malformed`);
+  }
+  return list;
+}
+function requireStore(sDfd) {
+  if (statAt(sDfd, 'claims') !== 'dir') throw new Hold('store', 'claims/ is missing or not a directory');
+  const rj = readRetired(sDfd);
+  if (!rj) throw new Hold('store', `${RJ} is missing; restore it (never recreated on replay)`);
+  return rj;
+}
+// Locks admission.lock in each distinct canonical store, in sorted order, then runs fn(map of dfds).
+function withStores(list, fn, held = {}) {
+  if (!list.length) return fn(held);
+  const [{ C, create }, ...rest] = list;
+  if (C in held) return withStores(rest, fn, held);
+  const dfd = walkAt(C, ['axstack', 'claims'], create);
+  try { return klock(dfd, AL, () => withStores(rest, fn, { ...held, [C]: dfd })); } finally { closeFd(dfd); }
+}
+const retiredHas = (rj, c) => rj.some((r) => r.claimId === c.claimId && r.generation === c.generation);
+function loadClaims(sDfd) {
+  const dfd = openAt(sDfd, 'claims');
+  try {
+    const claims = [];
+    for (const name of listAt(dfd)) {
+      if (TMP.test(name) || !name.endsWith('.json')) continue;
+      const bytes = readAt(dfd, name);
+      let c;
+      try { c = JSON.parse(bytes.toString('utf8')); } catch { throw new Hold('store', `claims/${name} is not JSON`); }
+      if (!isObj(c) || `${c.claimId}.json` !== name || !Number.isSafeInteger(c.generation) || !isObj(c.scopeRef)) throw new Hold('store', `claims/${name} is malformed`);
+      claims.push(c);
+    }
+    return claims;
+  } finally { closeFd(dfd); }
+}
+function liveClaims(sDfd, rj) { return loadClaims(sDfd).filter((c) => !retiredHas(rj, c)); }
+function storeShape(sDfd) {
+  const extra = [];
+  let claimsEmpty = true, hasRj = false, tmps = 0;
+  for (const name of listAt(sDfd)) {
+    const kind = statAt(sDfd, name);
+    if (name === AL && kind === 'file') continue;
+    if (name === 'claims' && kind === 'dir') {
+      const dfd = openAt(sDfd, 'claims');
+      try { claimsEmpty = listAt(dfd).length === 0; } finally { closeFd(dfd); }
+      if (!claimsEmpty) extra.push('claims/ is not empty');
+    } else if (name === RJ && kind === 'file') hasRj = true;
+    else if (/^\.retired\.json\.\d+\.[^.]+\.tmp$/.test(name) && kind === 'file') tmps += 1;
+    else extra.push(name);
+  }
+  return { extra, hasRj, tmps };
+}
+
+// ---- anchor ------------------------------------------------------------------------------------
+function anchor(o, terms) {
+  const repo = repoFacts(o);
+  if (!o['--repository-id']) throw new Usage('anchor needs --repository-id');
+  terms.push({ id: 'repository', status: 'pass', evidence: repo.CK });
+  return withAnchors(o, true, (map, commitRa) => {
+    const cur = map[repo.CK];
+    const pinned = { environmentId: repo.env, canonicalCommonDir: repo.C };
+    if (!cur) {
+      if (o['--replace-anchor']) throw new Hold('anchor', `--replace-anchor needs an existing anchor for ${repo.CK}`);
+      withStores([{ C: repo.C, create: true }], (d) => {
+        const s = d[repo.C];
+        mkdirAt(s, 'claims');
+        if (!readRetired(s)) replaceAt(s, RJ, '[]\n');
+      });
+      commitRa({ ...map, [repo.CK]: pinned });
+      return { action: 'boot', canonicalKey: repo.CK, claimsDir: `${repo.C}/axstack/claims` };
+    }
+    if (!o['--replace-anchor']) {
+      if (cur.pendingReplace || cur.environmentId !== repo.env || cur.canonicalCommonDir !== repo.C) {
+        throw new Hold('anchor', `non-canonical-clone: ${repo.CK} is anchored elsewhere; use --replace-anchor`);
+      }
+      withStores([{ C: repo.C, create: false }], (d) => requireStore(d[repo.C]));
+      return { action: 'replay', canonicalKey: repo.CK, claimsDir: `${repo.C}/axstack/claims` };
+    }
+    const oldC = cur.canonicalCommonDir, newC = repo.C;
+    const order = [{ C: oldC, create: false }, { C: newC, create: true }].sort((a, b) => (a.C < b.C ? -1 : 1));
+    return withStores(order, (d) => {
+      const oldRj = requireStore(d[oldC]);
+      const oldLive = liveClaims(d[oldC], oldRj);
+      if (oldLive.length) throw new Hold('anchor', `old store has ${oldLive.length} live claims; release them first`);
+      if (oldC !== newC) {
+        const shape = storeShape(d[newC]);
+        if (cur.pendingReplace) {
+          if (cur.pendingReplace.environmentId !== repo.env || cur.pendingReplace.canonicalCommonDir !== newC) {
+            throw new Hold('anchor', 'pendingReplace targets a different (environment, git-common-dir)');
+          }
+          if (shape.extra.length) throw new Hold('anchor', `pendingReplace target has unexplained entries: ${shape.extra.join(', ')}`);
+          if (shape.hasRj) readRetired(d[newC]);
+        } else if (!shape.extra.length && !shape.hasRj && !shape.tmps) {
+          commitRa({ ...map, [repo.CK]: { ...cur, pendingReplace: pinned } });
+        } else {
+          const live = liveClaims(d[newC], requireStore(d[newC]));
+          if (live.length) throw new Hold('anchor', `target store has ${live.length} live claims`);
+        }
+        mkdirAt(d[newC], 'claims');
+        const merged = [...(readRetired(d[newC]) ?? [])];
+        for (const r of oldRj) if (!retiredHas(merged, r)) merged.push(r);
+        replaceAt(d[newC], RJ, ser(merged));
+      }
+      commitRa({ ...map, [repo.CK]: pinned });
+      return { action: 'replace', canonicalKey: repo.CK, from: oldC, claimsDir: `${newC}/axstack/claims` };
+    });
+  });
+}
+
+const HANDLERS = { anchor };
 
 export function main(argv, io = { stdout: (t) => process.stdout.write(t), stderr: (t) => process.stderr.write(t) }) {
   const sub = argv[0];
