@@ -200,7 +200,7 @@ test('capabilities holds unknown or ambiguous provider instances without substit
 test('capabilities holds empty catalogs, unknown classes and unsupported effort options', () => {
   held(resolve(capabilities, ['--class', 'unknown']), /matching.*model/i);
   held(resolve(capabilities, ['--class', 'sol'], 'grok'), /class/i);
-  held(resolve(capabilities, ['--model', 'null'], 'antigravity'), /unknown provider/i);
+  held(resolve(capabilities, ['--model', 'null'], 'antigravity'), /antigravity.*gemini-4-neon/i);
   const empty = fresh(); empty.providers[0].models = [];
   held(resolve(empty, ['--model', 'null']), /model/i);
   const noEffort = fresh(); noEffort.providers[0].models[0].options = [];
@@ -217,12 +217,12 @@ test('capabilities preserves explicit rejection exclusions and holds when all ma
   held(resolve(capabilities, ['--class', 'sol', '--exclude']), /exclude/i);
 });
 
-test('capabilities rejects the retired workflow provider even with a usable catalog', () => {
+test('capabilities rejects any Antigravity model except the exact plain Neon pin', () => {
   const data = fresh();
   data.providers = data.providers.filter((p) => p.providerInstanceId !== 'antigravity');
   data.providers.push({ providerInstanceId: 'antigravity', driverKind: 'antigravity',
-    models: [{ id: 'retired-high', options: [] }] });
-  held(resolve(data, ['--model', 'retired-high'], 'antigravity'), /unknown provider/);
+    models: [{ id: 'retired-high', options: [{ id: 'thought_level', values: ['high'] }] }] });
+  held(resolve(data, ['--model', 'retired-high'], 'antigravity'), /antigravity.*gemini-4-neon/);
 });
 
 test('capabilities rejects missing CLI values and unknown flags', () => {
