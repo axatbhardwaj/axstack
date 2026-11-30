@@ -85,8 +85,8 @@ return. Reuse valid brainstorm receipts to replace the adviser consult for
 that question. For other questions, consult advisers only for consequential
 decisions and disagreements. Never dispatch advisers for every question,
 routine factual clarification or settled preferences.
-For those consequential decisions and disagreements, consult `axstack-advisor-codex` and
-`axstack-advisor-claude` independently, without cross-reading, using the same
+For those consequential decisions and disagreements, consult `axstack-advisor-codex`,
+`axstack-advisor-claude`, and in `mixed` `axstack-advisor-neon` independently, without cross-reading, using the same
 bounded evidence and question. Each adviser challenges assumptions, edges,
 omissions, and alternatives; the driver synthesizes disagreements and accepts
 or rejects each material point with a reason. Use one focused reply when
