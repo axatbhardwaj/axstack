@@ -17,7 +17,7 @@ function fullAccess(p, serverVersion) {
   return OMITTED_MODES_VERSIONS.includes(serverVersion) ? true : undefined;
 }
 
-// Resolved pin, null when it fails, or undefined when only runtime-mode support is unknown.
+// Resolved pin with modeSupported true, or undefined when an unobserved T3 omits modes; null on a denial.
 function modelIn(catalog, pin, serverVersion) {
   const providers = Array.isArray(catalog?.providers)
     ? catalog.providers.filter((p) => p?.providerInstanceId === pin?.providerInstanceId) : [];
@@ -26,7 +26,7 @@ function modelIn(catalog, pin, serverVersion) {
   const modes = fullAccess(p, serverVersion);
   if (!(catalog?.runtimeMode === 'full-access' && p?.canRunChildTask === true && text(p.driverKind)
     && Array.isArray(p.constraints) && p.constraints.length === 0 && models.length === 1 && modes !== false)) return null;
-  return modes ? { provider: p, model: models[0] } : undefined;
+  return { provider: p, model: models[0], modeSupported: modes };
 }
 
 function staffingTerms(input, environmentId) {
@@ -47,12 +47,14 @@ function staffingTerms(input, environmentId) {
   const advisers = Array.isArray(input.staffing?.advisers) ? input.staffing.advisers.map(resolve) : null;
   const staff = [author, reviewer, ...(advisers ?? [])];
   const families = [input.staffing?.author, input.staffing?.reviewer].map(roleFamily);
-  return [term('driver-model', !!driver && supportedOptions && input.request.runtimeMode === 'full-access', catalog,
-    catalog == null || driver === undefined),
-  term('local-staffing', !!author && !!reviewer && author.provider.driverKind !== reviewer.provider.driverKind
-      && families.every(Boolean) && families[0] !== families[1] && !!advisers?.every(Boolean),
-    { staffing: input.staffing ?? null, catalog: catalog ?? null },
-    staff.includes(undefined) && !staff.includes(null))];
+  // Confirmed denials fail; only an otherwise valid pin with unobserved mode support is unknown.
+  const driverOk = !!driver && supportedOptions && input.request.runtimeMode === 'full-access';
+  const staffOk = !!author && !!reviewer && author.provider.driverKind !== reviewer.provider.driverKind
+    && families.every(Boolean) && families[0] !== families[1] && !!advisers?.every(Boolean);
+  const modesKnown = (seats) => seats.every((v) => v.modeSupported === true);
+  return [term('driver-model', driverOk && modesKnown([driver]), catalog, catalog == null || driverOk),
+    term('local-staffing', staffOk && modesKnown(staff), { staffing: input.staffing ?? null, catalog: catalog ?? null },
+      staffOk)];
 }
 
 export function planIntake(input, now) {
