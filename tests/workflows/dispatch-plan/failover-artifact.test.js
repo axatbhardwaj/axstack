@@ -1,7 +1,7 @@
 // FLV-1.1/2 local-artifact admission: origin-host successor recommendation, digest-bound source
 // recommendation and reserved-root isolation.
 import { expect, test } from 'bun:test';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import * as dispatchPlan from '../../../skills/axstack/scripts/dispatch-plan.js';
 import { artifactFailover, HOUR, MODEL, OPT_SUCC, report, SIGNATURES, sha, states, TERM_CODES } from './failover-fixture.js';
 import { held } from './io-fixture.js';
@@ -145,4 +145,28 @@ test.each([
   const facts = artifactFailover().facts();
   change(facts);
   expect(state(facts, 'exhaustion-run')).toBe(expected);
+});
+
+// Round-1 repairs (M2, M3): the source binds Antigravity, and successor roots are never dangling links.
+test.each([
+  ['a claudeAgent primary recommendation', (facts) => { facts.artifact.sourceRecommendation.request.providerInstanceId = 'claudeAgent'; }],
+  ['a primary recommendation on another model', (facts) => { facts.artifact.sourceRecommendation.request.model = 'claude-opus-5-5'; }],
+])('exhaustion-binding fails on %s before provider-free request identity', (_, change) => {
+  const facts = artifactFailover().facts();
+  change(facts);
+  const result = evaluate(facts, { quotaSignatures: SIGNATURES });
+  expect(states(result.terms)['exhaustion-binding']).toBe('fail');
+  expect(result.target).toBeUndefined();
+});
+
+test.each([
+  ['a dangling next attempt root', (f) => { mkdirSync(`${f.ws}/research`, { recursive: true }); symlinkSync(`${f.ws}/missing`, f.next.artifactRoot); }],
+  ['a dangling next evidence root', (f) => { mkdirSync(`${f.ws}/evidence`, { recursive: true }); symlinkSync(`${f.ws}/missing`, f.next.evidenceRoot); }],
+  ['an unresolved symlink ancestor of the next attempt root', (f) => { mkdirSync(f.ws, { recursive: true }); symlinkSync(`${f.ws}/missing`, `${f.ws}/research`); }],
+])('artifact-isolation (local-artifact) fails on %s', (_, change) => {
+  const f = artifactFailover();
+  change(f);
+  const result = evaluate(f.facts(), { quotaSignatures: SIGNATURES });
+  expect(states(result.terms)['artifact-isolation']).toBe('fail');
+  expect(result.target).toBeUndefined();
 });
