@@ -478,30 +478,38 @@ test('owned-core: docs and readme document harnesses and T3 dispatch', () => {
 });
 
 // D12: the checkpoint is a revision-bound approval surface, not a new store.
-// Existing spec checks cover advisers and stores, not the inline readback.
-test('owned-core: T3 spec checkpoint publishes the readback under Explain rules', () => {
-  const text = skill('axstack-spec').split('4. **')[1]?.split('5. **')[0] ?? '';
-  const concepts = [/T3 thread/i, /driver/i, /publish/i, /spec readback/i,
-    /inline page/i, /follow/i, /Explain/i, /Inline pages/i];
-  checkRule(sentences(text).join('. '), (source) => requires(source, ...concepts),
-    'In a T3 thread, the driver publishes the spec readback as an inline page and follows Explain and Inline pages.',
-    [[/publish/i, 'omit'], [/driver/i, 'worker']], concepts);
+// Existing spec checks cover advisers and stores, not the chat readback.
+const checkpoint = () => sentences(skill('axstack-spec').split('4. **')[1]?.split('5. **')[0] ?? '').join('. ');
+
+test('owned-core: T3 spec checkpoint presents the readback in chat as Markdown and Mermaid', () => {
+  const concepts = [/T3 thread/i, /driver/i, /present|show/i, /spec readback/i,
+    /chat/i, /Markdown/i, /Mermaid/i];
+  checkRule(checkpoint(), (source) => requires(source, ...concepts),
+    'In a T3 thread, the driver shows the spec readback in chat using Markdown and Mermaid diagrams.',
+    [[/chat/i, 'an inline page'], [/driver/i, 'worker']], concepts);
+});
+
+test('owned-core: T3 spec readback uses an Explain inline page only on an explicit visual request', () => {
+  const concepts = [/spec readback/i, /inline page/i, /only/i, /explicit visual request/i,
+    /Explain/i, /Inline pages/i];
+  checkRule(checkpoint(), (source) => requires(source, ...concepts),
+    'The spec readback follows Explain and Inline pages for an inline page only on an explicit visual request.',
+    [[/only/i, 'by default and also'], [/explicit visual request/i, 'every checkpoint']], concepts);
   const source = readFileSync(join(skillsDir, 'axstack-spec', 'SKILL.md'), 'utf8');
   expect(source).toContain('../axstack-explain/SKILL.md');
   expect(source).toContain('../axstack-explain/references/inline-pages.md');
 });
 
 test('owned-core: spec readback displays the exact authoritative revision identity', () => {
-  const text = skill('axstack-spec');
-  const concepts = [/readback page/i, /show|display/i, /revision ID/i, /SHA-256/i, /store path/i];
-  checkRule(sentences(text).join('. '), (source) => requires(source, ...concepts),
-    'Display the revision ID, SHA-256, and store path in the readback page.',
+  const concepts = [/readback/i, /show|display/i, /revision ID/i, /SHA-256/i, /store path/i];
+  checkRule(checkpoint(), (source) => requires(source, ...concepts),
+    'Display the revision ID, SHA-256, and store path in the readback.',
     [[/show|display/i, 'hide'], [/SHA-256/i, 'title']], concepts);
 });
 
-test('owned-core: spec approval binds to the revision rather than the page', () => {
-  const concepts = [/approval/i, /bind/i, /that revision/i, /page/i];
-  checkRule(skill('axstack-spec'), (source) => prohibits(source, /not to (?:the )?page/i, ...concepts),
-    'Bind approval to that revision, not to the page.',
-    [[/not to (?:the )?page/i, 'also to the page'], [/that revision/i, 'any revision']], concepts);
+test('owned-core: spec approval binds to the revision rather than the readback', () => {
+  const concepts = [/approval/i, /bind/i, /that revision/i, /readback/i];
+  checkRule(checkpoint(), (source) => prohibits(source, /not to (?:the )?readback/i, ...concepts),
+    'Bind approval to that revision, not to the readback.',
+    [[/not to (?:the )?readback/i, 'also to the readback'], [/that revision/i, 'any revision']], concepts);
 });
