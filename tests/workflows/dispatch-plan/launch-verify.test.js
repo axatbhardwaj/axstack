@@ -69,6 +69,7 @@ test.each([
   ['a worktree context whose branch is its base ref', (h) => h.verify(h.reads, { ...h.lc, expectedBaseRef: 'feat/stream-a' })],
   ['a worktree context with a short base commit', (h) => h.verify(h.reads, { ...h.lc, expectedBaseCommit: 'abc123' })],
   ['an unknown workspace strategy', (h) => h.verify(h.reads, { ...h.lc, expectedWorkspaceStrategy: 'clone' })],
+  ['an array workspace strategy', (h) => h.verify(h.reads, { ...h.lc, expectedWorkspaceStrategy: ['worktree'] })],
   ['a context missing its stream key', (h) => h.verify(h.reads, { ...h.lc, expectedStreamKey: undefined })],
 ])('--launch-context with %s is a usage error', (_, call) => {
   const result = call(harness());
@@ -86,6 +87,10 @@ const cases = [
   }, 'thread-id', 'fail'],
   ['worktree', 'thread on another branch', (r) => { r.thread.branch = 'main'; }, 'workspace', 'fail'],
   ['worktree', 'thread in the repo root', (r, h) => { r.thread.worktreePath = h.paths.repo; }, 'workspace', 'fail'],
+  ['worktree', 'unresolvable thread worktreePath', (r, h) => { r.thread.worktreePath = `${h.dir}/missing`; },
+    'workspace', 'unknown'],
+  ['worktree', 'unresolvable checkoutHead path', (r, h) => { r.checkoutHead.worktreePath = `${h.dir}/missing`; },
+    'checkout-head', 'unknown'],
   ['worktree', 'swapped checkoutHead from a second worktree', (r, h) => { r.checkoutHead.worktreePath = h.paths['wt-b']; },
     'checkout-head', 'fail'],
   ['worktree', 'same-SHA branch switch', (r) => { r.checkoutHead.symbolicBranch = 'feat/other'; }, 'checkout-head', 'fail'],
@@ -103,6 +108,8 @@ const cases = [
   ['worktree', 'configured effort mismatch', (r) => { r.threadConfig.result.modelSelection.options[0].value = 'medium'; },
     'thread-config', 'fail'],
   ['worktree', 'missing configure read', (r) => { delete r.threadConfig; }, 'thread-config', 'unknown'],
+  ['worktree', 'configured runtimeMode conflict', (r) => { r.threadConfig.result.runtimeMode = 'approval-required'; },
+    'thread-config', 'fail'],
   ['worktree', 'executedModel conflict with matching threadConfig and ACCEPT',
     (r) => { r.recentRuns[0].executedModel = 'claude-sonnet-5-5'; }, 'run-binding', 'fail'],
   ['worktree', 'second-ordinal first run', (r) => { r.recentRuns[0].ordinal = 2; }, 'first-run', 'fail'],
@@ -127,18 +134,29 @@ test.each(cases)('%s launch with %s holds', (strategy, _, change, code, state) =
   holds(h.verify(reads), code, state);
 });
 
-test.each([
-  ['existing_worktree', { expectedBaseCommit: BASE }],
-  ['root', { expectedBaseCommit: BASE }],
-])('SHA-only %s context accepts a detached matching HEAD and fails a moved one', (strategy, extra) => {
+test.each(['existing_worktree', 'root'])('SHA-only %s context needs an attached checkout at the pinned commit', (strategy) => {
   const h = harness(strategy);
+  const lc = { ...h.lc, expectedBaseCommit: BASE };
   const reads = structuredClone(h.reads);
+  matched(h.verify(reads, lc));
   reads.checkoutHead.symbolicBranch = null;
-  matched(h.verify(reads, { ...h.lc, ...extra }));
+  holds(h.verify(reads, lc), 'checkout-head', 'fail');
+  reads.checkoutHead.symbolicBranch = 'main';
   reads.checkoutHead.headSha = 'c'.repeat(40);
-  holds(h.verify(reads, { ...h.lc, ...extra }), 'checkout-head', 'fail');
+  holds(h.verify(reads, lc), 'checkout-head', 'fail');
   delete reads.checkoutHead;
-  holds(h.verify(reads, { ...h.lc, ...extra }), 'checkout-head', 'unknown');
+  holds(h.verify(reads, lc), 'checkout-head', 'unknown');
+});
+
+test('a worktree context with an unresolvable repo root holds unknown, never MATCH', () => {
+  const h = harness();
+  holds(h.verify(h.reads, { ...h.lc, expectedRepoRoot: `${h.dir}/missing-repo` }), 'workspace', 'unknown');
+});
+
+test.each(['worktree', 'existing_worktree', 'root'])('an unresolvable expected %s path holds unknown', (strategy) => {
+  const h = harness(strategy);
+  const field = strategy === 'root' ? 'expectedRepoRoot' : 'expectedWorktreePath';
+  holds(h.verify(h.reads, { ...h.lc, [field]: `${h.dir}/missing` }), 'workspace', 'unknown');
 });
 
 test('a branch-bound existing worktree fails a same-SHA branch switch', () => {
@@ -161,7 +179,9 @@ test('absent run bindings fall back to the thread and configure reads', () => {
 
 // Full t3_thread_read items instead of a firstRun summary.
 const item = (position, type, text, extra = {}) => ({ position, runId: 'run-1', type, status: 'completed',
-  createdBy: type === 'user_message' ? 'user' : 'agent', text, textTruncated: false, nextTextOffset: null, ...extra });
+  visibility: 'local', sourceThreadId: 'driver-a', createdBy: type === 'user_message' ? 'user' : 'agent', text,
+  textTruncated: false, nextTextOffset: null, ...extra });
+const checkpoint = (position) => item(position, 'checkpoint', null, { createdBy: null, creationSource: null });
 const withItems = (h, items, hasMore = false) => {
   const reads = structuredClone(h.reads);
   delete reads.firstRun;
@@ -174,6 +194,11 @@ test('a complete final assistant_message item carries the ACCEPT', () => {
     item(3, 'assistant_message', ACCEPT), item(4, 'assistant_message', 'other run', { runId: 'run-2' })])));
 });
 
+test('a native terminal checkpoint after the final outbound message still matches', () => {
+  const h = harness();
+  matched(h.verify(withItems(h, [item(10, 'assistant_message', ACCEPT), checkpoint(11)])));
+});
+
 test.each([
   ['a final user_message', [item(1, 'assistant_message', ACCEPT), item(2, 'user_message', ACCEPT)], false, 'fail'],
   ['an intermediate ACCEPT before a tool item', [item(1, 'assistant_message', ACCEPT), item(2, 'tool_call', 'git status')],
@@ -183,6 +208,16 @@ test.each([
   ['a final message with unread text', [item(1, 'assistant_message', ACCEPT, { nextTextOffset: 10 })], false, 'unknown'],
   ['unread items', [item(1, 'assistant_message', ACCEPT)], true, 'unknown'],
   ['no item of the first run', [item(1, 'assistant_message', ACCEPT, { runId: 'run-2' })], false, 'unknown'],
+  ['an inherited ACCEPT from another thread', [item(1, 'assistant_message', ACCEPT,
+    { visibility: 'inherited', sourceThreadId: 'other-thread', senderThreadId: 'other-thread' })], false, 'fail'],
+  ['an ACCEPT sourced from another thread', [item(1, 'assistant_message', ACCEPT, { sourceThreadId: 'other-thread' })],
+    false, 'fail'],
+  ['a non-local ACCEPT', [item(1, 'assistant_message', ACCEPT, { visibility: 'inherited' })], false, 'fail'],
+  ['a user-authored assistant item', [item(1, 'assistant_message', ACCEPT, { createdBy: 'user' })], false, 'fail'],
+  ['a provisional ACCEPT followed by work and a checkpoint', [item(1, 'assistant_message', ACCEPT),
+    item(2, 'tool_call', 'git status'), checkpoint(3)], false, 'fail'],
+  ['an ACCEPT followed by a checkpoint and more work', [item(1, 'assistant_message', ACCEPT), checkpoint(2),
+    item(3, 'tool_call', 'git status')], false, 'fail'],
 ])('items with %s hold first-response', (_, items, hasMore, state) => {
   const h = harness();
   holds(h.verify(withItems(h, items, hasMore)), 'first-response', state);
