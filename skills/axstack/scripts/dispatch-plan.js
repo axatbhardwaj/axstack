@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { inspectFleetReceipt, projectedTitle } from './fleet-receipt.js';
 import { bindFleet } from './fleet-dispatch.js';
 import { canonical, record, time } from './fleet-config.js';
@@ -190,8 +190,9 @@ function argumentsFrom(args) {
     if (!/^\d+$/.test(options['--at'])) throw new Error('expected --at <nonnegative integer epoch ms>');
     for (const flag of ['--verify', ...receiptFlags]) if (options[flag]) throw new Error(`--pool failover excludes ${flag}`);
   } else {
-    // Failover admission holds partial fleet inputs itself (local-artifact needs them all; repo none).
-    if (fleetFlags.some((flag) => options[flag])) {
+    // Failover admission and split verification hold partial fleet inputs themselves
+    // (local-artifact needs them all; repo none), so only ordinary plans exit 1 here.
+    if (!options['--failover-receipt'] && fleetFlags.some((flag) => options[flag])) {
       for (const flag of fleetFlags) if (!options[flag]) throw new Error(`expected ${flag} for fleet binding`);
     }
     for (const flag of ['--environment', '--source-recommendation']) {
@@ -223,16 +224,17 @@ function argumentsFrom(args) {
 // TIR-1 (2) and TIR-2 caller tiers; omitted --caller leaves non-Stream-Driver plans unchanged.
 function tierGap(args) {
   const { '--caller': caller, '--kind': kind, '--role': role } = args;
-  if (isStreamDriver(role)) {
-    if (kind === 'task') return 'tier-launch-only';
-    if (caller !== 'coordinator') return 'tier-coordinator-only';
-  }
+  // TIR-2: a coordinator failover request takes the failover-specific hold before any generic seat gate.
   if (caller === 'coordinator' && (args['--pool'] || args['--failover-receipt'])) {
     const scopeKind = args['--pool'] ? readJSON(args['--attempt-record'])?.scopeKind
       : readJSON(args['--failover-receipt'])?.pool?.scopeKind;
     if (kind !== 'task' || !COORDINATOR_FAILOVER_ROLE_IDS.includes(role) || scopeKind !== 'repo') {
       return 'tier-coordinator-no-failover';
     }
+  }
+  if (isStreamDriver(role)) {
+    if (kind === 'task') return 'tier-launch-only';
+    if (caller !== 'coordinator') return 'tier-coordinator-only';
   }
   if (caller === 'coordinator') {
     if (kind === 'launch' && (!isStreamDriver(role) || args['--recommendation'])) return 'tier-coordinator-launch';
@@ -526,21 +528,24 @@ const OMITTED_MODES_VERSIONS = ['0.1.5', '0.1.13'];
 const sha256 = (value) => new Bun.CryptoHasher('sha256').update(value).digest('hex');
 const epochMs = (value) => (Number.isSafeInteger(value) && value >= 0 ? value
   : typeof value === 'string' && Number.isFinite(Date.parse(value)) ? Date.parse(value) : undefined);
-const optionValue = (options, id) => (Array.isArray(options) ? options.find((o) => o?.id === id)?.value : options?.[id]);
 
-// Path metadata probe: absent, empty, occupied, moved (realpath differs or not a directory) or unknown.
+// Path metadata probe: absent, empty, occupied, moved (a link entry, realpath differs or not a
+// directory) or unknown. lstat sees a dangling link's own entry, which realpath reports as ENOENT,
+// so only a missing entry under a real, unlinked directory is absent.
 function probePath(path) {
-  for (let p = path; p !== '/'; p = p.slice(0, p.lastIndexOf('/')) || '/') {
-    let real;
-    try { real = realpathSync(p); } catch (error) {
-      if (error.code === 'ENOENT') continue;
+  for (let p = path; ; p = p.slice(0, p.lastIndexOf('/')) || '/') {
+    let entry;
+    try { entry = lstatSync(p); } catch (error) {
+      if (error.code === 'ENOENT' && p !== '/') continue;
       return 'unknown';
     }
+    if (entry.isSymbolicLink() || !entry.isDirectory()) return 'moved';
+    let real;
+    try { real = realpathSync(p); } catch { return 'unknown'; }
     if (real !== p) return 'moved';
     if (p !== path) return 'absent';
-    try { return readdirSync(p).length ? 'occupied' : 'empty'; } catch { return 'moved'; }
+    try { return readdirSync(p).length ? 'occupied' : 'empty'; } catch { return 'unknown'; }
   }
-  return 'absent';
 }
 
 // Request identity apart from the provider binding and the attempt-owned roots.
@@ -612,7 +617,17 @@ export function evaluateFailover(facts, { quotaSignatures = QUOTA_SIGNATURES, pr
   const thread = fail.threadRead?.thread;
   const runs = fail.threadRead?.recentRuns;
   const selected = artifact?.recommendation?.selected;
+  const source = artifact?.sourceRecommendation?.request;
+  const successor = artifact?.recommendation?.request;
   const effort = role.thinkingOptionId;
+  const exact = (observed, id) => [normalizedOptions(observed) === normalizedOptions([{ id, value: effort }]), observed];
+  // Every populated primary option map is exact (no extra or duplicate entries); omitted maps stay unknown.
+  const primaryOptions = [ts.options, thread?.options].filter((o) => o != null);
+  // The submitted primary run binds to exactly one native row; duplicates never pick the first.
+  const primaryRunId = ts.childRunId ?? ar.submittedChildRunId;
+  const primaryRows = nonempty(primaryRunId) && Array.isArray(runs) ? runs.filter((r) => r?.runId === primaryRunId) : [];
+  const failedRun = primaryRows.length === 1 ? primaryRows[0] : undefined;
+  const primaryRequest = ar.primaryClientRequestId;
   const terms = [];
   const add = (code, pairs, evidence) => terms.push({ code, state: pairState(pairs), evidence: evidence ?? null });
   add('role-failover', [[role.provider === 'antigravity' && role.failover === 'claude'
@@ -626,21 +641,28 @@ export function evaluateFailover(facts, { quotaSignatures = QUOTA_SIGNATURES, pr
     ...(ar.submittedChildRunId === undefined ? [] : [[ts.childRunId === ar.submittedChildRunId, ts.childRunId]]),
     [thread?.projectId === ar.projectId, thread?.projectId],
     [env.environmentId === ar.environmentId, env.environmentId], [env.serverVersion === ar.serverVersion, env.serverVersion],
-    [nonempty(e.expectedTitle) && e.expectedTitle !== ar.expectedTitle, e.expectedTitle],
+    [ar.scopeKind === (artifact ? 'local-artifact' : 'repo'), ar.scopeKind],
+    [nonempty(primaryRequest) && primaryRequest !== e.successorKey && typeof dk === 'string'
+      && primaryRequest.startsWith(`${dk}:`), primaryRequest],
+    ...(ts.clientRequestId === undefined ? [] : [[ts.clientRequestId === primaryRequest, ts.clientRequestId]]),
+    [nonempty(e.expectedTitle) && nonempty(ar.expectedTitle) && e.expectedTitle !== ar.expectedTitle,
+      seenOf(e.expectedTitle, ar.expectedTitle)],
     ...(artifact ? [[selected?.environmentId === ar.environmentId, selected?.environmentId],
       [selected?.projectId === ar.projectId, selected?.projectId],
       [selected?.versions?.t3 === env.serverVersion, selected?.versions?.t3]] : [])],
   { dispatchKey: dk, stage: ar.stage, environment: env, expectedTitle: e.expectedTitle });
   const config = fail.threadConfig;
   const selection = config?.result?.modelSelection;
-  const levels = [ts.options, thread?.options].filter((o) => o != null).map((o) => optionValue(o, 'thought_level'));
   add('exhaustion-binding', [[ts.providerInstanceId === 'antigravity', ts.providerInstanceId],
     [ts.model === role.model, ts.model], [thread?.providerInstanceId === 'antigravity', thread?.providerInstanceId],
     [thread?.model === role.model, thread?.model], [thread?.threadId === ts.childThreadId, thread?.threadId],
     ...(config === undefined ? [] : [[config.environmentId === env.environmentId, config.environmentId],
       [config.result?.threadId === ts.childThreadId, config.result?.threadId],
       [selection?.instanceId === 'antigravity', selection?.instanceId], [selection?.model === role.model, selection?.model]]),
-    ...(levels.length ? levels.map((level) => [level === effort, level]) : [[false, undefined]])],
+    ...(primaryOptions.length ? primaryOptions.map((o) => exact(o, 'thought_level')) : [[false, undefined]]),
+    // The source recommendation binds Antigravity itself, before request identity drops providers.
+    ...(artifact ? [[source?.providerInstanceId === 'antigravity', source?.providerInstanceId ?? null],
+      [source?.model === role.model, source?.model ?? null]] : [])],
   { taskStatus: { providerInstanceId: ts.providerInstanceId, model: ts.model, options: ts.options }, thread, threadConfig: config });
   const errors = { error: ts.error, code: ts.code };
   const signature = quotaSignatures.find((s) => ['error', 'code'].includes(s?.field)
@@ -649,25 +671,34 @@ export function evaluateFailover(facts, { quotaSignatures = QUOTA_SIGNATURES, pr
     state: Object.values(errors).some((v) => v != null && NON_QUOTA.test(String(v))) ? 'fail' : signature ? 'pass' : 'unknown' });
   add('exhaustion-attempt', [[FAILED.includes(ts.status), ts.status],
     [ts.hasPendingChildRuns === false, ts.hasPendingChildRuns], [thread?.activeRunId === null, thread?.activeRunId],
-    [Array.isArray(runs) && runs.every((r) => TERMINAL.includes(r?.status)), Array.isArray(runs) ? runs : undefined]],
-  { status: ts.status, hasPendingChildRuns: ts.hasPendingChildRuns, activeRunId: thread?.activeRunId });
-  const failedRun = Array.isArray(runs) ? runs.find((r) => r?.runId === (ts.childRunId ?? ar.submittedChildRunId)) : undefined;
+    // Each returned run is terminal: an explicit active status fails, an unreturned one stays unknown.
+    ...(Array.isArray(runs) ? runs.map((r) => [TERMINAL.includes(r?.status), r?.status]) : [[false, undefined]]),
+    [nonempty(primaryRunId), nonempty(primaryRunId) ? primaryRunId : undefined],
+    [primaryRows.length === 1, primaryRows.length ? primaryRows.length : undefined],
+    [FAILED.includes(failedRun?.status), failedRun?.status]],
+  { status: ts.status, hasPendingChildRuns: ts.hasPendingChildRuns, activeRunId: thread?.activeRunId,
+    runId: primaryRunId, rows: primaryRows.length });
   const stamps = [ts, failedRun].flatMap((source) => ['completedAt', 'endedAt', 'failedAt'].map((k) => source?.[k]))
     .filter((v) => v != null);
   const parsed = stamps.map(epochMs);
   const nfm = parsed.length && parsed.every((v) => v !== undefined) && new Set(parsed).size === 1 ? parsed[0] : undefined;
   const age = nfm === undefined ? undefined : Number(at) - nfm;
   terms.push({ code: 'exhaustion-fresh', evidence: { stamps, nativeFailureMs: nfm ?? null, at, d: age ?? null },
-    state: !stamps.length ? 'unknown' : nfm !== undefined && age >= 0 && age <= HOUR_MS ? 'pass' : 'fail' });
+    // Task-only failure time counts only once the submitted run row is proved.
+    state: !failedRun || !stamps.length ? 'unknown' : nfm !== undefined && age >= 0 && age <= HOUR_MS ? 'pass' : 'fail' });
+  // Lineage: explicit claudeAgent, active or duplicate rows fail; unidentified rows or failed IDs stay unknown.
   const attempts = Array.isArray(e.attempts) ? e.attempts : [];
-  const hop = attempts.find((a) => a?.attemptId === fail.attemptId);
+  const ids = attempts.map((a) => a?.attemptId).filter(nonempty);
+  const conflict = new Set(ids).size !== ids.length || attempts.some((a) => a?.providerInstanceId === 'claudeAgent'
+    || (a?.status != null && !TERMINAL.includes(a.status)));
+  const incomplete = e.lineageComplete !== true || !attempts.length || !nonempty(fail.attemptId)
+    || attempts.some((a) => !nonempty(a?.attemptId) || !nonempty(a?.providerInstanceId) || a?.status == null);
+  const hop = incomplete ? undefined : attempts.find((a) => a.attemptId === fail.attemptId);
   terms.push({ code: 'single-hop', evidence: { attempts: e.attempts ?? null, lineageComplete: e.lineageComplete,
-    successorKey: e.successorKey },
-  state: attempts.some((a) => a?.providerInstanceId === 'claudeAgent' || (a?.status != null && !TERMINAL.includes(a.status)))
-    ? 'fail' : e.lineageComplete !== true || !attempts.length || attempts.some((a) => a?.status == null) ? 'unknown'
-      : hop && hop.taskId === ts.taskId && hop.providerInstanceId === 'antigravity' && hop.model === role.model
-        && FAILED.includes(hop.status) && new Set(attempts.map((a) => a?.attemptId)).size === attempts.length
-        && e.successorKey === `${dk}:a${attempts.length + 1}` ? 'pass' : 'fail' });
+    failedAttemptId: fail.attemptId ?? null, successorKey: e.successorKey },
+  state: conflict ? 'fail' : incomplete ? 'unknown'
+    : hop && hop.taskId === ts.taskId && hop.providerInstanceId === 'antigravity' && hop.model === role.model
+      && FAILED.includes(hop.status) && e.successorKey === `${dk}:a${attempts.length + 1}` ? 'pass' : 'fail' });
   const instances = Array.isArray(catalog?.providers) ? catalog.providers.filter((p) => p?.providerInstanceId === 'claudeAgent') : [];
   const ca = instances.length === 1 ? instances[0] : undefined;
   const omitted = ca?.runtimeModes === undefined && ca?.driverKind === 'claudeAgent'
@@ -676,13 +707,13 @@ export function evaluateFailover(facts, { quotaSignatures = QUOTA_SIGNATURES, pr
     resolution === undefined ? undefined : resolution?.model ?? null],
   [ca?.canRunChildTask === true, ca?.canRunChildTask], [Array.isArray(ca?.constraints) && !ca.constraints.length, ca?.constraints],
   [catalog?.runtimeMode === 'full-access', catalog?.runtimeMode],
-  [omitted || (Array.isArray(ca?.runtimeModes) && ca.runtimeModes.includes('full-access')), omitted ? 'omitted' : ca?.runtimeModes]],
+  [omitted || (Array.isArray(ca?.runtimeModes) && ca.runtimeModes.includes('full-access')), omitted ? 'omitted' : ca?.runtimeModes],
+  ...(artifact ? [[successor?.providerInstanceId === 'claudeAgent' && successor?.model === role.model,
+    successor?.providerInstanceId ?? null]] : [])],
   { resolved: resolution ?? null, serverVersion: env.serverVersion, runtimeModes: ca?.runtimeModes ?? 'omitted' });
-  const exact = (observed, id) => [normalizedOptions(observed) === normalizedOptions([{ id, value: effort }]), observed];
   add('parity-effort', [[resolution?.effortOption?.id === 'effort' && resolution.effortOption.value === effort,
-    resolution?.effortOption ?? null], ...(ts.options === undefined ? [] : [exact(ts.options, 'thought_level')]),
-  ...(artifact ? [exact(artifact.sourceRecommendation?.request?.options, 'thought_level'),
-    exact(artifact.recommendation?.request?.options, 'effort')] : [])], { effort });
+    resolution?.effortOption ?? null], ...primaryOptions.map((o) => exact(o, 'thought_level')),
+  ...(artifact ? [exact(source?.options, 'thought_level'), exact(successor?.options, 'effort')] : [])], { effort });
   add('artifact-isolation', isolationPairs(facts, probe), { nextEvidenceRoot: e.nextEvidenceRoot,
     nextAttemptRoot: e.nextAttemptRoot });
   if (terms.some((term) => term.state !== 'pass')) return { terms };
@@ -785,19 +816,22 @@ function submissionTerms(c) {
     [sub?.projectId === pool.projectId, sub?.projectId], [thread.projectId === pool.projectId, thread.projectId]],
   { environmentId: pool.environmentId, projectId: pool.projectId });
   const runs = r.recentRuns;
-  const run = Array.isArray(runs) ? runs.find((v) => v?.runId === nr.childRunId) : undefined;
+  // The successor run must be one unambiguous row; duplicate rows never pick the first.
+  const runRows = Array.isArray(runs) && nonempty(nr.childRunId) ? runs.filter((v) => v?.runId === nr.childRunId) : [];
+  const run = runRows.length === 1 ? runRows[0] : undefined;
   add('submission-identity', [[nonempty(nr.taskId) && task?.taskId === nr.taskId, task?.taskId],
     [nonempty(nr.childThreadId) && thread.threadId === nr.childThreadId, thread.threadId],
     ...(task?.childRunId == null ? [] : [[task.childRunId === nr.childRunId, task.childRunId]]),
-    [run !== undefined, Array.isArray(runs) && nonempty(nr.childRunId) ? nr.childRunId : undefined],
+    [runRows.length === 1, Array.isArray(runs) && nonempty(nr.childRunId) ? runRows.length : undefined],
     [nr.taskId !== pool.sourceTaskId, nr.taskId], [nr.childThreadId !== pool.sourceChildThreadId, nr.childThreadId]],
   { nativeResponse: nr, sourceTaskId: pool.sourceTaskId, sourceChildThreadId: pool.sourceChildThreadId });
   // All four sources agree on every populated binding; absent ones fall back to the configured reads.
   const receipt = fleet ? r.fleetReceipt : undefined;
   const receiptRuns = receipt?.thread?.value?.recentRuns;
-  const sources = [['task', task], ['recentRun', run], ['receiptStatus', receipt?.status?.value],
+  const sources = [['task', task], ...runRows.map((row) => ['recentRun', row]), ['receiptStatus', receipt?.status?.value],
     ['receiptThread', receipt?.thread?.value?.thread],
-    ['receiptRun', Array.isArray(receiptRuns) ? receiptRuns.find((v) => v?.runId === nr.childRunId) : undefined]];
+    ...(Array.isArray(receiptRuns) ? receiptRuns.filter((v) => v?.runId === nr.childRunId) : [])
+      .map((row) => ['receiptRun', row])];
   const conflicts = [];
   const absent = [];
   for (const [field, expected] of [['providerInstanceId', 'claudeAgent'], ['model', role.model], ['executedModel', role.model]]) {
@@ -816,8 +850,10 @@ function submissionTerms(c) {
   // Timely first send: the native requestedAt (never startedAt) within [nativeFailureMs, firstSendDeadlineMs].
   const nfm = pool.nativeFailureMs;
   const fsd = pool.firstSendDeadlineMs;
-  const requested = run?.requestedAtMs ?? run?.requestedAt;
-  const requestedAtMs = requested == null ? undefined : (epochMs(requested) ?? null);
+  // Every populated clock representation must parse and agree; one never masks another.
+  const clocks = ['requestedAtMs', 'requestedAt'].filter((k) => run?.[k] != null).map((k) => epochMs(run[k]));
+  const requestedAtMs = !clocks.length ? undefined
+    : clocks.every((v) => v !== undefined) && new Set(clocks).size === 1 ? clocks[0] : null;
   add('first-send-deadline', [[time(nfm) && fsd === nfm + HOUR_MS, fsd ?? null],
     [requestedAtMs !== null && requestedAtMs >= nfm && requestedAtMs <= fsd, requestedAtMs]],
   { nativeFailureMs: nfm, firstSendDeadlineMs: fsd, requestedAtMs: requestedAtMs ?? null });
