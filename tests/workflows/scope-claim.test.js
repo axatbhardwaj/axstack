@@ -338,3 +338,164 @@ test('Driver check: initial-start pins, resume branches and discovery', () => {
   hold(x.sc('check', '--claim-id', 'missing', '--generation', '1', '--owner', DRV, '--checkout-path', wtNone));
   hold(x.sc('check', '--claim-id', 'none', '--generation', '1', '--checkout-path', wtNone));
 });
+
+function fence() {
+  const x = repo();
+  ok(x.anchor());
+  ok(x.acquire('c1', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--paths', 'src/a', 'src/b', 'docs'));
+  const exp = (...args) => x.sc('expand', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', DRV, ...args);
+  ok(exp('--branches', 'feat/a1', 'feat/a2', 'feat/i1'));
+  const author = (name, k, tid, prid, branch, scope, at = x.base) => {
+    const path = x.wt(name, branch, at);
+    ok(exp('--add-author-checkout', path, '--attempt-key', k, '--thread-id', tid, '--proof-run-id', prid,
+      '--branch', branch, '--base-commit', x.base, ...scope));
+    return path;
+  };
+  const turn = (k, tid, tk, rid) => {
+    ok(exp('--authorize-author-turn', k, '--thread-id', tid, '--turn-key', tk));
+    if (rid) ok(exp('--bind-author-run', k, '--thread-id', tid, '--turn-key', tk, '--run-id', rid));
+  };
+  const wc = (path, k, tid, tk, rid, branch, head, ...paths) => x.sc('check', '--claim-id', 'c1', '--generation', '1', '--owner', DRV,
+    '--writer-checkout', path, '--expected-writer-checkout', path, '--attempt-key', k, '--thread-id', tid, '--turn-key', tk,
+    '--run-id', rid, '--writer-branch', branch, '--writer-head', head, '--paths', ...paths);
+  return { x, exp, author, turn, wc };
+}
+
+test('delegated two-turn fence: proof, unbound hold, bound retry, switch, repair and merged drop', () => {
+  const { x, exp, turn, wc } = fence();
+  // T1: T3 starts the author worktree at H0 on its own branch.
+  const a1 = `${tmp}/wt-${n}-a1`;
+  git(x.dir, 'worktree', 'add', '-q', '-b', 't3/a1', a1, x.h0);
+  const add = (...scope) => exp('--add-author-checkout', a1, '--attempt-key', 'k1', '--thread-id', 't1', '--proof-run-id', 'p1',
+    '--branch', 'feat/a1', '--base-commit', x.base, ...scope);
+  ok(add('--paths', 'src/a'));
+  ok(add('--paths', 'src/a'));
+  hold(add('--paths', 'src/a/x'));
+  hold(add('--repo-wide'));
+  hold(x.sc('release', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', DRV, '--drop-branch', 'feat/a1'));
+  hold(exp('--add-author-checkout', x.dir, '--attempt-key', 'k9', '--thread-id', 't9', '--proof-run-id', 'p9',
+    '--branch', 'feat/a2', '--base-commit', x.base, '--paths', 'src/b'));
+  turn('k1', 't1', 'write-go:k1');
+  ok(exp('--authorize-author-turn', 'k1', '--thread-id', 't1', '--turn-key', 'write-go:k1'));
+  const WB = (tk, rid, path = a1) => ['--writer-checkout', path, '--expected-writer-checkout', a1, '--attempt-key', 'k1',
+    '--thread-id', 't1', '--turn-key', tk, '--run-id', rid];
+  const pre = (tk, rid, head = x.h0, path) => x.sc('check', '--claim-id', 'c1', '--generation', '1', '--owner', DRV, ...WB(tk, rid, path),
+    '--pre-switch', '--proof-head', head, '--proposed-branch', 'feat/a1', '--base-commit', x.base, '--paths', 'src/a/new.txt');
+  hold(pre('write-go:k1', 'R2'), 'turn-run-unbound');
+  hold(wc(a1, 'k1', 't1', 'write-go:k1', 'R2', 'feat/a1', x.base, 'src/a/new.txt'), 'turn-run-unbound');
+  // Question turn binds R2; the retry write-go:k1:2 binds R2b.
+  ok(exp('--bind-author-run', 'k1', '--thread-id', 't1', '--turn-key', 'write-go:k1', '--run-id', 'R2'));
+  ok(exp('--bind-author-run', 'k1', '--thread-id', 't1', '--turn-key', 'write-go:k1', '--run-id', 'R2'));
+  hold(exp('--bind-author-run', 'k1', '--thread-id', 't1', '--turn-key', 'write-go:k1', '--run-id', 'R9'));
+  ok(exp('--authorize-author-turn', 'k1', '--thread-id', 't1', '--turn-key', 'write-go:k1:2'));
+  hold(exp('--authorize-author-turn', 'k1', '--thread-id', 't1', '--turn-key', 'write-go:k1:3'));
+  hold(exp('--bind-author-run', 'k1', '--thread-id', 't1', '--turn-key', 'write-go:k1:2', '--run-id', 'R2'));
+  hold(exp('--bind-author-run', 'k1', '--thread-id', 't1', '--turn-key', 'write-go:k1:2', '--run-id', 'p1'));
+  ok(exp('--bind-author-run', 'k1', '--thread-id', 't1', '--turn-key', 'write-go:k1:2', '--run-id', 'R2b'));
+  ok(pre('write-go:k1:2', 'R2b'));
+  hold(pre('write-go:k1:2', 'R2'));
+  hold(pre('write-go:k1', 'R2'));
+  hold(pre('write-go:k1:2', 'R2b', x.h0, x.dir));
+  hold(pre('write-go:k1:2', 'R2b', x.base), 'proof-head');
+  writeFileSync(`${a1}/dirty`, 'x');
+  hold(pre('write-go:k1:2', 'R2b'), 'clean');
+  rmSync(`${a1}/dirty`);
+  git(a1, 'commit', '-q', '--allow-empty', '-m', 'moved');
+  hold(pre('write-go:k1:2', 'R2b'));
+  git(a1, 'reset', '-q', '--hard', x.h0);
+  // Sibling worktree enrolled for src/b cannot stand in for A1.
+  const a2 = `${tmp}/wt-${n}-a2`;
+  git(x.dir, 'worktree', 'add', '-q', '-b', 'feat/a2', a2, x.base);
+  ok(exp('--add-author-checkout', a2, '--attempt-key', 'k2', '--thread-id', 't2', '--proof-run-id', 'p2',
+    '--branch', 'feat/a2', '--base-commit', x.base, '--paths', 'src/b'));
+  hold(pre('write-go:k1:2', 'R2b', x.h0, a2));
+  // Switch to the encoded branch at the pinned SHA; WC(pinnedSha).
+  git(a1, 'switch', '-q', '-c', 'feat/a1', x.base);
+  ok(wc(a1, 'k1', 't1', 'write-go:k1:2', 'R2b', 'feat/a1', x.base, 'src/a/new.txt', 'src/a/x'));
+  hold(wc(a1, 'k1', 't1', 'write-go:k1:2', 'R2b', 'feat/a1', x.h0, 'src/a/new.txt'));
+  hold(wc(a1, 'k1', 't1', 'write-go:k1:2', 'R2b', 'feat/a1', x.base, 'src/b/y'));
+  hold(wc(a1, 'k1', 't1', 'write-go:k1:2', 'R2b', 'feat/a1', x.base, '.git/config'));
+  hold(wc(a1, 'k1', 't1', 'write-go:k1:2', 'R2b', 'feat/a1', x.base));
+  hold(x.sc('check', '--claim-id', 'c9', '--generation', '1', '--owner', DRV, ...WB('write-go:k1:2', 'R2b'),
+    '--writer-branch', 'feat/a1', '--writer-head', x.base, '--paths', 'src/a/x'));
+  git(a1, 'switch', '-q', '--detach');
+  hold(wc(a1, 'k1', 't1', 'write-go:k1:2', 'R2b', 'feat/a1', x.base, 'src/a/x'));
+  git(a1, 'switch', '-q', 'feat/a1');
+  // Repair turn: unbound repair holds, old turns hold, bound repair passes on the candidate head.
+  writeFileSync(`${a1}/src/a/new.txt`, 'n\n');
+  git(a1, 'add', '.');
+  git(a1, 'commit', '-qm', 'candidate');
+  const cand = git(a1, 'rev-parse', 'HEAD');
+  ok(exp('--authorize-author-turn', 'k1', '--thread-id', 't1', '--turn-key', 'repair:k1:1'));
+  hold(wc(a1, 'k1', 't1', 'repair:k1:1', 'R3', 'feat/a1', cand, 'src/a/x'), 'turn-run-unbound');
+  ok(exp('--bind-author-run', 'k1', '--thread-id', 't1', '--turn-key', 'repair:k1:1', '--run-id', 'R3'));
+  ok(wc(a1, 'k1', 't1', 'repair:k1:1', 'R3', 'feat/a1', cand, 'src/a/x'));
+  hold(wc(a1, 'k1', 't1', 'write-go:k1:2', 'R2b', 'feat/a1', cand, 'src/a/x'));
+  turn('k1', 't1', 'answer:k1:1', 'R4');
+  ok(wc(a1, 'k1', 't1', 'answer:k1:1', 'R4', 'feat/a1', cand, 'src/a/x'));
+  // Another claim cannot take A1; full release holds while authors or PRs remain.
+  hold(x.acquire('c2', '--owner-thread-id', 'driver-2', '--checkout-path', a1, '--issues', '4'), 'conflict');
+  ok(exp('--prs', '41:feat/a1'));
+  const rel = (...args) => x.sc('release', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', DRV, ...args);
+  hold(rel('--full'));
+  const drop = (path, k, tid, prid, reason = 'merged-pr') => rel('--drop-author-checkout', path, '--drop-reason', reason,
+    '--attempt-key', k, '--thread-id', tid, '--proof-run-id', prid);
+  hold(drop(a1, 'k1', 't1', 'p1'), 'present');
+  git(x.dir, 'worktree', 'remove', '--force', a1);
+  hold(drop(a1, 'k1', 't1', 'p1'), 'pr');
+  ok(rel('--drop-pr', '41'));
+  hold(drop(a1, 'k1', 't1', 'p1', 'finished'));
+  ok(drop(a1, 'k1', 't1', 'p1'));
+  ok(drop(a1, 'k1', 't1', 'p1'));
+  expect(x.claim('c1').scopeRef.droppedAuthorAttempts).toEqual([{ path: a1, attemptKey: 'k1', threadId: 't1', proofRunId: 'p1' }]);
+  hold(exp('--authorize-author-turn', 'k1', '--thread-id', 't1', '--turn-key', 'repair:k1:2'));
+  // A prunable sibling holds its own drop; the remedy is an explicit user-level prune.
+  rmSync(a2, { recursive: true, force: true });
+  hold(drop(a2, 'k2', 't2', 'p2', 'prototype'), 'present');
+  git(x.dir, 'worktree', 'prune');
+  ok(drop(a2, 'k2', 't2', 'p2', 'prototype'));
+  ok(rel('--full'));
+  ok(rel('--full'));
+  hold(exp('--paths', 'src/a'));
+  ok(x.sc('acquire', '--claim-id', 'c1', '--generation', '2', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--paths', 'src/a'));
+});
+
+test('launched author: accept, enroll, authorize, bind and WC(pinnedSha) without a T1 proof turn', () => {
+  const { x, author, turn, wc } = fence();
+  const a1 = author('l1', 'k1', 't1', 'p1', 'feat/a1', ['--paths', 'src/a']);
+  turn('k1', 't1', 'write-go:k1', 'R1');
+  ok(wc(a1, 'k1', 't1', 'write-go:k1', 'R1', 'feat/a1', x.base, 'src/a/x'));
+  hold(wc(a1, 'k1', 't1', 'write-go:k1', 'R0', 'feat/a1', x.base, 'src/a/x'));
+  hold(wc(a1, 'k1', 't9', 'write-go:k1', 'R1', 'feat/a1', x.base, 'src/a/x'));
+});
+
+test('unsubmitted turn retirement unlocks re-authorization and an unsubmitted-turn drop that keeps siblings', () => {
+  const { x, exp, author, turn, wc } = fence();
+  const a1 = author('u1', 'k1', 't1', 'p1', 'feat/a1', ['--paths', 'src/a']);
+  const a2 = author('u2', 'k2', 't2', 'p2', 'feat/a2', ['--paths', 'src/b']);
+  turn('k2', 't2', 'write-go:k2', 'Q1');
+  ok(exp('--authorize-author-turn', 'k1', '--thread-id', 't1', '--turn-key', 'write-go:k1'));
+  const retire = (tk, ...more) => exp('--retire-unsubmitted-turn', 'k1', '--thread-id', 't1', '--turn-key', tk, ...more);
+  hold(retire('write-go:k1'));
+  ok(retire('write-go:k1', '--confirm-non-submission'));
+  ok(retire('write-go:k1', '--confirm-non-submission'));
+  hold(exp('--bind-author-run', 'k1', '--thread-id', 't1', '--turn-key', 'write-go:k1', '--run-id', 'R1'));
+  hold(wc(a1, 'k1', 't1', 'write-go:k1', 'R1', 'feat/a1', x.base, 'src/a/x'));
+  hold(exp('--authorize-author-turn', 'k1', '--thread-id', 't1', '--turn-key', 'write-go:k1'));
+  ok(exp('--authorize-author-turn', 'k1', '--thread-id', 't1', '--turn-key', 'write-go:k1:2'));
+  hold(exp('--retire-unsubmitted-turn', 'k2', '--thread-id', 't2', '--turn-key', 'write-go:k2', '--confirm-non-submission'));
+  ok(retire('write-go:k1:2', '--confirm-non-submission'));
+  git(x.dir, 'worktree', 'remove', '--force', a1);
+  const receipt = { checkoutPath: a1, attemptKey: 'k1', threadId: 't1', proofRunId: 'p1', terminalTurnKey: null,
+    terminalRunId: 'p1', nativeStatus: 'completed', outcome: 'unsubmitted-turn', finalMarker: 'AXSTACK-PROOF',
+    retiredTurnKey: 'write-go:k1:2', nonSubmissionProof: 'queue rejected write-go:k1:2; no run started',
+    noPendingWork: true, noPr: true, disposition: 'zero-edits', worktreeRemoved: true };
+  const drop = (r) => x.sc('release', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', DRV, '--drop-author-checkout', a1,
+    '--drop-reason', 'pre-pr-failed', '--attempt-key', 'k1', '--thread-id', 't1', '--proof-run-id', 'p1',
+    '--pre-pr-failed-receipt', JSON.stringify(r));
+  hold(drop({ ...receipt, retiredTurnKey: 'write-go:k1' }));
+  hold(drop({ ...receipt, nonSubmissionProof: undefined }));
+  ok(drop(receipt));
+  expect(x.claim('c1').scopeRef.authorCheckouts.map((a) => a.attemptKey)).toEqual(['k2']);
+  ok(wc(a2, 'k2', 't2', 'write-go:k2', 'Q1', 'feat/a2', x.base, 'src/b/y'));
+});
