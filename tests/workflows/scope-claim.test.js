@@ -952,3 +952,27 @@ test('valid anchor maps stay admitted: distinct stores, same-key pending retry a
   ok(x.anchor('--replace-anchor'));
   expect(anchors(x)[A]).toEqual(pin(x.C));
 });
+
+// ---- fs-lock errno classification under the real CLI flow -------------------------------------
+// The FFI errno read can be clobbered by the runtime between openat and __errno_location; an absent retired.json
+// then surfaced as EWOULDBLOCK (~4% per pendingReplace retry). Classification must not depend on that read.
+test('pendingReplace retry into an absent retired.json never misreads ENOENT across 100 fresh CLI runs', () => {
+  const af = `${mkdtempSync(`${tmp}/anchors-`)}/repo-anchors.json`;
+  const c1 = repo(undefined, { anchorsFile: af });
+  const c2 = repo(undefined, { anchorsFile: af });
+  ok(c1.anchor());
+  const pending = JSON.stringify({ [A]: { ...pin(c1.C), pendingReplace: pin(c2.C) } });
+  const failures = [];
+  for (let i = 0; i < 100; i++) {
+    rmSync(c2.S, { recursive: true, force: true });
+    mkdirSync(c2.S, { recursive: true });
+    writeFileSync(`${c2.S}/admission.lock`, '');
+    // Cycle the three recoverable crash points: pre-mkdir, a foreign retired tmp, and an already-renamed retired.json.
+    if (i % 3 === 1) { mkdirSync(`${c2.S}/claims`); writeFileSync(`${c2.S}/.retired.json.4242.0f0f.tmp`, '[{"partial'); }
+    if (i % 3 === 2) { mkdirSync(`${c2.S}/claims`); writeFileSync(`${c2.S}/retired.json`, '[]'); }
+    writeFileSync(af, pending);
+    const r = c2.anchor('--replace-anchor');
+    if (r.code !== 0) failures.push(`${i}: ${r.text.slice(0, 200)}`);
+  }
+  expect(failures).toEqual([]);
+}, 180000);
