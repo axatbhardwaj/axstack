@@ -1,0 +1,226 @@
+// FLV-1.2 split --verify: frozen admission identity, 4-source executedModel agreement, the
+// first-send deadline, version parity and local-artifact receipt promotion joins.
+import { expect, test } from 'bun:test';
+import { writeFileSync } from 'node:fs';
+import * as dispatchPlan from '../../../skills/axstack/scripts/dispatch-plan.js';
+import { artifactFailover, HOUR, report, repoFailover, sha } from './failover-fixture.js';
+import { held } from './io-fixture.js';
+
+const evaluate = (facts, options) => dispatchPlan.evaluateFailover(facts, options);
+const matched = (result) => {
+  expect(result.status, `${result.error}${result.output}`).toBe(0);
+  expect(result.output).toContain('MATCH');
+};
+const holds = (result, code) => {
+  expect(result.status, `${result.error}${result.output}`).toBe(2);
+  if (code) expect(result.output).toContain(code);
+};
+// Rewrite the frozen admission and re-bind the submission digest to the new bytes.
+const refreeze = (s, change) => {
+  const admission = JSON.parse(s.admission.text);
+  change(admission.pool);
+  s.admission.text = `${JSON.stringify(admission, null, 2)}\n`;
+  writeFileSync(s.admission.path, s.admission.text);
+  s.submission.expectedAdmissionDigest = sha(s.admission.text);
+};
+
+test('a repo successor matching the frozen admission verifies by dispatch key or admission digest', () => {
+  const f = repoFailover();
+  const s = f.successor(evaluate);
+  matched(s.verify());
+  matched(s.verify([], ['--expected-admission-digest', s.admission.digest]));
+});
+
+test('split verification emits no plan', () => {
+  const f = repoFailover();
+  const s = f.successor(evaluate);
+  const out = `${f.dir}/verify.json`;
+  expect(s.verify(['--out', out]).status).toBe(0);
+  const saved = report(out);
+  expect(saved.target).toBeUndefined();
+  expect(saved.pool).toBeUndefined();
+  expect(saved.mismatches).toEqual([]);
+});
+
+test('split verification requires the submission and a key or digest', () => {
+  const f = repoFailover();
+  const s = f.successor(evaluate);
+  const base = ['--verify', f.save('reads', s.reads), '--failover-receipt', s.admission.path];
+  held(f.run(f.id, 'task', [...base, '--dispatch-key', f.dk]), 'failover-submission-required');
+  held(f.run(f.id, 'task', [...base, '--submission', f.save('submission', s.submission)]), 'admission-key-required');
+});
+
+test.each([
+  ['a failover receipt without --verify', (f, s) => ['--failover-receipt', s.admission.path, '--submission', f.save('sub', s.submission), '--dispatch-key', f.dk]],
+  ['a submission without a failover receipt', (f, s) => ['--verify', f.save('reads', s.reads), '--submission', f.save('sub', s.submission)]],
+  ['an admission digest without a failover receipt', (f, s) => ['--verify', f.save('reads', s.reads), '--expected-admission-digest', s.admission.digest]],
+  ['pool admission alongside a failover receipt', (f, s) => [...f.poolArgs(), '--failover-receipt', s.admission.path]],
+])('%s is a usage error', (_, args) => {
+  const f = repoFailover();
+  const s = f.successor(evaluate);
+  expect(f.run(f.id, 'task', args(f, s)).status).toBe(1);
+});
+
+test.each([
+  ['another dispatch key', (_f, s) => s.verify([], ['--dispatch-key', 'run-1:axstack-research-code:task-8'])],
+  ['another admission digest', (_f, s) => s.verify([], ['--expected-admission-digest', sha('other')])],
+  ['tampered admission bytes', (_f, s) => { writeFileSync(s.admission.path, `${s.admission.text} `); return s.verify(); }],
+  ['a submission bound to other admission bytes', (_f, s) => { s.submission.expectedAdmissionDigest = sha('other'); return s.verify(); }],
+  ['a submission request ID other than the successor key', (_f, s) => { s.submission.clientRequestId = 'run-1:axstack-research-code:task-7:a1'; return s.verify(); }],
+  ['a changed base catalog', (f, s) => { f.catalog(() => {}); return s.verify(); }],
+  ['a submission on another host', (_f, s) => { s.submission.environmentId = 'env-other'; return s.verify(); }],
+  ['a submission in another project', (_f, s) => { s.submission.projectId = 'other'; return s.verify(); }],
+  ['a child thread in another project', (_f, s) => { s.reads.thread.projectId = 'other'; return s.verify(); }],
+  ['a child thread without a project', (_f, s) => { delete s.reads.thread.projectId; return s.verify(); }],
+  ['a task read for another task', (_f, s) => { s.reads.task.taskId = 'task-x'; return s.verify(); }],
+  ['a thread read for another child', (_f, s) => { s.reads.thread.threadId = 'child-x'; s.reads.task.childThreadId = 'child-x'; return s.verify(); }],
+  ['a run outside the recent runs', (_f, s) => { s.submission.nativeResponse.childRunId = 'run-x'; s.reads.task.childRunId = 'run-x'; return s.verify(); }],
+  ['a task child run other than the native response', (_f, s) => { s.reads.task.childRunId = 'run-x'; return s.verify(); }],
+  ['a reused primary task', (_f, s) => { s.submission.nativeResponse.taskId = s.reads.task.taskId = 'task-a1'; return s.verify(); }],
+  ['a reused primary child thread', (_f, s) => { s.submission.nativeResponse.childThreadId = 'child-a1'; s.reads.thread.threadId = s.reads.task.childThreadId = 'child-a1'; return s.verify(); }],
+  ['an extra fastMode option', (_f, s) => { s.reads.task.options.push({ id: 'fastMode', value: false }); return s.verify(); }],
+  ['an extra ultracode option', (_f, s) => { s.reads.task.options.push({ id: 'ultracode', value: false }); return s.verify(); }],
+  ['a child on Antigravity', (_f, s) => { s.reads.thread.providerInstanceId = 'antigravity'; return s.verify(); }],
+  ['a child at another effort', (_f, s) => { s.reads.task.options = [{ id: 'effort', value: 'medium' }]; return s.verify(); }],
+  ['a different child title', (_f, s) => { s.reads.thread.title = 'Research: other'; return s.verify(); }],
+])('a repo successor holds on %s', (_, change) => {
+  const f = repoFailover();
+  holds(change(f, f.successor(evaluate)));
+});
+
+test.each([
+  ['before the native failure', -1, 'first-send-deadline: fail'],
+  ['at the native failure', 0, null],
+  ['at the deadline', HOUR, null],
+  ['after the deadline', HOUR + 1, 'first-send-deadline: fail'],
+])('requestedAt %s', (_, delta, code) => {
+  const f = repoFailover();
+  const s = f.successor(evaluate);
+  s.reads.recentRuns[0].requestedAt = new Date(f.nfm + delta).toISOString();
+  if (code) holds(s.verify(), code);
+  else matched(s.verify());
+});
+
+test('a startedAt-only run never proves a timely first send', () => {
+  const f = repoFailover();
+  const s = f.successor(evaluate);
+  delete s.reads.recentRuns[0].requestedAt;
+  s.reads.recentRuns[0].startedAt = new Date(f.nfm + 1000).toISOString();
+  holds(s.verify(), 'first-send-deadline: unknown');
+});
+
+test('a deadline other than native failure plus one hour holds', () => {
+  const f = repoFailover();
+  const s = f.successor(evaluate);
+  refreeze(s, (pool) => { pool.firstSendDeadlineMs += 1; });
+  holds(s.verify(), 'first-send-deadline: fail');
+});
+
+test.each([
+  ['task executedModel', (r) => { r.task.executedModel = 'claude-opus-5-5'; }],
+  ['recent run executedModel', (r) => { r.recentRuns[0].executedModel = 'claude-opus-5-5'; }],
+  ['recent run provider', (r) => { r.recentRuns[0].providerInstanceId = 'antigravity'; }],
+])('a 4-source executedModel conflict in %s holds even with a matching thread', (_, change) => {
+  const f = repoFailover();
+  const s = f.successor(evaluate);
+  change(s.reads);
+  holds(s.verify(), 'executed-model: fail');
+});
+
+test('absent executedModel falls back to the configured model and effort', () => {
+  const f = repoFailover();
+  const s = f.successor(evaluate);
+  delete s.reads.recentRuns[0].executedModel;
+  delete s.reads.recentRuns[0].model;
+  const out = `${f.dir}/absent.json`;
+  expect(s.verify(['--out', out]).status).toBe(0);
+  expect(report(out).terms.find((t) => t.code === 'executed-model').evidence.executedModel).toBe('absent');
+});
+
+test('a repo successor never uses the 0.1.5 72-character title projection', () => {
+  const f = repoFailover();
+  f.e.expectedTitle = `Research: ${f.sk} ${'x'.repeat(80)}`;
+  const s = f.successor(evaluate);
+  s.reads.thread.title = `${f.e.expectedTitle.slice(0, 69)}...`;
+  holds(s.verify(), 'submission-title: fail');
+  refreeze(s, (pool) => { pool.serverVersion = '0.1.5'; });
+  holds(s.verify(), 'submission-title: fail');
+});
+
+test.each([
+  ['fleet inputs', (f) => ['--fleet-input', f.save('i', {}), '--recommendation', f.save('r', {}), '--now', '1', '--config-digest', 'a'.repeat(64)]],
+])('repo split verification rejects %s', (_, extra) => {
+  const f = repoFailover();
+  held(f.successor(evaluate).verify(extra(f)), 'repo-mode-no-fleet-inputs');
+});
+
+test('repo split verification rejects saved fleet receipts', () => {
+  const f = repoFailover();
+  const s = f.successor(evaluate);
+  s.reads.fleetReceipt = { schemaVersion: 1 };
+  held(s.verify(), 'repo-mode-no-fleet-inputs');
+});
+
+test('a coordinator verifies a repo Research failover but never a local-artifact one', () => {
+  const f = repoFailover();
+  matched(f.successor(evaluate).verify(['--caller', 'coordinator']));
+  const a = artifactFailover();
+  held(a.successor(evaluate).verify({ extra: ['--caller', 'coordinator'] }), 'tier-coordinator-no-failover');
+});
+
+test('a local-artifact successor promotes after the receipt joins, even verified over an hour later', () => {
+  const s = artifactFailover().successor(evaluate);
+  matched(s.verify());
+});
+
+test('a local-artifact successor without a receipt is a config-only MATCH', () => {
+  const s = artifactFailover().successor(evaluate);
+  matched(s.verify({ promote: false }));
+});
+
+test('local-artifact split verification requires its fleet inputs, with or without a receipt', () => {
+  const s = artifactFailover().successor(evaluate);
+  held(s.verify({ fleet: false }), 'artifact-failover-inputs-required');
+  held(s.verify({ fleet: false, promote: false }), 'artifact-failover-inputs-required');
+});
+
+test('a 0.1.5 local-artifact successor accepts the exact 72-character title projection', () => {
+  const f = artifactFailover();
+  f.e.expectedTitle = `Research: ${f.sk} ${'x'.repeat(80)}`;
+  const s = f.successor(evaluate, { title: `${f.e.expectedTitle.slice(0, 69)}...` });
+  s.receipt.fleetAttempt.title = s.receipt.fleetReceipt.attempt.title = f.e.expectedTitle;
+  matched(s.verify());
+  s.reads.thread.title = `${f.e.expectedTitle.slice(0, 68)}...`;
+  holds(s.verify(), 'submission-title: fail');
+});
+
+test.each([
+  ['a recommendation newer than verification', (s, f) => s.verify({ now: f.input.nativeDestination.environment.observedAt - 1 })],
+  ['a receipt read observed after verification', (s) => { s.receipt.fleetReceipt.status.observedAt = 100000 + 10 * HOUR + 1; return s.verify(); }],
+  ['a receipt read observed before the recommendation', (s) => { s.receipt.fleetReceipt.status.observedAt = 99999; return s.verify(); }],
+  ['a submission for task B', (s) => { s.receipt.fleetAttempt.origin.taskId = 'task-b'; s.receipt.fleetReceipt.attempt.origin.taskId = 'task-b'; return s.verify(); }],
+  ['a receipt for another child', (s) => { s.receipt.fleetReceipt.submission = { ...s.receipt.fleetReceipt.submission, childThreadId: 'child-b' }; return s.verify(); }],
+  ['a receipt attempt for another key', (s) => { s.receipt.fleetAttempt.key = s.receipt.fleetReceipt.attempt.key = 'other:a2'; return s.verify(); }],
+  ['a receipt attempt with another request ID', (s) => { s.receipt.fleetAttempt.clientRequestId = s.receipt.fleetReceipt.attempt.clientRequestId = 'other'; return s.verify(); }],
+  ['a receipt whose terminal run is not the submitted run', (s) => { s.receipt.fleetReceipt.thread.value.thread.latestRunId = 'run-b'; return s.verify(); }],
+  ['a receipt naming other recommendation bytes', (s) => { s.receipt.fleetReceipt.recommendationJSON += ' '; return s.verify(); }],
+  ['a receipt without its attempt', (s) => { delete s.receipt.fleetAttempt; return s.verify(); }],
+  ['a receipt executedModel conflict', (s) => { s.receipt.fleetReceipt.thread.value.recentRuns[0].executedModel = 'claude-opus-5-5'; return s.verify(); }],
+  ['a receipt status on another model', (s) => { s.receipt.fleetReceipt.status.value.model = 'claude-opus-5-5'; return s.verify(); }],
+  ['another successor recommendation', (s, f) => { writeFileSync(`${f.dir}/successor.json`, `${s.recommendationText} `); return s.verify(); }],
+  ['an admission on another server version', (s) => { refreeze(s, (pool) => { pool.serverVersion = '0.1.13'; }); return s.verify(); }],
+  ['a native destination on another server version', (s, f) => { f.input.nativeDestination.environment.value.serverVersion = '0.1.13'; return s.verify(); }],
+  ['a successor binding without artifactScope', (s) => { delete s.reads.artifactScope; return s.verify(); }],
+  ['a successor binding without shared isolation', (s) => { s.reads.isolation = 'worktree'; return s.verify(); }],
+  ['a requestedAt after the deadline', (s, f) => { s.reads.recentRuns[0].requestedAt = f.nfm + HOUR + 1; return s.verify(); }],
+])('a local-artifact successor holds on %s', (_, change) => {
+  const f = artifactFailover();
+  holds(change(f.successor(evaluate), f));
+});
+
+test('a selected T3 version other than the native destination and pool holds', () => {
+  const f = artifactFailover();
+  const s = f.successor(evaluate);
+  f.input.nativeDestination.environment.value.serverVersion = '0.1.13';
+  holds(s.verify(), 'version-parity: fail');
+});
