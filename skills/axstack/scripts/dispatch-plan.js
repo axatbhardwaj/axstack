@@ -44,7 +44,14 @@ Example: bun dispatch-plan.js --role axstack-author --roles roles.json --capabil
 --caller-project-id Coordinator's own projectId; with fleet inputs a coordinator task must
                 select its own environment (originEnvironmentId) and this project
 --launch-context Saved Stream Driver launch expectations; required for, and only valid with,
-                --caller coordinator --role <Stream Driver> --kind launch --verify
+                --caller coordinator --role <Stream Driver> --kind launch --verify. JSON object:
+                expectedEnvironmentId, expectedThreadId, expectedProjectId, expectedTitle,
+                expectedStreamKey, expectedFirstRunId (non-empty strings) and
+                expectedWorkspaceStrategy "worktree"|"existing_worktree"|"root".
+                worktree also requires expectedRepoRoot, expectedWorktreePath, expectedBranch
+                (not equal to optional expectedBaseRef) and 40-hex expectedBaseCommit;
+                existing_worktree requires expectedWorktreePath; root requires expectedRepoRoot.
+                Optional expectedBranch/expectedBaseCommit pin checkoutHead in any strategy.
 --help          Show all flags and exit codes
 
 Read-only inputs: reads supplied JSON, spawns adjacent resolve-models.js, writes stdout/stderr.
@@ -83,7 +90,10 @@ Stream Driver --launch-context verification reads: environmentId, thread (with b
 worktreePath), threadConfig {environmentId, result: read-only t3_thread_configure},
 checkoutHead {environmentId, worktreePath, headSha, symbolicBranch}, recentRuns,
 projectWorkspaceRoot (root strategy) and firstRun {runId, status, finalResponse, textTruncated}
-or complete first-run items with hasMore false. Paths compare by realpath on this host.
+or complete first-run items with hasMore false. Paths compare by realpath on this host;
+an unresolvable path stays unknown. A required checkoutHead must be attached (symbolicBranch).
+After trailing checkpoint items, the last first-run item must be a completed assistant_message
+from expectedThreadId (sourceThreadId), visibility local and createdBy agent when returned.
 It requires one standalone AXSTACK-ACCEPT <expectedStreamKey> <expectedThreadId> line
 and no AXSTACK-HANDBACK.
 Terms report pass/fail/unknown/n/a with evidence; never an authority verdict.
@@ -272,7 +282,8 @@ function launchContext(path) {
   const lc = readJSON(path);
   const invalid = (reason) => { throw new Error(`launch-context ${reason}; pass a valid --launch-context <json>`); };
   if (!lc || typeof lc !== 'object' || Array.isArray(lc)) invalid('must be an object');
-  const required = Object.hasOwn(WORKSPACE_FIELDS, lc.expectedWorkspaceStrategy) ? WORKSPACE_FIELDS[lc.expectedWorkspaceStrategy]
+  const strategy = lc.expectedWorkspaceStrategy;
+  const required = typeof strategy === 'string' && Object.hasOwn(WORKSPACE_FIELDS, strategy) ? WORKSPACE_FIELDS[strategy]
     : invalid('expectedWorkspaceStrategy must be worktree, existing_worktree or root');
   for (const field of [...LAUNCH_CONTEXT_FIELDS, ...required]) if (!nonempty(lc[field])) invalid(`requires ${field}`);
   for (const field of ['expectedWorktreePath', 'expectedRepoRoot', 'expectedBranch', 'expectedBaseRef', 'expectedBaseCommit']) {
@@ -289,9 +300,18 @@ const realpath = (path) => {
   if (!nonempty(path)) return null;
   try { return realpathSync(path); } catch { return null; }
 };
+// Observed path evidence is unknown unless the observed and expected paths all resolve.
+const pathSeen = (observed, ...resolved) => (observed == null || resolved.every((v) => v !== null) ? observed : undefined);
+
+// Native activity metadata that may follow the final outbound message of a completed run.
+const TERMINAL_ITEM_TYPES = ['checkpoint'];
+// A Driver's own outbound message: native provenance fields, when returned, must say so.
+const outbound = (item, threadId) => (item.sourceThreadId === undefined || item.sourceThreadId === threadId)
+  && (item.visibility === undefined || item.visibility === 'local')
+  && (item.createdBy === undefined || item.createdBy === 'agent');
 
 // The Driver's final first-run response: a firstRun summary or complete native items.
-function firstResponse(reads, runId) {
+function firstResponse(reads, runId, threadId) {
   const run = reads.firstRun;
   if (run !== undefined) {
     const evidence = { runId: run?.runId, status: run?.status, textTruncated: run?.textTruncated };
@@ -300,11 +320,15 @@ function firstResponse(reads, runId) {
     return { state: complete ? 'pass' : 'unknown', evidence, text: complete ? run.finalResponse : undefined };
   }
   if (!Array.isArray(reads.items)) return { state: 'unknown', evidence: null };
-  const last = reads.items.filter((item) => item?.runId === runId).sort((a, b) => a.position - b.position).at(-1);
-  const evidence = { hasMore: reads.hasMore, last: last ? { position: last.position, type: last.type, status: last.status,
-    textTruncated: last.textTruncated, nextTextOffset: last.nextTextOffset } : null };
+  const items = reads.items.filter((item) => item?.runId === runId).sort((a, b) => a.position - b.position);
+  let end = items.length;
+  while (end > 0 && TERMINAL_ITEM_TYPES.includes(items[end - 1].type)) end -= 1;
+  const last = items[end - 1];
+  const evidence = { hasMore: reads.hasMore, trailingTerminal: items.length - end, last: last ? { position: last.position,
+    type: last.type, status: last.status, sourceThreadId: last.sourceThreadId, visibility: last.visibility,
+    createdBy: last.createdBy, textTruncated: last.textTruncated, nextTextOffset: last.nextTextOffset } : null };
   if (reads.hasMore !== false || !last) return { state: 'unknown', evidence };
-  if (last.type !== 'assistant_message') return { state: 'fail', evidence };
+  if (last.type !== 'assistant_message' || !outbound(last, threadId)) return { state: 'fail', evidence };
   const complete = last.status === 'completed' && typeof last.text === 'string' && last.textTruncated !== true
     && last.nextTextOffset == null;
   return { state: complete ? 'pass' : 'unknown', evidence, text: complete ? last.text : undefined };
@@ -330,17 +354,23 @@ function verifyLaunch(reads, lc, provider, model, options) {
   const strategy = lc.expectedWorkspaceStrategy;
   const vcp = realpath(strategy === 'root' ? lc.expectedRepoRoot : lc.expectedWorktreePath);
   const checkout = realpath(t.worktreePath);
+  const repoRoot = strategy === 'worktree' ? realpath(lc.expectedRepoRoot) : null;
+  const projectRoot = realpath(r.projectWorkspaceRoot);
   check('workspace', strategy === 'root'
     ? [[t.worktreePath === null, t.worktreePath],
-      [vcp !== null && realpath(r.projectWorkspaceRoot) === vcp, r.projectWorkspaceRoot]]
-    : [[vcp !== null && checkout === vcp && (strategy !== 'worktree' || checkout !== realpath(lc.expectedRepoRoot)), t.worktreePath],
-      ...(strategy === 'worktree' ? [[t.branch === lc.expectedBranch, t.branch]] : [])],
+      [projectRoot !== null && projectRoot === vcp, pathSeen(r.projectWorkspaceRoot, projectRoot, vcp)]]
+    : strategy === 'worktree'
+      ? [[checkout !== null && checkout === vcp && repoRoot !== null && checkout !== repoRoot,
+        pathSeen(t.worktreePath, checkout, vcp, repoRoot)], [t.branch === lc.expectedBranch, t.branch]]
+      : [[checkout !== null && checkout === vcp, pathSeen(t.worktreePath, checkout, vcp)]],
   { strategy, verifiedCheckoutPath: vcp, worktreePath: t.worktreePath, branch: t.branch,
     projectWorkspaceRoot: r.projectWorkspaceRoot });
   if (strategy === 'worktree' || lc.expectedBranch !== undefined || lc.expectedBaseCommit !== undefined) {
     const head = r.checkoutHead ?? {};
+    const headPath = realpath(head.worktreePath);
     check('checkout-head', [[head.environmentId === lc.expectedEnvironmentId, head.environmentId],
-      [vcp !== null && realpath(head.worktreePath) === vcp, head.worktreePath],
+      [headPath !== null && headPath === vcp, pathSeen(head.worktreePath, headPath, vcp)],
+      [typeof head.symbolicBranch === 'string' && head.symbolicBranch.length > 0, head.symbolicBranch],
       ...(lc.expectedBranch === undefined ? [] : [[head.symbolicBranch === lc.expectedBranch, head.symbolicBranch]]),
       ...(lc.expectedBaseCommit === undefined ? [] : [[head.headSha === lc.expectedBaseCommit, head.headSha]])],
     { expectedBranch: lc.expectedBranch, expectedBaseCommit: lc.expectedBaseCommit, observed: r.checkoutHead });
@@ -350,7 +380,9 @@ function verifyLaunch(reads, lc, provider, model, options) {
   check('thread-config', [[config.environmentId === lc.expectedEnvironmentId, config.environmentId],
     [config.result?.threadId === lc.expectedThreadId, config.result?.threadId],
     [selection.instanceId === provider, selection.instanceId], [selection.model === model, selection.model],
-    [normalizedOptions(selection.options) === normalizedOptions(options), selection.options]], r.threadConfig);
+    [normalizedOptions(selection.options) === normalizedOptions(options), selection.options],
+    ...(config.result?.runtimeMode === undefined ? [] : [[config.result.runtimeMode === 'full-access', config.result.runtimeMode]])],
+  r.threadConfig);
   const runs = r.recentRuns;
   const run = Array.isArray(runs) ? runs.find((v) => v?.runId === lc.expectedFirstRunId) : undefined;
   check('first-run', Array.isArray(runs) && !run ? [[false, null]]
@@ -361,7 +393,7 @@ function verifyLaunch(reads, lc, provider, model, options) {
   check('run-binding', run ? bindings.map(([field, expected]) => [run[field] == null || run[field] === expected, null])
     : [[false, undefined]], run ? { absent: bindings.filter(([field]) => run[field] == null).map(([field]) => field),
     conflicts: bindings.filter(([field, expected]) => run[field] != null && run[field] !== expected).map(([field]) => field) } : null);
-  const response = firstResponse(r, lc.expectedFirstRunId);
+  const response = firstResponse(r, lc.expectedFirstRunId, lc.expectedThreadId);
   terms.push({ code: 'first-response', state: response.state, evidence: response.evidence });
   const accept = `AXSTACK-ACCEPT ${lc.expectedStreamKey} ${lc.expectedThreadId}`;
   const text = response.text;
@@ -440,7 +472,8 @@ function plan(argv, io) {
   if (resolved.exitCode !== 0) return resolved.exitCode === 1 ? 2 : 1;
   const resolution = JSON.parse(resolved.stdout.toString());
   const { model, effortOption, providerInstanceId } = resolution;
-  if (args['--kind'] === 'task' && role.provider === 'antigravity') {
+  // TIR-1: repo-only; fleet tasks bind destination facts through fleet-dispatch.js instead.
+  if (args['--kind'] === 'task' && role.provider === 'antigravity' && !args['--recommendation']) {
     const catalogGap = antigravityCatalogGap(readJSON(args['--capabilities']), model);
     if (catalogGap) hold(`antigravity-catalog: ${catalogGap}`);
   }
