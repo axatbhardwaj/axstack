@@ -75,6 +75,7 @@ immediately before dispatch, receipt consumption or recovery.
 ## Provider bindings
 
 Claude binds to T3 instance `claudeAgent`; Codex binds to `codex`.
-Grok binds to `grok`.
+Neon binds to `antigravity` with the plain `gemini-4-neon` model and an explicit
+`thought_level` of `medium` or `high`; no other Google model is eligible.
 A usage-limited instance holds the work without failover.
 See [Provider bindings](../skills/axstack/references/t3-runtime.md#preflight-and-binding).
