@@ -78,6 +78,8 @@ describe('explicit preset selection', () => {
       mixed: [
         ['axstack-explore-codebase', 'claude', 'sonnet', 'high', 'bypassPermissions'],
         ['axstack-explore-codebase-terra', 'codex', 'sol', 'high', 'full-access'],
+        ['axstack-explore-codebase-neon', 'antigravity', 'gemini-4-neon', 'medium', 'full-access'],
+        ['axstack-explore-codebase-neon-high', 'antigravity', 'gemini-4-neon', 'high', 'full-access'],
       ],
       'codex-only': [
         ['axstack-explore-codebase', 'codex', 'sol', 'high', 'full-access'],
