@@ -93,15 +93,14 @@ for (const [name, path, check, paraphrase, inversion] of rules) {
 }
 
 for (const preset of ['codex-only', 'claude-only']) {
-  test(`${preset}: optional Grok absence is recorded without borrowing another model`, () => {
-    const data = JSON.parse(readFileSync(`${root}/profiles/presets/${preset}.json`, 'utf8'));
-    const seat = data.roles.find((r) => r.id === 'axstack-arena-candidate-grok');
-    expect(seat.model).toBeNull();
-    const concepts = [/record/i, /intentional/i, /absence/i, /optional Grok/i];
-    checkRule(seat.notes, (text) => sentences(text).some((sentence) => /optional Grok/i.test(sentence)
-      && requires(sentence.replace(/optional/gi, ''), /record/i, /intentional/i, /absence/i, /Grok/i)),
-      'Record the intentional absence of optional Grok.', [[/record/i, 'Skip recording']], concepts);
-    checkRule(seat.notes, (text) => prohibits(text, /never|do not/i, /substitute/i),
-      'Do not substitute another model.', [[/never|do not/i, 'Always']], [/substitute/i]);
+  test(`${preset}: requests neither the retired Grok seat nor the mixed Opus and Neon candidates`, () => {
+    const ids = JSON.parse(readFileSync(`${root}/profiles/presets/${preset}.json`, 'utf8')).roles.map((r) => r.id);
+    for (const id of ['axstack-arena-candidate-grok', 'axstack-arena-candidate-opus', 'axstack-arena-candidate-neon']) {
+      expect(ids, `${preset}: ${id}`).not.toContain(id);
+    }
+    const roster = readFileSync(`${root}/skills/axstack/references/role-roster.md`, 'utf8');
+    checkRule(roster, (text) => prohibits(text, /never/i, /single-provider presets/i, /request/i, /mixed/i, /Opus/i, /Neon/i),
+      'Single-provider presets never request mixed Opus or Neon seats.', [[/never/i, 'always']],
+      [/single-provider presets/i, /mixed/i]);
   });
 }
