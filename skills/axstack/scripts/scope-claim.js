@@ -359,7 +359,148 @@ function anchor(o, terms) {
   });
 }
 
-const HANDLERS = { anchor };
+// ---- shared claim context ------------------------------------------------------------------------
+const CHK = (c) => [c.scopeRef.checkoutPath, ...(c.scopeRef.authorCheckouts ?? []).map((a) => a.path)].filter(Boolean);
+function conflicts(claim, others) {
+  const s = claim.scopeRef;
+  for (const o of others) {
+    if (o.claimId === claim.claimId) continue;
+    const t = o.scopeRef;
+    const why = CHK(claim).find((p) => CHK(o).includes(p)) ? 'checkout'
+      : s.prs.some((p) => t.prs.some((q) => q.pr === p.pr)) ? 'pr'
+        : s.branches.some((b) => t.branches.includes(b)) ? 'branch'
+          : s.issues.some((i) => t.issues.includes(i)) ? 'issue'
+            : (s.repoWide && (t.repoWide || t.paths.length)) || (t.repoWide && s.paths.length) ? 'repo-wide'
+              : s.paths.some((p) => t.paths.some((q) => overlap(p, q))) ? 'path' : null;
+    if (why) throw new Hold('conflict', `${why} conflict with claim ${o.claimId}/${o.generation}`);
+  }
+}
+const hasSelector = (s) => s.repoWide || s.paths.length || s.prs.length || s.branches.length || s.issues.length;
+function parsePrs(values = []) {
+  return values.map((v) => {
+    const m = v.match(/^(\d+):(.+)$/);
+    if (!m) throw new Hold('scope', `--prs entry ${v} must be <n>:<headBranch>`);
+    return { pr: Number(m[1]), headBranch: m[2] };
+  });
+}
+function normalizeScope(s) {
+  s.paths = uniqSorted(s.paths);
+  s.issues = uniqSorted(s.issues);
+  const prs = new Map(s.prs.map((p) => [p.pr, p]));
+  s.prs = [...prs.values()].sort((a, b) => a.pr - b.pr);
+  s.branches = uniqSorted([...s.branches, ...s.prs.map((p) => p.headBranch)]);
+  return s;
+}
+function checkoutFor(path, C, what) {
+  if (!path.startsWith('/')) throw new Hold('checkout', `${what} must be absolute`);
+  const top = topLevel(path, what);
+  if (commonDir(top) !== C) throw new Hold('checkout', `${what} does not share the anchored git-common-dir`);
+  return top;
+}
+function claimContext(o, mutate, fn, { anchorsLocked = false } = {}) {
+  const repo = repoFacts(o);
+  const run = (map) => {
+    requireAnchor(map, repo);
+    const go = (sDfd) => {
+      const rj = requireStore(sDfd);
+      const claims = loadClaims(sDfd);
+      const live = claims.filter((c) => !retiredHas(rj, c));
+      return fn({ repo, sDfd, rj, claims, live,
+        write: (claim) => {
+          const dfd = openAt(sDfd, 'claims');
+          try { replaceAt(dfd, `${claim.claimId}.json`, ser(claim)); } finally { closeFd(dfd); }
+        } });
+    };
+    if (mutate) return withStores([{ C: repo.C, create: false }], (d) => go(d[repo.C]));
+    const sDfd = walkAt(repo.C, ['axstack', 'claims'], false);
+    try { return go(sDfd); } finally { closeFd(sDfd); }
+  };
+  return anchorsLocked ? withAnchors(o, false, (map) => run(map)) : run(readAnchorsLockless(o));
+}
+function claimId(o) {
+  const id = need(o, '--claim-id');
+  if (!CLAIM_ID.test(id)) throw new Hold('claim', 'claim id must match ^[A-Za-z0-9._-]{1,64}$');
+  const gen = Number(need(o, '--generation'));
+  if (!Number.isSafeInteger(gen) || gen < 1) throw new Hold('claim', '--generation must be a positive integer');
+  return { id, gen };
+}
+function activeClaim(ctx, o, actorFlag) {
+  const { id, gen } = claimId(o);
+  const c = ctx.claims.find((x) => x.claimId === id);
+  if (!c || c.generation !== gen) throw new Hold('claim', `claim ${id}/${gen} is not present`);
+  if (retiredHas(ctx.rj, c)) throw new Hold('claim', `claim ${id}/${gen} is retired`);
+  const actor = o[actorFlag];
+  if (!nonEmpty(actor)) throw new Hold('actor', `${actorFlag} is required`);
+  if (c.state !== 'active' || c.ownerThreadId !== actor) throw new Hold('actor', `claim ${id}/${gen} is not active for ${actor}`);
+  return c;
+}
+
+// ---- acquire / bind ------------------------------------------------------------------------------
+function acquire(o) {
+  return claimContext(o, true, (ctx) => {
+    const { id, gen } = claimId(o);
+    const crd = o['--coordinator-thread-id'], own = o['--owner-thread-id'];
+    if (!!crd === !!own) throw new Hold('actor', 'pass exactly one of --coordinator-thread-id or --owner-thread-id');
+    if (ctx.rj.some((r) => r.claimId === id && r.generation === gen)) throw new Hold('claim', `claim ${id}/${gen} is retired; reacquire with a fresh generation`);
+    const cp = o['--checkout-path'] ? checkoutFor(o['--checkout-path'], ctx.repo.C, '--checkout-path') : null;
+    const bc = o['--base-commit'] ?? null;
+    if (bc !== null && (!HEX40.test(bc) || git(ctx.repo.top, 'rev-parse', '--verify', '-q', `${bc}^{commit}`).out.trim() !== bc)) {
+      throw new Hold('base', '--base-commit must be a 40-hex commit present locally');
+    }
+    const pb = o['--pinned-branch'] ?? null;
+    const paths = checkPaths(o['--paths'] ?? []);
+    const scopeRef = normalizeScope({ repositoryId: ctx.repo.CK, checkoutPath: cp, authorCheckouts: [], droppedAuthorAttempts: [],
+      pinnedBranch: pb, baseCommit: bc, initialPinReceipt: own ? { branch: pb, baseCommit: bc } : null, repoWide: !!o['--repo-wide'],
+      prs: parsePrs(o['--prs']), branches: [...(o['--branches'] ?? []), ...(own && pb ? [pb] : [])], issues: o['--issues'] ?? [], paths });
+    if (!hasSelector(scopeRef)) throw new Hold('scope', 'pass at least one selector (--paths, --repo-wide, --branches, --prs, --issues)');
+    const claim = { claimId: id, generation: gen, coordinatorThreadId: crd ?? null, ownerThreadId: own ?? null,
+      state: own ? 'active' : 'reserving', scopeRef };
+    const existing = ctx.claims.find((c) => c.claimId === id);
+    if (existing && !retiredHas(ctx.rj, existing)) {
+      if (existing.generation !== gen) throw new Hold('claim', `slot ${id} holds live generation ${existing.generation}`);
+      if (canon(existing) !== canon(claim)) throw new Hold('claim', `claim ${id}/${gen} exists with a different actor or scope`);
+      return { action: 'replay', claimId: id, generation: gen };
+    }
+    if (paths.length) {
+      if (cp) for (const p of paths) guardAncestors(cp, p);
+      else if (!bc) throw new Hold('base', 'a path scope without --checkout-path needs --base-commit');
+      else guardCommitted(ctx.repo.top, bc, paths);
+    }
+    conflicts(claim, ctx.live);
+    ctx.write(claim);
+    return { action: 'acquire', claimId: id, generation: gen, state: claim.state };
+  }, { anchorsLocked: true });
+}
+
+function bind(o) {
+  return claimContext(o, true, (ctx) => {
+    const { id, gen } = claimId(o);
+    const c = ctx.claims.find((x) => x.claimId === id && x.generation === gen);
+    if (!c || retiredHas(ctx.rj, c)) throw new Hold('claim', `claim ${id}/${gen} is absent or retired`);
+    const crd = o['--coordinator-thread-id'];
+    if (!nonEmpty(crd) || c.coordinatorThreadId !== crd) throw new Hold('actor', 'bind is the claim Coordinator\'s act');
+    const did = need(o, '--driver-thread-id');
+    const cp = o['--checkout-path'] ? checkoutFor(o['--checkout-path'], ctx.repo.C, '--checkout-path') : null;
+    const s = c.scopeRef;
+    if (c.state === 'active') {
+      if (c.ownerThreadId === did && (!cp || cp === s.checkoutPath)) return { action: 'replay', claimId: id, generation: gen };
+      throw new Hold('claim', 'claim is already active with a different Driver or checkout');
+    }
+    if (c.state !== 'reserving') throw new Hold('claim', `claim state ${c.state} cannot bind`);
+    if (s.checkoutPath && cp && cp !== s.checkoutPath) throw new Hold('checkout', 'bind keeps the acquired checkout path');
+    if (!s.checkoutPath && !cp) throw new Hold('checkout', 'a worktree claim binds its --checkout-path once');
+    s.checkoutPath = s.checkoutPath ?? cp;
+    s.initialPinReceipt = { branch: s.pinnedBranch, baseCommit: s.baseCommit };
+    if (s.pinnedBranch) s.branches = uniqSorted([...s.branches, s.pinnedBranch]);
+    conflicts(c, ctx.live);
+    for (const p of s.paths) guardAncestors(s.checkoutPath, p);
+    Object.assign(c, { ownerThreadId: did, state: 'active' });
+    ctx.write(c);
+    return { action: 'bind', claimId: id, generation: gen };
+  });
+}
+
+const HANDLERS = { anchor, acquire, bind };
 
 export function main(argv, io = { stdout: (t) => process.stdout.write(t), stderr: (t) => process.stderr.write(t) }) {
   const sub = argv[0];
