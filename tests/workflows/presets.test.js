@@ -4,6 +4,7 @@ import { publicDocPaths } from './public-docs.js';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { checkRule, prohibits, requires, sentences } from './prose-contract.js';
 import { assessRoleReadiness } from '../../src/roles.js';
+import { validScope } from '../../skills/axstack/scripts/fleet-scope.js';
 
 const root = import.meta.dir.slice(0, -'/tests/workflows'.length);
 const readJson = (path) => JSON.parse(readFileSync(`${root}/${path}`, 'utf8'));
@@ -53,6 +54,8 @@ const mixedOnlyIds = [
   'axstack-explore-codebase-neon-high',
   'axstack-advisor-neon',
   'axstack-arena-judge-neon',
+  'axstack-stream-driver',
+  'axstack-stream-driver-medium',
 ];
 
 const c = (model, effort) => ['codex', model, 'full-access', effort];
@@ -78,6 +81,7 @@ const expected = {
     a('opus', 'high'), a('opus', 'high'), n('high'),
     n('medium'), n('high'), n('medium'), n('high'), n('medium'), n('high'),
     n('high'), n('high'),
+    a('opus', 'high'), a('opus', 'medium'),
   ],
   'codex-only': [
     c('astra', 'high'),
@@ -153,8 +157,10 @@ test('presets: all canonical assets have the exact ordered role matrix', () => {
     for (const profile of data.roles) {
       expect(Object.keys(profile)).toEqual(profile.modelClass
         ? ['id', 'name', 'provider', 'modeId', 'thinkingOptionId', 'notes', 'modelClass',
-          ...(Object.hasOwn(profile, 'model') ? ['model'] : [])]
-        : ['id', 'name', 'provider', 'model', 'modeId', 'thinkingOptionId', 'notes']);
+          ...(Object.hasOwn(profile, 'model') ? ['model'] : []),
+          ...(Object.hasOwn(profile, 'failover') ? ['failover'] : [])]
+        : ['id', 'name', 'provider', 'model', 'modeId', 'thinkingOptionId', 'notes',
+          ...(Object.hasOwn(profile, 'failover') ? ['failover'] : [])]);
       expect(profile.name).toBeTruthy();
       expect(profile.notes).toBeTruthy();
     }
@@ -260,6 +266,27 @@ test('presets: mixed ordinary author is the exact Opus 5.5 high pin reviewed by 
   expect(byId['axstack-planner-opus'].notes).toMatch(/report-only/i);
   expect(byId['axstack-owner']).toMatchObject({ provider: 'codex', modelClass: 'sol', thinkingOptionId: 'high' });
   expect(byId['axstack-reviewer-peer']).toMatchObject({ provider: 'claude', modelClass: 'opus', thinkingOptionId: 'medium' });
+});
+
+test('presets: mixed Stream Drivers are exact Opus 5.5 rows outside artifact scope, with no Coordinator row', () => {
+  const roles = readJson('profiles/presets/mixed.json').roles;
+  const byId = Object.fromEntries(roles.map((role) => [role.id, role]));
+  for (const [id, effort] of [['axstack-stream-driver', 'high'], ['axstack-stream-driver-medium', 'medium']]) {
+    expect(byId[id], id).toMatchObject({ provider: 'claude', modelClass: 'opus', model: 'claude-opus-5-5',
+      thinkingOptionId: effort, modeId: 'bypassPermissions' });
+    expect(Object.hasOwn(byId[id], 'failover'), id).toBe(false);
+    expect(byId[id].notes, id).toMatch(/Stream Driver/);
+  }
+  expect(roles.some(({ id }) => id === 'axstack-coordinator')).toBe(false);
+  const scope = { kind: 'local-artifact', workflow: 'research', roleId: 'axstack-research-code',
+    environmentId: 'env', projectId: 'proj', workspaceRoot: '/w', artifactRoot: '/w/a', evidenceRoot: '/w/e', reservedRoots: [] };
+  const request = (roleId) => ({ repositoryId: null, role: 'reader', scope: { ...scope, roleId } });
+  expect(validScope(request(scope.roleId))).toBe(true);
+  for (const workflow of ['research', 'explain', 'publish', 'brainstorm', 'align', 'improve', 'audit', 'advice']) {
+    for (const id of ['axstack-stream-driver', 'axstack-stream-driver-medium']) {
+      expect(validScope({ ...request(id), scope: { ...request(id).scope, workflow } }), `${workflow}: ${id}`).toBe(false);
+    }
+  }
 });
 
 test('presets: mixed Neon seats bind plain Neon with medium base readers and high hard variants', () => {
