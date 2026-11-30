@@ -32,7 +32,9 @@ release --claim-id --generation and one of:
         --owner-thread-id <tid> (--drop-pr <n> | --drop-branch <b> | --full |
           --drop-author-checkout <path> --drop-reason merged-pr|prototype|pre-pr-failed --attempt-key <k>
           --thread-id <tid> --proof-run-id <prid> [--pre-pr-failed-receipt <json>])
-        --coordinator-thread-id <tid> --pre-accept
+        --coordinator-thread-id <tid> --pre-accept --pre-accept-receipt <json>
+          receipt: {"basis":"non-submission","evidence",ambiguousSends:false} or
+          {"basis":"first-run-handback","evidence","handbackItemId","firstRunId",ambiguousSends:false}
         --stale <claimId> <generation> --confirm-no-live-writer --confirm-no-retained-authors (no --claim-id)
 --help  show this text
 
@@ -83,12 +85,13 @@ const ALLOWED = {
     '--write-mode', '--pre-switch', '--proof-head', '--proposed-branch', '--base-commit', '--writer-branch', '--writer-head'],
   release: [...COMMON, '--claim-id', '--generation', '--owner-thread-id', '--coordinator-thread-id', '--drop-pr', '--drop-branch',
     '--drop-author-checkout', '--drop-reason', '--attempt-key', '--thread-id', '--proof-run-id', '--pre-pr-failed-receipt',
-    '--full', '--pre-accept', '--stale', '--confirm-no-live-writer', '--confirm-no-retained-authors'],
+    '--full', '--pre-accept', '--pre-accept-receipt', '--stale', '--confirm-no-live-writer', '--confirm-no-retained-authors'],
 };
 function parse(sub, argv) {
   const o = {};
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
+    if (flag === '--help') { o[flag] = true; continue; }
     if (!ALLOWED[sub].includes(flag)) throw new Usage(`unexpected argument ${flag} for ${sub}; use --help`);
     if (flag in o) throw new Usage(`duplicate ${flag}`);
     if (BOOL.includes(flag)) o[flag] = true;
@@ -130,8 +133,9 @@ const branchAt = (dir) => { const r = git(dir, 'symbolic-ref', '--short', '-q', 
 function treeModes(dir, rev, paths) {
   const modes = new Map();
   if (!paths.length) return modes;
-  const r = git(dir, 'ls-tree', '-z', rev, '--', ...paths);
-  if (!r.ok) return modes;
+  // Literal pathspecs: a committed name like ":(top)x" is looked up as itself. A failed lookup is a hold, never "no entry".
+  const r = git(dir, '--literal-pathspecs', 'ls-tree', '-z', rev, '--', ...paths);
+  if (!r.ok) throw new Hold('git', `git ls-tree ${rev} failed in ${dir}`);
   for (const entry of r.out.split('\0').filter(Boolean)) {
     const [meta, path] = entry.split('\t');
     modes.set(path, meta.split(' ')[0]);
@@ -163,7 +167,7 @@ function repoFacts(o) {
 // ---- Paths ---------------------------------------------------------------------------------
 function validPath(p) {
   if (typeof p !== 'string' || !p || p.startsWith('/') || p.endsWith('/') || p.includes('//') || p.includes('\\')
-    || [...p].some((ch) => ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f)) return false;
+    || hasControl(p)) return false;
   return p.split('/').every((s) => s !== '.' && s !== '..' && s !== '.git');
 }
 const overlap = (a, b) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
@@ -173,9 +177,14 @@ function checkPaths(paths) {
   for (const p of paths) if (!validPath(p)) throw new Hold('paths', `invalid repo-relative path ${JSON.stringify(p)} (no ./, //, ., .., .git, \\, control or edge /)`);
   return uniqSorted(paths);
 }
+// null only for a missing entry (ENOENT, or ENOTDIR under a file); any other stat error holds.
 const lkind = (path) => {
-  try { const s = lstatSync(path); return s.isSymbolicLink() ? 'symlink' : s.isDirectory() ? 'dir' : 'file'; } catch { return null; }
+  try { const s = lstatSync(path); return s.isSymbolicLink() ? 'symlink' : s.isDirectory() ? 'dir' : 'file'; } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+    throw new Hold('path', `cannot stat ${path}: ${error.code ?? error.message}`);
+  }
 };
+const hasControl = (text) => [...text].some((ch) => ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f);
 // Ancestors must be real directories inside this checkout: no symlink, gitlink or nested repository.
 function guardAncestors(dir, p) {
   const ancs = ancestors(p);
@@ -215,7 +224,8 @@ function anchorsLocation(o) {
     return { root: file.slice(0, cut) || '/', segs: [], name: file.slice(cut + 1) };
   }
   if (!process.env.HOME?.startsWith('/')) throw new Usage('HOME must be set to an absolute path');
-  return { root: process.env.HOME, segs: ['.local', 'state', 'axstack'], name: 'repo-anchors.json' };
+  // HOME is resolved once (trusted environment); a caller-supplied --anchors-file parent must already be canonical.
+  return { root: realpathSync(process.env.HOME), segs: ['.local', 'state', 'axstack'], name: 'repo-anchors.json' };
 }
 function readAnchors(dfd, name) {
   const bytes = readAt(dfd, name);
@@ -255,10 +265,17 @@ function readRetired(sDfd) {
   }
   return list;
 }
-function requireStore(sDfd) {
-  if (statAt(sDfd, 'claims') !== 'dir') throw new Hold('store', 'claims/ is missing or not a directory');
+// One store serves exactly one repository key: foreign tombstones or claims hold every reader and writer.
+function keyedRetired(sDfd, CK) {
   const rj = readRetired(sDfd);
+  if (rj?.some((r) => r.repositoryId !== CK)) throw new Hold('store', `${RJ} holds retired generations for another repository`);
+  return rj;
+}
+function requireStore(sDfd, CK) {
+  if (statAt(sDfd, 'claims') !== 'dir') throw new Hold('store', 'claims/ is missing or not a directory');
+  const rj = keyedRetired(sDfd, CK);
   if (!rj) throw new Hold('store', `${RJ} is missing; restore it (never recreated on replay)`);
+  loadClaims(sDfd, CK);
   return rj;
 }
 // Locks admission.lock in each distinct canonical store, in sorted order, then runs fn(map of dfds).
@@ -269,8 +286,9 @@ function withStores(list, fn, held = {}) {
   const dfd = walkAt(C, ['axstack', 'claims'], create);
   try { return klock(dfd, AL, () => withStores(rest, fn, { ...held, [C]: dfd })); } finally { closeFd(dfd); }
 }
-const retiredHas = (rj, c) => rj.some((r) => r.claimId === c.claimId && r.generation === c.generation);
-function loadClaims(sDfd) {
+const claimKey = (c) => c.repositoryId ?? c.scopeRef?.repositoryId;
+const retiredHas = (rj, c) => rj.some((r) => r.claimId === c.claimId && r.generation === c.generation && r.repositoryId === claimKey(c));
+function loadClaims(sDfd, CK) {
   const dfd = openAt(sDfd, 'claims');
   try {
     const claims = [];
@@ -280,12 +298,13 @@ function loadClaims(sDfd) {
       let c;
       try { c = JSON.parse(bytes.toString('utf8')); } catch { throw new Hold('store', `claims/${name} is not JSON`); }
       if (!isObj(c) || `${c.claimId}.json` !== name || !Number.isSafeInteger(c.generation) || !isObj(c.scopeRef)) throw new Hold('store', `claims/${name} is malformed`);
+      if (c.scopeRef.repositoryId !== CK) throw new Hold('store', `claims/${name} belongs to another repository`);
       claims.push(c);
     }
     return claims;
   } finally { closeFd(dfd); }
 }
-function liveClaims(sDfd, rj) { return loadClaims(sDfd).filter((c) => !retiredHas(rj, c)); }
+function liveClaims(sDfd, rj, CK) { return loadClaims(sDfd, CK).filter((c) => !retiredHas(rj, c)); }
 function storeShape(sDfd) {
   const extra = [];
   let claimsEmpty = true, hasRj = false, tmps = 0;
@@ -316,7 +335,9 @@ function anchor(o, terms) {
       withStores([{ C: repo.C, create: true }], (d) => {
         const s = d[repo.C];
         mkdirAt(s, 'claims');
-        if (!readRetired(s)) replaceAt(s, RJ, '[]\n');
+        const rj = keyedRetired(s, repo.CK);
+        loadClaims(s, repo.CK);
+        if (!rj) replaceAt(s, RJ, '[]\n');
       });
       commitRa({ ...map, [repo.CK]: pinned });
       return { action: 'boot', canonicalKey: repo.CK, claimsDir: `${repo.C}/axstack/claims` };
@@ -325,31 +346,32 @@ function anchor(o, terms) {
       if (cur.pendingReplace || cur.environmentId !== repo.env || cur.canonicalCommonDir !== repo.C) {
         throw new Hold('anchor', `non-canonical-clone: ${repo.CK} is anchored elsewhere; use --replace-anchor`);
       }
-      withStores([{ C: repo.C, create: false }], (d) => requireStore(d[repo.C]));
+      withStores([{ C: repo.C, create: false }], (d) => requireStore(d[repo.C], repo.CK));
       return { action: 'replay', canonicalKey: repo.CK, claimsDir: `${repo.C}/axstack/claims` };
     }
     const oldC = cur.canonicalCommonDir, newC = repo.C;
+    // A pending move is exclusive: only a retry toward its recorded destination may proceed, including same-store calls.
+    if (cur.pendingReplace && (cur.pendingReplace.environmentId !== repo.env || cur.pendingReplace.canonicalCommonDir !== newC)) {
+      throw new Hold('anchor', 'pendingReplace targets a different (environment, git-common-dir); retry toward that destination');
+    }
     const order = [{ C: oldC, create: false }, { C: newC, create: true }].sort((a, b) => (a.C < b.C ? -1 : 1));
     return withStores(order, (d) => {
-      const oldRj = requireStore(d[oldC]);
-      const oldLive = liveClaims(d[oldC], oldRj);
+      const oldRj = requireStore(d[oldC], repo.CK);
+      const oldLive = liveClaims(d[oldC], oldRj, repo.CK);
       if (oldLive.length) throw new Hold('anchor', `old store has ${oldLive.length} live claims; release them first`);
       if (oldC !== newC) {
         const shape = storeShape(d[newC]);
         if (cur.pendingReplace) {
-          if (cur.pendingReplace.environmentId !== repo.env || cur.pendingReplace.canonicalCommonDir !== newC) {
-            throw new Hold('anchor', 'pendingReplace targets a different (environment, git-common-dir)');
-          }
           if (shape.extra.length) throw new Hold('anchor', `pendingReplace target has unexplained entries: ${shape.extra.join(', ')}`);
-          if (shape.hasRj) readRetired(d[newC]);
+          if (shape.hasRj) keyedRetired(d[newC], repo.CK);
         } else if (!shape.extra.length && !shape.hasRj && !shape.tmps) {
           commitRa({ ...map, [repo.CK]: { ...cur, pendingReplace: pinned } });
         } else {
-          const live = liveClaims(d[newC], requireStore(d[newC]));
+          const live = liveClaims(d[newC], requireStore(d[newC], repo.CK), repo.CK);
           if (live.length) throw new Hold('anchor', `target store has ${live.length} live claims`);
         }
         mkdirAt(d[newC], 'claims');
-        const merged = [...(readRetired(d[newC]) ?? [])];
+        const merged = [...(keyedRetired(d[newC], repo.CK) ?? [])];
         for (const r of oldRj) if (!retiredHas(merged, r)) merged.push(r);
         replaceAt(d[newC], RJ, ser(merged));
       }
@@ -393,6 +415,7 @@ function normalizeScope(s) {
 }
 function checkoutFor(path, C, what) {
   if (!path.startsWith('/')) throw new Hold('checkout', `${what} must be absolute`);
+  if (hasControl(path)) throw new Hold('checkout', `${what} contains control characters`);
   const top = topLevel(path, what);
   if (commonDir(top) !== C) throw new Hold('checkout', `${what} does not share the anchored git-common-dir`);
   return top;
@@ -402,8 +425,8 @@ function claimContext(o, mutate, fn, { anchorsLocked = false } = {}) {
   const run = (map) => {
     requireAnchor(map, repo);
     const go = (sDfd) => {
-      const rj = requireStore(sDfd);
-      const claims = loadClaims(sDfd);
+      const rj = requireStore(sDfd, repo.CK);
+      const claims = loadClaims(sDfd, repo.CK);
       const live = claims.filter((c) => !retiredHas(rj, c));
       return fn({ repo, sDfd, rj, claims, live,
         write: (claim) => {
@@ -439,8 +462,10 @@ function activeClaim(ctx, o, actorFlag) {
 function acquire(o) {
   return claimContext(o, true, (ctx) => {
     const { id, gen } = claimId(o);
+    need(o, '--repository-id');
     const crd = o['--coordinator-thread-id'], own = o['--owner-thread-id'];
     if (!!crd === !!own) throw new Hold('actor', 'pass exactly one of --coordinator-thread-id or --owner-thread-id');
+    if (own && !o['--checkout-path']) throw new Hold('checkout', 'a direct Driver claim needs its canonical --checkout-path; only Coordinator reservations bind one later');
     if (ctx.rj.some((r) => r.claimId === id && r.generation === gen)) throw new Hold('claim', `claim ${id}/${gen} is retired; reacquire with a fresh generation`);
     const cp = o['--checkout-path'] ? checkoutFor(o['--checkout-path'], ctx.repo.C, '--checkout-path') : null;
     const bc = o['--base-commit'] ?? null;
@@ -715,6 +740,9 @@ function writerCheck(o, ctx, c, terms) {
       try { target = realpathSync(leaf); } catch { throw new Hold('paths', `${p} is a dangling symlink`); }
       const rel = target.startsWith(`${wc}/`) ? target.slice(wc.length + 1) : null;
       if (!rel || !validPath(rel) || !within(rel, a)) throw new Hold('paths', `${p} resolves outside the author scope (escape)`);
+      // The resolved target gets the same repository-boundary checks as a direct path.
+      guardAncestors(wc, rel);
+      if (treeModes(wc, 'HEAD', [rel]).get(rel) === '160000' || lkind(`${target}/.git`)) throw new Hold('paths', `${p} resolves to a gitlink or nested-repo`);
     }
   }
   terms.push({ id: 'targets', status: 'pass', evidence: `${paths.length} ${mode} targets inside ${k}` });
@@ -749,6 +777,19 @@ function preprReceipt(o, a) {
   if (r.disposition === 'zero-edits' ? r.salvageBundleSha256 !== undefined
     : r.disposition !== 'salvaged' || !/^[0-9a-f]{64}$/.test(r.salvageBundleSha256 ?? '')) bad('disposition and salvageBundleSha256 disagree');
 }
+// r35 MSG-4 (c): a reserving claim is released before accept only on independent non-submission or an
+// accepted first-run AXSTACK-HANDBACK; an ambiguous queued send or an empty thread list never qualifies.
+function preAcceptReceipt(o) {
+  const raw = o['--pre-accept-receipt'];
+  if (!raw) throw new Hold('receipt', 'pre-accept release needs --pre-accept-receipt (non-submission or first-run handback)');
+  let r;
+  try { r = JSON.parse(raw); } catch { throw new Hold('receipt', 'pre-accept receipt is not JSON'); }
+  if (!isObj(r)) throw new Hold('receipt', 'pre-accept receipt must be an object');
+  if (r.ambiguousSends !== false) throw new Hold('receipt', 'ambiguous queued sends hold; reconcile the launch first');
+  const ok = r.basis === 'non-submission' ? nonEmpty(r.evidence)
+    : r.basis === 'first-run-handback' ? nonEmpty(r.evidence) && nonEmpty(r.handbackItemId) && nonEmpty(r.firstRunId) : false;
+  if (!ok) throw new Hold('receipt', `pre-accept receipt basis ${JSON.stringify(r.basis)} lacks independent proof`);
+}
 function release(o) {
   return claimContext(o, true, (ctx) => {
     const stale = o['--stale'];
@@ -763,7 +804,7 @@ function release(o) {
       } else ({ id, gen } = claimId(o));
       const c = ctx.claims.find((x) => x.claimId === id);
       const claimsDfd = () => openAt(ctx.sDfd, 'claims');
-      if (ctx.rj.some((r) => r.claimId === id && r.generation === gen)) {
+      if (retiredHas(ctx.rj, { claimId: id, generation: gen, repositoryId: ctx.repo.CK })) {
         if (c && c.generation === gen) { const d = claimsDfd(); try { unlinkAt(d, `${id}.json`); } finally { closeFd(d); } }
         return { action: 'replay', claimId: id, generation: gen };
       }
@@ -773,6 +814,7 @@ function release(o) {
         if (c.scopeRef.authorCheckouts.length || c.scopeRef.prs.length) throw new Hold('claim', 'close PRs and drop author checkouts first');
       } else if (o['--pre-accept']) {
         if (c.state !== 'reserving' || c.coordinatorThreadId !== o['--coordinator-thread-id']) throw new Hold('actor', 'pre-accept release needs a reserving claim and its Coordinator');
+        preAcceptReceipt(o);
       }
       replaceAt(ctx.sDfd, RJ, ser([...ctx.rj, { claimId: id, generation: gen, repositoryId: c.scopeRef.repositoryId }]));
       const d = claimsDfd();
@@ -802,7 +844,8 @@ function release(o) {
       if (!active) throw new Hold('author', `attempt ${aky.attemptKey} is not enrolled; hold an uncertain worktree for exact removal`);
       if (active.path !== path || active.threadId !== aky.threadId || active.proofRunId !== aky.proofRunId) throw new Hold('author', 'drop names a different checkout or attempt');
       if (lkind(path)) throw new Hold('worktree', `author checkout is still present at ${path}`);
-      const listed = gitOut(ctx.repo.top, 'worktree', 'list', '--porcelain').split('\n')
+      if (hasControl(path)) throw new Hold('worktree', 'drop path contains control characters');
+      const listed = gitOut(ctx.repo.top, 'worktree', 'list', '--porcelain', '-z').split('\0')
         .filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9));
       if (listed.includes(path)) throw new Hold('worktree', 'author worktree is still present in git worktree list (prunable); never pruned here');
       if (reason === 'merged-pr' && s.prs.some((p) => p.headBranch === active.branch)) throw new Hold('scope', `branch ${active.branch} still has an open pr; drop it after merge or close`);
@@ -823,9 +866,11 @@ export function main(argv, io = { stdout: (t) => process.stdout.write(t), stderr
   const terms = [];
   const print = (value) => io.stdout(`${JSON.stringify(value)}\n`);
   try {
-    if (argv.includes('--help') || !sub) { io.stdout(help); return sub ? 0 : 1; }
+    if (!sub || sub === '--help') { io.stdout(help); return sub ? 0 : 1; }
     if (!HANDLERS[sub]) throw new Usage(`unknown subcommand ${sub}; use --help`);
-    const result = HANDLERS[sub](parse(sub, argv.slice(1)), terms);
+    const o = parse(sub, argv.slice(1));
+    if (o['--help']) { io.stdout(help); return 0; }
+    const result = HANDLERS[sub](o, terms);
     terms.push({ id: sub, status: 'pass', evidence: result.action ?? result.mode ?? 'ok' });
     print({ subcommand: sub, terms, ...result });
     return 0;
