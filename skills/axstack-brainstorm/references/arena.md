@@ -38,11 +38,11 @@ choices to replace the critique round for that question.
    score each candidate per criterion and recommend a base with reasons.
    Run round 2 only if the driver and the Fable judge disagree on the base or
    the caller re-invokes with the user's rejection of the round-1 synthesis.
-   In round 2, fresh `axstack-arena-judge-opus` and `axstack-arena-judge-astra`
+   In round 2, fresh `axstack-arena-judge-neon` and `axstack-arena-judge-astra`
    independently score the same anonymized candidates and rubric.
-   For an Opus candidate, the private provenance map lets the driver exclude the Opus
+   For a Neon candidate, the private provenance map lets the driver exclude the Neon
    judge's score and recommendation for it from the official comparison. Only Astra
-   and earlier non-Opus judging supply its independent assessment.
+   and earlier non-Neon judging supply its independent assessment.
    Judges never author, never cross-read each other, and never average verdicts.
    After round-2 verdicts return, the driver re-picks in step 4 and re-presents in step 6.
 4. **Pick.** The driver reads every candidate end to end, scores per criterion
