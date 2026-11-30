@@ -53,7 +53,9 @@ Exit codes: 0 ok (including duplicate no-ops), 1 usage or platform error, 2 hold
   busy lock, stale digest, symlink/non-regular target, projection mismatch); see --help.
 `;
 
-class Hold extends Error { constructor(term, evidence) { super(evidence); this.term = term; } }
+class Hold extends Error {
+  constructor(term, evidence) { super(evidence); this.term = term; /** @type {object[]} */ this.terms = []; }
+}
 class Usage extends Error {}
 const sha256 = (bytes) => new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -201,7 +203,7 @@ function checkMessage({ message, messageId, native, self, peers, seen, sent }) {
   }
 
   const rule = TIERS[direction];
-  const admissible = rule && rule.kinds.includes(e.kind) && (e.kind !== 'request' || rule.asks.includes(e.ask));
+  const admissible = rule?.kinds.includes(e.kind) && (e.kind !== 'request' || rule.asks.includes(e.ask));
   add('tier-admissible', admissible ? 'pass' : 'fail', `${direction} ${e.kind}${e.ask ? `(${e.ask})` : ''}`);
 
   const st = sender ?? e.from.threadId;
@@ -527,7 +529,8 @@ export function main(argv, io = { stdout: (t) => process.stdout.write(t), stderr
   } catch (error) {
     if (error instanceof Usage) { io.stderr(`envelope error: ${error.message}\n`); return 1; }
     if (error instanceof Hold || (error instanceof FsLockError && error.code === 2)) {
-      print({ terms: [...(error.terms ?? []), { id: error.term ?? 'fs', status: 'fail', evidence: error.message }] });
+      const held = error instanceof Hold ? error : null;
+      print({ terms: [...(held?.terms ?? []), { id: held?.term ?? 'fs', status: 'fail', evidence: error.message }] });
       return 2;
     }
     io.stderr(`envelope error: ${error.message}\n`);
