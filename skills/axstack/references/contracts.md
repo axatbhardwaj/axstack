@@ -64,7 +64,7 @@ The current T3 thread is the driver, whatever model runs it; there is no driver
 profile. Record the driver's provider and model in the run record.
 
 For Align and Spec, the driver forms an independent assessment first, then
-consults `axstack-advisor-codex` and `axstack-advisor-claude` independently with
+consults `axstack-advisor-codex`, `axstack-advisor-claude`, and in `mixed` `axstack-advisor-neon` independently with
 the same bounded evidence and question. The exception covers every brainstorm: the driver frames
 its brief and rubric and assesses only after the candidates and required judge
 rounds return. The driver synthesizes disagreements,
@@ -143,7 +143,7 @@ Never advise review-manager pass holds; the manager keeps its flagged-thread pat
 Before advice the driver closes the gap where possible under existing rules,
 then forms its own assessment.
 This pre-advice gap-closing never spends the one advice-driven action.
-In `mixed`, consult `axstack-advisor-codex` and `axstack-advisor-claude`
+In `mixed`, consult `axstack-advisor-codex`, `axstack-advisor-claude`, and `axstack-advisor-neon`
 independently with the same bounded evidence packet and question.
 The evidence packet and question omit the driver's own pick.
 Advisers never cross-read one another.
