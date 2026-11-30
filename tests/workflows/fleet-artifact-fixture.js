@@ -64,7 +64,16 @@ export function configuredArtifact(seat, workflow, preset = 'mixed') {
   f.capabilities.providers.forEach((p) => {
     Object.assign(p, { canRunChildTask: true, constraints: [], runtimeModes: ['full-access'] });
   });
-  const provider = f.capabilities.providers.find((p) => p.providerInstanceId === providerInstanceId);
+  let provider = f.capabilities.providers.find((p) => p.providerInstanceId === providerInstanceId);
+  if (!provider && providerInstanceId === 'antigravity') {
+    provider = {
+      providerInstanceId: 'antigravity', driverKind: 'antigravity', displayName: 'Antigravity',
+      canRunChildTask: true, constraints: [], runtimeModes: ['full-access'],
+      models: [{ id: 'gemini-4-neon', label: 'Gemini 4 Neon',
+        options: [{ id: 'thought_level', values: ['low', 'medium', 'high', 'xhigh'], default: 'high' }] }],
+    };
+    f.capabilities.providers.push(provider);
+  }
   if (!provider.models.some((m) => m.id === model)) {
     provider.models.push({ ...structuredClone(provider.models[0]), id: model });
   }

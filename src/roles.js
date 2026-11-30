@@ -10,10 +10,13 @@ export const MIXED_ONLY_ROLE_IDS = Object.freeze([
   'axstack-research-code-neon', 'axstack-research-code-neon-high',
   'axstack-research-web-neon', 'axstack-research-web-neon-high',
   'axstack-explore-codebase-neon', 'axstack-explore-codebase-neon-high',
+  'axstack-advisor-neon', 'axstack-arena-judge-neon',
 ]);
 
 // Retired seats: presets never ship them.
-export const RETIRED_ROLE_IDS = Object.freeze(['axstack-arena-candidate-grok', 'axstack-research-x']);
+export const RETIRED_ROLE_IDS = Object.freeze([
+  'axstack-arena-candidate-grok', 'axstack-research-x', 'axstack-arena-judge-opus',
+]);
 
 // The only eligible Google binding: plain Neon, never Orchestrator (Neon), at medium or high.
 export const NEON_BINDING = Object.freeze({ model: 'gemini-4-neon', efforts: Object.freeze(['medium', 'high']) });
@@ -113,7 +116,7 @@ export function assessRoleReadiness(roles, preset) {
   const byId = new Map(roles.map((role) => [role.id, role]));
   const gaps = [];
   const isIntentionalAbsence = (role) => role.model === null && (
-    (preset === 'codex-only' && ['axstack-advisor-claude', 'axstack-escalation-fable', 'axstack-arena-judge-opus', 'axstack-research-web-sol', 'axstack-ui-verifier-sonnet'].includes(role.id)) ||
+    (preset === 'codex-only' && ['axstack-advisor-claude', 'axstack-escalation-fable', 'axstack-research-web-sol', 'axstack-ui-verifier-sonnet'].includes(role.id)) ||
     (preset === 'claude-only' && ['axstack-advisor-codex', 'axstack-arena-judge-astra', 'axstack-auditor-sol', 'axstack-research-code-sol', 'axstack-explore-execution-sol', 'axstack-explore-codebase-luna', 'axstack-research-web-sol', 'axstack-ui-verifier-sonnet'].includes(role.id))
   );
   for (const role of roles) {

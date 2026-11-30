@@ -74,7 +74,7 @@ Before drafting, load and follow [Independent delivery](../axstack/references/in
    **Review the draft.** For those consequential decisions and disagreements and the required draft
    rounds below, load
    [T3 runtime](../axstack/references/t3-runtime.md) before dispatching the
-   configured `axstack-advisor-codex` and `axstack-advisor-claude` independently,
+   configured `axstack-advisor-codex`, `axstack-advisor-claude`, and in `mixed` `axstack-advisor-neon` independently,
    without cross-reading, with the same bounded evidence and question. The
    driver synthesizes disagreements. Cache both receipts with the draft and
    reuse unchanged receipts only while their evidence, scope, and question

@@ -275,15 +275,6 @@
       "modelClass": "fable"
     },
     {
-      "id": "axstack-arena-judge-opus",
-      "name": "Axstack arena judge Opus",
-      "provider": "claude",
-      "modeId": "bypassPermissions",
-      "thinkingOptionId": "xhigh",
-      "notes": "Read-only round 2 arena judge. Receives the rubric and every candidate by label, scores each criterion, and recommends a base with rationale. Never authors a candidate, never cross-reads another judge, never mutates; the driver compares its verdict without averaging. T3 resolves Claude classes from saved capabilities; a Claude rejection holds.",
-      "modelClass": "opus"
-    },
-    {
       "id": "axstack-planner-opus",
       "name": "Axstack planner Opus",
       "provider": "claude",
@@ -365,6 +356,24 @@
       "modeId": "full-access",
       "thinkingOptionId": "high",
       "notes": "Neon high read-only Scout seat for a materially harder mixed facet, selected and pinned before dispatch. Same brief as the Sonnet and Sol explorers without cross-reading; returns verified findings, gaps and source locations. A definitive absence is recorded with facet, binding and reason and never counts toward corroboration. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level high, never Orchestrator (Neon); unsupported binding holds without substitution."
+    },
+    {
+      "id": "axstack-advisor-neon",
+      "name": "Axstack Neon adviser",
+      "provider": "antigravity",
+      "model": "gemini-4-neon",
+      "modeId": "full-access",
+      "thinkingOptionId": "high",
+      "notes": "Independent Neon high adviser alongside Codex and Claude advisers for Align, Spec, advised holds, step-back, and consequential decisions. Receives the same bounded evidence and question without cross-reading; reuse only unchanged receipts. Confirmed exhaustion or unavailability is recorded as absent without substitution while Codex and Claude floors hold. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level high, never Orchestrator (Neon); unsupported binding holds without substitution."
+    },
+    {
+      "id": "axstack-arena-judge-neon",
+      "name": "Axstack arena judge Neon",
+      "provider": "antigravity",
+      "model": "gemini-4-neon",
+      "modeId": "full-access",
+      "thinkingOptionId": "high",
+      "notes": "Read-only round 2 arena judge alongside Astra. Receives the rubric and every candidate by label, scores each criterion, and recommends a base with rationale. Never authors a candidate, never cross-reads another judge, never mutates; the driver compares verdicts without averaging. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level high, never Orchestrator (Neon); unsupported binding holds without substitution."
     }
   ]
 }

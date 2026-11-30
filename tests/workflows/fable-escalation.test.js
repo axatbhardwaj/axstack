@@ -12,10 +12,10 @@ test('presets: provider advisers and Fable escalation keep explicit absence', ()
     const byId = Object.fromEntries(roles.map((role) => [role.id, role]));
     expect(byId['axstack-advisor-fable']).toBeUndefined();
     expect(byId['axstack-arena-judge-fable']).toBeUndefined();
+    expect(byId['axstack-arena-judge-opus']).toBeUndefined();
     if (preset !== 'claude-only') expect(byId['axstack-advisor-codex'].notes).toContain('question as the Claude adviser');
     for (const [id, model, effort] of [
       ['axstack-advisor-claude', 'fable', preset === 'codex-only' ? 'xhigh' : 'high'],
-      ['axstack-arena-judge-opus', 'opus', 'xhigh'],
       ['axstack-escalation-fable', 'fable', preset === 'codex-only' ? 'xhigh' : 'high'],
     ]) {
       expect((byId[id]?.modelClass ?? byId[id]?.model)).toBe(preset === 'codex-only' ? null : model);

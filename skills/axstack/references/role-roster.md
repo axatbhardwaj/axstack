@@ -34,9 +34,9 @@ Engineering authors and code reviewers cannot acquire this artifact authority.
   | `claude-only` | `claude/opus` | `axstack-reviewer-secondary` (`claude/sonnet` medium) |
 - `axstack-advisor-codex` (Astra high in mixed/codex-only) and
   `axstack-advisor-claude` (Fable 5.2 high in mixed/claude-only) advise and author candidates;
-  Mixed adds `axstack-arena-candidate-opus` (Opus high, required), `axstack-arena-candidate-neon`
+  Mixed adds `axstack-advisor-neon` (Neon high adviser), `axstack-arena-candidate-opus` (Opus high, required), `axstack-arena-candidate-neon`
   (Neon high) and the report-only Spec planner `axstack-planner-opus` (Opus high).
-  `axstack-escalation-fable` judges round 1; `axstack-arena-judge-opus`/`axstack-arena-judge-astra` judge round 2.
+  `axstack-escalation-fable` judges round 1; `axstack-arena-judge-neon`/`axstack-arena-judge-astra` judge round 2.
   Fable escalation starts at high effort in mixed/claude-only.
   High-stakes/trigger: fresh [contract](contracts.md) session.
   `axstack-auditor` audits; `axstack-checker` reports discrepancies.
@@ -88,7 +88,7 @@ Engineering authors and code reviewers cannot acquire this artifact authority.
   Sol high in mixed, independently on the same bounded brief without
   cross-reading, with driver reconciliation per claim. The `-sol` web seat is
   intentionally absent in both single-provider presets; use the base seat alone.
-- Optional seats: `axstack-arena-candidate-neon`, the Neon readers,
+- Optional seats: `axstack-advisor-neon`, `axstack-arena-candidate-neon`, the Neon readers,
   `axstack-checker`, `axstack-research-code-sol`,
   `axstack-research-web-sol`,
   `axstack-explore-execution-sol`, `axstack-auditor-sol`.

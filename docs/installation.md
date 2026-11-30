@@ -312,9 +312,10 @@ The paired seats run independently on one brief and the driver reconciles
 their findings.
 
 The mixed checker uses the Claude Sonnet class at low effort, resolved from
-saved capabilities. Mixed Neon seats (`axstack-research-web-neon`,
-`axstack-research-code-neon`, `axstack-explore-codebase-neon`, their `-high`
-variants and `axstack-arena-candidate-neon`) bind the exact Antigravity
+saved capabilities. Mixed Neon seats (`axstack-advisor-neon`, `axstack-arena-judge-neon`,
+`axstack-arena-candidate-neon`, `axstack-research-web-neon`,
+`axstack-research-code-neon`, `axstack-explore-codebase-neon`, and their `-high`
+variants) bind the exact Antigravity
 `gemini-4-neon` model with `thought_level` `medium` or `high`, alongside the
 mixed Opus author, planner and arena candidate (`claude-opus-5-5`, high).
 Single-provider presets configure the checker and never ship the mixed-only
@@ -324,7 +325,7 @@ unavailable adviser and round-2 seat remain explicit same-provider
 Align and Spec still hold until both Codex and Claude advisers can return independent
 receipts. Every brainstorm runs a light arena across configured families.
 Use judges only for Rung 2 hard-to-reverse choices: round 1 needs escalation Fable; round 2,
-if invoked, needs Opus and Astra; a required seat that is unavailable
+if invoked, needs Neon and Astra; a required seat that is unavailable
 holds that round. The current chat drives on whatever
 model runs it; no preset carries a driver role. Every other missing, invalid, unsupported, or unavailable role value holds only
 the affected work. Run helper examples below from trusted cwd `/`, resolving

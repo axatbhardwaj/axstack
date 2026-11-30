@@ -40,7 +40,6 @@ const roleIds = [
   'axstack-debug-investigator-4',
   'axstack-arena-judge-astra',
   'axstack-escalation-fable',
-  'axstack-arena-judge-opus',
 ];
 const mixedOnlyIds = [
   'axstack-planner-opus',
@@ -52,6 +51,8 @@ const mixedOnlyIds = [
   'axstack-research-web-neon-high',
   'axstack-explore-codebase-neon',
   'axstack-explore-codebase-neon-high',
+  'axstack-advisor-neon',
+  'axstack-arena-judge-neon',
 ];
 
 const c = (model, effort) => ['codex', model, 'full-access', effort];
@@ -73,9 +74,10 @@ const expected = {
     a('sonnet', 'high'), c('sol', 'high'),
     a('opus', 'medium'), c('sol', 'high'),
     a('sonnet', 'high'), c('sol', 'high'),
-    c('astra', 'xhigh'), a('fable', 'high'), a('opus', 'xhigh'),
+    c('astra', 'xhigh'), a('fable', 'high'),
     a('opus', 'high'), a('opus', 'high'), n('high'),
     n('medium'), n('high'), n('medium'), n('high'), n('medium'), n('high'),
+    n('high'), n('high'),
   ],
   'codex-only': [
     c('astra', 'high'),
@@ -92,7 +94,7 @@ const expected = {
     c('luna', 'xhigh'), c('sol', 'high'),
     c('sol', 'high'), c('sol', 'high'),
     c('sol', 'high'), c('sol', 'high'),
-    c('astra', 'xhigh'), c(null, 'xhigh'), c(null, 'xhigh'),
+    c('astra', 'xhigh'), c(null, 'xhigh'),
   ],
   'claude-only': [
     a(null, 'high'),
@@ -125,7 +127,6 @@ const expected = {
     a('sonnet', 'medium'),
     a(null, 'xhigh'),
     a('fable', 'high'),
-    a('opus', 'xhigh'),
   ],};
 
 // Structural data checks only. They do not execute agents or prove routing behavior.
@@ -266,18 +267,21 @@ test('presets: mixed Neon seats bind plain Neon with medium base readers and hig
   const google = roles.filter(({ provider }) => provider === 'antigravity');
   expect(google.map(({ id }) => id)).toEqual(mixedOnlyIds.filter((id) => id.includes('-neon')));
   for (const role of google) {
-    const effort = role.id.endsWith('-high') || role.id === 'axstack-arena-candidate-neon' ? 'high' : 'medium';
+    const effort = role.id.endsWith('-high')
+      || ['axstack-arena-candidate-neon', 'axstack-advisor-neon', 'axstack-arena-judge-neon'].includes(role.id)
+      ? 'high'
+      : 'medium';
     expect(role, role.id).toMatchObject({ model: 'gemini-4-neon', modeId: 'full-access', thinkingOptionId: effort });
     expect(role.notes, role.id).toMatch(/plain gemini-4-neon/i);
     expect(role.notes, role.id).toMatch(/hold/i);
   }
 });
 
-test('presets: single-provider presets carry no mixed-only seat and no Grok placeholder', () => {
+test('presets: single-provider presets carry no mixed-only seat and no retired placeholder', () => {
   for (const preset of presetNames) {
     const roles = readJson(`profiles/presets/${preset}.json`).roles;
     expect(assessRoleReadiness(roles, preset), preset).toEqual({ ready: true, gaps: [] });
-    for (const id of ['axstack-research-x', 'axstack-arena-candidate-grok']) {
+    for (const id of ['axstack-research-x', 'axstack-arena-candidate-grok', 'axstack-arena-judge-opus']) {
       expect(roles.some((role) => role.id === id), `${preset}: ${id}`).toBe(false);
     }
     expect(roles.some(({ provider }) => provider === 'grok'), preset).toBe(false);

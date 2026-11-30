@@ -26,7 +26,7 @@ const rules = [
     phrase: 'permits only', inverted: 'permits arbitrary advice beyond', equivalent: 'allows only' },
   { name: 'Brainstorm is a separate report-only role scope',
     tests: [/brainstorm (?:permits only|allows only)/i, /candidate.*astra.*fable 5\.2.*opus.*neon/i,
-      /judge.*opus.*fable.*astra/i, /report-only/i, /never.*implementation.*spec approval/i],
+      /judge.*neon.*fable.*astra/i, /report-only/i, /never.*implementation.*spec approval/i],
     phrase: 'permits only', inverted: 'permits arbitrary roles alongside', equivalent: 'allows only' },
   { name: 'Neon readers stay in Research and Scout readers stay out',
     tests: [/research alone\s+adds (?:the )?mixed neon/i, /(?:no|not one) scout reader.*(?:can|may) enter any artifact scope/i],
