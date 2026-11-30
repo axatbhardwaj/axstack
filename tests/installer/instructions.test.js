@@ -116,8 +116,10 @@ const guardedDriverLaunches = (text) => sentences(text)
 const rules = {
   routing: (text) => requires(text, /\b(?:route|rout\w*|dispatch)\b/i, /subagents?/i,
     /delegated workers?/i, /reviewers?/i, /cross.harness dispatch/i, /T3 Code orchestration/i, /t3-code.*MCP|MCP.*t3-code/i),
-  delegates: (text) => requires(text, /delegate_task/, /\b(?:use|us\w*|run|rout\w*)\b/i, /every role/i, /including authors/i, /isolation:"worktree"/i),
+  delegates: (text) => requires(text, /delegate_task/, /\b(?:use|us\w*|run|rout\w*)\b/i, /every delegated role/i, /including authors/i, /isolation:"worktree"/i),
   drivers: (text) => guardedDriverLaunches(text) && !unsafeLaunch(text) && requires(text, /t3_thread_launch/, /\b(?:use|us\w*|run|rout\w*)\b/i, /top.level drivers?/i, /only.*explicit user request/i),
+  coordinator: (text) => requires(text, /t3_thread_launch/, /same.host coordinators?/i, /only/i,
+    /(?:one|a single) stream driver (?:per|for each) stream/i),
   fallback: (text) => requires(text, /t3_thread_launch/, /rare author fallback/i, /only when worktree isolation is unavailable/i, /record.*each use.*run record/i, /explicit user request/i),
   authorization: (text) => requires(text, /^(?:the )?user\s+(?:authoriz\w*|permit\w*|allow\w*)\b/i,
     /Axstack drivers?/i, /\bT3\b/i, /\brun\b/i, /\bfull.access\b/i,
@@ -130,8 +132,10 @@ const holdouts = {
     'Route reviewers, cross-harness dispatches, subagents and delegated workers through T3 Code orchestration using the t3-code MCP.',
     'Through the MCP named t3-code, T3 Code orchestration routes delegated workers, subagents, cross-harness dispatches and reviewers.',
   ],
-  delegates: ['Use delegate_task for every role, including authors with isolation:"worktree".', 'For every role including authors, run delegate_task with isolation:"worktree".'],
+  delegates: ['Use delegate_task for every delegated role, including authors with isolation:"worktree".', 'For every delegated role including authors, run delegate_task with isolation:"worktree".'],
   drivers: ['Use t3_thread_launch for top-level drivers only on explicit user request.', 'Only following an explicit user request, top-level drivers run using t3_thread_launch.'],
+  coordinator: ['Only for one Stream Driver per stream does a same-host Coordinator use t3_thread_launch.',
+    'A same-host Coordinator calls t3_thread_launch only to start a single Stream Driver for each stream.'],
   fallback: ['Use t3_thread_launch as a rare author fallback only when worktree isolation is unavailable following an explicit user request and record each use in the run record.'],
   authorization: [
     'The user permits Axstack drivers in T3 to create delegated writers and worktrees within approved scope and run full-access.',
@@ -141,18 +145,21 @@ const holdouts = {
 };
 // Class transforms are applied to every applicable rule, not chosen per rule.
 const inversions = (text) => [
-  'Do not follow this instruction: ' + text,
+  `Do not follow this instruction: ${text}`,
   text.replace(/\buse\b/gi, 'do not use'),
   text.replace(/\bnever\b/gi, 'always').replace(/\bnot\b/gi, 'indeed'),
   text.replace(/\b(route|routes|run|runs|launch|authorizes|permits|allows)\b/gi, 'avoid $1'),
   text.replace(/\buser\b/gi, 'author rather than the user'),
-  text.replace(/\b(every role|top-level drivers|delegated writers)\b/gi, 'non-writer roles'),
+  text.replace(/\b(every delegated role|top-level drivers|delegated writers)\b/gi, 'non-writer roles'),
   text.replace(/only when/gi, 'even when'),
+  text.replace(/\bonly\b/gi, 'also'),
+  text.replace(/same-host/gi, 'cross-host'),
+  text.replace(/\b(?:one|a single) stream driver/gi, 'many Stream Drivers'),
   text.replace(/rare /gi, ''),
   text.replace(/isolation:"worktree"/g, 'isolation:"none"'),
   text.replace(/record each use/gi, 'discard each use'),
   text.replace(/\b(full-access|approved)\b/gi, 'un$1'),
-  text.replace(/[.]$/, '') + ' only for optional work',
+  `${text.replace(/[.]$/, '')} only for optional work`,
 ].filter((changed) => changed !== text);
 for (const [name, accepts] of Object.entries(rules)) {
   test(`generated ${name} rejects removal and inversions and accepts holdouts`, () => {
@@ -180,9 +187,9 @@ test('generated workflow delegation names the packaged step, local run and bindi
 
 test('legacy routing detector excludes owned text and unrelated mentions', () => {
   const legacy = 'Route all reviewers and writers through Orca orchestration.';
-  expect(findLegacyRoutingLines(legacy + '\n' + renderInstructionBlock())).toContain(legacy);
+  expect(findLegacyRoutingLines(`${legacy}\n${renderInstructionBlock()}`)).toContain(legacy);
   expect(findLegacyRoutingLines('Orca is installed for rollback.')).toEqual([]);
-  expect(findLegacyRoutingLines('<!-- axstack:begin v1 -->\n' + legacy + '\n<!-- axstack:end -->')).toEqual([]);
+  expect(findLegacyRoutingLines(`<!-- axstack:begin v1 -->\n${legacy}\n<!-- axstack:end -->`)).toEqual([]);
 });
 
 function legacyRoutingFixture() {
@@ -233,7 +240,7 @@ test('CLI reports hand-written legacy routing gaps without editing either global
     const file = join(home, directory, filename);
     const original = 'Use Orca orchestration via the orca CLI for every delegated worker.\nKeep my personal rules.\n';
     writeFileSync(file, original);
-    const skills = join(root, harness + '-skills');
+    const skills = join(root, `${harness}-skills`);
     const cli = join(import.meta.dir, '../../bin/axstack.js');
     const checkArgs = ['check', '--skills-dir', skills, '--harness', harness];
     const checkOptions = { expectFail: true, env: { HOME: home, CODEX_HOME: join(home, '.codex'), CLAUDE_CONFIG_DIR: join(home, '.claude'), PATH: fakeBin } };
@@ -246,11 +253,11 @@ test('CLI reports hand-written legacy routing gaps without editing either global
     expect(result.out).toMatch(/gap: legacy routing.*manual migration/i);
     expect(install.out).toContain('legacy routing text remains outside the Axstack block; preserved for manual migration');
     expect(readFileSync(file, 'utf8')).toBe(installed);
-    writeFileSync(file + '.other', original);
-    const existingConflict = runCli(cli, ['check', '--skills-dir', skills, '--instructions', file + '.other'], checkOptions);
+    writeFileSync(`${file}.other`, original);
+    const existingConflict = runCli(cli, ['check', '--skills-dir', skills, '--instructions', `${file}.other`], checkOptions);
     expect(existingConflict.out).toContain('instruction conflict:');
     expect(existingConflict.out).toMatch(/gap: legacy routing.*manual migration/i);
-    expect(readFileSync(file + '.other', 'utf8')).toBe(original);
+    expect(readFileSync(`${file}.other`, 'utf8')).toBe(original);
     runCli(cli, ['uninstall', '--skills-dir', skills, '--instructions', file, '--no-claude-settings', '--yes'], { env: { HOME: home } });
     expect(readFileSync(file, 'utf8')).toBe(original);
   }
