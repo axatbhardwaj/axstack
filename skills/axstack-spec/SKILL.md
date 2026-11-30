@@ -57,7 +57,12 @@ Before drafting, load and follow [Independent delivery](../axstack/references/in
    carries a sketch, include the [design lens](../axstack/references/design-lens.md)
    sketch in the approved revision's `Design` section and its `Usage` line in
    acceptance. First record the driver's
-   independent assessment. For questions, consult advisers only for consequential
+   independent assessment. In repository-backed mixed Spec, before drafting, a non-Opus
+   driver sends the selected design or aligned scope, constraints and open issues to a
+   fresh report-only `axstack-planner-opus`, which returns an implementation sequence,
+   dependencies and verification steps. An Opus driver refines directly. An unavailable
+   planner holds drafting. The draft adopts the plan or records each substantive
+   deviation and its reason. Keep the planner apart from candidate and author sessions. For questions, consult advisers only for consequential
    decisions and disagreements. Never dispatch advisers for every question,
    routine factual clarification or settled preferences.
 
