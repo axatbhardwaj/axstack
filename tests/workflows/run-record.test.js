@@ -163,6 +163,7 @@ test('run-record helpers stay in packaged skills; evidence archival has no runti
     `${root}/skills/axstack/scripts/lane-owner.js`,
     `${root}/skills/axstack/scripts/ledger-reconcile.js`,
     `${root}/skills/axstack/scripts/mermaid-check.js`,
+    `${root}/skills/axstack/scripts/model-binding.js`,
     `${root}/skills/axstack/scripts/mermaid-export.js`,
     `${root}/skills/axstack/scripts/mermaid-figure.js`,
     `${root}/skills/axstack/scripts/sync-default.js`,
