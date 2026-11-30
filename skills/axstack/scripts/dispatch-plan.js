@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { inspectFleetReceipt } from './fleet-receipt.js';
 import { bindFleet } from './fleet-dispatch.js';
 import { canonical } from './fleet-config.js';
@@ -48,6 +48,7 @@ Example: bun dispatch-plan.js --role axstack-author --roles roles.json --capabil
 --help          Show all flags and exit codes
 
 Read-only inputs: reads supplied JSON, spawns adjacent resolve-models.js, writes stdout/stderr.
+Launch-context verification also resolves supplied paths with realpath (metadata reads only).
 Writes only the caller's --out path when supplied; no retained state.
 Results name input paths. Plan output over 4096 bytes requires --out.
 Large verification retains its exit code, prints mismatches and advises --out on stderr.
@@ -78,6 +79,13 @@ Driver intake launches emit environmentId/projectId, delegatedFrom (including ti
 clientRequestId, title and an acceptance-only message from the checked intake plan.
 Driver --verify additionally uses native thread.title/projectId/latestRunId and
 recentRuns from t3_thread_read (runId and nonempty startedAt); missing stays unknown.
+Stream Driver --launch-context verification reads: environmentId, thread (with branch and
+worktreePath), threadConfig {environmentId, result: read-only t3_thread_configure},
+checkoutHead {environmentId, worktreePath, headSha, symbolicBranch}, recentRuns,
+projectWorkspaceRoot (root strategy) and firstRun {runId, status, finalResponse, textTruncated}
+or complete first-run items with hasMore false. Paths compare by realpath on this host.
+It requires one standalone AXSTACK-ACCEPT <expectedStreamKey> <expectedThreadId> line
+and no AXSTACK-HANDBACK.
 Terms report pass/fail/unknown/n/a with evidence; never an authority verdict.
 Exit codes: 0 ok, 1 error, 2 hold (including incomplete read-back).
 `;
@@ -255,6 +263,120 @@ function verify(configuration, provider, model, options, fleet) {
   } : {}) };
 }
 
+const LAUNCH_CONTEXT_FIELDS = ['expectedEnvironmentId', 'expectedThreadId', 'expectedProjectId', 'expectedTitle',
+  'expectedStreamKey', 'expectedFirstRunId'];
+const WORKSPACE_FIELDS = { worktree: ['expectedRepoRoot', 'expectedBranch', 'expectedWorktreePath', 'expectedBaseCommit'],
+  existing_worktree: ['expectedWorktreePath'], root: ['expectedRepoRoot'] };
+
+function launchContext(path) {
+  const lc = readJSON(path);
+  const invalid = (reason) => { throw new Error(`launch-context ${reason}; pass a valid --launch-context <json>`); };
+  if (!lc || typeof lc !== 'object' || Array.isArray(lc)) invalid('must be an object');
+  const required = Object.hasOwn(WORKSPACE_FIELDS, lc.expectedWorkspaceStrategy) ? WORKSPACE_FIELDS[lc.expectedWorkspaceStrategy]
+    : invalid('expectedWorkspaceStrategy must be worktree, existing_worktree or root');
+  for (const field of [...LAUNCH_CONTEXT_FIELDS, ...required]) if (!nonempty(lc[field])) invalid(`requires ${field}`);
+  for (const field of ['expectedWorktreePath', 'expectedRepoRoot', 'expectedBranch', 'expectedBaseRef', 'expectedBaseCommit']) {
+    if (lc[field] !== undefined && !nonempty(lc[field])) invalid(`${field} must be a non-empty string`);
+  }
+  if (lc.expectedBaseCommit !== undefined && !/^[0-9a-f]{40}$/.test(lc.expectedBaseCommit)) invalid('expectedBaseCommit must be 40 hex');
+  if (lc.expectedWorkspaceStrategy === 'worktree' && lc.expectedBranch === lc.expectedBaseRef) {
+    invalid('expectedBranch must differ from expectedBaseRef');
+  }
+  return lc;
+}
+
+const realpath = (path) => {
+  if (!nonempty(path)) return null;
+  try { return realpathSync(path); } catch { return null; }
+};
+
+// The Driver's final first-run response: a firstRun summary or complete native items.
+function firstResponse(reads, runId) {
+  const run = reads.firstRun;
+  if (run !== undefined) {
+    const evidence = { runId: run?.runId, status: run?.status, textTruncated: run?.textTruncated };
+    if (run?.runId !== runId || (run.status !== undefined && run.status !== 'completed')) return { state: 'fail', evidence };
+    const complete = run.status === 'completed' && typeof run.finalResponse === 'string' && run.textTruncated !== true;
+    return { state: complete ? 'pass' : 'unknown', evidence, text: complete ? run.finalResponse : undefined };
+  }
+  if (!Array.isArray(reads.items)) return { state: 'unknown', evidence: null };
+  const last = reads.items.filter((item) => item?.runId === runId).sort((a, b) => a.position - b.position).at(-1);
+  const evidence = { hasMore: reads.hasMore, last: last ? { position: last.position, type: last.type, status: last.status,
+    textTruncated: last.textTruncated, nextTextOffset: last.nextTextOffset } : null };
+  if (reads.hasMore !== false || !last) return { state: 'unknown', evidence };
+  if (last.type !== 'assistant_message') return { state: 'fail', evidence };
+  const complete = last.status === 'completed' && typeof last.text === 'string' && last.textTruncated !== true
+    && last.nextTextOffset == null;
+  return { state: complete ? 'pass' : 'unknown', evidence, text: complete ? last.text : undefined };
+}
+
+// TIR-3: a coordinator's Stream Driver launch verification over saved native reads.
+function verifyLaunch(reads, lc, provider, model, options) {
+  const r = reads ?? {};
+  const t = r.thread ?? {};
+  const terms = [];
+  // Each pair is [matches, observed]; any observed conflict fails, else an unreturned value is unknown.
+  const check = (code, pairs, evidence) => terms.push({ code, evidence: evidence ?? null,
+    state: pairs.some(([ok, seen]) => seen !== undefined && !ok) ? 'fail'
+      : pairs.some(([, seen]) => seen === undefined) ? 'unknown' : 'pass' });
+  const same = (code, expected, observed) => check(code, [[observed === expected, observed]], { expected, observed });
+  same('environment', lc.expectedEnvironmentId, r.environmentId);
+  same('thread-id', lc.expectedThreadId, t.threadId);
+  same('thread-project', lc.expectedProjectId, t.projectId);
+  same('thread-title', lc.expectedTitle, t.title);
+  same('thread-instance', provider, t.providerInstanceId);
+  same('thread-model', model, t.model);
+  same('runtimeMode', 'full-access', t.runtimeMode);
+  const strategy = lc.expectedWorkspaceStrategy;
+  const vcp = realpath(strategy === 'root' ? lc.expectedRepoRoot : lc.expectedWorktreePath);
+  const checkout = realpath(t.worktreePath);
+  check('workspace', strategy === 'root'
+    ? [[t.worktreePath === null, t.worktreePath],
+      [vcp !== null && realpath(r.projectWorkspaceRoot) === vcp, r.projectWorkspaceRoot]]
+    : [[vcp !== null && checkout === vcp && (strategy !== 'worktree' || checkout !== realpath(lc.expectedRepoRoot)), t.worktreePath],
+      ...(strategy === 'worktree' ? [[t.branch === lc.expectedBranch, t.branch]] : [])],
+  { strategy, verifiedCheckoutPath: vcp, worktreePath: t.worktreePath, branch: t.branch,
+    projectWorkspaceRoot: r.projectWorkspaceRoot });
+  if (strategy === 'worktree' || lc.expectedBranch !== undefined || lc.expectedBaseCommit !== undefined) {
+    const head = r.checkoutHead ?? {};
+    check('checkout-head', [[head.environmentId === lc.expectedEnvironmentId, head.environmentId],
+      [vcp !== null && realpath(head.worktreePath) === vcp, head.worktreePath],
+      ...(lc.expectedBranch === undefined ? [] : [[head.symbolicBranch === lc.expectedBranch, head.symbolicBranch]]),
+      ...(lc.expectedBaseCommit === undefined ? [] : [[head.headSha === lc.expectedBaseCommit, head.headSha]])],
+    { expectedBranch: lc.expectedBranch, expectedBaseCommit: lc.expectedBaseCommit, observed: r.checkoutHead });
+  } else terms.push({ code: 'checkout-head', state: 'n/a', evidence: 'no branch or base commit expected' });
+  const config = r.threadConfig ?? {};
+  const selection = config.result?.modelSelection ?? {};
+  check('thread-config', [[config.environmentId === lc.expectedEnvironmentId, config.environmentId],
+    [config.result?.threadId === lc.expectedThreadId, config.result?.threadId],
+    [selection.instanceId === provider, selection.instanceId], [selection.model === model, selection.model],
+    [normalizedOptions(selection.options) === normalizedOptions(options), selection.options]], r.threadConfig);
+  const runs = r.recentRuns;
+  const run = Array.isArray(runs) ? runs.find((v) => v?.runId === lc.expectedFirstRunId) : undefined;
+  check('first-run', Array.isArray(runs) && !run ? [[false, null]]
+    : [[run?.status === 'completed', run?.status], [nonempty(run?.startedAt), run?.startedAt],
+      ...(run?.ordinal === undefined ? [] : [[run.ordinal === 1, run.ordinal]])], run ?? null);
+  // Populated run bindings must match; absent ones fall back to the thread and configure reads above.
+  const bindings = [['providerInstanceId', provider], ['model', model], ['executedModel', model]];
+  check('run-binding', run ? bindings.map(([field, expected]) => [run[field] == null || run[field] === expected, null])
+    : [[false, undefined]], run ? { absent: bindings.filter(([field]) => run[field] == null).map(([field]) => field),
+    conflicts: bindings.filter(([field, expected]) => run[field] != null && run[field] !== expected).map(([field]) => field) } : null);
+  const response = firstResponse(r, lc.expectedFirstRunId);
+  terms.push({ code: 'first-response', state: response.state, evidence: response.evidence });
+  const accept = `AXSTACK-ACCEPT ${lc.expectedStreamKey} ${lc.expectedThreadId}`;
+  const text = response.text;
+  const count = (pattern) => (text?.match(pattern) ?? []).length;
+  const accepts = count(/AXSTACK-ACCEPT/g);
+  const handbacks = count(/AXSTACK-HANDBACK/g);
+  const standalone = text?.split(/\r?\n/).filter((line) => line.trim() === accept).length ?? 0;
+  terms.push({ code: 'accept', evidence: { expected: accept, accepts, standalone, handbacks },
+    state: text === undefined || (!accepts && !handbacks) ? 'unknown'
+      : !handbacks && accepts === 1 && standalone === 1 ? 'pass' : 'fail' });
+  const mismatches = terms.filter((v) => !['pass', 'n/a'].includes(v.state))
+    .map((v) => `${v.code}: ${v.state}; evidence ${JSON.stringify(v.evidence) ?? 'null'}`);
+  return { mismatches, terms };
+}
+
 function plan(argv, io) {
   if (argv.includes('--help')) {
     io.stdout(help);
@@ -306,6 +428,9 @@ function plan(argv, io) {
   }
   const bindingGap = roleBindingGap(role);
   if (bindingGap) hold(`role-binding: ${role.id} ${bindingGap}`);
+  const launchVerify = args['--caller'] === 'coordinator' && isStreamDriver(args['--role']) && args['--verify'];
+  if (launchVerify && !args['--launch-context']) hold('launch-context-required');
+  const lc = launchVerify ? launchContext(args['--launch-context']) : null;
   const modelArgs = typeof role.model === 'string' ? ['--model', role.model]
     : role.modelClass ? ['--class', role.modelClass] : ['--model', String(role.model)];
   const resolved = Bun.spawnSync([process.execPath, `${import.meta.dir}/resolve-models.js`,
@@ -337,7 +462,9 @@ function plan(argv, io) {
   }
   const options = fleet?.options ?? (effortOption ? [effortOption] : []);
   if (args['--verify']) {
-    const verification = verify(readJSON(args['--verify']), providerInstanceId, model, options, fleet);
+    const reads = readJSON(args['--verify']);
+    const verification = lc ? verifyLaunch(reads, lc, providerInstanceId, model, options)
+      : verify(reads, providerInstanceId, model, options, fleet);
     emit(verification);
     return verification.mismatches.length ? 2 : 0;
   }
