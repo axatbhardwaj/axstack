@@ -187,6 +187,7 @@ test('mixed-only Neon and Opus seats are gaps in single-provider presets', () =>
     'axstack-research-code-neon', 'axstack-research-code-neon-high',
     'axstack-research-web-neon', 'axstack-research-web-neon-high',
     'axstack-explore-codebase-neon', 'axstack-explore-codebase-neon-high',
+    'axstack-advisor-neon', 'axstack-arena-judge-neon',
   ]);
 });
 
@@ -234,15 +235,13 @@ test('arena judge seats follow the adviser absence rule per provider preset', ()
   ]);
 });
 
-test('Opus judge is absent only in codex-only readiness', () => {
-  const opus = { ...role('axstack-arena-judge-opus', null), provider: 'codex', thinkingOptionId: 'xhigh' };
-  expect(assessRoleReadiness([opus], 'codex-only')).toEqual({ ready: true, gaps: [] });
-  expect(assessRoleReadiness([{ ...opus, provider: 'claude' }], 'mixed').gaps).toContain(
-    'axstack-arena-judge-opus requires a configured model',
-  );
-  expect(assessRoleReadiness([{ ...opus, provider: 'claude' }], 'claude-only').gaps).toContain(
-    'axstack-arena-judge-opus requires a configured model',
-  );
+test('Opus judge is retired across all presets', () => {
+  const opus = { ...role('axstack-arena-judge-opus', 'claude-opus-5-5'), provider: 'claude', thinkingOptionId: 'xhigh' };
+  for (const preset of ['mixed', 'claude-only', 'codex-only']) {
+    expect(assessRoleReadiness([opus], preset).gaps).toContain(
+      'retired role remains: axstack-arena-judge-opus',
+    );
+  }
 });
 
 test('readiness rejects a null model on a non-intentional row such as an investigator seat', () => {
