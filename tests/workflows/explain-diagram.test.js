@@ -26,7 +26,8 @@ function bindings(sentence) {
   const after = (at) => marks.find((m) => m.at > at)?.kind;
   const leads = (m) => !sentence.slice(0, m.index).trim() || /^unless/i.test(m[0]);
   return {
-    conditional: [...sentence.matchAll(request)].map((m) => ({ kind: leads(m) ? after(m.index) : before(m.index), text: m[0] })),
+    conditional: [...sentence.matchAll(request)].map((m) => ({ kind: leads(m) ? after(m.index) : before(m.index),
+      text: m[0], tail: sentence.slice(m.index + m[0].length) })),
     defaults: [...sentence.matchAll(/\bby default\b|\bdefaults? to\b/gi)].map((m) => /^by/i.test(m[0]) ? before(m.index) : after(m.index)),
   };
 }
@@ -34,19 +35,26 @@ const chatDefault = (sentence) => {
   const { conditional, defaults } = bindings(sentence);
   return !conditional.some(({ kind }) => kind === 'chat') && !defaults.some((kind) => kind !== 'chat');
 };
+// The visual exception is the whole gate: a disjunct such as "or whenever the driver prefers" widens it.
+const narrowVisualGate = ({ text, tail }) => /explicit/i.test(text) && /visual/i.test(text)
+  && !/\b(?:or|whenever|prefers?|also|any)\b/i.test(text) && !/^[\s,]*(?:or|and (?:also|whenever|when|if))\b/i.test(tail);
 const pageOnVisualRequest = (sentence) => {
   const { conditional, defaults } = bindings(sentence);
-  return conditional.some(({ kind, text }) => kind === 'page' && /explicit/i.test(text) && /visual/i.test(text))
+  return conditional.some((gate) => gate.kind === 'page' && narrowVisualGate(gate))
     && !defaults.includes('page') && !conditional.some(({ kind }) => kind === 'chat');
 };
 const pageDefaultFor = (sentence) => {
   const { conditional, defaults } = bindings(sentence);
   return defaults.includes('page') && !conditional.some(({ kind }) => kind === 'page');
 };
+// Every default marker must name standalone HTML alone; "EPUB or standalone HTML" is not an HTML default.
 const htmlDefault = (sentence) => {
-  const { conditional, defaults } = bindings(sentence);
-  return (defaults.includes('html') || /\bunless\b/i.test(sentence))
-    && defaults.every((kind) => kind === 'html') && !conditional.some(({ kind }) => kind === 'html');
+  const markers = [...sentence.matchAll(/\bby default\b|\bdefaults? to\b/gi)];
+  const html = (m) => (/^by/i.test(m[0]) ? /\bstandalone HTML\s*$/i.test(sentence.slice(0, m.index))
+    : /^\s*(?:an? |the )?standalone HTML\b/i.test(sentence.slice(m.index + m[0].length)));
+  const unless = /\b(?:are|is|use|stay|remain)\s+(?:an? )?standalone HTML\b[^;]*\bunless\b/i.test(sentence);
+  return (markers.length ? markers.every(html) : unless) && !/\bor\s+standalone HTML\b|\bstandalone HTML\s+or\b/i.test(sentence)
+    && !bindings(sentence).conditional.some(({ kind }) => kind === 'html');
 };
 // The chat list is closed: anything beyond the named routes widens chat.
 const chatRoutes = [/workflow ceremonies/gi, /diagram-led explanations/gi, /explicit chat requests?/gi,
@@ -56,8 +64,9 @@ const closedChatList = (sentence) => {
   return list !== undefined && !/\w/.test(chatRoutes.reduce((rest, route) => rest.replace(route, ' '), list)
     .replace(/\b(?:an?|the|and|or)\b/gi, ''));
 };
-const ownRoutes = (sentence) => /\b(?:their|existing|current|own)\s+routes\b/i.test(sentence)
-  && !/\b(?:new|different|other|changed)\s+routes\b/i.test(sentence);
+// Both routes and formats stay: any change verb or new target breaks preservation.
+const ownRoutes = (sentence) => /\b(?:keep|retain|preserve)\w*\b.*\b(?:their|existing|current|own)\b.*\broutes\b/i.test(sentence)
+  && /\bformats\b/i.test(sentence) && !/\b(?:new|different|other|replac\w*|chang\w*|swap\w*|drop\w*|alter\w*)\b/i.test(sentence);
 
 // Reviewer probe from PR #789 review r1: same words, chat and page defaults swapped.
 const pageDefault = 'Deliver workflow ceremonies and diagram-led explanations as an inline page by default, with Markdown and native Mermaid fences in chat on request.';
@@ -77,20 +86,26 @@ const rules = [
     /chat/i, 'an inline page', 'Answer diagram-led explanations in chat as prose with native Mermaid fences.', null, null,
     { owns: chatDefault, inversions: [pageDefault] }],
   ['spec readback page on request', explain, [/spec readbacks?/i, /inline (?:T3 )?pages?/i],
-    /only/i, 'by default and also', 'Spec readbacks get an inline page only on an explicit visual request.', null, null,
-    { owns: pageOnVisualRequest, inversions: ['Spec readbacks use inline pages by default, switching to chat only on explicit visual request.'],
+    null, null, 'Spec readbacks get an inline page only on an explicit visual request.', null, null,
+    { owns: pageOnVisualRequest, inversions: ['Spec readbacks use inline pages by default, switching to chat only on explicit visual request.',
+      'Spec readbacks get an inline page by default and also on an explicit visual request.',
+      'Spec readbacks use inline pages only on explicit visual request or whenever the driver prefers.',
+      'Spec readbacks use inline pages on explicit visual request, or whenever the driver prefers.'],
       equivalents: ['If the user explicitly asks for a visual, render the spec readback as an inline T3 page. Otherwise use chat.'] }],
   ['diagram-led content', explain, [/diagram-led/i, /main content/i, /structure/i, /flow/i, /sequence/i, /state/i, /map/i, /prose/i],
     /main content/i, 'incidental detail', 'An explanation is diagram-led when the diagram shows its main content, such as a structure, flow, sequence, state or map, with prose as annotation.'],
   ['preserved Explain routes', explain, [/prototype pages/i, /whiteboard defense/i, /keep|retain/i, /routes/i, /formats/i],
     /keep|retain/i, 'replace', 'Prototype pages and whiteboard defense retain their routes and formats.', null, null,
-    { owns: ownRoutes, inversions: ['Keep prototype pages and whiteboard defense under new routes and formats.'] }],
+    { owns: ownRoutes, inversions: ['Keep prototype pages and whiteboard defense under new routes and formats.',
+      'Keep prototype pages and whiteboard defense on their existing routes and replace their formats.'] }],
   ['inline page default', explain, [/non-diagram layouts/i, /inline page/i, /default/i, /create|make/i],
     /default/i, 'exception', 'Make an inline page by default for non-diagram layouts.', null, null,
     { owns: pageDefaultFor, inversions: ['Create chat answers by default for non-diagram layouts, making an inline page only on request.'] }],
   ['Publish standalone HTML default', explain, [/standalone HTML/i, /Publish articles?/i],
-    /default/i, 'exception', 'Publish articles default to standalone HTML.', null, null,
-    { owns: htmlDefault, inversions: ['Publish articles use PDF by default and standalone HTML by request.'],
+    null, null, 'Publish articles default to standalone HTML.', null, null,
+    { owns: htmlDefault, inversions: ['Publish articles use PDF by default and standalone HTML by request.',
+      'Publish articles default to EPUB or standalone HTML.', 'Publish articles default to standalone HTML or EPUB.',
+      'Publish articles use standalone HTML only on request.'],
       equivalents: ['Publish articles are standalone HTML unless the user requests another format.'] }],
   ['Mermaid routing', explain, [/diagrams/i, /follow|read/i], /follow|read/i, 'ignore',
     'For diagrams, read [Mermaid](references/mermaid.md).', null, 'references/mermaid.md'],
@@ -215,8 +230,11 @@ function check(source, rule) {
   expect(source).toMatch(pattern);
   const rewrite = (replacement) => source.replace(pattern, () => replacement);
   expect(accepts(rule, rewrite('')), `${name}: removal`).toBe(false);
-  expect(matching[0]).toMatch(flip);
-  expect(accepts(rule, rewrite(matching[0].replace(flip, inverse))), `${name}: inversion`).toBe(false);
+  // Probe-driven rows replace the literal token flip with explicit counterexample clauses.
+  if (flip) {
+    expect(matching[0]).toMatch(flip);
+    expect(accepts(rule, rewrite(matching[0].replace(flip, inverse))), `${name}: inversion`).toBe(false);
+  }
   const reworded = rewrite(rewording.replace(/[.!?]$/, ''));
   expect(accepts(rule, reworded), `${name}: equivalent wording`).toBe(true);
   for (const sibling of rules.filter((row) => row[1] === rule[1])) {
