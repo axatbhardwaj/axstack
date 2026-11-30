@@ -8,7 +8,10 @@ import { ANTIGRAVITY_CLAUDE_ROLE_IDS, antigravityEfforts, modelFamily } from './
 
 const fleetFlags = ['--recommendation', '--fleet-input', '--now', '--config-digest'];
 const tierFlags = ['--caller', '--caller-project-id', '--launch-context'];
-const flags = ['--role', '--roles', '--capabilities', '--kind', '--verify', '--out', ...fleetFlags, ...tierFlags];
+const poolFlags = ['--pool', '--attempt-record', '--exhaustion', '--at'];
+const receiptFlags = ['--failover-receipt', '--submission', '--expected-admission-digest'];
+const flags = ['--role', '--roles', '--capabilities', '--kind', '--verify', '--out', ...fleetFlags, ...tierFlags,
+  ...poolFlags, '--dispatch-key', '--environment', '--source-recommendation', ...receiptFlags];
 const nonempty = (value) => typeof value === 'string' && value.trim().length > 0;
 // Tier-1 Stream Driver rows and their only effort (ROL-2 bundle shape).
 const STREAM_DRIVER_EFFORTS = Object.freeze({ 'axstack-stream-driver': 'high', 'axstack-stream-driver-medium': 'medium' });
@@ -18,6 +21,9 @@ const COORDINATOR_TRIAGE_ROLE_IDS = Object.freeze(['axstack-research-requirement
   ...['code', 'web'].flatMap((kind) => ['', '-sol', '-neon', '-neon-high'].map((s) => `axstack-research-${kind}${s}`)),
   ...['', '-terra', '-neon', '-neon-high'].map((s) => `axstack-explore-codebase${s}`),
   'axstack-advisor-codex', 'axstack-advisor-claude', 'axstack-advisor-neon', 'axstack-escalation-fable']);
+// TIR-2: the only seats a coordinator may fail over, and only in repo scope.
+const COORDINATOR_FAILOVER_ROLE_IDS = Object.freeze(['axstack-research-requirements', 'axstack-research-code',
+  'axstack-research-web']);
 const help = `Usage: bun dispatch-plan.js --role <id> --roles <roles.json>
   --capabilities <saved.json> --kind task|launch
   [--verify <native-reads.json>] [--out <report.json>]
@@ -119,9 +125,27 @@ function argumentsFrom(args) {
   for (const flag of ['--role', '--roles', '--capabilities', '--kind']) {
     if (!options[flag]) throw new Error(`expected ${flag}; pass ${flag} <value>`);
   }
-  if (fleetFlags.some((flag) => options[flag])) {
-    for (const flag of fleetFlags) if (!options[flag]) throw new Error(`expected ${flag} for fleet binding`);
+  if (poolFlags.some((flag) => options[flag])) {
+    for (const flag of [...poolFlags, '--dispatch-key']) if (!options[flag]) throw new Error(`expected ${flag} for --pool failover`);
+    if (options['--pool'] !== 'failover') throw new Error('expected --pool failover');
+    if (!/^\d+$/.test(options['--at'])) throw new Error('expected --at <nonnegative integer epoch ms>');
+    for (const flag of ['--verify', ...receiptFlags]) if (options[flag]) throw new Error(`--pool failover excludes ${flag}`);
+  } else {
+    // Failover admission holds partial fleet inputs itself (local-artifact needs them all; repo none).
+    if (fleetFlags.some((flag) => options[flag])) {
+      for (const flag of fleetFlags) if (!options[flag]) throw new Error(`expected ${flag} for fleet binding`);
+    }
+    for (const flag of ['--environment', '--source-recommendation']) {
+      if (options[flag]) throw new Error(`${flag} requires --pool failover`);
+    }
+    if (options['--dispatch-key'] && !options['--failover-receipt']) {
+      throw new Error('--dispatch-key requires --pool failover or --failover-receipt');
+    }
   }
+  if ((options['--submission'] || options['--expected-admission-digest']) && !options['--failover-receipt']) {
+    throw new Error('--submission and --expected-admission-digest require --failover-receipt');
+  }
+  if (options['--failover-receipt'] && !options['--verify']) throw new Error('--failover-receipt requires --verify <reads>');
   if (!['task', 'launch'].includes(options['--kind'])) throw new Error('expected --kind task|launch; pass --kind task or --kind launch');
   const caller = options['--caller'];
   if (caller !== undefined && !['coordinator', 'driver'].includes(caller)) {
@@ -143,6 +167,13 @@ function tierGap(args) {
   if (isStreamDriver(role)) {
     if (kind === 'task') return 'tier-launch-only';
     if (caller !== 'coordinator') return 'tier-coordinator-only';
+  }
+  if (caller === 'coordinator' && (args['--pool'] || args['--failover-receipt'])) {
+    const scopeKind = args['--pool'] ? readJSON(args['--attempt-record'])?.scopeKind
+      : readJSON(args['--failover-receipt'])?.pool?.scopeKind;
+    if (kind !== 'task' || !COORDINATOR_FAILOVER_ROLE_IDS.includes(role) || scopeKind !== 'repo') {
+      return 'tier-coordinator-no-failover';
+    }
   }
   if (caller === 'coordinator') {
     if (kind === 'launch' && (!isStreamDriver(role) || args['--recommendation'])) return 'tier-coordinator-launch';
@@ -606,6 +637,64 @@ export function evaluateFailover(facts, { quotaSignatures = QUOTA_SIGNATURES, pr
       evidence: terms } };
 }
 
+// RES_CL and role resolution: the adjacent resolver against the supplied catalog.
+function resolveRole(args, provider, modelArgs, effort, io) {
+  const resolved = Bun.spawnSync([process.execPath, `${import.meta.dir}/resolve-models.js`,
+    '--provider', provider, '--capabilities', args['--capabilities'], '--effort', effort, ...modelArgs],
+  { stdout: 'pipe', stderr: 'pipe' });
+  if (resolved.stderr.length) io.stderr(resolved.stderr.toString());
+  return resolved.exitCode === 0 ? { resolution: JSON.parse(resolved.stdout.toString()) }
+    : { exitCode: resolved.exitCode === 1 ? 2 : 1 };
+}
+
+const failedTerms = (terms) => terms.filter((t) => !['pass', 'n/a'].includes(t.state))
+  .map((t) => `${t.code}: ${t.state}; evidence ${JSON.stringify(t.evidence) ?? 'null'}`);
+
+// FLV-1.1: admission binds repo host facts or a local-artifact successor recommendation, then FLV-2/3.
+function admitFailover(args, role, resolution, emit) {
+  const ar = readJSON(args['--attempt-record']);
+  if (!['repo', 'local-artifact'].includes(ar?.scopeKind)) {
+    throw new Error('attempt-record scopeKind must be repo or local-artifact; pass a valid --attempt-record');
+  }
+  const capabilitiesText = readFileSync(args['--capabilities'], 'utf8');
+  const facts = { role, dispatchKey: args['--dispatch-key'], at: Number(args['--at']), attemptRecord: ar,
+    exhaustion: readJSON(args['--exhaustion']), catalog: JSON.parse(capabilitiesText),
+    capabilitiesDigest: sha256(capabilitiesText), resolution };
+  const fleetInputs = [...fleetFlags, '--source-recommendation'].filter((flag) => args[flag]);
+  let fleet;
+  if (ar.scopeKind === 'repo') {
+    if (fleetInputs.length) hold('repo-mode-no-fleet-inputs');
+    if (!args['--environment']) hold('environment-required');
+    facts.environment = readJSON(args['--environment']);
+  } else {
+    if (fleetInputs.length !== fleetFlags.length + 1) hold('artifact-failover-inputs-required');
+    if (!/^\d+$/.test(args['--now'])) throw new Error('evaluation-time');
+    const sourceText = readFileSync(args['--source-recommendation'], 'utf8');
+    if (sha256(sourceText) !== ar.sourceRecommendationDigest) hold('source-recommendation-digest');
+    const recommendationJSON = readFileSync(args['--recommendation'], 'utf8');
+    const recommendation = JSON.parse(recommendationJSON);
+    const input = readJSON(args['--fleet-input']);
+    fleet = bindFleet(input, recommendation, args['--config-digest'], Number(args['--now']), capabilitiesText,
+      resolution, false, role.id, 'task');
+    if (!isArtifact(recommendation.request)) hold('artifact-scope-required');
+    if (recommendation.selected?.environmentId !== recommendation.originEnvironmentId) hold('artifact-failover-local-only');
+    facts.environment = input.nativeDestination?.environment?.value;
+    if (args['--environment'] && canonical(readJSON(args['--environment'])) !== canonical(facts.environment)) {
+      hold('environment-mismatch');
+    }
+    facts.artifact = { sourceRecommendation: JSON.parse(sourceText), recommendation,
+      recommendationDigest: sha256(recommendationJSON) };
+  }
+  const { terms, target, pool } = evaluateFailover(facts);
+  if (!pool) {
+    emit({ mismatches: failedTerms(terms), terms });
+    return 2;
+  }
+  emit({ target, runtimeMode: 'full-access', pool,
+    ...(fleet ? { artifactScope: fleet.artifactScope, isolation: fleet.isolation, fleetBinding: fleet.fleetBinding } : {}) });
+  return 0;
+}
+
 function plan(argv, io) {
   if (argv.includes('--help')) {
     io.stdout(help);
@@ -640,6 +729,8 @@ function plan(argv, io) {
   };
   const tier = tierGap(args);
   if (tier) hold(tier);
+  const failover = Boolean(args['--pool'] || args['--failover-receipt']);
+  if (failover && args['--kind'] !== 'task') hold('failover-task-only');
   const snapshot = readJSON(args['--roles']);
   if (snapshot?.version !== 1 || !Array.isArray(snapshot.roles)) {
     throw new Error('roles snapshot must have version 1 and a roles array; pass --roles <valid roles.json>');
@@ -657,17 +748,20 @@ function plan(argv, io) {
   }
   const bindingGap = roleBindingGap(role);
   if (bindingGap) hold(`role-binding: ${role.id} ${bindingGap}`);
+  if (failover) {
+    // FLV-3: the successor resolves on claudeAgent at the seat's own model and effort, never a class.
+    const successor = resolveRole(args, 'claude', ['--model', String(role.model)], role.thinkingOptionId, io);
+    if (!successor.resolution) return successor.exitCode;
+    return admitFailover(args, role, successor.resolution, emit);
+  }
   const launchVerify = args['--caller'] === 'coordinator' && isStreamDriver(args['--role']) && args['--verify'];
   if (launchVerify && !args['--launch-context']) hold('launch-context-required');
   const lc = launchVerify ? launchContext(args['--launch-context']) : null;
   const modelArgs = typeof role.model === 'string' ? ['--model', role.model]
     : role.modelClass ? ['--class', role.modelClass] : ['--model', String(role.model)];
-  const resolved = Bun.spawnSync([process.execPath, `${import.meta.dir}/resolve-models.js`,
-    '--provider', role.provider, '--capabilities', args['--capabilities'],
-    '--effort', role.thinkingOptionId, ...modelArgs], { stdout: 'pipe', stderr: 'pipe' });
-  if (resolved.stderr.length) io.stderr(resolved.stderr.toString());
-  if (resolved.exitCode !== 0) return resolved.exitCode === 1 ? 2 : 1;
-  const resolution = JSON.parse(resolved.stdout.toString());
+  const resolved = resolveRole(args, role.provider, modelArgs, role.thinkingOptionId, io);
+  if (!resolved.resolution) return resolved.exitCode;
+  const { resolution } = resolved;
   const { model, effortOption, providerInstanceId } = resolution;
   // TIR-1: repo-only; fleet tasks bind destination facts through fleet-dispatch.js instead.
   if (args['--kind'] === 'task' && role.provider === 'antigravity' && !args['--recommendation']) {
