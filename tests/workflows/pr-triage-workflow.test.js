@@ -26,7 +26,7 @@ async function fixture(repositories, {
   const skills = `${root}/skills`;
   for (const directory of [work, `${base}/userdata`, `${skills}/scripts`]) mkdirSync(directory, { recursive: true });
   copyFileSync(`${skill}/workflows/bundles/${identity.replace('@', '-v')}.mjs`, `${work}/triage.mjs`);
-  for (const script of ['pr-triage-binding.js', 'resolve-models.js', 't3-workflow-read.js']) {
+  for (const script of ['model-binding.js', 'pr-triage-binding.js', 'resolve-models.js', 't3-workflow-read.js']) {
     copyFileSync(`${skill}/scripts/${script}`, `${skills}/scripts/${script}`);
   }
   mkdirSync(`${skills}/references`);

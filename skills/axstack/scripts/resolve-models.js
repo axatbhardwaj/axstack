@@ -1,9 +1,8 @@
 import { readFileSync } from 'node:fs';
+import { ANTIGRAVITY_BINDINGS, antigravityEfforts, modelFamily } from './model-binding.js';
 
 const bindings = { codex: 'codex', claude: 'claudeAgent', grok: 'grok', antigravity: 'antigravity' };
 const effortIds = { codex: 'reasoningEffort', claude: 'effort', grok: 'reasoningEffort', antigravity: 'thought_level' };
-// Every Axstack Google binding is plain Neon at medium or high; nothing else is eligible.
-const NEON = Object.freeze({ model: 'gemini-4-neon', efforts: ['medium', 'high'] });
 const nonempty = (value) => typeof value === 'string' && value.trim().length > 0;
 const optionValues = (option) => option.values ?? option.options?.map((value) => value.id);
 
@@ -92,22 +91,28 @@ function modelFrom(models, options) {
 export function resolveModel(catalog, options) {
   const { provider, effort } = options;
   if (!Object.hasOwn(bindings, provider)) throw new Error(`unknown provider ${provider}`);
-  if (provider === 'antigravity' && (options.class || options.model !== NEON.model)) {
-    throw new Error(`antigravity accepts only the exact ${NEON.model} pin with no class`);
+  // Antigravity binds only the exact pinned models, never a class.
+  const antigravity = provider === 'antigravity' ? antigravityEfforts(options.model) : null;
+  if (provider === 'antigravity' && (options.class || !antigravity)) {
+    throw new Error(`antigravity accepts only the exact ${Object.keys(ANTIGRAVITY_BINDINGS).join(', ')} pins with no class`);
   }
   const instance = providerFrom(catalog, provider);
   const model = modelFrom(instance.models, options);
+  if (instance.models.filter(({ id }) => id === model.id).length !== 1) {
+    throw new Error(`duplicate model ${model.id} in provider instance ${instance.providerInstanceId}`);
+  }
   if ((options.class === 'terra' || /^gpt-\d+(?:\.\d+)*-terra$/.test(model.id)) && effort !== 'high') {
     throw new Error('Terra requires exactly high effort');
   }
   const effortOptions = (model.options ?? []).filter((option) => option.id === effortIds[provider]);
   if (effortOptions.length !== 1 || !optionValues(effortOptions[0])?.includes(effort)
     || (provider === 'grok' && effort === 'max')
-    || (provider === 'antigravity' && !NEON.efforts.includes(effort))) {
+    || (antigravity && !antigravity.includes(effort))) {
     throw new Error(`unsupported effort ${effort} for ${provider}/${model.id}`);
   }
   const effortOption = { id: effortOptions[0].id, value: effort };
-  return { provider, providerInstanceId: instance.providerInstanceId, model: model.id, effortOption };
+  return { provider, providerInstanceId: instance.providerInstanceId, model: model.id,
+    family: modelFamily(model.id), effortOption };
 }
 
 if (import.meta.main) {
