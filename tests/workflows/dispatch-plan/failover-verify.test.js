@@ -4,6 +4,7 @@ import { expect, test } from 'bun:test';
 import { writeFileSync } from 'node:fs';
 import * as dispatchPlan from '../../../skills/axstack/scripts/dispatch-plan.js';
 import { artifactFailover, HOUR, report, repoFailover, sha } from './failover-fixture.js';
+import { NOW } from '../fleet-route-fixture.js';
 import { held } from './io-fixture.js';
 
 const evaluate = (facts, options) => dispatchPlan.evaluateFailover(facts, options);
@@ -224,3 +225,77 @@ test('a selected T3 version other than the native destination and pool holds', (
   f.input.nativeDestination.environment.value.serverVersion = '0.1.13';
   holds(s.verify(), 'version-parity: fail');
 });
+
+// Round-1 repairs (H2, M2, M4): one unambiguous successor run, agreeing clocks and every option map.
+test('duplicate contradictory successor run rows hold repo split verification', () => {
+  const f = repoFailover();
+  const s = f.successor(evaluate);
+  s.reads.recentRuns.push({ ...s.reads.recentRuns[0], executedModel: 'claude-opus-5-5' });
+  holds(s.verify(), 'submission-identity: fail');
+});
+
+test('duplicate identical successor run rows still hold (never pick the first)', () => {
+  const f = repoFailover();
+  const s = f.successor(evaluate);
+  s.reads.recentRuns.push({ ...s.reads.recentRuns[0] });
+  holds(s.verify(), 'submission-identity: fail');
+});
+
+test.each([
+  ['a native requestedAt after the deadline behind an in-window requestedAtMs', (f, run) => { run.requestedAt = new Date(f.nfm + HOUR + 1).toISOString(); run.requestedAtMs = f.nfm + 1000; }, false],
+  ['an in-window requestedAt beside a later requestedAtMs', (f, run) => { run.requestedAt = new Date(f.nfm + 1000).toISOString(); run.requestedAtMs = f.nfm + 2000; }, false],
+  ['an unparseable requestedAt beside a valid requestedAtMs', (f, run) => { run.requestedAt = 'not-a-time'; run.requestedAtMs = f.nfm + 1000; }, false],
+  ['agreeing requestedAt and requestedAtMs', (f, run) => { run.requestedAt = new Date(f.nfm + 1000).toISOString(); run.requestedAtMs = f.nfm + 1000; }, true],
+])('first-send clock: %s', (_, change, ok) => {
+  const f = repoFailover();
+  const s = f.successor(evaluate);
+  change(f, s.reads.recentRuns[0]);
+  if (ok) matched(s.verify());
+  else holds(s.verify(), 'first-send-deadline: fail');
+});
+
+test('duplicate contradictory receipt run rows hold local-artifact promotion', () => {
+  const f = artifactFailover();
+  const s = f.successor(evaluate);
+  const runs = s.receipt.fleetReceipt.thread.value.recentRuns;
+  runs.push({ ...runs[0], executedModel: 'claude-opus-5-5' });
+  holds(s.verify(), 'receipt-run: fail');
+});
+
+test('a receipt thread option map with an extra fastMode holds local-artifact promotion', () => {
+  const f = artifactFailover();
+  const s = f.successor(evaluate);
+  s.receipt.fleetReceipt.thread.value.thread.options = [{ id: 'effort', value: 'high' }, { id: 'fastMode', value: false }];
+  holds(s.verify(), 'receipt-effective: fail');
+});
+
+test('a top-level thread option map with duplicate effort entries holds repo split verification', () => {
+  const f = repoFailover();
+  const s = f.successor(evaluate);
+  s.reads.thread.options = [{ id: 'effort', value: 'high' }, { id: 'effort', value: 'low' }];
+  holds(s.verify(), 'options: fail');
+});
+
+test('repo split verification holds a lone fleet flag before generic parsing', () => {
+  const f = repoFailover();
+  held(f.successor(evaluate).verify(['--recommendation', f.save('r', {})]), 'repo-mode-no-fleet-inputs');
+});
+
+test.each(['--fleet-input', '--recommendation', '--now', '--config-digest'])(
+  'local-artifact split verification holds when only %s is stripped', (flag) => {
+    const f = artifactFailover();
+    const s = f.successor(evaluate);
+    const fleet = { '--fleet-input': f.save('input', f.input), '--recommendation': `${f.dir}/successor.json`,
+      '--now': String(NOW + 10 * HOUR), '--config-digest': f.input.configDigest };
+    delete fleet[flag];
+    held(s.verify({ fleet: false, extra: Object.entries(fleet).flat() }), 'artifact-failover-inputs-required');
+  });
+
+test.each(['axstack-stream-driver', 'axstack-stream-driver-medium'])(
+  'a coordinator failover verification for Stream Driver %s holds tier-coordinator-no-failover', (id) => {
+    const f = repoFailover();
+    const s = f.successor(evaluate);
+    held(f.run(id, 'task', ['--verify', f.save('reads', s.reads), '--failover-receipt', s.admission.path,
+      '--submission', f.save('submission', s.submission), '--dispatch-key', f.dk, '--caller', 'coordinator']),
+    'tier-coordinator-no-failover');
+  });
