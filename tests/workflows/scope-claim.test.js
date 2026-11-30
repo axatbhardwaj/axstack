@@ -54,6 +54,8 @@ function repo(url = 'https://github.com/acme/widget.git', { anchorsFile } = {}) 
     git(dir, 'worktree', 'add', '-q', '-b', branch, path, at);
     return path;
   };
+  const slots = {};
+  x.slot = (name) => { slots[name] ??= x.wt(`slot-${name}`, `slot/${name}`); return slots[name]; };
   return x;
 }
 const anchors = (x) => JSON.parse(readFileSync(x.af, 'utf8'));
@@ -230,7 +232,7 @@ test('retired set: replay release, fresh generation and post-RJ pre-unlink crash
   const x = repo();
   ok(x.anchor());
   const acq = (claim, gen) => x.sc('acquire', '--repository-id', 'acme/widget', '--claim-id', claim, '--generation', String(gen),
-    '--owner-thread-id', DRV, '--issues', `${claim}${gen}`);
+    '--owner-thread-id', DRV, '--checkout-path', x.slot(claim), '--issues', `${claim}${gen}`);
   const rel = (claim, gen) => x.sc('release', '--claim-id', claim, '--generation', String(gen), '--owner-thread-id', DRV, '--full');
   ok(acq('A', 1));
   hold(acq('A', 2), 'slot');
@@ -266,7 +268,7 @@ test('symlinked store, claims dir, retired set or admission lock hold with no wr
     const moved = `${tmp}/moved-${n}`;
     Bun.spawnSync(['mv', path, moved]);
     symlinkSync(moved, path);
-    hold(x.acquire('c1', '--owner-thread-id', DRV, '--issues', '1'));
+    hold(x.acquire('c1', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--issues', '1'));
     expect(existsSync(`${moved}/claims/c1.json`) || existsSync(`${moved}/c1.json`)).toBe(false);
   }
 });
@@ -280,10 +282,10 @@ const dfd = walkAt(process.argv[2], ['axstack', 'claims'], false);
 klock(dfd, 'admission.lock', () => { console.log('locked'); Bun.sleepSync(60000); });`);
   const child = Bun.spawn([process.execPath, '--no-env-file', holder, x.C], { cwd: tmp, stdout: 'pipe' });
   expect(new TextDecoder().decode((await child.stdout.getReader().read()).value)).toContain('locked');
-  hold(x.acquire('c1', '--owner-thread-id', DRV, '--issues', '1'), 'busy');
+  hold(x.acquire('c1', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--issues', '1'), 'busy');
   child.kill('SIGKILL');
   await child.exited;
-  ok(x.acquire('c1', '--owner-thread-id', DRV, '--issues', '1'));
+  ok(x.acquire('c1', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--issues', '1'));
   expect(readdirSync(x.S)).toContain('admission.lock');
 });
 
@@ -334,7 +336,7 @@ test('Driver check: initial-start pins, resume branches and discovery', () => {
   ok(x.sc('check', '--claim-id', 'none', '--generation', '1', '--owner', DRV, '--checkout-path', wtNone));
   git(wtNone, 'switch', '-q', 'feat/s-none');
   hold(x.sc('check', '--claim-id', 'none', '--generation', '1', '--owner', DRV, '--checkout-path', wtNone));
-  ok(x.acquire('other', '--owner-thread-id', 'driver-3', '--branches', 'feat/s-none', '--issues', '5'));
+  ok(x.acquire('other', '--owner-thread-id', 'driver-3', '--checkout-path', x.wt('other', 'feat/other3'), '--branches', 'feat/s-none', '--issues', '5'));
   hold(x.sc('check', '--claim-id', 'missing', '--generation', '1', '--owner', DRV, '--checkout-path', wtNone));
   hold(x.sc('check', '--claim-id', 'none', '--generation', '1', '--checkout-path', wtNone));
 });
@@ -457,7 +459,9 @@ test('delegated two-turn fence: proof, unbound hold, bound retry, switch, repair
   ok(rel('--full'));
   ok(rel('--full'));
   hold(exp('--paths', 'src/a'));
-  ok(x.sc('acquire', '--claim-id', 'c1', '--generation', '2', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--paths', 'src/a'));
+  // acquire requires the explicit repository identity (usage error, no write).
+  expect(x.sc('acquire', '--claim-id', 'c1', '--generation', '2', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--paths', 'src/a').code).toBe(1);
+  ok(x.sc('acquire', '--repository-id', 'acme/widget', '--claim-id', 'c1', '--generation', '2', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--paths', 'src/a'));
 });
 
 test('launched author: accept, enroll, authorize, bind and WC(pinnedSha) without a T1 proof turn', () => {
@@ -650,18 +654,163 @@ test('pre-accept and stale releases append the retired set first and replay idem
   const x = repo();
   ok(x.anchor());
   ok(x.acquire('r1', '--coordinator-thread-id', 'crd', '--issues', '1'));
-  hold(x.sc('release', '--claim-id', 'r1', '--generation', '1', '--coordinator-thread-id', 'other', '--pre-accept'));
-  ok(x.sc('release', '--claim-id', 'r1', '--generation', '1', '--coordinator-thread-id', 'crd', '--pre-accept'));
-  ok(x.sc('release', '--claim-id', 'r1', '--generation', '1', '--coordinator-thread-id', 'crd', '--pre-accept'));
+  const preAccept = (claim, crd, receipt) => x.sc('release', '--claim-id', claim, '--generation', '1', '--coordinator-thread-id', crd,
+    '--pre-accept', ...(receipt ? ['--pre-accept-receipt', JSON.stringify(receipt)] : []));
+  const nonSubmission = { basis: 'non-submission', evidence: 'launch CRID stream:crd:s:g1 never submitted', ambiguousSends: false };
+  hold(preAccept('r1', 'other', nonSubmission));
+  // The reconciliation gate: no receipt, an ambiguous queued send, an empty thread list or a partial handback all hold.
+  hold(preAccept('r1', 'crd'), 'receipt');
+  hold(preAccept('r1', 'crd', { ...nonSubmission, ambiguousSends: true }), 'ambiguous');
+  hold(preAccept('r1', 'crd', { basis: 'empty-thread-list', evidence: 't3_thread_list returned []', ambiguousSends: false }));
+  hold(preAccept('r1', 'crd', { basis: 'first-run-handback', evidence: 'AXSTACK-HANDBACK', ambiguousSends: false }));
+  hold(preAccept('r1', 'crd', { ...nonSubmission, evidence: '' }));
+  ok(preAccept('r1', 'crd', nonSubmission));
+  ok(preAccept('r1', 'crd', nonSubmission));
   expect(existsSync(`${x.S}/claims/r1.json`)).toBe(false);
-  ok(x.acquire('a1', '--owner-thread-id', DRV, '--issues', '2'));
-  hold(x.sc('release', '--claim-id', 'a1', '--generation', '1', '--coordinator-thread-id', 'crd', '--pre-accept'));
+  ok(x.acquire('r2', '--coordinator-thread-id', 'crd', '--issues', '4'));
+  ok(preAccept('r2', 'crd', { basis: 'first-run-handback', evidence: 'driver handed back before accept', handbackItemId: 'item-9',
+    firstRunId: 'run-1', ambiguousSends: false }));
+  ok(x.acquire('a1', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--issues', '2'));
+  hold(preAccept('a1', 'crd', nonSubmission));
   hold(x.sc('release', '--stale', 'a1', '1', '--confirm-no-live-writer'));
   ok(x.sc('release', '--stale', 'a1', '1', '--confirm-no-live-writer', '--confirm-no-retained-authors'));
   ok(x.sc('release', '--stale', 'a1', '1', '--confirm-no-live-writer', '--confirm-no-retained-authors'));
-  expect(x.retired().map((e) => e.claimId)).toEqual(['r1', 'a1']);
+  expect(x.retired().map((e) => e.claimId)).toEqual(['r1', 'r2', 'a1']);
   // Crash before the RJ write leaves the claim live; a retry completes.
-  ok(x.acquire('a2', '--owner-thread-id', DRV, '--issues', '3'));
+  ok(x.acquire('a2', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--issues', '3'));
   ok(x.sc('release', '--claim-id', 'a2', '--generation', '1', '--owner-thread-id', DRV, '--full'));
   expect(readdirSync(`${x.S}/claims`)).toEqual([]);
+});
+
+// ---- Round-1 review repairs ------------------------------------------------------------------
+test('H1: anchors-file parents with symlinked, trailing-slash or non-canonical components hold with no writes', () => {
+  const x = repo();
+  const real = mkdtempSync(`${tmp}/real-anchors-`);
+  mkdirSync(`${real}/inner`);
+  const link = `${tmp}/anchors-link-${n}`;
+  symlinkSync(real, link);
+  for (const file of [`${link}/repo-anchors.json`, `${link}/inner/repo-anchors.json`, `${real}//repo-anchors.json`,
+    `${real}/./repo-anchors.json`, `${real}/inner/../repo-anchors.json`]) {
+    x.af = file;
+    hold(x.anchor());
+  }
+  expect([readdirSync(real), readdirSync(`${real}/inner`)]).toEqual([['inner'], []]);
+  expect(existsSync(x.S)).toBe(false);
+});
+
+test('H2: content writes through an in-scope symlink re-check the resolved target for nested repositories and Git metadata', () => {
+  const x = repo();
+  ok(x.anchor());
+  ok(x.acquire('c1', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--repo-wide', '--branches', 'feat/rw'));
+  const w = x.wt('rw', 'feat/rw');
+  const exp = (...args) => x.sc('expand', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', DRV, ...args);
+  ok(exp('--add-author-checkout', w, '--attempt-key', 'k', '--thread-id', 't', '--proof-run-id', 'p', '--branch', 'feat/rw',
+    '--base-commit', x.base, '--repo-wide'));
+  ok(exp('--authorize-author-turn', 'k', '--thread-id', 't', '--turn-key', 'tk'));
+  ok(exp('--bind-author-run', 'k', '--thread-id', 't', '--turn-key', 'tk', '--run-id', 'R'));
+  mkdirSync(`${w}/nested`);
+  git(`${w}/nested`, 'init', '-qb', 'main');
+  writeFileSync(`${w}/nested/tracked.txt`, 't\n');
+  symlinkSync('../../nested/tracked.txt', `${w}/src/a/ln`);
+  mkdirSync(`${w}/src/a/fakegit`);
+  writeFileSync(`${w}/src/a/fakegit/config`, 'c\n');
+  const wc = (...paths) => x.sc('check', '--claim-id', 'c1', '--generation', '1', '--owner', DRV, '--writer-checkout', w,
+    '--expected-writer-checkout', w, '--attempt-key', 'k', '--thread-id', 't', '--turn-key', 'tk', '--run-id', 'R',
+    '--writer-branch', 'feat/rw', '--writer-head', x.base, '--paths', ...paths);
+  hold(wc('nested/tracked.txt'), 'nested-repo');
+  hold(wc('src/a/ln'), 'nested-repo');
+  ok(wc('src/a/x'));
+});
+
+test('H2: Git tree lookups use literal pathspecs so a gitlink named like pathspec magic still holds', () => {
+  const x = repo();
+  const sub = git(x.dir, 'rev-parse', 'HEAD');
+  git(x.dir, 'update-index', '--add', '--cacheinfo', `160000,${sub},:(literal)mod`);
+  git(x.dir, 'commit', '-qm', 'magic gitlink');
+  const tip = git(x.dir, 'rev-parse', 'HEAD');
+  ok(x.anchor());
+  hold(x.acquire('m1', '--coordinator-thread-id', 'crd', '--base-commit', tip, '--paths', ':(literal)mod/x'), '160000');
+});
+
+test('H3: a same-store --replace-anchor never bypasses a pending move to another store', () => {
+  const af = `${mkdtempSync(`${tmp}/anchors-`)}/repo-anchors.json`;
+  const a = repo(undefined, { anchorsFile: af });
+  const b = repo(undefined, { anchorsFile: af });
+  ok(a.anchor());
+  const ra = anchors(a);
+  ra['github.com/acme/widget'].pendingReplace = { environmentId: 'env-1', canonicalCommonDir: b.C };
+  writeFileSync(af, JSON.stringify(ra));
+  const before = readFileSync(af, 'utf8');
+  hold(a.anchor('--replace-anchor'), 'pendingReplace');
+  hold(a.anchor(), 'non-canonical');
+  expect(readFileSync(af, 'utf8')).toBe(before);
+  ok(b.anchor('--replace-anchor'));
+  expect(anchors(a)['github.com/acme/widget']).toEqual({ environmentId: 'env-1', canonicalCommonDir: b.C });
+});
+
+test('H4: one Git common dir never serves claims or tombstones for a second repository key', () => {
+  const x = repo();
+  ok(x.anchor());
+  ok(x.acquire('a1', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--issues', '1'));
+  git(x.dir, 'remote', 'set-url', 'origin', 'https://github.com/acme/other.git');
+  hold(x.sc('anchor', '--repository-id', 'acme/other'), 'another repository');
+  hold(x.sc('check', '--claim-id', 'a1', '--generation', '1', '--owner', DRV, '--checkout-path', x.dir));
+  git(x.dir, 'remote', 'set-url', 'origin', 'https://github.com/acme/widget.git');
+  ok(x.sc('release', '--claim-id', 'a1', '--generation', '1', '--owner-thread-id', DRV, '--full'));
+  git(x.dir, 'remote', 'set-url', 'origin', 'https://github.com/acme/other.git');
+  hold(x.sc('anchor', '--repository-id', 'acme/other'), 'another repository');
+  // A foreign tombstone or claim planted in the anchored store holds every reader.
+  git(x.dir, 'remote', 'set-url', 'origin', 'https://github.com/acme/widget.git');
+  writeFileSync(`${x.S}/retired.json`, JSON.stringify([...x.retired(), { claimId: 'z', generation: 1, repositoryId: 'github.com/acme/other' }]));
+  hold(x.acquire('b1', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--issues', '2'), 'another repository');
+  writeFileSync(`${x.S}/retired.json`, JSON.stringify(x.retired().filter((e) => e.claimId !== 'z')));
+  ok(x.acquire('b1', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--issues', '2'));
+  const foreign = { ...x.claim('b1'), claimId: 'f1' };
+  foreign.scopeRef = { ...foreign.scopeRef, repositoryId: 'github.com/acme/other', checkoutPath: null, issues: ['9'] };
+  writeFileSync(`${x.S}/claims/f1.json`, JSON.stringify(foreign));
+  hold(x.sc('check', '--claim-id', 'b1', '--generation', '1', '--owner', DRV, '--checkout-path', x.dir), 'another repository');
+  rmSync(`${x.S}/claims/f1.json`);
+  ok(x.sc('check', '--claim-id', 'b1', '--generation', '1', '--owner', DRV, '--checkout-path', x.dir));
+  // acquire requires the explicit repository identity.
+  expect(x.sc('acquire', '--claim-id', 'b2', '--generation', '1', '--owner-thread-id', DRV, '--checkout-path', x.wt('b2', 'feat/b2'),
+    '--issues', '3').code).toBe(1);
+});
+
+test('M3: a direct Driver claim needs a canonical checkout; only Coordinator reservations start without one', () => {
+  const x = repo();
+  ok(x.anchor());
+  hold(x.acquire('d1', '--owner-thread-id', DRV, '--issues', '1'), 'checkout');
+  expect(existsSync(`${x.S}/claims/d1.json`)).toBe(false);
+  ok(x.acquire('r1', '--coordinator-thread-id', 'crd', '--issues', '1'));
+  expect(x.claim('r1').scopeRef.checkoutPath).toBe(null);
+});
+
+test('M5: newline checkout paths are refused at enrollment and unreadable checkouts are never treated as absent', () => {
+  const { x, exp, author } = fence();
+  const odd = `${tmp}/wt-${n}-new\nline`;
+  git(x.dir, 'worktree', 'add', '-q', '-b', 'feat/a2', odd, x.base);
+  hold(exp('--add-author-checkout', odd, '--attempt-key', 'k2', '--thread-id', 't2', '--proof-run-id', 'p2', '--branch', 'feat/a2',
+    '--base-commit', x.base, '--paths', 'src/b'), 'control');
+  const parent = `${tmp}/locked-${n}`;
+  mkdirSync(parent);
+  const a1 = `${parent}/a1`;
+  git(x.dir, 'worktree', 'add', '-q', '-b', 'feat/a1', a1, x.base);
+  ok(exp('--add-author-checkout', a1, '--attempt-key', 'k1', '--thread-id', 't1', '--proof-run-id', 'p1', '--branch', 'feat/a1',
+    '--base-commit', x.base, '--paths', 'src/a'));
+  void author;
+  chmodSync(parent, 0o000);
+  try {
+    hold(x.sc('release', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', DRV, '--drop-author-checkout', a1,
+      '--drop-reason', 'prototype', '--attempt-key', 'k1', '--thread-id', 't1', '--proof-run-id', 'p1'));
+  } finally { chmodSync(parent, 0o700); }
+  expect(x.claim('c1').scopeRef.authorCheckouts.map((a) => a.attemptKey)).toEqual(['k1']);
+});
+
+test('M7: --help is honored only in flag position', () => {
+  const x = repo();
+  ok(x.anchor());
+  const r = x.sc('check', '--claim-id', '--help', '--generation', '1', '--owner', DRV, '--checkout-path', x.dir);
+  expect(r.code).toBe(2);
+  expect(r.text).not.toContain('Usage:');
+  expect(run('acquire', '--help').text).toContain('Usage:');
 });
