@@ -62,7 +62,7 @@ const TMP = /^\..+\.\d+\.[^.]+\.tmp$/;
 const AL = 'admission.lock';
 const RJ = 'retired.json';
 const ser = (v) => `${JSON.stringify(v, null, 2)}\n`;
-const canon = (v) => JSON.stringify(v, (k, x) => (isObj(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
+const canon = (v) => JSON.stringify(v, (_key, x) => (isObj(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
 const uniqSorted = (list) => [...new Set(list)].sort();
 
 const BOOL = ['--replace-anchor', '--repo-wide', '--empty-scope', '--confirm-non-submission', '--confirm-turn-ended', '--pre-switch',
@@ -163,7 +163,7 @@ function repoFacts(o) {
 // ---- Paths ---------------------------------------------------------------------------------
 function validPath(p) {
   if (typeof p !== 'string' || !p || p.startsWith('/') || p.endsWith('/') || p.includes('//') || p.includes('\\')
-    || /[\u0000-\u001f\u007f]/.test(p)) return false;
+    || [...p].some((ch) => ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f)) return false;
   return p.split('/').every((s) => s !== '.' && s !== '..' && s !== '.git');
 }
 const overlap = (a, b) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
@@ -832,7 +832,7 @@ export function main(argv, io = { stdout: (t) => process.stdout.write(t), stderr
   } catch (error) {
     if (error instanceof Usage) { io.stderr(`scope-claim error: ${error.message}\n`); return 1; }
     if (error instanceof Hold || (error instanceof FsLockError && error.code === 2)) {
-      print({ subcommand: sub, terms: [...terms, { id: error.term ?? 'fs', status: 'fail', evidence: error.message }] });
+      print({ subcommand: sub, terms: [...terms, { id: error instanceof Hold ? error.term : 'fs', status: 'fail', evidence: error.message }] });
       return 2;
     }
     io.stderr(`scope-claim error: ${error.message}\n`);
