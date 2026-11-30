@@ -878,3 +878,77 @@ test('M5: partial release treats only ENOENT as checkout absence', () => {
   ok(x.sc('release', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', DRV, '--drop-author-checkout', a1,
     '--drop-reason', 'prototype', '--attempt-key', 'k1', '--thread-id', 't1', '--proof-run-id', 'p1'));
 });
+
+// ---- Round-3 class repair: the anchors map is authoritative only as a whole --------------------
+const A = 'github.com/acme/widget', B = 'github.com/acme/other';
+const pin = (C, env = 'env-1') => ({ environmentId: env, canonicalCommonDir: C });
+const MAP_VARIANTS = {
+  'duplicate current dir': (v) => ({ [A]: pin(v.C), [B]: pin(v.C) }),
+  'current vs another key pending': (v) => ({ [A]: pin(v.C), [B]: { ...pin(v.C2), pendingReplace: pin(v.C) } }),
+  'pending vs another key current (reverse order)': (v) => ({ [B]: { ...pin(v.C2), pendingReplace: pin(v.C) }, [A]: pin(v.C) }),
+  'pending vs pending': (v) => ({ [A]: { ...pin(v.C), pendingReplace: pin(v.C3) }, [B]: { ...pin(v.C2), pendingReplace: pin(v.C3) } }),
+  'trailing-slash alias': (v) => ({ [A]: pin(v.C), [B]: pin(`${v.C}/`) }),
+  'dot-segment alias': (v) => ({ [A]: pin(v.C), [B]: pin(v.C.replace(/\/\.git$/, '/./.git')) }),
+  'symlink alias': (v) => ({ [A]: pin(v.C), [B]: pin(`${v.link}/.git`) }),
+  'same dir, other environment': (v) => ({ [A]: pin(v.C), [B]: pin(v.C, 'env-2') }),
+  'case-variant key': (v) => ({ [A]: pin(v.C), 'GitHub.com/Acme/Widget': pin(v.C2) }),
+  'extra entry field': (v) => ({ [A]: { ...pin(v.C), bogus: 1 } }),
+  'extra pendingReplace field': (v) => ({ [A]: { ...pin(v.C), pendingReplace: { ...pin(v.C2), note: 'x' } } }),
+};
+
+test('restored ambiguous or non-canonical anchor maps hold every subcommand with byte-identical stores', () => {
+  for (const [name, build] of Object.entries(MAP_VARIANTS)) {
+    const af = `${mkdtempSync(`${tmp}/anchors-`)}/repo-anchors.json`;
+    const x = repo(undefined, { anchorsFile: af });
+    const y = repo('https://github.com/acme/other.git', { anchorsFile: af });
+    const third = repo('https://github.com/acme/third.git', { anchorsFile: af });
+    const link = `${tmp}/alias-${n}`;
+    symlinkSync(x.dir, link);
+    ok(x.anchor());
+    ok(x.acquire('r', '--coordinator-thread-id', 'crd', '--issues', '1'));
+    ok(x.acquire('a', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--issues', '2', '--branches', 'feat/z'));
+    writeFileSync(af, `${JSON.stringify(build({ C: x.C, C2: y.C, C3: third.C, link }), null, 2)}\n`);
+    const snapshot = () => [readFileSync(af, 'utf8'), readFileSync(`${x.S}/retired.json`, 'utf8'),
+      ...readdirSync(`${x.S}/claims`).sort().map((f) => `${f}:${readFileSync(`${x.S}/claims/${f}`, 'utf8')}`)];
+    const before = snapshot();
+    const calls = {
+      'anchor replay': () => x.anchor(),
+      'anchor --replace-anchor': () => x.anchor('--replace-anchor'),
+      'third-key boot': () => third.sc('anchor', '--repository-id', 'acme/third'),
+      acquire: () => x.acquire('n', '--owner-thread-id', 'driver-9', '--checkout-path', x.wt(`n-${name.length}`, `feat/n${name.length}`), '--issues', '3'),
+      bind: () => x.sc('bind', '--claim-id', 'r', '--generation', '1', '--coordinator-thread-id', 'crd', '--driver-thread-id', 'driver-r', '--checkout-path', x.dir),
+      expand: () => x.sc('expand', '--claim-id', 'a', '--generation', '1', '--owner-thread-id', DRV, '--issues', '4'),
+      check: () => x.sc('check', '--claim-id', 'a', '--generation', '1', '--owner', DRV, '--checkout-path', x.dir),
+      release: () => x.sc('release', '--claim-id', 'a', '--generation', '1', '--owner-thread-id', DRV, '--drop-branch', 'feat/z'),
+    };
+    for (const [call, fn] of Object.entries(calls)) {
+      const r = fn();
+      expect(r.code, `${name} / ${call}: ${r.text}`).toBe(2);
+      expect(r.text, `${name} / ${call}`).toContain('anchors');
+    }
+    expect(snapshot(), name).toEqual(before);
+    expect(existsSync(`${third.C}/axstack`), name).toBe(false);
+  }
+}, 180000);
+
+test('valid anchor maps stay admitted: distinct stores, same-key pending retry and a gone foreign store', () => {
+  const af = `${mkdtempSync(`${tmp}/anchors-`)}/repo-anchors.json`;
+  const x = repo(undefined, { anchorsFile: af });
+  const y = repo('https://github.com/acme/other.git', { anchorsFile: af });
+  ok(x.anchor());
+  ok(y.sc('anchor', '--repository-id', 'acme/other'));
+  ok(x.acquire('a', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--issues', '1'));
+  ok(x.sc('check', '--claim-id', 'a', '--generation', '1', '--owner', DRV, '--checkout-path', x.dir));
+  const map = anchors(x);
+  map['github.com/acme/gone'] = pin(`${tmp}/gone-${n}/.git`);
+  writeFileSync(af, JSON.stringify(map));
+  ok(x.anchor());
+  ok(x.sc('check', '--claim-id', 'a', '--generation', '1', '--owner', DRV, '--checkout-path', x.dir));
+  // Same-key current === pending is a legal interrupted same-store retry.
+  ok(x.sc('release', '--claim-id', 'a', '--generation', '1', '--owner-thread-id', DRV, '--full'));
+  const retry = anchors(x);
+  retry[A] = { ...pin(x.C), pendingReplace: pin(x.C) };
+  writeFileSync(af, JSON.stringify(retry));
+  ok(x.anchor('--replace-anchor'));
+  expect(anchors(x)[A]).toEqual(pin(x.C));
+});
