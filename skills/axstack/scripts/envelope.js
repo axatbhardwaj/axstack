@@ -233,6 +233,270 @@ function checkMessage({ message, messageId, native, self, peers, seen, sent }) {
 }
 const accepted = (r) => r.terms.every((t) => t.status === 'pass' || t.status === 'n/a');
 
+// ---- Stream ledger in progress.md --------------------------------------------------------------
+const COLUMNS = ['streamKey', 'grantGen', 'driverRole', 'displayTitle', 'userGrantRef', 'claimId', 'driverThreadId', 'driverLink',
+  'projectId', 'baseRef/worktree', 'scopeRef', 'recordRef', 'lastMessageId', 'state', 'hold'];
+const HEADER = `| ${COLUMNS.join(' | ')} |`;
+const SEPARATOR = `|${COLUMNS.map(() => '---').join('|')}|`;
+const META = /^<!-- axstack-ledger-meta: (.*) -->$/;
+const cell = (v) => (v == null ? '' : String(v)).replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/[\r\n]+/g, ' ');
+const renderRow = (row) => `| ${COLUMNS.map((c) => cell(row?.[c])).join(' | ')} |`;
+const rowKey = (line) => line.match(/^\| ((?:[^|\\]|\\.)*) \|/)?.[1].replace(/\\(.)/g, '$1');
+const metaLine = (applied, seqs) => `<!-- axstack-ledger-meta: ${JSON.stringify({ appliedEventIds: applied, streamEffectSeq: seqs })} -->`;
+const section = (rows, applied, seqs) => `${['## Stream ledger', HEADER, SEPARATOR, ...rows, metaLine(applied, seqs)].join('\n')}\n`;
+
+function parseLedger(text, repoMode) {
+  const lines = text.split('\n');
+  const start = lines.indexOf('## Stream ledger');
+  if (start < 0) {
+    if (repoMode) return { lines, start: -1, applied: [], seqs: {}, rows: {}, order: [] };
+    throw new Hold('ledger', 'progress.md has no "## Stream ledger" section');
+  }
+  if (lines.indexOf('## Stream ledger', start + 1) >= 0) throw new Hold('ledger', 'progress.md has two stream ledger sections');
+  let end = start + 1;
+  while (end < lines.length && !/^#{1,2} /.test(lines[end])) end++;
+  const body = lines.slice(start + 1, end);
+  while (body.length && body.at(-1) === '') body.pop();
+  const meta = body.at(-1)?.match(META);
+  if (body[0] !== HEADER || body[1] !== SEPARATOR || !meta) throw new Hold('ledger', 'stream ledger header, separator or meta is missing');
+  let parsed;
+  try { parsed = JSON.parse(meta[1]); } catch { throw new Hold('ledger', 'ledger meta is not JSON'); }
+  const { appliedEventIds: applied, streamEffectSeq: seqs } = parsed ?? {};
+  if (!isObj(parsed) || Object.keys(parsed).length !== 2 || !Array.isArray(applied) || !applied.every(nonEmpty)
+    || new Set(applied).size !== applied.length || !isObj(seqs)
+    || !Object.values(seqs).every((n) => Number.isSafeInteger(n) && n > 0)) throw new Hold('ledger', 'ledger meta is malformed');
+  const rows = {};
+  const order = [];
+  for (const line of body.slice(2, -1)) {
+    const key = rowKey(line);
+    if (!key || !line.endsWith(' |') || key in rows) throw new Hold('ledger', `bad or duplicate ledger row: ${line.slice(0, 60)}`);
+    rows[key] = line;
+    order.push(key);
+  }
+  return { lines, start, end, applied, seqs, rows, order };
+}
+function writeLedger(pm, applied, seqs) {
+  const text = section(pm.order.map((k) => pm.rows[k]), applied, seqs);
+  if (pm.start < 0) {
+    const prefix = pm.lines.join('\n');
+    return `${prefix}${prefix.endsWith('\n') ? '' : '\n'}\n${text}`;
+  }
+  const before = pm.lines.slice(0, pm.start).join('\n');
+  const after = pm.end < pm.lines.length ? `\n${pm.lines.slice(pm.end).join('\n')}` : '';
+  return `${pm.start ? `${before}\n` : ''}${text}${after}`;
+}
+
+// ---- msg-state.json ------------------------------------------------------------------------
+const initialState = () => ({ peers: {}, seen: [], sent: [], streamRows: {}, lastSenderSeq: {}, nextEffectSeq: 1,
+  ackedEventIds: [], pendingEffects: [], nextSeq: 1, pendingSends: [] });
+function parseState(bytes) {
+  let s;
+  try { s = JSON.parse(bytes.toString('utf8')); } catch { throw new Hold('state', 'msg-state.json is not JSON'); }
+  const keys = Object.keys(initialState()).sort();
+  if (!isObj(s) || JSON.stringify(Object.keys(s).sort()) !== JSON.stringify(keys) || !isObj(s.peers) || !isObj(s.streamRows)
+    || !isObj(s.lastSenderSeq) || !['seen', 'sent', 'ackedEventIds', 'pendingEffects', 'pendingSends'].every((k) => Array.isArray(s[k]))
+    || !Number.isSafeInteger(s.nextEffectSeq) || s.nextEffectSeq < 1 || !Number.isSafeInteger(s.nextSeq) || s.nextSeq < 1
+    || !s.pendingEffects.every((e) => isObj(e) && nonEmpty(e.eventId) && Number.isSafeInteger(e.effectSeq) && nonEmpty(e.stream)
+      && typeof e.applied === 'boolean' && isObj(e.rowSnapshot))) throw new Hold('state', 'msg-state.json is malformed');
+  return s;
+}
+const serialize = (state) => `${JSON.stringify(state, null, 2)}\n`;
+
+// Bidirectional invariant: acked <= applied <= issued, seqs below nextEffectSeq, rows === max rowSnapshot.
+function checkProjection(state, pm) {
+  const st = state ?? { ackedEventIds: [], pendingEffects: [], nextEffectSeq: 1 };
+  const effects = new Map(st.pendingEffects.map((e) => [e.eventId, e]));
+  const issued = new Set([...st.ackedEventIds, ...effects.keys()]);
+  const applied = new Set(pm.applied);
+  const fail = (why) => { throw new Hold('projection', why); };
+  for (const id of st.ackedEventIds) if (!applied.has(id)) fail(`acked ${id} is not applied in progress.md`);
+  for (const id of applied) if (!issued.has(id)) fail(`applied ${id} was never issued in msg-state.json`);
+  if (!(st.nextEffectSeq > Math.max(0, ...Object.values(pm.seqs)))) fail('nextEffectSeq is not above every streamEffectSeq');
+  const proj = {};
+  for (const id of applied) {
+    const e = effects.get(id);
+    if (!e) fail(`applied ${id} has no pending effect`);
+    if (!proj[e.stream] || e.effectSeq > proj[e.stream].effectSeq) proj[e.stream] = e;
+  }
+  const keys = (o) => JSON.stringify(Object.keys(o).sort());
+  if (keys(pm.seqs) !== keys(proj) || keys(pm.rows) !== keys(proj)) fail('ledger streams differ from the applied projection');
+  for (const [stream, e] of Object.entries(proj)) {
+    if (pm.seqs[stream] !== e.effectSeq) fail(`streamEffectSeq[${stream}] is not the max applied effectSeq`);
+    if (pm.rows[stream] !== renderRow(e.rowSnapshot)) fail(`ledger row ${stream} differs from its max rowSnapshot`);
+  }
+}
+
+// ---- advance events ------------------------------------------------------------------------
+const STATE_BY_KIND = { milestone: 'active', blocker: 'blocked', handback: 'done' };
+function stampEffect(state, { eventId, itemId, senderThreadId, id, kind, stream, row }) {
+  state.streamRows[stream] = row;
+  const effect = { effectSeq: state.nextEffectSeq++, eventId, itemId, senderThreadId, id, kind, stream, applied: false, rowSnapshot: clone(row) };
+  state.pendingEffects.push(effect);
+  return effect;
+}
+function advanceState(state, event, pm) {
+  if (!isObj(event)) throw new Hold('event', 'event must be an object');
+  const issued = (eventId) => state.pendingEffects.some((e) => e.eventId === eventId) || state.ackedEventIds.includes(eventId);
+  switch (event.type) {
+    case 'peer': {
+      if (!nonEmpty(event.threadId)) throw new Hold('event', 'peer needs threadId');
+      if (event.remove === true) { delete state.peers[event.threadId]; return { peer: event.threadId, removed: true }; }
+      if (![0, 1].includes(event.tier) || !nonEmpty(event.role) || !Object.values(RELATION).includes(event.relation)
+        || (event.stream !== undefined && !STREAM.test(event.stream))) throw new Hold('event', 'peer needs tier, role, relation and optional stream');
+      state.peers[event.threadId] = { tier: event.tier, role: event.role, relation: event.relation, ...(event.stream ? { stream: event.stream } : {}) };
+      return { peer: event.threadId };
+    }
+    case 'inbound': {
+      const r = checkMessage({ message: event.message, messageId: event.messageId, native: event.native, self: event.self,
+        peers: state.peers, seen: state.seen, sent: state.sent });
+      if (r.duplicate) return { duplicate: true, noop: true, terms: r.terms };
+      if (!accepted(r)) throw Object.assign(new Hold('inbound', 'inbound message failed a term under lock'), { terms: r.terms });
+      const e = r.envelope;
+      const st = r.senderThreadId;
+      const eventId = `${st}:${e.id}`;
+      const key = `${st}:${e.stream}`;
+      const late = e.seq <= (state.lastSenderSeq[key] ?? 0);
+      if (late && e.kind !== 'reply') throw new Hold('inbound', `late ${e.kind} seq ${e.seq} <= lastSenderSeq ${state.lastSenderSeq[key]}`);
+      state.seen.push({ senderThreadId: st, id: e.id, payloadSha256: r.payloadSha256 });
+      if (e.kind === 'reply') state.sent.find((s) => s.id === e.re).fulfilledByReplyId = e.id;
+      if (late) return { late: true, eventId, terms: r.terms };
+      state.lastSenderSeq[key] = e.seq;
+      const row = { ...state.streamRows[e.stream], streamKey: e.stream, lastMessageId: e.id,
+        ...(STATE_BY_KIND[e.kind] ? { state: STATE_BY_KIND[e.kind] } : {}) };
+      return { eventId, effect: stampEffect(state, { eventId, itemId: event.messageId, senderThreadId: st, id: e.id, kind: e.kind, stream: e.stream, row }), terms: r.terms };
+    }
+    case 'local': {
+      const allowed = COLUMNS.filter((c) => c !== 'streamKey');
+      if (!nonEmpty(event.senderThreadId) || !nonEmpty(event.id) || !STREAM.test(event.stream ?? '') || !isObj(event.row)
+        || !Object.entries(event.row).every(([k, v]) => allowed.includes(k) && typeof v === 'string')) {
+        throw new Hold('event', 'local needs senderThreadId, id, stream and string ledger row fields');
+      }
+      const eventId = `${event.senderThreadId}:${event.id}`;
+      if (issued(eventId)) return { duplicate: true, noop: true, eventId };
+      const row = { ...state.streamRows[event.stream], ...event.row, streamKey: event.stream };
+      return { eventId, effect: stampEffect(state, { eventId, itemId: null, senderThreadId: event.senderThreadId, id: event.id, kind: 'local', stream: event.stream, row }) };
+    }
+    case 'ack': {
+      const effect = state.pendingEffects.find((e) => e.eventId === event.eventId);
+      if (!effect) throw new Hold('event', `ack ${event.eventId} was never issued`);
+      if (!pm.applied.includes(event.eventId)) throw new Hold('event', `ack ${event.eventId} is not applied in progress.md; run ledger-apply first`);
+      if (effect.applied && state.ackedEventIds.includes(event.eventId)) return { noop: true, eventId: event.eventId };
+      effect.applied = true;
+      if (!state.ackedEventIds.includes(event.eventId)) state.ackedEventIds.push(event.eventId);
+      return { acked: event.eventId };
+    }
+    case 'send': {
+      const fields = isObj(event.envelope) ? event.envelope : {};
+      const { envelope, issues, wireText } = makeEnvelope({ ...fields, seq: state.nextSeq });
+      if (issues.length) throw new Hold('event', `send envelope: ${issues.join('; ')}`);
+      if (state.sent.some((s) => s.id === envelope.id)) throw new Hold('event', `send id ${envelope.id} already reserved`);
+      state.nextSeq += 1;
+      state.pendingSends.push({ id: envelope.id, kind: envelope.kind, wireText });
+      state.sent.push({ id: envelope.id, toThreadId: envelope.to.threadId, stream: envelope.stream, expects: envelope.expects, fulfilledByReplyId: null });
+      return { id: envelope.id, clientRequestId: envelope.id, wireText };
+    }
+    case 'sent': {
+      if (!state.sent.some((s) => s.id === event.id)) throw new Hold('event', `sent ${event.id} was never reserved`);
+      const before = state.pendingSends.length;
+      state.pendingSends = state.pendingSends.filter((p) => p.id !== event.id);
+      return before === state.pendingSends.length ? { noop: true, id: event.id } : { delivered: event.id };
+    }
+    default: throw new Hold('event', `unknown event type ${JSON.stringify(event.type)}`);
+  }
+}
+
+// ---- RT resolution -------------------------------------------------------------------------
+function resolveRoot(options) {
+  const repo = '--repo-root' in options || '--run-dir' in options;
+  const state = '--state-root' in options || '--coord-thread-id' in options;
+  if (repo === state) throw new Usage('pass exactly one of --repo-root <top> --run-dir <runDir> or --state-root <abs> --coord-thread-id <id>');
+  if (repo) {
+    if (!('--repo-root' in options && '--run-dir' in options)) throw new Usage('--repo-root needs --run-dir');
+    const top = options['--repo-root'];
+    const git = (...args) => {
+      const r = Bun.spawnSync(gitArgv('-C', top, ...args), { env: gitEnv(), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+      if (r.exitCode) throw new Hold('root', `git ${args.join(' ')} failed for --repo-root`);
+      return r.stdout.toString().trim();
+    };
+    let real;
+    try { real = realpathSync(top); } catch { throw new Hold('root', '--repo-root does not exist'); }
+    if (git('rev-parse', '--show-toplevel') !== real) throw new Hold('root', '--repo-root is not the Git top level');
+    return { repoMode: true, root: realpathSync(git('rev-parse', '--path-format=absolute', '--git-common-dir')),
+      segs: ['axstack', 'runs', options['--run-dir']], label: options['--run-dir'] };
+  }
+  if (!('--state-root' in options && '--coord-thread-id' in options)) throw new Usage('--state-root needs --coord-thread-id');
+  return { repoMode: false, root: options['--state-root'], segs: ['axstack', 'coordinator-runs', options['--coord-thread-id']],
+    label: options['--coord-thread-id'] };
+}
+
+function writer(sub, options) {
+  const init = options['--init'] === true;
+  if (init === ('--expected-sha256' in options)) throw new Usage('pass exactly one of --expected-sha256 <hex> or --init');
+  if (!init && !/^[0-9a-f]{64}$/.test(options['--expected-sha256'])) throw new Usage('--expected-sha256 must be 64 lowercase hex');
+  if (sub === 'advance' && !('--event' in options)) throw new Usage('advance needs --event <json>');
+  const event = '--event' in options ? json(options, '--event') : null;
+  const rt = resolveRoot(options);
+  const terms = [];
+  const target = sub === 'advance' ? 'msg-state.json' : 'progress.md';
+  const sibling = sub === 'advance' ? 'progress.md' : 'msg-state.json';
+  const dfd = walkAt(rt.root, rt.segs, init);
+  terms.push({ id: 'root', status: 'pass', evidence: `${rt.root}/${rt.segs.join('/')}` });
+  try {
+    return klock(dfd, `${target}.lock`, () => {
+      terms.push({ id: 'lock', status: 'pass', evidence: `${target}.lock held` });
+      const current = readAt(dfd, target);
+      if (init && current) throw new Hold('digest', `${target} exists; --init creates only an absent target`);
+      if (!init && !current) throw new Hold('digest', `${target} is absent; use --init`);
+      if (!init && sha256(current) !== options['--expected-sha256']) throw new Hold('digest', `${target} digest is stale`);
+      terms.push({ id: 'digest', status: 'pass', evidence: init ? 'absent target (--init)' : options['--expected-sha256'] });
+      const siblingBytes = readAt(dfd, sibling);
+      let state, pm, text, result;
+      if (sub === 'advance') {
+        state = init ? initialState() : parseState(current);
+        pm = siblingBytes ? parseLedger(siblingBytes.toString('utf8'), rt.repoMode) : { applied: [], seqs: {}, rows: {} };
+        checkProjection(init ? null : state, pm);
+        terms.push({ id: 'projection', status: 'pass', evidence: 'acked <= applied <= issued; rows match max rowSnapshot' });
+        const before = init ? null : serialize(state);
+        result = advanceState(state, event, pm);
+        text = serialize(state);
+        if (text === before) return { terms, sha256: options['--expected-sha256'], ...result, noop: true };
+      } else {
+        state = siblingBytes ? parseState(siblingBytes) : null;
+        const source = init ? `# Coordinator run ${rt.label}\n\n${section([], [], {})}` : current.toString('utf8');
+        pm = parseLedger(source, rt.repoMode);
+        checkProjection(state, pm);
+        terms.push({ id: 'projection', status: 'pass', evidence: 'acked <= applied <= issued; rows match max rowSnapshot' });
+        result = ledgerApply(state, pm, event);
+        text = writeLedger(pm, result.applied, result.seqs);
+        if (!init && text === source) return { terms, sha256: options['--expected-sha256'], ...result.out, noop: true };
+      }
+      replaceAt(dfd, target, text);
+      terms.push({ id: 'write', status: 'pass', evidence: `${target} replaced atomically` });
+      return { terms, sha256: sha256(text), ...(sub === 'advance' ? result : result.out) };
+    });
+  } finally {
+    closeFd(dfd);
+  }
+}
+
+function ledgerApply(state, pm, event) {
+  const applied = [...pm.applied];
+  const seqs = { ...pm.seqs };
+  if (!event) return { applied, seqs, out: {} };
+  const e = state?.pendingEffects.find((x) => x.eventId === event.eventId);
+  if (!e || e.stream !== event.stream || e.effectSeq !== event.effectSeq || e.effectSeq >= state.nextEffectSeq
+    || JSON.stringify(e.rowSnapshot) !== JSON.stringify(event.rowSnapshot)) {
+    throw new Hold('event', `ledger event ${event.eventId} is unissued or differs from msg-state.json pendingEffects`);
+  }
+  if (applied.includes(e.eventId)) return { applied, seqs, out: { noop: true, eventId: e.eventId } };
+  applied.push(e.eventId);
+  if (e.effectSeq <= (seqs[e.stream] ?? 0)) return { applied, seqs, out: { staleEffect: true, eventId: e.eventId } };
+  seqs[e.stream] = e.effectSeq;
+  if (!(e.stream in pm.rows)) pm.order.push(e.stream);
+  pm.rows[e.stream] = renderRow(e.rowSnapshot);
+  return { applied, seqs, out: { eventId: e.eventId, effectSeq: e.effectSeq } };
+}
+
 export function main(argv, io = { stdout: (t) => process.stdout.write(t), stderr: (t) => process.stderr.write(t) }) {
   const print = (value) => io.stdout(`${JSON.stringify(value)}\n`);
   const sub = argv[0];
@@ -258,7 +522,8 @@ export function main(argv, io = { stdout: (t) => process.stdout.write(t), stderr
         eventId: r.envelope && r.senderThreadId ? `${r.senderThreadId}:${r.envelope.id}` : null, payloadSha256: r.payloadSha256 });
       return accepted(r) || r.duplicate ? 0 : 2;
     }
-    throw new Usage(`${sub} is not available yet`);
+    print(writer(sub, options));
+    return 0;
   } catch (error) {
     if (error instanceof Usage) { io.stderr(`envelope error: ${error.message}\n`); return 1; }
     if (error instanceof Hold || (error instanceof FsLockError && error.code === 2)) {
