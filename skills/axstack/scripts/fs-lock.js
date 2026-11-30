@@ -44,13 +44,22 @@ function libc() {
 }
 const c = (text) => Buffer.from(`${text}\0`);
 
+// Test seam: an in-process observer sees each completed syscall (name, args, result, errno name).
+let observer = null;
+export function traceSyscalls(fn) {
+  const previous = observer;
+  observer = fn;
+  return previous;
+}
+
 // Calls one syscall and reads errno immediately after it; returns [result, errnoName|null].
 function sys(name, ...args) {
   const f = libc();
   const result = f[name](...args);
-  if (result >= 0) return [result, null];
-  const code = f.errno();
-  return [result, ERRNO[code] ?? `errno ${code}`];
+  const code = result >= 0 ? 0 : f.errno();
+  const error = code ? (ERRNO[code] ?? `errno ${code}`) : null;
+  observer?.(name, args, result, error);
+  return [result, error];
 }
 function must(name, what, ...args) {
   const [result, error] = sys(name, ...args);
@@ -92,12 +101,24 @@ export function walkAt(root, segs, create) {
   let dfd = must('openat', '/', AT_FDCWD, c('/'), DFLAGS, 0);
   try {
     for (const [index, seg] of [...rootSegs, ...segs].entries()) {
+      const creatable = create && index >= rootSegs.length;
       let [next, error] = sys('openat', dfd, c(seg), DFLAGS, 0);
-      if (error === 'ENOENT' && create && index >= rootSegs.length) {
-        ensureDir(dfd, seg);
+      if (error === 'ENOENT' && creatable) {
+        const [, mkError] = sys('mkdirat', dfd, c(seg), 0o700);
+        if (mkError && mkError !== 'EEXIST') throw hold(`mkdirat ${seg}: ${mkError}`);
         [next, error] = sys('openat', dfd, c(seg), DFLAGS, 0);
       }
       if (error) throw hold(`openat ${seg}: ${error}`);
+      // Every creatable step syncs child then parent, also for an already-visible entry left by a crashed creator.
+      if (creatable) {
+        try {
+          fsyncFd(next, seg);
+          fsyncFd(dfd, seg);
+        } catch (syncError) {
+          closeFd(next);
+          throw syncError;
+        }
+      }
       closeFd(dfd);
       dfd = next;
     }
