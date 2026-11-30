@@ -222,7 +222,7 @@ function localOnly(serverVersion, change = () => {}) {
     constraints: [], runtimeModes: ['full-access'], models: [{ id: 'gemini-4-neon' }, { id: 'claude-opus-5-5' }] },
   { providerInstanceId: 'opencode', driverKind: 'opencode', canRunChildTask: true, constraints: [],
     runtimeModes: ['full-access'], models: [{ id: 'opencode/big-pickle' }] });
-  change(catalog, f.input.staffing);
+  change(catalog, f.input.staffing, f.input.request);
   o.capabilities.valueText = JSON.stringify(catalog);
   return f;
 }
@@ -261,7 +261,27 @@ test.each(['0.1.5', '0.1.13'])('Antigravity never gets the %s omitted-runtimeMod
   expect(run(localOnly(version, reviewer)).status).toBe(0);
   const r = run(localOnly(version, (catalog, staffing) => { reviewer(catalog, staffing); omitModes('antigravity')(catalog); }));
   expect(r.status, r.error).toBe(2);
-  expect(staffingState(r, 'local-staffing')).not.toBe('pass');
+  expect(staffingState(r, 'local-staffing')).toBe('fail');
+});
+
+test.each([
+  ['same-family Antigravity Claude reviewer', 'local-staffing', (_catalog, staffing) => Object.assign(staffing, {
+    author: { providerInstanceId: 'claudeAgent', model: 'claude-opus-5-5' },
+    reviewer: { providerInstanceId: 'antigravity', model: 'claude-opus-5-5' } })],
+  ['one driverKind serving both seats', 'local-staffing', (catalog, staffing) => {
+    catalog.providers.find((p) => p.providerInstanceId === 'codex').models.push({ id: 'claude-opus-5-5' });
+    staffing.reviewer = { providerInstanceId: 'codex', model: 'claude-opus-5-5' };
+  }],
+  ['null advisers', 'local-staffing', (_catalog, staffing) => { staffing.advisers = null; }],
+  ['unadvertised driver option', 'driver-model', (_catalog, _staffing, request) => {
+    request.options.reasoningEffort = 'unadvertised';
+  }],
+])('a confirmed denial (%s) fails despite unobserved 0.2.0 mode omission', (_, code, change) => {
+  const r = run(localOnly('0.2.0', (catalog, staffing, request) => {
+    omitModes('codex', 'claudeAgent')(catalog); change(catalog, staffing, request);
+  }));
+  expect(r.status, r.error).toBe(2);
+  expect(staffingState(r, code)).toBe('fail');
 });
 
 test.each([
