@@ -2,8 +2,11 @@
 // Every syscall is relative to an O_NOFOLLOW directory fd, so symlinked or swapped
 // path components never redirect a read or write. Errors carry exit code 1 (platform)
 // or 2 (hold: symlink, non-directory, non-regular, busy lock or unexpected errno).
+// errno is read through bun:ffi after each failed call, but the runtime can run its own syscalls in between and
+// overwrite it (observed: ENOENT/EEXIST read back as 11). Control flow therefore never branches on that value:
+// a failed call is classified by entryKind(), and the FFI errno is kept only as evidence text.
 import { dlopen, read } from 'bun:ffi';
-import { fstatSync, readdirSync, readSync, writeSync } from 'node:fs';
+import { fstatSync, lstatSync, readdirSync, readSync, writeSync } from 'node:fs';
 
 export class FsLockError extends Error {
   constructor(code, message) { super(message); this.code = code; }
@@ -38,7 +41,9 @@ function libc() {
   } catch (error) {
     throw new FsLockError(1, `cannot dlopen libc.so.6 (Linux/glibc required): ${error.message}`);
   }
-  ffi = { ...lib.symbols, errno: () => read.i32(lib.symbols.__errno_location(), 0), DFLAGS: O_RDONLY | arch.O_DIRECTORY | arch.O_NOFOLLOW | O_CLOEXEC,
+  // errno is thread-local and fs-lock runs on the JS thread, so its address is resolved once.
+  const errnoPtr = lib.symbols.__errno_location();
+  ffi = { ...lib.symbols, errno: () => read.i32(errnoPtr, 0), DFLAGS: O_RDONLY | arch.O_DIRECTORY | arch.O_NOFOLLOW | O_CLOEXEC,
     RFLAGS: O_RDONLY | arch.O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, NOFOLLOW: arch.O_NOFOLLOW };
   return ffi;
 }
@@ -52,7 +57,7 @@ export function traceSyscalls(fn) {
   return previous;
 }
 
-// Calls one syscall and reads errno immediately after it; returns [result, errnoName|null].
+// Calls one syscall and reads errno immediately after it; returns [result, errnoName|null]. The name is evidence only.
 function sys(name, ...args) {
   const f = libc();
   const result = f[name](...args);
@@ -72,6 +77,19 @@ function validSegment(seg) {
   return typeof seg === 'string' && SEGMENT.test(seg) && seg !== '.' && seg !== '..';
 }
 
+// Authoritative kind of dfd/name after a failed call: Bun's lstat captures errno in its own native frame.
+// name is a validated basename, so /proc/self/fd/<dfd>/<name> resolves inside the already-opened directory
+// and the final component is never followed. Returns 'absent' | 'symlink' | 'dir' | 'file' | 'other'.
+function entryKind(dfd, name) {
+  try {
+    const stat = lstatSync(`/proc/self/fd/${dfd}/${name}`);
+    return stat.isSymbolicLink() ? 'symlink' : stat.isDirectory() ? 'dir' : stat.isFile() ? 'file' : 'other';
+  } catch (error) {
+    if (error.code === 'ENOENT') return 'absent';
+    throw hold(`lstat ${name}: ${error.code ?? error.message}`);
+  }
+}
+
 export function closeFd(fd) { if (fd >= 0) libc().close(fd); }
 function fsyncFd(fd, what) { must('fsync', what, fd); }
 
@@ -79,7 +97,7 @@ function fsyncFd(fd, what) { must('fsync', what, fd); }
 // mkdirat and on EEXIST alike, so a reopen never reports success before the creator's sync.
 function ensureDir(dfd, name) {
   const [, mkError] = sys('mkdirat', dfd, c(name), 0o700);
-  if (mkError && mkError !== 'EEXIST') throw hold(`mkdirat ${name}: ${mkError}`);
+  if (mkError && entryKind(dfd, name) === 'absent') throw hold(`mkdirat ${name}: ${mkError}`);
   const child = must('openat', name, dfd, c(name), libc().DFLAGS, 0);
   try {
     fsyncFd(child, name);
@@ -103,12 +121,13 @@ export function walkAt(root, segs, create) {
     for (const [index, seg] of [...rootSegs, ...segs].entries()) {
       const creatable = create && index >= rootSegs.length;
       let [next, error] = sys('openat', dfd, c(seg), DFLAGS, 0);
-      if (error === 'ENOENT' && creatable) {
+      if (error && creatable && entryKind(dfd, seg) === 'absent') {
         const [, mkError] = sys('mkdirat', dfd, c(seg), 0o700);
-        if (mkError && mkError !== 'EEXIST') throw hold(`mkdirat ${seg}: ${mkError}`);
+        // A concurrent creator is EEXIST-equivalent: the reopen below still refuses symlinks and non-directories.
+        if (mkError && entryKind(dfd, seg) === 'absent') throw hold(`mkdirat ${seg}: ${mkError}`);
         [next, error] = sys('openat', dfd, c(seg), DFLAGS, 0);
       }
-      if (error) throw hold(`openat ${seg}: ${error}`);
+      if (error) throw hold(`openat ${seg}: ${error} (entry: ${entryKind(dfd, seg)})`);
       // Every creatable step syncs child then parent, also for an already-visible entry left by a crashed creator.
       if (creatable) {
         try {
@@ -151,13 +170,13 @@ export function klock(dfd, lock, fn) {
   try {
     if (!isRegular(fd)) throw hold(`${lock} is not a regular file`);
     fsyncFd(dfd, lock);
+    // Any LOCK_NB failure is treated as busy: retry once, then hold (errno is evidence only).
     let [, error] = sys('flock', fd, LOCK_EX | LOCK_NB);
-    if (error === 'EWOULDBLOCK') {
+    if (error) {
       Bun.sleepSync(50);
       [, error] = sys('flock', fd, LOCK_EX | LOCK_NB);
     }
-    if (error === 'EWOULDBLOCK') throw hold(`${lock} busy: another writer holds it`);
-    if (error) throw hold(`flock ${lock}: ${error}`);
+    if (error) throw hold(`${lock} busy: another writer holds it (flock: ${error})`);
     return fn();
   } finally {
     closeFd(fd);
@@ -168,8 +187,11 @@ export function klock(dfd, lock, fn) {
 export function readAt(dfd, name) {
   if (!validSegment(name)) throw hold(`invalid file name ${JSON.stringify(name)}`);
   const [fd, error] = sys('openat', dfd, c(name), libc().RFLAGS, 0);
-  if (error === 'ENOENT') return null;
-  if (error) throw hold(`openat ${name}: ${error}`);
+  if (error) {
+    const kind = entryKind(dfd, name);
+    if (kind === 'absent') return null;
+    throw hold(`openat ${name}: ${error} (entry: ${kind})`);
+  }
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile()) throw hold(`${name} is not a regular file`);
@@ -194,9 +216,12 @@ export function listAt(dfd) {
 export function statAt(dfd, name) {
   if (!validSegment(name)) throw hold(`invalid entry name ${JSON.stringify(name)}`);
   const [fd, error] = sys('openat', dfd, c(name), libc().RFLAGS, 0);
-  if (error === 'ENOENT') return null;
-  if (error === 'ELOOP') return 'symlink';
-  if (error) throw hold(`openat ${name}: ${error}`);
+  if (error) {
+    const kind = entryKind(dfd, name);
+    if (kind === 'absent') return null;
+    if (kind === 'symlink') return 'symlink';
+    throw hold(`openat ${name}: ${error} (entry: ${kind})`);
+  }
   try {
     const stat = fstatSync(fd);
     return stat.isFile() ? 'file' : stat.isDirectory() ? 'dir' : 'other';
@@ -209,7 +234,7 @@ export function statAt(dfd, name) {
 export function unlinkAt(dfd, name) {
   if (!validSegment(name)) throw hold(`invalid file name ${JSON.stringify(name)}`);
   const [, error] = sys('unlinkat', dfd, c(name), 0);
-  if (error && error !== 'ENOENT') throw hold(`unlinkat ${name}: ${error}`);
+  if (error && entryKind(dfd, name) !== 'absent') throw hold(`unlinkat ${name}: ${error}`);
 }
 
 // Atomically replaces dfd/name: own tmp (O_EXCL, 0600), write, fsync(tmp), renameat, fsync(dfd).
