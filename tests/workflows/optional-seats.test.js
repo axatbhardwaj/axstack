@@ -5,7 +5,7 @@ import { checkRule, requires, sentences } from './prose-contract.js';
 const root = `${import.meta.dir}/../..`;
 const read = (path) => readFileSync(`${root}/${path}`, 'utf8').replace(/\s+/g, ' ');
 const optional = [
-  'axstack-arena-candidate-neon', 'axstack-checker',
+  'axstack-advisor-neon', 'axstack-arena-candidate-neon', 'axstack-checker',
   'axstack-research-code-sol', 'axstack-explore-execution-sol', 'axstack-auditor-sol',
 ];
 
