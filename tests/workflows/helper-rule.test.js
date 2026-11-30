@@ -65,9 +65,13 @@ test('helper exit codes keep failed criteria separate from execution errors and 
     [[/0 ok \(including failed criteria\)/i, '0 ok (passing criteria only)'], [/2 hold or incomplete/i, '2 success']]);
 });
 
-// Role association: each verb pair is bound to its own role, in either order.
-const factRoles = /\b(?:make and check|check and make) are fact helpers/i;
-const writerRoles = /\b(?:advance and ledger-apply|ledger-apply and advance) are writers/i;
+// Role association: each verb pair is bound to its own role, in either order, as "are" or "as" wording.
+const factRoles = /\b(?:make and check|check and make) (?:are|as) (?:the )?fact helpers/i;
+const writerRoles = /\b(?:advance and ledger-apply|ledger-apply and advance) (?:are|as) (?:the )?writers/i;
+// Each user-state file stays bound to the ~/.local/state/axstack/ root, alone or inside its brace list.
+const stateFile = (name) => new RegExp(`~/\\.local/state/axstack/(?:${name}|\\{[^}]*\\b${name}[^}]*\\})`);
+const statePaths = [/only under/i, /<git-common-dir>\/axstack\/claims\//, /<git-common-dir>\/axstack\/runs\//,
+  stateFile('coordinator-runs/'), stateFile('repo-anchors\\.json')];
 const registrations = [
   ['envelope kinds', [/envelope\.js/, factRoles, writerRoles],
     'envelope.js check and make are fact helpers, while ledger-apply and advance are writers.',
@@ -76,8 +80,7 @@ const registrations = [
     'Treat scope-claim.js as a writer helper.', [[/(?:is|as) a writer/i, 'as a reader']]],
   ['messaging holds', [/hooks-check/, /envelope\.js/, /scope-claim\.js/, /failed criteria/i, /\bhold\b/i],
     'Failed criteria are a hold for scope-claim.js, envelope.js and hooks-check.', [[/\bhold\b/gi, 'success']]],
-  ['messaging state paths', [/only under/i, /<git-common-dir>\/axstack\/claims\//, /<git-common-dir>\/axstack\/runs\//,
-    /~\/\.local\/state\/axstack\//, /coordinator-runs\//, /repo-anchors\.json/],
+  ['messaging state paths', statePaths,
     'They keep state only under ~/.local/state/axstack/{coordinator-runs/,repo-anchors.json}, <git-common-dir>/axstack/runs/ and <git-common-dir>/axstack/claims/.',
     [[/only under/gi, 'anywhere outside']]],
   ['direct driver', [/current T3 thread/i, /direct driver/i],
@@ -98,9 +101,20 @@ test('AGENTS.md registration rejects swapped envelope roles and a dropped anchor
   expect(roles('envelope.js make and check are fact helpers, while advance and ledger-apply are writers.')).toBe(true);
   expect(roles('envelope.js advance and ledger-apply are fact helpers, while make and check are writers.')).toBe(false);
   expect(roles('envelope.js make and advance are fact helpers, while check and ledger-apply are writers.')).toBe(false);
-  const paths = (text) => requires(text, /only under/i, /<git-common-dir>\/axstack\/claims\//, /<git-common-dir>\/axstack\/runs\//,
-    /~\/\.local\/state\/axstack\//, /coordinator-runs\//, /repo-anchors\.json/);
+  const paths = (text) => requires(text, ...statePaths);
   expect(paths(guidance())).toBe(true);
   expect(paths('They keep state only under <git-common-dir>/axstack/runs/, <git-common-dir>/axstack/claims/ and ~/.local/state/axstack/coordinator-runs/.')).toBe(false);
   expect(paths(guidance().replace(/repo-anchors\.json/g, ''))).toBe(false);
+});
+
+test('AGENTS.md registration accepts role paraphrases and binds each state file to its root', () => {
+  const roles = (text) => requires(text, /envelope\.js/, factRoles, writerRoles);
+  expect(roles('envelope.js uses make and check as fact helpers and advance and ledger-apply as writers.')).toBe(true);
+  expect(roles('envelope.js uses advance and ledger-apply as fact helpers and make and check as writers.')).toBe(false);
+  const paths = (text) => requires(text, ...statePaths);
+  const good = 'They keep state only under <git-common-dir>/axstack/runs/, <git-common-dir>/axstack/claims/ and ~/.local/state/axstack/{coordinator-runs/,repo-anchors.json}.';
+  expect(paths(good)).toBe(true);
+  expect(paths('They keep state only under <git-common-dir>/axstack/runs/, <git-common-dir>/axstack/claims/, ~/.local/state/axstack/coordinator-runs/ and /tmp/repo-anchors.json.')).toBe(false);
+  expect(paths('They keep state only under <git-common-dir>/axstack/runs/, <git-common-dir>/axstack/claims/, ~/.local/state/axstack/repo-anchors.json and /tmp/coordinator-runs/.')).toBe(false);
+  expect(paths('They keep state only under <git-common-dir>/axstack/runs/, <git-common-dir>/axstack/claims/, ~/.local/state/axstack/coordinator-runs/ and ~/.local/state/axstack/repo-anchors.json.')).toBe(true);
 });
