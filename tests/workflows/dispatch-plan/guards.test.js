@@ -1,4 +1,7 @@
 import { expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { recommend } from '../../../skills/axstack/scripts/fleet-route.js';
+import { fixture, NOW } from '../fleet-route-fixture.js';
 import { configuration } from './fixtures.js';
 import { held, ioSetup, planned } from './io-fixture.js';
 
@@ -87,4 +90,39 @@ test('Neon task plans keep catalogs that omit execution facts (resolve-models-ne
   });
   expect(planned(f.run('axstack-research-code-neon', 'task')).target).toEqual({ providerInstanceId: 'antigravity',
     model: 'gemini-4-neon', options: [{ id: 'thought_level', value: 'medium' }] });
+});
+
+// The base-catalog check is repo-only: fleet task plans keep binding-only destination catalogs.
+function fleetTask(f, id, model) {
+  const data = fixture();
+  const binding = { providerInstanceId: 'antigravity', model, options: { thought_level: 'high' }, runtimeMode: 'full-access' };
+  Object.assign(data.input.request, binding);
+  for (const d of data.input.destinations) d.execution = { available: true, ...binding };
+  const input = data.bind();
+  const digest = new Bun.CryptoHasher('sha256').update(readFileSync(f.capabilitiesPath)).digest('hex');
+  for (const d of input.destinations) d.capabilitiesDigest = digest;
+  return f.run(id, 'task', ['--fleet-input', f.save('fleet-input', input), '--recommendation',
+    f.save('recommendation', recommend(input, NOW)), '--now', String(NOW), '--config-digest', input.configDigest]);
+}
+const bindingOnly = (c, ag) => {
+  delete c.runtimeMode;
+  for (const key of ['canRunChildTask', 'constraints', 'runtimeModes']) delete ag[key];
+};
+
+test.each([
+  ['AG Claude', 'axstack-research-code', agClaude(undefined, { failover: 'claude' }), 'claude-sonnet-5-5'],
+  ['Neon', 'axstack-research-code-neon-high', neon({ thinkingOptionId: 'high' }), 'gemini-4-neon'],
+])('%s fleet task plans bind full and binding-only destination catalogs', (_, id, row, model) => {
+  for (const change of [() => {}, bindingOnly]) {
+    const f = ioSetup();
+    f.replace(id, row);
+    f.catalog(change);
+    expect(planned(fleetTask(f, id, model)).target).toEqual({ providerInstanceId: 'antigravity', model,
+      options: [{ id: 'thought_level', value: 'high' }], environmentId: 'env-worker-a', projectId: 'project-worker-a' });
+  }
+  const repo = ioSetup();
+  repo.replace(id, row);
+  repo.catalog(bindingOnly);
+  if (model === 'gemini-4-neon') planned(repo.run(id, 'task'));
+  else held(repo.run(id, 'task'), 'antigravity-catalog');
 });
