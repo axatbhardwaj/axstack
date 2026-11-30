@@ -70,6 +70,8 @@ const KINDS = ['notice', 'request', 'reply', 'milestone', 'blocker', 'handback']
 const ASKS = ['pause', 'resume', 'reprioritize', 'dependency', 'info'];
 const REF_KINDS = ['pr', 'issue', 'commit', 'path', 'thread'];
 const STREAM = /^[a-z0-9-]{1,22}$/;
+// The one stream-key predicate for CLI input and saved state: strings only, so 123 never coerces to "123".
+const isStreamKey = (v) => typeof v === 'string' && STREAM.test(v);
 // MSG-2: admissible kinds per direction; request asks listed separately.
 const TIERS = {
   '0->1': { kinds: ['notice', 'request', 'reply'], asks: ['pause', 'resume', 'reprioritize', 'dependency', 'info'] },
@@ -126,7 +128,7 @@ function problems(e) {
   if (!isObj(e.from) || !nonEmpty(e.from.threadId) || ![0, 1].includes(e.from.tier) || !nonEmpty(e.from.role)) out.push('from needs threadId, tier 0|1 and role');
   else if ((e.from.tier === 0) !== (e.from.role === 'coordinator')) out.push('tier 0 role is coordinator and only tier 0');
   if (!isObj(e.to) || !nonEmpty(e.to.threadId) || !nonEmpty(e.to.environmentId)) out.push('to needs threadId and environmentId');
-  if (typeof e.stream !== 'string' || !STREAM.test(e.stream)) out.push('stream must match ^[a-z0-9-]{1,22}$');
+  if (!isStreamKey(e.stream)) out.push('stream must match ^[a-z0-9-]{1,22}$');
   if (!Number.isSafeInteger(e.seq) || e.seq < 1) out.push('seq must be a positive integer');
   if (!Array.isArray(e.refs) || !e.refs.every((r) => isObj(r) && REF_KINDS.includes(r.kind) && nonEmpty(r.value)
     && Object.keys(r).length === 2)) out.push('refs must be [{kind,value}] with a known kind');
@@ -276,7 +278,7 @@ function parseLedger(text, repoMode) {
   const { appliedEventIds: applied, streamEffectSeq: seqs } = parsed ?? {};
   if (!isObj(parsed) || Object.keys(parsed).length !== 2 || !Array.isArray(applied) || !applied.every(nonEmpty)
     || new Set(applied).size !== applied.length || !isObj(seqs)
-    || !Object.entries(seqs).every(([k, n]) => STREAM.test(k) && Number.isSafeInteger(n) && n > 0)) throw new Hold('ledger', 'ledger meta is malformed');
+    || !Object.entries(seqs).every(([k, n]) => isStreamKey(k) && Number.isSafeInteger(n) && n > 0)) throw new Hold('ledger', 'ledger meta is malformed');
   const rows = dict();
   const order = [];
   for (const line of body.slice(2, -1)) {
@@ -302,8 +304,14 @@ const initialState = () => ({ peers: dict(), seen: [], sent: [], streamRows: dic
   ackedEventIds: [], pendingEffects: [], nextSeq: 1, pendingSends: [] });
 const unique = (list) => new Set(list).size === list.length;
 const validPeer = (p) => isObj(p) && [0, 1].includes(p.tier) && nonEmpty(p.role) && Object.values(RELATION).includes(p.relation)
-  && (p.stream === undefined || STREAM.test(p.stream));
+  && (p.stream === undefined || isStreamKey(p.stream));
 const validRow = (r) => isObj(r) && Object.entries(r).every(([k, v]) => COLUMNS.includes(k) && typeof v === 'string');
+// A reserved send must carry a canonical wire envelope whose id and kind match the reservation.
+const validPendingSend = (x) => {
+  if (!isObj(x) || !nonEmpty(x.id) || !KINDS.includes(x.kind)) return false;
+  const { envelope, issues } = parseWire(x.wireText);
+  return !issues.length && envelope.id === x.id && envelope.kind === x.kind;
+};
 // Every persisted field is validated before either writer trusts it, so a corrupt sibling holds before any write.
 function parseState(bytes) {
   let s;
@@ -313,18 +321,18 @@ function parseState(bytes) {
   if (!isObj(s) || JSON.stringify(Object.keys(s).sort()) !== JSON.stringify(keys)) bad('top-level keys');
   if (!isObj(s.peers) || !Object.values(s.peers).every(validPeer)) bad('peers');
   if (!Array.isArray(s.seen) || !s.seen.every((x) => isObj(x) && nonEmpty(x.senderThreadId) && nonEmpty(x.id) && HEX64.test(x.payloadSha256 ?? ''))) bad('seen');
-  if (!Array.isArray(s.sent) || !s.sent.every((x) => isObj(x) && nonEmpty(x.id) && nonEmpty(x.toThreadId) && STREAM.test(x.stream ?? '')
+  if (!Array.isArray(s.sent) || !s.sent.every((x) => isObj(x) && nonEmpty(x.id) && nonEmpty(x.toThreadId) && isStreamKey(x.stream)
     && ['reply', 'none'].includes(x.expects) && (x.fulfilledByReplyId === null || nonEmpty(x.fulfilledByReplyId)))
     || !unique(s.sent.map((x) => x.id))) bad('sent');
-  if (!Array.isArray(s.pendingSends) || !s.pendingSends.every((x) => isObj(x) && nonEmpty(x.id) && nonEmpty(x.kind)
-    && typeof x.wireText === 'string' && x.wireText.startsWith('AXSTACK-MSG '))) bad('pendingSends');
-  if (!isObj(s.streamRows) || !Object.entries(s.streamRows).every(([k, r]) => STREAM.test(k) && validRow(r))) bad('streamRows');
-  if (!isObj(s.lastSenderSeq) || !Object.values(s.lastSenderSeq).every((n) => Number.isSafeInteger(n) && n > 0)) bad('lastSenderSeq');
+  if (!Array.isArray(s.pendingSends) || !s.pendingSends.every(validPendingSend) || !unique(s.pendingSends.map((x) => x.id))) bad('pendingSends');
+  if (!isObj(s.streamRows) || !Object.entries(s.streamRows).every(([k, r]) => isStreamKey(k) && validRow(r) && r.streamKey === k)) bad('streamRows');
+  if (!isObj(s.lastSenderSeq) || !Object.entries(s.lastSenderSeq).every(([k, n]) => k.lastIndexOf(':') > 0
+    && isStreamKey(k.slice(k.lastIndexOf(':') + 1)) && Number.isSafeInteger(n) && n > 0)) bad('lastSenderSeq');
   if (!Number.isSafeInteger(s.nextEffectSeq) || s.nextEffectSeq < 1 || !Number.isSafeInteger(s.nextSeq) || s.nextSeq < 1) bad('counters');
   if (!Array.isArray(s.ackedEventIds) || !s.ackedEventIds.every(nonEmpty) || !unique(s.ackedEventIds)) bad('ackedEventIds');
   if (!Array.isArray(s.pendingEffects) || !s.pendingEffects.every((e) => isObj(e) && nonEmpty(e.eventId) && nonEmpty(e.kind)
-    && Number.isSafeInteger(e.effectSeq) && e.effectSeq > 0 && e.effectSeq < s.nextEffectSeq && STREAM.test(e.stream ?? '')
-    && typeof e.applied === 'boolean' && validRow(e.rowSnapshot))
+    && Number.isSafeInteger(e.effectSeq) && e.effectSeq > 0 && e.effectSeq < s.nextEffectSeq && isStreamKey(e.stream)
+    && typeof e.applied === 'boolean' && validRow(e.rowSnapshot) && e.rowSnapshot.streamKey === e.stream)
     || !unique(s.pendingEffects.map((e) => e.eventId)) || !unique(s.pendingEffects.map((e) => e.effectSeq))) bad('pendingEffects');
   return { ...s, peers: dict(s.peers), streamRows: dict(s.streamRows), lastSenderSeq: dict(s.lastSenderSeq) };
 }
@@ -370,7 +378,7 @@ function advanceState(state, event, pm) {
       if (!nonEmpty(event.threadId)) throw new Hold('event', 'peer needs threadId');
       if (event.remove === true) { delete state.peers[event.threadId]; return { peer: event.threadId, removed: true }; }
       if (![0, 1].includes(event.tier) || !nonEmpty(event.role) || !Object.values(RELATION).includes(event.relation)
-        || (event.stream !== undefined && !STREAM.test(event.stream))) throw new Hold('event', 'peer needs tier, role, relation and optional stream');
+        || (event.stream !== undefined && !isStreamKey(event.stream))) throw new Hold('event', 'peer needs tier, role, relation and optional stream');
       state.peers[event.threadId] = { tier: event.tier, role: event.role, relation: event.relation, ...(event.stream ? { stream: event.stream } : {}) };
       return { peer: event.threadId };
     }
@@ -394,7 +402,7 @@ function advanceState(state, event, pm) {
     }
     case 'local': {
       const allowed = COLUMNS.filter((c) => c !== 'streamKey');
-      if (!nonEmpty(event.senderThreadId) || !nonEmpty(event.id) || !STREAM.test(event.stream ?? '') || !isObj(event.row)
+      if (!nonEmpty(event.senderThreadId) || !nonEmpty(event.id) || !isStreamKey(event.stream) || !isObj(event.row)
         || !Object.entries(event.row).every(([k, v]) => allowed.includes(k) && typeof v === 'string')) {
         throw new Hold('event', 'local needs senderThreadId, id, stream and string ledger row fields');
       }
@@ -515,7 +523,7 @@ function ledgerApply(state, pm, event) {
   if (!event) return { applied, seqs, out: {} };
   const e = state?.pendingEffects.find((x) => x.eventId === event.eventId);
   if (!e || e.stream !== event.stream || e.effectSeq !== event.effectSeq || e.effectSeq >= state.nextEffectSeq
-    || JSON.stringify(e.rowSnapshot) !== JSON.stringify(event.rowSnapshot)) {
+    || event.rowSnapshot?.streamKey !== event.stream || JSON.stringify(e.rowSnapshot) !== JSON.stringify(event.rowSnapshot)) {
     throw new Hold('event', `ledger event ${event.eventId} is unissued or differs from msg-state.json pendingEffects`);
   }
   if (applied.includes(e.eventId)) return { applied, seqs, out: { noop: true, eventId: e.eventId } };
