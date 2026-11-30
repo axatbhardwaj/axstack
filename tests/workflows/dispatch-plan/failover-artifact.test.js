@@ -113,8 +113,6 @@ test.each([
 test.each([
   ['a dropped reserved root', (facts) => { const s = scopeOf(facts, 'recommendation'); s.reservedRoots = s.reservedRoots.filter((r) => !r.endsWith('/shared')); }],
   ['an unreserved source artifact root', (facts) => { const s = scopeOf(facts, 'recommendation'); s.reservedRoots = s.reservedRoots.filter((r) => !r.endsWith('/research/a1')); }],
-  ['a successor in another workflow (explain to publish)', (facts) => { scopeOf(facts, 'recommendation').workflow = 'publish'; }],
-  ['a successor in another workflow (research to improve)', (facts) => { scopeOf(facts, 'recommendation').workflow = 'improve'; }],
   ['a successor artifact root other than the next attempt root', (facts) => { scopeOf(facts, 'recommendation').artifactRoot += '-x'; }],
   ['a successor evidence root other than the next evidence root', (facts) => { scopeOf(facts, 'recommendation').evidenceRoot += '-x'; }],
   ['a successor for another task', (facts) => { facts.artifact.recommendation.request.task = 'other'; }],
@@ -122,6 +120,14 @@ test.each([
 ])('artifact-isolation (local-artifact) fails on %s', (_, change) => {
   const facts = artifactFailover().facts();
   change(facts);
+  expect(state(facts, 'artifact-isolation')).toBe('fail');
+});
+
+test.each([['explain', 'publish'], ['research', 'improve']])('a successor moving from %s to %s fails isolation', (from, to) => {
+  const f = artifactFailover({ workflow: from });
+  const facts = f.facts();
+  expect(state(facts, 'artifact-isolation')).toBe('pass');
+  scopeOf(facts, 'recommendation').workflow = to;
   expect(state(facts, 'artifact-isolation')).toBe('fail');
 });
 
