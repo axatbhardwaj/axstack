@@ -66,21 +66,36 @@ function validSegment(seg) {
 export function closeFd(fd) { if (fd >= 0) libc().close(fd); }
 function fsyncFd(fd, what) { must('fsync', what, fd); }
 
-// Opens root (no final symlink) and steps one validated segment at a time; returns the leaf dfd.
+// Creates dir/name (0700) if absent and makes it durable: fsync(child) then fsync(parent), on a fresh
+// mkdirat and on EEXIST alike, so a reopen never reports success before the creator's sync.
+function ensureDir(dfd, name) {
+  const [, mkError] = sys('mkdirat', dfd, c(name), 0o700);
+  if (mkError && mkError !== 'EEXIST') throw hold(`mkdirat ${name}: ${mkError}`);
+  const child = must('openat', name, dfd, c(name), libc().DFLAGS, 0);
+  try {
+    fsyncFd(child, name);
+    fsyncFd(dfd, name);
+  } finally {
+    closeFd(child);
+  }
+  return !mkError;
+}
+
+// Root must be canonical (absolute; no empty, ".", ".." or trailing components). Every root component
+// and segment is opened from "/" with O_NOFOLLOW|O_DIRECTORY, so no symlink anywhere is followed.
 export function walkAt(root, segs, create) {
   if (typeof root !== 'string' || !root.startsWith('/')) throw hold(`root must be an absolute path: ${root}`);
+  const rootSegs = root === '/' ? [] : root.slice(1).split('/');
+  if (!rootSegs.every(validSegment)) throw hold(`root must be canonical (no //, ., .. or trailing /): ${root}`);
   for (const seg of segs) if (!validSegment(seg)) throw hold(`invalid path segment ${JSON.stringify(seg)}`);
   const { DFLAGS } = libc();
-  let dfd = must('openat', root, AT_FDCWD, c(root), DFLAGS, 0);
+  let dfd = must('openat', '/', AT_FDCWD, c('/'), DFLAGS, 0);
   try {
-    for (const seg of segs) {
+    for (const [index, seg] of [...rootSegs, ...segs].entries()) {
       let [next, error] = sys('openat', dfd, c(seg), DFLAGS, 0);
-      if (error === 'ENOENT' && create) {
-        const [, mkError] = sys('mkdirat', dfd, c(seg), 0o700);
-        if (mkError && mkError !== 'EEXIST') throw hold(`mkdirat ${seg}: ${mkError}`);
-        if (!mkError) fsyncFd(dfd, seg);
+      if (error === 'ENOENT' && create && index >= rootSegs.length) {
+        ensureDir(dfd, seg);
         [next, error] = sys('openat', dfd, c(seg), DFLAGS, 0);
-        if (!error && !mkError) fsyncFd(next, seg);
       }
       if (error) throw hold(`openat ${seg}: ${error}`);
       closeFd(dfd);
@@ -93,14 +108,10 @@ export function walkAt(root, segs, create) {
   }
 }
 
-// Creates a 0700 directory below dfd when absent; an existing directory is accepted.
+// Creates a durable 0700 directory below dfd when absent; an existing directory is accepted.
 export function mkdirAt(dfd, name) {
   if (!validSegment(name)) throw hold(`invalid directory name ${JSON.stringify(name)}`);
-  const [, error] = sys('mkdirat', dfd, c(name), 0o700);
-  if (error && error !== 'EEXIST') throw hold(`mkdirat ${name}: ${error}`);
-  if (!error) fsyncFd(dfd, name);
-  closeFd(must('openat', name, dfd, c(name), libc().DFLAGS, 0));
-  return !error;
+  return ensureDir(dfd, name);
 }
 
 // Opens one directory entry below dfd without following symlinks; the caller closes it.
