@@ -12,101 +12,187 @@ const read = (path) => readFileSync(`${root}/${path}`, 'utf8');
 // diagram routing, card exemptions, and finalize-bound QA. Each mutation uses
 // the real source in memory; tests never write tracked files.
 
-// Bind each request condition and default marker to the format it modifies:
-// a leading or "unless" condition binds forward, any other binds backward.
-// Keeping the words while swapping chat and page defaults therefore fails.
+// Claims model: each request condition binds to one format with a polarity.
+// "if/when/on/only on" gate that format; "unless/except/without" (or a negated
+// condition) make it the default; "Otherwise F" complements the prior gate.
+// A condition opening a clause binds forward, any other binds backward.
+const denied = /\b(?:no|not|never|skip|avoid\w*|optional(?:ly)?|may)\b/i;
 const formats = [['chat', /\bchat\b|\bMarkdown\b|\bMermaid\b|\bprose\b/gi],
-  ['page', /\binline (?:T3 )?pages?\b|\bvisual pages?\b/gi], ['html', /\bstandalone HTML\b/gi],
-  ['other', /\bPDF\b|\bDOCX\b|\banother format\b|\bother formats?\b/gi]];
-const request = /\b(?:only (?:on|if|when)|if|when|on|by|unless)\b[^,;.]*?\b(?:requests?|requested|asks?)\b[^,;.]*/gi;
-function bindings(sentence) {
-  const marks = formats.flatMap(([kind, pattern]) => [...sentence.matchAll(pattern)].map((m) => ({ kind, at: m.index })))
-    .sort((a, b) => a.at - b.at);
+  ['page', /\b(?:inline|visual|that|this) (?:T3 )?pages?\b/gi], ['html', /\bstandalone HTML\b/gi]];
+const keys = 'only (?:on|if|when)|except (?:on|if|when)|if|when|on|by|upon|unless|without';
+// A condition starts at the keyword nearest its request word.
+const condition = new RegExp(String.raw`\b(?:${keys})\b(?:(?!\b(?:${keys})\b)[^,;.])*?\b(?:requests?|requested|asks?|asked)\b[^,;.]*`, 'gi');
+const negative = /^(?:unless|except|without)\b/i;
+const defaultMark = /\bby default\b|\bdefaults? to\b|\b(?:usual|normal|standard|default) (?:format|route|output)\b|\b(?:usually|normally)\b/gi;
+const complement = /^(?:otherwise|else|in (?:all )?other cases)\b/i;
+function claims(sentence, previous = { gates: [] }) {
+  const marks = formats.flatMap(([kind, pattern]) => [...sentence.matchAll(pattern)]
+    .map((m) => ({ kind, at: m.index, end: m.index + m[0].length }))).sort((a, b) => a.at - b.at);
   const before = (at) => marks.filter((m) => m.at < at).at(-1)?.kind;
   const after = (at) => marks.find((m) => m.at > at)?.kind;
-  const leads = (m) => !sentence.slice(0, m.index).trim() || /^unless/i.test(m[0]);
-  return {
-    conditional: [...sentence.matchAll(request)].map((m) => ({ kind: leads(m) ? after(m.index) : before(m.index),
-      text: m[0], tail: sentence.slice(m.index + m[0].length) })),
-    defaults: [...sentence.matchAll(/\bby default\b|\bdefaults? to\b/gi)].map((m) => /^by/i.test(m[0]) ? before(m.index) : after(m.index)),
-  };
+  const opens = (m) => /(?:^|[,;:]|\band)\s*$/i.test(sentence.slice(0, m.index)) && after(m.index);
+  const defaults = [...sentence.matchAll(defaultMark)].map((m) => (/^by/i.test(m[0])
+    ? before(m.index) ?? after(m.index) : after(m.index) ?? before(m.index)));
+  const gates = [];
+  for (const m of sentence.matchAll(condition)) {
+    const kind = opens(m) ? after(m.index) : before(m.index);
+    if (negative.test(m[0]) !== denied.test(m[0].replace(negative, ''))) defaults.push(kind);
+    else gates.push({ kind, text: m[0] });
+  }
+  if (complement.test(sentence.trim()) && marks[0]) {
+    if (previous.gates.length) defaults.push(marks[0].kind);
+    else gates.push({ kind: marks[0].kind, text: '' });
+  }
+  return { marks, defaults, gates };
 }
-const chatDefault = (sentence) => {
-  const { conditional, defaults } = bindings(sentence);
-  return !conditional.some(({ kind }) => kind === 'chat') && !defaults.some((kind) => kind !== 'chat');
+function merged(units) {
+  let last = { gates: [] };
+  const all = { defaults: [], gates: [] };
+  for (const unit of units) {
+    last = claims(unit, last);
+    all.defaults.push(...last.defaults);
+    all.gates.push(...last.gates);
+  }
+  return all;
+}
+// Closed vocabulary: after removing a rule's declared phrases, no content word
+// may remain, so an undeclared word (image, updated, EPUB, whenever) fails closed.
+const functionWords = /\b(?:a|an|the|as|in|to|of|for|with|under|on|by|if|when|is|are|do|does|and|that|this|its|their|it)\b/gi;
+const closed = (text, vocabulary) => !/\w/.test(vocabulary
+  .reduce((rest, phrase) => rest.replace(phrase, ' '), text.replace(/<[^>]+>/g, ' ')).replace(functionWords, ' '));
+const has = (text, ...anchors) => anchors.every((anchor) => anchor.test(text));
+const visualGate = (gate) => /explicit/i.test(gate.text) && /visual/i.test(gate.text);
+const words = {
+  deliver: /\b(?:deliver|answer|present|give|put|render|show|use|get|receive|create|make|produce|add|follow|see|stay|switch)\w*\b/gi,
+  keep: /\b(?:keep|retain|preserve|maintain|stay|remain)\w*\b/gi,
+  helpful: /\b(?:when|if|where) (?:helpful|useful)\b/gi,
+  mermaid: /\b(?:native )?Mermaid(?: (?:fences?|diagrams?|blocks?))?/gi,
+  chat: /\bchat\b|\bMarkdown\b|\bprose\b/gi,
+  page: /\b(?:inline|that|this) (?:T3 )?pages?\b/gi,
+  gate: /\bonly\b|\bexplicit(?:ly)?\b|\bvisual\b|\brequests?\b|\basks?\b|\buser\b|\botherwise\b|\bunless\b/gi,
 };
-// The visual exception is the whole gate: a disjunct such as "or whenever the driver prefers" widens it.
-const narrowVisualGate = ({ text, tail }) => /explicit/i.test(text) && /visual/i.test(text)
-  && !/\b(?:or|whenever|prefers?|also|any)\b/i.test(text) && !/^[\s,]*(?:or|and (?:also|whenever|when|if))\b/i.test(tail);
-const pageOnVisualRequest = (sentence) => {
-  const { conditional, defaults } = bindings(sentence);
-  return conditional.some((gate) => gate.kind === 'page' && narrowVisualGate(gate))
-    && !defaults.includes('page') && !conditional.some(({ kind }) => kind === 'chat');
-};
-const pageDefaultFor = (sentence) => {
-  const { conditional, defaults } = bindings(sentence);
-  return defaults.includes('page') && !conditional.some(({ kind }) => kind === 'page');
-};
-// Every default marker must name standalone HTML alone; "EPUB or standalone HTML" is not an HTML default.
-const htmlDefault = (sentence) => {
-  const markers = [...sentence.matchAll(/\bby default\b|\bdefaults? to\b/gi)];
-  const html = (m) => (/^by/i.test(m[0]) ? /\bstandalone HTML\s*$/i.test(sentence.slice(0, m.index))
-    : /^\s*(?:an? |the )?standalone HTML\b/i.test(sentence.slice(m.index + m[0].length)));
-  const unless = /\b(?:are|is|use|stay|remain)\s+(?:an? )?standalone HTML\b[^;]*\bunless\b/i.test(sentence);
-  return (markers.length ? markers.every(html) : unless) && !/\bor\s+standalone HTML\b|\bstandalone HTML\s+or\b/i.test(sentence)
-    && !bindings(sentence).conditional.some(({ kind }) => kind === 'html');
-};
-// The chat list is closed: anything beyond the named routes widens chat.
+const eligible = /\b(?:meet|meets|meeting|satisfy|satisfies|satisfying|within|match|matches|matching) the description's conditions/gi;
 const chatRoutes = [/workflow ceremonies/gi, /diagram-led explanations/gi, /explicit chat requests?/gi,
   /answers? outside the description's conditions/gi, /interim blocked status(?: under Delivery)?/gi];
-const closedChatList = (sentence) => {
-  const list = sentence.match(/\bonly for\b(.*)$/i)?.[1];
-  return list !== undefined && !/\w/.test(chatRoutes.reduce((rest, route) => rest.replace(route, ' '), list)
-    .replace(/\b(?:an?|the|and|or)\b/gi, ''));
+const chatDelivery = (units, subject, extra) => {
+  const text = units.join('. ');
+  const { defaults, gates } = merged(units);
+  return !denied.test(text) && has(text, subject, /\bchat\b/i, /Markdown|prose/i, /native Mermaid fences/i, ...extra.anchors)
+    && !gates.some(({ kind }) => kind === 'chat') && defaults.every((kind) => kind === 'chat')
+    && closed(text, [new RegExp(subject.source, 'gi'), words.deliver, words.chat, words.mermaid, defaultMark, ...extra.vocabulary]);
 };
-// Both routes and formats stay: any change verb or new target breaks preservation.
-const ownRoutes = (sentence) => /\b(?:keep|retain|preserve)\w*\b.*\b(?:their|existing|current|own)\b.*\broutes\b/i.test(sentence)
-  && /\bformats\b/i.test(sentence) && !/\b(?:new|different|other|replac\w*|chang\w*|swap\w*|drop\w*|alter\w*)\b/i.test(sentence);
+// Each rule owns one sentence, or one sentence plus an attached follow-on.
+const owns = {
+  chatList: ([list, next = '']) => !denied.test(list) && chatRoutes.every((route) => new RegExp(route.source, 'i').test(list))
+    && /\bchat\b/i.test(list) && (/\bonly\b/i.test(list)
+      || /^(?:outside (?:these|those) cases|otherwise|in (?:all )?other cases)\b.*\b(?:visual route|inline (?:T3 )?pages?)\b/i.test(next))
+    && closed(list, [...chatRoutes, words.deliver, /\bchat\b|\bonly\b|\bor\b/gi]),
+  ceremony: (units) => chatDelivery(units, /workflow ceremonies/i, { anchors: [/\b(?:when|if|where) (?:helpful|useful)\b/i], vocabulary: [words.helpful] }),
+  diagramLed: (units) => chatDelivery(units, /diagram-led explanations/i, { anchors: [], vocabulary: [] }),
+  readbackGate: (units) => {
+    const text = units.join('. ');
+    const { defaults, gates } = merged(units);
+    return !denied.test(text) && has(text, /spec readbacks?/i, /inline (?:T3 )?pages?/i)
+      && gates.some((gate) => gate.kind === 'page' && visualGate(gate)) && gates.every(({ kind }) => kind === 'page')
+      && defaults.every((kind) => kind === 'chat') && closed(text, [/spec readbacks?/gi, words.deliver, words.page, words.chat, words.gate]);
+  },
+  routes: (units) => {
+    const text = units.join('. ');
+    return !denied.test(text) && has(text, /prototype pages/i, /whiteboard defense/i, /\broutes\b/i, /\bformats\b/i, new RegExp(words.keep.source, 'i'))
+      && closed(text, [/prototype pages/gi, /whiteboard defense/gi, words.keep, /\b(?:own|existing|current|same|both)\b/gi, /\broutes\b/gi, /\bformats\b/gi]);
+  },
+  pageDefault: (units) => {
+    const text = units.join('. ');
+    const { defaults, gates } = merged(units);
+    return !denied.test(text) && has(text, /non-diagram layouts/i, /inline (?:T3 )?pages?/i, new RegExp(eligible.source, 'i'))
+      && defaults.length > 0 && defaults.every((kind) => kind === 'page') && !gates.length
+      && closed(text, [/non-diagram layouts/gi, eligible, words.deliver, words.page, defaultMark]);
+  },
+  html: (units) => {
+    const text = units.join('. ');
+    const { defaults, gates } = merged(units);
+    return !denied.test(text) && has(text, /standalone HTML/i, /Publish articles?/i)
+      && defaults.length > 0 && defaults.every((kind) => kind === 'html') && !gates.length
+      && closed(text, [/Publish(?: articles?)?/gi, /standalone HTML/gi, defaultMark, words.deliver, words.keep,
+        /\bunless\b|\buser\b|\brequests?\b|\basks?\b/gi, /\b(?:another|a different) format\b/gi, /\b(?:article )?adaptation workflow\b/gi]);
+  },
+};
+const ownedBy = (rule, units) => units.some((unit, i) => rule([unit]) || (units[i + 1] !== undefined && rule([unit, units[i + 1]])));
 
-// Reviewer probe from PR #789 review r1: same words, chat and page defaults swapped.
+// Reviewer probes from PR #789 reviews r1-r3 and the r3 step-back.
 const pageDefault = 'Deliver workflow ceremonies and diagram-led explanations as an inline page by default, with Markdown and native Mermaid fences in chat on request.';
+const chatListText = "workflow ceremonies, diagram-led explanations, explicit chat requests, answers outside the description's conditions, or interim blocked status under Delivery";
+const eligibleLayouts = "non-diagram layouts that meet the description's conditions";
+
+// Format-routing claims: anchored on their subject, owned independently of
+// whether they pass, and exercised through removal, rewording, negation,
+// counterexamples and equivalents in the full test path.
+const claimRules = [
+  { name: 'limited chat path', owns: owns.chatList,
+    anchor: (unit) => /\bchat\b/i.test(unit) && /workflow ceremonies/i.test(unit) && /diagram-led explanations/i.test(unit) && !/Mermaid/i.test(unit),
+    rewording: `Chat is used only for ${chatListText}.`,
+    inversions: [([list, ...rest]) => [`${list} and whenever a visual page could be authored`, ...rest].join('. '), `Use chat for ${chatListText}.`],
+    equivalents: [`Use chat for ${chatListText}. Outside these cases use the applicable visual route.`] },
+  { name: 'ceremony chat delivery', owns: owns.ceremony,
+    anchor: (unit) => /workflow ceremonies/i.test(unit) && /Mermaid/i.test(unit),
+    rewording: 'Answer workflow ceremonies in chat with Markdown, adding native Mermaid fences when useful.',
+    inversions: [pageDefault, 'Deliver workflow ceremonies as Markdown in chat only on request, adding native Mermaid fences when helpful.'],
+    equivalents: ['Workflow ceremonies get Markdown in chat and add native Mermaid fences if helpful.'] },
+  { name: 'diagram-led chat delivery', owns: owns.diagramLed,
+    anchor: (unit) => /diagram-led explanations/i.test(unit) && /Mermaid/i.test(unit),
+    rewording: 'Answer diagram-led explanations in chat as prose with native Mermaid fences.',
+    inversions: [pageDefault, 'Deliver diagram-led explanations as Markdown with Mermaid images in chat.'],
+    equivalents: ['Diagram-led explanations get Markdown with native Mermaid fences in chat.'] },
+  { name: 'spec readback page on request', owns: owns.readbackGate,
+    anchor: (unit) => /spec readbacks?/i.test(unit) && /inline (?:T3 )?pages?/i.test(unit),
+    rewording: 'Spec readbacks get an inline page only on an explicit visual request.',
+    inversions: ['Spec readbacks use inline pages by default, switching to chat only on explicit visual request.',
+      'Spec readbacks get an inline page by default and also on an explicit visual request.',
+      'Spec readbacks use inline pages only on explicit visual request or whenever the driver prefers.',
+      'Spec readbacks use inline pages on explicit visual request, or whenever the driver prefers.',
+      'Unless the user explicitly asks for a visual, render the spec readback as an inline T3 page. Otherwise use chat.',
+      'Spec readbacks use inline pages even without an explicit visual request.',
+      'Spec readbacks use inline pages only on visual request.'],
+    equivalents: ['If the user explicitly asks for a visual, render the spec readback as an inline T3 page. Otherwise use chat.',
+      'Spec readbacks get an inline page only when the user explicitly asks for a visual.',
+      'Only on an explicit visual request do spec readbacks use inline pages.'] },
+  { name: 'preserved Explain routes', owns: owns.routes,
+    anchor: (unit) => /prototype pages/i.test(unit) && /whiteboard defense/i.test(unit),
+    rewording: 'Prototype pages and whiteboard defense retain their routes and formats.',
+    inversions: ['Keep prototype pages and whiteboard defense under new routes and formats.',
+      'Keep prototype pages and whiteboard defense on their existing routes and replace their formats.',
+      'Prototype pages and whiteboard defense keep their routes and get updated formats.'],
+    equivalents: ['Prototype pages and whiteboard defense preserve their routes and formats.',
+      'Whiteboard defense and prototype pages retain both their existing routes and their formats.'] },
+  { name: 'inline page default', owns: owns.pageDefault,
+    anchor: (unit) => /non-diagram layouts/i.test(unit),
+    rewording: `Make an inline page by default for ${eligibleLayouts}.`,
+    inversions: [`Create chat answers by default for ${eligibleLayouts}, making an inline page only on request.`,
+      `Create an inline page only on request for ${eligibleLayouts}.`,
+      'Create an inline page by default for all non-diagram layouts, including those outside the description’s conditions.',
+      'Create an inline page by default for non-diagram layouts.',
+      "Create an inline page by default for non-diagram layouts, whether or not they meet the description's conditions."],
+    equivalents: [`The usual format for ${eligibleLayouts} is an inline page.`,
+      "By default, non-diagram layouts that satisfy the description's conditions get an inline page."] },
+  { name: 'Publish standalone HTML default', owns: owns.html,
+    anchor: (unit) => /standalone HTML/i.test(unit) && /\bPublish articles?\b(?!\s+adaptations?)/i.test(unit),
+    rewording: 'Publish articles default to standalone HTML.',
+    inversions: ['Publish articles use PDF by default and standalone HTML by request.',
+      'Publish articles default to EPUB or standalone HTML.', 'Publish articles default to standalone HTML or EPUB.',
+      'Publish articles default to PDF or standalone HTML.', 'Publish articles use standalone HTML only on request.',
+      'Publish articles never default to standalone HTML and keep their adaptation workflow.',
+      'Publish articles avoid standalone HTML except when the user requests it.'],
+    equivalents: ['Publish articles are standalone HTML unless the user requests another format.',
+      'Use standalone HTML for Publish articles by default, and keep the article adaptation workflow.'] },
+];
 
 const rules = [
   ['shared page gate owner', 'skills/axstack/references/ui-verification.md', [/follow|read/i, /page checks/i],
     /follow|read/i, 'ignore', 'Read [Inline pages](../../axstack-explain/references/inline-pages.md) for the page checks.', null, '../../axstack-explain/references/inline-pages.md'],
   ['discovery triggers', explain, [/description: When/i, /asks how, why, explain, or show/i, /do not understand|cannot understand/i, /spec.*finaliz/i, /judge.*need to understand/i, /use axstack-explain/i, /show how it works/i, /exists/i, /missing/i, /unverified/i],
     /use axstack-explain/i, 'ignore axstack-explain', 'description: When the user asks how, why, explain, or show, says they cannot understand, a spec is being finalized, or you judge they need to understand something, use axstack-explain to show how it works and what exists, is missing, or remains unverified.', /do not understand|cannot understand/i],
-  ['limited chat path', explain, [/chat/i, /only/i, /workflow ceremonies/i, /diagram-led explanations/i, /explicit chat request/i, /outside the description's conditions/i, /interim blocked status/i, /Delivery/i],
-    /only/i, 'also by default', "Chat is used only for workflow ceremonies, diagram-led explanations, explicit chat requests, answers outside the description's conditions, or interim blocked status under Delivery.", null, null,
-    { owns: closedChatList, inversions: [(clause) => `${clause} and whenever a visual page could be authored`] }],
-  ['ceremony chat delivery', explain, [/workflow ceremonies/i, /chat/i, /Markdown/i, /native Mermaid fences/i, /when (?:helpful|useful)/i],
-    /chat/i, 'an inline page', 'Answer workflow ceremonies in chat with Markdown, adding native Mermaid fences when useful.', null, null,
-    { owns: chatDefault, inversions: [pageDefault, 'Deliver workflow ceremonies as an inline page by default, using Markdown in chat with native Mermaid fences when helpful on request.'] }],
-  ['diagram-led chat delivery', explain, [/diagram-led explanations/i, /chat/i, /Markdown|prose/i, /native Mermaid fences/i],
-    /chat/i, 'an inline page', 'Answer diagram-led explanations in chat as prose with native Mermaid fences.', null, null,
-    { owns: chatDefault, inversions: [pageDefault] }],
-  ['spec readback page on request', explain, [/spec readbacks?/i, /inline (?:T3 )?pages?/i],
-    null, null, 'Spec readbacks get an inline page only on an explicit visual request.', null, null,
-    { owns: pageOnVisualRequest, inversions: ['Spec readbacks use inline pages by default, switching to chat only on explicit visual request.',
-      'Spec readbacks get an inline page by default and also on an explicit visual request.',
-      'Spec readbacks use inline pages only on explicit visual request or whenever the driver prefers.',
-      'Spec readbacks use inline pages on explicit visual request, or whenever the driver prefers.'],
-      equivalents: ['If the user explicitly asks for a visual, render the spec readback as an inline T3 page. Otherwise use chat.'] }],
   ['diagram-led content', explain, [/diagram-led/i, /main content/i, /structure/i, /flow/i, /sequence/i, /state/i, /map/i, /prose/i],
     /main content/i, 'incidental detail', 'An explanation is diagram-led when the diagram shows its main content, such as a structure, flow, sequence, state or map, with prose as annotation.'],
-  ['preserved Explain routes', explain, [/prototype pages/i, /whiteboard defense/i, /keep|retain/i, /routes/i, /formats/i],
-    /keep|retain/i, 'replace', 'Prototype pages and whiteboard defense retain their routes and formats.', null, null,
-    { owns: ownRoutes, inversions: ['Keep prototype pages and whiteboard defense under new routes and formats.',
-      'Keep prototype pages and whiteboard defense on their existing routes and replace their formats.'] }],
-  ['inline page default', explain, [/non-diagram layouts/i, /inline page/i, /default/i, /create|make/i],
-    /default/i, 'exception', 'Make an inline page by default for non-diagram layouts.', null, null,
-    { owns: pageDefaultFor, inversions: ['Create chat answers by default for non-diagram layouts, making an inline page only on request.'] }],
-  ['Publish standalone HTML default', explain, [/standalone HTML/i, /Publish articles?/i],
-    null, null, 'Publish articles default to standalone HTML.', null, null,
-    { owns: htmlDefault, inversions: ['Publish articles use PDF by default and standalone HTML by request.',
-      'Publish articles default to EPUB or standalone HTML.', 'Publish articles default to standalone HTML or EPUB.',
-      'Publish articles use standalone HTML only on request.'],
-      equivalents: ['Publish articles are standalone HTML unless the user requests another format.'] }],
   ['Mermaid routing', explain, [/diagrams/i, /follow|read/i], /follow|read/i, 'ignore',
     'For diagrams, read [Mermaid](references/mermaid.md).', null, 'references/mermaid.md'],
   ['requested artifact format', explain, [/explicitly requested artifact format/i, /honou?r|use/i],
@@ -211,12 +297,20 @@ const rules = [
     /fresh/i, 'stale', 'Every byte change needs fresh QA and review.'],
 ];
 
-const accepts = ([, , concepts, , , , prohibition, reference, extra], text) => {
-  const instruction = prohibition ? prohibits(text, prohibition, ...concepts)
-    : extra?.owns ? sentences(text).some((sentence) => requires(sentence, ...concepts) && extra.owns(sentence))
-      : requires(text, ...concepts);
+const accepts = ([, , concepts, , , , prohibition, reference], text) => {
+  const instruction = prohibition ? prohibits(text, prohibition, ...concepts) : requires(text, ...concepts);
   return instruction && (!reference || loadedReferences(text).includes(reference));
 };
+const claimAccepts = (rule, text) => ownedBy(rule.owns, sentences(text));
+// Every rule in the same file must survive a rewrite of any one of them.
+const preservesSiblings = (path, text, label) => {
+  for (const sibling of rules.filter((row) => row[1] === path)) expect(accepts(sibling, text), `${label}: preserves ${sibling[0]}`).toBe(true);
+  if (path !== explain) return;
+  for (const sibling of claimRules) expect(claimAccepts(sibling, text), `${label}: preserves ${sibling.name}`).toBe(true);
+};
+// Build a whitespace-tolerant pattern for the actual source span, preserving Markdown and other rules.
+const spanPattern = (units) => new RegExp(units.map((unit) => unit.split(/\s+/).map((word) =>
+  word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+')).join('[.!?;]?\\s+'));
 
 function check(source, rule) {
   const [name, , , flip, inverse, rewording] = rule;
@@ -224,37 +318,46 @@ function check(source, rule) {
   const clauses = source.replace(/\s+/g, ' ').split(/[.!?;]\s+/);
   const matching = clauses.filter((clause) => accepts(rule, clause));
   expect(matching, `${name}: one instruction owns the rule`).toHaveLength(1);
-  // Find the actual source span, preserving Markdown, links, and other rules.
-  const pattern = new RegExp(matching[0].split(/\s+/).map((word) =>
-    word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+'));
+  const pattern = spanPattern(matching);
   expect(source).toMatch(pattern);
   const rewrite = (replacement) => source.replace(pattern, () => replacement);
   expect(accepts(rule, rewrite('')), `${name}: removal`).toBe(false);
-  // Probe-driven rows replace the literal token flip with explicit counterexample clauses.
-  if (flip) {
-    expect(matching[0]).toMatch(flip);
-    expect(accepts(rule, rewrite(matching[0].replace(flip, inverse))), `${name}: inversion`).toBe(false);
-  }
+  expect(matching[0]).toMatch(flip);
+  expect(accepts(rule, rewrite(matching[0].replace(flip, inverse))), `${name}: inversion`).toBe(false);
   const reworded = rewrite(rewording.replace(/[.!?]$/, ''));
   expect(accepts(rule, reworded), `${name}: equivalent wording`).toBe(true);
-  for (const sibling of rules.filter((row) => row[1] === rule[1])) {
-    expect(accepts(sibling, reworded), `${name}: preserves ${sibling[0]}`).toBe(true);
-  }
+  preservesSiblings(rule[1], reworded, name);
   if (!rule[6]) expect(accepts(rule, rewrite(`Do not ${rewording}`)), `${name}: whole-rule negation`).toBe(false);
-  const bare = (text) => text.replace(/[.!?]$/, '');
-  for (const inversion of rule[8]?.inversions ?? []) {
-    const text = typeof inversion === 'function' ? inversion(matching[0]) : inversion;
-    expect(accepts(rule, rewrite(bare(text))), `${name}: inverted probe ${text}`).toBe(false);
+}
+
+// The owning span is chosen by subject anchor, not by passing: one anchored
+// sentence, plus its follow-on when the rule needs that attachment.
+function checkClaim(source, rule) {
+  const units = sentences(source);
+  const anchored = units.flatMap((unit, i) => (rule.anchor(unit) ? [i] : []));
+  expect(anchored, `${rule.name}: one instruction owns the rule`).toHaveLength(1);
+  const [i] = anchored;
+  const span = rule.owns([units[i]]) || units[i + 1] === undefined ? [units[i]] : [units[i], units[i + 1]];
+  expect(rule.owns(span), `${rule.name}: missing instruction`).toBe(true);
+  const pattern = spanPattern(span);
+  expect(source).toMatch(pattern);
+  const rewrite = (replacement) => source.replace(pattern, () => replacement.replace(/[.!?]$/, ''));
+  expect(claimAccepts(rule, rewrite('')), `${rule.name}: removal`).toBe(false);
+  expect(claimAccepts(rule, rewrite(`Do not ${rule.rewording}`)), `${rule.name}: whole-rule negation`).toBe(false);
+  for (const inversion of rule.inversions) {
+    const text = typeof inversion === 'function' ? inversion(span) : inversion;
+    expect(claimAccepts(rule, rewrite(text)), `${rule.name}: counterexample ${text}`).toBe(false);
   }
-  for (const equivalent of rule[8]?.equivalents ?? []) {
-    const rewritten = rewrite(bare(equivalent));
-    expect(accepts(rule, rewritten), `${name}: equivalent probe ${equivalent}`).toBe(true);
-    for (const sibling of rules.filter((row) => row[1] === rule[1])) {
-      expect(accepts(sibling, rewritten), `${name}: probe preserves ${sibling[0]}`).toBe(true);
-    }
+  for (const equivalent of [rule.rewording, ...rule.equivalents]) {
+    const rewritten = rewrite(equivalent);
+    expect(claimAccepts(rule, rewritten), `${rule.name}: equivalent ${equivalent}`).toBe(true);
+    preservesSiblings(explain, rewritten, `${rule.name} equivalent`);
   }
 }
 
+for (const rule of claimRules) {
+  test(`explain diagram contract: ${rule.name}`, () => checkClaim(read(explain), rule));
+}
 for (const rule of rules) {
   test(`explain diagram contract: ${rule[0]}`, () => check(read(rule[1]), rule));
 }
