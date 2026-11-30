@@ -6,6 +6,8 @@ const help = `Usage: bun scripts/scope-claim.js <anchor|acquire|bind|expand|chec
 
 Repository-scoped single-writer claims for stream Drivers and their author checkouts.
 Common: --repo-root <top> --environment-id <envId> [--anchors-file <abs>] [--repository-id <owner/repo|host/owner/repo>]
+  repo-anchors.json is validated as a whole on every read and commit (exact entry shape, canonical keys and
+  dirs, one repository key per current or pending git-common-dir by realpath); any violation holds.
   The canonical key is <host>/<owner>/<repo> from "git remote get-url origin" with userinfo, port and
   .git stripped and lowercased; credentials are never persisted. --repository-id must match it.
 anchor  [--replace-anchor]   bind the key to (environment, canonical git-common-dir); replace moves it.
@@ -242,16 +244,44 @@ function readAnchors(dfd, name) {
   if (!bytes) return {};
   let map;
   try { map = JSON.parse(bytes.toString('utf8')); } catch { throw new Hold('anchors', `${name} is not JSON`); }
-  const entry = (e) => isObj(e) && nonEmpty(e.environmentId) && nonEmpty(e.canonicalCommonDir) && e.canonicalCommonDir.startsWith('/');
-  if (!isObj(map) || !Object.values(map).every((e) => entry(e) && (e.pendingReplace === undefined || entry(e.pendingReplace)))) {
-    throw new Hold('anchors', `${name} is malformed`);
-  }
+  if (!isObj(map)) throw new Hold('anchors', `${name} is malformed`);
+  assertAnchors(map, name);
   return map;
+}
+// The anchors map is authoritative only as a whole. Every read and every commit checks: canonical lowercase keys,
+// the exact entry shape this helper writes, lexically canonical absolute dirs, and that each current or pending
+// git-common-dir (by realpath identity when it exists) belongs to exactly one repository key.
+const lexicalDir = (d) => nonEmpty(d) && d.length > 1 && d.startsWith('/') && d.slice(1).split('/').every((seg) => seg && seg !== '.' && seg !== '..');
+function dirIdentity(dir) {
+  try { return realpathSync(dir); } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return dir;
+    throw new Hold('anchors', `cannot resolve anchored dir ${dir}: ${error.code ?? error.message}`);
+  }
+}
+function assertAnchors(map, name = 'repo-anchors.json') {
+  const exact = (e, keys) => isObj(e) && Object.keys(e).every((k) => keys.includes(k)) && nonEmpty(e.environmentId) && lexicalDir(e.canonicalCommonDir);
+  const owners = new Map();
+  for (const [key, entry] of Object.entries(map)) {
+    if (canonicalKey(`https://${key}`) !== key || !exact(entry, ['environmentId', 'canonicalCommonDir', 'pendingReplace'])
+      || (entry.pendingReplace !== undefined && !exact(entry.pendingReplace, ['environmentId', 'canonicalCommonDir']))) {
+      throw new Hold('anchors', `${name} is malformed at ${JSON.stringify(key)}; edit ${name}`);
+    }
+    for (const dir of new Set([entry.canonicalCommonDir, entry.pendingReplace?.canonicalCommonDir].filter(Boolean).map(dirIdentity))) {
+      if (owners.has(dir)) {
+        throw new Hold('anchors', `${name} is ambiguous: ${dir} is anchored or reserved by another repository key (${owners.get(dir)} and ${key}); edit ${name}`);
+      }
+      owners.set(dir, key);
+    }
+  }
 }
 function withAnchors(o, create, fn) {
   const ra = anchorsLocation(o);
   const dfd = walkAt(ra.root, ra.segs, create);
-  try { return klock(dfd, `${ra.name}.lock`, () => fn(readAnchors(dfd, ra.name), (map) => replaceAt(dfd, ra.name, ser(map)))); }
+  const commit = (map) => {
+    assertAnchors(map, ra.name);
+    replaceAt(dfd, ra.name, ser(map));
+  };
+  try { return klock(dfd, `${ra.name}.lock`, () => fn(readAnchors(dfd, ra.name), commit)); }
   finally { closeFd(dfd); }
 }
 function readAnchorsLockless(o) {
@@ -333,13 +363,11 @@ function storeShape(sDfd) {
 }
 
 // ---- anchor ------------------------------------------------------------------------------------
-// Under RA.lock: a common dir anchored or pending-reserved by another repository key is never bound to this key.
-function requireUnowned(map, CK, C) {
-  for (const [key, entry] of Object.entries(map)) {
-    if (key !== CK && (entry.canonicalCommonDir === C || entry.pendingReplace?.canonicalCommonDir === C)) {
-      throw new Hold('anchor', `${C} is anchored or reserved by another repository key ${key}`);
-    }
-  }
+// Under RA.lock, before any store side effect: the proposed binding of C to this key must keep the map valid,
+// so a dir anchored or pending-reserved by another key holds (same ownership rule as every read).
+function requireUnowned(map, repo, C) {
+  const proposal = { environmentId: repo.env, canonicalCommonDir: C };
+  assertAnchors({ ...map, [repo.CK]: { ...(map[repo.CK] ?? proposal), pendingReplace: proposal } });
 }
 function anchor(o, terms) {
   const repo = repoFacts(o);
@@ -350,7 +378,7 @@ function anchor(o, terms) {
     const pinned = { environmentId: repo.env, canonicalCommonDir: repo.C };
     if (!cur) {
       if (o['--replace-anchor']) throw new Hold('anchor', `--replace-anchor needs an existing anchor for ${repo.CK}`);
-      requireUnowned(map, repo.CK, repo.C);
+      requireUnowned(map, repo, repo.C);
       withStores([{ C: repo.C, create: true }], (d) => {
         const s = d[repo.C];
         mkdirAt(s, 'claims');
@@ -373,7 +401,7 @@ function anchor(o, terms) {
     if (cur.pendingReplace && (cur.pendingReplace.environmentId !== repo.env || cur.pendingReplace.canonicalCommonDir !== newC)) {
       throw new Hold('anchor', 'pendingReplace targets a different (environment, git-common-dir); retry toward that destination');
     }
-    requireUnowned(map, repo.CK, newC);
+    requireUnowned(map, repo, newC);
     const order = [{ C: oldC, create: false }, { C: newC, create: true }].sort((a, b) => (a.C < b.C ? -1 : 1));
     return withStores(order, (d) => {
       const oldRj = requireStore(d[oldC], repo.CK);
