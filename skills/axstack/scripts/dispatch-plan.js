@@ -3,10 +3,14 @@ import { inspectFleetReceipt } from './fleet-receipt.js';
 import { bindFleet } from './fleet-dispatch.js';
 import { canonical } from './fleet-config.js';
 import { bindIntakePlan } from './fleet-route-plan.js';
+import { ANTIGRAVITY_CLAUDE_ROLE_IDS, antigravityEfforts, modelFamily } from './model-binding.js';
 
 const fleetFlags = ['--recommendation', '--fleet-input', '--now', '--config-digest'];
 const flags = ['--role', '--roles', '--capabilities', '--kind', '--verify', '--out', ...fleetFlags];
 const nonempty = (value) => typeof value === 'string' && value.trim().length > 0;
+// Tier-1 Stream Driver rows and their only effort (ROL-2 bundle shape).
+const STREAM_DRIVER_EFFORTS = Object.freeze({ 'axstack-stream-driver': 'high', 'axstack-stream-driver-medium': 'medium' });
+const isStreamDriver = (id) => Object.hasOwn(STREAM_DRIVER_EFFORTS, id);
 const help = `Usage: bun dispatch-plan.js --role <id> --roles <roles.json>
   --capabilities <saved.json> --kind task|launch
   [--verify <native-reads.json>] [--out <report.json>]
@@ -82,6 +86,44 @@ function argumentsFrom(args) {
   }
   if (!['task', 'launch'].includes(options['--kind'])) throw new Error('expected --kind task|launch; pass --kind task or --kind launch');
   return options;
+}
+
+// Mirror the installed bundle allowlist (src/roles.js) for the row this plan or verification uses.
+function roleBindingGap(role) {
+  const effort = isStreamDriver(role.id) ? STREAM_DRIVER_EFFORTS[role.id] : null;
+  if (effort && (role.provider !== 'claude' || role.modelClass !== 'opus' || role.model !== 'claude-opus-5-5'
+    || role.thinkingOptionId !== effort || role.modeId !== 'bypassPermissions')) {
+    return `Stream Driver requires claude/opus claude-opus-5-5 ${effort} bypassPermissions`;
+  }
+  const antigravity = role.provider === 'antigravity';
+  const claude = antigravity && modelFamily(role.model) === 'claude';
+  if (antigravity) {
+    if (Object.hasOwn(role, 'modelClass')) return 'Antigravity takes no modelClass';
+    if (role.modeId !== 'full-access') return 'Antigravity requires modeId full-access';
+    if (!antigravityEfforts(role.model)?.includes(role.thinkingOptionId)) return 'Antigravity requires an allowlisted pin and effort';
+    if (claude && !ANTIGRAVITY_CLAUDE_ROLE_IDS.includes(role.id)) return 'not an Antigravity Claude seat';
+  }
+  if (claude ? role.failover !== 'claude' : Object.hasOwn(role, 'failover')) {
+    return 'failover "claude" is required on, and only on, Antigravity Claude seats';
+  }
+  const keys = Object.keys(role);
+  if (claude && keys.indexOf('failover') < keys.indexOf('model')) return 'failover must follow model';
+  return null;
+}
+
+// Antigravity child tasks need the catalog's execution facts: Claude pins need all of them
+// proven; Neon keeps catalogs that omit them and rejects only explicit denials.
+function antigravityCatalogGap(catalog, model) {
+  const provider = catalog?.providers?.find((p) => p?.providerInstanceId === 'antigravity');
+  const { canRunChildTask, constraints, runtimeModes } = provider ?? {};
+  const noConstraints = Array.isArray(constraints) && constraints.length === 0;
+  const fullAccess = Array.isArray(runtimeModes) && runtimeModes.includes('full-access');
+  if (modelFamily(model) === 'claude') {
+    return canRunChildTask === true && noConstraints && fullAccess && catalog.runtimeMode === 'full-access' ? null
+      : 'Antigravity Claude requires canRunChildTask, no constraints and full-access runtime modes';
+  }
+  return canRunChildTask === false || (constraints !== undefined && !noConstraints)
+    || (runtimeModes !== undefined && !fullAccess) ? 'Antigravity denies full-access child tasks' : null;
 }
 
 function readJSON(path) {
@@ -215,6 +257,8 @@ function plan(argv, io) {
   if (!nonempty(role.model) && !nonempty(role.modelClass) && role.model !== null) {
     hold(`model unavailable for role ${role.id}`);
   }
+  const bindingGap = roleBindingGap(role);
+  if (bindingGap) hold(`role-binding: ${role.id} ${bindingGap}`);
   const modelArgs = typeof role.model === 'string' ? ['--model', role.model]
     : role.modelClass ? ['--class', role.modelClass] : ['--model', String(role.model)];
   const resolved = Bun.spawnSync([process.execPath, `${import.meta.dir}/resolve-models.js`,
@@ -224,6 +268,10 @@ function plan(argv, io) {
   if (resolved.exitCode !== 0) return resolved.exitCode === 1 ? 2 : 1;
   const resolution = JSON.parse(resolved.stdout.toString());
   const { model, effortOption, providerInstanceId } = resolution;
+  if (args['--kind'] === 'task' && role.provider === 'antigravity') {
+    const catalogGap = antigravityCatalogGap(readJSON(args['--capabilities']), model);
+    if (catalogGap) hold(`antigravity-catalog: ${catalogGap}`);
+  }
   let fleet;
   if (args['--recommendation']) {
     if (!/^\d+$/.test(args['--now'])) throw new Error('evaluation-time');
