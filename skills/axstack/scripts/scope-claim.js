@@ -500,7 +500,139 @@ function bind(o) {
   });
 }
 
-const HANDLERS = { anchor, acquire, bind };
+// ---- expand -------------------------------------------------------------------------------------
+const authorScope = (o) => {
+  const picks = ['--paths', '--repo-wide', '--empty-scope'].filter((f) => o[f] !== undefined);
+  if (picks.length !== 1) throw new Hold('scope', 'pass exactly one of --paths, --repo-wide or --empty-scope');
+  return { paths: o['--paths'] ? checkPaths(o['--paths']) : [], repoWide: !!o['--repo-wide'] };
+};
+function authorsDisjoint(s) {
+  const list = s.authorCheckouts;
+  for (const a of list) {
+    if (!a.repoWide && !a.paths.every((p) => within(p, s))) throw new Hold('scope', `author ${a.attemptKey} scope exceeds the claim`);
+    if (a.repoWide && !s.repoWide) throw new Hold('scope', `author ${a.attemptKey} is repo-wide but the claim is not`);
+    if (!s.branches.includes(a.branch)) throw new Hold('scope', `author branch ${a.branch} is not in the claim branches`);
+  }
+  for (let i = 0; i < list.length; i++) {
+    for (const b of list.slice(i + 1)) {
+      const a = list[i];
+      if ((a.repoWide && (b.repoWide || b.paths.length)) || (b.repoWide && a.paths.length) || a.paths.some((p) => b.paths.some((q) => overlap(p, q)))) {
+        throw new Hold('scope', `author scopes overlap: ${a.attemptKey} and ${b.attemptKey}`);
+      }
+    }
+  }
+}
+const findAuthor = (s, k, tid) => {
+  const a = s.authorCheckouts.find((x) => x.attemptKey === k);
+  if (!a || a.threadId !== tid) throw new Hold('author', `no enrolled author ${k} for thread ${tid}`);
+  return a;
+};
+const pendingTurn = (a) => { const t = a.authorizedTurns.at(-1); return t && !t.retired && !t.runId ? t : null; };
+
+function expand(o) {
+  return claimContext(o, true, (ctx) => {
+    const c = activeClaim(ctx, o, '--owner-thread-id');
+    const s = c.scopeRef;
+    const ops = ['--add-author-checkout', '--authorize-author-turn', '--bind-author-run', '--retire-unsubmitted-turn', '--reassign-author-scope'].filter((f) => o[f]);
+    if (ops.length > 1) throw new Hold('scope', 'pass one expand operation');
+    const tid = o['--thread-id'];
+    const tk = o['--turn-key'];
+    if (!ops.length) {
+      if ((o['--paths'] || o['--repo-wide']) && s.prs.length) throw new Hold('scope', 'paths and repo-wide expand only before a PR exists');
+      Object.assign(s, normalizeScope({ ...s, paths: [...s.paths, ...checkPaths(o['--paths'] ?? [])], repoWide: s.repoWide || !!o['--repo-wide'],
+        branches: [...s.branches, ...(o['--branches'] ?? [])], prs: [...s.prs, ...parsePrs(o['--prs'])], issues: [...s.issues, ...(o['--issues'] ?? [])] }));
+      if (s.checkoutPath) for (const p of o['--paths'] ?? []) guardAncestors(s.checkoutPath, p);
+      conflicts(c, ctx.live);
+    } else if (o['--add-author-checkout']) {
+      const k = need(o, '--attempt-key');
+      const at = { path: checkoutFor(o['--add-author-checkout'], ctx.repo.C, '--add-author-checkout'), attemptKey: k,
+        threadId: need(o, '--thread-id'), proofRunId: need(o, '--proof-run-id'), authorizedTurns: [], revokedBeforeTurn: 0,
+        branch: need(o, '--branch'), baseCommit: need(o, '--base-commit'), ...authorScope(o) };
+      if (s.droppedAuthorAttempts.some((d) => d.attemptKey === k)) throw new Hold('author', `attempt ${k} was dropped; use a fresh attempt key`);
+      const same = s.authorCheckouts.find((a) => a.attemptKey === k);
+      if (same) {
+        const strip = ({ authorizedTurns: _t, revokedBeforeTurn: _r, ...rest }) => canon(rest);
+        if (strip(same) === strip(at)) return { action: 'replay' };
+        throw new Hold('author', `attempt ${k} is enrolled with a different checkout or scope`);
+      }
+      if (!HEX40.test(at.baseCommit) || git(at.path, 'rev-parse', '--verify', '-q', `${at.baseCommit}^{commit}`).out.trim() !== at.baseCommit) {
+        throw new Hold('base', '--base-commit must be a 40-hex local commit');
+      }
+      if (at.path === s.checkoutPath) throw new Hold('checkout', 'the Driver checkout is never an author checkout');
+      for (const a of s.authorCheckouts) {
+        if (a.path === at.path) throw new Hold('checkout', `path is enrolled for ${a.attemptKey}`);
+        if (a.branch === at.branch) throw new Hold('author', `branch ${at.branch} belongs to sibling ${a.attemptKey}`);
+      }
+      for (const other of ctx.live) if (other.claimId !== c.claimId && CHK(other).includes(at.path)) throw new Hold('conflict', `checkout conflict with ${other.claimId}`);
+      s.authorCheckouts.push(at);
+      authorsDisjoint(s);
+      for (const p of at.paths) guardAncestors(at.path, p);
+    } else if (o['--authorize-author-turn']) {
+      const a = findAuthor(s, o['--authorize-author-turn'], tid);
+      if (!nonEmpty(tk)) throw new Hold('turn', '--turn-key is required');
+      const pending = pendingTurn(a);
+      if (pending) {
+        if (pending.turnKey === tk) return { action: 'replay' };
+        throw new Hold('turn', `turn ${pending.turnKey} is authorized but unbound; bind or retire it first`);
+      }
+      if (a.authorizedTurns.some((t) => t.turnKey === tk)) throw new Hold('turn', `turn key ${tk} was already used`);
+      a.authorizedTurns.push({ turnKey: tk, runId: null, taskId: null });
+    } else if (o['--bind-author-run']) {
+      const a = findAuthor(s, o['--bind-author-run'], tid);
+      const rid = need(o, '--run-id');
+      const index = a.authorizedTurns.findIndex((t) => t.turnKey === tk);
+      const t = a.authorizedTurns[index];
+      if (!t || t.retired || index < a.revokedBeforeTurn) throw new Hold('turn', `turn ${tk} is unknown, retired or revoked`);
+      if (t.runId) {
+        if (t.runId === rid && (o['--task-id'] === undefined || o['--task-id'] === t.taskId)) return { action: 'replay' };
+        throw new Hold('turn', `turn ${tk} is bound to another run`);
+      }
+      if (rid === a.proofRunId || s.authorCheckouts.some((x) => x.proofRunId === rid || x.authorizedTurns.some((y) => y.runId === rid))) {
+        throw new Hold('turn', `run ${rid} is already bound (dup-runId)`);
+      }
+      Object.assign(t, { runId: rid, taskId: o['--task-id'] ?? null });
+    } else if (o['--retire-unsubmitted-turn']) {
+      const a = findAuthor(s, o['--retire-unsubmitted-turn'], tid);
+      requireFlag(o, '--confirm-non-submission', 'independent non-submission, zero pending work and no writer');
+      const last = a.authorizedTurns.at(-1);
+      if (!last || last.turnKey !== tk) throw new Hold('turn', `turn ${tk} is not the latest authorized turn`);
+      if (last.retired) return { action: 'replay' };
+      if (last.runId) throw new Hold('turn', `turn ${tk} is bound to ${last.runId}; a bound turn is never retired`);
+      last.retired = true;
+      a.revokedBeforeTurn = a.authorizedTurns.length;
+    } else {
+      const a = findAuthor(s, o['--reassign-author-scope'], tid);
+      requireFlag(o, '--confirm-turn-ended', 'every affected turn has ended');
+      if (o['--branch']) throw new Hold('scope', 'reassign keeps the author branch; a new branch needs a new author checkout');
+      const scope = authorScope(o);
+      const affected = [a];
+      if (o['--from-attempt-key']) {
+        if (o['--from-attempt-key'] === a.attemptKey) throw new Hold('scope', '--from-attempt-key must differ from the receiving attempt');
+        const old = s.authorCheckouts.find((x) => x.attemptKey === o['--from-attempt-key']);
+        if (!old) throw new Hold('author', `no enrolled author ${o['--from-attempt-key']}`);
+        affected.push(old);
+        if (!!o['--from-paths'] === !!o['--from-repo-wide']) throw new Hold('scope', 'pass exactly one of --from-paths or --from-repo-wide');
+        if (o['--from-repo-wide']) {
+          if (!old.repoWide) throw new Hold('scope', 'source author is not repo-wide');
+          old.repoWide = false;
+        } else {
+          const take = checkPaths(o['--from-paths']);
+          if (old.repoWide || !take.every((p) => old.paths.includes(p))) throw new Hold('scope', '--from-paths must be exact source author paths');
+          old.paths = old.paths.filter((p) => !take.includes(p));
+        }
+      }
+      for (const x of affected) if (pendingTurn(x)) throw new Hold('turn', `author ${x.attemptKey} has an unbound authorized turn`);
+      for (const x of affected) x.revokedBeforeTurn = x.authorizedTurns.length;
+      Object.assign(a, scope);
+      authorsDisjoint(s);
+      for (const p of a.paths) guardAncestors(a.path, p);
+    }
+    ctx.write(c);
+    return { action: ops[0]?.slice(2) ?? 'scope', claimId: c.claimId, generation: c.generation };
+  });
+}
+
+const HANDLERS = { anchor, acquire, bind, expand };
 
 export function main(argv, io = { stdout: (t) => process.stdout.write(t), stderr: (t) => process.stderr.write(t) }) {
   const sub = argv[0];
