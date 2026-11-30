@@ -184,15 +184,25 @@ const lkind = (path) => {
     throw new Hold('path', `cannot stat ${path}: ${error.code ?? error.message}`);
   }
 };
+// Release absence is exactly ENOENT; ENOTDIR, EACCES or any other stat error holds.
+function absent(path) {
+  try { lstatSync(path); return false; } catch (error) {
+    if (error.code === 'ENOENT') return true;
+    throw new Hold('worktree', `cannot prove ${path} is absent: ${error.code ?? error.message}`);
+  }
+}
 const hasControl = (text) => [...text].some((ch) => ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f);
 // Ancestors must be real directories inside this checkout: no symlink, gitlink or nested repository.
 function guardAncestors(dir, p) {
   const ancs = ancestors(p);
+  // Committed boundaries are checked for every ancestor, independent of which directories exist on disk.
   const modes = treeModes(dir, 'HEAD', ancs);
-  let nearest = dir;
   for (const anc of ancs) {
     if (modes.get(anc) === '160000') throw new Hold('paths', `${p}: ancestor ${anc} is a 160000 gitlink`);
     if (modes.get(anc) === '120000') throw new Hold('paths', `${p}: ancestor ${anc} is a 120000 symlink`);
+  }
+  let nearest = dir;
+  for (const anc of ancs) {
     const kind = lkind(`${dir}/${anc}`);
     if (!kind) break;
     if (kind === 'symlink') throw new Hold('paths', `${p}: ancestor ${anc} is a 120000 symlink`);
@@ -323,6 +333,14 @@ function storeShape(sDfd) {
 }
 
 // ---- anchor ------------------------------------------------------------------------------------
+// Under RA.lock: a common dir anchored or pending-reserved by another repository key is never bound to this key.
+function requireUnowned(map, CK, C) {
+  for (const [key, entry] of Object.entries(map)) {
+    if (key !== CK && (entry.canonicalCommonDir === C || entry.pendingReplace?.canonicalCommonDir === C)) {
+      throw new Hold('anchor', `${C} is anchored or reserved by another repository key ${key}`);
+    }
+  }
+}
 function anchor(o, terms) {
   const repo = repoFacts(o);
   if (!o['--repository-id']) throw new Usage('anchor needs --repository-id');
@@ -332,6 +350,7 @@ function anchor(o, terms) {
     const pinned = { environmentId: repo.env, canonicalCommonDir: repo.C };
     if (!cur) {
       if (o['--replace-anchor']) throw new Hold('anchor', `--replace-anchor needs an existing anchor for ${repo.CK}`);
+      requireUnowned(map, repo.CK, repo.C);
       withStores([{ C: repo.C, create: true }], (d) => {
         const s = d[repo.C];
         mkdirAt(s, 'claims');
@@ -354,6 +373,7 @@ function anchor(o, terms) {
     if (cur.pendingReplace && (cur.pendingReplace.environmentId !== repo.env || cur.pendingReplace.canonicalCommonDir !== newC)) {
       throw new Hold('anchor', 'pendingReplace targets a different (environment, git-common-dir); retry toward that destination');
     }
+    requireUnowned(map, repo.CK, newC);
     const order = [{ C: oldC, create: false }, { C: newC, create: true }].sort((a, b) => (a.C < b.C ? -1 : 1));
     return withStores(order, (d) => {
       const oldRj = requireStore(d[oldC], repo.CK);
@@ -843,7 +863,7 @@ function release(o) {
       if (!active && s.droppedAuthorAttempts.some((d) => canon(d) === canon(aky))) return { action: 'replay' };
       if (!active) throw new Hold('author', `attempt ${aky.attemptKey} is not enrolled; hold an uncertain worktree for exact removal`);
       if (active.path !== path || active.threadId !== aky.threadId || active.proofRunId !== aky.proofRunId) throw new Hold('author', 'drop names a different checkout or attempt');
-      if (lkind(path)) throw new Hold('worktree', `author checkout is still present at ${path}`);
+      if (!absent(path)) throw new Hold('worktree', `author checkout is still present at ${path}`);
       if (hasControl(path)) throw new Hold('worktree', 'drop path contains control characters');
       const listed = gitOut(ctx.repo.top, 'worktree', 'list', '--porcelain', '-z').split('\0')
         .filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9));
