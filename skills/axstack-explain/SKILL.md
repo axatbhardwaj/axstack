@@ -14,9 +14,8 @@ For every dispatch brief, name its private `<run dir>/evidence/<dispatch>/` fold
 
 Explain a system, change, current behavior, intended behavior, or implementation
 gap from inspected evidence. This direct route needs no spec ceremony. Use
-project documentation as evidence where relevant. It supersedes `axstack-docs`; if a stale install
-exposes both skills, route the request here only.
-For a stale `axstack-diagram` install, route requests here only.
+project documentation as evidence where relevant. It supersedes `axstack-docs` and a stale
+`axstack-diagram` install: route their requests here only.
 
 Before acting, load [Standing contracts](../axstack/references/contracts.md),
 then follow its required lifecycle and audit pointers. Explanation work has no
@@ -88,16 +87,15 @@ different drawing format.
 For diagrams, follow [Mermaid](references/mermaid.md).
 Use `config.layout: elk` by default for Mermaid flowcharts, state diagrams and ER diagrams.
 Quantitative charts that need true scales follow Neon's evidence-graphics rules.
-Anatomy figures follow the explicit-request path below.
 Follow [Fidelity](references/fidelity.md) for every visual.
 For whole-work understanding or defense, follow [Whiteboard defense](references/whiteboard-defense.md).
 For architecture and system-map diagram requests, follow [Architecture diagrams](references/architecture-diagram.md).
 The driver authors ordinary inline HTML and chat Mermaid by default.
 Use `axstack-explainer` as an optional specialist author with a bounded evidence
-brief when useful. Keep one writer per visual, including specialist delegation;
+brief. Keep one writer per visual, including specialist delegation;
 repairs return to that author.
 Other visual formats, including anatomy figures, retain delegated
-`axstack-explainer` authorship; Publish retains its article adaptation workflow.
+`axstack-explainer` authorship; Publish articles default to standalone HTML and keep their adaptation workflow.
 The visual author (driver or `axstack-explainer`) loads [design.md](references/design.md) and
 [neon.md](references/neon.md) and reads [FRONTEND-DESIGN.md](references/frontend-design/FRONTEND-DESIGN.md)
 for every inline HTML page, every non-anatomy standalone HTML file
@@ -107,7 +105,7 @@ hard rules and the Neon palette. Follow [neon.md](references/neon.md) for the pa
 Never load any of these references for chat Mermaid or anatomy figures, including standalone anatomy files.
 Explicitly requested standalone HTML files keep their existing review and Visual QA.
 Non-anatomy standalone HTML files also get exact-byte design review in the dark Neon theme or an explicit user theme.
-Plain-prose answers stay driver-written; other phases retain their own Mermaid
+Plain-prose answers stay driver-written; other phases keep their Mermaid
 owners, and README/docs diagram edits go through Implement under these rules.
 Never use a Mermaid or pele runtime in inline pages.
 Embed checker-rendered SVG in inline pages.
@@ -123,18 +121,18 @@ through [Anatomy](../axstack-anatomy/SKILL.md).
    with evidence-supported answers, labeling any question the inspected
    evidence does not answer as **unknown** or **open** rather than inventing an
    answer. Count the primary artifact's reader-visible words, including
-   headings, table text, and diagram or figure labels and captions. An appendix
+   headings, table text, node labels, diagram or figure labels and captions, and all page text. An appendix
    or collapsible content in the same artifact counts toward the 700-word
    maximum. If the draft is longer, compress repetition first and move only
    supporting detail to a separate linked ticket or appendix. Essential answers
    must not be hidden behind links, and evidence must not be silently discarded.
-   Count node labels, headings, captions, and all page text.
-2. Use chat only for diagram-led explanations, an explicit chat request, an answer outside
-   the description's conditions, or interim blocked status under Delivery.
+2. Use chat only for workflow ceremonies, diagram-led explanations, an explicit chat request,
+   an answer outside the description's conditions, or interim blocked status under Delivery.
    A diagram-led explanation uses the diagram to show its main content, such as a
    structure, flow, sequence, state or map, with prose as annotation.
-   Deliver diagram-led explanations as prose plus native Mermaid fences in chat.
-   Spec readbacks, prototype pages and whiteboard defense keep their routes and formats.
+   Deliver workflow ceremonies and diagram-led explanations as Markdown and native Mermaid fences in chat.
+   Spec readbacks use inline pages only on explicit visual request.
+   Prototype pages and whiteboard defense keep their routes and formats.
 3. Create an inline page by default for non-diagram layouts that meet the description's conditions.
    Honor an explicitly requested artifact format.
    The reply adds only what the page omits.
