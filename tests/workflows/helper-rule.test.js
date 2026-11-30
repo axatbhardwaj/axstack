@@ -1,4 +1,4 @@
-import { test } from 'bun:test';
+import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { checkRule, prohibits, requires, sentences } from './prose-contract.js';
 
@@ -65,15 +65,19 @@ test('helper exit codes keep failed criteria separate from execution errors and 
     [[/0 ok \(including failed criteria\)/i, '0 ok (passing criteria only)'], [/2 hold or incomplete/i, '2 success']]);
 });
 
+// Role association: each verb pair is bound to its own role, in either order.
+const factRoles = /\b(?:make and check|check and make) are fact helpers/i;
+const writerRoles = /\b(?:advance and ledger-apply|ledger-apply and advance) are writers/i;
 const registrations = [
-  ['envelope kinds', [/envelope\.js/, /\bmake\b/, /\bcheck\b/, /fact/i, /advance/, /ledger-apply/, /writers?\b/i],
-    'envelope.js check and make are fact helpers, while ledger-apply and advance are writers.', [[/writers?\b/gi, 'readers']]],
+  ['envelope kinds', [/envelope\.js/, factRoles, writerRoles],
+    'envelope.js check and make are fact helpers, while ledger-apply and advance are writers.',
+    [[/writers\b/gi, 'readers'], [/fact helpers/gi, 'writer helpers']]],
   ['scope-claim writer', [/scope-claim\.js/, /(?:is|as) a writer/i],
     'Treat scope-claim.js as a writer helper.', [[/(?:is|as) a writer/i, 'as a reader']]],
   ['messaging holds', [/hooks-check/, /envelope\.js/, /scope-claim\.js/, /failed criteria/i, /\bhold\b/i],
     'Failed criteria are a hold for scope-claim.js, envelope.js and hooks-check.', [[/\bhold\b/gi, 'success']]],
   ['messaging state paths', [/only under/i, /<git-common-dir>\/axstack\/claims\//, /<git-common-dir>\/axstack\/runs\//,
-    /~\/\.local\/state\/axstack\/(?:\{coordinator-runs\/,\s*repo-anchors\.json\}|coordinator-runs\/)/],
+    /~\/\.local\/state\/axstack\//, /coordinator-runs\//, /repo-anchors\.json/],
     'They keep state only under ~/.local/state/axstack/{coordinator-runs/,repo-anchors.json}, <git-common-dir>/axstack/runs/ and <git-common-dir>/axstack/claims/.',
     [[/only under/gi, 'anywhere outside']]],
   ['direct driver', [/current T3 thread/i, /direct driver/i],
@@ -88,3 +92,15 @@ for (const [name, concepts, rewording, inversions] of registrations) {
     checkRule(guidance(), (text) => requires(text, ...concepts), rewording, inversions, concepts.slice(0, 3));
   });
 }
+
+test('AGENTS.md registration rejects swapped envelope roles and a dropped anchors store', () => {
+  const roles = (text) => requires(text, /envelope\.js/, factRoles, writerRoles);
+  expect(roles('envelope.js make and check are fact helpers, while advance and ledger-apply are writers.')).toBe(true);
+  expect(roles('envelope.js advance and ledger-apply are fact helpers, while make and check are writers.')).toBe(false);
+  expect(roles('envelope.js make and advance are fact helpers, while check and ledger-apply are writers.')).toBe(false);
+  const paths = (text) => requires(text, /only under/i, /<git-common-dir>\/axstack\/claims\//, /<git-common-dir>\/axstack\/runs\//,
+    /~\/\.local\/state\/axstack\//, /coordinator-runs\//, /repo-anchors\.json/);
+  expect(paths(guidance())).toBe(true);
+  expect(paths('They keep state only under <git-common-dir>/axstack/runs/, <git-common-dir>/axstack/claims/ and ~/.local/state/axstack/coordinator-runs/.')).toBe(false);
+  expect(paths(guidance().replace(/repo-anchors\.json/g, ''))).toBe(false);
+});
