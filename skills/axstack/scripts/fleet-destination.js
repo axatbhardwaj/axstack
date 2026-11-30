@@ -2,6 +2,9 @@
 import { isArtifact } from './fleet-scope.js';
 import { canonical, text, time } from './fleet-config.js';
 
+// T3 versions observed to omit runtimeModes for native drivers that preserve every mode.
+const OMITTED_MODES_VERSIONS = ['0.1.5', '0.1.13'];
+
 export function inspectDestination(observation, recommendation, capabilitiesText, now) {
   const terms = [];
   const term = (code, pass, evidence, missing = evidence == null) => terms.push({ code,
@@ -68,9 +71,10 @@ export function inspectDestination(observation, recommendation, capabilitiesText
   const providers = catalog.providers?.filter((v) => v.providerInstanceId === recommendation.request.providerInstanceId);
   const provider = providers?.length === 1 ? providers[0] : undefined;
   const mode = recommendation.request.runtimeMode;
-  // T3 0.1.5 resolveRuntimeMode/RuntimePolicy preserve modes without restrictions.
-  // Limit omission semantics to the observed version and native drivers we checked.
-  const unrestricted = provider?.runtimeModes === undefined && o.environment?.value?.serverVersion === '0.1.5'
+  // T3 0.1.5 resolveRuntimeMode/RuntimePolicy preserve modes without restrictions (io 0.1.13 capture too).
+  // Limit omission semantics to the observed versions and native drivers we checked (ROL-4 parity).
+  const unrestricted = provider?.runtimeModes === undefined
+    && OMITTED_MODES_VERSIONS.includes(o.environment?.value?.serverVersion)
     && ['codex', 'claudeAgent'].includes(provider?.driverKind);
   const supported = unrestricted || (Array.isArray(provider?.runtimeModes) && provider.runtimeModes.includes(mode));
   term('destination-execution', provider?.canRunChildTask === true && supported
