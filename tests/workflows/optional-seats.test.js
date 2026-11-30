@@ -5,8 +5,7 @@ import { checkRule, requires, sentences } from './prose-contract.js';
 const root = `${import.meta.dir}/../..`;
 const read = (path) => readFileSync(`${root}/${path}`, 'utf8').replace(/\s+/g, ' ');
 const optional = [
-  'axstack-arena-candidate-grok',
-  'axstack-research-x', 'axstack-checker',
+  'axstack-arena-candidate-neon', 'axstack-checker',
   'axstack-research-code-sol', 'axstack-explore-execution-sol', 'axstack-auditor-sol',
 ];
 
@@ -27,6 +26,8 @@ test('optional seats are enumerated and absent only after a recorded failure', (
   const listed = roster.match(/Optional seats:([^.]+)\./i)?.[1];
   expect(listed).toBeDefined();
   for (const id of optional) expect(listed).toContain(`\`${id}\``);
+  expect(listed).toMatch(/the Neon readers/i);
+  expect(listed).not.toMatch(/grok|research-x/i);
   expect(roster).toMatch(/dispatch optional seats when configured and available/i);
   expect(roster).toMatch(/launch failure[^.]*trust\/login prompt[^.]*prompt block/i);
   expect(roster).toMatch(/fence[^.]*absent \(<reason>\)[^.]*next read-back[^.]*skip[^.]*without a relay/i);
@@ -153,12 +154,10 @@ test('research and arena continue after optional dropout, with required seats he
   const arena = read('skills/axstack-brainstorm/references/arena.md');
   expect(research).toMatch(/optional[^.]*absent[^.]*continue/i);
   expect(research).toMatch(/Required branches hold their affected work/i);
-  expect(arena).toMatch(/optional[^.]*candidate[^.]*absent[^.]*continue/i);
+  expect(arena).toMatch(/Neon exhaustion or unavailability[^.]*missing proposal[^.]*continue/i);
   expect(arena).toMatch(/required adviser, candidate, or judge[^.]*holds/i);
   expect(align).toMatch(/adviser[^.]*unavailable[^.]*hold/i);
-  for (const prose of [research, arena]) {
-    expect(prose).toMatch(/launch failure[^.]*trust\/login prompt[^.]*prompt block/i);
-  }
+  expect(research).toMatch(/launch failure[^.]*trust\/login prompt[^.]*prompt block/i);
 });
 
 test('unlaunchable base auditor archives UNKNOWN with route and error', () => {
