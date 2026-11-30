@@ -438,6 +438,10 @@ const pairState = (pairs) => (pairs.some(([ok, seen]) => seen !== undefined && !
 // Observed value for a pair over several inputs: unknown when any is unreturned.
 const seenOf = (...values) => (values.some((v) => v === undefined) ? undefined : values[0]);
 
+// Non-passing terms as mismatch lines (code: state; evidence).
+const failedTerms = (terms) => terms.filter((t) => !['pass', 'n/a'].includes(t.state))
+  .map((t) => `${t.code}: ${t.state}; evidence ${JSON.stringify(t.evidence) ?? 'null'}`);
+
 // TIR-3: a coordinator's Stream Driver launch verification over saved native reads.
 function verifyLaunch(reads, lc, provider, model, options) {
   const r = reads ?? {};
@@ -506,9 +510,7 @@ function verifyLaunch(reads, lc, provider, model, options) {
   terms.push({ code: 'accept', evidence: { expected: accept, accepts, standalone, handbacks },
     state: text === undefined || (!accepts && !handbacks) ? 'unknown'
       : !handbacks && accepts === 1 && standalone === 1 ? 'pass' : 'fail' });
-  const mismatches = terms.filter((v) => !['pass', 'n/a'].includes(v.state))
-    .map((v) => `${v.code}: ${v.state}; evidence ${JSON.stringify(v.evidence) ?? 'null'}`);
-  return { mismatches, terms };
+  return { mismatches: failedTerms(terms), terms };
 }
 
 // CAP-5 pool failover: one quota-only hop from an Antigravity Claude seat to claudeAgent at parity.
@@ -705,9 +707,6 @@ function resolveRole(args, provider, modelArgs, effort, io) {
   return resolved.exitCode === 0 ? { resolution: JSON.parse(resolved.stdout.toString()) }
     : { exitCode: resolved.exitCode === 1 ? 2 : 1 };
 }
-
-const failedTerms = (terms) => terms.filter((t) => !['pass', 'n/a'].includes(t.state))
-  .map((t) => `${t.code}: ${t.state}; evidence ${JSON.stringify(t.evidence) ?? 'null'}`);
 
 // FLV-1.1: admission binds repo host facts or a local-artifact successor recommendation, then FLV-2/3.
 function admitFailover(args, role, resolution, emit) {
