@@ -204,9 +204,12 @@ required Claude or Codex seats, and are recorded absent when unavailable.
 Cross-provider independence compares model families, so a completed Neon
 branch counts as the distinct Google family where Research requires two
 providers, while a Claude model on Antigravity stays the Claude family.
-Wave 1 (v0.92.0) holds Antigravity quota exhaustion, and Wave 2 (planned
-v0.93.0) moves the three research seats and the explainer to Antigravity Claude
-with one-hop quota failover to `claudeAgent`. Answer-changing X posts are opened by web readers with URL, date
+In Wave 1 (v0.92.0), every Claude seat stays on `claudeAgent` and the production
+quota-signature list is empty, so every quota failure holds without failover.
+Planned Wave 2 (v0.93.0) applies only after live checks pass and iobox completes
+Antigravity sign-in: the three mixed Research roles and the explainer then move to
+Antigravity Claude, with one-hop failover to `claudeAgent` on recognized quota exhaustion only.
+Auth, timeout and refusal failures still hold. Answer-changing X posts are opened by web readers with URL, date
 and corroboration; retired Grok seats (`axstack-research-x`,
 `axstack-arena-candidate-grok`) are absent from every preset.
 The mixed `axstack-auditor` uses the Sonnet class at high effort without an exact
@@ -254,8 +257,8 @@ resolved from saved capabilities. Neon roles bind the exact Antigravity
 unavailable roles hold only affected work. Requested model, effort, and
 permission values need actual T3 configuration read-back; stored `modeId` is
 neither permission parity nor a sandbox. Rejection, timeout, quota, and auth
-failures hold; no subscription inference, quota
-routing, or alternative retry applies.
+failures hold; outside the gated Wave 2 quota exception above, no subscription
+inference, quota routing, or alternative retry applies.
 
 ## T3 runtime boundary
 
@@ -282,11 +285,19 @@ run record.
 
 For parallel streams, follow [Coordinator tiers](concepts.md#coordinator-tiers).
 Only on an explicit user grant, a same-host Coordinator uses `t3_thread_launch`
-for one Stream Driver per stream. Tiers exchange queued `AXSTACK-MSG v1`
-messages that carry data only. Each Driver claims its scope with `scope-claim`
-and runs the two-turn author fence before an author writes. While a stream is
-unsettled, the Coordinator keeps one 60-minute backstop that checks only for
-orphaned Drivers.
+for one Stream Driver per stream. The Coordinator and its Stream Drivers, plus
+verified sibling Drivers where the protocol allows, exchange queued
+`AXSTACK-MSG v1` messages that carry data only.
+Tier-2 workers never send `AXSTACK-MSG v1`; they report back through native task handback.
+Tier-2 workers never launch a Driver.
+The Coordinator acquires the scope claim with `scope-claim` before launching the
+Stream Driver and binds it before sending proceed. The Stream Driver checks the
+bound claim and expands it before any write, child or PR.
+In the two-turn author fence, the author first proves its checkout in a read-only
+turn without writes, the Driver enrolls it and authorizes and binds the write
+turn, and the author checks its own run and scope before editing.
+While a stream is unsettled, the Coordinator keeps one 60-minute backstop that
+checks only for orphaned Drivers.
 Authored reviewers use native `isolation:"worktree"`, enter their own worktree, and verify
 its path differs from the driver's before checking out and verifying the exact
 candidate SHA and base there. Peer reviewers and investigators receive driver-made disposable detached
