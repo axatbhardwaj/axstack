@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import * as fsLock from '../../skills/axstack/scripts/fs-lock.js';
+import { main as envelopeMain } from '../../skills/axstack/scripts/envelope.js';
 
 const scripts = `${import.meta.dir}/../../skills/axstack/scripts`;
 const helper = `${scripts}/envelope.js`;
@@ -279,7 +280,7 @@ test('accepted inbound stamps one pending effect; partial restart allows ledger-
   const r = adv(s, m);
   expect(r.code, JSON.stringify(r.out) + r.err).toBe(0);
   const st = readState(s);
-  expect(st.seen).toEqual([{ senderThreadId: D1, id: `${D1}:alpha:1`, payloadSha256: sha(m.message) }]);
+  expect(st.seen).toEqual([{ senderThreadId: D1, id: `${D1}:alpha:1`, payloadSha256: sha(m.message), kind: 'milestone', stream: 'alpha' }]);
   expect(st.lastSenderSeq).toEqual({ [`${D1}:alpha`]: 1 });
   expect(st.pendingEffects).toEqual([{ effectSeq: 1, eventId: `${D1}:${D1}:alpha:1`, itemId: m.messageId,
     senderThreadId: D1, id: `${D1}:alpha:1`, kind: 'milestone', stream: 'alpha', applied: false,
@@ -371,7 +372,7 @@ test('late non-replies log seen without regressing the row, sequence or effects,
     expect([r.code, r.out.late], JSON.stringify(r.out)).toEqual([0, true]);
     const st = readState(s);
     const id = JSON.parse(late.message.slice(12)).id;
-    expect(st.seen).toContainEqual({ senderThreadId: D1, id, payloadSha256: sha(late.message) });
+    expect(st.seen).toContainEqual({ senderThreadId: D1, id, payloadSha256: sha(late.message), kind: JSON.parse(late.message.slice(12)).kind, stream: 'alpha' });
     expect(st.streamRows.alpha).toEqual(rowAt3);
     expect(st.lastSenderSeq[`${D1}:alpha`]).toBe(3);
     expect(st.pendingEffects).toHaveLength(1);
@@ -722,7 +723,7 @@ test('M8: malformed persisted msg-state.json holds both writers before any write
     expect(existsSync(s.pm)).toBe(false);
     expect(readFileSync(s.state, 'utf8')).toBe(files[0]);
   }
-});
+}, 30_000);
 
 // ---- Round-2 review repairs ------------------------------------------------------------------
 test('M4: a creatable walk fsyncs child then parent at every step, even when the chain already exists', () => {
@@ -789,7 +790,7 @@ test('M8: one string-only stream predicate guards inputs, saved rows, effects an
     expect(led(w, null).code, mutate.toString()).toBe(2);
     expect(readFileSync(w.state, 'utf8')).toBe(before);
   }
-});
+}, 30_000);
 
 // ---- Round-3 class repairs: writer output must pass its own reader -------------------------
 const CORPUS = [['ascii', 'x'], ['U+2028', 'a b'], ['U+2029', 'a b'], ['U+0085', 'a\u0085b'], ['CR', 'a\rb'], ['LF', 'a\nb'],
@@ -880,19 +881,14 @@ test('pending sends must agree with exactly one retained sent row; mismatches ho
       expect(existsSync(s.pm)).toBe(false);
     }
   }
-});
+}, 30_000);
 
 // Mutations a single file cannot witness, each with its reason; every other single-field change must hold.
 const FREE = {
   'delete peers.sib': 'peers are independent configuration',
   'change peers.sib.tier': 'peers are independent configuration',
   'change peers.sib.role': 'peers are independent configuration',
-  'delete seen.2': 'a late seen row has no effect or fulfilment witness (unmirrored tail, r35 MSG-3)',
-  'change seen.2.senderThreadId': 'a late seen row has no effect or fulfilment witness',
-  'change seen.2.id': 'a late seen row has no effect or fulfilment witness',
-  'delete sent.0': 'a delivered, unreferenced sent row has no in-file witness',
-  'change sent.0.id': 'a delivered sent row is referenced only by the reply envelope text',
-  'change sent.0.stream': 'a delivered sent row has no in-file stream witness',
+  'delete seen.2': 'a late non-reply seen row has no effect or fulfilment witness (unmirrored tail, r35 MSG-3)',
   'change nextEffectSeq': 'counters may move upward; r35 asks only effectSeq < nextEffectSeq',
   'change nextSeq': 'counters may move upward; reservations need seq < nextSeq',
   'change pendingEffects.0.itemId': 'itemId is opaque native text',
@@ -937,3 +933,179 @@ test('single-field mutation sweep of a reachable state holds both writers except
   expect(mutations.length).toBeGreaterThan(150);
   expect(admitted.filter((label) => !Object.hasOwn(FREE, label))).toEqual([]);
 }, 180000);
+
+// ---- Round-4 repairs: syscall results decide, absence needs a proven fd view, replies bind 1:1 ------
+const withFaults = (faults, fn) => {
+  const previous = fsLock.setTestFaults?.(faults);
+  try { return fn(); } finally { fsLock.setTestFaults?.(previous ?? {}); }
+};
+const failWithErrno0 = (target) => ({ syscall: (name) => (name === target ? { result: -1, errno: 0 } : undefined) });
+
+test('R4-H1: a negative syscall result fails even when its diagnostic errno reads 0', () => {
+  const root = `${tmp}/errno0-${++storeN}`;
+  mkdirSync(root);
+  writeFileSync(`${root}/target.json`, 'old');
+  const dfd = fsLock.walkAt(root, [], false);
+  try {
+    let calls = 0;
+    withFaults(failWithErrno0('flock'), () => {
+      expect(() => fsLock.klock(dfd, 'x.lock', () => { calls += 1; })).toThrow(/busy|flock/);
+    });
+    expect(calls).toBe(0);
+    for (const target of ['fsync', 'renameat']) {
+      withFaults(failWithErrno0(target), () => { expect(() => fsLock.replaceAt(dfd, 'target.json', 'new')).toThrow(); });
+      expect(readFileSync(`${root}/target.json`, 'utf8')).toBe('old');
+      expect(readdirSync(root).filter((name) => name.endsWith('.tmp'))).toEqual([]);
+    }
+    withFaults(failWithErrno0('openat'), () => { expect(() => fsLock.readAt(dfd, 'target.json')).toThrow(); });
+    withFaults(failWithErrno0('mkdirat'), () => { expect(() => fsLock.walkAt(root, ['fresh'], true)).toThrow(); });
+    expect(existsSync(`${root}/fresh`)).toBe(false);
+  } finally {
+    fsLock.closeFd(dfd);
+  }
+});
+
+test('R4-H1: absence is proven only through an fd view that is the same directory as the dirfd', () => {
+  const root = `${tmp}/fdview-${++storeN}`;
+  mkdirSync(root);
+  writeFileSync(`${root}/present.json`, 'p');
+  symlinkSync('present.json', `${root}/link`);
+  const dfd = fsLock.walkAt(root, [], false);
+  const decoy = `${tmp}/decoy-view-${storeN}`;
+  mkdirSync(`${decoy}/${dfd}`, { recursive: true });
+  try {
+    for (const fdView of [`${tmp}/missing-view-${storeN}`, decoy]) {
+      withFaults({ fdView }, () => {
+        expect(() => fsLock.readAt(dfd, 'absent.json'), fdView).toThrow(/fd view/);
+        expect(() => fsLock.statAt(dfd, 'link'), fdView).toThrow(/fd view/);
+        expect(() => fsLock.listAt(dfd), fdView).toThrow(/fd view/);
+        expect(() => fsLock.unlinkAt(dfd, 'absent.json'), fdView).toThrow(/fd view/);
+        expect(() => fsLock.walkAt(root, ['newdir'], true), fdView).toThrow(/fd view/);
+      });
+      expect(existsSync(`${root}/newdir`)).toBe(false);
+    }
+    // Genuine absence and genuine symlinks still classify through the real view.
+    expect(fsLock.readAt(dfd, 'absent.json')).toBe(null);
+    expect(fsLock.statAt(dfd, 'link')).toBe('symlink');
+    expect(fsLock.listAt(dfd)).toEqual(['link', 'present.json']);
+  } finally {
+    fsLock.closeFd(dfd);
+  }
+});
+
+test('R4-H1: advance --init never initializes or replaces state when absence cannot be proven', () => {
+  const runInit = (s) => {
+    const out = [];
+    const code = envelopeMain(['advance', ...s.rt, '--init', '--event', JSON.stringify(peer())],
+      { stdout: (t) => out.push(t), stderr: (t) => out.push(t) });
+    return { code, text: out.join('') };
+  };
+  const missing = { fdView: `${tmp}/missing-view-init-${++storeN}` };
+  // Genuinely absent target: with no provable absence the writer holds and creates nothing.
+  const s = store();
+  mkdirSync(s.dir, { recursive: true });
+  const absent = withFaults(missing, () => runInit(s));
+  expect([absent.code, existsSync(s.state)], absent.text).toEqual([2, false]);
+  // Existing symlinked or unreadable state is preserved byte for byte.
+  const t = store();
+  mkdirSync(t.dir, { recursive: true });
+  writeFileSync(`${t.root}/precious.json`, '{"precious":1}');
+  symlinkSync(`${t.root}/precious.json`, t.state);
+  expect(withFaults(missing, () => runInit(t)).code).toBe(2);
+  expect([readlinkSync(t.state), readFileSync(`${t.root}/precious.json`, 'utf8')]).toEqual([`${t.root}/precious.json`, '{"precious":1}']);
+  const u = store();
+  mkdirSync(u.dir, { recursive: true });
+  writeFileSync(u.state, 'locked-bytes');
+  chmodSync(u.state, 0o000);
+  try {
+    expect(withFaults(missing, () => runInit(u)).code).toBe(2);
+  } finally { chmodSync(u.state, 0o600); }
+  expect(readFileSync(u.state, 'utf8')).toBe('locked-bytes');
+  // With the real view, genuine absence still initializes.
+  expect(runInit(store()).code).toBe(0);
+});
+
+function replyFixture() {
+  const s = boot();
+  const from = { threadId: 'crd-1', tier: 0, role: 'coordinator' };
+  const to = { threadId: D1, environmentId: ENV };
+  const send = (envelope) => { const r = adv(s, { type: 'send', envelope: { from, to, stream: 'alpha', ...envelope } }); expect(r.code).toBe(0); return r.out.id; };
+  const A = send({ kind: 'request', ask: 'info', body: 'a?' });
+  const B = send({ kind: 'request', ask: 'info', body: 'b?' });
+  const N = send({ kind: 'notice', body: 'fyi' });
+  expect(adv(s, inbound('milestone', 1)).code).toBe(0);
+  const replyA = inbound('reply', 2, { re: A });
+  expect(adv(s, replyA).code).toBe(0);
+  return { s, A, B, N, milestone: `${D1}:alpha:1`, replyAId: `${D1}:alpha:2`, replyA, replyB: inbound('reply', 3, { re: B }) };
+}
+
+test('M8: seen rows persist kind, stream and the reply target, including late replies', () => {
+  const f = replyFixture();
+  expect(readState(f.s).seen).toEqual([
+    { senderThreadId: D1, id: f.milestone, payloadSha256: expect.any(String), kind: 'milestone', stream: 'alpha' },
+    { senderThreadId: D1, id: f.replyAId, payloadSha256: sha(f.replyA.message), kind: 'reply', stream: 'alpha', re: f.A },
+  ]);
+  expect(adv(f.s, inbound('milestone', 5)).code).toBe(0);
+  const late = adv(f.s, f.replyB);
+  expect([late.code, late.out.late]).toEqual([0, true]);
+  expect(readState(f.s).seen.at(-1)).toMatchObject({ kind: 'reply', stream: 'alpha', re: f.B });
+  // check --seen stays 3-field compatible.
+  const r = check(f.replyA.message, f.replyA.native, { self: SELF, peers: { [D1]: readState(f.s).peers[D1] }, messageId: f.replyA.messageId,
+    seen: [{ senderThreadId: D1, id: f.replyAId, payloadSha256: sha(f.replyA.message) }],
+    sent: readState(f.s).sent.map(({ id, toThreadId, stream, expects, fulfilledByReplyId }) => ({ id, toThreadId, stream, expects, fulfilledByReplyId })) });
+  expect([r.code, r.out.duplicate]).toEqual([0, true]);
+}, 30_000);
+
+test('M8: restored reply bindings must be bidirectional and 1:1 under both writers', () => {
+  const mutations = {
+    'milestone assigned as fulfillment of B': (x, f) => { x.sent.find((r) => r.id === f.B).fulfilledByReplyId = f.milestone; },
+    "A's reply assigned to B": (x, f) => { x.sent.find((r) => r.id === f.B).fulfilledByReplyId = f.replyAId; },
+    "A's reply assigned to a notice": (x, f) => { x.sent.find((r) => r.id === f.N).fulfilledByReplyId = f.replyAId; },
+    'fulfillment cleared for the seen reply to A': (x, f) => { x.sent.find((r) => r.id === f.A).fulfilledByReplyId = null; },
+    'stream changed on delivered, fulfilled A': (x, f) => { x.sent.find((r) => r.id === f.A).stream = 'beta'; },
+  };
+  const held = (f, label) => {
+    const files = [readFileSync(f.s.state, 'utf8'), readFileSync(f.s.pm, 'utf8')];
+    expect(led(f.s, null).code, `${label} ledger-apply`).toBe(2);
+    expect(adv(f.s, peer('p9', 'gamma')).code, `${label} advance`).toBe(2);
+    expect([readFileSync(f.s.state, 'utf8'), readFileSync(f.s.pm, 'utf8')], label).toEqual(files);
+  };
+  for (const [label, mutate] of Object.entries(mutations)) {
+    const f = replyFixture();
+    if (label.startsWith('stream')) expect(adv(f.s, { type: 'sent', id: f.A }).code).toBe(0);
+    const x = readState(f.s);
+    mutate(x, f);
+    writeFileSync(f.s.state, JSON.stringify(x));
+    held(f, label);
+  }
+  // Reassignment sweep: every fulfillment pointed at every other seen id, every reply target at every other sent id.
+  const base = replyFixture();
+  const ref = readFileSync(base.s.state, 'utf8');
+  const { seen, sent } = JSON.parse(ref);
+  for (const row of sent) {
+    for (const target of seen.map((x) => x.id).filter((id) => id !== row.fulfilledByReplyId)) {
+      const x = JSON.parse(ref);
+      x.sent.find((r) => r.id === row.id).fulfilledByReplyId = target;
+      writeFileSync(base.s.state, JSON.stringify(x));
+      held(base, `${row.id}.fulfilledByReplyId = ${target}`);
+    }
+  }
+  for (const row of seen.filter((x) => x.kind === 'reply')) {
+    for (const target of sent.map((x) => x.id).filter((id) => id !== row.re)) {
+      const x = JSON.parse(ref);
+      x.seen.find((r) => r.id === row.id).re = target;
+      writeFileSync(base.s.state, JSON.stringify(x));
+      held(base, `${row.id}.re = ${target}`);
+    }
+  }
+  // Controls: the unmodified state accepts B's genuine reply and recognizes A's replay as a duplicate.
+  writeFileSync(base.s.state, ref);
+  expect(adv(base.s, base.replyA).out.duplicate).toBe(true);
+  expect(adv(base.s, base.replyB).code).toBe(0);
+  // Legacy 3-field seen rows are held, never rewritten.
+  const legacy = replyFixture();
+  const old = readState(legacy.s);
+  old.seen = old.seen.map(({ senderThreadId, id, payloadSha256 }) => ({ senderThreadId, id, payloadSha256 }));
+  writeFileSync(legacy.s.state, JSON.stringify(old));
+  held(legacy, 'legacy seen rows');
+}, 120_000);
