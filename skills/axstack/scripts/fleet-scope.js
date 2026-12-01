@@ -23,7 +23,13 @@ export const isArtifact = (request) => request?.scope?.kind === 'local-artifact'
 const path = (value) => typeof value === 'string' && value.startsWith('/') && value !== '/'
   && !/[\s\x00-\x1f\x7f]/.test(value) && !value.slice(1).split('/').some((v) => ['', '.', '..'].includes(v));
 export const inside = (value, root) => path(value) && path(root) && value.startsWith(`${root}/`);
-const overlaps = (a, b) => a === b || inside(a, b) || inside(b, a);
+// Segment-boundary overlap: /run/a1 never overlaps /run/a10.
+export const overlaps = (a, b) => a === b || inside(a, b) || inside(b, a);
+/** An absolute path without its trailing slash, or null when relative or not canonical (., .., //). */
+export function normalizePath(value) {
+  const trimmed = typeof value === 'string' && value.length > 1 ? value.replace(/\/$/, '') : value;
+  return path(trimmed) ? trimmed : null;
+}
 
 export function validScope(request) {
   const s = request.scope;

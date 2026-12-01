@@ -10,7 +10,7 @@ import { reportSeats } from './fleet-report-matrix-fixture.js';
 function artifactReceipt(f) {
   const { providerInstanceId, model, options } = f.input.request;
   const candidate = 'c'.repeat(64);
-  const artifactPath = f.scope.artifactRoot + '/article.html';
+  const artifactPath = `${f.scope.artifactRoot}/article.html`;
   const report = f.scope.evidenceRoot + (['axstack-auditor', 'axstack-auditor-sol'].includes(f.scope.roleId)
     ? '/audit.md' : '/report.md');
   const marker = `AXSTACK-DONE key=article:review:a1 head=${candidate} report=${report}`;
@@ -113,7 +113,7 @@ function inheritedArtifactReceipt() {
   const { receipt: r, expected: e } = pair;
   e.recommendation.selected.versions = { t3: '0.1.5' };
   const parent = { threadId: e.attempt.origin.threadId, projectId: r.thread.value.thread.projectId,
-    worktreePath: r.artifactScope.workspaceRoot + '/parent-scratch' };
+    worktreePath: `${r.artifactScope.workspaceRoot}/parent-scratch` };
   r.parent = { tool: 't3_thread_read', environmentId: e.attempt.origin.environmentId,
     args: { threadId: parent.threadId }, observedAt: NOW, evidence: 'saved://parent', value: { thread: parent } };
   Object.assign(r.thread.value.thread, { parentThreadId: parent.threadId,
@@ -144,7 +144,7 @@ test.each([
   ['stale summary run', (r) => { r.status.value.childRunId = 'older'; }],
   ['stale terminal run', (r) => { r.status.value.latestTerminalRunId = 'older'; }],
   ['conflicting terminal summary', (r) => { r.status.value.latestTerminalSummary = 'conflict'; }],
-  ['different summary bytes', (r) => { r.status.value.summary = 'different\n' + r.status.value.summary; }],
+  ['different summary bytes', (r) => { r.status.value.summary = `different\n${r.status.value.summary}`; }],
   ['missing summary', (r) => { delete r.status.value.summary; }],
   ['unverified T3 version', (_r, e) => { e.recommendation.selected.versions.t3 = '0.1.6'; }],
 ])('native artifact receipt holds on %s', (name, change) => {
@@ -251,16 +251,16 @@ const titleState = (r, e) => inspectFleetReceipt(r, e).find((t) => t.code === 'r
 
 test.each([
   ['boundary72', 'x'.repeat(72), 'x'.repeat(72)],
-  ['boundary73', 'x'.repeat(73), 'x'.repeat(69) + '...'],
+  ['boundary73', 'x'.repeat(73), `${'x'.repeat(69)}...`],
   ['native auditor', 'Subagent: brainstorm-canary-389680b4:axstack-auditor-sol:inherited-audit:a1',
     'Subagent: brainstorm-canary-389680b4:axstack-auditor-sol:inherited-au...'],
-  ['UTF16', 'x'.repeat(67) + '😀' + 'y'.repeat(5), 'x'.repeat(67) + '😀...'],
+  ['UTF16', `${'x'.repeat(67)}😀${'y'.repeat(5)}`, `${'x'.repeat(67)}😀...`],
 ])('local artifact title follows exact native projection: %s', (_, requested, native) => {
   const { receipt: r, expected: e } = titleReceipt(requested);
   expect(failedCodes(r, e)).toEqual([]);
   r.thread.value.thread.title = native;
   expect(failedCodes(r, e)).toEqual([]);
-  r.thread.value.thread.title = native.slice(0, -1) + '!';
+  r.thread.value.thread.title = `${native.slice(0, -1)}!`;
   expect(failedCodes(r, e)).toEqual(['receipt-title']);
 });
 
@@ -268,13 +268,13 @@ test.each(['version', 'remote', 'engineering', 'prefix', 'ellipsis', 'short titl
   'native title compatibility rejects %s independently', (boundary) => {
     const { receipt: r, expected: e } = titleReceipt('x'.repeat(73));
     expect(failedCodes(r, e)).toEqual([]);
-    r.thread.value.thread.title = 'x'.repeat(69) + '...';
+    r.thread.value.thread.title = `${'x'.repeat(69)}...`;
     expect(failedCodes(r, e)).toEqual([]);
     if (boundary === 'version') e.recommendation.selected.versions.t3 = '0.1.6';
     if (boundary === 'remote') e.recommendation.originEnvironmentId = 'other';
     if (boundary === 'engineering') delete e.recommendation.request.scope;
-    if (boundary === 'prefix') r.thread.value.thread.title = 'x'.repeat(68) + '...';
-    if (boundary === 'ellipsis') r.thread.value.thread.title = 'x'.repeat(69) + '…';
+    if (boundary === 'prefix') r.thread.value.thread.title = `${'x'.repeat(68)}...`;
+    if (boundary === 'ellipsis') r.thread.value.thread.title = `${'x'.repeat(69)}…`;
     if (boundary === 'short title') r.attempt.title = 'x'.repeat(72);
     if (boundary === 'whitespace') r.attempt.title += ' ';
     expect(titleState(r, e)).toBe('fail');
@@ -282,8 +282,61 @@ test.each(['version', 'remote', 'engineering', 'prefix', 'ellipsis', 'short titl
 
 test('projected title never substitutes for exact child identity', () => {
   const { receipt: r, expected: e } = titleReceipt('x'.repeat(73));
-  r.thread.value.thread.title = 'x'.repeat(69) + '...';
+  r.thread.value.thread.title = `${'x'.repeat(69)}...`;
   expect(failedCodes(r, e)).toEqual([]);
   r.thread.value.thread.threadId = 'other';
   expect(failedCodes(r, e)).toEqual(['receipt-destination']);
+});
+
+// FLV-1.2: failover verification binds the selected T3 version to the native destination and pool.
+const parity = (r, e) => inspectFleetReceipt(r, e).find((t) => t.code === 'receipt-version-parity')?.state;
+function failoverTitleReceipt(change = {}) {
+  const pair = titleReceipt('x'.repeat(73));
+  pair.receipt.thread.value.thread.title = `${'x'.repeat(69)}...`;
+  Object.assign(pair.expected, { serverVersion: '0.1.5', poolServerVersion: '0.1.5', evaluatedAt: NOW }, change);
+  return pair;
+}
+
+test('a failover receipt on matching destination and pool versions keeps the 0.1.5 projection', () => {
+  const { receipt: r, expected: e } = failoverTitleReceipt();
+  expect(parity(r, e)).toBe('pass');
+  expect(failedCodes(r, e)).toEqual([]);
+});
+
+test.each([
+  ['native destination', { serverVersion: '0.1.13' }],
+  ['pool', { poolServerVersion: '0.1.13' }],
+])('a failover receipt whose %s version differs fails parity and loses the projection', (_, change) => {
+  const { receipt: r, expected: e } = failoverTitleReceipt(change);
+  expect(parity(r, e)).toBe('fail');
+  expect(failedCodes(r, e)).toEqual(['receipt-title', 'receipt-version-parity']);
+});
+
+test('a failover receipt without a selected T3 version holds unknown', () => {
+  const { receipt: r, expected: e } = failoverTitleReceipt();
+  delete e.recommendation.selected.versions.t3;
+  expect(parity(r, e)).toBe('unknown');
+});
+
+test('receipts without an expected server version keep their terms unchanged', () => {
+  const { receipt: r, expected: e } = titleReceipt('x'.repeat(73));
+  expect(parity(r, e)).toBeUndefined();
+});
+
+test('failover receipt reads must follow the recommendation evaluation', () => {
+  const { receipt: r, expected: e } = failoverTitleReceipt({ evaluatedAt: NOW + 1 });
+  expect(failedCodes(r, e)).toEqual(['receipt-observation', 'receipt-observation', 'receipt-observation',
+    'receipt-question']);
+});
+
+// Round-2 repair (H2): the receipt's current run row never carries disagreeing clock aliases.
+test.each([
+  ['requestedAt and requestedAtMs disagree', { requestedAt: '1970-01-01T00:01:40.000Z', requestedAtMs: NOW + 1 }, 'fail'],
+  ['startedAt and startedAtMs disagree', { startedAt: '1970-01-01T00:01:40.000Z', startedAtMs: NOW + 1 }, 'fail'],
+  ['an unparseable requestedAt', { requestedAt: 'not-a-time' }, 'fail'],
+  ['agreeing aliases', { requestedAt: '1970-01-01T00:01:40.000Z', requestedAtMs: NOW, startedAt: NOW }, 'pass'],
+])('receipt-run when the current run row has %s', (_, clocks, expected) => {
+  const { receipt: r, expected: e } = artifactReceipt(article());
+  Object.assign(r.thread.value.recentRuns[0], clocks);
+  expect(inspectFleetReceipt(r, e).find((t) => t.code === 'receipt-run').state).toBe(expected);
 });
