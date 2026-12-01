@@ -101,7 +101,7 @@ Engineering authors and code reviewers cannot acquire this artifact authority.
   read-back, and skip it without a relay or substitution. An uncertain
   dispatch is reconciled, not called absent. Confirmed exhaustion also makes a
   Neon seat absent. A sized mixed research fan-out
-  requires dispatched branches spanning at least two different providers;
+  requires dispatched branches spanning at least two different model families;
   otherwise hold that research fan-out. Same-binding package, integration and
   independent-PR authors are exempt from the blanket mixed fanout floor.
   Distinct-brief nonwriter packages with eligible configured roles are exempt
@@ -111,7 +111,11 @@ Engineering authors and code reviewers cannot acquire this artifact authority.
   Every other mixed fan-out, except precisely same-binding writers and
   distinct-brief nonwriter packages, retains at least one Codex and one Claude
   seat; otherwise hold that fan-out. These exceptions grant no reviewer substitution.
+  A Claude seat is any seat whose model family is `claude`, on any provider.
   Intentional absences in codex-only and claude-only remain unchanged.
+- `axstack-stream-driver`/`axstack-stream-driver-medium`: mixed-only Opus 5.5
+  high/medium Stream Drivers, launched one per stream by a same-host Coordinator
+  under [Coordinator streams](t3-runtime.md#coordinator-streams).
 - `axstack-debug-investigator-1..4` accept bounded L0 probe packages and L1 briefs
   only through Debug with its isolation/shared-packet rules. L0 outputs never
   replace required L1 adviser/investigator receipts or expand fix-attempt budgets.
