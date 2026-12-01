@@ -417,7 +417,11 @@ carryover and repository-rule guards with removal, inversion and rewording probe
 Split test files: `tests/workflows/{presets-research,presets-roles,presets-runtime,pr-managers-lifecycle,structural-workflows}.test.js`;
 runtime tables: `tests/workflows/t3-runtime/*.js`.
 `provider-bindings.test.js` checks fixed Claude/Codex instance bindings and
-usage-limit holds without failover, with removal, inversion and rewording probes.
+usage-limit holds without failover except the pool-checked `failover:"claude"`
+claudeAgent retry, with removal, inversion and rewording probes.
+`multi-driver.test.js` checks Coordinator streams: Neon or claudeAgent Opus high
+self-binding (never Antigravity Opus), one launch per stream, scope claims,
+AXSTACK-MSG data-only provenance, failover limits, backstop and W1 cutover.
 `runtime-safety.test.js` preserves the single-server keeper, sole stateless timer
 and model-discipline contracts with removal, inversion and rewording probes.
 Staged-file size advisory: `tests/workflows/staged-file-tokens.test.js` drives
