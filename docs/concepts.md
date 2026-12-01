@@ -38,7 +38,9 @@ Choose `mixed`, `codex-only` or `claude-only` explicitly at installation.
 The installer writes the selected preset and complete role table to
 `<skills-dir>/axstack/roles.json`. The driver snapshots it for a new run, resolves
 exact models from saved T3 capabilities, and reuses the snapshot on resume.
-The running conversation supplies the driver model; presets have no driver role.
+The running conversation supplies the current driver's model; presets have no
+current-chat driver role. Only `mixed` adds the Stream Driver roles that
+[Coordinator tiers](#coordinator-tiers) use.
 
 See [Role presets](workflows.md#role-presets) for the role table. Installing a
 preset does not demonstrate that its providers can authenticate or execute.
@@ -60,7 +62,7 @@ do not belong in it.
 
 ## T3 runtime boundary
 
-Delegation uses the `t3-code` MCP. Use async `delegate_task` for every role, including authors with
+Delegation uses the `t3-code` MCP. Use async `delegate_task` for every delegated role, including authors with
 `isolation:"worktree"` in their own SHA-pinned worktrees.
 Every other top-level launch, including an author fallback, requires an explicit user request.
 Top-level drivers use `t3_thread_launch` only after an explicit user request.
@@ -72,10 +74,50 @@ run receipts and revision-bound completion are separate from capability
 discovery. Read the [runtime contract](../skills/axstack/references/t3-runtime.md)
 immediately before dispatch, receipt consumption or recovery.
 
+## Coordinator tiers
+
+An optional three-tier shape runs parallel streams; single-driver runs stay unchanged.
+The Tier-0 Coordinator binds `antigravity` with `gemini-4-neon` at `high`, or
+`claudeAgent` with `claude-opus-5-5` at `high`.
+The Coordinator never runs `claude-opus-5-5` on `antigravity`.
+It coordinates and triages only: it runs no authors, reviewers or watches.
+Only on an explicit user grant, a same-host Coordinator uses `t3_thread_launch`
+for one Stream Driver per stream; it never launches one spontaneously.
+Tier-1 Stream Drivers bind `claudeAgent` with `claude-opus-5-5` at high or medium.
+Each owns its stream's PR, branch, worktree, watch and run record.
+Tier-2 workers, reviewers and advisers start through `delegate_task`.
+Tier-2 workers never launch a Driver.
+
+The Coordinator and its Stream Drivers, plus verified sibling Drivers where the
+protocol allows, exchange queued `AXSTACK-MSG v1` messages that carry data only;
+a message never grants authority, launches work or mutates state.
+Tier-2 workers never send `AXSTACK-MSG v1`; they report back through native task handback.
+
+The Coordinator acquires the stream's scope claim with `scope-claim` before
+launching its Stream Driver, and binds it before sending proceed.
+The Stream Driver checks the bound claim and expands it before any write, child or PR.
+Each author then runs the two-turn author fence: first, the author proves its
+checkout in a read-only turn without writes.
+The Driver enrolls that checkout, then authorizes and binds the write turn.
+Finally, the author checks its own run and scope before editing.
+While a stream is unsettled, the Coordinator keeps one 60-minute backstop
+schedule that checks only for orphaned Drivers; queued handbacks remain the
+primary wake, and an orphan becomes a user hold without relaunch.
+
 ## Provider bindings
 
-Claude binds to T3 instance `claudeAgent`; Codex binds to `codex`.
+Claude binds to T3 instance `claudeAgent`, apart from the planned Wave 2 seats
+below; Codex binds to `codex`.
 Neon binds to `antigravity` with the plain `gemini-4-neon` model and an explicit
 `thought_level` of `medium` or `high`; no other Google model is eligible.
-A usage-limited instance holds the work without failover.
+Cross-provider independence compares model families: a Claude model is the
+Claude family on `claudeAgent` or `antigravity`.
+A usage-limited instance holds the work without failover, except under the
+gated Wave 2 quota rule below.
+In Wave 1 (v0.92.0), every Claude seat stays on `claudeAgent` and the production
+quota-signature list is empty, so every quota failure holds without failover.
+Planned Wave 2 (v0.93.0) applies only after live checks pass and iobox completes
+Antigravity sign-in: the three mixed Research roles and the explainer then move to
+Antigravity Claude, with one-hop failover to `claudeAgent` on recognized quota exhaustion only.
+Auth, timeout and refusal failures still hold.
 See [Provider bindings](../skills/axstack/references/t3-runtime.md#preflight-and-binding).
