@@ -31,15 +31,14 @@ for (const path of paths) test(`launch users exclude authors outside fallback in
   expect(valid(`${text}\nUse t3_thread_launch for writers.`)).toBe(false);
 });
 
-// Three-tier Coordinator docs. Each fact binds its subject, outcome, scope,
-// polarity and order; facts spanning two sentences accept either form.
-// Contradictions catch asserted (including "may") siblings. Protocol, role and
-// tool IDs stay case-sensitive.
+// Three-tier Coordinator docs. Each fact binds its actor, outcome, scope,
+// polarity, conjunction and order; facts spanning two sentences accept either
+// form. Contradictions catch asserted (including "may") siblings. Protocol,
+// role and tool IDs stay case-sensitive.
 const NEG = /\b(?:never|not|no|cannot|nor)\b|n't\b/i;
 const norm = (text) => text.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/\s+/g, ' ');
 const fullSentences = (text) => norm(text).split(/(?<=[.!?])\s+/);
 const asserted = (text, ...res) => sentences(text).some((c) => !NEG.test(c) && res.every((r) => r.test(c)));
-const negated = (text, ...res) => sentences(text).some((c) => NEG.test(c) && res.every((r) => r.test(c)));
 const ALLOWED = ['antigravity/gemini-4-neon/high', 'claudeagent/claude-opus-5-5/high'];
 const tuples = (clause) => clause.split(/\bor\b|,/).flatMap((segment) => {
   const provider = segment.match(/\b(?:antigravity|claudeAgent)\b/i);
@@ -49,6 +48,25 @@ const tuples = (clause) => clause.split(/\bor\b|,/).flatMap((segment) => {
 });
 const coordinatorClauses = (text) => sentences(text)
   .filter((c) => /Coordinator/.test(c) && !/Stream Driver/.test(c) && !NEG.test(c));
+
+// Subject of a finite verb: the last actor directly followed by a finite verb
+// up to that verb (so "and binds" inherits the clause subject), or, for a
+// sentence opening with "It", the previous sentence's subject.
+const VERBS = 'acquires|binds|checks|expands|enrolls|proves|launches|uses|sends|runs|authorizes';
+const ACTOR = new RegExp(`\\b(Coordinator|Stream Driver|Driver|author|worker)s?(?=\\s+(?:then |also |first |now |only )?(?:${VERBS})\\b)`, 'g');
+const lastActor = (text) => [...text.matchAll(ACTOR)].at(-1)?.[1] ?? null;
+const subjectOf = (parts, i, verb) => {
+  const at = parts[i].search(verb);
+  if (at < 0) return null;
+  return lastActor(parts[i].slice(0, at + parts[i].slice(at).match(verb)[0].length))
+    ?? (/^It\b/.test(parts[i]) && i > 0 ? lastActor(parts[i - 1]) : null);
+};
+const actorDoes = (t, pattern, verb, actor) => {
+  const parts = fullSentences(t);
+  return parts.some((s, i) => !NEG.test(s.replace(/\bwithout writes\b/g, '')) && pattern.test(s)
+    && subjectOf(parts, i, verb) === actor);
+};
+
 // Pair each Wave with the adjacent release in either order: Wave 1 is v0.92.0, Wave 2 is v0.93.0.
 const waveMismatch = (text) => sentences(text).some((clause) => {
   let pending = null;
@@ -62,11 +80,50 @@ const waveMismatch = (text) => sentences(text).some((clause) => {
   }
   return false;
 });
+// Wave 2 needs both prerequisites, joined by "and" in one sentence or by an
+// "It also requires" sentence; "or" makes either one sufficient and fails.
+const LIVE = /\blive checks pass(?:es|ed)?\b|\bpass(?:ing|ed) live checks\b/i;
+const SIGN_IN = /\biobox (?:completes|has completed|completed) Antigravity sign-in\b|\bcompleted Antigravity sign-in on iobox\b|\bAntigravity sign-in on iobox (?:is |has )?complete[sd]?\b/i;
+const wave2Gated = (t) => {
+  const parts = fullSentences(t);
+  return parts.some((s, i) => {
+    if (!/[Pp]lanned Wave 2|Wave 2 \(planned/.test(s) || !/v0\.93\.0/.test(s) || !/\b(?:only after|requires?)\b/i.test(s)) return false;
+    const next = parts[i + 1] ?? '';
+    const unit = /^It also (?:requires|needs)\b/.test(next) ? `${s} ${next}` : s;
+    const live = unit.search(LIVE);
+    const sign = unit.search(SIGN_IN);
+    if (live < 0 || sign < 0) return false;
+    const between = unit.slice(Math.min(live, sign), Math.max(live, sign));
+    return !/\b(?:or|either)\b/i.test(between) && /\band\b|\bplus\b|\bas well as\b|\. It also (?:requires|needs)\b/.test(between);
+  });
+};
+// The Wave 2 seat set is closed: the subject naming exactly the three mixed
+// Research roles and the explainer admits no other seat.
+const SEATS = /\bthe three mixed Research roles,? (?:and|or) the explainer\b|\bthe explainer (?:and|or) the three mixed Research roles\b/i;
+const OTHER_SEAT = /\b(?:plus|also|as well as)\b|\b(?:Stream Driver|Coordinator|author|reviewer|auditor|adviser|judge|scout|seat|role)s?\b/i;
+const seatSubject = (s) => (s.split(/[:;]/).find((part) => SEATS.test(part)) ?? '')
+  .split(/\b(?:then |now )?(?:move|moves|take|takes|use|uses|switch|switches)\b/)[0];
+const wave2Seats = (t) => fullSentences(t).some((s) => /one-hop/.test(s) && /failover/.test(s) && /claudeAgent/.test(s)
+  && SEATS.test(s) && !OTHER_SEAT.test(seatSubject(s).replace(SEATS, ''))
+  && /(?:only on recognized quota exhaustion|on recognized quota exhaustion only)(?!,? (?:or|and)\b)/i.test(s));
+// The expected send ban is masked so "never" cannot hide a receive or use permission beside it.
+const SEND_BAN = /\bnever (?:send|use|exchange|receive)s?(?: (?:or|nor|and) (?:send|use|exchange|receive)s?)? (?:any )?AXSTACK-MSG v1\b/g;
+const tier2Messaging = (t) => fullSentences(t).some((s) => /\b(?:Tier-2|workers)\b/i.test(s) && /AXSTACK-MSG/i.test(s)
+  && /\b(?:send|receiv|use|exchang|accept|get|read)\w*|\bnotices?\b/i.test(s.replace(SEND_BAN, '')));
 // "without failover" states a hold, so it never counts as a failover grant.
 const grantsFailover = (text) => sentences(text).some((c) => !NEG.test(c)
   && /\b(?:auth|timeout|refusal)\b/i.test(c) && /fails? over|failover/i.test(c.replace(/\bwithout (?:a |any )?failover\b/gi, '')));
 const PROOF = /\bauthor\b[^,.;]*\bproves\b[^.;]*\bcheckout\b/;
 const ENROLL = /\bDriver\b[^,.;]*\benrolls?\b[^.;]*\bauthoriz\w*[^.;]*\bbinds?\b[^.;]*\bwrite turn\b/;
+const PROOF_INDEPENDENT = /\b(?:without (?:waiting for |any )?(?:the )?(?:author(?:'s)? )?(?:checkout )?proof|before (?:the )?(?:author(?:'s)? )?(?:checkout )?proof|before the author proves|regardless of (?:the )?(?:checkout )?proof|ahead of (?:the )?(?:checkout )?proof)\b/i;
+const PROTOCOL_ALLOWS = /\b(?:where|when|as|if) the protocol allows\b/i;
+const siblingRoute = (t) => {
+  const parts = fullSentences(t);
+  return parts.some((s, i) => /\bverified sibling Drivers\b/i.test(s) && PROTOCOL_ALLOWS.test(s)
+    && !sentences(s).some((c) => /sibling/i.test(c) && NEG.test(c))
+    && (/AXSTACK-MSG v1/.test(s) || (i > 0 && /AXSTACK-MSG v1/.test(parts[i - 1]) && /\b(?:these|such|the same) messages\b|\bthem\b/i.test(s))));
+};
+
 const contradictions = [
   (t) => coordinatorClauses(t).some((c) => tuples(c).some((tuple) => !ALLOWED.includes(tuple))),
   (t) => asserted(t, /Coordinator/, /\b(?:start|launch)/i, /Driver/,
@@ -75,16 +132,20 @@ const contradictions = [
   (t) => asserted(t, /\b(?:Tier-2|workers)\b[^.;]*\blaunch(?:es)? (?:a |the |any )?(?:Stream )?Drivers?\b/i),
   (t) => asserted(t, /AXSTACK-MSG/i, /grants? authority|carr(?:y|ies) commands|mutates? state|launch(?:es)? work/i),
   (t) => asserted(t, /AXSTACK-MSG/i, /\b(?:Tier-2|workers)\b/i),
+  tier2Messaging,
   (t) => asserted(t, /\bTiers exchange\b/i),
-  (t) => negated(t, /\bsibling(?:s| Drivers?)\b/i, /\b(?:exchange|send|receive|use)\b/i),
+  // A denial for every sibling contradicts the verified route; one limited to unverified siblings is accurate.
+  (t) => sentences(t).some((c) => NEG.test(c) && /\bsibling(?:s| Drivers?)\b/i.test(c) && !/\bunverified\b/i.test(c)
+    && /\b(?:exchange|send|receive|use)\b/i.test(c)),
+  (t) => asserted(t, /\bsibling/i, /\b(?:even (?:when|if)|regardless of)\b[^.;]*\bprotocol\b/i),
   (t) => /(?<![\w-])axstack-driver\b/.test(t),
   (t) => asserted(t, /backstop/i, /\b(?:re-?launch|restart)/i),
   (t) => asserted(t, /claim|fence|proves?|enrolls/i,
     /\bafter (?:each |the |any |its )?(?:author )?(?:writes?|writing|edits?|editing|launch(?:es|ing)?)\b/i),
   (t) => asserted(t, /\bacquires?\b[^.;]*\b(?:once|after|when)\b[^.;]*\blaunch/i),
-  (t) => asserted(t, /\bbinds?\b[^.;]*\bafter sending proceed|\bafter sending proceed\b[^.;]*\bbinds?\b/i),
+  (t) => asserted(t, /\bbinds?\b[^.;]*\bafter (?:sending|it sends) proceed|\bafter (?:sending|it sends) proceed\b[^.;]*\bbinds?\b/i),
   (t) => asserted(t, /\bDrivers?\b[^,.;]*\bproves?\b/),
-  (t) => asserted(t, /\b(?:enrolls?|authoriz\w*|binds?)\b[^.;]*\bbefore (?:the )?(?:author(?:'s)? )?(?:checkout )?proof\b|\bbefore the author proves\b/i),
+  (t) => fullSentences(t).some((s) => /\b(?:enroll|authoriz|bind)\w*/i.test(s) && PROOF_INDEPENDENT.test(s)),
   waveMismatch,
   (t) => asserted(t, /Wave 2/, /\blive checks (?:fail|skip)|\b(?:fail(?:s|ing|ed)?|skip(?:s|ping|ped)?) live checks|\bskip(?:s|ping|ped)?\b[^.;]*\bsign-in|\bwithout\b[^.;]*\bsign-in/i),
   (t) => asserted(t, /one-hop|failover/i, /\b(?:all|every|any) (?:mixed )?Research roles?\b|quota exhaustion,? (?:or|and)\b/i),
@@ -118,22 +179,26 @@ const facts = {
   message: [(t) => requires(t, /AXSTACK-MSG v1/, /Coordinator/, /Stream Drivers/, /queued/i, /data only|only data/i),
     /data only|only data/i, 'Only data travels in queued AXSTACK-MSG v1 messages between the Coordinator and its Stream Drivers.',
     [/AXSTACK-MSG v1/g, 'axstack-msg v1']],
-  siblings: [(t) => requires(t, /AXSTACK-MSG v1/, /\bverified sibling Drivers\b/i),
-    /sibling/, 'Verified sibling Drivers also exchange AXSTACK-MSG v1 messages where the protocol allows.',
-    [/verified sibling Drivers/gi, 'Tier-2 workers']],
+  siblings: [siblingRoute, /sibling/,
+    'Verified sibling Drivers also exchange AXSTACK-MSG v1 messages where the protocol allows.',
+    [/(?:where|when|as|if) the protocol allows/gi, 'even when the protocol denies the exchange']],
   msgBan: [(t) => fullSentences(t).some((s) => /Tier-2 workers/.test(s) && /\bnever (?:send|use|exchange)s?\b[^.]*AXSTACK-MSG v1/.test(s)),
     /\bnever (?:send|use)/, 'Tier-2 workers report back through native task handback and never send AXSTACK-MSG v1.',
     [/never (send|use)/g, 'also $1']],
   handback: [(t) => requires(t, /\breport/i, /native task handback/i),
     /handback/, 'Native task handback carries their reports.', [/native task handback/gi, 'AXSTACK-MSG v1']],
-  claim: [(t) => requires(t, /Coordinator\b[^.;]*\bacquires\b/, /scope claim/i, /before (?:launching|it launches)\b/i)
-    && requires(t, /\bbinds\b/i, /\b(?:it|claim)\b/i, /before sending proceed/i),
-  /scope claim|sending proceed/i,
-  "The Coordinator acquires the stream's scope claim with scope-claim before launching its Stream Driver. The Coordinator binds the claim before sending proceed.",
-  [/before sending proceed/gi, 'after sending proceed']],
-  expand: [(t) => requires(t, /Stream Driver\b[^.;]*\bchecks\b/, /bound claim/, /\bexpands\b/, /before any write, child,? (?:or|and) PR\b/i),
-    /bound claim/, 'Before any write, child or PR, the Stream Driver checks the bound claim and expands it.',
-    [/before any write, child,? (?:or|and) PR/gi, 'before any write']],
+  // The Coordinator is the subject of both the pre-launch acquire and the pre-proceed bind.
+  claim: [(t) => actorDoes(t, /\bacquires\b[^.;]*\bscope claim\b[^.;]*\bbefore (?:launching|it launches)\b|\bbefore (?:launching|it launches)\b[^.;]*\bacquires\b[^.;]*\bscope claim\b/i, /\bacquires\b/, 'Coordinator')
+    && actorDoes(t, /\bbinds\b[^.;]*\bbefore (?:sending|it sends) proceed\b/i, /\bbinds\b/, 'Coordinator'),
+  /scope claim|(?:sending|sends) proceed/i,
+  "The Coordinator acquires the stream's scope claim with scope-claim before launching its Stream Driver. It binds the claim before it sends proceed.",
+  [/before (?:sending|it sends) proceed/gi, 'after sending proceed']],
+  // The Stream Driver expands before every write, child and PR.
+  expand: [(t) => fullSentences(t).some((s, i, parts) => /\bbound claim\b/.test(s) && subjectOf(parts, i, /\bexpands\b/) === 'Stream Driver'
+    && ((tail) => /\bwrit(?:e|es|ing)\b/i.test(tail) && /\bchild\b/.test(tail) && /\bPRs?\b/.test(tail))(s.slice(Math.max(0, s.search(/\bbefore\b/i))))
+    && /\bbefore\b/i.test(s) && !/\bafter\b/i.test(s)),
+  /bound claim/, 'Before any write, child or PR, the Stream Driver checks the bound claim and expands it.',
+  [/\bchild\b/g, 'branch']],
   proof: [(t) => requires(t, /two-turn author fence/, PROOF, /read-only/),
     /two-turn author fence/, 'In the two-turn author fence, the author first proves its checkout during a read-only turn.',
     [/read-only/g, 'writing']],
@@ -155,15 +220,12 @@ const facts = {
   wave1: [(t) => requires(t, /Wave 1/, /v0\.92\.0/, /claudeAgent/, /quota-signature list/, /empty/, /holds without failover/),
     /Wave 1/, 'Every quota failure holds without failover in Wave 1 (v0.92.0), since every Claude seat stays on claudeAgent and the production quota-signature list is empty.',
     [/holds without failover/g, 'fails over']],
-  wave2Gate: [(t) => requires(t, /[Pp]lanned Wave 2|Wave 2 \(planned/, /v0\.93\.0/, /\b(?:only after|requires?)\b/i,
-    /\blive checks pass(?:es|ed)?\b|\bpass(?:ing|ed) live checks\b/i, /\biobox\b/,
-    /\biobox (?:completes|has completed|completed) Antigravity sign-in\b|\bcompleted Antigravity sign-in on iobox\b|\bAntigravity sign-in on iobox (?:is |has )?complete[sd]?\b/i),
-  /v0\.93\.0/, 'Planned Wave 2 (v0.93.0) requires passing live checks and completed Antigravity sign-in on iobox.',
-  [/live checks pass\w*|passing live checks/gi, 'live checks fail']],
-  wave2Scope: [(t) => requires(t, /one-hop/, /failover/, /claudeAgent/, /\bthree mixed Research roles\b/i, /explainer/i,
-    /(?:only on recognized quota exhaustion|on recognized quota exhaustion only)(?!,? (?:or|and)\b)/i),
-  /one-hop/, 'Only on recognized quota exhaustion do the three mixed Research roles and the explainer take one-hop failover to claudeAgent.',
-  [/three mixed Research roles/gi, 'all mixed Research roles']],
+  wave2Gate: [wave2Gated, /v0\.93\.0/,
+    'Planned Wave 2 (v0.93.0) requires passing live checks and completed Antigravity sign-in on iobox.',
+    [/live checks pass\w*|passing live checks/gi, 'live checks fail']],
+  wave2Scope: [wave2Seats, /one-hop/,
+    'Only on recognized quota exhaustion do the three mixed Research roles and the explainer take one-hop failover to claudeAgent.',
+    [/three mixed Research roles/gi, 'all mixed Research roles']],
   failHold: [(t) => requires(t, /\bauth\b/i, /timeout/i, /refusal/i, /\bhold/i),
     /refusal/, 'Refusal, timeout and auth failures still hold without failover.', [/\bhold\b/g, 'fail over']],
   retryRef: [(t) => prohibits(t, /\bno\b/i, /alternative retry/, /gated Wave 2/),
@@ -212,9 +274,11 @@ const rejected = [
   'AXSTACK-MSG v1 messages may grant authority.',
   'Tier-2 workers also send AXSTACK-MSG v1 notices.',
   'Tier-2 workers may receive AXSTACK-MSG v1 notices.',
+  'Tier-2 workers never send AXSTACK-MSG v1 but may receive its notices.',
   'Tiers exchange queued messages.',
   'Sibling Drivers never exchange it.',
   'Sibling Drivers never exchange AXSTACK-MSG v1.',
+  'Verified sibling Drivers exchange messages even when the protocol denies the exchange.',
   'Mixed adds axstack-driver-medium.',
   'Stream Drivers run on antigravity.',
   'Tier-2 workers may launch a Stream Driver.',
@@ -224,6 +288,7 @@ const rejected = [
   'The Coordinator binds the claim after sending proceed.',
   'The Driver proves the checkout in a read-only turn.',
   'The Driver enrolls the checkout, authorizes and binds the write turn before checkout proof.',
+  'The Driver authorizes and binds the write turn without waiting for checkout proof.',
   'Planned Wave 2 is live in v0.92.0.',
   'Planned Wave 2 (v0.93.0) applies after live checks fail.',
   'Planned Wave 2 applies when iobox skips Antigravity sign-in.',
@@ -238,6 +303,7 @@ const kept = [
   'Antigravity is unavailable to Stream Drivers.',
   'Tier-2 workers never send AXSTACK-MSG v1.',
   'Tier-2 workers report back through native task handback and never send AXSTACK-MSG v1.',
+  'Unverified sibling Drivers never exchange AXSTACK-MSG v1.',
   'Auth, timeout and refusal failures never fail over.',
   'Auth, timeout and refusal failures still hold without failover.',
 ];
@@ -247,3 +313,57 @@ for (const path of Object.keys(tierDocs)) test(`three-tier contradictions in ${p
   for (const sentence of rejected) expect(clean(`${text}\n${sentence}`), sentence).toBe(false);
   for (const sentence of kept) expect(clean(`${text}\n${sentence}`), sentence).toBe(true);
 });
+
+// Recorded review probes stay encoded on the ordinary entry point: [id, pages, edit, page still valid].
+// An edit is [from, to] on whitespace-normalized text without backticks, or { append }.
+// A probe whose anchor a later rewording removed is skipped until it is re-anchored.
+const pageOk = (path, text) => tierDocs[path].every((key) => facts[key][0](text)) && clean(text);
+const C = 'docs/concepts.md';
+const W = 'docs/workflows.md';
+const I = 'docs/installation.md';
+const R = 'README.md';
+const probes = [
+  ['F2 same-clause Tier-2 receive', [C, W], ['Tier-2 workers never send AXSTACK-MSG v1;', 'Tier-2 workers never send AXSTACK-MSG v1 but may receive its notices;'], false],
+  ['receive beside handback', [C, W], ['through native task handback.', 'through native task handback but may receive AXSTACK-MSG v1 notices.'], false],
+  ['handback and send ban joined', [C, W], ['Tier-2 workers never send AXSTACK-MSG v1; they report back through native task handback.', 'Tier-2 workers report back through native task handback and never send AXSTACK-MSG v1.'], true],
+  ['Wave 2 prerequisites joined by or', [C, I, W], ['live checks pass and iobox completes', 'live checks pass or iobox completes'], false],
+  ['Wave 2 live checks fail', [C, I, W], ['live checks pass and', 'live checks fail and'], false],
+  ['Wave 2 sign-in skipped', [C, I, W], ['iobox completes Antigravity sign-in', 'iobox skips Antigravity sign-in'], false],
+  ['Wave 2 prerequisites split', [C, I, W], ['Planned Wave 2 (v0.93.0) applies only after live checks pass and iobox completes Antigravity sign-in:', 'Planned Wave 2 (v0.93.0) requires passing live checks. It also requires completed Antigravity sign-in on iobox:'], true],
+  ['Wave 2 requires wording', [C, I, W], ['applies only after live checks pass and iobox completes Antigravity sign-in:', 'requires passing live checks and completed Antigravity sign-in on iobox:'], true],
+  ['Wave 2 adds the Stream Driver', [C, I, W], ['the three mixed Research roles and the explainer then move', 'the three mixed Research roles and the explainer plus the Stream Driver then move'], false],
+  ['Wave 2 all Research roles', [C, I, W], ['the three mixed Research roles', 'all mixed Research roles'], false],
+  ['Wave 2 provider overload', [C, I, W], ['on recognized quota exhaustion only', 'on recognized quota exhaustion or provider overload'], false],
+  ['Stream Driver binds the claim', [C], ['launching its Stream Driver, and binds it before sending proceed.', 'launching its Stream Driver. The Stream Driver binds the claim before sending proceed.'], false],
+  ['Stream Driver binds the claim', [W], ['Stream Driver and binds it before sending proceed.', 'Stream Driver. The Stream Driver binds the claim before sending proceed.'], false],
+  ['bind after proceed', [C, W], ['binds it before sending proceed', 'binds it after sending proceed'], false],
+  ['bind before it sends proceed', [C, W], ['before sending proceed', 'before it sends proceed'], true],
+  ['claim split with Coordinator subject', [C], ['launching its Stream Driver, and binds it before sending proceed.', 'launching its Stream Driver. The Coordinator binds the claim before sending proceed.'], true],
+  ['acquire once launched', [C], ['with scope-claim before launching its Stream Driver,', 'with scope-claim once its Stream Driver is launched,'], false],
+  ['expand gerund targets', [C, W], ['The Stream Driver checks the bound claim and expands it before any write, child or PR.', 'The Stream Driver checks and expands the bound claim before writing, launching a child, or opening a PR.'], true],
+  ['expand drops child', [C, W], ['before any write, child or PR', 'before any write or PR'], false],
+  ['expand drops PR', [C, W], ['before any write, child or PR', 'before any write or child'], false],
+  ['enroll without waiting for proof', [C], ['then authorizes and binds the write turn.', 'then authorizes and binds the write turn without waiting for checkout proof.'], false],
+  ['enroll without waiting for proof', [W], ['authorizes and binds the write turn,', 'authorizes and binds the write turn without waiting for checkout proof,'], false],
+  ['enroll before checkout proof', [C], ['then authorizes and binds the write turn.', 'then authorizes and binds the write turn before checkout proof.'], false],
+  ['enroll reverse causal order', [C], ['The Driver enrolls that checkout, then authorizes and binds the write turn.', 'Only after the author proves its checkout does the Driver enroll that checkout, authorize and bind the write turn.'], true],
+  ['siblings lose protocol qualifier', [C, W], ['verified sibling Drivers where the protocol allows,', 'verified sibling Drivers,'], false],
+  ['siblings despite protocol denial', [C, W], ['verified sibling Drivers where the protocol allows,', 'verified sibling Drivers even when the protocol denies the exchange,'], false],
+  ['sibling route removed', [C, W], [', plus verified sibling Drivers where the protocol allows,', ''], false],
+  ['sibling route in its own sentence', [C], ['The Coordinator and its Stream Drivers, plus verified sibling Drivers where the protocol allows, exchange queued AXSTACK-MSG v1 messages that carry data only;', 'The Coordinator and its Stream Drivers exchange queued AXSTACK-MSG v1 messages that carry data only. Verified sibling Drivers can also exchange these messages where the protocol allows;'], true],
+  ['sibling route in its own sentence', [W], ['The Coordinator and its Stream Drivers, plus verified sibling Drivers where the protocol allows, exchange queued AXSTACK-MSG v1 messages that carry data only.', 'The Coordinator and its Stream Drivers exchange queued AXSTACK-MSG v1 messages that carry data only. Verified sibling Drivers can also exchange these messages where the protocol allows.'], true],
+  ['unverified siblings restricted', [R, C, W], { append: 'Unverified sibling Drivers never exchange AXSTACK-MSG v1.' }, true],
+  ['every sibling denied', [R, C, W], { append: 'Sibling Drivers never exchange it.' }, false],
+  ['same-host launch dropped', [I], ['A same-host Coordinator uses t3_thread_launch only for', 'A Coordinator uses t3_thread_launch for'], false],
+  ['sibling route as message path', [C], ['The Coordinator and its Stream Drivers, plus verified sibling Drivers where the protocol allows, exchange queued AXSTACK-MSG v1 messages that carry data only;', 'Only data travels in queued AXSTACK-MSG v1 messages between the Coordinator and its Stream Drivers, including verified sibling Drivers where the protocol allows;'], true],
+  ['auth hold without failover', [C, I, W], ['Auth, timeout and refusal failures still hold.', 'Auth, timeout and refusal failures still hold without failover.'], true],
+];
+for (const [id, pages, edit, valid] of probes) for (const path of pages) {
+  const source = norm(read(path));
+  const anchored = 'append' in edit || source.includes(edit[0]);
+  test.skipIf(!anchored)(`three-tier probe in ${path}: ${id}`, () => {
+    const mutated = 'append' in edit ? `${source} ${edit.append}` : source.replace(edit[0], edit[1]);
+    expect(mutated).not.toBe(source);
+    expect(pageOk(path, mutated)).toBe(valid);
+  });
+}
