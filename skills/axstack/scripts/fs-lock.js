@@ -6,7 +6,7 @@
 // overwrite it (observed: ENOENT/EEXIST read back as 11). Control flow therefore never branches on that value:
 // a failed call is classified by entryKind(), and the FFI errno is kept only as evidence text.
 import { dlopen, read } from 'bun:ffi';
-import { fstatSync, lstatSync, readdirSync, readSync, writeSync } from 'node:fs';
+import { fstatSync, lstatSync, readdirSync, readSync, statSync, writeSync } from 'node:fs';
 
 export class FsLockError extends Error {
   constructor(code, message) { super(message); this.code = code; }
@@ -49,26 +49,36 @@ function libc() {
 }
 const c = (text) => Buffer.from(`${text}\0`);
 
-// Test seam: an in-process observer sees each completed syscall (name, args, result, errno name).
+// Test seams (in-process only; no CLI flag): an observer of completed syscalls, and faults that replace a named
+// syscall's {result, errno} or point the fd view somewhere else.
 let observer = null;
 export function traceSyscalls(fn) {
   const previous = observer;
   observer = fn;
   return previous;
 }
+let faults = {};
+export function setTestFaults(next) {
+  const previous = faults;
+  faults = next ?? {};
+  return previous;
+}
+const fdView = () => faults.fdView ?? '/proc/self/fd';
 
-// Calls one syscall and reads errno immediately after it; returns [result, errnoName|null]. The name is evidence only.
+// Calls one syscall; returns [result, error]. A negative result is a failure whatever errno reads, and error is then
+// never null ("errno 0 (unavailable)" when errno reads zero). Callers branch on the result; error is evidence text.
 function sys(name, ...args) {
   const f = libc();
-  const result = f[name](...args);
-  const code = result >= 0 ? 0 : f.errno();
-  const error = code ? (ERRNO[code] ?? `errno ${code}`) : null;
+  const injected = faults.syscall?.(name, args);
+  const result = injected ? injected.result : f[name](...args);
+  const code = result >= 0 ? 0 : injected ? injected.errno : f.errno();
+  const error = result >= 0 ? null : (ERRNO[code] ?? (code ? `errno ${code}` : 'errno 0 (unavailable)'));
   observer?.(name, args, result, error);
   return [result, error];
 }
 function must(name, what, ...args) {
   const [result, error] = sys(name, ...args);
-  if (error) throw hold(`${name} ${what}: ${error}`);
+  if (result < 0) throw hold(`${name} ${what}: ${error}`);
   return result;
 }
 
@@ -77,12 +87,27 @@ function validSegment(seg) {
   return typeof seg === 'string' && SEGMENT.test(seg) && seg !== '.' && seg !== '..';
 }
 
-// Authoritative kind of dfd/name after a failed call: Bun's lstat captures errno in its own native frame.
-// name is a validated basename, so /proc/self/fd/<dfd>/<name> resolves inside the already-opened directory
-// and the final component is never followed. Returns 'absent' | 'symlink' | 'dir' | 'file' | 'other'.
-function entryKind(dfd, name) {
+// The fd view proves itself before any classification: <view>/<dfd> must be a directory with the same (dev, ino)
+// as fstat(dfd). A missing, unreadable or foreign view holds; its ENOENT never stands for the leaf's absence.
+function requireFdView(dfd, what) {
+  let view, real;
   try {
-    const stat = lstatSync(`/proc/self/fd/${dfd}/${name}`);
+    view = statSync(`${fdView()}/${dfd}`, { bigint: true });
+    real = fstatSync(dfd, { bigint: true });
+  } catch (error) {
+    throw hold(`cannot classify ${what}: fd view ${fdView()}/${dfd} unavailable (${error.code ?? error.message})`);
+  }
+  if (!view.isDirectory() || view.dev !== real.dev || view.ino !== real.ino) {
+    throw hold(`cannot classify ${what}: fd view ${fdView()}/${dfd} is not the open directory`);
+  }
+}
+// Authoritative kind of dfd/name after a failed call: Bun's lstat captures errno in its own native frame.
+// name is a validated basename, so <view>/<dfd>/<name> resolves inside the proven open directory and the final
+// component is never followed. Returns 'absent' | 'symlink' | 'dir' | 'file' | 'other'.
+function entryKind(dfd, name) {
+  requireFdView(dfd, name);
+  try {
+    const stat = lstatSync(`${fdView()}/${dfd}/${name}`);
     return stat.isSymbolicLink() ? 'symlink' : stat.isDirectory() ? 'dir' : stat.isFile() ? 'file' : 'other';
   } catch (error) {
     if (error.code === 'ENOENT') return 'absent';
@@ -96,8 +121,8 @@ function fsyncFd(fd, what) { must('fsync', what, fd); }
 // Creates dir/name (0700) if absent and makes it durable: fsync(child) then fsync(parent), on a fresh
 // mkdirat and on EEXIST alike, so a reopen never reports success before the creator's sync.
 function ensureDir(dfd, name) {
-  const [, mkError] = sys('mkdirat', dfd, c(name), 0o700);
-  if (mkError && entryKind(dfd, name) === 'absent') throw hold(`mkdirat ${name}: ${mkError}`);
+  const [made, mkError] = sys('mkdirat', dfd, c(name), 0o700);
+  if (made < 0 && entryKind(dfd, name) === 'absent') throw hold(`mkdirat ${name}: ${mkError}`);
   const child = must('openat', name, dfd, c(name), libc().DFLAGS, 0);
   try {
     fsyncFd(child, name);
@@ -105,7 +130,7 @@ function ensureDir(dfd, name) {
   } finally {
     closeFd(child);
   }
-  return !mkError;
+  return made >= 0;
 }
 
 // Root must be canonical (absolute; no empty, ".", ".." or trailing components). Every root component
@@ -121,13 +146,13 @@ export function walkAt(root, segs, create) {
     for (const [index, seg] of [...rootSegs, ...segs].entries()) {
       const creatable = create && index >= rootSegs.length;
       let [next, error] = sys('openat', dfd, c(seg), DFLAGS, 0);
-      if (error && creatable && entryKind(dfd, seg) === 'absent') {
-        const [, mkError] = sys('mkdirat', dfd, c(seg), 0o700);
+      if (next < 0 && creatable && entryKind(dfd, seg) === 'absent') {
+        const [made, mkError] = sys('mkdirat', dfd, c(seg), 0o700);
         // A concurrent creator is EEXIST-equivalent: the reopen below still refuses symlinks and non-directories.
-        if (mkError && entryKind(dfd, seg) === 'absent') throw hold(`mkdirat ${seg}: ${mkError}`);
+        if (made < 0 && entryKind(dfd, seg) === 'absent') throw hold(`mkdirat ${seg}: ${mkError}`);
         [next, error] = sys('openat', dfd, c(seg), DFLAGS, 0);
       }
-      if (error) throw hold(`openat ${seg}: ${error} (entry: ${entryKind(dfd, seg)})`);
+      if (next < 0) throw hold(`openat ${seg}: ${error} (entry: ${entryKind(dfd, seg)})`);
       // Every creatable step syncs child then parent, also for an already-visible entry left by a crashed creator.
       if (creatable) {
         try {
@@ -171,12 +196,12 @@ export function klock(dfd, lock, fn) {
     if (!isRegular(fd)) throw hold(`${lock} is not a regular file`);
     fsyncFd(dfd, lock);
     // Any LOCK_NB failure is treated as busy: retry once, then hold (errno is evidence only).
-    let [, error] = sys('flock', fd, LOCK_EX | LOCK_NB);
-    if (error) {
+    let [locked, error] = sys('flock', fd, LOCK_EX | LOCK_NB);
+    if (locked < 0) {
       Bun.sleepSync(50);
-      [, error] = sys('flock', fd, LOCK_EX | LOCK_NB);
+      [locked, error] = sys('flock', fd, LOCK_EX | LOCK_NB);
     }
-    if (error) throw hold(`${lock} busy: another writer holds it (flock: ${error})`);
+    if (locked < 0) throw hold(`${lock} busy: another writer holds it (flock: ${error})`);
     return fn();
   } finally {
     closeFd(fd);
@@ -187,7 +212,7 @@ export function klock(dfd, lock, fn) {
 export function readAt(dfd, name) {
   if (!validSegment(name)) throw hold(`invalid file name ${JSON.stringify(name)}`);
   const [fd, error] = sys('openat', dfd, c(name), libc().RFLAGS, 0);
-  if (error) {
+  if (fd < 0) {
     const kind = entryKind(dfd, name);
     if (kind === 'absent') return null;
     throw hold(`openat ${name}: ${error} (entry: ${kind})`);
@@ -210,13 +235,14 @@ export function readAt(dfd, name) {
 
 // Lists entry names below dfd through its /proc/self/fd link; never follows a swapped path.
 export function listAt(dfd) {
-  return readdirSync(`/proc/self/fd/${dfd}`).sort();
+  requireFdView(dfd, 'directory listing');
+  return readdirSync(`${fdView()}/${dfd}`).sort();
 }
 // Returns 'file' | 'dir' | 'symlink' | 'other' | null for an entry below dfd without following it.
 export function statAt(dfd, name) {
   if (!validSegment(name)) throw hold(`invalid entry name ${JSON.stringify(name)}`);
   const [fd, error] = sys('openat', dfd, c(name), libc().RFLAGS, 0);
-  if (error) {
+  if (fd < 0) {
     const kind = entryKind(dfd, name);
     if (kind === 'absent') return null;
     if (kind === 'symlink') return 'symlink';
@@ -233,8 +259,8 @@ export function statAt(dfd, name) {
 // Removes one entry this process created (its own tmp). Callers never pass live files or locks.
 export function unlinkAt(dfd, name) {
   if (!validSegment(name)) throw hold(`invalid file name ${JSON.stringify(name)}`);
-  const [, error] = sys('unlinkat', dfd, c(name), 0);
-  if (error && entryKind(dfd, name) !== 'absent') throw hold(`unlinkat ${name}: ${error}`);
+  const [removed, error] = sys('unlinkat', dfd, c(name), 0);
+  if (removed < 0 && entryKind(dfd, name) !== 'absent') throw hold(`unlinkat ${name}: ${error}`);
 }
 
 // Atomically replaces dfd/name: own tmp (O_EXCL, 0600), write, fsync(tmp), renameat, fsync(dfd).
