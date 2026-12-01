@@ -74,6 +74,8 @@ This section applies to peer and authored PR modes.
    unavailable, report that exact model gap, mark review `INCOMPLETE`, and ask
    the user; do not lower effort or choose any automatic fallback.
    Rejection, timeout, quota and auth failures hold affected work without substitution.
+   Reviewers have no quota failover; only `failover:"claude"` seats use the
+   [failover exception](../../axstack/references/t3-runtime.md#preflight-and-binding).
 
    Continue only when session receipts prove the required models, non-author
    independence, actual author provenance where applicable, and exact brief.
