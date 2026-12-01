@@ -309,6 +309,8 @@ function writeLedger(pm, applied, seqs) {
 const initialState = () => ({ peers: dict(), seen: [], sent: [], streamRows: dict(), lastSenderSeq: dict(), nextEffectSeq: 1,
   ackedEventIds: [], pendingEffects: [], nextSeq: 1, pendingSends: [] });
 const unique = (list) => new Set(list).size === list.length;
+// The make rule for a wire sequence: canonical decimal, positive and safe. Returns the number or null.
+const canonicalSeq = (text) => (/^[1-9]\d*$/.test(text) && Number.isSafeInteger(Number(text)) ? Number(text) : null);
 const validPeer = (p) => isObj(p) && [0, 1].includes(p.tier) && nonEmpty(p.role) && Object.values(RELATION).includes(p.relation)
   && (p.stream === undefined || isStreamKey(p.stream));
 const validRow = (r) => isObj(r) && Object.entries(r).every(([k, v]) => COLUMNS.includes(k) && typeof v === 'string');
@@ -327,8 +329,10 @@ function parseState(bytes) {
   if (!isObj(s) || JSON.stringify(Object.keys(s).sort()) !== JSON.stringify(keys)) bad('top-level keys');
   if (!isObj(s.peers) || !Object.values(s.peers).every(validPeer)) bad('peers');
   if (!Array.isArray(s.seen) || !s.seen.every((x) => isObj(x) && nonEmpty(x.senderThreadId) && nonEmpty(x.id) && HEX64.test(x.payloadSha256 ?? '')
-    && KINDS.includes(x.kind) && isStreamKey(x.stream) && (x.kind === 'reply') === nonEmpty(x.re)
-    && x.id.startsWith(`${x.senderThreadId}:${x.stream}:`) && /^[1-9]\d*$/.test(x.id.slice(x.senderThreadId.length + x.stream.length + 2)))) bad('seen');
+    && KINDS.includes(x.kind) && isStreamKey(x.stream)
+    // re is an own non-empty string exactly on replies; any other kind carries no re key at all.
+    && (x.kind === 'reply' ? Object.hasOwn(x, 're') && nonEmpty(x.re) : !Object.hasOwn(x, 're'))
+    && x.id.startsWith(`${x.senderThreadId}:${x.stream}:`) && canonicalSeq(x.id.slice(x.senderThreadId.length + x.stream.length + 2)) !== null)) bad('seen');
   if (!Array.isArray(s.sent) || !s.sent.every((x) => isObj(x) && nonEmpty(x.id) && nonEmpty(x.toThreadId) && isStreamKey(x.stream)
     && ['reply', 'none'].includes(x.expects) && (x.fulfilledByReplyId === null || nonEmpty(x.fulfilledByReplyId)))
     || !unique(s.sent.map((x) => x.id))) bad('sent');
@@ -361,7 +365,7 @@ function checkRelations(s, bad) {
   for (const x of s.sent) {
     const seq = x.id.slice(x.id.lastIndexOf(':') + 1);
     if (!exactKeys(x, ['id', 'toThreadId', 'stream', 'expects', 'fulfilledByReplyId']) || !x.id.endsWith(`:${x.stream}:${seq}`)
-      || !/^[1-9]\d*$/.test(seq) || Number(seq) >= s.nextSeq) bad('sent keys or id');
+      || canonicalSeq(seq) === null || Number(seq) >= s.nextSeq) bad('sent keys or id');
     // Reply binding is bidirectional and 1:1: a fulfillment names the seen reply that names this request back.
     if (x.fulfilledByReplyId === null) continue;
     const reply = seenByPair.get(pair(x.toThreadId, x.fulfilledByReplyId));
@@ -404,6 +408,15 @@ function checkRelations(s, bad) {
   const effectIds = new Set(s.pendingEffects.map((e) => e.eventId));
   if (![...acked].every((id) => effectIds.has(id))) bad('acked event without effect');
   if (canonical(s.lastSenderSeq) !== canonical(derivedSeq)) bad('lastSenderSeq differs from inbound effects');
+  // A seen row without its own inbound effect was a late message: its sequence lies strictly below the high-water for
+  // the same sender and stream, and that high-water is backed by an inbound effect (lastSenderSeq === derivedSeq above).
+  const effectPairs = new Set(s.pendingEffects.filter((e) => e.kind !== 'local').map((e) => pair(e.senderThreadId, e.id)));
+  for (const x of s.seen) {
+    if (effectPairs.has(pair(x.senderThreadId, x.id))) continue;
+    const key = `${x.senderThreadId}:${x.stream}`;
+    const seq = canonicalSeq(x.id.slice(x.senderThreadId.length + x.stream.length + 2));
+    if (!own(derivedSeq, key) || !(seq < derivedSeq[key])) bad(`seen-only ${x.id} is not below a backed high-water`);
+  }
   const rows = (o) => canonical(Object.fromEntries(Object.entries(o).map(([k, r]) => [k, canonical(r)])));
   if (rows(s.streamRows) !== rows(Object.fromEntries(Object.entries(latest).map(([k, e]) => [k, e.rowSnapshot])))) {
     bad('streamRows differ from the latest rowSnapshot');
