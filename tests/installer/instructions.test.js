@@ -123,7 +123,7 @@ const focus = '(only |solely |exclusively )?';
 const coordinatorSlots = [
   [new RegExp(`\\b(?:for ${focus}|to ${focus}(?:start|launch) ${focus})(?:one|a single) stream driver ${focus}(?:per|for each) stream\\b`, 'g'),
     (...groups) => ` ${'R '.repeat(groups.slice(1, 5).filter(Boolean).length)}T `],
-  [/\b(?:an? |the )?(?:same-host coordinator|coordinator on the same host)\b/g, ' A '],
+  [/\b(?:an? |the )?(?:same-host coordinators?|coordinators? on the same host)\b/g, ' A '],
   [/\b(?:uses?|calls?|invokes?|runs?) t3_thread_launch\b/g, ' V '],
   [/\b(?:only|solely|exclusively)\b/g, ' R '],
   [/\b(?:does|may|can)\b/g, ' '],
@@ -131,7 +131,7 @@ const coordinatorSlots = [
 // The restriction must attach to the target or the verb, never to the actor or the tool.
 const coordinatorClaim = (clause) => {
   const shape = skeleton(clause, coordinatorSlots);
-  return fills(shape, 'ARTV') && /R [TV]|T R(?! A)/.test(shape);
+  return fills(shape, 'ARTV') && /R [TV]|T(?: ,)? R(?! A)/.test(shape);
 };
 const delegateSlots = [
   [/\b(?:for )?\b(?:(?:every|each) delegated role|all delegated roles)\b/g, ' Q '],
@@ -140,16 +140,23 @@ const delegateSlots = [
   [/\b(?:uses?|runs?|invokes?|calls?) delegate_task\b/g, ' U '],
   [/\b(?:routes?|dispatch(?:es)?)\b(.*?)\b(?:via|through|using|with) delegate_task\b/g, ' U $1'],
 ];
-const delegateClaim = (clause) => fills(skeleton(clause, delegateSlots), 'IQUW');
+// Isolation must qualify the author inclusion; attached to the tool it would cover every delegated role.
+const delegateClaim = (clause) => {
+  const shape = skeleton(clause, delegateSlots);
+  return fills(shape, 'IQUW') && /I W/.test(shape);
+};
 // Closed-class anaphors, conjunctions and additive or exceptive particles: such a clause continues the one before it.
-const continues = /^(?:it|its|they|their|this|that|these|those|such|same|the same|and|or|but|plus)\b|\b(?:also|too|as well|likewise|similarly|additionally|except\w*|exempt\w*|exclud\w*)\b/i;
+// Subject and object pronouns count anywhere ("Then it …"); "its" does not, so possessive neighbours stay independent.
+const continues = /^(?:it|its|they|their|this|that|these|those|such|same|the same|and|or|but|plus)\b|\b(?:it|they|them|also|too|as well|likewise|similarly|additionally|except\w*|exempt\w*|exclud\w*)\b/i;
+// Retry the start-anchored list after a leading modifier ("For reviewers, this is optional").
+const continuesClause = (clause) => continues.test(clause) || continues.test(clause.replace(/^[^,]*,\s*/, ''));
 // Split "…, and it/they/also …" at the clause boundary while keeping noun lists intact.
 const clausesOf = (text) => sentences(text).flatMap((sentence) => sentence.split(/,?\s+and\s+(?=(?:it|they|also|additionally)\b)/i));
 // Ownership: every clause on the topic, and every clause continuing one, must be a complete claim.
 const owns = (topic, claim) => (text) => {
   let open = false;
   const owned = clausesOf(text).map((clause) => clause.trim()).filter((clause) => {
-    open = topic.test(clause) || (open && continues.test(clause));
+    open = topic.test(clause) || (open && continuesClause(clause));
     return open;
   });
   return owned.length > 0 && owned.every(claim);
@@ -174,7 +181,7 @@ const holdouts = {
     'Route reviewers, cross-harness dispatches, subagents and delegated workers through T3 Code orchestration using the t3-code MCP.',
     'Through the MCP named t3-code, T3 Code orchestration routes delegated workers, subagents, cross-harness dispatches and reviewers.',
   ],
-  delegates: ['Use delegate_task for every delegated role, including authors with isolation:"worktree".', 'For every delegated role including authors, run delegate_task with isolation:"worktree".',
+  delegates: ['Use delegate_task for every delegated role, including authors with isolation:"worktree".',
     'For each delegated role, including authors with isolation:"worktree", use delegate_task.',
     'Route all delegated roles, including authors (isolation:"worktree"), through delegate_task.'],
   drivers: ['Use t3_thread_launch for top-level drivers only on explicit user request.', 'Only following an explicit user request, top-level drivers run using t3_thread_launch.'],
@@ -288,7 +295,9 @@ describe('Coordinator and delegated-role rules over the rendered block', () => {
           'A Coordinator on the same host calls t3_thread_launch solely to start a single Stream Driver for each stream',
           'Same-host Coordinator uses t3_thread_launch for one Stream Driver per stream only',
           'Only for one Stream Driver per stream does a same-host Coordinator use t3_thread_launch',
-          'A same-host Coordinator only uses t3_thread_launch for one Stream Driver per stream'].map((text) => replace(text, true)),
+          'A same-host Coordinator only uses t3_thread_launch for one Stream Driver per stream',
+          'Same-host Coordinators use t3_thread_launch only for one Stream Driver per stream',
+          'Same-host Coordinator uses t3_thread_launch for one Stream Driver per stream, only'].map((text) => replace(text, true)),
         ...['', 'A same-host Coordinator only bars t3_thread_launch for one Stream Driver per stream',
           'A same-host Coordinator uses t3_thread_launch for one Stream Driver per stream only during dry runs',
           'A same-host Coordinator uses t3_thread_launch only for one Stream Driver per stream or reviewers within the same project',
@@ -299,10 +308,13 @@ describe('Coordinator and delegated-role rules over the rendered block', () => {
           'A same-host Coordinator uses only t3_thread_launch for one Stream Driver per stream'].map((text) => replace(text, false)),
       ],
       delegates: [
-        ...['For every delegated role including authors, run delegate_task with isolation:"worktree"',
+        ...['For every delegated role, including authors with isolation:"worktree", run delegate_task',
           'For each delegated role, including authors with isolation:"worktree", use delegate_task',
           'Route all delegated roles, including authors (isolation:"worktree"), through delegate_task'].map((text) => replace(text, true)),
-        ...['', 'Ban delegate_task use for all delegated roles including authors (isolation:"worktree")',
+        // Isolation attached to the tool puts every delegated role in a worktree, not only authors.
+        ...['', 'For every delegated role including authors, run delegate_task with isolation:"worktree"',
+          'Use delegate_task with isolation:"worktree" for every delegated role, including authors',
+          'Ban delegate_task use for all delegated roles including authors (isolation:"worktree")',
           'Use delegate_task for every role, including authors with isolation:"worktree"',
           'Use delegate_task for small delegated roles including authors (isolation:"worktree")',
           'Use delegate_task for overall delegated roles including authors (isolation:"worktree")',
@@ -333,7 +345,8 @@ describe('Coordinator and delegated-role rules over the rendered block', () => {
       coordinator: {
         after: ['A same-host Coordinator also launches reviewers with t3_thread_launch', 'Coordinators may use t3_thread_launch for reviewers',
           'The Coordinator may open reviewer threads', 'It also launches reviewers', 'They may open reviewer threads',
-          'This covers reviewers', 'And reviewers', 'Reviewers likewise', 'Reviewers are exempt'],
+          'This covers reviewers', 'And reviewers', 'Reviewers likewise', 'Reviewers are exempt', 'Then it launches reviewers',
+          'For reviewers, they may launch them'],
         before: ['A same-host Coordinator also launches reviewers with t3_thread_launch', 'Coordinators may use t3_thread_launch for reviewers',
           'The Coordinator may open reviewer threads'],
         joined: [', and it also launches reviewers', '; reviewers too'],
@@ -341,7 +354,7 @@ describe('Coordinator and delegated-role rules over the rendered block', () => {
       delegates: {
         after: ['Ban delegate_task for authors', 'Do not run delegate_task for reviewers', 'Exclude reviewers from delegate_task',
           'Keep reviewers off delegate_task', 'Except reviewers', 'It is optional for reviewers', 'Reviewers are excluded',
-          'Waive delegate_task for reviewers'],
+          'Waive delegate_task for reviewers', 'For reviewers, it is optional', 'For reviewers, this is optional'],
         before: ['Exclude reviewers from delegate_task', 'Ban delegate_task for authors', 'Waive delegate_task for reviewers'],
         joined: [', and it is optional for reviewers', '; reviewers too'],
       },
