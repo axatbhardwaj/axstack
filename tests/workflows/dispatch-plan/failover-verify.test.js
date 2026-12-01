@@ -259,6 +259,49 @@ test.each([['repo', 'populated', 'child-a2'], ['repo', 'null', null],
     holds(kind === 'repo' ? s.verify() : s.verify({ promote: false }), 'submission-title: fail');
   });
 
+// Locality reconciles across every native capture: top-level response and task, attached receipt submission and status.
+const pointer = (s, environmentId = s.submission.environmentId) => ({ environmentId,
+  threadId: s.reads.thread.threadId });
+const topLevel = { response: (s, p) => { s.submission.nativeResponse.remoteChild = p; },
+  task: (s, p) => { s.reads.task.remoteChild = p; } };
+function exact0113() {
+  const f = artifactFailover();
+  f.input.origin.versions.t3 = f.input.nativeDestination.environment.value.serverVersion = '0.1.13';
+  f.ar.serverVersion = '0.1.13';
+  return f.successor(evaluate);
+}
+
+test.each(Object.keys(topLevel))(
+  'an exact-title 0.1.13 local-artifact promotion with a top-level %s remoteChild holds', (where) => {
+    const s = exact0113();
+    matched(s.verify());
+    topLevel[where](s, pointer(s));
+    const result = s.verify();
+    holds(result, 'submission-identity: fail');
+    expect(result.output).toContain('promotion: fail');
+  });
+
+test.each([
+  ['submission', (fr, p) => { fr.submission = { ...structuredClone(fr.submission), remoteChild: p }; }],
+  ['status', (fr, p) => { fr.submission = structuredClone(fr.submission); fr.status.value.remoteChild = p; }],
+])('a clipped-title 0.1.13 local-artifact successor with a receipt %s remoteChild loses the projection', (_, set) => {
+  const { s } = artifact0113();
+  matched(s.verify());
+  set(s.receipt.fleetReceipt, pointer(s));
+  const result = s.verify();
+  holds(result, 'submission-title: fail');
+  expect(result.output).toMatch(/submission-title: fail; evidence \{[^\n]*"projected":false/);
+});
+
+test.each(Object.keys(topLevel).flatMap((where) => [[where, 'origin'], [where, 'another environment']]))(
+  'an exact-title 0.1.13 repo successor with a top-level %s remoteChild to %s holds', (where, target) => {
+    const f = repoFailover();
+    const s = f.successor(evaluate);
+    matched(s.verify());
+    topLevel[where](s, pointer(s, target === 'origin' ? s.submission.environmentId : 'env-other'));
+    holds(s.verify(), 'submission-identity: fail');
+  });
+
 test.each([
   ['a recommendation newer than verification', (s, f) => s.verify({ now: f.input.nativeDestination.environment.observedAt - 1 })],
   ['a receipt read observed after verification', (s) => { s.receipt.fleetReceipt.status.observedAt = 100000 + 10 * HOUR + 1; return s.verify(); }],
