@@ -408,15 +408,23 @@ function checkRelations(s, bad) {
   const effectIds = new Set(s.pendingEffects.map((e) => e.eventId));
   if (![...acked].every((id) => effectIds.has(id))) bad('acked event without effect');
   if (canonical(s.lastSenderSeq) !== canonical(derivedSeq)) bad('lastSenderSeq differs from inbound effects');
-  // A seen row without its own inbound effect was a late message: its sequence lies strictly below the high-water for
-  // the same sender and stream, and that high-water is backed by an inbound effect (lastSenderSeq === derivedSeq above).
+  // Replay seen in its stored append order, as the reducer decided lateness at arrival: an inbound effect is minted
+  // only above the running high-water for its sender and stream, and a seen row without an effect was late, so it
+  // lies strictly below a high-water already set by an earlier effect-backed row. A later effect never excuses it.
   const effectPairs = new Set(s.pendingEffects.filter((e) => e.kind !== 'local').map((e) => pair(e.senderThreadId, e.id)));
+  const running = dict();
   for (const x of s.seen) {
-    if (effectPairs.has(pair(x.senderThreadId, x.id))) continue;
     const key = `${x.senderThreadId}:${x.stream}`;
     const seq = canonicalSeq(x.id.slice(x.senderThreadId.length + x.stream.length + 2));
-    if (!own(derivedSeq, key) || !(seq < derivedSeq[key])) bad(`seen-only ${x.id} is not below a backed high-water`);
+    const high = own(running, key) ? running[key] : 0;
+    if (effectPairs.has(pair(x.senderThreadId, x.id))) {
+      if (!(seq > high)) bad(`effect-backed ${x.id} does not rise above the running high-water ${high}`);
+      running[key] = seq;
+    } else if (!(high > 0 && seq < high)) {
+      bad(`seen-only ${x.id} is not below an earlier effect-backed high-water`);
+    }
   }
+  if (canonical(running) !== canonical(s.lastSenderSeq)) bad('lastSenderSeq differs from the seen-order high-water');
   const rows = (o) => canonical(Object.fromEntries(Object.entries(o).map(([k, r]) => [k, canonical(r)])));
   if (rows(s.streamRows) !== rows(Object.fromEntries(Object.entries(latest).map(([k, e]) => [k, e.rowSnapshot])))) {
     bad('streamRows differ from the latest rowSnapshot');
