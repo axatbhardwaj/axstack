@@ -239,6 +239,26 @@ test.each([
   holds(run(), code);
 });
 
+// A populated native remoteChild is remote evidence; it never unlocks the local title projection.
+const remoteChild = (s, childThreadId) => {
+  const pointer = { environmentId: s.submission.environmentId, threadId: s.reads.thread.threadId };
+  Object.assign(s.submission.nativeResponse, { childThreadId, remoteChild: pointer });
+  Object.assign(s.reads.task, { childThreadId, remoteChild: structuredClone(pointer) });
+};
+test.each([['repo', 'populated', 'child-a2'], ['repo', 'null', null],
+  ['local-artifact', 'populated', 'child-a2'], ['local-artifact', 'null', null]])(
+  'a 0.1.13 %s successor with a remoteChild and a %s childThreadId keeps the exact title', (kind, _, childThreadId) => {
+    let s;
+    if (kind === 'repo') {
+      const f = repoFailover();
+      f.e.expectedTitle = `Research: ${f.sk} ${'x'.repeat(80)}`;
+      s = f.successor(evaluate);
+      s.reads.thread.title = `${f.e.expectedTitle.slice(0, 69)}...`;
+    } else s = artifact0113().s;
+    remoteChild(s, childThreadId);
+    holds(kind === 'repo' ? s.verify() : s.verify({ promote: false }), 'submission-title: fail');
+  });
+
 test.each([
   ['a recommendation newer than verification', (s, f) => s.verify({ now: f.input.nativeDestination.environment.observedAt - 1 })],
   ['a receipt read observed after verification', (s) => { s.receipt.fleetReceipt.status.observedAt = 100000 + 10 * HOUR + 1; return s.verify(); }],
