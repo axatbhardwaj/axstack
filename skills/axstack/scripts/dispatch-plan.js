@@ -153,11 +153,13 @@ evidence}; any fail or unknown exits 2 with no target. exhaustion-class matches 
 error/code against built-in quota signatures. This release ships none, so it stays unknown;
 no flag adds one. Auth, timeout, refusal and permission errors fail.
 Primary evidence needs the primary title and clientRequestId, non-empty string task, child
-thread and run IDs bound to the submission, non-empty string host environmentId and
+thread and run IDs bound to the submission (a populated remoteChild must be an object naming
+the attempt host and submitted child), non-empty string host environmentId and
 serverVersion joins (an unreturned side is unknown; a populated null, empty or non-string value
 fails), and one failed native row for the submitted run. A populated thread status other than
-idle/failed/error, an active task workState, a pending question or approval, pending background
-tasks or requests, or a blocked thread wait contradicts the failure. Every populated
+idle/failed/error contradicts the failure, as does any populated task workState other than
+result_available, hasPendingQuestion or thread blockedOnThreadWait other than false,
+pendingApproval, pendingBackgroundTasks other than [] or pendingRequestCount other than 0. Every populated
 providerInstanceId, provider label, model and executedModel on the task, thread, thread config
 (a malformed wrapper holds), matched run row, lineage row and local-artifact source must bind
 Antigravity and the role model; any claudeAgent row fails. The submitted run must be the latest
@@ -595,8 +597,14 @@ const textPair = (expected, observed) => [nonempty(expected) && nonempty(observe
   expected === undefined || observed === undefined ? undefined : observed];
 // Thread states compatible with a settled failed run; any other populated status contradicts it.
 const SETTLED_THREAD = ['idle', 'failed', 'error'];
-const ACTIVE_WORK = ['running', 'working', 'starting', 'preparing', 'queued', 'pending', 'waiting', 'waiting_for_children'];
-const busy = (value) => (Array.isArray(value) ? value.length > 0 : typeof value === 'number' ? value > 0 : value === true);
+// Liveness allowlist: each populated (non-null) field must carry its one settled value and type;
+// T3 task workState is working, waiting_for_children or result_available, and only the last is settled.
+const SETTLED_TASK = { workState: (v) => v === 'result_available', hasPendingQuestion: (v) => v === false,
+  pendingApproval: () => false };
+const SETTLED_THREAD_FIELDS = { pendingBackgroundTasks: (v) => Array.isArray(v) && v.length === 0,
+  blockedOnThreadWait: (v) => v === false, pendingRequestCount: (v) => v === 0 };
+const settledPairs = (source, checks) => Object.entries(checks).filter(([key]) => source?.[key] != null)
+  .map(([key, settled]) => [settled(source[key]), `${key}=${JSON.stringify(source[key])}`]);
 const TERMINAL_CLOCKS = ['completedAt', 'endedAt', 'failedAt'];
 const PRIMARY_BINDING = (model) => [['providerInstanceId', 'antigravity'], ['provider', 'antigravity'], ['model', model],
   ['executedModel', model]];
@@ -738,19 +746,25 @@ export function evaluateFailover(facts, { quotaSignatures = QUOTA_SIGNATURES, pr
   const countPairs = !failedRun || runCount == null ? [] : !Number.isSafeInteger(runCount) ? [[false, runCount]]
     : [[runCount >= visible, runCount], [runCount >= (failedOrdinal ?? 0), runCount],
       [runCount <= limit || pointed, runCount <= limit || pointed ? runCount : undefined]];
-  // Submitted versus native identity; unbound observations never attribute task or row evidence.
+  // Submitted versus native identity: the saved primary request (bound to the dispatch key, never the
+  // successor key; omitted is unknown), a populated native client request and destination (remoteChild
+  // host and thread; null or omitted is local, any other non-object fails). Unbound observations never
+  // attribute task or row evidence.
+  const primaryRequest = ar.primaryClientRequestId;
+  const remote = ts.remoteChild;
   const submittedPairs = [idPair(ar.submittedTaskId, ts.taskId), idPair(ar.submittedChildThreadId, ts.childThreadId),
-    ...(ar.submittedChildRunId === undefined ? [] : [idPair(ar.submittedChildRunId, ts.childRunId)])];
+    ...(ar.submittedChildRunId === undefined ? [] : [idPair(ar.submittedChildRunId, ts.childRunId)]),
+    [nonempty(primaryRequest) && primaryRequest !== e.successorKey && typeof dk === 'string'
+      && primaryRequest.startsWith(`${dk}:`), primaryRequest],
+    ...(ts.clientRequestId === undefined ? [] : [[ts.clientRequestId === primaryRequest, ts.clientRequestId]]),
+    ...(remote == null ? [] : !record(remote) ? [[false, remote]] : [textPair(ar.environmentId, remote.environmentId),
+      textPair(env.environmentId, remote.environmentId), idPair(ar.submittedChildThreadId, remote.threadId)])];
   const identityPairs = [...submittedPairs, idPair(ts.childThreadId, thread?.threadId)];
-  // Native liveness: populated active work, pending input or a non-settled thread status contradicts a
-  // settled failure even when pointers agree; omitted, false, zero or null fields add nothing.
+  // Native liveness: a non-settled thread status or any populated liveness field outside its settled
+  // value and type contradicts a settled failure even when pointers agree; null or omitted adds nothing.
   const livenessPairs = [
     ...(thread?.status === undefined ? [] : [[SETTLED_THREAD.includes(thread.status), thread.status]]),
-    ...(ts.workState == null ? [] : [[typeof ts.workState === 'string' && !ACTIVE_WORK.includes(ts.workState), ts.workState]]),
-    ...[['hasPendingQuestion', ts.hasPendingQuestion], ['pendingBackgroundTasks', thread?.pendingBackgroundTasks],
-      ['blockedOnThreadWait', thread?.blockedOnThreadWait], ['pendingRequestCount', thread?.pendingRequestCount]]
-      .filter(([, value]) => value != null).map(([key, value]) => [!busy(value), `${key}=${JSON.stringify(value)}`]),
-    ...(ts.pendingApproval == null ? [] : [[false, 'pendingApproval']])];
+    ...settledPairs(ts, SETTLED_TASK), ...settledPairs(thread, SETTLED_THREAD_FIELDS)];
   const attemptPairs = [...identityPairs, ...livenessPairs, [FAILED.includes(ts.status), ts.status],
     [ts.hasPendingChildRuns === false, ts.hasPendingChildRuns], [thread?.activeRunId === null, thread?.activeRunId],
     // Each returned run is terminal: an explicit active status fails, an unreturned one stays unknown.
@@ -763,7 +777,6 @@ export function evaluateFailover(facts, { quotaSignatures = QUOTA_SIGNATURES, pr
     ...orderPairs, ...countPairs];
   // Task-level error, code and time describe the submitted failure only once the attempt is proved.
   const attributed = pairState(attemptPairs) === 'pass';
-  const primaryRequest = ar.primaryClientRequestId;
   const terms = [];
   const add = (code, pairs, evidence) => terms.push({ code, state: pairState(pairs), evidence: evidence ?? null });
   add('role-failover', [[role.provider === 'antigravity' && role.failover === 'claude'
@@ -776,9 +789,6 @@ export function evaluateFailover(facts, { quotaSignatures = QUOTA_SIGNATURES, pr
     idPair(ar.projectId, thread?.projectId),
     textPair(ar.environmentId, env.environmentId), textPair(ar.serverVersion, env.serverVersion),
     [ar.scopeKind === (artifact ? 'local-artifact' : 'repo'), ar.scopeKind],
-    [nonempty(primaryRequest) && primaryRequest !== e.successorKey && typeof dk === 'string'
-      && primaryRequest.startsWith(`${dk}:`), primaryRequest],
-    ...(ts.clientRequestId === undefined ? [] : [[ts.clientRequestId === primaryRequest, ts.clientRequestId]]),
     [nonempty(e.expectedTitle) && nonempty(ar.expectedTitle) && e.expectedTitle !== ar.expectedTitle,
       seenOf(e.expectedTitle, ar.expectedTitle)],
     ...(artifact ? [textPair(ar.environmentId, selected?.environmentId), textPair(ar.projectId, selected?.projectId),
