@@ -172,8 +172,10 @@ under `profiles/presets/` each contain exactly
 `{ "version": 1, "roles": [...] }` and list all role IDs for the selected preset.
 The role IDs are shared except for the mixed Scout Sol high seat replacing the Luna role ID and the mixed-only Opus/Neon seats.
 
-The current chat drives on whatever model runs it; no preset carries a driver
-role.
+The current chat drives on whatever model runs it; no preset carries a
+current-chat driver role. Mixed adds `axstack-stream-driver` and
+`axstack-stream-driver-medium` for [Coordinator tiers](concepts.md#coordinator-tiers):
+Tier-1 Stream Drivers bind `claudeAgent` with `claude-opus-5-5` at high or medium.
 
 | Preset | Author | Ordered peer reviewers | Codex / Claude advisers | Auditor |
 | --- | --- | --- | --- | --- |
@@ -199,8 +201,12 @@ same brief: `axstack-research-web-neon` and `axstack-research-code-neon` for
 web and code questions, and `axstack-explore-codebase-neon` for each Scout facet.
 They use Medium (`-high` variants for materially harder briefs), never satisfy
 required Claude or Codex seats, and are recorded absent when unavailable.
-A completed Neon branch counts as a distinct provider where Research requires
-two providers. Answer-changing X posts are opened by web readers with URL, date
+Cross-provider independence compares model families, so a completed Neon
+branch counts as the distinct Google family where Research requires two
+providers, while a Claude model on Antigravity stays the Claude family.
+Wave 1 (v0.92.0) holds Antigravity quota exhaustion, and Wave 2 (planned
+v0.93.0) moves the three research seats and the explainer to Antigravity Claude
+with one-hop quota failover to `claudeAgent`. Answer-changing X posts are opened by web readers with URL, date
 and corroboration; retired Grok seats (`axstack-research-x`,
 `axstack-arena-candidate-grok`) are absent from every preset.
 The mixed `axstack-auditor` uses the Sonnet class at high effort without an exact
@@ -262,7 +268,7 @@ Capability discovery alone is not execution proof.
 
 All subagent, delegated-worker, reviewer, and cross-harness work uses T3
 orchestration through the `t3-code` MCP. Do not use harness-native subagent
-tools. Use async `delegate_task` for every role, including authors with
+tools. Use async `delegate_task` for every delegated role, including authors with
 `isolation:"worktree"` in their own SHA-pinned worktrees.
 Top-level drivers use `t3_thread_launch` only after an explicit user request.
 Preserve existing accepted authorization within its exact scope.
@@ -273,6 +279,14 @@ Every other top-level launch, including an author fallback, requires an explicit
 Use `t3_thread_launch` as a rare author fallback only when worktree isolation
 is unavailable and after an explicit user request, and record each use in the
 run record.
+
+For parallel streams, follow [Coordinator tiers](concepts.md#coordinator-tiers).
+Only on an explicit user grant, a same-host Coordinator uses `t3_thread_launch`
+for one Stream Driver per stream. Tiers exchange queued `AXSTACK-MSG v1`
+messages that carry data only. Each Driver claims its scope with `scope-claim`
+and runs the two-turn author fence before an author writes. While a stream is
+unsettled, the Coordinator keeps one 60-minute backstop that checks only for
+orphaned Drivers.
 Authored reviewers use native `isolation:"worktree"`, enter their own worktree, and verify
 its path differs from the driver's before checking out and verifying the exact
 candidate SHA and base there. Peer reviewers and investigators receive driver-made disposable detached
