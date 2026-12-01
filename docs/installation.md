@@ -328,11 +328,15 @@ Align and Spec still hold until both Codex and Claude advisers can return indepe
 receipts. Every brainstorm runs a light arena across configured families.
 Use judges only for Rung 2 hard-to-reverse choices: round 1 needs escalation Fable; round 2,
 if invoked, needs Neon and Astra; a required seat that is unavailable
-holds that round. Wave 1 (v0.92.0) holds Antigravity quota exhaustion, and
-Wave 2 (planned v0.93.0) moves the three research seats and the explainer to
-Antigravity Claude with one-hop quota failover to `claudeAgent`. Sign the iobox
-agent host in to Antigravity before Wave 2; an unsigned host holds those four
-seats. The current chat drives on whatever model runs it; no preset carries a
+holds that round.
+In Wave 1 (v0.92.0), every Claude seat stays on `claudeAgent` and the production
+quota-signature list is empty, so every quota failure holds without failover.
+Planned Wave 2 (v0.93.0) applies only after live checks pass and iobox completes
+Antigravity sign-in: the three mixed Research roles and the explainer then move to
+Antigravity Claude, with one-hop failover to `claudeAgent` on recognized quota exhaustion only.
+Auth, timeout and refusal failures still hold.
+Sign the iobox agent host in to Antigravity before Wave 2; an unsigned host holds
+those four seats. The current chat drives on whatever model runs it; no preset carries a
 current-chat driver role. Mixed also installs `axstack-stream-driver` and
 `axstack-stream-driver-medium`: Tier-1 Stream Drivers bind `claudeAgent` with
 `claude-opus-5-5` at high or medium, launched only by a Coordinator
