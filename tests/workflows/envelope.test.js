@@ -889,7 +889,6 @@ const FREE = {
   'change peers.sib.tier': 'peers are independent configuration',
   'change peers.sib.role': 'peers are independent configuration',
   'delete seen.2': 'a late non-reply seen row has no effect or fulfilment witness (unmirrored tail, r35 MSG-3)',
-  'change nextEffectSeq': 'counters may move upward; r35 asks only effectSeq < nextEffectSeq',
   'change nextSeq': 'counters may move upward; reservations need seq < nextSeq',
   'change pendingEffects.0.itemId': 'itemId is opaque native text',
   'change pendingEffects.1.itemId': 'itemId is opaque native text',
@@ -1258,4 +1257,90 @@ test('M8 controls: genuine [3, 5] and [5, 3] histories pass both writers', () =>
   const late = lateReplyFixture();
   expect(late.s && led(late.s, null).code).toBe(0);
   expect(adv(late.s, late.late).out.duplicate).toBe(true);
+}, 30_000);
+
+// ---- Round-7 repair: effect ordinals are append-only and agree with seen arrival -------------------------
+// The reducer allocates effectSeq 1, 2, ... by appending, never removes an effect, and appends an inbound effect
+// together with its seen row. A restored state whose ordinals or snapshots contradict that history holds.
+function ordinalFixture({ interleave = false } = {}) {
+  const s = boot();
+  const early = inbound('blocker', 3);
+  expect(adv(s, early).code).toBe(0);
+  if (interleave) expect(adv(s, local('mid', { hold: 'local' })).code).toBe(0);
+  expect(adv(s, inbound('milestone', 5)).code).toBe(0);
+  return { s, early, earlyEventId: `${D1}:${D1}:alpha:3`, laterEventId: `${D1}:${D1}:alpha:5` };
+}
+function restoreHeld(f, label, mutate) {
+  const x = readState(f.s);
+  mutate(x);
+  writeFileSync(f.s.state, JSON.stringify(x));
+  heldUnchanged(f.s, label);
+  return x;
+}
+
+test('M8: a missing interior effect ordinal holds both writers and the original replay ([5, 3] seen, ordinal 2 only)', () => {
+  const f = chronologyFixture('blocker');
+  const x = restoreHeld(f, 'interior ordinal 1 missing', (st) => {
+    st.seen.reverse();
+    st.pendingEffects = st.pendingEffects.filter((e) => e.eventId !== f.earlyEventId);
+  });
+  expect([x.seen.map((row) => row.id), x.pendingEffects.map((e) => e.effectSeq), x.nextEffectSeq])
+    .toEqual([[`${D1}:alpha:5`, `${D1}:alpha:3`], [2], 3]);
+  const files = [readFileSync(f.s.state, 'utf8'), readFileSync(f.s.pm, 'utf8')];
+  expect(adv(f.s, f.early).code, 'replay of the stripped blocker').toBe(2);
+  expect([readFileSync(f.s.state, 'utf8'), readFileSync(f.s.pm, 'utf8')]).toEqual(files);
+}, 30_000);
+
+test('M8: inbound effect ordinals that contradict seen arrival hold ([3, 5] seen with ordinals [2, 1])', () => {
+  for (const reorder of [false, true]) {
+    const f = ordinalFixture();
+    const x = restoreHeld(f, `swapped ordinals, array reordered=${reorder}`, (st) => {
+      const [a, b] = st.pendingEffects;
+      [a.effectSeq, b.effectSeq] = [b.effectSeq, a.effectSeq];
+      st.streamRows.alpha = a.rowSnapshot;
+      if (reorder) st.pendingEffects.reverse();
+    });
+    expect(x.seen.map((row) => row.id)).toEqual([`${D1}:alpha:3`, `${D1}:alpha:5`]);
+    expect(x.pendingEffects.find((e) => e.eventId === f.earlyEventId).effectSeq).toBe(2);
+  }
+}, 30_000);
+
+test('M8: a reordered pendingEffects array or a nextEffectSeq gap holds both writers', () => {
+  for (const interleave of [false, true]) {
+    restoreHeld(ordinalFixture({ interleave }), `reordered pendingEffects, local=${interleave}`, (st) => { st.pendingEffects.reverse(); });
+    restoreHeld(ordinalFixture({ interleave }), `nextEffectSeq gap, local=${interleave}`, (st) => { st.nextEffectSeq += 1; });
+  }
+  const f = chronologyFixture('blocker');
+  restoreHeld(f, 'nextEffectSeq gap after apply and ack', (st) => { st.nextEffectSeq = st.pendingEffects.length + 3; });
+}, 60_000);
+
+test('M8: each rowSnapshot extends the previous snapshot of its stream in ordinal order', () => {
+  restoreHeld(ordinalFixture(), 'swapped inbound rowSnapshots', (st) => {
+    const [a, b] = st.pendingEffects;
+    [a.rowSnapshot, b.rowSnapshot] = [b.rowSnapshot, a.rowSnapshot];
+    st.streamRows.alpha = b.rowSnapshot;
+  });
+  restoreHeld(ordinalFixture({ interleave: true }), 'local rowSnapshot drops a column', (st) => {
+    delete st.pendingEffects[1].rowSnapshot.state;
+  });
+}, 30_000);
+
+test('M8 controls: interleaved local effects and out-of-order ledger-apply keep the newest row', () => {
+  for (const interleave of [false, true]) {
+    const f = ordinalFixture({ interleave });
+    const st = readState(f.s);
+    expect(st.pendingEffects.map((e) => e.effectSeq)).toEqual(interleave ? [1, 2, 3] : [1, 2]);
+    expect(led(f.s, null).code).toBe(0);
+    applyAndAck(f.s, f.laterEventId);
+    if (interleave) applyAndAck(f.s, 'crd-1:mid');
+    const stale = led(f.s, effectEvent(f.s, f.earlyEventId));
+    expect([stale.code, stale.out.staleEffect]).toEqual([0, true]);
+    expect(adv(f.s, { type: 'ack', eventId: f.earlyEventId }).code).toBe(0);
+    const pm = readFileSync(f.s.pm, 'utf8');
+    expect(pm).toContain('| active |');
+    expect(pm).not.toContain('blocked');
+    expect(adv(f.s, f.early).out.duplicate).toBe(true);
+    expect(adv(f.s, inbound('milestone', 6)).code).toBe(0);
+    expect(readState(f.s).nextEffectSeq).toBe(interleave ? 5 : 4);
+  }
 }, 30_000);
