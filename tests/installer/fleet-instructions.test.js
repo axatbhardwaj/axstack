@@ -117,8 +117,8 @@ test('an uncertain launch cannot create a second driver', () => {
     [/start a second driver/i, /while the first may exist/i]);
 });
 
-test('global authority and routing block stays within 2605 bytes', () => {
-  expect(Buffer.byteLength(renderInstructionBlock())).toBeLessThanOrEqual(2605);
+test('global authority and routing block stays within 2702 bytes', () => {
+  expect(Buffer.byteLength(renderInstructionBlock())).toBeLessThanOrEqual(2702);
 });
 
 test('installed no-launch path requires local staffing before continuing', () => {
@@ -206,7 +206,7 @@ test('real install owns runnable pinned routing and uninstall preserves account 
   const result = runCli(route, routeArgs, options);
   expect(JSON.parse(result.out)).toMatchObject({ configDigest: facts.configDigest,
     selected: { environmentId: 'env-worker-a', projectId: 'project-worker-a' } });
-  writeFileSync(config, facts.configText + '\n');
+  writeFileSync(config, `${facts.configText}\n`);
   expect(runCli(route, routeArgs, { ...options, expectFail: true }).out).toContain('config-digest-mismatch');
   writeFileSync(config, facts.configText);
   facts.destinations = [];

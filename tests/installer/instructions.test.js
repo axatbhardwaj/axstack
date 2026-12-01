@@ -113,11 +113,62 @@ const guardedDriverLaunches = (text) => sentences(text)
   .filter((sentence) => /top.level drivers?/i.test(sentence))
   .every((sentence) => requires(sentence, /explicit user request/i, /only|requires?/i)
     && !/without|unless|even without/i.test(sentence));
+// A claim is its slots, each exactly once, plus commas; any other word is residue, so it fails closed.
+const skeleton = (clause, slots) => slots.reduce((rest, [slot, mark]) => rest.replace(slot, mark),
+  clause.trim().toLowerCase().replace(/[.]$/, '')).replace(/,/g, ' , ').replace(/\s+/g, ' ').trim();
+const fills = (shape, marks) => shape.replace(/[ ,]/g, '').split('').sort().join('') === marks;
+// A focus word inside the purpose ("for only one", "to only start", "to start only one", "one Stream Driver only per stream")
+// attaches to the target, so it becomes an R mark before T.
+const focus = '(only |solely |exclusively )?';
+const coordinatorSlots = [
+  [new RegExp(`\\b(?:for ${focus}|to ${focus}(?:start|launch) ${focus})(?:one|a single) stream driver ${focus}(?:per|for each) stream\\b`, 'g'),
+    (...groups) => ` ${'R '.repeat(groups.slice(1, 5).filter(Boolean).length)}T `],
+  [/\b(?:an? |the )?(?:same-host coordinators?|coordinators? on the same host)\b/g, ' A '],
+  [/\b(?:uses?|calls?|invokes?|runs?) t3_thread_launch\b/g, ' V '],
+  [/\b(?:only|solely|exclusively)\b/g, ' R '],
+  [/\b(?:does|may|can)\b/g, ' '],
+];
+// The restriction must attach to the target or the verb, never to the actor or the tool.
+const coordinatorClaim = (clause) => {
+  const shape = skeleton(clause, coordinatorSlots);
+  return fills(shape, 'ARTV') && /R [TV]|T(?: ,)? R(?! A)/.test(shape);
+};
+const delegateSlots = [
+  [/\b(?:for )?\b(?:(?:every|each) delegated role|all delegated roles)\b/g, ' Q '],
+  [/\bincluding authors\b/g, ' I '],
+  [/(?:\bwith )?\(?isolation:"worktree"\)?/g, ' W '],
+  [/\b(?:uses?|runs?|invokes?|calls?) delegate_task\b/g, ' U '],
+  [/\b(?:routes?|dispatch(?:es)?)\b(.*?)\b(?:via|through|using|with) delegate_task\b/g, ' U $1'],
+];
+// Isolation must qualify the author inclusion; attached to the tool it would cover every delegated role.
+const delegateClaim = (clause) => {
+  const shape = skeleton(clause, delegateSlots);
+  return fills(shape, 'IQUW') && /I W/.test(shape);
+};
+// Closed-class anaphors, conjunctions and additive or exceptive particles: such a clause continues the one before it.
+// Subject and object pronouns count anywhere ("Then it …"); "its" does not, so possessive neighbours stay independent.
+const continues = /^(?:it|its|they|their|this|that|these|those|such|same|the same|and|or|but|plus)\b|\b(?:it|they|them|also|too|as well|likewise|similarly|additionally|except\w*|exempt\w*|exclud\w*)\b/i;
+// Retry the start-anchored list after a leading modifier ("For reviewers, this is optional").
+const continuesClause = (clause) => continues.test(clause) || continues.test(clause.replace(/^[^,]*,\s*/, ''));
+// Split "…, and it/they/also …" at the clause boundary while keeping noun lists intact.
+const clausesOf = (text) => sentences(text).flatMap((sentence) => sentence.split(/,?\s+and\s+(?=(?:it|they|also|additionally)\b)/i));
+// Ownership: every clause on the topic, and every clause continuing one, must be a complete claim.
+const owns = (topic, claim) => (text) => {
+  let open = false;
+  const owned = clausesOf(text).map((clause) => clause.trim()).filter((clause) => {
+    open = topic.test(clause) || (open && continuesClause(clause));
+    return open;
+  });
+  return owned.length > 0 && owned.every(claim);
+};
+const coordinatorLaunches = owns(/(?<!-)\bcoordinat\w*/i, coordinatorClaim);
+const delegatesEveryRole = owns(/\bdelegate_task\b/, delegateClaim);
 const rules = {
   routing: (text) => requires(text, /\b(?:route|rout\w*|dispatch)\b/i, /subagents?/i,
     /delegated workers?/i, /reviewers?/i, /cross.harness dispatch/i, /T3 Code orchestration/i, /t3-code.*MCP|MCP.*t3-code/i),
-  delegates: (text) => requires(text, /delegate_task/, /\b(?:use|us\w*|run|rout\w*)\b/i, /every role/i, /including authors/i, /isolation:"worktree"/i),
+  delegates: delegatesEveryRole,
   drivers: (text) => guardedDriverLaunches(text) && !unsafeLaunch(text) && requires(text, /t3_thread_launch/, /\b(?:use|us\w*|run|rout\w*)\b/i, /top.level drivers?/i, /only.*explicit user request/i),
+  coordinator: coordinatorLaunches,
   fallback: (text) => requires(text, /t3_thread_launch/, /rare author fallback/i, /only when worktree isolation is unavailable/i, /record.*each use.*run record/i, /explicit user request/i),
   authorization: (text) => requires(text, /^(?:the )?user\s+(?:authoriz\w*|permit\w*|allow\w*)\b/i,
     /Axstack drivers?/i, /\bT3\b/i, /\brun\b/i, /\bfull.access\b/i,
@@ -130,8 +181,17 @@ const holdouts = {
     'Route reviewers, cross-harness dispatches, subagents and delegated workers through T3 Code orchestration using the t3-code MCP.',
     'Through the MCP named t3-code, T3 Code orchestration routes delegated workers, subagents, cross-harness dispatches and reviewers.',
   ],
-  delegates: ['Use delegate_task for every role, including authors with isolation:"worktree".', 'For every role including authors, run delegate_task with isolation:"worktree".'],
+  delegates: ['Use delegate_task for every delegated role, including authors with isolation:"worktree".',
+    'For each delegated role, including authors with isolation:"worktree", use delegate_task.',
+    'Route all delegated roles, including authors (isolation:"worktree"), through delegate_task.'],
   drivers: ['Use t3_thread_launch for top-level drivers only on explicit user request.', 'Only following an explicit user request, top-level drivers run using t3_thread_launch.'],
+  coordinator: ['A Coordinator on the same host calls t3_thread_launch solely to start a single Stream Driver for each stream.',
+    'A same-host Coordinator calls t3_thread_launch only to start a single Stream Driver for each stream.',
+    'Only for one Stream Driver per stream, a same-host Coordinator uses t3_thread_launch.',
+    'For a single Stream Driver per stream only, a same-host Coordinator calls t3_thread_launch.',
+    'Same-host Coordinator uses t3_thread_launch for one Stream Driver per stream only.',
+    'Only for one Stream Driver per stream does a same-host Coordinator use t3_thread_launch.',
+    'A same-host Coordinator may use t3_thread_launch only for one Stream Driver per stream.'],
   fallback: ['Use t3_thread_launch as a rare author fallback only when worktree isolation is unavailable following an explicit user request and record each use in the run record.'],
   authorization: [
     'The user permits Axstack drivers in T3 to create delegated writers and worktrees within approved scope and run full-access.',
@@ -141,18 +201,21 @@ const holdouts = {
 };
 // Class transforms are applied to every applicable rule, not chosen per rule.
 const inversions = (text) => [
-  'Do not follow this instruction: ' + text,
+  `Do not follow this instruction: ${text}`,
   text.replace(/\buse\b/gi, 'do not use'),
   text.replace(/\bnever\b/gi, 'always').replace(/\bnot\b/gi, 'indeed'),
   text.replace(/\b(route|routes|run|runs|launch|authorizes|permits|allows)\b/gi, 'avoid $1'),
   text.replace(/\buser\b/gi, 'author rather than the user'),
-  text.replace(/\b(every role|top-level drivers|delegated writers)\b/gi, 'non-writer roles'),
+  text.replace(/\b((?:every|each|all) delegated roles?|top-level drivers|delegated writers)\b/gi, 'non-writer roles'),
   text.replace(/only when/gi, 'even when'),
+  text.replace(/\bonly\b/gi, 'also'),
+  text.replace(/same-host/gi, 'cross-host'),
+  text.replace(/\b(?:one|a single) stream driver/gi, 'many Stream Drivers'),
   text.replace(/rare /gi, ''),
   text.replace(/isolation:"worktree"/g, 'isolation:"none"'),
   text.replace(/record each use/gi, 'discard each use'),
   text.replace(/\b(full-access|approved)\b/gi, 'un$1'),
-  text.replace(/[.]$/, '') + ' only for optional work',
+  `${text.replace(/[.]$/, '')} only for optional work`,
 ].filter((changed) => changed !== text);
 for (const [name, accepts] of Object.entries(rules)) {
   test(`generated ${name} rejects removal and inversions and accepts holdouts`, () => {
@@ -167,6 +230,148 @@ for (const [name, accepts] of Object.entries(rules)) {
   });
 }
 
+describe('Coordinator and delegated-role rules over the rendered block', () => {
+  const block = renderInstructionBlock().replaceAll('`', '');
+  const clauses = sentences(block);
+  const shipped = {
+    coordinator: 'A same-host Coordinator uses t3_thread_launch only for one Stream Driver per stream',
+    delegates: 'Use delegate_task for every delegated role, including authors with isolation:"worktree"',
+  };
+  // Derive the owning clause through the rule, as checkRule does, and keep every sibling clause.
+  const swap = (name, change) => {
+    const targets = clauses.filter(rules[name]);
+    expect(targets.length, name).toBeGreaterThan(0);
+    return clauses.map((clause) => (targets.includes(clause) ? change(clause) : clause)).join('. ');
+  };
+  // Collect every wrong verdict so one run reports the whole class.
+  const mismatches = (name, cases) => cases
+    .filter(([change, expected]) => rules[name](swap(name, change)) !== expected)
+    .map(([change, expected]) => `${expected ? 'rejected' : 'accepted'}: ${change(shipped[name])}`);
+  const replace = (text, expected) => [() => text, expected];
+
+  test('the intact rendered block satisfies both rules', () => {
+    expect(rules.coordinator(block), 'coordinator').toBe(true);
+    expect(rules.delegates(block), 'delegates').toBe(true);
+  });
+
+  test('placement class: the restriction may attach to the target or the verb, never to the actor or the tool', () => {
+    const placements = [
+      [true, (a, v, r, t) => `${a} ${v}s t3_thread_launch ${r} ${t}`],
+      [true, (a, v, r, t) => `${a} ${v}s t3_thread_launch ${t} ${r}`],
+      [true, (a, v, r, t) => `${a} ${r} ${v}s t3_thread_launch ${t}`],
+      [true, (a, v, r, t) => `${r} ${t}, ${a} ${v}s t3_thread_launch`],
+      [true, (a, v, r, t) => `${t} ${r}, ${a} ${v}s t3_thread_launch`],
+      [true, (a, v, r, t) => `${r} ${t} does ${a} ${v} t3_thread_launch`],
+      [true, (a, v, r) => `${a} ${v}s t3_thread_launch to ${r} start a single Stream Driver for each stream`],
+      [true, (a, v, r) => `${a} ${v}s t3_thread_launch to start ${r} one Stream Driver per stream`],
+      [true, (a, v, r) => `${a} ${v}s t3_thread_launch for one Stream Driver ${r} per stream`],
+      [true, (a, v, r) => `${a} ${v}s t3_thread_launch for ${r} one Stream Driver per stream`],
+      [false, (a, v, r, t) => `${r} ${a} ${v}s t3_thread_launch ${t}`],
+      [false, (a, v, r, t) => `${t}, ${r} ${a} ${v}s t3_thread_launch`],
+      [false, (a, v, r, t) => `${a} ${v}s ${r} t3_thread_launch ${t}`],
+      [false, (a, v, _r, t) => `${a} ${v}s t3_thread_launch ${t}`],
+      [false, (a, v, r) => `${a} ${v}s t3_thread_launch ${r} to ${r} start one Stream Driver per stream`],
+      [false, (a, v, r, t) => `${a} ${v}s t3_thread_launch ${r} ${t} during dry runs`],
+    ];
+    const cases = [];
+    for (const [expected, place] of placements) {
+      for (const a of ['a same-host Coordinator', 'same-host Coordinator', 'the Coordinator on the same host']) {
+        for (const v of ['use', 'call', 'invoke', 'run']) {
+          for (const r of ['only', 'solely', 'exclusively']) {
+            for (const t of ['for one Stream Driver per stream', 'to start a single Stream Driver for each stream']) {
+              cases.push(replace(place(a, v, r, t), expected));
+            }
+          }
+        }
+      }
+    }
+    expect(mismatches('coordinator', cases)).toEqual([]);
+  });
+
+  test('named wording: equivalents pass and inversions, narrowing and broadening fail', () => {
+    const named = {
+      coordinator: [
+        ...['Same-host Coordinator calls t3_thread_launch only for one Stream Driver per stream',
+          'A Coordinator on the same host calls t3_thread_launch solely to start a single Stream Driver for each stream',
+          'Same-host Coordinator uses t3_thread_launch for one Stream Driver per stream only',
+          'Only for one Stream Driver per stream does a same-host Coordinator use t3_thread_launch',
+          'A same-host Coordinator only uses t3_thread_launch for one Stream Driver per stream',
+          'Same-host Coordinators use t3_thread_launch only for one Stream Driver per stream',
+          'Same-host Coordinator uses t3_thread_launch for one Stream Driver per stream, only'].map((text) => replace(text, true)),
+        ...['', 'A same-host Coordinator only bars t3_thread_launch for one Stream Driver per stream',
+          'A same-host Coordinator uses t3_thread_launch for one Stream Driver per stream only during dry runs',
+          'A same-host Coordinator uses t3_thread_launch only for one Stream Driver per stream or reviewers within the same project',
+          'A same-host Coordinator uses t3_thread_launch also for one Stream Driver per stream',
+          'A same-host Coordinator uses t3_thread_launch only for many Stream Drivers per stream',
+          'A cross-host Coordinator uses t3_thread_launch only for one Stream Driver per stream',
+          'Only a same-host Coordinator uses t3_thread_launch for one Stream Driver per stream',
+          'A same-host Coordinator uses only t3_thread_launch for one Stream Driver per stream'].map((text) => replace(text, false)),
+      ],
+      delegates: [
+        ...['For every delegated role, including authors with isolation:"worktree", run delegate_task',
+          'For each delegated role, including authors with isolation:"worktree", use delegate_task',
+          'Route all delegated roles, including authors (isolation:"worktree"), through delegate_task'].map((text) => replace(text, true)),
+        // Isolation attached to the tool puts every delegated role in a worktree, not only authors.
+        ...['', 'For every delegated role including authors, run delegate_task with isolation:"worktree"',
+          'Use delegate_task with isolation:"worktree" for every delegated role, including authors',
+          'Ban delegate_task use for all delegated roles including authors (isolation:"worktree")',
+          'Use delegate_task for every role, including authors with isolation:"worktree"',
+          'Use delegate_task for small delegated roles including authors (isolation:"worktree")',
+          'Use delegate_task for overall delegated roles including authors (isolation:"worktree")',
+          'Use delegate_task for every delegated role except reviewers, including authors with isolation:"worktree"',
+          'Use delegate_task for every delegated role, including authors with isolation:"worktree" only during dry runs',
+          'Waive delegate_task for every delegated role, including authors with isolation:"worktree"'].map((text) => replace(text, false)),
+      ],
+    };
+    for (const [name, cases] of Object.entries(named)) expect(mismatches(name, cases), name).toEqual([]);
+  });
+
+  test('residue and whole-word classes: a foreign word in any gap, or a letter fused to any word, fails closed', () => {
+    for (const name of ['coordinator', 'delegates']) {
+      const words = shipped[name].split(' ');
+      const cases = [];
+      for (let gap = 0; gap <= words.length; gap++) {
+        for (const foreign of ['never', 'reviewers', 'small']) cases.push(replace(words.toSpliced(gap, 0, foreign).join(' '), false));
+      }
+      for (let index = 0; index < words.length; index++) {
+        for (const fused of [`sm${words[index]}`, `${words[index]}ow`]) cases.push(replace(words.with(index, fused).join(' '), false));
+      }
+      expect(mismatches(name, cases), name).toEqual([]);
+    }
+  });
+
+  test('sibling class: contradicting clauses before or after the claim fail, unrelated clauses pass', () => {
+    const siblings = {
+      coordinator: {
+        after: ['A same-host Coordinator also launches reviewers with t3_thread_launch', 'Coordinators may use t3_thread_launch for reviewers',
+          'The Coordinator may open reviewer threads', 'It also launches reviewers', 'They may open reviewer threads',
+          'This covers reviewers', 'And reviewers', 'Reviewers likewise', 'Reviewers are exempt', 'Then it launches reviewers',
+          'For reviewers, they may launch them'],
+        before: ['A same-host Coordinator also launches reviewers with t3_thread_launch', 'Coordinators may use t3_thread_launch for reviewers',
+          'The Coordinator may open reviewer threads'],
+        joined: [', and it also launches reviewers', '; reviewers too'],
+      },
+      delegates: {
+        after: ['Ban delegate_task for authors', 'Do not run delegate_task for reviewers', 'Exclude reviewers from delegate_task',
+          'Keep reviewers off delegate_task', 'Except reviewers', 'It is optional for reviewers', 'Reviewers are excluded',
+          'Waive delegate_task for reviewers', 'For reviewers, it is optional', 'For reviewers, this is optional'],
+        before: ['Exclude reviewers from delegate_task', 'Ban delegate_task for authors', 'Waive delegate_task for reviewers'],
+        joined: [', and it is optional for reviewers', '; reviewers too'],
+      },
+    };
+    const unrelated = 'Never use harness-native subagent tools for delegated work';
+    for (const [name, { after, before, joined }] of Object.entries(siblings)) {
+      expect(mismatches(name, [
+        ...after.map((sibling) => [(clause) => `${clause}. ${sibling}`, false]),
+        ...before.map((sibling) => [(clause) => `${sibling}. ${clause}`, false]),
+        ...joined.map((tail) => [(clause) => `${clause}${tail}`, false]),
+        [(clause) => `${clause}. ${unrelated}`, true],
+        [(clause) => `${unrelated}. ${clause}`, true],
+      ]), name).toEqual([]);
+    }
+  });
+});
+
 test('generated workflow delegation names the packaged step, local run and binding', () => {
   const text = renderInstructionBlock().replaceAll('`', '');
   const scope = [/packaged workflow/i, /agent\(\)/, /(?:start|launch) a thread/i,
@@ -180,9 +385,9 @@ test('generated workflow delegation names the packaged step, local run and bindi
 
 test('legacy routing detector excludes owned text and unrelated mentions', () => {
   const legacy = 'Route all reviewers and writers through Orca orchestration.';
-  expect(findLegacyRoutingLines(legacy + '\n' + renderInstructionBlock())).toContain(legacy);
+  expect(findLegacyRoutingLines(`${legacy}\n${renderInstructionBlock()}`)).toContain(legacy);
   expect(findLegacyRoutingLines('Orca is installed for rollback.')).toEqual([]);
-  expect(findLegacyRoutingLines('<!-- axstack:begin v1 -->\n' + legacy + '\n<!-- axstack:end -->')).toEqual([]);
+  expect(findLegacyRoutingLines(`<!-- axstack:begin v1 -->\n${legacy}\n<!-- axstack:end -->`)).toEqual([]);
 });
 
 function legacyRoutingFixture() {
@@ -233,7 +438,7 @@ test('CLI reports hand-written legacy routing gaps without editing either global
     const file = join(home, directory, filename);
     const original = 'Use Orca orchestration via the orca CLI for every delegated worker.\nKeep my personal rules.\n';
     writeFileSync(file, original);
-    const skills = join(root, harness + '-skills');
+    const skills = join(root, `${harness}-skills`);
     const cli = join(import.meta.dir, '../../bin/axstack.js');
     const checkArgs = ['check', '--skills-dir', skills, '--harness', harness];
     const checkOptions = { expectFail: true, env: { HOME: home, CODEX_HOME: join(home, '.codex'), CLAUDE_CONFIG_DIR: join(home, '.claude'), PATH: fakeBin } };
@@ -246,11 +451,11 @@ test('CLI reports hand-written legacy routing gaps without editing either global
     expect(result.out).toMatch(/gap: legacy routing.*manual migration/i);
     expect(install.out).toContain('legacy routing text remains outside the Axstack block; preserved for manual migration');
     expect(readFileSync(file, 'utf8')).toBe(installed);
-    writeFileSync(file + '.other', original);
-    const existingConflict = runCli(cli, ['check', '--skills-dir', skills, '--instructions', file + '.other'], checkOptions);
+    writeFileSync(`${file}.other`, original);
+    const existingConflict = runCli(cli, ['check', '--skills-dir', skills, '--instructions', `${file}.other`], checkOptions);
     expect(existingConflict.out).toContain('instruction conflict:');
     expect(existingConflict.out).toMatch(/gap: legacy routing.*manual migration/i);
-    expect(readFileSync(file + '.other', 'utf8')).toBe(original);
+    expect(readFileSync(`${file}.other`, 'utf8')).toBe(original);
     runCli(cli, ['uninstall', '--skills-dir', skills, '--instructions', file, '--no-claude-settings', '--yes'], { env: { HOME: home } });
     expect(readFileSync(file, 'utf8')).toBe(original);
   }
