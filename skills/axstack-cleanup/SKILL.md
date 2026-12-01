@@ -192,7 +192,9 @@ force or prune. Treat each as a separate decision and receipt:
    classification, then use the exact per-prefix dry-run and clean above. Never
    unlink through prose or a shell loop. Run exact `git worktree remove <path>`
    without force; re-list native threads and `git worktree list --porcelain` to
-   verify archival and worktree absence separately. No native Archive Script is
+   verify archival and worktree absence separately. For the pre-PR failed
+   worktree verify thread retention, not archival, then release it with the
+   hygiene drop receipt. No native Archive Script is
    part of this Git path; unknown removal hooks or safety prompts hold.
 3. **Branch retirement.** Read back each remaining local ref's recorded name and
    tip. Unknown origin, unique commits, active worktrees or a remote counterpart
