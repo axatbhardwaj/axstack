@@ -51,7 +51,7 @@ Plan uses the schema-1 recommendation inputs below, extended as follows:
 | `intake.taskText` | Exact user task text |
 | `intake.scope` | `{identity,content}` or `{identity,destinationRef}` readable on destination; acceptance run verifies readability |
 | `intake.authority`, `intake.grantCitation` | Exact bounded authority and citation of explicit user request or accepted standing grant |
-| `staffing` | `{author:{providerInstanceId,model},reviewer:{providerInstanceId,model},advisers:[{providerInstanceId,model},...]}`; author/reviewer driverKind must differ |
+| `staffing` | `{author:{providerInstanceId,model},reviewer:{providerInstanceId,model},advisers:[{providerInstanceId,model},...]}`; author/reviewer driverKind and model family must differ |
 | `nativeDestinations` | Map keyed by environmentId, each value is the saved nativeDestination read envelope set below, including fully paginated projectList and exact capabilities.valueText |
 | `config.intakeRouting` | true enables automatic decisions; missing = false; explicit named host (pilot) bypasses the switch and support-record gate |
 | `config.intakeSupport` | Array of `{environmentId,providerInstanceId,supported,evidence}`. Automatic unnamed hand-offs without a record stay local with `routing unsupported`; malformed records are `intake-support-schema` |
@@ -256,7 +256,7 @@ Optional `nativeDestination` carries observed native forwarded preflight reads.
 Optional `nativeDestination.projectList` is the complete ordered native project-list
 page envelopes used to join a cold project-read repository identity; preserve
 raw reads and catalogs. Conflicting identities/workspaces or incomplete pages hold.
-T3 0.1.5 native provider mode omissions require the documented caller/provider
+T3 0.1.5 and 0.1.13 native provider mode omissions require the documented caller/provider
 authority evidence, never synthesized catalog fields.
 The same reference defines terminal receipt validation and its supplied-evidence
 limitation. Live drivers require these observed facts, not synthetic caller claims.
