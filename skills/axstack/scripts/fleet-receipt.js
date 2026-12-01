@@ -11,6 +11,18 @@ function options(value) {
 }
 const same = (a, b) => a !== undefined && b !== undefined && canonical(a) === canonical(b);
 const absolute = (path) => text(path) && path.startsWith('/') && !path.split('/').some((p) => p === '..' || p === '.');
+// Epoch ms from a nonnegative integer or a parseable timestamp string; undefined otherwise.
+export const epochMs = (value) => (time(value) ? value
+  : typeof value === 'string' && Number.isFinite(Date.parse(value)) ? Date.parse(value) : undefined);
+// One instant from every populated alias across rows: undefined when none is populated,
+// null when any is unparseable or they disagree; one alias never masks another.
+export function agreedClock(rows, keys) {
+  const values = rows.flatMap((row) => keys.filter((key) => row?.[key] != null).map((key) => epochMs(row[key])));
+  if (!values.length) return undefined;
+  return values.every((v) => v !== undefined) && new Set(values).size === 1 ? values[0] : null;
+}
+export const REQUEST_CLOCKS = Object.freeze(['requestedAtMs', 'requestedAt']);
+export const START_CLOCKS = Object.freeze(['startedAtMs', 'startedAt']);
 // T3 0.1.5 persists subagentThreadTitle's exact 72-character projection on local children.
 export const projectedTitle = (requested, observed) => text(requested) && requested === requested.trim()
   && requested.length > 72 && observed === `${requested.slice(0, 69)}...`;
@@ -133,6 +145,7 @@ export function inspectFleetReceipt(receipt, expected) {
     && (!remote || (r.remoteChild?.environmentId === s.environmentId
       && r.remoteChild?.threadId === child(status) && r.remoteChild?.runId === current))
     && latest?.status === 'completed' && Number.isSafeInteger(latest?.ordinal)
+    && [REQUEST_CLOCKS, START_CLOCKS].every((keys) => agreedClock([latest], keys) !== null)
     && runs.every((v) => Number.isSafeInteger(v.ordinal) && v.ordinal <= latest.ordinal),
   { current, originTerminal: status?.latestTerminalRunId, terminal, runs },
   !current || (!status?.latestTerminalRunId && !initial) || !terminal?.runId || !Array.isArray(runs)
