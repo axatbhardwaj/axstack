@@ -51,9 +51,8 @@ user. Follow [Provider bindings](t3-runtime.md#preflight-and-binding).
 Never infer any other route from quota state or subscription entitlement. Every
 substitution requires the user's decision: configured alternatives are not
 defaults. Rejection, timeout, quota and auth failures hold affected work.
-Only a passing `dispatch-plan.js --pool failover` permits the one exception: a
-quota-exhausted seat with `failover:"claude"` retries once on claudeAgent at
-exact parity under [Provider bindings](t3-runtime.md#preflight-and-binding).
+Sole exception: a passing `dispatch-plan.js --pool failover` permits one
+claudeAgent retry of a quota-exhausted `failover:"claude"` seat under [Provider bindings](t3-runtime.md#preflight-and-binding).
 Read the [T3 runtime boundary](t3-runtime.md) before dispatch, receipt consumption
 or recovery; resolve models from the saved capabilities snapshot and verify
 requested and effective settings separately.
