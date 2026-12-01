@@ -115,6 +115,8 @@ For a completed non-author worktree with useful local content, follow the
 [Workspace hygiene](../axstack/references/workspace-hygiene.md) salvage path
 before removal; a verified bundle changes preservation classification, not
 native ownership or liveness. Keep an author worktree until its PR merges or closes.
+An enrolled author that failed before any PR follows the pre-PR failed exception
+in [Workspace hygiene](../axstack/references/workspace-hygiene.md#preserve-before-removal), for its worktree only.
 
 For a settled reviewer task, its checkout can be retired while the PR remains open, before merge, after its report and supporting evidence are archived privately and read back.
 Generated reviewer scratch is disposable after a compact durable receipt is
