@@ -326,7 +326,9 @@ function parseState(bytes) {
   const keys = Object.keys(initialState()).sort();
   if (!isObj(s) || JSON.stringify(Object.keys(s).sort()) !== JSON.stringify(keys)) bad('top-level keys');
   if (!isObj(s.peers) || !Object.values(s.peers).every(validPeer)) bad('peers');
-  if (!Array.isArray(s.seen) || !s.seen.every((x) => isObj(x) && nonEmpty(x.senderThreadId) && nonEmpty(x.id) && HEX64.test(x.payloadSha256 ?? ''))) bad('seen');
+  if (!Array.isArray(s.seen) || !s.seen.every((x) => isObj(x) && nonEmpty(x.senderThreadId) && nonEmpty(x.id) && HEX64.test(x.payloadSha256 ?? '')
+    && KINDS.includes(x.kind) && isStreamKey(x.stream) && (x.kind === 'reply') === nonEmpty(x.re)
+    && x.id.startsWith(`${x.senderThreadId}:${x.stream}:`) && /^[1-9]\d*$/.test(x.id.slice(x.senderThreadId.length + x.stream.length + 2)))) bad('seen');
   if (!Array.isArray(s.sent) || !s.sent.every((x) => isObj(x) && nonEmpty(x.id) && nonEmpty(x.toThreadId) && isStreamKey(x.stream)
     && ['reply', 'none'].includes(x.expects) && (x.fulfilledByReplyId === null || nonEmpty(x.fulfilledByReplyId)))
     || !unique(s.sent.map((x) => x.id))) bad('sent');
@@ -351,11 +353,28 @@ function checkRelations(s, bad) {
   const canonical = (o) => JSON.stringify(Object.keys(o).sort().map((k) => [k, o[k]]));
   const seen = new Set(s.seen.map((x) => pair(x.senderThreadId, x.id)));
   if (!Object.values(s.peers).every((p) => exactKeys(p, ['tier', 'role', 'relation'], ['stream']))) bad('peer keys');
-  if (!s.seen.every((x) => exactKeys(x, ['senderThreadId', 'id', 'payloadSha256'])) || seen.size !== s.seen.length) bad('seen keys or duplicate pair');
-  if (!s.sent.every((x) => exactKeys(x, ['id', 'toThreadId', 'stream', 'expects', 'fulfilledByReplyId'])
-    && (x.fulfilledByReplyId === null || seen.has(pair(x.toThreadId, x.fulfilledByReplyId))))) bad('sent keys or unseen fulfilling reply');
-  // Every reservation agrees with exactly one retained sent row (sent ids are unique); delivery removes only the reservation.
+  if (!s.seen.every((x) => exactKeys(x, ['senderThreadId', 'id', 'payloadSha256', 'kind', 'stream'], ['re'])) || seen.size !== s.seen.length) {
+    bad('seen keys or duplicate pair');
+  }
+  const seenByPair = new Map(s.seen.map((x) => [pair(x.senderThreadId, x.id), x]));
   const sentById = new Map(s.sent.map((x) => [x.id, x]));
+  for (const x of s.sent) {
+    const seq = x.id.slice(x.id.lastIndexOf(':') + 1);
+    if (!exactKeys(x, ['id', 'toThreadId', 'stream', 'expects', 'fulfilledByReplyId']) || !x.id.endsWith(`:${x.stream}:${seq}`)
+      || !/^[1-9]\d*$/.test(seq) || Number(seq) >= s.nextSeq) bad('sent keys or id');
+    // Reply binding is bidirectional and 1:1: a fulfillment names the seen reply that names this request back.
+    if (x.fulfilledByReplyId === null) continue;
+    const reply = seenByPair.get(pair(x.toThreadId, x.fulfilledByReplyId));
+    if (x.expects !== 'reply' || !reply || reply.kind !== 'reply' || reply.re !== x.id || reply.stream !== x.stream) {
+      bad(`fulfillment of ${x.id} is not its own seen reply`);
+    }
+  }
+  for (const reply of s.seen.filter((x) => x.kind === 'reply')) {
+    const request = sentById.get(reply.re);
+    if (request?.expects !== 'reply' || request.toThreadId !== reply.senderThreadId || request.stream !== reply.stream
+      || request.fulfilledByReplyId !== reply.id) bad(`seen reply ${reply.id} is not the fulfillment of ${reply.re}`);
+  }
+  // Every reservation agrees with exactly one retained sent row (sent ids are unique); delivery removes only the reservation.
   for (const p of s.pendingSends) {
     const { envelope: e } = parseWire(p.wireText);
     const row = sentById.get(p.id);
@@ -374,7 +393,8 @@ function checkRelations(s, bad) {
       if (e.itemId !== null) bad('local effect itemId');
     } else {
       const seq = Number(e.id.slice(e.id.lastIndexOf(':') + 1));
-      if (!KINDS.includes(e.kind) || !nonEmpty(e.itemId) || !seen.has(pair(e.senderThreadId, e.id)) || !Number.isSafeInteger(seq) || seq < 1
+      const row = seenByPair.get(pair(e.senderThreadId, e.id));
+      if (!KINDS.includes(e.kind) || !nonEmpty(e.itemId) || !row || row.kind !== e.kind || row.stream !== e.stream || !Number.isSafeInteger(seq) || seq < 1
         || e.id !== `${e.senderThreadId}:${e.stream}:${seq}`) bad('inbound effect identity');
       const key = `${e.senderThreadId}:${e.stream}`;
       derivedSeq[key] = Math.max(seq, own(derivedSeq, key) ? derivedSeq[key] : 0);
@@ -445,7 +465,8 @@ function advanceState(state, event, pm) {
       const eventId = `${st}:${e.id}`;
       const key = `${st}:${e.stream}`;
       const late = e.seq <= (own(state.lastSenderSeq, key) ? state.lastSenderSeq[key] : 0);
-      state.seen.push({ senderThreadId: st, id: e.id, payloadSha256: r.payloadSha256 });
+      // Seen rows carry the reply evidence (kind, stream, re) atomically, including late messages.
+      state.seen.push({ senderThreadId: st, id: e.id, payloadSha256: r.payloadSha256, kind: e.kind, stream: e.stream, ...(e.kind === 'reply' ? { re: e.re } : {}) });
       if (e.kind === 'reply') state.sent.find((s) => s.id === e.re).fulfilledByReplyId = e.id;
       if (late) return { late: true, eventId, terms: r.terms };
       state.lastSenderSeq[key] = e.seq;
