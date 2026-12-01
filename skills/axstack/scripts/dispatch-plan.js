@@ -153,17 +153,22 @@ evidence}; any fail or unknown exits 2 with no target. exhaustion-class matches 
 error/code against built-in quota signatures. This release ships none, so it stays unknown;
 no flag adds one. Auth, timeout, refusal and permission errors fail.
 Primary evidence needs the primary title and clientRequestId, one failed native row for the
-submitted run, identified lineage rows (attemptId, provider, status; duplicate IDs fail) and an
-exact option map wherever one is returned; a local-artifact source must bind Antigravity.
+submitted run (its populated provider/model/executedModel on Antigravity; any claudeAgent row
+fails), task latestTerminalRunId/Status and thread latestRunId naming that failed run (else
+task error and time are not attributed), identified lineage rows (attemptId, provider, status;
+duplicate IDs fail) and an exact option map wherever one is returned (task, thread, thread
+config); a local-artifact source must bind Antigravity.
 Repo nextEvidenceRoot is <ownedRunEvidenceRoot>/failover-<sha256(successorKey)>, absent or empty;
-a link entry (even dangling) or linked ancestor on a successor root holds;
+a link entry (even dangling) or linked ancestor on a successor root holds, and every prior,
+source and reserved root is compared after resolving links (realpath of its deepest entry);
 local-artifact successors reserve the primary roots and keep its workflow and request.
 --caller coordinator fails over only repo axstack-research-{requirements,code,web}
 (else tier-coordinator-no-failover). Successor root probes read path metadata only.
 Split --verify (no plan) checks admission identity and catalog digest, submission identity,
 4-source executedModel agreement (task, matched recent run, receipt status, receipt thread;
-absent falls back to configured model and effort; duplicate run rows hold; requestedAt and
-requestedAtMs must agree), the expected title (0.1.5 local-artifact
+absent falls back to configured model and effort; duplicate run rows hold), one joined successor
+run (every populated requestedAt/requestedAtMs and startedAt/startedAtMs on the top-level and
+receipt rows agrees; every populated childRunId/latestTerminalRunId names it), the expected title (0.1.5 local-artifact
 projection only), and native requestedAt within [nativeFailureMs, firstSendDeadlineMs], even
 when verified later. Local-artifact verification replays the recommendation at its evaluatedAt
 (not after --now), binds selected, native destination and pool T3 versions, and joins
