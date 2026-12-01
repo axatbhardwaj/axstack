@@ -60,8 +60,10 @@ test('installed presets route analysis roles to the selected provider', () => {
       const codexOnlyRoute = id === 'axstack-auditor'
         ? ['codex', 'luna', 'xhigh']
         : ['codex', 'sol', 'high'];
+      const mixedAntigravity = preset === 'mixed' && id === 'axstack-research-code';
       expect([actual.provider, actual.modelClass ?? actual.model, actual.thinkingOptionId], `${preset}: ${id}`)
-        .toEqual(route ?? codexOnlyRoute);
+        .toEqual(mixedAntigravity ? ['antigravity', 'claude-sonnet-5-5', 'high'] : route ?? codexOnlyRoute);
+      if (mixedAntigravity) expect(actual).toMatchObject({ modeId: 'full-access', failover: 'claude' });
       if (preset === 'mixed' && id === 'axstack-auditor') expect(actual).not.toHaveProperty('model');
     }
     for (const id of ['axstack-research-x', 'axstack-arena-candidate-grok']) {
