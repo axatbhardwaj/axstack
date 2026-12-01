@@ -746,13 +746,16 @@ export function evaluateFailover(facts, { quotaSignatures = QUOTA_SIGNATURES, pr
   const countPairs = !failedRun || runCount == null ? [] : !Number.isSafeInteger(runCount) ? [[false, runCount]]
     : [[runCount >= visible, runCount], [runCount >= (failedOrdinal ?? 0), runCount],
       [runCount <= limit || pointed, runCount <= limit || pointed ? runCount : undefined]];
-  // Submitted versus native identity, including a populated native client request and destination
-  // (remoteChild host and thread; null or omitted is local, any other non-object fails). Unbound
-  // observations never attribute task or row evidence.
+  // Submitted versus native identity: the saved primary request (bound to the dispatch key, never the
+  // successor key; omitted is unknown), a populated native client request and destination (remoteChild
+  // host and thread; null or omitted is local, any other non-object fails). Unbound observations never
+  // attribute task or row evidence.
   const primaryRequest = ar.primaryClientRequestId;
   const remote = ts.remoteChild;
   const submittedPairs = [idPair(ar.submittedTaskId, ts.taskId), idPair(ar.submittedChildThreadId, ts.childThreadId),
     ...(ar.submittedChildRunId === undefined ? [] : [idPair(ar.submittedChildRunId, ts.childRunId)]),
+    [nonempty(primaryRequest) && primaryRequest !== e.successorKey && typeof dk === 'string'
+      && primaryRequest.startsWith(`${dk}:`), primaryRequest],
     ...(ts.clientRequestId === undefined ? [] : [[ts.clientRequestId === primaryRequest, ts.clientRequestId]]),
     ...(remote == null ? [] : !record(remote) ? [[false, remote]] : [textPair(ar.environmentId, remote.environmentId),
       textPair(env.environmentId, remote.environmentId), idPair(ar.submittedChildThreadId, remote.threadId)])];
@@ -786,8 +789,6 @@ export function evaluateFailover(facts, { quotaSignatures = QUOTA_SIGNATURES, pr
     idPair(ar.projectId, thread?.projectId),
     textPair(ar.environmentId, env.environmentId), textPair(ar.serverVersion, env.serverVersion),
     [ar.scopeKind === (artifact ? 'local-artifact' : 'repo'), ar.scopeKind],
-    [nonempty(primaryRequest) && primaryRequest !== e.successorKey && typeof dk === 'string'
-      && primaryRequest.startsWith(`${dk}:`), primaryRequest],
     [nonempty(e.expectedTitle) && nonempty(ar.expectedTitle) && e.expectedTitle !== ar.expectedTitle,
       seenOf(e.expectedTitle, ar.expectedTitle)],
     ...(artifact ? [textPair(ar.environmentId, selected?.environmentId), textPair(ar.projectId, selected?.projectId),
