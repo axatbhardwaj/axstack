@@ -385,10 +385,22 @@ function checkRelations(s, bad) {
     if (!exactKeys(p, ['id', 'kind', 'wireText']) || !row || row.toThreadId !== e.to.threadId || row.stream !== e.stream
       || row.expects !== e.expects || e.seq >= s.nextSeq) bad('pendingSends differ from their sent row');
   }
+  // Effects are append-only: ordinal i + 1 sits at index i and nextEffectSeq is the next free slot, so no ordinal
+  // is missing, reordered or skipped. Array order is therefore allocation order for every check below.
+  if (!s.pendingEffects.every((e, i) => e.effectSeq === i + 1) || s.nextEffectSeq !== s.pendingEffects.length + 1) {
+    bad('pendingEffects ordinals are not 1..n in array order with nextEffectSeq n + 1');
+  }
   const acked = new Set(s.ackedEventIds);
   const derivedSeq = dict();
   const latest = dict();
   for (const e of s.pendingEffects) {
+    // Each snapshot extends the previous snapshot of its stream: an inbound effect sets only lastMessageId and its
+    // kind's state; a local effect may change values but never drops a column.
+    const prev = own(latest, e.stream) ? latest[e.stream].rowSnapshot : {};
+    const want = { ...prev, streamKey: e.stream, lastMessageId: e.id, ...(STATE_BY_KIND[e.kind] ? { state: STATE_BY_KIND[e.kind] } : {}) };
+    if (e.kind === 'local' ? !Object.keys(prev).every((k) => own(e.rowSnapshot, k)) : canonical(want) !== canonical(e.rowSnapshot)) {
+      bad(`rowSnapshot of effect ${e.effectSeq} does not extend the previous ${e.stream} snapshot`);
+    }
     if (!exactKeys(e, ['effectSeq', 'eventId', 'itemId', 'senderThreadId', 'id', 'kind', 'stream', 'applied', 'rowSnapshot'])
       || !nonEmpty(e.senderThreadId) || !nonEmpty(e.id) || e.eventId !== `${e.senderThreadId}:${e.id}` || e.applied !== acked.has(e.eventId)) {
       bad('pendingEffects identity');
@@ -403,7 +415,7 @@ function checkRelations(s, bad) {
       const key = `${e.senderThreadId}:${e.stream}`;
       derivedSeq[key] = Math.max(seq, own(derivedSeq, key) ? derivedSeq[key] : 0);
     }
-    if (!own(latest, e.stream) || e.effectSeq > latest[e.stream].effectSeq) latest[e.stream] = e;
+    latest[e.stream] = e;
   }
   const effectIds = new Set(s.pendingEffects.map((e) => e.eventId));
   if (![...acked].every((id) => effectIds.has(id))) bad('acked event without effect');
@@ -411,15 +423,20 @@ function checkRelations(s, bad) {
   // Replay seen in its stored append order, as the reducer decided lateness at arrival: an inbound effect is minted
   // only above the running high-water for its sender and stream, and a seen row without an effect was late, so it
   // lies strictly below a high-water already set by an earlier effect-backed row. A later effect never excuses it.
-  const effectPairs = new Set(s.pendingEffects.filter((e) => e.kind !== 'local').map((e) => pair(e.senderThreadId, e.id)));
+  // Inbound effects were minted in seen order, so their ordinals rise along effect-backed rows; gaps hold local effects.
+  const effectSeqByPair = new Map(s.pendingEffects.filter((e) => e.kind !== 'local').map((e) => [pair(e.senderThreadId, e.id), e.effectSeq]));
   const running = dict();
+  let prevEffectSeq = 0;
   for (const x of s.seen) {
     const key = `${x.senderThreadId}:${x.stream}`;
     const seq = canonicalSeq(x.id.slice(x.senderThreadId.length + x.stream.length + 2));
     const high = own(running, key) ? running[key] : 0;
-    if (effectPairs.has(pair(x.senderThreadId, x.id))) {
+    const effectSeq = effectSeqByPair.get(pair(x.senderThreadId, x.id));
+    if (effectSeq !== undefined) {
       if (!(seq > high)) bad(`effect-backed ${x.id} does not rise above the running high-water ${high}`);
+      if (!(effectSeq > prevEffectSeq)) bad(`effect-backed ${x.id} has effectSeq ${effectSeq}, not above the previous ${prevEffectSeq}`);
       running[key] = seq;
+      prevEffectSeq = effectSeq;
     } else if (!(high > 0 && seq < high)) {
       bad(`seen-only ${x.id} is not below an earlier effect-backed high-water`);
     }
