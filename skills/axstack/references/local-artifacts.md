@@ -164,27 +164,27 @@ Set `attempt.candidate` and marker `head` to the 64-hex artifact SHA-256,
 evidenceRoot with `artifact:{path,sha256,readback:{path,sha256,evidence}}` for
 the independently hashed owned snapshot.
 Verify requested isolation is shared. Hold otherwise. Child worktreePath may
-be null. On T3 0.1.5 it may inherit the parent's non-Git scratch path if
+be null. On T3 0.1.5/0.1.13 it may inherit the parent's non-Git scratch path if
 `parent` saves the `t3_thread_read` observation (tool, environmentId,
 args.threadId, observedAt, evidence, value.thread). Bind origin thread, project,
 child parentThreadId/subagent relation and identical canonical path within
 workspaceRoot. Verify the filesystem. Shared access supplies no Git checkout or
 OS isolation. Forbid checkout metadata. Unknown or different parent/path holds.
 
-For T3 0.1.5 local artifact receipts only, null latestTerminalSummary may use
-summary if childRunId and latestTerminalRunId match the current completed run
-and its bytes equal the destination final message. Exclude conflicting terminal
-summaries, stale runs, other versions and remote results. Preserve raw native
-fields. Never synthesize an effective field from requested settings.
-The driver checks actual bytes and readbacks. Helpers validate saved data.
-Only observed T3 0.1.5 local artifact receipts accept a trimmed title over 72
+Only local T3 0.1.5/0.1.13 artifact and 0.1.13 repo receipts' null
+latestTerminalSummary may use summary if childRunId and latestTerminalRunId
+match the current completed run and its bytes equal the destination final
+message. Exclude conflicting terminal summaries, stale runs, other versions and
+remote results. Preserve raw native fields. Never synthesize an effective field
+from requested settings. The driver checks actual bytes and readbacks. Helpers
+validate saved data. The same local receipts accept a trimmed title over 72
 UTF-16 code units as its first 69 plus three ASCII periods (`...`). Compare
 that projection exactly, keep the full requested title in the attempt, and
 preserve native and expected evidence. Task, child, run, parent, marker and
-artifact binding remain required. Other versions, remote and engineering
-receipts require exact title equality. Replay proves compatibility only.
+artifact binding remain required. Other versions, remote and 0.1.5 repo
+receipts require exact titles. Replay proves compatibility only.
 Local-artifact `--pool failover` also needs `--source-recommendation`, fresh
-`--fleet-input` and a claudeAgent `--recommendation`; T3 0.1.13 titles stay exact.
+`--fleet-input` and a claudeAgent `--recommendation`.
 Promotion `--verify` joins successor fleet attempt, receipt, recommendation and
 T3 version; config-only MATCH never promotes.
 
