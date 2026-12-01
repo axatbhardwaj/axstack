@@ -65,56 +65,85 @@ test('helper exit codes keep failed criteria separate from execution errors and 
     [[/0 ok \(including failed criteria\)/i, '0 ok (passing criteria only)'], [/2 hold or incomplete/i, '2 success']]);
 });
 
-// Roles: a sentence counts only when, after removing envelope.js, the four verbs and the role nouns, every remaining
-// word is in a closed connective vocabulary. Naming any other helper or owner drops the sentence (fails closed),
-// so a clause cannot hand the verbs to scope-claim.js. Within a counted sentence a role binds the verbs waiting
-// before it, or opens binding for the verbs after it. Each verb must hold exactly its own role.
-// Known limit: legitimate rewordings outside the vocabulary, negation or mixed orientation also fail closed.
-const ROLE_ITEMS = /(?<![\w-])(?:(make|check|advance|ledger-apply)|(fact helpers?)|(writers?(?: helpers?)?))(?![\w-])/gi;
-const ROLE_GLUE = new Set(['in', 'for', 'of', 'the', 'a', 'and', 'are', 'is', 'as', 'act', 'acts', 'while', 'with', 'uses', 'its',
-  'exposes', 'subcommand', 'subcommands']);
+// Roles by clause ownership. In every sentence naming envelope.js, scan helper names, verbs and role nouns in order.
+// A helper name (any *.js, a bare helper name, or a generic "helper") takes ownership of the clauses after it; two
+// names in a row make the owner ambiguous. A role binds the verbs waiting before it, or opens binding for the verbs
+// after it. Only envelope.js-owned bindings count, across all sentences, so a later "make is a writer" contradicts.
+// Ordinary connective wording is free; a denied sentence (not, never, optionally, ...), a hedging modifier before a
+// role (former, legacy, ...) or a hedge such as "elsewhere" poisons the contract instead of being ignored.
+// Known limit: pronoun references to a helper in a sentence without its name are not attributed.
+const ROLE_SCAN = new RegExp(String.raw`(?<![\w-])(?:([\w-]+\.js)|(envelope|scope-claim|hooks-check|fs-lock|git-argv|dispatch-plan|pr-shape|readiness|run-init|usage-split|design-matrix)`
+  + String.raw`|(fact helpers?)|(writers?(?: helpers?)?)|(helpers?)|(elsewhere|otherwise|instead)|(make|check|advance|ledger-apply))(?![\w-])`, 'gi');
+const HEDGES = new Set(['former', 'formerly', 'legacy', 'deprecated', 'ex', 'previous', 'previously', 'old', 'non', 'pseudo', 'would-be']);
 const WANT_ROLES = { make: 'fact', check: 'fact', advance: 'writer', 'ledger-apply': 'writer' };
-const closedVocabulary = (sentence) => (sentence.replace(/(?<![\w-])envelope\.js(?![\w-])/g, ' ').replace(ROLE_ITEMS, ' ')
-  .match(/[A-Za-z][\w.-]*/g) ?? []).every((word) => ROLE_GLUE.has(word.toLowerCase()));
 function envelopeRoles(text) {
   const held = new Map();
-  const bind = (verb, role) => held.set(verb, new Set([...(held.get(verb) ?? []), role]));
-  for (const sentence of sentences(text).filter((s) => requires(s, /envelope\.js/) && closedVocabulary(s))) {
+  let poisoned = false;
+  for (const sentence of sentences(text).filter((s) => /(?<![\w-])envelope\.js(?![\w-])/.test(s))) {
+    const denied = !requires(sentence, /^/);
+    const bound = [];
+    let owner = null;
+    let ownerRun = false;
     let waiting = [];
     let open = null;
-    for (const [, verb, fact] of sentence.matchAll(ROLE_ITEMS)) {
+    for (const m of sentence.matchAll(ROLE_SCAN)) {
+      const [, js, bare, fact, writer, generic, hedge, verb] = m;
+      if (js || bare || generic) {
+        const name = js ? js.toLowerCase() : bare ? `${bare.toLowerCase()}${bare.toLowerCase() === 'envelope' ? '.js' : ''}` : 'unnamed helper';
+        owner = ownerRun && owner !== name ? 'ambiguous' : name;
+        ownerRun = true;
+        waiting = [];
+        open = null;
+        continue;
+      }
+      ownerRun = false;
+      if (hedge) { poisoned = true; continue; }
       if (verb) {
-        if (open) bind(verb.toLowerCase(), open);
+        if (open) bound.push([owner, verb.toLowerCase(), open]);
         else waiting.push(verb.toLowerCase());
         continue;
       }
-      const role = fact ? 'fact' : 'writer';
+      const before = sentence.slice(0, m.index).trim().split(/\s+/).at(-1)?.toLowerCase().replace(/[^\w-]/g, '');
+      if (HEDGES.has(before)) poisoned = true;
+      const role = fact ? 'fact' : writer ? 'writer' : null;
       open = waiting.length ? null : role;
-      for (const v of waiting) bind(v, role);
+      for (const v of waiting) bound.push([owner, v, role]);
       waiting = [];
     }
+    const own = bound.filter(([o]) => o === 'envelope.js');
+    if (denied && own.length) poisoned = true;
+    else for (const [, verb, role] of own) held.set(verb, new Set([...(held.get(verb) ?? []), role]));
   }
-  return held;
+  return { held, poisoned };
 }
 const rolesOk = (text) => {
-  const held = envelopeRoles(text);
-  return Object.entries(WANT_ROLES).every(([verb, role]) => held.get(verb)?.size === 1 && held.get(verb).has(role));
+  const { held, poisoned } = envelopeRoles(text);
+  return !poisoned && Object.entries(WANT_ROLES).every(([verb, role]) => held.get(verb)?.size === 1 && held.get(verb).has(role));
 };
 
 // State roots: everything after "only under" must parse as the list, and its expanded items must equal the four
 // registered entries with file or directory form intact (no slash normalization, no extra relative entries).
+// Any other affirmative sentence that places state at a path may only name those same entries.
 const STATE_ROOTS = ['<git-common-dir>/axstack/claims/', '<git-common-dir>/axstack/runs/',
   '~/.local/state/axstack/coordinator-runs/', '~/.local/state/axstack/repo-anchors.json'];
 const expandBraces = (item) => {
   const m = item.match(/^([^{}]*)\{([^{}]*)\}([^{}]*)$/);
   return m ? m[2].split(',').map((part) => m[1] + part.trim() + m[3]) : [item];
 };
-const statePathsOk = (text) => sentences(text).some((s) => {
-  if (!requires(s, /only under/i)) return false;
+const exactList = (s) => {
   const list = s.slice(s.search(/only under/i) + 'only under'.length).trim().replace(/\.$/, '').replace(/^\((.*)\)$/, '$1');
   const items = list.split(/,(?![^{]*\})|\s+and\s+/).map((x) => x.trim()).filter(Boolean).flatMap(expandBraces);
   return items.length === STATE_ROOTS.length && JSON.stringify([...items].sort()) === JSON.stringify([...STATE_ROOTS].sort());
-});
+};
+const pathTokens = (s) => s.replace(/\{[^{}]*\}/g, (brace) => brace.replace(/\s+/g, '')).split(/\s+/).map((t) => t.replace(/^\(+/, '').replace(/[.,;:)]+$/, ''))
+  .filter((t) => /^[~/<]/.test(t) || t.endsWith('/') || (t.match(/\//g) ?? []).length > 1).flatMap(expandBraces);
+const statePathsOk = (text) => {
+  const all = sentences(text);
+  const listed = all.some((s) => requires(s, /only under/i) && exactList(s));
+  const extra = all.some((s) => requires(s, /\bstate\b/i, /\b(?:under|in|at|lives?)\b/i)
+    && pathTokens(s).some((t) => !STATE_ROOTS.includes(t)));
+  return listed && !extra;
+};
 
 const registrations = [
   ['scope-claim writer', [/scope-claim\.js/, /(?:is|as) a writer/i],
@@ -199,4 +228,39 @@ test('AGENTS.md state roots are an exact path set: wrong, missing, nested or suf
     good.replace('<git-common-dir>/axstack/runs/', '<git-common-dir>/axstack/runs/ <git-common-dir>/other/')];
   for (const text of accepted) expect(statePathsOk(text), text.slice(0, 160)).toBe(true);
   for (const text of rejected) expect(statePathsOk(text), text.slice(0, 200)).toBe(false);
+});
+
+// Round 5: clause ownership with ordinary connective wording; contradictions and extra roots in other sentences.
+const VALID_ROLES = 'In envelope.js, make and check are fact helpers. In envelope.js, advance and ledger-apply are writers.';
+const VALID_PATHS = 'They keep state only under <git-common-dir>/axstack/runs/, <git-common-dir>/axstack/claims/ and ~/.local/state/axstack/{coordinator-runs/,repo-anchors.json}.';
+test('AGENTS.md envelope roles: ordinary wording passes, attributable contradictions fail', () => {
+  const accepted = [
+    'For envelope.js, use make and check as fact helpers and advance and ledger-apply as writers.',
+    'envelope.js make and check are read-only fact helpers, while advance and ledger-apply are writers.',
+    'In envelope.js, make and check serve as fact helpers, and advance and ledger-apply serve as writers.',
+    'With envelope.js, treat make and check as fact helpers and advance and ledger-apply as writers.',
+    `${VALID_ROLES} In scope-claim.js, acquire is a writer.`];
+  const rejected = [
+    `${VALID_ROLES} However, in envelope.js, make is a writer.`,
+    `${VALID_ROLES} In envelope.js, ledger-apply is a fact helper.`,
+    `${VALID_ROLES} In envelope.js, check is not a fact helper.`,
+    'In envelope.js, make and check are fact helpers, while in scope-claim.js, advance and ledger-apply are writers.',
+    'In scope-claim.js, advance and ledger-apply are writers, while in envelope.js, make and check are fact helpers.',
+    'In envelope.js, make and check are fact helpers, while in scope-claim, advance and ledger-apply are writers.',
+    'In envelope.js, make and check are fact helpers, while in the claim helper, advance and ledger-apply are writers.',
+    'In scope-claim.js and envelope.js, make and check are fact helpers, while advance and ledger-apply are writers elsewhere.',
+    'envelope.js make and check are former fact helpers, while advance and ledger-apply are writers.'];
+  for (const text of accepted) expect(rolesOk(text), text).toBe(true);
+  for (const text of rejected) expect(rolesOk(text), text).toBe(false);
+  expect(rolesOk(`${guidance()} However, in envelope.js, make is a writer.`)).toBe(false);
+});
+
+test('AGENTS.md state roots: an extra root declared in another sentence fails', () => {
+  expect(statePathsOk(VALID_PATHS)).toBe(true);
+  for (const extra of ['The helpers also keep state under tmp/axstack/.', 'They also keep state in /var/tmp/axstack/.',
+    'envelope.js also writes state under ~/.cache/axstack/.', 'Their state also lives under tmp/axstack/.']) {
+    expect(statePathsOk(`${VALID_PATHS} ${extra}`), extra).toBe(false);
+    expect(statePathsOk(`${guidance()} ${extra}`), `guidance + ${extra}`).toBe(false);
+  }
+  expect(statePathsOk(`${VALID_PATHS} They never keep state under tmp/axstack/.`)).toBe(true);
 });
