@@ -37,6 +37,7 @@ Check JSON `child.exitCode` and `child.signal`; helper exit 0 only means measure
 Record its JSON paths in the dispatch receipt; inspect declared roots with
 `plan --root <root>` and consult `--help` for effects and cleanup responsibilities.
 Evidence files still go to the private `<run>/evidence/<key>/` folder.
+A quota failover successor uses `pool.nextEvidenceRoot` as that folder.
 
 Run each cleanup as a single command.
 Never use `rm -f` or chain cleanup commands.
@@ -104,6 +105,7 @@ Cancellation disposition is separate from successful acceptance and requires nat
 Cancellation disposition requires zero live or queued work, zero unsettled descendants, zero user takeover, zero unanswered questions, zero QUESTION or FAILED markers and zero serious-risk holds.
 Never cancel solely to make a thread eligible for settlement.
 Threads with unaccepted completion, FAILED or QUESTION markers, held, failed or interrupted runs, or anything needing the user stay unsettled and visible.
+A fenced author's Turn-1 `AXSTACK-PROOF` is progress, never accepted completion.
 Retain a user-taken-over T3 thread and never send cleanup commands to it, including `t3_thread_organize` settle or archive.
 Never remove the current driver, current pass, an active or unknown thread, an unsettled descendant, or a resource with ambiguous ownership.
 At final settlement, no eligible non-driver thread or worktree remains.
@@ -155,7 +157,13 @@ excluded. Verify the bundle includes every classified file's bytes and salvage
 commit, beyond the bundle's structural verification.
 Record the bundle path, bundle SHA-256, and salvage commit SHA in the receipt before removing the worktree.
 A failed bundle verify holds the worktree.
-Never salvage an author worktree before merge or closure.
+Never salvage an open-PR author worktree before merge or closure.
+Pre-PR failed exception: an enrolled author whose attempt failed before any PR
+can lose only its worktree, after a zero-edits proof or verified salvage bundle,
+by exact `git worktree remove <path>` and a `git worktree list --porcelain`
+absence readback, then `scope-claim.js release --drop-author-checkout <path>
+--drop-reason pre-pr-failed` with its receipt. Never run `git worktree prune`.
+The thread stays intact, and an un-enrolled failed Turn 1 holds its uncertain worktree.
 Submodule changes and content outside the worktree hold instead of being salvaged.
 Preserve ambiguous source or publication state. Recheck native owner, terminal
 run evidence and no-writer proof immediately before archival and removal.
