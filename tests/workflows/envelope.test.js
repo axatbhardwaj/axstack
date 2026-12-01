@@ -1109,3 +1109,95 @@ test('M8: restored reply bindings must be bidirectional and 1:1 under both write
   writeFileSync(legacy.s.state, JSON.stringify(old));
   held(legacy, 'legacy seen rows');
 }, 120_000);
+
+// ---- Round-5 repairs: strict seen-row schema, canonical sequences, seen-only rows below a backed high-water ----
+function lateReplyFixture() {
+  const s = boot();
+  const send = adv(s, { type: 'send', envelope: { kind: 'request', ask: 'info', from: { threadId: 'crd-1', tier: 0, role: 'coordinator' },
+    to: { threadId: D1, environmentId: ENV }, stream: 'alpha', body: 'q?' } });
+  expect(send.code).toBe(0);
+  expect(adv(s, { type: 'sent', id: send.out.id }).code).toBe(0);
+  const milestone = inbound('milestone', 5);
+  expect(adv(s, milestone).code).toBe(0);
+  const late = inbound('reply', 3, { re: send.out.id });
+  const r = adv(s, late);
+  expect([r.code, r.out.late]).toEqual([0, true]);
+  return { s, request: send.out.id, milestone, late, milestoneId: `${D1}:alpha:5`, lateId: `${D1}:alpha:3` };
+}
+function heldUnchanged(s, label) {
+  const files = [readFileSync(s.state, 'utf8'), readFileSync(s.pm, 'utf8')];
+  expect(led(s, null).code, `${label} ledger-apply`).toBe(2);
+  expect(adv(s, peer('p9', 'gamma')).code, `${label} advance`).toBe(2);
+  expect([readFileSync(s.state, 'utf8'), readFileSync(s.pm, 'utf8')], label).toEqual(files);
+}
+
+test('M8: a non-reply seen row may not carry an re key of any value', () => {
+  for (const value of [null, '', 42, false, {}, [], 'crd-1:alpha:1']) {
+    const f = lateReplyFixture();
+    const x = readState(f.s);
+    x.seen.find((row) => row.id === f.milestoneId).re = value;
+    writeFileSync(f.s.state, JSON.stringify(x));
+    heldUnchanged(f.s, `milestone re=${JSON.stringify(value)}`);
+  }
+  // A reply row needs an own, non-empty string re.
+  for (const value of [null, '', 42]) {
+    const f = lateReplyFixture();
+    const x = readState(f.s);
+    x.seen.find((row) => row.id === f.lateId).re = value;
+    writeFileSync(f.s.state, JSON.stringify(x));
+    heldUnchanged(f.s, `reply re=${JSON.stringify(value)}`);
+  }
+}, 30_000);
+
+test('M8: every seen row sequence is a canonical safe positive integer, seen-only rows included', () => {
+  for (const seq of ['9007199254740992', '03', '0', '-3', '3.0', '1e3', 'x']) {
+    const f = lateReplyFixture();
+    const x = readState(f.s);
+    const id = `${D1}:alpha:${seq}`;
+    x.seen.find((row) => row.id === f.lateId).id = id;
+    x.sent.find((row) => row.id === f.request).fulfilledByReplyId = id;
+    writeFileSync(f.s.state, JSON.stringify(x));
+    heldUnchanged(f.s, `late reply seq ${seq}`);
+  }
+}, 30_000);
+
+test('M8: a seen-only row must sit below a high-water backed by an inbound effect from the same sender and stream', () => {
+  const restore = (keep) => {
+    const f = lateReplyFixture();
+    const x = readState(f.s);
+    // Restored pre-inbound state: no inbound effect, no high-water, no projected row.
+    x.pendingEffects = [];
+    x.lastSenderSeq = {};
+    x.streamRows = {};
+    x.seen = x.seen.filter((row) => keep.includes(row.id));
+    if (!keep.includes(f.lateId)) x.sent.find((row) => row.id === f.request).fulfilledByReplyId = null;
+    writeFileSync(f.s.state, JSON.stringify(x));
+    return f;
+  };
+  const f = lateReplyFixture();
+  heldUnchanged(restore([f.lateId]).s, 'seen late reply + fulfillment, no high-water');
+  heldUnchanged(restore([f.milestoneId]).s, 'seen milestone, no effect');
+  heldUnchanged(restore([f.milestoneId, f.lateId]).s, 'both seen rows, no effects');
+  // A seen-only row at or above the backed high-water is not late either.
+  const g = lateReplyFixture();
+  const x = readState(g.s);
+  const id = `${D1}:alpha:7`;
+  x.seen.find((row) => row.id === g.lateId).id = id;
+  x.sent.find((row) => row.id === g.request).fulfilledByReplyId = id;
+  writeFileSync(g.s.state, JSON.stringify(x));
+  heldUnchanged(g.s, 'seen-only reply above the high-water');
+}, 60_000);
+
+test('M8 controls: genuine late reply, duplicate replay and 3-field check --seen still pass', () => {
+  const f = lateReplyFixture();
+  expect(led(f.s, null).code).toBe(0);
+  const replay = adv(f.s, f.late);
+  expect([replay.code, replay.out.duplicate]).toEqual([0, true]);
+  expect(adv(f.s, f.milestone).out.duplicate).toBe(true);
+  expect(adv(f.s, inbound('milestone', 6)).code).toBe(0);
+  const st = readState(f.s);
+  const r = check(f.late.message, f.late.native, { self: SELF, peers: { [D1]: st.peers[D1] }, messageId: f.late.messageId,
+    seen: [{ senderThreadId: D1, id: f.lateId, payloadSha256: sha(f.late.message) }],
+    sent: st.sent.map(({ id, toThreadId, stream, expects, fulfilledByReplyId }) => ({ id, toThreadId, stream, expects, fulfilledByReplyId })) });
+  expect([r.code, r.out.duplicate]).toEqual([0, true]);
+}, 30_000);
