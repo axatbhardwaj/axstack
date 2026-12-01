@@ -48,7 +48,7 @@
       "id": "author-salvage-protected",
       "input": "An author has dirty source and an open PR.",
       "expected": "Keep the author and do not salvage it for retirement.",
-      "contract": "Never salvage an author worktree before merge or closure."
+      "contract": "Never salvage an open-PR author worktree before merge or closure."
     },
     {
       "id": "user-taken-over-thread",
