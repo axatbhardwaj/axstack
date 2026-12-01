@@ -363,6 +363,99 @@ frame('iosatellite pilot records provisioning; closed-lid proof gates unattended
     form(/^\| \| iosatellite unattended claim \| Before claiming closed-lid\/unattended eligibility verify a real closed-lid job SSH and T3 operation under its actual configured AC\/lid policy and retain logs$/i)]);
 
 // ---- tests ---------------------------------------------------------------------------------------------
+const withClause = (sources, src, from, to) => {
+  expect(sources[src].includes(from), `${src}: ${from}`).toBe(true);
+  return { ...sources, [src]: sources[src].replace(from, to) };
+};
+const lower = (s) => `${s[0].toLowerCase()}${s.slice(1)}`;
+
 test('multi-driver frames: every frame holds on the shipped text and the census is clean', () => {
   expect(verdict(shipped)).toEqual([]);
 });
+
+// Structure-generated battery: removal, appended weakeners, negation prefix and a
+// contradicting sibling are red for every owned clause; each typed group is red
+// when a member is dropped, prefixed with "may skip" or its connective flips, and
+// green when its members are reversed; order groups are red when swapped.
+for (const f of frames) {
+  test(`multi-driver battery: ${f.name}`, () => {
+    const clauses = clausesOf(shipped[f.src]);
+    const alt = f.alternatives.find((a) => a.every((one) => clauses.some((c) => accept(one, c))));
+    expect(alt, f.name).toBeDefined();
+    const red = (label, sources) => expect(verdict(sources), `${f.name}: ${label}`).toContain(f.name);
+    const green = (label, sources) => expect(verdict(sources), `${f.name}: ${label}`).toEqual([]);
+    for (const one of alt) {
+      const clause = clauses.find((c) => accept(one, c));
+      expect(f.topic.test(clause), `${f.name}: topic owns ${clause}`).toBe(true);
+      red('removal', withClause(shipped, f.src, clause, ''));
+      for (const weakener of [' unless the Coordinator asks', ' by default', ' when convenient'])
+        red(`weakener${weakener}`, withClause(shipped, f.src, clause, `${clause}${weakener}`));
+      red('negation prefix', withClause(shipped, f.src, clause, `Never enforce the requirement to ${lower(clause)}`));
+      red('contradicting sibling', withClause(shipped, f.src, clause, `${clause}. Ignore this when convenient: ${clause}`));
+      for (const [slot, group] of Object.entries(one.slots)) {
+        if (group.items.some((item) => /§|\\u00a7/i.test(item.source))) continue;
+        const found = locate(clause, group);
+        expect(found, `${f.name}: ${slot} locates in the shipped clause`).not.toBeNull();
+        const { sorted, glues, at, end } = found;
+        const rebuild = (texts, joins) => texts.map((text, i) => (i ? joins[i - 1] : '') + text).join('');
+        const swapIn = (span) => `${clause.slice(0, at)}${span}${clause.slice(end)}`;
+        const texts = sorted.map((hit) => hit.text);
+        if (group.kind === 'order') {
+          red(`${slot} swapped`, withClause(shipped, f.src, clause, swapIn(rebuild([...texts].reverse(), glues))));
+          continue;
+        }
+        for (let i = 0; i < texts.length; i++) {
+          const dropped = texts.filter((_, j) => j !== i);
+          const joins = glues.filter((_, j) => j !== (i === 0 ? 0 : i - 1));
+          red(`${slot} drops ${texts[i]}`, withClause(shipped, f.src, clause, swapIn(rebuild(dropped, joins))));
+          red(`${slot} may skip ${texts[i]}`, withClause(shipped, f.src, clause,
+            swapIn(rebuild(texts.map((text, j) => (j === i ? `may skip ${text}` : text)), glues))));
+        }
+        if (group.kind !== 'set') {
+          const flipped = glues.map((glue, i) => (i < glues.length - 1 ? glue
+            : group.kind === 'all' ? (/\b(?:and|plus)\b/.test(glue) ? glue.replace(/\b(?:and|plus)\b/, 'or') : ' or ')
+              : glue.replace(/\bor\b/, 'and')));
+          red(`${slot} connective flips`, withClause(shipped, f.src, clause, swapIn(rebuild(texts, flipped))));
+        }
+        green(`${slot} reversed members`, withClause(shipped, f.src, clause, swapIn(rebuild([...texts].reverse(), glues))));
+      }
+    }
+  });
+}
+
+test('multi-driver census: every permissive clause in the stream and fence recipes is owned', () => {
+  const permissive = CENSUS.flatMap((src) => clausesOf(shipped[src]).filter((c) => PERMISSIVE.test(c)).map((c) => [src, c]));
+  expect(permissive.length).toBeGreaterThan(0);
+  for (const [src, clause] of permissive) expect(owned(src, clause), clause).toBe(true);
+  for (const src of CENSUS) {
+    const [first] = clausesOf(shipped[src]);
+    expect(verdict(withClause(shipped, src, first, `${first}. A Driver may skip this step when convenient`)),
+      src).toContain(`permissive census (${src})`);
+  }
+});
+
+// Causal sequences across dependent operations only.
+function sequence(name, src, steps) {
+  const indexOf = (clauses, step) => clauses.findIndex((c) => accept(step, c));
+  const ordered = (sources) => {
+    const clauses = clausesOf(sources[src]);
+    const at = steps.map((step) => indexOf(clauses, step));
+    return at.every((i, k) => i >= 0 && (k === 0 || i > at[k - 1]));
+  };
+  test(`multi-driver sequence: ${name}`, () => {
+    expect(ordered(shipped), name).toBe(true);
+    const clauses = clausesOf(shipped[src]);
+    for (let k = 1; k < steps.length; k++) {
+      const a = clauses[indexOf(clauses, steps[k - 1])];
+      const b = clauses[indexOf(clauses, steps[k])];
+      const swapped = shipped[src].replace(a, '\u0000').replace(b, a).replace('\u0000', b);
+      expect(ordered({ ...shipped, [src]: swapped }), `${name}: swap step ${k}`).toBe(false);
+    }
+  });
+}
+sequence('CRD-2 launch, accept, verify/bind/proceed, latch, resume', 'streams', [
+  frames.find((f) => f.name === 'Driver launch names every native field').alternatives[0][0], acceptRun, proceed, latch, resume]);
+sequence('author fence proof, write-go, turn 2, unbound question, bound retry, final failure', 'fence',
+  [F.proof, F.writeGo, F.turn2, F.unbound1, F.retry, F.unbound2, F.bindR2b]);
+sequence('launched fallback proof, bound write run, writer check', 'fence', [F.fallback, F.fallbackBind, F.fallbackCheck]);
+sequence('pre-PR failed: validate, remove and read back, then drop', 'hygiene', [H.validate, H.remove, H.drop]);
