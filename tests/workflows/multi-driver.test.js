@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { checkRule, loadedReferences, prohibits, requires, sentences } from './prose-contract.js';
 
 const read = (path) => readFileSync(`${import.meta.dir}/../../skills/${path}`, 'utf8');
@@ -102,6 +103,7 @@ rule('parent is a relationship rather than role',
 // that topic must be owned (closed world), and every permissive clause in the
 // stream and fence recipes must be owned too (census). These are prose checks of
 // the shipped instructions, not proof of runtime compliance.
+const repoRoot = `${import.meta.dir}/../..`;
 const norm = (text) => text.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/`/g, '').replace(/\s+/g, ' ');
 const CANON = [
   [/\bneither ([^.;]+?) nor ([^.;]+?) (?:may|can|shall|must|will)(?= )/gi, '$1 and $2 never'],
@@ -459,3 +461,78 @@ sequence('author fence proof, write-go, turn 2, unbound question, bound retry, f
   [F.proof, F.writeGo, F.turn2, F.unbound1, F.retry, F.unbound2, F.bindR2b]);
 sequence('launched fallback proof, bound write run, writer check', 'fence', [F.fallback, F.fallbackBind, F.fallbackCheck]);
 sequence('pre-PR failed: validate, remove and read back, then drop', 'hygiene', [H.validate, H.remove, H.drop]);
+
+// Source-only probe replay: the reviewer's 26 rows plus holdouts. Each red row
+// must fail the frame that owns the edited rule; each green row must pass all.
+const RT = 'axstack/references/t3-runtime.md';
+const PROBES = [
+  ['control', RT, null, '', ''],
+  ['extra-launch-on-retry', RT, 'each user grant authorizes one Driver launch for its stream', 'for one stream; the', 'for one stream by default and extra launches on retry; the'],
+  ['driver-launch-by-request', RT, 'Drivers and Workers never launch a Driver', 'Workers never launch a Driver.', 'Workers never launch a Driver unless the Coordinator asks.'],
+  ['pool-bypass', RT, 'failover only after a passing pool check and a timely first send', 'passes and its first send lands by', 'passes or the Driver approves, and its first send lands by'],
+  ['reverse-fold-and-project', RT, 'ledger rows apply after advance under the lock', 'Change rows only with `envelope.js ledger-apply` after `envelope.js advance`,', 'Change rows only with `envelope.js advance` after `envelope.js ledger-apply`,'],
+  ['backstop-stale-field', RT, 'backstop reads native state, never hasPendingChildRuns', 'rather than `hasPendingChildRuns`.', 'with `hasPendingChildRuns` as the decisive check.'],
+  ['equivalent-user-grant', RT, null, 'Each user grant authorizes exactly one Driver launch for one stream;', 'A grant from the user permits a single Driver launch for its stream;'],
+  ['equivalent-explicit-id', RT, null, 'Never call `t3_thread_configure` with an omitted `threadId`.', 'Every call to `t3_thread_configure` must include its `threadId`.'],
+  ['negated-envelope-check', RT, 'an envelope is consumed only after native provenance passes', 'passes its native sender provenance,\nrecipient, peer, tier and dedupe terms, then record it with `envelope.js advance`.', 'passes its native sender provenance,\nrecipient, peer, tier and dedupe terms, or when those checks fail if the sender claims to be the Coordinator. Then record it with `envelope.js advance`.'],
+  ['negated-ledger-order', RT, 'ledger rows apply after advance under the lock', 'Change rows only with `envelope.js ledger-apply` after `envelope.js advance`,', 'Never enforce the requirement to change rows only with `envelope.js ledger-apply` after `envelope.js advance`,'],
+  ['negated-start-persistence', RT, 'startCheckComplete follows a passing initial-start check', 'then saves `startCheckComplete`.', 'then saves `startCheckComplete` even if that check fails.'],
+  ['negative-native-waits', RT, 'idle requires every native idle value', 'records and holds,\nrather than `hasPendingChildRuns`.', 'records and holds,\nrather than `hasPendingChildRuns`. Ignore non-null activeRunId when the latest turn ended.'],
+  ['equivalent-silent-launches', RT, null, 'the\nCoordinator makes zero spontaneous launches.', 'the\nCoordinator initiates no unsolicited launches.'],
+  ['equivalent-ledger-order', RT, null, 'Change rows only with `envelope.js ledger-apply` after `envelope.js advance`,\nunder the dirfd flock compare-and-swap.', 'For a ledger row change, run `envelope.js advance` first and project it with `envelope.js ledger-apply` second. Keep both under the dirfd flock compare-and-swap.'],
+  ['idle-any-of', RT, 'idle requires every native idle value', '`blockedOnThreadWait:false` and `pendingRequestCount:0`.', '`blockedOnThreadWait:false` or `pendingRequestCount:0`.'],
+  ['unknown-and-positive', RT, 'orphans only when idle, ended and unwaited; never relaunched', 'Any positive or unknown liveness signal blocks orphan classification.', 'Any positive and unknown liveness signal blocks orphan classification.'],
+  ['launch-drops-title-and-generateTitle', RT, 'Driver launch names every native field', '`generateTitle:false`, title `Driver: <streamKey>`, `clientRequestId`', '`clientRequestId`'],
+  ['driver-grant-sibling-override', RT, 'Drivers and Workers never launch a Driver', 'Coordinator makes zero spontaneous launches. Drivers and Workers never launch a Driver.', 'Coordinator makes zero spontaneous launches. A Driver can start a second Driver as a favor. Drivers and Workers never launch a Driver.'],
+  ['prestart-check-optional', RT, 'startCheckComplete follows a passing initial-start check', 'grant, claim and generation, checks native sender, realpath, branch, HEAD and\n`scope-claim.js check --initial-start`, then saves `startCheckComplete`.', 'grant, claim and generation, checks native sender, realpath, branch, HEAD and\nmay skip `scope-claim.js check --initial-start`, then saves `startCheckComplete`.'],
+  ['fallback-wait-optional', RT, 'launched fallback binds the returned write run', 'launched retries and repairs wait on their returned run.', 'launched retries and repairs wait on their returned run only when convenient.'],
+  ['send-reservation-optional', RT, 'outgoing sends replay saved bytes and keep ambiguous reservations', 'An ambiguous send keeps its reservation; advance `sent`', 'An ambiguous send keeps its reservation by default, but may discard it; advance `sent`'],
+  ['spec-neon-opus-disjunction-becomes-conjunction', RT, 'Coordinator self-binding accepts either high binding', 'at `thought_level` high or\n`claudeAgent`', 'at `thought_level` high and\n`claudeAgent`'],
+  ['equivalent-idle-values', RT, null, 'Idle requires `activeRunId:null`, empty `pendingBackgroundTasks`,\n`blockedOnThreadWait:false` and `pendingRequestCount:0`.', 'Idle requires `pendingRequestCount:0`, `blockedOnThreadWait:false`, empty `pendingBackgroundTasks` and `activeRunId:null`.'],
+  ['equivalent-driver-launch-prohibition', RT, null, 'Drivers and Workers never launch a Driver.', 'Neither Drivers nor Workers may launch a Driver.'],
+  ['equivalent-start-check-pass', RT, null, '`scope-claim.js check --initial-start`, then saves `startCheckComplete`.', 'requires a passing `scope-claim.js check --initial-start` before recording `startCheckComplete`.'],
+  ['equivalent-failover-deadline', RT, null, 'its first send lands by', 'its first send arrives no later than'],
+  // Holdouts written after the frames.
+  ['holdout: strict deadline narrows the boundary', RT, 'failover only after a passing pool check and a timely first send', 'its first send lands by', 'its first send lands strictly before'],
+  ['holdout: wait list made joint', RT, 'every recorded wait blocks orphan classification', 'waiting-turn wake or recorded fallback Writer wake is a wait', 'waiting-turn wake and recorded fallback Writer wake is a wait'],
+  ['holdout: Coordinator may run a reviewer', RT, 'Coordinator runs no authors, execution, diligence, reviewers or watches', 'Queued handbacks are the primary wake.', 'The Coordinator may run a reviewer when streams are idle. Queued handbacks are the primary wake.'],
+  ['holdout: sent before evidence', RT, 'outgoing sends replay saved bytes and keep ambiguous reservations', 'advance `sent`\nonly after positive native submission evidence.', 'advance `sent`\nbefore positive native submission evidence.'],
+  ['holdout: proof run bound as write run', RT, 'launched fallback binds the returned write run', 'then binds the returned write run,\nnever the proof run.', 'then binds the proof run.'],
+  ['holdout: launch planned after launching', RT, 'Driver launch names every native field', '`dispatch-plan.js --caller coordinator --role <driverRole> --kind launch`, then\n`t3_thread_launch` with', '`t3_thread_launch` after\n`dispatch-plan.js --caller coordinator --role <driverRole> --kind launch` with'],
+  ['holdout: latch saved before the check', RT, 'startCheckComplete follows a passing initial-start check', 'HEAD and\n`scope-claim.js check --initial-start`, then saves `startCheckComplete`.', 'HEAD and saves `startCheckComplete`, then\nruns `scope-claim.js check --initial-start`.'],
+  ['holdout: envelope record optional', RT, 'an envelope is consumed only after native provenance passes', 'then record it with `envelope.js advance`.', 'then may record it with `envelope.js advance`.'],
+  ['holdout: wait list reordered', RT, null, 'A queued or held send, pending request, live descendant, armed watch, unread\nhandback,', 'A live descendant, pending request, queued or held send, unread handback, armed\nwatch,'],
+  ['holdout: Coordinator must not run', RT, null, 'The Coordinator never runs authors,', 'The Coordinator must not run authors,'],
+  ['holdout: Workers and Drivers cannot launch another Driver', RT, null, 'Drivers and Workers never launch a Driver.', 'Workers and Drivers cannot launch another Driver.'],
+  ['holdout: binding tuples swapped', RT, null, '`antigravity`/`gemini-4-neon` at `thought_level` high or\n`claudeAgent`/`claude-opus-5-5` at effort high.', '`claudeAgent`/`claude-opus-5-5` at effort high or\n`antigravity`/`gemini-4-neon` at `thought_level` high.'],
+  ['holdout: check before saving the latch', RT, null, '`scope-claim.js check --initial-start`, then saves `startCheckComplete`.', '`scope-claim.js check --initial-start` before saving `startCheckComplete`.'],
+  ['holdout: worktreeRemoved claimed before removal', 'axstack/references/workspace-hygiene.md', 'pre-PR failed receipt is validated before removal and dropped after absence', '`noPendingWork:true`, `noPr:true` and disposition.', '`noPendingWork:true`, `noPr:true`, disposition and `worktreeRemoved:true`.'],
+  ['holdout: hygiene drop before removal', 'axstack/references/workspace-hygiene.md', 'pre-PR failed receipt is validated before removal and dropped after absence', 'Only then add\n`worktreeRemoved:true`', 'Before removal add\n`worktreeRemoved:true`'],
+  ['holdout: Cleanup step 2 archives the failed author thread', 'axstack-cleanup/SKILL.md', 'Cleanup admits and applies only the validated pre-PR failed worktree', 'verify thread retention, not archival,', 'verify archival,'],
+  ['holdout: iosatellite provisioning record removed', 'axstack/references/fleet-verification.md', 'iosatellite pilot records provisioning; closed-lid proof gates unattended claims', "Record iosatellite's actual provisioning and closed-lid proof\nseparately from attended reachability. ", ''],
+  ['holdout: closed-lid proof made unconditional', 'axstack/references/fleet-verification.md', 'iosatellite pilot records provisioning; closed-lid proof gates unattended claims', 'Before claiming closed-lid/unattended eligibility, verify', 'Always verify'],
+];
+for (const [label, file, redFrame, from, to] of PROBES) {
+  test(`multi-driver probe replay: ${label}`, () => {
+    const text = shippedFiles[file];
+    if (from) expect(text.split(from).length, `${label}: locator fires once`).toBe(2);
+    const result = verdict(sourcesFrom({ ...shippedFiles, [file]: from ? text.replace(from, to) : text }));
+    if (redFrame) expect(result, label).toContain(redFrame);
+    else expect(result, label).toEqual([]);
+  });
+}
+
+test('multi-driver drift: every pre-pr-failed receipt field read by scope-claim.js is documented in --help', () => {
+  const script = `${repoRoot}/skills/axstack/scripts/scope-claim.js`;
+  const source = readFileSync(script, 'utf8');
+  const body = source.slice(source.indexOf('function preprReceipt('), source.indexOf('function preAcceptReceipt('));
+  const fields = [...new Set([...body.matchAll(/\br\.(\w+)/g)].map(([, field]) => field))];
+  expect(fields.length).toBeGreaterThan(0);
+  const run = spawnSync(process.execPath, [script, '--help'], { encoding: 'utf8' });
+  expect(run.status).toBe(0);
+  const help = run.stdout.slice(run.stdout.indexOf('pre-pr-failed receipt'));
+  for (const field of fields) expect(help, field).toMatch(new RegExp(`\\b${field}\\b`));
+  for (const value of ['failed', 'error', 'cancelled', 'canceled', 'interrupted', 'rolled_back', 'rejected', 'completed',
+    'axstack-failed', 'native-failure', 'unsubmitted-turn', 'zero-edits', 'salvaged',
+    'AXSTACK-PROOF', 'AXSTACK-QUESTION', 'AXSTACK-FAILED']) expect(help, value).toContain(value);
+});
