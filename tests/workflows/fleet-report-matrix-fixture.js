@@ -25,7 +25,7 @@ export const reportSeats = [
   ['align', ['axstack-advisor-codex', 'codex', 'gpt-6-astra', 'reasoningEffort', 'high']],
   ['align', ['axstack-advisor-claude', 'claudeAgent', 'claude-fable-5-2', 'effort', 'high']],
   ['align', ['axstack-advisor-neon', 'antigravity', 'gemini-4-neon', 'thought_level', 'high']],
-  ['improve', ['axstack-research-code', 'claudeAgent', 'claude-sonnet-5-5', 'effort', 'high']],
+  ['improve', ['axstack-research-code', 'antigravity', 'claude-sonnet-5-5', 'thought_level', 'high']],
   ['improve', ['axstack-research-code-sol', 'codex', 'gpt-6.2-sol', 'reasoningEffort', 'high']],
   ['improve', ['axstack-ui-verifier', 'codex', 'gpt-6.2-sol', 'reasoningEffort', 'high']],
   ['improve', ['axstack-ui-verifier-sonnet', 'claudeAgent', 'claude-sonnet-5-5', 'effort', 'high']],
