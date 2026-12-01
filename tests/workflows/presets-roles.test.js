@@ -49,11 +49,13 @@ for (const [id, concepts, rewording, inversions] of explanationRoles) {
   });
 }
 
-test('mixed visual author pins Opus 5.5 medium and reviewer uses Sol high', () => {
+test('mixed visual author pins Antigravity Opus 5.5 medium and reviewer uses Sol high', () => {
   const roles = readJson('profiles/presets/mixed.json').roles;
-  expect(roles.find(({id}) => id === 'axstack-explainer')).toMatchObject({
-    provider: 'claude', modelClass: 'opus', model: 'claude-opus-5-5', thinkingOptionId: 'medium',
+  const explainer = roles.find(({id}) => id === 'axstack-explainer');
+  expect(explainer).toMatchObject({
+    provider: 'antigravity', model: 'claude-opus-5-5', modeId: 'full-access', thinkingOptionId: 'medium', failover: 'claude',
   });
+  expect(Object.hasOwn(explainer, 'modelClass')).toBe(false);
   expect(readJson('profiles/presets/claude-only.json').roles.find(({id}) => id === 'axstack-explainer'))
     .toMatchObject({ provider: 'claude', modelClass: 'opus', model: 'claude-opus-5-5', thinkingOptionId: 'medium' });
   expect(readJson('profiles/presets/codex-only.json').roles.find(({id}) => id === 'axstack-explainer'))
@@ -65,9 +67,10 @@ test('shipped explainer seat docs name the exact Opus 5.5 medium pin', () => {
   const roster = readFileSync(`${root}/skills/axstack/references/role-roster.md`, 'utf8');
   const entry = roster.split('- `axstack-explainer`:')[1]?.split('\n- ')[0] ?? '';
   expect(entry).toMatch(/Opus 5\.5 \(`claude-opus-5-5`\) medium/);
+  expect(entry).toMatch(/Antigravity with `failover: "claude"` in mixed, Claude in claude-only/);
   expect(entry).not.toMatch(/sonnet/i);
   const docs = readFileSync(`${root}/docs/workflows.md`, 'utf8').replace(/\s+/g, ' ');
-  expect(docs).toMatch(/`axstack-explainer` pins `claude-opus-5-5` medium with class `opus`/);
+  expect(docs).toMatch(/`axstack-explainer` pins Antigravity `claude-opus-5-5` medium with `failover: "claude"`/);
   expect(docs).not.toMatch(/`axstack-explainer` pins `claude-sonnet/);
 });
 
