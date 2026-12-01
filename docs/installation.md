@@ -218,9 +218,11 @@ The deterministic `<!-- axstack:begin v1 -->` / `<!-- axstack:end -->` block
 contains the target-derived Axstack entry path and model-free routing prose. It
 also routes every subagent, delegated worker, reviewer, and cross-harness dispatch
 through the `t3-code` MCP. It forbids harness-native subagent tools. The current
-T3 thread is the driver. Use async `delegate_task` for every role, including authors with
+T3 thread is the driver. Use async `delegate_task` for every delegated role, including authors with
 `isolation:"worktree"` in their own SHA-pinned worktrees.
 Top-level drivers use `t3_thread_launch` only after an explicit user request.
+A same-host Coordinator uses `t3_thread_launch` only for one Stream Driver per
+stream, each on an explicit user grant.
 Preserve existing accepted authorization within its exact scope.
 A packaged workflow's `agent()` step can start a thread on its own host for
 its own run with explicit model binding. Drivers can start packaged workflow
@@ -326,8 +328,15 @@ Align and Spec still hold until both Codex and Claude advisers can return indepe
 receipts. Every brainstorm runs a light arena across configured families.
 Use judges only for Rung 2 hard-to-reverse choices: round 1 needs escalation Fable; round 2,
 if invoked, needs Neon and Astra; a required seat that is unavailable
-holds that round. The current chat drives on whatever
-model runs it; no preset carries a driver role. Every other missing, invalid, unsupported, or unavailable role value holds only
+holds that round. Wave 1 (v0.92.0) holds Antigravity quota exhaustion, and
+Wave 2 (planned v0.93.0) moves the three research seats and the explainer to
+Antigravity Claude with one-hop quota failover to `claudeAgent`. Sign the iobox
+agent host in to Antigravity before Wave 2; an unsigned host holds those four
+seats. The current chat drives on whatever model runs it; no preset carries a
+current-chat driver role. Mixed also installs `axstack-stream-driver` and
+`axstack-stream-driver-medium`: Tier-1 Stream Drivers bind `claudeAgent` with
+`claude-opus-5-5` at high or medium, launched only by a Coordinator
+([Coordinator tiers](concepts.md#coordinator-tiers)). Every other missing, invalid, unsupported, or unavailable role value holds only
 the affected work. Run helper examples below from trusted cwd `/`, resolving
 `<installed-axstack>` in the installed skill tree. Model resolution
 reads the saved T3 capabilities catalog below; missing or malformed catalogs hold.
