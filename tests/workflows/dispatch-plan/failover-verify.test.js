@@ -138,13 +138,23 @@ test('absent executedModel falls back to the configured model and effort', () =>
   expect(report(out).terms.find((t) => t.code === 'executed-model').evidence.executedModel).toBe('absent');
 });
 
-test('a repo successor never uses the 0.1.5 72-character title projection', () => {
+// Live io U5(a/b): T3 0.1.13 clips local repo child titles; 0.1.5 and other versions stay exact.
+test.each([['0.1.5'], ['0.1.6'], ['0.1.14']])('a %s repo successor never uses the 72-character title projection', (version) => {
   const f = repoFailover();
   f.e.expectedTitle = `Research: ${f.sk} ${'x'.repeat(80)}`;
   const s = f.successor(evaluate);
   s.reads.thread.title = `${f.e.expectedTitle.slice(0, 69)}...`;
+  refreeze(s, (pool) => { pool.serverVersion = version; });
   holds(s.verify(), 'submission-title: fail');
-  refreeze(s, (pool) => { pool.serverVersion = '0.1.5'; });
+});
+
+test('a 0.1.13 repo successor accepts only the exact 72-character title projection', () => {
+  const f = repoFailover();
+  f.e.expectedTitle = `Research: ${f.sk} ${'x'.repeat(80)}`;
+  const s = f.successor(evaluate);
+  s.reads.thread.title = `${f.e.expectedTitle.slice(0, 69)}...`;
+  matched(s.verify());
+  s.reads.thread.title = `${f.e.expectedTitle.slice(0, 68)}...`;
   holds(s.verify(), 'submission-title: fail');
 });
 
@@ -194,6 +204,103 @@ test('a 0.1.5 local-artifact successor accepts the exact 72-character title proj
   s.reads.thread.title = `${f.e.expectedTitle.slice(0, 68)}...`;
   holds(s.verify(), 'submission-title: fail');
 });
+
+// Live io U5(c/d): T3 0.1.13 local-artifact children clip titles when selected, destination and pool agree.
+function artifact0113(version = '0.1.13') {
+  const f = artifactFailover();
+  f.input.origin.versions.t3 = f.input.nativeDestination.environment.value.serverVersion = version;
+  f.ar.serverVersion = version;
+  f.e.expectedTitle = `Research: ${f.sk} ${'x'.repeat(80)}`;
+  const s = f.successor(evaluate, { title: `${f.e.expectedTitle.slice(0, 69)}...` });
+  s.receipt.fleetAttempt.title = s.receipt.fleetReceipt.attempt.title = f.e.expectedTitle;
+  return { f, s };
+}
+
+test('a 0.1.13 local-artifact successor accepts the exact 72-character title projection', () => {
+  const { f, s } = artifact0113();
+  matched(s.verify());
+  s.reads.thread.title = `${f.e.expectedTitle.slice(0, 68)}...`;
+  holds(s.verify(), 'submission-title: fail');
+});
+
+test.each([
+  ['an unobserved T3 version', 'submission-title: fail', () => artifact0113('0.1.14').s.verify()],
+  ['a 0.1.5 pool beside a 0.1.13 selection', 'submission-title: fail', () => {
+    const { s } = artifact0113();
+    refreeze(s, (pool) => { pool.serverVersion = '0.1.5'; });
+    return s.verify();
+  }],
+  ['a 0.1.5 native destination beside a 0.1.13 selection', 'version-parity: fail', () => {
+    const { f, s } = artifact0113();
+    f.input.nativeDestination.environment.value.serverVersion = '0.1.5';
+    return s.verify();
+  }],
+])('a 0.1.13 local-artifact title projection holds on %s', (_, code, run) => {
+  holds(run(), code);
+});
+
+// A populated native remoteChild is remote evidence; it never unlocks the local title projection.
+const remoteChild = (s, childThreadId) => {
+  const pointer = { environmentId: s.submission.environmentId, threadId: s.reads.thread.threadId };
+  Object.assign(s.submission.nativeResponse, { childThreadId, remoteChild: pointer });
+  Object.assign(s.reads.task, { childThreadId, remoteChild: structuredClone(pointer) });
+};
+test.each([['repo', 'populated', 'child-a2'], ['repo', 'null', null],
+  ['local-artifact', 'populated', 'child-a2'], ['local-artifact', 'null', null]])(
+  'a 0.1.13 %s successor with a remoteChild and a %s childThreadId keeps the exact title', (kind, _, childThreadId) => {
+    let s;
+    if (kind === 'repo') {
+      const f = repoFailover();
+      f.e.expectedTitle = `Research: ${f.sk} ${'x'.repeat(80)}`;
+      s = f.successor(evaluate);
+      s.reads.thread.title = `${f.e.expectedTitle.slice(0, 69)}...`;
+    } else s = artifact0113().s;
+    remoteChild(s, childThreadId);
+    holds(kind === 'repo' ? s.verify() : s.verify({ promote: false }), 'submission-title: fail');
+  });
+
+// Locality reconciles across every native capture: top-level response and task, attached receipt submission and status.
+const pointer = (s, environmentId = s.submission.environmentId) => ({ environmentId,
+  threadId: s.reads.thread.threadId });
+const topLevel = { response: (s, p) => { s.submission.nativeResponse.remoteChild = p; },
+  task: (s, p) => { s.reads.task.remoteChild = p; } };
+function exact0113() {
+  const f = artifactFailover();
+  f.input.origin.versions.t3 = f.input.nativeDestination.environment.value.serverVersion = '0.1.13';
+  f.ar.serverVersion = '0.1.13';
+  return f.successor(evaluate);
+}
+
+test.each(Object.keys(topLevel))(
+  'an exact-title 0.1.13 local-artifact promotion with a top-level %s remoteChild holds', (where) => {
+    const s = exact0113();
+    matched(s.verify());
+    topLevel[where](s, pointer(s));
+    const result = s.verify();
+    holds(result, 'submission-identity: fail');
+    expect(result.output).toContain('promotion: fail');
+  });
+
+test.each([
+  ['submission', (fr, p) => { fr.submission = { ...structuredClone(fr.submission), remoteChild: p }; }],
+  ['status', (fr, p) => { fr.submission = structuredClone(fr.submission); fr.status.value.remoteChild = p; }],
+])('a clipped-title 0.1.13 local-artifact successor with a receipt %s remoteChild loses the projection', (_, set) => {
+  const { s } = artifact0113();
+  matched(s.verify());
+  set(s.receipt.fleetReceipt, pointer(s));
+  const result = s.verify();
+  holds(result, 'submission-title: fail');
+  expect(result.output).toMatch(/submission-title: fail; evidence \{[^\n]*"projected":false/);
+});
+
+test.each(Object.keys(topLevel).flatMap((where) => [[where, 'origin'], [where, 'another environment']]))(
+  'an exact-title 0.1.13 repo successor with a top-level %s remoteChild to %s holds', (where, target) => {
+    const f = repoFailover();
+    const s = f.successor(evaluate);
+    matched(s.verify());
+    topLevel[where](s, pointer(s, target === 'origin' ? s.submission.environmentId : 'env-other'));
+    holds(s.verify(), 'submission-identity: fail');
+  });
 
 test.each([
   ['a recommendation newer than verification', (s, f) => s.verify({ now: f.input.nativeDestination.environment.observedAt - 1 })],

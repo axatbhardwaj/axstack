@@ -23,7 +23,9 @@ export function agreedClock(rows, keys) {
 }
 export const REQUEST_CLOCKS = Object.freeze(['requestedAtMs', 'requestedAt']);
 export const START_CLOCKS = Object.freeze(['startedAtMs', 'startedAt']);
-// T3 0.1.5 persists subagentThreadTitle's exact 72-character projection on local children.
+// Observed T3 versions whose local children persist subagentThreadTitle's exact 72-character projection,
+// a deduplicated summary and, for shared artifacts, inherited parent scratch. 0.1.5 repo children stay exact.
+export const COMPAT_LOCAL_VERSIONS = Object.freeze(['0.1.5', '0.1.13']);
 export const projectedTitle = (requested, observed) => text(requested) && requested === requested.trim()
   && requested.length > 72 && observed === `${requested.slice(0, 69)}...`;
 
@@ -39,10 +41,11 @@ export function inspectFleetReceipt(receipt, expected) {
   const request = expected.recommendation.request;
   const artifact = isArtifact(request);
   // Failover verification binds the selected T3 version to the native destination and pool reads;
-  // any other version never unlocks a 0.1.5 exception.
+  // any other version never unlocks a local-child exception.
   const versions = [expected.serverVersion, expected.poolServerVersion].filter((v) => v !== undefined);
   const bound = versions.every((v) => v === s.versions?.t3);
-  const pre015 = s.versions?.t3 === '0.1.5' && bound;
+  const localCompat = COMPAT_LOCAL_VERSIONS.includes(s.versions?.t3) && bound;
+  const local0113 = s.versions?.t3 === '0.1.13' && bound;
   // evaluatedAt <= observedAt <= now when the caller replays a recommendation's evaluation time.
   const observedIn = (read) => time(read?.observedAt) && read.observedAt <= expected.now
     && (expected.evaluatedAt === undefined || read.observedAt >= expected.evaluatedAt);
@@ -57,15 +60,20 @@ export function inspectFleetReceipt(receipt, expected) {
   const submitted = r.submission;
   const thread = r.thread?.value?.thread;
   const remote = s.environmentId !== expected.recommendation.originEnvironmentId;
+  // A populated native remoteChild is remote evidence even beside a matching local child ID.
+  const nativeRemote = status?.remoteChild != null || submitted?.remoteChild != null;
+  const local = !remote && !nativeRemote;
+  const compat = local && (artifact ? localCompat : local0113);
   const child = (v) => remote ? v?.remoteChild?.threadId : v?.childThreadId;
   const env = (v) => remote ? v?.remoteChild?.environmentId : a?.origin?.environmentId;
-  term('receipt-destination', env(status) === s.environmentId && env(submitted) === s.environmentId
+  term('receipt-destination', (remote || !nativeRemote)
+    && env(status) === s.environmentId && env(submitted) === s.environmentId
     && text(child(status)) && child(status) === child(submitted)
     && r.thread?.environmentId === s.environmentId && thread?.threadId === child(status),
   { submitted: submitted?.remoteChild ?? submitted?.childThreadId,
     status: status?.remoteChild ?? status?.childThreadId, thread: r.thread?.environmentId });
   // Full attempt/task/run/marker identity remains independently mandatory beside the projection.
-  const projected = artifact && !remote && pre015 && projectedTitle(a?.title, thread?.title);
+  const projected = compat && projectedTitle(a?.title, thread?.title);
   term('receipt-title', text(a?.title) && (thread?.title === a.title || projected), thread?.title);
   if (expected.serverVersion !== undefined) {
     term('receipt-version-parity', text(s.versions?.t3) && bound,
@@ -163,9 +171,9 @@ export function inspectFleetReceipt(receipt, expected) {
   };
   const items = r.thread?.value?.items;
   const final = Array.isArray(items) ? items.filter((v) => v.runId === current && v.createdBy === 'agent').at(-1) : null;
-  // T3 0.1.5 suppresses latestTerminalSummary when it equals summary.
+  // Compatible T3 versions suppress latestTerminalSummary when it equals summary.
   // Only the same local result run may use that deduplicated value.
-  const localSummary = artifact && !remote && pre015
+  const localSummary = compat
     && status?.latestTerminalSummary === null && text(current)
     && status?.childRunId === current && status?.latestTerminalRunId === current
     && status?.status === 'completed' && status?.summary === final?.text;
@@ -188,7 +196,7 @@ export function inspectFleetReceipt(receipt, expected) {
     // Bind that value to an actual parent read; a path alone proves nothing.
     const parent = r.parent;
     const parentThread = parent?.value?.thread;
-    const inherited = !remote && pre015
+    const inherited = local && localCompat
       && parent?.tool === 't3_thread_read' && parent.environmentId === a?.origin?.environmentId
       && same(parent.args, { threadId: a?.origin?.threadId })
       && observedIn(parent) && text(parent.evidence)
