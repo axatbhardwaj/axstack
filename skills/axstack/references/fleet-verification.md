@@ -55,8 +55,7 @@ Exercise hand-back and local staffing holds, then one owned lost-reply retry
 with the same launch key across hosts. Reconcile by fully paginated destination
 `t3_thread_list` including subagents. Offline controls cover multiple/zero
 matches, missing pages, wrong readback, never-started and silent first runs;
-all hold rather than creating a second driver. Do not create real orphaned
-production tasks for these negative controls. Mark unobserved live rows UNKNOWN.
+all hold rather than creating a second driver. Mark unobserved live rows UNKNOWN.
 
 Use [scratch.js](../scripts/scratch.js) on each participating host, following
 the [repository command recipe](workspace-hygiene.md#safe-deletion); record each
@@ -105,8 +104,7 @@ an authorized owned context. Never infer their success from an offline negative.
 ## Remote authors stay disabled
 
 C3b's all-refs-unchanged pilot failed on T3 checkpoint refs. Do not rerun, waive
-or enable that coordinator in C3a/C6 nonwriter verification. Direct remote worktree
-authors are ineligible on T3 v0.1.5. Local isolated authors remain the fallback.
+or enable that coordinator in C3a/C6 nonwriter verification.
 Any future separately authorized C3b investigation must prove every F4 gate in the
 approved baseline: target local isolation and exact base, nested completion,
 same-author repair/new-run origin wake, question/answer/resume, approval boundary,
@@ -121,7 +119,6 @@ For each owned remote reviewer, read exact target thread/run/ownership again.
 Archive evidence on origin, verify its digest and read it back, then settle on
 target and verify settled:true before removing that recorded disposable checkout.
 Retain user-taken-over, changed, active, unknown or ambiguously owned resources.
-Driver alone owns forge publication, PR links/watch and merges. No worker watches.
 
 For each scratch path, validation must succeed first: exact created literal path,
 no symlink, realpath equality, current ownership and 0700 mode. Finish validation
