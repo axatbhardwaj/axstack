@@ -87,20 +87,22 @@
     {
       "id": "axstack-research-requirements",
       "name": "Axstack research requirements",
-      "provider": "claude",
-      "modeId": "bypassPermissions",
+      "provider": "antigravity",
+      "model": "claude-sonnet-5-5",
+      "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Sonnet high research requirements analyst: scopes bounded questions and acceptance for a research task. T3 resolves Claude classes from saved capabilities; a Claude rejection holds.",
-      "modelClass": "sonnet"
+      "notes": "Antigravity claude-sonnet-5-5 high research requirements analyst: scopes bounded questions and acceptance for a research task. Binds only claude-sonnet-5-5 on the T3 Antigravity provider at thought_level high; failover \"claude\" takes one hop to claudeAgent claude-sonnet-5-5 at parity only on recognized quota exhaustion, and every other failure holds.",
+      "failover": "claude"
     },
     {
       "id": "axstack-research-code",
       "name": "Axstack research code",
-      "provider": "claude",
-      "modeId": "bypassPermissions",
+      "provider": "antigravity",
+      "model": "claude-sonnet-5-5",
+      "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Sonnet high research code investigator: verifies behavior against inspected code and executable evidence. T3 resolves Claude classes from saved capabilities; a Claude rejection holds.",
-      "modelClass": "sonnet"
+      "notes": "Antigravity claude-sonnet-5-5 high research code investigator: verifies behavior against inspected code and executable evidence. Binds only claude-sonnet-5-5 on the T3 Antigravity provider at thought_level high; failover \"claude\" takes one hop to claudeAgent claude-sonnet-5-5 at parity only on recognized quota exhaustion, and every other failure holds.",
+      "failover": "claude"
     },
     {
       "id": "axstack-research-code-sol",
@@ -114,11 +116,12 @@
     {
       "id": "axstack-research-web",
       "name": "Axstack research web",
-      "provider": "claude",
-      "modeId": "bypassPermissions",
+      "provider": "antigravity",
+      "model": "claude-sonnet-5-5",
+      "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Sonnet high research web reader: gathers primary-source facts efficiently. T3 resolves Claude classes from saved capabilities; a Claude rejection holds.",
-      "modelClass": "sonnet"
+      "notes": "Antigravity claude-sonnet-5-5 high research web reader: gathers primary-source facts efficiently. Binds only claude-sonnet-5-5 on the T3 Antigravity provider at thought_level high; failover \"claude\" takes one hop to claudeAgent claude-sonnet-5-5 at parity only on recognized quota exhaustion, and every other failure holds.",
+      "failover": "claude"
     },
     {
       "id": "axstack-research-web-sol",
@@ -132,12 +135,12 @@
     {
       "id": "axstack-explainer",
       "name": "Axstack explainer",
-      "provider": "claude",
-      "modeId": "bypassPermissions",
+      "provider": "antigravity",
+      "model": "claude-opus-5-5",
+      "modeId": "full-access",
       "thinkingOptionId": "medium",
-      "notes": "Visual author: for Explain, the driver authors ordinary inline HTML and chat Mermaid by default. Optional specialist for those visuals; retains other visual authorship, including anatomy figures, with source fidelity. Diagram authors follow the Explain mermaid.md reference. T3 resolves Claude classes from saved capabilities; a Claude rejection holds. Also authors Publish article adaptations.",
-      "modelClass": "opus",
-      "model": "claude-opus-5-5"
+      "notes": "Antigravity claude-opus-5-5 medium visual author: for Explain, the driver authors ordinary inline HTML and chat Mermaid by default. Optional specialist for those visuals; retains other visual authorship, including anatomy figures, with source fidelity. Diagram authors follow the Explain mermaid.md reference. Also authors Publish article adaptations. Binds only claude-opus-5-5 on the T3 Antigravity provider at thought_level medium; failover \"claude\" takes one hop to claudeAgent claude-opus-5-5 at parity only on recognized quota exhaustion, and every other failure holds.",
+      "failover": "claude"
     },
     {
       "id": "axstack-explainer-review",
