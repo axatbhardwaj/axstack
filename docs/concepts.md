@@ -106,18 +106,21 @@ primary wake, and an orphan becomes a user hold without relaunch.
 
 ## Provider bindings
 
-Claude binds to T3 instance `claudeAgent`, apart from the planned Wave 2 seats
-below; Codex binds to `codex`.
+Claude binds to T3 instance `claudeAgent`, apart from the four Wave 2 Antigravity
+Claude seats below; Codex binds to `codex`.
 Neon binds to `antigravity` with the plain `gemini-4-neon` model and an explicit
 `thought_level` of `medium` or `high`; no other Google model is eligible.
 Cross-provider independence compares model families: a Claude model is the
 Claude family on `claudeAgent` or `antigravity`.
 A usage-limited instance holds the work without failover, except under the
 gated Wave 2 quota rule below.
-In Wave 1 (v0.92.0), every Claude seat stays on `claudeAgent` and the production
+In released Wave 1 (v0.92.0), every Claude seat stays on `claudeAgent` and the production
 quota-signature list is empty, so every quota failure holds without failover.
-Planned Wave 2 (v0.93.0) applies only after live checks pass and iobox completes
+Wave 2 (v0.93.0) ships in this source, and its rollout applies only after live checks pass and iobox completes
 Antigravity sign-in: the three mixed Research roles and the explainer then move to
 Antigravity Claude, with one-hop failover to `claudeAgent` on recognized quota exhaustion only.
+Wave 2 keeps the production quota-signature list (`QUOTA_SIGNATURES` in `dispatch-plan.js`)
+empty, so automated failover stays dormant and every quota failure holds until a follow-up
+code change adds a signature verified from a real quota readback ([#786](https://github.com/axatbhardwaj/axstack/issues/786)).
 Auth, timeout and refusal failures still hold.
 See [Provider bindings](../skills/axstack/references/t3-runtime.md#preflight-and-binding).
