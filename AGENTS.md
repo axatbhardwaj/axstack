@@ -11,8 +11,9 @@
 - A packaged workflow's `agent()` step can start a thread on its own host for
   its own run with explicit model binding. Drivers can start packaged workflow
   runs. Workflows must not launch threads across hosts.
-- Keep the current T3 thread as driver. Let it own scope, coordination, integration,
+- Keep the current T3 thread as the direct driver. Let it own scope, coordination, integration,
   and forge mutations; keep each worker within its assigned files.
+  Under a Coordinator, each stream Driver owns its stream's forge mutations.
 - Follow [Parallel-first delivery](skills/axstack/references/parallel-first.md):
   dispatch useful independent ready work before waiting. One PR may assemble
   isolated package candidates, each with one writer, and one integration writer.
@@ -63,12 +64,12 @@
   (W2-4 writer execution and plan), capture (W3-1 writer), evidence inspector
   (W3-2 fact), sandbox (W3-4 writer run/reap and plan), lane-owner facts
   (W4-3 fact), `pr-fresh` admission facts (W4-4 fact), image-resource extraction (W3-6),
-  the drift check (W2-1 fact check), and quiet-gate facts (W4-2 fact mode)
-  follow this rule; the existing scripts retain their behavior.
-  Fact and plan helpers (`fleet-route plan`, `dispatch-plan`, `pr-shape`, `readiness` without `--run`, `usage-split`, `hooks-check`, `design-matrix`, and the new helpers' fact/plan modes)
+  the drift check (W2-1 fact check), quiet-gate facts (W4-2 fact mode), `envelope`
+  and `scope-claim` follow this rule; the existing scripts retain their behavior.
+  Fact and plan helpers (`fleet-route plan`, `dispatch-plan`, `pr-shape`, `readiness` without `--run`, `usage-split`, `hooks-check`, `design-matrix`, `envelope` `make`/`check`, and the new helpers' fact/plan modes)
   use explicit inputs, read-only `git`/`gh`, saved T3 JSON or SQLite exports, or Markdown, output to stdout
   or a caller-given path, and keep no state between calls.
-  Writer helpers (`run-init`, `readiness --run`, scratch execution, capture, sandbox run/reap)
+  Writer helpers (`run-init`, `readiness --run`, scratch execution, capture, sandbox run/reap, `envelope` `advance`/`ledger-apply`, `scope-claim`)
   disclose every side effect (process, filesystem, container, network and cleanup) in
   `--help` and write only those paths. All new helpers report each term as
   `pass`, `fail`, `unknown` or `n/a` with evidence. API, pagination and
@@ -80,7 +81,11 @@
   Each new helper supports `--help`, which lists its flags.
   New helper exit codes: 0 ok (including failed criteria), 1 error,
   2 hold or incomplete, 10 regression (readiness only).
-  For `hooks-check`, failed criteria are a hold.
+  For `hooks-check`, `envelope.js` and `scope-claim.js`, failed criteria are a hold.
+  `envelope.js` `make` and `check` are fact helpers, while `advance` and `ledger-apply` are writers.
+  Treat `scope-claim.js` as a writer helper.
+  They keep state only under `<git-common-dir>/axstack/runs/`, `<git-common-dir>/axstack/claims/`
+  and `~/.local/state/axstack/{coordinator-runs/,repo-anchors.json}`.
 - Use strict TDD for behavior changes: run a meaningful check red before the
   implementation, then record green evidence. Do not count missing modules or
   unrelated setup failures as behavioral red.
@@ -125,6 +130,8 @@
   Vendored payloads need provenance and their upstream license. Use only the
   narrow Bun-backed `node:fs` and `node:fs/promises` built-in exception; do not
   introduce a Node.js runtime contract.
+- `fs-lock.js` (used by `envelope.js` and `scope-claim.js`) requires Linux/glibc and loads `libc.so.6`
+  through `bun:ffi`; a failed dlopen or another platform exits 1.
 - Run vendored Node-oriented anatomy code with Bun.
   Anatomy has no installer network or Git step; this exception adds no runtime dependencies.
 - Permit review-only Playwright MCP image checks against exact final page bytes before delivery; unobservable resources report unknown.
