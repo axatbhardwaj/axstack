@@ -790,3 +790,141 @@ test('an unobservable resolution holds isolation unknown', () => {
   const result = evaluate(f.facts(), { quotaSignatures: SIGNATURES, resolve: () => undefined });
   expect(states(result.terms)['artifact-isolation']).toBe('unknown');
 });
+
+// Round-5 repairs (R3-M2, R4-M2): native liveness and thread status, identity-gated attribution, an
+// independent run count, and strict non-empty host and server-version joins. Each case asserts the
+// exact term states plus absent target and pool under the fixture signature.
+const verdict = (facts, expected, admitted = false) => {
+  const result = evaluate(facts, { quotaSignatures: SIGNATURES });
+  expect(states(result.terms)).toMatchObject(expected);
+  expect(Boolean(result.target)).toBe(admitted);
+  expect(Boolean(result.pool)).toBe(admitted);
+};
+const ATTEMPT_HOLD = { 'exhaustion-attempt': 'fail', 'exhaustion-class': 'unknown', 'exhaustion-fresh': 'unknown' };
+// Agreeing latest pointers and a task-only failure time: only the change under test can block.
+const pointedTaskClock = (f) => {
+  primaryThread(f).latestRunId = primaryTask(f).latestTerminalRunId = 'run-a1';
+  delete primaryRun(f)[0].completedAt;
+};
+test.each(['running', 'completed', 'working', 'starting', 'preparing', 'queued', 'waiting', null, 7])(
+  'a populated thread status %p contradicts the submitted failure', (status) => {
+    const f = repoFailover();
+    pointedTaskClock(f);
+    primaryThread(f).status = status;
+    verdict(f.facts(), ATTEMPT_HOLD);
+  });
+
+test.each(['idle', 'failed', 'error', undefined])('a thread status %p keeps all ten terms', (status) => {
+  const f = repoFailover();
+  pointedTaskClock(f);
+  if (status !== undefined) primaryThread(f).status = status;
+  verdict(f.facts(), {}, true);
+});
+
+test.each([
+  ['task workState waiting_for_children', (f) => { primaryTask(f).workState = 'waiting_for_children'; }],
+  ['task workState working', (f) => { primaryTask(f).workState = 'working'; }],
+  ['task workState running', (f) => { primaryTask(f).workState = 'running'; }],
+  ['a pending question', (f) => { primaryTask(f).hasPendingQuestion = true; }],
+  ['a pending approval', (f) => { primaryTask(f).pendingApproval = { id: 'approval' }; }],
+  ['pending background tasks', (f) => { primaryThread(f).pendingBackgroundTasks = [{ id: 'bg' }]; }],
+  ['a pending background task count', (f) => { primaryThread(f).pendingBackgroundTasks = 1; }],
+  ['a thread blocked on a thread wait', (f) => { primaryThread(f).blockedOnThreadWait = true; }],
+  ['pending requests', (f) => { primaryThread(f).pendingRequestCount = 2; }],
+])('native liveness: %s contradicts the submitted failure', (_, change) => {
+  const f = repoFailover();
+  pointedTaskClock(f);
+  change(f);
+  verdict(f.facts(), ATTEMPT_HOLD);
+});
+
+test('settled native liveness fields keep all ten terms', () => {
+  const f = repoFailover();
+  pointedTaskClock(f);
+  Object.assign(primaryTask(f), { workState: 'result_available', hasPendingQuestion: false, pendingApproval: null });
+  Object.assign(primaryThread(f), { pendingBackgroundTasks: [], blockedOnThreadWait: false, pendingRequestCount: 0 });
+  verdict(f.facts(), {}, true);
+});
+
+test.each([
+  ['a native task ID other than the submission', (f) => { primaryTask(f).taskId = 'different-task'; }],
+  ['a native run ID other than the submission', (f) => { primaryTask(f).childRunId = primaryRun(f)[0].runId = 'different-run'; }],
+  ['a native child thread ID other than the submission', (f) => { primaryTask(f).childThreadId = 'child-x'; }],
+])('%s never certifies attempt, class or task-only freshness', (_, change) => {
+  const f = repoFailover();
+  delete primaryRun(f)[0].completedAt;
+  change(f);
+  verdict(f.facts(), { 'exhaustion-run': 'fail', ...ATTEMPT_HOLD });
+});
+
+test('a mismatched native run ID never lends its row clock to freshness', () => {
+  const f = repoFailover();
+  primaryTask(f).childRunId = primaryRun(f)[0].runId = 'different-run';
+  verdict(f.facts(), { 'exhaustion-fresh': 'unknown' });
+});
+
+test('a run count below the distinct visible rows fails even when the failure has the higher ordinal', () => {
+  const f = repoFailover();
+  delete primaryRun(f)[0].completedAt;
+  primaryThread(f).runCount = 1;
+  primaryRun(f).push({ runId: 'run-before', ordinal: 0, status: 'completed' });
+  verdict(f.facts(), ATTEMPT_HOLD);
+});
+
+test.each([
+  ['a run count covering both zero-based rows', (f) => { primaryThread(f).runCount = 2; primaryRun(f).push({ runId: 'run-before', ordinal: 0, status: 'completed' }); }],
+  ['a coherent partial read with agreeing native pointers', (f) => { primaryThread(f).runCount = 5; pointedTaskClock(f); }],
+])('%s keeps all ten terms', (_, change) => {
+  const f = repoFailover();
+  change(f);
+  verdict(f.facts(), {}, true);
+});
+
+test.each([null, '', 7])('repo environment IDs paired as %p fail exhaustion-run', (value) => {
+  const f = repoFailover();
+  const facts = f.facts();
+  facts.environment = { ...facts.environment, environmentId: value };
+  facts.attemptRecord.environmentId = value;
+  delete facts.exhaustion.failedAttempt.threadConfig;
+  verdict(facts, { 'exhaustion-run': 'fail' });
+});
+
+test.each([null, '', 7])('repo server versions paired as %p fail exhaustion-run', (value) => {
+  const f = repoFailover();
+  const facts = f.facts();
+  facts.environment = { ...facts.environment, serverVersion: value };
+  facts.attemptRecord.serverVersion = value;
+  facts.catalog.providers.find((p) => p.providerInstanceId === 'claudeAgent').runtimeModes = ['full-access'];
+  verdict(facts, { 'exhaustion-run': 'fail' });
+});
+
+test.each(['environmentId', 'serverVersion'])('an unreturned repo %s stays unknown', (field) => {
+  const f = repoFailover();
+  const facts = f.facts();
+  facts.environment = { ...facts.environment };
+  delete facts.environment[field];
+  verdict(facts, { 'exhaustion-run': 'unknown' });
+});
+
+test('the production CLI reports an active primary thread on the attempt term', () => {
+  const f = repoFailover();
+  pointedTaskClock(f);
+  primaryThread(f).status = 'running';
+  const out = `${f.dir}/active-thread.json`;
+  expect(f.admit(['--out', out]).status).toBe(2);
+  const saved = report(out);
+  expect(states(saved.terms)).toMatchObject(ATTEMPT_HOLD);
+  expect(saved.target).toBeUndefined();
+});
+
+test('the production CLI fails an empty repo environment ID on exhaustion-run', () => {
+  const f = repoFailover();
+  f.ar.environmentId = '';
+  delete f.e.failedAttempt.threadConfig;
+  const out = `${f.dir}/empty-environment.json`;
+  const result = f.run(f.id, 'task', [...f.poolArgs(), '--environment',
+    f.save('empty-environment', { ...f.environment, environmentId: '' }), '--out', out]);
+  expect(result.status).toBe(2);
+  expect(states(report(out).terms)['exhaustion-run']).toBe('fail');
+  expect(report(out).target).toBeUndefined();
+});
