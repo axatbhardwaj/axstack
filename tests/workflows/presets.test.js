@@ -61,6 +61,7 @@ const mixedOnlyIds = [
 const c = (model, effort) => ['codex', model, 'full-access', effort];
 const a = (model, effort) => ['claude', model, 'bypassPermissions', effort];
 const n = (effort) => ['antigravity', 'gemini-4-neon', 'full-access', effort];
+const g = (model, effort) => ['antigravity', `claude-${model}-5-5`, 'full-access', effort];
 const expected = {
   mixed: [
     c('astra', 'high'),
@@ -68,9 +69,9 @@ const expected = {
     c('sol', 'high'), a('opus', 'high'),
     c('sol', 'high'), a('opus', 'high'), a('opus', 'medium'),
     a('sonnet', 'high'),
-    a('sonnet', 'low'), a('sonnet', 'high'),
-    a('sonnet', 'high'), c('sol', 'high'), a('sonnet', 'high'), c('sol', 'high'),
-    a('opus', 'medium'), c('sol', 'high'),
+    a('sonnet', 'low'), g('sonnet', 'high'),
+    g('sonnet', 'high'), c('sol', 'high'), g('sonnet', 'high'), c('sol', 'high'),
+    g('opus', 'medium'), c('sol', 'high'),
     c('sol', 'high'), a('sonnet', 'high'),
     a('sonnet', 'high'), c('sol', 'high'),
     a('sonnet', 'high'), c('sol', 'high'),
@@ -291,8 +292,14 @@ test('presets: mixed Stream Drivers are exact Opus 5.5 rows outside artifact sco
 
 test('presets: mixed Neon seats bind plain Neon with medium base readers and high hard variants', () => {
   const roles = readJson('profiles/presets/mixed.json').roles;
-  const google = roles.filter(({ provider }) => provider === 'antigravity');
+  const google = roles.filter(({ provider, model }) => provider === 'antigravity' && model === 'gemini-4-neon');
   expect(google.map(({ id }) => id)).toEqual(mixedOnlyIds.filter((id) => id.includes('-neon')));
+  expect(roles.filter(({ provider, model }) => provider === 'antigravity' && model !== 'gemini-4-neon')
+    .map(({ id, model, thinkingOptionId, failover }) => [id, model, thinkingOptionId, failover])).toEqual([
+    ['axstack-research-requirements', 'claude-sonnet-5-5', 'high', 'claude'],
+    ['axstack-research-code', 'claude-sonnet-5-5', 'high', 'claude'],
+    ['axstack-research-web', 'claude-sonnet-5-5', 'high', 'claude'],
+    ['axstack-explainer', 'claude-opus-5-5', 'medium', 'claude']]);
   for (const role of google) {
     const effort = role.id.endsWith('-high')
       || ['axstack-arena-candidate-neon', 'axstack-advisor-neon', 'axstack-arena-judge-neon'].includes(role.id)
