@@ -191,3 +191,73 @@ test('real, separate source and successor directories keep disjointness', () => 
   for (const root of [f.source.artifactRoot, f.source.evidenceRoot, f.next.artifactRoot]) mkdirSync(root, { recursive: true });
   expect(evaluate(f.facts(), { quotaSignatures: SIGNATURES }).terms.every((t) => t.state === 'pass')).toBe(true);
 });
+
+// Round-4 repairs: resolved-path containment where / contains every path (R3-M3), and the shared
+// binding and run-order terms on the second scope kind (R3-M1, R3-M2).
+test.each([
+  ['source artifact root', (f) => f.source.artifactRoot],
+  ['source evidence root', (f) => f.source.evidenceRoot],
+  ['source reserved root', (f) => f.source.reservedRoots[0]],
+])('a %s linked to / fails isolation', (_, root) => {
+  const f = artifactFailover();
+  const path = root(f);
+  mkdirSync(path.slice(0, path.lastIndexOf('/')), { recursive: true });
+  symlinkSync('/', path);
+  const result = evaluate(f.facts(), { quotaSignatures: SIGNATURES });
+  expect(states(result.terms)['artifact-isolation']).toBe('fail');
+  expect(result.target).toBeUndefined();
+});
+
+const withSuccessorReserve = (f, root) => {
+  f.scope.reservedRoots = [...f.scope.reservedRoots, root].sort();
+  f.refreshCatalog();
+};
+test('a successor-only reserved root linked to / fails isolation, in the evaluator and the CLI', () => {
+  const f = artifactFailover();
+  mkdirSync(f.ws, { recursive: true });
+  symlinkSync('/', `${f.ws}/extra`);
+  withSuccessorReserve(f, `${f.ws}/extra`);
+  const result = evaluate(f.facts(), { quotaSignatures: SIGNATURES });
+  expect(states(result.terms)['artifact-isolation']).toBe('fail');
+  expect(result.target).toBeUndefined();
+  const out = `${f.dir}/admission.json`;
+  expect(f.admit(['--out', out]).status).toBe(2);
+  expect(states(report(out).terms)['artifact-isolation']).toBe('fail');
+});
+
+test('a disjoint successor-only reserved root keeps all ten terms', () => {
+  const f = artifactFailover();
+  mkdirSync(`${f.ws}/extra`, { recursive: true });
+  withSuccessorReserve(f, `${f.ws}/extra`);
+  expect(evaluate(f.facts(), { quotaSignatures: SIGNATURES }).terms.every((t) => t.state === 'pass')).toBe(true);
+});
+
+test.each([
+  ['a dot-dot alias of the next attempt root', (f) => `${f.ws}/x/../research/a2`],
+  ['the next attempt root with a trailing slash', (f) => `${f.next.artifactRoot}/`],
+  ['a relative root', () => 'shared'],
+  ['the filesystem root', () => '/'],
+])('a source reserved root given as %s fails isolation', (_, root) => {
+  const f = artifactFailover();
+  const facts = f.facts();
+  const reserved = [root(f)];
+  facts.artifact.sourceRecommendation.request.scope.reservedRoots = reserved;
+  f.ar.sourceReservedRoots = [...reserved];
+  expect(state(facts, 'artifact-isolation')).toBe('fail');
+});
+
+test('a local-artifact task execution model conflict fails exhaustion-binding', () => {
+  const f = artifactFailover();
+  f.e.failedAttempt.taskStatus.executedModel = 'claude-opus-5-5';
+  expect(state(f.facts(), 'exhaustion-binding')).toBe('fail');
+});
+
+test('a later local-artifact run with omitted pointers fails exhaustion-attempt', () => {
+  const f = artifactFailover();
+  f.e.failedAttempt.threadRead.recentRuns.push({ runId: 'run-b', ordinal: 2, status: 'completed' });
+  delete f.e.failedAttempt.threadRead.recentRuns[0].completedAt;
+  const facts = f.facts();
+  expect(state(facts, 'exhaustion-attempt')).toBe('fail');
+  expect(state(facts, 'exhaustion-class')).toBe('unknown');
+  expect(state(facts, 'exhaustion-fresh')).toBe('unknown');
+});
