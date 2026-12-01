@@ -42,7 +42,7 @@ Preserve this phase's independent source/fact and exact-byte review requirements
    Dispatch execution when a claim depends on runtime behavior.
    Record each skipped branch as `not needed (<reason>)`.
    For each needed source class, retain two isolated branches where configured.
-   In mixed, each needed source class retains branches from different providers.
+   In mixed, each needed source class retains branches from different model families.
    The code pair is `axstack-research-code` +
    `axstack-research-code-sol`.
    In mixed the web pair is `axstack-research-web` +
@@ -83,20 +83,20 @@ Preserve this phase's independent source/fact and exact-byte review requirements
    In mixed, a needed web or code class also dispatches `axstack-research-web-neon`
    or `axstack-research-code-neon` on the same brief (Medium by default; pick `-high`
    before dispatch for a materially harder brief and pin it).
-   A completed Neon branch counts as a distinct provider toward the two-provider floor,
+   A completed Neon branch counts as a distinct family toward the two-family floor,
    never satisfies a required Claude or Codex seat, and never removes the Sol attempt.
    Record an absent Neon seat with brief, binding and reason; never count it toward
    corroboration or substitute another model.
    For an answer-changing X post, web readers open the original through normal
    access, cite its URL and date and corroborate material claims; name what stays
    unverified and never add a substitute X specialist. A sized mixed research fan-out requires dispatched
-   branches spanning at least two different providers; otherwise hold that fan-out.
+   branches spanning at least two different model families; otherwise hold that fan-out.
    Apply the decomposition exception only to distinct-brief nonwriter packages and
    same-binding engineering writers under [Authority](../axstack/references/parallel-first.md#authority).
    This exception adds no provider solely for diversity on partitioned work;
    each brief still uses an eligible configured role. Required same-question
    research pairs/source-class floors and other corroborating teams retain their
-   configured seats and provider floors, including arena judges, peer first
+   configured seats and family floors, including arena judges, peer first
    passes and audit pairs. Every other mixed fan-out, except same-binding
    engineering writers and distinct-brief nonwriter packages, retains at least
    one Codex and one Claude seat, otherwise hold that fan-out.
