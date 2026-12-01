@@ -183,5 +183,8 @@ that projection exactly, keep the full requested title in the attempt, and
 preserve native and expected evidence. Task, child, run, parent, marker and
 artifact binding remain required. Other versions, remote and engineering
 receipts require exact title equality. Replay proves compatibility only.
+A local-artifact quota failover additionally needs `--source-recommendation`, a
+fresh `--fleet-input` and a claudeAgent `--recommendation` for `dispatch-plan.js
+--pool failover`; T3 0.1.13 receipts keep exact titles until replay proves otherwise.
 
 Keep artifact receipts separate from Git candidate publication/PR/merge receipts.
