@@ -983,8 +983,11 @@ function submissionTerms(c) {
     fallback: absent.length ? 'configured thread/task model and effort' : null } });
   const t3 = fleet?.recommendation.selected?.versions?.t3;
   // Observed local children clip titles: 0.1.5/0.1.13 artifacts at version parity, 0.1.13 repo; else exact.
-  const projected = (fleet ? COMPAT_LOCAL_VERSIONS.includes(pool.serverVersion) && t3 === pool.serverVersion
-    : pool.serverVersion === '0.1.13') && projectedTitle(pool.expectedTitle, thread.title);
+  // A populated native remoteChild is remote evidence and never unlocks the local projection.
+  const localChild = nr.remoteChild == null && task?.remoteChild == null;
+  const clipsTitles = fleet ? COMPAT_LOCAL_VERSIONS.includes(pool.serverVersion) && t3 === pool.serverVersion
+    : pool.serverVersion === '0.1.13';
+  const projected = localChild && clipsTitles && projectedTitle(pool.expectedTitle, thread.title);
   add('submission-title', [[nonempty(pool.expectedTitle) && (thread.title === pool.expectedTitle || projected), thread.title]],
     { expectedTitle: pool.expectedTitle, title: thread.title, projected });
   // Timely first send: the native requestedAt (never startedAt) within [nativeFailureMs, firstSendDeadlineMs].
