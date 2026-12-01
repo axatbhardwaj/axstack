@@ -297,10 +297,15 @@ at run start; each role snapshot records class, exact ID, source, and time.
 An active run and resume reuse that snapshot after a later preset install unless
 the user explicitly changes it and accepts the resulting evidence invalidation.
 
-The `mixed` and `claude-only` presets assign `axstack-auditor`,
+The `claude-only` preset assigns `axstack-auditor`,
 `axstack-research-requirements`, `axstack-research-code`, `axstack-research-web`,
-`axstack-explore-execution` to the Claude Sonnet class: high effort in mixed,
-medium in claude-only. The mixed auditor resolves the class without an exact pin.
+`axstack-explore-execution` to the Claude Sonnet class at medium effort. `mixed`
+keeps the auditor and `axstack-explore-execution` on the Sonnet class at high
+effort; the mixed auditor resolves the class without an exact pin. Mixed
+`axstack-research-requirements`, `axstack-research-code` and `axstack-research-web`
+pin Antigravity `claude-sonnet-5-5` high and `axstack-explainer` pins Antigravity
+`claude-opus-5-5` medium, each in `full-access` mode with `failover: "claude"`.
+Automated failover stays dormant until a real quota readback activates signatures, so quota failures hold meanwhile.
 In `mixed`, each Scout facet requires `axstack-explore-codebase` (Sonnet high)
 and `axstack-explore-codebase-terra` (Sol high), both class-resolved from
 saved T3 capabilities. `codex-only` keeps Sol high and
