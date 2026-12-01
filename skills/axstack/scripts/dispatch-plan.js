@@ -1,5 +1,5 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { inspectFleetReceipt, projectedTitle } from './fleet-receipt.js';
+import { agreedClock, epochMs, inspectFleetReceipt, projectedTitle, REQUEST_CLOCKS, START_CLOCKS } from './fleet-receipt.js';
 import { bindFleet } from './fleet-dispatch.js';
 import { canonical, record, time } from './fleet-config.js';
 import { inside, isArtifact, normalizePath, overlaps } from './fleet-scope.js';
@@ -531,8 +531,6 @@ const TERMINAL = ['completed', 'failed', 'error', 'cancelled', 'canceled', 'inte
 // ROL-4 parity: T3 versions observed to omit runtimeModes for native drivers (fleet-destination.js).
 const OMITTED_MODES_VERSIONS = ['0.1.5', '0.1.13'];
 const sha256 = (value) => new Bun.CryptoHasher('sha256').update(value).digest('hex');
-const epochMs = (value) => (Number.isSafeInteger(value) && value >= 0 ? value
-  : typeof value === 'string' && Number.isFinite(Date.parse(value)) ? Date.parse(value) : undefined);
 
 // Path metadata probe: absent, empty, occupied, moved (a link entry, realpath differs or not a
 // directory) or unknown. lstat sees a dangling link's own entry, which realpath reports as ENOENT,
@@ -553,6 +551,20 @@ function probePath(path) {
   }
 }
 
+// Real location of a root on disk: the deepest existing entry's realpath plus the missing tail.
+// undefined when unobservable; null for a dangling link entry, which resolves nowhere.
+function realRoot(path, tail = '') {
+  try { lstatSync(path); } catch (error) {
+    if (error.code !== 'ENOENT' || path === '/') return undefined;
+    const cut = path.lastIndexOf('/');
+    return realRoot(path.slice(0, cut) || '/', `${path.slice(cut)}${tail}`);
+  }
+  try {
+    const real = realpathSync(path);
+    return real === '/' ? tail || '/' : `${real}${tail}`;
+  } catch { return null; }
+}
+
 // Request identity apart from the provider binding and the attempt-owned roots.
 function requestIdentity(request) {
   if (!record(request)) return null;
@@ -562,12 +574,19 @@ function requestIdentity(request) {
 }
 
 // FLV-2 (10): successor roots never reuse or nest a prior attempt's roots.
-function isolationPairs(f, probe) {
+function isolationPairs(f, probe, resolve) {
   const { attemptRecord: ar = {}, exhaustion: e = {}, artifact } = f;
   const fail = e.failedAttempt ?? {};
   const roots = (value) => (value == null ? undefined : normalizePath(value));
   const valid = (value) => [typeof value === 'string', value];
-  const apart = (a, b) => [typeof a === 'string' && typeof b === 'string' && !overlaps(a, b), seenOf(a, b)];
+  // Disjoint both lexically and on disk: each side resolves through links before the overlap check.
+  const apart = (a, b) => {
+    if (typeof a !== 'string' || typeof b !== 'string') return [false, seenOf(a, b)];
+    if (overlaps(a, b)) return [false, a];
+    const [ra, rb] = [resolve(a), resolve(b)];
+    if (ra === undefined || rb === undefined) return [false, undefined];
+    return [typeof ra === 'string' && typeof rb === 'string' && !overlaps(ra, rb), { root: a, real: ra, other: b, otherReal: rb }];
+  };
   const fresh = (path) => {
     const state = typeof path === 'string' ? probe(path) : undefined;
     return [['absent', 'empty'].includes(state), state === 'unknown' ? undefined : state];
@@ -600,6 +619,7 @@ function isolationPairs(f, probe) {
     [canonical(sorted(ar.sourceReservedRoots)) === canonical(sorted(ss?.reservedRoots)), ar.sourceReservedRoots],
     valid(far), [far === ss?.artifactRoot, far], valid(nar), apart(nar, far), apart(nar, fer), apart(ner, far),
     apart(ner, nar), ...prior.map((root) => apart(nar, root)), fresh(nar),
+    ...(Array.isArray(ss?.reservedRoots) ? ss.reservedRoots.flatMap((root) => [apart(nar, root), apart(ner, root)]) : []),
     [requestIdentity(src) === requestIdentity(succ), requestIdentity(succ) ?? null],
     [sc?.workflow === ar.sourceWorkflow, sc?.workflow], [sc?.artifactRoot === nar, sc?.artifactRoot],
     [sc?.evidenceRoot === ner, sc?.evidenceRoot],
@@ -614,7 +634,7 @@ function isolationPairs(f, probe) {
  * --provider claude result or null), artifact?: {sourceRecommendation, recommendation, recommendationDigest}}.
  * Returns the 10 ordered terms and, only when all pass, the claudeAgent target and pool metadata.
  */
-export function evaluateFailover(facts, { quotaSignatures = QUOTA_SIGNATURES, probe = probePath } = {}) {
+export function evaluateFailover(facts, { quotaSignatures = QUOTA_SIGNATURES, probe = probePath, resolve = realRoot } = {}) {
   const { role = {}, dispatchKey: dk, at, attemptRecord: ar = {}, exhaustion: e = {}, environment: env = {},
     catalog, resolution, artifact } = facts;
   const fail = e.failedAttempt ?? {};
@@ -627,11 +647,15 @@ export function evaluateFailover(facts, { quotaSignatures = QUOTA_SIGNATURES, pr
   const effort = role.thinkingOptionId;
   const exact = (observed, id) => [normalizedOptions(observed) === normalizedOptions([{ id, value: effort }]), observed];
   // Every populated primary option map is exact (no extra or duplicate entries); omitted maps stay unknown.
-  const primaryOptions = [ts.options, thread?.options].filter((o) => o != null);
+  const config = fail.threadConfig;
+  const selection = config?.result?.modelSelection;
+  const primaryOptions = [ts.options, thread?.options, selection?.options].filter((o) => o != null);
   // The submitted primary run binds to exactly one native row; duplicates never pick the first.
   const primaryRunId = ts.childRunId ?? ar.submittedChildRunId;
   const primaryRows = nonempty(primaryRunId) && Array.isArray(runs) ? runs.filter((r) => r?.runId === primaryRunId) : [];
   const failedRun = primaryRows.length === 1 ? primaryRows[0] : undefined;
+  // Task-level error and time describe the submitted run only when its latest terminal run is that run.
+  const attributed = ts.latestTerminalRunId == null || ts.latestTerminalRunId === primaryRunId;
   const primaryRequest = ar.primaryClientRequestId;
   const terms = [];
   const add = (code, pairs, evidence) => terms.push({ code, state: pairState(pairs), evidence: evidence ?? null });
@@ -656,8 +680,6 @@ export function evaluateFailover(facts, { quotaSignatures = QUOTA_SIGNATURES, pr
       [selected?.projectId === ar.projectId, selected?.projectId],
       [selected?.versions?.t3 === env.serverVersion, selected?.versions?.t3]] : [])],
   { dispatchKey: dk, stage: ar.stage, environment: env, expectedTitle: e.expectedTitle });
-  const config = fail.threadConfig;
-  const selection = config?.result?.modelSelection;
   add('exhaustion-binding', [[ts.providerInstanceId === 'antigravity', ts.providerInstanceId],
     [ts.model === role.model, ts.model], [thread?.providerInstanceId === 'antigravity', thread?.providerInstanceId],
     [thread?.model === role.model, thread?.model], [thread?.threadId === ts.childThreadId, thread?.threadId],
@@ -665,6 +687,10 @@ export function evaluateFailover(facts, { quotaSignatures = QUOTA_SIGNATURES, pr
       [config.result?.threadId === ts.childThreadId, config.result?.threadId],
       [selection?.instanceId === 'antigravity', selection?.instanceId], [selection?.model === role.model, selection?.model]]),
     ...(primaryOptions.length ? primaryOptions.map((o) => exact(o, 'thought_level')) : [[false, undefined]]),
+    // Every populated binding on the matched native run row agrees with the Antigravity primary.
+    ...[['providerInstanceId', 'antigravity'], ['provider', 'antigravity'], ['model', role.model],
+      ['executedModel', role.model]].filter(([key]) => failedRun?.[key] != null)
+      .map(([key, want]) => [failedRun[key] === want, failedRun[key]]),
     // The source recommendation binds Antigravity itself, before request identity drops providers.
     ...(artifact ? [[source?.providerInstanceId === 'antigravity', source?.providerInstanceId ?? null],
       [source?.model === role.model, source?.model ?? null]] : [])],
@@ -672,18 +698,23 @@ export function evaluateFailover(facts, { quotaSignatures = QUOTA_SIGNATURES, pr
   const errors = { error: ts.error, code: ts.code };
   const signature = quotaSignatures.find((s) => ['error', 'code'].includes(s?.field)
     && errors[s.field] != null && errors[s.field] === s.equals);
-  terms.push({ code: 'exhaustion-class', evidence: { ...errors, signature: signature ?? null },
-    state: Object.values(errors).some((v) => v != null && NON_QUOTA.test(String(v))) ? 'fail' : signature ? 'pass' : 'unknown' });
+  terms.push({ code: 'exhaustion-class', evidence: { ...errors, signature: signature ?? null, attributed },
+    state: !attributed ? 'unknown' : Object.values(errors).some((v) => v != null && NON_QUOTA.test(String(v))) ? 'fail'
+      : signature ? 'pass' : 'unknown' });
   add('exhaustion-attempt', [[FAILED.includes(ts.status), ts.status],
     [ts.hasPendingChildRuns === false, ts.hasPendingChildRuns], [thread?.activeRunId === null, thread?.activeRunId],
     // Each returned run is terminal: an explicit active status fails, an unreturned one stays unknown.
     ...(Array.isArray(runs) ? runs.map((r) => [TERMINAL.includes(r?.status), r?.status]) : [[false, undefined]]),
     [nonempty(primaryRunId), nonempty(primaryRunId) ? primaryRunId : undefined],
     [primaryRows.length === 1, primaryRows.length ? primaryRows.length : undefined],
-    [FAILED.includes(failedRun?.status), failedRun?.status]],
+    [FAILED.includes(failedRun?.status), failedRun?.status],
+    // Populated native terminal facts name the submitted run and a failure, never a later result.
+    ...(ts.latestTerminalRunId == null ? [] : [[ts.latestTerminalRunId === primaryRunId, ts.latestTerminalRunId]]),
+    ...(ts.latestTerminalStatus == null ? [] : [[FAILED.includes(ts.latestTerminalStatus), ts.latestTerminalStatus]]),
+    ...(thread?.latestRunId == null ? [] : [[thread.latestRunId === primaryRunId, thread.latestRunId]])],
   { status: ts.status, hasPendingChildRuns: ts.hasPendingChildRuns, activeRunId: thread?.activeRunId,
     runId: primaryRunId, rows: primaryRows.length });
-  const stamps = [ts, failedRun].flatMap((source) => ['completedAt', 'endedAt', 'failedAt'].map((k) => source?.[k]))
+  const stamps = [attributed ? ts : undefined, failedRun].flatMap((source) => ['completedAt', 'endedAt', 'failedAt'].map((k) => source?.[k]))
     .filter((v) => v != null);
   const parsed = stamps.map(epochMs);
   const nfm = parsed.length && parsed.every((v) => v !== undefined) && new Set(parsed).size === 1 ? parsed[0] : undefined;
@@ -694,8 +725,9 @@ export function evaluateFailover(facts, { quotaSignatures = QUOTA_SIGNATURES, pr
   // Lineage: explicit claudeAgent, active or duplicate rows fail; unidentified rows or failed IDs stay unknown.
   const attempts = Array.isArray(e.attempts) ? e.attempts : [];
   const ids = attempts.map((a) => a?.attemptId).filter(nonempty);
+  const claudeRun = (r) => r?.providerInstanceId === 'claudeAgent' || ['claude', 'claudeAgent'].includes(r?.provider);
   const conflict = new Set(ids).size !== ids.length || attempts.some((a) => a?.providerInstanceId === 'claudeAgent'
-    || (a?.status != null && !TERMINAL.includes(a.status)));
+    || (a?.status != null && !TERMINAL.includes(a.status))) || (Array.isArray(runs) && runs.some(claudeRun));
   const incomplete = e.lineageComplete !== true || !attempts.length || !nonempty(fail.attemptId)
     || attempts.some((a) => !nonempty(a?.attemptId) || !nonempty(a?.providerInstanceId) || a?.status == null);
   const hop = incomplete ? undefined : attempts.find((a) => a.attemptId === fail.attemptId);
@@ -719,7 +751,7 @@ export function evaluateFailover(facts, { quotaSignatures = QUOTA_SIGNATURES, pr
   add('parity-effort', [[resolution?.effortOption?.id === 'effort' && resolution.effortOption.value === effort,
     resolution?.effortOption ?? null], ...primaryOptions.map((o) => exact(o, 'thought_level')),
   ...(artifact ? [exact(source?.options, 'thought_level'), exact(successor?.options, 'effort')] : [])], { effort });
-  add('artifact-isolation', isolationPairs(facts, probe), { nextEvidenceRoot: e.nextEvidenceRoot,
+  add('artifact-isolation', isolationPairs(facts, probe, resolve), { nextEvidenceRoot: e.nextEvidenceRoot,
     nextAttemptRoot: e.nextAttemptRoot });
   if (terms.some((term) => term.state !== 'pass')) return { terms };
   return { terms,
@@ -826,17 +858,17 @@ function submissionTerms(c) {
   const run = runRows.length === 1 ? runRows[0] : undefined;
   add('submission-identity', [[nonempty(nr.taskId) && task?.taskId === nr.taskId, task?.taskId],
     [nonempty(nr.childThreadId) && thread.threadId === nr.childThreadId, thread.threadId],
-    ...(task?.childRunId == null ? [] : [[task.childRunId === nr.childRunId, task.childRunId]]),
+    ...['childRunId', 'latestTerminalRunId'].filter((key) => task?.[key] != null)
+      .map((key) => [task[key] === nr.childRunId, task[key]]),
     [runRows.length === 1, Array.isArray(runs) && nonempty(nr.childRunId) ? runRows.length : undefined],
     [nr.taskId !== pool.sourceTaskId, nr.taskId], [nr.childThreadId !== pool.sourceChildThreadId, nr.childThreadId]],
   { nativeResponse: nr, sourceTaskId: pool.sourceTaskId, sourceChildThreadId: pool.sourceChildThreadId });
   // All four sources agree on every populated binding; absent ones fall back to the configured reads.
   const receipt = fleet ? r.fleetReceipt : undefined;
   const receiptRuns = receipt?.thread?.value?.recentRuns;
+  const receiptRows = Array.isArray(receiptRuns) ? receiptRuns.filter((v) => v?.runId === nr.childRunId) : [];
   const sources = [['task', task], ...runRows.map((row) => ['recentRun', row]), ['receiptStatus', receipt?.status?.value],
-    ['receiptThread', receipt?.thread?.value?.thread],
-    ...(Array.isArray(receiptRuns) ? receiptRuns.filter((v) => v?.runId === nr.childRunId) : [])
-      .map((row) => ['receiptRun', row])];
+    ['receiptThread', receipt?.thread?.value?.thread], ...receiptRows.map((row) => ['receiptRun', row])];
   const conflicts = [];
   const absent = [];
   for (const [field, expected] of [['providerInstanceId', 'claudeAgent'], ['model', role.model], ['executedModel', role.model]]) {
@@ -855,13 +887,14 @@ function submissionTerms(c) {
   // Timely first send: the native requestedAt (never startedAt) within [nativeFailureMs, firstSendDeadlineMs].
   const nfm = pool.nativeFailureMs;
   const fsd = pool.firstSendDeadlineMs;
-  // Every populated clock representation must parse and agree; one never masks another.
-  const clocks = ['requestedAtMs', 'requestedAt'].filter((k) => run?.[k] != null).map((k) => epochMs(run[k]));
-  const requestedAtMs = !clocks.length ? undefined
-    : clocks.every((v) => v !== undefined) && new Set(clocks).size === 1 ? clocks[0] : null;
+  // One joined run: every populated clock alias on the top-level and receipt rows parses and agrees.
+  const joined = [run, ...receiptRows].filter(Boolean);
+  const requestedAtMs = agreedClock(joined, REQUEST_CLOCKS);
+  const startedAtMs = agreedClock(joined, START_CLOCKS);
   add('first-send-deadline', [[time(nfm) && fsd === nfm + HOUR_MS, fsd ?? null],
-    [requestedAtMs !== null && requestedAtMs >= nfm && requestedAtMs <= fsd, requestedAtMs]],
-  { nativeFailureMs: nfm, firstSendDeadlineMs: fsd, requestedAtMs: requestedAtMs ?? null });
+    [requestedAtMs !== null && requestedAtMs >= nfm && requestedAtMs <= fsd, requestedAtMs],
+    [startedAtMs !== null, startedAtMs ?? 'absent']],
+  { nativeFailureMs: nfm, firstSendDeadlineMs: fsd, requestedAtMs: requestedAtMs ?? null, startedAtMs: startedAtMs ?? null });
   if (!fleet) return terms;
   const nd = fleet.failover.serverVersion;
   add('version-parity', [[t3 === nd, seenOf(nd, t3)], [t3 === pool.serverVersion, seenOf(pool.serverVersion, t3)]],
@@ -872,12 +905,16 @@ function submissionTerms(c) {
     return terms;
   }
   const terminalRun = receipt?.terminal?.value?.runId;
+  // Every populated run ID on the receipt's status and submission names the submitted successor run.
+  const receiptRunIds = [['status', receipt?.status?.value], ['submission', receipt?.submission]]
+    .flatMap(([name, value]) => ['childRunId', 'latestTerminalRunId'].filter((key) => value?.[key] != null)
+      .map((key) => [value[key] === nr.childRunId, `${name}.${key}=${value[key]}`]));
   add('promotion', [[attempt?.key === pool.successorKey, attempt?.key],
     [attempt?.clientRequestId === sub?.clientRequestId, attempt?.clientRequestId],
     [attempt?.origin?.taskId === nr.taskId, attempt?.origin?.taskId],
     [receipt?.submission?.childThreadId === nr.childThreadId, receipt?.submission?.childThreadId],
     [receipt?.thread?.value?.thread?.latestRunId === nr.childRunId, receipt?.thread?.value?.thread?.latestRunId],
-    [terminalRun === nr.childRunId, terminalRun],
+    [terminalRun === nr.childRunId, terminalRun], ...receiptRunIds,
     [receipt?.recommendationJSON === fleet.recommendationJSON,
       receipt?.recommendationJSON === undefined ? undefined : sha256(String(receipt.recommendationJSON))]],
   { key: attempt?.key, taskId: attempt?.origin?.taskId, childRunId: nr.childRunId });
