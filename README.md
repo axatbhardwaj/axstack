@@ -113,7 +113,9 @@ conditional research, specialist authorship and review by a different provider t
   The Coordinator never runs `claude-opus-5-5` on `antigravity`. On an explicit
   user grant it launches one Tier-1 Stream Driver per stream; Stream Drivers bind
   `claudeAgent` with `claude-opus-5-5` at high or medium and delegate Tier-2
-  workers. Tiers exchange data-only `AXSTACK-MSG v1` messages. See
+  workers, which report through native task handback. The Coordinator and its
+  Stream Drivers exchange queued `AXSTACK-MSG v1` messages that carry data only.
+  Tier-2 workers never send `AXSTACK-MSG v1`. See
   [Coordinator tiers](docs/concepts.md#coordinator-tiers).
 - Peer PRs receive two independent reviews on the first review and one reviewer
   on follow-ups. Authored changes receive a reviewer
