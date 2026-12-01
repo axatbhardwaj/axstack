@@ -84,11 +84,8 @@ For `launch`, `selected` binds host/environment/project, exact destination catal
 digest, snapshot, model/options/mode and evidence. `launch` carries native destination,
 `delegatedFrom:{environmentId,threadId,title}`, clientRequestId, title and an
 acceptance-only message with task/scope/authority/routed marker/grant citation.
-Use `dispatch-plan --kind launch --recommendation <plan.json> --fleet-input
-<input.json> --now <same-time> --config-digest <same-pin>` plus role snapshot and
-selected raw catalog and `--role axstack-owner` (or the run's accepted driver role
-with the same exact pins); it replays and checks the complete intake plan before binding
-the role model/options. Never copy plan evidence fields to native launch arguments.
+Bind it with `dispatch-plan --kind launch` under [Fleet dispatch](fleet-dispatch.md#observe-and-plan-once)
+step 5, which replays the complete intake plan before binding role model/options.
 
 `dispatch-plan --verify` preserves T1's `{thread,task?}` native-read shape. For
 intake launches also save `recentRuns` from the same `t3_thread_read` and the
@@ -244,7 +241,6 @@ hosts conflict. Update the existing pending record when T3 returns a task ID;
 remove failed/not-submitted selections, retain ambiguous submissions until
 reconciled. An unknown inventory contributes no stale counts; known pending
 records still count. Counts report inventory status/time and pending provenance.
-These are observations, never reservations or predicted resource costs.
 
 ### Native inventory and live evidence (C3a)
 
@@ -260,7 +256,7 @@ T3 0.1.5 and 0.1.13 native provider mode omissions require the documented caller
 authority evidence, never synthesized catalog fields.
 The same reference defines terminal receipt validation and its supplied-evidence
 limitation. Live drivers require these observed facts, not synthetic caller claims.
-Legacy normalized input remains unchanged. Remote coordinator remains disabled.
+Legacy normalized input remains unchanged.
 
 ## Bounded collection (C2)
 
