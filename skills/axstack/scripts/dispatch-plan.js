@@ -1,5 +1,6 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { agreedClock, inspectFleetReceipt, projectedTitle, REQUEST_CLOCKS, START_CLOCKS } from './fleet-receipt.js';
+import { agreedClock, COMPAT_LOCAL_VERSIONS, inspectFleetReceipt, projectedTitle, REQUEST_CLOCKS, START_CLOCKS }
+  from './fleet-receipt.js';
 import { bindFleet } from './fleet-dispatch.js';
 import { canonical, record, time } from './fleet-config.js';
 import { inside, isArtifact, normalizePath, overlaps } from './fleet-scope.js';
@@ -180,8 +181,8 @@ Split --verify (no plan) checks admission identity and catalog digest, submissio
 any populated provider label must be claude/claudeAgent;
 absent falls back to configured model and effort; duplicate run rows hold), one joined successor
 run (every populated requestedAt/requestedAtMs and startedAt/startedAtMs on the top-level and
-receipt rows agrees; every populated childRunId/latestTerminalRunId names it), the expected title (0.1.5 local-artifact
-projection only), and native requestedAt within [nativeFailureMs, firstSendDeadlineMs], even
+receipt rows agrees; every populated childRunId/latestTerminalRunId names it), the expected title (72-unit
+projection only for 0.1.5/0.1.13 local-artifact or 0.1.13 repo), and native requestedAt within [nativeFailureMs, firstSendDeadlineMs], even
 when verified later. Local-artifact verification replays the recommendation at its evaluatedAt
 (not after --now), binds selected, native destination and pool T3 versions, and joins
 fleetAttempt/fleetReceipt before promotion; without a receipt it is config-only.
@@ -981,8 +982,9 @@ function submissionTerms(c) {
     executedModel: absent.includes('executedModel') ? 'absent' : role.model,
     fallback: absent.length ? 'configured thread/task model and effort' : null } });
   const t3 = fleet?.recommendation.selected?.versions?.t3;
-  const projected = Boolean(fleet) && pool.serverVersion === '0.1.5' && t3 === '0.1.5'
-    && projectedTitle(pool.expectedTitle, thread.title);
+  // Observed local children clip titles: 0.1.5/0.1.13 artifacts at version parity, 0.1.13 repo; else exact.
+  const projected = (fleet ? COMPAT_LOCAL_VERSIONS.includes(pool.serverVersion) && t3 === pool.serverVersion
+    : pool.serverVersion === '0.1.13') && projectedTitle(pool.expectedTitle, thread.title);
   add('submission-title', [[nonempty(pool.expectedTitle) && (thread.title === pool.expectedTitle || projected), thread.title]],
     { expectedTitle: pool.expectedTitle, title: thread.title, projected });
   // Timely first send: the native requestedAt (never startedAt) within [nativeFailureMs, firstSendDeadlineMs].
