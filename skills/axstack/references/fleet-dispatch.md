@@ -137,10 +137,10 @@ Engineering/code review and remote routes retain their existing rules.
    access there. Authentication occurs on that session host; copy no credentials.
    Discovery is not proof that the provider executes. Unknown catalog, project,
    mode, options, access, link or required session excludes that destination.
-3. Keep the model/effort/provider pins from the run; do not re-resolve to another
-   model when quota/auth/timeout fails. Unreturned effective fields must stay unknown. Catalog runtimeModes advertise
-   provider restrictions; they do not prove effective access. Settings readback must use native task status and thread reads, preserving
-   only the fields actually returned. A worker assertion is not native readback.
+3. Keep the run's model/effort/provider pins without re-resolving on quota, auth or
+   timeout failure. Unreturned effective fields must stay unknown. Catalog
+   runtimeModes advertise restrictions, not effective access.
+   Settings readback uses native task status and thread reads; worker assertions are not readback.
 4. Normalize current driver assignments and the pending batch as below. Sample
    telemetry with C2's bounded command, then recompute C1 for an explicitly
    scoped legacy route using the collector time and current exclusions. Preserve the full
