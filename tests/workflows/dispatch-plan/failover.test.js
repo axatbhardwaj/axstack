@@ -1,6 +1,6 @@
 // FLV-1.1/2/3/4 repo admission and TIR-2 coordinator guard over the live io 0.1.13 captures.
 import { expect, test } from 'bun:test';
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import * as dispatchPlan from '../../../skills/axstack/scripts/dispatch-plan.js';
 import { invoke } from './fixtures.js';
 import { HOUR, IO_ENVIRONMENT_SHA256, IO_READBACK_SHA256, ioEnvironmentText, ioReadbackText, MODEL, OPT_SUCC,
@@ -432,3 +432,116 @@ test.each(['axstack-stream-driver', 'axstack-stream-driver-medium'])(
         'tier-coordinator-no-failover');
     }
   });
+
+// Round-2 repairs: every populated primary run fact binds Antigravity (H1), the native terminal result
+// names the submitted run (M1), and disjointness resolves both sides (M3).
+const allPass = (facts) => {
+  const result = evaluate(facts, { quotaSignatures: SIGNATURES });
+  expect(result.terms.filter((t) => t.state !== 'pass')).toEqual([]);
+  expect(result.target).toBeDefined();
+};
+test.each([
+  ['providerInstanceId claudeAgent', { providerInstanceId: 'claudeAgent' }],
+  ['provider label claude', { provider: 'claude' }],
+  ['another model', { model: 'claude-opus-5-5' }],
+  ['another executedModel', { executedModel: 'claude-opus-5-5' }],
+])('a matched primary run row with %s fails exhaustion-binding', (_, change) => {
+  const f = repoFailover();
+  Object.assign(primaryRun(f)[0], change);
+  expect(state(f.facts(), 'exhaustion-binding')).toBe('fail');
+  noTarget(f.facts());
+});
+
+test('a matched primary run row populating the Antigravity binding keeps all ten terms', () => {
+  const f = repoFailover();
+  Object.assign(primaryRun(f)[0], { providerInstanceId: 'antigravity', provider: 'antigravity', model: MODEL,
+    executedModel: MODEL });
+  allPass(f.facts());
+});
+
+test('any primary recentRuns row on claudeAgent fails single-hop', () => {
+  const f = repoFailover();
+  primaryRun(f).push({ runId: 'run-a0', ordinal: 0, status: 'failed', providerInstanceId: 'claudeAgent' });
+  expect(state(f.facts(), 'single-hop')).toBe('fail');
+  noTarget(f.facts());
+});
+
+const primaryTask = (f) => f.e.failedAttempt.taskStatus;
+test.each([
+  ['a completed latest terminal status for the submitted run', (f) => { Object.assign(primaryTask(f), { latestTerminalRunId: 'run-a1', latestTerminalStatus: 'completed' }); }],
+  ['a completed latest terminal status without a run ID', (f) => { primaryTask(f).latestTerminalStatus = 'completed'; }],
+  ['a later completed run on the primary thread', (f) => {
+    Object.assign(primaryTask(f), { latestTerminalRunId: 'run-other', latestTerminalStatus: 'completed' });
+    primaryThread(f).latestRunId = 'run-other';
+    primaryRun(f).unshift({ ...primaryRun(f)[0], runId: 'run-other', ordinal: 2, status: 'completed' });
+  }],
+  ['a latest terminal run other than the submitted run', (f) => { Object.assign(primaryTask(f), { latestTerminalRunId: 'run-other', latestTerminalStatus: 'failed' }); }],
+  ['a primary thread whose latest run is another run', (f) => { primaryThread(f).latestRunId = 'run-other'; }],
+])('exhaustion-attempt fails on %s', (_, change) => {
+  const f = repoFailover();
+  change(f);
+  expect(state(f.facts(), 'exhaustion-attempt')).toBe('fail');
+  noTarget(f.facts());
+});
+
+test('task-level error and time are never attributed to an older run', () => {
+  const f = repoFailover();
+  Object.assign(primaryTask(f), { latestTerminalRunId: 'run-other', latestTerminalStatus: 'failed' });
+  expect(state(f.facts(), 'exhaustion-class')).toBe('unknown');
+  delete primaryRun(f)[0].completedAt;
+  expect(state(f.facts(), 'exhaustion-fresh')).toBe('unknown');
+});
+
+test('a failed latest terminal result for the submitted run keeps the task-only failure time', () => {
+  const f = repoFailover();
+  Object.assign(primaryTask(f), { latestTerminalRunId: 'run-a1', latestTerminalStatus: 'failed' });
+  primaryThread(f).latestRunId = 'run-a1';
+  delete primaryRun(f)[0].completedAt;
+  allPass(f.facts());
+});
+
+test.each([
+  ['a conflicting thread-config option map', [{ id: 'thought_level', value: 'low' }], 'fail'],
+  ['a thread-config option map with an extra fastMode', [{ id: 'thought_level', value: 'high' }, { id: 'fastMode', value: false }], 'fail'],
+  ['a matching thread-config option map', [{ id: 'thought_level', value: 'high' }], 'pass'],
+])('exhaustion-binding on %s', (_, options, expected) => {
+  const f = repoFailover();
+  f.e.failedAttempt.threadConfig.result.modelSelection.options = options;
+  expect(state(f.facts(), 'exhaustion-binding')).toBe(expected);
+});
+
+test('a prior repo evidence entry linked to the empty successor root fails disjointness', () => {
+  const f = repoFailover();
+  rmdirSync(f.e.failedAttempt.evidenceRoot);
+  mkdirSync(f.e.nextEvidenceRoot);
+  symlinkSync(f.e.nextEvidenceRoot, f.e.failedAttempt.evidenceRoot);
+  expect(state(f.facts(), 'artifact-isolation')).toBe('fail');
+  noTarget(f.facts());
+});
+
+test('a prior lineage root linked into the successor root fails disjointness', () => {
+  const f = repoFailover();
+  const sk = f.sk.replace(/a2$/, 'a3');
+  Object.assign(f.e, { successorKey: sk, expectedTitle: `Research: ${sk}`, nextEvidenceRoot: `${f.orer}/failover-${sha(sk)}` });
+  f.e.attempts.unshift({ attemptId: 'a0', taskId: 'task-a0', providerInstanceId: 'antigravity', model: MODEL,
+    status: 'failed', evidenceRoot: `${f.orer}/a0` });
+  allPass(f.facts());
+  mkdirSync(f.e.nextEvidenceRoot);
+  symlinkSync(f.e.nextEvidenceRoot, `${f.orer}/a0`);
+  expect(state(f.facts(), 'artifact-isolation')).toBe('fail');
+});
+
+test('a prior root under a linked ancestor that resolves inside the successor root fails disjointness', () => {
+  const f = repoFailover();
+  mkdirSync(f.e.nextEvidenceRoot);
+  symlinkSync(f.e.nextEvidenceRoot, `${f.orer}/alias`);
+  const root = `${f.orer}/alias/a1`;
+  f.ar.ownedEvidenceRoot = f.e.failedAttempt.evidenceRoot = f.e.attempts[0].evidenceRoot = root;
+  expect(state(f.facts(), 'artifact-isolation')).toBe('fail');
+});
+
+test('an absent prior root keeps canonical disjointness', () => {
+  const f = repoFailover();
+  rmdirSync(f.e.failedAttempt.evidenceRoot);
+  allPass(f.facts());
+});
