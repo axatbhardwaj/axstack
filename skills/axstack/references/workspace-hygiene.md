@@ -158,12 +158,10 @@ Record the bundle path, bundle SHA-256, and salvage commit SHA in the receipt be
 A failed bundle verify holds the worktree.
 Never salvage an open-PR author worktree before merge or closure.
 Pre-PR failed exception: an enrolled author that failed before any PR can lose
-only its worktree. First validate read-only: exact enrollment identity; the latest
-bound terminal run or a qualified `unsubmitted-turn` proof with its retired turn;
-a compatible `nativeStatus`/`outcome`/`finalMarker` (`axstack-failed` needs
-`completed` with `AXSTACK-FAILED`, `native-failure` a non-completed status);
-`noPendingWork:true`; `noPr:true`; and `zero-edits`, or `salvaged` with
-`salvageBundleSha256`. Then run exact `git worktree remove <path>` without force
+only its worktree. First validate read-only every `--pre-pr-failed-receipt` term
+in `scope-claim.js --help` except `worktreeRemoved`: enrollment and terminal
+identity, outcome, `noPendingWork:true`, `noPr:true` and disposition.
+Then run exact `git worktree remove <path>` without force
 and read back absence in `git worktree list --porcelain`. Only then add
 `worktreeRemoved:true` and run `scope-claim.js release --drop-author-checkout
 <path> --drop-reason pre-pr-failed --attempt-key <k> --thread-id <tid>
