@@ -86,25 +86,38 @@ for one Stream Driver per stream; it never launches one spontaneously.
 Tier-1 Stream Drivers bind `claudeAgent` with `claude-opus-5-5` at high or medium.
 Each owns its stream's PR, branch, worktree, watch and run record.
 Tier-2 workers, reviewers and advisers start through `delegate_task`.
-They never launch a Driver.
+Tier-2 workers never launch a Driver.
 
-Tiers exchange queued `AXSTACK-MSG v1` messages that carry data only; a message
-never grants authority, launches work or mutates state.
-Before writing, a Driver claims its scope with `scope-claim` and runs the
-two-turn author fence before each author writes.
+The Coordinator and its Stream Drivers, plus verified sibling Drivers where the
+protocol allows, exchange queued `AXSTACK-MSG v1` messages that carry data only;
+a message never grants authority, launches work or mutates state.
+Tier-2 workers never send `AXSTACK-MSG v1`; they report back through native task handback.
+
+The Coordinator acquires the stream's scope claim with `scope-claim` before
+launching its Stream Driver, and binds it before sending proceed.
+The Stream Driver checks the bound claim and expands it before any write, child or PR.
+Each author then runs the two-turn author fence: first, the author proves its
+checkout in a read-only turn without writes.
+The Driver enrolls that checkout, then authorizes and binds the write turn.
+Finally, the author checks its own run and scope before editing.
 While a stream is unsettled, the Coordinator keeps one 60-minute backstop
 schedule that checks only for orphaned Drivers; queued handbacks remain the
 primary wake, and an orphan becomes a user hold without relaunch.
 
 ## Provider bindings
 
-Claude binds to T3 instance `claudeAgent`; Codex binds to `codex`.
+Claude binds to T3 instance `claudeAgent`, apart from the planned Wave 2 seats
+below; Codex binds to `codex`.
 Neon binds to `antigravity` with the plain `gemini-4-neon` model and an explicit
 `thought_level` of `medium` or `high`; no other Google model is eligible.
 Cross-provider independence compares model families: a Claude model is the
 Claude family on `claudeAgent` or `antigravity`.
-A usage-limited instance holds the work without failover. Wave 1 (v0.92.0)
-ships the failover check with an empty quota-signature list, so Antigravity
-quota exhaustion holds, and Wave 2 (planned v0.93.0) adds one-hop quota failover
-to `claudeAgent` for the four Antigravity Claude seats after live checks pass.
+A usage-limited instance holds the work without failover, except under the
+gated Wave 2 quota rule below.
+In Wave 1 (v0.92.0), every Claude seat stays on `claudeAgent` and the production
+quota-signature list is empty, so every quota failure holds without failover.
+Planned Wave 2 (v0.93.0) applies only after live checks pass and iobox completes
+Antigravity sign-in: the three mixed Research roles and the explainer then move to
+Antigravity Claude, with one-hop failover to `claudeAgent` on recognized quota exhaustion only.
+Auth, timeout and refusal failures still hold.
 See [Provider bindings](../skills/axstack/references/t3-runtime.md#preflight-and-binding).
