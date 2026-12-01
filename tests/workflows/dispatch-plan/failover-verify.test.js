@@ -340,3 +340,29 @@ test('a repo top-level task whose latest terminal run is another run holds', () 
   s.reads.task.latestTerminalRunId = 'run-other';
   holds(s.verify(), 'submission-identity: fail');
 });
+
+// Round-4 repair (R3-M1 successor mirror): thread execution and provider labels on every successor source.
+test.each([
+  ['a successor run row provider label antigravity', (_f, s) => { s.reads.recentRuns[0].provider = 'antigravity'; }],
+  ['a successor thread executedModel on another model', (_f, s) => { s.reads.thread.executedModel = 'claude-opus-5-5'; }],
+  ['a successor task provider label antigravity', (_f, s) => { s.reads.task.provider = 'antigravity'; }],
+])('repo split verification holds on %s', (_, change) => {
+  const f = repoFailover();
+  const s = f.successor(evaluate);
+  change(f, s);
+  holds(s.verify());
+});
+
+test('a receipt run row provider label antigravity holds local-artifact promotion', () => {
+  const f = artifactFailover();
+  const s = f.successor(evaluate);
+  receiptRun(s).provider = 'antigravity';
+  holds(s.verify(), 'executed-model: fail');
+});
+
+test.each(['claude', 'claudeAgent'])('a successor run row provider label %s still matches', (label) => {
+  const f = repoFailover();
+  const s = f.successor(evaluate);
+  s.reads.recentRuns[0].provider = label;
+  matched(s.verify());
+});
