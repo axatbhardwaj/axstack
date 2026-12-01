@@ -43,6 +43,11 @@ A usage-limited instance must hold the work without failover.
 The sole exception: a role with `failover:"claude"` retries once on claudeAgent
 only when `dispatch-plan.js --pool failover` passes and its first send lands by
 `pool.firstSendDeadlineMs`. Auth, timeout and refusal failures never fail over.
+The successor takes `pool.successorKey` as key and `clientRequestId`,
+`pool.expectedTitle` as title and `pool.nextEvidenceRoot` for brief, ledger,
+writes, receipt, cleanup and recovery. Promote it only after
+`dispatch-plan.js --verify --failover-receipt --submission` passes with native
+`requestedAt` by the deadline. Empty production `quotaSignatures` hold.
 
 For plan generation, run
 `scripts/dispatch-plan.js --role <id> --roles <roles.json> --capabilities <saved.json> --kind task|launch`
@@ -120,9 +125,7 @@ invalid project request. A routing failure holds that route and its dependent
 work, rather than the whole authorized run.
 
 Record the logical coordinator link separately from native parentThreadId,
-including when null. The Coordinator remains the logical role when T3 records project Drivers as
-separate top-level threads with null parentThreadId; native ancestry does not
-change the recorded coordination ownership. For each driver, record its
+including when null. Null native ancestry never changes recorded coordination ownership. For each driver, record its
 exact link, project, worktree, scope, owner and record pointer. Record acceptance
 and completion handbacks, dependencies, held state and resume condition. An
 acceptance handback binds the driver identity to accepted scope and authority;
@@ -130,26 +133,22 @@ completion handbacks carry exact revisions and verified receipt pointers under
 [Lifecycle](lifecycle.md#receipts-bind-each-decision-to-evidence). Reconcile native
 state before advancing dependencies, rather than accepting a message alone.
 
-Each driver owns its own PR mutations and watches and is the sole writer of its
+Each driver owns its own PR mutations, merges and watches and is the sole writer of its
 own run record. The Coordinator owns aggregate coordination and its aggregate record,
 using driver handbacks rather than editing their records or taking over their PRs.
 Never allow competing writers for a candidate or record across drivers.
 Existing author exclusivity and accepted-transfer rules still apply.
 
 This is an optional coordination shape: single-driver runs remain unchanged.
-The Coordinator has no preset role; Stream Drivers bind `axstack-stream-driver`
-or its `-medium` variant. Existing model,
-permission and remote-author restrictions remain in force, with no substitution
-or remote-author enablement. T3 owns coordination threads and runs.
+The Coordinator has no default model role in presets. Existing model,
+permission and remote-author restrictions still apply, without substitution. T3 owns coordination threads and runs.
 
 ### Coordinator streams
 
-Three tiers apply: a Tier-0 Coordinator, one Tier-1 Stream Driver per stream
-and Tier-2 Workers. A Neon Coordinator calls T3 tools through
-`$T3_ACP_MCP_NODE acp-mcp-call`.
-Before its first launch the Coordinator checks its own binding with
-`t3_thread_configure({threadId:<self>})` and accepts only
-`antigravity`/`gemini-4-neon` at `thought_level` high or
+Tiers: Tier-0 Coordinator, one Tier-1 Stream Driver per stream, Tier-2 Workers.
+A Neon Coordinator reaches T3 tools via `$T3_ACP_MCP_NODE acp-mcp-call`.
+Before its first launch the Coordinator reads `t3_thread_configure({threadId:<self>})`
+and accepts only `antigravity`/`gemini-4-neon` at `thought_level` high or
 `claudeAgent`/`claude-opus-5-5` at effort high.
 When that read omits `options`, use the model default from
 `orchestrator_capabilities()`; a missing or lower effort holds.
@@ -157,42 +156,49 @@ An `antigravity`/`claude-opus-5-5` Coordinator is never accepted.
 The Coordinator never runs authors, execution investigators, diligence,
 reviewers or PR watches; it delegates only closed report-only triage seats.
 
-Its `## Stream ledger` lives in `progress.md`, under
-`<git-common-dir>/axstack/runs/<run>/` for one repository or
-`~/.local/state/axstack/coordinator-runs/<coordinatorThreadId>/` across
-repositories (outside `~/.t3/`, retired on settle). Ledger columns are
-`streamKey` (`^[a-z0-9-]{1,22}$`, unique), `grantGen`, `driverRole`,
-`displayTitle`, `userGrantRef`, `claimId`, `driverThreadId`, `driverLink`,
-`projectId`, `baseRef/worktree`, `scopeRef`, `recordRef`, `lastMessageId`,
-`state` (`launching|accepted|active|blocked|done|settled|orphaned`) and `hold`.
+Its `## Stream ledger` lives in `progress.md` under `<git-common-dir>/axstack/runs/<run>/`,
+or `~/.local/state/axstack/coordinator-runs/<coordinatorThreadId>/` across
+repositories (outside `~/.t3/`, retired on settle). Its columns are the
+`envelope.js` header: unique streamKey (`^[a-z0-9-]{1,22}$`) through state
+(`launching|accepted|active|blocked|done|settled|orphaned`) and hold.
 Change rows only with `envelope.js ledger-apply` after `envelope.js advance`,
 under the dirfd flock compare-and-swap.
+After each advance or restart, drain unapplied `pendingEffects` per stream by
+ascending `effectSeq`: `ledger-apply` the exact saved tuple, reread `progress.md`, then advance `ack`.
+Advance `send` before dispatch with the envelope ID as `clientRequestId`, then
+`sent`; retries reuse that ID. A Driver keeps `msg-state.json` beside `progress.md`,
+enrolls the Coordinator from positive native identity and siblings from a verified
+Coordinator notice plus `t3_thread_read`, and removes peers on settle.
 
 Each user grant authorizes exactly one Driver launch for one stream; the
 Coordinator makes zero spontaneous launches. Drivers and Workers never launch a Driver.
-Admission picks `axstack-stream-driver` (high, default) or
-`axstack-stream-driver-medium` for a routine one-PR, docs or chore stream,
-reconciles ledger, records, PRs and threads, runs `scope-claim.js anchor`,
-pins the base commit for a worktree stream and runs `scope-claim.js acquire` before launch.
-Release a claim explicitly with `scope-claim.js release`, adding `--stale` only
-after reconciliation. Claims are never released automatically.
+Admission picks `axstack-stream-driver` (high, default) or `-medium` for a routine
+one-PR, docs or chore stream, reconciles ledger, records, PRs and threads, runs
+`scope-claim.js anchor`, pins a worktree stream's base SHA and runs
+`scope-claim.js acquire` before launch. Release only via `scope-claim.js release`,
+with `--stale` after reconciliation. Claims are never released automatically.
 
 Launch only on the Coordinator's host with
 `dispatch-plan.js --caller coordinator --role <driverRole> --kind launch`, then
-`t3_thread_launch` with `generateTitle:false`, title `Driver: <streamKey>` and
-`clientRequestId` `stream:<coordinatorThreadId>:<streamKey>:g<N>`; a retry reuses
-`g<N>` and a later grant takes a fresh `streamKey`.
-The Driver's first run only checks its sole ownership and replies
-`AXSTACK-ACCEPT <streamKey> <driverThreadId>`.
-The Coordinator then reads the checkout head and wrapped
-`t3_thread_configure({threadId:<driverThreadId>})`, passes
-`dispatch-plan.js --verify --launch-context`, runs `scope-claim.js bind` and sends
-one idempotent `AXSTACK-PROCEED <streamKey> <driverThreadId> g<N> <claimId> <generation>`
-with `clientRequestId` `proceed:<coordinatorThreadId>:<driverThreadId>:<streamKey>:g<N>`.
+`t3_thread_launch` with `projectId`, `workspaceStrategy`, `delegatedFrom`,
+`generateTitle:false`, title `Driver: <streamKey>`, `clientRequestId`
+`stream:<coordinatorThreadId>:<streamKey>:g<N>` and, for a worktree, the pinned SHA
+as `baseRef` with `startFromOrigin:false`; retries reuse `g<N>`, a later grant takes
+a new `streamKey`, and the receipt is persisted.
+The Driver's first run only reads its parent provenance, checks its sole ownership,
+replies `AXSTACK-ACCEPT <streamKey> <driverThreadId>` and waits.
+The Coordinator then reads the checkout head, a root stream's `projectWorkspaceRoot`
+(`t3_project_read`) and wrapped `t3_thread_configure({threadId:<driverThreadId>})`,
+passes `dispatch-plan.js --verify --launch-context`, runs `scope-claim.js bind`, then
+sends and persists one idempotent `AXSTACK-PROCEED <streamKey> <driverThreadId> g<N> <claimId> <generation>`
+(`clientRequestId` `proceed:<coordinatorThreadId>:<driverThreadId>:<streamKey>:g<N>`).
 A lost or ambiguous send keeps the claim and reconciles through `t3_thread_list`
-and `t3_thread_read` before any resend.
-On first start the Driver checks the proceed sender, realpath, branch, HEAD and
-`scope-claim.js check --initial-start`; a resume omits `--initial-start` and `--head`.
+and `t3_thread_read` before any resend; `release --pre-accept` needs independent
+non-submission evidence or an accepted first-run handback.
+On first start the Driver binds the whole proceed wire to its stream, thread,
+grant, claim and generation, checks native sender, realpath, branch, HEAD and
+`scope-claim.js check --initial-start`, then saves `startCheckComplete`.
+Only after that does a resume omit `--initial-start` and `--head`.
 The Driver expands its claim before any write, child or PR.
 
 AXSTACK-MSG v1 envelopes from `envelope.js make` carry data only.
@@ -202,7 +208,6 @@ Messages never launch, mutate, approve or transfer work; a Driver can decline a
 non-user request by reply. Siblings escalate by `request` (dependency or info) or
 `blocker`; the Coordinator arbitrates with a reprioritize, pause, resume or
 dependency request, or asks the user.
-Each Driver keeps sole authority over its PRs, watches, merges and run record.
 
 Queued handbacks are the primary wake. While any stream is unsettled the
 Coordinator keeps one `schedule_task` orphan check (`every 60 min`,
@@ -211,8 +216,9 @@ Coordinator keeps one `schedule_task` orphan check (`every 60 min`,
 Each backstop wake reads the ledger, `t3_thread_read` (`activeRunId`,
 `pendingBackgroundTasks`, `blockedOnThreadWait`, `pendingRequestCount`), the
 `t3_pending_request` and `t3_queue` lists, `t3_thread_list(includeSubagents:true)`,
-unread handbacks, waiting-turn records, holds, watches and fallback Writers,
-rather than `hasPendingChildRuns`. Missing or incomplete reads stay unknown.
+records and holds, rather than `hasPendingChildRuns`. Missing or incomplete reads stay unknown.
+A queued or held send, pending request, live descendant, armed watch, unread
+handback, waiting-turn wake or recorded fallback Writer wake is a wait.
 A Driver is orphaned only when active or blocked, idle, and ended without a wait
 or handback. An orphan becomes a user hold with zero automatic relaunches.
 
@@ -341,9 +347,6 @@ Record both the key and complete display title; compare the exact complete title
 during recovery. Substring matches do not establish identity. Branch and task
 identity continue to use the original dispatch key. On title regeneration preserve
 explicit role-labelled dispatch keys and `Needs you:` notices unchanged.
-A quota failover successor uses `pool.successorKey` literally as its dispatch key
-and title key, and `pool.nextEvidenceRoot` as its evidence folder in the brief,
-ledger, writes, receipt, cleanup and recovery.
 Each dispatch binds the approved spec or small-change intent, brief, authority, role snapshot, base and candidate to its dispatch key.
 The prototype author dispatch binds to the deferred question and current draft
 revision in place of an approved identity; all other bindings remain required.
@@ -373,18 +376,25 @@ At dispatch, record taskId, childThreadId, worktreePath and encoded branch.
 T3 worktree isolation starts from the parent HEAD and ignores workspaceStrategy,
 so the delegated fresh child must perform step 1 in its own checkout before writing.
 
-Under a `scope-claim.js` claim, a fresh author runs a two-turn fence.
+Under a `scope-claim.js` claim a fresh author runs a two-turn fence.
 Turn 1 is read-only: it proves isolation, writes and switches nothing, and ends
 with exactly `AXSTACK-PROOF key=<k> checkout=<realpath> head=<H0>`.
-The Driver then enrolls that checkout with `scope-claim.js expand --add-author-checkout`,
-authorizes the turn, queues `write-go:<k>` through `t3_thread_send` with
-`mode:"queue"` and that `clientRequestId`, and binds the returned run.
+The Driver then enrolls that checkout (`scope-claim.js expand --add-author-checkout`),
+authorizes the turn, queues `write-go:<k>` via `t3_thread_send` with `mode:"queue"`
+and that `clientRequestId`, and binds the returned run.
 Turn 2 re-reads its own `activeRunId` with `t3_thread_read({threadId:<self>})`
 and passes `scope-claim.js check --pre-switch` before step 1, then `scope-claim.js check` before each edit.
-On `turn-run-unbound` it makes zero switches or edits and ends once with
-`AXSTACK-QUESTION key=<k> q=turn-run-unbound`, then with `AXSTACK-FAILED`.
-Repairs (`repair:<k>:<n>`) and answers (`answer:<k>:<n>`) are authorized, bound
-and checked the same way; a launched fallback author proves the same in its first run.
+A first `turn-run-unbound` makes zero switches or edits and ends with only
+`AXSTACK-QUESTION key=<k> q=turn-run-unbound`. The Driver binds that run, proves
+the checkout clean, authorizes and queues one `write-go:<k>:2` retry and binds its
+run. A second `turn-run-unbound` makes zero edits and ends with `AXSTACK-FAILED`.
+A launched fallback author starts on its encoded branch, skips step 1 and
+`--pre-switch`, and ends its first run with `AXSTACK-PROOF`; the Driver checks its
+native thread, run and worktree, enrolls and binds it, and each edit passes the
+normal `scope-claim.js check`.
+Repairs (`repair:<k>:<n>`) and answers (`answer:<k>:<n>`) are authorized before
+send, bound to their new run and checked at the candidate head. A missing or
+ambiguous run ID holds; reconcile sends by stable `clientRequestId`.
 
 Keep `t3_thread_launch` for top-level drivers; use `t3_thread_launch` as a rare
 author fallback only when worktree isolation is unavailable and record each use in the run record.
@@ -540,7 +550,7 @@ For delegated authors and launched fallback authors after accepted completion, i
 `t3_thread_organize` using `action: settle`, read back `settled: true` with `t3_thread_read`
 and record `settle: manual` under the [Settlement](workspace-hygiene.md#settlement) guards.
 For delegated authors and launched fallback authors, archive and guarded manual worktree removal wait for PR merge or close.
-Only the [pre-PR failed exception](workspace-hygiene.md#preserve-before-removal) frees an enrolled author's worktree earlier.
+Only the [pre-PR failed exception](workspace-hygiene.md#preserve-before-removal) frees one earlier.
 Never rely on automatic child cleanup.
 
 When the forge confirms a run PR merged or closed, in the same driver turn the
@@ -700,18 +710,9 @@ cannot route again. All workers inside that task dispatch locally on its host.
 C3a below is retained for explicitly scoped legacy use, not a per-dispatch
 requirement. The remote author coordinator stays disabled.
 
-An intake launch binds destination environment/project, full-access driver
-model/options, origin `delegatedFrom` including title, and one task-unique
-`clientRequestId` in its title. Its first run checks acceptance only and returns
-exactly `AXSTACK-ACCEPT` or `AXSTACK-HANDBACK <reason>`. The origin waits with
-`t3_thread_wait` and retains ownership until acceptance, then records the link,
-sends one idempotent `proceed` and stops. Follow native wait `next` for acceptance
-and proceed; active or unconfirmed waits hold. No launch means stay local;
-hand-back means continue locally without rerouting. For a lost reply retry once
-with the same key, then search every destination thread-list page with
-`includeSubagents:true`. One verified match is awaited. Doubt, multiple or zero
-matches, incomplete pages, mismatched readback, no started run or a silent first
-run holds the origin; never start a second driver while the first may exist.
+An intake launch, its acceptance-only first run, one idempotent `proceed` and
+lost-reply recovery follow [Fleet dispatch](fleet-dispatch.md#acceptance-ownership-and-outcomes);
+never start a second driver while the first may exist.
 
 Before dispatch, the driver must capture capability, project, settings and access
 through native forwarded APIs on the selected destination, following
@@ -736,13 +737,11 @@ actual destination for the latest run. Pending children or an unanswered questio
 prevent success even after a completed turn. Read the native pending-question list
 with `t3_pending_request` action `list` on that destination; the older
 `t3_pending_request_list` spelling above is not an advertised callable tool.
-A null local childThreadId, idle state, silence or old summary proves no completion.
 
 The remote author coordinator remains DISABLED: C3b's all-refs-unchanged pilot
 failed because of T3 checkpoint refs. Drivers must not enable or rerun the pilot
 under C3a. Direct remote worktree authors remain ineligible on T3 v0.1.5;
-local isolated authors remain the fallback even when overloaded. C4 personal
-policy/Haoshoku changes and C6 deployment/live acceptance remain later phases.
+local isolated authors remain the fallback even when overloaded.
 
 Remote nonwriters use native `delegate_task` with exact selected target.environmentId,
 projectId, providerInstanceId, model, target.options and runtimeMode. Remote reviewers
