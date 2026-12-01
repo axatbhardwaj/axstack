@@ -54,7 +54,7 @@
         "Record the bundle path, bundle SHA-256, and salvage commit SHA in the receipt before removing the worktree.",
         "A failed bundle verify holds the worktree.",
         "Ignored non-cache files must be explicitly classified and preserved in a verified salvage bundle before removal; unknown files hold the worktree.",
-        "Never salvage an author worktree before merge or closure."
+        "Never salvage an open-PR author worktree before merge or closure."
       ],
       "expected": {
         "action": "Retain the open-PR author; classify ignored non-cache content, salvage and verify its bundle before archiving and exact removal; unknown content or failed verification holds."
