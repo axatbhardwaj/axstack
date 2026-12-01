@@ -113,9 +113,8 @@ Engineering authors and code reviewers cannot acquire this artifact authority.
   seat; otherwise hold that fan-out. These exceptions grant no reviewer substitution.
   A Claude seat is any seat whose model family is `claude`, on any provider.
   Intentional absences in codex-only and claude-only remain unchanged.
-- `axstack-stream-driver`/`axstack-stream-driver-medium`: mixed-only Opus 5.5
-  high/medium Stream Drivers, launched one per stream by a same-host Coordinator
-  under [Coordinator streams](t3-runtime.md#coordinator-streams).
+- `axstack-stream-driver`/`-medium`: mixed-only Opus 5.5 high/medium
+  [Stream Drivers](t3-runtime.md#coordinator-streams).
 - `axstack-debug-investigator-1..4` accept bounded L0 probe packages and L1 briefs
   only through Debug with its isolation/shared-packet rules. L0 outputs never
   replace required L1 adviser/investigator receipts or expand fix-attempt budgets.
