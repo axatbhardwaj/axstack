@@ -34,7 +34,8 @@ An explicit named host (pilot) ignores `intakeSupport`, including malformed
 values; all other pre-launch, staffing and sole-driver checks still apply.
 Authority, destination checks, staffing and sole-driver ownership apply to both paths.
 Unreachable/failing pool hosts leave eligibility; one failure does not block
-the other pilots. No credential copying is authorized.
+the other pilots. Record iosatellite's actual provisioning and closed-lid proof
+separately from attended reachability. No credential copying is authorized.
 
 Retain exact facts-directory bytes (sample, links, projects and destination
 catalogs), config pin/time, plan, dispatch-plan output and native thread reads.
