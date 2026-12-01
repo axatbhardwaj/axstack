@@ -37,7 +37,6 @@ Check JSON `child.exitCode` and `child.signal`; helper exit 0 only means measure
 Record its JSON paths in the dispatch receipt; inspect declared roots with
 `plan --root <root>` and consult `--help` for effects and cleanup responsibilities.
 Evidence files still go to the private `<run>/evidence/<key>/` folder.
-Failover successors use `pool.nextEvidenceRoot`.
 
 Run each cleanup as a single command.
 Never use `rm -f` or chain cleanup commands.
@@ -159,12 +158,16 @@ Record the bundle path, bundle SHA-256, and salvage commit SHA in the receipt be
 A failed bundle verify holds the worktree.
 Never salvage an open-PR author worktree before merge or closure.
 Pre-PR failed exception: an enrolled author that failed before any PR can lose
-only its worktree. First validate every `--pre-pr-failed-receipt` term read-only:
-exact enrollment identity, latest bound terminal run or qualified `unsubmitted-turn`
-proof, `noPendingWork:true`, `noPr:true`, and `zero-edits` or `salvaged` with
-`salvageBundleSha256`. Then run exact `git worktree remove <path>`, read back
-absence in `git worktree list --porcelain`, and only then `scope-claim.js release
---drop-author-checkout <path> --drop-reason pre-pr-failed`. Never run `git worktree prune`.
+only its worktree. First validate read-only: exact enrollment identity; the latest
+bound terminal run or a qualified `unsubmitted-turn` proof with its retired turn;
+a compatible `nativeStatus`/`outcome`/`finalMarker` (`axstack-failed` needs
+`completed` with `AXSTACK-FAILED`, `native-failure` a non-completed status);
+`noPendingWork:true`; `noPr:true`; and `zero-edits`, or `salvaged` with
+`salvageBundleSha256`. Then run exact `git worktree remove <path>` without force
+and read back absence in `git worktree list --porcelain`. Only then add
+`worktreeRemoved:true` and run `scope-claim.js release --drop-author-checkout
+<path> --drop-reason pre-pr-failed --attempt-key <k> --thread-id <tid>
+--proof-run-id <prid> --pre-pr-failed-receipt <json>`. Never run `git worktree prune`.
 The thread stays intact; an un-enrolled failed Turn 1 holds its uncertain worktree.
 Submodule changes and content outside the worktree hold instead of being salvaged.
 Preserve ambiguous source or publication state. Recheck native owner, terminal
