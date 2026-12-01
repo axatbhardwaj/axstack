@@ -117,6 +117,60 @@ const LIVENESS_CONTROLS = [
   ['omitted values', () => {}],
 ];
 
+// PR #810 R1: the saved primary request is part of the submitted identity, so an invalid saved ID
+// never certifies attribution even when the native task echoes it or omits its own.
+const INVALID_REQUESTS = [
+  ['empty', () => ''],
+  ['null', () => null],
+  ['whitespace', () => '   '],
+  ['numeric', () => 7],
+  ['a foreign dispatch request', () => 'run-9:other-role:task-1:a1'],
+  ['the bare dispatch key', (f) => f.dk],
+  ['the successor key', (f) => f.e.successorKey],
+];
+const SAVED_REQUEST_CASES = INVALID_REQUESTS.flatMap(([label, value]) => [
+  [
+    `saved and native primary requests (${label})`,
+    (f) => {
+      f.ar.primaryClientRequestId = task(f).clientRequestId = value(f);
+    },
+  ],
+  [
+    `saved primary request (${label}) with an omitted native request`,
+    (f) => {
+      f.ar.primaryClientRequestId = value(f);
+    },
+  ],
+]);
+const UNKNOWN = {
+  'exhaustion-run': 'unknown',
+  'exhaustion-attempt': 'unknown',
+  'exhaustion-class': 'unknown',
+  'exhaustion-fresh': 'unknown',
+};
+
+for (const [scope, factory] of SCOPES) {
+  test.each(SAVED_REQUEST_CASES)(`${scope}: %s fail the run and never attribute the failure`, (_, change) => {
+    const f = fixture(factory);
+    change(f);
+    verdict(f, { 'exhaustion-run': 'fail', ...HOLD });
+  });
+
+  test(`${scope}: omitted saved and native primary requests hold run and attribution unknown`, () => {
+    const f = fixture(factory);
+    delete f.ar.primaryClientRequestId;
+    delete task(f).clientRequestId;
+    verdict(f, UNKNOWN);
+  });
+
+  test(`${scope}: a valid saved primary request with an omitted native request keeps all ten terms`, () => {
+    const f = fixture(factory);
+    delete task(f).clientRequestId;
+    expect(f.ar.primaryClientRequestId).toBe(`${f.dk}:a1`);
+    verdict(f, {}, true);
+  });
+}
+
 for (const [scope, factory] of SCOPES) {
   test.each(DESTINATION_CONFLICTS)(`${scope}: %s fails the run and never attributes the failure`, (_, change) => {
     const f = fixture(factory);
