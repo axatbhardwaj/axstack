@@ -138,13 +138,23 @@ test('absent executedModel falls back to the configured model and effort', () =>
   expect(report(out).terms.find((t) => t.code === 'executed-model').evidence.executedModel).toBe('absent');
 });
 
-test('a repo successor never uses the 0.1.5 72-character title projection', () => {
+// Live io U5(a/b): T3 0.1.13 clips local repo child titles; 0.1.5 and other versions stay exact.
+test.each([['0.1.5'], ['0.1.6'], ['0.1.14']])('a %s repo successor never uses the 72-character title projection', (version) => {
   const f = repoFailover();
   f.e.expectedTitle = `Research: ${f.sk} ${'x'.repeat(80)}`;
   const s = f.successor(evaluate);
   s.reads.thread.title = `${f.e.expectedTitle.slice(0, 69)}...`;
+  refreeze(s, (pool) => { pool.serverVersion = version; });
   holds(s.verify(), 'submission-title: fail');
-  refreeze(s, (pool) => { pool.serverVersion = '0.1.5'; });
+});
+
+test('a 0.1.13 repo successor accepts only the exact 72-character title projection', () => {
+  const f = repoFailover();
+  f.e.expectedTitle = `Research: ${f.sk} ${'x'.repeat(80)}`;
+  const s = f.successor(evaluate);
+  s.reads.thread.title = `${f.e.expectedTitle.slice(0, 69)}...`;
+  matched(s.verify());
+  s.reads.thread.title = `${f.e.expectedTitle.slice(0, 68)}...`;
   holds(s.verify(), 'submission-title: fail');
 });
 
@@ -193,6 +203,40 @@ test('a 0.1.5 local-artifact successor accepts the exact 72-character title proj
   matched(s.verify());
   s.reads.thread.title = `${f.e.expectedTitle.slice(0, 68)}...`;
   holds(s.verify(), 'submission-title: fail');
+});
+
+// Live io U5(c/d): T3 0.1.13 local-artifact children clip titles when selected, destination and pool agree.
+function artifact0113(version = '0.1.13') {
+  const f = artifactFailover();
+  f.input.origin.versions.t3 = f.input.nativeDestination.environment.value.serverVersion = version;
+  f.ar.serverVersion = version;
+  f.e.expectedTitle = `Research: ${f.sk} ${'x'.repeat(80)}`;
+  const s = f.successor(evaluate, { title: `${f.e.expectedTitle.slice(0, 69)}...` });
+  s.receipt.fleetAttempt.title = s.receipt.fleetReceipt.attempt.title = f.e.expectedTitle;
+  return { f, s };
+}
+
+test('a 0.1.13 local-artifact successor accepts the exact 72-character title projection', () => {
+  const { f, s } = artifact0113();
+  matched(s.verify());
+  s.reads.thread.title = `${f.e.expectedTitle.slice(0, 68)}...`;
+  holds(s.verify(), 'submission-title: fail');
+});
+
+test.each([
+  ['an unobserved T3 version', 'submission-title: fail', () => artifact0113('0.1.14').s.verify()],
+  ['a 0.1.5 pool beside a 0.1.13 selection', 'submission-title: fail', () => {
+    const { s } = artifact0113();
+    refreeze(s, (pool) => { pool.serverVersion = '0.1.5'; });
+    return s.verify();
+  }],
+  ['a 0.1.5 native destination beside a 0.1.13 selection', 'version-parity: fail', () => {
+    const { f, s } = artifact0113();
+    f.input.nativeDestination.environment.value.serverVersion = '0.1.5';
+    return s.verify();
+  }],
+])('a 0.1.13 local-artifact title projection holds on %s', (_, code, run) => {
+  holds(run(), code);
 });
 
 test.each([
