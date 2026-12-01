@@ -44,7 +44,7 @@ Engineering authors and code reviewers cannot acquire this artifact authority.
   chat Mermaid by default. The specialist can author these visuals when useful;
   it retains other visual authorship, including anatomy figures.
   Diagram authors follow [Mermaid](../../axstack-explain/references/mermaid.md).
-  Mixed and claude-only pin Opus 5.5 (`claude-opus-5-5`) medium exactly.
+  Opus 5.5 (`claude-opus-5-5`) medium: Antigravity with `failover: "claude"` in mixed, Claude in claude-only.
 - `axstack-explainer-review` always reviews every visual; `codex/sol` high in mixed.
   Consequential or complex driver-written prose keeps its review rule; every
   whiteboard defense is consequential, in chat too.
@@ -61,10 +61,9 @@ Engineering authors and code reviewers cannot acquire this artifact authority.
   `axstack-ui-verifier` (Sol high in mixed) drives run 1; the driver reconciles.
   `axstack-ui-verifier-sonnet` is intentionally absent in both single-provider presets,
   leaving dual-run verification unverified; record the absence without substitution.
-- `axstack-research-requirements`/
-  `axstack-research-code`/`axstack-research-web`/
-  `axstack-explore-execution`:
-  `claude/sonnet` high in mixed and medium in claude-only.
+- `axstack-research-requirements`/`axstack-research-code`/`axstack-research-web`:
+  `antigravity` `claude-sonnet-5-5` high with `failover: "claude"` in mixed.
+  `axstack-explore-execution`: `claude/sonnet` high in mixed; all four `claude/sonnet` medium in claude-only.
 - `axstack-research-web-neon`/`axstack-research-code-neon`/`axstack-explore-codebase-neon`:
   Neon medium in mixed, with `-high` variants for hard briefs.
   Single-provider presets never request mixed Opus or Neon seats.
