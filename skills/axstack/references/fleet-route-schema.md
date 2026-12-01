@@ -278,9 +278,8 @@ includes its ageMs at collectedAt.
 its complete `input` and explicit `evaluatedAt` replay through pure `recommend`.
 It replaces saved telemetry, validates all supplied C1 facts before networking,
 and uses the collector clock after collection. It neither refreshes route/project
-facts nor enables a route. Both commands require a run-pinned digest; config
-path defaults as above. They write stdout/stderr only. Sample reports are JSON
-with or without `--json`; this flag is accepted for interface consistency.
+facts nor enables a route. Both commands require a run-pinned digest, default the
+config path as above, write stdout/stderr only and print JSON with or without `--json`.
 
 The caller supplies a separate manifest, never private fleet defaults:
 
