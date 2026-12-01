@@ -328,3 +328,15 @@ test('failover receipt reads must follow the recommendation evaluation', () => {
   expect(failedCodes(r, e)).toEqual(['receipt-observation', 'receipt-observation', 'receipt-observation',
     'receipt-question']);
 });
+
+// Round-2 repair (H2): the receipt's current run row never carries disagreeing clock aliases.
+test.each([
+  ['requestedAt and requestedAtMs disagree', { requestedAt: '1970-01-01T00:01:40.000Z', requestedAtMs: NOW + 1 }, 'fail'],
+  ['startedAt and startedAtMs disagree', { startedAt: '1970-01-01T00:01:40.000Z', startedAtMs: NOW + 1 }, 'fail'],
+  ['an unparseable requestedAt', { requestedAt: 'not-a-time' }, 'fail'],
+  ['agreeing aliases', { requestedAt: '1970-01-01T00:01:40.000Z', requestedAtMs: NOW, startedAt: NOW }, 'pass'],
+])('receipt-run when the current run row has %s', (_, clocks, expected) => {
+  const { receipt: r, expected: e } = artifactReceipt(article());
+  Object.assign(r.thread.value.recentRuns[0], clocks);
+  expect(inspectFleetReceipt(r, e).find((t) => t.code === 'receipt-run').state).toBe(expected);
+});
