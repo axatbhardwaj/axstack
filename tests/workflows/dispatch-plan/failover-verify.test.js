@@ -299,3 +299,44 @@ test.each(['axstack-stream-driver', 'axstack-stream-driver-medium'])(
       '--submission', f.save('submission', s.submission), '--dispatch-key', f.dk, '--caller', 'coordinator']),
     'tier-coordinator-no-failover');
   });
+
+// Round-2 repair (H2): one joined successor run across top-level and receipt readbacks.
+const receiptRun = (s) => s.receipt.fleetReceipt.thread.value.recentRuns[0];
+test.each([
+  ['a late receipt requestedAt', (f, s) => { receiptRun(s).requestedAt = new Date(f.nfm + HOUR + 1).toISOString(); }, 'first-send-deadline: fail'],
+  ['conflicting receipt clock aliases', (f, s) => { Object.assign(receiptRun(s), { requestedAt: new Date(f.nfm + HOUR + 1).toISOString(), requestedAtMs: f.nfm + 120000 }); }, 'first-send-deadline: fail'],
+  ['an in-window receipt requestedAt that disagrees with the top-level run', (f, s) => { receiptRun(s).requestedAt = f.nfm + 130000; }, 'first-send-deadline: fail'],
+  ['a receipt startedAt that disagrees with the top-level run', (f, s) => { receiptRun(s).startedAt = new Date(f.nfm + 1).toISOString(); }, 'first-send-deadline: fail'],
+  ['a receipt status for another child run', (_f, s) => { s.receipt.fleetReceipt.status.value = { ...s.receipt.fleetReceipt.status.value, childRunId: 'run-other' }; }, 'promotion: fail'],
+  ['a top-level task whose latest terminal run is another run', (_f, s) => { s.reads.task.latestTerminalRunId = 'run-other'; }, 'submission-identity: fail'],
+])('local-artifact promotion holds on %s', (_, change, code) => {
+  const f = artifactFailover();
+  const s = f.successor(evaluate);
+  change(f, s);
+  holds(s.verify(), code);
+});
+
+test.each([
+  ['a receipt requestedAt agreeing with the top-level run', (f, s) => { receiptRun(s).requestedAt = new Date(f.nfm + 120000).toISOString(); }],
+  ['a receipt row omitting clocks beside a timely top-level run', () => {}],
+  ['a receipt-only timely requestedAt', (f, s) => { delete s.reads.recentRuns[0].requestedAt; receiptRun(s).requestedAt = f.nfm + 120000; }],
+])('local-artifact promotion matches with %s', (_, change) => {
+  const f = artifactFailover();
+  const s = f.successor(evaluate);
+  change(f, s);
+  matched(s.verify());
+});
+
+test('a successor run with only startedAt in both readbacks stays unknown', () => {
+  const f = artifactFailover();
+  const s = f.successor(evaluate);
+  delete s.reads.recentRuns[0].requestedAt;
+  holds(s.verify(), 'first-send-deadline: unknown');
+});
+
+test('a repo top-level task whose latest terminal run is another run holds', () => {
+  const f = repoFailover();
+  const s = f.successor(evaluate);
+  s.reads.task.latestTerminalRunId = 'run-other';
+  holds(s.verify(), 'submission-identity: fail');
+});
