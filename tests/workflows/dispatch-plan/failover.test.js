@@ -545,3 +545,248 @@ test('an absent prior root keeps canonical disjointness', () => {
   rmdirSync(f.e.failedAttempt.evidenceRoot);
   allPass(f.facts());
 });
+
+// Round-4 repairs: one binding rule over every primary source (R3-M1), identified IDs and visible run
+// order for attribution (R3-M2), and physical containment on resolved paths (R3-M3).
+const termOf = (facts, code) => evaluate(facts, { quotaSignatures: SIGNATURES }).terms.find((t) => t.code === code);
+const config = (f) => f.e.failedAttempt.threadConfig;
+const OTHER = 'claude-opus-5-5';
+test.each([
+  ['taskStatus.executedModel on another model', (f) => { primaryTask(f).executedModel = OTHER; }],
+  ['an empty taskStatus.executedModel', (f) => { primaryTask(f).executedModel = ''; }],
+  ['a non-string taskStatus.executedModel', (f) => { primaryTask(f).executedModel = 5; }],
+  ['thread.executedModel on another model', (f) => { primaryThread(f).executedModel = OTHER; }],
+  ['taskStatus provider label claude', (f) => { primaryTask(f).provider = 'claude'; }],
+  ['thread provider label claude', (f) => { primaryThread(f).provider = 'claude'; }],
+  ['threadConfig result providerInstanceId claudeAgent', (f) => { config(f).result.providerInstanceId = 'claudeAgent'; }],
+  ['threadConfig result model on another model', (f) => { config(f).result.model = OTHER; }],
+  ['modelSelection provider label claude', (f) => { config(f).result.modelSelection.provider = 'claude'; }],
+  ['modelSelection executedModel on another model', (f) => { config(f).result.modelSelection.executedModel = OTHER; }],
+])('exhaustion-binding fails on %s', (_, change) => {
+  const f = repoFailover();
+  change(f);
+  expect(state(f.facts(), 'exhaustion-binding')).toBe('fail');
+  noTarget(f.facts());
+});
+
+test('a task execution conflict names its source and field in the binding evidence', () => {
+  const f = repoFailover();
+  primaryTask(f).executedModel = OTHER;
+  const evidence = JSON.stringify(termOf(f.facts(), 'exhaustion-binding').evidence);
+  expect(evidence).toContain('taskStatus.executedModel');
+  expect(evidence).toContain(OTHER);
+});
+
+test.each([
+  ['a matching taskStatus.executedModel', (f) => { primaryTask(f).executedModel = MODEL; }],
+  ['a null taskStatus.executedModel', (f) => { primaryTask(f).executedModel = null; }],
+  ['every source populating the Antigravity binding', (f) => {
+    for (const source of [primaryTask(f), primaryThread(f), primaryRun(f)[0], f.e.attempts[0]]) {
+      Object.assign(source, { providerInstanceId: 'antigravity', provider: 'antigravity', model: MODEL, executedModel: MODEL });
+    }
+    Object.assign(config(f).result.modelSelection, { provider: 'antigravity', executedModel: MODEL });
+  }],
+  ['matching run-row error and code', (f) => { Object.assign(primaryRun(f)[0], { error: primaryTask(f).error, code: primaryTask(f).code }); }],
+])('all ten terms pass with %s', (_, change) => {
+  const f = repoFailover();
+  change(f);
+  allPass(f.facts());
+});
+
+test.each([['null', null], ['a null result', { result: null }], ['a string', 'configured']])(
+  'a threadConfig of %s holds exhaustion-binding unknown without throwing', (_, value) => {
+    const f = repoFailover();
+    f.e.failedAttempt.threadConfig = value;
+    expect(state(f.facts(), 'exhaustion-binding')).toBe('unknown');
+    noTarget(f.facts());
+  });
+
+test.each([
+  ['a lineage hop executedModel on another model', (f) => { f.e.attempts[0].executedModel = OTHER; }],
+  ['a lineage hop provider label claude', (f) => { f.e.attempts[0].provider = 'claude'; }],
+])('single-hop fails on %s', (_, change) => {
+  const f = repoFailover();
+  change(f);
+  expect(state(f.facts(), 'single-hop')).toBe('fail');
+  noTarget(f.facts());
+});
+
+test.each([
+  ['a run-row auth error beside a task quota code', (f) => { primaryRun(f)[0].error = 'authentication token expired'; }],
+  ['a run-row code that contradicts the task code', (f) => { primaryRun(f)[0].code = 'INTERNAL'; }],
+  ['a run-row error that contradicts the task error', (f) => { primaryRun(f)[0].error = 'another failure'; }],
+])('exhaustion-class fails on %s', (_, change) => {
+  const f = repoFailover();
+  change(f);
+  expect(state(f.facts(), 'exhaustion-class')).toBe('fail');
+  noTarget(f.facts());
+});
+
+test.each([
+  ['null task IDs', null, 'unknown'],
+  ['empty task IDs', '', 'fail'],
+  ['numeric task IDs', 7, 'fail'],
+])('exhaustion-run never proves identity from %s', (_, value, expected) => {
+  const f = repoFailover();
+  f.ar.submittedTaskId = primaryTask(f).taskId = f.e.attempts[0].taskId = value;
+  expect(state(f.facts(), 'exhaustion-run')).toBe(expected);
+  noTarget(f.facts());
+});
+
+test.each([['null', null, 'unknown'], ['empty', '', 'fail']])('%s child thread IDs never prove identity', (_, value, expected) => {
+  const f = repoFailover();
+  f.ar.submittedChildThreadId = primaryTask(f).childThreadId = primaryThread(f).threadId = config(f).result.threadId = value;
+  expect(state(f.facts(), 'exhaustion-run')).toBe(expected);
+  noTarget(f.facts());
+});
+
+// Visible run order: rows are added in both array positions; pointers stay omitted unless stated.
+const sibling = (f, row, first) => { const runs = primaryRun(f); if (first) runs.unshift(row); else runs.push(row); };
+const orderCases = [
+  ['a later completed ordinal-2 run', { runId: 'run-b', ordinal: 2, status: 'completed' }, 'fail'],
+  ['a later failed ordinal-2 run', { runId: 'run-b', ordinal: 2, status: 'failed' }, 'fail'],
+  ['a later cancelled ordinal-2 run', { runId: 'run-b', ordinal: 2, status: 'cancelled' }, 'fail'],
+  ['a later interrupted ordinal-2 run', { runId: 'run-b', ordinal: 2, status: 'interrupted' }, 'fail'],
+  ['a different run on the same ordinal', { runId: 'run-b', ordinal: 1, status: 'completed' }, 'fail'],
+  ['a run without an ordinal', { runId: 'run-b', status: 'completed' }, 'unknown'],
+  ['a run with a string ordinal', { runId: 'run-b', ordinal: '2', status: 'completed' }, 'unknown'],
+  ['a run without a run ID', { ordinal: 0, status: 'completed' }, 'unknown'],
+  ['an earlier ordinal that completed after the failure', { runId: 'run-b', ordinal: 0, status: 'completed', completedAt: '2026-11-30T08:00:05.000Z' }, 'fail'],
+  ['an earlier ordinal requested after the failure', { runId: 'run-b', ordinal: 0, status: 'completed', requestedAt: '2026-11-30T08:00:05.000Z' }, 'fail'],
+  ['an earlier ordinal started after the failure', { runId: 'run-b', ordinal: 0, status: 'completed', startedAt: '2026-11-30T08:00:05.000Z' }, 'fail'],
+  ['an earlier ordinal with disagreeing terminal clocks', { runId: 'run-b', ordinal: 0, status: 'completed', completedAt: 1, endedAt: 2 }, 'fail'],
+];
+test.each(orderCases.flatMap(([name, row, expected]) => ['first', 'last'].map((at) => [name, at, expected, row])))(
+  'exhaustion-attempt with %s placed %s in the array is %s', (_, at, expected, row) => {
+    const f = repoFailover();
+    sibling(f, { ...row }, at === 'first');
+    expect(state(f.facts(), 'exhaustion-attempt')).toBe(expected);
+    noTarget(f.facts());
+  });
+
+test('a later sibling found only by clock fails when neither row has an ordinal', () => {
+  const f = repoFailover();
+  delete primaryRun(f)[0].ordinal;
+  sibling(f, { runId: 'run-b', status: 'completed', completedAt: '2026-11-30T08:00:05.000Z' }, true);
+  expect(state(f.facts(), 'exhaustion-attempt')).toBe('fail');
+});
+
+test('a failed row without an ordinal beside an ordered sibling stays unknown', () => {
+  const f = repoFailover();
+  delete primaryRun(f)[0].ordinal;
+  sibling(f, { runId: 'run-b', ordinal: 5, status: 'completed' }, false);
+  expect(state(f.facts(), 'exhaustion-attempt')).toBe('unknown');
+});
+
+test('a later sibling fails even while the task pointer names the submitted run', () => {
+  const f = repoFailover();
+  primaryTask(f).latestTerminalRunId = 'run-a1';
+  sibling(f, { runId: 'run-b', ordinal: 2, status: 'completed' }, false);
+  expect(state(f.facts(), 'exhaustion-attempt')).toBe('fail');
+});
+
+test.each(['first', 'last'])('a genuinely earlier terminal sibling placed %s keeps all ten terms', (at) => {
+  const f = repoFailover();
+  primaryRun(f)[0].ordinal = 2;
+  sibling(f, { runId: 'run-a0', ordinal: 1, status: 'completed', completedAt: '2026-11-30T07:00:00.000Z' }, at === 'first');
+  allPass(f.facts());
+});
+
+test.each([
+  ['runCount 2 beside a sole ordinal-1 row', 2, false, 'unknown'],
+  ['runCount 2 with both native latest pointers naming the submitted run', 2, true, 'pass'],
+  ['runCount 1 beside a sole ordinal-1 row', 1, false, 'pass'],
+  ['a non-integer runCount', 'two', false, 'fail'],
+])('exhaustion-attempt with %s', (_, runCount, pointers, expected) => {
+  const f = repoFailover();
+  primaryThread(f).runCount = runCount;
+  if (pointers) {
+    Object.assign(primaryTask(f), { latestTerminalRunId: 'run-a1', latestTerminalStatus: 'failed' });
+    primaryThread(f).latestRunId = 'run-a1';
+  }
+  expect(state(f.facts(), 'exhaustion-attempt')).toBe(expected);
+});
+
+test('a sole row without an ordinal and runCount 1 keeps all ten terms', () => {
+  const f = repoFailover();
+  delete primaryRun(f)[0].ordinal;
+  primaryThread(f).runCount = 1;
+  allPass(f.facts());
+});
+
+test('positive pointers prove the latest run beside an unordered earlier sibling', () => {
+  const f = repoFailover();
+  Object.assign(primaryTask(f), { latestTerminalRunId: 'run-a1', latestTerminalStatus: 'failed' });
+  primaryThread(f).latestRunId = 'run-a1';
+  sibling(f, { runId: 'run-a0', status: 'completed', completedAt: '2026-11-30T07:00:00.000Z' }, false);
+  allPass(f.facts());
+});
+
+test.each([
+  ['a later sibling', (f) => sibling(f, { runId: 'run-b', ordinal: 2, status: 'completed' }, false), 'fail'],
+  ['another thread latest run', (f) => { primaryThread(f).latestRunId = 'run-b'; }, 'fail'],
+  ['a completed latest terminal status', (f) => { primaryTask(f).latestTerminalStatus = 'completed'; }, 'fail'],
+  ['an unordered sibling', (f) => sibling(f, { runId: 'run-b', status: 'completed' }, false), 'unknown'],
+])('with %s neither class nor task-only freshness passes', (_, change, attempt) => {
+  const f = repoFailover();
+  change(f);
+  delete primaryRun(f)[0].completedAt;
+  const facts = f.facts();
+  expect(state(facts, 'exhaustion-attempt')).toBe(attempt);
+  expect(state(facts, 'exhaustion-class')).toBe('unknown');
+  expect(state(facts, 'exhaustion-fresh')).toBe('unknown');
+});
+
+// Physical containment on resolved paths: "/" contains every path.
+test('a failed evidence root linked to / fails isolation', () => {
+  const f = repoFailover();
+  rmdirSync(f.e.failedAttempt.evidenceRoot);
+  symlinkSync('/', f.e.failedAttempt.evidenceRoot);
+  expect(state(f.facts(), 'artifact-isolation')).toBe('fail');
+  noTarget(f.facts());
+});
+
+test('a lineage-only evidence root linked to / fails isolation', () => {
+  const f = repoFailover();
+  const sk = f.sk.replace(/a2$/, 'a3');
+  Object.assign(f.e, { successorKey: sk, expectedTitle: `Research: ${sk}`, nextEvidenceRoot: `${f.orer}/failover-${sha(sk)}` });
+  f.e.attempts.unshift({ attemptId: 'a0', taskId: 'task-a0', providerInstanceId: 'antigravity', model: MODEL,
+    status: 'failed', evidenceRoot: `${f.dir}/lineage-a0` });
+  allPass(f.facts());
+  symlinkSync('/', `${f.dir}/lineage-a0`);
+  expect(state(f.facts(), 'artifact-isolation')).toBe('fail');
+});
+
+test.each([
+  ['an owned evidence root linked outside the run evidence root', (f) => { mkdirSync(`${f.dir}/elsewhere`); symlinkSync(`${f.dir}/elsewhere`, f.e.failedAttempt.evidenceRoot); }, 'fail'],
+  ['an owned evidence root linked to a disjoint directory inside the run evidence root', (f) => { mkdirSync(`${f.orer}/real-a1`); symlinkSync(`${f.orer}/real-a1`, f.e.failedAttempt.evidenceRoot); }, 'pass'],
+])('physical ownership: %s', (_, change, expected) => {
+  const f = repoFailover();
+  rmdirSync(f.e.failedAttempt.evidenceRoot);
+  change(f);
+  expect(state(f.facts(), 'artifact-isolation')).toBe(expected);
+});
+
+// The run evidence root resolves to /srv so each case isolates the prior/successor overlap itself.
+test.each([
+  ['the successor root resolving to /', { next: '/' }, 'fail'],
+  ['the failed root resolving to /', { failed: '/' }, 'fail'],
+  ['both roots resolving to /', { failed: '/', next: '/' }, 'fail'],
+  ['a whitespace-bearing prior real path containing the successor', { failed: '/srv/my runs', next: '/srv/my runs/next' }, 'fail'],
+  ['equal real paths', { failed: '/srv/a1', next: '/srv/a1' }, 'fail'],
+  ['an unresolvable (dangling) prior root', { failed: null }, 'fail'],
+  ['segment-boundary siblings', { failed: '/srv/a1', next: '/srv/a10' }, 'pass'],
+])('injected resolution: %s', (_, paths, expected) => {
+  const f = repoFailover();
+  const real = { [f.orer]: '/srv', [f.e.failedAttempt.evidenceRoot]: '/srv/a1', [f.e.nextEvidenceRoot]: '/srv/next' };
+  if (Object.hasOwn(paths, 'failed')) real[f.e.failedAttempt.evidenceRoot] = paths.failed;
+  if (Object.hasOwn(paths, 'next')) real[f.e.nextEvidenceRoot] = paths.next;
+  const resolve = (p) => (Object.hasOwn(real, p) ? real[p] : p);
+  expect(states(evaluate(f.facts(), { quotaSignatures: SIGNATURES, resolve }).terms)['artifact-isolation']).toBe(expected);
+});
+
+test('an unobservable resolution holds isolation unknown', () => {
+  const f = repoFailover();
+  const result = evaluate(f.facts(), { quotaSignatures: SIGNATURES, resolve: () => undefined });
+  expect(states(result.terms)['artifact-isolation']).toBe('unknown');
+});
