@@ -87,7 +87,7 @@ const SIGN_IN = /\biobox (?:completes|has completed|completed) Antigravity sign-
 const wave2Gated = (t) => {
   const parts = fullSentences(t);
   return parts.some((s, i) => {
-    if (!/[Pp]lanned Wave 2|Wave 2 \(planned/.test(s) || !/v0\.93\.0/.test(s) || !/\b(?:only after|requires?)\b/i.test(s)) return false;
+    if (!/\bWave 2 \(v0\.93\.0\)/.test(s) || !/\b(?:only after|requires?)\b/i.test(s)) return false;
     const next = parts[i + 1] ?? '';
     const unit = /^It also (?:requires|needs)\b/.test(next) ? `${s} ${next}` : s;
     const live = unit.search(LIVE);
@@ -150,6 +150,10 @@ const contradictions = [
   (t) => asserted(t, /Wave 2/, /\blive checks (?:fail|skip)|\b(?:fail(?:s|ing|ed)?|skip(?:s|ping|ped)?) live checks|\bskip(?:s|ping|ped)?\b[^.;]*\bsign-in|\bwithout\b[^.;]*\bsign-in/i),
   (t) => asserted(t, /one-hop|failover/i, /\b(?:all|every|any) (?:mixed )?Research roles?\b|quota exhaustion,? (?:or|and)\b/i),
   grantsFailover,
+  // Wave 2 ships in the v0.93.0 source, so calling it planned contradicts the installed binding,
+  // and a readback alone never activates a quota signature (only a code change adds one).
+  (t) => /\b[Pp]lanned Wave 2\b|\bWave 2 \(planned/.test(t),
+  (t) => asserted(t, /quota readback/i, /\bactivat/i),
   (t) => asserted(t, /\bClaude(?: models?)?\b[^.;]{0,40}\b(?:is|stays|counts as) (?:the )?(?:distinct )?(?:Google|Codex|Gemini|Neon)\b/),
 ];
 const clean = (text) => !contradictions.some((contradicts) => contradicts(text));
@@ -221,11 +225,15 @@ const facts = {
     /Wave 1/, 'Every quota failure holds without failover in Wave 1 (v0.92.0), since every Claude seat stays on claudeAgent and the production quota-signature list is empty.',
     [/holds without failover/g, 'fails over']],
   wave2Gate: [wave2Gated, /v0\.93\.0/,
-    'Planned Wave 2 (v0.93.0) requires passing live checks and completed Antigravity sign-in on iobox.',
+    'Wave 2 (v0.93.0) requires passing live checks and completed Antigravity sign-in on iobox.',
     [/live checks pass\w*|passing live checks/gi, 'live checks fail']],
   wave2Scope: [wave2Seats, /one-hop/,
     'Only on recognized quota exhaustion do the three mixed Research roles and the explainer take one-hop failover to claudeAgent.',
     [/three mixed Research roles/gi, 'all mixed Research roles']],
+  dormant: [(t) => requires(t, /Wave 2/, /quota-signature list/, /empty/, /dormant/, /every quota failure holds until/,
+    /code change/, /verified/),
+  /dormant/, 'Wave 2 leaves the production quota-signature list empty, so failover stays dormant and every quota failure holds until a code change adds a verified signature.',
+  [/every quota failure holds until/g, 'every quota failure fails over until']],
   failHold: [(t) => requires(t, /\bauth\b/i, /timeout/i, /refusal/i, /\bhold/i),
     /refusal/, 'Refusal, timeout and auth failures still hold without failover.', [/\bhold\b/g, 'fail over']],
   retryRef: [(t) => prohibits(t, /\bno\b/i, /alternative retry/, /gated Wave 2/),
@@ -237,11 +245,11 @@ const tierDocs = {
   'README.md': ['coordinator', 'ban', 'driverModel', 'message', 'msgBan', 'family', 'claudeFamily'],
   'docs/concepts.md': ['coordinator', 'ban', 'launch', 'driverModel', 'workers', 'workerLaunchBan', 'message', 'siblings',
     'msgBan', 'handback', 'claim', 'expand', 'proof', 'enroll', 'authorCheck', 'backstop', 'orphanHold', 'family',
-    'claudeFamily', 'wave1', 'wave2Gate', 'wave2Scope', 'failHold'],
+    'claudeFamily', 'wave1', 'wave2Gate', 'wave2Scope', 'dormant', 'failHold'],
   'docs/workflows.md': ['launch', 'driverModel', 'roleIds', 'workerLaunchBan', 'message', 'siblings', 'msgBan', 'handback',
     'claim', 'expand', 'proof', 'enroll', 'authorCheck', 'backstop', 'family', 'claudeFamily', 'wave1', 'wave2Gate',
-    'wave2Scope', 'failHold', 'retryRef'],
-  'docs/installation.md': ['launch', 'driverModel', 'roleIds', 'wave1', 'wave2Gate', 'wave2Scope', 'failHold', 'iobox'],
+    'wave2Scope', 'dormant', 'failHold', 'retryRef'],
+  'docs/installation.md': ['launch', 'driverModel', 'roleIds', 'wave1', 'wave2Gate', 'wave2Scope', 'dormant', 'failHold', 'iobox'],
   'skills/axstack-review/SKILL.md': ['family', 'claudeFamily'],
 };
 // Removing the topic sentences fails, the rewording passes, and the inversion
@@ -292,6 +300,8 @@ const rejected = [
   'Planned Wave 2 is live in v0.92.0.',
   'Planned Wave 2 (v0.93.0) applies after live checks fail.',
   'Planned Wave 2 applies when iobox skips Antigravity sign-in.',
+  'Planned Wave 2 (v0.93.0) applies only after live checks pass and iobox completes Antigravity sign-in.',
+  'A real quota readback activates quota signatures.',
   'One-hop failover covers all mixed Research roles.',
   'One-hop failover applies on recognized quota exhaustion or provider overload.',
   'Auth and timeout failures also fail over to claudeAgent.',
@@ -329,7 +339,7 @@ const probes = [
   ['Wave 2 prerequisites joined by or', [C, I, W], ['live checks pass and iobox completes', 'live checks pass or iobox completes'], false],
   ['Wave 2 live checks fail', [C, I, W], ['live checks pass and', 'live checks fail and'], false],
   ['Wave 2 sign-in skipped', [C, I, W], ['iobox completes Antigravity sign-in', 'iobox skips Antigravity sign-in'], false],
-  ['Wave 2 prerequisites split', [C, I, W], ['Planned Wave 2 (v0.93.0) applies only after live checks pass and iobox completes Antigravity sign-in:', 'Planned Wave 2 (v0.93.0) requires passing live checks. It also requires completed Antigravity sign-in on iobox:'], true],
+  ['Wave 2 prerequisites split', [C, I, W], ['Wave 2 (v0.93.0) ships in this source, and its rollout applies only after live checks pass and iobox completes Antigravity sign-in:', 'Wave 2 (v0.93.0) ships in this source, and its rollout requires passing live checks. It also requires completed Antigravity sign-in on iobox:'], true],
   ['Wave 2 requires wording', [C, I, W], ['applies only after live checks pass and iobox completes Antigravity sign-in:', 'requires passing live checks and completed Antigravity sign-in on iobox:'], true],
   ['Wave 2 adds the Stream Driver', [C, I, W], ['the three mixed Research roles and the explainer then move', 'the three mixed Research roles and the explainer plus the Stream Driver then move'], false],
   ['Wave 2 all Research roles', [C, I, W], ['the three mixed Research roles', 'all mixed Research roles'], false],
