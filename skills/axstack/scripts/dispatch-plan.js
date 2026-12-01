@@ -153,14 +153,18 @@ evidence}; any fail or unknown exits 2 with no target. exhaustion-class matches 
 error/code against built-in quota signatures. This release ships none, so it stays unknown;
 no flag adds one. Auth, timeout, refusal and permission errors fail.
 Primary evidence needs the primary title and clientRequestId, non-empty string task, child
-thread and run IDs, and one failed native row for the submitted run. Every populated
+thread and run IDs bound to the submission, non-empty string host environmentId and
+serverVersion joins (an unreturned side is unknown; a populated null, empty or non-string value
+fails), and one failed native row for the submitted run. A populated thread status other than
+idle/failed/error, an active task workState, a pending question or approval, pending background
+tasks or requests, or a blocked thread wait contradicts the failure. Every populated
 providerInstanceId, provider label, model and executedModel on the task, thread, thread config
 (a malformed wrapper holds), matched run row, lineage row and local-artifact source must bind
 Antigravity and the role model; any claudeAgent row fails. The submitted run must be the latest
 visible run in any array order: populated task latestTerminalRunId/Status and thread latestRunId
 name that failure, no other row has an equal or higher ordinal or a later terminal, request or
-start time, and an unordered row or a runCount beyond the failed ordinal holds unless a native
-pointer names the run. Otherwise task error, code and time are not attributed (class and
+start time, a runCount below the distinct visible rows fails, and an unordered row or a runCount
+beyond them holds unless a native pointer names the run. Otherwise task error, code and time are not attributed (class and
 freshness stay unknown); a run-row error/code must agree with the task's. Lineage rows need
 attemptId, provider and status (duplicate IDs fail), and every returned option map is exact.
 Repo nextEvidenceRoot is <ownedRunEvidenceRoot>/failover-<sha256(successorKey)>, absent or empty;
