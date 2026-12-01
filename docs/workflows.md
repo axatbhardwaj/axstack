@@ -205,16 +205,18 @@ required Claude or Codex seats, and are recorded absent when unavailable.
 Cross-provider independence compares model families, so a completed Neon
 branch counts as the distinct Google family where Research requires two
 providers, while a Claude model on Antigravity stays the Claude family.
-In Wave 1 (v0.92.0), every Claude seat stays on `claudeAgent` and the production
+In released Wave 1 (v0.92.0), every Claude seat stays on `claudeAgent` and the production
 quota-signature list is empty, so every quota failure holds without failover.
-Planned Wave 2 (v0.93.0) applies only after live checks pass and iobox completes
+Wave 2 (v0.93.0) ships in this source, and its rollout applies only after live checks pass and iobox completes
 Antigravity sign-in: the three mixed Research roles and the explainer then move to
 Antigravity Claude, with one-hop failover to `claudeAgent` on recognized quota exhaustion only.
+Wave 2 keeps the production quota-signature list (`QUOTA_SIGNATURES` in `dispatch-plan.js`)
+empty, so automated failover stays dormant and every quota failure holds until a follow-up
+code change adds a signature verified from a real quota readback ([#786](https://github.com/axatbhardwaj/axstack/issues/786)).
 Auth, timeout and refusal failures still hold.
-Mixed now ships that binding: the three Research seats pin `claude-sonnet-5-5` high
-and `axstack-explainer` pins `claude-opus-5-5` medium on Antigravity in `full-access`
+Those Wave 2 seats pin `claude-sonnet-5-5` high (the three Research seats) and
+`claude-opus-5-5` medium (`axstack-explainer`) on Antigravity in `full-access`
 mode with `failover: "claude"`, while `axstack-explore-execution` stays `claude/sonnet`.
-Automated failover stays dormant until a real quota readback activates signatures, so quota failures hold meanwhile.
 Answer-changing X posts are opened by web readers with URL, date
 and corroboration; retired Grok seats (`axstack-research-x`,
 `axstack-arena-candidate-grok`) are absent from every preset.
