@@ -20,6 +20,7 @@ export const settlementRules = [
   ["normalization identity", [/\bnormalization/i, /identity substitute/i], /\bnever/i],
   ["pinned dispatch revisions", [/\bpin/i, /\bbase/i, /\bcandidate/i, /\bbefore/i, /\bdispatch/i]],
   ["receipt protocol", [/\bworkers/i, /\bexactly one final marker/i, /\bAXSTACK-DONE key=/, /\bhead=/, /\breport=/, /\bAXSTACK-FAILED key=/, /\bAXSTACK-QUESTION key=/, /\bq=/]],
+  ["author proof turn", [/\bTurn 1\b/, /\bread.only/i, /\bwrites and switches nothing/i, /\bAXSTACK-PROOF key=/, /\bcheckout=/, /\bhead=/]],
   ["report identity", [/\breports/i, /\babsolute/i, /\bprivate evidence paths/i]],
   ["report-only head", [/\breport.only head/i, /\bpinned candidate SHA/i]],
   ["writer delivery", [/\blaunched writers/i, /\bmarker/i, /\bt3_thread_send/, /\bmode: queue/, /\brecorded driver thread/i]],

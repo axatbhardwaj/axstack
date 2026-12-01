@@ -45,9 +45,9 @@ contract('C2: every contributor satisfies the applicable review pairing', shared
 
 // These checks join the exemption with its opposite boundary. A broad exemption
 // that also erased corroboration floors must fail even if package fanout works.
-contract('C2: roster retains the mixed research provider floor', roster,
-  [/research/i, /(?:at least )?two (?:different |distinct )?providers/i, /require|must|retain/i],
-  'Mixed research requires at least two different providers.');
+contract('C2: roster retains the mixed research family floor', roster,
+  [/research/i, /(?:at least )?two (?:different |distinct )?model families/i, /require|must|retain/i],
+  'Mixed research requires at least two different model families.');
 
 for (const [phase, path, concept] of [
   ['arena', 'skills/axstack-brainstorm/references/arena.md', /arena|mixed fan[- ]?out/i],

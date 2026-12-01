@@ -43,7 +43,7 @@ test('Improve decomposition preserves required research-pair corroboration', () 
 test('M3 named corroborating teams retain their configured seats and floors', () => {
   checkRule(read('research'), (text) => requires(text,
     /research pairs/i, /arena judges/i, /peer first passes/i, /audit pairs/i,
-    /retain|preserve/i, /configured seats/i, /provider floors/i),
-  'Preserve configured seats and provider floors for research pairs, arena judges, peer first passes and audit pairs.',
+    /retain|preserve/i, /configured seats/i, /family floors/i),
+  'Preserve configured seats and family floors for research pairs, arena judges, peer first passes and audit pairs.',
   [[/retain|preserve/ig, 'discard']]);
 });

@@ -34,6 +34,16 @@ release --claim-id --generation and one of:
         --owner-thread-id <tid> (--drop-pr <n> | --drop-branch <b> | --full |
           --drop-author-checkout <path> --drop-reason merged-pr|prototype|pre-pr-failed --attempt-key <k>
           --thread-id <tid> --proof-run-id <prid> [--pre-pr-failed-receipt <json>])
+          pre-pr-failed receipt: {checkoutPath,attemptKey,threadId,proofRunId: the exact enrollment;
+          terminalTurnKey,terminalRunId: the latest non-retired authorized turn and its bound run (an unbound
+          latest non-retired turn holds), or null and proofRunId when no non-retired turn exists; nativeStatus:
+          failed|error|cancelled|canceled|interrupted|rolled_back|rejected|completed; outcome: axstack-failed
+          (completed, finalMarker AXSTACK-FAILED) | native-failure (any listed status except completed) |
+          unsubmitted-turn (last authorized turn retired as retiredTurnKey, non-empty nonSubmissionProof
+          string, and when completed a finalMarker of AXSTACK-PROOF|AXSTACK-QUESTION|AXSTACK-FAILED);
+          noPendingWork:true; noPr:true; worktreeRemoved:true (add only after git worktree remove and its
+          disk and git worktree list absence readback); disposition: zero-edits (omit salvageBundleSha256) |
+          salvaged (the verified bundle's 64 lowercase hex salvageBundleSha256)}
         --coordinator-thread-id <tid> --pre-accept --pre-accept-receipt <json>
           receipt: {"basis":"non-submission","evidence",ambiguousSends:false} or
           {"basis":"first-run-handback","evidence","handbackItemId","firstRunId",ambiguousSends:false}

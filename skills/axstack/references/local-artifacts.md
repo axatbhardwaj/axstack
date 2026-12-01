@@ -183,5 +183,9 @@ that projection exactly, keep the full requested title in the attempt, and
 preserve native and expected evidence. Task, child, run, parent, marker and
 artifact binding remain required. Other versions, remote and engineering
 receipts require exact title equality. Replay proves compatibility only.
+Local-artifact `--pool failover` also needs `--source-recommendation`, fresh
+`--fleet-input` and a claudeAgent `--recommendation`; T3 0.1.13 titles stay exact.
+Promotion `--verify` joins successor fleet attempt, receipt, recommendation and
+T3 version; config-only MATCH never promotes.
 
 Keep artifact receipts separate from Git candidate publication/PR/merge receipts.

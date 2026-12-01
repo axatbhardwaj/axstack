@@ -50,6 +50,7 @@ export const rewordings = {
   "normalization identity": "An identity substitute is never normalization.",
   "pinned dispatch revisions": "Before dispatch, pin the candidate and base.",
   "receipt protocol": "Workers provide exactly one final marker, AXSTACK-QUESTION key= q=, AXSTACK-FAILED key= head= report=, or AXSTACK-DONE key= head= report=.",
+  "author proof turn": "Read-only Turn 1 writes and switches nothing before AXSTACK-PROOF key= checkout= head= ends it.",
   "report identity": "Absolute private evidence paths are used in reports.",
   "report-only head": "The pinned candidate SHA is the report-only head.",
   "writer delivery": "Through t3_thread_send with mode: queue, launched writers send the marker to the recorded driver thread.",

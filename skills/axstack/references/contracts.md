@@ -51,6 +51,8 @@ user. Follow [Provider bindings](t3-runtime.md#preflight-and-binding).
 Never infer any other route from quota state or subscription entitlement. Every
 substitution requires the user's decision: configured alternatives are not
 defaults. Rejection, timeout, quota and auth failures hold affected work.
+Sole exception: a passing `dispatch-plan.js --pool failover` permits one
+claudeAgent retry of a quota-exhausted `failover:"claude"` seat under [Provider bindings](t3-runtime.md#preflight-and-binding).
 Read the [T3 runtime boundary](t3-runtime.md) before dispatch, receipt consumption
 or recovery; resolve models from the saved capabilities snapshot and verify
 requested and effective settings separately.
@@ -62,6 +64,8 @@ preflight rejection follows [Close-out](lifecycle.md#close-out).
 
 The current T3 thread is the driver, whatever model runs it; there is no driver
 profile. Record the driver's provider and model in the run record.
+Under a Coordinator, each stream's Driver owns that stream's forge work; the
+Coordinator stays read-only apart from triage and arbitration.
 
 For Align and Spec, the driver forms an independent assessment first, then
 consults `axstack-advisor-codex`, `axstack-advisor-claude`, and in `mixed` `axstack-advisor-neon` independently with

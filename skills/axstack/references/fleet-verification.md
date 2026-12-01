@@ -30,11 +30,8 @@ record for the launching host and provider in `fleet-routing.json`, with
 `supported:true` and evidence.
 On pilot failure, the driver must remove the named destination host from the
 pool list and write no support record.
-A named-host pilot needs no pre-existing support record and bypasses the
-automatic switch.
 An explicit named host (pilot) ignores `intakeSupport`, including malformed
 values; all other pre-launch, staffing and sole-driver checks still apply.
-Unnamed automatic hand-offs without a record stay local with `routing unsupported`.
 Authority, destination checks, staffing and sole-driver ownership apply to both paths.
 Unreachable/failing pool hosts leave eligibility; one failure does not block
 the other pilots. Record iosatellite's actual provisioning and closed-lid proof
@@ -44,7 +41,7 @@ Retain exact facts-directory bytes (sample, links, projects and destination
 catalogs), config pin/time, plan, dispatch-plan output and native thread reads.
 Verify reachable destination, correct project, T3 clone-if-missing (failed clone
 excludes that host, next host else local), isolation, pinned driver and local
-author/different-provider reviewer plus needed advisers. Use `dispatch-plan
+author/different-family reviewer plus needed advisers. Use `dispatch-plan
 --verify` on native thread/recentRuns; missing fields remain unknown.
 
 Prove acceptance-only first run, exact single marker, origin ownership until
@@ -55,8 +52,7 @@ Exercise hand-back and local staffing holds, then one owned lost-reply retry
 with the same launch key across hosts. Reconcile by fully paginated destination
 `t3_thread_list` including subagents. Offline controls cover multiple/zero
 matches, missing pages, wrong readback, never-started and silent first runs;
-all hold rather than creating a second driver. Do not create real orphaned
-production tasks for these negative controls. Mark unobserved live rows UNKNOWN.
+all hold rather than creating a second driver. Mark unobserved live rows UNKNOWN.
 
 Use [scratch.js](../scripts/scratch.js) on each participating host, following
 the [repository command recipe](workspace-hygiene.md#safe-deletion); record each
@@ -64,7 +60,6 @@ printed root with hostId/environmentId. Use a separately owned persistent eviden
 outside scratch selected for deletion. Put only a tiny fixture README/candidate in
 an explicitly provisioned test project. Record its root HEAD/status/all refs before
 and after; no shared project or unknown ignored artifacts may be cleaned.
-Use native T3 worktree isolation for candidate reviewers; no shell child checkouts.
 
 Save a coverage row for every directed origin→target and materially distinct
 provider/model/options/runtimeMode/project/isolation/browser/session configuration.
@@ -105,8 +100,7 @@ an authorized owned context. Never infer their success from an offline negative.
 ## Remote authors stay disabled
 
 C3b's all-refs-unchanged pilot failed on T3 checkpoint refs. Do not rerun, waive
-or enable that coordinator in C3a/C6 nonwriter verification. Direct remote worktree
-authors are ineligible on T3 v0.1.5. Local isolated authors remain the fallback.
+or enable that coordinator in C3a/C6 nonwriter verification.
 Any future separately authorized C3b investigation must prove every F4 gate in the
 approved baseline: target local isolation and exact base, nested completion,
 same-author repair/new-run origin wake, question/answer/resume, approval boundary,
@@ -121,12 +115,10 @@ For each owned remote reviewer, read exact target thread/run/ownership again.
 Archive evidence on origin, verify its digest and read it back, then settle on
 target and verify settled:true before removing that recorded disposable checkout.
 Retain user-taken-over, changed, active, unknown or ambiguously owned resources.
-Driver alone owns forge publication, PR links/watch and merges. No worker watches.
 
-For each scratch path, validation must succeed first: exact created literal path,
-no symlink, realpath equality, current ownership and 0700 mode. Finish validation
-successfully, then perform deletion in a separate sequential call on that same
-host/path. Never parallel validation/deletion, ignore failures, glob shared paths,
+For each scratch path, first validate the exact created literal path, no
+symlink, realpath equality, current ownership and 0700 mode; only after success
+delete it in a separate sequential call on that same host/path. Never parallel validation/deletion, ignore failures, glob shared paths,
 clean by age or delete unknown ignored artifacts. Confirm scratch absence and
 persistent evidence survival; record retained resources with a named hold.
 

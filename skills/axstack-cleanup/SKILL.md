@@ -96,7 +96,9 @@ invocations converge instead of duplicating mutations.
 Retire descendants before parents. A candidate is eligible only when all owned
 tasks and runs are accepted as settled, no descendant remains unsettled, native
 liveness is positively known where required, and every preservation guard is
-cleared. Record one decision per resource; uncertainty about one candidate does
+cleared. Sole exception: an enrolled pre-PR failed author's worktree is eligible on
+its validated [hygiene receipt](../axstack/references/workspace-hygiene.md#preserve-before-removal),
+while thread retention, no-writer proof and evidence readback still apply. Record one decision per resource; uncertainty about one candidate does
 not authorize or block unrelated candidates.
 
 ## Preserve evidence first
@@ -172,7 +174,9 @@ guard.
 Follow [Workspace hygiene](../axstack/references/workspace-hygiene.md)'s exact
 cleanup order: settled descendants, evidence readback, salvage dirty or ignored
 non-cache content, thread archive, exact worktree removal without force, then
-local-only branch retirement. Treat each as a separate decision and receipt:
+local-only branch retirement. That pre-PR failed worktree skips thread archive and
+worktree archive readback: keep its thread and remove only it, exactly, without
+force or prune. Treat each as a separate decision and receipt:
 
 1. **Thread archival.** Require accepted matching completion and terminal run
    evidence for the exact task or run, with no pending descendants. Use
@@ -188,7 +192,9 @@ local-only branch retirement. Treat each as a separate decision and receipt:
    classification, then use the exact per-prefix dry-run and clean above. Never
    unlink through prose or a shell loop. Run exact `git worktree remove <path>`
    without force; re-list native threads and `git worktree list --porcelain` to
-   verify archival and worktree absence separately. No native Archive Script is
+   verify archival and worktree absence separately. For the pre-PR failed
+   worktree verify thread retention, not archival, then release it with the
+   hygiene drop receipt. No native Archive Script is
    part of this Git path; unknown removal hooks or safety prompts hold.
 3. **Branch retirement.** Read back each remaining local ref's recorded name and
    tip. Unknown origin, unique commits, active worktrees or a remote counterpart

@@ -104,6 +104,7 @@ Cancellation disposition is separate from successful acceptance and requires nat
 Cancellation disposition requires zero live or queued work, zero unsettled descendants, zero user takeover, zero unanswered questions, zero QUESTION or FAILED markers and zero serious-risk holds.
 Never cancel solely to make a thread eligible for settlement.
 Threads with unaccepted completion, FAILED or QUESTION markers, held, failed or interrupted runs, or anything needing the user stay unsettled and visible.
+A fenced author's Turn-1 `AXSTACK-PROOF` is progress, never accepted completion.
 Retain a user-taken-over T3 thread and never send cleanup commands to it, including `t3_thread_organize` settle or archive.
 Never remove the current driver, current pass, an active or unknown thread, an unsettled descendant, or a resource with ambiguous ownership.
 At final settlement, no eligible non-driver thread or worktree remains.
@@ -155,7 +156,17 @@ excluded. Verify the bundle includes every classified file's bytes and salvage
 commit, beyond the bundle's structural verification.
 Record the bundle path, bundle SHA-256, and salvage commit SHA in the receipt before removing the worktree.
 A failed bundle verify holds the worktree.
-Never salvage an author worktree before merge or closure.
+Never salvage an open-PR author worktree before merge or closure.
+Pre-PR failed exception: an enrolled author that failed before any PR can lose
+only its worktree. First validate read-only every `--pre-pr-failed-receipt` term
+in `scope-claim.js --help` except `worktreeRemoved`: enrollment and terminal
+identity, outcome, `noPendingWork:true`, `noPr:true` and disposition.
+Then run exact `git worktree remove <path>` without force
+and read back absence in `git worktree list --porcelain`. Only then add
+`worktreeRemoved:true` and run `scope-claim.js release --drop-author-checkout
+<path> --drop-reason pre-pr-failed --attempt-key <k> --thread-id <tid>
+--proof-run-id <prid> --pre-pr-failed-receipt <json>`. Never run `git worktree prune`.
+The thread stays intact; an un-enrolled failed Turn 1 holds its uncertain worktree.
 Submodule changes and content outside the worktree hold instead of being salvaged.
 Preserve ambiguous source or publication state. Recheck native owner, terminal
 run evidence and no-writer proof immediately before archival and removal.

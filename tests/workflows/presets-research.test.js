@@ -44,9 +44,9 @@ test('presets: research sizes dispatch to claims and keeps independent source pa
     },
     {
       concepts: [/mixed/i, /each needed source class/i, /retains|requires?/i,
-        /branches/i, /different providers/i],
-      rewording: 'In mixed, each needed source class requires branches from different providers.',
-      inversions: [[/mixed/i, 'codex-only'], [/different providers/i, 'the same provider']],
+        /branches/i, /different model families/i],
+      rewording: 'In mixed, each needed source class requires branches from different model families.',
+      inversions: [[/mixed/i, 'codex-only'], [/different model families/i, 'the same provider']],
     },
     {
       concepts: [/dispatch execution/i, /when/i, /claim/i, /depends? on|requires?/i, /runtime behavior/i],

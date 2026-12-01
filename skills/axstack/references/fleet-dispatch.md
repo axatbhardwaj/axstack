@@ -46,7 +46,7 @@ Neither this contract nor a helper grants that authority.
    host ineligible. Continue to the next host, else stay local. Refresh the
    saved reads after cloning; an attempted clone is never proof of a project.
 3. Require reachability, the correct repository project and worktree isolation.
-   Require the pinned driver model, a local author and a different-provider
+   Require the pinned driver model, a local author and a different-family
    reviewer, plus advisers when needed. Collect bounded `fleet-sample` telemetry and
    current assignment inventory into the facts directory described in
    [the schema](fleet-route-schema.md#whole-task-intake-plan).
@@ -76,7 +76,7 @@ infer a route or silently continue without staffing.
 The origin must remain the owner and owns the task until the destination accepts.
 The destination first run must check only acceptance and end with exactly
 `AXSTACK-ACCEPT` or `AXSTACK-HANDBACK <reason>`. It checks scope/authority,
-readable inputs and local staffing (author, different-provider reviewer and
+readable inputs and local staffing (author, different-family reviewer and
 advisers if needed), then ends without implementation and awaits `proceed`.
 The origin waits on that exact first run with `t3_thread_wait`, reads its full
 untruncated final response and checks exactly one marker. A quoted marker,
@@ -93,7 +93,7 @@ With no launch call because of unsupported runtime, no eligible host or
 pre-launch failure, the origin must stay local. After `AXSTACK-HANDBACK` the
 origin must continue locally. Hand-back is terminal for routing: keep the
 routed marker and do not try another destination. Every local stay/continue
-checks staffing too; a missing author or different-provider reviewer holds.
+checks staffing too; a missing author or different-family reviewer holds.
 
 On error or a lost launch reply, the origin must retry once with the same
 `clientRequestId`. The native launch tool documents this retry as safe; the
@@ -137,10 +137,10 @@ Engineering/code review and remote routes retain their existing rules.
    access there. Authentication occurs on that session host; copy no credentials.
    Discovery is not proof that the provider executes. Unknown catalog, project,
    mode, options, access, link or required session excludes that destination.
-3. Keep the model/effort/provider pins from the run; do not re-resolve to another
-   model when quota/auth/timeout fails. Unreturned effective fields must stay unknown. Catalog runtimeModes advertise
-   provider restrictions; they do not prove effective access. Settings readback must use native task status and thread reads, preserving
-   only the fields actually returned. A worker assertion is not native readback.
+3. Keep the run's model/effort/provider pins without re-resolving on quota, auth or
+   timeout failure. Unreturned effective fields must stay unknown. Catalog
+   runtimeModes advertise restrictions, not effective access.
+   Settings readback uses native task status and thread reads; worker assertions are not readback.
 4. Normalize current driver assignments and the pending batch as below. Sample
    telemetry with C2's bounded command, then recompute C1 for an explicitly
    scoped legacy route using the collector time and current exclusions. Preserve the full
@@ -196,7 +196,7 @@ identity. In repository scope, missing identity in both holds; local-artifact
 scope instead requires explicit null in both reads. Incomplete pagination and
 any conflict hold for either scope.
 
-For observed T3 0.1.5 native Codex/Claude drivers, omitted provider runtimeModes
+For observed T3 0.1.5 or 0.1.13 native Codex/Claude drivers, omitted provider runtimeModes
 means no provider restriction: native resolveRuntimeMode and RuntimePolicy
 preserve the requested mode. Bind this only with catalog runtimeMode equal to
 the request, exactly one selected provider, canRunChildTask:true and an explicit
