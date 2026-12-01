@@ -343,6 +343,12 @@ test.each([
 });
 
 // Live io T3 0.1.13 U5(a-d): local children clip titles, deduplicate summaries and inherit scratch.
+// Requested titles are the runner brief's exact inputs, independent of the persisted child titles.
+const U5_TITLES = Object.freeze({
+  u5b: 'U5(b) spike: antigravity/claude-opus-5-5 medium read-only explainer check',
+  u5c: 'U5(c) local-artifact primary probe: antigravity claude-sonnet-5-5 high on T3 0.1.13',
+  u5d: 'U5(d) local-artifact claudeAgent probe: claudeAgent claude-sonnet-5-5 high on T3 0.1.13',
+});
 const clip = (title) => `${title.slice(0, 69)}...`;
 const at0113 = (pair) => { pair.expected.recommendation.selected.versions.t3 = '0.1.13'; return pair; };
 function local0113Artifact() {
@@ -389,7 +395,7 @@ function engineering(version) {
   r.status.value.summary = r.status.value.summary.replace(old, r.attempt.candidate);
   r.thread.value.items[0].text = r.status.value.summary;
   // U5(b) observed a 73-unit repo title persisted as its first 69 units plus '...'.
-  r.attempt.title = 'U5(b) spike: antigravity/claude-opus-5-5 medium read-only explainer check';
+  r.attempt.title = U5_TITLES.u5b;
   r.thread.value.thread.title = 'U5(b) spike: antigravity/claude-opus-5-5 medium read-only explainer c...';
   return { r, e };
 }
@@ -414,11 +420,9 @@ test.each(versionBoundaries)('0.1.13 local repo compatibility rejects %s', (_, c
   for (const code of ['receipt-title', 'receipt-marker', 'receipt-host-path']) expect(stateOf(r, e, code)).toEqual(['fail']);
 });
 
-// Exact U5(c) antigravity and U5(d) claudeAgent receipt shapes; T3 persisted only the clipped titles,
-// so each requested suffix past unit 69 is reconstructed to its observed length (83 and 87).
+// Exact U5(c) antigravity and U5(d) claudeAgent receipt shapes against their independent requested titles.
 const U5 = JSON.parse(readFileSync(`${import.meta.dir}/fleet-u5-0113.json`, 'utf8'));
-function u5Receipt(id, seat, suffix) {
-  const live = U5[id];
+function u5Receipt(id, seat, live = U5[id]) {
   const f = configuredArtifact(['axstack-research-code', ...seat], 'research');
   const ws = '/home/xzat/.t3/scratch';
   const projectId = live.thread.thread.projectId;
@@ -431,7 +435,7 @@ function u5Receipt(id, seat, suffix) {
   const [, key, candidate, report] = marker.match(/^AXSTACK-DONE key=(\S+) head=(\S+) report=(\S+)$/);
   const { childThreadId: child, latestTerminalRunId: run, taskId } = live.status;
   const parent = U5.parent.thread;
-  const title = `${live.thread.thread.title.slice(0, 69)}${suffix}`;
+  const title = U5_TITLES[id];
   const attempt = { key, title, clientRequestId: key, candidate, base: null,
     origin: { environmentId: f.scope.environmentId, threadId: parent.threadId, taskId } };
   const read = (tool, args, value) => ({ tool, args, value, environmentId: f.scope.environmentId,
@@ -452,10 +456,10 @@ function u5Receipt(id, seat, suffix) {
 }
 
 test.each([
-  ['u5c', ['antigravity', 'claude-sonnet-5-5', 'thought_level', 'high'], 'h on io 0.1.13'],
-  ['u5d', ['claudeAgent', 'claude-sonnet-5-5', 'effort', 'high'], ' high on io 0.1.13'],
-])('live %s 0.1.13 local-artifact receipt replays every term', (id, seat, suffix) => {
-  const { r, e } = u5Receipt(id, seat, suffix);
+  ['u5c', ['antigravity', 'claude-sonnet-5-5', 'thought_level', 'high']],
+  ['u5d', ['claudeAgent', 'claude-sonnet-5-5', 'effort', 'high']],
+])('live %s 0.1.13 local-artifact receipt replays every term', (id, seat) => {
+  const { r, e } = u5Receipt(id, seat);
   expect(r.attempt.title.length).toBe(id === 'u5c' ? 83 : 87);
   expect(r.thread.value.thread.title.length).toBe(72);
   expect(r.status.value.latestTerminalSummary).toBeNull();
@@ -465,3 +469,36 @@ test.each([
   expect(failedCodes(r, e)).toEqual(['receipt-title', 'receipt-version-parity', 'receipt-marker',
     'receipt-host-path', 'receipt-isolation']);
 });
+
+test.each([
+  ['u5c', ['antigravity', 'claude-sonnet-5-5', 'thought_level', 'high']],
+  ['u5d', ['claudeAgent', 'claude-sonnet-5-5', 'effort', 'high']],
+])('live %s replay rejects a captured title with a changed first unit', (id, seat) => {
+  const live = structuredClone(U5[id]);
+  const { title } = live.thread.thread;
+  live.thread.thread.title = `${title[0] === 'X' ? 'Y' : 'X'}${title.slice(1)}`;
+  const { r, e } = u5Receipt(id, seat, live);
+  expect(failedCodes(r, e)).toEqual(['receipt-title']);
+});
+
+// A populated native remoteChild is remote evidence even when a local recommendation and child ID match.
+const remotePointers = [
+  ['status', (r) => { r.submission = structuredClone(r.submission); r.status.value.remoteChild = r.remote; }],
+  ['submission', (r) => { r.submission = { ...structuredClone(r.submission), remoteChild: r.remote }; }],
+  ['status and submission', (r) => { r.status.value.remoteChild = r.submission.remoteChild = r.remote; }],
+];
+const pointerTo = (r, environmentId) => { r.remote = { environmentId, threadId: r.status.value.childThreadId }; };
+const local0113Cases = [['artifact', () => { const { receipt: r, expected: e } = local0113Artifact(); return { r, e }; },
+  ['receipt-destination', 'receipt-title', 'receipt-marker', 'receipt-host-path', 'receipt-isolation']],
+['repo', () => engineering('0.1.13'), ['receipt-destination', 'receipt-title', 'receipt-marker', 'receipt-host-path']]];
+
+test.each(local0113Cases.flatMap(([kind, make, codes]) => remotePointers.flatMap(([where, set]) =>
+  ['other-env', 'origin'].map((target) => [kind, where, target, make, set, codes]))))(
+  'a local 0.1.13 %s receipt with a %s remoteChild to %s holds', (_kind, _where, target, make, set, codes) => {
+    const { r, e } = make();
+    expect(failedCodes(r, e)).toEqual([]);
+    pointerTo(r, target === 'origin' ? e.recommendation.originEnvironmentId : 'other-env');
+    set(r);
+    delete r.remote;
+    expect(failedCodes(r, e)).toEqual(codes);
+  });
