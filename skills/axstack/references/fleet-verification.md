@@ -44,7 +44,7 @@ Retain exact facts-directory bytes (sample, links, projects and destination
 catalogs), config pin/time, plan, dispatch-plan output and native thread reads.
 Verify reachable destination, correct project, T3 clone-if-missing (failed clone
 excludes that host, next host else local), isolation, pinned driver and local
-author/different-provider reviewer plus needed advisers. Use `dispatch-plan
+author/different-family reviewer plus needed advisers. Use `dispatch-plan
 --verify` on native thread/recentRuns; missing fields remain unknown.
 
 Prove acceptance-only first run, exact single marker, origin ownership until
