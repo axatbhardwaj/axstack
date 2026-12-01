@@ -152,20 +152,28 @@ successorKey, expectedTitle, nextEvidenceRoot, sourceWorkflow?, successorRecomme
 evidence}; any fail or unknown exits 2 with no target. exhaustion-class matches task_status
 error/code against built-in quota signatures. This release ships none, so it stays unknown;
 no flag adds one. Auth, timeout, refusal and permission errors fail.
-Primary evidence needs the primary title and clientRequestId, one failed native row for the
-submitted run (its populated provider/model/executedModel on Antigravity; any claudeAgent row
-fails), task latestTerminalRunId/Status and thread latestRunId naming that failed run (else
-task error and time are not attributed), identified lineage rows (attemptId, provider, status;
-duplicate IDs fail) and an exact option map wherever one is returned (task, thread, thread
-config); a local-artifact source must bind Antigravity.
+Primary evidence needs the primary title and clientRequestId, non-empty string task, child
+thread and run IDs, and one failed native row for the submitted run. Every populated
+providerInstanceId, provider label, model and executedModel on the task, thread, thread config
+(a malformed wrapper holds), matched run row, lineage row and local-artifact source must bind
+Antigravity and the role model; any claudeAgent row fails. The submitted run must be the latest
+visible run in any array order: populated task latestTerminalRunId/Status and thread latestRunId
+name that failure, no other row has an equal or higher ordinal or a later terminal, request or
+start time, and an unordered row or a runCount beyond the failed ordinal holds unless a native
+pointer names the run. Otherwise task error, code and time are not attributed (class and
+freshness stay unknown); a run-row error/code must agree with the task's. Lineage rows need
+attemptId, provider and status (duplicate IDs fail), and every returned option map is exact.
 Repo nextEvidenceRoot is <ownedRunEvidenceRoot>/failover-<sha256(successorKey)>, absent or empty;
-a link entry (even dangling) or linked ancestor on a successor root holds, and every prior,
-source and reserved root is compared after resolving links (realpath of its deepest entry);
+a link entry (even dangling) or linked ancestor on a successor root holds. Every prior, source
+and reserved root (source and successor-only, normalized) is compared after resolving links
+(realpath of its deepest entry plus the missing tail), where / contains every path; repo
+failed and next evidence roots must also resolve inside ownedRunEvidenceRoot;
 local-artifact successors reserve the primary roots and keep its workflow and request.
 --caller coordinator fails over only repo axstack-research-{requirements,code,web}
 (else tier-coordinator-no-failover). Successor root probes read path metadata only.
 Split --verify (no plan) checks admission identity and catalog digest, submission identity,
-4-source executedModel agreement (task, matched recent run, receipt status, receipt thread;
+4-source executedModel agreement (task, thread, matched recent run, receipt status and thread;
+any populated provider label must be claude/claudeAgent;
 absent falls back to configured model and effort; duplicate run rows hold), one joined successor
 run (every populated requestedAt/requestedAtMs and startedAt/startedAtMs on the top-level and
 receipt rows agrees; every populated childRunId/latestTerminalRunId names it), the expected title (0.1.5 local-artifact
