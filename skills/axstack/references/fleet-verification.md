@@ -30,15 +30,11 @@ record for the launching host and provider in `fleet-routing.json`, with
 `supported:true` and evidence.
 On pilot failure, the driver must remove the named destination host from the
 pool list and write no support record.
-A named-host pilot needs no pre-existing support record and bypasses the
-automatic switch.
 An explicit named host (pilot) ignores `intakeSupport`, including malformed
 values; all other pre-launch, staffing and sole-driver checks still apply.
-Unnamed automatic hand-offs without a record stay local with `routing unsupported`.
 Authority, destination checks, staffing and sole-driver ownership apply to both paths.
 Unreachable/failing pool hosts leave eligibility; one failure does not block
-the other pilots. Record iosatellite's actual provisioning and closed-lid proof
-separately from attended reachability. No credential copying is authorized.
+the other pilots. No credential copying is authorized.
 
 Retain exact facts-directory bytes (sample, links, projects and destination
 catalogs), config pin/time, plan, dispatch-plan output and native thread reads.
@@ -63,7 +59,6 @@ printed root with hostId/environmentId. Use a separately owned persistent eviden
 outside scratch selected for deletion. Put only a tiny fixture README/candidate in
 an explicitly provisioned test project. Record its root HEAD/status/all refs before
 and after; no shared project or unknown ignored artifacts may be cleaned.
-Use native T3 worktree isolation for candidate reviewers; no shell child checkouts.
 
 Save a coverage row for every directed origin→target and materially distinct
 provider/model/options/runtimeMode/project/isolation/browser/session configuration.
@@ -120,10 +115,9 @@ Archive evidence on origin, verify its digest and read it back, then settle on
 target and verify settled:true before removing that recorded disposable checkout.
 Retain user-taken-over, changed, active, unknown or ambiguously owned resources.
 
-For each scratch path, validation must succeed first: exact created literal path,
-no symlink, realpath equality, current ownership and 0700 mode. Finish validation
-successfully, then perform deletion in a separate sequential call on that same
-host/path. Never parallel validation/deletion, ignore failures, glob shared paths,
+For each scratch path, first validate the exact created literal path, no
+symlink, realpath equality, current ownership and 0700 mode; only after success
+delete it in a separate sequential call on that same host/path. Never parallel validation/deletion, ignore failures, glob shared paths,
 clean by age or delete unknown ignored artifacts. Confirm scratch absence and
 persistent evidence survival; record retained resources with a named hold.
 
