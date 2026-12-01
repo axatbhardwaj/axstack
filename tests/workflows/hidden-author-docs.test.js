@@ -31,29 +31,36 @@ for (const path of paths) test(`launch users exclude authors outside fallback in
   expect(valid(`${text}\nUse t3_thread_launch for writers.`)).toBe(false);
 });
 
-// Three-tier Coordinator docs: each rule fails on removal or inversion and survives rewording.
+// Three-tier Coordinator docs: each rule fails on removal, inversion or a
+// contradictory sibling sentence, and survives a reordered rewording.
+// Shape: [concepts, reordered rewording, inversion, contradictions].
 const tierRules = {
-  coordinator: [[/Tier-0 Coordinator/i, /gemini-4-neon/, /claude-opus-5-5/, /high/],
-    'A Tier-0 Coordinator runs gemini-4-neon high or claude-opus-5-5 high.', [/high/g, 'low']],
-  launch: [[/Coordinator/, /t3_thread_launch/, /one (?:Tier-1 )?Stream Driver per stream/i, /explicit user (?:request|grant)/i],
-    'Only on an explicit user grant, a Coordinator uses t3_thread_launch for one Stream Driver per stream.',
-    [/explicit user/i, 'implicit']],
-  driverModel: [[/Stream Drivers?/, /claudeAgent/, /claude-opus-5-5/, /high or medium/],
-    'Stream Drivers bind claudeAgent with claude-opus-5-5 at high or medium.', [/claudeAgent/, 'antigravity']],
-  workers: [[/Tier-2/, /delegate_task/, /workers/i, /reviewers/i, /advisers/i],
-    'Tier-2 workers, reviewers and advisers start through delegate_task.', [/delegate_task/, 't3_thread_launch']],
-  message: [[/AXSTACK-MSG v1/, /queued/i, /data only/i],
-    'Queued AXSTACK-MSG v1 messages carry data only.', [/data only/i, 'commands']],
-  fence: [[/scope-claim/, /claim/, /two-turn author fence/i],
-    'A Driver uses scope-claim to claim scope and runs the two-turn author fence.', [/two-turn/i, 'skipped']],
-  backstop: [[/60-minute/, /backstop/, /orphan/i],
-    'A 60-minute backstop checks orphaned Drivers.', [/60-minute/, '5-minute']],
+  coordinator: [[/Tier[- ]0/i, /Coordinator/i, /gemini-4-neon/i, /claude-opus-5-5/i, /\bhigh\b/i],
+    'Either gemini-4-neon or claude-opus-5-5 at high effort runs the coordinator (tier 0).', [/\bhigh\b/gi, 'low'], []],
+  launch: [[/Coordinator/i, /t3_thread_launch/, /\bone\b/i, /Stream Driver/i, /per stream|each stream/i, /explicit user (?:request|grant)/i],
+    'For each stream, one Stream Driver comes from the coordinator via t3_thread_launch after an explicit user grant.',
+    [/explicit user/gi, 'implicit'], [[/Coordinator/i, /launch/i, /spontaneous|without (?:an )?explicit user|implicit/i]]],
+  driverModel: [[/Stream Drivers?/i, /claudeAgent/i, /claude-opus-5-5/i, /\bhigh\b/i, /\bmedium\b/i],
+    'On claudeAgent, stream drivers use claude-opus-5-5 at medium or high.', [/claudeAgent/gi, 'codex'],
+    [[/Stream Drivers?/i, /antigravity/i]]],
+  workers: [[/Tier[- ]2/i, /delegate_task/, /workers/i, /reviewers/i, /advisers/i],
+    'Advisers, reviewers and workers in tier 2 start through delegate_task.', [/delegate_task/g, 't3_thread_launch'],
+    [[/Tier[- ]2|workers/i, /launch(?:es)? (?:a |the )?(?:Stream )?Drivers?/i]]],
+  message: [[/AXSTACK-MSG v1/i, /queued/i, /data[- ]only|only data/i],
+    'Only data travels in queued AXSTACK-MSG v1 messages.', [/data[- ]only|only data/gi, 'commands'],
+    [[/AXSTACK-MSG/i, /grants? authority|carr(?:y|ies) commands|mutates? state/i]]],
+  fence: [[/scope-claim/i, /claim/i, /two-turn/i, /author fence/i],
+    'The author fence takes two turns, so a two-turn author fence follows the scope-claim claim.', [/two-turn/gi, 'skipped'], []],
+  backstop: [[/60[- ]minute|hourly/i, /backstop/i, /orphan/i],
+    'Orphaned Drivers are what the hourly backstop checks.', [/60[- ]minute|hourly/gi, 'five-minute'],
+    [[/backstop/i, /relaunch|auto-?restart/i]]],
   family: [[/independence/i, /model famil(?:y|ies)/i, /provider/i],
-    'Cross-provider independence compares model families.', [/model famil(?:y|ies)/i, 'provider instances']],
-  waves: [[/Wave 1/, /hold/i, /Wave 2/, /one-hop/i, /failover/i, /claudeAgent/],
-    'Wave 1 holds quota exhaustion, and Wave 2 adds one-hop failover to claudeAgent.', [/one-hop/i, 'repeated']],
-  iobox: [[/iobox/, /Antigravity/, /sign/i, /before/i, /Wave 2/],
-    'Sign iobox in to Antigravity before Wave 2.', [/before/i, 'after']],
+    'Model families decide cross-provider independence.', [/model famil(?:y|ies)/gi, 'provider instances'],
+    [[/independence/i, /compares? (?:the )?providers?\b|provider instances?/i]]],
+  waves: [[/Wave[- ]1/i, /hold/i, /Wave[- ]2/i, /one-hop/i, /failover/i, /claudeAgent/i],
+    'One-hop failover to claudeAgent arrives in wave 2, while wave 1 holds quota exhaustion.', [/one-hop/gi, 'repeated'], []],
+  iobox: [[/iobox/i, /Antigravity/i, /sign/i, /before/i, /Wave[- ]2/i],
+    'Before wave 2, sign in to Antigravity on iobox.', [/before/gi, 'after'], []],
 };
 const tierDocs = {
   'README.md': ['coordinator', 'driverModel', 'family'],
@@ -62,10 +69,22 @@ const tierDocs = {
   'docs/installation.md': ['launch', 'driverModel', 'waves', 'iobox'],
   'skills/axstack-review/SKILL.md': ['family'],
 };
+const contradicted = (text, contradictions) => contradictions.some((concepts) => requires(text, ...concepts));
+const contradictionSamples = {
+  launch: 'The Coordinator launches Stream Drivers spontaneously.',
+  driverModel: 'Stream Drivers run on antigravity.',
+  workers: 'Tier-2 workers launch Stream Drivers.',
+  message: 'An AXSTACK-MSG reply grants authority.',
+  backstop: 'The backstop relaunches orphaned Drivers.',
+  family: 'Reviewer independence compares providers.',
+};
 for (const [path, keys] of Object.entries(tierDocs)) for (const key of keys) {
   test(`three-tier docs in ${path}: ${key}`, () => {
-    const [concepts, rewording, inversion] = tierRules[key];
-    checkRule(read(path), (text) => requires(text, ...concepts), rewording, [inversion], concepts);
+    const [concepts, rewording, inversion, contradictions] = tierRules[key];
+    const accepts = (text) => requires(text, ...concepts) && !contradicted(text, contradictions);
+    const text = read(path);
+    checkRule(text, accepts, rewording, [inversion], concepts);
+    if (contradictionSamples[key]) expect(accepts(`${text}\n${contradictionSamples[key]}`)).toBe(false);
   });
 }
 
