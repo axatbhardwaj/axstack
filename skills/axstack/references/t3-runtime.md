@@ -145,7 +145,6 @@ permission and remote-author restrictions still apply, without substitution. T3 
 
 ### Coordinator streams
 
-Tiers: Tier-0 Coordinator, one Tier-1 Stream Driver per stream, Tier-2 Workers.
 A Neon Coordinator reaches T3 tools via `$T3_ACP_MCP_NODE acp-mcp-call`.
 Before its first launch the Coordinator reads `t3_thread_configure({threadId:<self>})`
 and accepts only `antigravity`/`gemini-4-neon` at `thought_level` high or
@@ -159,16 +158,19 @@ reviewers or PR watches; it delegates only closed report-only triage seats.
 Its `## Stream ledger` lives in `progress.md` under `<git-common-dir>/axstack/runs/<run>/`,
 or `~/.local/state/axstack/coordinator-runs/<coordinatorThreadId>/` across
 repositories (outside `~/.t3/`, retired on settle). Its columns are the
-`envelope.js` header: unique streamKey (`^[a-z0-9-]{1,22}$`) through state
-(`launching|accepted|active|blocked|done|settled|orphaned`) and hold.
+`envelope.js` header, keyed by a unique `^[a-z0-9-]{1,22}$` streamKey.
 Change rows only with `envelope.js ledger-apply` after `envelope.js advance`,
 under the dirfd flock compare-and-swap.
 After each advance or restart, drain unapplied `pendingEffects` per stream by
 ascending `effectSeq`: `ledger-apply` the exact saved tuple, reread `progress.md`, then advance `ack`.
-Advance `send` before dispatch with the envelope ID as `clientRequestId`, then
-`sent`; retries reuse that ID. A Driver keeps `msg-state.json` beside `progress.md`,
-enrolls the Coordinator from positive native identity and siblings from a verified
-Coordinator notice plus `t3_thread_read`, and removes peers on settle.
+Advance `send` before dispatch with the envelope ID as `clientRequestId`.
+A retry replays the saved `pendingSends.wireText` with that `clientRequestId`
+instead of a new `send`. An ambiguous send keeps its reservation; advance `sent`
+only after positive native submission evidence.
+A Driver keeps `msg-state.json` beside `progress.md`, binds the Coordinator peer from
+native `senderThreadId` or `delegatedFrom`, enrolls a sibling only from a verified
+Coordinator notice (`refs:[{kind:"thread",value}]`) plus its `t3_thread_read`, and
+removes peers on settle.
 
 Each user grant authorizes exactly one Driver launch for one stream; the
 Coordinator makes zero spontaneous launches. Drivers and Workers never launch a Driver.
@@ -213,14 +215,16 @@ Queued handbacks are the primary wake. While any stream is unsettled the
 Coordinator keeps one `schedule_task` orphan check (`every 60 min`,
 `bindToCurrentThread:true`), records its ID in `progress.md`, reconciles it with
 `list_scheduled_tasks` and deletes it on settle.
-Each backstop wake reads the ledger, `t3_thread_read` (`activeRunId`,
-`pendingBackgroundTasks`, `blockedOnThreadWait`, `pendingRequestCount`), the
-`t3_pending_request` and `t3_queue` lists, `t3_thread_list(includeSubagents:true)`,
-records and holds, rather than `hasPendingChildRuns`. Missing or incomplete reads stay unknown.
+Each backstop wake reads the ledger, `t3_thread_read`, the `t3_pending_request`
+and `t3_queue` lists, `t3_thread_list(includeSubagents:true)`, records and holds,
+rather than `hasPendingChildRuns`. Missing or incomplete reads stay unknown.
+Idle requires `activeRunId:null`, empty `pendingBackgroundTasks`,
+`blockedOnThreadWait:false` and `pendingRequestCount:0`.
 A queued or held send, pending request, live descendant, armed watch, unread
 handback, waiting-turn wake or recorded fallback Writer wake is a wait.
 A Driver is orphaned only when active or blocked, idle, and ended without a wait
-or handback. An orphan becomes a user hold with zero automatic relaunches.
+or handback. Any positive or unknown liveness signal blocks orphan classification.
+An orphan becomes a user hold with zero automatic relaunches.
 
 At the first fenced release, an open-PR author or queued repair from an earlier
 version finishes on its old branch and worktree, and an overlapping
@@ -387,11 +391,15 @@ and passes `scope-claim.js check --pre-switch` before step 1, then `scope-claim.
 A first `turn-run-unbound` makes zero switches or edits and ends with only
 `AXSTACK-QUESTION key=<k> q=turn-run-unbound`. The Driver binds that run, proves
 the checkout clean, authorizes and queues one `write-go:<k>:2` retry and binds its
-run. A second `turn-run-unbound` makes zero edits and ends with `AXSTACK-FAILED`.
+run. A second `turn-run-unbound` makes zero switches or edits and ends with the
+full `AXSTACK-FAILED key=… head=… report=…` marker. The Driver binds that proven
+retry run, or holds its identity, before replacement or a `zero-edits` release.
 A launched fallback author starts on its encoded branch, skips step 1 and
-`--pre-switch`, and ends its first run with `AXSTACK-PROOF`; the Driver checks its
-native thread, run and worktree, enrolls and binds it, and each edit passes the
-normal `scope-claim.js check`.
+`--pre-switch`, and ends its first run with `AXSTACK-PROOF`. The Driver verifies
+that read-only proof with `t3_thread_wait` and `t3_thread_read`, enrolls the
+checkout, authorizes and queues `write-go:<k>`, then binds the returned write run,
+never the proof run. The author re-reads its run and passes the normal
+`scope-claim.js check`; launched retries and repairs wait on their returned run.
 Repairs (`repair:<k>:<n>`) and answers (`answer:<k>:<n>`) are authorized before
 send, bound to their new run and checked at the candidate head. A missing or
 ambiguous run ID holds; reconcile sends by stable `clientRequestId`.
@@ -708,11 +716,11 @@ At a new task's intake, use one `fleet-route.js plan` decision under
 work stays local; named hosts bypass automatic selection and routed tasks
 cannot route again. All workers inside that task dispatch locally on its host.
 C3a below is retained for explicitly scoped legacy use, not a per-dispatch
-requirement. The remote author coordinator stays disabled.
+requirement.
 
-An intake launch, its acceptance-only first run, one idempotent `proceed` and
-lost-reply recovery follow [Fleet dispatch](fleet-dispatch.md#acceptance-ownership-and-outcomes);
-never start a second driver while the first may exist.
+Intake launch, acceptance, `proceed` and lost-reply recovery follow
+[Fleet dispatch](fleet-dispatch.md#acceptance-ownership-and-outcomes); never start
+a second driver while the first may exist.
 
 Before dispatch, the driver must capture capability, project, settings and access
 through native forwarded APIs on the selected destination, following
