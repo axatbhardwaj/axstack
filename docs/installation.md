@@ -305,7 +305,7 @@ effort; the mixed auditor resolves the class without an exact pin. Mixed
 `axstack-research-requirements`, `axstack-research-code` and `axstack-research-web`
 pin Antigravity `claude-sonnet-5-5` high and `axstack-explainer` pins Antigravity
 `claude-opus-5-5` medium, each in `full-access` mode with `failover: "claude"`.
-Automated failover stays dormant until a real quota readback activates signatures, so quota failures hold meanwhile.
+These are the Wave 2 bindings; their quota failover stays dormant, as described below.
 In `mixed`, each Scout facet requires `axstack-explore-codebase` (Sonnet high)
 and `axstack-explore-codebase-terra` (Sol high), both class-resolved from
 saved T3 capabilities. `codex-only` keeps Sol high and
@@ -334,13 +334,16 @@ receipts. Every brainstorm runs a light arena across configured families.
 Use judges only for Rung 2 hard-to-reverse choices: round 1 needs escalation Fable; round 2,
 if invoked, needs Neon and Astra; a required seat that is unavailable
 holds that round.
-In Wave 1 (v0.92.0), every Claude seat stays on `claudeAgent` and the production
+In released Wave 1 (v0.92.0), every Claude seat stays on `claudeAgent` and the production
 quota-signature list is empty, so every quota failure holds without failover.
-Planned Wave 2 (v0.93.0) applies only after live checks pass and iobox completes
+Wave 2 (v0.93.0) ships in this source, and its rollout applies only after live checks pass and iobox completes
 Antigravity sign-in: the three mixed Research roles and the explainer then move to
 Antigravity Claude, with one-hop failover to `claudeAgent` on recognized quota exhaustion only.
+Wave 2 keeps the production quota-signature list (`QUOTA_SIGNATURES` in `dispatch-plan.js`)
+empty, so automated failover stays dormant and every quota failure holds until a follow-up
+code change adds a signature verified from a real quota readback ([#786](https://github.com/axatbhardwaj/axstack/issues/786)).
 Auth, timeout and refusal failures still hold.
-Sign the iobox agent host in to Antigravity before Wave 2; an unsigned host holds
+Sign the iobox agent host in to Antigravity before rolling out Wave 2; an unsigned host holds
 those four seats. The current chat drives on whatever model runs it; no preset carries a
 current-chat driver role. Mixed also installs `axstack-stream-driver` and
 `axstack-stream-driver-medium`: Tier-1 Stream Drivers bind `claudeAgent` with
