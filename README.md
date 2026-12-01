@@ -108,9 +108,18 @@ conditional research, specialist authorship and review by a different provider t
   can feed one PR with one integration writer; dispatch independent ready work
   before waiting under [Parallel-first delivery](skills/axstack/references/parallel-first.md).
   See the [T3 runtime boundary](skills/axstack/references/t3-runtime.md).
+- For parallel streams, a Tier-0 Coordinator runs on `antigravity`
+  with `gemini-4-neon` high or on `claudeAgent` with `claude-opus-5-5` high.
+  The Coordinator never runs `claude-opus-5-5` on `antigravity`. On an explicit
+  user grant it launches one Tier-1 Stream Driver per stream; Stream Drivers bind
+  `claudeAgent` with `claude-opus-5-5` at high or medium and delegate Tier-2
+  workers. Tiers exchange data-only `AXSTACK-MSG v1` messages. See
+  [Coordinator tiers](docs/concepts.md#coordinator-tiers).
 - Peer PRs receive two independent reviews on the first review and one reviewer
   on follow-ups. Authored changes receive a reviewer
   selected from the author's configured pairing. Reviews bind to exact revisions.
+  Cross-provider independence compares model families, so Claude on Antigravity
+  stays the Claude family.
 - Agents keep accepted decisions and evidence for resume. Missing authority,
   unavailable models, and serious risks surface as holds. For own PRs, automatic
   merge is the default under the
