@@ -183,9 +183,10 @@ Tier-1 Stream Drivers bind `claudeAgent` with `claude-opus-5-5` at high or mediu
 | `codex-only` | Sol xhigh | Sol high; Luna xhigh | Astra high / unavailable | Luna xhigh + Sol high |
 | `claude-only` | Opus medium | Opus medium; Sonnet medium | unavailable / Fable 5.2 high | Sonnet medium (Sol absent) |
 
-In `mixed` and `claude-only`, `axstack-research-requirements`,
-`axstack-research-code`, `axstack-research-web`, and `axstack-explore-execution`
-use the Claude Sonnet class: high effort in mixed, medium in claude-only.
+In `claude-only`, `axstack-research-requirements`, `axstack-research-code`,
+`axstack-research-web`, and `axstack-explore-execution` use the Claude Sonnet
+class at medium effort. Mixed keeps `axstack-explore-execution` on `claude/sonnet`
+high and pins the other three to Antigravity `claude-sonnet-5-5` high.
 Codex-only keeps its Codex assignments for those roles.
 Each mixed Scout facet requires independent Sonnet high (`axstack-explore-codebase`)
 and Sol high (`axstack-explore-codebase-terra`) seats. Codex-only keeps Sol high
@@ -209,13 +210,18 @@ quota-signature list is empty, so every quota failure holds without failover.
 Planned Wave 2 (v0.93.0) applies only after live checks pass and iobox completes
 Antigravity sign-in: the three mixed Research roles and the explainer then move to
 Antigravity Claude, with one-hop failover to `claudeAgent` on recognized quota exhaustion only.
-Auth, timeout and refusal failures still hold. Answer-changing X posts are opened by web readers with URL, date
+Auth, timeout and refusal failures still hold.
+Mixed now ships that binding: the three Research seats pin `claude-sonnet-5-5` high
+and `axstack-explainer` pins `claude-opus-5-5` medium on Antigravity in `full-access`
+mode with `failover: "claude"`, while `axstack-explore-execution` stays `claude/sonnet`.
+Automated failover stays dormant until a real quota readback activates signatures, so quota failures hold meanwhile.
+Answer-changing X posts are opened by web readers with URL, date
 and corroboration; retired Grok seats (`axstack-research-x`,
 `axstack-arena-candidate-grok`) are absent from every preset.
 The mixed `axstack-auditor` uses the Sonnet class at high effort without an exact
 model pin; missing model or effort holds without substitution. The mixed
-`axstack-explainer-review` uses Sol high; `axstack-explainer` pins
-`claude-opus-5-5` medium with class `opus`. The driver authors ordinary inline
+`axstack-explainer-review` uses Sol high; `axstack-explainer` pins Antigravity
+`claude-opus-5-5` medium with `failover: "claude"`. The driver authors ordinary inline
 HTML and chat Mermaid, with the explainer available as a specialist. Anatomy
 keeps delegated authorship; the reviewer covers every Explain visual. The existing mixed
 `axstack-ui-verifier` resolves the Codex Sol class at high effort with
