@@ -953,15 +953,21 @@ function submissionTerms(c) {
   // The successor run must be one unambiguous row; duplicate rows never pick the first.
   const runRows = Array.isArray(runs) && nonempty(nr.childRunId) ? runs.filter((v) => v?.runId === nr.childRunId) : [];
   const run = runRows.length === 1 ? runRows[0] : undefined;
+  const receipt = fleet ? r.fleetReceipt : undefined;
+  // Locality reconciles once across every native capture; any populated remoteChild is remote evidence.
+  const remoteCaptures = [['nativeResponse', nr], ['task', task], ['receiptSubmission', receipt?.submission],
+    ['receiptStatus', receipt?.status?.value]].filter(([, v]) => v?.remoteChild != null).map(([name]) => name);
+  const nativeLocal = remoteCaptures.length === 0;
   add('submission-identity', [[nonempty(nr.taskId) && task?.taskId === nr.taskId, task?.taskId],
+    [nativeLocal, remoteCaptures],
     [nonempty(nr.childThreadId) && thread.threadId === nr.childThreadId, thread.threadId],
     ...['childRunId', 'latestTerminalRunId'].filter((key) => task?.[key] != null)
       .map((key) => [task[key] === nr.childRunId, task[key]]),
     [runRows.length === 1, Array.isArray(runs) && nonempty(nr.childRunId) ? runRows.length : undefined],
     [nr.taskId !== pool.sourceTaskId, nr.taskId], [nr.childThreadId !== pool.sourceChildThreadId, nr.childThreadId]],
-  { nativeResponse: nr, sourceTaskId: pool.sourceTaskId, sourceChildThreadId: pool.sourceChildThreadId });
+  { nativeResponse: nr, sourceTaskId: pool.sourceTaskId, sourceChildThreadId: pool.sourceChildThreadId,
+    remoteCaptures });
   // All four sources agree on every populated binding; absent ones fall back to the configured reads.
-  const receipt = fleet ? r.fleetReceipt : undefined;
   const receiptRuns = receipt?.thread?.value?.recentRuns;
   const receiptRows = Array.isArray(receiptRuns) ? receiptRuns.filter((v) => v?.runId === nr.childRunId) : [];
   const sources = [['task', task], ['thread', r.thread], ...runRows.map((row) => ['recentRun', row]),
@@ -983,11 +989,9 @@ function submissionTerms(c) {
     fallback: absent.length ? 'configured thread/task model and effort' : null } });
   const t3 = fleet?.recommendation.selected?.versions?.t3;
   // Observed local children clip titles: 0.1.5/0.1.13 artifacts at version parity, 0.1.13 repo; else exact.
-  // A populated native remoteChild is remote evidence and never unlocks the local projection.
-  const localChild = nr.remoteChild == null && task?.remoteChild == null;
   const clipsTitles = fleet ? COMPAT_LOCAL_VERSIONS.includes(pool.serverVersion) && t3 === pool.serverVersion
     : pool.serverVersion === '0.1.13';
-  const projected = localChild && clipsTitles && projectedTitle(pool.expectedTitle, thread.title);
+  const projected = nativeLocal && clipsTitles && projectedTitle(pool.expectedTitle, thread.title);
   add('submission-title', [[nonempty(pool.expectedTitle) && (thread.title === pool.expectedTitle || projected), thread.title]],
     { expectedTitle: pool.expectedTitle, title: thread.title, projected });
   // Timely first send: the native requestedAt (never startedAt) within [nativeFailureMs, firstSendDeadlineMs].
@@ -1015,7 +1019,7 @@ function submissionTerms(c) {
   const receiptRunIds = [['status', receipt?.status?.value], ['submission', receipt?.submission]]
     .flatMap(([name, value]) => ['childRunId', 'latestTerminalRunId'].filter((key) => value?.[key] != null)
       .map((key) => [value[key] === nr.childRunId, `${name}.${key}=${value[key]}`]));
-  add('promotion', [[attempt?.key === pool.successorKey, attempt?.key],
+  add('promotion', [[attempt?.key === pool.successorKey, attempt?.key], [nativeLocal, remoteCaptures],
     [attempt?.clientRequestId === sub?.clientRequestId, attempt?.clientRequestId],
     [attempt?.origin?.taskId === nr.taskId, attempt?.origin?.taskId],
     [receipt?.submission?.childThreadId === nr.childThreadId, receipt?.submission?.childThreadId],
