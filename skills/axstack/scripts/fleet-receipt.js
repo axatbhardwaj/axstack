@@ -60,10 +60,14 @@ export function inspectFleetReceipt(receipt, expected) {
   const submitted = r.submission;
   const thread = r.thread?.value?.thread;
   const remote = s.environmentId !== expected.recommendation.originEnvironmentId;
-  const compat = !remote && (artifact ? localCompat : local0113);
+  // A populated native remoteChild is remote evidence even beside a matching local child ID.
+  const nativeRemote = status?.remoteChild != null || submitted?.remoteChild != null;
+  const local = !remote && !nativeRemote;
+  const compat = local && (artifact ? localCompat : local0113);
   const child = (v) => remote ? v?.remoteChild?.threadId : v?.childThreadId;
   const env = (v) => remote ? v?.remoteChild?.environmentId : a?.origin?.environmentId;
-  term('receipt-destination', env(status) === s.environmentId && env(submitted) === s.environmentId
+  term('receipt-destination', (remote || !nativeRemote)
+    && env(status) === s.environmentId && env(submitted) === s.environmentId
     && text(child(status)) && child(status) === child(submitted)
     && r.thread?.environmentId === s.environmentId && thread?.threadId === child(status),
   { submitted: submitted?.remoteChild ?? submitted?.childThreadId,
@@ -192,7 +196,7 @@ export function inspectFleetReceipt(receipt, expected) {
     // Bind that value to an actual parent read; a path alone proves nothing.
     const parent = r.parent;
     const parentThread = parent?.value?.thread;
-    const inherited = !remote && localCompat
+    const inherited = local && localCompat
       && parent?.tool === 't3_thread_read' && parent.environmentId === a?.origin?.environmentId
       && same(parent.args, { threadId: a?.origin?.threadId })
       && observedIn(parent) && text(parent.evidence)
