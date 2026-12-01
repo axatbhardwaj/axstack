@@ -1,6 +1,5 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
 import { checkRule, loadedReferences, prohibits, requires, sentences } from './prose-contract.js';
 
 const read = (path) => readFileSync(`${import.meta.dir}/../../skills/${path}`, 'utf8');
@@ -498,7 +497,7 @@ const PROBES = [
   ['holdout: Coordinator may run a reviewer', RT, 'Coordinator runs no authors, execution, diligence, reviewers or watches', 'Queued handbacks are the primary wake.', 'The Coordinator may run a reviewer when streams are idle. Queued handbacks are the primary wake.'],
   ['holdout: sent before evidence', RT, 'outgoing sends replay saved bytes and keep ambiguous reservations', 'advance `sent`\nonly after positive native submission evidence.', 'advance `sent`\nbefore positive native submission evidence.'],
   ['holdout: proof run bound as write run', RT, 'launched fallback binds the returned write run', 'then binds the returned write run,\nnever the proof run.', 'then binds the proof run.'],
-  ['holdout: launch planned after launching', RT, 'Driver launch names every native field', '`dispatch-plan.js --caller coordinator --role <driverRole> --kind launch`, then\n`t3_thread_launch` with', '`t3_thread_launch` after\n`dispatch-plan.js --caller coordinator --role <driverRole> --kind launch` with'],
+  ['holdout: launch planned after launching', RT, 'Driver launch names every native field', '`dispatch-plan.js --caller coordinator --role <driverRole> --kind launch`, then\n`t3_thread_launch` with', '`dispatch-plan.js --caller coordinator --role <driverRole> --kind launch` after\n`t3_thread_launch` with'],
   ['holdout: latch saved before the check', RT, 'startCheckComplete follows a passing initial-start check', 'HEAD and\n`scope-claim.js check --initial-start`, then saves `startCheckComplete`.', 'HEAD and saves `startCheckComplete`, then\nruns `scope-claim.js check --initial-start`.'],
   ['holdout: envelope record optional', RT, 'an envelope is consumed only after native provenance passes', 'then record it with `envelope.js advance`.', 'then may record it with `envelope.js advance`.'],
   ['holdout: wait list reordered', RT, null, 'A queued or held send, pending request, live descendant, armed watch, unread\nhandback,', 'A live descendant, pending request, queued or held send, unread handback, armed\nwatch,'],
@@ -532,9 +531,10 @@ test('multi-driver drift: every pre-pr-failed receipt field read by scope-claim.
   const body = source.slice(source.indexOf('function preprReceipt('), source.indexOf('function preAcceptReceipt('));
   const fields = [...new Set([...body.matchAll(/\br\.(\w+)/g)].map(([, field]) => field))];
   expect(fields.length).toBeGreaterThan(0);
-  const run = spawnSync(process.execPath, [script, '--help'], { encoding: 'utf8' });
-  expect(run.status).toBe(0);
-  const help = run.stdout.slice(run.stdout.indexOf('pre-pr-failed receipt'));
+  const proc = Bun.spawnSync([process.execPath, script, '--help']);
+  expect(proc.exitCode).toBe(0);
+  const stdout = new TextDecoder().decode(proc.stdout);
+  const help = stdout.slice(stdout.indexOf('pre-pr-failed receipt'));
   for (const field of fields) expect(help, field).toMatch(new RegExp(`\\b${field}\\b`));
   for (const value of ['failed', 'error', 'cancelled', 'canceled', 'interrupted', 'rolled_back', 'rejected', 'completed',
     'axstack-failed', 'native-failure', 'unsubmitted-turn', 'zero-edits', 'salvaged',
