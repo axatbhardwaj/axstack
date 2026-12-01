@@ -1201,3 +1201,61 @@ test('M8 controls: genuine late reply, duplicate replay and 3-field check --seen
     sent: st.sent.map(({ id, toThreadId, stream, expects, fulfilledByReplyId }) => ({ id, toThreadId, stream, expects, fulfilledByReplyId })) });
   expect([r.code, r.out.duplicate]).toEqual([0, true]);
 }, 30_000);
+
+// ---- Round-6 repair: seen rows are checked in their stored append order ----------------------------------
+// The reducer decides lateness at arrival: an inbound effect is minted only for seq above the running high-water,
+// and only a message at or below it is appended to seen without an effect. A later effect cannot excuse an
+// earlier row whose effect is missing.
+function chronologyFixture(firstKind) {
+  const s = boot();
+  let request = null;
+  if (firstKind === 'reply') {
+    const send = adv(s, { type: 'send', envelope: { kind: 'request', ask: 'info', from: { threadId: 'crd-1', tier: 0, role: 'coordinator' },
+      to: { threadId: D1, environmentId: ENV }, stream: 'alpha', body: 'q?' } });
+    expect(send.code).toBe(0);
+    request = send.out.id;
+  }
+  const early = inbound(firstKind, 3, firstKind === 'reply' ? { re: request } : {});
+  const first = adv(s, early);
+  expect([first.code, first.out.effect?.id]).toEqual([0, `${D1}:alpha:3`]);
+  const later = adv(s, inbound('milestone', 5));
+  expect(later.code).toBe(0);
+  applyAndAck(s, later.out.eventId);
+  return { s, early, earlyEventId: first.out.eventId, request };
+}
+
+test('M8: a later effect never excuses an earlier seen row whose effect was stripped ([3, 5] restores)', () => {
+  for (const kind of ['reply', 'blocker']) {
+    const f = chronologyFixture(kind);
+    const x = readState(f.s);
+    x.pendingEffects = x.pendingEffects.filter((e) => e.eventId !== f.earlyEventId);
+    writeFileSync(f.s.state, JSON.stringify(x));
+    if (kind === 'reply') expect(x.sent[0].fulfilledByReplyId).toBe(`${D1}:alpha:3`);
+    expect(x.seen.map((row) => row.id)).toEqual([`${D1}:alpha:3`, `${D1}:alpha:5`]);
+    heldUnchanged(f.s, `[3, 5] ${kind} with its seq-3 effect stripped`);
+    // Genuine replay of the stripped message holds too, never a silent duplicate.
+    const files = [readFileSync(f.s.state, 'utf8'), readFileSync(f.s.pm, 'utf8')];
+    expect(adv(f.s, f.early).code, `${kind} replay`).toBe(2);
+    expect([readFileSync(f.s.state, 'utf8'), readFileSync(f.s.pm, 'utf8')]).toEqual(files);
+  }
+}, 30_000);
+
+test('M8: effect-bearing seen rows must ascend in append order ([5, 3] effects hold)', () => {
+  const f = chronologyFixture('blocker');
+  const x = readState(f.s);
+  x.seen.reverse();
+  writeFileSync(f.s.state, JSON.stringify(x));
+  heldUnchanged(f.s, 'effects appended out of sequence order');
+}, 30_000);
+
+test('M8 controls: genuine [3, 5] and [5, 3] histories pass both writers', () => {
+  for (const kind of ['reply', 'blocker']) {
+    const f = chronologyFixture(kind);
+    expect(led(f.s, null).code, kind).toBe(0);
+    expect(adv(f.s, f.early).out.duplicate, kind).toBe(true);
+    applyAndAck(f.s, f.earlyEventId);
+  }
+  const late = lateReplyFixture();
+  expect(late.s && led(late.s, null).code).toBe(0);
+  expect(adv(late.s, late.late).out.duplicate).toBe(true);
+}, 30_000);
