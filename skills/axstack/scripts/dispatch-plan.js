@@ -585,6 +585,14 @@ const realOverlap = (a, b) => a === b || realInside(a, b) || realInside(b, a);
 // Identity join: both sides are non-empty strings and equal; an unreturned side is unknown.
 const idPair = (expected, observed) => [nonempty(expected) && nonempty(observed) && expected === observed,
   expected == null || observed == null ? undefined : observed];
+// Host and version join: only an unreturned (undefined) side is unknown; a populated null, empty or
+// non-string value fails even when both sides carry it.
+const textPair = (expected, observed) => [nonempty(expected) && nonempty(observed) && expected === observed,
+  expected === undefined || observed === undefined ? undefined : observed];
+// Thread states compatible with a settled failed run; any other populated status contradicts it.
+const SETTLED_THREAD = ['idle', 'failed', 'error'];
+const ACTIVE_WORK = ['running', 'working', 'starting', 'preparing', 'queued', 'pending', 'waiting', 'waiting_for_children'];
+const busy = (value) => (Array.isArray(value) ? value.length > 0 : typeof value === 'number' ? value > 0 : value === true);
 const TERMINAL_CLOCKS = ['completedAt', 'endedAt', 'failedAt'];
 const PRIMARY_BINDING = (model) => [['providerInstanceId', 'antigravity'], ['provider', 'antigravity'], ['model', model],
   ['executedModel', model]];
@@ -718,11 +726,28 @@ export function evaluateFailover(facts, { quotaSignatures = QUOTA_SIGNATURES, pr
       [ordered, ordered ? 'ordered' : undefined]];
   });
   // A populated runCount beyond the failed ordinal (or visible rows) needs a native pointer.
+  // A populated runCount covers every distinct visible row and the failed ordinal (checked
+  // independently); one beyond both needs a native pointer naming the submitted run.
   const runCount = thread?.runCount;
-  const limit = failedOrdinal ?? (failedRun ? new Set(runs.map((r) => r?.runId)).size : 0);
+  const visible = failedRun ? new Set(runs.map((r) => r?.runId)).size : 0;
+  const limit = Math.max(failedOrdinal ?? 0, visible);
   const countPairs = !failedRun || runCount == null ? [] : !Number.isSafeInteger(runCount) ? [[false, runCount]]
-    : [[runCount >= limit, runCount], [runCount <= limit || pointed, runCount <= limit || pointed ? runCount : undefined]];
-  const attemptPairs = [[FAILED.includes(ts.status), ts.status],
+    : [[runCount >= visible, runCount], [runCount >= (failedOrdinal ?? 0), runCount],
+      [runCount <= limit || pointed, runCount <= limit || pointed ? runCount : undefined]];
+  // Submitted versus native identity; unbound observations never attribute task or row evidence.
+  const submittedPairs = [idPair(ar.submittedTaskId, ts.taskId), idPair(ar.submittedChildThreadId, ts.childThreadId),
+    ...(ar.submittedChildRunId === undefined ? [] : [idPair(ar.submittedChildRunId, ts.childRunId)])];
+  const identityPairs = [...submittedPairs, idPair(ts.childThreadId, thread?.threadId)];
+  // Native liveness: populated active work, pending input or a non-settled thread status contradicts a
+  // settled failure even when pointers agree; omitted, false, zero or null fields add nothing.
+  const livenessPairs = [
+    ...(thread?.status === undefined ? [] : [[SETTLED_THREAD.includes(thread.status), thread.status]]),
+    ...(ts.workState == null ? [] : [[typeof ts.workState === 'string' && !ACTIVE_WORK.includes(ts.workState), ts.workState]]),
+    ...[['hasPendingQuestion', ts.hasPendingQuestion], ['pendingBackgroundTasks', thread?.pendingBackgroundTasks],
+      ['blockedOnThreadWait', thread?.blockedOnThreadWait], ['pendingRequestCount', thread?.pendingRequestCount]]
+      .filter(([, value]) => value != null).map(([key, value]) => [!busy(value), `${key}=${JSON.stringify(value)}`]),
+    ...(ts.pendingApproval == null ? [] : [[false, 'pendingApproval']])];
+  const attemptPairs = [...identityPairs, ...livenessPairs, [FAILED.includes(ts.status), ts.status],
     [ts.hasPendingChildRuns === false, ts.hasPendingChildRuns], [thread?.activeRunId === null, thread?.activeRunId],
     // Each returned run is terminal: an explicit active status fails, an unreturned one stays unknown.
     ...(Array.isArray(runs) ? runs.map((r) => [TERMINAL.includes(r?.status), r?.status]) : [[false, undefined]]),
@@ -743,25 +768,22 @@ export function evaluateFailover(facts, { quotaSignatures = QUOTA_SIGNATURES, pr
   add('exhaustion-run', [[e.dispatchKey === dk, e.dispatchKey], [ar.dispatchKey === dk, ar.dispatchKey],
     [e.roleId === role.id, e.roleId], [ar.roleId === role.id, ar.roleId],
     [nonempty(e.runId) && typeof dk === 'string' && dk.startsWith(`${e.runId}:${role.id}:`), e.runId],
-    [ar.stage === 'submitted', ar.stage], idPair(ar.submittedTaskId, ts.taskId),
-    idPair(ar.submittedChildThreadId, ts.childThreadId),
-    ...(ar.submittedChildRunId === undefined ? [] : [idPair(ar.submittedChildRunId, ts.childRunId)]),
+    [ar.stage === 'submitted', ar.stage], ...submittedPairs,
     idPair(ar.projectId, thread?.projectId),
-    [env.environmentId === ar.environmentId, env.environmentId], [env.serverVersion === ar.serverVersion, env.serverVersion],
+    textPair(ar.environmentId, env.environmentId), textPair(ar.serverVersion, env.serverVersion),
     [ar.scopeKind === (artifact ? 'local-artifact' : 'repo'), ar.scopeKind],
     [nonempty(primaryRequest) && primaryRequest !== e.successorKey && typeof dk === 'string'
       && primaryRequest.startsWith(`${dk}:`), primaryRequest],
     ...(ts.clientRequestId === undefined ? [] : [[ts.clientRequestId === primaryRequest, ts.clientRequestId]]),
     [nonempty(e.expectedTitle) && nonempty(ar.expectedTitle) && e.expectedTitle !== ar.expectedTitle,
       seenOf(e.expectedTitle, ar.expectedTitle)],
-    ...(artifact ? [[selected?.environmentId === ar.environmentId, selected?.environmentId],
-      [selected?.projectId === ar.projectId, selected?.projectId],
-      [selected?.versions?.t3 === env.serverVersion, selected?.versions?.t3]] : [])],
+    ...(artifact ? [textPair(ar.environmentId, selected?.environmentId), textPair(ar.projectId, selected?.projectId),
+      textPair(env.serverVersion, selected?.versions?.t3)] : [])],
   { dispatchKey: dk, stage: ar.stage, environment: env, expectedTitle: e.expectedTitle });
   add('exhaustion-binding', [[ts.providerInstanceId === 'antigravity', ts.providerInstanceId],
     [ts.model === role.model, ts.model], [thread?.providerInstanceId === 'antigravity', thread?.providerInstanceId],
     [thread?.model === role.model, thread?.model], idPair(ts.childThreadId, thread?.threadId),
-    ...(config === undefined ? [] : !configOk ? [[false, undefined]] : [idPair(env.environmentId, config.environmentId),
+    ...(config === undefined ? [] : !configOk ? [[false, undefined]] : [textPair(env.environmentId, config.environmentId),
       idPair(ts.childThreadId, configResult.threadId),
       [selection?.instanceId === 'antigravity', selection?.instanceId], [selection?.model === role.model, selection?.model]]),
     ...(primaryOptions.length ? primaryOptions.map((o) => exact(o, 'thought_level')) : [[false, undefined]]),
@@ -785,7 +807,9 @@ export function evaluateFailover(facts, { quotaSignatures = QUOTA_SIGNATURES, pr
     activeRunId: thread?.activeRunId, runId: primaryRunId, rows: primaryRows.length, pointers, ordinal: failedOrdinal ?? null,
     runCount: runCount ?? null });
   // Failure time: the matched row's own clock, plus task clocks only once attribution is proved.
-  const nfm = !failedRun ? undefined : agreedClock(attributed ? [ts, failedRun] : [failedRun], TERMINAL_CLOCKS);
+  // The row clock counts only when the row belongs to the submitted failure (identity bound).
+  const rowBound = failedRun !== undefined && pairState(identityPairs) === 'pass';
+  const nfm = !rowBound ? undefined : agreedClock(attributed ? [ts, failedRun] : [failedRun], TERMINAL_CLOCKS);
   const age = typeof nfm === 'number' ? Number(at) - nfm : undefined;
   terms.push({ code: 'exhaustion-fresh', evidence: { nativeFailureMs: nfm ?? null, at, d: age ?? null, attributed },
     state: nfm === undefined ? 'unknown' : nfm !== null && age >= 0 && age <= HOUR_MS ? 'pass' : 'fail' });
