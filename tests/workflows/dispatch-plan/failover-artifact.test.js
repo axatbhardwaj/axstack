@@ -261,3 +261,54 @@ test('a later local-artifact run with omitted pointers fails exhaustion-attempt'
   expect(state(facts, 'exhaustion-class')).toBe('unknown');
   expect(state(facts, 'exhaustion-fresh')).toBe('unknown');
 });
+
+// Round-5 repairs on the second scope kind: thread status, identity-gated attribution, run count and
+// strict non-empty host, project and server-version joins.
+const verdict = (facts, expected, admitted = false) => {
+  const result = evaluate(facts, { quotaSignatures: SIGNATURES });
+  expect(states(result.terms)).toMatchObject(expected);
+  expect(Boolean(result.target)).toBe(admitted);
+  expect(Boolean(result.pool)).toBe(admitted);
+};
+const HOLD = { 'exhaustion-attempt': 'fail', 'exhaustion-class': 'unknown', 'exhaustion-fresh': 'unknown' };
+const primary = (f) => f.e.failedAttempt;
+test.each([
+  ['a running thread with agreeing pointers', (f) => { const p = primary(f); p.threadRead.thread.status = 'running'; p.threadRead.thread.latestRunId = p.taskStatus.latestTerminalRunId = 'run-a1'; }, HOLD],
+  ['a completed thread with agreeing pointers', (f) => { const p = primary(f); p.threadRead.thread.status = 'completed'; p.threadRead.thread.latestRunId = p.taskStatus.latestTerminalRunId = 'run-a1'; }, HOLD],
+  ['a native task ID other than the submission', (f) => { primary(f).taskStatus.taskId = 'different-task'; }, { 'exhaustion-run': 'fail', ...HOLD }],
+  ['a native run ID other than the submission', (f) => { primary(f).taskStatus.childRunId = primary(f).threadRead.recentRuns[0].runId = 'different-run'; }, { 'exhaustion-run': 'fail', ...HOLD }],
+  ['a run count below the distinct visible rows', (f) => { primary(f).threadRead.thread.runCount = 1; primary(f).threadRead.recentRuns.push({ runId: 'run-before', ordinal: 0, status: 'completed' }); }, HOLD],
+  ['pending background tasks', (f) => { primary(f).threadRead.thread.pendingBackgroundTasks = [{ id: 'bg' }]; }, HOLD],
+])('local-artifact primary proof holds on %s', (_, change, expected) => {
+  const f = artifactFailover();
+  delete primary(f).threadRead.recentRuns[0].completedAt;
+  change(f);
+  verdict(f.facts(), expected);
+});
+
+test.each([
+  ['server versions paired as a number', (facts) => { facts.environment = { ...facts.environment, serverVersion: 15 }; facts.attemptRecord.serverVersion = 15; facts.artifact.recommendation.selected.versions.t3 = 15; }],
+  ['server versions paired as null', (facts) => { facts.environment = { ...facts.environment, serverVersion: null }; facts.attemptRecord.serverVersion = null; facts.artifact.recommendation.selected.versions.t3 = null; }],
+  ['environment IDs paired empty', (facts) => { facts.environment = { ...facts.environment, environmentId: '' }; facts.attemptRecord.environmentId = ''; facts.artifact.recommendation.selected.environmentId = ''; }],
+  ['project IDs paired empty', (facts) => { facts.attemptRecord.projectId = ''; facts.artifact.recommendation.selected.projectId = ''; facts.exhaustion.failedAttempt.threadRead.thread.projectId = ''; }],
+])('local-artifact %s fail exhaustion-run', (_, change) => {
+  const facts = artifactFailover().facts();
+  change(facts);
+  verdict(facts, { 'exhaustion-run': 'fail' });
+});
+
+test('an unreturned local-artifact server version stays unknown', () => {
+  const facts = artifactFailover().facts();
+  facts.environment = { ...facts.environment };
+  delete facts.environment.serverVersion;
+  verdict(facts, { 'exhaustion-run': 'unknown' });
+});
+
+test('an idle local-artifact thread with agreeing pointers and a task-only clock keeps all ten terms', () => {
+  const f = artifactFailover();
+  const p = primary(f);
+  delete p.threadRead.recentRuns[0].completedAt;
+  p.threadRead.thread.status = 'idle';
+  p.threadRead.thread.latestRunId = p.taskStatus.latestTerminalRunId = 'run-a1';
+  verdict(f.facts(), {}, true);
+});
