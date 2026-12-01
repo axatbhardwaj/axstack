@@ -170,3 +170,24 @@ test.each([
   expect(states(result.terms)['artifact-isolation']).toBe('fail');
   expect(result.target).toBeUndefined();
 });
+
+// Round-2 repair (M3): source roots resolve on disk before disjointness from successor roots.
+test.each([
+  ['artifact root', (f) => [f.next.artifactRoot, f.source.artifactRoot]],
+  ['evidence root', (f) => [f.next.evidenceRoot, f.source.evidenceRoot]],
+])('a source %s linked to the empty successor root fails disjointness', (_, roots) => {
+  const f = artifactFailover();
+  const [successor, source] = roots(f);
+  mkdirSync(successor, { recursive: true });
+  mkdirSync(source.slice(0, source.lastIndexOf('/')), { recursive: true });
+  symlinkSync(successor, source);
+  const result = evaluate(f.facts(), { quotaSignatures: SIGNATURES });
+  expect(states(result.terms)['artifact-isolation']).toBe('fail');
+  expect(result.target).toBeUndefined();
+});
+
+test('real, separate source and successor directories keep disjointness', () => {
+  const f = artifactFailover();
+  for (const root of [f.source.artifactRoot, f.source.evidenceRoot, f.next.artifactRoot]) mkdirSync(root, { recursive: true });
+  expect(evaluate(f.facts(), { quotaSignatures: SIGNATURES }).terms.every((t) => t.state === 'pass')).toBe(true);
+});
