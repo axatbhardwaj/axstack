@@ -65,15 +65,21 @@ test('helper exit codes keep failed criteria separate from execution errors and 
     [[/0 ok \(including failed criteria\)/i, '0 ok (passing criteria only)'], [/2 hold or incomplete/i, '2 success']]);
 });
 
-// Roles by order-aware association per envelope.js sentence, not by phrase: a role binds the verbs waiting before it,
-// or opens binding for the verbs after it when none are waiting. Each verb must hold exactly its own role.
-// Known limit: a negated sentence, or mixed orientation with no sentence boundary, fails closed.
+// Roles: a sentence counts only when, after removing envelope.js, the four verbs and the role nouns, every remaining
+// word is in a closed connective vocabulary. Naming any other helper or owner drops the sentence (fails closed),
+// so a clause cannot hand the verbs to scope-claim.js. Within a counted sentence a role binds the verbs waiting
+// before it, or opens binding for the verbs after it. Each verb must hold exactly its own role.
+// Known limit: legitimate rewordings outside the vocabulary, negation or mixed orientation also fail closed.
 const ROLE_ITEMS = /(?<![\w-])(?:(make|check|advance|ledger-apply)|(fact helpers?)|(writers?(?: helpers?)?))(?![\w-])/gi;
+const ROLE_GLUE = new Set(['in', 'for', 'of', 'the', 'a', 'and', 'are', 'is', 'as', 'act', 'acts', 'while', 'with', 'uses', 'its',
+  'exposes', 'subcommand', 'subcommands']);
 const WANT_ROLES = { make: 'fact', check: 'fact', advance: 'writer', 'ledger-apply': 'writer' };
+const closedVocabulary = (sentence) => (sentence.replace(/(?<![\w-])envelope\.js(?![\w-])/g, ' ').replace(ROLE_ITEMS, ' ')
+  .match(/[A-Za-z][\w.-]*/g) ?? []).every((word) => ROLE_GLUE.has(word.toLowerCase()));
 function envelopeRoles(text) {
   const held = new Map();
   const bind = (verb, role) => held.set(verb, new Set([...(held.get(verb) ?? []), role]));
-  for (const sentence of sentences(text).filter((s) => requires(s, /envelope\.js/))) {
+  for (const sentence of sentences(text).filter((s) => requires(s, /envelope\.js/) && closedVocabulary(s))) {
     let waiting = [];
     let open = null;
     for (const [, verb, fact] of sentence.matchAll(ROLE_ITEMS)) {
@@ -95,18 +101,20 @@ const rolesOk = (text) => {
   return Object.entries(WANT_ROLES).every(([verb, role]) => held.get(verb)?.size === 1 && held.get(verb).has(role));
 };
 
-// State roots as an exact set: path tokens from the affirmative "only under" sentence, single-level brace lists
-// expanded against their own root, trailing slash and prose punctuation removed, compared as complete paths.
-const PATH_TOKEN = /(?<![^\s(])(?:~|<[\w-]+>)?\/(?:\{[^}]*\}|[^\s,{}])+/g;
-const expandBraces = (token) => {
-  const m = token.match(/^(.*)\{([^}]*)\}(.*)$/);
-  return m ? m[2].split(',').flatMap((part) => expandBraces(m[1] + part.trim() + m[3])) : [token];
+// State roots: everything after "only under" must parse as the list, and its expanded items must equal the four
+// registered entries with file or directory form intact (no slash normalization, no extra relative entries).
+const STATE_ROOTS = ['<git-common-dir>/axstack/claims/', '<git-common-dir>/axstack/runs/',
+  '~/.local/state/axstack/coordinator-runs/', '~/.local/state/axstack/repo-anchors.json'];
+const expandBraces = (item) => {
+  const m = item.match(/^([^{}]*)\{([^{}]*)\}([^{}]*)$/);
+  return m ? m[2].split(',').map((part) => m[1] + part.trim() + m[3]) : [item];
 };
-const normalizePath = (path) => path.replace(/[.,;:)]+$/, '').replace(/\/+$/, '');
-const STATE_ROOTS = ['<git-common-dir>/axstack/claims', '<git-common-dir>/axstack/runs',
-  '~/.local/state/axstack/coordinator-runs', '~/.local/state/axstack/repo-anchors.json'];
-const statePathsOk = (text) => sentences(text).some((s) => requires(s, /only under/i)
-  && JSON.stringify([...new Set((s.match(PATH_TOKEN) ?? []).flatMap(expandBraces).map(normalizePath))].sort()) === JSON.stringify(STATE_ROOTS));
+const statePathsOk = (text) => sentences(text).some((s) => {
+  if (!requires(s, /only under/i)) return false;
+  const list = s.slice(s.search(/only under/i) + 'only under'.length).trim().replace(/\.$/, '').replace(/^\((.*)\)$/, '$1');
+  const items = list.split(/,(?![^{]*\})|\s+and\s+/).map((x) => x.trim()).filter(Boolean).flatMap(expandBraces);
+  return items.length === STATE_ROOTS.length && JSON.stringify([...items].sort()) === JSON.stringify([...STATE_ROOTS].sort());
+});
 
 const registrations = [
   ['scope-claim writer', [/scope-claim\.js/, /(?:is|as) a writer/i],
@@ -150,7 +158,15 @@ test('AGENTS.md envelope roles survive rewording and reject removal, inversion o
     'envelope.js make, check, advance and ledger-apply are writers.',
     'envelope.js make and check are not fact helpers, while advance and ledger-apply are writers.',
     'For hooks-check, envelope.js and scope-claim.js, failed criteria are a hold.',
-    guidance().replace(/are fact helpers/g, 'are writers'), guidance().replace(/ledger-apply` are writers|ledger-apply are writers/g, 'ledger-apply are fact helpers')];
+    guidance().replace(/are fact helpers/g, 'are writers'), guidance().replace(/ledger-apply` are writers|ledger-apply are writers/g, 'ledger-apply are fact helpers'),
+    // Round 4: a second helper takes ownership of the writer verbs in the same sentence, in either order.
+    'In envelope.js, make and check are fact helpers, while in scope-claim.js, advance and ledger-apply are writers.',
+    'In scope-claim.js, advance and ledger-apply are writers, while in envelope.js, make and check are fact helpers.',
+    'In envelope.js, make and check are fact helpers, while in scope-claim, advance and ledger-apply are writers.',
+    'In envelope.js, make and check are fact helpers, while in the claim helper, advance and ledger-apply are writers.',
+    'In scope-claim.js and envelope.js, make and check are fact helpers, while advance and ledger-apply are writers elsewhere.',
+    'envelope.js make and check are optionally fact helpers, while advance and ledger-apply are writers.',
+    'envelope.js make and check are former fact helpers, while advance and ledger-apply are writers.'];
   for (const text of accepted) expect(rolesOk(text), text.slice(0, 160)).toBe(true);
   for (const text of rejected) expect(rolesOk(text), text.slice(0, 200)).toBe(false);
 });
@@ -163,7 +179,7 @@ test('AGENTS.md state roots are an exact path set: wrong, missing, nested or suf
   const good = 'They keep state only under <git-common-dir>/axstack/runs/, <git-common-dir>/axstack/claims/ and ~/.local/state/axstack/{coordinator-runs/,repo-anchors.json}.';
   const accepted = [good, guidance(),
     'They keep state only under <git-common-dir>/axstack/runs/, <git-common-dir>/axstack/claims/, ~/.local/state/axstack/coordinator-runs/ and ~/.local/state/axstack/repo-anchors.json.',
-    'State lives only under ~/.local/state/axstack/{repo-anchors.json, coordinator-runs/}, <git-common-dir>/axstack/claims and <git-common-dir>/axstack/runs.',
+    'State lives only under ~/.local/state/axstack/{repo-anchors.json, coordinator-runs/}, <git-common-dir>/axstack/claims/ and <git-common-dir>/axstack/runs/.',
     'They write only under (<git-common-dir>/axstack/runs/, <git-common-dir>/axstack/claims/, ~/.local/state/axstack/coordinator-runs/, ~/.local/state/axstack/repo-anchors.json).'];
   const rejected = [good.replace('repo-anchors.json', 'backup/repo-anchors.json'), good.replace('repo-anchors.json', 'repo-anchors.json.bak'),
     good.replace('coordinator-runs/', 'coordinator-runs/backup/'), good.replace('coordinator-runs/,', ''), good.replace(',repo-anchors.json', ''),
@@ -174,7 +190,13 @@ test('AGENTS.md state roots are an exact path set: wrong, missing, nested or suf
     'They keep state only under <git-common-dir>/axstack/runs/, <git-common-dir>/axstack/claims/ and ~/.local/state/axstack/coordinator-runs/.',
     good.replace('<git-common-dir>/axstack/claims/', '<git-common-dir>/axstack/claims-old/'),
     good.replace('<git-common-dir>/axstack/runs/', '<git-dir>/axstack/runs/'), good.replace(/\.$/, ' and /var/tmp/axstack/.'),
-    guidance().replace(/repo-anchors\.json/g, '')];
+    guidance().replace(/repo-anchors\.json/g, ''),
+    // Round 4: file/directory identity and the whole list, including relative entries.
+    good.replace('repo-anchors.json}', 'repo-anchors.json/}'), good.replace('coordinator-runs/', 'coordinator-runs'),
+    good.replace(' and ~', ', tmp/axstack/ and ~'), good.replace(/\.$/, ' and tmp/axstack/.'), good.replace(/\.$/, ' and elsewhere.'),
+    good.replace(/\.$/, ' plus tmp/axstack/.'), good.replace('only under ', 'only under tmp/axstack/, '),
+    'They keep state only under <git-common-dir>/axstack/runs/, <git-common-dir>/axstack/claims/, ~/.local/state/axstack/coordinator-runs/ and ~/.local/state/axstack/repo-anchors.json/.',
+    good.replace('<git-common-dir>/axstack/runs/', '<git-common-dir>/axstack/runs/ <git-common-dir>/other/')];
   for (const text of accepted) expect(statePathsOk(text), text.slice(0, 160)).toBe(true);
   for (const text of rejected) expect(statePathsOk(text), text.slice(0, 200)).toBe(false);
 });
