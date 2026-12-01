@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import { recommend } from '../../skills/axstack/scripts/fleet-route.js';
 import { inspectFleetReceipt } from '../../skills/axstack/scripts/fleet-receipt.js';
 import { NOW } from './fleet-route-fixture.js';
@@ -339,4 +340,128 @@ test.each([
   const { receipt: r, expected: e } = artifactReceipt(article());
   Object.assign(r.thread.value.recentRuns[0], clocks);
   expect(inspectFleetReceipt(r, e).find((t) => t.code === 'receipt-run').state).toBe(expected);
+});
+
+// Live io T3 0.1.13 U5(a-d): local children clip titles, deduplicate summaries and inherit scratch.
+const clip = (title) => `${title.slice(0, 69)}...`;
+const at0113 = (pair) => { pair.expected.recommendation.selected.versions.t3 = '0.1.13'; return pair; };
+function local0113Artifact() {
+  const pair = at0113(inheritedArtifactReceipt());
+  pair.receipt.attempt.title = 'x'.repeat(83);
+  pair.receipt.thread.value.thread.title = clip('x'.repeat(83));
+  return pair;
+}
+const versionBoundaries = [
+  ['0.1.6', (_r, e) => { e.recommendation.selected.versions.t3 = '0.1.6'; }],
+  ['0.1.14', (_r, e) => { e.recommendation.selected.versions.t3 = '0.1.14'; }],
+  ['remote', (_r, e) => { e.recommendation.originEnvironmentId = 'other-origin'; }],
+  ['native destination', (_r, e) => { Object.assign(e, { serverVersion: '0.1.5', poolServerVersion: '0.1.13' }); }],
+  ['pool', (_r, e) => { Object.assign(e, { serverVersion: '0.1.13', poolServerVersion: '0.1.5' }); }],
+];
+const stateOf = (r, e, code) => inspectFleetReceipt(r, e).filter((t) => t.code === code).map((t) => t.state);
+
+test('a 0.1.13 local artifact keeps the projected title, deduplicated summary and inherited scratch', () => {
+  const { receipt: r, expected: e } = local0113Artifact();
+  expect(failedCodes(r, e)).toEqual([]);
+  Object.assign(e, { serverVersion: '0.1.13', poolServerVersion: '0.1.13', evaluatedAt: NOW });
+  expect(failedCodes(r, e)).toEqual([]);
+  r.thread.value.thread.title = `${'x'.repeat(68)}...`;
+  expect(failedCodes(r, e)).toEqual(['receipt-title']);
+});
+
+test.each(versionBoundaries)('0.1.13 local artifact compatibility rejects %s', (_, change) => {
+  const { receipt: r, expected: e } = local0113Artifact();
+  change(r, e);
+  for (const code of ['receipt-title', 'receipt-marker', 'receipt-host-path', 'receipt-isolation']) {
+    expect(stateOf(r, e, code)).toEqual(['fail']);
+  }
+});
+
+// A local repo-scoped engineering child on the given T3 version.
+function engineering(version) {
+  const { receipt: r, expected: e } = inheritedArtifactReceipt();
+  e.recommendation.selected.versions.t3 = version;
+  delete e.recommendation.request.scope;
+  e.recommendation.request.repositoryId = 'github.com/example/repo';
+  r.thread.value.thread.worktreePath = null;
+  const old = r.attempt.candidate;
+  r.attempt.candidate = 'c'.repeat(40);
+  r.status.value.summary = r.status.value.summary.replace(old, r.attempt.candidate);
+  r.thread.value.items[0].text = r.status.value.summary;
+  // U5(b) observed a 73-unit repo title persisted as its first 69 units plus '...'.
+  r.attempt.title = 'U5(b) spike: antigravity/claude-opus-5-5 medium read-only explainer check';
+  r.thread.value.thread.title = 'U5(b) spike: antigravity/claude-opus-5-5 medium read-only explainer c...';
+  return { r, e };
+}
+
+test('a 0.1.13 local repo child keeps the projected title and deduplicated summary', () => {
+  const { r, e } = engineering('0.1.13');
+  expect(failedCodes(r, e)).toEqual([]);
+  Object.assign(e, { serverVersion: '0.1.13', poolServerVersion: '0.1.13', evaluatedAt: NOW });
+  expect(failedCodes(r, e)).toEqual([]);
+  r.status.value.summary = `different\n${r.status.value.summary}`;
+  expect(failedCodes(r, e)).toEqual(['receipt-marker', 'receipt-host-path']);
+});
+
+test.each([['0.1.5'], ['0.1.6']])('a %s local repo child keeps exact titles and summaries', (version) => {
+  const { r, e } = engineering(version);
+  expect(failedCodes(r, e)).toEqual(['receipt-title', 'receipt-marker', 'receipt-host-path']);
+});
+
+test.each(versionBoundaries)('0.1.13 local repo compatibility rejects %s', (_, change) => {
+  const { r, e } = engineering('0.1.13');
+  change(r, e);
+  for (const code of ['receipt-title', 'receipt-marker', 'receipt-host-path']) expect(stateOf(r, e, code)).toEqual(['fail']);
+});
+
+// Exact U5(c) antigravity and U5(d) claudeAgent receipt shapes; T3 persisted only the clipped titles,
+// so each requested suffix past unit 69 is reconstructed to its observed length (83 and 87).
+const U5 = JSON.parse(readFileSync(`${import.meta.dir}/fleet-u5-0113.json`, 'utf8'));
+function u5Receipt(id, seat, suffix) {
+  const live = U5[id];
+  const f = configuredArtifact(['axstack-research-code', ...seat], 'research');
+  const ws = '/home/xzat/.t3/scratch';
+  const projectId = live.thread.thread.projectId;
+  const root = `${ws}/axstack-u5-la-20261201/${id}`;
+  Object.assign(f.scope, { projectId, workspaceRoot: ws, artifactRoot: `${root}-artifact`, evidenceRoot: `${root}-evidence` });
+  for (const d of f.input.destinations) d.project = { id: projectId, repositoryId: null, workspaceRoot: ws };
+  f.input.origin.versions.t3 = '0.1.13';
+  const { receipt: r, expected: e } = artifactReceipt(f);
+  const marker = live.status.summary.trim();
+  const [, key, candidate, report] = marker.match(/^AXSTACK-DONE key=(\S+) head=(\S+) report=(\S+)$/);
+  const { childThreadId: child, latestTerminalRunId: run, taskId } = live.status;
+  const parent = U5.parent.thread;
+  const title = `${live.thread.thread.title.slice(0, 69)}${suffix}`;
+  const attempt = { key, title, clientRequestId: key, candidate, base: null,
+    origin: { environmentId: f.scope.environmentId, threadId: parent.threadId, taskId } };
+  const read = (tool, args, value) => ({ tool, args, value, environmentId: f.scope.environmentId,
+    observedAt: NOW, evidence: 'saved://u5-io-0113' });
+  Object.assign(r, { attempt, submission: live.submission,
+    status: read('task_status', { taskId }, live.status),
+    thread: read('t3_thread_read', { threadId: child }, live.thread),
+    terminal: read('t3_thread_wait', { threadId: child, runId: run }, live.wait),
+    // The driver extracts requests from the observed raw requestIds list.
+    questions: read('t3_pending_request', { action: 'list', threadId: child }, { requests: live.questions.requestIds }),
+    parent: read('t3_thread_read', { threadId: parent.threadId }, U5.parent),
+    artifact: { path: `${f.scope.artifactRoot}/artifact.txt`, sha256: candidate,
+      readback: { path: `${f.scope.artifactRoot}/artifact.txt`, sha256: candidate, evidence: 'saved://u5-readback' } },
+    evidence: { ...r.evidence, path: report } });
+  r.requested.target.options = live.status.options;
+  Object.assign(e, { attempt, serverVersion: '0.1.13', poolServerVersion: '0.1.13' });
+  return { r, e };
+}
+
+test.each([
+  ['u5c', ['antigravity', 'claude-sonnet-5-5', 'thought_level', 'high'], 'h on io 0.1.13'],
+  ['u5d', ['claudeAgent', 'claude-sonnet-5-5', 'effort', 'high'], ' high on io 0.1.13'],
+])('live %s 0.1.13 local-artifact receipt replays every term', (id, seat, suffix) => {
+  const { r, e } = u5Receipt(id, seat, suffix);
+  expect(r.attempt.title.length).toBe(id === 'u5c' ? 83 : 87);
+  expect(r.thread.value.thread.title.length).toBe(72);
+  expect(r.status.value.latestTerminalSummary).toBeNull();
+  expect(r.thread.value.thread.worktreePath).toBe(U5.parent.thread.worktreePath);
+  expect(inspectFleetReceipt(r, e).filter((t) => t.state !== 'pass')).toEqual([]);
+  e.recommendation.selected.versions.t3 = '0.1.14';
+  expect(failedCodes(r, e)).toEqual(['receipt-title', 'receipt-version-parity', 'receipt-marker',
+    'receipt-host-path', 'receipt-isolation']);
 });
