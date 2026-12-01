@@ -56,7 +56,7 @@ describe('explicit preset selection', () => {
     expect(snapshot.preset).toBe('mixed');
   });
 
-  test('installed mixed and Claude-only snapshots retain their Sonnet research seats', () => {
+  test('installed mixed Antigravity and Claude-only Sonnet research seats', () => {
     for (const preset of ['mixed', 'claude-only']) {
       const home = makeTempRoot(`axstack-haiku-${preset}-`);
       const skillsDir = join(home, 'installed');
@@ -66,9 +66,11 @@ describe('explicit preset selection', () => {
       ], { env: { HOME: home } });
       const { roles } = JSON.parse(readFileSync(join(skillsDir, 'axstack', 'roles.json'), 'utf8'));
       for (const id of ['axstack-research-requirements', 'axstack-research-web']) {
-        expect(roles.find((role) => role.id === id)).toMatchObject({
-          provider: 'claude', modelClass: 'sonnet', thinkingOptionId: preset === 'claude-only' ? 'medium' : 'high',
-        });
+        const role = roles.find((entry) => entry.id === id);
+        expect(role).toMatchObject(preset === 'mixed'
+          ? { provider: 'antigravity', model: 'claude-sonnet-5-5', modeId: 'full-access', thinkingOptionId: 'high', failover: 'claude' }
+          : { provider: 'claude', modelClass: 'sonnet', thinkingOptionId: 'medium' });
+        expect(Object.hasOwn(role, 'modelClass'), `${preset}: ${id}`).toBe(preset !== 'mixed');
       }
     }
   });
