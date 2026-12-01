@@ -37,7 +37,7 @@ Check JSON `child.exitCode` and `child.signal`; helper exit 0 only means measure
 Record its JSON paths in the dispatch receipt; inspect declared roots with
 `plan --root <root>` and consult `--help` for effects and cleanup responsibilities.
 Evidence files still go to the private `<run>/evidence/<key>/` folder.
-A quota failover successor uses `pool.nextEvidenceRoot` as that folder.
+Failover successors use `pool.nextEvidenceRoot`.
 
 Run each cleanup as a single command.
 Never use `rm -f` or chain cleanup commands.
@@ -158,12 +158,14 @@ commit, beyond the bundle's structural verification.
 Record the bundle path, bundle SHA-256, and salvage commit SHA in the receipt before removing the worktree.
 A failed bundle verify holds the worktree.
 Never salvage an open-PR author worktree before merge or closure.
-Pre-PR failed exception: an enrolled author whose attempt failed before any PR
-can lose only its worktree, after a zero-edits proof or verified salvage bundle,
-by exact `git worktree remove <path>` and a `git worktree list --porcelain`
-absence readback, then `scope-claim.js release --drop-author-checkout <path>
---drop-reason pre-pr-failed` with its receipt. Never run `git worktree prune`.
-The thread stays intact, and an un-enrolled failed Turn 1 holds its uncertain worktree.
+Pre-PR failed exception: an enrolled author that failed before any PR can lose
+only its worktree. First validate every `--pre-pr-failed-receipt` term read-only:
+exact enrollment identity, latest bound terminal run or qualified `unsubmitted-turn`
+proof, `noPendingWork:true`, `noPr:true`, and `zero-edits` or `salvaged` with
+`salvageBundleSha256`. Then run exact `git worktree remove <path>`, read back
+absence in `git worktree list --porcelain`, and only then `scope-claim.js release
+--drop-author-checkout <path> --drop-reason pre-pr-failed`. Never run `git worktree prune`.
+The thread stays intact; an un-enrolled failed Turn 1 holds its uncertain worktree.
 Submodule changes and content outside the worktree hold instead of being salvaged.
 Preserve ambiguous source or publication state. Recheck native owner, terminal
 run evidence and no-writer proof immediately before archival and removal.
