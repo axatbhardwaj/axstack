@@ -111,7 +111,7 @@ Engineering authors and code reviewers cannot acquire this artifact authority.
   Every other mixed fan-out, except precisely same-binding writers and
   distinct-brief nonwriter packages, retains at least one Codex and one Claude
   seat; otherwise hold that fan-out. These exceptions grant no reviewer substitution.
-  A Claude seat is any seat whose model family is `claude`, on any provider.
+  A Claude seat is any `claude`-family seat, on any provider.
   Intentional absences in codex-only and claude-only remain unchanged.
 - `axstack-stream-driver`/`-medium`: mixed-only Opus 5.5 high/medium
   [Stream Drivers](t3-runtime.md#coordinator-streams).
