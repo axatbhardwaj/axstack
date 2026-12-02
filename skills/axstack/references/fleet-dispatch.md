@@ -45,11 +45,9 @@ Neither this contract nor a helper grants that authority.
    driver must clone a missing repo through T3 and a failed clone makes the
    host ineligible. Continue to the next host, else stay local. Refresh the
    saved reads after cloning; an attempted clone is never proof of a project.
-3. Run `axnet-load --json` to sample 1/5/15-minute load/CPU, disk IOPS, I/O stall
-   PSI and available memory across all axnet hosts before launching a new driver;
-   exclude pool hosts without headroom (`load/CPU > 0.8`, `disk IOPS > 2000`,
-   `io PSI > 25%` or `MemAvailable < 2 GiB`). Require reachability, the correct
-   repository project and worktree isolation.
+3. Run `axnet-load --json` before launching a driver (checks 1/5/15m load/CPU,
+   disk IOPS, IO PSI and RAM; excludes hosts without headroom). Require
+   reachability, the correct repository project and worktree isolation.
    Require the pinned driver model, a local author and a different-provider
    reviewer, plus advisers when needed. Collect bounded `fleet-sample` telemetry and
    current assignment inventory into the facts directory described in
