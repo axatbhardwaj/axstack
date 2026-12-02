@@ -8,6 +8,8 @@ description: When a substantive run needs evidence review, use axstack-audit to 
 Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work). Workers keep their assigned
 scope and never dispatch.
 
+Follow [OODA](../axstack/references/ooda.md) at each step.
+
 For explicit nonrepo evidence, follow
 [Local artifacts](../axstack/references/local-artifacts.md): standalone audit uses
 workflow audit; inherited audits retain the supported parent's workflow. The
