@@ -110,11 +110,9 @@ probes and implementation remain outside artifact authority.
 | Correct, Cleanup, VOA | Inline only; no worker workflow added; existing identity, ownership and read-only/status limits remain |
 
 Repository-mode Correct/Cleanup may delegate bounded read-only analysis in
-their phase without cleanup mutation authority. Work chat stays inline, reads
-via bound Playwright or optional reader and delegates post drafts to Opus and
-checks to Sol. Fixtures and static checks leave provider, browser, tracker,
-publication and host execution unverified. Report missing prerequisites.
-Never invent repo identity, alias or approval.
+their phase without cleanup mutation authority. Fixtures and static checks
+leave provider, browser, tracker, publication and host execution unverified.
+Report missing prerequisites. Never invent repo identity, alias or approval.
 
 Bind the parent project and real workspaceRoot with explicit null
 repositoryIdentity in project-read and complete project-list. Hold omitted,
