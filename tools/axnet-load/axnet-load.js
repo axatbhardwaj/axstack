@@ -31,6 +31,8 @@ Options:
   --timeout <sec>      Per-host probe limit in seconds (default 8)
   --max-load <n>       Highest pressure per CPU with headroom (default 0.8)
   --min-mem-gib <n>    Lowest MemAvailable GiB with headroom (default 2)
+  --max-iops <n>       Highest disk IOPS with headroom (default 2000)
+  --max-io-psi <pct>   Highest weighted I/O stall PSI % with headroom (default 25)
   --help               Show this help
 
 Exit codes: 0 recommendation made, 1 error, 2 no eligible host has headroom.
@@ -41,7 +43,7 @@ Compile:  bun build --compile --bytecode --target=bun-linux-x64 \\
           ./axnet-load
 `;
 
-const NUMBER_FLAGS = { '--timeout': 'timeout', '--max-load': 'maxLoad', '--min-mem-gib': 'minMemGib' };
+const NUMBER_FLAGS = { '--timeout': 'timeout', '--max-load': 'maxLoad', '--min-mem-gib': 'minMemGib', '--max-iops': 'maxIops', '--max-io-psi': 'maxIoPsi' };
 const PATH_FLAGS = { '--fleet': 'fleet', '--routing': 'routing', '--local': 'local' };
 
 function parseArgs(argv) {
@@ -55,6 +57,8 @@ function parseArgs(argv) {
     timeout: 8,
     maxLoad: 0.8,
     minMemGib: 2,
+    maxIops: 2000,
+    maxIoPsi: 25,
   };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
@@ -157,6 +161,8 @@ async function main() {
     samples: Object.fromEntries(entries),
     maxLoad: opts.maxLoad,
     minMemGib: opts.minMemGib,
+    maxIops: opts.maxIops,
+    maxIoPsi: opts.maxIoPsi,
   });
   const report = { generatedAt: new Date().toISOString(), localHost: local, probeCommand: PROBE_COMMAND, ...result };
   process.stdout.write(opts.json ? `${JSON.stringify(report, null, 2)}\n` : formatTable(report));
