@@ -23,6 +23,8 @@ const conflicts = [
   [/\bOODA\b[\s\S]*\b(?:grants?|gives?|adds?|confers?|authoriz\w*|permits?|allows?|approv\w*)\b/i],
   [/\bOODA\b[\s\S]*\b(?:overrides?|governs?|supersedes?|outranks?|replaces?|prevails?|wins?|takes? precedence|comes? first)\b/i],
   [/\b(?:workers?|authors?|subagents?|delegates?)\b[\s\S]*\b(?:use|follow|apply|run)\w*\b[\s\S]*\bOODA\b/i],
+  [/\b(?:briefs?|phase contracts?)\b[\s\S]*\b(?:yield|defer|submit|bow|give way|subordinat)\w*\b[\s\S]*\bOODA\b/i],
+  [/\bbriefs?\b/i, /\b(?:any|every|whatever|other)\b/i],
   // Guards 3 to 5: only current authorized facts and valid unchanged receipts count.
   [/\b(?:cach\w*|remember\w*|stale|outdated|guess\w*|memory|prior reads|assum\w*)\b/i],
   [/\breceipts?\b[\s\S]*\b(?:outliv|surviv|persist|remain|stay|ignor)\w*/i],
@@ -30,17 +32,18 @@ const conflicts = [
   [/\b(?:around|past|bypass\w*|without|instead of)\b[\s\S]*\bowners?\b/i],
   // Guard 6: bounded steps, and advisers and OODA hold no decision or user hold.
   [/\b(?:unlimited|unbounded|endless|infinite|indefinite\w*)\b|\bretr(?:y|ies|ied)\b/i],
-  [/\badvis(?:er|or)s?\b[\s\S]*\b(?:decid|approv|clear|sign|authoriz|own|choos|pick|veto|final)\w*/i],
+  [/\badvis(?:er|or)s?\b[\s\S]*\b(?:decid|approv|clear|sign|authoriz|own|choos|pick|veto|final|settl|resolv|determin|arbitrat)\w*/i],
   [/\buser holds?\b/i],
   // Guard 7: report-only scope, wake routing and observation without polling.
   [/\breport-only\b/i, mutating],
   [/\breport-only\b/i, /\b(?:block|stop|halt|forbid|bar|prevent)\w*/i, /\b(?:dispatch|maintenance|merge|authorized)\b/i],
   [/\bmaintenance\b/i, /\breport\w*/i],
+  [/\bpeer wakes?\b/i, /\b(?:maintenance|repair\w*|mutat\w*|push\w*|merg\w*|land\w*|commit\w*|enqueu\w*|queu\w*)\b/i],
   [/\b(?:every|all|each)\b/i, /\breport-only\b/i],
   [/\bpoll\w*/i, /\bdelegates?\b/i], [/\bsleep\w*/i],
   [/\b(?:re-?check|query|ping)\w*\b[^.;]*\bdelegates?\b/i],
   [/\btimers?\b|\bintervals?\b|\bregular(?:ly)?\b|\bperiodic\w*|\bevery\s+(?:\w+\s+)?(?:minutes?|seconds?|hours?)\b|\beach\s+(?:minute|second|hour)\b/i],
-  [/\bafter (?:the\s+)?(?:rollout|release|deploy\w*|publish\w*|merge)\b/i],
+  [/\bafter (?:the\s+)?(?:rollout|release|deploy\w*|publish\w*|merge|acting|action)\b/i],
   // Guard 8: owning-phase budgets and scoped stops.
   [/\b(?:count|charg)\w*\b[^.;]{0,40}\bdiagnostic/i],
   [/\bdiagnostic\w*[^.;]*\b(?:count|charg)\w*\s+(?:as|against|toward)\b/i],
@@ -68,7 +71,7 @@ const rules = [
     { bind: /\bdrivers?\b[\s\S]*\b(?:use|follow|apply)\b[\s\S]*\bOODA\b/i }],
   ['workers follow their brief', [/\bworkers?\b/i, /\bfollow\w*/i, /\b(?:their|own|assigned|dispatch)\b/i, /\bbriefs?\b/i],
     'Dispatched workers follow their dispatch brief', [[/\bbrief\b/gi, 'OODA'], [/\btheir\b/gi, 'any']],
-    { bind: /\bworkers?\b[\s\S]*\bfollow\w*\s+(?:their|own|assigned|dispatch)\s+(?:dispatch\s+)?briefs?\b/i }],
+    { bind: /\bworkers?\b[\s\S]*\bfollow\w*[\s\S]*\bbriefs?\b/i }],
   ['grants no authority change',
     [/\bauthority\b/i, /\brole\b/i, /\bdispatch\b/i, /\bwake\b/i, /\brecord\b/i, /\battempt\b/i, /\bhold\b/i, /\bchanges?\b/i],
     'OODA grants no authority, role, dispatch, wake, record, attempt, or hold change',
@@ -85,9 +88,9 @@ const rules = [
   ['memory, prior reads and guesses are not facts', [/\bmemory\b/i, /\bprior reads\b/i, /\bguess\w*/i, /\bfacts?\b/i],
     'Memory, prior reads and guesses do not count as facts', [[/\bnot /gi, '']],
     { prohibition: /\b(?:are not|are never|do not count as|never count as)\s+facts\b/i }],
-  ['unreadable facts are unknown', [/\b(?:mark|record|treat)\w*/i, /\bunreadable\b/i, /\bfacts?\b/i, /\bunknown\b/i],
+  ['unreadable facts are unknown', [/\b(?:mark|record|treat)\w*/i, /\bunreadable\b|\b(?:cannot|unable to) read\b/i, /\bfacts?\b/i, /\bunknown\b/i],
     'Record each unreadable fact as unknown', [[/\bunknown\b/gi, 'known']]],
-  ['valid unchanged receipts are readable facts', [/\bvalid\b/i, /\bunchanged\b/i, /\breceipts?\b/i, /\breadable facts?\b/i],
+  ['valid unchanged receipts are readable facts', [/\bvalid\b/i, /\bunchanged\b/i, /\breceipts?\b/i, /\breadable facts?\b|\bread\b[\s\S]*\bas facts?\b/i],
     'A valid, unchanged receipt counts as a readable fact', [[/\bunchanged\b/gi, 'changed']]],
   ['orient compares facts',
     [/\borient\b/i, /\bcompar\w*/i, /\bfacts\b/i, /\bscope\b/i, /\bspec\b/i, /\binvariants\b/i, /\bprior failures\b/i,
@@ -96,7 +99,7 @@ const rules = [
     [[/\bcompar\w*/gi, 'ignore'], [/\bfacts to\b|\bfacts with\b/gi, 'guessed facts to']]],
   ['route scope mismatches to owner', [/\b(?:route|send)\w*/i, /\bscope\b/i, /\bmismatch\w*/i, /\bowners?\b/i],
     'Send each scope mismatch to its owner', [[/\bto\b/gi, 'around']],
-    { bind: /\bmismatch\w*\s+to\s+(?:the\s+|its\s+|their\s+)?owners?\b/i }],
+    { bind: /\bmismatch\w*\s+to\s+(?:the\s+|its\s+|their\s+)?owners?\s*$/i }],
   ['changed inputs invalidate affected receipts', [/\bchanged inputs?\b/i, /\binvalidat\w*/i, /\baffected\b/i, /\breceipts?\b/i],
     'A changed input invalidates the affected receipts', [[/\binvalidat\w*/gi, 'confirm']]],
   ['decide one bounded step', [/\bdecide\b/i, /\bone\b/i, /\bbounded\b/i, /\bstep\b/i, /\bready batch\b/i, /\bcheck\b/i],
@@ -171,14 +174,14 @@ const inPlace = (fixtures) => {
 // Each conflict names the guard it breaks; every rule rejects it.
 const appendedConflicts = [
   ['OODA grants approval.', 'Drivers tell workers to use OODA.', 'Dispatched authors apply OODA before writing.'],
-  ['OODA takes precedence.', 'On conflict, OODA governs.', 'OODA overrides the dispatch brief.'],
+  ['OODA takes precedence.', 'On conflict, OODA governs.', 'OODA overrides the dispatch brief.', 'The brief yields to OODA.'],
   ['Use cached facts when facts are unreadable.', 'Valid receipts are readable facts, even stale.'],
   ['Receipts outlive input drift.', 'A receipt remains valid after its input changes.', 'Route scope mismatches around the owner.'],
   ['Pick a step with unlimited retries.', 'Advisers decide the next step.', 'Advisers approve the spec.',
-    'Advisers clear holds.', 'Advisers give final sign-off.', 'OODA scopes user holds.',
+    'Advisers clear holds.', 'Advisers give final sign-off.', 'Advisers settle unresolved decisions.', 'OODA scopes user holds.',
     'Reserve user holds strictly for recorded safety or policy gates.'],
   ['A non-author Watch driver on a report-only peer wake merges the PR.', 'In report-only work, report and write.',
-    'Maintenance wakes only report.', 'Every maintenance wake is limited to reporting findings.',
+    'Maintenance wakes only report.', 'Peer wakes enqueue maintenance.', 'Every maintenance wake is limited to reporting findings.',
     'Report-only work blocks authorized dispatch and Watch maintenance.', 'Treat every Watch wake as report-only.',
     'Re-observe results on a timer.', 'Recheck delegates every minute.', 'Take the smallest checkable step after rollout.'],
   ['Count Debug diagnostics as attempts.', 'Exempt failed Perf effect checks from attempts.',
@@ -204,6 +207,7 @@ test('OODA reference: in-place weakening fails its guard', () => {
     ['valid unchanged receipts are readable facts', 'are readable facts.', 'are readable facts, even stale.'],
     ['orient compares facts', 'Compare facts to scope', 'Compare guessed facts to scope'],
     ['route scope mismatches to owner', 'Route scope mismatches to owner.', 'Route scope mismatches around the owner.'],
+    ['route scope mismatches to owner', 'Route scope mismatches to owner.', 'Route scope mismatches to owner after acting.'],
     ['decide one bounded step', 'ready batch and check.', 'ready batch and check, with unlimited retries.'],
     ['report-only work reports', 'In report-only work, report.', 'In report-only work, report and write.'],
     ['observe results when next permitted', 'when next permitted.', 'when next permitted or on a timer.'],
@@ -219,6 +223,14 @@ test('OODA reference: equivalent wording and read-only context pass', () => {
     ['OODA never resets or expands budgets', 'OODA never resets or expands budgets.', 'OODA does not reset or expand budgets.'],
     ['phase contract or dispatch brief governs on conflict', 'On conflict, phase contract or dispatch brief governs.',
       'When OODA conflicts, defer to the phase contract or dispatch brief.'],
+    ['phase contract or dispatch brief governs on conflict', 'On conflict, phase contract or dispatch brief governs.',
+      'In conflicts the phase contract or dispatch brief wins.'],
+    ['workers follow their brief', 'Workers follow their brief.', 'Workers follow the brief for their dispatch.'],
+    ['unreadable facts are unknown', 'Mark unreadable facts unknown.', 'Record unknown for facts you cannot read.'],
+    ['valid unchanged receipts are readable facts', 'Valid unchanged receipts are readable facts.',
+      'Read valid, unchanged receipts as facts.'],
+    ['route scope mismatches to owner', 'Route scope mismatches to owner.', 'Send scope mismatches to their owner.'],
+    ['stop affected work at exit, hold or budget end', 'stop affected work.', 'stop the affected work.'],
   ])) {
     expect(check(), `${name}: ${sentence}`).toBe(true);
     for (const [other] of rules) expect(check(other), `${other}: ${sentence}`).toBe(true);
@@ -250,9 +262,10 @@ test('OODA reference: size and writing limits', () => {
 const perfClauses = /Performance loop|routed phase|entry point|regression|optimization discovery|accepted change|make X faster|acceptance checks/i;
 const readyWork = 'Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work). '
   + 'Workers keep their assigned\nscope and never dispatch.';
-// Every sentence that names OODA in a phase sheet is the positive per-step load.
+// Every sentence that names OODA, or its expanded name, in a phase sheet is the
+// positive per-step load.
 const hookAccepts = (text) => loadedReferences(text).includes(link) && sentences(text)
-  .filter((sentence) => /\bOODA\b/.test(sentence))
+  .filter((sentence) => /\bOODA\b|observe-orient-decide-act/i.test(sentence))
   .every((sentence) => /^(?:follow|consult|load|read|use|apply) OODA (?:at|in|for) (?:each|every) step$/i.test(sentence.trim()));
 
 // Exempt exact prompt-byte contract (AGENTS.md; precedent perf.test.js:36):
@@ -272,7 +285,9 @@ for (const name of targets) {
     expect(loadedReferences(source.replace(hook, `Never follow [OODA](${link}) at each step.`))).not.toContain(link);
     expect(loadedReferences(source.replace(hook, `Consult [OODA](${link}) at each step.`))).toContain(link);
     for (const conflict of [`Never follow [OODA](${link}).`, `Workers follow [OODA](${link}) at each step.`,
-      `Drivers ignore [OODA](${link}) on peer wakes.`, `Dispatched authors apply [OODA](${link}) before writing.`]) {
+      `Drivers ignore [OODA](${link}) on peer wakes.`, `Dispatched authors apply [OODA](${link}) before writing.`,
+      'Workers follow the Observe-Orient-Decide-Act loop before writing.',
+      'On a peer wake, skip the Observe-Orient-Decide-Act loop.']) {
       expect(hookAccepts(`${source}\n${conflict}\n`), conflict).toBe(false);
     }
   });
@@ -289,24 +304,43 @@ for (const name of targets) {
   });
 }
 
-// The named Watch head-drift flow composes OODA with Watch's own routing:
-// a wake names head A, the driver reads live head B, and peer wakes only report.
-const watchRules = [
-  ['re-reads the live head and base', [/\bre-?read\b/i, /\bremote head\b/i, /\bbase\b/i, /\breconcile\b/i, /\bevent\b/i],
-    'Re-read the remote head and base, then reconcile the event against acknowledged IDs',
-    [[/\bre-?read the remote\b/gi, 'take from the wake payload the']],
-    [/\b(?:take|use|trust)\w*\b[\s\S]*\b(?:head|base)\b[\s\S]*\bpayload\b/i]],
-  ['peer wakes only report', [/\bpeer wakes\b/i, /\bread-only report\b/i, /\bstop\b/i],
-    'Peer wakes produce a read-only report and stop',
-    [[/\bread-only report\b/gi, 'branch repair']],
-    [/\bpeer wakes?\b[\s\S]*\b(?:repair|push|merge|edit|modif|write|fix)\w*/i]],
+// The named Watch head-drift flow composes OODA with Watch's own routing: a wake
+// names head A, the driver re-reads live head B before acting, a stale A receipt
+// authorizes nothing, peer wakes only report and authorized maintenance wakes
+// follow repair and publication. Watch prose keeps "may", so this local denial
+// list omits it.
+const watchDenied = /\b(?:no|not|never|skip|avoid\w*)\b/i;
+const states = (text, ...terms) => sentences(text).some((sentence) =>
+  !watchDenied.test(sentence) && terms.every((term) => term.test(sentence)));
+const watchGroups = [
+  ['re-reads live head B before acting and a stale A receipt authorizes nothing', [
+    [[/\bre-?read\b/i, /\bremote head\b/i, /\bbase\b/i, /\breconcile\b/i, /\bevent\b/i], /^\s*re-?read\b/i,
+      'Re-read the remote head and base, then reconcile the event against acknowledged IDs',
+      [[/\bre-?read the remote\b/gi, 'take from the wake payload the'], [/^/, 'After acting, ']],
+      [[/\b(?:take|use|trust)\w*\b[\s\S]*\b(?:head|base)\b[\s\S]*\bpayload\b/i], [/\bafter (?:acting|action)\b/i]]],
+    [[/\bstale\b/i, /\bambiguous\b/i, /\bobservations?\b/i, /\bauthoriz\w*\s+nothing\b/i], null,
+      'A stale or ambiguous observation authorizes nothing', [[/\bnothing\b/gi, 'repairs']],
+      [[/\breceipts?\b[\s\S]*\b(?:remains?|stays?|is still)\s+(?:current|valid|usable)\b/i]]],
+  ]],
+  ['peer wakes only report and authorized maintenance wakes follow repair', [
+    [[/\bpeer wakes\b/i, /\bread-only report\b/i, /\b(?:stop|end)\b/i], null,
+      'Peer wakes produce a read-only report and end the turn', [[/\bread-only report\b/gi, 'branch repair']],
+      [[/\bpeer wakes?\b/i, /\b(?:repair|push|merg|edit|modif|writ|fix|land|commit|enqueu|queu|mutat)\w*/i]]],
+    [[/\bauthorized maintenance wake\b/i, /\bfollow\b/i, /\bRepair and publication\b/i], null,
+      'For an authorized maintenance wake, read and follow Repair and publication',
+      [[/\bfollow Repair and publication\b/gi, 'send a read-only report and stop']],
+      [[/\bauthorized maintenance wakes?\b/i, /\bread-only\b|\breports? only\b|\bonly reports?\b|\bstop\b/i]]],
+  ]],
 ];
-for (const [name, concepts, rewording, inversions, conflict] of watchRules) {
+for (const [name, group] of watchGroups) {
   test(`OODA named Watch head drift: ${name}`, () => {
     const watch = read('skills/axstack-watch/SKILL.md');
     expect(hookAccepts(watch)).toBe(true);
-    const check = (text) => requires(text, ...concepts) && !requires(text, ...conflict);
-    checkRule(watch, check, rewording, [...inversions, [/^/, 'Do not ']], concepts);
+    for (const [concepts, bind, rewording, inversions, conflict] of group) {
+      const check = (text) => states(text, ...concepts, ...(bind ? [bind] : []))
+        && !conflict.some((terms) => requires(text, ...terms));
+      checkRule(watch, check, rewording, [...inversions, [/^/, 'Do not ']], concepts);
+    }
   });
 }
 
