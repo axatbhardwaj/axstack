@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from 'bun:test';
-import { chmodSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { BUN_BIN, makeTempRoot } from '../installer/helpers.js';
 import { formatTable, PROBE_COMMAND, parseProbe, rankHosts, sshArgs } from '../../tools/axnet-load/lib.js';
 
@@ -243,3 +243,33 @@ test('the documented bytecode compile yields a standalone executable running the
   expect(code).toBe(0);
   expect(JSON.parse(out).recommendation.host).toBe('iobox');
 }, 90000);
+
+test('headroom and ordering use unrounded readings and respect access-only hosts in a stale pool', () => {
+  const inputs = { manifest, pool: [...pool, 'iobook'], ...limits };
+  const report = rankHosts({ ...inputs, samples: {
+    iobook: sample([0, 0, 0], 1),
+    iobox: sample([8.04, 8.04, 8.04], 10),
+    iosatellite: sample([0, 0, 0], 8, 1.9999),
+  } });
+  expect(report.recommendation).toBeNull();
+  const close = rankHosts({ ...inputs, samples: {
+    iobox: sample([1.01, 1.01, 1.01], 10, 4),
+    iosatellite: sample([1.04, 1.04, 1.04], 10, 15),
+  } });
+  expect(close.recommendation.host).toBe('iobox');
+});
+
+test('missing ssh leaves remote rows unavailable and preserves the local measurement', () => {
+  const dir = fixture();
+  const onlyLocal = makeTempRoot('axnet-local-bin-');
+  created.push(onlyLocal);
+  for (const name of ['sh', 'cat', 'nproc']) symlinkSync(Bun.which(name), `${onlyLocal}/${name}`);
+  const result = Bun.spawnSync([BUN_BIN, CLI, '--fleet', `${dir}/fleet.json`, '--routing', `${dir}/routing.json`,
+    '--local', 'iobox', '--max-load', '10000', '--min-mem-gib', '0.001', '--json'], {
+    env: { ...process.env, PATH: onlyLocal }, stdout: 'pipe', stderr: 'pipe',
+  });
+  expect(result.exitCode).toBe(0);
+  const report = JSON.parse(result.stdout.toString());
+  expect(report.recommendation.host).toBe('iobox');
+  expect(report.hosts.filter(row => !row.reachable)).toHaveLength(4);
+});
