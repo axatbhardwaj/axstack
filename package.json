@@ -22,14 +22,16 @@
     "bun": ">=1.3.14"
   },
   "bin": {
-    "axstack": "bin/axstack.js"
+    "axstack": "bin/axstack.js",
+    "axnet-load": "tools/axnet-load/axnet-load.js"
   },
   "files": [
     "bin/",
     "src/",
     "skills/",
     "profiles/",
-    "docs/*.md"
+    "docs/*.md",
+    "tools/"
   ],
   "scripts": {
     "lint": "biome lint . --error-on-warnings",
