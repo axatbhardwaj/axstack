@@ -1,0 +1,171 @@
+#!/usr/bin/env bun
+// axnet-load: sample past load on every axnet host and recommend where to start a thread.
+import { readFileSync } from 'node:fs';
+import { formatTable, PROBE_COMMAND, parseProbe, rankHosts, sshArgs, validHostName } from './lib.js';
+
+const HELP = `Usage: axnet-load [options]
+
+Samples every host in the fleet manifest in parallel and recommends the
+routing-pool host with the most headroom for starting a new thread.
+
+Past load is the kernel 1/5/15-minute load average (/proc/loadavg), divided
+by the host's available CPUs (nproc); it is not an instant CPU percentage.
+Memory headroom is MemAvailable from /proc/meminfo. Hosts are ranked by
+pressure = (0.5*1m + 0.3*5m + 0.2*15m) / CPUs, then by available memory.
+A host has headroom when pressure <= --max-load and MemAvailable >= --min-mem-gib.
+Every manifest host is sampled and listed (including access-only hosts), but
+only hosts that appear in both the manifest and the routing pool are eligible.
+Unreachable hosts are reported and the others are still ranked.
+
+Probes are read-only: '${PROBE_COMMAND}'.
+The local host is read directly; others use 'ssh <short-name>' with
+BatchMode=yes, a connect timeout, no forwarding and your ssh config's host keys.
+Nothing is written, launched, scheduled or retained between runs.
+
+Options:
+  --json               Print the JSON report instead of the table
+  --fleet <path>       Fleet manifest (default ~/.config/haoshoku/fleet.json)
+  --routing <path>     Routing pool (default ~/.config/haoshoku/fleet-routing.json)
+  --local <host>       Name of this host (default: kernel hostname); a name not in
+                       the manifest probes every host over ssh
+  --timeout <sec>      Per-host probe limit in seconds (default 8)
+  --max-load <n>       Highest pressure per CPU with headroom (default 0.8)
+  --min-mem-gib <n>    Lowest MemAvailable GiB with headroom (default 2)
+  --help               Show this help
+
+Exit codes: 0 recommendation made, 1 error, 2 no eligible host has headroom.
+
+Run:      bun tools/axnet-load/axnet-load.js --json
+Compile:  bun build --compile --bytecode --target=bun-linux-x64 \\
+            tools/axnet-load/axnet-load.js --outfile axnet-load
+          ./axnet-load
+`;
+
+const NUMBER_FLAGS = { '--timeout': 'timeout', '--max-load': 'maxLoad', '--min-mem-gib': 'minMemGib' };
+const PATH_FLAGS = { '--fleet': 'fleet', '--routing': 'routing', '--local': 'local' };
+
+function parseArgs(argv) {
+  const home = Bun.env.HOME ?? '';
+  const opts = {
+    json: false,
+    help: false,
+    fleet: `${home}/.config/haoshoku/fleet.json`,
+    routing: `${home}/.config/haoshoku/fleet-routing.json`,
+    local: null,
+    timeout: 8,
+    maxLoad: 0.8,
+    minMemGib: 2,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const flag = argv[i];
+    if (flag === '--json') opts.json = true;
+    else if (flag === '--help' || flag === '-h') opts.help = true;
+    else if (flag in NUMBER_FLAGS || flag in PATH_FLAGS) {
+      const value = argv[++i];
+      if (value === undefined) throw new Error(`${flag} needs a value`);
+      if (flag in PATH_FLAGS) opts[PATH_FLAGS[flag]] = value;
+      else {
+        const number = Number(value);
+        if (!Number.isFinite(number) || number <= 0) throw new Error(`${flag} needs a positive number`);
+        opts[NUMBER_FLAGS[flag]] = number;
+      }
+    } else throw new Error(`unknown option ${flag}`);
+  }
+  return opts;
+}
+
+function readJson(path, what) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch (error) {
+    throw new Error(`cannot read ${what} ${path}: ${error.message}`);
+  }
+}
+
+function loadConfig(opts) {
+  const fleet = readJson(opts.fleet, 'fleet manifest');
+  const routing = readJson(opts.routing, 'routing pool');
+  if (!Array.isArray(fleet.hosts)) throw new Error(`fleet manifest ${opts.fleet} has no hosts array`);
+  if (!Array.isArray(routing.pool)) throw new Error(`routing pool ${opts.routing} has no pool array`);
+  const manifest = fleet.hosts.filter((host) => validHostName(host?.hostname));
+  if (manifest.length !== fleet.hosts.length) throw new Error(`fleet manifest ${opts.fleet} has an invalid hostname`);
+  return { manifest, pool: routing.pool.filter((name) => typeof name === 'string') };
+}
+
+function localHostName() {
+  try {
+    return readFileSync('/proc/sys/kernel/hostname', 'utf8').trim().split('.')[0];
+  } catch {
+    return null;
+  }
+}
+
+// Runs one probe, bounded by a hard kill; output is ignored after a timeout.
+async function runProbe(command, timeoutSec) {
+  const child = Bun.spawn(command, { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+  const output = Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), timeoutSec * 1000);
+  });
+  const settled = await Promise.race([output, timeout]);
+  clearTimeout(timer);
+  if (!settled) {
+    child.kill('SIGKILL');
+    return { ok: false, error: `timed out after ${timeoutSec}s` };
+  }
+  const [stdout, stderr, code] = settled;
+  if (code !== 0) {
+    const detail = stderr.trim().split('\n').pop() || 'no error output';
+    return { ok: false, error: `exit ${code}: ${detail}` };
+  }
+  try {
+    return { ok: true, ...parseProbe(stdout) };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+}
+
+async function sample(host, local, timeoutSec) {
+  const isLocal = host === local;
+  const command = isLocal
+    ? ['sh', '-c', PROBE_COMMAND]
+    : ['ssh', ...sshArgs(host, Math.max(1, Math.min(5, Math.floor(timeoutSec))))];
+  const result = await runProbe(command, timeoutSec);
+  const probe = isLocal ? 'local' : 'ssh';
+  return result.ok ? { ...result, probe } : { ...result, probe, error: `${probe} ${result.error}` };
+}
+
+async function main() {
+  const opts = parseArgs(Bun.argv.slice(2));
+  if (opts.help) {
+    process.stdout.write(HELP);
+    return 0;
+  }
+  const { manifest, pool } = loadConfig(opts);
+  const local = opts.local ?? localHostName();
+  const entries = await Promise.all(
+    manifest.map(async (host) => [host.hostname, await sample(host.hostname, local, opts.timeout)]),
+  );
+  const result = rankHosts({
+    manifest,
+    pool,
+    samples: Object.fromEntries(entries),
+    maxLoad: opts.maxLoad,
+    minMemGib: opts.minMemGib,
+  });
+  const report = { generatedAt: new Date().toISOString(), localHost: local, probeCommand: PROBE_COMMAND, ...result };
+  process.stdout.write(opts.json ? `${JSON.stringify(report, null, 2)}\n` : formatTable(report));
+  return result.recommendation ? 0 : 2;
+}
+
+// No top-level await: --bytecode compiles to CommonJS.
+main().then(
+  (code) => {
+    process.exitCode = code;
+  },
+  (error) => {
+    process.stderr.write(`axnet-load: ${error.message}\n`);
+    process.exitCode = 1;
+  },
+);
