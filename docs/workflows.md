@@ -344,6 +344,8 @@ for explicit ownership transfer.
 
 ## Phases
 
+Drivers follow the [OODA loop](../skills/axstack/references/ooda.md) at each step of these phases.
+
 - `axstack-align` maps facts and dependencies, asks prioritized questions, and
   consults the Codex and Claude advisers independently with the same bounded evidence and
   question. It synthesizes disagreements and reuses unchanged receipts. For a
