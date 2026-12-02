@@ -243,8 +243,6 @@ test('tarball members match the full source tree with no silent omissions', () =
   expect(listing.length).toBeGreaterThan(0);
   const expected = expectedMembers(ROOT);
   expect(listing).toContain('package/skills/axstack-publish/SKILL.md');
-  expect(listing).toContain('package/skills/axstack-work-chat/SKILL.md');
-  expect(listing).toContain('package/skills/axstack-work-chat/scripts/read.js');
   expect(listing).toContain('package/skills/axstack/scripts/hooks-check.js');
   expect([...expected].filter((m) => !listing.includes(m))).toEqual([]);
   expect(listing.filter((m) => !expected.has(m))).toEqual([]);

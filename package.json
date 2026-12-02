@@ -1,6 +1,6 @@
 {
   "name": "axstack",
-  "version": "0.93.1",
+  "version": "0.94.0",
   "description": "Axstack installer and setup CLI: installs owned chat skills and role data, configures supported harness settings, and checks T3 Code capabilities.",
   "keywords": [
     "claude-code",
@@ -22,14 +22,16 @@
     "bun": ">=1.3.14"
   },
   "bin": {
-    "axstack": "bin/axstack.js"
+    "axstack": "bin/axstack.js",
+    "axnet-load": "tools/axnet-load/axnet-load.js"
   },
   "files": [
     "bin/",
     "src/",
     "skills/",
     "profiles/",
-    "docs/*.md"
+    "docs/*.md",
+    "tools/"
   ],
   "scripts": {
     "lint": "biome lint . --error-on-warnings",

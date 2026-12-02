@@ -1,0 +1,382 @@
+import { afterAll, expect, test } from 'bun:test';
+import { chmodSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { BUN_BIN, makeTempRoot } from '../installer/helpers.js';
+import { formatTable, PROBE_COMMAND, parseProbe, rankHosts, sshArgs } from '../../tools/axnet-load/lib.js';
+
+const CLI = `${import.meta.dir}/../../tools/axnet-load/axnet-load.js`;
+const created = [];
+// Remove only the exact fixture roots this file created.
+afterAll(() => {
+  for (const dir of created) rmSync(dir, { recursive: true, force: true });
+});
+const GIB = 1024 ** 3;
+
+function probeOutput({ load = [0, 0, 0], cpus = 4, totalKb = 16 * 1024 * 1024, availKb = 8 * 1024 * 1024 } = {}) {
+  return [
+    `${load.join(' ')} 2/345 6789`,
+    `MemTotal:       ${totalKb} kB`,
+    'MemFree:          123456 kB',
+    `MemAvailable:   ${availKb} kB`,
+    `${cpus}`,
+  ].join('\n');
+}
+
+function sample(load, cpus, availGib = 8, totalGib = 16) {
+  return {
+    ok: true,
+    probe: 'ssh',
+    cpus,
+    load,
+    memTotalBytes: totalGib * GIB,
+    memAvailableBytes: availGib * GIB,
+  };
+}
+
+const manifest = [
+  { hostname: 'io', role: 'control' },
+  { hostname: 'iobook', role: 'access' },
+  { hostname: 'iobox', role: 'worker' },
+  { hostname: 'iosatellite', role: 'worker' },
+  { hostname: 'axat-vps', role: 'control' },
+];
+const pool = ['axat-vps', 'iobox', 'iosatellite'];
+const limits = { maxLoad: 0.8, minMemGib: 2 };
+
+test('probe output parses kernel load averages, CPU count and MemAvailable, ignoring shell noise', () => {
+  const parsed = parseProbe(`Welcome to fish\n${probeOutput({ load: [1.5, 2.25, 3], cpus: 6, availKb: 2048 })}\n`);
+  expect(parsed).toEqual({ cpus: 6, load: [1.5, 2.25, 3], memTotalBytes: 16 * GIB, memAvailableBytes: 2048 * 1024, diskIops: null, ioPsi: null });
+  expect(() => parseProbe(probeOutput().replace(/MemAvailable.*\n/, ''))).toThrow(/MemAvailable/);
+  expect(() => parseProbe('MemTotal: 1 kB\n4')).toThrow(/loadavg/);
+});
+
+test('the probe command is read-only, fish and POSIX sh portable, and parses on this host', () => {
+  expect(PROBE_COMMAND).not.toMatch(/\$\(|`|&&|\|\||>|\brm\b|\bsudo\b/);
+  for (const shell of ['sh', 'fish']) {
+    if (!Bun.which(shell)) continue;
+    const child = Bun.spawnSync([shell, '-c', PROBE_COMMAND], { stdout: 'pipe', stderr: 'pipe' });
+    expect(child.exitCode).toBe(0);
+    const parsed = parseProbe(child.stdout.toString());
+    expect(parsed.cpus).toBeGreaterThan(0);
+    expect(parsed.load).toHaveLength(3);
+    expect(parsed.memAvailableBytes).toBeGreaterThan(0);
+  }
+});
+
+test('ssh arguments are bounded, non-interactive and reject option-shaped host names', () => {
+  const args = sshArgs('iobox', 5);
+  const optionPairs = args.flatMap((arg, i) => (arg === '-o' ? [args[i + 1]] : []));
+  expect(args).toEqual(expect.arrayContaining(['-n', '-T']));
+  expect(optionPairs).toEqual(expect.arrayContaining(['BatchMode=yes', 'StrictHostKeyChecking=yes', 'UpdateHostKeys=no', 'ConnectTimeout=5']));
+  expect(args.slice(-3)).toEqual(['--', 'iobox', PROBE_COMMAND]);
+  expect(args.join(' ')).not.toMatch(/StrictHostKeyChecking=no|ForwardAgent=yes/);
+  for (const bad of ['-oProxyCommand=touch x', 'io box', 'iobox;id', '', 'a'.repeat(70)]) {
+    expect(() => sshArgs(bad, 5)).toThrow(/host name/);
+  }
+});
+
+test('ranking normalizes load by CPUs and recommends only routing-pool hosts with headroom', () => {
+  const samples = {
+    io: sample([0.1, 0.1, 0.1], 16),
+    iobook: sample([0, 0, 0], 8),
+    iobox: sample([4, 4, 4], 8),
+    iosatellite: { ok: false, probe: 'ssh', error: 'ssh exit 255: Connection timed out' },
+    'axat-vps': sample([3, 3, 3], 4),
+  };
+  const result = rankHosts({ manifest, pool, samples, ...limits });
+  expect(result.recommendation.host).toBe('iobox');
+  expect(result.hosts.map((row) => row.host)).toEqual(['iobox', 'axat-vps', 'io', 'iobook', 'iosatellite']);
+  const byName = Object.fromEntries(result.hosts.map((row) => [row.host, row]));
+  expect(byName.iobox.loadPerCpu).toEqual([0.5, 0.5, 0.5]);
+  expect(byName.iobook.eligible).toBe(false);
+  expect(byName.iobook.reason).toMatch(/not in routing pool/);
+  expect(byName.iosatellite.reachable).toBe(false);
+  expect(byName.iosatellite.reason).toMatch(/unreachable.*255/);
+  expect(byName.iobox.rank).toBe(1);
+  expect(byName['axat-vps'].rank).toBe(2);
+});
+
+test('pool hosts missing from the manifest are never eligible', () => {
+  const result = rankHosts({
+    manifest: [{ hostname: 'iobox', role: 'worker' }],
+    pool: ['ghost', 'iobox'],
+    samples: { iobox: sample([9, 9, 9], 4) },
+    ...limits,
+  });
+  expect(result.recommendation).toBeNull();
+  expect(result.warnings.join('\n')).toMatch(/ghost.*not in the manifest/);
+});
+
+test('no recommendation when every eligible host lacks CPU or memory headroom, with reasons', () => {
+  const samples = {
+    iobox: sample([7, 7, 7], 8),
+    'axat-vps': sample([0.1, 0.1, 0.1], 4, 1),
+    iosatellite: sample([0, 0, 0], 4),
+  };
+  const result = rankHosts({ manifest, pool: ['axat-vps', 'iobox'], samples, ...limits });
+  expect(result.recommendation).toBeNull();
+  expect(result.noHeadroom).toMatch(/no eligible host has headroom/);
+  const byName = Object.fromEntries(result.hosts.map((row) => [row.host, row]));
+  expect(byName.iobox.reason).toMatch(/load .* > 0\.8/);
+  expect(byName['axat-vps'].reason).toMatch(/memory .* < 2/);
+});
+
+test('table labels load per CPU (never CPU %) and explains every row', () => {
+  const samples = {
+    iobox: sample([1, 2, 3], 4),
+    iosatellite: { ok: false, probe: 'ssh', error: 'timed out after 5s' },
+  };
+  const text = formatTable(rankHosts({ manifest, pool, samples, ...limits }));
+  expect(text).toMatch(/load\/CPU 1m 5m 15m/);
+  expect(text).not.toMatch(/CPU ?%/);
+  expect(text).toMatch(/iosatellite.*timed out after 5s/);
+  expect(text).toMatch(/Recommendation: iobox/);
+});
+
+function fixture() {
+  const dir = makeTempRoot('axnet-load-');
+  created.push(dir);
+  writeFileSync(`${dir}/fleet.json`, JSON.stringify({ hosts: manifest.map((h) => ({ ...h, sshUser: 'x' })) }));
+  writeFileSync(`${dir}/routing.json`, JSON.stringify({ schemaVersion: 1, pool }));
+  const outputs = {
+    io: probeOutput({ load: [0.1, 0.1, 0.1], cpus: 16 }),
+    iobook: probeOutput({ load: [0, 0, 0], cpus: 8 }),
+    iobox: probeOutput({ load: [4, 4, 4], cpus: 8 }),
+    'axat-vps': probeOutput({ load: [3, 3, 3], cpus: 4 }),
+  };
+  for (const [host, text] of Object.entries(outputs)) writeFileSync(`${dir}/${host}.out`, text);
+  writeFileSync(
+    `${dir}/ssh`,
+    `#!/bin/sh
+printf '%s\\n' "$*" >> "${dir}/ssh.log"
+for arg; do host=$prev; prev=$arg; done
+case "$host" in
+  iosatellite) echo 'ssh: connect to host iosatellite port 22: Connection refused' >&2; exit 255 ;;
+  hang) exec sleep 30 ;;
+esac
+cat "${dir}/$host.out"
+`,
+  );
+  chmodSync(`${dir}/ssh`, 0o755);
+  return dir;
+}
+
+function run(dir, args, program = [BUN_BIN, CLI]) {
+  const child = Bun.spawnSync(
+    [...program, '--fleet', `${dir}/fleet.json`, '--routing', `${dir}/routing.json`, ...args],
+    {
+      env: { PATH: `${dir}:${Bun.env.PATH}`, HOME: dir },
+      stdout: 'pipe',
+      stderr: 'pipe',
+      timeout: 20000,
+    },
+  );
+  return { code: child.exitCode, out: child.stdout.toString(), err: child.stderr.toString() };
+}
+
+test('CLI samples all hosts in parallel over ssh, reports unreachable ones and still recommends', () => {
+  const dir = fixture();
+  const { code, out } = run(dir, ['--json', '--local', 'not-a-fleet-host']);
+  expect(code).toBe(0);
+  const report = JSON.parse(out);
+  expect(report.recommendation.host).toBe('iobox');
+  expect(report.hosts).toHaveLength(5);
+  const sat = report.hosts.find((row) => row.host === 'iosatellite');
+  expect(sat.reachable).toBe(false);
+  expect(sat.reason).toMatch(/Connection refused/);
+  const log = readFileSync(`${dir}/ssh.log`, 'utf8');
+  for (const host of ['io', 'iobook', 'iobox', 'iosatellite', 'axat-vps']) expect(log).toContain(`-- ${host} `);
+  expect(log).toContain('BatchMode=yes');
+});
+
+test('CLI probes the local host without ssh and prints a human table by default', () => {
+  const dir = fixture();
+  const { code, out } = run(dir, ['--local', 'iobook']);
+  expect([0, 2]).toContain(code);
+  expect(out).toMatch(/iobook\s.*local/);
+  expect(readFileSync(`${dir}/ssh.log`, 'utf8')).not.toContain('-- iobook ');
+});
+
+test('CLI bounds a hanging probe with the timeout and keeps the other rows', () => {
+  const dir = fixture();
+  const hosts = JSON.parse(readFileSync(`${dir}/fleet.json`, 'utf8')).hosts;
+  hosts.push({ hostname: 'hang', role: 'worker' });
+  writeFileSync(`${dir}/fleet.json`, JSON.stringify({ hosts }));
+  const started = Date.now();
+  const { code, out } = run(dir, ['--json', '--local', 'none', '--timeout', '1']);
+  expect(Date.now() - started).toBeLessThan(10000);
+  expect(code).toBe(0);
+  const hang = JSON.parse(out).hosts.find((row) => row.host === 'hang');
+  expect(hang.reason).toMatch(/timed out after 1s/);
+});
+
+test('CLI exits 2 with an explanation when no eligible host has headroom', () => {
+  const dir = fixture();
+  const { code, out } = run(dir, ['--local', 'none', '--max-load', '0.1']);
+  expect(code).toBe(2);
+  expect(out).toMatch(/no eligible host has headroom/);
+});
+
+test('CLI help documents run, compile and output modes; bad input fails cleanly', () => {
+  const dir = fixture();
+  const help = run(dir, ['--help']);
+  expect(help.code).toBe(0);
+  expect(help.out).toMatch(/bun build --compile --bytecode/);
+  expect(help.out).toMatch(/--json/);
+  expect(help.out).toMatch(/1\/5\/15-minute/);
+  const bad = run(dir, ['--bogus']);
+  expect(bad.code).toBe(1);
+  expect(bad.err).toMatch(/unknown option --bogus/);
+  const missing = run(dir, ['--fleet', `${dir}/absent.json`]);
+  expect(missing.code).toBe(1);
+  expect(missing.err).toMatch(/absent\.json/);
+});
+
+test('the documented bytecode compile yields a standalone executable running the same CLI', () => {
+  const dir = fixture();
+  const build = Bun.spawnSync(
+    [BUN_BIN, 'build', '--compile', '--bytecode', '--target=bun-linux-x64', CLI, '--outfile', `${dir}/axnet-load`],
+    { stdout: 'pipe', stderr: 'pipe', timeout: 60000 },
+  );
+  expect(build.exitCode, build.stderr.toString()).toBe(0);
+  const help = run(dir, ['--help'], [`${dir}/axnet-load`]);
+  expect(help.code).toBe(0);
+  expect(help.out).toMatch(/^Usage: axnet-load/);
+  const { code, out } = run(dir, ['--json', '--local', 'none'], [`${dir}/axnet-load`]);
+  expect(code).toBe(0);
+  expect(JSON.parse(out).recommendation.host).toBe('iobox');
+}, 90000);
+
+test('headroom and ordering use unrounded readings and respect access-only hosts in a stale pool', () => {
+  const inputs = { manifest, pool: [...pool, 'iobook'], ...limits };
+  const report = rankHosts({ ...inputs, samples: {
+    iobook: sample([0, 0, 0], 1),
+    iobox: sample([8.04, 8.04, 8.04], 10),
+    iosatellite: sample([0, 0, 0], 8, 1.9999),
+  } });
+  expect(report.recommendation).toBeNull();
+  const close = rankHosts({ ...inputs, samples: {
+    iobox: sample([1.01, 1.01, 1.01], 10, 4),
+    iosatellite: sample([1.04, 1.04, 1.04], 10, 15),
+  } });
+  expect(close.recommendation.host).toBe('iobox');
+});
+
+test('missing ssh leaves remote rows unavailable and preserves the local measurement', () => {
+  const dir = fixture();
+  const onlyLocal = makeTempRoot('axnet-local-bin-');
+  created.push(onlyLocal);
+  for (const name of ['sh', 'cat', 'nproc']) symlinkSync(Bun.which(name), `${onlyLocal}/${name}`);
+  const result = Bun.spawnSync([BUN_BIN, CLI, '--fleet', `${dir}/fleet.json`, '--routing', `${dir}/routing.json`,
+    '--local', 'iobox', '--max-load', '10000', '--min-mem-gib', '0.001', '--max-iops', '1000000', '--max-io-psi', '100', '--json'], {
+    env: { ...process.env, PATH: onlyLocal }, stdout: 'pipe', stderr: 'pipe',
+  });
+  expect(result.exitCode).toBe(0);
+  const report = JSON.parse(result.stdout.toString());
+  expect(report.recommendation.host).toBe('iobox');
+  expect(report.hosts.filter(row => !row.reachable)).toHaveLength(4);
+});
+
+test('exact decimal pressure equality passes cutoff and tie-breaks by available memory', () => {
+  const exactParsed = parseProbe(
+    '2.74 3.70 3.60 2/345 6789\nMemTotal: 16777216 kB\nMemAvailable: 4194304 kB\n4\n',
+  );
+  const atCutoff = rankHosts({
+    manifest,
+    pool: ['iobox'],
+    samples: { iobox: { ok: true, probe: 'ssh', ...exactParsed } },
+    ...limits,
+  });
+  expect(atCutoff.recommendation?.host).toBe('iobox');
+  expect(atCutoff.hosts[0].pressure).toBe(0.8);
+  expect(atCutoff.hosts[0].headroom).toBe(true);
+
+  const eightGibParsed = parseProbe(
+    '2.74 3.70 3.60 2/345 6789\nMemTotal: 16777216 kB\nMemAvailable: 8388608 kB\n4\n',
+  );
+  const tieParsed = parseProbe(
+    '3.20 3.20 3.20 2/345 6789\nMemTotal: 16777216 kB\nMemAvailable: 4194304 kB\n4\n',
+  );
+  const tieBreak = rankHosts({
+    manifest,
+    pool: ['iobox', 'iosatellite'],
+    samples: {
+      iobox: { ok: true, probe: 'ssh', ...eightGibParsed },
+      iosatellite: { ok: true, probe: 'ssh', ...tieParsed },
+    },
+    maxLoad: 1,
+    minMemGib: 2,
+  });
+  expect(tieBreak.recommendation?.host).toBe('iobox');
+  expect(tieBreak.hosts[0].pressure).toBe(0.8);
+  expect(tieBreak.hosts[1].pressure).toBe(0.8);
+});
+
+test('disk IOPS and I/O stall PSI penalize ranking and enforce headroom cutoffs', () => {
+  const highIopsProbe = parseProbe([
+    '0.20 0.20 0.20 1/100 1234',
+    'MemTotal: 16777216 kB',
+    'MemAvailable: 12582912 kB',
+    '8',
+    '---IO---',
+    'some avg10=12.00 avg60=10.00 avg300=8.00 total=100',
+    'full avg10=10.00 avg60=8.00 avg300=6.00 total=80',
+    '---DISK1---',
+    '1000.00 500.00',
+    ' 254       0 vda 1000 0 0 0 2000 0 0 0 0 0 0',
+    ' 254       1 vda1 1000 0 0 0 2000 0 0 0 0 0 0',
+    '---DISK2---',
+    '1000.50 500.50',
+    ' 254       0 vda 1300 0 0 0 2450 0 0 0 0 0 0',
+    ' 254       1 vda1 1300 0 0 0 2450 0 0 0 0 0 0',
+  ].join('\n'));
+  expect(highIopsProbe.diskIops).toBe(1500);
+  expect(highIopsProbe.ioPsi).toEqual([10, 8, 6]);
+
+  const quietProbe = parseProbe([
+    '0.80 0.80 0.80 1/100 1234',
+    'MemTotal: 16777216 kB',
+    'MemAvailable: 8388608 kB',
+    '8',
+    '---IO---',
+    'some avg10=0.00 avg60=0.00 avg300=0.00 total=0',
+    'full avg10=0.00 avg60=0.00 avg300=0.00 total=0',
+    '---DISK1---',
+    '1000.00 500.00',
+    ' 254       0 vda 1000 0 0 0 2000 0 0 0 0 0 0',
+    '---DISK2---',
+    '1000.50 500.50',
+    ' 254       0 vda 1005 0 0 0 2005 0 0 0 0 0 0',
+  ].join('\n'));
+  expect(quietProbe.diskIops).toBe(20);
+
+  const ranked = rankHosts({
+    manifest,
+    pool: ['iobox', 'iosatellite'],
+    samples: {
+      iobox: { ok: true, probe: 'ssh', ...highIopsProbe },
+      iosatellite: { ok: true, probe: 'ssh', ...quietProbe },
+    },
+    ...limits,
+  });
+  expect(ranked.recommendation?.host).toBe('iosatellite');
+
+  const overIops = rankHosts({
+    manifest,
+    pool: ['iobox'],
+    samples: { iobox: { ok: true, probe: 'ssh', ...highIopsProbe } },
+    ...limits,
+    maxIops: 1000,
+  });
+  expect(overIops.recommendation).toBeNull();
+  expect(overIops.hosts[0].reason).toMatch(/disk 1500 IOPS > 1000/);
+
+  const overPsi = rankHosts({
+    manifest,
+    pool: ['iobox'],
+    samples: { iobox: { ok: true, probe: 'ssh', ...highIopsProbe } },
+    ...limits,
+    maxIoPsi: 5,
+  });
+  expect(overPsi.recommendation).toBeNull();
+  expect(overPsi.hosts[0].reason).toMatch(/io stall 8\.6% > 5%/);
+});
