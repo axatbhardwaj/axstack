@@ -5,12 +5,10 @@ description: When agreed work needs an approved baseline, use axstack-spec to wr
 
 # Specification baseline
 
-Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work)
-at intake and dependency/completion transitions. Workers keep their assigned
+Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work). Workers keep their assigned
 scope and never dispatch.
 
-For authorized delivery runs, follow [Autopilot](../axstack/references/autopilot.md)
-for phase continuation and holds.
+For authorized delivery runs, follow [Autopilot](../axstack/references/autopilot.md).
 
 On driver entry, sweep under [Workspace hygiene](../axstack/references/workspace-hygiene.md); dispatched workers do not sweep.
 For every dispatch brief, name its private `<run dir>/evidence/<dispatch>/` folder.

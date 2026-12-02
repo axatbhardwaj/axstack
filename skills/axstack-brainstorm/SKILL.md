@@ -5,8 +5,7 @@ description: When validating a design approach, use axstack-brainstorm to compar
 
 # Brainstorm
 
-Follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work)
-at intake and dependency/completion transitions. Workers stay in scope and never dispatch.
+Follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work). Workers stay in scope and never dispatch.
 
 Standalone usage: `/axstack-brainstorm <problem + candidate approach>`.
 Run inline in the current T3 driver thread. Never delegate a coordinator.

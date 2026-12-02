@@ -5,8 +5,7 @@ description: When the user requests publication of an Explain HTML article, use 
 
 # Publish
 
-Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work)
-at intake and dependency/completion transitions. Workers keep their assigned
+Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work). Workers keep their assigned
 scope and never dispatch.
 
 Publish an existing Explain HTML article through the notes CLI on the configured publish host.
