@@ -344,7 +344,7 @@ for explicit ownership transfer.
 
 ## Phases
 
-Drivers follow the [OODA loop](../skills/axstack/references/ooda.md) at each step of these phases.
+Drivers follow the [OODA loop](../skills/axstack/references/ooda.md) at each step only in `axstack-align`, `axstack-spec`, `axstack-tickets`, `axstack-implement`, `axstack-review`, `axstack-debug`, `axstack-improve`, `axstack-watch`, `axstack-audit` and `axstack-perf`.
 
 - `axstack-align` maps facts and dependencies, asks prioritized questions, and
   consults the Codex and Claude advisers independently with the same bounded evidence and
