@@ -139,7 +139,7 @@ for (const row of rules) {
 
 const appended = (name, sentence) => accepts(rule(name))(`${ooda()}\n${sentence}\n`);
 
-test('OODA reference: advisers never decide, approve or clear holds', () => {
+test('OODA reference: appended adviser authority conflicts fail', () => {
   for (const sentence of ['Advisers decide the next step.', 'Advisers approve the spec.', 'Advisers clear holds.']) {
     expect(appended('advisers never decide, approve or clear holds', sentence), sentence).toBe(false);
     expect(appended('contracts set who decides', sentence), sentence).toBe(false);
