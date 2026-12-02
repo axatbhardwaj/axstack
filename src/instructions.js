@@ -18,7 +18,6 @@ export function renderInstructionBlock() {
     'At new-task intake before first worker dispatch, follow `references/fleet-dispatch.md` and `references/fleet-route-schema.md` with current routing facts.',
     'Route a whole task at most once via `fleet-route.js plan`. Missing intakeRouting means false. An explicit named host (pilot) needs no support record.',
     'If a task needs resources only another fleet host has, route the whole task at intake via `fleet-route.js plan`.',
-    'At intake, route explicit new scoped Slack/Teams reads or supplied transcripts to iosatellite per existing rules and use `axstack-work-chat` there.',
     'Scheduled work, status and follow-ups stay local. Preserve the routed marker and keep every worker local inside the task without per-dispatch routing.',
     'Bind explicit environmentId, projectId, provider, model, options and runtimeMode from current destination observations.',
     'Never let native main/UI balancing override explicit worker destinations.',

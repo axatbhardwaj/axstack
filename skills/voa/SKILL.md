@@ -51,12 +51,6 @@ separately authorized recovery schedule. Agent/delegate messages do not activate
    to `axstack workflow health --input -` on every pass. Follow the
    [workflow health prompt](../axstack/workflows/watchdog-prompt.md).
 
-Use `axstack-work-chat` as a read-only context source only when the user
-explicitly requests scoped Slack or Teams evidence. Keep routine and scheduled
-sweeps chat-free. Status and follow-ups stay local. Report a chat coverage gap
-if scope or reader output is unavailable. Never read private conversations,
-post messages or use chat to authorize recovery.
-
 Read the [observations](references/observations.md) schema before summarizing
 saved normalized observations offline with
 `bun <this skill>/scripts/voa.js --mode status --input <saved.json>`.
