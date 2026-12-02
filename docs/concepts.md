@@ -13,7 +13,7 @@ ownership. Independent isolated packages can feed one PR with a sole integration
 writer; the driver dispatches useful ready work before waiting under
 [Parallel-first delivery](../skills/axstack/references/parallel-first.md).
 Explicit transfer requires a recorded recipient acceptance.
-At each step, the driver follows the [OODA loop](../skills/axstack/references/ooda.md).
+In the Align, Spec, Tickets, Implement, Review, Debug, Improve, Watch, Audit and Perf phases, the driver follows the [OODA loop](../skills/axstack/references/ooda.md) at each step.
 
 ## Phases
 
