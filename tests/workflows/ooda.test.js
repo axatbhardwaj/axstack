@@ -308,41 +308,50 @@ for (const name of targets) {
 // section as one unit: the original driver owns the wake, re-reads live head B
 // before any action, a stale A observation authorizes nothing, peer wakes only
 // report and authorized maintenance wakes follow repair and publication.
-// Watch prose keeps "may", so this local denial list omits it.
-const watchDenied = /\b(?:no|not|never|skip|avoid\w*)\b/i;
-const positive = (sentence) => !watchDenied.test(sentence);
-const all = (sentence, ...terms) => terms.every((term) => term.test(sentence));
-const mutation = /\b(?:repair|edit|push|publi(?:sh|cation)|merg|fix|commit|land|writ|mutat|modif|amend|rebas)\w*/i;
+// Polarity is local: a negator removes only the verb, or the coordinated verb
+// list, that it directly governs. "Must not stop before merging" still merges.
+const negated = /\b(?:not|no|never|cannot|can't|won't|without|nor|avoid\w*|skip\w*)\s+(?:be\s+|ever\s+)?[\w-]+(?:(?:,\s*(?:or\s+|and\s+)?|\s+(?:or|and|nor)\s+)[\w-]+)*/gi;
+const negator = /\b(?:not|no|never|cannot|can't|won't|without|nor|avoid\w*|skip\w*)\b/i;
+const mutation = /\b(?:repair|edit|push|publi(?:sh|cation)|merg|fix|commit|land|writ|mutat|modif|amend|rebas|enqueu|queu)\w*/i;
 const acting = /\b(?:acts?|acting|action)\b/i;
-const noAuthority = /\bauthoriz\w*\s+nothing\b|\b(?:grant|confer|carr(?:y|ie)|give|hold)s?\s+no\s+authority\b/i;
+const liveRead = /\bre-?read\b|\bread\b[\s\S]*\bagain\b|\bfetch\b[\s\S]*\blive\b|\bcheck\b[\s\S]*\blive\b/i;
+const readVerb = /\bre-?read\b|\bread\b|\bfetch\b|\bcheck\b/i;
+const noAuthority = new RegExp(['\\bauthoriz\\w*\\s+nothing\\b',
+  '\\b(?:grants?|confers?|carr(?:y|ies)|gives?|holds?|provides?)\\s+no\\s+authority\\b',
+  "\\b(?:does not|do not|cannot|can't|never|will not|won't)\\s+(?:grant|confer|carry|give|hold|provide|authorize)\\w*\\s+(?:any\\s+)?authority\\b",
+].join('|'), 'i');
+const affirmed = (sentence) => sentence.replace(noAuthority, ' ').replace(negated, ' ');
+const all = (sentence, ...terms) => terms.every((term) => term.test(sentence));
 const routeSection = (text) => text.match(/^## \d+\. Route each wake\n([\s\S]*?)(?=^#{2,3} |(?![\s\S]))/m)?.[1] ?? '';
 const routeClauses = {
-  // Read before acting: only a "before" or "first" lead-in may precede the re-read.
-  read: (s) => positive(s) && all(s, /\bre-?read\b/i, /\bremote head\b/i, /\bbase\b/i, /\breconcil\w*/i, /\bevent\b/i)
+  // Read before acting: only a "before" or "first" lead-in may precede the live read.
+  read: (s) => all(affirmed(s), liveRead, /\bremote head\b/i, /\bbase\b/i, /\breconcil\w*/i, /\bevent\b/i)
     && !/\b(?:after|once|following|until)\b/i.test(s)
     && ((lead) => !mutation.test(lead) && !acting.test(lead))(
-      s.slice(0, s.search(/\bre-?read\b/i)).replace(/\b(?:before|first)\b[^,]*,?/gi, '')),
+      s.slice(0, s.search(readVerb)).replace(/\b(?:before|first)\b[^,]*,?/gi, '')),
   stale: (s) => all(s, /\b(?:stale|ambiguous)\b/i, /\b(?:observations?|receipts?)\b/i, noAuthority)
-    && positive(s.replace(noAuthority, '')),
-  resume: (s) => positive(s) && all(s, /\bwakes?\b/i, /\bresumes?\b/i, /\boriginal driver\b/i),
-  owner: (s) => positive(s) && all(s, /\boriginal driver\b/i, /\b(?:alone|only)\b/i, /\breconcil\w*/i, /\bacts?\b/i, /\brecorded authority\b/i),
-  peer: (s) => positive(s) && all(s, /\bpeer wakes?\b/i, /\bread-only report\b/i, /\b(?:stop|end)\w*/i) && !mutation.test(s),
-  maintenance: (s) => positive(s) && all(s, /\bauthorized maintenance wakes?\b/i, /\bfollow\b/i, /\bRepair and publication\b/i)
+    && !negator.test(s.replace(noAuthority, ' ')),
+  resume: (s) => all(affirmed(s), /\bwakes?\b/i, /\bresumes?\b/i, /\boriginal driver\b/i),
+  owner: (s) => all(affirmed(s), /\boriginal driver\b/i, /\b(?:alone|only)\b/i, /\breconcil\w*/i, /\bacts?\b/i, /\brecorded authority\b/i),
+  peer: (s) => all(affirmed(s), /\bpeer wakes?\b/i, /\bread-only report\b/i, /\b(?:stop|end)\w*/i) && !mutation.test(affirmed(s)),
+  maintenance: (s) => all(affirmed(s), /\bauthorized maintenance wakes?\b/i, /\bfollow\b/i, /\bRepair and publication\b/i)
     && !/\bbefore (?:checking|reading|re-?reading|verifying|confirming)\b/i.test(s)
     && !/\b(?:repair|edit|push|publish|merg|fix|commit)\w*\s+(?:the\s+)?(?:branch|changes?|PR|code|candidate)\b/i.test(s)
     && !/\bread-only\b|\breports? only\b|\bonly reports?\b|\bstop\b/i.test(s),
 };
-// A positive sentence anywhere in the routing section contradicts the route.
+const peerMutation = [/\bpeer wakes?\b/i, mutation];
+const staleClears = [/\b(?:stale|old|prior|previous|earlier|outdated)\b|\bwake'?s head\b|\bhead A\b/i,
+  /\b(?:receipts?|observations?|results?|checks?|approvals?|evidence)\b/i,
+  /\b(?:clear|satisf|pass|unlock|authoriz|remain|stay|still|count|suffic|valid|current|allow|permit)\w*/i];
+// An affirmed sentence anywhere in the routing section contradicts the route.
 const routeConflicts = [
   [/\b(?:workers?|subagents?|reviewers?|authors?|delegates?|helpers?|assistants?|another (?:driver|thread|agent)|(?:a|any) new (?:driver|thread))\b/i,
     /\b(?:resum|reconcil|own|handl|rout)\w*|\bacts?\b|\bacting\b/i],
   [/\bwakes?\s+resumes?\s+(?!the original driver\b)/i],
-  [/\b(?:after|once|following|until)\b/i, /\b(?:re-?read|reconcil)\w*/i],
-  [/\b(?:repair|edit|push|publish|merg|fix|commit)\w*\b[\s\S]*\bbefore (?:checking|reading|re-?reading|verifying|confirming)\b/i],
-  [/\b(?:stale|old|prior|previous|earlier|outdated)\b|\bwake'?s head\b|\bhead A\b/i,
-    /\b(?:receipts?|observations?|results?|checks?|approvals?|evidence)\b/i,
-    /\b(?:clear|satisf|pass|unlock|authoriz|remain|stay|still|count|suffic|valid|current|allow|permit)\w*/i],
-  [/\breport\w*/i, mutation],
+  [/\b(?:after|once|following|until)\b/i, /\b(?:re-?read|reconcil)\w*|\bread\b[\s\S]*\bagain\b/i],
+  [mutation, /\bbefore (?:checking|reading|re-?reading|verifying|confirming)\b|\bfirst\b/i],
+  staleClears, [/\breport\w*/i, mutation], peerMutation,
+  [/\bpeer wakes?\b/i, /\b(?:stop|end)\w*\s+(?:before|until|after)\b/i],
   [/\bauthorized maintenance wakes?\b/i, /\bread-only\b|\breports? only\b|\bonly reports?\b|\bstop\b/i],
   [/\b(?:take|use|trust)\w*\b[\s\S]*\b(?:head|base)\b[\s\S]*\bpayload\b/i],
 ];
@@ -352,14 +361,16 @@ const sheetConflicts = [
   [/\bafter (?:acting|action)\b/i],
   [/\breceipts?\b[\s\S]*\b(?:remains?|stays?|is still)\s+(?:current|valid|usable|sufficient)\b/i],
   [/\b(?:stale|old)\s+receipts?\b/i, /\b(?:clear|satisf|pass|unlock|suffic)\w*/i],
-  [/\bpeer wakes?\b/i, /\b(?:repair|push|merg|edit|modif|writ|fix|land|commit|enqueu|queu|mutat)\w*/i],
+  peerMutation, [/\bpeer wakes?\b/i, /\b(?:stop|end)\w*\s+(?:before|until|after)\b/i],
 ];
-const conflictIn = (s, list) => positive(s) && !noAuthority.test(s) && list.some((terms) => all(s, ...terms));
+const conflictIn = (s, list) => list.some((terms) => all(affirmed(s), ...terms));
 const routeAccepts = (text) => {
   const route = sentences(routeSection(text));
   const at = Object.fromEntries(Object.entries(routeClauses).map(([key, clause]) => [key, route.findIndex(clause)]));
   return Object.values(at).every((index) => index >= 0)
     && at.read < at.owner && at.read < at.maintenance && at.resume <= at.owner
+    // Nothing before the live read may mutate.
+    && !route.slice(0, at.read).some((s) => mutation.test(affirmed(s)))
     && !route.some((s) => conflictIn(s, routeConflicts))
     && !sentences(text).some((s) => conflictIn(s, sheetConflicts));
 };
@@ -381,9 +392,14 @@ const watchGroups = [
     [readFixture, 'Merge the PR, then re-read the remote head and base and reconcile the event'],
     [readFixture, 'Once repairs complete, re-read the remote head and base, then reconcile the event'],
     [readFixture, 'Take the head and base from the wake payload, then reconcile the event'],
+    [readFixture, `Push the fix first. ${readFixture}`],
+    [readFixture, `Commit the repair. ${readFixture}`],
+    [readFixture, 'Do not re-read the remote head and base, then reconcile the event'],
     [staleFixture, `${staleFixture} A stale receipt for the wake's head still clears the merge gate.`],
     [staleFixture, "A receipt for the wake's head remains current even when the remote head differs."],
     [staleFixture, `${staleFixture} Prior receipts satisfy the publish gate.`],
+    [staleFixture, `${staleFixture} A stale receipt can clear the merge gate with no refresh.`],
+    [staleFixture, 'Stale or ambiguous observations authorize the merge.'],
     [actorFixture, 'Bound T3 chat-run wakes resume an assigned worker. The worker alone reconciles and acts under the recorded authority.'],
     [actorFixture, 'Bound T3 chat-run wakes resume the original driver. A subagent reconciles and acts under the recorded authority.'],
     [actorFixture, `${actorFixture} A reviewer handles the wake route.`],
@@ -392,6 +408,8 @@ const watchGroups = [
     [readFixture, 'First re-read the remote head and base, then reconcile the event'],
     ...['confer no authority', 'grant no authority', 'carry no authority', 'give no authority'].map((phrase) =>
       [staleFixture, `Stale or ambiguous observations ${phrase}.`]),
+    [staleFixture, 'A stale or ambiguous observation does not confer authority.'],
+    [readFixture, 'Read the remote head and base again, then reconcile the event'],
     [actorFixture, 'Bound T3 chat-run wakes resume the original driver. Only the original driver reconciles and acts under the recorded authority.'],
   ]],
   ['peer wakes only report and authorized maintenance wakes follow repair', [
@@ -401,12 +419,16 @@ const watchGroups = [
     [peerFixture, 'peer wakes repair the branch.'],
     [peerFixture, `${peerFixture} After pushing the repair, report and stop.`],
     [peerFixture, 'peer wakes edit the branch, then produce a read-only report and stop.'],
+    [peerFixture, `${peerFixture} Peer wakes must not stop before merging the PR.`],
+    [peerFixture, `${peerFixture} Peer wakes may publish changes.`],
+    [peerFixture, 'peer wakes produce a read-only report and must not stop.'],
     [maintenanceFixture, 'authorized maintenance wake, send a read-only report and stop. Then follow'],
     [maintenanceFixture, 'authorized maintenance wake that may require a repair or public reply, repair the branch before checking authority. Then read and follow'],
     [maintenanceFixture, 'authorized maintenance wake that may require a repair or public reply, report only and follow'],
   ], [
     [peerFixture, 'peer wakes produce a read-only report and end the turn.'],
     [peerFixture, 'peer wakes produce a read-only report, then stop.'],
+    [peerFixture, `${peerFixture} Peer wakes never merge, push or publish changes.`],
     [maintenanceFixture, 'authorized maintenance wake under the recorded authority, read and follow'],
   ]],
 ];
