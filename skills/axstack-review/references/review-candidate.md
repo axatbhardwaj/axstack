@@ -96,7 +96,11 @@ This section applies to peer and authored PR modes.
    in authored mode the one reviewer covers all six angles. Peer follow-ups use
    only the bounded checks in Peer mode instead of this full inspection:
    1. Security and trust boundaries.
-   2. Correctness, failures, and edge cases.
+   2. Correctness, failures, and edge cases. When a diff touches concurrency,
+      locks, queues, caches, shared state, or async workflows, check liveness
+      (progress to completion), deadlock freedom (cycle-free waits),
+      linearizability (atomic read-your-writes visibility), and graceful
+      degradation under dependency failure.
    3. Integration and regressions: load [Blast radius](../../axstack/references/blast-radius.md),
       find what the change breaks beyond the diff, and grade the one fact it
       is safe because of on the evidence ladder; below "ran it" is unproven.

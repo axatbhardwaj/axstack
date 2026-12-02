@@ -45,7 +45,10 @@ Require that `performance.getEntriesByType('resource')` is empty.
 The detached-checkout rule does not apply to a page without a candidate.
 
 Ask for screenshots and observed interactions, accessibility, desktop and
-mobile layouts, and reduced-motion behavior where relevant. The verifier
+mobile layouts, and reduced-motion behavior where relevant. When interactive
+flows call async state or external dependencies, verify perceived latency
+feedback, optimistic UI rollback on failure, graceful degradation, progressive
+disclosure, and information scent where relevant. The verifier
 returns a verdict with evidence paths and names checks it could not run.
 Keep the verdict tied to the exact artifact or revision; changed bytes need a
 fresh rendered pass.
