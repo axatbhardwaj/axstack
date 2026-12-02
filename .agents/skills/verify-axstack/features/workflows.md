@@ -63,12 +63,12 @@ clause of `skills/axstack/references/ooda.md`. It also rejects a listed set of
 appended and in-place conflicts, one or more per guard, by lexical matching;
 unlisted phrasings can pass. In each of the 10 target phases it checks the exact
 hook after Ready work and accepts no other sentence that names OODA or its
-expanded name. For Watch it checks the head and base re-read before any action,
-that stale or ambiguous observations authorize nothing, that peer wakes only
-report, and that authorized maintenance wakes follow repair and publication. It
-also checks the absence of OODA links elsewhere and the prose budget. These are
-static instruction checks only. Live driver adherence requires separate run
-evidence.
+expanded name. For Watch it checks the wake-routing section as one route: the
+original driver owns the wake, re-reads head and base before any action, gives
+stale or ambiguous observations no authority, only reports on peer wakes and
+follows repair and publication on authorized maintenance wakes. It also checks
+the absence of OODA links elsewhere and the prose budget. These are static
+instruction checks only. Live driver adherence requires separate run evidence.
 
 ## Native T3 workflow policy
 
