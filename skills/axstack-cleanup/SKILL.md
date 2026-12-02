@@ -5,8 +5,7 @@ description: When completed T3 threads and worktrees need bounded retirement, us
 
 # Cleanup
 
-Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work)
-at intake and dependency/completion transitions. Workers keep their assigned
+Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work). Workers keep their assigned
 scope and never dispatch.
 
 Batch eligible cleanup, including reviewer worktrees, at [run checkpoints](#run-checkpoints) after
