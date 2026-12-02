@@ -4,7 +4,7 @@
 export const PROBE_COMMAND = 'cat /proc/loadavg /proc/meminfo; nproc';
 
 // Weights for the 1/5/15-minute kernel load averages in the pressure score.
-const WEIGHTS = [0.5, 0.3, 0.2];
+const WEIGHTS = [5, 3, 2];
 const GIB = 1024 ** 3;
 const HOST_NAME = /^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/;
 
@@ -38,6 +38,8 @@ export function sshArgs(host, connectTimeoutSec) {
   if (!validHostName(host)) throw new Error(`invalid host name: ${JSON.stringify(host)}`);
   const options = [
     'BatchMode=yes',
+    'StrictHostKeyChecking=yes',
+    'UpdateHostKeys=no',
     `ConnectTimeout=${connectTimeoutSec}`,
     'ServerAliveInterval=2',
     'ServerAliveCountMax=2',
@@ -50,12 +52,12 @@ export function sshArgs(host, connectTimeoutSec) {
   return ['-n', '-T', ...options.flatMap((option) => ['-o', option]), '--', host, PROBE_COMMAND];
 }
 
-const round2 = (value) => Math.round(value * 100) / 100;
+const display = (value) => Number(value.toFixed(3));
 
 function measure(row, sample, { maxLoad, minMemGib }) {
-  const loadPerCpu = sample.load.map((value) => round2(value / sample.cpus));
-  const pressure = round2(sample.load.reduce((sum, value, i) => sum + WEIGHTS[i] * value, 0) / sample.cpus);
-  const memAvailableGib = round2(sample.memAvailableBytes / GIB);
+  const loadPerCpu = sample.load.map((value) => value / sample.cpus);
+  const pressure = sample.load.reduce((sum, value, i) => sum + WEIGHTS[i] * value, 0) / (10 * sample.cpus);
+  const memAvailableGib = sample.memAvailableBytes / GIB;
   const memAvailablePct = Math.round((100 * sample.memAvailableBytes) / sample.memTotalBytes);
   const problems = [];
   if (pressure > maxLoad) problems.push(`load ${pressure}/CPU > ${maxLoad}`);
@@ -78,7 +80,7 @@ function measure(row, sample, { maxLoad, minMemGib }) {
 
 function explain(row) {
   if (!row.reachable) return `unreachable: ${row.error}`;
-  const facts = `load ${row.pressure}/CPU, ${row.memAvailableGib} GiB available`;
+  const facts = `load ${display(row.pressure)}/CPU, ${display(row.memAvailableGib)} GiB available`;
   if (!row.eligible) return `${row.ineligible}; sampled only (${facts})`;
   if (!row.headroom) return `no headroom: ${row.problems.join('; ')}`;
   return `rank ${row.rank}: ${facts}`;
@@ -106,14 +108,16 @@ export function rankHosts({ manifest, pool, samples, maxLoad, minMemGib }) {
   const rows = manifest.map((entry, order) => {
     const host = entry.hostname;
     const sample = samples[host] ?? { ok: false, probe: 'none', error: 'not sampled' };
+    const inPool = poolSet.has(host);
+    const eligible = inPool && entry.role !== 'access';
     const row = {
       host,
       role: entry.role ?? 'unknown',
       order,
       probe: sample.probe,
-      inPool: poolSet.has(host),
-      eligible: poolSet.has(host),
-      ineligible: poolSet.has(host) ? null : `not in routing pool (role ${entry.role ?? 'unknown'})`,
+      inPool,
+      eligible,
+      ineligible: !inPool ? `not in routing pool (role ${entry.role ?? 'unknown'})` : eligible ? null : 'access-only host',
     };
     return sample.ok ? measure(row, sample, { maxLoad, minMemGib }) : { ...row, reachable: false, error: sample.error };
   });
