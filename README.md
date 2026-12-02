@@ -67,7 +67,7 @@ You make decisions at holds and substantial-spec approval.
 Follow [getting started](docs/getting-started.md) for the full first-task journey
 and [guides](docs/guides.md) for features, reviews, watches, debugging and releases.
 
-## What you can do (21 skills)
+## What you can do (22 skills)
 
 | Layer | Skill | What it does |
 | --- | --- | --- |
@@ -77,6 +77,7 @@ and [guides](docs/guides.md) for features, reviews, watches, debugging and relea
 | Plan | [axstack-tickets](skills/axstack-tickets/SKILL.md) | Break approved scope into executable tasks. |
 | Build | [axstack-implement](skills/axstack-implement/SKILL.md) | Build with strict TDD and an author → review → repair loop. |
 | Build | [axstack-debug](skills/axstack-debug/SKILL.md) | Diagnose a bug with a failing check and hand off a bounded repair. |
+| Build | [axstack-test-fixing](skills/axstack-test-fixing/SKILL.md) | Repair existing failing, flaky, or weak tests and preserve their regression coverage. |
 | Build | [axstack-perf](skills/axstack-perf/SKILL.md) | Route measured performance work to Debug, Improve, or Implement. |
 | Verify | [axstack-review](skills/axstack-review/SKILL.md) | Review a PR or bounded codebase at an exact revision. |
 | Verify | [axstack-verify](skills/axstack-verify/SKILL.md) | Create, prove and maintain a repository verification skill. |
@@ -90,9 +91,10 @@ and [guides](docs/guides.md) for features, reviews, watches, debugging and relea
 | Understand | [axstack-scout](skills/axstack-scout/SKILL.md) | Gather codebase evidence for an agent across several areas. |
 | Understand | [axstack-explain](skills/axstack-explain/SKILL.md) | Explain a system and separate known behavior from gaps. |
 | Understand | [axstack-anatomy](skills/axstack-anatomy/SKILL.md) | Build an isometric physical-object figure with the vendored anatomy kit. |
-| Understand | [axstack-work-chat](skills/axstack-work-chat/SKILL.md) | Answer a scoped Slack or Teams question from a transcript or authorized thread or message link. |
+| Understand | [axstack-work-chat](skills/axstack-work-chat/SKILL.md) | Read Slack or Teams channels, threads, messages or transcripts on request. For a requested post, Sol checks the draft and the user sees it before sending. |
 
-Explanations default to checked inline T3 pages above a short reply.
+Diagram-led explanations default to prose and native Mermaid fences in chat.
+Non-diagram layouts default to checked inline T3 pages.
 Use Anatomy only on an explicit isometric or physical-object figure request.
 Every Explain visual is authored and independently reviewed; plain prose stays proportional.
 [Architecture diagrams](skills/axstack-explain/references/architecture-diagram.md) add scout grounding,
@@ -106,9 +108,20 @@ conditional research, specialist authorship and review by a different provider t
   can feed one PR with one integration writer; dispatch independent ready work
   before waiting under [Parallel-first delivery](skills/axstack/references/parallel-first.md).
   See the [T3 runtime boundary](skills/axstack/references/t3-runtime.md).
+- For parallel streams, a Tier-0 Coordinator runs on `antigravity`
+  with `gemini-4-neon` high or on `claudeAgent` with `claude-opus-5-5` high.
+  The Coordinator never runs `claude-opus-5-5` on `antigravity`. On an explicit
+  user grant it launches one Tier-1 Stream Driver per stream; Stream Drivers bind
+  `claudeAgent` with `claude-opus-5-5` at high or medium and delegate Tier-2
+  workers, which report through native task handback. The Coordinator and its
+  Stream Drivers exchange queued `AXSTACK-MSG v1` messages that carry data only.
+  Tier-2 workers never send `AXSTACK-MSG v1`. See
+  [Coordinator tiers](docs/concepts.md#coordinator-tiers).
 - Peer PRs receive two independent reviews on the first review and one reviewer
   on follow-ups. Authored changes receive a reviewer
   selected from the author's configured pairing. Reviews bind to exact revisions.
+  Cross-provider independence compares model families, so Claude on Antigravity
+  stays the Claude family.
 - Agents keep accepted decisions and evidence for resume. Missing authority,
   unavailable models, and serious risks surface as holds. For own PRs, automatic
   merge is the default under the
@@ -133,13 +146,9 @@ Eligible own PRs use guarded automatic merge; see [merge boundaries, exclusions 
 
 ## Some notes
 
-- T3 Code is the only supported active runtime. Axstack adds no daemon or runtime
-  database. The exception is exactly one opt-in systemd user timer:
-  `axstack-single-server` removes duplicate `t3 serve` process trees for one
-  base dir while keeping the ownership-lock holder, otherwise the recorded
-  server. It runs a stateless script, keeps
-  no workflow state and launches no agent; see
-  [Single T3 server](docs/host-operations.md#single-t3-server).
+- T3 Code is the only supported active runtime. T3 owns durable automation state
+  for native workflows and schedules. The two opt-in systemd user timers
+  run stateless host maintenance. See [Runtime preflight and schedules](docs/host-operations.md#runtime-preflight-and-schedules).
 - The recorded owning watch thread merges eligible own PRs; excluded PRs use a merge card.
 - This is an early project; expect the workflows to evolve.
 

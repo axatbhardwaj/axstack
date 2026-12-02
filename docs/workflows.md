@@ -2,9 +2,16 @@
 
 The current T3 thread drives execution. T3 Code is the only supported active
 runtime and owns worktrees, threads, runs, delegated tasks, messaging, and
-native schedules.
+native schedules. T3 owns durable automation state for native workflows
+and schedules. Workflow code can observe threads and forge state, add holds
+and wake owners. Store values and `ask()` answers are data. Skip a wake only
+when every fact passes. Failures and unknowns wake an agent. Workflow code
+grants no authority.
+Outside T3, Axstack adds no daemon, scheduler or runtime database beyond the
+[two opt-in systemd timers](host-operations.md#runtime-preflight-and-schedules).
+Axstack adds no programmatic escalation gate or decision interpreter.
 Axstack owns workflow policy, role data, evidence, and the private derived run
-record. It adds no daemon, scheduler, runtime database, or escalation engine.
+record.
 
 The bundled skills are self-contained. Retiring another skill does not claim
 Axstack implements that skill's specialist capability.
@@ -28,23 +35,26 @@ Direct routes need no spec ceremony:
   creation and maintenance through Implement.
   A single-behavior check uses an existing `verify-<app>` skill or UI verification
   delegation. Creation keeps Implement's scope identity requirements.
+- [axstack-test-fixing](../skills/axstack-test-fixing/SKILL.md) repairs
+  existing failing, flaky, or weak tests within the requested scope. It routes
+  suspected product regressions to Debug and delivers authorized test repairs
+  through Implement. If a test moves or is replaced, verify the applicable CI
+  gate still runs and fails on the protected regression. Audit-only requests
+  stay report-only.
 - [axstack-perf](../skills/axstack-perf/SKILL.md) routes performance work to
   Debug, Improve, or Implement through the shared performance loop.
 - `axstack-research` answers one bounded source-backed question.
-- [axstack-work-chat](../skills/axstack-work-chat/SKILL.md) reads a supplied
-  transcript or an authorized Slack or Teams thread or message on request.
-  Explicit new work-chat requests, including supplied transcripts, route to
-  iosatellite under the existing intake rules. For a host-local path on another
-  host, request a scoped excerpt or a source readable on iosatellite. Private
-  file transfer requires explicit authorization.
-  An explicit time window limits thread reads to visible rows with a verified
-  parent. Live reads use iosatellite's dedicated sandboxed Chromium profile
-  and validate the existing operator-provisioned stdio command in
-  `client/opencode.json`. Claude and Codex invoke the same Bun reader directly.
-  The configuration file is required. The reader launches the command
-  without starting OpenCode or registering a browser MCP in either harness.
-  Teams redirects that leave the verified link hold for a scoped transcript.
-  Live Slack and Teams layouts and sign-in remain unverified.
+- [axstack-work-chat](../skills/axstack-work-chat/SKILL.md) reads Slack or Teams
+  channels, threads and messages on request. Live reads and posts require
+  iosatellite's attached `work_chat` Playwright MCP bound to the dedicated
+  Chromium profile. Explicit new reads, including supplied transcripts, follow
+  the existing iosatellite intake rules. For a path on another host, ask for a
+  scoped excerpt or an iosatellite-readable
+  source. The optional Bun reader handles transcripts, messages and bounded
+  threads. A new message or reply requires the user's current request naming
+  the target. Sol independently checks the draft, then the user sees the exact
+  text and target before the post is sent. Live Slack and Teams layouts and
+  sign-in remain unverified.
 - `axstack-scout` gathers cited codebase evidence for broad or unfamiliar
   questions using independent, read-only seats.
 - `axstack-correct` reports repeated mistakes and proposes stronger checks.
@@ -52,7 +62,8 @@ Direct routes need no spec ceremony:
 - [axstack-anatomy](../skills/axstack-anatomy/SKILL.md) builds an isometric,
   physical-object, or anatomy-style figure with the vendored kit and Bun.
 - `axstack-explain` separates implemented, intended, tested, live, and unknown
-  behavior. Explanations default to checked inline T3 pages above a short reply.
+  behavior. Diagram-led explanations default to prose and native Mermaid
+  fences in chat. Non-diagram layouts default to checked inline T3 pages.
   The driver authors ordinary inline HTML and chat Mermaid; `axstack-explainer`
   is optional for these and retains other visual authorship, including Anatomy.
   Every visual is independently reviewed by `axstack-explainer-review`;
@@ -65,7 +76,8 @@ Direct routes need no spec ceremony:
   Whole-work understanding and defense covers high-level flow, decisions,
   data/state, misbehaviour at trust boundaries and visible failure, with open
   evidence gaps. Narrow questions stay proportional.
-  Explain owns SVG/CSS in inline pages and Mermaid in chat, GitHub and docs.
+  Explain uses [Mermaid](../skills/axstack-explain/references/mermaid.md) for
+  diagrams and embeds checked, pre-rendered SVG in requested HTML artifacts.
   Use Anatomy only on an explicit isometric or physical-object figure request.
 - `axstack-improve` returns a small ranked set of evidenced improvement
   candidates without editing code. Its test-audit lens marks every declaration
@@ -130,9 +142,9 @@ starts later for each repository the user names.
    repairs are eligible.
 2. Configure that repository's dedicated T3 project and lane thread under the
    [T3 runtime boundary](../skills/axstack/references/t3-runtime.md). Set and
-   read back its role binding, then use `schedule_task` with the packaged prompt
-   and activation values, `bindToCurrentThread:false`, and a stable
-   `clientRequestId`. Do not add a scheduler or cursor.
+   read back its role binding. The weekly audit uses `schedule_task` with the
+   packaged prompt, activation values, `bindToCurrentThread:false`, and a
+   stable `clientRequestId`.
 3. Missing authority holds activation. Each pass
    derives one boundary from test-audit PR history, skips open PRs, overlap with
    live T3 thread/run and worktree ownership, unsafe baselines or empty candidate sets,
@@ -144,10 +156,10 @@ starts later for each repository the user names.
 
 Use the packaged [nightly prompt](../skills/axstack/references/pr-triage-nightly.md)
 and [setup guidance](../skills/axstack/references/automations.md#nightly-pr-triage-setup).
-Read existing schedules before creating the single unbound native T3 schedule
-at 02:00 host time; reuse it instead of creating a duplicate.
-Keep the host timezone, schedule ID, prompt, and repository set in a durable
-activation record outside run records so Close-out preserves them.
+Use [workflow activation](workflow-activation.md#nightly-pr-triage) to opt in
+to `axstack-pr-triage` at 02:00 on the opt-in host. Record the host
+timezone and repository binding, and confirm a single active triage schedule
+for the set. The setup guidance describes the unbound native schedule fallback.
 Each pass reports all own open PRs in its own T3 thread, with forge state or
 `UNKNOWN`, PRs inactive for 7 days, and the top three to act on.
 The pass stays read-only and never declares merge-ready.
@@ -158,20 +170,23 @@ This delivery creates no live schedule; source tests do not prove activation.
 Installation requires one explicit canonical preset. The three bundle files
 under `profiles/presets/` each contain exactly
 `{ "version": 1, "roles": [...] }` and list all role IDs for the selected preset.
-The role IDs are shared except for the mixed Scout Sol high seat replacing the Luna role ID.
+The role IDs are shared except for the mixed Scout Sol high seat replacing the Luna role ID and the mixed-only Opus/Neon seats.
 
-The current chat drives on whatever model runs it; no preset carries a driver
-role.
+The current chat drives on whatever model runs it; no preset carries a
+current-chat driver role. Mixed adds `axstack-stream-driver` and
+`axstack-stream-driver-medium` for [Coordinator tiers](concepts.md#coordinator-tiers):
+Tier-1 Stream Drivers bind `claudeAgent` with `claude-opus-5-5` at high or medium.
 
 | Preset | Author | Ordered peer reviewers | Codex / Claude advisers | Auditor |
 | --- | --- | --- | --- | --- |
-| `mixed` | Sol high | Sol high; Opus medium | Astra high / Fable 5.2 high | Sonnet high + Sol high |
-| `codex-only` | Sol high | Sol high; Luna xhigh | Astra high / unavailable | Luna xhigh + Sol high |
+| `mixed` | Opus 5.5 high | Sol high; Opus medium | Astra high / Fable 5.2 high | Sonnet high + Sol high |
+| `codex-only` | Sol xhigh | Sol high; Luna xhigh | Astra high / unavailable | Luna xhigh + Sol high |
 | `claude-only` | Opus medium | Opus medium; Sonnet medium | unavailable / Fable 5.2 high | Sonnet medium (Sol absent) |
 
-In `mixed` and `claude-only`, `axstack-research-requirements`,
-`axstack-research-code`, `axstack-research-web`, and `axstack-explore-execution`
-use the Claude Sonnet class: high effort in mixed, medium in claude-only.
+In `claude-only`, `axstack-research-requirements`, `axstack-research-code`,
+`axstack-research-web`, and `axstack-explore-execution` use the Claude Sonnet
+class at medium effort. Mixed keeps `axstack-explore-execution` on `claude/sonnet`
+high and pins the other three to Antigravity `claude-sonnet-5-5` high.
 Codex-only keeps its Codex assignments for those roles.
 Each mixed Scout facet requires independent Sonnet high (`axstack-explore-codebase`)
 and Sol high (`axstack-explore-codebase-terra`) seats. Codex-only keeps Sol high
@@ -182,11 +197,33 @@ with optional `axstack-research-web-sol` (Sol high), independently on the same
 bounded brief without cross-reading. Both single-provider presets explicitly
 mark the web pair absent and keep their base web researcher. Optional launch
 failures retain fencing and the mixed research provider floor.
-The mixed X route uses Grok.
+Mixed also runs standing Neon comparison seats beside the incumbents on the
+same brief: `axstack-research-web-neon` and `axstack-research-code-neon` for
+web and code questions, and `axstack-explore-codebase-neon` for each Scout facet.
+They use Medium (`-high` variants for materially harder briefs), never satisfy
+required Claude or Codex seats, and are recorded absent when unavailable.
+Cross-provider independence compares model families, so a completed Neon
+branch counts as the distinct Google family where Research requires two
+providers, while a Claude model on Antigravity stays the Claude family.
+In released Wave 1 (v0.92.0), every Claude seat stays on `claudeAgent` and the production
+quota-signature list is empty, so every quota failure holds without failover.
+Wave 2 (v0.93.0) ships in this source, and its rollout applies only after live checks pass and iobox completes
+Antigravity sign-in: the three mixed Research roles and the explainer then move to
+Antigravity Claude, with one-hop failover to `claudeAgent` on recognized quota exhaustion only.
+Wave 2 keeps the production quota-signature list (`QUOTA_SIGNATURES` in `dispatch-plan.js`)
+empty, so automated failover stays dormant and every quota failure holds until a follow-up
+code change adds a signature verified from a real quota readback ([#786](https://github.com/axatbhardwaj/axstack/issues/786)).
+Auth, timeout and refusal failures still hold.
+Those Wave 2 seats pin `claude-sonnet-5-5` high (the three Research seats) and
+`claude-opus-5-5` medium (`axstack-explainer`) on Antigravity in `full-access`
+mode with `failover: "claude"`, while `axstack-explore-execution` stays `claude/sonnet`.
+Answer-changing X posts are opened by web readers with URL, date
+and corroboration; retired Grok seats (`axstack-research-x`,
+`axstack-arena-candidate-grok`) are absent from every preset.
 The mixed `axstack-auditor` uses the Sonnet class at high effort without an exact
 model pin; missing model or effort holds without substitution. The mixed
-`axstack-explainer-review` uses Sol high; `axstack-explainer` pins
-`claude-sonnet-5-5` high with class `sonnet`. The driver authors ordinary inline
+`axstack-explainer-review` uses Sol high; `axstack-explainer` pins Antigravity
+`claude-opus-5-5` medium with `failover: "claude"`. The driver authors ordinary inline
 HTML and chat Mermaid, with the explainer available as a specialist. Anatomy
 keeps delegated authorship; the reviewer covers every Explain visual. The existing mixed
 `axstack-ui-verifier` resolves the Codex Sol class at high effort with
@@ -195,7 +232,7 @@ An unavailable model or effort holds without substitution.
 In `claude-only`, `axstack-auditor` uses the Claude Sonnet class at medium effort.
 The Claude adviser `axstack-advisor-claude` pins `claude-fable-5-2` with class
 `fable` at high effort in mixed/claude-only; missing that ID or high effort holds
-without substitution. Fable escalation starts at high in mixed/claude-only; the Opus arena judge retains xhigh.
+without substitution. Fable escalation starts at high in mixed/claude-only; mixed adds `axstack-advisor-neon` (high) and swaps the round-2 judge to `axstack-arena-judge-neon` (high).
 The `-sol` research-code, explore-execution and auditor seats use Sol high
 in `mixed` and `codex-only`.
 `claude-only` records each as intentionally absent. Their stable role IDs remain
@@ -223,14 +260,13 @@ The unavailable adviser in each single-provider preset stays explicitly
 `model: null` within that provider's bounds. Installer readiness accepts that
 intentional absence, but Align and Spec hold because both independent receipts
 are required. The mixed checker uses the Claude Sonnet class at low effort,
-resolved from saved capabilities. The X route
-uses `grok` with `model: null` and resolves the exact model from the first
-provider entry in saved T3 capabilities. Missing or
+resolved from saved capabilities. Neon roles bind the exact Antigravity
+`gemini-4-neon` model with a pinned `thought_level` (`medium` or `high`). Missing or
 unavailable roles hold only affected work. Requested model, effort, and
 permission values need actual T3 configuration read-back; stored `modeId` is
 neither permission parity nor a sandbox. Rejection, timeout, quota, and auth
-failures hold; no subscription inference, quota
-routing, or alternative retry applies.
+failures hold; outside the gated Wave 2 quota exception above, no subscription
+inference, quota routing, or alternative retry applies.
 
 ## T3 runtime boundary
 
@@ -243,13 +279,33 @@ Capability discovery alone is not execution proof.
 
 All subagent, delegated-worker, reviewer, and cross-harness work uses T3
 orchestration through the `t3-code` MCP. Do not use harness-native subagent
-tools. Use async `delegate_task` for every role, including authors with
+tools. Use async `delegate_task` for every delegated role, including authors with
 `isolation:"worktree"` in their own SHA-pinned worktrees.
-Every top-level launch, including an author fallback, requires an explicit user request.
 Top-level drivers use `t3_thread_launch` only after an explicit user request.
 Preserve existing accepted authorization within its exact scope.
-Use `t3_thread_launch` as a rare author fallback only when
-worktree isolation is unavailable and record each use in the run record.
+A packaged workflow's `agent()` step can start a thread on its own host for
+its own run with explicit model binding. Drivers can start packaged workflow
+runs. Workflows must not launch threads across hosts.
+Every other top-level launch, including an author fallback, requires an explicit user request.
+Use `t3_thread_launch` as a rare author fallback only when worktree isolation
+is unavailable and after an explicit user request, and record each use in the
+run record.
+
+For parallel streams, follow [Coordinator tiers](concepts.md#coordinator-tiers).
+Only on an explicit user grant, a same-host Coordinator uses `t3_thread_launch`
+for one Stream Driver per stream. The Coordinator and its Stream Drivers, plus
+verified sibling Drivers where the protocol allows, exchange queued
+`AXSTACK-MSG v1` messages that carry data only.
+Tier-2 workers never send `AXSTACK-MSG v1`; they report back through native task handback.
+Tier-2 workers never launch a Driver.
+The Coordinator acquires the scope claim with `scope-claim` before launching the
+Stream Driver and binds it before sending proceed. The Stream Driver checks the
+bound claim and expands it before any write, child or PR.
+In the two-turn author fence, the author first proves its checkout in a read-only
+turn without writes, the Driver enrolls it and authorizes and binds the write
+turn, and the author checks its own run and scope before editing.
+While a stream is unsettled, the Coordinator keeps one 60-minute backstop that
+checks only for orphaned Drivers.
 Authored reviewers use native `isolation:"worktree"`, enter their own worktree, and verify
 its path differs from the driver's before checking out and verifying the exact
 candidate SHA and base there. Peer reviewers and investigators receive driver-made disposable detached
@@ -294,11 +350,13 @@ for explicit ownership transfer.
   Rung 1 or 2 design question it loads `axstack-brainstorm` inline and reuses
   its receipt instead of consulting twice; Align owns the interview.
 - `axstack-brainstorm` validates an approach standalone or inline in the driver,
-  report-only. Every invocation compares independent Astra, Fable 5.2 and Grok
-  candidates, including premise and smallest-change/do-nothing
+  report-only. Every invocation compares independent Astra and Fable 5.2
+  candidates; mixed adds a required fresh Opus High candidate
+  (`axstack-arena-candidate-opus`) and an optional Neon High candidate
+  (`axstack-arena-candidate-neon`), including premise and smallest-change/do-nothing
   checks. The driver scores, picks and grafts; Rung 1 uses no judges. At Rung 2,
   `axstack-escalation-fable` judges round 1; disagreement on the base or caller
-  re-invocation with the user's rejection triggers fresh Opus/Astra round 2.
+  re-invocation with the user's rejection triggers fresh Neon/Astra round 2.
   It returns a verdict, sketch and proposed questions, with no interview,
   prototype or execution approval. Required seats hold; optional dropouts are
   fenced. Fable also serves the bounded triggers in
@@ -307,6 +365,10 @@ for explicit ownership transfer.
   user-approved revision baseline. Its [shared format](../skills/axstack-spec/references/format.md)
   opens with the human decision brief, groups binding requirements by capability,
   and separates evidence/history. Review checks readability alongside completeness.
+  At mixed repository Spec entry, a non-Opus driver gets a fresh report-only
+  Opus plan (`axstack-planner-opus`) before drafting, and adopts it or records
+  each deviation; an Opus driver refines directly. Tickets consumes the
+  approved plan without another planner. Standalone Brainstorm stops at synthesis.
   Linear through the executor MCP is the
   default only for `defi-com` repositories; GitHub Issues and repository
   Markdown are explicit alternatives and the stores for other repositories.

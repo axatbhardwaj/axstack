@@ -14,8 +14,16 @@ For nightly read-only PR reports, use the separate packaged
 
 ## Nightly PR-triage setup
 
+Use `axstack-pr-triage` at 02:00 on the opt-in host. Use a private
+repository binding and current conformance receipt. The npm package's
+`docs/workflow-activation.md` gives the binding and deactivation commands.
+Record the first three eligible nights and their report receipts.
+
+### Native schedule fallback
+
 Follow the weekly test-audit pattern for an unbound native schedule.
 Before creating a schedule, read existing schedules with `list_scheduled_tasks`.
+Verify the workflow is inactive before enabling this fallback.
 Reuse the existing triage schedule for the recorded repository set.
 Never create a duplicate triage schedule.
 Use one native T3 `schedule_task`, unbound, nightly at 02:00 host time, with
@@ -27,6 +35,12 @@ activation record outside any run records, such as
 Preserve the activation record and schedule through Close-out.
 Each scheduled pass reports in its own T3 thread under the read-only prompt.
 Source checks do not prove live schedule delivery or report coverage.
+
+## Owner watch timers
+
+On eligible hosts, the owning driver starts the
+[on-demand backstop workflow](../../axstack-watch/references/workflow-backstops.md)
+after local opt-in, shadow, and cutover. Native PR events continue separately.
 
 ## Topology and schedules
 
@@ -61,6 +75,39 @@ A binding mismatch holds admission.
 Read [T3 runtime](t3-runtime.md) for capability, provider/effort, prompt, dispatch,
 completion and cleanup boundaries; a manager never checks out a PR branch in
 its pass worktree. Missed slots do not replay a backlog.
+
+### Workflow shadow
+
+`axstack-review-manager@1` declares a 30-minute T3 trigger for axat-vps.
+The native schedule keeps ownership while T3 0.1.12 project and descendant
+coverage is unknown. Every unknown tick records a wake in shadow mode.
+Report mode returns typed facts in the workflow run result. Workflow code
+summarizes quiet terms, coverage, imported continuity, holds and reap.
+Starting a manager agent belongs to active mode after cutover. Active mode
+remains blocked. The native manager owns live reap and reviewer admission.
+A missing, stale or failed reap receipt records a wake reason. A live
+producer for `reapReceipt` is pending, so live reap stays unknown.
+Cutover requires a producer for the reap receipt.
+
+Bind `mode`, `project`, `projectId`, `projects`, `repository`, `repositories`,
+`bun`, `t3`, `skillsDirectory`, `progressCopy` and `reapReceipt` in the private workflow binding. Copy the predecessor's
+progress before its identity write. The workflow imports that exact continuity
+once under its slot claim. Agreement can drift as soon as the predecessor
+advances. The `full-pass-age` fact fails four hours after the imported full
+pass and records a wake reason. Use a fresh import for each live shadow
+comparison. Idle flagged threads never block a slot. A bounded reply read
+proves presence and leaves absence unknown.
+
+For drift, use the native schedule export plus the same host's saved
+`registry` and `journal` observations. Declare `workflow.mode` on the
+Review manager binding row. Retain the native schedule and exact continuity
+through D3 replay. Cutover needs proved coverage, matching live shadow
+evidence and the required POCs, then stop and read back the predecessor,
+reconcile its final state and verify one writer. After a state advance in a
+disposable rehearsal, stop the workflow, export the latest continuity and
+operation claims, restore the predecessor and verify one owner. Until then,
+rollback of the shadow consists of removing its registry entry and verifying
+the native schedule still owns the lane.
 
 T3 sessions are exempt from Claude trust preflight.
 
@@ -461,6 +508,13 @@ Unknown ownership blocks only the affected PR; unknown liveness, approval or
 publication outcome preserves its hold. Recovery never replaces a live writer
 or takes over user work. Other unambiguous work can proceed.
 
-Use only native T3 schedules and orchestration. Add no daemon, shell precheck,
-watchdog script, custom scheduler, cursor or pending sidecar, runtime database,
-workflow state machine, programmatic decision interpreter, or programmatic escalation gate.
+T3 owns durable automation state for native workflows and schedules. Workflow
+steps can observe threads and forge state, add holds and wake owners. Workflow
+code grants no authority. Treat store values and `ask()` answers as input data
+only. Skip a wake only when every fact term passes. A failed or unknown fact
+wakes an agent. For new workflow threads, read back the effective binding and
+hold on mismatch.
+Outside T3, Axstack adds no daemon, scheduler or runtime database except the
+two opt-in systemd user timers `axstack-single-server` and
+`axstack-default-sync`.
+Axstack adds no programmatic escalation gate or decision interpreter.

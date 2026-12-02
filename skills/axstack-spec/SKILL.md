@@ -5,12 +5,10 @@ description: When agreed work needs an approved baseline, use axstack-spec to wr
 
 # Specification baseline
 
-Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work)
-at intake and dependency/completion transitions. Workers keep their assigned
+Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work). Workers keep their assigned
 scope and never dispatch.
 
-For authorized delivery runs, follow [Autopilot](../axstack/references/autopilot.md)
-for phase continuation and holds.
+For authorized delivery runs, follow [Autopilot](../axstack/references/autopilot.md).
 
 On driver entry, sweep under [Workspace hygiene](../axstack/references/workspace-hygiene.md); dispatched workers do not sweep.
 For every dispatch brief, name its private `<run dir>/evidence/<dispatch>/` folder.
@@ -51,11 +49,18 @@ Before drafting, load and follow [Independent delivery](../axstack/references/in
    mutation or fallback. Markdown mode skips external access preflight.
 3. **Draft with decision evidence.** Follow the
    [readable specification format](references/format.md) when drafting in the
-   selected store. Only when the scope identity
+   selected store. For meaningful choices or splits, follow
+   [Axiomatic design](../axstack/references/axiomatic-design.md#spec) for drafting
+   and approval. Only when the scope identity
    carries a sketch, include the [design lens](../axstack/references/design-lens.md)
    sketch in the approved revision's `Design` section and its `Usage` line in
    acceptance. First record the driver's
-   independent assessment. For questions, consult advisers only for consequential
+   independent assessment. In repository-backed mixed Spec, before drafting, a non-Opus
+   driver sends the selected design or aligned scope, constraints and open issues to a
+   fresh report-only `axstack-planner-opus`, which returns an implementation sequence,
+   dependencies and verification steps. An Opus driver refines directly. An unavailable
+   planner holds drafting. The draft adopts the plan or records each substantive
+   deviation and its reason. Keep the planner apart from candidate and author sessions. For questions, consult advisers only for consequential
    decisions and disagreements. Never dispatch advisers for every question,
    routine factual clarification or settled preferences.
 
@@ -67,7 +72,7 @@ Before drafting, load and follow [Independent delivery](../axstack/references/in
    **Review the draft.** For those consequential decisions and disagreements and the required draft
    rounds below, load
    [T3 runtime](../axstack/references/t3-runtime.md) before dispatching the
-   configured `axstack-advisor-codex` and `axstack-advisor-claude` independently,
+   configured `axstack-advisor-codex`, `axstack-advisor-claude`, and in `mixed` `axstack-advisor-neon` independently,
    without cross-reading, with the same bounded evidence and question. The
    driver synthesizes disagreements. Cache both receipts with the draft and
    reuse unchanged receipts only while their evidence, scope, and question
@@ -106,11 +111,11 @@ Before drafting, load and follow [Independent delivery](../axstack/references/in
    If the reviewed meaning changes, a fresh Fable session must review the revised result.
    Present one reviewable, identified revision for this checkpoint. Its user approval
    creates the execution baseline.
-   In a T3 thread, the driver also publishes the spec readback as an inline page and
-   follows [Explain](../axstack-explain/SKILL.md) and
-   [Inline pages](../axstack-explain/references/inline-pages.md) for its checks and delivery.
-   The readback page shows the revision ID, SHA-256, and store path.
-   Approval binds to that revision, not to the page.
+   In a T3 thread, the driver presents the spec readback as Markdown in chat, adding native
+   Mermaid fences when helpful, and uses an inline page under [Explain](../axstack-explain/SKILL.md)
+   and [Inline pages](../axstack-explain/references/inline-pages.md) only on explicit visual request.
+   The readback shows the revision ID, SHA-256, and store path.
+   Approval binds to that revision, not to the readback.
    Name the draft revision covered by each adviser receipt at the checkpoint.
    If draft text changed and an adviser receipt covers an older revision, hold
    approval until fresh receipts cover the presented revision, using delta

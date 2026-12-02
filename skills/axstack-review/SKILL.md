@@ -5,8 +5,7 @@ description: When a candidate PR or bounded codebase needs review, use axstack-r
 
 # Review
 
-Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work)
-at intake and dependency/completion transitions. Workers keep their assigned
+Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work). Workers keep their assigned
 scope and never dispatch.
 
 On driver entry, sweep under [Workspace hygiene](../axstack/references/workspace-hygiene.md); dispatched workers do not sweep.
@@ -157,8 +156,10 @@ Exception: the driver may commit proof assets only on the proof branch under [PR
 Standalone peer review or watch adoption reuses that driver and any valid
 recorded ownership. `axstack-owner` is a binding, not a separately launched worker.
 Only the driver dispatches workers under the runtime contract.
-Use async `delegate_task` for every role, including authors with
+Use async `delegate_task` for every delegated role, including authors with
 `isolation:"worktree"` in their own SHA-pinned worktrees.
+Cross-provider reviewer independence compares model families; Claude on
+Antigravity or after `claudeAgent` failover stays Claude.
 Top-level drivers use `t3_thread_launch`.
 Use `t3_thread_launch` as a rare author fallback only when
 worktree isolation is unavailable and record each use in the run record. Leaf workers create
@@ -192,10 +193,8 @@ These verdicts apply only to PR modes. Codebase findings use coverage status.
   `REQUEST_CHANGES`.
 
 The owner verifies and synthesizes the mode-required evidence without voting.
-A first peer review with one receipt is incomplete; a peer follow-up requires
-one receipt. An authored reviewer
-receipt count other than one is not the selected mode. Passing tests or reviewer unanimity grants
-no merge authority.
+An authored reviewer
+receipt count other than one is not the selected mode.
 
 ## Template: candidate review brief
 
@@ -223,7 +222,7 @@ silence leave the hold open.
 
 This escalation exists only in prompts and briefs; no runtime component
 enforces it. Raise the hold in the T3 driver thread and end the turn waiting on
-the user's decision. Silence leaves the hold open. Use no private escalation script.
+the user's decision. Use no private escalation script.
 
 Under a manager PR job, apply Peer mode's serious security/funds threshold.
 A qualifying credible serious risk found by a reviewer raises the

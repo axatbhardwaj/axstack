@@ -185,8 +185,20 @@ test('fully proven coordinator selection stays held after a valid local author p
   held(f.run(undefined, [], 'task', { role: 'axstack-author' }), 'remote-author-not-enabled');
 });
 
+test('a digest-bound catalog with a duplicate resolved model holds in the resolver', () => {
+  const f = fleet();
+  planned(f);
+  const { models } = f.capabilities.providers[0];
+  models.push(structuredClone(models[0]));
+  f.refreshCatalog();
+  expect(f.saved.selected?.environmentId).toBe('env-worker-a');
+  const result = f.run();
+  expect(result.status).toBe(2);
+  expect(result.error).toBe(`model capabilities resolution hold: duplicate model ${models[0].id} in provider instance codex\n`);
+  expect(result.output).toBe('');
+});
+
 test.each([
-  ['ambiguous model', (f) => { f.capabilities.providers[0].models.push(structuredClone(f.capabilities.providers[0].models[0])); }, 'capabilities-model-ambiguous'],
   ['ambiguous option', (f) => { f.capabilities.providers[0].models[0].options.push({ id: 'serviceTier', values: ['priority'] }); }, 'unsupported-option'],
   ['missing option', (f) => { f.capabilities.providers[0].models[0].options.pop(); }, 'unsupported-option'],
   ['unadvertised value', (f) => { f.capabilities.providers[0].models[0].options.at(-1).values = ['default']; }, 'unsupported-option: serviceTier'],

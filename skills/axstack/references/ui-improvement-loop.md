@@ -19,9 +19,7 @@ evidence folder. The author never reviews its own change.
 ## Establish the comparison
 
 Before the first edit, anchor task and visual goals to acceptance criteria.
-Use the discovery's ranked defects: for example, the primary action is visible
-at the agreed mobile width, labels remain legible in both themes, and the named
-keyboard task completes. Describe intended users and the visual direction in
+Use the discovery's ranked defects. Describe intended users and the visual direction in
 concrete terms so preference has an inspectable basis.
 Before the first edit, record a finite attempt and time budget plus a plateau
 threshold (consecutive attempts without a supported improvement).

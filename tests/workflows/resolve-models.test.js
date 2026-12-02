@@ -25,19 +25,49 @@ function held(result, reason) {
   expect(result.error).toMatch(reason);
 }
 
-test('capabilities binds Codex and Claude classes with exact provenance and effort IDs', () => {
-  for (const [provider, modelClass, model, providerInstanceId, optionId] of [
-    ['codex', 'sol', 'gpt-6.1-sol', 'codex', 'reasoningEffort'],
-    ['codex', 'astra', 'gpt-6-astra', 'codex', 'reasoningEffort'],
-    ['claude', 'opus', 'claude-opus-5-5', 'claudeAgent', 'effort'],
-    ['claude', 'sonnet', 'claude-sonnet-5-5', 'claudeAgent', 'effort'],
-    ['claude', 'fable', 'claude-fable-5-1', 'claudeAgent', 'effort'],
+test('capabilities binds Codex and Claude classes with exact provenance, family and effort IDs', () => {
+  for (const [provider, modelClass, model, providerInstanceId, optionId, family] of [
+    ['codex', 'sol', 'gpt-6.1-sol', 'codex', 'reasoningEffort', 'codex'],
+    ['codex', 'astra', 'gpt-6-astra', 'codex', 'reasoningEffort', 'codex'],
+    ['claude', 'opus', 'claude-opus-5-5', 'claudeAgent', 'effort', 'claude'],
+    ['claude', 'sonnet', 'claude-sonnet-5-5', 'claudeAgent', 'effort', 'claude'],
+    ['claude', 'fable', 'claude-fable-5-1', 'claudeAgent', 'effort', 'claude'],
   ]) {
     const result = resolve(capabilities, ['--class', modelClass], provider);
     expect(result.status).toBe(0);
-    expect(JSON.parse(result.output)).toEqual({ provider, providerInstanceId, model,
+    expect(JSON.parse(result.output)).toEqual({ provider, providerInstanceId, model, family,
       effortOption: { id: optionId, value: 'high' }, source: 'capabilities', path: result.path });
   }
+});
+
+test('capabilities emits the grok family for a launch-by-agent-ID Grok binding', () => {
+  const result = resolve(capabilities, ['--model', 'null'], 'grok');
+  expect(result.status).toBe(0);
+  expect(JSON.parse(result.output)).toMatchObject({ providerInstanceId: 'grok', model: 'grok-4.7', family: 'grok' });
+});
+
+test.each([
+  ['--model pin', 'codex', ['--model', 'gpt-6-sol'], 0],
+  ['--class winner', 'codex', ['--class', 'sol'], 0],
+  ['--class Claude winner', 'claude', ['--class', 'opus'], 1],
+  ['Grok default', 'grok', ['--model', 'null'], 2],
+])('capabilities holds a duplicate (providerInstanceId, model.id) on the %s path', (_, provider, args, index) => {
+  const data = fresh();
+  const instance = data.providers[index];
+  const control = resolve(data, args, provider);
+  expect(control.status).toBe(0);
+  const { model } = JSON.parse(control.output);
+  instance.models.push(structuredClone(instance.models.find(({ id }) => id === model)));
+  held(resolve(data, args, provider),
+    new RegExp(`duplicate model ${model.replaceAll('.', '\\.')} in provider instance ${instance.providerInstanceId}`));
+});
+
+test('capabilities ignores a duplicate of a model it does not resolve', () => {
+  const data = fresh();
+  data.providers[0].models.push(structuredClone(data.providers[0].models[1]));
+  const result = resolve(data, ['--class', 'sol']);
+  expect(result.status).toBe(0);
+  expect(JSON.parse(result.output).model).toBe('gpt-6.1-sol');
 });
 
 test('capabilities orders version components numerically and ignores other classes and previews', () => {
@@ -200,7 +230,7 @@ test('capabilities holds unknown or ambiguous provider instances without substit
 test('capabilities holds empty catalogs, unknown classes and unsupported effort options', () => {
   held(resolve(capabilities, ['--class', 'unknown']), /matching.*model/i);
   held(resolve(capabilities, ['--class', 'sol'], 'grok'), /class/i);
-  held(resolve(capabilities, ['--model', 'null'], 'antigravity'), /unknown provider/i);
+  held(resolve(capabilities, ['--model', 'null'], 'antigravity'), /antigravity.*gemini-4-neon/i);
   const empty = fresh(); empty.providers[0].models = [];
   held(resolve(empty, ['--model', 'null']), /model/i);
   const noEffort = fresh(); noEffort.providers[0].models[0].options = [];
@@ -217,12 +247,12 @@ test('capabilities preserves explicit rejection exclusions and holds when all ma
   held(resolve(capabilities, ['--class', 'sol', '--exclude']), /exclude/i);
 });
 
-test('capabilities rejects the retired workflow provider even with a usable catalog', () => {
+test('capabilities rejects any Antigravity model outside the pinned bindings', () => {
   const data = fresh();
   data.providers = data.providers.filter((p) => p.providerInstanceId !== 'antigravity');
   data.providers.push({ providerInstanceId: 'antigravity', driverKind: 'antigravity',
-    models: [{ id: 'retired-high', options: [] }] });
-  held(resolve(data, ['--model', 'retired-high'], 'antigravity'), /unknown provider/);
+    models: [{ id: 'retired-high', options: [{ id: 'thought_level', values: ['high'] }] }] });
+  held(resolve(data, ['--model', 'retired-high'], 'antigravity'), /antigravity.*gemini-4-neon/);
 });
 
 test('capabilities rejects missing CLI values and unknown flags', () => {
@@ -364,20 +394,21 @@ test.each([[{}], ['x'], [false], [0], [''], [[null]], [[{ id: 42 }]]])(
 for (const preset of ['mixed', 'codex-only']) {
   test(`${preset} Astra/Sol seats select 6.2 when advertised and retain old-catalog resolution`, () => {
     const { roles } = JSON.parse(readFileSync(`${import.meta.dir}/../../profiles/presets/${preset}.json`, 'utf8'));
-    for (const [id, oldModel, newModel] of [
-      ['axstack-advisor-codex', 'gpt-6-astra', 'gpt-6.2-astra'],
-      ['axstack-author', 'gpt-6.1-sol', 'gpt-6.2-sol'],
+    // Mixed authorship moved to the exact Opus 5.5 pin; codex-only keeps the Sol author.
+    for (const [id, oldModel, newModel, effort] of [
+      ['axstack-advisor-codex', 'gpt-6-astra', 'gpt-6.2-astra', 'high'],
+      ...(preset === 'codex-only' ? [['axstack-author', 'gpt-6.1-sol', 'gpt-6.2-sol', 'xhigh']] : []),
     ]) {
       const role = roles.find((role) => role.id === id);
       const args = [...(role.model ? ['--model', role.model] : []), '--class', role.modelClass];
       for (const advertised of [false, true]) {
         const data = fresh();
         if (advertised) data.providers[0].models.unshift(
-          entry('gpt-6.2-astra'), entry('gpt-6.2-sol'));
+          entry('gpt-6.2-astra'), entry('gpt-6.2-sol', 'reasoningEffort', ['high', 'xhigh']));
         const result = resolve(data, args, role.provider, role.thinkingOptionId);
         expect(result.status).toBe(0);
         expect(JSON.parse(result.output)).toMatchObject({ provider: 'codex', providerInstanceId: 'codex',
-          model: advertised ? newModel : oldModel, effortOption: { id: 'reasoningEffort', value: 'high' } });
+          model: advertised ? newModel : oldModel, effortOption: { id: 'reasoningEffort', value: effort } });
       }
     }
   });

@@ -51,6 +51,8 @@ user. Follow [Provider bindings](t3-runtime.md#preflight-and-binding).
 Never infer any other route from quota state or subscription entitlement. Every
 substitution requires the user's decision: configured alternatives are not
 defaults. Rejection, timeout, quota and auth failures hold affected work.
+Sole exception: a passing `dispatch-plan.js --pool failover` permits one
+claudeAgent retry of a quota-exhausted `failover:"claude"` seat under [Provider bindings](t3-runtime.md#preflight-and-binding).
 Read the [T3 runtime boundary](t3-runtime.md) before dispatch, receipt consumption
 or recovery; resolve models from the saved capabilities snapshot and verify
 requested and effective settings separately.
@@ -62,9 +64,11 @@ preflight rejection follows [Close-out](lifecycle.md#close-out).
 
 The current T3 thread is the driver, whatever model runs it; there is no driver
 profile. Record the driver's provider and model in the run record.
+Under a Coordinator, each stream's Driver owns that stream's forge work; the
+Coordinator stays read-only apart from triage and arbitration.
 
 For Align and Spec, the driver forms an independent assessment first, then
-consults `axstack-advisor-codex` and `axstack-advisor-claude` independently with
+consults `axstack-advisor-codex`, `axstack-advisor-claude`, and in `mixed` `axstack-advisor-neon` independently with
 the same bounded evidence and question. The exception covers every brainstorm: the driver frames
 its brief and rubric and assesses only after the candidates and required judge
 rounds return. The driver synthesizes disagreements,
@@ -143,7 +147,7 @@ Never advise review-manager pass holds; the manager keeps its flagged-thread pat
 Before advice the driver closes the gap where possible under existing rules,
 then forms its own assessment.
 This pre-advice gap-closing never spends the one advice-driven action.
-In `mixed`, consult `axstack-advisor-codex` and `axstack-advisor-claude`
+In `mixed`, consult `axstack-advisor-codex`, `axstack-advisor-claude`, and `axstack-advisor-neon`
 independently with the same bounded evidence packet and question.
 The evidence packet and question omit the driver's own pick.
 Advisers never cross-read one another.
@@ -237,13 +241,15 @@ For parking:
 
 1. Call `unwatch_pull_request` for each watched member.
 2. Post or update the text card saying "answer the prompt".
-3. Call `update_scheduled_task` `enabled:false` and read it back.
+3. Park the [owner backstop workflow](../../axstack-watch/references/workflow-backstops.md#driver-control)
+   and verify the run state. On native fallback, call `update_scheduled_task`
+   `enabled:false` and read it back.
 4. Cancel queued copies of the run-watch prompt.
 5. Use the harness question tool.
 
 Include the PR URL, cause, head and base in the question, with the recommended
 option first and numbered replies.
-If disable or its read-back fails, reconcile the exact schedule ID.
+On native fallback, if disable or its read-back fails, reconcile the exact schedule ID.
 For either failed-disable branch, update the existing text card by posting a
 corrected version under the same hold key without a new alert.
 When verified enabled, roll back to the unparked user-decision state, re-arm
@@ -261,7 +267,8 @@ On an answer from the question tool or chat:
 
 1. Reconcile current PR and run state.
 2. Bind the answer to the hold key, head and base.
-3. Re-enable the schedule.
+3. Re-arm the workflow for authorized work that resumes. On native fallback,
+   re-enable the schedule.
 4. Re-arm watches using the [native-watch recovery procedure](t3-runtime.md#native-pr-links-and-watches).
 5. Continue.
 

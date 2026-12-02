@@ -3,9 +3,9 @@
 Linux is the only supported host OS.
 
 Axstack's Bun CLI installs owned chat skills plus one selected role snapshot and
-checks host capabilities. T3 Code is the only supported active runtime. The CLI
-does not dispatch agents, edit T3 settings, run a scheduler, or maintain a
-workflow database.
+checks host capabilities. T3 Code is the only supported active runtime.
+Installation activates no workflows. The CLI leaves agent dispatch and T3
+settings to T3.
 
 Requirements: Bun >=1.3.14, Git, `gh`, and a running
 T3 Code stable `0.1.0` or newer. The driver is a T3 thread
@@ -75,7 +75,9 @@ the settings sidecar preserves the value while any other install still owns it.
 - `--yes` confirms writes under the user's home directory. Tests use temporary
   homes and fixtures only.
 
-Explanations default to inline T3 pages. Use Anatomy only on an explicit
+Diagram-led explanations default to prose and native Mermaid fences in chat.
+Non-diagram layouts default to checked inline T3 pages.
+Use Anatomy only on an explicit
 isometric or physical-object figure request. The driver authors ordinary inline
 HTML and chat Mermaid, with an optional specialist author. Anatomy keeps
 delegated authorship. Every visual receives independent review through the
@@ -216,13 +218,19 @@ The deterministic `<!-- axstack:begin v1 -->` / `<!-- axstack:end -->` block
 contains the target-derived Axstack entry path and model-free routing prose. It
 also routes every subagent, delegated worker, reviewer, and cross-harness dispatch
 through the `t3-code` MCP. It forbids harness-native subagent tools. The current
-T3 thread is the driver. Use async `delegate_task` for every role, including authors with
+T3 thread is the driver. Use async `delegate_task` for every delegated role, including authors with
 `isolation:"worktree"` in their own SHA-pinned worktrees.
-Every top-level launch, including an author fallback, requires an explicit user request.
 Top-level drivers use `t3_thread_launch` only after an explicit user request.
+A same-host Coordinator uses `t3_thread_launch` only for one Stream Driver per
+stream, each on an explicit user grant.
 Preserve existing accepted authorization within its exact scope.
-Use `t3_thread_launch` as a rare author fallback only when
-worktree isolation is unavailable and record each use in the run record. The standing block
+A packaged workflow's `agent()` step can start a thread on its own host for
+its own run with explicit model binding. Drivers can start packaged workflow
+runs. Workflows must not launch threads across hosts.
+Every other top-level launch, including an author fallback, requires an explicit user request.
+Use `t3_thread_launch` as a rare author fallback only when worktree isolation
+is unavailable and after an explicit user request, and record each use in the
+run record. The standing block
 authorizes delegated writers and worktrees within approved scope;
 it grants no blanket top-level launch permission;
 it grants no push, merge, release, or host mutation.
@@ -252,12 +260,11 @@ The complete bundle is validated before writes:
 - bundle and destination symlink/escape checks pass;
 - each preset is a real JSON file with version 1, a non-empty `roles` array,
   the filename's selected identity supplied by the caller, and the same role-ID
-  set as its peers;
-- every role has valid preserved fields; `axstack-research-x` and the Grok
-  arena candidate explicitly permit `model: null`;
-  in each single-provider preset, the unavailable adviser and round-2 seat
-  explicitly permit `model: null`, as do the X research route
-  and the Grok arena candidate;
+  set as its peers (except for the mixed Scout counterpart and mixed-only Opus/Neon seats);
+- every role has valid preserved fields; in each single-provider preset, the
+  unavailable adviser and round-2 seat explicitly permit `model: null`;
+- no preset carries the retired `axstack-research-x` or
+  `axstack-arena-candidate-grok` seat;
 - obsolete runtime configuration flags fail before mutation with migration
   guidance.
 
@@ -290,10 +297,15 @@ at run start; each role snapshot records class, exact ID, source, and time.
 An active run and resume reuse that snapshot after a later preset install unless
 the user explicitly changes it and accepts the resulting evidence invalidation.
 
-The `mixed` and `claude-only` presets assign `axstack-auditor`,
+The `claude-only` preset assigns `axstack-auditor`,
 `axstack-research-requirements`, `axstack-research-code`, `axstack-research-web`,
-`axstack-explore-execution` to the Claude Sonnet class: high effort in mixed,
-medium in claude-only. The mixed auditor resolves the class without an exact pin.
+`axstack-explore-execution` to the Claude Sonnet class at medium effort. `mixed`
+keeps the auditor and `axstack-explore-execution` on the Sonnet class at high
+effort; the mixed auditor resolves the class without an exact pin. Mixed
+`axstack-research-requirements`, `axstack-research-code` and `axstack-research-web`
+pin Antigravity `claude-sonnet-5-5` high and `axstack-explainer` pins Antigravity
+`claude-opus-5-5` medium, each in `full-access` mode with `failover: "claude"`.
+These are the Wave 2 bindings; their quota failover stays dormant, as described below.
 In `mixed`, each Scout facet requires `axstack-explore-codebase` (Sonnet high)
 and `axstack-explore-codebase-terra` (Sol high), both class-resolved from
 saved T3 capabilities. `codex-only` keeps Sol high and
@@ -307,24 +319,42 @@ The paired seats run independently on one brief and the driver reconciles
 their findings.
 
 The mixed checker uses the Claude Sonnet class at low effort, resolved from
-saved capabilities. Mixed `axstack-research-x` uses `grok` with
-`model: null`; T3 resolves its exact model from the first entry for that provider
-in saved capabilities. The single-provider presets configure the checker and
-keep X research as an intentional absence. Their
+saved capabilities. Mixed Neon seats (`axstack-advisor-neon`, `axstack-arena-judge-neon`,
+`axstack-arena-candidate-neon`, `axstack-research-web-neon`,
+`axstack-research-code-neon`, `axstack-explore-codebase-neon`, and their `-high`
+variants) bind the exact Antigravity
+`gemini-4-neon` model with `thought_level` `medium` or `high`, alongside the
+mixed Opus author, planner and arena candidate (`claude-opus-5-5`, high).
+Single-provider presets configure the checker and never ship the mixed-only
+Opus or Neon seats. Their
 unavailable adviser and round-2 seat remain explicit same-provider
 `model: null` roles, which do not make installation unready;
 Align and Spec still hold until both Codex and Claude advisers can return independent
 receipts. Every brainstorm runs a light arena across configured families.
 Use judges only for Rung 2 hard-to-reverse choices: round 1 needs escalation Fable; round 2,
-if invoked, needs Opus and Astra; a required seat that is unavailable
-holds that round. The current chat drives on whatever
-model runs it; no preset carries a driver role. Every other missing, invalid, unsupported, or unavailable role value holds only
+if invoked, needs Neon and Astra; a required seat that is unavailable
+holds that round.
+In released Wave 1 (v0.92.0), every Claude seat stays on `claudeAgent` and the production
+quota-signature list is empty, so every quota failure holds without failover.
+Wave 2 (v0.93.0) ships in this source, and its rollout applies only after live checks pass and iobox completes
+Antigravity sign-in: the three mixed Research roles and the explainer then move to
+Antigravity Claude, with one-hop failover to `claudeAgent` on recognized quota exhaustion only.
+Wave 2 keeps the production quota-signature list (`QUOTA_SIGNATURES` in `dispatch-plan.js`)
+empty, so automated failover stays dormant and every quota failure holds until a follow-up
+code change adds a signature verified from a real quota readback ([#786](https://github.com/axatbhardwaj/axstack/issues/786)).
+Auth, timeout and refusal failures still hold.
+Sign the iobox agent host in to Antigravity before rolling out Wave 2; an unsigned host holds
+those four seats. The current chat drives on whatever model runs it; no preset carries a
+current-chat driver role. Mixed also installs `axstack-stream-driver` and
+`axstack-stream-driver-medium`: Tier-1 Stream Drivers bind `claudeAgent` with
+`claude-opus-5-5` at high or medium, launched only by a Coordinator
+([Coordinator tiers](concepts.md#coordinator-tiers)). Every other missing, invalid, unsupported, or unavailable role value holds only
 the affected work. Run helper examples below from trusted cwd `/`, resolving
-`<installed-axstack>` in the installed skill tree. Codex and Claude class resolution
+`<installed-axstack>` in the installed skill tree. Model resolution
 reads the saved T3 capabilities catalog below; missing or malformed catalogs hold.
 
 ```text
-bun --no-env-file <installed-axstack>/scripts/resolve-models.js --provider <codex|claude|grok> --capabilities <saved-json> <--class <class>|--model <id|null>> --effort <level> [--exclude <id>]
+bun --no-env-file <installed-axstack>/scripts/resolve-models.js --provider <codex|claude|grok|antigravity> --capabilities <saved-json> <--class <class>|--model <id|null>> --effort <level> [--exclude <id>]
 ```
 
 `--class` resolves a class; `--model` selects an exact ID or an explicitly

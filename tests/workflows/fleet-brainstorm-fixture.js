@@ -4,8 +4,7 @@ import { configuredArtifact } from './fleet-artifact-fixture.js';
 export const seats = [
   ['axstack-advisor-codex', 'codex', 'gpt-6-astra', 'reasoningEffort', 'high'],
   ['axstack-advisor-claude', 'claudeAgent', 'claude-fable-5-2', 'effort', 'high'],
-  ['axstack-arena-candidate-grok', 'grok', 'grok-4.7', 'reasoningEffort', 'high'],
-  ['axstack-arena-judge-opus', 'claudeAgent', 'claude-opus-5-5', 'effort', 'xhigh'],
+  ['axstack-arena-judge-neon', 'antigravity', 'gemini-4-neon', 'thought_level', 'high'],
   ['axstack-escalation-fable', 'claudeAgent', 'claude-fable-5-1', 'effort', 'high'],
   ['axstack-arena-judge-astra', 'codex', 'gpt-6-astra', 'reasoningEffort', 'xhigh'],
 ];

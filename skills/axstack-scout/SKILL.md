@@ -5,8 +5,7 @@ description: When an agent needs codebase evidence across several areas or unfam
 
 # Scout
 
-Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work)
-at intake and dependency/completion transitions. Workers keep their assigned
+Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work). Workers keep their assigned
 scope and never dispatch.
 
 On driver entry, sweep under [Workspace hygiene](../axstack/references/workspace-hygiene.md); dispatched workers do not sweep.
@@ -42,6 +41,8 @@ same brief without cross-reading.
 - In mixed, each facet requires an independent pair:
   `axstack-explore-codebase` (Sonnet high) and
   `axstack-explore-codebase-terra` (Sol high).
+  In mixed, each facet also dispatches `axstack-explore-codebase-neon` (Neon medium,
+  `-high` for a harder facet) on the same brief; both incumbent seats stay required.
 - In codex-only, each facet requires an independent Sol and Luna pair:
   `axstack-explore-codebase` (Sol high) and
   `axstack-explore-codebase-luna` (Luna xhigh).
@@ -53,6 +54,8 @@ rejected required seat holds Scout without substitution. The first dispatch
 for each provider/model/effort must reach a running or completed run before
 siblings launch, and its rejection stops siblings of that configuration.
 
+Record a definitively unavailable Neon seat absent with its facet, binding and
+reason, and carry the required pair's evidence forward.
 Reconcile an uncertain dispatch natively before proceeding with Scout.
 
 ## 3. Pin evidence and report

@@ -44,3 +44,13 @@ test('a usage-limited instance holds work without failover', () => {
     [[/must hold the work/i, 'can continue the work'], [/without failover/i, 'with failover'],
       [/usage-limited instance/i, 'eligible instance']], concepts);
 });
+
+test('the sole usage-limit exception is the pool-checked claudeAgent retry', () => {
+  const concepts = [/sole exception/i, /failover:"claude"/, /retries once on claudeAgent/i,
+    /dispatch-plan\.js --pool failover/];
+  checkRule(runtime(), (text) => requires(text, ...concepts),
+    'The sole exception is a failover:"claude" role that retries once on claudeAgent after dispatch-plan.js --pool failover passes.',
+    [[/sole exception/i, 'first example']], concepts);
+  const retries = runtime().split(/[.;]\s+/).filter((sentence) => /claudeAgent/.test(sentence) && /retr(?:y|ies)/i.test(sentence));
+  for (const sentence of retries) expect(sentence).toMatch(/--pool failover/);
+});

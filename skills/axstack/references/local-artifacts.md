@@ -31,15 +31,18 @@ in native T3 arguments.
 ```
 
 Research, Explain and Publish permit configured research requirements/code/code-sol/
-web/web-sol/X, explore-execution/explore-execution-sol and diligence. Explain and
+web/web-sol, explore-execution/explore-execution-sol and diligence. Research alone
+adds the mixed Neon code/web readers (`-neon`/`-neon-high`); no Scout reader can
+enter any artifact scope. Explain and
 Publish add explainer, explainer-review and configured UI verifiers. Full
 `axstack-` role IDs must match scope.roleId in dispatch-plan. Preserve preset
 availability and provider/model/effort/options/runtime authority. Exclude
 engineering authors, code reviewers, owners and unlisted roles.
 
 Brainstorm permits only candidates Astra (`axstack-advisor-codex`), Fable 5.2
-(`axstack-advisor-claude`) and Grok (`axstack-arena-candidate-grok`), and judges
-Opus (`axstack-arena-judge-opus`), Fable (`axstack-escalation-fable`) and Astra
+(`axstack-advisor-claude`), Opus (`axstack-arena-candidate-opus`) and Neon
+(`axstack-arena-candidate-neon`), and judges
+Neon (`axstack-arena-judge-neon`), Fable (`axstack-escalation-fable`) and Astra
 (`axstack-arena-judge-astra`). Outputs are report-only and never grant
 implementation or spec approval. These direct arena seats exclude arbitrary
 advisers and cannot cross into research/article scopes or admit their roles.
@@ -52,7 +55,7 @@ Before dispatch the driver verifies rung, round, independence and seat
 availability. Helpers validate role scope only.
 
 Use the preset's exact provider/model/effort/full-access bindings. Apply the
-arena's fenced absence rule to optional Grok and reconcile uncertain dispatch.
+arena's fenced absence rule to optional Neon and reconcile uncertain dispatch.
 Fable is the required round-1 judge when that round applies. Missing required or intentionally
 null models hold the round without substitution, even for allowlisted roles.
 
@@ -68,11 +71,11 @@ UNKNOWN archive exception gives a degraded receipt with audit uncompleted.
 | --- | --- | --- | --- |
 | research | Source roles listed above | Both auditors | Cited, bounded research; no engineering |
 | explain, publish | Source and article roles listed above | Both auditors | Exact-byte review; publication still needs authority |
-| brainstorm | Six candidate/judge seats listed above | Both auditors | Independent report-only arena and applicable rounds |
-| align | `axstack-advisor-codex`, `axstack-advisor-claude` | Both auditors | Pre-repository scope advice; stop before execution |
+| brainstorm | Seven candidate/judge seats listed above | Both auditors | Independent report-only arena and applicable rounds |
+| align | `axstack-advisor-codex`, `axstack-advisor-claude`, `axstack-advisor-neon` | Both auditors | Pre-repository scope advice; stop before execution |
 | improve | `axstack-research-code`, `axstack-research-code-sol`, `axstack-ui-verifier`, `axstack-ui-verifier-sonnet` | Both auditors | Named nonversioned code/UI discovery only; second UI seat only under its dual-run trigger |
 | audit | `axstack-auditor`, `axstack-auditor-sol` | None; terminal audit | Standalone audit of explicit nonrepo evidence; only assigned `audit.md` is writable |
-| advice | `axstack-advisor-codex`, `axstack-advisor-claude`, `axstack-escalation-fable` | None; audit retains the supported parent's workflow | Only eligible existing shared advice; Fable retains its trigger |
+| advice | `axstack-advisor-codex`, `axstack-advisor-claude`, `axstack-advisor-neon`, `axstack-escalation-fable` | None; audit retains the supported parent's workflow | Only eligible existing shared advice; Fable retains its trigger |
 
 The advice workflow permits only existing advised-hold, high-stakes or bounded
 escalation consultations under [Standing contracts](contracts.md). It never
@@ -106,11 +109,12 @@ probes and implementation remain outside artifact authority.
 | Watch | Unsupported; PR/repository ownership and forge rules remain required |
 | Correct, Cleanup, VOA | Inline only; no worker workflow added; existing identity, ownership and read-only/status limits remain |
 
-Repository-mode Correct/Cleanup may assign bounded read-only evidence analysis
-within their phase, with no cleanup mutation authority. Work chat also stays
-inline, using its scoped reader. Static checks and fixtures leave native provider,
-browser, tracker, publication and installed-host execution unverified. Record
-missing prerequisites without fabricating repository identity, alias or approval.
+Repository-mode Correct/Cleanup may delegate bounded read-only analysis in
+their phase without cleanup mutation authority. Work chat stays inline, reads
+via bound Playwright or optional reader and delegates post drafts to Opus and
+checks to Sol. Fixtures and static checks leave provider, browser, tracker,
+publication and host execution unverified. Report missing prerequisites.
+Never invent repo identity, alias or approval.
 
 Bind the parent project and real workspaceRoot with explicit null
 repositoryIdentity in project-read and complete project-list. Hold omitted,
@@ -160,24 +164,28 @@ Set `attempt.candidate` and marker `head` to the 64-hex artifact SHA-256,
 evidenceRoot with `artifact:{path,sha256,readback:{path,sha256,evidence}}` for
 the independently hashed owned snapshot.
 Verify requested isolation is shared. Hold otherwise. Child worktreePath may
-be null. On T3 0.1.5 it may inherit the parent's non-Git scratch path if
+be null. On T3 0.1.5/0.1.13 it may inherit the parent's non-Git scratch path if
 `parent` saves the `t3_thread_read` observation (tool, environmentId,
 args.threadId, observedAt, evidence, value.thread). Bind origin thread, project,
 child parentThreadId/subagent relation and identical canonical path within
 workspaceRoot. Verify the filesystem. Shared access supplies no Git checkout or
 OS isolation. Forbid checkout metadata. Unknown or different parent/path holds.
 
-For T3 0.1.5 local artifact receipts only, null latestTerminalSummary may use
-summary if childRunId and latestTerminalRunId match the current completed run
-and its bytes equal the destination final message. Exclude conflicting terminal
-summaries, stale runs, other versions and remote results. Preserve raw native
-fields. Never synthesize an effective field from requested settings.
-The driver checks actual bytes and readbacks. Helpers validate saved data.
-Only observed T3 0.1.5 local artifact receipts accept a trimmed title over 72
+Only local T3 0.1.5/0.1.13 artifact and 0.1.13 repo receipts' null
+latestTerminalSummary may use summary if childRunId and latestTerminalRunId
+match the current completed run and its bytes equal the destination final
+message. Exclude conflicting terminal summaries, stale runs, other versions and
+remote results. Preserve raw native fields. Never synthesize an effective field
+from requested settings. The driver checks actual bytes and readbacks. Helpers
+validate saved data. The same local receipts accept a trimmed title over 72
 UTF-16 code units as its first 69 plus three ASCII periods (`...`). Compare
 that projection exactly, keep the full requested title in the attempt, and
 preserve native and expected evidence. Task, child, run, parent, marker and
-artifact binding remain required. Other versions, remote and engineering
-receipts require exact title equality. Replay proves compatibility only.
+artifact binding remain required. Other versions, remote and 0.1.5 repo
+receipts require exact titles. Replay proves compatibility only.
+Local-artifact `--pool failover` also needs `--source-recommendation`, fresh
+`--fleet-input` and a claudeAgent `--recommendation`.
+Promotion `--verify` joins successor fleet attempt, receipt, recommendation and
+T3 version; config-only MATCH never promotes.
 
 Keep artifact receipts separate from Git candidate publication/PR/merge receipts.

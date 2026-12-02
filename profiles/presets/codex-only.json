@@ -33,7 +33,7 @@
       "name": "Axstack author",
       "provider": "codex",
       "modeId": "full-access",
-      "thinkingOptionId": "high",
+      "thinkingOptionId": "xhigh",
       "notes": "Ordinary isolated package implementation, integration and owner-specific repairs. Multiple packages can feed one PR; one writer owns each candidate and the combined branch has one integrator. All writers use the same supported snapshotted author binding. Uses strict red-green-refactor and remains the exclusive writer for a candidate. Resolve the class from saved T3 capabilities at run start; rejection and unavailable settings hold without substitution.",
       "modelClass": "sol"
     },
@@ -128,21 +128,12 @@
       "notes": "Intentional single-provider absence: the mixed Sol web pair is unavailable in this preset. Record the absence and use the base web researcher without substitution."
     },
     {
-      "id": "axstack-research-x",
-      "name": "Axstack research X (unavailable)",
-      "provider": "codex",
-      "model": null,
-      "modeId": "full-access",
-      "thinkingOptionId": "high",
-      "notes": "Intentional single-provider absence: X/Twitter research via Grok is unavailable in codex-only. The explicit null holds this route without provider substitution."
-    },
-    {
       "id": "axstack-explainer",
       "name": "Axstack explainer",
       "provider": "codex",
       "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Visual author: for Explain, the driver authors ordinary inline HTML and chat Mermaid by default. Optional specialist for those visuals; retains other visual authorship, including anatomy figures, with source fidelity. Resolve the class from saved T3 capabilities at run start; rejection and unavailable settings hold without substitution. Also authors Publish article adaptations.",
+      "notes": "Visual author: for Explain, the driver authors ordinary inline HTML and chat Mermaid by default. Optional specialist for those visuals; retains other visual authorship, including anatomy figures, with source fidelity. Diagram authors follow the Explain mermaid.md reference. Resolve the class from saved T3 capabilities at run start; rejection and unavailable settings hold without substitution. Also authors Publish article adaptations.",
       "modelClass": "sol"
     },
     {
@@ -151,7 +142,7 @@
       "provider": "codex",
       "modeId": "full-access",
       "thinkingOptionId": "xhigh",
-      "notes": "Independent explanation reviewer: always reviews every visual. Reviews consequential or complex driver-written prose or on request. Checks the exact artifact for text and source fidelity, including the full claim set on the first and every subsequent review, including conditions, branches, complete cited source ranges and regression of prior findings. The browser interaction pass belongs to axstack-ui-verifier. Any artifact change invalidates its review. Resolve the class from saved T3 capabilities at run start; rejection and unavailable settings hold without substitution. Design review follows design.md hard rules, aurora.md shared identity and FRONTEND-DESIGN.md (content-specific craft subordinate to Aurora and hard rules, including calibration defaults, restraint and quality floor) for every inline HTML page and every Publish article adaptation. For non-anatomy Explain inline pages, the reviewer inspects the driver's final-byte html_preview screenshots at 728px dark and 360px light bound to the artifact SHA-256. Missing, stale, unreadable or inadequate preview evidence requires fresh capture before review. Reuse adequate driver evidence while retaining layout, accessibility, theme and fit checks. For anatomy inline pages the reviewer itself renders exact bytes with html_preview at 728px dark and 360px light as a non-publishing self-check. For Publish the reviewer opens axstack-ui-verifier PNGs at 728px dark and 360px light plus 390px mobile and 1440px desktop, covering all four widths in both themes with paths bound to the artifact SHA-256 and recorded before review. Inspect the 1440px desktop screenshot for balanced composition, intentional horizontal margins, bounded prose measure, typography, section spacing and chart legibility. Inspect the 360px and 390px mobile screenshots for gutters, readable text and chart labels. A page failing to look decent is a blocking design finding, repaired by the same author. For Anatomy and Publish only, retain Delivery's design-only exception. Never describe a remaining finding as fixed or a clean pass. Apply Delivery's progress-based repairs and dependency holds; repair count alone never abandons the requested format. Apply Delivery's normal holds for other failures and unknown renders. Chat Mermaid and anatomy keep their existing review.",
+      "notes": "Independent explanation reviewer: always reviews every visual. Reviews consequential or complex driver-written prose or on request. Checks the exact artifact for text and source fidelity, including the full claim set on the first and every subsequent review, including conditions, branches, complete cited source ranges and regression of prior findings. The browser interaction pass belongs to axstack-ui-verifier. Any artifact change invalidates its review. Resolve the class from saved T3 capabilities at run start; rejection and unavailable settings hold without substitution. Design review follows design.md hard rules, the neon.md palette and FRONTEND-DESIGN.md as lead design and craft authority (including calibration defaults, restraint and quality floor) for every inline HTML page, every non-anatomy standalone HTML file and every Publish article adaptation. For non-anatomy Explain inline pages, the reviewer inspects the driver's final-byte html_preview screenshots at 728px dark and 360px light bound to the artifact SHA-256. Missing, stale, unreadable or inadequate preview evidence requires fresh capture before review. Reuse adequate driver evidence while retaining layout, accessibility, theme and fit checks. For anatomy inline pages the reviewer itself renders exact bytes with html_preview at 728px dark and 360px light as a non-publishing self-check. For Publish the reviewer opens axstack-ui-verifier PNGs at 360px, 390px mobile, 728px and 1440px desktop, all four widths dark, with paths bound to the artifact SHA-256 and recorded before review. With an explicit user theme, the PNGs show that theme at the same four widths. Inspect the 1440px desktop screenshot for balanced composition, intentional horizontal margins, bounded prose measure, typography, section spacing and chart legibility. Inspect the 360px and 390px mobile screenshots for gutters, readable text and chart labels. A page failing to look decent is a blocking design finding, repaired by the same author. For Anatomy and Publish only, retain Delivery's design-only exception. Never describe a remaining finding as fixed or a clean pass. Apply Delivery's progress-based repairs and dependency holds; repair count alone never abandons the requested format. Apply Delivery's normal holds for other failures and unknown renders. Chat Mermaid and anatomy keep their existing review. Rerun mermaid-check.js on the exact reviewed Mermaid source and follow mermaid.md for render proof.",
       "modelClass": "luna"
     },
     {
@@ -279,24 +270,6 @@
       "modeId": "full-access",
       "thinkingOptionId": "xhigh",
       "notes": "Fable escalation intentionally absent in codex-only; a required use holds without substitution. Read-only round 1 judge; never authors a candidate."
-    },
-    {
-      "id": "axstack-arena-judge-opus",
-      "name": "Axstack arena judge Opus",
-      "provider": "codex",
-      "model": null,
-      "modeId": "full-access",
-      "thinkingOptionId": "xhigh",
-      "notes": "Read-only round 2 arena judge. Receives the rubric and every candidate by label, scores each criterion, and recommends a base with rationale. Never authors a candidate, never cross-reads another judge, never mutates; the driver compares its verdict without averaging. Intentionally absent in the codex-only preset; round 2 holds without substitution."
-    },
-    {
-      "id": "axstack-arena-candidate-grok",
-      "name": "Axstack arena candidate Grok (unavailable)",
-      "provider": "codex",
-      "model": null,
-      "modeId": "full-access",
-      "thinkingOptionId": "high",
-      "notes": "Record the intentional single-provider absence of optional Grok in codex-only. Never substitute another model. Required candidate and judge absences still hold their applicable question or round."
     }
   ]
 }

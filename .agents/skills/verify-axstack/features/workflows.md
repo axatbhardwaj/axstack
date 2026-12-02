@@ -1,5 +1,38 @@
 # Inspect workflow instruction contracts
 
+## Axiomatic design handoff
+
+Run this after integrating the checker, Arena, and phase guidance. Use the
+same pinned revision as the [package contents check](package.md).
+
+```bash
+doctor > "$EVIDENCE/axiomatic-doctor.log" 2>&1
+STATUS=0
+bun run test tests/workflows/axiomatic-integration.test.js tests/workflows/prose-size.test.js \
+  > "$EVIDENCE/axiomatic-handoff.log" 2>&1 || STATUS=$?
+printf '%s\n' "$STATUS" > "$EVIDENCE/axiomatic-handoff-exit.txt"
+test "$STATUS" -eq 0
+```
+
+The combined fixture starts with the packed installer. Check that installed
+Arena directs readers to the checker and that Spec, Tickets, and Implement
+load the shipped handoff instructions. The report requires an exact total of
+`0.008` at both display precisions. Run the installed checker on the original
+matrix, a graft that adds a cycle while claiming independence, and the same
+cycle declared as coupled. Compare the external receipt to the original bytes,
+verify a changed digest and failed claim for the graft, and recheck the coupled
+claim while preserving the original approval and receipt. A passing coupled
+claim describes the declared relationships. Feasibility still requires joint
+acceptance evidence.
+
+Run the checker, Arena, and phase owners' criteria from their verified package
+receipts at this revision, then run the full suite from [Launch](../SKILL.md).
+Keep semantic removal, inversion, and equivalent-wording results with the
+workflow logs. Record the exact candidate, facts, synthesis, and judge path for
+one separately authorized live Arena handoff. The offline fixture checks
+installed instructions and CLI output. Live model use and scenario feasibility
+require their own evidence.
+
 ## Optional work-chat context in VOA
 
 After Launch and Doctor, run `bun run test tests/workflows/voa-native-tools.test.js
@@ -9,6 +42,32 @@ Semantic probes cover explicitly requested, scoped read-only context through
 follow-ups, coverage gaps, and private-read, posting and recovery limits.
 The existing fixture CLI continues to consume saved observations. No live
 chat, scheduling or cross-host execution is part of this drive.
+
+## Native T3 workflow policy
+
+After Launch and Doctor, run `bun run test tests/workflows/t3-workflow-policy.test.js
+tests/workflows/helper-rule.test.js tests/workflows/dependabot-driver.test.js
+tests/installer/instructions.test.js tests/installer/fleet-instructions.test.js`.
+The checks exercise state ownership, wake decisions, workflow authority, helper
+calls, the Dependabot owner binding, and the installed local dispatch rule.
+Removal and inversion controls reject policy regressions. Equivalent wording
+passes. Live workflow execution requires separate runtime evidence.
+
+## Owner watch backstops
+
+After Launch and Doctor, run `bun run test tests/workflows/watch-backstops-native.test.js
+tests/workflows/watch-backstops-prose.test.js tests/workflows/native-bundle.test.js
+tests/installer/workflow-packed.test.js`.
+Replay the bundled entry with the T3 CLI/projection fixtures. Verify continued
+cadence after a T3 resend, catch-up after an outage, wake gaps, and guarded
+pauses. Readback cases check the run and slot claim, owner thread, creator,
+and message source. Prose probes check cadence and the owner instructions
+for the turn-end check, cause resolution before resume and state readback,
+terminal re-arm with an active cause, native fallback after failed recovery,
+and one delivery per slot. Repeat the bundle check with Bun 1.3.14 and 1.4.2.
+The packed loader uses an isolated T3 base. Host-local activation,
+concurrent native delivery after the final snapshot, and the live rollback
+drill require separate evidence.
 
 ## Peer sandbox adoption
 
@@ -40,6 +99,18 @@ deployment-rendering instruction mutations, and exact bound prompt comparison.
 A live prompt containing an unfilled `{{HOST_` token must report `fail`, including
 when a binding value reintroduces the token or a binding value is missing.
 Fixture and saved-export comparisons do not prove current live schedule delivery.
+
+For the Review manager shadow, also run `bun run test tests/workflows/review-manager-replay.test.js
+tests/workflows/review-manager-runtime.test.js tests/workflows/review-manager-native.test.js
+tests/workflows/native-bundle.test.js`. Use the isolated T3 0.1.12 binary for the
+native test and both CI Bun versions for bundle parity. The native test verifies
+import, a shadow wake, a typed report, the next slot and a duplicate hold.
+Both modes complete with zero agent steps. Replay checks the report's fact
+projection and the two-hour wedge boundary. Adapter fixtures check the quiet-helper environment and the search row
+cap. The archived inputs exercise quiet and wake decisions with known and
+unknown coverage. Live project and
+descendant coverage, a matching live shadow tick and the D3 handoff remain
+separate evidence obligations.
 
 ## Parallel-first acceptance (Outcomes 1–6)
 
@@ -346,7 +417,11 @@ carryover and repository-rule guards with removal, inversion and rewording probe
 Split test files: `tests/workflows/{presets-research,presets-roles,presets-runtime,pr-managers-lifecycle,structural-workflows}.test.js`;
 runtime tables: `tests/workflows/t3-runtime/*.js`.
 `provider-bindings.test.js` checks fixed Claude/Codex instance bindings and
-usage-limit holds without failover, with removal, inversion and rewording probes.
+usage-limit holds without failover except the pool-checked `failover:"claude"`
+claudeAgent retry, with removal, inversion and rewording probes.
+`multi-driver.test.js` checks Coordinator streams: Neon or claudeAgent Opus high
+self-binding (never Antigravity Opus), one launch per stream, scope claims,
+AXSTACK-MSG data-only provenance, failover limits, backstop and W1 cutover.
 `runtime-safety.test.js` preserves the single-server keeper, sole stateless timer
 and model-discipline contracts with removal, inversion and rewording probes.
 Staged-file size advisory: `tests/workflows/staged-file-tokens.test.js` drives
@@ -366,6 +441,11 @@ author error resolution before committing, enforceable repository checks, no
 hiding authored files behind exclusions, and receipt recording with removal,
 inversion and equivalent-rewording probes. Helper nonzero exits and the author
 stop-on-error duty are separate contracts.
+Hook verification drives `hooks-check.js` against fixture Git repos with dangling
+and missing configured hooks, including checkouts without a known hook manager.
+The fixtures cover executable hooks and inherited Git repository redirection.
+The instruction test protects the trusted invocation, author holds, driver-owned
+hook setup, and the pre-commit bypass prohibitions.
 Also run these two staged-file test files with `TMPDIR` unset, as in CI; their
 shared temp root falls back to `/tmp`. Keep that `/tmp` private to the dispatch
 (e.g. a mount namespace bound to owned 0700 scratch outside HOME).
@@ -422,6 +502,8 @@ bun run test tests/workflows/completion-guards.test.js \
   tests/workflows/adoption-disposition.test.js \
   tests/workflows/staged-file-tokens.test.js \
   tests/workflows/staged-token-gate.test.js \
+  tests/workflows/hooks-check.test.js \
+  tests/workflows/hooks-check-instruction.test.js \
   tests/workflows/settle-readback.test.js \
   tests/workflows/native-pr-watch.test.js \
   tests/workflows/chat-run-watch.test.js \
@@ -635,3 +717,71 @@ is owned/private (0700); normal verification uses [Launch](../SKILL.md#launch)
 and its state root. For CI-equivalent reproduction, unset TMPDIR only in the isolated
 child test process and run those five files, retaining its setup-failure/pass logs.
 Run that check and the full recipe on both matrix Bun versions when available.
+
+## Native T3 workflow packaging
+
+After Launch and Doctor, keep T3 on PATH if a disposable local server is
+available. The packed loader test writes only its temporary HOME and base.
+The following command checks private ownership, interrupted deployment
+recovery, version-pinned bundle bytes, guarded conformance, and the real loader.
+Release reinstall fixtures use skill files from Bun's package inventory and
+check that all five current installs pass without writes. The replays also
+check mismatched harness markers, timers, release versions, and the VPS Bun
+global.
+
+```bash
+bun run test tests/installer/workflow-opt-in.test.js \
+  tests/installer/workflow-packed.test.js tests/workflows/native-bundle.test.js \
+  tests/workflows/native-conformance*.test.js \
+  tests/workflows/pr-triage-{collect,nightly,workflow}.test.js \
+  tests/workflows/release-reinstall-{native,decision}.test.js \
+  tests/workflows/workflow-health.test.js tests/workflows/workflow-health-prose.test.js \
+  tests/workflows/workflow-observe.test.js \
+  > "$EVIDENCE/native-workflows.log" 2>&1
+```
+
+Record the explicit loader skip if T3 is absent. The isolated local runs cover
+the workflow engine without provider credentials. The bound fixtures check
+V2 and legacy thread state, server environment allow-listing, multi-page
+coverage with an older GitHub CLI interface, missing forge fields, and a
+synthetic authenticated Executor loopback read. Verify bound forge, provider,
+SSH, Executor, and disposable update fixtures separately using the approved
+private resources described in [workflow activation](../../../../docs/workflow-activation.md).
+
+The health tests exercise unreachable and journal evidence, and the watchdog
+and sweep instruction contracts. Collector tests use a fixture CLI and SQLite
+databases to exercise read-only open, schema gaps, server replacement, bounded
+exports, and registry guards without a T3 binary. They also drive the collector
+and evaluator together for capped history, checking covered and unobserved
+slot windows and native skipped rows with cleared input. The packed T3 fixture invokes `workflow observe`
+with and without the scoped registry token, checks the native load-probe
+receipt, and feeds the collected paused run into `workflow health`.
+Live fleet collection and per-pass VOA evaluation require the explicit binding
+in [workflow health](../../../../docs/workflow-health.md).
+
+Nightly triage replays quiet, normal, and partial forge coverage through the
+shipped collector and one simulated report agent. The replay checks the wake
+marker, catalog binding, effective binding readback, slot claim, and holds.
+The packed fixture confirms registry-only opt-in, reads back the exact daily
+trigger, drives an isolated due slot with incomplete binding, and checks that
+workflow health reports the resulting pause. It verifies deactivation through
+the live registry. The first three eligible nights on
+the opt-in host supply separate activation evidence.
+
+Fleet cleanup replays the real workflow entry with fake T3, SSH and Git.
+Run `bun run test tests/workflows/fleet-cleanup-{workflow,native}.test.js
+tests/workflows/native-bundle.test.js`. The replay checks five-host
+coverage, cleanup and report-only agent calls, operation claims, binding
+readback, native result readback and dirty or unpushed worktree guards.
+It checks that a validated filter driver gets empty clean and process
+overrides and that an unsafe config key stops before Git status and wakes
+only the diagnostic agent.
+The disposable T3 test checks that a missing private binding pauses
+before creating an agent step. Read the recorded loader skip if T3 is
+unavailable. The captured 0.1.12 list and predecessor receipt exercise
+unknown coverage. Fresh, complete fleet coverage and an executed
+predecessor handoff require separate evidence.
+
+Release reinstall uses fake npm, SSH, systemctl and installers with an isolated
+T3 base. Keep actual host credentials and the private installer outside the
+fixtures. Save the five receipts, paused holds and lost-write readback evidence.

@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
+import { ANTIGRAVITY_BINDINGS, antigravityEfforts, modelFamily } from './model-binding.js';
 
-const bindings = { codex: 'codex', claude: 'claudeAgent', grok: 'grok' };
-const effortIds = { codex: 'reasoningEffort', claude: 'effort', grok: 'reasoningEffort' };
+const bindings = { codex: 'codex', claude: 'claudeAgent', grok: 'grok', antigravity: 'antigravity' };
+const effortIds = { codex: 'reasoningEffort', claude: 'effort', grok: 'reasoningEffort', antigravity: 'thought_level' };
 const nonempty = (value) => typeof value === 'string' && value.trim().length > 0;
 const optionValues = (option) => option.values ?? option.options?.map((value) => value.id);
 
@@ -22,7 +23,7 @@ function argumentsFrom(args) {
     }
   }
   if (!options.provider || !options.capabilities || !options.effort) {
-    throw new Error('expected --provider codex|claude|grok --capabilities path --effort level');
+    throw new Error('expected --provider codex|claude|grok|antigravity --capabilities path --effort level');
   }
   return options;
 }
@@ -86,25 +87,42 @@ function modelFrom(models, options) {
   return candidates[0];
 }
 
-try {
-  const options = argumentsFrom(process.argv.slice(2));
-  const { provider, capabilities: path, effort } = options;
+/** @param {{provider?: string, model?: string, class?: string, effort?: string, excluded: string[]}} options */
+export function resolveModel(catalog, options) {
+  const { provider, effort } = options;
   if (!Object.hasOwn(bindings, provider)) throw new Error(`unknown provider ${provider}`);
-  const catalog = JSON.parse(readFileSync(path, 'utf8'));
+  // Antigravity binds only the exact pinned models, never a class.
+  const antigravity = provider === 'antigravity' ? antigravityEfforts(options.model) : null;
+  if (provider === 'antigravity' && (options.class || !antigravity)) {
+    throw new Error(`antigravity accepts only the exact ${Object.keys(ANTIGRAVITY_BINDINGS).join(', ')} pins with no class`);
+  }
   const instance = providerFrom(catalog, provider);
   const model = modelFrom(instance.models, options);
+  if (instance.models.filter(({ id }) => id === model.id).length !== 1) {
+    throw new Error(`duplicate model ${model.id} in provider instance ${instance.providerInstanceId}`);
+  }
   if ((options.class === 'terra' || /^gpt-\d+(?:\.\d+)*-terra$/.test(model.id)) && effort !== 'high') {
     throw new Error('Terra requires exactly high effort');
   }
   const effortOptions = (model.options ?? []).filter((option) => option.id === effortIds[provider]);
   if (effortOptions.length !== 1 || !optionValues(effortOptions[0])?.includes(effort)
-    || (provider === 'grok' && effort === 'max')) {
+    || (provider === 'grok' && effort === 'max')
+    || (antigravity && !antigravity.includes(effort))) {
     throw new Error(`unsupported effort ${effort} for ${provider}/${model.id}`);
   }
   const effortOption = { id: effortOptions[0].id, value: effort };
-  console.log(JSON.stringify({ provider, providerInstanceId: instance.providerInstanceId,
-    model: model.id, effortOption, source: 'capabilities', path }));
-} catch (error) {
-  console.error(`model capabilities resolution hold: ${error.message}`);
-  process.exitCode = 1;
+  return { provider, providerInstanceId: instance.providerInstanceId, model: model.id,
+    family: modelFamily(model.id), effortOption };
+}
+
+if (import.meta.main) {
+  try {
+    const options = argumentsFrom(process.argv.slice(2));
+    const path = options.capabilities;
+    const catalog = JSON.parse(readFileSync(path, 'utf8'));
+    console.log(JSON.stringify({ ...resolveModel(catalog, options), source: 'capabilities', path }));
+  } catch (error) {
+    console.error(`model capabilities resolution hold: ${error.message}`);
+    process.exitCode = 1;
+  }
 }

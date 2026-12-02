@@ -5,12 +5,10 @@ description: When babysitting an existing PR, use axstack-watch to maintain own 
 
 # Watch
 
-Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work)
-at intake and dependency/completion transitions. Workers keep their assigned
+Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work). Workers keep their assigned
 scope and never dispatch.
 
-For authorized delivery runs, follow [Autopilot](../axstack/references/autopilot.md)
-for phase continuation and holds.
+For authorized delivery runs, follow [Autopilot](../axstack/references/autopilot.md).
 
 On driver entry, sweep under [Workspace hygiene](../axstack/references/workspace-hygiene.md); dispatched workers do not sweep.
 For every dispatch brief, name its private `<run dir>/evidence/<dispatch>/` folder.
@@ -119,7 +117,7 @@ load. When the watch needs a new owner or automated observation, first read
 anything. Task-owned observations use their recorded wakes and expiry.
 Outside parked holds, for own open PRs in chat-run mode, use the 60-minute backstop cadence under
 [Chat-run watch runtime](references/watch-runtime.md#chat-run-watch);
-the bound T3 schedule resumes the original driver thread. One read-only PR observation needs
+the selected T3 timer resumes the original driver thread. One read-only PR observation needs
 neither. Start no automation for a read-only check.
 
 For standalone adoption, materialize `axstack-owner` only when no live owner

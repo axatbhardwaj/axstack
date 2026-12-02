@@ -55,6 +55,9 @@ async function main() {
     catch { /* Policy reports an unknown catalog; never guess a model. */ }
   }
   const usage = options['--usage-file'] ? JSON.parse(fs.readFileSync(options['--usage-file'], 'utf8')) : await readHub(settings, now, path);
+  // Read the projection DB, not the T3 CLI: 0.1.0 has no thread-list command; 0.1.3's
+  // thread list issues/revokes an auth session; project has no list subcommand. No CLI
+  // auth or settings updates are needed.
   let history;
   if (options['--history-file']) {
     try { history = JSON.parse(fs.readFileSync(options['--history-file'], 'utf8')); }

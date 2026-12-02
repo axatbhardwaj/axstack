@@ -109,6 +109,8 @@ function activeReferences(base) {
       for (const name of readdirSync(absolute)) scan(`${path}/${name}`);
       return;
     }
+    // The pinned Mermaid bundle has upstream identifiers unrelated to Axstack routing.
+    if (isVendored(path) && path === 'skills/axstack/vendor/mermaid/mermaid.min.js') return;
     let text = readFileSync(absolute, 'utf8');
     // Pinned anatomy geometry identifiers are unrelated to the retired runtime.
     if (isVendored(path) && path === 'skills/axstack-anatomy/examples/ripple-tank/build.mjs') {
@@ -221,9 +223,9 @@ test('structural: host operations records current setup requirements', () => {
   expect(installation).toContain('0.1.0');
   expect(host).toContain('t3 serve --tailscale-serve');
   expect(host).toContain('t3 pair');
+  expect(host).toMatch(/new workflows need no Grok CLI/i);
   for (const [concepts, holdout] of [
     [[/hosts/i, /can delete author worktrees/i, /merge/i, /storageCleanup\.worktreeOnMerge/], 'Hosts can delete author worktrees at merge using storageCleanup.worktreeOnMerge.'],
-    [[/Grok CLI/i, /(?:>=|≥)1\.0\.13/], 'Grok CLI must be >=1.0.13.'],
   ]) {
     const accepts = (text) => requires(text, ...concepts);
     expect(accepts(host)).toBe(true);

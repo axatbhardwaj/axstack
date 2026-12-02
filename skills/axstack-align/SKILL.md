@@ -5,12 +5,10 @@ description: When exploring or planning engineering work, use axstack-align to s
 
 # Align
 
-Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work)
-at intake and dependency/completion transitions. Workers keep their assigned
+Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work). Workers keep their assigned
 scope and never dispatch.
 
-For authorized delivery runs, follow [Autopilot](../axstack/references/autopilot.md)
-for phase continuation and holds.
+For authorized delivery runs, follow [Autopilot](../axstack/references/autopilot.md).
 
 Before repository binding, report-only Align advice uses workflow align in
 [Local artifacts](../axstack/references/local-artifacts.md). Research and
@@ -49,7 +47,7 @@ substantial; apply routing's existing size reassessment rule.
    gaps, and map which decisions unlock others. When a fact needed for the
    frontier is not derivable from the local repo or docs by ordinary reading,
    dispatch `axstack-research` branches through T3 `delegate_task` by source type:
-   requirements, code, web, and, once configured, X. Give one owner per branch,
+   requirements, code and web. Give one owner per branch,
    use cross-harness routes where the roles allow, and require a cited note per
    the research skill's source standards. The driver folds verified claims into
    the frontier and records the receipts. Ordinary reading stays in-chat; a
@@ -85,8 +83,8 @@ return. Reuse valid brainstorm receipts to replace the adviser consult for
 that question. For other questions, consult advisers only for consequential
 decisions and disagreements. Never dispatch advisers for every question,
 routine factual clarification or settled preferences.
-For those consequential decisions and disagreements, consult `axstack-advisor-codex` and
-`axstack-advisor-claude` independently, without cross-reading, using the same
+For those consequential decisions and disagreements, consult `axstack-advisor-codex`,
+`axstack-advisor-claude`, and in `mixed` `axstack-advisor-neon` independently, without cross-reading, using the same
 bounded evidence and question. Each adviser challenges assumptions, edges,
 omissions, and alternatives; the driver synthesizes disagreements and accepts
 or rejects each material point with a reason. Use one focused reply when

@@ -15,7 +15,7 @@ This changes no configured seat, source independence or exact-byte review duty.
 Engineering authors and code reviewers cannot acquire this artifact authority.
 
 - Chat drives (no role ID); `axstack-owner` owns one PR and
-  `axstack-author` exclusively writes each isolated package or integration candidate.
+  `axstack-author` (Opus high in mixed) exclusively writes each isolated package or integration candidate.
   A PR can assemble multiple packages with one combined-branch integration writer.
   For own PRs, automatic merge is the default under the
   [watch predicate](../../axstack-watch/SKILL.md#5-state-readiness-precisely).
@@ -34,18 +34,21 @@ Engineering authors and code reviewers cannot acquire this artifact authority.
   | `claude-only` | `claude/opus` | `axstack-reviewer-secondary` (`claude/sonnet` medium) |
 - `axstack-advisor-codex` (Astra high in mixed/codex-only) and
   `axstack-advisor-claude` (Fable 5.2 high in mixed/claude-only) advise and author candidates;
-  `axstack-arena-candidate-grok` adds a family.
-  `axstack-escalation-fable` judges round 1; `axstack-arena-judge-opus`/`axstack-arena-judge-astra` judge round 2.
+  Mixed adds `axstack-advisor-neon` (Neon high adviser), `axstack-arena-candidate-opus` (Opus high, required), `axstack-arena-candidate-neon`
+  (Neon high) and the report-only Spec planner `axstack-planner-opus` (Opus high).
+  `axstack-escalation-fable` judges round 1; `axstack-arena-judge-neon`/`axstack-arena-judge-astra` judge round 2.
   Fable escalation starts at high effort in mixed/claude-only.
   High-stakes/trigger: fresh [contract](contracts.md) session.
   `axstack-auditor` audits; `axstack-checker` reports discrepancies.
 - `axstack-explainer`: for Explain, the driver authors ordinary inline HTML and
   chat Mermaid by default. The specialist can author these visuals when useful;
   it retains other visual authorship, including anatomy figures.
-  Mixed pins Sonnet 5.5 high exactly.
+  Diagram authors follow [Mermaid](../../axstack-explain/references/mermaid.md).
+  Opus 5.5 (`claude-opus-5-5`) medium: Antigravity with `failover: "claude"` in mixed, Claude in claude-only.
 - `axstack-explainer-review` always reviews every visual; `codex/sol` high in mixed.
   Consequential or complex driver-written prose keeps its review rule; every
   whiteboard defense is consequential, in chat too.
+  Rerun the Mermaid checker on the exact reviewed diagram source.
 - `axstack-diligence`: read-only [diligence checks](diligence.md) for authored PR
   review rounds and bounded research, spec, ticket, receipt, and release claims.
   Follow the [applicable diligence gate](diligence.md#applicable-diligence-gate):
@@ -58,10 +61,12 @@ Engineering authors and code reviewers cannot acquire this artifact authority.
   `axstack-ui-verifier` (Sol high in mixed) drives run 1; the driver reconciles.
   `axstack-ui-verifier-sonnet` is intentionally absent in both single-provider presets,
   leaving dual-run verification unverified; record the absence without substitution.
-- `axstack-research-requirements`/
-  `axstack-research-code`/`axstack-research-web`/
-  `axstack-explore-execution`:
-  `claude/sonnet` high in mixed and medium in claude-only.
+- `axstack-research-requirements`/`axstack-research-code`/`axstack-research-web`:
+  `antigravity` `claude-sonnet-5-5` high with `failover: "claude"` in mixed.
+  `axstack-explore-execution`: `claude/sonnet` high in mixed; all four `claude/sonnet` medium in claude-only.
+- `axstack-research-web-neon`/`axstack-research-code-neon`/`axstack-explore-codebase-neon`:
+  Neon medium in mixed, with `-high` variants for hard briefs.
+  Single-provider presets never request mixed Opus or Neon seats.
 - `axstack-auditor`: `claude/sonnet` high in mixed, resolved from saved
   capabilities without an exact model pin. `claude/sonnet` medium in claude-only;
   `codex/luna` xhigh in codex-only. Missing model or effort holds without substitution.
@@ -82,8 +87,8 @@ Engineering authors and code reviewers cannot acquire this artifact authority.
   Sol high in mixed, independently on the same bounded brief without
   cross-reading, with driver reconciliation per claim. The `-sol` web seat is
   intentionally absent in both single-provider presets; use the base seat alone.
-- Optional seats: `axstack-arena-candidate-grok`,
-  `axstack-research-x`, `axstack-checker`, `axstack-research-code-sol`,
+- Optional seats: `axstack-advisor-neon`, `axstack-arena-candidate-neon`, the Neon readers,
+  `axstack-checker`, `axstack-research-code-sol`,
   `axstack-research-web-sol`,
   `axstack-explore-execution-sol`, `axstack-auditor-sol`.
   Always dispatch optional seats when configured and available, except research
@@ -93,8 +98,9 @@ Engineering authors and code reviewers cannot acquire this artifact authority.
   launch failure, trust/login prompt, or prompt block makes one absent:
   fence the attempt, record `absent (<reason>)`, name it once in the next
   read-back, and skip it without a relay or substitution. An uncertain
-  dispatch is reconciled, not called absent. A sized mixed research fan-out
-  requires dispatched branches spanning at least two different providers;
+  dispatch is reconciled, not called absent. Confirmed exhaustion also makes a
+  Neon seat absent. A sized mixed research fan-out
+  requires dispatched branches spanning at least two different model families;
   otherwise hold that research fan-out. Same-binding package, integration and
   independent-PR authors are exempt from the blanket mixed fanout floor.
   Distinct-brief nonwriter packages with eligible configured roles are exempt
@@ -104,7 +110,10 @@ Engineering authors and code reviewers cannot acquire this artifact authority.
   Every other mixed fan-out, except precisely same-binding writers and
   distinct-brief nonwriter packages, retains at least one Codex and one Claude
   seat; otherwise hold that fan-out. These exceptions grant no reviewer substitution.
+  A Claude seat is any `claude`-family seat, on any provider.
   Intentional absences in codex-only and claude-only remain unchanged.
+- `axstack-stream-driver`/`-medium`: mixed-only Opus 5.5 high/medium
+  [Stream Drivers](t3-runtime.md#coordinator-streams).
 - `axstack-debug-investigator-1..4` accept bounded L0 probe packages and L1 briefs
   only through Debug with its isolation/shared-packet rules. L0 outputs never
   replace required L1 adviser/investigator receipts or expand fix-attempt budgets.

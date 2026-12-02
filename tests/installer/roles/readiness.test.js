@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { assessInstalledRoleSnapshot, assessRoleReadiness, installedRoleBytes } from '../../../src/roles.js';
+import { MIXED_ONLY_ROLE_IDS, assessInstalledRoleSnapshot, assessRoleReadiness, assertBundleRoles, installedRoleBytes } from '../../../src/roles.js';
 
 const role = (id, model = 'model') => ({
   id,
@@ -118,27 +118,14 @@ test('reviewer distinctness compares resolved IDs or unresolved classes', () => 
   expect(assessRoleReadiness(rows, 'codex-only').gaps).not.toContain('reviewer pair must use two distinct models');
 });
 
-test('readiness accepts the intentionally unavailable X research route', () => {
-  const mixed = [
-    role('axstack-research-x', null),
-  ];
-  mixed[0].provider = 'grok';
-  expect(assessRoleReadiness(mixed, 'mixed')).toEqual({ ready: true, gaps: [] });
-
-  for (const preset of ['codex-only', 'claude-only']) {
-    const provider = preset === 'codex-only' ? 'codex' : 'claude';
-    expect(assessRoleReadiness([
-      { ...role('axstack-research-x', null), provider },
-    ], preset)).toEqual({ ready: true, gaps: [] });
+test('readiness flags retired Grok seats across every preset', () => {
+  for (const preset of ['mixed', 'codex-only', 'claude-only']) {
+    const provider = preset === 'mixed' ? 'grok' : preset === 'codex-only' ? 'codex' : 'claude';
+    for (const id of ['axstack-research-x', 'axstack-arena-candidate-grok']) {
+      expect(assessRoleReadiness([{ ...role(id, null), provider }], preset).gaps, `${preset}: ${id}`)
+        .toEqual([`retired role remains: ${id}`]);
+    }
   }
-});
-
-test('mixed X research null model is launchable only through the Grok provider', () => {
-  expect(assessRoleReadiness([
-    { ...role('axstack-research-x', null), provider: 'claude' },
-  ], 'mixed').gaps).toContain(
-    'axstack-research-x requires a configured model',
-  );
 });
 
 test('preset readiness accepts the configured research routes', () => {
@@ -155,8 +142,6 @@ test('claude-only intentional-absence allowlist contains exactly the accepted ID
   const ids = [...clause.matchAll(/'([^']+)'/g)].map((match) => match[1]);
   expect(ids).toEqual([
     'axstack-advisor-codex', 'axstack-arena-judge-astra',
-    'axstack-research-x',
-    'axstack-arena-candidate-grok',
     'axstack-auditor-sol', 'axstack-research-code-sol', 'axstack-explore-execution-sol',
     'axstack-explore-codebase-luna', 'axstack-research-web-sol', 'axstack-ui-verifier-sonnet',
   ]);
@@ -165,25 +150,49 @@ test('claude-only intentional-absence allowlist contains exactly the accepted ID
   ], 'claude-only').gaps).toContain('axstack-auditor requires a configured model');
 });
 
-test('mixed readiness rejects the retired workflow provider', () => {
-  const result = assessRoleReadiness([
-    { ...role('axstack-checker', 'configured-model'), provider: 'antigravity' },
-  ], 'mixed');
-  expect(result.ready).toBe(false);
-  expect(result.gaps.join(' ')).toMatch(/outside mixed bounds/);
+const neon = (id, effort = 'medium') => ({
+  id, name: id, provider: 'antigravity', model: 'gemini-4-neon', modeId: 'full-access', thinkingOptionId: effort,
 });
 
-test('arena candidate null models follow their configured family or intentional single-provider absence', () => {
-  for (const [id, provider] of [
-    ['axstack-arena-candidate-grok', 'grok'],
-  ]) {
-    expect(assessRoleReadiness([{ ...role(id, null), provider }], 'mixed')).toEqual({ ready: true, gaps: [] });
-    expect(assessRoleReadiness([{ ...role(id, null), provider: 'codex' }], 'mixed').gaps).toContain(`${id} requires a configured model`);
-    for (const preset of ['codex-only', 'claude-only']) {
-      const singleProvider = preset === 'codex-only' ? 'codex' : 'claude';
-      expect(assessRoleReadiness([{ ...role(id, null), provider: singleProvider }], preset)).toEqual({ ready: true, gaps: [] });
-    }
+test('mixed readiness admits only the exact plain Neon Antigravity binding', () => {
+  for (const effort of ['medium', 'high']) {
+    expect(assessRoleReadiness([neon('axstack-research-web-neon', effort)], 'mixed'))
+      .toEqual({ ready: true, gaps: [] });
   }
+  for (const [change, reason] of [
+    [{ model: 'gemini-pro-orchestrator-neon' }, /gemini-4-neon/],
+    [{ model: null }, /gemini-4-neon/],
+    [{ thinkingOptionId: 'low' }, /medium or high/],
+    [{ thinkingOptionId: 'xhigh' }, /medium or high/],
+    [{ thinkingOptionId: undefined }, /medium or high/],
+    [{ modelClass: 'sol' }, /modelClass|model class/],
+    [{ modeId: 'bypassPermissions' }, /full-access/],
+    [{ modeId: undefined }, /full-access/],
+    [{ failover: 'claude' }, /failover/],
+  ]) {
+    expect(() => assertBundleRoles([{ ...neon('axstack-research-web-neon'), ...change }]),
+      JSON.stringify(change)).toThrow(reason);
+  }
+  for (const preset of ['codex-only', 'claude-only']) {
+    expect(assessRoleReadiness([neon('axstack-research-web-neon')], preset).gaps.join(' '))
+      .toMatch(new RegExp(`outside ${preset} bounds`));
+  }
+});
+
+test('mixed-only Neon and Opus seats are gaps in single-provider presets', () => {
+  const planner = { id: 'axstack-planner-opus', name: 'Planner', provider: 'claude',
+    modelClass: 'opus', model: 'claude-opus-5-5', thinkingOptionId: 'high' };
+  expect(assessRoleReadiness([planner], 'mixed')).toEqual({ ready: true, gaps: [] });
+  expect(assessRoleReadiness([planner], 'claude-only').gaps)
+    .toEqual(['mixed-only role in claude-only: axstack-planner-opus']);
+  expect(MIXED_ONLY_ROLE_IDS).toEqual([
+    'axstack-planner-opus', 'axstack-arena-candidate-opus', 'axstack-arena-candidate-neon',
+    'axstack-research-code-neon', 'axstack-research-code-neon-high',
+    'axstack-research-web-neon', 'axstack-research-web-neon-high',
+    'axstack-explore-codebase-neon', 'axstack-explore-codebase-neon-high',
+    'axstack-advisor-neon', 'axstack-arena-judge-neon',
+    'axstack-stream-driver', 'axstack-stream-driver-medium',
+  ]);
 });
 
 test('claude-only readiness permits the unavailable Astra slot', () => {
@@ -230,15 +239,13 @@ test('arena judge seats follow the adviser absence rule per provider preset', ()
   ]);
 });
 
-test('Opus judge is absent only in codex-only readiness', () => {
-  const opus = { ...role('axstack-arena-judge-opus', null), provider: 'codex', thinkingOptionId: 'xhigh' };
-  expect(assessRoleReadiness([opus], 'codex-only')).toEqual({ ready: true, gaps: [] });
-  expect(assessRoleReadiness([{ ...opus, provider: 'claude' }], 'mixed').gaps).toContain(
-    'axstack-arena-judge-opus requires a configured model',
-  );
-  expect(assessRoleReadiness([{ ...opus, provider: 'claude' }], 'claude-only').gaps).toContain(
-    'axstack-arena-judge-opus requires a configured model',
-  );
+test('Opus judge is retired across all presets', () => {
+  const opus = { ...role('axstack-arena-judge-opus', 'claude-opus-5-5'), provider: 'claude', thinkingOptionId: 'xhigh' };
+  for (const preset of ['mixed', 'claude-only', 'codex-only']) {
+    expect(assessRoleReadiness([opus], preset).gaps).toContain(
+      'retired role remains: axstack-arena-judge-opus',
+    );
+  }
 });
 
 test('readiness rejects a null model on a non-intentional row such as an investigator seat', () => {
@@ -281,4 +288,118 @@ test('installed snapshot readiness holds tampered Terra effort', () => {
     expect(readback.ready).toBe(false);
     expect(readback.gaps.join(' ')).toMatch(/Terra.*high/i);
   }
+});
+
+const agClaude = (id, model = 'claude-sonnet-5-5', effort = 'high') => ({
+  id, name: id, provider: 'antigravity', model, failover: 'claude', modeId: 'full-access', thinkingOptionId: effort,
+});
+
+test('Antigravity Claude pins bind only allowlisted seats with Claude failover after the model', () => {
+  for (const id of ['axstack-research-requirements', 'axstack-research-code', 'axstack-research-web', 'axstack-explainer']) {
+    for (const model of ['claude-sonnet-5-5', 'claude-opus-5-5']) {
+      for (const effort of ['low', 'medium', 'high']) {
+        expect(assessRoleReadiness([agClaude(id, model, effort)], 'mixed'), `${id} ${model} ${effort}`)
+          .toEqual({ ready: true, gaps: [] });
+      }
+    }
+  }
+  const { failover: _, ...noFailover } = agClaude('axstack-research-web');
+  const { model, ...beforeModel } = agClaude('axstack-research-web');
+  for (const [row, reason] of [
+    [agClaude('axstack-author'), /axstack-author.*Antigravity Claude/],
+    [agClaude('axstack-research-web-neon'), /Antigravity Claude/],
+    [noFailover, /failover/],
+    [{ ...agClaude('axstack-research-web'), failover: 'codex' }, /failover/],
+    [{ ...beforeModel, model }, /failover.*after model|failover must follow model/],
+    [agClaude('axstack-research-web', 'claude-haiku-5-5'), /Antigravity.*pin/],
+    [agClaude('axstack-research-web', 'claude-sonnet-5-5', 'xhigh'), /low or medium or high/],
+    [{ ...agClaude('axstack-research-web'), modeId: 'bypassPermissions' }, /full-access/],
+    [{ ...agClaude('axstack-research-web'), modelClass: 'sonnet' }, /modelClass|model class/],
+    [{ ...role('axstack-research-web', 'claude-sonnet-5-5'), provider: 'claude', failover: 'claude' }, /failover/],
+  ]) {
+    expect(() => assertBundleRoles([row]), JSON.stringify(row)).toThrow(reason);
+  }
+});
+
+const streamDriver = (id, effort) => ({
+  id, name: id, provider: 'claude', modelClass: 'opus', model: 'claude-opus-5-5',
+  modeId: 'bypassPermissions', thinkingOptionId: effort,
+});
+
+test('Stream Driver seats bind exactly Claude Opus 5.5 with their effort and bypass mode', () => {
+  const rows = [streamDriver('axstack-stream-driver', 'high'), streamDriver('axstack-stream-driver-medium', 'medium')];
+  expect(assessRoleReadiness(rows, 'mixed')).toEqual({ ready: true, gaps: [] });
+  expect(assessRoleReadiness(rows, 'claude-only').gaps).toEqual([
+    'mixed-only role in claude-only: axstack-stream-driver',
+    'mixed-only role in claude-only: axstack-stream-driver-medium',
+  ]);
+  for (const [index, change] of [
+    [0, { thinkingOptionId: 'medium' }], [1, { thinkingOptionId: 'high' }],
+    [0, { modeId: 'full-access' }], [1, { modeId: undefined }],
+    [0, { model: 'claude-opus-5-6' }], [1, { model: null }],
+    [0, { provider: 'codex', modelClass: 'sol', model: 'gpt-6.2-sol' }],
+    [1, { provider: 'antigravity', modelClass: undefined }],
+  ]) {
+    const row = { ...rows[index], ...change };
+    expect(() => assertBundleRoles([row]), JSON.stringify(row)).toThrow(/Stream Driver/);
+  }
+  const { modelClass: _, ...pinOnly } = rows[0];
+  expect(() => assertBundleRoles([pinOnly])).toThrow(/Stream Driver/);
+});
+
+test('mixed reviewer independence compares two known model families, not providers', () => {
+  const gap = 'mixed reviewer pair must use two distinct model families';
+  const pair = (primary, secondary) => assessRoleReadiness([
+    { id: 'axstack-reviewer-primary', name: 'P', ...primary },
+    { id: 'axstack-reviewer-secondary', name: 'S', ...secondary },
+  ], 'mixed').gaps;
+  // Class-only rows resolve their family from the class.
+  expect(pair({ provider: 'codex', modelClass: 'sol' }, { provider: 'claude', modelClass: 'opus' })).not.toContain(gap);
+  expect(pair({ provider: 'codex', modelClass: 'sol' }, { provider: 'codex', modelClass: 'luna' })).toContain(gap);
+  // Same family on pinned models.
+  expect(pair({ provider: 'codex', model: 'gpt-6.2-sol' }, { provider: 'codex', model: 'gpt-6.1-terra', thinkingOptionId: 'high' }))
+    .toContain(gap);
+  expect(pair({ provider: 'codex', model: 'gpt-6.2-sol' }, { provider: 'claude', model: 'claude-opus-5-5' })).not.toContain(gap);
+  // A null family on either side cannot prove independence.
+  expect(pair({ provider: 'codex', model: 'gpt-6.2-sol' }, { provider: 'claude', model: 'unknown' })).toContain(gap);
+  expect(pair({ provider: 'codex', model: null }, { provider: 'claude', model: null })).toContain(gap);
+  expect(pair({ provider: 'codex', model: null }, { provider: 'claude', model: null }))
+    .not.toContain('mixed reviewer pair must use different providers');
+  expect(assessRoleReadiness([
+    { id: 'axstack-reviewer-primary', name: 'P', provider: 'codex', modelClass: 'sol' },
+    { id: 'axstack-reviewer-secondary', name: 'S', provider: 'codex', modelClass: 'luna' },
+  ], 'codex-only').gaps).not.toContain(gap);
+});
+
+test('readiness validates the Claude failover image of each Antigravity Claude seat', () => {
+  const seat = agClaude('axstack-research-web');
+  // The image drops failover; a projected row that kept it would fail validation.
+  expect(assessRoleReadiness([seat], 'mixed')).toEqual({ ready: true, gaps: [] });
+  expect(assessRoleReadiness([seat], 'codex-only').gaps).toEqual([
+    'axstack-research-web provider "antigravity" is outside codex-only bounds (codex)',
+    'failover image: axstack-research-web provider "claude" is outside codex-only bounds (codex)',
+  ]);
+  expect(assessRoleReadiness([seat], 'claude-only').gaps).toEqual([
+    'axstack-research-web provider "antigravity" is outside claude-only bounds (claude)',
+  ]);
+  // A thrown image validation error becomes a prefixed gap instead of escaping.
+  const hidden = { id: 'axstack-research-code', name: 'code', provider: 'antigravity' };
+  Object.defineProperty(hidden, 'model', { value: 'claude-sonnet-5-5', enumerable: false });
+  Object.assign(hidden, { failover: 'claude', modeId: 'full-access', thinkingOptionId: 'high' });
+  expect(assessRoleReadiness([hidden], 'mixed')).toEqual({
+    ready: false,
+    gaps: ['failover image: invalid bundle roles: model must be a non-empty string or explicit null'],
+  });
+});
+
+test('failover image reports a gap it shares with primary readiness', () => {
+  const gap = 'mixed reviewer pair must use two distinct model families';
+  const result = assessRoleReadiness([
+    agClaude('axstack-research-web'),
+    { id: 'axstack-reviewer-primary', name: 'P', provider: 'codex', modelClass: 'sol' },
+    { id: 'axstack-reviewer-secondary', name: 'S', provider: 'codex', modelClass: 'luna' },
+  ], 'mixed');
+  expect(result.ready).toBe(false);
+  expect(result.gaps).toContain(gap);
+  expect(result.gaps).toContain(`failover image: ${gap}`);
 });

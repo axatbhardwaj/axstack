@@ -11,6 +11,23 @@ function options(value) {
 }
 const same = (a, b) => a !== undefined && b !== undefined && canonical(a) === canonical(b);
 const absolute = (path) => text(path) && path.startsWith('/') && !path.split('/').some((p) => p === '..' || p === '.');
+// Epoch ms from a nonnegative integer or a parseable timestamp string; undefined otherwise.
+export const epochMs = (value) => (time(value) ? value
+  : typeof value === 'string' && Number.isFinite(Date.parse(value)) ? Date.parse(value) : undefined);
+// One instant from every populated alias across rows: undefined when none is populated,
+// null when any is unparseable or they disagree; one alias never masks another.
+export function agreedClock(rows, keys) {
+  const values = rows.flatMap((row) => keys.filter((key) => row?.[key] != null).map((key) => epochMs(row[key])));
+  if (!values.length) return undefined;
+  return values.every((v) => v !== undefined) && new Set(values).size === 1 ? values[0] : null;
+}
+export const REQUEST_CLOCKS = Object.freeze(['requestedAtMs', 'requestedAt']);
+export const START_CLOCKS = Object.freeze(['startedAtMs', 'startedAt']);
+// Observed T3 versions whose local children persist subagentThreadTitle's exact 72-character projection,
+// a deduplicated summary and, for shared artifacts, inherited parent scratch. 0.1.5 repo children stay exact.
+export const COMPAT_LOCAL_VERSIONS = Object.freeze(['0.1.5', '0.1.13']);
+export const projectedTitle = (requested, observed) => text(requested) && requested === requested.trim()
+  && requested.length > 72 && observed === `${requested.slice(0, 69)}...`;
 
 export function inspectFleetReceipt(receipt, expected) {
   const terms = [];
@@ -23,6 +40,15 @@ export function inspectFleetReceipt(receipt, expected) {
   const s = expected.recommendation.selected;
   const request = expected.recommendation.request;
   const artifact = isArtifact(request);
+  // Failover verification binds the selected T3 version to the native destination and pool reads;
+  // any other version never unlocks a local-child exception.
+  const versions = [expected.serverVersion, expected.poolServerVersion].filter((v) => v !== undefined);
+  const bound = versions.every((v) => v === s.versions?.t3);
+  const localCompat = COMPAT_LOCAL_VERSIONS.includes(s.versions?.t3) && bound;
+  const local0113 = s.versions?.t3 === '0.1.13' && bound;
+  // evaluatedAt <= observedAt <= now when the caller replays a recommendation's evaluation time.
+  const observedIn = (read) => time(read?.observedAt) && read.observedAt <= expected.now
+    && (expected.evaluatedAt === undefined || read.observedAt >= expected.evaluatedAt);
   term('receipt-origin', text(a?.origin?.threadId) && a?.origin?.environmentId === expected.recommendation.originEnvironmentId
     && same(r.attempt?.origin, a?.origin), r.attempt?.origin,
   !text(a?.origin?.threadId) || r.attempt?.origin == null);
@@ -34,19 +60,26 @@ export function inspectFleetReceipt(receipt, expected) {
   const submitted = r.submission;
   const thread = r.thread?.value?.thread;
   const remote = s.environmentId !== expected.recommendation.originEnvironmentId;
+  // A populated native remoteChild is remote evidence even beside a matching local child ID.
+  const nativeRemote = status?.remoteChild != null || submitted?.remoteChild != null;
+  const local = !remote && !nativeRemote;
+  const compat = local && (artifact ? localCompat : local0113);
   const child = (v) => remote ? v?.remoteChild?.threadId : v?.childThreadId;
   const env = (v) => remote ? v?.remoteChild?.environmentId : a?.origin?.environmentId;
-  term('receipt-destination', env(status) === s.environmentId && env(submitted) === s.environmentId
+  term('receipt-destination', (remote || !nativeRemote)
+    && env(status) === s.environmentId && env(submitted) === s.environmentId
     && text(child(status)) && child(status) === child(submitted)
     && r.thread?.environmentId === s.environmentId && thread?.threadId === child(status),
   { submitted: submitted?.remoteChild ?? submitted?.childThreadId,
     status: status?.remoteChild ?? status?.childThreadId, thread: r.thread?.environmentId });
-  // T3 0.1.5 persists subagentThreadTitle's exact projection on local children.
-  // Full attempt/task/run/marker identity remains independently mandatory.
-  const projectedTitle = artifact && !remote && s.versions?.t3 === '0.1.5'
-    && text(a?.title) && a.title === a.title.trim() && a.title.length > 72
-    && thread?.title === a.title.slice(0, 69) + '...';
-  term('receipt-title', text(a?.title) && (thread?.title === a.title || projectedTitle), thread?.title);
+  // Full attempt/task/run/marker identity remains independently mandatory beside the projection.
+  const projected = compat && projectedTitle(a?.title, thread?.title);
+  term('receipt-title', text(a?.title) && (thread?.title === a.title || projected), thread?.title);
+  if (expected.serverVersion !== undefined) {
+    term('receipt-version-parity', text(s.versions?.t3) && bound,
+      { selected: s.versions?.t3, serverVersion: expected.serverVersion, poolServerVersion: expected.poolServerVersion },
+      !text(s.versions?.t3) || versions.some((v) => !text(v)));
+  }
   term('receipt-project', thread?.projectId === s.projectId, thread?.projectId);
   for (const [name, tool, environmentId, args] of [
     ['status', 'task_status', a?.origin?.environmentId, { taskId: a?.origin?.taskId }],
@@ -55,8 +88,7 @@ export function inspectFleetReceipt(receipt, expected) {
   ]) {
     const read = r[name];
     term('receipt-observation', read?.tool === tool && read?.environmentId === environmentId
-      && same(read?.args, args) && time(read?.observedAt) && read.observedAt <= expected.now
-      && text(read?.evidence), read);
+      && same(read?.args, args) && observedIn(read) && text(read?.evidence), read);
   }
   term('receipt-origin', status?.taskId === a?.origin?.taskId && submitted?.taskId === a?.origin?.taskId,
     status?.taskId);
@@ -86,8 +118,11 @@ export function inspectFleetReceipt(receipt, expected) {
   term('receipt-effective', status?.providerInstanceId === request.providerInstanceId
     && status?.model === request.model && thread?.providerInstanceId === request.providerInstanceId
     && thread?.model === request.model && same(options(effectiveOptions), request.options)
+    // Every populated option map must be exact; an omitted thread map keeps the status evidence.
+    && (thread?.options === undefined || same(options(thread.options), request.options))
     && thread?.runtimeMode === request.runtimeMode, { provider: status?.providerInstanceId,
-    model: status?.model, options: effectiveOptions ?? null, runtimeMode: thread?.runtimeMode },
+    model: status?.model, options: effectiveOptions ?? null, threadOptions: thread?.options ?? null,
+    runtimeMode: thread?.runtimeMode },
   effectiveOptions == null || thread?.runtimeMode == null);
   const terminal = r.terminal?.value;
   term('receipt-terminal', status?.status === 'completed' && status?.latestTerminalStatus === 'completed'
@@ -105,18 +140,20 @@ export function inspectFleetReceipt(receipt, expected) {
   term('receipt-question', questions?.tool === 't3_pending_request'
     && questions?.environmentId === s.environmentId
     && same(questions?.args, { action: 'list', threadId: child(status) })
-    && time(questions?.observedAt) && questions.observedAt <= expected.now
-    && text(questions?.evidence) && Array.isArray(questions?.value?.requests)
+    && observedIn(questions) && text(questions?.evidence) && Array.isArray(questions?.value?.requests)
     && questions.value.requests.length === 0, questions,
   questions == null || questions.value?.requests === undefined);
   const current = thread?.latestRunId;
-  const latest = Array.isArray(runs) ? runs.find((v) => v.runId === current) : null;
+  // The current run must be one unambiguous row; duplicate rows never pick the first.
+  const matching = Array.isArray(runs) ? runs.filter((v) => v?.runId === current) : [];
+  const latest = matching.length === 1 ? matching[0] : null;
   term('receipt-run', text(current) && (status?.latestTerminalRunId === current || initial)
     && terminal?.threadId === child(status) && terminal?.runId === current
     && (!terminal?.resultRun || (terminal.resultRun.runId === current && terminal.resultRun.status === 'completed'))
     && (!remote || (r.remoteChild?.environmentId === s.environmentId
       && r.remoteChild?.threadId === child(status) && r.remoteChild?.runId === current))
     && latest?.status === 'completed' && Number.isSafeInteger(latest?.ordinal)
+    && [REQUEST_CLOCKS, START_CLOCKS].every((keys) => agreedClock([latest], keys) !== null)
     && runs.every((v) => Number.isSafeInteger(v.ordinal) && v.ordinal <= latest.ordinal),
   { current, originTerminal: status?.latestTerminalRunId, terminal, runs },
   !current || (!status?.latestTerminalRunId && !initial) || !terminal?.runId || !Array.isArray(runs)
@@ -134,9 +171,9 @@ export function inspectFleetReceipt(receipt, expected) {
   };
   const items = r.thread?.value?.items;
   const final = Array.isArray(items) ? items.filter((v) => v.runId === current && v.createdBy === 'agent').at(-1) : null;
-  // T3 0.1.5 suppresses latestTerminalSummary when it equals summary.
+  // Compatible T3 versions suppress latestTerminalSummary when it equals summary.
   // Only the same local result run may use that deduplicated value.
-  const localSummary = artifact && !remote && s.versions?.t3 === '0.1.5'
+  const localSummary = compat
     && status?.latestTerminalSummary === null && text(current)
     && status?.childRunId === current && status?.latestTerminalRunId === current
     && status?.status === 'completed' && status?.summary === final?.text;
@@ -159,10 +196,10 @@ export function inspectFleetReceipt(receipt, expected) {
     // Bind that value to an actual parent read; a path alone proves nothing.
     const parent = r.parent;
     const parentThread = parent?.value?.thread;
-    const inherited = !remote && s.versions?.t3 === '0.1.5'
+    const inherited = local && localCompat
       && parent?.tool === 't3_thread_read' && parent.environmentId === a?.origin?.environmentId
       && same(parent.args, { threadId: a?.origin?.threadId })
-      && time(parent.observedAt) && parent.observedAt <= expected.now && text(parent.evidence)
+      && observedIn(parent) && text(parent.evidence)
       && parentThread?.threadId === a?.origin?.threadId && parentThread?.projectId === s.projectId
       && thread?.parentThreadId === parentThread?.threadId && thread?.relationshipToParent === 'subagent'
       && absolute(parentThread?.worktreePath) && inside(parentThread.worktreePath, scope.workspaceRoot)

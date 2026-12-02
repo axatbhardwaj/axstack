@@ -133,6 +133,13 @@ test('package recipe requires every entry point and both current publication ref
     'skills/axstack/references/ui-verification.md',
     'skills/axstack-brainstorm/SKILL.md',
     'skills/axstack-brainstorm/references/arena.md', 'bin/axstack.js', 'skills/axstack/scripts/dispatch-plan.js',
+    'skills/axstack/scripts/hooks-check.js',
+    'skills/axstack/scripts/mermaid-check.js', 'skills/axstack/scripts/mermaid-export.js',
+    'skills/axstack/scripts/mermaid-figure.js', 'skills/axstack-explain/assets/diagram-viewer.css',
+    'skills/axstack-explain/assets/diagram-viewer.js',
+    'skills/axstack/assets/mermaid-export.js', 'skills/axstack/vendor/mermaid/mermaid.min.js',
+    'skills/axstack/vendor/mermaid/LICENSE', 'skills/axstack/vendor/mermaid/ELK-LICENSE',
+    'skills/axstack/vendor/mermaid/THIRD-PARTY-NOTICES', 'skills/axstack/vendor/mermaid/PROVENANCE.md',
     'skills/axstack/scripts/fleet-route.js', 'skills/axstack/scripts/fleet-config.js',
     'skills/axstack/scripts/fleet-facts.js', 'skills/axstack/scripts/fleet-scope.js',
     'skills/axstack/references/local-artifacts.md', 'skills/axstack/references/fleet-route-schema.md',
@@ -144,6 +151,8 @@ test('package recipe requires every entry point and both current publication ref
     'skills/axstack/scripts/fleet-receipt.js', 'skills/axstack/references/fleet-dispatch.md',
     'skills/axstack/references/fleet-verification.md',
     'skills/axstack-spec/references/format.md',
+    'skills/axstack/scripts/design-matrix.js', 'skills/axstack/references/axiomatic-design.md',
+    'skills/axstack-spec/SKILL.md', 'skills/axstack-tickets/SKILL.md', 'skills/axstack-implement/SKILL.md',
     'profiles/presets/mixed.json', 'skills/axstack/references/candidate-publication.md',
     'skills/axstack/references/preview.md', 'skills/axstack/references/pr-chain.md',
     'skills/axstack/scripts/single-server.js',
@@ -156,7 +165,7 @@ test('package recipe requires every entry point and both current publication ref
     'skills/axstack-publish/SKILL.md',
     'skills/axstack-publish/references/review-briefs.md', 'skills/axstack/scripts/ledger-reconcile.js',
     'skills/axstack-explain/references/design.md',
-    'skills/axstack-explain/references/aurora.md',
+    'skills/axstack-explain/references/neon.md',
     'skills/axstack-explain/references/frontend-design/FRONTEND-DESIGN.md',
     'skills/axstack-explain/references/frontend-design/LICENSE.txt',
     'skills/axstack-explain/references/frontend-design/PROVENANCE.md',
@@ -181,20 +190,32 @@ test('package recipe requires every entry point and both current publication ref
   });
 });
 
+const otherLaunch = /(?:every other|all (?:other|remaining)) top-level launch(?:es)?\b/i;
+const userRequest = /explicit user request/i;
+const requiresRequest = /requires?|must have/i;
+const universalLaunch = [otherLaunch, /includ(?:es?|ing)/i, /author fallback/i, requiresRequest, userRequest];
+
 for (const path of ['docs/installation.md', 'docs/concepts.md', 'docs/workflows.md']) {
-  test(`${path}: top-level launch requires an explicit user request`, () => {
-    const text = readFileSync(`${root}/${path}`, 'utf8').replace(/`/g, '').replace(/\s+/g, ' ');
-    const concepts = [/every/i, /top-level launch/i, /including/i, /author fallback/i,
-      /requires/i, /explicit user request/i];
-    checkRule(text, (value) => requires(value, ...concepts),
-      'Every top-level launch, including an author fallback, requires an explicit user request.',
-      [[/requires/i, 'does not require']], concepts);
+  test(`${path}: driver launch and author fallback require an explicit user request`, () => {
+    const text = readFileSync(`${root}/${path}`, 'utf8').replaceAll('`', '');
+    checkRule(text, (value) => requires(value, ...universalLaunch),
+      'All remaining top-level launches, including an author fallback, must have an explicit user request.',
+      [[otherLaunch, 'some top-level launches'], [userRequest, 'implicit consent']], universalLaunch);
+    const restriction = /only|requires?/i;
+    for (const [actor, rewording] of [
+      [/top-level drivers/i, 'Top-level drivers require an explicit user request to use t3_thread_launch.'],
+      [/author fallback/i, 'Using t3_thread_launch for an author fallback requires an explicit user request.'],
+    ]) {
+      const concepts = [actor, /t3_thread_launch/, restriction, userRequest];
+      checkRule(text, (value) => requires(value, ...concepts),
+        rewording, [[userRequest, 'implicit consent']], concepts);
+    }
   });
 }
 
 for (const path of ['docs/installation.md', 'docs/concepts.md', 'docs/workflows.md']) {
   test(`${path}: additional blanket driver grants are rejected`, () => {
-    const accepts = (text) => guardedDriverLaunches(text) && requires(text, /every/i, /top-level launch/i, /requires/i, /explicit user request/i);
+    const accepts = (text) => guardedDriverLaunches(text) && requires(text, ...universalLaunch);
     const text = readFileSync(`${root}/${path}`, 'utf8').replace(/`/g, '');
     expect(accepts(text)).toBe(true);
     for (const extra of [
@@ -232,5 +253,6 @@ test('package recipe rejects repository-only verification assets without ripgrep
     expect(check('skills/axstack-brainstorm/SKILL.md')).toBe(0);
     expect(check('.agents/skills/verify-axstack/SKILL.md')).toBe(1);
     expect(check('.claude/skills/verify-axstack')).toBe(1);
+    expect(check('tests/workflows/fixtures/mermaid/ga-v10.md')).toBe(1);
   });
 });

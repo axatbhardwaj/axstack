@@ -23,8 +23,7 @@ Run `t3 serve --tailscale-serve` as a VPS user service and pair the Android
 app with `t3 pair`. T3 Connect is outside this setup. Service installation,
 network access, and pairing require their own authorized host checks.
 
-Grok CLI must be >=1.0.13 on desktop and VPS. T3 advertising Grok does not
-prove the CLI runs.
+Routine installation and new workflows need no Grok CLI.
 
 See [Harness skill locations](installation.md#harness-skill-locations) for installer targets.
 
@@ -35,10 +34,11 @@ and save the actual `orchestrator_capabilities` JSON. Missing capability holds
 the affected operation. Provider/model routing, Linear documents through the
 executor MCP, and live schedule behavior need separate preflights.
 
-Installation creates no production schedule and never enables a timer.
-Axstack allows exactly one opt-in systemd user timer as a scheduler exception:
-`axstack-single-server` removes duplicate server processes for one base dir.
-It runs a stateless script, keeps no workflow state and launches no agent.
+Installation activates no workflows. It creates no production schedule and
+enables no timer. The two opt-in systemd user timers are `axstack-single-server`
+and `axstack-default-sync`. The former removes duplicate server processes for
+one base dir. The latter updates New-chat model defaults. Both run stateless
+scripts and launch no agents.
 Every verified own-PR publication arms or joins the driver's chat-run watch.
 Its bound T3 schedule uses the cadence in [Chat-run watch activation](#chat-run-watch-activation).
 See [Chat-run PR watch](workflows.md#chat-run-pr-watch) for authority, schedule identity and stop conditions.
@@ -69,8 +69,9 @@ and a current-state read.
 The run record holds the schedule ID and driver thread.
 Each wake reconciles all unsettled dispatch attempts
 and runs the own-PR maintenance loop: feedback, base movement, required CI,
-and approval. Delegated work follows the T3 runtime contract. There is no
-daemon or polling model between wakes.
+and approval. Delegated work follows the T3 runtime contract. T3 supplies
+chat-run watch wakes through native events and schedules. Drivers never poll
+delegated tasks between wakes.
 
 Delete the schedule by
 its recorded ID and verify absence through `list_scheduled_tasks`; uncertain
@@ -133,10 +134,10 @@ cleanup; dirty source, ignored non-cache content, unpushed commits,
 user-taken-over threads, uncertain publication, and unknown liveness hold
 retirement. No broad scratch deletion or forced worktree removal applies.
 Manual review and user-driven `axstack-watch` remain outside this schedule.
-Requested peer reviews cover any accessible repository. T3 owns schedules,
-threads, runs, and delegated tasks; Axstack adds no queue engine, cursor files,
-or historical runtime fallback. The only scheduler exception is the opt-in
-systemd user timer described in [Single T3 server](#single-t3-server).
+Requested peer reviews cover any accessible repository. T3 owns threads,
+runs, delegated tasks and durable automation state for native workflows and
+schedules. The review manager keeps its
+[continuity guards](../skills/axstack/references/automations.md#per-pr-jobs).
 
 ## Review automation
 
@@ -234,3 +235,92 @@ notify. Verify delivery under the host's notification authority.
 
 Disable with `systemctl --user disable --now axstack-single-server.timer` and
 stop any active one-shot with `systemctl --user stop axstack-single-server.service`.
+
+## Release reinstall
+
+After publication, use the on-demand `axstack-release-reinstall` workflow on
+axat-vps when the [private binding and opt-in](workflow-activation.md#release-reinstall-binding)
+are verified. Record release and host-mutation authority before starting the run.
+Verify npm reports the expected version. The workflow polls the tarball before
+opening any host install.
+
+```sh
+t3 workflow start axstack-release-reinstall --key vX.Y.Z --input '{"version":"vX.Y.Z"}' --json
+```
+
+Record the run ID. Keep a native one-shot check bound to the release driver and
+due in about 30 minutes. Each wake reads `t3 workflow show <run-id> --json`
+once and reconciles its run and host receipts.
+
+- **Running or waiting** — re-arm the one-shot check.
+- **Paused** — keep one hold in the driver thread listing outstanding hosts
+  from the journal. Re-arm the check and update that hold as the evidence changes.
+- **Unreadable** — record one unknown hold in the driver thread and re-arm
+  the check. Use the named five-host scope to reconcile saved receipts.
+  Update or clear the hold according to the observed state when reads recover.
+- **Completed with five receipts** — close the check. Record version, packaged
+  skills, both timers' active and enabled states, and VPS global Bun package.
+- **Any other terminal result** — record one hold with outstanding hosts and
+  end the check. To rerun, use the same version payload with a fresh key such
+  as `vX.Y.Z-2`. Starting with the same key returns the existing run.
+
+For a release that changes the design-matrix capability, run its shipped
+example from the installed skills on each host. The reinstall verifies
+`$HOME/.agents/skills` on all five hosts.
+
+```sh
+SKILLS_DIR="$HOME/.agents/skills"
+bun --no-env-file "$SKILLS_DIR/axstack/scripts/design-matrix.js" \
+  --input "$SKILLS_DIR/axstack/references/axiomatic-design.md"
+```
+
+Record the host, release version, exit code and full JSON. Expect exit 0 and
+passing claim terms for the uncoupled `report`, ordered `calculation` and
+coupled `display` splits. Match the document digest and helper version
+against the approved package verification. Record missing installed files
+or unavailable hosts explicitly.
+
+Resume a paused run after restoring access or repairing the host. For a failed
+install, resume performs readback only. To retry the install, start a run with
+the same version payload and a fresh key. A lost write reply retains the host
+lease across releases. The original run can finish when it reads a complete
+receipt.
+
+If a lease persists after cancellation, read back the host's installed version
+and package state under recorded authority. Confirm the original installer has
+exited and that the lease still names the cancelled run. Before retrying the
+same version, delete its matching release claim with
+`t3 workflow store delete release-reinstall:release:<version>:<host>`.
+Release the host with `t3 workflow store delete release-reinstall:host:<host>`.
+
+If npm latest advances mid-run, the final check pauses the superseded release
+even with all five receipts. Record those receipts from the journal and cancel
+the superseded run.
+
+A failure agent reports a proven install or verification failure in its T3
+thread when the configured local seat can be resolved. The release driver
+keeps the one-shot check and owns all recovery decisions.
+
+### Manual reinstall and rollback
+
+The authorized release driver can perform the existing reinstall manually when
+the workflow is dormant or after reconciling its active host claims and processes.
+Use the private reviewed reinstall script over SSH for `xzat@io`, `iobook`,
+`xzat@iobox`, and `xzat@iosatellite`. Pipe its bytes to
+`bash -s -- X.Y.Z` on each host. Its npm pack and SHA-512 check precede
+extraction to `~/.local/share/axstack/releases/X.Y.Z/package`, the CLI shim
+update, and the Claude and Codex installs. Run the OpenCode install on io with
+`bash -lc '~/.local/bin/axstack install --preset mixed --harness opencode --no-claude-settings --yes'`.
+
+On the VPS, stage the same verified package layout locally and run each Claude,
+Codex, and OpenCode install with `env -u CLAUDE_CONFIG_DIR`. Pass
+`--no-claude-settings` to OpenCode and update the
+global CLI with `/root/.bun/bin/bun add -g axstack@X.Y.Z`. This directs the
+Claude install to its regular home when the shadow settings are symlinked.
+
+Verify the shim version, package skills and both timer states on each host.
+Record observed default-sync service drop-ins and confirm the pool drop-in
+separately. Record iosatellite provisioning and closed-lid verification separately.
+Under recorded rollback authority, drain or cancel the workflow, reconcile
+outstanding host actions, then restore the explicitly chosen earlier release
+through the manual installer and verify those same receipts.

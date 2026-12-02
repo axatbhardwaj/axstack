@@ -151,12 +151,21 @@ test('run-record helpers stay in packaged skills; evidence archival has no runti
     `${root}/skills/axstack/scripts/git-argv.js`,
     `${root}/skills/axstack/scripts/default-policy.js`,
     `${root}/skills/axstack/scripts/default-settings.js`,
+    `${root}/skills/axstack/scripts/design-matrix-ancestry.js`,
+    `${root}/skills/axstack/scripts/design-matrix-classify.js`,
+    `${root}/skills/axstack/scripts/design-matrix-parse.js`,
+    `${root}/skills/axstack/scripts/design-matrix.js`,
     `${root}/skills/axstack/scripts/hub-secret.js`,
     `${root}/skills/axstack/scripts/driver-history.js`,
+    `${root}/skills/axstack/scripts/hooks-check.js`,
     `${root}/skills/axstack/scripts/hub-usage.js`,
     `${root}/skills/axstack/scripts/image-evidence.js`,
     `${root}/skills/axstack/scripts/lane-owner.js`,
     `${root}/skills/axstack/scripts/ledger-reconcile.js`,
+    `${root}/skills/axstack/scripts/mermaid-check.js`,
+    `${root}/skills/axstack/scripts/model-binding.js`,
+    `${root}/skills/axstack/scripts/mermaid-export.js`,
+    `${root}/skills/axstack/scripts/mermaid-figure.js`,
     `${root}/skills/axstack/scripts/sync-default.js`,
     `${root}/skills/axstack/scripts/dispatch-plan.js`,
     `${root}/skills/axstack/scripts/evidence-inspector.js`,
@@ -176,9 +185,13 @@ test('run-record helpers stay in packaged skills; evidence archival has no runti
     `${root}/skills/axstack/scripts/fleet-route-plan.js`,
     `${root}/skills/axstack/scripts/fleet-route.js`,
     `${root}/skills/axstack/scripts/fleet-scope.js`,
+    `${root}/skills/axstack/scripts/fs-lock.js`,
+    `${root}/skills/axstack/scripts/envelope.js`,
+    `${root}/skills/axstack/scripts/scope-claim.js`,
     `${root}/skills/axstack/scripts/pr-digest.js`,
     `${root}/skills/axstack/scripts/pr-fresh.js`,
     `${root}/skills/axstack/scripts/pr-shape.js`,
+    `${root}/skills/axstack/scripts/pr-triage-binding.js`,
     `${root}/skills/axstack/scripts/readiness-run.js`,
     `${root}/skills/axstack/scripts/readiness.js`,
     `${root}/skills/axstack/scripts/resolve-models.js`,
@@ -186,6 +199,7 @@ test('run-record helpers stay in packaged skills; evidence archival has no runti
     `${root}/skills/axstack/scripts/schedule-drift.js`,
     `${root}/skills/axstack/scripts/scratch.js`,
     `${root}/skills/axstack/scripts/single-server.js`,
+    `${root}/skills/axstack/scripts/t3-workflow-read.js`,
     `${root}/skills/axstack/scripts/test-repository.js`,
     `${root}/skills/axstack/scripts/usage-split.js`,
     `${root}/skills/voa/scripts/cleanup.js`,
@@ -199,7 +213,7 @@ test('run-record helpers stay in packaged skills; evidence archival has no runti
 
 test('descriptions: every shipped skill is one-line, intent-first, and named', () => {
   const skillFiles = filesBelow(`${root}/skills`).filter((path) => path.endsWith('/SKILL.md'));
-  expect(skillFiles).toHaveLength(21);
+  expect(skillFiles).toHaveLength(22);
   for (const path of skillFiles) {
     const lines = readFileSync(path, 'utf8').split('\n');
     const descriptions = lines.filter((line) => line.startsWith('description:'));

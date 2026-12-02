@@ -5,8 +5,7 @@ description: When the user requests publication of an Explain HTML article, use 
 
 # Publish
 
-Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work)
-at intake and dependency/completion transitions. Workers keep their assigned
+Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work). Workers keep their assigned
 scope and never dispatch.
 
 Publish an existing Explain HTML article through the notes CLI on the configured publish host.
@@ -82,27 +81,45 @@ to remove private paths, IDs, credentials, prompts, messages and internal record
 For public mode, run Explain's [self-contained asset check](../axstack-explain/references/inline-pages.md#check-the-exact-bytes).
 Reuse Explain's [page rules](../axstack-explain/references/inline-pages.md#page-rules)
 and [Visual QA](../axstack-explain/references/visual-qa.md) for checks and verifier routing.
+For diagrams, follow [Mermaid](../axstack-explain/references/mermaid.md).
+Never use a Mermaid or pele runtime in articles.
+Embed checker-rendered SVG from the reviewed Mermaid source.
+Use the diagram viewer by default for dense or wide Mermaid figures in articles.
+Use [Mermaid's HTML figure export](../axstack-explain/references/mermaid.md#html-figures)
+and inline its assets. Keep smaller figures static.
+Use `config.layout: elk` by default for flowcharts, state and ER diagrams.
+Run the export label gate with `--width <px>` at the narrowest available figure
+width used for fitted SVGs, then check the actual labels at all four capture
+widths. Keep dense overviews at intrinsic width and record their zoom or pan
+path.
+Use the [figure scroller](../axstack-explain/references/inline-pages.md#embed-mermaid)
+and bind `--pele-*` to the article’s Neon tokens. Use ground for background,
+ink for foreground, muted for lines and borders, surface for fills, and
+`--neon-emphasis` for `--pele-accent`.
 
-Send the article adaptation, including art direction and standalone light/dark theme,
+Send the article adaptation, including art direction and the dark Neon theme,
 to `axstack-explainer` with a bounded brief.
+The `axstack-explainer` author seat produces the article adaptation; the driver never authors it.
 The explainer loads and follows Explain's [design guidance](../axstack-explain/references/design.md)
 and reads [frontend-design](../axstack-explain/references/frontend-design/FRONTEND-DESIGN.md).
-Follow [aurora.md](../axstack-explain/references/aurora.md) for shared identity,
-including its published palette defaults and type, layout and chart grammar.
-Require inline defaults and `prefers-color-scheme` so the article works outside T3;
+Follow [neon.md](../axstack-explain/references/neon.md) for the palette and chart truth rules;
+frontend-design is the lead design and craft authority, bound only by design.md's hard rules and that palette.
+Require inline dark-only defaults with `color-scheme: dark` so the article works outside T3;
 honor an explicit user theme request.
 Theme adaptation changes bytes: save `final.html`, its byte count and SHA-256,
 then rerun the referenced Explain page checks on these final bytes.
-Before independent review, have `axstack-ui-verifier` preview these exact bytes with
-Playwright MCP at 728px dark and 360px light plus 390px mobile and 1440px desktop,
-covering all four widths in both themes, and record screenshots with paths,
-their artifact SHA-256 and the Explain QA results.
+Before independent review, have `axstack-ui-verifier` capture these exact bytes with
+Playwright MCP in the dark Neon theme at 360, 390, 728 and 1440px, and record screenshots
+with paths, their artifact SHA-256 and the Explain QA results.
+Exercise any diagram viewer controls at all four widths under
+[Explain's interactive checks](../axstack-explain/references/inline-pages.md#check-the-exact-bytes).
+If the user supplies an explicit theme, capture the page in that theme at the same four widths instead.
+Without an explicit theme, never capture a light theme.
 Require a fresh independent `axstack-explainer-review` on the final bytes.
 The driver forwards the verifier PNG paths and bound artifact SHA-256 for the
 reviewer's design review against FRONTEND-DESIGN.md (calibration defaults, restraint
 and quality floor) plus design.md's hard rules, alongside source-fidelity review.
-Apply frontend-design for content-specific craft subordinate to Aurora and the hard rules;
-include aurora.md in the review brief.
+Include neon.md in the review brief.
 A page failing to look decent is a blocking design finding, repaired by the same author.
 If only design findings remain after the second round, deliver the visual with each finding named and recorded in evidence.
 Design-only means cosmetic preferences under Delivery; factual, citation and other blocking failures are excluded.

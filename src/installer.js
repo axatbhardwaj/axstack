@@ -48,6 +48,7 @@ import {
   stripInstructionBlock,
 } from './instructions.js';
 import {
+  MIXED_ONLY_ROLE_IDS,
   assertBundleRoles,
   assessInstalledRoleSnapshot,
   assessRoleReadiness,
@@ -321,15 +322,17 @@ export async function validateBundle(bundleDir, selectedPreset = null) {
 
     const idSets = Object.entries(presets).map(([name, roles]) => [
       name,
-      roles.map(({ id }) => name === 'mixed' && id === 'axstack-explore-codebase-terra'
-        ? 'axstack-explore-codebase-luna'
-        : id).sort(),
+      roles
+        .filter(({ id }) => name !== 'mixed' || !MIXED_ONLY_ROLE_IDS.includes(id))
+        .map(({ id }) => name === 'mixed' && id === 'axstack-explore-codebase-terra'
+          ? 'axstack-explore-codebase-luna'
+          : id).sort(),
     ]);
     const [reference] = idSets;
     for (const [name, ids] of idSets.slice(1)) {
       if (JSON.stringify(ids) !== JSON.stringify(reference[1])) {
         throw new Error(
-          `bundle presets must expose an identical role ID set except for the mixed Scout counterpart; ${reference[0]} and ${name} differ`,
+          `bundle presets must expose an identical role ID set except for the mixed Scout counterpart and mixed-only seats; ${reference[0]} and ${name} differ`,
         );
       }
     }
@@ -373,7 +376,9 @@ async function walkSkills(dir, skillsRoot, out) {
     } else if (lst.isFile()) {
       const rel = relative(skillsRoot, abs);
       assertSafeRel(rel);
-      out.push({ rel, abs });
+      // Workflow definitions and conformance ship with npm. Only the separate
+      // workflow CLI operates on T3's workflow directory.
+      if (!rel.startsWith('axstack/workflows/')) out.push({ rel, abs });
     }
   }
 }
@@ -682,7 +687,7 @@ export async function installBundle({
           const changedRoleModels = bundle.bundleRoles.flatMap((role) => {
             const previous = oldById.get(role.id);
             if (!previous) return [];
-            const fields = ['modelClass', 'model'].filter((field) => previous[field] !== role[field]);
+            const fields = ['provider', 'modelClass', 'model', 'failover'].filter((field) => previous[field] !== role[field]);
             return fields.length ? [`${role.id} (${fields.join(', ')})`] : [];
           });
           summary.addedRoleIds = addedRoleIds;

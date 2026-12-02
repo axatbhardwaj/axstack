@@ -55,7 +55,8 @@ Write one self-contained HTML document with inline styles and scripts.
 Never load network resources, including CDN scripts, fonts, images, or Mermaid.
 Use images as `data:` URIs. Never include absolute local paths in page bytes.
 Allow plain `<a href>` links, with GitHub URLs or `path@<sha>` for source links.
-Use inline SVG or CSS for diagrams, with a text alternative.
+Embed pre-rendered SVG for Mermaid diagrams with a text alternative.
+Follow [Mermaid](mermaid.md) for checker output and render proof.
 
 Count page and reply together under the 700-word cap for inline T3 pages only.
 Use body `textContent` minus script and style, including collapsed content and SVG labels.
@@ -64,8 +65,55 @@ Inline pages have no card exemption.
 Prefer static pages.
 Interactive means the page has script, form controls, or `<details>`.
 Plain links are not interactive.
-Use semantic elements, labels, visible focus, and sufficient contrast in both themes.
+Use semantic elements, labels, visible focus, and sufficient contrast in both T3 themes on inline pages and in the selected theme on Publish articles.
 Pages never use storage, cookies, modals, or popups.
+
+### Embed Mermaid
+
+Use the SVG from the checker on the reviewed source. Prefer TB flowcharts.
+Keep each figure in a horizontal scroller and override Pele’s inline
+`max-width:100%` so its SVG keeps its intrinsic width and readable labels.
+ELK exports include intrinsic width and height. Keep a dense overview at that
+size and provide zoom or pan. Use the diagram viewer by default for dense or
+wide Mermaid figures in inline T3 pages and standalone HTML. Export figures
+and inline the viewer assets using [Mermaid's HTML recipe](mermaid.md#html-figures).
+Keep smaller diagrams static.
+
+Use a `type=button` control for Find without a `<form>`.
+For Find with Enter, ignore IME composition (`isComposing`).
+Find scrolls the match into view with `scrollIntoView({ block: 'nearest' })`.
+Call `preventDefault` on wheel events only inside the viewer.
+Without JavaScript, keep the intrinsic-size scroll frame and a Fit checkbox.
+
+For inline pages, reuse T3’s `.pele` theme
+mapping for both ELK and Pele SVGs.
+
+```css
+.mermaid-scroll {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+}
+.mermaid-scroll > svg {
+  display: block;
+  max-width: none !important;
+}
+.mermaid-scroll > svg,
+.diagram-viewer {
+  --pele-bg: var(--background);
+  --pele-fg: var(--foreground);
+  --pele-muted: var(--muted-foreground);
+  --pele-line: var(--muted-foreground);
+  --pele-surface: var(--secondary);
+  --pele-surface-alt: var(--accent);
+  --pele-border: var(--foreground);
+  --pele-accent: var(--primary);
+  --pele-critical: var(--destructive);
+}
+```
+
+Bind the Mermaid source, SVG and final-page hashes in review evidence.
+Verify any needed horizontal scrolling by keyboard and keep overflow inside the figure.
 
 ## Check the exact bytes
 
@@ -89,6 +137,10 @@ For an explicit theme override, also check that requested theme.
 
 For every interactive page, require a real-browser `axstack-ui-verifier` pass
 for clicks, keyboard, and expanded states.
+For diagram viewers, exercise zoom, Fit and Reset, drag, pinch, literal Find,
+and the no-JavaScript fallback at 360, 390, 728 and 1440px.
+Check focus, reduced motion and that wheel events outside the diagram still
+reach the host.
 Give the evidence path and SHA-256 of the exact bytes in the verifier brief.
 Follow [UI verification](../../axstack/references/ui-verification.md) for that pass.
 

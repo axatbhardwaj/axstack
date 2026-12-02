@@ -3,6 +3,8 @@ import { expect, test } from 'bun:test';
 import { publicDocPaths } from './public-docs.js';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { checkRule, prohibits, requires, sentences } from './prose-contract.js';
+import { assessRoleReadiness } from '../../src/roles.js';
+import { validScope } from '../../skills/axstack/scripts/fleet-scope.js';
 
 const root = import.meta.dir.slice(0, -'/tests/workflows'.length);
 const readJson = (path) => JSON.parse(readFileSync(`${root}/${path}`, 'utf8'));
@@ -23,7 +25,6 @@ const roleIds = [
   'axstack-research-code-sol',
   'axstack-research-web',
   'axstack-research-web-sol',
-  'axstack-research-x',
   'axstack-explainer',
   'axstack-explainer-review',
   'axstack-ui-verifier',
@@ -40,42 +41,57 @@ const roleIds = [
   'axstack-debug-investigator-4',
   'axstack-arena-judge-astra',
   'axstack-escalation-fable',
-  'axstack-arena-judge-opus',
-  'axstack-arena-candidate-grok',
+];
+const mixedOnlyIds = [
+  'axstack-planner-opus',
+  'axstack-arena-candidate-opus',
+  'axstack-arena-candidate-neon',
+  'axstack-research-code-neon',
+  'axstack-research-code-neon-high',
+  'axstack-research-web-neon',
+  'axstack-research-web-neon-high',
+  'axstack-explore-codebase-neon',
+  'axstack-explore-codebase-neon-high',
+  'axstack-advisor-neon',
+  'axstack-arena-judge-neon',
+  'axstack-stream-driver',
+  'axstack-stream-driver-medium',
 ];
 
 const c = (model, effort) => ['codex', model, 'full-access', effort];
 const a = (model, effort) => ['claude', model, 'bypassPermissions', effort];
-const g = (model, effort) => ['grok', model, 'full-access', effort];
+const n = (effort) => ['antigravity', 'gemini-4-neon', 'full-access', effort];
+const g = (model, effort) => ['antigravity', `claude-${model}-5-5`, 'full-access', effort];
 const expected = {
   mixed: [
     c('astra', 'high'),
     a('fable', 'high'),
-    c('sol', 'high'), c('sol', 'high'),
+    c('sol', 'high'), a('opus', 'high'),
     c('sol', 'high'), a('opus', 'high'), a('opus', 'medium'),
     a('sonnet', 'high'),
-    a('sonnet', 'low'), a('sonnet', 'high'),
-    a('sonnet', 'high'), c('sol', 'high'), a('sonnet', 'high'), c('sol', 'high'),
-    g(null, 'high'),
-    a('sonnet', 'high'), c('sol', 'high'),
+    a('sonnet', 'low'), g('sonnet', 'high'),
+    g('sonnet', 'high'), c('sol', 'high'), g('sonnet', 'high'), c('sol', 'high'),
+    g('opus', 'medium'), c('sol', 'high'),
     c('sol', 'high'), a('sonnet', 'high'),
     a('sonnet', 'high'), c('sol', 'high'),
     a('sonnet', 'high'), c('sol', 'high'),
     a('sonnet', 'high'), c('sol', 'high'),
     a('opus', 'medium'), c('sol', 'high'),
     a('sonnet', 'high'), c('sol', 'high'),
-    c('astra', 'xhigh'), a('fable', 'high'), a('opus', 'xhigh'),
-    g(null, 'high'),
+    c('astra', 'xhigh'), a('fable', 'high'),
+    a('opus', 'high'), a('opus', 'high'), n('high'),
+    n('medium'), n('high'), n('medium'), n('high'), n('medium'), n('high'),
+    n('high'), n('high'),
+    a('opus', 'high'), a('opus', 'medium'),
   ],
   'codex-only': [
     c('astra', 'high'),
     c(null, 'xhigh'),
-    c('sol', 'high'), c('sol', 'high'),
+    c('sol', 'high'), c('sol', 'xhigh'),
     c('sol', 'high'), c('terra', 'high'), c('luna', 'xhigh'),
     c('sol', 'high'),
     c('luna', 'low'), c('astra', 'medium'),
     c('sol', 'high'), c('sol', 'high'), c('sol', 'low'), c(null, 'high'),
-    c(null, 'high'),
     c('sol', 'high'), c('luna', 'xhigh'),
     c('sol', 'medium'), c(null, 'high'),
     c('sol', 'high'), c('luna', 'xhigh'),
@@ -83,8 +99,7 @@ const expected = {
     c('luna', 'xhigh'), c('sol', 'high'),
     c('sol', 'high'), c('sol', 'high'),
     c('sol', 'high'), c('sol', 'high'),
-    c('astra', 'xhigh'), c(null, 'xhigh'), c(null, 'xhigh'),
-    c(null, 'high'),
+    c('astra', 'xhigh'), c(null, 'xhigh'),
   ],
   'claude-only': [
     a(null, 'high'),
@@ -101,8 +116,7 @@ const expected = {
     a(null, 'high'),
     a('sonnet', 'medium'),
     a(null, 'high'),
-    a(null, 'high'),
-    a('sonnet', 'medium'),
+    a('opus', 'medium'),
     a('sonnet', 'medium'),
     a('sonnet', 'medium'),
     a(null, 'high'),
@@ -118,8 +132,6 @@ const expected = {
     a('sonnet', 'medium'),
     a(null, 'xhigh'),
     a('fable', 'high'),
-    a('opus', 'xhigh'),
-    a(null, 'high'),
   ],};
 
 // Structural data checks only. They do not execute agents or prove routing behavior.
@@ -137,7 +149,8 @@ test('presets: all canonical assets have the exact ordered role matrix', () => {
     expect(data.version).toBe(1);
     expect(Object.keys(data)).toEqual(['version', 'roles']);
     const expectedIds = preset === 'mixed'
-      ? roleIds.map((id) => id === 'axstack-explore-codebase-luna' ? 'axstack-explore-codebase-terra' : id)
+      ? [...roleIds.map((id) => id === 'axstack-explore-codebase-luna' ? 'axstack-explore-codebase-terra' : id),
+        ...mixedOnlyIds]
       : roleIds;
     expect(data.roles.map(({ id }) => id)).toEqual(expectedIds);
     expect(data.roles.map(({ provider, model, modelClass, modeId, thinkingOptionId }) =>
@@ -145,8 +158,10 @@ test('presets: all canonical assets have the exact ordered role matrix', () => {
     for (const profile of data.roles) {
       expect(Object.keys(profile)).toEqual(profile.modelClass
         ? ['id', 'name', 'provider', 'modeId', 'thinkingOptionId', 'notes', 'modelClass',
-          ...(Object.hasOwn(profile, 'model') ? ['model'] : [])]
-        : ['id', 'name', 'provider', 'model', 'modeId', 'thinkingOptionId', 'notes']);
+          ...(Object.hasOwn(profile, 'model') ? ['model'] : []),
+          ...(Object.hasOwn(profile, 'failover') ? ['failover'] : [])]
+        : ['id', 'name', 'provider', 'model', 'modeId', 'thinkingOptionId', 'notes',
+          ...(Object.hasOwn(profile, 'failover') ? ['failover'] : [])]);
       expect(profile.name).toBeTruthy();
       expect(profile.notes).toBeTruthy();
     }
@@ -157,7 +172,7 @@ test('Claude class notes state saved capabilities resolution and rejection hold'
   for (const preset of presetNames) {
     const roles = readJson(`profiles/presets/${preset}.json`).roles;
     for (const role of roles.filter(({ provider, modelClass }) => provider === 'claude' && modelClass)) {
-      expect(role.notes, `${preset}: ${role.id}`).toMatch(/T3 (?:resolves Claude classes|uses the exact claude-(?:haiku-5-5|fable-5-2) pin) from saved capabilities; a Claude rejection holds/);
+      expect(role.notes, `${preset}: ${role.id}`).toMatch(/T3 (?:resolves Claude classes|uses the exact claude-(?:haiku-5-5|fable-5-2|opus-5-5) pin) from saved capabilities; a Claude rejection holds/);
       expect(role.notes).not.toContain('Codex rejection');
     }
   }
@@ -230,14 +245,83 @@ test('UI verification: shared routing lists the verifier role', () => {
   expect(roster).toMatch(/^- `axstack-ui-verifier`:.*\(ui-verification\.md\)/m);
 });
 
-test('presets: Sol author and primary reviewer run at high effort', () => {
-  for (const preset of ['mixed', 'codex-only']) {
+test('presets: codex-only Sol author runs at xhigh and primary reviewer runs at high', () => {
+  const roles = readJson('profiles/presets/codex-only.json').roles;
+  const byId = Object.fromEntries(roles.map((role) => [role.id, role]));
+  expect(byId['axstack-author']).toMatchObject({
+    provider: 'codex', modelClass: 'sol', thinkingOptionId: 'xhigh',
+  });
+  expect(byId['axstack-reviewer-primary'].thinkingOptionId).toBe('high');
+});
+
+test('presets: mixed ordinary author is the exact Opus 5.5 high pin reviewed by Sol high', () => {
+  const roles = readJson('profiles/presets/mixed.json').roles;
+  const byId = Object.fromEntries(roles.map((role) => [role.id, role]));
+  const opus = { provider: 'claude', modeId: 'bypassPermissions', modelClass: 'opus',
+    model: 'claude-opus-5-5', thinkingOptionId: 'high' };
+  for (const id of ['axstack-author', 'axstack-planner-opus', 'axstack-arena-candidate-opus']) {
+    expect(byId[id], id).toMatchObject(opus);
+  }
+  expect(byId['axstack-reviewer-primary']).toMatchObject({ provider: 'codex', modelClass: 'sol', thinkingOptionId: 'high' });
+  expect(assessRoleReadiness(roles, 'mixed')).toEqual({ ready: true, gaps: [] });
+  expect(byId['axstack-planner-opus'].notes).toMatch(/report-only/i);
+  expect(byId['axstack-owner']).toMatchObject({ provider: 'codex', modelClass: 'sol', thinkingOptionId: 'high' });
+  expect(byId['axstack-reviewer-peer']).toMatchObject({ provider: 'claude', modelClass: 'opus', thinkingOptionId: 'medium' });
+});
+
+test('presets: mixed Stream Drivers are exact Opus 5.5 rows outside artifact scope, with no Coordinator row', () => {
+  const roles = readJson('profiles/presets/mixed.json').roles;
+  const byId = Object.fromEntries(roles.map((role) => [role.id, role]));
+  for (const [id, effort] of [['axstack-stream-driver', 'high'], ['axstack-stream-driver-medium', 'medium']]) {
+    expect(byId[id], id).toMatchObject({ provider: 'claude', modelClass: 'opus', model: 'claude-opus-5-5',
+      thinkingOptionId: effort, modeId: 'bypassPermissions' });
+    expect(Object.hasOwn(byId[id], 'failover'), id).toBe(false);
+    expect(byId[id].notes, id).toMatch(/Stream Driver/);
+  }
+  expect(roles.some(({ id }) => id === 'axstack-coordinator')).toBe(false);
+  const scope = { kind: 'local-artifact', workflow: 'research', roleId: 'axstack-research-code',
+    environmentId: 'env', projectId: 'proj', workspaceRoot: '/w', artifactRoot: '/w/a', evidenceRoot: '/w/e', reservedRoots: [] };
+  const request = (roleId) => ({ repositoryId: null, role: 'reader', scope: { ...scope, roleId } });
+  expect(validScope(request(scope.roleId))).toBe(true);
+  for (const workflow of ['research', 'explain', 'publish', 'brainstorm', 'align', 'improve', 'audit', 'advice']) {
+    for (const id of ['axstack-stream-driver', 'axstack-stream-driver-medium']) {
+      expect(validScope({ ...request(id), scope: { ...request(id).scope, workflow } }), `${workflow}: ${id}`).toBe(false);
+    }
+  }
+});
+
+test('presets: mixed Neon seats bind plain Neon with medium base readers and high hard variants', () => {
+  const roles = readJson('profiles/presets/mixed.json').roles;
+  const google = roles.filter(({ provider, model }) => provider === 'antigravity' && model === 'gemini-4-neon');
+  expect(google.map(({ id }) => id)).toEqual(mixedOnlyIds.filter((id) => id.includes('-neon')));
+  expect(roles.filter(({ provider, model }) => provider === 'antigravity' && model !== 'gemini-4-neon')
+    .map(({ id, model, thinkingOptionId, failover }) => [id, model, thinkingOptionId, failover])).toEqual([
+    ['axstack-research-requirements', 'claude-sonnet-5-5', 'high', 'claude'],
+    ['axstack-research-code', 'claude-sonnet-5-5', 'high', 'claude'],
+    ['axstack-research-web', 'claude-sonnet-5-5', 'high', 'claude'],
+    ['axstack-explainer', 'claude-opus-5-5', 'medium', 'claude']]);
+  for (const role of google) {
+    const effort = role.id.endsWith('-high')
+      || ['axstack-arena-candidate-neon', 'axstack-advisor-neon', 'axstack-arena-judge-neon'].includes(role.id)
+      ? 'high'
+      : 'medium';
+    expect(role, role.id).toMatchObject({ model: 'gemini-4-neon', modeId: 'full-access', thinkingOptionId: effort });
+    expect(role.notes, role.id).toMatch(/plain gemini-4-neon/i);
+    expect(role.notes, role.id).toMatch(/hold/i);
+  }
+});
+
+test('presets: single-provider presets carry no mixed-only seat and no retired placeholder', () => {
+  for (const preset of presetNames) {
     const roles = readJson(`profiles/presets/${preset}.json`).roles;
-    const byId = Object.fromEntries(roles.map((role) => [role.id, role]));
-    expect(byId['axstack-author']).toMatchObject({
-      provider: 'codex', modelClass: 'sol', thinkingOptionId: 'high',
-    });
-    expect(byId['axstack-reviewer-primary'].thinkingOptionId).toBe('high');
+    expect(assessRoleReadiness(roles, preset), preset).toEqual({ ready: true, gaps: [] });
+    for (const id of ['axstack-research-x', 'axstack-arena-candidate-grok', 'axstack-arena-judge-opus']) {
+      expect(roles.some((role) => role.id === id), `${preset}: ${id}`).toBe(false);
+    }
+    expect(roles.some(({ provider }) => provider === 'grok'), preset).toBe(false);
+    if (preset !== 'mixed') {
+      expect(roles.filter(({ id }) => mixedOnlyIds.includes(id)), preset).toEqual([]);
+    }
   }
 });
 
@@ -354,7 +438,7 @@ test('presets: public docs and shared references describe all role IDs', () => {
 test('presets: public workflow table names the current codex-only peer model families', () => {
   const workflows = readFileSync(`${root}/docs/workflows.md`, 'utf8');
   expect(workflows).toContain(
-    '| `codex-only` | Sol high | Sol high; Luna xhigh | Astra high / unavailable | Luna xhigh + Sol high |',
+    '| `codex-only` | Sol xhigh | Sol high; Luna xhigh | Astra high / unavailable | Luna xhigh + Sol high |',
   );
 });
 
@@ -380,10 +464,10 @@ test('presets: retired monitor is absent from bundled roles and watch guidance',
   expect(runtime, 'dispatch table must omit the retired role').not.toMatch(/^\|[^\n]*\bmonitor\b[^\n]*\|$/im);
 });
 
-test('presets expose no retired workflow seats or provider', () => {
+test('presets expose no retired workflow seats and Antigravity only in mixed', () => {
   for (const preset of presetNames) {
     const { roles } = readJson(`profiles/presets/${preset}.json`);
-    expect(roles.some(({ provider }) => provider === 'antigravity')).toBe(false);
+    expect(roles.some(({ provider }) => provider === 'antigravity')).toBe(preset === 'mixed');
     for (const id of ['axstack-research-web-google', 'axstack-explore-codebase-flash',
       'axstack-arena-candidate-antigravity']) {
       expect(roles.some((role) => role.id === id)).toBe(false);

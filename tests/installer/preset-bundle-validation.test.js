@@ -75,6 +75,50 @@ describe('preset bundle validation', () => {
     await expect(validateBundle(bundle, 'mixed')).rejects.toThrow(/identical.*id/i);
   });
 
+  test('admits mixed-only Neon and Opus seats only in the mixed preset', async () => {
+    const root = makeTempRoot('axstack-mixed-only-preset-bundle-');
+    const shared = profile('axstack-driver');
+    const neon = { id: 'axstack-research-web-neon', name: 'Neon web', provider: 'antigravity',
+      model: 'gemini-4-neon', modeId: 'full-access', thinkingOptionId: 'medium' };
+    const planner = { ...profile('axstack-planner-opus', 'claude'), model: 'claude-opus-5-5' };
+    const bundle = writeFixtureBundle(root, {
+      presets: { mixed: [shared, neon, planner], 'codex-only': [shared], 'claude-only': [shared] },
+    });
+    const validated = await validateBundle(bundle, 'mixed');
+    expect(validated.bundleRoles).toEqual([shared, neon, planner]);
+    expect(validated.readiness).toEqual({ ready: true, gaps: [] });
+
+    const mixedPath = join(bundle, 'profiles', 'presets', 'mixed.json');
+    writeFileSync(mixedPath, JSON.stringify({ version: 1, roles: [shared, { ...neon, modeId: 'default' }, planner] }));
+    await expect(validateBundle(bundle, 'mixed')).rejects.toThrow(/full-access/);
+    writeFileSync(mixedPath, JSON.stringify({ version: 1, roles: [shared, neon, planner] }));
+
+    writeFileSync(join(bundle, 'profiles', 'presets', 'claude-only.json'),
+      JSON.stringify({ version: 1, roles: [shared, planner] }));
+    await expect(validateBundle(bundle, 'mixed')).rejects.toThrow(/identical.*id/i);
+  });
+
+  test('admits Antigravity Claude only on allowlisted seats with Claude failover', async () => {
+    const root = makeTempRoot('axstack-antigravity-claude-bundle-');
+    const shared = profile('axstack-driver');
+    const web = { id: 'axstack-research-web', name: 'Web', provider: 'antigravity', model: 'claude-sonnet-5-5',
+      failover: 'claude', modeId: 'full-access', thinkingOptionId: 'high' };
+    const bundle = writeFixtureBundle(root, {
+      presets: { mixed: [shared, web], 'codex-only': [shared, profile('axstack-research-web')],
+        'claude-only': [shared, profile('axstack-research-web', 'claude')] },
+    });
+    const validated = await validateBundle(bundle, 'mixed');
+    expect(validated.bundleRoles).toEqual([shared, web]);
+    expect(validated.readiness).toEqual({ ready: true, gaps: [] });
+
+    const mixedPath = join(bundle, 'profiles', 'presets', 'mixed.json');
+    const { failover: _, ...noFailover } = web;
+    for (const row of [noFailover, { ...web, failover: 'codex' }]) {
+      writeFileSync(mixedPath, JSON.stringify({ version: 1, roles: [shared, row] }));
+      await expect(validateBundle(bundle, 'mixed')).rejects.toThrow(/failover/);
+    }
+  });
+
   test('rejects malformed, misnamed, empty, and non-file preset payloads', async () => {
     const cases = [
       ['malformed JSON', (path) => writeFileSync(path, '{ nope'), /valid JSON/i],

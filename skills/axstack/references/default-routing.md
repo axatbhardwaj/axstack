@@ -27,7 +27,6 @@ account credential contents, reset credits or reset-quota operations. HTTPS is r
 loopback fixtures, redirects are refused, requests time out after 15 seconds,
 and at most 32 accounts are queried in batches of four. A source/account failure
 holds; reports contain only policy diagnostics, never raw settings or responses.
-No live requests were needed to develop the adapter.
 
 The default model catalog comes from existing T3 `caches/<instanceId>.json`
 (sibling to `userdata`), with ready/enabled/installed status, matching driver,
@@ -115,10 +114,7 @@ SQLite's normal transient reader locks are required. Metadata reads are capped a
 50,000 rows. Missing, incompatible, incomplete or malformed history reports an
 explicit unavailable reason, without pretending the counts are all zero.
 
-This route avoids installed CLI limitations: 0.1.0 has no thread-list command;
-0.1.3's thread list exhausts pagination but issues/revokes an auth session, and
-its project command has no list subcommand. No CLI auth or settings updates are
-needed. `--history-db` selects another existing projection DB; `--history-file`
+`--history-db` selects another existing projection DB; `--history-file`
 overrides the DB with a saved native thread-list array or complete result object.
 A non-null cursor (including zero), hasMore, total mismatch, duplicates or missing
 manual identity makes the inventory unavailable.

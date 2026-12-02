@@ -46,7 +46,7 @@ test('needed web research uses an independent pair under the existing optional-s
   expect(paired).toContain('axstack-research-web');
   expect(paired).toMatch(/independently[^.]*same bounded brief[^.]*without cross-reading/i);
   expect(paired).toMatch(/optional[^.]*launch failure[^.]*trust\/login prompt[^.]*prompt block/i);
-  expect(paired).toMatch(/two different providers[^.]*otherwise hold/i);
+  expect(paired).toMatch(/two different model families[^.]*otherwise hold/i);
   const roster = read('skills/axstack/references/role-roster.md');
   const optional = roster.split('Optional seats:')[1]?.split('Always dispatch')[0];
   expect(optional).toContain('axstack-research-web-sol');

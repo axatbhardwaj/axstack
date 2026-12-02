@@ -1,8 +1,20 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { checkRule, sentences } from './prose-contract.js';
 
 const root = `${import.meta.dir}/../../skills`;
 const contract = () => readFileSync(`${root}/axstack/references/local-artifacts.md`, 'utf8');
+
+test('repository Correct/Cleanup delegates have no cleanup mutation authority', () => {
+  const limit = /\b(?:no|without) (?:cleanup mutation authority|authority to perform cleanup mutations)\b/i;
+  const concepts = [/repo(?:sitory)?[- ]mode/i, /Correct\/Cleanup/i, /(?:may|can) (?:delegate|assign)/i,
+    /bounded read-only (?:evidence )?analysis/i, /(?:in|within) (?:their|the) phase/i, limit];
+  const accepts = (text) => sentences(text).some((sentence) => concepts.every((concept) => concept.test(sentence)));
+  checkRule(contract(), accepts,
+    'In repository mode, Correct/Cleanup can assign bounded read-only evidence analysis within their phase without authority to perform cleanup mutations.',
+    [[limit, 'with cleanup mutation authority']], concepts);
+});
+
 const rules = [
   { name: 'substantive report workflows retain independent inherited audit',
     tests: [/substantive.*each supported workflow/i, /axstack-auditor.*axstack-auditor-sol/i,
@@ -13,9 +25,12 @@ const rules = [
       /never.*waives.*parent.*repository.*store.*tracker/i],
     phrase: 'permits only', inverted: 'permits arbitrary advice beyond', equivalent: 'allows only' },
   { name: 'Brainstorm is a separate report-only role scope',
-    tests: [/brainstorm (?:permits only|allows only)/i, /candidate.*astra.*fable 5\.2.*grok/i,
-      /judge.*opus.*fable.*astra/i, /report-only/i, /never.*implementation.*spec approval/i],
+    tests: [/brainstorm (?:permits only|allows only)/i, /candidate.*astra.*fable 5\.2.*opus.*neon/i,
+      /judge.*neon.*fable.*astra/i, /report-only/i, /never.*implementation.*spec approval/i],
     phrase: 'permits only', inverted: 'permits arbitrary roles alongside', equivalent: 'allows only' },
+  { name: 'Neon readers stay in Research and Scout readers stay out',
+    tests: [/research alone\s+adds (?:the )?mixed neon/i, /(?:no|not one) scout reader.*(?:can|may) enter any artifact scope/i],
+    phrase: 'no Scout reader', inverted: 'every Scout reader', equivalent: 'not one Scout reader' },
   { name: 'Brainstorm independence and conditional judges remain procedural',
     tests: [/candidates (?:must remain|shall stay) independent/i, /judges never author/i,
       /rung 1.*no judge/i, /rung 2.*round 1/i, /round 2.*disagreement.*rejection/i],

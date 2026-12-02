@@ -5,12 +5,10 @@ description: When an approved task is ready to build or repair, use axstack-impl
 
 # Implement
 
-Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work)
-at intake and dependency/completion transitions. Workers keep their assigned
+Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work). Workers keep their assigned
 scope and never dispatch.
 
-For authorized delivery runs, follow [Autopilot](../axstack/references/autopilot.md)
-for phase continuation and holds.
+For authorized delivery runs, follow [Autopilot](../axstack/references/autopilot.md).
 
 On driver entry, sweep under [Workspace hygiene](../axstack/references/workspace-hygiene.md); dispatched workers do not sweep.
 For every dispatch brief, name its private `<run dir>/evidence/<dispatch>/` folder.
@@ -130,6 +128,9 @@ One persistent owner remains accountable for each PR; the driver coordinates
 integration and forge actions and never edits candidate source. Follow
 [Package ownership](../axstack/references/parallel-first.md#ownership): one
 isolated candidate has one active writer, while several candidates may feed one PR.
+For recorded design splits, follow
+[Axiomatic design](../axstack/references/axiomatic-design.md#implement)
+before dispatch and when verifying the candidate.
 Assign one integration author as sole writer of the final branch. Reuse a package
 author after its package duty ends and the driver records the exclusive scope
 transition, or use a separate native-created worktree; a single package needs no
@@ -181,17 +182,21 @@ Use the normal behavior path unless the accepted improvement scope is
 explicitly marked **structure-preserving**, or the accepted scope explicitly
 authorizes **F repairs**. The author never chooses those exceptions.
 
+For a scoped existing-test repair, the driver names the evidence path in the
+[test-fixing handoff](../axstack-test-fixing/SKILL.md). Use the original
+failure for a reproducible test or harness defect, matched before/after trials
+for flakes, F proof for weak assertions, or deletion proof for consolidations
+and removals. Record that evidence in the TDD receipt.
+
 Only when the scope identity carries a sketch, copy it into the author brief
 under the [design lens](../axstack/references/design-lens.md).
 
-Authors apply the gate in [Test value](../axstack/references/test-value.md)
-to every new or changed test. A test failing the gate is not added.
+Apply the gate in [Test value](../axstack/references/test-value.md) to every
+new or changed test. Reject tests that fail the gate.
 
 ### F-repair path
 
-For explicitly authorized F repairs, use [F proof](../axstack/references/test-value.md#f-proof):
-base-green, targeted removal/inversion-red with byte-for-byte restore, and
-equivalent-rewording-green. Never weaken or loosen an assertion.
+For explicitly authorized F repairs, use [F proof](../axstack/references/test-value.md#f-proof).
 
 ### Normal behavior path
 
@@ -201,11 +206,12 @@ If a repeated workaround or unnamed boundary conflicts with the sketch, the
 author stops and returns a sketch conflict. The driver reopens only the
 affected decision through Align under the existing material-revision rule.
 
-Choose a behavior from the accepted scope, including its failure behavior or a
-real integration boundary. Test it through an observable interface rather than
-restating source text or mirroring the intended implementation. Execute the
-check before changing production behavior and capture the expected behavioral
-failure. A missing-module error or unrelated setup failure is not red.
+In normal TDD, do not refactor existing tests as side work. Route scoped
+repairs to existing tests through `axstack-test-fixing`.
+
+Choose an accepted behavior, including a failure or real integration boundary.
+Run the check before changing production behavior and capture the intended
+failure. Missing modules and unrelated setup failures do not count as red.
 
 If no meaningful test-first check can be established, report why and hold
 dependent implementation for a scoped decision. Historical tests added after
@@ -281,6 +287,17 @@ Resolve measurement errors before committing; keep repository-owned checks enfor
 Preserve the check's exclusions, but never hide authored files behind generated banners or ignore globs.
 Record the staged-file size check result in the implementation receipt.
 
+Before each commit, the author runs [hooks-check](../axstack/scripts/hooks-check.js)
+from a trusted cwd with `bun --no-env-file <resolved-helper> --repo <target-repository>`.
+On any nonzero hooks-check exit, hold the commit and return `AXSTACK-QUESTION`
+with the hooks-check JSON.
+Authors never install hooks or write shared Git metadata.
+The driver applies the repository's documented hook setup and resumes the author.
+After resuming, the author reruns hooks-check and commits only on exit 0.
+Record the hooks-check result in the implementation receipt.
+Never use `--no-verify` or `-n` on commits.
+Never override `core.hooksPath` for a commit.
+
 ## 5. Verify and return the candidate
 
 Run the acceptance checks and affected integration boundaries following
@@ -321,8 +338,8 @@ Owner: <profile + session ID + worktree>
 Scope: <approved spec + capability | small-change intent | maintenance snapshot>
 Delivery map: <record pointer; outcomes/accepted scope drivers; current milestone evidence; held launches>
 Shape: <total> lines vs base <sha>; bulk: <buckets>; theme: <one line>
-TDD: <normal red/green | structure-preserving old-green/same-check-new-green evidence | F-repair base-green/removal-inversion-red/rewording-green evidence>
-Token limit: <staged-file size check command + observed advisories/errors before each commit>
+TDD: <normal red/green | structure-preserving old-green/same-check-new-green evidence | F-repair base-green/removal-inversion-red/rewording-green evidence | scoped repair original red/green, matched trials or deletion proof>
+Token limit: <staged-file size check command + advisories/errors and hooks-check result before each commit>
 Simplification: <applied | not-applicable> — evidence: <diff locations and checks>; retained complexity: <necessary complexity and why>
 Acceptance: <check-run receipt paths + identities mapped to criteria>
 Dependencies: <parent revisions or none>
@@ -422,7 +439,7 @@ children on scheduled wakes. The bounded forge check wait is the only other
 implementation wait.
 After verified readback of every own PR publication, the driver arms or joins
 its maintain-mode chat-run watch under [Autopilot](../axstack/references/autopilot.md).
-That watch owns the bound T3 schedule wake; its runtime sets the cadence.
+That watch uses the driver's selected timer path and cadence.
 A turn with unsettled launched threads must end only under the bound-watch rule in the T3 runtime contract.
 With settled threads, end a turn only when every required PR is `merge-ready` or `held`.
 Follow [Route each wake](../axstack-watch/SKILL.md#4-route-each-wake).

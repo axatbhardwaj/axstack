@@ -4,22 +4,19 @@ import { checkRule, requires, sentences } from './prose-contract.js';
 
 const root = import.meta.dir.slice(0, -'/tests/workflows'.length);
 const readJson = (path) => JSON.parse(readFileSync(`${root}/${path}`, 'utf8'));
-test('presets: X research uses the Grok route only in mixed', () => {
-  const research = readFileSync(`${root}/skills/axstack-research/SKILL.md`, 'utf8');
-  expect(research).toContain(
-    '`axstack-research-x`: X (Twitter) posts and threads via Grok; cite post URLs and dates.',
-  );
-
-  const mixed = readJson('profiles/presets/mixed.json').roles
-    .find(({ id }) => id === 'axstack-research-x');
-  expect(mixed?.provider).toBe('grok');
-  expect(mixed?.model).toBeNull();
-  for (const preset of ['codex-only', 'claude-only']) {
-    const unavailable = readJson(`profiles/presets/${preset}.json`).roles
-      .find(({ id }) => id === 'axstack-research-x');
-    expect(unavailable?.model).toBeNull();
-    expect(unavailable?.notes).toMatch(/intentional single-provider absence/i);
+test('presets: no preset ships the retired X research or Grok candidate seat', () => {
+  for (const preset of ['mixed', 'codex-only', 'claude-only']) {
+    const { roles } = readJson(`profiles/presets/${preset}.json`);
+    for (const id of ['axstack-research-x', 'axstack-arena-candidate-grok']) {
+      expect(roles.find((role) => role.id === id), `${preset}: ${id}`).toBeUndefined();
+    }
   }
+});
+
+test('presets: X posts use the web readers, not a retired Grok route', () => {
+  const research = readFileSync(`${root}/skills/axstack-research/SKILL.md`, 'utf8');
+  expect(research).not.toMatch(/axstack-research-x|\bGrok\b/i);
+  expect(research.replace(/\s+/g, ' ')).toMatch(/answer-changing X post[^.]*web readers open the original[^.]*URL and date/i);
 });
 
 test('presets: research sizes dispatch to claims and keeps independent source pairs', () => {
@@ -47,9 +44,9 @@ test('presets: research sizes dispatch to claims and keeps independent source pa
     },
     {
       concepts: [/mixed/i, /each needed source class/i, /retains|requires?/i,
-        /branches/i, /different providers/i],
-      rewording: 'In mixed, each needed source class requires branches from different providers.',
-      inversions: [[/mixed/i, 'codex-only'], [/different providers/i, 'the same provider']],
+        /branches/i, /different model families/i],
+      rewording: 'In mixed, each needed source class requires branches from different model families.',
+      inversions: [[/mixed/i, 'codex-only'], [/different model families/i, 'the same provider']],
     },
     {
       concepts: [/dispatch execution/i, /when/i, /claim/i, /depends? on|requires?/i, /runtime behavior/i],
@@ -60,11 +57,6 @@ test('presets: research sizes dispatch to claims and keeps independent source pa
       concepts: [/requirements/i, /only when|only if/i, /scope/i, /unclear|ambiguous/i],
       rewording: 'Dispatch requirements only if scope is ambiguous.',
       inversions: [[/only when|only if/i, 'even if'], [/unclear|ambiguous/i, 'clear']],
-    },
-    {
-      concepts: [/\bX\b/, /only when|only if/i, /claim/i, /depends? on|requires?/i, /posts/i],
-      rewording: 'Dispatch X only if a claim requires X posts.',
-      inversions: [[/only when|only if/i, 'even if']],
     },
     {
       concepts: [/record/i, /each|every/i, /skipped branch/i, /not needed \(<reason>\)/i],

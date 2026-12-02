@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { checkRule, prohibits, requires, sentences } from './prose-contract.js';
+import { checkRule, requires, sentences } from './prose-contract.js';
 // Filesystem access uses the approved narrow exception: node:fs and
 // node:fs/promises are Bun-implemented built-ins. No Node.js runtime is
 // required. Path handling below is local (import.meta.dir), not node:.
@@ -478,30 +478,195 @@ test('owned-core: docs and readme document harnesses and T3 dispatch', () => {
 });
 
 // D12: the checkpoint is a revision-bound approval surface, not a new store.
-// Existing spec checks cover advisers and stores, not the inline readback.
-test('owned-core: T3 spec checkpoint publishes the readback under Explain rules', () => {
-  const text = skill('axstack-spec').split('4. **')[1]?.split('5. **')[0] ?? '';
-  const concepts = [/T3 thread/i, /driver/i, /publish/i, /spec readback/i,
-    /inline page/i, /follow/i, /Explain/i, /Inline pages/i];
-  checkRule(sentences(text).join('. '), (source) => requires(source, ...concepts),
-    'In a T3 thread, the driver publishes the spec readback as an inline page and follows Explain and Inline pages.',
-    [[/publish/i, 'omit'], [/driver/i, 'worker']], concepts);
-  const source = readFileSync(join(skillsDir, 'axstack-spec', 'SKILL.md'), 'utf8');
-  expect(source).toContain('../axstack-explain/SKILL.md');
-  expect(source).toContain('../axstack-explain/references/inline-pages.md');
+// Each rule swaps its owning checkpoint sentence or passage in
+// memory for removal, counterexamples and differently worded equivalents.
+// Link text never counts as a format mention; each link becomes its target token.
+const tokens = (text) => text.replace(/\[[^\]]+\]\(([^)]+)\)/g, '<$1>');
+const checkpoint = () => tokens(skill('axstack-spec').split('4. **')[1]?.split('5. **')[0] ?? '').replace(/\s+/g, ' ').trim();
+const rawSentences = (text) => text.split(/(?<=[.!?;])\s+/);
+const links = (text) => text.replace('[Explain]', '[Explain](../axstack-explain/SKILL.md)')
+  .replace('[Inline pages]', '[Inline pages](../axstack-explain/references/inline-pages.md)');
+
+function probeRule(owns, inversions, equivalents) {
+  const text = checkpoint();
+  const owners = (source) => rawSentences(source).filter((sentence) => owns(sentence));
+  const [target] = owners(text);
+  expect(target, 'missing instruction').toBeDefined();
+  const swap = (replacement) => text.replace(target, () => replacement);
+  expect(owners(swap('')), 'removal').toHaveLength(0);
+  for (const inversion of inversions) expect(owners(swap(inversion)), `inversion: ${inversion}`).toHaveLength(0);
+  for (const equivalent of equivalents) expect(owners(swap(equivalent)).length, `equivalent: ${equivalent}`).toBeGreaterThan(0);
+}
+
+// Outcome model: each format claim in the owning passage applies always, only
+// on a request, or only without one. "if/when/on/only on" gate it on the
+// request; "unless/except/without" (or a negated condition) apply it without
+// the request; "Otherwise F" takes the opposite of the prior sentence's
+// condition. A condition opening a clause binds forward, any other binds
+// backward. "that page" refers back and makes no new claim.
+const denied = /\b(?:no|not|never|skip|avoid\w*|optional(?:ly)?|may)\b/i;
+const formats = [['chat', /\bchat\b|\bMarkdown\b|\bMermaid\b/gi], ['page', /\b(?:inline|visual) (?:T3 )?pages?\b/gi]];
+const anaphora = /\b(?:that|this) (?:T3 )?pages?\b/gi;
+const keys = 'only (?:on|if|when)|except (?:on|if|when)|if|when|on|by|upon|unless|without';
+// A condition starts at the keyword nearest its request word and ends at the request's object.
+const condition = new RegExp(String.raw`\b(?:${keys})\b(?:(?!\b(?:${keys})\b)[^,;.])*?\b(?:requests?|requested|asks?|asked)\b`
+  + String.raw`(?:\s+(?:for\s+)?(?:an?\s+)?(?:visual|it)\b)?`, 'gi');
+const negative = /^(?:unless|except|without)\b/i;
+const complement = /^(?:otherwise|else|in (?:all )?other cases)\b/i;
+// Only the user may make the explicit visual request that opens a page.
+const userRequest = (text) => /\bexplicit(?:ly)?\b/i.test(text) && /\bvisual\b/i.test(text)
+  && !/\b(?:driver|agent|author|reviewer|worker|assistant|model|system)\b/i.test(text);
+const marksIn = (unit, patterns) => patterns.flatMap(([kind, pattern]) => [...unit.matchAll(pattern)]
+  .map((m) => ({ kind, at: m.index, end: m.index + m[0].length }))).sort((a, b) => a.at - b.at);
+function outcomes(units) {
+  const status = [];
+  let previous = [];
+  for (const unit of units) {
+    const conditions = [...unit.matchAll(condition)];
+    const inside = (at) => conditions.some((c) => at >= c.index && at < c.index + c[0].length);
+    const marks = marksIn(unit, formats).filter((m) => !inside(m.at));
+    const before = (at) => marks.filter((m) => m.at < at).at(-1)?.kind;
+    const after = (at) => marks.find((m) => m.at > at)?.kind;
+    const opens = (at) => /(?:^|[,;:]|\band)\s*$/i.test(unit.slice(0, at)) && after(at);
+    const own = conditions.map((c) => ({ kind: opens(c.index) ? after(c.index) : before(c.index), text: c[0],
+      when: negative.test(c[0]) !== denied.test(c[0].replace(negative, '')) ? 'without' : 'request' }));
+    for (const m of unit.matchAll(/\bby default\b|\bdefaults? to\b/gi)) {
+      own.push({ kind: /^by/i.test(m[0]) ? before(m.index) ?? after(m.index) : after(m.index) ?? before(m.index), when: 'always' });
+    }
+    const prior = previous.at(-1);
+    if (complement.test(unit.trim()) && marks[0]) {
+      own.push({ kind: marks[0].kind, text: prior?.text ?? '', when: prior?.when === 'request' ? 'without' : 'request' });
+    }
+    for (const { kind } of marks) if (!own.some((claim) => claim.kind === kind)) own.push({ kind, when: 'always' });
+    status.push(...own);
+    previous = own.filter(({ when }) => when !== 'always');
+  }
+  const kinds = (when) => new Set(status.filter((claim) => when.includes(claim.when)).map(({ kind }) => kind));
+  const requested = kinds(['request']);
+  return { status, requested, without: kinds(['always', 'without']), with: requested.size ? requested : kinds(['always']) };
+}
+// Closed vocabulary: after removing the declared phrases, no content word may
+// remain, so an undeclared word (image, whenever, any) fails closed.
+const functionWords = /\b(?:a|an|the|as|in|to|of|for|with|under|on|by|if|when|is|are|do|does|and|that|this|its|their|it)\b/gi;
+const specVocabulary = [/\bT3\b|\bthread\b|\bwithin\b|\bdriver\b/gi, /\b(?:spec )?readback\b/gi,
+  /\b(?:deliver|answer|present|give|put|render|show|use|get|receive|create|make|produce|add|follow|see|stay|switch)\w*\b/gi,
+  /\bchat\b|\bMarkdown\b|\bprose\b/gi, /\b(?:native )?Mermaid(?: (?:fences?|diagrams?|blocks?))?/gi,
+  /\b(?:when|if|where) (?:helpful|useful)\b/gi, /\b(?:inline|that|this) (?:T3 )?pages?\b/gi,
+  /\bonly\b|\bexplicit(?:ly)?\b|\bvisual\b|\brequests?\b|\basks?\b|\buser\b|\botherwise\b|\bunless\b/gi];
+const closedSpec = (text) => !/\w/.test(specVocabulary
+  .reduce((rest, phrase) => rest.replace(phrase, ' '), text.replace(/<[^>]+>/g, ' ')).replace(functionWords, ' '));
+// Each page-check link sits in a sentence whose nearest format mention is the page.
+const linksOnPage = (units) => ['../axstack-explain/SKILL.md', '../axstack-explain/references/inline-pages.md']
+  .every((target) => units.some((sentence) => {
+    const at = sentence.indexOf(`<${target}>`);
+    const end = at + target.length + 2;
+    const marks = marksIn(sentence, [...formats, ['page', anaphora]]);
+    const gap = (m) => (m.end <= at ? at - m.end : m.at - end);
+    return at >= 0 && marks.length > 0 && marks.reduce((best, m) => (gap(m) < gap(best) ? m : best)).kind === 'page';
+  }));
+// Ownership: the readback passage is its first spec-readback format sentence
+// plus every following sentence that names the readback or attaches as a
+// continuation (a fallback, or a conditional or imperative format claim). The
+// whole passage is judged, so a contradicting fallback cannot be left out.
+const claimsFormat = (unit) => formats.some(([, pattern]) => new RegExp(pattern.source, 'i').test(unit)) || /<[^>]+>/.test(unit);
+const readbackSentence = (unit) => /spec readback/i.test(unit) && claimsFormat(unit);
+const continues = (unit) => complement.test(unit.trim())
+  || (/^(?:use|render|follow|see|present|show|give|switch|stay|add|put|get|if|when|unless|only)\b/i.test(unit.trim())
+    && !/\b(?:readback|revision|approval)\b/i.test(unit) && claimsFormat(unit));
+function readbackPassage(text) {
+  const units = rawSentences(text);
+  const first = units.findIndex(readbackSentence);
+  if (first < 0) return null;
+  let end = first + 1;
+  while (end < units.length && (readbackSentence(units[end]) || continues(units[end]))) end += 1;
+  return units.slice(end).some(readbackSentence) ? null : units.slice(first, end);
+}
+function probePassage(owns, inversions, equivalents) {
+  const accepts = (source) => {
+    const passage = readbackPassage(source);
+    return Boolean(passage) && owns(passage);
+  };
+  const text = checkpoint();
+  const passage = readbackPassage(text);
+  expect(passage, 'one passage owns the readback').not.toBeNull();
+  expect(owns(passage), 'missing instruction').toBe(true);
+  const swap = (replacement) => text.replace(passage.join(' '), () => tokens(replacement));
+  expect(accepts(swap('')), 'removal').toBe(false);
+  for (const inversion of inversions) expect(accepts(swap(inversion)), `inversion: ${inversion}`).toBe(false);
+  for (const equivalent of equivalents) expect(accepts(swap(equivalent)), `equivalent: ${equivalent}`).toBe(true);
+}
+
+// Reviewer probes from PR #789 reviews r1-r4 and the step-back advice.
+const specSentence = links('In a T3 thread, the driver presents the spec readback as Markdown in chat, adding native Mermaid fences when helpful, and uses an inline page under [Explain] and [Inline pages] only on explicit visual request.');
+const chatFirst = links('In T3, the driver puts the spec readback in chat as Markdown and adds a Mermaid diagram when useful. Use an inline page only if the user explicitly asks for a visual, following [Explain] and [Inline pages].');
+const pageFirst = links('In a T3 thread, the driver presents the spec readback as an inline page under [Explain] and [Inline pages] by default, using Markdown with Mermaid in chat only on explicit visual request.');
+const nextSentenceLinks = links('In T3, the driver presents the spec readback as Markdown in chat and adds native Mermaid fences when helpful. If the user explicitly requests a visual, use an inline page for the spec readback. Follow [Explain] and [Inline pages] for that page.');
+const gateFirst = links('In a T3 thread, if the user explicitly requests a visual, the driver renders the spec readback as an inline page under [Explain] and [Inline pages]. Otherwise the readback stays in chat as Markdown with Mermaid when helpful.');
+const chatUnlessVisual = links('In a T3 thread, the driver presents the spec readback as Markdown in chat with native Mermaid fences when helpful unless the user explicitly asks for a visual. Use an inline page under [Explain] and [Inline pages] only on that explicit visual request.');
+const chatOpening = 'In a T3 thread, the driver presents the spec readback as Markdown in chat, adding native Mermaid fences when helpful.';
+// A valid page branch followed by a fallback that also uses the page.
+const pageFallback = links('If the user explicitly requests a visual, use an inline page under [Explain] and [Inline pages] for the spec readback. Otherwise use an inline page.');
+
+test('owned-core: T3 spec checkpoint presents the readback in chat as Markdown and Mermaid', () => {
+  const anchors = [/\bT3\b/, /driver/i, /spec readback/i, /\bchat\b/i, /Markdown/i, /Mermaid/i, /\b(?:when|if|where) (?:helpful|useful)\b/i];
+  probePassage((passage) => {
+    const text = passage.join(' ');
+    const outcome = outcomes(passage);
+    return !denied.test(text) && anchors.every((anchor) => anchor.test(text)) && outcome.without.has('chat')
+      && !outcome.without.has('page') && !outcome.requested.has('chat') && closedSpec(text);
+  },
+    [pageFirst, specSentence.replace('adding native Mermaid fences', 'adding an embedded Mermaid image'),
+      specSentence.replace('adding native Mermaid fences', 'adding an image of the Mermaid diagram'),
+      'In a T3 thread, the driver never presents the spec readback in chat as Markdown with Mermaid when helpful.',
+      'In a T3 thread, the driver presents the spec readback in chat as Markdown with Mermaid when helpful only on request, otherwise as an inline page by default.',
+      `${chatOpening} ${pageFallback}`],
+    [chatFirst, nextSentenceLinks, gateFirst, chatUnlessVisual,
+      'Within a T3 thread the driver gives the spec readback as Markdown in chat and adds native Mermaid fences if helpful.']);
+});
+
+test('owned-core: T3 spec readback uses an Explain inline page only on an explicit visual request', () => {
+  // With the user's explicit visual request: the page only. Without it: never the page.
+  // The page branch, or its follow-on about "that page", owns both page-check links.
+  probePassage((passage) => {
+    const text = passage.join(' ');
+    const outcome = outcomes(passage);
+    return !denied.test(text) && outcome.with.size === 1 && outcome.with.has('page') && !outcome.without.has('page')
+      && outcome.status.filter(({ when }) => when === 'request').every(({ text: gate }) => userRequest(gate))
+      && linksOnPage(passage) && closedSpec(text);
+  },
+    [pageFirst, specSentence.replace('only on explicit visual request.', 'only on explicit visual request or whenever the driver prefers.'),
+      specSentence.replace('only on explicit visual request.', 'on any visual request.'),
+      specSentence.replace('only on explicit visual request.', 'only if the driver explicitly requests a visual.'),
+      `${chatOpening} ${pageFallback}`,
+      links('In a T3 thread, the driver presents the spec readback as Markdown in chat under [Explain] and [Inline pages], adding native Mermaid fences when helpful, and uses an inline page only on explicit visual request.'),
+      links('In a T3 thread, the driver presents the spec readback in chat as Markdown with Mermaid when helpful, using an inline page only on explicit visual request. See [Explain] and [Inline pages].'),
+      links('In a T3 thread, the driver presents the spec readback in chat as Markdown with Mermaid when helpful, using an inline page under [Explain] and [Inline pages] by default.'),
+      `${chatOpening} ${links('Unless the user explicitly requests a visual, use an inline page under [Explain] and [Inline pages] for the spec readback.')}`,
+      `${chatOpening} ${links('If the user does not explicitly request a visual, use an inline page under [Explain] and [Inline pages].')}`,
+      links('In a T3 thread, the driver presents the spec readback as Markdown in chat, adding native Mermaid fences when helpful, and uses an inline page under [Explain] and [Inline pages] except when the user explicitly requests a visual.'),
+      nextSentenceLinks.replace('../axstack-explain/references/inline-pages.md', '../axstack-explain/references/visual-qa.md'),
+      nextSentenceLinks.replace(links('Follow [Explain] and [Inline pages]'), links('Follow [Explain]'))],
+    [chatFirst, nextSentenceLinks, gateFirst, chatUnlessVisual]);
 });
 
 test('owned-core: spec readback displays the exact authoritative revision identity', () => {
-  const text = skill('axstack-spec');
-  const concepts = [/readback page/i, /show|display/i, /revision ID/i, /SHA-256/i, /store path/i];
-  checkRule(sentences(text).join('. '), (source) => requires(source, ...concepts),
-    'Display the revision ID, SHA-256, and store path in the readback page.',
-    [[/show|display/i, 'hide'], [/SHA-256/i, 'title']], concepts);
+  const concepts = [/readback/i, /\b(?:show|display|include|list|present)/i, /revision ID/i, /SHA-256/i, /store path/i];
+  const hidden = /\b(?:private|hid(?:e|es|den|ing)|omit\w*|withh[eo]ld\w*|redact\w*|conceal\w*|internal)\b/i;
+  probeRule((sentence) => !denied.test(sentence) && !hidden.test(sentence) && concepts.every((concept) => concept.test(sentence)),
+    ['The readback shows the revision ID and SHA-256, with the store path kept private.',
+      'The readback hides the revision ID, SHA-256, and store path.'],
+    ['Include the revision ID, SHA-256, and store path in the readback.',
+      'Display the revision ID, the SHA-256 and the store path in the readback.']);
 });
 
-test('owned-core: spec approval binds to the revision rather than the page', () => {
-  const concepts = [/approval/i, /bind/i, /that revision/i, /page/i];
-  checkRule(skill('axstack-spec'), (source) => prohibits(source, /not to (?:the )?page/i, ...concepts),
-    'Bind approval to that revision, not to the page.',
-    [[/not to (?:the )?page/i, 'also to the page'], [/that revision/i, 'any revision']], concepts);
+test('owned-core: spec approval binds to the revision rather than the readback', () => {
+  // Approval names the revision alone; a qualified "not to the readback alone" fails.
+  const revision = '(?:that|the (?:identified|presented|exact|named)) revision';
+  const binds = new RegExp(String.raw`\bapprov\w* binds? (?:only )?to ${revision},? not to the readback[.;]?$`, 'i');
+  const only = /\bonly (?:the |that )?(?:(?:identified|presented|exact|named) )?revision (?:can|may|is to) be approved\b/i;
+  probeRule((sentence) => binds.test(sentence) || (only.test(sentence) && !/readback/i.test(sentence)),
+    ['Approval binds to that revision, not to the readback alone.', 'Approval binds to that revision and to the readback.',
+      'Approval binds to the readback, not to that revision.'],
+    ['Only the identified revision can be approved. The readback is for presentation.',
+      'Approval binds to the presented revision, not to the readback.']);
 });

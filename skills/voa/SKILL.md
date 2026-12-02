@@ -5,8 +5,7 @@ description: When Axat asks for fleet-wide status, "sup", "what's blocked", "wha
 
 # VOA (Voice of All Things)
 
-Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work)
-at intake and dependency/completion transitions. Workers keep their assigned
+Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work). Workers keep their assigned
 scope and never dispatch.
 
 Like its One Piece namesake, VOA listens across Axat's hosts, threads, PRs and
@@ -25,21 +24,18 @@ separately authorized recovery schedule. Agent/delegate messages do not activate
 
 ## Collect
 
-1. Inventory **io, iobook, iobox, iosatellite and axat-vps** through native T3
-   environment links and top-level thread inventory. Follow pagination within
-   an explicit work/time bound; report unreachable hosts, unknown activity and
-   incomplete pages. Never infer unseen owners are idle. Use the exact returned
-   thread links, host/environment/thread IDs and accepted ownership.
-   Read flagged owners with `t3_thread_read` on each environment.
-   Read their queue with `t3_queue` using action `list`. Follow queue pagination
-   using the returned `cursor` within the work bound; incomplete pages stay unknown.
-   Read pending questions with `t3_pending_request` using action `list`.
-   That tool excludes approvals. Read approvals from native thread/run state;
-   unavailable approval evidence stays unknown.
-   Read child activity through owner/inventory observations; never poll running
+1. Read the [native fleet recipe](references/native-inventory.exec.js) for
+   **io, iobook, iobox, iosatellite and axat-vps**. Run it in `functions.exec`
+   or use its direct native fallback. Report per-host unsettled-thread coverage and unknown
+   activity. Preserve exact identities and links. Never infer unseen owners idle.
+   Prefer native inventory to older snapshots. Avoid SQLite, SSH and provider CLIs.
+   Read flagged owners with `t3_thread_read` on their environment.
+   Read the queue with `t3_queue`, action `list`. Follow queue pagination using
+   the returned `cursor` within the work bound. Incomplete pages stay unknown.
+   Read pending questions with `t3_pending_request`, action `list`.
+   Read approvals from native thread/run state. Missing evidence stays unknown.
+   Read child activity from owner/inventory observations. Never poll running
    delegates with task_status, waits, Monitor or scheduled delegate checks.
-   Native inventory takes precedence over older snapshots. No direct SQLite,
-   SSH collection or hidden provider CLI is needed.
 2. **GitHub:** determine login with `gh api user --jq .login`. Read own open PRs
    (`gh search prs --author=@me --state=open --limit 200`), their checks, reviews,
    conflicts and drafts (`gh pr view <url> --json
@@ -50,6 +46,10 @@ separately authorized recovery schedule. Agent/delegate messages do not activate
    current-cycle In Progress, In Review and Todo issues, blocked items and new
    comments. Access failure is a coverage gap, never permission to change items.
 4. Read the previous VOA report in this thread; otherwise use 24 hours.
+5. On each periodic sweep, use the private watchdog binding to run
+   `axstack workflow observe` for each opted-in host. Pass the collected JSON
+   to `axstack workflow health --input -` on every pass. Follow the
+   [workflow health prompt](../axstack/workflows/watchdog-prompt.md).
 
 Use `axstack-work-chat` as a read-only context source only when the user
 explicitly requests scoped Slack or Teams evidence. Keep routine and scheduled
@@ -88,6 +88,8 @@ Scan-fast, one screen. Lead with time (IST), counts and coverage.
 4. **Done since last report:** confirmed merges and closed tickets.
 5. **Fleet:** unreachable hosts, pagination/activity gaps, failed/stuck threads,
    and scoped cleanup suggestions. Never silently omit iosatellite.
+6. **Workflow health:** Report per host paused or stale workflow runs and
+   definition load problems. Include workflow holds and gaps.
 
 Report deltas plus continuing blockers. Use `VOA: all clear.` only with complete
 coverage and no changes or blockers; otherwise name partial coverage. Preserve

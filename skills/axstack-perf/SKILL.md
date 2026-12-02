@@ -5,8 +5,7 @@ description: When making something faster, use axstack-perf to route measured pe
 
 # Performance
 
-Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work)
-at intake and dependency/completion transitions. Workers keep their assigned
+Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work). Workers keep their assigned
 scope and never dispatch.
 
 Usage: `/axstack-perf make the deploy step faster; target -30%`

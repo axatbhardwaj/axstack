@@ -6,8 +6,7 @@ disable-model-invocation: true
 
 # Correct
 
-Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work)
-at intake and dependency/completion transitions. Workers keep their assigned
+Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work). Workers keep their assigned
 scope and never dispatch.
 
 Usage: /axstack-correct ["<correction>"] [runs=<ids> | last=<N, default 10>]

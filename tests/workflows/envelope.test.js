@@ -1,0 +1,1346 @@
+import { afterAll, expect, test } from 'bun:test';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import * as fsLock from '../../skills/axstack/scripts/fs-lock.js';
+import { main as envelopeMain } from '../../skills/axstack/scripts/envelope.js';
+
+const scripts = `${import.meta.dir}/../../skills/axstack/scripts`;
+const helper = `${scripts}/envelope.js`;
+const tmp = mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/envelope-`);
+chmodSync(tmp, 0o700);
+afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+const sha = (bytes) => new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
+const scrubbed = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
+
+function run(...args) {
+  const r = Bun.spawnSync([process.execPath, '--no-env-file', helper, ...args],
+    { cwd: tmp, env: { ...scrubbed, TMPDIR: tmp }, timeout: 20000 });
+  const text = r.stdout.toString();
+  let out = null;
+  try { out = JSON.parse(text); } catch { out = text; }
+  return { code: r.exitCode, out, err: r.stderr.toString() };
+}
+async function runAsync(...args) {
+  const child = Bun.spawn([process.execPath, '--no-env-file', helper, ...args],
+    { cwd: tmp, env: { ...scrubbed, TMPDIR: tmp }, stdout: 'pipe', stderr: 'pipe' });
+  return child.exited;
+}
+const term = (out, id) => out.terms.find((t) => t.id === id)?.status;
+
+// Live U4 readback (T3 0.1.13): queued t3_thread_send carries structured senderThreadId and exact text.
+const CRD = '2d4f1eeb-6f03-4456-b510-80dea2758067';
+const U4_TO = 'thread:delegated-task:command%3Amcp%3Ab1846039-fb7d-422d-908d-d1f92027d105%3Adelegate-task%3Au4-queued-send-probe-v1';
+const ENV = '84d5d408-3cc1-4d32-8cea-51fde55203dc';
+const U4_TEXT = 'AXSTACK-MSG {"v":1,"id":"2d4f1eeb-6f03-4456-b510-80dea2758067:u4-probe:1","kind":"notice","from":{"threadId":"2d4f1eeb-6f03-4456-b510-80dea2758067","tier":0,"role":"coordinator"},"to":{"threadId":"thread:delegated-task:command%3Amcp%3Ab1846039-fb7d-422d-908d-d1f92027d105%3Adelegate-task%3Au4-queued-send-probe-v1","environmentId":"84d5d408-3cc1-4d32-8cea-51fde55203dc"},"stream":"u4-probe","seq":1,"refs":[],"body":"U4 spike queued message probe. Reply U4-ACK only, no edits.","expects":"none"}';
+const U4_ITEM = 'turn-item:message:message%3Amcp%3Ab1846039-fb7d-422d-908d-d1f92027d105%3Athread-send%3Au4-queued-msg-1';
+
+function native(text, { itemId = 'item-1', sender, self, env = ENV, extra = {} }) {
+  return { environmentId: env, thread: { threadId: self },
+    items: [{ itemId, type: 'user_message', senderThreadId: sender, sourceThreadId: self, text,
+      textTruncated: false, nextTextOffset: null, ...extra }] };
+}
+function make(fields) {
+  const args = ['make'];
+  for (const [k, v] of Object.entries(fields)) args.push(`--${k}`, typeof v === 'string' ? v : JSON.stringify(v));
+  return run(...args);
+}
+const u4Self = { threadId: U4_TO, environmentId: ENV, tier: 1, stream: 'u4-probe' };
+const u4Peers = { [CRD]: { tier: 0, role: 'coordinator', relation: 'coordinator' } };
+function check(text, nat, { self = u4Self, peers = u4Peers, seen = [], sent, messageId = 'item-1' } = {}) {
+  const args = ['check', '--message', text, '--message-id', messageId, '--native', JSON.stringify(nat),
+    '--self', JSON.stringify(self), '--peers', JSON.stringify(peers), '--seen', JSON.stringify(seen)];
+  if (sent) args.push('--sent', JSON.stringify(sent));
+  return run(...args);
+}
+
+test('help discloses every flag and each writer side effect', () => {
+  const r = run('--help');
+  expect(r.code).toBe(0);
+  for (const word of ['make', 'check', 'advance', 'ledger-apply', '--kind', '--ask', '--re', '--from', '--to',
+    '--stream', '--seq', '--refs', '--body', '--expects', '--message', '--message-id', '--native', '--self',
+    '--peers', '--seen', '--sent', '--repo-root', '--run-dir', '--state-root', '--coord-thread-id',
+    '--expected-sha256', '--init', '--event', 'msg-state.json', 'progress.md', '.lock', '.tmp', 'fsync', 'cleanup']) {
+    expect(r.out).toContain(word);
+  }
+});
+
+test('make reproduces the live U4 wire text byte for byte', () => {
+  const r = make({ kind: 'notice', from: { threadId: CRD, tier: 0, role: 'coordinator' },
+    to: { threadId: U4_TO, environmentId: ENV }, stream: 'u4-probe', seq: '1',
+    body: 'U4 spike queued message probe. Reply U4-ACK only, no edits.' });
+  expect(r.code, r.err).toBe(0);
+  expect(r.out.wireText).toBe(U4_TEXT);
+  expect(r.out.id).toBe(`${CRD}:u4-probe:1`);
+  expect(term(r.out, 'schema')).toBe('pass');
+});
+
+test('make holds envelopes outside the MSG-1 schema', () => {
+  const base = { kind: 'notice', from: { threadId: 'a', tier: 1, role: 'axstack-stream-driver' },
+    to: { threadId: 'b', environmentId: ENV }, stream: 's1', seq: '1', body: 'x' };
+  const bad = [
+    { body: 'x'.repeat(601) }, { kind: 'request' }, { ask: 'info' }, { re: 'a:s1:1' },
+    { kind: 'request', ask: 'approve' }, { stream: 'Bad_Stream' }, { stream: 'x'.repeat(23) }, { seq: '0' },
+    { seq: '1.5' }, { expects: 'reply' }, { from: { threadId: 'a', tier: 2, role: 'axstack-author' } },
+    { refs: [{ kind: 'url', value: 'x' }] }, { kind: 'launch' },
+    { kind: 'notice', from: { threadId: 'a', tier: 0, role: 'driver' } },
+  ];
+  for (const change of bad) expect(make({ ...base, ...change }).code, JSON.stringify(change)).toBe(2);
+  const request = make({ ...base, kind: 'request', ask: 'info', refs: [{ kind: 'pr', value: '12' }] });
+  expect(request.code, request.err).toBe(0);
+  expect(JSON.parse(request.out.wireText.slice(12)).expects).toBe('reply');
+  expect(make({ ...base, kind: 'reply', re: 'b:s1:4' }).code).toBe(0);
+});
+
+test('check passes all eight terms on the live U4 readback using structured sender only', () => {
+  const nat = native(U4_TEXT, { itemId: U4_ITEM, sender: CRD, self: U4_TO });
+  const r = check(U4_TEXT, nat, { messageId: U4_ITEM });
+  expect(r.code, JSON.stringify(r.out)).toBe(0);
+  expect(r.out.terms.map((t) => [t.id, t.status])).toEqual([['schema', 'pass'], ['payload-match', 'pass'],
+    ['sender-match', 'pass'], ['recipient-match', 'pass'], ['peer-known', 'pass'], ['tier-admissible', 'pass'],
+    ['not-seen', 'pass'], ['reply-bound', 'n/a']]);
+  expect(r.out.duplicate).toBe(false);
+  // The body's text never authenticates: only native senderThreadId does.
+  const noSender = native(U4_TEXT, { itemId: U4_ITEM, sender: undefined, self: U4_TO });
+  delete noSender.items[0].senderThreadId;
+  const unknown = check(U4_TEXT, noSender, { messageId: U4_ITEM });
+  expect(unknown.code).toBe(2);
+  expect(term(unknown.out, 'sender-match')).toBe('unknown');
+  const forged = check(U4_TEXT, native(U4_TEXT, { itemId: U4_ITEM, sender: 'other-thread', self: U4_TO }), { messageId: U4_ITEM });
+  expect(term(forged.out, 'sender-match')).toBe('fail');
+});
+
+test('check rejects incomplete, mismatched, misrouted and inadmissible messages', () => {
+  const nat = (extra = {}, opts = {}) => native(U4_TEXT, { sender: CRD, self: U4_TO, extra, ...opts });
+  expect(term(check(U4_TEXT, nat({ textTruncated: true })).out, 'payload-match')).toBe('fail');
+  expect(term(check(U4_TEXT, nat({ nextTextOffset: 40 })).out, 'payload-match')).toBe('fail');
+  expect(term(check(U4_TEXT, nat({ text: `${U4_TEXT}\nAXSTACK-MSG {}` })).out, 'payload-match')).toBe('fail');
+  expect(term(check(U4_TEXT, nat({ type: 'assistant_message' })).out, 'payload-match')).toBe('fail');
+  expect(term(check(U4_TEXT, nat(), { messageId: 'missing' }).out, 'payload-match')).toBe('unknown');
+  const dupes = nat(); dupes.items.push({ ...dupes.items[0] });
+  expect(term(check(U4_TEXT, dupes).out, 'payload-match')).toBe('fail');
+  expect(term(check(U4_TEXT, nat({}, { env: 'other-env' })).out, 'recipient-match')).toBe('fail');
+  expect(term(check(U4_TEXT, nat({ sourceThreadId: 'elsewhere' })).out, 'recipient-match')).toBe('fail');
+  expect(term(check(U4_TEXT, nat(), { self: { ...u4Self, stream: 'other' } }).out, 'recipient-match')).toBe('fail');
+  expect(term(check(U4_TEXT, nat(), { peers: {} }).out, 'peer-known')).toBe('fail');
+  expect(term(check(U4_TEXT, nat(), { peers: { [CRD]: { ...u4Peers[CRD], relation: 'sibling' } } }).out, 'peer-known')).toBe('fail');
+  for (const r of [check(U4_TEXT, nat({ textTruncated: true })), check(U4_TEXT, nat(), { peers: {} })]) expect(r.code).toBe(2);
+});
+
+test('MSG-2 tier table admits only data-only kinds per direction', () => {
+  const A = 'driver-a', B = 'driver-b';
+  const cases = [
+    [0, 1, { kind: 'request', ask: 'pause' }, 'pass'], [0, 1, { kind: 'milestone' }, 'fail'],
+    [1, 0, { kind: 'request', ask: 'pause' }, 'fail'], [1, 0, { kind: 'handback' }, 'pass'],
+    [1, 0, { kind: 'blocker' }, 'pass'], [1, 1, { kind: 'milestone' }, 'fail'],
+    [1, 1, { kind: 'request', ask: 'dependency' }, 'pass'], [1, 1, { kind: 'request', ask: 'reprioritize' }, 'fail'],
+    [0, 0, { kind: 'notice' }, 'fail'],
+  ];
+  for (const [fromTier, selfTier, kind, status] of cases) {
+    const role = fromTier === 0 ? 'coordinator' : 'axstack-stream-driver';
+    const msg = make({ ...kind, from: { threadId: A, tier: fromTier, role }, to: { threadId: B, environmentId: ENV },
+      stream: 's1', seq: '1', body: 'b' }).out.wireText;
+    const relation = fromTier === 0 ? 'coordinator' : selfTier === 0 ? 'driver' : 'sibling';
+    const r = check(msg, native(msg, { sender: A, self: B }), { self: { threadId: B, environmentId: ENV, tier: selfTier, stream: 's1' },
+      peers: { [A]: { tier: fromTier, role, relation, stream: 's1' } } });
+    expect(term(r.out, 'tier-admissible'), JSON.stringify([fromTier, selfTier, kind])).toBe(status);
+  }
+});
+
+const A = 'thread-a', B = 'thread-b', C = 'thread-c';
+function wire(fields) {
+  const r = make({ to: { threadId: B, environmentId: ENV }, body: 'b', ...fields });
+  if (r.code) throw Error(r.err || JSON.stringify(r.out));
+  return r.out.wireText;
+}
+
+test('A->B->C: sibling 1->1 request passes and duplicate delivery is idempotent, alternate payload holds', () => {
+  const ab = wire({ kind: 'notice', from: { threadId: A, tier: 0, role: 'coordinator' }, stream: 'sb', seq: '1',
+    refs: [{ kind: 'thread', value: C }] });
+  const bSelf = { threadId: B, environmentId: ENV, tier: 1, stream: 'sb' };
+  expect(check(ab, native(ab, { sender: A, self: B }), { self: bSelf,
+    peers: { [A]: { tier: 0, role: 'coordinator', relation: 'coordinator' } } }).code).toBe(0);
+  const bc = make({ kind: 'request', ask: 'dependency', from: { threadId: B, tier: 1, role: 'axstack-stream-driver' },
+    to: { threadId: C, environmentId: ENV }, stream: 'sc', seq: '1', body: 'need api' }).out.wireText;
+  const cSelf = { threadId: C, environmentId: ENV, tier: 1, stream: 'sc' };
+  const cPeers = { [B]: { tier: 1, role: 'axstack-stream-driver', relation: 'sibling', stream: 'sb' } };
+  const first = check(bc, native(bc, { sender: B, self: C }), { self: cSelf, peers: cPeers });
+  expect(first.code, JSON.stringify(first.out)).toBe(0);
+  const seen = [{ senderThreadId: B, id: `${B}:sc:1`, payloadSha256: sha(bc) }];
+  const dup = check(bc, native(bc, { sender: B, self: C }), { self: cSelf, peers: cPeers, seen });
+  expect(dup.code).toBe(0);
+  expect(dup.out.duplicate).toBe(true);
+  const alt = check(bc, native(bc, { sender: B, self: C }), { self: cSelf, peers: cPeers,
+    seen: [{ ...seen[0], payloadSha256: '0'.repeat(64) }] });
+  expect(alt.code).toBe(2);
+  expect(term(alt.out, 'not-seen')).toBe('fail');
+});
+
+test('reply binding: bound reply 0, duplicate 0, alternate 2, second distinct reply 2, no --sent unknown', () => {
+  const req = `${A}:sb:1`;
+  const reply = (seq, body = 'ok') => wire({ kind: 'reply', re: req, from: { threadId: B, tier: 1, role: 'axstack-stream-driver' },
+    to: { threadId: A, environmentId: ENV }, stream: 'sb', seq: String(seq), body });
+  const aSelf = { threadId: A, environmentId: ENV, tier: 0 };
+  const peers = { [B]: { tier: 1, role: 'axstack-stream-driver', relation: 'driver', stream: 'sb' } };
+  const sent = [{ id: req, toThreadId: B, stream: 'sb', expects: 'reply', fulfilledByReplyId: null }];
+  const r1 = reply(2);
+  const ok = check(r1, native(r1, { sender: B, self: A }), { self: aSelf, peers, sent });
+  expect(ok.code, JSON.stringify(ok.out)).toBe(0);
+  expect(term(ok.out, 'reply-bound')).toBe('pass');
+  const bound = [{ ...sent[0], fulfilledByReplyId: `${B}:sb:2` }];
+  const seen = [{ senderThreadId: B, id: `${B}:sb:2`, payloadSha256: sha(r1) }];
+  const dup = check(r1, native(r1, { sender: B, self: A }), { self: aSelf, peers, sent: bound, seen });
+  expect([dup.code, dup.out.duplicate]).toEqual([0, true]);
+  const alt = reply(2, 'changed');
+  expect(check(alt, native(alt, { sender: B, self: A }), { self: aSelf, peers, sent: bound, seen }).code).toBe(2);
+  const second = reply(3);
+  const twice = check(second, native(second, { sender: B, self: A }), { self: aSelf, peers, sent: bound, seen });
+  expect([twice.code, term(twice.out, 'reply-bound')]).toEqual([2, 'fail']);
+  const blind = check(r1, native(r1, { sender: B, self: A }), { self: aSelf, peers });
+  expect([blind.code, term(blind.out, 'reply-bound')]).toEqual([2, 'unknown']);
+  const notAsked = check(r1, native(r1, { sender: B, self: A }), { self: aSelf, peers, sent: [{ ...sent[0], expects: 'none' }] });
+  expect(term(notAsked.out, 'reply-bound')).toBe('fail');
+});
+
+// ---- dirfd flock CAS store -------------------------------------------------------------
+let storeN = 0;
+function store() {
+  const root = `${tmp}/state-${++storeN}`;
+  mkdirSync(root, { mode: 0o700 });
+  const dir = `${root}/axstack/coordinator-runs/crd-1`;
+  return { root, dir, rt: ['--state-root', root, '--coord-thread-id', 'crd-1'],
+    state: `${dir}/msg-state.json`, pm: `${dir}/progress.md` };
+}
+const digest = (path) => sha(readFileSync(path));
+function adv(s, event, { init = false, expected } = {}) {
+  const cas = init ? ['--init'] : ['--expected-sha256', expected ?? digest(s.state)];
+  return run('advance', ...s.rt, ...cas, '--event', JSON.stringify(event));
+}
+function led(s, event, { init = false, expected } = {}) {
+  const cas = init ? ['--init'] : ['--expected-sha256', expected ?? digest(s.pm)];
+  return run('ledger-apply', ...s.rt, ...cas, ...(event ? ['--event', JSON.stringify(event)] : []));
+}
+const readState = (s) => JSON.parse(readFileSync(s.state, 'utf8'));
+const effectEvent = (s, eventId) => {
+  const e = readState(s).pendingEffects.find((x) => x.eventId === eventId);
+  return { eventId: e.eventId, stream: e.stream, effectSeq: e.effectSeq, rowSnapshot: e.rowSnapshot };
+};
+const SELF = { threadId: 'crd-1', environmentId: ENV, tier: 0 };
+const D1 = 'driver-1';
+function inbound(kind, seq, extra = {}, sender = D1, stream = 'alpha') {
+  const text = wire({ kind, ...extra, from: { threadId: sender, tier: 1, role: 'axstack-stream-driver' },
+    to: { threadId: 'crd-1', environmentId: ENV }, stream, seq: String(seq) });
+  const itemId = `item-${sender}-${seq}-${kind}`;
+  return { type: 'inbound', message: text, messageId: itemId, self: SELF,
+    native: native(text, { itemId, sender, self: 'crd-1' }) };
+}
+const peer = (threadId = D1, stream = 'alpha') => ({ type: 'peer', threadId, tier: 1, role: 'axstack-stream-driver', relation: 'driver', stream });
+const local = (id, row, stream = 'alpha') => ({ type: 'local', senderThreadId: 'crd-1', id, stream, row });
+function boot() {
+  const s = store();
+  expect(adv(s, peer(), { init: true }).code).toBe(0);
+  expect(led(s, null, { init: true }).code).toBe(0);
+  return s;
+}
+function applyAndAck(s, eventId) {
+  const l = led(s, effectEvent(s, eventId));
+  expect(l.code, JSON.stringify(l.out) + l.err).toBe(0);
+  const a = adv(s, { type: 'ack', eventId });
+  expect(a.code, JSON.stringify(a.out) + a.err).toBe(0);
+}
+
+test('ledger-apply --init on an empty --state-root writes the pinned ledger skeleton with 0700 dirs', () => {
+  const s = store();
+  const r = led(s, null, { init: true });
+  expect(r.code, r.err).toBe(0);
+  const text = readFileSync(s.pm, 'utf8');
+  expect(text.startsWith('# Coordinator run crd-1\n\n## Stream ledger\n| streamKey | grantGen |')).toBe(true);
+  expect(text.trimEnd().endsWith('<!-- axstack-ledger-meta: {"appliedEventIds":[],"streamEffectSeq":{}} -->')).toBe(true);
+  expect(r.out.sha256).toBe(digest(s.pm));
+  for (const dir of [`${s.root}/axstack`, `${s.root}/axstack/coordinator-runs`, s.dir]) {
+    expect(Bun.spawnSync(['stat', '-c', '%a', dir]).stdout.toString().trim()).toBe('700');
+  }
+  expect(readdirSync(s.dir).sort()).toEqual(['progress.md', 'progress.md.lock']);
+  // Exists => hold, keeping rows.
+  expect(led(s, null, { init: true }).code).toBe(2);
+  expect(readFileSync(s.pm, 'utf8')).toBe(text);
+});
+
+test('competing --init and concurrent empty roots resolve 0/2, never 1', async () => {
+  for (const sub of ['advance', 'ledger-apply']) {
+    const s = store();
+    const args = sub === 'advance' ? ['advance', ...s.rt, '--init', '--event', JSON.stringify(peer())]
+      : ['ledger-apply', ...s.rt, '--init'];
+    const codes = (await Promise.all(Array.from({ length: 6 }, () => runAsync(...args)))).sort();
+    expect(codes).toEqual([0, 2, 2, 2, 2, 2]);
+  }
+});
+
+test('accepted inbound stamps one pending effect; partial restart allows ledger-apply but not ack', () => {
+  const s = boot();
+  const m = inbound('milestone', 1);
+  const r = adv(s, m);
+  expect(r.code, JSON.stringify(r.out) + r.err).toBe(0);
+  const st = readState(s);
+  expect(st.seen).toEqual([{ senderThreadId: D1, id: `${D1}:alpha:1`, payloadSha256: sha(m.message), kind: 'milestone', stream: 'alpha' }]);
+  expect(st.lastSenderSeq).toEqual({ [`${D1}:alpha`]: 1 });
+  expect(st.pendingEffects).toEqual([{ effectSeq: 1, eventId: `${D1}:${D1}:alpha:1`, itemId: m.messageId,
+    senderThreadId: D1, id: `${D1}:alpha:1`, kind: 'milestone', stream: 'alpha', applied: false,
+    rowSnapshot: st.streamRows.alpha }]);
+  expect(st.streamRows.alpha).toMatchObject({ streamKey: 'alpha', state: 'active', lastMessageId: `${D1}:alpha:1` });
+  expect(st.nextEffectSeq).toBe(2);
+  // Crash before the ledger: ack must wait for the projection.
+  expect(adv(s, { type: 'ack', eventId: `${D1}:${D1}:alpha:1` }).code).toBe(2);
+  applyAndAck(s, `${D1}:${D1}:alpha:1`);
+  expect(readState(s).ackedEventIds).toEqual([`${D1}:${D1}:alpha:1`]);
+  expect(readState(s).pendingEffects[0].applied).toBe(true);
+  // Idempotent re-ack and duplicate redelivery are no-ops.
+  const before = readFileSync(s.state, 'utf8');
+  expect(adv(s, { type: 'ack', eventId: `${D1}:${D1}:alpha:1` }).code).toBe(0);
+  const dup = adv(s, m);
+  expect([dup.code, dup.out.duplicate]).toEqual([0, true]);
+  expect(readFileSync(s.state, 'utf8')).toBe(before);
+  expect(readFileSync(s.pm, 'utf8')).toContain(`| alpha |`);
+});
+
+test('inbound rechecks peers under lock: removed peer and alternate payload hold with zero writes', () => {
+  const s = boot();
+  const m = inbound('blocker', 1);
+  expect(adv(s, { type: 'peer', threadId: D1, remove: true }).code).toBe(0);
+  const before = readFileSync(s.state, 'utf8');
+  expect(adv(s, m).code).toBe(2);
+  expect(readFileSync(s.state, 'utf8')).toBe(before);
+  expect(adv(s, peer()).code).toBe(0);
+  expect(adv(s, m).code).toBe(0);
+  const alt = inbound('blocker', 1, { body: 'changed' });
+  expect(adv(s, alt).code).toBe(2);
+});
+
+test('rowSnapshot folds local and inbound fields; out-of-order effects apply stale-only and replay is a no-op', () => {
+  const s = boot();
+  expect(adv(s, local('link', { driverLink: 'https://t3/thread/driver-1', driverThreadId: D1 })).code).toBe(0);
+  expect(adv(s, inbound('blocker', 1)).code).toBe(0);
+  const st = readState(s);
+  const [a, b] = st.pendingEffects;
+  expect(b.rowSnapshot).toMatchObject({ driverLink: 'https://t3/thread/driver-1', state: 'blocked' });
+  // B (effectSeq 2) lands first; A (1 <= 2) only appends its eventId.
+  expect(led(s, effectEvent(s, b.eventId)).code).toBe(0);
+  const stale = led(s, effectEvent(s, a.eventId));
+  expect([stale.code, stale.out.staleEffect]).toEqual([0, true]);
+  const pm = readFileSync(s.pm, 'utf8');
+  expect(pm).toContain('blocked');
+  const replay = led(s, effectEvent(s, a.eventId));
+  expect([replay.code, replay.out.noop]).toEqual([0, true]);
+  expect(readFileSync(s.pm, 'utf8')).toBe(pm);
+  for (const id of [a.eventId, b.eventId]) expect(adv(s, { type: 'ack', eventId: id }).code).toBe(0);
+});
+
+test('reverse sender sequence: late bound reply logs seen+FBR without regressing the row', () => {
+  const s = boot();
+  const send = adv(s, { type: 'send', envelope: { kind: 'request', ask: 'info', from: { threadId: 'crd-1', tier: 0, role: 'coordinator' },
+    to: { threadId: D1, environmentId: ENV }, stream: 'alpha', body: 'status?' } });
+  expect(send.code, JSON.stringify(send.out) + send.err).toBe(0);
+  const reqId = 'crd-1:alpha:1';
+  expect(send.out.clientRequestId).toBe(reqId);
+  expect(readState(s).pendingSends).toEqual([{ id: reqId, kind: 'request', wireText: send.out.wireText }]);
+  expect(adv(s, { type: 'sent', id: reqId }).code).toBe(0);
+  expect(readState(s).pendingSends).toEqual([]);
+  expect(adv(s, inbound('milestone', 3)).code).toBe(0);
+  const rowAt3 = readState(s).streamRows.alpha;
+  const late = inbound('reply', 1, { re: reqId });
+  const r = adv(s, late);
+  expect([r.code, r.out.late]).toEqual([0, true]);
+  const st = readState(s);
+  expect(st.sent[0].fulfilledByReplyId).toBe(`${D1}:alpha:1`);
+  expect(st.seen.map((x) => x.id)).toContain(`${D1}:alpha:1`);
+  expect(st.streamRows.alpha).toEqual(rowAt3);
+  expect(st.pendingEffects).toHaveLength(1);
+  // Restart: replay of the late reply is a duplicate; a distinct second reply (seq 2) to the fulfilled request holds.
+  expect(adv(s, late).out.duplicate).toBe(true);
+  const before = readFileSync(s.state, 'utf8');
+  const second = adv(s, inbound('reply', 2, { re: reqId, body: 'again' }));
+  expect([second.code, term(second.out, 'reply-bound')]).toEqual([2, 'fail']);
+  expect(readFileSync(s.state, 'utf8')).toBe(before);
+  expect(readState(s).lastSenderSeq[`${D1}:alpha`]).toBe(3);
+  expect(readState(s).streamRows.alpha).toEqual(rowAt3);
+});
+
+test('late non-replies log seen without regressing the row, sequence or effects, and replay as duplicates', () => {
+  const s = boot();
+  expect(adv(s, inbound('milestone', 3)).code).toBe(0);
+  const rowAt3 = readState(s).streamRows.alpha;
+  for (const late of [inbound('notice', 1), inbound('request', 2, { ask: 'info' })]) {
+    const r = adv(s, late);
+    expect([r.code, r.out.late], JSON.stringify(r.out)).toEqual([0, true]);
+    const st = readState(s);
+    const id = JSON.parse(late.message.slice(12)).id;
+    expect(st.seen).toContainEqual({ senderThreadId: D1, id, payloadSha256: sha(late.message), kind: JSON.parse(late.message.slice(12)).kind, stream: 'alpha' });
+    expect(st.streamRows.alpha).toEqual(rowAt3);
+    expect(st.lastSenderSeq[`${D1}:alpha`]).toBe(3);
+    expect(st.pendingEffects).toHaveLength(1);
+    const replay = adv(s, late);
+    expect([replay.code, replay.out.duplicate]).toEqual([0, true]);
+  }
+});
+
+test('stale digest, crash mid/post rename, and a second row', () => {
+  const s = boot();
+  const old = digest(s.state);
+  const m = inbound('milestone', 1);
+  // Crash mid-rename: a foreign tmp remains and the target is unchanged; retry with the old digest wins and keeps it.
+  const foreign = `${s.dir}/.msg-state.json.999999.0f0f.tmp`;
+  writeFileSync(foreign, 'partial');
+  expect(adv(s, m, { expected: old }).code).toBe(0);
+  expect(existsSync(foreign)).toBe(true);
+  // Crash post-rename: the caller retries the old digest and gets a hold, then re-reads and finds a duplicate.
+  expect(adv(s, m, { expected: old }).code).toBe(2);
+  expect(adv(s, m).out.duplicate).toBe(true);
+  expect(adv(s, peer('driver-2', 'beta')).code).toBe(0);
+  expect(adv(s, inbound('milestone', 1, {}, 'driver-2', 'beta')).code).toBe(0);
+  applyAndAck(s, `${D1}:${D1}:alpha:1`);
+  applyAndAck(s, 'driver-2:driver-2:beta:1');
+  const pm = readFileSync(s.pm, 'utf8');
+  expect(pm).toContain('| alpha |');
+  expect(pm).toContain('| beta |');
+  expect(readdirSync(s.dir).filter((n) => n.endsWith('.tmp'))).toEqual(['.msg-state.json.999999.0f0f.tmp']);
+});
+
+test('pending send survives a crash and is resent with the same clientRequestId', () => {
+  const s = boot();
+  const env = { kind: 'notice', from: { threadId: 'crd-1', tier: 0, role: 'coordinator' },
+    to: { threadId: D1, environmentId: ENV }, stream: 'alpha', body: 'resume' };
+  const r = adv(s, { type: 'send', envelope: env });
+  expect(r.code).toBe(0);
+  // Simulated crash after fsync: a fresh process reads the reserved wire text verbatim.
+  const st = readState(s);
+  expect(st.pendingSends[0]).toEqual({ id: 'crd-1:alpha:1', kind: 'notice', wireText: r.out.wireText });
+  expect(st.sent[0]).toEqual({ id: 'crd-1:alpha:1', toThreadId: D1, stream: 'alpha', expects: 'none', fulfilledByReplyId: null });
+  expect(st.nextSeq).toBe(2);
+  expect(adv(s, { type: 'sent', id: 'crd-1:alpha:1' }).code).toBe(0);
+  expect(adv(s, { type: 'sent', id: 'crd-1:alpha:1' }).code).toBe(0);
+  expect(readState(s).sent).toHaveLength(1);
+});
+
+test('projection invariant holds divergent state/PM pairs with zero writes', () => {
+  const s = boot();
+  expect(adv(s, local('a1', { grantGen: 'g1' })).code).toBe(0);
+  applyAndAck(s, 'crd-1:a1');
+  const pmA1 = readFileSync(s.pm);
+  const stateA1 = readFileSync(s.state);
+  expect(adv(s, peer('driver-2', 'beta')).code).toBe(0);
+  expect(adv(s, local('b2', { grantGen: 'g1' }, 'beta')).code).toBe(0);
+  applyAndAck(s, 'crd-1:b2');
+  const stateB2 = readFileSync(s.state);
+  const pmB2 = readFileSync(s.pm);
+  const held = (fn) => {
+    const before = [readFileSync(s.state, 'utf8'), readFileSync(s.pm, 'utf8')];
+    const r = fn();
+    expect(r.code, JSON.stringify(r.out)).toBe(2);
+    expect([readFileSync(s.state, 'utf8'), readFileSync(s.pm, 'utf8')]).toEqual(before);
+  };
+  // Restore an older PM beside acked B2.
+  writeFileSync(s.pm, pmA1);
+  held(() => adv(s, local('a3', { hold: 'x' })));
+  held(() => led(s, null));
+  // Missing PM with acked effects.
+  rmSync(s.pm);
+  const lost = readFileSync(s.state, 'utf8');
+  expect(adv(s, local('a3', { hold: 'x' })).code).toBe(2);
+  expect([readFileSync(s.state, 'utf8'), existsSync(s.pm)]).toEqual([lost, false]);
+  writeFileSync(s.pm, pmB2);
+  // Lost msg-state.json beside an applied PM: --init holds.
+  rmSync(s.state);
+  expect(adv(s, peer(), { init: true }).code).toBe(2);
+  expect(existsSync(s.state)).toBe(false);
+  // Older msg-state.json beside a newer PM.
+  writeFileSync(s.state, stateA1);
+  held(() => adv(s, local('a3', { hold: 'x' })));
+  // Matched-prefix restore of both is undetectable without an external witness and proceeds.
+  writeFileSync(s.pm, pmA1);
+  expect(adv(s, local('a3', { hold: 'x' })).code).toBe(0);
+  // Back to B2; tamper with rows and meta.
+  writeFileSync(s.state, stateB2);
+  writeFileSync(s.pm, pmB2);
+  const text = pmB2.toString();
+  writeFileSync(s.pm, text.replace('| alpha | g1 |', '| alpha | g9 |'));
+  held(() => adv(s, local('a4', {})));
+  writeFileSync(s.pm, text.replace('<!-- axstack-ledger-meta', '| gamma | g1 | | | | | | | | | | | | | |\n<!-- axstack-ledger-meta'));
+  held(() => led(s, null));
+  writeFileSync(s.pm, text.replace('"beta":2', '"beta":1'));
+  held(() => adv(s, { type: 'ack', eventId: 'crd-1:b2' }));
+  writeFileSync(s.pm, text.replace(/<!-- axstack-ledger-meta[^\n]*\n/, ''));
+  held(() => adv(s, local('a4', {})));
+  writeFileSync(s.pm, text.replace('"streamEffectSeq"', '"streamSeq"'));
+  held(() => led(s, null));
+});
+
+test('PM ahead of acks proceeds; unissued, rolled-back and mismatched ledger events hold unchanged', () => {
+  const s = boot();
+  expect(adv(s, local('a1', { grantGen: 'g1' })).code).toBe(0);
+  const beforeA1 = readFileSync(s.state);
+  expect(led(s, effectEvent(s, 'crd-1:a1')).code).toBe(0);
+  expect(adv(s, local('a2', { grantGen: 'g2' })).code).toBe(0);
+  const ev2 = effectEvent(s, 'crd-1:a2');
+  const pm = readFileSync(s.pm, 'utf8');
+  expect(led(s, { ...ev2, rowSnapshot: { ...ev2.rowSnapshot, grantGen: 'g3' } }).code).toBe(2);
+  expect(led(s, { ...ev2, effectSeq: 9 }).code).toBe(2);
+  expect(led(s, { ...ev2, eventId: 'crd-1:zz' }).code).toBe(2);
+  expect(readFileSync(s.pm, 'utf8')).toBe(pm);
+  // Rolled-back state: the effect is no longer issued.
+  const current = readFileSync(s.state);
+  writeFileSync(s.state, beforeA1);
+  expect(led(s, ev2).code).toBe(2);
+  writeFileSync(s.state, current);
+  // Unissued event on --init.
+  const t = store();
+  expect(adv(t, peer(), { init: true }).code).toBe(0);
+  expect(led(t, ev2, { init: true }).code).toBe(2);
+  expect(existsSync(t.pm)).toBe(false);
+});
+
+test('--repo-root auto-sections an existing run record and keeps its prose', () => {
+  const repo = `${tmp}/repo-${++storeN}`;
+  mkdirSync(repo);
+  const git = (...a) => Bun.spawnSync(['git', '-C', repo, ...a], { env: scrubbed });
+  git('init', '-qb', 'main');
+  const runDir = `${repo}/.git/axstack/runs/20261201-x`;
+  mkdirSync(runDir, { recursive: true });
+  writeFileSync(`${runDir}/progress.md`, '# Run 20261201-x\n\nScope: demo\n');
+  const s = { rt: ['--repo-root', repo, '--run-dir', '20261201-x'], state: `${runDir}/msg-state.json`, pm: `${runDir}/progress.md` };
+  expect(adv(s, peer(), { init: true }).code).toBe(0);
+  const empty = led(s, null);
+  expect(empty.code, empty.err).toBe(0);
+  const text = readFileSync(s.pm, 'utf8');
+  expect(text.startsWith('# Run 20261201-x\n\nScope: demo\n')).toBe(true);
+  expect(text).toContain('## Stream ledger');
+  expect(adv(s, local('a1', { grantGen: 'g1' })).code).toBe(0);
+  applyAndAck(s, 'crd-1:a1');
+  // A subdirectory is not the top level.
+  expect(run('advance', '--repo-root', `${repo}/.git`, '--run-dir', '20261201-x', '--init', '--event', '{}').code).not.toBe(0);
+});
+
+test('--state-root ledger without a section holds', () => {
+  const s = store();
+  mkdirSync(s.dir, { recursive: true });
+  writeFileSync(s.pm, '# Coordinator run crd-1\n');
+  expect(led(s, null).code).toBe(2);
+  expect(adv(s, peer(), { init: true }).code).toBe(2);
+});
+
+test('bad roots and path segments hold before any filesystem operation', () => {
+  const s = store();
+  for (const id of ['..', '.', 'a/b', 'a\\b', '']) {
+    const r = run('ledger-apply', '--state-root', s.root, '--coord-thread-id', id, '--init');
+    expect(r.code, id).toBe(2);
+  }
+  expect(run('ledger-apply', '--state-root', 'relative/root', '--coord-thread-id', 'c', '--init').code).toBe(2);
+  expect(run('ledger-apply', '--state-root', `${tmp}/missing-root`, '--coord-thread-id', 'c', '--init').code).toBe(2);
+  expect(readdirSync(s.root)).toEqual([]);
+  expect(run('ledger-apply', '--state-root', s.root, '--coord-thread-id', 'c').code).not.toBe(0);
+  expect(run('advance', ...s.rt, '--init').code).toBe(1);
+  expect(run('ledger-apply', ...s.rt, '--init', '--path', '/tmp/x').code).toBe(1);
+});
+
+test('symlinked, non-directory and FIFO targets hold without hanging or output writes', () => {
+  const s = store();
+  mkdirSync(`${s.root}/axstack`);
+  mkdirSync(`${tmp}/elsewhere-${storeN}`);
+  symlinkSync(`${tmp}/elsewhere-${storeN}`, `${s.root}/axstack/coordinator-runs`);
+  expect(led(s, null, { init: true }).code).toBe(2);
+  expect(readdirSync(`${tmp}/elsewhere-${storeN}`)).toEqual([]);
+  const t = store();
+  mkdirSync(`${t.root}/axstack`);
+  writeFileSync(`${t.root}/axstack/coordinator-runs`, 'file');
+  expect(led(t, null, { init: true }).code).toBe(2);
+  const u = boot();
+  rmSync(u.state);
+  expect(Bun.spawnSync(['mkfifo', u.state]).exitCode).toBe(0);
+  const started = Date.now();
+  expect(adv(u, peer(), { init: true }).code).toBe(2);
+  expect(led(u, null).code).toBe(2);
+  expect(Date.now() - started).toBeLessThan(15000);
+  const v = boot();
+  rmSync(v.pm);
+  symlinkSync(v.state, v.pm);
+  expect(led(v, null, { expected: digest(v.state) }).code).toBe(2);
+  const root = `${tmp}/rootlink-${storeN}`;
+  symlinkSync(v.root, root);
+  expect(run('ledger-apply', '--state-root', root, '--coord-thread-id', 'zz', '--init').code).toBe(2);
+});
+
+test('flock is exclusive across processes and SIGKILL frees it without unlinking the lock', async () => {
+  const s = boot();
+  const holder = `${tmp}/holder-${storeN}.js`;
+  writeFileSync(holder, `import { walkAt, klock } from ${JSON.stringify(`${scripts}/fs-lock.js`)};
+const dfd = walkAt(process.argv[2], ['axstack', 'coordinator-runs', 'crd-1'], false);
+klock(dfd, 'msg-state.json.lock', () => { console.log('locked'); Bun.sleepSync(60000); });`);
+  const child = Bun.spawn([process.execPath, '--no-env-file', holder, s.root], { cwd: tmp, stdout: 'pipe' });
+  const reader = child.stdout.getReader();
+  expect(new TextDecoder().decode((await reader.read()).value)).toContain('locked');
+  const busy = adv(s, peer('driver-9', 'nine'));
+  expect(busy.code).toBe(2);
+  expect(JSON.stringify(busy.out)).toContain('busy');
+  child.kill('SIGKILL');
+  await child.exited;
+  expect(adv(s, peer('driver-9', 'nine')).code).toBe(0);
+  expect(readdirSync(s.dir)).toContain('msg-state.json.lock');
+});
+
+// ---- Round-1 review repairs ------------------------------------------------------------------
+test('H1: trailing-slash, intermediate-symlink and non-canonical roots hold with no writes', () => {
+  const s = store();
+  const link = `${tmp}/root-link-${storeN}`;
+  symlinkSync(s.root, link);
+  const real = `${tmp}/real-${storeN}`;
+  mkdirSync(`${real}/inner`, { recursive: true });
+  const mid = `${tmp}/mid-link-${storeN}`;
+  symlinkSync(real, mid);
+  for (const root of [`${link}/`, `${link}//`, `${mid}/inner`, `${mid}/inner/`, `${s.root}/`, `${s.root}//`, `${s.root}/.`,
+    `${real}/inner/..`, `${tmp}//state-${storeN}`]) {
+    expect(run('ledger-apply', '--state-root', root, '--coord-thread-id', 'crd-1', '--init').code, root).toBe(2);
+  }
+  expect([readdirSync(s.root), readdirSync(`${real}/inner`)]).toEqual([[], []]);
+});
+
+test('H5: an absent or empty message id never selects a native item', () => {
+  const nat = native(U4_TEXT, { sender: CRD, self: U4_TO });
+  delete nat.items[0].itemId;
+  const base = ['check', '--message', U4_TEXT, '--native', JSON.stringify(nat), '--self', JSON.stringify(u4Self),
+    '--peers', JSON.stringify(u4Peers), '--seen', '[]'];
+  for (const args of [base, [...base, '--message-id', '']]) {
+    const r = run(...args);
+    expect([r.code, term(r.out, 'payload-match')]).toEqual([2, 'unknown']);
+  }
+  const s = boot();
+  const m = inbound('notice', 1);
+  delete m.native.items[0].itemId;
+  const before = readFileSync(s.state, 'utf8');
+  for (const event of [{ ...m, messageId: undefined }, { ...m, messageId: '' }]) expect(adv(s, event).code).toBe(2);
+  expect(readFileSync(s.state, 'utf8')).toBe(before);
+});
+
+test('H6: prototype-named streams and peers project, apply and ack end to end', () => {
+  const s = boot();
+  expect(adv(s, peer('driver-c', 'constructor')).code).toBe(0);
+  expect(adv(s, local('k1', { grantGen: 'g1' }, 'constructor')).code).toBe(0);
+  applyAndAck(s, 'crd-1:k1');
+  expect(readFileSync(s.pm, 'utf8')).toContain('| constructor | g1 |');
+  const m = inbound('blocker', 1, {}, 'driver-c', 'constructor');
+  expect(adv(s, m).code).toBe(0);
+  applyAndAck(s, `driver-c:driver-c:constructor:1`);
+  expect(readState(s).streamRows.constructor).toMatchObject({ state: 'blocked', grantGen: 'g1' });
+  expect(adv(s, { ...peer('__proto__', 'proto-x') }).code).toBe(0);
+  expect(Object.keys(readState(s).peers)).toContain('__proto__');
+  // An unknown peer named like a prototype member is never a known peer.
+  const text = wire({ kind: 'notice', from: { threadId: 'constructor', tier: 1, role: 'axstack-stream-driver' },
+    to: { threadId: 'crd-1', environmentId: ENV }, stream: 'alpha', seq: '1' });
+  const r = check(text, native(text, { sender: 'constructor', self: 'crd-1' }), { self: SELF, peers: {} });
+  expect([r.code, term(r.out, 'peer-known')]).toEqual([2, 'fail']);
+});
+
+test('M1: a seen reply is a duplicate only when its request is fulfilled by that reply', () => {
+  const req = `${A}:sb:1`;
+  const reply = wire({ kind: 'reply', re: req, from: { threadId: B, tier: 1, role: 'axstack-stream-driver' },
+    to: { threadId: A, environmentId: ENV }, stream: 'sb', seq: '2' });
+  const aSelf = { threadId: A, environmentId: ENV, tier: 0 };
+  const peers = { [B]: { tier: 1, role: 'axstack-stream-driver', relation: 'driver', stream: 'sb' } };
+  const seen = [{ senderThreadId: B, id: `${B}:sb:2`, payloadSha256: sha(reply) }];
+  const open = [{ id: req, toThreadId: B, stream: 'sb', expects: 'reply', fulfilledByReplyId: null }];
+  const r = check(reply, native(reply, { sender: B, self: A }), { self: aSelf, peers, sent: open, seen });
+  expect([r.code, r.out.duplicate, term(r.out, 'reply-bound')]).toEqual([2, false, 'fail']);
+  // Locked advance: a restored state with the reply seen but the request open holds with zero writes.
+  const s = boot();
+  const send = adv(s, { type: 'send', envelope: { kind: 'request', ask: 'info', from: { threadId: 'crd-1', tier: 0, role: 'coordinator' },
+    to: { threadId: D1, environmentId: ENV }, stream: 'alpha', body: 'q' } });
+  expect(send.code).toBe(0);
+  const answer = inbound('reply', 1, { re: 'crd-1:alpha:1' });
+  const st = readState(s);
+  st.seen.push({ senderThreadId: D1, id: `${D1}:alpha:1`, payloadSha256: sha(answer.message) });
+  writeFileSync(s.state, JSON.stringify(st));
+  const before = readFileSync(s.state, 'utf8');
+  expect(adv(s, answer).code).toBe(2);
+  expect(readFileSync(s.state, 'utf8')).toBe(before);
+});
+
+test('M2: duplicate ledger events do not rewrite progress.md and real updates keep neighbouring Markdown', () => {
+  const repo = `${tmp}/repo-m2-${++storeN}`;
+  mkdirSync(repo);
+  Bun.spawnSync(['git', '-C', repo, 'init', '-qb', 'main'], { env: scrubbed });
+  const runDir = `${repo}/.git/axstack/runs/20261201-m2`;
+  mkdirSync(runDir, { recursive: true });
+  writeFileSync(`${runDir}/progress.md`, '# Run 20261201-m2\n\nScope: demo\n');
+  const s = { rt: ['--repo-root', repo, '--run-dir', '20261201-m2'], state: `${runDir}/msg-state.json`, pm: `${runDir}/progress.md` };
+  expect(adv(s, peer(), { init: true }).code).toBe(0);
+  expect(led(s, null).code).toBe(0);
+  writeFileSync(s.pm, `${readFileSync(s.pm, 'utf8')}\n\n\n## Notes\n\nkeep me\n\n## Later\n- item\n`);
+  expect(adv(s, local('a1', { grantGen: 'g1' })).code).toBe(0);
+  const ev = effectEvent(s, 'crd-1:a1');
+  expect(led(s, ev).code).toBe(0);
+  const text = readFileSync(s.pm, 'utf8');
+  expect(text.startsWith('# Run 20261201-m2\n\nScope: demo\n\n## Stream ledger\n')).toBe(true);
+  expect(text).toMatch(/-->\n\n\n\n## Notes\n\nkeep me\n\n## Later\n- item\n$/);
+  expect(text).toContain('| alpha | g1 |');
+  const digestBefore = digest(s.pm);
+  const replay = led(s, ev);
+  expect([replay.code, replay.out.noop, replay.out.sha256]).toEqual([0, true, digestBefore]);
+  expect(replay.out.terms.map((t) => t.id)).not.toContain('write');
+  expect(readFileSync(s.pm, 'utf8')).toBe(text);
+});
+
+test('M7: --help is a flag only in flag position, and an explicit null or false --event holds', () => {
+  const r = make({ kind: 'notice', from: { threadId: 'a', tier: 1, role: 'axstack-stream-driver' },
+    to: { threadId: 'b', environmentId: ENV }, stream: 's1', seq: '1', body: '--help' });
+  expect(r.code, r.err).toBe(0);
+  expect(JSON.parse(r.out.wireText.slice(12)).body).toBe('--help');
+  expect(run('make', '--help').out).toContain('Usage:');
+  const s = boot();
+  const before = readFileSync(s.pm, 'utf8');
+  for (const value of ['null', 'false', '[]']) {
+    const l = run('ledger-apply', ...s.rt, '--expected-sha256', digest(s.pm), '--event', value);
+    expect(l.code, value).toBe(2);
+  }
+  expect(readFileSync(s.pm, 'utf8')).toBe(before);
+});
+
+test('M8: malformed persisted msg-state.json holds both writers before any write', () => {
+  const corrupt = [
+    (st) => { st.sent.push(null); }, (st) => { st.seen.push({ senderThreadId: 'x' }); }, (st) => { st.pendingSends.push(7); },
+    (st) => { st.peers.x = { tier: 5 }; }, (st) => { st.lastSenderSeq['x:s'] = -1; }, (st) => { st.streamRows.alpha = 'row'; },
+    (st) => { st.pendingEffects.push({ ...st.pendingEffects[0], effectSeq: 0, eventId: 'z' }); },
+    (st) => { st.pendingEffects.push({ ...st.pendingEffects[0] }); },
+    (st) => { st.ackedEventIds.push(st.ackedEventIds[0], st.ackedEventIds[0]); },
+  ];
+  for (const mutate of corrupt) {
+    const s = boot();
+    expect(adv(s, local('a1', { grantGen: 'g1' })).code).toBe(0);
+    applyAndAck(s, 'crd-1:a1');
+    const st = readState(s);
+    mutate(st);
+    writeFileSync(s.state, JSON.stringify(st));
+    const files = [readFileSync(s.state, 'utf8'), readFileSync(s.pm, 'utf8')];
+    expect(adv(s, local('a2', {})).code, mutate.toString()).toBe(2);
+    expect(led(s, null).code, mutate.toString()).toBe(2);
+    rmSync(s.pm);
+    expect(led(s, null, { init: true }).code, mutate.toString()).toBe(2);
+    expect(existsSync(s.pm)).toBe(false);
+    expect(readFileSync(s.state, 'utf8')).toBe(files[0]);
+  }
+}, 30_000);
+
+// ---- Round-2 review repairs ------------------------------------------------------------------
+test('M4: a creatable walk fsyncs child then parent at every step, even when the chain already exists', () => {
+  const root = `${tmp}/durable-${++storeN}`;
+  mkdirSync(`${root}/a/b`, { recursive: true });
+  const fsyncs = [];
+  const previous = fsLock.traceSyscalls?.((name, args) => {
+    if (name === 'fsync') fsyncs.push(readlinkSync(`/proc/self/fd/${args[0]}`));
+  });
+  try {
+    fsLock.closeFd(fsLock.walkAt(root, ['a', 'b'], true));
+    expect(fsyncs).toEqual([`${root}/a`, root, `${root}/a/b`, `${root}/a`]);
+    fsyncs.length = 0;
+    fsLock.closeFd(fsLock.walkAt(root, ['a', 'b'], false));
+    expect(fsyncs).toEqual([]);
+  } finally {
+    fsLock.traceSyscalls?.(previous ?? null);
+  }
+});
+
+test('M8: one string-only stream predicate guards inputs, saved rows, effects and pending sends', () => {
+  // Numeric 123 never becomes state.
+  const s = store();
+  const numeric = adv(s, { ...peer(), stream: 123 }, { init: true });
+  expect(numeric.code).toBe(2);
+  expect(existsSync(s.state)).toBe(false);
+  expect(adv(s, local('n1', { grantGen: 'g1' }, 123), { init: true }).code).toBe(2);
+  expect(existsSync(s.state)).toBe(false);
+  // String "123" passes the full advance -> ledger-apply -> ack loop.
+  const t = boot();
+  expect(adv(t, local('s1', { grantGen: 'g1' }, '123')).code).toBe(0);
+  applyAndAck(t, 'crd-1:s1');
+  expect(readFileSync(t.pm, 'utf8')).toContain('| 123 | g1 |');
+  // A restored effect whose rowSnapshot.streamKey disagrees with its stream holds ledger-apply --init with zero writes.
+  const u = boot();
+  expect(adv(u, local('r1', { grantGen: 'g1' })).code).toBe(0);
+  const st = readState(u);
+  st.pendingEffects[0].rowSnapshot.streamKey = 'other';
+  writeFileSync(u.state, JSON.stringify(st));
+  rmSync(u.pm);
+  expect(led(u, null, { init: true }).code).toBe(2);
+  expect(existsSync(u.pm)).toBe(false);
+  const ev = { eventId: 'crd-1:r1', stream: 'alpha', effectSeq: 1, rowSnapshot: { ...st.pendingEffects[0].rowSnapshot } };
+  expect(led(u, ev, { init: true }).code).toBe(2);
+  expect(existsSync(u.pm)).toBe(false);
+  // Saved rows must carry their own key; pending sends must hold a matching wire envelope.
+  const corrupt = [
+    (x) => { x.streamRows.alpha = { ...x.streamRows.alpha, streamKey: 'beta' }; },
+    (x) => { x.pendingSends.push({ id: 'crd-1:alpha:9', kind: 'notice', wireText: 'AXSTACK-MSG {}' }); },
+    (x) => { x.pendingSends.push({ id: 'crd-1:alpha:9', kind: 'launch', wireText: x.pendingSends[0]?.wireText ?? 'AXSTACK-MSG x' }); },
+    (x) => { x.pendingSends.push({ ...x.pendingSends[0], id: 'crd-1:alpha:99' }); },
+    (x) => { x.pendingEffects[0].stream = 7; },
+  ];
+  for (const mutate of corrupt) {
+    const w = boot();
+    expect(adv(w, local('c1', { grantGen: 'g1' })).code).toBe(0);
+    expect(adv(w, { type: 'send', envelope: { kind: 'notice', from: { threadId: 'crd-1', tier: 0, role: 'coordinator' },
+      to: { threadId: D1, environmentId: ENV }, stream: 'alpha', body: 'x' } }).code).toBe(0);
+    const x = readState(w);
+    mutate(x);
+    writeFileSync(w.state, JSON.stringify(x));
+    const before = readFileSync(w.state, 'utf8');
+    expect(adv(w, local('c2', {})).code, mutate.toString()).toBe(2);
+    expect(led(w, null).code, mutate.toString()).toBe(2);
+    expect(readFileSync(w.state, 'utf8')).toBe(before);
+  }
+}, 30_000);
+
+// ---- Round-3 class repairs: writer output must pass its own reader -------------------------
+const CORPUS = [['ascii', 'x'], ['U+2028', 'a b'], ['U+2029', 'a b'], ['U+0085', 'a\u0085b'], ['CR', 'a\rb'], ['LF', 'a\nb'],
+  ['tab', 'a\tb'], ['comment-close', 'a --> b'], ['pipe', 'a | b'], ['backslash', 'a\\'], ['backslash-pipe', 'a\\|b'],
+  ['lone-surrogate', 'a\ud800b'], ['trailing-space', 'a '], ['leading-space', ' a'], ['NUL', 'a\u0000b'], ['BOM', '﻿a'],
+  ['heading', '## Stream ledger'], ['colon', 'a:b:c'], ['emoji', '\u{1f600}']];
+
+test('corpus chain: an accepted local event never turns into a hold on the next call', () => {
+  const broken = [];
+  for (const field of ['id', 'senderThreadId', 'row.displayTitle', 'row.hold']) {
+    for (const [label, text] of CORPUS) {
+      const s = store();
+      expect(led(s, null, { init: true }).code).toBe(0);
+      const ev = { type: 'local', senderThreadId: 'crd-1', id: 'e1', stream: 'alpha', row: { displayTitle: 'T' } };
+      if (field.startsWith('row.')) ev.row[field.slice(4)] = text; else ev[field] = text;
+      const first = adv(s, ev, { init: true });
+      if (first.code !== 0) { expect(existsSync(s.state), `${field}/${label}`).toBe(false); continue; }
+      const { eventId, stream, effectSeq, rowSnapshot } = first.out.effect;
+      expect(eventId).toBe(`${ev.senderThreadId}:${ev.id}`);
+      const chain = [led(s, { eventId, stream, effectSeq, rowSnapshot }), adv(s, { type: 'ack', eventId })];
+      const pmBefore = readFileSync(s.pm, 'utf8');
+      chain.push(led(s, { eventId, stream, effectSeq, rowSnapshot }));
+      expect(readFileSync(s.pm, 'utf8')).toBe(pmBefore);
+      chain.push(adv(s, { type: 'local', senderThreadId: 'crd-1', id: 'e2', stream: 'alpha', row: { state: 'active' } }));
+      if (chain.some((r) => r.code !== 0)) broken.push(`${field}/${label}: ${chain.map((r) => r.code).join(',')}`);
+      else expect(readState(s).ackedEventIds).toEqual([eventId]);
+    }
+  }
+  expect(broken).toEqual([]);
+}, 120000);
+
+function reachable(after) {
+  const s = store();
+  const step = (label, r) => {
+    expect(r.code, `${label} ${JSON.stringify(r.out)}`).toBe(0);
+    after?.(s, label);
+    return r;
+  };
+  const from = { threadId: 'crd-1', tier: 0, role: 'coordinator' };
+  const to = { threadId: D1, environmentId: ENV };
+  step('pm-init', led(s, null, { init: true }));
+  step('peer', adv(s, peer(), { init: true }));
+  const send = step('send', adv(s, { type: 'send', envelope: { kind: 'request', ask: 'info', from, to, stream: 'alpha', body: 'Status?' } }));
+  const milestone = step('milestone', adv(s, inbound('milestone', 2)));
+  step('milestone-apply', led(s, effectEvent(s, milestone.out.eventId)));
+  step('milestone-ack', adv(s, { type: 'ack', eventId: milestone.out.eventId }));
+  step('reply-before-delivery', adv(s, inbound('reply', 3, { re: send.out.id })));
+  step('late-notice', adv(s, inbound('notice', 1)));
+  step('sent', adv(s, { type: 'sent', id: send.out.id }));
+  step('send-notice', adv(s, { type: 'send', envelope: { kind: 'notice', from, to, stream: 'alpha', body: 'fyi' } }));
+  step('local', adv(s, local('e1', { displayTitle: 'T' }, 'beta')));
+  step('peer-remove', adv(s, { type: 'peer', threadId: D1, remove: true }));
+  step('peer-add', adv(s, { type: 'peer', threadId: 'sib', tier: 0, role: 'coordinator', relation: 'coordinator' }));
+  return s;
+}
+
+test('reachable states: both writers accept every state the reducer produces', () => {
+  reachable((s, label) => {
+    const r = led(s, null);
+    expect(r.code, `ledger-apply after ${label}: ${JSON.stringify(r.out)}`).toBe(0);
+  });
+}, 60000);
+
+test('pending sends must agree with exactly one retained sent row; mismatches hold both writers with zero writes', () => {
+  const variants = {
+    absent: (x, i) => { x.sent.splice(i, 1); },
+    'wrong id': (x, i) => { x.sent[i].id = `${x.sent[i].id}x`; },
+    recipient: (x, i) => { x.sent[i].toThreadId = 'other'; },
+    stream: (x, i) => { x.sent[i].stream = 'beta'; },
+    expects: (x, i) => { x.sent[i].expects = x.sent[i].expects === 'reply' ? 'none' : 'reply'; },
+    duplicate: (x, i) => { x.sent.push({ ...x.sent[i] }); },
+  };
+  for (const kind of ['request', 'notice']) {
+    for (const [name, mutate] of Object.entries(variants)) {
+      const s = boot();
+      const envelope = { kind, ...(kind === 'request' ? { ask: 'info' } : {}), from: { threadId: 'crd-1', tier: 0, role: 'coordinator' },
+        to: { threadId: D1, environmentId: ENV }, stream: 'alpha', body: 'b' };
+      expect(adv(s, { type: 'send', envelope }).code).toBe(0);
+      const x = readState(s);
+      mutate(x, x.sent.findIndex((row) => row.id === x.pendingSends[0].id));
+      writeFileSync(s.state, JSON.stringify(x));
+      const files = [readFileSync(s.state, 'utf8'), readFileSync(s.pm, 'utf8')];
+      expect(adv(s, local('z', {})).code, `${kind}/${name} advance`).toBe(2);
+      expect(led(s, null).code, `${kind}/${name} ledger-apply`).toBe(2);
+      expect([readFileSync(s.state, 'utf8'), readFileSync(s.pm, 'utf8')]).toEqual(files);
+      rmSync(s.pm);
+      expect(led(s, null, { init: true }).code, `${kind}/${name} ledger-apply --init`).toBe(2);
+      expect(existsSync(s.pm)).toBe(false);
+    }
+  }
+}, 30_000);
+
+// Mutations a single file cannot witness, each with its reason; every other single-field change must hold.
+const FREE = {
+  'delete peers.sib': 'peers are independent configuration',
+  'change peers.sib.tier': 'peers are independent configuration',
+  'change peers.sib.role': 'peers are independent configuration',
+  'delete seen.2': 'a late non-reply seen row has no effect or fulfilment witness (unmirrored tail, r35 MSG-3)',
+  'change nextSeq': 'counters may move upward; reservations need seq < nextSeq',
+  'change pendingEffects.0.itemId': 'itemId is opaque native text',
+  'change pendingEffects.1.itemId': 'itemId is opaque native text',
+  'delete pendingSends.0': 'identical to a sent event',
+};
+test('single-field mutation sweep of a reachable state holds both writers except the reasoned free list', () => {
+  const ref = reachable();
+  const base = readFileSync(ref.state, 'utf8');
+  const pmBase = readFileSync(ref.pm, 'utf8');
+  const mutations = [];
+  const walk = (value, path) => {
+    const parent = (s) => path.slice(0, -1).reduce((o, k) => o[k], s);
+    const last = path.at(-1);
+    const label = path.join('.');
+    if (path.length) {
+      mutations.push([`delete ${label}`, (s) => { const o = parent(s); Array.isArray(o) ? o.splice(last, 1) : delete o[last]; }]);
+      if (Array.isArray(parent(JSON.parse(base)))) mutations.push([`duplicate ${label}`, (s) => { const o = parent(s); o.splice(last, 0, JSON.parse(JSON.stringify(o[last]))); }]);
+    }
+    if (Array.isArray(value)) value.forEach((v, i) => { walk(v, [...path, i]); });
+    else if (value && typeof value === 'object') {
+      for (const k of Object.keys(value)) walk(value[k], [...path, k]);
+      mutations.push([`add-key ${label || '<root>'}`, (s) => { (path.length ? parent(s)[last] : s).zzz = 'x'; }]);
+    } else {
+      mutations.push([`change ${label}`, (s) => {
+        const o = parent(s);
+        o[last] = typeof value === 'string' ? `${value}x` : typeof value === 'number' ? value + 1 : typeof value === 'boolean' ? !value : 'x';
+      }]);
+    }
+  };
+  walk(JSON.parse(base), []);
+  const admitted = [];
+  for (const [label, mutate] of mutations) {
+    const state = JSON.parse(base);
+    mutate(state);
+    writeFileSync(ref.pm, pmBase);
+    writeFileSync(ref.state, `${JSON.stringify(state, null, 2)}\n`);
+    const ledger = led(ref, null);
+    const advance = adv(ref, peer('p9', 'gamma'));
+    if (ledger.code !== 2 || advance.code !== 2) admitted.push(label);
+  }
+  expect(mutations.length).toBeGreaterThan(150);
+  expect(admitted.filter((label) => !Object.hasOwn(FREE, label))).toEqual([]);
+}, 180000);
+
+// ---- Round-4 repairs: syscall results decide, absence needs a proven fd view, replies bind 1:1 ------
+const withFaults = (faults, fn) => {
+  const previous = fsLock.setTestFaults?.(faults);
+  try { return fn(); } finally { fsLock.setTestFaults?.(previous ?? {}); }
+};
+const failWithErrno0 = (target) => ({ syscall: (name) => (name === target ? { result: -1, errno: 0 } : undefined) });
+
+test('R4-H1: a negative syscall result fails even when its diagnostic errno reads 0', () => {
+  const root = `${tmp}/errno0-${++storeN}`;
+  mkdirSync(root);
+  writeFileSync(`${root}/target.json`, 'old');
+  const dfd = fsLock.walkAt(root, [], false);
+  try {
+    let calls = 0;
+    withFaults(failWithErrno0('flock'), () => {
+      expect(() => fsLock.klock(dfd, 'x.lock', () => { calls += 1; })).toThrow(/busy|flock/);
+    });
+    expect(calls).toBe(0);
+    for (const target of ['fsync', 'renameat']) {
+      withFaults(failWithErrno0(target), () => { expect(() => fsLock.replaceAt(dfd, 'target.json', 'new')).toThrow(); });
+      expect(readFileSync(`${root}/target.json`, 'utf8')).toBe('old');
+      expect(readdirSync(root).filter((name) => name.endsWith('.tmp'))).toEqual([]);
+    }
+    withFaults(failWithErrno0('openat'), () => { expect(() => fsLock.readAt(dfd, 'target.json')).toThrow(); });
+    withFaults(failWithErrno0('mkdirat'), () => { expect(() => fsLock.walkAt(root, ['fresh'], true)).toThrow(); });
+    expect(existsSync(`${root}/fresh`)).toBe(false);
+  } finally {
+    fsLock.closeFd(dfd);
+  }
+});
+
+test('R4-H1: absence is proven only through an fd view that is the same directory as the dirfd', () => {
+  const root = `${tmp}/fdview-${++storeN}`;
+  mkdirSync(root);
+  writeFileSync(`${root}/present.json`, 'p');
+  symlinkSync('present.json', `${root}/link`);
+  const dfd = fsLock.walkAt(root, [], false);
+  const decoy = `${tmp}/decoy-view-${storeN}`;
+  mkdirSync(`${decoy}/${dfd}`, { recursive: true });
+  try {
+    for (const fdView of [`${tmp}/missing-view-${storeN}`, decoy]) {
+      withFaults({ fdView }, () => {
+        expect(() => fsLock.readAt(dfd, 'absent.json'), fdView).toThrow(/fd view/);
+        expect(() => fsLock.statAt(dfd, 'link'), fdView).toThrow(/fd view/);
+        expect(() => fsLock.listAt(dfd), fdView).toThrow(/fd view/);
+        expect(() => fsLock.unlinkAt(dfd, 'absent.json'), fdView).toThrow(/fd view/);
+        expect(() => fsLock.walkAt(root, ['newdir'], true), fdView).toThrow(/fd view/);
+      });
+      expect(existsSync(`${root}/newdir`)).toBe(false);
+    }
+    // Genuine absence and genuine symlinks still classify through the real view.
+    expect(fsLock.readAt(dfd, 'absent.json')).toBe(null);
+    expect(fsLock.statAt(dfd, 'link')).toBe('symlink');
+    expect(fsLock.listAt(dfd)).toEqual(['link', 'present.json']);
+  } finally {
+    fsLock.closeFd(dfd);
+  }
+});
+
+test('R4-H1: advance --init never initializes or replaces state when absence cannot be proven', () => {
+  const runInit = (s) => {
+    const out = [];
+    const code = envelopeMain(['advance', ...s.rt, '--init', '--event', JSON.stringify(peer())],
+      { stdout: (t) => out.push(t), stderr: (t) => out.push(t) });
+    return { code, text: out.join('') };
+  };
+  const missing = { fdView: `${tmp}/missing-view-init-${++storeN}` };
+  // Genuinely absent target: with no provable absence the writer holds and creates nothing.
+  const s = store();
+  mkdirSync(s.dir, { recursive: true });
+  const absent = withFaults(missing, () => runInit(s));
+  expect([absent.code, existsSync(s.state)], absent.text).toEqual([2, false]);
+  // Existing symlinked or unreadable state is preserved byte for byte.
+  const t = store();
+  mkdirSync(t.dir, { recursive: true });
+  writeFileSync(`${t.root}/precious.json`, '{"precious":1}');
+  symlinkSync(`${t.root}/precious.json`, t.state);
+  expect(withFaults(missing, () => runInit(t)).code).toBe(2);
+  expect([readlinkSync(t.state), readFileSync(`${t.root}/precious.json`, 'utf8')]).toEqual([`${t.root}/precious.json`, '{"precious":1}']);
+  const u = store();
+  mkdirSync(u.dir, { recursive: true });
+  writeFileSync(u.state, 'locked-bytes');
+  chmodSync(u.state, 0o000);
+  try {
+    expect(withFaults(missing, () => runInit(u)).code).toBe(2);
+  } finally { chmodSync(u.state, 0o600); }
+  expect(readFileSync(u.state, 'utf8')).toBe('locked-bytes');
+  // With the real view, genuine absence still initializes.
+  expect(runInit(store()).code).toBe(0);
+});
+
+function replyFixture() {
+  const s = boot();
+  const from = { threadId: 'crd-1', tier: 0, role: 'coordinator' };
+  const to = { threadId: D1, environmentId: ENV };
+  const send = (envelope) => { const r = adv(s, { type: 'send', envelope: { from, to, stream: 'alpha', ...envelope } }); expect(r.code).toBe(0); return r.out.id; };
+  const A = send({ kind: 'request', ask: 'info', body: 'a?' });
+  const B = send({ kind: 'request', ask: 'info', body: 'b?' });
+  const N = send({ kind: 'notice', body: 'fyi' });
+  expect(adv(s, inbound('milestone', 1)).code).toBe(0);
+  const replyA = inbound('reply', 2, { re: A });
+  expect(adv(s, replyA).code).toBe(0);
+  return { s, A, B, N, milestone: `${D1}:alpha:1`, replyAId: `${D1}:alpha:2`, replyA, replyB: inbound('reply', 3, { re: B }) };
+}
+
+test('M8: seen rows persist kind, stream and the reply target, including late replies', () => {
+  const f = replyFixture();
+  expect(readState(f.s).seen).toEqual([
+    { senderThreadId: D1, id: f.milestone, payloadSha256: expect.any(String), kind: 'milestone', stream: 'alpha' },
+    { senderThreadId: D1, id: f.replyAId, payloadSha256: sha(f.replyA.message), kind: 'reply', stream: 'alpha', re: f.A },
+  ]);
+  expect(adv(f.s, inbound('milestone', 5)).code).toBe(0);
+  const late = adv(f.s, f.replyB);
+  expect([late.code, late.out.late]).toEqual([0, true]);
+  expect(readState(f.s).seen.at(-1)).toMatchObject({ kind: 'reply', stream: 'alpha', re: f.B });
+  // check --seen stays 3-field compatible.
+  const r = check(f.replyA.message, f.replyA.native, { self: SELF, peers: { [D1]: readState(f.s).peers[D1] }, messageId: f.replyA.messageId,
+    seen: [{ senderThreadId: D1, id: f.replyAId, payloadSha256: sha(f.replyA.message) }],
+    sent: readState(f.s).sent.map(({ id, toThreadId, stream, expects, fulfilledByReplyId }) => ({ id, toThreadId, stream, expects, fulfilledByReplyId })) });
+  expect([r.code, r.out.duplicate]).toEqual([0, true]);
+}, 30_000);
+
+test('M8: restored reply bindings must be bidirectional and 1:1 under both writers', () => {
+  const mutations = {
+    'milestone assigned as fulfillment of B': (x, f) => { x.sent.find((r) => r.id === f.B).fulfilledByReplyId = f.milestone; },
+    "A's reply assigned to B": (x, f) => { x.sent.find((r) => r.id === f.B).fulfilledByReplyId = f.replyAId; },
+    "A's reply assigned to a notice": (x, f) => { x.sent.find((r) => r.id === f.N).fulfilledByReplyId = f.replyAId; },
+    'fulfillment cleared for the seen reply to A': (x, f) => { x.sent.find((r) => r.id === f.A).fulfilledByReplyId = null; },
+    'stream changed on delivered, fulfilled A': (x, f) => { x.sent.find((r) => r.id === f.A).stream = 'beta'; },
+  };
+  const held = (f, label) => {
+    const files = [readFileSync(f.s.state, 'utf8'), readFileSync(f.s.pm, 'utf8')];
+    expect(led(f.s, null).code, `${label} ledger-apply`).toBe(2);
+    expect(adv(f.s, peer('p9', 'gamma')).code, `${label} advance`).toBe(2);
+    expect([readFileSync(f.s.state, 'utf8'), readFileSync(f.s.pm, 'utf8')], label).toEqual(files);
+  };
+  for (const [label, mutate] of Object.entries(mutations)) {
+    const f = replyFixture();
+    if (label.startsWith('stream')) expect(adv(f.s, { type: 'sent', id: f.A }).code).toBe(0);
+    const x = readState(f.s);
+    mutate(x, f);
+    writeFileSync(f.s.state, JSON.stringify(x));
+    held(f, label);
+  }
+  // Reassignment sweep: every fulfillment pointed at every other seen id, every reply target at every other sent id.
+  const base = replyFixture();
+  const ref = readFileSync(base.s.state, 'utf8');
+  const { seen, sent } = JSON.parse(ref);
+  for (const row of sent) {
+    for (const target of seen.map((x) => x.id).filter((id) => id !== row.fulfilledByReplyId)) {
+      const x = JSON.parse(ref);
+      x.sent.find((r) => r.id === row.id).fulfilledByReplyId = target;
+      writeFileSync(base.s.state, JSON.stringify(x));
+      held(base, `${row.id}.fulfilledByReplyId = ${target}`);
+    }
+  }
+  for (const row of seen.filter((x) => x.kind === 'reply')) {
+    for (const target of sent.map((x) => x.id).filter((id) => id !== row.re)) {
+      const x = JSON.parse(ref);
+      x.seen.find((r) => r.id === row.id).re = target;
+      writeFileSync(base.s.state, JSON.stringify(x));
+      held(base, `${row.id}.re = ${target}`);
+    }
+  }
+  // Controls: the unmodified state accepts B's genuine reply and recognizes A's replay as a duplicate.
+  writeFileSync(base.s.state, ref);
+  expect(adv(base.s, base.replyA).out.duplicate).toBe(true);
+  expect(adv(base.s, base.replyB).code).toBe(0);
+  // Legacy 3-field seen rows are held, never rewritten.
+  const legacy = replyFixture();
+  const old = readState(legacy.s);
+  old.seen = old.seen.map(({ senderThreadId, id, payloadSha256 }) => ({ senderThreadId, id, payloadSha256 }));
+  writeFileSync(legacy.s.state, JSON.stringify(old));
+  held(legacy, 'legacy seen rows');
+}, 120_000);
+
+// ---- Round-5 repairs: strict seen-row schema, canonical sequences, seen-only rows below a backed high-water ----
+function lateReplyFixture() {
+  const s = boot();
+  const send = adv(s, { type: 'send', envelope: { kind: 'request', ask: 'info', from: { threadId: 'crd-1', tier: 0, role: 'coordinator' },
+    to: { threadId: D1, environmentId: ENV }, stream: 'alpha', body: 'q?' } });
+  expect(send.code).toBe(0);
+  expect(adv(s, { type: 'sent', id: send.out.id }).code).toBe(0);
+  const milestone = inbound('milestone', 5);
+  expect(adv(s, milestone).code).toBe(0);
+  const late = inbound('reply', 3, { re: send.out.id });
+  const r = adv(s, late);
+  expect([r.code, r.out.late]).toEqual([0, true]);
+  return { s, request: send.out.id, milestone, late, milestoneId: `${D1}:alpha:5`, lateId: `${D1}:alpha:3` };
+}
+function heldUnchanged(s, label) {
+  const files = [readFileSync(s.state, 'utf8'), readFileSync(s.pm, 'utf8')];
+  expect(led(s, null).code, `${label} ledger-apply`).toBe(2);
+  expect(adv(s, peer('p9', 'gamma')).code, `${label} advance`).toBe(2);
+  expect([readFileSync(s.state, 'utf8'), readFileSync(s.pm, 'utf8')], label).toEqual(files);
+}
+
+test('M8: a non-reply seen row may not carry an re key of any value', () => {
+  for (const value of [null, '', 42, false, {}, [], 'crd-1:alpha:1']) {
+    const f = lateReplyFixture();
+    const x = readState(f.s);
+    x.seen.find((row) => row.id === f.milestoneId).re = value;
+    writeFileSync(f.s.state, JSON.stringify(x));
+    heldUnchanged(f.s, `milestone re=${JSON.stringify(value)}`);
+  }
+  // A reply row needs an own, non-empty string re.
+  for (const value of [null, '', 42]) {
+    const f = lateReplyFixture();
+    const x = readState(f.s);
+    x.seen.find((row) => row.id === f.lateId).re = value;
+    writeFileSync(f.s.state, JSON.stringify(x));
+    heldUnchanged(f.s, `reply re=${JSON.stringify(value)}`);
+  }
+}, 30_000);
+
+test('M8: every seen row sequence is a canonical safe positive integer, seen-only rows included', () => {
+  for (const seq of ['9007199254740992', '03', '0', '-3', '3.0', '1e3', 'x']) {
+    const f = lateReplyFixture();
+    const x = readState(f.s);
+    const id = `${D1}:alpha:${seq}`;
+    x.seen.find((row) => row.id === f.lateId).id = id;
+    x.sent.find((row) => row.id === f.request).fulfilledByReplyId = id;
+    writeFileSync(f.s.state, JSON.stringify(x));
+    heldUnchanged(f.s, `late reply seq ${seq}`);
+  }
+}, 30_000);
+
+test('M8: a seen-only row must sit below a high-water backed by an inbound effect from the same sender and stream', () => {
+  const restore = (keep) => {
+    const f = lateReplyFixture();
+    const x = readState(f.s);
+    // Restored pre-inbound state: no inbound effect, no high-water, no projected row.
+    x.pendingEffects = [];
+    x.lastSenderSeq = {};
+    x.streamRows = {};
+    x.seen = x.seen.filter((row) => keep.includes(row.id));
+    if (!keep.includes(f.lateId)) x.sent.find((row) => row.id === f.request).fulfilledByReplyId = null;
+    writeFileSync(f.s.state, JSON.stringify(x));
+    return f;
+  };
+  const f = lateReplyFixture();
+  heldUnchanged(restore([f.lateId]).s, 'seen late reply + fulfillment, no high-water');
+  heldUnchanged(restore([f.milestoneId]).s, 'seen milestone, no effect');
+  heldUnchanged(restore([f.milestoneId, f.lateId]).s, 'both seen rows, no effects');
+  // A seen-only row at or above the backed high-water is not late either.
+  const g = lateReplyFixture();
+  const x = readState(g.s);
+  const id = `${D1}:alpha:7`;
+  x.seen.find((row) => row.id === g.lateId).id = id;
+  x.sent.find((row) => row.id === g.request).fulfilledByReplyId = id;
+  writeFileSync(g.s.state, JSON.stringify(x));
+  heldUnchanged(g.s, 'seen-only reply above the high-water');
+}, 60_000);
+
+test('M8 controls: genuine late reply, duplicate replay and 3-field check --seen still pass', () => {
+  const f = lateReplyFixture();
+  expect(led(f.s, null).code).toBe(0);
+  const replay = adv(f.s, f.late);
+  expect([replay.code, replay.out.duplicate]).toEqual([0, true]);
+  expect(adv(f.s, f.milestone).out.duplicate).toBe(true);
+  expect(adv(f.s, inbound('milestone', 6)).code).toBe(0);
+  const st = readState(f.s);
+  const r = check(f.late.message, f.late.native, { self: SELF, peers: { [D1]: st.peers[D1] }, messageId: f.late.messageId,
+    seen: [{ senderThreadId: D1, id: f.lateId, payloadSha256: sha(f.late.message) }],
+    sent: st.sent.map(({ id, toThreadId, stream, expects, fulfilledByReplyId }) => ({ id, toThreadId, stream, expects, fulfilledByReplyId })) });
+  expect([r.code, r.out.duplicate]).toEqual([0, true]);
+}, 30_000);
+
+// ---- Round-6 repair: seen rows are checked in their stored append order ----------------------------------
+// The reducer decides lateness at arrival: an inbound effect is minted only for seq above the running high-water,
+// and only a message at or below it is appended to seen without an effect. A later effect cannot excuse an
+// earlier row whose effect is missing.
+function chronologyFixture(firstKind) {
+  const s = boot();
+  let request = null;
+  if (firstKind === 'reply') {
+    const send = adv(s, { type: 'send', envelope: { kind: 'request', ask: 'info', from: { threadId: 'crd-1', tier: 0, role: 'coordinator' },
+      to: { threadId: D1, environmentId: ENV }, stream: 'alpha', body: 'q?' } });
+    expect(send.code).toBe(0);
+    request = send.out.id;
+  }
+  const early = inbound(firstKind, 3, firstKind === 'reply' ? { re: request } : {});
+  const first = adv(s, early);
+  expect([first.code, first.out.effect?.id]).toEqual([0, `${D1}:alpha:3`]);
+  const later = adv(s, inbound('milestone', 5));
+  expect(later.code).toBe(0);
+  applyAndAck(s, later.out.eventId);
+  return { s, early, earlyEventId: first.out.eventId, request };
+}
+
+test('M8: a later effect never excuses an earlier seen row whose effect was stripped ([3, 5] restores)', () => {
+  for (const kind of ['reply', 'blocker']) {
+    const f = chronologyFixture(kind);
+    const x = readState(f.s);
+    x.pendingEffects = x.pendingEffects.filter((e) => e.eventId !== f.earlyEventId);
+    writeFileSync(f.s.state, JSON.stringify(x));
+    if (kind === 'reply') expect(x.sent[0].fulfilledByReplyId).toBe(`${D1}:alpha:3`);
+    expect(x.seen.map((row) => row.id)).toEqual([`${D1}:alpha:3`, `${D1}:alpha:5`]);
+    heldUnchanged(f.s, `[3, 5] ${kind} with its seq-3 effect stripped`);
+    // Genuine replay of the stripped message holds too, never a silent duplicate.
+    const files = [readFileSync(f.s.state, 'utf8'), readFileSync(f.s.pm, 'utf8')];
+    expect(adv(f.s, f.early).code, `${kind} replay`).toBe(2);
+    expect([readFileSync(f.s.state, 'utf8'), readFileSync(f.s.pm, 'utf8')]).toEqual(files);
+  }
+}, 30_000);
+
+test('M8: effect-bearing seen rows must ascend in append order ([5, 3] effects hold)', () => {
+  const f = chronologyFixture('blocker');
+  const x = readState(f.s);
+  x.seen.reverse();
+  writeFileSync(f.s.state, JSON.stringify(x));
+  heldUnchanged(f.s, 'effects appended out of sequence order');
+}, 30_000);
+
+test('M8 controls: genuine [3, 5] and [5, 3] histories pass both writers', () => {
+  for (const kind of ['reply', 'blocker']) {
+    const f = chronologyFixture(kind);
+    expect(led(f.s, null).code, kind).toBe(0);
+    expect(adv(f.s, f.early).out.duplicate, kind).toBe(true);
+    applyAndAck(f.s, f.earlyEventId);
+  }
+  const late = lateReplyFixture();
+  expect(late.s && led(late.s, null).code).toBe(0);
+  expect(adv(late.s, late.late).out.duplicate).toBe(true);
+}, 30_000);
+
+// ---- Round-7 repair: effect ordinals are append-only and agree with seen arrival -------------------------
+// The reducer allocates effectSeq 1, 2, ... by appending, never removes an effect, and appends an inbound effect
+// together with its seen row. A restored state whose ordinals or snapshots contradict that history holds.
+function ordinalFixture({ interleave = false } = {}) {
+  const s = boot();
+  const early = inbound('blocker', 3);
+  expect(adv(s, early).code).toBe(0);
+  if (interleave) expect(adv(s, local('mid', { hold: 'local' })).code).toBe(0);
+  expect(adv(s, inbound('milestone', 5)).code).toBe(0);
+  return { s, early, earlyEventId: `${D1}:${D1}:alpha:3`, laterEventId: `${D1}:${D1}:alpha:5` };
+}
+function restoreHeld(f, label, mutate) {
+  const x = readState(f.s);
+  mutate(x);
+  writeFileSync(f.s.state, JSON.stringify(x));
+  heldUnchanged(f.s, label);
+  return x;
+}
+
+test('M8: a missing interior effect ordinal holds both writers and the original replay ([5, 3] seen, ordinal 2 only)', () => {
+  const f = chronologyFixture('blocker');
+  const x = restoreHeld(f, 'interior ordinal 1 missing', (st) => {
+    st.seen.reverse();
+    st.pendingEffects = st.pendingEffects.filter((e) => e.eventId !== f.earlyEventId);
+  });
+  expect([x.seen.map((row) => row.id), x.pendingEffects.map((e) => e.effectSeq), x.nextEffectSeq])
+    .toEqual([[`${D1}:alpha:5`, `${D1}:alpha:3`], [2], 3]);
+  const files = [readFileSync(f.s.state, 'utf8'), readFileSync(f.s.pm, 'utf8')];
+  expect(adv(f.s, f.early).code, 'replay of the stripped blocker').toBe(2);
+  expect([readFileSync(f.s.state, 'utf8'), readFileSync(f.s.pm, 'utf8')]).toEqual(files);
+}, 30_000);
+
+test('M8: inbound effect ordinals that contradict seen arrival hold ([3, 5] seen with ordinals [2, 1])', () => {
+  for (const reorder of [false, true]) {
+    const f = ordinalFixture();
+    const x = restoreHeld(f, `swapped ordinals, array reordered=${reorder}`, (st) => {
+      const [a, b] = st.pendingEffects;
+      [a.effectSeq, b.effectSeq] = [b.effectSeq, a.effectSeq];
+      st.streamRows.alpha = a.rowSnapshot;
+      if (reorder) st.pendingEffects.reverse();
+    });
+    expect(x.seen.map((row) => row.id)).toEqual([`${D1}:alpha:3`, `${D1}:alpha:5`]);
+    expect(x.pendingEffects.find((e) => e.eventId === f.earlyEventId).effectSeq).toBe(2);
+  }
+}, 30_000);
+
+test('M8: a reordered pendingEffects array or a nextEffectSeq gap holds both writers', () => {
+  for (const interleave of [false, true]) {
+    restoreHeld(ordinalFixture({ interleave }), `reordered pendingEffects, local=${interleave}`, (st) => { st.pendingEffects.reverse(); });
+    restoreHeld(ordinalFixture({ interleave }), `nextEffectSeq gap, local=${interleave}`, (st) => { st.nextEffectSeq += 1; });
+  }
+  const f = chronologyFixture('blocker');
+  restoreHeld(f, 'nextEffectSeq gap after apply and ack', (st) => { st.nextEffectSeq = st.pendingEffects.length + 3; });
+}, 60_000);
+
+test('M8: each rowSnapshot extends the previous snapshot of its stream in ordinal order', () => {
+  restoreHeld(ordinalFixture(), 'swapped inbound rowSnapshots', (st) => {
+    const [a, b] = st.pendingEffects;
+    [a.rowSnapshot, b.rowSnapshot] = [b.rowSnapshot, a.rowSnapshot];
+    st.streamRows.alpha = b.rowSnapshot;
+  });
+  restoreHeld(ordinalFixture({ interleave: true }), 'local rowSnapshot drops a column', (st) => {
+    delete st.pendingEffects[1].rowSnapshot.state;
+  });
+}, 30_000);
+
+test('M8 controls: interleaved local effects and out-of-order ledger-apply keep the newest row', () => {
+  for (const interleave of [false, true]) {
+    const f = ordinalFixture({ interleave });
+    const st = readState(f.s);
+    expect(st.pendingEffects.map((e) => e.effectSeq)).toEqual(interleave ? [1, 2, 3] : [1, 2]);
+    expect(led(f.s, null).code).toBe(0);
+    applyAndAck(f.s, f.laterEventId);
+    if (interleave) applyAndAck(f.s, 'crd-1:mid');
+    const stale = led(f.s, effectEvent(f.s, f.earlyEventId));
+    expect([stale.code, stale.out.staleEffect]).toEqual([0, true]);
+    expect(adv(f.s, { type: 'ack', eventId: f.earlyEventId }).code).toBe(0);
+    const pm = readFileSync(f.s.pm, 'utf8');
+    expect(pm).toContain('| active |');
+    expect(pm).not.toContain('blocked');
+    expect(adv(f.s, f.early).out.duplicate).toBe(true);
+    expect(adv(f.s, inbound('milestone', 6)).code).toBe(0);
+    expect(readState(f.s).nextEffectSeq).toBe(interleave ? 5 : 4);
+  }
+}, 30_000);

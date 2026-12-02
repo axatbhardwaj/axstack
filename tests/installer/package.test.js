@@ -180,13 +180,16 @@ function fullCycle(pkgDir, neutral, label, preset) {
   const sentinel = join(neutral, `${label}-sentinel.txt`);
   writeFileSync(sentinel, 'unrelated\n');
 
-  const rels = skillAssets(pkgDir);
+  const allAssets = skillAssets(pkgDir);
+  const packageOnly = allAssets.filter((path) => path.startsWith('axstack/workflows/'));
+  const rels = allAssets.filter((path) => !packageOnly.includes(path));
   if (label.startsWith('root-')) expect(rels).toContain('axstack-publish/SKILL.md');
   expect(rels.length).toBeGreaterThan(0);
   expect(rels.filter((r) => r.endsWith('SKILL.md')).length).toBeGreaterThan(0);
 
   const installed = runPacked(['install', '--preset', preset, '--bundle', pkgDir, '--skills-dir', skillsDir]);
   expect(installed.ok).toBe(true);
+  for (const rel of packageOnly) expect(existsSync(join(skillsDir, rel))).toBe(false);
   const bundledRoles = roleRecords(pkgDir, preset);
   expect(bundledRoles.length).toBeGreaterThan(0);
   for (const rel of rels) {
@@ -242,6 +245,7 @@ test('tarball members match the full source tree with no silent omissions', () =
   expect(listing).toContain('package/skills/axstack-publish/SKILL.md');
   expect(listing).toContain('package/skills/axstack-work-chat/SKILL.md');
   expect(listing).toContain('package/skills/axstack-work-chat/scripts/read.js');
+  expect(listing).toContain('package/skills/axstack/scripts/hooks-check.js');
   expect([...expected].filter((m) => !listing.includes(m))).toEqual([]);
   expect(listing.filter((m) => !expected.has(m))).toEqual([]);
   for (const asset of ['scripts/single-server.js', 'systemd/axstack-single-server.service', 'systemd/axstack-single-server.timer']) {

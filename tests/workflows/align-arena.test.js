@@ -12,7 +12,8 @@ const readJson = (path) => JSON.parse(read(path));
 test('align research: dispatches source-specific branches with one owner each', () => {
   const text = compact('skills/axstack-align/SKILL.md');
   expect(text).toMatch(/not derivable[^.]*local repo[^.]*ordinary reading[^.]*dispatch[^.]*`axstack-research` branches[^.]*through T3/i);
-  expect(text).toMatch(/requirements[^.]*code[^.]*web[^.]*once configured[^.]*X/i);
+  expect(text).toMatch(/requirements, code and web\./i);
+  expect(text).not.toMatch(/\bX\b/);
   expect(text).toMatch(/one owner per branch[^.]*cross-harness[^.]*roles allow/i);
   expect(text).toMatch(/cited note[^.]*research skill.s source standards/i);
   expect(text).toMatch(/folds verified claims into the frontier[^.]*records the receipts/i);
@@ -31,11 +32,13 @@ test('align arena: advisers author, judges judge, driver picks and grafts', () =
   }
   expect(text).toMatch(/three to six gradeable rubric criteria/i);
   expect(text).toMatch(/candidates receive only the brief/i);
-  for (const id of ['axstack-advisor-codex', 'axstack-advisor-claude', 'axstack-arena-candidate-grok']) expect(text).toContain(id);
+  for (const id of ['axstack-advisor-codex', 'axstack-advisor-claude', 'axstack-arena-candidate-opus',
+    'axstack-arena-candidate-neon']) expect(text).toContain(id);
   expect(text).toMatch(/one candidate per configured family[^.]*same brief[^.]*without cross-reading/i);
   expect(text).toMatch(/the driver authors no candidate/i);
   expect(text).toMatch(/round 1[^.]*axstack-escalation-fable[^.]*score/i);
-  expect(text).toMatch(/round 2[^.]*axstack-arena-judge-opus[^.]*axstack-arena-judge-astra[^.]*independently score/i);
+  expect(text).toMatch(/round 2[^.]*axstack-arena-judge-neon[^.]*axstack-arena-judge-astra[^.]*independently score/i);
+  expect(text).not.toContain('axstack-arena-judge-opus');
   expect(text).toMatch(/driver and the Fable judge disagree on the base[^.]*caller re-invokes with the user.s rejection of the round-1 synthesis/i);
   expect(text).toMatch(/same anonymized candidates and rubric/i);
   expect(text).toMatch(/after round-2 verdicts return[^.]*re-picks in step 4[^.]*re-presents in step 6/i);
@@ -51,7 +54,7 @@ test('align arena: advisers author, judges judge, driver picks and grafts', () =
 test('align arena: synthesis lands in Decisions rows and absent seats hold only that question', () => {
   const text = compact('skills/axstack-brainstorm/references/arena.md');
   expect(text).toMatch(/synthesis note[^.]*judge verdicts per round[^.]*`Decisions` rows/i);
-  expect(text).toMatch(/optional Grok candidate[^.]*malfunctions[^.]*absent/i);
+  expect(text).toMatch(/confirmed Neon exhaustion or unavailability[^.]*missing proposal[^.]*synthesis[^.]*continue/i);
   expect(text).toMatch(/required adviser, candidate, or judge[^.]*unavailable[^.]*holds that question/i);
   expect(text).toMatch(/uncertain dispatch[^.]*reconcile[^.]*never treated as absent/i);
 });
@@ -59,13 +62,18 @@ test('align arena: synthesis lands in Decisions rows and absent seats hold only 
 test('align arena: judge seats use configured efforts and mirror adviser availability', () => {
   for (const preset of ['mixed', 'codex-only', 'claude-only']) {
     const roles = readJson(`profiles/presets/${preset}.json`).roles;
-    const opus = roles.find(({ id }) => id === 'axstack-arena-judge-opus');
-    expect(opus, `${preset}: missing Opus judge`).toBeTruthy();
-    expect(opus.provider).toBe(preset === 'codex-only' ? 'codex' : 'claude');
-    expect(opus.modelClass ?? opus.model).toBe(preset === 'codex-only' ? null : 'opus');
-    expect(opus.modeId).toBe(preset === 'codex-only' ? 'full-access' : 'bypassPermissions');
-    expect(opus.thinkingOptionId).toBe('xhigh');
-    expect(opus.notes).toMatch(/read-only.*round 2/i);
+    expect(roles.find(({ id }) => id === 'axstack-arena-judge-opus')).toBeUndefined();
+    const neonJudge = roles.find(({ id }) => id === 'axstack-arena-judge-neon');
+    if (preset === 'mixed') {
+      expect(neonJudge, 'mixed: missing Neon judge').toBeTruthy();
+      expect(neonJudge.provider).toBe('antigravity');
+      expect(neonJudge.model).toBe('gemini-4-neon');
+      expect(neonJudge.modeId).toBe('full-access');
+      expect(neonJudge.thinkingOptionId).toBe('high');
+      expect(neonJudge.notes).toMatch(/read-only.*round 2/i);
+    } else {
+      expect(neonJudge, `${preset}: unexpected Neon judge`).toBeUndefined();
+    }
     for (const seat of ['astra', 'fable']) {
       const judge = roles.find(({ id }) => id === (seat === 'astra' ? 'axstack-arena-judge-astra' : 'axstack-escalation-fable'));
       const adviser = roles.find(({ id }) => id === (seat === 'astra' ? 'axstack-advisor-codex' : 'axstack-advisor-claude'));
@@ -79,8 +87,8 @@ test('align arena: judge seats use configured efforts and mirror adviser availab
     }
   }
   const routing = compact('skills/axstack/references/role-roster.md');
-  expect(routing).toMatch(/axstack-escalation-fable[^.]*round 1[^.]*axstack-arena-judge-opus[^.]*axstack-arena-judge-astra[^.]*round 2/i);
-  expect(routing).toMatch(/axstack-arena-candidate-grok[^.]*family/i);
+  expect(routing).toMatch(/axstack-escalation-fable[^.]*round 1[^.]*axstack-arena-judge-neon[^.]*axstack-arena-judge-astra[^.]*round 2/i);
+  expect(routing).toMatch(/Mixed adds `axstack-advisor-neon`[^.]*`axstack-arena-candidate-opus`[^.]*required[^.]*`axstack-arena-candidate-neon`/i);
   for (const preset of ['mixed', 'codex-only', 'claude-only']) {
     const roles = readJson(`profiles/presets/${preset}.json`).roles;
     for (const arenaRole of roles.filter(({ id }) => id.startsWith('axstack-arena-'))) {
@@ -95,15 +103,15 @@ test('align arena: judge seats use configured efforts and mirror adviser availab
 test('align arena: scenario corpus covers three families and availability holds', () => {
   const cases = readJson('tests/workflows/align-grilling-scenarios.json').cases;
   const byId = Object.fromEntries(cases.map((item) => [item.id, item]));
-  expect(byId['design-rung-2'].expected.join(' ')).toMatch(/Astra[^.]*Fable 5\.2[^.]*Grok/i);
-  expect(byId['arena-grok-unavailable'].expected.join(' ')).toMatch(/Fence[^.]*absent[^.]*continue/i);
+  expect(byId['design-rung-2'].expected.join(' ')).toMatch(/Astra[^.]*Fable 5\.2[^.]*Opus[^.]*Neon/i);
+  expect(byId['arena-neon-unavailable'].expected.join(' ')).toMatch(/missing Neon proposal[^.]*synthesis[^.]*Continue/i);
   expect(byId['arena-single-provider-hold'].expected.join(' ')).toMatch(/Hold[^.]*single-provider/i);
 });
 
 test('installation guide holds only the judge seats needed by each arena round', () => {
   const installation = compact('docs/installation.md');
-  expect(installation).toMatch(/judges only for Rung 2 hard-to-reverse choices[^.]*round 1[^.]*Fable[^.]*round 2[^.]*Opus[^.]*Astra[^.]*required seat[^.]*unavailable[^.]*holds/i);
-  expect(compact('docs/workflows.md')).toMatch(/axstack-escalation-fable[^.]*round 1[^.]*fresh Opus\/Astra round 2/i);
+  expect(installation).toMatch(/judges only for Rung 2 hard-to-reverse choices[^.]*round 1[^.]*Fable[^.]*round 2[^.]*Neon[^.]*Astra[^.]*required seat[^.]*unavailable[^.]*holds/i);
+  expect(compact('docs/workflows.md')).toMatch(/axstack-escalation-fable[^.]*round 1[^.]*fresh Neon\/Astra round 2/i);
   expect(compact('skills/axstack/references/contracts.md')).toMatch(/axstack-escalation-fable[^.]*only for arena round 1/i);
   expect(compact('skills/axstack/references/local-artifacts.md')).toMatch(/Fable[^.]*required round-1 judge/i);
   expect(installation).not.toMatch(/arena-grade Align question holds until both judge seats can/i);
