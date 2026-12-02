@@ -14,7 +14,7 @@ Memory headroom is MemAvailable from /proc/meminfo. Hosts are ranked by
 pressure = (0.5*1m + 0.3*5m + 0.2*15m) / CPUs, then by available memory.
 A host has headroom when pressure <= --max-load and MemAvailable >= --min-mem-gib.
 Every manifest host is sampled and listed (including access-only hosts), but
-only hosts that appear in both the manifest and the routing pool are eligible.
+only non-access hosts in both the manifest and the routing pool are eligible.
 Unreachable hosts are reported and the others are still ranked.
 
 Probes are read-only: '${PROBE_COMMAND}'.
@@ -60,10 +60,10 @@ function parseArgs(argv) {
     const flag = argv[i];
     if (flag === '--json') opts.json = true;
     else if (flag === '--help' || flag === '-h') opts.help = true;
-    else if (flag in NUMBER_FLAGS || flag in PATH_FLAGS) {
+    else if (Object.hasOwn(NUMBER_FLAGS, flag) || Object.hasOwn(PATH_FLAGS, flag)) {
       const value = argv[++i];
       if (value === undefined) throw new Error(`${flag} needs a value`);
-      if (flag in PATH_FLAGS) opts[PATH_FLAGS[flag]] = value;
+      if (Object.hasOwn(PATH_FLAGS, flag)) opts[PATH_FLAGS[flag]] = value;
       else {
         const number = Number(value);
         if (!Number.isFinite(number) || number <= 0) throw new Error(`${flag} needs a positive number`);
@@ -131,9 +131,13 @@ async function sample(host, local, timeoutSec) {
   const command = isLocal
     ? ['sh', '-c', PROBE_COMMAND]
     : ['ssh', ...sshArgs(host, Math.max(1, Math.min(5, Math.floor(timeoutSec))))];
-  const result = await runProbe(command, timeoutSec);
   const probe = isLocal ? 'local' : 'ssh';
-  return result.ok ? { ...result, probe } : { ...result, probe, error: `${probe} ${result.error}` };
+  try {
+    const result = await runProbe(command, timeoutSec);
+    return { ...result, probe };
+  } catch (error) {
+    return { ok: false, probe, error: `${probe}: ${error.message}` };
+  }
 }
 
 async function main() {
