@@ -117,8 +117,17 @@ test('an uncertain launch cannot create a second driver', () => {
     [/start a second driver/i, /while the first may exist/i]);
 });
 
-test('global authority and routing block stays within 2702 bytes', () => {
-  expect(Buffer.byteLength(renderInstructionBlock())).toBeLessThanOrEqual(2702);
+test('t3_thread_launch is never used for delegated child threads', () => {
+  const concepts = [/t3_thread_launch/, /delegated child threads?/i];
+  const denial = /never|do not/i;
+  checkRule(renderInstructionBlock().replaceAll('`', ''),
+    (s) => prohibits(s, denial, ...concepts),
+    'Do not use t3_thread_launch for delegated child threads.',
+    [[denial, 'always']], concepts);
+});
+
+test('global authority and routing block stays within 2805 bytes', () => {
+  expect(Buffer.byteLength(renderInstructionBlock())).toBeLessThanOrEqual(2805);
 });
 
 test('installed no-launch path requires local staffing before continuing', () => {
