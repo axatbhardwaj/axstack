@@ -8,6 +8,8 @@ description: When assessing codebase quality, improving a named screen or flow, 
 Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work). Workers keep their assigned
 scope and never dispatch.
 
+Follow [OODA](../axstack/references/ooda.md) at each step.
+
 For named nonversioned code/UI discovery, use workflow improve under
 [Local artifacts](../axstack/references/local-artifacts.md). Its bounded code
 research/UI roles and inherited audit have separate owned snapshots and SHA-256
