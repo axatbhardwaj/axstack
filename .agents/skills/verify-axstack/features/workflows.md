@@ -56,9 +56,11 @@ hook after Ready work and accepts no other sentence that names OODA or its
 expanded name. For Watch it checks the wake-routing section as one route: the
 original driver owns the wake, re-reads head and base before any action, gives
 stale or ambiguous observations no authority, only reports on peer wakes and
-follows repair and publication on authorized maintenance wakes. It also checks
-the absence of OODA links elsewhere and the prose budget. These are static
-instruction checks only. Live driver adherence requires separate run evidence.
+follows repair and publication on authorized maintenance wakes. A negation
+exempts only the verb it directly governs, and no sentence before the live read
+may mutate. It also checks the absence of OODA links elsewhere and the prose
+budget. These are static instruction checks only. Live driver adherence requires
+separate run evidence.
 
 ## Native T3 workflow policy
 
