@@ -1,0 +1,245 @@
+import { afterAll, expect, test } from 'bun:test';
+import { chmodSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { BUN_BIN, makeTempRoot } from '../installer/helpers.js';
+import { formatTable, PROBE_COMMAND, parseProbe, rankHosts, sshArgs } from '../../tools/axnet-load/lib.js';
+
+const CLI = `${import.meta.dir}/../../tools/axnet-load/axnet-load.js`;
+const created = [];
+// Remove only the exact fixture roots this file created.
+afterAll(() => {
+  for (const dir of created) rmSync(dir, { recursive: true, force: true });
+});
+const GIB = 1024 ** 3;
+
+function probeOutput({ load = [0, 0, 0], cpus = 4, totalKb = 16 * 1024 * 1024, availKb = 8 * 1024 * 1024 } = {}) {
+  return [
+    `${load.join(' ')} 2/345 6789`,
+    `MemTotal:       ${totalKb} kB`,
+    'MemFree:          123456 kB',
+    `MemAvailable:   ${availKb} kB`,
+    `${cpus}`,
+  ].join('\n');
+}
+
+function sample(load, cpus, availGib = 8, totalGib = 16) {
+  return {
+    ok: true,
+    probe: 'ssh',
+    cpus,
+    load,
+    memTotalBytes: totalGib * GIB,
+    memAvailableBytes: availGib * GIB,
+  };
+}
+
+const manifest = [
+  { hostname: 'io', role: 'control' },
+  { hostname: 'iobook', role: 'access' },
+  { hostname: 'iobox', role: 'worker' },
+  { hostname: 'iosatellite', role: 'worker' },
+  { hostname: 'axat-vps', role: 'control' },
+];
+const pool = ['axat-vps', 'iobox', 'iosatellite'];
+const limits = { maxLoad: 0.8, minMemGib: 2 };
+
+test('probe output parses kernel load averages, CPU count and MemAvailable, ignoring shell noise', () => {
+  const parsed = parseProbe(`Welcome to fish\n${probeOutput({ load: [1.5, 2.25, 3], cpus: 6, availKb: 2048 })}\n`);
+  expect(parsed).toEqual({ cpus: 6, load: [1.5, 2.25, 3], memTotalBytes: 16 * GIB, memAvailableBytes: 2048 * 1024 });
+  expect(() => parseProbe(probeOutput().replace(/MemAvailable.*\n/, ''))).toThrow(/MemAvailable/);
+  expect(() => parseProbe('MemTotal: 1 kB\n4')).toThrow(/loadavg/);
+});
+
+test('the probe command is read-only, fish and POSIX sh portable, and parses on this host', () => {
+  expect(PROBE_COMMAND).not.toMatch(/\$\(|`|&&|\|\||>|\brm\b|\bsudo\b/);
+  for (const shell of ['sh', 'fish']) {
+    if (!Bun.which(shell)) continue;
+    const child = Bun.spawnSync([shell, '-c', PROBE_COMMAND], { stdout: 'pipe', stderr: 'pipe' });
+    expect(child.exitCode).toBe(0);
+    const parsed = parseProbe(child.stdout.toString());
+    expect(parsed.cpus).toBeGreaterThan(0);
+    expect(parsed.load).toHaveLength(3);
+    expect(parsed.memAvailableBytes).toBeGreaterThan(0);
+  }
+});
+
+test('ssh arguments are bounded, non-interactive and reject option-shaped host names', () => {
+  const args = sshArgs('iobox', 5);
+  expect(args).toEqual(expect.arrayContaining(['-n', '-T', '-o', 'BatchMode=yes', 'ConnectTimeout=5']));
+  expect(args.slice(-3)).toEqual(['--', 'iobox', PROBE_COMMAND]);
+  expect(args.join(' ')).not.toMatch(/StrictHostKeyChecking=no|ForwardAgent=yes/);
+  for (const bad of ['-oProxyCommand=touch x', 'io box', 'iobox;id', '', 'a'.repeat(70)]) {
+    expect(() => sshArgs(bad, 5)).toThrow(/host name/);
+  }
+});
+
+test('ranking normalizes load by CPUs and recommends only routing-pool hosts with headroom', () => {
+  const samples = {
+    io: sample([0.1, 0.1, 0.1], 16),
+    iobook: sample([0, 0, 0], 8),
+    iobox: sample([4, 4, 4], 8),
+    iosatellite: { ok: false, probe: 'ssh', error: 'ssh exit 255: Connection timed out' },
+    'axat-vps': sample([3, 3, 3], 4),
+  };
+  const result = rankHosts({ manifest, pool, samples, ...limits });
+  expect(result.recommendation.host).toBe('iobox');
+  expect(result.hosts.map((row) => row.host)).toEqual(['iobox', 'axat-vps', 'io', 'iobook', 'iosatellite']);
+  const byName = Object.fromEntries(result.hosts.map((row) => [row.host, row]));
+  expect(byName.iobox.loadPerCpu).toEqual([0.5, 0.5, 0.5]);
+  expect(byName.iobook.eligible).toBe(false);
+  expect(byName.iobook.reason).toMatch(/not in routing pool/);
+  expect(byName.iosatellite.reachable).toBe(false);
+  expect(byName.iosatellite.reason).toMatch(/unreachable.*255/);
+  expect(byName.iobox.rank).toBe(1);
+  expect(byName['axat-vps'].rank).toBe(2);
+});
+
+test('pool hosts missing from the manifest are never eligible', () => {
+  const result = rankHosts({
+    manifest: [{ hostname: 'iobox', role: 'worker' }],
+    pool: ['ghost', 'iobox'],
+    samples: { iobox: sample([9, 9, 9], 4) },
+    ...limits,
+  });
+  expect(result.recommendation).toBeNull();
+  expect(result.warnings.join('\n')).toMatch(/ghost.*not in the manifest/);
+});
+
+test('no recommendation when every eligible host lacks CPU or memory headroom, with reasons', () => {
+  const samples = {
+    iobox: sample([7, 7, 7], 8),
+    'axat-vps': sample([0.1, 0.1, 0.1], 4, 1),
+    iosatellite: sample([0, 0, 0], 4),
+  };
+  const result = rankHosts({ manifest, pool: ['axat-vps', 'iobox'], samples, ...limits });
+  expect(result.recommendation).toBeNull();
+  expect(result.noHeadroom).toMatch(/no eligible host has headroom/);
+  const byName = Object.fromEntries(result.hosts.map((row) => [row.host, row]));
+  expect(byName.iobox.reason).toMatch(/load .* > 0\.8/);
+  expect(byName['axat-vps'].reason).toMatch(/memory .* < 2/);
+});
+
+test('table labels load per CPU (never CPU %) and explains every row', () => {
+  const samples = {
+    iobox: sample([1, 2, 3], 4),
+    iosatellite: { ok: false, probe: 'ssh', error: 'timed out after 5s' },
+  };
+  const text = formatTable(rankHosts({ manifest, pool, samples, ...limits }));
+  expect(text).toMatch(/load\/CPU 1m 5m 15m/);
+  expect(text).not.toMatch(/CPU ?%/);
+  expect(text).toMatch(/iosatellite.*timed out after 5s/);
+  expect(text).toMatch(/Recommendation: iobox/);
+});
+
+function fixture() {
+  const dir = makeTempRoot('axnet-load-');
+  created.push(dir);
+  writeFileSync(`${dir}/fleet.json`, JSON.stringify({ hosts: manifest.map((h) => ({ ...h, sshUser: 'x' })) }));
+  writeFileSync(`${dir}/routing.json`, JSON.stringify({ schemaVersion: 1, pool }));
+  const outputs = {
+    io: probeOutput({ load: [0.1, 0.1, 0.1], cpus: 16 }),
+    iobook: probeOutput({ load: [0, 0, 0], cpus: 8 }),
+    iobox: probeOutput({ load: [4, 4, 4], cpus: 8 }),
+    'axat-vps': probeOutput({ load: [3, 3, 3], cpus: 4 }),
+  };
+  for (const [host, text] of Object.entries(outputs)) writeFileSync(`${dir}/${host}.out`, text);
+  writeFileSync(
+    `${dir}/ssh`,
+    `#!/bin/sh
+printf '%s\\n' "$*" >> "${dir}/ssh.log"
+for arg; do host=$prev; prev=$arg; done
+case "$host" in
+  iosatellite) echo 'ssh: connect to host iosatellite port 22: Connection refused' >&2; exit 255 ;;
+  hang) exec sleep 30 ;;
+esac
+cat "${dir}/$host.out"
+`,
+  );
+  chmodSync(`${dir}/ssh`, 0o755);
+  return dir;
+}
+
+function run(dir, args, program = [BUN_BIN, CLI]) {
+  const child = Bun.spawnSync(
+    [...program, '--fleet', `${dir}/fleet.json`, '--routing', `${dir}/routing.json`, ...args],
+    {
+      env: { PATH: `${dir}:${Bun.env.PATH}`, HOME: dir },
+      stdout: 'pipe',
+      stderr: 'pipe',
+      timeout: 20000,
+    },
+  );
+  return { code: child.exitCode, out: child.stdout.toString(), err: child.stderr.toString() };
+}
+
+test('CLI samples all hosts in parallel over ssh, reports unreachable ones and still recommends', () => {
+  const dir = fixture();
+  const { code, out } = run(dir, ['--json', '--local', 'not-a-fleet-host']);
+  expect(code).toBe(0);
+  const report = JSON.parse(out);
+  expect(report.recommendation.host).toBe('iobox');
+  expect(report.hosts).toHaveLength(5);
+  const sat = report.hosts.find((row) => row.host === 'iosatellite');
+  expect(sat.reachable).toBe(false);
+  expect(sat.reason).toMatch(/Connection refused/);
+  const log = readFileSync(`${dir}/ssh.log`, 'utf8');
+  for (const host of ['io', 'iobook', 'iobox', 'iosatellite', 'axat-vps']) expect(log).toContain(`-- ${host} `);
+  expect(log).toContain('BatchMode=yes');
+});
+
+test('CLI probes the local host without ssh and prints a human table by default', () => {
+  const dir = fixture();
+  const { code, out } = run(dir, ['--local', 'iobook']);
+  expect([0, 2]).toContain(code);
+  expect(out).toMatch(/iobook\s.*local/);
+  expect(readFileSync(`${dir}/ssh.log`, 'utf8')).not.toContain('-- iobook ');
+});
+
+test('CLI bounds a hanging probe with the timeout and keeps the other rows', () => {
+  const dir = fixture();
+  const hosts = JSON.parse(readFileSync(`${dir}/fleet.json`, 'utf8')).hosts;
+  hosts.push({ hostname: 'hang', role: 'worker' });
+  writeFileSync(`${dir}/fleet.json`, JSON.stringify({ hosts }));
+  const started = Date.now();
+  const { code, out } = run(dir, ['--json', '--local', 'none', '--timeout', '1']);
+  expect(Date.now() - started).toBeLessThan(10000);
+  expect(code).toBe(0);
+  const hang = JSON.parse(out).hosts.find((row) => row.host === 'hang');
+  expect(hang.reason).toMatch(/timed out after 1s/);
+});
+
+test('CLI exits 2 with an explanation when no eligible host has headroom', () => {
+  const dir = fixture();
+  const { code, out } = run(dir, ['--local', 'none', '--max-load', '0.1']);
+  expect(code).toBe(2);
+  expect(out).toMatch(/no eligible host has headroom/);
+});
+
+test('CLI help documents run, compile and output modes; bad input fails cleanly', () => {
+  const dir = fixture();
+  const help = run(dir, ['--help']);
+  expect(help.code).toBe(0);
+  expect(help.out).toMatch(/bun build --compile --bytecode/);
+  expect(help.out).toMatch(/--json/);
+  expect(help.out).toMatch(/1\/5\/15-minute/);
+  const bad = run(dir, ['--bogus']);
+  expect(bad.code).toBe(1);
+  expect(bad.err).toMatch(/unknown option --bogus/);
+  const missing = run(dir, ['--fleet', `${dir}/absent.json`]);
+  expect(missing.code).toBe(1);
+  expect(missing.err).toMatch(/absent\.json/);
+});
+
+test('the documented bytecode compile yields a standalone executable running the same CLI', () => {
+  const dir = fixture();
+  const build = Bun.spawnSync(
+    [BUN_BIN, 'build', '--compile', '--bytecode', '--target=bun-linux-x64', CLI, '--outfile', `${dir}/axnet-load`],
+    { stdout: 'pipe', stderr: 'pipe', timeout: 60000 },
+  );
+  expect(build.exitCode, build.stderr.toString()).toBe(0);
+  const help = run(dir, ['--help'], [`${dir}/axnet-load`]);
+  expect(help.code).toBe(0);
+  expect(help.out).toMatch(/^Usage: axnet-load/);
+  const { code, out } = run(dir, ['--json', '--local', 'none'], [`${dir}/axnet-load`]);
+  expect(code).toBe(0);
+  expect(JSON.parse(out).recommendation.host).toBe('iobox');
+}, 90000);
