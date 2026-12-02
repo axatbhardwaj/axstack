@@ -58,11 +58,14 @@ printf '%s\n' "$STATUS" > "$EVIDENCE/ooda-guidance-exit.txt"
 test "$STATUS" -eq 0
 ```
 
-The checks cover each guard in `skills/axstack/references/ooda.md` with
-removal, inversion, appended-conflict and equivalent-wording probes. They also
-check the exact hook after Ready work in the 10 target phases, the absence of
-OODA links elsewhere, and the prose budget. These are static instruction checks
-only. Live driver adherence requires separate run evidence.
+`ooda.test.js` runs removal, inversion and equivalent-wording probes on each
+clause of `skills/axstack/references/ooda.md`. It also rejects a listed set of
+appended and in-place conflicts, one or more per guard, by lexical matching;
+unlisted phrasings can pass. In each of the 10 target phases it checks the exact
+hook after Ready work and accepts no other sentence that names OODA. It checks
+the Watch head re-read and peer-wake report boundary, the absence of OODA links
+elsewhere, and the prose budget. These are static instruction checks only. Live
+driver adherence requires separate run evidence.
 
 ## Native T3 workflow policy
 
