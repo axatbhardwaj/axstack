@@ -44,7 +44,7 @@ const limits = { maxLoad: 0.8, minMemGib: 2 };
 
 test('probe output parses kernel load averages, CPU count and MemAvailable, ignoring shell noise', () => {
   const parsed = parseProbe(`Welcome to fish\n${probeOutput({ load: [1.5, 2.25, 3], cpus: 6, availKb: 2048 })}\n`);
-  expect(parsed).toEqual({ cpus: 6, load: [1.5, 2.25, 3], memTotalBytes: 16 * GIB, memAvailableBytes: 2048 * 1024 });
+  expect(parsed).toEqual({ cpus: 6, load: [1.5, 2.25, 3], memTotalBytes: 16 * GIB, memAvailableBytes: 2048 * 1024, diskIops: null, ioPsi: null });
   expect(() => parseProbe(probeOutput().replace(/MemAvailable.*\n/, ''))).toThrow(/MemAvailable/);
   expect(() => parseProbe('MemTotal: 1 kB\n4')).toThrow(/loadavg/);
 });
@@ -64,7 +64,9 @@ test('the probe command is read-only, fish and POSIX sh portable, and parses on 
 
 test('ssh arguments are bounded, non-interactive and reject option-shaped host names', () => {
   const args = sshArgs('iobox', 5);
-  expect(args).toEqual(expect.arrayContaining(['-n', '-T', '-o', 'BatchMode=yes', 'ConnectTimeout=5']));
+  const optionPairs = args.flatMap((arg, i) => (arg === '-o' ? [args[i + 1]] : []));
+  expect(args).toEqual(expect.arrayContaining(['-n', '-T']));
+  expect(optionPairs).toEqual(expect.arrayContaining(['BatchMode=yes', 'StrictHostKeyChecking=yes', 'UpdateHostKeys=no', 'ConnectTimeout=5']));
   expect(args.slice(-3)).toEqual(['--', 'iobox', PROBE_COMMAND]);
   expect(args.join(' ')).not.toMatch(/StrictHostKeyChecking=no|ForwardAgent=yes/);
   for (const bad of ['-oProxyCommand=touch x', 'io box', 'iobox;id', '', 'a'.repeat(70)]) {
@@ -265,11 +267,116 @@ test('missing ssh leaves remote rows unavailable and preserves the local measure
   created.push(onlyLocal);
   for (const name of ['sh', 'cat', 'nproc']) symlinkSync(Bun.which(name), `${onlyLocal}/${name}`);
   const result = Bun.spawnSync([BUN_BIN, CLI, '--fleet', `${dir}/fleet.json`, '--routing', `${dir}/routing.json`,
-    '--local', 'iobox', '--max-load', '10000', '--min-mem-gib', '0.001', '--json'], {
+    '--local', 'iobox', '--max-load', '10000', '--min-mem-gib', '0.001', '--max-iops', '1000000', '--max-io-psi', '100', '--json'], {
     env: { ...process.env, PATH: onlyLocal }, stdout: 'pipe', stderr: 'pipe',
   });
   expect(result.exitCode).toBe(0);
   const report = JSON.parse(result.stdout.toString());
   expect(report.recommendation.host).toBe('iobox');
   expect(report.hosts.filter(row => !row.reachable)).toHaveLength(4);
+});
+
+test('exact decimal pressure equality passes cutoff and tie-breaks by available memory', () => {
+  const exactParsed = parseProbe(
+    '2.74 3.70 3.60 2/345 6789\nMemTotal: 16777216 kB\nMemAvailable: 4194304 kB\n4\n',
+  );
+  const atCutoff = rankHosts({
+    manifest,
+    pool: ['iobox'],
+    samples: { iobox: { ok: true, probe: 'ssh', ...exactParsed } },
+    ...limits,
+  });
+  expect(atCutoff.recommendation?.host).toBe('iobox');
+  expect(atCutoff.hosts[0].pressure).toBe(0.8);
+  expect(atCutoff.hosts[0].headroom).toBe(true);
+
+  const eightGibParsed = parseProbe(
+    '2.74 3.70 3.60 2/345 6789\nMemTotal: 16777216 kB\nMemAvailable: 8388608 kB\n4\n',
+  );
+  const tieParsed = parseProbe(
+    '3.20 3.20 3.20 2/345 6789\nMemTotal: 16777216 kB\nMemAvailable: 4194304 kB\n4\n',
+  );
+  const tieBreak = rankHosts({
+    manifest,
+    pool: ['iobox', 'iosatellite'],
+    samples: {
+      iobox: { ok: true, probe: 'ssh', ...eightGibParsed },
+      iosatellite: { ok: true, probe: 'ssh', ...tieParsed },
+    },
+    maxLoad: 1,
+    minMemGib: 2,
+  });
+  expect(tieBreak.recommendation?.host).toBe('iobox');
+  expect(tieBreak.hosts[0].pressure).toBe(0.8);
+  expect(tieBreak.hosts[1].pressure).toBe(0.8);
+});
+
+test('disk IOPS and I/O stall PSI penalize ranking and enforce headroom cutoffs', () => {
+  const highIopsProbe = parseProbe([
+    '0.20 0.20 0.20 1/100 1234',
+    'MemTotal: 16777216 kB',
+    'MemAvailable: 12582912 kB',
+    '8',
+    '---IO---',
+    'some avg10=12.00 avg60=10.00 avg300=8.00 total=100',
+    'full avg10=10.00 avg60=8.00 avg300=6.00 total=80',
+    '---DISK1---',
+    '1000.00 500.00',
+    ' 254       0 vda 1000 0 0 0 2000 0 0 0 0 0 0',
+    ' 254       1 vda1 1000 0 0 0 2000 0 0 0 0 0 0',
+    '---DISK2---',
+    '1000.50 500.50',
+    ' 254       0 vda 1300 0 0 0 2450 0 0 0 0 0 0',
+    ' 254       1 vda1 1300 0 0 0 2450 0 0 0 0 0 0',
+  ].join('\n'));
+  expect(highIopsProbe.diskIops).toBe(1500);
+  expect(highIopsProbe.ioPsi).toEqual([10, 8, 6]);
+
+  const quietProbe = parseProbe([
+    '0.80 0.80 0.80 1/100 1234',
+    'MemTotal: 16777216 kB',
+    'MemAvailable: 8388608 kB',
+    '8',
+    '---IO---',
+    'some avg10=0.00 avg60=0.00 avg300=0.00 total=0',
+    'full avg10=0.00 avg60=0.00 avg300=0.00 total=0',
+    '---DISK1---',
+    '1000.00 500.00',
+    ' 254       0 vda 1000 0 0 0 2000 0 0 0 0 0 0',
+    '---DISK2---',
+    '1000.50 500.50',
+    ' 254       0 vda 1005 0 0 0 2005 0 0 0 0 0 0',
+  ].join('\n'));
+  expect(quietProbe.diskIops).toBe(20);
+
+  const ranked = rankHosts({
+    manifest,
+    pool: ['iobox', 'iosatellite'],
+    samples: {
+      iobox: { ok: true, probe: 'ssh', ...highIopsProbe },
+      iosatellite: { ok: true, probe: 'ssh', ...quietProbe },
+    },
+    ...limits,
+  });
+  expect(ranked.recommendation?.host).toBe('iosatellite');
+
+  const overIops = rankHosts({
+    manifest,
+    pool: ['iobox'],
+    samples: { iobox: { ok: true, probe: 'ssh', ...highIopsProbe } },
+    ...limits,
+    maxIops: 1000,
+  });
+  expect(overIops.recommendation).toBeNull();
+  expect(overIops.hosts[0].reason).toMatch(/disk 1500 IOPS > 1000/);
+
+  const overPsi = rankHosts({
+    manifest,
+    pool: ['iobox'],
+    samples: { iobox: { ok: true, probe: 'ssh', ...highIopsProbe } },
+    ...limits,
+    maxIoPsi: 5,
+  });
+  expect(overPsi.recommendation).toBeNull();
+  expect(overPsi.hosts[0].reason).toMatch(/io stall 8\.6% > 5%/);
 });
