@@ -4,7 +4,7 @@ import { join } from '../../src/posixpath.js';
 import { locateInstructionBlock, renderInstructionBlock } from '../../src/instructions.js';
 import { checkRule, requires, prohibits } from '../workflows/prose-contract.js';
 import { intakeFixture, NOW } from '../workflows/fleet-route-intake-fixture.js';
-import { makeTempRoot, runCli, writeFixtureBundle } from './helpers.js';
+import { makeTempRoot, runCli } from './helpers.js';
 
 const routingRules = [
   [/before/i, /new.task intake/i, /first.*dispatch/i,
