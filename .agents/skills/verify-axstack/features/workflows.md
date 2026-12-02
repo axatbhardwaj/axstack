@@ -43,6 +43,27 @@ follow-ups, coverage gaps, and private-read, posting and recovery limits.
 The existing fixture CLI continues to consume saved observations. No live
 chat, scheduling or cross-host execution is part of this drive.
 
+## OODA loop guidance
+
+After Launch and Doctor, run the OODA contracts with the coupled budget,
+ready-work and discovery checks:
+
+```bash
+doctor > "$EVIDENCE/ooda-doctor.log" 2>&1
+STATUS=0
+bun run test tests/workflows/ooda.test.js tests/workflows/prose-size.test.js \
+  tests/workflows/parallel-first-phases.test.js tests/workflows/bundle-discovery.test.js \
+  > "$EVIDENCE/ooda-guidance.log" 2>&1 || STATUS=$?
+printf '%s\n' "$STATUS" > "$EVIDENCE/ooda-guidance-exit.txt"
+test "$STATUS" -eq 0
+```
+
+The checks cover each guard in `skills/axstack/references/ooda.md` with
+removal, inversion, appended-conflict and equivalent-wording probes. They also
+check the exact hook after Ready work in the 10 target phases, the absence of
+OODA links elsewhere, and the prose budget. These are static instruction checks
+only. Live driver adherence requires separate run evidence.
+
 ## Native T3 workflow policy
 
 After Launch and Doctor, run `bun run test tests/workflows/t3-workflow-policy.test.js
