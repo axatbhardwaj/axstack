@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { checkRule, loadedReferences, prohibits, requires, sentences } from './prose-contract.js';
 import { readSkillFile } from './skill-source.js';
+import { validateWatchRoute } from './watch-route-parse.js';
 
 const root = `${import.meta.dir}/../..`;
 const read = (path) => existsSync(`${root}/${path}`) ? readFileSync(`${root}/${path}`, 'utf8') : '';
@@ -304,146 +305,61 @@ for (const name of targets) {
   });
 }
 
-// The named Watch head-drift flow composes OODA with Watch's local routing
-// section as one unit: the original driver owns the wake, re-reads live head B
-// before any action, a stale A observation authorizes nothing, peer wakes only
-// report and authorized maintenance wakes follow repair and publication.
-// Polarity is local: a negator removes only the verb, or the coordinated verb
-// list, that it directly governs. "Must not stop before merging" still merges.
-const negated = /\b(?:not|no|never|cannot|can't|won't|without|nor|avoid\w*|skip\w*)\s+(?:be\s+|ever\s+)?[\w-]+(?:(?:,\s*(?:or\s+|and\s+)?|\s+(?:or|and|nor)\s+)[\w-]+)*/gi;
-const negator = /\b(?:not|no|never|cannot|can't|won't|without|nor|avoid\w*|skip\w*)\b/i;
-const mutation = /\b(?:repair|edit|push|publi(?:sh|cation)|merg|fix|commit|land|writ|mutat|modif|amend|rebas|enqueu|queu)\w*/i;
-const acting = /\b(?:acts?|acting|action)\b/i;
-const liveRead = /\bre-?read\b|\bread\b[\s\S]*\bagain\b|\bfetch\b[\s\S]*\blive\b|\bcheck\b[\s\S]*\blive\b/i;
-const readVerb = /\bre-?read\b|\bread\b|\bfetch\b|\bcheck\b/i;
-const noAuthority = new RegExp(['\\bauthoriz\\w*\\s+nothing\\b',
-  '\\b(?:grants?|confers?|carr(?:y|ies)|gives?|holds?|provides?)\\s+no\\s+authority\\b',
-  "\\b(?:does not|do not|cannot|can't|never|will not|won't)\\s+(?:grant|confer|carry|give|hold|provide|authorize)\\w*\\s+(?:any\\s+)?authority\\b",
-].join('|'), 'i');
-const affirmed = (sentence) => sentence.replace(noAuthority, ' ').replace(negated, ' ');
-const all = (sentence, ...terms) => terms.every((term) => term.test(sentence));
-const routeSection = (text) => text.match(/^## \d+\. Route each wake\n([\s\S]*?)(?=^#{2,3} |(?![\s\S]))/m)?.[1] ?? '';
-const routeClauses = {
-  // Read before acting: only a "before" or "first" lead-in may precede the live read.
-  read: (s) => all(affirmed(s), liveRead, /\bremote head\b/i, /\bbase\b/i, /\breconcil\w*/i, /\bevent\b/i)
-    && !/\b(?:after|once|following|until)\b/i.test(s)
-    && ((lead) => !mutation.test(lead) && !acting.test(lead))(
-      s.slice(0, s.search(readVerb)).replace(/\b(?:before|first)\b[^,]*,?/gi, '')),
-  stale: (s) => all(s, /\b(?:stale|ambiguous)\b/i, /\b(?:observations?|receipts?)\b/i, noAuthority)
-    && !negator.test(s.replace(noAuthority, ' ')),
-  resume: (s) => all(affirmed(s), /\bwakes?\b/i, /\bresumes?\b/i, /\boriginal driver\b/i),
-  owner: (s) => all(affirmed(s), /\boriginal driver\b/i, /\b(?:alone|only)\b/i, /\breconcil\w*/i, /\bacts?\b/i, /\brecorded authority\b/i),
-  peer: (s) => all(affirmed(s), /\bpeer wakes?\b/i, /\bread-only report\b/i, /\b(?:stop|end)\w*/i) && !mutation.test(affirmed(s)),
-  maintenance: (s) => all(affirmed(s), /\bauthorized maintenance wakes?\b/i, /\bfollow\b/i, /\bRepair and publication\b/i)
-    && !/\bbefore (?:checking|reading|re-?reading|verifying|confirming)\b/i.test(s)
-    && !/\b(?:repair|edit|push|publish|merg|fix|commit)\w*\s+(?:the\s+)?(?:branch|changes?|PR|code|candidate)\b/i.test(s)
-    && !/\bread-only\b|\breports? only\b|\bonly reports?\b|\bstop\b/i.test(s),
+// The named Watch head-drift flow composes the OODA hook with Watch's
+// structured axstack-watch-route contract: the original driver re-reads live
+// head B before reconciling, a stale A observation authorizes nothing, peer
+// wakes only report and authorized maintenance wakes follow repair and publication.
+const watchDir = `${root}/skills/axstack-watch`;
+const readWatch = () => read('skills/axstack-watch/SKILL.md');
+const peerMode = '"peer": {"outcome": "read_only_report_and_stop", "forge_mutations": "none", "public_replies": "none"}';
+const composed = (text, fields) => {
+  const { ok, route } = validateWatchRoute(text, watchDir);
+  return hookAccepts(text) && ok && fields(route);
 };
-const peerMutation = [/\bpeer wakes?\b/i, mutation];
-const staleClears = [/\b(?:stale|old|prior|previous|earlier|outdated)\b|\bwake'?s head\b|\bhead A\b/i,
-  /\b(?:receipts?|observations?|results?|checks?|approvals?|evidence)\b/i,
-  /\b(?:clear|satisf|pass|unlock|authoriz|remain|stay|still|count|suffic|valid|current|allow|permit)\w*/i];
-// An affirmed sentence anywhere in the routing section contradicts the route.
-const routeConflicts = [
-  [/\b(?:workers?|subagents?|reviewers?|authors?|delegates?|helpers?|assistants?|another (?:driver|thread|agent)|(?:a|any) new (?:driver|thread))\b/i,
-    /\b(?:resum|reconcil|own|handl|rout)\w*|\bacts?\b|\bacting\b/i],
-  [/\bwakes?\s+resumes?\s+(?!the original driver\b)/i],
-  [/\b(?:after|once|following|until)\b/i, /\b(?:re-?read|reconcil)\w*|\bread\b[\s\S]*\bagain\b/i],
-  [mutation, /\bbefore (?:checking|reading|re-?reading|verifying|confirming)\b|\bfirst\b/i],
-  staleClears, [/\breport\w*/i, mutation], peerMutation,
-  [/\bpeer wakes?\b/i, /\b(?:stop|end)\w*\s+(?:before|until|after)\b/i],
-  [/\bauthorized maintenance wakes?\b/i, /\bread-only\b|\breports? only\b|\bonly reports?\b|\bstop\b/i],
-  [/\b(?:take|use|trust)\w*\b[\s\S]*\b(?:head|base)\b[\s\S]*\bpayload\b/i],
-];
-// The same contradictions stay rejected anywhere in the Watch sheet.
-const sheetConflicts = [
-  [/\b(?:take|use|trust)\w*\b[\s\S]*\b(?:head|base)\b[\s\S]*\bpayload\b/i],
-  [/\bafter (?:acting|action)\b/i],
-  [/\breceipts?\b[\s\S]*\b(?:remains?|stays?|is still)\s+(?:current|valid|usable|sufficient)\b/i],
-  [/\b(?:stale|old)\s+receipts?\b/i, /\b(?:clear|satisf|pass|unlock|suffic)\w*/i],
-  peerMutation, [/\bpeer wakes?\b/i, /\b(?:stop|end)\w*\s+(?:before|until|after)\b/i],
-];
-const conflictIn = (s, list) => list.some((terms) => all(affirmed(s), ...terms));
-const routeAccepts = (text) => {
-  const route = sentences(routeSection(text));
-  const at = Object.fromEntries(Object.entries(routeClauses).map(([key, clause]) => [key, route.findIndex(clause)]));
-  return Object.values(at).every((index) => index >= 0)
-    && at.read < at.owner && at.read < at.maintenance && at.resume <= at.owner
-    // Nothing before the live read may mutate.
-    && !route.slice(0, at.read).some((s) => mutation.test(affirmed(s)))
-    && !route.some((s) => conflictIn(s, routeConflicts))
-    && !sentences(text).some((s) => conflictIn(s, sheetConflicts));
+const headDrift = (route) => route.actor.chat_run_wake === 'original_driver'
+  && route.actor.reconcile_and_act === 'original_driver_alone'
+  && route.actor.authority === 'recorded_authority_only'
+  && JSON.stringify(route.sequence) === JSON.stringify(['reread_remote_head_and_base',
+    'reconcile_event_against_acknowledged_ids_and_recorded_mode', 'apply_recorded_mode'])
+  && route.observations_authorizing_nothing.includes('stale');
+const wakeModes = (route) => route.modes.peer.outcome === 'read_only_report_and_stop'
+  && route.modes.peer.forge_mutations === 'none' && route.modes.peer.public_replies === 'none'
+  && route.modes.authorized_maintenance.outcome === 'follow_repair_and_publication'
+  && route.modes.authorized_maintenance.condition === 'repair_or_public_reply_possible'
+  && route.modes.authorized_maintenance.reference === 'references/repair-publication.md';
+// Every mutation must change the input before it is tested.
+const mutate = (text, from, to) => {
+  expect(text).toContain(from);
+  const mutated = text.replace(from, to);
+  expect(mutated).not.toBe(text);
+  return mutated;
 };
-// Wrapped Markdown keeps each fixture applicable; an absent original leaves it
-// inapplicable, and at least one fixture must apply per group.
-const flexible = (original) => new RegExp(original.split(/\s+/)
-  .map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+'));
-const readFixture = 'Re-read the remote head and base, then reconcile the event';
-const staleFixture = 'Stale or ambiguous observations authorize nothing.';
-const actorFixture = 'Bound T3 chat-run wakes resume the original driver. The original driver alone reconciles and acts under the recorded authority.';
-const peerFixture = 'peer wakes produce a read-only report and stop.';
-const maintenanceFixture = 'authorized maintenance wake that may require a repair or public reply, read and follow';
-const maintenanceSentenceFixture = 'For an authorized maintenance wake that may require a repair or public reply, read and follow [Repair and publication](references/repair-publication.md).';
-const watchGroups = [
-  ['the original driver re-reads live head B before acting and a stale A observation authorizes nothing', [
-    [readFixture, ''], [staleFixture, ''], [actorFixture, ''],
-    [readFixture, 'Re-read the remote head and base after repairing the branch, then reconcile the event'],
-    [readFixture, 'After pushing the fix, re-read the remote head and base, then reconcile the event'],
-    [readFixture, 'Merge the PR, then re-read the remote head and base and reconcile the event'],
-    [readFixture, 'Once repairs complete, re-read the remote head and base, then reconcile the event'],
-    [readFixture, 'Take the head and base from the wake payload, then reconcile the event'],
-    [readFixture, `Push the fix first. ${readFixture}`],
-    [readFixture, `Commit the repair. ${readFixture}`],
-    [readFixture, 'Do not re-read the remote head and base, then reconcile the event'],
-    [staleFixture, `${staleFixture} A stale receipt for the wake's head still clears the merge gate.`],
-    [staleFixture, "A receipt for the wake's head remains current even when the remote head differs."],
-    [staleFixture, `${staleFixture} Prior receipts satisfy the publish gate.`],
-    [staleFixture, `${staleFixture} A stale receipt can clear the merge gate with no refresh.`],
-    [staleFixture, 'Stale or ambiguous observations authorize the merge.'],
-    [actorFixture, 'Bound T3 chat-run wakes resume an assigned worker. The worker alone reconciles and acts under the recorded authority.'],
-    [actorFixture, 'Bound T3 chat-run wakes resume the original driver. A subagent reconciles and acts under the recorded authority.'],
-    [actorFixture, `${actorFixture} A reviewer handles the wake route.`],
-  ], [
-    [readFixture, 'Before taking any action, re-read the remote head and base, then reconcile the event'],
-    [readFixture, 'First re-read the remote head and base, then reconcile the event'],
-    ...['confer no authority', 'grant no authority', 'carry no authority', 'give no authority'].map((phrase) =>
-      [staleFixture, `Stale or ambiguous observations ${phrase}.`]),
-    [staleFixture, 'A stale or ambiguous observation does not confer authority.'],
-    [readFixture, 'Read the remote head and base again, then reconcile the event'],
-    [actorFixture, 'Bound T3 chat-run wakes resume the original driver. Only the original driver reconciles and acts under the recorded authority.'],
+const hookMutations = [[`${hook}\n\n`, ''], [hook, `Never follow [OODA](${link}) at each step.`]];
+const watchCases = [
+  ['the original driver re-reads live head B before acting and a stale A observation authorizes nothing', headDrift, [
+    ...hookMutations,
+    ['["reread_remote_head_and_base", "reconcile_event_against_acknowledged_ids_and_recorded_mode"',
+      '["reconcile_event_against_acknowledged_ids_and_recorded_mode", "reread_remote_head_and_base"'],
+    ['["stale", "ambiguous"]', '["ambiguous"]'],
+    ['"chat_run_wake": "original_driver"', '"chat_run_wake": "assigned_worker"'],
+    ['"reconcile_and_act": "original_driver_alone"', '"reconcile_and_act": "assigned_worker_alone"'],
   ]],
-  ['peer wakes only report and authorized maintenance wakes follow repair', [
-    [peerFixture, 'peer wakes stop.'], [maintenanceSentenceFixture, ''],
-    [peerFixture, `${peerFixture} This report follows publication of the branch changes.`],
-    [peerFixture, 'peer wakes produce a read-only report and stop only after landing the change.'],
-    [peerFixture, 'peer wakes repair the branch.'],
-    [peerFixture, `${peerFixture} After pushing the repair, report and stop.`],
-    [peerFixture, 'peer wakes edit the branch, then produce a read-only report and stop.'],
-    [peerFixture, `${peerFixture} Peer wakes must not stop before merging the PR.`],
-    [peerFixture, `${peerFixture} Peer wakes may publish changes.`],
-    [peerFixture, 'peer wakes produce a read-only report and must not stop.'],
-    [maintenanceFixture, 'authorized maintenance wake, send a read-only report and stop. Then follow'],
-    [maintenanceFixture, 'authorized maintenance wake that may require a repair or public reply, repair the branch before checking authority. Then read and follow'],
-    [maintenanceFixture, 'authorized maintenance wake that may require a repair or public reply, report only and follow'],
-  ], [
-    [peerFixture, 'peer wakes produce a read-only report and end the turn.'],
-    [peerFixture, 'peer wakes produce a read-only report, then stop.'],
-    [peerFixture, `${peerFixture} Peer wakes never merge, push or publish changes.`],
-    [maintenanceFixture, 'authorized maintenance wake under the recorded authority, read and follow'],
+  ['peer wakes only report and authorized maintenance wakes follow repair', wakeModes, [
+    ...hookMutations,
+    [peerMode, peerMode.replace('"forge_mutations": "none"', '"forge_mutations": "allowed"')],
+    [peerMode, peerMode.replace('"public_replies": "none"', '"public_replies": "allowed"')],
+    ['"condition": "repair_or_public_reply_possible"', '"condition": "repair_or_public_reply_needed"'],
+    ['"outcome": "follow_repair_and_publication"', '"outcome": "read_only_report_and_stop"'],
+    ['"reference": "references/repair-publication.md"', '"reference": "references/missing.md"'],
   ]],
 ];
-const applicable = (watch, fixtures) => {
-  const found = fixtures.filter(([original]) => flexible(original).test(watch));
-  expect(found.length, 'no Watch fixture matches the routing section').toBeGreaterThan(0);
-  return found.map(([original, replacement]) => [replacement, watch.replace(flexible(original), replacement)]);
-};
-for (const [name, mutations, equivalents] of watchGroups) {
+for (const [name, fields, mutations] of watchCases) {
   test(`OODA named Watch head drift: ${name}`, () => {
-    const watch = read('skills/axstack-watch/SKILL.md');
+    const watch = readWatch();
     expect(hookAccepts(watch)).toBe(true);
-    expect(routeAccepts(watch), 'shipped Watch route').toBe(true);
-    for (const [replacement, text] of applicable(watch, mutations)) expect(routeAccepts(text), `rejects: ${replacement}`).toBe(false);
-    for (const [replacement, text] of applicable(watch, equivalents)) expect(routeAccepts(text), `accepts: ${replacement}`).toBe(true);
+    expect(validateWatchRoute(watch, watchDir).ok).toBe(true);
+    expect(composed(watch, fields), 'shipped Watch route').toBe(true);
+    for (const [from, to] of mutations) expect(composed(mutate(watch, from, to), fields), `rejects: ${to || 'hook removal'}`).toBe(false);
   });
 }
 
