@@ -8,6 +8,8 @@ description: When an approved capability needs executable tasks, use axstack-tic
 Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work). Workers keep their assigned
 scope and never dispatch.
 
+Follow [OODA](../axstack/references/ooda.md) at each step.
+
 For authorized delivery runs, follow [Autopilot](../axstack/references/autopilot.md).
 
 On driver entry, sweep under [Workspace hygiene](../axstack/references/workspace-hygiene.md); dispatched workers do not sweep.

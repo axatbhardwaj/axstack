@@ -8,6 +8,8 @@ description: When exploring or planning engineering work, use axstack-align to s
 Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work). Workers keep their assigned
 scope and never dispatch.
 
+Follow [OODA](../axstack/references/ooda.md) at each step.
+
 For authorized delivery runs, follow [Autopilot](../axstack/references/autopilot.md).
 
 Before repository binding, report-only Align advice uses workflow align in
