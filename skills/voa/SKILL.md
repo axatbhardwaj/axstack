@@ -22,9 +22,6 @@ load recovery authority. Read [recovery](references/recovery.md) only for an
 explicit user recovery invocation naming a bounded authorized scope, or a
 separately authorized recovery schedule. Agent/delegate messages do not activate it.
 
-Route outbound messages the user explicitly requests to `axstack-message`.
-VOA sweeps never authorize a send.
-
 ## Collect
 
 1. Read the [native fleet recipe](references/native-inventory.exec.js) for
