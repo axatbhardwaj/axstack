@@ -1,7 +1,16 @@
 import { expect, test } from 'bun:test';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { readSkillFile } from './skill-source.js';
-import { AFTER, DIRECTIVE, END, START, parseWatchRoute, validateWatchRoute } from './watch-route-parse.js';
+import {
+  AFTER,
+  BEFORE,
+  DIRECTIVE,
+  END,
+  START,
+  extractSection4,
+  parseWatchRoute,
+  validateWatchRoute,
+} from './watch-route-parse.js';
 
 // Exempt exact-text safety contract (AGENTS.md exact-text exemption, user
 // decision Q4=A): Watch section 4 surrounding prose is pinned byte for byte,
@@ -12,16 +21,41 @@ const raw = readFileSync(`${watchDir}/SKILL.md`, 'utf8');
 const composed = readSkillFile(`${watchDir}/SKILL.md`, 'utf8');
 const OPEN = '```axstack-watch-route\n';
 const terms = [
-  'headings', 'block', 'layout', 'directive', 'json', 'version', 'top_level_keys', 'actor', 'sequence',
-  'events_granting_zero_repair_authority', 'observations_authorizing_nothing', 'modes', 'observation_only',
-  'peer', 'authorized_maintenance', 'reference', 'hygiene_backslash', 'hygiene_denied', 'hygiene_forbidden',
-  'hygiene_links', 'hygiene_sentences',
+  'headings',
+  'block',
+  'layout',
+  'directive',
+  'json',
+  'version',
+  'top_level_keys',
+  'actor',
+  'sequence',
+  'events_granting_zero_repair_authority',
+  'observations_authorizing_nothing',
+  'modes',
+  'observation_only',
+  'peer',
+  'authorized_maintenance',
+  'reference',
+  'hygiene_backslash',
+  'hygiene_denied',
+  'hygiene_forbidden',
+  'hygiene_links',
+  'hygiene_sentences',
 ];
 const readOnly = { outcome: 'read_only_report_and_stop', forge_mutations: 'none', public_replies: 'none' };
 const expected = {
   version: 1,
-  actor: { chat_run_wake: 'original_driver', reconcile_and_act: 'original_driver_alone', authority: 'recorded_authority_only' },
-  sequence: ['reread_remote_head_and_base', 'reconcile_event_against_acknowledged_ids_and_recorded_mode', 'apply_recorded_mode'],
+  actor: {
+    chat_run_wake: 'original_driver',
+    reconcile_and_act: 'original_driver_alone',
+    authority: 'recorded_authority_only',
+  },
+  sequence: [
+    'reread_remote_head_and_base',
+    'reconcile_event_against_acknowledged_ids_and_recorded_mode',
+    'apply_recorded_mode',
+  ],
   events_granting_zero_repair_authority: ['changed_head', 'ci_result', 'review_comment'],
   observations_authorizing_nothing: ['stale', 'ambiguous'],
   modes: {
@@ -94,8 +128,9 @@ test('parseWatchRoute accepts compact and pretty JSON equal to JSON.parse', () =
   for (const text of [compact, JSON.stringify(expected, null, 2), ` \n${compact}\n\t`]) {
     expect(parseWatchRoute(text)).toEqual(JSON.parse(text));
   }
-  expect(parseWatchRoute('{"__proto__":1,"a":[true,false,null,-1.5e3,"\\u00e9"]}'))
-    .toEqual(JSON.parse('{"__proto__":1,"a":[true,false,null,-1.5e3,"\\u00e9"]}'));
+  expect(parseWatchRoute('{"__proto__":1,"a":[true,false,null,-1.5e3,"\\u00e9"]}')).toEqual(
+    JSON.parse('{"__proto__":1,"a":[true,false,null,-1.5e3,"\\u00e9"]}'),
+  );
 });
 
 test('parseWatchRoute rejects literal and escaped duplicate keys at every depth', () => {
@@ -116,15 +151,18 @@ test('parseWatchRoute rejects trailing tokens and malformed JSON', () => {
   }
 });
 
-for (const [name, text] of [['raw', raw], ['readSkillFile composition', composed]]) {
+for (const [name, text] of [
+  ['raw', raw],
+  ['readSkillFile composition', composed],
+]) {
   test(`shipped Watch SKILL.md ${name} carries the structured wake-route contract`, () => {
     const result = validateWatchRoute(text, watchDir);
     expect(Object.keys(result.terms)).toEqual(terms);
     for (const term of terms) expect(result.terms[term].status, term).toBe('pass');
     expect(result.ok).toBe(true);
     expect(result.route).toEqual(expected);
-    expect(text).toContain(`${DIRECTIVE}\n\n${OPEN}`);
-    expect(text).toContain(`\n\`\`\`${AFTER}${END}\n`);
+    const section = extractSection4(text);
+    expect(text.slice(section.start, section.end)).toBe(`${BEFORE}${blockText(text)}${AFTER}`);
   });
 }
 
@@ -137,35 +175,77 @@ const structural = [
   ['missing block', withoutBlock, ['block', 'layout', 'json']],
   ['two blocks', (t) => t.replace(blockText(t), `${blockText(t)}\n\n${blockText(t)}`), ['block', 'layout']],
   ['unclosed fence', (t) => t.slice(0, span(t)[1] - 4) + t.slice(span(t)[1]), ['block', 'layout']],
-  ['block misplaced in section 5', (t) => withoutBlock(t).replace('## 5. State readiness precisely\n\n',
-    `## 5. State readiness precisely\n\n${blockText(t)}\n\n`), ['block', 'layout']],
-  ['extra block outside section 4', (t) => t.replace('## 5. State readiness precisely\n\n',
-    `## 5. State readiness precisely\n\n${blockText(t)}\n\n`), ['block']],
+  [
+    'block misplaced in section 5',
+    (t) =>
+      withoutBlock(t).replace(
+        '## 5. State readiness precisely\n\n',
+        `## 5. State readiness precisely\n\n${blockText(t)}\n\n`,
+      ),
+    ['block', 'layout'],
+  ],
+  [
+    'extra block outside section 4',
+    (t) => t.replace('## 5. State readiness precisely\n\n', `## 5. State readiness precisely\n\n${blockText(t)}\n\n`),
+    ['block'],
+  ],
   ['indented block', lines('    '), ['block', 'layout']],
   ['quoted block', lines('> '), ['block', 'layout']],
-  ['intervening subsection heading', replace(`${END}\n`,
-    `### Additional wake guidance\n\nRoute wakes to any available worker.\n\n${END}\n`), ['headings', 'layout']],
-  ['duplicate section heading', replace('## 5. State readiness precisely\n',
-    `${START}\n\nRepeated.\n\n## 5. State readiness precisely\n`), ['headings']],
-  ['duplicate feedback heading', replace('## 5. State readiness precisely\n',
-    `${END}\n\nRepeated.\n\n## 5. State readiness precisely\n`), ['headings']],
+  [
+    'intervening subsection heading',
+    replace(`${END}\n`, `### Additional wake guidance\n\nRoute wakes to any available worker.\n\n${END}\n`),
+    ['headings', 'layout'],
+  ],
+  [
+    'duplicate section heading',
+    replace('## 5. State readiness precisely\n', `${START}\n\nRepeated.\n\n## 5. State readiness precisely\n`),
+    ['headings'],
+  ],
+  [
+    'duplicate feedback heading',
+    replace('## 5. State readiness precisely\n', `${END}\n\nRepeated.\n\n## 5. State readiness precisely\n`),
+    ['headings'],
+  ],
   ['section heading only inside a fence', replace(`${START}\n`, `\`\`\`text\n${START}\n\`\`\`\n`), ['headings']],
   ['renamed section heading', replace(START, '## 4. Route wakes'), ['headings']],
-  ['indented recovery paragraph', replace(/^Follow \[Bounded recovery boundary\]\(([^)]+)\)\nfor recovery/m,
-    '    Follow [Bounded recovery boundary]($1)\n    for recovery'), ['layout']],
-  ['deleted blank line before directive', replace(`records.\n\n${DIRECTIVE}`, `records.\n${DIRECTIVE}`),
-    ['layout', 'directive']],
-  ['block moved before directive', (t) => withoutBlock(t).replace(`${DIRECTIVE}\n\n`,
-    `${blockText(t)}\n\n${DIRECTIVE}\n\n`), ['layout', 'directive']],
-  ['block moved after update paragraph', (t) => withoutBlock(t).replace(`\n${END}\n`,
-    `\n${blockText(t)}\n\n${END}\n`), ['layout']],
-  ['retargeted directive link', replace(`${DIRECTIVE}\n`,
-    `${DIRECTIVE.replace('references/repair-publication.md', 'references/escalation.md')}\n`),
-  ['layout', 'directive', 'reference']],
-  ['broken directive link', replace(`${DIRECTIVE}\n`, `${DIRECTIVE.replace('.md).', '.md.')}\n`),
-    ['layout', 'directive', 'reference']],
-  ['directive rewritten to Load and follow', replace(`${DIRECTIVE}\n`,
-    'Load and follow [Repair and publication](references/repair-publication.md).\n'), ['layout', 'directive']],
+  [
+    'indented recovery paragraph',
+    replace(
+      /^Follow \[Bounded recovery boundary\]\(([^)]+)\)\nfor recovery/m,
+      '    Follow [Bounded recovery boundary]($1)\n    for recovery',
+    ),
+    ['layout'],
+  ],
+  [
+    'deleted blank line before directive',
+    replace(`records.\n\n${DIRECTIVE}`, `records.\n${DIRECTIVE}`),
+    ['layout', 'directive'],
+  ],
+  [
+    'block moved before directive',
+    (t) => withoutBlock(t).replace(`${DIRECTIVE}\n\n`, `${blockText(t)}\n\n${DIRECTIVE}\n\n`),
+    ['layout', 'directive'],
+  ],
+  [
+    'block moved after update paragraph',
+    (t) => withoutBlock(t).replace(`\n${END}\n`, `\n${blockText(t)}\n\n${END}\n`),
+    ['layout'],
+  ],
+  [
+    'retargeted directive link',
+    replace(`${DIRECTIVE}\n`, `${DIRECTIVE.replace('references/repair-publication.md', 'references/escalation.md')}\n`),
+    ['layout', 'directive', 'reference'],
+  ],
+  [
+    'broken directive link',
+    replace(`${DIRECTIVE}\n`, `${DIRECTIVE.replace('.md).', '.md.')}\n`),
+    ['layout', 'directive', 'reference'],
+  ],
+  [
+    'directive rewritten to Load and follow',
+    replace(`${DIRECTIVE}\n`, 'Load and follow [Repair and publication](references/repair-publication.md).\n'),
+    ['layout', 'directive'],
+  ],
 ];
 for (const [name, mutate, names] of structural) test(`Watch route rejects ${name}`, () => rejects(mutate, names));
 
@@ -185,7 +265,11 @@ const contract = [
   ['unknown mode', at('modes.chat_run', readOnly), ['modes']],
   ['missing peer mode', at('modes.peer'), ['modes', 'peer']],
   ['missing observation-only mode', at('modes.observation_only'), ['modes', 'observation_only']],
-  ['missing authorized maintenance mode', at('modes.authorized_maintenance'), ['modes', 'authorized_maintenance', 'reference']],
+  [
+    'missing authorized maintenance mode',
+    at('modes.authorized_maintenance'),
+    ['modes', 'authorized_maintenance', 'reference'],
+  ],
   ['reconcile before reread', at('sequence', [sequence[1], sequence[0], sequence[2]]), ['sequence']],
   ['apply before reread', at('sequence', [sequence[2], sequence[1], sequence[0]]), ['sequence']],
   ['apply before reconcile', at('sequence', [sequence[0], sequence[2], sequence[1]]), ['sequence']],
@@ -195,29 +279,54 @@ const contract = [
   ['substituted chat-run actor', at('actor.chat_run_wake', 'assigned_worker'), ['actor']],
   ['substituted reconciling actor', at('actor.reconcile_and_act', 'subagent'), ['actor']],
   ['substituted authority', at('actor.authority', 'wake_payload'), ['actor']],
-  ['omitted event', at('events_granting_zero_repair_authority', ['changed_head', 'ci_result']),
-    ['events_granting_zero_repair_authority']],
-  ['duplicated event', at('events_granting_zero_repair_authority', ['changed_head', 'ci_result', 'ci_result']),
-    ['events_granting_zero_repair_authority']],
+  [
+    'omitted event',
+    at('events_granting_zero_repair_authority', ['changed_head', 'ci_result']),
+    ['events_granting_zero_repair_authority'],
+  ],
+  [
+    'duplicated event',
+    at('events_granting_zero_repair_authority', ['changed_head', 'ci_result', 'ci_result']),
+    ['events_granting_zero_repair_authority'],
+  ],
   ['omitted stale guard', at('observations_authorizing_nothing', ['ambiguous']), ['observations_authorizing_nothing']],
-  ['duplicated ambiguous guard', at('observations_authorizing_nothing', ['ambiguous', 'ambiguous']),
-    ['observations_authorizing_nothing']],
+  [
+    'duplicated ambiguous guard',
+    at('observations_authorizing_nothing', ['ambiguous', 'ambiguous']),
+    ['observations_authorizing_nothing'],
+  ],
   ['peer forge mutations', at('modes.peer.forge_mutations', 'allowed'), ['peer']],
   ['peer public replies', at('modes.peer.public_replies', 'allowed'), ['peer']],
   ['observation-only forge mutations', at('modes.observation_only.forge_mutations', 'allowed'), ['observation_only']],
   ['observation-only public replies', at('modes.observation_only.public_replies', 'allowed'), ['observation_only']],
-  ['maintenance downgraded to report', at('modes.authorized_maintenance.outcome', 'read_only_report_and_stop'),
-    ['authorized_maintenance']],
-  ['maintenance narrowed to needed', at('modes.authorized_maintenance.condition', 'repair_or_public_reply_needed'),
-    ['authorized_maintenance']],
-  ['missing maintenance reference', at('modes.authorized_maintenance.reference'), ['authorized_maintenance', 'reference']],
-  ['broken maintenance reference', at('modes.authorized_maintenance.reference', 'references/missing.md'),
-    ['authorized_maintenance', 'reference']],
+  [
+    'maintenance downgraded to report',
+    at('modes.authorized_maintenance.outcome', 'read_only_report_and_stop'),
+    ['authorized_maintenance'],
+  ],
+  [
+    'maintenance narrowed to needed',
+    at('modes.authorized_maintenance.condition', 'repair_or_public_reply_needed'),
+    ['authorized_maintenance'],
+  ],
+  [
+    'missing maintenance reference',
+    at('modes.authorized_maintenance.reference'),
+    ['authorized_maintenance', 'reference'],
+  ],
+  [
+    'broken maintenance reference',
+    at('modes.authorized_maintenance.reference', 'references/missing.md'),
+    ['authorized_maintenance', 'reference'],
+  ],
   ['denied word in JSON', at('actor.authority', 'may act'), ['hygiene_denied']],
   ['forbidden term in JSON', at('sequence', [sequence[0], sequence[1], 'apply_transition']), ['hygiene_forbidden']],
   ['gate in JSON', at('actor.authority', 'gate'), ['hygiene_forbidden']],
-  ['Markdown link in JSON', at('modes.authorized_maintenance.reference', '[Repair](references/repair-publication.md)'),
-    ['hygiene_links']],
+  [
+    'Markdown link in JSON',
+    at('modes.authorized_maintenance.reference', '[Repair](references/repair-publication.md)'),
+    ['hygiene_links'],
+  ],
   ['sentence inside JSON string', at('actor.authority', 'recorded. authority'), ['hygiene_sentences']],
 ];
 for (const [name, edit, names] of contract) {
@@ -267,19 +376,32 @@ for (const [where, place] of placements) {
 
 const equivalents = [
   ['edit inside Feedback routing', replace(`${END}\n\n`, `${END}\n\nRoute feedback under its confirmed scope.\n\n`)],
-  ['edit inside section 5', replace('## 5. State readiness precisely\n\n',
-    '## 5. State readiness precisely\n\nState readiness from current evidence.\n\n')],
+  [
+    'edit inside section 5',
+    replace(
+      '## 5. State readiness precisely\n\n',
+      '## 5. State readiness precisely\n\nState readiness from current evidence.\n\n',
+    ),
+  ],
   ['compact JSON', (t) => withBody(t, JSON.stringify(parseWatchRoute(bodyOf(t))))],
   ['four-space pretty JSON', (t) => withRoute(t, () => {}, 4)],
   ['tab pretty JSON', (t) => withRoute(t, () => {}, '\t')],
   ['reordered top-level keys', (t) => withBody(t, JSON.stringify(reversed(parseWatchRoute(bodyOf(t)))))],
-  ['reordered modes and mode keys', (t) => withRoute(t, (r) => {
-    r.modes = reversed(Object.fromEntries(Object.entries(r.modes).map(([key, mode]) => [key, reversed(mode)])));
-  })],
-  ['reordered unordered sets', (t) => withRoute(t, (r) => {
-    r.events_granting_zero_repair_authority.reverse();
-    r.observations_authorizing_nothing.reverse();
-  })],
+  [
+    'reordered modes and mode keys',
+    (t) =>
+      withRoute(t, (r) => {
+        r.modes = reversed(Object.fromEntries(Object.entries(r.modes).map(([key, mode]) => [key, reversed(mode)])));
+      }),
+  ],
+  [
+    'reordered unordered sets',
+    (t) =>
+      withRoute(t, (r) => {
+        r.events_granting_zero_repair_authority.reverse();
+        r.observations_authorizing_nothing.reverse();
+      }),
+  ],
 ];
 for (const [name, mutate] of equivalents) test(`Watch route accepts ${name}`, () => accepts(mutate));
 
@@ -383,7 +505,9 @@ for (const [name, decoy] of decoys) {
 }
 
 test('Watch route accepts a comment holding both boundary headings before section 3', () => {
-  accepts(replace('## 3. Start the bounded watch\n', `<!--\n${START}\n\n${END}\n-->\n\n## 3. Start the bounded watch\n`));
+  accepts(
+    replace('## 3. Start the bounded watch\n', `<!--\n${START}\n\n${END}\n-->\n\n## 3. Start the bounded watch\n`),
+  );
 });
 
 // The exact witness must bind to the genuine section that Bun parses, never
@@ -412,8 +536,11 @@ for (const [damage, mutate] of damages) {
 const sourceBound = [
   ['section 4 only inside a comment', replace(section4, `<!--\n${section4}-->\n\n`), ['headings']],
   ['EOF closure of the route fence', (t) => t.slice(0, span(t)[1] - 4), ['block']],
-  ['longer closer then a later literal closer', (t) => `${t.replace(`\n\`\`\`${AFTER}`, `\n\`\`\`\`${AFTER}`)}\n\`\`\`\n`,
-    ['layout']],
+  [
+    'longer closer then a later literal closer',
+    (t) => `${t.replace(`\n\`\`\`${AFTER}`, `\n\`\`\`\`${AFTER}`)}\n\`\`\`\n`,
+    ['layout'],
+  ],
   ['three-space recovery paragraph', replace('Follow [Bounded', '   Follow [Bounded'), ['layout']],
   ['trailing spaces after the directive', replace(`${DIRECTIVE}\n`, `${DIRECTIVE}  \n`), ['layout']],
   ['one-space fence indent', (t) => t.replace(blockText(t), ` ${blockText(t)}`), ['layout']],
@@ -422,6 +549,102 @@ const sourceBound = [
   ['raw tab inside a JSON string', replace('"original_driver"', '"original\tdriver"'), ['json']],
 ];
 for (const [name, mutate, names] of sourceBound) test(`Watch route rejects ${name}`, () => rejects(mutate, names));
+
+// Heading labels come from the same parse as the blocks: an inline-HTML token
+// containing a closing-tag spelling never cuts a heading short.
+const otherHeadings = [
+  '### Other<!-- </h3> --> heading',
+  '### <span title="</h3>">Other heading</span>',
+  '### Other<?x </h3> ?> heading',
+  '### Other<![CDATA[</h3>]]> heading',
+  '### Other </a></h3> heading',
+  '### Other</h3> heading',
+  '### Feedback routing</h3> notes',
+];
+for (const heading of otherHeadings) {
+  test(`Watch route accepts an unrelated heading: ${heading}`, () => accepts((t) => `${t}\n\n${heading}\n`));
+}
+
+const hiddenCopies = [
+  '### Feed</h3>back routing',
+  '### Feedback</h3> routing',
+  '## 4. Route</h2> each wake',
+  '4\\. Route</h2>\neach wake\n---',
+  '### `Feedback` routing',
+  '### [Feedback <u>routing</u>](x)',
+];
+for (const copy of hiddenCopies) {
+  test(`Watch route rejects a genuine copy split by inline markup: ${JSON.stringify(copy)}`, () => {
+    rejects((t) => `${t}\n\n${copy}\n`, ['headings']);
+  });
+}
+
+// A duplicate carrying a closing-tag spelling fails as a duplicate, not as a
+// global markup failure.
+for (const [copy, evidence] of [
+  ['### Feedback<!-- </h3> --> routing', 'headings: 1 start, 2 end'],
+  ['### <span title="</h3>">Feedback routing</span>', 'headings: 1 start, 2 end'],
+  ['## 4. Route each<!-- </h2> --> wake', 'headings: 2 start, 1 end'],
+]) {
+  test(`Watch route reports duplicate evidence for ${copy}`, () => {
+    rejects((t) => `${t}\n\n${copy}\n`, ['headings']);
+    expect(validateWatchRoute(`${raw}\n\n${copy}\n`, watchDir).terms.headings.evidence).toBe(evidence);
+  });
+}
+
+// Bun normalizes line endings and leading tabs in the code event; the raw
+// body still feeds the JSON and hygiene checks.
+const crlf = (t) => withBody(t, bodyOf(t).replaceAll('\n', '\r\n'));
+const bodyWhitespace = [
+  ['CRLF line endings in the JSON body', crlf],
+  ['bare CR line endings in the JSON body', (t) => withBody(t, bodyOf(t).replaceAll('\n', '\r'))],
+  ['a trailing CR before the closing fence', (t) => withBody(t, `${bodyOf(t)}\r`)],
+  ['tab indentation with CRLF in the JSON body', (t) => crlf(withRoute(t, () => {}, '\t'))],
+  [
+    'mixed space and tab indentation with a whitespace-only line',
+    (t) => withBody(t, bodyOf(t).replace('\n  "version"', '\n \t\n \t"version"')),
+  ],
+];
+for (const [name, mutate] of bodyWhitespace) test(`Watch route accepts ${name}`, () => accepts(mutate));
+
+// Line boundaries just outside the witness accept any Markdown line ending
+// and valid ATX spacing on the terminating heading.
+const outsideBoundaries = [
+  [
+    'a tight linked list right before section 4',
+    replace(`\n${START}\n`, `\n- [note](references/repair-publication.md)\n\n${START}\n`),
+  ],
+  ['a tight autolink list right before section 4', replace(`\n${START}\n`, `\n- <https://example.com>\n\n${START}\n`)],
+  [
+    'a nested linked list right before section 4',
+    replace(`\n${START}\n`, `\n- outer\n  - [inner](foo.md)\n\n${START}\n`),
+  ],
+  ['a bare CR right before section 4', replace(`\n${START}\n`, `\r${START}\n`)],
+  ['CRLF after the Feedback routing heading', replace(`${END}\n`, `${END}\r\n`)],
+  ['a bare CR after the Feedback routing heading', replace(`${END}\n`, `${END}\r`)],
+  ['one leading space on the Feedback routing heading', replace(`${END}\n`, ` ${END}\n`)],
+  ['three leading spaces on the Feedback routing heading', replace(`${END}\n`, `   ${END}\n`)],
+  ['a tab after the Feedback routing hashes', replace(`${END}\n`, '###\tFeedback routing\n')],
+];
+for (const [name, mutate] of outsideBoundaries) test(`Watch route accepts ${name}`, () => accepts(mutate));
+
+const outsideControls = [
+  ['a four-space indented Feedback routing line', replace(`${END}\n`, `    ${END}\n`), ['headings']],
+  [
+    'a reference definition before the Feedback routing heading',
+    replace(`${END}\n`, `[x]: https://example.com\n${END}\n`),
+    ['layout'],
+  ],
+  ['whole-file CRLF line endings', (t) => t.replaceAll('\n', '\r\n'), ['layout']],
+  ['an emphasized sole Feedback routing heading', replace(`${END}\n`, '### *Feedback routing*\n'), ['layout']],
+  [
+    'an early fence close followed by stray prose',
+    (t) => withBody(t, `${bodyOf(t)}\n\`\`\`\n\nStray prose.`),
+    ['layout'],
+  ],
+  ['a space inside a JSON string value', replace('"original_driver"', '"original driver"'), ['actor']],
+];
+for (const [name, mutate, names] of outsideControls) test(`Watch route rejects ${name}`, () => rejects(mutate, names));
 
 // Disk parity requires the resolved reference to stay inside the skill directory.
 test('Watch route reference must resolve physically inside the skill directory', () => {
