@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { readSkillFile } from './skill-source.js';
 import { AFTER, DIRECTIVE, END, START, parseWatchRoute, validateWatchRoute } from './watch-route-parse.js';
 
@@ -283,6 +283,57 @@ const equivalents = [
   })],
 ];
 for (const [name, mutate] of equivalents) test(`Watch route accepts ${name}`, () => accepts(mutate));
+
+// Rendered copies of either boundary heading break section uniqueness, even
+// when the raw spelling differs from the plain-text heading.
+for (const [name, copy] of [
+  ['entity-spelled', '### Feedback routin&#103;'],
+  ['emphasized', '### *Feedback routing*'],
+  ['blockquoted', '> ### Feedback routing'],
+]) {
+  test(`Watch route rejects a second ${name} rendered Feedback routing heading`, () => {
+    rejects((t) => `${t}\n${copy}\n`, ['headings']);
+  });
+}
+
+test('Watch route accepts a Feedback routing heading example inside a fenced block', () => {
+  accepts((t) => `${t}\n\`\`\`markdown\n### Feedback routing\n\`\`\`\n`);
+});
+
+// Disk parity requires the resolved reference to stay inside the skill directory.
+test('Watch route reference must resolve physically inside the skill directory', () => {
+  const tmp = mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/watch-route-`);
+  try {
+    const reference = 'references/repair-publication.md';
+    const skill = (name) => {
+      mkdirSync(`${tmp}/${name}/references`, { recursive: true });
+      return `${tmp}/${name}`;
+    };
+    writeFileSync(`${tmp}/outside.md`, '# Outside\n');
+    const escaped = skill('escaped');
+    symlinkSync(`${tmp}/outside.md`, `${escaped}/${reference}`);
+    const broken = skill('broken');
+    symlinkSync(`${tmp}/missing.md`, `${broken}/${reference}`);
+    const regular = skill('regular');
+    copyFileSync(`${watchDir}/${reference}`, `${regular}/${reference}`);
+    const internal = skill('internal');
+    copyFileSync(`${watchDir}/${reference}`, `${internal}/inside.md`);
+    symlinkSync(`${internal}/inside.md`, `${internal}/${reference}`);
+
+    for (const dir of [escaped, broken]) {
+      const result = validateWatchRoute(raw, dir);
+      expect(result.terms.reference.status, dir).toBe('fail');
+      expect(result.ok, dir).toBe(false);
+    }
+    for (const dir of [regular, internal]) {
+      const result = validateWatchRoute(raw, dir);
+      expect(result.terms.reference.status, dir).toBe('pass');
+      expect(result.ok, dir).toBe(true);
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
 
 test('readSkillFile composition yields the same single route block', () => {
   shipped();
