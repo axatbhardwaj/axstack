@@ -41,6 +41,16 @@ function isRawInlineChunk(text) {
   return parts.length === 3 && parts[0] === 'Q' && parts[1] === norm && parts[2] === 'Z';
 }
 
+// Ask Bun whether a raw fence language renders as the route label: render hands
+// over the raw token, while HTML decodes entities and backslash escapes. The
+// space after the tilde fence keeps a leading '~' out of the fence opener, and
+// tilde fences allow backticks in the info string.
+const isRouteLanguage = (lang) =>
+  typeof lang === 'string' &&
+  lang.length > 0 &&
+  !/[\r\n]/.test(lang) &&
+  Bun.markdown.html(`~~~ ${lang}\n~~~\n`) === `<pre><code class="language-${LABEL}"></code></pre>\n`;
+
 // Bun's CommonMark parse is the only classifier. One render pass records leaf
 // blocks in document order, marks blockquote and list nesting, and keeps each
 // text chunk so a heading's visible label comes from the same parse: Bun hands
@@ -373,7 +383,7 @@ export function validateWatchRoute(markdown, skillDir) {
   const { doc, bounds, located } = analyze(markdown);
   term('headings', bounds.ok, bounds.evidence ?? '');
 
-  const codes = doc.filter((e) => e.kind === 'code' && e.language === LABEL);
+  const codes = doc.filter((e) => e.kind === 'code' && isRouteLanguage(e.language));
   const sole = codes.length === 1 ? codes[0] : null;
   const index = sole ? doc.indexOf(sole) : -1;
   const inside = bounds.ok && index > doc.indexOf(bounds.start) && index < doc.indexOf(bounds.end);
