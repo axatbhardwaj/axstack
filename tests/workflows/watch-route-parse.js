@@ -21,14 +21,58 @@ const OPEN = `\`\`\`${LABEL}\n`;
 const CLOSE = `\n\`\`\`${AFTER}`;
 const [startLabel, endLabel] = [START.slice(3), END.slice(4)];
 
-// Bun's CommonMark parse is the only block classifier: leaf blocks in
-// document order, with blockquote and list nesting marked on each leaf.
+// CommonMark inline HTML: open and closing tags, comments, processing
+// instructions, declarations and CDATA.
+const attribute = String.raw`\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:[^\s"'=<>\x60]+|'[^']*'|"[^"]*"))?`;
+const markup = new RegExp(
+  `^(?:${[
+    String.raw`<[A-Za-z][A-Za-z0-9-]*(?:${attribute})*\s*\/?>`,
+    String.raw`<\/[A-Za-z][A-Za-z0-9-]*\s*>`,
+    String.raw`<!-->|<!--->|<!--[\s\S]*?-->`,
+    String.raw`<\?[\s\S]*?\?>`,
+    '<![A-Za-z][^>]*>',
+    String.raw`<!\[CDATA\[[\s\S]*?\]\]>`,
+  ].join('|')})$`,
+);
+
+// Bun's CommonMark parse is the only classifier. One render pass records leaf
+// blocks in document order, marks blockquote and list nesting, and keeps each
+// text chunk so a heading's visible label comes from the same parse: Bun hands
+// every inline-HTML token over as its own chunk, escaped '<' as a lone chunk
+// and code-span text inside codespan.
 function events(markdown) {
   const out = [];
-  let links = [];
-  const leaf = (kind) => (text, meta) => {
-    out.push({ kind, text, level: meta?.level, language: meta?.language, links, nested: false });
-    links = [];
+  const chunks = [];
+  const chunk = /\uE001(\d+)\uE001/g;
+  const mark = (kind) => (children) => {
+    for (const match of children.matchAll(chunk)) chunks[Number(match[1])].kind = kind;
+    return children;
+  };
+  const visible = (children) =>
+    children
+      .replace(/\uE002|\uE003[^\uE004]*\uE004/g, '')
+      .replace(chunk, (_, index) => {
+        const { text, kind } = chunks[Number(index)];
+        if (kind === 'hidden') return '';
+        if (kind !== 'literal' && markup.test(text)) return /^<br[\s/>]/i.test(text) ? ' ' : '';
+        return text;
+      })
+      .replace(/\p{Default_Ignorable_Code_Point}/gu, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  const leaf = (kind) => (children, meta) => {
+    out.push({
+      kind,
+      text: children
+        .replace(chunk, (_, index) => chunks[Number(index)].text)
+        .replace(/\uE002/g, '[')
+        .replace(/\uE003([^\uE004]*)\uE004/g, ']($1)'),
+      label: kind === 'heading' ? visible(children) : undefined,
+      level: meta?.level,
+      language: meta?.language,
+      links: [...children.matchAll(/\uE003([^\uE004]*)\uE004/g)].map((match) => match[1]),
+      nested: false,
+    });
     return `\0${out.length - 1}\0`;
   };
   const nest = (children) => {
@@ -37,10 +81,13 @@ function events(markdown) {
   };
   Bun.markdown.render(markdown, {
     ...Object.fromEntries(['heading', 'paragraph', 'code', 'html', 'hr', 'table'].map((kind) => [kind, leaf(kind)])),
-    link: (children, meta) => {
-      links.push(meta.href);
-      return `[${children}](${meta.href})`;
+    text: (text) => {
+      chunks.push({ text, kind: 'text' });
+      return `\uE001${chunks.length - 1}\uE001`;
     },
+    codespan: mark('literal'),
+    image: mark('hidden'),
+    link: (children, meta) => `\uE002${children}\uE003${meta.href}\uE004`,
     blockquote: nest,
     list: nest,
     listItem: nest,
@@ -48,87 +95,27 @@ function events(markdown) {
   return out;
 }
 
-// CommonMark inline HTML: open and closing tags, comments, processing
-// instructions, declarations and CDATA. Bun's HTML escapes every text '<', so
-// inside a generated heading each '<' starts one of these or a Bun tag.
-const attribute = String.raw`\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:[^\s"'=<>\x60]+|'[^']*'|"[^"]*"))?`;
-const markup = new RegExp(
-  [
-    String.raw`<[A-Za-z][A-Za-z0-9-]*(?:${attribute})*\s*\/?>`,
-    String.raw`<\/[A-Za-z][A-Za-z0-9-]*\s*>`,
-    String.raw`<!-->|<!--->|<!--[\s\S]*?-->`,
-    String.raw`<\?[\s\S]*?\?>`,
-    '<![A-Za-z][^>]*>',
-    String.raw`<!\[CDATA\[[\s\S]*?\]\]>`,
-  ].join('|'),
-  'g',
-);
-
-// Visible label of generated heading HTML; unknown markup fails closed.
-function label(html) {
-  const text = html.replace(markup, (tag) => (/^<br[\s/>]/i.test(tag) ? ' ' : ''));
-  if (text.includes('<')) return null;
-  return text
-    .replace(/\p{Default_Ignorable_Code_Point}/gu, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-// Bun inserts an id only into headings it generates; author HTML headings stay
-// identical in both serializations. Both views must align with the render.
-function headingLabels(markdown, doc) {
-  const plain = Bun.markdown.html(markdown);
-  const ids = Bun.markdown.html(markdown, { headings: { ids: true } });
-  const found = [];
-  let shift = 0;
-  for (const match of plain.matchAll(/<h([1-6])>/g)) {
-    const at = match.index + shift;
-    const inserted = ids.slice(at).match(new RegExp(`^<h${match[1]}( id="[^"<>]*")>`));
-    if (!inserted) continue;
-    shift += inserted[1].length;
-    const from = match.index + match[0].length;
-    const to = plain.indexOf(`</h${match[1]}>`, from);
-    found.push({ level: Number(match[1]), label: to < 0 ? null : label(plain.slice(from, to)), at, inserted });
-  }
-  // Removing exactly the recorded id insertions must reproduce the plain view.
-  let rebuilt = '';
-  let cursor = 0;
-  for (const h of found) {
-    rebuilt += ids.slice(cursor, h.at + 3);
-    cursor = h.at + 3 + h.inserted[1].length;
-  }
-  rebuilt += ids.slice(cursor);
-  const genuine = doc.filter((e) => e.kind === 'heading');
-  const aligned =
-    rebuilt === plain &&
-    Bun.deepEquals(
-      found.map((h) => h.level),
-      genuine.map((e) => e.level),
-    );
-  return aligned ? found.map((h, index) => ({ level: h.level, label: h.label, event: genuine[index] })) : null;
-}
-
 // Unique genuine boundary headings, with Feedback routing as the very next heading.
 function boundaries(markdown, doc) {
-  const labels = headingLabels(markdown, doc);
-  if (!labels) return { ok: false, evidence: 'Bun heading views disagree' };
-  if (labels.some((h) => h.label === null)) return { ok: false, evidence: 'unrecognized heading markup' };
-  const starts = labels.filter((h) => h.level === 2 && h.label === startLabel);
-  const ends = labels.filter((h) => h.level === 3 && h.label === endLabel);
+  if (/[\0\uE001-\uE004]/.test(markdown)) return { ok: false, evidence: 'reserved marker characters in source' };
+  const headings = doc.filter((e) => e.kind === 'heading');
+  const starts = headings.filter((h) => h.level === 2 && h.label === startLabel);
+  const ends = headings.filter((h) => h.level === 3 && h.label === endLabel);
   if (starts.length !== 1 || ends.length !== 1) {
     return { ok: false, evidence: `headings: ${starts.length} start, ${ends.length} end` };
   }
-  const next = labels[labels.indexOf(starts[0]) + 1];
+  const next = headings[headings.indexOf(starts[0]) + 1];
   if (next !== ends[0]) return { ok: false, evidence: `next heading after start: ${next ? next.label : 'none'}` };
-  if (starts[0].event.nested || ends[0].event.nested) return { ok: false, evidence: 'nested boundary heading' };
-  return { ok: true, start: starts[0].event, end: ends[0].event };
+  if (starts[0].nested || ends[0].nested) return { ok: false, evidence: 'nested boundary heading' };
+  return { ok: true, start: starts[0], end: ends[0] };
 }
 
 // Exact witness bytes bound to the parse: the located span must render alone
 // as the same blocks the whole document parses at that position, between the
 // genuine boundary headings, with the fence body equal to Bun's code text.
 const SHAPE = ['heading', 'paragraph', 'paragraph', 'code', 'paragraph'];
-// For parity only: Bun expands tabs in leading indentation to tab stop 4.
+// For parity only: Bun normalizes line endings, then expands tabs in leading
+// indentation to tab stop 4, in the code event.
 const indented = (body) =>
   body.replace(/^[ \t]+/gm, (lead) =>
     [...lead].reduce((out, c) => out + (c === ' ' ? ' ' : ' '.repeat(4 - (out.length % 4))), ''),
@@ -136,7 +123,7 @@ const indented = (body) =>
 function locate(markdown, doc, bounds) {
   const open = `${BEFORE}${OPEN}`;
   for (let at = markdown.indexOf(open); at >= 0; at = markdown.indexOf(open, at + 1)) {
-    if (at > 0 && markdown[at - 1] !== '\n') continue;
+    if (at > 0 && !'\n\r'.includes(markdown[at - 1])) continue;
     const stop = markdown.indexOf(CLOSE, at + open.length);
     if (stop < 0) return null;
     const end = stop + CLOSE.length;
@@ -148,12 +135,12 @@ function locate(markdown, doc, bounds) {
         SHAPE,
       ) &&
       alone[3].language === LABEL &&
-      alone[3].text === `${indented(body)}\n` &&
+      alone[3].text === indented(`${body}\n`.replace(/\r\n?/g, '\n')) &&
       Bun.deepEquals(through, [...head, ...alone]) &&
       Bun.deepEquals(doc.slice(head.length, through.length), alone) &&
       doc[head.length] === bounds.start &&
       doc[through.length] === bounds.end &&
-      /^### Feedback routing(?:[ \t]+#+)?[ \t]*(?:\n|$)/.test(markdown.slice(end))
+      /^ {0,3}###[ \t]+Feedback routing(?:[ \t]+#+)?[ \t]*(?:\r\n?|\n|$)/.test(markdown.slice(end))
     ) {
       return { start: at, end, body, section: markdown.slice(at, end) };
     }
