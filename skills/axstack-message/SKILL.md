@@ -26,7 +26,7 @@ Run both preparers through T3 `delegate_task`, checking destination
 
 If the caller is one of them, delegate to the other so both always shape the
 text. Hold if either model is unavailable; never substitute. Give each only
-needed excerpts. Both confirm the exact final text.
+needed excerpts. Both confirm the exact final text before Sol delivers.
 
 End every message with the resolved disclosure footer
 `Sent by {model} on behalf of Axat`, naming the preparers, such as
