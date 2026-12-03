@@ -2,7 +2,7 @@
 // skills/axstack-watch/SKILL.md section 4. The surrounding prose is an exempt
 // exact-text safety contract (AGENTS.md exact-text exemption, user decision Q4=A).
 // Declared checks only; they do not prove live agent compliance.
-import { existsSync, statSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 
 export const START = '## 4. Route each wake';
 export const END = '### Feedback routing';
@@ -76,10 +76,12 @@ export function extractSection4(markdown) {
   if (start.length !== 1 || end.length !== 1) return fail(`headings: ${start.length} start, ${end.length} end`);
   const next = headings[headings.indexOf(start[0]) + 1];
   if (next !== end[0]) return fail(`next heading after start: ${next ? next.text : 'none'}`);
+  // Rendered copies count too: entity, emphasis or blockquote spellings.
   const view = rendered(markdown).headings;
-  const index = view.indexOf(`2 ${START.slice(3)}`);
-  if (view.filter((h) => h === `2 ${START.slice(3)}`).length !== 1 || view[index + 1] !== `3 ${END.slice(4)}`) {
-    return fail('rendered headings disagree');
+  const [first, last] = [`2 ${START.slice(3)}`, `3 ${END.slice(4)}`];
+  const copies = [first, last].map((heading) => view.filter((h) => h === heading).length);
+  if (copies.some((count) => count !== 1) || view[view.indexOf(first) + 1] !== last) {
+    return fail(`rendered headings: ${copies[0]} start, ${copies[1]} end`);
   }
   return { ok: true, start: start[0].start, end: end[0].start, section: markdown.slice(start[0].start, end[0].start) };
 }
@@ -246,6 +248,19 @@ const schema = {
     }),
 };
 
+// The reference must resolve, through any symlinks, to a regular file
+// physically inside the resolved skill directory.
+function contained(skillDir, reference) {
+  if (typeof reference !== 'string' || reference.startsWith('/')) return false;
+  try {
+    const root = realpathSync(skillDir);
+    const target = realpathSync(`${skillDir}/${reference}`);
+    return target.startsWith(`${root}/`) && statSync(target).isFile();
+  } catch {
+    return false;
+  }
+}
+
 // Validate the full Watch SKILL.md text; every term reports pass or fail.
 export function validateWatchRoute(markdown, skillDir) {
   const terms = {};
@@ -277,11 +292,9 @@ export function validateWatchRoute(markdown, skillDir) {
 
   const links = [...lead.matchAll(/\]\(([^)\s]*)\)/g)].map((match) => match[1]);
   const reference = route?.modes?.authorized_maintenance?.reference;
-  const target =
-    typeof reference === 'string' && !reference.split('/').includes('..') ? `${skillDir}/${reference}` : '';
   term(
     'reference',
-    links.length === 1 && links[0] === reference && target !== '' && existsSync(target) && statSync(target).isFile(),
+    links.length === 1 && links[0] === reference && contained(skillDir, reference),
     `${links.join(', ')} -> ${reference}`,
   );
 
