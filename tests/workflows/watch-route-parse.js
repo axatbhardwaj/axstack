@@ -287,14 +287,26 @@ const exactSet = (value, expected) =>
   value.length === expected.length &&
   new Set(value).size === value.length &&
   expected.every((item) => value.includes(item));
-const strings = (value) =>
-  typeof value === 'string'
-    ? [value]
-    : Array.isArray(value)
-      ? value.flatMap(strings)
-      : isObject(value)
-        ? Object.entries(value).flatMap(([key, item]) => [key, ...strings(item)])
-        : [];
+// Iterative walk, so deeply nested parsed JSON cannot overflow the call
+// stack: true at the first string value or object key holding a sentence break.
+function hasMultiSentence(root) {
+  const sentence = /[.!?;]\s/;
+  const stack = [root];
+  while (stack.length > 0) {
+    const value = stack.pop();
+    if (typeof value === 'string') {
+      if (sentence.test(value)) return true;
+    } else if (Array.isArray(value)) {
+      for (const item of value) stack.push(item);
+    } else if (isObject(value)) {
+      for (const [key, item] of Object.entries(value)) {
+        if (sentence.test(key)) return true;
+        stack.push(item);
+      }
+    }
+  }
+  return false;
+}
 
 const readOnly = { outcome: 'read_only_report_and_stop', forge_mutations: 'none', public_replies: 'none' };
 const schema = {
@@ -391,12 +403,11 @@ export function validateWatchRoute(markdown, skillDir) {
     `${links.join(', ')} -> ${typeof reference === 'string' ? reference : 'missing or invalid reference'}`,
   );
 
-  const values = route === null ? [] : strings(route);
   term('hygiene_backslash', body !== null && !body.includes('\\'));
   term('hygiene_denied', body !== null && !denied.test(body));
   term('hygiene_forbidden', located !== null && !forbidden.test(located.section));
   term('hygiene_links', body !== null && !body.includes(']('));
-  term('hygiene_sentences', route !== null && !values.some((value) => /[.!?;]\s/.test(value)));
+  term('hygiene_sentences', route !== null && !hasMultiSentence(route));
 
   return { ok: Object.values(terms).every((t) => t.status === 'pass'), terms, route };
 }
