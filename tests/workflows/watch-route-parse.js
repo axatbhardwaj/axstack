@@ -51,12 +51,21 @@ function scan(markdown) {
   return { headings, blocks };
 }
 
+// Bun passes inline HTML tags and comments through as raw heading text, after
+// decoding entities and flattening Markdown emphasis, links and code spans.
+// Compare the visible label: drop that markup and collapse whitespace.
+const visible = (text) =>
+  text
+    .replace(/<!--[\s\S]*?-->|<\/?[A-Za-z][^>]*>/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
 function rendered(markdown) {
   const headings = [];
   let blocks = 0;
   Bun.markdown.render(markdown, {
     heading: (children, meta) => {
-      headings.push(`${meta.level} ${children}`);
+      headings.push(`${meta.level} ${visible(children)}`);
       return '';
     },
     code: (_, meta) => {
