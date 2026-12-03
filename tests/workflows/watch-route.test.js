@@ -806,3 +806,33 @@ test('Watch route checks object keys for sentences', () => {
   expect(result.terms.json.status).toBe('pass');
   expect(result.terms.hygiene_sentences.status).toBe('fail');
 });
+
+// Fence labels count by the language Bun renders: entity references and
+// backslash escapes that decode to the route label are genuine duplicates.
+const encodedFences = [
+  '```axstack-watch-rout&#101;\n{}\n```',
+  '```axstack-watch-rout&#x65;\n{}\n```',
+  '```axstack&#x2d;watch-route\n{}\n```',
+  '```axstack\\-watch-route\n{}\n```',
+  '```axstack-watch-rout&#101; extra\n{}\n```',
+  '~~~axstack\\-watch-route\n{}\n~~~',
+  '> ```axstack-watch-rout&#101;\n> {}\n> ```',
+];
+for (const fence of encodedFences) {
+  test(`Watch route rejects an encoded duplicate route fence: ${shown(fence)}`, () => {
+    rejects((t) => `${t}\n\n${fence}\n`, ['block']);
+    expect(validateWatchRoute(`${raw}\n\n${fence}\n`, watchDir).terms.block.evidence).toBe('2 labelled code blocks');
+  });
+}
+
+const lookalikeFences = [
+  '```axstack\\\\-watch-route\n{}\n```',
+  '```~axstack-watch-route\n{}\n```',
+  '~~~`axstack-watch-route\n{}\n~~~',
+  '```axstack-watch-route&#x20;extra\n{}\n```',
+  '```AXSTACK-WATCH-ROUTE\n{}\n```',
+  '<!--\n```axstack-watch-rout&#101;\n{}\n```\n-->',
+];
+for (const fence of lookalikeFences) {
+  test(`Watch route accepts a look-alike fence label: ${shown(fence)}`, () => accepts((t) => `${t}\n\n${fence}\n`));
+}
