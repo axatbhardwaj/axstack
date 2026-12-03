@@ -35,14 +35,15 @@ require their own evidence.
 
 ## OODA loop guidance
 
-After Launch and Doctor, run the OODA contracts with the coupled budget,
-ready-work and discovery checks:
+After Launch and Doctor, run the OODA contracts with the Watch route contract
+and the coupled budget, ready-work and discovery checks:
 
 ```bash
 doctor > "$EVIDENCE/ooda-doctor.log" 2>&1
 STATUS=0
-bun run test tests/workflows/ooda.test.js tests/workflows/prose-size.test.js \
-  tests/workflows/parallel-first-phases.test.js tests/workflows/bundle-discovery.test.js \
+bun run test tests/workflows/ooda.test.js tests/workflows/watch-route.test.js \
+  tests/workflows/prose-size.test.js tests/workflows/parallel-first-phases.test.js \
+  tests/workflows/bundle-discovery.test.js \
   > "$EVIDENCE/ooda-guidance.log" 2>&1 || STATUS=$?
 printf '%s\n' "$STATUS" > "$EVIDENCE/ooda-guidance-exit.txt"
 test "$STATUS" -eq 0
@@ -53,14 +54,16 @@ clause of `skills/axstack/references/ooda.md`. It also rejects a listed set of
 appended and in-place conflicts, one or more per guard, by lexical matching;
 unlisted phrasings can pass. In each of the 10 target phases it checks the exact
 hook after Ready work and accepts no other sentence that names OODA or its
-expanded name. For Watch it checks the wake-routing section as one route: the
-original driver owns the wake, re-reads head and base before any action, gives
-stale or ambiguous observations no authority, only reports on peer wakes and
-follows repair and publication on authorized maintenance wakes. A negation
-exempts only the verb it directly governs, and no sentence before the live read
-may mutate. It also checks the absence of OODA links elsewhere and the prose
-budget. These are static instruction checks only. Live driver adherence requires
-separate run evidence.
+expanded name. For Watch it composes that hook with `validateWatchRoute()` from
+`watch-route-parse.js` on the `axstack-watch-route` block. The original driver
+alone acts under recorded authority, re-reads head and base before reconciling,
+and treats stale observations as authorizing nothing. Peer wakes report and stop
+with no forge mutations or public replies. Authorized maintenance wakes follow
+`references/repair-publication.md` when a repair or public reply is possible.
+Removing the hook or mutating these route fields must fail. It also checks the
+absence of OODA links elsewhere and the prose budget. These are static
+instruction checks only: prose outside Watch §4 and live LLM adherence remain
+outside this check and require separate run evidence.
 
 ## Native T3 workflow policy
 
