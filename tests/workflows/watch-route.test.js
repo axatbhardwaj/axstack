@@ -762,3 +762,47 @@ for (const value of [{ toString: null }, [{ toString: null }], { valueOf: null, 
     expect(result.terms.json.status).toBe('pass');
   });
 }
+
+// Deeply nested schema-invalid JSON returns structured failures: whether the
+// parser accepts or rejects the depth, the validator never throws.
+const nestings = {
+  array: (depth, leaf) => `${'['.repeat(depth)}${leaf}${']'.repeat(depth)}`,
+  object: (depth, leaf) => `${'{"a":'.repeat(depth)}${leaf}${'}'.repeat(depth)}`,
+};
+for (const [kind, nest] of Object.entries(nestings)) {
+  for (const depth of [10000, 12000, 14000, 16000, 22000]) {
+    test(`Watch route returns structured failure for ${depth}-deep ${kind} JSON`, () => {
+      for (const leaf of ['null', '"a. b"']) {
+        const text = withBody(raw, `{"version":1,"extra":${nest(depth, leaf)}}`);
+        let result;
+        expect(() => {
+          result = validateWatchRoute(text, watchDir);
+        }).not.toThrow();
+        expect(result.ok).toBe(false);
+        if (result.terms.json.status === 'pass') {
+          expect(result.terms.top_level_keys.status).toBe('fail');
+          expect(result.terms.hygiene_sentences.status).toBe(leaf === 'null' ? 'pass' : 'fail');
+        } else {
+          expect(result.terms.hygiene_sentences.status).toBe('fail');
+        }
+      }
+    });
+  }
+}
+
+// A sentence buried deep in a parsed route fails hygiene without recursion.
+for (const [kind, nest] of Object.entries(nestings)) {
+  test(`Watch route finds a sentence 3000 levels deep in a ${kind}`, () => {
+    const result = validateWatchRoute(withBody(raw, `{"version":1,"extra":${nest(3000, '"a. b"')}}`), watchDir);
+    expect(result.terms.json.status).toBe('pass');
+    expect(result.terms.hygiene_sentences.status).toBe('fail');
+    const clean = validateWatchRoute(withBody(raw, `{"version":1,"extra":${nest(3000, '"a.b"')}}`), watchDir);
+    expect(clean.terms.hygiene_sentences.status).toBe('pass');
+  });
+}
+
+test('Watch route checks object keys for sentences', () => {
+  const result = validateWatchRoute(withBody(raw, '{"version":1,"extra":{"a. b":1}}'), watchDir);
+  expect(result.terms.json.status).toBe('pass');
+  expect(result.terms.hygiene_sentences.status).toBe('fail');
+});
