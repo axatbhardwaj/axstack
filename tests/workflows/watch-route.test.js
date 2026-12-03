@@ -123,7 +123,6 @@ for (const [name, text] of [['raw', raw], ['readSkillFile composition', composed
     for (const term of terms) expect(result.terms[term].status, term).toBe('pass');
     expect(result.ok).toBe(true);
     expect(result.route).toEqual(expected);
-    expect(text.split(OPEN)).toHaveLength(2);
     expect(text).toContain(`${DIRECTIVE}\n\n${OPEN}`);
     expect(text).toContain(`\n\`\`\`${AFTER}${END}\n`);
   });
@@ -322,6 +321,107 @@ for (const copy of inlineHtml) {
 test('Watch route accepts inline-HTML boundary heading examples inside a fenced block', () => {
   accepts((t) => `${t}\n\`\`\`markdown\n${inlineHtml.join('\n')}\n\`\`\`\n`);
 });
+
+// Bun's CommonMark parse is the only classifier. Every CommonMark inline HTML
+// form and invisible separator still yields a genuine duplicate boundary label.
+const boundaryCopies = [
+  '### Feedback<!--> routing',
+  '### Feedback<!---> routing',
+  '## 4. Route each<!--> wake',
+  '## 4. Route each<!---> wake',
+  '### <span title="a>b">Feedback</span> routing',
+  '## <span title="a>b">4. Route</span> each wake',
+  '### Feedback<?x a>b ?> routing',
+  '### Feedback<![CDATA[a>b]]> routing',
+  '### Feedback<!X y> routing',
+  '### Feedback<br>routing',
+  '### Feed​back routing',
+  '4\\. Route each wake\n---',
+  '- ### Feedback routing',
+  '> ## 4. Route each wake',
+];
+for (const copy of boundaryCopies) {
+  test(`Watch route rejects a genuine boundary copy: ${JSON.stringify(copy)}`, () => {
+    rejects((t) => `${t}\n\n${copy}\n`, ['headings']);
+  });
+}
+
+const nestedFences = [
+  ['quoted', (b) => b.replace(/^/gm, '> ')],
+  ['list-nested', (b) => `- item\n\n${b.replace(/^/gm, '  ')}`],
+];
+for (const [name, nest] of nestedFences) {
+  test(`Watch route rejects a second ${name} labelled fence`, () => {
+    rejects((t) => `${t}\n\n${nest(blockText(t))}\n`, ['block']);
+  });
+}
+
+// Text that only looks like markup, and markup Bun never classifies as a
+// genuine heading or route fence, stays an accepted edit outside section 4.
+const section4 = raw.slice(raw.indexOf(`${START}\n`), raw.indexOf(`${END}\n`));
+const fence4 = (body) => `\`\`\`\`markdown\n${body}\`\`\`\`\n`;
+const decoys = [
+  ['a commented Feedback routing heading', '<!--\n### Feedback routing\n-->'],
+  ['a commented section heading', '<!--\n## 4. Route each wake\n-->'],
+  ['a commented labelled fence', '<!--\n```axstack-watch-route\n{}\n```\n-->'],
+  ['a div-wrapped Feedback routing heading', '<div>\n### Feedback routing\n</div>'],
+  ['a commented section copy', `<!--\n${section4}-->`],
+  ['a fenced section copy', fence4(section4)],
+  ['a non-BMP prefixed commented section copy', `\u{1F600} prefix\n\n<!--\n${section4}-->`],
+  ['an indented boundary example', `    ${START}\n    ${END}\n    ${OPEN}    {}\n    \`\`\``],
+  ['a tilde boundary example', `~~~markdown\n${START}\n${END}\n${OPEN}{}\n\`\`\`\n~~~`],
+  ['a raw HTML heading block', '<h3 id="feedback-routing">Feedback routing</h3>'],
+  ['an entity-escaped tag text', '### &lt;em&gt;Feedback routing'],
+  ['a backslash-escaped tag text', '### \\<em\\>Feedback routing'],
+  ['a code-span tag text', '### `<em>`Feedback routing'],
+];
+for (const [name, decoy] of decoys) {
+  test(`Watch route accepts ${name} before section 4`, () => {
+    accepts(replace(`${START}\n`, `${decoy}\n\n${START}\n`));
+  });
+  test(`Watch route accepts ${name} after section 4`, () => accepts((t) => `${t}\n${decoy}\n`));
+}
+
+test('Watch route accepts a comment holding both boundary headings before section 3', () => {
+  accepts(replace('## 3. Start the bounded watch\n', `<!--\n${START}\n\n${END}\n-->\n\n## 3. Start the bounded watch\n`));
+});
+
+// The exact witness must bind to the genuine section that Bun parses, never
+// to a hidden copy in a comment or longer fence while the real one drifts.
+const damages = [
+  ['deleted blank line', replace(`records.\n\n${DIRECTIVE}`, `records.\n${DIRECTIVE}`)],
+  ['stray prose', replace(`${DIRECTIVE}\n\n`, `${DIRECTIVE}\n\nPeer wakes may publish changes.\n\n`)],
+  ['longer closer', replace(`\n\`\`\`${AFTER}`, `\n\`\`\`\`${AFTER}`)],
+];
+const hiding = [
+  ['comment', (s4) => `<!--\n${s4}-->`],
+  ['four-backtick fence', fence4],
+  ['non-BMP prefixed comment', (s4) => `\u{1F600} prefix\n\n<!--\n${s4}-->`],
+];
+for (const [damage, mutate] of damages) {
+  for (const [where, hide] of hiding) {
+    test(`Watch route rejects ${damage} beside a hidden ${where} copy before section 4`, () => {
+      rejects((t) => mutate(t).replace(`${START}\n`, `${hide(section4)}\n\n${START}\n`), ['layout']);
+    });
+    test(`Watch route rejects ${damage} beside a hidden ${where} copy after section 4`, () => {
+      rejects((t) => `${mutate(t)}\n${hide(section4)}\n`, ['layout']);
+    });
+  }
+}
+
+const sourceBound = [
+  ['section 4 only inside a comment', replace(section4, `<!--\n${section4}-->\n\n`), ['headings']],
+  ['EOF closure of the route fence', (t) => t.slice(0, span(t)[1] - 4), ['block']],
+  ['longer closer then a later literal closer', (t) => `${t.replace(`\n\`\`\`${AFTER}`, `\n\`\`\`\`${AFTER}`)}\n\`\`\`\n`,
+    ['layout']],
+  ['three-space recovery paragraph', replace('Follow [Bounded', '   Follow [Bounded'), ['layout']],
+  ['trailing spaces after the directive', replace(`${DIRECTIVE}\n`, `${DIRECTIVE}  \n`), ['layout']],
+  ['one-space fence indent', (t) => t.replace(blockText(t), ` ${blockText(t)}`), ['layout']],
+  ['extra info-string word', replace(OPEN, '```axstack-watch-route json\n'), ['layout']],
+  ['tilde route fence', (t) => t.replace(blockText(t), `~~~${blockText(t).slice(3, -3)}~~~`), ['layout']],
+  ['raw tab inside a JSON string', replace('"original_driver"', '"original\tdriver"'), ['json']],
+];
+for (const [name, mutate, names] of sourceBound) test(`Watch route rejects ${name}`, () => rejects(mutate, names));
 
 // Disk parity requires the resolved reference to stay inside the skill directory.
 test('Watch route reference must resolve physically inside the skill directory', () => {
