@@ -738,3 +738,27 @@ for (const marker of ['\0', '', '', '', '']) {
     expect(result.terms.headings.evidence).toBe('reserved marker characters in source');
   });
 }
+
+// Malformed input returns failing terms instead of throwing: reserved marker
+// characters inside link destinations, and wrong-typed parsed references.
+const markerLinks = ['[a](/x999)', '<http://x/999>', '[a][r]\n\n[r]: /x999', '## [a](/x999)'];
+for (const link of markerLinks) {
+  test(`Watch route fails closed on a reserved marker inside a link: ${shown(link)}`, () => {
+    const text = `${raw}\n\n${link}\n`;
+    const result = validateWatchRoute(text, watchDir);
+    expect(result.ok).toBe(false);
+    expect(result.terms.headings).toEqual({ status: 'fail', evidence: 'reserved marker characters in source' });
+    expect(extractSection4(text)).toEqual({ ok: false, evidence: 'reserved marker characters in source' });
+  });
+}
+
+for (const value of [{ toString: null }, [{ toString: null }], { valueOf: null, toString: null }]) {
+  test(`Watch route rejects a non-string maintenance reference: ${JSON.stringify(value)}`, () => {
+    rejects(
+      (t) => withRoute(t, at('modes.authorized_maintenance.reference', value)),
+      ['authorized_maintenance', 'reference'],
+    );
+    const result = validateWatchRoute(withRoute(raw, at('modes.authorized_maintenance.reference', value)), watchDir);
+    expect(result.terms.json.status).toBe('pass');
+  });
+}
