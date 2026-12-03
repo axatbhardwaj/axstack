@@ -74,7 +74,8 @@ for MEMBER in skills/axstack-align/SKILL.md \
   skills/axstack-explain/references/frontend-design/FRONTEND-DESIGN.md \
   skills/axstack-explain/references/frontend-design/LICENSE.txt \
   skills/axstack-explain/references/frontend-design/PROVENANCE.md \
-  skills/axstack-watch/references/repair-publication.md; do
+  skills/axstack-watch/references/repair-publication.md \
+  skills/axstack-message/SKILL.md; do
   grep -Fq " $MEMBER" "$EVIDENCE/pack.log"
 done
 if grep -Eq '\.agents/|\.claude/|verify-axstack/|tests/workflows/fixtures/mermaid/' "$EVIDENCE/pack.log"; then

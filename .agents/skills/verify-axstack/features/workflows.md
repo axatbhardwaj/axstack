@@ -33,6 +33,14 @@ one separately authorized live Arena handoff. The offline fixture checks
 installed instructions and CLI output. Live model use and scenario feasibility
 require their own evidence.
 
+## Outbound message skill
+
+After Launch and Doctor, run `bun run test tests/workflows/message-skill.test.js
+tests/workflows/voa-native-tools.test.js tests/workflows/workflow-retirement.test.js`.
+Semantic probes cover the explicit-request guard, Opus and Neon preparation,
+the resolved disclosure footer, Sol delivery-only checks and the VOA pointer.
+No live chat, model dispatch or browser send is part of this drive.
+
 ## Native T3 workflow policy
 
 After Launch and Doctor, run `bun run test tests/workflows/t3-workflow-policy.test.js
