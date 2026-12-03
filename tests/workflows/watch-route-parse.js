@@ -49,14 +49,16 @@ function isRawInlineChunk(text) {
 function events(markdown) {
   const out = [];
   const chunks = [];
+  const hrefs = [];
   const chunk = /\uE001(\d+)\uE001/g;
+  const link = /\uE003(\d+)\uE004/g;
   const mark = (kind) => (children) => {
     for (const match of children.matchAll(chunk)) chunks[Number(match[1])].kind = kind;
     return children;
   };
   const visible = (children) =>
     children
-      .replace(/\uE002|\uE003[^\uE004]*\uE004/g, '')
+      .replace(/\uE002|\uE003\d+\uE004/g, '')
       .replace(chunk, (_, index) => {
         const { text, kind } = chunks[Number(index)];
         if (kind === 'hidden') return '';
@@ -72,11 +74,11 @@ function events(markdown) {
       text: children
         .replace(chunk, (_, index) => chunks[Number(index)].text)
         .replace(/\uE002/g, '[')
-        .replace(/\uE003([^\uE004]*)\uE004/g, ']($1)'),
+        .replace(link, (_, index) => `](${hrefs[Number(index)]})`),
       label: kind === 'heading' ? visible(children) : undefined,
       level: meta?.level,
       language: meta?.language,
-      links: [...children.matchAll(/\uE003([^\uE004]*)\uE004/g)].map((match) => match[1]),
+      links: [...children.matchAll(link)].map((match) => hrefs[Number(match[1])]),
       nested: false,
     });
     return `\0${out.length - 1}\0`;
@@ -93,7 +95,11 @@ function events(markdown) {
     },
     codespan: mark('literal'),
     image: mark('hidden'),
-    link: (children, meta) => `\uE002${children}\uE003${meta.href}\uE004`,
+    // Link destinations stay out of the marker stream; markers carry an index.
+    link: (children, meta) => {
+      hrefs.push(String(meta?.href ?? ''));
+      return `\uE002${children}\uE003${hrefs.length - 1}\uE004`;
+    },
     blockquote: nest,
     list: nest,
     listItem: nest,
@@ -102,8 +108,7 @@ function events(markdown) {
 }
 
 // Unique genuine boundary headings, with Feedback routing as the very next heading.
-function boundaries(markdown, doc) {
-  if (/[\0\uE001-\uE004]/.test(markdown)) return { ok: false, evidence: 'reserved marker characters in source' };
+function boundaries(doc) {
   const headings = doc.filter((e) => e.kind === 'heading');
   const starts = headings.filter((h) => h.level === 2 && h.label === startLabel);
   const ends = headings.filter((h) => h.level === 3 && h.label === endLabel);
@@ -154,9 +159,13 @@ function locate(markdown, doc, bounds) {
   return null;
 }
 
+// Reserved marker characters fail closed before the render pass sees them.
 function analyze(markdown) {
+  if (/[\0\uE001-\uE004]/.test(markdown)) {
+    return { doc: [], bounds: { ok: false, evidence: 'reserved marker characters in source' }, located: null };
+  }
   const doc = events(markdown);
-  const bounds = boundaries(markdown, doc);
+  const bounds = boundaries(doc);
   return { doc, bounds, located: bounds.ok ? locate(markdown, doc, bounds) : null };
 }
 
@@ -378,7 +387,8 @@ export function validateWatchRoute(markdown, skillDir) {
   term(
     'reference',
     links.length === 1 && links[0] === reference && contained(skillDir, reference),
-    `${links.join(', ')} -> ${reference}`,
+    // Parsed values are untrusted: only a string reference enters the evidence.
+    `${links.join(', ')} -> ${typeof reference === 'string' ? reference : 'missing or invalid reference'}`,
   );
 
   const values = route === null ? [] : strings(route);
