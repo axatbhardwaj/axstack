@@ -136,18 +136,26 @@ wake-ups drive observation; never poll or keep a model active between events.
 Follow [Bounded recovery boundary](../axstack/references/t3-runtime.md#bounded-recovery-boundary)
 for recovery continuations and waiting-turn records.
 
-Re-read the remote head and base, then reconcile the event against acknowledged
-IDs and the recorded mode. A changed head, CI result, or review comment is an
-event, not repair authority. Stale or ambiguous observations authorize nothing.
+Route each wake by the contract below; for an authorized maintenance wake that could require a repair or public reply, read and follow [Repair and publication](references/repair-publication.md).
+
+```axstack-watch-route
+{
+  "version": 1,
+  "actor": {"chat_run_wake": "original_driver", "reconcile_and_act": "original_driver_alone", "authority": "recorded_authority_only"},
+  "sequence": ["reread_remote_head_and_base", "reconcile_event_against_acknowledged_ids_and_recorded_mode", "apply_recorded_mode"],
+  "events_granting_zero_repair_authority": ["changed_head", "ci_result", "review_comment"],
+  "observations_authorizing_nothing": ["stale", "ambiguous"],
+  "modes": {
+    "observation_only": {"outcome": "read_only_report_and_stop", "forge_mutations": "none", "public_replies": "none"},
+    "peer": {"outcome": "read_only_report_and_stop", "forge_mutations": "none", "public_replies": "none"},
+    "authorized_maintenance": {"outcome": "follow_repair_and_publication", "condition": "repair_or_public_reply_possible", "reference": "references/repair-publication.md"}
+  }
+}
+```
+
 Every user-facing update is actionable: name the current milestone, the next
 wake or condition, and an ETA when the forge exposes one, such as CI median.
 A healthy unchanged observation produces no user-facing message.
-
-Bound T3 chat-run wakes resume the original driver. The original driver alone reconciles and
-acts under the recorded authority. Observation-only and
-peer wakes produce a read-only report and stop. For an
-authorized maintenance wake that may require a repair or public reply, read and
-follow [Repair and publication](references/repair-publication.md).
 
 ### Feedback routing
 
