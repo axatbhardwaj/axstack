@@ -7,7 +7,7 @@ const skills = readdirSync(root).filter((name) => existsSync(`${root}/${name}/SK
 test('skill catalog includes VOA and keeps handoff runtime-owned', () => {
   expect(skills).toEqual([
     'axstack-align', 'axstack-anatomy', 'axstack-audit', 'axstack-brainstorm', 'axstack-cleanup', 'axstack-correct', 'axstack-debug', 'axstack-explain', 'axstack-implement',
-    'axstack-improve', 'axstack-message', 'axstack-perf', 'axstack-publish', 'axstack-research',
+    'axstack-improve', 'axstack-perf', 'axstack-publish', 'axstack-research',
     'axstack-review', 'axstack-scout', 'axstack-spec', 'axstack-test-fixing',
     'axstack-tickets', 'axstack-verify', 'axstack-watch', 'voa',
   ]);
