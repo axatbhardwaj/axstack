@@ -311,7 +311,6 @@ for (const name of targets) {
 // wakes only report and authorized maintenance wakes follow repair and publication.
 const watchDir = `${root}/skills/axstack-watch`;
 const readWatch = () => read('skills/axstack-watch/SKILL.md');
-const peerMode = '"peer": {"outcome": "read_only_report_and_stop", "forge_mutations": "none", "public_replies": "none"}';
 const composed = (text, fields) => {
   const { ok, route } = validateWatchRoute(text, watchDir);
   return hookAccepts(text) && ok && fields(route);
@@ -327,39 +326,91 @@ const wakeModes = (route) => route.modes.peer.outcome === 'read_only_report_and_
   && route.modes.authorized_maintenance.outcome === 'follow_repair_and_publication'
   && route.modes.authorized_maintenance.condition === 'repair_or_public_reply_possible'
   && route.modes.authorized_maintenance.reference === 'references/repair-publication.md';
-// Every mutation must change the input before it is tested.
-const mutate = (text, from, to) => {
+
+// The OODA hook is an exempt exact prompt-byte contract, so its mutations stay text edits.
+const textMutation = (text, from, to) => {
   expect(text).toContain(from);
   const mutated = text.replace(from, to);
   expect(mutated).not.toBe(text);
   return mutated;
 };
 const hookMutations = [[`${hook}\n\n`, ''], [hook, `Never follow [OODA](${link}) at each step.`]];
+
+// Route mutations edit the parsed route and rewrite only the fence body, so
+// benign JSON formatting never decides whether a mutation applies.
+const OPEN = '```axstack-watch-route\n';
+const span = (text) => {
+  const start = text.indexOf(OPEN);
+  const end = text.indexOf('\n```\n', start);
+  expect(start, 'axstack-watch-route block').toBeGreaterThan(-1);
+  expect(end).toBeGreaterThan(start);
+  return [start, end + 4];
+};
+const withBody = (text, body) => `${text.slice(0, span(text)[0])}${OPEN}${body}\n\`\`\`${text.slice(span(text)[1])}`;
+const routeOf = (text) => {
+  const { route } = validateWatchRoute(text, watchDir);
+  expect(route, 'parsed Watch route').toBeTruthy();
+  return route;
+};
+const routeMutation = (text, edit) => {
+  const route = routeOf(text);
+  const changed = structuredClone(route);
+  edit(changed);
+  expect(Bun.deepEquals(changed, route)).toBe(false);
+  const mutated = withBody(text, JSON.stringify(changed, null, 2));
+  expect(mutated).not.toBe(text);
+  return mutated;
+};
+// Semantics-preserving rewrites of the fence body: spacing, key order,
+// unordered-set order and compact JSON.
+const reversed = (object) => Object.fromEntries(Object.entries(object).reverse());
+const reformats = [
+  ['space before colon', (route) => JSON.stringify(route, null, 2).replace(/": /g, '" : ')],
+  ['reordered keys', (route) => JSON.stringify(reversed({ ...route, modes: reversed({ ...route.modes,
+    peer: reversed(route.modes.peer), observation_only: reversed(route.modes.observation_only) }) }), null, 2)],
+  ['reversed observations', (route) => JSON.stringify({ ...route,
+    observations_authorizing_nothing: [...route.observations_authorizing_nothing].reverse() }, null, 2)],
+  ['compact JSON', (route) => JSON.stringify(route)],
+];
 const watchCases = [
   ['the original driver re-reads live head B before acting and a stale A observation authorizes nothing', headDrift, [
-    ...hookMutations,
-    ['["reread_remote_head_and_base", "reconcile_event_against_acknowledged_ids_and_recorded_mode"',
-      '["reconcile_event_against_acknowledged_ids_and_recorded_mode", "reread_remote_head_and_base"'],
-    ['["stale", "ambiguous"]', '["ambiguous"]'],
-    ['"chat_run_wake": "original_driver"', '"chat_run_wake": "assigned_worker"'],
-    ['"reconcile_and_act": "original_driver_alone"', '"reconcile_and_act": "assigned_worker_alone"'],
+    ['swap read and reconcile', (route) => { route.sequence.splice(0, 2, route.sequence[1], route.sequence[0]); }],
+    ['drop stale', (route) => {
+      route.observations_authorizing_nothing = route.observations_authorizing_nothing.filter((item) => item !== 'stale');
+    }],
+    ['substitute the waking actor', (route) => { route.actor.chat_run_wake = 'assigned_worker'; }],
+    ['substitute the reconciling actor', (route) => { route.actor.reconcile_and_act = 'assigned_worker_alone'; }],
   ]],
   ['peer wakes only report and authorized maintenance wakes follow repair', wakeModes, [
-    ...hookMutations,
-    [peerMode, peerMode.replace('"forge_mutations": "none"', '"forge_mutations": "allowed"')],
-    [peerMode, peerMode.replace('"public_replies": "none"', '"public_replies": "allowed"')],
-    ['"condition": "repair_or_public_reply_possible"', '"condition": "repair_or_public_reply_needed"'],
-    ['"outcome": "follow_repair_and_publication"', '"outcome": "read_only_report_and_stop"'],
-    ['"reference": "references/repair-publication.md"', '"reference": "references/missing.md"'],
+    ['peer forge mutations', (route) => { route.modes.peer.forge_mutations = 'allowed'; }],
+    ['peer public replies', (route) => { route.modes.peer.public_replies = 'allowed'; }],
+    ['narrow the maintenance condition', (route) => { route.modes.authorized_maintenance.condition = 'repair_or_public_reply_needed'; }],
+    ['downgrade the maintenance outcome', (route) => { route.modes.authorized_maintenance.outcome = 'read_only_report_and_stop'; }],
+    ['break the maintenance reference', (route) => { route.modes.authorized_maintenance.reference = 'references/missing.md'; }],
   ]],
 ];
+const rejectsMutations = (text, fields, mutations, label) => {
+  for (const [from, to] of hookMutations) {
+    expect(composed(textMutation(text, from, to), fields), `${label}: rejects hook edit ${to || 'removal'}`).toBe(false);
+  }
+  for (const [name, edit] of mutations) {
+    expect(composed(routeMutation(text, edit), fields), `${label}: rejects ${name}`).toBe(false);
+  }
+};
 for (const [name, fields, mutations] of watchCases) {
   test(`OODA named Watch head drift: ${name}`, () => {
     const watch = readWatch();
     expect(hookAccepts(watch)).toBe(true);
     expect(validateWatchRoute(watch, watchDir).ok).toBe(true);
     expect(composed(watch, fields), 'shipped Watch route').toBe(true);
-    for (const [from, to] of mutations) expect(composed(mutate(watch, from, to), fields), `rejects: ${to || 'hook removal'}`).toBe(false);
+    rejectsMutations(watch, fields, mutations, 'shipped');
+    // A reformat may match the input's current layout; at least one must differ.
+    const variants = reformats.map(([format, render]) => [format, withBody(watch, render(routeOf(watch)))]);
+    expect(variants.some(([, variant]) => variant !== watch)).toBe(true);
+    for (const [format, variant] of variants) {
+      expect(composed(variant, fields), `accepts ${format}`).toBe(true);
+      rejectsMutations(variant, fields, mutations, format);
+    }
   });
 }
 
