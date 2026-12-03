@@ -686,3 +686,55 @@ test('readSkillFile composition yields the same single route block', () => {
   expect(blockText(composed)).toBe(blockText(raw));
   expect(validateWatchRoute(composed, watchDir).route).toEqual(validateWatchRoute(raw, watchDir).route);
 });
+
+// Bun alone decides which heading chunks are raw inline HTML: Unicode spaces
+// inside unquoted attribute values, empty unquoted values and form-feed or
+// vertical-tab tag whitespace stay markup, while look-alike text stays visible.
+// Test names escape non-ASCII so look-alike spaces stay distinguishable.
+const shown = (text) =>
+  JSON.stringify(text).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+const rawMarkupCopies = [
+  '### Feedback<span data-id=x 1></span> routing',
+  '## 4. Route each<span data-id=x 1></span> wake',
+  '### Feedback<span data-id=x 1></span> routing',
+  '### Feedback<b a=></b> routing',
+  '### Feedback<b\f></b\f> routing',
+  '### Feedback<b\va=1></b> routing',
+  '## 4. Route each<b\f></b> wake',
+  '### Feedback<b a\f=x></b> routing',
+  '### Feedback<br\f>routing',
+  '### Feedback **<!FOO>** routing',
+  '4\\. Route each<!--\n    - b\n--> wake\n---',
+  '4\\. Route each<span\ntitle="a\n    # b"></span> wake\n---',
+];
+for (const copy of rawMarkupCopies) {
+  test(`Watch route rejects a raw-markup boundary copy: ${shown(copy)}`, () => {
+    rejects((t) => `${t}\n\n${copy}\n`, ['headings']);
+  });
+}
+
+const literalMarkupText = [
+  '### Feedback **<!foo>** routing',
+  '## 4. Route each **<!foo>** wake',
+  '### Feedback **<span a>** routing',
+  '### Feedback **</span >** routing',
+  '### Feedback **<br >** routing',
+  '### Feedback<br\v>routing',
+  "### Feedback **<a b='x'c>** routing",
+  '### Feedback **<a/ >** routing',
+  'Other<!--\n    - b\n--> heading\n---',
+];
+for (const heading of literalMarkupText) {
+  test(`Watch route accepts visible tag-like text: ${shown(heading)}`, () => {
+    accepts((t) => `${t}\n\n${heading}\n`);
+  });
+}
+
+// Reserved marker characters fail closed with their own evidence.
+for (const marker of ['\0', '', '', '', '']) {
+  test(`Watch route fails closed on reserved marker ${shown(marker)}`, () => {
+    rejects((t) => `${t}\n\nOther ${marker} text.\n`, ['headings']);
+    const result = validateWatchRoute(`${raw}\n\nOther ${marker} text.\n`, watchDir);
+    expect(result.terms.headings.evidence).toBe('reserved marker characters in source');
+  });
+}
