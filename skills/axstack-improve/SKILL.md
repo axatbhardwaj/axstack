@@ -83,7 +83,10 @@ fixtures, themes, viewports and interaction states before assessing it.
 UI discovery requires Playwright render evidence from `axstack-ui-verifier`
 at the exact revision under [UI verification](../axstack/references/ui-verification.md).
 Rank UI defects in hierarchy, typography, spacing, contrast, responsive layout
-and interaction with evidence and acceptance criteria. Link each defect to a
+and interaction with evidence and acceptance criteria. Where relevant to the
+flow, evaluate perceived latency, optimistic UI rollback on error, graceful
+degradation under partial failure, progressive disclosure, and information
+scent. Link each defect to a
 capture or observed action, explain user impact, and rank by task blockage,
 severity and likely benefit relative to effort; separate observation from preference.
 UI discovery labels a missing or failed capture unverified.
