@@ -300,6 +300,29 @@ test('Watch route accepts a Feedback routing heading example inside a fenced blo
   accepts((t) => `${t}\n\`\`\`markdown\n### Feedback routing\n\`\`\`\n`);
 });
 
+// Inline HTML, comments and whitespace variants still render the same
+// visible boundary label, so each copy breaks heading uniqueness.
+const inlineHtml = [
+  '### <em>Feedback routing</em>',
+  '### Feedback<!-- annotation --> routing',
+  '### <span class="x">Feedback</span> routing',
+  '### <a href="#">Feedback routing</a>',
+  '### Feedback&nbsp;routing',
+  '### Feedback  routing',
+  '## <em>4. Route each wake</em>',
+  '## 4. Route each<!-- annotation --> wake',
+  '## <span class="x"><strong>4. Route</strong></span> each wake',
+];
+for (const copy of inlineHtml) {
+  test(`Watch route rejects a second inline-HTML boundary heading: ${copy}`, () => {
+    rejects((t) => `${t}\n\n${copy}\n`, ['headings']);
+  });
+}
+
+test('Watch route accepts inline-HTML boundary heading examples inside a fenced block', () => {
+  accepts((t) => `${t}\n\`\`\`markdown\n${inlineHtml.join('\n')}\n\`\`\`\n`);
+});
+
 // Disk parity requires the resolved reference to stay inside the skill directory.
 test('Watch route reference must resolve physically inside the skill directory', () => {
   const tmp = mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/watch-route-`);
