@@ -21,25 +21,31 @@ const OPEN = `\`\`\`${LABEL}\n`;
 const CLOSE = `\n\`\`\`${AFTER}`;
 const [startLabel, endLabel] = [START.slice(3), END.slice(4)];
 
-// CommonMark inline HTML: open and closing tags, comments, processing
-// instructions, declarations and CDATA.
-const attribute = String.raw`\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:[^\s"'=<>\x60]+|'[^']*'|"[^"]*"))?`;
-const markup = new RegExp(
-  `^(?:${[
-    String.raw`<[A-Za-z][A-Za-z0-9-]*(?:${attribute})*\s*\/?>`,
-    String.raw`<\/[A-Za-z][A-Za-z0-9-]*\s*>`,
-    String.raw`<!-->|<!--->|<!--[\s\S]*?-->`,
-    String.raw`<\?[\s\S]*?\?>`,
-    '<![A-Za-z][^>]*>',
-    String.raw`<!\[CDATA\[[\s\S]*?\]\]>`,
-  ].join('|')})$`,
-);
+// Ask Bun whether a single render text chunk is one raw inline-HTML token.
+// Indenting continuation lines by 4 spaces stops stripped setext-heading lines
+// (`- b`, `> b`, `# b`, a fence) from interrupting the probe paragraph, and
+// requiring both an exact HTML echo and a 3-chunk render rejects multi-token
+// input such as `<i>shown</i>`.
+function isRawInlineChunk(text) {
+  if (text.length < 3 || text[0] !== '<' || text.at(-1) !== '>') return false;
+  const norm = text.replace(/\r\n?/g, '\n');
+  const carrier = `Q${norm.replaceAll('\n', '\n    ')}Z`;
+  if (Bun.markdown.html(carrier) !== `<p>Q${norm}Z</p>\n`) return false;
+  const parts = [];
+  Bun.markdown.render(carrier, {
+    text(part) {
+      parts.push(part);
+      return '';
+    },
+  });
+  return parts.length === 3 && parts[0] === 'Q' && parts[1] === norm && parts[2] === 'Z';
+}
 
 // Bun's CommonMark parse is the only classifier. One render pass records leaf
 // blocks in document order, marks blockquote and list nesting, and keeps each
 // text chunk so a heading's visible label comes from the same parse: Bun hands
 // every inline-HTML token over as its own chunk, escaped '<' as a lone chunk
-// and code-span text inside codespan.
+// and code-span text inside codespan. A raw <br> counts as a space.
 function events(markdown) {
   const out = [];
   const chunks = [];
@@ -54,7 +60,7 @@ function events(markdown) {
       .replace(chunk, (_, index) => {
         const { text, kind } = chunks[Number(index)];
         if (kind === 'hidden') return '';
-        if (kind !== 'literal' && markup.test(text)) return /^<br[\s/>]/i.test(text) ? ' ' : '';
+        if (kind !== 'literal' && isRawInlineChunk(text)) return /^<br(?=[\t\n\f\r />])/i.test(text) ? ' ' : '';
         return text;
       })
       .replace(/\p{Default_Ignorable_Code_Point}/gu, '')
