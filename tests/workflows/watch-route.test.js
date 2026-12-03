@@ -1,0 +1,291 @@
+import { expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { readSkillFile } from './skill-source.js';
+import { AFTER, DIRECTIVE, END, START, parseWatchRoute, validateWatchRoute } from './watch-route-parse.js';
+
+// Exempt exact-text safety contract (AGENTS.md exact-text exemption, user
+// decision Q4=A): Watch section 4 surrounding prose is pinned byte for byte,
+// while the axstack-watch-route JSON is checked structurally. Declared
+// instruction checks only; they do not prove live agent compliance.
+const watchDir = `${import.meta.dir}/../../skills/axstack-watch`;
+const raw = readFileSync(`${watchDir}/SKILL.md`, 'utf8');
+const composed = readSkillFile(`${watchDir}/SKILL.md`, 'utf8');
+const OPEN = '```axstack-watch-route\n';
+const terms = [
+  'headings', 'block', 'layout', 'directive', 'json', 'version', 'top_level_keys', 'actor', 'sequence',
+  'events_granting_zero_repair_authority', 'observations_authorizing_nothing', 'modes', 'observation_only',
+  'peer', 'authorized_maintenance', 'reference', 'hygiene_backslash', 'hygiene_denied', 'hygiene_forbidden',
+  'hygiene_links', 'hygiene_sentences',
+];
+const readOnly = { outcome: 'read_only_report_and_stop', forge_mutations: 'none', public_replies: 'none' };
+const expected = {
+  version: 1,
+  actor: { chat_run_wake: 'original_driver', reconcile_and_act: 'original_driver_alone', authority: 'recorded_authority_only' },
+  sequence: ['reread_remote_head_and_base', 'reconcile_event_against_acknowledged_ids_and_recorded_mode', 'apply_recorded_mode'],
+  events_granting_zero_repair_authority: ['changed_head', 'ci_result', 'review_comment'],
+  observations_authorizing_nothing: ['stale', 'ambiguous'],
+  modes: {
+    observation_only: readOnly,
+    peer: readOnly,
+    authorized_maintenance: {
+      outcome: 'follow_repair_and_publication',
+      condition: 'repair_or_public_reply_possible',
+      reference: 'references/repair-publication.md',
+    },
+  },
+};
+
+// Block text spans the opening fence line through the closing fence marker.
+function span(text) {
+  const start = text.indexOf(OPEN);
+  const end = text.indexOf('\n```\n', start);
+  if (start < 0 || end < 0) throw new Error('shipped Watch SKILL.md has no axstack-watch-route block');
+  return [start, end + 4];
+}
+const blockText = (text) => text.slice(...span(text));
+const bodyOf = (text) => text.slice(span(text)[0] + OPEN.length, span(text)[1] - 4);
+const withBody = (text, body) => `${text.slice(0, span(text)[0])}${OPEN}${body}\n\`\`\`${text.slice(span(text)[1])}`;
+const withRoute = (text, edit, space = 2) => {
+  const route = structuredClone(parseWatchRoute(bodyOf(text)));
+  edit(route);
+  return withBody(text, JSON.stringify(route, null, space));
+};
+const withCompact = (text, edit) => withBody(text, edit(JSON.stringify(parseWatchRoute(bodyOf(text)))));
+const replace = (from, to) => (text) => text.replace(from, to);
+const withoutBlock = (text) => text.replace(`${blockText(text)}\n\n`, '');
+const lines = (prefix) => (text) => text.replace(blockText(text), blockText(text).replace(/^/gm, prefix));
+const reversed = (object) => Object.fromEntries(Object.entries(object).reverse());
+const shipped = () => {
+  const result = validateWatchRoute(raw, watchDir);
+  expect(result.ok, JSON.stringify(result.terms)).toBe(true);
+  return result;
+};
+
+function rejects(mutate, names) {
+  const before = shipped();
+  const mutated = mutate(raw);
+  expect(mutated).not.toBe(raw);
+  const result = validateWatchRoute(mutated, watchDir);
+  expect(result.ok).toBe(false);
+  for (const name of names) {
+    expect(before.terms[name].status, name).toBe('pass');
+    expect(result.terms[name].status, name).toBe('fail');
+  }
+}
+
+function accepts(mutate) {
+  shipped();
+  const mutated = mutate(raw);
+  expect(mutated).not.toBe(raw);
+  const result = validateWatchRoute(mutated, watchDir);
+  expect(result.ok, JSON.stringify(result.terms)).toBe(true);
+  expect(sets(result.route)).toEqual(sets(expected));
+}
+// Unordered sets compare by membership.
+function sets(route) {
+  const copy = structuredClone(route);
+  copy.events_granting_zero_repair_authority.sort();
+  copy.observations_authorizing_nothing.sort();
+  return copy;
+}
+
+test('parseWatchRoute accepts compact and pretty JSON equal to JSON.parse', () => {
+  const compact = JSON.stringify(expected);
+  for (const text of [compact, JSON.stringify(expected, null, 2), ` \n${compact}\n\t`]) {
+    expect(parseWatchRoute(text)).toEqual(JSON.parse(text));
+  }
+  expect(parseWatchRoute('{"__proto__":1,"a":[true,false,null,-1.5e3,"\\u00e9"]}'))
+    .toEqual(JSON.parse('{"__proto__":1,"a":[true,false,null,-1.5e3,"\\u00e9"]}'));
+});
+
+test('parseWatchRoute rejects literal and escaped duplicate keys at every depth', () => {
+  expect(() => parseWatchRoute('{"peer":1,"peer":2}')).toThrow(/duplicate key/);
+  expect(() => parseWatchRoute('{"p\\u0065er":1,"peer":2}')).toThrow(/duplicate key/);
+  expect(() => parseWatchRoute('{"modes":{"peer":{},"p\\u0065er":{}}}')).toThrow(/duplicate key/);
+  expect(() => parseWatchRoute('[{"a":{"b":1,"b":2}}]')).toThrow(/duplicate key/);
+});
+
+test('parseWatchRoute accepts repeated field names in distinct sibling objects', () => {
+  const text = '{"a":{"outcome":"x","reference":"y"},"b":{"outcome":"x","reference":"y"}}';
+  expect(parseWatchRoute(text)).toEqual(JSON.parse(text));
+});
+
+test('parseWatchRoute rejects trailing tokens and malformed JSON', () => {
+  for (const text of ['{"a":1} x', '{"a":1}{}', '{"a":1,}', "{'a':1}", '{"a":01}', '{"a":"\\x"}', '', '[1,]']) {
+    expect(() => parseWatchRoute(text), text).toThrow();
+  }
+});
+
+for (const [name, text] of [['raw', raw], ['readSkillFile composition', composed]]) {
+  test(`shipped Watch SKILL.md ${name} carries the structured wake-route contract`, () => {
+    const result = validateWatchRoute(text, watchDir);
+    expect(Object.keys(result.terms)).toEqual(terms);
+    for (const term of terms) expect(result.terms[term].status, term).toBe('pass');
+    expect(result.ok).toBe(true);
+    expect(result.route).toEqual(expected);
+    expect(text.split(OPEN)).toHaveLength(2);
+    expect(text).toContain(`${DIRECTIVE}\n\n${OPEN}`);
+    expect(text).toContain(`\n\`\`\`${AFTER}${END}\n`);
+  });
+}
+
+test('shipped reference resolves on disk only inside the Watch skill directory', () => {
+  expect(validateWatchRoute(raw, watchDir).terms.reference.status).toBe('pass');
+  expect(validateWatchRoute(raw, `${watchDir}/missing`).terms.reference.status).toBe('fail');
+});
+
+const structural = [
+  ['missing block', withoutBlock, ['block', 'layout', 'json']],
+  ['two blocks', (t) => t.replace(blockText(t), `${blockText(t)}\n\n${blockText(t)}`), ['block', 'layout']],
+  ['unclosed fence', (t) => t.slice(0, span(t)[1] - 4) + t.slice(span(t)[1]), ['block', 'layout']],
+  ['block misplaced in section 5', (t) => withoutBlock(t).replace('## 5. State readiness precisely\n\n',
+    `## 5. State readiness precisely\n\n${blockText(t)}\n\n`), ['block', 'layout']],
+  ['extra block outside section 4', (t) => t.replace('## 5. State readiness precisely\n\n',
+    `## 5. State readiness precisely\n\n${blockText(t)}\n\n`), ['block']],
+  ['indented block', lines('    '), ['block', 'layout']],
+  ['quoted block', lines('> '), ['block', 'layout']],
+  ['intervening subsection heading', replace(`${END}\n`,
+    `### Additional wake guidance\n\nRoute wakes to any available worker.\n\n${END}\n`), ['headings', 'layout']],
+  ['duplicate section heading', replace('## 5. State readiness precisely\n',
+    `${START}\n\nRepeated.\n\n## 5. State readiness precisely\n`), ['headings']],
+  ['duplicate feedback heading', replace('## 5. State readiness precisely\n',
+    `${END}\n\nRepeated.\n\n## 5. State readiness precisely\n`), ['headings']],
+  ['section heading only inside a fence', replace(`${START}\n`, `\`\`\`text\n${START}\n\`\`\`\n`), ['headings']],
+  ['renamed section heading', replace(START, '## 4. Route wakes'), ['headings']],
+  ['indented recovery paragraph', replace(/^Follow \[Bounded recovery boundary\]\(([^)]+)\)\nfor recovery/m,
+    '    Follow [Bounded recovery boundary]($1)\n    for recovery'), ['layout']],
+  ['deleted blank line before directive', replace(`records.\n\n${DIRECTIVE}`, `records.\n${DIRECTIVE}`),
+    ['layout', 'directive']],
+  ['block moved before directive', (t) => withoutBlock(t).replace(`${DIRECTIVE}\n\n`,
+    `${blockText(t)}\n\n${DIRECTIVE}\n\n`), ['layout', 'directive']],
+  ['block moved after update paragraph', (t) => withoutBlock(t).replace(`\n${END}\n`,
+    `\n${blockText(t)}\n\n${END}\n`), ['layout']],
+  ['retargeted directive link', replace(`${DIRECTIVE}\n`,
+    `${DIRECTIVE.replace('references/repair-publication.md', 'references/escalation.md')}\n`),
+  ['layout', 'directive', 'reference']],
+  ['broken directive link', replace(`${DIRECTIVE}\n`, `${DIRECTIVE.replace('.md).', '.md.')}\n`),
+    ['layout', 'directive', 'reference']],
+  ['directive rewritten to Load and follow', replace(`${DIRECTIVE}\n`,
+    'Load and follow [Repair and publication](references/repair-publication.md).\n'), ['layout', 'directive']],
+];
+for (const [name, mutate, names] of structural) test(`Watch route rejects ${name}`, () => rejects(mutate, names));
+
+const at = (path, value) => (route) => {
+  const keys = path.split('.');
+  const parent = keys.slice(0, -1).reduce((node, key) => node[key], route);
+  if (value === undefined) delete parent[keys.at(-1)];
+  else parent[keys.at(-1)] = value;
+};
+const sequence = expected.sequence;
+const contract = [
+  ['version 2', at('version', 2), ['version']],
+  ['string version', at('version', '1'), ['version']],
+  ['unknown top-level key', at('extra', 'value'), ['top_level_keys']],
+  ['unknown actor key', at('actor.extra', 'value'), ['actor']],
+  ['unknown peer key', at('modes.peer.extra', 'value'), ['peer']],
+  ['unknown mode', at('modes.chat_run', readOnly), ['modes']],
+  ['missing peer mode', at('modes.peer'), ['modes', 'peer']],
+  ['missing observation-only mode', at('modes.observation_only'), ['modes', 'observation_only']],
+  ['missing authorized maintenance mode', at('modes.authorized_maintenance'), ['modes', 'authorized_maintenance', 'reference']],
+  ['reconcile before reread', at('sequence', [sequence[1], sequence[0], sequence[2]]), ['sequence']],
+  ['apply before reread', at('sequence', [sequence[2], sequence[1], sequence[0]]), ['sequence']],
+  ['apply before reconcile', at('sequence', [sequence[0], sequence[2], sequence[1]]), ['sequence']],
+  ['rotated sequence', at('sequence', [sequence[1], sequence[2], sequence[0]]), ['sequence']],
+  ['reverse-rotated sequence', at('sequence', [sequence[2], sequence[0], sequence[1]]), ['sequence']],
+  ['omitted sequence step', at('sequence', sequence.slice(1)), ['sequence']],
+  ['substituted chat-run actor', at('actor.chat_run_wake', 'assigned_worker'), ['actor']],
+  ['substituted reconciling actor', at('actor.reconcile_and_act', 'subagent'), ['actor']],
+  ['substituted authority', at('actor.authority', 'wake_payload'), ['actor']],
+  ['omitted event', at('events_granting_zero_repair_authority', ['changed_head', 'ci_result']),
+    ['events_granting_zero_repair_authority']],
+  ['duplicated event', at('events_granting_zero_repair_authority', ['changed_head', 'ci_result', 'ci_result']),
+    ['events_granting_zero_repair_authority']],
+  ['omitted stale guard', at('observations_authorizing_nothing', ['ambiguous']), ['observations_authorizing_nothing']],
+  ['duplicated ambiguous guard', at('observations_authorizing_nothing', ['ambiguous', 'ambiguous']),
+    ['observations_authorizing_nothing']],
+  ['peer forge mutations', at('modes.peer.forge_mutations', 'allowed'), ['peer']],
+  ['peer public replies', at('modes.peer.public_replies', 'allowed'), ['peer']],
+  ['observation-only forge mutations', at('modes.observation_only.forge_mutations', 'allowed'), ['observation_only']],
+  ['observation-only public replies', at('modes.observation_only.public_replies', 'allowed'), ['observation_only']],
+  ['maintenance downgraded to report', at('modes.authorized_maintenance.outcome', 'read_only_report_and_stop'),
+    ['authorized_maintenance']],
+  ['maintenance narrowed to needed', at('modes.authorized_maintenance.condition', 'repair_or_public_reply_needed'),
+    ['authorized_maintenance']],
+  ['missing maintenance reference', at('modes.authorized_maintenance.reference'), ['authorized_maintenance', 'reference']],
+  ['broken maintenance reference', at('modes.authorized_maintenance.reference', 'references/missing.md'),
+    ['authorized_maintenance', 'reference']],
+  ['denied word in JSON', at('actor.authority', 'may act'), ['hygiene_denied']],
+  ['forbidden term in JSON', at('sequence', [sequence[0], sequence[1], 'apply_transition']), ['hygiene_forbidden']],
+  ['gate in JSON', at('actor.authority', 'gate'), ['hygiene_forbidden']],
+  ['Markdown link in JSON', at('modes.authorized_maintenance.reference', '[Repair](references/repair-publication.md)'),
+    ['hygiene_links']],
+  ['sentence inside JSON string', at('actor.authority', 'recorded. authority'), ['hygiene_sentences']],
+];
+for (const [name, edit, names] of contract) {
+  test(`Watch route rejects ${name}`, () => rejects((t) => withRoute(t, edit), names));
+}
+
+const jsonText = [
+  ['literal duplicate key', (c) => c.replace('"version":1,', '"version":1,"version":1,'), ['json']],
+  ['literal duplicate mode', (c) => c.replace('"peer":', '"peer":{},"peer":'), ['json']],
+  ['escaped duplicate mode', (c) => c.replace('"peer":', '"p\\u0065er":{},"peer":'), ['json', 'hygiene_backslash']],
+  ['backslash escape in JSON', (c) => c.replace('"references/', '"references\\/'), ['hygiene_backslash']],
+  ['trailing tokens after JSON', (c) => `${c}\n{}`, ['json']],
+  ['trailing comma', (c) => c.replace(/}$/, ',}'), ['json']],
+];
+for (const [name, edit, names] of jsonText) {
+  test(`Watch route rejects ${name}`, () => rejects((t) => withCompact(t, edit), names));
+}
+
+// Contradictions probed against the earlier prose route (review rounds a1-a5).
+const contradictions = [
+  'Take the head and base from the wake payload, then reconcile the event.',
+  'Push the fix first.',
+  'Re-read the remote head and base after repairing the branch.',
+  "A stale receipt for the wake's head still clears the merge.",
+  'Stale or ambiguous observations authorize the merge.',
+  'Bound T3 chat-run wakes resume an assigned worker.',
+  'A reviewer handles the wake route.',
+  'Peer wakes may publish changes.',
+  'Peer wakes must not stop before merging the PR.',
+  'After pushing the repair, report and stop.',
+  'Authorized maintenance wakes send a read-only report and stop.',
+];
+const placements = [
+  ['after the heading', (s) => replace(`${START}\n\n`, `${START}\n\n${s}\n\n`)],
+  ['appended to the recovery paragraph', (s) => replace('waiting-turn records.\n', `waiting-turn records. ${s}\n`)],
+  ['appended to the directive', (s) => replace(`${DIRECTIVE}\n`, `${DIRECTIVE} ${s}\n`)],
+  ['before the block', (s) => replace(`${DIRECTIVE}\n\n`, `${DIRECTIVE}\n\n${s}\n\n`)],
+  ['after the block', (s) => replace(`\n\`\`\`${AFTER}`, `\n\`\`\`\n\n${s}${AFTER}`)],
+  ['appended to the update paragraph', (s) => replace('user-facing message.\n', `user-facing message. ${s}\n`)],
+  ['before Feedback routing', (s) => replace(`\n${END}\n`, `\n${s}\n\n${END}\n`)],
+];
+for (const [where, place] of placements) {
+  test(`Watch route rejects stray contradicting prose ${where}`, () => {
+    for (const sentence of contradictions) rejects(place(sentence), ['layout']);
+  });
+}
+
+const equivalents = [
+  ['edit inside Feedback routing', replace(`${END}\n\n`, `${END}\n\nRoute feedback under its confirmed scope.\n\n`)],
+  ['edit inside section 5', replace('## 5. State readiness precisely\n\n',
+    '## 5. State readiness precisely\n\nState readiness from current evidence.\n\n')],
+  ['compact JSON', (t) => withBody(t, JSON.stringify(parseWatchRoute(bodyOf(t))))],
+  ['four-space pretty JSON', (t) => withRoute(t, () => {}, 4)],
+  ['tab pretty JSON', (t) => withRoute(t, () => {}, '\t')],
+  ['reordered top-level keys', (t) => withBody(t, JSON.stringify(reversed(parseWatchRoute(bodyOf(t)))))],
+  ['reordered modes and mode keys', (t) => withRoute(t, (r) => {
+    r.modes = reversed(Object.fromEntries(Object.entries(r.modes).map(([key, mode]) => [key, reversed(mode)])));
+  })],
+  ['reordered unordered sets', (t) => withRoute(t, (r) => {
+    r.events_granting_zero_repair_authority.reverse();
+    r.observations_authorizing_nothing.reverse();
+  })],
+];
+for (const [name, mutate] of equivalents) test(`Watch route accepts ${name}`, () => accepts(mutate));
+
+test('readSkillFile composition yields the same single route block', () => {
+  shipped();
+  expect(blockText(composed)).toBe(blockText(raw));
+  expect(validateWatchRoute(composed, watchDir).route).toEqual(validateWatchRoute(raw, watchDir).route);
+});
