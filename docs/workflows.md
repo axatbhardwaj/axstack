@@ -44,12 +44,6 @@ Direct routes need no spec ceremony:
 - [axstack-perf](../skills/axstack-perf/SKILL.md) routes performance work to
   Debug, Improve, or Implement through the shared performance loop.
 - `axstack-research` answers one bounded source-backed question.
-- [axstack-message](../skills/axstack-message/SKILL.md) sends an outbound chat
-  message only on the user's current request naming the recipient and intent.
-  Opus grounds facts and Neon shapes a human voice; every message ends with
-  `Sent by {model} on behalf of Axat`. Sol high only delivers the approved text
-  verbatim through T3's `preview_*` browser after its target, secret, footer
-  and fidelity checks. Chat, schedules and VOA never authorize a send.
 - `axstack-scout` gathers cited codebase evidence for broad or unfamiliar
   questions using independent, read-only seats.
 - `axstack-correct` reports repeated mistakes and proposes stronger checks.
