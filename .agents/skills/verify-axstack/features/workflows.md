@@ -59,6 +59,35 @@ The packed loader uses an isolated T3 base. Host-local activation,
 concurrent native delivery after the final snapshot, and the live rollback
 drill require separate evidence.
 
+## Structured Watch wake-route contract
+
+After Launch and Doctor, run the Watch route contract and its coupled keepers:
+
+```bash
+doctor > "$EVIDENCE/watch-route-doctor.log" 2>&1
+bun run test tests/workflows/watch-route.test.js tests/workflows/owned-core.test.js tests/workflows/chat-run-watch.test.js tests/workflows/advised-holds.test.js tests/workflows/recovery-boundaries.test.js tests/workflows/structural.test.js tests/workflows/prose-size.test.js \
+  > "$EVIDENCE/watch-route.log" 2>&1
+(cd "$REPO"; bun pm pack --dry-run) > "$EVIDENCE/watch-route-pack.log" 2>&1
+grep -Fq ' skills/axstack-watch/SKILL.md' "$EVIDENCE/watch-route-pack.log"
+bun "$REPO/bin/axstack.js" install --preset mixed --bundle "$REPO" \
+  --skills-dir "$HOME/.agents/skills" --instructions "$HOME/AGENTS.md" \
+  --no-claude-settings --yes > "$EVIDENCE/watch-route-install.log" 2>&1
+cmp "$REPO/skills/axstack-watch/SKILL.md" "$HOME/.agents/skills/axstack-watch/SKILL.md"
+bun -e 'import { validateWatchRoute } from "./tests/workflows/watch-route-parse.js";
+const dir = `${process.env.HOME}/.agents/skills/axstack-watch`;
+const result = validateWatchRoute(await Bun.file(`${dir}/SKILL.md`).text(), dir);
+if (!result.ok) throw Error(JSON.stringify(result.terms));' > "$EVIDENCE/watch-route-installed.log" 2>&1
+```
+
+`watch-route.test.js` parses the single `axstack-watch-route` v1 block in
+Watch `## 4. Route each wake` with a strict duplicate-key JSON parser, checks
+the closed schema, the exact surrounding §4 prose, link and disk parity for
+`references/repair-publication.md`, and lexical hygiene. Mutation probes must
+fail on the named term; JSON reformatting and edits outside §4 must pass. The
+installed copy must be byte-identical and validate against its own directory.
+This covers the structured §4 contract only: prose outside §4 and live LLM
+adherence to the route remain unverified.
+
 ## Peer sandbox adoption
 
 After Launch and Doctor, run `bun run test tests/workflows/sandbox-adoption.test.js
