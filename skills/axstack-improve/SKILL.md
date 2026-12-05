@@ -98,7 +98,9 @@ For the execution handoff, read [UI improvement loop](../axstack/references/ui-i
 ### Test-audit lens
 
 For a test audit, load [Test value](../axstack/references/test-value.md) and
-bound scope to one owner boundary. Mark every test declaration in scope
+bound scope to one owner boundary. For an explicitly authorized multi-package
+or full-suite prune, also load
+[Test-audit campaign](../axstack/references/test-audit-campaign.md). Mark every test declaration in scope
 R/F/C/D as a completeness floor. It is not a deletion quota; zero candidates is valid.
 Report reviewed and eligible counts. Each C/D carries the reference's evidence:
 exact test name and location, detectable failure, named keeper or
