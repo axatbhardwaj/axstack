@@ -184,8 +184,8 @@ Use the normal behavior path unless the accepted improvement scope is
 explicitly marked **structure-preserving**, or the accepted scope explicitly
 authorizes **F repairs**. The author never chooses those exceptions.
 
-For a scoped existing-test repair, the driver names the evidence path in the
-[test-fixing handoff](../axstack-test-fixing/SKILL.md). Use the original
+For a scoped existing-test repair, the driver names the evidence path under
+[Improve's Test-audit lens](../axstack-improve/SKILL.md#test-audit-lens). Use the original
 failure for a reproducible test or harness defect, matched before/after trials
 for flakes, F proof for weak assertions, or deletion proof for consolidations
 and removals. Record that evidence in the TDD receipt.
@@ -209,7 +209,7 @@ author stops and returns a sketch conflict. The driver reopens only the
 affected decision through Align under the existing material-revision rule.
 
 In normal TDD, do not refactor existing tests as side work. Route scoped
-repairs to existing tests through `axstack-test-fixing`.
+repairs to existing tests through `axstack-improve` under `test-value.md`.
 
 Choose an accepted behavior, including a failure or real integration boundary.
 Run the check before changing production behavior and capture the intended
