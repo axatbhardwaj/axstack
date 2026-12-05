@@ -33,6 +33,8 @@ yes. Missing proof fails the gate.
   invocations of one contract; tests preserving test-only exports or wrappers.
 - Negative controls passing because an unrelated guard blocked the path;
   names promising behavior the assertions never exercise.
+- Redundant `.each` or table rows, exotic inputs, and cosmetic or copy/styling
+  edge assertions.
 
 The `undefined` check and these patterns are investigative heuristics, never
 automatic deletion verdicts. Read the complete test, production owner and its
@@ -47,7 +49,8 @@ when it is the cheapest independent guard and survives unrelated rewording or
 identifier changes. Static or slow alone never justifies deletion.
 
 A retained test failing on the baseline is a possible product bug: reproduce
-and report it rather than deleting it. Retain uncertain candidates.
+and report it rather than deleting it. Check CI flake or bug history before
+deleting tests that previously caught real bugs. Retain uncertain candidates.
 
 ## Marks and evidence
 
