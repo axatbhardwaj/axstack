@@ -45,11 +45,12 @@ Neither this contract nor a helper grants that authority.
    driver must clone a missing repo through T3 and a failed clone makes the
    host ineligible. Continue to the next host, else stay local. Refresh the
    saved reads after cloning; an attempted clone is never proof of a project.
-3. Run `axnet-load --json` before launching a driver (checks 1/5/15m load/CPU,
-   disk IOPS, IO PSI and RAM; excludes hosts without headroom). Require
+3. Prefer the saved `t3_environment_read.machine` load (T3 0.1.14+). For older
+   T3 servers, fall back to `axnet-load --json` (1/5/15m load/CPU, disk IOPS,
+   IO PSI, RAM) and bounded `fleet-sample` telemetry. Require
    reachability, the correct repository project and worktree isolation.
    Require the pinned driver model, a local author and a different-family
-   reviewer, plus advisers when needed. Collect bounded `fleet-sample` telemetry and
+   reviewer, plus advisers when needed. Save that telemetry and
    current assignment inventory into the facts directory described in
    [the schema](fleet-route-schema.md#whole-task-intake-plan).
 4. Run one `fleet-route.js plan --facts <facts-dir> --now <epoch-ms> --config
@@ -198,7 +199,7 @@ identity. In repository scope, missing identity in both holds; local-artifact
 scope instead requires explicit null in both reads. Incomplete pagination and
 any conflict hold for either scope.
 
-For observed T3 0.1.5 or 0.1.13 native Codex/Claude drivers, omitted provider runtimeModes
+For observed T3 0.1.5, 0.1.13 or 0.1.14 native Codex/Claude drivers, omitted provider runtimeModes
 means no provider restriction: native resolveRuntimeMode and RuntimePolicy
 preserve the requested mode. Bind this only with catalog runtimeMode equal to
 the request, exactly one selected provider, canRunChildTask:true and an explicit

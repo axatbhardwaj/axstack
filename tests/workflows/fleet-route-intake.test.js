@@ -231,7 +231,7 @@ const omitModes = (...ids) => (catalog) => catalog.providers
 const staffingState = (r, code) => r.report.terms.find((t) => t.code === code
   && t.environmentId === 'env-personal-a').state;
 
-test.each(['0.1.5', '0.1.13'])('observed T3 %s omitted native runtimeModes keep local staffing', (version) => {
+test.each(['0.1.5', '0.1.13', '0.1.14'])('observed T3 %s omitted native runtimeModes keep local staffing', (version) => {
   const r = run(localOnly(version, omitModes('codex', 'claudeAgent')));
   expect(r.status, r.error).toBe(0);
   expect(r.report).toMatchObject({ disposition: 'stay', reason: 'no-eligible-host' });
@@ -253,7 +253,7 @@ test('explicit runtimeModes win over the observed 0.1.13 omission fallback', () 
   expect(staffingState(r, 'local-staffing')).toBe('fail');
 });
 
-test.each(['0.1.5', '0.1.13'])('Antigravity never gets the %s omitted-runtimeModes fallback', (version) => {
+test.each(['0.1.5', '0.1.13', '0.1.14'])('Antigravity never gets the %s omitted-runtimeModes fallback', (version) => {
   const reviewer = (_catalog, staffing) => {
     staffing.author = { providerInstanceId: 'claudeAgent', model: 'claude-opus-5-5' };
     staffing.reviewer = { providerInstanceId: 'antigravity', model: 'gemini-4-neon' };

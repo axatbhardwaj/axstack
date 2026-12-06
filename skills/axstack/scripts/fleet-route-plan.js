@@ -3,12 +3,13 @@ import { recommend, parseFleetConfig } from './fleet-route.js';
 import { inspectDestination } from './fleet-destination.js';
 import { canonical, record, text } from './fleet-config.js';
 import { roleFamily } from './model-binding.js';
+import { machineSample } from './fleet-facts.js';
 
 const hash = (value) => new Bun.CryptoHasher('sha256').update(value).digest('hex');
 const term = (code, pass, evidence, unknown = evidence == null) => ({ code,
   state: pass ? 'pass' : unknown ? 'unknown' : 'fail', evidence: evidence ?? null });
-// T3 versions observed to omit runtimeModes for native drivers that preserve every mode (io 0.1.13 capture).
-const OMITTED_MODES_VERSIONS = ['0.1.5', '0.1.13'];
+// T3 versions observed to omit runtimeModes for native drivers that preserve every mode (io 0.1.13/0.1.14 captures).
+const OMITTED_MODES_VERSIONS = ['0.1.5', '0.1.13', '0.1.14'];
 
 // true, false, or undefined when an unobserved T3 version omits the modes.
 function fullAccess(p, serverVersion) {
@@ -57,9 +58,20 @@ function staffingTerms(input, environmentId) {
       staffOk)];
 }
 
-export function planIntake(input, now) {
-  const config = parseFleetConfig(input.configText, input.configDigest);
-  if (input.request?.role !== 'driver') throw new Error('driver-role-required');
+// Supplied fleet-sample entries win; otherwise a host's native machine read becomes its sample.
+function withMachineTelemetry(input, config) {
+  if (!Array.isArray(input.telemetry)) return input;
+  const supplied = new Set(input.telemetry.map((s) => s?.environmentId));
+  const native = config.hosts.filter((h) => !supplied.has(h.environmentId)
+    && input.nativeDestinations?.[h.environmentId]?.environment?.value?.machine !== undefined)
+    .map((h) => machineSample(h.environmentId, input.nativeDestinations[h.environmentId].environment));
+  return native.length ? { ...input, telemetry: [...input.telemetry, ...native] } : input;
+}
+
+export function planIntake(supplied, now) {
+  const config = parseFleetConfig(supplied.configText, supplied.configDigest);
+  if (supplied.request?.role !== 'driver') throw new Error('driver-role-required');
+  const input = withMachineTelemetry(supplied, config);
   const initial = recommend(input, now); // Validate and rank the unchanged supplied facts.
   /** @type {{ code: string, state: string, environmentId?: string, evidence: unknown }[]} */
   const terms = initial.excluded.map((e) => ({ code: 'route-eligibility',

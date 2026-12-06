@@ -3,7 +3,7 @@ import { isArtifact } from './fleet-scope.js';
 import { canonical, text, time } from './fleet-config.js';
 
 // T3 versions observed to omit runtimeModes for native drivers that preserve every mode.
-const OMITTED_MODES_VERSIONS = ['0.1.5', '0.1.13'];
+const OMITTED_MODES_VERSIONS = ['0.1.5', '0.1.13', '0.1.14'];
 
 export function inspectDestination(observation, recommendation, capabilitiesText, now) {
   const terms = [];
