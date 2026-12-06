@@ -177,6 +177,14 @@ test.each([
   expect(state(facts, 'parity-model')).toBe(expected);
 });
 
+test('parity-model passes omitted native runtimeModes on observed T3 0.1.14', () => {
+  const facts = repoFailover().facts();
+  facts.environment = { ...facts.environment, serverVersion: '0.1.14' };
+  facts.attemptRecord.serverVersion = '0.1.14';
+  expect(claudeAgent(facts).runtimeModes).toBeUndefined();
+  expect(state(facts, 'parity-model')).toBe('pass');
+});
+
 test.each([
   ['a different successor effort', (facts) => { facts.resolution = { ...facts.resolution, effortOption: { id: 'effort', value: 'medium' } }; }],
   ['an extra fastMode on the primary', (facts) => { facts.exhaustion.failedAttempt.taskStatus.options.push({ id: 'fastMode', value: false }); }],
