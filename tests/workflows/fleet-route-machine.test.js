@@ -1,5 +1,6 @@
 // T3 0.1.14 t3_environment_read.machine telemetry feeding whole-task intake placement.
 import { expect, test } from 'bun:test';
+import { telemetry } from '../../skills/axstack/scripts/fleet-facts.js';
 import { planIntake } from '../../skills/axstack/scripts/fleet-route-plan.js';
 import { intakeFixture, NOW } from './fleet-route-intake-fixture.js';
 
@@ -21,8 +22,8 @@ const plan = (input) => planIntake(input, NOW);
 test('native machine telemetry ranks calm hosts and records its provenance', () => {
   const r = plan(native({ 'worker-a': machine(90), 'worker-b': machine(10), 'worker-c': machine(20) }));
   expect(r).toMatchObject({ disposition: 'launch', selected: { hostId: 'worker-b', telemetry: {
-    status: 'measured', source: 't3_environment_read', scope: 'whole-host', durationMs: 60000,
-    receivedAt: NOW, cpuBp: 1000, ramBp: 1250, loadBp: 1250 } } });
+    status: 'measured', source: 't3_environment_read', scope: 't3-machine-snapshot',
+    windowKind: 't3-machine-snapshot', durationMs: null, receivedAt: NOW, cpuBp: 1000, ramBp: 1250, loadBp: 1250 } } });
 });
 
 test.each([
@@ -71,6 +72,8 @@ test.each([
   ['string cpu percent', machine('10')],
   ['missing cpuCount', machine(10, {}, { cpuCount: undefined })],
   ['string diskFreeGb', machine(10, {}, { diskFreeGb: '1' })],
+  ['an array pressure level', machine(10, { cpu: ['elevated'] })],
+  ['a pressure level with a non-callable toString', machine(10, { memory: { toString: null } })],
 ])('%s is unknown telemetry, never a throw', (_, value) => {
   const r = plan(native({ 'worker-a': value }));
   expect(r.selected).toMatchObject({ hostId: 'worker-a', telemetry: { status: 'unknown', reason: 'malformed',
@@ -95,4 +98,47 @@ test('planning never mutates the supplied input', () => {
   plan(input);
   expect(input).toEqual(before);
   expect(input.telemetry).toEqual([]);
+});
+
+// Exact decimal arithmetic: threshold values never overshoot by one basis point.
+test.each([
+  ['7% cpu', machine(7, {}, { memoryAvailableGb: 30 }), 700, 625],
+  ['70% ram of 10 GB', machine(1, {}, { memoryAvailableGb: 3, memoryTotalGb: 10 }), 100, 7000],
+  ['70% ram of 1 GB', machine(1, {}, { memoryAvailableGb: 0.3, memoryTotalGb: 1 }), 100, 7000],
+  ['30% ram of 1 GB', machine(1, {}, { memoryAvailableGb: 0.7, memoryTotalGb: 1 }), 100, 3000],
+  ['59% ram of 1 GB', machine(1, {}, { memoryAvailableGb: 0.41, memoryTotalGb: 1 }), 100, 5900],
+  ['fractional cpu', machine(0.07), 7, 1250],
+])('%s converts to exact basis points', (_, value, cpuBp, ramBp) => {
+  expect(plan(native({ 'worker-a': value })).selected.telemetry).toMatchObject({ status: 'measured', cpuBp, ramBp });
+});
+
+test('a 7% host sits exactly on a 700 bp balance limit', () => {
+  const f = intakeFixture();
+  f.input.telemetry = [];
+  f.config.balanceLimitBp = 700;
+  f.input.nativeDestinations['env-worker-a'].environment.value.machine = machine(7, {}, { memoryAvailableGb: 30 });
+  f.input.nativeDestinations['env-worker-b'].environment.value.machine = machine(6, {}, { memoryAvailableGb: 30 });
+  f.input.pendingAssignments = [{ clientRequestId: 'busy-b', environmentId: 'env-worker-b' }];
+  expect(plan(f.bind()).selected.hostId).toBe('worker-a');
+});
+
+// Native snapshots keep their own provenance; fleet-sample keeps the strict whole-host window.
+const snapshot = { environmentId: 'env-x', status: 'ok', receivedAt: NOW, source: 't3_environment_read',
+  scope: 't3-machine-snapshot', windowKind: 't3-machine-snapshot', cpuBp: 100, ramBp: 100 };
+const sampled = { environmentId: 'env-x', status: 'ok', receivedAt: NOW, source: 'proc-stat', scope: 'whole-host',
+  durationMs: 5000, cpuBp: 100, ramBp: 100 };
+test.each([
+  ['a native snapshot', snapshot, 'measured'],
+  ['a native snapshot claiming a 60s window', { ...snapshot, durationMs: 60000 }, 'unknown'],
+  ['a native snapshot claiming whole-host scope', { ...snapshot, scope: 'whole-host', durationMs: 60000 }, 'unknown'],
+  ['a native snapshot without its window kind', { ...snapshot, windowKind: undefined }, 'unknown'],
+  ['a native snapshot with a sampling window', { ...snapshot, windowStartedAt: NOW - 5000 }, 'unknown'],
+  ['a fleet-sample with snapshot scope', { ...sampled, scope: 't3-machine-snapshot' }, 'unknown'],
+  ['a fleet-sample without a duration', { ...sampled, durationMs: undefined }, 'unknown'],
+  ['a short fleet-sample window', { ...sampled, durationMs: 4999 }, 'unknown'],
+  ['a whole-host fleet-sample', sampled, 'measured'],
+])('%s has the expected provenance status', (_, sample, status) => {
+  const result = telemetry(sample, NOW);
+  expect(result.status).toBe(status);
+  if (status === 'unknown') expect(result.reason).toBe('unusable-provenance');
 });
