@@ -549,7 +549,7 @@ const NON_QUOTA = /\bauth|unauthori[sz]ed|forbidden|permission|timed?[ _-]?out|r
 const FAILED = ['failed', 'error'];
 const TERMINAL = ['completed', 'failed', 'error', 'cancelled', 'canceled', 'interrupted', 'rolled_back', 'rejected'];
 // ROL-4 parity: T3 versions observed to omit runtimeModes for native drivers (fleet-destination.js).
-const OMITTED_MODES_VERSIONS = ['0.1.5', '0.1.13'];
+const OMITTED_MODES_VERSIONS = ['0.1.5', '0.1.13', '0.1.14'];
 const sha256 = (value) => new Bun.CryptoHasher('sha256').update(value).digest('hex');
 
 // Path metadata probe: absent, empty, occupied, moved (a link entry, realpath differs or not a
