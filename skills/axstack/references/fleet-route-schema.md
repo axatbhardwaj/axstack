@@ -33,6 +33,10 @@ No account path or fleet identity is built into this API.
 and the exact reviewed config bytes. It writes stdout/stderr only. The directory
 is an evidence bundle produced at intake by bounded `fleet-sample` telemetry
 and saved native links/environment/project/catalog reads, not a runtime store.
+A host without a supplied `telemetry` entry uses its saved T3 0.1.14+
+`t3_environment_read` `machine` as a 60s whole-host sample: severe memory/cpu/disk
+pressure sets load 10000, elevated floors it at 8500, io pressure never gates,
+and a malformed shape is unknown.
 No collection, clone, dispatch, retries, authority grants or retained state occur.
 All flags are listed by `--help`; `--input` and `--task` belong to recommend,
 not plan. The default config path and digest checks below apply to both commands.
@@ -252,7 +256,7 @@ Optional `nativeDestination` carries observed native forwarded preflight reads.
 Optional `nativeDestination.projectList` is the complete ordered native project-list
 page envelopes used to join a cold project-read repository identity; preserve
 raw reads and catalogs. Conflicting identities/workspaces or incomplete pages hold.
-T3 0.1.5 and 0.1.13 native provider mode omissions require the documented caller/provider
+T3 0.1.5, 0.1.13 and 0.1.14 native provider mode omissions require the documented caller/provider
 authority evidence, never synthesized catalog fields.
 The same reference defines terminal receipt validation and its supplied-evidence
 limitation. Live drivers require these observed facts, not synthetic caller claims.
