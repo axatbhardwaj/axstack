@@ -34,9 +34,10 @@ and the exact reviewed config bytes. It writes stdout/stderr only. The directory
 is an evidence bundle produced at intake by bounded `fleet-sample` telemetry
 and saved native links/environment/project/catalog reads, not a runtime store.
 A host without a supplied `telemetry` entry uses its saved T3 0.1.14+
-`t3_environment_read` `machine` as a 60s whole-host sample: severe memory/cpu/disk
-pressure sets load 10000, elevated floors it at 8500, io pressure never gates,
-and a malformed shape is unknown.
+`t3_environment_read` `machine` as a `t3-machine-snapshot` (scope and windowKind;
+~200 ms CPU, point-in-time RAM, avg60 PSI; no duration), never a whole-host
+window: severe memory/cpu/disk pressure sets load 10000, elevated floors it at
+8500, io pressure never gates, and a malformed shape is unknown.
 No collection, clone, dispatch, retries, authority grants or retained state occur.
 All flags are listed by `--help`; `--input` and `--task` belong to recommend,
 not plan. The default config path and digest checks below apply to both commands.
