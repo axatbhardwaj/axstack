@@ -101,15 +101,42 @@ export function telemetry(sample, now) {
   // If the collector supplies latest RAM as well as an average, retain spikes.
   const latest = sample.ramLatestBp;
   if (latest !== undefined && (!Number.isInteger(latest) || latest < 0 || latest > 10000)) return unknown('malformed');
+  // Optional pressure floor (native machine reads) raises load and keeps its cause visible.
+  const floor = sample.pressureFloorBp;
+  if (floor !== undefined && (!Number.isInteger(floor) || floor < 0 || floor > 10000
+    || !Array.isArray(sample.pressureCause))) return unknown('malformed');
   return { status: 'measured', ageMs, cpuBp, ramBp, ramLatestBp: latest ?? null,
-    loadBp: Math.max(cpuBp, ramBp, latest ?? 0), receivedAt: sample.receivedAt,
+    loadBp: Math.max(cpuBp, ramBp, latest ?? 0, floor ?? 0), receivedAt: sample.receivedAt,
+    ...(floor !== undefined ? { pressureFloorBp: floor, pressureCause: [...sample.pressureCause] } : {}),
     source: sample.source, scope: sample.scope, durationMs: sample.durationMs,
     windowStartedAt: sample.windowStartedAt ?? null, windowEndedAt: sample.windowEndedAt ?? null,
     intervalMs: sample.intervalMs ?? null, windowKind: sample.windowKind ?? null,
     timeoutMs: sample.timeoutMs ?? null };
 }
 
-const versionsMatch = (a, b) => record(a) && record(b) && text(a.t3) && text(a.axstack)
+// T3 0.1.14+ t3_environment_read.machine as one whole-host sample; PSI uses avg60.
+const PRESSURE_BP = { none: 0, elevated: 8500, severe: 10000 };
+const finite = (value) => typeof value === 'number' && Number.isFinite(value);
+export function machineSample(environmentId, read) {
+  const m = read?.value?.machine;
+  const sample = { environmentId, source: 't3_environment_read', scope: 'whole-host',
+    receivedAt: read?.observedAt, durationMs: 60000 };
+  const p = record(m) ? m.pressure : undefined;
+  const levels = ['memory', 'cpu', 'io', 'disk'];
+  if (!record(p) || !levels.every((k) => Object.hasOwn(PRESSURE_BP, p[k]))
+    || !finite(m.cpuCount) || !finite(m.memoryTotalGb) || m.memoryTotalGb <= 0 || !finite(m.memoryAvailableGb)
+    || m.memoryAvailableGb < 0 || (m.cpuUsedPercent !== null && (!finite(m.cpuUsedPercent) || m.cpuUsedPercent < 0))
+    || (m.diskFreeGb !== null && !finite(m.diskFreeGb))) return { ...sample, status: 'malformed' };
+  const bp = (fraction) => Math.min(10000, Math.max(0, Math.ceil(fraction * 10000)));
+  // io pressure never gates: upstream io_uring false positive (t3code#44899).
+  const cause = ['memory', 'cpu', 'disk'].filter((k) => p[k] !== 'none').map((k) => `${k}:${p[k]}`);
+  return { ...sample, status: 'ok',
+    cpuBp: m.cpuUsedPercent === null ? PRESSURE_BP[p.cpu] : bp(m.cpuUsedPercent / 100),
+    ramBp: bp((m.memoryTotalGb - m.memoryAvailableGb) / m.memoryTotalGb),
+    pressureFloorBp: Math.max(0, ...['memory', 'cpu', 'disk'].map((k) => PRESSURE_BP[p[k]])), pressureCause: cause };
+}
+
+const versionsMatch =(a, b) => record(a) && record(b) && text(a.t3) && text(a.axstack)
   && a.t3 === b.t3 && a.axstack === b.axstack;
 
 export function routeReasons(route, host, destination, facts, input, now) {
