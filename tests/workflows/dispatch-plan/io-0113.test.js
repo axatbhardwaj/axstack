@@ -34,7 +34,7 @@ function execution(version, change = () => {}, providerInstanceId = 'codex') {
 const omit = (...ids) => (catalog) => catalog.providers.filter((p) => ids.includes(p.providerInstanceId))
   .forEach((p) => { delete p.runtimeModes; });
 
-test.each(['0.1.5', '0.1.13'])('observed T3 %s omitted native runtimeModes pass destination execution', (version) => {
+test.each(['0.1.5', '0.1.13', '0.1.14'])('observed T3 %s omitted native runtimeModes pass destination execution', (version) => {
   for (const id of ['codex', 'claudeAgent']) expect(execution(version, omit('codex', 'claudeAgent'), id), id).toBe('pass');
 });
 
@@ -46,7 +46,7 @@ test('explicit runtimeModes win over the 0.1.13 omission fallback', () => {
   expect(execution('0.1.13', (c) => { c.providers[0].runtimeModes = ['approval-required']; })).toBe('fail');
 });
 
-test.each(['0.1.5', '0.1.13'])('Antigravity requires explicit runtimeModes on %s', (version) => {
+test.each(['0.1.5', '0.1.13', '0.1.14'])('Antigravity requires explicit runtimeModes on %s', (version) => {
   expect(execution(version, () => {}, 'antigravity')).toBe('pass');
   expect(execution(version, omit('antigravity'), 'antigravity')).not.toBe('pass');
 });
