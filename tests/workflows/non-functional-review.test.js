@@ -28,18 +28,23 @@ const mustNot = (name, source, prohibition, concepts, inversion, rewording) =>
     accepts: (text) => prohibits(text, prohibition, ...concepts) });
 
 // Advisory outage: `Not verified:` replaces the blocker, never the reverse.
+// Nothing before the replaced outcome may record or mark a pass.
 const outage = (text) => sentences(text).some((s) => /advisory/i.test(s) && /unreachable/i.test(s)
-  && !/\bmay\b/i.test(s) && /Not verified:`?[^.]*?\b(?:instead of|rather than)\b[^.]*?\bblocker/i.test(s));
+  && !/\bmay\b/i.test(s) && /Not verified:`?[^.]*?\b(?:instead of|rather than)\b[^.]*?\bblocker/i.test(s)
+  && !/\bpass(?:es|ed)?\b/i.test(s.split(/\b(?:instead of|rather than)\b/i)[0]));
 const outageRule = (name, source, rewording) => ({ name, source, rewording, accepts: outage,
   concepts: [/advisory/i, /unreachable/i, /Not verified/i, /blocker/i],
   inversions: [[/instead of|rather than/gi, 'together with']] });
 
-// Host boundary: each prohibition must hold on its own.
+// Host boundary: each prohibition must hold on its own. Split only at sentence
+// ends so "never X and never Y" stays one sentence; the Peer execution link names the host.
+const hostSentences = (text) => text.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/\s+/g, ' ')
+  .split(/(?<=[.!?])\s+/).filter((s) => /\bhost\b|Peer execution/i.test(s));
 const NEG = String.raw`\b(?:never|do not|don't|must not)\s+`;
-const bansInstall = (text) => sentences(text).some((s) => /\bhost\b/i.test(s)
-  && new RegExp(`${NEG}install\\s+dependencies`, 'i').test(s));
-const bansRun = (text) => sentences(text).some((s) => /\bhost\b/i.test(s)
-  && new RegExp(`${NEG}(?:install\\s+dependencies\\s*(?:,|or|nor)\\s+)?(?:run|execute)\\s+PR code`, 'i').test(s));
+const INSTALL = String.raw`install\s+(?:any\s+)?dependencies`;
+const bansInstall = (text) => hostSentences(text).some((s) => new RegExp(`${NEG}${INSTALL}`, 'i').test(s));
+const bansRun = (text) => hostSentences(text).some((s) =>
+  new RegExp(`${NEG}(?:${INSTALL}(?:\\s+on\\s+the\\s+host)?\\s*(?:,|or|nor)\\s+)?(?:run|execute)\\s+(?:any\\s+)?PR code`, 'i').test(s));
 
 const rules = [
   // Reference: four areas, each folded into an existing angle.
@@ -76,12 +81,12 @@ const rules = [
   mustNot('reference small fixture does not clear a bound', nf, /does not clear|never clears/i,
     [/small fixture/i, /scaling or cost bound/i], 'clears', 'A small fixture run never clears a scaling or cost bound.'),
   must('observability maps to angle 3 on triggered diffs only', nf,
-    [/angle 3/i, /observability/i, /rollout/i, /only when/i, /failure path/i, /migration/i, /stateful rollout/i, /user-facing/i],
-    [[/angle 3/gi, 'angle 6'], [/only when/gi, 'whenever or']],
+    [/angle 3/i, /observability/i, /rollout/i, /only when/i, /failure path/i, /migration/i, /stateful rollout/i, /or user-facing/i],
+    [[/angle 3/gi, 'angle 6'], [/only when/gi, 'whenever or'], [/,? or user-facing/gi, ', and user-facing']],
     'Under angle 3, check observability and rollout only when the diff changes a failure path, a migration, a stateful rollout or user-facing behavior.'),
   must('observability inspected-scope trigger', nf,
-    [/codebase/i, /inspected scope/i, /observability|rollout safety/i, /failure path/i, /migration/i, /stateful rollout/i, /user-facing/i],
-    [[/inspected scope/gi, 'diff']],
+    [/codebase/i, /inspected scope/i, /observability|rollout safety/i, /failure path/i, /migration/i, /stateful rollout/i, /or user-facing/i],
+    [[/inspected scope/gi, 'diff'], [/,? or user-facing/gi, ', and user-facing']],
     'For codebase findings, check observability and rollout safety when the inspected scope includes a failure path, a migration, a stateful rollout or user-facing behavior.'),
   mustNot('pure helpers do not trigger observability while preserving paths', nf, /do not trigger|never trigger/i,
     [/pure helpers/i, /internal refactors/i, /preserv/i, /failure/i, /rollout/i, /migration/i, /user-facing/i], 'also trigger',
@@ -91,8 +96,9 @@ const rules = [
   must('rolling deploy and rollback', nf, [/rolling deploy/i, /backward compatible/i, /migration/i, /roll back|rollback/i, /beyond/i, /Revert/i],
     [[/backward compatible/gi, 'breaking']],
     'A rolling deploy stays backward compatible and a migration can roll back, beyond the Revert line classification.'),
-  must('rollout guard gating and safe default', nf, [/risky change/i, /gated/i, /feature flag/i, /rollout guard/i, /safe default/i],
-    [[/safe default/gi, 'any default']], 'Each risky change is gated by a feature flag or rollout guard that has a safe default.'),
+  must('rollout guard gating and safe default', nf, [/risky change/i, /is gated/i, /feature flag/i, /rollout guard/i, /safe default/i],
+    [[/safe default/gi, 'any default'], [/is gated/gi, 'may be gated'], [/is gated/gi, 'is optionally gated']],
+    'Each risky change is gated by a feature flag or rollout guard that has a safe default.'),
 
   // Authored and peer candidate review: angles 1-3 fold the checks in.
   must('review angle 1 supply chain', angle(1), [/security/i, /supply.chain/i, /manifest|lockfile/i],
@@ -101,8 +107,8 @@ const rules = [
     [[/without (?:a )?performance claim/gi, 'only with a performance claim']],
     'Check accidental scaling and cost regressions even without a performance claim.'),
   must('review angle 3 observability', angle(3),
-    [/observability/i, /rollout/i, /only when/i, /failure path/i, /migration/i, /stateful rollout/i, /user-facing/i],
-    [[/only when/gi, 'whenever or']],
+    [/observability/i, /rollout/i, /only when/i, /failure path/i, /migration/i, /stateful rollout/i, /or user-facing/i],
+    [[/only when/gi, 'whenever or'], [/,? or user-facing/gi, ', and user-facing']],
     'Check observability and rollout safety only when the diff changes a failure path, a migration, a stateful rollout or user-facing behavior.'),
   must('review loads the reference when triggered', candidate, [/load/i, /Non-functional checks/i, /trigger/i, /angles 1-3/i],
     [[/trigger\w*/gi, 'ignored']], 'Load Non-functional checks for each check triggered under angles 1-3.'),
@@ -119,17 +125,18 @@ const rules = [
     [[/inspected scope/gi, 'diff']], 'Load Non-functional checks when the inspected scope includes a trigger under lenses 1-3.'),
 
   // Peer blocking bar.
-  must('peer blocks supply-chain defects', peer, [/peer blocker/i, /supply.chain/i, /CVE/i, /license/i, /suspicious source/i, /unjustified dependenc/i],
-    [[/peer blocker/gi, 'non-blocking note']],
-    'A peer blocker also covers an evidenced supply-chain defect such as a known CVE, a missing or incompatible license, a suspicious source or an unjustified dependency.'),
+  must('peer blocks supply-chain defects', peer, [/peer blocker/i, /supply.chain/i, /CVE/i, /license/i, /suspicious source/i,
+    /unpinned dependenc/i, /even from a trusted source/i, /unjustified dependenc/i],
+    [[/peer blocker/gi, 'non-blocking note'], [/unpinned/gi, 'pinned']],
+    'A peer blocker also covers an evidenced supply-chain defect such as a known CVE, a missing or incompatible license, a suspicious source, an unpinned dependency even from a trusted source, or an unjustified dependency.'),
   must('peer blocks scaling and cost regressions', peer, [/peer blocker/i, /scaling or cost regression/i, /quoted code path/i, /or a scaled repro/i],
     [[/peer blocker/gi, 'non-blocking note'], [/or a scaled repro/gi, 'and a scaled repro']],
     'A peer blocker also covers a scaling or cost regression shown by a quoted code path or a scaled repro.'),
   must('peer blocks diff-triggered observability and rollout gaps', peer,
     [/peer blocker/i, /diff-triggered path/i, /swallowed|unobservable/i, /rolling.deploy/i, /backward compatib/i,
-      /migration whose rollback fails/i, /rollout guard|flag/i],
-    [[/peer blocker/gi, 'non-blocking note'], [/migration whose rollback fails/gi, 'migration']],
-    'On a diff-triggered path a peer blocker also covers an unobservable failure, a rolling-deploy change that breaks backward compatibility, a migration whose rollback fails, or a risky change lacking a rollout guard or flag.'),
+      /migration whose rollback fails/i, /rollout guard|flag/i, /default-on/i, /unsafe.default/i],
+    [[/peer blocker/gi, 'non-blocking note'], [/migration whose rollback fails/gi, 'migration'], [/default-on/gi, 'default-off']],
+    'On a diff-triggered path a peer blocker also covers an unobservable failure, a rolling-deploy change that breaks backward compatibility, a migration whose rollback fails, or a risky change lacking a rollout guard or flag or behind a default-on or unsafe-default flag.'),
   outageRule('peer records unreachable advisory lookup', peer,
     'If the advisory lookup is unreachable, write Not verified: rather than a blocker.'),
 
@@ -153,8 +160,12 @@ for (const [name, source] of [['reference', nf], ['peer', peer]]) {
     expect(text).toMatch(clause);
     const swap = (to) => text.replace(clause, to);
     expect([bansInstall(text), bansRun(text)]).toEqual([true, true]);
-    expect([bansInstall(swap('do not install dependencies or run PR code on the host')),
-      bansRun(swap('do not install dependencies or run PR code on the host'))]).toEqual([true, true]);
+    for (const equivalent of ['do not install dependencies or run PR code on the host',
+      'do not install dependencies or run PR code',
+      "don't install any dependencies or run any PR code on the host",
+      'never install dependencies and never run PR code on the host']) {
+      expect([bansInstall(swap(equivalent)), bansRun(swap(equivalent))], equivalent).toEqual([true, true]);
+    }
     expect([bansInstall(swap('never install dependencies, but run PR code on the host')),
       bansRun(swap('never install dependencies, but run PR code on the host'))]).toEqual([true, false]);
     expect([bansInstall(swap('never run PR code, but install dependencies on the host')),
@@ -168,6 +179,10 @@ for (const [name, source] of [['reference', nf], ['peer', peer]]) {
     expect(text).toMatch(clause);
     expect(outage(text.replace(clause, 'record a blocker instead of `Not verified:`'))).toBe(false);
     expect(outage(text.replace(clause, 'record `Not verified:` and a blocker'))).toBe(false);
+    expect(outage(text.replace(clause, 'record a pass instead of `Not verified:`'))).toBe(false);
+    expect(outage(text.replace(clause, 'mark it passed and record `Not verified:` instead of a blocker'))).toBe(false);
+    expect(outage(text.replace(clause, 'record `Not verified:` and a pass instead of a blocker'))).toBe(false);
+    expect(outage(text.replace(clause, 'record `Not verified:` rather than a blocker'))).toBe(true);
   });
 }
 
