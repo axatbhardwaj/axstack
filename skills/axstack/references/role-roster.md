@@ -15,7 +15,7 @@ This changes no configured seat, source independence or exact-byte review duty.
 Engineering authors and code reviewers cannot acquire this artifact authority.
 
 - Chat drives (no role ID); `axstack-owner` owns one PR (`claude/sonnet` high in mixed) and
-  `axstack-author` (Opus high in mixed) exclusively writes each isolated package or integration candidate.
+  `axstack-author` (Opus medium in mixed) exclusively writes each isolated package or integration candidate.
   A PR can assemble multiple packages with one combined-branch integration writer.
   For own PRs, automatic merge is the default under the
   [watch predicate](../../axstack-watch/SKILL.md#5-state-readiness-precisely).
@@ -28,8 +28,8 @@ Engineering authors and code reviewers cannot acquire this artifact authority.
   [Peer mode](../../axstack-review/SKILL.md#peer-mode-colleague-pr); authored review uses this table:
 
   | Preset | Author class | Reviewer (class/effort) |
-  | --- | --- | --- |
-  | `mixed` | `codex/sol` | `axstack-reviewer-secondary` (`claude/opus` high) |
+  |---|---|---|
+  | `mixed` | `codex/sol` | `axstack-reviewer-secondary` (`claude/opus` medium) |
   | `mixed` | `claude/opus` | `axstack-reviewer-primary` (`codex/sol` high) |
   | `codex-only` | `codex/sol` | `axstack-reviewer-secondary` (`codex/terra` high) |
   | `claude-only` | `claude/opus` | `axstack-reviewer-secondary` (`claude/sonnet` medium) |
