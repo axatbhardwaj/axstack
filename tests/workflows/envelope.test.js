@@ -1561,3 +1561,27 @@ test('R2: self.tier must be the number 0 or 1; a string tier never admits anothe
   expect(readFileSync(s.state, 'utf8')).toBe(before);
   expect(readState(s).seen).toEqual([]);
 });
+
+test('R3: a non-primitive self.tier fails recipient-match as a term, never a crash', () => {
+  const w = policyWire();
+  const nat = native(w, { sender: 'crd-1', self: D1 });
+  const self = { ...d1Self, tier: { toString: null } };
+  const r = check(w, nat, { self, peers: crdPeers });
+  expect([r.code, term(r.out, 'recipient-match')], r.err).toEqual([2, 'fail']);
+  const s = store();
+  expect(adv(s, { type: 'peer', threadId: 'crd-1', tier: 0, role: 'coordinator', relation: 'coordinator' }, { init: true }).code).toBe(0);
+  const before = readFileSync(s.state, 'utf8');
+  const held = adv(s, { type: 'inbound', message: w, messageId: 'item-1', native: nat, self });
+  expect([held.code, term(held.out, 'recipient-match')], held.err).toEqual([2, 'fail']);
+  expect(readFileSync(s.state, 'utf8')).toBe(before);
+});
+
+test('R3: an explicit policy null without policySeq reads as absent and the next write drops it', () => {
+  const s = store();
+  expect(led(s, null, { init: true }).code).toBe(0);
+  writeFileSync(s.state, `${JSON.stringify({ ...V097_STATE, policy: null }, null, 2)}\n`);
+  expect(led(s, null).code).toBe(0);
+  const r = adv(s, { type: 'sent', id: 'crd-1:alpha:1' });
+  expect(r.code, JSON.stringify(r.out)).toBe(0);
+  expect(Object.keys(readState(s))).toEqual(Object.keys(V097_STATE));
+});
