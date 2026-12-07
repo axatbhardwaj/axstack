@@ -1682,3 +1682,282 @@ test('A2 r2 a --to-watching replay reruns the conflict check against retained se
 test('A2 r2 help names the receipt required by a pre-pr-failed author drop', () => {
   expect(run('--help').out).toContain('--pre-pr-failed-receipt <json> (required with pre-pr-failed)');
 });
+
+// ---- A3: two-phase claim transfer ---------------------------------------------------------------
+const D2 = 'driver-2';
+const CRD = 'coord-1';
+function a3(scope = ['--paths', 'src/a', 'src/b', 'docs', '--prs', '41:feat/w', '--branches', 'main']) {
+  const t = a1(scope);
+  const { x } = t;
+  const ID = ['--claim-id', 'c1', '--generation', '1'];
+  t.tr = (...args) => x.sc('transfer', ...ID, ...args);
+  t.offer = (k = 'k1', to = D2, ...more) => t.tr('--owner-thread-id', DRV, '--to-thread-id', to, '--transfer-key', k, '--confirm-no-live-writer', ...more);
+  t.accept = (k = 'k1', tid = D2, cp = x.dir) => t.tr('--accept', '--thread-id', tid, '--transfer-key', k, '--checkout-path', cp);
+  t.cancel = (k = 'k1', owner = DRV) => t.tr('--cancel', '--owner-thread-id', owner, '--transfer-key', k);
+  t.receipt = (k = 'k1', successor = D2, extra = {}) => JSON.stringify({ basis: 'non-acceptance', evidence: 'successor run failed before accept',
+    successorThreadId: successor, transferKey: k, ambiguousSends: false, ...extra });
+  t.ccancel = (crd, k = 'k1', receipt = t.receipt(k)) => t.tr('--cancel', '--coordinator-thread-id', crd, '--transfer-key', k,
+    '--transfer-non-accept-receipt', receipt);
+  t.driverCheck = (owner = DRV) => x.sc('check', ...ID, '--owner', owner, '--checkout-path', x.dir);
+  t.as = (owner) => ({
+    exp: (...args) => x.sc('expand', ...ID, '--owner-thread-id', owner, ...args),
+    rel: (...args) => x.sc('release', ...ID, '--owner-thread-id', owner, ...args),
+  });
+  return t;
+}
+const coordClaim = () => {
+  const x = repo();
+  ok(x.anchor());
+  ok(x.acquire('c1', '--coordinator-thread-id', CRD, '--paths', 'src/a', '--prs', '41:feat/w', '--branches', 'main', '--base-commit', x.base));
+  ok(x.sc('bind', '--claim-id', 'c1', '--generation', '1', '--coordinator-thread-id', CRD, '--driver-thread-id', DRV, '--checkout-path', x.dir));
+  return x;
+};
+
+test('A3 help discloses transfer offer, accept, cancel, receipts, history fields and transfer-pending', () => {
+  const r = run('--help');
+  for (const word of ['transfer', '--to-thread-id', '--transfer-key', '--accept', '--cancel', '--transfer-non-accept-receipt',
+    '"basis":"non-acceptance"', 'successorThreadId', 'ownerHistory', 'cancelledTransfers', 'transfer-pending', 'revokedBeforeTurn',
+    'release --stale']) expect(r.out, word).toContain(word);
+});
+
+test('A3 offer freezes expand, release, writer check and Driver check with transfer-pending; --stale still releases', () => {
+  const { x, offer, driverCheck, exp, rel, bytes } = a3();
+  ok(x.sc('check', '--claim-id', 'c1', '--generation', '1', '--owner', DRV, '--checkout-path', x.dir));
+  expect(ok(offer()).out.action).toBe('offer');
+  expect(x.claim('c1').transfer).toEqual({ fromThreadId: DRV, toThreadId: D2, transferKey: 'k1', coordinatorThreadId: null });
+  const frozen = bytes();
+  for (const r of [exp('--branches', 'feat/z'), exp('--shared-paths', 'README'), rel('--drop-pr', '41'), rel('--full'),
+    rel('--narrow', '--paths', 'src/a'), rel('--to-watching', '--confirm-no-live-writer'), driverCheck(),
+    x.sc('check', '--claim-id', 'c1', '--generation', '1', '--owner', DRV, '--writer-checkout', x.slot('w'),
+      '--expected-writer-checkout', x.slot('w'), '--attempt-key', 'k1', '--thread-id', 't1', '--turn-key', 'tk', '--run-id', 'R1',
+      '--writer-branch', 'slot/w', '--writer-head', x.base, '--paths', 'src/a/x')]) hold(r, 'transfer-pending');
+  expect(bytes()).toBe(frozen);
+  expect(ok(x.sc('release', '--stale', 'c1', '1', '--confirm-no-live-writer', '--confirm-no-retained-authors')).out.action).toBe('stale');
+});
+
+test('A3 offer holds on a missing confirmation, self transfer, foreign owner, pending turn or a second offer; exact replay', () => {
+  const { x, exp, author } = fence();
+  const ID = ['--claim-id', 'c1', '--generation', '1'];
+  const offer = (...args) => x.sc('transfer', ...ID, '--transfer-key', 'k1', ...args);
+  const bytes = () => readFileSync(`${x.S}/claims/c1.json`, 'utf8');
+  const frozen = bytes();
+  hold(offer('--owner-thread-id', DRV, '--to-thread-id', D2), '--confirm-no-live-writer');
+  hold(offer('--owner-thread-id', DRV, '--to-thread-id', DRV, '--confirm-no-live-writer'), 'differ');
+  hold(offer('--owner-thread-id', 'driver-9', '--to-thread-id', D2, '--confirm-no-live-writer'), 'actor');
+  author('a1', 'k1', 't1', 'p1', 'feat/a1', ['--paths', 'src/a']);
+  ok(exp('--authorize-author-turn', 'k1', '--thread-id', 't1', '--turn-key', 'tk1'));
+  const pending = bytes();
+  hold(offer('--owner-thread-id', DRV, '--to-thread-id', D2, '--confirm-no-live-writer'), 'turn');
+  expect(bytes()).toBe(pending);
+  expect(frozen).not.toContain('transfer-mismatch');
+  ok(exp('--bind-author-run', 'k1', '--thread-id', 't1', '--turn-key', 'tk1', '--run-id', 'R1'));
+  ok(offer('--owner-thread-id', DRV, '--to-thread-id', D2, '--confirm-no-live-writer', '--coordinator-thread-id', CRD));
+  const offered = bytes();
+  expect(ok(offer('--owner-thread-id', DRV, '--to-thread-id', D2, '--confirm-no-live-writer', '--coordinator-thread-id', CRD)).out.action).toBe('replay');
+  hold(offer('--owner-thread-id', DRV, '--to-thread-id', D2, '--confirm-no-live-writer'), 'transfer-pending');
+  hold(offer('--owner-thread-id', DRV, '--to-thread-id', 'driver-3', '--confirm-no-live-writer', '--coordinator-thread-id', CRD), 'transfer-pending');
+  hold(x.sc('transfer', ...ID, '--transfer-key', 'k2', '--owner-thread-id', DRV, '--to-thread-id', D2, '--confirm-no-live-writer',
+    '--coordinator-thread-id', CRD), 'transfer-pending');
+  expect(bytes()).toBe(offered);
+});
+
+test('A3 accept needs the matching thread, key and claim checkout; success moves ownership and revokes author turns', () => {
+  const { x, exp, author, turn, wc } = fence();
+  const ID = ['--claim-id', 'c1', '--generation', '1'];
+  const w = author('a1', 'k1', 't1', 'p1', 'feat/a1', ['--paths', 'src/a']);
+  turn('k1', 't1', 'tk1', 'R1');
+  ok(wc(w, 'k1', 't1', 'tk1', 'R1', 'feat/a1', x.base, 'src/a/x'));
+  ok(x.sc('transfer', ...ID, '--owner-thread-id', DRV, '--to-thread-id', D2, '--transfer-key', 'x1', '--confirm-no-live-writer'));
+  const acc = (...args) => x.sc('transfer', ...ID, '--accept', ...args);
+  const bytes = () => readFileSync(`${x.S}/claims/c1.json`, 'utf8');
+  const frozen = bytes();
+  hold(acc('--thread-id', D2, '--transfer-key', 'x1'), '--checkout-path');
+  hold(acc('--thread-id', D2, '--transfer-key', 'x1', '--checkout-path', x.slot('other')), 'checkout');
+  hold(acc('--thread-id', D2, '--transfer-key', 'x9', '--checkout-path', x.dir), 'transfer-mismatch');
+  hold(acc('--thread-id', 'driver-3', '--transfer-key', 'x1', '--checkout-path', x.dir), 'transfer-mismatch');
+  expect(bytes()).toBe(frozen);
+  const before = x.claim('c1');
+  expect(ok(acc('--thread-id', D2, '--transfer-key', 'x1', '--checkout-path', `${x.dir}/.`)).out.action).toBe('accept');
+  const after = x.claim('c1');
+  expect(after).toMatchObject({ claimId: 'c1', generation: 1, state: before.state, ownerThreadId: D2,
+    ownerHistory: [{ threadId: DRV, transferKey: 'x1' }] });
+  expect('transfer' in after).toBe(false);
+  expect(after.scopeRef.authorCheckouts[0].revokedBeforeTurn).toBe(1);
+  // The old owner's runs never write again; the new owner authorizes a fresh turn.
+  hold(wc(w, 'k1', 't1', 'tk1', 'R1', 'feat/a1', x.base, 'src/a/x'), 'actor');
+  const wc2 = (tk, rid) => x.sc('check', ...ID, '--owner', D2, '--writer-checkout', w, '--expected-writer-checkout', w, '--attempt-key', 'k1',
+    '--thread-id', 't1', '--turn-key', tk, '--run-id', rid, '--writer-branch', 'feat/a1', '--writer-head', x.base, '--paths', 'src/a/x');
+  hold(wc2('tk1', 'R1'), 'revoked');
+  const exp2 = (...args) => x.sc('expand', ...ID, '--owner-thread-id', D2, ...args);
+  ok(exp2('--authorize-author-turn', 'k1', '--thread-id', 't1', '--turn-key', 'tk2'));
+  ok(exp2('--bind-author-run', 'k1', '--thread-id', 't1', '--turn-key', 'tk2', '--run-id', 'R2'));
+  ok(wc2('tk2', 'R2'));
+  // Old owner holds actor everywhere.
+  hold(exp('--branches', 'feat/z'), 'actor');
+  hold(x.sc('check', ...ID, '--owner', DRV, '--checkout-path', x.dir), 'actor');
+  hold(x.sc('release', ...ID, '--owner-thread-id', DRV, '--drop-branch', 'feat/a2'), 'actor');
+  hold(x.sc('transfer', ...ID, '--owner-thread-id', DRV, '--to-thread-id', 'driver-3', '--transfer-key', 'x2', '--confirm-no-live-writer'), 'actor');
+  ok(x.sc('check', ...ID, '--owner', D2, '--checkout-path', x.dir));
+});
+
+test('A3 accept replay checks the latest ownerHistory entry and the checkout path', () => {
+  const { x, offer, accept, as, bytes } = a3();
+  ok(offer('k1'));
+  ok(accept('k1'));
+  const done = bytes();
+  expect(ok(accept('k1')).out.action).toBe('replay');
+  hold(accept('k1', D2, x.slot('other')), 'checkout');
+  hold(accept('k1', 'driver-3'), 'transfer-mismatch');
+  expect(bytes()).toBe(done);
+  // A second hop: replaying the first accept no longer matches the latest history entry.
+  ok(x.sc('transfer', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', D2, '--to-thread-id', 'driver-3', '--transfer-key', 'k2',
+    '--confirm-no-live-writer'));
+  ok(accept('k2', 'driver-3'));
+  hold(accept('k1'), 'transfer-mismatch');
+  expect(x.claim('c1').ownerHistory).toEqual([{ threadId: DRV, transferKey: 'k1' }, { threadId: D2, transferKey: 'k2' }]);
+  ok(as('driver-3').exp('--issues', '9'));
+});
+
+test('A3 offer -> cancel -> restart -> repeat offer -> delayed accept holds on cancelledTransfers and keeps the old owner', () => {
+  const { x, offer, accept, cancel, exp, driverCheck, bytes } = a3();
+  ok(offer('k1'));
+  expect(ok(cancel('k1')).out.action).toBe('cancel');
+  const c = x.claim('c1');
+  expect('transfer' in c).toBe(false);
+  expect(c.cancelledTransfers).toEqual([{ transferKey: 'k1', toThreadId: D2, coordinatorThreadId: null }]);
+  const cancelled = bytes();
+  expect(ok(cancel('k1')).out.action).toBe('replay');
+  hold(cancel('k1', 'driver-9'), 'actor');
+  // Restart: the old Driver repeats the same offer, then the successor's delayed accept arrives.
+  hold(offer('k1'), 'cancelledTransfers');
+  hold(accept('k1'), 'transfer-mismatch');
+  expect(bytes()).toBe(cancelled);
+  expect(x.claim('c1').ownerThreadId).toBe(DRV);
+  ok(driverCheck());
+  ok(exp('--issues', '7'));
+  // A fresh key may transfer; the cancelled key's accept still holds.
+  ok(offer('k2'));
+  hold(accept('k1'), 'transfer-mismatch');
+  ok(accept('k2'));
+  expect(x.claim('c1').ownerThreadId).toBe(D2);
+});
+
+test('A3 a transfer key used by an accepted or cancelled transfer is never reused', () => {
+  const { x, offer, accept, cancel } = a3();
+  ok(offer('k1'));
+  ok(accept('k1'));
+  const back = (k) => x.sc('transfer', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', D2, '--to-thread-id', DRV,
+    '--transfer-key', k, '--confirm-no-live-writer');
+  hold(back('k1'), 'ownerHistory');
+  ok(back('k2'));
+  ok(x.sc('transfer', '--claim-id', 'c1', '--generation', '1', '--cancel', '--owner-thread-id', D2, '--transfer-key', 'k2'));
+  hold(back('k2'), 'cancelledTransfers');
+  hold(cancel('k1'), 'actor');
+});
+
+test('A3 owner cancel restores normal operation on a watching claim, which accept keeps watching', () => {
+  const { x, offer, accept, cancel, rel, driverCheck } = a3(['--paths', 'src/a', '--prs', '41:feat/w', '--branches', 'main']);
+  ok(rel('--to-watching', '--confirm-no-live-writer'));
+  ok(offer('k1'));
+  hold(driverCheck(), 'transfer-pending');
+  ok(cancel('k1'));
+  ok(driverCheck());
+  ok(offer('k2'));
+  ok(accept('k2'));
+  expect(x.claim('c1')).toMatchObject({ state: 'watching', ownerThreadId: D2 });
+  ok(driverCheck(D2));
+});
+
+test('A3 same-host Coordinator dual-crash cancel validates its receipt and the recorded Coordinator', () => {
+  const x = coordClaim();
+  const ID = ['--claim-id', 'c1', '--generation', '1'];
+  const tr = (...args) => x.sc('transfer', ...ID, ...args);
+  const receipt = (extra = {}) => JSON.stringify({ basis: 'non-acceptance', evidence: 'successor failed before accept', successorThreadId: D2,
+    transferKey: 'k1', ambiguousSends: false, ...extra });
+  const cc = (crd, r = receipt(), k = 'k1') => tr('--cancel', '--coordinator-thread-id', crd, '--transfer-key', k, '--transfer-non-accept-receipt', r);
+  const bytes = () => readFileSync(`${x.S}/claims/c1.json`, 'utf8');
+  ok(tr('--owner-thread-id', DRV, '--to-thread-id', D2, '--transfer-key', 'k1', '--confirm-no-live-writer'));
+  const offered = bytes();
+  hold(tr('--cancel', '--coordinator-thread-id', CRD, '--transfer-key', 'k1'), '--transfer-non-accept-receipt');
+  for (const bad of [receipt({ basis: 'non-submission' }), receipt({ ambiguousSends: true }), receipt({ successorThreadId: 'driver-3' }),
+    receipt({ transferKey: 'k9' }), receipt({ evidence: '' }), '{', '[]']) hold(cc(CRD, bad), 'receipt');
+  hold(cc('coord-9'), 'actor');
+  hold(cc(CRD, receipt({ transferKey: 'k9' }), 'k9'), 'transfer-mismatch');
+  expect(bytes()).toBe(offered);
+  expect(ok(cc(CRD)).out.action).toBe('cancel');
+  expect(x.claim('c1')).toMatchObject({ ownerThreadId: DRV, cancelledTransfers: [{ transferKey: 'k1', toThreadId: D2, coordinatorThreadId: CRD }] });
+  expect(ok(cc(CRD)).out.action).toBe('replay');
+  hold(cc('coord-9'), 'actor');
+  ok(x.sc('check', ...ID, '--owner', DRV, '--checkout-path', x.dir));
+  ok(x.sc('expand', ...ID, '--owner-thread-id', DRV, '--issues', '7'));
+});
+
+test('A3 a post-rotation offer records the current Coordinator, which alone may cancel it', () => {
+  const x = coordClaim();
+  const ID = ['--claim-id', 'c1', '--generation', '1'];
+  const tr = (...args) => x.sc('transfer', ...ID, ...args);
+  const receipt = JSON.stringify({ basis: 'non-acceptance', evidence: 'e', successorThreadId: D2, transferKey: 'k1', ambiguousSends: false });
+  ok(tr('--owner-thread-id', DRV, '--to-thread-id', D2, '--transfer-key', 'k1', '--confirm-no-live-writer', '--coordinator-thread-id', 'coord-2'));
+  expect(x.claim('c1').transfer.coordinatorThreadId).toBe('coord-2');
+  hold(tr('--cancel', '--coordinator-thread-id', CRD, '--transfer-key', 'k1', '--transfer-non-accept-receipt', receipt), 'actor');
+  ok(tr('--cancel', '--coordinator-thread-id', 'coord-2', '--transfer-key', 'k1', '--transfer-non-accept-receipt', receipt));
+  expect(x.claim('c1').cancelledTransfers).toEqual([{ transferKey: 'k1', toThreadId: D2, coordinatorThreadId: 'coord-2' }]);
+  hold(tr('--cancel', '--coordinator-thread-id', CRD, '--transfer-key', 'k1', '--transfer-non-accept-receipt', receipt), 'actor');
+  ok(x.sc('check', ...ID, '--owner', DRV, '--checkout-path', x.dir));
+});
+
+test('A3 mixed or empty transfer operands hold with byte-identical claims', () => {
+  const { x, tr, offer, bytes } = a3();
+  const frozen = bytes();
+  const rcpt = JSON.stringify({ basis: 'non-acceptance', evidence: 'e', successorThreadId: D2, transferKey: 'k1', ambiguousSends: false });
+  for (const args of [
+    ['--accept', '--cancel', '--thread-id', D2, '--transfer-key', 'k1', '--checkout-path', x.dir],
+    ['--accept', '--thread-id', D2, '--transfer-key', 'k1', '--checkout-path', x.dir, '--to-thread-id', D2],
+    ['--accept', '--thread-id', D2, '--transfer-key', 'k1', '--checkout-path', x.dir, '--owner-thread-id', DRV],
+    ['--accept', '--thread-id', D2, '--transfer-key', 'k1', '--checkout-path', x.dir, '--confirm-no-live-writer'],
+    ['--cancel', '--owner-thread-id', DRV, '--coordinator-thread-id', CRD, '--transfer-key', 'k1'],
+    ['--cancel', '--owner-thread-id', DRV, '--transfer-key', 'k1', '--transfer-non-accept-receipt', rcpt],
+    ['--cancel', '--owner-thread-id', DRV, '--transfer-key', 'k1', '--to-thread-id', D2],
+    ['--cancel', '--transfer-key', 'k1'],
+    ['--owner-thread-id', DRV, '--to-thread-id', D2, '--transfer-key', 'k1', '--confirm-no-live-writer', '--thread-id', D2],
+    ['--owner-thread-id', DRV, '--to-thread-id', D2, '--transfer-key', 'k1', '--confirm-no-live-writer', '--checkout-path', x.dir],
+    ['--owner-thread-id', DRV, '--to-thread-id', D2, '--transfer-key', 'k1', '--confirm-no-live-writer', '--transfer-non-accept-receipt', rcpt],
+    ['--owner-thread-id', DRV, '--to-thread-id', D2, '--confirm-no-live-writer'],
+    ['--owner-thread-id', DRV, '--transfer-key', 'k1', '--confirm-no-live-writer'],
+  ]) {
+    hold(tr(...args));
+    expect(bytes()).toBe(frozen);
+  }
+  ok(offer('k1'));
+  const offered = bytes();
+  hold(tr('--accept', '--cancel', '--thread-id', D2, '--transfer-key', 'k1', '--checkout-path', x.dir));
+  hold(tr('--cancel', '--owner-thread-id', DRV, '--coordinator-thread-id', CRD, '--transfer-key', 'k1', '--transfer-non-accept-receipt', rcpt));
+  expect(bytes()).toBe(offered);
+});
+
+test('A3 transfer fields stay off disk until used: offer writes transfer, cancel and accept leave only history', () => {
+  const { x, offer, accept, cancel } = a3();
+  expectRollbackShape(x.claim('c1'));
+  ok(offer('k1'));
+  expect(Object.keys(x.claim('c1')).filter((k) => NEW_CLAIM_KEYS.includes(k))).toEqual(['transfer']);
+  ok(cancel('k1'));
+  expect(Object.keys(x.claim('c1')).filter((k) => NEW_CLAIM_KEYS.includes(k))).toEqual(['cancelledTransfers']);
+  ok(offer('k2'));
+  ok(accept('k2'));
+  expect(Object.keys(x.claim('c1')).filter((k) => NEW_CLAIM_KEYS.includes(k)).sort()).toEqual(['cancelledTransfers', 'ownerHistory']);
+  expect(Object.keys(x.claim('c1').scopeRef).filter((k) => NEW_SCOPE_KEYS.includes(k))).toEqual([]);
+});
+
+test('A3 two concurrent accepts serialize under admission.lock: one wins, the other replays or holds busy', async () => {
+  const { x, offer } = a3();
+  ok(offer('k1'));
+  const args = ['transfer', ...x.common(), '--claim-id', 'c1', '--generation', '1', '--accept', '--thread-id', D2, '--transfer-key', 'k1',
+    '--checkout-path', x.dir];
+  const spawn = () => Bun.spawn([process.execPath, '--no-env-file', helper, ...args], { cwd: tmp, env: { ...scrubbed, TMPDIR: tmp }, stdout: 'pipe' });
+  const kids = [spawn(), spawn()];
+  const outs = await Promise.all(kids.map(async (k) => ({ code: await k.exited, text: await new Response(k.stdout).text() })));
+  const actions = outs.map((o) => (o.code === 0 ? JSON.parse(o.text).action : o.text.includes('busy') ? 'busy' : `bad:${o.code}:${o.text}`));
+  expect(actions.filter((a) => a === 'accept')).toHaveLength(1);
+  expect(actions.every((a) => ['accept', 'replay', 'busy'].includes(a)), actions.join()).toBe(true);
+  expect(x.claim('c1')).toMatchObject({ ownerThreadId: D2, ownerHistory: [{ threadId: DRV, transferKey: 'k1' }] });
+});
