@@ -119,19 +119,23 @@ const COORDINATOR_LEADS = [
 // rotation must be a prohibition, and a self-managed or copied-for-visibility framing fails.
 const NEG = /\b(?:never|not|no|cannot)\b|n't\b/i;
 const HEDGE = /\b(?:optional|may(?!\s+not\b)|might|could|unless|self[- ]\w+|copied|cc|visibility|informed)\b/i;
-// A Driver clause counts as a ban only when the negation governs the rotation verb itself; "not required to wait
-// before rotating" negates something else and still grants rotation.
+// A Driver clause counts as a ban only when the Driver is its subject and the negation governs the rotation verb
+// itself; "not required to wait before rotating" or a ban on someone else still grants rotation.
 const ROTATE = String.raw`(?:independently\s+)?rotat\w*`;
 const START = String.raw`(?:initiate|start|trigger|run)\s+(?:their\s+own\s+|its\s+own\s+|a\s+)?rotat\w*`;
-const DIRECT_DRIVER_ROTATION_BAN = new RegExp([
-  String.raw`\b(?:must|may|should|do|does|can|will)\s+not\s+(?:${ROTATE}|${START})`,
-  String.raw`\b(?:cannot|never)\s+(?:${ROTATE}|${START})`,
-  String.raw`\b(?:don't|doesn't|can't|mustn't|shouldn't|won't)\s+(?:${ROTATE}|${START})`,
-  String.raw`\bnot\s+(?:allowed|permitted|authori[sz]ed|free)\s+to\s+rotat\w*`,
-  String.raw`\b(?:forbidden|prohibited|disallowed|barred)\s+from\s+rotat\w*`,
-].join('|'), 'i');
-// Split on clause punctuation, the route arrow and coordinating conjunctions, with or without a preceding comma.
-const clausesOf = (prose) => prose.split(/(?<=[.;:])\s+|,?\s+(?:and|but|while|yet|whereas)\s+|,\s+|\s+->\s+/i)
+const DRIVER = String.raw`^(?:(?:a|the|each|every)\s+)?(?:Stream\s+)?Drivers?\s+`;
+const DIRECT_DRIVER_ROTATION_BAN = new RegExp(DRIVER + '(?:' + [
+  String.raw`(?:must|may|should|do|does|can|will)\s+not\s+(?:${ROTATE}|${START})`,
+  String.raw`(?:cannot|never)\s+(?:${ROTATE}|${START})`,
+  String.raw`(?:don't|doesn't|can't|mustn't|shouldn't|won't)\s+(?:${ROTATE}|${START})`,
+  String.raw`(?:(?:are|is)\s+)?not\s+(?:allowed|permitted|authori[sz]ed|free)\s+to\s+rotat\w*`,
+  String.raw`(?:(?:are|is)\s+)?(?:forbidden|prohibited|disallowed|barred)\s+from\s+rotat\w*`,
+].join('|') + ')', 'i');
+// Any clause that stops the Coordinator from rotating Drivers contradicts the Coordinator-led route.
+const COORDINATOR_ROTATION_BAN = /\bCoordinator\b[^.;]*\b(?:(?:is|are)\s+)?(?:prohibited|forbidden|barred|disallowed|not\s+allowed|not\s+permitted|cannot|can't|must\s+not|mustn't|never|does\s+not|doesn't)\b[^.;]*\brotat\w*/i;
+// Split on clause punctuation, the route arrow, and coordinating or subordinating conjunctions, with or without a
+// preceding comma, so a trailing condition never shares a clause with the Driver permission it qualifies.
+const clausesOf = (prose) => prose.split(/(?<=[.;:])\s+|,?\s+(?:and|but|while|yet|whereas|when|whenever|if|unless|before|after|once|because|since|where)\s+|,\s+|\s+->\s+/i)
   .map((c) => c.trim()).filter(Boolean);
 const ownsRotation = (item) => {
   const prose = item.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/^-\s+/, '');
@@ -139,7 +143,8 @@ const ownsRotation = (item) => {
   const leads = (c) => COORDINATOR_LEADS.some((re) => re.test(c));
   const authority = clauses.some((c) => leads(c) && !NEG.test(c) && !HEDGE.test(c));
   const competing = clauses.some((c) => !leads(c) && /\b(?:Drivers?|itself|themselves)\b/i.test(c) && /\brotat\w*/i.test(c) && !DIRECT_DRIVER_ROTATION_BAN.test(c));
-  return LINK.test(item) && authority && !competing && !HEDGE.test(prose);
+  const coordinatorBanned = clauses.some((c) => !leads(c) && COORDINATOR_ROTATION_BAN.test(c));
+  return LINK.test(item) && authority && !competing && !coordinatorBanned && !HEDGE.test(prose);
 };
 const rotationRoute = (text) => text.split(/\n(?=- )/).some(ownsRotation);
 const ROUTE = '[Stream rotation](t3-runtime.md#stream-rotation)';
@@ -177,7 +182,9 @@ test('repairs: routing sends Coordinator-orchestrated Driver rotation to Stream 
     `- The Coordinator leads Stream Driver rotation and Drivers can rotate themselves too -> ${ROUTE}.`,
     `- The Coordinator leads Stream Driver rotation while Drivers rotate independently -> ${ROUTE}.`,
     `- The Coordinator leads Stream Driver rotation. Drivers are not required to wait for the Coordinator before rotating themselves. Follow ${ROUTE}.`,
-    `- The Coordinator leads Stream Driver rotation. Drivers do not need permission to rotate themselves. Follow ${ROUTE}.`]) {
+    `- The Coordinator leads Stream Driver rotation. Drivers do not need permission to rotate themselves. Follow ${ROUTE}.`,
+    `- The Coordinator leads Stream Driver rotation. Drivers are free to rotate themselves when the Coordinator is prohibited from rotating them. Follow ${ROUTE}.`,
+    `- The Coordinator leads Stream Driver rotation. The Coordinator is prohibited from rotating Drivers -> ${ROUTE}.`]) {
     expect(rotationRoute(withItem(control)), control).toBe(false);
   }
 });
