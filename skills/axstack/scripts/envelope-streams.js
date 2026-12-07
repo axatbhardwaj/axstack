@@ -41,9 +41,10 @@ const TOP_KEYS = ['version', 'owner', 'ownerHistory', 'pendingRotation', 'cancel
   'retiredStreams'];
 const ENTRY_KEYS = ['specRef', 'grant', 'driverThreadId', 'pendingSuccessor', 'environmentId', 'projectId', 'host', 'repositoryId',
   'workspaceStrategy', 'checkoutPath', 'authorCheckoutPaths', 'repoWide', 'paths', 'sharedPaths', 'branches', 'prs', 'issues', 'baseRef',
-  'stackedOn', 'claim', 'wakeScheduleId', 'intake', 'rotation', 'rotationHistory', 'cancelledRotations', 'policy', 'status'];
+  'stackedOn', 'claim', 'wakeScheduleId', 'intake', 'rotation', 'rotationHistory', 'cancelledRotations', 'launchIdentities', 'policy',
+  'status'];
 // Rotation events own these fields; upsert preserves them and never sets them.
-const MANAGED = ['pendingSuccessor', 'rotationHistory', 'cancelledRotations'];
+const MANAGED = ['pendingSuccessor', 'rotationHistory', 'cancelledRotations', 'launchIdentities'];
 const PLACEMENT = ['environmentId', 'projectId', 'host', 'checkoutPath'];
 const isPair = (a, b) => (v) => exact(v, [a, b]) && isId(v[a]) && isId(v[b]);
 const FIELD = {
@@ -63,6 +64,8 @@ const FIELD = {
   rotationHistory: listOf((r) => exact(r, ['fromThreadId', 'toThreadId', 'rotationKey']) && isId(r.fromThreadId) && isId(r.toThreadId)
     && isId(r.rotationKey)),
   cancelledRotations: listOf(isPair('threadId', 'rotationKey')),
+  launchIdentities: listOf((i) => exact(i, ['coordinatorThreadId', 'generation']) && isId(i.coordinatorThreadId)
+    && Number.isSafeInteger(i.generation) && i.generation > 0),
   policy: orNull(validPolicy), status: (v) => STATUSES.includes(v),
 };
 // Returns the first problem with an entry, or null. Input entries may omit managed fields, rotation and policy.
@@ -91,6 +94,7 @@ function canonicalEntry(e) {
   if (e.pendingSuccessor) out.pendingSuccessor = ordered(e.pendingSuccessor, ['threadId', 'rotationKey']);
   out.rotationHistory = e.rotationHistory.map((r) => ordered(r, ['fromThreadId', 'toThreadId', 'rotationKey']));
   out.cancelledRotations = e.cancelledRotations.map((r) => ordered(r, ['threadId', 'rotationKey']));
+  out.launchIdentities = e.launchIdentities.map((i) => ordered(i, ['coordinatorThreadId', 'generation']));
   if (e.policy == null) delete out.policy;
   else out.policy = canonicalPolicy(e.policy);
   return out;
@@ -163,6 +167,9 @@ function lineageProblem(d) {
   if (new Set(former).size !== former.length || former.includes(d.owner.threadId)) return 'owner chain revisits a thread';
   if (new Set([...acceptedKeys, ...cancelledKeys]).size !== acceptedKeys.length + cancelledKeys.length) return 'an owner rotation key is reused';
   if (cancelledTo.some((id) => id === d.owner.threadId || former.includes(id))) return 'a cancelled owner successor became an owner';
+  const owners = [d.owner.threadId, ...former];
+  const stray = Object.entries(d.streams).find(([, e]) => e.launchIdentities.some((i) => !owners.includes(i.coordinatorThreadId)));
+  if (stray) return `stream ${stray[0]}: a launch identity names a thread that never owned streams.json`;
   const p = d.pendingRotation;
   if (p && ([...acceptedKeys, ...cancelledKeys].includes(p.rotationKey) || [d.owner.threadId, ...former, ...cancelledTo].includes(p.toThreadId))) {
     return 'pendingRotation reuses an owner, a successor or a key';
@@ -223,6 +230,17 @@ const stream = (doc, key) => {
 };
 const ids = (event, keys) => need(keys.every((k) => isId(event[k])), 'event', `${keys.join(', ')} must be non-empty identifiers`);
 const NOOP = { noop: true };
+// launchIdentities: the (Coordinator, claim generation) pairs that held while attempt r<M> was open, so a launch key
+// minted before prepare-rotation stays cancellable across an owner handoff or a generation change. Reset per attempt.
+function noteIdentity(s, owner) {
+  if (s.claim && !s.launchIdentities.some((i) => i.coordinatorThreadId === owner && i.generation === s.claim?.generation)) {
+    s.launchIdentities.push({ coordinatorThreadId: owner, generation: s.claim.generation });
+  }
+}
+function closeAttempt(s, owner) {
+  s.launchIdentities = [];
+  noteIdentity(s, owner);
+}
 
 function upsert(doc, event, { legacy }) {
   shape(event, ['streamKey', 'entry'], ['importLegacy', 'settlementReceipt']);
@@ -240,12 +258,14 @@ function upsert(doc, event, { legacy }) {
   if (event.importLegacy) need(legacy().unsettled.includes(key), 'migration-incomplete', `${key} is not an unsettled legacy stream`);
   need(!doc.retiredStreams.some((r) => r.streamKey === key), 'stream-retired', `${key} is retired`);
   const prev = own(doc.streams, key) ? doc.streams[key] : null;
-  const managed = { pendingSuccessor: prev?.pendingSuccessor ?? null, rotationHistory: prev?.rotationHistory ?? [], cancelledRotations: prev?.cancelledRotations ?? [] };
+  const managed = { pendingSuccessor: prev?.pendingSuccessor ?? null, rotationHistory: prev?.rotationHistory ?? [],
+    cancelledRotations: prev?.cancelledRotations ?? [], launchIdentities: prev?.launchIdentities ?? [] };
   for (const k of MANAGED) need(!Object.hasOwn(event.entry, k) || same(event.entry[k], managed[k]), 'event', `${k} is set only by rotation events`);
   const next = { ...event.entry, ...managed, repositoryId: normRepositoryId(event.entry.repositoryId),
     rotation: event.entry.rotation ?? prev?.rotation ?? 0, policy: event.entry.policy ?? null };
   if (prev) {
     need(prev.status !== 'settled' || next.status === 'settled', 'stream-settled', `${key} is settled`);
+    need(next.repositoryId === prev.repositoryId, 'placement-immutable', `${key} repositoryId is bound to ${prev.repositoryId}`);
     need(next.specRef === prev.specRef, 'spec-immutable', `${key} specRef is immutable`);
     need(prev.driverThreadId === null || next.driverThreadId === prev.driverThreadId, 'driver-immutable', 'change a Driver with rotate-driver');
     need(next.rotation >= prev.rotation, 'rotation-decrease', `rotation ${next.rotation} < ${prev.rotation}`);
@@ -275,6 +295,8 @@ function upsert(doc, event, { legacy }) {
       need(!hit, 'stream-conflict', `${hit?.reason} conflict with stream ${k}: ${hit?.evidence}`);
     }
   }
+  next.launchIdentities = [...next.launchIdentities];
+  noteIdentity(next, doc.owner.threadId);
   doc.streams[key] = next;
   return { streamKey: key };
 }
@@ -297,6 +319,7 @@ function prepareRotation(doc, event) {
   if (same(s.pendingSuccessor, { threadId: event.successorThreadId, rotationKey: event.rotationKey })) return NOOP;
   need(s.status !== 'settled', 'stream-settled', `${event.streamKey} is settled`);
   need(s.driverThreadId !== null, 'stream-launching', `${event.streamKey} has no Driver yet`);
+  need(s.claim !== null, 'claim-missing', `${event.streamKey} has no claim to transfer; upsert its claim first`);
   need(![...s.rotationHistory, ...s.cancelledRotations].some((r) => r.rotationKey === event.rotationKey), 'rotation-conflict',
     `rotationKey ${event.rotationKey} was already used`);
   need(s.pendingSuccessor === null, 'rotation-pending', `${event.streamKey} already reserved ${s.pendingSuccessor?.threadId}`);
@@ -314,14 +337,14 @@ function cancelDriverRotation(doc, event) {
   need(!s.rotationHistory.some((r) => r.rotationKey === key), 'rotation-conflict', `rotationKey ${key} is committed`);
   const attempt = s.rotationHistory.length + s.cancelledRotations.length + 1;
   const ev = event.nonAcceptanceEvidence;
-  // The launch is bound to the current owner (owner rotation waits for pending Driver rotations) and claim generation.
-  need(s.claim !== null, 'event', `${event.streamKey} has no claim generation to bind a launch key`);
-  const launchKey = `rotate:${doc.owner.threadId}:${event.streamKey}:g${s.claim?.generation}:r${attempt}`;
+  // Only a key this attempt could genuinely carry: a recorded (Coordinator, claim generation) pair of attempt r<M>.
+  const keys = s.launchIdentities.map((i) => `rotate:${i.coordinatorThreadId}:${event.streamKey}:g${i.generation}:r${attempt}`);
+  need(keys.length > 0, 'event', `${event.streamKey} has no claim generation to bind a launch key`);
   const cancelled = (r) => exact(r, ['transferKey', 'toThreadId', 'coordinatorThreadId']) && r.transferKey === key && r.toThreadId === to
     && r.coordinatorThreadId === doc.owner.threadId;
-  need(isObj(ev) && ev.launchKey === launchKey
+  need(isObj(ev) && keys.includes(ev.launchKey)
     && (exact(ev, ['launchKey', 'transferCancelReceipt']) ? cancelled(ev.transferCancelReceipt) : exact(ev, ['launchKey', 'noLocalOffer']) && ev.noLocalOffer === true),
-  'event', `nonAcceptanceEvidence needs launchKey ${launchKey} and a transferCancelReceipt from ${doc.owner.threadId} or noLocalOffer:true`);
+  'event', `nonAcceptanceEvidence needs launchKey ${keys.join(' or ')} and a transferCancelReceipt from ${doc.owner.threadId} or noLocalOffer:true`);
   if (s.pendingSuccessor !== null) {
     need(same(s.pendingSuccessor, { threadId: to, rotationKey: key }), 'rotation-conflict', `pending successor is ${s.pendingSuccessor.threadId}`);
   } else {
@@ -331,6 +354,7 @@ function cancelDriverRotation(doc, event) {
   }
   s.cancelledRotations.push({ threadId: to, rotationKey: key });
   s.pendingSuccessor = null;
+  closeAttempt(s, doc.owner.threadId);
   return { cancelled: { threadId: to, rotationKey: key } };
 }
 
@@ -355,6 +379,7 @@ function rotateDriver(doc, event) {
   s.driverThreadId = to;
   s.pendingSuccessor = null;
   s.rotationHistory.push({ fromThreadId: from, toThreadId: to, rotationKey: key });
+  closeAttempt(s, doc.owner.threadId);
   return { streamKey: event.streamKey, driverThreadId: to, rotation: s.rotation };
 }
 
@@ -397,6 +422,7 @@ function rotateAccept(doc, event, { actor }) {
   doc.ownerHistory.push({ threadId: doc.owner.threadId, rotationKey: event.rotationKey });
   doc.owner = { threadId: actor, environmentId: doc.owner.environmentId };
   doc.pendingRotation = null;
+  for (const st of Object.values(doc.streams)) noteIdentity(st, actor);
   return { owner: actor };
 }
 function rotateCancel(doc, event) {
