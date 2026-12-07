@@ -49,7 +49,7 @@ release --claim-id --generation and one of:
           --narrow (--paths <p...> | --empty-scope) [--shared-paths <file...>] |
           --to-watching --confirm-no-live-writer |
           --drop-author-checkout <path> --drop-reason merged-pr|prototype|pre-pr-failed --attempt-key <k>
-          --thread-id <tid> --proof-run-id <prid> [--pre-pr-failed-receipt <json>])
+          --thread-id <tid> --proof-run-id <prid> [--pre-pr-failed-receipt <json> (required with pre-pr-failed)])
           pre-pr-failed receipt: {checkoutPath,attemptKey,threadId,proofRunId: the exact enrollment;
           terminalTurnKey,terminalRunId: the latest non-retired authorized turn and its bound run (an unbound
           latest non-retired turn holds), or null and proofRunId when no non-retired turn exists; nativeStatus:
@@ -1015,13 +1015,18 @@ function toWatching(o, ctx, c) {
   c.state = 'watching';
   return false;
 }
+const REACTIVATE = [...COMMON, '--claim-id', '--generation', '--owner-thread-id', '--reactivate', '--paths', '--empty-scope', '--shared-paths'];
 // Reactivation restores at most the released scope under the same checks as admission; a hold leaves it watching.
 function reactivate(o, ctx, c) {
   const s = c.scopeRef;
   if (c.transfer) throw new Hold('transfer-pending', 'a claim transfer is pending');
-  const extra = ['--repo-wide', '--branches', '--prs', '--issues'].filter((f) => o[f] !== undefined);
+  // One operation: any other expand operation or operand (author ops, generic scope flags) holds before a write.
+  const extra = Object.keys(o).filter((f) => !REACTIVATE.includes(f));
   if (extra.length) throw new Hold('scope', `--reactivate takes only --paths, --empty-scope and --shared-paths, not ${extra.join(', ')}`);
   if ((o['--paths'] === undefined) === !o['--empty-scope']) throw new Hold('scope', 'pass exactly one of --paths or --empty-scope with --reactivate');
+  for (const f of ['--paths', '--shared-paths']) {
+    if (o[f] !== undefined && !o[f].length) throw new Hold('scope', `${f} needs at least one path with --reactivate; use --empty-scope for no paths`);
+  }
   const paths = checkPaths(o['--paths'] ?? []);
   const shared = checkPaths(o['--shared-paths'] ?? []);
   for (const p of paths) {
