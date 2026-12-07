@@ -63,7 +63,8 @@ const FIELD = {
   wakeScheduleId: orNull(isId), intake: (v) => v === 'open' || v === 'closed', rotation: isCount,
   rotationHistory: listOf((r) => exact(r, ['fromThreadId', 'toThreadId', 'rotationKey']) && isId(r.fromThreadId) && isId(r.toThreadId)
     && isId(r.rotationKey)),
-  cancelledRotations: listOf(isPair('threadId', 'rotationKey')),
+  // A null threadId records a reserved launch that T3 rejected before any successor thread existed.
+  cancelledRotations: listOf((c) => exact(c, ['threadId', 'rotationKey']) && orNull(isId)(c.threadId) && isId(c.rotationKey)),
   policy: orNull(validPolicy), status: (v) => STATUSES.includes(v),
 };
 // Returns the first problem with an entry, or null. Input entries may omit managed fields, rotation and policy.
@@ -80,6 +81,7 @@ function entryProblem(e, input) {
     const open = e.pendingSuccessor ?? e.pendingLaunch;
     if (new Set(keys).size !== keys.length || (open && keys.includes(open.rotationKey))) return 'rotation keys repeat';
     if (e.pendingSuccessor && e.pendingLaunch) return 'pendingLaunch and pendingSuccessor are both set';
+    if ((e.pendingSuccessor || e.pendingLaunch) && e.claim === null) return 'an open rotation launch needs a claim';
     if (normRepositoryId(e.repositoryId) !== e.repositoryId) return 'repositoryId is not canonical';
   }
   return null;
@@ -146,7 +148,7 @@ function lineageProblem(d) {
     if (h.length && e.driverThreadId !== h.at(-1).toThreadId) return `stream ${k}: driverThreadId is not the last rotation target`;
     if (e.rotation < h.length) return `stream ${k}: rotation is below its rotationHistory`;
     const lineage = [...h.flatMap((r) => [r.fromThreadId, r.toThreadId]), e.driverThreadId].filter(Boolean);
-    const cancelled = e.cancelledRotations.map((c) => c.threadId);
+    const cancelled = e.cancelledRotations.map((c) => c.threadId).filter(Boolean);
     if (cancelled.some((id) => lineage.includes(id))) return `stream ${k}: a cancelled successor also drove the stream`;
     if (e.pendingSuccessor && [...lineage, ...cancelled].includes(e.pendingSuccessor.threadId)) return `stream ${k}: pendingSuccessor was already used`;
     for (const id of new Set([...lineage, ...cancelled, e.pendingSuccessor?.threadId].filter(Boolean))) {
@@ -216,7 +218,7 @@ export function retiredSenders(doc) {
   const ids = new Set(doc.retiredStreams.flatMap((r) => r.retiredDriverThreadIds));
   for (const s of Object.values(doc.streams)) {
     for (const r of s.rotationHistory) ids.add(r.fromThreadId);
-    for (const c of s.cancelledRotations) ids.add(c.threadId);
+    for (const c of s.cancelledRotations) if (c.threadId) ids.add(c.threadId);
   }
   return ids;
 }
@@ -337,18 +339,19 @@ function prepareRotation(doc, event) {
   const s = stream(doc, event.streamKey);
   if (s.pendingSuccessor?.threadId === event.successorThreadId && s.pendingSuccessor.rotationKey === event.rotationKey) return NOOP;
   rotatable(s, event);
-  need(s.pendingLaunch === null || s.pendingLaunch.rotationKey === event.rotationKey, 'rotation-conflict',
-    `${event.streamKey} reserved rotationKey ${s.pendingLaunch?.rotationKey}`);
   need(!usedDriverIds(doc).has(event.successorThreadId), 'driver-reused', `${event.successorThreadId} already drove or was reserved`);
-  const launchKey = s.pendingLaunch?.launchKey ?? launchKeyOf(doc.owner.threadId, event.streamKey, s);
-  s.pendingSuccessor = { threadId: event.successorThreadId, rotationKey: event.rotationKey, launchKey };
+  // Only a launch recorded by reserve-rotation before launching is prepared; prepare never mints its own key.
+  need(s.pendingLaunch?.rotationKey === event.rotationKey, 'rotation-conflict',
+    s.pendingLaunch ? `${event.streamKey} reserved rotationKey ${s.pendingLaunch.rotationKey}` : `${event.streamKey} has no reserve-rotation`);
+  s.pendingSuccessor = { threadId: event.successorThreadId, rotationKey: event.rotationKey, launchKey: s.pendingLaunch.launchKey };
   s.pendingLaunch = null;
   return { pendingSuccessor: s.pendingSuccessor };
 }
 
 function cancelDriverRotation(doc, event) {
   shape(event, ['streamKey', 'successorThreadId', 'rotationKey', 'nonAcceptanceEvidence']);
-  ids(event, ['successorThreadId', 'rotationKey']);
+  ids(event, ['rotationKey']);
+  need(event.successorThreadId === null || isId(event.successorThreadId), 'event', 'successorThreadId is an identifier or null');
   const s = stream(doc, event.streamKey);
   const { successorThreadId: to, rotationKey: key } = event;
   const open = openLaunch(s);
@@ -363,6 +366,9 @@ function cancelDriverRotation(doc, event) {
   'event', `nonAcceptanceEvidence needs the recorded launchKey ${open.launchKey} and a transferCancelReceipt from ${doc.owner.threadId} or noLocalOffer:true`);
   if (s.pendingSuccessor !== null) {
     need(s.pendingSuccessor.threadId === to, 'rotation-conflict', `pending successor is ${s.pendingSuccessor.threadId}`);
+  } else if (to === null) {
+    // T3 rejected the reserved launch before creating a thread: there is no successor, offer or receipt.
+    need(ev.noLocalOffer === true, 'event', 'a null successor cancels only with noLocalOffer:true');
   } else {
     // A reserved launch that failed before prepare-rotation: never fence another stream's live Driver.
     need(!usedDriverIds(doc).has(to), 'rotation-conflict', `${to} is a known Driver`);
