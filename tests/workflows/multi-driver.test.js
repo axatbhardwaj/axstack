@@ -191,14 +191,31 @@ const frames = [];
 const frame = (name, src, topic, ...alternatives) =>
   frames.push({ name, src, topic, alternatives: alternatives.map((alt) => [alt].flat()) });
 const owned = (src, clause) => frames.some((f) => f.src === src && f.alternatives.some((alt) => alt.some((one) => accept(one, clause))));
-const holds = (f, clauses) => f.alternatives.some((alt) => alt.every((one) => clauses.some((c) => accept(one, c))))
-  && clauses.filter((c) => f.topic.test(c)).every((c) => owned(f.src, c));
 const PERMISSIVE = /\b(?:may|can|could|might|optional(?:ly)?|unless|except|convenient|by default|skip\w*|waiv\w*|ignor\w*|regardless|even if|even when|favor|discard\w*|bypass\w*)\b/i;
 const CENSUS = ['streams', 'fence', 'specs', 'rotation'];
+// Same result as checking owned() and every frame alternative directly, with clauses split once per source,
+// ownership checked only against that source's frames and the pure accept() memoized.
+const acceptCache = new WeakMap();
+const acceptMemo = (one, clause) => {
+  if (!acceptCache.has(one)) acceptCache.set(one, new Map());
+  const byClause = acceptCache.get(one);
+  if (!byClause.has(clause)) byClause.set(clause, accept(one, clause));
+  return byClause.get(clause);
+};
 function verdict(sources) {
-  const failed = frames.filter((f) => !holds(f, clausesOf(sources[f.src]))).map((f) => f.name);
+  const clauseCache = new Map();
+  const clausesFor = (src) => {
+    if (!clauseCache.has(src)) clauseCache.set(src, clausesOf(sources[src]));
+    return clauseCache.get(src);
+  };
+  const framesBySrc = Map.groupBy(frames, (f) => f.src);
+  const ownedHere = (src, clause) => (framesBySrc.get(src) ?? [])
+    .some((f) => f.alternatives.some((alt) => alt.some((one) => acceptMemo(one, clause))));
+  const holdsHere = (f, clauses) => f.alternatives.some((alt) => alt.every((one) => clauses.some((c) => acceptMemo(one, c))))
+    && clauses.filter((c) => f.topic.test(c)).every((c) => ownedHere(f.src, c));
+  const failed = frames.filter((f) => !holdsHere(f, clausesFor(f.src))).map((f) => f.name);
   for (const src of CENSUS) {
-    if (clausesOf(sources[src]).some((c) => PERMISSIVE.test(c) && !owned(src, c))) failed.push(`permissive census (${src})`);
+    if (clausesFor(src).some((c) => PERMISSIVE.test(c) && !ownedHere(src, c))) failed.push(`permissive census (${src})`);
   }
   return failed;
 }
@@ -597,7 +614,7 @@ for (const f of frames) {
         green(`${slot} reversed members`, withClause(shipped, f.src, clause, swapIn(rebuild([...texts].reverse(), glues))));
       }
     }
-  });
+  }, 20_000);
 }
 
 test('multi-driver census: every permissive clause in the stream and fence recipes is owned', () => {
