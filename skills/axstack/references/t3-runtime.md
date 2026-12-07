@@ -276,7 +276,7 @@ rebases glue files at merge. `release --narrow` keeps PRs and authors and never
 promotes a shared path to an exclusive path. With its PRs open and no live writer,
 a Driver downgrades with `release --to-watching --confirm-no-live-writer`.
 `expand --reactivate` restores at most the released paths. While a sibling holds
-them it holds `conflict` and the claim stays watching; the Driver then escalates by
+them it holds `conflict` and the claim stays watching; the Driver escalates by
 `request(ask:"dependency")` or `blocker`.
 A scope increase to `paths`, `sharedPaths`, `repoWide`, `branches` or `issues` goes
 central first: the Driver sends `request(ask:"dependency")`, the Coordinator runs
@@ -320,14 +320,14 @@ The old Driver stays the sole owner until `transfer --accept`. Below, `<claim>` 
 4. The Coordinator pauses ordinary sends to the retiring Driver and confirms a bound `reply` for every earlier request to it. It passes `dispatch-plan.js --verify --launch-context`, runs `streams-apply prepare-rotation`, then enrolls the successor with `envelope.js advance peer`. It has every enrolled sibling pause sends to the retiring Driver and waits for each drain acknowledgement. Only a Driver-initiated step 1 gets a bound `reply` (`re: <step-1 request id>`). It then sends the retiring Driver `request(ask:"rotate")` with the successor's thread ref.
 5. The old Driver confirms no live writer or forge action, zero unfulfilled outbound requests and every drain acknowledgement. It runs `scope-claim.js transfer <claim> --owner-thread-id <old> --to-thread-id <new> --transfer-key r<M> --confirm-no-live-writer --coordinator-thread-id <coord>`, keeps its wake and watches armed until step 8 and replies with the offer.
 6. The Coordinator sends the successor one idempotent `AXSTACK-PROCEED` carrying `r<M>`, `specRef` and the claim ref.
-7. The successor adopts the run record and `msg-state.json`, runs `scope-claim.js transfer <claim> --accept --thread-id <new> --transfer-key r<M> --checkout-path <abs>` and `scope-claim.js check`, arms `watch_pull_request` or the fallback watch on every open PR, enrolls the Coordinator and sibling peers and returns the accept and watch receipt. Retained open-PR author repairs use `--owner <new>`. The Coordinator reads back the claim's `ownerThreadId` and latest `ownerHistory`, runs `streams-apply rotate-driver` with `transferReceipt: {claimId,generation,fromThreadId,toThreadId,transferKey}`, removes the old peer with `envelope.js advance peer` and `remove:true`, then tells siblings to resume sends to the successor. Even before that, `advance inbound` holds `peer-retired` for a rotated-out or cancelled Driver.
+7. The successor adopts the run record and `msg-state.json`, runs `scope-claim.js transfer <claim> --accept --thread-id <new> --transfer-key r<M> --checkout-path <abs>` and `scope-claim.js check`, arms `watch_pull_request` or the fallback watch on every open PR, enrolls the Coordinator and sibling peers and returns the accept and watch receipt. Retained open-PR author repairs use `--owner <new>`. The Coordinator reads back the claim's `ownerThreadId` and latest `ownerHistory`, runs `streams-apply rotate-driver` with `transferReceipt: {claimId,generation,fromThreadId,toThreadId,transferKey}`, removes the old peer with `envelope.js advance peer` and `remove:true`, then tells siblings to send to the successor. Under `streams.json.lock`, `advance inbound` holds `peer-retired` for a rotated-out or cancelled Driver even before its peer row is removed.
 8. Only after the step-7 accept and watch receipt does the old Driver unwatch every PR, delete its own wake schedule and end.
 
 Abort recovery first reconciles any in-flight offer, then follows the recorded state.
 
 - After an offer the old Driver runs `scope-claim.js transfer <claim> --cancel --owner-thread-id <old> --transfer-key r<M>`. The Coordinator reads back the matching `cancelledTransfers` entry and runs `streams-apply cancel-driver-rotation` with `successorThreadId`, `rotationKey` and `nonAcceptanceEvidence: {launchKey, transferCancelReceipt: {transferKey,toThreadId,coordinatorThreadId}}`. When the old Driver is down, a same-host Coordinator runs `transfer <claim> --cancel --coordinator-thread-id <coord> --transfer-key r<M> --transfer-non-accept-receipt <json>`, and for a remote claim it raises a user hold naming that command.
 - After a confirmed pre-offer abort the Coordinator runs `streams-apply cancel-driver-rotation` with `successorThreadId`, `rotationKey` and `nonAcceptanceEvidence: {launchKey, noLocalOffer: true}` and no `transfer --cancel`.
-- After T3 rejects the launch before any thread exists that cancel also passes `successorThreadId: null`.
+- After T3 rejects the launch before any thread exists that cancel passes `successorThreadId: null`.
 
 After every abort the Coordinator removes any provisional peer, confirms the old
 Driver still owns the claim, tells it to resume author dispatches and sends each
