@@ -54,3 +54,9 @@ measured speedups, and independently review every non-test production edit to
 verify zero unintended behavior changes. Run full typecheck, lint, format, and
 suite verification, and report a before/after table of test counts and wall
 time per package on the same command and machine.
+
+## Delete-only purge
+
+A delete-only purge applies the [Test value](test-value.md#delete-only-purge-mode)
+mode in step 2 and checks its safety floor in step 3. Step 4 only deletes.
+Report the exact test count and runtime before and after.
