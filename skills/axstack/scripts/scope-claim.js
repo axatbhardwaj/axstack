@@ -98,8 +98,14 @@ transfer --claim-id --generation and exactly one of (any other flag, or a mix, h
           A remote store is never mutated over SSH: raise a user hold naming the destination-host transfer --cancel or
           release --stale command. release --stale still retires a claim with a pending transfer.
         Writes only claims/<claimId>.json under admission.lock; concurrent accepts serialize (one wins, the other
-          replays or holds busy). Before rolling back to v0.98.0, cancel every pending transfer (v0.98.0 ignores
-          transfer and would let the old owner act); ownerHistory and cancelledTransfers are inert there.
+          replays or holds busy). An identical acquire replays after a settled transfer (ownerHistory and
+          cancelledTransfers are history, not acquisition identity) and holds transfer-pending while one is pending.
+        Rollback: first accept or cancel every pending transfer (older helpers cannot settle one, and v0.98.0 ignores it
+          and lets the old owner act). That suffices to revert only transfer (to the A2 helper). A full downgrade to
+          v0.98.0 also reactivates every watching claim and drains every claim's and author's shared files
+          (--reassign-author-scope without --shared-paths, then release --narrow without --shared-paths) once nobody
+          needs them, since v0.98.0 enforces neither. Older helpers hold an acquire replay of a claim that carries
+          ownerHistory or cancelledTransfers (claim); use check to confirm such claims instead.
   Claims written by v0.97.0 (no shared, released, transfer, owner-history or cancelled-transfer fields) read as empty and stay valid;
   those fields are written only when non-empty, so ordinary claims keep the v0.98.0 shape. Shared files are checked
   in the checkout (HEAD and disk) and at the pinned base commit; identical acquire, bind, author enrollment and
@@ -663,7 +669,10 @@ function acquire(o) {
     const replay = !!existing && !retiredHas(ctx.rj, existing);
     if (replay) {
       if (existing.generation !== gen) throw new Hold('claim', `slot ${id} holds live generation ${existing.generation}`);
-      if (canon(existing) !== canon(claim)) throw new Hold('claim', `claim ${id}/${gen} exists with a different actor or scope`);
+      if (existing.transfer) throw new Hold('transfer-pending', `claim ${id}/${gen} has a pending transfer; accept or cancel it first`);
+      // Settled transfer history is not acquisition identity: compare without ownerHistory and cancelledTransfers.
+      const ident = (x) => canon({ ...x, ownerHistory: [], cancelledTransfers: [] });
+      if (ident(existing) !== ident(claim)) throw new Hold('claim', `claim ${id}/${gen} exists with a different actor or scope`);
     }
     // A replay revalidates the current scope under admission.lock before its no-write result.
     if (paths.length) {
@@ -1096,9 +1105,10 @@ function release(o) {
         return { action: 'replay', claimId: id, generation: gen };
       }
       if (!c || c.generation !== gen) throw new Hold('claim', `claim ${id}/${gen} is not present`);
+      // --stale is the only release that proceeds over a pending transfer.
+      if (!stale && c.transfer) throw new Hold('transfer-pending', `claim ${id}/${gen} has a pending transfer; accept or cancel it first`);
       if (o['--full']) {
         if (!['active', 'watching'].includes(c.state) || c.ownerThreadId !== o['--owner-thread-id']) throw new Hold('actor', 'full release is the active or watching owner\'s act');
-        if (c.transfer) throw new Hold('transfer-pending', 'a claim transfer is pending');
         if (c.scopeRef.authorCheckouts.length || c.scopeRef.prs.length) throw new Hold('claim', 'close PRs and drop author checkouts first');
       } else if (o['--pre-accept']) {
         if (c.state !== 'reserving' || c.coordinatorThreadId !== o['--coordinator-thread-id']) throw new Hold('actor', 'pre-accept release needs a reserving claim and its Coordinator');
@@ -1214,6 +1224,7 @@ function transfer(o) {
     }
     if (mode === 'accept') {
       const to = o['--thread-id'];
+      if (!o['--checkout-path'].startsWith('/')) throw new Hold('checkout', '--checkout-path must be absolute');
       const cp = real(o['--checkout-path'], '--checkout-path');
       const replay = !t && c.ownerThreadId === to && c.ownerHistory.at(-1)?.transferKey === k;
       if (!replay && (t?.toThreadId !== to || t?.transferKey !== k)) throw new Hold('transfer-mismatch', `no pending transfer ${k} to ${to}`);
