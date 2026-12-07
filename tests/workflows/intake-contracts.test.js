@@ -128,7 +128,7 @@ const schema = () => source('fleet-route-schema.md');
 test('fleet-route-schema.md: stream placement routes a Driver only over ordinary remote routes', () => {
   const concepts = [/stream-placement/, /request\.role:? "?driver/i, /ordinary remote routes?/i, /remote-author-coordinator/];
   checkRule(schema(), (t) => prohibits(t, /never/i, ...concepts),
-    'A stream-placement plan sends request.role "driver" over an ordinary remote route and never over remote-author-coordinator.',
+    'A stream-placement plan sends request.role "driver" over an ordinary remote route, never over remote-author-coordinator.',
     [[/never/i, 'also'], [/ordinary remote routes?/i, 'any route']], concepts);
 });
 
