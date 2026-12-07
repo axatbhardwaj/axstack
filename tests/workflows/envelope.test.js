@@ -58,7 +58,8 @@ test('help discloses every flag and each writer side effect', () => {
   for (const word of ['make', 'check', 'advance', 'ledger-apply', '--kind', '--ask', '--re', '--from', '--to',
     '--stream', '--seq', '--refs', '--body', '--expects', '--message', '--message-id', '--native', '--self',
     '--peers', '--seen', '--sent', '--repo-root', '--run-dir', '--state-root', '--coord-thread-id',
-    '--expected-sha256', '--init', '--event', 'msg-state.json', 'progress.md', '.lock', '.tmp', 'fsync', 'cleanup']) {
+    '--expected-sha256', '--init', '--event', 'msg-state.json', 'progress.md', '.lock', '.tmp', 'fsync', 'cleanup',
+    '--policy', 'rotate', 'mergeMethod', 'autoMergeOnBaseOnly', 'namedReviewer', 'reviewerApi']) {
     expect(r.out).toContain(word);
   }
 });
@@ -133,6 +134,9 @@ test('MSG-2 tier table admits only data-only kinds per direction', () => {
     [1, 0, { kind: 'blocker' }, 'pass'], [1, 1, { kind: 'milestone' }, 'fail'],
     [1, 1, { kind: 'request', ask: 'dependency' }, 'pass'], [1, 1, { kind: 'request', ask: 'reprioritize' }, 'fail'],
     [0, 0, { kind: 'notice' }, 'fail'],
+    // POL-3: rotate flows Coordinator<->Driver only.
+    [0, 1, { kind: 'request', ask: 'rotate' }, 'pass'], [1, 0, { kind: 'request', ask: 'rotate' }, 'pass'],
+    [1, 1, { kind: 'request', ask: 'rotate' }, 'fail'],
   ];
   for (const [fromTier, selfTier, kind, status] of cases) {
     const role = fromTier === 0 ? 'coordinator' : 'axstack-stream-driver';
@@ -893,6 +897,7 @@ const FREE = {
   'change pendingEffects.0.itemId': 'itemId is opaque native text',
   'change pendingEffects.1.itemId': 'itemId is opaque native text',
   'delete pendingSends.0': 'identical to a sent event',
+  'delete policy': 'v0.97.0 state has no policy key; absent reads as null (POL-2)',
 };
 test('single-field mutation sweep of a reachable state holds both writers except the reasoned free list', () => {
   const ref = reachable();
@@ -1344,3 +1349,175 @@ test('M8 controls: interleaved local effects and out-of-order ledger-apply keep 
     expect(readState(f.s).nextEffectSeq).toBe(interleave ? 5 : 4);
   }
 }, 30_000);
+
+// ---- B1: stream policy (POL-1, POL-2) and the rotate ask (POL-3) --------------------------------
+const POLICY = { mergeMethod: 'squash', autoMergeOnBaseOnly: true, namedReviewer: null, reviewerApi: 'rest' };
+const CRD0 = { threadId: 'crd-1', tier: 0, role: 'coordinator' };
+const toD1 = { threadId: D1, environmentId: ENV };
+const d1Self = { threadId: D1, environmentId: ENV, tier: 1, stream: 'alpha' };
+const crdPeers = { 'crd-1': { tier: 0, role: 'coordinator', relation: 'coordinator' } };
+const policyNotice = (policy, extra = {}) => make({ kind: 'notice', from: CRD0, to: toD1, stream: 'alpha', seq: '1', body: 'policy', policy, ...extra });
+const policyWire = (policy = POLICY) => {
+  const r = policyNotice(policy);
+  if (r.code) throw Error(JSON.stringify(r.out) + r.err);
+  return r.out.wireText;
+};
+
+test('POL-1: make accepts only the exact 4-key policy with valid values', () => {
+  const ok = [POLICY, { ...POLICY, mergeMethod: 'merge', autoMergeOnBaseOnly: false, reviewerApi: 'graphql' },
+    { ...POLICY, namedReviewer: 'octo-cat' }, { ...POLICY, namedReviewer: 'a'.repeat(39) }, { ...POLICY, namedReviewer: 'A1-b2-C3' }];
+  for (const p of ok) expect(policyNotice(p).code, JSON.stringify(p)).toBe(0);
+  const { reviewerApi: _drop, ...missing } = POLICY;
+  const bad = [{ ...POLICY, extra: 1 }, missing, { ...POLICY, mergeMethod: 'rebase' }, { ...POLICY, namedReviewer: 'org/team' },
+    { ...POLICY, namedReviewer: '--flag' }, { ...POLICY, namedReviewer: '-lead' }, { ...POLICY, namedReviewer: 'trail-' },
+    { ...POLICY, namedReviewer: 'dou--ble' }, { ...POLICY, namedReviewer: 'a'.repeat(40) }, { ...POLICY, namedReviewer: '' },
+    { ...POLICY, namedReviewer: 7 }, { ...POLICY, autoMergeOnBaseOnly: 'true' }, { ...POLICY, reviewerApi: 'soap' }, null, []];
+  for (const p of bad) {
+    const r = policyNotice(p);
+    expect(r.code, JSON.stringify(p)).toBe(2);
+    expect(term(r.out, 'schema')).toBe('fail');
+  }
+});
+
+test('POL-2: make writes policy in canonical key order and only on a tier 0 notice', () => {
+  const shuffled = { reviewerApi: 'rest', namedReviewer: 'octo-cat', autoMergeOnBaseOnly: true, mergeMethod: 'squash' };
+  const r = policyNotice(shuffled);
+  expect(r.code, r.err).toBe(0);
+  expect(r.out.wireText).toBe('AXSTACK-MSG {"v":1,"id":"crd-1:alpha:1","kind":"notice","from":{"threadId":"crd-1","tier":0,"role":"coordinator"},'
+    + `"to":{"threadId":"driver-1","environmentId":"${ENV}"},"stream":"alpha","seq":1,"refs":[],"body":"policy","expects":"none",`
+    + '"policy":{"mergeMethod":"squash","autoMergeOnBaseOnly":true,"namedReviewer":"octo-cat","reviewerApi":"rest"}}');
+  for (const extra of [{ kind: 'request', ask: 'info' }, { kind: 'reply', re: 'driver-1:alpha:1' },
+    { from: { threadId: 'driver-1', tier: 1, role: 'axstack-stream-driver' } }]) {
+    expect(policyNotice(POLICY, extra).code, JSON.stringify(extra)).toBe(2);
+  }
+});
+
+test('POL-2: check authenticates the policy bytes and admits policy only on 0->1', () => {
+  const w = policyWire();
+  const ok = check(w, native(w, { sender: 'crd-1', self: D1 }), { self: d1Self, peers: crdPeers });
+  expect(ok.code, JSON.stringify(ok.out)).toBe(0);
+  expect(term(ok.out, 'tier-admissible')).toBe('pass');
+  // Tampering only the policy breaks payload-match against the authentic native text, either way round.
+  const tampered = w.replace('"mergeMethod":"squash"', '"mergeMethod":"merge"');
+  expect(tampered).not.toBe(w);
+  for (const [message, text] of [[tampered, w], [w, tampered]]) {
+    const r = check(message, native(text, { sender: 'crd-1', self: D1 }), { self: d1Self, peers: crdPeers });
+    expect([r.code, term(r.out, 'payload-match')]).toEqual([2, 'fail']);
+  }
+  // A policy key on 1->0 or 1->1 never passes, even hand-built in canonical order.
+  const drv = { threadId: 'driver-2', tier: 1, role: 'axstack-stream-driver' };
+  for (const [selfId, selfTier, relation] of [['crd-1', 0, 'driver'], [D1, 1, 'sibling']]) {
+    const base = make({ kind: 'notice', from: drv, to: { threadId: selfId, environmentId: ENV }, stream: 'alpha', seq: '1', body: 'policy' });
+    const forged = `AXSTACK-MSG ${JSON.stringify({ ...JSON.parse(base.out.wireText.slice(12)), policy: POLICY })}`;
+    const r = check(forged, native(forged, { sender: drv.threadId, self: selfId }), {
+      self: { threadId: selfId, environmentId: ENV, tier: selfTier, stream: 'alpha' },
+      peers: { [drv.threadId]: { tier: 1, role: drv.role, relation, stream: 'alpha' } } });
+    expect(r.code, `${selfTier}`).toBe(2);
+    expect(term(r.out, 'tier-admissible')).not.toBe('pass');
+  }
+});
+
+test('POL-2: advance send reserves a policy notice verbatim; invalid policies hold with zero writes', () => {
+  const s = boot();
+  const sendPolicy = (policy, kind = { kind: 'notice' }) => adv(s, { type: 'send',
+    envelope: { ...kind, from: CRD0, to: toD1, stream: 'alpha', body: 'policy', policy } });
+  const r = sendPolicy(POLICY);
+  expect(r.code, JSON.stringify(r.out)).toBe(0);
+  expect(r.out.wireText).toBe(policyWire());
+  expect(readState(s).pendingSends[0].wireText).toBe(policyWire());
+  const before = readFileSync(s.state, 'utf8');
+  for (const policy of [{ ...POLICY, mergeMethod: 'rebase' }, { ...POLICY, namedReviewer: 'org/team' }, { ...POLICY, x: 1 }]) {
+    expect(sendPolicy(policy).code, JSON.stringify(policy)).toBe(2);
+  }
+  expect(sendPolicy(POLICY, { kind: 'request', ask: 'info' }).code).toBe(2);
+  expect(readFileSync(s.state, 'utf8')).toBe(before);
+  // The Coordinator's own sends never set state.policy; only an accepted inbound 0->1 notice does.
+  expect(readState(s).policy).toBe(null);
+});
+
+// Written by the v0.97.0 helper (peer, send request, inbound milestone): no policy key.
+const V097_STATE = {"peers":{"driver-1":{"tier":1,"role":"axstack-stream-driver","relation":"driver","stream":"alpha"}},"seen":[{"senderThreadId":"driver-1","id":"driver-1:alpha:2","payloadSha256":"dbcf0a3267dda47c268348ce9bc74615885ad23fe7ff06b2af218d6dcfa9b530","kind":"milestone","stream":"alpha"}],"sent":[{"id":"crd-1:alpha:1","toThreadId":"driver-1","stream":"alpha","expects":"reply","fulfilledByReplyId":null}],"streamRows":{"alpha":{"streamKey":"alpha","lastMessageId":"driver-1:alpha:2","state":"active"}},"lastSenderSeq":{"driver-1:alpha":2},"nextEffectSeq":2,"ackedEventIds":[],"pendingEffects":[{"effectSeq":1,"eventId":"driver-1:driver-1:alpha:2","itemId":"item-m2","senderThreadId":"driver-1","id":"driver-1:alpha:2","kind":"milestone","stream":"alpha","applied":false,"rowSnapshot":{"streamKey":"alpha","lastMessageId":"driver-1:alpha:2","state":"active"}}],"nextSeq":2,"pendingSends":[{"id":"crd-1:alpha:1","kind":"request","wireText":"AXSTACK-MSG {\"v\":1,\"id\":\"crd-1:alpha:1\",\"kind\":\"request\",\"ask\":\"info\",\"from\":{\"threadId\":\"crd-1\",\"tier\":0,\"role\":\"coordinator\"},\"to\":{\"threadId\":\"driver-1\",\"environmentId\":\"84d5d408-3cc1-4d32-8cea-51fde55203dc\"},\"stream\":\"alpha\",\"seq\":1,\"refs\":[],\"body\":\"Status?\",\"expects\":\"reply\"}"}]};
+const V097_SHA = '03f2030f41fb956e02c14231c292ad5d2708c5719960c9ce0b54126bf158b2b0';
+
+test('POL-2: a v0.97.0 msg-state.json without policy decodes and advances; a persisted policy must be valid', () => {
+  const s = store();
+  expect(led(s, null, { init: true }).code).toBe(0);
+  const bytes = `${JSON.stringify(V097_STATE, null, 2)}\n`;
+  expect(sha(bytes)).toBe(V097_SHA);
+  writeFileSync(s.state, bytes);
+  expect(led(s, null).code).toBe(0);
+  const sent = adv(s, { type: 'sent', id: 'crd-1:alpha:1' });
+  expect(sent.code, JSON.stringify(sent.out)).toBe(0);
+  const st = readState(s);
+  expect(st.policy).toBe(null);
+  expect(st.pendingSends).toEqual([]);
+  expect(st.seen).toEqual(V097_STATE.seen);
+  const send = adv(s, { type: 'send', envelope: { kind: 'notice', from: CRD0, to: toD1, stream: 'alpha', body: 'p', policy: POLICY } });
+  expect([send.code, send.out.id]).toEqual([0, 'crd-1:alpha:2']);
+  for (const policy of [{ ...POLICY, mergeMethod: 'rebase' }, { ...POLICY, extra: 1 }, 'squash', { ...POLICY, namedReviewer: 'org/team' }]) {
+    writeFileSync(s.state, `${JSON.stringify({ ...V097_STATE, policy }, null, 2)}\n`);
+    const files = readFileSync(s.state, 'utf8');
+    expect(adv(s, peer('p9', 'gamma')).code, JSON.stringify(policy)).toBe(2);
+    expect(led(s, null).code, JSON.stringify(policy)).toBe(2);
+    expect(readFileSync(s.state, 'utf8')).toBe(files);
+  }
+  writeFileSync(s.state, `${JSON.stringify({ ...V097_STATE, policy: POLICY }, null, 2)}\n`);
+  expect(adv(s, peer('p9', 'gamma')).code).toBe(0);
+  expect(readState(s).policy).toEqual(POLICY);
+});
+
+test('POL-2: a rotated Coordinator continues nextSeq; its policy supersedes C1 and a delayed C1 notice is ignored', () => {
+  const C1 = 'crd-1', C2 = 'crd-2';
+  const P1b = { ...POLICY, namedReviewer: 'octo-cat' }, P2 = { ...POLICY, mergeMethod: 'merge', reviewerApi: 'graphql' };
+  const cs = boot();
+  const send = (from, policy) => {
+    const r = adv(cs, { type: 'send', envelope: { kind: 'notice', from: { threadId: from, tier: 0, role: 'coordinator' }, to: toD1,
+      stream: 'alpha', body: 'policy', policy } });
+    expect(r.code, JSON.stringify(r.out)).toBe(0);
+    return r.out;
+  };
+  const c1a = send(C1, POLICY), c1b = send(C1, P1b), c2 = send(C2, P2);
+  expect([c1a.id, c1b.id, c2.id]).toEqual([`${C1}:alpha:1`, `${C1}:alpha:2`, `${C2}:alpha:3`]);
+  const cst = readState(cs);
+  expect(cst.nextSeq).toBe(4);
+  expect(cst.pendingSends.map((p) => p.id)).toEqual([c1a.id, c1b.id, c2.id]);
+  expect(cst.sent.map((x) => x.id)).toEqual([c1a.id, c1b.id, c2.id]);
+  const coordinator = (threadId) => ({ type: 'peer', threadId, tier: 0, role: 'coordinator', relation: 'coordinator' });
+  const ds = store();
+  expect(adv(ds, coordinator(C1), { init: true }).code).toBe(0);
+  expect(adv(ds, coordinator(C2)).code).toBe(0);
+  const deliver = (out, sender) => adv(ds, { type: 'inbound', message: out.wireText, messageId: `item-${out.id}`, self: d1Self,
+    native: native(out.wireText, { itemId: `item-${out.id}`, sender, self: D1 }) });
+  expect(deliver(c1b, C1).code).toBe(0);
+  expect(readState(ds).policy).toEqual(P1b);
+  const fresh = deliver(c2, C2);
+  expect([fresh.code, fresh.out.late]).toEqual([0, undefined]);
+  expect(readState(ds).policy).toEqual(P2);
+  expect(readState(ds).lastSenderSeq).toEqual({ [`${C1}:alpha`]: 2, [`${C2}:alpha`]: 3 });
+  const late = deliver(c1a, C1);
+  expect([late.code, late.out.late]).toEqual([0, true]);
+  expect(readState(ds).policy).toEqual(P2);
+  // A plain 0->1 notice carries no policy and never clears the stored one.
+  const plain = make({ kind: 'notice', from: { threadId: C2, tier: 0, role: 'coordinator' }, to: toD1, stream: 'alpha', seq: '4', body: 'fyi' }).out;
+  expect(deliver(plain, C2).code).toBe(0);
+  expect(readState(ds).policy).toEqual(P2);
+  // Once C1 is retired as a peer, a further C1 policy notice holds with zero writes.
+  expect(adv(ds, { type: 'peer', threadId: C1, remove: true }).code).toBe(0);
+  const stale = make({ kind: 'notice', from: { threadId: C1, tier: 0, role: 'coordinator' }, to: toD1, stream: 'alpha', seq: '9',
+    body: 'policy', policy: POLICY }).out;
+  const before = readFileSync(ds.state, 'utf8');
+  const held = deliver(stale, C1);
+  expect([held.code, term(held.out, 'peer-known')]).toEqual([2, 'fail']);
+  expect(readFileSync(ds.state, 'utf8')).toBe(before);
+  expect(readState(ds).policy).toEqual(P2);
+  expect(readState(cs).pendingSends).toHaveLength(3);
+}, 30_000);
+
+test('POL-3: make and advance send accept the rotate ask', () => {
+  const r = make({ kind: 'request', ask: 'rotate', from: CRD0, to: toD1, stream: 'alpha', seq: '1', body: 'rotate now' });
+  expect(r.code, JSON.stringify(r.out)).toBe(0);
+  expect(r.out.envelope.ask).toBe('rotate');
+  const s = boot();
+  const send = adv(s, { type: 'send', envelope: { kind: 'request', ask: 'rotate', from: CRD0, to: toD1, stream: 'alpha', body: 'rotate now' } });
+  expect([send.code, readState(s).sent[0].expects]).toEqual([0, 'reply']);
+});
