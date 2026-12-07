@@ -112,7 +112,7 @@ route, never over `remote-author-coordinator`. Its launch key is
 `rotate:<coordinatorThreadId>:<streamKey>:g<N>:r<M>`; any other key holds
 `placement-key`, checked before `named-local`. Stream placement skips
 `already-routed` and `not-intake` and preserves `routed: true`; unnamed placement
-follows `intakeRouting` and `intakeSupport`, while an explicit named host (pilot)
+follows `intakeRouting` and `intakeSupport`; an explicit named host (pilot)
 bypasses `intakeSupport`. A `rotate:` key requires `namedHost` equal to
 `intake.existingHost` and holds, never stays, when `namedHost` is unknown, excluded
 or ineligible. When a `stream:` placement selects the origin, the plan returns
