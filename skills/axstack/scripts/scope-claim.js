@@ -3,7 +3,7 @@ import { FsLockError, closeFd, klock, listAt, mkdirAt, openAt, readAt, replaceAt
 import { gitArgv, gitEnv } from './git-argv.js';
 import { normRepositoryId, overlap, scopeConflict } from './scope-conflict.js';
 
-const help = `Usage: bun scripts/scope-claim.js <anchor|acquire|bind|expand|check|release> [flags]
+const help = `Usage: bun scripts/scope-claim.js <anchor|acquire|bind|expand|check|release|transfer> [flags]
 
 Repository-scoped single-writer claims for stream Drivers and their author checkouts.
 Common: --repo-root <top> --environment-id <envId> [--anchors-file <abs>] [--repository-id <owner/repo|host/owner/repo>]
@@ -74,7 +74,33 @@ release --claim-id --generation and one of:
           watching claim reruns the conflict check. --drop-pr, --drop-branch, --drop-author-checkout and --full also
           work while watching; --narrow holds claim-watching. Before rolling back to v0.98.0, reactivate every
           watching claim (v0.98.0 reads "watching" as not active).
-  Claims written by v0.97.0 (no shared, released, transfer or owner-history fields) read as empty and stay valid;
+transfer --claim-id --generation and exactly one of (any other flag, or a mix, holds guard with no write):
+        offer:  --owner-thread-id <old> --to-thread-id <new> --transfer-key <k> --confirm-no-live-writer
+                [--coordinator-thread-id <coord>]
+          needs an active or watching claim owned by <old>, <new> different from <old>, no unbound author turn, no
+          pending transfer, and <k> in neither ownerHistory nor cancelledTransfers; writes transfer {fromThreadId,
+          toThreadId, transferKey, coordinatorThreadId: <coord> or null}. An identical offer replays.
+          While a transfer is pending, expand, release (except --stale) and both checks hold transfer-pending.
+        accept: --accept --thread-id <new> --transfer-key <k> --checkout-path <abs>
+          the pending transfer must name (<new>, <k>) and --checkout-path must resolve to the claim checkout; sets
+          ownerThreadId <new>, bumps every author's revokedBeforeTurn (the old owner's runs never write again),
+          appends {threadId: <old>, transferKey: <k>} to ownerHistory and clears transfer; claimId, generation and
+          state stay. A replay passes only when <new> owns the claim, nothing is pending, the latest ownerHistory
+          entry has <k> and the checkout matches. The old owner then holds actor.
+        cancel: --cancel --owner-thread-id <old> --transfer-key <k>
+                --cancel --coordinator-thread-id <coord> --transfer-key <k> --transfer-non-accept-receipt <json>
+          appends {transferKey, toThreadId, coordinatorThreadId} to cancelledTransfers and clears the matching pending
+          transfer before accept; a cancelled key never transfers again. The Coordinator form is the same-host
+          dual-crash recovery (old Driver died after the offer, successor failed before accept): it is authorized for
+          the offer's coordinatorThreadId, else the claim's, and records <coord>. Receipt (not --pre-accept-receipt):
+          {"basis":"non-acceptance","evidence","successorThreadId","transferKey",ambiguousSends:false} naming the
+          pending successor and key. Replays need the recorded cancel and the same actor (and a valid receipt).
+          A remote store is never mutated over SSH: raise a user hold naming the destination-host transfer --cancel or
+          release --stale command. release --stale still retires a claim with a pending transfer.
+        Writes only claims/<claimId>.json under admission.lock; concurrent accepts serialize (one wins, the other
+          replays or holds busy). Before rolling back to v0.98.0, cancel every pending transfer (v0.98.0 ignores
+          transfer and would let the old owner act); ownerHistory and cancelledTransfers are inert there.
+  Claims written by v0.97.0 (no shared, released, transfer, owner-history or cancelled-transfer fields) read as empty and stay valid;
   those fields are written only when non-empty, so ordinary claims keep the v0.98.0 shape. Shared files are checked
   in the checkout (HEAD and disk) and at the pinned base commit; identical acquire, bind, author enrollment and
   --narrow replays rerun these checks and the conflict check before returning replay without a write.
@@ -83,7 +109,7 @@ release --claim-id --generation and one of:
 Reads: read-only git rev-parse (--show-toplevel, --git-common-dir, --git-dir, --verify, HEAD), symbolic-ref,
   ls-tree, status --porcelain, remote get-url origin and worktree list --porcelain; Git runs with hooks
   and fsmonitor disabled and inherited GIT_* removed. Never runs git worktree remove or prune.
-Writes (anchor, acquire, bind, expand, release; check writes nothing):
+Writes (anchor, acquire, bind, expand, release, transfer; check writes nothing):
   RA  <anchors dir>/repo-anchors.json (default ~/.local/state/axstack/repo-anchors.json), guarded by
       repo-anchors.json.lock and replaced via .repo-anchors.json.<pid>.<uuid>.tmp.
   S   <git-common-dir>/axstack/claims/ holding admission.lock, retired.json and claims/*.json, each replaced
@@ -111,7 +137,7 @@ const uniqSorted = (list) => [...new Set(list)].sort();
 
 const BOOL = ['--replace-anchor', '--repo-wide', '--empty-scope', '--confirm-non-submission', '--confirm-turn-ended', '--pre-switch',
   '--initial-start', '--full', '--pre-accept', '--confirm-no-live-writer', '--confirm-no-retained-authors', '--from-repo-wide', '--narrow',
-  '--to-watching', '--reactivate'];
+  '--to-watching', '--reactivate', '--accept', '--cancel'];
 const MANY = ['--paths', '--branches', '--prs', '--issues', '--from-paths', '--shared-paths'];
 const COMMON = ['--repo-root', '--environment-id', '--anchors-file', '--repository-id'];
 const ALLOWED = {
@@ -131,6 +157,8 @@ const ALLOWED = {
     '--drop-author-checkout', '--drop-reason', '--attempt-key', '--thread-id', '--proof-run-id', '--pre-pr-failed-receipt',
     '--full', '--pre-accept', '--pre-accept-receipt', '--stale', '--confirm-no-live-writer', '--confirm-no-retained-authors',
     '--narrow', '--paths', '--empty-scope', '--shared-paths', '--to-watching'],
+  transfer: [...COMMON, '--claim-id', '--generation', '--owner-thread-id', '--to-thread-id', '--transfer-key', '--confirm-no-live-writer',
+    '--coordinator-thread-id', '--accept', '--thread-id', '--checkout-path', '--cancel', '--transfer-non-accept-receipt'],
 };
 function parse(sub, argv) {
   const o = {};
@@ -598,6 +626,7 @@ function activeClaim(ctx, o, actorFlag, states = ['active']) {
   const actor = o[actorFlag];
   if (!nonEmpty(actor)) throw new Hold('actor', `${actorFlag} is required`);
   if (!['active', 'watching'].includes(c.state) || c.ownerThreadId !== actor) throw new Hold('actor', `claim ${id}/${gen} is not active for ${actor}`);
+  if (c.transfer) throw new Hold('transfer-pending', `claim ${id}/${gen} has a pending transfer to ${c.transfer.toThreadId}; accept or cancel it first`);
   if (!states.includes(c.state)) {
     if (c.state === 'watching') throw new Hold('claim-watching', `claim ${id}/${gen} is watching; reactivate it first with expand --reactivate`);
     throw new Hold('claim', `claim ${id}/${gen} is ${c.state}; this operation needs a watching claim`);
@@ -976,7 +1005,6 @@ function preAcceptReceipt(o) {
 // Returns true for an identical replay (validated, not written).
 function narrowScope(o, ctx, c) {
   const s = c.scopeRef;
-  if (c.transfer) throw new Hold('transfer-pending', 'a claim transfer is pending');
   if ((o['--paths'] === undefined) === !o['--empty-scope']) throw new Hold('scope', 'pass exactly one of --paths or --empty-scope with --narrow');
   const paths = checkPaths(o['--paths'] ?? []);
   const shared = checkPaths(o['--shared-paths'] ?? []);
@@ -1019,7 +1047,6 @@ const REACTIVATE = [...COMMON, '--claim-id', '--generation', '--owner-thread-id'
 // Reactivation restores at most the released scope under the same checks as admission; a hold leaves it watching.
 function reactivate(o, ctx, c) {
   const s = c.scopeRef;
-  if (c.transfer) throw new Hold('transfer-pending', 'a claim transfer is pending');
   // One operation: any other expand operation or operand (author ops, generic scope flags) holds before a write.
   const extra = Object.keys(o).filter((f) => !REACTIVATE.includes(f));
   if (extra.length) throw new Hold('scope', `--reactivate takes only --paths, --empty-scope and --shared-paths, not ${extra.join(', ')}`);
@@ -1084,7 +1111,6 @@ function release(o) {
     }
     const c = activeClaim(ctx, o, '--owner-thread-id', o['--narrow'] ? ['active'] : ['active', 'watching']);
     const s = c.scopeRef;
-    if (c.transfer) throw new Hold('transfer-pending', 'a claim transfer is pending');
     if (o['--drop-pr']) {
       const n = Number(o['--drop-pr']);
       if (!s.prs.some((p) => p.pr === n)) throw new Hold('scope', `pr ${n} is not in the claim`);
@@ -1125,7 +1151,104 @@ function release(o) {
   });
 }
 
-const HANDLERS = { anchor, acquire, bind, expand, check, release };
+// ---- transfer -----------------------------------------------------------------------------------
+// Two-phase owner handoff: the owner offers, the successor accepts in the claim checkout, or the owner (or the same-host
+// Coordinator after a dual crash) cancels. Each mode admits exactly its own flags; anything else holds before a write.
+const TRANSFER_BASE = [...COMMON, '--claim-id', '--generation', '--transfer-key'];
+const TRANSFER_MODES = {
+  offer: { need: ['--owner-thread-id', '--to-thread-id', '--confirm-no-live-writer'], may: ['--coordinator-thread-id'] },
+  accept: { need: ['--accept', '--thread-id', '--checkout-path'], may: [] },
+  'owner-cancel': { need: ['--cancel', '--owner-thread-id'], may: [] },
+  'coordinator-cancel': { need: ['--cancel', '--coordinator-thread-id', '--transfer-non-accept-receipt'], may: [] },
+};
+function transferMode(o) {
+  if (o['--accept'] && o['--cancel']) throw new Hold('guard', 'pass one of offer, --accept or --cancel');
+  if (o['--cancel'] && !!o['--owner-thread-id'] === !!o['--coordinator-thread-id']) {
+    throw new Hold('guard', '--cancel needs exactly one of --owner-thread-id or --coordinator-thread-id');
+  }
+  const mode = o['--accept'] ? 'accept' : o['--cancel'] ? (o['--owner-thread-id'] ? 'owner-cancel' : 'coordinator-cancel') : 'offer';
+  const { need: needed, may } = TRANSFER_MODES[mode];
+  const extra = Object.keys(o).filter((f) => ![...TRANSFER_BASE, ...needed, ...may].includes(f));
+  if (extra.length) throw new Hold('guard', `transfer ${mode} does not take ${extra.join(', ')}`);
+  for (const f of ['--transfer-key', ...needed]) {
+    if (o[f] !== true && !nonEmpty(o[f])) throw new Hold('guard', `${f} is required for transfer ${mode}`);
+  }
+  for (const f of may) if (o[f] !== undefined && !nonEmpty(o[f])) throw new Hold('guard', `${f} needs a value`);
+  return mode;
+}
+function nonAcceptReceipt(o, t, k) {
+  let r;
+  try { r = JSON.parse(o['--transfer-non-accept-receipt']); } catch { throw new Hold('receipt', 'transfer non-accept receipt is not JSON'); }
+  if (!isObj(r)) throw new Hold('receipt', 'transfer non-accept receipt must be an object');
+  if (r.ambiguousSends !== false) throw new Hold('receipt', 'ambiguous queued sends hold; reconcile the successor launch first');
+  if (r.basis !== 'non-acceptance' || !nonEmpty(r.evidence)) throw new Hold('receipt', 'receipt needs basis non-acceptance with evidence');
+  if (r.successorThreadId !== t.toThreadId || r.transferKey !== k) throw new Hold('receipt', 'receipt names a different successor or transfer key');
+}
+function transfer(o) {
+  return claimContext(o, true, (ctx) => {
+    const mode = transferMode(o);
+    const { id, gen } = claimId(o);
+    const c = ctx.claims.find((x) => x.claimId === id);
+    if (!c || c.generation !== gen) throw new Hold('claim', `claim ${id}/${gen} is not present`);
+    if (retiredHas(ctx.rj, c)) throw new Hold('claim', `claim ${id}/${gen} is retired`);
+    if (!['active', 'watching'].includes(c.state)) throw new Hold('claim', `claim ${id}/${gen} is ${c.state}; only an active or watching claim transfers`);
+    const k = o['--transfer-key'], t = c.transfer;
+    const done = (action) => {
+      if (action !== 'replay') ctx.write(c);
+      return { action, claimId: id, generation: gen };
+    };
+    if (mode === 'offer') {
+      const old = o['--owner-thread-id'], to = o['--to-thread-id'], crd = o['--coordinator-thread-id'] ?? null;
+      if (c.ownerThreadId !== old) throw new Hold('actor', `claim ${id}/${gen} is not owned by ${old}`);
+      if (to === old) throw new Hold('guard', '--to-thread-id must differ from the owner');
+      if (c.ownerHistory.some((h) => h.transferKey === k)) throw new Hold('transfer-key', `transfer key ${k} is in ownerHistory; use a fresh key`);
+      if (c.cancelledTransfers.some((x) => x.transferKey === k)) throw new Hold('transfer-key', `transfer key ${k} is in cancelledTransfers; use a fresh key`);
+      for (const a of c.scopeRef.authorCheckouts) if (pendingTurn(a)) throw new Hold('turn', `author ${a.attemptKey} has an unbound authorized turn`);
+      const offer = { fromThreadId: old, toThreadId: to, transferKey: k, coordinatorThreadId: crd };
+      if (t) {
+        if (canon(t) === canon(offer)) return done('replay');
+        throw new Hold('transfer-pending', `claim ${id}/${gen} already has a pending transfer ${t.transferKey}`);
+      }
+      c.transfer = offer;
+      return done('offer');
+    }
+    if (mode === 'accept') {
+      const to = o['--thread-id'];
+      const cp = real(o['--checkout-path'], '--checkout-path');
+      const replay = !t && c.ownerThreadId === to && c.ownerHistory.at(-1)?.transferKey === k;
+      if (!replay && (t?.toThreadId !== to || t?.transferKey !== k)) throw new Hold('transfer-mismatch', `no pending transfer ${k} to ${to}`);
+      if (cp !== c.scopeRef.checkoutPath) throw new Hold('checkout', '--checkout-path is not the claim checkout');
+      if (replay) return done('replay');
+      for (const a of c.scopeRef.authorCheckouts) a.revokedBeforeTurn = a.authorizedTurns.length;
+      c.ownerHistory.push({ threadId: t.fromThreadId, transferKey: k });
+      Object.assign(c, { ownerThreadId: to, transfer: null });
+      return done('accept');
+    }
+    const cancelled = c.cancelledTransfers.find((x) => x.transferKey === k);
+    if (mode === 'owner-cancel') {
+      if (c.ownerThreadId !== o['--owner-thread-id']) throw new Hold('actor', `claim ${id}/${gen} is not owned by ${o['--owner-thread-id']}`);
+      if (!t && cancelled) return done('replay');
+      if (t?.transferKey !== k) throw new Hold('transfer-mismatch', `no pending transfer ${k}`);
+      c.cancelledTransfers.push({ transferKey: k, toThreadId: t.toThreadId, coordinatorThreadId: t.coordinatorThreadId });
+      c.transfer = null;
+      return done('cancel');
+    }
+    const crd = o['--coordinator-thread-id'];
+    if (!t && cancelled) {
+      if (cancelled.coordinatorThreadId !== crd) throw new Hold('actor', `transfer ${k} was not cancelled by Coordinator ${crd}`);
+      nonAcceptReceipt(o, cancelled, k);
+      return done('replay');
+    }
+    if (t?.transferKey !== k) throw new Hold('transfer-mismatch', `no pending transfer ${k}`);
+    if ((t.coordinatorThreadId ?? c.coordinatorThreadId) !== crd) throw new Hold('actor', `Coordinator ${crd} does not own transfer ${k}`);
+    nonAcceptReceipt(o, t, k);
+    c.cancelledTransfers.push({ transferKey: k, toThreadId: t.toThreadId, coordinatorThreadId: crd });
+    c.transfer = null;
+    return done('cancel');
+  });
+}
+
+const HANDLERS = { anchor, acquire, bind, expand, check, release, transfer };
 
 export function main(argv, io = { stdout: (t) => process.stdout.write(t), stderr: (t) => process.stderr.write(t) }) {
   const sub = argv[0];
