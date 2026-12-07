@@ -27,15 +27,19 @@ substitution. The driver can still report validated findings and limitations.
 
 Each reviewer inspects the scope through six adapted lenses:
 
-1. Security and trust boundaries in the existing behavior.
-2. Correctness, failures, and edge cases.
+1. Security and trust boundaries in the existing behavior, including supply chain.
+2. Correctness, failures, and edge cases, including accidental scaling and cost.
 3. Integration and regressions across callers, using [Blast radius](../../axstack/references/blast-radius.md)
    where useful; distinguish source inspection from behavior that ran.
+   Include observability and rollout safety.
 4. Requirements and user behavior, with absent or conflicting requirements
    recorded as an evidence gap.
 5. Architecture and design, including credible simpler alternatives.
 6. Simplicity and maintainability, applying KISS, YAGNI, and SOLID as judgment
    rather than a scorecard.
+
+When the scope triggers a check under lenses 1-3, load
+[Non-functional checks](../../axstack/references/non-functional-checks.md).
 
 For each finding, give a location and source evidence, observed or plausible
 consequence, verification performed, and limits. Separate validated defects
