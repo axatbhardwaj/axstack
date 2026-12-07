@@ -89,11 +89,11 @@ test('B4 first review is broad and follow-ups stay bounded', () => {
 });
 
 test('B4 resumed runs keep the recorded peer pair from an older mixed snapshot', () => {
-  const concepts = [/resumed mixed run/i, /recorded snapshot/i, /lacks `?axstack-reviewer-peer-neon/i,
+  const concepts = [/resumed mixed run/i, /recorded snapshot/i, /(?:lacks|omits|is missing|without) `?axstack-reviewer-peer-neon/i,
     /keeps its recorded/i, /axstack-reviewer-primary/i, /axstack-reviewer-peer(?!-neon)/i, /without re-resolving/i];
   seated(peer(), concepts,
-    'A resumed mixed run whose recorded snapshot lacks axstack-reviewer-peer-neon keeps its recorded axstack-reviewer-primary and axstack-reviewer-peer pair without re-resolving.',
-    [[/keeps its recorded/i, 'replaces its recorded'], [/without re-resolving/i, 'after re-resolving'], [/lacks/i, 'contains'],
+    'A resumed mixed run whose recorded snapshot omits axstack-reviewer-peer-neon keeps its recorded axstack-reviewer-primary and axstack-reviewer-peer pair without re-resolving.',
+    [[/keeps its recorded/i, 'replaces its recorded'], [/without re-resolving/i, 'after re-resolving'], [/(?:lacks|omits|is missing|without)(?= `?axstack-reviewer-peer-neon)/i, 'contains'],
       [/keeps its recorded `?axstack-reviewer-primary/i, 'keeps its recorded axstack-reviewer-peer-neon']]);
 });
 
