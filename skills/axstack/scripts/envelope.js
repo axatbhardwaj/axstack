@@ -85,13 +85,16 @@ streams-apply (writer) folds one --event into the Coordinator's streams.json (bi
   reserve-rotation  {streamKey,rotationKey}: before launching the successor, records pendingLaunch {rotationKey,
       launchKey}; launchKey = "rotate:<owner.threadId>:<streamKey>:g<claim.generation>:r<M>" is the successor's
       launch clientRequestId. Needs a Driver, a claim (else claim-missing) and an unused key.
-  prepare-rotation  {streamKey,successorThreadId,rotationKey}: records pendingSuccessor {threadId,rotationKey,
-      launchKey}, promoting a matching pendingLaunch's launchKey (else minting it as above).
+  prepare-rotation  {streamKey,successorThreadId,rotationKey}: needs the matching reserve-rotation (else
+      rotation-conflict); promotes its launchKey into pendingSuccessor {threadId,rotationKey,launchKey} and clears
+      pendingLaunch. It never mints a launch key itself.
   cancel-driver-rotation  {streamKey,successorThreadId,rotationKey,nonAcceptanceEvidence:{launchKey:
       <the recorded pendingSuccessor or pendingLaunch launchKey>,transferCancelReceipt:{transferKey,toThreadId,
       coordinatorThreadId:<owner.threadId>} | noLocalOffer:true}}; M = rotationHistory + cancelledRotations + 1.
       Only a reserved or prepared launch can be cancelled (else rotation-conflict), with its exact launchKey,
-      rotationKey and successor; records cancelledRotations and clears pendingSuccessor and pendingLaunch.
+      rotationKey and successor. successorThreadId may be null only for a reserved launch T3 rejected before any
+      thread existed, with noLocalOffer:true; it is recorded as {threadId:null} and never enters a Driver set.
+      Records cancelledRotations and clears pendingSuccessor and pendingLaunch. An open launch needs a claim.
   rotate-driver  {streamKey,fromThreadId,toThreadId,rotationKey,transferReceipt:{claimId,generation,fromThreadId,
       toThreadId,transferKey}}: needs the exact pendingSuccessor and claim; increments rotation.
   policy  {policy}: the top-level default (null clears).
