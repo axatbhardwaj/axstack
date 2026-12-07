@@ -82,8 +82,13 @@ The Tier-0 Coordinator binds `antigravity` with `gemini-4-neon` at `high`, or
 `claudeAgent` with `claude-opus-5-5` at `high`.
 The Coordinator never runs `claude-opus-5-5` on `antigravity`.
 It coordinates and triages only: it runs no authors, reviewers or watches.
-Only on an explicit user grant, a same-host Coordinator uses `t3_thread_launch`
-for one Stream Driver per stream; it never launches one spontaneously.
+Only on an explicit user grant, a Coordinator uses `t3_thread_launch` for one
+Stream Driver per stream or its rotation successor, on its host or a linked worker;
+it never launches one spontaneously. A standing backlog grant names one backlog
+and covers one fresh Stream Driver per spec in it. Each Stream Driver keeps one
+immutable spec. The Coordinator orchestrates Driver rotation, and rotates itself
+only on an explicit user request; see
+[Stream rotation](../skills/axstack/references/t3-runtime.md#stream-rotation).
 Tier-1 Stream Drivers bind `claudeAgent` with `claude-opus-5-5` at high or medium.
 Each owns its stream's PR, branch, worktree, watch and run record.
 Tier-2 workers, reviewers and advisers start through `delegate_task`.
