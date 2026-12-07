@@ -33,15 +33,21 @@ expand  --claim-id --generation --owner-thread-id <tid> and one of:
         --reassign-author-scope <k> --thread-id <tid> (--paths <p...> | --repo-wide | --empty-scope)
           [--shared-paths <file...>] (replaces the author's shared files; omitted means none)
           [--from-attempt-key <oldK> (--from-paths <p...> | --from-repo-wide)] --confirm-turn-ended
+        --reactivate (--paths <p...> | --empty-scope) [--shared-paths <file...>]
+          watching claims only: paths lie inside releasedPaths, shared files are a subset of releasedSharedPaths;
+          reruns the path, exact-file, author and conflict checks; a hold leaves the claim watching; success makes it
+          active and clears the released lists. Every other expand on a watching claim holds claim-watching.
 check   --claim-id --generation --owner <tid> and either
         Driver: --checkout-path <abs> [--initial-start [--branch <b>] [--head <sha>]]
         Writer: --writer-checkout <path> --expected-writer-checkout <A1> --attempt-key <k> --thread-id <tid>
           --turn-key <tk> --run-id <rid> --paths <p...> [--write-mode link-entry|gitlink-entry|content]
           (--pre-switch --proof-head <H0> --proposed-branch <b> --base-commit <sha> | --writer-branch <b> --writer-head <sha>)
         An unbound latest author turn holds with turn-run-unbound.
+        A watching claim passes the Driver check (state term "watching"); writer checks hold claim-watching.
 release --claim-id --generation and one of:
         --owner-thread-id <tid> (--drop-pr <n> | --drop-branch <b> | --full |
           --narrow (--paths <p...> | --empty-scope) [--shared-paths <file...>] |
+          --to-watching --confirm-no-live-writer |
           --drop-author-checkout <path> --drop-reason merged-pr|prototype|pre-pr-failed --attempt-key <k>
           --thread-id <tid> --proof-run-id <prid> [--pre-pr-failed-receipt <json>])
           pre-pr-failed receipt: {checkoutPath,attemptKey,threadId,proofRunId: the exact enrollment;
@@ -62,6 +68,12 @@ release --claim-id --generation and one of:
           or repo-wide scope and never promote a prior shared file (that is an expand); new shared files lie inside
           the prior scope and outside the new --paths. PRs, branches, issues and author checkouts stay; any
           repo-wide author holds (author-repo-wide) until reassigned; the conflict check reruns; identical replays.
+        --to-watching needs an active claim with repoWide false, at least one PR and no unbound author turn; it moves
+          paths and shared files to releasedPaths and releasedSharedPaths (siblings may claim them), sets state
+          "watching" and bumps every author's revokedBeforeTurn so pre-watching runs never write again; a replay on a
+          watching claim reruns the conflict check. --drop-pr, --drop-branch, --drop-author-checkout and --full also
+          work while watching; --narrow holds claim-watching. Before rolling back to v0.98.0, reactivate every
+          watching claim (v0.98.0 reads "watching" as not active).
   Claims written by v0.97.0 (no shared, released, transfer or owner-history fields) read as empty and stay valid;
   those fields are written only when non-empty, so ordinary claims keep the v0.98.0 shape. Shared files are checked
   in the checkout (HEAD and disk) and at the pinned base commit; identical acquire, bind, author enrollment and
@@ -98,7 +110,8 @@ const canon = (v) => JSON.stringify(v, (_key, x) => (isObj(x) ? Object.fromEntri
 const uniqSorted = (list) => [...new Set(list)].sort();
 
 const BOOL = ['--replace-anchor', '--repo-wide', '--empty-scope', '--confirm-non-submission', '--confirm-turn-ended', '--pre-switch',
-  '--initial-start', '--full', '--pre-accept', '--confirm-no-live-writer', '--confirm-no-retained-authors', '--from-repo-wide', '--narrow'];
+  '--initial-start', '--full', '--pre-accept', '--confirm-no-live-writer', '--confirm-no-retained-authors', '--from-repo-wide', '--narrow',
+  '--to-watching', '--reactivate'];
 const MANY = ['--paths', '--branches', '--prs', '--issues', '--from-paths', '--shared-paths'];
 const COMMON = ['--repo-root', '--environment-id', '--anchors-file', '--repository-id'];
 const ALLOWED = {
@@ -110,14 +123,14 @@ const ALLOWED = {
     '--add-author-checkout', '--attempt-key', '--thread-id', '--proof-run-id', '--branch', '--base-commit', '--empty-scope',
     '--authorize-author-turn', '--turn-key', '--bind-author-run', '--run-id', '--task-id', '--retire-unsubmitted-turn',
     '--confirm-non-submission', '--reassign-author-scope', '--from-attempt-key', '--from-paths', '--from-repo-wide', '--confirm-turn-ended',
-    '--shared-paths'],
+    '--shared-paths', '--reactivate'],
   check: [...COMMON, '--claim-id', '--generation', '--owner', '--checkout-path', '--initial-start', '--branch', '--head',
     '--writer-checkout', '--expected-writer-checkout', '--attempt-key', '--thread-id', '--turn-key', '--run-id', '--paths',
     '--write-mode', '--pre-switch', '--proof-head', '--proposed-branch', '--base-commit', '--writer-branch', '--writer-head'],
   release: [...COMMON, '--claim-id', '--generation', '--owner-thread-id', '--coordinator-thread-id', '--drop-pr', '--drop-branch',
     '--drop-author-checkout', '--drop-reason', '--attempt-key', '--thread-id', '--proof-run-id', '--pre-pr-failed-receipt',
     '--full', '--pre-accept', '--pre-accept-receipt', '--stale', '--confirm-no-live-writer', '--confirm-no-retained-authors',
-    '--narrow', '--paths', '--empty-scope', '--shared-paths'],
+    '--narrow', '--paths', '--empty-scope', '--shared-paths', '--to-watching'],
 };
 function parse(sub, argv) {
   const o = {};
@@ -576,14 +589,19 @@ function claimId(o) {
   if (!Number.isSafeInteger(gen) || gen < 1) throw new Hold('claim', '--generation must be a positive integer');
   return { id, gen };
 }
-function activeClaim(ctx, o, actorFlag) {
+// The owner acts on an active claim; states lists what this operation also admits (watching holds claim-watching).
+function activeClaim(ctx, o, actorFlag, states = ['active']) {
   const { id, gen } = claimId(o);
   const c = ctx.claims.find((x) => x.claimId === id);
   if (!c || c.generation !== gen) throw new Hold('claim', `claim ${id}/${gen} is not present`);
   if (retiredHas(ctx.rj, c)) throw new Hold('claim', `claim ${id}/${gen} is retired`);
   const actor = o[actorFlag];
   if (!nonEmpty(actor)) throw new Hold('actor', `${actorFlag} is required`);
-  if (c.state !== 'active' || c.ownerThreadId !== actor) throw new Hold('actor', `claim ${id}/${gen} is not active for ${actor}`);
+  if (!['active', 'watching'].includes(c.state) || c.ownerThreadId !== actor) throw new Hold('actor', `claim ${id}/${gen} is not active for ${actor}`);
+  if (!states.includes(c.state)) {
+    if (c.state === 'watching') throw new Hold('claim-watching', `claim ${id}/${gen} is watching; reactivate it first with expand --reactivate`);
+    throw new Hold('claim', `claim ${id}/${gen} is ${c.state}; this operation needs a watching claim`);
+  }
   return c;
 }
 
@@ -706,8 +724,9 @@ const pendingTurn = (a) => { const t = a.authorizedTurns.at(-1); return t && !t.
 
 function expand(o) {
   return claimContext(o, true, (ctx) => {
-    const c = activeClaim(ctx, o, '--owner-thread-id');
+    const c = activeClaim(ctx, o, '--owner-thread-id', o['--reactivate'] ? ['watching'] : ['active']);
     const s = c.scopeRef;
+    if (o['--reactivate']) return reactivate(o, ctx, c);
     const ops = ['--add-author-checkout', '--authorize-author-turn', '--bind-author-run', '--retire-unsubmitted-turn', '--reassign-author-scope'].filter((f) => o[f]);
     if (ops.length > 1) throw new Hold('scope', 'pass one expand operation');
     const tid = o['--thread-id'];
@@ -815,9 +834,10 @@ function expand(o) {
 // ---- check (lockless, zero writes) ---------------------------------------------------------------
 function check(o, terms) {
   return claimContext(o, false, (ctx) => {
-    const c = activeClaim(ctx, o, '--owner');
+    const c = activeClaim(ctx, o, '--owner', o['--writer-checkout'] ? ['active'] : ['active', 'watching']);
     const s = c.scopeRef;
-    terms.push({ id: 'claim', status: 'pass', evidence: `${c.claimId}/${c.generation} active for ${c.ownerThreadId}` });
+    terms.push({ id: 'claim', status: 'pass', evidence: `${c.claimId}/${c.generation} ${c.state} for ${c.ownerThreadId}` });
+    if (c.state === 'watching') terms.push({ id: 'state', status: 'pass', evidence: 'watching' });
     if (!o['--writer-checkout']) {
       const cp = real(need(o, '--checkout-path'), '--checkout-path');
       if (cp !== s.checkoutPath) throw new Hold('checkout', '--checkout-path is not the claim checkout');
@@ -978,11 +998,54 @@ function narrowScope(o, ctx, c) {
   conflicts(c, ctx.live);
   return replay;
 }
+// A PR-watch wait releases path exclusivity: feature and shared paths move to releasedPaths and releasedSharedPaths
+// and every author turn authorized so far is revoked. Returns true for a replay on a watching claim (revalidated).
+function toWatching(o, ctx, c) {
+  const s = c.scopeRef;
+  requireFlag(o, '--confirm-no-live-writer', 'no author or Driver write is in flight');
+  if (c.state === 'watching') {
+    conflicts(c, ctx.live);
+    return true;
+  }
+  if (s.repoWide) throw new Hold('scope', 'a repo-wide claim cannot watch; release --narrow to paths first');
+  if (!s.prs.length) throw new Hold('scope', 'watching needs an open PR; with none, release --full');
+  for (const a of s.authorCheckouts) if (pendingTurn(a)) throw new Hold('turn', `author ${a.attemptKey} has an unbound authorized turn`);
+  for (const a of s.authorCheckouts) a.revokedBeforeTurn = a.authorizedTurns.length;
+  Object.assign(s, { releasedPaths: [...s.paths], releasedSharedPaths: [...s.sharedPaths], paths: [], sharedPaths: [] });
+  c.state = 'watching';
+  return false;
+}
+// Reactivation restores at most the released scope under the same checks as admission; a hold leaves it watching.
+function reactivate(o, ctx, c) {
+  const s = c.scopeRef;
+  if (c.transfer) throw new Hold('transfer-pending', 'a claim transfer is pending');
+  const extra = ['--repo-wide', '--branches', '--prs', '--issues'].filter((f) => o[f] !== undefined);
+  if (extra.length) throw new Hold('scope', `--reactivate takes only --paths, --empty-scope and --shared-paths, not ${extra.join(', ')}`);
+  if ((o['--paths'] === undefined) === !o['--empty-scope']) throw new Hold('scope', 'pass exactly one of --paths or --empty-scope with --reactivate');
+  const paths = checkPaths(o['--paths'] ?? []);
+  const shared = checkPaths(o['--shared-paths'] ?? []);
+  for (const p of paths) {
+    if (!within(p, { repoWide: false, paths: s.releasedPaths })) throw new Hold('scope', `reactivate cannot widen: ${p} is outside releasedPaths`);
+  }
+  for (const p of shared) {
+    if (!s.releasedSharedPaths.includes(p)) throw new Hold('scope', `reactivate cannot widen: shared path ${p} is not in releasedSharedPaths`);
+  }
+  Object.assign(s, { paths, sharedPaths: shared, releasedPaths: [], releasedSharedPaths: [] });
+  c.state = 'active';
+  checkShared(s);
+  if (s.checkoutPath) for (const p of paths) guardAncestors(s.checkoutPath, p);
+  guardShared(ctx.repo.top, s.checkoutPath, s.baseCommit, shared);
+  authorsDisjoint(s);
+  conflicts(c, ctx.live);
+  if (!hasSelector(s)) throw new Hold('scope', 'reactivation would leave no selector; use release --full');
+  ctx.write(c);
+  return { action: 'reactivate', claimId: c.claimId, generation: c.generation };
+}
 function release(o) {
   return claimContext(o, true, (ctx) => {
     const stale = o['--stale'];
     const whole = o['--full'] || o['--pre-accept'] || stale;
-    const picks = ['--drop-pr', '--drop-branch', '--drop-author-checkout', '--narrow'].filter((f) => o[f]);
+    const picks = ['--drop-pr', '--drop-branch', '--drop-author-checkout', '--narrow', '--to-watching'].filter((f) => o[f]);
     if (picks.length + (whole ? 1 : 0) > 1) throw new Hold('guard', 'pass one release operation');
     const scoped = ['--paths', '--empty-scope', '--shared-paths'].filter((f) => o[f] !== undefined);
     if (scoped.length && !o['--narrow']) throw new Hold('guard', `${scoped.join(', ')} only apply with --narrow`);
@@ -1002,7 +1065,8 @@ function release(o) {
       }
       if (!c || c.generation !== gen) throw new Hold('claim', `claim ${id}/${gen} is not present`);
       if (o['--full']) {
-        if (c.state !== 'active' || c.ownerThreadId !== o['--owner-thread-id']) throw new Hold('actor', 'full release is the active owner\'s act');
+        if (!['active', 'watching'].includes(c.state) || c.ownerThreadId !== o['--owner-thread-id']) throw new Hold('actor', 'full release is the active or watching owner\'s act');
+        if (c.transfer) throw new Hold('transfer-pending', 'a claim transfer is pending');
         if (c.scopeRef.authorCheckouts.length || c.scopeRef.prs.length) throw new Hold('claim', 'close PRs and drop author checkouts first');
       } else if (o['--pre-accept']) {
         if (c.state !== 'reserving' || c.coordinatorThreadId !== o['--coordinator-thread-id']) throw new Hold('actor', 'pre-accept release needs a reserving claim and its Coordinator');
@@ -1013,8 +1077,9 @@ function release(o) {
       try { unlinkAt(d, `${id}.json`); } finally { closeFd(d); }
       return { action: stale ? 'stale' : o['--full'] ? 'full' : 'pre-accept', claimId: id, generation: gen };
     }
-    const c = activeClaim(ctx, o, '--owner-thread-id');
+    const c = activeClaim(ctx, o, '--owner-thread-id', o['--narrow'] ? ['active'] : ['active', 'watching']);
     const s = c.scopeRef;
+    if (c.transfer) throw new Hold('transfer-pending', 'a claim transfer is pending');
     if (o['--drop-pr']) {
       const n = Number(o['--drop-pr']);
       if (!s.prs.some((p) => p.pr === n)) throw new Hold('scope', `pr ${n} is not in the claim`);
@@ -1046,10 +1111,12 @@ function release(o) {
       s.droppedAuthorAttempts.push(aky);
     } else if (o['--narrow']) {
       if (narrowScope(o, ctx, c)) return { action: 'replay', claimId: c.claimId, generation: c.generation };
+    } else if (o['--to-watching']) {
+      if (toWatching(o, ctx, c)) return { action: 'replay', claimId: c.claimId, generation: c.generation };
     } else throw new Hold('guard', 'pass one release operation');
     if (!hasSelector(s)) throw new Hold('scope', 'partial release would leave no selector; use --full');
     ctx.write(c);
-    return { action: o['--narrow'] ? 'narrow' : 'partial', claimId: c.claimId, generation: c.generation };
+    return { action: o['--narrow'] ? 'narrow' : o['--to-watching'] ? 'to-watching' : 'partial', claimId: c.claimId, generation: c.generation };
   });
 }
 
