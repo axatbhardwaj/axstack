@@ -69,21 +69,30 @@ streams-apply (writer) folds one --event into the Coordinator's streams.json (bi
       StreamEntry {specRef,grant:{kind:explicit|standing,citation,backlog?},driverThreadId,environmentId,projectId,host,
       repositoryId,workspaceStrategy,checkoutPath,authorCheckoutPaths,repoWide,paths,sharedPaths,branches,prs,issues,
       baseRef,stackedOn,claim,wakeScheduleId,intake,rotation?,policy?,status}. Placement may be null only while
-      launching or with a null Driver. pendingSuccessor, rotationHistory and cancelledRotations are preserved (set only by rotation events).
-      Before migration-complete only importLegacy upserts apply. Holds: stream-retired, spec-immutable,
+      launching or with a null Driver, and once resolved never changes (placement-immutable). pendingSuccessor, rotationHistory and cancelledRotations are preserved (set only by rotation events).
+      Before migration-complete only importLegacy upserts of a stream that progress.md or msg-state.json still
+      holds unsettled apply. Holds: stream-retired, spec-immutable,
       driver-immutable, rotation-decrease, intake-closed, driver-reused (1 Driver = 1 spec, never reused),
-      stream-conflict (scope-conflict.js across every unsettled stream of the repository, on every host), and
+      stream-conflict (scope-conflict.js across every unsettled stream of the repository, on every host; a checkout
+      shared with an unresolved environment is an unknown conflict), and
       settling needs settlementReceipt {claimReleased:true,openPrCount:0} and no pending successor.
   migration-complete  {} after zero unprojected pendingEffects and a streams.json entry for every unsettled row.
   close-intake  {streamKey}.   remove  {streamKey}: settled streams only; records retiredStreams.
   prepare-rotation  {streamKey,successorThreadId,rotationKey}: reserves pendingSuccessor.
   cancel-driver-rotation  {streamKey,successorThreadId,rotationKey,nonAcceptanceEvidence:{launchKey:
-      "rotate:<coord>:<streamKey>:g<N>:r<M>",transferCancelReceipt:{transferKey,toThreadId,coordinatorThreadId}
-      | noLocalOffer:true}}; M = rotationHistory + cancelledRotations + 1; records cancelledRotations.
+      "rotate:<owner.threadId>:<streamKey>:g<claim.generation>:r<M>",transferCancelReceipt:{transferKey,toThreadId,
+      coordinatorThreadId:<owner.threadId>} | noLocalOffer:true}}; M = rotationHistory + cancelledRotations + 1;
+      records cancelledRotations.
   rotate-driver  {streamKey,fromThreadId,toThreadId,rotationKey,transferReceipt:{claimId,generation,fromThreadId,
       toThreadId,transferKey}}: needs the exact pendingSuccessor and claim; increments rotation.
-  policy  {policy}: the top-level default (null clears).   rotate-offer  {toThreadId,rotationKey}.
-  rotate-accept  {rotationKey} by the successor.   rotate-cancel  {rotationKey} by the owner.
+  policy  {policy}: the top-level default (null clears).
+  rotate-offer  {toThreadId,rotationKey}: only with no pending Driver rotation, never to the owner, a former owner or
+      a cancelled successor, and never under an accepted or cancelled key.
+  rotate-accept  {rotationKey} by the successor.
+  rotate-cancel  {rotationKey} by the owner: records cancelledOwnerRotations; a replay is a no-op only for a
+      recorded cancellation.
+  Every read validates lineage: each Driver thread belongs to one stream or retired stream, and the owner chain
+      never revisits a thread or reuses a key.
   Exact replays return noop; a reused key with a different payload holds "rotation-conflict".
 stream-health (fact) reads one saved t3_thread_read JSON (thread.runCount, thread.itemCount) and prints three terms:
   pass = under the ceiling, fail = ceiling reached, unknown = an input is missing, n/a = not this role's term.
