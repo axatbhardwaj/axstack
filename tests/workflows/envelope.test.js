@@ -2201,6 +2201,11 @@ test('R2-F5: persisted Driver and owner lineage contradictions hold every writer
     'pending successor already used in its lineage': (d) => { d.streams.alpha.pendingSuccessor = { threadId: 'driver-5', rotationKey: 'k3' }; },
     'pending successor is another stream\'s Driver': (d) => { d.streams.alpha.pendingSuccessor = { threadId: 'driver-2', rotationKey: 'k3' }; },
     'rotation below its history': (d) => { d.streams.alpha.rotation = 0; },
+    'rotation cycle returns to a rotated-out Driver': (d) => {
+      d.streams.alpha.rotationHistory.push({ fromThreadId: 'driver-6', toThreadId: D1, rotationKey: 'k9' });
+      d.streams.alpha.driverThreadId = D1;
+      d.streams.alpha.rotation = 2;
+    },
     'pending owner rotation reuses an accepted key': (d) => { d.pendingRotation = { toThreadId: 'crd-4', rotationKey: 'c2' }; },
     'pending owner rotation reuses a cancelled key': (d) => { d.pendingRotation = { toThreadId: 'crd-4', rotationKey: 'c1' }; },
     'pending owner rotation to a former owner': (d) => { d.pendingRotation = { toThreadId: OWNER, rotationKey: 'c5' }; },
@@ -2218,4 +2223,20 @@ test('R2-F5: persisted Driver and owner lineage contradictions hold every writer
     expect(readFileSync(s.state, 'utf8'), name).toBe(state);
     expect(existsSync(s.pm), name).toBe(false);
   }
+});
+
+// ---- B2 review r2 repairs ------------------------------------------------------------------------
+test('R3-G1: the claim is frozen while a Driver rotation is pending, so its launch key and receipt stay valid', () => {
+  const s = coord();
+  ok(sapply(s, OWNER, upsert('alpha')));
+  ok(sapply(s, OWNER, prepare('driver-5', 'k1')));
+  heldAs(sapply(s, OWNER, upsert('alpha', { claim: { claimId: 'claim-alpha', generation: 2, state: 'active' } })), 'rotation-pending');
+  heldAs(sapply(s, OWNER, upsert('alpha', { claim: { claimId: 'claim-other', generation: 1, state: 'active' } })), 'rotation-pending');
+  heldAs(sapply(s, OWNER, upsert('alpha', { claim: null })), 'rotation-pending');
+  // The claim state may still move (e.g. to watching); only its identity and generation are frozen.
+  ok(sapply(s, OWNER, upsert('alpha', { claim: { claimId: 'claim-alpha', generation: 1, state: 'watching' }, status: 'watching' })));
+  expect(readStreams(s).streams.alpha.claim.generation).toBe(1);
+  ok(sapply(s, OWNER, cancelRotation('driver-5', 'k1', 1)));
+  // With no pending rotation the generation moves again.
+  ok(sapply(s, OWNER, upsert('alpha', { claim: { claimId: 'claim-alpha', generation: 2, state: 'active' } })));
 });
