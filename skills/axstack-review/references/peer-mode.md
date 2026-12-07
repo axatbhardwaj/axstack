@@ -37,12 +37,14 @@ A peer blocker is a validated behaviour defect at the current head, shown by
 reproduction or quoted code: wrong results, security, data loss or funds,
 availability regression, or a broken caller contract.
 A peer blocker also covers an evidenced supply-chain defect: a known CVE, an
-incompatible or missing license, a suspicious source or an unjustified dependency.
+incompatible or missing license, a suspicious source, an unpinned dependency even
+from a trusted source, or an unjustified dependency.
 A peer blocker also covers an accidental scaling or cost regression shown by a
 quoted code path or a scaled repro.
 On a diff-triggered path, a peer blocker also covers a swallowed or unobservable
 failure, a rolling-deploy change that breaks backward compatibility, a migration
-whose rollback fails, or a risky change without a rollout guard or flag.
+whose rollback fails, or a risky change without a rollout guard or flag or behind
+a default-on or unsafe-default flag.
 Follow [Peer execution](../../axstack/sandbox/host-execution.md): never install
 dependencies or run PR code on the host.
 When advisory lookup is unreachable, record `Not verified:` instead of a blocker.
