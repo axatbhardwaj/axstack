@@ -2394,3 +2394,142 @@ test('R6-3: a reserved launch rejected before any thread existed cancels with a 
   ok(sapply(s, OWNER, { type: 'remove', streamKey: 'alpha' }));
   expect(readStreams(s).retiredStreams[0].retiredDriverThreadIds).toEqual(['driver-6', D1]);
 });
+
+// ---- DOC-5: rotation traffic-drain interleavings ----------------------------------------------------------
+// Each case drives the real reducer through the Stream rotation recipe in t3-runtime.md and pins where a message
+// lands: at the owner that drains it, held with zero writes, or rejected at a retired or wrong recipient.
+function inboundTo(kind, seq, to, extra = {}, sender = D1, stream = 'alpha') {
+  const text = wire({ kind, ...extra, from: { threadId: sender, tier: 1, role: 'axstack-stream-driver' },
+    to: { threadId: to, environmentId: ENV }, stream, seq: String(seq) });
+  const itemId = `item-${sender}-${to}-${seq}-${kind}`;
+  return { type: 'inbound', message: text, messageId: itemId, self: { threadId: to, environmentId: ENV, tier: 0 },
+    native: native(text, { itemId, sender, self: to }) };
+}
+const unchanged = (path, r, id) => {
+  const before = readFileSync(path, 'utf8');
+  const out = r();
+  heldAs(out, id);
+  expect(readFileSync(path, 'utf8')).toBe(before);
+};
+function rotationCoord() {
+  const s = coord();
+  ok(adv(s, peer(), { init: true, actor: OWNER }));
+  ok(led(s, null, { init: true, actor: OWNER }));
+  ok(sapply(s, OWNER, upsert('alpha')));
+  return s;
+}
+
+test('DOC-5: an in-flight handback during Coordinator rotation waits, never reaches a fenced C1 and lands at C2', () => {
+  const s = rotationCoord();
+  // Drained before the offer: C1 records it.
+  ok(adv(s, inbound('handback', 1), { actor: OWNER }));
+  ok(sapply(s, OWNER, { type: 'rotate-offer', toThreadId: 'crd-2', rotationKey: 'c1' }));
+  // In flight after the offer: C1 cannot record it, and nothing is written.
+  unchanged(s.state, () => adv(s, inbound('handback', 2), { actor: OWNER }), 'rotation-pending');
+  ok(sapply(s, 'crd-2', { type: 'rotate-accept', rotationKey: 'c1' }));
+  // After accept the fenced C1 stops; C2 never consumes a message addressed to C1.
+  unchanged(s.state, () => adv(s, inbound('handback', 2), { actor: OWNER }), 'actor');
+  const misrouted = { ...inbound('handback', 2), self: { threadId: 'crd-2', environmentId: ENV, tier: 0 } };
+  const before = readFileSync(s.state, 'utf8');
+  expect(adv(s, misrouted, { actor: 'crd-2' }).code).toBe(2);
+  expect(readFileSync(s.state, 'utf8')).toBe(before);
+  // The Driver resends to C2 after the takeover notice; C2 records it.
+  ok(adv(s, inboundTo('handback', 3, 'crd-2'), { actor: 'crd-2' }));
+  expect(readState(s).lastSenderSeq[`${D1}:alpha`]).toBe(3);
+});
+
+test('DOC-5: pause, then abort before or after the offer, and a Driver request reaches the original Coordinator', () => {
+  const s = rotationCoord();
+  // Confirmed pre-offer abort: no rotate-offer exists, so C1 still owns and records the request.
+  ok(adv(s, inbound('request', 1, { ask: 'dependency', expects: 'reply' }), { actor: OWNER }));
+  // Offer, then rotate-cancel: the paused Driver resumes and C1 records its next request.
+  ok(sapply(s, OWNER, { type: 'rotate-offer', toThreadId: 'crd-2', rotationKey: 'c1' }));
+  unchanged(s.state, () => adv(s, inbound('request', 2, { ask: 'info', expects: 'reply' }), { actor: OWNER }), 'rotation-pending');
+  ok(sapply(s, OWNER, { type: 'rotate-cancel', rotationKey: 'c1' }));
+  ok(adv(s, inbound('request', 2, { ask: 'info', expects: 'reply' }), { actor: OWNER }));
+  heldAs(sapply(s, 'crd-2', { type: 'rotate-accept', rotationKey: 'c1' }), 'rotation-conflict');
+  expect(readStreams(s).owner.threadId).toBe(OWNER);
+});
+
+test('DOC-5: an outstanding Coordinator request to the retiring Driver binds its reply only before rotate-driver', () => {
+  const s = rotationCoord();
+  const ask = (body) => {
+    const r = adv(s, { type: 'send', envelope: { kind: 'request', ask: 'info', expects: 'reply', from: CRD0, to: toD1, stream: 'alpha', body } },
+      { actor: OWNER });
+    ok(r);
+    ok(adv(s, { type: 'sent', id: r.out.id }, { actor: OWNER }));
+    return r.out.id;
+  };
+  const first = ask('status before rotation');
+  ok(adv(s, inbound('reply', 1, { re: first }), { actor: OWNER }));
+  expect(readState(s).sent.find((x) => x.id === first).fulfilledByReplyId).toBe(`${D1}:alpha:1`);
+  // A request still open at rotate-driver can never be answered by the rotated-out Driver.
+  const second = ask('status during rotation');
+  ok(sapply(s, OWNER, reserve('k1')));
+  ok(sapply(s, OWNER, prepare('driver-5', 'k1')));
+  ok(sapply(s, OWNER, rotateDriver(D1, 'driver-5', 'k1')));
+  unchanged(s.state, () => adv(s, inbound('reply', 2, { re: second }), { actor: OWNER }), 'peer-retired');
+  expect(readState(s).sent.find((x) => x.id === second).fulfilledByReplyId).toBe(null);
+});
+
+test('DOC-5: pause, offer, cancel, then the old Driver keeps receiving while the cancelled successor is retired', () => {
+  const s = rotationCoord();
+  ok(sapply(s, OWNER, reserve('k1')));
+  ok(sapply(s, OWNER, prepare('driver-5', 'k1')));
+  ok(adv(s, peer('driver-5'), { actor: OWNER }));
+  ok(sapply(s, OWNER, cancelRotation('driver-5', 'k1', 1)));
+  ok(adv(s, inbound('milestone', 1), { actor: OWNER }));
+  unchanged(s.state, () => adv(s, inbound('milestone', 1, {}, 'driver-5'), { actor: OWNER }), 'peer-retired');
+  // A sibling request to the old Driver still lands in the old Driver's own run state.
+  const ds = store();
+  const d1 = { threadId: D1, environmentId: ENV, tier: 1, stream: 'alpha' };
+  ok(adv(ds, { type: 'peer', threadId: 'driver-2', tier: 1, role: 'axstack-stream-driver', relation: 'sibling', stream: 'beta' }, { init: true }));
+  const sib = wire({ kind: 'request', ask: 'dependency', expects: 'reply', from: { threadId: 'driver-2', tier: 1, role: 'axstack-stream-driver' },
+    to: { threadId: D1, environmentId: ENV }, stream: 'alpha', seq: '1' });
+  ok(adv(ds, { type: 'inbound', message: sib, messageId: 'item-sib-1', self: d1, native: native(sib, { itemId: 'item-sib-1', sender: 'driver-2', self: D1 }) }));
+});
+
+test('DOC-5: a sibling request during Driver rotation is consumed only by its addressed owner', () => {
+  const ds = store();
+  const sibling = { type: 'peer', threadId: 'driver-2', tier: 1, role: 'axstack-stream-driver', relation: 'sibling', stream: 'beta' };
+  ok(adv(ds, sibling, { init: true }));
+  const req = (to, seq) => wire({ kind: 'request', ask: 'dependency', expects: 'reply', from: { threadId: 'driver-2', tier: 1, role: 'axstack-stream-driver' },
+    to: { threadId: to, environmentId: ENV }, stream: 'alpha', seq: String(seq) });
+  const deliver = (text, self, itemId) => adv(ds, { type: 'inbound', message: text, messageId: itemId,
+    self: { threadId: self, environmentId: ENV, tier: 1, stream: 'alpha' }, native: native(text, { itemId, sender: 'driver-2', self }) });
+  // Before the drain acknowledgement the old Driver records the request.
+  ok(deliver(req(D1, 1), D1, 'item-s1'));
+  // After transfer --accept the successor adopts msg-state.json; a delayed request addressed to the old Driver holds.
+  const late = req(D1, 2);
+  const before = readFileSync(ds.state, 'utf8');
+  expect(deliver(late, 'driver-5', 'item-s2').code).toBe(2);
+  expect(readFileSync(ds.state, 'utf8')).toBe(before);
+  // The sibling resumes against the successor after the Coordinator's notice.
+  ok(deliver(req('driver-5', 3), 'driver-5', 'item-s3'));
+});
+
+test('DOC-5: pause, then a pre-offer Driver rotation abort leaves the original Driver as the only live sender', () => {
+  const s = rotationCoord();
+  ok(sapply(s, OWNER, reserve('k1')));
+  // T3 rejected the launch before any thread existed.
+  ok(sapply(s, OWNER, { type: 'cancel-driver-rotation', streamKey: 'alpha', successorThreadId: null, rotationKey: 'k1',
+    nonAcceptanceEvidence: { launchKey: `rotate:${OWNER}:alpha:g1:r1`, noLocalOffer: true } }));
+  ok(adv(s, inbound('request', 1, { ask: 'info', expects: 'reply' }), { actor: OWNER }));
+  // A pre-offer abort of a launched successor retires only that successor.
+  ok(sapply(s, OWNER, reserve('k2')));
+  ok(sapply(s, OWNER, cancelRotation('driver-6', 'k2', 2, { noLocalOffer: true })));
+  ok(adv(s, peer('driver-6'), { actor: OWNER }));
+  ok(adv(s, inbound('milestone', 2), { actor: OWNER }));
+  unchanged(s.state, () => adv(s, inbound('milestone', 1, {}, 'driver-6'), { actor: OWNER }), 'peer-retired');
+  expect(readStreams(s).streams.alpha.driverThreadId).toBe(D1);
+});
+
+test('DOC-5: a mismatched pre-prepare cancel never fences stream B\'s live Driver', () => {
+  const s = rotationCoord();
+  ok(sapply(s, OWNER, upsert('beta', BETA)));
+  ok(adv(s, peer('driver-2', 'beta'), { actor: OWNER }));
+  ok(sapply(s, OWNER, reserve('k1')));
+  unchanged(streamsPath(s), () => sapply(s, OWNER, cancelRotation('driver-2', 'k1', 1, { noLocalOffer: true })), 'rotation-conflict');
+  expect(readStreams(s).streams.alpha.cancelledRotations).toEqual([]);
+  ok(adv(s, inbound('milestone', 1, {}, 'driver-2', 'beta'), { actor: OWNER }));
+});
