@@ -882,8 +882,9 @@ function writerCheck(o, ctx, c, terms) {
     if (shared && mode !== 'content') throw new Hold('write-mode', `${p} is an author shared file; only content writes, never ${mode}`);
     guardAncestors(wc, p);
     const leaf = `${wc}/${p}`;
-    const kind = shared ? lkind(leaf) : null;
-    if (kind === 'dir' || kind === 'symlink') throw new Hold('paths', `${p}: shared path is a ${kind} on disk, not a file`);
+    // Shared targets are exact files on disk, at the committed HEAD (a sparse checkout may have no leaf) and, before a
+    // switch, at the pinned base that becomes the writer's HEAD.
+    if (shared) guardShared(null, wc, o['--pre-switch'] ? a.baseCommit : null, [p]);
     const gitlink = treeModes(wc, 'HEAD', [p]).get(p) === '160000' || !!lkind(`${leaf}/.git`);
     if (mode === 'gitlink-entry') {
       if (!gitlink) throw new Hold('paths', `${p} is not a gitlink entry`);
