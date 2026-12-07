@@ -3,7 +3,7 @@ import { FsLockError, closeFd, klock, readAt, replaceAt, walkAt } from './fs-loc
 import { gitArgv, gitEnv } from './git-argv.js';
 
 const help = `Usage:
-  bun scripts/envelope.js make --kind <kind> [--ask <ask>] [--re <id>] --from <json> --to <json> --stream <s> --seq <n> [--refs <json>] --body <text> [--expects reply|none]
+  bun scripts/envelope.js make --kind <kind> [--ask <ask>] [--re <id>] --from <json> --to <json> --stream <s> --seq <n> [--refs <json>] --body <text> [--expects reply|none] [--policy <json>]
   bun scripts/envelope.js check --message <wire> --message-id <itemId> --native <json> --self <json> --peers <json> --seen <json> [--sent <json>]
   bun scripts/envelope.js advance RT (--expected-sha256 <hex> | --init) --event <json>
   bun scripts/envelope.js ledger-apply RT (--expected-sha256 <hex> | --init) [--event <json>]
@@ -12,15 +12,22 @@ const help = `Usage:
 AXSTACK-MSG v1 envelopes between a Coordinator (tier 0) and stream Drivers (tier 1).
 make (fact) prints {wireText,id,envelope,terms}: wireText is "AXSTACK-MSG <canonical-json>".
   --kind     notice|request|reply|milestone|blocker|handback
-  --ask      request only: pause|resume|reprioritize|dependency|info
+  --ask      request only: pause|resume|reprioritize|dependency|info|rotate
+             (rotate: 0->1 and 1->0 only; never 1->1)
   --re       reply only: the request envelope id
   --from     {"threadId","tier":0|1,"role"}; tier 0 role is "coordinator"
   --to       {"threadId","environmentId"}
   --stream   ^[a-z0-9-]{1,22}$          --seq  positive integer
   --refs     [{"kind":"pr|issue|commit|path|thread","value"}]   --body  <= 600 bytes
   --expects  optional; must equal "reply" for request, otherwise "none"
+  --policy   tier 0 notice only (direction 0->1); exactly these 4 keys, written in this order:
+             {"mergeMethod":"merge"|"squash","autoMergeOnBaseOnly":true|false,
+              "namedReviewer":null|"<GitHub login>","reviewerApi":"rest"|"graphql"}
+             namedReviewer matches ^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$ (no org/team).
+             Policy is data only; it never overrides watch readiness or the merge-ready stop list.
 check (fact) evaluates 8 terms: schema, payload-match, sender-match (native item.senderThreadId only;
   never parsed from text), recipient-match, peer-known, tier-admissible, not-seen, reply-bound.
+  tier-admissible fails a policy envelope unless its direction is 0->1.
   --message     exact wire line          --message-id  native item.itemId
   --native      t3_thread_read result {environmentId?,thread:{threadId},items:[...]}
   --self        {"threadId","environmentId","tier","stream"?}
@@ -31,6 +38,10 @@ advance (writer) folds one --event into msg-state.json; ledger-apply (writer) pr
   effect into the "## Stream ledger" section of progress.md. Events for advance:
   {"type":"peer",threadId,tier,role,relation,stream?|remove:true}  {"type":"inbound",message,messageId,native,self}
   {"type":"local",senderThreadId,id,stream,row}  {"type":"ack",eventId}  {"type":"send",envelope}  {"type":"sent",id}
+  send envelope may carry "policy" (as --policy). An accepted, non-late inbound 0->1 policy notice whose
+  seq is above msg-state.json "policySeq" sets "policy" and "policySeq"; both keys are written only once a
+  policy is applied, so a state without them stays readable by v0.97.0/v0.98.0. A rotated Coordinator
+  continues the shared nextSeq under its own threadId, so its policy notices outrank the old Coordinator's.
   ledger-apply --event is {"eventId","stream","effectSeq","rowSnapshot"} matching msg-state.json pendingEffects.
   --repo-root        Git top level; root is realpath(git-common-dir), dir axstack/runs/<run-dir>
   --run-dir          one basename segment       --state-root  absolute directory (e.g. ~/.local/state)
@@ -67,21 +78,29 @@ const own = (o, key) => isObj(o) && Object.hasOwn(o, key);
 const HEX64 = /^[0-9a-f]{64}$/;
 
 const KINDS = ['notice', 'request', 'reply', 'milestone', 'blocker', 'handback'];
-const ASKS = ['pause', 'resume', 'reprioritize', 'dependency', 'info'];
+const ASKS = ['pause', 'resume', 'reprioritize', 'dependency', 'info', 'rotate'];
 const REF_KINDS = ['pr', 'issue', 'commit', 'path', 'thread'];
 const STREAM = /^[a-z0-9-]{1,22}$/;
 // The one stream-key predicate for CLI input and saved state: strings only, so 123 never coerces to "123".
 const isStreamKey = (v) => typeof v === 'string' && STREAM.test(v);
 // MSG-2: admissible kinds per direction; request asks listed separately.
 const TIERS = {
-  '0->1': { kinds: ['notice', 'request', 'reply'], asks: ['pause', 'resume', 'reprioritize', 'dependency', 'info'] },
-  '1->0': { kinds: ['milestone', 'blocker', 'handback', 'notice', 'request', 'reply'], asks: ['info', 'dependency'] },
+  '0->1': { kinds: ['notice', 'request', 'reply'], asks: ['pause', 'resume', 'reprioritize', 'dependency', 'info', 'rotate'] },
+  '1->0': { kinds: ['milestone', 'blocker', 'handback', 'notice', 'request', 'reply'], asks: ['info', 'dependency', 'rotate'] },
   '1->1': { kinds: ['notice', 'request', 'reply'], asks: ['info', 'dependency'] },
 };
 const RELATION = { '0->1': 'coordinator', '1->0': 'driver', '1->1': 'sibling' };
+// POL-1: the stream policy is exactly these keys, in this canonical order.
+const POLICY_KEYS = ['mergeMethod', 'autoMergeOnBaseOnly', 'namedReviewer', 'reviewerApi'];
+const GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
+const validPolicy = (p) => isObj(p) && Object.keys(p).length === POLICY_KEYS.length && POLICY_KEYS.every((k) => Object.hasOwn(p, k))
+  && ['merge', 'squash'].includes(p.mergeMethod) && typeof p.autoMergeOnBaseOnly === 'boolean'
+  && (p.namedReviewer === null || (typeof p.namedReviewer === 'string' && GITHUB_LOGIN.test(p.namedReviewer)))
+  && ['rest', 'graphql'].includes(p.reviewerApi);
+const canonicalPolicy = (p) => Object.fromEntries(POLICY_KEYS.map((k) => [k, p?.[k]]));
 
 const FLAGS = {
-  make: ['--kind', '--ask', '--re', '--from', '--to', '--stream', '--seq', '--refs', '--body', '--expects'],
+  make: ['--kind', '--ask', '--re', '--from', '--to', '--stream', '--seq', '--refs', '--body', '--expects', '--policy'],
   check: ['--message', '--message-id', '--native', '--self', '--peers', '--seen', '--sent'],
   advance: ['--repo-root', '--run-dir', '--state-root', '--coord-thread-id', '--expected-sha256', '--init', '--event'],
 };
@@ -115,7 +134,7 @@ function canonical(e) {
     from: { threadId: e.from?.threadId, tier: e.from?.tier, role: e.from?.role },
     to: { threadId: e.to?.threadId, environmentId: e.to?.environmentId },
     stream: e.stream, seq: e.seq, refs: (Array.isArray(e.refs) ? e.refs : []).map((r) => ({ kind: r?.kind, value: r?.value })),
-    body: e.body, expects: e.kind === 'request' ? 'reply' : 'none',
+    body: e.body, expects: e.kind === 'request' ? 'reply' : 'none', ...(own(e, 'policy') ? { policy: canonicalPolicy(e.policy) } : {}),
   };
 }
 function problems(e) {
@@ -135,6 +154,10 @@ function problems(e) {
   if (typeof e.body !== 'string' || Buffer.byteLength(e.body) > 600) out.push('body must be a string of at most 600 bytes');
   if (e.expects !== (e.kind === 'request' ? 'reply' : 'none')) out.push('expects must be "reply" for request and "none" otherwise');
   if (isObj(e.from) && e.id !== `${e.from.threadId}:${e.stream}:${e.seq}`) out.push('id must be <from.threadId>:<stream>:<seq>');
+  if (own(e, 'policy')) {
+    if (!validPolicy(e.policy)) out.push(`policy must be exactly {${POLICY_KEYS.join(',')}} with valid values`);
+    if (e.kind !== 'notice' || e.from?.tier !== 0) out.push('policy rides only on a tier 0 notice');
+  }
   const keys = (o) => JSON.stringify(Object.keys(o).sort());
   const want = canonical(e);
   if (!out.length && (keys(e) !== keys(want) || keys(e.from) !== keys(want.from) || keys(e.to) !== keys(want.to))) out.push('envelope has extra keys');
@@ -144,6 +167,7 @@ function makeEnvelope(fields) {
   const e = { v: 1, kind: fields.kind };
   if (fields.ask !== undefined) e.ask = fields.ask;
   if (fields.re !== undefined) e.re = fields.re;
+  if (fields.policy !== undefined) e.policy = fields.policy;
   Object.assign(e, { from: fields.from, to: fields.to, stream: fields.stream, seq: fields.seq, refs: fields.refs ?? [], body: fields.body,
     expects: fields.expects ?? (fields.kind === 'request' ? 'reply' : 'none') });
   e.id = `${fields.from?.threadId}:${fields.stream}:${fields.seq}`;
@@ -190,10 +214,13 @@ function checkMessage({ message, messageId, native, self, peers, seen, sent }) {
   if (!item || sender == null) add('sender-match', 'unknown', 'native senderThreadId absent; text is never parsed for sender');
   else add('sender-match', sender === e.from.threadId ? 'pass' : 'fail', `native senderThreadId ${sender} vs from.threadId ${e.from.threadId}`);
 
-  const direction = `${e.from.tier}->${self?.tier}`;
+  // self.tier is checked before any string coercion; a non-0/1 value never forms a direction.
+  const selfTier = self?.tier === 0 || self?.tier === 1 ? self.tier : null;
+  const direction = `${e.from.tier}->${selfTier ?? '?'}`;
   if (!native?.thread || !self) add('recipient-match', 'unknown', 'native thread or --self absent');
   else {
     const bad = [];
+    if (selfTier === null) bad.push('self.tier must be the number 0 or 1');
     if (native.thread.threadId !== self.threadId) bad.push('native thread is not self');
     if (item && item.sourceThreadId != null && item.sourceThreadId !== self.threadId) bad.push('item.sourceThreadId is not self');
     if (native.environmentId != null && native.environmentId !== self.environmentId) bad.push('native environmentId differs');
@@ -213,8 +240,9 @@ function checkMessage({ message, messageId, native, self, peers, seen, sent }) {
   }
 
   const rule = TIERS[direction];
-  const admissible = rule?.kinds.includes(e.kind) && (e.kind !== 'request' || rule.asks.includes(e.ask));
-  add('tier-admissible', admissible ? 'pass' : 'fail', `${direction} ${e.kind}${e.ask ? `(${e.ask})` : ''}`);
+  const hasPolicy = own(e, 'policy');
+  const admissible = rule?.kinds.includes(e.kind) && (e.kind !== 'request' || rule.asks.includes(e.ask)) && (!hasPolicy || direction === '0->1');
+  add('tier-admissible', admissible ? 'pass' : 'fail', `${direction} ${e.kind}${e.ask ? `(${e.ask})` : ''}${hasPolicy ? '+policy' : ''}`);
 
   const st = sender ?? e.from.threadId;
   const prior = (Array.isArray(seen) ? seen : []).find((s) => s?.senderThreadId === st && s?.id === e.id);
@@ -308,6 +336,8 @@ function writeLedger(pm, applied, seqs) {
 // ---- msg-state.json ------------------------------------------------------------------------
 const initialState = () => ({ peers: dict(), seen: [], sent: [], streamRows: dict(), lastSenderSeq: dict(), nextEffectSeq: 1,
   ackedEventIds: [], pendingEffects: [], nextSeq: 1, pendingSends: [] });
+// POL-2: policy and policySeq are optional together; absent means no policy applied (v0.97.0/v0.98.0 shape).
+const POLICY_STATE_KEYS = ['policy', 'policySeq'];
 const unique = (list) => new Set(list).size === list.length;
 // The make rule for a wire sequence: canonical decimal, positive and safe. Returns the number or null.
 const canonicalSeq = (text) => (/^[1-9]\d*$/.test(text) && Number.isSafeInteger(Number(text)) ? Number(text) : null);
@@ -326,7 +356,11 @@ function parseState(bytes) {
   try { s = JSON.parse(bytes.toString('utf8')); } catch { throw new Hold('state', 'msg-state.json is not JSON'); }
   const bad = (why) => { throw new Hold('state', `msg-state.json is malformed: ${why}`); };
   const keys = Object.keys(initialState()).sort();
-  if (!isObj(s) || JSON.stringify(Object.keys(s).sort()) !== JSON.stringify(keys)) bad('top-level keys');
+  // An explicit policy null with no policySeq means no policy applied; drop it so the next write keeps the base shape.
+  if (isObj(s) && s.policy === null && !Object.hasOwn(s, 'policySeq')) delete s.policy;
+  if (!isObj(s) || JSON.stringify(Object.keys(s).filter((k) => !POLICY_STATE_KEYS.includes(k)).sort()) !== JSON.stringify(keys)) bad('top-level keys');
+  if (Object.hasOwn(s, 'policy') !== Object.hasOwn(s, 'policySeq')
+    || (Object.hasOwn(s, 'policy') && (!validPolicy(s.policy) || !Number.isSafeInteger(s.policySeq) || s.policySeq < 1))) bad('policy');
   if (!isObj(s.peers) || !Object.values(s.peers).every(validPeer)) bad('peers');
   if (!Array.isArray(s.seen) || !s.seen.every((x) => isObj(x) && nonEmpty(x.senderThreadId) && nonEmpty(x.id) && HEX64.test(x.payloadSha256 ?? '')
     && KINDS.includes(x.kind) && isStreamKey(x.stream)
@@ -347,6 +381,9 @@ function parseState(bytes) {
     && typeof e.applied === 'boolean' && validRow(e.rowSnapshot) && e.rowSnapshot.streamKey === e.stream)
     || !unique(s.pendingEffects.map((e) => e.eventId)) || !unique(s.pendingEffects.map((e) => e.effectSeq))) bad('pendingEffects');
   checkRelations(s, bad);
+  // An applied policy came from a seen notice carrying exactly that sequence.
+  if (Object.hasOwn(s, 'policySeq') && !s.seen.some((x) => x.kind === 'notice'
+    && canonicalSeq(x.id.slice(x.senderThreadId.length + x.stream.length + 2)) === s.policySeq)) bad('policySeq names no seen notice');
   return { ...s, peers: dict(s.peers), streamRows: dict(s.streamRows), lastSenderSeq: dict(s.lastSenderSeq) };
 }
 // Relations the reducer maintains. Each advance is one atomic replace, so they are exact for reducer output.
@@ -508,6 +545,12 @@ function advanceState(state, event, pm) {
       if (e.kind === 'reply') state.sent.find((s) => s.id === e.re).fulfilledByReplyId = e.id;
       if (late) return { late: true, eventId, terms: r.terms };
       state.lastSenderSeq[key] = e.seq;
+      // POL-2: only an accepted, non-late 0->1 notice above the applied policySeq replaces the policy; absence never
+      // clears it. A rotated Coordinator continues the shared nextSeq, so a delayed old-Coordinator notice ranks below.
+      if (e.kind === 'notice' && own(e, 'policy') && e.from.tier === 0 && event.self?.tier === 1 && e.seq > (state.policySeq ?? 0)) {
+        state.policy = canonicalPolicy(e.policy);
+        state.policySeq = e.seq;
+      }
       const row = { ...(own(state.streamRows, e.stream) ? state.streamRows[e.stream] : {}), streamKey: e.stream, lastMessageId: e.id,
         ...(STATE_BY_KIND[e.kind] ? { state: STATE_BY_KIND[e.kind] } : {}) };
       return { eventId, effect: stampEffect(state, { eventId, itemId: event.messageId, senderThreadId: st, id: e.id, kind: e.kind, stream: e.stream, row }), terms: r.terms };
@@ -677,7 +720,8 @@ export function main(argv, io = { stdout: (t) => process.stdout.write(t), stderr
     if (sub === 'make') {
       const seq = /^\d+$/.test(options['--seq'] ?? '') ? Number(options['--seq']) : options['--seq'];
       const fields = { kind: options['--kind'], ask: options['--ask'], re: options['--re'], from: json(options, '--from'),
-        to: json(options, '--to'), stream: options['--stream'], seq, refs: json(options, '--refs', []), body: options['--body'], expects: options['--expects'] };
+        to: json(options, '--to'), stream: options['--stream'], seq, refs: json(options, '--refs', []), body: options['--body'], expects: options['--expects'],
+        policy: '--policy' in options ? json(options, '--policy') : undefined };
       const { envelope, issues, wireText } = makeEnvelope(fields);
       const terms = [{ id: 'schema', status: issues.length ? 'fail' : 'pass', evidence: issues.join('; ') || 'canonical AXSTACK-MSG v1' }];
       if (issues.length) { print({ terms }); return 2; }
