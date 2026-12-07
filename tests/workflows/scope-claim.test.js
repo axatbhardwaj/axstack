@@ -1618,3 +1618,67 @@ test('A2 --reactivate holds conflict and stays watching when a sibling took the 
   ok(react('--paths', 'src/b'));
   expect(x.claim('c1').scopeRef.paths).toEqual(['src/b']);
 });
+
+test('A2 r2 --reactivate rejects sibling expand operations, their operands and a bare --paths with no write', () => {
+  const { x, exp, author } = fence();
+  author('a1', 'k1', 't1', 'p1', 'feat/a1', ['--paths', 'src/a']);
+  ok(exp('--authorize-author-turn', 'k1', '--thread-id', 't1', '--turn-key', 'tk1'));
+  ok(exp('--prs', '41:feat/a1'));
+  const bytes = () => readFileSync(`${x.S}/claims/c1.json`, 'utf8');
+  ok(exp('--bind-author-run', 'k1', '--thread-id', 't1', '--turn-key', 'tk1', '--run-id', 'R1'));
+  ok(x.sc('release', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', DRV, '--to-watching', '--confirm-no-live-writer'));
+  const frozen = bytes();
+  const w2 = x.wt('a2', 'feat/a2');
+  for (const op of [
+    ['--add-author-checkout', w2, '--attempt-key', 'k2', '--thread-id', 't2', '--proof-run-id', 'p2', '--branch', 'feat/a2', '--base-commit', x.base],
+    ['--authorize-author-turn', 'k1', '--thread-id', 't1', '--turn-key', 'tk2'],
+    ['--bind-author-run', 'k1', '--thread-id', 't1', '--turn-key', 'tk2', '--run-id', 'R2'],
+    ['--retire-unsubmitted-turn', 'k1', '--thread-id', 't1', '--turn-key', 'tk1', '--confirm-non-submission'],
+    ['--reassign-author-scope', 'k1', '--thread-id', 't1', '--confirm-turn-ended'],
+    ['--thread-id', 't1'],
+  ]) {
+    hold(exp('--reactivate', '--paths', 'src/a', ...op), '--reactivate');
+    expect(bytes()).toBe(frozen);
+  }
+  hold(exp('--reactivate', '--paths'), '--empty-scope');
+  hold(exp('--reactivate', '--paths', 'src/a', '--shared-paths'), '--shared-paths');
+  expect(bytes()).toBe(frozen);
+  expect(x.claim('c1').state).toBe('watching');
+  ok(exp('--reactivate', '--paths', 'src/a'));
+});
+
+test('A2 r2 watching claims retire authors, drop the PR and release --full', () => {
+  const { x, exp, author } = fence();
+  const w = author('a1', 'k1', 't1', 'p1', 'feat/a1', ['--paths', 'src/a']);
+  ok(exp('--prs', '41:feat/a1'));
+  const rel = (...args) => x.sc('release', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', DRV, ...args);
+  ok(rel('--to-watching', '--confirm-no-live-writer'));
+  hold(rel('--full'), 'drop author checkouts');
+  const drop = () => rel('--drop-author-checkout', w, '--drop-reason', 'prototype', '--attempt-key', 'k1', '--thread-id', 't1',
+    '--proof-run-id', 'p1');
+  hold(drop(), 'present');
+  git(x.dir, 'worktree', 'remove', '--force', w);
+  ok(drop());
+  expect(x.claim('c1')).toMatchObject({ state: 'watching', scopeRef: { authorCheckouts: [] } });
+  hold(rel('--full'), 'close PRs');
+  ok(rel('--drop-pr', '41'));
+  expect(ok(rel('--full')).out.action).toBe('full');
+  expect(x.retired()).toContainEqual({ claimId: 'c1', generation: 1, repositoryId: 'github.com/acme/widget' });
+});
+
+test('A2 r2 a --to-watching replay reruns the conflict check against retained selectors with no write', () => {
+  const { x, watch, bytes } = a2(['--paths', 'src/a', '--prs', '41:feat/w', '--issues', '7']);
+  ok(watch());
+  ok(x.acquire('c2', '--owner-thread-id', 'driver-2', '--checkout-path', x.slot('c2'), '--issues', '8'));
+  // Seed a conflicting retained selector the CLI would never admit (a hand-restored or racing store).
+  const c2 = x.claim('c2');
+  c2.scopeRef.issues = ['7', '8'];
+  writeFileSync(`${x.S}/claims/c2.json`, `${JSON.stringify(c2, null, 2)}\n`);
+  const frozen = bytes();
+  hold(watch(), 'issue conflict');
+  expect(bytes()).toBe(frozen);
+});
+
+test('A2 r2 help names the receipt required by a pre-pr-failed author drop', () => {
+  expect(run('--help').out).toContain('--pre-pr-failed-receipt <json> (required with pre-pr-failed)');
+});
