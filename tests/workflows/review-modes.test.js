@@ -42,11 +42,26 @@ test('review modes: raw scenario contracts cover the amendments', () => {
 test('review modes: first peer dispatch requires the preset first seat and the peer seat', () => {
   const raw = read('skills/axstack-review/SKILL.md');
   const peer = raw.slice(raw.indexOf('- **Peer:**'), raw.indexOf('- **Authored:**')).replace(/\s+/g, ' ');
-  const concepts = [/peer/i, /exactly two/i, /axstack-reviewer-peer-neon/, /mixed/, /axstack-reviewer-primary/,
-    /single-provider/, /axstack-reviewer-peer(?!-neon)/];
+  const concepts = [/peer/i, /exactly two/i, /axstack-reviewer-peer-neon`? in `?mixed/, /axstack-reviewer-primary`? in single-provider/,
+    /axstack-reviewer-peer(?!-neon)/];
+  const swap = [/axstack-reviewer-peer-neon`? in `?mixed`? or `?axstack-reviewer-primary`? in single-provider/,
+    'axstack-reviewer-primary in mixed or axstack-reviewer-peer-neon in single-provider'];
   checkRule(peer, (text) => requires(text, ...concepts),
   'Peer mode requires exactly two reviewers: axstack-reviewer-peer-neon in mixed or axstack-reviewer-primary in single-provider presets, plus axstack-reviewer-peer.',
-  [[/axstack-reviewer-peer-neon/, 'axstack-reviewer-secondary'], [/exactly two/i, 'exactly one']], concepts);
+  [[/axstack-reviewer-peer-neon/, 'axstack-reviewer-secondary'], [/exactly two/i, 'exactly one'], swap], concepts);
+});
+
+test('review modes: roster binds the peer pair to its preset', () => {
+  const roster = read('skills/axstack/references/role-roster.md').replace(/\s+/g, ' ');
+  const single = [/single-provider presets keep/i, /`?axstack-reviewer-primary`? and `?axstack-reviewer-peer(?!-neon)/];
+  checkRule(roster, (text) => requires(text, ...single),
+    'Single-provider presets keep axstack-reviewer-primary and axstack-reviewer-peer as the ordered peer pair.',
+    [[/single-provider presets keep `?axstack-reviewer-primary/i, 'Single-provider presets keep axstack-reviewer-peer-neon']], single);
+  const mixed = [/in `?mixed`?, the cross-family pair is `?axstack-reviewer-peer-neon/i];
+  checkRule(roster, (text) => requires(text, ...mixed),
+    'In mixed, the cross-family pair is axstack-reviewer-peer-neon followed by axstack-reviewer-peer.',
+    [[/the cross-family pair is `?axstack-reviewer-peer-neon/i, 'the cross-family pair is axstack-reviewer-primary']], mixed);
+  expect(roster).toMatch(/in `?mixed`?, the cross-family pair is `?axstack-reviewer-peer-neon[^.]*resumed run whose recorded snapshot lacks[^.]*keeps its recorded pair without re-resolving/i);
 });
 
 test('review modes: mixed cross-family peer independence requires isolated sessions', () => {
