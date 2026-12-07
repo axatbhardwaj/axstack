@@ -91,6 +91,27 @@ report the candidate and retain it. Release-only tests hidden from authoring
 agents are outside weekly audit scope. Where the runner reports coverage,
 use it as a per-file guard; it never authorizes deletion by itself.
 
+## Delete-only purge mode
+
+Use this mode only for an explicitly authorized delete-only purge. It
+overrides the rules above where they conflict.
+
+1. Delete low-value tests. Never rewrite or repair a test to keep it; report
+   F findings without repairing them.
+2. Target snapshots, "renders without crashing" tests, copy and class-name
+   checks, "was it called" assertions, over-mocked tests, tests of trivial
+   code, and duplicates of the same path.
+3. For every remaining test, name the specific bug or regression it catches.
+   Delete any test whose caught bug or regression you cannot name. Outside the
+   safety floor, this replaces retaining uncertain candidates.
+4. Safety floor: never delete tests for authorization, privacy or PII,
+   migrations, concurrency, wire or contract invariants, or persistence and
+   idempotency.
+5. A duplicate D names its keeper. Any other purge D cites the bug nobody can
+   name as its evidence.
+6. Report a receipt with the exact test count and suite runtime before and
+   after, on the same command and machine.
+
 ## Sources and license
 
 Adapted and condensed from OpenClaw's
