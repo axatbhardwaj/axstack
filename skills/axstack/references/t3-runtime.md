@@ -247,14 +247,15 @@ Each Stream Driver owns one immutable `specRef`, recorded in `streams.json` and
 carried in its proceed binding. A Driver never adopts a second spec; each new
 spec takes a fresh Stream Driver. A standing backlog grant (`grant.kind:
 "standing"` with a named `backlog`) authorizes one fresh Stream Driver per spec
-in that backlog. Spontaneous launches stay forbidden.
+in that backlog.
 
-A Coordinator with an existing ledger runs `streams-apply --init` and
-`migration-complete` before it admits a stream. Once `streams.json` exists,
+A Coordinator with an existing ledger runs `streams-apply --init`, projects pending
+legacy effects, imports unsettled streams (`upsert` with `importLegacy:true`), then
+runs `migration-complete` before it admits a stream. Once `streams.json` exists,
 `advance` and `ledger-apply` pass `--actor-thread-id`.
-Admission first runs `streams-apply upsert` with status `launching`. A same-host
-launch acquires its claim before launch; a remote one follows
-[Stream placement](#stream-placement). On both paths `AXSTACK-PROCEED` carries
+Admission first runs `streams-apply upsert` with status `launching` and allocates
+`<claimId> <generation>`. A same-host launch acquires its claim before launch; a
+remote one follows [Stream placement](#stream-placement). On both paths `AXSTACK-PROCEED` carries
 `<specRef>` and the Driver checks it at first start. After the claim receipt the
 Coordinator runs `streams-apply upsert` to bind the verified Driver, destination,
 checkout, claim and `wakeScheduleId`, moving the stream out of `launching`.
@@ -297,7 +298,7 @@ preserving `routed: true`.
 2. Fetch the pinned `baseRef` SHA on the destination with one bounded SSH `git fetch`. SSH runs no agent.
 3. Call `t3_thread_launch` with the plan's destination, title and `clientRequestId`, save its `launchReceipt` and wait for `AXSTACK-ACCEPT`.
 4. Read the remote `checkoutHead` over bounded read-only SSH, then pass `dispatch-plan.js --caller coordinator --kind launch --recommendation <plan> --verify --launch-context`.
-5. Send `AXSTACK-PROCEED`. The remote Driver runs `scope-claim.js anchor` and `acquire --owner-thread-id` with that claim ref and returns the receipt. On a local conflict it sends `blocker` or `handback` and holds.
+5. Send `AXSTACK-PROCEED` with `<claimId> <generation> <specRef>` and the initial scope. Before its initial claim check the remote Driver runs `scope-claim.js anchor` and `acquire --owner-thread-id` with them and returns the receipt. On a local conflict it sends `blocker` or `handback` and holds.
 
 Remote backstop reads forward `environmentId: stream.environmentId`. An
 unreachable or incomplete remote read stays unknown.
@@ -313,19 +314,19 @@ The old Driver stays the sole owner until `transfer --accept`. Below, `<claim>` 
 
 ### Driver rotation
 
-1. The Driver checks `stream-health`, confirms zero unfulfilled outbound requests, sends `request(ask:"rotate")` to the Coordinator, pauses new author dispatches and waits until no author or forge action is live.
-2. The Coordinator runs `streams-apply reserve-rotation` with `rotationKey` `r<M>` (M = rotationHistory + cancelledRotations + 1), recording `pendingLaunch` and its `launchKey` `rotate:<coord>:<streamKey>:g<N>:r<M>`. It then calls `t3_thread_launch` with that `clientRequestId` on the stream's host and `workspaceStrategy` `root` or `{type:"existing_worktree",worktreePath:<recorded checkout>}`. A remote stream uses `stream-placement` with `namedHost` equal to the existing host; a same-host stream uses the local launch without `--recommendation`. An ambiguous launch reconciles by that key.
+1. The Driver checks `stream-health`, confirms zero unfulfilled outbound requests, sends `request(ask:"rotate")`, pauses new author dispatches and waits until no author or forge action is live.
+2. The Coordinator runs `streams-apply reserve-rotation` with `rotationKey` `r<M>` (M = rotationHistory + cancelledRotations + 1), recording `pendingLaunch` and its `launchKey` `rotate:<coord>:<streamKey>:g<N>:r<M>`. It then calls `t3_thread_launch` with that `clientRequestId` on the stream's host and `workspaceStrategy` `{type:"root"}` or `{type:"existing_worktree",worktreePath:<recorded checkout>}`. A remote stream uses `stream-placement` with `namedHost` equal to the existing host; a same-host stream uses the local launch without `--recommendation`. An ambiguous launch reconciles by that key.
 3. The successor's first run verifies provenance, replies `AXSTACK-ACCEPT <streamKey> <successorThreadId>` and waits.
-4. The Coordinator pauses ordinary sends to the retiring Driver and confirms a bound `reply` for every earlier request to it. It passes `dispatch-plan.js --verify --launch-context`, runs `streams-apply prepare-rotation`, then enrolls the successor with `envelope.js advance peer`. It has every enrolled sibling pause sends to the retiring Driver and waits for each drain acknowledgement. It replies to the step-1 request, none on a Coordinator-initiated rotation, then sends the retiring Driver `request(ask:"rotate")` naming the successor.
+4. The Coordinator pauses ordinary sends to the retiring Driver and confirms a bound `reply` for every earlier request to it. It passes `dispatch-plan.js --verify --launch-context`, runs `streams-apply prepare-rotation`, then enrolls the successor with `envelope.js advance peer`. It has every enrolled sibling pause sends to the retiring Driver and waits for each drain acknowledgement. When the Driver initiated step 1 it sends a bound `reply` (`re: <step-1 request id>`), then sends the retiring Driver `request(ask:"rotate")` naming the successor.
 5. The old Driver confirms no live writer or forge action, zero unfulfilled outbound requests and every drain acknowledgement. It runs `scope-claim.js transfer <claim> --owner-thread-id <old> --to-thread-id <new> --transfer-key r<M> --confirm-no-live-writer --coordinator-thread-id <coord>`, keeps its wake and watches armed until step 8 and replies with the offer.
 6. The Coordinator sends the successor one idempotent `AXSTACK-PROCEED` carrying `r<M>`, `specRef` and the claim ref.
-7. The successor adopts the run record and `msg-state.json`, runs `scope-claim.js transfer <claim> --accept --thread-id <new> --transfer-key r<M> --checkout-path <abs>` and `scope-claim.js check`, arms `watch_pull_request` or the fallback watch on every open PR, enrolls the Coordinator and sibling peers and replies. Retained open-PR author repairs use `--owner <new>`. The Coordinator reads back the claim's `ownerThreadId` and latest `ownerHistory`, runs `streams-apply rotate-driver` with `transferReceipt: {claimId,generation,fromThreadId,toThreadId,transferKey}`, removes the old peer with `envelope.js advance peer` and `remove:true`, then tells siblings to resume sends to the successor.
-8. Only after step 7's receipt does the old Driver unwatch every PR, delete its own wake schedule and end.
+7. The successor adopts the run record and `msg-state.json`, runs `scope-claim.js transfer <claim> --accept --thread-id <new> --transfer-key r<M> --checkout-path <abs>` and `scope-claim.js check`, arms `watch_pull_request` or the fallback watch on every open PR, enrolls the Coordinator and sibling peers and returns the accept and watch receipt. Retained open-PR author repairs use `--owner <new>`. The Coordinator reads back the claim's `ownerThreadId` and latest `ownerHistory`, runs `streams-apply rotate-driver` with `transferReceipt: {claimId,generation,fromThreadId,toThreadId,transferKey}`, removes the old peer with `envelope.js advance peer` and `remove:true`, then tells siblings to resume sends to the successor.
+8. Only after the step-7 accept and watch receipt does the old Driver unwatch every PR, delete its own wake schedule and end.
 
 Abort recovery first reconciles any in-flight offer, then follows the recorded state.
 
-- After an offer the old Driver runs `scope-claim.js transfer <claim> --cancel --owner-thread-id <old> --transfer-key r<M>`. The Coordinator reads back the matching `cancelledTransfers` entry and runs `streams-apply cancel-driver-rotation` with `nonAcceptanceEvidence: {launchKey, transferCancelReceipt: {transferKey,toThreadId,coordinatorThreadId}}`. When the old Driver is down, a same-host Coordinator runs `transfer <claim> --cancel --coordinator-thread-id <coord> --transfer-key r<M> --transfer-non-accept-receipt <json>`, and for a remote claim it raises a user hold naming that command.
-- After a confirmed pre-offer abort the Coordinator runs `streams-apply cancel-driver-rotation` with `nonAcceptanceEvidence: {launchKey, noLocalOffer: true}` and no `transfer --cancel`.
+- After an offer the old Driver runs `scope-claim.js transfer <claim> --cancel --owner-thread-id <old> --transfer-key r<M>`. The Coordinator reads back the matching `cancelledTransfers` entry and runs `streams-apply cancel-driver-rotation` with `successorThreadId`, `rotationKey` and `nonAcceptanceEvidence: {launchKey, transferCancelReceipt: {transferKey,toThreadId,coordinatorThreadId}}`. When the old Driver is down, a same-host Coordinator runs `transfer <claim> --cancel --coordinator-thread-id <coord> --transfer-key r<M> --transfer-non-accept-receipt <json>`, and for a remote claim it raises a user hold naming that command.
+- After a confirmed pre-offer abort the Coordinator runs `streams-apply cancel-driver-rotation` with `successorThreadId`, `rotationKey` and `nonAcceptanceEvidence: {launchKey, noLocalOffer: true}` and no `transfer --cancel`.
 - After T3 rejects the launch before any thread exists that cancel also passes `successorThreadId: null`.
 
 After every abort the Coordinator removes any provisional peer, confirms the old
@@ -335,13 +336,12 @@ paused sibling a `0->1` `notice` to resume sends to it. A retry reserves
 is lost, the Coordinator reconciles `pendingSuccessor` on the backstop wake before
 the old wake retires. An old wake after step 7 hits the `actor` hold on
 `scope-claim.js check`, unwatches and stops with zero forge mutations.
-`advance inbound` holds `peer-retired` for a rotated-out or cancelled Driver.
 
 ### Coordinator rotation
 
 1. The old Coordinator confirms zero reserving claims, zero launching streams, zero pending Driver rotations, zero `pendingSends`, zero unapplied `pendingEffects`, zero unfulfilled outbound requests and zero unanswered inbound Driver requests.
 2. On the explicit user request it launches or binds a same-host successor `C2` and verifies its model and effort with `t3_thread_configure`.
-3. Before `rotate-offer` it sends each active Driver a `0->1` `notice` naming `C2`. Each Driver enrolls `C2`, pauses all outbound sends to the old Coordinator and confirms zero unanswered outbound traffic to it. The old Coordinator drains every Driver message that arrived before that acknowledgement and replies to each request.
+3. Before `rotate-offer` it sends each active Driver a `0->1` `notice` with `refs:[{kind:"thread",value:C2}]` and completes `advance send` and `sent`. Each Driver enrolls `C2`, pauses all outbound sends to the old Coordinator and confirms zero unanswered outbound traffic to it. The old Coordinator drains every Driver message that arrived before that acknowledgement and replies to each request.
 4. The old Coordinator runs `streams-apply rotate-offer` and `C2` runs `streams-apply rotate-accept`, which fences the old Coordinator out of `streams.json`, `msg-state.json` and `progress.md`. `C2` ingests queued items only after accept, and a fenced old Coordinator stops on any later wake.
 5. `C2` creates its own 60-minute backstop schedule and records its ID in `progress.md` before the old Coordinator deletes the old one. `C2` sends each active Driver a `0->1` takeover `notice`, with `--policy` when set and continuing `nextSeq`. Drivers drop the old peer and resume sends to `C2`, and the old Coordinator ends.
 
@@ -349,7 +349,7 @@ Abort before `rotate-accept` first reconciles any in-flight `rotate-offer`. A
 recorded offer (`pendingRotation`) runs `streams-apply rotate-cancel`; a confirmed
 pre-offer abort runs no `rotate-cancel`. In both cases the old Coordinator sends
 each paused Driver a `0->1` `notice` to drop the provisional `C2` peer and resume
-sends to the old Coordinator.
+sends to it.
 
 ## Bounded recovery boundary
 
