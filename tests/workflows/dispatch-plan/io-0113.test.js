@@ -144,7 +144,7 @@ function streamIntake({ launchKey = STREAM_KEY, named } = {}) {
       destinationCapabilitiesDigest: IO_CATALOG_SHA256 },
     launchReceipt: { submittedClientRequestId: launchKey, threadId: 'driver-a', firstRunId: 'run-1' } };
   const verify = (r = reads, l = lc) => run(['--verify', s.save('reads', r), '--launch-context', s.save('lc', l)]);
-  return { ...s, input, saved, run, lc, reads, verify };
+  return { ...s, input, saved, run, lc, reads, verify, fleetArgs };
 }
 
 function matched(result) {
@@ -254,4 +254,52 @@ test('a stream-placement launch context must name its origin Coordinator', () =>
   expect(result.status, `${result.error}${result.output}`).toBe(1);
   expect(result.error).toContain('expectedOriginCoordinatorId');
   expect(result.output).toBe('');
+});
+
+// Every supplied remote path is checked before the strategy comparison; only an omitted one is unknown.
+test.each([
+  ['a NUL byte in matching paths', (lc, r) => { for (const o of [lc, r.thread, r.checkoutHead]) {
+    o[o === lc ? 'expectedWorktreePath' : 'worktreePath'] = `${REMOTE}/wt\u0000a`; } }],
+  ['a control character in matching paths', (lc, r) => { for (const o of [lc, r.thread, r.checkoutHead]) {
+    o[o === lc ? 'expectedWorktreePath' : 'worktreePath'] = `${REMOTE}/wt\ta`; } }],
+  ['an empty observed thread path', (_lc, r) => { r.thread.worktreePath = ''; }],
+  ['an empty observed checkoutHead path', (_lc, r) => { r.checkoutHead.worktreePath = ''; }],
+  ['a malformed projectWorkspaceRoot outside the worktree strategy', (_lc, r) => { r.projectWorkspaceRoot = `${REMOTE}/repo/`; }],
+  ['a relative expectedRepoRoot outside the existing_worktree strategy', (lc) => {
+    lc.expectedWorkspaceStrategy = 'existing_worktree'; delete lc.expectedBranch; delete lc.expectedBaseRef;
+    delete lc.expectedBaseCommit; lc.expectedRepoRoot = 'relative/repo'; }],
+])('a remote launch with %s fails remote-path', (_, change) => {
+  const h = streamIntake();
+  const lc = structuredClone(h.lc);
+  const reads = structuredClone(h.reads);
+  change(lc, reads);
+  holds(h.verify(reads, lc), 'remote-path', 'fail');
+});
+
+test('an omitted remote path is unknown, never a remote-path fail', () => {
+  const h = streamIntake();
+  const reads = structuredClone(h.reads);
+  delete reads.checkoutHead.worktreePath;
+  const result = h.verify(reads);
+  holds(result, 'checkout-head', 'unknown');
+  expect(result.output).not.toContain('remote-path: fail');
+});
+
+// PLC-2: one snapshot of --recommendation feeds both the tier gate and the binder. A FIFO yields its
+// bytes to exactly one read; a second read would block until the timeout.
+test('the stream-placement recommendation is read once', () => {
+  const h = streamIntake();
+  const fifo = `${h.dir}/plan.fifo`;
+  expect(Bun.spawnSync(['mkfifo', fifo]).exitCode).toBe(0);
+  const index = h.fleetArgs.indexOf('--recommendation') + 1;
+  const source = h.fleetArgs[index];
+  const writer = Bun.spawn(['sh', '-c', 'cat "$1" > "$2"', 'sh', source, fifo]);
+  const args = [...h.fleetArgs]; args[index] = fifo;
+  const result = Bun.spawnSync([process.execPath, `${import.meta.dir}/../../../skills/axstack/scripts/dispatch-plan.js`,
+    '--role', 'axstack-stream-driver', '--roles', h.save('roles', h.roles), '--capabilities', h.capabilitiesPath,
+    '--kind', 'launch', '--caller', 'coordinator', ...args, '--out', `${h.dir}/launch.json`],
+  { stdout: 'pipe', stderr: 'pipe', timeout: 3000 });
+  writer.kill();
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(JSON.parse(readFileSync(`${h.dir}/launch.json`, 'utf8')).clientRequestId).toBe(STREAM_KEY);
 });
