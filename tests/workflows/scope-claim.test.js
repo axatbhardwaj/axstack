@@ -1396,3 +1396,62 @@ test('A1 r3 writer check holds on a shared file that is a 040000 directory at HE
   ok(wc('src/a/x'));
   hold(wc('glue'), '040000');
 });
+
+// ---- A1 r4: a committed non-directory ancestor makes a shared file unusable ---------------------
+test('A1 r4 a committed regular-file ancestor of a shared file holds enrollment, pre-switch and sparse writer checks', () => {
+  const x = repo();
+  // Pinned base B has glue as a 100644 file; the proof commit P has glue/ as a directory holding glue/file.
+  writeFileSync(`${x.dir}/glue`, 'g\n');
+  git(x.dir, 'add', '.');
+  git(x.dir, 'commit', '-qm', 'glue file');
+  const B = git(x.dir, 'rev-parse', 'HEAD');
+  rmSync(`${x.dir}/glue`);
+  mkdirSync(`${x.dir}/glue`);
+  writeFileSync(`${x.dir}/glue/file`, 'f\n');
+  git(x.dir, 'add', '-A');
+  git(x.dir, 'commit', '-qm', 'glue dir');
+  const P = git(x.dir, 'rev-parse', 'HEAD');
+  ok(x.anchor());
+  ok(x.acquire('c1', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--paths', 'src/a', 'src/b', '--shared-paths', 'glue/file',
+    '--branches', 'feat/a1', 'feat/s'));
+  // Claim-level validation at a base commit inherits the rule too.
+  hold(x.acquire('r', '--coordinator-thread-id', 'crd', '--base-commit', B, '--issues', '9', '--shared-paths', 'glue/file'), '100644');
+  const exp = (...args) => x.sc('expand', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', DRV, ...args);
+  // Fresh enrollment: proof checkout at P, pinned base B.
+  const proof = `${tmp}/wt-${n}-proof`;
+  git(x.dir, 'worktree', 'add', '-q', '--detach', proof, P);
+  const add = (base) => exp('--add-author-checkout', proof, '--attempt-key', 'k1', '--thread-id', 't1', '--proof-run-id', 'p1',
+    '--branch', 'feat/a1', '--base-commit', base, '--paths', 'src/a', '--shared-paths', 'glue/file');
+  hold(add(B), '100644');
+  // Pre-switch on an enrollment recorded before this rule: proof P, pinned base B.
+  ok(add(P));
+  const c = x.claim('c1');
+  c.scopeRef.authorCheckouts[0].baseCommit = B;
+  writeFileSync(`${x.S}/claims/c1.json`, `${JSON.stringify(c, null, 2)}\n`);
+  ok(exp('--authorize-author-turn', 'k1', '--thread-id', 't1', '--turn-key', 'tk'));
+  ok(exp('--bind-author-run', 'k1', '--thread-id', 't1', '--turn-key', 'tk', '--run-id', 'R1'));
+  const pre = (...paths) => x.sc('check', '--claim-id', 'c1', '--generation', '1', '--owner', DRV, '--writer-checkout', proof,
+    '--expected-writer-checkout', proof, '--attempt-key', 'k1', '--thread-id', 't1', '--turn-key', 'tk', '--run-id', 'R1',
+    '--pre-switch', '--proof-head', P, '--proposed-branch', 'feat/a1', '--base-commit', B, '--paths', ...paths);
+  ok(pre('src/a/x'));
+  hold(pre('glue/file'), '100644');
+  // Sparse writer: HEAD turns glue back into a file and the sparse checkout leaves no glue on disk.
+  ok(exp('--reassign-author-scope', 'k1', '--thread-id', 't1', '--paths', 'src/a', '--confirm-turn-ended'));
+  const w = x.wt('s', 'feat/s', P);
+  ok(exp('--add-author-checkout', w, '--attempt-key', 'k2', '--thread-id', 't2', '--proof-run-id', 'p2', '--branch', 'feat/s',
+    '--base-commit', P, '--paths', 'src/b', '--shared-paths', 'glue/file'));
+  ok(exp('--authorize-author-turn', 'k2', '--thread-id', 't2', '--turn-key', 'tk2'));
+  ok(exp('--bind-author-run', 'k2', '--thread-id', 't2', '--turn-key', 'tk2', '--run-id', 'R2'));
+  rmSync(`${w}/glue`, { recursive: true });
+  writeFileSync(`${w}/glue`, 'g\n');
+  git(w, 'add', '-A');
+  git(w, 'commit', '-qm', 'glue file again');
+  const H = git(w, 'rev-parse', 'HEAD');
+  git(w, 'sparse-checkout', 'set', '--no-cone', '/src/');
+  expect(existsSync(`${w}/glue`)).toBe(false);
+  const wc = (...paths) => x.sc('check', '--claim-id', 'c1', '--generation', '1', '--owner', DRV, '--writer-checkout', w,
+    '--expected-writer-checkout', w, '--attempt-key', 'k2', '--thread-id', 't2', '--turn-key', 'tk2', '--run-id', 'R2',
+    '--writer-branch', 'feat/s', '--writer-head', H, '--paths', ...paths);
+  ok(wc('src/b/y'));
+  hold(wc('glue/file'), '100644');
+});
