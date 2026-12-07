@@ -897,7 +897,6 @@ const FREE = {
   'change pendingEffects.0.itemId': 'itemId is opaque native text',
   'change pendingEffects.1.itemId': 'itemId is opaque native text',
   'delete pendingSends.0': 'identical to a sent event',
-  'delete policy': 'v0.97.0 state has no policy key; absent reads as null (POL-2)',
 };
 test('single-field mutation sweep of a reachable state holds both writers except the reasoned free list', () => {
   const ref = reachable();
@@ -1431,8 +1430,9 @@ test('POL-2: advance send reserves a policy notice verbatim; invalid policies ho
   }
   expect(sendPolicy(POLICY, { kind: 'request', ask: 'info' }).code).toBe(2);
   expect(readFileSync(s.state, 'utf8')).toBe(before);
-  // The Coordinator's own sends never set state.policy; only an accepted inbound 0->1 notice does.
-  expect(readState(s).policy).toBe(null);
+  // The Coordinator's own sends never set a policy; with none applied the file keeps the base-helper key set.
+  expect(Object.keys(readState(s))).not.toContain('policy');
+  expect(Object.keys(readState(s))).not.toContain('policySeq');
 });
 
 // Written by the v0.97.0 helper (peer, send request, inbound milestone): no policy key.
@@ -1449,21 +1449,32 @@ test('POL-2: a v0.97.0 msg-state.json without policy decodes and advances; a per
   const sent = adv(s, { type: 'sent', id: 'crd-1:alpha:1' });
   expect(sent.code, JSON.stringify(sent.out)).toBe(0);
   const st = readState(s);
-  expect(st.policy).toBe(null);
+  // No policy applied: the rewrite keeps exactly the v0.97.0/v0.98.0 key set, so a rollback helper still reads it.
+  expect(Object.keys(st)).toEqual(Object.keys(V097_STATE));
   expect(st.pendingSends).toEqual([]);
   expect(st.seen).toEqual(V097_STATE.seen);
   const send = adv(s, { type: 'send', envelope: { kind: 'notice', from: CRD0, to: toD1, stream: 'alpha', body: 'p', policy: POLICY } });
   expect([send.code, send.out.id]).toEqual([0, 'crd-1:alpha:2']);
-  for (const policy of [{ ...POLICY, mergeMethod: 'rebase' }, { ...POLICY, extra: 1 }, 'squash', { ...POLICY, namedReviewer: 'org/team' }]) {
-    writeFileSync(s.state, `${JSON.stringify({ ...V097_STATE, policy }, null, 2)}\n`);
+  const bad = [{ ...POLICY, mergeMethod: 'rebase' }, { ...POLICY, extra: 1 }, 'squash', { ...POLICY, namedReviewer: 'org/team' }]
+    .map((policy) => ({ policy, policySeq: 2 }));
+  // policy and policySeq travel together, and policySeq names a seen notice's sequence.
+  bad.push({ policy: POLICY }, { policySeq: 2 }, { policy: null, policySeq: 2 }, { policy: POLICY, policySeq: 0 },
+    { policy: POLICY, policySeq: 7 }, { policy: POLICY, policySeq: '2' });
+  for (const extra of bad) {
+    writeFileSync(s.state, `${JSON.stringify({ ...V097_STATE, ...extra }, null, 2)}\n`);
     const files = readFileSync(s.state, 'utf8');
-    expect(adv(s, peer('p9', 'gamma')).code, JSON.stringify(policy)).toBe(2);
-    expect(led(s, null).code, JSON.stringify(policy)).toBe(2);
+    expect(adv(s, peer('p9', 'gamma')).code, JSON.stringify(extra)).toBe(2);
+    expect(led(s, null).code, JSON.stringify(extra)).toBe(2);
     expect(readFileSync(s.state, 'utf8')).toBe(files);
   }
-  writeFileSync(s.state, `${JSON.stringify({ ...V097_STATE, policy: POLICY }, null, 2)}\n`);
-  expect(adv(s, peer('p9', 'gamma')).code).toBe(0);
-  expect(readState(s).policy).toEqual(POLICY);
+  const notice = { ...V097_STATE.seen[0], kind: 'notice' };
+  const withPolicy = { ...V097_STATE, seen: [notice], pendingEffects: [{ ...V097_STATE.pendingEffects[0], kind: 'notice' }],
+    streamRows: { alpha: { streamKey: 'alpha', lastMessageId: 'driver-1:alpha:2' } }, policy: POLICY, policySeq: 2 };
+  withPolicy.pendingEffects[0].rowSnapshot = withPolicy.streamRows.alpha;
+  writeFileSync(s.state, `${JSON.stringify(withPolicy, null, 2)}\n`);
+  const ok = adv(s, peer('p9', 'gamma'));
+  expect(ok.code, JSON.stringify(ok.out)).toBe(0);
+  expect([readState(s).policy, readState(s).policySeq]).toEqual([POLICY, 2]);
 });
 
 test('POL-2: a rotated Coordinator continues nextSeq; its policy supersedes C1 and a delayed C1 notice is ignored', () => {
@@ -1497,6 +1508,18 @@ test('POL-2: a rotated Coordinator continues nextSeq; its policy supersedes C1 a
   const late = deliver(c1a, C1);
   expect([late.code, late.out.late]).toEqual([0, true]);
   expect(readState(ds).policy).toEqual(P2);
+  expect(readState(ds).policySeq).toBe(3);
+  // Takeover overlap: C1 is still enrolled and its seq 2 is new for C1, but C2's seq 3 already set the policy.
+  const ds2 = store();
+  expect(adv(ds2, coordinator(C1), { init: true }).code).toBe(0);
+  expect(adv(ds2, coordinator(C2)).code).toBe(0);
+  const deliver2 = (out, sender) => adv(ds2, { type: 'inbound', message: out.wireText, messageId: `item-${out.id}`, self: d1Self,
+    native: native(out.wireText, { itemId: `item-${out.id}`, sender, self: D1 }) });
+  expect(deliver2(c2, C2).code).toBe(0);
+  const overlap = deliver2(c1b, C1);
+  expect([overlap.code, overlap.out.late]).toEqual([0, undefined]);
+  expect([readState(ds2).policy, readState(ds2).policySeq]).toEqual([P2, 3]);
+  expect(readState(ds2).lastSenderSeq).toEqual({ [`${C1}:alpha`]: 2, [`${C2}:alpha`]: 3 });
   // A plain 0->1 notice carries no policy and never clears the stored one.
   const plain = make({ kind: 'notice', from: { threadId: C2, tier: 0, role: 'coordinator' }, to: toD1, stream: 'alpha', seq: '4', body: 'fyi' }).out;
   expect(deliver(plain, C2).code).toBe(0);
@@ -1520,4 +1543,21 @@ test('POL-3: make and advance send accept the rotate ask', () => {
   const s = boot();
   const send = adv(s, { type: 'send', envelope: { kind: 'request', ask: 'rotate', from: CRD0, to: toD1, stream: 'alpha', body: 'rotate now' } });
   expect([send.code, readState(s).sent[0].expects]).toEqual([0, 'reply']);
+});
+
+test('R2: self.tier must be the number 0 or 1; a string tier never admits another stream or marks it seen', () => {
+  const w = make({ kind: 'notice', from: CRD0, to: toD1, stream: 'beta', seq: '1', body: 'policy', policy: POLICY }).out.wireText;
+  const nat = native(w, { sender: 'crd-1', self: D1 });
+  for (const tier of ['1', '0', 2, null]) {
+    const self = { ...d1Self, tier };
+    const r = check(w, nat, { self, peers: crdPeers });
+    expect([r.code, term(r.out, 'recipient-match')], JSON.stringify(tier)).toEqual([2, 'fail']);
+  }
+  const s = store();
+  expect(adv(s, { type: 'peer', threadId: 'crd-1', tier: 0, role: 'coordinator', relation: 'coordinator' }, { init: true }).code).toBe(0);
+  const before = readFileSync(s.state, 'utf8');
+  const held = adv(s, { type: 'inbound', message: w, messageId: 'item-1', native: nat, self: { ...d1Self, tier: '1' } });
+  expect([held.code, term(held.out, 'recipient-match')]).toEqual([2, 'fail']);
+  expect(readFileSync(s.state, 'utf8')).toBe(before);
+  expect(readState(s).seen).toEqual([]);
 });
