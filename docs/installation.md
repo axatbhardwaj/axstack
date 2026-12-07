@@ -221,8 +221,10 @@ through the `t3-code` MCP. It forbids harness-native subagent tools. The current
 T3 thread is the driver. Use async `delegate_task` for every delegated role, including authors with
 `isolation:"worktree"` in their own SHA-pinned worktrees.
 Top-level drivers use `t3_thread_launch` only after an explicit user request.
-A same-host Coordinator uses `t3_thread_launch` only for one Stream Driver per
-stream, each on an explicit user grant.
+A Coordinator uses `t3_thread_launch` only for one Stream Driver per stream or its
+rotation successor, on its host or a linked worker, each on an explicit user grant.
+Cross-host `t3_thread_launch` is only one intake hand-off or one Coordinator stream
+placement, never remote workers, subagents or failure replacements.
 Preserve existing accepted authorization within its exact scope.
 A packaged workflow's `agent()` step can start a thread on its own host for
 its own run with explicit model binding. Drivers can start packaged workflow
