@@ -38,9 +38,10 @@ advance (writer) folds one --event into msg-state.json; ledger-apply (writer) pr
   effect into the "## Stream ledger" section of progress.md. Events for advance:
   {"type":"peer",threadId,tier,role,relation,stream?|remove:true}  {"type":"inbound",message,messageId,native,self}
   {"type":"local",senderThreadId,id,stream,row}  {"type":"ack",eventId}  {"type":"send",envelope}  {"type":"sent",id}
-  send envelope may carry "policy" (as --policy). An accepted, non-late inbound 0->1 policy notice sets
-  msg-state.json "policy"; a state without "policy" (v0.97.0) reads as null. A rotated Coordinator
-  continues the shared nextSeq under its own threadId.
+  send envelope may carry "policy" (as --policy). An accepted, non-late inbound 0->1 policy notice whose
+  seq is above msg-state.json "policySeq" sets "policy" and "policySeq"; both keys are written only once a
+  policy is applied, so a state without them stays readable by v0.97.0/v0.98.0. A rotated Coordinator
+  continues the shared nextSeq under its own threadId, so its policy notices outrank the old Coordinator's.
   ledger-apply --event is {"eventId","stream","effectSeq","rowSnapshot"} matching msg-state.json pendingEffects.
   --repo-root        Git top level; root is realpath(git-common-dir), dir axstack/runs/<run-dir>
   --run-dir          one basename segment       --state-root  absolute directory (e.g. ~/.local/state)
@@ -217,6 +218,7 @@ function checkMessage({ message, messageId, native, self, peers, seen, sent }) {
   if (!native?.thread || !self) add('recipient-match', 'unknown', 'native thread or --self absent');
   else {
     const bad = [];
+    if (self.tier !== 0 && self.tier !== 1) bad.push('self.tier must be the number 0 or 1');
     if (native.thread.threadId !== self.threadId) bad.push('native thread is not self');
     if (item && item.sourceThreadId != null && item.sourceThreadId !== self.threadId) bad.push('item.sourceThreadId is not self');
     if (native.environmentId != null && native.environmentId !== self.environmentId) bad.push('native environmentId differs');
@@ -331,7 +333,9 @@ function writeLedger(pm, applied, seqs) {
 
 // ---- msg-state.json ------------------------------------------------------------------------
 const initialState = () => ({ peers: dict(), seen: [], sent: [], streamRows: dict(), lastSenderSeq: dict(), nextEffectSeq: 1,
-  ackedEventIds: [], pendingEffects: [], nextSeq: 1, pendingSends: [], policy: null });
+  ackedEventIds: [], pendingEffects: [], nextSeq: 1, pendingSends: [] });
+// POL-2: policy and policySeq are optional together; absent means no policy applied (v0.97.0/v0.98.0 shape).
+const POLICY_STATE_KEYS = ['policy', 'policySeq'];
 const unique = (list) => new Set(list).size === list.length;
 // The make rule for a wire sequence: canonical decimal, positive and safe. Returns the number or null.
 const canonicalSeq = (text) => (/^[1-9]\d*$/.test(text) && Number.isSafeInteger(Number(text)) ? Number(text) : null);
@@ -349,11 +353,10 @@ function parseState(bytes) {
   let s;
   try { s = JSON.parse(bytes.toString('utf8')); } catch { throw new Hold('state', 'msg-state.json is not JSON'); }
   const bad = (why) => { throw new Hold('state', `msg-state.json is malformed: ${why}`); };
-  // policy is optional on read: v0.97.0 files have no policy key, which reads as null.
-  const keys = Object.keys(initialState()).filter((k) => k !== 'policy').sort();
-  if (!isObj(s) || JSON.stringify(Object.keys(s).filter((k) => k !== 'policy').sort()) !== JSON.stringify(keys)) bad('top-level keys');
-  if (!Object.hasOwn(s, 'policy')) s.policy = null;
-  if (s.policy !== null && !validPolicy(s.policy)) bad('policy');
+  const keys = Object.keys(initialState()).sort();
+  if (!isObj(s) || JSON.stringify(Object.keys(s).filter((k) => !POLICY_STATE_KEYS.includes(k)).sort()) !== JSON.stringify(keys)) bad('top-level keys');
+  if (Object.hasOwn(s, 'policy') !== Object.hasOwn(s, 'policySeq')
+    || (Object.hasOwn(s, 'policy') && (!validPolicy(s.policy) || !Number.isSafeInteger(s.policySeq) || s.policySeq < 1))) bad('policy');
   if (!isObj(s.peers) || !Object.values(s.peers).every(validPeer)) bad('peers');
   if (!Array.isArray(s.seen) || !s.seen.every((x) => isObj(x) && nonEmpty(x.senderThreadId) && nonEmpty(x.id) && HEX64.test(x.payloadSha256 ?? '')
     && KINDS.includes(x.kind) && isStreamKey(x.stream)
@@ -374,6 +377,9 @@ function parseState(bytes) {
     && typeof e.applied === 'boolean' && validRow(e.rowSnapshot) && e.rowSnapshot.streamKey === e.stream)
     || !unique(s.pendingEffects.map((e) => e.eventId)) || !unique(s.pendingEffects.map((e) => e.effectSeq))) bad('pendingEffects');
   checkRelations(s, bad);
+  // An applied policy came from a seen notice carrying exactly that sequence.
+  if (Object.hasOwn(s, 'policySeq') && !s.seen.some((x) => x.kind === 'notice'
+    && canonicalSeq(x.id.slice(x.senderThreadId.length + x.stream.length + 2)) === s.policySeq)) bad('policySeq names no seen notice');
   return { ...s, peers: dict(s.peers), streamRows: dict(s.streamRows), lastSenderSeq: dict(s.lastSenderSeq) };
 }
 // Relations the reducer maintains. Each advance is one atomic replace, so they are exact for reducer output.
@@ -535,8 +541,12 @@ function advanceState(state, event, pm) {
       if (e.kind === 'reply') state.sent.find((s) => s.id === e.re).fulfilledByReplyId = e.id;
       if (late) return { late: true, eventId, terms: r.terms };
       state.lastSenderSeq[key] = e.seq;
-      // POL-2: only an accepted, non-late 0->1 notice replaces the stream policy; absence never clears it.
-      if (e.kind === 'notice' && own(e, 'policy') && e.from.tier === 0 && event.self?.tier === 1) state.policy = canonicalPolicy(e.policy);
+      // POL-2: only an accepted, non-late 0->1 notice above the applied policySeq replaces the policy; absence never
+      // clears it. A rotated Coordinator continues the shared nextSeq, so a delayed old-Coordinator notice ranks below.
+      if (e.kind === 'notice' && own(e, 'policy') && e.from.tier === 0 && event.self?.tier === 1 && e.seq > (state.policySeq ?? 0)) {
+        state.policy = canonicalPolicy(e.policy);
+        state.policySeq = e.seq;
+      }
       const row = { ...(own(state.streamRows, e.stream) ? state.streamRows[e.stream] : {}), streamKey: e.stream, lastMessageId: e.id,
         ...(STATE_BY_KIND[e.kind] ? { state: STATE_BY_KIND[e.kind] } : {}) };
       return { eventId, effect: stampEffect(state, { eventId, itemId: event.messageId, senderThreadId: st, id: e.id, kind: e.kind, stream: e.stream, row }), terms: r.terms };
