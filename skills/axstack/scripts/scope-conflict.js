@@ -28,16 +28,19 @@ function sharedClash(s, t) {
 // Returns null or { reason, evidence }; the verdict is the same in both operand orders.
 export function scopeConflict(left, right) {
   const s = view(left), t = view(right);
-  let hit;
-  if (s.environmentId === t.environmentId && (hit = pair(s.checkouts, t.checkouts, (a, b) => a === b)) !== undefined) {
-    return { reason: 'checkout', evidence: hit };
-  }
-  if ((hit = pair(s.prs, t.prs, (a, b) => a.pr === b.pr))) return { reason: 'pr', evidence: `#${hit.pr}` };
-  if ((hit = pair(s.branches, t.branches, (a, b) => a === b)) !== undefined) return { reason: 'branch', evidence: hit };
-  if ((hit = pair(s.issues, t.issues, (a, b) => a === b)) !== undefined) return { reason: 'issue', evidence: hit };
+  const same = (a, b) => a === b;
+  const checkout = s.environmentId === t.environmentId ? pair(s.checkouts, t.checkouts, same) : undefined;
+  if (checkout !== undefined) return { reason: 'checkout', evidence: checkout };
+  const pr = pair(s.prs, t.prs, (a, b) => a.pr === b.pr);
+  if (pr) return { reason: 'pr', evidence: `#${pr.pr}` };
+  const branch = pair(s.branches, t.branches, same);
+  if (branch !== undefined) return { reason: 'branch', evidence: branch };
+  const issue = pair(s.issues, t.issues, same);
+  if (issue !== undefined) return { reason: 'issue', evidence: issue };
   const scoped = (x) => x.repoWide || x.paths.length > 0 || x.sharedPaths.length > 0;
   if ((s.repoWide && scoped(t)) || (t.repoWide && scoped(s))) return { reason: 'repo-wide', evidence: 'repo-wide scope' };
-  if ((hit = pair(s.paths, t.paths, overlap)) !== undefined) return { reason: 'path', evidence: hit };
-  hit = sharedClash(s, t) ?? sharedClash(t, s);
-  return hit ? { reason: 'shared-path', evidence: hit } : null;
+  const path = pair(s.paths, t.paths, overlap);
+  if (path !== undefined) return { reason: 'path', evidence: path };
+  const shared = sharedClash(s, t) ?? sharedClash(t, s);
+  return shared ? { reason: 'shared-path', evidence: shared } : null;
 }
