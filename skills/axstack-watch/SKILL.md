@@ -245,7 +245,8 @@ and report it in the current chat, even when work remains. Standalone expiry gra
 silent renewal nor ownership-transfer authority.
 
 Transfer ownership through the runtime-owned T3 transfer route only when the
-user explicitly requests it. Before transfer, follow the lifecycle-owned
+user explicitly requests it. Under a Coordinator, a Stream Driver rotation hands
+over PR watches only through [Stream rotation](../axstack/references/t3-runtime.md#stream-rotation). Before transfer, follow the lifecycle-owned
 preflight for native capability availability, the configured role, and explicit
 recipient acceptance. A failed or incomplete preflight preserves the current
 owner and reports the gap; never invent a native command or infer acceptance.

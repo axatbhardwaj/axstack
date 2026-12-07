@@ -84,12 +84,12 @@ test('host-exclusive needs require whole-task routing at intake', () => {
     [[/route the whole task/i, 'skip the whole task']], concepts);
 });
 
-test('cross-host launches are solely the intake hand-off, never workers or replacement launches', () => {
+test('cross-host launches are solely the intake hand-off or one stream placement, never workers or failure replacements', () => {
   const concepts = [/cross.host/i, /t3_thread_launch/, /only/i, /(one|single) intake hand.off/i,
-    /remote workers/i, /subagents/i, /replacement launches/i];
+    /(?:one|a single) Coordinator stream placement/i, /remote workers/i, /subagents/i, /failure replacements/i];
   checkRule(renderInstructionBlock().replaceAll('`', ''), (s) => prohibits(s, /never/i, ...concepts),
-    'Only that single intake hand-off uses cross-host t3_thread_launch, never for remote workers, replacement launches or subagents.',
-    [[/only/i, 'also'], [/never/i, 'including']], concepts);
+    'Only that single intake hand-off or a single Coordinator stream placement uses cross-host t3_thread_launch, never for remote workers, failure replacements or subagents.',
+    [[/only/i, 'also'], [/never/i, 'including'], [/(?:one|a single) Coordinator stream placement/i, 'any Coordinator launch']], concepts);
 });
 
 test('packaged workflows cannot launch across hosts', () => {
@@ -103,7 +103,7 @@ test('global cross-host prohibition leaves same-key launch retries available', (
   const text = renderInstructionBlock().replaceAll('`', '');
   const bansRetry = (s) => prohibits(s, /never/i, /cross.host/i, /t3_thread_launch/, /\bretr(?:y|ies)\b/i);
   expect(bansRetry(text)).toBe(false);
-  const blanketBan = text.replace(/replacement launches/i, 'retries');
+  const blanketBan = text.replace(/failure replacements/i, 'retries');
   expect(blanketBan).not.toBe(text);
   expect(bansRetry(blanketBan)).toBe(true);
   expect(bansRetry(blanketBan.replace(/never remote workers/i, 'never for remote workers'))).toBe(true);

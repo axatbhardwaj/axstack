@@ -6,8 +6,10 @@ Route only new user-started tasks at intake before the first worker dispatch.
 If a task needs something only another fleet host has (headed display, device,
 wallet, local data), route the whole task at intake with `fleet-route.js` plan.
 If the plan stays local for a host-bound task, hold and name the needed host to the user.
-Cross-host `t3_thread_launch` is only that one intake hand-off, never remote
-workers, subagents or replacement launches. Same-clientRequestId lost-reply recovery below
+Cross-host `t3_thread_launch` is only that one intake hand-off or one Coordinator
+stream placement, never remote workers, subagents or failure replacements.
+A Coordinator stream placement follows [Stream placement](t3-runtime.md#stream-placement).
+Same-clientRequestId lost-reply recovery below
 reconciles that hand-off; it never authorizes another thread.
 Scheduled work, status requests and follow-up work must stay local.
 The driver must honor an explicit named host (pilot) as the user's placement request.
@@ -45,6 +47,11 @@ Neither this contract nor a helper grants that authority.
    driver must clone a missing repo through T3 and a failed clone makes the
    host ineligible. Continue to the next host, else stay local. Refresh the
    saved reads after cloning; an attempted clone is never proof of a project.
+   For an existing, unregistered destination checkout, after a fully paginated
+   `t3_project_list` the driver must call `t3_project_create` with an explicit
+   `workspaceRoot`, a verified git origin and directory creation disabled.
+   The driver must then re-read the paginated `t3_project_list` and `t3_project_read`,
+   and must reuse the exact matching project after a concurrent create or a lost reply.
 3. Prefer the saved `t3_environment_read.machine` load (T3 0.1.14+). For older
    T3 servers, fall back to `axnet-load --json` (1/5/15m load/CPU, disk IOPS,
    IO PSI, RAM) and bounded `fleet-sample` telemetry. Require
