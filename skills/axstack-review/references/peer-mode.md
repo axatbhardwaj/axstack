@@ -35,7 +35,18 @@ its `verdict head=`. No new state store. Offline `pr-fresh --receipt` separates 
 
 A peer blocker is a validated behaviour defect at the current head, shown by
 reproduction or quoted code: wrong results, security, data loss or funds,
-availability regression, or a broken caller contract. Stale or wrong PR
+availability regression, or a broken caller contract.
+A peer blocker also covers an evidenced supply-chain defect: a known CVE, an
+incompatible or missing license, a suspicious source or an unjustified dependency.
+A peer blocker also covers an accidental scaling or cost regression shown by a
+quoted code path or a scaled repro.
+On a diff-triggered path, a peer blocker also covers a swallowed or unobservable
+failure, a rolling-deploy or migration change that breaks backward compatibility,
+or a risky change without a rollout guard or flag.
+Follow [Peer execution](../../axstack/sandbox/host-execution.md): never install
+dependencies or run PR code on the host.
+When advisory lookup is unreachable, record `Not verified:` instead of a blocker.
+Stale or wrong PR
 description, counts, SHAs, test adequacy, mutation survivors, missing tests,
 docs, style, simplification and process are non-blocking notes.
 Peer notes have no follow-up issue required, except the `Pre-existing` filing
