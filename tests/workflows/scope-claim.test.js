@@ -1215,8 +1215,122 @@ test('A1 v0.97.0 claims without shared, released, transfer or owner-history fiel
   expect(readFileSync(file, 'utf8')).toBe(frozen);
   ok(x.sc('release', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', DRV, '--narrow', '--paths', 'src'));
   const c = x.claim('c1');
-  expect(c).toMatchObject({ transfer: null, ownerHistory: [], cancelledTransfers: [],
-    scopeRef: { repoWide: false, paths: ['src'], sharedPaths: [], releasedPaths: [], releasedSharedPaths: [] } });
-  expect(c.scopeRef.authorCheckouts.map((a) => a.sharedPaths)).toEqual([[]]);
+  // Default fields keep the v0.98.0 serialized shape, so a rewritten ordinary claim still replays after rollback.
+  expect(c.scopeRef).toMatchObject({ repoWide: false, paths: ['src'] });
+  expectRollbackShape(c);
   ok(x.acquire('c2', '--owner-thread-id', 'driver-2', '--checkout-path', x.slot('c2'), '--paths', 'docs'));
+});
+
+// ---- A1 r2: rollback shape, validated retries and pinned author bases -----------------------------
+const NEW_CLAIM_KEYS = ['transfer', 'ownerHistory', 'cancelledTransfers'];
+const NEW_SCOPE_KEYS = ['sharedPaths', 'releasedPaths', 'releasedSharedPaths'];
+function expectRollbackShape(c) {
+  expect(Object.keys(c).filter((k) => NEW_CLAIM_KEYS.includes(k))).toEqual([]);
+  expect(Object.keys(c.scopeRef).filter((k) => NEW_SCOPE_KEYS.includes(k))).toEqual([]);
+  expect(c.scopeRef.authorCheckouts.filter((a) => 'sharedPaths' in a).map((a) => a.attemptKey)).toEqual([]);
+}
+
+test('A1 r2 ordinary claims and authors keep the v0.98.0 serialized shape; only real shared scope adds fields', () => {
+  const { x, exp, narrow } = a1(['--paths', 'src/a', 'src/b', '--branches', 'feat/a1']);
+  expectRollbackShape(x.claim('c1'));
+  ok(exp('--paths', 'src/a'));
+  const w = x.wt('a1', 'feat/a1');
+  ok(exp('--add-author-checkout', w, '--attempt-key', 'k1', '--thread-id', 't1', '--proof-run-id', 'p1', '--branch', 'feat/a1',
+    '--base-commit', x.base, '--paths', 'src/a'));
+  expectRollbackShape(x.claim('c1'));
+  ok(exp('--shared-paths', 'README'));
+  ok(exp('--reassign-author-scope', 'k1', '--thread-id', 't1', '--paths', 'src/a', '--shared-paths', 'README', '--confirm-turn-ended'));
+  expect(x.claim('c1').scopeRef.sharedPaths).toEqual(['README']);
+  expect(x.claim('c1').scopeRef.authorCheckouts[0].sharedPaths).toEqual(['README']);
+  // Revert drain: reassign the author off the shared file, then narrow the claim's shared files away.
+  ok(exp('--reassign-author-scope', 'k1', '--thread-id', 't1', '--paths', 'src/a', '--confirm-turn-ended'));
+  ok(narrow('--paths', 'src/a', 'src/b'));
+  expectRollbackShape(x.claim('c1'));
+});
+
+test('A1 r2 identical retries revalidate current shared files and conflicts before replaying', () => {
+  // release --narrow.
+  const n1 = a1();
+  ok(n1.narrow('--paths', 'src/a', '--shared-paths', 'README'));
+  rmSync(`${n1.x.dir}/README`);
+  mkdirSync(`${n1.x.dir}/README`);
+  hold(n1.narrow('--paths', 'src/a', '--shared-paths', 'README'), 'dir');
+  rmSync(`${n1.x.dir}/README`, { recursive: true });
+  writeFileSync(`${n1.x.dir}/README`, 'r\n');
+  expect(ok(n1.narrow('--paths', 'src/a', '--shared-paths', 'README')).out.action).toBe('replay');
+  // acquire.
+  const x = repo();
+  ok(x.anchor());
+  const acq = () => x.acquire('c1', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--paths', 'src/a', '--shared-paths', 'docs/d');
+  ok(acq());
+  rmSync(`${x.dir}/docs/d`);
+  symlinkSync('../README', `${x.dir}/docs/d`);
+  hold(acq(), 'symlink');
+  rmSync(`${x.dir}/docs/d`);
+  writeFileSync(`${x.dir}/docs/d`, 'd\n');
+  expect(ok(acq()).out.action).toBe('replay');
+  // bind.
+  ok(x.acquire('b', '--coordinator-thread-id', 'crd', '--base-commit', x.base, '--issues', '2', '--shared-paths', 'README', '--pinned-branch', 'feat/bb'));
+  const wb = x.wt('bb', 'feat/bb');
+  const bind = () => x.sc('bind', '--claim-id', 'b', '--generation', '1', '--coordinator-thread-id', 'crd', '--driver-thread-id', 'driver-b', '--checkout-path', wb);
+  ok(bind());
+  rmSync(`${wb}/README`);
+  mkdirSync(`${wb}/README`);
+  hold(bind(), 'dir');
+  rmSync(`${wb}/README`, { recursive: true });
+  writeFileSync(`${wb}/README`, 'r\n');
+  expect(ok(bind()).out.action).toBe('replay');
+  // author enrollment.
+  const exp = (...args) => x.sc('expand', '--claim-id', 'b', '--generation', '1', '--owner-thread-id', 'driver-b', ...args);
+  ok(exp('--paths', 'src/b', '--branches', 'feat/ab'));
+  const wa = x.wt('ab', 'feat/ab');
+  const add = () => exp('--add-author-checkout', wa, '--attempt-key', 'k', '--thread-id', 't', '--proof-run-id', 'p', '--branch', 'feat/ab',
+    '--base-commit', x.base, '--paths', 'src/b', '--shared-paths', 'README');
+  ok(add());
+  rmSync(`${wa}/README`);
+  mkdirSync(`${wa}/README`);
+  hold(add(), 'dir');
+  rmSync(`${wa}/README`, { recursive: true });
+  writeFileSync(`${wa}/README`, 'r\n');
+  expect(ok(add()).out.action).toBe('replay');
+});
+
+test('A1 r2 author shared files are validated at the pinned base commit and at the current writer HEAD', () => {
+  const x = repo();
+  // Pinned base B has glue/ as a directory; the later proof commit P turns glue into a regular file.
+  mkdirSync(`${x.dir}/glue`);
+  writeFileSync(`${x.dir}/glue/f`, 'f\n');
+  git(x.dir, 'add', '.');
+  git(x.dir, 'commit', '-qm', 'glue dir');
+  const B = git(x.dir, 'rev-parse', 'HEAD');
+  rmSync(`${x.dir}/glue`, { recursive: true });
+  writeFileSync(`${x.dir}/glue`, 'g\n');
+  git(x.dir, 'add', '-A');
+  git(x.dir, 'commit', '-qm', 'glue file');
+  const P = git(x.dir, 'rev-parse', 'HEAD');
+  ok(x.anchor());
+  ok(x.acquire('c1', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--paths', 'src/a', 'src/b', '--shared-paths', 'glue',
+    '--branches', 'feat/a1', 'feat/a2'));
+  const exp = (...args) => x.sc('expand', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', DRV, ...args);
+  // Fresh enrollment: proof checkout at P (regular file), pinned writer base B (040000 directory).
+  const proof = `${tmp}/wt-${n}-proof`;
+  git(x.dir, 'worktree', 'add', '-q', '--detach', proof, P);
+  const add = (...scope) => exp('--add-author-checkout', proof, '--attempt-key', 'k1', '--thread-id', 't1', '--proof-run-id', 'p1',
+    '--branch', 'feat/a1', '--base-commit', B, ...scope);
+  hold(add('--paths', 'src/a', '--shared-paths', 'glue'), '040000');
+  expect(x.claim('c1').scopeRef.authorCheckouts).toEqual([]);
+  // Reassignment checks the pinned base too.
+  ok(add('--paths', 'src/a'));
+  hold(exp('--reassign-author-scope', 'k1', '--thread-id', 't1', '--paths', 'src/a', '--shared-paths', 'glue', '--confirm-turn-ended'), '040000');
+  // Reassignment at the current writer HEAD: base P is a file, but the writer branch turned glue into a directory.
+  const w2 = x.wt('a2', 'feat/a2', P);
+  ok(exp('--add-author-checkout', w2, '--attempt-key', 'k2', '--thread-id', 't2', '--proof-run-id', 'p2', '--branch', 'feat/a2',
+    '--base-commit', P, '--paths', 'src/b'));
+  rmSync(`${w2}/glue`);
+  mkdirSync(`${w2}/glue`);
+  writeFileSync(`${w2}/glue/f`, 'f\n');
+  git(w2, 'add', '-A');
+  git(w2, 'commit', '-qm', 'glue dir again');
+  hold(exp('--reassign-author-scope', 'k2', '--thread-id', 't2', '--paths', 'src/b', '--shared-paths', 'glue', '--confirm-turn-ended'), '040000');
+  expect(x.claim('c1').scopeRef.authorCheckouts.map((a) => a.attemptKey)).toEqual(['k1', 'k2']);
 });
