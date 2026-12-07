@@ -1505,8 +1505,9 @@ test('A2 release --to-watching releases path scope, keeps selectors and authors,
   expect(ok(watch()).out.action).toBe('to-watching');
   const after = x.claim('c1');
   expect(after.state).toBe('watching');
-  expect(after.scopeRef).toMatchObject({ paths: [], sharedPaths: [], releasedPaths: ['src/a', 'src/b'], releasedSharedPaths: ['README'],
+  expect(after.scopeRef).toMatchObject({ paths: [], releasedPaths: ['src/a', 'src/b'], releasedSharedPaths: ['README'],
     prs: before.scopeRef.prs, branches: before.scopeRef.branches, repoWide: false });
+  expect(Object.keys(after.scopeRef)).not.toContain('sharedPaths');
   const frozen = bytes();
   expect(ok(watch()).out.action).toBe('replay');
   expect(bytes()).toBe(frozen);
