@@ -1962,3 +1962,56 @@ test('A3 two concurrent accepts serialize under admission.lock: one wins, the ot
   expect(actions.every((a) => ['accept', 'replay', 'busy'].includes(a)), actions.join()).toBe(true);
   expect(x.claim('c1')).toMatchObject({ ownerThreadId: D2, ownerHistory: [{ threadId: DRV, transferKey: 'k1' }] });
 });
+
+// ---- A3 r2: absolute accept checkout, acquire replay after settled history, pre-accept fence ----------
+test('A3 r2 accept holds a relative --checkout-path on first acceptance and on replay, even from the claim checkout', () => {
+  const { x, offer, accept, bytes } = a3();
+  const fromCheckout = (...args) => {
+    const r = Bun.spawnSync([process.execPath, '--no-env-file', helper, 'transfer', ...x.common(), '--claim-id', 'c1', '--generation', '1', ...args],
+      { cwd: x.dir, env: { ...scrubbed, TMPDIR: tmp }, timeout: 30000 });
+    return { code: r.exitCode, text: `${r.stdout}${r.stderr}` };
+  };
+  const rel = () => fromCheckout('--accept', '--thread-id', D2, '--transfer-key', 'k1', '--checkout-path', '.');
+  ok(offer('k1'));
+  const offered = bytes();
+  hold(rel(), 'absolute');
+  expect(bytes()).toBe(offered);
+  ok(accept('k1', D2, `${x.dir}/.`));
+  const done = bytes();
+  hold(rel(), 'absolute');
+  expect(ok(accept('k1', D2, `${x.dir}/.`)).out.action).toBe('replay');
+  expect(bytes()).toBe(done);
+});
+
+test('A3 r2 an identical acquire replays after a cancelled transfer and holds transfer-pending while one is pending', () => {
+  const { x, offer, cancel, bytes } = a3();
+  const args = ['--owner-thread-id', DRV, '--checkout-path', x.dir, '--paths', 'src/a', 'src/b', 'docs', '--prs', '41:feat/w', '--branches', 'main'];
+  expect(ok(x.acquire('c1', ...args)).out.action).toBe('replay');
+  ok(offer('k1'));
+  const offered = bytes();
+  hold(x.acquire('c1', ...args), 'transfer-pending');
+  expect(bytes()).toBe(offered);
+  ok(cancel('k1'));
+  const cancelled = bytes();
+  expect(ok(x.acquire('c1', ...args)).out.action).toBe('replay');
+  expect(bytes()).toBe(cancelled);
+  expect(x.claim('c1').cancelledTransfers).toEqual([{ transferKey: 'k1', toThreadId: D2, coordinatorThreadId: null }]);
+  hold(x.acquire('c1', ...args.slice(0, -1), 'feat/z'), 'different actor or scope');
+});
+
+test('A3 r2 release --pre-accept holds transfer-pending while a transfer is pending; --stale remains the only release exception', () => {
+  const x = repo();
+  ok(x.anchor());
+  ok(x.acquire('c1', '--coordinator-thread-id', CRD, '--paths', 'src/a', '--base-commit', x.base));
+  const c = x.claim('c1');
+  c.transfer = { fromThreadId: DRV, toThreadId: D2, transferKey: 'k1', coordinatorThreadId: CRD };
+  writeFileSync(`${x.S}/claims/c1.json`, `${JSON.stringify(c, null, 2)}\n`);
+  const frozen = readFileSync(`${x.S}/claims/c1.json`, 'utf8');
+  const receipt = JSON.stringify({ basis: 'non-submission', evidence: 'never sent', ambiguousSends: false });
+  const pre = (crd) => x.sc('release', '--claim-id', 'c1', '--generation', '1', '--coordinator-thread-id', crd, '--pre-accept', '--pre-accept-receipt', receipt);
+  hold(pre(CRD), 'transfer-pending');
+  hold(pre('coord-9'), 'transfer-pending');
+  expect(readFileSync(`${x.S}/claims/c1.json`, 'utf8')).toBe(frozen);
+  expect(x.retired()).toEqual([]);
+  ok(x.sc('release', '--stale', 'c1', '1', '--confirm-no-live-writer', '--confirm-no-retained-authors'));
+});
