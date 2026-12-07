@@ -1639,7 +1639,7 @@ test('STR-1: --init in coordinator-runs mode writes owner, empty streams and der
   const s = coord();
   const doc = readStreams(s);
   expect(doc).toEqual({ version: 1, owner: { threadId: OWNER, environmentId: ENV }, ownerHistory: [], pendingRotation: null,
-    migrationComplete: true, streams: {}, retiredStreams: [] });
+    cancelledOwnerRotations: [], migrationComplete: true, streams: {}, retiredStreams: [] });
   expect(readdirSync(s.dir).sort()).toEqual(['streams.json', 'streams.json.lock']);
   // Exists => hold; stale digest => hold; both leave bytes unchanged.
   const before = readFileSync(streamsPath(s), 'utf8');
@@ -2085,4 +2085,137 @@ test('STR-2: non-string and non-primitive event fields hold as terms, never cras
     heldAs(sapply(s, OWNER, event), 'event');
   }
   heldAs(sapply(s, OWNER, { ...cancelRotation('driver-5', 'k1', 1), nonAcceptanceEvidence: hostile }), 'event');
+});
+
+// ---- B2 review r1 repairs ------------------------------------------------------------------------
+test('R2-F2: a cancelled Coordinator rotation key or successor is never offered or accepted again', () => {
+  const s = coord();
+  const offer = (to, key, actor = OWNER) => sapply(s, actor, { type: 'rotate-offer', toThreadId: to, rotationKey: key });
+  ok(offer('crd-2', 'c1'));
+  ok(sapply(s, OWNER, { type: 'rotate-cancel', rotationKey: 'c1' }));
+  expect(readStreams(s).cancelledOwnerRotations).toEqual([{ toThreadId: 'crd-2', rotationKey: 'c1' }]);
+  // Only a recorded cancellation replays as a no-op.
+  expect(sapply(s, OWNER, { type: 'rotate-cancel', rotationKey: 'c1' }).out.noop).toBe(true);
+  heldAs(sapply(s, OWNER, { type: 'rotate-cancel', rotationKey: 'c9' }), 'rotation-conflict');
+  // The replayed offer cannot reopen the handoff, under the same key or the same successor.
+  heldAs(offer('crd-2', 'c1'), 'rotation-conflict');
+  heldAs(offer('crd-2', 'c2'), 'rotation-conflict');
+  heldAs(offer('crd-3', 'c1'), 'rotation-conflict');
+  heldAs(sapply(s, 'crd-2', { type: 'rotate-accept', rotationKey: 'c1' }), 'rotation-conflict');
+  expect([readStreams(s).owner.threadId, readStreams(s).pendingRotation]).toEqual([OWNER, null]);
+  ok(sapply(s, OWNER, upsert('alpha')));
+  // A later genuine rotation still works; a former owner is never offered the RT again.
+  ok(offer('crd-3', 'c2'));
+  ok(sapply(s, 'crd-3', { type: 'rotate-accept', rotationKey: 'c2' }));
+  heldAs(offer(OWNER, 'c3', 'crd-3'), 'rotation-conflict');
+});
+
+test('R2-F3: a Coordinator rotation waits for pending Driver rotations so every launch belongs to the owner', () => {
+  const s = coord();
+  ok(sapply(s, OWNER, upsert('alpha')));
+  ok(sapply(s, OWNER, prepare('driver-5', 'k1')));
+  heldAs(sapply(s, OWNER, { type: 'rotate-offer', toThreadId: 'crd-2', rotationKey: 'c1' }), 'rotation-pending');
+});
+
+test('R2-F3: Driver rotation cancels bind the launch key and receipt to the owner and the claim generation', () => {
+  const s = coord();
+  ok(sapply(s, OWNER, upsert('alpha')));
+  ok(sapply(s, OWNER, prepare('driver-5', 'k1')));
+  const receipt = (coordinatorThreadId) => ({ transferCancelReceipt: { transferKey: 'k1', toThreadId: 'driver-5', coordinatorThreadId } });
+  const withKey = (launchKey, evidence = receipt(OWNER)) => ({ ...cancelRotation('driver-5', 'k1', 1), nonAcceptanceEvidence: { launchKey, ...evidence } });
+  for (const event of [withKey('rotate:unrelated-coordinator:alpha:g1:r1'), withKey(`rotate:${OWNER}:alpha:g999:r1`),
+    withKey(`rotate:${OWNER}:alpha:g1:r1`, receipt('unrelated-coordinator')), withKey(`rotate:${OWNER}:alpha:g1:r1`, receipt(null)),
+    withKey('rotate:unrelated-coordinator:alpha:g1:r1', { noLocalOffer: true }), withKey(`rotate:${OWNER}:alpha:g2:r1`, { noLocalOffer: true })]) {
+    heldAs(sapply(s, OWNER, event), 'event');
+  }
+  expect(readStreams(s).streams.alpha.pendingSuccessor).toEqual({ threadId: 'driver-5', rotationKey: 'k1' });
+  ok(sapply(s, OWNER, withKey(`rotate:${OWNER}:alpha:g1:r1`)));
+  // The pre-prepare branch is bound the same way.
+  heldAs(sapply(s, OWNER, cancelRotation('driver-6', 'k2', 2, { noLocalOffer: true, launchKey: 'rotate:other:alpha:g1:r2' })), 'event');
+  ok(sapply(s, OWNER, cancelRotation('driver-6', 'k2', 2, { noLocalOffer: true })));
+  // A stream without a claim has no generation to bind, so its cancel holds.
+  ok(sapply(s, OWNER, upsert('beta', { ...BETA, claim: null })));
+  heldAs(sapply(s, OWNER, { ...cancelRotation('driver-7', 'k3', 1, { noLocalOffer: true }), streamKey: 'beta',
+    nonAcceptanceEvidence: { launchKey: `rotate:${OWNER}:beta:g1:r1`, noLocalOffer: true } }), 'event');
+});
+
+test('R2-F1: an importLegacy upsert admits only an unsettled legacy stream key', () => {
+  const s = boot();
+  ok(adv(s, local('a1', { state: 'active' }, 'alpha')));
+  applyAndAck(s, 'crd-1:a1');
+  ok(sapply(s, OWNER, { type: 'init', environmentId: ENV }, { init: true }));
+  heldAs(sapply(s, OWNER, upsert('beta', BETA, { importLegacy: true })), 'migration-incomplete');
+  expect(Object.keys(readStreams(s).streams)).toEqual([]);
+  ok(sapply(s, OWNER, upsert('alpha', {}, { importLegacy: true })));
+});
+
+test('R2-F4: resolved placement is immutable and an unresolved checkout environment conflicts as unknown', () => {
+  const s = coord();
+  ok(sapply(s, OWNER, upsert('alpha')));
+  const unplaced = { environmentId: null, projectId: null, host: null, checkoutPath: null };
+  heldAs(sapply(s, OWNER, upsert('alpha', { ...unplaced, status: 'launching' })), 'placement-immutable');
+  heldAs(sapply(s, OWNER, upsert('alpha', { environmentId: null, status: 'launching' })), 'placement-immutable');
+  heldAs(sapply(s, OWNER, upsert('alpha', { checkoutPath: '/w/moved' })), 'placement-immutable');
+  heldAs(sapply(s, OWNER, upsert('alpha', { host: 'iosatellite' })), 'placement-immutable');
+  // A status change keeps the placement, so the checkout stays fenced.
+  ok(sapply(s, OWNER, upsert('alpha', { status: 'launching' })));
+  heldAs(sapply(s, OWNER, upsert('beta', { ...BETA, checkoutPath: '/w/alpha' })), 'stream-conflict');
+  const reservation = { ...BETA, driverThreadId: null, status: 'launching', ...unplaced, claim: null };
+  const r = sapply(s, OWNER, upsert('gamma', { ...reservation, specRef: 'docs/specs/gamma.md@1', checkoutPath: '/w/alpha',
+    branches: ['feat/gamma'], paths: ['src/gamma'] }));
+  heldAs(r, 'stream-conflict');
+  expect(r.out.terms.at(-1).evidence).toContain('unknown');
+  // A never-placed reservation with no Driver settles as a tombstone and is removed.
+  ok(sapply(s, OWNER, upsert('tomb', reservation)));
+  ok(sapply(s, OWNER, upsert('tomb', { ...reservation, status: 'settled' }, RECEIPT)));
+  ok(sapply(s, OWNER, { type: 'remove', streamKey: 'tomb' }));
+  ok(sapply(s, OWNER, upsert('delta', { ...BETA, specRef: 'docs/specs/delta.md@1', driverThreadId: 'driver-4', checkoutPath: '/w/delta',
+    branches: ['feat/delta'], paths: ['src/delta'] })));
+});
+
+test('R2-F5: persisted Driver and owner lineage contradictions hold every writer', () => {
+  const s = coord();
+  ok(adv(s, peer(), { init: true, actor: OWNER }));
+  ok(sapply(s, OWNER, upsert('alpha')));
+  ok(sapply(s, OWNER, prepare('driver-5', 'k1')));
+  ok(sapply(s, OWNER, cancelRotation('driver-5', 'k1', 1)));
+  ok(sapply(s, OWNER, prepare('driver-6', 'k2')));
+  ok(sapply(s, OWNER, rotateDriver(D1, 'driver-6', 'k2')));
+  ok(sapply(s, OWNER, upsert('beta', BETA)));
+  ok(sapply(s, OWNER, { type: 'rotate-offer', toThreadId: 'crd-2', rotationKey: 'c1' }));
+  ok(sapply(s, OWNER, { type: 'rotate-cancel', rotationKey: 'c1' }));
+  ok(sapply(s, OWNER, { type: 'rotate-offer', toThreadId: 'crd-3', rotationKey: 'c2' }));
+  ok(sapply(s, 'crd-3', { type: 'rotate-accept', rotationKey: 'c2' }));
+  // The legitimate lineage (rotated, cancelled, accepted) is readable by every writer.
+  ok(adv(s, peer('driver-2', 'beta'), { actor: 'crd-3' }));
+  const good = readStreams(s);
+  const state = readFileSync(s.state, 'utf8');
+  const alpha = good.streams.alpha;
+  const mutations = {
+    'Driver copied into a second stream': (d) => { d.streams.beta.driverThreadId = 'driver-6'; },
+    'rotated-out Driver reused as another Driver': (d) => { d.streams.beta.driverThreadId = D1; },
+    'cancelled successor reused as another Driver': (d) => { d.streams.beta.driverThreadId = 'driver-5'; },
+    'active Driver listed as retired': (d) => { d.retiredStreams.push({ streamKey: 'gone', specRef: 'x', retiredDriverThreadIds: ['driver-2'], retiredAt: 't' }); },
+    'Driver is not the last rotation target': (d) => { d.streams.alpha.driverThreadId = 'driver-9'; },
+    'Driver is its own rotated-out sender': (d) => { d.streams.alpha.rotationHistory = [{ fromThreadId: 'driver-6', toThreadId: 'driver-6', rotationKey: 'k2' }]; },
+    'pending successor already used in its lineage': (d) => { d.streams.alpha.pendingSuccessor = { threadId: 'driver-5', rotationKey: 'k3' }; },
+    'pending successor is another stream\'s Driver': (d) => { d.streams.alpha.pendingSuccessor = { threadId: 'driver-2', rotationKey: 'k3' }; },
+    'rotation below its history': (d) => { d.streams.alpha.rotation = 0; },
+    'pending owner rotation reuses an accepted key': (d) => { d.pendingRotation = { toThreadId: 'crd-4', rotationKey: 'c2' }; },
+    'pending owner rotation reuses a cancelled key': (d) => { d.pendingRotation = { toThreadId: 'crd-4', rotationKey: 'c1' }; },
+    'pending owner rotation to a former owner': (d) => { d.pendingRotation = { toThreadId: OWNER, rotationKey: 'c5' }; },
+    'owner is also a former owner': (d) => { d.ownerHistory.push({ threadId: 'crd-3', rotationKey: 'c7' }); },
+    'cancelled owner key also accepted': (d) => { d.cancelledOwnerRotations.push({ toThreadId: 'crd-9', rotationKey: 'c2' }); },
+  };
+  expect(alpha.driverThreadId).toBe('driver-6');
+  for (const [name, mutate] of Object.entries(mutations)) {
+    const d = JSON.parse(JSON.stringify(good));
+    mutate(d);
+    writeFileSync(streamsPath(s), `${JSON.stringify(d, null, 2)}\n`);
+    heldAs(adv(s, peer('driver-7', 'gamma'), { actor: 'crd-3' }), 'streams');
+    heldAs(led(s, null, { init: true, actor: 'crd-3' }), 'streams');
+    heldAs(sapply(s, 'crd-3', { type: 'close-intake', streamKey: 'alpha' }), 'streams');
+    expect(readFileSync(s.state, 'utf8'), name).toBe(state);
+    expect(existsSync(s.pm), name).toBe(false);
+  }
 });
