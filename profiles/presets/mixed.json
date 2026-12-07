@@ -34,8 +34,8 @@
       "name": "Axstack author",
       "provider": "claude",
       "modeId": "bypassPermissions",
-      "thinkingOptionId": "high",
-      "notes": "Ordinary isolated package implementation, integration and owner-specific repairs; Opus 5.5 high is the primary mixed author and high-stakes author. Multiple packages can feed one PR; one writer owns each candidate and the combined branch has one integrator. Uses strict red-green-refactor and remains the exclusive writer for a candidate. Independent Sol high reviews Opus-authored work. T3 uses the exact claude-opus-5-5 pin from saved capabilities; a Claude rejection holds without substitution.",
+      "thinkingOptionId": "medium",
+      "notes": "Ordinary isolated package implementation, integration and owner-specific repairs; Opus 5.5 medium is the primary mixed author. Multiple packages can feed one PR; one writer owns each candidate and the combined branch has one integrator. Uses strict red-green-refactor and remains the exclusive writer for a candidate. Independent Sol high reviews Opus-authored work. T3 uses the exact claude-opus-5-5 pin from saved capabilities; a Claude rejection holds without substitution.",
       "modelClass": "opus",
       "model": "claude-opus-5-5"
     },
@@ -53,7 +53,7 @@
       "name": "Axstack reviewer (secondary)",
       "provider": "claude",
       "modeId": "bypassPermissions",
-      "thinkingOptionId": "high",
+      "thinkingOptionId": "medium",
       "notes": "Eligible authored reviewer for a Sol-authored candidate. Never author or owner; review exact SHA and base across all six angles and acceptance. T3 resolves Claude classes from saved capabilities; a Claude rejection holds.",
       "modelClass": "opus"
     },

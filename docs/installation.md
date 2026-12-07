@@ -326,7 +326,7 @@ saved capabilities. Mixed Neon seats (`axstack-advisor-neon`, `axstack-arena-jud
 `axstack-research-code-neon`, `axstack-explore-codebase-neon`, and their `-high`
 variants) bind the exact Antigravity
 `gemini-4-neon` model with `thought_level` `medium` or `high`, alongside the
-mixed Opus author, planner and arena candidate (`claude-opus-5-5`, high).
+mixed Opus author (`claude-opus-5-5`, medium), planner and arena candidate (`claude-opus-5-5`, high).
 Single-provider presets configure the checker and never ship the mixed-only
 Opus or Neon seats. Their
 unavailable adviser and round-2 seat remain explicit same-provider

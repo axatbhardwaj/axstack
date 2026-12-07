@@ -120,7 +120,7 @@ counts with denominators plus the evidence behind the count:
 
   | Preset | Author class | Reviewer (class/effort) |
   | --- | --- | --- |
-  | `mixed` | `codex/sol` | `axstack-reviewer-secondary` (`claude/opus` high) |
+  | `mixed` | `codex/sol` | `axstack-reviewer-secondary` (`claude/opus` medium) |
   | `mixed` | `claude/opus` | `axstack-reviewer-primary` (`codex/sol` high) |
   | `codex-only` | `codex/sol` | `axstack-reviewer-secondary` (`codex/terra` high) |
   | `claude-only` | `claude/opus` | `axstack-reviewer-secondary` (`claude/sonnet` medium) |

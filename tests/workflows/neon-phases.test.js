@@ -60,10 +60,10 @@ const required = [
     [/both incumbent seats/i, /required/i],
     'Both incumbent seats stay required.',
     [[/required/i, 'optional']]],
-  ['mixed authors bind Opus high', roster,
-    [/`axstack-author`/, /Opus high in mixed/i],
-    '`axstack-author` writes each package, Opus high in mixed.',
-    [[/Opus high/i, 'Sol xhigh']]],
+  ['mixed authors bind Opus medium', roster,
+    [/`axstack-author`/, /Opus medium in mixed/i],
+    '`axstack-author` writes each package, Opus medium in mixed.',
+    [[/Opus medium/i, 'Sol xhigh']]],
 ];
 
 const forbidden = [
