@@ -21,20 +21,32 @@ const lens = (n) => () => item(codebase(), 'six adapted lenses:', n);
 
 // Declared instruction checks only; they do not prove live reviewer compliance.
 // Each rule fails on removal or inversion and survives an equivalent rewording.
+// A qualifier that carves an exception or a condition out of a rule weakens it.
+const hedged = /\b(?:except|unless|but|(?:if|when|where|as) (?:feasible|possible|practical|convenient))\b/i;
+const firm = (text) => sentences(text).filter((s) => !hedged.test(s));
+// Append inside the sentence, ahead of any closing period.
+const END = /(?<=[^.])\.?$/;
+const HEDGES = [[END, ' if feasible'], [END, ', except when the source is trusted']];
 const must = (name, source, concepts, inversions, rewording) =>
-  ({ name, source, concepts, inversions, rewording, accepts: (text) => requires(text, ...concepts) });
+  ({ name, source, concepts, rewording, inversions: [...inversions, ...HEDGES],
+    accepts: (text) => firm(text).some((s) => requires(s, ...concepts)) });
 const mustNot = (name, source, prohibition, concepts, inversion, rewording) =>
-  ({ name, source, concepts, rewording, inversions: [[prohibition, inversion]],
-    accepts: (text) => prohibits(text, prohibition, ...concepts) });
+  ({ name, source, concepts, rewording, inversions: [[prohibition, inversion], ...HEDGES],
+    accepts: (text) => firm(text).some((s) => prohibits(s, prohibition, ...concepts)) });
 
-// Advisory outage: `Not verified:` replaces the blocker, never the reverse.
-// Nothing before the replaced outcome may record or mark a pass.
-const outage = (text) => sentences(text).some((s) => /advisory/i.test(s) && /unreachable/i.test(s)
-  && !/\bmay\b/i.test(s) && /Not verified:`?[^.]*?\b(?:instead of|rather than)\b[^.]*?\bblocker/i.test(s)
-  && !/\bpass(?:es|ed)?\b/i.test(s.split(/\b(?:instead of|rather than)\b/i)[0]));
+// Advisory outage: `Not verified:` replaces the blocker, never the reverse, and no
+// advisory sentence anywhere in the document may record a pass outside the
+// replaced outcomes. Caveat: a pass in a sentence that never says "advisory" is
+// not attributed to the outage and is not caught.
+const REPLACED = /\b(?:instead of|rather than|in place of)\s+(?:a\s+pass\s+or\s+)?a\s+blocker(?:\s+or\s+a\s+pass)?/i;
+const passes = (s) => /\bpass(?:es|ed)?\b/i.test(s.replace(REPLACED, ''));
+const outage = (text) => !sentences(text).some((s) => /advisory/i.test(s) && passes(s))
+  && firm(text).some((s) => /advisory/i.test(s) && /unreachable/i.test(s) && !/\bmay\b/i.test(s)
+    && new RegExp('Not verified:`?\\s+' + REPLACED.source, 'i').test(s));
 const outageRule = (name, source, rewording) => ({ name, source, rewording, accepts: outage,
   concepts: [/advisory/i, /unreachable/i, /Not verified/i, /blocker/i],
-  inversions: [[/instead of|rather than/gi, 'together with']] });
+  inversions: [[/instead of|rather than|in place of/gi, 'together with'], [END, ' and mark the advisory check as passed'],
+    [END, '. Mark the advisory check as passed'], [/^/, 'Mark it passed and '], ...HEDGES] });
 
 // Host boundary: each prohibition must hold on its own. Split only at sentence
 // ends so "never X and never Y" stays one sentence; the Peer execution link names the host.
@@ -42,9 +54,12 @@ const hostSentences = (text) => text.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').rep
   .split(/(?<=[.!?])\s+/).filter((s) => /\bhost\b|Peer execution/i.test(s));
 const NEG = String.raw`\b(?:never|do not|don't|must not)\s+`;
 const INSTALL = String.raw`install\s+(?:any\s+)?dependencies`;
-const bansInstall = (text) => hostSentences(text).some((s) => new RegExp(`${NEG}${INSTALL}`, 'i').test(s));
-const bansRun = (text) => hostSentences(text).some((s) =>
-  new RegExp(`${NEG}(?:${INSTALL}(?:\\s+on\\s+the\\s+host)?\\s*(?:,|or|nor)\\s+)?(?:run|execute)\\s+(?:any\\s+)?PR code`, 'i').test(s));
+const RUN = String.raw`(?:run|execute)\s+(?:any\s+)?PR code`;
+// Either ban may lead; the other may share its negation through "," "or" or "nor".
+const bans = (own, other) => (text) => hostSentences(text).some((s) =>
+  new RegExp(`${NEG}(?:${other}(?:\\s+on\\s+the\\s+host)?\\s*(?:,|or|nor)\\s+)?${own}`, 'i').test(s));
+const bansInstall = bans(INSTALL, RUN);
+const bansRun = bans(RUN, INSTALL);
 
 const rules = [
   // Reference: four areas, each folded into an existing angle.
@@ -62,8 +77,8 @@ const rules = [
     [[/justif\w*/gi, 'Silence']], 'Require justification when a dependency duplicates the standard library or an existing dependency.'),
   outageRule('reference records unreachable advisory lookup', nf,
     'If the advisory lookup is unreachable, write Not verified: rather than a pass or a blocker.'),
-  must('supply chain inspected-scope trigger', nf, [/codebase/i, /inspected scope/i, /manifest|lockfile/i, /supply.chain/i],
-    [[/inspected scope/gi, 'diff']], 'For codebase findings, run supply-chain checks when the inspected scope includes a lockfile, manifest or dependency.'),
+  must('supply chain inspected-scope trigger', nf, [/codebase/i, /inspected scope/i, /manifest/i, /lockfile/i, /or (?:an? )?(?:manifest|lockfile|dependency)/i, /supply.chain/i],
+    [[/inspected scope/gi, 'diff'], [/,? or (?=(?:an? )?(?:manifest|lockfile|dependency))/gi, ' and ']], 'For codebase findings, run supply-chain checks when the inspected scope includes a lockfile, manifest or dependency.'),
   must('accidental scaling maps to angle 2 without a claim', nf,
     [/angle 2/i, /scaling/i, /cost/i, /without (?:a )?performance claim/i, /hot path/i, /unbounded|user-controlled/i,
       /quer|I\/O/i, /allocation/i, /metered|paid/i, /LLM/i],
@@ -96,7 +111,7 @@ const rules = [
   must('rolling deploy and rollback', nf, [/rolling deploy/i, /backward compatible/i, /migration/i, /roll back|rollback/i, /beyond/i, /Revert/i],
     [[/backward compatible/gi, 'breaking']],
     'A rolling deploy stays backward compatible and a migration can roll back, beyond the Revert line classification.'),
-  must('rollout guard gating and safe default', nf, [/risky change/i, /is gated/i, /feature flag/i, /rollout guard/i, /safe default/i],
+  must('rollout guard gating and safe default', nf, [/risky change/i, /(?:is|must be) gated|must use/i, /feature flag/i, /rollout guard/i, /safe default/i],
     [[/safe default/gi, 'any default'], [/is gated/gi, 'may be gated'], [/is gated/gi, 'is optionally gated']],
     'Each risky change is gated by a feature flag or rollout guard that has a safe default.'),
 
@@ -153,36 +168,85 @@ for (const rule of rules) {
     checkRule(rule.source(), rule.accepts, rule.rewording, rule.inversions, rule.concepts));
 }
 
+// Fixtures stand alone, so the loaded source may be reworded freely.
+const host = (clause) => `Follow Peer execution: ${clause}.`;
+const HOST_CASES = [
+  ['never install dependencies or run PR code on the host', true, true],
+  ['do not install dependencies or run PR code on the host', true, true],
+  ['do not install dependencies or run PR code', true, true],
+  ["don't install any dependencies or run any PR code on the host", true, true],
+  ['never install dependencies and never run PR code on the host', true, true],
+  ['never run PR code or install dependencies on the host', true, true],
+  ['do not install dependencies or execute PR code on the host', true, true],
+  ['never install dependencies, but run PR code on the host', true, false],
+  ['never install dependencies, but always run PR code on the host', true, false],
+  ['never run PR code, but install dependencies on the host', false, true],
+  ['never run PR code, but always install dependencies on the host', false, true],
+  ['install dependencies and run PR code on the host', false, false],
+];
+test('non-functional review: host bans are judged independently', () => {
+  for (const [clause, install, run] of HOST_CASES) {
+    expect([bansInstall(host(clause)), bansRun(host(clause))], clause).toEqual([install, run]);
+  }
+});
+
+const advisory = (clause) => `When the advisory lookup is unreachable, ${clause}.`;
+const OUTAGE_CASES = [
+  ['record `Not verified:` instead of a blocker', true],
+  ['record `Not verified:` instead of a pass or a blocker', true],
+  ['write `Not verified:` rather than a blocker', true],
+  ['write `Not verified:` rather than a pass or a blocker', true],
+  ['record `Not verified:` in place of a blocker', true],
+  ['record a blocker instead of `Not verified:`', false],
+  ['record `Not verified:` and a blocker', false],
+  ['record a pass instead of `Not verified:`', false],
+  ['mark it passed and record `Not verified:` instead of a blocker', false],
+  ['record `Not verified:` and a pass instead of a blocker', false],
+  ['record `Not verified:` instead of a blocker and mark the advisory check as passed', false],
+  ['record `Not verified:` instead of a blocker. Mark the advisory check as passed', false],
+];
+test('non-functional review: an advisory outage yields neither a blocker nor a pass', () => {
+  for (const [clause, accepted] of OUTAGE_CASES) expect(outage(advisory(clause)), clause).toBe(accepted);
+});
+
+const gated = (clause) => firm(clause).some((s) => requires(s, /risky change/i, /(?:is|must be) gated|must use/i,
+  /feature flag/i, /rollout guard/i, /safe default/i));
+test('non-functional review: rollout gating stays unconditional', () => {
+  expect(gated('A risky change must use a feature flag or rollout guard with a safe default.')).toBe(true);
+  for (const weak of ['can be gated', 'is optionally gated', 'is gated if feasible']) {
+    expect(gated(`A risky change ${weak} by a feature flag or rollout guard with a safe default.`), weak).toBe(false);
+  }
+});
+
+// Swap the one topic-located sentence in the whole document, keeping siblings.
+const relocate = (text, topic, sentence) => {
+  const flat = text.replace(/\s+/g, ' ');
+  const found = flat.match(topic)?.[0];
+  expect(found, `topic ${topic}`).toBeTruthy();
+  expect(flat.split(found)).toHaveLength(2);
+  const changed = flat.replace(found, `${found.match(/^\s*/)[0]}${sentence}`);
+  expect(changed).toContain(sentence);
+  return changed;
+};
+const HOST_TOPIC = /[^.]*\[Peer execution\]\([^)]*\)[^.]*\./;
+const OUTAGE_TOPIC = /[^.]*\badvisory\b[^.]*\bunreachable\b[^.]*\./i;
+
 for (const [name, source] of [['reference', nf], ['peer', peer]]) {
   test(`non-functional review: ${name} bans host install and PR code execution independently`, () => {
-    const text = source();
-    const clause = /never install\s+dependencies\s+or\s+run\s+PR code\s+on\s+the\s+host/i;
-    expect(text).toMatch(clause);
-    const swap = (to) => text.replace(clause, to);
-    expect([bansInstall(text), bansRun(text)]).toEqual([true, true]);
-    for (const equivalent of ['do not install dependencies or run PR code on the host',
-      'do not install dependencies or run PR code',
-      "don't install any dependencies or run any PR code on the host",
-      'never install dependencies and never run PR code on the host']) {
-      expect([bansInstall(swap(equivalent)), bansRun(swap(equivalent))], equivalent).toEqual([true, true]);
+    expect([bansInstall(source()), bansRun(source())]).toEqual([true, true]);
+    for (const [clause, install, run] of HOST_CASES) {
+      const doc = relocate(source(), HOST_TOPIC, `Follow [Peer execution](host-execution.md): ${clause}.`);
+      expect([bansInstall(doc), bansRun(doc)], clause).toEqual([install, run]);
     }
-    expect([bansInstall(swap('never install dependencies, but run PR code on the host')),
-      bansRun(swap('never install dependencies, but run PR code on the host'))]).toEqual([true, false]);
-    expect([bansInstall(swap('never run PR code, but install dependencies on the host')),
-      bansRun(swap('never run PR code, but install dependencies on the host'))]).toEqual([false, true]);
-    expect([bansInstall(swap('install dependencies and run PR code on the host')),
-      bansRun(swap('install dependencies and run PR code on the host'))]).toEqual([false, false]);
   });
-  test(`non-functional review: ${name} never lets an advisory outage produce a blocker`, () => {
-    const text = source();
-    const clause = /record\s+`Not verified:`\s+instead\s+of\s+(?:a\s+pass\s+or\s+)?a\s+blocker/i;
-    expect(text).toMatch(clause);
-    expect(outage(text.replace(clause, 'record a blocker instead of `Not verified:`'))).toBe(false);
-    expect(outage(text.replace(clause, 'record `Not verified:` and a blocker'))).toBe(false);
-    expect(outage(text.replace(clause, 'record a pass instead of `Not verified:`'))).toBe(false);
-    expect(outage(text.replace(clause, 'mark it passed and record `Not verified:` instead of a blocker'))).toBe(false);
-    expect(outage(text.replace(clause, 'record `Not verified:` and a pass instead of a blocker'))).toBe(false);
-    expect(outage(text.replace(clause, 'record `Not verified:` rather than a blocker'))).toBe(true);
+  test(`non-functional review: ${name} advisory outage variants in the whole document`, () => {
+    for (const [clause, accepted] of OUTAGE_CASES) {
+      expect(outage(relocate(source(), OUTAGE_TOPIC, advisory(clause))), clause).toBe(accepted);
+    }
+  });
+  test(`non-functional review: ${name} rejects a pass appended after the advisory outage rule`, () => {
+    expect(outage(source())).toBe(true);
+    expect(outage(`${source()}\nMark the advisory check as passed.`)).toBe(false);
   });
 }
 
