@@ -192,6 +192,7 @@ test('mixed-only Neon and Opus seats are gaps in single-provider presets', () =>
     'axstack-explore-codebase-neon', 'axstack-explore-codebase-neon-high',
     'axstack-advisor-neon', 'axstack-arena-judge-neon',
     'axstack-stream-driver', 'axstack-stream-driver-medium',
+    'axstack-reviewer-peer-neon',
   ]);
 });
 
@@ -369,6 +370,21 @@ test('mixed reviewer independence compares two known model families, not provide
     { id: 'axstack-reviewer-primary', name: 'P', provider: 'codex', modelClass: 'sol' },
     { id: 'axstack-reviewer-secondary', name: 'S', provider: 'codex', modelClass: 'luna' },
   ], 'codex-only').gaps).not.toContain(gap);
+});
+
+test('mixed peer pair (Neon seat + peer seat) must use two distinct model families', () => {
+  const gap = 'mixed peer pair must use two distinct model families';
+  const neon = { id: 'axstack-reviewer-peer-neon', name: 'N', provider: 'antigravity', model: 'gemini-4-neon',
+    modeId: 'full-access', thinkingOptionId: 'medium' };
+  const peer = (row) => ({ id: 'axstack-reviewer-peer', name: 'P', ...row });
+  expect(assessRoleReadiness([neon, peer({ provider: 'claude', modelClass: 'opus' })], 'mixed')).toEqual({ ready: true, gaps: [] });
+  expect(assessRoleReadiness([neon, peer({ provider: 'antigravity', model: 'gemini-4-neon', modeId: 'full-access',
+    thinkingOptionId: 'high' })], 'mixed').gaps).toEqual([gap]);
+  // A null family on the peer seat cannot prove independence.
+  expect(assessRoleReadiness([neon, peer({ provider: 'claude', model: null })], 'mixed').gaps).toContain(gap);
+  // Either seat alone is not a pair.
+  expect(assessRoleReadiness([neon], 'mixed')).toEqual({ ready: true, gaps: [] });
+  expect(assessRoleReadiness([neon], 'codex-only').gaps).toContain('mixed-only role in codex-only: axstack-reviewer-peer-neon');
 });
 
 test('readiness validates the Claude failover image of each Antigravity Claude seat', () => {
