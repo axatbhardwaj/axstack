@@ -55,18 +55,19 @@ test('review modes: resumed mixed snapshots lacking the Neon seat keep the recor
   const raw = read('skills/axstack-review/SKILL.md');
   const peer = raw.slice(raw.indexOf('- **Peer:**'), raw.indexOf('- **Authored:**')).replace(/\s+/g, ' ');
   const concepts = [/routing snapshot/i, /axstack-reviewer-peer-neon`? in `?mixed/,
-    /axstack-reviewer-primary`? in single-provider presets or `?mixed`? snapshots lacking it/i];
+    /axstack-reviewer-primary`? in single-provider presets or `?mixed`? snapshots (?:lacking|without|omitting|missing) it/i];
   checkRule(peer, (text) => requires(text, ...concepts),
-    'Use the routing snapshot: axstack-reviewer-peer-neon in mixed, or axstack-reviewer-primary in single-provider presets or mixed snapshots lacking it.',
-    [[/lacking it/i, 'containing it'], [/presets or `?mixed`? snapshots/i, 'presets, never mixed snapshots']], concepts);
+    'Use the routing snapshot: axstack-reviewer-peer-neon in mixed, or axstack-reviewer-primary in single-provider presets or mixed snapshots without it.',
+    [[/(?:lacking|without|omitting|missing) it/i, 'containing it'], [/presets or `?mixed`? snapshots/i, 'presets, never mixed snapshots']], concepts);
 });
 
 test('review modes: corroborating teams use their own independence rules, not the Codex-plus-Claude floor', () => {
   const routing = read('skills/axstack/references/routing.md');
-  const concepts = [/peer first-pass reviewers/i, /remain required/i, /configured independence/i, /instead of that floor/i];
+  const concepts = [/peer first-pass reviewers/i, /remain required/i, /configured independence/i,
+    /(?:instead of|in place of|rather than) that floor/i];
   checkRule(routing, (text) => requires(text, ...concepts),
-    'Peer first-pass reviewers and the other corroborating teams remain required under their configured independence rules instead of that floor.',
-    [[/instead of that floor/i, 'in addition to that floor'], [/configured independence/i, 'Codex and Claude']], concepts);
+    'Peer first-pass reviewers and the other corroborating teams remain required under their configured independence rules in place of that floor.',
+    [[/(?:instead of|in place of|rather than) that floor/i, 'in addition to that floor'], [/configured independence/i, 'Codex and Claude']], concepts);
   // The residual floor itself stays in force; keep its semicolon-linked hold with the minimum.
   expect(sentences(routing.replace(/;\s*(?=otherwise\b)/gi, ', ')).some((text) => requires(text, /every other mixed fan-out/i, /at least one Codex and one Claude/i,
     /otherwise hold/i))).toBe(true);
@@ -82,7 +83,7 @@ test('review modes: roster binds the peer pair to its preset', () => {
   checkRule(roster, (text) => requires(text, ...mixed),
     'In mixed, the cross-family pair is axstack-reviewer-peer-neon followed by axstack-reviewer-peer.',
     [[/the cross-family pair is `?axstack-reviewer-peer-neon/i, 'the cross-family pair is axstack-reviewer-primary']], mixed);
-  expect(roster).toMatch(/in `?mixed`?, the cross-family pair is `?axstack-reviewer-peer-neon[^.]*resumed run whose recorded snapshot lacks[^.]*keeps its recorded pair without re-resolving/i);
+  expect(roster).toMatch(/in `?mixed`?, the cross-family pair is `?axstack-reviewer-peer-neon[^.]*resumed run whose recorded snapshot (?:lacks|omits|is missing)[^.]*keeps its recorded pair without re-resolving/i);
 });
 
 test('review modes: mixed cross-family peer independence requires isolated sessions', () => {
