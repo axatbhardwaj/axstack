@@ -69,6 +69,8 @@ Example: bun dispatch-plan.js --role axstack-author --roles roles.json --capabil
                 Optional expectedBranch/expectedBaseCommit pin checkoutHead in any strategy.
                 Optional expectedOriginCoordinatorId (non-empty) is required with --recommendation
                 (a stream-placement plan) and must equal the plan's intake.coordinatorThreadId.
+                With --recommendation, expectedWorktreePath/expectedRepoRoot are remote paths:
+                verification classifies them (malformed fails remote-path; null or omitted is unknown).
 --pool          failover: admit one quota-only hop from an Antigravity Claude seat (failover
                 "claude") to claudeAgent at the same model and effort. Requires --attempt-record,
                 --exhaustion, --at and --dispatch-key and --kind task (launch: failover-task-only).
@@ -151,8 +153,9 @@ clientRequestId, expectedThreadId and expectedFirstRunId; the context's environm
 title, stream key and origin Coordinator must equal the plan's. When expectedEnvironmentId is
 not the plan's originEnvironmentId, paths are remote: every supplied path (expectedWorktreePath,
 expectedRepoRoot, thread.worktreePath, projectWorkspaceRoot, checkoutHead.worktreePath), in any
-strategy, must be canonical absolute (non-empty; no NUL or control character, relative, ., ..,
-// or trailing /) or remote-path fails; an omitted one stays unknown.
+strategy, must be canonical absolute (non-empty; no NUL, C0, DEL or C1 control character,
+relative, ., .., // or trailing /) or remote-path fails; an omitted or null one stays unknown,
+except a root strategy's native null thread.worktreePath.
 After trailing checkpoint items, the last first-run item must be a completed assistant_message
 with sourceThreadId expectedThreadId, visibility "local" and createdBy "agent" (and any
 senderThreadId equal to expectedThreadId): a missing field is unknown, a conflicting one fails.
@@ -443,11 +446,18 @@ function launchContext(path, placement) {
   const strategy = lc.expectedWorkspaceStrategy;
   const required = typeof strategy === 'string' && Object.hasOwn(WORKSPACE_FIELDS, strategy) ? WORKSPACE_FIELDS[strategy]
     : invalid('expectedWorkspaceStrategy must be worktree, existing_worktree or root');
-  for (const field of [...LAUNCH_CONTEXT_FIELDS, ...required]) if (!nonempty(lc[field])) invalid(`requires ${field}`);
+  // A stream-placement context's paths are remote: verifyLaunch classifies them (malformed fails
+  // remote-path, null or omitted is unknown) instead of this local shape check.
+  const remotePaths = placement ? ['expectedWorktreePath', 'expectedRepoRoot'] : [];
+  for (const field of [...LAUNCH_CONTEXT_FIELDS, ...required]) {
+    if (!remotePaths.includes(field) && !nonempty(lc[field])) invalid(`requires ${field}`);
+  }
   if (placement && !nonempty(lc.expectedOriginCoordinatorId)) invalid('requires expectedOriginCoordinatorId with --recommendation');
   for (const field of ['expectedWorktreePath', 'expectedRepoRoot', 'expectedBranch', 'expectedBaseRef', 'expectedBaseCommit',
     'expectedOriginCoordinatorId']) {
-    if (lc[field] !== undefined && !nonempty(lc[field])) invalid(`${field} must be a non-empty string`);
+    if (!remotePaths.includes(field) && lc[field] !== undefined && !nonempty(lc[field])) {
+      invalid(`${field} must be a non-empty string`);
+    }
   }
   if (lc.expectedBaseCommit !== undefined && !/^[0-9a-f]{40}$/.test(lc.expectedBaseCommit)) invalid('expectedBaseCommit must be 40 hex');
   if (lc.expectedWorkspaceStrategy === 'worktree' && lc.expectedBranch === lc.expectedBaseRef) {
@@ -462,11 +472,11 @@ const realpath = (path) => {
 };
 // PLC-3: a remote host's path is never resolved here; a present path must be canonical absolute
 // (no relative, ., .., // or trailing /) and resolves to itself, else false (a fail, never unknown).
-// An empty string, NUL or other control character is present and malformed; only null/undefined is omitted.
+// An empty string, NUL or other C0/DEL/C1 control character is present and malformed; only null/undefined is omitted.
 const lexical = (path) => {
   if (path == null) return null;
   return typeof path === 'string' && path.startsWith('/')
-    && [...path].every((c) => c.charCodeAt(0) > 31 && c.charCodeAt(0) !== 127)
+    && [...path].every((c) => c.charCodeAt(0) > 31 && !(c.charCodeAt(0) >= 127 && c.charCodeAt(0) <= 159))
     && (path === '/' || path.slice(1).split('/').every((s) => s !== '' && s !== '.' && s !== '..')) ? path : false;
 };
 // Observed path evidence is unknown unless the observed and expected paths all resolve.
@@ -562,25 +572,30 @@ function verifyLaunch(reads, lc, provider, model, options, fleet) {
     terms.push({ code: 'remote-path', state: malformed.length ? 'fail' : 'pass', evidence: { malformed } });
   }
   const resolve = remote ? lexical : realpath;
+  // Remote path evidence: null is missing like omitted (unknown); a root thread's native null stays below.
+  const evidence = (path) => (remote && path === null ? undefined : path);
   const strategy = lc.expectedWorkspaceStrategy;
+  const threadPath = evidence(t.worktreePath);
+  const projectPath = evidence(r.projectWorkspaceRoot);
   const vcp = resolve(strategy === 'root' ? lc.expectedRepoRoot : lc.expectedWorktreePath);
-  const checkout = resolve(t.worktreePath);
+  const checkout = resolve(threadPath);
   const repoRoot = strategy === 'worktree' ? resolve(lc.expectedRepoRoot) : null;
-  const projectRoot = resolve(r.projectWorkspaceRoot);
+  const projectRoot = resolve(projectPath);
   check('workspace', strategy === 'root'
     ? [[t.worktreePath === null, t.worktreePath],
-      [samePath(projectRoot, vcp), pathSeen(r.projectWorkspaceRoot, projectRoot, vcp)]]
+      [samePath(projectRoot, vcp), pathSeen(projectPath, projectRoot, vcp)]]
     : strategy === 'worktree'
       ? [[samePath(checkout, vcp) && typeof repoRoot === 'string' && checkout !== repoRoot,
-        pathSeen(t.worktreePath, checkout, vcp, repoRoot)], [t.branch === lc.expectedBranch, t.branch]]
-      : [[samePath(checkout, vcp), pathSeen(t.worktreePath, checkout, vcp)]],
+        pathSeen(threadPath, checkout, vcp, repoRoot)], [t.branch === lc.expectedBranch, t.branch]]
+      : [[samePath(checkout, vcp), pathSeen(threadPath, checkout, vcp)]],
   { strategy, verifiedCheckoutPath: vcp, worktreePath: t.worktreePath, branch: t.branch,
     projectWorkspaceRoot: r.projectWorkspaceRoot });
   if (strategy === 'worktree' || lc.expectedBranch !== undefined || lc.expectedBaseCommit !== undefined) {
     const head = r.checkoutHead ?? {};
-    const headPath = resolve(head.worktreePath);
+    const headObserved = evidence(head.worktreePath);
+    const headPath = resolve(headObserved);
     check('checkout-head', [[head.environmentId === lc.expectedEnvironmentId, head.environmentId],
-      [samePath(headPath, vcp), pathSeen(head.worktreePath, headPath, vcp)],
+      [samePath(headPath, vcp), pathSeen(headObserved, headPath, vcp)],
       [typeof head.symbolicBranch === 'string' && head.symbolicBranch.length > 0, head.symbolicBranch],
       ...(lc.expectedBranch === undefined ? [] : [[head.symbolicBranch === lc.expectedBranch, head.symbolicBranch]]),
       ...(lc.expectedBaseCommit === undefined ? [] : [[head.headSha === lc.expectedBaseCommit, head.headSha]])],
