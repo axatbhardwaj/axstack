@@ -1797,6 +1797,7 @@ test('A3 accept needs the matching thread, key and claim checkout; success moves
   hold(x.sc('check', ...ID, '--owner', DRV, '--checkout-path', x.dir), 'actor');
   hold(x.sc('release', ...ID, '--owner-thread-id', DRV, '--drop-branch', 'feat/a2'), 'actor');
   hold(x.sc('transfer', ...ID, '--owner-thread-id', DRV, '--to-thread-id', 'driver-3', '--transfer-key', 'x2', '--confirm-no-live-writer'), 'actor');
+  ok(exp2('--branches', 'main'));
   ok(x.sc('check', ...ID, '--owner', D2, '--checkout-path', x.dir));
 });
 
