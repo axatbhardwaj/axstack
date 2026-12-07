@@ -2,6 +2,7 @@ import { afterAll, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import * as fsLock from '../../skills/axstack/scripts/fs-lock.js';
 import { main as envelopeMain } from '../../skills/axstack/scripts/envelope.js';
+import { scopeConflict } from '../../skills/axstack/scripts/scope-conflict.js';
 
 const scripts = `${import.meta.dir}/../../skills/axstack/scripts`;
 const helper = `${scripts}/envelope.js`;
@@ -1973,4 +1974,115 @@ test('STR-3: restart-safe legacy migration admits only importLegacy upserts unti
   expect(sapply(s, OWNER, { type: 'migration-complete' }).out.noop).toBe(true);
   heldAs(sapply(s, OWNER, upsert('gamma', { ...BETA, specRef: 'g', driverThreadId: 'driver-3', checkoutPath: '/w/g', paths: ['g'], branches: ['g'] },
     { importLegacy: true })), 'event');
+});
+
+test('STR-2: cross-host conflict parity with scope-claim over the shared fixture', () => {
+  const { cases } = JSON.parse(readFileSync(`${import.meta.dir}/fixtures/scope-conflict-parity.json`, 'utf8'));
+  const side = (x) => ({ environmentId: 'env-a', checkouts: [], prs: [], branches: [], issues: [], repoWide: false, paths: [], sharedPaths: [],
+    watching: false, ...x });
+  const asEntry = (x, n) => {
+    const v = side(x);
+    return { specRef: `docs/specs/${n}.md@1`, driverThreadId: `driver-${n}`, environmentId: v.environmentId, checkoutPath: v.checkouts[0] ?? `/w/${n}`,
+      authorCheckoutPaths: v.checkouts.slice(1), prs: v.prs, branches: v.branches, issues: v.issues, repoWide: v.repoWide, paths: v.paths,
+      sharedPaths: v.sharedPaths, status: v.watching ? 'watching' : 'running',
+      claim: { claimId: `claim-${n}`, generation: 1, state: v.watching ? 'watching' : 'active' } };
+  };
+  expect(cases.length).toBeGreaterThan(10);
+  for (const c of cases) {
+    // scope-claim.js compares claims through scopeConflict on this same side shape.
+    const left = { ...side(c.left), checkouts: side(c.left).checkouts.length ? side(c.left).checkouts : ['/w/left'] };
+    const right = { ...side(c.right), checkouts: side(c.right).checkouts.length ? side(c.right).checkouts : ['/w/right'] };
+    expect(scopeConflict(left, right)?.reason ?? null, c.name).toBe(c.reason);
+    const s = coord();
+    ok(sapply(s, OWNER, upsert('left', asEntry(c.left, 'left'))));
+    const r = sapply(s, OWNER, upsert('right', asEntry(c.right, 'right')));
+    if (c.reason === null) ok(r);
+    else {
+      heldAs(r, 'stream-conflict');
+      expect(r.out.terms.at(-1).evidence, c.name).toContain(c.reason);
+    }
+  }
+  // Other repositories and settled streams never conflict; repository ids compare canonically.
+  const s = coord();
+  ok(sapply(s, OWNER, upsert('alpha')));
+  ok(sapply(s, OWNER, upsert('beta', { ...BETA, paths: ['src/alpha'], repositoryId: 'acme/other' })));
+  heldAs(sapply(s, OWNER, upsert('gamma', { ...BETA, specRef: 'g', driverThreadId: 'driver-3', checkoutPath: '/w/g', branches: ['g'],
+    paths: ['src/alpha/x'], repositoryId: 'github.com/acme/widget.git' })), 'stream-conflict');
+});
+
+test('STR-2: the top-level policy event validates and an explicit null clears it from disk', () => {
+  const s = coord();
+  heldAs(sapply(s, OWNER, { type: 'policy', policy: { ...POLICY, namedReviewer: 'org/team' } }), 'event');
+  ok(sapply(s, OWNER, { type: 'policy', policy: POLICY }));
+  expect(readStreams(s).policy).toEqual(POLICY);
+  ok(sapply(s, OWNER, { type: 'policy', policy: null }));
+  expect(Object.keys(readStreams(s))).not.toContain('policy');
+  heldAs(sapply(s, OWNER, { type: 'bogus' }), 'event');
+  expect(run('streams-apply', ...s.rt, '--expected-sha256', digest(streamsPath(s)), '--event', '{"type":"policy","policy":null}').code).toBe(1);
+});
+
+// ---- STR-5: stream-health ---------------------------------------------------------------------
+function health(role, thread, { prRounds, streamStatus, extra = {} } = {}) {
+  const args = ['stream-health', '--role', role, '--thread-read', JSON.stringify({ thread: { threadId: 't', ...thread }, ...extra })];
+  if (prRounds !== undefined) args.push('--pr-rounds', String(prRounds));
+  if (streamStatus !== undefined) args.push('--stream-status', streamStatus);
+  return run(...args);
+}
+const statuses = (r) => Object.fromEntries(r.out.terms.map((t) => [t.id, t.status]));
+
+test('STR-5: stream-health evaluates driver ceilings with pass under, fail at and unknown when inputs are missing', () => {
+  const calm = health('driver', { runCount: 99, itemCount: 1499 }, { prRounds: 1, streamStatus: 'running' });
+  expect(calm.code, JSON.stringify(calm.out)).toBe(0);
+  expect(statuses(calm)).toEqual({ 'intake-closed': 'pass', 'driver-rotation-due': 'pass', 'coordinator-rotation-due': 'n/a' });
+  expect(calm.out.counts).toEqual({ pass: 2, fail: 0, unknown: 0, 'n/a': 1 });
+  const cases = [
+    [{ runCount: 100, itemCount: 1 }, { prRounds: 0, streamStatus: 'running' }, 'fail', 'pass'],
+    [{ runCount: 1, itemCount: 1500 }, { prRounds: 0, streamStatus: 'running' }, 'fail', 'pass'],
+    [{ runCount: 1, itemCount: 1 }, { prRounds: 0, streamStatus: 'watching' }, 'fail', 'pass'],
+    [{ runCount: 120, itemCount: 1 }, { prRounds: 0, streamStatus: 'running' }, 'fail', 'fail'],
+    [{ runCount: 1, itemCount: 1 }, { prRounds: 2, streamStatus: 'running' }, 'pass', 'fail'],
+    [{ runCount: 1, itemCount: 1 }, { prRounds: 0 }, 'unknown', 'pass'],
+    [{ runCount: 1, itemCount: 1 }, { streamStatus: 'running' }, 'pass', 'unknown'],
+    [{ runCount: 130, itemCount: 1 }, {}, 'fail', 'fail'],
+    [{ itemCount: 1 }, { prRounds: 0, streamStatus: 'running' }, 'unknown', 'unknown'],
+    [{ runCount: 1 }, { prRounds: 0, streamStatus: 'running' }, 'unknown', 'pass'],
+    [{ runCount: '150', itemCount: 1 }, { prRounds: 0, streamStatus: 'running' }, 'unknown', 'unknown'],
+  ];
+  for (const [thread, opts, intake, rotation] of cases) {
+    const r = health('driver', thread, opts);
+    expect(r.code, JSON.stringify([thread, opts])).toBe(2);
+    expect(statuses(r), JSON.stringify([thread, opts])).toEqual({ 'intake-closed': intake, 'driver-rotation-due': rotation, 'coordinator-rotation-due': 'n/a' });
+  }
+  const paged = health('driver', { runCount: 1 }, { prRounds: 0, streamStatus: 'running', extra: { hasMore: true, items: [] } });
+  expect(statuses(paged)['intake-closed']).toBe('unknown');
+});
+
+test('STR-5: stream-health evaluates the coordinator ceiling and validates every flag', () => {
+  expect(statuses(health('coordinator', { runCount: 199, itemCount: 2499 }))).toEqual({ 'intake-closed': 'n/a', 'driver-rotation-due': 'n/a',
+    'coordinator-rotation-due': 'pass' });
+  expect(health('coordinator', { runCount: 199, itemCount: 2499 }).code).toBe(0);
+  for (const [thread, want] of [[{ runCount: 200, itemCount: 1 }, 'fail'], [{ runCount: 1, itemCount: 2500 }, 'fail'],
+    [{ runCount: 1 }, 'unknown'], [{ runCount: 250 }, 'fail'], [{ runCount: -1, itemCount: 1 }, 'unknown']]) {
+    const r = health('coordinator', thread);
+    expect([r.code, statuses(r)['coordinator-rotation-due']], JSON.stringify(thread)).toEqual([2, want]);
+  }
+  for (const args of [['--role', 'author', '--thread-read', '{}'], ['--role', 'driver'], ['--role', 'driver', '--thread-read', '{'],
+    ['--role', 'driver', '--thread-read', '[]'], ['--role', 'driver', '--thread-read', '{}', '--pr-rounds', '-1'],
+    ['--role', 'driver', '--thread-read', '{}', '--pr-rounds', '1.5'], ['--role', 'driver', '--thread-read', '{}', '--pr-rounds', '01'],
+    ['--role', 'driver', '--thread-read', '{}', '--stream-status', 'busy'], ['--role', 'coordinator', '--thread-read', '{}', '--pr-rounds', '1'],
+    ['--role', 'coordinator', '--thread-read', '{}', '--stream-status', 'running'], ['--role', 'driver', '--thread-read', '{}', '--bogus', '1']]) {
+    expect(run('stream-health', ...args).code, args.join(' ')).toBe(1);
+  }
+});
+
+test('STR-2: non-string and non-primitive event fields hold as terms, never crash', () => {
+  const s = coord();
+  ok(sapply(s, OWNER, upsert('alpha')));
+  const hostile = { toString: null };
+  for (const event of [{ type: 'remove', streamKey: hostile }, { type: 'close-intake', streamKey: hostile }, { type: 'upsert', streamKey: 7, entry: entry() },
+    prepare(hostile, 'k1'), prepare('driver-5', 5), { ...rotateDriver(D1, 'driver-5', 'k1'), streamKey: hostile },
+    { type: 'rotate-offer', toThreadId: hostile, rotationKey: 'c1' }, { type: 'rotate-accept', rotationKey: 1 }, { type: hostile }, { type: 'init', environmentId: ENV }]) {
+    heldAs(sapply(s, OWNER, event), 'event');
+  }
+  heldAs(sapply(s, OWNER, { ...cancelRotation('driver-5', 'k1', 1), nonAcceptanceEvidence: hostile }), 'event');
 });
