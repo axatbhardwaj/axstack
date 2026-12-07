@@ -23,8 +23,8 @@ Engineering authors and code reviewers cannot acquire this artifact authority.
   for authorized standalone maintenance. Other roles never acquire merge authority.
 - Single-provider presets keep `axstack-reviewer-primary` and `axstack-reviewer-peer` as the ordered
   peer pair. In `mixed`, the cross-family pair is `axstack-reviewer-peer-neon` (Neon medium)
-  followed by `axstack-reviewer-peer` (Opus medium); `axstack-reviewer-primary` (`codex/sol` high)
-  stays the authored reviewer for `claude/opus` candidates. First peer review uses both. Peer follow-up uses one reviewer under
+  followed by `axstack-reviewer-peer` (Opus medium); a resumed run whose recorded snapshot lacks
+  the Neon seat keeps its recorded pair without re-resolving. First peer review uses both. Peer follow-up uses one reviewer under
   [Peer mode](../../axstack-review/SKILL.md#peer-mode-colleague-pr); authored review uses this table:
 
   | Preset | Author class | Reviewer (class/effort) |
