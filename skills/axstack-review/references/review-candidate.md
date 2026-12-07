@@ -126,6 +126,10 @@ This section applies to peer and authored PR modes.
    against [Test value](../../axstack/references/test-value.md). For removed tests,
    inspect the named keepers. Removing a test without a named keeper or
    vacuity/obsolescence evidence is a finding. Peer mode remains report-only.
+   Prose-contract review verifies the test's declared removal, inversion, and
+   paraphrase controls rather than unbounded synonym fuzzing; re-review rounds
+   verify fixed findings without inventing fresh adversarial mutation probes on
+   unchanged semantics.
 
    The authored reviewer checks the `Revert` line against the diff.
    Follow [Revert line](../../axstack/references/candidate-publication.md#revert-line)
