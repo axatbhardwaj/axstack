@@ -149,8 +149,10 @@ the saved native reads.launchReceipt {submittedClientRequestId (the t3_thread_la
 clientRequestId), threadId, firstRunId (returned thread and run)} equal to the plan's
 clientRequestId, expectedThreadId and expectedFirstRunId; the context's environment, project,
 title, stream key and origin Coordinator must equal the plan's. When expectedEnvironmentId is
-not the plan's originEnvironmentId, paths are remote: a present path must be canonical absolute
-(no relative, ., .., // or trailing /) or it fails; an omitted one stays unknown.
+not the plan's originEnvironmentId, paths are remote: every supplied path (expectedWorktreePath,
+expectedRepoRoot, thread.worktreePath, projectWorkspaceRoot, checkoutHead.worktreePath), in any
+strategy, must be canonical absolute (non-empty; no NUL or control character, relative, ., ..,
+// or trailing /) or remote-path fails; an omitted one stays unknown.
 After trailing checkpoint items, the last first-run item must be a completed assistant_message
 with sourceThreadId expectedThreadId, visibility "local" and createdBy "agent" (and any
 senderThreadId equal to expectedThreadId): a missing field is unknown, a conflicting one fails.
@@ -261,7 +263,7 @@ function argumentsFrom(args) {
 }
 
 // TIR-1 (2) and TIR-2 caller tiers; omitted --caller leaves non-Stream-Driver plans unchanged.
-function tierGap(args) {
+function tierGap(args, readRecommendation) {
   const { '--caller': caller, '--kind': kind, '--role': role } = args;
   // TIR-2: a coordinator failover request takes the failover-specific hold before any generic seat gate.
   if (caller === 'coordinator' && (args['--pool'] || args['--failover-receipt'])) {
@@ -274,7 +276,7 @@ function tierGap(args) {
   // PLC-2: only a Coordinator Stream Driver launch binds a stream-placement intake plan. Failover
   // requests keep their own fleet-input holds, so their recommendation is not read here.
   const failover = Boolean(args['--pool'] || args['--failover-receipt']);
-  const saved = args['--recommendation'] && !failover ? readJSON(args['--recommendation']) : null;
+  const saved = readRecommendation && !failover ? readRecommendation().value : null;
   const placement = saved?.kind === 'intake-plan' && saved?.purpose === 'stream-placement';
   if (isStreamDriver(role)) {
     if (kind === 'task') return 'tier-launch-only';
@@ -288,7 +290,7 @@ function tierGap(args) {
     return 'tier-stream-placement';
   }
   if (caller === 'driver' && kind === 'launch' && !(args['--recommendation']
-    ? (saved ?? readJSON(args['--recommendation']))?.kind === 'intake-plan' : role === 'axstack-author')) return 'tier-driver-launch';
+    ? (saved ?? readRecommendation().value)?.kind === 'intake-plan' : role === 'axstack-author')) return 'tier-driver-launch';
   return null;
 }
 
@@ -328,6 +330,20 @@ function antigravityCatalogGap(catalog, model) {
   }
   return canRunChildTask === false || (constraints !== undefined && !noConstraints)
     || (runtimeModes !== undefined && !fullAccess) ? 'Antigravity denies full-access child tasks' : null;
+}
+
+// PLC-2: one read of --recommendation; the tier gate and the binder share this snapshot.
+function recommendationSnapshot(path) {
+  let snapshot;
+  return () => {
+    if (!snapshot) {
+      try {
+        const text = readFileSync(path, 'utf8');
+        snapshot = { text, value: JSON.parse(text) };
+      } catch (error) { throw new Error(`${error.message}; pass a readable, valid JSON file: ${path}`); }
+    }
+    return snapshot;
+  };
 }
 
 function readJSON(path) {
@@ -446,9 +462,11 @@ const realpath = (path) => {
 };
 // PLC-3: a remote host's path is never resolved here; a present path must be canonical absolute
 // (no relative, ., .., // or trailing /) and resolves to itself, else false (a fail, never unknown).
+// An empty string, NUL or other control character is present and malformed; only null/undefined is omitted.
 const lexical = (path) => {
-  if (path == null || path === '') return null;
+  if (path == null) return null;
   return typeof path === 'string' && path.startsWith('/')
+    && [...path].every((c) => c.charCodeAt(0) > 31 && c.charCodeAt(0) !== 127)
     && (path === '/' || path.slice(1).split('/').every((s) => s !== '' && s !== '.' && s !== '..')) ? path : false;
 };
 // Observed path evidence is unknown unless the observed and expected paths all resolve.
@@ -534,7 +552,16 @@ function verifyLaunch(reads, lc, provider, model, options, fleet) {
     { expected: { submittedClientRequestId: fleet.launch.clientRequestId, threadId: lc.expectedThreadId,
       firstRunId: lc.expectedFirstRunId }, observed: receipt ?? null });
   }
-  const resolve = fleet && lc.expectedEnvironmentId !== fleet.originEnvironmentId ? lexical : realpath;
+  const remote = Boolean(fleet) && lc.expectedEnvironmentId !== fleet.originEnvironmentId;
+  if (remote) {
+    // Every supplied remote path is checked, whatever the strategy compares below.
+    const supplied = { expectedWorktreePath: lc.expectedWorktreePath, expectedRepoRoot: lc.expectedRepoRoot,
+      'thread.worktreePath': t.worktreePath, projectWorkspaceRoot: r.projectWorkspaceRoot,
+      'checkoutHead.worktreePath': r.checkoutHead?.worktreePath };
+    const malformed = Object.entries(supplied).filter(([, path]) => lexical(path) === false).map(([field]) => field);
+    terms.push({ code: 'remote-path', state: malformed.length ? 'fail' : 'pass', evidence: { malformed } });
+  }
+  const resolve = remote ? lexical : realpath;
   const strategy = lc.expectedWorkspaceStrategy;
   const vcp = resolve(strategy === 'root' ? lc.expectedRepoRoot : lc.expectedWorktreePath);
   const checkout = resolve(t.worktreePath);
@@ -1165,7 +1192,8 @@ function plan(argv, io) {
     io.stdout(`${JSON.stringify({ inputs, reportPath: args['--out'],
       omittedPayloadFields: Object.keys(result).length, omittedMismatches: result.mismatches?.length ?? 0 })}\n`);
   };
-  const tier = tierGap(args);
+  const readRecommendation = args['--recommendation'] ? recommendationSnapshot(args['--recommendation']) : null;
+  const tier = tierGap(args, readRecommendation);
   if (tier) hold(tier);
   const failover = Boolean(args['--pool'] || args['--failover-receipt']);
   if (failover && args['--kind'] !== 'task') hold('failover-task-only');
@@ -1214,8 +1242,7 @@ function plan(argv, io) {
   let fleet;
   if (args['--recommendation']) {
     if (!/^\d+$/.test(args['--now'])) throw new Error('evaluation-time');
-    const recommendationJSON = readFileSync(args['--recommendation'], 'utf8');
-    const recommendation = JSON.parse(recommendationJSON);
+    const { text: recommendationJSON, value: recommendation } = readRecommendation();
     const binder = recommendation?.kind === 'intake-plan' ? bindIntakePlan : bindFleet;
     fleet = binder(readJSON(args['--fleet-input']), recommendation,
       args['--config-digest'], Number(args['--now']), readFileSync(args['--capabilities'], 'utf8'),
