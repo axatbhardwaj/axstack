@@ -67,8 +67,8 @@ const expected = {
   mixed: [
     c('astra', 'high'),
     a('fable', 'high'),
-    a('sonnet', 'high'), a('opus', 'high'),
-    c('sol', 'high'), a('opus', 'high'), a('opus', 'medium'),
+    a('sonnet', 'high'), a('opus', 'medium'),
+    c('sol', 'high'), a('opus', 'medium'), a('opus', 'medium'),
     a('sonnet', 'high'),
     a('sonnet', 'low'), g('sonnet', 'high'),
     g('sonnet', 'high'), c('sol', 'high'), g('sonnet', 'high'), c('sol', 'high'),
@@ -256,13 +256,14 @@ test('presets: codex-only Sol author runs at xhigh and primary reviewer runs at 
   expect(byId['axstack-reviewer-primary'].thinkingOptionId).toBe('high');
 });
 
-test('presets: mixed ordinary author is the exact Opus 5.5 high pin reviewed by Sol high', () => {
+test('presets: mixed ordinary author is the exact Opus 5.5 medium pin reviewed by Sol high', () => {
   const roles = readJson('profiles/presets/mixed.json').roles;
   const byId = Object.fromEntries(roles.map((role) => [role.id, role]));
   const opus = { provider: 'claude', modeId: 'bypassPermissions', modelClass: 'opus',
-    model: 'claude-opus-5-5', thinkingOptionId: 'high' };
-  for (const id of ['axstack-author', 'axstack-planner-opus', 'axstack-arena-candidate-opus']) {
-    expect(byId[id], id).toMatchObject(opus);
+    model: 'claude-opus-5-5' };
+  expect(byId['axstack-author'], 'axstack-author').toMatchObject({ ...opus, thinkingOptionId: 'medium' });
+  for (const id of ['axstack-planner-opus', 'axstack-arena-candidate-opus']) {
+    expect(byId[id], id).toMatchObject({ ...opus, thinkingOptionId: 'high' });
   }
   expect(byId['axstack-reviewer-primary']).toMatchObject({ provider: 'codex', modelClass: 'sol', thinkingOptionId: 'high' });
   expect(assessRoleReadiness(roles, 'mixed')).toEqual({ ready: true, gaps: [] });
