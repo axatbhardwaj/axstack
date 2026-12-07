@@ -135,7 +135,10 @@ function lineageProblem(d) {
   };
   for (const [k, e] of Object.entries(d.streams)) {
     const h = e.rotationHistory;
-    if (h.some((r, i) => r.fromThreadId === r.toThreadId || (i > 0 && h[i - 1].toThreadId !== r.fromThreadId))) return `stream ${k}: rotationHistory is not a chain`;
+    const chain = h.length ? [h[0].fromThreadId, ...h.map((r) => r.toThreadId)] : [];
+    if (h.some((r, i) => i > 0 && h[i - 1].toThreadId !== r.fromThreadId) || new Set(chain).size !== chain.length) {
+      return `stream ${k}: rotationHistory is not a chain of distinct threads`;
+    }
     if (h.length && e.driverThreadId !== h.at(-1).toThreadId) return `stream ${k}: driverThreadId is not the last rotation target`;
     if (e.rotation < h.length) return `stream ${k}: rotation is below its rotationHistory`;
     const lineage = [...h.flatMap((r) => [r.fromThreadId, r.toThreadId]), e.driverThreadId].filter(Boolean);
@@ -250,6 +253,9 @@ function upsert(doc, event, { legacy }) {
     // Resolved placement stays, so a status change never frees a bound checkout for another stream.
     const moved = PLACEMENT.find((k) => prev[k] !== null && next[k] !== prev[k]);
     need(!moved, 'placement-immutable', `${key} ${moved} is already resolved to ${prev[moved]}`);
+    // A pending Driver rotation's launch key and transfer receipt name this claim and generation; keep them valid.
+    need(prev.pendingSuccessor === null || (next.claim?.claimId === prev.claim?.claimId && next.claim?.generation === prev.claim?.generation),
+      'rotation-pending', `${key} claim identity and generation are frozen while ${prev.pendingSuccessor?.threadId} is pending`);
   }
   if (next.driverThreadId !== null && next.driverThreadId !== prev?.driverThreadId) {
     need(!usedDriverIds(doc).has(next.driverThreadId), 'driver-reused', `${next.driverThreadId} already drove or was reserved for a stream`);
