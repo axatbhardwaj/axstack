@@ -95,15 +95,19 @@ This section applies to peer and authored PR modes.
 3. **Inspect all six angles.** In the first peer review each reviewer covers every angle;
    in authored mode the one reviewer covers all six angles. Peer follow-ups use
    only the bounded checks in Peer mode instead of this full inspection:
-   1. Security and trust boundaries.
+   1. Security and trust boundaries, including supply-chain checks when a
+      manifest or lockfile changes a dependency.
    2. Correctness, failures, and edge cases. When a diff touches concurrency,
       locks, queues, caches, shared state, or async workflows, check liveness
       (progress to completion), deadlock freedom (cycle-free waits),
       linearizability (atomic read-your-writes visibility), and graceful
-      degradation under dependency failure.
+      degradation under dependency failure. Check accidental scaling and cost
+      regressions even without a performance claim.
    3. Integration and regressions: load [Blast radius](../../axstack/references/blast-radius.md),
       find what the change breaks beyond the diff, and grade the one fact it
       is safe because of on the evidence ladder; below "ran it" is unproven.
+      Check observability and rollout safety only when the diff changes a
+      failure path, migration, stateful rollout or user-facing behavior.
    4. Requirements, acceptance, and user behavior.
    5. Architecture and solution design, including SOLID and credible simpler
       alternatives. Only when the scope identity carries a sketch, compare
@@ -113,6 +117,9 @@ This section applies to peer and authored PR modes.
    6. Simplicity and maintainability: KISS, YAGNI, and cyclomatic complexity
       where measurement is useful. Never invent a metric or demand an
       abstraction merely to satisfy a principle.
+
+   For each check triggered under angles 1-3, load
+   [Non-functional checks](../../axstack/references/non-functional-checks.md).
 
    Before claiming a test is missing from CI inspect the complete file and actual CI step result.
    Under the existing angles, check added, changed, and removed test hunks
