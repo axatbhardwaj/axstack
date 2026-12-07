@@ -79,7 +79,9 @@ Downgraded notes never re-block unless the delta changes them or there is seriou
 First review dispatches `axstack-reviewer-peer-neon` in `mixed` or
 `axstack-reviewer-primary` in single-provider presets, plus `axstack-reviewer-peer`,
 on the full diff and all six angles, independently with the identical brief
-and an isolated first pass. Never dispatch diligence in peer mode.
+and an isolated first pass. A resumed mixed run whose recorded snapshot lacks `axstack-reviewer-peer-neon`
+keeps its recorded `axstack-reviewer-primary`/`axstack-reviewer-peer` pair without re-resolving.
+Never dispatch diligence in peer mode.
 Follow-up uses one reviewer (`axstack-reviewer-peer-neon` in `mixed`,
 `axstack-reviewer-primary` in single-provider presets) to mark each prior
 blocker fixed or open, read the author's replies and PR comments, and inspect
