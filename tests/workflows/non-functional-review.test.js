@@ -22,14 +22,23 @@ const lens = (n) => () => item(codebase(), 'six adapted lenses:', n);
 // Declared instruction checks only; they do not prove live reviewer compliance.
 // Each rule fails on removal or inversion and survives an equivalent rewording.
 // A qualifier that carves an exception or a condition out of a rule weakens it.
-const hedged = /\b(?:except|unless|but|(?:if|when|where|as) (?:feasible|possible|practical|convenient))\b/i;
+// Exceptions and discretionary conditions; "but" also hedges a whole rule sentence.
+const EXCEPTION = new RegExp(String.raw`\b(?:except|unless|other than|save for`
+  + String.raw`|(?:if|when|where|as) (?:feasible|possible|practical|convenient)`
+  + String.raw`|(?:at|to) (?:the )?\w+(?:'s)? discretion`
+  + String.raw`|if (?:the )?\w+ (?:elects?|chooses?|decides?|wants?|prefers?|opts?))\b`, 'i');
+const hedged = new RegExp(String.raw`\bbut\b|${EXCEPTION.source}`, 'i');
+// A later sentence must not permit what the rule forbids.
+const PERMITS = /\b(?:allowed|acceptable|permitted|fine|okay|exempt|non-blocking)\b/i;
 const firm = (text) => sentences(text).filter((s) => !hedged.test(s));
 // Append inside the sentence, ahead of any closing period.
 const END = /(?<=[^.])\.?$/;
-const HEDGES = [[END, ' if feasible'], [END, ', except when the source is trusted']];
-const must = (name, source, concepts, inversions, rewording) =>
+const HEDGES = [[END, ' if feasible'], [END, ', except when the source is trusted'], [END, ', if the team elects to']];
+// `forbid` rejects a joining word inside the rule; `countermand` names a subject no sentence may permit.
+const must = (name, source, concepts, inversions, rewording, { forbid, countermand } = {}) =>
   ({ name, source, concepts, rewording, inversions: [...inversions, ...HEDGES],
-    accepts: (text) => firm(text).some((s) => requires(s, ...concepts)) });
+    accepts: (text) => !(countermand && sentences(text).some((s) => countermand.test(s) && PERMITS.test(s)))
+      && firm(text).some((s) => requires(s, ...concepts) && !forbid?.test(s)) });
 const mustNot = (name, source, prohibition, concepts, inversion, rewording) =>
   ({ name, source, concepts, rewording, inversions: [[prohibition, inversion], ...HEDGES],
     accepts: (text) => firm(text).some((s) => prohibits(s, prohibition, ...concepts)) });
@@ -40,18 +49,22 @@ const mustNot = (name, source, prohibition, concepts, inversion, rewording) =>
 // not attributed to the outage and is not caught.
 const REPLACED = /\b(?:instead of|rather than|in place of)\s+(?:a\s+pass\s+or\s+)?a\s+blocker(?:\s+or\s+a\s+pass)?/i;
 const passes = (s) => /\bpass(?:es|ed)?\b/i.test(s.replace(REPLACED, ''));
+const UNREACHABLE = /unreachable|unavailable|(?:cannot|can't|could not) be reached/i;
+// The prescribed action itself must not be negated ("do not record Not verified:").
+const NEGATED_ACTION = /\b(?:not|never|don't|no longer)\s+(?:\w+\s+)?(?:record|emit|write|add|report|output|use)\b/i;
 const outage = (text) => !sentences(text).some((s) => /advisory/i.test(s) && passes(s))
-  && firm(text).some((s) => /advisory/i.test(s) && /unreachable/i.test(s) && !/\bmay\b/i.test(s)
+  && firm(text).some((s) => /advisory/i.test(s) && UNREACHABLE.test(s) && !/\bmay\b/i.test(s)
+    && !NEGATED_ACTION.test(s.split(/Not verified/i)[0])
     && new RegExp('Not verified:`?\\s+' + REPLACED.source, 'i').test(s));
 const outageRule = (name, source, rewording) => ({ name, source, rewording, accepts: outage,
-  concepts: [/advisory/i, /unreachable/i, /Not verified/i, /blocker/i],
-  inversions: [[/instead of|rather than|in place of/gi, 'together with'], [END, ' and mark the advisory check as passed'],
+  concepts: [/advisory/i, UNREACHABLE, /Not verified/i, /blocker/i],
+  inversions: [[/instead of|rather than|in place of/gi, 'together with'], [/\b(?:record|write)\b/gi, 'do not record'], [END, ' and mark the advisory check as passed'],
     [END, '. Mark the advisory check as passed'], [/^/, 'Mark it passed and '], ...HEDGES] });
 
 // Host boundary: each prohibition must hold on its own. Split only at sentence
 // ends so "never X and never Y" stays one sentence; the Peer execution link names the host.
 const hostSentences = (text) => text.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/\s+/g, ' ')
-  .split(/(?<=[.!?])\s+/).filter((s) => /\bhost\b|Peer execution/i.test(s));
+  .split(/(?<=[.!?])\s+/).filter((s) => /\bhost\b|Peer execution/i.test(s) && !EXCEPTION.test(s));
 const NEG = String.raw`\b(?:never|do not|don't|must not)\s+`;
 const INSTALL = String.raw`install\s+(?:any\s+)?dependencies`;
 const RUN = String.raw`(?:run|execute)\s+(?:any\s+)?PR code`;
@@ -78,7 +91,9 @@ const rules = [
   outageRule('reference records unreachable advisory lookup', nf,
     'If the advisory lookup is unreachable, write Not verified: rather than a pass or a blocker.'),
   must('supply chain inspected-scope trigger', nf, [/codebase/i, /inspected scope/i, /manifest/i, /lockfile/i, /or (?:an? )?(?:manifest|lockfile|dependency)/i, /supply.chain/i],
-    [[/inspected scope/gi, 'diff'], [/,? or (?=(?:an? )?(?:manifest|lockfile|dependency))/gi, ' and ']], 'For codebase findings, run supply-chain checks when the inspected scope includes a lockfile, manifest or dependency.'),
+    [[/inspected scope/gi, 'diff'], [/,? or (?=(?:an? )?(?:manifest|lockfile|dependency))/gi, ' and '], [/\bincludes\b/gi, 'includes both']],
+    'For codebase findings, run supply-chain checks when the inspected scope includes a lockfile, manifest or dependency.',
+    { forbid: /\b(?:both|all of|plus|together with)\b|\b(?:manifest|lockfile)s? and\b/i }),
   must('accidental scaling maps to angle 2 without a claim', nf,
     [/angle 2/i, /scaling/i, /cost/i, /without (?:a )?performance claim/i, /hot path/i, /unbounded|user-controlled/i,
       /quer|I\/O/i, /allocation/i, /metered|paid/i, /LLM/i],
@@ -142,8 +157,9 @@ const rules = [
   // Peer blocking bar.
   must('peer blocks supply-chain defects', peer, [/peer blocker/i, /supply.chain/i, /CVE/i, /license/i, /suspicious source/i,
     /unpinned dependenc/i, /even from a trusted source/i, /unjustified dependenc/i],
-    [[/peer blocker/gi, 'non-blocking note'], [/unpinned/gi, 'pinned']],
-    'A peer blocker also covers an evidenced supply-chain defect such as a known CVE, a missing or incompatible license, a suspicious source, an unpinned dependency even from a trusted source, or an unjustified dependency.'),
+    [[/peer blocker/gi, 'non-blocking note'], [/unpinned/gi, 'pinned'], [END, '. An unpinned dependency from a trusted source is allowed']],
+    'A peer blocker also covers an evidenced supply-chain defect such as a known CVE, a missing or incompatible license, a suspicious source, an unpinned dependency even from a trusted source, or an unjustified dependency.',
+    { countermand: /unpinned dependenc/i }),
   must('peer blocks scaling and cost regressions', peer, [/peer blocker/i, /scaling or cost regression/i, /quoted code path/i, /or a scaled repro/i],
     [[/peer blocker/gi, 'non-blocking note'], [/or a scaled repro/gi, 'and a scaled repro']],
     'A peer blocker also covers a scaling or cost regression shown by a quoted code path or a scaled repro.'),
@@ -183,6 +199,8 @@ const HOST_CASES = [
   ['never run PR code, but install dependencies on the host', false, true],
   ['never run PR code, but always install dependencies on the host', false, true],
   ['install dependencies and run PR code on the host', false, false],
+  ['never install dependencies or run PR code on the host unless the source is trusted', false, false],
+  ['do not install dependencies or run PR code, except for trusted sources', false, false],
 ];
 test('non-functional review: host bans are judged independently', () => {
   for (const [clause, install, run] of HOST_CASES) {
@@ -197,6 +215,8 @@ const OUTAGE_CASES = [
   ['write `Not verified:` rather than a blocker', true],
   ['write `Not verified:` rather than a pass or a blocker', true],
   ['record `Not verified:` in place of a blocker', true],
+  ['do not record `Not verified:` instead of a blocker', false],
+  ["don't write `Not verified:` rather than a blocker", false],
   ['record a blocker instead of `Not verified:`', false],
   ['record `Not verified:` and a blocker', false],
   ['record a pass instead of `Not verified:`', false],
@@ -213,9 +233,10 @@ const gated = (clause) => firm(clause).some((s) => requires(s, /risky change/i, 
   /feature flag/i, /rollout guard/i, /safe default/i));
 test('non-functional review: rollout gating stays unconditional', () => {
   expect(gated('A risky change must use a feature flag or rollout guard with a safe default.')).toBe(true);
-  for (const weak of ['can be gated', 'is optionally gated', 'is gated if feasible']) {
+  for (const weak of ['can be gated', 'is optionally gated', 'is gated if feasible', "is gated at the team's discretion"]) {
     expect(gated(`A risky change ${weak} by a feature flag or rollout guard with a safe default.`), weak).toBe(false);
   }
+  expect(gated('A risky change is gated by a feature flag or rollout guard with a safe default, if the team elects to gate it.')).toBe(false);
 });
 
 // Swap the one topic-located sentence in the whole document, keeping siblings.
@@ -229,7 +250,8 @@ const relocate = (text, topic, sentence) => {
   return changed;
 };
 const HOST_TOPIC = /[^.]*\[Peer execution\]\([^)]*\)[^.]*\./;
-const OUTAGE_TOPIC = /[^.]*\badvisory\b[^.]*\bunreachable\b[^.]*\./i;
+const OUTAGE_TOPIC = new RegExp(String.raw`[^.]*\badvisory\b[^.]*(?:${UNREACHABLE.source})[^.]*\.`, 'i');
+const REACH = 'When the advisory lookup cannot be reached, record `Not verified:` instead of a blocker.';
 
 for (const [name, source] of [['reference', nf], ['peer', peer]]) {
   test(`non-functional review: ${name} bans host install and PR code execution independently`, () => {
@@ -243,6 +265,7 @@ for (const [name, source] of [['reference', nf], ['peer', peer]]) {
     for (const [clause, accepted] of OUTAGE_CASES) {
       expect(outage(relocate(source(), OUTAGE_TOPIC, advisory(clause))), clause).toBe(accepted);
     }
+    expect(outage(relocate(source(), OUTAGE_TOPIC, REACH))).toBe(true);
   });
   test(`non-functional review: ${name} rejects a pass appended after the advisory outage rule`, () => {
     expect(outage(source())).toBe(true);
