@@ -69,8 +69,12 @@ streams-apply (writer) folds one --event into the Coordinator's streams.json (bi
       StreamEntry {specRef,grant:{kind:explicit|standing,citation,backlog?},driverThreadId,environmentId,projectId,host,
       repositoryId,workspaceStrategy,checkoutPath,authorCheckoutPaths,repoWide,paths,sharedPaths,branches,prs,issues,
       baseRef,stackedOn,claim,wakeScheduleId,intake,rotation?,policy?,status}. Placement may be null only while
-      launching or with a null Driver, and once resolved never changes (placement-immutable). While a Driver
-      rotation is pending, claim.claimId and claim.generation are frozen (rotation-pending). pendingSuccessor, rotationHistory and cancelledRotations are preserved (set only by rotation events).
+      launching or with a null Driver, and once resolved never changes; repositoryId never changes
+      (placement-immutable). While a Driver rotation is pending, claim.claimId and claim.generation are frozen
+      (rotation-pending). pendingSuccessor, rotationHistory, cancelledRotations and launchIdentities are preserved
+      (set only by rotation events). launchIdentities records each (Coordinator owner, claim generation) pair that
+      held while the current rotation attempt was open; an owner handoff or generation change appends one, and
+      closing the attempt (rotate-driver or cancel-driver-rotation) resets it to the current pair.
       Before migration-complete only importLegacy upserts of a stream that progress.md or msg-state.json still
       holds unsettled apply. Holds: stream-retired, spec-immutable,
       driver-immutable, rotation-decrease, intake-closed, driver-reused (1 Driver = 1 spec, never reused),
@@ -79,11 +83,12 @@ streams-apply (writer) folds one --event into the Coordinator's streams.json (bi
       settling needs settlementReceipt {claimReleased:true,openPrCount:0} and no pending successor.
   migration-complete  {} after zero unprojected pendingEffects and a streams.json entry for every unsettled row.
   close-intake  {streamKey}.   remove  {streamKey}: settled streams only; records retiredStreams.
-  prepare-rotation  {streamKey,successorThreadId,rotationKey}: reserves pendingSuccessor.
+  prepare-rotation  {streamKey,successorThreadId,rotationKey}: reserves pendingSuccessor; a stream without a claim
+      holds claim-missing.
   cancel-driver-rotation  {streamKey,successorThreadId,rotationKey,nonAcceptanceEvidence:{launchKey:
-      "rotate:<owner.threadId>:<streamKey>:g<claim.generation>:r<M>",transferCancelReceipt:{transferKey,toThreadId,
-      coordinatorThreadId:<owner.threadId>} | noLocalOffer:true}}; M = rotationHistory + cancelledRotations + 1;
-      records cancelledRotations.
+      "rotate:<coordinator>:<streamKey>:g<generation>:r<M>" for a launchIdentities pair,transferCancelReceipt:
+      {transferKey,toThreadId,coordinatorThreadId:<owner.threadId>} | noLocalOffer:true}};
+      M = rotationHistory + cancelledRotations + 1; records cancelledRotations.
   rotate-driver  {streamKey,fromThreadId,toThreadId,rotationKey,transferReceipt:{claimId,generation,fromThreadId,
       toThreadId,transferKey}}: needs the exact pendingSuccessor and claim; increments rotation.
   policy  {policy}: the top-level default (null clears).
