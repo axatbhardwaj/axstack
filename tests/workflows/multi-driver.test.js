@@ -332,7 +332,7 @@ const SP = {
   rotateOnly: form(/^(?:It|The Coordinator) (?:starts|begins|opens) a Coordinator-initiated Driver rotation only (?:when|once|if) driver-rotation-due fails$/i),
   coordFail: form(/^A failing coordinator-rotation-due(?: term)? raises a user hold$/i),
   unknown: form(/^Unknown terms (?:change nothing|leave everything unchanged)$/i),
-  glue: form(/^scope-claim\.js --shared-paths (?:names|declares|lists) rebase glue files \(Cargo\.lock generated bindings\)$/i),
+  glue: form(/^scope-claim\.js --shared-paths (?:names|declares|lists) rebase glue files(?: \([^)]*\))?$/i),
   mutual: form(/^A shared path is exempt across streams only (?:when|if) both claims list that exact path$/i),
   perAuthor: form(/^§rules§$/i, { rules: all(/One author per stream holds a shared path at a time/, /the Driver rebases glue files at merge/) }),
   narrow: form(/^release --narrow keeps §kept§$/i, { kept: all(/PRs/, /authors/) }),
@@ -364,7 +364,7 @@ const SP = {
     { cmds: all(/scope-claim\.js anchor/, /acquire --owner-thread-id/) }),
   localConflict: form(/^On a local conflict it sends §how§ and holds$/i, { how: either(/blocker/, /handback/) }),
   forward: form(/^Remote backstop reads forward environmentId stream\.environmentId$/i),
-  remoteUnknown: form(/^An unreachable or incomplete remote read stays unknown$/i),
+  remoteUnknown: form(/^An unreachable or incomplete (?:one|remote read) stays unknown$/i),
 };
 frame('one immutable specRef per Stream Driver', 'specs', /specRef(?!>)|second spec|another spec|new spec/, [SP.spec, SP.secondSpec, SP.freshDriver]);
 frame('a standing backlog grant authorizes one fresh Driver per spec', 'specs', /standing|spontaneous/i, [SP.standing]);
@@ -384,7 +384,7 @@ frame('scope increases reserve centrally first; releases run locally first', 'sp
   [SP.increase, SP.release]);
 frame('stream policy is data only', 'specs', /policy|overrides/i, [SP.policyData, SP.policySend, SP.policyNever, SP.policyEffective]);
 frame('cross-host stream placement follows the bounded sequence', 'specs',
-  /linked worker|routed|fleet-route|stay disposition|SSH|launchReceipt|\bSend AXSTACK-PROCEED|remote Driver|local conflict|Remote backstop|remote read/,
+  /linked worker|routed|fleet-route|stay disposition|stays unknown|SSH|launchReceipt|\bSend AXSTACK-PROCEED|remote Driver|local conflict|Remote backstop|remote read/,
   [SP.place, SP.plan, SP.stay, SP.fetch, SP.noAgent, SP.launch, SP.verify, SP.proceed, SP.acquire, SP.localConflict, SP.forward, SP.remoteUnknown]);
 
 // ---- rotation (t3-runtime.md "Stream rotation", DOC-1) -------------------------------------------------
@@ -403,7 +403,7 @@ const RO = {
   launch: form(/^It then calls t3_thread_launch with that clientRequestId on the stream's host and workspaceStrategy §ws§$/i,
     { ws: either(/\{type:"root"\}/, /\{type:"existing_worktree",worktreePath:<recorded checkout>\}/) }),
   remote: form(/^A remote stream uses stream-placement with namedHost equal to the existing host$/i),
-  local: form(/^a same-host stream uses the local launch without --recommendation$/i),
+  local: form(/^a same-host (?:one|stream) uses the local launch without --recommendation$/i),
   ambiguous: form(/^An ambiguous launch reconciles (?:by|through|with) that (?:same )?key$/i),
   accept: form(/^The successor's first run §steps§ and waits$/i,
     { steps: all(/verifies provenance/, /replies AXSTACK-ACCEPT <streamKey> <successorThreadId>/) }),
@@ -411,7 +411,9 @@ const RO = {
   prepare: form(/^It §seq§$/i, { seq: order(/passes dispatch-plan\.js --verify --launch-context/, /runs streams-apply prepare-rotation/,
     /enrolls the successor with envelope\.js advance peer/) }),
   drain: form(/^It has (?:every|each) enrolled sibling pause sends to the retiring Driver and waits for each drain acknowledgement$/i),
-  rotateAsk: form(/^When the Driver initiated step 1 it sends a bound reply \(re <step-1 request id>\) then sends the retiring Driver request\(ask:"rotate"\) naming the successor$/i),
+  // Only the bound reply is conditional; the rotate request to the retiring Driver is sent on every rotation.
+  replyIf: form(/^(?:Only a Driver-initiated step 1 gets a bound reply|Only when the Driver initiated step 1 does it send a bound reply) \(re <step-1 request id>\)$/i),
+  rotateAsk: form(/^It then sends the retiring Driver request\(ask:"rotate"\) with the successor's thread ref$/i),
   quiet: form(/^The old Driver confirms §facts§$/i, { facts: all(/no live writer or forge action/, /zero unfulfilled outbound requests/, /every drain acknowledgement/) }),
   offer: form(/^It runs scope-claim\.js transfer <claim> §flags§ keeps its wake and watches armed until step 8 and replies with the offer$/i,
     { flags: all(/--owner-thread-id <old>/, /--to-thread-id <new>/, /--transfer-key r<M>/, /--confirm-no-live-writer/, /--coordinator-thread-id <coord>/) }),
@@ -421,6 +423,7 @@ const RO = {
   owner: form(/^Retained open-PR author repairs use --owner <new>$/i),
   commit: form(/^The Coordinator reads back the claim's ownerThreadId and latest ownerHistory runs streams-apply rotate-driver with transferReceipt \{§receipt§\} removes the old peer with envelope\.js advance peer and remove:true then tells siblings to resume sends to the successor$/i,
     { receipt: all(/claimId/, /generation/, /fromThreadId/, /toThreadId/, /transferKey/) }),
+  retired: form(/^Even before that(?: removal)? advance inbound holds peer-retired for a rotated-out or cancelled Driver$/i),
   end: form(/^Only after the step-7 accept and watch receipt does the old Driver §ends§$/i, { ends: all(/unwatch every PR/, /delete its own wake schedule/, /end/) }),
   abort: form(/^Abort recovery first reconciles any in-flight offer then follows the recorded state$/i),
   offered: form(/^After an offer the old Driver runs scope-claim\.js transfer <claim> --cancel §flags§$/i,
@@ -456,17 +459,18 @@ const RO = {
   cResume: form(/^In both cases the old Coordinator sends each paused Driver a 0->1 notice to drop the provisional C2 peer and resume sends to it$/i),
 };
 frame('the Coordinator orchestrates Driver rotation; its own rotation needs the user', 'rotation',
-  /orchestrat|coordinat(?:es|ed by)|rotates? itself|explicit user request|grant and|sole owner/i, [RO.orchestrates, RO.self, RO.user, RO.successor, RO.sole]);
+  // The topic recognizes every authority verb the clause form accepts, in active or passive voice.
+  /orchestrat|\b(?:coordinates|drives|runs) (?:every|each|all) Driver rotation|\b(?:coordinated|driven|run) by the Coordinator|rotates? itself|explicit user request|grant and|sole owner/i, [RO.orchestrates, RO.self, RO.user, RO.successor, RO.sole]);
 frame('rotation passes claim flags and read-back receipts, never raw helper output', 'rotation',
   /<claim>|raw scope-claim|reads back|cancelledTransfers|transferReceipt|nonAcceptanceEvidence/,
   [RO.claimDef, RO.offer, RO.adopt, RO.commit, RO.offered, RO.cancelEv, RO.down, RO.preOffer]);
 frame('Driver rotation reserves, launches, drains, offers, proceeds, accepts and retires', 'rotation',
-  /transfer <claim> --(?:owner|accept)|reserve-rotation|prepare-rotation|rotate-driver|AXSTACK-ACCEPT|AXSTACK-PROCEED|drain acknowledgement|retiring|step-7 accept|first run|existing host|without --recommendation|t3_thread_launch|ambiguous launch|--owner <new>|request\(ask:"rotate"\)/,
-  [RO.ask, RO.reserve, RO.launch, RO.remote, RO.local, RO.ambiguous, RO.accept, RO.pause, RO.prepare, RO.drain, RO.rotateAsk, RO.quiet, RO.offer,
+  /transfer <claim> --(?:owner|accept)|reserve-rotation|prepare-rotation|rotate-driver|AXSTACK-ACCEPT|AXSTACK-PROCEED|drain acknowledgement|bound reply|retiring|step-7 accept|first run|existing host|without --recommendation|t3_thread_launch|ambiguous launch|--owner <new>|request\(ask:"rotate"\)/,
+  [RO.ask, RO.reserve, RO.launch, RO.remote, RO.local, RO.ambiguous, RO.accept, RO.pause, RO.prepare, RO.drain, RO.replyIf, RO.rotateAsk, RO.quiet, RO.offer,
     RO.proceed, RO.adopt, RO.owner, RO.commit, RO.end]);
 frame('Driver rotation abort branches on recorded offer state', 'rotation',
   /abort|--cancel|cancel-driver-rotation|successorThreadId: null|provisional|retry|dies after accept|peer-retired|old wake/i,
-  [RO.abort, RO.offered, RO.cancelEv, RO.down, RO.preOffer, RO.nullThread, RO.resume, RO.retry, RO.lost, RO.oldWake]);
+  [RO.abort, RO.offered, RO.cancelEv, RO.down, RO.preOffer, RO.nullThread, RO.resume, RO.retry, RO.lost, RO.oldWake, RO.retired]);
 frame('Coordinator rotation quiesces, introduces C2, fences, then hands over the backstop', 'rotation',
   /\bC2\b|old Coordinator|rotate-offer|rotate-accept|rotate-cancel|pendingRotation/,
   [RO.cQuiet, RO.cLaunch, RO.cNotice, RO.cPause, RO.cDrain, RO.cOffer, RO.cIngest, RO.cBackstop, RO.cTakeover, RO.cEnd,
@@ -636,7 +640,7 @@ sequence('admission: reserve the row, claim, check specRef, bind the row', 'spec
 sequence('stream placement: plan, fetch, launch, verify, proceed, acquire', 'specs',
   [SP.plan, SP.fetch, SP.launch, SP.verify, SP.proceed, SP.acquire]);
 sequence('Driver rotation: ask, reserve, launch, accept, prepare, offer, proceed, accept, commit, end', 'rotation',
-  [RO.ask, RO.reserve, RO.launch, RO.accept, RO.pause, RO.prepare, RO.drain, RO.rotateAsk, RO.offer, RO.proceed, RO.adopt, RO.commit, RO.end]);
+  [RO.ask, RO.reserve, RO.launch, RO.accept, RO.pause, RO.prepare, RO.drain, RO.replyIf, RO.rotateAsk, RO.offer, RO.proceed, RO.adopt, RO.commit, RO.retired, RO.end]);
 sequence('Driver rotation abort: offer cancel, read back, then central cancel', 'rotation', [RO.offered, RO.cancelEv]);
 sequence('Coordinator rotation: quiesce, bind C2, introduce, drain, fence, hand over', 'rotation',
   [RO.cQuiet, RO.cLaunch, RO.cNotice, RO.cPause, RO.cDrain, RO.cOffer, RO.cIngest, RO.cBackstop, RO.cTakeover, RO.cEnd]);
@@ -701,7 +705,12 @@ const PROBES = [
   ['holdout: remote proceed without the claim and scope', RT, 'cross-host stream placement follows the bounded sequence', '`AXSTACK-PROCEED` with `<claimId> <generation> <specRef>` and the initial scope.', '`AXSTACK-PROCEED` with `<specRef>`.'],
   ['holdout: reservation without a claim ref', RT, 'admission reserves, claims per path, checks specRef and binds the stream', 'with status `launching` and allocates\n`<claimId> <generation>`.', 'with status `launching`.'],
   ['holdout: bare root strategy', RT, 'Driver rotation reserves, launches, drains, offers, proceeds, accepts and retires', '`{type:"root"}` or', '`root` or'],
-  ['holdout: no bound reply to the initiating request', RT, 'Driver rotation reserves, launches, drains, offers, proceeds, accepts and retires', 'When the Driver initiated step 1 it sends a bound `reply` (`re: <step-1 request id>`), then sends', 'It then sends'],
+  ['equivalent: Coordinator runs each Driver rotation', RT, null, 'The Coordinator orchestrates every Driver rotation; a Driver never rotates itself.', 'The Coordinator runs each Driver rotation. A Driver cannot rotate itself.'],
+  ['equivalent: reply condition reworded', RT, null, 'Only a Driver-initiated step 1 gets a bound `reply`', 'Only when the Driver initiated step 1 does it send a bound `reply`'],
+  ['holdout: no bound reply to the initiating request', RT, 'Driver rotation reserves, launches, drains, offers, proceeds, accepts and retires', 'Only a Driver-initiated step 1 gets a bound `reply` (`re: <step-1 request id>`). It then', 'It then'],
+  ['holdout: rotate request only on a Driver-initiated rotation', RT, 'Driver rotation reserves, launches, drains, offers, proceeds, accepts and retires', '(`re: <step-1 request id>`). It then sends the retiring Driver `request(ask:"rotate")`', '(`re: <step-1 request id>`) and then sends the retiring Driver `request(ask:"rotate")`'],
+  ['holdout: rotate request without the successor ref', RT, 'Driver rotation reserves, launches, drains, offers, proceeds, accepts and retires', '`request(ask:"rotate")` with the successor\'s thread ref.', '`request(ask:"rotate")`.'],
+  ['holdout: peer-retired fence dropped', RT, 'Driver rotation abort branches on recorded offer state', ' Even before that, `advance inbound` holds `peer-retired` for a rotated-out or cancelled Driver.', ''],
   ['holdout: old Driver retires before the watch receipt', RT, 'Driver rotation reserves, launches, drains, offers, proceeds, accepts and retires', 'Only after the step-7 accept and watch receipt does', 'Only after the step-7 claim readback does'],
   ['holdout: cancel without successor and key', RT, 'rotation passes claim flags and read-back receipts, never raw helper output', '`successorThreadId`, `rotationKey` and `nonAcceptanceEvidence: {launchKey, noLocalOffer: true}`', '`nonAcceptanceEvidence: {launchKey, noLocalOffer: true}`'],
   ['holdout: C2 notice without its thread ref', RT, 'Coordinator rotation quiesces, introduces C2, fences, then hands over the backstop', ' with `refs:[{kind:"thread",value:C2}]` and completes', ' and completes'],
@@ -773,4 +782,23 @@ test('multi-driver drift: every pre-pr-failed receipt field read by scope-claim.
   for (const value of ['failed', 'error', 'cancelled', 'canceled', 'interrupted', 'rolled_back', 'rejected', 'completed',
     'axstack-failed', 'native-failure', 'unsubmitted-turn', 'zero-edits', 'salvaged',
     'AXSTACK-PROOF', 'AXSTACK-QUESTION', 'AXSTACK-FAILED']) expect(help, value).toContain(value);
+});
+
+// The battery requires each owned clause to sit on its frame's topic, so a reworded authority clause must stay on topic too.
+test('multi-driver rewording: every accepted rotation-authority wording stays on the frame topic and passes', () => {
+  const f = frames.find((x) => x.name.startsWith('the Coordinator orchestrates Driver rotation'));
+  const from = 'The Coordinator orchestrates every Driver rotation; a Driver never rotates itself.';
+  for (const to of ['The Coordinator runs each Driver rotation. A Driver cannot rotate itself.',
+    'The Coordinator coordinates all Driver rotations. A Driver never rotates itself.',
+    'Every Driver rotation is coordinated by the Coordinator. A Driver cannot rotate itself.',
+    'Each Driver rotation is run by the Coordinator; a Driver never rotates itself.']) {
+    const sources = sourcesFrom({ ...shippedFiles, [RT]: shippedFiles[RT].replace(from, to) });
+    expect(verdict(sources), to).toEqual([]);
+    const clauses = clausesOf(sources.rotation);
+    for (const one of f.alternatives[0]) {
+      const clause = clauses.find((c) => accept(one, c));
+      expect(clause, to).toBeDefined();
+      expect(f.topic.test(clause), `${to}: ${clause}`).toBe(true);
+    }
+  }
 });
