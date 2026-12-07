@@ -262,8 +262,13 @@ test('installed presets expose the peer seat without changing authored routes', 
     expect(roles.find(({ id }) => id === 'axstack-reviewer-peer')).toMatchObject(peer);
     if (preset === 'mixed') {
       expect(roles.find(({ id }) => id === 'axstack-owner')).toMatchObject({
-        provider: 'codex', modelClass: 'sol', modeId: 'full-access', thinkingOptionId: 'high',
+        provider: 'claude', modelClass: 'sonnet', modeId: 'bypassPermissions', thinkingOptionId: 'high',
       });
+      expect(roles.find(({ id }) => id === 'axstack-reviewer-peer-neon')).toMatchObject({
+        provider: 'antigravity', model: 'gemini-4-neon', modeId: 'full-access', thinkingOptionId: 'medium',
+      });
+    } else {
+      expect(roles.some(({ id }) => id === 'axstack-reviewer-peer-neon'), preset).toBe(false);
     }
     const bundled = JSON.parse(readFileSync(`${root}/profiles/presets/${preset}.json`)).roles;
     expect(assessInstalledRoleSnapshot(bytes, preset, bundled)).toEqual({ ready: true, gaps: [] });
