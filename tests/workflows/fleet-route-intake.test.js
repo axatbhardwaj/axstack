@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { intakeFixture, NOW } from './fleet-route-intake-fixture.js';
 import { setup } from './dispatch-plan/fixtures.js';
+import { bindIntakePlan, planIntake } from '../../skills/axstack/scripts/fleet-route-plan.js';
 
 function run(f, extra = []) {
   const s = setup();
@@ -319,4 +320,142 @@ test.each([['mixed', 0], ['codex-only', 2], ['claude-only', 2]])('%s preset auth
 test('launch acceptance asks for a different-family reviewer', () => {
   const r = run(intakeFixture());
   expect(JSON.parse(r.report.launch.message).acceptanceOnly).toContain('different-family reviewer');
+});
+
+// PLC-1: Coordinator stream placement of a new or rotated Stream Driver over ordinary remote routes.
+const STREAM_KEY = 'stream:origin-thread:stream-a:g1';
+const ROTATE_KEY = 'rotate:origin-thread:stream-a:g2:r3';
+function streamFixture(launchKey = STREAM_KEY, extra = {}) {
+  const f = intakeFixture();
+  Object.assign(f.input.intake, { purpose: 'stream-placement', coordinatorThreadId: 'origin-thread',
+    streamKey: 'stream-a', launchKey, ...extra });
+  return f;
+}
+
+test('stream-placement launches a remote Stream Driver with its stream title, key and acceptance brief', () => {
+  const r = run(streamFixture());
+  expect(r.status, r.error).toBe(0);
+  expect(r.report).toMatchObject({ purpose: 'stream-placement', disposition: 'launch',
+    selected: { environmentId: 'env-worker-a' },
+    launch: { clientRequestId: STREAM_KEY, title: 'Driver: stream-a', environmentId: 'env-worker-a' } });
+  const message = JSON.parse(r.report.launch.message);
+  expect(message).toMatchObject({ routed: true, launchKey: STREAM_KEY, grantCitation: 'user-message://standing-intake-grant' });
+  expect(message.acceptanceOnly).toContain('AXSTACK-ACCEPT stream-a <driverThreadId>');
+  expect(message.acceptanceOnly).toContain('AXSTACK-HANDBACK <reason>');
+});
+
+test('stream-placement skips the already-routed and not-intake gates and stays routed', () => {
+  const f = streamFixture(); Object.assign(f.input.intake, { routed: true, kind: 'stream', willDispatch: false });
+  const r = run(f); expect(r.status, r.error).toBe(0);
+  expect(r.report).toMatchObject({ purpose: 'stream-placement', disposition: 'launch' });
+  expect(JSON.parse(r.report.launch.message).routed).toBe(true);
+});
+
+test.each([
+  ['unknown purpose', (f) => { f.input.intake.purpose = 'stream'; }, 'placement-purpose'],
+  ['null purpose', (f) => { f.input.intake.purpose = null; }, 'placement-purpose'],
+  ['foreign coordinator', (f) => { f.input.intake.coordinatorThreadId = 'other-thread'; }, 'placement-key'],
+  ['missing coordinator', (f) => { delete f.input.intake.coordinatorThreadId; }, 'placement-key'],
+  ['uppercase stream key', (f) => { f.input.intake.streamKey = 'Stream-A'; }, 'placement-key'],
+  ['23-character stream key', (f) => { f.input.intake.streamKey = 'a'.repeat(23); }, 'placement-key'],
+  ['missing grant citation', (f) => { delete f.input.intake.grantCitation; }, 'placement-key'],
+  ['task launch key', (f) => { f.input.intake.launchKey = 'run:driver:task:a1'; }, 'placement-key'],
+  ['zero generation', (f) => { f.input.intake.launchKey = 'stream:origin-thread:stream-a:g0'; }, 'placement-key'],
+  ['another stream key', (f) => { f.input.intake.launchKey = 'stream:origin-thread:stream-b:g1'; }, 'placement-key'],
+  ['another coordinator key', (f) => { f.input.intake.launchKey = 'stream:other-thread:stream-a:g1'; }, 'placement-key'],
+  ['trailing key text', (f) => { f.input.intake.launchKey = `${STREAM_KEY}:x`; }, 'placement-key'],
+  ['rotation without a named host', (f) => { f.input.intake.launchKey = ROTATE_KEY; delete f.input.intake.namedHost; },
+    'placement-key'],
+  ['rotation to another host', (f) => { Object.assign(f.input.intake, { launchKey: ROTATE_KEY, existingHost: 'worker-b' }); },
+    'placement-key'],
+  ['rotation attempt zero', (f) => { Object.assign(f.input.intake, { launchKey: 'rotate:origin-thread:stream-a:g2:r0',
+    existingHost: 'here' }); }, 'placement-key'],
+])('%s holds before named-local', (_, change, reason) => {
+  const f = streamFixture(); f.input.intake.namedHost = 'here'; change(f);
+  const r = run(f); expect(r.status, r.error).toBe(2);
+  expect(r.report).toMatchObject({ disposition: 'hold', reason });
+  expect(r.report.terms.find((t) => t.code === reason)).toMatchObject({ state: 'fail' });
+});
+
+test('a named-local stream placement stays for the local launch path', () => {
+  const f = streamFixture(); f.input.intake.namedHost = 'here';
+  const r = run(f); expect(r.status, r.error).toBe(0);
+  expect(r.report).toMatchObject({ purpose: 'stream-placement', disposition: 'stay', reason: 'named-local' });
+  expect(r.report).not.toHaveProperty('launch');
+});
+
+test('a stream placement that selects the origin stays local', () => {
+  const f = streamFixture();
+  for (const host of f.config.hosts) if (host.environmentId !== f.input.origin.environmentId) {
+    f.input.exclusions.hosts[host.id] = 'fixture: only origin eligible';
+  }
+  expect(run(f).report).toMatchObject({ purpose: 'stream-placement', disposition: 'stay', reason: 'selected-local' });
+});
+
+test.each([
+  ['switch off', (f) => { f.config.intakeRouting = false; }, 'routing-disabled'],
+  ['support missing', (f) => { delete f.config.intakeSupport; }, 'routing unsupported'],
+])('unnamed stream placement respects config (%s)', (_, change, reason) => {
+  const f = streamFixture(); change(f);
+  expect(run(f).report).toMatchObject({ disposition: 'stay', reason });
+});
+
+test('a named stream placement (pilot) bypasses intakeSupport', () => {
+  const f = streamFixture(STREAM_KEY, { namedHost: 'worker-b' });
+  f.config.intakeRouting = false; delete f.config.intakeSupport;
+  expect(run(f).report).toMatchObject({ disposition: 'launch', selected: { hostId: 'worker-b' } });
+});
+
+test('a remote rotation launches on its existing host under the rotation key', () => {
+  const f = streamFixture(ROTATE_KEY, { namedHost: 'worker-b', existingHost: 'worker-b' });
+  f.config.intakeRouting = false;
+  const r = run(f); expect(r.status, r.error).toBe(0);
+  expect(r.report).toMatchObject({ purpose: 'stream-placement', disposition: 'launch', selected: { hostId: 'worker-b' },
+    launch: { clientRequestId: ROTATE_KEY, title: 'Driver: stream-a' } });
+});
+
+test('a same-host rotation stays for the local launch path', () => {
+  const f = streamFixture(ROTATE_KEY, { namedHost: 'personal-a', existingHost: 'personal-a' });
+  expect(run(f).report).toMatchObject({ purpose: 'stream-placement', disposition: 'stay', reason: 'named-local' });
+});
+
+test.each([
+  ['unknown', (f) => Object.assign(f.input.intake, { namedHost: 'worker-typo', existingHost: 'worker-typo' })],
+  ['excluded', (f) => { f.input.exclusions.hosts['worker-b'] = 'busy'; }],
+  ['ineligible', (f) => { f.input.routeFacts[1].reachable = false; }],
+])('a rotation whose named host is %s holds, never stays', (_, change) => {
+  const f = streamFixture(ROTATE_KEY, { namedHost: 'worker-b', existingHost: 'worker-b' }); change(f);
+  const r = run(f); expect(r.status, r.error).toBe(2);
+  expect(r.report.disposition).toBe('hold');
+});
+
+test('bindIntakePlan returns the origin environment and stream intake alongside the destination', () => {
+  const input = streamFixture().bind();
+  const saved = planIntake(input, NOW);
+  const capabilities = input.nativeDestinations['env-worker-a'].capabilities.valueText;
+  const bound = bindIntakePlan(input, saved, input.configDigest, NOW, capabilities,
+    { providerInstanceId: 'codex', model: 'gpt-6.1-sol', effortOption: { id: 'reasoningEffort', value: 'high' } }, 'launch');
+  expect(bound).toMatchObject({ originEnvironmentId: 'env-personal-a',
+    destination: { environmentId: 'env-worker-a', projectId: 'project-worker-a' },
+    launch: { clientRequestId: STREAM_KEY, title: 'Driver: stream-a' },
+    intake: { purpose: 'stream-placement', coordinatorThreadId: 'origin-thread', streamKey: 'stream-a' },
+    fleetBinding: { configDigest: input.configDigest, destinationSnapshotId: 'snapshot-worker-a' } });
+});
+
+test.each([
+  ['host-excluded', 'personal-a', (f) => { f.input.exclusions.hosts['personal-a'] = 'busy'; }],
+  ['route-excluded', 'personal-a', (f) => { f.input.exclusions.routes['route-personal-a'] = 'busy'; }],
+  ['offline', 'personal-a', (f) => { f.input.routeFacts.find((r) => r.routeId === 'route-personal-a').reachable = false; }],
+  ['host-excluded (here)', 'here', (f) => { f.input.exclusions.hosts['personal-a'] = 'busy'; }],
+])('a named local rotation whose host is %s holds, never stays', (_, named, change) => {
+  const f = streamFixture(ROTATE_KEY, { namedHost: named, existingHost: named }); change(f);
+  const r = run(f); expect(r.status, r.error).toBe(2);
+  expect(r.report.disposition).toBe('hold');
+  expect(r.report).not.toHaveProperty('launch');
+});
+
+test('an eligible named local rotation (here) stays for the local launch path', () => {
+  const f = streamFixture(ROTATE_KEY, { namedHost: 'here', existingHost: 'here' });
+  const r = run(f); expect(r.status, r.error).toBe(0);
+  expect(r.report).toMatchObject({ purpose: 'stream-placement', disposition: 'stay', reason: 'named-local' });
 });

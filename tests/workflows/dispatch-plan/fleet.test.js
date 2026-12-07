@@ -890,3 +890,18 @@ test('remote native receipt rejects a different selected destination version', (
     recommendation, recommendationJSON: r.recommendationJSON, now: NOW });
   expect(terms.some((t) => t.code === 'receipt-native-family' && t.state !== 'pass')).toBe(true);
 });
+
+// PLC-2: a stream-placement purpose never rides an ordinary placement recommendation for any caller.
+test.each([[[]], [['--caller', 'driver']]])('a stream-placement purpose on a recommendation holds (%j)', (extra) => {
+  const f = fleet();
+  f.saved.purpose = 'stream-placement';
+  held(f.run(undefined, extra, 'task'), 'tier-stream-placement');
+  held(f.run(undefined, extra, 'launch'), 'tier-stream-placement');
+});
+
+test('coordinator fleet tasks keep the local-only gate', () => {
+  const f = fleet();
+  f.roles.roles.push({ ...f.roles.roles[0], id: 'axstack-research-code' });
+  held(f.run(undefined, ['--caller', 'coordinator', '--caller-project-id', 'project-worker-a'], 'task',
+    { role: 'axstack-research-code' }), 'tier-coordinator-local-only');
+});

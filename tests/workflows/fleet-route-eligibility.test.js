@@ -235,3 +235,11 @@ describe('destination evidence and execution settings', () => {
     expect(run(f).excluded[0].reasons).toEqual(['evidence-unproven']);
   });
 });
+
+test('stream-placement drivers use ordinary remote routes; remote-author-coordinator stays off', () => {
+  const f = authorFixture(); f.input.request.role = 'driver';
+  f.input.intake = { purpose: 'stream-placement' };
+  expect(selected(f)).toBe('worker-b');
+  expect(run(f).excluded[0]).toMatchObject({ hostId: 'worker-a', reasons: expect.arrayContaining(['route-role-mismatch']) });
+  expect(run(f).selected).toMatchObject({ routeKind: 'remote' });
+});

@@ -106,3 +106,28 @@ test('a resolvable role model must still match the planned driver model', () => 
   expect(r.error).toBe('dispatch-plan hold: settings-mismatch\n');
   expect(r.output).toBe('');
 });
+
+// PLC-2: a real stream-placement plan never binds for a driver, an omitted caller or a task.
+test.each([
+  ['a driver caller', ['--caller', 'driver'], 'launch'],
+  ['an omitted caller', [], 'launch'],
+  ['a driver task', ['--caller', 'driver'], 'task'],
+])('a stream-placement plan held for %s', (_, extra, kind) => {
+  const f = driver();
+  Object.assign(f.input.intake, { purpose: 'stream-placement', coordinatorThreadId: 'origin-thread',
+    streamKey: 'stream-a', launchKey: 'stream:origin-thread:stream-a:g1' });
+  Object.assign(f.saved, planIntake(f.input, NOW));
+  expect(f.saved).toMatchObject({ purpose: 'stream-placement', disposition: 'launch' });
+  const args = [...f.args(), ...extra]; args[args.indexOf('launch')] = kind;
+  const r = invoke(args);
+  expect(r.status, r.error).toBe(2);
+  expect(r.error).toBe('dispatch-plan hold: tier-stream-placement\n');
+  expect(r.output).toBe('');
+});
+
+test('an ordinary driver intake plan still binds for a driver caller without a purpose', () => {
+  const f = driver();
+  const r = invoke([...f.args(), '--caller', 'driver', '--out', `${f.dir}/launch.json`]);
+  expect(r.status, r.error).toBe(0);
+  expect(f.saved).not.toHaveProperty('purpose');
+});

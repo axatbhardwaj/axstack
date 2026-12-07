@@ -48,13 +48,16 @@ Example: bun dispatch-plan.js --role axstack-author --roles roles.json --capabil
 --config-digest Run-pinned config SHA-256; must match facts and recommendation
 --caller        Calling tier: coordinator (Tier 0) or driver (Tier 1); omitted keeps untiered plans.
                 Stream Drivers (axstack-stream-driver, -medium) never take --kind task and
-                launch only for --caller coordinator without --recommendation.
+                launch only for --caller coordinator: same host without --recommendation, or
+                remote with a fleet-route plan whose purpose is "stream-placement". Every other
+                caller, kind or role given a stream-placement plan holds (tier-stream-placement).
                 coordinator --kind task: only report-only triage seats (research-requirements,
                 research-{code,web}{,-sol,-neon,-neon-high}, explore-codebase{,-terra,-neon,-neon-high},
                 advisor-{codex,claude,neon}, escalation-fable).
-                driver --kind launch: only a fleet-route intake plan or axstack-author.
---caller-project-id Coordinator's own projectId; with fleet inputs a coordinator task must
-                select its own environment (originEnvironmentId) and this project
+                driver --kind launch: only a fleet-route intake plan (never stream-placement)
+                or axstack-author.
+--caller-project-id Coordinator's own projectId; with fleet inputs a coordinator --kind task must
+                select its own environment (originEnvironmentId) and this project (local-only)
 --launch-context Saved Stream Driver launch expectations; required for, and only valid with,
                 --caller coordinator --role <Stream Driver> --kind launch --verify. JSON object:
                 expectedEnvironmentId, expectedThreadId, expectedProjectId, expectedTitle,
@@ -64,6 +67,10 @@ Example: bun dispatch-plan.js --role axstack-author --roles roles.json --capabil
                 (not equal to optional expectedBaseRef) and 40-hex expectedBaseCommit;
                 existing_worktree requires expectedWorktreePath; root requires expectedRepoRoot.
                 Optional expectedBranch/expectedBaseCommit pin checkoutHead in any strategy.
+                Optional expectedOriginCoordinatorId (non-empty) is required with --recommendation
+                (a stream-placement plan) and must equal the plan's intake.coordinatorThreadId.
+                With --recommendation, expectedWorktreePath/expectedRepoRoot are remote paths:
+                verification classifies them (malformed fails remote-path; null or omitted is unknown).
 --pool          failover: admit one quota-only hop from an Antigravity Claude seat (failover
                 "claude") to claudeAgent at the same model and effort. Requires --attempt-record,
                 --exhaustion, --at and --dispatch-key and --kind task (launch: failover-task-only).
@@ -100,7 +107,8 @@ Example: bun dispatch-plan.js --role axstack-author --roles roles.json --capabil
 --help          Show all flags and exit codes
 
 Read-only inputs: reads supplied JSON, spawns adjacent resolve-models.js, writes stdout/stderr.
-Launch-context verification also resolves supplied paths with realpath (metadata reads only).
+Local launch-context verification also resolves supplied paths with realpath (metadata reads only);
+remote stream-placement paths are compared lexically and never resolved on this host.
 Writes only the caller's --out path when supplied; no retained state.
 Results name input paths. Plan output over 4096 bytes requires --out.
 Large verification retains its exit code, prints mismatches and advises --out on stderr.
@@ -126,7 +134,7 @@ artifactScope is preserved evidence only, never a native tool argument.
 Artifact verification also requires artifactScope and independently checked isolation.
 Optional --verify fleetAttempt/fleetReceipt validates host-qualified terminal facts;
 --out retains per-term receipt evidence. Synthetic bindings cannot authenticate reads.
-Remote coordinator routes remain unsupported here; --caller coordinator checks Tier-0 Stream Driver launches and report-only triage. A plan grants no launch authority.
+--caller coordinator checks Tier-0 Stream Driver launches (same host, or remote only through a stream-placement intake plan) and report-only triage; --kind task stays local-only. A plan grants no launch authority.
 Driver intake launches emit environmentId/projectId, delegatedFrom (including title),
 clientRequestId, title and an acceptance-only message from the checked intake plan.
 Driver --verify additionally uses native thread.title/projectId/latestRunId and
@@ -137,6 +145,17 @@ checkoutHead {environmentId, worktreePath, headSha, symbolicBranch}, recentRuns,
 projectWorkspaceRoot (root strategy) and firstRun {runId, status, finalResponse, textTruncated}
 or complete first-run items with hasMore false. Paths compare by realpath on this host;
 an unresolvable path stays unknown. A required checkoutHead must be attached (symbolicBranch).
+With a stream-placement --recommendation, verification also requires reads.fleetBinding
+{configDigest, destinationSnapshotId, destinationCapabilitiesDigest} equal to the plan's and
+the saved native reads.launchReceipt {submittedClientRequestId (the t3_thread_launch
+clientRequestId), threadId, firstRunId (returned thread and run)} equal to the plan's
+clientRequestId, expectedThreadId and expectedFirstRunId; the context's environment, project,
+title, stream key and origin Coordinator must equal the plan's. When expectedEnvironmentId is
+not the plan's originEnvironmentId, paths are remote: every supplied path (expectedWorktreePath,
+expectedRepoRoot, thread.worktreePath, projectWorkspaceRoot, checkoutHead.worktreePath), in any
+strategy, must be canonical absolute (non-empty; no NUL, C0, DEL or C1 control character,
+relative, ., .., // or trailing /) or remote-path fails; an omitted or null one stays unknown,
+except a root strategy's native null thread.worktreePath.
 After trailing checkpoint items, the last first-run item must be a completed assistant_message
 with sourceThreadId expectedThreadId, visibility "local" and createdBy "agent" (and any
 senderThreadId equal to expectedThreadId): a missing field is unknown, a conflicting one fails.
@@ -247,7 +266,7 @@ function argumentsFrom(args) {
 }
 
 // TIR-1 (2) and TIR-2 caller tiers; omitted --caller leaves non-Stream-Driver plans unchanged.
-function tierGap(args) {
+function tierGap(args, readRecommendation) {
   const { '--caller': caller, '--kind': kind, '--role': role } = args;
   // TIR-2: a coordinator failover request takes the failover-specific hold before any generic seat gate.
   if (caller === 'coordinator' && (args['--pool'] || args['--failover-receipt'])) {
@@ -257,16 +276,24 @@ function tierGap(args) {
       return 'tier-coordinator-no-failover';
     }
   }
+  // PLC-2: only a Coordinator Stream Driver launch binds a stream-placement intake plan. Failover
+  // requests keep their own fleet-input holds, so their recommendation is not read here.
+  const failover = Boolean(args['--pool'] || args['--failover-receipt']);
+  const saved = readRecommendation && !failover ? readRecommendation().value : null;
+  const placement = saved?.kind === 'intake-plan' && saved?.purpose === 'stream-placement';
   if (isStreamDriver(role)) {
     if (kind === 'task') return 'tier-launch-only';
     if (caller !== 'coordinator') return 'tier-coordinator-only';
   }
   if (caller === 'coordinator') {
-    if (kind === 'launch' && (!isStreamDriver(role) || args['--recommendation'])) return 'tier-coordinator-launch';
+    if (kind === 'launch' && (!isStreamDriver(role) || (args['--recommendation'] && !placement))) return 'tier-coordinator-launch';
     if (kind === 'task' && !COORDINATOR_TRIAGE_ROLE_IDS.includes(role)) return 'tier-coordinator-report-only';
   }
+  if (saved?.purpose === 'stream-placement' && !(caller === 'coordinator' && kind === 'launch' && isStreamDriver(role))) {
+    return 'tier-stream-placement';
+  }
   if (caller === 'driver' && kind === 'launch' && !(args['--recommendation']
-    ? readJSON(args['--recommendation'])?.kind === 'intake-plan' : role === 'axstack-author')) return 'tier-driver-launch';
+    ? (saved ?? readRecommendation().value)?.kind === 'intake-plan' : role === 'axstack-author')) return 'tier-driver-launch';
   return null;
 }
 
@@ -306,6 +333,20 @@ function antigravityCatalogGap(catalog, model) {
   }
   return canRunChildTask === false || (constraints !== undefined && !noConstraints)
     || (runtimeModes !== undefined && !fullAccess) ? 'Antigravity denies full-access child tasks' : null;
+}
+
+// PLC-2: one read of --recommendation; the tier gate and the binder share this snapshot.
+function recommendationSnapshot(path) {
+  let snapshot;
+  return () => {
+    if (!snapshot) {
+      try {
+        const text = readFileSync(path, 'utf8');
+        snapshot = { text, value: JSON.parse(text) };
+      } catch (error) { throw new Error(`${error.message}; pass a readable, valid JSON file: ${path}`); }
+    }
+    return snapshot;
+  };
 }
 
 function readJSON(path) {
@@ -397,16 +438,26 @@ const LAUNCH_CONTEXT_FIELDS = ['expectedEnvironmentId', 'expectedThreadId', 'exp
 const WORKSPACE_FIELDS = { worktree: ['expectedRepoRoot', 'expectedBranch', 'expectedWorktreePath', 'expectedBaseCommit'],
   existing_worktree: ['expectedWorktreePath'], root: ['expectedRepoRoot'] };
 
-function launchContext(path) {
+// expectedOriginCoordinatorId is optional locally and required with a stream-placement --recommendation.
+function launchContext(path, placement) {
   const lc = readJSON(path);
   const invalid = (reason) => { throw new Error(`launch-context ${reason}; pass a valid --launch-context <json>`); };
   if (!lc || typeof lc !== 'object' || Array.isArray(lc)) invalid('must be an object');
   const strategy = lc.expectedWorkspaceStrategy;
   const required = typeof strategy === 'string' && Object.hasOwn(WORKSPACE_FIELDS, strategy) ? WORKSPACE_FIELDS[strategy]
     : invalid('expectedWorkspaceStrategy must be worktree, existing_worktree or root');
-  for (const field of [...LAUNCH_CONTEXT_FIELDS, ...required]) if (!nonempty(lc[field])) invalid(`requires ${field}`);
-  for (const field of ['expectedWorktreePath', 'expectedRepoRoot', 'expectedBranch', 'expectedBaseRef', 'expectedBaseCommit']) {
-    if (lc[field] !== undefined && !nonempty(lc[field])) invalid(`${field} must be a non-empty string`);
+  // A stream-placement context's paths are remote: verifyLaunch classifies them (malformed fails
+  // remote-path, null or omitted is unknown) instead of this local shape check.
+  const remotePaths = placement ? ['expectedWorktreePath', 'expectedRepoRoot'] : [];
+  for (const field of [...LAUNCH_CONTEXT_FIELDS, ...required]) {
+    if (!remotePaths.includes(field) && !nonempty(lc[field])) invalid(`requires ${field}`);
+  }
+  if (placement && !nonempty(lc.expectedOriginCoordinatorId)) invalid('requires expectedOriginCoordinatorId with --recommendation');
+  for (const field of ['expectedWorktreePath', 'expectedRepoRoot', 'expectedBranch', 'expectedBaseRef', 'expectedBaseCommit',
+    'expectedOriginCoordinatorId']) {
+    if (!remotePaths.includes(field) && lc[field] !== undefined && !nonempty(lc[field])) {
+      invalid(`${field} must be a non-empty string`);
+    }
   }
   if (lc.expectedBaseCommit !== undefined && !/^[0-9a-f]{40}$/.test(lc.expectedBaseCommit)) invalid('expectedBaseCommit must be 40 hex');
   if (lc.expectedWorkspaceStrategy === 'worktree' && lc.expectedBranch === lc.expectedBaseRef) {
@@ -419,8 +470,18 @@ const realpath = (path) => {
   if (!nonempty(path)) return null;
   try { return realpathSync(path); } catch { return null; }
 };
+// PLC-3: a remote host's path is never resolved here; a present path must be canonical absolute
+// (no relative, ., .., // or trailing /) and resolves to itself, else false (a fail, never unknown).
+// An empty string, NUL or other C0/DEL/C1 control character is present and malformed; only null/undefined is omitted.
+const lexical = (path) => {
+  if (path == null) return null;
+  return typeof path === 'string' && path.startsWith('/')
+    && [...path].every((c) => c.charCodeAt(0) > 31 && !(c.charCodeAt(0) >= 127 && c.charCodeAt(0) <= 159))
+    && (path === '/' || path.slice(1).split('/').every((s) => s !== '' && s !== '.' && s !== '..')) ? path : false;
+};
 // Observed path evidence is unknown unless the observed and expected paths all resolve.
 const pathSeen = (observed, ...resolved) => (observed == null || resolved.every((v) => v !== null) ? observed : undefined);
+const samePath = (a, b) => typeof a === 'string' && a === b;
 
 // Native activity metadata that may follow the final outbound message of a completed run.
 const TERMINAL_ITEM_TYPES = ['checkpoint'];
@@ -470,7 +531,7 @@ const failedTerms = (terms) => terms.filter((t) => !['pass', 'n/a'].includes(t.s
   .map((t) => `${t.code}: ${t.state}; evidence ${JSON.stringify(t.evidence) ?? 'null'}`);
 
 // TIR-3: a coordinator's Stream Driver launch verification over saved native reads.
-function verifyLaunch(reads, lc, provider, model, options) {
+function verifyLaunch(reads, lc, provider, model, options, fleet) {
   const r = reads ?? {};
   const t = r.thread ?? {};
   const terms = [];
@@ -484,25 +545,57 @@ function verifyLaunch(reads, lc, provider, model, options) {
   same('thread-instance', provider, t.providerInstanceId);
   same('thread-model', model, t.model);
   same('runtimeMode', 'full-access', t.runtimeMode);
+  if (fleet) {
+    // PLC-3: the context, the stream-placement plan and the native launch receipt name one launch.
+    same('plan-environment', fleet.destination.environmentId, lc.expectedEnvironmentId);
+    same('plan-project', fleet.destination.projectId, lc.expectedProjectId);
+    same('plan-title', fleet.launch.title, lc.expectedTitle);
+    same('plan-stream-key', fleet.intake.streamKey, lc.expectedStreamKey);
+    same('plan-coordinator', fleet.intake.coordinatorThreadId, lc.expectedOriginCoordinatorId);
+    const binding = r.fleetBinding;
+    check('fleet-binding', Object.entries(fleet.fleetBinding).map(([field, want]) => [binding?.[field] === want, binding?.[field]]),
+      { expected: fleet.fleetBinding, observed: binding ?? null });
+    const receipt = r.launchReceipt;
+    check('launch-receipt', [[receipt?.submittedClientRequestId === fleet.launch.clientRequestId, receipt?.submittedClientRequestId],
+      [receipt?.threadId === lc.expectedThreadId, receipt?.threadId],
+      [receipt?.firstRunId === lc.expectedFirstRunId, receipt?.firstRunId]],
+    { expected: { submittedClientRequestId: fleet.launch.clientRequestId, threadId: lc.expectedThreadId,
+      firstRunId: lc.expectedFirstRunId }, observed: receipt ?? null });
+  }
+  const remote = Boolean(fleet) && lc.expectedEnvironmentId !== fleet.originEnvironmentId;
+  if (remote) {
+    // Every supplied remote path is checked, whatever the strategy compares below.
+    const supplied = { expectedWorktreePath: lc.expectedWorktreePath, expectedRepoRoot: lc.expectedRepoRoot,
+      'thread.worktreePath': t.worktreePath, projectWorkspaceRoot: r.projectWorkspaceRoot,
+      'checkoutHead.worktreePath': r.checkoutHead?.worktreePath };
+    const malformed = Object.entries(supplied).filter(([, path]) => lexical(path) === false).map(([field]) => field);
+    terms.push({ code: 'remote-path', state: malformed.length ? 'fail' : 'pass', evidence: { malformed } });
+  }
+  const resolve = remote ? lexical : realpath;
+  // Remote path evidence: null is missing like omitted (unknown); a root thread's native null stays below.
+  const evidence = (path) => (remote && path === null ? undefined : path);
   const strategy = lc.expectedWorkspaceStrategy;
-  const vcp = realpath(strategy === 'root' ? lc.expectedRepoRoot : lc.expectedWorktreePath);
-  const checkout = realpath(t.worktreePath);
-  const repoRoot = strategy === 'worktree' ? realpath(lc.expectedRepoRoot) : null;
-  const projectRoot = realpath(r.projectWorkspaceRoot);
+  const threadPath = evidence(t.worktreePath);
+  const projectPath = evidence(r.projectWorkspaceRoot);
+  const vcp = resolve(strategy === 'root' ? lc.expectedRepoRoot : lc.expectedWorktreePath);
+  const checkout = resolve(threadPath);
+  const repoRoot = strategy === 'worktree' ? resolve(lc.expectedRepoRoot) : null;
+  const projectRoot = resolve(projectPath);
   check('workspace', strategy === 'root'
     ? [[t.worktreePath === null, t.worktreePath],
-      [projectRoot !== null && projectRoot === vcp, pathSeen(r.projectWorkspaceRoot, projectRoot, vcp)]]
+      [samePath(projectRoot, vcp), pathSeen(projectPath, projectRoot, vcp)]]
     : strategy === 'worktree'
-      ? [[checkout !== null && checkout === vcp && repoRoot !== null && checkout !== repoRoot,
-        pathSeen(t.worktreePath, checkout, vcp, repoRoot)], [t.branch === lc.expectedBranch, t.branch]]
-      : [[checkout !== null && checkout === vcp, pathSeen(t.worktreePath, checkout, vcp)]],
+      ? [[samePath(checkout, vcp) && typeof repoRoot === 'string' && checkout !== repoRoot,
+        pathSeen(threadPath, checkout, vcp, repoRoot)], [t.branch === lc.expectedBranch, t.branch]]
+      : [[samePath(checkout, vcp), pathSeen(threadPath, checkout, vcp)]],
   { strategy, verifiedCheckoutPath: vcp, worktreePath: t.worktreePath, branch: t.branch,
     projectWorkspaceRoot: r.projectWorkspaceRoot });
   if (strategy === 'worktree' || lc.expectedBranch !== undefined || lc.expectedBaseCommit !== undefined) {
     const head = r.checkoutHead ?? {};
-    const headPath = realpath(head.worktreePath);
+    const headObserved = evidence(head.worktreePath);
+    const headPath = resolve(headObserved);
     check('checkout-head', [[head.environmentId === lc.expectedEnvironmentId, head.environmentId],
-      [headPath !== null && headPath === vcp, pathSeen(head.worktreePath, headPath, vcp)],
+      [samePath(headPath, vcp), pathSeen(headObserved, headPath, vcp)],
       [typeof head.symbolicBranch === 'string' && head.symbolicBranch.length > 0, head.symbolicBranch],
       ...(lc.expectedBranch === undefined ? [] : [[head.symbolicBranch === lc.expectedBranch, head.symbolicBranch]]),
       ...(lc.expectedBaseCommit === undefined ? [] : [[head.headSha === lc.expectedBaseCommit, head.headSha]])],
@@ -1114,7 +1207,8 @@ function plan(argv, io) {
     io.stdout(`${JSON.stringify({ inputs, reportPath: args['--out'],
       omittedPayloadFields: Object.keys(result).length, omittedMismatches: result.mismatches?.length ?? 0 })}\n`);
   };
-  const tier = tierGap(args);
+  const readRecommendation = args['--recommendation'] ? recommendationSnapshot(args['--recommendation']) : null;
+  const tier = tierGap(args, readRecommendation);
   if (tier) hold(tier);
   const failover = Boolean(args['--pool'] || args['--failover-receipt']);
   if (failover && args['--kind'] !== 'task') hold('failover-task-only');
@@ -1148,7 +1242,7 @@ function plan(argv, io) {
   }
   const launchVerify = args['--caller'] === 'coordinator' && isStreamDriver(args['--role']) && args['--verify'];
   if (launchVerify && !args['--launch-context']) hold('launch-context-required');
-  const lc = launchVerify ? launchContext(args['--launch-context']) : null;
+  const lc = launchVerify ? launchContext(args['--launch-context'], Boolean(args['--recommendation'])) : null;
   const modelArgs = typeof role.model === 'string' ? ['--model', role.model]
     : role.modelClass ? ['--class', role.modelClass] : ['--model', String(role.model)];
   const resolved = resolveRole(args, role.provider, modelArgs, role.thinkingOptionId, io);
@@ -1163,8 +1257,7 @@ function plan(argv, io) {
   let fleet;
   if (args['--recommendation']) {
     if (!/^\d+$/.test(args['--now'])) throw new Error('evaluation-time');
-    const recommendationJSON = readFileSync(args['--recommendation'], 'utf8');
-    const recommendation = JSON.parse(recommendationJSON);
+    const { text: recommendationJSON, value: recommendation } = readRecommendation();
     const binder = recommendation?.kind === 'intake-plan' ? bindIntakePlan : bindFleet;
     fleet = binder(readJSON(args['--fleet-input']), recommendation,
       args['--config-digest'], Number(args['--now']), readFileSync(args['--capabilities'], 'utf8'),
@@ -1173,13 +1266,15 @@ function plan(argv, io) {
     fleet.recommendationJSON = recommendationJSON;
     fleet.now = Number(args['--now']);
     const { originEnvironmentId, selected } = recommendation;
-    if (args['--caller'] === 'coordinator' && (!args['--caller-project-id'] || selected?.environmentId !== originEnvironmentId
+    // Coordinator triage tasks stay local; a stream-placement Stream Driver launch passed tierGap.
+    if (args['--caller'] === 'coordinator' && args['--kind'] === 'task'
+      && (!args['--caller-project-id'] || selected?.environmentId !== originEnvironmentId
       || selected?.projectId !== args['--caller-project-id'])) hold('tier-coordinator-local-only');
   }
   const options = fleet?.options ?? (effortOption ? [effortOption] : []);
   if (args['--verify']) {
     const reads = readJSON(args['--verify']);
-    const verification = lc ? verifyLaunch(reads, lc, providerInstanceId, model, options)
+    const verification = lc ? verifyLaunch(reads, lc, providerInstanceId, model, options, fleet)
       : verify(reads, providerInstanceId, model, options, fleet);
     emit(verification);
     return verification.mismatches.length ? 2 : 0;

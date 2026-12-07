@@ -68,6 +68,24 @@ function withMachineTelemetry(input, config) {
   return native.length ? { ...input, telemetry: [...input.telemetry, ...native] } : input;
 }
 
+const STREAM_KEY = /^[a-z0-9-]{1,22}$/;
+const GENERATION = /^g[1-9]\d*$/;
+const ROTATION = /^g[1-9]\d*:r[1-9]\d*$/;
+
+// PLC-1: a Coordinator's stream or rotation launch key, bound to its own thread and stream.
+function placementKey(input, intake) {
+  const { coordinatorThreadId: coordinator, streamKey, launchKey } = intake;
+  const valid = (prefix, rest) => text(launchKey) && launchKey.startsWith(prefix) && rest.test(launchKey.slice(prefix.length));
+  const rotate = valid(`rotate:${coordinator}:${streamKey}:`, ROTATION);
+  const pass = text(coordinator) && coordinator === input.origin.threadId && typeof streamKey === 'string'
+    && STREAM_KEY.test(streamKey) && text(intake.grantCitation)
+    && (valid(`stream:${coordinator}:${streamKey}:`, GENERATION)
+      || (rotate && text(intake.namedHost) && intake.namedHost === intake.existingHost));
+  return { pass, rotate, evidence: { coordinatorThreadId: coordinator ?? null, originThreadId: input.origin.threadId ?? null,
+    streamKey: streamKey ?? null, launchKey: launchKey ?? null, namedHost: intake.namedHost ?? null,
+    existingHost: intake.existingHost ?? null, grantCitation: intake.grantCitation ?? null } };
+}
+
 export function planIntake(supplied, now) {
   const config = parseFleetConfig(supplied.configText, supplied.configDigest);
   if (supplied.request?.role !== 'driver') throw new Error('driver-role-required');
@@ -83,20 +101,37 @@ export function planIntake(supplied, now) {
     terms.push(...localTerms.map((t) => ({ ...t, environmentId: input.origin.environmentId })));
     return localTerms.every((t) => t.state === 'pass');
   };
+  const placement = intake.purpose === 'stream-placement';
   const result = (disposition, reason, selected = null, extra = /** @type {{ launch?: object }} */ ({})) => structuredClone({
-    schemaVersion: 1, kind: 'intake-plan', configDigest: input.configDigest, evaluatedAt: now,
+    schemaVersion: 1, kind: 'intake-plan', ...(placement ? { purpose: 'stream-placement' } : {}),
+    configDigest: input.configDigest, evaluatedAt: now,
     request: input.request, disposition, reason, selected, terms,
     counts: Object.fromEntries(['pass', 'fail', 'unknown', 'n/a'].map((s) => [s, terms.filter((t) => t.state === s).length])),
     ...extra,
   });
   const stay = (reason) => local() ? result('stay', reason) : result('hold', 'local-staffing-unproven');
-  if (intake.routed === true) return stay('already-routed');
-  if (intake.kind !== 'new-task' || intake.willDispatch !== true) return stay('not-intake');
-  const named = intake.namedHost;
-  if (named === 'here' || config.hosts.some((h) => h.id === named && h.environmentId === input.origin.environmentId)) return stay('named-local');
+  if (Object.hasOwn(intake, 'purpose') && !placement) {
+    terms.push(term('placement-purpose', false, intake.purpose, false));
+    return result('hold', 'placement-purpose');
+  }
+  const key = placement ? placementKey(input, intake) : null;
+  if (key) {
+    terms.push(term('placement-key', key.pass, key.evidence));
+    if (!key.pass) return result('hold', 'placement-key');
+  } else {
+    if (intake.routed === true) return stay('already-routed');
+    if (intake.kind !== 'new-task' || intake.willDispatch !== true) return stay('not-intake');
+  }
+  // A rotation stays on its existing host: an unavailable named host holds instead of staying.
+  const elsewhere = (reason) => (key?.rotate ? result('hold', reason) : stay(reason));
+  const originHost = config.hosts.find((h) => h.environmentId === input.origin.environmentId);
+  const namedLocal = intake.namedHost === 'here' || (intake.namedHost != null && intake.namedHost === originHost?.id);
+  // A rotation's named local host must still be eligible below: excluded or offline holds, never stays.
+  const named = key?.rotate && intake.namedHost === 'here' ? originHost?.id ?? 'here' : intake.namedHost;
+  if (namedLocal && !key?.rotate) return stay('named-local');
   if (named != null && !config.hosts.some((h) => h.id === named)) {
     terms.push(term('named-host', false, named));
-    return stay('routing unknown host');
+    return elsewhere('routing unknown host');
   }
   if (named == null && config.intakeRouting !== true) return stay('routing-disabled');
   if (named == null) {
@@ -136,16 +171,23 @@ export function planIntake(supplied, now) {
   }
   const recommendation = recommend({ ...input, exclusions }, now);
   const selected = recommendation.selected;
-  if (!selected) return stay('no-eligible-host');
-  if (selected.environmentId === input.origin.environmentId) return stay('selected-local');
+  if (!selected) return elsewhere('no-eligible-host');
+  if (selected.environmentId === input.origin.environmentId) return namedLocal ? stay('named-local') : elsewhere('selected-local');
+  const check = 'Check scope/authority, readable inputs and local staffing (author, different-family reviewer, advisers if needed). '
+    + 'Do no implementation. ';
   const launch = { environmentId: selected.environmentId, projectId: selected.projectId,
-    clientRequestId: intake.launchKey, title: `${input.origin.title} [${intake.launchKey}]`,
+    clientRequestId: intake.launchKey,
+    title: placement ? `Driver: ${intake.streamKey}` : `${input.origin.title} [${intake.launchKey}]`,
     delegatedFrom: { environmentId: input.origin.environmentId, threadId: input.origin.threadId, title: input.origin.title },
     message: JSON.stringify({ taskText: intake.taskText, scope: intake.scope, authority: intake.authority,
       routed: true, grantCitation: intake.grantCitation, launchKey: intake.launchKey,
-      acceptanceOnly: 'Check scope/authority, readable inputs and local staffing (author, different-family reviewer, advisers if needed). '
-        + 'Do no implementation. End with exactly AXSTACK-ACCEPT or AXSTACK-HANDBACK <reason>. Wait for proceed.' }) };
-  return result('launch', 'whole-task-intake', selected, { launch });
+      ...(placement ? { purpose: 'stream-placement', coordinatorThreadId: intake.coordinatorThreadId,
+        streamKey: intake.streamKey } : {}),
+      acceptanceOnly: placement
+        ? `${check}End with exactly one standalone line AXSTACK-ACCEPT ${intake.streamKey} <driverThreadId> `
+          + '(your own thread ID) or AXSTACK-HANDBACK <reason>. Wait for proceed.'
+        : `${check}End with exactly AXSTACK-ACCEPT or AXSTACK-HANDBACK <reason>. Wait for proceed.` }) };
+  return result('launch', placement ? 'stream-placement' : 'whole-task-intake', selected, { launch });
 }
 
 export function bindIntakePlan(input, saved, configDigest, now, capabilitiesText, resolved, kind) {
@@ -159,7 +201,8 @@ export function bindIntakePlan(input, saved, configDigest, now, capabilitiesText
   const r = input.request;
   if (r.providerInstanceId !== resolved.providerInstanceId || r.model !== resolved.model
     || r.options[resolved.effortOption?.id] !== resolved.effortOption?.value) hold('settings-mismatch');
-  return { launch: current.launch, planTerms: current.terms,
+  return { launch: current.launch, planTerms: current.terms, originEnvironmentId: input.origin.environmentId,
+    intake: structuredClone(input.intake),
     options: Object.entries(r.options).sort(([a], [b]) => a.localeCompare(b)).map(([id, value]) => ({ id, value })),
     destination: { environmentId: current.selected.environmentId, projectId: current.selected.projectId },
     fleetBinding: { configDigest, destinationSnapshotId: current.selected.destinationSnapshotId,
