@@ -62,7 +62,10 @@ release --claim-id --generation and one of:
           or repo-wide scope and never promote a prior shared file (that is an expand); new shared files lie inside
           the prior scope and outside the new --paths. PRs, branches, issues and author checkouts stay; any
           repo-wide author holds (author-repo-wide) until reassigned; the conflict check reruns; identical replays.
-  Claims written by v0.97.0 (no shared, released, transfer or owner-history fields) read as empty and stay valid.
+  Claims written by v0.97.0 (no shared, released, transfer or owner-history fields) read as empty and stay valid;
+  those fields are written only when non-empty, so ordinary claims keep the v0.98.0 shape. Shared files are checked
+  in the checkout (HEAD and disk) and at the pinned base commit; identical acquire, bind, author enrollment and
+  --narrow replays rerun these checks and the conflict check before returning replay without a write.
 --help  show this text
 
 Reads: read-only git rev-parse (--show-toplevel, --git-common-dir, --git-dir, --verify, HEAD), symbolic-ref,
@@ -259,17 +262,19 @@ function exactFiles(dir, rev, paths, onDisk) {
     if (kind === 'dir' || kind === 'symlink') throw new Hold('paths', `${p}: shared path is a ${kind} on disk, not a file`);
   }
 }
-// In a checkout: ancestors, HEAD modes and disk. Without one: committed ancestors and modes at the base commit.
+// In a checkout: ancestors, HEAD modes and disk. At a pinned base commit (the writer's future HEAD): committed
+// ancestors and modes. A shared scope needs at least one of the two.
 function guardShared(top, cp, bc, paths) {
   if (!paths.length) return;
+  if (!cp && !bc) throw new Hold('base', 'shared paths without --checkout-path need --base-commit');
   if (cp) {
     for (const p of paths) guardAncestors(cp, p);
     exactFiles(cp, 'HEAD', paths, true);
-    return;
   }
-  if (!bc) throw new Hold('base', 'shared paths without --checkout-path need --base-commit');
-  guardCommitted(top, bc, paths);
-  exactFiles(top, bc, paths, false);
+  if (bc) {
+    guardCommitted(cp ?? top, bc, paths);
+    exactFiles(cp ?? top, bc, paths, false);
+  }
 }
 function checkShared(s) {
   if (s.repoWide && s.sharedPaths.length) throw new Hold('scope', '--repo-wide cannot combine with --shared-paths');
@@ -407,6 +412,15 @@ function upgrade(c) {
   for (const a of c.scopeRef.authorCheckouts ?? []) a.sharedPaths ??= [];
   return c;
 }
+// Default-valued new fields stay off disk, so an ordinary claim rewritten here keeps the v0.98.0 shape and still
+// replays under that release after a rollback. Only real shared scope adds fields.
+const isDefault = (v) => v === null || (Array.isArray(v) && v.length === 0);
+const dropDefaults = (obj, keys) => Object.fromEntries(Object.entries(obj).filter(([k, v]) => !(keys.includes(k) && isDefault(v))));
+function compact(c) {
+  const s = c.scopeRef;
+  return { ...dropDefaults(c, ['transfer', 'ownerHistory', 'cancelledTransfers']),
+    scopeRef: { ...dropDefaults(s, LISTS), authorCheckouts: s.authorCheckouts.map((a) => dropDefaults(a, ['sharedPaths'])) } };
+}
 function liveClaims(sDfd, rj, CK) { return loadClaims(sDfd, CK).filter((c) => !retiredHas(rj, c)); }
 function storeShape(sDfd) {
   const extra = [];
@@ -541,7 +555,7 @@ function claimContext(o, mutate, fn, { anchorsLocked = false } = {}) {
       return fn({ repo, sDfd, rj, claims, live,
         write: (claim) => {
           const dfd = openAt(sDfd, 'claims');
-          try { replaceAt(dfd, `${claim.claimId}.json`, ser(claim)); } finally { closeFd(dfd); }
+          try { replaceAt(dfd, `${claim.claimId}.json`, ser(compact(claim))); } finally { closeFd(dfd); }
         } });
     };
     if (mutate) return withStores([{ C: repo.C, create: false }], (d) => go(d[repo.C]));
@@ -594,11 +608,12 @@ function acquire(o) {
     const claim = upgrade({ claimId: id, generation: gen, coordinatorThreadId: crd ?? null, ownerThreadId: own ?? null,
       state: own ? 'active' : 'reserving', scopeRef });
     const existing = ctx.claims.find((c) => c.claimId === id);
-    if (existing && !retiredHas(ctx.rj, existing)) {
+    const replay = !!existing && !retiredHas(ctx.rj, existing);
+    if (replay) {
       if (existing.generation !== gen) throw new Hold('claim', `slot ${id} holds live generation ${existing.generation}`);
       if (canon(existing) !== canon(claim)) throw new Hold('claim', `claim ${id}/${gen} exists with a different actor or scope`);
-      return { action: 'replay', claimId: id, generation: gen };
     }
+    // A replay revalidates the current scope under admission.lock before its no-write result.
     if (paths.length) {
       if (cp) for (const p of paths) guardAncestors(cp, p);
       else if (!bc) throw new Hold('base', 'a path scope without --checkout-path needs --base-commit');
@@ -606,6 +621,7 @@ function acquire(o) {
     }
     guardShared(ctx.repo.top, cp, bc, shared);
     conflicts(claim, ctx.live);
+    if (replay) return { action: 'replay', claimId: id, generation: gen };
     ctx.write(claim);
     return { action: 'acquire', claimId: id, generation: gen, state: claim.state };
   }, { anchorsLocked: true });
@@ -621,9 +637,15 @@ function bind(o) {
     const did = need(o, '--driver-thread-id');
     const cp = o['--checkout-path'] ? checkoutFor(o['--checkout-path'], ctx.repo.C, '--checkout-path') : null;
     const s = c.scopeRef;
+    const admitBound = () => {
+      conflicts(c, ctx.live);
+      for (const p of s.paths) guardAncestors(s.checkoutPath, p);
+      guardShared(ctx.repo.top, s.checkoutPath, s.baseCommit, s.sharedPaths);
+    };
     if (c.state === 'active') {
-      if (c.ownerThreadId === did && (!cp || cp === s.checkoutPath)) return { action: 'replay', claimId: id, generation: gen };
-      throw new Hold('claim', 'claim is already active with a different Driver or checkout');
+      if (c.ownerThreadId !== did || (cp && cp !== s.checkoutPath)) throw new Hold('claim', 'claim is already active with a different Driver or checkout');
+      admitBound();
+      return { action: 'replay', claimId: id, generation: gen };
     }
     if (c.state !== 'reserving') throw new Hold('claim', `claim state ${c.state} cannot bind`);
     if (s.checkoutPath && cp && cp !== s.checkoutPath) throw new Hold('checkout', 'bind keeps the acquired checkout path');
@@ -631,9 +653,7 @@ function bind(o) {
     s.checkoutPath = s.checkoutPath ?? cp;
     s.initialPinReceipt = { branch: s.pinnedBranch, baseCommit: s.baseCommit };
     if (s.pinnedBranch) s.branches = uniqSorted([...s.branches, s.pinnedBranch]);
-    conflicts(c, ctx.live);
-    for (const p of s.paths) guardAncestors(s.checkoutPath, p);
-    guardShared(ctx.repo.top, s.checkoutPath, null, s.sharedPaths);
+    admitBound();
     Object.assign(c, { ownerThreadId: did, state: 'active' });
     ctx.write(c);
     return { action: 'bind', claimId: id, generation: gen };
@@ -704,24 +724,23 @@ function expand(o) {
         branch: need(o, '--branch'), baseCommit: need(o, '--base-commit'), ...authorScope(o), sharedPaths: authorShared(o) };
       if (s.droppedAuthorAttempts.some((d) => d.attemptKey === k)) throw new Hold('author', `attempt ${k} was dropped; use a fresh attempt key`);
       const same = s.authorCheckouts.find((a) => a.attemptKey === k);
-      if (same) {
-        const strip = ({ authorizedTurns: _t, revokedBeforeTurn: _r, ...rest }) => canon(rest);
-        if (strip(same) === strip(at)) return { action: 'replay' };
-        throw new Hold('author', `attempt ${k} is enrolled with a different checkout or scope`);
-      }
+      const strip = ({ authorizedTurns: _t, revokedBeforeTurn: _r, ...rest }) => canon(rest);
+      if (same && strip(same) !== strip(at)) throw new Hold('author', `attempt ${k} is enrolled with a different checkout or scope`);
       if (!HEX40.test(at.baseCommit) || git(at.path, 'rev-parse', '--verify', '-q', `${at.baseCommit}^{commit}`).out.trim() !== at.baseCommit) {
         throw new Hold('base', '--base-commit must be a 40-hex local commit');
       }
       if (at.path === s.checkoutPath) throw new Hold('checkout', 'the Driver checkout is never an author checkout');
-      for (const a of s.authorCheckouts) {
+      for (const a of s.authorCheckouts.filter((x) => x !== same)) {
         if (a.path === at.path) throw new Hold('checkout', `path is enrolled for ${a.attemptKey}`);
         if (a.branch === at.branch) throw new Hold('author', `branch ${at.branch} belongs to sibling ${a.attemptKey}`);
       }
       for (const other of ctx.live) if (other.claimId !== c.claimId && CHK(other).includes(at.path)) throw new Hold('conflict', `checkout conflict with ${other.claimId}`);
-      s.authorCheckouts.push(at);
+      // A replay revalidates the enrolled scope (checkout HEAD, disk and pinned base) before its no-write result.
+      if (!same) s.authorCheckouts.push(at);
       authorsDisjoint(s);
       for (const p of at.paths) guardAncestors(at.path, p);
-      guardShared(null, at.path, null, at.sharedPaths);
+      guardShared(null, at.path, at.baseCommit, at.sharedPaths);
+      if (same) return { action: 'replay' };
     } else if (o['--authorize-author-turn']) {
       const a = findAuthor(s, o['--authorize-author-turn'], tid);
       if (!nonEmpty(tk)) throw new Hold('turn', '--turn-key is required');
@@ -781,7 +800,7 @@ function expand(o) {
       Object.assign(a, scope);
       authorsDisjoint(s);
       for (const p of a.paths) guardAncestors(a.path, p);
-      guardShared(null, a.path, null, a.sharedPaths);
+      guardShared(null, a.path, a.baseCommit, a.sharedPaths);
     }
     ctx.write(c);
     return { action: ops[0]?.slice(2) ?? 'scope', claimId: c.claimId, generation: c.generation };
@@ -928,14 +947,15 @@ function preAcceptReceipt(o) {
 }
 // Narrowing never widens: new paths lie inside the prior paths or repo-wide scope and never promote a prior shared file
 // (exclusivity increases go through expand); new shared files lie inside the prior scope and outside the new paths.
-// Returns true for an identical replay.
+// Returns true for an identical replay (validated, not written).
 function narrowScope(o, ctx, c) {
   const s = c.scopeRef;
   if (c.transfer) throw new Hold('transfer-pending', 'a claim transfer is pending');
   if ((o['--paths'] === undefined) === !o['--empty-scope']) throw new Hold('scope', 'pass exactly one of --paths or --empty-scope with --narrow');
   const paths = checkPaths(o['--paths'] ?? []);
   const shared = checkPaths(o['--shared-paths'] ?? []);
-  if (!s.repoWide && canon(paths) === canon(s.paths) && canon(shared) === canon(s.sharedPaths)) return true;
+  // A replay still revalidates the current scope under admission.lock; it only skips the write.
+  const replay = !s.repoWide && canon(paths) === canon(s.paths) && canon(shared) === canon(s.sharedPaths);
   for (const p of paths) {
     const q = s.sharedPaths.find((x) => overlap(p, x));
     if (q !== undefined) throw new Hold('scope', `no-promotion: shared file ${q} never becomes exclusive through --narrow; use expand`);
@@ -950,7 +970,7 @@ function narrowScope(o, ctx, c) {
   Object.assign(s, { repoWide: false, paths, sharedPaths: shared });
   authorsDisjoint(s);
   conflicts(c, ctx.live);
-  return false;
+  return replay;
 }
 function release(o) {
   return claimContext(o, true, (ctx) => {
