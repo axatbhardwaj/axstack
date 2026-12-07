@@ -118,7 +118,18 @@ const COORDINATOR_LEADS = [
 // Polarity is judged per clause. The Coordinator-led clause must be unhedged; any other clause that gives Drivers
 // rotation must be a prohibition, and a self-managed or copied-for-visibility framing fails.
 const NEG = /\b(?:never|not|no|cannot)\b|n't\b/i;
-const HEDGE = /\b(?:optional|may|might|could|unless|self[- ]\w+|copied|cc|visibility|informed)\b/i;
+const HEDGE = /\b(?:optional|may(?!\s+not\b)|might|could|unless|self[- ]\w+|copied|cc|visibility|informed)\b/i;
+// A Driver clause counts as a ban only when the negation governs the rotation verb itself; "not required to wait
+// before rotating" negates something else and still grants rotation.
+const ROTATE = String.raw`(?:independently\s+)?rotat\w*`;
+const START = String.raw`(?:initiate|start|trigger|run)\s+(?:their\s+own\s+|its\s+own\s+|a\s+)?rotat\w*`;
+const DIRECT_DRIVER_ROTATION_BAN = new RegExp([
+  String.raw`\b(?:must|may|should|do|does|can|will)\s+not\s+(?:${ROTATE}|${START})`,
+  String.raw`\b(?:cannot|never)\s+(?:${ROTATE}|${START})`,
+  String.raw`\b(?:don't|doesn't|can't|mustn't|shouldn't|won't)\s+(?:${ROTATE}|${START})`,
+  String.raw`\bnot\s+(?:allowed|permitted|authori[sz]ed|free)\s+to\s+rotat\w*`,
+  String.raw`\b(?:forbidden|prohibited|disallowed|barred)\s+from\s+rotat\w*`,
+].join('|'), 'i');
 // Split on clause punctuation, the route arrow and coordinating conjunctions, with or without a preceding comma.
 const clausesOf = (prose) => prose.split(/(?<=[.;:])\s+|,?\s+(?:and|but|while|yet|whereas)\s+|,\s+|\s+->\s+/i)
   .map((c) => c.trim()).filter(Boolean);
@@ -127,7 +138,7 @@ const ownsRotation = (item) => {
   const clauses = clausesOf(prose);
   const leads = (c) => COORDINATOR_LEADS.some((re) => re.test(c));
   const authority = clauses.some((c) => leads(c) && !NEG.test(c) && !HEDGE.test(c));
-  const competing = clauses.some((c) => !leads(c) && /\b(?:Drivers?|itself|themselves)\b/i.test(c) && /\brotat\w*/i.test(c) && !NEG.test(c));
+  const competing = clauses.some((c) => !leads(c) && /\b(?:Drivers?|itself|themselves)\b/i.test(c) && /\brotat\w*/i.test(c) && !DIRECT_DRIVER_ROTATION_BAN.test(c));
   return LINK.test(item) && authority && !competing && !HEDGE.test(prose);
 };
 const rotationRoute = (text) => text.split(/\n(?=- )/).some(ownsRotation);
@@ -147,7 +158,9 @@ test('repairs: routing sends Coordinator-orchestrated Driver rotation to Stream 
     `- Rotation of Stream Drivers is led by the Coordinator -> ${ROUTE}.`,
     `- The Coordinator leads Stream Driver rotation. Drivers must not rotate themselves. Follow ${ROUTE}.`,
     `- The Coordinator leads Stream Driver rotation and Drivers must not rotate themselves -> ${ROUTE}.`,
-    `- The Coordinator leads Stream Driver rotation, but Drivers never rotate themselves -> ${ROUTE}.`]) {
+    `- The Coordinator leads Stream Driver rotation, but Drivers never rotate themselves -> ${ROUTE}.`,
+    `- The Coordinator leads Stream Driver rotation. Drivers may not rotate themselves. Follow ${ROUTE}.`,
+    `- The Coordinator leads Stream Driver rotation. Drivers are forbidden from rotating themselves -> ${ROUTE}.`]) {
     expect(rotationRoute(withItem(equivalent)), equivalent).toBe(true);
   }
   for (const control of ['',
@@ -162,7 +175,9 @@ test('repairs: routing sends Coordinator-orchestrated Driver rotation to Stream 
     `- The Coordinator leads Stream Driver rotation. Drivers are also free to rotate independently. Follow ${ROUTE}.`,
     `- The Coordinator does not lead Stream Driver rotation -> ${ROUTE}.`,
     `- The Coordinator leads Stream Driver rotation and Drivers can rotate themselves too -> ${ROUTE}.`,
-    `- The Coordinator leads Stream Driver rotation while Drivers rotate independently -> ${ROUTE}.`]) {
+    `- The Coordinator leads Stream Driver rotation while Drivers rotate independently -> ${ROUTE}.`,
+    `- The Coordinator leads Stream Driver rotation. Drivers are not required to wait for the Coordinator before rotating themselves. Follow ${ROUTE}.`,
+    `- The Coordinator leads Stream Driver rotation. Drivers do not need permission to rotate themselves. Follow ${ROUTE}.`]) {
     expect(rotationRoute(withItem(control)), control).toBe(false);
   }
 });
