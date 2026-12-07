@@ -105,20 +105,41 @@ test('repairs: lifecycle routes only Coordinator-orchestrated Driver rotation ou
     [[/Coordinator-orchestrated/i, 'self-initiated']], concepts);
 });
 
-// A route item owns the rotation when it names a Coordinator-led Driver rotation and links the Stream rotation target.
-const rotationRoute = (text) => text.split(/\n(?=- )/).some((item) => /\(t3-runtime\.md#stream-rotation\)/.test(item)
-  && /\bCoordinator(?:-orchestrated|-led|-driven)?\b/i.test(item) && /\b(?:Stream )?Driver rotations?\b/i.test(item)
-  && !/\b(?:never|not|no|optional|may|unless)\b/i.test(item.replace(/\[[^\]]*\]\([^)]*\)/g, '')));
+// A route item owns the rotation when the Coordinator is the actor of the Driver rotation (active or passive),
+// it links the Stream rotation target, and it carries no weakener or self-managed rotation.
+const LINK = /\(t3-runtime\.md#stream-rotation\)/;
+const COORDINATOR_LEADS = [
+  /\bCoordinator[- ](?:orchestrated|led|driven|run|managed)\s+(?:Stream\s+)?Driver rotations?\b/i,
+  /\b(?:Stream\s+)?Driver rotations?\s+(?:is\s+|are\s+)?(?:orchestrated|led|driven|run|managed|coordinated)\s+by\s+the\s+Coordinator\b/i,
+  /\bCoordinator\s+(?:orchestrates|leads|drives|runs|coordinates)\s+(?:a\s+|the\s+|every\s+|each\s+)?(?:Stream\s+)?Driver rotations?\b/i,
+];
+const WEAK = /\b(?:never|not|no|optional|may|unless|self[- ]\w+|itself|copied|cc|visibility|informed)\b/i;
+const ownsRotation = (item) => {
+  const prose = item.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');
+  return LINK.test(item) && COORDINATOR_LEADS.some((re) => re.test(prose)) && !WEAK.test(prose);
+};
+const rotationRoute = (text) => text.split(/\n(?=- )/).some(ownsRotation);
+const ROUTE = '[Stream rotation](t3-runtime.md#stream-rotation)';
 test('repairs: routing sends Coordinator-orchestrated Driver rotation to Stream rotation', () => {
   const routing = read('skills/axstack/references/routing.md');
   expect(rotationRoute(routing)).toBe(true);
-  const item = routing.split('\n').find((line) => line.includes('(t3-runtime.md#stream-rotation)'));
-  expect(rotationRoute(routing.replace(item, ''))).toBe(false);
-  expect(rotationRoute(routing.replace(item, item.replace(/Coordinator-orchestrated/i, 'Self-initiated')))).toBe(false);
-  expect(rotationRoute(routing.replace(item, `${item} Rotation is optional.`))).toBe(false);
-  for (const reworded of ['- Driver rotation led by the Coordinator -> follow [Stream rotation](t3-runtime.md#stream-rotation).',
-    '- A Coordinator-led Stream Driver rotation: [Stream rotation](t3-runtime.md#stream-rotation).']) {
-    expect(rotationRoute(routing.replace(item, reworded)), reworded).toBe(true);
+  // Controls replace the owning item, found by its link target, with explicit fixtures independent of its wording.
+  const item = routing.split('\n').find((line) => line.startsWith('- ') && LINK.test(line));
+  expect(item).toBeDefined();
+  const withItem = (replacement) => routing.replace(item, replacement);
+  for (const equivalent of [`- Driver rotation led by the Coordinator -> follow ${ROUTE}.`,
+    `- Coordinator-orchestrated Stream Driver rotation -> ${ROUTE}.`,
+    `- Every Driver rotation is coordinated by the Coordinator -> ${ROUTE}.`,
+    `- The Coordinator orchestrates a Stream Driver rotation: follow ${ROUTE}.`]) {
+    expect(rotationRoute(withItem(equivalent)), equivalent).toBe(true);
+  }
+  for (const control of ['',
+    `- Self-managed Driver rotation, with the Coordinator copied for visibility -> ${ROUTE}.`,
+    `- Driver rotation, with the Coordinator informed -> ${ROUTE}.`,
+    `- Coordinator-orchestrated Stream Driver rotation is optional -> ${ROUTE}.`,
+    `- Coordinator-orchestrated Stream Driver rotation -> [Lifecycle](lifecycle.md).`,
+    `- Stream Driver rotation -> ${ROUTE}.`]) {
+    expect(rotationRoute(withItem(control)), control).toBe(false);
   }
 });
 
