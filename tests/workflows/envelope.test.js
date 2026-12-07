@@ -2522,6 +2522,18 @@ test('DOC-5: pause, then a pre-offer Driver rotation abort leaves the original D
   ok(adv(s, inbound('milestone', 2), { actor: OWNER }));
   unchanged(s.state, () => adv(s, inbound('milestone', 1, {}, 'driver-6'), { actor: OWNER }), 'peer-retired');
   expect(readStreams(s).streams.alpha.driverThreadId).toBe(D1);
+  // After the abort a sibling's request reaches the original Driver's own run state; the cancelled successor cannot consume it.
+  const ds = store();
+  ok(adv(ds, { type: 'peer', threadId: 'driver-2', tier: 1, role: 'axstack-stream-driver', relation: 'sibling', stream: 'beta' }, { init: true }));
+  const req = wire({ kind: 'request', ask: 'dependency', expects: 'reply', from: { threadId: 'driver-2', tier: 1, role: 'axstack-stream-driver' },
+    to: { threadId: D1, environmentId: ENV }, stream: 'alpha', seq: '1' });
+  const deliver = (self, itemId) => adv(ds, { type: 'inbound', message: req, messageId: itemId,
+    self: { threadId: self, environmentId: ENV, tier: 1, stream: 'alpha' }, native: native(req, { itemId, sender: 'driver-2', self }) });
+  const before = readFileSync(ds.state, 'utf8');
+  expect(deliver('driver-6', 'item-pre-6').code).toBe(2);
+  expect(readFileSync(ds.state, 'utf8')).toBe(before);
+  ok(deliver(D1, 'item-pre-1'));
+  expect(readState(ds).seen.map((x) => [x.senderThreadId, x.id])).toEqual([['driver-2', 'driver-2:alpha:1']]);
 });
 
 test('DOC-5: a mismatched pre-prepare cancel never fences stream B\'s live Driver', () => {
