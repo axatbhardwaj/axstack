@@ -73,7 +73,7 @@ test('helper exit codes keep failed criteria separate from execution errors and 
 // role (former, legacy, ...) or a hedge such as "elsewhere" poisons the contract instead of being ignored.
 // Known limit: pronoun references to a helper in a sentence without its name are not attributed.
 const ROLE_SCAN = new RegExp(String.raw`(?<![\w-])(?:([\w-]+\.js)|(envelope|scope-claim|hooks-check|fs-lock|git-argv|dispatch-plan|pr-shape|readiness|run-init|usage-split|design-matrix)`
-  + String.raw`|(fact helpers?)|(writers?(?: helpers?)?)|(helpers?)|(elsewhere|otherwise|instead)|(make|check|advance|ledger-apply))(?![\w-])`, 'gi');
+  + String.raw`|(fact helpers?)|(writers?(?: helpers?)?)|(helpers?)|(elsewhere|otherwise|instead)|(make|check|advance|ledger-apply|streams-apply|stream-health))(?![\w-])`, 'gi');
 const HEDGES = new Set(['former', 'formerly', 'legacy', 'deprecated', 'ex', 'previous', 'previously', 'old', 'non', 'pseudo', 'would-be']);
 const WANT_ROLES = { make: 'fact', check: 'fact', advance: 'writer', 'ledger-apply': 'writer' };
 function envelopeRoles(text) {
@@ -116,10 +116,12 @@ function envelopeRoles(text) {
   }
   return { held, poisoned };
 }
-const rolesOk = (text) => {
+// Curried so Array.filter's index argument never becomes the wanted role table.
+const rolesFor = (want) => (text) => {
   const { held, poisoned } = envelopeRoles(text);
-  return !poisoned && Object.entries(WANT_ROLES).every(([verb, role]) => held.get(verb)?.size === 1 && held.get(verb).has(role));
+  return !poisoned && Object.entries(want).every(([verb, role]) => held.get(verb)?.size === 1 && held.get(verb).has(role));
 };
+const rolesOk = rolesFor(WANT_ROLES);
 
 // State roots: everything after "only under" must parse as the list, and its expanded items must equal the four
 // registered entries with file or directory form intact (no slash normalization, no extra relative entries).
@@ -148,6 +150,8 @@ const statePathsOk = (text) => {
 const registrations = [
   ['scope-claim writer', [/scope-claim\.js/, /(?:is|as) a writer/i],
     'Treat scope-claim.js as a writer helper.', [[/(?:is|as) a writer/i, 'as a reader']]],
+  ['scope-claim transfer writer', [/scope-claim/, /transfer/, /(?:is|as) a writer/i],
+    'scope-claim.js transfer is a writer helper.', [[/(?:is|as) a writer/i, 'as a reader']]],
   ['messaging holds', [/hooks-check/, /envelope\.js/, /scope-claim\.js/, /failed criteria/i, /\bhold\b/i],
     'Failed criteria are a hold for scope-claim.js, envelope.js and hooks-check.', [[/\bhold\b/gi, 'success']]],
   ['direct driver', [/current T3 thread/i, /direct driver/i],
@@ -263,4 +267,23 @@ test('AGENTS.md state roots: an extra root declared in another sentence fails', 
     expect(statePathsOk(`${guidance()} ${extra}`), `guidance + ${extra}`).toBe(false);
   }
   expect(statePathsOk(`${VALID_PATHS} They never keep state under tmp/axstack/.`)).toBe(true);
+});
+
+// STR-4: B2 adds envelope.js stream-health (fact) and streams-apply (writer) under the same clause ownership.
+const WANT_B2 = { ...WANT_ROLES, 'stream-health': 'fact', 'streams-apply': 'writer' };
+test('AGENTS.md envelope B2 roles: stream-health is a fact helper and streams-apply is a writer', () => {
+  const b2 = rolesFor(WANT_B2);
+  checkRule(guidance(), b2,
+    'envelope.js stream-health, check and make are fact helpers, while ledger-apply, streams-apply and advance are writers.',
+    [[/fact helpers/gi, 'writer helpers']], [/stream-health/, /streams-apply/]);
+  const accepted = [guidance(),
+    'envelope.js make, check and stream-health are fact helpers, while advance, ledger-apply and streams-apply are writers.',
+    `${VALID_ROLES} In envelope.js, stream-health is a fact helper and streams-apply is a writer.`];
+  const rejected = [VALID_ROLES,
+    'envelope.js make, check and streams-apply are fact helpers, while advance, ledger-apply and stream-health are writers.',
+    'envelope.js make and check are fact helpers, while advance, ledger-apply, streams-apply and stream-health are writers.',
+    `${guidance()} In envelope.js, streams-apply is a fact helper.`, `${guidance()} In envelope.js, stream-health is a writer.`,
+    `${VALID_ROLES} In scope-claim.js, stream-health is a fact helper and streams-apply is a writer.`];
+  for (const text of accepted) expect(b2(text), text.slice(0, 160)).toBe(true);
+  for (const text of rejected) expect(b2(text), text.slice(0, 200)).toBe(false);
 });

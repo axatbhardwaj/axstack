@@ -1,12 +1,16 @@
 import { realpathSync } from 'node:fs';
 import { FsLockError, closeFd, klock, readAt, replaceAt, walkAt } from './fs-lock.js';
 import { gitArgv, gitEnv } from './git-argv.js';
+import { Hold, POLICY_KEYS, STATUSES, applyStreams, canonicalPolicy, initStreams, parseStreams, retiredSenders, serializeStreams,
+  streamHealth, streamsFence, validPolicy } from './envelope-streams.js';
 
 const help = `Usage:
   bun scripts/envelope.js make --kind <kind> [--ask <ask>] [--re <id>] --from <json> --to <json> --stream <s> --seq <n> [--refs <json>] --body <text> [--expects reply|none] [--policy <json>]
   bun scripts/envelope.js check --message <wire> --message-id <itemId> --native <json> --self <json> --peers <json> --seen <json> [--sent <json>]
-  bun scripts/envelope.js advance RT (--expected-sha256 <hex> | --init) --event <json>
-  bun scripts/envelope.js ledger-apply RT (--expected-sha256 <hex> | --init) [--event <json>]
+  bun scripts/envelope.js advance RT (--expected-sha256 <hex> | --init) [--actor-thread-id <tid>] --event <json>
+  bun scripts/envelope.js ledger-apply RT (--expected-sha256 <hex> | --init) [--actor-thread-id <tid>] [--event <json>]
+  bun scripts/envelope.js streams-apply RT (--expected-sha256 <hex> | --init) --actor-thread-id <tid> --event <json>
+  bun scripts/envelope.js stream-health --role driver|coordinator --thread-read <json> [--pr-rounds <n>] [--stream-status <status>]
   RT = --repo-root <top> --run-dir <runDir> | --state-root <abs> --coord-thread-id <coordThreadId>
 
 AXSTACK-MSG v1 envelopes between a Coordinator (tier 0) and stream Drivers (tier 1).
@@ -49,24 +53,87 @@ advance (writer) folds one --event into msg-state.json; ledger-apply (writer) pr
   --expected-sha256  CAS digest of the current target bytes
   --init             create the target only when absent (no digest); creates missing 0700 dirs
   --event            JSON event              --help  show this text
+  --actor-thread-id  the calling Coordinator thread. Required by advance and ledger-apply whenever streams.json
+                     exists in RT (it must equal streams.json owner.threadId with no pendingRotation; else hold
+                     "actor" or "rotation-pending"); optional and unchecked in a Driver or legacy RT without it.
+                     advance inbound in an RT with streams.json also holds "peer-retired" for a sender that is a
+                     rotated-out (rotationHistory fromThreadId), cancelled (cancelledRotations) or retired Driver.
 
-Side effects (writers only; make and check write nothing):
-  target   advance writes only msg-state.json; ledger-apply writes only progress.md, in the RT dir.
+streams-apply (writer) folds one --event into the Coordinator's streams.json (bindings, placement, specRef, cross-host
+  scope, wake schedule ids and policy). The actor must be owner.threadId (rotate-accept: the pending successor), and
+  while a Coordinator rotation is pending only rotate-offer replay, rotate-accept and rotate-cancel apply.
+  init (with --init only)  {"type":"init",environmentId,policy?}; owner = actor. migrationComplete is false when
+      progress.md has a ledger row whose state is not "settled", or msg-state.json has unprojected pendingEffects or
+      an unsettled streamRows entry; otherwise true.
+  upsert  {streamKey,entry,importLegacy?:true,settlementReceipt?:{claimReleased,openPrCount}}; entry is the whole
+      StreamEntry {specRef,grant:{kind:explicit|standing,citation,backlog?},driverThreadId,environmentId,projectId,host,
+      repositoryId,workspaceStrategy,checkoutPath,authorCheckoutPaths,repoWide,paths,sharedPaths,branches,prs,issues,
+      baseRef,stackedOn,claim,wakeScheduleId,intake,rotation?,policy?,status}. Placement may be null only while
+      launching or with a null Driver, and once resolved never changes; repositoryId never changes
+      (placement-immutable). While a Driver rotation launch is reserved (pendingLaunch) or prepared
+      (pendingSuccessor), claim.claimId and claim.generation are frozen and the stream cannot settle
+      (rotation-pending). pendingSuccessor, pendingLaunch, rotationHistory and cancelledRotations are preserved
+      (set only by rotation events).
+      Before migration-complete only importLegacy upserts of a stream that progress.md or msg-state.json still
+      holds unsettled apply. Holds: stream-retired, spec-immutable,
+      driver-immutable, rotation-decrease, intake-closed, driver-reused (1 Driver = 1 spec, never reused),
+      stream-conflict (scope-conflict.js across every unsettled stream of the repository, on every host; a checkout
+      shared with an unresolved environment is an unknown conflict), and
+      settling needs settlementReceipt {claimReleased:true,openPrCount:0} and no pending successor.
+  migration-complete  {} after zero unprojected pendingEffects and a streams.json entry for every unsettled row.
+  close-intake  {streamKey}.   remove  {streamKey}: settled streams only; records retiredStreams.
+  reserve-rotation  {streamKey,rotationKey}: before launching the successor, records pendingLaunch {rotationKey,
+      launchKey}; launchKey = "rotate:<owner.threadId>:<streamKey>:g<claim.generation>:r<M>" is the successor's
+      launch clientRequestId. Needs a Driver, a claim (else claim-missing) and an unused key.
+  prepare-rotation  {streamKey,successorThreadId,rotationKey}: needs the matching reserve-rotation (else
+      rotation-conflict); promotes its launchKey into pendingSuccessor {threadId,rotationKey,launchKey} and clears
+      pendingLaunch. It never mints a launch key itself.
+  cancel-driver-rotation  {streamKey,successorThreadId,rotationKey,nonAcceptanceEvidence:{launchKey:
+      <the recorded pendingSuccessor or pendingLaunch launchKey>,transferCancelReceipt:{transferKey,toThreadId,
+      coordinatorThreadId:<owner.threadId>} | noLocalOffer:true}}; M = rotationHistory + cancelledRotations + 1.
+      Only a reserved or prepared launch can be cancelled (else rotation-conflict), with its exact launchKey,
+      rotationKey and successor. successorThreadId may be null only for a reserved launch T3 rejected before any
+      thread existed, with noLocalOffer:true; it is recorded as {threadId:null} and never enters a Driver set.
+      Records cancelledRotations and clears pendingSuccessor and pendingLaunch. An open launch needs a claim.
+  rotate-driver  {streamKey,fromThreadId,toThreadId,rotationKey,transferReceipt:{claimId,generation,fromThreadId,
+      toThreadId,transferKey}}: needs the exact pendingSuccessor and claim; increments rotation.
+  policy  {policy}: the top-level default (null clears).
+  rotate-offer  {toThreadId,rotationKey}: only with no reserved or pending Driver rotation, never to the owner, a former owner or
+      a cancelled successor, and never under an accepted or cancelled key.
+  rotate-accept  {rotationKey} by the successor.
+  rotate-cancel  {rotationKey} by the owner: records cancelledOwnerRotations; a replay is a no-op only for a
+      recorded cancellation.
+  Every read validates lineage: each Driver thread belongs to one stream or retired stream, each rotationHistory
+      is a chain of distinct threads ending at driverThreadId, and the owner chain never revisits a thread or
+      reuses a key.
+  Exact replays return noop; a reused key with a different payload holds "rotation-conflict".
+stream-health (fact) reads one saved t3_thread_read JSON (thread.runCount, thread.itemCount) and prints three terms:
+  pass = under the ceiling, fail = ceiling reached, unknown = an input is missing, n/a = not this role's term.
+  driver: intake-closed fails at runCount >= 100, itemCount >= 1500 or --stream-status watching;
+          driver-rotation-due fails at runCount >= 120 or --pr-rounds >= 2 (one opened-reviewed-merged/closed PR).
+  coordinator: coordinator-rotation-due fails at runCount >= 200 or itemCount >= 2500.
+  A missing or non-integer runCount/itemCount (including hasMore without itemCount) is unknown.
+  --role driver|coordinator   --thread-read <json>   --pr-rounds <n> and --stream-status <status> are driver-only;
+  status is one of launching|accepted|running|watching|settled|held. Exit 0 all pass/n/a, 2 any fail or unknown.
+
+Side effects (writers only; make, check and stream-health write nothing):
+  target   advance writes only msg-state.json; ledger-apply writes only progress.md; streams-apply writes only
+           streams.json, in the RT dir.
   dirs     --init creates missing RT directories with mode 0700 and fsyncs each parent.
-  lock     flock(LOCK_EX|LOCK_NB) on <target>.lock (msg-state.json.lock or progress.md.lock), created
-           0600 and kept; the kernel frees it on close, exit or SIGKILL. One retry, then hold.
+  lock     flock(LOCK_EX|LOCK_NB) on streams.json.lock, then (advance and ledger-apply only) on <target>.lock
+           (msg-state.json.lock or progress.md.lock): streams.json.lock before testing whether streams.json exists,
+           held through the final rename. Lock files are created 0600 and kept; the kernel frees them on close,
+           exit or SIGKILL. One retry, then hold.
   tmp      writes .<target>.<pid>.<uuid>.tmp (O_EXCL, 0600), fsync(tmp), renameat, fsync(dir).
   fsync    every created directory, the lock directory, the tmp file and the target directory.
   cleanup  unlinks only its own tmp on failure; never another process's tmp, the lock or live files.
-  Reads the sibling file (progress.md or msg-state.json) and runs read-only git rev-parse for --repo-root.
+  Reads the sibling file (progress.md or msg-state.json) and streams.json; streams-apply reads progress.md and
+  msg-state.json for --init and migration-complete. Runs read-only git rev-parse for --repo-root.
 Prints JSON with per-term pass|fail|unknown|n/a evidence.
 Exit codes: 0 ok (including duplicate no-ops), 1 usage or platform error, 2 hold (failed or unknown term,
   busy lock, stale digest, symlink/non-regular target, projection mismatch); see --help.
 `;
 
-class Hold extends Error {
-  constructor(term, evidence) { super(evidence); this.term = term; /** @type {object[]} */ this.terms = []; }
-}
 class Usage extends Error {}
 const sha256 = (bytes) => new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -90,21 +157,15 @@ const TIERS = {
   '1->1': { kinds: ['notice', 'request', 'reply'], asks: ['info', 'dependency'] },
 };
 const RELATION = { '0->1': 'coordinator', '1->0': 'driver', '1->1': 'sibling' };
-// POL-1: the stream policy is exactly these keys, in this canonical order.
-const POLICY_KEYS = ['mergeMethod', 'autoMergeOnBaseOnly', 'namedReviewer', 'reviewerApi'];
-const GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
-const validPolicy = (p) => isObj(p) && Object.keys(p).length === POLICY_KEYS.length && POLICY_KEYS.every((k) => Object.hasOwn(p, k))
-  && ['merge', 'squash'].includes(p.mergeMethod) && typeof p.autoMergeOnBaseOnly === 'boolean'
-  && (p.namedReviewer === null || (typeof p.namedReviewer === 'string' && GITHUB_LOGIN.test(p.namedReviewer)))
-  && ['rest', 'graphql'].includes(p.reviewerApi);
-const canonicalPolicy = (p) => Object.fromEntries(POLICY_KEYS.map((k) => [k, p?.[k]]));
 
 const FLAGS = {
   make: ['--kind', '--ask', '--re', '--from', '--to', '--stream', '--seq', '--refs', '--body', '--expects', '--policy'],
   check: ['--message', '--message-id', '--native', '--self', '--peers', '--seen', '--sent'],
-  advance: ['--repo-root', '--run-dir', '--state-root', '--coord-thread-id', '--expected-sha256', '--init', '--event'],
+  advance: ['--repo-root', '--run-dir', '--state-root', '--coord-thread-id', '--expected-sha256', '--init', '--actor-thread-id', '--event'],
+  'stream-health': ['--role', '--thread-read', '--pr-rounds', '--stream-status'],
 };
 FLAGS['ledger-apply'] = FLAGS.advance;
+FLAGS['streams-apply'] = FLAGS.advance;
 function parse(sub, argv) {
   const options = {};
   for (let i = 0; i < argv.length; i++) {
@@ -627,6 +688,7 @@ function writer(sub, options) {
   const event = '--event' in options ? json(options, '--event') : null;
   // An explicit --event must be an object; null or false never falls through to an eventless ledger-apply.
   if ('--event' in options && !isObj(event)) throw new Hold('event', '--event must be a JSON object');
+  const actor = actorOption(options);
   const rt = resolveRoot(options);
   const terms = [];
   const target = sub === 'advance' ? 'msg-state.json' : 'progress.md';
@@ -634,7 +696,7 @@ function writer(sub, options) {
   const dfd = walkAt(rt.root, rt.segs, init);
   terms.push({ id: 'root', status: 'pass', evidence: `${rt.root}/${rt.segs.join('/')}` });
   try {
-    return klock(dfd, `${target}.lock`, () => {
+    const body = () => {
       terms.push({ id: 'lock', status: 'pass', evidence: `${target}.lock held` });
       const current = readAt(dfd, target);
       if (init && current) throw new Hold('digest', `${target} exists; --init creates only an absent target`);
@@ -667,11 +729,133 @@ function writer(sub, options) {
       replaceAt(dfd, target, text);
       terms.push({ id: 'write', status: 'pass', evidence: `${target} replaced atomically` });
       return { terms, sha256: sha256(text), ...(sub === 'advance' ? result : result.out) };
+    };
+    // STR-3: streams.json.lock is taken before streams.json is tested for, and held through the target rename.
+    return klock(dfd, STREAMS_LOCK, () => {
+      fenceStreams(dfd, sub === 'advance' ? event : null, actor, terms);
+      return klock(dfd, `${target}.lock`, body);
     });
   } finally {
     closeFd(dfd);
   }
 }
+
+// ---- STR-1..STR-3: Coordinator streams.json ---------------------------------------------------
+const STREAMS = 'streams.json';
+const STREAMS_LOCK = 'streams.json.lock';
+function actorOption(options, required = false) {
+  if (!('--actor-thread-id' in options)) {
+    if (required) throw new Usage('streams-apply needs --actor-thread-id <threadId>');
+    return null;
+  }
+  const actor = options['--actor-thread-id'];
+  if (!/^[\x21-\x7e]{1,512}$/.test(actor)) throw new Usage('--actor-thread-id must be a non-empty identifier');
+  return actor;
+}
+// Under streams.json.lock: a Coordinator RT with streams.json admits only its owner, outside a pending rotation.
+function fenceStreams(dfd, advanceEvent, actor, terms) {
+  const bytes = readAt(dfd, STREAMS);
+  if (!bytes) {
+    terms.push({ id: 'streams', status: 'n/a', evidence: 'no streams.json in this RT; --actor-thread-id is optional' });
+    return;
+  }
+  const doc = parseStreams(bytes);
+  streamsFence(doc, actor);
+  if (advanceEvent?.type === 'inbound') rejectRetired(doc, advanceEvent);
+  terms.push({ id: 'streams', status: 'pass', evidence: `${actor} owns streams.json; ${STREAMS_LOCK} held` });
+}
+// A rotated-out, cancelled or retired Driver never lands another inbound message, even if its peer row survived a crash.
+function rejectRetired(doc, event) {
+  const senders = new Set();
+  for (const item of Array.isArray(event.native?.items) ? event.native.items : []) {
+    if (isObj(item) && item.itemId === event.messageId && nonEmpty(item.senderThreadId)) senders.add(item.senderThreadId);
+  }
+  const { envelope } = parseWire(event.message);
+  if (isObj(envelope) && isObj(envelope.from) && nonEmpty(envelope.from.threadId)) senders.add(envelope.from.threadId);
+  const retired = retiredSenders(doc);
+  const hit = [...senders].find((id) => retired.has(id));
+  if (hit) throw new Hold('peer-retired', `${hit} was rotated out, cancelled or retired in streams.json`);
+}
+// Splits one rendered ledger row back into its cells (the inverse of renderRow's escaping).
+function rowCells(line) {
+  const cells = [];
+  let cur = '';
+  const body = line.slice(2, -2);
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] === '\\') cur += body[++i] ?? '';
+    else if (body[i] === '|') { cells.push(cur.slice(0, -1)); cur = ''; i++; } else cur += body[i];
+  }
+  cells.push(cur);
+  return Object.fromEntries(COLUMNS.map((c, i) => [c, cells[i]]));
+}
+// Legacy Coordinator work not yet in streams.json. Every writer of these files holds streams.json.lock first.
+function legacyFacts(dfd, repoMode) {
+  const stateBytes = readAt(dfd, 'msg-state.json');
+  const pmBytes = readAt(dfd, 'progress.md');
+  const state = stateBytes ? parseState(stateBytes) : null;
+  const pm = pmBytes ? parseLedger(pmBytes.toString('utf8'), repoMode) : null;
+  const projected = new Set(pm?.applied ?? []);
+  const unsettled = new Set();
+  for (const [k, line] of Object.entries(pm?.rows ?? {})) if (rowCells(line).state !== 'settled') unsettled.add(k);
+  for (const [k, row] of Object.entries(state?.streamRows ?? {})) if (row.state !== 'settled') unsettled.add(k);
+  return { unprojected: (state?.pendingEffects ?? []).filter((e) => !e.applied && !projected.has(e.eventId)).length, unsettled: [...unsettled] };
+}
+function streamsWriter(options) {
+  const init = options['--init'] === true;
+  if (init === ('--expected-sha256' in options)) throw new Usage('pass exactly one of --expected-sha256 <hex> or --init');
+  if (!init && !/^[0-9a-f]{64}$/.test(options['--expected-sha256'])) throw new Usage('--expected-sha256 must be 64 lowercase hex');
+  const actor = actorOption(options, true);
+  const event = json(options, '--event');
+  if (!isObj(event)) throw new Hold('event', '--event must be a JSON object');
+  const rt = resolveRoot(options);
+  const terms = [];
+  const dfd = walkAt(rt.root, rt.segs, init);
+  terms.push({ id: 'root', status: 'pass', evidence: `${rt.root}/${rt.segs.join('/')}` });
+  try {
+    return klock(dfd, STREAMS_LOCK, () => {
+      terms.push({ id: 'lock', status: 'pass', evidence: `${STREAMS_LOCK} held` });
+      const current = readAt(dfd, STREAMS);
+      if (init && current) throw new Hold('digest', `${STREAMS} exists; --init creates only an absent target`);
+      if (!init && !current) throw new Hold('digest', `${STREAMS} is absent; use --init`);
+      if (!init && sha256(current) !== options['--expected-sha256']) throw new Hold('digest', `${STREAMS} digest is stale`);
+      terms.push({ id: 'digest', status: 'pass', evidence: init ? 'absent target (--init)' : options['--expected-sha256'] });
+      const legacy = () => legacyFacts(dfd, rt.repoMode);
+      const doc = init ? initStreams(event, actor, legacy()) : parseStreams(current);
+      const before = init ? null : serializeStreams(doc);
+      const result = init ? { owner: actor, migrationComplete: doc.migrationComplete }
+        : applyStreams(doc, event, { actor, now: new Date().toISOString(), legacy });
+      const text = serializeStreams(doc);
+      if (text === before) return { terms, sha256: options['--expected-sha256'], ...result, noop: true };
+      if (serializeStreams(parseStreams(Buffer.from(text))) !== text) throw new Hold('roundtrip', 'candidate fails its own reader');
+      replaceAt(dfd, STREAMS, text);
+      terms.push({ id: 'write', status: 'pass', evidence: `${STREAMS} replaced atomically` });
+      return { terms, sha256: sha256(text), ...result };
+    });
+  } finally {
+    closeFd(dfd);
+  }
+}
+function healthCommand(options, print) {
+  const role = options['--role'];
+  if (role !== 'driver' && role !== 'coordinator') throw new Usage('--role must be driver or coordinator');
+  const threadRead = json(options, '--thread-read');
+  if (!isObj(threadRead)) throw new Usage('--thread-read must be a t3_thread_read JSON object');
+  if (role === 'coordinator' && ('--pr-rounds' in options || '--stream-status' in options)) {
+    throw new Usage('--pr-rounds and --stream-status are driver-only');
+  }
+  let prRounds;
+  if ('--pr-rounds' in options) {
+    prRounds = canonicalCount(options['--pr-rounds']);
+    if (prRounds === null) throw new Usage('--pr-rounds must be a canonical non-negative integer');
+  }
+  const streamStatus = options['--stream-status'];
+  if (streamStatus !== undefined && !STATUSES.includes(streamStatus)) throw new Usage(`--stream-status must be one of ${STATUSES.join('|')}`);
+  const terms = streamHealth({ role, threadRead, prRounds, streamStatus });
+  const counts = Object.fromEntries(['pass', 'fail', 'unknown', 'n/a'].map((s) => [s, terms.filter((t) => t.status === s).length]));
+  print({ terms, counts });
+  return counts.fail || counts.unknown ? 2 : 0;
+}
+const canonicalCount = (text) => (/^(?:0|[1-9]\d*)$/.test(text) && Number.isSafeInteger(Number(text)) ? Number(text) : null);
 
 // Never commit bytes the next invocation would reject: re-read the candidate through the production readers.
 function roundtrip(sub, text, pm, state, rt) {
@@ -736,7 +920,8 @@ export function main(argv, io = { stdout: (t) => process.stdout.write(t), stderr
         eventId: r.envelope && r.senderThreadId ? `${r.senderThreadId}:${r.envelope.id}` : null, payloadSha256: r.payloadSha256 });
       return accepted(r) || r.duplicate ? 0 : 2;
     }
-    print(writer(sub, options));
+    if (sub === 'stream-health') return healthCommand(options, print);
+    print(sub === 'streams-apply' ? streamsWriter(options) : writer(sub, options));
     return 0;
   } catch (error) {
     if (error instanceof Usage) { io.stderr(`envelope error: ${error.message}\n`); return 1; }

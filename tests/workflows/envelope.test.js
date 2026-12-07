@@ -2,6 +2,7 @@ import { afterAll, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import * as fsLock from '../../skills/axstack/scripts/fs-lock.js';
 import { main as envelopeMain } from '../../skills/axstack/scripts/envelope.js';
+import { scopeConflict } from '../../skills/axstack/scripts/scope-conflict.js';
 
 const scripts = `${import.meta.dir}/../../skills/axstack/scripts`;
 const helper = `${scripts}/envelope.js`;
@@ -214,13 +215,14 @@ function store() {
     state: `${dir}/msg-state.json`, pm: `${dir}/progress.md` };
 }
 const digest = (path) => sha(readFileSync(path));
-function adv(s, event, { init = false, expected } = {}) {
+const actorArgs = (actor) => (actor ? ['--actor-thread-id', actor] : []);
+function adv(s, event, { init = false, expected, actor } = {}) {
   const cas = init ? ['--init'] : ['--expected-sha256', expected ?? digest(s.state)];
-  return run('advance', ...s.rt, ...cas, '--event', JSON.stringify(event));
+  return run('advance', ...s.rt, ...cas, ...actorArgs(actor), '--event', JSON.stringify(event));
 }
-function led(s, event, { init = false, expected } = {}) {
+function led(s, event, { init = false, expected, actor } = {}) {
   const cas = init ? ['--init'] : ['--expected-sha256', expected ?? digest(s.pm)];
-  return run('ledger-apply', ...s.rt, ...cas, ...(event ? ['--event', JSON.stringify(event)] : []));
+  return run('ledger-apply', ...s.rt, ...cas, ...actorArgs(actor), ...(event ? ['--event', JSON.stringify(event)] : []));
 }
 const readState = (s) => JSON.parse(readFileSync(s.state, 'utf8'));
 const effectEvent = (s, eventId) => {
@@ -244,10 +246,10 @@ function boot() {
   expect(led(s, null, { init: true }).code).toBe(0);
   return s;
 }
-function applyAndAck(s, eventId) {
-  const l = led(s, effectEvent(s, eventId));
+function applyAndAck(s, eventId, actor) {
+  const l = led(s, effectEvent(s, eventId), { actor });
   expect(l.code, JSON.stringify(l.out) + l.err).toBe(0);
-  const a = adv(s, { type: 'ack', eventId });
+  const a = adv(s, { type: 'ack', eventId }, { actor });
   expect(a.code, JSON.stringify(a.out) + a.err).toBe(0);
 }
 
@@ -262,7 +264,7 @@ test('ledger-apply --init on an empty --state-root writes the pinned ledger skel
   for (const dir of [`${s.root}/axstack`, `${s.root}/axstack/coordinator-runs`, s.dir]) {
     expect(Bun.spawnSync(['stat', '-c', '%a', dir]).stdout.toString().trim()).toBe('700');
   }
-  expect(readdirSync(s.dir).sort()).toEqual(['progress.md', 'progress.md.lock']);
+  expect(readdirSync(s.dir).sort()).toEqual(['progress.md', 'progress.md.lock', 'streams.json.lock']);
   // Exists => hold, keeping rows.
   expect(led(s, null, { init: true }).code).toBe(2);
   expect(readFileSync(s.pm, 'utf8')).toBe(text);
@@ -1584,4 +1586,811 @@ test('R3: an explicit policy null without policySeq reads as absent and the next
   const r = adv(s, { type: 'sent', id: 'crd-1:alpha:1' });
   expect(r.code, JSON.stringify(r.out)).toBe(0);
   expect(Object.keys(readState(s))).toEqual(Object.keys(V097_STATE));
+});
+
+// ---- B2: Coordinator streams.json, locked all-writer fence and stream-health ------------------
+const OWNER = 'crd-1';
+const streamsPath = (s) => `${s.dir}/streams.json`;
+function sapply(s, actor, event, { init = false, expected } = {}) {
+  const cas = init ? ['--init'] : ['--expected-sha256', expected ?? digest(streamsPath(s))];
+  return run('streams-apply', ...s.rt, ...cas, '--actor-thread-id', actor, '--event', JSON.stringify(event));
+}
+const readStreams = (s) => JSON.parse(readFileSync(streamsPath(s), 'utf8'));
+const ok = (r) => expect(r.code, JSON.stringify(r.out) + r.err).toBe(0);
+const heldAs = (r, id) => {
+  expect(r.code, JSON.stringify(r.out) + r.err).toBe(2);
+  expect(r.out.terms.at(-1).id, JSON.stringify(r.out)).toBe(id);
+};
+const entry = (over = {}) => ({ specRef: 'docs/specs/alpha.md@4e91bcd4',
+  grant: { kind: 'standing', citation: 'user grant 2026-12-07', backlog: 'wallet-track' }, driverThreadId: D1,
+  environmentId: 'env-a', projectId: 'proj-a', host: 'iobox', repositoryId: 'Acme/Widget', workspaceStrategy: 'worktree',
+  checkoutPath: '/w/alpha', authorCheckoutPaths: [], repoWide: false, paths: ['src/alpha'], sharedPaths: [], branches: ['feat/alpha'],
+  prs: [], issues: [], baseRef: 'main', stackedOn: null, claim: { claimId: 'claim-alpha', generation: 1, state: 'active' },
+  wakeScheduleId: null, intake: 'open', status: 'running', ...over });
+const upsert = (streamKey, over = {}, extra = {}) => ({ type: 'upsert', streamKey, entry: entry(over), ...extra });
+function coord(event = { type: 'init', environmentId: ENV }) {
+  const s = store();
+  ok(sapply(s, OWNER, event, { init: true }));
+  return s;
+}
+function lockHolder(s, lock) {
+  const holder = `${tmp}/holder-${++storeN}.js`;
+  writeFileSync(holder, `import { walkAt, klock } from ${JSON.stringify(`${scripts}/fs-lock.js`)};
+const dfd = walkAt(process.argv[2], ['axstack', 'coordinator-runs', 'crd-1'], true);
+klock(dfd, ${JSON.stringify(lock)}, () => { console.log('locked'); Bun.sleepSync(60000); });`);
+  const child = Bun.spawn([process.execPath, '--no-env-file', holder, s.root], { cwd: tmp, stdout: 'pipe' });
+  return { child, ready: child.stdout.getReader().read() };
+}
+
+test('B2 help discloses streams-apply, stream-health, the actor fence, lock order and every event', () => {
+  const r = run('--help');
+  expect(r.code).toBe(0);
+  for (const word of ['streams-apply', 'stream-health', '--actor-thread-id', 'streams.json', 'streams.json.lock',
+    'streams.json.lock before', 'peer-retired', '--role', '--thread-read', '--pr-rounds', '--stream-status', 'init', 'upsert',
+    'migration-complete', 'close-intake', 'reserve-rotation', 'pendingLaunch', 'prepare-rotation', 'cancel-driver-rotation', 'rotate-driver', 'remove', 'policy',
+    'rotate-offer', 'rotate-accept', 'rotate-cancel', 'importLegacy', 'settlementReceipt', 'runCount', 'itemCount']) {
+    expect(r.out, word).toContain(word);
+  }
+  expect(run('streams-apply', '--help').code).toBe(0);
+  expect(run('stream-health', '--help').code).toBe(0);
+});
+
+test('STR-1: --init in coordinator-runs mode writes owner, empty streams and derives migrationComplete', () => {
+  const s = coord();
+  const doc = readStreams(s);
+  expect(doc).toEqual({ version: 1, owner: { threadId: OWNER, environmentId: ENV }, ownerHistory: [], pendingRotation: null,
+    cancelledOwnerRotations: [], migrationComplete: true, streams: {}, retiredStreams: [] });
+  expect(readdirSync(s.dir).sort()).toEqual(['streams.json', 'streams.json.lock']);
+  // Exists => hold; stale digest => hold; both leave bytes unchanged.
+  const before = readFileSync(streamsPath(s), 'utf8');
+  heldAs(sapply(s, OWNER, { type: 'init', environmentId: ENV }, { init: true }), 'digest');
+  heldAs(sapply(s, OWNER, upsert('alpha'), { expected: '0'.repeat(64) }), 'digest');
+  expect(readFileSync(streamsPath(s), 'utf8')).toBe(before);
+  // Only {type:"init",environmentId,policy?} initializes.
+  for (const bad of [{ type: 'init' }, { type: 'upsert', environmentId: ENV }, { type: 'init', environmentId: ENV, extra: 1 },
+    { type: 'init', environmentId: ENV, policy: { mergeMethod: 'rebase' } }]) {
+    heldAs(sapply(store(), OWNER, bad, { init: true }), 'event');
+  }
+  const withPolicy = coord({ type: 'init', environmentId: ENV, policy: POLICY });
+  expect(readStreams(withPolicy).policy).toEqual(POLICY);
+  // An explicit null policy is absent on disk, matching msg-state.json.
+  expect(Object.keys(readStreams(coord({ type: 'init', environmentId: ENV, policy: null })))).not.toContain('policy');
+});
+
+test('STR-1: --init derives migrationComplete false after a crash between advance and ledger-apply', () => {
+  const s = boot();
+  ok(adv(s, inbound('milestone', 1)));
+  // Crash: the effect is stamped in msg-state.json but never projected into progress.md.
+  ok(sapply(s, OWNER, { type: 'init', environmentId: ENV }, { init: true }));
+  expect(readStreams(s).migrationComplete).toBe(false);
+  // A projected but unsettled ledger row also keeps migration open.
+  const t = boot();
+  ok(adv(t, local('a1', { state: 'active' })));
+  applyAndAck(t, 'crd-1:a1');
+  ok(sapply(t, OWNER, { type: 'init', environmentId: ENV }, { init: true }));
+  expect(readStreams(t).migrationComplete).toBe(false);
+  // Only settled rows and no pending effects complete it.
+  const u = boot();
+  ok(adv(u, local('a1', { state: 'settled' })));
+  applyAndAck(u, 'crd-1:a1');
+  ok(sapply(u, OWNER, { type: 'init', environmentId: ENV }, { init: true }));
+  expect(readStreams(u).migrationComplete).toBe(true);
+});
+
+test('STR-1: --init in repo runs/ mode reads the run progress.md and msg-state.json', () => {
+  const repo = `${tmp}/repo-${++storeN}`;
+  mkdirSync(repo);
+  Bun.spawnSync(['git', '-C', repo, 'init', '-qb', 'main'], { env: scrubbed });
+  const runDir = `${repo}/.git/axstack/runs/20261207-coord`;
+  const s = { dir: runDir, rt: ['--repo-root', repo, '--run-dir', '20261207-coord'], state: `${runDir}/msg-state.json`, pm: `${runDir}/progress.md` };
+  ok(adv(s, peer(), { init: true }));
+  ok(led(s, null, { init: true }));
+  ok(adv(s, local('a1', { state: 'blocked' })));
+  applyAndAck(s, 'crd-1:a1');
+  ok(sapply(s, OWNER, { type: 'init', environmentId: ENV }, { init: true }));
+  expect(readStreams(s).migrationComplete).toBe(false);
+  expect(readdirSync(runDir)).toContain('streams.json');
+  const fresh = `${repo}/.git/axstack/runs/20261207-fresh`;
+  ok(sapply({ dir: fresh, rt: ['--repo-root', repo, '--run-dir', '20261207-fresh'] }, OWNER, { type: 'init', environmentId: ENV }, { init: true }));
+  expect(JSON.parse(readFileSync(`${fresh}/streams.json`, 'utf8')).migrationComplete).toBe(true);
+});
+
+test('STR-3: once streams.json exists, advance and ledger-apply need the owner actor; a Driver RT stays optional', () => {
+  const s = coord();
+  heldAs(adv(s, peer(), { init: true }), 'actor');
+  heldAs(adv(s, peer(), { init: true, actor: 'crd-9' }), 'actor');
+  expect(existsSync(s.state)).toBe(false);
+  ok(adv(s, peer(), { init: true, actor: OWNER }));
+  heldAs(led(s, null, { init: true }), 'actor');
+  ok(led(s, null, { init: true, actor: OWNER }));
+  // Without streams.json the actor flag is optional and the fence term is n/a.
+  const d = store();
+  const r = adv(d, peer(), { init: true, actor: 'driver-1' });
+  ok(r);
+  expect(term(r.out, 'streams')).toBe('n/a');
+  ok(adv(d, peer('driver-2', 'beta')));
+  expect(run('advance', ...d.rt, '--expected-sha256', digest(d.state), '--actor-thread-id', '', '--event', '{}').code).toBe(1);
+});
+
+test('STR-3: a corrupt streams.json holds every writer and never bypasses the fence', () => {
+  const s = coord();
+  ok(adv(s, peer(), { init: true, actor: OWNER }));
+  const state = readFileSync(s.state, 'utf8');
+  for (const bad of ['{', '[]', JSON.stringify({ ...readStreams(s), owner: { threadId: { toString: null } } }),
+    JSON.stringify({ ...readStreams(s), extra: true }), JSON.stringify({ ...readStreams(s), version: 2 })]) {
+    writeFileSync(streamsPath(s), bad);
+    heldAs(adv(s, peer('driver-2', 'beta'), { actor: OWNER }), 'streams');
+    heldAs(adv(s, peer('driver-2', 'beta')), 'streams');
+    heldAs(sapply(s, OWNER, upsert('alpha')), 'streams');
+    expect(readFileSync(s.state, 'utf8')).toBe(state);
+  }
+});
+
+test('STR-3: advance acquires streams.json.lock before testing for streams.json, then <target>.lock', async () => {
+  const s = store();
+  const { child, ready } = lockHolder(s, 'streams.json.lock');
+  expect(new TextDecoder().decode((await ready).value)).toContain('locked');
+  // streams.json is absent, yet both writers wait on its lock rather than racing a concurrent --init.
+  const busy = adv(s, peer(), { init: true });
+  expect(busy.code).toBe(2);
+  expect(JSON.stringify(busy.out)).toContain('streams.json.lock busy');
+  expect(JSON.stringify(led(s, null, { init: true }).out)).toContain('streams.json.lock busy');
+  expect(JSON.stringify(sapply(s, OWNER, { type: 'init', environmentId: ENV }, { init: true }).out)).toContain('streams.json.lock busy');
+  expect(existsSync(s.state) || existsSync(s.pm) || existsSync(streamsPath(s))).toBe(false);
+  child.kill('SIGKILL');
+  await child.exited;
+  // streams-apply takes only streams.json.lock, so a held target lock never blocks it.
+  const t = store();
+  const target = lockHolder(t, 'msg-state.json.lock');
+  await target.ready;
+  ok(sapply(t, OWNER, { type: 'init', environmentId: ENV }, { init: true }));
+  target.child.kill('SIGKILL');
+  await target.child.exited;
+});
+
+test('STR-3: racing advance --init and streams-apply --init serialize under streams.json.lock', async () => {
+  for (let i = 0; i < 4; i++) {
+    const s = store();
+    const [a, c] = await Promise.all([
+      runAsync('advance', ...s.rt, '--init', '--event', JSON.stringify(peer())),
+      runAsync('streams-apply', ...s.rt, '--init', '--actor-thread-id', OWNER, '--event', JSON.stringify({ type: 'init', environmentId: ENV }))]);
+    expect([a, c].every((code) => code === 0 || code === 2)).toBe(true);
+    // Whichever wrote first, the next actor-less advance is fenced exactly when streams.json exists.
+    if (existsSync(s.state)) {
+      const next = adv(s, peer('driver-2', 'beta'));
+      expect(next.code).toBe(existsSync(streamsPath(s)) ? 2 : 0);
+    }
+  }
+});
+
+const BETA = { specRef: 'docs/specs/beta.md@4e91bcd4', driverThreadId: 'driver-2', checkoutPath: '/w/beta', paths: ['src/beta'],
+  branches: ['feat/beta'], claim: { claimId: 'claim-beta', generation: 1, state: 'active' } };
+const SETTLED = { status: 'settled' };
+const RECEIPT = { settlementReceipt: { claimReleased: true, openPrCount: 0 } };
+const prepare = (successorThreadId, rotationKey, streamKey = 'alpha') => ({ type: 'prepare-rotation', streamKey, successorThreadId, rotationKey });
+const rotateDriver = (from, to, key, over = {}) => ({ type: 'rotate-driver', streamKey: 'alpha', fromThreadId: from, toThreadId: to,
+  rotationKey: key, transferReceipt: { claimId: 'claim-alpha', generation: 1, fromThreadId: from, toThreadId: to, transferKey: key, ...over } });
+const cancelRotation = (to, key, attempt, evidence = { transferCancelReceipt: { transferKey: key, toThreadId: to, coordinatorThreadId: OWNER } }) => ({
+  type: 'cancel-driver-rotation', streamKey: 'alpha', successorThreadId: to, rotationKey: key,
+  nonAcceptanceEvidence: { launchKey: `rotate:${OWNER}:alpha:g1:r${attempt}`, ...evidence } });
+const reserve = (rotationKey, streamKey = 'alpha') => ({ type: 'reserve-rotation', streamKey, rotationKey });
+
+test('STR-2/STR-3: Coordinator rotation freezes every writer until rotate-accept by the successor', () => {
+  const s = coord();
+  ok(adv(s, peer(), { init: true, actor: OWNER }));
+  ok(sapply(s, OWNER, upsert('alpha')));
+  heldAs(sapply(s, OWNER, { type: 'rotate-offer', toThreadId: OWNER, rotationKey: 'c1' }), 'rotation-conflict');
+  ok(sapply(s, OWNER, { type: 'rotate-offer', toThreadId: 'crd-2', rotationKey: 'c1' }));
+  expect(sapply(s, OWNER, { type: 'rotate-offer', toThreadId: 'crd-2', rotationKey: 'c1' }).out.noop).toBe(true);
+  heldAs(sapply(s, OWNER, { type: 'rotate-offer', toThreadId: 'crd-3', rotationKey: 'c2' }), 'rotation-pending');
+  heldAs(sapply(s, OWNER, upsert('beta', BETA)), 'rotation-pending');
+  heldAs(adv(s, peer('driver-2', 'beta'), { actor: OWNER }), 'rotation-pending');
+  heldAs(sapply(s, OWNER, { type: 'rotate-accept', rotationKey: 'c1' }), 'actor');
+  heldAs(sapply(s, 'crd-2', { type: 'rotate-accept', rotationKey: 'c9' }), 'rotation-conflict');
+  ok(sapply(s, 'crd-2', { type: 'rotate-accept', rotationKey: 'c1' }));
+  expect(sapply(s, 'crd-2', { type: 'rotate-accept', rotationKey: 'c1' }).out.noop).toBe(true);
+  const doc = readStreams(s);
+  expect([doc.owner, doc.ownerHistory, doc.pendingRotation]).toEqual([{ threadId: 'crd-2', environmentId: ENV },
+    [{ threadId: OWNER, rotationKey: 'c1' }], null]);
+  heldAs(adv(s, peer('driver-2', 'beta'), { actor: OWNER }), 'actor');
+  heldAs(sapply(s, OWNER, upsert('beta', BETA)), 'actor');
+  ok(adv(s, peer('driver-2', 'beta'), { actor: 'crd-2' }));
+  // A reused key holds; an owner cancel clears a pending offer and unfreezes writers.
+  heldAs(sapply(s, 'crd-2', { type: 'rotate-offer', toThreadId: 'crd-3', rotationKey: 'c1' }), 'rotation-conflict');
+  ok(sapply(s, 'crd-2', { type: 'rotate-offer', toThreadId: 'crd-3', rotationKey: 'c2' }));
+  heldAs(sapply(s, 'crd-3', { type: 'rotate-cancel', rotationKey: 'c2' }), 'actor');
+  ok(sapply(s, 'crd-2', { type: 'rotate-cancel', rotationKey: 'c2' }));
+  expect(readStreams(s).pendingRotation).toBe(null);
+  ok(sapply(s, 'crd-2', upsert('beta', BETA)));
+});
+
+test('STR-3: a crash between rotate-driver and peer removal still rejects the rotated-out Driver as peer-retired', () => {
+  const s = coord();
+  ok(adv(s, peer(), { init: true, actor: OWNER }));
+  ok(led(s, null, { init: true, actor: OWNER }));
+  ok(sapply(s, OWNER, upsert('alpha')));
+  ok(adv(s, inbound('milestone', 1), { actor: OWNER }));
+  ok(sapply(s, OWNER, reserve('k1')));
+  ok(sapply(s, OWNER, prepare('driver-5', 'k1')));
+  ok(sapply(s, OWNER, rotateDriver(D1, 'driver-5', 'k1')));
+  // Crash: the peer row for driver-1 was never removed.
+  expect(Object.keys(readState(s).peers)).toContain(D1);
+  const before = readFileSync(s.state, 'utf8');
+  heldAs(adv(s, inbound('milestone', 2), { actor: OWNER }), 'peer-retired');
+  expect(readFileSync(s.state, 'utf8')).toBe(before);
+  ok(adv(s, peer('driver-5'), { actor: OWNER }));
+  ok(adv(s, inbound('milestone', 1, {}, 'driver-5'), { actor: OWNER }));
+  // A cancelled successor is retired as well.
+  ok(sapply(s, OWNER, reserve('k2')));
+  ok(sapply(s, OWNER, prepare('driver-6', 'k2')));
+  ok(sapply(s, OWNER, cancelRotation('driver-6', 'k2', 2)));
+  ok(adv(s, peer('driver-6'), { actor: OWNER }));
+  heldAs(adv(s, inbound('milestone', 1, {}, 'driver-6'), { actor: OWNER }), 'peer-retired');
+});
+
+test('STR-2: prepare-rotation guards settled, launching and reused keys and reserves the successor across streams', () => {
+  const s = coord();
+  ok(sapply(s, OWNER, upsert('alpha')));
+  ok(sapply(s, OWNER, upsert('beta', { ...BETA, driverThreadId: null, status: 'launching', environmentId: null, projectId: null,
+    host: null, checkoutPath: null, claim: null })));
+  heldAs(sapply(s, OWNER, prepare('driver-7', 'k1', 'beta')), 'stream-launching');
+  heldAs(sapply(s, OWNER, prepare('driver-7', 'k1', 'nope')), 'stream-missing');
+  ok(sapply(s, OWNER, reserve('k1')));
+  ok(sapply(s, OWNER, prepare('driver-7', 'k1')));
+  expect(sapply(s, OWNER, prepare('driver-7', 'k1')).out.noop).toBe(true);
+  heldAs(sapply(s, OWNER, prepare('driver-8', 'k2')), 'rotation-pending');
+  // Interleaved admission: the reserved successor cannot become another stream's Driver.
+  heldAs(sapply(s, OWNER, upsert('beta', { ...BETA, driverThreadId: 'driver-7' })), 'driver-reused');
+  ok(sapply(s, OWNER, upsert('gamma', { ...BETA, specRef: 'docs/specs/gamma.md@1', driverThreadId: 'driver-3', checkoutPath: '/w/gamma',
+    paths: ['src/gamma'], branches: ['feat/gamma'], claim: { claimId: 'claim-gamma', generation: 1, state: 'active' } })));
+  heldAs(sapply(s, OWNER, prepare('driver-7', 'k1', 'gamma')), 'driver-reused');
+  heldAs(sapply(s, OWNER, prepare(D1, 'k5', 'gamma')), 'driver-reused');
+  ok(sapply(s, OWNER, rotateDriver(D1, 'driver-7', 'k1')));
+  heldAs(sapply(s, OWNER, prepare('driver-9', 'k1')), 'rotation-conflict');
+  ok(sapply(s, OWNER, upsert('gamma', { ...BETA, specRef: 'docs/specs/gamma.md@1', driverThreadId: 'driver-3', checkoutPath: '/w/gamma',
+    paths: ['src/gamma'], branches: ['feat/gamma'], claim: { claimId: 'claim-gamma', generation: 1, state: 'released' }, ...SETTLED }, RECEIPT)));
+  heldAs(sapply(s, OWNER, prepare('driver-9', 'k9', 'gamma')), 'stream-settled');
+});
+
+test('STR-2: cancel-driver-rotation survives cancel, restart, replay and a fresh r<M+1> attempt; committed keys hold', () => {
+  const s = coord();
+  ok(sapply(s, OWNER, upsert('alpha')));
+  ok(sapply(s, OWNER, reserve('k1')));
+  ok(sapply(s, OWNER, prepare('driver-5', 'k1')));
+  heldAs(sapply(s, OWNER, { ...cancelRotation('driver-5', 'k1', 1), nonAcceptanceEvidence: { launchKey: `rotate:${OWNER}:alpha:g1:r1` } }), 'event');
+  heldAs(sapply(s, OWNER, cancelRotation('driver-5', 'k1', 2)), 'event');
+  heldAs(sapply(s, OWNER, cancelRotation('driver-6', 'k1', 1)), 'rotation-conflict');
+  ok(sapply(s, OWNER, cancelRotation('driver-5', 'k1', 1)));
+  let stream = readStreams(s).streams.alpha;
+  expect([stream.pendingSuccessor, stream.cancelledRotations]).toEqual([null, [{ threadId: 'driver-5', rotationKey: 'k1' }]]);
+  // Restart and replay: each call is a fresh process; the replay is a no-op before any evidence check.
+  expect(sapply(s, OWNER, cancelRotation('driver-5', 'k1', 1)).out.noop).toBe(true);
+  expect(sapply(s, OWNER, { ...cancelRotation('driver-5', 'k1', 1), nonAcceptanceEvidence: {} }).out.noop).toBe(true);
+  // The replayed offer cannot install the cancelled successor or reuse its key.
+  heldAs(sapply(s, OWNER, prepare('driver-5', 'k1')), 'rotation-conflict');
+  heldAs(sapply(s, OWNER, prepare('driver-5', 'k2')), 'driver-reused');
+  ok(sapply(s, OWNER, reserve('k2')));
+  ok(sapply(s, OWNER, prepare('driver-6', 'k2')));
+  heldAs(sapply(s, OWNER, cancelRotation('driver-6', 'k2', 1)), 'event');
+  ok(sapply(s, OWNER, rotateDriver(D1, 'driver-6', 'k2')));
+  heldAs(sapply(s, OWNER, cancelRotation('driver-6', 'k2', 3)), 'rotation-conflict');
+  stream = readStreams(s).streams.alpha;
+  expect([stream.driverThreadId, stream.rotation, stream.rotationHistory]).toEqual(['driver-6', 1,
+    [{ fromThreadId: D1, toThreadId: 'driver-6', rotationKey: 'k2' }]]);
+  // Pre-prepare cancel of a reserved launch that failed: needs noLocalOffer and an unused thread.
+  ok(sapply(s, OWNER, reserve('k3')));
+  ok(sapply(s, OWNER, cancelRotation('driver-8', 'k3', 3, { noLocalOffer: true })));
+  ok(sapply(s, OWNER, upsert('beta', BETA)));
+  ok(sapply(s, OWNER, reserve('k4')));
+  heldAs(sapply(s, OWNER, cancelRotation('driver-2', 'k4', 4, { noLocalOffer: true })), 'rotation-conflict');
+  heldAs(sapply(s, OWNER, cancelRotation('driver-9', 'k4', 4, {})), 'event');
+});
+
+test('STR-2: rotate-driver requires the exact pendingSuccessor and transferReceipt and replays exactly', () => {
+  const s = coord();
+  ok(sapply(s, OWNER, upsert('alpha')));
+  heldAs(sapply(s, OWNER, rotateDriver(D1, 'driver-5', 'k1')), 'rotation-conflict');
+  ok(sapply(s, OWNER, reserve('k1')));
+  ok(sapply(s, OWNER, prepare('driver-5', 'k1')));
+  heldAs(sapply(s, OWNER, rotateDriver(D1, 'driver-6', 'k1')), 'rotation-conflict');
+  heldAs(sapply(s, OWNER, rotateDriver('driver-0', 'driver-5', 'k1')), 'rotation-conflict');
+  for (const bad of [{ claimId: 'claim-x' }, { generation: 2 }, { transferKey: 'k9' }, { fromThreadId: 'driver-0' }, { toThreadId: 'driver-6' }]) {
+    heldAs(sapply(s, OWNER, rotateDriver(D1, 'driver-5', 'k1', bad)), 'rotation-conflict');
+  }
+  heldAs(sapply(s, OWNER, rotateDriver(D1, 'driver-5', 'k1', { generation: '1' })), 'event');
+  ok(sapply(s, OWNER, rotateDriver(D1, 'driver-5', 'k1')));
+  expect(sapply(s, OWNER, rotateDriver(D1, 'driver-5', 'k1')).out.noop).toBe(true);
+  heldAs(sapply(s, OWNER, rotateDriver(D1, 'driver-6', 'k1')), 'rotation-conflict');
+  const stream = readStreams(s).streams.alpha;
+  expect([stream.driverThreadId, stream.rotation, stream.pendingSuccessor]).toEqual(['driver-5', 1, null]);
+});
+
+test('STR-2: upsert preserves managed rotation fields, guards immutables and settles only with a receipt', () => {
+  const s = coord();
+  ok(sapply(s, OWNER, upsert('alpha')));
+  ok(sapply(s, OWNER, reserve('k1')));
+  ok(sapply(s, OWNER, prepare('driver-5', 'k1')));
+  ok(sapply(s, OWNER, upsert('alpha', { wakeScheduleId: 'sched-1', prs: [{ pr: 12, headBranch: 'feat/alpha' }] })));
+  expect(readStreams(s).streams.alpha.pendingSuccessor).toEqual({ threadId: 'driver-5', rotationKey: 'k1', launchKey: `rotate:${OWNER}:alpha:g1:r1` });
+  heldAs(sapply(s, OWNER, upsert('alpha', { pendingSuccessor: null })), 'event');
+  heldAs(sapply(s, OWNER, upsert('alpha', { cancelledRotations: [{ threadId: 'x', rotationKey: 'y' }] })), 'event');
+  heldAs(sapply(s, OWNER, upsert('alpha', SETTLED, RECEIPT)), 'rotation-pending');
+  heldAs(sapply(s, OWNER, upsert('alpha', { specRef: 'docs/specs/other.md@1' })), 'spec-immutable');
+  heldAs(sapply(s, OWNER, upsert('alpha', { driverThreadId: 'driver-9' })), 'driver-immutable');
+  ok(sapply(s, OWNER, cancelRotation('driver-5', 'k1', 1)));
+  expect(readStreams(s).streams.alpha.cancelledRotations).toEqual([{ threadId: 'driver-5', rotationKey: 'k1' }]);
+  ok(sapply(s, OWNER, upsert('alpha', { rotation: 2 })));
+  heldAs(sapply(s, OWNER, upsert('alpha', { rotation: 1 })), 'rotation-decrease');
+  ok(sapply(s, OWNER, { type: 'close-intake', streamKey: 'alpha' }));
+  expect(readStreams(s).streams.alpha.intake).toBe('closed');
+  heldAs(sapply(s, OWNER, upsert('alpha', { rotation: 2, intake: 'open' })), 'intake-closed');
+  heldAs(sapply(s, OWNER, upsert('alpha', { rotation: 2, intake: 'closed', ...SETTLED })), 'event');
+  heldAs(sapply(s, OWNER, upsert('alpha', { rotation: 2, intake: 'closed', ...SETTLED }, { settlementReceipt: { claimReleased: true, openPrCount: 1 } })), 'event');
+  ok(sapply(s, OWNER, upsert('alpha', { rotation: 2, intake: 'closed', ...SETTLED }, RECEIPT)));
+  // Standing grants need a backlog; repository ids are canonical; policies validate.
+  heldAs(sapply(s, OWNER, upsert('beta', { ...BETA, grant: { kind: 'standing', citation: 'x' } })), 'event');
+  heldAs(sapply(s, OWNER, upsert('beta', { ...BETA, policy: { ...POLICY, mergeMethod: 'rebase' } })), 'event');
+  heldAs(sapply(s, OWNER, upsert('beta', { ...BETA, paths: ['../escape'] })), 'event');
+  heldAs(sapply(s, OWNER, upsert('beta', { ...BETA, rotation: { toString: null } })), 'event');
+  ok(sapply(s, OWNER, upsert('beta', { ...BETA, repositoryId: 'github.com/ACME/widget.git', policy: POLICY })));
+  const beta = readStreams(s).streams.beta;
+  expect([beta.repositoryId, beta.policy, beta.rotation, beta.pendingSuccessor]).toEqual(['github.com/acme/widget', POLICY, 0, null]);
+  expect(Object.keys(readStreams(s).streams.alpha)).not.toContain('policy');
+});
+
+test('STR-2: remove retires settled streams; every current, settled, rotated-out, cancelled or retired Driver stays unusable', () => {
+  const s = coord();
+  ok(sapply(s, OWNER, upsert('alpha')));
+  heldAs(sapply(s, OWNER, { type: 'remove', streamKey: 'alpha' }), 'stream-not-settled');
+  ok(sapply(s, OWNER, reserve('k1')));
+  ok(sapply(s, OWNER, prepare('driver-5', 'k1')));
+  ok(sapply(s, OWNER, cancelRotation('driver-5', 'k1', 1)));
+  ok(sapply(s, OWNER, reserve('k2')));
+  ok(sapply(s, OWNER, prepare('driver-6', 'k2')));
+  ok(sapply(s, OWNER, rotateDriver(D1, 'driver-6', 'k2')));
+  // Aborted launches with a null Driver never block one another.
+  const launching = { ...BETA, driverThreadId: null, status: 'launching', environmentId: null, projectId: null, host: null, checkoutPath: null, claim: null };
+  ok(sapply(s, OWNER, upsert('beta', launching)));
+  ok(sapply(s, OWNER, upsert('gamma', { ...launching, specRef: 'docs/specs/gamma.md@1', paths: ['src/gamma'], branches: ['feat/gamma'] })));
+  heldAs(sapply(s, OWNER, upsert('beta', { ...launching, driverThreadId: 'driver-6' })), 'driver-reused');
+  heldAs(sapply(s, OWNER, upsert('beta', { ...launching, driverThreadId: D1 })), 'driver-reused');
+  heldAs(sapply(s, OWNER, upsert('beta', { ...launching, driverThreadId: 'driver-5' })), 'driver-reused');
+  ok(sapply(s, OWNER, upsert('alpha', { driverThreadId: 'driver-6', rotation: 1, claim: { claimId: 'claim-alpha', generation: 2, state: 'released' },
+    ...SETTLED }, RECEIPT)));
+  heldAs(sapply(s, OWNER, upsert('beta', { ...launching, driverThreadId: 'driver-6' })), 'driver-reused');
+  ok(sapply(s, OWNER, { type: 'remove', streamKey: 'alpha' }));
+  expect(sapply(s, OWNER, { type: 'remove', streamKey: 'alpha' }).out.noop).toBe(true);
+  const doc = readStreams(s);
+  expect(Object.keys(doc.streams).sort()).toEqual(['beta', 'gamma']);
+  expect(doc.retiredStreams).toEqual([{ streamKey: 'alpha', specRef: 'docs/specs/alpha.md@4e91bcd4',
+    retiredDriverThreadIds: ['driver-6', D1, 'driver-5'], retiredAt: expect.any(String) }]);
+  for (const id of [D1, 'driver-5', 'driver-6']) heldAs(sapply(s, OWNER, upsert('beta', { ...launching, driverThreadId: id })), 'driver-reused');
+  heldAs(sapply(s, OWNER, upsert('alpha')), 'stream-retired');
+});
+
+test('STR-3: restart-safe legacy migration admits only importLegacy upserts until migration-complete', () => {
+  const s = boot();
+  ok(adv(s, local('a1', { state: 'active' }, 'alpha')));
+  applyAndAck(s, 'crd-1:a1');
+  ok(adv(s, local('b1', { state: 'active' }, 'beta')));
+  ok(sapply(s, OWNER, { type: 'init', environmentId: ENV }, { init: true }));
+  heldAs(sapply(s, OWNER, upsert('alpha')), 'migration-incomplete');
+  ok(sapply(s, OWNER, upsert('alpha', {}, { importLegacy: true })));
+  // beta's effect is still unprojected, and beta has no streams.json entry.
+  heldAs(sapply(s, OWNER, { type: 'migration-complete' }), 'migration-incomplete');
+  applyAndAck(s, 'crd-1:b1', OWNER);
+  heldAs(sapply(s, OWNER, { type: 'migration-complete' }), 'migration-incomplete');
+  ok(sapply(s, OWNER, upsert('beta', BETA, { importLegacy: true })));
+  ok(sapply(s, OWNER, { type: 'migration-complete' }));
+  expect(readStreams(s).migrationComplete).toBe(true);
+  expect(sapply(s, OWNER, { type: 'migration-complete' }).out.noop).toBe(true);
+  heldAs(sapply(s, OWNER, upsert('gamma', { ...BETA, specRef: 'g', driverThreadId: 'driver-3', checkoutPath: '/w/g', paths: ['g'], branches: ['g'] },
+    { importLegacy: true })), 'event');
+});
+
+test('STR-2: cross-host conflict parity with scope-claim over the shared fixture', () => {
+  const { cases } = JSON.parse(readFileSync(`${import.meta.dir}/fixtures/scope-conflict-parity.json`, 'utf8'));
+  const side = (x) => ({ environmentId: 'env-a', checkouts: [], prs: [], branches: [], issues: [], repoWide: false, paths: [], sharedPaths: [],
+    watching: false, ...x });
+  const asEntry = (x, n) => {
+    const v = side(x);
+    return { specRef: `docs/specs/${n}.md@1`, driverThreadId: `driver-${n}`, environmentId: v.environmentId, checkoutPath: v.checkouts[0] ?? `/w/${n}`,
+      authorCheckoutPaths: v.checkouts.slice(1), prs: v.prs, branches: v.branches, issues: v.issues, repoWide: v.repoWide, paths: v.paths,
+      sharedPaths: v.sharedPaths, status: v.watching ? 'watching' : 'running',
+      claim: { claimId: `claim-${n}`, generation: 1, state: v.watching ? 'watching' : 'active' } };
+  };
+  expect(cases.length).toBeGreaterThan(10);
+  for (const c of cases) {
+    // scope-claim.js compares claims through scopeConflict on this same side shape.
+    const left = { ...side(c.left), checkouts: side(c.left).checkouts.length ? side(c.left).checkouts : ['/w/left'] };
+    const right = { ...side(c.right), checkouts: side(c.right).checkouts.length ? side(c.right).checkouts : ['/w/right'] };
+    expect(scopeConflict(left, right)?.reason ?? null, c.name).toBe(c.reason);
+    const s = coord();
+    ok(sapply(s, OWNER, upsert('left', asEntry(c.left, 'left'))));
+    const r = sapply(s, OWNER, upsert('right', asEntry(c.right, 'right')));
+    if (c.reason === null) ok(r);
+    else {
+      heldAs(r, 'stream-conflict');
+      expect(r.out.terms.at(-1).evidence, c.name).toContain(c.reason);
+    }
+  }
+  // Other repositories and settled streams never conflict; repository ids compare canonically.
+  const s = coord();
+  ok(sapply(s, OWNER, upsert('alpha')));
+  ok(sapply(s, OWNER, upsert('beta', { ...BETA, paths: ['src/alpha'], repositoryId: 'acme/other' })));
+  heldAs(sapply(s, OWNER, upsert('gamma', { ...BETA, specRef: 'g', driverThreadId: 'driver-3', checkoutPath: '/w/g', branches: ['g'],
+    paths: ['src/alpha/x'], repositoryId: 'github.com/acme/widget.git' })), 'stream-conflict');
+});
+
+test('STR-2: the top-level policy event validates and an explicit null clears it from disk', () => {
+  const s = coord();
+  heldAs(sapply(s, OWNER, { type: 'policy', policy: { ...POLICY, namedReviewer: 'org/team' } }), 'event');
+  ok(sapply(s, OWNER, { type: 'policy', policy: POLICY }));
+  expect(readStreams(s).policy).toEqual(POLICY);
+  ok(sapply(s, OWNER, { type: 'policy', policy: null }));
+  expect(Object.keys(readStreams(s))).not.toContain('policy');
+  heldAs(sapply(s, OWNER, { type: 'bogus' }), 'event');
+  expect(run('streams-apply', ...s.rt, '--expected-sha256', digest(streamsPath(s)), '--event', '{"type":"policy","policy":null}').code).toBe(1);
+});
+
+// ---- STR-5: stream-health ---------------------------------------------------------------------
+function health(role, thread, { prRounds, streamStatus, extra = {} } = {}) {
+  const args = ['stream-health', '--role', role, '--thread-read', JSON.stringify({ thread: { threadId: 't', ...thread }, ...extra })];
+  if (prRounds !== undefined) args.push('--pr-rounds', String(prRounds));
+  if (streamStatus !== undefined) args.push('--stream-status', streamStatus);
+  return run(...args);
+}
+const statuses = (r) => Object.fromEntries(r.out.terms.map((t) => [t.id, t.status]));
+
+test('STR-5: stream-health evaluates driver ceilings with pass under, fail at and unknown when inputs are missing', () => {
+  const calm = health('driver', { runCount: 99, itemCount: 1499 }, { prRounds: 1, streamStatus: 'running' });
+  expect(calm.code, JSON.stringify(calm.out)).toBe(0);
+  expect(statuses(calm)).toEqual({ 'intake-closed': 'pass', 'driver-rotation-due': 'pass', 'coordinator-rotation-due': 'n/a' });
+  expect(calm.out.counts).toEqual({ pass: 2, fail: 0, unknown: 0, 'n/a': 1 });
+  const cases = [
+    [{ runCount: 100, itemCount: 1 }, { prRounds: 0, streamStatus: 'running' }, 'fail', 'pass'],
+    [{ runCount: 1, itemCount: 1500 }, { prRounds: 0, streamStatus: 'running' }, 'fail', 'pass'],
+    [{ runCount: 1, itemCount: 1 }, { prRounds: 0, streamStatus: 'watching' }, 'fail', 'pass'],
+    [{ runCount: 120, itemCount: 1 }, { prRounds: 0, streamStatus: 'running' }, 'fail', 'fail'],
+    [{ runCount: 1, itemCount: 1 }, { prRounds: 2, streamStatus: 'running' }, 'pass', 'fail'],
+    [{ runCount: 1, itemCount: 1 }, { prRounds: 0 }, 'unknown', 'pass'],
+    [{ runCount: 1, itemCount: 1 }, { streamStatus: 'running' }, 'pass', 'unknown'],
+    [{ runCount: 130, itemCount: 1 }, {}, 'fail', 'fail'],
+    [{ itemCount: 1 }, { prRounds: 0, streamStatus: 'running' }, 'unknown', 'unknown'],
+    [{ runCount: 1 }, { prRounds: 0, streamStatus: 'running' }, 'unknown', 'pass'],
+    [{ runCount: '150', itemCount: 1 }, { prRounds: 0, streamStatus: 'running' }, 'unknown', 'unknown'],
+  ];
+  for (const [thread, opts, intake, rotation] of cases) {
+    const r = health('driver', thread, opts);
+    expect(r.code, JSON.stringify([thread, opts])).toBe(2);
+    expect(statuses(r), JSON.stringify([thread, opts])).toEqual({ 'intake-closed': intake, 'driver-rotation-due': rotation, 'coordinator-rotation-due': 'n/a' });
+  }
+  const paged = health('driver', { runCount: 1 }, { prRounds: 0, streamStatus: 'running', extra: { hasMore: true, items: [] } });
+  expect(statuses(paged)['intake-closed']).toBe('unknown');
+});
+
+test('STR-5: stream-health evaluates the coordinator ceiling and validates every flag', () => {
+  expect(statuses(health('coordinator', { runCount: 199, itemCount: 2499 }))).toEqual({ 'intake-closed': 'n/a', 'driver-rotation-due': 'n/a',
+    'coordinator-rotation-due': 'pass' });
+  expect(health('coordinator', { runCount: 199, itemCount: 2499 }).code).toBe(0);
+  for (const [thread, want] of [[{ runCount: 200, itemCount: 1 }, 'fail'], [{ runCount: 1, itemCount: 2500 }, 'fail'],
+    [{ runCount: 1 }, 'unknown'], [{ runCount: 250 }, 'fail'], [{ runCount: -1, itemCount: 1 }, 'unknown']]) {
+    const r = health('coordinator', thread);
+    expect([r.code, statuses(r)['coordinator-rotation-due']], JSON.stringify(thread)).toEqual([2, want]);
+  }
+  for (const args of [['--role', 'author', '--thread-read', '{}'], ['--role', 'driver'], ['--role', 'driver', '--thread-read', '{'],
+    ['--role', 'driver', '--thread-read', '[]'], ['--role', 'driver', '--thread-read', '{}', '--pr-rounds', '-1'],
+    ['--role', 'driver', '--thread-read', '{}', '--pr-rounds', '1.5'], ['--role', 'driver', '--thread-read', '{}', '--pr-rounds', '01'],
+    ['--role', 'driver', '--thread-read', '{}', '--stream-status', 'busy'], ['--role', 'coordinator', '--thread-read', '{}', '--pr-rounds', '1'],
+    ['--role', 'coordinator', '--thread-read', '{}', '--stream-status', 'running'], ['--role', 'driver', '--thread-read', '{}', '--bogus', '1']]) {
+    expect(run('stream-health', ...args).code, args.join(' ')).toBe(1);
+  }
+});
+
+test('STR-2: non-string and non-primitive event fields hold as terms, never crash', () => {
+  const s = coord();
+  ok(sapply(s, OWNER, upsert('alpha')));
+  const hostile = { toString: null };
+  for (const event of [{ type: 'remove', streamKey: hostile }, { type: 'close-intake', streamKey: hostile }, { type: 'upsert', streamKey: 7, entry: entry() },
+    prepare(hostile, 'k1'), prepare('driver-5', 5), { ...rotateDriver(D1, 'driver-5', 'k1'), streamKey: hostile },
+    { type: 'rotate-offer', toThreadId: hostile, rotationKey: 'c1' }, { type: 'rotate-accept', rotationKey: 1 }, { type: hostile }, { type: 'init', environmentId: ENV }]) {
+    heldAs(sapply(s, OWNER, event), 'event');
+  }
+  ok(sapply(s, OWNER, reserve('k1')));
+  heldAs(sapply(s, OWNER, { ...cancelRotation('driver-5', 'k1', 1), nonAcceptanceEvidence: hostile }), 'event');
+});
+
+// ---- B2 review r1 repairs ------------------------------------------------------------------------
+test('R2-F2: a cancelled Coordinator rotation key or successor is never offered or accepted again', () => {
+  const s = coord();
+  const offer = (to, key, actor = OWNER) => sapply(s, actor, { type: 'rotate-offer', toThreadId: to, rotationKey: key });
+  ok(offer('crd-2', 'c1'));
+  ok(sapply(s, OWNER, { type: 'rotate-cancel', rotationKey: 'c1' }));
+  expect(readStreams(s).cancelledOwnerRotations).toEqual([{ toThreadId: 'crd-2', rotationKey: 'c1' }]);
+  // Only a recorded cancellation replays as a no-op.
+  expect(sapply(s, OWNER, { type: 'rotate-cancel', rotationKey: 'c1' }).out.noop).toBe(true);
+  heldAs(sapply(s, OWNER, { type: 'rotate-cancel', rotationKey: 'c9' }), 'rotation-conflict');
+  // The replayed offer cannot reopen the handoff, under the same key or the same successor.
+  heldAs(offer('crd-2', 'c1'), 'rotation-conflict');
+  heldAs(offer('crd-2', 'c2'), 'rotation-conflict');
+  heldAs(offer('crd-3', 'c1'), 'rotation-conflict');
+  heldAs(sapply(s, 'crd-2', { type: 'rotate-accept', rotationKey: 'c1' }), 'rotation-conflict');
+  expect([readStreams(s).owner.threadId, readStreams(s).pendingRotation]).toEqual([OWNER, null]);
+  ok(sapply(s, OWNER, upsert('alpha')));
+  // A later genuine rotation still works; a former owner is never offered the RT again.
+  ok(offer('crd-3', 'c2'));
+  ok(sapply(s, 'crd-3', { type: 'rotate-accept', rotationKey: 'c2' }));
+  heldAs(offer(OWNER, 'c3', 'crd-3'), 'rotation-conflict');
+});
+
+test('R2-F3: a Coordinator rotation waits for pending Driver rotations so every launch belongs to the owner', () => {
+  const s = coord();
+  ok(sapply(s, OWNER, upsert('alpha')));
+  ok(sapply(s, OWNER, reserve('k1')));
+  ok(sapply(s, OWNER, prepare('driver-5', 'k1')));
+  heldAs(sapply(s, OWNER, { type: 'rotate-offer', toThreadId: 'crd-2', rotationKey: 'c1' }), 'rotation-pending');
+});
+
+test('R2-F3: Driver rotation cancels bind the launch key and receipt to the owner and the claim generation', () => {
+  const s = coord();
+  ok(sapply(s, OWNER, upsert('alpha')));
+  ok(sapply(s, OWNER, reserve('k1')));
+  ok(sapply(s, OWNER, prepare('driver-5', 'k1')));
+  const receipt = (coordinatorThreadId) => ({ transferCancelReceipt: { transferKey: 'k1', toThreadId: 'driver-5', coordinatorThreadId } });
+  const withKey = (launchKey, evidence = receipt(OWNER)) => ({ ...cancelRotation('driver-5', 'k1', 1), nonAcceptanceEvidence: { launchKey, ...evidence } });
+  for (const event of [withKey('rotate:unrelated-coordinator:alpha:g1:r1'), withKey(`rotate:${OWNER}:alpha:g999:r1`),
+    withKey(`rotate:${OWNER}:alpha:g1:r1`, receipt('unrelated-coordinator')), withKey(`rotate:${OWNER}:alpha:g1:r1`, receipt(null)),
+    withKey('rotate:unrelated-coordinator:alpha:g1:r1', { noLocalOffer: true }), withKey(`rotate:${OWNER}:alpha:g2:r1`, { noLocalOffer: true })]) {
+    heldAs(sapply(s, OWNER, event), 'event');
+  }
+  expect(readStreams(s).streams.alpha.pendingSuccessor).toEqual({ threadId: 'driver-5', rotationKey: 'k1', launchKey: `rotate:${OWNER}:alpha:g1:r1` });
+  ok(sapply(s, OWNER, withKey(`rotate:${OWNER}:alpha:g1:r1`)));
+  // The pre-prepare branch is bound the same way, to the reserved launch key.
+  ok(sapply(s, OWNER, reserve('k2')));
+  heldAs(sapply(s, OWNER, cancelRotation('driver-6', 'k2', 2, { noLocalOffer: true, launchKey: 'rotate:other:alpha:g1:r2' })), 'event');
+  ok(sapply(s, OWNER, cancelRotation('driver-6', 'k2', 2, { noLocalOffer: true })));
+  // A stream without a claim can reserve no launch, so nothing on it can be cancelled.
+  ok(sapply(s, OWNER, upsert('beta', { ...BETA, claim: null })));
+  heldAs(sapply(s, OWNER, reserve('k3', 'beta')), 'claim-missing');
+  heldAs(sapply(s, OWNER, { ...cancelRotation('driver-7', 'k3', 1, { noLocalOffer: true }), streamKey: 'beta',
+    nonAcceptanceEvidence: { launchKey: `rotate:${OWNER}:beta:g1:r1`, noLocalOffer: true } }), 'rotation-conflict');
+});
+
+test('R2-F1: an importLegacy upsert admits only an unsettled legacy stream key', () => {
+  const s = boot();
+  ok(adv(s, local('a1', { state: 'active' }, 'alpha')));
+  applyAndAck(s, 'crd-1:a1');
+  ok(sapply(s, OWNER, { type: 'init', environmentId: ENV }, { init: true }));
+  heldAs(sapply(s, OWNER, upsert('beta', BETA, { importLegacy: true })), 'migration-incomplete');
+  expect(Object.keys(readStreams(s).streams)).toEqual([]);
+  ok(sapply(s, OWNER, upsert('alpha', {}, { importLegacy: true })));
+});
+
+test('R2-F4: resolved placement is immutable and an unresolved checkout environment conflicts as unknown', () => {
+  const s = coord();
+  ok(sapply(s, OWNER, upsert('alpha')));
+  const unplaced = { environmentId: null, projectId: null, host: null, checkoutPath: null };
+  heldAs(sapply(s, OWNER, upsert('alpha', { ...unplaced, status: 'launching' })), 'placement-immutable');
+  heldAs(sapply(s, OWNER, upsert('alpha', { environmentId: null, status: 'launching' })), 'placement-immutable');
+  heldAs(sapply(s, OWNER, upsert('alpha', { checkoutPath: '/w/moved' })), 'placement-immutable');
+  heldAs(sapply(s, OWNER, upsert('alpha', { host: 'iosatellite' })), 'placement-immutable');
+  // A status change keeps the placement, so the checkout stays fenced.
+  ok(sapply(s, OWNER, upsert('alpha', { status: 'launching' })));
+  heldAs(sapply(s, OWNER, upsert('beta', { ...BETA, checkoutPath: '/w/alpha' })), 'stream-conflict');
+  const reservation = { ...BETA, driverThreadId: null, status: 'launching', ...unplaced, claim: null };
+  const r = sapply(s, OWNER, upsert('gamma', { ...reservation, specRef: 'docs/specs/gamma.md@1', checkoutPath: '/w/alpha',
+    branches: ['feat/gamma'], paths: ['src/gamma'] }));
+  heldAs(r, 'stream-conflict');
+  expect(r.out.terms.at(-1).evidence).toContain('unknown');
+  // A never-placed reservation with no Driver settles as a tombstone and is removed.
+  ok(sapply(s, OWNER, upsert('tomb', reservation)));
+  ok(sapply(s, OWNER, upsert('tomb', { ...reservation, status: 'settled' }, RECEIPT)));
+  ok(sapply(s, OWNER, { type: 'remove', streamKey: 'tomb' }));
+  ok(sapply(s, OWNER, upsert('delta', { ...BETA, specRef: 'docs/specs/delta.md@1', driverThreadId: 'driver-4', checkoutPath: '/w/delta',
+    branches: ['feat/delta'], paths: ['src/delta'] })));
+});
+
+test('R2-F5: persisted Driver and owner lineage contradictions hold every writer', () => {
+  const s = coord();
+  ok(adv(s, peer(), { init: true, actor: OWNER }));
+  ok(sapply(s, OWNER, upsert('alpha')));
+  ok(sapply(s, OWNER, reserve('k1')));
+  ok(sapply(s, OWNER, prepare('driver-5', 'k1')));
+  ok(sapply(s, OWNER, cancelRotation('driver-5', 'k1', 1)));
+  ok(sapply(s, OWNER, reserve('k2')));
+  ok(sapply(s, OWNER, prepare('driver-6', 'k2')));
+  ok(sapply(s, OWNER, rotateDriver(D1, 'driver-6', 'k2')));
+  ok(sapply(s, OWNER, upsert('beta', BETA)));
+  ok(sapply(s, OWNER, { type: 'rotate-offer', toThreadId: 'crd-2', rotationKey: 'c1' }));
+  ok(sapply(s, OWNER, { type: 'rotate-cancel', rotationKey: 'c1' }));
+  ok(sapply(s, OWNER, { type: 'rotate-offer', toThreadId: 'crd-3', rotationKey: 'c2' }));
+  ok(sapply(s, 'crd-3', { type: 'rotate-accept', rotationKey: 'c2' }));
+  // The legitimate lineage (rotated, cancelled, accepted) is readable by every writer.
+  ok(adv(s, peer('driver-2', 'beta'), { actor: 'crd-3' }));
+  const good = readStreams(s);
+  const state = readFileSync(s.state, 'utf8');
+  const alpha = good.streams.alpha;
+  const mutations = {
+    'Driver copied into a second stream': (d) => { d.streams.beta.driverThreadId = 'driver-6'; },
+    'rotated-out Driver reused as another Driver': (d) => { d.streams.beta.driverThreadId = D1; },
+    'cancelled successor reused as another Driver': (d) => { d.streams.beta.driverThreadId = 'driver-5'; },
+    'active Driver listed as retired': (d) => { d.retiredStreams.push({ streamKey: 'gone', specRef: 'x', retiredDriverThreadIds: ['driver-2'], retiredAt: 't' }); },
+    'Driver is not the last rotation target': (d) => { d.streams.alpha.driverThreadId = 'driver-9'; },
+    'Driver is its own rotated-out sender': (d) => { d.streams.alpha.rotationHistory = [{ fromThreadId: 'driver-6', toThreadId: 'driver-6', rotationKey: 'k2' }]; },
+    'pending successor already used in its lineage': (d) => { d.streams.alpha.pendingSuccessor = { threadId: 'driver-5', rotationKey: 'k3', launchKey: 'rotate:crd-3:alpha:g1:r3' }; },
+    'pending successor is another stream\'s Driver': (d) => { d.streams.alpha.pendingSuccessor = { threadId: 'driver-2', rotationKey: 'k3', launchKey: 'rotate:crd-3:alpha:g1:r3' }; },
+    'rotation below its history': (d) => { d.streams.alpha.rotation = 0; },
+    'rotation cycle returns to a rotated-out Driver': (d) => {
+      d.streams.alpha.rotationHistory.push({ fromThreadId: 'driver-6', toThreadId: D1, rotationKey: 'k9' });
+      d.streams.alpha.driverThreadId = D1;
+      d.streams.alpha.rotation = 2;
+    },
+    'pending owner rotation reuses an accepted key': (d) => { d.pendingRotation = { toThreadId: 'crd-4', rotationKey: 'c2' }; },
+    'pending owner rotation reuses a cancelled key': (d) => { d.pendingRotation = { toThreadId: 'crd-4', rotationKey: 'c1' }; },
+    'pending owner rotation to a former owner': (d) => { d.pendingRotation = { toThreadId: OWNER, rotationKey: 'c5' }; },
+    'owner is also a former owner': (d) => { d.ownerHistory.push({ threadId: 'crd-3', rotationKey: 'c7' }); },
+    'cancelled owner key also accepted': (d) => { d.cancelledOwnerRotations.push({ toThreadId: 'crd-9', rotationKey: 'c2' }); },
+  };
+  expect(alpha.driverThreadId).toBe('driver-6');
+  for (const [name, mutate] of Object.entries(mutations)) {
+    const d = JSON.parse(JSON.stringify(good));
+    mutate(d);
+    writeFileSync(streamsPath(s), `${JSON.stringify(d, null, 2)}\n`);
+    heldAs(adv(s, peer('driver-7', 'gamma'), { actor: 'crd-3' }), 'streams');
+    heldAs(led(s, null, { init: true, actor: 'crd-3' }), 'streams');
+    heldAs(sapply(s, 'crd-3', { type: 'close-intake', streamKey: 'alpha' }), 'streams');
+    expect(readFileSync(s.state, 'utf8'), name).toBe(state);
+    expect(existsSync(s.pm), name).toBe(false);
+  }
+});
+
+// ---- B2 review r2 repairs ------------------------------------------------------------------------
+test('R3-G1: the claim is frozen while a Driver rotation is pending, so its launch key and receipt stay valid', () => {
+  const s = coord();
+  ok(sapply(s, OWNER, upsert('alpha')));
+  ok(sapply(s, OWNER, reserve('k1')));
+  ok(sapply(s, OWNER, prepare('driver-5', 'k1')));
+  heldAs(sapply(s, OWNER, upsert('alpha', { claim: { claimId: 'claim-alpha', generation: 2, state: 'active' } })), 'rotation-pending');
+  heldAs(sapply(s, OWNER, upsert('alpha', { claim: { claimId: 'claim-other', generation: 1, state: 'active' } })), 'rotation-pending');
+  heldAs(sapply(s, OWNER, upsert('alpha', { claim: null })), 'rotation-pending');
+  // The claim state may still move (e.g. to watching); only its identity and generation are frozen.
+  ok(sapply(s, OWNER, upsert('alpha', { claim: { claimId: 'claim-alpha', generation: 1, state: 'watching' }, status: 'watching' })));
+  expect(readStreams(s).streams.alpha.claim.generation).toBe(1);
+  ok(sapply(s, OWNER, cancelRotation('driver-5', 'k1', 1)));
+  // With no pending rotation the generation moves again.
+  ok(sapply(s, OWNER, upsert('alpha', { claim: { claimId: 'claim-alpha', generation: 2, state: 'active' } })));
+});
+
+// ---- B2 review r3 repairs ------------------------------------------------------------------------
+test('R4-F1: prepare-rotation holds a claimless stream and leaves it unchanged', () => {
+  const s = coord();
+  ok(sapply(s, OWNER, upsert('beta', { ...BETA, claim: null })));
+  const before = readFileSync(streamsPath(s), 'utf8');
+  heldAs(sapply(s, OWNER, prepare('driver-7', 'k1', 'beta')), 'claim-missing');
+  expect(readFileSync(streamsPath(s), 'utf8')).toBe(before);
+});
+
+test('R5-F2: cancel needs a reserved or prepared launch and accepts only its exact recorded launch key', () => {
+  const noOffer = (to, key, launchKey) => ({ ...cancelRotation(to, key, 1), nonAcceptanceEvidence: { launchKey, noLocalOffer: true } });
+  const s = coord();
+  ok(sapply(s, OWNER, upsert('alpha')));
+  // Nothing reserved or prepared: even a key for the current owner and generation holds.
+  heldAs(sapply(s, OWNER, noOffer('driver-5', 'k1', `rotate:${OWNER}:alpha:g1:r1`)), 'rotation-conflict');
+  ok(sapply(s, OWNER, reserve('k1')));
+  expect(readStreams(s).streams.alpha.pendingLaunch).toEqual({ rotationKey: 'k1', launchKey: `rotate:${OWNER}:alpha:g1:r1` });
+  expect(sapply(s, OWNER, reserve('k1')).out.noop).toBe(true);
+  heldAs(sapply(s, OWNER, reserve('k2')), 'rotation-pending');
+  // While the launch is reserved, neither the owner nor the claim can drift, and the stream cannot settle.
+  heldAs(sapply(s, OWNER, { type: 'rotate-offer', toThreadId: 'crd-2', rotationKey: 'c1' }), 'rotation-pending');
+  heldAs(sapply(s, OWNER, upsert('alpha', { claim: { claimId: 'claim-alpha', generation: 2, state: 'active' } })), 'rotation-pending');
+  heldAs(sapply(s, OWNER, upsert('alpha', { claim: null })), 'rotation-pending');
+  heldAs(sapply(s, OWNER, upsert('alpha', SETTLED, RECEIPT)), 'rotation-pending');
+  heldAs(sapply(s, OWNER, noOffer('driver-5', 'k1', `rotate:${OWNER}:alpha:g2:r1`)), 'event');
+  heldAs(sapply(s, OWNER, noOffer('driver-5', 'k9', `rotate:${OWNER}:alpha:g1:r1`)), 'rotation-conflict');
+  heldAs(sapply(s, OWNER, noOffer(D1, 'k1', `rotate:${OWNER}:alpha:g1:r1`)), 'rotation-conflict');
+  ok(sapply(s, OWNER, noOffer('driver-5', 'k1', `rotate:${OWNER}:alpha:g1:r1`)));
+  expect(readStreams(s).streams.alpha.pendingLaunch).toBe(null);
+  expect(sapply(s, OWNER, noOffer('driver-5', 'k1', `rotate:${OWNER}:alpha:g1:r1`)).out.noop).toBe(true);
+  // After an owner handoff and a generation change, a prepared attempt accepts only its recorded key and successor.
+  ok(sapply(s, OWNER, { type: 'rotate-offer', toThreadId: 'crd-2', rotationKey: 'c1' }));
+  ok(sapply(s, 'crd-2', { type: 'rotate-accept', rotationKey: 'c1' }));
+  ok(sapply(s, 'crd-2', upsert('alpha', { claim: { claimId: 'claim-alpha', generation: 2, state: 'active' } })));
+  ok(sapply(s, 'crd-2', reserve('k2')));
+  ok(sapply(s, 'crd-2', prepare('driver-6', 'k2')));
+  const recorded = 'rotate:crd-2:alpha:g2:r2';
+  expect(readStreams(s).streams.alpha.pendingSuccessor).toEqual({ threadId: 'driver-6', rotationKey: 'k2', launchKey: recorded });
+  const offered = (to, launchKey) => ({ ...cancelRotation(to, 'k2', 2), nonAcceptanceEvidence: { launchKey,
+    transferCancelReceipt: { transferKey: 'k2', toThreadId: to, coordinatorThreadId: 'crd-2' } } });
+  for (const key of [`rotate:${OWNER}:alpha:g1:r2`, 'rotate:crd-2:alpha:g1:r2', `rotate:${OWNER}:alpha:g2:r2`]) {
+    heldAs(sapply(s, 'crd-2', offered('driver-6', key)), 'event');
+  }
+  heldAs(sapply(s, 'crd-2', offered('driver-7', recorded)), 'rotation-conflict');
+  ok(sapply(s, 'crd-2', offered('driver-6', recorded)));
+});
+
+test('R5-F2: prepare-rotation promotes the reserved launch key and the rotation then commits', () => {
+  const s = coord();
+  ok(sapply(s, OWNER, upsert('alpha')));
+  ok(sapply(s, OWNER, reserve('k1')));
+  heldAs(sapply(s, OWNER, prepare('driver-5', 'k2')), 'rotation-conflict');
+  ok(sapply(s, OWNER, reserve('k1')));
+  ok(sapply(s, OWNER, prepare('driver-5', 'k1')));
+  expect(sapply(s, OWNER, prepare('driver-5', 'k1')).out.noop).toBe(true);
+  const alpha = readStreams(s).streams.alpha;
+  expect([alpha.pendingLaunch, alpha.pendingSuccessor]).toEqual([null, { threadId: 'driver-5', rotationKey: 'k1', launchKey: `rotate:${OWNER}:alpha:g1:r1` }]);
+  ok(sapply(s, OWNER, rotateDriver(D1, 'driver-5', 'k1')));
+  expect(readStreams(s).streams.alpha.pendingSuccessor).toBe(null);
+  // A persisted pendingLaunch must be the one key the stream would mint now, and never coexist with a successor.
+  const good = readStreams(s);
+  for (const mutate of [(d) => { d.streams.alpha.pendingLaunch = { rotationKey: 'k2', launchKey: 'rotate:other:alpha:g1:r2' }; },
+    (d) => { d.streams.alpha.pendingLaunch = { rotationKey: 'k1', launchKey: `rotate:${OWNER}:alpha:g1:r2` }; },
+    (d) => { d.streams.alpha.pendingLaunch = { rotationKey: 'k2', launchKey: `rotate:${OWNER}:alpha:g1:r2` };
+      d.streams.alpha.pendingSuccessor = { threadId: 'driver-6', rotationKey: 'k2', launchKey: `rotate:${OWNER}:alpha:g1:r2` }; },
+    (d) => { d.streams.alpha.pendingSuccessor = { threadId: 'driver-6', rotationKey: 'k2' }; }]) {
+    const d = JSON.parse(JSON.stringify(good));
+    mutate(d);
+    writeFileSync(streamsPath(s), `${JSON.stringify(d, null, 2)}\n`);
+    heldAs(sapply(s, OWNER, { type: 'close-intake', streamKey: 'alpha' }), 'streams');
+  }
+  writeFileSync(streamsPath(s), `${JSON.stringify({ ...good, streams: { alpha: { ...good.streams.alpha,
+    pendingLaunch: { rotationKey: 'k2', launchKey: `rotate:${OWNER}:alpha:g1:r2` } } } }, null, 2)}\n`);
+  ok(sapply(s, OWNER, { type: 'close-intake', streamKey: 'alpha' }));
+});
+
+test('R4-F3: a stream repositoryId is immutable, so a bound checkout stays fenced', () => {
+  const s = coord();
+  ok(sapply(s, OWNER, upsert('alpha')));
+  heldAs(sapply(s, OWNER, upsert('alpha', { repositoryId: 'acme/other' })), 'placement-immutable');
+  ok(sapply(s, OWNER, upsert('alpha', { repositoryId: 'github.com/ACME/widget.git' })));
+  heldAs(sapply(s, OWNER, upsert('beta', { ...BETA, checkoutPath: '/w/alpha' })), 'stream-conflict');
+});
+
+// ---- B2 review r5 repairs ------------------------------------------------------------------------
+test('R6-1: prepare-rotation needs a recorded reserve-rotation and never mints its own launch key', () => {
+  const s = coord();
+  ok(sapply(s, OWNER, upsert('alpha')));
+  const before = readFileSync(streamsPath(s), 'utf8');
+  heldAs(sapply(s, OWNER, prepare('driver-5', 'k1')), 'rotation-conflict');
+  expect(readFileSync(streamsPath(s), 'utf8')).toBe(before);
+  ok(sapply(s, OWNER, reserve('k1')));
+  ok(sapply(s, OWNER, prepare('driver-5', 'k1')));
+  expect(sapply(s, OWNER, prepare('driver-5', 'k1')).out.noop).toBe(true);
+});
+
+test('R6-2: an open launch on a claimless stream is malformed, so a gundefined key never reads', () => {
+  const s = coord();
+  ok(adv(s, peer(), { init: true, actor: OWNER }));
+  ok(sapply(s, OWNER, upsert('alpha')));
+  const good = readStreams(s);
+  const forged = `rotate:${OWNER}:alpha:gundefined:r1`;
+  for (const open of [{ pendingLaunch: { rotationKey: 'k1', launchKey: forged } },
+    { pendingSuccessor: { threadId: 'driver-5', rotationKey: 'k1', launchKey: forged } }]) {
+    writeFileSync(streamsPath(s), `${JSON.stringify({ ...good, streams: { alpha: { ...good.streams.alpha, claim: null, ...open } } }, null, 2)}\n`);
+    heldAs(sapply(s, OWNER, { type: 'close-intake', streamKey: 'alpha' }), 'streams');
+    heldAs(adv(s, peer('driver-2', 'beta'), { actor: OWNER }), 'streams');
+  }
+});
+
+test('R6-3: a reserved launch rejected before any thread existed cancels with a null successor', () => {
+  const s = coord();
+  ok(sapply(s, OWNER, upsert('alpha')));
+  ok(sapply(s, OWNER, reserve('k1')));
+  const nullCancel = (evidence = { noLocalOffer: true }, key = 'k1', attempt = 1) => ({ type: 'cancel-driver-rotation', streamKey: 'alpha',
+    successorThreadId: null, rotationKey: key, nonAcceptanceEvidence: { launchKey: `rotate:${OWNER}:alpha:g1:r${attempt}`, ...evidence } });
+  heldAs(sapply(s, OWNER, nullCancel({ transferCancelReceipt: { transferKey: 'k1', toThreadId: null, coordinatorThreadId: OWNER } })), 'event');
+  heldAs(sapply(s, OWNER, { ...nullCancel(), successorThreadId: '' }), 'event');
+  ok(sapply(s, OWNER, nullCancel()));
+  const alpha = readStreams(s).streams.alpha;
+  expect([alpha.pendingLaunch, alpha.cancelledRotations]).toEqual([null, [{ threadId: null, rotationKey: 'k1' }]]);
+  expect(sapply(s, OWNER, nullCancel()).out.noop).toBe(true);
+  // The next attempt is r2; a prepared launch still needs its exact non-null successor.
+  ok(sapply(s, OWNER, reserve('k2')));
+  ok(sapply(s, OWNER, prepare('driver-6', 'k2')));
+  heldAs(sapply(s, OWNER, nullCancel({ noLocalOffer: true }, 'k2', 2)), 'rotation-conflict');
+  ok(sapply(s, OWNER, rotateDriver(D1, 'driver-6', 'k2')));
+  // Null never enters the Driver sets: settle, remove and reuse checks see only real threads.
+  ok(sapply(s, OWNER, upsert('alpha', { driverThreadId: 'driver-6', rotation: 1, claim: { claimId: 'claim-alpha', generation: 1, state: 'released' },
+    ...SETTLED }, RECEIPT)));
+  ok(sapply(s, OWNER, { type: 'remove', streamKey: 'alpha' }));
+  expect(readStreams(s).retiredStreams[0].retiredDriverThreadIds).toEqual(['driver-6', D1]);
 });

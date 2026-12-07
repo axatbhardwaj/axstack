@@ -66,10 +66,10 @@
   (W4-3 fact), `pr-fresh` admission facts (W4-4 fact), image-resource extraction (W3-6),
   the drift check (W2-1 fact check), quiet-gate facts (W4-2 fact mode), `envelope`
   and `scope-claim` follow this rule; the existing scripts retain their behavior.
-  Fact and plan helpers (`fleet-route plan`, `dispatch-plan`, `pr-shape`, `readiness` without `--run`, `usage-split`, `hooks-check`, `design-matrix`, `envelope` `make`/`check`, and the new helpers' fact/plan modes)
+  Fact and plan helpers (`fleet-route plan`, `dispatch-plan`, `pr-shape`, `readiness` without `--run`, `usage-split`, `hooks-check`, `design-matrix`, `envelope` `make`/`check`/`stream-health`, and the new helpers' fact/plan modes)
   use explicit inputs, read-only `git`/`gh`, saved T3 JSON or SQLite exports, or Markdown, output to stdout
   or a caller-given path, and keep no state between calls.
-  Writer helpers (`run-init`, `readiness --run`, scratch execution, capture, sandbox run/reap, `envelope` `advance`/`ledger-apply`, `scope-claim`)
+  Writer helpers (`run-init`, `readiness --run`, scratch execution, capture, sandbox run/reap, `envelope` `advance`/`ledger-apply`/`streams-apply`, `scope-claim` including `transfer`)
   disclose every side effect (process, filesystem, container, network and cleanup) in
   `--help` and write only those paths. All new helpers report each term as
   `pass`, `fail`, `unknown` or `n/a` with evidence. API, pagination and
@@ -82,8 +82,8 @@
   New helper exit codes: 0 ok (including failed criteria), 1 error,
   2 hold or incomplete, 10 regression (readiness only).
   For `hooks-check`, `envelope.js` and `scope-claim.js`, failed criteria are a hold.
-  `envelope.js` `make` and `check` are fact helpers, while `advance` and `ledger-apply` are writers.
-  Treat `scope-claim.js` as a writer helper.
+  `envelope.js` `make`, `check` and `stream-health` are fact helpers, while `streams-apply`, `advance` and `ledger-apply` are writers.
+  Treat `scope-claim.js`, including `transfer`, as a writer helper.
   They keep state only under `<git-common-dir>/axstack/runs/`, `<git-common-dir>/axstack/claims/`
   and `~/.local/state/axstack/{coordinator-runs/,repo-anchors.json}`.
 - Use strict TDD for behavior changes: run a meaningful check red before the
