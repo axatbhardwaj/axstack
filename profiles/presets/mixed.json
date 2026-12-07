@@ -23,11 +23,11 @@
     {
       "id": "axstack-owner",
       "name": "Axstack PR owner",
-      "provider": "codex",
-      "modeId": "full-access",
+      "provider": "claude",
+      "modeId": "bypassPermissions",
       "thinkingOptionId": "high",
-      "notes": "Persistent PR owner: one owner per PR, accountable for candidate, fixes, verification evidence, and monitoring. May delegate coding but never edits a worker-owned candidate concurrently. Launches eligible independent reviewers. Peer coordinator and review-lane binding; never reviews.",
-      "modelClass": "sol"
+      "notes": "Persistent PR owner (Sonnet high): one owner per PR, accountable for candidate, fixes, verification evidence, and monitoring. May delegate coding but never edits a worker-owned candidate concurrently. Launches eligible independent reviewers. Peer coordinator and review-lane binding; never reviews. T3 resolves Claude classes from saved capabilities; a Claude rejection holds.",
+      "modelClass": "sonnet"
     },
     {
       "id": "axstack-author",
@@ -45,7 +45,7 @@
       "provider": "codex",
       "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Primary reviewer in the ordered mixed peer pair: Sol high followed by Opus medium. Eligible authored reviewer for an Opus-authored candidate. Never author or owner; review exact SHA and base across all six angles and acceptance. Peer first pass stays isolated.",
+      "notes": "Sol high authored reviewer for an Opus-authored candidate; the mixed peer pair uses axstack-reviewer-peer-neon and axstack-reviewer-peer instead. Never author or owner; review exact SHA and base across all six angles and acceptance.",
       "modelClass": "sol"
     },
     {
@@ -63,7 +63,7 @@
       "provider": "claude",
       "modeId": "bypassPermissions",
       "thinkingOptionId": "medium",
-      "notes": "Second reviewer in the ordered mixed peer pair: Sol high followed by Opus medium. Never author or owner; review exact SHA and base across all six angles and acceptance. Peer first pass stays isolated. T3 resolves Claude classes from saved capabilities; a Claude rejection holds.",
+      "notes": "Second reviewer in the ordered mixed peer pair: Neon medium followed by Opus medium. Never author or owner; review exact SHA and base across all six angles and acceptance. Peer first pass stays isolated. T3 resolves Claude classes from saved capabilities; a Claude rejection holds.",
       "modelClass": "opus"
     },
     {
@@ -397,6 +397,15 @@
       "notes": "Opus 5.5 medium Stream Driver for a routine Coordinator stream. Launched only by a same-host Coordinator through t3_thread_launch, one per stream, after the dispatch-plan coordinator launch check; never a delegate_task worker, never on Antigravity, and never named in a local-artifact scope. Owns its stream's PR, branch, worktree, watch and run record, delegates every worker through delegate_task, and reports to the Coordinator through AXSTACK-MSG. T3 uses the exact claude-opus-5-5 pin from saved capabilities; a Claude rejection holds without substitution.",
       "modelClass": "opus",
       "model": "claude-opus-5-5"
+    },
+    {
+      "id": "axstack-reviewer-peer-neon",
+      "name": "Axstack reviewer (peer Neon)",
+      "provider": "antigravity",
+      "model": "gemini-4-neon",
+      "modeId": "full-access",
+      "thinkingOptionId": "medium",
+      "notes": "Primary peer reviewer in the ordered mixed peer pair: Neon medium followed by Opus medium; sole reviewer on mixed peer follow-up. Never author or owner; review exact SHA and base across all six angles and acceptance. Peer first pass stays isolated. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level medium, never Orchestrator (Neon); unsupported binding holds without substitution."
     }
   ]
 }

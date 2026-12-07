@@ -17,11 +17,31 @@ test('preset bundles retain three role tables in the frozen container', () => {
   expect(mixed.roles.find(({ id }) => id === 'axstack-checker').modelClass).toBe('sonnet');
 });
 
-test('presets: mixed owner independently uses Sol high with full access', () => {
-  const owner = readJson('profiles/presets/mixed.json').roles.find(({ id }) => id === 'axstack-owner');
-  expect(owner).toMatchObject({
-    provider: 'codex', modelClass: 'sol', thinkingOptionId: 'high', modeId: 'full-access',
+test('presets: mixed owner uses Sonnet high; single-provider owners keep their seats', () => {
+  const owner = (preset) => readJson(`profiles/presets/${preset}.json`).roles.find(({ id }) => id === 'axstack-owner');
+  expect(owner('mixed')).toMatchObject({
+    provider: 'claude', modelClass: 'sonnet', thinkingOptionId: 'high', modeId: 'bypassPermissions',
   });
+  expect(owner('mixed').notes).toMatch(/saved capabilities[^.]*Claude rejection holds/i);
+  expect(owner('codex-only')).toMatchObject({ provider: 'codex', modelClass: 'sol', thinkingOptionId: 'high' });
+  expect(owner('claude-only')).toMatchObject({ provider: 'claude', modelClass: 'opus', thinkingOptionId: 'medium' });
+});
+
+test('presets: mixed peer pair is Neon medium then Opus medium; Sol high stays the Opus-authored reviewer', () => {
+  const byId = Object.fromEntries(readJson('profiles/presets/mixed.json').roles.map((role) => [role.id, role]));
+  const neon = byId['axstack-reviewer-peer-neon'];
+  expect(neon).toMatchObject({ provider: 'antigravity', model: 'gemini-4-neon', modeId: 'full-access', thinkingOptionId: 'medium' });
+  expect(Object.hasOwn(neon, 'modelClass') || Object.hasOwn(neon, 'failover')).toBe(false);
+  for (const concept of [/primary peer reviewer/i, /Neon medium followed by Opus medium/i, /sole reviewer[^.]*follow-up/i,
+    /never author or owner/i, /isolated/i, /plain gemini-4-neon/i, /never Orchestrator/i, /holds without substitution/i]) {
+    expect(neon.notes).toMatch(concept);
+  }
+  expect(byId['axstack-reviewer-peer'].notes).toMatch(/Neon medium followed by Opus medium/i);
+  expect(byId['axstack-reviewer-primary'].notes).toMatch(/Opus-authored/i);
+  expect(byId['axstack-reviewer-primary'].notes).not.toMatch(/Sol high followed by Opus medium/i);
+  for (const preset of ['codex-only', 'claude-only']) {
+    expect(readJson(`profiles/presets/${preset}.json`).roles.some(({ id }) => id === 'axstack-reviewer-peer-neon'), preset).toBe(false);
+  }
 });
 
 // Runtime snapshots copy these notes from the presets. The role matrix checks

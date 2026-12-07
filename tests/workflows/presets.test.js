@@ -56,6 +56,7 @@ const mixedOnlyIds = [
   'axstack-arena-judge-neon',
   'axstack-stream-driver',
   'axstack-stream-driver-medium',
+  'axstack-reviewer-peer-neon',
 ];
 
 const c = (model, effort) => ['codex', model, 'full-access', effort];
@@ -66,7 +67,7 @@ const expected = {
   mixed: [
     c('astra', 'high'),
     a('fable', 'high'),
-    c('sol', 'high'), a('opus', 'high'),
+    a('sonnet', 'high'), a('opus', 'high'),
     c('sol', 'high'), a('opus', 'high'), a('opus', 'medium'),
     a('sonnet', 'high'),
     a('sonnet', 'low'), g('sonnet', 'high'),
@@ -83,6 +84,7 @@ const expected = {
     n('medium'), n('high'), n('medium'), n('high'), n('medium'), n('high'),
     n('high'), n('high'),
     a('opus', 'high'), a('opus', 'medium'),
+    n('medium'),
   ],
   'codex-only': [
     c('astra', 'high'),
@@ -265,7 +267,8 @@ test('presets: mixed ordinary author is the exact Opus 5.5 high pin reviewed by 
   expect(byId['axstack-reviewer-primary']).toMatchObject({ provider: 'codex', modelClass: 'sol', thinkingOptionId: 'high' });
   expect(assessRoleReadiness(roles, 'mixed')).toEqual({ ready: true, gaps: [] });
   expect(byId['axstack-planner-opus'].notes).toMatch(/report-only/i);
-  expect(byId['axstack-owner']).toMatchObject({ provider: 'codex', modelClass: 'sol', thinkingOptionId: 'high' });
+  expect(byId['axstack-owner']).toMatchObject({ provider: 'claude', modelClass: 'sonnet', thinkingOptionId: 'high' });
+  expect(byId['axstack-reviewer-peer-neon']).toMatchObject({ provider: 'antigravity', model: 'gemini-4-neon', thinkingOptionId: 'medium' });
   expect(byId['axstack-reviewer-peer']).toMatchObject({ provider: 'claude', modelClass: 'opus', thinkingOptionId: 'medium' });
 });
 

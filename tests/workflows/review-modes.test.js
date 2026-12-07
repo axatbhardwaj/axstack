@@ -1,7 +1,7 @@
 import { readSkillFile as readFileSync } from './skill-source.js';
 import { test, expect } from 'bun:test';
 
-import { checkRule, requires } from './prose-contract.js';
+import { checkRule, requires, sentences } from './prose-contract.js';
 import { deriveModelClass } from '../../src/roles.js';
 
 const root = import.meta.dir.slice(0, -'/tests/workflows'.length);
@@ -39,26 +39,64 @@ test('review modes: raw scenario contracts cover the amendments', () => {
 
 // The remaining checks are shipped prompt-policy structure, not proof that a
 // future agent will follow the prompts.
-test('review modes: first peer dispatch requires the primary and peer seats', () => {
+test('review modes: first peer dispatch requires the preset first seat and the peer seat', () => {
   const raw = read('skills/axstack-review/SKILL.md');
   const peer = raw.slice(raw.indexOf('- **Peer:**'), raw.indexOf('- **Authored:**')).replace(/\s+/g, ' ');
-  checkRule(peer, (text) => requires(text,
-    /peer/i, /exactly two/i, /axstack-reviewer-primary/, /axstack-reviewer-peer/),
-  'Peer mode requires exactly two reviewers: axstack-reviewer-primary and axstack-reviewer-peer.',
-  [[/axstack-reviewer-peer/, 'axstack-reviewer-secondary'], [/exactly two/i, 'exactly one']]);
+  const concepts = [/peer/i, /exactly two/i, /axstack-reviewer-peer-neon`? in `?mixed/, /axstack-reviewer-primary`? in single-provider/,
+    /axstack-reviewer-peer(?!-neon)/];
+  const swap = [/axstack-reviewer-peer-neon`? in `?mixed`? or `?axstack-reviewer-primary`? in single-provider/,
+    'axstack-reviewer-primary in mixed or axstack-reviewer-peer-neon in single-provider'];
+  checkRule(peer, (text) => requires(text, ...concepts),
+  'Peer mode requires exactly two reviewers: axstack-reviewer-peer-neon in mixed or axstack-reviewer-primary in single-provider presets, plus axstack-reviewer-peer.',
+  [[/axstack-reviewer-peer-neon/, 'axstack-reviewer-secondary'], [/exactly two/i, 'exactly one'], swap], concepts);
 });
 
-test('review modes: mixed cross-provider peer independence requires isolated sessions', () => {
+test('review modes: resumed mixed snapshots lacking the Neon seat keep the recorded primary seat', () => {
+  const raw = read('skills/axstack-review/SKILL.md');
+  const peer = raw.slice(raw.indexOf('- **Peer:**'), raw.indexOf('- **Authored:**')).replace(/\s+/g, ' ');
+  const concepts = [/routing snapshot/i, /axstack-reviewer-peer-neon`? in `?mixed/,
+    /axstack-reviewer-primary`? in single-provider presets or `?mixed`? snapshots (?:lacking|without|omitting|missing) it/i];
+  checkRule(peer, (text) => requires(text, ...concepts),
+    'Use the routing snapshot: axstack-reviewer-peer-neon in mixed, or axstack-reviewer-primary in single-provider presets or mixed snapshots without it.',
+    [[/(?:lacking|without|omitting|missing) it/i, 'containing it'], [/presets or `?mixed`? snapshots/i, 'presets, never mixed snapshots']], concepts);
+});
+
+test('review modes: corroborating teams use their own independence rules, not the Codex-plus-Claude floor', () => {
+  const routing = read('skills/axstack/references/routing.md');
+  const concepts = [/peer first-pass reviewers/i, /remain required/i, /configured independence/i,
+    /(?:instead of|in place of|rather than) that floor/i];
+  checkRule(routing, (text) => requires(text, ...concepts),
+    'Peer first-pass reviewers and the other corroborating teams remain required under their configured independence rules in place of that floor.',
+    [[/(?:instead of|in place of|rather than) that floor/i, 'in addition to that floor'], [/configured independence/i, 'Codex and Claude']], concepts);
+  // The residual floor itself stays in force; keep its semicolon-linked hold with the minimum.
+  expect(sentences(routing.replace(/;\s*(?=otherwise\b)/gi, ', ')).some((text) => requires(text, /every other mixed fan-out/i, /at least one Codex and one Claude/i,
+    /otherwise hold/i))).toBe(true);
+});
+
+test('review modes: roster binds the peer pair to its preset', () => {
+  const roster = read('skills/axstack/references/role-roster.md').replace(/\s+/g, ' ');
+  const single = [/single-provider presets keep/i, /`?axstack-reviewer-primary`? and `?axstack-reviewer-peer(?!-neon)/];
+  checkRule(roster, (text) => requires(text, ...single),
+    'Single-provider presets keep axstack-reviewer-primary and axstack-reviewer-peer as the ordered peer pair.',
+    [[/single-provider presets keep `?axstack-reviewer-primary/i, 'Single-provider presets keep axstack-reviewer-peer-neon']], single);
+  const mixed = [/in `?mixed`?, the cross-family pair is `?axstack-reviewer-peer-neon/i];
+  checkRule(roster, (text) => requires(text, ...mixed),
+    'In mixed, the cross-family pair is axstack-reviewer-peer-neon followed by axstack-reviewer-peer.',
+    [[/the cross-family pair is `?axstack-reviewer-peer-neon/i, 'the cross-family pair is axstack-reviewer-primary']], mixed);
+  expect(roster).toMatch(/in `?mixed`?, the cross-family pair is `?axstack-reviewer-peer-neon[^.]*resumed run whose recorded snapshot (?:lacks|omits|is missing)[^.]*keeps its recorded pair without re-resolving/i);
+});
+
+test('review modes: mixed cross-family peer independence requires isolated sessions', () => {
   const raw = read('skills/axstack-review/SKILL.md');
   const peer = raw.slice(raw.indexOf('- **Peer:**'), raw.indexOf('- **Authored:**')).replace(/\s+/g, ' ');
   checkRule(peer, (text) => requires(text,
-    /mixed/i, /cross-provider/i, /Sol[- ]high/i, /Opus[- ]medium/i, /independence/i,
+    /mixed/i, /cross-family/i, /Neon[- ]medium/i, /Opus[- ]medium/i, /independence/i,
     /separate sessions/i, /identical brief/i, /isolated first pass/i),
-  'The mixed cross-provider peer pair uses Sol-high and Opus-medium, with independence requiring separate sessions, the identical brief and an isolated first pass.',
-  [[/cross-provider/i, 'same-provider'], [/Sol[- ]high/i, 'Sol low'],
+  'The mixed cross-family peer pair uses Neon-medium and Opus-medium, with independence requiring separate sessions, the identical brief and an isolated first pass.',
+  [[/cross-family/i, 'same-family'], [/Neon[- ]medium/i, 'Sol high'],
     [/Opus[- ]medium/i, 'Opus high'], [/separate sessions/i, 'shared sessions'],
     [/identical brief/i, 'different briefs'], [/isolated first pass/i, 'shared first pass']],
-  [/cross-provider/i, /Sol[- ]high/i, /Opus[- ]medium/i, /separate sessions/i,
+  [/cross-family/i, /Neon[- ]medium/i, /Opus[- ]medium/i, /separate sessions/i,
     /identical brief/i, /isolated first pass/i]);
 });
 
@@ -181,16 +219,19 @@ test('review modes: watch repairs and completeness use the selected mode', () =>
 
 test('review modes: neutral reviewer IDs carry each ordered preset pair', () => {
   const pairs = {
-    mixed: [['codex', 'sol', 'high'], ['claude', 'opus', 'medium']],
-    'codex-only': [['codex', 'sol', 'high'], ['codex', 'luna', 'xhigh']],
-    'claude-only': [['claude', 'opus', 'medium'], ['claude', 'sonnet', 'medium']],
+    mixed: [['axstack-reviewer-peer-neon', 'antigravity', 'gemini-4-neon', 'medium'],
+      ['axstack-reviewer-peer', 'claude', 'opus', 'medium']],
+    'codex-only': [['axstack-reviewer-primary', 'codex', 'sol', 'high'], ['axstack-reviewer-peer', 'codex', 'luna', 'xhigh']],
+    'claude-only': [['axstack-reviewer-primary', 'claude', 'opus', 'medium'], ['axstack-reviewer-peer', 'claude', 'sonnet', 'medium']],
   };
   for (const [preset, pair] of Object.entries(pairs)) {
     const profiles = JSON.parse(read(`profiles/presets/${preset}.json`)).roles;
     const byId = Object.fromEntries(profiles.map((profile) => [profile.id, profile]));
-    for (const [index, id] of ['axstack-reviewer-primary', 'axstack-reviewer-peer'].entries()) {
-      expect([byId[id].provider, byId[id].modelClass, byId[id].thinkingOptionId]).toEqual(pair[index]);
-      expect(byId[id].notes).toMatch(/peer|authored/i);
+    for (const [id, provider, model, effort] of pair) {
+      expect(byId[id], `${preset}: ${id}`).toBeDefined();
+      const { provider: actualProvider, modelClass, model: pin, thinkingOptionId } = byId[id];
+      expect([actualProvider, modelClass ?? pin, thinkingOptionId], `${preset}: ${id}`).toEqual([provider, model, effort]);
+      expect(byId[id].notes).toMatch(/peer/i);
     }
   }
 });
@@ -240,7 +281,12 @@ test('review modes: peer and owner fixtures match the selected preset', () => {
         const [provider, model, effort] = scenario.input.owner.split(/[\/ ]/);
         expect([provider, deriveModelClass(model), effort], `${file}/${scenario.id}: owner`)
           .toEqual([owner.provider, owner.modelClass, owner.thinkingOptionId]);
-        if (scenario.input.actualWriter === 'same owner session') {
+        if (scenario.input.actualWriter === 'same owner session' && owner.modelClass === 'sonnet') {
+          // Mixed has no authored route for Sonnet, so an owner-written candidate holds.
+          expect(scenario.expected.recordedAuthor).toContain(scenario.input.owner);
+          expect(scenario.expected.status).toBe('INCOMPLETE');
+          expect(scenario.expected.reviewers).toBeUndefined();
+        } else if (scenario.input.actualWriter === 'same owner session') {
           expect(scenario.expected.recordedAuthor).toContain(scenario.input.owner);
           const reviewer = roles.find(({ id }) => id === 'axstack-reviewer-secondary');
           const actual = scenario.expected.reviewers.map((route) => {
@@ -260,14 +306,16 @@ test('review modes: peer and owner fixtures match the selected preset', () => {
       const roles = JSON.parse(read(`profiles/presets/${preset}.json`)).roles;
       const text = JSON.stringify(scenario);
       const context = `${file}/${scenario.id}`;
-      for (const [, seat] of text.matchAll(/(?:axstack-)?reviewer-(primary|peer|secondary)\b/gi)) {
-        if (!['primary', 'peer'].includes(seat.toLowerCase())) problems.push(`${context}: invalid peer seat ${seat}`);
+      const firstSeat = preset === 'mixed' ? 'peer-neon' : 'primary';
+      for (const [, seat] of text.matchAll(/(?:axstack-)?reviewer-(primary|peer-neon|peer|secondary)\b/gi)) {
+        if (![firstSeat, 'peer'].includes(seat.toLowerCase())) problems.push(`${context}: invalid ${preset} peer seat ${seat}`);
       }
       for (const [, seat, provider, model, effort] of text.matchAll(
-        /(?:axstack-)?reviewer-(primary|peer)(?:[=:]|\s+runs)\s*(codex|claude)\/([a-z0-9.-]+)(?:\s+(high|medium|xhigh|low))?/gi,
+        /(?:axstack-)?reviewer-(primary|peer-neon|peer)(?:[=:]|\s+runs)\s*(codex|claude|antigravity)\/([a-z0-9.-]+)(?:\s+(high|medium|xhigh|low))?/gi,
       )) {
         const role = roles.find(({ id }) => id === `axstack-reviewer-${seat.toLowerCase()}`);
-        if (provider !== role.provider || deriveModelClass(model) !== role.modelClass
+        const sameModel = role?.modelClass ? deriveModelClass(model) === role.modelClass : model === role?.model;
+        if (!role || provider !== role.provider || !sameModel
           || (effort && effort !== role.thinkingOptionId)) {
           problems.push(`${context}: ${seat} route contradicts ${preset}`);
         }

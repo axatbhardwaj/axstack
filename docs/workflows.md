@@ -162,7 +162,7 @@ Tier-1 Stream Drivers bind `claudeAgent` with `claude-opus-5-5` at high or mediu
 
 | Preset | Author | Ordered peer reviewers | Codex / Claude advisers | Auditor |
 | --- | --- | --- | --- | --- |
-| `mixed` | Opus 5.5 high | Sol high; Opus medium | Astra high / Fable 5.2 high | Sonnet high + Sol high |
+| `mixed` | Opus 5.5 high | Neon medium; Opus medium | Astra high / Fable 5.2 high | Sonnet high + Sol high |
 | `codex-only` | Sol xhigh | Sol high; Luna xhigh | Astra high / unavailable | Luna xhigh + Sol high |
 | `claude-only` | Opus medium | Opus medium; Sonnet medium | unavailable / Fable 5.2 high | Sonnet medium (Sol absent) |
 
@@ -232,9 +232,10 @@ malformed catalogs hold. Active runs and resume reuse their snapshot after
 later installation changes without re-resolution.
 
 Peer roles use the stable IDs `axstack-reviewer-primary` and
-`axstack-reviewer-peer`; their provider/class mappings come only from the
-selected preset and the ordered reviewer table above. The mixed peer coordinator and review-lane binding
-`axstack-owner` uses Sol high and never reviews. `axstack-reviewer-secondary`
+`axstack-reviewer-peer`; mixed replaces the first with `axstack-reviewer-peer-neon` (Neon medium).
+Their mappings come only from the selected preset and the ordered reviewer table above;
+mixed `axstack-reviewer-primary` (Sol high) reviews Opus-authored candidates. The mixed peer coordinator and review-lane binding
+`axstack-owner` uses Sonnet high and never reviews. `axstack-reviewer-secondary`
 uses Terra high for Sol-authored candidates in `codex-only`. It is used
 in the authored mapping and, alongside `axstack-reviewer-primary`,
 in codebase findings mode.

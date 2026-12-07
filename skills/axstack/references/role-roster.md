@@ -14,16 +14,17 @@ and local shared-artifact isolation in [Local artifacts](local-artifacts.md).
 This changes no configured seat, source independence or exact-byte review duty.
 Engineering authors and code reviewers cannot acquire this artifact authority.
 
-- Chat drives (no role ID); `axstack-owner` owns one PR and
+- Chat drives (no role ID); `axstack-owner` owns one PR (`claude/sonnet` high in mixed) and
   `axstack-author` (Opus high in mixed) exclusively writes each isolated package or integration candidate.
   A PR can assemble multiple packages with one combined-branch integration writer.
   For own PRs, automatic merge is the default under the
   [watch predicate](../../axstack-watch/SKILL.md#5-state-readiness-precisely).
   Only the recorded owning watch thread merges, including `axstack-owner`
   for authorized standalone maintenance. Other roles never acquire merge authority.
-- `axstack-reviewer-primary` and `axstack-reviewer-peer` are the ordered
-  peer pair. In `mixed`, the cross-provider pair is Sol high followed by Opus medium.
-  First peer review uses both. Peer follow-up uses one reviewer under
+- Single-provider presets keep `axstack-reviewer-primary` and `axstack-reviewer-peer` as the ordered
+  peer pair. In `mixed`, the cross-family pair is `axstack-reviewer-peer-neon` (Neon medium)
+  followed by `axstack-reviewer-peer` (Opus medium); a resumed run whose recorded snapshot lacks
+  the Neon seat keeps its recorded pair without re-resolving. First peer review uses both. Peer follow-up uses one reviewer under
   [Peer mode](../../axstack-review/SKILL.md#peer-mode-colleague-pr); authored review uses this table:
 
   | Preset | Author class | Reviewer (class/effort) |

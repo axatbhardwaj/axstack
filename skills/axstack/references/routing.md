@@ -54,7 +54,7 @@ Every other mixed fan-out, except precisely same-binding writers and
 distinct-brief nonwriter packages, retains at least one Codex and one Claude
 seat; otherwise hold that fan-out. Research pairs and branch floors, arena judges,
 peer first-pass reviewers and audit pairs remain required under their configured
-independence and absence rules.
+independence and absence rules instead of that floor.
 Bundled presets are setup inputs, not runtime readiness proof.
 
 Load the [Role roster](role-roster.md) for configured roles and authored-review pairings.
