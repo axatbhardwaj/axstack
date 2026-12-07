@@ -43,7 +43,7 @@ This section applies to peer and authored PR modes.
 
      | Preset | Actual author provider/class | Reviewer role (configured class/effort) |
      | --- | --- | --- |
-     | `mixed` | `codex/sol` | `axstack-reviewer-secondary` (`claude/opus` high) |
+     | `mixed` | `codex/sol` | `axstack-reviewer-secondary` (`claude/opus` medium) |
      | `mixed` | `claude/opus` | `axstack-reviewer-primary` (`codex/sol` high) |
      | `codex-only` | `codex/sol` | `axstack-reviewer-secondary` (`codex/terra` high) |
      | `claude-only` | `claude/opus` | `axstack-reviewer-secondary` (`claude/sonnet` medium) |
