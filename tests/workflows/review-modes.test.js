@@ -51,6 +51,16 @@ test('review modes: first peer dispatch requires the preset first seat and the p
   [[/axstack-reviewer-peer-neon/, 'axstack-reviewer-secondary'], [/exactly two/i, 'exactly one'], swap], concepts);
 });
 
+test('review modes: resumed mixed snapshots lacking the Neon seat keep the recorded primary seat', () => {
+  const raw = read('skills/axstack-review/SKILL.md');
+  const peer = raw.slice(raw.indexOf('- **Peer:**'), raw.indexOf('- **Authored:**')).replace(/\s+/g, ' ');
+  const concepts = [/routing snapshot/i, /axstack-reviewer-peer-neon`? in `?mixed/,
+    /axstack-reviewer-primary`? in single-provider presets or `?mixed`? snapshots lacking it/i];
+  checkRule(peer, (text) => requires(text, ...concepts),
+    'Use the routing snapshot: axstack-reviewer-peer-neon in mixed, or axstack-reviewer-primary in single-provider presets or mixed snapshots lacking it.',
+    [[/lacking it/i, 'containing it'], [/presets or `?mixed`? snapshots/i, 'presets, never mixed snapshots']], concepts);
+});
+
 test('review modes: corroborating teams use their own independence rules, not the Codex-plus-Claude floor', () => {
   const routing = read('skills/axstack/references/routing.md');
   const concepts = [/peer first-pass reviewers/i, /remain required/i, /configured independence/i, /instead of that floor/i];
