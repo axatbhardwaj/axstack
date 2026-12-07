@@ -26,6 +26,8 @@ this ladder as is cheap and say where it stopped:
 A safety fact below step 4 is written as **unproven**, never as settled. Step 4
 is usually one small script that imports what the app ships and calls the exact
 function in question. "Not found" is an answer for the inspected scope only.
+Step 4 on a small fixture does not clear a scaling or cost bound. A scaling or
+cost fact needs a scaled repro or a quoted code-path or complexity proof.
 
 ## Steps
 
