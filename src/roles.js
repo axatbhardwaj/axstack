@@ -12,6 +12,7 @@ export const MIXED_ONLY_ROLE_IDS = Object.freeze([
   'axstack-explore-codebase-neon', 'axstack-explore-codebase-neon-high',
   'axstack-advisor-neon', 'axstack-arena-judge-neon',
   'axstack-stream-driver', 'axstack-stream-driver-medium',
+  'axstack-reviewer-peer-neon',
 ]);
 
 // Retired seats: presets never ship them.
@@ -165,6 +166,12 @@ function assertAntigravityRole(role, hasClass) {
   }
 }
 
+// Two known, different model families; an unknown family cannot prove independence.
+function distinctFamilies(a, b) {
+  const families = [roleFamily(a), roleFamily(b)];
+  return !families.includes(null) && families[0] !== families[1];
+}
+
 // The Claude image a failover seat runs as: failover stripped, served by claude in bypass mode.
 function failoverImage(role) {
   const { failover: _, ...rest } = role;
@@ -208,10 +215,14 @@ export function assessRoleReadiness(roles, preset, { checkFailoverImage = true }
       ? primary.model === secondary.model
       : roleClass(primary) !== null && roleClass(primary) === roleClass(secondary);
     if (sameReviewer) gaps.push('reviewer pair must use two distinct models');
-    const families = [roleFamily(primary), roleFamily(secondary)];
-    if (preset === 'mixed' && (families.includes(null) || families[0] === families[1])) {
+    if (preset === 'mixed' && !distinctFamilies(primary, secondary)) {
       gaps.push('mixed reviewer pair must use two distinct model families');
     }
+  }
+  const peerNeon = byId.get('axstack-reviewer-peer-neon');
+  const peer = byId.get('axstack-reviewer-peer');
+  if (preset === 'mixed' && peerNeon && peer && !distinctFamilies(peerNeon, peer)) {
+    gaps.push('mixed peer pair must use two distinct model families');
   }
 
   const author = byId.get('axstack-author');
