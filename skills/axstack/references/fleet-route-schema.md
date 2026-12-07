@@ -59,8 +59,8 @@ Plan uses the schema-1 recommendation inputs below, extended as follows:
 | `staffing` | `{author:{providerInstanceId,model},reviewer:{providerInstanceId,model},advisers:[{providerInstanceId,model},...]}`; author/reviewer driverKind and model family must differ |
 | `nativeDestinations` | Map keyed by environmentId, each value is the saved nativeDestination read envelope set below, including fully paginated projectList and exact capabilities.valueText |
 | `config.intakeRouting` | true enables automatic decisions; missing = false; explicit named host (pilot) bypasses the switch and support-record gate |
-| `intake.purpose` | Absent, or `"stream-placement"` for a Coordinator Stream Driver placement; any other value holds `placement-purpose` |
-| `intake.coordinatorThreadId`, `intake.streamKey`, `intake.existingHost` | Stream placement only: the Coordinator thread (equal to `origin.threadId`), a `^[a-z0-9-]{1,22}$` streamKey and, for `rotate:`, the stream's current host |
+| `intake.purpose` | Absent or `"stream-placement"`; other values hold `placement-purpose` |
+| `intake.coordinatorThreadId`, `intake.streamKey`, `intake.existingHost` | Stream placement: Coordinator thread (= `origin.threadId`), streamKey and, for `rotate:`, the current host |
 | `config.intakeSupport` | Array of `{environmentId,providerInstanceId,supported,evidence}`. Automatic unnamed hand-offs without a record stay local with `routing unsupported`; malformed records are `intake-support-schema` |
 
 From a successful named-host pilot outcome, the driver must write a support
@@ -105,9 +105,7 @@ ownership, idempotent proceed and lost-launch hold rules in
 
 ### Stream placement
 
-A Coordinator places one Stream Driver under
-[Stream placement](t3-runtime.md#stream-placement) with `intake.purpose:
-"stream-placement"`, `coordinatorThreadId`, `streamKey` and `grantCitation`.
+See [Stream placement](t3-runtime.md#stream-placement).
 A stream-placement plan sends `request.role: "driver"` over an ordinary remote
 route, never over `remote-author-coordinator`. Its launch key is
 `stream:<coordinatorThreadId>:<streamKey>:g<N>` or
@@ -122,9 +120,7 @@ or ineligible. When a `stream:` placement selects the origin, the plan returns
 without `--recommendation`. A `launch` plan carries `purpose: "stream-placement"`,
 title `Driver: <streamKey>`, the launch key as `clientRequestId` and an
 acceptance-only message ending in `AXSTACK-ACCEPT <streamKey> <driverThreadId>` or
-`AXSTACK-HANDBACK <reason>`. `dispatch-plan.js` binds it only for `--caller
-coordinator --kind launch` with a Stream Driver role, and `--verify` also needs
-`expectedOriginCoordinatorId`, `reads.fleetBinding` and `reads.launchReceipt`.
+`AXSTACK-HANDBACK <reason>`; `dispatch-plan.js --help` covers its binding.
 
 ### Offline command
 
