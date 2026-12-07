@@ -70,11 +70,10 @@ streams-apply (writer) folds one --event into the Coordinator's streams.json (bi
       repositoryId,workspaceStrategy,checkoutPath,authorCheckoutPaths,repoWide,paths,sharedPaths,branches,prs,issues,
       baseRef,stackedOn,claim,wakeScheduleId,intake,rotation?,policy?,status}. Placement may be null only while
       launching or with a null Driver, and once resolved never changes; repositoryId never changes
-      (placement-immutable). While a Driver rotation is pending, claim.claimId and claim.generation are frozen
-      (rotation-pending). pendingSuccessor, rotationHistory, cancelledRotations and launchIdentities are preserved
-      (set only by rotation events). launchIdentities records each (Coordinator owner, claim generation) pair that
-      held while the current rotation attempt was open; an owner handoff or generation change appends one, and
-      closing the attempt (rotate-driver or cancel-driver-rotation) resets it to the current pair.
+      (placement-immutable). While a Driver rotation launch is reserved (pendingLaunch) or prepared
+      (pendingSuccessor), claim.claimId and claim.generation are frozen and the stream cannot settle
+      (rotation-pending). pendingSuccessor, pendingLaunch, rotationHistory and cancelledRotations are preserved
+      (set only by rotation events).
       Before migration-complete only importLegacy upserts of a stream that progress.md or msg-state.json still
       holds unsettled apply. Holds: stream-retired, spec-immutable,
       driver-immutable, rotation-decrease, intake-closed, driver-reused (1 Driver = 1 spec, never reused),
@@ -83,16 +82,20 @@ streams-apply (writer) folds one --event into the Coordinator's streams.json (bi
       settling needs settlementReceipt {claimReleased:true,openPrCount:0} and no pending successor.
   migration-complete  {} after zero unprojected pendingEffects and a streams.json entry for every unsettled row.
   close-intake  {streamKey}.   remove  {streamKey}: settled streams only; records retiredStreams.
-  prepare-rotation  {streamKey,successorThreadId,rotationKey}: reserves pendingSuccessor; a stream without a claim
-      holds claim-missing.
+  reserve-rotation  {streamKey,rotationKey}: before launching the successor, records pendingLaunch {rotationKey,
+      launchKey}; launchKey = "rotate:<owner.threadId>:<streamKey>:g<claim.generation>:r<M>" is the successor's
+      launch clientRequestId. Needs a Driver, a claim (else claim-missing) and an unused key.
+  prepare-rotation  {streamKey,successorThreadId,rotationKey}: records pendingSuccessor {threadId,rotationKey,
+      launchKey}, promoting a matching pendingLaunch's launchKey (else minting it as above).
   cancel-driver-rotation  {streamKey,successorThreadId,rotationKey,nonAcceptanceEvidence:{launchKey:
-      "rotate:<coordinator>:<streamKey>:g<generation>:r<M>" for a launchIdentities pair,transferCancelReceipt:
-      {transferKey,toThreadId,coordinatorThreadId:<owner.threadId>} | noLocalOffer:true}};
-      M = rotationHistory + cancelledRotations + 1; records cancelledRotations.
+      <the recorded pendingSuccessor or pendingLaunch launchKey>,transferCancelReceipt:{transferKey,toThreadId,
+      coordinatorThreadId:<owner.threadId>} | noLocalOffer:true}}; M = rotationHistory + cancelledRotations + 1.
+      Only a reserved or prepared launch can be cancelled (else rotation-conflict), with its exact launchKey,
+      rotationKey and successor; records cancelledRotations and clears pendingSuccessor and pendingLaunch.
   rotate-driver  {streamKey,fromThreadId,toThreadId,rotationKey,transferReceipt:{claimId,generation,fromThreadId,
       toThreadId,transferKey}}: needs the exact pendingSuccessor and claim; increments rotation.
   policy  {policy}: the top-level default (null clears).
-  rotate-offer  {toThreadId,rotationKey}: only with no pending Driver rotation, never to the owner, a former owner or
+  rotate-offer  {toThreadId,rotationKey}: only with no reserved or pending Driver rotation, never to the owner, a former owner or
       a cancelled successor, and never under an accepted or cancelled key.
   rotate-accept  {rotationKey} by the successor.
   rotate-cancel  {rotationKey} by the owner: records cancelledOwnerRotations; a replay is a no-op only for a
