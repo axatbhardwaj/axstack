@@ -69,7 +69,8 @@ streams-apply (writer) folds one --event into the Coordinator's streams.json (bi
       StreamEntry {specRef,grant:{kind:explicit|standing,citation,backlog?},driverThreadId,environmentId,projectId,host,
       repositoryId,workspaceStrategy,checkoutPath,authorCheckoutPaths,repoWide,paths,sharedPaths,branches,prs,issues,
       baseRef,stackedOn,claim,wakeScheduleId,intake,rotation?,policy?,status}. Placement may be null only while
-      launching or with a null Driver, and once resolved never changes (placement-immutable). pendingSuccessor, rotationHistory and cancelledRotations are preserved (set only by rotation events).
+      launching or with a null Driver, and once resolved never changes (placement-immutable). While a Driver
+      rotation is pending, claim.claimId and claim.generation are frozen (rotation-pending). pendingSuccessor, rotationHistory and cancelledRotations are preserved (set only by rotation events).
       Before migration-complete only importLegacy upserts of a stream that progress.md or msg-state.json still
       holds unsettled apply. Holds: stream-retired, spec-immutable,
       driver-immutable, rotation-decrease, intake-closed, driver-reused (1 Driver = 1 spec, never reused),
@@ -91,8 +92,9 @@ streams-apply (writer) folds one --event into the Coordinator's streams.json (bi
   rotate-accept  {rotationKey} by the successor.
   rotate-cancel  {rotationKey} by the owner: records cancelledOwnerRotations; a replay is a no-op only for a
       recorded cancellation.
-  Every read validates lineage: each Driver thread belongs to one stream or retired stream, and the owner chain
-      never revisits a thread or reuses a key.
+  Every read validates lineage: each Driver thread belongs to one stream or retired stream, each rotationHistory
+      is a chain of distinct threads ending at driverThreadId, and the owner chain never revisits a thread or
+      reuses a key.
   Exact replays return noop; a reused key with a different payload holds "rotation-conflict".
 stream-health (fact) reads one saved t3_thread_read JSON (thread.runCount, thread.itemCount) and prints three terms:
   pass = under the ceiling, fail = ceiling reached, unknown = an input is missing, n/a = not this role's term.
