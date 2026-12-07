@@ -124,8 +124,11 @@ export function planIntake(supplied, now) {
   }
   // A rotation stays on its existing host: an unavailable named host holds instead of staying.
   const elsewhere = (reason) => (key?.rotate ? result('hold', reason) : stay(reason));
-  const named = intake.namedHost;
-  if (named === 'here' || config.hosts.some((h) => h.id === named && h.environmentId === input.origin.environmentId)) return stay('named-local');
+  const originHost = config.hosts.find((h) => h.environmentId === input.origin.environmentId);
+  const namedLocal = intake.namedHost === 'here' || (intake.namedHost != null && intake.namedHost === originHost?.id);
+  // A rotation's named local host must still be eligible below: excluded or offline holds, never stays.
+  const named = key?.rotate && intake.namedHost === 'here' ? originHost?.id ?? 'here' : intake.namedHost;
+  if (namedLocal && !key?.rotate) return stay('named-local');
   if (named != null && !config.hosts.some((h) => h.id === named)) {
     terms.push(term('named-host', false, named));
     return elsewhere('routing unknown host');
@@ -169,7 +172,7 @@ export function planIntake(supplied, now) {
   const recommendation = recommend({ ...input, exclusions }, now);
   const selected = recommendation.selected;
   if (!selected) return elsewhere('no-eligible-host');
-  if (selected.environmentId === input.origin.environmentId) return elsewhere('selected-local');
+  if (selected.environmentId === input.origin.environmentId) return namedLocal ? stay('named-local') : elsewhere('selected-local');
   const check = 'Check scope/authority, readable inputs and local staffing (author, different-family reviewer, advisers if needed). '
     + 'Do no implementation. ';
   const launch = { environmentId: selected.environmentId, projectId: selected.projectId,
