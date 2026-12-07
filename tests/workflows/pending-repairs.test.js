@@ -119,7 +119,9 @@ const COORDINATOR_LEADS = [
 // rotation must be a prohibition, and a self-managed or copied-for-visibility framing fails.
 const NEG = /\b(?:never|not|no|cannot)\b|n't\b/i;
 const HEDGE = /\b(?:optional|may|might|could|unless|self[- ]\w+|copied|cc|visibility|informed)\b/i;
-const clausesOf = (prose) => prose.split(/(?<=[.;:])\s+|,\s+and\s+|\s+->\s+/).map((c) => c.trim()).filter(Boolean);
+// Split on clause punctuation, the route arrow and coordinating conjunctions, with or without a preceding comma.
+const clausesOf = (prose) => prose.split(/(?<=[.;:])\s+|,?\s+(?:and|but|while|yet|whereas)\s+|,\s+|\s+->\s+/i)
+  .map((c) => c.trim()).filter(Boolean);
 const ownsRotation = (item) => {
   const prose = item.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/^-\s+/, '');
   const clauses = clausesOf(prose);
@@ -143,7 +145,9 @@ test('repairs: routing sends Coordinator-orchestrated Driver rotation to Stream 
     `- The Coordinator orchestrates a Stream Driver rotation: follow ${ROUTE}.`,
     `- The Coordinator leads rotation of Stream Drivers. Follow ${ROUTE}.`,
     `- Rotation of Stream Drivers is led by the Coordinator -> ${ROUTE}.`,
-    `- The Coordinator leads Stream Driver rotation. Drivers must not rotate themselves. Follow ${ROUTE}.`]) {
+    `- The Coordinator leads Stream Driver rotation. Drivers must not rotate themselves. Follow ${ROUTE}.`,
+    `- The Coordinator leads Stream Driver rotation and Drivers must not rotate themselves -> ${ROUTE}.`,
+    `- The Coordinator leads Stream Driver rotation, but Drivers never rotate themselves -> ${ROUTE}.`]) {
     expect(rotationRoute(withItem(equivalent)), equivalent).toBe(true);
   }
   for (const control of ['',
@@ -156,7 +160,9 @@ test('repairs: routing sends Coordinator-orchestrated Driver rotation to Stream 
     `- The Coordinator leads Stream Driver rotation, and a Driver may also start its own rotation -> ${ROUTE}.`,
     `- Coordinator-orchestrated Stream Driver rotation; Drivers rotate themselves when idle -> ${ROUTE}.`,
     `- The Coordinator leads Stream Driver rotation. Drivers are also free to rotate independently. Follow ${ROUTE}.`,
-    `- The Coordinator does not lead Stream Driver rotation -> ${ROUTE}.`]) {
+    `- The Coordinator does not lead Stream Driver rotation -> ${ROUTE}.`,
+    `- The Coordinator leads Stream Driver rotation and Drivers can rotate themselves too -> ${ROUTE}.`,
+    `- The Coordinator leads Stream Driver rotation while Drivers rotate independently -> ${ROUTE}.`]) {
     expect(rotationRoute(withItem(control)), control).toBe(false);
   }
 });
