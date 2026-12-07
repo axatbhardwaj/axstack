@@ -976,3 +976,482 @@ test('pendingReplace retry into an absent retired.json never misreads ENOENT acr
   }
   expect(failures).toEqual([]);
 }, 180000);
+
+// ---- A1: mutual --shared-paths, release --narrow and v0.97.0 compatibility ---------------------
+function a1(scope = ['--paths', 'src/a', 'src/b', '--shared-paths', 'README']) {
+  const x = repo();
+  ok(x.anchor());
+  ok(x.acquire('c1', '--owner-thread-id', DRV, '--checkout-path', x.dir, ...scope));
+  const exp = (...args) => x.sc('expand', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', DRV, ...args);
+  const rel = (...args) => x.sc('release', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', DRV, ...args);
+  const narrow = (...args) => rel('--narrow', ...args);
+  const bytes = () => readFileSync(`${x.S}/claims/c1.json`, 'utf8');
+  return { x, exp, rel, narrow, bytes };
+}
+
+test('A1 help discloses --shared-paths, --narrow and the pure scope-conflict module', () => {
+  const r = run('--help');
+  for (const word of ['--shared-paths', '--narrow', 'scope-conflict.js', 'author-repo-wide', '040000', '120000', '160000']) {
+    expect(r.out, word).toContain(word);
+  }
+});
+
+test('A1 mutual --shared-paths: exact shared files coexist; one-sided or nested shared paths conflict in both orders', () => {
+  const x = repo();
+  ok(x.anchor());
+  const acq = (claim, ...args) => x.acquire(claim, '--owner-thread-id', `d-${claim}`, '--checkout-path', x.slot(claim), ...args);
+  ok(acq('s1', '--paths', 'src/a', '--shared-paths', 'README'));
+  expect(x.claim('s1').scopeRef.sharedPaths).toEqual(['README']);
+  ok(acq('s1', '--paths', 'src/a', '--shared-paths', 'README'));
+  ok(acq('s2', '--paths', 'src/b', '--shared-paths', 'README'));
+  hold(acq('s3', '--paths', 'README'), 'shared-path conflict');
+  // New shared side against an existing exclusive directory.
+  ok(acq('s4', '--paths', 'docs'));
+  hold(acq('s5', '--issues', '5', '--shared-paths', 'docs/d'), 'shared-path conflict');
+  // Selectors and flag combinations.
+  hold(acq('s6', '--shared-paths', 'src/b/y'), 'selector');
+  hold(acq('s7', '--repo-wide', '--shared-paths', 'README'), '--shared-paths');
+  hold(acq('s8', '--paths', 'src/c', '--shared-paths', 'src/c/z'), 'overlaps');
+  // Post-PR expand of shared files is bounded by the same conflict check; exclusive paths stay pre-PR only.
+  const exp = (...args) => x.sc('expand', '--claim-id', 's1', '--generation', '1', '--owner-thread-id', 'd-s1', ...args);
+  hold(exp('--repo-wide'), '--shared-paths');
+  ok(exp('--prs', '9:feat/s1'));
+  hold(exp('--paths', 'src/z'), 'before a PR');
+  hold(exp('--shared-paths', 'src/b/y'), 'shared-path conflict');
+  ok(exp('--shared-paths', '.agents/skills/verify-axstack/SKILL.md'));
+  expect(x.claim('s1').scopeRef.sharedPaths).toEqual(['.agents/skills/verify-axstack/SKILL.md', 'README']);
+  // Existing shared side against a new exclusive directory.
+  hold(acq('s9', '--paths', '.agents'), 'shared-path conflict');
+  ok(acq('s9', '--issues', '9', '--shared-paths', '.agents/skills/verify-axstack/SKILL.md'));
+});
+
+test('A1 exact-file shared paths: 040000, 120000 and 160000 entries, on-disk dirs and symlinks hold everywhere', () => {
+  const sub = `${tmp}/sub-${++n}`;
+  mkdirSync(sub);
+  git(sub, 'init', '-qb', 'main');
+  writeFileSync(`${sub}/f`, 'f\n');
+  git(sub, 'add', '.');
+  git(sub, 'commit', '-qm', 's');
+  const x = repo();
+  git(x.dir, 'submodule', 'add', '-q', sub, 'mod');
+  symlinkSync('x', `${x.dir}/src/a/in`);
+  git(x.dir, 'add', '.');
+  git(x.dir, 'commit', '-qm', 'entries');
+  const tip = git(x.dir, 'rev-parse', 'HEAD');
+  ok(x.anchor());
+  for (const [p, mode] of [['mod', '160000'], ['src/a/in', '120000'], ['docs', '040000'], ['src/a/in/z', '120000']]) {
+    hold(x.acquire('n', '--coordinator-thread-id', 'crd', '--base-commit', tip, '--issues', '1', '--shared-paths', p), mode);
+    hold(x.acquire('o', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--issues', '1', '--shared-paths', p), mode);
+  }
+  hold(x.acquire('n', '--coordinator-thread-id', 'crd', '--issues', '1', '--shared-paths', 'README'), 'base');
+  symlinkSync('README', `${x.dir}/ulink`);
+  mkdirSync(`${x.dir}/udir`);
+  hold(x.acquire('o', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--issues', '1', '--shared-paths', 'ulink'), 'symlink');
+  hold(x.acquire('o', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--issues', '1', '--shared-paths', 'udir'), 'dir');
+  expect(readdirSync(`${x.S}/claims`)).toEqual([]);
+  ok(x.acquire('o', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--paths', 'src/b', '--shared-paths', 'README',
+    '--branches', 'feat/w'));
+  const exp = (...args) => x.sc('expand', '--claim-id', 'o', '--generation', '1', '--owner-thread-id', DRV, ...args);
+  hold(exp('--shared-paths', 'mod'), '160000');
+  hold(exp('--shared-paths', 'ulink'), 'symlink');
+  // Author enrollment validates the shared file inside the author checkout.
+  const w = x.wt('w', 'feat/w', tip);
+  rmSync(`${w}/README`);
+  mkdirSync(`${w}/README`);
+  const add = () => exp('--add-author-checkout', w, '--attempt-key', 'k', '--thread-id', 't', '--proof-run-id', 'p', '--branch', 'feat/w',
+    '--base-commit', tip, '--paths', 'src/b', '--shared-paths', 'README');
+  hold(add(), 'dir');
+  rmSync(`${w}/README`, { recursive: true });
+  writeFileSync(`${w}/README`, 'r\n');
+  ok(add());
+  // bind validates reserved shared files inside the bound checkout.
+  ok(x.acquire('b', '--coordinator-thread-id', 'crd', '--base-commit', tip, '--issues', '2', '--shared-paths', 'docs/d', '--pinned-branch', 'feat/bb'));
+  const wb = x.wt('bb', 'feat/bb', tip);
+  rmSync(`${wb}/docs/d`);
+  symlinkSync('../README', `${wb}/docs/d`);
+  const bind = () => x.sc('bind', '--claim-id', 'b', '--generation', '1', '--coordinator-thread-id', 'crd', '--driver-thread-id', 'driver-b', '--checkout-path', wb);
+  hold(bind(), 'symlink');
+  rmSync(`${wb}/docs/d`);
+  writeFileSync(`${wb}/docs/d`, 'd\n');
+  ok(bind());
+});
+
+test('A1 release --narrow turns repo-wide into paths and shared files, keeping PRs, branches and authors', () => {
+  const { x, exp, rel, narrow, bytes } = a1(['--repo-wide']);
+  ok(exp('--branches', 'feat/a1'));
+  const w = x.wt('a1', 'feat/a1');
+  ok(exp('--add-author-checkout', w, '--attempt-key', 'k1', '--thread-id', 't1', '--proof-run-id', 'p1', '--branch', 'feat/a1',
+    '--base-commit', x.base, '--paths', 'src/a'));
+  ok(exp('--prs', '41:feat/a1'));
+  const before = x.claim('c1').scopeRef;
+  const frozen = bytes();
+  hold(narrow('--paths', 'src', '--empty-scope'), 'exactly one');
+  hold(rel('--paths', 'src'), '--narrow');
+  hold(narrow('--paths', 'src', '--shared-paths', 'src/a/x'), 'overlaps');
+  hold(narrow('--paths', 'src', '--shared-paths', 'docs'), '040000');
+  hold(narrow('--empty-scope'), 'exceeds');
+  hold(x.sc('release', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', 'driver-9', '--narrow', '--paths', 'src'), 'actor');
+  expect(bytes()).toBe(frozen);
+  expect(ok(narrow('--paths', 'src', '--shared-paths', 'README')).out.action).toBe('narrow');
+  const after = x.claim('c1').scopeRef;
+  expect(after).toMatchObject({ repoWide: false, paths: ['src'], sharedPaths: ['README'], prs: before.prs, branches: before.branches,
+    issues: before.issues, authorCheckouts: before.authorCheckouts, checkoutPath: before.checkoutPath });
+  expect(ok(narrow('--paths', 'src', '--shared-paths', 'README')).out.action).toBe('replay');
+  // Siblings admit immediately: a freed directory, and README shared mutually but never exclusively.
+  ok(x.acquire('c2', '--owner-thread-id', 'driver-2', '--checkout-path', x.slot('c2'), '--paths', 'docs'));
+  ok(x.acquire('c3', '--owner-thread-id', 'driver-3', '--checkout-path', x.slot('c3'), '--issues', '3', '--shared-paths', 'README'));
+  hold(x.acquire('c4', '--owner-thread-id', 'driver-4', '--checkout-path', x.slot('c4'), '--paths', 'README'), 'shared-path conflict');
+  // Narrowing never widens.
+  hold(narrow('--paths', 'src', 'docs'), 'widen');
+  hold(narrow('--paths', 'src', '--shared-paths', 'docs/d'), 'widen');
+  // A narrowed scope that keeps no selector holds and advises --full.
+  const y = a1(['--paths', 'src/a']);
+  hold(y.narrow('--empty-scope', '--shared-paths', 'src/a/x'), '--full');
+});
+
+test('A1 release --narrow never promotes a shared file to exclusive paths in either of two independent stores', () => {
+  for (const store of [a1(), a1()]) {
+    const frozen = store.bytes();
+    hold(store.narrow('--paths', 'src/a', 'README'), 'no-promotion');
+    hold(store.narrow('--paths', 'README'), 'no-promotion');
+    expect(store.bytes()).toBe(frozen);
+    ok(store.narrow('--paths', 'src/a', '--shared-paths', 'README'));
+  }
+});
+
+test('A1 release --narrow moves a file from a dropped directory into shared paths, never under a retained one', () => {
+  const { x, narrow } = a1(['--paths', 'docs', 'src/a']);
+  hold(narrow('--paths', 'docs', 'src/a', '--shared-paths', 'docs/d'), 'overlaps');
+  ok(narrow('--paths', 'src/a', '--shared-paths', 'docs/d'));
+  expect(x.claim('c1').scopeRef).toMatchObject({ paths: ['src/a'], sharedPaths: ['docs/d'], repoWide: false });
+});
+
+test('A1 a repo-wide author holds release --narrow with author-repo-wide until reassigned', () => {
+  const { x, exp, narrow, bytes } = a1(['--repo-wide', '--branches', 'feat/rw']);
+  const w = x.wt('rw', 'feat/rw');
+  ok(exp('--add-author-checkout', w, '--attempt-key', 'k', '--thread-id', 't', '--proof-run-id', 'p', '--branch', 'feat/rw',
+    '--base-commit', x.base, '--repo-wide'));
+  const frozen = bytes();
+  hold(narrow('--paths', 'src'), 'author-repo-wide');
+  expect(bytes()).toBe(frozen);
+  ok(exp('--reassign-author-scope', 'k', '--thread-id', 't', '--paths', 'src/a', '--confirm-turn-ended'));
+  ok(narrow('--paths', 'src'));
+  expect(x.claim('c1').scopeRef.authorCheckouts.map((a) => [a.attemptKey, a.repoWide, a.paths])).toEqual([['k', false, ['src/a']]]);
+});
+
+test('A1 per-author shared files: only the assigned author writes them; empty-scope and sibling authors are blocked', () => {
+  const { x, exp } = a1(['--paths', 'src/a', 'src/b', '--shared-paths', 'README', 'docs/d', '--branches', 'feat/a1', 'feat/a2', 'feat/a3']);
+  const [w1, w2, w3] = [x.wt('s1', 'feat/a1'), x.wt('s2', 'feat/a2'), x.wt('s3', 'feat/a3')];
+  const add = (p, k, branch, ...scope) => exp('--add-author-checkout', p, '--attempt-key', k, '--thread-id', `t-${k}`, '--proof-run-id',
+    `p-${k}`, '--branch', branch, '--base-commit', x.base, ...scope);
+  const turn = (k, tk) => {
+    ok(exp('--authorize-author-turn', k, '--thread-id', `t-${k}`, '--turn-key', tk));
+    ok(exp('--bind-author-run', k, '--thread-id', `t-${k}`, '--turn-key', tk, '--run-id', `r-${tk}`));
+  };
+  const wc = (p, k, branch, tk, mode, ...paths) => x.sc('check', '--claim-id', 'c1', '--generation', '1', '--owner', DRV,
+    '--writer-checkout', p, '--expected-writer-checkout', p, '--attempt-key', k, '--thread-id', `t-${k}`, '--turn-key', tk,
+    '--run-id', `r-${tk}`, '--writer-branch', branch, '--writer-head', x.base, '--write-mode', mode, '--paths', ...paths);
+  hold(add(w1, 'k1', 'feat/a1', '--repo-wide', '--shared-paths', 'README'), '--shared-paths');
+  hold(add(w1, 'k1', 'feat/a1', '--paths', 'src/a', '--shared-paths', 'Cargo.lock'), 'exceed');
+  ok(add(w1, 'k1', 'feat/a1', '--paths', 'src/a', '--shared-paths', 'README'));
+  expect(ok(add(w1, 'k1', 'feat/a1', '--paths', 'src/a', '--shared-paths', 'README')).out.action).toBe('replay');
+  hold(add(w2, 'k2', 'feat/a2', '--paths', 'src/b', '--shared-paths', 'README'), 'README');
+  hold(add(w3, 'k3', 'feat/a3', '--empty-scope', '--shared-paths', 'docs/d'), '--shared-paths');
+  ok(add(w2, 'k2', 'feat/a2', '--paths', 'src/b'));
+  ok(add(w3, 'k3', 'feat/a3', '--empty-scope'));
+  turn('k1', 'k1-1');
+  turn('k2', 'k2-1');
+  turn('k3', 'k3-1');
+  ok(wc(w1, 'k1', 'feat/a1', 'k1-1', 'content', 'README', 'src/a/x'));
+  hold(wc(w2, 'k2', 'feat/a2', 'k2-1', 'content', 'README'), 'outside');
+  hold(wc(w3, 'k3', 'feat/a3', 'k3-1', 'content', 'README'), 'outside');
+  hold(wc(w1, 'k1', 'feat/a1', 'k1-1', 'content', 'docs/d'), 'outside');
+  hold(wc(w1, 'k1', 'feat/a1', 'k1-1', 'link-entry', 'README'), 'shared');
+  hold(wc(w1, 'k1', 'feat/a1', 'k1-1', 'gitlink-entry', 'README'), 'shared');
+  // A shared file that turned into a symlink or directory is no longer an exact file.
+  rmSync(`${w1}/README`);
+  symlinkSync('src/a/x', `${w1}/README`);
+  hold(wc(w1, 'k1', 'feat/a1', 'k1-1', 'content', 'README'), 'symlink');
+  rmSync(`${w1}/README`);
+  writeFileSync(`${w1}/README`, 'r\n');
+  // Hand the shared file from k1 to k2: one author at a time.
+  hold(exp('--reassign-author-scope', 'k2', '--thread-id', 't-k2', '--paths', 'src/b', '--shared-paths', 'README', '--confirm-turn-ended'), 'README');
+  ok(exp('--reassign-author-scope', 'k1', '--thread-id', 't-k1', '--paths', 'src/a', '--confirm-turn-ended'));
+  ok(exp('--reassign-author-scope', 'k2', '--thread-id', 't-k2', '--paths', 'src/b', '--shared-paths', 'README', '--confirm-turn-ended'));
+  turn('k1', 'k1-2');
+  turn('k2', 'k2-2');
+  ok(wc(w2, 'k2', 'feat/a2', 'k2-2', 'content', 'README', 'src/b/y'));
+  hold(wc(w1, 'k1', 'feat/a1', 'k1-2', 'content', 'README'), 'outside');
+  hold(exp('--reassign-author-scope', 'k3', '--thread-id', 't-k3', '--empty-scope', '--shared-paths', 'docs/d', '--confirm-turn-ended'), '--shared-paths');
+});
+
+test('A1 v0.97.0 claims without shared, released, transfer or owner-history fields replay and operate unchanged', () => {
+  const x = repo();
+  ok(x.anchor());
+  const file = `${x.S}/claims/c1.json`;
+  const legacy = () => {
+    const c = x.claim('c1');
+    for (const key of ['transfer', 'ownerHistory', 'cancelledTransfers']) delete c[key];
+    for (const key of ['sharedPaths', 'releasedPaths', 'releasedSharedPaths']) delete c.scopeRef[key];
+    for (const a of c.scopeRef.authorCheckouts) delete a.sharedPaths;
+    writeFileSync(file, `${JSON.stringify(c, null, 2)}\n`);
+    return readFileSync(file, 'utf8');
+  };
+  const args = ['--owner-thread-id', DRV, '--checkout-path', x.dir, '--repo-wide', '--branches', 'main', 'feat/l'];
+  ok(x.acquire('c1', ...args));
+  let frozen = legacy();
+  expect(frozen).not.toContain('sharedPaths');
+  expect(ok(x.acquire('c1', ...args)).out.action).toBe('replay');
+  ok(x.sc('check', '--claim-id', 'c1', '--generation', '1', '--owner', DRV, '--checkout-path', x.dir));
+  hold(x.acquire('c2', '--owner-thread-id', 'driver-2', '--checkout-path', x.slot('c2'), '--paths', 'docs'), 'repo-wide conflict');
+  expect(readFileSync(file, 'utf8')).toBe(frozen);
+  const exp = (...more) => x.sc('expand', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', DRV, ...more);
+  const w = x.wt('l', 'feat/l');
+  const add = () => exp('--add-author-checkout', w, '--attempt-key', 'k', '--thread-id', 't', '--proof-run-id', 'p', '--branch', 'feat/l',
+    '--base-commit', x.base, '--paths', 'src/a');
+  ok(add());
+  frozen = legacy();
+  expect(ok(add()).out.action).toBe('replay');
+  expect(readFileSync(file, 'utf8')).toBe(frozen);
+  ok(x.sc('release', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', DRV, '--narrow', '--paths', 'src'));
+  const c = x.claim('c1');
+  // Default fields keep the v0.98.0 serialized shape, so a rewritten ordinary claim still replays after rollback.
+  expect(c.scopeRef).toMatchObject({ repoWide: false, paths: ['src'] });
+  expectRollbackShape(c);
+  ok(x.acquire('c2', '--owner-thread-id', 'driver-2', '--checkout-path', x.slot('c2'), '--paths', 'docs'));
+});
+
+// ---- A1 r2: rollback shape, validated retries and pinned author bases -----------------------------
+const NEW_CLAIM_KEYS = ['transfer', 'ownerHistory', 'cancelledTransfers'];
+const NEW_SCOPE_KEYS = ['sharedPaths', 'releasedPaths', 'releasedSharedPaths'];
+function expectRollbackShape(c) {
+  expect(Object.keys(c).filter((k) => NEW_CLAIM_KEYS.includes(k))).toEqual([]);
+  expect(Object.keys(c.scopeRef).filter((k) => NEW_SCOPE_KEYS.includes(k))).toEqual([]);
+  expect(c.scopeRef.authorCheckouts.filter((a) => 'sharedPaths' in a).map((a) => a.attemptKey)).toEqual([]);
+}
+
+test('A1 r2 ordinary claims and authors keep the v0.98.0 serialized shape; only real shared scope adds fields', () => {
+  const { x, exp, narrow } = a1(['--paths', 'src/a', 'src/b', '--branches', 'feat/a1']);
+  expectRollbackShape(x.claim('c1'));
+  ok(exp('--paths', 'src/a'));
+  const w = x.wt('a1', 'feat/a1');
+  ok(exp('--add-author-checkout', w, '--attempt-key', 'k1', '--thread-id', 't1', '--proof-run-id', 'p1', '--branch', 'feat/a1',
+    '--base-commit', x.base, '--paths', 'src/a'));
+  expectRollbackShape(x.claim('c1'));
+  ok(exp('--shared-paths', 'README'));
+  ok(exp('--reassign-author-scope', 'k1', '--thread-id', 't1', '--paths', 'src/a', '--shared-paths', 'README', '--confirm-turn-ended'));
+  expect(x.claim('c1').scopeRef.sharedPaths).toEqual(['README']);
+  expect(x.claim('c1').scopeRef.authorCheckouts[0].sharedPaths).toEqual(['README']);
+  // Revert drain: reassign the author off the shared file, then narrow the claim's shared files away.
+  ok(exp('--reassign-author-scope', 'k1', '--thread-id', 't1', '--paths', 'src/a', '--confirm-turn-ended'));
+  ok(narrow('--paths', 'src/a', 'src/b'));
+  expectRollbackShape(x.claim('c1'));
+});
+
+test('A1 r2 identical retries revalidate current shared files and conflicts before replaying', () => {
+  // release --narrow.
+  const n1 = a1();
+  ok(n1.narrow('--paths', 'src/a', '--shared-paths', 'README'));
+  rmSync(`${n1.x.dir}/README`);
+  mkdirSync(`${n1.x.dir}/README`);
+  hold(n1.narrow('--paths', 'src/a', '--shared-paths', 'README'), 'dir');
+  rmSync(`${n1.x.dir}/README`, { recursive: true });
+  writeFileSync(`${n1.x.dir}/README`, 'r\n');
+  expect(ok(n1.narrow('--paths', 'src/a', '--shared-paths', 'README')).out.action).toBe('replay');
+  // acquire.
+  const x = repo();
+  ok(x.anchor());
+  const acq = () => x.acquire('c1', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--paths', 'src/a', '--shared-paths', 'docs/d');
+  ok(acq());
+  rmSync(`${x.dir}/docs/d`);
+  symlinkSync('../README', `${x.dir}/docs/d`);
+  hold(acq(), 'symlink');
+  rmSync(`${x.dir}/docs/d`);
+  writeFileSync(`${x.dir}/docs/d`, 'd\n');
+  expect(ok(acq()).out.action).toBe('replay');
+  // bind.
+  ok(x.acquire('b', '--coordinator-thread-id', 'crd', '--base-commit', x.base, '--issues', '2', '--shared-paths', 'README', '--pinned-branch', 'feat/bb'));
+  const wb = x.wt('bb', 'feat/bb');
+  const bind = () => x.sc('bind', '--claim-id', 'b', '--generation', '1', '--coordinator-thread-id', 'crd', '--driver-thread-id', 'driver-b', '--checkout-path', wb);
+  ok(bind());
+  rmSync(`${wb}/README`);
+  mkdirSync(`${wb}/README`);
+  hold(bind(), 'dir');
+  rmSync(`${wb}/README`, { recursive: true });
+  writeFileSync(`${wb}/README`, 'r\n');
+  expect(ok(bind()).out.action).toBe('replay');
+  // author enrollment.
+  const exp = (...args) => x.sc('expand', '--claim-id', 'b', '--generation', '1', '--owner-thread-id', 'driver-b', ...args);
+  ok(exp('--paths', 'src/b', '--branches', 'feat/ab'));
+  const wa = x.wt('ab', 'feat/ab');
+  const add = () => exp('--add-author-checkout', wa, '--attempt-key', 'k', '--thread-id', 't', '--proof-run-id', 'p', '--branch', 'feat/ab',
+    '--base-commit', x.base, '--paths', 'src/b', '--shared-paths', 'README');
+  ok(add());
+  rmSync(`${wa}/README`);
+  mkdirSync(`${wa}/README`);
+  hold(add(), 'dir');
+  rmSync(`${wa}/README`, { recursive: true });
+  writeFileSync(`${wa}/README`, 'r\n');
+  expect(ok(add()).out.action).toBe('replay');
+});
+
+test('A1 r2 author shared files are validated at the pinned base commit and at the current writer HEAD', () => {
+  const x = repo();
+  // Pinned base B has glue/ as a directory; the later proof commit P turns glue into a regular file.
+  mkdirSync(`${x.dir}/glue`);
+  writeFileSync(`${x.dir}/glue/f`, 'f\n');
+  git(x.dir, 'add', '.');
+  git(x.dir, 'commit', '-qm', 'glue dir');
+  const B = git(x.dir, 'rev-parse', 'HEAD');
+  rmSync(`${x.dir}/glue`, { recursive: true });
+  writeFileSync(`${x.dir}/glue`, 'g\n');
+  git(x.dir, 'add', '-A');
+  git(x.dir, 'commit', '-qm', 'glue file');
+  const P = git(x.dir, 'rev-parse', 'HEAD');
+  ok(x.anchor());
+  ok(x.acquire('c1', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--paths', 'src/a', 'src/b', '--shared-paths', 'glue',
+    '--branches', 'feat/a1', 'feat/a2'));
+  const exp = (...args) => x.sc('expand', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', DRV, ...args);
+  // Fresh enrollment: proof checkout at P (regular file), pinned writer base B (040000 directory).
+  const proof = `${tmp}/wt-${n}-proof`;
+  git(x.dir, 'worktree', 'add', '-q', '--detach', proof, P);
+  const add = (...scope) => exp('--add-author-checkout', proof, '--attempt-key', 'k1', '--thread-id', 't1', '--proof-run-id', 'p1',
+    '--branch', 'feat/a1', '--base-commit', B, ...scope);
+  hold(add('--paths', 'src/a', '--shared-paths', 'glue'), '040000');
+  expect(x.claim('c1').scopeRef.authorCheckouts).toEqual([]);
+  // Reassignment checks the pinned base too.
+  ok(add('--paths', 'src/a'));
+  hold(exp('--reassign-author-scope', 'k1', '--thread-id', 't1', '--paths', 'src/a', '--shared-paths', 'glue', '--confirm-turn-ended'), '040000');
+  // Reassignment at the current writer HEAD: base P is a file, but the writer branch turned glue into a directory.
+  const w2 = x.wt('a2', 'feat/a2', P);
+  ok(exp('--add-author-checkout', w2, '--attempt-key', 'k2', '--thread-id', 't2', '--proof-run-id', 'p2', '--branch', 'feat/a2',
+    '--base-commit', P, '--paths', 'src/b'));
+  rmSync(`${w2}/glue`);
+  mkdirSync(`${w2}/glue`);
+  writeFileSync(`${w2}/glue/f`, 'f\n');
+  git(w2, 'add', '-A');
+  git(w2, 'commit', '-qm', 'glue dir again');
+  hold(exp('--reassign-author-scope', 'k2', '--thread-id', 't2', '--paths', 'src/b', '--shared-paths', 'glue', '--confirm-turn-ended'), '040000');
+  expect(x.claim('c1').scopeRef.authorCheckouts.map((a) => a.attemptKey)).toEqual(['k1', 'k2']);
+});
+
+// ---- A1 r3: writer checks validate shared files at the pinned base and the committed HEAD -------
+test('A1 r3 pre-switch holds when an enrolled shared file is a 040000 directory at the pinned base', () => {
+  const x = repo();
+  mkdirSync(`${x.dir}/glue`);
+  writeFileSync(`${x.dir}/glue/f`, 'f\n');
+  git(x.dir, 'add', '.');
+  git(x.dir, 'commit', '-qm', 'glue dir');
+  const B = git(x.dir, 'rev-parse', 'HEAD');
+  rmSync(`${x.dir}/glue`, { recursive: true });
+  writeFileSync(`${x.dir}/glue`, 'g\n');
+  git(x.dir, 'add', '-A');
+  git(x.dir, 'commit', '-qm', 'glue file');
+  const P = git(x.dir, 'rev-parse', 'HEAD');
+  ok(x.anchor());
+  ok(x.acquire('c1', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--paths', 'src/a', '--shared-paths', 'glue', '--branches', 'feat/a1'));
+  const exp = (...args) => x.sc('expand', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', DRV, ...args);
+  const proof = `${tmp}/wt-${n}-proof`;
+  git(x.dir, 'worktree', 'add', '-q', '--detach', proof, P);
+  ok(exp('--add-author-checkout', proof, '--attempt-key', 'k1', '--thread-id', 't1', '--proof-run-id', 'p1', '--branch', 'feat/a1',
+    '--base-commit', P, '--paths', 'src/a', '--shared-paths', 'glue'));
+  // An enrollment recorded before pinned-base validation existed: proof HEAD P has a file, pinned base B a directory.
+  const c = x.claim('c1');
+  c.scopeRef.authorCheckouts[0].baseCommit = B;
+  writeFileSync(`${x.S}/claims/c1.json`, `${JSON.stringify(c, null, 2)}\n`);
+  ok(exp('--authorize-author-turn', 'k1', '--thread-id', 't1', '--turn-key', 'tk'));
+  ok(exp('--bind-author-run', 'k1', '--thread-id', 't1', '--turn-key', 'tk', '--run-id', 'R1'));
+  const pre = (...paths) => x.sc('check', '--claim-id', 'c1', '--generation', '1', '--owner', DRV, '--writer-checkout', proof,
+    '--expected-writer-checkout', proof, '--attempt-key', 'k1', '--thread-id', 't1', '--turn-key', 'tk', '--run-id', 'R1',
+    '--pre-switch', '--proof-head', P, '--proposed-branch', 'feat/a1', '--base-commit', B, '--paths', ...paths);
+  ok(pre('src/a/x'));
+  hold(pre('glue'), '040000');
+});
+
+test('A1 r3 writer check holds on a shared file that is a 040000 directory at HEAD with no on-disk leaf (sparse)', () => {
+  const x = repo();
+  writeFileSync(`${x.dir}/glue`, 'g\n');
+  git(x.dir, 'add', '.');
+  git(x.dir, 'commit', '-qm', 'glue file');
+  const P = git(x.dir, 'rev-parse', 'HEAD');
+  ok(x.anchor());
+  ok(x.acquire('c1', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--paths', 'src/a', '--shared-paths', 'glue', '--branches', 'feat/s'));
+  const exp = (...args) => x.sc('expand', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', DRV, ...args);
+  const w = x.wt('s', 'feat/s', P);
+  ok(exp('--add-author-checkout', w, '--attempt-key', 'k', '--thread-id', 't', '--proof-run-id', 'p', '--branch', 'feat/s',
+    '--base-commit', P, '--paths', 'src/a', '--shared-paths', 'glue'));
+  ok(exp('--authorize-author-turn', 'k', '--thread-id', 't', '--turn-key', 'tk'));
+  ok(exp('--bind-author-run', 'k', '--thread-id', 't', '--turn-key', 'tk', '--run-id', 'R'));
+  rmSync(`${w}/glue`);
+  mkdirSync(`${w}/glue`);
+  writeFileSync(`${w}/glue/f`, 'f\n');
+  git(w, 'add', '-A');
+  git(w, 'commit', '-qm', 'glue becomes a directory');
+  const H = git(w, 'rev-parse', 'HEAD');
+  git(w, 'sparse-checkout', 'set', '--no-cone', '/src/');
+  expect(existsSync(`${w}/glue`)).toBe(false);
+  const wc = (...paths) => x.sc('check', '--claim-id', 'c1', '--generation', '1', '--owner', DRV, '--writer-checkout', w,
+    '--expected-writer-checkout', w, '--attempt-key', 'k', '--thread-id', 't', '--turn-key', 'tk', '--run-id', 'R',
+    '--writer-branch', 'feat/s', '--writer-head', H, '--paths', ...paths);
+  ok(wc('src/a/x'));
+  hold(wc('glue'), '040000');
+});
+
+// ---- A1 r4: a committed non-directory ancestor makes a shared file unusable ---------------------
+test('A1 r4 a committed regular-file ancestor of a shared file holds enrollment, pre-switch and sparse writer checks', () => {
+  const x = repo();
+  // Pinned base B has glue as a 100644 file; the proof commit P has glue/ as a directory holding glue/file.
+  writeFileSync(`${x.dir}/glue`, 'g\n');
+  git(x.dir, 'add', '.');
+  git(x.dir, 'commit', '-qm', 'glue file');
+  const B = git(x.dir, 'rev-parse', 'HEAD');
+  rmSync(`${x.dir}/glue`);
+  mkdirSync(`${x.dir}/glue`);
+  writeFileSync(`${x.dir}/glue/file`, 'f\n');
+  git(x.dir, 'add', '-A');
+  git(x.dir, 'commit', '-qm', 'glue dir');
+  const P = git(x.dir, 'rev-parse', 'HEAD');
+  ok(x.anchor());
+  ok(x.acquire('c1', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--paths', 'src/a', 'src/b', '--shared-paths', 'glue/file',
+    '--branches', 'feat/a1', 'feat/s'));
+  // Claim-level validation at a base commit inherits the rule too.
+  hold(x.acquire('r', '--coordinator-thread-id', 'crd', '--base-commit', B, '--issues', '9', '--shared-paths', 'glue/file'), '100644');
+  const exp = (...args) => x.sc('expand', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', DRV, ...args);
+  // Fresh enrollment: proof checkout at P, pinned base B.
+  const proof = `${tmp}/wt-${n}-proof`;
+  git(x.dir, 'worktree', 'add', '-q', '--detach', proof, P);
+  const add = (base) => exp('--add-author-checkout', proof, '--attempt-key', 'k1', '--thread-id', 't1', '--proof-run-id', 'p1',
+    '--branch', 'feat/a1', '--base-commit', base, '--paths', 'src/a', '--shared-paths', 'glue/file');
+  hold(add(B), '100644');
+  // Pre-switch on an enrollment recorded before this rule: proof P, pinned base B.
+  ok(add(P));
+  const c = x.claim('c1');
+  c.scopeRef.authorCheckouts[0].baseCommit = B;
+  writeFileSync(`${x.S}/claims/c1.json`, `${JSON.stringify(c, null, 2)}\n`);
+  ok(exp('--authorize-author-turn', 'k1', '--thread-id', 't1', '--turn-key', 'tk'));
+  ok(exp('--bind-author-run', 'k1', '--thread-id', 't1', '--turn-key', 'tk', '--run-id', 'R1'));
+  const pre = (...paths) => x.sc('check', '--claim-id', 'c1', '--generation', '1', '--owner', DRV, '--writer-checkout', proof,
+    '--expected-writer-checkout', proof, '--attempt-key', 'k1', '--thread-id', 't1', '--turn-key', 'tk', '--run-id', 'R1',
+    '--pre-switch', '--proof-head', P, '--proposed-branch', 'feat/a1', '--base-commit', B, '--paths', ...paths);
+  ok(pre('src/a/x'));
+  hold(pre('glue/file'), '100644');
+  // Sparse writer: HEAD turns glue back into a file and the sparse checkout leaves no glue on disk.
+  ok(exp('--reassign-author-scope', 'k1', '--thread-id', 't1', '--paths', 'src/a', '--confirm-turn-ended'));
+  const w = x.wt('s', 'feat/s', P);
+  ok(exp('--add-author-checkout', w, '--attempt-key', 'k2', '--thread-id', 't2', '--proof-run-id', 'p2', '--branch', 'feat/s',
+    '--base-commit', P, '--paths', 'src/b', '--shared-paths', 'glue/file'));
+  ok(exp('--authorize-author-turn', 'k2', '--thread-id', 't2', '--turn-key', 'tk2'));
+  ok(exp('--bind-author-run', 'k2', '--thread-id', 't2', '--turn-key', 'tk2', '--run-id', 'R2'));
+  rmSync(`${w}/glue`, { recursive: true });
+  writeFileSync(`${w}/glue`, 'g\n');
+  git(w, 'add', '-A');
+  git(w, 'commit', '-qm', 'glue file again');
+  const H = git(w, 'rev-parse', 'HEAD');
+  git(w, 'sparse-checkout', 'set', '--no-cone', '/src/');
+  expect(existsSync(`${w}/glue`)).toBe(false);
+  const wc = (...paths) => x.sc('check', '--claim-id', 'c1', '--generation', '1', '--owner', DRV, '--writer-checkout', w,
+    '--expected-writer-checkout', w, '--attempt-key', 'k2', '--thread-id', 't2', '--turn-key', 'tk2', '--run-id', 'R2',
+    '--writer-branch', 'feat/s', '--writer-head', H, '--paths', ...paths);
+  ok(wc('src/b/y'));
+  hold(wc('glue/file'), '100644');
+});

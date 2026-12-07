@@ -185,6 +185,7 @@ test('run-record helpers stay in packaged skills; evidence archival has no runti
     `${root}/skills/axstack/scripts/fs-lock.js`,
     `${root}/skills/axstack/scripts/envelope.js`,
     `${root}/skills/axstack/scripts/scope-claim.js`,
+    `${root}/skills/axstack/scripts/scope-conflict.js`,
     `${root}/skills/axstack/scripts/pr-digest.js`,
     `${root}/skills/axstack/scripts/pr-fresh.js`,
     `${root}/skills/axstack/scripts/pr-shape.js`,
