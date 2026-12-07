@@ -162,7 +162,7 @@ Tier-1 Stream Drivers bind `claudeAgent` with `claude-opus-5-5` at high or mediu
 
 | Preset | Author | Ordered peer reviewers | Codex / Claude advisers | Auditor |
 | --- | --- | --- | --- | --- |
-| `mixed` | Opus 5.5 high | Neon medium; Opus medium | Astra high / Fable 5.2 high | Sonnet high + Sol high |
+| `mixed` | Opus 5.5 medium | Neon medium; Opus medium | Astra high / Fable 5.2 high | Sonnet high + Sol high |
 | `codex-only` | Sol xhigh | Sol high; Luna xhigh | Astra high / unavailable | Luna xhigh + Sol high |
 | `claude-only` | Opus medium | Opus medium; Sonnet medium | unavailable / Fable 5.2 high | Sonnet medium (Sol absent) |
 
