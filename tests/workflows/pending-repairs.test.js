@@ -123,19 +123,25 @@ const HEDGE = /\b(?:optional|may(?!\s+not\b)|might|could|unless|self[- ]\w+|copi
 // itself; "not required to wait before rotating" or a ban on someone else still grants rotation.
 const ROTATE = String.raw`(?:independently\s+)?rotat\w*`;
 const START = String.raw`(?:initiate|start|trigger|run)\s+(?:their\s+own\s+|its\s+own\s+|a\s+)?rotat\w*`;
-const DRIVER = String.raw`^(?:(?:a|the|each|every)\s+)?(?:Stream\s+)?Drivers?\s+`;
+// The Driver subject may carry a short timing phrase ("Drivers after a timeout must not rotate") that holds no modal,
+// permission or Coordinator word.
+const TIMING = String.raw`(?:(?:after|before|during|under|in|on|at|upon)\s+(?:(?!(?:Coordinator|rotat\w*|free|can|may|allowed|permitted|no)\b)[\w'-]+\s+){1,5})?`;
+const DRIVER = String.raw`^(?:(?:a|the|each|every)\s+)?(?:Stream\s+)?Drivers?\s+` + TIMING;
 const DIRECT_DRIVER_ROTATION_BAN = new RegExp(DRIVER + '(?:' + [
   String.raw`(?:must|may|should|do|does|can|will)\s+not\s+(?:${ROTATE}|${START})`,
+  String.raw`(?:must|may|should)\s+(?:never|under\s+no\s+circumstances)\s+(?:${ROTATE}|${START})`,
+  String.raw`under\s+no\s+circumstances\s+(?:(?:may|can|should|do|does|will)\s+)?(?:${ROTATE}|${START})`,
   String.raw`(?:cannot|never)\s+(?:${ROTATE}|${START})`,
   String.raw`(?:don't|doesn't|can't|mustn't|shouldn't|won't)\s+(?:${ROTATE}|${START})`,
   String.raw`(?:(?:are|is)\s+)?not\s+(?:allowed|permitted|authori[sz]ed|free)\s+to\s+rotat\w*`,
   String.raw`(?:(?:are|is)\s+)?(?:forbidden|prohibited|disallowed|barred)\s+from\s+rotat\w*`,
 ].join('|') + ')', 'i');
 // Any clause that stops the Coordinator from rotating Drivers contradicts the Coordinator-led route.
-const COORDINATOR_ROTATION_BAN = /\bCoordinator\b[^.;]*\b(?:(?:is|are)\s+)?(?:prohibited|forbidden|barred|disallowed|not\s+allowed|not\s+permitted|cannot|can't|must\s+not|mustn't|never|does\s+not|doesn't)\b[^.;]*\brotat\w*/i;
+const COORDINATOR_ROTATION_BAN = /\bCoordinator\b[^.;]*\b(?:prohibited|forbidden|barred|disallowed|cannot|can't|never|(?:must|may|should|do|does)\s+not|mustn't|doesn't|not\s+(?:allowed|permitted|authori[sz]ed))\b[^.;]*\brotat\w*/i;
 // Split on clause punctuation, the route arrow, and coordinating or subordinating conjunctions, with or without a
 // preceding comma, so a trailing condition never shares a clause with the Driver permission it qualifies.
-const clausesOf = (prose) => prose.split(/(?<=[.;:])\s+|,?\s+(?:and|but|while|yet|whereas|when|whenever|if|unless|before|after|once|because|since|where)\s+|,\s+|\s+->\s+/i)
+// Prepositions such as after/before/since stay inside their clause, so a subject keeps its verb.
+const clausesOf = (prose) => prose.split(/(?<=[.;:])\s+|,?\s+(?:and|but|while|yet|whereas|when|whenever|if|unless|because)\s+|,\s+|\s+->\s+/i)
   .map((c) => c.trim()).filter(Boolean);
 const ownsRotation = (item) => {
   const prose = item.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/^-\s+/, '');
@@ -165,7 +171,10 @@ test('repairs: routing sends Coordinator-orchestrated Driver rotation to Stream 
     `- The Coordinator leads Stream Driver rotation and Drivers must not rotate themselves -> ${ROUTE}.`,
     `- The Coordinator leads Stream Driver rotation, but Drivers never rotate themselves -> ${ROUTE}.`,
     `- The Coordinator leads Stream Driver rotation. Drivers may not rotate themselves. Follow ${ROUTE}.`,
-    `- The Coordinator leads Stream Driver rotation. Drivers are forbidden from rotating themselves -> ${ROUTE}.`]) {
+    `- The Coordinator leads Stream Driver rotation. Drivers are forbidden from rotating themselves -> ${ROUTE}.`,
+    `- The Coordinator leads Stream Driver rotation. Drivers after a timeout must not rotate themselves. Follow ${ROUTE}.`,
+    `- The Coordinator leads Stream Driver rotation. After a timeout, Drivers must not rotate themselves. Follow ${ROUTE}.`,
+    `- The Coordinator leads Stream Driver rotation. Drivers must under no circumstances rotate themselves. Follow ${ROUTE}.`]) {
     expect(rotationRoute(withItem(equivalent)), equivalent).toBe(true);
   }
   for (const control of ['',
@@ -184,7 +193,11 @@ test('repairs: routing sends Coordinator-orchestrated Driver rotation to Stream 
     `- The Coordinator leads Stream Driver rotation. Drivers are not required to wait for the Coordinator before rotating themselves. Follow ${ROUTE}.`,
     `- The Coordinator leads Stream Driver rotation. Drivers do not need permission to rotate themselves. Follow ${ROUTE}.`,
     `- The Coordinator leads Stream Driver rotation. Drivers are free to rotate themselves when the Coordinator is prohibited from rotating them. Follow ${ROUTE}.`,
-    `- The Coordinator leads Stream Driver rotation. The Coordinator is prohibited from rotating Drivers -> ${ROUTE}.`]) {
+    `- The Coordinator leads Stream Driver rotation. The Coordinator is prohibited from rotating Drivers -> ${ROUTE}.`,
+    `- The Coordinator leads Stream Driver rotation. Drivers can rotate themselves if the Coordinator cannot rotate them. Follow ${ROUTE}.`,
+    `- The Coordinator leads Stream Driver rotation. Drivers are no longer prohibited from rotating themselves. Follow ${ROUTE}.`,
+    `- The Coordinator leads Stream Driver rotation. Drivers after a timeout rotate independently. Follow ${ROUTE}.`,
+    `- The Coordinator leads Stream Driver rotation. The Coordinator after a handoff must not rotate them. Follow ${ROUTE}.`]) {
     expect(rotationRoute(withItem(control)), control).toBe(false);
   }
 });
