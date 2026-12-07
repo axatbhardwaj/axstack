@@ -112,8 +112,11 @@ const COORDINATOR_LEADS = [
   /\bCoordinator[- ](?:orchestrated|led|driven|run|managed)\s+(?:Stream\s+)?Driver rotations?\b/i,
   /\b(?:Stream\s+)?Driver rotations?\s+(?:is\s+|are\s+)?(?:orchestrated|led|driven|run|managed|coordinated)\s+by\s+the\s+Coordinator\b/i,
   /\bCoordinator\s+(?:orchestrates|leads|drives|runs|coordinates)\s+(?:a\s+|the\s+|every\s+|each\s+)?(?:Stream\s+)?Driver rotations?\b/i,
+  /\bCoordinator\s+(?:orchestrates|leads|drives|runs|coordinates)\s+(?:the\s+)?rotations?\s+of\s+(?:a\s+|the\s+|each\s+|every\s+)?(?:Stream\s+)?Drivers?\b/i,
+  /\brotations?\s+of\s+(?:a\s+|the\s+|each\s+|every\s+)?(?:Stream\s+)?Drivers?\s+(?:is\s+|are\s+)?(?:orchestrated|led|driven|run|managed|coordinated)\s+by\s+the\s+Coordinator\b/i,
 ];
-const WEAK = /\b(?:never|not|no|optional|may|unless|self[- ]\w+|itself|copied|cc|visibility|informed)\b/i;
+// Weakeners, and any competing self-rotation authority beside the Coordinator-led clause.
+const WEAK = /\b(?:never|not|no|optional|may|can|could|might|unless|self[- ]\w+|itself|themselves|own rotations?|copied|cc|visibility|informed)\b/i;
 const ownsRotation = (item) => {
   const prose = item.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');
   return LINK.test(item) && COORDINATOR_LEADS.some((re) => re.test(prose)) && !WEAK.test(prose);
@@ -130,7 +133,9 @@ test('repairs: routing sends Coordinator-orchestrated Driver rotation to Stream 
   for (const equivalent of [`- Driver rotation led by the Coordinator -> follow ${ROUTE}.`,
     `- Coordinator-orchestrated Stream Driver rotation -> ${ROUTE}.`,
     `- Every Driver rotation is coordinated by the Coordinator -> ${ROUTE}.`,
-    `- The Coordinator orchestrates a Stream Driver rotation: follow ${ROUTE}.`]) {
+    `- The Coordinator orchestrates a Stream Driver rotation: follow ${ROUTE}.`,
+    `- The Coordinator leads rotation of Stream Drivers. Follow ${ROUTE}.`,
+    `- Rotation of Stream Drivers is led by the Coordinator -> ${ROUTE}.`]) {
     expect(rotationRoute(withItem(equivalent)), equivalent).toBe(true);
   }
   for (const control of ['',
@@ -138,7 +143,10 @@ test('repairs: routing sends Coordinator-orchestrated Driver rotation to Stream 
     `- Driver rotation, with the Coordinator informed -> ${ROUTE}.`,
     `- Coordinator-orchestrated Stream Driver rotation is optional -> ${ROUTE}.`,
     `- Coordinator-orchestrated Stream Driver rotation -> [Lifecycle](lifecycle.md).`,
-    `- Stream Driver rotation -> ${ROUTE}.`]) {
+    `- Stream Driver rotation -> ${ROUTE}.`,
+    `- The Coordinator leads Stream Driver rotation. Drivers can rotate themselves too. Follow ${ROUTE}.`,
+    `- The Coordinator leads Stream Driver rotation, and a Driver may also start its own rotation -> ${ROUTE}.`,
+    `- Coordinator-orchestrated Stream Driver rotation; Drivers rotate themselves when idle -> ${ROUTE}.`]) {
     expect(rotationRoute(withItem(control)), control).toBe(false);
   }
 });
