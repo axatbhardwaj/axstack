@@ -71,9 +71,10 @@ test('B4 first review is broad and follow-ups stay bounded', () => {
   seated(peer(), [/first review/i, neonInMixed, primaryInSingle, /axstack-reviewer-peer(?!-neon)/i, /full diff/i, /all six angles/i],
     'First review dispatches axstack-reviewer-peer-neon in mixed or axstack-reviewer-primary in single-provider presets, plus axstack-reviewer-peer, on the full diff and all six angles.',
     [[/full diff/i, 'delta only'], presetSwap]);
-  seated(peer(), [/follow-up/i, /one reviewer/i, neonInMixed, primaryInSingle],
-    'Follow-up uses one reviewer: axstack-reviewer-peer-neon in mixed or axstack-reviewer-primary in single-provider presets.',
-    [[/axstack-reviewer-peer-neon/i, 'axstack-reviewer-secondary'], presetSwap]);
+  // Follow-up reuses the first seat of the pair the run recorded, so an older mixed snapshot keeps its primary seat.
+  seated(peer(), [/follow-up/i, /one reviewer/i, /first seat/i, /recorded pair/i],
+    'Follow-up uses one reviewer, the first seat of the recorded pair.',
+    [[/first seat/i, 'second seat'], [/recorded pair/i, 're-resolved pair']]);
   negative(peer(), /never/i, [/peer/i, /diligence/i], 'Never dispatch diligence in peer mode.', 'Always');
   positive(peer(), [/follow-up/i, /one reviewer/i, /prior blockers?/i, /fixed or open/i, /author.*replies/i, /PR comments/i, /only the delta/i, /last reviewed head/i],
     'Follow-up uses one reviewer to mark prior blockers fixed or open, read author replies and PR comments, and inspect only the delta since the last reviewed head.',
