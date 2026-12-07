@@ -38,7 +38,7 @@ Each reviewer inspects the scope through six adapted lenses:
 6. Simplicity and maintainability, applying KISS, YAGNI, and SOLID as judgment
    rather than a scorecard.
 
-When the scope triggers a check under lenses 1-3, load
+When the inspected scope includes a trigger under lenses 1-3, load
 [Non-functional checks](../../axstack/references/non-functional-checks.md).
 
 For each finding, give a location and source evidence, observed or plausible
