@@ -269,8 +269,8 @@ its own thread read. The Coordinator runs `streams-apply close-intake` when
 `driver-rotation-due` fails. A failing `coordinator-rotation-due` raises a user
 hold. Unknown terms change nothing.
 
-`scope-claim.js --shared-paths` names rebase glue files (`Cargo.lock`, generated
-bindings). A shared path is exempt across streams only when both claims list that
+`scope-claim.js --shared-paths` names rebase glue files. A shared path is
+exempt across streams only when both claims list that
 exact path. One author per stream holds a shared path at a time, and the Driver
 rebases glue files at merge. `release --narrow` keeps PRs and authors and never
 promotes a shared path to an exclusive path. With its PRs open and no live writer,
@@ -301,7 +301,7 @@ preserving `routed: true`.
 5. Send `AXSTACK-PROCEED` with `<claimId> <generation> <specRef>` and the initial scope. Before its initial claim check the remote Driver runs `scope-claim.js anchor` and `acquire --owner-thread-id` with them and returns the receipt. On a local conflict it sends `blocker` or `handback` and holds.
 
 Remote backstop reads forward `environmentId: stream.environmentId`. An
-unreachable or incomplete remote read stays unknown.
+unreachable or incomplete one stays unknown.
 
 ## Stream rotation
 
@@ -315,12 +315,12 @@ The old Driver stays the sole owner until `transfer --accept`. Below, `<claim>` 
 ### Driver rotation
 
 1. The Driver checks `stream-health`, confirms zero unfulfilled outbound requests, sends `request(ask:"rotate")`, pauses new author dispatches and waits until no author or forge action is live.
-2. The Coordinator runs `streams-apply reserve-rotation` with `rotationKey` `r<M>` (M = rotationHistory + cancelledRotations + 1), recording `pendingLaunch` and its `launchKey` `rotate:<coord>:<streamKey>:g<N>:r<M>`. It then calls `t3_thread_launch` with that `clientRequestId` on the stream's host and `workspaceStrategy` `{type:"root"}` or `{type:"existing_worktree",worktreePath:<recorded checkout>}`. A remote stream uses `stream-placement` with `namedHost` equal to the existing host; a same-host stream uses the local launch without `--recommendation`. An ambiguous launch reconciles by that key.
+2. The Coordinator runs `streams-apply reserve-rotation` with `rotationKey` `r<M>` (M = rotationHistory + cancelledRotations + 1), recording `pendingLaunch` and its `launchKey` `rotate:<coord>:<streamKey>:g<N>:r<M>`. It then calls `t3_thread_launch` with that `clientRequestId` on the stream's host and `workspaceStrategy` `{type:"root"}` or `{type:"existing_worktree",worktreePath:<recorded checkout>}`. A remote stream uses `stream-placement` with `namedHost` equal to the existing host; a same-host one uses the local launch without `--recommendation`. An ambiguous launch reconciles by that key.
 3. The successor's first run verifies provenance, replies `AXSTACK-ACCEPT <streamKey> <successorThreadId>` and waits.
-4. The Coordinator pauses ordinary sends to the retiring Driver and confirms a bound `reply` for every earlier request to it. It passes `dispatch-plan.js --verify --launch-context`, runs `streams-apply prepare-rotation`, then enrolls the successor with `envelope.js advance peer`. It has every enrolled sibling pause sends to the retiring Driver and waits for each drain acknowledgement. When the Driver initiated step 1 it sends a bound `reply` (`re: <step-1 request id>`), then sends the retiring Driver `request(ask:"rotate")` naming the successor.
+4. The Coordinator pauses ordinary sends to the retiring Driver and confirms a bound `reply` for every earlier request to it. It passes `dispatch-plan.js --verify --launch-context`, runs `streams-apply prepare-rotation`, then enrolls the successor with `envelope.js advance peer`. It has every enrolled sibling pause sends to the retiring Driver and waits for each drain acknowledgement. Only a Driver-initiated step 1 gets a bound `reply` (`re: <step-1 request id>`). It then sends the retiring Driver `request(ask:"rotate")` with the successor's thread ref.
 5. The old Driver confirms no live writer or forge action, zero unfulfilled outbound requests and every drain acknowledgement. It runs `scope-claim.js transfer <claim> --owner-thread-id <old> --to-thread-id <new> --transfer-key r<M> --confirm-no-live-writer --coordinator-thread-id <coord>`, keeps its wake and watches armed until step 8 and replies with the offer.
 6. The Coordinator sends the successor one idempotent `AXSTACK-PROCEED` carrying `r<M>`, `specRef` and the claim ref.
-7. The successor adopts the run record and `msg-state.json`, runs `scope-claim.js transfer <claim> --accept --thread-id <new> --transfer-key r<M> --checkout-path <abs>` and `scope-claim.js check`, arms `watch_pull_request` or the fallback watch on every open PR, enrolls the Coordinator and sibling peers and returns the accept and watch receipt. Retained open-PR author repairs use `--owner <new>`. The Coordinator reads back the claim's `ownerThreadId` and latest `ownerHistory`, runs `streams-apply rotate-driver` with `transferReceipt: {claimId,generation,fromThreadId,toThreadId,transferKey}`, removes the old peer with `envelope.js advance peer` and `remove:true`, then tells siblings to resume sends to the successor.
+7. The successor adopts the run record and `msg-state.json`, runs `scope-claim.js transfer <claim> --accept --thread-id <new> --transfer-key r<M> --checkout-path <abs>` and `scope-claim.js check`, arms `watch_pull_request` or the fallback watch on every open PR, enrolls the Coordinator and sibling peers and returns the accept and watch receipt. Retained open-PR author repairs use `--owner <new>`. The Coordinator reads back the claim's `ownerThreadId` and latest `ownerHistory`, runs `streams-apply rotate-driver` with `transferReceipt: {claimId,generation,fromThreadId,toThreadId,transferKey}`, removes the old peer with `envelope.js advance peer` and `remove:true`, then tells siblings to resume sends to the successor. Even before that, `advance inbound` holds `peer-retired` for a rotated-out or cancelled Driver.
 8. Only after the step-7 accept and watch receipt does the old Driver unwatch every PR, delete its own wake schedule and end.
 
 Abort recovery first reconciles any in-flight offer, then follows the recorded state.
