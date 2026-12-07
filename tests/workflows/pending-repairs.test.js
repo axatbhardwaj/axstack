@@ -91,3 +91,34 @@ test('repairs: ordinary handoff and resume stay governed by shared lifecycle', (
   expect(lifecycle).toMatch(/only an explicit user request to transfer\s+ownership/i);
   expect(lifecycle).toMatch(/Missing capability holds transfer[^.]*current owner retained/i);
 });
+
+// DOC-3: the Coordinator-orchestrated Driver rotation is the one carve-out from user-requested transfers.
+const plain = (path) => read(path).replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/`/g, '').replace(/\s+/g, ' ');
+test('repairs: lifecycle routes only Coordinator-orchestrated Driver rotation outside user-requested transfers', () => {
+  const lifecycle = read('skills/axstack/references/lifecycle.md');
+  expect(lifecycle).toMatch(/only an explicit user request to transfer\s+ownership/i);
+  expect(lifecycle).toContain('(t3-runtime.md#stream-rotation)');
+  expect(read('skills/axstack/references/t3-runtime.md')).toMatch(/^## Stream rotation$/m);
+  const concepts = [/Coordinator-orchestrated/i, /Stream Driver rotation/i, /follows?/i, /Stream rotation/];
+  checkRule(plain('skills/axstack/references/lifecycle.md'), (t) => requires(t, ...concepts),
+    'Instead, a Coordinator-orchestrated Stream Driver rotation follows Stream rotation.',
+    [[/Coordinator-orchestrated/i, 'self-initiated']], concepts);
+});
+
+test('repairs: routing sends Coordinator-orchestrated Driver rotation to Stream rotation', () => {
+  const routing = read('skills/axstack/references/routing.md');
+  expect(routing).toMatch(/^- Coordinator-orchestrated Stream Driver rotation -> [^\n]*\(t3-runtime\.md#stream-rotation\)/m);
+});
+
+test('repairs: watch transfers stay user-requested except a Coordinator Driver rotation', () => {
+  const watch = plain('skills/axstack-watch/SKILL.md');
+  const user = [/transfer ownership/i, /only when the user explicitly requests it/i];
+  checkRule(watch, (t) => requires(t, ...user),
+    'Only when the user explicitly requests it, transfer ownership through the runtime-owned T3 transfer route.',
+    [[/only when the user explicitly requests it/i, 'whenever convenient']], user);
+  const rotation = [/Under a Coordinator/i, /Stream Driver rotation/i, /(?:hands over|transfers) (?:its )?(?:PR )?watches/i, /only through/i, /Stream rotation/];
+  checkRule(watch, (t) => requires(t, ...rotation),
+    'Under a Coordinator, a Stream Driver rotation hands over PR watches only through Stream rotation.',
+    [[/only through/i, 'outside']], rotation);
+  expect(read('skills/axstack-watch/SKILL.md')).toContain('(../axstack/references/t3-runtime.md#stream-rotation)');
+});
