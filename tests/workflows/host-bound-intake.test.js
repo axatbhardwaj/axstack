@@ -14,12 +14,12 @@ test('fleet intake routes tasks needing resources exclusive to another host', ()
     [[/route the whole task/i, 'skip the whole task']], concepts);
 });
 
-test('fleet cross-host launches allow only the single intake hand-off', () => {
+test('fleet cross-host launches allow only the single intake hand-off or one Coordinator stream placement', () => {
   const concepts = [/cross.host/i, /t3_thread_launch/, /only/i, /(one|single) intake hand.off/i,
-    /remote workers/i, /subagents/i, /replacement launches/i];
+    /(?:one|a single) Coordinator stream placement/i, /remote workers/i, /subagents/i, /failure replacements/i];
   checkRule(intakeBoundary(), (s) => prohibits(s, /never/i, ...concepts),
-    'Only that single intake hand-off uses cross-host t3_thread_launch, never for remote workers, replacement launches or subagents.',
-    [[/only/i, 'also'], [/never/i, 'including']], concepts);
+    'Only that single intake hand-off or a single Coordinator stream placement uses cross-host t3_thread_launch, never for remote workers, failure replacements or subagents.',
+    [[/only/i, 'also'], [/never/i, 'including'], [/(?:one|a single) Coordinator stream placement/i, 'any Coordinator launch']], concepts);
 });
 
 test('a host-bound task whose plan stays local holds and names the needed host', () => {

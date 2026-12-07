@@ -276,8 +276,11 @@ is unavailable and after an explicit user request, and record each use in the
 run record.
 
 For parallel streams, follow [Coordinator tiers](concepts.md#coordinator-tiers).
-Only on an explicit user grant, a same-host Coordinator uses `t3_thread_launch`
-for one Stream Driver per stream. The Coordinator and its Stream Drivers, plus
+Only on an explicit user grant, a Coordinator uses `t3_thread_launch` for one
+Stream Driver per stream or its rotation successor, on its host or a linked worker.
+Cross-host placement and rotation follow
+[Stream placement](../skills/axstack/references/t3-runtime.md#stream-placement) and
+[Stream rotation](../skills/axstack/references/t3-runtime.md#stream-rotation). The Coordinator and its Stream Drivers, plus
 verified sibling Drivers where the protocol allows, exchange queued
 `AXSTACK-MSG v1` messages that carry data only.
 Tier-2 workers never send `AXSTACK-MSG v1`; they report back through native task handback.

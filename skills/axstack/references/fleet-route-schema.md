@@ -59,6 +59,8 @@ Plan uses the schema-1 recommendation inputs below, extended as follows:
 | `staffing` | `{author:{providerInstanceId,model},reviewer:{providerInstanceId,model},advisers:[{providerInstanceId,model},...]}`; author/reviewer driverKind and model family must differ |
 | `nativeDestinations` | Map keyed by environmentId, each value is the saved nativeDestination read envelope set below, including fully paginated projectList and exact capabilities.valueText |
 | `config.intakeRouting` | true enables automatic decisions; missing = false; explicit named host (pilot) bypasses the switch and support-record gate |
+| `intake.purpose` | Absent or `"stream-placement"`; other values hold `placement-purpose` |
+| `intake.coordinatorThreadId`, `intake.streamKey`, `intake.existingHost` | Stream placement: Coordinator thread (= `origin.threadId`), streamKey and, for `rotate:`, the current host |
 | `config.intakeSupport` | Array of `{environmentId,providerInstanceId,supported,evidence}`. Automatic unnamed hand-offs without a record stay local with `routing unsupported`; malformed records are `intake-support-schema` |
 
 From a successful named-host pilot outcome, the driver must write a support
@@ -100,6 +102,24 @@ omitted by native reads remain unknown; no retired configuration API is used.
 This proves a started run, not acceptance: follow the exact-marker, wait `next`,
 ownership, idempotent proceed and lost-launch hold rules in
 [Fleet dispatch](fleet-dispatch.md#acceptance-ownership-and-outcomes).
+
+### Stream placement
+
+See [Stream placement](t3-runtime.md#stream-placement).
+A stream-placement plan sends `request.role: "driver"` over an ordinary remote
+route, never over `remote-author-coordinator`. Its launch key is
+`stream:<coordinatorThreadId>:<streamKey>:g<N>` or
+`rotate:<coordinatorThreadId>:<streamKey>:g<N>:r<M>`; any other key holds
+`placement-key`, checked before `named-local`. Stream placement skips
+`already-routed` and `not-intake` and preserves `routed: true`; unnamed placement
+follows `intakeRouting` and `intakeSupport`; an explicit named host (pilot)
+bypasses `intakeSupport`. A `rotate:` key requires `namedHost` equal to
+`intake.existingHost` and holds, never stays, when `namedHost` is unknown, excluded
+or ineligible. When a `stream:` placement selects the origin, the plan returns
+`selected-local` with disposition `stay`, and the Coordinator uses the local launch
+without `--recommendation`. A `launch` plan titles the thread `Driver: <streamKey>`, uses the launch key as
+`clientRequestId` and asks for `AXSTACK-ACCEPT <streamKey> <driverThreadId>` or
+`AXSTACK-HANDBACK <reason>`.
 
 ### Offline command
 

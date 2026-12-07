@@ -120,18 +120,21 @@ const fills = (shape, marks) => shape.replace(/[ ,]/g, '').split('').sort().join
 // A focus word inside the purpose ("for only one", "to only start", "to start only one", "one Stream Driver only per stream")
 // attaches to the target, so it becomes an R mark before T.
 const focus = '(only |solely |exclusively )?';
+// The target names the stream's rotation successor; P places the launch on the Coordinator's host or a linked worker.
 const coordinatorSlots = [
-  [new RegExp(`\\b(?:for ${focus}|to ${focus}(?:start|launch) ${focus})(?:one|a single) stream driver ${focus}(?:per|for each) stream\\b`, 'g'),
+  [new RegExp(`\\b(?:for ${focus}|to ${focus}(?:start|launch) ${focus})(?:one|a single) stream driver ${focus}(?:per|for each) stream or (?:its|that stream's) rotation successor\\b`, 'g'),
     (...groups) => ` ${'R '.repeat(groups.slice(1, 5).filter(Boolean).length)}T `],
-  [/\b(?:an? |the )?(?:same-host coordinators?|coordinators? on the same host)\b/g, ' A '],
+  [/\bon (?:its|the coordinator's) (?:own )?host or a linked (?:fleet )?worker\b/g, ' P '],
+  [/\b(?:an? |the )?coordinators?\b/g, ' A '],
   [/\b(?:uses?|calls?|invokes?|runs?) t3_thread_launch\b/g, ' V '],
   [/\b(?:only|solely|exclusively)\b/g, ' R '],
   [/\b(?:does|may|can)\b/g, ' '],
 ];
-// The restriction must attach to the target or the verb, never to the actor or the tool.
+// The restriction must attach to the target or the verb, never to the actor, the tool or the placement.
 const coordinatorClaim = (clause) => {
   const shape = skeleton(clause, coordinatorSlots);
-  return fills(shape, 'ARTV') && /R [TV]|T(?: ,)? R(?! A)/.test(shape);
+  const core = shape.replace(/\s*,?\s*\bP\b\s*,?/g, ' ').trim();
+  return fills(shape, 'APRTV') && /R [TV]|T(?: ,)? R(?! A)/.test(core);
 };
 const delegateSlots = [
   [/\b(?:for )?\b(?:(?:every|each) delegated role|all delegated roles)\b/g, ' Q '],
@@ -161,7 +164,8 @@ const owns = (topic, claim) => (text) => {
   });
   return owned.length > 0 && owned.every(claim);
 };
-const coordinatorLaunches = owns(/(?<!-)\bcoordinat\w*/i, coordinatorClaim);
+// A Coordinator stream placement belongs to the cross-host hand-off sentence, owned by its own fleet rule.
+const coordinatorLaunches = owns(/(?<!-)\bcoordinat\w*\b(?! stream placement)/i, coordinatorClaim);
 const delegatesEveryRole = owns(/\bdelegate_task\b/, delegateClaim);
 const rules = {
   routing: (text) => requires(text, /\b(?:route|rout\w*|dispatch)\b/i, /subagents?/i,
@@ -185,13 +189,13 @@ const holdouts = {
     'For each delegated role, including authors with isolation:"worktree", use delegate_task.',
     'Route all delegated roles, including authors (isolation:"worktree"), through delegate_task.'],
   drivers: ['Use t3_thread_launch for top-level drivers only on explicit user request.', 'Only following an explicit user request, top-level drivers run using t3_thread_launch.'],
-  coordinator: ['A Coordinator on the same host calls t3_thread_launch solely to start a single Stream Driver for each stream.',
-    'A same-host Coordinator calls t3_thread_launch only to start a single Stream Driver for each stream.',
-    'Only for one Stream Driver per stream, a same-host Coordinator uses t3_thread_launch.',
-    'For a single Stream Driver per stream only, a same-host Coordinator calls t3_thread_launch.',
-    'Same-host Coordinator uses t3_thread_launch for one Stream Driver per stream only.',
-    'Only for one Stream Driver per stream does a same-host Coordinator use t3_thread_launch.',
-    'A same-host Coordinator may use t3_thread_launch only for one Stream Driver per stream.'],
+  coordinator: ['The Coordinator calls t3_thread_launch solely to start a single Stream Driver for each stream or its rotation successor, on its own host or a linked worker.',
+    'A Coordinator calls t3_thread_launch only to start a single Stream Driver for each stream or its rotation successor, on its host or a linked worker.',
+    'Only for one Stream Driver per stream or its rotation successor, a Coordinator uses t3_thread_launch on its host or a linked worker.',
+    'For a single Stream Driver per stream or its rotation successor only, a Coordinator calls t3_thread_launch on its host or a linked worker.',
+    'Coordinator uses t3_thread_launch for one Stream Driver per stream or its rotation successor only, on the Coordinator\'s host or a linked fleet worker.',
+    'On its host or a linked worker, only for one Stream Driver per stream or its rotation successor does a Coordinator use t3_thread_launch.',
+    'A Coordinator may use t3_thread_launch only for one Stream Driver per stream or its rotation successor, on its host or a linked worker.'],
   fallback: ['Use t3_thread_launch as a rare author fallback only when worktree isolation is unavailable following an explicit user request and record each use in the run record.'],
   authorization: [
     'The user permits Axstack drivers in T3 to create delegated writers and worktrees within approved scope and run full-access.',
@@ -211,6 +215,8 @@ const inversions = (text) => [
   text.replace(/\bonly\b/gi, 'also'),
   text.replace(/same-host/gi, 'cross-host'),
   text.replace(/\b(?:one|a single) stream driver/gi, 'many Stream Drivers'),
+  text.replace(/\brotation successor\b/gi, 'replacement'),
+  text.replace(/\ba linked (worker)\b/gi, 'any $1'),
   text.replace(/rare /gi, ''),
   text.replace(/isolation:"worktree"/g, 'isolation:"none"'),
   text.replace(/record each use/gi, 'discard each use'),
@@ -234,7 +240,7 @@ describe('Coordinator and delegated-role rules over the rendered block', () => {
   const block = renderInstructionBlock().replaceAll('`', '');
   const clauses = sentences(block);
   const shipped = {
-    coordinator: 'A same-host Coordinator uses t3_thread_launch only for one Stream Driver per stream',
+    coordinator: 'A Coordinator uses t3_thread_launch only for one Stream Driver per stream or its rotation successor, on its host or a linked worker',
     delegates: 'Use delegate_task for every delegated role, including authors with isolation:"worktree"',
   };
   // Derive the owning clause through the rule, as checkRule does, and keep every sibling clause.
@@ -255,6 +261,7 @@ describe('Coordinator and delegated-role rules over the rendered block', () => {
   });
 
   test('placement class: the restriction may attach to the target or the verb, never to the actor or the tool', () => {
+    const where = ', on its host or a linked worker';
     const placements = [
       [true, (a, v, r, t) => `${a} ${v}s t3_thread_launch ${r} ${t}`],
       [true, (a, v, r, t) => `${a} ${v}s t3_thread_launch ${t} ${r}`],
@@ -262,24 +269,25 @@ describe('Coordinator and delegated-role rules over the rendered block', () => {
       [true, (a, v, r, t) => `${r} ${t}, ${a} ${v}s t3_thread_launch`],
       [true, (a, v, r, t) => `${t} ${r}, ${a} ${v}s t3_thread_launch`],
       [true, (a, v, r, t) => `${r} ${t} does ${a} ${v} t3_thread_launch`],
-      [true, (a, v, r) => `${a} ${v}s t3_thread_launch to ${r} start a single Stream Driver for each stream`],
-      [true, (a, v, r) => `${a} ${v}s t3_thread_launch to start ${r} one Stream Driver per stream`],
-      [true, (a, v, r) => `${a} ${v}s t3_thread_launch for one Stream Driver ${r} per stream`],
-      [true, (a, v, r) => `${a} ${v}s t3_thread_launch for ${r} one Stream Driver per stream`],
+      [true, (a, v, r) => `${a} ${v}s t3_thread_launch to ${r} start a single Stream Driver for each stream or its rotation successor`],
+      [true, (a, v, r) => `${a} ${v}s t3_thread_launch to start ${r} one Stream Driver per stream or its rotation successor`],
+      [true, (a, v, r) => `${a} ${v}s t3_thread_launch for one Stream Driver ${r} per stream or its rotation successor`],
+      [true, (a, v, r) => `${a} ${v}s t3_thread_launch for ${r} one Stream Driver per stream or its rotation successor`],
       [false, (a, v, r, t) => `${r} ${a} ${v}s t3_thread_launch ${t}`],
       [false, (a, v, r, t) => `${t}, ${r} ${a} ${v}s t3_thread_launch`],
       [false, (a, v, r, t) => `${a} ${v}s ${r} t3_thread_launch ${t}`],
       [false, (a, v, _r, t) => `${a} ${v}s t3_thread_launch ${t}`],
-      [false, (a, v, r) => `${a} ${v}s t3_thread_launch ${r} to ${r} start one Stream Driver per stream`],
+      [false, (a, v, r) => `${a} ${v}s t3_thread_launch ${r} to ${r} start one Stream Driver per stream or its rotation successor`],
       [false, (a, v, r, t) => `${a} ${v}s t3_thread_launch ${r} ${t} during dry runs`],
     ];
     const cases = [];
     for (const [expected, place] of placements) {
-      for (const a of ['a same-host Coordinator', 'same-host Coordinator', 'the Coordinator on the same host']) {
+      for (const a of ['a Coordinator', 'Coordinator', 'the Coordinator']) {
         for (const v of ['use', 'call', 'invoke', 'run']) {
           for (const r of ['only', 'solely', 'exclusively']) {
-            for (const t of ['for one Stream Driver per stream', 'to start a single Stream Driver for each stream']) {
-              cases.push(replace(place(a, v, r, t), expected));
+            for (const t of ['for one Stream Driver per stream or its rotation successor',
+              'to start a single Stream Driver for each stream or its rotation successor']) {
+              cases.push(replace(`${place(a, v, r, t)}${where}`, expected));
             }
           }
         }
@@ -291,21 +299,26 @@ describe('Coordinator and delegated-role rules over the rendered block', () => {
   test('named wording: equivalents pass and inversions, narrowing and broadening fail', () => {
     const named = {
       coordinator: [
-        ...['Same-host Coordinator calls t3_thread_launch only for one Stream Driver per stream',
-          'A Coordinator on the same host calls t3_thread_launch solely to start a single Stream Driver for each stream',
-          'Same-host Coordinator uses t3_thread_launch for one Stream Driver per stream only',
-          'Only for one Stream Driver per stream does a same-host Coordinator use t3_thread_launch',
-          'A same-host Coordinator only uses t3_thread_launch for one Stream Driver per stream',
-          'Same-host Coordinators use t3_thread_launch only for one Stream Driver per stream',
-          'Same-host Coordinator uses t3_thread_launch for one Stream Driver per stream, only'].map((text) => replace(text, true)),
-        ...['', 'A same-host Coordinator only bars t3_thread_launch for one Stream Driver per stream',
-          'A same-host Coordinator uses t3_thread_launch for one Stream Driver per stream only during dry runs',
-          'A same-host Coordinator uses t3_thread_launch only for one Stream Driver per stream or reviewers within the same project',
-          'A same-host Coordinator uses t3_thread_launch also for one Stream Driver per stream',
-          'A same-host Coordinator uses t3_thread_launch only for many Stream Drivers per stream',
-          'A cross-host Coordinator uses t3_thread_launch only for one Stream Driver per stream',
-          'Only a same-host Coordinator uses t3_thread_launch for one Stream Driver per stream',
-          'A same-host Coordinator uses only t3_thread_launch for one Stream Driver per stream'].map((text) => replace(text, false)),
+        ...['Coordinator calls t3_thread_launch only for one Stream Driver per stream or its rotation successor, on its host or a linked worker',
+          'The Coordinator calls t3_thread_launch solely to start a single Stream Driver for each stream or its rotation successor, on its own host or a linked worker',
+          'Coordinator uses t3_thread_launch for one Stream Driver per stream or its rotation successor only, on its host or a linked worker',
+          'On its host or a linked worker, only for one Stream Driver per stream or its rotation successor does a Coordinator use t3_thread_launch',
+          'A Coordinator only uses t3_thread_launch for one Stream Driver per stream or its rotation successor, on its host or a linked worker',
+          'Coordinators use t3_thread_launch only for one Stream Driver per stream or that stream\'s rotation successor, on its host or a linked worker',
+          'A Coordinator uses t3_thread_launch for one Stream Driver per stream or its rotation successor, only, on its host or a linked worker'].map((text) => replace(text, true)),
+        ...['', 'A Coordinator only bars t3_thread_launch for one Stream Driver per stream or its rotation successor, on its host or a linked worker',
+          'A Coordinator uses t3_thread_launch for one Stream Driver per stream or its rotation successor only during dry runs, on its host or a linked worker',
+          'A Coordinator uses t3_thread_launch only for one Stream Driver per stream or its rotation successor or reviewers, on its host or a linked worker',
+          'A Coordinator uses t3_thread_launch also for one Stream Driver per stream or its rotation successor, on its host or a linked worker',
+          'A Coordinator uses t3_thread_launch only for many Stream Drivers per stream or its rotation successor, on its host or a linked worker',
+          'A Coordinator uses t3_thread_launch only for one Stream Driver per stream or any replacement, on its host or a linked worker',
+          'A Coordinator uses t3_thread_launch only for one Stream Driver per stream or its rotation successor, on any host',
+          'A Coordinator uses t3_thread_launch only for one Stream Driver per stream or its rotation successor',
+          'A Coordinator uses t3_thread_launch only for one Stream Driver per stream, on its host or a linked worker',
+          'A cross-host Coordinator uses t3_thread_launch only for one Stream Driver per stream or its rotation successor, on its host or a linked worker',
+          'Only a Coordinator uses t3_thread_launch for one Stream Driver per stream or its rotation successor, on its host or a linked worker',
+          'Only on its host or a linked worker, a Coordinator uses t3_thread_launch for one Stream Driver per stream or its rotation successor',
+          'A Coordinator uses only t3_thread_launch for one Stream Driver per stream or its rotation successor, on its host or a linked worker'].map((text) => replace(text, false)),
       ],
       delegates: [
         ...['For every delegated role, including authors with isolation:"worktree", run delegate_task',
@@ -343,11 +356,11 @@ describe('Coordinator and delegated-role rules over the rendered block', () => {
   test('sibling class: contradicting clauses before or after the claim fail, unrelated clauses pass', () => {
     const siblings = {
       coordinator: {
-        after: ['A same-host Coordinator also launches reviewers with t3_thread_launch', 'Coordinators may use t3_thread_launch for reviewers',
+        after: ['A Coordinator also launches reviewers with t3_thread_launch', 'Coordinators may use t3_thread_launch for reviewers',
           'The Coordinator may open reviewer threads', 'It also launches reviewers', 'They may open reviewer threads',
           'This covers reviewers', 'And reviewers', 'Reviewers likewise', 'Reviewers are exempt', 'Then it launches reviewers',
           'For reviewers, they may launch them'],
-        before: ['A same-host Coordinator also launches reviewers with t3_thread_launch', 'Coordinators may use t3_thread_launch for reviewers',
+        before: ['A Coordinator also launches reviewers with t3_thread_launch', 'Coordinators may use t3_thread_launch for reviewers',
           'The Coordinator may open reviewer threads'],
         joined: [', and it also launches reviewers', '; reviewers too'],
       },
