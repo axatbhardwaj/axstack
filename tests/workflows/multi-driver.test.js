@@ -113,12 +113,16 @@ const CANON = [
 const prepare = (text) => CANON.reduce((acc, [from, to]) => acc.replace(from, to), norm(text));
 const clausesOf = (text) => sentences(text).map((s) => s.trim().replace(/[.!?:]$/, '')).filter(Boolean);
 const slice = (raw, from, to) => raw.slice(raw.indexOf(from) + (from.startsWith('### ') ? from.length : 0), raw.indexOf(to));
+// A whole section, without its headings and list markers, so each numbered step is its own clause.
+const section = (raw, from, to) => slice(raw, from, to).replace(/^#{2,3} .*$/gm, '').replace(/^\s*(?:\d+\.|-)\s+/gm, '');
 
 function sourcesFrom(files) {
   const rt = files['axstack/references/t3-runtime.md'];
   return {
     streams: prepare(slice(rt, '### Coordinator streams', '## Waiting turns')),
     fence: prepare(slice(rt, 'Under a `scope-claim.js` claim', 'Keep `t3_thread_launch` for top-level')),
+    specs: prepare(section(rt, '## Stream specs, scope and placement', '## Stream rotation')),
+    rotation: prepare(section(rt, '## Stream rotation', '## Bounded recovery boundary')),
     runtime: prepare(rt),
     contracts: prepare(files['axstack/references/contracts.md']),
     hygiene: prepare(files['axstack/references/workspace-hygiene.md']),
@@ -190,7 +194,7 @@ const owned = (src, clause) => frames.some((f) => f.src === src && f.alternative
 const holds = (f, clauses) => f.alternatives.some((alt) => alt.every((one) => clauses.some((c) => accept(one, c))))
   && clauses.filter((c) => f.topic.test(c)).every((c) => owned(f.src, c));
 const PERMISSIVE = /\b(?:may|can|could|might|optional(?:ly)?|unless|except|convenient|by default|skip\w*|waiv\w*|ignor\w*|regardless|even if|even when|favor|discard\w*|bypass\w*)\b/i;
-const CENSUS = ['streams', 'fence'];
+const CENSUS = ['streams', 'fence', 'specs', 'rotation'];
 function verdict(sources) {
   const failed = frames.filter((f) => !holds(f, clausesOf(sources[f.src]))).map((f) => f.name);
   for (const src of CENSUS) {
@@ -246,7 +250,7 @@ frame('claims release only explicitly', 'streams', /scope-claim\.js release|rele
   [lit('Release only via scope-claim.js release, with --stale after reconciliation'),
     form(/^(?:stream )?claims are never released automatically$/i)]);
 frame('Driver launch names every native field', 'streams', /t3_thread_launch with|g<N>/,
-  [form(/^Launch only on the Coordinator's host with §plan§$/i, {
+  [form(/^Launch only on the Coordinator's host or a linked worker placed under Stream placement with §plan§$/i, {
     fields: all(/projectId/, /workspaceStrategy/, /delegatedFrom/, /generateTitle:false/, /title Driver: <streamKey>/,
       /clientRequestId stream:<coordinatorThreadId>:<streamKey>:g<N>/,
       /(?:for a worktree,? )?the pinned SHA as baseRef with startFromOrigin:false/),
@@ -300,6 +304,139 @@ frame('orphans only when idle, ended and unwaited; never relaunched', 'streams',
     lit('While any stream is unsettled the Coordinator keeps one schedule_task orphan check (every 60 min, bindToCurrentThread:true), records its ID in progress.md, reconciles it with list_scheduled_tasks and deletes it on settle')]);
 frame('W1 cutover drains pre-fence work first', 'streams', /first fenced release|drains/,
   lit('At the first fenced release, an open-PR author or queued repair from an earlier version finishes on its old branch and worktree, and an overlapping scope-claim.js admission waits until that work drains'));
+
+// ---- specs (t3-runtime.md "Stream specs, scope and placement", DOC-1) ----------------------------------
+const SP = {
+  spec: form(/^Each Stream Driver owns (?:one|a single) immutable specRef §where§$/i,
+    { where: all(/recorded in streams\.json/, /carried in its proceed binding/) }),
+  secondSpec: form(/^A Driver never (?:adopts?|takes?) a second spec$/i),
+  freshDriver: form(/^(?:each|every) new spec takes a fresh Stream Driver$/i),
+  standing: form(/^A standing backlog grant \(grant\.kind "standing" with a named backlog\) (?:authori[sz]es|permits) (?:exactly )?one fresh Stream Driver per spec in that backlog$/i),
+  spontaneous: form(/^Spontaneous launches (?:stay|remain) forbidden$/i),
+  driverHealth: lit('The Driver runs envelope.js stream-health --role driver at each idle boundary and sends request(ask:"rotate") to the Coordinator when driver-rotation-due fails'),
+  intakeClosed: lit("A failing intake-closed term closes that stream's intake with streams-apply close-intake"),
+  backstopHealth: form(/^On each backstop read the Coordinator runs §runs§$/i,
+    { runs: all(/stream-health --role driver for every Driver/, /--role coordinator on itself/) }),
+  driverFail: lit('A failing Driver term starts a Coordinator-initiated Driver rotation'),
+  coordFail: form(/^A failing coordinator-rotation-due term raises a user hold$/i),
+  unknown: lit('Unknown terms change nothing and stay unknown'),
+  glue: lit('Declare rebase glue files (Cargo.lock, generated bindings) with scope-claim.js --shared-paths'),
+  mutual: form(/^A shared path is exempt across streams only when both claims list that exact path$/i),
+  perAuthor: form(/^§rules§$/i, { rules: all(/One author in a stream holds a shared path at a time/, /the Driver rebases glue files at merge/) }),
+  narrow: lit('release --narrow narrows repoWide to named paths, keeps PRs and authors,'),
+  promote: form(/^never promotes a shared path to an exclusive path$/i),
+  watching: lit('With its PRs open and no live writer, a Driver downgrades with release --to-watching --confirm-no-live-writer'),
+  reactivate: lit('expand --reactivate restores at most the released paths'),
+  conflict: lit('While a sibling holds them it holds conflict and the claim stays watching'),
+  escalate: form(/^the Driver then escalates by §how§ and the Coordinator arbitrates$/i,
+    { how: either(/request\(ask:"dependency"\)/, /blocker/) }),
+  increase: form(/^For every Coordinator-registered Driver local or remote a scope increase to §fields§ is reserved in streams\.json first the Driver sends request\(ask:"dependency"\) §order§$/i, {
+    fields: either(/paths/, /sharedPaths/, /repoWide/, /branches/, /issues/),
+    order: order(/the Coordinator runs streams-apply upsert and returns a reply receipt/, /the Driver runs the local scope-claim\.js expansion/),
+  }),
+  release: lit('A scope release (narrow, to-watching or settle) runs locally first, and the Coordinator updates streams.json only after the local receipt'),
+  policyData: form(/^The stream policy object is (?:data only|only data)$/i),
+  policySend: lit('The Coordinator sends it in a 0->1 notice --policy and the Driver persists it in msg-state.json'),
+  policyNever: form(/^it never overrides §what§$/i, { what: either(/the watch predicate/, /the merge-ready stop list/) }),
+  policyEffective: lit("The effective policy is the stream's policy, else the streams.json default"),
+  place: lit('A Coordinator places a Stream Driver on a linked worker only through these steps, preserving routed: true'),
+  reserve: lit('Reserve the stream with streams-apply upsert (status launching) and allocate its <claimId> <generation>'),
+  plan: lit('Run fleet-route.js plan with intake.purpose: "stream-placement", request.role: "driver", coordinatorThreadId, streamKey and grantCitation'),
+  stay: lit('A stay disposition takes the local launch above without --recommendation'),
+  fetch: lit('Fetch the pinned baseRef SHA on the destination with one bounded SSH git fetch'),
+  noAgent: lit('SSH runs no agent'),
+  launch: lit("Call t3_thread_launch with the plan's destination, title and clientRequestId, save its launchReceipt and wait for AXSTACK-ACCEPT"),
+  verify: lit('Read back the remote checkoutHead over bounded read-only SSH, then pass dispatch-plan.js --caller coordinator --kind launch --recommendation <plan> --verify --launch-context'),
+  proceed: lit('Send AXSTACK-PROCEED carrying <claimId> <generation> <specRef> and the initial scope'),
+  acquire: lit('The remote Driver runs scope-claim.js anchor and acquire --owner-thread-id on its host and returns the receipt'),
+  localConflict: lit('On a local conflict it sends blocker or handback and holds'),
+  wake: lit("The Coordinator records the stream's wakeScheduleId and forwards environmentId: stream.environmentId on every remote backstop read"),
+  remoteUnknown: lit('An unreachable or incomplete remote read stays unknown'),
+};
+frame('one immutable specRef per Stream Driver', 'specs', /specRef|second spec|new spec/, [SP.spec, SP.secondSpec, SP.freshDriver]);
+frame('a standing backlog grant authorizes one fresh Driver per spec', 'specs', /standing|spontaneous/i, [SP.standing, SP.spontaneous]);
+frame('stream-health drives rotation requests and holds', 'specs', /stream-health|rotation-due|intake-closed|Unknown terms|failing/i,
+  [SP.driverHealth, SP.intakeClosed, SP.backstopHealth, SP.driverFail, SP.coordFail, SP.unknown]);
+frame('shared paths are mutual across streams and per-author inside one', 'specs', /shared|glue/i,
+  [SP.glue, SP.mutual, SP.perAuthor, SP.promote]);
+frame('narrow keeps PRs and never promotes shared paths', 'specs', /--narrow|promotes/, [SP.narrow, SP.promote]);
+frame('watching downgrade and reactivation escalate on conflict', 'specs', /to-watching|reactivate|stays watching|escalates/,
+  [SP.watching, SP.reactivate, SP.conflict, SP.escalate]);
+frame('scope increases reserve centrally first; releases run locally first', 'specs', /scope increase|scope release/i,
+  [SP.increase, SP.release]);
+frame('stream policy is data only', 'specs', /policy|overrides/i, [SP.policyData, SP.policySend, SP.policyNever, SP.policyEffective]);
+frame('cross-host stream placement follows the bounded sequence', 'specs',
+  /linked worker|routed|Reserve the stream|fleet-route|stay disposition|SSH|launchReceipt|AXSTACK-PROCEED|remote Driver|local conflict|wakeScheduleId|remote read/,
+  [SP.place, SP.reserve, SP.plan, SP.stay, SP.fetch, SP.noAgent, SP.launch, SP.verify, SP.proceed, SP.acquire, SP.localConflict, SP.wake, SP.remoteUnknown]);
+
+// ---- rotation (t3-runtime.md "Stream rotation", DOC-1) -------------------------------------------------
+const RO = {
+  orchestrates: form(/^The Coordinator orchestrates every Driver rotation$/i),
+  self: form(/^a Driver never rotates itself$/i),
+  user: form(/^A Coordinator rotation runs only on an explicit user request$/i),
+  successor: lit("A rotation successor launches under its stream's existing grant and is never a failure replacement"),
+  sole: lit('The old Driver stays the sole owner until transfer --accept'),
+  ask: form(/^The Driver §steps§ and waits until no author or forge action is live$/i,
+    { steps: all(/checks stream-health/, /confirms zero unfulfilled outbound requests/, /sends request\(ask:"rotate"\) to the Coordinator/, /pauses new author dispatches/) }),
+  reserve: lit('The Coordinator runs streams-apply reserve-rotation, which records pendingLaunch and its launchKey rotate:<coord>:<streamKey>:g<N>:r<M> (M = rotationHistory + cancelledRotations + 1)'),
+  launch: lit("It then calls t3_thread_launch with that clientRequestId on the stream's host, with workspaceStrategy root for a root-checkout Driver or existing_worktree for a linked-worktree Driver"),
+  remote: lit('A remote stream uses stream-placement with namedHost equal to the existing host'),
+  local: lit('a same-host stream uses the local launch without --recommendation'),
+  accept: lit("The successor's first run verifies provenance, replies AXSTACK-ACCEPT <streamKey> <successorThreadId> and waits"),
+  pause: lit('The Coordinator pauses ordinary sends to the retiring Driver and confirms a bound reply for every earlier request to it'),
+  prepare: form(/^It §seq§$/i, { seq: order(/passes dispatch-plan\.js --verify --launch-context/, /runs streams-apply prepare-rotation/,
+    /enrolls the successor with envelope\.js advance peer/) }),
+  drain: lit('It tells every enrolled sibling to pause outbound sends to the retiring Driver and waits for each drain acknowledgement'),
+  rotateAsk: lit('It sends a bound reply to the step-1 request, none on a Coordinator-initiated rotation, then sends the retiring Driver request(ask:"rotate") naming the successor'),
+  quiet: form(/^The old Driver confirms §facts§$/i, { facts: all(/no live writer or forge action/, /zero unfulfilled outbound requests/, /every sibling drain acknowledgement/) }),
+  offer: lit('It runs scope-claim.js transfer --owner-thread-id <old> --to-thread-id <new> --transfer-key r<M> --confirm-no-live-writer --coordinator-thread-id <coord>, keeps its wake and watches armed until step 8 and replies with the offer receipt'),
+  proceed: lit('The Coordinator sends the successor one idempotent AXSTACK-PROCEED carrying r<M>, specRef and the claim ref'),
+  adopt: lit("The successor adopts the stream's run record and msg-state.json, runs scope-claim.js transfer --accept --thread-id <new> --transfer-key r<M> --checkout-path <abs> and scope-claim.js check, arms watch_pull_request or the fallback watch schedule on every open PR, enrolls the Coordinator and sibling peers and returns the accept and watch receipt"),
+  owner: lit('Retained open-PR author repairs use --owner <new>'),
+  commit: lit('The Coordinator then runs streams-apply rotate-driver, removes the old Driver with envelope.js advance peer and remove:true, and tells siblings to resume sends to the successor'),
+  end: form(/^Only after step 7's receipt does the old Driver §ends§$/i, { ends: all(/unwatch every PR/, /delete its own wake schedule/, /end/) }),
+  abort: lit('Abort recovery first reconciles any in-flight offer, then follows the recorded state'),
+  offered: lit('After a recorded offer the old Driver runs scope-claim.js transfer --cancel and the Coordinator passes that receipt to streams-apply cancel-driver-rotation'),
+  down: lit('When the old Driver is down, a same-host Coordinator runs transfer --cancel --coordinator-thread-id <coord> --transfer-non-accept-receipt <json>, and for a remote claim it raises a user hold naming that destination command'),
+  preOffer: lit('After a confirmed pre-offer abort the Coordinator runs streams-apply cancel-driver-rotation with noLocalOffer: true and no transfer --cancel'),
+  nullThread: form(/^After T3 rejects the launch before any thread exists the Coordinator runs streams-apply cancel-driver-rotation with §ev§$/i,
+    { ev: all(/successorThreadId: null/, /noLocalOffer: true/, /the recorded launchKey/) }),
+  resume: form(/^After every abort the Coordinator §steps§$/i, { steps: all(/removes any provisional peer/, /confirms the old Driver still owns the claim/,
+    /tells it to resume author dispatches/, /sends each paused sibling a 0->1 notice to resume sends to it/) }),
+  retry: lit('A retry reserves a fresh r<M+1>'),
+  lost: lit('When the successor dies after accept before arming its watch, or its reply is lost, the Coordinator reconciles pendingSuccessor on the backstop wake before the old wake retires'),
+  oldWake: lit('An old wake after step 7 hits the actor hold on scope-claim.js check, unwatches and stops with zero forge mutations'),
+  retired: lit('advance inbound holds peer-retired for a rotated-out or cancelled Driver, including after a crash before peer removal'),
+  cQuiet: form(/^The old Coordinator confirms §zeros§$/i, { zeros: all(/zero reserving claims/, /zero launching streams/, /zero pending Driver rotations/,
+    /zero pendingSends/, /zero unapplied pendingEffects/, /zero unfulfilled outbound requests/, /zero unanswered inbound Driver requests/) }),
+  cLaunch: lit('On the explicit user request it launches or binds a same-host successor C2 and verifies its model and effort with t3_thread_configure'),
+  cNotice: lit('Before rotate-offer it sends each active Driver a 0->1 notice naming C2 (refs:[{kind:"thread",value:C2}])'),
+  cPause: form(/^Each Driver §acks§$/i, { acks: all(/enrolls C2/, /pauses all outbound sends to the old Coordinator/, /confirms zero unanswered outbound traffic to it/) }),
+  cDrain: lit('The old Coordinator drains every Driver message that arrived before that acknowledgement and sends a bound reply to each request'),
+  cOffer: lit('The old Coordinator runs streams-apply rotate-offer and C2 runs streams-apply rotate-accept, which fences the old Coordinator out of streams.json, msg-state.json and progress.md'),
+  cIngest: lit('C2 ingests queued items only after accept, and a fenced old Coordinator stops on any later wake'),
+  cBackstop: lit('C2 creates its own 60-minute backstop schedule and records its ID in progress.md before the old Coordinator deletes the old one'),
+  cTakeover: lit('C2 sends each active Driver a 0->1 takeover notice, with --policy when set and continuing nextSeq'),
+  cEnd: lit('Drivers drop the old peer and resume sends to C2, and the old Coordinator ends'),
+  cAbort: lit('Abort before rotate-accept first reconciles any in-flight rotate-offer'),
+  cCancel: lit('A recorded offer (pendingRotation) runs streams-apply rotate-cancel'),
+  cPreOffer: lit('a confirmed pre-offer abort runs no rotate-cancel'),
+  cResume: lit('In both cases the old Coordinator sends each paused Driver a 0->1 notice to drop the provisional C2 peer and resume sends to the old Coordinator'),
+};
+frame('the Coordinator orchestrates Driver rotation; its own rotation needs the user', 'rotation',
+  /orchestrates|rotates itself|explicit user request|existing grant|sole owner/i, [RO.orchestrates, RO.self, RO.user, RO.successor, RO.sole]);
+frame('Driver rotation reserves, launches, drains, offers, proceeds, accepts and retires', 'rotation',
+  /reserve-rotation|prepare-rotation|rotate-driver|transfer --owner|transfer --accept|AXSTACK-ACCEPT|AXSTACK-PROCEED|drain acknowledgement|retiring|step 7's|first run|existing host|without --recommendation|t3_thread_launch|--owner <new>|request\(ask:"rotate"\)/,
+  [RO.ask, RO.reserve, RO.launch, RO.remote, RO.local, RO.accept, RO.pause, RO.prepare, RO.drain, RO.rotateAsk, RO.quiet, RO.offer,
+    RO.proceed, RO.adopt, RO.owner, RO.commit, RO.end]);
+frame('Driver rotation abort branches on recorded offer state', 'rotation',
+  /abort|cancel|provisional|retry|r<M\+1>|dies after accept|peer-retired|old wake/i,
+  [RO.abort, RO.offered, RO.down, RO.preOffer, RO.nullThread, RO.resume, RO.retry, RO.lost, RO.oldWake, RO.retired,
+    RO.cAbort, RO.cCancel, RO.cPreOffer, RO.cResume]);
+frame('Coordinator rotation quiesces, introduces C2, fences, then hands over the backstop', 'rotation',
+  /\bC2\b|old Coordinator|rotate-offer|rotate-accept|rotate-cancel|pendingRotation/,
+  [RO.cQuiet, RO.cLaunch, RO.cNotice, RO.cPause, RO.cDrain, RO.cOffer, RO.cIngest, RO.cBackstop, RO.cTakeover, RO.cEnd,
+    RO.cAbort, RO.cCancel, RO.cPreOffer, RO.cResume]);
 
 // ---- fence (closed world: every clause of the two-turn author fence is owned) -------------------------
 const F = {
@@ -460,6 +597,12 @@ sequence('author fence proof, write-go, turn 2, unbound question, bound retry, f
   [F.proof, F.writeGo, F.turn2, F.unbound1, F.retry, F.unbound2, F.bindR2b]);
 sequence('launched fallback proof, bound write run, writer check', 'fence', [F.fallback, F.fallbackBind, F.fallbackCheck]);
 sequence('pre-PR failed: validate, remove and read back, then drop', 'hygiene', [H.validate, H.remove, H.drop]);
+sequence('stream placement: reserve, plan, fetch, launch, verify, proceed, acquire', 'specs',
+  [SP.reserve, SP.plan, SP.fetch, SP.launch, SP.verify, SP.proceed, SP.acquire]);
+sequence('Driver rotation: ask, reserve, launch, accept, prepare, offer, proceed, accept, commit, end', 'rotation',
+  [RO.ask, RO.reserve, RO.launch, RO.accept, RO.pause, RO.prepare, RO.drain, RO.rotateAsk, RO.offer, RO.proceed, RO.adopt, RO.commit, RO.end]);
+sequence('Coordinator rotation: quiesce, bind C2, introduce, drain, fence, hand over', 'rotation',
+  [RO.cQuiet, RO.cLaunch, RO.cNotice, RO.cPause, RO.cDrain, RO.cOffer, RO.cIngest, RO.cBackstop, RO.cTakeover, RO.cEnd]);
 
 // Source-only probe replay: the reviewer's 26 rows plus holdouts. Each red row
 // must fail the frame that owns the edited rule; each green row must pass all.
@@ -508,6 +651,23 @@ const PROBES = [
   ['holdout: worktreeRemoved claimed before removal', 'axstack/references/workspace-hygiene.md', 'pre-PR failed receipt is validated before removal and dropped after absence', '`noPendingWork:true`, `noPr:true` and disposition.', '`noPendingWork:true`, `noPr:true`, disposition and `worktreeRemoved:true`.'],
   ['holdout: hygiene drop before removal', 'axstack/references/workspace-hygiene.md', 'pre-PR failed receipt is validated before removal and dropped after absence', 'Only then add\n`worktreeRemoved:true`', 'Before removal add\n`worktreeRemoved:true`'],
   ['holdout: Cleanup step 2 archives the failed author thread', 'axstack-cleanup/SKILL.md', 'Cleanup admits and applies only the validated pre-PR failed worktree', 'verify thread retention, not archival,', 'verify archival,'],
+  // DOC-1 Stream rotation and placement: equivalent rewordings stay green, weakenings fail their frame.
+  ['equivalent: policy only data', RT, null, 'The stream policy object is data only.', 'The stream policy object is only data.'],
+  ['equivalent: spec carried then recorded', RT, null, 'recorded in `streams.json` and\ncarried in its proceed binding.', 'carried in its proceed binding and recorded in `streams.json`.'],
+  ['equivalent: standing grant permits', RT, null, 'in that backlog. Spontaneous launches stay forbidden.', 'in that backlog. Spontaneous launches remain forbidden.'],
+  ['equivalent: Driver takes no second spec', RT, null, 'A Driver never adopts a second spec;', 'A Driver must not take a second spec;'],
+  ['holdout: Driver rotates itself', RT, 'the Coordinator orchestrates Driver rotation; its own rotation needs the user', 'a Driver never rotates itself.', 'a Driver rotates itself when convenient.'],
+  ['holdout: Coordinator rotation without the user', RT, 'the Coordinator orchestrates Driver rotation; its own rotation needs the user', 'A Coordinator rotation runs only on an explicit user request.', 'A Coordinator rotation runs on its own schedule.'],
+  ['holdout: standing grant covers every spec', RT, 'a standing backlog grant authorizes one fresh Driver per spec', 'authorizes one fresh Stream Driver per spec\nin that backlog.', 'authorizes any Stream Driver launch.'],
+  ['holdout: narrow promotes shared paths', RT, 'narrow keeps PRs and never promotes shared paths', 'and never promotes a shared path\nto an exclusive path.', 'and can promote a shared path\nto an exclusive path.'],
+  ['holdout: one-sided shared path', RT, 'shared paths are mutual across streams and per-author inside one', 'only when\nboth claims list that exact path.', 'when\neither claim lists that path.'],
+  ['holdout: local expansion before the central reservation', RT, 'scope increases reserve centrally first; releases run locally first', 'the\nCoordinator runs `streams-apply upsert` and returns a `reply` receipt, then the\nDriver runs the local `scope-claim.js` expansion.', 'the\nDriver runs the local `scope-claim.js` expansion, then the\nCoordinator runs `streams-apply upsert` and returns a `reply` receipt.'],
+  ['holdout: policy overrides the watch predicate', RT, 'stream policy is data only', 'it never\noverrides the watch predicate or the merge-ready stop list.', 'it overrides the watch predicate.'],
+  ['holdout: launch before reserve-rotation', RT, 'Driver rotation reserves, launches, drains, offers, proceeds, accepts and retires', '2. The Coordinator runs `streams-apply reserve-rotation`, which records', '2. The Coordinator optionally runs `streams-apply reserve-rotation`, which records'],
+  ['holdout: pre-offer abort cancels a transfer', RT, 'Driver rotation abort branches on recorded offer state', 'with `noLocalOffer: true` and no `transfer --cancel`.', 'with `noLocalOffer: true` and may skip the receipt.'],
+  ['holdout: null-successor cancel without the launch key', RT, 'Driver rotation abort branches on recorded offer state', '`noLocalOffer: true` and the recorded `launchKey`.', '`noLocalOffer: true`.'],
+  ['holdout: Coordinator quiescence drops pending sends', RT, 'Coordinator rotation quiesces, introduces C2, fences, then hands over the backstop', 'zero pending Driver rotations, zero `pendingSends`, zero', 'zero pending Driver rotations, zero'],
+  ['holdout: SSH runs an agent', RT, 'cross-host stream placement follows the bounded sequence', 'SSH runs no agent.', 'SSH may run an agent.'],
   ['holdout: iosatellite provisioning record removed', 'axstack/references/fleet-verification.md', 'iosatellite pilot records provisioning; closed-lid proof gates unattended claims', "Record iosatellite's actual provisioning and closed-lid proof\nseparately from attended reachability. ", ''],
   ['holdout: closed-lid proof made unconditional', 'axstack/references/fleet-verification.md', 'iosatellite pilot records provisioning; closed-lid proof gates unattended claims', 'Before claiming closed-lid/unattended eligibility, verify', 'Always verify'],
 ];
