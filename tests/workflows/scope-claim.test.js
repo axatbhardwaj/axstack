@@ -1455,3 +1455,165 @@ test('A1 r4 a committed regular-file ancestor of a shared file holds enrollment,
   ok(wc('src/b/y'));
   hold(wc('glue/file'), '100644');
 });
+
+// ---- A2: watching claim state, turn revocation and --reactivate ----------------------------------
+function a2(scope = ['--paths', 'src/a', 'src/b', '--shared-paths', 'README', '--prs', '41:feat/w']) {
+  const t = a1(scope);
+  t.watch = (...args) => t.rel('--to-watching', '--confirm-no-live-writer', ...args);
+  t.react = (...args) => t.exp('--reactivate', ...args);
+  t.driverCheck = () => t.x.sc('check', '--claim-id', 'c1', '--generation', '1', '--owner', DRV, '--checkout-path', t.x.dir);
+  return t;
+}
+
+test('A2 help discloses --to-watching, --reactivate, claim-watching and released scope', () => {
+  const r = run('--help');
+  for (const word of ['--to-watching', '--reactivate', 'claim-watching', 'releasedPaths', 'releasedSharedPaths', 'revokedBeforeTurn']) {
+    expect(r.out, word).toContain(word);
+  }
+});
+
+test('A2 release --to-watching holds on repo-wide, no PR, a pending turn, a missing confirmation or a pending transfer', () => {
+  const rw = a2(['--repo-wide', '--prs', '41:feat/w']);
+  const frozen = rw.bytes();
+  hold(rw.watch(), '--narrow');
+  expect(rw.bytes()).toBe(frozen);
+  const nopr = a2(['--paths', 'src/a', '--branches', 'feat/w']);
+  hold(nopr.watch(), '--full');
+  const t = a2();
+  hold(t.rel('--to-watching'), '--confirm-no-live-writer');
+  hold(t.rel('--to-watching', '--confirm-no-live-writer', '--paths', 'src/a'), '--narrow');
+  const w = t.x.wt('a', 'feat/a');
+  ok(t.exp('--branches', 'feat/a'));
+  ok(t.exp('--add-author-checkout', w, '--attempt-key', 'k1', '--thread-id', 't1', '--proof-run-id', 'p1', '--branch', 'feat/a',
+    '--base-commit', t.x.base, '--paths', 'src/a'));
+  ok(t.exp('--authorize-author-turn', 'k1', '--thread-id', 't1', '--turn-key', 'tk1'));
+  const before = t.bytes();
+  hold(t.watch(), 'turn');
+  expect(t.bytes()).toBe(before);
+  ok(t.exp('--bind-author-run', 'k1', '--thread-id', 't1', '--turn-key', 'tk1', '--run-id', 'R1'));
+  const c = t.x.claim('c1');
+  c.transfer = { fromThreadId: DRV, toThreadId: 'd2', transferKey: 'x', coordinatorThreadId: null };
+  writeFileSync(`${t.x.S}/claims/c1.json`, `${JSON.stringify(c, null, 2)}\n`);
+  hold(t.watch(), 'transfer-pending');
+});
+
+test('A2 release --to-watching releases path scope, keeps selectors and authors, and replays', () => {
+  const { x, watch, exp, bytes } = a2();
+  hold(x.sc('release', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', 'driver-9', '--to-watching',
+    '--confirm-no-live-writer'), 'actor');
+  const before = x.claim('c1');
+  expect(ok(watch()).out.action).toBe('to-watching');
+  const after = x.claim('c1');
+  expect(after.state).toBe('watching');
+  expect(after.scopeRef).toMatchObject({ paths: [], sharedPaths: [], releasedPaths: ['src/a', 'src/b'], releasedSharedPaths: ['README'],
+    prs: before.scopeRef.prs, branches: before.scopeRef.branches, repoWide: false });
+  const frozen = bytes();
+  expect(ok(watch()).out.action).toBe('replay');
+  expect(bytes()).toBe(frozen);
+  // Selectors still conflict while watching.
+  hold(x.acquire('c9', '--owner-thread-id', 'driver-9', '--checkout-path', x.slot('c9'), '--prs', '41:feat/w'), 'pr conflict');
+  hold(exp('--branches', 'feat/z'), 'claim-watching');
+});
+
+test('A2 state matrix while watching: siblings admit, writers and non-reactivate expands hold, drops and --full proceed', () => {
+  const { x, exp, rel, watch, react, driverCheck, narrow } = a2(['--paths', 'src/a', '--shared-paths', 'README', '--prs', '41:feat/w', '--branches', 'main']);
+  ok(watch());
+  // A sibling admits the released feature path and takes README exclusively at once.
+  ok(x.acquire('c2', '--owner-thread-id', 'driver-2', '--checkout-path', x.slot('c2'), '--paths', 'src/a/x', 'README'));
+  for (const args of [['--branches', 'feat/z'], ['--issues', '7'], ['--shared-paths', 'docs/d'],
+    ['--authorize-author-turn', 'k1', '--thread-id', 't1', '--turn-key', 'tk']]) hold(exp(...args), 'claim-watching');
+  hold(narrow('--paths', 'src/a'), 'claim-watching');
+  hold(react('--paths', 'src/a', '--branches', 'feat/z'), 'scope');
+  const d = ok(driverCheck());
+  expect(d.out.terms).toContainEqual({ id: 'state', status: 'pass', evidence: 'watching' });
+  hold(x.sc('check', '--claim-id', 'c1', '--generation', '1', '--owner', DRV, '--writer-checkout', x.slot('w'),
+    '--expected-writer-checkout', x.slot('w'), '--attempt-key', 'k1', '--thread-id', 't1', '--turn-key', 'tk', '--run-id', 'R1',
+    '--writer-branch', 'slot/w', '--writer-head', x.base, '--paths', 'src/a/x'), 'claim-watching');
+  ok(rel('--drop-branch', 'main'));
+  // Dropping the last PR keeps its head branch as the selector; dropping that last selector advises --full.
+  ok(rel('--drop-pr', '41'));
+  expect(x.claim('c1')).toMatchObject({ state: 'watching', scopeRef: { prs: [], branches: ['feat/w'] } });
+  hold(rel('--drop-branch', 'feat/w'), '--full');
+  expect(x.claim('c1').scopeRef.branches).toEqual(['feat/w']);
+  expect(ok(rel('--full')).out.action).toBe('full');
+  expect(x.retired()).toContainEqual({ claimId: 'c1', generation: 1, repositoryId: 'github.com/acme/widget' });
+});
+
+test('A2 --reactivate needs a fresh authorized turn: a pre-watching bound run holds turn', () => {
+  const { x, exp, author, turn, wc } = fence();
+  const w = author('a1', 'k1', 't1', 'p1', 'feat/a1', ['--paths', 'src/a']);
+  turn('k1', 't1', 'tk1', 'R1');
+  ok(wc(w, 'k1', 't1', 'tk1', 'R1', 'feat/a1', x.base, 'src/a/x'));
+  ok(exp('--prs', '41:feat/a1'));
+  const rel = (...args) => x.sc('release', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', DRV, ...args);
+  ok(rel('--to-watching', '--confirm-no-live-writer'));
+  expect(x.claim('c1').scopeRef.authorCheckouts[0].revokedBeforeTurn).toBe(1);
+  hold(wc(w, 'k1', 't1', 'tk1', 'R1', 'feat/a1', x.base, 'src/a/x'), 'claim-watching');
+  // The retained author's paths must fit the reactivated subset.
+  hold(exp('--reactivate', '--paths', 'src/b'), 'exceeds');
+  expect(x.claim('c1').state).toBe('watching');
+  expect(ok(exp('--reactivate', '--paths', 'src/a', 'src/b', 'docs')).out.action).toBe('reactivate');
+  hold(wc(w, 'k1', 't1', 'tk1', 'R1', 'feat/a1', x.base, 'src/a/x'), 'turn');
+  hold(exp('--bind-author-run', 'k1', '--thread-id', 't1', '--turn-key', 'tk1', '--run-id', 'R1'), 'turn');
+  turn('k1', 't1', 'tk2', 'R2');
+  ok(wc(w, 'k1', 't1', 'tk2', 'R2', 'feat/a1', x.base, 'src/a/x'));
+});
+
+test('A2 --reactivate restores a subset of the released scope and keeps v0.98.0 shape on disk', () => {
+  const empty = a2(['--paths', 'src/a', 'src/b', '--prs', '41:feat/w']);
+  ok(empty.watch());
+  ok(empty.react('--paths', 'src/a'));
+  const c = empty.x.claim('c1');
+  expect(c.state).toBe('active');
+  expect(c.scopeRef).toMatchObject({ paths: ['src/a'] });
+  for (const k of ['sharedPaths', 'releasedPaths', 'releasedSharedPaths']) expect(Object.keys(c.scopeRef)).not.toContain(k);
+  hold(empty.react('--paths', 'src/a'), 'watching claim');
+  const full = a2();
+  ok(full.watch());
+  hold(full.react(), 'exactly one');
+  hold(full.react('--paths', 'docs'), 'scope');
+  hold(full.react('--paths', 'src'), 'scope');
+  hold(full.react('--paths', 'src/a', '--shared-paths', 'docs/d'), 'scope');
+  expect(full.rel('--to-watching', '--reactivate').code).toBe(1);
+  expect(full.x.claim('c1').state).toBe('watching');
+  ok(full.react('--paths', 'src/a', 'src/b', '--shared-paths', 'README'));
+  expect(full.x.claim('c1').scopeRef).toMatchObject({ paths: ['src/a', 'src/b'], sharedPaths: ['README'] });
+  expect(Object.keys(full.x.claim('c1').scopeRef)).not.toContain('releasedPaths');
+  const none = a2();
+  ok(none.watch());
+  ok(none.react('--empty-scope'));
+  expect(none.x.claim('c1')).toMatchObject({ state: 'active', scopeRef: { paths: [], prs: [{ pr: 41, headBranch: 'feat/w' }] } });
+});
+
+test('A2 --reactivate rejects a shared file that became a symlink, directory or gitlink while watching', () => {
+  const cases = [
+    ['symlink', (d) => { rmSync(`${d}/README`); symlinkSync('src/a/x', `${d}/README`); }],
+    ['dir', (d) => { rmSync(`${d}/README`); mkdirSync(`${d}/README`); }],
+    ['160000', (d) => {
+      git(d, 'update-index', '--cacheinfo', `160000,${git(d, 'rev-parse', 'HEAD')},README`);
+      git(d, 'commit', '-qm', 'gitlink README');
+    }],
+  ];
+  for (const [word, mutate] of cases) {
+    const t = a2();
+    ok(t.watch());
+    mutate(t.x.dir);
+    const frozen = t.bytes();
+    hold(t.react('--paths', 'src/a', '--shared-paths', 'README'), word);
+    expect(t.bytes()).toBe(frozen);
+    ok(t.react('--paths', 'src/a'));
+  }
+});
+
+test('A2 --reactivate holds conflict and stays watching when a sibling took the released paths', () => {
+  const { x, watch, react, bytes } = a2();
+  ok(watch());
+  ok(x.acquire('c2', '--owner-thread-id', 'driver-2', '--checkout-path', x.slot('c2'), '--paths', 'src/a', 'README'));
+  const frozen = bytes();
+  hold(react('--paths', 'src/a'), 'path conflict');
+  hold(react('--paths', 'src/b', '--shared-paths', 'README'), 'shared-path conflict');
+  expect(bytes()).toBe(frozen);
+  expect(x.claim('c1').state).toBe('watching');
+  ok(react('--paths', 'src/b'));
+  expect(x.claim('c1').scopeRef.paths).toEqual(['src/b']);
+});
