@@ -303,3 +303,70 @@ test('the stream-placement recommendation is read once', () => {
   expect(result.exitCode, result.stderr.toString()).toBe(0);
   expect(JSON.parse(readFileSync(`${h.dir}/launch.json`, 'utf8')).clientRequestId).toBe(STREAM_KEY);
 });
+
+// r3: remote context and observed paths share one classification: a supplied malformed path fails
+// remote-path (exit 2), missing path evidence (omitted or null) is unknown.
+const rootContext = (h) => {
+  const { expectedWorktreePath: _w, expectedBranch: _b, expectedBaseRef: _r, expectedBaseCommit: _c, ...lc } = h.lc;
+  const reads = structuredClone(h.reads);
+  Object.assign(reads.thread, { worktreePath: null, branch: 'main' });
+  reads.projectWorkspaceRoot = `${REMOTE}/repo`;
+  return { lc: { ...lc, expectedWorkspaceStrategy: 'root' }, reads };
+};
+
+test.each(['expectedWorktreePath', 'expectedRepoRoot'])('an empty remote %s fails remote-path, not parsing', (field) => {
+  const h = streamIntake();
+  const result = h.verify(h.reads, { ...h.lc, [field]: '' });
+  holds(result, 'remote-path', 'fail');
+  expect(result.output).toContain(`"malformed":["${field}"]`);
+});
+
+test.each([
+  ['omitted', 'expectedWorktreePath', undefined], ['null', 'expectedWorktreePath', null],
+  ['omitted', 'expectedRepoRoot', undefined], ['null', 'expectedRepoRoot', null],
+])('an %s remote %s is unknown path evidence', (_, field, value) => {
+  const h = streamIntake();
+  const lc = { ...h.lc, [field]: value };
+  if (value === undefined) delete lc[field];
+  const result = h.verify(h.reads, lc);
+  holds(result, 'workspace', 'unknown');
+  expect(result.output).not.toContain('remote-path: fail');
+});
+
+test.each([
+  ['thread.worktreePath', 'workspace', (r) => { r.thread.worktreePath = null; }],
+  ['checkoutHead.worktreePath', 'checkout-head', (r) => { r.checkoutHead.worktreePath = null; }],
+])('a null remote %s is unknown like an omitted one', (_, code, change) => {
+  const h = streamIntake();
+  const reads = structuredClone(h.reads);
+  change(reads);
+  const result = h.verify(reads);
+  holds(result, code, 'unknown');
+  expect(result.output).not.toContain(`${code}: fail`);
+});
+
+test('a remote root launch keeps native null thread.worktreePath and a null projectWorkspaceRoot is unknown', () => {
+  const h = streamIntake();
+  const { lc, reads } = rootContext(h);
+  matched(h.verify(reads, lc));
+  reads.projectWorkspaceRoot = null;
+  const result = h.verify(reads, lc);
+  holds(result, 'workspace', 'unknown');
+  expect(result.output).not.toContain('workspace: fail');
+});
+
+test.each([
+  ['expectedWorktreePath', (lc) => { lc.expectedWorktreePath = `${REMOTE}/wt\u0085a`; }],
+  ['expectedRepoRoot', (lc) => { lc.expectedRepoRoot = `${REMOTE}/repo\u0085`; }],
+  ['thread.worktreePath', (_lc, r) => { r.thread.worktreePath = `${REMOTE}/wt\u009fa`; }],
+  ['projectWorkspaceRoot', (_lc, r) => { r.projectWorkspaceRoot = `${REMOTE}/repo\u0080`; }],
+  ['checkoutHead.worktreePath', (_lc, r) => { r.checkoutHead.worktreePath = `${REMOTE}/wt\u0085a`; }],
+])('a C1 control character in remote %s fails remote-path', (field, change) => {
+  const h = streamIntake();
+  const lc = structuredClone(h.lc);
+  const reads = structuredClone(h.reads);
+  change(lc, reads);
+  const result = h.verify(reads, lc);
+  holds(result, 'remote-path', 'fail');
+  expect(result.output).toContain(`"malformed":["${field}"]`);
+});
