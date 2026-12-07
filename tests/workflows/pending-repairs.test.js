@@ -115,11 +115,18 @@ const COORDINATOR_LEADS = [
   /\bCoordinator\s+(?:orchestrates|leads|drives|runs|coordinates)\s+(?:the\s+)?rotations?\s+of\s+(?:a\s+|the\s+|each\s+|every\s+)?(?:Stream\s+)?Drivers?\b/i,
   /\brotations?\s+of\s+(?:a\s+|the\s+|each\s+|every\s+)?(?:Stream\s+)?Drivers?\s+(?:is\s+|are\s+)?(?:orchestrated|led|driven|run|managed|coordinated)\s+by\s+the\s+Coordinator\b/i,
 ];
-// Weakeners, and any competing self-rotation authority beside the Coordinator-led clause.
-const WEAK = /\b(?:never|not|no|optional|may|can|could|might|unless|self[- ]\w+|itself|themselves|own rotations?|copied|cc|visibility|informed)\b/i;
+// Polarity is judged per clause. The Coordinator-led clause must be unhedged; any other clause that gives Drivers
+// rotation must be a prohibition, and a self-managed or copied-for-visibility framing fails.
+const NEG = /\b(?:never|not|no|cannot)\b|n't\b/i;
+const HEDGE = /\b(?:optional|may|might|could|unless|self[- ]\w+|copied|cc|visibility|informed)\b/i;
+const clausesOf = (prose) => prose.split(/(?<=[.;:])\s+|,\s+and\s+|\s+->\s+/).map((c) => c.trim()).filter(Boolean);
 const ownsRotation = (item) => {
-  const prose = item.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');
-  return LINK.test(item) && COORDINATOR_LEADS.some((re) => re.test(prose)) && !WEAK.test(prose);
+  const prose = item.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/^-\s+/, '');
+  const clauses = clausesOf(prose);
+  const leads = (c) => COORDINATOR_LEADS.some((re) => re.test(c));
+  const authority = clauses.some((c) => leads(c) && !NEG.test(c) && !HEDGE.test(c));
+  const competing = clauses.some((c) => !leads(c) && /\b(?:Drivers?|itself|themselves)\b/i.test(c) && /\brotat\w*/i.test(c) && !NEG.test(c));
+  return LINK.test(item) && authority && !competing && !HEDGE.test(prose);
 };
 const rotationRoute = (text) => text.split(/\n(?=- )/).some(ownsRotation);
 const ROUTE = '[Stream rotation](t3-runtime.md#stream-rotation)';
@@ -135,7 +142,8 @@ test('repairs: routing sends Coordinator-orchestrated Driver rotation to Stream 
     `- Every Driver rotation is coordinated by the Coordinator -> ${ROUTE}.`,
     `- The Coordinator orchestrates a Stream Driver rotation: follow ${ROUTE}.`,
     `- The Coordinator leads rotation of Stream Drivers. Follow ${ROUTE}.`,
-    `- Rotation of Stream Drivers is led by the Coordinator -> ${ROUTE}.`]) {
+    `- Rotation of Stream Drivers is led by the Coordinator -> ${ROUTE}.`,
+    `- The Coordinator leads Stream Driver rotation. Drivers must not rotate themselves. Follow ${ROUTE}.`]) {
     expect(rotationRoute(withItem(equivalent)), equivalent).toBe(true);
   }
   for (const control of ['',
@@ -146,7 +154,9 @@ test('repairs: routing sends Coordinator-orchestrated Driver rotation to Stream 
     `- Stream Driver rotation -> ${ROUTE}.`,
     `- The Coordinator leads Stream Driver rotation. Drivers can rotate themselves too. Follow ${ROUTE}.`,
     `- The Coordinator leads Stream Driver rotation, and a Driver may also start its own rotation -> ${ROUTE}.`,
-    `- Coordinator-orchestrated Stream Driver rotation; Drivers rotate themselves when idle -> ${ROUTE}.`]) {
+    `- Coordinator-orchestrated Stream Driver rotation; Drivers rotate themselves when idle -> ${ROUTE}.`,
+    `- The Coordinator leads Stream Driver rotation. Drivers are also free to rotate independently. Follow ${ROUTE}.`,
+    `- The Coordinator does not lead Stream Driver rotation -> ${ROUTE}.`]) {
     expect(rotationRoute(withItem(control)), control).toBe(false);
   }
 });
