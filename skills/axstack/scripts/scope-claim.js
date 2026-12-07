@@ -1,6 +1,7 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import { FsLockError, closeFd, klock, listAt, mkdirAt, openAt, readAt, replaceAt, statAt, unlinkAt, walkAt } from './fs-lock.js';
 import { gitArgv, gitEnv } from './git-argv.js';
+import { normRepositoryId, overlap, scopeConflict } from './scope-conflict.js';
 
 const help = `Usage: bun scripts/scope-claim.js <anchor|acquire|bind|expand|check|release> [flags]
 
@@ -13,16 +14,24 @@ Common: --repo-root <top> --environment-id <envId> [--anchors-file <abs>] [--rep
 anchor  [--replace-anchor]   bind the key to (environment, canonical git-common-dir); replace moves it.
 acquire --claim-id <id> --generation <n> (--coordinator-thread-id <tid> | --owner-thread-id <tid>)
         [--checkout-path <abs>] [--pinned-branch <b>] [--base-commit <sha>] [--repo-wide] [--paths <p...>]
-        [--branches <b...>] [--prs <n:headBranch...>] [--issues <ref...>]
+        [--branches <b...>] [--prs <n:headBranch...>] [--issues <ref...>] [--shared-paths <file...>]
+  --shared-paths names exact rebase-glue files (Cargo.lock, generated bindings): never with --repo-wide, never
+  overlapping --paths, not a selector on their own, and never a 040000 dir, 120000 symlink or 160000 gitlink entry
+  (Git tree at HEAD or --base-commit) nor a directory or symlink on disk; ancestors get the same boundary guards.
+  Across claims a shared file is exempt only when both claims share the exact same file (scope-conflict.js,
+  pure: checkout, pr, branch, issue, repo-wide, path, then shared-path).
 bind    --claim-id --generation --coordinator-thread-id <tid> --driver-thread-id <did> [--checkout-path <abs>]
 expand  --claim-id --generation --owner-thread-id <tid> and one of:
-        [--paths <p...> | --repo-wide] [--branches ...] [--prs ...] [--issues ...]
+        [--paths <p...> | --repo-wide] [--branches ...] [--prs ...] [--issues ...] [--shared-paths <file...>]
+          (--paths and --repo-wide only before a PR exists; --shared-paths also after, under the conflict check)
         --add-author-checkout <path> --attempt-key <k> --thread-id <tid> --proof-run-id <prid> --branch <b>
-          --base-commit <sha> (--paths <p...> | --repo-wide | --empty-scope)
+          --base-commit <sha> (--paths <p...> | --repo-wide | --empty-scope) [--shared-paths <file...>]
+          author shared files: a subset of the claim's, only with --paths, held by one author at a time
         --authorize-author-turn <k> --thread-id <tid> --turn-key <tk>
         --bind-author-run <k> --thread-id <tid> --turn-key <tk> --run-id <rid> [--task-id <id>]
         --retire-unsubmitted-turn <k> --thread-id <tid> --turn-key <tk> --confirm-non-submission
         --reassign-author-scope <k> --thread-id <tid> (--paths <p...> | --repo-wide | --empty-scope)
+          [--shared-paths <file...>] (replaces the author's shared files; omitted means none)
           [--from-attempt-key <oldK> (--from-paths <p...> | --from-repo-wide)] --confirm-turn-ended
 check   --claim-id --generation --owner <tid> and either
         Driver: --checkout-path <abs> [--initial-start [--branch <b>] [--head <sha>]]
@@ -32,6 +41,7 @@ check   --claim-id --generation --owner <tid> and either
         An unbound latest author turn holds with turn-run-unbound.
 release --claim-id --generation and one of:
         --owner-thread-id <tid> (--drop-pr <n> | --drop-branch <b> | --full |
+          --narrow (--paths <p...> | --empty-scope) [--shared-paths <file...>] |
           --drop-author-checkout <path> --drop-reason merged-pr|prototype|pre-pr-failed --attempt-key <k>
           --thread-id <tid> --proof-run-id <prid> [--pre-pr-failed-receipt <json>])
           pre-pr-failed receipt: {checkoutPath,attemptKey,threadId,proofRunId: the exact enrollment;
@@ -48,6 +58,11 @@ release --claim-id --generation and one of:
           receipt: {"basis":"non-submission","evidence",ambiguousSends:false} or
           {"basis":"first-run-handback","evidence","handbackItemId","firstRunId",ambiguousSends:false}
         --stale <claimId> <generation> --confirm-no-live-writer --confirm-no-retained-authors (no --claim-id)
+        --narrow sets repoWide false and rewrites only claims/<claimId>.json: new --paths lie inside the prior paths
+          or repo-wide scope and never promote a prior shared file (that is an expand); new shared files lie inside
+          the prior scope and outside the new --paths. PRs, branches, issues and author checkouts stay; any
+          repo-wide author holds (author-repo-wide) until reassigned; the conflict check reruns; identical replays.
+  Claims written by v0.97.0 (no shared, released, transfer or owner-history fields) read as empty and stay valid.
 --help  show this text
 
 Reads: read-only git rev-parse (--show-toplevel, --git-common-dir, --git-dir, --verify, HEAD), symbolic-ref,
@@ -80,24 +95,26 @@ const canon = (v) => JSON.stringify(v, (_key, x) => (isObj(x) ? Object.fromEntri
 const uniqSorted = (list) => [...new Set(list)].sort();
 
 const BOOL = ['--replace-anchor', '--repo-wide', '--empty-scope', '--confirm-non-submission', '--confirm-turn-ended', '--pre-switch',
-  '--initial-start', '--full', '--pre-accept', '--confirm-no-live-writer', '--confirm-no-retained-authors', '--from-repo-wide'];
-const MANY = ['--paths', '--branches', '--prs', '--issues', '--from-paths'];
+  '--initial-start', '--full', '--pre-accept', '--confirm-no-live-writer', '--confirm-no-retained-authors', '--from-repo-wide', '--narrow'];
+const MANY = ['--paths', '--branches', '--prs', '--issues', '--from-paths', '--shared-paths'];
 const COMMON = ['--repo-root', '--environment-id', '--anchors-file', '--repository-id'];
 const ALLOWED = {
   anchor: [...COMMON, '--replace-anchor'],
   acquire: [...COMMON, '--claim-id', '--generation', '--coordinator-thread-id', '--owner-thread-id', '--checkout-path',
-    '--pinned-branch', '--base-commit', '--repo-wide', '--paths', '--branches', '--prs', '--issues'],
+    '--pinned-branch', '--base-commit', '--repo-wide', '--paths', '--branches', '--prs', '--issues', '--shared-paths'],
   bind: [...COMMON, '--claim-id', '--generation', '--coordinator-thread-id', '--driver-thread-id', '--checkout-path'],
   expand: [...COMMON, '--claim-id', '--generation', '--owner-thread-id', '--paths', '--repo-wide', '--branches', '--prs', '--issues',
     '--add-author-checkout', '--attempt-key', '--thread-id', '--proof-run-id', '--branch', '--base-commit', '--empty-scope',
     '--authorize-author-turn', '--turn-key', '--bind-author-run', '--run-id', '--task-id', '--retire-unsubmitted-turn',
-    '--confirm-non-submission', '--reassign-author-scope', '--from-attempt-key', '--from-paths', '--from-repo-wide', '--confirm-turn-ended'],
+    '--confirm-non-submission', '--reassign-author-scope', '--from-attempt-key', '--from-paths', '--from-repo-wide', '--confirm-turn-ended',
+    '--shared-paths'],
   check: [...COMMON, '--claim-id', '--generation', '--owner', '--checkout-path', '--initial-start', '--branch', '--head',
     '--writer-checkout', '--expected-writer-checkout', '--attempt-key', '--thread-id', '--turn-key', '--run-id', '--paths',
     '--write-mode', '--pre-switch', '--proof-head', '--proposed-branch', '--base-commit', '--writer-branch', '--writer-head'],
   release: [...COMMON, '--claim-id', '--generation', '--owner-thread-id', '--coordinator-thread-id', '--drop-pr', '--drop-branch',
     '--drop-author-checkout', '--drop-reason', '--attempt-key', '--thread-id', '--proof-run-id', '--pre-pr-failed-receipt',
-    '--full', '--pre-accept', '--pre-accept-receipt', '--stale', '--confirm-no-live-writer', '--confirm-no-retained-authors'],
+    '--full', '--pre-accept', '--pre-accept-receipt', '--stale', '--confirm-no-live-writer', '--confirm-no-retained-authors',
+    '--narrow', '--paths', '--empty-scope', '--shared-paths'],
 };
 function parse(sub, argv) {
   const o = {};
@@ -163,10 +180,6 @@ function canonicalKey(url) {
   if (segs.length !== 2 || !/^[A-Za-z0-9.-]+$/.test(m[1]) || !segs.every((s) => /^[A-Za-z0-9._-]+$/.test(s) && s !== '.' && s !== '..')) return null;
   return `${m[1]}/${segs.join('/')}`.toLowerCase();
 }
-const normRepositoryId = (id) => {
-  const v = id.toLowerCase().replace(/\.git$/, '');
-  return /^[^/]+\/[^/]+$/.test(v) ? `github.com/${v}` : v;
-};
 function repoFacts(o) {
   const top = topLevel(need(o, '--repo-root'), '--repo-root');
   const origin = git(top, 'remote', 'get-url', 'origin');
@@ -182,7 +195,6 @@ function validPath(p) {
     || hasControl(p)) return false;
   return p.split('/').every((s) => s !== '.' && s !== '..' && s !== '.git');
 }
-const overlap = (a, b) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 const within = (p, scope) => scope.repoWide || scope.paths.some((q) => p === q || p.startsWith(`${q}/`));
 const ancestors = (p) => p.split('/').slice(0, -1).map((_, i, segs) => segs.slice(0, i + 1).join('/'));
 function checkPaths(paths) {
@@ -234,6 +246,36 @@ function guardCommitted(top, rev, paths) {
       const mode = modes.get(anc);
       if (mode === '120000' || mode === '160000') throw new Hold('paths', `${p}: ancestor ${anc} is ${mode} at ${rev}`);
     }
+  }
+}
+// Shared paths are exact files: never a 040000 dir, 120000 symlink or 160000 gitlink entry, nor a dir or symlink on disk.
+const NON_FILE = { '040000': 'dir', '120000': 'symlink', '160000': 'gitlink' };
+function exactFiles(dir, rev, paths, onDisk) {
+  const modes = treeModes(dir, rev, paths);
+  for (const p of paths) {
+    const mode = modes.get(p);
+    if (mode in NON_FILE) throw new Hold('paths', `${p}: shared path is a ${mode} ${NON_FILE[mode]} entry at ${rev}, not a file`);
+    const kind = onDisk ? lkind(`${dir}/${p}`) : null;
+    if (kind === 'dir' || kind === 'symlink') throw new Hold('paths', `${p}: shared path is a ${kind} on disk, not a file`);
+  }
+}
+// In a checkout: ancestors, HEAD modes and disk. Without one: committed ancestors and modes at the base commit.
+function guardShared(top, cp, bc, paths) {
+  if (!paths.length) return;
+  if (cp) {
+    for (const p of paths) guardAncestors(cp, p);
+    exactFiles(cp, 'HEAD', paths, true);
+    return;
+  }
+  if (!bc) throw new Hold('base', 'shared paths without --checkout-path need --base-commit');
+  guardCommitted(top, bc, paths);
+  exactFiles(top, bc, paths, false);
+}
+function checkShared(s) {
+  if (s.repoWide && s.sharedPaths.length) throw new Hold('scope', '--repo-wide cannot combine with --shared-paths');
+  for (const p of s.sharedPaths) {
+    const q = s.paths.find((x) => overlap(p, x));
+    if (q !== undefined) throw new Hold('scope', `shared path ${p} overlaps claim path ${q}`);
   }
 }
 
@@ -349,10 +391,21 @@ function loadClaims(sDfd, CK) {
       try { c = JSON.parse(bytes.toString('utf8')); } catch { throw new Hold('store', `claims/${name} is not JSON`); }
       if (!isObj(c) || `${c.claimId}.json` !== name || !Number.isSafeInteger(c.generation) || !isObj(c.scopeRef)) throw new Hold('store', `claims/${name} is malformed`);
       if (c.scopeRef.repositoryId !== CK) throw new Hold('store', `claims/${name} belongs to another repository`);
-      claims.push(c);
+      if (LISTS.some((k) => c.scopeRef[k] !== undefined && !Array.isArray(c.scopeRef[k]))) throw new Hold('store', `claims/${name} is malformed`);
+      claims.push(upgrade(c));
     }
     return claims;
   } finally { closeFd(dfd); }
+}
+// v0.97.0 claims lack these fields; they read as empty so existing claims stay valid without migration.
+const LISTS = ['sharedPaths', 'releasedPaths', 'releasedSharedPaths'];
+function upgrade(c) {
+  c.transfer ??= null;
+  c.ownerHistory ??= [];
+  c.cancelledTransfers ??= [];
+  for (const k of LISTS) c.scopeRef[k] ??= [];
+  for (const a of c.scopeRef.authorCheckouts ?? []) a.sharedPaths ??= [];
+  return c;
 }
 function liveClaims(sDfd, rj, CK) { return loadClaims(sDfd, CK).filter((c) => !retiredHas(rj, c)); }
 function storeShape(sDfd) {
@@ -441,18 +494,16 @@ function anchor(o, terms) {
 
 // ---- shared claim context ------------------------------------------------------------------------
 const CHK = (c) => [c.scopeRef.checkoutPath, ...(c.scopeRef.authorCheckouts ?? []).map((a) => a.path)].filter(Boolean);
+const side = (c) => {
+  const s = c.scopeRef;
+  return { checkouts: CHK(c), prs: s.prs, branches: s.branches, issues: s.issues, repoWide: s.repoWide, paths: s.paths,
+    sharedPaths: s.sharedPaths, watching: c.state === 'watching' };
+};
 function conflicts(claim, others) {
-  const s = claim.scopeRef;
   for (const o of others) {
     if (o.claimId === claim.claimId) continue;
-    const t = o.scopeRef;
-    const why = CHK(claim).find((p) => CHK(o).includes(p)) ? 'checkout'
-      : s.prs.some((p) => t.prs.some((q) => q.pr === p.pr)) ? 'pr'
-        : s.branches.some((b) => t.branches.includes(b)) ? 'branch'
-          : s.issues.some((i) => t.issues.includes(i)) ? 'issue'
-            : (s.repoWide && (t.repoWide || t.paths.length)) || (t.repoWide && s.paths.length) ? 'repo-wide'
-              : s.paths.some((p) => t.paths.some((q) => overlap(p, q))) ? 'path' : null;
-    if (why) throw new Hold('conflict', `${why} conflict with claim ${o.claimId}/${o.generation}`);
+    const hit = scopeConflict(side(claim), side(o));
+    if (hit) throw new Hold('conflict', `${hit.reason} conflict with claim ${o.claimId}/${o.generation}`);
   }
 }
 const hasSelector = (s) => s.repoWide || s.paths.length || s.prs.length || s.branches.length || s.issues.length;
@@ -465,6 +516,7 @@ function parsePrs(values = []) {
 }
 function normalizeScope(s) {
   s.paths = uniqSorted(s.paths);
+  s.sharedPaths = uniqSorted(s.sharedPaths);
   s.issues = uniqSorted(s.issues);
   const prs = new Map(s.prs.map((p) => [p.pr, p]));
   s.prs = [...prs.values()].sort((a, b) => a.pr - b.pr);
@@ -532,12 +584,15 @@ function acquire(o) {
     }
     const pb = o['--pinned-branch'] ?? null;
     const paths = checkPaths(o['--paths'] ?? []);
+    const shared = checkPaths(o['--shared-paths'] ?? []);
     const scopeRef = normalizeScope({ repositoryId: ctx.repo.CK, checkoutPath: cp, authorCheckouts: [], droppedAuthorAttempts: [],
       pinnedBranch: pb, baseCommit: bc, initialPinReceipt: own ? { branch: pb, baseCommit: bc } : null, repoWide: !!o['--repo-wide'],
-      prs: parsePrs(o['--prs']), branches: [...(o['--branches'] ?? []), ...(own && pb ? [pb] : [])], issues: o['--issues'] ?? [], paths });
+      prs: parsePrs(o['--prs']), branches: [...(o['--branches'] ?? []), ...(own && pb ? [pb] : [])], issues: o['--issues'] ?? [], paths,
+      sharedPaths: shared });
     if (!hasSelector(scopeRef)) throw new Hold('scope', 'pass at least one selector (--paths, --repo-wide, --branches, --prs, --issues)');
-    const claim = { claimId: id, generation: gen, coordinatorThreadId: crd ?? null, ownerThreadId: own ?? null,
-      state: own ? 'active' : 'reserving', scopeRef };
+    checkShared(scopeRef);
+    const claim = upgrade({ claimId: id, generation: gen, coordinatorThreadId: crd ?? null, ownerThreadId: own ?? null,
+      state: own ? 'active' : 'reserving', scopeRef });
     const existing = ctx.claims.find((c) => c.claimId === id);
     if (existing && !retiredHas(ctx.rj, existing)) {
       if (existing.generation !== gen) throw new Hold('claim', `slot ${id} holds live generation ${existing.generation}`);
@@ -549,6 +604,7 @@ function acquire(o) {
       else if (!bc) throw new Hold('base', 'a path scope without --checkout-path needs --base-commit');
       else guardCommitted(ctx.repo.top, bc, paths);
     }
+    guardShared(ctx.repo.top, cp, bc, shared);
     conflicts(claim, ctx.live);
     ctx.write(claim);
     return { action: 'acquire', claimId: id, generation: gen, state: claim.state };
@@ -577,6 +633,7 @@ function bind(o) {
     if (s.pinnedBranch) s.branches = uniqSorted([...s.branches, s.pinnedBranch]);
     conflicts(c, ctx.live);
     for (const p of s.paths) guardAncestors(s.checkoutPath, p);
+    guardShared(ctx.repo.top, s.checkoutPath, null, s.sharedPaths);
     Object.assign(c, { ownerThreadId: did, state: 'active' });
     ctx.write(c);
     return { action: 'bind', claimId: id, generation: gen };
@@ -589,12 +646,20 @@ const authorScope = (o) => {
   if (picks.length !== 1) throw new Hold('scope', 'pass exactly one of --paths, --repo-wide or --empty-scope');
   return { paths: o['--paths'] ? checkPaths(o['--paths']) : [], repoWide: !!o['--repo-wide'] };
 };
+const authorShared = (o) => {
+  const shared = checkPaths(o['--shared-paths'] ?? []);
+  if (shared.length && !o['--paths']) throw new Hold('scope', '--shared-paths needs an exclusive --paths author scope (not --repo-wide or --empty-scope)');
+  return shared;
+};
 function authorsDisjoint(s) {
   const list = s.authorCheckouts;
   for (const a of list) {
     if (!a.repoWide && !a.paths.every((p) => within(p, s))) throw new Hold('scope', `author ${a.attemptKey} scope exceeds the claim`);
-    if (a.repoWide && !s.repoWide) throw new Hold('scope', `author ${a.attemptKey} is repo-wide but the claim is not`);
+    if (a.repoWide && !s.repoWide) throw new Hold('scope', `author-repo-wide: author ${a.attemptKey} is repo-wide but the claim is not; reassign it first`);
     if (!s.branches.includes(a.branch)) throw new Hold('scope', `author branch ${a.branch} is not in the claim branches`);
+    if (!a.sharedPaths.every((p) => s.sharedPaths.includes(p))) throw new Hold('scope', `author ${a.attemptKey} shared paths exceed the claim`);
+    const q = a.sharedPaths.find((p) => a.paths.some((x) => overlap(p, x)));
+    if (q !== undefined) throw new Hold('scope', `author ${a.attemptKey} shared path ${q} overlaps its paths`);
   }
   for (let i = 0; i < list.length; i++) {
     for (const b of list.slice(i + 1)) {
@@ -602,6 +667,8 @@ function authorsDisjoint(s) {
       if ((a.repoWide && (b.repoWide || b.paths.length)) || (b.repoWide && a.paths.length) || a.paths.some((p) => b.paths.some((q) => overlap(p, q)))) {
         throw new Hold('scope', `author scopes overlap: ${a.attemptKey} and ${b.attemptKey}`);
       }
+      const dup = a.sharedPaths.find((p) => b.sharedPaths.includes(p));
+      if (dup !== undefined) throw new Hold('scope', `shared path ${dup} is assigned to both ${a.attemptKey} and ${b.attemptKey}`);
     }
   }
 }
@@ -622,15 +689,19 @@ function expand(o) {
     const tk = o['--turn-key'];
     if (!ops.length) {
       if ((o['--paths'] || o['--repo-wide']) && s.prs.length) throw new Hold('scope', 'paths and repo-wide expand only before a PR exists');
+      const shared = checkPaths(o['--shared-paths'] ?? []);
       Object.assign(s, normalizeScope({ ...s, paths: [...s.paths, ...checkPaths(o['--paths'] ?? [])], repoWide: s.repoWide || !!o['--repo-wide'],
-        branches: [...s.branches, ...(o['--branches'] ?? [])], prs: [...s.prs, ...parsePrs(o['--prs'])], issues: [...s.issues, ...(o['--issues'] ?? [])] }));
+        branches: [...s.branches, ...(o['--branches'] ?? [])], prs: [...s.prs, ...parsePrs(o['--prs'])], issues: [...s.issues, ...(o['--issues'] ?? [])],
+        sharedPaths: [...s.sharedPaths, ...shared] }));
+      checkShared(s);
       if (s.checkoutPath) for (const p of o['--paths'] ?? []) guardAncestors(s.checkoutPath, p);
+      guardShared(ctx.repo.top, s.checkoutPath, s.baseCommit, shared);
       conflicts(c, ctx.live);
     } else if (o['--add-author-checkout']) {
       const k = need(o, '--attempt-key');
       const at = { path: checkoutFor(o['--add-author-checkout'], ctx.repo.C, '--add-author-checkout'), attemptKey: k,
         threadId: need(o, '--thread-id'), proofRunId: need(o, '--proof-run-id'), authorizedTurns: [], revokedBeforeTurn: 0,
-        branch: need(o, '--branch'), baseCommit: need(o, '--base-commit'), ...authorScope(o) };
+        branch: need(o, '--branch'), baseCommit: need(o, '--base-commit'), ...authorScope(o), sharedPaths: authorShared(o) };
       if (s.droppedAuthorAttempts.some((d) => d.attemptKey === k)) throw new Hold('author', `attempt ${k} was dropped; use a fresh attempt key`);
       const same = s.authorCheckouts.find((a) => a.attemptKey === k);
       if (same) {
@@ -650,6 +721,7 @@ function expand(o) {
       s.authorCheckouts.push(at);
       authorsDisjoint(s);
       for (const p of at.paths) guardAncestors(at.path, p);
+      guardShared(null, at.path, null, at.sharedPaths);
     } else if (o['--authorize-author-turn']) {
       const a = findAuthor(s, o['--authorize-author-turn'], tid);
       if (!nonEmpty(tk)) throw new Hold('turn', '--turn-key is required');
@@ -687,7 +759,7 @@ function expand(o) {
       const a = findAuthor(s, o['--reassign-author-scope'], tid);
       requireFlag(o, '--confirm-turn-ended', 'every affected turn has ended');
       if (o['--branch']) throw new Hold('scope', 'reassign keeps the author branch; a new branch needs a new author checkout');
-      const scope = authorScope(o);
+      const scope = { ...authorScope(o), sharedPaths: authorShared(o) };
       const affected = [a];
       if (o['--from-attempt-key']) {
         if (o['--from-attempt-key'] === a.attemptKey) throw new Hold('scope', '--from-attempt-key must differ from the receiving attempt');
@@ -709,6 +781,7 @@ function expand(o) {
       Object.assign(a, scope);
       authorsDisjoint(s);
       for (const p of a.paths) guardAncestors(a.path, p);
+      guardShared(null, a.path, null, a.sharedPaths);
     }
     ctx.write(c);
     return { action: ops[0]?.slice(2) ?? 'scope', claimId: c.claimId, generation: c.generation };
@@ -784,9 +857,14 @@ function writerCheck(o, ctx, c, terms) {
   }
   terms.push({ id: 'git', status: 'pass', evidence: o['--pre-switch'] ? 'clean linked worktree at proof-head' : `${a.branch} at ${head}` });
   for (const p of paths) {
-    if (!within(p, a)) throw new Hold('scope', `${p} is outside author ${k} scope`);
+    const inScope = within(p, a);
+    const shared = !inScope && a.sharedPaths.includes(p);
+    if (!inScope && !shared) throw new Hold('scope', `${p} is outside author ${k} scope`);
+    if (shared && mode !== 'content') throw new Hold('write-mode', `${p} is an author shared file; only content writes, never ${mode}`);
     guardAncestors(wc, p);
     const leaf = `${wc}/${p}`;
+    const kind = shared ? lkind(leaf) : null;
+    if (kind === 'dir' || kind === 'symlink') throw new Hold('paths', `${p}: shared path is a ${kind} on disk, not a file`);
     const gitlink = treeModes(wc, 'HEAD', [p]).get(p) === '160000' || !!lkind(`${leaf}/.git`);
     if (mode === 'gitlink-entry') {
       if (!gitlink) throw new Hold('paths', `${p} is not a gitlink entry`);
@@ -848,10 +926,40 @@ function preAcceptReceipt(o) {
     : r.basis === 'first-run-handback' ? nonEmpty(r.evidence) && nonEmpty(r.handbackItemId) && nonEmpty(r.firstRunId) : false;
   if (!ok) throw new Hold('receipt', `pre-accept receipt basis ${JSON.stringify(r.basis)} lacks independent proof`);
 }
+// Narrowing never widens: new paths lie inside the prior paths or repo-wide scope and never promote a prior shared file
+// (exclusivity increases go through expand); new shared files lie inside the prior scope and outside the new paths.
+// Returns true for an identical replay.
+function narrowScope(o, ctx, c) {
+  const s = c.scopeRef;
+  if (c.transfer) throw new Hold('transfer-pending', 'a claim transfer is pending');
+  if ((o['--paths'] === undefined) === !o['--empty-scope']) throw new Hold('scope', 'pass exactly one of --paths or --empty-scope with --narrow');
+  const paths = checkPaths(o['--paths'] ?? []);
+  const shared = checkPaths(o['--shared-paths'] ?? []);
+  if (!s.repoWide && canon(paths) === canon(s.paths) && canon(shared) === canon(s.sharedPaths)) return true;
+  for (const p of paths) {
+    const q = s.sharedPaths.find((x) => overlap(p, x));
+    if (q !== undefined) throw new Hold('scope', `no-promotion: shared file ${q} never becomes exclusive through --narrow; use expand`);
+    if (!within(p, s)) throw new Hold('scope', `narrow cannot widen: ${p} is outside the prior scope`);
+  }
+  for (const p of shared) {
+    if (!within(p, s) && !s.sharedPaths.includes(p)) throw new Hold('scope', `narrow cannot widen: shared path ${p} is outside the prior scope`);
+    const q = paths.find((x) => overlap(p, x));
+    if (q !== undefined) throw new Hold('scope', `shared path ${p} overlaps narrowed path ${q}`);
+  }
+  guardShared(ctx.repo.top, s.checkoutPath, s.baseCommit, shared);
+  Object.assign(s, { repoWide: false, paths, sharedPaths: shared });
+  authorsDisjoint(s);
+  conflicts(c, ctx.live);
+  return false;
+}
 function release(o) {
   return claimContext(o, true, (ctx) => {
     const stale = o['--stale'];
     const whole = o['--full'] || o['--pre-accept'] || stale;
+    const picks = ['--drop-pr', '--drop-branch', '--drop-author-checkout', '--narrow'].filter((f) => o[f]);
+    if (picks.length + (whole ? 1 : 0) > 1) throw new Hold('guard', 'pass one release operation');
+    const scoped = ['--paths', '--empty-scope', '--shared-paths'].filter((f) => o[f] !== undefined);
+    if (scoped.length && !o['--narrow']) throw new Hold('guard', `${scoped.join(', ')} only apply with --narrow`);
     if (whole) {
       let id, gen;
       if (stale) {
@@ -910,10 +1018,12 @@ function release(o) {
       if (reason === 'pre-pr-failed') preprReceipt(o, active);
       s.authorCheckouts = s.authorCheckouts.filter((a) => a !== active);
       s.droppedAuthorAttempts.push(aky);
+    } else if (o['--narrow']) {
+      if (narrowScope(o, ctx, c)) return { action: 'replay', claimId: c.claimId, generation: c.generation };
     } else throw new Hold('guard', 'pass one release operation');
     if (!hasSelector(s)) throw new Hold('scope', 'partial release would leave no selector; use --full');
     ctx.write(c);
-    return { action: 'partial', claimId: c.claimId, generation: c.generation };
+    return { action: o['--narrow'] ? 'narrow' : 'partial', claimId: c.claimId, generation: c.generation };
   });
 }
 
