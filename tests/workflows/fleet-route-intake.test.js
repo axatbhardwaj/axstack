@@ -441,3 +441,21 @@ test('bindIntakePlan returns the origin environment and stream intake alongside 
     intake: { purpose: 'stream-placement', coordinatorThreadId: 'origin-thread', streamKey: 'stream-a' },
     fleetBinding: { configDigest: input.configDigest, destinationSnapshotId: 'snapshot-worker-a' } });
 });
+
+test.each([
+  ['host-excluded', 'personal-a', (f) => { f.input.exclusions.hosts['personal-a'] = 'busy'; }],
+  ['route-excluded', 'personal-a', (f) => { f.input.exclusions.routes['route-personal-a'] = 'busy'; }],
+  ['offline', 'personal-a', (f) => { f.input.routeFacts.find((r) => r.routeId === 'route-personal-a').reachable = false; }],
+  ['host-excluded (here)', 'here', (f) => { f.input.exclusions.hosts['personal-a'] = 'busy'; }],
+])('a named local rotation whose host is %s holds, never stays', (_, named, change) => {
+  const f = streamFixture(ROTATE_KEY, { namedHost: named, existingHost: named }); change(f);
+  const r = run(f); expect(r.status, r.error).toBe(2);
+  expect(r.report.disposition).toBe('hold');
+  expect(r.report).not.toHaveProperty('launch');
+});
+
+test('an eligible named local rotation (here) stays for the local launch path', () => {
+  const f = streamFixture(ROTATE_KEY, { namedHost: 'here', existingHost: 'here' });
+  const r = run(f); expect(r.status, r.error).toBe(0);
+  expect(r.report).toMatchObject({ purpose: 'stream-placement', disposition: 'stay', reason: 'named-local' });
+});
