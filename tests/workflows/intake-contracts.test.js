@@ -1,6 +1,6 @@
 import { test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { checkRule, sentences } from './prose-contract.js';
+import { checkRule, prohibits, requires, sentences } from './prose-contract.js';
 
 const denied = /\b(?:no|not|never|skip|avoid\w*|optional|may)\b/i;
 
@@ -19,6 +19,12 @@ const rules = [
     'The driver must write support per launching host and provider from the named-host pilot outcome.'],
   ['clone', [/must/i, /clone/i, /through T3/i, /missing/i, /failed clone/i, /ineligible/i],
     'The driver must clone a missing repo through T3 and a failed clone makes the host ineligible.'],
+  ['project create', [/must/i, /existing,? unregistered destination checkout/i, /fully paginated t3_project_list/i,
+    /t3_project_create/, /explicit workspaceRoot/i, /verified git origin/i, /directory creation disabled/i],
+  'For an existing, unregistered destination checkout, after a fully paginated t3_project_list the driver must call t3_project_create with an explicit workspaceRoot, a verified git origin and directory creation disabled.'],
+  ['project readback', [/must/i, /re-?reads?/i, /paginated t3_project_list/i, /t3_project_read/, /reuses?/i,
+    /exact matching project/i, /concurrent create/i, /lost reply/i],
+  'The driver must then re-read the paginated t3_project_list and t3_project_read, and must reuse the exact matching project after a concurrent create or a lost reply.'],
   ['acceptance only', [/must/i, /first run/i, /only/i, /acceptance/i, /AXSTACK-ACCEPT/i, /AXSTACK-HANDBACK/i],
     'The destination first run must check only acceptance and end with exactly AXSTACK-ACCEPT or AXSTACK-HANDBACK <reason>.'],
   ['origin ownership', [/must/i, /origin/i, /owns/i, /until/i, /accept/i],
@@ -115,4 +121,27 @@ test('runtime requires standing-grant support recorded per launching host and pr
     [[/support (?:is )?recorded/i, 'support is not recorded'],
       [/(?:per|each|every) launching host/i, 'any destination host'],
       [/and provider/i, 'regardless of provider']], concepts);
+});
+
+// DOC-2: Coordinator stream placement reuses ordinary remote routes and never reopens C3b.
+const schema = () => source('fleet-route-schema.md');
+test('fleet-route-schema.md: stream placement routes a Driver only over ordinary remote routes', () => {
+  const concepts = [/stream-placement/, /request\.role:? "?driver/i, /ordinary remote routes?/i, /remote-author-coordinator/];
+  checkRule(schema(), (t) => prohibits(t, /never/i, ...concepts),
+    'A stream-placement plan sends request.role "driver" over an ordinary remote route and never over remote-author-coordinator.',
+    [[/never/i, 'also'], [/ordinary remote routes?/i, 'any route']], concepts);
+});
+
+test('fleet-route-schema.md: a rotation placement holds unless the named host is the existing host', () => {
+  const concepts = [/rotate:/, /namedHost/, /intake\.existingHost/, /holds?/i, /(?:unknown|excluded|ineligible)/i];
+  checkRule(schema(), (t) => prohibits(t, /never stays?/i, ...concepts),
+    'A rotate: key requires namedHost equal to intake.existingHost and holds, never stays, when namedHost is unknown, excluded or ineligible.',
+    [[/never stays?/i, 'or stays'], [/holds?/i, 'launches']], concepts);
+});
+
+test('fleet-route-schema.md: a same-host stream placement stays and launches locally without --recommendation', () => {
+  const concepts = [/stream:/, /selected-local/, /disposition:? "?stay/i, /local launch/i, /without --recommendation/];
+  checkRule(schema(), (t) => requires(t, ...concepts),
+    'When stream: placement selects the origin it is selected-local with disposition stay, and the Coordinator uses the local launch without --recommendation.',
+    [[/without --recommendation/, 'with --recommendation']], concepts);
 });
