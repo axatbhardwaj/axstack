@@ -11,6 +11,14 @@ const peer = () => review().split('## Peer mode (colleague PR)')[1].split('## Au
 const positive = (source, concepts, rewording, direction, inversion) =>
   checkRule(source.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1'), (text) => requires(text, ...concepts), rewording,
     [[direction, inversion]], concepts);
+// Exact preset-to-seat association; the preset swap is an explicit negative control.
+const neonInMixed = /axstack-reviewer-peer-neon`? in `?mixed/i;
+const primaryInSingle = /axstack-reviewer-primary`? in single-provider/i;
+const presetSwap = [/axstack-reviewer-peer-neon`? in `?mixed`?(?:,| or) `?axstack-reviewer-primary`? in single-provider/i,
+  'axstack-reviewer-primary in mixed or axstack-reviewer-peer-neon in single-provider'];
+const seated = (source, concepts, rewording, inversions) =>
+  checkRule(source.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1'), (text) => requires(text, ...concepts), rewording,
+    inversions, concepts);
 const negative = (source, prohibition, concepts, rewording, inversion) =>
   checkRule(source.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1'), (text) => prohibits(text, prohibition, ...concepts), rewording,
     [[prohibition, inversion]], concepts);
@@ -60,13 +68,12 @@ test('B3 peers receive a binding verdict without merge authority', () => {
 });
 
 test('B4 first review is broad and follow-ups stay bounded', () => {
-  positive(peer(), [/first review/i, /axstack-reviewer-peer-neon/i, /mixed/i, /axstack-reviewer-primary/i,
-    /single-provider/i, /axstack-reviewer-peer(?!-neon)/i, /full diff/i, /all six angles/i],
-  'First review dispatches axstack-reviewer-peer-neon in mixed or axstack-reviewer-primary in single-provider presets, plus axstack-reviewer-peer, on the full diff and all six angles.',
-  /full diff/i, 'delta only');
-  positive(peer(), [/follow-up/i, /one reviewer/i, /axstack-reviewer-peer-neon/i, /mixed/i, /axstack-reviewer-primary/i, /single-provider/i],
+  seated(peer(), [/first review/i, neonInMixed, primaryInSingle, /axstack-reviewer-peer(?!-neon)/i, /full diff/i, /all six angles/i],
+    'First review dispatches axstack-reviewer-peer-neon in mixed or axstack-reviewer-primary in single-provider presets, plus axstack-reviewer-peer, on the full diff and all six angles.',
+    [[/full diff/i, 'delta only'], presetSwap]);
+  seated(peer(), [/follow-up/i, /one reviewer/i, neonInMixed, primaryInSingle],
     'Follow-up uses one reviewer: axstack-reviewer-peer-neon in mixed or axstack-reviewer-primary in single-provider presets.',
-    /axstack-reviewer-peer-neon/i, 'axstack-reviewer-secondary');
+    [[/axstack-reviewer-peer-neon/i, 'axstack-reviewer-secondary'], presetSwap]);
   negative(peer(), /never/i, [/peer/i, /diligence/i], 'Never dispatch diligence in peer mode.', 'Always');
   positive(peer(), [/follow-up/i, /one reviewer/i, /prior blockers?/i, /fixed or open/i, /author.*replies/i, /PR comments/i, /only the delta/i, /last reviewed head/i],
     'Follow-up uses one reviewer to mark prior blockers fixed or open, read author replies and PR comments, and inspect only the delta since the last reviewed head.',
@@ -78,6 +85,15 @@ test('B4 first review is broad and follow-ups stay bounded', () => {
   positive(peer(), [/closed point/i, /fixed or accepted/i, /stays closed unless/i, /same defect reproduces/i, /new head/i],
     'A closed point, fixed or accepted, stays closed unless the same defect reproduces at the new head.',
     /stays closed unless/i, 'reopens even without proof that');
+});
+
+test('B4 resumed runs keep the recorded peer pair from an older mixed snapshot', () => {
+  const concepts = [/resumed mixed run/i, /recorded snapshot/i, /lacks `?axstack-reviewer-peer-neon/i,
+    /keeps its recorded/i, /axstack-reviewer-primary/i, /axstack-reviewer-peer(?!-neon)/i, /without re-resolving/i];
+  seated(peer(), concepts,
+    'A resumed mixed run whose recorded snapshot lacks axstack-reviewer-peer-neon keeps its recorded axstack-reviewer-primary and axstack-reviewer-peer pair without re-resolving.',
+    [[/keeps its recorded/i, 'replaces its recorded'], [/without re-resolving/i, 'after re-resolving'], [/lacks/i, 'contains'],
+      [/keeps its recorded `?axstack-reviewer-primary/i, 'keeps its recorded axstack-reviewer-peer-neon']]);
 });
 
 test('B5 author replies require an evidenced decision by the reviewer', () => {
