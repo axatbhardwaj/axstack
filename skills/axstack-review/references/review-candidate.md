@@ -30,10 +30,10 @@ This section applies to peer and authored PR modes.
    Authored reviewers must `cd` into their own worktree and verify its resolved path differs from the driver's before inspecting the pinned revision.
    Authored reviewers must check out and verify the exact candidate SHA and pinned base inside that worktree.
    Preserve private evidence before removal.
-   - **Peer:** first review requires exactly two independent final reviewers,
-     `axstack-reviewer-primary` and `axstack-reviewer-peer` from the routing snapshot.
+   - **Peer:** first review requires exactly two independent final reviewers from the routing snapshot:
+     `axstack-reviewer-peer-neon` in `mixed` or `axstack-reviewer-primary` in single-provider presets, plus `axstack-reviewer-peer`.
      Send both the identical six-angle brief, with no first-pass cross-read or children.
-     The mixed peer pair is cross-provider (Sol high + Opus medium), with independence
+     The mixed peer pair is cross-family (Neon medium + Opus medium), with independence
      still from separate sessions, the identical brief and an isolated first pass.
      Follow-up instead uses the one reviewer and bounded brief in [Peer mode](../SKILL.md#peer-mode-colleague-pr).
      Peer verifiers use fresh other-role sessions with the same checkout isolation.
