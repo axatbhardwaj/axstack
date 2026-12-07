@@ -214,13 +214,14 @@ function store() {
     state: `${dir}/msg-state.json`, pm: `${dir}/progress.md` };
 }
 const digest = (path) => sha(readFileSync(path));
-function adv(s, event, { init = false, expected } = {}) {
+const actorArgs = (actor) => (actor ? ['--actor-thread-id', actor] : []);
+function adv(s, event, { init = false, expected, actor } = {}) {
   const cas = init ? ['--init'] : ['--expected-sha256', expected ?? digest(s.state)];
-  return run('advance', ...s.rt, ...cas, '--event', JSON.stringify(event));
+  return run('advance', ...s.rt, ...cas, ...actorArgs(actor), '--event', JSON.stringify(event));
 }
-function led(s, event, { init = false, expected } = {}) {
+function led(s, event, { init = false, expected, actor } = {}) {
   const cas = init ? ['--init'] : ['--expected-sha256', expected ?? digest(s.pm)];
-  return run('ledger-apply', ...s.rt, ...cas, ...(event ? ['--event', JSON.stringify(event)] : []));
+  return run('ledger-apply', ...s.rt, ...cas, ...actorArgs(actor), ...(event ? ['--event', JSON.stringify(event)] : []));
 }
 const readState = (s) => JSON.parse(readFileSync(s.state, 'utf8'));
 const effectEvent = (s, eventId) => {
@@ -244,10 +245,10 @@ function boot() {
   expect(led(s, null, { init: true }).code).toBe(0);
   return s;
 }
-function applyAndAck(s, eventId) {
-  const l = led(s, effectEvent(s, eventId));
+function applyAndAck(s, eventId, actor) {
+  const l = led(s, effectEvent(s, eventId), { actor });
   expect(l.code, JSON.stringify(l.out) + l.err).toBe(0);
-  const a = adv(s, { type: 'ack', eventId });
+  const a = adv(s, { type: 'ack', eventId }, { actor });
   expect(a.code, JSON.stringify(a.out) + a.err).toBe(0);
 }
 
@@ -262,7 +263,7 @@ test('ledger-apply --init on an empty --state-root writes the pinned ledger skel
   for (const dir of [`${s.root}/axstack`, `${s.root}/axstack/coordinator-runs`, s.dir]) {
     expect(Bun.spawnSync(['stat', '-c', '%a', dir]).stdout.toString().trim()).toBe('700');
   }
-  expect(readdirSync(s.dir).sort()).toEqual(['progress.md', 'progress.md.lock']);
+  expect(readdirSync(s.dir).sort()).toEqual(['progress.md', 'progress.md.lock', 'streams.json.lock']);
   // Exists => hold, keeping rows.
   expect(led(s, null, { init: true }).code).toBe(2);
   expect(readFileSync(s.pm, 'utf8')).toBe(text);
@@ -1584,4 +1585,179 @@ test('R3: an explicit policy null without policySeq reads as absent and the next
   const r = adv(s, { type: 'sent', id: 'crd-1:alpha:1' });
   expect(r.code, JSON.stringify(r.out)).toBe(0);
   expect(Object.keys(readState(s))).toEqual(Object.keys(V097_STATE));
+});
+
+// ---- B2: Coordinator streams.json, locked all-writer fence and stream-health ------------------
+const OWNER = 'crd-1';
+const streamsPath = (s) => `${s.dir}/streams.json`;
+function sapply(s, actor, event, { init = false, expected } = {}) {
+  const cas = init ? ['--init'] : ['--expected-sha256', expected ?? digest(streamsPath(s))];
+  return run('streams-apply', ...s.rt, ...cas, '--actor-thread-id', actor, '--event', JSON.stringify(event));
+}
+const readStreams = (s) => JSON.parse(readFileSync(streamsPath(s), 'utf8'));
+const ok = (r) => expect(r.code, JSON.stringify(r.out) + r.err).toBe(0);
+const heldAs = (r, id) => {
+  expect(r.code, JSON.stringify(r.out) + r.err).toBe(2);
+  expect(r.out.terms.at(-1).id, JSON.stringify(r.out)).toBe(id);
+};
+const entry = (over = {}) => ({ specRef: 'docs/specs/alpha.md@4e91bcd4',
+  grant: { kind: 'standing', citation: 'user grant 2026-12-07', backlog: 'wallet-track' }, driverThreadId: D1,
+  environmentId: 'env-a', projectId: 'proj-a', host: 'iobox', repositoryId: 'Acme/Widget', workspaceStrategy: 'worktree',
+  checkoutPath: '/w/alpha', authorCheckoutPaths: [], repoWide: false, paths: ['src/alpha'], sharedPaths: [], branches: ['feat/alpha'],
+  prs: [], issues: [], baseRef: 'main', stackedOn: null, claim: { claimId: 'claim-alpha', generation: 1, state: 'active' },
+  wakeScheduleId: null, intake: 'open', status: 'running', ...over });
+const upsert = (streamKey, over = {}, extra = {}) => ({ type: 'upsert', streamKey, entry: entry(over), ...extra });
+function coord(event = { type: 'init', environmentId: ENV }) {
+  const s = store();
+  ok(sapply(s, OWNER, event, { init: true }));
+  return s;
+}
+function lockHolder(s, lock) {
+  const holder = `${tmp}/holder-${++storeN}.js`;
+  writeFileSync(holder, `import { walkAt, klock } from ${JSON.stringify(`${scripts}/fs-lock.js`)};
+const dfd = walkAt(process.argv[2], ['axstack', 'coordinator-runs', 'crd-1'], true);
+klock(dfd, ${JSON.stringify(lock)}, () => { console.log('locked'); Bun.sleepSync(60000); });`);
+  const child = Bun.spawn([process.execPath, '--no-env-file', holder, s.root], { cwd: tmp, stdout: 'pipe' });
+  return { child, ready: child.stdout.getReader().read() };
+}
+
+test('B2 help discloses streams-apply, stream-health, the actor fence, lock order and every event', () => {
+  const r = run('--help');
+  expect(r.code).toBe(0);
+  for (const word of ['streams-apply', 'stream-health', '--actor-thread-id', 'streams.json', 'streams.json.lock',
+    'streams.json.lock before', 'peer-retired', '--role', '--thread-read', '--pr-rounds', '--stream-status', 'init', 'upsert',
+    'migration-complete', 'close-intake', 'prepare-rotation', 'cancel-driver-rotation', 'rotate-driver', 'remove', 'policy',
+    'rotate-offer', 'rotate-accept', 'rotate-cancel', 'importLegacy', 'settlementReceipt', 'runCount', 'itemCount']) {
+    expect(r.out, word).toContain(word);
+  }
+  expect(run('streams-apply', '--help').code).toBe(0);
+  expect(run('stream-health', '--help').code).toBe(0);
+});
+
+test('STR-1: --init in coordinator-runs mode writes owner, empty streams and derives migrationComplete', () => {
+  const s = coord();
+  const doc = readStreams(s);
+  expect(doc).toEqual({ version: 1, owner: { threadId: OWNER, environmentId: ENV }, ownerHistory: [], pendingRotation: null,
+    migrationComplete: true, streams: {}, retiredStreams: [] });
+  expect(readdirSync(s.dir).sort()).toEqual(['streams.json', 'streams.json.lock']);
+  // Exists => hold; stale digest => hold; both leave bytes unchanged.
+  const before = readFileSync(streamsPath(s), 'utf8');
+  heldAs(sapply(s, OWNER, { type: 'init', environmentId: ENV }, { init: true }), 'digest');
+  heldAs(sapply(s, OWNER, upsert('alpha'), { expected: '0'.repeat(64) }), 'digest');
+  expect(readFileSync(streamsPath(s), 'utf8')).toBe(before);
+  // Only {type:"init",environmentId,policy?} initializes.
+  for (const bad of [{ type: 'init' }, { type: 'upsert', environmentId: ENV }, { type: 'init', environmentId: ENV, extra: 1 },
+    { type: 'init', environmentId: ENV, policy: { mergeMethod: 'rebase' } }]) {
+    heldAs(sapply(store(), OWNER, bad, { init: true }), 'event');
+  }
+  const withPolicy = coord({ type: 'init', environmentId: ENV, policy: POLICY });
+  expect(readStreams(withPolicy).policy).toEqual(POLICY);
+  // An explicit null policy is absent on disk, matching msg-state.json.
+  expect(Object.keys(readStreams(coord({ type: 'init', environmentId: ENV, policy: null })))).not.toContain('policy');
+});
+
+test('STR-1: --init derives migrationComplete false after a crash between advance and ledger-apply', () => {
+  const s = boot();
+  ok(adv(s, inbound('milestone', 1)));
+  // Crash: the effect is stamped in msg-state.json but never projected into progress.md.
+  ok(sapply(s, OWNER, { type: 'init', environmentId: ENV }, { init: true }));
+  expect(readStreams(s).migrationComplete).toBe(false);
+  // A projected but unsettled ledger row also keeps migration open.
+  const t = boot();
+  ok(adv(t, local('a1', { state: 'active' })));
+  applyAndAck(t, 'crd-1:a1');
+  ok(sapply(t, OWNER, { type: 'init', environmentId: ENV }, { init: true }));
+  expect(readStreams(t).migrationComplete).toBe(false);
+  // Only settled rows and no pending effects complete it.
+  const u = boot();
+  ok(adv(u, local('a1', { state: 'settled' })));
+  applyAndAck(u, 'crd-1:a1');
+  ok(sapply(u, OWNER, { type: 'init', environmentId: ENV }, { init: true }));
+  expect(readStreams(u).migrationComplete).toBe(true);
+});
+
+test('STR-1: --init in repo runs/ mode reads the run progress.md and msg-state.json', () => {
+  const repo = `${tmp}/repo-${++storeN}`;
+  mkdirSync(repo);
+  Bun.spawnSync(['git', '-C', repo, 'init', '-qb', 'main'], { env: scrubbed });
+  const runDir = `${repo}/.git/axstack/runs/20261207-coord`;
+  const s = { dir: runDir, rt: ['--repo-root', repo, '--run-dir', '20261207-coord'], state: `${runDir}/msg-state.json`, pm: `${runDir}/progress.md` };
+  ok(adv(s, peer(), { init: true }));
+  ok(led(s, null, { init: true }));
+  ok(adv(s, local('a1', { state: 'blocked' })));
+  applyAndAck(s, 'crd-1:a1');
+  ok(sapply(s, OWNER, { type: 'init', environmentId: ENV }, { init: true }));
+  expect(readStreams(s).migrationComplete).toBe(false);
+  expect(readdirSync(runDir)).toContain('streams.json');
+  const fresh = `${repo}/.git/axstack/runs/20261207-fresh`;
+  ok(sapply({ dir: fresh, rt: ['--repo-root', repo, '--run-dir', '20261207-fresh'] }, OWNER, { type: 'init', environmentId: ENV }, { init: true }));
+  expect(JSON.parse(readFileSync(`${fresh}/streams.json`, 'utf8')).migrationComplete).toBe(true);
+});
+
+test('STR-3: once streams.json exists, advance and ledger-apply need the owner actor; a Driver RT stays optional', () => {
+  const s = coord();
+  heldAs(adv(s, peer(), { init: true }), 'actor');
+  heldAs(adv(s, peer(), { init: true, actor: 'crd-9' }), 'actor');
+  expect(existsSync(s.state)).toBe(false);
+  ok(adv(s, peer(), { init: true, actor: OWNER }));
+  heldAs(led(s, null, { init: true }), 'actor');
+  ok(led(s, null, { init: true, actor: OWNER }));
+  // Without streams.json the actor flag is optional and the fence term is n/a.
+  const d = store();
+  const r = adv(d, peer(), { init: true, actor: 'driver-1' });
+  ok(r);
+  expect(term(r.out, 'streams')).toBe('n/a');
+  ok(adv(d, peer('driver-2', 'beta')));
+  expect(run('advance', ...d.rt, '--expected-sha256', digest(d.state), '--actor-thread-id', '', '--event', '{}').code).toBe(1);
+});
+
+test('STR-3: a corrupt streams.json holds every writer and never bypasses the fence', () => {
+  const s = coord();
+  ok(adv(s, peer(), { init: true, actor: OWNER }));
+  const state = readFileSync(s.state, 'utf8');
+  for (const bad of ['{', '[]', JSON.stringify({ ...readStreams(s), owner: { threadId: { toString: null } } }),
+    JSON.stringify({ ...readStreams(s), extra: true }), JSON.stringify({ ...readStreams(s), version: 2 })]) {
+    writeFileSync(streamsPath(s), bad);
+    heldAs(adv(s, peer('driver-2', 'beta'), { actor: OWNER }), 'streams');
+    heldAs(adv(s, peer('driver-2', 'beta')), 'streams');
+    heldAs(sapply(s, OWNER, upsert('alpha')), 'streams');
+    expect(readFileSync(s.state, 'utf8')).toBe(state);
+  }
+});
+
+test('STR-3: advance acquires streams.json.lock before testing for streams.json, then <target>.lock', async () => {
+  const s = store();
+  const { child, ready } = lockHolder(s, 'streams.json.lock');
+  expect(new TextDecoder().decode((await ready).value)).toContain('locked');
+  // streams.json is absent, yet both writers wait on its lock rather than racing a concurrent --init.
+  const busy = adv(s, peer(), { init: true });
+  expect(busy.code).toBe(2);
+  expect(JSON.stringify(busy.out)).toContain('streams.json.lock busy');
+  expect(JSON.stringify(led(s, null, { init: true }).out)).toContain('streams.json.lock busy');
+  expect(JSON.stringify(sapply(s, OWNER, { type: 'init', environmentId: ENV }, { init: true }).out)).toContain('streams.json.lock busy');
+  expect(existsSync(s.state) || existsSync(s.pm) || existsSync(streamsPath(s))).toBe(false);
+  child.kill('SIGKILL');
+  await child.exited;
+  // streams-apply takes only streams.json.lock, so a held target lock never blocks it.
+  const t = store();
+  const target = lockHolder(t, 'msg-state.json.lock');
+  await target.ready;
+  ok(sapply(t, OWNER, { type: 'init', environmentId: ENV }, { init: true }));
+  target.child.kill('SIGKILL');
+  await target.child.exited;
+});
+
+test('STR-3: racing advance --init and streams-apply --init serialize under streams.json.lock', async () => {
+  for (let i = 0; i < 4; i++) {
+    const s = store();
+    const [a, c] = await Promise.all([
+      runAsync('advance', ...s.rt, '--init', '--event', JSON.stringify(peer())),
+      runAsync('streams-apply', ...s.rt, '--init', '--actor-thread-id', OWNER, '--event', JSON.stringify({ type: 'init', environmentId: ENV }))]);
+    expect([a, c].every((code) => code === 0 || code === 2)).toBe(true);
+    // Whichever wrote first, the next actor-less advance is fenced exactly when streams.json exists.
+    if (existsSync(s.state)) {
+      const next = adv(s, peer('driver-2', 'beta'));
+      expect(next.code).toBe(existsSync(streamsPath(s)) ? 2 : 0);
+    }
+  }
 });
