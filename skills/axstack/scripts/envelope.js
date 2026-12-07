@@ -214,11 +214,13 @@ function checkMessage({ message, messageId, native, self, peers, seen, sent }) {
   if (!item || sender == null) add('sender-match', 'unknown', 'native senderThreadId absent; text is never parsed for sender');
   else add('sender-match', sender === e.from.threadId ? 'pass' : 'fail', `native senderThreadId ${sender} vs from.threadId ${e.from.threadId}`);
 
-  const direction = `${e.from.tier}->${self?.tier}`;
+  // self.tier is checked before any string coercion; a non-0/1 value never forms a direction.
+  const selfTier = self?.tier === 0 || self?.tier === 1 ? self.tier : null;
+  const direction = `${e.from.tier}->${selfTier ?? '?'}`;
   if (!native?.thread || !self) add('recipient-match', 'unknown', 'native thread or --self absent');
   else {
     const bad = [];
-    if (self.tier !== 0 && self.tier !== 1) bad.push('self.tier must be the number 0 or 1');
+    if (selfTier === null) bad.push('self.tier must be the number 0 or 1');
     if (native.thread.threadId !== self.threadId) bad.push('native thread is not self');
     if (item && item.sourceThreadId != null && item.sourceThreadId !== self.threadId) bad.push('item.sourceThreadId is not self');
     if (native.environmentId != null && native.environmentId !== self.environmentId) bad.push('native environmentId differs');
@@ -354,6 +356,8 @@ function parseState(bytes) {
   try { s = JSON.parse(bytes.toString('utf8')); } catch { throw new Hold('state', 'msg-state.json is not JSON'); }
   const bad = (why) => { throw new Hold('state', `msg-state.json is malformed: ${why}`); };
   const keys = Object.keys(initialState()).sort();
+  // An explicit policy null with no policySeq means no policy applied; drop it so the next write keeps the base shape.
+  if (isObj(s) && s.policy === null && !Object.hasOwn(s, 'policySeq')) delete s.policy;
   if (!isObj(s) || JSON.stringify(Object.keys(s).filter((k) => !POLICY_STATE_KEYS.includes(k)).sort()) !== JSON.stringify(keys)) bad('top-level keys');
   if (Object.hasOwn(s, 'policy') !== Object.hasOwn(s, 'policySeq')
     || (Object.hasOwn(s, 'policy') && (!validPolicy(s.policy) || !Number.isSafeInteger(s.policySeq) || s.policySeq < 1))) bad('policy');
