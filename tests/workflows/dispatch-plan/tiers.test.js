@@ -71,9 +71,12 @@ test.each([
 test('--help documents the coordinator sentence and every caller flag', () => {
   const { output, status } = invoke(['--help']);
   expect(status).toBe(0);
-  expect(output).toContain('Remote coordinator routes remain unsupported here; --caller coordinator checks '
-    + 'Tier-0 Stream Driver launches and report-only triage. A plan grants no launch authority.');
-  expect(output).not.toContain('Coordinator routes remain unsupported here. A plan');
+  expect(output).toContain('--caller coordinator checks Tier-0 Stream Driver launches (same host, or remote only '
+    + 'through a stream-placement intake plan) and report-only triage; --kind task stays local-only. '
+    + 'A plan grants no launch authority.');
+  expect(output).not.toContain('Remote coordinator routes remain unsupported here');
+  for (const field of ['expectedOriginCoordinatorId', 'reads.fleetBinding', 'reads.launchReceipt',
+    'submittedClientRequestId', 'firstRunId']) expect(output).toContain(field);
   for (const flag of ['--caller', '--caller-project-id', '--launch-context']) expect(output).toMatch(new RegExp(`^${flag} `, 'm'));
 });
 
@@ -122,4 +125,44 @@ test.each([['omitted', []], ['driver', ['--caller', 'driver']]])('a %s caller ke
 test('a driver launch needs an intake plan, not a placement recommendation', () => {
   held(fleet()(false, ['--caller', 'driver'], 'launch'), 'tier-driver-launch');
   expect(planned(fleet()(false, [], 'launch')).modelSelection.model).toBe('gpt-6.1-sol');
+});
+
+// PLC-2: only a Coordinator Stream Driver launch may bind a stream-placement intake plan. Tier gates run
+// before any binding, so the saved plan's kind and purpose alone decide these holds.
+function placementRun(role, kind, caller, plan = { kind: 'intake-plan', purpose: 'stream-placement' }) {
+  const f = ioSetup();
+  return f.run(role, kind, [...(caller ? ['--caller', caller] : []), '--recommendation', f.save('plan', plan),
+    '--fleet-input', f.save('input', {}), '--now', String(NOW), '--config-digest', 'a'.repeat(64)]);
+}
+
+test.each([
+  ['driver', 'axstack-stream-driver', 'launch', 'tier-coordinator-only'],
+  ['omitted', 'axstack-stream-driver', 'launch', 'tier-coordinator-only'],
+  ['driver', 'axstack-author', 'launch', 'tier-stream-placement'],
+  ['omitted', 'axstack-author', 'launch', 'tier-stream-placement'],
+  ['driver', 'axstack-author', 'task', 'tier-stream-placement'],
+  ['omitted', 'axstack-research-code', 'task', 'tier-stream-placement'],
+  ['coordinator', 'axstack-research-code', 'task', 'tier-stream-placement'],
+  ['coordinator', 'axstack-author', 'launch', 'tier-coordinator-launch'],
+  ['coordinator', 'axstack-stream-driver', 'task', 'tier-launch-only'],
+])('a stream-placement plan from caller %s for %s --kind %s holds', (caller, role, kind, code) => {
+  held(placementRun(role, kind, caller === 'omitted' ? null : caller), code);
+});
+
+test.each([
+  ['an ordinary intake plan', { kind: 'intake-plan' }],
+  ['a placement recommendation', { schemaVersion: 1, selected: null }],
+  ['a stream-placement purpose on a non-intake plan', { purpose: 'stream-placement' }],
+])('a Coordinator Stream Driver launch over %s holds tier-coordinator-launch', (_, plan) => {
+  held(placementRun('axstack-stream-driver', 'launch', 'coordinator', plan), 'tier-coordinator-launch');
+});
+
+test('a Coordinator Stream Driver launch with a stream-placement plan passes the tier gate', () => {
+  const result = placementRun('axstack-stream-driver', 'launch', 'coordinator');
+  expect(result.error).not.toContain('tier-');
+});
+
+test('a coordinator fleet launch with a stream-placement plan never takes the task-only local gate', () => {
+  const result = placementRun('axstack-stream-driver-medium', 'launch', 'coordinator');
+  expect(result.error).not.toContain('tier-coordinator-local-only');
 });
