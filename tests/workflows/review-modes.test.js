@@ -1,7 +1,7 @@
 import { readSkillFile as readFileSync } from './skill-source.js';
 import { test, expect } from 'bun:test';
 
-import { checkRule, requires } from './prose-contract.js';
+import { checkRule, requires, sentences } from './prose-contract.js';
 import { deriveModelClass } from '../../src/roles.js';
 
 const root = import.meta.dir.slice(0, -'/tests/workflows'.length);
@@ -49,6 +49,17 @@ test('review modes: first peer dispatch requires the preset first seat and the p
   checkRule(peer, (text) => requires(text, ...concepts),
   'Peer mode requires exactly two reviewers: axstack-reviewer-peer-neon in mixed or axstack-reviewer-primary in single-provider presets, plus axstack-reviewer-peer.',
   [[/axstack-reviewer-peer-neon/, 'axstack-reviewer-secondary'], [/exactly two/i, 'exactly one'], swap], concepts);
+});
+
+test('review modes: corroborating teams use their own independence rules, not the Codex-plus-Claude floor', () => {
+  const routing = read('skills/axstack/references/routing.md');
+  const concepts = [/peer first-pass reviewers/i, /remain required/i, /configured independence/i, /instead of that floor/i];
+  checkRule(routing, (text) => requires(text, ...concepts),
+    'Peer first-pass reviewers and the other corroborating teams remain required under their configured independence rules instead of that floor.',
+    [[/instead of that floor/i, 'in addition to that floor'], [/configured independence/i, 'Codex and Claude']], concepts);
+  // The residual floor itself stays in force; keep its semicolon-linked hold with the minimum.
+  expect(sentences(routing.replace(/;\s*(?=otherwise\b)/gi, ', ')).some((text) => requires(text, /every other mixed fan-out/i, /at least one Codex and one Claude/i,
+    /otherwise hold/i))).toBe(true);
 });
 
 test('review modes: roster binds the peer pair to its preset', () => {
