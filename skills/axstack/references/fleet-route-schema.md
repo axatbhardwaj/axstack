@@ -117,10 +117,9 @@ bypasses `intakeSupport`. A `rotate:` key requires `namedHost` equal to
 `intake.existingHost` and holds, never stays, when `namedHost` is unknown, excluded
 or ineligible. When a `stream:` placement selects the origin, the plan returns
 `selected-local` with disposition `stay`, and the Coordinator uses the local launch
-without `--recommendation`. A `launch` plan carries `purpose: "stream-placement"`,
-title `Driver: <streamKey>`, the launch key as `clientRequestId` and an
-acceptance-only message ending in `AXSTACK-ACCEPT <streamKey> <driverThreadId>` or
-`AXSTACK-HANDBACK <reason>`; `dispatch-plan.js --help` covers its binding.
+without `--recommendation`. A `launch` plan titles the thread `Driver: <streamKey>`, uses the launch key as
+`clientRequestId` and asks for `AXSTACK-ACCEPT <streamKey> <driverThreadId>` or
+`AXSTACK-HANDBACK <reason>`.
 
 ### Offline command
 
