@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test';
 import { mkdirSync, symlinkSync } from 'node:fs';
+import { planIntake } from '../../../skills/axstack/scripts/fleet-route-plan.js';
+import { intakeFixture, NOW } from '../fleet-route-intake-fixture.js';
 import { held, ioSetup } from './io-fixture.js';
 
 // TIR-3: Coordinator --verify of a same-host Stream Driver launch against native reads.
@@ -231,4 +233,30 @@ test.each([
 ])('items with %s hold first-response', (_, items, hasMore, state) => {
   const h = harness();
   holds(h.verify(withItems(h, items, hasMore)), 'first-response', state);
+});
+
+// PLC-1/PLC-3: same-host stream placement stays on the local launch path (no --recommendation).
+test('a local launch context may carry an optional origin Coordinator', () => {
+  const h = harness();
+  matched(h.verify(h.reads, { ...h.lc, expectedOriginCoordinatorId: 'coord-1' }));
+  const result = h.verify(h.reads, { ...h.lc, expectedOriginCoordinatorId: '' });
+  expect(result.status, `${result.error}${result.output}`).toBe(1);
+  expect(result.output).toBe('');
+});
+
+function stayPlan(launchKey, named) {
+  const f = intakeFixture();
+  Object.assign(f.input.intake, { purpose: 'stream-placement', coordinatorThreadId: 'origin-thread', streamKey: 'stream-a',
+    launchKey, namedHost: named, ...(launchKey.startsWith('rotate:') ? { existingHost: named } : {}) });
+  return planIntake(f.bind(), NOW);
+}
+
+test.each([
+  ['named-local', 'stream:origin-thread:stream-a:g1', 'here', 'existing_worktree'],
+  ['same-host root rotation', 'rotate:origin-thread:stream-a:g1:r2', 'personal-a', 'root'],
+  ['same-host existing_worktree rotation', 'rotate:origin-thread:stream-a:g1:r2', 'personal-a', 'existing_worktree'],
+])('a %s stream placement stays and its local launch verifies', (_, launchKey, named, strategy) => {
+  expect(stayPlan(launchKey, named)).toMatchObject({ purpose: 'stream-placement', disposition: 'stay',
+    reason: 'named-local' });
+  matched(harness(strategy).verify());
 });
