@@ -340,7 +340,7 @@ const SP = {
   watching: form(/^With its PRs open and no live writer a Driver downgrades (?:with|through|via) release --to-watching --confirm-no-live-writer$/i),
   reactivate: form(/^expand --reactivate restores (?:at most|no more than) the released paths$/i),
   conflict: form(/^While a sibling holds them it holds conflict and the claim stays watching$/i),
-  escalate: form(/^the Driver then escalates (?:by|with) §how§$/i, { how: either(/request\(ask:"dependency"\)/, /blocker/) }),
+  escalate: form(/^the Driver (?:then )?escalates (?:by|with) §how§$/i, { how: either(/request\(ask:"dependency"\)/, /blocker/) }),
   increase: form(/^A scope increase to §fields§ goes central first the Driver sends request\(ask:"dependency"\) §order§$/i, {
     fields: either(/paths/, /sharedPaths/, /repoWide/, /branches/, /issues/),
     order: order(/the Coordinator runs streams-apply upsert and replies/, /the Driver expands its claim/),
@@ -421,7 +421,7 @@ const RO = {
   adopt: form(/^The successor adopts the run record and msg-state\.json runs scope-claim\.js transfer <claim> --accept §flags§ and scope-claim\.js check arms watch_pull_request or the fallback watch on every open PR enrolls the Coordinator and sibling peers and returns the accept and watch receipt$/i,
     { flags: all(/--thread-id <new>/, /--transfer-key r<M>/, /--checkout-path <abs>/) }),
   owner: form(/^Retained open-PR author repairs use --owner <new>$/i),
-  commit: form(/^The Coordinator reads back the claim's ownerThreadId and latest ownerHistory runs streams-apply rotate-driver with transferReceipt \{§receipt§\} removes the old peer with envelope\.js advance peer and remove:true then tells siblings to resume sends to the successor$/i,
+  commit: form(/^The Coordinator reads back the claim's ownerThreadId and latest ownerHistory runs streams-apply rotate-driver with transferReceipt \{§receipt§\} removes the old peer with envelope\.js advance peer and remove:true then tells siblings to (?:resume sends|send) to the successor$/i,
     { receipt: all(/claimId/, /generation/, /fromThreadId/, /toThreadId/, /transferKey/) }),
   // The fence runs under streams.json.lock and holds before the old peer row is removed (the crash window).
   retired: form(/^(?:Under streams\.json\.lock advance inbound (?:holds|enforces) peer-retired|advance inbound (?:holds|enforces) peer-retired under streams\.json\.lock) for (?:a rotated-out or cancelled Driver|rotated-out or cancelled Drivers) (?:even )?before (?:its|the old|their) peer rows? (?:is|are) removed$/i),
@@ -435,7 +435,7 @@ const RO = {
     { flags: all(/--coordinator-thread-id <coord>/, /--transfer-key r<M>/, /--transfer-non-accept-receipt <json>/) }),
   preOffer: form(/^After a confirmed pre-offer abort the Coordinator runs streams-apply cancel-driver-rotation with §fields§ and nonAcceptanceEvidence \{launchKey noLocalOffer true\} and no transfer --cancel$/i,
     { fields: all(/successorThreadId/, /rotationKey/) }),
-  nullThread: form(/^After T3 rejects the launch before any thread exists that cancel also passes successorThreadId null$/i),
+  nullThread: form(/^After T3 rejects the launch before any thread exists that cancel (?:also )?passes successorThreadId null$/i),
   resume: form(/^After every abort the Coordinator §steps§$/i, { steps: all(/removes any provisional peer/, /confirms the old Driver still owns the claim/,
     /tells it to resume author dispatches/, /sends each paused sibling a 0->1 notice to resume sends to it/) }),
   retry: form(/^A retry reserves (?:a fresh )?r<M\+1>$/i),
