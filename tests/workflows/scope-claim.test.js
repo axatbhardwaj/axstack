@@ -1334,3 +1334,65 @@ test('A1 r2 author shared files are validated at the pinned base commit and at t
   hold(exp('--reassign-author-scope', 'k2', '--thread-id', 't2', '--paths', 'src/b', '--shared-paths', 'glue', '--confirm-turn-ended'), '040000');
   expect(x.claim('c1').scopeRef.authorCheckouts.map((a) => a.attemptKey)).toEqual(['k1', 'k2']);
 });
+
+// ---- A1 r3: writer checks validate shared files at the pinned base and the committed HEAD -------
+test('A1 r3 pre-switch holds when an enrolled shared file is a 040000 directory at the pinned base', () => {
+  const x = repo();
+  mkdirSync(`${x.dir}/glue`);
+  writeFileSync(`${x.dir}/glue/f`, 'f\n');
+  git(x.dir, 'add', '.');
+  git(x.dir, 'commit', '-qm', 'glue dir');
+  const B = git(x.dir, 'rev-parse', 'HEAD');
+  rmSync(`${x.dir}/glue`, { recursive: true });
+  writeFileSync(`${x.dir}/glue`, 'g\n');
+  git(x.dir, 'add', '-A');
+  git(x.dir, 'commit', '-qm', 'glue file');
+  const P = git(x.dir, 'rev-parse', 'HEAD');
+  ok(x.anchor());
+  ok(x.acquire('c1', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--paths', 'src/a', '--shared-paths', 'glue', '--branches', 'feat/a1'));
+  const exp = (...args) => x.sc('expand', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', DRV, ...args);
+  const proof = `${tmp}/wt-${n}-proof`;
+  git(x.dir, 'worktree', 'add', '-q', '--detach', proof, P);
+  ok(exp('--add-author-checkout', proof, '--attempt-key', 'k1', '--thread-id', 't1', '--proof-run-id', 'p1', '--branch', 'feat/a1',
+    '--base-commit', P, '--paths', 'src/a', '--shared-paths', 'glue'));
+  // An enrollment recorded before pinned-base validation existed: proof HEAD P has a file, pinned base B a directory.
+  const c = x.claim('c1');
+  c.scopeRef.authorCheckouts[0].baseCommit = B;
+  writeFileSync(`${x.S}/claims/c1.json`, `${JSON.stringify(c, null, 2)}\n`);
+  ok(exp('--authorize-author-turn', 'k1', '--thread-id', 't1', '--turn-key', 'tk'));
+  ok(exp('--bind-author-run', 'k1', '--thread-id', 't1', '--turn-key', 'tk', '--run-id', 'R1'));
+  const pre = (...paths) => x.sc('check', '--claim-id', 'c1', '--generation', '1', '--owner', DRV, '--writer-checkout', proof,
+    '--expected-writer-checkout', proof, '--attempt-key', 'k1', '--thread-id', 't1', '--turn-key', 'tk', '--run-id', 'R1',
+    '--pre-switch', '--proof-head', P, '--proposed-branch', 'feat/a1', '--base-commit', B, '--paths', ...paths);
+  ok(pre('src/a/x'));
+  hold(pre('glue'), '040000');
+});
+
+test('A1 r3 writer check holds on a shared file that is a 040000 directory at HEAD with no on-disk leaf (sparse)', () => {
+  const x = repo();
+  writeFileSync(`${x.dir}/glue`, 'g\n');
+  git(x.dir, 'add', '.');
+  git(x.dir, 'commit', '-qm', 'glue file');
+  const P = git(x.dir, 'rev-parse', 'HEAD');
+  ok(x.anchor());
+  ok(x.acquire('c1', '--owner-thread-id', DRV, '--checkout-path', x.dir, '--paths', 'src/a', '--shared-paths', 'glue', '--branches', 'feat/s'));
+  const exp = (...args) => x.sc('expand', '--claim-id', 'c1', '--generation', '1', '--owner-thread-id', DRV, ...args);
+  const w = x.wt('s', 'feat/s', P);
+  ok(exp('--add-author-checkout', w, '--attempt-key', 'k', '--thread-id', 't', '--proof-run-id', 'p', '--branch', 'feat/s',
+    '--base-commit', P, '--paths', 'src/a', '--shared-paths', 'glue'));
+  ok(exp('--authorize-author-turn', 'k', '--thread-id', 't', '--turn-key', 'tk'));
+  ok(exp('--bind-author-run', 'k', '--thread-id', 't', '--turn-key', 'tk', '--run-id', 'R'));
+  rmSync(`${w}/glue`);
+  mkdirSync(`${w}/glue`);
+  writeFileSync(`${w}/glue/f`, 'f\n');
+  git(w, 'add', '-A');
+  git(w, 'commit', '-qm', 'glue becomes a directory');
+  const H = git(w, 'rev-parse', 'HEAD');
+  git(w, 'sparse-checkout', 'set', '--no-cone', '/src/');
+  expect(existsSync(`${w}/glue`)).toBe(false);
+  const wc = (...paths) => x.sc('check', '--claim-id', 'c1', '--generation', '1', '--owner', DRV, '--writer-checkout', w,
+    '--expected-writer-checkout', w, '--attempt-key', 'k', '--thread-id', 't', '--turn-key', 'tk', '--run-id', 'R',
+    '--writer-branch', 'feat/s', '--writer-head', H, '--paths', ...paths);
+  ok(wc('src/a/x'));
+  hold(wc('glue'), '040000');
+});
