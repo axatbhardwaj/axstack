@@ -13,6 +13,7 @@ Follow [OODA](../axstack/references/ooda.md) at each step.
 Usage: `/axstack-perf make the deploy step faster; target -30%`
 
 Load [Performance loop](../axstack/references/perf-loop.md).
+For CI or PR feedback speed, also load [CI speed](../axstack/references/ci-speed.md).
 
 - Route a performance regression to `axstack-debug`.
 - Route optimization discovery to `axstack-improve`.
