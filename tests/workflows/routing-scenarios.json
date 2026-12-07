@@ -50,7 +50,7 @@
     {
       "id": "mixed-peer",
       "input": { "preset": "mixed", "mode": "peer", "actualAuthor": "external author", "candidate": "SHA I", "base": "SHA J" },
-      "expected": { "reviewers": ["axstack-reviewer-primary: codex/gpt-6-sol high", "axstack-reviewer-peer: claude/claude-opus-5-5 medium"], "rules": ["identical complete briefs", "isolated first passes", "neither reviewer is author or owner", "separate-session independence"] }
+      "expected": { "reviewers": ["axstack-reviewer-peer-neon: antigravity/gemini-4-neon medium", "axstack-reviewer-peer: claude/claude-opus-5-5 medium"], "rules": ["identical complete briefs", "isolated first passes", "neither reviewer is author or owner", "separate-session independence"] }
     },
     {
       "id": "codex-peer",
@@ -69,8 +69,8 @@
     },
     {
       "id": "owner-authored-candidate",
-      "input": { "preset": "mixed", "mode": "authored", "owner": "codex/gpt-6-sol high", "actualWriter": "same owner session", "candidate": "SHA Q", "base": "SHA R" },
-      "expected": { "recordedAuthor": "owner session with codex/gpt-6-sol high provenance", "reviewers": ["axstack-reviewer-secondary: claude/claude-opus-5-5 high"], "forbidden": ["treat owner as non-author", "owner self-review"] }
+      "input": { "preset": "mixed", "mode": "authored", "owner": "claude/claude-sonnet-5-5 high", "actualWriter": "same owner session", "candidate": "SHA Q", "base": "SHA R" },
+      "expected": { "recordedAuthor": "owner session with claude/claude-sonnet-5-5 high provenance", "status": "INCOMPLETE", "action": "ask user for explicit routing", "forbidden": ["treat owner as non-author", "owner self-review", "invent a Sonnet-authored route"] }
     },
     {
       "id": "required-model-unavailable",
