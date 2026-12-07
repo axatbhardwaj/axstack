@@ -2240,3 +2240,42 @@ test('R3-G1: the claim is frozen while a Driver rotation is pending, so its laun
   // With no pending rotation the generation moves again.
   ok(sapply(s, OWNER, upsert('alpha', { claim: { claimId: 'claim-alpha', generation: 2, state: 'active' } })));
 });
+
+// ---- B2 review r3 repairs ------------------------------------------------------------------------
+test('R4-F1: prepare-rotation holds a claimless stream and leaves it unchanged', () => {
+  const s = coord();
+  ok(sapply(s, OWNER, upsert('beta', { ...BETA, claim: null })));
+  const before = readFileSync(streamsPath(s), 'utf8');
+  heldAs(sapply(s, OWNER, prepare('driver-7', 'k1', 'beta')), 'claim-missing');
+  expect(readFileSync(streamsPath(s), 'utf8')).toBe(before);
+});
+
+test('R4-F2: a pre-prepare launch key stays cancellable across owner and generation changes, and only genuine keys do', () => {
+  const cancelKey = (to, key, launchKey) => ({ ...cancelRotation(to, key, 1), nonAcceptanceEvidence: { launchKey, noLocalOffer: true } });
+  // Owner handoff between the launch (by crd-1) and its abort.
+  const s = coord();
+  ok(sapply(s, OWNER, upsert('alpha')));
+  ok(sapply(s, OWNER, { type: 'rotate-offer', toThreadId: 'crd-2', rotationKey: 'c1' }));
+  ok(sapply(s, 'crd-2', { type: 'rotate-accept', rotationKey: 'c1' }));
+  heldAs(sapply(s, 'crd-2', cancelKey('driver-5', 'k1', 'rotate:unrelated:alpha:g1:r1')), 'event');
+  ok(sapply(s, 'crd-2', cancelKey('driver-5', 'k1', `rotate:${OWNER}:alpha:g1:r1`)));
+  // The closed attempt resets the lineage: the former owner's key for the next attempt is not genuine.
+  heldAs(sapply(s, 'crd-2', { ...cancelKey('driver-6', 'k2', `rotate:${OWNER}:alpha:g1:r2`) }), 'event');
+  ok(sapply(s, 'crd-2', cancelKey('driver-6', 'k2', 'rotate:crd-2:alpha:g1:r2')));
+  // Claim generation change between launch (g1) and abort.
+  const t = coord();
+  ok(sapply(t, OWNER, upsert('alpha')));
+  ok(sapply(t, OWNER, upsert('alpha', { claim: { claimId: 'claim-alpha', generation: 2, state: 'active' } })));
+  heldAs(sapply(t, OWNER, cancelKey('driver-5', 'k1', `rotate:${OWNER}:alpha:g999:r1`)), 'event');
+  ok(sapply(t, OWNER, cancelKey('driver-5', 'k1', `rotate:${OWNER}:alpha:g1:r1`)));
+  heldAs(sapply(t, OWNER, cancelKey('driver-6', 'k2', `rotate:${OWNER}:alpha:g1:r2`)), 'event');
+  ok(sapply(t, OWNER, cancelKey('driver-6', 'k2', `rotate:${OWNER}:alpha:g2:r2`)));
+});
+
+test('R4-F3: a stream repositoryId is immutable, so a bound checkout stays fenced', () => {
+  const s = coord();
+  ok(sapply(s, OWNER, upsert('alpha')));
+  heldAs(sapply(s, OWNER, upsert('alpha', { repositoryId: 'acme/other' })), 'placement-immutable');
+  ok(sapply(s, OWNER, upsert('alpha', { repositoryId: 'github.com/ACME/widget.git' })));
+  heldAs(sapply(s, OWNER, upsert('beta', { ...BETA, checkoutPath: '/w/alpha' })), 'stream-conflict');
+});
