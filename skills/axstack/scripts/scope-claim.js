@@ -253,9 +253,14 @@ function guardCommitted(top, rev, paths) {
 }
 // Shared paths are exact files: never a 040000 dir, 120000 symlink or 160000 gitlink entry, nor a dir or symlink on disk.
 const NON_FILE = { '040000': 'dir', '120000': 'symlink', '160000': 'gitlink' };
+// Every committed ancestor must be a 040000 tree or absent: a regular file, symlink or gitlink parent makes the file
+// unusable even when a sparse checkout has nothing on disk. Ancestors are looked up separately from leaves.
 function exactFiles(dir, rev, paths, onDisk) {
+  const parents = treeModes(dir, rev, [...new Set(paths.flatMap(ancestors))]);
   const modes = treeModes(dir, rev, paths);
   for (const p of paths) {
+    const anc = ancestors(p).find((x) => parents.has(x) && parents.get(x) !== '040000');
+    if (anc !== undefined) throw new Hold('paths', `${p}: ancestor ${anc} is ${parents.get(anc)} at ${rev}, not a 040000 directory`);
     const mode = modes.get(p);
     if (mode in NON_FILE) throw new Hold('paths', `${p}: shared path is a ${mode} ${NON_FILE[mode]} entry at ${rev}, not a file`);
     const kind = onDisk ? lkind(`${dir}/${p}`) : null;
