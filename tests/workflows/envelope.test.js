@@ -1627,7 +1627,7 @@ test('B2 help discloses streams-apply, stream-health, the actor fence, lock orde
   expect(r.code).toBe(0);
   for (const word of ['streams-apply', 'stream-health', '--actor-thread-id', 'streams.json', 'streams.json.lock',
     'streams.json.lock before', 'peer-retired', '--role', '--thread-read', '--pr-rounds', '--stream-status', 'init', 'upsert',
-    'migration-complete', 'close-intake', 'prepare-rotation', 'cancel-driver-rotation', 'rotate-driver', 'remove', 'policy',
+    'migration-complete', 'close-intake', 'reserve-rotation', 'pendingLaunch', 'prepare-rotation', 'cancel-driver-rotation', 'rotate-driver', 'remove', 'policy',
     'rotate-offer', 'rotate-accept', 'rotate-cancel', 'importLegacy', 'settlementReceipt', 'runCount', 'itemCount']) {
     expect(r.out, word).toContain(word);
   }
@@ -1773,6 +1773,7 @@ const rotateDriver = (from, to, key, over = {}) => ({ type: 'rotate-driver', str
 const cancelRotation = (to, key, attempt, evidence = { transferCancelReceipt: { transferKey: key, toThreadId: to, coordinatorThreadId: OWNER } }) => ({
   type: 'cancel-driver-rotation', streamKey: 'alpha', successorThreadId: to, rotationKey: key,
   nonAcceptanceEvidence: { launchKey: `rotate:${OWNER}:alpha:g1:r${attempt}`, ...evidence } });
+const reserve = (rotationKey, streamKey = 'alpha') => ({ type: 'reserve-rotation', streamKey, rotationKey });
 
 test('STR-2/STR-3: Coordinator rotation freezes every writer until rotate-accept by the successor', () => {
   const s = coord();
@@ -1871,9 +1872,11 @@ test('STR-2: cancel-driver-rotation survives cancel, restart, replay and a fresh
   stream = readStreams(s).streams.alpha;
   expect([stream.driverThreadId, stream.rotation, stream.rotationHistory]).toEqual(['driver-6', 1,
     [{ fromThreadId: D1, toThreadId: 'driver-6', rotationKey: 'k2' }]]);
-  // Pre-prepare cancel of a failed launch: needs noLocalOffer and an unused thread and key.
+  // Pre-prepare cancel of a reserved launch that failed: needs noLocalOffer and an unused thread.
+  ok(sapply(s, OWNER, reserve('k3')));
   ok(sapply(s, OWNER, cancelRotation('driver-8', 'k3', 3, { noLocalOffer: true })));
   ok(sapply(s, OWNER, upsert('beta', BETA)));
+  ok(sapply(s, OWNER, reserve('k4')));
   heldAs(sapply(s, OWNER, cancelRotation('driver-2', 'k4', 4, { noLocalOffer: true })), 'rotation-conflict');
   heldAs(sapply(s, OWNER, cancelRotation('driver-9', 'k4', 4, {})), 'event');
 });
@@ -1901,7 +1904,7 @@ test('STR-2: upsert preserves managed rotation fields, guards immutables and set
   ok(sapply(s, OWNER, upsert('alpha')));
   ok(sapply(s, OWNER, prepare('driver-5', 'k1')));
   ok(sapply(s, OWNER, upsert('alpha', { wakeScheduleId: 'sched-1', prs: [{ pr: 12, headBranch: 'feat/alpha' }] })));
-  expect(readStreams(s).streams.alpha.pendingSuccessor).toEqual({ threadId: 'driver-5', rotationKey: 'k1' });
+  expect(readStreams(s).streams.alpha.pendingSuccessor).toEqual({ threadId: 'driver-5', rotationKey: 'k1', launchKey: `rotate:${OWNER}:alpha:g1:r1` });
   heldAs(sapply(s, OWNER, upsert('alpha', { pendingSuccessor: null })), 'event');
   heldAs(sapply(s, OWNER, upsert('alpha', { cancelledRotations: [{ threadId: 'x', rotationKey: 'y' }] })), 'event');
   heldAs(sapply(s, OWNER, upsert('alpha', SETTLED, RECEIPT)), 'rotation-pending');
@@ -2084,6 +2087,7 @@ test('STR-2: non-string and non-primitive event fields hold as terms, never cras
     { type: 'rotate-offer', toThreadId: hostile, rotationKey: 'c1' }, { type: 'rotate-accept', rotationKey: 1 }, { type: hostile }, { type: 'init', environmentId: ENV }]) {
     heldAs(sapply(s, OWNER, event), 'event');
   }
+  ok(sapply(s, OWNER, reserve('k1')));
   heldAs(sapply(s, OWNER, { ...cancelRotation('driver-5', 'k1', 1), nonAcceptanceEvidence: hostile }), 'event');
 });
 
@@ -2128,15 +2132,17 @@ test('R2-F3: Driver rotation cancels bind the launch key and receipt to the owne
     withKey('rotate:unrelated-coordinator:alpha:g1:r1', { noLocalOffer: true }), withKey(`rotate:${OWNER}:alpha:g2:r1`, { noLocalOffer: true })]) {
     heldAs(sapply(s, OWNER, event), 'event');
   }
-  expect(readStreams(s).streams.alpha.pendingSuccessor).toEqual({ threadId: 'driver-5', rotationKey: 'k1' });
+  expect(readStreams(s).streams.alpha.pendingSuccessor).toEqual({ threadId: 'driver-5', rotationKey: 'k1', launchKey: `rotate:${OWNER}:alpha:g1:r1` });
   ok(sapply(s, OWNER, withKey(`rotate:${OWNER}:alpha:g1:r1`)));
-  // The pre-prepare branch is bound the same way.
+  // The pre-prepare branch is bound the same way, to the reserved launch key.
+  ok(sapply(s, OWNER, reserve('k2')));
   heldAs(sapply(s, OWNER, cancelRotation('driver-6', 'k2', 2, { noLocalOffer: true, launchKey: 'rotate:other:alpha:g1:r2' })), 'event');
   ok(sapply(s, OWNER, cancelRotation('driver-6', 'k2', 2, { noLocalOffer: true })));
-  // A stream without a claim has no generation to bind, so its cancel holds.
+  // A stream without a claim can reserve no launch, so nothing on it can be cancelled.
   ok(sapply(s, OWNER, upsert('beta', { ...BETA, claim: null })));
+  heldAs(sapply(s, OWNER, reserve('k3', 'beta')), 'claim-missing');
   heldAs(sapply(s, OWNER, { ...cancelRotation('driver-7', 'k3', 1, { noLocalOffer: true }), streamKey: 'beta',
-    nonAcceptanceEvidence: { launchKey: `rotate:${OWNER}:beta:g1:r1`, noLocalOffer: true } }), 'event');
+    nonAcceptanceEvidence: { launchKey: `rotate:${OWNER}:beta:g1:r1`, noLocalOffer: true } }), 'rotation-conflict');
 });
 
 test('R2-F1: an importLegacy upsert admits only an unsettled legacy stream key', () => {
@@ -2198,8 +2204,8 @@ test('R2-F5: persisted Driver and owner lineage contradictions hold every writer
     'active Driver listed as retired': (d) => { d.retiredStreams.push({ streamKey: 'gone', specRef: 'x', retiredDriverThreadIds: ['driver-2'], retiredAt: 't' }); },
     'Driver is not the last rotation target': (d) => { d.streams.alpha.driverThreadId = 'driver-9'; },
     'Driver is its own rotated-out sender': (d) => { d.streams.alpha.rotationHistory = [{ fromThreadId: 'driver-6', toThreadId: 'driver-6', rotationKey: 'k2' }]; },
-    'pending successor already used in its lineage': (d) => { d.streams.alpha.pendingSuccessor = { threadId: 'driver-5', rotationKey: 'k3' }; },
-    'pending successor is another stream\'s Driver': (d) => { d.streams.alpha.pendingSuccessor = { threadId: 'driver-2', rotationKey: 'k3' }; },
+    'pending successor already used in its lineage': (d) => { d.streams.alpha.pendingSuccessor = { threadId: 'driver-5', rotationKey: 'k3', launchKey: 'rotate:crd-3:alpha:g1:r3' }; },
+    'pending successor is another stream\'s Driver': (d) => { d.streams.alpha.pendingSuccessor = { threadId: 'driver-2', rotationKey: 'k3', launchKey: 'rotate:crd-3:alpha:g1:r3' }; },
     'rotation below its history': (d) => { d.streams.alpha.rotation = 0; },
     'rotation cycle returns to a rotated-out Driver': (d) => {
       d.streams.alpha.rotationHistory.push({ fromThreadId: 'driver-6', toThreadId: D1, rotationKey: 'k9' });
@@ -2250,26 +2256,69 @@ test('R4-F1: prepare-rotation holds a claimless stream and leaves it unchanged',
   expect(readFileSync(streamsPath(s), 'utf8')).toBe(before);
 });
 
-test('R4-F2: a pre-prepare launch key stays cancellable across owner and generation changes, and only genuine keys do', () => {
-  const cancelKey = (to, key, launchKey) => ({ ...cancelRotation(to, key, 1), nonAcceptanceEvidence: { launchKey, noLocalOffer: true } });
-  // Owner handoff between the launch (by crd-1) and its abort.
+test('R5-F2: cancel needs a reserved or prepared launch and accepts only its exact recorded launch key', () => {
+  const noOffer = (to, key, launchKey) => ({ ...cancelRotation(to, key, 1), nonAcceptanceEvidence: { launchKey, noLocalOffer: true } });
   const s = coord();
   ok(sapply(s, OWNER, upsert('alpha')));
+  // Nothing reserved or prepared: even a key for the current owner and generation holds.
+  heldAs(sapply(s, OWNER, noOffer('driver-5', 'k1', `rotate:${OWNER}:alpha:g1:r1`)), 'rotation-conflict');
+  ok(sapply(s, OWNER, reserve('k1')));
+  expect(readStreams(s).streams.alpha.pendingLaunch).toEqual({ rotationKey: 'k1', launchKey: `rotate:${OWNER}:alpha:g1:r1` });
+  expect(sapply(s, OWNER, reserve('k1')).out.noop).toBe(true);
+  heldAs(sapply(s, OWNER, reserve('k2')), 'rotation-pending');
+  // While the launch is reserved, neither the owner nor the claim can drift, and the stream cannot settle.
+  heldAs(sapply(s, OWNER, { type: 'rotate-offer', toThreadId: 'crd-2', rotationKey: 'c1' }), 'rotation-pending');
+  heldAs(sapply(s, OWNER, upsert('alpha', { claim: { claimId: 'claim-alpha', generation: 2, state: 'active' } })), 'rotation-pending');
+  heldAs(sapply(s, OWNER, upsert('alpha', { claim: null })), 'rotation-pending');
+  heldAs(sapply(s, OWNER, upsert('alpha', SETTLED, RECEIPT)), 'rotation-pending');
+  heldAs(sapply(s, OWNER, noOffer('driver-5', 'k1', `rotate:${OWNER}:alpha:g2:r1`)), 'event');
+  heldAs(sapply(s, OWNER, noOffer('driver-5', 'k9', `rotate:${OWNER}:alpha:g1:r1`)), 'rotation-conflict');
+  heldAs(sapply(s, OWNER, noOffer(D1, 'k1', `rotate:${OWNER}:alpha:g1:r1`)), 'rotation-conflict');
+  ok(sapply(s, OWNER, noOffer('driver-5', 'k1', `rotate:${OWNER}:alpha:g1:r1`)));
+  expect(readStreams(s).streams.alpha.pendingLaunch).toBe(null);
+  expect(sapply(s, OWNER, noOffer('driver-5', 'k1', `rotate:${OWNER}:alpha:g1:r1`)).out.noop).toBe(true);
+  // After an owner handoff and a generation change, a prepared attempt accepts only its recorded key and successor.
   ok(sapply(s, OWNER, { type: 'rotate-offer', toThreadId: 'crd-2', rotationKey: 'c1' }));
   ok(sapply(s, 'crd-2', { type: 'rotate-accept', rotationKey: 'c1' }));
-  heldAs(sapply(s, 'crd-2', cancelKey('driver-5', 'k1', 'rotate:unrelated:alpha:g1:r1')), 'event');
-  ok(sapply(s, 'crd-2', cancelKey('driver-5', 'k1', `rotate:${OWNER}:alpha:g1:r1`)));
-  // The closed attempt resets the lineage: the former owner's key for the next attempt is not genuine.
-  heldAs(sapply(s, 'crd-2', { ...cancelKey('driver-6', 'k2', `rotate:${OWNER}:alpha:g1:r2`) }), 'event');
-  ok(sapply(s, 'crd-2', cancelKey('driver-6', 'k2', 'rotate:crd-2:alpha:g1:r2')));
-  // Claim generation change between launch (g1) and abort.
-  const t = coord();
-  ok(sapply(t, OWNER, upsert('alpha')));
-  ok(sapply(t, OWNER, upsert('alpha', { claim: { claimId: 'claim-alpha', generation: 2, state: 'active' } })));
-  heldAs(sapply(t, OWNER, cancelKey('driver-5', 'k1', `rotate:${OWNER}:alpha:g999:r1`)), 'event');
-  ok(sapply(t, OWNER, cancelKey('driver-5', 'k1', `rotate:${OWNER}:alpha:g1:r1`)));
-  heldAs(sapply(t, OWNER, cancelKey('driver-6', 'k2', `rotate:${OWNER}:alpha:g1:r2`)), 'event');
-  ok(sapply(t, OWNER, cancelKey('driver-6', 'k2', `rotate:${OWNER}:alpha:g2:r2`)));
+  ok(sapply(s, 'crd-2', upsert('alpha', { claim: { claimId: 'claim-alpha', generation: 2, state: 'active' } })));
+  ok(sapply(s, 'crd-2', prepare('driver-6', 'k2')));
+  const recorded = 'rotate:crd-2:alpha:g2:r2';
+  expect(readStreams(s).streams.alpha.pendingSuccessor).toEqual({ threadId: 'driver-6', rotationKey: 'k2', launchKey: recorded });
+  const offered = (to, launchKey) => ({ ...cancelRotation(to, 'k2', 2), nonAcceptanceEvidence: { launchKey,
+    transferCancelReceipt: { transferKey: 'k2', toThreadId: to, coordinatorThreadId: 'crd-2' } } });
+  for (const key of [`rotate:${OWNER}:alpha:g1:r2`, 'rotate:crd-2:alpha:g1:r2', `rotate:${OWNER}:alpha:g2:r2`]) {
+    heldAs(sapply(s, 'crd-2', offered('driver-6', key)), 'event');
+  }
+  heldAs(sapply(s, 'crd-2', offered('driver-7', recorded)), 'rotation-conflict');
+  ok(sapply(s, 'crd-2', offered('driver-6', recorded)));
+});
+
+test('R5-F2: prepare-rotation promotes the reserved launch key and the rotation then commits', () => {
+  const s = coord();
+  ok(sapply(s, OWNER, upsert('alpha')));
+  ok(sapply(s, OWNER, reserve('k1')));
+  heldAs(sapply(s, OWNER, prepare('driver-5', 'k2')), 'rotation-conflict');
+  ok(sapply(s, OWNER, prepare('driver-5', 'k1')));
+  expect(sapply(s, OWNER, prepare('driver-5', 'k1')).out.noop).toBe(true);
+  const alpha = readStreams(s).streams.alpha;
+  expect([alpha.pendingLaunch, alpha.pendingSuccessor]).toEqual([null, { threadId: 'driver-5', rotationKey: 'k1', launchKey: `rotate:${OWNER}:alpha:g1:r1` }]);
+  ok(sapply(s, OWNER, rotateDriver(D1, 'driver-5', 'k1')));
+  expect(readStreams(s).streams.alpha.pendingSuccessor).toBe(null);
+  // A persisted pendingLaunch must be the one key the stream would mint now, and never coexist with a successor.
+  const good = readStreams(s);
+  for (const mutate of [(d) => { d.streams.alpha.pendingLaunch = { rotationKey: 'k2', launchKey: 'rotate:other:alpha:g1:r2' }; },
+    (d) => { d.streams.alpha.pendingLaunch = { rotationKey: 'k1', launchKey: `rotate:${OWNER}:alpha:g1:r2` }; },
+    (d) => { d.streams.alpha.pendingLaunch = { rotationKey: 'k2', launchKey: `rotate:${OWNER}:alpha:g1:r2` };
+      d.streams.alpha.pendingSuccessor = { threadId: 'driver-6', rotationKey: 'k2', launchKey: `rotate:${OWNER}:alpha:g1:r2` }; },
+    (d) => { d.streams.alpha.pendingSuccessor = { threadId: 'driver-6', rotationKey: 'k2' }; }]) {
+    const d = JSON.parse(JSON.stringify(good));
+    mutate(d);
+    writeFileSync(streamsPath(s), `${JSON.stringify(d, null, 2)}\n`);
+    heldAs(sapply(s, OWNER, { type: 'close-intake', streamKey: 'alpha' }), 'streams');
+  }
+  writeFileSync(streamsPath(s), `${JSON.stringify({ ...good, streams: { alpha: { ...good.streams.alpha,
+    pendingLaunch: { rotationKey: 'k2', launchKey: `rotate:${OWNER}:alpha:g1:r2` } } } }, null, 2)}\n`);
+  ok(sapply(s, OWNER, { type: 'close-intake', streamKey: 'alpha' }));
 });
 
 test('R4-F3: a stream repositoryId is immutable, so a bound checkout stays fenced', () => {
