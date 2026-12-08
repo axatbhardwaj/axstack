@@ -170,6 +170,10 @@ test('package recipe requires every entry point and both current publication ref
     'skills/axstack-explain/references/frontend-design/FRONTEND-DESIGN.md',
     'skills/axstack-explain/references/frontend-design/LICENSE.txt',
     'skills/axstack-explain/references/frontend-design/PROVENANCE.md',
+    'skills/axstack-teach/SKILL.md',
+    'skills/axstack-teach/SOCRATIC-TUTOR.md',
+    'skills/axstack-teach/LICENSE.md',
+    'skills/axstack-teach/PROVENANCE.md',
     'skills/axstack-watch/references/repair-publication.md'];
   fixture((dir, put) => {
     // The automated recipe boundary needs only Linux/POSIX shell tools.
