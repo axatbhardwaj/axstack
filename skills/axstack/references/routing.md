@@ -91,6 +91,8 @@ changes remain C4/C6. Remote authors stay disabled; keep local isolated fallback
   current/intended behavior and bounded gaps from docs and renders.
   "What could this break" follows
   [Blast radius](blast-radius.md). Publication needs separate authority.
+- Teach, tutor, quiz, or drill a topic to mastery -> `axstack-teach`:
+  Socratic tutoring loop with adversarial review and T3 inline visuals when possible.
 - A bug, failing test, regression, or wrong behavior, red loop wanted ->
   `axstack-debug`: diagnose, escalate via adviser-directed investigators, hand
   off a classified repair (explain: how; debug: what's wrong).
