@@ -73,6 +73,13 @@ substantial; apply routing's existing size reassessment rule.
 4. **Preserve settled decisions.** Carry them across phases and resumes.
    Reopen one only when material new evidence changes it; otherwise restate it
    and proceed. Every reopened decision names the evidence that invalidated it.
+5. **Run a bounded teaching loop when needed.** When an unfamiliar concept
+   blocks a frontier decision or the user asks to be taught or quizzed during
+   Align, load [Teach](../axstack-teach/SKILL.md) inline to run a bounded
+   Socratic loop (with adversarial review and T3 inline visuals when possible),
+   then return to settle the frontier decision. Keep tutoring turns out of the
+   settled-decision record, and never let a teaching check substitute for a
+   user scope decision.
 
 ## Consult on consequential decisions
 

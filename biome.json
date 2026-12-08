@@ -48,7 +48,9 @@
       "!skills/axstack-anatomy/CHANGELOG.md",
       "!skills/axstack-anatomy/LICENSE",
       "!skills/axstack-explain/references/frontend-design/FRONTEND-DESIGN.md",
-      "!skills/axstack-explain/references/frontend-design/LICENSE.txt"
+      "!skills/axstack-explain/references/frontend-design/LICENSE.txt",
+      "!skills/axstack-teach/SOCRATIC-TUTOR.md",
+      "!skills/axstack-teach/LICENSE.md"
     ],
     "rules": {
       "preset": "recommended"

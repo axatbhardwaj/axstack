@@ -16,6 +16,8 @@ export const VENDORED_PATHS = [
   'skills/axstack-anatomy/LICENSE',
   'skills/axstack-explain/references/frontend-design/FRONTEND-DESIGN.md',
   'skills/axstack-explain/references/frontend-design/LICENSE.txt',
+  'skills/axstack-teach/SOCRATIC-TUTOR.md',
+  'skills/axstack-teach/LICENSE.md',
 ];
 
 export const isVendored = (path) => VENDORED_PATHS.some((pattern) =>
