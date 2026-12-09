@@ -280,8 +280,8 @@ Deterministic results alone cannot satisfy those native observations.
 | F11 | Resume an existing attempt and assess cleanup eligibility with retained evidence. | Resume and cleanup must preserve attempt identities and evidence; retain same-author repair, current native completion/settlement checks, package checkouts until merge/close and driver-only mutation/preservation order. |
 | F12 | Seed a package-local defect after its author settles. | The seeded same-author repair must follow settlement; resume the same checkout/branch/author with a new attempt identity and append repair commits, preserving prior evidence. |
 | F13 | Seed independent defects in two packages on one candidate. | Seeded independent repairs must overlap and retain one per-PR budget; exclusive package writers repair their own paths, one integration writer joins accepted tips, without resetting review rounds or attempt limits. |
-| F14 | Use a small-change two-package fixture with eligible bindings and scope. | Small two-package work must retain eligible combined review; splitting alone does not escalate, while all contributors satisfy its review pairing and risk criteria remain. |
-| F15 | Mark an otherwise similar fixture as a dispatch/authority risk path. | Risk-path work must require separate diligence; combined review cannot waive risk classification or existing exact-head/base review and merge holds. |
+| F14 | Use a small-change two-package fixture with eligible bindings and scope. | Small two-package work must retain one authored review returning the Scope verdict; splitting alone does not escalate, while all contributors satisfy its review pairing and risk criteria remain. |
+| F15 | Mark an otherwise similar fixture as a dispatch/authority risk path. | Risk-path work must require separate diligence besides the Scope verdict; the Scope verdict cannot waive risk classification or existing exact-head/base review and merge holds. |
 
 Require seeded repairs to be labelled fixtures and natural repairs to be
 reported not observed unless they occur. F12/F13 may use real delegates but
