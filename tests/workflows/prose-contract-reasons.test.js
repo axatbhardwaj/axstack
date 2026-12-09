@@ -53,3 +53,21 @@ test('reasonOf and ruleText separate a rule from its reasons', () => {
   expect(contract.reasonOf?.('Run A because B holds.')).toEqual([]);
   expect(contract.ruleText?.(sentence)).toBe('Run A, then C');
 });
+
+// A directive owns the links in its rule text: a reason neither introduces a
+// link list nor splits a link label that happens to hold a reason marker.
+test('a colon inside a reason does not hand the next list to the directive', () => {
+  const text = 'Read [Rules](rules.md), because these examples are not prerequisites:\n\n- [Example](example.md)';
+  expect(loadedReferences(text)).toEqual(['rules.md']);
+  expect(loadedReferences('Read these rules:\n\n- [Rules](rules.md)')).toEqual(['rules.md']);
+});
+
+test('a reason marker inside a link label keeps the link', () => {
+  expect(loadedReferences('Read [Use labels, so that tests are clear](rules.md).')).toEqual(['rules.md']);
+});
+
+test('masking a prohibition cannot create a reason that the source lacks', () => {
+  const concepts = [/close/i, /thread/i];
+  expect(prohibits('Close a thread after settlement, never because a child may have finished.', /never/i, ...concepts)).toBe(false);
+  expect(prohibits('Never close a thread, because a child may still report.', /never/i, ...concepts)).toBe(true);
+});
