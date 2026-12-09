@@ -174,7 +174,8 @@ test('escaped brackets, title parentheses and nested brackets read as on base', 
 // Every shipped skill reads back as itself, and no link label holds a reason marker:
 // a marker in a label would hide the rest of the label from the denied-word guard.
 const skillsRoot = `${import.meta.dir}/../../skills`;
-const shipped = new Bun.Glob('**/*.md').scanSync(skillsRoot).filter((path) => !path.includes('/vendor/'));
+// An array, not the scan's one-shot iterator, so every test below reads every file.
+const shipped = [...new Bun.Glob('**/*.md').scanSync(skillsRoot)].filter((path) => !path.includes('/vendor/'));
 test('shipped skills keep every clause and hold no reason inside a link label', () => {
   const labelled = [];
   for (const path of shipped) {
@@ -199,6 +200,16 @@ const referenceInputs = {
   andNever: 'Read [a](a.md) and never open [b](b.md).',
   labelSentenceEnd: 'Load and follow [5. State readiness precisely](references/readiness.md).',
   deniedListItem: 'Read these references:\n\n- Skip [the old guide](old.md) for now.\n- [The new guide](new.md)',
+  multiSentenceDenied: 'Read these references:\n\n- [Old guide](old.md). This guide is optional.\n- [Current guide](current.md).',
+  sameClauseDenied: 'Read these references:\n\n- [Old guide](old.md) is optional.\n- [Current guide](current.md).',
+  periodlessThreeItems: 'Read these references:\n\n- Read [Guide](guide.md), because maintainers may be offline\n- For optional background, see [Archive](archive.md).\n- [FAQ](faq.md).',
+  fullStopThreeItems: 'Read these references:\n\n- Read [Guide](guide.md), because maintainers may be offline.\n- For optional background, see [Archive](archive.md).\n- [FAQ](faq.md).',
+  nonFinalColon: 'Read [Guide](guide.md): and never use the following examples:\n\n- [Draft](draft.md).',
+  ownVerbLaterDenial: 'Read these references:\n\n- Read [Old guide](old.md). Never use it now.\n- [Current guide](current.md).',
+  listInsideList: 'Read these references:\n\n- [A](a.md).\n- Read these as well:\n\n- [B](b.md).',
+  neverSkipItem: 'Read these references:\n\n- [Guide](guide.md). Never skip this file.\n- [FAQ](faq.md).',
+  andNeverItem: 'Read these references:\n\n- [Guide](guide.md) and never open [Draft](draft.md).\n- [FAQ](faq.md).',
+  skipThenRead: 'Read these references:\n\n- Skip [Old](old.md). Read [New](new.md).\n- [FAQ](faq.md).',
 };
 test('a link belongs to the flattened clause where its label starts', () => {
   expect(loadedReferences(referenceInputs.directiveInTitle)).toEqual([]);
@@ -224,12 +235,33 @@ const differsFromMain = [
   [referenceInputs.andNever, ['a.md'], ['a.md', 'b.md']],
   [referenceInputs.labelSentenceEnd, ['references/readiness.md'], []],
   [referenceInputs.deniedListItem, ['new.md'], ['old.md', 'new.md']],
+  [referenceInputs.multiSentenceDenied, ['current.md'], ['old.md', 'current.md']],
+  [referenceInputs.sameClauseDenied, ['current.md'], ['old.md', 'current.md']],
+  [referenceInputs.periodlessThreeItems, ['guide.md', 'faq.md'], ['guide.md', 'archive.md', 'faq.md']],
+  [referenceInputs.fullStopThreeItems, ['guide.md', 'faq.md'], ['guide.md', 'archive.md', 'faq.md']],
+  [referenceInputs.nonFinalColon, ['guide.md'], ['guide.md', 'draft.md']],
+  [referenceInputs.ownVerbLaterDenial, ['current.md'], ['old.md', 'current.md']],
+  [referenceInputs.listInsideList, ['a.md'], ['a.md', 'b.md']],
+  // Conservative by design: a denied word anywhere in an attached item skips the
+  // whole item, so a test that needs the reference fails loudly instead of passing.
+  [referenceInputs.neverSkipItem, ['faq.md'], ['guide.md', 'faq.md']],
+  [referenceInputs.andNeverItem, ['faq.md'], ['guide.md', 'draft.md', 'faq.md']],
+  [referenceInputs.skipThenRead, ['faq.md'], ['old.md', 'new.md', 'faq.md']],
 ];
 test('results that differ from main are declared', () => {
   for (const [text, here, main] of differsFromMain) {
     expect(loadedReferences(text)).toEqual(here);
     expect(here).not.toEqual(main);
   }
+});
+
+// An attached list is read item by item, once, and only by the paragraph's last clause.
+test('an attached list is read item by item, once, by its last clause', () => {
+  expect(loadedReferences(referenceInputs.multiSentenceDenied)).toEqual(['current.md']);
+  expect(loadedReferences(referenceInputs.sameClauseDenied)).toEqual(['current.md']);
+  expect(loadedReferences(referenceInputs.periodlessThreeItems)).toEqual(['guide.md', 'faq.md']);
+  expect(loadedReferences(referenceInputs.fullStopThreeItems)).toEqual(['guide.md', 'faq.md']);
+  expect(loadedReferences(referenceInputs.nonFinalColon)).toEqual(['guide.md']);
 });
 
 test('the reference walker reads exactly the clauses sentences() returns', () => {
@@ -239,6 +271,68 @@ test('the reference walker reads exactly the clauses sentences() returns', () =>
     const walked = contract.referenceClauses?.(paragraph);
     expect(walked?.map(({ clause }) => clause)).toEqual(sentences(paragraph));
   }
+});
+
+// A reason has no notion of a Markdown block: without a closing full stop it runs
+// into the next list item, row or paragraph and hides that text's rule. The helper
+// does not model blocks, so shipped text must not hold such a reason. A block starts
+// at a blank line; a line opening a list item, table row, heading, quote, code fence,
+// horizontal rule, HTML block or setext underline; and each table cell is a block.
+const blockStart = /^\s*(?:[-*+]\s|\d+[.)]\s|\||#|>|```|~~~|<[A-Za-z/!]|([-*_])(?:\s*\1){2,}\s*$|=+\s*$)/;
+const blocks = (text) => {
+  const found = [];
+  let lines = [];
+  const close = () => {
+    if (lines.length > 0) found.push(lines.join('\n'));
+    lines = [];
+  };
+  for (const line of text.split('\n')) {
+    if (line.trim() === '' || blockStart.test(line)) close();
+    if (/^\s*\|/.test(line)) found.push(...line.split('|'));
+    else if (line.trim() !== '') lines.push(line);
+  }
+  close();
+  return found;
+};
+const crossesBlock = (text) => JSON.stringify(contract.reasonOf(text))
+  !== JSON.stringify(blocks(text).flatMap(contract.reasonOf));
+
+test('a reason that runs past its Markdown block is flagged', () => {
+  const flagged = [
+    '- Run the check, because it is slow\n- Never push to main',
+    '1. Run the check, because it is slow\n2. Never push to main',
+    '+ Run the check, because it is slow\n+ Never push to main',
+    '- Run the check, because it is slow\n  - Never push to main',
+    '| Step | Rule |\n| --- | --- |\n| 1 | Run the check, because it is slow |\n| 2 | Never push to main |',
+    '| Run the check, because it is slow | Never push to main |',
+    'Run the check, because it is slow\n## Never push to main',
+    'Run the check, because it is slow\n\nNever push to main',
+    '> Run the check, because it is slow\n> Never push to main',
+    'Run the check, because it is slow\n```\nNever push to main\n```',
+    'Run the check, because it is slow\n\n---\n\nNever push to main',
+    'Run the check, because it is slow\n<details>Never push to main</details>',
+    'Run the check, because it is slow\n===\nNever push to main',
+  ];
+  const clear = [
+    'Run the check, because it is\nslow. Never push to main.',
+    '- Run the check, because it is\n  slow.\n- Never push to main.',
+    '- Run the check, because it is slow.\n- Never push to main.',
+    '- Run A, because B holds, then C\n- Never push to main',
+    '- Never push to main.\n- Run the check, because it is slow',
+    '| Run the check, because it is slow. | Never push to main. |',
+  ];
+  for (const text of flagged) expect([text, crossesBlock(text)]).toEqual([text, true]);
+  for (const text of clear) expect([text, crossesBlock(text)]).toEqual([text, false]);
+});
+
+const repository = `${import.meta.dir}/../..`;
+const guarded = [
+  ...shipped.map((path) => `skills/${path}`), 'AGENTS.md', 'README.md',
+  ...[...new Bun.Glob('*.md').scanSync(`${repository}/docs`)].map((path) => `docs/${path}`),
+];
+test('no shipped reason runs past its Markdown block', () => {
+  const crossing = guarded.filter((path) => crossesBlock(readFileSync(`${repository}/${path}`, 'utf8')));
+  expect(crossing, 'Close the reason with a full stop before the next list item, row or paragraph.').toEqual([]);
 });
 
 test('masking a prohibition cannot create a reason that the source lacks', () => {
