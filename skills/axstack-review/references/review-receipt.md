@@ -11,7 +11,7 @@ Reviewer: <reviewer role + provider/model/effort receipt> session <id> rev <cand
 Workspace: <authored: native worktree absolute path | peer: detached checkout absolute path>
 Evidence: <run dir>/evidence/<dispatch>/ (report and probe paths)
 Verdict: <APPROVE | REQUEST_CHANGES | INCOMPLETE>
-Scope: <PASS | FINDINGS | UNKNOWN | n/a — separate diligence>
+Scope: <PASS | FINDINGS | UNKNOWN | n/a — peer>
 Coverage: COMPLETE | INCOMPLETE — <angles + acceptance + executable evidence checked>
 Limitations: <ledger path + inspector report + item IDs/dispositions/tags, including changed-behavior: unproven where applicable, or none>
 Final-head check: <check-run receipt path + identity + cited fields: #/argv -> #/logPath, #/exitCode for the reviewer's final-head drive>
@@ -26,5 +26,4 @@ Escalate to user: <yes | no> — <criterion> — <reason>
 ```
 
 The `Scope:` verdict is bound to the same head and base as the `Reviewer:` line.
-For eligible combined review, report the diligence checks, evidence and limits
-with that verdict; all other authored work uses `n/a — separate diligence`.
+Every authored review reports the PR checks, evidence and limits with that verdict.
