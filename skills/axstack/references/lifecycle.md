@@ -60,7 +60,7 @@ Owned work enters review via the revision-bound
 Preparation completion/watch expiry writes a record. Ordinary resume
 reconciles it, keeps the current owner, and launches no native handoff.
 Only an explicit user request to transfer ownership enters this branch.
-A Coordinator-orchestrated Stream Driver rotation follows [Stream rotation](t3-runtime.md#stream-rotation) instead.
+A Coordinator-orchestrated Stream Driver rotation follows [Stream rotation](coordinator-runtime.md#stream-rotation) instead.
 
 A forked thread starts as an observer.
 Before resuming inherited work, the forked thread reconciles the live original
