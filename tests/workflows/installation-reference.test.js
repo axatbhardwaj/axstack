@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { checkRule, prohibits, reasonOf, requires, ruleText, sentences } from './prose-contract.js';
+import { checkRule, prohibits, reasonOf, requires, sentences } from './prose-contract.js';
 
 const root = `${import.meta.dir}/../..`;
 const read = (path) => readFileSync(`${root}/${path}`, 'utf8');
@@ -86,11 +86,16 @@ test('installation check explains actual rows and separates driver MCP preflight
   // The row rule names the running version; its reason states why it is already validated.
   const bunRow = [/bun row/i, /already.validated/i, /running version/i];
   const why = [/Bun below/i, /exit\w* 1/i, /before any row/i];
-  const acceptsRow = (text) => sentences(text).some((clause) => requires(ruleText(clause), ...bunRow)
-    && reasonOf(clause).some((reason) => why.every((concept) => concept.test(reason))));
+  const acceptsRow = (text) => sentences(text).some((clause) => requires(clause, ...bunRow)
+    && reasonOf(clause).some((reason) => requires(reason, ...why)));
   checkRule(doc.replace(/`/g, '').replace(/\s+/g, ' '), acceptsRow,
     'The bun row shows the already-validated running version, because Bun below the floor exits 1 before any row is printed.',
     [[/before any row/i, 'after any row']], [...bunRow, ...why]);
+  // The reason keeps its guaranteed exit: a hedged exit in the reason is rejected.
+  const flat = doc.replace(/`/g, '').replace(/\s+/g, ' ');
+  const hedged = flat.replace(/(Bun below \S+ )exits 1/, '$1may exit 1');
+  expect(hedged).not.toBe(flat);
+  expect(acceptsRow(hedged)).toBe(false);
   const concepts = [/check/i, /MCP readiness/i, /provider/i, /schedule activation/i, /mobile delivery/i];
   const accepts = (text) => prohibits(text, /does not prove/i, ...concepts);
   checkRule(doc.replace(/\s+/g, ' '), accepts,
