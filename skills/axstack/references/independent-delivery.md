@@ -63,6 +63,11 @@ evidence and revalidate those consumers while unrelated scopes progress.
 Keep artifact identities and code revisions distinct when determining which
 consumers are affected. A planned dependency or completion message alone is
 insufficient execution evidence.
+When a producer milestone lands, its Driver reports the interface, version and
+revision, and the consumer's accountable Driver records them in its own ticket
+and reads it back before dispatching the consumer, so that the consumer starts
+from what landed. In a single-driver run that driver does
+both, because it owns both tickets.
 
 Follow [Lifecycle receipts](lifecycle.md#receipts-bind-each-decision-to-evidence)
 for current-attempt completion and advancement, [Autopilot](autopilot.md#advance-and-hold)
