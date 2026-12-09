@@ -28,8 +28,8 @@ On resume, discover existing runs and match both repository and scope;
 never blindly select the latest. Git metadata is not pushed, but it can be
 copied or backed up, so its contents remain private and compact.
 
-Record per-run cross-repository worktrees for the driver-start sweep in
-[Workspace hygiene](workspace-hygiene.md).
+Record per-run cross-repository worktrees for the
+[driver-start orphan sweep](workspace-hygiene.md#driver-start-orphan-sweep), which states when drivers sweep.
 
 ## Writer and transitions
 
