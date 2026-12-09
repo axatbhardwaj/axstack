@@ -1,6 +1,6 @@
 import { readSkillFile as readFileSync } from './skill-source.js';
 import { expect, test } from 'bun:test';
-import { checkRule, prohibits, requires as hasRule } from './prose-contract.js';
+import { checkRule, denied, prohibits, requires as hasRule } from './prose-contract.js';
 
 
 // These check instruction contracts, not live agent compliance. Synonyms allow
@@ -12,7 +12,7 @@ const linkedPolicy = (skill) => readFileSync(
 const sentences = (text) => text.replace(/\[[^\]]+\]\([^)]+\)/g, 'reference')
   .replace(/\s+/g, ' ').split(/[.!?]\s+/);
 const requires = (text, ...concepts) => sentences(text).some((sentence) =>
-  !/\b(?:no|not|never|skip|avoid\w*|optional|may)\b/i.test(sentence)
+  !denied.test(sentence)
   && concepts.every((concept) => concept.test(sentence)));
 
 test('authors gate all new and changed tests and reject failures', () => {
