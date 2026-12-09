@@ -171,23 +171,26 @@ In `claude-only`, `axstack-research-requirements`, `axstack-research-code`,
 class at medium effort. Mixed keeps `axstack-explore-execution` on `claude/sonnet`
 high and pins the other three to Antigravity `claude-sonnet-5-5` high.
 Codex-only keeps its Codex assignments for those roles.
-Each mixed Scout facet requires independent Sonnet high (`axstack-explore-codebase`)
-and Sol high (`axstack-explore-codebase-terra`) seats. Codex-only keeps Sol high
-and Luna xhigh; Claude-only keeps Haiku medium pinned to `claude-haiku-5-5`.
-An unavailable or rejected required seat holds Scout without substitution.
-For a needed web claim in mixed, pair `axstack-research-web` (Sonnet high)
-with optional `axstack-research-web-sol` (Sol high), independently on the same
-bounded brief without cross-reading. Both single-provider presets explicitly
-mark the web pair absent and keep their base web researcher. Optional launch
-failures retain fencing and the mixed research provider floor.
-Mixed also runs standing Neon comparison seats beside the incumbents on the
-same brief: `axstack-research-web-neon` and `axstack-research-code-neon` for
-web and code questions, and `axstack-explore-codebase-neon` for each Scout facet.
+Research and Scout start each source class or facet with one base seat. Each Scout
+facet starts with `axstack-explore-codebase`: Sonnet high in mixed, Sol high in
+codex-only and Haiku medium pinned to `claude-haiku-5-5` in claude-only.
+The driver adds a second reader only when an answer-changing claim's evidence is
+thin, contested or a not-found: `axstack-explore-codebase-terra` (Sol high) in mixed
+and `axstack-explore-codebase-luna` (Luna xhigh) in codex-only for Scout, and the
+class's `-sol` seat for research, such as optional `axstack-research-web-sol`
+(Sol high) in mixed, on the same bounded brief without cross-reading.
+Where no second seat is bound, the driver re-runs the decisive check itself and
+labels an unconfirmed claim unverified. Both single-provider presets mark the web
+`-sol` seat absent. An unavailable or rejected required seat holds Scout without
+substitution, and optional launch failures retain fencing.
+Mixed Neon seats, `axstack-research-web-neon` and `axstack-research-code-neon` for
+web and code questions and `axstack-explore-codebase-neon` for Scout facets, are
+third readers added on the same condition, never by default.
 They use Medium (`-high` variants for materially harder briefs), never satisfy
 required Claude or Codex seats, and are recorded absent when unavailable.
 Cross-provider independence compares model families, so a completed Neon
-branch counts as the distinct Google family where Research requires two
-providers, while a Claude model on Antigravity stays the Claude family.
+branch counts as the distinct Google family, while a Claude model on
+Antigravity stays the Claude family.
 In released Wave 1 (v0.92.0), every Claude seat stays on `claudeAgent` and the production
 quota-signature list is empty, so every quota failure holds without failover.
 Wave 2 (v0.93.0) ships in this source, and its rollout applies only after live checks pass and iobox completes
