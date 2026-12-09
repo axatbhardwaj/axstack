@@ -24,4 +24,4 @@ permanent on-chain state change or architectural change in approach. Health is n
 Input, not a veto/verdict; [Native PR managers](../../axstack/references/automations.md)
 owns manager-chat hold.
 
-Follow [Advised holds](../../axstack/references/contracts.md#advised-holds) for eligible authored escalation holds.
+Follow [Advised holds](../../axstack/references/advised-holds.md) for eligible authored escalation holds.
