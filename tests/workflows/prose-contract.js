@@ -8,13 +8,18 @@ import { expect } from 'bun:test';
 // marks each stripped label with \uE000..\uE001 internally so the same rule holds.
 const opaque = String.raw`\[[^\]]*\]\([^)]*\)|\uE000[^\uE001]*\uE001`;
 const reason = new RegExp(`(${opaque})|,\\s+(?:because|so that)\\s+((?:${opaque}|[^,])*)`, 'gi');
-const reasons = (sentence) => [...sentence.matchAll(reason)].filter(([, link]) => link === undefined);
-export const ruleText = (sentence) => sentence.replace(reason, (_, link) => link ?? '');
+// Most sentences hold no marker; testing for one first keeps the helpers fast.
+const marker = /,\s+(?:because|so that)\s/i;
+const reasons = (sentence) => (marker.test(sentence)
+  ? [...sentence.matchAll(reason)].filter(([, link]) => link === undefined) : []);
+export const ruleText = (sentence) => (marker.test(sentence)
+  ? sentence.replace(reason, (_, link) => link ?? '') : sentence);
 export const reasonOf = (sentence) => reasons(sentence)
   .map(([, , text]) => text.replace(/[.!?;]\s*$/, '').trim());
 
 // Split at "and never" only in rule text, so a reason is never promoted to a rule.
 const splitRule = (sentence) => {
+  if (!marker.test(sentence)) return sentence.split(/\s+and (?=never\b)/i);
   const held = [];
   return sentence.replace(reason, (segment, link) => link ?? `\0${held.push(segment) - 1}\0`)
     .split(/\s+and (?=never\b)/i)
@@ -27,8 +32,18 @@ const marked = (text) => text
   .split(/[.!?;]\s+/)
   .flatMap(splitRule);
 export const sentences = (text) => marked(text).map(unmark);
-// Rule text of each clause, read before link markup is dropped.
-const rules = (text) => marked(text).map((clause) => unmark(ruleText(clause)));
+// Rule text of each clause, read before link markup is dropped. Mutation checks
+// re-read the same clauses many times, so results are memoised (bounded, read-only).
+const ruleCache = new Map();
+const rules = (text) => {
+  let cached = ruleCache.get(text);
+  if (cached === undefined) {
+    cached = marked(text).map((clause) => unmark(ruleText(clause)));
+    if (ruleCache.size >= 50000) ruleCache.clear();
+    ruleCache.set(text, cached);
+  }
+  return cached;
+};
 
 export const denied = /\b(?:no|not|never|skip|avoid\w*|optional(?:ly)?|may)\b/i;
 const pattern = (expression, global = false) => new RegExp(expression.source,
