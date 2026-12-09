@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
-import { checkRule, loadedReferences, prohibits, requires } from './prose-contract.js';
+import { checkRule, loadedReferences, prohibits, reasonOf, requires, sentences } from './prose-contract.js';
 
 const read = (path) => readFileSync(`${import.meta.dir}/../../${path}`, 'utf8');
 const reference = '../axstack/references/independent-delivery.md';
@@ -75,3 +75,25 @@ for (const [name, concepts, rewording] of [
       rewording, [[/never/i, 'always']], concepts);
   });
 }
+
+// Producer milestone sync: the consumer ticket records what landed and is read
+// back before dispatch; each rule carries its reason after the rule.
+const withReason = (concepts, why) => (text) => sentences(text).some((clause) =>
+  requires(clause, ...concepts) && reasonOf(clause).some((reason) => why.test(reason)));
+
+test('independent delivery: a landed producer milestone is recorded and read back before consumer dispatch', () => {
+  const concepts = [/producer milestone lands/i, /reports/i, /interface/i, /version/i, /revision/i,
+    /consumer's accountable Driver/i, /records/i, /own ticket/i, /reads? it back/i,
+    /before dispatching the consumer/i];
+  checkRule(loaded('tickets'), withReason(concepts, /what landed/i),
+    'When a producer milestone lands, its Driver reports the interface, version and revision, and the consumer\'s accountable Driver records them in its own ticket and reads it back before dispatching the consumer, so that the consumer starts from what landed.',
+    [[/before dispatching/i, 'after dispatching'], [/reads? it back/i, 'skips reading the ticket']],
+    concepts);
+});
+
+test('independent delivery: in a single-driver run one driver does both sides of the sync', () => {
+  const concepts = [/single-driver run/i, /does both/i];
+  checkRule(loaded('tickets'), withReason(concepts, /owns both/i),
+    'In a single-driver run that driver does both, because it owns both tickets.',
+    [[/does both/i, 'does neither']], concepts);
+});
