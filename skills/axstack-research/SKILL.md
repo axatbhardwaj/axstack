@@ -39,18 +39,15 @@ Preserve this phase's independent source/fact and exact-byte review requirements
    Dispatch requirements only when scope is unclear.
    Dispatch execution when a claim depends on runtime behavior.
    Record each skipped branch as `not needed (<reason>)`.
-   For each needed source class, retain two isolated branches where configured.
-   In mixed, each needed source class retains branches from different model families.
-   The code pair is `axstack-research-code` +
-   `axstack-research-code-sol`.
-   In mixed the web pair is `axstack-research-web` +
-   `axstack-research-web-sol` (Sol high);
-   the execution pair is `axstack-explore-execution` +
-   `axstack-explore-execution-sol`. Requirements, code, and web use Sonnet high
+   Each needed class starts with its base seat and adds readers only under
+   [Research and Scout readers](../axstack/references/role-roster.md#research-and-scout-readers),
+   because most claims settle on one cited reading.
+   Requirements, code, and web base seats use Sonnet high
    in mixed, Sonnet medium in claude-only, and Codex in codex-only.
    Give each branch one owner, allow no cross-reading, and require a cited note
    with a URL and access date per claim; re-open sources and never trust a search
-   summary. The driver reconciles agreements/disagreements per claim.
+   summary. The driver reconciles agreements/disagreements per claim, never averaging findings.
+   Record each seat's distinct findings, contradictions and misses; agreement alone is insufficient.
    An unconfigured branch is recorded as intentionally absent. A configured
    optional branch that malfunctions (launch failure, trust/login prompt, or
    prompt block) is fenced, recorded `absent (<reason>)`,
@@ -61,43 +58,24 @@ Preserve this phase's independent source/fact and exact-byte review requirements
    confirm availability, and keep implementation out of every branch:
 
    - `axstack-research-requirements`: requirements and intent.
-   - `axstack-research-code`: code behavior.
-   - `axstack-research-code-sol`: independent code investigation (Sol high in mixed and codex-only).
-   - `axstack-research-web`: web and external sources.
-   - `axstack-research-web-sol`: independent Sol high web reader in mixed; intentionally absent in both single-provider presets.
+   - `axstack-research-code`: code behavior, with second seat `axstack-research-code-sol`
+     (Sol high in mixed and codex-only), mixed third seat `axstack-research-code-neon`.
+   - `axstack-research-web`: web and external sources, with second seat
+     `axstack-research-web-sol` (Sol high in mixed only), mixed third seat `axstack-research-web-neon`.
    - For broad codebase mapping, use `axstack-scout`.
      Never dispatch `axstack-explore-codebase` directly for broad mapping.
-   - `axstack-explore-execution`: execution and runtime traces.
-   - `axstack-explore-execution-sol`: independent execution investigation (Sol high in mixed and codex-only).
+   - `axstack-explore-execution`: execution and runtime traces, with second seat
+     `axstack-explore-execution-sol` (Sol high in mixed and codex-only).
 
-   When dispatching `axstack-research-web`, `axstack-research-code` or `axstack-explore-execution`,
-   dispatch its `-sol` pair independently on the same bounded brief without
-   cross-reading. The driver reconciles agreement and disagreement per claim,
-   never averaging findings. For each seat, record distinct valid findings,
-   contradictions and material misses; agreement alone is insufficient. Record an intentionally absent pair and proceed
-   with the base seat alone. The `-sol` pair is optional: fence a launch failure,
-   trust/login prompt, or prompt block; record `absent (<reason>)`, and continue
-   with the base seat.
-   In mixed, a needed web or code class also dispatches `axstack-research-web-neon`
-   or `axstack-research-code-neon` on the same brief (Medium by default; pick `-high`
-   before dispatch for a materially harder brief and pin it).
-   A completed Neon branch counts as a distinct family toward the two-family floor,
-   never satisfies a required Claude or Codex seat, and never removes the Sol attempt.
-   Record an absent Neon seat with brief, binding and reason; never count it toward
-   corroboration or substitute another model.
+   A Neon seat runs Medium by default; pick `-high` before dispatch for a
+   materially harder brief and pin it.
    For an answer-changing X post, web readers open the original through normal
    access, cite its URL and date and corroborate material claims; name what stays
-   unverified and never add a substitute X specialist. A sized mixed research fan-out requires dispatched
-   branches spanning at least two different model families; otherwise hold that fan-out.
+   unverified and never add a substitute X specialist.
    Apply the decomposition exception only to distinct-brief nonwriter packages and
    same-binding engineering writers under [Authority](../axstack/references/parallel-first.md#authority).
    This exception adds no provider solely for diversity on partitioned work;
-   each brief still uses an eligible configured role. Required same-question
-   research pairs/source-class floors and other corroborating teams retain their
-   configured seats and family floors, including arena judges, peer first
-   passes and audit pairs. Every other mixed fan-out, except same-binding
-   engineering writers and distinct-brief nonwriter packages, retains at least
-   one Codex and one Claude seat, otherwise hold that fan-out.
+   each brief still uses an eligible configured role.
    Decomposition never replaces independent corroboration.
 
 3. **Gather primary source evidence.** Inspect the actual documentation, code,
