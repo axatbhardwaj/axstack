@@ -110,7 +110,7 @@
       "provider": "codex",
       "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Independent Sol high research code investigator: verifies code behavior and executable evidence on the same bounded brief without cross-reading. Reports findings for driver reconciliation.",
+      "notes": "Independent Sol high research code investigator, the second reader the driver adds for a doubtful answer-changing claim: verifies code behavior and executable evidence on the same bounded brief without cross-reading. Reports findings for driver reconciliation.",
       "modelClass": "sol"
     },
     {
@@ -129,7 +129,7 @@
       "provider": "codex",
       "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Independent Sol high web researcher on the same bounded brief as the Sonnet base seat without cross-reading. Cites primary sources for driver reconciliation per claim; optional seat failures follow the role roster.",
+      "notes": "Independent Sol high web researcher, the second reader the driver adds for a doubtful answer-changing claim, on the same bounded brief as the Sonnet base seat without cross-reading. Cites primary sources for driver reconciliation per claim; optional seat failures follow the role roster.",
       "modelClass": "sol"
     },
     {
@@ -184,7 +184,7 @@
       "provider": "codex",
       "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Independent read-only Sol Scout facet explorer. Searches the whole repository on the same brief without cross-reading; reports evidence for driver reconciliation. Missing model or high effort holds without substitution.",
+      "notes": "Independent read-only Sol Scout facet explorer, the second reader the driver adds for a doubtful answer-changing claim. Searches the whole repository on the same brief without cross-reading; reports evidence for driver reconciliation. Missing model or high effort holds without substitution.",
       "modelClass": "sol"
     },
     {
@@ -202,7 +202,7 @@
       "provider": "codex",
       "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Independent Sol high execution explorer: runs authorized bounded runtime checks on the same brief without cross-reading. Reports findings for driver reconciliation.",
+      "notes": "Independent Sol high execution explorer, the second reader the driver adds for a doubtful answer-changing claim: runs authorized bounded runtime checks on the same brief without cross-reading. Reports findings for driver reconciliation.",
       "modelClass": "sol"
     },
     {
@@ -313,7 +313,7 @@
       "model": "gemini-4-neon",
       "modeId": "full-access",
       "thinkingOptionId": "medium",
-      "notes": "Standing Neon medium comparison seat for a targeted code question: same bounded brief and pinned source identity as the Sonnet and Sol readers without cross-reading; cites paths and lines. Report-only. A definitive absence is recorded with brief, binding and reason and never counts toward corroboration. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level medium, never Orchestrator (Neon); unsupported binding holds without substitution."
+      "notes": "Optional Neon medium third reader for a targeted code question, added on the second reader's condition and never by default: same bounded brief and pinned source identity as the Sonnet and Sol readers without cross-reading; cites paths and lines. Report-only. A definitive absence is recorded with brief, binding and reason and never counts toward corroboration. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level medium, never Orchestrator (Neon); unsupported binding holds without substitution."
     },
     {
       "id": "axstack-research-code-neon-high",
@@ -322,7 +322,7 @@
       "model": "gemini-4-neon",
       "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Neon high comparison seat for a materially harder targeted code question, selected and pinned before dispatch. Same bounded brief and pinned source identity as the Sonnet and Sol readers without cross-reading; cites paths and lines. Report-only. A definitive absence is recorded with brief, binding and reason and never counts toward corroboration. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level high, never Orchestrator (Neon); unsupported binding holds without substitution."
+      "notes": "Optional Neon high third reader for a materially harder targeted code question, selected and pinned before dispatch. Same bounded brief and pinned source identity as the Sonnet and Sol readers without cross-reading; cites paths and lines. Report-only. A definitive absence is recorded with brief, binding and reason and never counts toward corroboration. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level high, never Orchestrator (Neon); unsupported binding holds without substitution."
     },
     {
       "id": "axstack-research-web-neon",
@@ -331,7 +331,7 @@
       "model": "gemini-4-neon",
       "modeId": "full-access",
       "thinkingOptionId": "medium",
-      "notes": "Standing Neon medium comparison seat for a needed web source class: same bounded brief as the Sonnet and Sol readers without cross-reading; returns dated primary sources, claim-to-source matches, contradictions and unknowns. Report-only. A definitive absence is recorded with brief, binding and reason and never counts toward corroboration. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level medium, never Orchestrator (Neon); unsupported binding holds without substitution."
+      "notes": "Optional Neon medium third reader for a needed web source class, added on the second reader's condition and never by default: same bounded brief as the Sonnet and Sol readers without cross-reading; returns dated primary sources, claim-to-source matches, contradictions and unknowns. Report-only. A definitive absence is recorded with brief, binding and reason and never counts toward corroboration. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level medium, never Orchestrator (Neon); unsupported binding holds without substitution."
     },
     {
       "id": "axstack-research-web-neon-high",
@@ -340,7 +340,7 @@
       "model": "gemini-4-neon",
       "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Neon high comparison seat for a materially harder web research brief, selected and pinned before dispatch. Same bounded brief as the Sonnet and Sol readers without cross-reading; cites dated primary sources. Report-only. A definitive absence is recorded with brief, binding and reason and never counts toward corroboration. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level high, never Orchestrator (Neon); unsupported binding holds without substitution."
+      "notes": "Optional Neon high third reader for a materially harder web research brief, selected and pinned before dispatch. Same bounded brief as the Sonnet and Sol readers without cross-reading; cites dated primary sources. Report-only. A definitive absence is recorded with brief, binding and reason and never counts toward corroboration. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level high, never Orchestrator (Neon); unsupported binding holds without substitution."
     },
     {
       "id": "axstack-explore-codebase-neon",
@@ -349,7 +349,7 @@
       "model": "gemini-4-neon",
       "modeId": "full-access",
       "thinkingOptionId": "medium",
-      "notes": "Standing Neon medium read-only Scout seat for each selected mixed facet: searches the whole pinned working tree for that concern on the same brief as the Sonnet and Sol explorers without cross-reading; returns verified findings, gaps and source locations. A definitive absence is recorded with facet, binding and reason and never counts toward corroboration. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level medium, never Orchestrator (Neon); unsupported binding holds without substitution."
+      "notes": "Optional Neon medium read-only Scout third reader for a mixed facet, added on the second reader's condition and never by default: searches the whole pinned working tree for that concern on the same brief as the Sonnet and Sol explorers without cross-reading; returns verified findings, gaps and source locations. A definitive absence is recorded with facet, binding and reason and never counts toward corroboration. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level medium, never Orchestrator (Neon); unsupported binding holds without substitution."
     },
     {
       "id": "axstack-explore-codebase-neon-high",
@@ -358,7 +358,7 @@
       "model": "gemini-4-neon",
       "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Neon high read-only Scout seat for a materially harder mixed facet, selected and pinned before dispatch. Same brief as the Sonnet and Sol explorers without cross-reading; returns verified findings, gaps and source locations. A definitive absence is recorded with facet, binding and reason and never counts toward corroboration. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level high, never Orchestrator (Neon); unsupported binding holds without substitution."
+      "notes": "Optional Neon high read-only Scout third reader for a materially harder mixed facet, selected and pinned before dispatch. Same brief as the Sonnet and Sol explorers without cross-reading; returns verified findings, gaps and source locations. A definitive absence is recorded with facet, binding and reason and never counts toward corroboration. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level high, never Orchestrator (Neon); unsupported binding holds without substitution."
     },
     {
       "id": "axstack-advisor-neon",
