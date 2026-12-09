@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { checkRule, prohibits, reasonOf, requires, ruleText, sentences } from './prose-contract.js';
+import { checkRule, prohibits, reasonOf, requires, sentences } from './prose-contract.js';
 
 const read = (path) => readFileSync(`${import.meta.dir}/../../skills/${path}`, 'utf8').replace(/`/g, '');
 const record = () => read('axstack/references/run-record.md');
@@ -96,12 +96,18 @@ for (const [path, name, negative, concepts, wording, inversion] of prohibitions)
 test('settle readback: finished task cannot replace settle and readback', () => {
   // The rule requires settle and readback; its reason states that a finished task does not count.
   const rule = [/settle each worker thread/i, /t3_thread_organize/i, /read back/i, /settled: true/i];
-  const why = [/finished task/i, /does not count|is not settlement/i];
-  const accepts = (text) => sentences(text).some((clause) => requires(ruleText(clause), ...rule)
-    && reasonOf(clause).some((reason) => why.every((concept) => concept.test(reason))));
+  const negative = /does not count|is not settlement/i;
+  const why = [/finished task/i, negative];
+  const accepts = (text) => sentences(text).some((clause) => requires(clause, ...rule)
+    && reasonOf(clause).some((reason) => prohibits(reason, negative, /finished task/i)));
   checkRule(sentences(read('axstack/references/lifecycle.md')).join('. '), accepts,
     'Settle each worker thread with t3_thread_organize and read back settled: true, because a finished task is not settlement.',
     [[/does not count|is not settlement/i, 'counts']], [...rule, ...why]);
+  // The reason names a finished task: an unfinished task does not satisfy it.
+  const source = sentences(read('axstack/references/lifecycle.md')).join('. ');
+  const unfinished = source.replace(/a finished task does not count/, 'an unfinished task does not count');
+  expect(unfinished).not.toBe(source);
+  expect(accepts(unfinished)).toBe(false);
 });
 
 test('settle readback: brainstorm pointer targets the shared settlement rule', () => {
