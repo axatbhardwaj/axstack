@@ -18,5 +18,6 @@ If a step has a condition, state the condition before the step.
 Define technical terms before their first use.
 Use one name consistently for each term.
 Use words instead of slashes for "and" or "or".
+Each new or rewritten rule states when it applies and why, so that a reader can judge cases the rule does not name. Put the reason after the rule and keep the reason free of commas, because a reason ends at its first comma. Use the form `<rule>, because <reason>` or `<rule>, so that <purpose>`.
 
 Ideas drawn from [pstack technical-writing](https://github.com/cursor/plugins/blob/e43c7ee26e0038c6c1fa8380dd34ce86ff94cb2a/pstack/skills/technical-writing/SKILL.md#L65-L88) (MIT).
