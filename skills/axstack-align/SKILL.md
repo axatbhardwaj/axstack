@@ -8,8 +8,6 @@ description: When exploring or planning engineering work, use axstack-align to s
 Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work). Workers keep their assigned
 scope and never dispatch.
 
-Follow [OODA](../axstack/references/ooda.md) at each step.
-
 For authorized delivery runs, follow [Autopilot](../axstack/references/autopilot.md).
 
 Before repository binding, report-only Align advice uses workflow align in
@@ -17,7 +15,6 @@ Before repository binding, report-only Align advice uses workflow align in
 Brainstorm retain their own scopes; inherited audit and eligible shared advice
 follow the same matrix. This grants no Spec/store, tracker or execution authority.
 
-On driver entry, sweep under [Workspace hygiene](../axstack/references/workspace-hygiene.md); dispatched workers do not sweep.
 For every dispatch brief, name its private `<run dir>/evidence/<dispatch>/` folder.
 
 Leave the work with settled scope, explicit exclusions, and the proportional
