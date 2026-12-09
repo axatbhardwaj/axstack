@@ -38,7 +38,7 @@ test('scheduled passes sweep recorded repositories after predecessor cleanup', (
   expect(hygiene).toMatch(/project-scoped T3 threads[^.]*git worktree list --porcelain[^.]*run records/i);
   expect(hygiene).toMatch(/merged or closed author[\s\S]*head is retrievable from the forge[\s\S]*unverifiable state holds/i);
   expect(hygiene).toMatch(/Salvage an eligible dirty author first/i);
-  expect(hygiene).toMatch(/phase-entry drivers[^.]*report in chat/i);
+  expect(hygiene).toMatch(/sweeping drivers[^.]*report in chat/i);
   expect(hygiene).toMatch(/silent when nothing was removed/i);
   expect(manager).toMatch(/Only the owner-of-record pass retires settled predecessor passes[\s\S]*?Then run the driver-start orphan sweep/i);
   expect(manager).toMatch(/Session admission[\s\S]*?owner-of-record performs guarded retirement[\s\S]*?before discovery or admission/i);
