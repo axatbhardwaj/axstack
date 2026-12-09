@@ -199,8 +199,8 @@ test('intake routing is followed only for an intake hand-off', () => {
 });
 
 test('an ordinary local driver has no unconditional intake read of the fleet references', () => {
-  // A hand-off or cross-host launch exists only after the gate routed the task.
-  const gated = /\b(?:only when|unless|hand-off|cross-host)\b/i;
+  // A hand-off, cross-host launch or intake launch exists only after the gate routed the task.
+  const gated = /\b(?:only when|unless|hand-off|cross-host|intake launch)\b/i;
   const unconditional = (sentence) => /\bintake\b/i.test(sentence) && /\b(?:read|follow|use)\b/i.test(sentence)
     && /fleet-dispatch|fleet-route/i.test(sentence) && !gated.test(sentence);
   for (const text of [renderInstructionBlock(), runtimeText()]) {
