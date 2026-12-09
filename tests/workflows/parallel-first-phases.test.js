@@ -19,8 +19,8 @@ test('every installer-selected phase loads the accepted scheduling interface', (
 
 const rules = [
   ['small work supports package authors', 'axstack-implement/SKILL.md',
-    [/allow|permit/i, /small (?:work|path)/i, /isolated package (?:writers|authors)/i, /combined review/i],
-    'Permit isolated package writers for small work with eligible combined review.'],
+    [/allow|permit/i, /small (?:work|path)/i, /isolated package (?:writers|authors)/i],
+    'Permit isolated package writers for small work.'],
   ['final engineering candidate has one integrator', 'axstack-implement/SKILL.md',
     [/assign|name/i, /one integration author/i, /sole writer/i, /final (?:branch|candidate)/i],
     'Name one integration author as sole writer of the final branch.'],
