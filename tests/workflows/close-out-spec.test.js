@@ -49,16 +49,8 @@ const rules = [
     ['At the checkpoint, state which draft revision each adviser receipt covers.',
       'Show at the checkpoint the version of the draft reviewed by every adviser receipt.'],
     'At the checkpoint, state which draft revision one adviser receipt covers.'],
-  ['A-P1: rev N text with receipt on rev N-1 holds approval', checkpoint,
-    [/draft text|draft wording/i, /\b(?:changed|edited)\b/i, /adviser receipt/i, /older|previous/i, /revision|version/i, /hold approval|block approval|withhold approval/i, /fresh receipts|new receipts|updated receipts/i, /presented|current/i],
-    ['When the draft text has changed since an adviser receipt was given on an older revision, hold approval until fresh receipts cover the presented revision.',
-      'If draft wording was edited after an adviser receipt on a previous version, block approval until updated receipts cover the current version.'],
-    'When draft text has changed since an adviser receipt on an older revision, allow approval before fresh receipts cover the presented revision.'],
-  ['A-P1 holdout: Decisions-only reuse preserves the high-stakes exception', checkpoint,
-    [/confined|only|limited/i, /Decisions/i, /reuse/i, /adviser receipts/i, /draft text/i, /evidence/i, /scope/i, /question/i, /unchanged/i, /unless|except|excluding/i, /high-stakes/i],
-    ['If only a Decisions row changes, reuse adviser receipts provided draft text, evidence, scope, and question stay unchanged, except for high-stakes decisions.',
-      'A change limited to Decisions reuses adviser receipts with draft text, evidence, scope, and question unchanged, excluding high-stakes decisions.'],
-    'If only a Decisions row changes, reuse adviser receipts with draft text, evidence, scope, and question unchanged, including high-stakes decisions.'],
+  // Removed with delta confirmation: fresh receipts after every text change and the
+  // Decisions-only reuse exception. D7 replaces them in Spec step 3 (autonomy-planning.test.js).
   ['Archived receipts include the acceptance table', () => section(lifecycle, '`Archived`—one each:', '`active`'),
     [/close-out/i, /acceptance/i, /table/i],
     ['The acceptance table for close-out.', 'Close-out table of acceptance checks.'],
