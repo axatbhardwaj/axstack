@@ -52,7 +52,7 @@
       "provider": "codex",
       "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Terra high authored reviewer for a Sol-authored candidate. Never author or owner; review exact SHA and base across all six angles and acceptance.",
+      "notes": "Terra high authored reviewer for a Sol-authored candidate. Never author or owner; review exact SHA and base across all six angles and acceptance, and return the Scope verdict in authored mode.",
       "modelClass": "terra"
     },
     {
@@ -70,7 +70,7 @@
       "provider": "codex",
       "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Read-only diligence for exact-revision PRs and bounded research, spec, ticket, receipt, and release claims. Returns PASS or FINDINGS with evidence; never authors or edits.",
+      "notes": "Read-only diligence for exact-revision release and risk PRs and bounded research, spec, ticket, and release claims. Returns PASS or FINDINGS with evidence; never authors or edits.",
       "modelClass": "sol"
     },
     {
