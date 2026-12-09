@@ -74,7 +74,9 @@ its brief and rubric and assesses only after the candidates and required judge
 rounds return. The driver synthesizes disagreements,
 owns the decision, and the user still approves the spec. Reuse each valid
 unchanged receipt; changed evidence, scope, or question requires a fresh
-receipt. If either adviser is unavailable, Align and Spec hold without model or
+receipt. A spec draft goes back to its advisers only for the meaning changes
+the Spec skill lists, because a wording edit leaves what they judged unchanged.
+If either adviser is unavailable, Align and Spec hold without model or
 provider substitution while unrelated safe work may continue.
 
 For `axstack-debug`, ordinary diagnosis consults the preset's configured
