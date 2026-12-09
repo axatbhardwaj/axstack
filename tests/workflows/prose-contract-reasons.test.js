@@ -62,8 +62,36 @@ test('a colon inside a reason does not hand the next list to the directive', () 
   expect(loadedReferences('Read these rules:\n\n- [Rules](rules.md)')).toEqual(['rules.md']);
 });
 
-test('a reason marker inside a link label keeps the link', () => {
-  expect(loadedReferences('Read [Use labels, so that tests are clear](rules.md).')).toEqual(['rules.md']);
+// Markdown link syntax (label, destination and title) is opaque to reason
+// detection, so every helper finds the same rule boundary for the same input.
+test('a marker inside a link label is rule text for every helper', () => {
+  const text = 'Read [Use labels, so that tests are clear](rules.md).';
+  expect(sentences(text)).toEqual(['Read Use labels, so that tests are clear.']);
+  expect(contract.ruleText(text)).toBe(text);
+  expect(contract.reasonOf(text)).toEqual([]);
+  expect(requires(text, /read/i, /tests are clear/i)).toBe(true);
+  expect(prohibits('Never read [Use labels, so that tests may pass](rules.md).', /never/i, /read/i)).toBe(false);
+  expect(loadedReferences(text)).toEqual(['rules.md']);
+});
+
+test('a marker inside a link title is rule text for every helper', () => {
+  const text = 'Read [Rules](rules.md "Why, because it helps").';
+  expect(sentences(text)).toEqual(['Read Rules.']);
+  expect(contract.ruleText(text)).toBe(text);
+  expect(contract.reasonOf(text)).toEqual([]);
+  expect(requires(text, /read/i, /rules/i)).toBe(true);
+  // The destination keeps its title, as it did before reasons existed.
+  expect(loadedReferences(text)).toEqual(['rules.md "Why, because it helps"']);
+});
+
+test('a link before a real reason keeps its own boundary', () => {
+  const text = 'Read [Rules](rules.md), because [Format, in short](format.md) is not required.';
+  expect(sentences(text)).toEqual(['Read Rules, because Format, in short is not required.']);
+  expect(contract.ruleText(text)).toBe('Read [Rules](rules.md)');
+  expect(contract.reasonOf(text)).toEqual(['[Format, in short](format.md) is not required']);
+  expect(requires(text, /read/i, /rules/i)).toBe(true);
+  expect(requires(text, /read/i, /format/i)).toBe(false);
+  expect(loadedReferences(text)).toEqual(['rules.md']);
 });
 
 test('masking a prohibition cannot create a reason that the source lacks', () => {
