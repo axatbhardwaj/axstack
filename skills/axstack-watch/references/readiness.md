@@ -55,7 +55,8 @@ All terms must hold at current head and base SHA:
   Carryover requires undismissed approval, no later `CHANGES_REQUESTED` from that reviewer,
   and repository rules that require neither last-push approval nor stale-review dismissal.
   After every head or base change, refresh evidence at the current head and base:
-  require fresh authored review, Scope evidence and CI on every new head; base updates return to the
+  require CI on every new head and fresh authored review and Scope evidence
+  unless [carried over](#review-carry-over); base updates return to the
   integration author under the existing repair route.
   Text carrying a visible machine marker never counts as a user reply:
   orchestration notices, dispatch envelopes, `<pasted_content>` blocks, task
@@ -79,7 +80,8 @@ All terms must hold at current head and base SHA:
   hold affects this merge.
   The current target base head must be an ancestor of the singleton head or
   ordinary chain root head or legacy bottom stack member head; unknown ancestry holds. A CI re-run does not restore
-  freshness after a base move. Update the branch and refresh head-bound evidence.
+  freshness after a base move. Update the branch and refresh head-bound evidence
+  or [carry over](#review-carry-over) the review.
 - Proven verification: apply each receipt and acceptance term or its
   head-and-base-bound user acceptance; other gates must hold.
 - Sandbox: run the installed [pr-shape.js](../../axstack/scripts/pr-shape.js) from trusted cwd `/` via
@@ -132,3 +134,64 @@ For stale `CHANGES_REQUESTED` when findings are addressed, use the
 Never re-request review for a PR blocked on a person, including stale
 `CHANGES_REQUESTED`.
 
+
+### Review carry-over
+
+A passing authored review with `Scope: PASS` carries over to a new head and base
+only under this section, so that a clean base move skips a repeat review.
+A new commit on the PR, other than a base-update merge or a rebased reviewed
+commit, always needs a fresh review, because it holds unreviewed code.
+Any failed or unknown guard or exclusion means a fresh review, because only a proven equal change carries.
+Carry-over never applies to a risk PR, because risk needs a second reading.
+Carry-over never applies when the PR body outside its generated proof block or
+a reviewed commit's message changed, because the review read those words.
+A base-update merge commit is not a reviewed commit.
+A regenerated proof block leaves the body unchanged only when its six generated
+fact values are its only difference and the old and new blocks each pass proof
+mode at their own head and base, so that only generated facts differ.
+Carry-over never applies to a PR that removes or weakens a check, test-runner
+setting or ruleset that gates its own merge, because it changes what green CI proves.
+A separate diligence receipt never carries over, because diligence is a fresh reading.
+
+The masked body hash is the SHA-256 hex digest of the UTF-8 PR body with each
+CRLF or CR turned into LF and the value on each of the six fact lines inside the
+single proof block replaced by `<masked>`, so that facts can regenerate.
+A body without exactly one proof block has an unknown hash.
+The reviewer records the masked body hash of the body it read in its receipt,
+and the driver compares the live body hash with it when it consumes the receipt
+and again at carry-over, so that an unreviewed body edit is caught.
+A body hash mismatch requires a fresh review, because the review read a different body.
+
+Otherwise carry-over requires all five guards, with `<merge-base>` from
+`git merge-base <base-sha> <head-sha>` per side:
+
+1. Same change, exactly: `git diff --raw --no-renames --full-index <merge-base> <head>`
+   gives the same non-empty list of paths, modes and full pre- and post-change
+   blob IDs from the old merge base to the old head as from the new merge base
+   to the new head. A patch-id is not enough, because it ignores whitespace.
+2. Clean operation: the update started from the reviewed head (a branch-update or
+   merge commit's first parent, or a rebase receipt's recorded start) and was a forge
+   branch update, a rebase or a merge whose receipt records zero conflicts, because a resolved conflict is new code.
+3. No overlap: no path listed by `git diff --name-only --no-renames <old-base-sha> <new-base-sha>`
+   is a path the PR changes in guard 1 counting both sides of a rename or delete, because a base edit there changes the PR.
+4. CI on the new base: `git merge-base --is-ancestor <new-base-sha> <new-head>`
+   succeeds and the CI term above holds on that head including workflows the new base adds, because the old CI ran on the old base.
+   An unchanged head on a moved base gets a branch update first.
+5. Recorded: the run record binds the original receipt, the PR, both heads,
+   both base refs and SHAs, both change lists, the overlap result, the
+   clean-operation evidence, the CI run IDs, the reviewed commit messages, the
+   digests of any artifact a carried check is bound to and the masked body hash
+   to the new head and base, so that anyone can recheck it.
+
+After a carry-over, the reviewed head is the head the receipt is now bound to.
+Final-head check and `verify-<app>` receipts carry over with it through guard 5;
+a `user-accepted unproven` acceptance still lapses on a new head or base.
+A receipt bound to the exact bytes of a built or rendered artifact carries over
+only when the artifact rebuilt at the new head has the same digest, because the check judged those bytes.
+When the digest differs or cannot be compared, including a receipt pinned only
+by a build SHA, that check goes back to the seat that ran it and the authored review still carries.
+The driver rebuilds and compares.
+PR shape, proof mode and the ratings of non-agent comments are evaluated at the
+new head, because a base change can remove what justified a rating.
+Where a non-agent item exists, the driver dispatches the authored reviewer for
+rating only, which leaves the carried review in force.
