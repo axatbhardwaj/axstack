@@ -2,7 +2,7 @@ import { test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { checkRule, prohibits, requires } from './prose-contract.js';
 
-const contracts = () => readFileSync(`${import.meta.dir}/../../skills/axstack/references/contracts.md`, 'utf8')
+const contracts = () => readFileSync(`${import.meta.dir}/../../skills/axstack/references/advised-holds.md`, 'utf8')
   .split('### Parked user-reply holds')[1]?.split('## Serious risk')[0]
   .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/\s+/g, ' ') ?? '';
 
