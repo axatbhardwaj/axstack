@@ -19,7 +19,7 @@ test('presets: X posts use the web readers, not a retired Grok route', () => {
   expect(research.replace(/\s+/g, ' ')).toMatch(/answer-changing X post[^.]*web readers open the original[^.]*URL and date/i);
 });
 
-test('presets: research sizes dispatch to claims and keeps independent source pairs', () => {
+test('presets: research sizes dispatch and readers to claims', () => {
   const research = readFileSync(`${root}/skills/axstack-research/SKILL.md`, 'utf8');
   const fanout = research.split(/2\. \*\*[^\n]+\*\*/)[1]?.split(/3\. \*\*/)[0];
   expect(fanout).toBeDefined();
@@ -37,16 +37,10 @@ test('presets: research sizes dispatch to claims and keeps independent source pa
       inversions: [[/only/i, 'all'], [/open/i, 'settled']],
     },
     {
-      concepts: [/each needed source class/i, /retain|keep|requires?/i, /two/i,
-        /isolated|independent/i, /where configured|when configured/i],
-      rewording: 'Each needed source class requires two independent branches when configured.',
-      inversions: [[/two/i, 'one'], [/isolated|independent/i, 'shared']],
-    },
-    {
-      concepts: [/mixed/i, /each needed source class/i, /retains|requires?/i,
-        /branches/i, /different model families/i],
-      rewording: 'In mixed, each needed source class requires branches from different model families.',
-      inversions: [[/mixed/i, 'codex-only'], [/different model families/i, 'the same provider']],
+      concepts: [/each needed class/i, /starts with its base seat/i, /adds readers/i, /only under/i,
+        /Research and Scout readers/i, /one cited reading/i],
+      rewording: 'Each needed class starts with its base seat and adds readers only under Research and Scout readers, because most claims settle on one cited reading.',
+      inversions: [[/only under/i, 'regardless of'], [/starts with its base seat/i, 'starts with every seat']],
     },
     {
       concepts: [/dispatch execution/i, /when/i, /claim/i, /depends? on|requires?/i, /runtime behavior/i],
@@ -74,7 +68,7 @@ test('presets: research sizes dispatch to claims and keeps independent source pa
   for (const pair of [
     [/code/i, /code-sol/i],
     [/`axstack-explore-execution`/, /`axstack-explore-execution-sol`/],
-  ]) expect(requires(fanout, ...pair, /pair/i)).toBe(true);
+  ]) expect(requires(fanout, ...pair, /second seat/i)).toBe(true);
 });
 
 test('presets: research keeps web routing, citations and failure fencing', () => {
