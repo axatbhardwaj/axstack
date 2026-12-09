@@ -178,8 +178,8 @@ Historical provenance still follows §5's merge-card rule.
 A handled wake has an acknowledged event ID, an observation or action bound to
 the current revision, and a recorded hold or next owner where work remains.
 
-Follow [Advised holds](../axstack/references/contracts.md#advised-holds) before raising a user-decision hold.
-For parked holds, follow [Parked user-reply holds](../axstack/references/contracts.md#parked-user-reply-holds).
+Follow [Advised holds](../axstack/references/advised-holds.md) before raising a user-decision hold.
+For parked holds, follow [Parked user-reply holds](../axstack/references/advised-holds.md#parked-user-reply-holds).
 Raise user-decision holds and serious-risk holds in the T3 driver thread,
 and the driver ends its turn waiting on the decision.
 These include `verification not proven`, merge cards needing user input,
