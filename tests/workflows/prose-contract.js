@@ -2,43 +2,53 @@ import { expect } from 'bun:test';
 
 // Declared instruction checks only; these do not prove live agent compliance.
 // A rule may state its reason as "<rule>, because <reason>" or "<rule>, so that
-// <purpose>"; the reason ends at the next comma and is never read as rule text.
-// Markdown link syntax is opaque to reason detection: a marker or comma inside a
-// link's label, destination or title neither starts nor ends a reason. sentences()
-// marks each stripped label with \uE000..\uE001 internally so the same rule holds.
-const opaque = String.raw`\[[^\]]*\]\([^)]*\)|\uE000[^\uE001]*\uE001`;
-const reason = new RegExp(`(${opaque})|,\\s+(?:because|so that)\\s+((?:${opaque}|[^,])*)`, 'gi');
-// Most sentences hold no marker; testing for one first keeps the helpers fast.
+// <purpose>"; the reason runs to the next comma or the end of its sentence and is
+// never read as rule text. One boundary: every helper reads the flattened text that
+// sentences() returns. Link markup is dropped first with the one link pattern below,
+// then whitespace is normalised; reasons are found on that text by index, and
+// nothing is written into the caller's text. Two judgement calls follow from it:
+// a marker in a link label starts a reason, because the label is then plain prose;
+// and a link that runs from rule text into a reason belongs to the rule when its
+// label starts in rule text.
+const link = /\[([^\]]+)\]\(([^)]+)\)/g;
+const flatten = (text) => text.replace(link, '$1').replace(/\s+/g, ' ');
+const reason = /,\s+(?:because|so that)\s+((?:[^,.!?;]|[.!?;](?!\s))*)/gi;
+// Most text holds no marker; testing for one first keeps the helpers fast.
 const marker = /,\s+(?:because|so that)\s/i;
-const reasons = (sentence) => (marker.test(sentence)
-  ? [...sentence.matchAll(reason)].filter(([, link]) => link === undefined) : []);
-export const ruleText = (sentence) => (marker.test(sentence)
-  ? sentence.replace(reason, (_, link) => link ?? '') : sentence);
-export const reasonOf = (sentence) => reasons(sentence)
-  .map(([, , text]) => text.replace(/[.!?;]\s*$/, '').trim());
+const spans = (text) => (marker.test(text)
+  ? [...text.matchAll(reason)].map((match) => [match.index, match.index + match[0].length]) : []);
+const inside = (held, at) => held.some(([start, end]) => at >= start && at < end);
+const strip = (text) => (marker.test(text) ? text.replace(reason, '') : text);
+export const ruleText = (text) => strip(flatten(text));
+export const reasonOf = (text) => {
+  const plain = flatten(text);
+  return marker.test(plain)
+    ? [...plain.matchAll(reason)].map(([, why]) => why.replace(/[.!?;]\s*$/, '').trim()) : [];
+};
 
-// Split at "and never" only in rule text, so a reason is never promoted to a rule.
+// Split at "and never" only outside a reason, so a reason is never promoted to a rule.
 const splitRule = (sentence) => {
   if (!marker.test(sentence)) return sentence.split(/\s+and (?=never\b)/i);
-  const held = [];
-  return sentence.replace(reason, (segment, link) => link ?? `\0${held.push(segment) - 1}\0`)
-    .split(/\s+and (?=never\b)/i)
-    .map((part) => part.replace(/\0(\d+)\0/g, (_, index) => held[index]));
+  const held = spans(sentence);
+  const parts = [];
+  let from = 0;
+  for (const match of sentence.matchAll(/\s+and (?=never\b)/gi)) {
+    if (inside(held, match.index)) continue;
+    parts.push(sentence.slice(from, match.index));
+    from = match.index + match[0].length;
+  }
+  parts.push(sentence.slice(from));
+  return parts;
 };
-const unmark = (text) => text.replace(/[\uE000\uE001]/g, '');
-const marked = (text) => text
-  .replace(/\[([^\]]+)\]\([^)]+\)/g, '\uE000$1\uE001')
-  .replace(/\s+/g, ' ')
-  .split(/[.!?;]\s+/)
-  .flatMap(splitRule);
-export const sentences = (text) => marked(text).map(unmark);
-// Rule text of each clause, read before link markup is dropped. Mutation checks
-// re-read the same clauses many times, so results are memoised (bounded, read-only).
+export const sentences = (text) => flatten(text).split(/[.!?;]\s+/).flatMap(splitRule);
+
+// Rule text of each clause. Mutation checks re-read the same text many times, so
+// results are memoised (bounded, keyed on the input text, read-only callers).
 const ruleCache = new Map();
 const rules = (text) => {
   let cached = ruleCache.get(text);
   if (cached === undefined) {
-    cached = marked(text).map((clause) => unmark(ruleText(clause)));
+    cached = sentences(text).map(strip);
     if (ruleCache.size >= 50000) ruleCache.clear();
     ruleCache.set(text, cached);
   }
@@ -90,17 +100,25 @@ export function checkRule(text, accepts, rewording, inversions, concepts = []) {
 
 // Preserve the linked target: a positive load/read directive owns its links,
 // including a list introduced by a colon, rather than every link in a paragraph.
+// A link belongs to the directive when its label starts outside every reason.
 export function loadedReferences(text) {
   const references = [];
   const paragraphs = text.split(/\n\s*\n/);
   for (let index = 0; index < paragraphs.length; index++) {
     for (const sentence of paragraphs[index].replace(/\s+/g, ' ').split(/[.!?;]\s+/)) {
       if (!requires(sentence, /\b(?:load(?:s|ed)?|read|consult|follow)\b/i)) continue;
-      let links = ruleText(sentence);
-      if (links.endsWith(':') && /^\s*[-*]\s+\[/m.test(paragraphs[index + 1] ?? '')) {
-        links += paragraphs[index + 1];
+      const found = [];
+      let dropped = 0;
+      const plain = sentence.replace(link, (whole, label, target, at) => {
+        found.push([at - dropped, target]);
+        dropped += whole.length - label.length;
+        return label;
+      });
+      const held = spans(plain);
+      for (const [at, target] of found) if (!inside(held, at)) references.push(target);
+      if (strip(plain).endsWith(':') && /^\s*[-*]\s+\[/m.test(paragraphs[index + 1] ?? '')) {
+        for (const [, , target] of paragraphs[index + 1].matchAll(link)) references.push(target);
       }
-      for (const [, link] of links.matchAll(/\[[^\]]+\]\(([^)]+)\)/g)) references.push(link);
     }
   }
   return [...new Set(references)];
