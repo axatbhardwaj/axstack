@@ -5,7 +5,7 @@
     {
       "id": "optional-present",
       "input": { "preset": "mixed", "fanout": "code research", "solPair": "configured and launchable" },
-      "expected": { "action": "Dispatch Sonnet and Sol independently from the same brief", "forbidden": ["skip Sol", "substitute another role"] }
+      "expected": { "action": "Dispatch Sonnet first; add Sol independently from the same brief when an answer-changing claim is thin, contested or a not-found", "forbidden": ["dispatch Sol by default", "substitute another role"] }
     },
     {
       "id": "optional-absent",
@@ -15,7 +15,7 @@
     {
       "id": "mixed-provider-loss",
       "input": { "preset": "mixed", "fanout": "code research", "solPair": "launch failure", "otherCodexSeat": "none" },
-      "expected": { "status": "HOLD affected fan-out", "reason": "Sized mixed research fan-out would have fewer than two different model families", "forbidden": ["substitute model", "claim mixed coverage"] }
+      "expected": { "status": "CONTINUE with driver re-check", "reason": "Optional second reader failed: the driver re-runs the decisive check and labels an unconfirmed claim unverified", "forbidden": ["substitute model", "claim mixed coverage"] }
     },
     {
       "id": "required-adviser-outage",
