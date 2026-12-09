@@ -3,6 +3,10 @@
 ## Intake boundary (CR-3)
 
 Route only new user-started tasks at intake before the first worker dispatch.
+At intake the driver stays on this host and reads this file and
+[fleet-route-schema.md](fleet-route-schema.md) only when the user named another
+host, `fleet-routing.json` sets `intakeRouting: true` or the task needs a
+resource only another fleet host has, because no other case can move the task.
 If a task needs something only another fleet host has (headed display, device,
 wallet, local data), route the whole task at intake with `fleet-route.js` plan.
 If the plan stays local for a host-bound task, hold and name the needed host to the user.
