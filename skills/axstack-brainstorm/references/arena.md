@@ -33,20 +33,30 @@ choices to replace the critique round for that question.
    Axiom to compare joint success under the same operating conditions and requirements.
    Reuse facts across reviewers only when the snapshot SHA-256 and helper version
    both match. Keep receipts outside candidate and synthesis Markdown.
-3. **Cross-judge (Rung 2 only).** After candidates finish, fresh round 1 judge
-   `axstack-escalation-fable` uses anonymized, relabeled candidates and rubric to
-   score each candidate per criterion and recommend a base with reasons.
+3. **Cross-judge (Rung 2 only).** After candidates finish, each fresh judge uses
+   anonymized, relabeled candidates and rubric to score each candidate per
+   criterion and recommend a base with reasons.
+   In `mixed`, one panel round requires `axstack-escalation-fable`,
+   `axstack-arena-judge-astra` and `axstack-arena-judge-neon`, so that the driver
+   sees three independent readings before it picks. Each panel judge also rates
+   each candidate out of 10 and gives a reason for every withheld point tied to a
+   rubric criterion or named evidence, so that the driver sees why each point was lost.
+   A caller re-invocation with the user's rejection of the synthesis runs the
+   panel again, so that the new pick gets fresh readings.
+   In `codex-only` and `claude-only`, round 1 judge `axstack-escalation-fable`
+   scores first, because each of those presets binds one judge.
    Run round 2 only if the driver and the Fable judge disagree on the base or
    the caller re-invokes with the user's rejection of the round-1 synthesis.
    In round 2, fresh `axstack-arena-judge-neon` and `axstack-arena-judge-astra`
    independently score the same anonymized candidates and rubric.
    For a Neon candidate, the private provenance map lets the driver exclude the Neon
-   judge's score and recommendation for it from the official comparison. Only Astra
-   and earlier non-Neon judging supply its independent assessment.
+   judge's score, rating and recommendation for it from the official comparison,
+   so that it holds no Neon self-vote. Only Fable and Astra supply its independent assessment.
    Judges never author, never cross-read each other, and never average verdicts.
+   The driver never averages ratings, because each reading must stay independent.
    After round-2 verdicts return, the driver re-picks in step 4 and re-presents in step 6.
 4. **Pick.** The driver reads every candidate end to end, scores per criterion
-   and compares all completed verdicts. Agreement confirms the base. On disagreement,
+   and compares all completed verdicts, ratings and reasons. Agreement confirms the base. On disagreement,
    reread rationales and give reasons. Never average verdicts or fabricate consensus.
    At Rung 1 the driver records when the chosen base shares its own model.
 5. **Graft.** Revisit losing candidates once and graft one or two ideas by hand
