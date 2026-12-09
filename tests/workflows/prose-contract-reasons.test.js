@@ -187,6 +187,44 @@ test('shipped skills keep every clause and hold no reason inside a link label', 
   expect(labelled, 'Move each reason out of the link label into the sentence').toEqual([]);
 });
 
+// loadedReferences() reads the same flattened clauses as sentences(): a link is
+// loaded when its label starts outside every reason of a positive read directive.
+const referenceInputs = {
+  directiveInTitle: 'See [Guide](guide.md "Details. Read the checks, because they may change"), then see [Examples](examples.md).',
+  reasonInList: 'Read these references:\n\n- [Guide](guide.md), because [the checklist](checklist.md) explains why.\n- [FAQ](faq.md).',
+  reasonInListNoStops: 'Read these references:\n\n- [Guide](guide.md), because [the checklist](checklist.md) explains why\n- [FAQ](faq.md)',
+  prohibitedSibling: 'Read the [guide](guide.md), because it may help, and never open [the draft](draft.md).',
+  prohibitedSiblingList: 'Read the [guide](guide.md), because it may help, and never open these drafts:\n\n- [Draft](draft.md)',
+  adjacentLabels: 'Read [use the policy](policy.md), [so](why.md)  [ that](that.md) operators may reject [changes](changes.md).',
+  andNever: 'Read [a](a.md) and never open [b](b.md).',
+  labelSentenceEnd: 'Load and follow [5. State readiness precisely](references/readiness.md).',
+};
+test('a link belongs to the flattened clause where its label starts', () => {
+  expect(loadedReferences(referenceInputs.directiveInTitle)).toEqual([]);
+  expect(loadedReferences(referenceInputs.reasonInList)).toEqual(['guide.md', 'faq.md']);
+  expect(loadedReferences(referenceInputs.reasonInListNoStops)).toEqual(['guide.md', 'faq.md']);
+  expect(loadedReferences(referenceInputs.prohibitedSibling)).toEqual(['guide.md']);
+  expect(loadedReferences(referenceInputs.prohibitedSiblingList)).toEqual(['guide.md']);
+  expect(loadedReferences(referenceInputs.adjacentLabels)).toEqual(['policy.md']);
+});
+
+// Declared results that differ from main 81f8a843: there, "and never" did not
+// separate links, a title could hold a directive, and "5. " in a label dropped it.
+test('results that differ from main are declared', () => {
+  expect(loadedReferences(referenceInputs.andNever)).toEqual(['a.md']);
+  expect(loadedReferences(referenceInputs.directiveInTitle)).toEqual([]);
+  expect(loadedReferences(referenceInputs.labelSentenceEnd)).toEqual(['references/readiness.md']);
+});
+
+test('the reference walker reads exactly the clauses sentences() returns', () => {
+  const paragraphs = [...Object.values(referenceInputs), ...fixtures].flatMap((text) => text.split(/\n\s*\n/));
+  for (const path of shipped) paragraphs.push(...readFileSync(`${skillsRoot}/${path}`, 'utf8').split(/\n\s*\n/));
+  for (const paragraph of paragraphs) {
+    const walked = contract.referenceClauses?.(paragraph);
+    expect(walked?.map(({ clause }) => clause)).toEqual(sentences(paragraph));
+  }
+});
+
 test('masking a prohibition cannot create a reason that the source lacks', () => {
   const concepts = [/close/i, /thread/i];
   expect(prohibits('Close a thread after settlement, never because a child may have finished.', /never/i, ...concepts)).toBe(false);
