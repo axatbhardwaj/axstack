@@ -404,7 +404,8 @@ For each PR:
    with the reason in the run record and blocks merge-ready pending the driver's
    recorded disposition; the disposition never substitutes for `PASS` evidence.
    Any head or base change requires fresh review and Scope
-   evidence, including base-only retargets.
+   evidence, including base-only retargets, except under
+   [carry-over](../axstack-watch/references/readiness.md#review-carry-over).
    Before merge-ready, treat a run-record `Learning` that contradicts a shipped
    rule as a finding on the owning PR and hold merge-ready until the contradiction is resolved.
    An unrelated run-record `Learning` leaves merge-ready eligibility unchanged.
