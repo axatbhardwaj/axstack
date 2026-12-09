@@ -3,26 +3,32 @@ import { expect } from 'bun:test';
 // Declared instruction checks only; these do not prove live agent compliance.
 // A rule may state its reason as "<rule>, because <reason>" or "<rule>, so that
 // <purpose>"; the reason ends at the next comma and is never read as rule text.
-const reason = /,\s+(?:because|so that)\s+([^,]*)/gi;
-export const ruleText = (sentence) => sentence.replace(reason, '');
-export const reasonOf = (sentence) => [...sentence.matchAll(reason)]
-  .map(([, text]) => text.replace(/[.!?;]\s*$/, '').trim());
+// Markdown link syntax is opaque to reason detection: a marker or comma inside a
+// link's label, destination or title neither starts nor ends a reason. sentences()
+// marks each stripped label with \uE000..\uE001 internally so the same rule holds.
+const opaque = String.raw`\[[^\]]*\]\([^)]*\)|\uE000[^\uE001]*\uE001`;
+const reason = new RegExp(`(${opaque})|,\\s+(?:because|so that)\\s+((?:${opaque}|[^,])*)`, 'gi');
+const reasons = (sentence) => [...sentence.matchAll(reason)].filter(([, link]) => link === undefined);
+export const ruleText = (sentence) => sentence.replace(reason, (_, link) => link ?? '');
+export const reasonOf = (sentence) => reasons(sentence)
+  .map(([, , text]) => text.replace(/[.!?;]\s*$/, '').trim());
 
 // Split at "and never" only in rule text, so a reason is never promoted to a rule.
 const splitRule = (sentence) => {
   const held = [];
-  return sentence.replace(reason, (segment) => `\0${held.push(segment) - 1}\0`)
+  return sentence.replace(reason, (segment, link) => link ?? `\0${held.push(segment) - 1}\0`)
     .split(/\s+and (?=never\b)/i)
     .map((part) => part.replace(/\0(\d+)\0/g, (_, index) => held[index]));
 };
-// A link label is rule text: a reason marker inside it loses its comma.
-const plainLabels = (text) => text.replace(/\[[^\]]+\](?=\()/g,
-  (label) => label.replace(/,\s+(because|so that)\b/gi, ' $1'));
-export const sentences = (text) => plainLabels(text)
-  .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+const unmark = (text) => text.replace(/[\uE000\uE001]/g, '');
+const marked = (text) => text
+  .replace(/\[([^\]]+)\]\([^)]+\)/g, '\uE000$1\uE001')
   .replace(/\s+/g, ' ')
   .split(/[.!?;]\s+/)
   .flatMap(splitRule);
+export const sentences = (text) => marked(text).map(unmark);
+// Rule text of each clause, read before link markup is dropped.
+const rules = (text) => marked(text).map((clause) => unmark(ruleText(clause)));
 
 export const denied = /\b(?:no|not|never|skip|avoid\w*|optional(?:ly)?|may)\b/i;
 const pattern = (expression, global = false) => new RegExp(expression.source,
@@ -31,13 +37,13 @@ const pattern = (expression, global = false) => new RegExp(expression.source,
 // This excludes "settled" inside "unsettled" and "expected" inside "unexpected".
 const matches = (text, concept) => new RegExp(`(?<!\\w)(?:${concept.source})`,
   concept.flags.replace(/[gy]/g, '')).test(text);
-export const requires = (text, ...concepts) => sentences(text).map(ruleText).some((sentence) =>
+export const requires = (text, ...concepts) => rules(text).some((sentence) =>
   !denied.test(sentence) && concepts.every((concept) => matches(sentence, concept)));
 
 // A prohibition must state its negative concept explicitly. Mask only that
 // expected phrase, then apply the denial guard to the rest of the rule text
 // without parsing reasons again, so masking cannot create a reason.
-export const prohibits = (text, prohibition, ...concepts) => sentences(text).map(ruleText).some((sentence) =>
+export const prohibits = (text, prohibition, ...concepts) => rules(text).some((sentence) =>
   matches(sentence, prohibition) && concepts.every((concept) => matches(sentence, concept))
   && !denied.test(sentence.replace(pattern(prohibition, prohibition.global), '')));
 
@@ -75,7 +81,7 @@ export function loadedReferences(text) {
   for (let index = 0; index < paragraphs.length; index++) {
     for (const sentence of paragraphs[index].replace(/\s+/g, ' ').split(/[.!?;]\s+/)) {
       if (!requires(sentence, /\b(?:load(?:s|ed)?|read|consult|follow)\b/i)) continue;
-      let links = ruleText(plainLabels(sentence));
+      let links = ruleText(sentence);
       if (links.endsWith(':') && /^\s*[-*]\s+\[/m.test(paragraphs[index + 1] ?? '')) {
         links += paragraphs[index + 1];
       }
