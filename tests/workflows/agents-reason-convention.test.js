@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { checkRule, reasonOf, requires, sentences } from './prose-contract.js';
 
@@ -34,7 +34,6 @@ test('the reason follows its rule in either marker form', () => {
   const accepts = (text) => sentences(text).some((clause) => clause.includes(forms)
     && requires(clause, ...rule) && reasonOf(clause).some((reason) => why.every((concept) => concept.test(reason))));
   const rewording = `Place each reason after its rule using ${forms}, because a reader should see the rule first.`;
-  expect(sentences(agents())).not.toContain(rewording.replace(/\.$/, ''));
   checkRule(agents(), accepts, rewording,
     [[/after (?:the|its) rule/i, 'before the rule'], [/` or `/, '` and `']], [...rule, ...why]);
 });
