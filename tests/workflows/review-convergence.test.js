@@ -33,7 +33,7 @@ test('optional adviser notes are dispositioned without changing the draft', () =
     const skill = prose(path);
     expect(skill).toMatch(/optional adviser note[^.]*deferred or rejected[^.]*`Decisions` row[^.]*draft unchanged/i);
     expect(skill).toMatch(/optional adviser note[^.]*no new adviser pair/i);
-    // Changed-text review and meaning-preserving deltas: autonomy-planning.test.js.
+    // Spec-draft adviser reads and their return triggers: autonomy-planning.test.js.
   }
 });
 
