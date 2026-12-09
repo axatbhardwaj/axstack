@@ -58,7 +58,7 @@ test('Step-back scenario: user picks repair at round 3, round 4 fails and gets a
 for (const [name, source, target] of [
   ['step 4 loads Review-round budgets', entry.split('4. Route the verdict.')[1].split('The T3 run watch')[0],
     '../axstack/references/run-record.md#review-round-budgets'],
-  ['step-back loads Advised holds', procedure, '../../axstack/references/contracts.md#advised-holds'],
+  ['step-back loads Advised holds', procedure, '../../axstack/references/advised-holds.md'],
 ]) test(`Step-back repair: ${name} (removal/inversion red, rewording green)`, () => {
   const directive = [...source.matchAll(/^[^\n]*\[[^\]]+\]\([^)]+\)[\s\S]*?\./gm)]
     .map(([text]) => text.trim()).find((text) => loadedReferences(text).includes(target));
