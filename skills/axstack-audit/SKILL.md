@@ -8,15 +8,12 @@ description: When a substantive run needs evidence review, use axstack-audit to 
 Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work). Workers keep their assigned
 scope and never dispatch.
 
-Follow [OODA](../axstack/references/ooda.md) at each step.
-
 For explicit nonrepo evidence, follow
 [Local artifacts](../axstack/references/local-artifacts.md): standalone audit uses
 workflow audit; inherited audits retain the supported parent's workflow. The
 driver binds owned input snapshots and SHA-256; only the assigned audit.md is
 writable. Missing Git history stays a limitation, never a fabricated revision.
 
-On driver entry, sweep under [Workspace hygiene](../axstack/references/workspace-hygiene.md); dispatched workers do not sweep.
 For every dispatch brief, name its private `<run dir>/evidence/<dispatch>/` folder.
 
 Produce one evidence-bound audit record for the assigned substantive run or
