@@ -26,21 +26,31 @@ export const reasonOf = (text) => {
     ? [...plain.matchAll(reason)].map(([, why]) => why.replace(/[.!?;]\s*$/, '').trim()) : [];
 };
 
-// Split at "and never" only outside a reason, so a reason is never promoted to a rule.
-const splitRule = (sentence) => {
-  if (!marker.test(sentence)) return sentence.split(/\s+and (?=never\b)/i);
-  const held = spans(sentence);
-  const parts = [];
-  let from = 0;
-  for (const match of sentence.matchAll(/\s+and (?=never\b)/gi)) {
-    if (inside(held, match.index)) continue;
-    parts.push(sentence.slice(from, match.index));
-    from = match.index + match[0].length;
+// Clause ranges [start, end) of flattened text: split at sentence ends, then at
+// "and never" outside a reason, so a reason is never promoted to a rule.
+// sentences() and loadedReferences() share it, so both read the same clauses.
+const clauseRanges = (text) => {
+  const ranges = [];
+  let start = 0;
+  for (const end of [...text.matchAll(/[.!?;]\s+/g), null]) {
+    const stop = end ? end.index : text.length;
+    const sentence = text.slice(start, stop);
+    const held = spans(sentence);
+    let from = 0;
+    for (const match of sentence.matchAll(/\s+and (?=never\b)/gi)) {
+      if (inside(held, match.index)) continue;
+      ranges.push([start + from, start + match.index]);
+      from = match.index + match[0].length;
+    }
+    ranges.push([start + from, stop]);
+    if (end) start = end.index + end[0].length;
   }
-  parts.push(sentence.slice(from));
-  return parts;
+  return ranges;
 };
-export const sentences = (text) => flatten(text).split(/[.!?;]\s+/).flatMap(splitRule);
+export const sentences = (text) => {
+  const flat = flatten(text);
+  return clauseRanges(flat).map(([start, end]) => flat.slice(start, end));
+};
 
 // Rule text of each clause. Mutation checks re-read the same text many times, so
 // results are memoised (bounded, keyed on the input text, read-only callers).
@@ -98,26 +108,59 @@ export function checkRule(text, accepts, rewording, inversions, concepts = []) {
   }
 }
 
-// Preserve the linked target: a positive load/read directive owns its links,
-// including a list introduced by a colon, rather than every link in a paragraph.
-// A link belongs to the directive when its label starts outside every reason.
+// Flatten exactly as flatten() does (links, then whitespace), keeping each link's
+// raw target and the index where its label starts in the flattened text.
+const project = (text) => {
+  const links = [];
+  let shift = 0;
+  const linked = text.replace(link, (whole, label, target, at) => {
+    links.push({ at: at - shift, target });
+    shift += whole.length - label.length;
+    return label;
+  });
+  let removed = 0;
+  let next = 0;
+  const flat = linked.replace(/\s+/g, (run, at) => {
+    for (; next < links.length && links[next].at < at + run.length; next++) {
+      links[next].at -= removed + Math.min(Math.max(links[next].at - at - 1, 0), run.length - 1);
+    }
+    removed += run.length - 1;
+    return ' ';
+  });
+  for (; next < links.length; next++) links[next].at -= removed;
+  return { flat, links };
+};
+
+// Each clause of a paragraph, as sentences() returns it, with the targets of the
+// links whose labels start in that clause outside every reason.
+export const referenceClauses = (paragraph) => {
+  const { flat, links } = project(paragraph);
+  return clauseRanges(flat).map(([start, end]) => {
+    const clause = flat.slice(start, end);
+    const held = spans(clause);
+    return { clause, links: links.filter(({ at }) => at >= start && at < end && !inside(held, at - start))
+      .map(({ target }) => target) };
+  });
+};
+
+// Preserve the linked target: a positive load/read directive owns the links in
+// its own clause, including a list its rule text introduces with a colon, rather
+// than every link in a paragraph. Each list item is read on its own, so an item
+// without a closing full stop cannot run into the next one.
+const directive = /\b(?:load(?:s|ed)?|read|consult|follow)\b/i;
 export function loadedReferences(text) {
   const references = [];
   const paragraphs = text.split(/\n\s*\n/);
   for (let index = 0; index < paragraphs.length; index++) {
-    for (const sentence of paragraphs[index].replace(/\s+/g, ' ').split(/[.!?;]\s+/)) {
-      if (!requires(sentence, /\b(?:load(?:s|ed)?|read|consult|follow)\b/i)) continue;
-      const found = [];
-      let dropped = 0;
-      const plain = sentence.replace(link, (whole, label, target, at) => {
-        found.push([at - dropped, target]);
-        dropped += whole.length - label.length;
-        return label;
-      });
-      const held = spans(plain);
-      for (const [at, target] of found) if (!inside(held, at)) references.push(target);
-      if (strip(plain).endsWith(':') && /^\s*[-*]\s+\[/m.test(paragraphs[index + 1] ?? '')) {
-        for (const [, , target] of paragraphs[index + 1].matchAll(link)) references.push(target);
+    const list = paragraphs[index + 1] ?? '';
+    for (const { clause, links } of referenceClauses(paragraphs[index])) {
+      if (!requires(clause, directive)) continue;
+      references.push(...links);
+      if (!strip(clause).endsWith(':') || !/^\s*[-*]\s+\[/m.test(list)) continue;
+      for (const item of list.split(/\n(?=\s*[-*]\s)/)) {
+        for (const owned of referenceClauses(item)) {
+          if (!denied.test(strip(owned.clause))) references.push(...owned.links);
+        }
       }
     }
   }
