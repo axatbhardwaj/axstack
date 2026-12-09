@@ -33,38 +33,6 @@ one separately authorized live Arena handoff. The offline fixture checks
 installed instructions and CLI output. Live model use and scenario feasibility
 require their own evidence.
 
-## OODA loop guidance
-
-After Launch and Doctor, run the OODA contracts with the Watch route contract
-and the coupled budget, ready-work and discovery checks:
-
-```bash
-doctor > "$EVIDENCE/ooda-doctor.log" 2>&1
-STATUS=0
-bun run test tests/workflows/ooda.test.js tests/workflows/watch-route.test.js \
-  tests/workflows/prose-size.test.js tests/workflows/parallel-first-phases.test.js \
-  tests/workflows/bundle-discovery.test.js \
-  > "$EVIDENCE/ooda-guidance.log" 2>&1 || STATUS=$?
-printf '%s\n' "$STATUS" > "$EVIDENCE/ooda-guidance-exit.txt"
-test "$STATUS" -eq 0
-```
-
-`ooda.test.js` runs removal, inversion and equivalent-wording probes on each
-clause of `skills/axstack/references/ooda.md`. It also rejects a listed set of
-appended and in-place conflicts, one or more per guard, by lexical matching;
-unlisted phrasings can pass. In each of the 10 target phases it checks the exact
-hook after Ready work and accepts no other sentence that names OODA or its
-expanded name. For Watch it composes that hook with `validateWatchRoute()` from
-`watch-route-parse.js` on the `axstack-watch-route` block. The original driver
-alone acts under recorded authority, re-reads head and base before reconciling,
-and treats stale observations as authorizing nothing. Peer wakes report and stop
-with no forge mutations or public replies. Authorized maintenance wakes follow
-`references/repair-publication.md` when a repair or public reply is possible.
-Removing the hook or mutating these route fields must fail. It also checks the
-absence of OODA links elsewhere and the prose budget. These are static
-instruction checks only: prose outside Watch §4 and live LLM adherence remain
-outside this check and require separate run evidence.
-
 ## Native T3 workflow policy
 
 After Launch and Doctor, run `bun run test tests/workflows/t3-workflow-policy.test.js
@@ -475,31 +443,12 @@ self-binding (never Antigravity Opus), one launch per stream, scope claims,
 AXSTACK-MSG data-only provenance, failover limits, backstop and W1 cutover.
 `runtime-safety.test.js` preserves the single-server keeper, sole stateless timer
 and model-discipline contracts with removal, inversion and rewording probes.
-Staged-file size advisory: `tests/workflows/staged-file-tokens.test.js` drives
-packaged `check-staged-file-tokens.js` from trusted cwd with `--repo` selecting temporary Git repos. Successful
-measurements exit 0 with exactly one stdout line, `Staged-file token check passed.`,
-and report exact bytes above 20,000 on stderr, including new source,
-legacy edits, unchanged incoming merge blobs and docs/changelogs. The boundary
-is byte-based; any token estimate must be explicitly rough. Git, read,
-malformed-size and unmerged-index errors exit nonzero, including conflicts on
-excluded paths. Empty indexes and initial repos remain valid.
-The fixtures preserve index-only reads, exclusions (including generated banners,
-binaries and gitlinks), renames, subdirectory invocation and shared main-repo
-ignore globs from linked worktrees. Advisories offer no ignore/banner escape.
-`staged-token-gate.test.js` checks pre-commit execution, advisory success,
-no size-only splits or approval requests, structural review, helper error exits,
-author error resolution before committing, enforceable repository checks, no
-hiding authored files behind exclusions, and receipt recording with removal,
-inversion and equivalent-rewording probes. Helper nonzero exits and the author
-stop-on-error duty are separate contracts.
 Hook verification drives `hooks-check.js` against fixture Git repos with dangling
 and missing configured hooks, including checkouts without a known hook manager.
 The fixtures cover executable hooks and inherited Git repository redirection.
-The instruction test protects the trusted invocation, author holds, driver-owned
-hook setup, and the pre-commit bypass prohibitions.
-Also run these two staged-file test files with `TMPDIR` unset, as in CI; their
-shared temp root falls back to `/tmp`. Keep that `/tmp` private to the dispatch
-(e.g. a mount namespace bound to owned 0700 scratch outside HOME).
+The instruction test protects the trusted invocation, one successful check before
+the first commit in each worktree, author holds, driver-owned hook setup, and the
+pre-commit bypass prohibitions.
 These tests install no Git hooks and prove instructions and fixture CLI behavior,
 not live author compliance. Run the workflow command below after Launch/Doctor;
 record isolation or harness-discovery gaps and complete feasible checks without
@@ -551,8 +500,6 @@ bun run test tests/workflows/completion-guards.test.js \
   tests/workflows/delegate-wake-boundary.test.js \
   tests/workflows/spec-format.test.js \
   tests/workflows/adoption-disposition.test.js \
-  tests/workflows/staged-file-tokens.test.js \
-  tests/workflows/staged-token-gate.test.js \
   tests/workflows/hooks-check.test.js \
   tests/workflows/hooks-check-instruction.test.js \
   tests/workflows/settle-readback.test.js \
