@@ -50,7 +50,7 @@ checkout path with candidate/base SHAs, evidence folder, scope/authority,
 owner, pending receipts, hold and Next.
 Each dispatch row must record the provider/model echo, configuration read-back, and post-completion HEAD/porcelain check result.
 Failover rows add the `pool` receipt; Coordinator runs keep a
-[stream ledger](t3-runtime.md#coordinator-streams).
+[stream ledger](coordinator-runtime.md#coordinator-streams).
 
 Update before dispatch and after each verified transition. On resume,
 reconcile the record with actual T3 threads and runs, exact revisions, forge/PR
