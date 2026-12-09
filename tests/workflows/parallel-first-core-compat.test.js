@@ -23,8 +23,8 @@ const rules = [
     'Every attempted candidate-effect probe consumes the existing attempt budget.', [/consumes/i, 'bypasses']],
   ['routing', 'repository analysis only', [/repository.mode/i, /Correct/i, /Cleanup/i, /permit/i, /bounded read.only evidence analysis/i, /existing/i, /roles/i],
     'In repository-mode Correct and Cleanup, permit bounded read-only evidence analysis using existing research/exploration roles.', [/permit/i, 'forbid']],
-  ['diligence', 'all receipt coverage', [/before candidate publication/i, /check/i, /every package/i, /integration receipt/i, /evidence/i],
-    'Before candidate publication, check every package and integration receipt against its evidence.', [/check/i, 'skip']],
+  ['candidate-publication', 'driver all receipt coverage', [/before publication/i, /driver itself checks/i, /each package/i, /integration receipt/i, /evidence/i],
+    'Before publication the driver itself checks each package and integration receipt against its evidence.', [/checks/i, 'skips']],
 ];
 for (const [file, name, concepts, rewording, inversion] of rules) {
   test(`parallel-first compatibility: ${file} ${name} (removal/inversion/rewording)`, () => {
