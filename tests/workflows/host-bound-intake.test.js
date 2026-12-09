@@ -1,6 +1,6 @@
 import { test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { checkRule, requires, prohibits } from './prose-contract.js';
+import { checkRule, prohibits, reasonOf, requires, sentences } from './prose-contract.js';
 
 const intakeBoundary = () => readFileSync(
   `${import.meta.dir}/../../skills/axstack/references/fleet-dispatch.md`, 'utf8',
@@ -28,4 +28,14 @@ test('a host-bound task whose plan stays local holds and names the needed host',
   checkRule(intakeBoundary(), (s) => requires(s, ...concepts),
     'For a host-bound task whose plan stays local, name the needed host to the user and hold.',
     [[/\bhold\b/i, 'continue'], [/name the needed host/i, 'conceal the needed host']], concepts);
+});
+
+test('fleet intake stays local and reads the fleet references only in three cases', () => {
+  const rule = [/at intake/i, /stays on this host/i, /reads this file/i, /fleet-route-schema\.md/i, /only when/i,
+    /named another host/i, /intakeRouting: true/, /only another fleet host has/i];
+  const why = [/no other case/i, /move the task/i];
+  checkRule(intakeBoundary(), (text) => sentences(text).some((clause) => requires(clause, ...rule)
+    && reasonOf(clause).some((reason) => why.every((concept) => concept.test(reason)))),
+    'At intake the driver stays on this host and reads this file and fleet-route-schema.md only when intakeRouting: true is set, the user named another host or the task needs a resource only another fleet host has, because no other case can move the task.',
+    [[/only when/i, 'even when'], [/stays on this host/i, 'leaves this host']], [...rule, ...why]);
 });
