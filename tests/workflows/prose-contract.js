@@ -1,24 +1,39 @@
 import { expect } from 'bun:test';
 
 // Declared instruction checks only; these do not prove live agent compliance.
+// A rule may state its reason as "<rule>, because <reason>" or "<rule>, so that
+// <purpose>"; the reason ends at the next comma and is never read as rule text.
+const reason = /,\s+(?:because|so that)\s+([^,]*)/gi;
+export const ruleText = (sentence) => sentence.replace(reason, '');
+export const reasonOf = (sentence) => [...sentence.matchAll(reason)]
+  .map(([, text]) => text.replace(/[.!?;]\s*$/, '').trim());
+
+// Split at "and never" only in rule text, so a reason is never promoted to a rule.
+const splitRule = (sentence) => {
+  const held = [];
+  return sentence.replace(reason, (segment) => `\0${held.push(segment) - 1}\0`)
+    .split(/\s+and (?=never\b)/i)
+    .map((part) => part.replace(/\0(\d+)\0/g, (_, index) => held[index]));
+};
 export const sentences = (text) => text
   .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
   .replace(/\s+/g, ' ')
-  .split(/[.!?;]\s+|\s+and (?=never\b)/i);
+  .split(/[.!?;]\s+/)
+  .flatMap(splitRule);
 
-const denied = /\b(?:no|not|never|skip|avoid\w*|optional(?:ly)?|may)\b/i;
+export const denied = /\b(?:no|not|never|skip|avoid\w*|optional(?:ly)?|may)\b/i;
 const pattern = (expression, global = false) => new RegExp(expression.source,
   expression.flags.replace(/[gy]/g, '') + (global ? 'g' : ''));
 // Concepts start at a word boundary; explicit stems may still match inflections.
 // This excludes "settled" inside "unsettled" and "expected" inside "unexpected".
 const matches = (text, concept) => new RegExp(`(?<!\\w)(?:${concept.source})`,
   concept.flags.replace(/[gy]/g, '')).test(text);
-export const requires = (text, ...concepts) => sentences(text).some((sentence) =>
+export const requires = (text, ...concepts) => sentences(text).map(ruleText).some((sentence) =>
   !denied.test(sentence) && concepts.every((concept) => matches(sentence, concept)));
 
 // A prohibition must state its negative concept explicitly. Mask only that
 // expected phrase, then apply the same denial guard to the rest of the sentence.
-export const prohibits = (text, prohibition, ...concepts) => sentences(text).some((sentence) =>
+export const prohibits = (text, prohibition, ...concepts) => sentences(text).map(ruleText).some((sentence) =>
   matches(sentence, prohibition) && concepts.every((concept) => matches(sentence, concept))
   && requires(sentence.replace(pattern(prohibition, prohibition.global), ''), /^/));
 
@@ -56,7 +71,7 @@ export function loadedReferences(text) {
   for (let index = 0; index < paragraphs.length; index++) {
     for (const sentence of paragraphs[index].replace(/\s+/g, ' ').split(/[.!?;]\s+/)) {
       if (!requires(sentence, /\b(?:load(?:s|ed)?|read|consult|follow)\b/i)) continue;
-      let links = sentence;
+      let links = ruleText(sentence);
       if (sentence.endsWith(':') && /^\s*[-*]\s+\[/m.test(paragraphs[index + 1] ?? '')) {
         links += paragraphs[index + 1];
       }
