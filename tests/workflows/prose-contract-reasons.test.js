@@ -198,6 +198,7 @@ const referenceInputs = {
   adjacentLabels: 'Read [use the policy](policy.md), [so](why.md)  [ that](that.md) operators may reject [changes](changes.md).',
   andNever: 'Read [a](a.md) and never open [b](b.md).',
   labelSentenceEnd: 'Load and follow [5. State readiness precisely](references/readiness.md).',
+  deniedListItem: 'Read these references:\n\n- Skip [the old guide](old.md) for now.\n- [The new guide](new.md)',
 };
 test('a link belongs to the flattened clause where its label starts', () => {
   expect(loadedReferences(referenceInputs.directiveInTitle)).toEqual([]);
@@ -208,12 +209,27 @@ test('a link belongs to the flattened clause where its label starts', () => {
   expect(loadedReferences(referenceInputs.adjacentLabels)).toEqual(['policy.md']);
 });
 
-// Declared results that differ from main 81f8a843: there, "and never" did not
-// separate links, a title could hold a directive, and "5. " in a label dropped it.
+// Every loadedReferences() result in this file that differs from main 81f8a843,
+// with main's value written beside it (checked against main's helper). The other
+// results here match main, including a directive inside a link title, which loads
+// nothing on main and here (only the interim b00170cf loaded examples.md).
+const differsFromMain = [
+  ['Read [Rules](rules.md), because [Format](format.md) explains the layout.', ['rules.md'], ['rules.md', 'format.md']],
+  ['Read [Rules](rules.md), because these examples are not prerequisites:\n\n- [Example](example.md)', ['rules.md'], []],
+  [referenceInputs.reasonInList, ['guide.md', 'faq.md'], ['guide.md', 'checklist.md', 'faq.md']],
+  [referenceInputs.reasonInListNoStops, ['guide.md', 'faq.md'], ['guide.md', 'checklist.md', 'faq.md']],
+  [referenceInputs.prohibitedSibling, ['guide.md'], []],
+  [referenceInputs.prohibitedSiblingList, ['guide.md'], []],
+  [referenceInputs.adjacentLabels, ['policy.md'], []],
+  [referenceInputs.andNever, ['a.md'], ['a.md', 'b.md']],
+  [referenceInputs.labelSentenceEnd, ['references/readiness.md'], []],
+  [referenceInputs.deniedListItem, ['new.md'], ['old.md', 'new.md']],
+];
 test('results that differ from main are declared', () => {
-  expect(loadedReferences(referenceInputs.andNever)).toEqual(['a.md']);
-  expect(loadedReferences(referenceInputs.directiveInTitle)).toEqual([]);
-  expect(loadedReferences(referenceInputs.labelSentenceEnd)).toEqual(['references/readiness.md']);
+  for (const [text, here, main] of differsFromMain) {
+    expect(loadedReferences(text)).toEqual(here);
+    expect(here).not.toEqual(main);
+  }
 });
 
 test('the reference walker reads exactly the clauses sentences() returns', () => {
