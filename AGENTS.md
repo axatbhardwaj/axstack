@@ -89,9 +89,10 @@
 - Use strict TDD for behavior changes: run a meaningful check red before the
   implementation, then record green evidence. Do not count missing modules or
   unrelated setup failures as behavioral red.
-- Each new or rewritten rule states when it applies and why, with the reason
-  after the rule as `<rule>, because <reason>.` or `<rule>, so that <purpose>.`;
-  a reason holds no comma.
+- Each new or rewritten rule states when it applies and why, so that an agent
+  can judge a case the rule does not name. Keep each reason free of commas,
+  because a reason ends at its first comma. Write the reason after the rule as
+  `<rule>, because <reason>.` or `<rule>, so that <purpose>.`
 - For accepted structure-preserving work, run the same characterization check
   green before and after; do not manufacture a red.
 - Run tests with `bun:test`. Keep installer tests under `tests/installer/` and
