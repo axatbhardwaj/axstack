@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // axnet-load: sample past load on every axnet host and recommend where to start a thread.
 import { readFileSync } from 'node:fs';
-import { formatTable, PROBE_COMMAND, parseProbe, rankHosts, sshArgs, validHostName } from './lib.js';
+import { DEFAULT_HOST_CEILINGS, formatTable, PROBE_COMMAND, parseProbe, rankHosts, sshArgs, validHostName } from './lib.js';
 
 const HELP = `Usage: axnet-load [options]
 
@@ -33,6 +33,7 @@ Options:
   --min-mem-gib <n>    Lowest MemAvailable GiB with headroom (default 2)
   --max-iops <n>       Highest disk IOPS with headroom (default 2000)
   --max-io-psi <pct>   Highest weighted I/O stall PSI % with headroom (default 25)
+  --ceiling <host=pct> Per-host capacity ceiling in (0, 100], repeatable (default io=60)
   --help               Show this help
 
 Exit codes: 0 recommendation made, 1 error, 2 no eligible host has headroom.
@@ -45,6 +46,16 @@ Compile:  bun build --compile --bytecode --target=bun-linux-x64 \\
 
 const NUMBER_FLAGS = { '--timeout': 'timeout', '--max-load': 'maxLoad', '--min-mem-gib': 'minMemGib', '--max-iops': 'maxIops', '--max-io-psi': 'maxIoPsi' };
 const PATH_FLAGS = { '--fleet': 'fleet', '--routing': 'routing', '--local': 'local' };
+
+function parseCeiling(spec) {
+  const eq = spec.indexOf('=');
+  if (eq <= 0 || eq === spec.length - 1) throw new Error(`--ceiling expects <host=pct>, got ${JSON.stringify(spec)}`);
+  const host = spec.slice(0, eq);
+  const pct = Number(spec.slice(eq + 1));
+  if (!validHostName(host)) throw new Error(`--ceiling has invalid host name: ${JSON.stringify(host)}`);
+  if (!Number.isFinite(pct) || pct <= 0 || pct > 100) throw new Error(`--ceiling pct must be in (0, 100], got ${JSON.stringify(spec)}`);
+  return [host, pct / 100];
+}
 
 function parseArgs(argv) {
   const home = Bun.env.HOME ?? '';
@@ -59,12 +70,18 @@ function parseArgs(argv) {
     minMemGib: 2,
     maxIops: 2000,
     maxIoPsi: 25,
+    hostCeilings: { ...DEFAULT_HOST_CEILINGS },
   };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     if (flag === '--json') opts.json = true;
     else if (flag === '--help' || flag === '-h') opts.help = true;
-    else if (Object.hasOwn(NUMBER_FLAGS, flag) || Object.hasOwn(PATH_FLAGS, flag)) {
+    else if (flag === '--ceiling') {
+      const value = argv[++i];
+      if (value === undefined) throw new Error('--ceiling needs a value');
+      const [host, ceiling] = parseCeiling(value);
+      opts.hostCeilings[host] = ceiling;
+    } else if (Object.hasOwn(NUMBER_FLAGS, flag) || Object.hasOwn(PATH_FLAGS, flag)) {
       const value = argv[++i];
       if (value === undefined) throw new Error(`${flag} needs a value`);
       if (Object.hasOwn(PATH_FLAGS, flag)) opts[PATH_FLAGS[flag]] = value;
@@ -163,6 +180,7 @@ async function main() {
     minMemGib: opts.minMemGib,
     maxIops: opts.maxIops,
     maxIoPsi: opts.maxIoPsi,
+    hostCeilings: opts.hostCeilings,
   });
   const report = { generatedAt: new Date().toISOString(), localHost: local, probeCommand: PROBE_COMMAND, ...result };
   process.stdout.write(opts.json ? `${JSON.stringify(report, null, 2)}\n` : formatTable(report));
