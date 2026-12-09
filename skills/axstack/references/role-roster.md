@@ -70,42 +70,36 @@ Engineering authors and code reviewers cannot acquire this artifact authority.
 - `axstack-auditor`: `claude/sonnet` high in mixed, resolved from saved
   capabilities without an exact model pin. `claude/sonnet` medium in claude-only;
   `codex/luna` xhigh in codex-only. Missing model or effort holds without substitution.
-- `axstack-explore-codebase` (Sonnet high) and `axstack-explore-codebase-terra`
-  (Sol high): mixed Scout requires both per facet.
-- Codex-only Scout requires `axstack-explore-codebase` (Sol high) and
-  `axstack-explore-codebase-luna` (Luna xhigh) per facet.
-- Claude-only Scout requires `axstack-explore-codebase` (Haiku medium) per
-  facet, pinned to `claude-haiku-5-5`. Missing a required model or effort
-  holds Scout without substitution.
-- Sol pairs (stable `-sol` IDs) `axstack-auditor-sol`/`axstack-research-code-sol`/
+- Scout's base seat per facet is `axstack-explore-codebase`: Sonnet high in mixed,
+  Sol high in codex-only and Haiku medium in claude-only, pinned to `claude-haiku-5-5`.
+  Its second seat is `axstack-explore-codebase-terra` (Sol high) in mixed and
+  `axstack-explore-codebase-luna` (Luna xhigh) in codex-only. Missing a required
+  model or effort holds Scout without substitution.
+- Sol seats (stable `-sol` IDs) `axstack-auditor-sol`/`axstack-research-code-sol`/
   `axstack-explore-execution-sol`: `codex/sol` high in
-  mixed/codex-only; intentionally absent in claude-only. Dispatch each
+  mixed/codex-only; intentionally absent in claude-only. Each runs
   independently from its base seat on the same bounded brief without
   cross-reading. The driver reconciles findings per claim, never averages.
   Record intentional absence and continue with Sonnet alone.
-- Web pair `axstack-research-web`/`axstack-research-web-sol`: Sonnet high +
-  Sol high in mixed, independently on the same bounded brief without
-  cross-reading, with driver reconciliation per claim. The `-sol` web seat is
-  intentionally absent in both single-provider presets; use the base seat alone.
+- `axstack-research-web-sol`: Sol high in mixed; intentionally absent in both
+  single-provider presets.
 - Optional seats: `axstack-advisor-neon`, `axstack-arena-candidate-neon`, the Neon readers,
   `axstack-checker`, `axstack-research-code-sol`,
   `axstack-research-web-sol`,
   `axstack-explore-execution-sol`, `axstack-auditor-sol`.
   Always dispatch optional seats when configured and available, except research
-  branches, which follow [Research step 2](../../axstack-research/SKILL.md#procedure) sizing.
+  and Scout readers, because those are sized per claim.
   A research branch unneeded by an open claim is recorded `not needed (<reason>)`,
   never as absent or a malfunction. Only a
   launch failure, trust/login prompt, or prompt block makes one absent:
   fence the attempt, record `absent (<reason>)`, name it once in the next
   read-back, and skip it without a relay or substitution. An uncertain
   dispatch is reconciled, not called absent. Confirmed exhaustion also makes a
-  Neon seat absent. A sized mixed research fan-out
-  requires dispatched branches spanning at least two different model families;
-  otherwise hold that research fan-out. Same-binding package, integration and
+  Neon seat absent. Same-binding package, integration and
   independent-PR authors are exempt from the blanket mixed fanout floor.
   Distinct-brief nonwriter packages with eligible configured roles are exempt
   from the blanket mixed fanout floor. Required corroborating teams retain their
-  configured seats: research pairs/branch floors, arena judges, peer first-pass
+  configured seats: arena judges, peer first-pass
   reviewers and audit pairs, including their independence and absence rules.
   Every other mixed fan-out, except precisely same-binding writers and
   distinct-brief nonwriter packages, retains at least one Codex and one Claude
@@ -117,3 +111,26 @@ Engineering authors and code reviewers cannot acquire this artifact authority.
 - `axstack-debug-investigator-1..4` accept bounded L0 probe packages and L1 briefs
   only through Debug with its isolation/shared-packet rules. L0 outputs never
   replace required L1 adviser/investigator receipts or expand fix-attempt budgets.
+
+## Research and Scout readers
+
+For research and Scout, one reader per source class or facet is the default:
+the preset's base seat, because most claims settle on one cited reading.
+The driver adds a second reader when a claim would change the answer and the
+first reader's evidence is thin, contested or a not-found, because a second
+reading pays off on a doubtful claim.
+The driver records which seats ran and why, so that the audit can check the sizing.
+Where the preset binds a second seat for the class or facet, the second reader is
+that seat (in `mixed` the class's Codex seat from another model family, in
+`codex-only` a same-family seat recorded as same-family), because the preset names it.
+Where `mixed` binds a Neon seat for the class or facet, the driver adds it as a
+third reader on the same condition, never by default, because a third reading
+rarely changes a claim.
+Where the preset leaves the second seat unbound (every class in `claude-only`,
+web in `codex-only`, requirements in every preset), the driver re-runs the
+decisive source or search check itself and labels a claim it cannot confirm
+`unverified`, because an unchecked claim must stay visible.
+Each seat keeps its failure rule, and a second reader that fails as an optional
+seat leaves the claim to that same driver re-check, so that a lost seat never hides a gap.
+Research and Scout readers follow this section instead of the always-dispatch rule
+and the provider floors, because they are sized per claim.
