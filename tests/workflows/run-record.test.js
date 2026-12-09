@@ -144,7 +144,6 @@ test('run-record helpers stay in packaged skills; evidence archival has no runti
     `${root}/skills/axstack/scripts/capture-identity.js`,
     `${root}/skills/axstack/scripts/check-run.js`, // Includes read-only R5 plan/trace; no new helper.
     `${root}/skills/axstack/scripts/command-capture.js`,
-    `${root}/skills/axstack/scripts/check-staged-file-tokens.js`,
     `${root}/skills/axstack/scripts/git-argv.js`,
     `${root}/skills/axstack/scripts/default-policy.js`,
     `${root}/skills/axstack/scripts/default-settings.js`,
