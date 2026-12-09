@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { readFileSync, readdirSync } from 'node:fs';
 import { settlementRules } from './t3-runtime/settlement-rules.js';
-import { checkRule, prohibits, requires, sentences } from './prose-contract.js';
+import { checkRule, prohibits, reasonOf, requires, sentences } from './prose-contract.js';
 const read = (path) => readFileSync(`${import.meta.dir}/../../${path}`, 'utf8');
 const normalize = (text) => text.replace(/\s+/g, ' ').trim();
 
@@ -227,10 +227,38 @@ test('existing phase entry points load hygiene and private evidence', () => {
   const phases = ['align', 'audit', 'debug', 'explain', 'implement', 'improve', 'research', 'review', 'spec', 'tickets', 'watch'];
   for (const phase of phases) {
     const text = read(`skills/axstack-${phase}/SKILL.md`);
-    expect(requires(text, /driver entry/i, /sweep/i, /Workspace hygiene/i), phase).toBe(true);
     expect(text, phase).toMatch(/dispatch brief[^.]*<run dir>\/evidence\/<dispatch>\//i);
   }
   expect(read('skills/axstack/references/run-record.md')).toMatch(/Worktrees in other repositories: <per-run repository and worktree IDs or none>/);
+});
+
+// The sweep timing is stated once in Workspace hygiene, not on each phase entry.
+const sweepPhases = ['align', 'anatomy', 'audit', 'debug', 'explain', 'implement', 'improve', 'research',
+  'review', 'scout', 'spec', 'teach', 'tickets', 'watch'];
+const sweepSection = () => hygiene().split('## Driver-start orphan sweep')[1]?.split('\n## ')[0] ?? '';
+
+test('drivers sweep only at run start and at close-out', () => {
+  const concepts = [/drivers?/i, /sweep/i, /only/i, /run start/i, /close-out/i];
+  checkRule(sweepSection(), (text) => requires(text, ...concepts),
+    'Only at close-out and at run start does a driver sweep for orphans.',
+    [[/only/i, 'also'], [/run start/i, 'each phase entry']], concepts);
+  const rule = sentences(sweepSection()).find((clause) => requires(clause, ...concepts));
+  expect(reasonOf(rule ?? '').join(' '), 'missing reason').toMatch(/phase entry/i);
+});
+
+test('dispatched workers never sweep', () => {
+  const concepts = [/dispatched workers/i, /sweep/i];
+  checkRule(sweepSection(), (text) => prohibits(text, /\b(?:never|do not)\b/i, ...concepts),
+    'Dispatched workers do not sweep.', [[/\b(?:never|do not)\b/i, 'always']], concepts);
+});
+
+test('phase skills carry no per-entry sweep and run records point at the rule', () => {
+  for (const phase of sweepPhases) {
+    const text = read(`skills/axstack-${phase}/SKILL.md`);
+    expect(text, phase).not.toMatch(/driver entry/i);
+    expect(sentences(text).some((clause) => /\bsweep\b/i.test(clause) && /hygiene|orphan|workers/i.test(clause)), phase).toBe(false);
+  }
+  expect(read('skills/axstack/references/run-record.md')).toContain('workspace-hygiene.md#driver-start-orphan-sweep');
 });
 
 test('owned watch removal is part of close-out and watch stop', () => {
@@ -262,9 +290,6 @@ test('retained entry points preserve routing and safe-deletion links', () => {
   expect(read('skills/axstack-cleanup/SKILL.md')).toContain('workspace-hygiene.md');
   expect(read('skills/axstack/references/routing.md')).toContain('Choose a route; load only the phase and references needed next.');
   expect(read('skills/axstack/references/t3-runtime.md')).toContain('workspace-hygiene.md');
-  for (const phase of ['align', 'audit', 'debug', 'explain', 'implement', 'improve', 'research', 'review', 'spec', 'tickets', 'watch']) {
-    expect(read(`skills/axstack-${phase}/SKILL.md`)).toMatch(/driver entry[^;]*workspace-hygiene\.md/i);
-  }
   for (const path of ['skills/axstack/references/t3-runtime.md', 'skills/axstack-implement/SKILL.md', 'skills/axstack-review/SKILL.md', 'skills/axstack/references/automations.md']) {
     expect(read(path), path).toContain('workspace-hygiene.md#safe-deletion');
   }
