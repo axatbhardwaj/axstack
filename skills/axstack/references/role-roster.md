@@ -37,7 +37,8 @@ Engineering authors and code reviewers cannot acquire this artifact authority.
   `axstack-advisor-claude` (Fable 5.2 high in mixed/claude-only) advise and author candidates;
   Mixed adds `axstack-advisor-neon` (Neon high adviser), `axstack-arena-candidate-opus` (Opus high, required), `axstack-arena-candidate-neon`
   (Neon high) and the report-only Spec planner `axstack-planner-opus` (Opus high).
-  `axstack-escalation-fable` judges round 1; `axstack-arena-judge-neon`/`axstack-arena-judge-astra` judge round 2.
+  `axstack-escalation-fable` judges round 1 and `axstack-arena-judge-neon`/`axstack-arena-judge-astra` round 2,
+  or all three one panel in mixed.
   Fable escalation starts at high effort in mixed/claude-only.
   High-stakes/trigger: fresh [contract](contracts.md) session.
   `axstack-auditor` audits; `axstack-checker` reports discrepancies.
