@@ -18,23 +18,21 @@ test('analysis pairs: audit dispatch keeps every reconciliation boundary', () =>
   expect(audit).toMatch(/mixed fan-out[^.]*Codex[^.]*Claude[^.]*hold/i);
 });
 
-test('analysis pairs: code and execution research retain both paired routes', () => {
+test('analysis pairs: code and execution research name their Sol second seats', () => {
   const research = compact('skills/axstack-research/SKILL.md');
-  const rule = research.split('When dispatching ')[1]?.split('3. **Gather primary source evidence.**')[0];
-  expect(rule).toBeTruthy();
-  expect(rule).toMatch(/`axstack-research-code` or `axstack-explore-execution`/i);
-  expect(rule).toMatch(/`-sol` pair independently on the same bounded brief without cross-reading/i);
-  expect(rule).toMatch(/driver reconciles agreement and disagreement per claim/i);
-  expect(rule).toMatch(/never averaging findings/i);
-  expect(rule).toMatch(/intentionally absent pair[^.]*proceed[^.]*base seat alone/i);
-  expect(rule).toMatch(/-sol` pair is optional[^.]*launch failure[^.]*trust\/login prompt[^.]*prompt block/i);
+  expect(research).toMatch(/`axstack-research-code`: code behavior, with second seat `axstack-research-code-sol`/);
+  expect(research).toMatch(/`axstack-explore-execution`: execution and runtime traces, with second seat `axstack-explore-execution-sol`/);
+  expect(research).toMatch(/allow no cross-reading/i);
+  expect(research).toMatch(/reconciles agreements\/disagreements per claim, never averaging findings/i);
+  expect(research).toMatch(/unconfigured branch is recorded as intentionally absent/i);
+  expect(research).toMatch(/optional branch that malfunctions \(launch failure, trust\/login prompt, or prompt block\) is fenced/i);
 });
 
 test('analysis pairs: routing and declared scenarios cover presence and absence', () => {
   const routing = compact('skills/axstack/references/routing.md');
   const roster = compact('skills/axstack/references/role-roster.md');
-  const sonnet = roster.split('- `axstack-ui-verifier`')[1]?.split('- `axstack-explore-codebase`')[0];
-  const pairs = roster.split('- Sol pairs ')[1]?.split('- `axstack-debug-investigator')[0];
+  const sonnet = roster.split('- `axstack-ui-verifier`')[1]?.split("- Scout's base seat")[0];
+  const pairs = roster.split('- Sol seats ')[1]?.split('- `axstack-debug-investigator')[0];
   expect(sonnet).toBeTruthy();
   for (const role of [
     'axstack-research-requirements', 'axstack-research-code',
