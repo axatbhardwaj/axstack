@@ -91,7 +91,8 @@ This section applies to peer and authored PR modes.
    `FINDINGS` receipt returns validated findings to the same author in the same
    round; it is not an extra `REQUEST_CHANGES` round.
    `Scope: FINDINGS` uses that same repair route; `Scope: UNKNOWN`
-   holds merge-ready. Refresh both after every head or base change.
+   holds merge-ready. Refresh both after every head or base change
+   outside [carry-over](../../axstack-watch/references/readiness.md#review-carry-over).
 3. **Inspect all six angles.** In the first peer review each reviewer covers every angle;
    in authored mode the one reviewer covers all six angles. Peer follow-ups use
    only the bounded checks in Peer mode instead of this full inspection:
