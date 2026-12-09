@@ -9,12 +9,11 @@ A missing or idle owner never transfers merge authority: [Lifecycle](../../axsta
 reconcile and explicit-transfer rules apply first.
 Observation-only and peer watches never merge.
 Workers, reviewers, monitors, managers, and the nightly triage never merge.
-Apply [diligence](../../axstack/references/diligence.md#applicable-diligence-gate).
-For eligible small non-risk-path work, `APPROVE` plus `Scope: PASS` from the
-same cross-provider reviewer at the exact head and base satisfies the diligence
-gate. All other work requires separate current diligence `PASS` at the exact head and base. `Scope: FINDINGS` or `Scope: UNKNOWN`
-blocks merge-ready; missing, stale or ineligible combined receipts also block.
-Diligence evidence: separate `PASS` or combined `Scope: PASS`.
+Follow the [Scope verdict](../../axstack/references/diligence.md#scope-verdict).
+Scope evidence for an ordinary PR is `APPROVE` with `Scope: PASS` at the exact head and base;
+a release PR or risk PR also needs a separate diligence `PASS` there;
+an unknown risk classification counts as risk.
+`Scope: FINDINGS`, `Scope: UNKNOWN` or a missing or stale Scope receipt blocks merge-ready.
 
 Record approval mode from collaborator readback.
 A repository is personal (`solo`) only when outside `defi-com` and a complete
@@ -31,15 +30,16 @@ Use [PR chains](../../axstack/references/pr-chain.md).
 Bind readiness to PR, head, base branch/SHA, even if retargeted with unchanged head.
 All terms must hold at current head and base SHA:
 
-- Approval: in `solo` mode, authored-review `APPROVE` plus applicable diligence
-  evidence at the current head and base satisfy approval.
+- Approval: in `solo` mode, authored-review `APPROVE` plus Scope evidence
+  at the current head and base satisfy approval.
   Reviewer's provider differs from every provider that authored or repaired
   `merge-base..head`, using receipt-recorded provenance.
+  In a single-provider preset a same-provider `Scope: PASS` leaves this term unmet, because one provider gives no cross-provider reading.
   Both modes use `git patch-id --stable` of `merge-base..head`.
   A rebase or base-update merge with unchanged patch-id adds no provenance.
   Unknown or mixed provenance and PRs the user wrote by hand post a merge card.
   In `team` mode, require at least one counted collaborator approval at the
-  current head plus the same authored review and applicable diligence evidence.
+  current head plus the same Scope evidence.
   Human approval: in `team` mode, count the forge's latest opinionated review
   from each non-author account of type `User` only when it is `APPROVED`, not
   dismissed, and `collaborators/{login}/permission` is write, maintain, or admin.
@@ -55,7 +55,7 @@ All terms must hold at current head and base SHA:
   Carryover requires undismissed approval, no later `CHANGES_REQUESTED` from that reviewer,
   and repository rules that require neither last-push approval nor stale-review dismissal.
   After every head or base change, refresh evidence at the current head and base:
-  require fresh authored review, applicable diligence evidence and CI on every new head; base updates return to the
+  require fresh authored review, Scope evidence and CI on every new head; base updates return to the
   integration author under the existing repair route.
   Text carrying a visible machine marker never counts as a user reply:
   orchestration notices, dispatch envelopes, `<pasted_content>` blocks, task
@@ -73,7 +73,7 @@ All terms must hold at current head and base SHA:
 - Feedback and revision: the PR is not draft and is mergeable against the
   current base; no unresolved blocking agent-authored thread, top-level blocking comment, or
   effective blocking review remains after the validated `Pre-existing` thread exception below.
-  Authored review `APPROVE` and applicable diligence evidence are bound to the current head and base. No `Escalate to user`
+  Authored review `APPROVE` and Scope evidence are bound to the current head and base. No `Escalate to user`
   (apart from the settled verification cause below),
   unsettled author Dispatch, or task, PR, dependency, run-wide, or serious-risk
   hold affects this merge.
