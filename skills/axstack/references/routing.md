@@ -113,7 +113,7 @@ changes remain C4/C6. Remote authors stay disabled; keep local isolated fallback
   Load the [T3 runtime boundary](t3-runtime.md), follow its ownership-transfer
   contract, and require explicit recipient acceptance before ownership
   changes. Missing capability is a setup gap; never invent one.
-- Coordinator-orchestrated Stream Driver rotation -> [Stream rotation](t3-runtime.md#stream-rotation).
+- Coordinator-orchestrated Stream Driver rotation -> [Stream rotation](coordinator-runtime.md#stream-rotation).
 - Colleague PR review -> `axstack-review`, peer mode.
 - Codebase review -> `axstack-review` codebase mode, report only.
 - A status question about an own open PR or stack ("check now", "what's left",
