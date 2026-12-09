@@ -8,7 +8,7 @@ import { makeTempRoot, runCli } from './helpers.js';
 
 const routingRules = [
   [/\bonly when\b/i, /\bread\b/i, /fleet-dispatch\.md/, /fleet-route-schema\.md/, /named another host/i,
-    /fleet-routing\.json/, /intakeRouting: true/, /only another fleet host has/i],
+    /intakeRouting: true/, /only another fleet host has/i],
   [/bind/i, /explicit/i, /environmentId/, /projectId/, /provider/, /model/, /options/, /runtimeMode/,
     /current destination observations/i],
 ];
@@ -16,7 +16,7 @@ for (const concepts of routingRules) {
   test(`managed routing instruction is mandatory: ${concepts[0]}`, () => {
     const text = renderInstructionBlock().replaceAll('`', '');
     const rewording = concepts === routingRules[0]
-      ? 'Read fleet-dispatch.md and fleet-route-schema.md only when the task needs a resource only another fleet host has, fleet-routing.json sets intakeRouting: true, or the user named another host.'
+      ? 'Read fleet-dispatch.md and fleet-route-schema.md only when the task needs resources only another fleet host has, intakeRouting: true is set, or the user named another host.'
       : 'From current destination observations, bind explicit provider, model, options, runtimeMode, projectId and environmentId to the selected destination.';
     checkRule(text, (value) => requires(value, ...concepts), rewording,
       [[concepts[0], 'skip']], concepts);
@@ -82,11 +82,11 @@ test('a new task stays on this host at intake', () => {
     'On new-task intake, stay on this host.', [[/stay on this host/i, 'leave this host']], concepts);
 });
 
-test('host-bound work with routing off and no named host holds and names the host', () => {
-  const concepts = [/routing off/i, /without a named host/i, /\bhold\b/i, /needs another fleet host/i, /name that host/i];
+test('host-bound work without routing or a named host holds and names the host', () => {
+  const concepts = [/without routing/i, /named host/i, /\bhold\b/i, /host-bound work/i, /name the needed host/i];
   checkRule(renderInstructionBlock().replaceAll('`', ''), (s) => requires(s, ...concepts),
-    'Hold work that needs another fleet host and name that host when routing off is set without a named host.',
-    [[/\bhold\b/i, 'run'], [/name that host/i, 'hide that host']], concepts);
+    'Hold host-bound work and name the needed host without routing or a named host.',
+    [[/\bhold\b/i, 'run'], [/name the needed host/i, 'hide the needed host']], concepts);
 });
 
 test('cross-host launches are solely the intake hand-off or one stream placement, never workers or failure replacements', () => {
