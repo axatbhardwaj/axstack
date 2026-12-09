@@ -106,7 +106,7 @@
       "provider": "codex",
       "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Independent Sol high research code investigator: verifies code behavior and executable evidence on the same bounded brief without cross-reading. Reports findings for driver reconciliation.",
+      "notes": "Independent Sol high research code investigator, a same-family second reader the driver adds for a doubtful answer-changing claim and records as same-family: verifies code behavior and executable evidence on the same bounded brief without cross-reading. Reports findings for driver reconciliation.",
       "modelClass": "sol"
     },
     {
@@ -178,7 +178,7 @@
       "provider": "codex",
       "modeId": "full-access",
       "thinkingOptionId": "xhigh",
-      "notes": "Independent read-only Luna Scout facet explorer. Searches the whole repository on the same brief without cross-reading; reports evidence for driver reconciliation. Unavailable model or effort holds without substitution.",
+      "notes": "Independent read-only Luna Scout facet explorer, a same-family second reader the driver adds for a doubtful answer-changing claim and records as same-family. Searches the whole repository on the same brief without cross-reading; reports evidence for driver reconciliation. Unavailable model or effort holds without substitution.",
       "modelClass": "luna"
     },
     {
@@ -196,7 +196,7 @@
       "provider": "codex",
       "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Independent Sol high execution explorer: runs authorized bounded runtime checks on the same brief without cross-reading. Reports findings for driver reconciliation.",
+      "notes": "Independent Sol high execution explorer, a same-family second reader the driver adds for a doubtful answer-changing claim and records as same-family: runs authorized bounded runtime checks on the same brief without cross-reading. Reports findings for driver reconciliation.",
       "modelClass": "sol"
     },
     {
