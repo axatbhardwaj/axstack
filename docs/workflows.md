@@ -499,24 +499,26 @@ admin permission. A `defi-com` repository, an extra writer, or an incomplete or
 failed readback classes as work (`team`).
 Every other repository is work (`team`).
 
-Follow the [applicable diligence gate](../skills/axstack/references/diligence.md#applicable-diligence-gate).
-For eligible small non-risk-path work (one PR and a snapshotted small-change
-intent), the same cross-provider reviewer supplies `APPROVE` plus `Scope: PASS`
-at the exact head and base. Substantial work, spec checkpoints, risk paths and
-release reconciliation retain separate diligence. Review-depth risk includes
-watch's merge-risk list, merge/dispatch/authority rule changes and driver- or
-reviewer-flagged security, data-loss or major-design concerns; this leaves the
-merge hold list unchanged. `Scope: FINDINGS` or `Scope: UNKNOWN` blocks merge-ready.
-Before publication the driver reads back the author evidence folder (named
-red/green logs, counts, SHAs and paths); combined review follows remote readback.
-Solo approval is current-head-and-base cross-provider authored-review `APPROVE`
-plus applicable diligence evidence (combined `Scope: PASS` or separate `PASS`).
+Follow the [Scope verdict](../skills/axstack/references/diligence.md#scope-verdict).
+Every authored review returns `Scope: PASS|FINDINGS|UNKNOWN` at the exact head
+and base after running every diligence PR check. An ordinary PR's Scope evidence
+is `APPROVE` with `Scope: PASS`; a release PR or risk PR also needs a separate
+diligence `PASS`, and an unknown risk classification counts as risk. Risk
+includes watch's merge-risk list, merge/dispatch/authority rule changes and
+driver- or reviewer-flagged security, data-loss or major-design concerns; this
+leaves the merge hold list unchanged. `Scope: FINDINGS` or `Scope: UNKNOWN`
+blocks merge-ready. Before publication the driver itself checks each receipt
+against its evidence folder (named red/green logs, counts, SHAs and paths); the
+Scope verdict follows remote readback. Spec drafts, research, ticket maps,
+articles and release PR bodies keep their separate diligence dispatch.
+Solo approval is current-head-and-base cross-provider Scope evidence; a
+same-provider `Scope: PASS` never meets the distinct-provider term.
 The reviewer differs from every receipt-recorded provider
 that authored or repaired `merge-base..head` commits. Team approval also needs a
 counted non-author collaborator review at the current head. Axstack automation
 votes never count. Unknown or mixed provenance and manually authored PRs need a
-merge card. Every head or base change needs fresh authored review, applicable
-diligence evidence, and CI. A collaborator
+merge card. Every head or base change needs fresh authored review, Scope
+evidence, and CI. A collaborator
 approval carries over only across an unchanged stable patch-id rebase, base-update
 merge or base-only retarget, recorded
 for both heads, while the forge still counts it.
@@ -534,10 +536,7 @@ Proven verification is required for every own PR. Use the authored receipt:
 - Verification requires `Verdict: APPROVE`, `Coverage: COMPLETE`, and
   `Escalate to user: no`.
 - Verification requires a `Safety fact` about the change that is not `unproven`.
-- For eligible small non-risk-path work, `APPROVE` and `Scope: PASS` from the
-  same cross-provider reviewer at the exact head and base satisfy verification's
-  diligence gate. Otherwise verification requires separate diligence `PASS`
-  at the exact head and base. Follow the [applicable diligence gate](../skills/axstack/references/diligence.md#applicable-diligence-gate).
+- Verification requires Scope evidence at the exact head and base. Follow the [Scope verdict](../skills/axstack/references/diligence.md#scope-verdict).
 - Verification requires `Final-head check: <check-run receipt path + identity + cited fields: #/argv -> #/logPath, #/exitCode>`
   for a check the reviewer ran at the final head, with receipt and log in the run's evidence folder.
   Follow [Capture receipts](../skills/axstack/references/capture-receipts.md) for identity and compare `#/requested/head` and `#/requested/base` with candidate head/base.
@@ -570,7 +569,7 @@ reissuing only if a decision is still needed.
 The user's reply in the driver thread or on the forge clears only that
 verification cause. Record `user-accepted unproven: <item>`, never as a pass.
 Treat the accepted item as settled for this head and base and merge when every
-other gate and hold permits it. A reply never waives `APPROVE`, the applicable diligence gate
+other gate and hold permits it. A reply never waives `APPROVE`, Scope evidence
 or green CI. A new head or base voids the acceptance.
 Settle an `Escalate to user` for the user-accepted verification cause at its
 accepted head and base while other escalation holds still apply.
@@ -655,8 +654,7 @@ A quoted format inside a bullet never counts as the declaration.
 `Auto-merge: off` for a run or PR makes the merge card wait, and it waits for the user.
 
 Post a merge card for every nonqualifying approval, base, verification, or off case.
-Bind it to the PR head and base SHA; list CI, authored review and applicable
-diligence evidence (combined Scope or separate diligence) at those SHAs, counted
+Bind it to the PR head and base SHA; list CI, authored review and Scope evidence at those SHAs, counted
 collaborator approvals and bot votes with each vote's SHA
 and stale flag, and the causes holding this merge.
 A card that needs the user's decision (work promotion or work deploying/unknown base,
