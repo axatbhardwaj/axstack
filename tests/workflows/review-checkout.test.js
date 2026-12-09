@@ -158,7 +158,7 @@ test('reviewer dispatch supplies the driver path for the isolation proof', () =>
 });
 
 for (const [path, subject] of [
-  ['skills/axstack/references/t3-runtime.md', /remote reviewers/i],
+  ['skills/axstack/references/fleet-legacy.md', /remote reviewers/i],
   ['skills/axstack/references/fleet-dispatch.md', /code reviewers/i],
 ]) test(`main remote reviewer rules remain required in ${path}`, () => {
   const text = sentences(scopedText(read(path))).join('. ');
