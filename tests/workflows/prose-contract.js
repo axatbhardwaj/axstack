@@ -144,25 +144,30 @@ export const referenceClauses = (paragraph) => {
 };
 
 // Preserve the linked target: a positive load/read directive owns the links in
-// its own clause, including a list its rule text introduces with a colon, rather
-// than every link in a paragraph. Each list item is read on its own, so an item
-// without a closing full stop cannot run into the next one.
+// its own clause, rather than every link in a paragraph. Only a paragraph's last
+// clause can own the list that follows it, when that clause is positive and its
+// rule text ends in a colon. That attached list is read once, item by item, so an
+// item without a closing full stop cannot run into the next one; other lists are
+// read as ordinary paragraphs. An attached item is skipped when the rule text of
+// any of its clauses holds a denied word. That is deliberately conservative:
+// `- [Guide](guide.md). Never skip this file.` is not loaded either, so a test that
+// needs the reference fails loudly instead of passing wrongly.
 const directive = /\b(?:load(?:s|ed)?|read|consult|follow)\b/i;
 export function loadedReferences(text) {
   const references = [];
   const paragraphs = text.split(/\n\s*\n/);
   for (let index = 0; index < paragraphs.length; index++) {
+    const clauses = referenceClauses(paragraphs[index]);
+    for (const { clause, links } of clauses) if (requires(clause, directive)) references.push(...links);
+    const last = clauses.at(-1).clause;
     const list = paragraphs[index + 1] ?? '';
-    for (const { clause, links } of referenceClauses(paragraphs[index])) {
-      if (!requires(clause, directive)) continue;
-      references.push(...links);
-      if (!strip(clause).endsWith(':') || !/^\s*[-*]\s+\[/m.test(list)) continue;
-      for (const item of list.split(/\n(?=\s*[-*]\s)/)) {
-        for (const owned of referenceClauses(item)) {
-          if (!denied.test(strip(owned.clause))) references.push(...owned.links);
-        }
-      }
+    if (!requires(last, directive) || !strip(last).endsWith(':') || !/^\s*[-*]\s+\[/m.test(list)) continue;
+    for (const item of list.split(/\n(?=\s*[-*]\s)/)) {
+      const owned = referenceClauses(item);
+      if (owned.some(({ clause }) => denied.test(strip(clause)))) continue;
+      for (const { links } of owned) references.push(...links);
     }
+    index++; // The attached list is read once, so skip it as a paragraph.
   }
   return [...new Set(references)];
 }
