@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { checkRule, prohibits, requires, sentences } from './prose-contract.js';
+import { checkRule, prohibits, reasonOf, requires, ruleText, sentences } from './prose-contract.js';
 
 const read = (path) => readFileSync(`${import.meta.dir}/../../skills/${path}`, 'utf8').replace(/`/g, '');
 const record = () => read('axstack/references/run-record.md');
@@ -84,10 +84,6 @@ const prohibitions = [
     [], 'No separate unpin step is needed.', [/no separate unpin step/i, 'a required separate unpin step']],
   ['axstack/references/workspace-hygiene.md', 'refusals never reactivate parents', /(?:never|do not) reactivate/i,
     [/parent/i], 'Do not reactivate a parent.', [/(?:never|do not) reactivate/i, 'Reactivate']],
-  ['axstack/references/lifecycle.md', 'finished task cannot replace settle and readback', /does not count|is not settlement/i,
-    [/settle each worker thread/i, /t3_thread_organize/i, /read back/i, /settled: true/i, /finished task/i],
-    'A finished task is not settlement, so settle each worker thread with t3_thread_organize and read back settled: true.',
-    [/does not count|is not settlement/i, 'counts']],
 ];
 
 for (const [path, name, negative, concepts, wording, inversion] of prohibitions) {
@@ -96,6 +92,17 @@ for (const [path, name, negative, concepts, wording, inversion] of prohibitions)
       wording, [inversion], concepts);
   });
 }
+
+test('settle readback: finished task cannot replace settle and readback', () => {
+  // The rule requires settle and readback; its reason states that a finished task does not count.
+  const rule = [/settle each worker thread/i, /t3_thread_organize/i, /read back/i, /settled: true/i];
+  const why = [/finished task/i, /does not count|is not settlement/i];
+  const accepts = (text) => sentences(text).some((clause) => requires(ruleText(clause), ...rule)
+    && reasonOf(clause).some((reason) => why.every((concept) => concept.test(reason))));
+  checkRule(sentences(read('axstack/references/lifecycle.md')).join('. '), accepts,
+    'Settle each worker thread with t3_thread_organize and read back settled: true, because a finished task is not settlement.',
+    [[/does not count|is not settlement/i, 'counts']], [...rule, ...why]);
+});
 
 test('settle readback: brainstorm pointer targets the shared settlement rule', () => {
   expect(read('axstack-brainstorm/references/arena.md'))
