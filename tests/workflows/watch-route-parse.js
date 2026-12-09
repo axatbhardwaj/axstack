@@ -3,6 +3,7 @@
 // exact-text safety contract (AGENTS.md exact-text exemption, user decision Q4=A).
 // Declared checks only; they do not prove live agent compliance.
 import { realpathSync, statSync } from 'node:fs';
+import { denied } from './prose-contract.js';
 
 export const START = '## 4. Route each wake';
 export const END = '### Feedback routing';
@@ -15,7 +16,6 @@ export const AFTER = `\n\nEvery user-facing update is actionable: name the curre
 wake or condition, and an ETA when the forge exposes one, such as CI median.
 A healthy unchanged observation produces no user-facing message.\n\n`;
 
-const denied = /\b(?:no|not|never|skip|avoid\w*|optional(?:ly)?|may)\b/i;
 const forbidden = /state machine|programmatic gate|decision engine|daemon|transition|\bgate\b/i;
 const OPEN = `\`\`\`${LABEL}\n`;
 const CLOSE = `\n\`\`\`${AFTER}`;
