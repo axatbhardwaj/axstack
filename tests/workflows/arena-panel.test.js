@@ -72,3 +72,14 @@ test('single-provider presets keep the two conditional rounds', () => {
     'In codex-only and claude-only, the round 1 judge axstack-escalation-fable scores first, because each of those presets binds one judge.',
     [[/codex-only`? and `?claude-only/, 'mixed']], [...concepts, ...why]);
 });
+
+test('each mixed judge note rates candidates out of 10 with withheld-point reasons', () => {
+  const roles = JSON.parse(readFileSync(`${import.meta.dir}/../../profiles/presets/mixed.json`, 'utf8')).roles;
+  const concepts = [/\brates?\b/i, /out of 10\b/i, /\breason\b/i, /every withheld point/i];
+  const why = [/why/i, /point/i];
+  for (const id of ['axstack-escalation-fable', 'axstack-arena-judge-astra', 'axstack-arena-judge-neon']) {
+    checkRule(roles.find((role) => role.id === id).notes, because(rule(...concepts), why),
+      'It rates each candidate out of 10 with a reason for every withheld point, so that the driver sees why each point was lost.',
+      [[/out of 10\b/i, 'out of 100']], [...concepts, ...why]);
+  }
+});
