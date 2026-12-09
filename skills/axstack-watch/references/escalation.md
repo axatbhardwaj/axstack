@@ -36,9 +36,8 @@ A risky-path hold blocks automatic merge.
 Post a merge card for every nonqualifying approval, base, verification, off,
 or risky-path case.
 Follow [Advised holds](../../axstack/references/advised-holds.md) for eligible merge-card causes.
-Follow the [applicable diligence gate](../../axstack/references/diligence.md#applicable-diligence-gate).
-Bind it to the PR head and base SHA; list CI, authored review and applicable
-diligence evidence (combined Scope or separate diligence) at those SHAs, counted
+Follow the [Scope verdict](../../axstack/references/diligence.md#scope-verdict).
+Bind it to the PR head and base SHA; list CI, authored review and Scope evidence at those SHAs, counted
 collaborator approvals and bot votes with each vote's SHA
 and stale flag, and the causes holding this merge.
 A card that needs the user's decision (work promotion or work deploying/unknown
