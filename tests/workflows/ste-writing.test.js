@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
-import { checkRule, prohibits, requires, sentences } from './prose-contract.js';
+import { checkRule, prohibits, reasonOf, requires, sentences } from './prose-contract.js';
 
 const root = `${import.meta.dir}/../..`;
 const read = (path) => existsSync(`${root}/${path}`) ? readFileSync(`${root}/${path}`, 'utf8') : '';
@@ -85,4 +85,24 @@ for (const rule of rules) {
 test('STE-inspired writing: contracts links the packaged reference once', () => {
   expect(existsSync(`${root}/${referencePath}`), 'missing writing reference').toBe(true);
   expect(contracts().match(/\]\(ste-writing\.md\)/g) ?? []).toHaveLength(1);
+});
+
+// R-ALL-1: rules carry when and why, with the reason after the rule and free of commas.
+const withReason = (concepts) => (text) => sentences(text).some((clause) =>
+  requires(clause, ...concepts) && reasonOf(clause).length > 0);
+
+test('STE-inspired writing: each new or rewritten rule states when it applies and why', () => {
+  const concepts = [/new or rewritten rules?/i, /when it applies/i, /\bwhy\b/i];
+  checkRule(guidance(), withReason(concepts),
+    'Any new or rewritten rule says why and when it applies, because a reader must judge unnamed cases.',
+    [[/\bstates?\b|\bsays\b/i, 'need not state']], concepts);
+});
+
+test('STE-inspired writing: the reason follows its rule and holds no comma', () => {
+  const concepts = [/\breason\b/i, /after the rule/i, /free of commas|comma.free/i];
+  checkRule(guidance(), withReason(concepts),
+    'Write the reason comma-free and after the rule, because a reason ends at its first comma.',
+    [[/\bafter\b/i, 'before'], [/free of commas|comma.free/i, 'full of commas']], concepts);
+  expect(guidance()).toContain('`<rule>, because <reason>`');
+  expect(guidance()).toContain('`<rule>, so that <purpose>`');
 });
