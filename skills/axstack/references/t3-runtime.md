@@ -11,20 +11,18 @@ delegated tasks, messaging and native schedules.
 
 ## Preflight and binding
 
-At every run start, resume and run-watch wake, the driver must run
-`axstack --version` and record the installed Axstack version and check time
-in the run record.
-When this run lacks a reference read or the installed version differs from
-the version recorded at the last reference read, the driver must re-read
-the installed phase SKILL.md and every shared reference it will use before any
-dispatch, receipt consumption, settlement or merge.
-Re-read only the files used by the current path: its installed phase entry and
-every shared reference it will use, rather than unrelated phases or branches.
+At run start and on resume, the driver must run `axstack --version` and record
+the installed version and check time in the run record, because a version
+changes only on a release install.
+Resume means continuing a run after a new chat, compaction, thread rotation or
+parked user-reply hold.
+A run-watch wake skips this check, because per-wake checks repeat reference reads.
+When this run lacks a reference read or the installed version differs from the
+recorded one, the driver must re-read the installed phase SKILL.md and only the
+references the current path is about to use before its next dispatch, receipt
+consumption, settlement or merge and record the reference read time in the run
+record, so that it never acts on an older in-context copy.
 When the path changes, read newly needed references before using them.
-After re-reading, the driver must record the installed version and reference
-read time in the run record.
-The driver must never rely on an in-context copy from an earlier run or an
-older installed version.
 
 The driver must be a T3 thread, save `orchestrator_capabilities` JSON under
 the run record, and follow the advertised tool schema; discovery alone proves
@@ -664,6 +662,14 @@ After verified publication readback or adoption of an own PR, the driver calls
 Before finishing PR work, including watch end or Close-out, the driver calls
 `list_thread_pull_requests` and links every missing run PR.
 Never link unrelated PRs.
+
+For a tracker reached through the `executor` MCP, the driver records the
+ticket's canonical ID and URL in the run record and PR body in place of native
+`link_issue`, because that call lacks the tracker's credentials.
+If the T3 harness forces an attempt, the driver makes it once, records its result
+and keeps the executor record, because this repository cannot change the harness.
+The driver never claims a missing native T3 link, because reviewers trust it.
+GitHub issues keep native `link_issue`, because it works for GitHub.
 
 Authors are never PR-linked: the driver alone links and watches the PR.
 For delegated authors and launched fallback authors after accepted completion, in the same driver turn settle with
