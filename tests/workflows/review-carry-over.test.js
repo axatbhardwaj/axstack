@@ -1,0 +1,315 @@
+import { afterAll, expect, test } from 'bun:test';
+import { readFileSync, readdirSync, rmSync } from 'node:fs';
+import { checkRule, prohibits, reasonOf, requires, sentences } from './prose-contract.js';
+import { isVendored } from './vendored-paths.js';
+import {
+  changeList, changedPaths, commit, containsBase, fixtureRoot, maskedBodyHash, ok, overlap,
+  patchId, proof, sameChange, write,
+} from './carry-over-fixture.js';
+
+// Declared instruction checks plus Git fixtures for review carry-over on a
+// base-only move. Each rule rejects removal and inversion and accepts rewording.
+const root = `${import.meta.dir}/../..`;
+const raw = (path) => readFileSync(`${root}/${path}`, 'utf8');
+// A Git flag such as --no-renames is a command, not a negated rule.
+const plain = (text) => text.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/`/g, '')
+  .replace(/--no-([a-z-]+)/g, '--$1-off').replace(/\s+/g, ' ');
+const readiness = () => plain(raw('skills/axstack-watch/references/readiness.md'));
+const section = () => readiness().split('### Review carry-over')[1] ?? '';
+
+const because = (accepts, why) => (text) => sentences(text).some((clause) => accepts(clause)
+  && reasonOf(clause).some((reason) => why.every((concept) => concept.test(reason))));
+function rule(name, concepts, why, wording, inversions, ban, path) {
+  test(`carry-over: ${name}`, () => {
+    const accepts = (text) => ban ? prohibits(text, ban, ...concepts) : requires(text, ...concepts);
+    checkRule(path ? plain(raw(path)) : section(), why.length ? because(accepts, why) : accepts, wording, inversions, [...concepts, ...why]);
+  });
+}
+
+// Scope and fail-safe.
+rule('a passing authored review with Scope: PASS carries over only under this section',
+  [/passing authored review with Scope: PASS/i, /carries over/i, /new head and base/i, /only under this section/i],
+  [/clean base move/i, /repeat review/i],
+  'A passing authored review with Scope: PASS carries over to a new head and base only under this section, so that a clean base move skips a repeat review.',
+  [[/only under this section/i, 'by default']]);
+rule('a new commit on the PR always needs a fresh review',
+  [/new commit on the PR, other than a base-update merge or a rebased reviewed commit/i, /always needs a fresh review/i], [/unreviewed code/i],
+  'A new commit on the PR, other than a base-update merge or a rebased reviewed commit, always needs a fresh review, because it holds unreviewed code.',
+  [[/always needs a fresh review/i, 'keeps the old review']]);
+rule('any failed or unknown guard or exclusion means a fresh review',
+  [/any failed or unknown guard or exclusion/i, /means a fresh review/i], [/proven equal change/i],
+  'Any failed or unknown guard or exclusion means a fresh review, because only a proven equal change carries.',
+  [[/means a fresh review/i, 'still carries over']]);
+
+// Exclusions.
+rule('exclusion: never for a risk PR', [/carry-over/i, /risk PR/i], [/risk needs a second reading/i],
+  'Carry-over never applies to any risk PR, because risk needs a second reading.',
+  [[/never applies/i, 'applies']], /never applies/i);
+rule('exclusion: never after a PR body change outside the proof block or a reviewed commit message change',
+  [/carry-over/i, /PR body outside its generated proof block/i, /reviewed commit.s message changed/i], [/review read those words/i],
+  "Carry-over never applies when the PR body outside its generated proof block or a reviewed commit's message changed, because the review read those words.",
+  [[/never applies/i, 'applies']], /never applies/i);
+rule('a base-update merge commit is not a reviewed commit', [/base-update merge commit/i], [],
+  'A base-update merge commit is not a reviewed commit.', [[/is not a reviewed commit/i, 'is a reviewed commit']],
+  /is not a reviewed commit/i);
+rule('a regenerated proof block counts as unchanged only for fact values that pass proof mode',
+  [/regenerated proof block/i, /only when its six generated fact values are its only difference/i,
+    /old and new blocks each pass proof mode/i, /their own head and base/i],
+  [/generated facts/i],
+  'A regenerated proof block leaves the body unchanged only when its six generated fact values are its only difference and the old and new blocks each pass proof mode at their own head and base, so that only generated facts differ.',
+  [[/each pass proof mode/i, 'are unchecked']]);
+rule('exclusion: never for a PR that weakens a check gating its own merge',
+  [/carry-over/i, /removes or weakens a check, test-runner setting or ruleset/i, /gates its own merge/i],
+  [/what green CI proves/i],
+  'Carry-over never applies to a PR that removes or weakens a check, test-runner setting or ruleset that gates its own merge, because it changes what green CI proves.',
+  [[/never applies/i, 'applies']], /never applies/i);
+rule('a separate diligence receipt never carries over', [/separate diligence receipt/i], [/diligence is a fresh reading/i],
+  'A separate diligence receipt never carries over, because diligence is a fresh reading.',
+  [[/never carries over/i, 'carries over']], /never carries over/i);
+// Masked body hash recipe.
+rule('the masked body hash recipe',
+  [/masked body hash/i, /SHA-256 hex digest/i, /UTF-8/i, /CRLF or CR turned into LF/i, /six fact lines/i,
+    /single proof block/i, /replaced by <masked>/i],
+  [/facts can regenerate/i],
+  'The masked body hash is the SHA-256 hex digest of the UTF-8 PR body with each CRLF or CR turned into LF and the value on each of the six fact lines inside the single proof block replaced by <masked>, so that facts can regenerate.',
+  [[/replaced by <masked>/i, 'kept']]);
+rule('a body without exactly one proof block has an unknown hash',
+  [/without exactly one proof block/i, /unknown hash/i], [],
+  'Any body without exactly one proof block has an unknown hash.', [[/unknown hash/i, 'empty hash']]);
+rule('the reviewer records the body hash and the driver compares it twice',
+  [/reviewer records the masked body hash/i, /receipt/i, /driver compares the live body hash/i,
+    /when it consumes the receipt/i, /again at carry-over/i],
+  [/unreviewed body edit/i],
+  'The reviewer records the masked body hash of the body it read in its receipt, and the driver compares the live body hash with it when it consumes the receipt and again at carry-over, so that an unreviewed body edit is caught.',
+  [[/again at carry-over/i, 'once only']]);
+rule('a body hash mismatch requires a fresh review', [/body hash mismatch/i, /requires a fresh review/i],
+  [/different body/i],
+  'A body hash mismatch requires a fresh review, because the review read a different body.',
+  [[/requires a fresh review/i, 'keeps the review']]);
+
+// The five guards.
+rule('all five guards are required', [/requires all five guards/i], [],
+  'Otherwise carry-over requires all five guards at the new head and base.', [[/all five guards/i, 'any one guard']]);
+rule('guard 1: same change by raw diff with renames off',
+  [/same change, exactly/i, /git diff --raw --renames-off --full-index <merge-base> <head>/i, /same non-empty list/i,
+    /paths, modes and full pre- and post-change blob IDs/i, /old merge base to the old head/i, /new merge base to the new head/i],
+  [],
+  'Same change, exactly: git diff --raw --renames-off --full-index <merge-base> <head> gives the same non-empty list of paths, modes and full pre- and post-change blob IDs from the old merge base to the old head as from the new merge base to the new head.',
+  [[/--renames-off/i, '-M']]);
+rule('a patch-id is not enough', [/patch-id/i], [/ignores whitespace/i],
+  'A patch-id is not enough, because it ignores whitespace.', [[/is not enough/i, 'is enough']], /is not enough/i);
+rule('guard 2: clean operation from the reviewed head',
+  [/clean operation/i, /started from the reviewed head/i, /forge branch update, a rebase or a merge/i, /records zero conflicts/i],
+  [/resolved conflict is new code/i],
+  'Clean operation: the update started from the reviewed head and was a forge branch update, a rebase or a merge whose receipt records zero conflicts, because a resolved conflict is new code.',
+  [[/started from the reviewed head/i, 'started anywhere']]);
+rule('guard 2: the reviewed head is checkable',
+  [/started from the reviewed head/i, /branch-update or merge commit.s first parent/i, /rebase receipt.s recorded start/i],
+  [], "Clean operation: the update started from the reviewed head (a branch-update or merge commit's first parent, or a rebase receipt's recorded start) and recorded zero conflicts.",
+  [[/first parent/i, 'second parent']]);
+rule('guard 3: no overlap with the base move',
+  [/git diff --name-only --renames-off <old-base-sha> <new-base-sha>/i, /path the PR changes/i, /both sides of a rename or delete/i],
+  [/base edit there changes the PR/i],
+  'No overlap: no path listed by git diff --name-only --renames-off <old-base-sha> <new-base-sha> is a path the PR changes in guard 1 counting both sides of a rename or delete, because a base edit there changes the PR.',
+  [[/no overlap: no path/i, 'Overlap: some path']], /no overlap: no path/i);
+rule('guard 4: CI on the new base at a head containing it',
+  [/git merge-base --is-ancestor <new-base-sha> <new-head>/i, /CI term above holds on that head/i, /workflows the new base adds/i],
+  [/old CI ran on the old base/i],
+  'CI on the new base: git merge-base --is-ancestor <new-base-sha> <new-head> succeeds and the CI term above holds on that head including workflows the new base adds, because the old CI ran on the old base.',
+  [[/CI term above holds/i, 'CI term above is waived']]);
+rule('guard 4: an unchanged head on a moved base is updated first',
+  [/unchanged head on a moved base/i, /branch update first/i], [],
+  'Any unchanged head on a moved base gets a branch update first.', [[/branch update first/i, 'carry as is']]);
+rule('guard 5: the run record binds every carry-over fact',
+  [/run record binds/i, /original receipt/i, /both heads/i, /both base refs and SHAs/i, /both change lists/i,
+    /overlap result/i, /clean-operation evidence/i, /CI run IDs/i, /reviewed commit messages/i,
+    /digests of any artifact a carried check is bound to/i, /masked body hash/i, /new head and base/i],
+  [/anyone can recheck it/i],
+  'Recorded: the run record binds the original receipt, the PR, both heads, both base refs and SHAs, both change lists, the overlap result, the clean-operation evidence, the CI run IDs, the reviewed commit messages, the digests of any artifact a carried check is bound to and the masked body hash to the new head and base, so that anyone can recheck it.',
+  [[/run record binds/i, 'run record forgets']]);
+rule('after a carry-over the receipt is bound to the new head',
+  [/after a carry-over/i, /reviewed head is the head the receipt is now bound to/i], [],
+  'After a carry-over, the reviewed head is the head the receipt is now bound to.', [[/now bound to/i, 'unrelated to']]);
+
+// What carries with the review and what is evaluated again.
+rule('verification receipts carry with the review',
+  [/final-head check and verify-<app> receipts carry over with it/i, /guard 5/i], [],
+  'Final-head check and verify-<app> receipts carry over with it through guard 5.',
+  [[/carry over with it/i, 'lapse']]);
+rule('a user-accepted unproven acceptance still lapses',
+  [/user-accepted unproven acceptance still lapses/i, /new head or base/i], [],
+  'Every user-accepted unproven acceptance still lapses on a new head or base.', [[/still lapses/i, 'carries']]);
+rule('an artifact-bound receipt carries only on an equal digest',
+  [/receipt bound to the exact bytes of a built or rendered artifact/i, /only when the artifact rebuilt at the new head has the same digest/i],
+  [/check judged those bytes/i],
+  'A receipt bound to the exact bytes of a built or rendered artifact carries over only when the artifact rebuilt at the new head has the same digest, because the check judged those bytes.',
+  [[/same digest/i, 'any digest']]);
+rule('a changed or uncomparable digest returns the check while the review carries',
+  [/digest differs or cannot be compared/i, /pinned only by a build SHA/i, /goes back to the seat that ran it/i, /authored review still carries/i],
+  [], 'When the digest differs or cannot be compared, including a receipt pinned only by a build SHA, that check goes back to the seat that ran it and the authored review still carries.',
+  [[/goes back to the seat that ran it/i, 'carries too']]);
+rule('verification identity accepts the carried head and base pair',
+  [/compare #\/requested\/head and #\/requested\/base/i, /candidate head\/base or a carried pair/i], [],
+  'Compare #/requested/head and #/requested/base with candidate head/base or a carried pair.',
+  [[/or a carried pair/i, 'only']], undefined, 'skills/axstack-watch/references/proven-verification.md');
+rule('the driver rebuilds and compares', [/driver rebuilds and compares/i], [],
+  'The driver rebuilds and compares.', [[/driver rebuilds/i, 'reviewer guesses']]);
+rule('shape, proof mode and comment ratings are evaluated at the new head',
+  [/PR shape, proof mode and the ratings of non-agent comments/i, /evaluated at the new head/i],
+  [/base change can remove what justified a rating/i],
+  'PR shape, proof mode and the ratings of non-agent comments are evaluated at the new head, because a base change can remove what justified a rating.',
+  [[/evaluated at the new head/i, 'copied from the old head']]);
+rule('a rating-only dispatch leaves the carried review in force',
+  [/non-agent item exists/i, /dispatches the authored reviewer for rating only/i, /leaves the carried review in force/i],
+  [], 'Where a non-agent item exists, the driver dispatches the authored reviewer for rating only and that rating dispatch leaves the carried review in force.',
+  [[/leaves the carried review in force/i, 'voids the carried review']]);
+// Fixtures: Git comparisons and proof mode on small repositories.
+const fixtures = fixtureRoot('carry-over');
+afterAll(() => rmSync(fixtures, { recursive: true }));
+
+function rebaseFixture() {
+  const repo = `${fixtures}/repo-${Math.random().toString(36).slice(2)}`;
+  ok(fixtures, 'init', '-qb', 'main', repo);
+  write(repo, { 'app.py': 'def total(a, b):\n    return a + b\n', 'notes.txt': 'v1\n' });
+  const oldBase = commit(repo, 'base');
+  ok(repo, 'switch', '-qc', 'pr');
+  write(repo, { 'app.py': 'def total(a, b):\n    return a + b\n\n\ndef double(a):\n    return a * 2\n' });
+  const oldHead = commit(repo, 'feat: add double');
+  ok(repo, 'switch', '-q', 'main');
+  write(repo, { 'notes.txt': 'v2\n' });
+  const newBase = commit(repo, 'docs: unrelated');
+  ok(repo, 'switch', '-q', 'pr');
+  ok(repo, 'rebase', '-q', 'main');
+  const newHead = ok(repo, 'rev-parse', 'HEAD');
+  return { repo, oldBase, oldHead, newBase, newHead };
+}
+const body = (block, extra = '') => `Adds double().${extra}\n\n## Proof\n${block}\n\nCreated with a model in a harness\n`;
+
+test('example 1: a clean rebase with a regenerated proof block carries over', () => {
+  const f = rebaseFixture();
+  const before = changeList(f.repo, f.oldBase, f.oldHead);
+  const after = changeList(f.repo, f.newBase, f.newHead);
+  expect(f.newHead).not.toBe(f.oldHead);
+  expect(sameChange(before, after)).toBe(true);
+  expect(overlap(f.repo, f.oldBase, f.newBase, changedPaths(before))).toEqual([]);
+  expect(containsBase(f.repo, f.newBase, f.newHead)).toBe(true);
+  expect(ok(f.repo, 'log', '--format=%B', `${f.oldBase}..${f.oldHead}`))
+    .toBe(ok(f.repo, 'log', '--format=%B', `${f.newBase}..${f.newHead}`));
+  const oldBody = body(proof(fixtures, f.repo, f.oldBase, f.oldHead).block);
+  const newBody = body(proof(fixtures, f.repo, f.newBase, f.newHead).block);
+  expect(newBody).not.toBe(oldBody);
+  expect(maskedBodyHash(newBody)).toBe(maskedBodyHash(oldBody));
+  expect(maskedBodyHash(newBody.replace(/\n/g, '\r\n'))).toBe(maskedBodyHash(oldBody));
+  expect(proof(fixtures, f.repo, f.oldBase, f.oldHead, oldBody).pass).toBe(true);
+  expect(proof(fixtures, f.repo, f.newBase, f.newHead, newBody).pass).toBe(true);
+});
+
+test('example 2: the same rebase with one more edited sentence in the PR body does not carry over', () => {
+  const f = rebaseFixture();
+  const oldBody = body(proof(fixtures, f.repo, f.oldBase, f.oldHead).block);
+  const newBody = body(proof(fixtures, f.repo, f.newBase, f.newHead).block, ' It also handles negatives.');
+  expect(proof(fixtures, f.repo, f.newBase, f.newHead, newBody).pass).toBe(true);
+  expect(maskedBodyHash(newBody)).not.toBe(maskedBodyHash(oldBody));
+});
+
+test('example 3: an edit inside the proof block that is not a generated fact line does not carry over', () => {
+  const f = rebaseFixture();
+  const oldBody = body(proof(fixtures, f.repo, f.oldBase, f.oldHead).block);
+  const block = proof(fixtures, f.repo, f.newBase, f.newHead).block
+    .replace('\n<!-- /axstack:proof -->', '\nVerified: by hand\n<!-- /axstack:proof -->');
+  const newBody = body(block);
+  // Proof mode ignores other prose, so only the masked hash catches this edit.
+  expect(proof(fixtures, f.repo, f.newBase, f.newHead, newBody).pass).toBe(true);
+  expect(maskedBodyHash(newBody)).not.toBe(maskedBodyHash(oldBody));
+  expect(maskedBodyHash(`${newBody}${block}`)).toBeNull();
+});
+
+test('example 4: a whitespace-only difference in a Python block does not carry over', () => {
+  const f = rebaseFixture();
+  ok(f.repo, 'switch', '-qc', 'respaced', f.newBase);
+  write(f.repo, { 'app.py': 'def total(a, b):\n    return a + b\n\n\ndef double(a):\n        return a * 2\n' });
+  const respaced = commit(f.repo, 'feat: add double');
+  expect(patchId(f.repo, f.newBase, respaced)).toBe(patchId(f.repo, f.oldBase, f.oldHead));
+  expect(sameChange(changeList(f.repo, f.oldBase, f.oldHead), changeList(f.repo, f.newBase, respaced))).toBe(false);
+});
+
+test('example 5: an unchanged head retargeted to a new base without a CI run on that base does not carry over', () => {
+  const f = rebaseFixture();
+  // The head is unchanged and lacks the new base, so guard 4 fails until a branch update.
+  expect(containsBase(f.repo, f.newBase, f.oldHead)).toBe(false);
+  expect(requires(section(), /git merge-base --is-ancestor <new-base-sha> <new-head>/i, /CI term above holds on that head/i)).toBe(true);
+  expect(requires(section(), /unchanged head on a moved base/i, /branch update first/i)).toBe(true);
+});
+
+test('example 6: an unchanged change list without green CI does not carry over', () => {
+  const f = rebaseFixture();
+  // Guards 1 to 3 pass on this fixture; the CI term is the remaining fact and it is red.
+  expect(sameChange(changeList(f.repo, f.oldBase, f.oldHead), changeList(f.repo, f.newBase, f.newHead))).toBe(true);
+  const text = section();
+  expect(requires(text, /requires all five guards/i)).toBe(true);
+  expect(requires(text, /CI term above holds on that head/i)).toBe(true);
+  expect(requires(text.replace(/CI term above holds on that head/gi, ''), /CI term above holds on that head/i)).toBe(false);
+});
+
+test('example 7: a rebuilt page with a different digest re-runs its UI check while the review carries', () => {
+  const digest = (bytes) => new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
+  expect(digest('<main>total</main>\n')).not.toBe(digest('<main>total </main>\n'));
+  const text = section();
+  expect(requires(text, /only when the artifact rebuilt at the new head has the same digest/i)).toBe(true);
+  expect(requires(text, /goes back to the seat that ran it/i, /authored review still carries/i)).toBe(true);
+});
+
+test('guard 3 counts both sides of a rename and catches a base edit to a PR path', () => {
+  const f = rebaseFixture();
+  ok(f.repo, 'switch', '-q', 'main');
+  ok(f.repo, 'mv', 'app.py', 'calc.py');
+  const renamedBase = commit(f.repo, 'refactor: rename');
+  const prPaths = changedPaths(changeList(f.repo, f.oldBase, f.oldHead));
+  expect(overlap(f.repo, f.oldBase, renamedBase, prPaths)).toEqual(['app.py']);
+  ok(f.repo, 'switch', '-qc', 'gone', f.oldHead);
+  ok(f.repo, 'mv', 'app.py', 'calc.py');
+  const renamed = changedPaths(changeList(f.repo, f.oldBase, commit(f.repo, 'move')));
+  expect([...renamed].sort()).toEqual(['app.py', 'calc.py']);
+});
+
+// Every shipped sentence that refreshes review after a head or base change names
+// the carry-over exception; a head-only change keeps its fresh review.
+const shippedSentences = () => [
+  ...readdirSync(`${root}/skills`, { recursive: true }).filter((path) => path.endsWith('.md')
+    && !isVendored(`skills/${path}`) && !path.startsWith('axstack/sandbox/')).map((path) => `skills/${path}`),
+  ...readdirSync(`${root}/docs`).filter((path) => path.endsWith('.md')).map((path) => `docs/${path}`),
+].flatMap((path) => sentences(plain(raw(path))).map((text) => [path, text]));
+const baseChange = /head or base change|base update|base-only retarget|base move|moved base|retarget|old-base|new head|changed tips/i;
+const freshReview = /fresh (?:\w+ )?review|refresh\w* (?:both|evidence|receipts|the Scope)|refreshed receipts|invalidat\w* [^.]*(?:review|receipt)|reuse [^.]*receipts/i;
+const namesException = /carry-over|carries over|carried/i;
+const unnamed = (list) => list.filter(([, text]) => baseChange.test(text) && freshReview.test(text) && !namesException.test(text));
+
+test('carry-over: every fresh-review sentence after a base change names the exception', () => {
+  const list = shippedSentences();
+  expect(unnamed(list).map(([path, text]) => `${path}: ${text}`)).toEqual([]);
+  expect(unnamed([...list, ['injected', 'Every head or base change requires a fresh review']]).length).toBe(1);
+  expect(list.filter(([, text]) => baseChange.test(text) && freshReview.test(text)).length).toBeGreaterThan(5);
+  // A head-only change (a new commit on the PR) is never a base-only move.
+  expect(requires(section(), /new commit on the PR/i, /always needs a fresh review/i)).toBe(true);
+  expect(requires(section().replace(/always needs a fresh review/gi, 'can carry over'), /new commit on the PR/i,
+    /always needs a fresh review/i)).toBe(false);
+});
+
+test('carry-over: the review receipt records the masked PR body hash', () => {
+  const source = raw('skills/axstack-review/references/review-receipt.md');
+  const line = 'PR body hash: <authored: masked body hash of the body read | peer: n/a>';
+  const accepts = (text) => text.split('\n').filter((entry) => entry.startsWith('PR body hash:')).length === 1
+    && text.split('\n').includes(line);
+  expect(accepts(source)).toBe(true);
+  expect(accepts(source.replace(line, ''))).toBe(false);
+  expect(accepts(source.replace(line, line.replace('masked body hash', 'raw body')))).toBe(false);
+  expect(accepts(source.replace(line, `${line}\n${line}`))).toBe(false);
+});
+
+test('carry-over: the adopted-PR repair route states that carry-over saves nothing there', () => {
+  const concepts = [/base update here waits for that review/i, /carry-over saves nothing/i];
+  checkRule(plain(raw('skills/axstack-watch/references/repair-publication.md')),
+    because((text) => requires(text, ...concepts), [/publication follows review/i]),
+    'A base update here waits for that review so carry-over saves nothing, because publication follows review.',
+    [[/waits for that review/i, 'skips that review']], [...concepts, /publication follows review/i]);
+});
