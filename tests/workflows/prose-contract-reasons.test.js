@@ -210,6 +210,7 @@ const referenceInputs = {
   neverSkipItem: 'Read these references:\n\n- [Guide](guide.md). Never skip this file.\n- [FAQ](faq.md).',
   andNeverItem: 'Read these references:\n\n- [Guide](guide.md) and never open [Draft](draft.md).\n- [FAQ](faq.md).',
   skipThenRead: 'Read these references:\n\n- Skip [Old](old.md). Read [New](new.md).\n- [FAQ](faq.md).',
+  notLongItem: 'Read these references:\n\n- [Guide](guide.md). It is not long.\n- [FAQ](faq.md).',
 };
 test('a link belongs to the flattened clause where its label starts', () => {
   expect(loadedReferences(referenceInputs.directiveInTitle)).toEqual([]);
@@ -247,6 +248,7 @@ const differsFromMain = [
   [referenceInputs.neverSkipItem, ['faq.md'], ['guide.md', 'faq.md']],
   [referenceInputs.andNeverItem, ['faq.md'], ['guide.md', 'draft.md', 'faq.md']],
   [referenceInputs.skipThenRead, ['faq.md'], ['old.md', 'new.md', 'faq.md']],
+  [referenceInputs.notLongItem, ['faq.md'], ['guide.md', 'faq.md']],
 ];
 test('results that differ from main are declared', () => {
   for (const [text, here, main] of differsFromMain) {
@@ -275,21 +277,40 @@ test('the reference walker reads exactly the clauses sentences() returns', () =>
 
 // A reason has no notion of a Markdown block: without a closing full stop it runs
 // into the next list item, row or paragraph and hides that text's rule. The helper
-// does not model blocks, so shipped text must not hold such a reason. A block starts
-// at a blank line; a line opening a list item, table row, heading, quote, code fence,
-// horizontal rule, HTML block or setext underline; and each table cell is a block.
-const blockStart = /^\s*(?:[-*+]\s|\d+[.)]\s|\||#|>|```|~~~|<[A-Za-z/!]|([-*_])(?:\s*\1){2,}\s*$|=+\s*$)/;
+// does not model blocks, so shipped text must not hold such a reason. Blocks end at
+// a blank line; before a list item (a numbered one only after `1.`/`1)` or inside a
+// list); before a footnote definition; between quoted and unquoted lines; around
+// each table row starting with `|`, whose cells are blocks; and both before and
+// after a one-line leaf: an ATX heading, a fence line, a horizontal rule, a setext
+// underline or a line opening an HTML tag. Not covered: a table row without a
+// leading `|` and a definition list. A line opening any HTML tag, such as `<host>`,
+// is a declared false alarm, whose cost is one full stop or a rewrap.
+const listItem = /^\s*(?:[-*+]\s|\d{1,9}[.)]\s)/;
+const interruptsParagraph = /^\s*(?:[-*+]\s|1[.)]\s|\[\^[^\]]+\]:)/;
+const leaf = /^\s*(?:#{1,6}(?:\s|$)|```|~~~|<[A-Za-z/!]|([-*_])(?:\s*\1){2,}\s*$|=+\s*$)/;
+const quoted = /^\s*>/;
 const blocks = (text) => {
   const found = [];
   let lines = [];
+  let quoting = false;
   const close = () => {
     if (lines.length > 0) found.push(lines.join('\n'));
     lines = [];
   };
   for (const line of text.split('\n')) {
-    if (line.trim() === '' || blockStart.test(line)) close();
-    if (/^\s*\|/.test(line)) found.push(...line.split('|'));
-    else if (line.trim() !== '') lines.push(line);
+    if (line.trim() === '') {
+      close();
+      quoting = false;
+    } else if (/^\s*\|/.test(line)) {
+      close();
+      found.push(...line.split('|'));
+    } else {
+      const item = interruptsParagraph.test(line) || (listItem.test(line) && listItem.test(lines[0] ?? ''));
+      if (item || leaf.test(line) || quoted.test(line) !== quoting) close();
+      quoting = quoted.test(line);
+      lines.push(line);
+      if (leaf.test(line)) close();
+    }
   }
   close();
   return found;
@@ -306,12 +327,22 @@ test('a reason that runs past its Markdown block is flagged', () => {
     '| Step | Rule |\n| --- | --- |\n| 1 | Run the check, because it is slow |\n| 2 | Never push to main |',
     '| Run the check, because it is slow | Never push to main |',
     'Run the check, because it is slow\n## Never push to main',
+    '## Rules, because they matter\nNever push to main.',
     'Run the check, because it is slow\n\nNever push to main',
-    '> Run the check, because it is slow\n> Never push to main',
+    '> Run the check, because it is slow\nNever push to main',
+    'Run the check, because it is slow\n> Never push to main',
     'Run the check, because it is slow\n```\nNever push to main\n```',
-    'Run the check, because it is slow\n\n---\n\nNever push to main',
+    'Run the check, because it is slow\n---\nNever push to main',
     'Run the check, because it is slow\n<details>Never push to main</details>',
+    '<div>Run the check, because it is slow</div>\nNever push to main.',
     'Run the check, because it is slow\n===\nNever push to main',
+    'Run the check, because it is slow\n[^1]: Never push to main',
+    // Declared false alarm: a line opening any HTML tag ends the block, although
+    // `<host>` here is prose. The cost is one full stop or a rewrap.
+    'Connect to the server, because it is\n<host> by default.',
+    // Round 5's no-FAQ list still loads archive.md through loadedReferences(); only
+    // this guard keeps such text out of shipped files, on purpose.
+    'Read these references:\n\n- Read [Guide](guide.md), because maintainers may be offline\n- For optional background, see [Archive](archive.md).',
   ];
   const clear = [
     'Run the check, because it is\nslow. Never push to main.',
@@ -320,6 +351,10 @@ test('a reason that runs past its Markdown block is flagged', () => {
     '- Run A, because B holds, then C\n- Never push to main',
     '- Never push to main.\n- Run the check, because it is slow',
     '| Run the check, because it is slow. | Never push to main. |',
+    '## Rules, because they matter.\nNever push to main.',
+    '> Run the check, because it is\n> slow and never push to main.',
+    'Expect the response, because it is\n200. Then continue.',
+    'Track the follow-up, because it is\n#865 in the tracker.',
   ];
   for (const text of flagged) expect([text, crossesBlock(text)]).toEqual([text, true]);
   for (const text of clear) expect([text, crossesBlock(text)]).toEqual([text, false]);
