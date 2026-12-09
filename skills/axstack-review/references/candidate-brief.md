@@ -11,7 +11,7 @@ Evidence: <run dir>/evidence/<dispatch>/
 Mode: <peer | authored> Actual author: <all package/integration/repair contributors: provider/model + T3 launch receipt/session | n/a>
 Integration: <package tips + ancestry + input identities + combined acceptance | single package | n/a>
 Scope: <spec rev or linked issue + ticket + current base + exclusions>
-Combined review: <yes — return the Scope verdict | no — separate diligence>
+Risk class: <ordinary | release | risk> — <reason; unknown counts as risk>
 Angles: <all six; identical brief for peer reviewers>
 Follow Capture receipts at skills/axstack/references/capture-receipts.md and authored Review receipt at skills/axstack-review/references/review-receipt.md, resolved from the absolute Workspace checkout.
 Escalate to user: yes | no — <criterion> — <reason>
