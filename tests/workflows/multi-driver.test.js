@@ -3,7 +3,9 @@ import { readFileSync } from 'node:fs';
 import { checkRule, loadedReferences, prohibits, requires, sentences } from './prose-contract.js';
 
 const read = (path) => readFileSync(`${import.meta.dir}/../../skills/${path}`, 'utf8');
-const runtime = read('axstack/references/t3-runtime.md')
+// The runtime boundary and its Coordinator reference are checked as one runtime text.
+const readRuntime = () => `${read('axstack/references/t3-runtime.md')}\n\n${read('axstack/references/coordinator-runtime.md')}`;
+const runtime = readRuntime()
   .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/`/g, '').replace(/\s+/g, ' ');
 
 // Instruction contracts, not a simulated T3 implementation or proof of compliance.
@@ -112,17 +114,17 @@ const CANON = [
 ];
 const prepare = (text) => CANON.reduce((acc, [from, to]) => acc.replace(from, to), norm(text));
 const clausesOf = (text) => sentences(text).map((s) => s.trim().replace(/[.!?:]$/, '')).filter(Boolean);
-const slice = (raw, from, to) => raw.slice(raw.indexOf(from) + (from.startsWith('### ') ? from.length : 0), raw.indexOf(to));
+const slice = (raw, from, to) => raw.slice(raw.indexOf(from) + (from.startsWith('#') ? from.length : 0), to ? raw.indexOf(to) : undefined);
 // A whole section, without its headings and list markers, so each numbered step is its own clause.
 const section = (raw, from, to) => slice(raw, from, to).replace(/^#{2,3} .*$/gm, '').replace(/^\s*(?:\d+\.|-)\s+/gm, '');
 
 function sourcesFrom(files) {
   const rt = files['axstack/references/t3-runtime.md'];
   return {
-    streams: prepare(slice(rt, '### Coordinator streams', '## Waiting turns')),
+    streams: prepare(slice(rt, '## Coordinator streams', '## Stream specs, scope and placement')),
     fence: prepare(slice(rt, 'Under a `scope-claim.js` claim', 'Keep `t3_thread_launch` for top-level')),
     specs: prepare(section(rt, '## Stream specs, scope and placement', '## Stream rotation')),
-    rotation: prepare(section(rt, '## Stream rotation', '## Bounded recovery boundary')),
+    rotation: prepare(section(rt, '## Stream rotation')),
     runtime: prepare(rt),
     contracts: prepare(files['axstack/references/contracts.md']),
     hygiene: prepare(files['axstack/references/workspace-hygiene.md']),
@@ -133,7 +135,7 @@ function sourcesFrom(files) {
 }
 const FILES = ['axstack/references/t3-runtime.md', 'axstack/references/contracts.md', 'axstack/references/workspace-hygiene.md',
   'axstack-cleanup/SKILL.md', 'axstack/references/local-artifacts.md', 'axstack/references/fleet-verification.md'];
-const shippedFiles = Object.fromEntries(FILES.map((path) => [path, read(path)]));
+const shippedFiles = Object.fromEntries(FILES.map((path) => [path, path.endsWith('t3-runtime.md') ? readRuntime() : read(path)]));
 const shipped = sourcesFrom(shippedFiles);
 
 const all = (...items) => ({ kind: 'all', items });
