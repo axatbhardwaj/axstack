@@ -70,7 +70,7 @@ const scenarios = [
   ['F11', [/resume/i, /cleanup/i, /preserv/i, /attempt/i, /evidence/i], 'Resume and cleanup must preserve attempt identities and evidence.'],
   ['F12', [/seeded/i, /same.author/i, /repair/i, /settlement/i], 'The seeded same-author repair must follow settlement.'],
   ['F13', [/seeded/i, /independent/i, /repair/i, /overlap/i, /budget/i], 'Seeded independent repairs must overlap and retain one per-PR budget.'],
-  ['F14', [/small/i, /two.package/i, /combined/i, /review/i], 'Small two-package work must retain eligible combined review.'],
+  ['F14', [/small/i, /two.package/i, /Scope verdict/i, /review/i], 'Small two-package work must retain one authored review returning the Scope verdict.'],
   ['F15', [/risk.path/i, /separate/i, /diligence/i], 'Risk-path work must require separate diligence.'],
 ];
 for (const [id, concepts, equivalent] of scenarios) {
