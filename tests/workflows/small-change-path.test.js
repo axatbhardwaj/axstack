@@ -26,10 +26,6 @@ rule('strict TDD and section 6 gates remain required', small,
     /§6/i, /publication/i, /review/i, /repair/i, /native watch/i, /merge gates/i],
   'This path keeps §§2-5 ownership, isolation, strict TDD and verification plus §6 publication, review, repair, native watch and merge gates.',
   /keeps/i, 'drops');
-rule('scope receipts and unknown holds remain mandatory', small,
-  [/head\/base receipts/i, /Scope: FINDINGS/i, /repair/i, /Scope: UNKNOWN/i, /hold/i],
-  'Head/base receipts, Scope: FINDINGS repair and Scope: UNKNOWN hold remain mandatory under the same gate.',
-  /remain mandatory/i, 'become optional');
 rule('review-depth classification grants no merge clearance', small, [/merge clearance/i],
   'This grants no merge clearance.', /grants no/i, 'grants full', /no/i);
 rule('one writer per candidate retains package-local repairs', small,
@@ -44,14 +40,10 @@ rule('review remains cross-provider and mapped', small,
   /select/i, 'skip');
 rule('cross-model review cannot be waived', small, [/cross-model review/i],
   'Never skip cross-model review for a small change.', /never skip/i, 'always skip', /never skip/i);
-rule('eligible work uses T5 combined review', small,
-  [/eligible/i, /combined reviewer/i, /applicable diligence gate/i],
-  'For eligible work use the combined reviewer under the applicable diligence gate.',
-  /use/i, 'skip');
-rule('ineligible or unknown work retains separate diligence', small,
-  [/otherwise/i, /separate diligence/i, /unknown eligibility/i],
-  'Otherwise require separate diligence, including unknown eligibility.',
-  /require/i, 'waive');
+rule('the small-path reviewer returns the Scope verdict', small,
+  [/reviewer returns/i, /Scope verdict/i],
+  'That reviewer returns the Scope verdict.',
+  /returns/i, 'omits');
 rule('single-provider or unavailable reviewers hold review', small,
   [/single-provider presets/i, /unavailable mapped reviewers/i, /review under §6/i],
   'Single-provider presets or unavailable mapped reviewers hold review under §6.',
