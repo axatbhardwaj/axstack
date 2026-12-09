@@ -7,6 +7,10 @@ export const PROBE_COMMAND = 'cat /proc/loadavg /proc/meminfo; nproc; echo ---IO
 const WEIGHTS = [5, 3, 2];
 const GIB = 1024 ** 3;
 const HOST_NAME = /^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/;
+const ONE = { num: 1n, den: 1n };
+
+// Per-host capacity ceilings (fraction in (0, 1]). io reserves 40% headroom for interactive control-center use.
+export const DEFAULT_HOST_CEILINGS = Object.freeze({ io: 0.6 });
 
 export function parseProbe(text) {
   const lines = text.split('\n').map((line) => line.trim());
@@ -149,6 +153,13 @@ function maxRational(a, b) {
   return cmpRational(a, b) >= 0 ? a : b;
 }
 
+function subRational(a, b) {
+  const num = a.num * b.den - b.num * a.den;
+  const den = a.den * b.den;
+  const d = gcd(num, den);
+  return { num: num / d, den: den / d };
+}
+
 function mulDivRational(value, mult, div) {
   const num = value.num * mult.num * div.den;
   const den = value.den * mult.den * div.num;
@@ -156,41 +167,84 @@ function mulDivRational(value, mult, div) {
   return { num: num / d, den: den / d };
 }
 
-function measure(row, sample, { maxLoad, minMemGib, maxIops = 2000, maxIoPsi = 25 }) {
+function resolveCeiling(host, hostCeilings) {
+  if (!hostCeilings || !Object.hasOwn(hostCeilings, host)) return 1;
+  const value = hostCeilings[host];
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 1 ? value : 1;
+}
+
+function measure(row, sample, { maxLoad, minMemGib, maxIops = 2000, maxIoPsi = 25, ceiling = 1 }) {
   const loadPerCpu = sample.load.map((value) => value / sample.cpus);
-  const pressureExact = exactPressure(sample.load, sample.cpus);
+  const ceilingExact = toRational(ceiling);
+  const capped = cmpRational(ceilingExact, ONE) < 0;
+  const ceilingPct = Math.round(ceiling * 100);
+  const rawPressureExact = exactPressure(sample.load, sample.cpus);
+  const rawPressure = Number(rawPressureExact.num) / Number(rawPressureExact.den);
+  const pressureExact = mulDivRational(rawPressureExact, ONE, ceilingExact);
   const pressure = Number(pressureExact.num) / Number(pressureExact.den);
   const diskIops = typeof sample.diskIops === 'number' && Number.isFinite(sample.diskIops) ? sample.diskIops : null;
   const ioPsi = Array.isArray(sample.ioPsi) && sample.ioPsi.length === 3 ? sample.ioPsi : null;
   const ioPsiExact = ioPsi ? exactPressure(ioPsi, 1) : null;
   const ioPsiPct = ioPsiExact ? Number(ioPsiExact.num) / Number(ioPsiExact.den) : null;
   const maxLoadExact = toRational(maxLoad);
+  const maxIopsExact = mulDivRational(toRational(maxIops), ceilingExact, ONE);
+  const maxIoPsiExact = mulDivRational(toRational(maxIoPsi), ceilingExact, ONE);
   let effectiveExact = pressureExact;
   if (diskIops !== null) {
-    effectiveExact = maxRational(effectiveExact, mulDivRational(toRational(diskIops), maxLoadExact, toRational(maxIops)));
+    effectiveExact = maxRational(effectiveExact, mulDivRational(toRational(diskIops), maxLoadExact, maxIopsExact));
   }
   if (ioPsiExact !== null) {
-    effectiveExact = maxRational(effectiveExact, mulDivRational(ioPsiExact, maxLoadExact, toRational(maxIoPsi)));
+    effectiveExact = maxRational(effectiveExact, mulDivRational(ioPsiExact, maxLoadExact, maxIoPsiExact));
   }
   const memAvailableGib = sample.memAvailableBytes / GIB;
   const memAvailablePct = Math.round((100 * sample.memAvailableBytes) / sample.memTotalBytes);
+  const reservedBytesExact = mulDivRational(
+    toRational(sample.memTotalBytes),
+    { num: ceilingExact.den - ceilingExact.num, den: ceilingExact.den },
+    ONE,
+  );
+  const memAvailExact = toRational(sample.memAvailableBytes);
+  const usableMemBytesExact = cmpRational(memAvailExact, reservedBytesExact) > 0
+    ? subRational(memAvailExact, reservedBytesExact)
+    : { num: 0n, den: 1n };
+  const usableMemGib = Number(usableMemBytesExact.num) / Number(usableMemBytesExact.den) / GIB;
   const problems = [];
-  if (cmpRational(pressureExact, maxLoadExact) > 0) problems.push(`load ${pressure}/CPU > ${maxLoad}`);
-  if (diskIops !== null && cmpRational(toRational(diskIops), toRational(maxIops)) > 0) {
-    problems.push(`disk ${diskIops} IOPS > ${maxIops}`);
+  if (cmpRational(pressureExact, maxLoadExact) > 0) {
+    problems.push(
+      capped
+        ? `load ${display(pressure)}/CPU > ${maxLoad} (raw ${display(rawPressure)}/CPU, cap ${ceilingPct}%)`
+        : `load ${pressure}/CPU > ${maxLoad}`,
+    );
   }
-  if (ioPsiExact !== null && cmpRational(ioPsiExact, toRational(maxIoPsi)) > 0) {
-    problems.push(`io stall ${display(ioPsiPct)}% > ${maxIoPsi}%`);
+  if (diskIops !== null && cmpRational(toRational(diskIops), maxIopsExact) > 0) {
+    problems.push(
+      capped
+        ? `disk ${diskIops} IOPS > ${display(maxIops * ceiling)} (cap ${ceilingPct}%)`
+        : `disk ${diskIops} IOPS > ${maxIops}`,
+    );
   }
-  if (cmpRational(mulDivRational(toRational(sample.memAvailableBytes), { num: 1n, den: 1n }, toRational(GIB)), toRational(minMemGib)) < 0) {
-    problems.push(`memory ${memAvailableGib} GiB < ${minMemGib} GiB`);
+  if (ioPsiExact !== null && cmpRational(ioPsiExact, maxIoPsiExact) > 0) {
+    problems.push(
+      capped
+        ? `io stall ${display(ioPsiPct)}% > ${display(maxIoPsi * ceiling)}% (cap ${ceilingPct}%)`
+        : `io stall ${display(ioPsiPct)}% > ${maxIoPsi}%`,
+    );
+  }
+  if (cmpRational(mulDivRational(usableMemBytesExact, ONE, toRational(GIB)), toRational(minMemGib)) < 0) {
+    problems.push(
+      capped
+        ? `memory ${display(usableMemGib)} GiB usable < ${minMemGib} GiB (${display(memAvailableGib)} GiB avail, cap ${ceilingPct}%)`
+        : `memory ${memAvailableGib} GiB < ${minMemGib} GiB`,
+    );
   }
   return {
     ...row,
     reachable: true,
+    ceiling,
     cpus: sample.cpus,
     load: sample.load,
     loadPerCpu,
+    rawPressure,
     pressure,
     diskIops,
     ioPsi,
@@ -200,6 +254,8 @@ function measure(row, sample, { maxLoad, minMemGib, maxIops = 2000, maxIoPsi = 2
     memAvailableBytes: sample.memAvailableBytes,
     memAvailableGib,
     memAvailablePct,
+    usableMemGib,
+    usableMemBytesExact,
     headroom: problems.length === 0,
     problems,
   };
@@ -207,9 +263,13 @@ function measure(row, sample, { maxLoad, minMemGib, maxIops = 2000, maxIoPsi = 2
 
 function explain(row) {
   if (!row.reachable) return `unreachable: ${row.error}`;
+  const capNote = row.ceiling < 1 ? ` (cap ${Math.round(row.ceiling * 100)}%)` : '';
   const diskFact = row.diskIops !== null ? `, ${row.diskIops} IOPS` : '';
   const ioFact = row.ioPsiPct !== null && row.ioPsiPct >= 1 ? `, io ${display(row.ioPsiPct)}%` : '';
-  const facts = `load ${display(row.pressure)}/CPU${diskFact}${ioFact}, ${display(row.memAvailableGib)} GiB available`;
+  const memFact = row.ceiling < 1
+    ? `${display(row.usableMemGib)} GiB usable (${display(row.memAvailableGib)} GiB avail)`
+    : `${display(row.memAvailableGib)} GiB available`;
+  const facts = `load ${display(row.pressure)}/CPU${capNote}${diskFact}${ioFact}, ${memFact}`;
   if (!row.eligible) return `${row.ineligible}; sampled only (${facts})`;
   if (!row.headroom) return `no headroom: ${row.problems.join('; ')}`;
   return `rank ${row.rank}: ${facts}`;
@@ -225,20 +285,34 @@ function group(row) {
 function compare(a, b) {
   const byGroup = group(a) - group(b);
   if (byGroup || group(a) > 1) return byGroup || a.order - b.order;
-  return cmpRational(a.effectiveExact, b.effectiveExact) || b.memAvailableBytes - a.memAvailableBytes || a.host.localeCompare(b.host);
+  return cmpRational(a.effectiveExact, b.effectiveExact)
+    || cmpRational(b.usableMemBytesExact, a.usableMemBytesExact)
+    || a.host.localeCompare(b.host);
 }
 
-export function rankHosts({ manifest, pool, samples, maxLoad, minMemGib, maxIops = 2000, maxIoPsi = 25 }) {
+export function rankHosts({
+  manifest,
+  pool,
+  samples,
+  maxLoad,
+  minMemGib,
+  maxIops = 2000,
+  maxIoPsi = 25,
+  hostCeilings = DEFAULT_HOST_CEILINGS,
+}) {
   const known = new Set(manifest.map((host) => host.hostname));
   const poolSet = new Set(pool);
   const warnings = pool
     .filter((name) => !known.has(name))
     .map((name) => `${name} is in the routing pool but not in the manifest; never recommended`);
+  const activeCeilings = {};
   const rows = manifest.map((entry, order) => {
     const host = entry.hostname;
     const sample = samples[host] ?? { ok: false, probe: 'none', error: 'not sampled' };
     const inPool = poolSet.has(host);
     const eligible = inPool && entry.role !== 'access';
+    const ceiling = resolveCeiling(host, hostCeilings);
+    if (ceiling < 1) activeCeilings[host] = ceiling;
     const row = {
       host,
       role: entry.role ?? 'unknown',
@@ -246,9 +320,12 @@ export function rankHosts({ manifest, pool, samples, maxLoad, minMemGib, maxIops
       probe: sample.probe,
       inPool,
       eligible,
+      ceiling,
       ineligible: !inPool ? `not in routing pool (role ${entry.role ?? 'unknown'})` : eligible ? null : 'access-only host',
     };
-    return sample.ok ? measure(row, sample, { maxLoad, minMemGib, maxIops, maxIoPsi }) : { ...row, reachable: false, error: sample.error };
+    return sample.ok
+      ? measure(row, sample, { maxLoad, minMemGib, maxIops, maxIoPsi, ceiling })
+      : { ...row, reachable: false, error: sample.error };
   });
   rows.sort(compare);
   let rank = 0;
@@ -257,6 +334,7 @@ export function rankHosts({ manifest, pool, samples, maxLoad, minMemGib, maxIops
     row.reason = explain(row);
     delete row.order;
     delete row.effectiveExact;
+    delete row.usableMemBytesExact;
   }
   const best = rows.find((row) => group(row) === 0);
   const recommendation = best ? { host: best.host, reason: best.reason } : null;
@@ -265,7 +343,13 @@ export function rankHosts({ manifest, pool, samples, maxLoad, minMemGib, maxIops
     : rows.some((row) => group(row) === 1)
       ? 'no eligible host has headroom; wait or free capacity before starting a thread'
       : 'no eligible host has headroom: no reachable routing-pool host was sampled';
-  return { hosts: rows, recommendation, noHeadroom, warnings, thresholds: { maxLoad, minMemGib, maxIops, maxIoPsi } };
+  return {
+    hosts: rows,
+    recommendation,
+    noHeadroom,
+    warnings,
+    thresholds: { maxLoad, minMemGib, maxIops, maxIoPsi, hostCeilings: activeCeilings },
+  };
 }
 
 function pad(cells, widths) {
@@ -291,10 +375,15 @@ export function formatTable(result) {
     row.reason,
   ]);
   const widths = header.map((cell, i) => Math.max(cell.length, ...body.map((cells) => String(cells[i]).length)));
-  const { maxLoad, minMemGib, maxIops = 2000, maxIoPsi = 25 } = result.thresholds;
+  const { maxLoad, minMemGib, maxIops = 2000, maxIoPsi = 25, hostCeilings = {} } = result.thresholds;
   const lines = [pad(header, widths), ...body.map((cells) => pad(cells, widths)), ''];
   lines.push(`Pressure = (0.5*1m + 0.3*5m + 0.2*15m) kernel load average / CPUs; headroom needs <= ${maxLoad},`);
   lines.push(`disk <= ${maxIops} IOPS, io PSI <= ${maxIoPsi}%, and >= ${minMemGib} GiB MemAvailable. Only routing-pool hosts in the manifest are eligible.`);
+  const ceilingEntries = Object.entries(hostCeilings).filter(([, value]) => value < 1);
+  if (ceilingEntries.length > 0) {
+    const summary = ceilingEntries.map(([host, value]) => `${host}=${Math.round(value * 100)}%`).join(', ');
+    lines.push(`Host ceilings: ${summary} (effective capacity scaled to ceiling; remainder reserved).`);
+  }
   for (const warning of result.warnings) lines.push(`Warning: ${warning}`);
   lines.push(
     result.recommendation
