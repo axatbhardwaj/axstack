@@ -20,7 +20,9 @@ The author commits the smallest in-scope repair and exact public reply bodies in
 the owned worktree, keyed to feedback IDs and candidate revision. Obtain
 independent review of the exact local candidate SHA and replies in an isolated
 detached checkout against the pinned base before publication.
-Nothing is pushed for review. Publication is held until the current authored review receipt covers
+Nothing is pushed for review. A base update here waits for that review so
+[carry-over](readiness.md#review-carry-over) saves nothing, because publication follows review.
+Publication is held until the current authored review receipt covers
 the exact new revision and base, code/replies, all six angles, applicable acceptance,
 affected boundaries and exact reply identities with no unresolved material finding or urgent hold.
 The authored review rule in `axstack-review` requires exactly one complete
