@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { readSkillFile as readFileSync } from './skill-source.js';
-import { checkRule, loadedReferences, prohibits, requires, sentences } from './prose-contract.js';
+import { checkRule, loadedReferences, prohibits, reasonOf, requires, sentences } from './prose-contract.js';
 
 const read = (path) => readFileSync(`${import.meta.dir}/../../${path}`, 'utf8');
 const advised = () => read('skills/axstack/references/advised-holds.md').replace(/\s+/g, ' ');
@@ -17,6 +17,38 @@ function rule(name, concepts, rewording, ban, inversions = []) {
         ...inversions], concepts);
   });
 }
+
+// A new rule states its reason after it; each check pins the rule and its reason.
+function reasoned(name, concepts, why, rewording, inversions) {
+  test(name, () => {
+    const accepts = (text) => sentences(text).some((clause) => requires(clause, ...concepts)
+      && reasonOf(clause).some((reason) => why.every((concept) => concept.test(reason))));
+    checkRule(advised(), accepts, rewording, inversions, [...concepts, ...why]);
+  });
+}
+reasoned('the driver posts the card at once with its advice lines',
+  [/\bpost the card at once\b/i, /\bRecommended\b/, /\bTrade-off\b/, /\bChecks would miss\b/],
+  [/\bnever waits\b/i, /\badvisers\b/i],
+  'Post the card at once carrying the Recommended, Trade-off and Checks would miss lines, because the user never waits on advisers.',
+  [[/\bat once\b/i, 'after advice arrives']]);
+reasoned('advisers are asked only without a driver pick or at high stakes',
+  [/\bask advisers only when\b/i, /\bdriver cannot pick\b/i, /\bhigh-stakes\b/i],
+  [/\badvice adds\b/i, /\bno pick\b/i],
+  'Ask advisers only when the driver cannot pick a path or the hold is high-stakes, because advice adds most where the driver has no pick.',
+  [[/\bcannot pick\b/i, 'can pick'], [/\bonly when\b/i, 'even when']]);
+reasoned('a pick made without advice shows driver pick',
+  [/\bwithout asking advisers\b/i, /\bdriver pick\b/, /\bRecommended\b/],
+  [/\bunchecked\b/i],
+  'When the driver picks without asking advisers, its Recommended status reads driver pick, so that the user knows the pick is unchecked.',
+  [[/\bwithout asking\b/i, 'after asking']]);
+test('the Recommended status lists driver pick', () => {
+  expect(advised()).toMatch(/Recommended: <option n> \(<driver pick \| advisers agree \|/);
+});
+reasoned('asked advice updates the card when it arrives',
+  [/\badvice arrives\b/i, /\bupdate\b.*\bcard\b/i, /\bRecommended\b/],
+  [/\badvisers' view\b/i],
+  "When asked advice arrives, update the Recommended status on the card, so that the user sees the advisers' view beside the pick.",
+  [[/\bupdate\b/i, 'leave unchanged']]);
 
 rule('Usage: eligible verification not proven gets the existing card advice lines',
   [/\badd\b/i, /\bexisting card\b/i, /\bRecommended\b/, /\bTrade-off\b/, /\bChecks would miss\b/, /\bnumbered\b.*\bReply\b/i],
