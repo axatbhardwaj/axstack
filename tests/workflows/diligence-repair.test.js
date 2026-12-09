@@ -7,14 +7,11 @@ const root = import.meta.dir.slice(0, -'/tests/workflows'.length);
 const read = (path) => readFileSync(`${root}/${path}`, 'utf8');
 const compact = (path) => read(path).replace(/\s+/g, ' ');
 
-test('watch and lifecycle preserve the separate PASS gate outside combined eligibility', () => {
-  for (const path of ['skills/axstack-watch/SKILL.md', 'skills/axstack/references/lifecycle.md']) {
-    checkRule(compact(path).replace(/`/g, ''), (text) => requires(text,
-      /(?:all other work requires separate (?:current )?|otherwise separate )diligence/i,
-      /diligence PASS/, /exact head and base/i),
-    'All other work requires separate diligence PASS at the exact head and base.',
-    [[/diligence PASS/, 'diligence UNKNOWN']]);
-  }
+test('watch keeps the separate PASS gate for release and risk PRs', () => {
+  checkRule(compact('skills/axstack-watch/SKILL.md').replace(/`/g, ''), (text) => requires(text,
+    /release PR or risk PR/i, /also needs a separate diligence PASS/i),
+  'A release PR or risk PR also needs a separate diligence PASS at the same head and base.',
+  [[/also needs/i, 'skips']]);
 });
 
 test('review sends diligence findings to the same author within the same round', () => {
@@ -56,15 +53,14 @@ test('release check has its own linked paragraph', () => {
   expect(rule).toMatch(/For a release PR, dispatch `axstack-diligence` under\n\[Diligence\]\(diligence\.md\) to check the release PR body\nagainst the merged PRs before publication\./);
 });
 
-test('publication returns diligence FINDINGS to the responsible writer before publishing', () => {
+test('publication returns receipt evidence gaps to the responsible writer and holds publication', () => {
   const text = compact('skills/axstack/references/candidate-publication.md').replace(/`/g, '');
   const owner = /responsible package or integration author/i;
-  const concepts = [/resolve/i, /FINDINGS/, owner, /existing session/i,
-    /worktree/i, /before publish|before publication/i];
+  const concepts = [/missing or mismatched evidence/i, /holds publication/i, owner, /existing session/i, /worktree/i];
   checkRule(text, (source) => requires(source, ...concepts),
-    'Resolve FINDINGS with the responsible package or integration author in its existing session and worktree before publication.',
+    'Missing or mismatched evidence holds publication and goes back to the responsible package or integration author in its existing session and worktree.',
     [[owner, 'a replacement author'], [/existing session/i, 'a new session'],
-      [/before publish\w*|before publication/i, 'after publication']], concepts);
+      [/holds publication/i, 'permits publication']], concepts);
 });
 
 test('diligence FINDINGS are report-only and stay in the owning phase', () => {
