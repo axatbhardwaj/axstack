@@ -147,7 +147,7 @@ The entry persists across rebases, resumes and owner transfer.
 A `step-back: used` entry permits no further extension.
 Any counted failing review round after the extension records `held` with an advised card,
 including a re-review after a base update and a round after a passing round 4.
-Follow [Advised holds](contracts.md#advised-holds) for that card.
+Follow [Advised holds](advised-holds.md) for that card.
 An interrupted or failed extra-round attempt never earns a second extension and follows the existing failure rules.
 
 ## Handoff and resumption
