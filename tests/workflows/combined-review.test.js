@@ -119,7 +119,7 @@ rule('base-only retargets require fresh review and diligence evidence', 'axstack
 rule('authored review UNKNOWN holds readiness', 'axstack-review/SKILL.md',
   [/UNKNOWN/, /holds merge-ready/i],
   'UNKNOWN holds merge-ready.', /holds merge-ready/i, 'permits merge-ready');
-rule('driver dispositions cannot replace required PASS', 'axstack/references/contracts.md',
+rule('driver dispositions cannot replace required PASS', 'axstack/references/advised-holds.md',
   [/disposition/i, /required diligence PASS/i, /combined Scope: PASS/i],
   'A disposition never substitutes for required diligence PASS or combined Scope: PASS.', /never substitutes/i, 'substitutes', /never substitutes/i);
 rule('implement returns combined findings within the round', 'axstack-implement/SKILL.md',
@@ -189,7 +189,7 @@ test('combined review: brief request wire preserves scope identity', () => {
 for (const path of [
   'axstack/references/lifecycle.md', 'axstack/references/pr-chain.md',
   'axstack/references/role-roster.md', 'axstack/references/autopilot.md',
-  'axstack/references/contracts.md', 'axstack-watch/references/escalation.md',
+  'axstack/references/advised-holds.md', 'axstack-watch/references/escalation.md',
   'axstack-review/SKILL.md', 'axstack-implement/SKILL.md',
   'axstack-implement/references/step-back.md',
 ]) {
