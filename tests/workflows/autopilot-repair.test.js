@@ -81,7 +81,7 @@ for (const item of ['tracker access', 'adviser or arena-seat availability', 'CI-
     // their bounded wait and unavailable-seat exception from the contract.
     const source = readFileSync(`${root}/skills/axstack/references/autopilot.md`, 'utf8');
     const section = source.split('## Advance and hold')[1].split('## ')[0];
-    const link = 'contracts.md#advised-holds';
+    const link = 'advised-holds.md';
     expect(loadedReferences(section)).toContain(link);
     const directive = section.match(/Follow \[Advised holds\]\([^)]*\)[^.]*\./)?.[0];
     expect(directive).toBeDefined();
