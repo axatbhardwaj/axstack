@@ -380,3 +380,126 @@ test('disk IOPS and I/O stall PSI penalize ranking and enforce headroom cutoffs'
   expect(overPsi.recommendation).toBeNull();
   expect(overPsi.hosts[0].reason).toMatch(/io stall 8\.6% > 5%/);
 });
+
+test('io defaults to a 60% ceiling that scales pressure, reserves 40% RAM, and deprioritizes io', () => {
+  // io at 0.36 raw load/CPU scales to 0.60; iobox at 0.50 beats io.
+  const deprioritized = rankHosts({
+    manifest,
+    pool: ['io', 'iobox'],
+    samples: {
+      io: sample([3.6, 3.6, 3.6], 10, 40, 60),
+      iobox: sample([4, 4, 4], 8, 10, 16),
+    },
+    ...limits,
+  });
+  expect(deprioritized.recommendation?.host).toBe('iobox');
+  const byHost = Object.fromEntries(deprioritized.hosts.map((row) => [row.host, row]));
+  expect(byHost.io.ceiling).toBe(0.6);
+  expect(byHost.io.rawPressure).toBeCloseTo(0.36, 6);
+  expect(byHost.io.pressure).toBeCloseTo(0.6, 6);
+  expect(byHost.io.usableMemGib).toBeCloseTo(16, 6);
+  expect(byHost.io.reason).toMatch(/cap 60%/);
+  expect(byHost.iobox.ceiling).toBe(1);
+
+  // Exact boundary: 0.48 raw pressure / 0.6 = 0.80 <= 0.8 passes; 0.481 fails; 0.60 = 1.00 fails.
+  const atBoundary = rankHosts({
+    manifest,
+    pool: ['io'],
+    samples: { io: sample([4.8, 4.8, 4.8], 10, 26, 60) },
+    ...limits,
+  });
+  expect(atBoundary.recommendation?.host).toBe('io');
+  expect(atBoundary.hosts[0].pressure).toBe(0.8);
+  expect(atBoundary.hosts[0].usableMemGib).toBe(2);
+
+  const overCpu = rankHosts({
+    manifest,
+    pool: ['io'],
+    samples: { io: sample([4.81, 4.81, 4.81], 10, 40, 60) },
+    ...limits,
+  });
+  expect(overCpu.recommendation).toBeNull();
+  expect(overCpu.hosts[0].reason).toMatch(/cap 60%/);
+
+  const atSixty = rankHosts({
+    manifest,
+    pool: ['io'],
+    samples: { io: sample([6, 6, 6], 10, 40, 60) },
+    ...limits,
+  });
+  expect(atSixty.recommendation).toBeNull();
+  expect(atSixty.hosts[0].pressure).toBe(1);
+
+  // Memory reserve: 60 GiB total * 40% = 24 GiB reserved; 25.9 GiB avail -> 1.9 GiB usable < 2 GiB.
+  const overMem = rankHosts({
+    manifest,
+    pool: ['io'],
+    samples: { io: sample([0, 0, 0], 10, 25.9, 60) },
+    ...limits,
+  });
+  expect(overMem.recommendation).toBeNull();
+  expect(overMem.hosts[0].reason).toMatch(/memory .* usable < 2 GiB.*cap 60%/);
+
+  // Tie-break on equal zero pressure uses usable RAM (io: 30 - 24 = 6 GiB vs iobox: 10 GiB).
+  const tieBreak = rankHosts({
+    manifest,
+    pool: ['io', 'iobox'],
+    samples: {
+      io: sample([0, 0, 0], 10, 30, 60),
+      iobox: sample([0, 0, 0], 8, 10, 16),
+    },
+    ...limits,
+  });
+  expect(tieBreak.recommendation?.host).toBe('iobox');
+
+  // Disk IOPS and IO PSI cutoffs also scale by 0.6 (1200 IOPS, 15% PSI).
+  const overDisk = rankHosts({
+    manifest,
+    pool: ['io'],
+    samples: { io: { ...sample([0, 0, 0], 10, 40, 60), diskIops: 1201, ioPsi: [0, 0, 0] } },
+    ...limits,
+  });
+  expect(overDisk.recommendation).toBeNull();
+  expect(overDisk.hosts[0].reason).toMatch(/disk 1201 IOPS > 1200.*cap 60%/);
+
+  const overPsi = rankHosts({
+    manifest,
+    pool: ['io'],
+    samples: { io: { ...sample([0, 0, 0], 10, 40, 60), diskIops: 0, ioPsi: [15.1, 15.1, 15.1] } },
+    ...limits,
+  });
+  expect(overPsi.recommendation).toBeNull();
+  expect(overPsi.hosts[0].reason).toMatch(/io stall 15\.1% > 15%.*cap 60%/);
+
+  // Table footer documents active host ceilings.
+  const table = formatTable(deprioritized);
+  expect(table).toMatch(/Host ceilings: io=60%/);
+});
+
+test('CLI --ceiling overrides default host ceilings and rejects invalid values', () => {
+  const dir = fixture();
+  writeFileSync(`${dir}/routing.json`, JSON.stringify({ schemaVersion: 1, pool: ['io', 'iobox'] }));
+  // io raw load 0.36 (scaled 0.60 at default 60%), iobox raw load 0.50.
+  writeFileSync(`${dir}/io.out`, probeOutput({ load: [3.6, 3.6, 3.6], cpus: 10, totalKb: 60 * 1024 * 1024, availKb: 40 * 1024 * 1024 }));
+  writeFileSync(`${dir}/iobox.out`, probeOutput({ load: [4, 4, 4], cpus: 8, totalKb: 16 * 1024 * 1024, availKb: 10 * 1024 * 1024 }));
+
+  const defaultRun = run(dir, ['--json', '--local', 'none']);
+  expect(defaultRun.code).toBe(0);
+  expect(JSON.parse(defaultRun.out).recommendation.host).toBe('iobox');
+
+  // Uncapping io with --ceiling io=100 lets io (0.36) beat iobox (0.50).
+  const uncapped = run(dir, ['--json', '--local', 'none', '--ceiling', 'io=100']);
+  expect(uncapped.code).toBe(0);
+  expect(JSON.parse(uncapped.out).recommendation.host).toBe('io');
+
+  // Capping iobox at 50% makes iobox 0.50/0.5 = 1.00 (no headroom), so io wins.
+  const cappedIobox = run(dir, ['--json', '--local', 'none', '--ceiling', 'iobox=50']);
+  expect(cappedIobox.code).toBe(0);
+  expect(JSON.parse(cappedIobox.out).recommendation.host).toBe('io');
+
+  for (const bad of ['io', 'io=0', 'io=101', 'io=abc', '-bad=60']) {
+    const res = run(dir, ['--ceiling', bad]);
+    expect(res.code).toBe(1);
+    expect(res.err).toMatch(/--ceiling/);
+  }
+});
