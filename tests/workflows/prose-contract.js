@@ -15,7 +15,10 @@ const splitRule = (sentence) => {
     .split(/\s+and (?=never\b)/i)
     .map((part) => part.replace(/\0(\d+)\0/g, (_, index) => held[index]));
 };
-export const sentences = (text) => text
+// A link label is rule text: a reason marker inside it loses its comma.
+const plainLabels = (text) => text.replace(/\[[^\]]+\](?=\()/g,
+  (label) => label.replace(/,\s+(because|so that)\b/gi, ' $1'));
+export const sentences = (text) => plainLabels(text)
   .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
   .replace(/\s+/g, ' ')
   .split(/[.!?;]\s+/)
@@ -32,10 +35,11 @@ export const requires = (text, ...concepts) => sentences(text).map(ruleText).som
   !denied.test(sentence) && concepts.every((concept) => matches(sentence, concept)));
 
 // A prohibition must state its negative concept explicitly. Mask only that
-// expected phrase, then apply the same denial guard to the rest of the sentence.
+// expected phrase, then apply the denial guard to the rest of the rule text
+// without parsing reasons again, so masking cannot create a reason.
 export const prohibits = (text, prohibition, ...concepts) => sentences(text).map(ruleText).some((sentence) =>
   matches(sentence, prohibition) && concepts.every((concept) => matches(sentence, concept))
-  && requires(sentence.replace(pattern(prohibition, prohibition.global), ''), /^/));
+  && !denied.test(sentence.replace(pattern(prohibition, prohibition.global), '')));
 
 // Mutate normalized clauses in memory, so wrapped Markdown and links cannot
 // prevent substitution. Keep every sibling clause in each mutated document.
@@ -71,8 +75,8 @@ export function loadedReferences(text) {
   for (let index = 0; index < paragraphs.length; index++) {
     for (const sentence of paragraphs[index].replace(/\s+/g, ' ').split(/[.!?;]\s+/)) {
       if (!requires(sentence, /\b(?:load(?:s|ed)?|read|consult|follow)\b/i)) continue;
-      let links = ruleText(sentence);
-      if (sentence.endsWith(':') && /^\s*[-*]\s+\[/m.test(paragraphs[index + 1] ?? '')) {
+      let links = ruleText(plainLabels(sentence));
+      if (links.endsWith(':') && /^\s*[-*]\s+\[/m.test(paragraphs[index + 1] ?? '')) {
         links += paragraphs[index + 1];
       }
       for (const [, link] of links.matchAll(/\[[^\]]+\]\(([^)]+)\)/g)) references.push(link);
