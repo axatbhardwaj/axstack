@@ -284,7 +284,10 @@ test('the reference walker reads exactly the clauses sentences() returns', () =>
 // after a one-line leaf: an ATX heading, a fence line, a horizontal rule, a setext
 // underline or a line opening an HTML tag. Not covered: a table row without a
 // leading `|` and a definition list. A line opening any HTML tag, such as `<host>`,
-// is a declared false alarm, whose cost is one full stop or a rewrap.
+// is a declared false alarm, whose cost is one full stop or a rewrap. The close
+// before a table row keeps blocks in document order, so reasons on both sides of a
+// row are compared in place. In loadedReferences() a `+` or numbered sub-item inside
+// an attached list is read as part of its parent item.
 const listItem = /^\s*(?:[-*+]\s|\d{1,9}[.)]\s)/;
 const interruptsParagraph = /^\s*(?:[-*+]\s|1[.)]\s|\[\^[^\]]+\]:)/;
 const leaf = /^\s*(?:#{1,6}(?:\s|$)|```|~~~|<[A-Za-z/!]|([-*_])(?:\s*\1){2,}\s*$|=+\s*$)/;
@@ -332,6 +335,9 @@ test('a reason that runs past its Markdown block is flagged', () => {
     '> Run the check, because it is slow\nNever push to main',
     'Run the check, because it is slow\n> Never push to main',
     'Run the check, because it is slow\n```\nNever push to main\n```',
+    'Run the check, because it is slow\n~~~\nNever push to main\n~~~',
+    'Run the check, because it is slow\n- Never push to main',
+    'Run the check, because it is slow\n1. Never push to main',
     'Run the check, because it is slow\n---\nNever push to main',
     'Run the check, because it is slow\n<details>Never push to main</details>',
     '<div>Run the check, because it is slow</div>\nNever push to main.',
@@ -355,6 +361,7 @@ test('a reason that runs past its Markdown block is flagged', () => {
     '> Run the check, because it is\n> slow and never push to main.',
     'Expect the response, because it is\n200. Then continue.',
     'Track the follow-up, because it is\n#865 in the tracker.',
+    'Run the check, because it is slow.\n| Never push, because it hurts. |',
   ];
   for (const text of flagged) expect([text, crossesBlock(text)]).toEqual([text, true]);
   for (const text of clear) expect([text, crossesBlock(text)]).toEqual([text, false]);
