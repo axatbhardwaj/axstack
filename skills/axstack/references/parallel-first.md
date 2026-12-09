@@ -129,9 +129,11 @@ observation. Required live acceptance that is FAIL or UNKNOWN holds its gate.
 Same-binding package, integration and independent-PR authors are exempt from the
 Codex-plus-Claude fanout floor. Distinct-brief nonwriter packages using eligible
 configured roles are exempt from the blanket provider-diversity floor; an extra
-duplicate seat solely for diversity is unnecessary. Preserve research pairs and
-branch floors, arena judges, peer first-pass reviewers and audit pairs, including
+duplicate seat solely for diversity is unnecessary. Preserve arena judges,
+peer first-pass reviewers and audit pairs, including
 required independent corroboration, source isolation and configured absence rules.
+Research and Scout readers follow [their rule](role-roster.md#research-and-scout-readers)
+instead, because they are sized per claim.
 These exceptions change neither model pins nor independent review composition.
 
 Keep the current T3 thread as driver and workers local to its host. Use native
