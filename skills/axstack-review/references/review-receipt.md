@@ -12,6 +12,7 @@ Workspace: <authored: native worktree absolute path | peer: detached checkout ab
 Evidence: <run dir>/evidence/<dispatch>/ (report and probe paths)
 Verdict: <APPROVE | REQUEST_CHANGES | INCOMPLETE>
 Scope: <PASS | FINDINGS | UNKNOWN | n/a — peer>
+PR body hash: <authored: masked body hash of the body read | peer: n/a>
 Coverage: COMPLETE | INCOMPLETE — <angles + acceptance + executable evidence checked>
 Limitations: <ledger path + inspector report + item IDs/dispositions/tags, including changed-behavior: unproven where applicable, or none>
 Final-head check: <check-run receipt path + identity + cited fields: #/argv -> #/logPath, #/exitCode for the reviewer's final-head drive>
