@@ -163,7 +163,8 @@ source. Re-read remote head/base, inputs and T3 ownership before each repair;
 permit independent packages on one PR within capacity and reconciled disjoint
 write/semantic/resource boundaries. Independent PRs may also repair in parallel
 within capacity. Keep exactly one active writer per candidate.
-Changed tips invalidate affected consumers and review receipts; unrelated repairs
+Changed tips invalidate affected consumers and review receipts outside
+[carry-over](readiness.md#review-carry-over); unrelated repairs
 continue. Follow [Ownership and repair](../../axstack/references/parallel-first.md#dependencies-and-repairs).
 Follow [PR chains](../../axstack/references/pr-chain.md) for invalidation and
 updates. Run-launched PRs follow `axstack-implement`: publication/readback before
