@@ -13,8 +13,8 @@ not a mode change.
 
 ## Advance and hold
 
-Follow [Advised holds](contracts.md#advised-holds) for eligible user-decision holds.
-For parked holds, follow [Parked user-reply holds](contracts.md#parked-user-reply-holds).
+Follow [Advised holds](advised-holds.md) for eligible user-decision holds.
+For parked holds, follow [Parked user-reply holds](advised-holds.md#parked-user-reply-holds).
 
 Advance only after the finishing phase returns its completed identity (a
 small-change intent, approved spec, matching ticket map, merge-ready or merged
