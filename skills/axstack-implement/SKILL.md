@@ -8,11 +8,8 @@ description: When an approved task is ready to build or repair, use axstack-impl
 Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work). Workers keep their assigned
 scope and never dispatch.
 
-Follow [OODA](../axstack/references/ooda.md) at each step.
-
 For authorized delivery runs, follow [Autopilot](../axstack/references/autopilot.md).
 
-On driver entry, sweep under [Workspace hygiene](../axstack/references/workspace-hygiene.md); dispatched workers do not sweep.
 For every dispatch brief, name its private `<run dir>/evidence/<dispatch>/` folder.
 Include [Safe deletion](../axstack/references/workspace-hygiene.md#safe-deletion) in author briefs.
 
@@ -275,22 +272,12 @@ applied or found not applicable in the `Simplification:` line of the
 [section 5 implementation receipt](#5-verify-and-return-the-candidate),
 including evidence and retained complexity.
 
-Before every commit, the author runs the
-[staged-file size check](../axstack/scripts/check-staged-file-tokens.js)
-from a trusted cwd with `bun`.
-Pass `--no-env-file <resolved-helper> --repo <target-repository>`.
-Successful staged-file size measurements, including files above 20,000 bytes,
-are advisory and exit 0.
-Never require splitting files solely for size.
-Never request user approval solely for file size.
-Review file structure and responsibilities even when size is advisory.
-Git, read, malformed-size and unmerged-index errors must fail with a nonzero exit.
-Resolve measurement errors before committing; keep repository-owned checks enforceable.
-Preserve the check's exclusions, but never hide authored files behind generated banners or ignore globs.
-Record the staged-file size check result in the implementation receipt.
+Review file structure and responsibilities before each commit, so that each file keeps one clear job.
 
-Before each commit, the author runs [hooks-check](../axstack/scripts/hooks-check.js)
-from a trusted cwd with `bun --no-env-file <resolved-helper> --repo <target-repository>`.
+Before the first commit in each worktree, the author runs [hooks-check](../axstack/scripts/hooks-check.js)
+from a trusted cwd with `bun --no-env-file <resolved-helper> --repo <target-repository>`,
+because hooks set up in a worktree stay set up for its later commits.
+One exit 0 covers later commits in that worktree.
 On any nonzero hooks-check exit, hold the commit and return `AXSTACK-QUESTION`
 with the hooks-check JSON.
 Authors never install hooks or write shared Git metadata.
@@ -341,7 +328,7 @@ Scope: <approved spec + capability | small-change intent | maintenance snapshot>
 Delivery map: <record pointer; outcomes/accepted scope drivers; current milestone evidence; held launches>
 Shape: <total> lines vs base <sha>; bulk: <buckets>; theme: <one line>
 TDD: <normal red/green | structure-preserving old-green/same-check-new-green evidence | F-repair base-green/removal-inversion-red/rewording-green evidence | scoped repair original red/green, matched trials or deletion proof>
-Token limit: <staged-file size check command + advisories/errors and hooks-check result before each commit>
+Hooks-check: <result before the first commit in each worktree>
 Simplification: <applied | not-applicable> — evidence: <diff locations and checks>; retained complexity: <necessary complexity and why>
 Acceptance: <check-run receipt paths + identities mapped to criteria>
 Dependencies: <parent revisions or none>
