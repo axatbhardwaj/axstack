@@ -10,12 +10,12 @@ function rule(name, path, concepts, paraphrase, direction, inverse, ban) {
       paraphrase, [[direction, inverse]], concepts);
   });
 }
-rule('owner wake suppresses only before eligibility or during same-key delivery', 't3-runtime',
+rule('owner wake suppresses only before eligibility or during same-key delivery', 'recovery-procedure',
   [/wake suppresses recovery only/i, /before.*recorded nextEligibleCheck/i,
     /same-key wake delivery/i, /queued or running/i, /owner thread/i],
   'An owner wake suppresses recovery only before the recorded nextEligibleCheck or while same-key wake delivery is queued or running in the owner thread.',
   /only/i, 'always including');
-rule('armed undelivered or incapable watches do not suppress recovery', 't3-runtime',
+rule('armed undelivered or incapable watches do not suppress recovery', 'recovery-procedure',
   [/armed unfired watch/i, /schedule/i, /unable to observe the named blocker/i, /suppress(?:es)? eligible recovery/i],
   'An armed unfired watch or schedule, or one unable to observe the named blocker, never suppresses eligible recovery.',
   /never/i, 'always', /never/i);
