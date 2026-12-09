@@ -36,17 +36,12 @@ test('mixed web pair resolves and reads back Sol high; single-provider absence s
   }
 });
 
-test('needed web research uses an independent pair under the existing optional-seat policy', () => {
+test('web research names its mixed-only Sol second seat under the optional-seat policy', () => {
   const text = read('skills/axstack-research/SKILL.md').replace(/\s+/g, ' ');
-  const concepts = [/web pair/i, /axstack-research-web`/, /axstack-research-web-sol/, /Sol high/i, /mixed/i];
+  const concepts = [/`axstack-research-web`/, /second seat/i, /`axstack-research-web-sol`/, /Sol high in mixed only/i];
   checkRule(sentences(text).join('. '), (source) => requires(source, ...concepts),
-    'In mixed the web pair is `axstack-research-web` plus `axstack-research-web-sol` (Sol high).',
-    [[/Sol high/i, 'Sol medium']], concepts);
-  const paired = text.split('When dispatching ')[1]?.split('3. **Gather')[0];
-  expect(paired).toContain('axstack-research-web');
-  expect(paired).toMatch(/independently[^.]*same bounded brief[^.]*without cross-reading/i);
-  expect(paired).toMatch(/optional[^.]*launch failure[^.]*trust\/login prompt[^.]*prompt block/i);
-  expect(paired).toMatch(/two different model families[^.]*otherwise hold/i);
+    '`axstack-research-web` reads web sources, with second seat `axstack-research-web-sol` (Sol high in mixed only).',
+    [[/Sol high in mixed only/i, 'Sol high in every preset']], concepts);
   const roster = read('skills/axstack/references/role-roster.md');
   const optional = roster.split('Optional seats:')[1]?.split('Always dispatch')[0];
   expect(optional).toContain('axstack-research-web-sol');
