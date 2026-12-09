@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { checkRule, loadedReferences, requires } from './prose-contract.js';
+import { checkRule, loadedReferences, reasonOf, requires, sentences } from './prose-contract.js';
 
 const read = (path) => readFileSync(`${import.meta.dir}/../../${path}`, 'utf8');
 const compact = (text) => text.replace(/\s+/g, ' ');
@@ -34,4 +34,25 @@ test('Implement receipt binds the map to current execution evidence', () => {
   const implement = read('skills/axstack-implement/SKILL.md');
   const receipt = implement.match(/```text\n(Record:[\s\S]*?)```/)?.[1] ?? '';
   expect(receipt).toMatch(/Delivery map:[^\n]*record[^\n]*outcomes[^\n]*accepted scope drivers[^\n]*current milestone evidence[^\n]*held launches/i);
+});
+
+// Both sides of the Material-revision boundary for a producer milestone sync.
+const lifecycle = () => compact(read('skills/axstack-tickets/SKILL.md'));
+const withReason = (concepts, why) => (text) => sentences(text).some((clause) =>
+  requires(clause, ...concepts) && reasonOf(clause).some((reason) => why.test(reason)));
+
+test('Tickets: recording what a producer landed is ordinary execution while requirements are unchanged', () => {
+  const concepts = [/recording what a producer landed/i, /consumer ticket/i, /ordinary execution/i,
+    /rather than a Material revision/i, /approved requirements/i, /unchanged/i];
+  checkRule(lifecycle(), withReason(concepts, /records what landed/i),
+    'While approved requirements remain unchanged, recording what a producer landed in a consumer ticket is ordinary execution rather than a Material revision, because the ticket records what landed.',
+    [[/ordinary execution rather than a Material revision/i, 'a Material revision rather than ordinary execution'],
+      [/unchanged/i, 'changed']], concepts);
+});
+
+test('Tickets: a landed interface contradicting an approved requirement is a Material revision', () => {
+  const concepts = [/landed interface/i, /contradict/i, /approved requirement/i, /is a Material revision/i];
+  checkRule(lifecycle(), withReason(concepts, /approved scope/i),
+    'Any landed interface that contradicts an approved requirement is a Material revision, because the approved scope must change.',
+    [[/is a Material revision/i, 'is ordinary execution']], concepts);
 });
