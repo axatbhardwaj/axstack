@@ -533,7 +533,8 @@ that authored or repaired `merge-base..head` commits. Team approval also needs a
 counted non-author collaborator review at the current head. Axstack automation
 votes never count. Unknown or mixed provenance and manually authored PRs need a
 merge card. Every head or base change needs fresh authored review, Scope
-evidence, and CI. A collaborator
+evidence, and CI, except that a passing authored review can carry over a clean
+base-only move under [review carry-over](../skills/axstack-watch/references/readiness.md#review-carry-over). A collaborator
 approval carries over only across an unchanged stable patch-id rebase, base-update
 merge or base-only retarget, recorded
 for both heads, while the forge still counts it.
@@ -554,7 +555,7 @@ Proven verification is required for every own PR. Use the authored receipt:
 - Verification requires Scope evidence at the exact head and base. Follow the [Scope verdict](../skills/axstack/references/diligence.md#scope-verdict).
 - Verification requires `Final-head check: <check-run receipt path + identity + cited fields: #/argv -> #/logPath, #/exitCode>`
   for a check the reviewer ran at the final head, with receipt and log in the run's evidence folder.
-  Follow [Capture receipts](../skills/axstack/references/capture-receipts.md) for identity and compare `#/requested/head` and `#/requested/base` with candidate head/base.
+  Follow [Capture receipts](../skills/axstack/references/capture-receipts.md) for identity and compare `#/requested/head` and `#/requested/base` with candidate head/base or a [carried](../skills/axstack-watch/references/readiness.md#review-carry-over) pair.
 - Each acceptance check requires passing evidence from the ticket or spec
   criteria, or the PR body for adopted and ticketless PRs.
   Earlier-head red-to-green evidence in the PR's patch lineage counts only when
@@ -651,7 +652,8 @@ only base and read back unchanged head/new base. Unknown outcomes require lookup
 before retry; rewritten, squash/rebase or closed-unmerged parents hold dependents.
 The latest integration tip must enter child history before its merge. Retargeting
 or a base update requires fresh applicable review, diligence, shape, CI and
-approval evaluation bound to PR/head/base branch/base SHA. Branch retirement
+approval evaluation bound to PR/head/base branch/base SHA, where only the authored
+review can carry over under review carry-over. Branch retirement
 checks unpublished dependencies, active authors and complete open-PR inventory;
 unknown consumers hold deletion, not independent parent integration. Existing
 native stacks retain their full-stack, linear-history and no-retarget path.
