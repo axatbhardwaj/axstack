@@ -148,11 +148,7 @@ rule('multiple cards bind replies to PR or hold key', [/\bmultiple\b.*\bcards\b/
   'With multiple open cards each reply names its PR, or the hold key for a hold without a PR.', /\bwithout a PR\b/i);
 rule('4.6: ambiguous reply clears nothing and asks once', [/\bambiguous reply\b/i, /\bclears nothing\b/i, /\bdriver asks once\b/i],
   'An ambiguous reply clears nothing and the driver asks once.');
-rule('4.3: hung seat waits at most one bound wake', [/\brun watch armed\b/i, /\bwait\b.*\bat most\b/i, /\bnext bound watch wake\b/i, /\bpost\b.*\bcard\b/i],
-  'With a run watch armed wait at most until the next bound watch wake, then post the card.');
-rule('4.3: no-watch card is immediate', [/\bwatch armed\b/i, /\bpost\b.*\bcard\b.*\bat once\b/i],
-  'With no watch armed post the card at once.', /\bno\b/i,
-  [[/^.*$/, 'With a watch armed post the card at once and not at the next wake.']]);
+// The card no longer waits for a watch wake: 'the driver posts the card at once' replaces both 4.3 checks.
 rule('4.3: running seat remains pending on card', [/\brunning seat\b/i, /\bcard\b/i, /\badvice pending: <seat>(?!\w)/i],
   'A running seat shows advice pending: <seat> on the card.');
 rule('4.4: failed or unavailable seat is labelled', [/\bfailed or unavailable seat\b/i, /\bcard\b/i, /\badvice unavailable: <seat>(?!\w)/i],
