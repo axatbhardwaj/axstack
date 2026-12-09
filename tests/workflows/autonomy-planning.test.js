@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { checkRule, requires, prohibits } from './prose-contract.js';
+import { checkRule, prohibits, reasonOf, requires, sentences } from './prose-contract.js';
 
 const read = (name) => readFileSync(`${import.meta.dir}/../../skills/${name}/SKILL.md`, 'utf8')
   .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/\s+/g, ' ');
@@ -17,8 +17,47 @@ function rule(name, source, concepts, rewording, inversions, negative) {
   });
 }
 
+// A new rule states its reason after it; each check pins the rule and its reason.
+function reasoned(name, source, concepts, why, rewording, inversions, ban) {
+  test(`autonomy planning: ${name}`, () => {
+    const rule = (clause) => ban ? prohibits(clause, ban, ...concepts) : requires(clause, ...concepts);
+    const accepts = (text) => sentences(text).some((clause) => rule(clause)
+      && reasonOf(clause).some((reason) => why.every((concept) => concept.test(reason))));
+    checkRule(source(), accepts, rewording, inversions, [...concepts, ...why]);
+  });
+}
+
 for (const name of ['axstack-align', 'axstack-spec']) {
   const source = () => read(name);
+  reasoned(`${name} a spec draft gets one independent adviser read`, source,
+    [/\bbefore\b.*\bpresented\b/i, /\beach configured adviser\b/i, /\bonce\b/i, /\bown session\b/i, /\bsame packet\b/i],
+    [/\bindependently\b/i],
+    'Before a spec draft is presented, each configured adviser reads it once in its own session with the same packet, because each adviser then judges it independently.',
+    [[/\bonce\b/i, 'on every edit']]);
+  reasoned(`${name} accepted points fold and rejected points are recorded`, source,
+    [/\bfold\b.*\baccepted point\b/i, /\brecord\b.*\brejected point\b/i, /\breason\b/i, /\bDecisions\b/],
+    [/\bwhy\b.*\bdropped\b/i],
+    'Fold every accepted point and record every rejected point with its reason in Decisions, because the user must see why a point was dropped.',
+    [[/\brecord\b/i, 'discard']]);
+  reasoned(`${name} meaning changes go back to the advisers whoever suggested them`, source,
+    [/\bsend\b.*\bback\b/i, /\badvisers who read it\b/i, /\bcriterion\b/i, /\bscope line\b/i, /\bdecision\b/i,
+      /\bauthority\b/i, /\bevidence or the question behind one\b/i, /\bwhoever suggested\b/i],
+    [/\bnew meaning\b/i],
+    'Send the draft back to the advisers who read it when a criterion, a scope line, a decision or an authority changes, or when the evidence or the question behind one changes, whoever suggested the change, because only they can judge the new meaning.',
+    [[/\bwhoever suggested\b/i, 'unless an adviser suggested']]);
+  reasoned(`${name} unsettled trade-offs, high stakes and rejection also go back`, source,
+    [/\bsend it back\b/i, /\btrade-off\b.*\bcannot settle\b/i, /\bhigh-stakes change\b/i, /\buser's rejection\b/i],
+    [/\breopens\b/i],
+    "Also send it back for an adviser trade-off the driver cannot settle, a high-stakes change or the user's rejection, because each one reopens what the advisers judged.",
+    [[/\bsend it back\b/i, 'never send it back']]);
+  reasoned(`${name} a wording edit needs no new adviser receipt`, source,
+    [/\bfold or an edit\b/i, /\bleaves all of those unchanged\b/i, /\bwording edit\b/i],
+    [/\bapproval reads the final text\b/i],
+    "A fold or an edit that leaves all of those unchanged counts as a wording edit and needs no new adviser receipt, because the user's approval reads the final text.",
+    [[/\bno new\b/i, 'a new']], /\bneeds no new adviser receipt\b/i);
+  test(`autonomy planning: ${name} drops fresh-receipt default and delta confirmation`, () => {
+    expect(source()).not.toMatch(/delta confirmation|changed draft text requires fresh receipts|meaning-preservation claim/i);
+  });
   rule(`${name} full rounds cover first drafts and meaning changes`, source,
     [/full adviser round/i, /first draft/i, /every|any/i, /revision/i,
       /changes meaning|alters meaning/i, /criteria/i, /scope/i, /decisions/i, /authority/i],
@@ -90,6 +129,18 @@ rule('Spec checkpoint sends meaning changes to a fresh Fable session', checkpoin
     /revised result|updated result/i],
   'When the reviewed meaning alters, a new Fable session must review the updated result.',
   [[/\bmust review\b/i, 'ignores'], [/\bfresh Fable session|new Fable session\b/i, 'reused Fable session']]);
+
+reasoned('Spec checkpoint lists every edit since the advisers read the draft', checkpoint,
+  [/\blist every edit\b/i, /\bsince that revision\b/i],
+  [/\bwording edit\b/i],
+  'List every edit made since that revision, so that the user can confirm each one is a wording edit.',
+  [[/\bevery edit\b/i, 'one edit']]);
+reasoned('standing contracts return a spec draft to advisers only on meaning changes',
+  () => readFileSync(`${import.meta.dir}/../../skills/axstack/references/contracts.md`, 'utf8').replace(/\s+/g, ' '),
+  [/\bspec draft goes back\b/i, /\badvisers\b/i, /\bonly for\b.*\bmeaning changes\b/i, /\bSpec skill\b/i],
+  [/\bwording edit\b/i],
+  'A spec draft goes back to its advisers only for the meaning changes listed in the Spec skill, because a wording edit leaves their judgement intact.',
+  [[/\bonly for\b/i, 'for any edit beyond']]);
 
 // Receipt validity and escalation ordering also live at the shared boundary.
 fableRules('standing contracts', () => readFileSync(
