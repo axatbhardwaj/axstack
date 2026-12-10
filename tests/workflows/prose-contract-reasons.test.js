@@ -202,6 +202,7 @@ const referenceInputs = {
   deniedListItem: 'Read these references:\n\n- Skip [the old guide](old.md) for now.\n- [The new guide](new.md)',
   multiSentenceDenied: 'Read these references:\n\n- [Old guide](old.md). This guide is optional.\n- [Current guide](current.md).',
   periodlessThreeItems: 'Read these references:\n\n- Read [Guide](guide.md), because maintainers may be offline\n- For optional background, see [Archive](archive.md).\n- [FAQ](faq.md).',
+  periodlessNoFaq: 'Read these references:\n\n- Read [Guide](guide.md), because maintainers may be offline\n- For optional background, see [Archive](archive.md).',
   nonFinalColon: 'Read [Guide](guide.md): and never use the following examples:\n\n- [Draft](draft.md).',
   listInsideList: 'Read these references:\n\n- [A](a.md).\n- Read these as well:\n\n- [B](b.md).',
   secondParagraph: 'Read these references:\n\n- [Current](current.md).\n- [Archive](archive.md).\n\n  This guide is optional.',
@@ -224,12 +225,19 @@ test('a link belongs to the flattened clause where its label starts', () => {
 const differsFromMain = [
   ['Read [Rules](rules.md), because [Format](format.md) explains the layout.', ['rules.md'], ['rules.md', 'format.md']],
   ['Read [Rules](rules.md), because these examples are not prerequisites:\n\n- [Example](example.md)', ['rules.md'], []],
+  // No list attaches on either side; main reads `may` in the reason, and inline reason
+  // handling is this pull request's purpose.
   [referenceInputs.prohibitedSibling, ['guide.md'], []],
   [referenceInputs.prohibitedSiblingList, ['guide.md'], []],
   [referenceInputs.adjacentLabels, ['policy.md'], []],
   [referenceInputs.andNever, ['a.md'], ['a.md', 'b.md']],
   [referenceInputs.labelSentenceEnd, ['references/readiness.md'], []],
+  // Only the last clause of a paragraph can own the list that follows, kept on purpose,
+  // so a list introduced by a denying clause is not loaded.
   [referenceInputs.nonFinalColon, ['guide.md'], ['guide.md', 'draft.md']],
+  // No list attaches on either side (no item opens with a link); the difference comes
+  // from inline reason handling, and the reason guard keeps such text out of shipped files.
+  [referenceInputs.periodlessNoFaq, ['guide.md', 'archive.md'], []],
 ];
 test('results that differ from main are declared', () => {
   for (const [text, here, main] of differsFromMain) {
