@@ -29,7 +29,7 @@ never blindly select the latest. Git metadata is not pushed, but it can be
 copied or backed up, so its contents remain private and compact.
 
 Record per-run cross-repository worktrees for the
-[driver-start orphan sweep](workspace-hygiene.md#driver-start-orphan-sweep), which states when drivers sweep.
+[driver-start orphan sweep](workspace-hygiene.md#driver-start-orphan-sweep), because the sweep reaches other repositories only through run records.
 
 ## Writer and transitions
 
