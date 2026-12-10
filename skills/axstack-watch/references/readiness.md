@@ -156,7 +156,7 @@ A separate diligence receipt never carries over, because diligence is a fresh re
 The masked body hash is the SHA-256 hex digest of the UTF-8 PR body with each
 CRLF or CR turned into LF and the value on each of the six fact lines inside the
 single proof block replaced by `<masked>`, so that facts can regenerate.
-A body without exactly one proof block has an unknown hash.
+A body without exactly one proof block has an unknown hash, because the recipe needs one block.
 The reviewer records the masked body hash of the body it read in its receipt,
 and the driver compares the live body hash with it when it consumes the receipt
 and again at carry-over, so that an unreviewed body edit is caught.
@@ -176,7 +176,7 @@ Otherwise carry-over requires all five guards, with `<merge-base>` from
    is a path the PR changes in guard 1 counting both sides of a rename or delete, because a base edit there changes the PR.
 4. CI on the new base: `git merge-base --is-ancestor <new-base-sha> <new-head>`
    succeeds and the CI term above holds on that head including workflows the new base adds, because the old CI ran on the old base.
-   An unchanged head on a moved base gets a branch update first.
+   An unchanged head on a moved base gets a branch update first, because guard 4 needs the new base in the head.
 5. Recorded: the run record binds the original receipt, the PR, both heads,
    both base refs and SHAs, both change lists, the overlap result, the
    clean-operation evidence, the CI run IDs, the reviewed commit messages, the
@@ -184,14 +184,14 @@ Otherwise carry-over requires all five guards, with `<merge-base>` from
    to the new head and base, so that anyone can recheck it.
 
 After a carry-over, the reviewed head is the head the receipt is now bound to.
-Final-head check and `verify-<app>` receipts carry over with it through guard 5;
+Final-head check and `verify-<app>` receipts carry over with it through guard 5, because they ran on the same change;
 a `user-accepted unproven` acceptance still lapses on a new head or base.
 A receipt bound to the exact bytes of a built or rendered artifact carries over
 only when the artifact rebuilt at the new head has the same digest, because the check judged those bytes.
 When the digest differs or cannot be compared, including a receipt pinned only
-by a build SHA, that check goes back to the seat that ran it and the authored review still carries.
+by a build SHA, that check goes back to the seat that ran it and the authored review still carries, because the review judged the source.
 The driver rebuilds and compares.
 PR shape, proof mode and the ratings of non-agent comments are evaluated at the
 new head, because a base change can remove what justified a rating.
 Where a non-agent item exists, the driver dispatches the authored reviewer for
-rating only, which leaves the carried review in force.
+rating only, which leaves the carried review in force, because a rating reads one comment.
