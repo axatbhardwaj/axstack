@@ -78,9 +78,13 @@ This section applies to peer and authored PR modes.
 
    Continue only when session receipts prove the required models, non-author
    independence, actual author provenance where applicable, and exact brief.
-   Follow the [Scope verdict](../../axstack/references/diligence.md#scope-verdict):
-   the authored reviewer returns the Scope verdict after publication at the
-   confirmed remote head and pinned base, with the brief's risk class.
+   Follow the [Scope verdict](../../axstack/references/diligence.md#scope-verdict)
+   with the brief's risk class. For an implementation candidate the reviewer
+   returns the Scope verdict after publication at the confirmed remote head and
+   pinned base, so that the verdict binds the published head. For an adopted-PR
+   repair the reviewer returns the Scope verdict at the exact local head and pinned
+   base before publication under [Repair and publication](../../axstack-watch/references/repair-publication.md),
+   because that route publishes only reviewed code.
    For a release PR or risk PR, also dispatch `axstack-diligence` independently
    alongside the reviewer on the same exact revision and base, because both
    readings must judge one revision. A diligence
