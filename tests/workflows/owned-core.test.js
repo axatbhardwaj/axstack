@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { checkRule, requires, sentences } from './prose-contract.js';
+import { checkRule, denied, requires, sentences } from './prose-contract.js';
 // Filesystem access uses the approved narrow exception: node:fs and
 // node:fs/promises are Bun-implemented built-ins. No Node.js runtime is
 // required. Path handling below is local (import.meta.dir), not node:.
@@ -504,7 +504,6 @@ function probeRule(owns, inversions, equivalents) {
 // the request; "Otherwise F" takes the opposite of the prior sentence's
 // condition. A condition opening a clause binds forward, any other binds
 // backward. "that page" refers back and makes no new claim.
-const denied = /\b(?:no|not|never|skip|avoid\w*|optional(?:ly)?|may)\b/i;
 const formats = [['chat', /\bchat\b|\bMarkdown\b|\bMermaid\b/gi], ['page', /\b(?:inline|visual) (?:T3 )?pages?\b/gi]];
 const anaphora = /\b(?:that|this) (?:T3 )?pages?\b/gi;
 const keys = 'only (?:on|if|when)|except (?:on|if|when)|if|when|on|by|upon|unless|without';

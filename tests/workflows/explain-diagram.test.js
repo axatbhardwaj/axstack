@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { loadedReferences, prohibits, requires, sentences } from './prose-contract.js';
+import { denied, loadedReferences, prohibits, requires, sentences } from './prose-contract.js';
 
 const root = `${import.meta.dir}/../..`;
 const explain = 'skills/axstack-explain/SKILL.md';
@@ -18,7 +18,6 @@ const read = (path) => readFileSync(`${root}/${path}`, 'utf8');
 // the request; "Otherwise F" takes the opposite of the prior sentence's
 // condition. A condition opening a clause binds forward, any other binds
 // backward. A format named inside a condition is its object, not a claim.
-const denied = /\b(?:no|not|never|skip|avoid\w*|optional(?:ly)?|may)\b/i;
 const formats = [['chat', /\bchat\b|\bMarkdown\b|\bMermaid\b|\bprose\b/gi],
   ['page', /\b(?:inline|visual) (?:T3 )?pages?\b/gi], ['html', /\bstandalone HTML\b/gi],
   ['other', /\banother format\b|\b(?:a )?different format\b|\bother formats?\b|\bPDF\b|\bEPUB\b|\bDOCX\b/gi]];

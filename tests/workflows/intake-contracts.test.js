@@ -1,8 +1,7 @@
 import { test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { checkRule, prohibits, requires, sentences } from './prose-contract.js';
+import { checkRule, denied, prohibits, requires, sentences } from './prose-contract.js';
 
-const denied = /\b(?:no|not|never|skip|avoid\w*|optional|may)\b/i;
 
 const source = (name = 'fleet-dispatch.md') => readFileSync(`${import.meta.dir}/../../skills/axstack/references/${name}`, 'utf8')
   .replaceAll('`', '').replace(/\s+/g, ' ');

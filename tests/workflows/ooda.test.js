@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { checkRule, loadedReferences, prohibits, requires, sentences } from './prose-contract.js';
+import { checkRule, denied, loadedReferences, prohibits, requires, sentences } from './prose-contract.js';
 import { readSkillFile } from './skill-source.js';
 import { validateWatchRoute } from './watch-route-parse.js';
 
@@ -12,8 +12,6 @@ const link = '../axstack/references/ooda.md';
 const hook = `Follow [OODA](${link}) at each step.`;
 const targets = ['align', 'audit', 'debug', 'implement', 'improve', 'perf', 'review', 'spec', 'tickets', 'watch']
   .map((name) => `axstack-${name}`);
-// Mirrors the denial guard in prose-contract.js.
-const denied = /\b(?:no|not|never|skip|avoid\w*|optional(?:ly)?|may)\b/i;
 const negation = /\b(?:never|do not|does not|cannot)\b/i;
 
 // A conflict is a positive sentence that binds an actor, action or qualifier
