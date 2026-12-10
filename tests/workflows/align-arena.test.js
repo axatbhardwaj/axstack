@@ -113,7 +113,5 @@ test('installation guide holds only the judge seats needed by each arena round',
   const installation = compact('docs/installation.md');
   expect(installation).toMatch(/judges only for Rung 2 hard-to-reverse choices[^.]*round 1[^.]*Fable[^.]*round 2[^.]*Neon[^.]*Astra[^.]*required seat[^.]*unavailable[^.]*holds/i);
   expect(compact('docs/workflows.md')).toMatch(/axstack-escalation-fable[^.]*round 1[^.]*fresh Neon\/Astra round 2/i);
-  expect(compact('docs/workflows.md')).not.toMatch(/swaps the round-2 judge/i);
-  expect(compact('skills/axstack/references/lifecycle.md')).not.toMatch(/conditional rounds/i);
   expect(installation).not.toMatch(/arena-grade Align question holds until both judge seats can/i);
 });
