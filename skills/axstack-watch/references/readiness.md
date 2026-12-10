@@ -56,7 +56,7 @@ All terms must hold at current head and base SHA:
   and repository rules that require neither last-push approval nor stale-review dismissal.
   After every head or base change, refresh evidence at the current head and base:
   require CI on every new head and fresh authored review and Scope evidence
-  unless [carried over](#review-carry-over); base updates return to the
+  unless [carried over](#review-carry-over), because each head needs its own proof; base updates return to the
   integration author under the existing repair route.
   Text carrying a visible machine marker never counts as a user reply:
   orchestration notices, dispatch envelopes, `<pasted_content>` blocks, task
@@ -81,7 +81,7 @@ All terms must hold at current head and base SHA:
   The current target base head must be an ancestor of the singleton head or
   ordinary chain root head or legacy bottom stack member head; unknown ancestry holds. A CI re-run does not restore
   freshness after a base move. Update the branch and refresh head-bound evidence
-  or [carry over](#review-carry-over) the review.
+  or [carry over](#review-carry-over) the review, because a CI re-run keeps the old base.
 - Proven verification: apply each receipt and acceptance term or its
   head-and-base-bound user acceptance; other gates must hold.
 - Sandbox: run the installed [pr-shape.js](../../axstack/scripts/pr-shape.js) from trusted cwd `/` via
@@ -145,7 +145,7 @@ Any failed or unknown guard or exclusion means a fresh review, because only a pr
 Carry-over never applies to a risk PR, because risk needs a second reading.
 Carry-over never applies when the PR body outside its generated proof block or
 a reviewed commit's message changed, because the review read those words.
-A base-update merge commit is not a reviewed commit.
+A base-update merge commit is not a reviewed commit, because it adds only base changes.
 A regenerated proof block leaves the body unchanged only when its six generated
 fact values are its only difference and the old and new blocks each pass proof
 mode at their own head and base, so that only generated facts differ.
@@ -162,13 +162,13 @@ and the driver compares the live body hash with it when it consumes the receipt
 and again at carry-over, so that an unreviewed body edit is caught.
 A body hash mismatch requires a fresh review, because the review read a different body.
 
-Otherwise carry-over requires all five guards, with `<merge-base>` from
+Otherwise carry-over requires all five guards, so that every fact is proven, with `<merge-base>` from
 `git merge-base <base-sha> <head-sha>` per side:
 
 1. Same change, exactly: `git diff --raw --no-renames --full-index <merge-base> <head>`
    gives the same non-empty list of paths, modes and full pre- and post-change
    blob IDs from the old merge base to the old head as from the new merge base
-   to the new head. A patch-id is not enough, because it ignores whitespace.
+   to the new head, so that any byte change counts. A patch-id is not enough, because it ignores whitespace.
 2. Clean operation: the update started from the reviewed head (a branch-update or
    merge commit's first parent, or a rebase receipt's recorded start) and was a forge
    branch update, a rebase or a merge whose receipt records zero conflicts, because a resolved conflict is new code.
@@ -183,14 +183,14 @@ Otherwise carry-over requires all five guards, with `<merge-base>` from
    digests of any artifact a carried check is bound to and the masked body hash
    to the new head and base, so that anyone can recheck it.
 
-After a carry-over, the reviewed head is the head the receipt is now bound to.
+After a carry-over, the reviewed head is the head the receipt is now bound to, because later checks read that head.
 Final-head check and `verify-<app>` receipts carry over with it through guard 5, because they ran on the same change;
-a `user-accepted unproven` acceptance still lapses on a new head or base.
+a `user-accepted unproven` acceptance still lapses on a new head or base, because the user accepted one head.
 A receipt bound to the exact bytes of a built or rendered artifact carries over
 only when the artifact rebuilt at the new head has the same digest, because the check judged those bytes.
 When the digest differs or cannot be compared, including a receipt pinned only
 by a build SHA, that check goes back to the seat that ran it and the authored review still carries, because the review judged the source.
-The driver rebuilds and compares.
+The driver rebuilds and compares, because it owns the evidence.
 PR shape, proof mode and the ratings of non-agent comments are evaluated at the
 new head, because a base change can remove what justified a rating.
 Where a non-agent item exists, the driver dispatches the authored reviewer for
