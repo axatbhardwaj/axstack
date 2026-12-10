@@ -105,6 +105,9 @@ test('align arena: scenario corpus covers three families and availability holds'
   const cases = readJson('tests/workflows/align-grilling-scenarios.json').cases;
   const byId = Object.fromEntries(cases.map((item) => [item.id, item]));
   expect(byId['design-rung-2'].expected.join(' ')).toMatch(/Astra[^.]*Fable 5\.2[^.]*Opus[^.]*Neon/i);
+  // The mixed Rung 2 scenario keeps the three-judge panel.
+  expect(byId['design-rung-2'].expected.join(' ')).toMatch(/\bthree judges\b/i);
+  expect(byId['design-rung-2'].expected.join(' ')).not.toMatch(/\btwo judges\b/i);
   expect(byId['arena-neon-unavailable'].expected.join(' ')).toMatch(/missing Neon proposal[^.]*synthesis[^.]*Continue/i);
   expect(byId['arena-single-provider-hold'].expected.join(' ')).toMatch(/Hold[^.]*single-provider/i);
 });
