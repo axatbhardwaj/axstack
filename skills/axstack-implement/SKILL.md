@@ -277,7 +277,9 @@ Review file structure and responsibilities before each commit, so that each file
 Before the first commit in each worktree, the author runs [hooks-check](../axstack/scripts/hooks-check.js)
 from a trusted cwd with `bun --no-env-file <resolved-helper> --repo <target-repository>`,
 because hooks set up in a worktree stay set up for its later commits.
-One exit 0 covers later commits in that worktree.
+One exit 0 covers later commits in that worktree while its hook setup is unchanged.
+Rerun hooks-check before the next commit after any change to a hook file, a hook's executable mode,
+`core.hooksPath` or a revision that touches hooks, because such a change can turn a hook off silently.
 On any nonzero hooks-check exit, hold the commit and return `AXSTACK-QUESTION`
 with the hooks-check JSON.
 Authors never install hooks or write shared Git metadata.
