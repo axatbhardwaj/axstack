@@ -267,7 +267,12 @@ const freshReview = /fresh (?:\w+ )?review|refresh\w* (?:both|evidence|receipts|
 const namesException = /carry-over|carries over|carried/i;
 // A new commit on the PR is a head change with its own always-fresh rule, tested above.
 const headOnly = /new commit on the PR/i;
-const unnamed = (list) => list.filter(([, text]) => baseChange.test(text) && freshReview.test(text)
+// A required authored receipt bound to the current base also needs a fresh review
+// after a base move; carry-over is authored-only, so peer sentences are exempt.
+const currentBaseReceipt = /(?:receipt|review)\w* [^.]*(?:for|at) the exact candidate SHA and current base/i;
+const peer = /\bpeer\b/i;
+const unnamed = (list) => list.filter(([, text]) => ((baseChange.test(text) && freshReview.test(text))
+  || (currentBaseReceipt.test(text) && !peer.test(text)))
   && !namesException.test(text) && !headOnly.test(text));
 
 test('carry-over: every fresh-review sentence after a base change names the exception', () => {
@@ -276,7 +281,8 @@ test('carry-over: every fresh-review sentence after a base change names the exce
   // Paraphrase controls: other wordings of the same requirement are caught too.
   for (const injected of ['Every head or base change requires a fresh review',
     'After a rebase onto a new base the reviewer must review the PR again',
-    'A base update voids the authored review']) {
+    'A base update voids the authored review',
+    'Authored complete: the reviewer has a current verified receipt for the exact candidate SHA and current base']) {
     expect(unnamed([...list, ['injected', injected]]).length, injected).toBe(1);
   }
   expect(unnamed([['injected', 'After a rebase the review carries over under carry-over']]).length).toBe(0);
