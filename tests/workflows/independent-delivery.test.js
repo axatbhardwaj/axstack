@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
-import { checkRule, loadedReferences, prohibits, reasonOf, requires, sentences } from './prose-contract.js';
+import { checkRule, loadedReferences, prohibits, requires } from './prose-contract.js';
 
 const read = (path) => readFileSync(`${import.meta.dir}/../../${path}`, 'utf8');
 const reference = '../axstack/references/independent-delivery.md';
@@ -77,10 +77,10 @@ for (const [name, concepts, rewording] of [
 }
 
 // Producer milestone sync: the consumer ticket records what landed and is read
-// back before dispatch; each rule carries its reason after the rule. Concepts
-// are single terms, so each rule is checked against several independent rewordings.
-const withReason = (concepts, why) => (text) => sentences(text).some((clause) =>
-  requires(clause, ...concepts) && reasonOf(clause).some((reason) => why.test(reason)));
+// back before dispatch. Tests check the rule text only (R-REASON), never the
+// reason after it. Concepts are single terms, so each rule is checked against
+// several independent rewordings.
+const rule = (concepts) => (text) => requires(text, ...concepts);
 const landed = /land(?:s|ed)\b/i;
 const readback = /read(?:s|ing)?\b[\w\s']*\bback\b|readback/i;
 
@@ -93,7 +93,7 @@ test('independent delivery: a landed producer milestone is recorded and read bac
     'Once a producer milestone has landed, the producer reports its interface, version and revision, and the consumer\'s accountable Driver updates its ticket with them and reads that ticket back before it dispatches the consumer, so that the consumer builds on what landed.',
     'After the producer reports the interface, version and revision its milestone landed, the accountable Driver of each consumer writes them into its ticket and does a readback before any dispatch of that consumer, so that work begins from what actually landed.',
   ]) {
-    checkRule(loaded('tickets'), withReason(concepts, landed), rewording,
+    checkRule(loaded('tickets'), rule(concepts), rewording,
       [[/before/i, 'after'], [readback, 'leaves it unread']], concepts);
   }
 });
@@ -105,7 +105,7 @@ test('independent delivery: in a single-driver run one driver does both sides of
     'When a run has a single driver, that driver performs both steps, because it holds both tickets.',
     'A single-driver run gives both duties to its one driver, so that one owner keeps both tickets.',
   ]) {
-    checkRule(loaded('tickets'), withReason(concepts, /tickets?/i), rewording,
-      [[/both\b(?! tickets)/i, 'neither']], concepts);
+    checkRule(loaded('tickets'), rule(concepts), rewording,
+      [[/both\b/i, 'neither']], concepts);
   }
 });
