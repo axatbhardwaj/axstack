@@ -82,7 +82,8 @@ This section applies to peer and authored PR modes.
    the authored reviewer returns the Scope verdict after publication at the
    confirmed remote head and pinned base, with the brief's risk class.
    For a release PR or risk PR, also dispatch `axstack-diligence` independently
-   alongside the reviewer on the same exact revision and base. A diligence
+   alongside the reviewer on the same exact revision and base, because both
+   readings must judge one revision. A diligence
    `FINDINGS` receipt returns validated findings to the same author in the same
    round; it is not an extra `REQUEST_CHANGES` round.
    `Scope: FINDINGS` uses that same repair route; `Scope: UNKNOWN`
