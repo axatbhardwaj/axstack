@@ -26,4 +26,4 @@ Escalate to user: <yes | no> — <criterion> — <reason>
 ```
 
 The `Scope:` verdict is bound to the same head and base as the `Reviewer:` line.
-Every authored review reports the PR checks, evidence and limits with that verdict.
+Every authored review reports the PR checks, evidence and limits with that verdict, so that the driver can check the verdict.
