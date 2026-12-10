@@ -103,6 +103,13 @@ test('STE-inspired writing: the reason follows its rule and holds no comma', () 
   checkRule(guidance(), withReason(concepts),
     'Write the reason comma-free and after the rule, because a reason ends at its first comma.',
     [[/\bafter\b/i, 'before'], [/free of commas|comma.free/i, 'full of commas']], concepts);
-  expect(guidance()).toContain('`<rule>, because <reason>`');
-  expect(guidance()).toContain('`<rule>, so that <purpose>`');
+});
+
+// The marker forms are a rule with a reason. A paraphrase that writes the markers
+// inline would itself be parsed as a reason, so paraphrases name the markers.
+test('STE-inspired writing: a comma and because or so that mark each reason', () => {
+  const concepts = [/\breason\b/i, /\bcomma\b/i, /\bbecause\b/i, /\bso that\b/i];
+  checkRule(guidance(), withReason(concepts),
+    'Begin every reason with a comma and the word because or the words so that, because readers then see where the rule stops.',
+    [[/\b(?:mark|begin|start)\b/i, 'Never mark'], [/\bcomma\b/i, 'semicolon']], concepts);
 });
