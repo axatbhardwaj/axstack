@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { readFileSync, readdirSync } from 'node:fs';
-import { checkRule, loadedReferences, prohibits, reasonOf, requires, sentences } from './prose-contract.js';
+import { checkRule, loadedReferences, prohibits, requires } from './prose-contract.js';
 import { isVendored } from './vendored-paths.js';
 
 // Declared instruction checks only: every authored review returns a Scope
@@ -20,17 +20,8 @@ const readiness = 'axstack-watch/references/readiness.md';
 const proof = 'axstack-watch/references/proven-verification.md';
 const implement = 'axstack-implement/SKILL.md';
 
-const because = (accepts, why) => (text) => sentences(text).some((clause) => accepts(clause)
-  && reasonOf(clause).some((reason) => why.every((concept) => concept.test(reason))));
-
-// A rule with its reason: removing the rule, a concept or the reason fails.
-function reasoned(name, path, concepts, why, wording, inversions) {
-  test(`scope verdict: ${name}`, () => {
-    checkRule(read(path), because((text) => requires(text, ...concepts), why), wording,
-      inversions, [...concepts, ...why]);
-  });
-}
-
+// Rules written with a reason are checked on their rule text only, never on the
+// reason's wording, so that a reason can be reworded freely (R-REASON).
 function rule(name, path, concepts, wording, inversions, ban) {
   test(`scope verdict: ${name}`, () => {
     checkRule(read(path), (text) => ban ? prohibits(text, ban, ...concepts) : requires(text, ...concepts),
@@ -38,17 +29,15 @@ function rule(name, path, concepts, wording, inversions, ban) {
   });
 }
 
-reasoned('every authored PR review returns a Scope verdict at the same head and base', diligence,
+rule('every authored PR review returns a Scope verdict at the same head and base', diligence,
   [/every authored PR review/i, /returns Scope: PASS\|FINDINGS\|UNKNOWN/i, /receipt/i, /same head and base/i],
-  [/reviewer already holds the diff and the intent/i],
   'Every authored PR review returns Scope: PASS|FINDINGS|UNKNOWN in its receipt at the same head and base as its verdict, because the reviewer already holds the diff and the intent.',
   [[/same head and base/i, 'previous head'], [/every authored PR review/i, 'an eligible small authored PR review']]);
 
-reasoned('the Scope verdict performs every PR diligence check', diligence,
+rule('the Scope verdict performs every PR diligence check', diligence,
   [/Scope verdict performs every PR check/i, /each changed line/i, /accepted intent and exclusions/i,
     /both directions/i, /PR body, commits and author receipt/i, /against the diff/i,
     /author evidence/i, /red\/green logs/i, /full-suite failure rules/i],
-  [/keeps its coverage/i],
   'The Scope verdict performs every PR check: each changed line against the accepted intent and exclusions in both directions, the PR body, commits and author receipt against the diff, author evidence and red/green logs, and the full-suite failure rules, so that folding the dispatch keeps its coverage.',
   [[/every PR check/i, 'selected PR checks']]);
 
@@ -57,15 +46,13 @@ rule('the fold replaces a dispatch and keeps diligence coverage', diligence,
   'The fold replaces a dispatch, not diligence coverage.',
   [[/not diligence coverage/i, 'including diligence coverage']], /not diligence coverage/i);
 
-reasoned('an ordinary PR needs APPROVE with Scope: PASS', diligence,
+rule('an ordinary PR needs APPROVE with Scope: PASS', diligence,
   [/Scope evidence/i, /ordinary PR/i, /APPROVE with Scope: PASS/i, /same head and base/i],
-  [/already performed every PR check/i],
   'For an ordinary PR, Scope evidence is APPROVE with Scope: PASS at the same head and base, because that reviewer already performed every PR check.',
   [[/APPROVE with Scope: PASS/i, 'APPROVE alone']]);
 
-reasoned('release and risk PRs need both the Scope pass and a separate diligence pass', diligence,
+rule('release and risk PRs need both the Scope pass and a separate diligence pass', diligence,
   [/release PR/i, /risk PR/i, /\bboth\b/i, /APPROVE with Scope: PASS/i, /separate axstack-diligence PASS/i, /same head and base/i],
-  [/independent second reading/i],
   'A release PR or a risk PR requires both APPROVE with Scope: PASS and a separate axstack-diligence PASS at the same head and base, because an independent second reading earns its cost there.',
   [[/\bboth\b/i, 'either']]);
 
@@ -75,14 +62,13 @@ rule('a risk PR is the review-depth risk list', diligence,
   'A risk PR touches the merge-risk list, changes merge, dispatch or authority rules, or carries a driver or reviewer flag for a security, data-loss or major-design concern.',
   [[/merge, dispatch or authority rules/i, 'documentation']]);
 
-reasoned('an unknown risk classification counts as risk', diligence,
-  [/unknown risk classification/i, /counts as risk/i], [/fail safe/i],
+rule('an unknown risk classification counts as risk', diligence,
+  [/unknown risk classification/i, /counts as risk/i],
   'Any unknown risk classification counts as risk, because a guess must fail safe.',
   [[/counts as risk/i, 'counts as ordinary']]);
 
-reasoned('the reviewer rechecks the driver risk class against the diff', diligence,
+rule('the reviewer rechecks the driver risk class against the diff', diligence,
   [/driver classifies/i, /before review/i, /reviewer rechecks/i, /risk class/i, /diff/i],
-  [/missed risk path/i, /second reading/i],
   'The driver classifies each PR before review and the reviewer rechecks the risk class against the diff, so that a missed risk path still gets a second reading.',
   [[/rechecks/i, 'assumes']]);
 
@@ -140,10 +126,9 @@ rule('a release PR body keeps its diligence before publication', publication,
   [[/dispatch axstack-diligence/i, 'let the driver skim']]);
 
 // D5: the driver-owned pre-publication receipt check replaces the dispatch.
-reasoned('the driver itself checks every receipt against its evidence folder before publication', publication,
+rule('the driver itself checks every receipt against its evidence folder before publication', publication,
   [/before publication/i, /driver itself checks/i, /each package and integration receipt/i, /evidence folder/i,
     /red\/green logs/i, /counts, SHAs and paths/i],
-  [/backed receipts/i],
   'Before publication the driver itself checks each package and integration receipt against its evidence folder for named red/green logs and matching counts, SHAs and paths, so that review starts from backed receipts.',
   [[/before publication/i, 'after merge'], [/driver itself checks/i, 'driver trusts']]);
 rule('driver readback never supplies Scope PASS', publication,
@@ -151,9 +136,10 @@ rule('driver readback never supplies Scope PASS', publication,
   'Driver readback never supplies Scope: PASS.', [[/never supplies/i, 'supplies']], /never supplies/i);
 test('scope verdict: the pre-publication receipt check dispatches no diligence', () => {
   const text = read(publication);
-  expect(requires(text, /dispatch axstack-diligence/i, /evidence folder/i)).toBe(false);
-  expect(requires(`${text} Before publication, dispatch axstack-diligence to check each receipt against its evidence folder.`,
-    /dispatch axstack-diligence/i, /evidence folder/i)).toBe(true);
+  const dispatches = (source) => requires(source, /(?:dispatch|send|delegate|run)\w* axstack-diligence/i, /evidence folder/i);
+  expect(dispatches(text)).toBe(false);
+  expect(dispatches(`${text} Before publication, dispatch axstack-diligence to check each receipt against its evidence folder.`)).toBe(true);
+  expect(dispatches(`${text} Send axstack-diligence to compare every receipt with its evidence folder.`)).toBe(true);
 });
 
 // Review dispatch and receipts.
@@ -213,9 +199,8 @@ rule('failed, unknown, missing or stale Scope blocks readiness', readiness,
   [/Scope: FINDINGS/i, /Scope: UNKNOWN/i, /missing or stale Scope receipt/i, /blocks merge-ready/i],
   'Scope: FINDINGS, Scope: UNKNOWN or a missing or stale Scope receipt blocks merge-ready.',
   [[/blocks merge-ready/i, 'allows merge-ready']]);
-reasoned('a same-provider Scope PASS leaves the distinct-provider term unmet', readiness,
+rule('a same-provider Scope PASS leaves the distinct-provider term unmet', readiness,
   [/single-provider preset/i, /same-provider Scope: PASS/i, /leaves this term unmet/i],
-  [/one provider/i],
   'In a single-provider preset a same-provider Scope: PASS leaves this term unmet, because one provider gives no cross-provider reading.',
   [[/leaves this term unmet/i, 'meets this term']]);
 rule('verification uses Scope evidence at the exact head and base', proof,
@@ -256,16 +241,24 @@ for (const path of [
 }
 
 // Spec acceptance: no small-work eligibility limit on the Scope verdict remains.
-test('scope verdict: no shipped text limits the Scope verdict to eligible small work', () => {
-  const stale = /eligible small|non-risk-path|combined review|combined reviewer|combined Scope|combined receipt|applicable diligence/i;
+test('scope verdict: no shipped text limits the Scope verdict to small or non-risk work', () => {
   const shipped = [
     ...readdirSync(`${root}/skills`, { recursive: true }).filter((path) => path.endsWith('.md')
       && !isVendored(`skills/${path}`) && !path.startsWith('axstack/sandbox/')).map((path) => `skills/${path}`),
-    'docs/workflows.md', 'profiles/presets/mixed.json', 'profiles/presets/codex-only.json', 'profiles/presets/claude-only.json',
+    'docs/workflows.md',
   ];
-  const hits = shipped.flatMap((path) => raw(path).split('\n').map((line, index) => [path, index + 1, line])
-    .filter(([, , line]) => stale.test(line)).map(([file, line]) => `${file}:${line}`));
-  expect(hits).toEqual([]);
+  const notes = ['mixed', 'codex-only', 'claude-only'].flatMap((preset) => JSON.parse(raw(`profiles/presets/${preset}.json`))
+    .roles.map((role) => [`profiles/presets/${preset}.json ${role.id}`, role.notes ?? '']));
+  const texts = [...shipped.map((path) => [path, plain(raw(path))]), ...notes];
+  // A limit in any wording: the Scope verdict or a combined route tied to small or non-risk work.
+  const limits = (text) => requires(text, /Scope verdict|Scope: PASS|combined/i,
+    /\bonly\b|limited to|restricted to|eligible/i, /small|non-risk/i);
+  expect(limits('Only small PRs return the Scope verdict.')).toBe(true);
+  expect(limits('The combined route is limited to non-risk work.')).toBe(true);
+  expect(limits('Every authored PR review returns the Scope verdict.')).toBe(false);
+  expect(texts.filter(([, text]) => limits(text)).map(([path]) => path)).toEqual([]);
+  const stale = /eligible small|non-risk-path|combined review|combined reviewer|combined Scope|combined receipt|applicable diligence/i;
+  expect(texts.filter(([, text]) => stale.test(text)).map(([path]) => path)).toEqual([]);
 });
 
 // Presets: diligence is for release and risk PRs and outside-PR claims; the
