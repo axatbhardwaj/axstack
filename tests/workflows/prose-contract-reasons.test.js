@@ -383,6 +383,8 @@ test('a reason that runs past its Markdown block is flagged', () => {
     'Run the check, because it is slow\n<details>Never push to main</details>',
     '<div>Run the check, because it is slow</div>\nNever push to main.',
     'Run the check, because it is slow\n===\nNever push to main',
+    '- Run the check, because it is slow\n  ***\n  Never push to main',
+    '| Run the check, because it is slow | Never push to main |\n| --- | --- |',
     // Round 5's no-FAQ list still loads archive.md through loadedReferences(); only
     // these guards keep such text out of shipped files, on purpose.
     'Read these references:\n\n- Read [Guide](guide.md), because maintainers may be offline\n- For optional background, see [Archive](archive.md).',
@@ -502,6 +504,7 @@ test('an attached list that Bun reads differently is flagged', () => {
     'Read these references in [the index](index.md):\n\n- [A](a.md).\n- [B](b.md).\n',
     'Read these references:\n\n1. [A](a.md). It is optional.\n2. [B](b.md).\n',
     'Read these references:\n\n- `a.md`. It is optional.\n- `b.md`.\n',
+    'Keep these notes:\n\n- [A](a.md). It is optional.\n- [B](b.md).\n',
   ];
   for (const text of flagged) expect([text, guards(text)]).toEqual([text, true]);
   for (const text of clear) expect([text, guards(text)]).toEqual([text, false]);
