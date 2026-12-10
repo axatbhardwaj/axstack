@@ -16,6 +16,13 @@ export function git(repo, ...args) {
   return { code: result.exitCode, out: result.stdout.toString().trim(), err: result.stderr.toString() };
 }
 
+// Output as Git wrote it: NUL-framed results keep leading and trailing spaces.
+export function raw(repo, ...args) {
+  const result = Bun.spawnSync(['git', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: repo });
+  if (result.exitCode) throw Error(result.stderr.toString());
+  return result.stdout.toString();
+}
+
 export function ok(repo, ...args) {
   const result = git(repo, ...args);
   if (result.code) throw Error(result.err);
@@ -32,23 +39,26 @@ export function commit(repo, message = 'fixture') {
   return ok(repo, 'rev-parse', 'HEAD');
 }
 
-// Guard 1: `git diff --raw --no-renames --full-index <merge-base> <head>`.
+// Guard 1: `git diff --raw -z --no-renames --full-index --no-abbrev <merge-base> <head>`.
+// Each entry is the metadata field, a tab and its one path (renames are off).
 export function changeList(repo, base, head) {
   const mergeBase = ok(repo, 'merge-base', base, head);
-  return ok(repo, 'diff', '--raw', '--no-renames', '--full-index', mergeBase, head)
-    .split('\n').filter(Boolean);
+  const fields = raw(repo, 'diff', '--raw', '-z', '--no-renames', '--full-index', '--no-abbrev', mergeBase, head).split('\0');
+  const entries = [];
+  for (let index = 0; index + 1 < fields.length; index += 2) entries.push(`${fields[index]}\t${fields[index + 1]}`);
+  return entries;
 }
 
 export const sameChange = (before, after) => before.length > 0
   && before.length === after.length && before.every((line, index) => line === after[index]);
 
 // Paths on both sides of each raw line; with renames off a rename is a delete and an add.
-export const changedPaths = (lines) => new Set(lines.map((line) => line.split('\t').slice(1)).flat());
+export const changedPaths = (lines) => new Set(lines.map((line) => line.slice(line.indexOf('\t') + 1)));
 
-// Guard 3: `git diff --name-only --no-renames <old-base-sha> <new-base-sha>`.
+// Guard 3: `git diff --name-only -z --no-renames <old-base-sha> <new-base-sha>`, read without trimming.
 export function overlap(repo, oldBase, newBase, prPaths) {
-  return ok(repo, 'diff', '--name-only', '--no-renames', oldBase, newBase)
-    .split('\n').filter(Boolean).filter((path) => prPaths.has(path));
+  return raw(repo, 'diff', '--name-only', '-z', '--no-renames', oldBase, newBase)
+    .split('\0').filter((path) => path !== '' && prPaths.has(path));
 }
 
 // Guard 4: `git merge-base --is-ancestor <new-base-sha> <new-head>`.
@@ -61,14 +71,16 @@ export const patchId = (repo, base, head) => {
 };
 
 // Masked body hash: SHA-256 hex of the UTF-8 body with CRLF and CR turned into LF
-// and the six fact values inside the single proof block replaced by <masked>.
+// and each fact line inside the single proof block that reads exactly
+// `<field>: <value>` (a single space, the value ending the line) turned into `<field>: <masked>`.
 const facts = ['Files', 'Lines added', 'Lines removed', 'Commits', 'Head SHA', 'Base SHA'];
+const canonical = (name, value) => (name.endsWith('SHA') ? /^[0-9a-f]{7,40}$/ : /^[0-9]+$/).test(value);
 export function maskedBodyHash(body) {
   const text = body.replace(/\r\n?/g, '\n');
   const blocks = [...text.matchAll(/<!-- axstack:proof -->\n[\s\S]*?\n<!-- \/axstack:proof -->/g)];
   if (blocks.length !== 1) return null;
   const masked = blocks[0][0].split('\n').map((line) => {
-    const field = facts.find((name) => line.startsWith(`${name}: `));
+    const field = facts.find((name) => line.startsWith(`${name}: `) && canonical(name, line.slice(name.length + 2)));
     return field ? `${field}: <masked>` : line;
   }).join('\n');
   const result = text.replace(blocks[0][0], masked);
