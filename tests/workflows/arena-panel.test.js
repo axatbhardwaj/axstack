@@ -1,6 +1,6 @@
 import { test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { checkRule, prohibits, requires } from './prose-contract.js';
+import { checkRule, prohibits, requires, ruleText, sentences } from './prose-contract.js';
 
 // Declared instruction checks only: the mixed Rung 2 three-judge panel. Each
 // check reads the rule text alone (never its reason), uses single-concept
@@ -126,4 +126,62 @@ test('Fable escalation stays scoped to arena judging', () => {
     'Use axstack-escalation-fable only for arena judging and high-stakes decisions.',
     'Only arena judging and the bounded triggers call axstack-escalation-fable.',
   ], [[/\bjudg(?:ing|es?)\b/i, 'authoring']], concepts);
+});
+
+test('Brainstorm returns completed judge rounds with any panel ratings and reasons', () => {
+  const concepts = [/\breturn/i, /judge rounds?/i, /panel/i, /\bratings?\b/i, /\breasons?\b/i];
+  check(read('skills/axstack-brainstorm/SKILL.md'), rule(...concepts), [
+    'Return the verdict with base, grafts, dropouts and each completed judge round including any panel ratings and their reasons.',
+    'The returned verdict carries every completed judge round and, where a panel ran, its ratings with their reasons.',
+  ], [[/\bReturn(?:ed)?\b/, 'Never return']], concepts);
+});
+
+test('every judge scores the same anonymized candidates per criterion in a fresh session', () => {
+  const concepts = [/\b(?:each|every)\b/i, /\bfresh\b/i, /\bjudge\b/i, /anonymi[sz]ed/i, /rubric/i, /\bscores?\b/i, /criterion/i];
+  check(arena(), rule(...concepts), [
+    'Each fresh judge scores the anonymized candidates against the rubric per criterion and recommends a base.',
+    'Every judge works in a fresh session on the anonymized candidates and rubric and scores each criterion.',
+  ], [[/\b(?:uses|scores|works)\b/i, 'does not use']], concepts);
+});
+
+test('the pick compares every completed verdict, rating and reason', () => {
+  const concepts = [/\bdriver\b/i, /\bcompares?\b/i, /\bverdicts?\b/i, /\bratings?\b/i, /\breasons?\b/i];
+  check(arena(), rule(...concepts), [
+    'The driver compares every completed verdict with its ratings and reasons before it picks.',
+    'Before picking the driver compares all ratings, reasons and verdicts that came back.',
+  ], [[/\bcompares\b/i, 'never compares']], concepts);
+});
+
+test('only Fable and Astra assess a Neon candidate', () => {
+  const concepts = [/\bonly\b/i, /\bFable\b/, /\bAstra\b/, /independent assessment/i];
+  check(arena(), rule(...concepts), [
+    'Only Fable and Astra give the Neon candidate its independent assessment.',
+    'The independent assessment of that candidate comes only from Astra and Fable.',
+  ], [[/\b(?:supply|give|comes)\b/i, 'do not supply']], concepts);
+});
+
+test('the fenced absence rule applies to the optional Neon candidate', () => {
+  const concepts = [/fenced absence/i, /\boptional\b/i, /Neon candidate/i];
+  // "optional" is the rule's own subject here, so match rule text without the denial guard.
+  const accepts = (text) => sentences(text).map(ruleText).some((clause) => concepts.every((concept) => concept.test(clause)));
+  check(read('skills/axstack/references/local-artifacts.md'), accepts, [
+    'Apply the fenced absence rule of the arena to the optional Neon candidate.',
+    'The optional Neon candidate falls under the fenced absence rule.',
+  ], [[/\boptional\b/i, 'required']], concepts);
+});
+
+test('Brainstorm candidates and judges keep independent report-only duties and rounds', () => {
+  const concepts = [/Brainstorm candidates/i, /\bjudges\b/i, /\bretain/i, /independent/i, /report-only/i, /\brounds\b/i];
+  check(read('skills/axstack/references/lifecycle.md'), rule(...concepts), [
+    'Brainstorm candidates and applicable judges retain independent report-only arena duties and their rounds.',
+    'Judges and Brainstorm candidates each retain their rounds and independent report-only duties.',
+  ], [[/\bretain\b/i, 'do not retain']], concepts);
+});
+
+test('an unavailable or failed required judge holds the question', () => {
+  const concepts = [/\brequired\b/i, /\bjudge\b/i, /unavailable/i, /\bfail(?:ed|s)?\b/i, /\bholds?\b/i];
+  check(arena(), rule(...concepts), [
+    'A required judge that is unavailable or returns a failed receipt holds the question.',
+    'The question holds when a required judge is unavailable or has failed.',
+  ], [[/\bholds?\b/i, 'never holds']], concepts);
 });
