@@ -162,8 +162,8 @@ and the driver compares the live body hash with it when it consumes the receipt
 and again at carry-over, so that an unreviewed body edit is caught.
 A body hash mismatch requires a fresh review, because the review read a different body.
 
-Otherwise carry-over requires all five guards, so that every fact is proven, with `<merge-base>` from
-`git merge-base <base-sha> <head-sha>` per side:
+Otherwise carry-over requires all five guards, so that every fact is proven.
+`<merge-base>` means `git merge-base <base-sha> <head-sha>` on each side:
 
 1. Same change, exactly: `git diff --raw --no-renames --full-index <merge-base> <head>`
    gives the same non-empty list of paths, modes and full pre- and post-change
