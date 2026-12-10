@@ -554,14 +554,17 @@ Proven verification is required for every own PR. Use the authored receipt:
 - Verification requires a `Safety fact` about the change that is not `unproven`.
 - Verification requires Scope evidence at the exact head and base. Follow the [Scope verdict](../skills/axstack/references/diligence.md#scope-verdict).
 - Verification requires `Final-head check: <check-run receipt path + identity + cited fields: #/argv -> #/logPath, #/exitCode>`
-  for a check the reviewer ran at the final head, with receipt and log in the run's evidence folder.
+  for a check the reviewer ran at the final head or one carried with the review under
+  [review carry-over](../skills/axstack-watch/references/readiness.md#review-carry-over), with receipt and log in the run's evidence folder, because a carried check ran on the same change.
   Follow [Capture receipts](../skills/axstack/references/capture-receipts.md) for identity and compare `#/requested/head` and `#/requested/base` with candidate head/base or a [carried](../skills/axstack-watch/references/readiness.md#review-carry-over) pair, because a carried receipt binds the new pair.
 - Each acceptance check requires passing evidence from the ticket or spec
   criteria, or the PR body for adopted and ticketless PRs.
   Earlier-head red-to-green evidence in the PR's patch lineage counts only when
   the reviewer records that it still applies to the final change.
   An applicable `verify-<app>` passing result is required for the changed behavior.
-  The passing result must come from the reviewer's or `axstack-ui-verifier`'s local drive at that head.
+  The passing result must come from the reviewer's or `axstack-ui-verifier`'s local drive at that head
+  or a drive carried with the review under [review carry-over](../skills/axstack-watch/references/readiness.md#review-carry-over), because it ran on the same change.
+  A drive bound to a built or rendered artifact carries only under the digest rule there, because the drive judged those bytes.
   The author's log alone never satisfies this requirement.
   A preview URL never satisfies this requirement.
 - Verification requires no limitation tagged `changed-behavior: unproven`.
@@ -653,7 +656,7 @@ before retry; rewritten, squash/rebase or closed-unmerged parents hold dependent
 The latest integration tip must enter child history before its merge. Retargeting
 or a base update requires fresh applicable review, diligence, shape, CI and
 approval evaluation bound to PR/head/base branch/base SHA, where only the authored
-review can carry over under review carry-over, because diligence and CI judge one base. Branch retirement
+review and its eligible final-head and verify-<app> receipts can carry over under review carry-over, because diligence and CI judge one base. Branch retirement
 checks unpublished dependencies, active authors and complete open-PR inventory;
 unknown consumers hold deletion, not independent parent integration. Existing
 native stacks retain their full-stack, linear-history and no-retarget path.
