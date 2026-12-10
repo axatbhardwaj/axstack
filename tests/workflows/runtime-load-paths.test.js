@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { checkRule, loadedReferences, requires } from './prose-contract.js';
+import { renderInstructionBlock } from '../../src/instructions.js';
+import { exactIntakeCases } from './intake-gate.js';
+import { checkRule, loadedReferences, requires, ruleText, sentences } from './prose-contract.js';
 
 // Structure check, not live loading proof. Every driver reads t3-runtime.md.
 // A whole-file pointer there loads one moved reference for the readers its rule
@@ -165,3 +167,60 @@ for (const [file, [concepts, rewordings]] of Object.entries(prose)) {
     }
   });
 }
+
+// At intake an ordinary local driver loads the installed block and t3-runtime.md.
+// Fleet references are read only behind the three-case gate. These tests read
+// rule text only (R-REASON); each rule must survive two rewordings.
+const runtimeText = () => readFileSync(`${dir}/t3-runtime.md`, 'utf8');
+const ruleWith = (concepts, extra = () => true) => (text) => sentences(text)
+  .some((clause) => requires(clause, ...concepts) && extra(ruleText(clause)));
+const twice = (text, accepts, rewordings, inversions, concepts) => {
+  for (const rewording of rewordings) checkRule(text, accepts, rewording, inversions, concepts);
+};
+
+test('the intake gate reads fleet references only in its three cases', () => {
+  const rule = [/new task.s intake/i, /stay on this host/i, verb, /fleet dispatch/i, /fleet-route-schema\.md/i,
+    /fleet-route\.js plan/i, /\bonly (?:when|if)\b/i];
+  twice(runtimeText(), ruleWith(rule, exactIntakeCases), [
+    "At a new task's intake, stay on this host and read Fleet dispatch and fleet-route-schema.md for a fleet-route.js plan only when the task needs a resource only another fleet host has, intakeRouting: true is set or the user named another host, because otherwise the read changes nothing.",
+    "At a new task's intake, stay on this host and consult Fleet dispatch and fleet-route-schema.md for one fleet-route.js plan only if intakeRouting: true is set, the user named another host or the task needs a device only another fleet host has, so that ordinary tasks skip both files.",
+  ], [[/\bonly (?:when|if)\b/i, 'unless'], [/stay on this host/i, 'leave this host']], rule);
+});
+
+test('host-bound work with routing off and without a named host holds and names the host', () => {
+  const rule = [/routing off/i, /without a named host/i, /\bhold\b/i, /needs another fleet host/i, /name that host/i];
+  twice(runtimeText(), ruleWith(rule), [
+    'Hold work that needs another fleet host and name that host when routing off is set without a named host, so that it never runs here silently.',
+    'With routing off and without a named host, hold work that needs another fleet host and name that host, because the user must choose.',
+  ], [[/\bhold\b/i, 'run']], rule);
+});
+
+test('intake routing is followed only for an intake hand-off', () => {
+  const rule = [/for an intake hand-off/i, /\bfollow\b/i, /intake routing/i, /acceptance-only launch/i, /sole-driver ownership/i];
+  twice(runtimeText(), ruleWith(rule), [
+    'For an intake hand-off, follow intake routing for sole-driver ownership, native verification and acceptance-only launch, because only a hand-off uses them.',
+    'Follow intake routing for acceptance-only launch, sole-driver ownership and native verification for an intake hand-off, so that local tasks skip it.',
+  ], [[/for an intake hand-off/i, 'at every intake']], rule);
+});
+
+// Rule text only: a gate is "only when" or "only if" as in intake-gate.js, and a
+// hand-off, cross-host launch or intake launch exists only after the gate routed
+// the task. A reason never gates a read.
+const gated = /\bonly (?:when|if)\b|\bhand-off\b|\bcross-host\b|\bintake launch\b/i;
+const unconditionalReads = (text) => clauses(text).map(stripReason)
+  .map((rule) => rule.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1 $2'))
+  .filter((rule) => /\bintake\b/i.test(rule) && /\b(?:read|load|consult|follow|use)\b/i.test(rule)
+    && /fleet-dispatch|fleet-route/i.test(rule) && !gated.test(rule));
+
+test('an ordinary local driver has no unconditional intake read of the fleet references', () => {
+  for (const text of [renderInstructionBlock(), runtimeText()]) expect(unconditionalReads(text)).toEqual([]);
+});
+
+test('the runtime gate may say only if and stays conditional', () => {
+  const text = runtimeText().replace(/\s+/g, ' ');
+  expect(text).toMatch(/decision only (?:when|if)\b/);
+  const varied = text.replace(/decision only (?:when|if)\b/, 'decision only if');
+  expect(unconditionalReads(varied)).toEqual([]);
+  expect(ruleWith([/stay on this host/i, verb, /fleet dispatch/i, /\bonly (?:when|if)\b/i], exactIntakeCases)(varied)).toBe(true);
+  expect(unconditionalReads(varied.replace(/decision only if\b/, 'decision unless'))).not.toEqual([]);
+});

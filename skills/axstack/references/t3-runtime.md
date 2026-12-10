@@ -110,8 +110,9 @@ explicit accepted authorization within its scope. For a one-time whole-task
 intake hand-off, the user's standing grant may supply that explicit request
 only where the active runtime accepts it, with support recorded per launching
 host and provider. An explicit named host (pilot) needs no support record.
-Follow [intake routing](fleet-dispatch.md#intake-boundary-cr-3)
-for acceptance-only launch, native verification and sole-driver ownership.
+For an intake hand-off, follow [intake routing](fleet-dispatch.md#intake-boundary-cr-3)
+for acceptance-only launch, native verification and sole-driver ownership,
+because only a hand-off uses them.
 This skill never grants
 blanket launch permission. Missing launch authorization holds only the affected
 launch. After a blocked launch, continue independent authorized work, subject
@@ -577,8 +578,14 @@ lifecycle reconciliation and explicit transfer first.
 
 ## Whole-task routing and legacy fleet nonwriter boundary (C3a)
 
-At a new task's intake, use one `fleet-route.js plan` decision under
-[Fleet dispatch and receipts](fleet-dispatch.md). Scheduled/status/follow-up
+At a new task's intake, stay on this host and read
+[Fleet dispatch and receipts](fleet-dispatch.md) and
+[fleet-route-schema.md](fleet-route-schema.md) for one `fleet-route.js plan`
+decision only when the user named another host, `fleet-routing.json` sets
+`intakeRouting: true` or the task needs a resource only another fleet host has,
+because no other case can move the task. With routing off and without a named
+host, hold work that needs another fleet host and name that host, so that it
+never runs here silently. Scheduled/status/follow-up
 work stays local; named hosts bypass automatic selection and routed tasks
 cannot route again. All workers inside that task dispatch locally on its host.
 C3a below is retained for explicitly scoped legacy use, not a per-dispatch

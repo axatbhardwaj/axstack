@@ -2,24 +2,29 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from '../../src/posixpath.js';
 import { locateInstructionBlock, renderInstructionBlock } from '../../src/instructions.js';
-import { checkRule, requires, prohibits } from '../workflows/prose-contract.js';
+import { exactIntakeCases } from '../workflows/intake-gate.js';
+import { checkRule, requires, prohibits, ruleText, sentences } from '../workflows/prose-contract.js';
 import { intakeFixture, NOW } from '../workflows/fleet-route-intake-fixture.js';
 import { makeTempRoot, runCli } from './helpers.js';
 
 const routingRules = [
-  [/before/i, /new.task intake/i, /first.*dispatch/i,
-    /current routing facts/i, /fleet-dispatch\.md/, /fleet-route-schema\.md/],
+  [/\bonly (?:when|if)\b/i, /\b(?:read|load|consult|follow)\b/i, /fleet-dispatch\.md/, /fleet-route-schema\.md/, /named another host/i,
+    /fleet-routing\.json/, /intakeRouting: true/, /only another fleet host has/i],
   [/bind/i, /explicit/i, /environmentId/, /projectId/, /provider/, /model/, /options/, /runtimeMode/,
     /current destination observations/i],
 ];
 for (const concepts of routingRules) {
   test(`managed routing instruction is mandatory: ${concepts[0]}`, () => {
     const text = renderInstructionBlock().replaceAll('`', '');
-    const rewording = concepts === routingRules[0]
-      ? 'At new-task intake before the first worker dispatch, follow fleet-dispatch.md and fleet-route-schema.md with current routing facts.'
-      : 'From current destination observations, bind explicit provider, model, options, runtimeMode, projectId and environmentId to the selected destination.';
-    checkRule(text, (value) => requires(value, ...concepts), rewording,
-      [[concepts[0], 'skip']], concepts);
+    const rewordings = concepts === routingRules[0] ? [
+      'Read fleet-dispatch.md and fleet-route-schema.md only when the task needs resources only another fleet host has, fleet-routing.json sets intakeRouting: true, or the user named another host.',
+      'Consult fleet-route-schema.md and fleet-dispatch.md only when fleet-routing.json sets intakeRouting: true, the user named another host or the task needs a device only another fleet host has.',
+    ] : ['From current destination observations, bind explicit provider, model, options, runtimeMode, projectId and environmentId to the selected destination.'];
+    // The gate also admits exactly its three cases, so a conjunction or an added case fails.
+    const accepts = concepts === routingRules[0]
+      ? (value) => sentences(value).some((clause) => requires(clause, ...concepts) && exactIntakeCases(ruleText(clause)))
+      : (value) => requires(value, ...concepts);
+    for (const rewording of rewordings) checkRule(text, accepts, rewording, [[concepts[0], 'skip']], concepts);
   });
 }
 
@@ -76,12 +81,17 @@ test('named-host pilot needs no support record', () => {
     [[/no support record/i, 'a support record']], [/explicit named host/i, /pilot/i]);
 });
 
-test('host-exclusive needs require whole-task routing at intake', () => {
-  const concepts = [/needs?|requires?/i, /only another fleet host has|exclusive to another fleet host/i,
-    /route/i, /whole task/i, /at intake/i, /fleet-route\.js plan/];
+test('a new task stays on this host at intake', () => {
+  const concepts = [/new.task intake/i, /stay on this host/i];
   checkRule(renderInstructionBlock().replaceAll('`', ''), (s) => requires(s, ...concepts),
-    'For resources exclusive to another fleet host that a task requires, route the whole task at intake with fleet-route.js plan.',
-    [[/route the whole task/i, 'skip the whole task']], concepts);
+    'On new-task intake, stay on this host.', [[/stay on this host/i, 'leave this host']], concepts);
+});
+
+test('host-bound work without routing or a named host holds and names the host', () => {
+  const concepts = [/without routing/i, /named host/i, /\bhold\b/i, /host-bound work/i, /name the needed host/i];
+  checkRule(renderInstructionBlock().replaceAll('`', ''), (s) => requires(s, ...concepts),
+    'Hold host-bound work and name the needed host without routing or a named host.',
+    [[/\bhold\b/i, 'run'], [/name the needed host/i, 'hide the needed host']], concepts);
 });
 
 test('cross-host launches are solely the intake hand-off or one stream placement, never workers or failure replacements', () => {
