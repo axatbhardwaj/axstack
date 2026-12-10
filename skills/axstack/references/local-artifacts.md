@@ -56,7 +56,8 @@ availability. Helpers validate role scope only.
 
 Use the preset's exact provider/model/effort/full-access bindings. Apply the
 arena's fenced absence rule to the optional Neon candidate and reconcile
-uncertain dispatch. Fable is a required judge in each panel and round 1.
+uncertain dispatch. Fable is a required judge in each panel and round 1,
+because Fable is the escalation seat in every preset.
 Missing required or intentionally null models hold the round without substitution, even for allowlisted roles.
 
 ## Workflow and inherited-role matrix
