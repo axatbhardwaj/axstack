@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { renderInstructionBlock } from '../../src/instructions.js';
-import { checkRule, loadedReferences, reasonOf, requires, sentences } from './prose-contract.js';
+import { exactIntakeCases } from './intake-gate.js';
+import { checkRule, loadedReferences, requires, ruleText, sentences } from './prose-contract.js';
 
 // Structure check, not live loading proof. Every driver reads t3-runtime.md.
 // A whole-file pointer there loads one moved reference for the readers its rule
@@ -168,34 +169,38 @@ for (const [file, [concepts, rewordings]] of Object.entries(prose)) {
 }
 
 // At intake an ordinary local driver loads the installed block and t3-runtime.md.
-// Fleet references are read only behind the three-case gate.
+// Fleet references are read only behind the three-case gate. These tests read
+// rule text only (R-REASON); each rule must survive two rewordings.
 const runtimeText = () => readFileSync(`${dir}/t3-runtime.md`, 'utf8');
-const withReason = (rule, why) => (text) => sentences(text).some((clause) => requires(clause, ...rule)
-  && reasonOf(clause).some((reason) => why.every((concept) => concept.test(reason))));
+const ruleWith = (concepts, extra = () => true) => (text) => sentences(text)
+  .some((clause) => requires(clause, ...concepts) && extra(ruleText(clause)));
+const twice = (text, accepts, rewordings, inversions, concepts) => {
+  for (const rewording of rewordings) checkRule(text, accepts, rewording, inversions, concepts);
+};
 
 test('the intake gate reads fleet references only in its three cases', () => {
-  const rule = [/new task.s intake/i, /stay on this host/i, /\bread\b/i, /fleet dispatch/i, /fleet-route-schema\.md/i,
-    /fleet-route\.js plan/i, /only when/i, /named another host/i, /intakeRouting: true/, /only another fleet host has/i];
-  const why = [/no other case/i, /move the task/i];
-  checkRule(runtimeText(), withReason(rule, why),
-    "At a new task's intake, stay on this host and read Fleet dispatch and fleet-route-schema.md for a fleet-route.js plan only when the task needs a resource only another fleet host has, intakeRouting: true is set or the user named another host, because no other case can move the task.",
-    [[/only when/i, 'even when'], [/stay on this host/i, 'leave this host']], [...rule, ...why]);
+  const rule = [/new task.s intake/i, /stay on this host/i, verb, /fleet dispatch/i, /fleet-route-schema\.md/i,
+    /fleet-route\.js plan/i, /\bonly (?:when|if)\b/i];
+  twice(runtimeText(), ruleWith(rule, exactIntakeCases), [
+    "At a new task's intake, stay on this host and read Fleet dispatch and fleet-route-schema.md for a fleet-route.js plan only when the task needs a resource only another fleet host has, intakeRouting: true is set or the user named another host, because otherwise the read changes nothing.",
+    "At a new task's intake, stay on this host and consult Fleet dispatch and fleet-route-schema.md for one fleet-route.js plan only if intakeRouting: true is set, the user named another host or the task needs a device only another fleet host has, so that ordinary tasks skip both files.",
+  ], [[/\bonly (?:when|if)\b/i, 'unless'], [/stay on this host/i, 'leave this host']], rule);
 });
 
 test('host-bound work with routing off and without a named host holds and names the host', () => {
   const rule = [/routing off/i, /without a named host/i, /\bhold\b/i, /needs another fleet host/i, /name that host/i];
-  const why = [/never runs here/i];
-  checkRule(runtimeText(), withReason(rule, why),
+  twice(runtimeText(), ruleWith(rule), [
     'Hold work that needs another fleet host and name that host when routing off is set without a named host, so that it never runs here silently.',
-    [[/\bhold\b/i, 'run']], [...rule, ...why]);
+    'With routing off and without a named host, hold work that needs another fleet host and name that host, because the user must choose.',
+  ], [[/\bhold\b/i, 'run']], rule);
 });
 
 test('intake routing is followed only for an intake hand-off', () => {
   const rule = [/for an intake hand-off/i, /\bfollow\b/i, /intake routing/i, /acceptance-only launch/i, /sole-driver ownership/i];
-  const why = [/only a hand-off/i];
-  checkRule(runtimeText(), withReason(rule, why),
+  twice(runtimeText(), ruleWith(rule), [
     'For an intake hand-off, follow intake routing for sole-driver ownership, native verification and acceptance-only launch, because only a hand-off uses them.',
-    [[/for an intake hand-off/i, 'at every intake']], [...rule, ...why]);
+    'Follow intake routing for acceptance-only launch, sole-driver ownership and native verification for an intake hand-off, so that local tasks skip it.',
+  ], [[/for an intake hand-off/i, 'at every intake']], rule);
 });
 
 test('an ordinary local driver has no unconditional intake read of the fleet references', () => {
