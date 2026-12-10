@@ -308,17 +308,21 @@ effort; the mixed auditor resolves the class without an exact pin. Mixed
 pin Antigravity `claude-sonnet-5-5` high and `axstack-explainer` pins Antigravity
 `claude-opus-5-5` medium, each in `full-access` mode with `failover: "claude"`.
 These are the Wave 2 bindings; their quota failover stays dormant, as described below.
-In `mixed`, each Scout facet starts with `axstack-explore-codebase` (Sonnet high);
-its second seat `axstack-explore-codebase-terra` (Sol high) is added when a claim
-needs it. Both are class-resolved from saved T3 capabilities. `codex-only` keeps
-Sol high and `axstack-explore-codebase-luna` (Luna xhigh). `claude-only` keeps only the
+In `mixed`, each Scout facet starts with `axstack-explore-codebase` (Sonnet high),
+and the driver adds its second seat `axstack-explore-codebase-terra` (Sol high)
+only for a doubtful answer-changing claim, because a second reading pays off on a
+doubtful claim. Both are class-resolved from saved T3 capabilities. `codex-only`
+starts each facet with `axstack-explore-codebase` (Sol high) and adds
+`axstack-explore-codebase-luna` (Luna xhigh) as a same-family second seat on the
+same condition. `claude-only` keeps only the
 Haiku medium seat pinned to `claude-haiku-5-5`; its Luna role has an explicit
 null model. An unavailable or rejected required seat holds Scout without substitution.
 The `-sol` research-code, explore-execution and auditor seats use Sol high
 in `mixed` and `codex-only`.
 Their role IDs remain unchanged. `claude-only` records intentional absences.
-A dispatched second seat runs independently on one brief and the driver reconciles
-the findings.
+A dispatched second seat runs independently on one brief, so that one reading
+cannot anchor the other. The driver reconciles the findings per claim.
+The canonical rule is [Research and Scout readers](../skills/axstack/references/role-roster.md#research-and-scout-readers).
 
 The mixed checker uses the Claude Sonnet class at low effort, resolved from
 saved capabilities. Mixed Neon seats (`axstack-advisor-neon`, `axstack-arena-judge-neon`,
