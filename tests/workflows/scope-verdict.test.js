@@ -30,7 +30,7 @@ function rule(name, path, concepts, wording, inversions, ban) {
 }
 
 rule('every authored PR review returns a Scope verdict at the same head and base', diligence,
-  [/every authored PR review/i, /returns Scope: PASS\|FINDINGS\|UNKNOWN/i, /receipt/i, /same head and base/i],
+  [/(?:every|each) authored PR review/i, /(?:returns?|records?|reports?) Scope: PASS\|FINDINGS\|UNKNOWN/i, /receipt/i, /same head and base/i],
   'Every authored PR review returns Scope: PASS|FINDINGS|UNKNOWN in its receipt at the same head and base as its verdict, because the reviewer already holds the diff and the intent.',
   [[/same head and base/i, 'previous head'], [/every authored PR review/i, 'an eligible small authored PR review']]);
 
@@ -46,10 +46,29 @@ rule('the fold replaces a dispatch and keeps diligence coverage', diligence,
   'The fold replaces a dispatch, not diligence coverage.',
   [[/not diligence coverage/i, 'including diligence coverage']], /not diligence coverage/i);
 
-rule('an ordinary PR needs APPROVE with Scope: PASS', diligence,
-  [/Scope evidence/i, /ordinary PR/i, /APPROVE with Scope: PASS/i, /same head and base/i],
-  'For an ordinary PR, Scope evidence is APPROVE with Scope: PASS at the same head and base, because that reviewer already performed every PR check.',
-  [[/APPROVE with Scope: PASS/i, 'APPROVE alone']]);
+// An ordinary PR's evidence must stay free of a separate diligence requirement.
+const ordinaryEvidence = [/Scope evidence/i, /ordinary PR/i, /APPROVE with Scope: PASS/i, /same head and base/i];
+const ordinaryDiligence = (text) => requires(text, /ordinary PR/i, /axstack-diligence|separate diligence|diligence PASS/i);
+test('scope verdict: an ordinary PR needs APPROVE with Scope: PASS and no separate diligence', () => {
+  const accepts = (text) => requires(text, ...ordinaryEvidence) && !ordinaryDiligence(text);
+  checkRule(read(diligence), accepts,
+    'For an ordinary PR, Scope evidence is APPROVE with Scope: PASS at the same head and base, because that reviewer already performed every PR check.',
+    [[/APPROVE with Scope: PASS/i, 'APPROVE alone'],
+      [/APPROVE with Scope: PASS at the same head and base/i, 'APPROVE with Scope: PASS at the same head and base and a separate axstack-diligence PASS']],
+    ordinaryEvidence);
+  for (const path of [diligence, readiness]) expect(ordinaryDiligence(read(path)), path).toBe(false);
+  expect(ordinaryDiligence(plain(raw('docs/workflows.md')))).toBe(false);
+});
+test('scope verdict: reviewer probes on the universal and ordinary rules', () => {
+  const text = read(diligence);
+  const universal = (source) => requires(source, /(?:every|each) authored PR review/i,
+    /(?:returns?|records?|reports?) Scope: PASS\|FINDINGS\|UNKNOWN/i, /receipt/i, /same head and base/i);
+  expect(universal(text.replace('Every authored PR review returns', 'Each authored PR review records'))).toBe(true);
+  const extra = text.replace(/(For an ordinary PR, Scope evidence is APPROVE with Scope: PASS at the same head and base)/,
+    '$1 and a separate axstack-diligence PASS');
+  expect(extra).not.toBe(text);
+  expect(requires(extra, ...ordinaryEvidence) && !ordinaryDiligence(extra)).toBe(false);
+});
 
 rule('release and risk PRs need both the Scope pass and a separate diligence pass', diligence,
   [/release PR/i, /risk PR/i, /\bboth\b/i, /APPROVE with Scope: PASS/i, /separate axstack-diligence PASS/i, /same head and base/i],
@@ -259,6 +278,43 @@ test('scope verdict: no shipped text limits the Scope verdict to small or non-ri
   expect(texts.filter(([, text]) => limits(text)).map(([path]) => path)).toEqual([]);
   const stale = /eligible small|non-risk-path|combined review|combined reviewer|combined Scope|combined receipt|applicable diligence/i;
   expect(texts.filter(([, text]) => stale.test(text)).map(([path]) => path)).toEqual([]);
+});
+
+// The shared-checks section states when diligence is dispatched at all.
+rule('diligence is dispatched only for release PRs, risk PRs and outside-PR checks', diligence,
+  [/dispatch axstack-diligence only for a release PR, a risk PR or the outside-PR checks/i],
+  'Dispatch axstack-diligence only for a release PR, a risk PR or the outside-PR checks below, because an ordinary PR gets these checks in its Scope verdict.',
+  [[/only for a release PR, a risk PR or the outside-PR checks/i, 'for every PR']]);
+
+// Scope timing: implementation candidates after publication, adopted repairs before it.
+const repair = 'axstack-watch/references/repair-publication.md';
+rule('an implementation candidate gets its Scope verdict after publication', review,
+  [/implementation candidate/i, /returns the Scope verdict after publication/i, /confirmed remote head and pinned base/i],
+  'For an implementation candidate the reviewer returns the Scope verdict after publication at the confirmed remote head and pinned base.',
+  [[/after publication/i, 'before any push']]);
+rule('an adopted-PR repair gets its Scope verdict at the local head before publication', review,
+  [/adopted-PR repair/i, /Scope verdict/i, /exact local (?:candidate )?(?:head|SHA|revision)/i, /before publication/i],
+  'For an adopted-PR repair the reviewer returns the Scope verdict at the exact local head and pinned base before publication.',
+  [[/before publication/i, 'after publication']]);
+rule('an adopted repair reads back the reviewed pair after publication', repair,
+  [/after publication/i, /driver reads back/i, /remote head and base equal the reviewed (?:pair|revision and base)/i],
+  'After publication the driver reads back that the remote head and base equal the reviewed pair.',
+  [[/equal the reviewed/i, 'differ from the reviewed']]);
+rule('the adopted repair receipt carries the local Scope verdict', repair,
+  [/receipt/i, /Scope verdict/i, /exact local revision and (?:pinned )?base/i],
+  'That receipt holds the Scope verdict for the exact local revision and pinned base.',
+  [[/exact local revision/i, 'remote head']]);
+rule('publication limits post-push Scope to implementation candidates', publication,
+  [/implementation candidate/i, /Scope verdict follows publication/i, /confirmed remote head/i],
+  'For an implementation candidate the Scope verdict follows publication at the confirmed remote head and pinned base.',
+  [[/follows publication/i, 'precedes local review']]);
+test('scope verdict: post-publication Scope timing always names implementation candidates', () => {
+  const unqualified = (text) => requires(text, /Scope verdict/i, /after publication|follows publication|follows remote readback/i)
+    && !requires(text, /Scope verdict/i, /after publication|follows publication|follows remote readback/i, /implementation candidate/i);
+  for (const path of [read(review), read(publication), plain(raw('docs/workflows.md'))]) expect(unqualified(path)).toBe(false);
+  expect(unqualified('The authored reviewer returns the Scope verdict after publication at the remote head.')).toBe(true);
+  expect(unqualified('For an implementation candidate the Scope verdict follows publication.')).toBe(false);
+  expect(requires(plain(raw('docs/workflows.md')), /adopted-PR repair/i, /Scope verdict/i, /before publication/i)).toBe(true);
 });
 
 // Presets: diligence is for release and risk PRs and outside-PR claims; the
