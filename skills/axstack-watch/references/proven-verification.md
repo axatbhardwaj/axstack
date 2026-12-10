@@ -8,7 +8,7 @@ Proven verification is required for every own PR. Use the authored receipt:
 - Verification requires Scope evidence at the exact head and base. Follow the [Scope verdict](../../axstack/references/diligence.md#scope-verdict).
 - Verification requires `Final-head check: <check-run receipt path + identity + cited fields: #/argv -> #/logPath, #/exitCode>`
   for a check the reviewer ran at the final head, with receipt and log in the run's evidence folder.
-  Follow [Capture receipts](../../axstack/references/capture-receipts.md) for identity and compare `#/requested/head` and `#/requested/base` with candidate head/base or a [carried](readiness.md#review-carry-over) pair.
+  Follow [Capture receipts](../../axstack/references/capture-receipts.md) for identity and compare `#/requested/head` and `#/requested/base` with candidate head/base or a [carried](readiness.md#review-carry-over) pair, because a carried receipt binds the new pair.
 - Each acceptance check requires passing evidence from the ticket or spec
   criteria, or the PR body for adopted and ticketless PRs.
   Earlier-head red-to-green evidence in the PR's patch lineage counts only when
