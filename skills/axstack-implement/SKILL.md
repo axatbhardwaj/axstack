@@ -405,7 +405,7 @@ For each PR:
    recorded disposition; the disposition never substitutes for `PASS` evidence.
    Any head or base change requires fresh review and Scope
    evidence, including base-only retargets, except under
-   [carry-over](../axstack-watch/references/readiness.md#review-carry-over).
+   [carry-over](../axstack-watch/references/readiness.md#review-carry-over), because only a proven equal change keeps its review.
    Before merge-ready, treat a run-record `Learning` that contradicts a shipped
    rule as a finding on the owning PR and hold merge-ready until the contradiction is resolved.
    An unrelated run-record `Learning` leaves merge-ready eligibility unchanged.
