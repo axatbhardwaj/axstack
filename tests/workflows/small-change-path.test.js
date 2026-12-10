@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { test } from 'bun:test';
+import { expect, test } from 'bun:test';
 import { checkRule, prohibits, requires } from './prose-contract.js';
 
 const read = (path) => readFileSync(`${import.meta.dir}/../../skills/${path}`, 'utf8')
@@ -34,9 +34,9 @@ rule('one writer per candidate retains package-local repairs', small,
   /one writer per candidate/i, 'competing writers per candidate');
 rule('workers cannot publish', small, [/workers/i, /push/i],
   'Workers never push.', /never/i, 'always', /never/i);
-rule('review remains cross-provider and mapped', small,
-  [/cross-provider reviewer/i, /actual author provenance/i],
-  'Select one cross-provider reviewer from actual author provenance.',
+rule('review uses the mapped reviewer from actual provenance', small,
+  [/mapped reviewer/i, /actual author provenance/i],
+  'Select the mapped reviewer from actual author provenance.',
   /select/i, 'skip');
 rule('cross-model review cannot be waived', small, [/cross-model review/i],
   'Never skip cross-model review for a small change.', /never skip/i, 'always skip', /never skip/i);
@@ -44,10 +44,19 @@ rule('the small-path reviewer returns the Scope verdict', small,
   [/reviewer returns/i, /Scope verdict/i],
   'That reviewer returns the Scope verdict.',
   /returns/i, 'omits');
-rule('single-provider or unavailable reviewers hold review', small,
-  [/single-provider presets/i, /unavailable mapped reviewers/i, /review under §6/i],
-  'Single-provider presets or unavailable mapped reviewers hold review under §6.',
-  /hold/i, 'waive');
+rule('only an unavailable mapped reviewer or seat holds review', small,
+  [/only an unavailable mapped reviewer or seat/i, /review under §6/i],
+  'Only an unavailable mapped reviewer or seat holds review under §6.',
+  /holds?/i, 'waives');
+rule('watch keeps its distinct-provider merge term', small,
+  [/watch §5/i, /distinct-provider term/i, /automatic merge/i],
+  'Watch §5 keeps its distinct-provider term for automatic merge.',
+  /keeps/i, 'drops');
+test('small-change path: a single-provider preset alone never holds review', () => {
+  const holds = (text) => requires(text, /single-provider presets?/i, /holds? review/i);
+  expect(holds(small)).toBe(false);
+  expect(holds(`${small} Single-provider presets hold review under §6.`)).toBe(true);
+});
 rule('proof precedes driver publication', small,
   [/driver/i, /author.*evidence/i, /before publication/i],
   'The driver verifies author proof and evidence before publication.',
