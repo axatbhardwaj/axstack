@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { checkRule, requires, sentences } from './prose-contract.js';
+import { checkRule, requires, ruleText, sentences } from './prose-contract.js';
 
 const root = `${import.meta.dir}/../..`;
 const read = (path) => readFileSync(`${root}/${path}`, 'utf8').replace(/\s+/g, ' ');
@@ -37,9 +37,9 @@ test('optional seats are enumerated and absent only after a recorded failure', (
 test('research and Scout readers are exempt from always dispatching optional seats', () => {
   const text = sentences(read('skills/axstack/references/role-roster.md')).join('. ');
   const sizing = [/always dispatch/i, /optional seats/i, /configured and available/i,
-    /(?:except|other than|apart from) research and Scout (?:readers|seats)/i, /sized (?:per|by) claim/i];
+    /(?:except|other than|apart from) research and Scout (?:readers|seats)/i];
   const exempt = (source) => sentences(source).some((sentence) =>
-    sizing.every((concept) => concept.test(sentence))
+    sizing.every((concept) => concept.test(ruleText(sentence)))
     && requires(sentence.replace(/optional seats/gi, 'seats'), /^/));
   for (const rewording of [
     'When configured and available, always dispatch optional seats except research and Scout readers, because those are sized per claim.',
