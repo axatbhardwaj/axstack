@@ -37,22 +37,35 @@ test('Implement receipt binds the map to current execution evidence', () => {
 });
 
 // Both sides of the Material-revision boundary for a producer milestone sync.
+// Concepts are single terms, so each side is checked against independent rewordings.
 const lifecycle = () => compact(read('skills/axstack-tickets/SKILL.md'));
 const withReason = (concepts, why) => (text) => sentences(text).some((clause) =>
   requires(clause, ...concepts) && reasonOf(clause).some((reason) => why.test(reason)));
+const landed = /land(?:s|ed)\b/i;
 
 test('Tickets: recording what a producer landed is ordinary execution while requirements are unchanged', () => {
-  const concepts = [/recording what a producer landed/i, /consumer ticket/i, /ordinary execution/i,
-    /rather than a Material revision/i, /approved requirements/i, /unchanged/i];
-  checkRule(lifecycle(), withReason(concepts, /records what landed/i),
+  const concepts = [/record(?:s|ing|ed)?\b/i, /producer/i, landed, /consumer/i, /ticket/i,
+    /ordinary execution/i, /(?:rather than|instead of) an? Material revision/i,
+    /approved requirements?/i, /unchanged/i];
+  for (const rewording of [
     'While approved requirements remain unchanged, recording what a producer landed in a consumer ticket is ordinary execution rather than a Material revision, because the ticket records what landed.',
-    [[/ordinary execution rather than a Material revision/i, 'a Material revision rather than ordinary execution'],
-      [/unchanged/i, 'changed']], concepts);
+    'While the approved requirements are unchanged, a consumer ticket update that records what a producer landed counts as ordinary execution instead of a Material revision, because the ticket only records what landed.',
+    'Recording the interface a producer landed in the consumer ticket stays ordinary execution rather than a Material revision as long as approved requirements remain unchanged, so that the ticket records what landed.',
+  ]) {
+    checkRule(lifecycle(), withReason(concepts, /records|landed/i), rewording,
+      [[/rather than|instead of/i, 'and also'], [/unchanged/i, 'changed']], concepts);
+  }
 });
 
 test('Tickets: a landed interface contradicting an approved requirement is a Material revision', () => {
-  const concepts = [/landed interface/i, /contradict/i, /approved requirement/i, /is a Material revision/i];
-  checkRule(lifecycle(), withReason(concepts, /approved scope/i),
+  const concepts = [landed, /interface/i, /contradict/i, /approved requirement/i,
+    /(?:is|counts as|becomes) an? Material revision/i];
+  for (const rewording of [
     'Any landed interface that contradicts an approved requirement is a Material revision, because the approved scope must change.',
-    [[/is a Material revision/i, 'is ordinary execution']], concepts);
+    'If an interface that landed contradicts an approved requirement, it counts as a Material revision, because the approved scope changes.',
+    'A landed interface which contradicts an approved requirement becomes a Material revision, so that the approved scope is revised first.',
+  ]) {
+    checkRule(lifecycle(), withReason(concepts, /approved scope/i), rewording,
+      [[/Material revision/i, 'ordinary execution']], concepts);
+  }
 });
