@@ -8,7 +8,7 @@ wallet, local data), route the whole task at intake with `fleet-route.js` plan.
 If the plan stays local for a host-bound task, hold and name the needed host to the user.
 Cross-host `t3_thread_launch` is only that one intake hand-off or one Coordinator
 stream placement, never remote workers, subagents or failure replacements.
-A Coordinator stream placement follows [Stream placement](t3-runtime.md#stream-placement).
+A Coordinator stream placement follows [Stream placement](coordinator-runtime.md#stream-placement).
 Same-clientRequestId lost-reply recovery below
 reconciles that hand-off; it never authorizes another thread.
 Scheduled work, status requests and follow-up work must stay local.

@@ -87,7 +87,7 @@ it never launches one spontaneously. A standing backlog grant names one backlog
 and covers one fresh Stream Driver per spec in it. Each Stream Driver keeps one
 immutable spec. The Coordinator orchestrates Driver rotation, and rotates itself
 only on an explicit user request; see
-[Stream rotation](../skills/axstack/references/t3-runtime.md#stream-rotation).
+[Stream rotation](../skills/axstack/references/coordinator-runtime.md#stream-rotation).
 Tier-1 Stream Drivers bind `claudeAgent` with `claude-opus-5-5` at high or medium.
 Each owns its stream's PR, branch, worktree, watch and run record.
 Tier-2 workers, reviewers and advisers start through `delegate_task`.

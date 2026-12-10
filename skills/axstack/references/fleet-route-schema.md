@@ -105,7 +105,7 @@ ownership, idempotent proceed and lost-launch hold rules in
 
 ### Stream placement
 
-See [Stream placement](t3-runtime.md#stream-placement).
+See [Stream placement](coordinator-runtime.md#stream-placement).
 A stream-placement plan sends `request.role: "driver"` over an ordinary remote
 route, never over `remote-author-coordinator`. Its launch key is
 `stream:<coordinatorThreadId>:<streamKey>:g<N>` or

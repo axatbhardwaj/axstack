@@ -148,7 +148,7 @@ const policySurfaces = [
     'T3 holds automation state for native workflows and schedules.', 'external'],
   ['skills/axstack/references/automations.md', native, [t3, workflows, schedules, state, ownership],
     'T3 holds durable state for native schedules and workflows.', 'external'],
-  ['skills/axstack/references/t3-runtime.md', /T3/i, [/coordination/i, /threads/i, /runs/i],
+  ['skills/axstack/references/coordinator-runtime.md', /T3/i, [/coordination/i, /threads/i, /runs/i],
     'For coordination, T3 owns the threads and runs.', 'Axstack'],
   ['skills/axstack/references/t3-runtime.md', native, [t3, workflows, schedules, state, ownership],
     'For native workflows and schedules, T3 stores automation state.', 'external'],

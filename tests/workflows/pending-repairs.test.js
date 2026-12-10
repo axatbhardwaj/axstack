@@ -97,8 +97,8 @@ const plain = (path) => read(path).replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').repla
 test('repairs: lifecycle routes only Coordinator-orchestrated Driver rotation outside user-requested transfers', () => {
   const lifecycle = read('skills/axstack/references/lifecycle.md');
   expect(lifecycle).toMatch(/only an explicit user request to transfer\s+ownership/i);
-  expect(lifecycle).toContain('(t3-runtime.md#stream-rotation)');
-  expect(read('skills/axstack/references/t3-runtime.md')).toMatch(/^## Stream rotation$/m);
+  expect(lifecycle).toContain('(coordinator-runtime.md#stream-rotation)');
+  expect(read('skills/axstack/references/coordinator-runtime.md')).toMatch(/^## Stream rotation$/m);
   const concepts = [/Coordinator-orchestrated/i, /Stream Driver rotation/i, /follows?/i, /Stream rotation/];
   checkRule(plain('skills/axstack/references/lifecycle.md'), (t) => requires(t, ...concepts),
     'Instead, a Coordinator-orchestrated Stream Driver rotation follows Stream rotation.',
@@ -107,7 +107,7 @@ test('repairs: lifecycle routes only Coordinator-orchestrated Driver rotation ou
 
 // A route item owns the rotation when the Coordinator is the actor of the Driver rotation (active or passive),
 // it links the Stream rotation target, and it carries no weakener or self-managed rotation.
-const LINK = /\(t3-runtime\.md#stream-rotation\)/;
+const LINK = /\(coordinator-runtime\.md#stream-rotation\)/;
 const COORDINATOR_LEADS = [
   /\bCoordinator[- ](?:orchestrated|led|driven|run|managed)\s+(?:Stream\s+)?Driver rotations?\b/i,
   /\b(?:Stream\s+)?Driver rotations?\s+(?:is\s+|are\s+)?(?:orchestrated|led|driven|run|managed|coordinated)\s+by\s+the\s+Coordinator\b/i,
@@ -158,7 +158,7 @@ const ownsRotation = (item) => {
   return LINK.test(item) && authority && !competing && !coordinatorBanned && !HEDGE.test(prose);
 };
 const rotationRoute = (text) => text.split(/\n(?=- )/).some(ownsRotation);
-const ROUTE = '[Stream rotation](t3-runtime.md#stream-rotation)';
+const ROUTE = '[Stream rotation](coordinator-runtime.md#stream-rotation)';
 test('repairs: routing sends Coordinator-orchestrated Driver rotation to Stream rotation', () => {
   const routing = read('skills/axstack/references/routing.md');
   expect(rotationRoute(routing)).toBe(true);
@@ -232,5 +232,5 @@ test('repairs: watch transfers stay user-requested except a Coordinator Driver r
   checkRule(watch, (t) => requires(t, ...rotation),
     'Under a Coordinator, a Stream Driver rotation hands over PR watches only through Stream rotation.',
     [[/only through/i, 'outside']], rotation);
-  expect(read('skills/axstack-watch/SKILL.md')).toContain('(../axstack/references/t3-runtime.md#stream-rotation)');
+  expect(read('skills/axstack-watch/SKILL.md')).toContain('(../axstack/references/coordinator-runtime.md#stream-rotation)');
 });

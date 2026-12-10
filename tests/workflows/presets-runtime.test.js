@@ -23,7 +23,7 @@ test('T5a phase entry points load the T3 boundary and remove the old runtime', (
     expect(loadedReferences(text), path).toContain(target);
     const runtimeLinks = [...text.matchAll(/\]\(([^)]*-runtime\.md)(?:#[^)]*)?\)/g)].map((match) => match[1]);
     // Autopilot also links directly to the shipped PR-watch cadence contract.
-    expect(runtimeLinks.every((link) => link.endsWith('t3-runtime.md')
+    expect(runtimeLinks.every((link) => /(?:t3|coordinator)-runtime\.md$/.test(link)
       || (path === 'skills/axstack/references/autopilot.md'
         && link === '../../axstack-watch/references/watch-runtime.md')), path).toBe(true);
     expect(text, path).not.toMatch(/Readable sidebar/i);

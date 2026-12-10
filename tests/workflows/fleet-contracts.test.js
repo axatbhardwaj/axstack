@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 
-const runtime = () => readFileSync(`${import.meta.dir}/../../skills/axstack/references/t3-runtime.md`, 'utf8');
+// The legacy fleet nonwriter boundary moved from t3-runtime.md to fleet-legacy.md.
+const runtime = () => readFileSync(`${import.meta.dir}/../../skills/axstack/references/fleet-legacy.md`, 'utf8');
 // Evaluate each safety rule in its own paragraph, including its prohibition.
 const rules = [
   ['native destination', /native (?:forwarded|destination) (?:APIs|reads)/i, /before dispatch/i, /must capture|shall collect/i,
