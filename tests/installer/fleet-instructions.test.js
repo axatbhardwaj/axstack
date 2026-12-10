@@ -8,7 +8,7 @@ import { intakeFixture, NOW } from '../workflows/fleet-route-intake-fixture.js';
 import { makeTempRoot, runCli } from './helpers.js';
 
 const routingRules = [
-  [/\bonly when\b/i, /\b(?:read|load|consult|follow)\b/i, /fleet-dispatch\.md/, /fleet-route-schema\.md/, /named another host/i,
+  [/\bonly (?:when|if)\b/i, /\b(?:read|load|consult|follow)\b/i, /fleet-dispatch\.md/, /fleet-route-schema\.md/, /named another host/i,
     /fleet-routing\.json/, /intakeRouting: true/, /only another fleet host has/i],
   [/bind/i, /explicit/i, /environmentId/, /projectId/, /provider/, /model/, /options/, /runtimeMode/,
     /current destination observations/i],
