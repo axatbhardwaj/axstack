@@ -18,11 +18,12 @@ const rules = [
     [[/before/i, 'after'], [/runs?|executes?/i, 'skips'], [trusted, 'the target checkout'],
       [/(?:each|every) worktree/i, 'one run']],
     [/first commit/i, trusted, envFlag, /--repo/i]],
-  ['one exit 0 covers later commits in that worktree',
-    (text) => requires(text, /exit 0/i, /covers?|serves?/i, /later commits/i, /(?:that|the same) worktree/i),
-    'A single exit 0 serves all later commits in the same worktree.',
-    [[/later commits/i, 'the first commit only'], [/covers?|serves?/i, 'is ignored for']],
-    [/exit 0/i, /later commits/i]],
+  ['one exit 0 covers later commits only while hook setup is unchanged',
+    (text) => requires(text, /exit 0/i, /covers?|serves?/i, /later commits/i, /(?:that|the same) worktree/i,
+      /while/i, /hook setup/i, /\bunchanged\b/i),
+    'A single exit 0 serves all later commits in the same worktree while the hook setup stays unchanged.',
+    [[/later commits/i, 'the first commit only'], [/covers?|serves?/i, 'is ignored for'], [/\bunchanged\b/i, 'changed']],
+    [/exit 0/i, /later commits/i, /\bunchanged\b/i]],
   ['nonzero exits hold the commit and cite JSON',
     (text) => requires(text, nonzero, /hooks-check/i, /hold|stop/i, /commit/i, /AXSTACK-QUESTION/, /JSON/),
     'If a non-zero exit comes from hooks-check, stop the commit and return AXSTACK-QUESTION citing the JSON.',
@@ -68,4 +69,13 @@ test('implement commit review: file structure and responsibilities before each c
   const accepts = (text) => sentences(text).some((clause) => requires(clause, ...concepts) && reasonOf(clause).length > 0);
   checkRule(section, accepts, 'Before every commit review responsibilities and file structure, so that each file keeps one job.',
     [[/review/i, 'skip'], [/before/i, 'after']], concepts);
+});
+
+test('implement hooks check: a hook-relevant change requires a rerun, with a reason', () => {
+  const concepts = [/\brerun\b/i, /hooks-check/i, /next commit/i, /hook file/i, /executable mode/i,
+    /core\.hooksPath/, /revision/i];
+  const accepts = (text) => sentences(text).some((clause) => requires(clause, ...concepts) && reasonOf(clause).length > 0);
+  checkRule(section, accepts,
+    'Before the next commit rerun hooks-check whenever a hook file, the executable mode of a hook, core.hooksPath or a revision touching hooks changes, because such a change can turn a hook off silently.',
+    [[/\brerun\b/i, 'skip'], [/next commit/i, 'release']], concepts);
 });
