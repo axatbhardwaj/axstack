@@ -23,8 +23,12 @@ so that review starts from backed receipts. Batch it or overlap it with independ
 Record the readback at the local candidate head and base.
 Missing or mismatched evidence holds publication and returns to the
 responsible package or integration author in that author's existing session
-and worktree. The [Scope verdict](diligence.md#scope-verdict) follows publication at the
-confirmed remote head and pinned base; driver readback never supplies `Scope: PASS`.
+and worktree, because that author owns the evidence.
+For an implementation candidate the [Scope verdict](diligence.md#scope-verdict) follows publication at the
+confirmed remote head and pinned base, so that it binds the published head.
+An adopted-PR repair gets it before publication under
+[Repair and publication](../../axstack-watch/references/repair-publication.md).
+Driver readback never supplies `Scope: PASS`.
 
 Follow [PR chains](pr-chain.md) for recorded membership and base-bound evidence.
 For ordinary PRs, use `git push origin HEAD:refs/heads/<owned branch>` and
