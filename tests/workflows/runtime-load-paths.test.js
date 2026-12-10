@@ -203,13 +203,24 @@ test('intake routing is followed only for an intake hand-off', () => {
   ], [[/for an intake hand-off/i, 'at every intake']], rule);
 });
 
+// Rule text only: a gate is "only when" or "only if" as in intake-gate.js, and a
+// hand-off, cross-host launch or intake launch exists only after the gate routed
+// the task. A reason never gates a read.
+const gated = /\bonly (?:when|if)\b|\bhand-off\b|\bcross-host\b|\bintake launch\b/i;
+const unconditionalReads = (text) => clauses(text).map(stripReason)
+  .map((rule) => rule.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1 $2'))
+  .filter((rule) => /\bintake\b/i.test(rule) && /\b(?:read|follow|use)\b/i.test(rule)
+    && /fleet-dispatch|fleet-route/i.test(rule) && !gated.test(rule));
+
 test('an ordinary local driver has no unconditional intake read of the fleet references', () => {
-  // A hand-off, cross-host launch or intake launch exists only after the gate routed the task.
-  const gated = /\b(?:only when|unless|hand-off|cross-host|intake launch)\b/i;
-  const unconditional = (sentence) => /\bintake\b/i.test(sentence) && /\b(?:read|follow|use)\b/i.test(sentence)
-    && /fleet-dispatch|fleet-route/i.test(sentence) && !gated.test(sentence);
-  for (const text of [renderInstructionBlock(), runtimeText()]) {
-    const flat = text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1 $2').replace(/\s+/g, ' ');
-    expect(flat.split(/[.!?;]\s+/).filter(unconditional)).toEqual([]);
-  }
+  for (const text of [renderInstructionBlock(), runtimeText()]) expect(unconditionalReads(text)).toEqual([]);
+});
+
+test('the runtime gate may say only if and stays conditional', () => {
+  const text = runtimeText().replace(/\s+/g, ' ');
+  const varied = text.replace(/decision only when\b/, 'decision only if');
+  expect(varied).not.toBe(text);
+  expect(unconditionalReads(varied)).toEqual([]);
+  expect(ruleWith([/stay on this host/i, verb, /fleet dispatch/i, /\bonly (?:when|if)\b/i], exactIntakeCases)(varied)).toBe(true);
+  expect(unconditionalReads(varied.replace(/decision only if\b/, 'decision unless'))).not.toEqual([]);
 });
