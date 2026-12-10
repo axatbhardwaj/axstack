@@ -3,8 +3,8 @@ import { readFileSync } from 'node:fs';
 import { checkRule, prohibits, requires } from './prose-contract.js';
 
 const contracts = () => readFileSync(`${import.meta.dir}/../../skills/axstack/references/advised-holds.md`, 'utf8')
-  .split('### Parked user-reply holds')[1]?.split('## Serious risk')[0]
-  .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/\s+/g, ' ') ?? '';
+  .split('### Parked user-reply holds')[1]
+  ?.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/\s+/g, ' ') ?? '';
 
 // The public instruction boundary is the hold procedure, not live T3 behavior.
 // Each case removes the real rule, reverses its direction and substitutes a
