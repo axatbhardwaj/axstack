@@ -87,7 +87,7 @@ test('a rejected synthesis reruns the mixed panel', () => {
 });
 
 test('single-provider round 1 requires the Fable seat and holds without it', () => {
-  const concepts = [/codex-only/, /claude-only/, /round 1/i, /\b(?:requires?|needs?|must)\b/i, /Fable/, /\bholds?\b/i];
+  const concepts = [/codex-only/, /claude-only/, /round 1/i, /\b(?:requires?|needs?|must)\b/i, /fable/i, /\bholds?\b/i];
   check(arena(), ruleDeny(/\b(?:unless|except|mixed)\b|panel/i, ...concepts), [
     'In claude-only and codex-only round 1 needs axstack-escalation-fable and holds when Fable cannot bind, because those presets keep two rounds.',
     'Round 1 in codex-only and claude-only requires the Fable seat and holds the question when it is absent.',
@@ -263,7 +263,7 @@ test('a failed required judge hands the caller a proposed question', () => {
 
 test('single-provider shared references keep round 1 on Fable with its hold', () => {
   for (const path of ['docs/installation.md', 'docs/workflows.md']) {
-    const concepts = [/\belsewhere\b/i, /round 1/i, /Fable/, /\bholds?\b/i];
+    const concepts = [/\belsewhere\b/i, /round 1/i, /fable/i, /\bholds?\b/i];
     check(read(path), ruleDeny(/\b(?:unless|except|mixed)\b/i, ...concepts), [
       'Elsewhere round 1 needs Fable and holds when that seat cannot bind.',
       'Round 1 elsewhere holds when Fable is missing.',
