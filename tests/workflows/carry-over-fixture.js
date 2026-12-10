@@ -16,11 +16,12 @@ export function git(repo, ...args) {
   return { code: result.exitCode, out: result.stdout.toString().trim(), err: result.stderr.toString() };
 }
 
-// Output as Git wrote it: NUL-framed results keep leading and trailing spaces.
+// Output as Git wrote it: NUL-framed results keep leading and trailing spaces, and
+// latin1 maps each byte to one character, so any non-NUL pathname byte survives.
 export function raw(repo, ...args) {
   const result = Bun.spawnSync(['git', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: repo });
   if (result.exitCode) throw Error(result.stderr.toString());
-  return result.stdout.toString();
+  return result.stdout.toString('latin1');
 }
 
 export function ok(repo, ...args) {
