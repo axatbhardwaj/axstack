@@ -38,7 +38,7 @@ Engineering authors and code reviewers cannot acquire this artifact authority.
   Mixed adds `axstack-advisor-neon` (Neon high adviser), `axstack-arena-candidate-opus` (Opus high, required), `axstack-arena-candidate-neon`
   (Neon high) and the report-only Spec planner `axstack-planner-opus` (Opus high).
   `axstack-escalation-fable` judges round 1 and `axstack-arena-judge-neon`/`axstack-arena-judge-astra` round 2,
-  or all three one panel in mixed.
+  or all three one panel in mixed, so that mixed gets three independent readings.
   Fable escalation starts at high effort in mixed/claude-only.
   High-stakes/trigger: fresh [contract](contracts.md) session.
   `axstack-auditor` audits; `axstack-checker` reports discrepancies.
