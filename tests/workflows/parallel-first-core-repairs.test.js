@@ -9,8 +9,6 @@ const continuation = [/existing session/i, /worktree/i];
 const routes = [
   ['candidate-publication.md', 'publication evidence mismatch', [/missing or mismatched evidence/i, /holds publication/i, /returns/i],
     'Missing or mismatched evidence holds publication and returns to the responsible package or integration author in its existing session and worktree.'],
-  ['candidate-publication.md', 'prepublication diligence findings', [/resolve/i, /FINDINGS/i, /before publishing/i],
-    'Resolve FINDINGS with the responsible package or integration author in its existing session and worktree before publishing.'],
   ['diligence.md', 'combined findings same round', [/Scope: FINDINGS/i, /returns/i, /same round/i, /blocks merge.ready/i],
     'Scope: FINDINGS returns to the responsible package or integration author in the same round and existing session and worktree and blocks merge-ready.'],
   ['workspace-hygiene.md', 'retained author repair resources', [/repairs return/i],

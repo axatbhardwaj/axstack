@@ -194,8 +194,8 @@ test('B8 authored rubric, diligence and review authority retain their contracts'
   positive(severity, [/medium/i, /high/i, /block/i, /APPROVE/i],
     'Medium and high findings block APPROVE.', /block/i, 'allow');
   negative(severity, /nobody can/i, [/lower a rating/i], 'Nobody can lower a rating.', 'Everybody can');
-  positive(source, [/In authored PR review rounds/i, /dispatch/i, /axstack-diligence/i, /independently/i, /same exact revision and base/i],
-    'In authored PR review rounds dispatch axstack-diligence independently on the same exact revision and base.',
+  positive(source, [/release PR or risk PR/i, /dispatch/i, /axstack-diligence/i, /independently/i, /same exact revision and base/i],
+    'For a release PR or risk PR dispatch axstack-diligence independently on the same exact revision and base.',
     /dispatch/i, 'skip');
   positive(source, [/authored reviewer/i, /checks/i, /Revert/i, /diff/i],
     'The authored reviewer checks the Revert line against the diff.', /checks/i, 'ignores');

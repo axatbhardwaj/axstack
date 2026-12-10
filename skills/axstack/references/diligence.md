@@ -3,46 +3,45 @@
 Never dispatch diligence for peer review. Its code/design-only blocking bar
 and bounded follow-ups are defined in [Peer mode](../../axstack-review/SKILL.md#peer-mode-colleague-pr).
 
-## Applicable diligence gate
+## Scope verdict
 
-Use combined review only for a snapshotted small-change intent, one PR and a
-non-risk-path classification. The driver decides eligibility for combined review.
-The combined reviewer rechecks eligibility against the diff and review-depth risk.
-A same-provider reviewer under single-provider presets makes combined review
-ineligible; use separate diligence while retaining the configured review route.
-The combined reviewer uses a provider that differs
-from every author and repair provider. Keep the authored mode's mapped reviewer,
-non-author/non-owner session independence and checkout rules.
-Review-depth risk includes the [merge-risk list](../../axstack-watch/references/readiness.md),
-changes to merge, dispatch or authority rules, and anything the driver or
-reviewer marks as a security, data-loss or major-design concern.
-These additions affect review depth only; they leave merge authority unchanged.
-Separate diligence is required for substantial work, spec checkpoints, risk
-paths and release reconciliation. Unknown eligibility holds the combined route;
-use separate diligence pending classification.
+Every authored PR review returns `Scope: PASS|FINDINGS|UNKNOWN` in its receipt
+at the same head and base as its verdict, because the reviewer already holds the diff and the intent.
+The Scope verdict performs every PR check under [shared checks](#separate-diligence-and-shared-checks):
+each changed line against the accepted intent and exclusions in both directions,
+the PR body, commits and author receipt against the diff, author evidence and
+red/green logs, and the full-suite failure rules, so that folding the dispatch keeps its coverage.
+It applies the finding rubric below and reports observed evidence, findings and
+limitations; the fold replaces a dispatch, not diligence coverage.
+Keep the authored mode's mapped reviewer, non-author/non-owner session independence and checkout rules.
 
-The combined reviewer performs every applicable diligence check: scope against
-intent for dropped, added or softened obligations, author evidence and red/green
-logs, and PR body and commits against the diff for claims, counts, SHAs and paths.
-Apply all checks and the finding rubric below, including evidence-integrity and
-full-suite failure handling; this replaces a dispatch, not diligence coverage.
-The combined reviewer returns `Scope: PASS|FINDINGS|UNKNOWN` bound to the exact
-head and base, with observed evidence, findings and limitations in the authored
-review receipt. The same reviewer returns the authored verdict and Scope status.
-`APPROVE` plus `Scope: PASS` satisfies the applicable diligence gate only for
-eligible work; otherwise require separate diligence `PASS` with authored approval.
+The driver classifies each PR before review and the reviewer rechecks the risk
+class against the diff, so that a missed risk path still gets a second reading.
+A risk PR touches the [merge-risk list](../../axstack-watch/references/readiness.md),
+changes merge, dispatch or authority rules, or carries a driver or reviewer flag
+for a security, data-loss or major-design concern, because those changes can break merges or data.
+An unknown risk classification counts as risk, because a guess must fail safe.
+Risk classification sets review depth only and leaves merge authority unchanged.
+
+For an ordinary PR, Scope evidence is `APPROVE` with `Scope: PASS` at the same
+head and base, because that reviewer already performed every PR check.
+A release PR or a risk PR requires both `APPROVE` with `Scope: PASS` and a
+separate `axstack-diligence` `PASS` at the same head and base, because an independent second reading earns its cost there.
 `Scope: FINDINGS` returns to the responsible package or integration author in
 the same round and that author's existing session and worktree, and blocks
 merge-ready. `Scope: UNKNOWN` holds merge-ready with the reason recorded for
 driver disposition; a disposition never converts unknown evidence into a pass.
-Every head or base change invalidates the combined receipt and requires fresh
-review and Scope evidence, including unchanged-head base retargets.
-A missing or stale Scope receipt never satisfies this gate.
+A missing or stale Scope receipt never counts as Scope evidence.
+Every head or base change invalidates the Scope receipt and requires fresh
+review and Scope evidence, including unchanged-head base retargets, because the
+verdict read one exact head and base.
 
 ## Separate diligence and shared checks
 
+Dispatch `axstack-diligence` only for a release PR, a risk PR or the outside-PR
+checks below, because an ordinary PR gets these checks in its Scope verdict.
 Read the [T3 runtime boundary](t3-runtime.md) before dispatch.
-Dispatch `axstack-diligence` with async `delegate_task` in the driver worktree,
+Dispatch it with async `delegate_task` in the driver worktree,
 using a pinned brief and private evidence paths. Explicit non-repository
 research/article diligence uses [Local artifacts](local-artifacts.md) with
 local shared isolation and independently reopened sources, without a fake Git repo.
@@ -73,10 +72,7 @@ before user approval: flag anything dropped, added, or softened. For a draft spe
 check readability alongside completeness using the
 [shared format](../../axstack-spec/references/format.md#readability-review).
 For tickets,
-map every spec acceptance item to a capability's acceptance. Before candidate
-publication, check every package and integration receipt against its evidence
-folder: red/green logs exist, and counts, SHAs, and paths match. This coverage
-can be batched or overlap independent work; it requires no extra session per package.
+map every spec acceptance item to a capability's acceptance.
 For release preparation, compare the release PR body with the merged PRs.
 
 Retain the full output of every full-suite run as a named log in the dispatch's

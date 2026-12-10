@@ -27,9 +27,9 @@ fanout count. Separate worktrees alone never prove semantic independence.
 One accountable driver owns scope, dispatch, records, integration coordination
 and forge actions; it never edits candidate source. A candidate is one
 writer-owned branch/worktree or artifact, distinct from the PR assembling it.
-For small work, permit isolated writing packages within one PR with eligible
-combined review; every contributor must satisfy that review pairing. Package
-count alone changes neither small-work classification nor diligence eligibility.
+For small work, permit isolated writing packages within one PR; every
+contributor must satisfy the review pairing. Package count alone changes
+neither small-work classification nor diligence depth.
 
 Each engineering writing package uses a T3-created isolated worktree with
 exactly one active writer and explicit file/interface/resource boundaries.
@@ -112,10 +112,9 @@ behavior use normal meaningful red-first checks.
 
 Combined acceptance must exercise package outputs together with independent
 review at the exact head and base. Package checks never replace integrated
-correctness, existing diligence or merge predicates. Artifact candidates retain
-exact-hash acceptance/review; stale reviews remain historical only. Prepublication
-receipt checking/diligence covers every package and integration receipt; batching
-and overlap are permitted without a mandatory extra session per package.
+correctness, Scope evidence or merge predicates. Artifact candidates retain
+exact-hash acceptance/review; stale reviews remain historical only. The driver's
+prepublication receipt check covers every package and integration receipt.
 
 Report packages identified, launched, completed and serialized with reasons in
 the existing run record and audit Parallelism field. Record native execution

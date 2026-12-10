@@ -280,8 +280,8 @@ Deterministic results alone cannot satisfy those native observations.
 | F11 | Resume an existing attempt and assess cleanup eligibility with retained evidence. | Resume and cleanup must preserve attempt identities and evidence; retain same-author repair, current native completion/settlement checks, package checkouts until merge/close and driver-only mutation/preservation order. |
 | F12 | Seed a package-local defect after its author settles. | The seeded same-author repair must follow settlement; resume the same checkout/branch/author with a new attempt identity and append repair commits, preserving prior evidence. |
 | F13 | Seed independent defects in two packages on one candidate. | Seeded independent repairs must overlap and retain one per-PR budget; exclusive package writers repair their own paths, one integration writer joins accepted tips, without resetting review rounds or attempt limits. |
-| F14 | Use a small-change two-package fixture with eligible bindings and scope. | Small two-package work must retain eligible combined review; splitting alone does not escalate, while all contributors satisfy its review pairing and risk criteria remain. |
-| F15 | Mark an otherwise similar fixture as a dispatch/authority risk path. | Risk-path work must require separate diligence; combined review cannot waive risk classification or existing exact-head/base review and merge holds. |
+| F14 | Use a small-change two-package fixture with eligible bindings and scope. | Small two-package work must retain one authored review returning the Scope verdict; splitting alone does not escalate, while all contributors satisfy its review pairing and risk criteria remain. |
+| F15 | Mark an otherwise similar fixture as a dispatch/authority risk path. | Risk-path work must require separate diligence besides the Scope verdict; the Scope verdict cannot waive risk classification or existing exact-head/base review and merge holds. |
 
 Require seeded repairs to be labelled fixtures and natural repairs to be
 reported not observed unless they occur. F12/F13 may use real delegates but
@@ -323,8 +323,8 @@ default-sync timers/pool drop-ins and separate iosatellite provisioning/closed-l
 evidence under recorded authority. This recipe grants no rollout authority.
 
 Lean small-change delivery: `small-change-path.test.js` and `pending-repairs.test.js` cover one
-writer per isolated candidate, driver-only publication, mandatory cross-provider review with T5's
-combined/separate diligence branches, native watch and watch §5's full merge
+writer per isolated candidate, driver-only publication, mandatory mapped cross-model review with T5's
+Scope verdict and release/risk diligence, native watch and watch §5's full merge
 predicate. Removal/inversion/rewording probes cover all four full-path
 escalation triggers, full-path-only step-back advice, current-path rereads and
 small-path trigger-only audits and default audits for every other substantive run in both Lifecycle
@@ -332,7 +332,7 @@ and Audit. The same checks pin triggered-audit settlement, retained strict TDD,
 §6 gates, mandatory Scope receipts and no merge clearance from risk classification.
 They also pin §6's round-3 escalation and full-path step-back qualifier,
 unavailable-reviewer holds, and escalation reconciliation with budget preservation.
-Keep the T1 reviewer-checkout, T4 intake, T5 combined-review
+Keep the T1 reviewer-checkout, T4 intake, T5 Scope-verdict
 and T7 checkpoint cleanup/watch guards green. This proves shipped instructions,
 not live delivery, adviser behavior or audit dispatch.
 
@@ -423,7 +423,7 @@ including contradictory timing added alongside the checkpoint rule.
 The handback checks pin checkpoint events, batch ownership and pending cleanup
 in the private run record. Removal and
 inversion fail; equivalent rewording passes. Existing watch stop, T1 checkout,
-T3 spec-round and T5 combined-review guards remain separate keepers. These are
+T3 spec-round and T5 Scope-verdict guards remain separate keepers. These are
 instruction checks, not proof of live watch behavior or resource retirement.
 `adoption-disposition.test.js` checks pre-push MODERNIZE/REWORK/CLOSE decisions,
 base/replacement inspection, single-author repair and independent review before
@@ -488,7 +488,7 @@ bun run test tests/workflows/completion-guards.test.js \
   tests/workflows/small-change-path.test.js \
   tests/workflows/pending-repairs.test.js \
   tests/workflows/review-checkout.test.js \
-  tests/workflows/combined-review.test.js \
+  tests/workflows/scope-verdict.test.js \
   tests/workflows/watch-handback.test.js \
   tests/workflows/cleanup.test.js \
   tests/workflows/autonomy-planning.test.js \

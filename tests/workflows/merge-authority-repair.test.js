@@ -43,8 +43,8 @@ test('readiness never persists across repair while approval carryover remains bo
   expect(text).not.toMatch(/merge-ready statement persists through repairs/i);
   expect(text).toMatch(/approval carries over only[^.]*unchanged[^.]*both heads[^.]*forge still counts/i);
   checkRule(text, (source) => requires(source,
-    /fresh authored review/i, /applicable diligence evidence/i, /CI/i, /every new head/i),
-  'Require fresh authored review, applicable diligence evidence and CI on every new head.',
+    /fresh authored review/i, /Scope evidence/i, /CI/i, /every new head/i),
+  'Require fresh authored review, Scope evidence and CI on every new head.',
   [[/fresh authored review/i, 'historical authored review']]);
 });
 

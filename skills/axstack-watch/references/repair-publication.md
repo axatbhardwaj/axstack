@@ -25,6 +25,8 @@ the exact new revision and base, code/replies, all six angles, applicable accept
 affected boundaries and exact reply identities with no unresolved material finding or urgent hold.
 The authored review rule in `axstack-review` requires exactly one complete
 eligible non-author/non-owner reviewer.
+That receipt holds the Scope verdict for the exact local revision and pinned base,
+so that publication carries a reviewed scope.
 Record a serious-risk hold in both the run record and a durable GitHub or user-owned
 conversation, preserving candidate/exact context;
 raise the hold in the T3 driver thread and end the turn waiting on the decision.
@@ -46,6 +48,8 @@ for the adopted PR only, preserving unrelated entries. Follow
 evidence; legacy native stacks use `gh stack`.
 Bind every publication operation to the exact reviewed revision, then verify the
 submission receipt and remote state.
+After publication the driver reads back that the remote head and base equal the
+reviewed pair, because the Scope verdict binds that pair.
 Unknown or ambiguous publication stays blocked; retry only after lookup of
 remote IDs, bodies and actor proves absence.
 Publication ends with either a receipt proving reviewed revision and exact replies

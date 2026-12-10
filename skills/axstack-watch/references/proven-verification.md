@@ -5,10 +5,7 @@ Proven verification is required for every own PR. Use the authored receipt:
 - Verification requires `Verdict: APPROVE`, `Coverage: COMPLETE`, and
   `Escalate to user: no`.
 - Verification requires a `Safety fact` about the change that is not `unproven`.
-- For eligible small non-risk-path work, `APPROVE` and `Scope: PASS` from the
-  same cross-provider reviewer at the exact head and base satisfy verification's
-  diligence gate. Otherwise verification requires separate diligence `PASS`
-  at the exact head and base. Follow the [applicable diligence gate](../../axstack/references/diligence.md#applicable-diligence-gate).
+- Verification requires Scope evidence at the exact head and base. Follow the [Scope verdict](../../axstack/references/diligence.md#scope-verdict).
 - Verification requires `Final-head check: <check-run receipt path + identity + cited fields: #/argv -> #/logPath, #/exitCode>`
   for a check the reviewer ran at the final head, with receipt and log in the run's evidence folder.
   Follow [Capture receipts](../../axstack/references/capture-receipts.md) for identity and compare `#/requested/head` and `#/requested/base` with candidate head/base.
@@ -42,7 +39,7 @@ reissuing only if a decision is still needed.
 The user's reply in the driver thread or on the forge clears only that
 verification cause. Record `user-accepted unproven: <item>`, never as a pass.
 Treat the accepted item as settled for this head and base and merge when every
-other gate and hold permits it. A reply never waives `APPROVE`, the applicable diligence gate
+other gate and hold permits it. A reply never waives `APPROVE`, Scope evidence
 or green CI. A new head or base voids the acceptance.
 Settle an `Escalate to user` for the user-accepted verification cause at its
 accepted head and base while other escalation holds still apply.

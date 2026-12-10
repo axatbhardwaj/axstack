@@ -49,12 +49,12 @@ test('diligence contract checks intent, claims, metadata and evidence without ed
   expect(rule).toMatch(/never (?:authors|edits)/);
 });
 
-test('full-path authored review keeps independent exact-revision diligence', () => {
+test('release and risk PR review keeps independent exact-revision diligence', () => {
   const review = compact('skills/axstack-review/SKILL.md').replace(/`/g, '');
-  checkRule(review, (text) => requires(text, /otherwise/i, /authored PR review rounds/i,
-    /dispatch axstack-diligence/i, /independently alongside/i, /configured reviewer/i,
+  checkRule(review, (text) => requires(text, /release PR or risk PR/i,
+    /dispatch axstack-diligence/i, /independently alongside/i, /reviewer/i,
     /same exact revision and base/i),
-  'Otherwise, in authored PR review rounds, dispatch axstack-diligence independently alongside the configured reviewer on the same exact revision and base.',
+  'For a release PR or risk PR, also dispatch axstack-diligence independently alongside the reviewer on the same exact revision and base.',
   [[/independently alongside/i, 'instead of']]);
 });
 
@@ -62,7 +62,6 @@ for (const [phase, path, rule] of [
   ['research', 'skills/axstack-research/SKILL.md', /Before the driver folds verified claims.*axstack-diligence.*reopen cited sources.*answer-changing claims/],
   ['spec', 'skills/axstack-spec/SKILL.md', /Before user approval.*axstack-diligence.*draft against.*Align decisions/],
   ['tickets', 'skills/axstack-tickets/SKILL.md', /axstack-diligence.*every spec acceptance item.*capability's acceptance/],
-  ['publication', 'skills/axstack/references/candidate-publication.md', /Before publication.*axstack-diligence.*author receipt.*evidence folder.*red\/green.*counts.*SHAs.*paths/],
   ['release', 'skills/axstack/references/candidate-publication.md', /release PR.*axstack-diligence.*release PR body.*merged PRs.*before publication/],
 ]) {
   test(`${phase} runs diligence at its decision boundary`, () => {

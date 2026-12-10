@@ -61,21 +61,21 @@ This path keeps §§2-5's ownership, isolation, strict TDD and verification
 requirements and §6's publication, review, repair, native watch and merge gates;
 it omits full-path step-back advice until escalation.
 
-1. Allow isolated package writers for small work with eligible combined review.
+1. Allow isolated package writers for small work.
    Package count alone changes neither scope classification nor diligence depth;
-   all contributors must satisfy that review pairing. Keep one writer per candidate
+   all contributors must satisfy the review pairing. Keep one writer per candidate
    and return package-local repairs to its author.
    Workers never push. The driver verifies author proof and evidence before
    publication, publishes the exact candidate under candidate-publication and
    confirms remote readback.
-2. Select one cross-provider reviewer from actual author provenance.
-   Never skip cross-model review for a small change. For eligible work use the
-   combined reviewer under the
-   [applicable diligence gate](../axstack/references/diligence.md#applicable-diligence-gate).
-   Otherwise require separate diligence, including unknown eligibility.
-   The same gate's exact head/base receipts, `Scope: FINDINGS` repair and
-   `Scope: UNKNOWN` hold remain mandatory. Single-provider presets or unavailable
-   mapped reviewers hold review under §6; separate diligence cannot replace it.
+2. Select the mapped reviewer from actual author provenance under
+   [authored review](../axstack-review/references/review-candidate.md), so that
+   single-provider presets use their configured second model.
+   Never skip cross-model review for a small change. The reviewer returns the
+   [Scope verdict](../axstack/references/diligence.md#scope-verdict). Only an
+   unavailable mapped reviewer or seat holds review under §6, because the mapping
+   names the reviewer; separate diligence cannot replace it.
+   Watch §5 keeps its distinct-provider term for automatic merge.
 3. After publication and remote readback, arm or join the native watch under §6.
    The owning watch merges only under [watch §5](../axstack-watch/SKILL.md#5-state-readiness-precisely)
    and its full predicate. Keep checkpoint cleanup and Close-out under §6.
@@ -314,9 +314,8 @@ rewrites supersede affected identities and ancestry evidence. The integration
 receipt adds package-tip ancestry, dependency identities, merge order/commits,
 integration-owned edits/conflict resolutions and final head/base. Publication
 metadata belongs only to the final candidate; package receipts invent no PRs.
-Prepublication receipt checking/diligence covers every package and integration
-receipt and may be batched or overlap other work, without a mandatory extra
-session per package. Partial checks remain provisional until all required inputs
+The driver's [prepublication receipt check](../axstack/references/candidate-publication.md)
+covers every package and integration receipt. Partial checks remain provisional until all required inputs
 and combined acceptance pass.
 
 After the last change, pin the exact candidate revision and return this compact
@@ -382,10 +381,8 @@ For each PR:
    re-evaluate. Timeout, error, or missing wait capability records `held` at
    that revision with reason and resume condition; it never triggers author
    repair. Keep CI-pending state in the T3 driver thread.
-   Follow the [applicable diligence gate](../axstack/references/diligence.md#applicable-diligence-gate):
-   eligible small non-risk-path work uses the same cross-provider reviewer's
-   `APPROVE` plus `Scope: PASS`; all other work keeps separate diligence `PASS`.
-   `APPROVE` with only non-blocking findings plus applicable diligence evidence
+   Follow the [Scope verdict](../axstack/references/diligence.md#scope-verdict).
+   `APPROVE` with only non-blocking findings plus Scope evidence
    can be `merge-ready` when the full predicate passes. The driver records the
    non-blocking notes and does not elect a repair; only the user can ask for
    polish.
@@ -400,19 +397,19 @@ For each PR:
    A changed parent immediately invalidates affected child readiness; refresh the
    next ready children as needed under PR chains before step 1.
    Follow [Advised holds](../axstack/references/advised-holds.md) for eligible `held` causes.
-   Merge-ready also requires current applicable diligence evidence at the exact
-   head and base. Diligence `FINDINGS` or combined `Scope: FINDINGS` return to
+   Merge-ready also requires current Scope evidence at the exact
+   head and base. `Scope: FINDINGS` and diligence `FINDINGS` return to
    the same package/integration repair route within the review round.
-   Diligence `UNKNOWN` or combined `Scope: UNKNOWN` records the PR as `held`
+   `Scope: UNKNOWN` or diligence `UNKNOWN` records the PR as `held`
    with the reason in the run record and blocks merge-ready pending the driver's
    recorded disposition; the disposition never substitutes for `PASS` evidence.
-   Any head or base change requires fresh review and applicable diligence
+   Any head or base change requires fresh review and Scope
    evidence, including base-only retargets.
    Before merge-ready, treat a run-record `Learning` that contradicts a shipped
    rule as a finding on the owning PR and hold merge-ready until the contradiction is resolved.
    An unrelated run-record `Learning` leaves merge-ready eligibility unchanged.
-   A round with reviewer `REQUEST_CHANGES` and/or diligence `FINDINGS` (including
-   combined `Scope: FINDINGS`) increments `repairs` once and counts once toward
+   A round with reviewer `REQUEST_CHANGES`, `Scope: FINDINGS` and/or diligence
+   `FINDINGS` increments `repairs` once and counts once toward
    the round-3 step-back.
    Failed checks and post-readiness feedback increment `repairs` but never count
    as failing review rounds.

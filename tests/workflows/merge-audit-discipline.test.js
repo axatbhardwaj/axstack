@@ -7,8 +7,8 @@ import { checkRule, prohibits, requires } from './prose-contract.js';
 // publication and strict-TDD tests remain the unchanged holdouts.
 for (const [path, name, concepts, wording, inversion, negative] of [
   ['skills/axstack-watch/SKILL.md', 'head or base change refreshes all evidence',
-    [/every head or base change/i, /refresh/i, /authored review/i, /diligence/i, /CI/i, /current head and base/i],
-    'Every head or base change requires refreshed authored review, diligence and CI evidence at the current head and base.', [/every head or base change/i, 'only a code change']],
+    [/every head or base change/i, /refresh/i, /authored review/i, /Scope evidence/i, /CI/i, /current head and base/i],
+    'Every head or base change requires refreshed authored review, Scope evidence and CI at the current head and base.', [/every head or base change/i, 'only a code change']],
   ['skills/axstack-watch/SKILL.md', 'immutable executing scripts',
     [/edit/i, /running script/i, /freeze/i, /exact script bytes/i, /until exit/i],
     'Never edit a running script, freeze its exact script bytes until exit.', [/never edit/i, 'always edit'], /never edit/i],
