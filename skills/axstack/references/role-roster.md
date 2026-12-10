@@ -121,10 +121,12 @@ The driver adds a second reader when a claim would change the answer and the
 first reader's evidence is thin, contested or a not-found, because a second
 reading pays off on a doubtful claim.
 The driver records which seats ran and why, so that the audit can check the sizing.
+A second or third reader gets the same bounded brief without cross-reading, so that
+one reading cannot anchor another.
 Where the preset binds a second seat for the class or facet, the second reader is
 that seat (in `mixed` the class's Codex seat from another model family, in
 `codex-only` a same-family seat recorded as same-family), because the preset names it.
-Where `mixed` binds a Neon seat for the class or facet, the driver adds it as a
+Where `mixed` binds a Neon seat for the class or facet, the driver may add it as a
 third reader on the same condition, never by default, because a third reading
 rarely changes a claim.
 Where the preset leaves the second seat unbound (every class in `claude-only`,
