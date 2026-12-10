@@ -323,7 +323,7 @@ default-sync timers/pool drop-ins and separate iosatellite provisioning/closed-l
 evidence under recorded authority. This recipe grants no rollout authority.
 
 Lean small-change delivery: `small-change-path.test.js` and `pending-repairs.test.js` cover one
-writer per isolated candidate, driver-only publication, mandatory cross-provider review with T5's
+writer per isolated candidate, driver-only publication, mandatory mapped cross-model review with T5's
 Scope verdict and release/risk diligence, native watch and watch §5's full merge
 predicate. Removal/inversion/rewording probes cover all four full-path
 escalation triggers, full-path-only step-back advice, current-path rereads and
