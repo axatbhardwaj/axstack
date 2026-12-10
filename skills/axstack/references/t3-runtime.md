@@ -125,8 +125,9 @@ A local delegate_task cannot select another project. Never retry the same
 invalid project request. A routing failure holds that route and its dependent
 work, rather than the whole authorized run.
 
-Read [Coordinator runtime](coordinator-runtime.md) as a Coordinator or a Stream
-Driver, because no other role acts on it.
+Read [Coordinator runtime](coordinator-runtime.md) as a Coordinator, a Stream
+Driver or a participating project Driver in logical coordination, because no
+other role acts on it.
 
 ## Waiting turns and diagnosis
 
@@ -155,8 +156,8 @@ grants no new top-level launch or activation authority. Keep finite pass limits
 shorter than the 30-minute cadence, included owners and coverage cursor bound;
 no catch-up loop. VOA implementation/source ownership is separate.
 
-Read the [recovery procedure](recovery-procedure.md) as a recovery pass,
-because no other role acts on it.
+Read the [recovery procedure](recovery-procedure.md) when running a recovery pass
+or receiving a recovery continuation, because no other role acts on it.
 
 ## Role dispatch by permitted writes
 
