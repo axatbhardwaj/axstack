@@ -207,9 +207,11 @@ This section applies to peer and authored PR modes.
    including author replies and closed-point finality. The following refresh
    rules apply to authored mode. Any authoring change makes prior
    receipts stale. Refresh each mode-required receipt for the new exact SHA and
-   current base. Reuse unchanged evidence and inspect the delta plus affected
-   behavior when sufficient; broaden review after a larger scope, base, or
-   behavior change. A checkpoint receipt is reusable only after revalidation
+   current base except a passing authored receipt carried under
+   [review carry-over](../../axstack-watch/references/readiness.md#review-carry-over),
+   because a clean base-only move keeps its review. Reuse unchanged evidence and
+   inspect the delta plus affected behavior when sufficient; broaden review after a
+   larger scope or behavior change or a base change outside that carry-over. A checkpoint receipt is reusable only after revalidation
    proves its reviewer remains eligible and its scope, evidence, all six angles,
    and acceptance cover the current brief. Otherwise obtain a new eligible
    receipt, without adding reviewers beyond the selected mode.
