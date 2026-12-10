@@ -447,8 +447,9 @@ Hook verification drives `hooks-check.js` against fixture Git repos with danglin
 and missing configured hooks, including checkouts without a known hook manager.
 The fixtures cover executable hooks and inherited Git repository redirection.
 The instruction test protects the trusted invocation, one successful check before
-the first commit in each worktree, author holds, driver-owned hook setup, and the
-pre-commit bypass prohibitions.
+the first commit in each worktree while hook setup is unchanged, a rerun after a
+hook-relevant change, author holds, driver-owned hook setup, and the pre-commit
+bypass prohibitions.
 These tests install no Git hooks and prove instructions and fixture CLI behavior,
 not live author compliance. Run the workflow command below after Launch/Doctor;
 record isolation or harness-discovery gaps and complete feasible checks without
