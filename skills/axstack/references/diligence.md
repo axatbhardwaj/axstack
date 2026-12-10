@@ -33,8 +33,8 @@ merge-ready. `Scope: UNKNOWN` holds merge-ready with the reason recorded for
 driver disposition; a disposition never converts unknown evidence into a pass.
 A missing or stale Scope receipt never counts as Scope evidence.
 Every head or base change invalidates the Scope receipt and requires fresh
-review and Scope evidence, including unchanged-head base retargets, because the
-verdict read one exact head and base.
+review and Scope evidence, including unchanged-head base retargets, except under
+[carry-over](../../axstack-watch/references/readiness.md#review-carry-over), because the verdict read one exact head and base.
 
 ## Separate diligence and shared checks
 

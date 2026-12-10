@@ -163,7 +163,8 @@ source. Re-read remote head/base, inputs and T3 ownership before each repair;
 permit independent packages on one PR within capacity and reconciled disjoint
 write/semantic/resource boundaries. Independent PRs may also repair in parallel
 within capacity. Keep exactly one active writer per candidate.
-Changed tips invalidate affected consumers and review receipts; unrelated repairs
+Changed tips invalidate affected consumers and review receipts outside
+[carry-over](readiness.md#review-carry-over), because a changed tip is unreviewed code; unrelated repairs
 continue. Follow [Ownership and repair](../../axstack/references/parallel-first.md#dependencies-and-repairs).
 Follow [PR chains](../../axstack/references/pr-chain.md) for invalidation and
 updates. Run-launched PRs follow `axstack-implement`: publication/readback before
@@ -175,10 +176,12 @@ For own PRs, automatic merge is the default under the
 Observation alone grants no repair or
 public-reply authority.
 
-On new comments, failed checks, or base movement, repeat repair, the
+On base movement, decide [review carry-over](readiness.md#review-carry-over) before dispatching a repeat
+review, because a clean base-only move keeps its review.
+On new comments, failed checks, or base movement without carry-over, repeat repair, the
 mode-specific publication and independent review steps above, current-head
 checks, and the full readiness decision for each member until every merge-ready
-predicate is satisfied or a concrete hold is recorded. Merge the advanced base
+predicate is satisfied or a concrete hold is recorded, because readiness reads current evidence. Merge the advanced base
 into an ordinary root PR, re-run checks, address actionable comments, and revalidate affected descendants as needed after
 ancestor changes. Never assume historical approvals or threads have cleared;
 re-read all feedback and approvals at the current head before readiness.

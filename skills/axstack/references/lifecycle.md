@@ -186,7 +186,8 @@ deadline and preserve remaining work; the review automation has no task-owned
 deadline. Follow the [Scope verdict](diligence.md#scope-verdict).
 Merge-ready requires current Scope evidence at the exact head and base;
 CI/tests alone are insufficient. `Scope: FINDINGS` or `Scope: UNKNOWN`
-blocks merge-ready, and any head or base change requires refreshed receipts.
+blocks merge-ready, and any head or base change requires refreshed receipts
+except under [carry-over](../../axstack-watch/references/readiness.md#review-carry-over), because receipts read one head and base.
 Merge-ready differs from merged.
 
 ## Review automation health
