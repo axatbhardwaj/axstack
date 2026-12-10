@@ -50,8 +50,9 @@ same brief without cross-reading.
   facet) is the third seat.
 
 Sol and Luna agreement is not cross-family corroboration. An unavailable or
-rejected required seat holds Scout without substitution; the base seat and a
-dispatched Terra or Luna seat are required. The first dispatch
+rejected required seat holds Scout without substitution. The base seat and a
+dispatched Terra or Luna seat are required, because each seat keeps its failure rule.
+The first dispatch
 for each provider/model/effort must reach a running or completed run before
 siblings launch, and its rejection stops siblings of that configuration.
 
