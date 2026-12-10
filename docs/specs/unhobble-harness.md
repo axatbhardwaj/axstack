@@ -1,11 +1,11 @@
 # Unhobble Axstack: fewer mandatory dispatches, rules with reasons, multi-repository gaps
 
-Axat approved revision **r6** on 2026-12-09. The [body of GitHub issue #854](https://github.com/axatbhardwaj/axstack/issues/854) is the authoritative specification for outcomes O1 to O9 and their acceptance. This file points to it and is not a second contract.
+Axat approved revision **r7** on 2026-12-10 ([approval comment](https://github.com/axatbhardwaj/axstack/issues/854#issuecomment-7575173555)), superseding r6. The [body of GitHub issue #854](https://github.com/axatbhardwaj/axstack/issues/854) is the authoritative specification for outcomes O1 to O9 and their acceptance. This file points to it and is not a second contract.
 
 Approved issue-body SHA-256, including its final newline:
 
 ```text
-88cf7d1d9b663fe2652ca20bd1c9c00cfad9e4b90d3f3dcd7b99a9e097798bf7
+dbc538a5a424cf7f34284f93ef28696228bdee088d484da2c20e1e3a257af918
 ```
 
 Base: `main` at `81f8a843` (v0.101.0). Run: `20261209-unhobble-harness`.
