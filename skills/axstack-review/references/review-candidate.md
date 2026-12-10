@@ -211,7 +211,8 @@ This section applies to peer and authored PR modes.
    [review carry-over](../../axstack-watch/references/readiness.md#review-carry-over),
    because a clean base-only move keeps its review. Reuse unchanged evidence and
    inspect the delta plus affected behavior when sufficient; broaden review after a
-   larger scope or behavior change or a base change outside that carry-over. A checkpoint receipt is reusable only after revalidation
+   larger scope or behavior change or a base change outside that carry-over,
+   because a carried receipt already covers a clean base move. A checkpoint receipt is reusable only after revalidation
    proves its reviewer remains eligible and its scope, evidence, all six angles,
    and acceptance cover the current brief. Otherwise obtain a new eligible
    receipt, without adding reviewers beyond the selected mode.
