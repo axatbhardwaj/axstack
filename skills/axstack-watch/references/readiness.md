@@ -154,8 +154,10 @@ setting or ruleset that gates its own merge, because it changes what green CI pr
 A separate diligence receipt never carries over, because diligence is a fresh reading.
 
 The masked body hash is the SHA-256 hex digest of the UTF-8 PR body with each
-CRLF or CR turned into LF and the value on each of the six fact lines inside the
-single proof block replaced by `<masked>`, so that facts can regenerate.
+CRLF or CR turned into LF and each of the six fact lines inside the single proof
+block that reads exactly `<field>: <value>` with a single space and the value
+ending the line turned into `<field>: <masked>`, so that facts can regenerate.
+Any other line or spacing stays as written, because a formatting edit is a body change.
 A body without exactly one proof block has an unknown hash, because the recipe needs one block.
 The reviewer records the masked body hash of the body it read in its receipt,
 and the driver compares the live body hash with it when it consumes the receipt
@@ -165,14 +167,15 @@ A body hash mismatch requires a fresh review, because the review read a differen
 Otherwise carry-over requires all five guards, so that every fact is proven.
 `<merge-base>` means `git merge-base <base-sha> <head-sha>` on each side:
 
-1. Same change, exactly: `git diff --raw --no-renames --full-index <merge-base> <head>`
+1. Same change, exactly: `git diff --raw -z --no-renames --full-index --no-abbrev <merge-base> <head>`
    gives the same non-empty list of paths, modes and full pre- and post-change
    blob IDs from the old merge base to the old head as from the new merge base
-   to the new head, so that any byte change counts. A patch-id is not enough, because it ignores whitespace.
+   to the new head, so that any byte change counts.
+   Compare the NUL-framed output byte for byte, because full IDs and exact paths prove identity. A patch-id is not enough, because it ignores whitespace.
 2. Clean operation: the update started from the reviewed head (a branch-update or
    merge commit's first parent, or a rebase receipt's recorded start) and was a forge
    branch update, a rebase or a merge whose receipt records zero conflicts, because a resolved conflict is new code.
-3. No overlap: no path listed by `git diff --name-only --no-renames <old-base-sha> <new-base-sha>`
+3. No overlap: no path listed without trimming by `git diff --name-only -z --no-renames <old-base-sha> <new-base-sha>`
    is a path the PR changes in guard 1 counting both sides of a rename or delete, because a base edit there changes the PR.
 4. CI on the new base: `git merge-base --is-ancestor <new-base-sha> <new-head>`
    succeeds and the CI term above holds on that head including workflows the new base adds, because the old CI ran on the old base.
