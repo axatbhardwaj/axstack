@@ -14,7 +14,9 @@ const scout = () => read('skills/axstack-scout/SKILL.md');
 const preset = (name) => JSON.parse(readFileSync(`${root}/profiles/presets/${name}.json`, 'utf8')).roles;
 // Required labels hold words the denial guard reads as negation.
 const unmask = (text) => text.replace(/not-found/gi, 'absence').replace(/optional[- ]seat/gi, 'seat');
-const ruleText = (concepts, mask = (text) => text) => (text) => requires(mask(text), ...concepts);
+// An exception clause inverts a condition, so a rule clause holding one is rejected.
+const noException = /^(?![\s\S]*\b(?:unless|except)\b)/i;
+const ruleText = (concepts, mask = (text) => text) => (text) => requires(mask(text), ...concepts, noException);
 const check = (source, accepts, rewordings, inversions, concepts) => {
   for (const rewording of rewordings) checkRule(source, accepts, rewording, inversions, concepts);
 };
@@ -28,11 +30,14 @@ rule('one reader per source class or facet is the default', readers,
   [[/\bone (?:reader|seat)\b/i, 'two readers']]);
 
 rule('a second reader joins only a doubtful answer-changing claim', readers,
-  [/second (?:reader|seat)/i, /\b(?:adds?|joins?)\b/i, /\b(?:when|only if|if)\b/i, /change the answer|answer-changing/i,
-    /\bthin\b|\bweak\b/i, /contested|disputed/i, /not-found|absence/i],
+  // The claim condition joins the evidence condition with no "or" between them,
+  // and the evidence list itself is a disjunction ending in a not-found.
+  [/second (?:reader|seat)/i, /\b(?:adds?|joins?)\b/i, /\b(?:when|only if|if)\b/i,
+    /(?:change the answer|answer-changing)(?:(?!\bor\b)[^.])*\b(?:thin|weak)\b/i, /contested|disputed/i,
+    /(?:thin|weak)[^.]*\bor\b[^.]*(?:not-found|absence)/i],
   ['The driver adds a second reader when a claim would change the answer and its first evidence is thin, contested or a not-found, because a second reading pays off on a doubtful claim.',
     'A second seat joins only if an answer-changing claim rests on weak or disputed evidence or a not-found, because extra reading pays off on an uncertain claim.'],
-  [[/\b(?:when|only if|if)\b/i, 'unless']], unmask);
+  [[/\b(?:when|only if|if)\b/i, 'unless'], [/\bor\b/i, 'and']], unmask);
 
 rule('the driver records which seats ran and why', readers,
   [/\b(?:records?|logs?)\b/i, /seats/i, /\bran\b/i, /\bwhy\b|the reason/i],
@@ -41,8 +46,10 @@ rule('the driver records which seats ran and why', readers,
   [[/\b(?:records?|logs?)\b/i, 'hides']]);
 
 test('bound second seat: mixed crosses families and codex-only records the same family', () => {
-  const concepts = [/(?:binds?|has) a (?:bound )?second seat|bound second seat/i, /that seat/i, /mixed/i, /Codex/i,
-    /another (?:model )?family|different (?:model )?family/i, /codex-only/i, /same[- ]family/i];
+  // Each preset owns its own family clause, so swapping the presets is rejected.
+  const concepts = [/(?:binds?|has) a (?:bound )?second seat|bound second seat/i, /that seat/i,
+    /\bmixed\b(?:(?!codex-only)[^.])*\bCodex\b(?:(?!codex-only)[^.])*(?:another|different) (?:model )?family/i,
+    /codex-only(?:(?!\bmixed\b)[^.])*same[- ]family/i];
   check(readers(), ruleText(concepts), [
     'If the preset binds a second seat the second reader is that seat (in mixed the Codex seat of another model family, in codex-only a same-family seat recorded as same-family), because the preset names it.',
     'When a preset has a bound second seat the driver uses that seat: in mixed a Codex seat from a different model family and in codex-only a same family seat recorded as such, because the preset already names it.',
@@ -160,3 +167,23 @@ rule('a changed identity invalidates only the claims of that repository', scout,
   ['A changed identity invalidates only claims that depend on that repository, so that claims from unchanged repositories stay reusable.',
     'An identity change only invalidates claims from its repository, so that claims of unchanged repositories stay valid.'],
   [[/invalidates? only|only invalidates?/i, 'invalidates all']]);
+
+// Research and Scout readers carry no fixed pair or family floor. A sentence that
+// requires a pair, both seats or two readers for research or Scout restores one.
+const restoresPair = (text) => requires(text, /\bresearch\b|\bScout\b|\bfacets?\b|source class/i,
+  /\bpairs?\b|\bboth\b|\btwo\b|family floors?/i, /\b(?:requires?|retains?|must|keeps?|preserves?)\b/i);
+test('research and Scout readers carry no restored fixed pair or floor', () => {
+  const sources = { roster, routing: () => read('skills/axstack/references/routing.md'),
+    parallel: () => read('skills/axstack/references/parallel-first.md'), research, scout };
+  for (const [name, source] of Object.entries(sources)) expect(restoresPair(source()), name).toBe(false);
+  for (const restored of [
+    'In mixed, each facet requires an independent pair of `axstack-explore-codebase` and `axstack-explore-codebase-terra`.',
+    'For each needed source class, retain two isolated branches where configured.',
+    'A sized mixed research fan-out requires dispatched branches spanning at least two different model families.',
+    'Scout keeps both seats for every facet.',
+  ]) expect(restoresPair(`${scout()} ${restored}`), restored).toBe(true);
+  for (const paraphrase of [
+    'Research and Scout readers follow the reader rule instead of fixed pairs and floors.',
+    'Research and Scout seats use their own reader rule instead, because they are added by claim.',
+  ]) expect(restoresPair(`${scout()} ${paraphrase}`), paraphrase).toBe(false);
+});
