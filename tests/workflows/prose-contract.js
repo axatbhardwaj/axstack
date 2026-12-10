@@ -153,16 +153,38 @@ export const referenceClauses = (paragraph) => {
 // `- [Guide](guide.md). Never skip this file.` is not loaded either, so a test that
 // needs the reference fails loudly instead of passing wrongly.
 const directive = /\b(?:load(?:s|ed)?|read|consult|follow)\b/i;
+// Whether a paragraph's last clause is a positive read directive whose rule text ends
+// in a colon, so the paragraph owns the list that follows it.
+export const attaches = (paragraph) => {
+  const last = referenceClauses(paragraph).at(-1).clause;
+  return requires(last, directive) && strip(last).endsWith(':');
+};
+
+// Each attached list as [paragraph index, item strings], as loadedReferences() reads it.
+const attachments = (paragraphs) => {
+  const found = [];
+  for (let index = 0; index < paragraphs.length; index++) {
+    const list = paragraphs[index + 1] ?? '';
+    if (!attaches(paragraphs[index]) || !/^\s*[-*]\s+\[/m.test(list)) continue;
+    found.push([index, list.split(/\n(?=\s*[-*]\s)/)]);
+    index++; // The attached list is read once, so skip it as a paragraph.
+  }
+  return found;
+};
+
+// The item strings of every attached list, in document order.
+export const attachedLists = (text) => attachments(text.split(/\n\s*\n/)).map(([, items]) => items);
+
 export function loadedReferences(text) {
   const references = [];
   const paragraphs = text.split(/\n\s*\n/);
+  const attached = new Map(attachments(paragraphs));
   for (let index = 0; index < paragraphs.length; index++) {
-    const clauses = referenceClauses(paragraphs[index]);
-    for (const { clause, links } of clauses) if (requires(clause, directive)) references.push(...links);
-    const last = clauses.at(-1).clause;
-    const list = paragraphs[index + 1] ?? '';
-    if (!requires(last, directive) || !strip(last).endsWith(':') || !/^\s*[-*]\s+\[/m.test(list)) continue;
-    for (const item of list.split(/\n(?=\s*[-*]\s)/)) {
+    for (const { clause, links } of referenceClauses(paragraphs[index])) {
+      if (requires(clause, directive)) references.push(...links);
+    }
+    if (!attached.has(index)) continue;
+    for (const item of attached.get(index)) {
       const owned = referenceClauses(item);
       if (owned.some(({ clause }) => denied.test(strip(clause)))) continue;
       for (const { links } of owned) references.push(...links);
