@@ -1,6 +1,7 @@
 import { test, expect } from 'bun:test';
 import { isVendored } from './vendored-paths.js';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { loadedReferences } from './prose-contract.js';
 
 const root = `${import.meta.dir}/../..`;
 const referencePath = `${root}/skills/axstack/references/run-record.md`;
@@ -17,6 +18,21 @@ function filesBelow(path) {
 test('run-record: shared reference exists and lifecycle links to it', () => {
   expect(existsSync(referencePath), 'missing shared run-record reference').toBe(true);
   expect(read('skills/axstack/references/lifecycle.md')).toContain('[Run record](run-record.md)');
+});
+
+// A chat-only wait has no path choice to reach the conditional pointer in
+// contracts.md, so the shared waiting-turn rule loads the parking rules itself.
+test('run-record: waiting-turn parking eligibility loads the parked-hold rules', () => {
+  const section = read('skills/axstack/references/run-record.md')
+    .split('## Waiting-turn and closing records')[1].split('\n## ')[0].replace(/\s+/g, ' ');
+  const link = 'advised-holds.md#parked-user-reply-holds';
+  expect(loadedReferences(section)).toContain(link);
+  // Select the sentence by its destination so a reworded lead-in still counts.
+  const directive = section.split(/(?<=[.!?;])\s+/).find((sentence) => sentence.includes(`(${link})`));
+  expect(directive).toMatch(/parking eligibility/i);
+  expect(loadedReferences(section.replace(directive, ''))).not.toContain(link);
+  expect(loadedReferences(section.replace(directive, `Never ${directive}`))).not.toContain(link);
+  expect(loadedReferences(section.replace(directive, directive.replace(/^\w+/, 'Consult')))).toContain(link);
 });
 
 test('run-record: initialization pointer, ownership, fallback and archive stay local', () => {

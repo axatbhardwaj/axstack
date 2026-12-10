@@ -399,7 +399,7 @@ For each PR:
    `INCOMPLETE`, a provenance gap, unavailable model or serious risk records `held`.
    A changed parent immediately invalidates affected child readiness; refresh the
    next ready children as needed under PR chains before step 1.
-   Follow [Advised holds](../axstack/references/contracts.md#advised-holds) for eligible `held` causes.
+   Follow [Advised holds](../axstack/references/advised-holds.md) for eligible `held` causes.
    Merge-ready also requires current applicable diligence evidence at the exact
    head and base. Diligence `FINDINGS` or combined `Scope: FINDINGS` return to
    the same package/integration repair route within the review round.
@@ -434,7 +434,7 @@ That watch uses the driver's selected timer path and cadence.
 A turn with unsettled launched threads must end only under the bound-watch rule in the T3 runtime contract.
 With settled threads, end a turn only when every required PR is `merge-ready` or `held`.
 Follow [Route each wake](../axstack-watch/SKILL.md#4-route-each-wake).
-Follow [Advised holds](../axstack/references/contracts.md#advised-holds) when raising eligible holds.
+Follow [Advised holds](../axstack/references/advised-holds.md) when raising eligible holds.
 Raise user-decision and serious-risk holds in the owning T3 driver thread and
 end the turn waiting on the decision when all remaining authorized work is held.
 Continue independent authorized work under Autopilot's scoped-hold rules.

@@ -437,7 +437,7 @@ keeps the current owner and a resumable record.
 
 ## Decisions and holds
 
-For parked holds, follow [Parked user-reply holds](../skills/axstack/references/contracts.md#parked-user-reply-holds).
+For parked holds, follow [Parked user-reply holds](../skills/axstack/references/advised-holds.md#parked-user-reply-holds).
 
 Raise user-decision holds and serious-risk holds in the T3 driver thread,
 and the driver ends its turn waiting on the decision.

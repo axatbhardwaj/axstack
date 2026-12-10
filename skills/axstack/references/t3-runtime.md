@@ -692,7 +692,7 @@ Delegated children never call `watch_pull_request`.
 Before arming, handle existing checks and comments because only later comments wake the thread.
 Never poll or keep a model active between native PR wake events.
 Native watch ends after 8 failed reads, or on settle, archive, user Stop, or PR merge/close.
-For parked holds, follow [Parked user-reply holds](contracts.md#parked-user-reply-holds).
+For parked holds, follow [Parked user-reply holds](advised-holds.md#parked-user-reply-holds).
 A parking unwatch never triggers native re-arm or the 5-minute recovery cadence.
 A non-user T3 "stopped watching" notice is itself a driver wake: in that same turn,
 re-check the PR.

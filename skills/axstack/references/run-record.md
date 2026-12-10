@@ -147,7 +147,7 @@ The entry persists across rebases, resumes and owner transfer.
 A `step-back: used` entry permits no further extension.
 Any counted failing review round after the extension records `held` with an advised card,
 including a re-review after a base update and a round after a passing round 4.
-Follow [Advised holds](contracts.md#advised-holds) for that card.
+Follow [Advised holds](advised-holds.md) for that card.
 An interrupted or failed extra-round attempt never earns a second extension and follows the existing failure rules.
 
 ## Handoff and resumption
@@ -297,7 +297,7 @@ Updated: <UTC timestamp>
 Before ending any waiting turn, the owning Coordinator/Driver writes an
 assistant-authored schemaVersion:1 wait block in its own T3 thread. A waiting
 turn ends on any recorded wait condition. Parked is reserved for a user-reply
-hold, never a general waiting turn. Keep the existing parking eligibility rules.
+hold, never a general waiting turn. Follow the existing parking eligibility rules in [Parked user-reply holds](advised-holds.md#parked-user-reply-holds).
 Only the latest owner-authored wait block in the latest waiting turn is current.
 Later owner activity without a fresh block or an unknown schema is report-only.
 A silent unchanged wake without a fresh wait block leaves the owner report-only.

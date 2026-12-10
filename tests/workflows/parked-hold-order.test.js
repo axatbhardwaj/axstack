@@ -4,8 +4,8 @@ import { requires, sentences } from './prose-contract.js';
 
 const normalize = (text) => text.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
   .replaceAll('`', '').replace(/\s+/g, ' ');
-const source = () => normalize(readFileSync(`${import.meta.dir}/../../skills/axstack/references/contracts.md`, 'utf8')
-  .split('### Parked user-reply holds')[1].split('## Serious risk')[0]);
+const source = () => normalize(readFileSync(`${import.meta.dir}/../../skills/axstack/references/advised-holds.md`, 'utf8')
+  .split('### Parked user-reply holds')[1]);
 
 // Match positive actions across the section, including lists and paragraphs.
 // Keep their positions so removal, reversal and each adjacent swap test the

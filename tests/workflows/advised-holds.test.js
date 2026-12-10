@@ -3,8 +3,7 @@ import { readSkillFile as readFileSync } from './skill-source.js';
 import { checkRule, loadedReferences, prohibits, requires, sentences } from './prose-contract.js';
 
 const read = (path) => readFileSync(`${import.meta.dir}/../../${path}`, 'utf8');
-const contracts = () => read('skills/axstack/references/contracts.md').replace(/\s+/g, ' ');
-const advised = () => contracts().split('## Advised holds')[1]?.split('## Serious risk')[0] ?? '';
+const advised = () => read('skills/axstack/references/advised-holds.md').replace(/\s+/g, ' ');
 
 // Each declared instruction is checked against its real source, removal,
 // inversion and equivalent wording. This proves prose contracts, not live agents.
@@ -205,7 +204,7 @@ for (const [path, sections] of pointers) {
     expect(start).toBeGreaterThanOrEqual(0);
     expect(stop).toBeGreaterThan(start);
     const window = source.slice(start, stop);
-    const link = '../axstack/references/contracts.md#advised-holds';
+    const link = '../axstack/references/advised-holds.md';
     expect(loadedReferences(window)).toContain(link);
     const directive = window.match(/Follow \[Advised holds\]\([^)]*\)[^.]*\./)?.[0];
     expect(directive).toBeDefined();

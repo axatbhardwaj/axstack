@@ -102,7 +102,7 @@ test('dispatch/schema/lifecycle/role/review and all article callers join the sam
     'axstack-review/SKILL.md', 'axstack-research/SKILL.md', 'axstack-explain/SKILL.md',
     'axstack-publish/SKILL.md', 'axstack-brainstorm/SKILL.md',
     'axstack-brainstorm/references/arena.md', 'axstack-align/SKILL.md',
-    'axstack-audit/SKILL.md', 'axstack-improve/SKILL.md', 'axstack/references/contracts.md',
+    'axstack-audit/SKILL.md', 'axstack-improve/SKILL.md', 'axstack/references/advised-holds.md',
     'axstack-explain/references/visual-qa.md']) {
     const source = readFileSync(`${root}/${file}`, 'utf8');
     const targets = [...source.matchAll(/\]\(([^)]*local-artifacts\.md)(?:#[^)]*)?\)/g)].map((m) => m[1]);

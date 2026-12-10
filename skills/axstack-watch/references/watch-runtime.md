@@ -47,7 +47,7 @@ One bound schedule serves both the run watch and the chat-run watch; never creat
 The chat-run watch never expires or waits for re-authorization while PRs remain open.
 If the native schedule has a lifetime, the driver re-arms it at a wake.
 Use `update_scheduled_task` on the recorded schedule ID for cadence changes and re-arming.
-For parked holds, follow [Parked user-reply holds](../../axstack/references/contracts.md#parked-user-reply-holds).
+For parked holds, follow [Parked user-reply holds](../../axstack/references/advised-holds.md#parked-user-reply-holds).
 On native fallback, while parked, keep the bound run watch disabled until the answer.
 A parking unwatch never triggers native re-arm or the 5-minute recovery cadence.
 For forge-resolved human waits, including user merge and human review,
