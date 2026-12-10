@@ -115,7 +115,7 @@ rule('guard 5: the run record binds every carry-over fact',
   'Recorded: the run record binds the original receipt, the PR, both heads, both base refs and SHAs, both change lists, the overlap result, the clean-operation evidence, the CI run IDs, the reviewed commit messages, the digests of any artifact a carried check is bound to and the masked body hash to the new head and base, so that anyone can recheck it.',
   [[/run record binds/i, 'run record forgets']]);
 rule('after a carry-over the receipt is bound to the new head',
-  [/after a carry-over/i, /reviewed head is the head the receipt is now bound to/i],
+  [/carry-over/i, /reviewed head is the head the receipt is now bound to/i],
   'After a carry-over, the reviewed head is the head the receipt is now bound to.', [[/now bound to/i, 'unrelated to']]);
 
 // What carries with the review and what is evaluated again.
@@ -131,8 +131,20 @@ rule('an artifact-bound receipt carries only on an equal digest',
   'A receipt bound to the exact bytes of a built or rendered artifact carries over only when the artifact rebuilt at the new head has the same digest, because the check judged those bytes.',
   [[/same digest/i, 'any digest']]);
 rule('a changed or uncomparable digest returns the check while the review carries',
-  [/digest differs or cannot be compared/i, /pinned only by a build SHA/i, /goes back to the seat that ran it/i, /authored review still carries/i], 'When the digest differs or cannot be compared, including a receipt pinned only by a build SHA, that check goes back to the seat that ran it and the authored review still carries.',
+  [/digest differs or cannot be compared/i, /including a receipt pinned only by a build SHA/i, /goes back to the seat that ran it/i, /authored review still carries/i], 'When the digest differs or cannot be compared, including a receipt pinned only by a build SHA, that check goes back to the seat that ran it and the authored review still carries.',
   [[/goes back to the seat that ran it/i, 'carries too']]);
+rule('readiness refreshes review and Scope evidence unless carried over',
+  [/require CI on every new head/i, /fresh authored review and Scope evidence/i, /unless carried over/i],
+  'Require CI on every new head and fresh authored review and Scope evidence unless carried over.',
+  [[/unless carried over/i, 'even when carried over']]);
+rule('docs: a passing authored review can carry over a clean base-only move',
+  [/passing authored review can carry over a clean base-only move/i, /review carry-over/i],
+  'Every head or base change needs fresh evidence, except that a passing authored review can carry over a clean base-only move under review carry-over.',
+  [[/can carry over a clean base-only move/i, 'needs a fresh review on a clean base-only move']], undefined, 'docs/workflows.md');
+rule('docs: only the authored review can carry over a base update',
+  [/only the authored review can carry over/i, /review carry-over/i],
+  'A retarget or base update needs fresh diligence, shape and CI, where only the authored review can carry over under review carry-over.',
+  [[/only the authored review/i, 'diligence and CI receipts']], undefined, 'docs/workflows.md');
 rule('verification identity accepts the carried head and base pair',
   [/compare #\/requested\/head and #\/requested\/base/i, /candidate head\/base or a carried pair/i],
   'Compare #/requested/head and #/requested/base with candidate head/base or a carried pair.',
