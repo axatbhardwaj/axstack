@@ -211,6 +211,9 @@ const referenceInputs = {
   leadReasonDenied: 'Read these, because they may help, in order:\n\n- [B](b.md).',
   leadReasonPositive: 'Read these, because they help, in order:\n\n- [B](b.md).',
   leadWithoutColon: 'Read these references.\n\n- [A](a.md).',
+  leadNotDirective: 'See these:\n\n- [A](a.md).',
+  leadBeforeProse: 'Read these references:\n\nThe [A](a.md) file is long.',
+  titleSplit: 'Read [A](a.md "x. y") and these:\n\n- [B](b.md). It is optional.',
 };
 test('a link belongs to the flattened clause where its label starts', () => {
   expect(loadedReferences(referenceInputs.directiveInTitle)).toEqual([]);
@@ -239,6 +242,9 @@ const differsFromMain = [
   // No list attaches on either side (no item opens with a link); the difference comes
   // from inline reason handling, and the reason guard keeps such text out of shipped files.
   [referenceInputs.periodlessNoFaq, ['guide.md', 'archive.md'], []],
+  // Main splits the lead-in inside the link title at its ". ", so main attaches no
+  // list here; this pull request reads the flattened clause, which attaches one.
+  [referenceInputs.titleSplit, ['a.md "x. y"', 'b.md'], []],
 ];
 test('results that differ from main are declared', () => {
   for (const [text, here, main] of differsFromMain) {
@@ -264,6 +270,8 @@ const sameAsMain = [
   [referenceInputs.leadReasonDenied, []],
   [referenceInputs.leadReasonPositive, ['b.md']],
   [referenceInputs.leadWithoutColon, []],
+  [referenceInputs.leadNotDirective, []],
+  [referenceInputs.leadBeforeProse, []],
 ];
 test('attached lists read as on main (#865)', () => {
   for (const [text, main] of sameAsMain) expect(loadedReferences(text)).toEqual(main);
@@ -381,8 +389,13 @@ test('a reason that runs past its Markdown block is flagged', () => {
     '<div>\nRun the check, because it is slow.\n</div>',
     'Run the check, because A &amp; B are slow. Never push to main.',
     'Run the check, because [the guide][g] says so. Never push.\n\n[g]: guide.md',
+    '```text\nRun the check, because it is\nslow. Never push to main.\n```',
+    // A caller's private-use characters, which a fixed separator would collide with.
+    '- Run the check \uE000, because it is \uE001 slow\n- Never push to main \uE000',
   ];
   const clear = [
+    'Run the check, because it is \uE000 slow.\nNever push to main \uE001.',
+    '- Run the check, because it is \uE001 slow.\n- Never push to main.',
     'Run the check, because it is\nslow. Never push to main.',
     '- Run the check, because it is\n  slow.\n- Never push to main.',
     '- Run the check, because it is slow.\n- Never push to main.',
