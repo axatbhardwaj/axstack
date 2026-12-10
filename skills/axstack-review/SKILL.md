@@ -180,7 +180,9 @@ These verdicts apply only to PR modes. Codebase findings use coverage status.
   Peer complete also requires verifier receipts when dispatched.
 - **Authored complete:** the one required eligible non-author/non-owner reviewer has
   a current verified receipt for the exact candidate SHA and current base,
-  covering the whole brief, all six angles, and applicable acceptance.
+  covering the whole brief, all six angles, and applicable acceptance, or such a
+  receipt carried to that pair under [review carry-over](../axstack-watch/references/readiness.md#review-carry-over),
+  because only a proven equal change keeps its review.
 - **Complete verdict:** validated blocking defects permit `REQUEST_CHANGES`;
   complete evidence with no blocker permits `APPROVE`.
 - **Authored Scope:** follow the [Scope verdict](../axstack/references/diligence.md#scope-verdict).
