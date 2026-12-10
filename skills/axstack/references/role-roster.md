@@ -79,7 +79,7 @@ Engineering authors and code reviewers cannot acquire this artifact authority.
   `axstack-explore-execution-sol`: `codex/sol` high in
   mixed/codex-only; intentionally absent in claude-only. Each runs
   independently from its base seat on the same bounded brief without
-  cross-reading. The driver reconciles findings per claim, never averages.
+  cross-reading, so that one reading cannot anchor the other. The driver reconciles findings per claim, never averages.
   Record intentional absence and continue with Sonnet alone.
 - `axstack-research-web-sol`: Sol high in mixed; intentionally absent in both
   single-provider presets.
@@ -100,7 +100,8 @@ Engineering authors and code reviewers cannot acquire this artifact authority.
   Distinct-brief nonwriter packages with eligible configured roles are exempt
   from the blanket mixed fanout floor. Required corroborating teams retain their
   configured seats: arena judges, peer first-pass
-  reviewers and audit pairs, including their independence and absence rules.
+  reviewers and audit pairs, including their independence and absence rules,
+  because independent corroboration is their purpose.
   Every other mixed fan-out, except precisely same-binding writers and
   distinct-brief nonwriter packages, retains at least one Codex and one Claude
   seat; otherwise hold that fan-out. These exceptions grant no reviewer substitution.
