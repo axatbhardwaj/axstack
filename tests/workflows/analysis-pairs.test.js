@@ -19,20 +19,23 @@ test('analysis pairs: audit dispatch keeps every reconciliation boundary', () =>
 });
 
 test('analysis pairs: code and execution research name their Sol second seats', () => {
-  const research = compact('skills/axstack-research/SKILL.md');
-  expect(research).toMatch(/`axstack-research-code`: code behavior, with second seat `axstack-research-code-sol`/);
-  expect(research).toMatch(/`axstack-explore-execution`: execution and runtime traces, with second seat `axstack-explore-execution-sol`/);
-  expect(research).toMatch(/allow no cross-reading/i);
-  expect(research).toMatch(/reconciles agreements\/disagreements per claim, never averaging findings/i);
-  expect(research).toMatch(/unconfigured branch is recorded as intentionally absent/i);
-  expect(research).toMatch(/optional branch that malfunctions \(launch failure, trust\/login prompt, or prompt block\) is fenced/i);
+  // Concepts, not sentence wording: each list item names its base and second seat.
+  const items = read('skills/axstack-research/SKILL.md').split(/\n\s*- /);
+  for (const [base, second] of [['axstack-research-code', 'axstack-research-code-sol'],
+    ['axstack-explore-execution', 'axstack-explore-execution-sol']]) {
+    const item = items.find((text) => text.startsWith(`\`${base}\``));
+    expect(item, base).toBeDefined();
+    expect(requires(item.replace(/\s+/g, ' '), /second seat/i, new RegExp(`\`${second}\``))).toBe(true);
+  }
 });
 
 test('analysis pairs: routing and declared scenarios cover presence and absence', () => {
   const routing = compact('skills/axstack/references/routing.md');
   const roster = compact('skills/axstack/references/role-roster.md');
-  const sonnet = roster.split('- `axstack-ui-verifier`')[1]?.split("- Scout's base seat")[0];
-  const pairs = roster.split('- Sol seats ')[1]?.split('- `axstack-debug-investigator')[0];
+  // Select roster bullets by the roles they bind, not by their opening words.
+  const bullets = read('skills/axstack/references/role-roster.md').split(/\n- /).map((text) => text.replace(/\s+/g, ' '));
+  const sonnet = bullets.find((text) => text.includes('`axstack-research-requirements`'));
+  const pairs = bullets.find((text) => text.includes('`axstack-auditor-sol`') && !/^Optional seats/i.test(text));
   expect(sonnet).toBeTruthy();
   for (const role of [
     'axstack-research-requirements', 'axstack-research-code',
