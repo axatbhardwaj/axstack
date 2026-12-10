@@ -164,6 +164,9 @@ intent** for small work. An adopted own PR instead uses its accepted maintenance
 snapshot. Missing, stale, or materially changed identity holds repair routing
 while monitoring continues. Accepted package-local fixes return to the exclusive
 package author, integration-only fixes and base updates to the integration author.
+A base update gets refreshed review only when [review carry-over](references/readiness.md#review-carry-over)
+fails, because a clean base-only move keeps its review; every adopted-PR repair or
+reply still gets its exact pre-publication review, because that route publishes only reviewed code.
 Reuse each session only when the run itself launched it and evidence allows,
 then receive refreshed review under the authored mode rule before publication.
 If this run did not launch the original author, or historical provenance is
