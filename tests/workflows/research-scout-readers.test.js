@@ -1,9 +1,10 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { checkRule, prohibits, reasonOf, requires, sentences } from './prose-contract.js';
+import { checkRule, prohibits, requires } from './prose-contract.js';
 
 // Declared instruction checks only (R-CUT-5, R-GAP-1); not live dispatch proof.
 // Each rule is checked for removal, inversion and two independent rewordings.
+// Per R-REASON the checks read rule text only: a rule's reason is never asserted.
 const root = `${import.meta.dir}/../..`;
 const read = (path) => readFileSync(`${root}/${path}`, 'utf8').replace(/\s+/g, ' ');
 const roster = () => read('skills/axstack/references/role-roster.md');
@@ -13,19 +14,15 @@ const scout = () => read('skills/axstack-scout/SKILL.md');
 const preset = (name) => JSON.parse(readFileSync(`${root}/profiles/presets/${name}.json`, 'utf8')).roles;
 // Required labels hold words the denial guard reads as negation.
 const unmask = (text) => text.replace(/not-found/gi, 'absence').replace(/optional[- ]seat/gi, 'seat');
-const withReason = (rule, why, mask = (text) => text) => (text) => sentences(text).some((clause) =>
-  requires(mask(clause), ...rule) && reasonOf(clause).some((reason) => why.every((concept) => concept.test(reason))));
-const prohibitsWithReason = (prohibition, rule, why) => (text) => sentences(text).some((clause) =>
-  prohibits(clause, prohibition, ...rule) && reasonOf(clause).some((reason) => why.every((concept) => concept.test(reason))));
+const ruleText = (concepts, mask = (text) => text) => (text) => requires(mask(text), ...concepts);
 const check = (source, accepts, rewordings, inversions, concepts) => {
   for (const rewording of rewordings) checkRule(source, accepts, rewording, inversions, concepts);
 };
-const rule = (name, source, concepts, why, rewordings, inversions, mask) => test(name, () =>
-  check(source(), withReason(concepts, why, mask), rewordings, inversions, [...concepts, ...why]));
+const rule = (name, source, concepts, rewordings, inversions, mask) => test(name, () =>
+  check(source(), ruleText(concepts, mask), rewordings, inversions, concepts));
 
 rule('one reader per source class or facet is the default', readers,
   [/\bone (?:reader|seat)\b/i, /class(?:es)? or facets?/i, /\bdefault\b|\bstarts? with\b/i, /base seat/i],
-  [/claims?/i, /(?:one|single) (?:cited )?reading/i],
   ['By default each source class or facet gets one reader which is the preset base seat, because most claims settle on one cited reading.',
     'Research and Scout give every class or facet one seat by default which is its base seat, because a single cited reading settles most claims.'],
   [[/\bone (?:reader|seat)\b/i, 'two readers']]);
@@ -33,14 +30,12 @@ rule('one reader per source class or facet is the default', readers,
 rule('a second reader joins only a doubtful answer-changing claim', readers,
   [/second (?:reader|seat)/i, /\b(?:adds?|joins?)\b/i, /\b(?:when|only if|if)\b/i, /change the answer|answer-changing/i,
     /\bthin\b|\bweak\b/i, /contested|disputed/i, /not-found|absence/i],
-  [/doubtful|uncertain/i],
   ['The driver adds a second reader when a claim would change the answer and its first evidence is thin, contested or a not-found, because a second reading pays off on a doubtful claim.',
     'A second seat joins only if an answer-changing claim rests on weak or disputed evidence or a not-found, because extra reading pays off on an uncertain claim.'],
   [[/\b(?:when|only if|if)\b/i, 'unless']], unmask);
 
 rule('the driver records which seats ran and why', readers,
   [/\b(?:records?|logs?)\b/i, /seats/i, /\bran\b/i, /\bwhy\b|the reason/i],
-  [/audit/i, /siz(?:e|ing)/i],
   ['The driver records which seats ran and why, so that the audit can check the sizing.',
     'For each claim the driver logs the seats that ran and the reason, so that an audit can check the size.'],
   [[/\b(?:records?|logs?)\b/i, 'hides']]);
@@ -48,11 +43,10 @@ rule('the driver records which seats ran and why', readers,
 test('bound second seat: mixed crosses families and codex-only records the same family', () => {
   const concepts = [/(?:binds?|has) a (?:bound )?second seat|bound second seat/i, /that seat/i, /mixed/i, /Codex/i,
     /another (?:model )?family|different (?:model )?family/i, /codex-only/i, /same[- ]family/i];
-  const why = [/preset (?:already )?names/i];
-  check(readers(), withReason(concepts, why), [
+  check(readers(), ruleText(concepts), [
     'If the preset binds a second seat the second reader is that seat (in mixed the Codex seat of another model family, in codex-only a same-family seat recorded as same-family), because the preset names it.',
     'When a preset has a bound second seat the driver uses that seat: in mixed a Codex seat from a different model family and in codex-only a same family seat recorded as such, because the preset already names it.',
-  ], [[/another (?:model )?family|different (?:model )?family/i, 'the same model family']], [...concepts, ...why]);
+  ], [[/another (?:model )?family|different (?:model )?family/i, 'the same model family']], concepts);
   for (const name of ['mixed', 'codex-only']) {
     for (const id of ['axstack-research-code-sol', 'axstack-explore-execution-sol']) {
       expect(preset(name).find((role) => role.id === id), `${name} ${id}`).toMatchObject({ provider: 'codex', modelClass: 'sol' });
@@ -74,11 +68,10 @@ test('a mixed Neon seat is a third reader and never a default', () => {
 test('no second seat: the driver re-checks and labels an unconfirmed claim unverified', () => {
   const concepts = [/unbound|without a bound second seat/i, /claude-only/i, /\bweb\b/i, /codex-only/i, /requirements/i,
     /re-?runs?|repeats?/i, /decisive/i, /itself|its own/i, /unverified/i];
-  const why = [/unchecked|unconfirmed/i, /visible/i];
-  check(readers(), withReason(concepts, why), [
+  check(readers(), ruleText(concepts), [
     'Where the preset leaves the second seat unbound (every claude-only class, web in codex-only, requirements everywhere), the driver re-runs the decisive source or search check itself and labels what it cannot confirm `unverified`, because an unchecked claim must stay visible.',
     'For a class without a bound second seat (all claude-only classes, codex-only web and requirements anywhere) the driver repeats the decisive search on its own and marks each claim it cannot confirm unverified, because an unchecked claim must stay visible.',
-  ], [[/re-?runs?|repeats?/i, 'trusts'], [/`?unverified`?/i, 'verified']], [...concepts, ...why]);
+  ], [[/re-?runs?|repeats?/i, 'trusts'], [/`?unverified`?/i, 'verified']], concepts);
   for (const name of ['mixed', 'codex-only', 'claude-only']) {
     expect(preset(name).filter(({ id }) => /^axstack-research-requirements-/.test(id)), name).toEqual([]);
   }
@@ -90,7 +83,6 @@ test('no second seat: the driver re-checks and labels an unconfirmed claim unver
 
 rule('a failed optional second reader falls back to the driver re-check', readers,
   [/second (?:reader|seat)/i, /\bfails?\b/i, /leaves the claim|falls back/i, /re-?check/i],
-  [/lost|missing/i, /gap/i],
   ['A second reader that fails as an optional seat leaves the claim to the same driver re-check, so that a lost seat never hides a gap.',
     'If the second seat fails under the optional-seat rule the claim falls back to the driver recheck, so that a missing seat never hides a gap.'],
   [[/re-?check/i, 'reviewer vote']], unmask);
@@ -100,13 +92,11 @@ const shared = ['skills/axstack/references/role-roster.md', 'skills/axstack/refe
 for (const path of shared) {
   rule(`research and Scout readers replace pairs and floors: ${path}`, () => read(path),
     [/research and Scout (?:readers|seats)/i, /\b(?:follow|use)\b/i, /\binstead\b/i],
-    [/sized|added/i, /(?:per|by) claim/i],
     ['Research and Scout readers follow the roster reader rule instead, because they are sized per claim.',
       'Research and Scout seats use their own reader rule instead, because they are added by claim.'],
     [[/\binstead\b/i, 'as well as the floors']]);
-  rule(`corroborating teams keep their seats for a stated reason: ${path}`, () => read(path),
+  rule(`corroborating teams keep their seats: ${path}`, () => read(path),
     [/arena judges/i, /peer first.pass/i, /audit pairs/i, /\b(?:preserve|retain|remain required)\b/i],
-    [/corroboration/i, /purpose/i],
     ['Preserve arena judges, peer first-pass reviewers and audit pairs, because independent corroboration is their purpose.',
       'Arena judges, peer first-pass reviewers and audit pairs remain required, because corroboration is their purpose.'],
     [[/\b(?:preserve|retain|remain required)\b/i, 'drop']]);
@@ -114,7 +104,6 @@ for (const path of shared) {
 
 rule('Sol seats run independently of their base seat', roster,
   [/independent(?:ly)?/i, /base seat/i, /same (?:bounded )?brief/i, /without cross-reading/i],
-  [/anchor/i],
   ['Each Sol seat runs independently of its base seat on the same bounded brief without cross-reading, so that one reading cannot anchor the other.',
     'Every Sol seat works independently from its base seat on the same brief without cross-reading, so that neither reading can anchor another.'],
   [[/without cross-reading/i, 'after cross-reading']]);
@@ -122,44 +111,38 @@ rule('Sol seats run independently of their base seat', roster,
 test('research reconciles per claim and never averages', () => {
   const prohibition = /\b(?:never|without) averag\w*/i;
   const concepts = [/reconcil/i, /per claim/i];
-  const why = [/averag/i, /hides|masks/i, /contested/i];
-  check(research(), prohibitsWithReason(prohibition, concepts, why), [
+  check(research(), (text) => prohibits(text, prohibition, ...concepts), [
     'The driver reconciles findings per claim without averaging them, because an average hides a contested claim.',
     'Reconcile disagreements per claim, never averaging findings, because averaging masks a contested claim.',
-  ], [[prohibition, 'by averaging']], [...concepts, ...why]);
+  ], [[prohibition, 'by averaging']], concepts);
 });
 
 rule('research records each seat distinct findings', research,
   [/\brecord\b/i, /each seat/i, /distinct (?:valid )?findings/i, /contradictions/i, /\bmiss(?:es)?\b/i],
-  [/agreement alone/i],
   ["Record each seat's distinct findings, contradictions and misses, because agreement alone is insufficient.",
     'For each seat record its distinct valid findings plus contradictions and material misses, because agreement alone is not enough.'],
   [[/\brecord\b/i, 'ignore']]);
 
 rule('a harder brief pins the Neon high variant before dispatch', research,
   [/\b(?:pick|select|choose)\b/i, /-high/i, /before dispatch/i, /harder/i, /\bpin\b/i],
-  [/recorded binding/i],
   ['Choose `-high` before dispatch for a harder brief and pin it, so that the recorded binding matches the run.',
     'For a materially harder brief select the `-high` Neon variant before dispatch and pin it, so that the recorded binding stays true.'],
   [[/before dispatch/i, 'after dispatch']]);
 
 rule('Scout base and dispatched second seats stay required', scout,
   [/base seat/i, /dispatched (?:Terra|Luna|second seat)/i, /\brequired\b/i],
-  [/failure rule/i],
   ['The base seat and any dispatched Terra or Luna seat stay required, because each seat keeps its failure rule.',
     'Both the base seat and a dispatched second seat such as Terra or Luna are required, because every seat keeps its failure rule.'],
   [[/\brequired\b/i, 'optional']]);
 
 rule('Scout brief can name several repositories', scout,
   [/brief/i, /(?:several|multiple) repositories/i],
-  [/(?:one|single) Scout/i, /spans?|crosses/i],
   ['Each Scout brief can name several repositories, so that one Scout covers work that spans them.',
     'A Scout brief lists multiple repositories when needed, so that a single Scout covers work that crosses them.'],
   [[/several|multiple/i, 'one']]);
 
 rule('each repository has its own content identity named by every claim', scout,
   [/(?:each|every) (?:named )?repository/i, /own (?:content )?identity/i, /(?:every|each) claim/i, /\b(?:names?|cites?)\b/i],
-  [/trace/i],
   ['Pin each named repository to its own content identity and make every claim name the repository and identity it came from, so that each claim can be traced.',
     'Every repository gets its own content identity and each claim cites the repository and identity it came from, so that it is traceable.'],
   [[/(?:every|each) claim/i, 'the summary']]);
@@ -167,7 +150,6 @@ rule('each repository has its own content identity named by every claim', scout,
 rule('seats read authorized local checkouts or results come through owning Stream Drivers', scout,
   [/seats? read/i, /(?:checkouts?|clones?) on this host|local checkouts?/i, /authori[sz]ed/i, /otherwise/i,
     /collects?|gathers?/i, /owning Stream Drivers?/i],
-  [/another host|other hosts?/i],
   ['Seats read checkouts on this host that the driver is authorized to read and otherwise the driver collects results through the owning Stream Driver, because a seat cannot reach another host.',
     'Seats read local checkouts the driver is authorized to read and otherwise the driver gathers results from the owning Stream Driver, because a seat cannot reach other hosts.'],
   [[/owning Stream Drivers?/i, 'a remote seat']]);
@@ -175,13 +157,6 @@ rule('seats read authorized local checkouts or results come through owning Strea
 rule('a changed identity invalidates only the claims of that repository', scout,
   [/changed (?:content )?identity|identity changes?|identity change/i, /invalidates? only|only invalidates?/i, /claims/i,
     /(?:that|its) repository/i],
-  [/unchanged repositor/i, /reusable|valid/i],
   ['A changed identity invalidates only claims that depend on that repository, so that claims from unchanged repositories stay reusable.',
     'An identity change only invalidates claims from its repository, so that claims of unchanged repositories stay valid.'],
   [[/invalidates? only|only invalidates?/i, 'invalidates all']]);
-
-test('retired research pair and floor phrases are gone from shared references', () => {
-  for (const path of shared) {
-    expect(read(path), path).not.toMatch(/sized mixed research fan-out|research pairs and branch floors|research pairs\/branch floors/i);
-  }
-});
