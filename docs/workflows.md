@@ -225,7 +225,8 @@ An unavailable model or effort holds without substitution.
 In `claude-only`, `axstack-auditor` uses the Claude Sonnet class at medium effort.
 The Claude adviser `axstack-advisor-claude` pins `claude-fable-5-2` with class
 `fable` at high effort in mixed/claude-only; missing that ID or high effort holds
-without substitution. Fable escalation starts at high in mixed/claude-only; mixed adds `axstack-advisor-neon` (high) and the panel judge `axstack-arena-judge-neon` (high).
+without substitution. Fable escalation starts at high in mixed/claude-only; mixed adds `axstack-advisor-neon` (high) and the panel judge `axstack-arena-judge-neon` (high), so that the
+mixed panel gets a third provider.
 The `-sol` research-code, explore-execution and auditor seats use Sol high
 in `mixed` and `codex-only`.
 `claude-only` records each as intentionally absent. Their stable role IDs remain
@@ -352,9 +353,9 @@ for explicit ownership transfer.
   (`axstack-arena-candidate-opus`) and an optional Neon High candidate
   (`axstack-arena-candidate-neon`), including premise and smallest-change/do-nothing
   checks. The driver scores, picks and grafts; Rung 1 uses no judges. At Rung 2,
-  mixed runs one Fable/Astra/Neon panel with ratings out of 10, so that the driver
-  sees three independent readings; elsewhere `axstack-escalation-fable` judges
-  round 1, because each of those presets binds one judge; disagreement on the base or caller
+  mixed runs one Fable/Astra/Neon panel with ratings from 1 to 10, so that the driver
+  sees three independent readings; elsewhere `axstack-escalation-fable` must bind
+  for round 1 and holds when it cannot, because those presets keep two rounds; disagreement on the base or caller
   re-invocation with the user's rejection triggers fresh Neon/Astra round 2.
   It returns a verdict, sketch and proposed questions, with no interview,
   prototype or execution approval. Required seats hold; optional dropouts are
