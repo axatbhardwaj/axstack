@@ -147,8 +147,9 @@ export const referenceClauses = (paragraph) => {
 // its own clause, rather than every link in a paragraph. A list attaches to the
 // paragraph before it, as on main, when that paragraph's last clause is a read
 // directive whose rule text ends in a colon and which holds no denied word, its
-// reason included, so no list attaches that main would not attach. An attached
-// list is read whole, as on main; reading it item by item is #865.
+// reason included. So no list attaches that main would not attach, except after a
+// lead-in whose link title holds ". ", where main splits the sentence inside the
+// title. An attached list is read whole, as on main; reading it item by item is #865.
 const directive = /\b(?:load(?:s|ed)?|read|consult|follow)\b/i;
 export function loadedReferences(text) {
   const references = [];
