@@ -144,52 +144,22 @@ export const referenceClauses = (paragraph) => {
 };
 
 // Preserve the linked target: a positive load/read directive owns the links in
-// its own clause, rather than every link in a paragraph. Only a paragraph's last
-// clause can own the list that follows it, when that clause is positive and its
-// rule text ends in a colon. That attached list is read once, item by item, so an
-// item without a closing full stop cannot run into the next one; other lists are
-// read as ordinary paragraphs. An attached item is skipped when the rule text of
-// any of its clauses holds a denied word. That is deliberately conservative:
-// `- [Guide](guide.md). Never skip this file.` is not loaded either, so a test that
-// needs the reference fails loudly instead of passing wrongly.
+// its own clause, rather than every link in a paragraph. A list attaches to the
+// paragraph before it, as on main, when that paragraph's last clause is a read
+// directive whose rule text ends in a colon and which holds no denied word, its
+// reason included, so no list attaches that main would not attach. An attached
+// list is read whole, as on main; reading it item by item is #865.
 const directive = /\b(?:load(?:s|ed)?|read|consult|follow)\b/i;
-// Whether a paragraph's last clause is a positive read directive whose rule text ends
-// in a colon, so the paragraph owns the list that follows it.
-export const attaches = (paragraph) => {
-  const last = referenceClauses(paragraph).at(-1).clause;
-  return requires(last, directive) && strip(last).endsWith(':');
-};
-
-// Each attached list as [paragraph index, item strings], as loadedReferences() reads it.
-const attachments = (paragraphs) => {
-  const found = [];
-  for (let index = 0; index < paragraphs.length; index++) {
-    const list = paragraphs[index + 1] ?? '';
-    if (!attaches(paragraphs[index]) || !/^\s*[-*]\s+\[/m.test(list)) continue;
-    found.push([index, list.split(/\n(?=\s*[-*]\s)/)]);
-    index++; // The attached list is read once, so skip it as a paragraph.
-  }
-  return found;
-};
-
-// The item strings of every attached list, in document order.
-export const attachedLists = (text) => attachments(text.split(/\n\s*\n/)).map(([, items]) => items);
-
 export function loadedReferences(text) {
   const references = [];
   const paragraphs = text.split(/\n\s*\n/);
-  const attached = new Map(attachments(paragraphs));
   for (let index = 0; index < paragraphs.length; index++) {
-    for (const { clause, links } of referenceClauses(paragraphs[index])) {
-      if (requires(clause, directive)) references.push(...links);
-    }
-    if (!attached.has(index)) continue;
-    for (const item of attached.get(index)) {
-      const owned = referenceClauses(item);
-      if (owned.some(({ clause }) => denied.test(strip(clause)))) continue;
-      for (const { links } of owned) references.push(...links);
-    }
-    index++; // The attached list is read once, so skip it as a paragraph.
+    const clauses = referenceClauses(paragraphs[index]);
+    for (const { clause, links } of clauses) if (requires(clause, directive)) references.push(...links);
+    const last = clauses.at(-1).clause;
+    const list = paragraphs[index + 1] ?? '';
+    if (!requires(last, directive) || denied.test(last) || !strip(last).endsWith(':') || !/^\s*[-*]\s+\[/m.test(list)) continue;
+    for (const [, , target] of list.matchAll(link)) references.push(target);
   }
   return [...new Set(references)];
 }
