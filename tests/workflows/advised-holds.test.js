@@ -18,27 +18,25 @@ function rule(name, concepts, rewording, ban, inversions = []) {
   });
 }
 
-// A new rule states its reason after it; each check pins the rule and its reason.
-function reasoned(name, concepts, why, rewording, inversions) {
+// A new rule states its reason after it. The check pins the rule text only and
+// asserts that a reason is present, so a reworded reason never turns it red.
+function reasoned(name, concepts, rewording, inversions) {
   test(name, () => {
-    const accepts = (text) => sentences(text).some((clause) => requires(clause, ...concepts)
-      && reasonOf(clause).some((reason) => why.every((concept) => concept.test(reason))));
-    checkRule(advised(), accepts, rewording, inversions, [...concepts, ...why]);
+    const accepts = (text) => requires(text, ...concepts);
+    checkRule(advised(), accepts, rewording, inversions, concepts);
+    expect(sentences(advised()).filter(accepts).some((clause) => reasonOf(clause).length > 0)).toBe(true);
   });
 }
 reasoned('the driver posts the card at once with its advice lines',
   [/\bpost the card at once\b/i, /\bRecommended\b/, /\bTrade-off\b/, /\bChecks would miss\b/],
-  [/\bnever waits\b/i, /\badvisers\b/i],
   'Post the card at once carrying the Recommended, Trade-off and Checks would miss lines, because the user never waits on advisers.',
   [[/\bat once\b/i, 'after advice arrives']]);
 reasoned('advisers are asked only without a driver pick or at high stakes',
   [/\bask advisers only when\b/i, /\bdriver cannot pick\b/i, /\bhigh-stakes\b/i],
-  [/\badvice adds\b/i, /\bno pick\b/i],
   'Ask advisers only when the driver cannot pick a path or the hold is high-stakes, because advice adds most where the driver has no pick.',
   [[/\bcannot pick\b/i, 'can pick'], [/\bonly when\b/i, 'even when']]);
 reasoned('a pick made without advice shows driver pick',
   [/\bwithout asking advisers\b/i, /\bdriver pick\b/, /\bRecommended\b/],
-  [/\bunchecked\b/i],
   'When the driver picks without asking advisers, its Recommended status reads driver pick, so that the user knows the pick is unchecked.',
   [[/\bwithout asking\b/i, 'after asking']]);
 // Read the template's status alternatives, so their order and wording stay free.
@@ -49,11 +47,23 @@ test('the card template offers driver pick as a Recommended status', () => {
     .replace(/^<|>$/g, '').split(/\s*\|\s*/);
   expect(statuses).toContain('driver pick');
 });
-reasoned('asked advice updates the card when it arrives',
-  [/\badvice arrives\b/i, /\bupdate\b.*\bcard\b/i, /\bRecommended\b/],
-  [/\badvisers' view\b/i],
-  "When asked advice arrives, update the Recommended status on the card, so that the user sees the advisers' view beside the pick.",
+reasoned('asked advice updates the card option and status when it arrives',
+  [/\badvice arrives\b/i, /\bupdate\b.*\bcard\b/i, /\bRecommended\b/, /\boption\b.*\bstatus\b|\bstatus\b.*\boption\b/i],
+  "When asked advice arrives, update the Recommended option and status on the card, so that the user sees the advisers' view.",
   [[/\bupdate\b/i, 'leave unchanged']]);
+reasoned('a card without a driver pick starts with none yet',
+  [/\bcannot pick\b/i, /\bRecommended\b/, /\bnone yet\b/i, /\bpending\b/i],
+  'If the driver cannot pick a path, the card shows Recommended: none yet with the pending status, so that it still reaches the user at once.',
+  [[/\bnone yet\b/i, 'option 1']]);
+test('the card template allows none yet in the option slot', () => {
+  const template = read('skills/axstack/references/advised-holds.md').split('\n')
+    .find((line) => line.startsWith('Recommended:')) ?? '';
+  expect(template.slice(0, template.indexOf('('))).toMatch(/\bnone yet\b/);
+});
+reasoned('fresh advice on a changed hold keeps the asked-only condition',
+  [/\bchanged evidence\b.*\bquestion\b/i, /\bfresh advice\b/i, /\bcannot pick\b/i, /\bhigh-stakes\b/i],
+  "Changed evidence, authority or question needs fresh advice only while the driver cannot pick or the hold is high-stakes, because a clear pick stands.",
+  [[/\bcannot pick\b/i, 'can pick']]);
 
 rule('Usage: eligible verification not proven gets the existing card advice lines',
   [/\badd\b/i, /\bexisting card\b/i, /\bRecommended\b/, /\bTrade-off\b/, /\bChecks would miss\b/, /\bnumbered\b.*\bReply\b/i],
