@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from 'bun:test';
-import { readFileSync, readdirSync, rmSync } from 'node:fs';
+import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { checkRule, prohibits, requires, ruleText, sentences } from './prose-contract.js';
 import { isVendored } from './vendored-paths.js';
 import {
@@ -300,6 +300,50 @@ test('guard 3 keeps significant trailing spaces in paths', () => {
   const prPaths = changedPaths(changeList(repo, oldBase, head));
   expect([...prPaths].sort()).toEqual(['a ', 'z']);
   expect(overlap(repo, oldBase, newBase, prPaths)).toEqual(['a ']);
+});
+
+// Linux paths may hold any non-NUL byte; the comparisons must keep each one.
+const bytePath = (repo, byte) => Buffer.concat([Buffer.from(`${repo}/path-`), Buffer.from([byte])]);
+const pathName = (byte) => `path-${String.fromCharCode(byte)}`;
+function bytesRepo() {
+  const repo = `${fixtures}/bytes-${Math.random().toString(36).slice(2)}`;
+  ok(fixtures, 'init', '-qb', 'main', repo);
+  write(repo, { 'base.txt': 'v1\n' });
+  return { repo, oldBase: commit(repo, 'base') };
+}
+
+test('guard 1 tells non-UTF-8 pathname bytes apart', () => {
+  const { repo, oldBase } = bytesRepo();
+  ok(repo, 'switch', '-qc', 'old', oldBase);
+  writeFileSync(bytePath(repo, 0xff), 'same\n');
+  const oldHead = commit(repo, 'add ff');
+  ok(repo, 'switch', '-q', 'main');
+  write(repo, { 'base.txt': 'v2\n' });
+  const newBase = commit(repo, 'base move');
+  ok(repo, 'switch', '-qc', 'new', newBase);
+  writeFileSync(bytePath(repo, 0xfe), 'same\n');
+  const newHead = commit(repo, 'add fe');
+  const before = changeList(repo, oldBase, oldHead);
+  const after = changeList(repo, newBase, newHead);
+  expect([...changedPaths(before)]).toEqual([pathName(0xff)]);
+  expect([...changedPaths(after)]).toEqual([pathName(0xfe)]);
+  expect(sameChange(before, after)).toBe(false);
+});
+
+test('guard 3 tells non-UTF-8 pathname bytes apart', () => {
+  const { repo, oldBase } = bytesRepo();
+  ok(repo, 'switch', '-qc', 'pr', oldBase);
+  writeFileSync(bytePath(repo, 0xff), 'pr\n');
+  const head = commit(repo, 'pr adds ff');
+  const prPaths = changedPaths(changeList(repo, oldBase, head));
+  ok(repo, 'switch', '-qc', 'other', oldBase);
+  writeFileSync(bytePath(repo, 0xfe), 'base\n');
+  const otherBase = commit(repo, 'base adds fe');
+  expect(overlap(repo, oldBase, otherBase, prPaths)).toEqual([]);
+  ok(repo, 'switch', '-qc', 'same', oldBase);
+  writeFileSync(bytePath(repo, 0xff), 'base\n');
+  const sameBase = commit(repo, 'base adds ff');
+  expect(overlap(repo, oldBase, sameBase, prPaths)).toEqual([pathName(0xff)]);
 });
 
 test('example 4: a whitespace-only difference in a Python block does not carry over', () => {
