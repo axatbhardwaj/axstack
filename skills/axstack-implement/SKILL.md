@@ -68,11 +68,14 @@ it omits full-path step-back advice until escalation.
    Workers never push. The driver verifies author proof and evidence before
    publication, publishes the exact candidate under candidate-publication and
    confirms remote readback.
-2. Select one cross-provider reviewer from actual author provenance.
+2. Select the mapped reviewer from actual author provenance under
+   [authored review](../axstack-review/references/review-candidate.md), so that
+   single-provider presets use their configured second model.
    Never skip cross-model review for a small change. The reviewer returns the
-   [Scope verdict](../axstack/references/diligence.md#scope-verdict). Single-provider
-   presets or unavailable mapped reviewers hold review under §6; separate
-   diligence cannot replace it.
+   [Scope verdict](../axstack/references/diligence.md#scope-verdict). Only an
+   unavailable mapped reviewer or seat holds review under §6, because the mapping
+   names the reviewer; separate diligence cannot replace it.
+   Watch §5 keeps its distinct-provider term for automatic merge.
 3. After publication and remote readback, arm or join the native watch under §6.
    The owning watch merges only under [watch §5](../axstack-watch/SKILL.md#5-state-readiness-precisely)
    and its full predicate. Keep checkpoint cleanup and Close-out under §6.
