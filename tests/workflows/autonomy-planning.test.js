@@ -86,9 +86,16 @@ reasoned('axstack-align follows the Spec adviser read for spec drafts', () => re
   [/\bsame changes\b/i],
   'For every spec draft, follow the adviser read in Spec step 3, so that the two phases return a draft on the same changes.',
   [[/\bfollow\b/i, 'ignore']]);
+// Select the directive by its destination so a reworded lead-in still counts.
 test('axstack-align loads the Spec skill for spec-draft reads', () => {
-  const text = readFileSync(`${import.meta.dir}/../../skills/axstack-align/SKILL.md`, 'utf8');
-  expect(loadedReferences(text)).toContain('../axstack-spec/SKILL.md');
+  const text = readFileSync(`${import.meta.dir}/../../skills/axstack-align/SKILL.md`, 'utf8').replace(/\s+/g, ' ');
+  const link = '../axstack-spec/SKILL.md';
+  expect(loadedReferences(text)).toContain(link);
+  const directive = text.split(/(?<=[.!?;])\s+/).find((sentence) => sentence.includes(`(${link})`));
+  expect(directive).toMatch(/spec draft/i);
+  expect(loadedReferences(text.replace(directive, ''))).not.toContain(link);
+  expect(loadedReferences(text.replace(directive, `Never ${directive}`))).not.toContain(link);
+  expect(loadedReferences(text.replace(directive, directive.replace(/\bfollow\b/i, 'consult')))).toContain(link);
 });
 
 const checkpoint = () => read('axstack-spec').split('4. **')[1]?.split('5. **')[0] ?? '';
