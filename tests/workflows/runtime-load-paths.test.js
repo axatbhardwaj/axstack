@@ -209,7 +209,7 @@ test('intake routing is followed only for an intake hand-off', () => {
 const gated = /\bonly (?:when|if)\b|\bhand-off\b|\bcross-host\b|\bintake launch\b/i;
 const unconditionalReads = (text) => clauses(text).map(stripReason)
   .map((rule) => rule.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1 $2'))
-  .filter((rule) => /\bintake\b/i.test(rule) && /\b(?:read|follow|use)\b/i.test(rule)
+  .filter((rule) => /\bintake\b/i.test(rule) && /\b(?:read|load|consult|follow|use)\b/i.test(rule)
     && /fleet-dispatch|fleet-route/i.test(rule) && !gated.test(rule));
 
 test('an ordinary local driver has no unconditional intake read of the fleet references', () => {
