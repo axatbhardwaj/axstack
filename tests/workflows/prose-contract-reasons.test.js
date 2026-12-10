@@ -210,6 +210,7 @@ const referenceInputs = {
   quoteAfter: 'Read these references:\n\n- [Archive](archive.md). This guide is optional.\n> Read [Recovery](recovery.md).',
   leadReasonDenied: 'Read these, because they may help, in order:\n\n- [B](b.md).',
   leadReasonPositive: 'Read these, because they help, in order:\n\n- [B](b.md).',
+  leadWithoutColon: 'Read these references.\n\n- [A](a.md).',
 };
 test('a link belongs to the flattened clause where its label starts', () => {
   expect(loadedReferences(referenceInputs.directiveInTitle)).toEqual([]);
@@ -262,6 +263,7 @@ const sameAsMain = [
   [referenceInputs.quoteAfter, ['archive.md', 'recovery.md']],
   [referenceInputs.leadReasonDenied, []],
   [referenceInputs.leadReasonPositive, ['b.md']],
+  [referenceInputs.leadWithoutColon, []],
 ];
 test('attached lists read as on main (#865)', () => {
   for (const [text, main] of sameAsMain) expect(loadedReferences(text)).toEqual(main);
