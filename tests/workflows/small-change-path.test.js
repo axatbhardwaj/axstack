@@ -102,8 +102,8 @@ rule('step-back procedure is restricted to full path', read('axstack-implement/r
   [/step-back procedure/i, /full path/i],
   'This step-back procedure applies only on the full path.', /only/i, 'also');
 rule('rereads are limited to the active path', read('axstack/references/t3-runtime.md'),
-  [/re-read/i, /only/i, /files/i, /current path/i],
-  'Re-read only the files used by the current path.', /only/i, 'all');
+  [/re-read/i, /only/i, /current path/i],
+  'Re-read only what the current path uses.', /only/i, 'all');
 rule('new path dependencies are read before use', read('axstack/references/t3-runtime.md'),
   [/path changes/i, /newly needed/i, /references/i, /before/i],
   'When the path changes, read newly needed references before using them.', /before/i, 'after');
