@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { checkRule, loadedReferences, requires } from './prose-contract.js';
+import { checkRule, loadedReferences, prohibits, requires } from './prose-contract.js';
 
 const read = (path) => readFileSync(`${import.meta.dir}/../../${path}`, 'utf8');
 const compact = (text) => text.replace(/\s+/g, ' ');
@@ -44,16 +44,20 @@ const rule = (concepts) => (text) => requires(text, ...concepts);
 const landed = /land(?:s|ed)\b/i;
 
 test('Tickets: recording what a producer landed is ordinary execution while requirements are unchanged', () => {
-  const concepts = [/record(?:s|ing|ed)?\b/i, /producer/i, landed, /consumer/i, /ticket/i,
-    /ordinary execution/i, /(?:rather than|instead of) an? Material revision/i,
-    /approved requirements?/i, /unchanged/i];
+  const base = [/(?:record|updat|writ)\w*/i, /producer/i, landed, /consumer/i, /ticket/i,
+    /ordinary execution/i, /approved requirements?/i, /unchanged/i];
+  // The spec's own "and not a Material revision" is a prohibition, so it is read with prohibits.
+  const accepts = (text) => requires(text, ...base, /(?:rather than|instead of) an? Material revision/i)
+    || prohibits(text, /not an? Material revision/i, ...base);
+  const concepts = [...base, /(?:rather than|instead of|not) an? Material revision/i];
   for (const rewording of [
     'While approved requirements remain unchanged, recording what a producer landed in a consumer ticket is ordinary execution rather than a Material revision, because the ticket records what landed.',
     'While the approved requirements are unchanged, a consumer ticket update that records what a producer landed counts as ordinary execution instead of a Material revision, because the ticket only records what landed.',
+    'Updating a consumer ticket with what a producer landed is ordinary execution and not a Material revision while approved requirements stay unchanged, because the ticket records what landed.',
     'Recording the interface a producer landed in the consumer ticket stays ordinary execution rather than a Material revision as long as approved requirements remain unchanged, so that the ticket records what landed.',
   ]) {
-    checkRule(lifecycle(), rule(concepts), rewording,
-      [[/rather than|instead of/i, 'and also'], [/unchanged/i, 'changed']], concepts);
+    checkRule(lifecycle(), accepts, rewording,
+      [[/rather than|instead of|and not/i, 'and also'], [/unchanged/i, 'changed']], concepts);
   }
 });
 
