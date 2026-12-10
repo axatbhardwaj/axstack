@@ -131,7 +131,8 @@ Codex-plus-Claude fanout floor. Distinct-brief nonwriter packages using eligible
 configured roles are exempt from the blanket provider-diversity floor; an extra
 duplicate seat solely for diversity is unnecessary. Preserve arena judges,
 peer first-pass reviewers and audit pairs, including
-required independent corroboration, source isolation and configured absence rules.
+required independent corroboration, source isolation and configured absence rules,
+because independent corroboration is their purpose.
 Research and Scout readers follow [their rule](role-roster.md#research-and-scout-readers)
 instead, because they are sized per claim.
 These exceptions change neither model pins nor independent review composition.
