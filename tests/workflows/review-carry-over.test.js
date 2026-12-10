@@ -68,6 +68,10 @@ rule('the masked body hash recipe',
     /single proof block/i, /reads exactly <field>: <value>/i, /a single space and the value ending the line/i, /turned into <field>: <masked>/i],
   'The masked body hash is the SHA-256 hex digest of the UTF-8 PR body with each CRLF or CR turned into LF and each of the six fact lines inside the single proof block that reads exactly <field>: <value> with a single space and the value ending the line turned into <field>: <masked>, so that facts can regenerate.',
   [[/turned into <field>: <masked>/i, 'kept'], [/a single space and the value ending the line/i, 'any spacing']]);
+rule('any other proof-block line or spacing stays as written in the hash',
+  [/any other line or spacing stays as written/i],
+  'Any other line or spacing stays as written in the hashed body.',
+  [[/stays as written/i, 'is ignored']]);
 rule('a body without exactly one proof block has an unknown hash',
   [/without exactly one proof block/i, /unknown hash/i],
   'Any body without exactly one proof block has an unknown hash.', [[/unknown hash/i, 'empty hash']]);
