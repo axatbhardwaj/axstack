@@ -49,15 +49,17 @@ advisers and cannot cross into research/article scopes or admit their roles.
 
 Candidates must remain independent with the same bounded brief and no
 cross-reading. Judges never author candidates or cross-read judges. Rung 1 has
-no judge. Rung 2 uses round 1, with round 2 only on existing disagreement or
-caller user-rejection under [the arena procedure](../../axstack-brainstorm/references/arena.md).
+no judge. Rung 2 uses one panel in mixed, otherwise round 1, with round 2 only
+on existing disagreement or caller user-rejection under [the arena procedure](../../axstack-brainstorm/references/arena.md),
+because each preset binds different judge seats.
 Before dispatch the driver verifies rung, round, independence and seat
 availability. Helpers validate role scope only.
 
 Use the preset's exact provider/model/effort/full-access bindings. Apply the
-arena's fenced absence rule to optional Neon and reconcile uncertain dispatch.
-Fable is the required round-1 judge when that round applies. Missing required or intentionally
-null models hold the round without substitution, even for allowlisted roles.
+arena's fenced absence rule to the optional Neon candidate and reconcile
+uncertain dispatch, because the mixed Neon judge is a required seat. Fable is a required judge in each panel and round 1,
+because Fable is the escalation seat in every preset.
+Missing required or intentionally null models hold the round without substitution, even for allowlisted roles.
 
 ## Workflow and inherited-role matrix
 

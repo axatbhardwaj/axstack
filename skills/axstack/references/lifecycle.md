@@ -44,7 +44,7 @@ For supported non-repository report-only workflows, use
 receipts. The reviewer checkout row above applies to code candidates; article
 review retains independent source/fact and exact-byte UI/design checks.
 Brainstorm candidates and applicable judges retain independent report-only
-arena duties and conditional rounds; this grants no engineering authority.
+arena duties and rounds, because the arena sets them per preset; this grants no engineering authority.
 Null identity does not waive engineering isolation or authorize remote artifacts.
 
 ## Ownership

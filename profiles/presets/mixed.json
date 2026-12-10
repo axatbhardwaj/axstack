@@ -265,7 +265,7 @@
       "provider": "codex",
       "modeId": "full-access",
       "thinkingOptionId": "xhigh",
-      "notes": "Arena judge (Astra seat). Read-only cross-judge for an arena-grade Align decision: receives the rubric and every candidate by label, scores each criterion, and recommends a base with rationale. Never authors a candidate, never cross-reads the other judge, never mutates. Disagreement between judges is surfaced by the driver, never averaged.",
+      "notes": "Required arena panel judge (Astra seat), so that mixed Rung 2 gets three independent readings. Read-only cross-judge for an arena-grade Align decision: receives the rubric and every candidate by label, scores each criterion, and recommends a base with rationale. Rates each candidate from 1 to 10 with a reason for every withheld point, so that the driver sees why each point was lost. Never authors a candidate, never cross-reads another judge, never mutates. Disagreement between judges is surfaced by the driver, never averaged.",
       "modelClass": "astra"
     },
     {
@@ -274,7 +274,7 @@
       "provider": "claude",
       "modeId": "bypassPermissions",
       "thinkingOptionId": "high",
-      "notes": "Fable escalation seat for arena round 1, high-stakes plain AGREE, or the bounded escalation trigger. Fresh session per use; never reuses adviser or candidate context. Read-only round 1 judge: scores every candidate by label; never authors a candidate. T3 resolves Claude classes from saved capabilities; a Claude rejection holds.",
+      "notes": "Fable escalation seat for the arena panel, high-stakes plain AGREE, or the bounded escalation trigger, so that escalation stays reserved for hard calls. Fresh session per use; never reuses adviser or candidate context. Read-only panel judge: scores every candidate by label, so that the panel gets a Claude reading; never authors a candidate. Rates each candidate from 1 to 10 with a reason for every withheld point, so that the driver sees why each point was lost. T3 resolves Claude classes from saved capabilities; a Claude rejection holds.",
       "modelClass": "fable"
     },
     {
@@ -376,7 +376,7 @@
       "model": "gemini-4-neon",
       "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Read-only round 2 arena judge alongside Astra. Receives the rubric and every candidate by label, scores each criterion, and recommends a base with rationale. Never authors a candidate, never cross-reads another judge, never mutates; the driver compares verdicts without averaging. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level high, never Orchestrator (Neon); unsupported binding holds without substitution."
+      "notes": "Required read-only panel judge alongside Fable and Astra, so that mixed Rung 2 gets three independent readings. Receives the rubric and every candidate by label, scores each criterion, and recommends a base with rationale. Rates each candidate from 1 to 10 with a reason for every withheld point, so that the driver sees why each point was lost. Never authors a candidate, never cross-reads another judge, never mutates; the driver compares verdicts without averaging. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level high, never Orchestrator (Neon); unsupported binding holds without substitution."
     },
     {
       "id": "axstack-stream-driver",

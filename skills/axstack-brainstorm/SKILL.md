@@ -24,7 +24,9 @@ Candidates challenge the approach and propose alternatives.
 
 Return `recommend | revise | reject | unresolved` with the
 [sketch](../axstack/references/design-lens.md#sketch), including `Rejected` and
-`Open`, plus base, criterion scores, grafts, dropouts and completed judge rounds.
+`Open`, plus base, criterion scores, grafts, dropouts and completed judge rounds
+with any panel ratings and withheld-point reasons, so that the caller sees how
+each judge read the choice.
 Return proposed questions to the caller, who owns preferences, next steps and
 approval. Keep open blockers unresolved.
 Standalone Brainstorm ends at synthesis and dispatches no planner.

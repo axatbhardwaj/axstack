@@ -70,7 +70,8 @@ test('align arena: judge seats use configured efforts and mirror adviser availab
       expect(neonJudge.model).toBe('gemini-4-neon');
       expect(neonJudge.modeId).toBe('full-access');
       expect(neonJudge.thinkingOptionId).toBe('high');
-      expect(neonJudge.notes).toMatch(/read-only.*round 2/i);
+      expect(neonJudge.notes).toMatch(/read-only/i);
+      expect(neonJudge.notes).toMatch(/panel/i);
     } else {
       expect(neonJudge, `${preset}: unexpected Neon judge`).toBeUndefined();
     }
@@ -82,7 +83,7 @@ test('align arena: judge seats use configured efforts and mirror adviser availab
       expect(judge.provider).toBe(adviser.provider);
       expect(judge.modelClass ?? judge.model).toBe(seat === 'astra' ? (adviser.modelClass ?? adviser.model) : preset === 'codex-only' ? null : 'fable');
       expect(judge.notes).toMatch(/read-only/i);
-      if (seat === 'fable') expect(judge.notes).toMatch(/read-only.*round 1/i);
+      if (seat === 'fable') expect(judge.notes).toMatch(preset === 'mixed' ? /panel/i : /round 1/i);
       expect(judge.notes).toMatch(/never authors a candidate/i);
     }
   }
@@ -104,6 +105,9 @@ test('align arena: scenario corpus covers three families and availability holds'
   const cases = readJson('tests/workflows/align-grilling-scenarios.json').cases;
   const byId = Object.fromEntries(cases.map((item) => [item.id, item]));
   expect(byId['design-rung-2'].expected.join(' ')).toMatch(/Astra[^.]*Fable 5\.2[^.]*Opus[^.]*Neon/i);
+  // The mixed Rung 2 scenario keeps the three-judge panel.
+  expect(byId['design-rung-2'].expected.join(' ')).toMatch(/\bthree judges\b/i);
+  expect(byId['design-rung-2'].expected.join(' ')).not.toMatch(/\btwo judges\b/i);
   expect(byId['arena-neon-unavailable'].expected.join(' ')).toMatch(/missing Neon proposal[^.]*synthesis[^.]*Continue/i);
   expect(byId['arena-single-provider-hold'].expected.join(' ')).toMatch(/Hold[^.]*single-provider/i);
 });
@@ -112,7 +116,5 @@ test('installation guide holds only the judge seats needed by each arena round',
   const installation = compact('docs/installation.md');
   expect(installation).toMatch(/judges only for Rung 2 hard-to-reverse choices[^.]*round 1[^.]*Fable[^.]*round 2[^.]*Neon[^.]*Astra[^.]*required seat[^.]*unavailable[^.]*holds/i);
   expect(compact('docs/workflows.md')).toMatch(/axstack-escalation-fable[^.]*round 1[^.]*fresh Neon\/Astra round 2/i);
-  expect(compact('skills/axstack/references/contracts.md')).toMatch(/axstack-escalation-fable[^.]*only for arena round 1/i);
-  expect(compact('skills/axstack/references/local-artifacts.md')).toMatch(/Fable[^.]*required round-1 judge/i);
   expect(installation).not.toMatch(/arena-grade Align question holds until both judge seats can/i);
 });
