@@ -9,7 +9,7 @@ import { makeTempRoot, runCli } from './helpers.js';
 
 const routingRules = [
   [/\bonly when\b/i, /\b(?:read|load|consult|follow)\b/i, /fleet-dispatch\.md/, /fleet-route-schema\.md/, /named another host/i,
-    /intakeRouting: true/, /only another fleet host has/i],
+    /fleet-routing\.json/, /intakeRouting: true/, /only another fleet host has/i],
   [/bind/i, /explicit/i, /environmentId/, /projectId/, /provider/, /model/, /options/, /runtimeMode/,
     /current destination observations/i],
 ];
@@ -17,8 +17,8 @@ for (const concepts of routingRules) {
   test(`managed routing instruction is mandatory: ${concepts[0]}`, () => {
     const text = renderInstructionBlock().replaceAll('`', '');
     const rewordings = concepts === routingRules[0] ? [
-      'Read fleet-dispatch.md and fleet-route-schema.md only when the task needs resources only another fleet host has, intakeRouting: true is set, or the user named another host.',
-      'Consult fleet-route-schema.md and fleet-dispatch.md only when intakeRouting: true is set, the user named another host or the task needs a device only another fleet host has.',
+      'Read fleet-dispatch.md and fleet-route-schema.md only when the task needs resources only another fleet host has, fleet-routing.json sets intakeRouting: true, or the user named another host.',
+      'Consult fleet-route-schema.md and fleet-dispatch.md only when fleet-routing.json sets intakeRouting: true, the user named another host or the task needs a device only another fleet host has.',
     ] : ['From current destination observations, bind explicit provider, model, options, runtimeMode, projectId and environmentId to the selected destination.'];
     // The gate also admits exactly its three cases, so a conjunction or an added case fails.
     const accepts = concepts === routingRules[0]
