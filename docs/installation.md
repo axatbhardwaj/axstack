@@ -339,7 +339,7 @@ Align and Spec still hold until both Codex and Claude advisers can return indepe
 receipts. Every brainstorm runs a light arena across configured families.
 Use judges only for Rung 2 hard-to-reverse choices: mixed runs one panel that needs Fable,
 Astra and Neon, so that the driver sees three independent readings; elsewhere
-round 1 needs escalation Fable, because each of those presets binds one judge; round 2, if invoked,
+round 1 needs escalation Fable and holds without it, because those presets keep two rounds; round 2, if invoked,
 needs Neon and Astra; a required seat that is unavailable
 holds that round.
 In released Wave 1 (v0.92.0), every Claude seat stays on `claudeAgent` and the production
