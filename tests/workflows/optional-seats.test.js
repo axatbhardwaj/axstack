@@ -36,13 +36,16 @@ test('optional seats are enumerated and absent only after a recorded failure', (
 
 test('research and Scout readers are exempt from always dispatching optional seats', () => {
   const text = sentences(read('skills/axstack/references/role-roster.md')).join('. ');
-  const sizing = [/always dispatch optional seats/i, /configured and available/i,
-    /except research and Scout readers/i, /sized per claim/i];
-  checkRule(text, (source) => sentences(source).some((sentence) =>
+  const sizing = [/always dispatch/i, /optional seats/i, /configured and available/i,
+    /(?:except|other than|apart from) research and Scout (?:readers|seats)/i, /sized (?:per|by) claim/i];
+  const exempt = (source) => sentences(source).some((sentence) =>
     sizing.every((concept) => concept.test(sentence))
-    && requires(sentence.replace(/optional seats/gi, 'seats'), /^/)),
-  'When configured and available, always dispatch optional seats except research and Scout readers, because those are sized per claim.',
-  [[/except research and Scout readers/i, 'including research and Scout readers']], sizing);
+    && requires(sentence.replace(/optional seats/gi, 'seats'), /^/));
+  for (const rewording of [
+    'When configured and available, always dispatch optional seats except research and Scout readers, because those are sized per claim.',
+    'Always dispatch configured and available optional seats other than research and Scout seats, because these are sized by claim.',
+  ]) checkRule(text, exempt, rewording,
+    [[/(?:except|other than|apart from) research and Scout (?:readers|seats)/i, 'including research and Scout readers']], sizing);
 
   const status = [/research branch/i, /unneeded|unnecessary/i, /open claim/i,
     /recorded/i, /not needed \(<reason>\)/i, /never as absent or a malfunction/i];
@@ -108,16 +111,18 @@ for (const path of ['skills/axstack/references/role-roster.md',
 test('Scout roster names the base and second seat per facet in each preset', () => {
   const roster = readFileSync(`${root}/skills/axstack/references/role-roster.md`, 'utf8');
   const text = sentences(roster).join('. ');
-  const base = [/Scout's base seat/i, /per facet|each facet/i, /`axstack-explore-codebase`/,
+  const base = [/Scout/i, /base seat/i, /per facet|each facet/i, /`axstack-explore-codebase`/,
     /Sonnet high in mixed/i, /Sol high in codex-only/i, /Haiku medium in claude-only/i];
-  checkRule(text, (source) => requires(source, ...base),
+  for (const rewording of [
     'Per facet, Scout\'s base seat is `axstack-explore-codebase`: Sonnet high in mixed, Sol high in codex-only, Haiku medium in claude-only.',
-    [[/base seat/i, 'third seat']], base);
+    'Scout uses `axstack-explore-codebase` as the base seat for each facet, with Sonnet high in mixed, Sol high in codex-only and Haiku medium in claude-only.',
+  ]) checkRule(text, (source) => requires(source, ...base), rewording, [[/base seat/i, 'third seat']], base);
   const second = [/second seat/i, /`axstack-explore-codebase-terra` \(Sol high\) in mixed/i,
     /`axstack-explore-codebase-luna` \(Luna xhigh\) in codex-only/i];
-  checkRule(text, (source) => requires(source, ...second),
+  for (const rewording of [
     'The second seat is `axstack-explore-codebase-terra` (Sol high) in mixed and `axstack-explore-codebase-luna` (Luna xhigh) in codex-only.',
-    [[/second seat/i, 'base seat']], second);
+    'For a second seat use `axstack-explore-codebase-terra` (Sol high) in mixed or `axstack-explore-codebase-luna` (Luna xhigh) in codex-only.',
+  ]) checkRule(text, (source) => requires(source, ...second), rewording, [[/second seat/i, 'base seat']], second);
 });
 
 test('shared rules qualify only optional seats and preserve required holds', () => {
