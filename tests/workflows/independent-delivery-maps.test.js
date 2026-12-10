@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { checkRule, loadedReferences, prohibits, requires } from './prose-contract.js';
+import { checkRule, loadedReferences, prohibits, requires, ruleText, sentences } from './prose-contract.js';
 
 const read = (path) => readFileSync(`${import.meta.dir}/../../${path}`, 'utf8');
 const compact = (text) => text.replace(/\s+/g, ' ');
@@ -37,15 +37,20 @@ test('Implement receipt binds the map to current execution evidence', () => {
 });
 
 // Both sides of the Material-revision boundary for a producer milestone sync.
-// Tests check the rule text only (R-REASON). Concepts are single terms, so
-// each side is checked against independent rewordings.
+// Tests check the rule text only (R-REASON). Concepts are short terms, and each
+// classification is bound to the condition that triggers it, so each side is
+// checked against independent rewordings and an exception-form inversion.
 const lifecycle = () => compact(read('skills/axstack-tickets/SKILL.md'));
-const rule = (concepts) => (text) => requires(text, ...concepts);
 const landed = /land(?:s|ed)\b/i;
+// Replace each accepted clause with an inverted rule; the result must be rejected.
+const rejectsSwap = (text, accepts, inverted) => expect(accepts(sentences(text)
+  .map((clause) => (accepts(clause) ? inverted : clause)).join('. '))).toBe(false);
 
 test('Tickets: recording what a producer landed is ordinary execution while requirements are unchanged', () => {
   const base = [/(?:record|updat|writ)\w*/i, /producer/i, landed, /consumer/i, /ticket/i,
-    /ordinary execution/i, /approved requirements?/i, /unchanged/i];
+    /ordinary execution/i,
+    // The unchanged-requirements condition must govern, never be an exception.
+    /(?<!(?:except|unless|but not|other than)\s)(?:while|as long as|when|if|provided)\b[\w\s']*\bapproved requirements?\b[\w\s']*\bunchanged/i];
   // The spec's own "and not a Material revision" is a prohibition, so it is read with prohibits.
   const accepts = (text) => requires(text, ...base, /(?:rather than|instead of) an? Material revision/i)
     || prohibits(text, /not an? Material revision/i, ...base);
@@ -59,17 +64,27 @@ test('Tickets: recording what a producer landed is ordinary execution while requ
     checkRule(lifecycle(), accepts, rewording,
       [[/rather than|instead of|and not/i, 'and also'], [/unchanged/i, 'changed']], concepts);
   }
+  rejectsSwap(lifecycle(), accepts,
+    'Recording what a producer landed in a consumer ticket is ordinary execution rather than a Material revision except while approved requirements stay unchanged, because it records what landed.');
 });
 
 test('Tickets: a landed interface contradicting an approved requirement is a Material revision', () => {
-  const concepts = [landed, /interface/i, /contradict/i, /approved requirement/i,
-    /(?:is|counts as|becomes) an? Material revision/i];
+  // The contradiction is the trigger: it comes before the classification and is
+  // never an unless or except clause.
+  const concepts = [landed, /interface/i, /approved requirement/i,
+    /contradict\w*\b[\w\s',]*?\b(?:is|counts as|becomes) an? Material revision/i];
+  const accepts = (text) => sentences(text).map(ruleText).some((clause) =>
+    requires(clause, ...concepts) && !/\b(?:unless|except)\b[\w\s',]*\bcontradict/i.test(clause));
   for (const rewording of [
     'Any landed interface that contradicts an approved requirement is a Material revision, because the approved scope must change.',
     'If an interface that landed contradicts an approved requirement, it counts as a Material revision, because the approved scope changes.',
     'A landed interface which contradicts an approved requirement becomes a Material revision, so that the approved scope is revised first.',
   ]) {
-    checkRule(lifecycle(), rule(concepts), rewording,
+    checkRule(lifecycle(), accepts, rewording,
       [[/Material revision/i, 'ordinary execution']], concepts);
   }
+  rejectsSwap(lifecycle(), accepts,
+    'A landed interface is a Material revision unless it contradicts an approved requirement, because the approved scope changes.');
+  rejectsSwap(lifecycle(), accepts,
+    'Unless a landed interface contradicts an approved requirement, it is a Material revision, because the approved scope changes.');
 });
