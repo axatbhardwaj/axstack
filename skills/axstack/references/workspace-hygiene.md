@@ -174,7 +174,7 @@ A verified bundle changes preservation classification, not ownership or liveness
 
 ## Driver-start orphan sweep
 
-Drivers sweep only at run start and at close-out, because a sweep at each phase entry costs work and finds no new orphans. Dispatched workers never sweep, because only the driver owns the run record. The sweep inventory is fully paginated project-scoped T3 threads plus `git worktree list --porcelain` plus run records.
+Drivers sweep only at run start and at close-out, because sweeping on every phase entry repeats inventory work without changing settlement ownership. Dispatched workers never sweep, because only the driver owns the run record. The sweep inventory is fully paginated project-scoped T3 threads plus `git worktree list --porcelain` plus run records.
 Use projectId and exact recorded identities, not title substrings or age, to
 prove Axstack provenance; include per-run worktrees in other repositories only
 when the same project's records identify them. User-created threads and other projects' items are reported, never touched.
@@ -193,7 +193,7 @@ advisers reused between rounds remain until their owning phase approves or stops
 Never archive active or waiting workers, or sweep solely because they are idle.
 
 Record removed and held resources in the private run record, with exact
-identities and resume conditions; sweeping drivers also report in chat.
+identities and resume conditions; sweeping drivers also report in chat, because the user reads chat and not the run record.
 Cleanup-authorized scheduled passes record their own sweep results in continuity
 Open holds. They stay silent when nothing was removed. List live or unsettled
 work, user-taken-over threads, unknown provenance, user-created threads and
