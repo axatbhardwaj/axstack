@@ -1,4 +1,5 @@
 import { test, expect } from 'bun:test';
+import { checkRule, reasonOf, requires, sentences } from './prose-contract.js';
 import { readFileSync } from 'node:fs';
 
 const read = (path) => readFileSync(`${import.meta.dir}/../../${path}`, 'utf8');
@@ -38,7 +39,6 @@ test('scheduled passes sweep recorded repositories after predecessor cleanup', (
   expect(hygiene).toMatch(/project-scoped T3 threads[^.]*git worktree list --porcelain[^.]*run records/i);
   expect(hygiene).toMatch(/merged or closed author[\s\S]*head is retrievable from the forge[\s\S]*unverifiable state holds/i);
   expect(hygiene).toMatch(/Salvage an eligible dirty author first/i);
-  expect(hygiene).toMatch(/sweeping drivers[^.]*report in chat/i);
   expect(hygiene).toMatch(/silent when nothing was removed/i);
   expect(manager).toMatch(/Only the owner-of-record pass retires settled predecessor passes[\s\S]*?Then run the driver-start orphan sweep/i);
   expect(manager).toMatch(/Session admission[\s\S]*?owner-of-record performs guarded retirement[\s\S]*?before discovery or admission/i);
@@ -74,4 +74,13 @@ test('task-owned T3 watch deletion preserves driver settlement', () => {
   expect(runtime).toMatch(/driver separately settles workers[^.]*preserves evidence[^.]*archives the run/i);
   expect(runtime).toMatch(/unavailable driver leaves those steps pending/i);
   expect(runtime).not.toMatch(/save[^.]*observation continuity/i);
+});
+
+test('sweeping drivers also report in chat, with a reason', () => {
+  const hygiene = read('skills/axstack/references/workspace-hygiene.md');
+  const concepts = [/sweeping drivers/i, /\breport\b/i, /\bchat\b/i];
+  const accepts = (text) => sentences(text).some((clause) => requires(clause, ...concepts) && reasonOf(clause).length > 0);
+  checkRule(hygiene, accepts, 'In chat sweeping drivers report as well, because the user reads chat and not the run record.',
+    [[/\balso report\b|\breport as well\b/i, 'never report']], concepts);
+  expect(hygiene.replace(/\s+/g, ' ')).toMatch(/silent when nothing was removed/i);
 });
