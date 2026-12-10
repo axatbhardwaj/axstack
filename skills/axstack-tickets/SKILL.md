@@ -113,7 +113,12 @@ Branch: <main/integration target | verified terminal internal package tip | exac
    The checker reports run-scoped discrepancies with evidence and never mutates
    the selected external tracker. The driver independently verifies that
    evidence before applying an update. Spec or acceptance changes and
-   conflicting state are decisions, not routine sync repairs. With no
+   conflicting state are decisions, not routine sync repairs. Recording what a
+   producer landed in a consumer ticket is ordinary execution rather than a
+   [Material revision](../axstack-spec/SKILL.md#material-revisions) while
+   approved requirements stay unchanged, because it records what landed. A
+   landed interface contradicting an approved requirement is a Material
+   revision, because the approved scope changes. With no
    configured `axstack-checker` profile, hold checker dispatch; the driver
    checks directly or records the gap. Never launch a provider default.
 
