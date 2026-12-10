@@ -19,7 +19,7 @@ The driver classifies each PR before review and the reviewer rechecks the risk
 class against the diff, so that a missed risk path still gets a second reading.
 A risk PR touches the [merge-risk list](../../axstack-watch/references/readiness.md),
 changes merge, dispatch or authority rules, or carries a driver or reviewer flag
-for a security, data-loss or major-design concern.
+for a security, data-loss or major-design concern, because those changes can break merges or data.
 An unknown risk classification counts as risk, because a guess must fail safe.
 Risk classification sets review depth only and leaves merge authority unchanged.
 
@@ -33,12 +33,15 @@ merge-ready. `Scope: UNKNOWN` holds merge-ready with the reason recorded for
 driver disposition; a disposition never converts unknown evidence into a pass.
 A missing or stale Scope receipt never counts as Scope evidence.
 Every head or base change invalidates the Scope receipt and requires fresh
-review and Scope evidence, including unchanged-head base retargets.
+review and Scope evidence, including unchanged-head base retargets, because the
+verdict read one exact head and base.
 
 ## Separate diligence and shared checks
 
+Dispatch `axstack-diligence` only for a release PR, a risk PR or the outside-PR
+checks below, because an ordinary PR gets these checks in its Scope verdict.
 Read the [T3 runtime boundary](t3-runtime.md) before dispatch.
-Dispatch `axstack-diligence` with async `delegate_task` in the driver worktree,
+Dispatch it with async `delegate_task` in the driver worktree,
 using a pinned brief and private evidence paths. Explicit non-repository
 research/article diligence uses [Local artifacts](local-artifacts.md) with
 local shared isolation and independently reopened sources, without a fake Git repo.
