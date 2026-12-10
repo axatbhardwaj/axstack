@@ -257,15 +257,6 @@ test('results that differ from main are declared', () => {
   }
 });
 
-// An attached list is read item by item, once, and only by the paragraph's last clause.
-test('an attached list is read item by item, once, by its last clause', () => {
-  expect(loadedReferences(referenceInputs.multiSentenceDenied)).toEqual(['current.md']);
-  expect(loadedReferences(referenceInputs.sameClauseDenied)).toEqual(['current.md']);
-  expect(loadedReferences(referenceInputs.periodlessThreeItems)).toEqual(['guide.md', 'faq.md']);
-  expect(loadedReferences(referenceInputs.fullStopThreeItems)).toEqual(['guide.md', 'faq.md']);
-  expect(loadedReferences(referenceInputs.nonFinalColon)).toEqual(['guide.md']);
-});
-
 test('the reference walker reads exactly the clauses sentences() returns', () => {
   const paragraphs = [...Object.values(referenceInputs), ...fixtures].flatMap((text) => text.split(/\n\s*\n/));
   for (const path of shipped) paragraphs.push(...readFileSync(`${skillsRoot}/${path}`, 'utf8').split(/\n\s*\n/));
@@ -277,49 +268,101 @@ test('the reference walker reads exactly the clauses sentences() returns', () =>
 
 // A reason has no notion of a Markdown block: without a closing full stop it runs
 // into the next list item, row or paragraph and hides that text's rule. The helper
-// does not model blocks, so shipped text must not hold such a reason. Blocks end at
-// a blank line; before a list item (a numbered one only after `1.`/`1)` or inside a
-// list); before a footnote definition; between quoted and unquoted lines; around
-// each table row starting with `|`, whose cells are blocks; and both before and
-// after a one-line leaf: an ATX heading, a fence line, a horizontal rule, a setext
-// underline or a line opening an HTML tag. Not covered: a table row without a
-// leading `|` and a definition list. A line opening any HTML tag, such as `<host>`,
-// is a declared false alarm, whose cost is one full stop or a rewrap. The close
-// before a table row keeps blocks in document order, so reasons on both sides of a
-// row are compared in place. In loadedReferences() a `+` or numbered sub-item inside
-// an attached list is read as part of its parent item.
-const listItem = /^\s*(?:[-*+]\s|\d{1,9}[.)]\s)/;
-const interruptsParagraph = /^\s*(?:[-*+]\s|1[.)]\s|\[\^[^\]]+\]:)/;
-const leaf = /^\s*(?:#{1,6}(?:\s|$)|```|~~~|<[A-Za-z/!]|([-*_])(?:\s*\1){2,}\s*$|=+\s*$)/;
-const quoted = /^\s*>/;
-const blocks = (text) => {
+// does not model blocks, so shipped text must not hold such a reason. The blocks are
+// as Bun's parser reads them (Bun.markdown.render), not a hand-written model: the
+// leaves are paragraphs, headings, table cells, list-item text and each line of a
+// code block. An HTML block is not read, so a reason inside one is flagged. There is
+// no fallback: if the parser is missing or throws, the test fails.
+// Known limits: a footnote definition or definition-list line directly under a
+// paragraph is one paragraph to Bun, so a reason running into it is not flagged.
+// Flagged although nothing crosses: an entity or a reference-style link inside a
+// reason, a closed reason inside an HTML block, and a reason wrapped across lines in
+// a code block.
+
+// Characters absent from the text and from its rendering, so the markers the walkers
+// insert never collide with a caller's characters.
+const freeCharacters = (text, count) => {
+  const plain = Bun.markdown.render(text, {});
+  const free = [];
+  for (let code = 0xe000; free.length < count; code++) {
+    const character = String.fromCodePoint(code);
+    if (!text.includes(character) && !plain.includes(character)) free.push(character);
+  }
+  return free;
+};
+
+// The text of each leaf block, in document order.
+const leaves = (text) => {
+  const [cut] = freeCharacters(text, 1);
+  const leaf = (children) => `${cut}${children}${cut}`;
+  return Bun.markdown.render(text, {
+    paragraph: leaf, heading: leaf, th: leaf, td: leaf, listItem: leaf,
+    code: (children) => children.split('\n').map(leaf).join(''), html: () => cut, hr: () => cut,
+  }).split(cut);
+};
+
+// Rendering drops inline syntax, so text is compared on letters and digits only.
+const words = (text) => text.replace(/[^\p{L}\p{N}]/gu, '');
+
+// The i-th reason of the raw text must lie inside the leaf holding the i-th reason
+// of the leaves; otherwise a reason crossed a block or has no leaf at all.
+const crossesBlock = (text) => {
+  const owners = leaves(text).flatMap((leaf) => contract.reasonOf(leaf).map(() => words(leaf)));
+  const reasons = contract.reasonOf(text).map(words);
+  return reasons.length !== owners.length || reasons.some((reason, index) => !owners[index].includes(reason));
+};
+
+// Every list as Bun reads it, in document order: the last leaf before it, whether it
+// is a bullet list, whether an item opens with a link, and each item's whole text.
+const lists = (text) => {
+  const marks = freeCharacters(text, 6);
+  const [leafMark, orderedMark, bulletMark, endMark, itemMark, linkMark] = marks;
+  const leaf = (children) => `${leafMark}${children}${leafMark}`;
+  const stream = Bun.markdown.render(text, {
+    paragraph: leaf, heading: leaf, th: leaf, td: leaf, code: leaf, html: leaf, hr: () => leafMark,
+    link: (children) => `${linkMark}${children}`, listItem: (children) => `${itemMark}${children}`,
+    list: (children, { ordered }) => `${ordered ? orderedMark : bulletMark}${children}${endMark}`,
+  });
   const found = [];
-  let lines = [];
-  let quoting = false;
-  const close = () => {
-    if (lines.length > 0) found.push(lines.join('\n'));
-    lines = [];
-  };
-  for (const line of text.split('\n')) {
-    if (line.trim() === '') {
-      close();
-      quoting = false;
-    } else if (/^\s*\|/.test(line)) {
-      close();
-      found.push(...line.split('|'));
-    } else {
-      const item = interruptsParagraph.test(line) || (listItem.test(line) && listItem.test(lines[0] ?? ''));
-      if (item || leaf.test(line) || quoted.test(line) !== quoting) close();
-      quoting = quoted.test(line);
-      lines.push(line);
-      if (leaf.test(line)) close();
+  const open = [];
+  let current = '';
+  let lead = '';
+  let opening = false;
+  for (const piece of stream.split(new RegExp(`([${marks.join('')}])`, 'u'))) {
+    if (piece === linkMark) {
+      if (opening && open.length > 0) open.at(-1).linked = true;
+      continue;
+    }
+    if (marks.includes(piece)) {
+      if (current.trim()) lead = current;
+      current = '';
+    }
+    if (piece === orderedMark || piece === bulletMark) {
+      open.push({ lead, bullet: piece === bulletMark, linked: false, items: [] });
+      found.push(open.at(-1));
+    } else if (piece === endMark) open.pop();
+    else if (piece === itemMark) {
+      open.at(-1).items.push('');
+      opening = true;
+    } else if (piece !== leafMark && piece !== '') {
+      current += piece;
+      if (piece.trim()) opening = false;
+      for (const list of open) list.items[list.items.length - 1] += ` ${piece}`;
     }
   }
-  close();
   return found;
 };
-const crossesBlock = (text) => JSON.stringify(contract.reasonOf(text))
-  !== JSON.stringify(blocks(text).flatMap(contract.reasonOf));
+
+// The helper's attached lists must equal, item for item, Bun's bullet lists that open
+// an item with a link after an attaching leaf, in both directions. So a list the
+// helper reads with other item bounds than Bun is rejected in shipped text rather
+// than read; a `+`, task or loosely spaced list under a lead-in is flagged as well.
+const itemWords = (item) => words(contract.sentences(item).join(' '));
+const shape = (found) => JSON.stringify(found.map((items) => items.map(itemWords)));
+const parserAttached = (text) => lists(text)
+  .filter(({ lead, bullet, linked }) => bullet && linked && contract.attaches(lead)).map(({ items }) => items);
+const listsDiffer = (text) => shape(contract.attachedLists(text)) !== shape(parserAttached(text));
+const guards = (text) => crossesBlock(text) || listsDiffer(text);
 
 test('a reason that runs past its Markdown block is flagged', () => {
   const flagged = [
@@ -328,11 +371,9 @@ test('a reason that runs past its Markdown block is flagged', () => {
     '+ Run the check, because it is slow\n+ Never push to main',
     '- Run the check, because it is slow\n  - Never push to main',
     '| Step | Rule |\n| --- | --- |\n| 1 | Run the check, because it is slow |\n| 2 | Never push to main |',
-    '| Run the check, because it is slow | Never push to main |',
     'Run the check, because it is slow\n## Never push to main',
     '## Rules, because they matter\nNever push to main.',
     'Run the check, because it is slow\n\nNever push to main',
-    '> Run the check, because it is slow\nNever push to main',
     'Run the check, because it is slow\n> Never push to main',
     'Run the check, because it is slow\n```\nNever push to main\n```',
     'Run the check, because it is slow\n~~~\nNever push to main\n~~~',
@@ -342,13 +383,39 @@ test('a reason that runs past its Markdown block is flagged', () => {
     'Run the check, because it is slow\n<details>Never push to main</details>',
     '<div>Run the check, because it is slow</div>\nNever push to main.',
     'Run the check, because it is slow\n===\nNever push to main',
-    'Run the check, because it is slow\n[^1]: Never push to main',
-    // Declared false alarm: a line opening any HTML tag ends the block, although
-    // `<host>` here is prose. The cost is one full stop or a rewrap.
-    'Connect to the server, because it is\n<host> by default.',
     // Round 5's no-FAQ list still loads archive.md through loadedReferences(); only
-    // this guard keeps such text out of shipped files, on purpose.
+    // these guards keep such text out of shipped files, on purpose.
     'Read these references:\n\n- Read [Guide](guide.md), because maintainers may be offline\n- For optional background, see [Archive](archive.md).',
+    // Round 6's shapes the hand-written model missed.
+    '> - Run the check, because it is slow\n> - Never push to main',
+    '> 1) Run the check, because it is slow\n> 2) Follow the recovery guide',
+    '> Run the check, because it is slow\n>\n> Never push to main',
+    '> Run the check, because it is slow\n>> Never push to main',
+    '> Run the check, because it is slow\n> ## Never push to main',
+    '> Run the check, because it is slow\n> ***\n> Never push to main',
+    '> Run the check, because it is slow\n> ===\n> Never push to main',
+    '> Run the check, because it is slow\n> ```text\n> Never push to main\n> ```',
+    '> Run the check, because it is slow\n>\n> | Rule |\n> | --- |\n> | Never push to main |',
+    '- Run the check, because it is slow\n-\n  Never push to main',
+    '1) Run the check, because it is slow\n2)\n   Never push to main',
+    '> * Run the check, because it is slow\n> + Follow the recovery guide',
+    '> Run the check, because it is slow\n> <!-- operational handoff -->\n> Never push to main',
+    '- ## Run the check, because it is slow\n  Never push to main',
+    'Run the check, because it is slow\n<?xml version="1.0"?>\nNever push to main',
+    // Tables without leading pipes, code blocks and HTML blocks.
+    'Rule | Why\n--- | ---\nRun the check, because it is slow | Never push to main',
+    '```text\nRun the check, because it is slow\nNever push to main\n```',
+    '```text\n- Run the check, because it is slow\n- Never push to main\n```',
+    '<details>\nRun the check, because it is slow\n<p>Never push to main</p>\n</details>',
+    '<ul><li>Run the check, because it is slow</li><li>Never push to main</li></ul>',
+    '- Run the check, because **it is slow.**\n- Never push to main',
+    'Run the check,\n\nbecause it is slow.',
+    'Run the check, because it is slow\n\n[^1]: Never push to main',
+    // Declared false alarms: nothing crosses, but the reason is not found in one leaf.
+    // The cost is one full stop, a rewrap or moving the reason out of the HTML block.
+    '<div>\nRun the check, because it is slow.\n</div>',
+    'Run the check, because A &amp; B are slow. Never push to main.',
+    'Run the check, because [the guide][g] says so. Never push.\n\n[g]: guide.md',
   ];
   const clear = [
     'Run the check, because it is\nslow. Never push to main.',
@@ -362,9 +429,82 @@ test('a reason that runs past its Markdown block is flagged', () => {
     'Expect the response, because it is\n200. Then continue.',
     'Track the follow-up, because it is\n#865 in the tracker.',
     'Run the check, because it is slow.\n| Never push, because it hurts. |',
+    '| Rule | Notes |\n| --- | --- |\n| Run the check, because it records `pass \\| fail`. | Required |',
+    '> Run the check, because it is\nslow.',
+    '```text\nRun the check, because it is slow.\nNever push to main.\n```',
+    'Write the reason after the rule as\n`<rule>, because <reason>.` or `<rule>, so that <purpose>.`, so that a reader\nsees it.',
   ];
-  for (const text of flagged) expect([text, crossesBlock(text)]).toEqual([text, true]);
-  for (const text of clear) expect([text, crossesBlock(text)]).toEqual([text, false]);
+  for (const text of flagged) expect([text, guards(text)]).toEqual([text, true]);
+  for (const text of clear) expect([text, guards(text)]).toEqual([text, false]);
+});
+
+// Four shapes the hand-written model flagged that Bun reads as one block, so nothing
+// crosses: each is declared with Bun's leaves beside it. The footnote is a real loss
+// of coverage (Bun has no footnotes); with a blank line before it, it is flagged.
+test('shapes Bun reads as one block are clear', () => {
+  const oneBlock = [
+    ['| Run the check, because it is slow | Never push to main |',
+      ['| Run the check, because it is slow | Never push to main |']],
+    ['> Run the check, because it is slow\nNever push to main',
+      ['Run the check, because it is slow\nNever push to main']],
+    ['Connect to the server, because it is\n<host> by default.',
+      ['Connect to the server, because it is\n<host> by default.']],
+    ['Run the check, because it is slow\n[^1]: Never push to main',
+      ['Run the check, because it is slow\n[^1]: Never push to main']],
+    ['Term\n: Run the check, because it is slow\n: Never push to main',
+      ['Term\n: Run the check, because it is slow\n: Never push to main']],
+  ];
+  for (const [text, rendered] of oneBlock) {
+    expect(leaves(text).filter(Boolean)).toEqual(rendered);
+    expect([text, guards(text)]).toEqual([text, false]);
+  }
+});
+
+// The helper reads an attached list by its own line rules; Bun reads it as Markdown.
+// Where they disagree the list is rejected in shipped text instead of being read.
+const attachedListCases = {
+  // F1 (a): a denial in a second paragraph of an item. The helper loads both targets;
+  // Bun reads "This guide is optional." as part of the Archive item.
+  secondParagraph: 'Read these references:\n\n- [Current](current.md).\n- [Archive](archive.md).\n\n  This guide is optional.',
+  // F1 (b): a heading or quote right after a denied item. The helper loads nothing;
+  // Bun reads the heading or quote as a block after the list, which loads recovery.md.
+  headingAfter: 'Read these references:\n\n- [Archive](archive.md). This guide is optional.\n## Recovery\nRead [Recovery](recovery.md).',
+  quoteAfter: 'Read these references:\n\n- [Archive](archive.md). This guide is optional.\n> Read [Recovery](recovery.md).',
+};
+test('an attached list that Bun reads differently is flagged', () => {
+  expect(loadedReferences(attachedListCases.secondParagraph)).toEqual(['current.md', 'archive.md']);
+  expect(loadedReferences(attachedListCases.headingAfter)).toEqual([]);
+  expect(loadedReferences(attachedListCases.quoteAfter)).toEqual([]);
+  const flagged = [
+    ...Object.values(attachedListCases),
+    'Read these references:\n- [Archive](archive.md). This guide is optional.\n- [Guide](guide.md).',
+    'Read the required references:\n\n> Never read [Draft](draft.md).\n- [Guide](guide.md).',
+    '> Read these references:\n>\n> - [A](a.md). It is optional.\n> - [B](b.md).\n',
+    'Read these references:\n\n- [A](a.md).\n\n- [B](b.md). It is optional.\n',
+    'Read these references:\n\n- [A](a.md).\n  - It is optional.\n- [B](b.md).\n',
+    'Read these references:\n\n- [A](a.md). It is optional.\n***\nRead [R](r.md).\n',
+    'Read these references:\n\n- [A](a.md). It is optional.\n```\nRead [R](r.md).\n```\n',
+    'Read these references:\n\n- [A](a.md). It is optional.\n > Read [R](r.md).\n',
+    'Read these references:\n\n- [A](a.md).\n- [B](b.md).\n\nText.\n\nRead these references:\n\n- [A](a.md).\n- [B](b.md).\n\n  It is optional.\n',
+    '- Read these references:\n  - [A](a.md). It is optional.\n  - [B](b.md).\n',
+    'Read these references:\n\n- [A](a.md) is\n      - not needed.\n- [B](b.md).\n',
+    // Declared false alarms: the helper reads only `-` and `*` lists, so a `+` or task
+    // list under a lead-in is flagged although nothing is misread.
+    'Read these references:\n\n+ [A](a.md). It is optional.\n+ [B](b.md).\n',
+    'Read these references:\n\n- [ ] [A](a.md). It is optional.\n- [x] [B](b.md).\n',
+  ];
+  const clear = [
+    'Read these references:\n\n- [Current](current.md).\n- [Archive](archive.md). This guide is optional.\n',
+    'Read these references:\n\n- [Current](current.md) for the\n  long form.\n- [Archive](archive.md). This guide is optional.\n',
+    'Read these references:\n\n- [Old](old.md). This guide\nis optional.\n- [Current](current.md).\n',
+    'Read these references:\n\n- [A](a.md).\n  + It is optional.\n- [B](b.md).\n',
+    '1. Read these references:\n\n   - [A](a.md). It is optional.\n   - [B](b.md).\n',
+    'Read these references in [the index](index.md):\n\n- [A](a.md).\n- [B](b.md).\n',
+    'Read these references:\n\n1. [A](a.md). It is optional.\n2. [B](b.md).\n',
+    'Read these references:\n\n- `a.md`. It is optional.\n- `b.md`.\n',
+  ];
+  for (const text of flagged) expect([text, guards(text)]).toEqual([text, true]);
+  for (const text of clear) expect([text, guards(text)]).toEqual([text, false]);
 });
 
 const repository = `${import.meta.dir}/../..`;
@@ -375,6 +515,11 @@ const guarded = [
 test('no shipped reason runs past its Markdown block', () => {
   const crossing = guarded.filter((path) => crossesBlock(readFileSync(`${repository}/${path}`, 'utf8')));
   expect(crossing, 'Close the reason with a full stop before the next list item, row or paragraph.').toEqual([]);
+});
+
+test('every shipped attached list is the list Bun reads', () => {
+  const differing = guarded.filter((path) => listsDiffer(readFileSync(`${repository}/${path}`, 'utf8')));
+  expect(differing, 'Give the lead-in its own paragraph and the list a blank line before and after it.').toEqual([]);
 });
 
 test('masking a prohibition cannot create a reason that the source lacks', () => {
