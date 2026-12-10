@@ -2,12 +2,13 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from '../../src/posixpath.js';
 import { locateInstructionBlock, renderInstructionBlock } from '../../src/instructions.js';
-import { checkRule, requires, prohibits } from '../workflows/prose-contract.js';
+import { exactIntakeCases } from '../workflows/intake-gate.js';
+import { checkRule, requires, prohibits, ruleText, sentences } from '../workflows/prose-contract.js';
 import { intakeFixture, NOW } from '../workflows/fleet-route-intake-fixture.js';
 import { makeTempRoot, runCli } from './helpers.js';
 
 const routingRules = [
-  [/\bonly when\b/i, /\bread\b/i, /fleet-dispatch\.md/, /fleet-route-schema\.md/, /named another host/i,
+  [/\bonly when\b/i, /\b(?:read|load|consult|follow)\b/i, /fleet-dispatch\.md/, /fleet-route-schema\.md/, /named another host/i,
     /intakeRouting: true/, /only another fleet host has/i],
   [/bind/i, /explicit/i, /environmentId/, /projectId/, /provider/, /model/, /options/, /runtimeMode/,
     /current destination observations/i],
@@ -15,11 +16,15 @@ const routingRules = [
 for (const concepts of routingRules) {
   test(`managed routing instruction is mandatory: ${concepts[0]}`, () => {
     const text = renderInstructionBlock().replaceAll('`', '');
-    const rewording = concepts === routingRules[0]
-      ? 'Read fleet-dispatch.md and fleet-route-schema.md only when the task needs resources only another fleet host has, intakeRouting: true is set, or the user named another host.'
-      : 'From current destination observations, bind explicit provider, model, options, runtimeMode, projectId and environmentId to the selected destination.';
-    checkRule(text, (value) => requires(value, ...concepts), rewording,
-      [[concepts[0], 'skip']], concepts);
+    const rewordings = concepts === routingRules[0] ? [
+      'Read fleet-dispatch.md and fleet-route-schema.md only when the task needs resources only another fleet host has, intakeRouting: true is set, or the user named another host.',
+      'Consult fleet-route-schema.md and fleet-dispatch.md only when intakeRouting: true is set, the user named another host or the task needs a device only another fleet host has.',
+    ] : ['From current destination observations, bind explicit provider, model, options, runtimeMode, projectId and environmentId to the selected destination.'];
+    // The gate also admits exactly its three cases, so a conjunction or an added case fails.
+    const accepts = concepts === routingRules[0]
+      ? (value) => sentences(value).some((clause) => requires(clause, ...concepts) && exactIntakeCases(ruleText(clause)))
+      : (value) => requires(value, ...concepts);
+    for (const rewording of rewordings) checkRule(text, accepts, rewording, [[concepts[0], 'skip']], concepts);
   });
 }
 
