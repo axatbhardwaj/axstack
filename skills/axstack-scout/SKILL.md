@@ -57,7 +57,8 @@ for each provider/model/effort must reach a running or completed run before
 siblings launch, and its rejection stops siblings of that configuration.
 
 Record a definitively unavailable Neon seat absent with its facet, binding and
-reason, and carry the other seats' evidence forward.
+reason, and carry the other seats' evidence forward, so that the evidence that
+arrived still counts.
 Reconcile an uncertain dispatch natively before proceeding with Scout.
 
 ## 3. Pin evidence and report
