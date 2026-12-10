@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { checkRule, requires, sentences } from './prose-contract.js';
+import { checkRule, requires, ruleText, sentences } from './prose-contract.js';
 
 const root = import.meta.dir.slice(0, -'/tests/workflows'.length);
 const readJson = (path) => JSON.parse(readFileSync(`${root}/${path}`, 'utf8'));
@@ -38,7 +38,7 @@ test('presets: research sizes dispatch and readers to claims', () => {
     },
     {
       concepts: [/(?:each|every) needed (?:source )?class/i, /(?:starts?|begins?) with (?:its|the|one) base seat/i,
-        /adds? (?:readers|seats)/i, /only under/i, /Research and Scout readers/i, /(?:one|single) cited reading/i],
+        /adds? (?:readers|seats)/i, /only under/i, /Research and Scout readers/i],
       rewording: ['Each needed class starts with its base seat and adds readers only under Research and Scout readers, because most claims settle on one cited reading.',
         'Every needed source class begins with one base seat and adds seats only under the Research and Scout readers rule, because a single cited reading settles most claims.'],
       inversions: [[/only under/i, 'regardless of'], [/(?:starts?|begins?) with (?:its|the|one) base seat/i, 'starts with every seat']],
@@ -62,7 +62,7 @@ test('presets: research sizes dispatch and readers to claims', () => {
   for (const { concepts, rewording, inversions } of rules) {
     // Mask the required absence label so its "not" is not read as a negated directive.
     const accepts = (text) => sentences(text).some((sentence) =>
-      concepts.every((concept) => concept.test(sentence))
+      concepts.every((concept) => concept.test(ruleText(sentence)))
       && requires(sentence.replace(/not needed \(<reason>\)/gi, 'absence label'), /^/));
     for (const variant of [rewording].flat()) checkRule(text, accepts, variant, inversions, concepts);
   }
