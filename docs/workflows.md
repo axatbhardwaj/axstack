@@ -508,8 +508,10 @@ includes watch's merge-risk list, merge/dispatch/authority rule changes and
 driver- or reviewer-flagged security, data-loss or major-design concerns; this
 leaves the merge hold list unchanged. `Scope: FINDINGS` or `Scope: UNKNOWN`
 blocks merge-ready. Before publication the driver itself checks each receipt
-against its evidence folder (named red/green logs, counts, SHAs and paths); the
-Scope verdict follows remote readback. Spec drafts, research, ticket maps,
+against its evidence folder (named red/green logs, counts, SHAs and paths). For an
+implementation candidate the Scope verdict follows remote readback; an adopted-PR
+repair gets its Scope verdict at the reviewed local head before publication and
+reads the pushed head and base back after it. Spec drafts, research, ticket maps,
 articles and release PR bodies keep their separate diligence dispatch.
 Solo approval is current-head-and-base cross-provider Scope evidence; a
 same-provider `Scope: PASS` never meets the distinct-provider term.
