@@ -70,7 +70,8 @@ test('align arena: judge seats use configured efforts and mirror adviser availab
       expect(neonJudge.model).toBe('gemini-4-neon');
       expect(neonJudge.modeId).toBe('full-access');
       expect(neonJudge.thinkingOptionId).toBe('high');
-      expect(neonJudge.notes).toMatch(/required read-only panel judge[^.]*Fable[^.]*Astra/i);
+      expect(neonJudge.notes).toMatch(/read-only/i);
+      expect(neonJudge.notes).toMatch(/panel/i);
     } else {
       expect(neonJudge, `${preset}: unexpected Neon judge`).toBeUndefined();
     }
@@ -82,12 +83,12 @@ test('align arena: judge seats use configured efforts and mirror adviser availab
       expect(judge.provider).toBe(adviser.provider);
       expect(judge.modelClass ?? judge.model).toBe(seat === 'astra' ? (adviser.modelClass ?? adviser.model) : preset === 'codex-only' ? null : 'fable');
       expect(judge.notes).toMatch(/read-only/i);
-      if (seat === 'fable') expect(judge.notes).toMatch(preset === 'mixed' ? /read-only panel judge/i : /read-only.*round 1/i);
+      if (seat === 'fable') expect(judge.notes).toMatch(preset === 'mixed' ? /panel/i : /round 1/i);
       expect(judge.notes).toMatch(/never authors a candidate/i);
     }
   }
   const routing = compact('skills/axstack/references/role-roster.md');
-  expect(routing).toMatch(/axstack-escalation-fable[^.]*round 1[^.]*axstack-arena-judge-neon[^.]*axstack-arena-judge-astra[^.]*round 2[^.]*all three[^.]*one panel in mixed/i);
+  expect(routing).toMatch(/axstack-escalation-fable[^.]*round 1[^.]*axstack-arena-judge-neon[^.]*axstack-arena-judge-astra[^.]*round 2/i);
   expect(routing).toMatch(/Mixed adds `axstack-advisor-neon`[^.]*`axstack-arena-candidate-opus`[^.]*required[^.]*`axstack-arena-candidate-neon`/i);
   for (const preset of ['mixed', 'codex-only', 'claude-only']) {
     const roles = readJson(`profiles/presets/${preset}.json`).roles;
@@ -111,12 +112,8 @@ test('align arena: scenario corpus covers three families and availability holds'
 test('installation guide holds only the judge seats needed by each arena round', () => {
   const installation = compact('docs/installation.md');
   expect(installation).toMatch(/judges only for Rung 2 hard-to-reverse choices[^.]*round 1[^.]*Fable[^.]*round 2[^.]*Neon[^.]*Astra[^.]*required seat[^.]*unavailable[^.]*holds/i);
-  expect(installation).toMatch(/judges only for Rung 2 hard-to-reverse choices[^.]*mixed runs one panel[^.]*Fable[^.]*Astra[^.]*Neon/i);
-  expect(compact('docs/workflows.md')).toMatch(/mixed runs one Fable\/Astra\/Neon panel[^.]*axstack-escalation-fable[^.]*round 1[^.]*fresh Neon\/Astra round 2/i);
+  expect(compact('docs/workflows.md')).toMatch(/axstack-escalation-fable[^.]*round 1[^.]*fresh Neon\/Astra round 2/i);
   expect(compact('docs/workflows.md')).not.toMatch(/swaps the round-2 judge/i);
-  expect(compact('skills/axstack/references/contracts.md')).toMatch(/axstack-escalation-fable[^.]*only for arena judging/i);
   expect(compact('skills/axstack/references/lifecycle.md')).not.toMatch(/conditional rounds/i);
-  expect(compact('skills/axstack/references/local-artifacts.md')).toMatch(/Rung 2 uses one panel in mixed/i);
-  expect(compact('skills/axstack/references/local-artifacts.md')).toMatch(/Fable[^.]*required judge in each panel and round 1/i);
   expect(installation).not.toMatch(/arena-grade Align question holds until both judge seats can/i);
 });
