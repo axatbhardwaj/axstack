@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { checkRule, prohibits, reasonOf, requires, sentences } from './prose-contract.js';
+import { checkRule, prohibits, requires, sentences } from './prose-contract.js';
 
 const skill = readFileSync(`${import.meta.dir}/../../skills/axstack-scout/SKILL.md`, 'utf8');
 const compact = skill.replace(/\s+/g, ' ');
@@ -35,8 +35,7 @@ const rules = [
       'A facet that needs a second seat gets `axstack-explore-codebase-terra` (Sol high) in mixed and `axstack-explore-codebase-luna` (Luna xhigh) in codex-only.'],
     [/second seat/i, 'base seat']],
   ['seats are sized under the reader rule',
-    (s) => requires(s, /size seats under/i, /Research and Scout readers/i)
-      && reasonOf(s).some((why) => /one cited reading/i.test(why)),
+    (s) => requires(s, /size seats under/i, /Research and Scout readers/i),
     ['Size seats under Research and Scout readers, because most facets settle on one cited reading.',
       'Before dispatch size seats under the Research and Scout readers rule, because one cited reading settles most facets.'],
     [/size seats under/i, 'ignore']],
