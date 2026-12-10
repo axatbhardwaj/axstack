@@ -297,7 +297,7 @@ Updated: <UTC timestamp>
 Before ending any waiting turn, the owning Coordinator/Driver writes an
 assistant-authored schemaVersion:1 wait block in its own T3 thread. A waiting
 turn ends on any recorded wait condition. Parked is reserved for a user-reply
-hold, never a general waiting turn. Keep the existing parking eligibility rules.
+hold, never a general waiting turn. Follow the existing parking eligibility rules in [Parked user-reply holds](advised-holds.md#parked-user-reply-holds).
 Only the latest owner-authored wait block in the latest waiting turn is current.
 Later owner activity without a fresh block or an unknown schema is report-only.
 A silent unchanged wake without a fresh wait block leaves the owner report-only.
