@@ -37,9 +37,9 @@ rewritten parents, external squash or rebase, and missing ancestry hold dependen
 Bind evidence to PR, head, base branch identity and base SHA. Base-only retarget
 or base update needs fresh applicable review, diligence, shape, CI and
 approval evaluation, where only the authored review can carry over under
-[carry-over](../../axstack-watch/references/readiness.md#review-carry-over). Follow the [Scope verdict](diligence.md#scope-verdict).
+[carry-over](../../axstack-watch/references/readiness.md#review-carry-over), because diligence and CI judge one base. Follow the [Scope verdict](diligence.md#scope-verdict).
 Check new-base workflow coverage at unchanged heads;
-never reuse old-base receipts outside that carry-over. Carryover compares stable patch-id at both recorded
+never reuse old-base receipts outside that carry-over, because they judged another base. Carryover compares stable patch-id at both recorded
 head/base
 identities and requires a forge-counted human approval under watch §5. Never
 automatically request human rereview.
