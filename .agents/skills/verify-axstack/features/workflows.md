@@ -324,7 +324,7 @@ evidence under recorded authority. This recipe grants no rollout authority.
 
 Lean small-change delivery: `small-change-path.test.js` and `pending-repairs.test.js` cover one
 writer per isolated candidate, driver-only publication, mandatory cross-provider review with T5's
-combined/separate diligence branches, native watch and watch §5's full merge
+Scope verdict and release/risk diligence, native watch and watch §5's full merge
 predicate. Removal/inversion/rewording probes cover all four full-path
 escalation triggers, full-path-only step-back advice, current-path rereads and
 small-path trigger-only audits and default audits for every other substantive run in both Lifecycle
@@ -332,7 +332,7 @@ and Audit. The same checks pin triggered-audit settlement, retained strict TDD,
 §6 gates, mandatory Scope receipts and no merge clearance from risk classification.
 They also pin §6's round-3 escalation and full-path step-back qualifier,
 unavailable-reviewer holds, and escalation reconciliation with budget preservation.
-Keep the T1 reviewer-checkout, T4 intake, T5 combined-review
+Keep the T1 reviewer-checkout, T4 intake, T5 Scope-verdict
 and T7 checkpoint cleanup/watch guards green. This proves shipped instructions,
 not live delivery, adviser behavior or audit dispatch.
 
@@ -423,7 +423,7 @@ including contradictory timing added alongside the checkpoint rule.
 The handback checks pin checkpoint events, batch ownership and pending cleanup
 in the private run record. Removal and
 inversion fail; equivalent rewording passes. Existing watch stop, T1 checkout,
-T3 spec-round and T5 combined-review guards remain separate keepers. These are
+T3 spec-round and T5 Scope-verdict guards remain separate keepers. These are
 instruction checks, not proof of live watch behavior or resource retirement.
 `adoption-disposition.test.js` checks pre-push MODERNIZE/REWORK/CLOSE decisions,
 base/replacement inspection, single-author repair and independent review before
@@ -488,7 +488,7 @@ bun run test tests/workflows/completion-guards.test.js \
   tests/workflows/small-change-path.test.js \
   tests/workflows/pending-repairs.test.js \
   tests/workflows/review-checkout.test.js \
-  tests/workflows/combined-review.test.js \
+  tests/workflows/scope-verdict.test.js \
   tests/workflows/watch-handback.test.js \
   tests/workflows/cleanup.test.js \
   tests/workflows/autonomy-planning.test.js \
