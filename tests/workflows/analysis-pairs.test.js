@@ -18,23 +18,24 @@ test('analysis pairs: audit dispatch keeps every reconciliation boundary', () =>
   expect(audit).toMatch(/mixed fan-out[^.]*Codex[^.]*Claude[^.]*hold/i);
 });
 
-test('analysis pairs: code and execution research retain both paired routes', () => {
-  const research = compact('skills/axstack-research/SKILL.md');
-  const rule = research.split('When dispatching ')[1]?.split('3. **Gather primary source evidence.**')[0];
-  expect(rule).toBeTruthy();
-  expect(rule).toMatch(/`axstack-research-code` or `axstack-explore-execution`/i);
-  expect(rule).toMatch(/`-sol` pair independently on the same bounded brief without cross-reading/i);
-  expect(rule).toMatch(/driver reconciles agreement and disagreement per claim/i);
-  expect(rule).toMatch(/never averaging findings/i);
-  expect(rule).toMatch(/intentionally absent pair[^.]*proceed[^.]*base seat alone/i);
-  expect(rule).toMatch(/-sol` pair is optional[^.]*launch failure[^.]*trust\/login prompt[^.]*prompt block/i);
+test('analysis pairs: code and execution research name their Sol second seats', () => {
+  // Concepts, not sentence wording: each list item names its base and second seat.
+  const items = read('skills/axstack-research/SKILL.md').split(/\n\s*- /);
+  for (const [base, second] of [['axstack-research-code', 'axstack-research-code-sol'],
+    ['axstack-explore-execution', 'axstack-explore-execution-sol']]) {
+    const item = items.find((text) => text.startsWith(`\`${base}\``));
+    expect(item, base).toBeDefined();
+    expect(requires(item.replace(/\s+/g, ' '), /second seat/i, new RegExp(`\`${second}\``))).toBe(true);
+  }
 });
 
 test('analysis pairs: routing and declared scenarios cover presence and absence', () => {
   const routing = compact('skills/axstack/references/routing.md');
   const roster = compact('skills/axstack/references/role-roster.md');
-  const sonnet = roster.split('- `axstack-ui-verifier`')[1]?.split('- `axstack-explore-codebase`')[0];
-  const pairs = roster.split('- Sol pairs ')[1]?.split('- `axstack-debug-investigator')[0];
+  // Select roster bullets by the roles they bind, not by their opening words.
+  const bullets = read('skills/axstack/references/role-roster.md').split(/\n- /).map((text) => text.replace(/\s+/g, ' '));
+  const sonnet = bullets.find((text) => text.includes('`axstack-research-requirements`'));
+  const pairs = bullets.find((text) => text.includes('`axstack-auditor-sol`') && !/^Optional seats/i.test(text));
   expect(sonnet).toBeTruthy();
   for (const role of [
     'axstack-research-requirements', 'axstack-research-code',

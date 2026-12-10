@@ -58,8 +58,8 @@ const rules = [
     'Same-binding package, integration and independent-PR authors are exempt from the Codex-plus-Claude fanout floor.', [/are exempt/i, 'remain subject to']],
   ['decomposition exception', 'Authority', [/distinct.brief nonwriter packages/i, /eligible configured roles/i, /exempt/i, /blanket provider.diversity floor/i],
     'Distinct-brief nonwriter packages using eligible configured roles are exempt from the blanket provider-diversity floor.', [/are exempt/i, 'remain subject to']],
-  ['corroboration preserved', 'Authority', [/preserve/i, /research pairs/i, /branch floors/i, /arena judges/i, /peer first.pass/i, /audit pairs/i],
-    'Preserve research pairs and branch floors, arena judges, peer first-pass reviewers and audit pairs.', [/preserve/i, 'discard']],
+  ['corroboration preserved', 'Authority', [/preserve/i, /arena judges/i, /peer first.pass/i, /audit pairs/i],
+    'Preserve arena judges, peer first-pass reviewers and audit pairs.', [/preserve/i, 'discard']],
 ];
 
 function section(text, heading) {

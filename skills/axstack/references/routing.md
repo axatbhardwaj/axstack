@@ -48,13 +48,15 @@ Timeout, quota, auth and rejection hold affected work.
 Follow [Provider bindings](t3-runtime.md#preflight-and-binding).
 [Model discipline](contracts.md#model-discipline) governs optional seats,
 auditor preflight, and required holds; [Role roster](role-roster.md) governs
-single-provider absence, required research/corroboration teams and the scoped
+single-provider absence, required corroboration teams and the scoped
 same-binding writer/distinct-brief nonwriter exceptions to blanket provider floors.
 Every other mixed fan-out, except precisely same-binding writers and
 distinct-brief nonwriter packages, retains at least one Codex and one Claude
-seat; otherwise hold that fan-out. Research pairs and branch floors, arena judges,
+seat; otherwise hold that fan-out. Arena judges,
 peer first-pass reviewers and audit pairs remain required under their configured
-independence and absence rules instead of that floor.
+independence and absence rules instead of that floor, because independent corroboration is their purpose.
+Research and Scout readers follow [their rule](role-roster.md#research-and-scout-readers)
+instead, because they are sized per claim.
 Bundled presets are setup inputs, not runtime readiness proof.
 
 Load the [Role roster](role-roster.md) for configured roles and authored-review pairings.

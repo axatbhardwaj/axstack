@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { checkRule, requires, sentences } from './prose-contract.js';
+import { checkRule, requires, ruleText, sentences } from './prose-contract.js';
 
 const root = import.meta.dir.slice(0, -'/tests/workflows'.length);
 const readJson = (path) => JSON.parse(readFileSync(`${root}/${path}`, 'utf8'));
@@ -19,7 +19,7 @@ test('presets: X posts use the web readers, not a retired Grok route', () => {
   expect(research.replace(/\s+/g, ' ')).toMatch(/answer-changing X post[^.]*web readers open the original[^.]*URL and date/i);
 });
 
-test('presets: research sizes dispatch to claims and keeps independent source pairs', () => {
+test('presets: research sizes dispatch and readers to claims', () => {
   const research = readFileSync(`${root}/skills/axstack-research/SKILL.md`, 'utf8');
   const fanout = research.split(/2\. \*\*[^\n]+\*\*/)[1]?.split(/3\. \*\*/)[0];
   expect(fanout).toBeDefined();
@@ -37,16 +37,11 @@ test('presets: research sizes dispatch to claims and keeps independent source pa
       inversions: [[/only/i, 'all'], [/open/i, 'settled']],
     },
     {
-      concepts: [/each needed source class/i, /retain|keep|requires?/i, /two/i,
-        /isolated|independent/i, /where configured|when configured/i],
-      rewording: 'Each needed source class requires two independent branches when configured.',
-      inversions: [[/two/i, 'one'], [/isolated|independent/i, 'shared']],
-    },
-    {
-      concepts: [/mixed/i, /each needed source class/i, /retains|requires?/i,
-        /branches/i, /different model families/i],
-      rewording: 'In mixed, each needed source class requires branches from different model families.',
-      inversions: [[/mixed/i, 'codex-only'], [/different model families/i, 'the same provider']],
+      concepts: [/(?:each|every) needed (?:source )?class/i, /(?:starts?|begins?) with (?:its|the|one) base seat/i,
+        /adds? (?:readers|seats)/i, /only under/i, /Research and Scout readers/i],
+      rewording: ['Each needed class starts with its base seat and adds readers only under Research and Scout readers, because most claims settle on one cited reading.',
+        'Every needed source class begins with one base seat and adds seats only under the Research and Scout readers rule, because a single cited reading settles most claims.'],
+      inversions: [[/only under/i, 'regardless of'], [/(?:starts?|begins?) with (?:its|the|one) base seat/i, 'starts with every seat']],
     },
     {
       concepts: [/dispatch execution/i, /when/i, /claim/i, /depends? on|requires?/i, /runtime behavior/i],
@@ -67,14 +62,14 @@ test('presets: research sizes dispatch to claims and keeps independent source pa
   for (const { concepts, rewording, inversions } of rules) {
     // Mask the required absence label so its "not" is not read as a negated directive.
     const accepts = (text) => sentences(text).some((sentence) =>
-      concepts.every((concept) => concept.test(sentence))
+      concepts.every((concept) => concept.test(ruleText(sentence)))
       && requires(sentence.replace(/not needed \(<reason>\)/gi, 'absence label'), /^/));
-    checkRule(text, accepts, rewording, inversions, concepts);
+    for (const variant of [rewording].flat()) checkRule(text, accepts, variant, inversions, concepts);
   }
   for (const pair of [
     [/code/i, /code-sol/i],
     [/`axstack-explore-execution`/, /`axstack-explore-execution-sol`/],
-  ]) expect(requires(fanout, ...pair, /pair/i)).toBe(true);
+  ]) expect(requires(fanout, ...pair, /second seat/i)).toBe(true);
 });
 
 test('presets: research keeps web routing, citations and failure fencing', () => {

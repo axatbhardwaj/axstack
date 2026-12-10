@@ -11,7 +11,7 @@ const writers = 'same[- ]binding (?:engineering )?(?:writers|authors)';
 const nonwriters = 'distinct[- ]brief non[- ]?writer packages';
 const exemptions = new RegExp(`(?:except|apart from|excluding) (?:precisely |only )?(?:${writers} and ${nonwriters}|${nonwriters} and ${writers}),`, 'i');
 
-for (const phase of ['research', 'improve']) {
+for (const phase of ['improve']) {
   test(`M3 ${phase}: all residual mixed fanout retains both providers or holds`, () => {
     const source = read(phase);
     const accepts = (text) => requires(text,
@@ -38,12 +38,4 @@ test('Improve decomposition preserves required research-pair corroboration', () 
     /required research.pair corroboration/i),
   'These exceptions never remove required research-pair corroboration.',
   [[/never remove(?:s)?/i, 'always remove']], [/required/i, /research.pair/i]);
-});
-
-test('M3 named corroborating teams retain their configured seats and floors', () => {
-  checkRule(read('research'), (text) => requires(text,
-    /research pairs/i, /arena judges/i, /peer first passes/i, /audit pairs/i,
-    /retain|preserve/i, /configured seats/i, /family floors/i),
-  'Preserve configured seats and family floors for research pairs, arena judges, peer first passes and audit pairs.',
-  [[/retain|preserve/ig, 'discard']]);
 });

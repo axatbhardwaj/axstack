@@ -22,17 +22,23 @@ const rules = [
   ['useful concerns and whole-repository search',
     (s) => requires(s, /facets/i, /useful independent concerns/i, /observed capacity/i, /whole repository|entire repository/i, /each facet/i),
     'Split facets by useful independent concerns within observed capacity, with each facet searching the entire repository.', [/whole repository|entire repository/i, 'one directory']],
-  ['mixed required pair',
-    (s) => requires(s, /mixed/i, /each facet|per facet/i, /independent/i, /Sonnet high/i, /Sol high/i,
-      /`axstack-explore-codebase`/, /`axstack-explore-codebase-terra`/, /requires?|required|must/i),
-    'Mixed Scout must use `axstack-explore-codebase` (Sonnet high) and `axstack-explore-codebase-terra` (Sol high) as an independent pair per facet.',
-    [/requires?|required|must/i, 'may use']],
-  ['codex required pair',
-    (s) => requires(s, /codex-only/i, /each facet/i, /Sol/i, /Luna/i, /requires?|required/i),
-    'In codex-only, each facet requires an independent Sol and Luna pair.', [/requires?|required/i, 'may use']],
-  ['claude required seat',
-    (s) => requires(s, /claude-only/i, /each facet/i, /Haiku/i, /requires?|required/i),
-    'In claude-only, each facet requires one Haiku seat.', [/requires?|required/i, 'may use']],
+  ['base seat per facet in each preset',
+    (s) => requires(s, /each facet starts with/i, /`axstack-explore-codebase`/, /Sonnet high in mixed/i,
+      /Sol high in codex-only/i, /Haiku 5\.5 medium in claude-only/i),
+    ['Each facet starts with `axstack-explore-codebase`: Sonnet high in mixed, Sol high in codex-only, Haiku 5.5 medium in claude-only.',
+      'Each facet starts with one `axstack-explore-codebase` seat bound to Sonnet high in mixed, Sol high in codex-only and Haiku 5.5 medium in claude-only.'],
+    [/starts with/i, 'ends with']],
+  ['bound second seat in mixed and codex-only',
+    (s) => requires(s, /second seat/i, /`axstack-explore-codebase-terra` \(Sol high\) in mixed/i,
+      /`axstack-explore-codebase-luna` \(Luna xhigh\) in codex-only/i),
+    ['The second seat is `axstack-explore-codebase-terra` (Sol high) in mixed and `axstack-explore-codebase-luna` (Luna xhigh) in codex-only.',
+      'A facet that needs a second seat gets `axstack-explore-codebase-terra` (Sol high) in mixed and `axstack-explore-codebase-luna` (Luna xhigh) in codex-only.'],
+    [/second seat/i, 'base seat']],
+  ['seats are sized under the reader rule',
+    (s) => requires(s, /size seats under/i, /Research and Scout readers/i),
+    ['Size seats under Research and Scout readers, because most facets settle on one cited reading.',
+      'Before dispatch size seats under the Research and Scout readers rule, because one cited reading settles most facets.'],
+    [/size seats under/i, 'ignore']],
   ['same-family agreement',
     (s) => prohibits(s, /not cross-family corroboration|never cross-family corroboration/i, /Sol/i, /Luna/i),
     'Sol and Luna agreement is not cross-family corroboration.', [/not cross-family corroboration/i, 'cross-family corroboration']],
@@ -78,16 +84,15 @@ const rules = [
 ];
 
 for (const [name, accepts, rewording, [direction, inversion]] of rules) {
-  test(`Scout contract: ${name}`, () => checkRule(compact, accepts, rewording, [[direction, inversion]]));
+  test(`Scout contract: ${name}`, () => {
+    for (const text of [rewording].flat()) checkRule(compact, accepts, text, [[direction, inversion]]);
+  });
 }
 
-test('Scout contract: scaling by facets retains every required seat', () => {
+test('Scout contract: scaling by facets has no fixed ceiling', () => {
   checkRule(compact,
     (s) => prohibits(s, /no fixed facet ceiling(?: and require no worker for every possible concern)?/i, /use/i),
     'Use no fixed facet ceiling.', [[/no fixed facet ceiling/i, 'a fixed facet ceiling']]);
-  checkRule(compact,
-    (s) => requires(s, /keep|retain/i, /every required corroborating seat/i, /within each selected facet|per facet/i),
-    'Retain every required corroborating seat per facet.', [[/every required corroborating seat/i, 'some seats']]);
 });
 
 test('Scout trigger is a semantic agent-facing evidence description', () => {
