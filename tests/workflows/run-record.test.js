@@ -27,11 +27,12 @@ test('run-record: waiting-turn parking eligibility loads the parked-hold rules',
     .split('## Waiting-turn and closing records')[1].split('\n## ')[0].replace(/\s+/g, ' ');
   const link = 'advised-holds.md#parked-user-reply-holds';
   expect(loadedReferences(section)).toContain(link);
-  const directive = section.match(/Follow the existing parking eligibility rules in \[[^\]]+\]\([^)]+\)\./)?.[0];
-  expect(directive).toBeDefined();
+  // Select the sentence by its destination so a reworded lead-in still counts.
+  const directive = section.split(/(?<=[.!?;])\s+/).find((sentence) => sentence.includes(`(${link})`));
+  expect(directive).toMatch(/parking eligibility/i);
   expect(loadedReferences(section.replace(directive, ''))).not.toContain(link);
   expect(loadedReferences(section.replace(directive, `Never ${directive}`))).not.toContain(link);
-  expect(loadedReferences(section.replace(directive, directive.replace('Follow', 'Read')))).toContain(link);
+  expect(loadedReferences(section.replace(directive, directive.replace(/^\w+/, 'Consult')))).toContain(link);
 });
 
 test('run-record: initialization pointer, ownership, fallback and archive stay local', () => {
