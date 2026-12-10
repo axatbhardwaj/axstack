@@ -35,6 +35,10 @@ Never advise review-manager pass holds; the manager keeps its flagged-thread pat
 Before advice the driver closes the gap where possible under existing rules,
 then forms its own assessment.
 This pre-advice gap-closing never spends the one advice-driven action.
+Then post the card at once with its `Recommended`, `Trade-off` and
+`Checks would miss` lines, so that the user never waits on advisers.
+Ask advisers only when the driver cannot pick a path or the hold is
+high-stakes, because advice adds most where the driver has no pick.
 In `mixed`, consult `axstack-advisor-codex`, `axstack-advisor-claude`, and `axstack-advisor-neon`
 independently with the same bounded evidence packet and question.
 The evidence packet and question omit the driver's own pick.
@@ -63,11 +67,16 @@ Add `Recommended`, `Trade-off`, `Checks would miss` and numbered `Reply` lines
 to the existing card:
 
 ```text
-Recommended: <option n> (<advisers agree | advisers split | one adviser | advice pending: <seat> | advice unavailable: <seat>>)
+Recommended: <option n | none yet> (<driver pick | advisers agree | advisers split | one adviser | advice pending: <seat> | advice unavailable: <seat>>)
 Trade-off: <one line>
 Checks would miss: <what tests and review would miss on this path | n/a for a non-code hold>
 Reply: 1. <option> 2. <option> ...
 ```
+
+When the driver picks without asking advisers, its `Recommended` status is
+`driver pick`, so that the user knows the pick is unchecked.
+If the driver cannot pick a path, the card shows `Recommended: none yet` with
+the pending status, so that it still reaches the user at once.
 
 On a non-high-stakes split show both options with one-line reasons and the
 driver's pick first; apply the Fable carve-out above.
@@ -81,19 +90,19 @@ Silence never applies the recommendation.
 A user reply clears only its bound cause.
 
 Make one attempt per seat with no automatic retry or substitution.
-With a run watch armed wait at most until the next bound watch wake, then
-post the card.
-With no watch armed post the card at once.
 A running seat shows `advice pending: <seat>` on the card.
 A failed or unavailable seat shows `advice unavailable: <seat>` on the card.
 Late advice is an addendum in the driver thread, never a new hold or second alert.
+When asked advice arrives, update the card's `Recommended` option and status,
+so that the user sees the advisers' view.
 Keep pending dispatches in the run record and settle them when they terminate.
 Record an unavailable seat as a model gap for later work needing that seat.
 An advice gap never blocks the card or the user's reply.
 
 Reuse an advice receipt while its cause and evidence packet, including patch-id,
 are unchanged.
-Changed evidence, authority or question requires fresh advice.
+Changed evidence, authority or question requires fresh advice only while the
+driver cannot pick or the hold is high-stakes, because a clear pick stands.
 The round-4 card reuses the step-back advisers with a delta-only brief.
 On a head or base change, supersede the card under the existing supersede rules.
 Reissue the card only if the decision is still needed, bound to the current head and base.

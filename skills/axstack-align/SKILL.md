@@ -104,13 +104,12 @@ unchanged receipts. Record compact adviser evidence, the driver's assessment,
 and user-resolved choices for `axstack-spec`. If either adviser is unavailable,
 hold Align; safe fact work may continue without substitution.
 
-For spec drafts, run a full adviser round on the first draft and every revision
-that changes meaning in criteria, scope, decisions or authority.
+For a spec draft, follow the adviser read in [Spec](../axstack-spec/SKILL.md)
+step 3, so that both phases send a draft back on the same changes.
 Run `axstack-diligence` on the first draft and the revision presented for approval
 under [Diligence](../axstack/references/diligence.md).
 Batch low and wording-only findings into one final pass.
-Never start a new full adviser round for low or wording-only findings;
-for low or wording-only findings with changed text, follow delta confirmation below.
+Never start a new full adviser round for low or wording-only findings.
 Never waive high or medium findings.
 When existing triggers apply, run `axstack-escalation-fable` only after ordinary
 high and medium findings settle. Reuse the Fable receipt while the reviewed
@@ -119,14 +118,6 @@ reviews the revised result.
 
 An optional adviser note may be deferred or rejected in a `Decisions` row with
 the draft unchanged; it needs no new adviser pair.
-By default, changed draft text requires fresh receipts on the new revision.
-The only exception to this default is delta confirmation, available only after
-each configured adviser seat confirms the driver's meaning-preservation claim.
-If the driver claims an edit preserves criterion, scope, decision and
-instruction meaning, each configured adviser seat confirms that claim on the
-delta, naming its prior receipt, the delta and the new revision.
-If a seat disagrees, a blocking finding exists, a high-stakes decision arises,
-or meaning changes, obtain full fresh review on the new revision.
 An unavailable adviser seat holds the affected phase.
 
 ## Use the brainstorm synthesis

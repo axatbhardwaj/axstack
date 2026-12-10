@@ -68,8 +68,8 @@ Before drafting, load and follow [Independent delivery](../axstack/references/in
    Return later deferred questions to 3a within the same caps; after approval,
    use Material revisions instead.
 
-   **Review the draft.** For those consequential decisions and disagreements and the required draft
-   rounds below, load
+   **Review the draft.** For those consequential decisions and disagreements and the draft
+   read below, load
    [T3 runtime](../axstack/references/t3-runtime.md) before dispatching the
    configured `axstack-advisor-codex`, `axstack-advisor-claude`, and in `mixed` `axstack-advisor-neon` independently,
    without cross-reading, with the same bounded evidence and question. The
@@ -78,14 +78,24 @@ Before drafting, load and follow [Independent delivery](../axstack/references/in
    remain unchanged. If either adviser is unavailable, hold Spec without
    substitution. A reviewable draft covers the agreed outcome, acceptance
    criteria, exclusions, and both adviser receipts or the reported hold.
-   Run a full adviser round on the first draft and every revision that changes
-   meaning in criteria, scope, decisions or authority.
+   Before a spec draft is presented, each configured adviser reads it once in
+   its own session with the same packet, so that each adviser judges it independently.
+   Fold each accepted point and record each rejected point with its reason in
+   `Decisions`, so that the user sees why a point was dropped.
+   Send the draft back to the advisers who read it when a criterion, a scope
+   line, a decision or an authority changes, or when the evidence or the
+   question behind one changes, whoever suggested the change, because the other
+   advisers have not judged the new meaning.
+   Also send it back for an adviser trade-off the driver cannot settle, a
+   high-stakes change or the user's rejection of the draft, because each one
+   reopens what the advisers judged.
+   A fold or an edit that leaves all of those unchanged is a wording edit and
+   needs no new adviser receipt, because the user's approval reads the final text.
    Before user approval, run `axstack-diligence` on the first draft and the revision
    presented for approval under [Diligence](../axstack/references/diligence.md) to
    check the draft against the Align decisions for anything dropped, added, or softened.
    Batch low and wording-only findings into one final pass.
-   Never start a new full adviser round for low or wording-only findings;
-   for low or wording-only findings with changed text, follow delta confirmation below.
+   Never start a new full adviser round for low or wording-only findings.
    Never waive high or medium findings.
    When existing triggers apply, run `axstack-escalation-fable` only after ordinary
    high and medium findings settle. Reuse the Fable receipt while the reviewed
@@ -93,14 +103,6 @@ Before drafting, load and follow [Independent delivery](../axstack/references/in
    reviews the revised result.
    An optional adviser note may be deferred or rejected in a `Decisions` row
    with the draft unchanged; it needs no new adviser pair.
-   By default, changed draft text requires fresh receipts on the new revision.
-   The only exception to this default is delta confirmation, available only after
-   each configured adviser seat confirms the driver's meaning-preservation claim.
-   If the driver claims an edit preserves criterion, scope, decision and
-   instruction meaning, each configured adviser seat confirms that claim on
-   the delta, naming its prior receipt, the delta and the new revision.
-   If a seat disagrees, a blocking finding exists, a high-stakes decision arises,
-   or meaning changes, obtain full fresh review on the new revision.
    An unavailable adviser seat holds the affected phase.
 4. **Obtain the specification checkpoint.** The driver owns the draft and the
    user approves it; adviser input cannot grant approval. High-stakes decisions
@@ -116,12 +118,8 @@ Before drafting, load and follow [Independent delivery](../axstack/references/in
    The readback shows the revision ID, SHA-256, and store path.
    Approval binds to that revision, not to the readback.
    Name the draft revision covered by each adviser receipt at the checkpoint.
-   If draft text changed and an adviser receipt covers an older revision, hold
-   approval until fresh receipts cover the presented revision, using delta
-   confirmations only under step 3's meaning-preserving rule.
-   Except for high-stakes decisions, a change confined to a `Decisions` row
-   reuses adviser receipts only while draft text, evidence, scope, and question
-   remain unchanged.
+   List every edit made since that revision, so that the user can check that
+   each one is a wording edit.
 5. **Snapshot the baseline.** Record the approved revision identity and a
    concise repository Markdown counterpart pointing to the same requirements,
    not a second human or agent contract. In Linear mode, the native

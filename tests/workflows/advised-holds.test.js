@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { readSkillFile as readFileSync } from './skill-source.js';
-import { checkRule, loadedReferences, prohibits, requires, sentences } from './prose-contract.js';
+import { checkRule, loadedReferences, prohibits, reasonOf, requires, sentences } from './prose-contract.js';
 
 const read = (path) => readFileSync(`${import.meta.dir}/../../${path}`, 'utf8');
 const advised = () => read('skills/axstack/references/advised-holds.md').replace(/\s+/g, ' ');
@@ -17,6 +17,53 @@ function rule(name, concepts, rewording, ban, inversions = []) {
         ...inversions], concepts);
   });
 }
+
+// A new rule states its reason after it. The check pins the rule text only and
+// asserts that a reason is present, so a reworded reason never turns it red.
+function reasoned(name, concepts, rewording, inversions) {
+  test(name, () => {
+    const accepts = (text) => requires(text, ...concepts);
+    checkRule(advised(), accepts, rewording, inversions, concepts);
+    expect(sentences(advised()).filter(accepts).some((clause) => reasonOf(clause).length > 0)).toBe(true);
+  });
+}
+reasoned('the driver posts the card at once with its advice lines',
+  [/\bpost the card at once\b/i, /\bRecommended\b/, /\bTrade-off\b/, /\bChecks would miss\b/],
+  'Post the card at once carrying the Recommended, Trade-off and Checks would miss lines, because the user never waits on advisers.',
+  [[/\bat once\b/i, 'after advice arrives']]);
+reasoned('advisers are asked only without a driver pick or at high stakes',
+  [/\bask advisers only when\b/i, /\bdriver cannot pick\b/i, /\bhigh-stakes\b/i],
+  'Ask advisers only when the driver cannot pick a path or the hold is high-stakes, because advice adds most where the driver has no pick.',
+  [[/\bcannot pick\b/i, 'can pick'], [/\bonly when\b/i, 'even when']]);
+reasoned('a pick made without advice shows driver pick',
+  [/\bwithout asking advisers\b/i, /\bdriver pick\b/, /\bRecommended\b/],
+  'When the driver picks without asking advisers, its Recommended status reads driver pick, so that the user knows the pick is unchecked.',
+  [[/\bwithout asking\b/i, 'after asking']]);
+// Read the template's status alternatives, so their order and wording stay free.
+test('the card template offers driver pick as a Recommended status', () => {
+  const template = read('skills/axstack/references/advised-holds.md').split('\n')
+    .find((line) => line.startsWith('Recommended:')) ?? '';
+  const statuses = template.slice(template.indexOf('(') + 1, template.lastIndexOf(')'))
+    .replace(/^<|>$/g, '').split(/\s*\|\s*/);
+  expect(statuses).toContain('driver pick');
+});
+reasoned('asked advice updates the card option and status when it arrives',
+  [/\badvice arrives\b/i, /\bupdate\b.*\bcard\b/i, /\bRecommended\b/, /\boption\b.*\bstatus\b|\bstatus\b.*\boption\b/i],
+  "When asked advice arrives, update the Recommended option and status on the card, so that the user sees the advisers' view.",
+  [[/\bupdate\b/i, 'leave unchanged']]);
+reasoned('a card without a driver pick starts with none yet',
+  [/\bcannot pick\b/i, /\bRecommended\b/, /\bnone yet\b/i, /\bpending\b/i],
+  'If the driver cannot pick a path, the card shows Recommended: none yet with the pending status, so that it still reaches the user at once.',
+  [[/\bnone yet\b/i, 'option 1']]);
+test('the card template allows none yet in the option slot', () => {
+  const template = read('skills/axstack/references/advised-holds.md').split('\n')
+    .find((line) => line.startsWith('Recommended:')) ?? '';
+  expect(template.slice(0, template.indexOf('('))).toMatch(/\bnone yet\b/);
+});
+reasoned('fresh advice on a changed hold keeps the asked-only condition',
+  [/\bchanged evidence\b.*\bquestion\b/i, /\bfresh advice\b/i, /\bcannot pick\b/i, /\bhigh-stakes\b/i],
+  "Changed evidence, authority or question needs fresh advice only while the driver cannot pick or the hold is high-stakes, because a clear pick stands.",
+  [[/\bcannot pick\b/i, 'can pick']]);
 
 rule('Usage: eligible verification not proven gets the existing card advice lines',
   [/\badd\b/i, /\bexisting card\b/i, /\bRecommended\b/, /\bTrade-off\b/, /\bChecks would miss\b/, /\bnumbered\b.*\bReply\b/i],
@@ -116,11 +163,7 @@ rule('multiple cards bind replies to PR or hold key', [/\bmultiple\b.*\bcards\b/
   'With multiple open cards each reply names its PR, or the hold key for a hold without a PR.', /\bwithout a PR\b/i);
 rule('4.6: ambiguous reply clears nothing and asks once', [/\bambiguous reply\b/i, /\bclears nothing\b/i, /\bdriver asks once\b/i],
   'An ambiguous reply clears nothing and the driver asks once.');
-rule('4.3: hung seat waits at most one bound wake', [/\brun watch armed\b/i, /\bwait\b.*\bat most\b/i, /\bnext bound watch wake\b/i, /\bpost\b.*\bcard\b/i],
-  'With a run watch armed wait at most until the next bound watch wake, then post the card.');
-rule('4.3: no-watch card is immediate', [/\bwatch armed\b/i, /\bpost\b.*\bcard\b.*\bat once\b/i],
-  'With no watch armed post the card at once.', /\bno\b/i,
-  [[/^.*$/, 'With a watch armed post the card at once and not at the next wake.']]);
+// The card no longer waits for a watch wake: 'the driver posts the card at once' replaces both 4.3 checks.
 rule('4.3: running seat remains pending on card', [/\brunning seat\b/i, /\bcard\b/i, /\badvice pending: <seat>(?!\w)/i],
   'A running seat shows advice pending: <seat> on the card.');
 rule('4.4: failed or unavailable seat is labelled', [/\bfailed or unavailable seat\b/i, /\bcard\b/i, /\badvice unavailable: <seat>(?!\w)/i],
