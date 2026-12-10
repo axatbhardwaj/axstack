@@ -218,8 +218,8 @@ test('an ordinary local driver has no unconditional intake read of the fleet ref
 
 test('the runtime gate may say only if and stays conditional', () => {
   const text = runtimeText().replace(/\s+/g, ' ');
-  const varied = text.replace(/decision only when\b/, 'decision only if');
-  expect(varied).not.toBe(text);
+  expect(text).toMatch(/decision only (?:when|if)\b/);
+  const varied = text.replace(/decision only (?:when|if)\b/, 'decision only if');
   expect(unconditionalReads(varied)).toEqual([]);
   expect(ruleWith([/stay on this host/i, verb, /fleet dispatch/i, /\bonly (?:when|if)\b/i], exactIntakeCases)(varied)).toBe(true);
   expect(unconditionalReads(varied.replace(/decision only if\b/, 'decision unless'))).not.toEqual([]);
