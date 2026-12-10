@@ -35,7 +35,7 @@ choices to replace the critique round for that question.
    both match. Keep receipts outside candidate and synthesis Markdown.
 3. **Cross-judge (Rung 2 only).** After candidates finish, each fresh judge uses
    anonymized, relabeled candidates and rubric to score each candidate per
-   criterion and recommend a base with reasons.
+   criterion and recommend a base with reasons, so that every judge reads the same evidence.
    In `mixed`, one panel round requires `axstack-escalation-fable`,
    `axstack-arena-judge-astra` and `axstack-arena-judge-neon`, so that the driver
    sees three independent readings before it picks. Each panel judge also rates
@@ -51,12 +51,14 @@ choices to replace the critique round for that question.
    independently score the same anonymized candidates and rubric.
    For a Neon candidate, the private provenance map lets the driver exclude the Neon
    judge's score, rating and recommendation for it from the official comparison,
-   so that it holds no Neon self-vote. Only Fable and Astra supply its independent assessment.
+   so that it holds no Neon self-vote. Only Fable and Astra supply its
+   independent assessment, because the Neon judge sits out for it.
    Judges never author, never cross-read each other, and never average verdicts.
    The driver never averages ratings, because each reading must stay independent.
    After round-2 verdicts return, the driver re-picks in step 4 and re-presents in step 6.
 4. **Pick.** The driver reads every candidate end to end, scores per criterion
-   and compares all completed verdicts, ratings and reasons. Agreement confirms the base. On disagreement,
+   and compares all completed verdicts, ratings and reasons, so that the pick weighs
+   every reading. Agreement confirms the base. On disagreement,
    reread rationales and give reasons. Never average verdicts or fabricate consensus.
    At Rung 1 the driver records when the chosen base shares its own model.
 5. **Graft.** Revisit losing candidates once and graft one or two ideas by hand
