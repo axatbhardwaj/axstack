@@ -2,84 +2,138 @@ import { test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { checkRule, prohibits, reasonOf, requires, sentences } from './prose-contract.js';
 
-// Declared instruction checks only: the mixed Rung 2 three-judge panel in the
-// arena, each rule with its reason, surviving rewording and failing on inversion.
-const arena = () => readFileSync(`${import.meta.dir}/../../skills/axstack-brainstorm/references/arena.md`, 'utf8');
+// Declared instruction checks only: the mixed Rung 2 three-judge panel. Each
+// check uses single-concept matchers, fails when its rule is removed, inverted
+// or negated, and accepts two independent rewordings.
+const root = `${import.meta.dir}/../..`;
+const read = (path) => readFileSync(`${root}/${path}`, 'utf8');
+const arena = () => read('skills/axstack-brainstorm/references/arena.md');
 const because = (accepts, why) => (text) => sentences(text).some((clause) => accepts(clause)
   && reasonOf(clause).some((reason) => why.every((concept) => concept.test(reason))));
 const rule = (...concepts) => (text) => requires(text, ...concepts);
+const check = (text, accepts, rewordings, inversions, concepts) => {
+  for (const rewording of rewordings) checkRule(text, accepts, rewording, inversions, concepts);
+};
 const seats = [/axstack-escalation-fable/, /axstack-arena-judge-astra/, /axstack-arena-judge-neon/];
-const readings = [/three independent readings/i];
+const readings = [/independent/i, /readings?/i];
 
 test('mixed runs one panel round at Rung 2', () => {
-  const concepts = [/`?mixed`?/i, /\bone panel round\b/i];
-  checkRule(arena(), because(rule(...concepts), readings),
-    'In mixed, one panel round requires each of axstack-escalation-fable, axstack-arena-judge-astra and axstack-arena-judge-neon, so that the driver sees three independent readings.',
-    [[/\bone panel round\b/i, 'two panel rounds']], [...concepts, ...readings]);
+  const concepts = [/`?mixed`?/i, /\bone\b/i, /panel/i];
+  check(arena(), because(rule(...concepts), readings), [
+    'In mixed, one panel round requires axstack-escalation-fable, axstack-arena-judge-astra and axstack-arena-judge-neon, so that the driver sees three independent readings.',
+    'Mixed holds one panel with axstack-arena-judge-neon, axstack-arena-judge-astra and axstack-escalation-fable together, so that each reading stays independent.',
+  ], [[/\bone\b/i, 'two'], [/\b(?:requires|holds)\b/i, 'does not require']], [...concepts, ...readings]);
 });
 
 test('the mixed panel requires all three judge seats', () => {
-  const concepts = [/`?mixed`?/i, /\brequires\b/i, ...seats];
-  checkRule(arena(), because(rule(...concepts), readings),
-    'In mixed, one panel round requires each of axstack-escalation-fable, axstack-arena-judge-astra and axstack-arena-judge-neon, so that the driver sees three independent readings.',
-    [[/\brequires\b/i, 'may use']], [...concepts, ...readings]);
+  const concepts = [/`?mixed`?/i, /\b(?:requires?|needs?|holds?)\b/i, ...seats];
+  check(arena(), because(rule(...concepts), readings), [
+    'In mixed, one panel round requires axstack-escalation-fable, axstack-arena-judge-astra and axstack-arena-judge-neon, so that the driver sees three independent readings.',
+    'Every mixed panel needs axstack-arena-judge-neon, axstack-arena-judge-astra and axstack-escalation-fable, so that the readings stay independent.',
+  ], [[/\b(?:requires|needs)\b/i, 'does not require']], [...concepts, ...readings]);
 });
 
 test('each panel judge rates each candidate out of 10', () => {
-  const concepts = [/panel judge/i, /\brates?\b/i, /each candidate/i, /out of 10\b/i];
-  const why = [/why/i, /point/i];
-  checkRule(arena(), because(rule(...concepts), why),
-    'Every panel judge rates each candidate out of 10 with a reason for every withheld point tied to a rubric criterion or named evidence, so that the driver sees why each point was lost.',
-    [[/out of 10\b/i, 'out of 100']], [...concepts, ...why]);
+  const concepts = [/panel/i, /\brat(?:es?|ings?)\b/i, /candidates?/i, /out of 10\b|\/10\b/i];
+  const why = [/why/i, /points?/i];
+  check(arena(), because(rule(...concepts), why), [
+    'Every panel judge rates each candidate out of 10 and names the reason for each withheld point, so that the driver sees why points were lost.',
+    'A panel judge gives every candidate a rating out of 10, so that the driver learns why each point went.',
+  ], [[/out of 10\b/i, 'out of 100'], [/\b(?:rates|gives)\b/i, 'does not rate']], [...concepts, ...why]);
 });
 
 test('each withheld point carries a reason tied to a criterion or evidence', () => {
-  const concepts = [/panel judge/i, /\breason\b/i, /every withheld point/i, /rubric criterion/i, /named evidence/i];
-  const why = [/why/i, /point/i];
-  checkRule(arena(), because(rule(...concepts), why),
-    'Every panel judge rates each candidate out of 10 with a reason for every withheld point tied to a rubric criterion or named evidence, so that the driver sees why each point was lost.',
-    [[/every withheld point/i, 'the overall rating']], [...concepts, ...why]);
+  const concepts = [/panel/i, /\breasons?\b/i, /\b(?:withheld|deducted|lost)\b/i, /\bpoints?\b/i, /criteri(?:on|a)/i, /evidence/i];
+  const why = [/why/i, /points?/i];
+  check(arena(), because(rule(...concepts), why), [
+    'Every panel judge rates each candidate out of 10 and names the reason for each withheld point from a rubric criterion or named evidence, so that the driver sees why points were lost.',
+    'For each deducted point a panel judge cites a reason drawn from the criteria or from evidence, so that the driver knows why that point went.',
+  ], [[/\b(?:every|each)\b(?=[^.]*\bpoint)/i, 'no'], [/\b(?:gives|names|cites)\b/i, 'does not give']], [...concepts, ...why]);
 });
 
 test('the driver never averages judge ratings', () => {
   const why = [/independent/i];
   const accepts = because((text) => prohibits(text, /never averages?/i, /driver/i, /ratings?/i), why);
-  checkRule(arena(), accepts,
+  check(arena(), accepts, [
     'The driver never averages the ratings, because each reading must stay independent.',
-    [[/never averages?/i, 'averages']], [/driver/i, /ratings?/i, ...why]);
+    'Ratings are something the driver never averages, because each judge reads independently.',
+  ], [[/never averages?/i, 'averages']], [/driver/i, /ratings?/i, ...why]);
 });
 
 test('the Neon judge score, rating and recommendation for a Neon candidate stay out of the comparison', () => {
-  const concepts = [/Neon candidate/i, /exclude/i, /Neon judge/i, /score/i, /rating/i, /recommendation/i, /official comparison/i];
-  const why = [/self-vote/i];
-  checkRule(arena(), because(rule(...concepts), why),
+  const concepts = [/Neon candidate/i, /\bexclud(?:e|es|ing)\b/i, /Neon judge/i, /\bscores?\b/i, /\bratings?\b/i,
+    /\brecommendations?\b/i, /comparison/i];
+  const why = [/self-vote|own (?:model|candidate)/i];
+  check(arena(), because(rule(...concepts), why), [
     'For a Neon candidate the driver must exclude the Neon judge score, rating and recommendation from the official comparison, so that it holds no Neon self-vote.',
-    [[/exclude/i, 'include']], [...concepts, ...why]);
+    'The driver excludes from the comparison the recommendation, score and rating that the Neon judge gives a Neon candidate, because Neon would judge its own model.',
+  ], [[/\bexclud(?:e|es)\b/i, 'include'], [/\b(?:lets the driver exclude|must exclude|excludes)\b/i, 'does not exclude']],
+  [...concepts, ...why]);
 });
 
 test('a rejected synthesis reruns the mixed panel', () => {
-  const concepts = [/re-invocation|re-invokes?/i, /rejection|rejects?/i, /runs the panel again|reruns the panel/i];
-  const why = [/fresh readings/i];
-  checkRule(arena(), because(rule(...concepts), why),
-    'When the caller re-invokes with the user rejection of the synthesis, it reruns the panel, so that the new pick gets fresh readings.',
-    [[/runs the panel again|reruns the panel/i, 'keeps the old verdicts']], [...concepts, ...why]);
+  const concepts = [/re-?invo(?:kes?|cation)/i, /reject(?:s|ion)?/i, /panel/i, /\b(?:again|reruns?|re-runs?)\b/i];
+  const why = [/fresh/i, /readings?/i];
+  check(arena(), because(rule(...concepts), why), [
+    'When the caller re-invokes with the user rejection of the synthesis it reruns the panel, so that the new pick gets fresh readings.',
+    'A rejection followed by a re-invocation runs the whole panel again, so that the driver works from fresh readings.',
+  ], [[/\b(?:runs|reruns)\b/i, 'does not run']], [...concepts, ...why]);
 });
 
-test('single-provider presets keep the two conditional rounds', () => {
+test('single-provider presets keep the round 1 Fable judge', () => {
   const concepts = [/codex-only/, /claude-only/, /round 1/i, /axstack-escalation-fable/];
-  const why = [/binds one judge/i];
-  checkRule(arena(), because(rule(...concepts), why),
+  const why = [/binds?/i, /\bone\b/i, /judge/i];
+  check(arena(), because(rule(...concepts), why), [
     'In codex-only and claude-only, the round 1 judge axstack-escalation-fable scores first, because each of those presets binds one judge.',
-    [[/codex-only`? and `?claude-only/, 'mixed']], [...concepts, ...why]);
+    'Round 1 in claude-only and codex-only starts with axstack-escalation-fable, because each such preset binds only one judge.',
+  ], [[/codex-only`? and `?claude-only|claude-only and codex-only/, 'mixed'], [/\b(?:scores|starts)\b/i, 'does not score']],
+  [...concepts, ...why]);
 });
 
 test('each mixed judge note rates candidates out of 10 with withheld-point reasons', () => {
-  const roles = JSON.parse(readFileSync(`${import.meta.dir}/../../profiles/presets/mixed.json`, 'utf8')).roles;
-  const concepts = [/\brates?\b/i, /out of 10\b/i, /\breason\b/i, /every withheld point/i];
-  const why = [/why/i, /point/i];
+  const roles = JSON.parse(read('profiles/presets/mixed.json')).roles;
+  const concepts = [/\brat(?:es?|ings?)\b/i, /out of 10\b|\/10\b/i, /\breasons?\b/i, /\b(?:withheld|deducted)\b/i, /\bpoints?\b/i];
+  const why = [/why/i, /points?/i];
   for (const id of ['axstack-escalation-fable', 'axstack-arena-judge-astra', 'axstack-arena-judge-neon']) {
-    checkRule(roles.find((role) => role.id === id).notes, because(rule(...concepts), why),
+    check(roles.find((role) => role.id === id).notes, because(rule(...concepts), why), [
       'It rates each candidate out of 10 with a reason for every withheld point, so that the driver sees why each point was lost.',
-      [[/out of 10\b/i, 'out of 100']], [...concepts, ...why]);
+      'Each deducted point in its rating out of 10 gets a reason, so that the driver knows why points went.',
+    ], [[/out of 10\b/i, 'out of 100'], [/\b(?:Rates|rates|gets)\b/, 'does not rate']], [...concepts, ...why]);
   }
+});
+
+test('local artifacts require Fable in each panel and round 1', () => {
+  const concepts = [/Fable/, /\brequired\b/i, /judge/i, /panel/i, /round 1/i];
+  const why = [/escalation/i, /presets?/i];
+  check(read('skills/axstack/references/local-artifacts.md'), because(rule(...concepts), why), [
+    'Fable is a required judge in every panel and in round 1, because each preset routes escalation through Fable.',
+    'In round 1 and in each panel the Fable judge is required, because escalation in every preset runs through Fable.',
+  ], [[/\brequired\b/i, 'optional']], [...concepts, ...why]);
+});
+
+test('shared references name the mixed panel and its seats', () => {
+  const files = [
+    ['skills/axstack/references/role-roster.md', [/axstack-escalation-fable/, /round 1/i, /round 2/i, /panel/i, /\bmixed\b/i],
+      ['In mixed, axstack-escalation-fable judges in one panel, otherwise it judges round 1 before round 2.',
+        'Fable judges round 1 and Astra round 2 except in mixed, where axstack-escalation-fable sits on the panel.']],
+    ['skills/axstack/references/local-artifacts.md', [/Rung 2/, /panel/i, /\bmixed\b/i, /round 1/i],
+      ['At Rung 2 mixed uses one panel and other presets use round 1.',
+        'Rung 2 means round 1 outside mixed and a panel in mixed.']],
+    ['docs/installation.md', [/\bmixed\b/i, /panel/i, /Fable/, /Astra/, /Neon/],
+      ['In mixed one panel needs Fable, Astra and Neon.', 'The mixed panel seats Neon, Astra and Fable together.']],
+    ['docs/workflows.md', [/\bmixed\b/i, /panel/i, /Fable/, /Astra/, /Neon/, /out of 10\b|\/10\b/i],
+      ['At Rung 2 mixed runs a Fable, Astra and Neon panel that rates out of 10.',
+        'Ratings out of 10 come from the mixed panel of Neon, Astra and Fable.']],
+  ];
+  for (const [path, concepts, rewordings] of files) {
+    check(read(path), rule(...concepts), rewordings, [[/\bmixed\b/i, 'codex-only']], concepts);
+  }
+});
+
+test('Fable escalation stays scoped to arena judging', () => {
+  const concepts = [/axstack-escalation-fable/, /\bonly\b/i, /\barena\b/i, /\bjudg(?:ing|es?)\b/i];
+  check(read('skills/axstack/references/contracts.md'), rule(...concepts), [
+    'Use axstack-escalation-fable only for arena judging and high-stakes decisions.',
+    'Only arena judging and the bounded triggers call axstack-escalation-fable.',
+  ], [[/\bjudg(?:ing|es?)\b/i, 'authoring']], concepts);
 });
