@@ -67,7 +67,7 @@ Add `Recommended`, `Trade-off`, `Checks would miss` and numbered `Reply` lines
 to the existing card:
 
 ```text
-Recommended: <option n> (<driver pick | advisers agree | advisers split | one adviser | advice pending: <seat> | advice unavailable: <seat>>)
+Recommended: <option n | none yet> (<driver pick | advisers agree | advisers split | one adviser | advice pending: <seat> | advice unavailable: <seat>>)
 Trade-off: <one line>
 Checks would miss: <what tests and review would miss on this path | n/a for a non-code hold>
 Reply: 1. <option> 2. <option> ...
@@ -75,6 +75,8 @@ Reply: 1. <option> 2. <option> ...
 
 When the driver picks without asking advisers, its `Recommended` status is
 `driver pick`, so that the user knows the pick is unchecked.
+If the driver cannot pick a path, the card shows `Recommended: none yet` with
+the pending status, so that it still reaches the user at once.
 
 On a non-high-stakes split show both options with one-line reasons and the
 driver's pick first; apply the Fable carve-out above.
@@ -91,15 +93,16 @@ Make one attempt per seat with no automatic retry or substitution.
 A running seat shows `advice pending: <seat>` on the card.
 A failed or unavailable seat shows `advice unavailable: <seat>` on the card.
 Late advice is an addendum in the driver thread, never a new hold or second alert.
-When asked advice arrives, update the card's `Recommended` status, so that
-the user sees the advisers' view beside the pick.
+When asked advice arrives, update the card's `Recommended` option and status,
+so that the user sees the advisers' view.
 Keep pending dispatches in the run record and settle them when they terminate.
 Record an unavailable seat as a model gap for later work needing that seat.
 An advice gap never blocks the card or the user's reply.
 
 Reuse an advice receipt while its cause and evidence packet, including patch-id,
 are unchanged.
-Changed evidence, authority or question requires fresh advice.
+Changed evidence, authority or question requires fresh advice only while the
+driver cannot pick or the hold is high-stakes, because a clear pick stands.
 The round-4 card reuses the step-back advisers with a delta-only brief.
 On a head or base change, supersede the card under the existing supersede rules.
 Reissue the card only if the decision is still needed, bound to the current head and base.
