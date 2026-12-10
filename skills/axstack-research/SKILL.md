@@ -46,8 +46,9 @@ Preserve this phase's independent source/fact and exact-byte review requirements
    in mixed, Sonnet medium in claude-only, and Codex in codex-only.
    Give each branch one owner, allow no cross-reading, and require a cited note
    with a URL and access date per claim; re-open sources and never trust a search
-   summary. The driver reconciles agreements/disagreements per claim, never averaging findings.
-   Record each seat's distinct findings, contradictions and misses; agreement alone is insufficient.
+   summary. The driver reconciles agreements/disagreements per claim, never averaging findings,
+   because an average hides a contested claim.
+   Record each seat's distinct findings, contradictions and misses, because agreement alone is insufficient.
    An unconfigured branch is recorded as intentionally absent. A configured
    optional branch that malfunctions (launch failure, trust/login prompt, or
    prompt block) is fenced, recorded `absent (<reason>)`,
@@ -68,7 +69,7 @@ Preserve this phase's independent source/fact and exact-byte review requirements
      `axstack-explore-execution-sol` (Sol high in mixed and codex-only).
 
    A Neon seat runs Medium by default; pick `-high` before dispatch for a
-   materially harder brief and pin it.
+   materially harder brief and pin it, so that the recorded binding matches the run.
    For an answer-changing X post, web readers open the original through normal
    access, cite its URL and date and corroborate material claims; name what stays
    unverified and never add a substitute X specialist.
