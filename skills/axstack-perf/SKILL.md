@@ -8,8 +8,6 @@ description: When making something faster, use axstack-perf to route measured pe
 Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work). Workers keep their assigned
 scope and never dispatch.
 
-Follow [OODA](../axstack/references/ooda.md) at each step.
-
 Usage: `/axstack-perf make the deploy step faster; target -30%`
 
 Load [Performance loop](../axstack/references/perf-loop.md).

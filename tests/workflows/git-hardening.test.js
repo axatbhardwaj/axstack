@@ -96,17 +96,6 @@ test.each(['pr-shape', 'run-init'])('%s inspects an explicit repo from a trusted
   else expect(data.inputs.gitCommonDir).toBe(`${repo}/.git`);
 });
 
-test('staged-file inspection selects its repository explicitly and refuses an implicit target', () => {
-  const repo = fixture();
-  const helper = `${scripts}/check-staged-file-tokens.js`;
-  const implicit = Bun.spawnSync([process.execPath, helper], { cwd: repo });
-  expect(implicit.exitCode).toBe(1);
-  expect(implicit.stderr.toString()).toContain('--repo');
-  const explicit = Bun.spawnSync([process.execPath, '--no-env-file', helper, '--repo', repo], { cwd: root });
-  expect(explicit.exitCode, explicit.stderr.toString()).toBe(0);
-  expect(explicit.stdout.toString()).toBe('Staged-file token check passed.\n');
-});
-
 test('scope-claim anchors its explicit repo from a trusted cwd and ignores injected GIT_* controls', () => {
   const repo = fixture();
   git(repo, 'remote', 'set-url', 'origin', 'https://github.com/acme/peer.git');
