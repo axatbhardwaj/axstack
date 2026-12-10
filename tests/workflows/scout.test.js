@@ -25,17 +25,20 @@ const rules = [
   ['base seat per facet in each preset',
     (s) => requires(s, /each facet starts with/i, /`axstack-explore-codebase`/, /Sonnet high in mixed/i,
       /Sol high in codex-only/i, /Haiku 5\.5 medium in claude-only/i),
-    'Each facet starts with `axstack-explore-codebase`: Sonnet high in mixed, Sol high in codex-only, Haiku 5.5 medium in claude-only.',
+    ['Each facet starts with `axstack-explore-codebase`: Sonnet high in mixed, Sol high in codex-only, Haiku 5.5 medium in claude-only.',
+      'Each facet starts with one `axstack-explore-codebase` seat bound to Sonnet high in mixed, Sol high in codex-only and Haiku 5.5 medium in claude-only.'],
     [/starts with/i, 'ends with']],
   ['bound second seat in mixed and codex-only',
     (s) => requires(s, /second seat/i, /`axstack-explore-codebase-terra` \(Sol high\) in mixed/i,
       /`axstack-explore-codebase-luna` \(Luna xhigh\) in codex-only/i),
-    'The second seat is `axstack-explore-codebase-terra` (Sol high) in mixed and `axstack-explore-codebase-luna` (Luna xhigh) in codex-only.',
+    ['The second seat is `axstack-explore-codebase-terra` (Sol high) in mixed and `axstack-explore-codebase-luna` (Luna xhigh) in codex-only.',
+      'A facet that needs a second seat gets `axstack-explore-codebase-terra` (Sol high) in mixed and `axstack-explore-codebase-luna` (Luna xhigh) in codex-only.'],
     [/second seat/i, 'base seat']],
   ['seats are sized under the reader rule',
     (s) => requires(s, /size seats under/i, /Research and Scout readers/i)
       && reasonOf(s).some((why) => /one cited reading/i.test(why)),
-    'Size seats under Research and Scout readers, because most facets settle on one cited reading.',
+    ['Size seats under Research and Scout readers, because most facets settle on one cited reading.',
+      'Before dispatch size seats under the Research and Scout readers rule, because one cited reading settles most facets.'],
     [/size seats under/i, 'ignore']],
   ['same-family agreement',
     (s) => prohibits(s, /not cross-family corroboration|never cross-family corroboration/i, /Sol/i, /Luna/i),
@@ -82,7 +85,9 @@ const rules = [
 ];
 
 for (const [name, accepts, rewording, [direction, inversion]] of rules) {
-  test(`Scout contract: ${name}`, () => checkRule(compact, accepts, rewording, [[direction, inversion]]));
+  test(`Scout contract: ${name}`, () => {
+    for (const text of [rewording].flat()) checkRule(compact, accepts, text, [[direction, inversion]]);
+  });
 }
 
 test('Scout contract: scaling by facets has no fixed ceiling', () => {
