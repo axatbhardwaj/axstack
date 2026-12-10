@@ -18,10 +18,13 @@ Resume means continuing a run after a new chat, compaction, thread rotation or
 parked user-reply hold.
 A run-watch wake skips this check, because per-wake checks repeat reference reads.
 When this run lacks a reference read or the installed version differs from the
-recorded one, the driver must re-read the installed phase SKILL.md and only the
-references the current path is about to use before its next dispatch, receipt
-consumption, settlement or merge and record the reference read time in the run
-record, so that it never acts on an older in-context copy.
+version recorded at the last reference read, the driver must re-read the
+installed phase SKILL.md and only the references the current path is about to
+use before its next dispatch, receipt consumption, settlement or merge, so that
+it never acts on an older in-context copy.
+After re-reading, the driver must record the installed version and reference
+read time as the last reference read in the run record, so that an interrupted
+reread runs again.
 When the path changes, read newly needed references before using them.
 
 The driver must be a T3 thread, save `orchestrator_capabilities` JSON under
