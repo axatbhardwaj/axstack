@@ -133,7 +133,7 @@ test('Brainstorm returns completed judge rounds with any panel ratings and reaso
   check(read('skills/axstack-brainstorm/SKILL.md'), rule(...concepts), [
     'Return the verdict with base, grafts, dropouts and each completed judge round including any panel ratings and their reasons.',
     'The returned verdict carries every completed judge round and, where a panel ran, its ratings with their reasons.',
-  ], [[/\bReturn(?:ed)?\b/, 'Never return']], concepts);
+  ], [[/\breturn(?:ed|s)?\b/i, 'never return']], concepts);
 });
 
 test('every judge scores the same anonymized candidates per criterion in a fresh session', () => {
