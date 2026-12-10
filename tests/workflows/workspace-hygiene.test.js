@@ -243,7 +243,9 @@ test('drivers sweep only at run start and at close-out', () => {
     'Only at close-out and at run start does a driver sweep for orphans.',
     [[/only/i, 'also'], [/run start/i, 'each phase entry']], concepts);
   const rule = sentences(sweepSection()).find((clause) => requires(clause, ...concepts));
-  expect(reasonOf(rule ?? '').join(' '), 'missing reason').toMatch(/phase entry/i);
+  const why = reasonOf(rule ?? '').join(' ');
+  expect(why, 'missing reason').toMatch(/phase entry/i);
+  expect(why, 'reason must not claim the inventory cannot change').not.toMatch(/no new orphans|nothing new/i);
 });
 
 test('dispatched workers never sweep', () => {
@@ -259,6 +261,15 @@ test('phase skills carry no per-entry sweep and run records point at the rule', 
     expect(sentences(text).some((clause) => /\bsweep\b/i.test(clause) && /hygiene|orphan|workers/i.test(clause)), phase).toBe(false);
   }
   expect(read('skills/axstack/references/run-record.md')).toContain('workspace-hygiene.md#driver-start-orphan-sweep');
+});
+
+test('run records list cross-repository worktrees for the sweep, with a reason', () => {
+  const record = read('skills/axstack/references/run-record.md');
+  const concepts = [/\brecord\b/i, /per-run/i, /cross-repository worktrees/i, /orphan sweep/i];
+  const accepts = (text) => sentences(text).some((clause) => requires(clause, ...concepts) && reasonOf(clause).length > 0);
+  checkRule(record, accepts,
+    'For the driver-start orphan sweep record every per-run cross-repository worktrees entry, because the sweep reaches other repositories only through run records.',
+    [[/\brecord\b/i, 'never record']], concepts);
 });
 
 test('owned watch removal is part of close-out and watch stop', () => {
