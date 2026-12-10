@@ -352,8 +352,9 @@ for explicit ownership transfer.
   (`axstack-arena-candidate-opus`) and an optional Neon High candidate
   (`axstack-arena-candidate-neon`), including premise and smallest-change/do-nothing
   checks. The driver scores, picks and grafts; Rung 1 uses no judges. At Rung 2,
-  mixed runs one Fable/Astra/Neon panel with ratings out of 10; elsewhere
-  `axstack-escalation-fable` judges round 1; disagreement on the base or caller
+  mixed runs one Fable/Astra/Neon panel with ratings out of 10, so that the driver
+  sees three independent readings; elsewhere `axstack-escalation-fable` judges
+  round 1, because each of those presets binds one judge; disagreement on the base or caller
   re-invocation with the user's rejection triggers fresh Neon/Astra round 2.
   It returns a verdict, sketch and proposed questions, with no interview,
   prototype or execution approval. Required seats hold; optional dropouts are
