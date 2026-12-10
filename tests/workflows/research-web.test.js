@@ -39,8 +39,10 @@ test('mixed web pair resolves and reads back Sol high; single-provider absence s
 test('web research names its mixed-only Sol second seat under the optional-seat policy', () => {
   const text = read('skills/axstack-research/SKILL.md').replace(/\s+/g, ' ');
   const concepts = [/`axstack-research-web`/, /second seat/i, /`axstack-research-web-sol`/, /Sol high in mixed only/i];
-  checkRule(sentences(text).join('. '), (source) => requires(source, ...concepts),
+  for (const rewording of [
     '`axstack-research-web` reads web sources, with second seat `axstack-research-web-sol` (Sol high in mixed only).',
+    'For web sources `axstack-research-web` is the base seat and `axstack-research-web-sol` is its second seat, Sol high in mixed only.',
+  ]) checkRule(sentences(text).join('. '), (source) => requires(source, ...concepts), rewording,
     [[/Sol high in mixed only/i, 'Sol high in every preset']], concepts);
   const roster = read('skills/axstack/references/role-roster.md');
   const optional = roster.split('Optional seats:')[1]?.split('Always dispatch')[0];
