@@ -81,7 +81,8 @@ for (const [name, concepts, rewording] of [
 // reason after it. Concepts are single terms, so each rule is checked against
 // several independent rewordings.
 const rule = (concepts) => (text) => requires(text, ...concepts);
-const landed = /land(?:s|ed)\b/i;
+// A milestone may land or be reached; the spec says the outcome reaches its milestone.
+const landed = /land(?:s|ed)\b|reach(?:es|ed)?\b/i;
 const readback = /read(?:s|ing)?\b[\w\s']*\bback\b|readback/i;
 
 test('independent delivery: a landed producer milestone is recorded and read back before consumer dispatch', () => {
@@ -91,6 +92,7 @@ test('independent delivery: a landed producer milestone is recorded and read bac
   for (const rewording of [
     'When a producer milestone lands, its Driver reports the interface, version and revision, and the consumer\'s accountable Driver records them in its own ticket and reads it back before dispatching the consumer, so that the consumer starts from what landed.',
     'Once a producer milestone has landed, the producer reports its interface, version and revision, and the consumer\'s accountable Driver updates its ticket with them and reads that ticket back before it dispatches the consumer, so that the consumer builds on what landed.',
+    'When a producer outcome reaches its milestone, its Driver reports the interface, version and revision, and the consumer\'s accountable Driver updates its own ticket with them and reads it back before dispatching the consumer, so that the consumer starts from what landed.',
     'After the producer reports the interface, version and revision its milestone landed, the accountable Driver of each consumer writes them into its ticket and does a readback before any dispatch of that consumer, so that work begins from what actually landed.',
   ]) {
     checkRule(loaded('tickets'), rule(concepts), rewording,
