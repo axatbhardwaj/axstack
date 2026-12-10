@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
-import { checkRule, loadedReferences, prohibits, requires } from './prose-contract.js';
+import { checkRule, loadedReferences, prohibits, requires, sentences } from './prose-contract.js';
 
 const read = (path) => readFileSync(`${import.meta.dir}/../../${path}`, 'utf8');
 const reference = '../axstack/references/independent-delivery.md';
@@ -78,17 +78,22 @@ for (const [name, concepts, rewording] of [
 
 // Producer milestone sync: the consumer ticket records what landed and is read
 // back before dispatch. Tests check the rule text only (R-REASON), never the
-// reason after it. Concepts are single terms, so each rule is checked against
-// several independent rewordings.
+// reason after it. Concepts are short terms, bound in order where the rule
+// orders steps, so each rule is checked against several independent rewordings.
 const rule = (concepts) => (text) => requires(text, ...concepts);
 // A milestone may land or be reached; the spec says the outcome reaches its milestone.
 const landed = /land(?:s|ed)\b|reach(?:es|ed)?\b/i;
 const readback = /read(?:s|ing)?\b[\w\s']*\bback\b|readback/i;
+// The readback itself must come before dispatch, so a write before dispatch with
+// a later readback is rejected.
+const readbackBeforeDispatch = /(?:read(?:s|ing)?\b[\w\s']*\bback|readback)\b[\w\s']*\bbefore\b[\w\s']*\bdispatch/i;
+// Replace each accepted clause with an inverted rule; the result must be rejected.
+const rejectsSwap = (text, accepts, inverted) => expect(accepts(sentences(text)
+  .map((clause) => (accepts(clause) ? inverted : clause)).join('. '))).toBe(false);
 
 test('independent delivery: a landed producer milestone is recorded and read back before consumer dispatch', () => {
   const concepts = [/producer/i, /milestone/i, landed, /reports?\b/i, /interface/i, /version/i, /revision/i,
-    /consumer/i, /accountable Driver/i, /(?:records?|updates?|writes?)\b/i, /ticket/i, readback,
-    /before\b[\w\s']*\bdispatch/i];
+    /consumer/i, /accountable Driver/i, /(?:records?|updates?|writes?)\b/i, /ticket/i, readbackBeforeDispatch];
   for (const rewording of [
     'When a producer milestone lands, its Driver reports the interface, version and revision, and the consumer\'s accountable Driver records them in its own ticket and reads it back before dispatching the consumer, so that the consumer starts from what landed.',
     'Once a producer milestone has landed, the producer reports its interface, version and revision, and the consumer\'s accountable Driver updates its ticket with them and reads that ticket back before it dispatches the consumer, so that the consumer builds on what landed.',
@@ -98,6 +103,8 @@ test('independent delivery: a landed producer milestone is recorded and read bac
     checkRule(loaded('tickets'), rule(concepts), rewording,
       [[/before/i, 'after'], [readback, 'leaves it unread']], concepts);
   }
+  rejectsSwap(loaded('tickets'), rule(concepts),
+    'When a producer milestone lands, its Driver reports the interface, version and revision, and the consumer\'s accountable Driver records them in its own ticket before dispatching the consumer and reads it back afterwards, so that the consumer starts from what landed.');
 });
 
 test('independent delivery: in a single-driver run one driver does both sides of the sync', () => {
