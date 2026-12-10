@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { checkRule, prohibits, requires } from './prose-contract.js';
+import { checkRule, denied, prohibits, requires, ruleText as textOf, sentences } from './prose-contract.js';
 
 // Declared instruction checks only (R-CUT-5, R-GAP-1); not live dispatch proof.
 // Each rule is checked for removal, inversion and two independent rewordings.
@@ -10,6 +10,8 @@ const read = (path) => readFileSync(`${root}/${path}`, 'utf8').replace(/\s+/g, '
 const roster = () => read('skills/axstack/references/role-roster.md');
 const readers = () => roster().split('## Research and Scout readers')[1] ?? '';
 const research = () => read('skills/axstack-research/SKILL.md');
+const workflows = () => read('docs/workflows.md');
+const installation = () => read('docs/installation.md');
 const scout = () => read('skills/axstack-scout/SKILL.md');
 const preset = (name) => JSON.parse(readFileSync(`${root}/profiles/presets/${name}.json`, 'utf8')).roles;
 // Required labels hold words the denial guard reads as negation.
@@ -63,14 +65,24 @@ test('bound second seat: mixed crosses families and codex-only records the same 
   expect(preset('codex-only').find(({ id }) => id === 'axstack-explore-codebase-luna')).toMatchObject({ provider: 'codex', modelClass: 'luna' });
 });
 
-test('a mixed Neon seat is a third reader and never a default', () => {
-  const prohibition = /\b(?:never|not) by default\b/i;
-  const concepts = [/Neon/i, /third (?:reader|seat)/i, /same (?:condition|trigger)/i];
-  check(readers(), (text) => prohibits(text, prohibition, ...concepts), [
-    'A mixed Neon seat joins as a third reader on the same condition, never by default.',
-    'In mixed the class Neon seat is the third seat on the same trigger and not by default.',
-  ], [[prohibition, 'by default']], concepts);
-});
+// The driver may add a Neon third reader: permission, its trigger and the
+// by-default prohibition are required; a mandatory verb is rejected.
+const permission = /\b(?:may|can|is (?:allowed|permitted) to) (?:also )?(?:add|dispatch)\b/i;
+const byDefault = /\b(?:never|not) by default\b/i;
+const neonThird = (text) => sentences(text).map(textOf).some((clause) =>
+  /\bNeon\b/i.test(clause) && /third (?:reader|seat)/i.test(clause) && /same (?:condition|trigger)/i.test(clause)
+  && permission.test(clause) && byDefault.test(clause) && !/\b(?:must|shall|always)\b/i.test(clause)
+  && !denied.test(clause.replace(permission, '').replace(byDefault, '')));
+for (const [where, source] of [['roster', readers], ['workflow docs', workflows]]) {
+  test(`${where}: the driver may add a Neon third reader on the same trigger and never by default`, () => {
+    check(source(), neonThird, [
+      'In mixed the driver may add the class Neon seat as a third reader on the same condition, never by default.',
+      'Where mixed binds a Neon seat the driver is allowed to add it as a third seat on the same trigger and not by default.',
+    ], [[permission, 'must add'], [byDefault, 'by default'], [/same (?:condition|trigger)/i, 'any trigger']],
+    [/\bNeon\b/i, /third (?:reader|seat)/i, /same (?:condition|trigger)/i]);
+    expect(neonThird('In mixed the driver adds the Neon seat as a third reader on the same condition, never by default.')).toBe(false);
+  });
+}
 
 test('no second seat: the driver re-checks and labels an unconfirmed claim unverified', () => {
   const concepts = [/unbound|without a bound second seat/i, /claude-only/i, /\bweb\b/i, /codex-only/i, /requirements/i,
@@ -103,10 +115,11 @@ for (const path of shared) {
       'Research and Scout seats use their own reader rule instead, because they are added by claim.'],
     [[/\binstead\b/i, 'as well as the floors']]);
   rule(`corroborating teams keep their seats: ${path}`, () => read(path),
-    [/arena judges/i, /peer first.pass/i, /audit pairs/i, /\b(?:preserve|retain|remain required)\b/i],
-    ['Preserve arena judges, peer first-pass reviewers and audit pairs, because independent corroboration is their purpose.',
-      'Arena judges, peer first-pass reviewers and audit pairs remain required, because corroboration is their purpose.'],
-    [[/\b(?:preserve|retain|remain required)\b/i, 'drop']]);
+    [/arena judges/i, /peer first.pass/i, /audit pairs/i, /\b(?:preserve|retain|remain required)\b/i,
+      /independen(?:ce|t)/i, /absence rules/i],
+    ['Preserve arena judges, peer first-pass reviewers and audit pairs with their independence and absence rules, because independent corroboration is their purpose.',
+      'Arena judges, peer first-pass reviewers and audit pairs remain required under their independent corroboration and absence rules, because corroboration is their purpose.'],
+    [[/\b(?:preserve|retain|remain required)\b/i, 'drop'], [/absence rules/i, 'substitution rules']]);
 }
 
 rule('Sol seats run independently of their base seat', roster,
@@ -187,3 +200,50 @@ test('research and Scout readers carry no restored fixed pair or floor', () => {
     'Research and Scout seats use their own reader rule instead, because they are added by claim.',
   ]) expect(restoresPair(`${scout()} ${paraphrase}`), paraphrase).toBe(false);
 });
+
+rule('a second or third reader gets the same brief without cross-reading', readers,
+  [/second (?:or third )?reader|added reader/i, /same (?:bounded )?brief/i, /without cross-reading/i],
+  ['A second or third reader gets the same bounded brief without cross-reading, so that one reading cannot anchor another.',
+    'Every added reader works from the same brief without cross-reading, so that no reading anchors another.'],
+  [[/same (?:bounded )?brief/i, 'a different brief'], [/without cross-reading/i, 'after cross-reading']]);
+
+rule('Scout seats for one facet share one brief without cross-reading', scout,
+  [/seats/i, /(?:one|each|a) facet/i, /same (?:bounded )?brief/i, /without cross-reading/i],
+  ['Give seats for one facet the same brief without cross-reading.',
+    'Seats of each facet share the same bounded brief and work without cross-reading.'],
+  [[/same (?:bounded )?brief/i, 'different briefs'], [/without cross-reading/i, 'after cross-reading']]);
+
+test('research branches have one owner and no cross-reading', () => {
+  const prohibition = /\b(?:allow no|no|never|without) cross-reading\b/i;
+  const concepts = [/each branch/i, /one owner/i];
+  check(research(), (text) => prohibits(text, prohibition, ...concepts), [
+    'Give each branch one owner and allow no cross-reading.',
+    'Each branch has one owner and works without cross-reading.',
+  ], [[prohibition, 'allow cross-reading']], concepts);
+});
+
+rule('Scout records a definitive Neon absence and carries the other evidence forward', scout,
+  [/Neon seat/i, /unavailable/i, /absent/i, /carry|keep/i, /other seats'? evidence/i],
+  ["Record a definitively unavailable Neon seat absent with its facet and carry the other seats' evidence forward, so that the evidence that arrived still counts.",
+    "Mark an unavailable Neon seat absent with facet and binding and keep the other seats evidence, so that arrived evidence counts."],
+  [[/carry|keep/i, 'discard']]);
+
+rule('workflow docs: a second reader only for a doubtful answer-changing claim', workflows,
+  [/second reader|second seat/i, /\b(?:adds?|joins?)\b/i, /\bonly (?:when|if)\b/i,
+    /(?:change the answer|answer-changing)(?:(?!\bor\b)[^.])*\b(?:thin|weak)\b/i, /contested|disputed/i,
+    /(?:thin|weak)[^.]*\bor\b[^.]*(?:not-found|absence)/i],
+  ["The driver adds a second reader only when an answer-changing claim's evidence is thin, contested or a not-found, because a second reading pays off on a doubtful claim.",
+    'A second seat joins only if an answer-changing claim rests on weak or disputed evidence or a not-found, because extra reading pays off on an uncertain claim.'],
+  [[/\bonly (?:when|if)\b/i, 'always'], [/\bor\b/i, 'and']], unmask);
+
+rule('workflow docs: unbound second seat means a driver re-check', workflows,
+  [/no second seat is bound|unbound|without a bound second seat/i, /re-?runs?|repeats?/i, /decisive/i, /unverified/i],
+  ['Where no second seat is bound, the driver re-runs the decisive check itself and labels an unconfirmed claim unverified, because an unchecked claim must stay visible.',
+    'Without a bound second seat the driver repeats the decisive check and marks what it cannot confirm unverified, because an unchecked claim must stay visible.'],
+  [[/re-?runs?|repeats?/i, 'trusts'], [/unverified/i, 'verified']], (text) => text.replace(/no second seat is bound/gi, 'unbound'));
+
+rule('installation: codex-only adds Luna as a conditional same-family second seat', installation,
+  [/codex-only/i, /`axstack-explore-codebase-luna`/, /same-family second seat/i, /same condition|only for/i],
+  ['`codex-only` starts each facet with `axstack-explore-codebase` (Sol high) and adds `axstack-explore-codebase-luna` (Luna xhigh) as a same-family second seat on the same condition.',
+    'In `codex-only` the driver adds `axstack-explore-codebase-luna` as a same-family second seat only for a doubtful claim.'],
+  [[/same condition|only for/i, 'every facet']]);
