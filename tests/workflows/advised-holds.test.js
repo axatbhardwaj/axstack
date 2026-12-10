@@ -41,8 +41,13 @@ reasoned('a pick made without advice shows driver pick',
   [/\bunchecked\b/i],
   'When the driver picks without asking advisers, its Recommended status reads driver pick, so that the user knows the pick is unchecked.',
   [[/\bwithout asking\b/i, 'after asking']]);
-test('the Recommended status lists driver pick', () => {
-  expect(advised()).toMatch(/Recommended: <option n> \(<driver pick \| advisers agree \|/);
+// Read the template's status alternatives, so their order and wording stay free.
+test('the card template offers driver pick as a Recommended status', () => {
+  const template = read('skills/axstack/references/advised-holds.md').split('\n')
+    .find((line) => line.startsWith('Recommended:')) ?? '';
+  const statuses = template.slice(template.indexOf('(') + 1, template.lastIndexOf(')'))
+    .replace(/^<|>$/g, '').split(/\s*\|\s*/);
+  expect(statuses).toContain('driver pick');
 });
 reasoned('asked advice updates the card when it arrives',
   [/\badvice arrives\b/i, /\bupdate\b.*\bcard\b/i, /\bRecommended\b/],
