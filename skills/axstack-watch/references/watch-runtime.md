@@ -92,8 +92,11 @@ On native fallback, a missing schedule capability holds activation. Delegated ro
 T3 supplies chat-run watch wakes through native events and schedules on the fallback path.
 Drivers never poll delegated tasks between wakes.
 
-At the start of each driver wake, follow [Provider bindings](../../axstack/references/t3-runtime.md#preflight-and-binding)
-for provider binding.
+At the start of each driver wake, reuse the recorded provider binding from
+[Provider bindings](../../axstack/references/t3-runtime.md#preflight-and-binding)
+without a version check, because that check runs at run start and on resume.
+On resume, follow [Provider bindings](../../axstack/references/t3-runtime.md#preflight-and-binding)
+in full, because a resumed driver may hold older guidance.
 On native PR wakes, reconcile the event plus a current-state read instead of running `pr-digest.js`.
 Treat workflow timer wakes as schedule wakes for the digest.
 On 5-minute schedule wakes before the recorded GraphQL reset time, skip
