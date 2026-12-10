@@ -77,23 +77,35 @@ for (const [name, concepts, rewording] of [
 }
 
 // Producer milestone sync: the consumer ticket records what landed and is read
-// back before dispatch; each rule carries its reason after the rule.
+// back before dispatch; each rule carries its reason after the rule. Concepts
+// are single terms, so each rule is checked against several independent rewordings.
 const withReason = (concepts, why) => (text) => sentences(text).some((clause) =>
   requires(clause, ...concepts) && reasonOf(clause).some((reason) => why.test(reason)));
+const landed = /land(?:s|ed)\b/i;
+const readback = /read(?:s|ing)?\b[\w\s']*\bback\b|readback/i;
 
 test('independent delivery: a landed producer milestone is recorded and read back before consumer dispatch', () => {
-  const concepts = [/producer milestone lands/i, /reports/i, /interface/i, /version/i, /revision/i,
-    /consumer's accountable Driver/i, /records/i, /own ticket/i, /reads? it back/i,
-    /before dispatching the consumer/i];
-  checkRule(loaded('tickets'), withReason(concepts, /what landed/i),
+  const concepts = [/producer/i, /milestone/i, landed, /reports?\b/i, /interface/i, /version/i, /revision/i,
+    /consumer/i, /accountable Driver/i, /(?:records?|updates?|writes?)\b/i, /ticket/i, readback,
+    /before\b[\w\s']*\bdispatch/i];
+  for (const rewording of [
     'When a producer milestone lands, its Driver reports the interface, version and revision, and the consumer\'s accountable Driver records them in its own ticket and reads it back before dispatching the consumer, so that the consumer starts from what landed.',
-    [[/before dispatching/i, 'after dispatching'], [/reads? it back/i, 'skips reading the ticket']],
-    concepts);
+    'Once a producer milestone has landed, the producer reports its interface, version and revision, and the consumer\'s accountable Driver updates its ticket with them and reads that ticket back before it dispatches the consumer, so that the consumer builds on what landed.',
+    'After the producer reports the interface, version and revision its milestone landed, the accountable Driver of each consumer writes them into its ticket and does a readback before any dispatch of that consumer, so that work begins from what actually landed.',
+  ]) {
+    checkRule(loaded('tickets'), withReason(concepts, landed), rewording,
+      [[/before/i, 'after'], [readback, 'leaves it unread']], concepts);
+  }
 });
 
 test('independent delivery: in a single-driver run one driver does both sides of the sync', () => {
-  const concepts = [/single-driver run/i, /does both/i];
-  checkRule(loaded('tickets'), withReason(concepts, /owns both/i),
+  const concepts = [/single[- ]driver/i, /both\b/i];
+  for (const rewording of [
     'In a single-driver run that driver does both, because it owns both tickets.',
-    [[/does both/i, 'does neither']], concepts);
+    'When a run has a single driver, that driver performs both steps, because it holds both tickets.',
+    'A single-driver run gives both duties to its one driver, so that one owner keeps both tickets.',
+  ]) {
+    checkRule(loaded('tickets'), withReason(concepts, /tickets?/i), rewording,
+      [[/both\b(?! tickets)/i, 'neither']], concepts);
+  }
 });
