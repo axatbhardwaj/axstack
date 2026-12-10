@@ -32,7 +32,7 @@ function rule(name, path, concepts, wording, inversions, ban) {
 rule('every authored PR review returns a Scope verdict at the same head and base', diligence,
   [/(?:every|each) authored PR review/i, /(?:returns?|records?|reports?) Scope: PASS\|FINDINGS\|UNKNOWN/i, /receipt/i, /same head and base/i],
   'Every authored PR review returns Scope: PASS|FINDINGS|UNKNOWN in its receipt at the same head and base as its verdict, because the reviewer already holds the diff and the intent.',
-  [[/same head and base/i, 'previous head'], [/every authored PR review/i, 'an eligible small authored PR review']]);
+  [[/same head and base/i, 'previous head'], [/(?:every|each) authored PR review/i, 'an eligible small authored PR review']]);
 
 rule('the Scope verdict performs every PR diligence check', diligence,
   [/Scope verdict performs every PR check/i, /each changed line/i, /accepted intent and exclusions/i,
