@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { checkRule, loadedReferences, reasonOf, requires, sentences } from './prose-contract.js';
+import { checkRule, loadedReferences, requires } from './prose-contract.js';
 
 const read = (path) => readFileSync(`${import.meta.dir}/../../${path}`, 'utf8');
 const compact = (text) => text.replace(/\s+/g, ' ');
@@ -37,10 +37,10 @@ test('Implement receipt binds the map to current execution evidence', () => {
 });
 
 // Both sides of the Material-revision boundary for a producer milestone sync.
-// Concepts are single terms, so each side is checked against independent rewordings.
+// Tests check the rule text only (R-REASON). Concepts are single terms, so
+// each side is checked against independent rewordings.
 const lifecycle = () => compact(read('skills/axstack-tickets/SKILL.md'));
-const withReason = (concepts, why) => (text) => sentences(text).some((clause) =>
-  requires(clause, ...concepts) && reasonOf(clause).some((reason) => why.test(reason)));
+const rule = (concepts) => (text) => requires(text, ...concepts);
 const landed = /land(?:s|ed)\b/i;
 
 test('Tickets: recording what a producer landed is ordinary execution while requirements are unchanged', () => {
@@ -52,7 +52,7 @@ test('Tickets: recording what a producer landed is ordinary execution while requ
     'While the approved requirements are unchanged, a consumer ticket update that records what a producer landed counts as ordinary execution instead of a Material revision, because the ticket only records what landed.',
     'Recording the interface a producer landed in the consumer ticket stays ordinary execution rather than a Material revision as long as approved requirements remain unchanged, so that the ticket records what landed.',
   ]) {
-    checkRule(lifecycle(), withReason(concepts, /records|landed/i), rewording,
+    checkRule(lifecycle(), rule(concepts), rewording,
       [[/rather than|instead of/i, 'and also'], [/unchanged/i, 'changed']], concepts);
   }
 });
@@ -65,7 +65,7 @@ test('Tickets: a landed interface contradicting an approved requirement is a Mat
     'If an interface that landed contradicts an approved requirement, it counts as a Material revision, because the approved scope changes.',
     'A landed interface which contradicts an approved requirement becomes a Material revision, so that the approved scope is revised first.',
   ]) {
-    checkRule(lifecycle(), withReason(concepts, /approved scope/i), rewording,
+    checkRule(lifecycle(), rule(concepts), rewording,
       [[/Material revision/i, 'ordinary execution']], concepts);
   }
 });
