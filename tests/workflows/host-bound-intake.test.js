@@ -1,6 +1,7 @@
 import { test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { checkRule, prohibits, reasonOf, requires, sentences } from './prose-contract.js';
+import { exactIntakeCases } from './intake-gate.js';
+import { checkRule, prohibits, requires, ruleText, sentences } from './prose-contract.js';
 
 const intakeBoundary = () => readFileSync(
   `${import.meta.dir}/../../skills/axstack/references/fleet-dispatch.md`, 'utf8',
@@ -31,11 +32,12 @@ test('a host-bound task whose plan stays local holds and names the needed host',
 });
 
 test('fleet intake stays local and reads the fleet references only in three cases', () => {
-  const rule = [/at intake/i, /stays on this host/i, /reads this file/i, /fleet-route-schema\.md/i, /only when/i,
-    /named another host/i, /intakeRouting: true/, /only another fleet host has/i];
-  const why = [/no other case/i, /move the task/i];
-  checkRule(intakeBoundary(), (text) => sentences(text).some((clause) => requires(clause, ...rule)
-    && reasonOf(clause).some((reason) => why.every((concept) => concept.test(reason)))),
+  // Rule text only (R-REASON): any load verb, the exact three cases and two rewordings.
+  const verb = /\b(?:reads?|loads?|consults?|follows?)\b/i;
+  const rule = [/at intake/i, /stays on this host/i, verb, /this file/i, /fleet-route-schema\.md/i, /\bonly (?:when|if)\b/i];
+  const accepts = (text) => sentences(text).some((clause) => requires(clause, ...rule) && exactIntakeCases(ruleText(clause)));
+  for (const rewording of [
     'At intake the driver stays on this host and reads this file and fleet-route-schema.md only when intakeRouting: true is set, the user named another host or the task needs a resource only another fleet host has, because no other case can move the task.',
-    [[/only when/i, 'even when'], [/stays on this host/i, 'leaves this host']], [...rule, ...why]);
+    'At intake the driver stays on this host and consults this file and fleet-route-schema.md only if the task needs a device only another fleet host has, the user named another host or intakeRouting: true is set, so that local tasks skip both files.',
+  ]) checkRule(intakeBoundary(), accepts, rewording, [[/\bonly (?:when|if)\b/i, 'unless'], [/stays on this host/i, 'leaves this host']], rule);
 });
