@@ -9,12 +9,19 @@ const astra = { instanceId: 'codex', model: 'gpt-6.3-astra', options: [{ id: 're
 const pools = (accounts, neonRemaining = null) => pacePools([...accounts,
   ...(neonRemaining === null ? [] : [normalizeAntigravity(agy({ neonWeekly: neonRemaining }), NOW)])], { now: NOW });
 
-test('live io with only Antigravity 3p buckets keeps the saved Neon high default', () => {
+test('live io with only Antigravity 3p buckets: an unknown Neon incumbent yields to Astra 32 points ahead', () => {
   const s = settings();
   const before = JSON.stringify(s);
   const r = decideDefault(s, pools(liveIo()), catalogs());
-  expect(r).toMatchObject({ action: 'unchanged', selection: neon, projectOverrides: ['project'] });
+  expect(r).toMatchObject({ action: 'update', lab: 'openai', selection: astra, projectOverrides: ['project'] });
   expect(JSON.stringify(s)).toBe(before);
+});
+
+test('an unknown Neon incumbent stays while Astra leads by under 10 points', () => {
+  const codex = [account('x1', 'codex', [weekly(41)]), account('x2', 'codex', [weekly(41)])];
+  expect(decideDefault(settings(), pools(codex), catalogs())).toMatchObject({ action: 'unchanged', selection: neon });
+  const ahead = [account('x1', 'codex', [weekly(40)])];
+  expect(decideDefault(settings(), pools(ahead), catalogs())).toMatchObject({ action: 'update', selection: astra });
 });
 
 test('Neon on pace keeps the default; Neon 10+ points behind Astra moves it to Astra high', () => {
