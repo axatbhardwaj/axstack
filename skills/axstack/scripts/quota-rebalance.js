@@ -1,22 +1,17 @@
 // Plan only. The caller owns t3_thread_configure and decides when to record a batch.
-import { isGoogleId, LAB_OF } from './quota-pace.js';
-import { BLOCKED, pick } from './quota-pick.js';
-
-const busy = ['running', 'starting', 'preparing', 'queued'];
+import { LABS } from './quota-pace.js';
+import { BLOCKED, pick, rebalanceLab } from './quota-pick.js';
 
 function skipReason(t) {
-  if (t.settled || t.archived || t.parentThreadId != null) return 'inactive-or-subagent';
-  if (t.activeRunId != null || busy.includes(t.status)) return 'busy';
-  if (t.pinnedModel === true || t.model === 'gpt-6.2-sol') return 'pinned';
-  return null;
-}
-
-function currentLab({ providerInstanceId, model }, settings) {
-  const driver = settings?.providerInstances?.[providerInstanceId]?.driver ?? providerInstanceId;
-  if (Object.hasOwn(LAB_OF, driver)) return LAB_OF[driver];
-  if (/^claude-/i.test(model)) return 'claude';
-  if (/^gpt-/i.test(model)) return 'openai';
-  if (isGoogleId(model)) return 'google';
+  if (t.settled !== false || t.archived !== false || t.snoozed !== false
+    || t.parentThreadId !== null || t.relationshipToParent !== null
+    || t.threadId.startsWith('thread:delegated-task:')) return 'inactive-or-subagent';
+  if (!['idle', 'completed'].includes(t.status) || t.activeRunId !== null || t.blockedOnThreadWait !== false
+    || t.pendingRequestCount !== 0 || !Array.isArray(t.pendingBackgroundTasks) || t.pendingBackgroundTasks.length) return 'busy';
+  if (t.pinned !== false || t.pinnedModel === true || t.model === 'gpt-6.2-sol') return 'pinned';
+  // Ordinary manual chats also use Driver: titles. Only a caller can establish ownership.
+  if (!['axstack-driver', 'axstack-owner'].includes(t.role)
+    || /^\s*(?:Worker|Reviewer|Researcher|Subagent|Needs you):/i.test(t.title)) return 'unrelated';
   return null;
 }
 
@@ -24,27 +19,31 @@ export function planRebalance({ threads, pools, settings, catalogs, now, lastSwi
   cooldownMs = 180 * 60_000, threshold = 20 }) {
   const switches = [];
   const skipped = [];
+  // Check the whole batch before planning: a later row may contradict the first.
+  const counts = new Map();
+  for (const { threadId } of threads) counts.set(threadId, (counts.get(threadId) ?? 0) + 1);
   for (const t of threads) {
-    const { threadId, environmentId, title, model } = t;
+    const { threadId, environmentId, title, model, role, providerInstanceId } = t;
     const skip = (reason) => skipped.push({ threadId, environmentId, title, reason });
-    const reason = skipReason(t);
+    const reason = counts.get(threadId) > 1 ? 'duplicate-thread' : skipReason(t);
     if (reason) { skip(reason); continue; }
-    const role = t.role === 'axstack-driver' || /^Driver:/i.test(title) ? 'axstack-driver' : 'axstack-owner';
-    const current = currentLab(t, settings);
+    const driver = settings ? settings.providerInstances?.[providerInstanceId]?.driver : providerInstanceId;
+    const current = rebalanceLab(driver, model);
+    if (!current) { skip('unknown-current-lab'); continue; }
+    if (LABS.every((lab) => pools[lab]?.state === 'unknown')) { skip('all-pools-unknown'); continue; }
     const pool = pools[current];
     const emergency = BLOCKED.has(pool?.state);
-    // No incumbent here: the rebalance threshold replaces the saved default's 10-point hysteresis.
-    const choice = pick({ role, pools, settings, catalogs, rebalance: emergency ? 'emergency' : 'normal' });
-    if (choice.action === 'held' && choice.excluded.some((x) => x.reason === 'pool unknown')) {
-      skip('all-pools-unknown');
+    if (!emergency && (!['ok', 'behind'].includes(pool?.state) || !Number.isFinite(pool.headroom))) {
+      skip('unknown-current-pool');
       continue;
     }
-    if (!current) { skip('unknown-current-lab'); continue; }
     if (!emergency && now - Date.parse(lastSwitched[threadId]) < cooldownMs) { skip('cooldown'); continue; }
+    // No incumbent here: the rebalance threshold replaces the saved default's 10-point hysteresis.
+    const choice = pick({ role, pools, settings, catalogs, rebalance: emergency ? 'emergency' : 'normal' });
     if (!('lab' in choice)) { skip('no-eligible-target'); continue; }
     const { lab, target, modelSelection } = choice;
     if (lab === current) { skip('same-lab'); continue; }
-    if (!emergency && !(pools[lab].headroom >= (pool?.headroom ?? 0) + threshold)) {
+    if (!emergency && pools[lab].headroom < pool.headroom + threshold) {
       skip('insufficient-headroom');
       continue;
     }
