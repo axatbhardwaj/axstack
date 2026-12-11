@@ -302,7 +302,7 @@ PR watch, schedule and checklist update of the turn. Its `runId` is your live
 waiting turn. A Coordinator writes it with `envelope.js wait-apply`. A rotation
 successor rebinds the header on adoption: a Coordinator through `wait-apply` and
 a stream Driver by rewriting `Driver: <self> (sole writer)`.
-Run `wait-record.js read --thread <self> --run <activeRunId>` as the final command of the waiting turn, so that its native activity receipt proves owner-run provenance.
+Run `wait-record.js read --thread <self> --run <activeRunId>` as the final command or tool call of the waiting turn, so that its native activity receipt proves owner-run provenance.
 Its form is `cd / && bun --no-env-file <installed-axstack>/scripts/wait-record.js read --thread <self> --run <activeRunId>` (plus `--workspace <abs-path>` in Git).
 Confirm exit 0 and that `path`, `recordType`, `conditionId`, `runId` and `sha256` match what you wrote.
 If `activeRunId` is unreadable or the self-check fails, fix it and re-check once or state the hold in the plain line; that wait stays report-only.
@@ -331,7 +331,8 @@ human-approval, explicit-pause, failed-interrupted, completed-cleanup or unknown
 Record the exact PR/check/dependency or decision, including downstream human
 holds. Diagnosis is the evidenced cause or literal `none` for a specific
 unexplained blocker. Missing diagnosis is incomplete, not equivalent to `none`.
-Wake IDs identify actual registrations, not promised support.
+Wake IDs identify actual registrations, not promised support. Record every
+watch/schedule's exact ID, scope, owner and lifetime when created.
 
 The recovery key is (owner host, owner threadId, conditionId). Rewriting the
 same conditionId never resets delivery deduplication. Keep that ID through
