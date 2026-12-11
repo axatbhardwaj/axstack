@@ -786,3 +786,37 @@ test('r4 F4: a canonical PR URL needs a multi-label DNS host with no empty or hy
     }
   }
 });
+
+// ---- review r5: CRLF fence lines and IPv4 hosts ---------------------------------------------------
+test('r5 F2: CRLF fence openers and closers behave like LF ones at read, wait-apply and the Bun oracle', () => {
+  const crlf = (text) => text.replaceAll('\n', '\r\n');
+  const live = `Driver: ${T}\n\n## Wait\n\n${fence(waiting())}`;
+  for (const src of [`# Run\n\nStatus: Active\n\n~~~text\nexample\n~~~ \t\r\n${live}`, crlf(`# Run\n\nStatus: Active\n\n~~~text\nexample\n~~~ \t\n${live}`)]) {
+    const r = readFile(src);
+    expect(r.code, `${JSON.stringify(src.slice(0, 60))} ${r.raw}`).toBe(0);
+    liveOracle(src);
+  }
+  for (const notes of ['\n## Notes\n\n~~~text\nexample\n~~~ \t\r\nmore\n', `\n${crlf('## Notes\n\n~~~text\nexample\n~~~ \t\nmore\n')}`]) {
+    // The blank separator after the ledger meta stays LF: the stream ledger parser is LF-only.
+    const s = coordWith((text) => `${text}${notes}`);
+    const r = env('wait-apply', ...s.rt, '--expected-sha256', digest(s.pm), '--actor-thread-id', T, '--wait-json', W());
+    expect(r.code, JSON.stringify(r.out)).toBe(0);
+    expect(readFileSync(s.pm, 'utf8')).toContain(notes.trimEnd());
+    expect(read(['read', '--thread', T, '--run', RUN, '--state-dir', s.stateDir]).code).toBe(0);
+  }
+});
+
+test('r5 F4: an IPv4 literal is not a canonical PR host', () => {
+  for (const [id, want] of [['https://192.0.2.10/o/r/pull/42', 2], ['https://127.0.0.1/o/r/pull/42', 2],
+    ['https://forge.example/o/r/pull/42', 0], ['https://123.example/o/r/pull/42', 0]]) {
+    const over = wakeOf(id, 'PR watch');
+    for (const record of [waiting(over), { ...closing({ wake: over.wake }), runId: RUN }]) {
+      const label = `${record.recordType} ${id}`;
+      expect(validateWaitRecord(record).includes('wake'), label).toBe(want === 2);
+      const r = readFile(progress({ wait: record }));
+      expect([r.code, stateOf(r, 'schema')], label).toEqual([want, want ? 'fail' : 'pass']);
+      const s = coordStore();
+      expect(env('wait-apply', ...s.rt, '--init', '--actor-thread-id', T, '--wait-json', JSON.stringify(record)).code, label).toBe(want);
+    }
+  }
+});
