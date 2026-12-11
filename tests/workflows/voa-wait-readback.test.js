@@ -1,8 +1,10 @@
-import { expect, test } from 'bun:test';
+import { afterAll, expect, test } from 'bun:test';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { evaluate } from '../../skills/voa/scripts/evaluate.js';
 import { nativeState } from '../../skills/voa/scripts/observations.js';
 import { extractActivityReceipt } from '../../skills/voa/scripts/records.js';
-import { readback } from '../../skills/voa/scripts/voa.js';
+import { boundedRun, readback } from '../../skills/voa/scripts/voa.js';
 import {
   at, closingRecord, commandItem, editWait, envelope, fixture, helpers, owner, prUrl, register, revalidation,
   runId, selfCheckCommand, thread, waitRecord,
@@ -257,76 +259,222 @@ test('wakeNative and legacyWaitBlock are non-gating signals outside the terms', 
   expect(recovery(legacy).continuations).toEqual([]); // v1 chat blocks never register
 });
 
-// ---- VOA-4: recovery-only readback ----------------------------------------------------------
-const sshPlan = (host = 'iosatellite', environmentId = 'env-iosatellite') => ({
-  schemaVersion: 1, host, environmentId, allowedHelperPaths: helpers, timeoutMs: 10000, maxStdoutBytes: 65536,
-  argv: ['ssh', '-T', ...['BatchMode=yes', 'StrictHostKeyChecking=yes', 'IdentitiesOnly=yes', 'ConnectTimeout=5',
-    'ConnectionAttempts=1', 'ServerAliveInterval=2', 'ServerAliveCountMax=2', 'ControlMaster=no', 'ControlPath=none',
-    'ClearAllForwardings=yes', 'PermitLocalCommand=no', 'RemoteCommand=none', 'SendEnv=-*'].flatMap((o) => ['-o', o]),
-  '--', 'xzat@iosatellite', `cd / && /usr/bin/env -i PATH=/usr/bin:/bin '/usr/bin/bun' --no-env-file '${helpers[0]}' read --state-dir '/home/xzat/.local/state/axstack' --thread 'driver' --run '${runId}'`],
-  terms: [] });
-const remoteOwner = { host: 'iosatellite', environmentId: 'env-iosatellite', threadId: 'driver', threadLink: 't3-thread://v2/env-iosatellite/driver' };
-function spawner(stdout = JSON.stringify({ ...envelope({ ...waitRecord(), owner: remoteOwner }) }), exitCode = 0) {
+// ---- review r1: independent send-check, guard order, receipt binding, honest signals --------
+test('F2: send-check needs every fresh guard, fresh dedupe history and authority unexpired at the second read', () => {
+  const ok = fixture(); thread(ok).revalidation = revalidation(ok); one(ok, 'send-check');
+  const guardKeys = Object.keys(revalidation(fixture()).rawGuards);
+  const mutations = [
+    (r) => { r.rawGuards = {}; },
+    ...guardKeys.map((key) => (r) => { delete r.rawGuards[key]; }),
+    (r) => { delete r.deliveryHistory; },
+    (r) => { r.deliveryHistory = { known: false, entries: [] }; },
+    (r) => { r.deliveryHistory.entries.push({ key: ['axat-vps', 'driver', 'upstream-1'], outcome: 'accepted', id: 'native:d-1', evidence: 'native:r-1' }); },
+  ];
+  for (const mutate of mutations) {
+    const data = fixture(); const second = revalidation(data); mutate(second);
+    thread(data).revalidation = second; none(data, 'send-check');
+  }
+  const expired = fixture(); // recovery authority lapses between the reads
+  expired.recovery.expiresAt = '2026-10-30T12:01:30Z';
+  one(expired); thread(expired).revalidation = revalidation(expired); none(expired, 'send-check');
+  const schedule = fixture(); // the authorized schedule binding lapses between the reads
+  schedule.recovery.trigger.source = 'authorized-schedule';
+  schedule.recovery.schedule = { id: 'recovery-schedule', owner: schedule.recovery.owner, scope: 'accepted-run',
+    expiresAt: '2026-10-30T12:01:30Z', bindingVerified: true, evidence: 'native:schedule' };
+  one(schedule); thread(schedule).revalidation = revalidation(schedule); none(schedule, 'send-check');
+});
+
+test('F3: native human, pause and activity guards outrank a closing record', () => {
+  const classOf = (change) => {
+    const input = fixture(); register(thread(input), closingRecord()); change(thread(input));
+    return evaluate(input).owners[0].classification;
+  };
+  expect(classOf(() => {})).toBe('completed-cleanup');
+  expect(classOf((row) => { row.pendingRequests = 1; })).toBe('human-approval');
+  expect(classOf((row) => { row.snoozed = true; })).toBe('explicit-pause');
+  expect(classOf((row) => { row.paused = true; })).toBe('explicit-pause');
+  expect(classOf((row) => { row.pendingBackgroundTasks = [{ taskId: 'child' }]; })).toBe('active-worker');
+  expect(classOf((row) => { row.blockedOnThreadWait = true; })).toBe('active-worker');
+  expect(classOf((row) => { row.completed = true; row.pendingRequests = 1; })).toBe('completed-cleanup');
+});
+
+test('F4: the assistant suffix and nested receipt host bind to the owner', () => {
+  const foreign = fixture();
+  thread(foreign).activity.find((entry) => entry.type === 'assistant_message').sourceThreadId = 'other';
+  none(foreign);
+  const host = fixture();
+  selfCheck(host, (entry) => ({ ...entry, text: entry.text.replace('"host":"axat-vps"', '"host":"iobox"') }));
+  none(host);
+});
+
+test('F8: unknown native wake facts stay unknown; legacy blocks bind to the owner', () => {
+  const signal = (input) => evaluate(input, 'recovery').owners[0].signals;
+  const watch = fixture(); delete thread(watch).prWatches[0].watching;
+  expect(signal(watch).wakeNative).toBe('unknown');
+  const sched = (rows) => {
+    const data = fixture();
+    editWait(data, (record) => { record.wake = { mechanism: 'native-event', id: 'schedule-1', scope: 'hourly check' }; });
+    thread(data).schedules = rows; return signal(data).wakeNative;
+  };
+  const row = { scheduledTaskId: 'schedule-1', boundThreadId: owner.threadId, enabled: true, nextRunAt: at };
+  expect(sched([{ ...row, enabled: undefined }])).toBe('unknown');
+  expect(sched([{ ...row, boundThreadId: null }])).toBe('unknown');
+  expect(sched([row, { ...row, enabled: false }])).toBe('unknown');
+  expect(sched([row])).toBe('pass');
+  expect(sched([{ ...row, enabled: false }])).toBe('fail');
+  const other = fixture();
+  thread(other).waitRecord = null;
+  thread(other).messages[0].author = { ...owner, threadId: 'someone-else' };
+  thread(other).messages[0].text = ['```json', JSON.stringify({ ...waitRecord(), schemaVersion: 1 }), '```'].join('\n');
+  expect(signal(other).legacyWaitBlock).toBe(false);
+});
+
+// ---- VOA-4: readback derived only from the private binding and the named owner ---------------
+const sibling = `${import.meta.dir}/../../skills/axstack/scripts/wait-record.js`;
+const remoteOwner = { host: 'iosatellite', environmentId: 'env-iosatellite', threadId: 'driver',
+  threadLink: 't3-thread://v2/env-iosatellite/driver' };
+const tmp = realpathSync(mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/voa-readback-`));
+chmodSync(tmp, 0o700);
+afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+function binding(entry = {}, mode = 0o600) {
+  const path = `${tmp}/binding-${Math.random().toString(36).slice(2)}.json`;
+  writeFileSync(path, JSON.stringify({ waitReadback: { iosatellite: { sshTarget: 'xzat@iosatellite',
+    environmentId: 'env-iosatellite', bunPath: '/usr/bin/bun', installedAxstackDir: '/srv/skills/axstack',
+    installedAxstackDirs: ['/srv/skills/axstack', '/srv/agents/axstack'], stateDir: '/srv/state/axstack', ...entry } } }));
+  chmodSync(path, mode);
+  return path;
+}
+// The plan the real producer prints for exactly this owner and run.
+function producerPlan(path, run = runId) {
+  const out = Bun.spawnSync([process.execPath, '--no-env-file', sibling, 'ssh-argv', '--host', 'iosatellite',
+    '--binding', path, '--thread', 'driver', '--run', run], { cwd: '/', stdout: 'pipe', stderr: 'pipe' });
+  expect(out.exitCode, out.stderr.toString()).toBe(0);
+  return JSON.parse(out.stdout.toString());
+}
+const remoteEnvelope = () => JSON.stringify(envelope({ ...waitRecord(), owner: remoteOwner, cleanupOwner: remoteOwner }));
+function runner(stdout = remoteEnvelope(), exitCode = 0) {
   const calls = [];
-  return { calls, spawn: (argv, options) => { calls.push({ argv, options }); return { exitCode, stdout: Buffer.from(stdout) }; } };
+  return { calls, run: async (argv, options) => { calls.push({ argv, options }); return { exitCode, stdout: Buffer.from(stdout) }; } };
 }
 const now = () => Date.parse('2026-10-30T12:00:30Z');
-const request = (extra = {}) => ({ mode: 'recovery', plan: sshPlan(), owner: remoteOwner, deadlineAt: '2026-10-30T12:10:00Z', ...extra });
+const remote = (extra = {}) => ({ mode: 'recovery', owner: { ...remoteOwner, latestRunId: runId },
+  deadlineAt: '2026-10-30T12:10:00Z', bindingPath: binding(), ...extra });
 
-test('recovery readback runs the ssh-argv plan directly with cwd / and a bounded timeout, then stamps it', () => {
+test('F1: remote readback runs exactly the producer plan from the private binding for the named owner and run', async () => {
   for (const mode of ['recovery', 'send-check']) {
-    const fake = spawner();
-    const result = readback(request({ mode }), { spawn: fake.spawn, now });
+    const fake = runner();
+    const input = remote({ mode });
+    const plan = producerPlan(input.bindingPath);
+    const result = await readback(input, { run: fake.run, now });
     expect(fake.calls).toHaveLength(1);
-    expect(fake.calls[0].argv).toEqual(sshPlan().argv);
-    expect(fake.calls[0].options).toMatchObject({ cwd: '/', timeout: 10000 });
-    expect(fake.calls[0].options).not.toHaveProperty('shell');
+    expect(fake.calls[0].argv).toEqual(plan.argv);
+    expect(fake.calls[0].options).toMatchObject({ timeoutMs: 10000, maxBytes: 65536 });
     expect(result.waitRecord).toMatchObject({ destinationHost: 'iosatellite', destinationEnvironmentId: 'env-iosatellite',
       readAt: '2026-10-30T12:00:30.000Z', host: 'iosatellite' });
+    const matching = runner(); // a saved plan identical to the producer's is accepted
+    expect((await readback({ ...input, plan }, { run: matching.run, now })).waitRecord).not.toBeNull();
   }
-  const tight = spawner();
-  readback(request({ deadlineAt: '2026-10-30T12:00:32Z' }), { spawn: tight.spawn, now });
-  expect(tight.calls[0].options.timeout).toBe(2000);
+  const tight = runner();
+  await readback(remote({ deadlineAt: '2026-10-30T12:00:32Z' }), { run: tight.run, now });
+  expect(tight.calls[0].options.timeoutMs).toBe(2000);
 });
 
-test('stale environment, exhausted budget, status mode or a tampered plan skip SSH entirely', () => {
-  for (const extra of [
-    { plan: sshPlan('iosatellite', 'env-stale') }, { owner: { ...remoteOwner, environmentId: 'env-new' } },
-    { deadlineAt: '2026-10-30T12:00:30Z' }, { deadlineAt: '2026-10-30T12:00:00Z' }, { mode: 'status' }, { mode: undefined },
-    { plan: { ...sshPlan(), argv: [...sshPlan().argv.slice(0, -1), `${sshPlan().argv.at(-1)}; rm -rf ~`] } },
-    { plan: { ...sshPlan(), argv: sshPlan().argv.filter((value) => value !== 'BatchMode=yes' && value !== '-o' || value === '-o') } },
-    { plan: { ...sshPlan(), allowedHelperPaths: ['/tmp/scripts/wait-record.js'] } },
-    { plan: { ...sshPlan(), timeoutMs: 600000 } },
-    { plan: { ...sshPlan(), argv: ['sh', '-c', 'id'] } },
-  ]) {
-    const fake = spawner();
-    const result = readback(request(extra), { spawn: fake.spawn, now });
+test('F1: altered destination, executable, helper, thread or run never reaches spawn', async () => {
+  const input = remote();
+  const plan = producerPlan(input.bindingPath);
+  const swap = (from, to) => ({ ...plan, argv: plan.argv.map((value) => value.replaceAll(from, to)) });
+  const tampered = [
+    { ...plan, argv: [...plan.argv.slice(0, -2), 'root@iobox', plan.argv.at(-1)] }, swap("'/usr/bin/bun'", "'/tmp/bun'"),
+    swap('/srv/skills/axstack/scripts', '/tmp/x/scripts'), swap("--thread 'driver'", "--thread 'victim'"),
+    swap(`--run '${runId}'`, "--run 'native:run-9'"), { ...plan, environmentId: 'env-other' },
+    { ...plan, allowedHelperPaths: ['/tmp/x/scripts/wait-record.js'] }, { ...plan, argv: ['sh', '-c', 'id'] },
+  ];
+  for (const bad of tampered) {
+    const fake = runner();
+    expect((await readback({ ...input, plan: bad }, { run: fake.run, now })).waitRecord).toBeNull();
     expect(fake.calls).toEqual([]);
-    expect(result.waitRecord).toBeNull();
   }
-  const local = spawner(JSON.stringify(envelope(waitRecord())));
-  const plan = { ...sshPlan('axat-vps', 'env-vps'), argv: ['bun', '--no-env-file', helpers[2], 'read', '--thread', 'driver', '--run', runId] };
-  expect(readback({ mode: 'status', plan, owner, deadlineAt: '2026-10-30T12:10:00Z' }, { spawn: local.spawn, now }).waitRecord)
-    .toMatchObject({ destinationHost: 'axat-vps' });
-});
-
-test('SSH errors, timeouts, oversize or malformed output record waitRecord null with no retry', () => {
-  for (const fake of [spawner('{}', 255), spawner('', null), spawner('not json'), spawner('x'.repeat(65537)),
-    spawner(JSON.stringify(envelope(waitRecord())))]) { // a helper envelope from the wrong host
-    expect(readback(request(), { spawn: fake.spawn, now }).waitRecord).toBeNull();
-    expect(fake.calls).toHaveLength(1);
+  for (const extra of [{ mode: 'status' }, { mode: undefined }, { bindingPath: undefined }, { bindingPath: 'relative.json' },
+    { bindingPath: binding({}, 0o644) }, { bindingPath: binding({ environmentId: 'env-stale' }) },
+    { owner: { ...remoteOwner, latestRunId: runId, environmentId: 'env-new' } }, { owner: { ...remoteOwner } },
+    { deadlineAt: '2026-10-30T12:00:30Z' }]) {
+    const fake = runner();
+    expect((await readback(remote(extra), { run: fake.run, now })).waitRecord).toBeNull();
+    expect(fake.calls).toEqual([]);
   }
 });
 
-test('a downstream forge gate plus remote readback still yields the diagnostic preview', () => {
+function stateWith(record) {
+  const state = `${tmp}/state-${Math.random().toString(36).slice(2)}`;
+  mkdirSync(`${state}/runs/r1`, { recursive: true, mode: 0o700 });
+  chmodSync(state, 0o700); chmodSync(`${state}/runs`, 0o700);
+  const file = `${state}/runs/r1/progress.md`;
+  writeFileSync(file, `# Run\n\nDriver: ${record.owner.threadId} (sole writer)\nStatus: Active\n\n## Wait\n\n\`\`\`json\n${JSON.stringify(record)}\n\`\`\`\n`);
+  chmodSync(file, 0o600);
+  return state;
+}
+
+test('F1: local readback derives the fixed helper argv from the owner and runs the real helper', async () => {
+  const state = stateWith(waitRecord());
+  const local = { mode: 'status', owner: { ...owner, latestRunId: runId }, deadlineAt: '2026-10-30T12:10:00Z', local: true, stateDir: state };
+  const derived = [process.execPath, '--no-env-file', resolve(sibling), 'read', '--thread', 'driver', '--run', runId, '--state-dir', state];
+  const fake = runner(JSON.stringify(envelope(waitRecord())));
+  expect((await readback(local, { run: fake.run, now })).waitRecord).toMatchObject({ destinationHost: 'axat-vps' });
+  expect(fake.calls[0].argv).toEqual(derived);
+  const withWorkspace = runner(JSON.stringify(envelope(waitRecord())));
+  await readback({ ...local, owner: { ...local.owner, workspacePath: '/srv/repo' } }, { run: withWorkspace.run, now });
+  expect(withWorkspace.calls[0].argv).toEqual([...derived.slice(0, 8), '--workspace', '/srv/repo', ...derived.slice(8)]);
+  const real = Bun.spawnSync(derived, { cwd: '/', stdout: 'pipe', stderr: 'pipe' }); // the real producer agrees
+  expect(real.exitCode, real.stderr.toString()).toBe(0);
+  expect(JSON.parse(real.stdout.toString()).terms.every((entry) => entry.state === 'pass')).toBe(true);
+  for (const argv of [derived.map((v) => (v === 'driver' ? 'victim' : v)), derived.map((v) => (v === runId ? 'native:run-9' : v)),
+    ['/tmp/bun', ...derived.slice(1)], derived.map((v) => (v === resolve(sibling) ? '/tmp/x/scripts/wait-record.js' : v))]) {
+    const tampered = runner();
+    expect((await readback({ ...local, plan: { argv } }, { run: tampered.run, now })).waitRecord).toBeNull();
+    expect(tampered.calls).toEqual([]);
+  }
+});
+
+test('F5: missing plans, spawn errors and incomplete output stay report-only', async () => {
+  for (const input of [null, undefined, {}, { mode: 'recovery' }, { ...remote(), owner: null }]) {
+    const fake = runner();
+    expect((await readback(input, { run: fake.run, now })).waitRecord).toBeNull();
+    expect(fake.calls).toEqual([]);
+  }
+  const thrown = await readback(remote(), { run: async () => { throw new Error('spawn ENOENT'); }, now });
+  expect(thrown.waitRecord).toBeNull();
+  for (const stdout of [JSON.stringify({ schemaVersion: 1, host: 'iosatellite' }), 'not json', '',
+    JSON.stringify({ ...JSON.parse(remoteEnvelope()), terms: JSON.parse(remoteEnvelope()).terms.slice(0, 6) }),
+    JSON.stringify(envelope({ ...waitRecord(), runId: 'native:run-0', owner: remoteOwner, cleanupOwner: remoteOwner })), // other run
+    JSON.stringify(envelope(waitRecord()))]) { // wrong host
+    expect((await readback(remote(), { run: runner(stdout).run, now })).waitRecord).toBeNull();
+  }
+  for (const [stdout, code] of [[remoteEnvelope(), 255], [remoteEnvelope(), null], [null, 0]]) {
+    expect((await readback(remote(), { run: async () => ({ exitCode: code, stdout }), now })).waitRecord).toBeNull();
+  }
+});
+
+test('F5: boundedRun stops reading and kills the child past the byte cap or timeout', async () => {
+  const started = Date.now();
+  const big = await boundedRun([process.execPath, '-e', 'process.stdout.write("x".repeat(300000)); setInterval(() => {}, 1000)'],
+    { timeoutMs: 8000, maxBytes: 65536 });
+  expect(big.stdout).toBeNull();
+  expect(Date.now() - started).toBeLessThan(6000);
+  const slow = await boundedRun([process.execPath, '-e', 'setInterval(() => {}, 1000)'], { timeoutMs: 300, maxBytes: 65536 });
+  expect(slow.exitCode).not.toBe(0);
+  expect(await boundedRun(['/nonexistent/bun'], { timeoutMs: 1000, maxBytes: 10 })).toMatchObject({ exitCode: null, stdout: null });
+  expect((await boundedRun([process.execPath, '-e', 'process.stdout.write("ok")'], { timeoutMs: 5000, maxBytes: 10 })).stdout.toString()).toBe('ok');
+});
+
+test('a downstream forge gate plus remote readback still yields the diagnostic preview', async () => {
   for (const gate of ['user-merge', 'npm-stage', 'human-review']) {
     const input = fixture();
     editWait(input, (record) => { record.owner = remoteOwner; record.cleanupOwner = remoteOwner;
       record.diagnosis = 'none'; record.waitKind = 'own-pr-ci-review'; });
     const row = thread(input);
     row.threadLink = remoteOwner.threadLink; row.humanGate = gate; row.blocker.state = 'unexplained';
-    row.waitRecord = readback(request(), { spawn: spawner(JSON.stringify(envelope(row.waitRecord.record))).spawn,
-      now: () => Date.parse(at) }).waitRecord;
+    row.waitRecord = (await readback(remote(), { run: runner(JSON.stringify(envelope(row.waitRecord.record))).run,
+      now: () => Date.parse(at) })).waitRecord;
     input.hosts[3].threads = [row]; input.hosts[4].threads = [];
     input.ownership[0].owner = remoteOwner;
     input.edges = [{ from: input.recovery.owner, to: remoteOwner, c4Installed: true, writeVerified: true,
