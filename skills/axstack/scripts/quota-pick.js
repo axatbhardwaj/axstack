@@ -64,13 +64,15 @@ function firstHealthy(ctx, cands) {
 }
 
 function owner(ctx, current) {
-  const live = usable(ctx, [candidate(ctx, 'neon', 'high'), candidate(ctx, 'astra', 'high')])
+  const cands = [candidate(ctx, 'neon', 'high'), candidate(ctx, 'astra', 'high')];
+  const live = usable(ctx, cands)
     .filter((c) => {
       if (c.pool.headroom >= -20) return true;
       ctx.excluded.push({ lab: c.lab, model: c.model, reason: 'headroom below -20' });
       return false;
     });
-  if (!live.length) return firstHealthy(ctx, [candidate(ctx, 'opus', 'high')]);
+  // Overflow needs both labs out on pace evidence; a catalog gap holds instead.
+  if (!live.length) return cands.every(Boolean) ? firstHealthy(ctx, [candidate(ctx, 'opus', 'high')]) : null;
   const kept = live.find((c) => c.model === current && HEALTHY.has(c.pool.state));
   // Unknown telemetry is no evidence for a switch, so an unknown current default stays.
   if (kept && (kept.pool.state === 'unknown' || !live.some((c) => c.pool.headroom - kept.pool.headroom >= 10))) return kept;
