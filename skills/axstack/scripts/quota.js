@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 // axstack-quota: paced subscription status, role picks, saved default and manual holds.
+import * as fs from 'node:fs';
 import { commit } from './default-settings.js';
-import { clearHold, defaultCachePath, readCache, setHold, writeCache } from './quota-cache.js';
+import { clearHold, defaultCachePath, setHold, updateCache } from './quota-cache.js';
 import { LABS } from './quota-pace.js';
 import { pick, ROLES } from './quota-pick.js';
 import { gather, loadCatalogs, loadSettings } from './quota-sources.js';
@@ -9,7 +10,8 @@ import { gather, loadCatalogs, loadSettings } from './quota-sources.js';
 export const help = `Usage: axstack-quota <command> [flags]
 Commands:
   status       Paced pool state for claude, openai and google
-  pick         One role target (--role ID) or blind high council (--council)
+  pick         One role target (--role ID) or blind high council (--role axstack-council | --council);
+               each pick has target (delegate_task) and modelSelection (t3_thread_launch)
   default      Saved New-chat default via axstack-owner pacing; dry-run unless --apply
   hold         Treat --lab as exhausted until --until ISO
   clear-hold   Remove the manual hold for --lab
@@ -23,26 +25,25 @@ Flags:
                       (default for default: caches beside userdata; pick verifies only when given)
   --now ISO           Fixture clock; requires --usage-file
   --json              JSON output (status prints a table otherwise)
-  --role ID           ${ROLES.filter((r) => r !== 'council').join('|')}
-  --council           Blind Fable(or Opus)/Neon/Astra high targets; needs two labs
+  --role ID           ${ROLES.join('|')}
+  --council           Alias of --role axstack-council: Fable (or Opus) / Neon / Astra high seats; needs two labs
   --author-lab LAB    Repeatable; reviewer never shares an author lab
   --exclude LAB       Repeatable; reviewer exclusion
-  --lab LAB           Author lab preference; hold/clear-hold lab
+  --lab LAB           Driver/author pin (holds rather than substitute); hold/clear-hold lab
   --tokens N          Scout context; above 80000 promotes Haiku to Opus medium
-  --kind K            Escalate: ambiguous (default) | concrete
   --mode M            Verifier: browser | device | video
-  --current MODEL     Owner hysteresis: keep unless challenger leads by 10 headroom
+  --current MODEL     Owner hysteresis: keep any eligible incumbent unless a challenger leads by 10 headroom
   --apply | --dry-run Default only; dry-run is the default
   --until ISO         Hold expiry
-Labs: ${LABS.join('|')}. Banned: low, xhigh, max, Ultrafast and Sonnet targets.
+Labs: ${LABS.join('|')}. Effort ceiling high; low, Ultrafast and Sonnet targets are banned.
 Exit: 0 ok, 1 error, 2 hold (no eligible target, or default kept).
 Reads: settings, provider catalogs, usage file, quota cache and the configured cliproxy hub
 (read-only usage endpoints; masked keys resolved in memory, never printed).
-Writes: only the quota cache file (0600 in a 0700 dir, atomic, hashed keys, no emails or secrets)
-and, on default --apply, the global defaultModelSelection in settings (lock + atomic rename).`;
+Writes: only the quota cache file (0600, new dirs 0700, sibling .lock dir, atomic, hashed keys, no emails
+or secrets; refused when it names --settings or --usage-file) and, on default --apply, the global defaultModelSelection in settings (lock + atomic rename).`;
 
 const VALUE = ['--settings', '--usage-file', '--cache-file', '--now', '--catalog-dir', '--role', '--lab', '--tokens',
-  '--kind', '--mode', '--current', '--until'];
+  '--mode', '--current', '--until'];
 const MULTI = ['--author-lab', '--exclude'];
 const BOOL = ['--no-cache', '--json', '--apply', '--dry-run', '--council'];
 
@@ -68,12 +69,19 @@ export function parseArgs(argv) {
   if (f['--apply'] && f['--dry-run']) throw Error('conflicting --apply and --dry-run');
   if (f['--now'] && !f['--usage-file']) throw Error('--now requires --usage-file');
   if (f['--tokens'] !== undefined && !/^\d+$/.test(f['--tokens'])) throw Error('--tokens must be a non-negative integer');
-  if (f['--kind'] && !['ambiguous', 'concrete'].includes(f['--kind'])) throw Error('invalid --kind');
   if (f['--mode'] && !['browser', 'device', 'video'].includes(f['--mode'])) throw Error('invalid --mode');
   return f;
 }
 
 const settingsDefault = () => `${process.env.HOME}/.t3/userdata/settings.json`;
+
+function sameFile(a, b) {
+  try {
+    const x = fs.statSync(a);
+    const y = fs.statSync(b);
+    return x.dev === y.dev && x.ino === y.ino;
+  } catch { return false; }
+}
 
 async function inputs(f, required) {
   const now = f['--now'] ? Date.parse(f['--now']) : Date.now();
@@ -82,8 +90,13 @@ async function inputs(f, required) {
   try { loaded = loadSettings(f['--settings'] ?? settingsDefault()); }
   catch (error) { if (f['--settings'] || required) throw error; }
   const usage = f['--usage-file'] ? JSON.parse(await Bun.file(f['--usage-file']).text()) : null;
-  if (usage !== null && !Array.isArray(usage)) throw Error('--usage-file must hold a snapshot array');
-  const cachePath = f['--cache-file'] ?? (usage ? null : defaultCachePath());
+  // A supplied usage file is the only source, so that a null or object never falls through to the live hub.
+  if (f['--usage-file'] && !Array.isArray(usage)) throw Error('--usage-file must hold a snapshot array');
+  const cachePath = f['--cache-file'] ?? (f['--usage-file'] ? null : defaultCachePath());
+  // Checked before any cache write, so that a dry-run can never overwrite an input file.
+  for (const input of [loaded?.path, f['--usage-file']]) {
+    if (cachePath && input && sameFile(cachePath, input)) throw Error('--cache-file must differ from --settings and --usage-file');
+  }
   const g = await gather({ settings: loaded?.settings, settingsPath: loaded?.path, usage, cachePath,
     noCache: f['--no-cache'] === true, now });
   return { now, loaded, g };
@@ -122,7 +135,7 @@ export async function runDefault(f) {
 const fmt = (v) => (v === null ? '   n/a' : `${v >= 0 ? '+' : ''}${v.toFixed(1)}`.padStart(6));
 function table(pools) {
   return Object.values(pools).map((p) => `${p.lab.padEnd(7)} ${p.state.padEnd(10)} H ${fmt(p.headroom)}  R ${fmt(p.remaining)}`
-    + `  seats ${p.knownAccounts}/${p.viableAccounts} viable${p.hold ? ` hold until ${p.hold}` : ''}`
+    + `  seats ${p.viableAccounts}/${p.knownAccounts} viable${p.hold ? ` hold until ${p.hold}` : ''}`
     + `${p.degraded ? ' degraded' : ''}${p.stale ? ' stale' : ''}${p.fable?.used != null ? ` fable ${p.fable.used.toFixed(0)}%` : ''}`)
     .join('\n');
 }
@@ -137,12 +150,13 @@ async function run(f) {
       return 0;
     }
     case 'pick': {
-      const role = f['--council'] ? 'council' : f['--role'];
+      if (f['--council'] && f['--role'] && f['--role'] !== 'axstack-council') throw Error('conflicting --council and --role');
+      const role = f['--council'] ? 'axstack-council' : f['--role'];
       if (!role) throw Error('pick needs --role or --council');
       const { loaded, g } = await inputs(f, false);
       const catalogs = f['--catalog-dir'] ? loadCatalogs(loaded?.settings, f['--catalog-dir']) : null;
       const r = pick({ role, pools: g.pools, settings: loaded?.settings, catalogs, current: f['--current'], lab: f['--lab'],
-        authorLabs: f['--author-lab'], exclude: f['--exclude'], kind: f['--kind'], mode: f['--mode'],
+        authorLabs: f['--author-lab'], exclude: f['--exclude'], mode: f['--mode'],
         tokens: f['--tokens'] === undefined ? undefined : Number(f['--tokens']) });
       print(r);
       return r.action === 'held' ? 2 : 0;
@@ -156,9 +170,9 @@ async function run(f) {
     case 'clear-hold': {
       if (!f['--lab']) throw Error(`${f.command} needs --lab`);
       const path = f['--cache-file'] ?? defaultCachePath();
-      const cache = readCache(path);
-      const next = f.command === 'hold' ? setHold(cache, f['--lab'], f['--until'], Date.now()) : clearHold(cache, f['--lab']);
-      writeCache(path, next);
+      const now = Date.now();
+      const next = updateCache(path, (cache) => (f.command === 'hold' ? setHold(cache, f['--lab'], f['--until'], now)
+        : clearHold(cache, f['--lab'])));
       print({ action: f.command, lab: f['--lab'], holds: next.holds });
       return 0;
     }
