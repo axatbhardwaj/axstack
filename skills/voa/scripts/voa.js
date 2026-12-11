@@ -1,6 +1,5 @@
 #!/usr/bin/env bun
 import { evaluate } from './evaluate.js';
-import { resolve } from 'node:path';
 import { identity, isObj, term } from './observations.js';
 import { envelopeOk, sameRun, validRecord } from './records.js';
 
@@ -60,7 +59,7 @@ See ../references/observations.md and ../references/recovery.md.
 `;
 
 // The trusted wait-record.js installed beside this VOA skill derives every plan; no caller argv runs.
-const HELPER = resolve(import.meta.dir, '../../axstack/scripts/wait-record.js');
+const HELPER = Bun.fileURLToPath(new URL('../../axstack/scripts/wait-record.js', import.meta.url));
 const id = (value) => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9:._%@+-]{0,255}$/.test(value) && !value.includes('..');
 const absolute = (value) => typeof value === 'string' && /^\/[A-Za-z0-9._/@+-]+$/.test(value) && !value.split('/').includes('..');
 const strings = (value) => Array.isArray(value) && value.length > 0 && value.every((entry) => typeof entry === 'string');
