@@ -149,3 +149,42 @@ test('a symlink above the settings file cannot redirect the CLI to a different u
     expect(JSON.parse(r.stdout.toString()).pools.google.state).toBe('unknown');
     expect(calls()).toBe(0);
   }));
+
+test('read-only probes honor concurrently written holds without updating cache bytes', () =>
+  fixture(async ({ read, script, cachePath }) => {
+    const holds = { openai: iso(NOW + 60000) };
+    const concurrent = JSON.stringify({ version: 1, accounts: {}, holds });
+    script(`printf '%s' '${concurrent}' > '${cachePath}'
+echo '${JSON.stringify(native())}'`);
+    const result = await read({ readOnly: true });
+    expect(result.holds).toEqual(holds);
+    expect(result.pools.openai).toMatchObject({ state: 'exhausted', hold: holds.openai });
+    expect(result.pools.google.knownAccounts).toBe(1);
+    expect(fs.readFileSync(cachePath, 'utf8')).toBe(concurrent);
+  }));
+
+test('default JSON carries probe failures and cache warnings without upstream diagnostics', () =>
+  fixture(async ({ settingsPath, dir, script }) => {
+    script('exit 1');
+    fs.symlinkSync(dir, `${dir}/link`);
+    const r = Bun.spawnSync([process.execPath, `${import.meta.dir}/../../bin/axstack-quota.js`, 'default',
+      '--settings', settingsPath, '--cache-file', `${dir}/link/missing.json`, '--json'], { env: { HOME: dir } });
+    expect(r.exitCode).toBe(2);
+    expect(JSON.parse(r.stdout.toString())).toMatchObject({ agyError: 'antigravity usage unavailable',
+      warnings: [expect.stringContaining('symlink refused')] });
+    expect(r.stdout.toString() + r.stderr.toString()).not.toContain('@example.test');
+  }));
+
+test('mixed telemetry identifies which probe used the cache in either direction', () =>
+  fixture(async ({ read, settings, calls }) => {
+    await read({ usage: [hub(liveIo())] });
+    const combined = await read({ now: NOW + 1000 });
+    expect(combined).toMatchObject({ source: 'mixed', sources: { hub: 'cache', agy: 'live' } });
+    const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => Response.json({ files: [] }) });
+    try {
+      settings.usageLimitSources = { h: { enabled: true, kind: 'cliproxy', managementKey: 'fixture',
+        url: `http://127.0.0.1:${server.port}` } };
+      expect(await read({ now: NOW + 90001 })).toMatchObject({ source: 'mixed', sources: { hub: 'live', agy: 'cache' } });
+      expect(calls()).toBe(1);
+    } finally { server.stop(true); }
+  }));
