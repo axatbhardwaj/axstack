@@ -2,9 +2,10 @@
 // axstack-quota: paced subscription status, role picks, saved default and manual holds.
 import * as fs from 'node:fs';
 import { commit } from './default-settings.js';
-import { clearHold, defaultCachePath, setHold, updateCache } from './quota-cache.js';
+import { clearHold, defaultCachePath, readCache, recordRebalance, setHold, updateCache } from './quota-cache.js';
 import { LABS } from './quota-pace.js';
 import { pick, ROLES } from './quota-pick.js';
+import { planRebalance } from './quota-rebalance.js';
 import { gather, loadCatalogs, loadSettings } from './quota-sources.js';
 
 export const help = `Usage: axstack-quota <command> [flags]
@@ -12,18 +13,19 @@ Commands:
   status       Paced pool state for claude, openai and google
   pick         One role target (--role ID) or blind high council (--role axstack-council | --council);
                each pick has target (delegate_task) and modelSelection (t3_thread_launch)
+  rebalance    Plan idle thread changes for t3_thread_configure (never changes threads)
   default      Saved New-chat default via axstack-owner pacing; dry-run unless --apply
   hold         Treat --lab as exhausted until --until ISO
   clear-hold   Remove the manual hold for --lab
 Flags:
   --settings FILE     T3 settings (default ~/.t3/userdata/settings.json)
-  --usage-file FILE   Snapshot array (cliproxy accounts, antigravity buckets) instead of the live hub
+  --usage-file FILE   Snapshot array (cliproxy accounts, antigravity buckets) instead of live hub and agy probes
   --cache-file FILE   Quota cache (default $XDG_CACHE_HOME or ~/.cache, /axstack/quota.json; with
                       --usage-file only when given)
   --no-cache          Skip the 90s fresh-cache read; 6h stale fallback and holds still apply
   --catalog-dir DIR   T3 provider caches; verifies model, option and ready instance
-                      (default for default: caches beside userdata; pick verifies only when given)
-  --now ISO           Fixture clock; requires --usage-file
+                      (default for default: caches beside userdata; pick and rebalance verify only when given)
+  --now ISO           Fixture clock; requires --usage-file except for rebalance
   --json              JSON output (status prints a table otherwise)
   --role ID           ${ROLES.join('|')}
   --council           Alias of --role axstack-council: Fable (or Opus) / Neon / Astra high seats; needs two labs
@@ -33,19 +35,25 @@ Flags:
   --tokens N          Scout context; above 80000 promotes Haiku to Opus medium
   --mode M            Verifier: browser | device | video
   --current MODEL     Owner hysteresis: keep any eligible incumbent unless a challenger leads by 10 headroom
+  --threads FILE      Rebalance a JSON array of T3 thread summaries
+  --cooldown-mins N   Minimum minutes since last recorded switch (default 180)
+  --threshold N       Minimum headroom lead in points (default 20); blocked pools override both guards
+  --record            Record planned thread IDs and switch times in the active cache, prune after 7 days
+                      (rebalance is read-only by default; --usage-file needs --cache-file to record)
   --apply | --dry-run Default only; dry-run is the default
   --until ISO         Hold expiry
 Labs: ${LABS.join('|')}. Effort ceiling high; low, Ultrafast and Sonnet targets are banned.
 Exit: 0 ok, 1 error, 2 hold (no eligible target, or default kept).
-Reads: settings, provider catalogs, usage file, quota cache and the configured cliproxy hub
+Reads: settings, provider catalogs, usage and thread files, quota cache, configured agy usage --json
+(T3 usage home, 10s timeout, CLI manages its own login) and the configured cliproxy hub
 (read-only usage endpoints; masked keys resolved in memory, never printed).
-Writes: only the quota cache file (0600, new dirs 0700, sibling .lock dir, atomic, hashed keys, no emails
-or secrets; refused when it names --settings or --usage-file) and, on default --apply, the global defaultModelSelection in settings (lock + atomic rename).`;
+Writes: only the quota cache file (0600, new dirs 0700, sibling .lock dir, atomic, hashed account keys, no emails
+or secrets; refused when it names --settings, --threads or --usage-file) and, on default --apply, the global defaultModelSelection in settings (lock + atomic rename).`;
 
 const VALUE = ['--settings', '--usage-file', '--cache-file', '--now', '--catalog-dir', '--role', '--lab', '--tokens',
-  '--mode', '--current', '--until'];
+  '--mode', '--current', '--until', '--threads', '--threshold', '--cooldown-mins'];
 const MULTI = ['--author-lab', '--exclude'];
-const BOOL = ['--no-cache', '--json', '--apply', '--dry-run', '--council'];
+const BOOL = ['--no-cache', '--json', '--apply', '--dry-run', '--council', '--record'];
 
 export function parseArgs(argv) {
   const [command, ...rest] = argv;
@@ -67,7 +75,18 @@ export function parseArgs(argv) {
     if (!LABS.includes(lab)) throw Error(`invalid lab ${lab}`);
   }
   if (f['--apply'] && f['--dry-run']) throw Error('conflicting --apply and --dry-run');
-  if (f['--now'] && !Object.hasOwn(f, '--usage-file')) throw Error('--now requires --usage-file');
+  if (command === 'rebalance') {
+    if (!f['--threads']) throw Error('rebalance needs --threads');
+    for (const flag of ['--cooldown-mins', '--threshold']) {
+      if (f[flag] !== undefined && (!/^\d+$/.test(f[flag]) || !Number.isSafeInteger(Number(f[flag])))) {
+        throw Error(`${flag} must be a non-negative integer`);
+      }
+    }
+    if (f['--apply'] || f['--dry-run']) throw Error('rebalance is read-only unless --record is supplied');
+  } else if (f['--record'] || f['--threads'] || f['--cooldown-mins'] || f['--threshold']) {
+    throw Error('rebalance flags require rebalance');
+  }
+  if (command !== 'rebalance' && f['--now'] && !Object.hasOwn(f, '--usage-file')) throw Error('--now requires --usage-file');
   if (f['--tokens'] !== undefined && !/^\d+$/.test(f['--tokens'])) throw Error('--tokens must be a non-negative integer');
   if (f['--mode'] && !['browser', 'device', 'video'].includes(f['--mode'])) throw Error('invalid --mode');
   return f;
@@ -86,7 +105,7 @@ function sameFile(a, b) {
 // Checked before any cache write, so that a dry-run or hold can never overwrite an input file.
 function refuseInputCache(cachePath, inputs) {
   for (const input of inputs) {
-    if (cachePath && input && sameFile(cachePath, input)) throw Error('--cache-file must differ from --settings and --usage-file');
+    if (cachePath && input && sameFile(cachePath, input)) throw Error('--cache-file must differ from --settings, --usage-file and --threads');
   }
 }
 
@@ -109,10 +128,27 @@ async function inputs(f, required) {
   // A supplied usage file is the only source, so that a null or object never falls through to the live hub.
   if (hasUsage && !Array.isArray(usage)) throw Error('--usage-file must hold a snapshot array');
   const cachePath = value(f, '--cache-file') ?? (hasUsage ? null : defaultCachePath());
-  refuseInputCache(cachePath, [loaded?.path, usagePath]);
-  const g = await gather({ settings: loaded?.settings, settingsPath: loaded?.path, agySettingsPath: settingsPath ?? settingsDefault(), usage, cachePath,
-    noCache: f['--no-cache'] === true, now });
-  return { now, loaded, g };
+  refuseInputCache(cachePath, [loaded?.path, usagePath, f['--threads']]);
+  const g = await gather({ settings: loaded?.settings, settingsPath: loaded?.path, usage, cachePath,
+    agySettingsPath: settingsPath ?? settingsDefault(),
+    noCache: f['--no-cache'] === true, readOnly: f.command === 'rebalance' && !f['--record'], now });
+  return { now, loaded, g, cachePath };
+}
+
+async function runRebalance(f) {
+  const threads = await Bun.file(f['--threads']).json();
+  if (!Array.isArray(threads) || threads.some((t) => typeof t?.threadId !== 'string' || !t.threadId)) {
+    throw Error('--threads must hold an array of thread summaries with threadId');
+  }
+  const { now, loaded, g, cachePath } = await inputs(f, false);
+  const settings = loaded?.settings;
+  const catalogs = f['--catalog-dir'] ? loadCatalogs(settings, f['--catalog-dir']) : null;
+  const plan = (lastSwitched) => planRebalance({ threads, pools: g.pools, settings, catalogs, now, lastSwitched,
+    cooldownMs: f['--cooldown-mins'] === undefined ? undefined : Number(f['--cooldown-mins']) * 60000,
+    threshold: f['--threshold'] === undefined ? undefined : Number(f['--threshold']) });
+  const record = Boolean(f['--record'] && cachePath);
+  const result = record ? recordRebalance(cachePath, now, plan) : plan(cachePath ? readCache(cachePath).rebalance : {});
+  return { action: 'rebalance', recorded: record, ...result, ...g };
 }
 
 export function decideDefault(settings, pools, catalogs) {
@@ -158,6 +194,9 @@ function table(pools) {
 async function run(f) {
   const print = (value) => console.log(JSON.stringify(value, null, f['--json'] ? 0 : 2));
   switch (f.command) {
+    case 'rebalance':
+      print(await runRebalance(f));
+      return 0;
     case 'status': {
       const { now, g } = await inputs(f, false);
       if (f['--json']) print({ action: 'status', now: new Date(now).toISOString(), ...g });
