@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import * as fs from 'node:fs';
+import { planRebalance } from '../../skills/axstack/scripts/quota-rebalance.js';
 import { account, agy, catalogs, hub, iso, NOW, settings, weekly } from './quota-fixtures.js';
 
 const idle = { threadId: 'owner', environmentId: 'local', title: 'Planning', status: 'idle',
@@ -112,3 +113,28 @@ test('rebalance validates input before writing and documents its side effects', 
     }
     expect(fs.readFileSync(threads, 'utf8')).toBe(JSON.stringify([idle]));
   }));
+
+test('a blocked driver exits to measured healthy headroom even when unknown or behind labs compete', () => {
+  const owner = { ...idle, model: 'custom', providerInstanceId: 'my-google' };
+  const config = settings();
+  config.providerInstances['my-google'] = config.providerInstances.antigravity;
+  delete config.providerInstances.antigravity;
+  const pools = { google: { state: 'exhausted', headroom: -45 }, openai: { state: 'unknown', headroom: 0 },
+    claude: { state: 'ok', headroom: -7 } };
+  const input = { threads: [owner, { ...owner, threadId: 'd', role: 'axstack-driver' }], pools, settings: config, now: NOW };
+  const before = JSON.stringify(input);
+  const plan = planRebalance(input);
+  expect(plan.switches.map((s) => [s.threadId, s.from.lab, s.to.lab])).toEqual([['d', 'google', 'claude']]);
+  expect(plan.skipped[0].reason).toBe('all-pools-unknown');
+  expect(JSON.stringify(input)).toBe(before);
+  expect(planRebalance(input)).toEqual(plan);
+  pools.claude = { state: 'behind', headroom: -15 };
+  expect(planRebalance(input).switches).toEqual([]);
+});
+
+test('emergency eligibility takes precedence over the normal Astra tie-break', () => {
+  const pools = { google: { state: 'reserve', headroom: -47 }, openai: { state: 'behind', headroom: -11 },
+    claude: { state: 'ok', headroom: -9 } };
+  const result = planRebalance({ threads: [{ ...idle, role: 'axstack-driver' }], now: NOW, pools });
+  expect(result.switches[0]?.to.lab).toBe('claude');
+});
