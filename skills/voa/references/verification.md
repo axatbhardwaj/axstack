@@ -24,15 +24,15 @@ partial five-host inventory and budgets, exact owned cleanup and shared
 services, status isolation, wake precedence and directed C4/C5 proof.
 CLI checks use saved synthetic JSON, no provider CLI on PATH, and an empty
 fixture HOME with Bun's transpiler cache disabled. They compare input bytes
-and output determinism; no execution adapter exists. Package tests extract
+and output determinism. Readback tests use a fake runner. Package tests extract
 the actual artifact and byte-check all installed assets through uninstall.
 Skill Creator's `quick_validate.py skills/voa` validates authoring metadata;
 Python is a development validator, not a shipped VOA runtime.
 
 Fixture success cannot prove native authentication, inventory/API pagination,
 cross-host write links, events/idempotency, Stop/restart/provider-failure queues,
-schedule binding, actual deletion or live delivery. The Coordinator owns the
-separately authorized bounded R7d canary after source review and R7c integration.
+schedule binding, real SSH readback, actual deletion or live delivery. The
+Coordinator owns the separately authorized bounded R7d canary after source review.
 Record exact versions, host/thread, scope, budgets, expiry, delivery IDs and
 cleanup readbacks. Preserve unknowns and perform no live canary from author
 fixtures. Installation alone neither activates recovery nor changes schedules.
