@@ -98,9 +98,10 @@ for (const [name, corrupt] of corruptions) test(`uncorroborated Claude weekly-on
   const f = await integrated([ordinary(), payload]);
   expect(f.usage[0].accounts.map((a) => a.id)).toEqual(['claude-0', 'claude-1', 'b']);
   expect(f.usage[0].accounts[1].usageLimits.notApplicable).toBeUndefined();
-  // The healthy seat still paces the pool; a malformed seat only degrades it.
+  // The healthy seat still paces the pool; the corrupted seat never counts as capacity.
   const p = paced(f);
-  expect(p.claude.knownAccounts).toBeGreaterThanOrEqual(1);
+  expect(p.claude).toMatchObject({ knownAccounts: 1, degradedAccounts: 1, viableAccounts: 1 });
+  expect(p.claude.remaining).toBeCloseTo(40);
   expect(p.claude.state).not.toBe('unknown');
 });
 
@@ -150,4 +151,11 @@ test('inactive scoped Opus weekly capacity still constrains weekly-only eligibil
 for (const remaining of [29.99, 30]) test(`weekly-only Claude remaining uses its real weekly ${remaining}%`, async () => {
   const f = await integrated([weeklyOnly(100 - remaining)]);
   expect(paced(f).claude.remaining).toBeCloseTo(remaining);
+});
+
+test('an uncorroborated missing-session seat alone leaves the pool unknown, never healthy', async () => {
+  const payload = weeklyOnly(0); delete payload.limits;
+  const f = await integrated([payload]);
+  expect(f.usage[0].accounts[0].usageLimits.windows.map((w) => w.id)).toEqual(['seven_day']);
+  expect(paced(f).claude).toMatchObject({ state: 'unknown', knownAccounts: 0, viableAccounts: 0, degradedAccounts: 1 });
 });
