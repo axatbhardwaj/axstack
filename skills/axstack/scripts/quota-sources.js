@@ -28,7 +28,7 @@ export function loadCatalogs(settings, dir) {
   return catalogs;
 }
 
-// agy `/usage`: only native Gemini/Neon weekly buckets pace Google; 3p buckets describe other labs.
+// agy `/usage`: only native Google weekly buckets pace Google; 3p buckets describe other labs.
 export function normalizeAntigravity(s, now) {
   const groups = s.groups ?? s.command?.data?.groups ?? s.data?.groups ?? [];
   const buckets = [...(Array.isArray(s.buckets) ? s.buckets : []),
