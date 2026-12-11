@@ -11,6 +11,7 @@ Example: bun scripts/run-init.js --slug cli-lessons --date 20261008 --repo /path
 
 Writes: creates <git-common-dir>/axstack/runs/<date>-<slug>[-n]/ and any
 missing parent directories, then progress.md and empty evidence/ inside it.
+Sets the run directory to 0700 and progress.md to 0600 whatever the umask.
 Reads the Compact template in the adjacent references/run-record.md.
 Creates an owned 0700 scratch directory named axstack-<run-id>-<random>
 under the system temp directory (TMPDIR, otherwise /tmp), never under $HOME.
@@ -75,6 +76,8 @@ export function main(argv, io = { stdout: (text) => process.stdout.write(text), 
       runDir = `${runs}/${runId}`;
       try {
         mkdirSync(runDir);
+        // Explicit modes so that a permissive umask never leaves the run record group or world writable.
+        chmodSync(runDir, 0o700);
         break;
       } catch (error) {
         if (error.code !== 'EEXIST') throw error;
@@ -90,6 +93,7 @@ export function main(argv, io = { stdout: (text) => process.stdout.write(text), 
     }
     mkdirSync(evidenceDir);
     writeFileSync(recordPath, template.replace(/^Run: .*$/m, `Run: ${runId}`), { flag: 'wx' });
+    chmodSync(recordPath, 0o600);
     io.stdout(`${JSON.stringify({ runId, runDir, recordPath, evidenceDir, scratchDir,
       inputs: { head, gitCommonDir, template: source, slug, date },
       terms: [
