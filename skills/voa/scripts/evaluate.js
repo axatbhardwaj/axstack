@@ -91,8 +91,8 @@ function classify(row, record, at) {
   if (row.state === 'failed') return 'failed-interrupted';
   if (pause === 'pause' || record?.pause === true) return 'explicit-pause';
   if (row.state === 'needs-you' || row.raw.parkedUserReply === true) return 'human-approval';
-  if (record?.recordType === 'closing') return 'completed-cleanup';
   if (row.state === 'unknown' || row.raw.childActivity !== 'none' || idle !== 'pass' || pause !== 'clear') return 'unknown';
+  if (record?.recordType === 'closing') return 'completed-cleanup';
   return record?.waitKind ?? 'unknown';
 }
 
@@ -107,9 +107,12 @@ function wakeNative(row, record) {
     if (!Array.isArray(prWatches)) return 'unknown';
     const watches = prWatches.filter((watch) => watch?.url === wake.id);
     if (watches.some((watch) => typeof watch.watching !== 'boolean')) return 'unknown';
-    return watches.some((watch) => watch.watching) ? 'pass' : 'fail';
+    if (watches.some((watch) => watch.watching)) return 'pass';
+    return prWatches.every((watch) => typeof watch?.url === 'string') ? 'fail' : 'unknown';
   }
-  const rows = Array.isArray(schedules) ? schedules.filter((entry) => entry?.scheduledTaskId === wake.id) : [];
+  // A row without its identity could be the wake, so it rules out absence.
+  if (Array.isArray(schedules) && !schedules.every((entry) => typeof entry?.scheduledTaskId === 'string')) return 'unknown';
+  const rows = Array.isArray(schedules) ? schedules.filter((entry) => entry.scheduledTaskId === wake.id) : [];
   if (rows.length > 1) return 'unknown';
   if (rows.length === 1) {
     const [schedule] = rows;
@@ -147,6 +150,10 @@ function revalidate(input, row, at, clock) {
   const second = { at: Date.parse(r.at), collectedAt: Date.parse(r.collectedAt), readAt: Date.parse(r.waitRecord?.readAt) };
   if (!(at <= second.collectedAt && second.collectedAt <= second.readAt && second.readAt <= second.at
     && second.at < clock.deadlineAt)) return hold('second observation is not ordered after the preview and before the deadline');
+  const inspected = r.rawGuards.blocker?.inspectedAt;
+  if (!instant(inspected) || Date.parse(inspected) < second.collectedAt || Date.parse(inspected) > second.at) {
+    return hold('second blocker was not inspected within the second observation');
+  }
   const raw = { ...Object.fromEntries(FRESH_GUARDS.map((key) => [key, r.rawGuards[key]])),
     threadId: row.raw.threadId, threadLink: row.raw.threadLink, allowedHelperPaths: row.raw.allowedHelperPaths,
     waitRecord: r.waitRecord, activity: r.activity, activityComplete: r.activityComplete,
