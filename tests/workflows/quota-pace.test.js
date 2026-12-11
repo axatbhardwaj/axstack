@@ -165,3 +165,13 @@ test('normalized windows keep only fixed id and label tokens', () => {
   expect(normalizeWindow({ ...raw, resetsAt: 'secret' }).resetsAt).toBeUndefined();
   expect(normalizeWindow(null)).toBeNull();
 });
+
+test('a malformed scoped Opus window makes the account unavailable rather than viable', () => {
+  const { usedPercent, ...noUsage } = scoped('Opus', 0);
+  expect(usedPercent).toBe(0);
+  for (const bad of [noUsage, { ...scoped('Opus', 0), usedPercent: null }, { ...scoped('Opus', 0), usedPercent: 101 },
+    { ...scoped('Opus', 0), windowDurationMins: 0 }]) {
+    expect(one([weekly(10), bad]).unavailable).toBe(true);
+  }
+  expect(one([weekly(10), scoped('Opus', 50)]).viable).toBe(true);
+});
