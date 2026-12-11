@@ -99,7 +99,8 @@ test('hold and clear-hold write only the cache file and exhaust the lab meanwhil
   expect((await cli('clear-hold', '--lab', 'openai', '--cache-file', cache)).code).toBe(0);
   expect((await cli('status', '--usage-file', usage, '--cache-file', cache, '--json')).json().pools.openai.state).not.toBe('exhausted');
   expect((await cli('hold', '--lab', 'mistral', '--until', iso(Date.now() + 1), '--cache-file', cache)).code).toBe(1);
-  expect(fs.readdirSync(dir).sort()).toEqual(['c', 'u.json']);
+  // Bun 1.4+ may initialize a runtime .bun directory inside an isolated HOME.
+  expect(fs.readdirSync(dir).filter((name) => name !== '.bun').sort()).toEqual(['c', 'u.json']);
 }));
 
 test('Anthropic 429 flap is served from cache, then stale with a five-point penalty', () => withHome(async ({ dir, cli, put }) => {
@@ -286,7 +287,7 @@ test('hold and clear-hold refuse a cache file naming the settings or usage file 
     expect((await cli('clear-hold', '--lab', 'openai', '--cache-file', cache, ...extra)).code).toBe(1);
   }
   expect([home, s, usage].map((x) => fs.readFileSync(x, 'utf8'))).toEqual(before);
-  expect(fs.readdirSync(dir).sort()).toEqual(['.t3', 'settings.json', 'u.json']);
+  expect(fs.readdirSync(dir).filter((name) => name !== '.bun').sort()).toEqual(['.t3', 'settings.json', 'u.json']);
 }));
 
 test('an empty --usage-file or other value flag is an error and never reaches the live hub', () => withHome(async ({ dir, cli, put }) => {
