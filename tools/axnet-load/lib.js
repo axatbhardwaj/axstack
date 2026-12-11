@@ -186,7 +186,7 @@ function resolveCeiling(host, hostCeilings) {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 1 ? value : 1;
 }
 
-function measure(row, sample, { maxLoad, minMemGib, maxIops = 2000, maxIoPsi = 25, ceiling = 1 }) {
+function measure(row, sample, { maxLoad, minMemGib, maxIops = 2000, maxIoPsi = 25, ceiling = 1 }, warnings) {
   const loadPerCpu = sample.load.map((value) => value / sample.cpus);
   const ceilingExact = toRational(ceiling);
   const capped = cmpRational(ceilingExact, ONE) < 0;
@@ -230,11 +230,16 @@ function measure(row, sample, { maxLoad, minMemGib, maxIops = 2000, maxIoPsi = 2
     );
   }
   if (diskIops !== null && cmpRational(toRational(diskIops), maxIopsExact) > 0) {
-    problems.push(
-      capped
-        ? `disk ${diskIops} IOPS > ${display(maxIops * ceiling)} (cap ${ceilingPct}%)`
-        : `disk ${diskIops} IOPS > ${maxIops}`,
-    );
+    const excess = capped
+      ? `disk ${diskIops} IOPS > ${display(maxIops * ceiling)} (cap ${ceilingPct}%)`
+      : `disk ${diskIops} IOPS > ${maxIops}`;
+    const hardLimit = mulDivRational(maxIopsExact, toRational(3), ONE);
+    // Keep short bursts in ranking but allow headroom below 3x when PSI confirms little stalling.
+    if (ioPsiExact && cmpRational(ioPsiExact, toRational(5)) < 0 && cmpRational(toRational(diskIops), hardLimit) < 0) {
+      warnings.push(`${row.host} ${excess} is non-blocking with IO PSI below 5%`);
+    } else {
+      problems.push(excess);
+    }
   }
   if (ioPsiExact !== null && cmpRational(ioPsiExact, maxIoPsiExact) > 0) {
     problems.push(
@@ -348,7 +353,7 @@ export function rankHosts({
       ineligible: inPool ? null : `not in routing pool (role ${entry.role ?? 'unknown'})`,
     };
     return sample.ok
-      ? measure(row, sample, { maxLoad, minMemGib, maxIops, maxIoPsi, ceiling })
+      ? measure(row, sample, { maxLoad, minMemGib, maxIops, maxIoPsi, ceiling }, warnings)
       : { ...row, reachable: false, error: sample.error };
   });
   rows.sort(compare);
@@ -403,7 +408,8 @@ export function formatTable(result) {
   const { maxLoad, minMemGib, maxIops = 2000, maxIoPsi = 25, hostCeilings = {}, hostPriority = [] } = result.thresholds;
   const lines = [pad(header, widths), ...body.map((cells) => pad(cells, widths)), ''];
   lines.push(`Pressure = (0.5*1m + 0.3*5m + 0.2*15m) kernel load average / CPUs; headroom needs <= ${maxLoad},`);
-  lines.push(`disk <= ${maxIops} IOPS, io PSI <= ${maxIoPsi}%, and >= ${minMemGib} GiB MemAvailable. Only routing-pool hosts in the manifest are eligible.`);
+  lines.push(`io PSI <= ${maxIoPsi}%, and >= ${minMemGib} GiB MemAvailable. Only routing-pool hosts in the manifest are eligible.`);
+  lines.push(`Disk limit: ${maxIops} IOPS before host ceilings. Bursts below 3x the scaled limit only warn when IO PSI is below 5%.`);
   if (hostPriority.length > 0) {
     lines.push(`Host priority: ${hostPriority.join(' > ')} (highest-priority eligible host with headroom wins).`);
   }
