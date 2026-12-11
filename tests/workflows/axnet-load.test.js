@@ -306,13 +306,15 @@ test('exact decimal pressure equality passes cutoff and tie-breaks by available 
     manifest,
     pool: ['iobox', 'iosatellite'],
     samples: {
-      iobox: { ok: true, probe: 'ssh', ...eightGibParsed },
-      iosatellite: { ok: true, probe: 'ssh', ...tieParsed },
+      iobox: { ok: true, probe: 'ssh', ...tieParsed },
+      iosatellite: { ok: true, probe: 'ssh', ...eightGibParsed },
     },
     maxLoad: 1,
     minMemGib: 2,
+    hostPriority: [],
   });
-  expect(tieBreak.recommendation?.host).toBe('iobox');
+  // Usable memory wins over both priority and alphabetical host order.
+  expect(tieBreak.recommendation?.host).toBe('iosatellite');
   expect(tieBreak.hosts[0].pressure).toBe(0.8);
   expect(tieBreak.hosts[1].pressure).toBe(0.8);
 });
@@ -398,6 +400,7 @@ test('io defaults to a 60% ceiling that scales pressure, reserves 40% RAM, and d
       iobox: sample([4, 4, 4], 8, 10, 16),
     },
     ...limits,
+    hostPriority: [],
   });
   expect(deprioritized.recommendation?.host).toBe('iobox');
   const byHost = Object.fromEntries(deprioritized.hosts.map((row) => [row.host, row]));
@@ -456,6 +459,7 @@ test('io defaults to a 60% ceiling that scales pressure, reserves 40% RAM, and d
       iobox: sample([0, 0, 0], 8, 10, 16),
     },
     ...limits,
+    hostPriority: [],
   });
   expect(tieBreak.recommendation?.host).toBe('iobox');
 
@@ -490,7 +494,7 @@ test('CLI --ceiling overrides default host ceilings and rejects invalid values',
   writeFileSync(`${dir}/io.out`, probeOutput({ load: [3.6, 3.6, 3.6], cpus: 10, totalKb: 60 * 1024 * 1024, availKb: 40 * 1024 * 1024 }));
   writeFileSync(`${dir}/iobox.out`, probeOutput({ load: [4, 4, 4], cpus: 8, totalKb: 16 * 1024 * 1024, availKb: 10 * 1024 * 1024 }));
 
-  const defaultRun = run(dir, ['--json', '--local', 'none']);
+  const defaultRun = run(dir, ['--json', '--local', 'none', '--priority', 'none']);
   expect(defaultRun.code).toBe(0);
   expect(JSON.parse(defaultRun.out).recommendation.host).toBe('iobox');
 
