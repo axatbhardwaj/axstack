@@ -98,4 +98,27 @@ describe('axstack check PATH shim drift detection', () => {
     expect(r.out).toContain(second);
     expect(r.out.toLowerCase()).toMatch(/shadow|drift/);
   });
+
+  test('detects empty PATH components (leading, trailing, and middle) as cwd', () => {
+    const root = makeTempRoot('axstack-shim-empty-path-');
+    const tools = makeHealthyTools(root);
+    const healthy = join(root, 'healthy');
+    const work = join(root, 'work');
+    mkdirSync(healthy, { recursive: true });
+    mkdirSync(work, { recursive: true });
+    writeFakeTool(healthy, 'axstack', 'axstack 0.103.0');
+    writeFakeTool(work, 'axstack', 'axstack 0.99.0');
+
+    for (const pathEnv of [`:${healthy}:${tools}`, `${healthy}:${tools}:`, `${healthy}::${tools}`]) {
+      const r = runBunCli(CLI, ['check'], {
+        cwd: work,
+        expectFail: true,
+        env: { HOME: root, PATH: pathEnv, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' },
+      });
+      expect(r.ok, `PATH=${pathEnv}`).toBe(false);
+      expect(r.out, `PATH=${pathEnv}`).toContain('0.99.0');
+      expect(r.out, `PATH=${pathEnv}`).toContain('0.103.0');
+      expect(r.out.toLowerCase(), `PATH=${pathEnv}`).toMatch(/shadow|drift/);
+    }
+  });
 });
