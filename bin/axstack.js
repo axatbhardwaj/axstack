@@ -15,6 +15,8 @@ import {
 import { BUN_FLOOR, checkCapabilities, meetsFloor, runRealCheck } from '../src/capabilities.js';
 import { findLegacyRoutingLines } from '../src/instructions.js';
 import { harnessLocations } from '../src/locations.js';
+import { resolveMulticall, runMulticall } from '../src/multicall.js';
+import { checkPathShims } from '../src/path-shim.js';
 import { workflowCli } from '../src/workflow-cli.js';
 
 // import.meta.dir is already a filesystem path (no URL conversion, so
@@ -32,11 +34,16 @@ function homeDir() {
   return home;
 }
 
-function packageVersion() {
+async function packageVersion() {
   try {
     return JSON.parse(readFileSync(join(PACKAGE_ROOT, 'package.json'), 'utf8')).version;
   } catch {
-    return 'unknown';
+    try {
+      const mod = await import('../package.json', { with: { type: 'json' } });
+      return mod.default?.version ?? 'unknown';
+    } catch {
+      return 'unknown';
+    }
   }
 }
 
@@ -47,6 +54,7 @@ Usage:
   axstack check [--bundle <dir>] [--instructions <file>] [--skills-dir <dir>|--harness <name>]
   axstack uninstall --skills-dir <dir> [--instructions <file>] [--claude-settings <file>|--no-claude-settings] [--harness <name>] [--force] [--yes]
   axstack workflow --help
+  axstack quota --help | pr --help | dispatch --help | load --help
   axstack --help | --version
 
 Commands:
@@ -264,6 +272,12 @@ function checkRuntimeFloor() {
 
 async function main() {
   if (!checkRuntimeFloor()) return;
+  const multicall = resolveMulticall();
+  if (multicall) {
+    const code = await runMulticall(multicall);
+    if (typeof code === 'number') process.exitCode = code;
+    return;
+  }
   let parsed;
   try {
     if (Bun.argv[2] === 'workflow') {
@@ -284,7 +298,7 @@ async function main() {
     return;
   }
   if (command === 'version') {
-    console.log(`axstack ${packageVersion()}`);
+    console.log(`axstack ${await packageVersion()}`);
     return;
   }
 
@@ -412,6 +426,16 @@ async function main() {
     }
     if (command === 'check') {
       const report = await checkCapabilities(runRealCheck);
+      const pathShim = checkPathShims({ runningVersion: await packageVersion() });
+      if (pathShim.entries.length > 0) {
+        report.checks.push({
+          name: 'axstack-path',
+          label: 'axstack PATH shims',
+          ok: pathShim.ok,
+          detail: pathShim.detail,
+        });
+      }
+      if (!pathShim.ok && pathShim.gap) report.gaps.push(pathShim.gap);
       if (flags.bundle) {
         const bundle = await validateBundle(resolve(flags.bundle));
         const presetNames = Object.keys(bundle.presets);
