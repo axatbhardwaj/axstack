@@ -1,10 +1,14 @@
 import { expect, test } from 'bun:test';
 import * as fs from 'node:fs';
+import { readCache } from '../../skills/axstack/scripts/quota-cache.js';
 import { planRebalance } from '../../skills/axstack/scripts/quota-rebalance.js';
 import { account, agy, catalogs, hub, iso, NOW, settings, weekly } from './quota-fixtures.js';
 
 const idle = { threadId: 'owner', environmentId: 'local', title: 'Planning', status: 'idle',
-  providerInstanceId: 'antigravity', model: 'gemini-4-neon', parentThreadId: null, activeRunId: null };
+  role: 'axstack-owner', providerInstanceId: 'antigravity', model: 'gemini-4-neon',
+  settled: false, archived: false, snoozed: false, pinned: false, activeRunId: null,
+  parentThreadId: null, relationshipToParent: null, blockedOnThreadWait: false,
+  pendingBackgroundTasks: [], pendingRequestCount: 0 };
 
 function fixture(run) {
   const dir = fs.mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/rebalance-`);
@@ -38,11 +42,13 @@ test('eligible owners and drivers emit T3 selections while busy, inactive, child
       ...['running', 'starting', 'preparing', 'queued'].map((status) => ['busy', { status }]),
       ['pinned', { pinnedModel: true }], ['pinned', { model: 'gpt-6.2-sol' }],
     ];
-    const result = plan([idle, { ...idle, title: 'dRiver: work', threadId: 'title' },
+    const result = plan([idle, { ...idle, title: 'Driver: work', threadId: 'title',
+      status: 'completed', role: 'axstack-driver', environmentId: undefined },
       { ...idle, threadId: 'role', role: 'axstack-driver' },
       ...rows.map(([, fields], i) => ({ ...idle, threadId: String(i), ...fields }))]);
     expect(result.skipped.map(({ threadId, reason }) => [threadId, reason])).toEqual(rows.map(([why], i) => [String(i), why]));
     expect(result.switches).toHaveLength(3);
+    expect(result.switches[1]).not.toHaveProperty('environmentId');
     expect(result.switches[0]).toEqual({ threadId: 'owner', environmentId: 'local', title: 'Planning', role: 'axstack-owner',
       reason: 'headroom-gap', from: { lab: 'google', model: 'gemini-4-neon' }, to: { lab: 'openai',
         target: { providerInstanceId: 'codex', model: 'gpt-6.3-astra', options: { reasoningEffort: 'high' } },
@@ -115,7 +121,7 @@ test('rebalance validates input before writing and documents its side effects', 
   }));
 
 test('a blocked driver exits to measured healthy headroom even when unknown or behind labs compete', () => {
-  const owner = { ...idle, model: 'custom', providerInstanceId: 'my-google' };
+  const owner = { ...idle, providerInstanceId: 'my-google' };
   const config = settings();
   config.providerInstances['my-google'] = config.providerInstances.antigravity;
   delete config.providerInstances.antigravity;
@@ -125,7 +131,7 @@ test('a blocked driver exits to measured healthy headroom even when unknown or b
   const before = JSON.stringify(input);
   const plan = planRebalance(input);
   expect(plan.switches.map((s) => [s.threadId, s.from.lab, s.to.lab])).toEqual([['d', 'google', 'claude']]);
-  expect(plan.skipped[0].reason).toBe('all-pools-unknown');
+  expect(plan.skipped[0].reason).toBe('no-eligible-target');
   expect(JSON.stringify(input)).toBe(before);
   expect(planRebalance(input)).toEqual(plan);
   pools.claude = { state: 'behind', headroom: -15 };
@@ -138,3 +144,91 @@ test('emergency eligibility takes precedence over the normal Astra tie-break', (
   const result = planRebalance({ threads: [{ ...idle, role: 'axstack-driver' }], now: NOW, pools });
   expect(result.switches[0]?.to.lab).toBe('claude');
 });
+
+test('waiting parents, delegated drivers and non-idle reads never move', () =>
+  fixture(({ plan }) => {
+    const cases = [
+      { pinned: true }, { snoozed: true }, { pendingRequestCount: 1 }, { blockedOnThreadWait: true },
+      { pendingBackgroundTasks: [{ kind: 'subagent' }] }, { relationshipToParent: 'subagent' },
+      { role: 'axstack-driver', parentThreadId: 'parent' }, { threadId: 'thread:delegated-task:child' },
+      ...['waiting', 'failed', 'interrupted', 'cancelled', 'rolled_back', 'other'].map((status) => ({ status })),
+    ];
+    const rows = cases.map((fields, i) => ({ ...idle, threadId: String(i), ...fields }));
+    const result = plan([idle, ...rows]);
+    expect(result.switches.map((s) => s.threadId)).toEqual(['owner']);
+    expect(result.skipped.map((s) => s.threadId)).toEqual(rows.map((t) => t.threadId));
+  }));
+
+test('each missing lifecycle or binding field independently prevents a switch', () =>
+  fixture(({ plan }) => {
+    const required = ['status', 'settled', 'archived', 'snoozed', 'pinned', 'activeRunId', 'parentThreadId',
+      'relationshipToParent', 'blockedOnThreadWait', 'pendingBackgroundTasks', 'pendingRequestCount', 'model', 'providerInstanceId'];
+    const rows = required.map((key) => ({ ...idle, threadId: key, [key]: undefined }));
+    const result = plan([idle, ...rows, { ...idle, threadId: 'tasks', pendingBackgroundTasks: { length: 0 } }]);
+    expect(result.switches.map((s) => s.threadId)).toEqual(['owner']);
+    expect(result.skipped).toHaveLength(required.length + 1);
+  }));
+
+test('only caller-identified owners and drivers with matching native models qualify', () =>
+  fixture(({ plan, usage }) => {
+    const cases = [
+      { role: undefined }, { role: undefined, title: 'Driver: Ordinary chat' },
+      { role: 'axstack-reviewer', title: 'Driver: work' }, { role: 'axstack-author' }, { role: 'other' },
+      { model: 'claude-opus-5-5' }, { model: 'custom' }, { providerInstanceId: 'unknown' },
+      ...['Worker', 'Reviewer', 'Researcher', 'Subagent', 'Needs you'].map((name) => ({ title: name + ': work' })),
+    ];
+    const result = plan([idle, ...cases.map((fields, i) => ({ ...idle, threadId: String(i), ...fields }))]);
+    expect(result.switches.map((s) => s.threadId)).toEqual(['owner']);
+    const models = ['claude-opus-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'];
+    const spent = hub([account('c', 'claudeAgent', [weekly(100)]), account('x', 'codex', [weekly(5)])]);
+    const claude = plan(models.map((model) => ({ ...idle, model, threadId: model, providerInstanceId: 'claudeAgent' })),
+      [spent, usage()[1]]);
+    expect(claude.switches.map((s) => s.threadId)).toEqual(['claude-opus-5-5']);
+  }));
+
+test('duplicate IDs cannot schedule two switches or hide a later busy read', () =>
+  fixture(({ plan }) => {
+    for (const second of [idle, { ...idle, status: 'waiting' }]) {
+      const result = plan([idle, second, { ...idle, threadId: 'unique' }]);
+      expect(result.switches.map((s) => s.threadId)).toEqual(['unique']);
+      expect(result.skipped.map((s) => s.reason)).toEqual(['duplicate-thread', 'duplicate-thread']);
+    }
+  }));
+
+test('a normal move requires measured headroom on both sides', () => {
+  const pools = { openai: { state: 'ok', headroom: 30 }, claude: { state: 'ok', headroom: 10 } };
+  for (const google of [{ state: 'unknown', headroom: 0 }, { state: 'ok' }, undefined]) {
+    const plan = planRebalance({ threads: [idle], pools: { ...pools, google }, now: NOW });
+    expect(plan.switches).toEqual([]);
+    expect(plan.skipped[0].reason).toBe('unknown-current-pool');
+  }
+  const plan = planRebalance({ threads: [idle], pools: { google: { state: 'behind', headroom: -30 },
+    openai: { state: 'ok' } }, now: NOW });
+  expect(plan.switches).toEqual([]);
+});
+
+test('fixture flags fail before any cache refresh or history pruning', () =>
+  fixture(({ cli, put, cache }) => {
+    const threads = put('threads.json', [idle]);
+    const usage = put('usage.json', []);
+    const args = ['--threads', threads, '--record', '--json'];
+    put('quota.json', { version: 1, accounts: {}, holds: {}, rebalance: { recent: iso(NOW) } });
+    const before = fs.readFileSync(cache, 'utf8');
+    const future = cli(...args, '--now', '2099-01-01T00:00:00Z', '--cache-file', cache);
+    const missing = cli(...args, '--usage-file', usage);
+    expect([future.exitCode, missing.exitCode]).toEqual([1, 1]);
+    expect(future.stderr.toString()).toContain('--now requires --usage-file');
+    expect(missing.stderr.toString()).toContain('--cache-file');
+    expect(fs.readFileSync(cache, 'utf8')).toBe(before);
+  }));
+
+test('invalid history containers cannot introduce phantom cooldowns or erase holds', () =>
+  fixture(({ plan, put, cache, usage }) => {
+    const holds = { claude: iso(NOW + 1000) };
+    for (const rebalance of [[iso(NOW)], 'bad', null, 2]) {
+      put('quota.json', { version: 1, accounts: {}, holds, rebalance });
+      expect(readCache(cache).rebalance ?? {}).toEqual({});
+      expect(plan([{ ...idle, threadId: '0' }], usage(), '--record').switches).toHaveLength(1);
+      expect(readCache(cache)).toMatchObject({ holds, rebalance: { 0: iso(NOW) } });
+    }
+  }));
