@@ -3,6 +3,7 @@ import { FsLockError, closeFd, klock, readAt, replaceAt, walkAt } from './fs-loc
 import { gitArgv, gitEnv } from './git-argv.js';
 import { Hold, POLICY_KEYS, STATUSES, applyStreams, canonicalPolicy, initStreams, parseStreams, retiredSenders, serializeStreams,
   streamHealth, streamsFence, validPolicy } from './envelope-streams.js';
+import { bindingHeaders, classify, MAX_BLOCK, MAX_FILE, parseMarkdown, validateWaitRecord, validId, waitSection } from './wait-record.js';
 
 const help = `Usage:
   bun scripts/envelope.js make --kind <kind> [--ask <ask>] [--re <id>] --from <json> --to <json> --stream <s> --seq <n> [--refs <json>] --body <text> [--expects reply|none] [--policy <json>]
@@ -10,6 +11,7 @@ const help = `Usage:
   bun scripts/envelope.js advance RT (--expected-sha256 <hex> | --init) [--actor-thread-id <tid>] --event <json>
   bun scripts/envelope.js ledger-apply RT (--expected-sha256 <hex> | --init) [--actor-thread-id <tid>] [--event <json>]
   bun scripts/envelope.js streams-apply RT (--expected-sha256 <hex> | --init) --actor-thread-id <tid> --event <json>
+  bun scripts/envelope.js wait-apply RT (--expected-sha256 <hex> | --init) --actor-thread-id <tid> --wait-json <json>
   bun scripts/envelope.js stream-health --role driver|coordinator --thread-read <json> [--pr-rounds <n>] [--stream-status <status>]
   RT = --repo-root <top> --run-dir <runDir> | --state-root <abs> --coord-thread-id <coordThreadId>
 
@@ -107,6 +109,12 @@ streams-apply (writer) folds one --event into the Coordinator's streams.json (bi
       is a chain of distinct threads ending at driverThreadId, and the owner chain never revisits a thread or
       reuses a key.
   Exact replays return noop; a reused key with a different payload holds "rotation-conflict".
+wait-apply (writer) replaces only the "## Wait" section of the Coordinator's progress.md (appending it when absent)
+  with one fenced --wait-json record, keeping the stream ledger and every other byte. The record must pass the
+  wait-record.js v2 schema (see wait-record.js --help) and its owner.threadId must equal --actor-thread-id
+  (else hold). The one Driver:/Coordinator: header line becomes "Coordinator: <tid>"; with none, one is inserted
+  after Run: or the title; more than one holds. --init writes the ledger-apply --init skeleton first.
+  streams.json, when present, must name the actor as owner with no pending rotation.
 stream-health (fact) reads one saved t3_thread_read JSON (thread.runCount, thread.itemCount) and prints three terms:
   pass = under the ceiling, fail = ceiling reached, unknown = an input is missing, n/a = not this role's term.
   driver: intake-closed fails at runCount >= 100, itemCount >= 1500 or --stream-status watching;
@@ -117,10 +125,10 @@ stream-health (fact) reads one saved t3_thread_read JSON (thread.runCount, threa
   status is one of launching|accepted|running|watching|settled|held. Exit 0 all pass/n/a, 2 any fail or unknown.
 
 Side effects (writers only; make, check and stream-health write nothing):
-  target   advance writes only msg-state.json; ledger-apply writes only progress.md; streams-apply writes only
+  target   advance writes only msg-state.json; ledger-apply and wait-apply write only progress.md; streams-apply writes only
            streams.json, in the RT dir.
   dirs     --init creates missing RT directories with mode 0700 and fsyncs each parent.
-  lock     flock(LOCK_EX|LOCK_NB) on streams.json.lock, then (advance and ledger-apply only) on <target>.lock
+  lock     flock(LOCK_EX|LOCK_NB) on streams.json.lock, then (advance, ledger-apply and wait-apply) on <target>.lock
            (msg-state.json.lock or progress.md.lock): streams.json.lock before testing whether streams.json exists,
            held through the final rename. Lock files are created 0600 and kept; the kernel frees them on close,
            exit or SIGKILL. One retry, then hold.
@@ -166,6 +174,7 @@ const FLAGS = {
 };
 FLAGS['ledger-apply'] = FLAGS.advance;
 FLAGS['streams-apply'] = FLAGS.advance;
+FLAGS['wait-apply'] = [...FLAGS.advance, '--wait-json'];
 function parse(sub, argv) {
   const options = {};
   for (let i = 0; i < argv.length; i++) {
@@ -835,6 +844,87 @@ function streamsWriter(options) {
     closeFd(dfd);
   }
 }
+// ---- WR-7: Coordinator ## Wait writer ------------------------------------------------------------
+const ledgerFacts = (text) => {
+  const pm = parseLedger(text, true);
+  return JSON.stringify([pm.applied, pm.seqs, pm.order.map((k) => pm.rows[k])]);
+};
+const waitJson = (wait) => JSON.stringify(wait, null, 2);
+// Replaces (or appends) the one ## Wait section and points the one bound header at the actor.
+function renderWait(source, wait, actor) {
+  const block = `## Wait\n\n\`\`\`json\n${waitJson(wait)}\n\`\`\`\n`;
+  const section = waitSection(source);
+  if (section.headings > 1) throw new Hold('wait', 'progress.md has more than one ## Wait heading');
+  const many = 'progress.md has more than one Driver/Coordinator header line';
+  if (bindingHeaders(source).length > 1) throw new Hold('header', many);
+  let text;
+  if (!section.headings) text = `${source}${source.endsWith('\n') ? '' : '\n'}\n${block}`;
+  else {
+    const lines = source.split('\n');
+    const after = lines.slice(section.end);
+    text = `${lines.slice(0, section.start).join('\n')}\n${block}${after.length ? `\n${after.join('\n')}` : ''}`;
+  }
+  const headers = bindingHeaders(text);
+  if (headers.length > 1) throw new Hold('header', many);
+  // Rewriting a line that carries a comment would drop or expose comment text, so hold instead.
+  if (headers[0]?.hasComment) throw new Hold('header', 'the Driver/Coordinator header line carries an HTML comment');
+  const lines = text.split('\n');
+  const header = `Coordinator: ${actor}`;
+  // Anchors come from visible plain lines only, so that a commented or fenced example never receives the header.
+  const safe = parseMarkdown(text).visible.filter((v) => !v.hasComment && !v.html);
+  const run = safe.find((v) => /^Run: /.test(v.line))?.index ?? -1;
+  const title = safe.find((v) => /^# /.test(v.line))?.index ?? -1;
+  if (headers.length) lines[headers[0].index] = header;
+  else if (run >= 0) lines.splice(run + 1, 0, header);
+  else if (title >= 0) lines.splice(title + 1, 0, '', header);
+  else lines.unshift(header, '');
+  return lines.join('\n');
+}
+function waitWriter(options) {
+  const init = options['--init'] === true;
+  if (init === ('--expected-sha256' in options)) throw new Usage('pass exactly one of --expected-sha256 <hex> or --init');
+  if (!init && !HEX64.test(options['--expected-sha256'])) throw new Usage('--expected-sha256 must be 64 lowercase hex');
+  const actor = actorOption(options);
+  if (!validId(actor)) throw new Usage('wait-apply needs --actor-thread-id <threadId> matching the wait-record.js thread pattern');
+  const wait = json(options, '--wait-json');
+  const problems = validateWaitRecord(wait);
+  if (problems.length) throw new Hold('wait', `--wait-json fails the v2 schema: ${problems.join(', ')}`);
+  if (wait.owner.threadId !== actor) throw new Hold('actor', 'wait owner.threadId is not --actor-thread-id');
+  // The writer holds to the reader's bounds, so that wait-record.js read can always load what lands.
+  if (Buffer.byteLength(waitJson(wait)) > MAX_BLOCK) throw new Hold('size', '## Wait JSON would exceed 16 KiB');
+  const rt = resolveRoot(options);
+  const terms = [];
+  const dfd = walkAt(rt.root, rt.segs, init);
+  terms.push({ id: 'root', status: 'pass', evidence: `${rt.root}/${rt.segs.join('/')}` });
+  try {
+    return klock(dfd, STREAMS_LOCK, () => {
+      fenceStreams(dfd, null, actor, terms);
+      return klock(dfd, 'progress.md.lock', () => {
+        terms.push({ id: 'lock', status: 'pass', evidence: 'progress.md.lock held' });
+        const current = readAt(dfd, 'progress.md');
+        if (init && current) throw new Hold('digest', 'progress.md exists; --init creates only an absent target');
+        if (!init && !current) throw new Hold('digest', 'progress.md is absent; use --init');
+        if (!init && sha256(current) !== options['--expected-sha256']) throw new Hold('digest', 'progress.md digest is stale');
+        terms.push({ id: 'digest', status: 'pass', evidence: init ? 'absent target (--init)' : options['--expected-sha256'] });
+        const source = init ? `# Coordinator run ${rt.label}\n\n${section([], [], {})}` : current.toString('utf8');
+        const text = renderWait(source, wait, actor);
+        if (Buffer.byteLength(text) > MAX_FILE) throw new Hold('size', 'progress.md would exceed 1 MiB');
+        // The reader's own classifier must see exactly this record under one clean header, so that every write reads back.
+        const check = classify(text, actor, wait.runId);
+        if (ledgerFacts(text) !== ledgerFacts(source) || check?.kind !== 'candidate' || check.headers.length !== 1
+          || check.bound.length !== 1 || check.headers[0].hasComment || JSON.stringify(check.record) !== JSON.stringify(wait)) {
+          throw new Hold('roundtrip', 'candidate changes the ledger or wait-record.js would not read back its ## Wait');
+        }
+        if (!init && text === source) return { terms, sha256: options['--expected-sha256'], noop: true };
+        replaceAt(dfd, 'progress.md', text);
+        terms.push({ id: 'write', status: 'pass', evidence: 'progress.md replaced atomically' });
+        return { terms, sha256: sha256(text), conditionId: wait.conditionId, runId: wait.runId };
+      });
+    });
+  } finally {
+    closeFd(dfd);
+  }
+}
 function healthCommand(options, print) {
   const role = options['--role'];
   if (role !== 'driver' && role !== 'coordinator') throw new Usage('--role must be driver or coordinator');
@@ -921,7 +1011,7 @@ export function main(argv, io = { stdout: (t) => process.stdout.write(t), stderr
       return accepted(r) || r.duplicate ? 0 : 2;
     }
     if (sub === 'stream-health') return healthCommand(options, print);
-    print(sub === 'streams-apply' ? streamsWriter(options) : writer(sub, options));
+    print(sub === 'streams-apply' ? streamsWriter(options) : sub === 'wait-apply' ? waitWriter(options) : writer(sub, options));
     return 0;
   } catch (error) {
     if (error instanceof Usage) { io.stderr(`envelope error: ${error.message}\n`); return 1; }
