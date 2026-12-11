@@ -2,7 +2,7 @@
 // Deterministic v2 dispatch CLI: wraps quota-pick.js with worktree isolation,
 // cross-lab review round caps, live capabilities validation, and council modes.
 import * as fs from 'node:fs';
-import { activeHolds, defaultCachePath, FRESH_TTL, readCache } from './quota-cache.js';
+import { defaultCachePath } from './quota-cache.js';
 import { DRIVERS, LABS } from './quota-pace.js';
 import { pick, ROLES } from './quota-pick.js';
 import { gather, loadCatalogs, loadSettings } from './quota-sources.js';
@@ -16,8 +16,9 @@ export const help = `Usage:
 Flags: --role (${ROLES.join('|')}), --council, --judge, --author-lab, --lab, --exclude,
   --tokens, --mode (browser|device|video), --round, --security, --capabilities,
   --settings, --usage-file, --catalog-dir, --cache-file, --now, --json, --help.
-Read-only: reads settings, usage snapshots, quota cache, catalogs, and capabilities JSON;
-writes nothing and retains no state.
+Read-only: reads settings, usage snapshots (or the configured cliproxy hub when
+  --usage-file is omitted), quota cache (90s fresh / 6h stale fallback and holds),
+  catalogs, and capabilities JSON; writes nothing and retains no state.
 Exit codes: 0 ok, 1 error, 2 hold/blocked.`;
 
 const VALUE = ['--role', '--lab', '--tokens', '--mode', '--round', '--capabilities',
@@ -25,6 +26,7 @@ const VALUE = ['--role', '--lab', '--tokens', '--mode', '--round', '--capabiliti
 const MULTI = ['--author-lab', '--exclude'];
 const BOOL = ['--council', '--judge', '--security', '--json'];
 const DELEGATE_ROLE = {
+  'axstack-driver': 'general',
   'axstack-author': 'implementation', 'axstack-reviewer': 'review',
   'axstack-scout': 'research', 'axstack-verifier': 'test', 'axstack-sweeper': 'general',
 };
@@ -59,12 +61,48 @@ export function parseArgs(argv) {
   return { ...f, role };
 }
 
-export function capabilityMismatch(capabilities, target, driver = null) {
-  if (!Array.isArray(capabilities?.providers)) return 'invalid capabilities payload: missing providers array';
+function isCapabilitiesObject(capabilities) {
+  return capabilities !== null && typeof capabilities === 'object' && !Array.isArray(capabilities)
+    && Array.isArray(capabilities.providers);
+}
+
+function validateCapabilities(capabilities) {
+  if (!isCapabilitiesObject(capabilities)) {
+    throw Error('--capabilities must contain a JSON object with a providers array');
+  }
+  for (const p of capabilities.providers) {
+    if (p === null || typeof p !== 'object' || Array.isArray(p)) {
+      throw Error('--capabilities providers entries must be JSON objects');
+    }
+  }
+}
+
+function crossProviderError(capabilities, targetProvider, checkCrossProvider) {
+  if (!checkCrossProvider) return null;
+  const inheritedId = typeof capabilities?.inheritedProviderInstanceId === 'string' && capabilities.inheritedProviderInstanceId.trim()
+    ? capabilities.inheritedProviderInstanceId
+    : null;
+  if (!inheritedId || targetProvider.providerInstanceId === inheritedId) return null;
+  const inherited = capabilities.providers.find((x) => x?.providerInstanceId === inheritedId);
+  if (inherited && inherited.canRunCrossProviderChildTask !== true) {
+    return `capabilities ${inheritedId} canRunCrossProviderChildTask is not true`;
+  }
+  if (targetProvider.canRunCrossProviderChildTask !== true) {
+    return `capabilities ${targetProvider.providerInstanceId} canRunCrossProviderChildTask is not true`;
+  }
+  return null;
+}
+
+export function capabilityMismatch(capabilities, target, driver = null, { checkCrossProvider = true } = {}) {
+  if (!isCapabilitiesObject(capabilities)) {
+    return 'invalid capabilities payload: missing providers array';
+  }
   const p = capabilities.providers.find((x) => x?.providerInstanceId === target.providerInstanceId);
   if (!p) return `capabilities missing providerInstanceId ${target.providerInstanceId}`;
   if (driver && p.driverKind && p.driverKind !== driver) return `capabilities driver mismatch for ${target.providerInstanceId}`;
   if (p.canRunChildTask !== true) return `capabilities ${target.providerInstanceId} canRunChildTask is not true`;
+  const crossErr = crossProviderError(capabilities, p, checkCrossProvider);
+  if (crossErr) return crossErr;
   const m = Array.isArray(p.models) ? p.models.find((x) => x?.id === target.model) : null;
   if (!m) return `capabilities ${target.providerInstanceId} lacks model ${target.model}`;
   for (const [k, v] of Object.entries(target.options ?? {})) {
@@ -76,21 +114,24 @@ export function capabilityMismatch(capabilities, target, driver = null) {
   return null;
 }
 
-function capabilitiesToCatalogs(capabilities) {
-  if (!Array.isArray(capabilities?.providers)) throw Error('--capabilities must contain a providers array');
-  return capabilities.providers.map((p) => ({
-    instanceId: p.providerInstanceId, driver: p.driverKind,
-    enabled: p.canRunChildTask === true, installed: p.canRunChildTask === true,
-    status: p.canRunChildTask === true ? 'ready' : 'unavailable',
-    models: (Array.isArray(p.models) ? p.models : []).map((m) => ({
-      slug: m.id,
-      capabilities: {
-        optionDescriptors: (Array.isArray(m.options) ? m.options : []).map((o) => ({
-          id: o.id, options: (Array.isArray(o.values) ? o.values : []).map((id) => ({ id })),
-        })),
-      },
-    })),
-  }));
+function capabilitiesToCatalogs(capabilities, { checkCrossProvider = true } = {}) {
+  validateCapabilities(capabilities);
+  return capabilities.providers.map((p) => {
+    const ready = p.canRunChildTask === true && !crossProviderError(capabilities, p, checkCrossProvider);
+    return {
+      instanceId: p.providerInstanceId, driver: p.driverKind,
+      enabled: ready, installed: ready,
+      status: ready ? 'ready' : 'unavailable',
+      models: ready ? (Array.isArray(p.models) ? p.models : []).map((m) => ({
+        slug: m.id,
+        capabilities: {
+          optionDescriptors: (Array.isArray(m.options) ? m.options : []).map((o) => ({
+            id: o.id, options: (Array.isArray(o.values) ? o.values : []).map((id) => ({ id })),
+          })),
+        },
+      })) : [],
+    };
+  });
 }
 
 function intersectCatalogs(a, b) {
@@ -112,7 +153,7 @@ function intersectCatalogs(a, b) {
   });
 }
 
-function annotateCapabilities(excluded, capabilities, settings) {
+function annotateCapabilities(excluded, capabilities, settings, checkCrossProvider) {
   if (!capabilities) return excluded;
   return excluded.map((e) => {
     if (!e.reason?.startsWith('catalog')) return e;
@@ -123,14 +164,17 @@ function annotateCapabilities(excluded, capabilities, settings) {
     const opt = e.reason.match(/^catalog lacks ([^=]+)=(.+)$/);
     const detail = capabilityMismatch(capabilities, {
       providerInstanceId: id, model: e.model, options: opt ? { [opt[1]]: opt[2] } : {},
-    }, driver);
+    }, driver, { checkCrossProvider });
     return detail ? { ...e, reason: `capability mismatch: ${detail}` } : e;
   });
 }
 
-async function readInputs(f) {
+async function readInputs(f, checkCrossProvider) {
   const now = f['--now'] ? Date.parse(f['--now']) : Date.now();
   if (!Number.isFinite(now)) throw Error('invalid --now');
+  const hasCapabilities = Object.hasOwn(f, '--capabilities');
+  const capabilities = hasCapabilities ? JSON.parse(fs.readFileSync(f['--capabilities'], 'utf8')) : null;
+  if (hasCapabilities) validateCapabilities(capabilities);
   let loaded = null;
   try { loaded = loadSettings(f['--settings'] ?? `${process.env.HOME}/.t3/userdata/settings.json`); }
   catch (err) { if (f['--settings']) throw err; }
@@ -138,23 +182,12 @@ async function readInputs(f) {
   const usage = hasUsage ? JSON.parse(fs.readFileSync(f['--usage-file'], 'utf8')) : null;
   if (hasUsage && !Array.isArray(usage)) throw Error('--usage-file must hold a snapshot array');
   const cachePath = f['--cache-file'] ?? (hasUsage ? null : defaultCachePath());
-  let cache = null;
-  if (cachePath) { try { cache = readCache(cachePath); } catch { cache = null; } }
-  const holds = cache ? activeHolds(cache, now) : {};
-  const freshHit = !hasUsage && cache?.fetchedAt && now - Date.parse(cache.fetchedAt) >= 0 && now - Date.parse(cache.fetchedAt) <= FRESH_TTL;
   const g = await gather({
     settings: loaded?.settings, settingsPath: loaded?.path, usage,
-    cachePath: freshHit ? cachePath : null, noCache: !freshHit, now,
+    cachePath, readOnly: true, now,
   });
-  for (const [lab, until] of Object.entries(holds)) {
-    if (!g.pools[lab]) continue;
-    g.pools[lab].hold = until;
-    g.pools[lab].state = 'exhausted';
-    if (lab === 'claude' && g.pools[lab].fable) Object.assign(g.pools[lab].fable, { autoOk: false, councilOk: false });
-  }
-  const capabilities = f['--capabilities'] ? JSON.parse(fs.readFileSync(f['--capabilities'], 'utf8')) : null;
   const dirCatalogs = f['--catalog-dir'] ? loadCatalogs(loaded?.settings, f['--catalog-dir']) : null;
-  const capCatalogs = capabilities ? capabilitiesToCatalogs(capabilities) : null;
+  const capCatalogs = hasCapabilities ? capabilitiesToCatalogs(capabilities, { checkCrossProvider }) : null;
   return { loaded, g, capabilities, catalogs: dirCatalogs && capCatalogs ? intersectCatalogs(dirCatalogs, capCatalogs) : (capCatalogs ?? dirCatalogs) };
 }
 
@@ -174,39 +207,54 @@ export async function dispatch(f) {
       };
     }
   }
-  const { loaded, g, capabilities, catalogs } = await readInputs(f);
+  const checkCrossProvider = role !== 'axstack-owner';
+  const { loaded, g, capabilities, catalogs } = await readInputs(f, checkCrossProvider);
   /** @type {any} */
   const picked = pick({
     role, pools: g.pools, settings: loaded?.settings, catalogs, lab: f['--lab'], authorLabs: f['--author-lab'],
     exclude: f['--exclude'], mode: f['--mode'], tokens: f['--tokens'] === undefined ? undefined : Number(f['--tokens']),
   });
-  const excluded = annotateCapabilities(picked.excluded, capabilities, loaded?.settings);
+  const excluded = annotateCapabilities(picked.excluded, capabilities, loaded?.settings, checkCrossProvider);
   if (picked.action !== 'pick') {
     const capReasons = excluded.filter((e) => e.reason?.startsWith('capability mismatch:')).map((e) => e.reason);
     return { code: 2, result: { ...picked, excluded, reason: capReasons.length ? `${picked.reason} (${capReasons.join('; ')})` : picked.reason } };
   }
   if (role === 'axstack-council') {
-    const seats = picked.seats.map((seat) => ({ ...seat, delegateArgs: { role: 'design', isolation: 'shared', target: seat.target } }));
-    const blindLabels = f['--judge'] ? ['A', 'B', 'C'].slice(0, seats.length) : undefined;
+    const { seats: pickedSeats, ...pickedBase } = picked;
+    if (capabilities) {
+      for (const seat of pickedSeats) {
+        const err = capabilityMismatch(capabilities, seat.target, DRIVERS[seat.lab], { checkCrossProvider });
+        if (err) return { code: 2, result: { ...pickedBase, action: 'held', excluded, reason: `capability mismatch: ${err}` } };
+      }
+    }
+    const seats = pickedSeats.map((seat) => ({ ...seat, delegateArgs: { role: 'design', isolation: 'shared', target: seat.target } }));
+    if (f['--judge'] && seats.length < 3) {
+      const capReasons = excluded.filter((e) => e.reason?.startsWith('capability mismatch:')).map((e) => e.reason);
+      const baseReason = `council --judge requires 3 available labs (got ${seats.length})`;
+      return {
+        code: 2,
+        result: {
+          ...pickedBase,
+          action: 'held',
+          mode: 'arena-judge',
+          excluded,
+          reason: capReasons.length ? `${baseReason} (${capReasons.join('; ')})` : baseReason,
+        },
+      };
+    }
+    const blindLabels = f['--judge'] ? ['A', 'B', 'C'] : undefined;
     const judgeRubric = blindLabels ? {
-      forcedRank: blindLabels.map((_, i) => `#${i + 1}`),
+      forcedRank: ['#1', '#2', '#3'],
       requiredSections: ['forced-rank', 'dealbreakers', 'best-idea-to-steal'], bannedScoring: '1-10',
     } : undefined;
-    return { code: 0, result: { ...picked, excluded, seats, mode: f['--judge'] ? 'arena-judge' : 'fast-council', ...(blindLabels ? { blindLabels, judgeRubric } : {}) } };
+    return { code: 0, result: { ...pickedBase, excluded, seats, mode: f['--judge'] ? 'arena-judge' : 'fast-council', ...(blindLabels ? { blindLabels, judgeRubric } : {}) } };
   }
   if (capabilities) {
-    const err = capabilityMismatch(capabilities, picked.target, DRIVERS[picked.lab]);
+    const err = capabilityMismatch(capabilities, picked.target, DRIVERS[picked.lab], { checkCrossProvider });
     if (err) return { code: 2, result: { ...picked, action: 'held', excluded, reason: `capability mismatch: ${err}` } };
   }
-  if (role === 'axstack-driver') {
-    const workspaceStrategy = { type: 'worktree', startFromOrigin: true };
-    return {
-      code: 0,
-      result: { ...picked, excluded, launchMode: 't3_thread_launch', isolation: 'worktree', workspaceStrategy, launchArgs: { modelSelection: picked.modelSelection, workspaceStrategy } },
-    };
-  }
   if (role === 'axstack-owner') return { code: 0, result: { ...picked, excluded, launchMode: 'session' } };
-  const isolation = role === 'axstack-author' ? 'worktree' : 'shared';
+  const isolation = role === 'axstack-author' || role === 'axstack-driver' ? 'worktree' : 'shared';
   const delegateArgs = { role: DELEGATE_ROLE[role], isolation, target: picked.target };
   const extra = role === 'axstack-reviewer'
     ? { round: f['--round'] === undefined ? 1 : Number(f['--round']), maxRounds: f['--security'] ? 3 : 2, security: !!f['--security'] } : {};
