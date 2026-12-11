@@ -116,8 +116,33 @@ export function parseMarkers(body) {
 }
 
 function reviewLogin(entry) {
-  const login = entry.author?.login ?? entry.author;
+  const login = entry.author?.login ?? entry.author ?? entry.user?.login;
   return typeof login === 'string' ? login.toLowerCase() : '';
+}
+
+function isBotReview(entry) {
+  if (!entry || entry.isBot === false) return false;
+  const types = [entry.authorType, entry.author?.__typename, entry.author?.type, entry.user?.type];
+  if (types.some(type => typeof type === 'string' && type && type !== 'Bot')) return false;
+  return entry.isBot === true || types.includes('Bot') || /\[bot\]$/i.test(reviewLogin(entry));
+}
+
+function latestBotReview(entries, author) {
+  // Include the request itself so only a strictly later review can supersede it.
+  const reviews = entries.filter(next => isBotReview(next) && reviewLogin(next) === author);
+  const submitted = entry => entry.submittedAt ?? entry.submitted_at;
+  if (reviews.every(entry => submitted(entry) == null)) return reviews.at(-1);
+  let latest, latestTime = -Infinity;
+  for (const review of reviews) {
+    const time = Date.parse(submitted(review));
+    if (!Number.isFinite(time)) return;
+    if (time === latestTime) latest = undefined;
+    if (time > latestTime) {
+      latest = review;
+      latestTime = time;
+    }
+  }
+  return latest;
 }
 
 function cleanReview(entry) {
@@ -129,22 +154,18 @@ function cleanReview(entry) {
 function changeRequests(entries, atHead) {
   const humanChangesRequested = [], botChangesRequestedCurrent = [], botChangesRequestedStale = [];
   const commitOf = entry => entry.commit?.oid ?? entry.commit_id;
-  for (const [index, entry] of entries.entries()) {
+  for (const entry of entries) {
     if (entry?.state !== 'CHANGES_REQUESTED') continue;
     const author = reviewLogin(entry);
     const commit = commitOf(entry);
     const request = { id: entry.id, author, commit };
-    if (!(entry.isBot === true || entry.authorType === 'Bot' || /\[bot\]$|bot$/i.test(author))) {
+    if (!isBotReview(entry)) {
       humanChangesRequested.push(request);
       continue;
     }
     const old = typeof commit === 'string' && /^[a-f\d]{7,64}$/i.test(commit) && !atHead(commit);
-    const superseded = old && author && entries.some((next, position) => {
-      if (!cleanReview(next) || reviewLogin(next) !== author || !atHead(commitOf(next))) return false;
-      // Saved reviews without timestamps are in submission order.
-      if (!entry.submittedAt && !next.submittedAt) return position > index;
-      return Date.parse(next.submittedAt) > Date.parse(entry.submittedAt);
-    });
+    const latest = old && author && latestBotReview(entries, author);
+    const superseded = cleanReview(latest) && atHead(commitOf(latest));
     (superseded ? botChangesRequestedStale : botChangesRequestedCurrent).push(request);
   }
   const staleBotDismissable = botChangesRequestedStale.length > 0;
@@ -222,7 +243,7 @@ const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> -
        [--pr-file <json>] [--stops <file>] [--security] [--allow-large] [--json]
 --repo, --base, --head  Compare the merge-base to the resolved head in this checkout.
 --pr-file  Read saved scope, head, checks, reviews, body, reviewer requests and merge queue metadata.
-           Review order uses submittedAt or oldest-first input without timestamps.
+           Review order uses submittedAt or submitted_at, or oldest-first input without timestamps.
            Supply commit.oid or commit_id and explicit findings/blockers counts or lists
            to identify clean bot follow-ups. All open change requests still block.
 --stops    Read {"stops":[...],"excludeStops":[...]} (default: .axstack/stops.json in the resolved base commit).
@@ -269,7 +290,8 @@ function git(repo, ...args) {
 }
 
 const statFlags = ['--numstat', '-z', '-M', '--no-relative', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none'];
-const lockfile = path => path.endsWith('.lock') || /(^|\/)package-lock\.json$/.test(path);
+const lockfiles = ['bun.lock', 'bun.lockb', 'package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock'];
+const lockfile = path => lockfiles.includes(path.split('/').at(-1));
 const conventional = /^(feat|fix|chore|docs|test|refactor|perf|ci|build|style|revert)(\([^)]+\))?!?: .+/;
 
 // Git log prefixes each group of numstat rows with a NUL-delimited SHA and message.
