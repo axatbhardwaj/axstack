@@ -51,13 +51,13 @@ beforeAll(() => {
   put('.axstack/stops.json', JSON.stringify({ stops: ['docs/**'] }));
   base = commit('base');
   put('src/file.js');
-  safe = commit('safe');
+  safe = commit('feat: add safe file');
   mkdirSync(`${repo}/tmp`);
   renameSync(`${repo}/${sandbox}`, `${repo}/${renamed}`);
   rmSync(`${repo}/${deleted}`);
   for (const path of Object.keys(stopped).filter(path => path !== sandbox && path !== deleted)) put(path);
   put('docs/readme.md');
-  risk = commit('risk');
+  risk = commit('test: include all stop patterns');
   git('checkout', '--detach', '-q', base);
   put('billing/base-only');
   put('.axstack/stops.json', JSON.stringify({ stops: ['src/**'] }));
@@ -93,14 +93,16 @@ const check = (status = 'COMPLETED', conclusion = 'SUCCESS') => ({ name: 'CI', s
 const metadata = head => ({ headRefOid: head, comments: [marker(head.slice(0, 7))],
   authorLabs: ['openai'], unresolvedThreads: 0, checks: [check()] });
 
-test('safe diff reports five evidenced terms and counts without changing the repository', () => {
+test('safe diff reports nine evidenced terms and counts without changing the repository', () => {
   const index = readFileSync(`${repo}/.git/index`);
   const result = facts();
   expect(result.code, result.stderr).toBe(0);
-  expect(result.data.summary).toEqual({ pass: 1, fail: 0, unknown: 0, na: 4 });
-  expect(Object.keys(result.data.terms).sort()).toEqual(['checks', 'cross-lab-review', 'head-match', 'scope-lock', 'stop-paths']);
+  expect(result.data.summary).toEqual({ pass: 2, fail: 0, unknown: 0, na: 7 });
+  expect(Object.keys(result.data.terms).sort()).toEqual([
+    'checks', 'commit-hygiene', 'cross-lab-review', 'head-match', 'merge-queue', 'pr-body', 'reviewers', 'scope-lock', 'stop-paths',
+  ]);
   for (const [name, term] of Object.entries(result.data.terms)) {
-    expect(term.status).toBe(name === 'stop-paths' ? 'pass' : 'n/a');
+    expect(term.status).toBe(['stop-paths', 'commit-hygiene'].includes(name) ? 'pass' : 'n/a');
     expect(term.evidence).toBeDefined();
   }
   expect(readFileSync(`${repo}/.git/index`)).toEqual(index);
@@ -186,7 +188,7 @@ test('review matches current SHA, enforces all author labs, round budget and thr
 test('help documents inputs, effects and exits, and invalid input exits 1', () => {
   const help = invoke('--help');
   expect(help.code).toBe(0);
-  for (const flag of ['facts', '--repo', '--base', '--head', '--pr-file', '--stops', '--security', '--json', '--help']) expect(help.stdout).toContain(flag);
+  for (const flag of ['facts', '--repo', '--base', '--head', '--pr-file', '--stops', '--security', '--allow-large', '--json', '--help']) expect(help.stdout).toContain(flag);
   expect(help.stdout).toMatch(/read-only/i);
   expect(help.stdout).toMatch(/writes nothing/i);
   expect(invoke('facts', '--wat').code).toBe(1);
@@ -251,7 +253,8 @@ test('a change request at head blocks both review and comment markers', () => {
     expect(result.code).toBe(2);
   }
   const stale = { ...marker(base), state: 'CHANGES_REQUESTED', commit: { oid: base } };
-  expect(facts(safe, { ...metadata(safe), reviews: [stale] }).code).toBe(0);
+  expect(facts(safe, { ...metadata(safe), reviews: [stale] }).code).toBe(2);
+  expect(facts(safe, { ...metadata(safe), reviews: [{ ...stale, state: 'DISMISSED' }] }).code).toBe(0);
 });
 
 test.each(['APPROVED', 'COMMENTED', 'DISMISSED', 'PENDING'])('review state %s controls marker eligibility', state => {
@@ -297,5 +300,139 @@ test('unrelated histories give unknown path evidence and exit 2', () => {
   const result = compare(unrelated, risk);
   expect(result.code, result.stderr).toBe(2);
   expect(result.data.terms['stop-paths'].status).toBe('unknown');
+  expect(result.data.terms['commit-hygiene'].status).toBe('unknown');
   expect(result.data.terms['stop-paths'].evidence.reason).toMatch(/ancestor|merge.base/i);
+});
+
+test('base and explicit exclusions apply only to built-ins, never explicit stops or policy itself', () => {
+  const policy = { stops: ['auth.ts'], excludeStops: ['**/*auth*', 'billing/**', '.axstack/**'] };
+  const path = '.axstack/stops.json';
+  git('checkout', '--detach', '-q', base);
+  put(path, JSON.stringify(policy));
+  const trusted = commit('chore: configure exclusions');
+  put(path, JSON.stringify({ stops: [], excludeStops: ['**'] }));
+  for (const file of ['auth.ts', 'author.js', 'billing/item', 'secrets/key']) put(file);
+  const changed = commit('test: exercise policy precedence');
+  git('checkout', '--detach', '-q', risk);
+  const override = `${owned}/override.json`;
+  writeFileSync(override, JSON.stringify(policy));
+  for (const result of [compare(trusted, changed), facts(changed, undefined, '--stops', override)]) {
+    expect(result.data.terms['stop-paths'].evidence.matches.map(m => m.path)).toEqual([path, 'auth.ts', 'secrets/key']);
+  }
+  writeFileSync(override, JSON.stringify({ stops: [], excludeStops: [''] }));
+  expect(facts(safe, undefined, '--stops', override).code).toBe(1);
+});
+
+test('PR description, reviewers and queue enforce their independent limits only when supplied', () => {
+  const terms = change => facts(safe, { ...metadata(safe), ...change }).data.terms;
+  for (const change of [{ body: '\n'.repeat(80) }, { requestedTeams: ['org/team'] }, { mergeQueueEnabled: true, autoMergeEnabled: true }]) {
+    expect(facts(safe, { ...metadata(safe), ...change }).code).toBe(2);
+  }
+  const absent = terms({});
+  for (const key of ['pr-body', 'reviewers', 'merge-queue']) expect(absent[key].status).toBe('n/a');
+  expect(terms({ body: '\n'.repeat(79) })['pr-body'].status).toBe('pass');
+  expect(terms({ body: '\n'.repeat(80) })['pr-body'].status).toBe('fail');
+  expect(terms({ body: 42 })['pr-body'].status).toBe('unknown');
+  expect(terms({ requestedReviewers: ['one'] }).reviewers.status).toBe('pass');
+  expect(terms({ requestedTeams: [] }).reviewers.status).toBe('pass');
+  expect(terms({ requestedReviewers: ['a', 'b'] }).reviewers.status).toBe('fail');
+  expect(terms({ requestedTeams: ['org/team'] }).reviewers.status).toBe('fail');
+  expect(terms({ requestedTeams: null }).reviewers.status).toBe('unknown');
+  const queued = { mergeQueueEnabled: true, autoMergeEnabled: true };
+  expect(terms(queued)['merge-queue']).toMatchObject({ status: 'fail', evidence: {
+    forbiddenFlags: ['--delete-branch', '-d', '--match-head-commit'], mergeMethod: 'merge',
+  } });
+  for (const change of [{ mergeQueueEnabled: true }, { ...queued, mergeQueueEntry: {} }, { ...queued, mergeQueueEnabled: false }]) {
+    expect(terms(change)['merge-queue']).toMatchObject({ status: 'pass', evidence: { mergeMethod: 'merge' } });
+  }
+  expect(terms({ mergeQueueEnabled: 'yes' })['merge-queue'].status).toBe('unknown');
+});
+
+test('human and bot requests block until dismissal, with stale evidence only after a clean same-bot review', () => {
+  const review = reviews => facts(safe, { ...metadata(safe), reviews }).data.terms['cross-lab-review'];
+  const request = { id: 1, state: 'CHANGES_REQUESTED', commit_id: base, author: 'alice' };
+  const bot = { ...request, id: 2, author: { login: 'Scan[bot]' } };
+  const clean = { state: 'COMMENTED', author: 'scan[bot]', commit: { oid: safe }, findings: 0, blockers: [], body: '' };
+  expect(review([request]).status).toBe('fail');
+  expect(review([bot, { ...clean, body: undefined }]).status).toBe('fail');
+  const result = review([request, bot, { ...request, id: 3, isBot: true, commit_id: safe }, clean]);
+  expect(result.status).toBe('fail');
+  expect(result.evidence).toMatchObject({
+    humanChangesRequested: [{ id: 1 }], botChangesRequestedCurrent: [{ id: 3 }],
+    botChangesRequestedStale: [{ id: 2 }], staleBotDismissable: true, dismissRequiresComment: true,
+  });
+  const explicit = { ...request, authorType: 'Bot', author: 'scanner' };
+  const approved = { ...clean, author: 'scanner', state: 'APPROVED' };
+  expect(review([explicit, approved])).toMatchObject({ status: 'fail', evidence: { staleBotDismissable: true } });
+  expect(review([{ ...explicit, state: 'DISMISSED' }, approved]).status).toBe('pass');
+  for (const entries of [
+    [clean, bot], [bot, { ...clean, author: 'otherbot' }], [bot, { ...clean, findings: 1 }],
+    [bot, { ...clean, blockers: ['open'] }], [bot, { ...clean, commit: { oid: base } }],
+    [{ ...bot, submittedAt: '2026-02-02' }, { ...clean, submittedAt: '2026-02-01' }],
+    [{ ...bot, commit_id: safe }, clean],
+  ]) {
+    expect(review(entries)).toMatchObject({ status: 'fail', evidence: { botChangesRequestedStale: [], staleBotDismissable: false } });
+  }
+});
+
+function synthetic(parent, message, otherParent) {
+  return git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.test',
+    'commit-tree', `${parent}^{tree}`, '-p', parent, ...(otherParent ? ['-p', otherParent] : []), '-m', message);
+}
+
+test('hygiene reports every bad non-merge commit and never waives messages or file counts', () => {
+  const valid = synthetic(safe, `feat(ui)!: ${'x'.repeat(61)}\n\n${'x'.repeat(72)}\nSee https://example.test/${'x'.repeat(90)}`);
+  const merge = synthetic(valid, 'Merge branch', synthetic(base, 'ci: test side branch'));
+  expect(facts(merge).code).toBe(0);
+  const bad = synthetic(merge, 'bad subject');
+  const long = synthetic(bad, `fix: ${'x'.repeat(68)}`);
+  const footer = synthetic(long, `docs: attribution\n\nSigned-off-by: ${'x'.repeat(60)}`);
+  for (const sha of [bad, long, footer]) expect(facts(sha).code).toBe(2);
+  const hygiene = facts(footer).data.terms['commit-hygiene'];
+  expect(hygiene.status).toBe('fail');
+  expect(hygiene.evidence.commitCount).toBe(6);
+  expect(hygiene.evidence.invalidMessages.map(item => item.sha).sort()).toEqual([bad, long, footer].sort());
+  const files = facts(risk, undefined, '--allow-large').data.terms['commit-hygiene'];
+  expect(files.status).toBe('fail');
+  expect(files.evidence.multiFileCommits).toEqual([{ sha: risk, fileCount: Object.keys(stopped).length + 1 }]);
+});
+
+test('the 41st non-merge commit triggers an explicit overridable step back', () => {
+  let tip = base;
+  for (let i = 0; i < 40; i++) tip = synthetic(tip, 'test: empty');
+  expect(facts(tip).code).toBe(0);
+  tip = synthetic(tip, 'test: one more');
+  const result = facts(tip);
+  expect(result.code).toBe(2);
+  expect(result.data.terms['commit-hygiene'].evidence).toMatchObject({ commitCount: 41, reason: 'architectural-step-back' });
+  expect(facts(tip, undefined, '--allow-large').data.terms['commit-hygiene'])
+    .toMatchObject({ status: 'pass', evidence: { allowLarge: true, reason: 'architectural-step-back' } });
+});
+
+test('net diff size excludes locks and counts deletions, while individual large commits only warn', () => {
+  git('checkout', '--detach', '-q', base);
+  for (const path of ['bun.lock', 'nested/package-lock.json', 'nested/yarn.lock']) {
+    put(path, 'lock\n'.repeat(3100));
+    commit('build: update lock');
+  }
+  put('source', 'line\n'.repeat(3000));
+  const limit = commit('feat: add source');
+  rmSync(`${repo}/${deleted}`);
+  const over = commit('chore: remove old test');
+  put('source', 'line\n'.repeat(2800));
+  const smaller = commit('refactor: trim source');
+  git('checkout', '--detach', '-q', risk);
+  expect(facts(over).code).toBe(2);
+  const result = facts(limit);
+  expect(result.code).toBe(0);
+  const { largeCommits, changedLines } = result.data.terms['commit-hygiene'].evidence;
+  expect(changedLines).toBe(3000);
+  expect(largeCommits).toContainEqual({ sha: limit, changedLines: 3000 });
+  expect(facts(over).data.terms['commit-hygiene']).toMatchObject({
+    status: 'fail', evidence: { changedLines: 3001, reason: 'architectural-step-back' },
+  });
+  expect(facts(over, undefined, '--allow-large').data.terms['commit-hygiene'].status).toBe('pass');
+  expect(facts(smaller).data.terms['commit-hygiene']).toMatchObject({
+    status: 'pass', evidence: { changedLines: 2801, largeCommits },
+  });
 });
