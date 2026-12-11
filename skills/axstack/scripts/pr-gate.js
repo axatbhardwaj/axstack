@@ -196,13 +196,15 @@ function crossLabReview(pr, head, maxRounds) {
 }
 
 /** Evaluate one resolved Git comparison and its optional saved PR metadata. */
-export function evaluatePrGate({ paths, head, pr = null, stops = [], excludeStops = [], security = false, comparisonError = '' }) {
+export function evaluatePrGate({ paths, head, pr = null, stops = [], excludeStops = [], security = false,
+  comparisonError = '', hygiene = null }) {
   const unknownPaths = comparisonError ? fact('unknown', { reason: comparisonError }) : null;
   const stopped = unknownPaths ?? stopPaths(paths, stops, excludeStops);
   const maxRounds = security || stopped.status === 'fail' ? 3 : 2;
   const unknownRoundBudget = security ? null : unknownPaths;
   const terms = {
     'stop-paths': stopped,
+    'commit-hygiene': unknownPaths ?? hygiene ?? fact('unknown', { reason: 'missing commit history' }),
     'pr-body': pr ? prBody(pr) : noMetadata(),
     reviewers: pr ? reviewers(pr) : noMetadata(),
     'merge-queue': pr ? mergeQueue(pr) : noMetadata(),
@@ -217,7 +219,7 @@ export function evaluatePrGate({ paths, head, pr = null, stops = [], excludeStop
 }
 
 const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> --base <ref> --head <ref>
-       [--pr-file <json>] [--stops <file>] [--security] [--json]
+       [--pr-file <json>] [--stops <file>] [--security] [--allow-large] [--json]
 --repo, --base, --head  Compare the merge-base to the resolved head in this checkout.
 --pr-file  Read saved scope, head, checks, reviews, body, reviewer requests and merge queue metadata.
            Review order uses submittedAt or oldest-first input without timestamps.
@@ -226,6 +228,8 @@ const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> -
 --stops    Read {"stops":[...],"excludeStops":[...]} (default: .axstack/stops.json in the resolved base commit).
            Optional exclusions apply only to built-ins, never explicit stops or .axstack/stops.json.
 --security Allow review round 3, as for a changed stop path.
+--allow-large  Disclose but waive the 40 non-merge commit and 3000 non-lockfile line limits.
+           Single-file and Conventional Commit checks still apply to every non-merge commit.
 --json     Emit compact JSON (default: indented JSON).
 --help     Show this help.
 
@@ -241,7 +245,7 @@ function options([command, ...argv]) {
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i];
     if (Object.hasOwn(args, key)) throw Error(`duplicate argument: ${key}`);
-    if (key === '--json' || key === '--security') args[key] = true;
+    if (key === '--json' || key === '--security' || key === '--allow-large') args[key] = true;
     else if (['--repo', '--base', '--head', '--pr-file', '--stops'].includes(key)) {
       const value = argv[++i];
       if (!value || value.startsWith('-')) throw Error(`missing value for ${key}`);
@@ -264,22 +268,80 @@ function git(repo, ...args) {
   return new TextDecoder('utf-8', { fatal: true }).decode(result.stdout);
 }
 
-function changedPaths(repo, mergeBase, head) {
-  const records = git(repo, 'diff', '--numstat', '-z', '-M', '--no-relative', '--no-ext-diff',
-    '--no-textconv', '--ignore-submodules=none', mergeBase, head, '--').split('\0');
+const statFlags = ['--numstat', '-z', '-M', '--no-relative', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none'];
+const lockfile = path => path.endsWith('.lock') || /(^|\/)package-lock\.json$/.test(path);
+const conventional = /^(feat|fix|chore|docs|test|refactor|perf|ci|build|style|revert)(\([^)]+\))?!?: .+/;
+
+// Git log prefixes each group of numstat rows with a NUL-delimited SHA and message.
+function* stats(output, history = false) {
+  const records = output.split('\0');
   if (records.pop() !== '') throw Error('incomplete Git numstat output');
-  const paths = new Set();
-  for (let i = 0; i < records.length; i++) {
-    const row = records[i];
-    const path = row.slice(row.indexOf('\t', row.indexOf('\t') + 1) + 1);
-    if (path) paths.add(path);
-    else {
-      // A rename has an empty pathname followed by its two NUL-delimited endpoints.
-      paths.add(records[++i]);
-      paths.add(records[++i]);
+  let i = 0;
+  while (i < records.length) {
+    const row = records[i++];
+    const counts = /^\n?(\d+|-)\t(\d+|-)\t/.exec(row);
+    if (!counts) {
+      if (!history || !/^[a-f\d]{40,64}$/.test(row) || i === records.length) throw Error('invalid Git numstat output');
+      yield { sha: row, message: records[i++] };
+      continue;
+    }
+    // A rename counts as one file but both endpoints need policy checks.
+    const path = row.slice(counts[0].length);
+    const paths = path ? [path] : [records[i++], records[i++]];
+    if (!paths.every(Boolean)) throw Error('incomplete Git rename');
+    const lines = counts[1] === '-' ? 0 : Number(counts[1]) + Number(counts[2]);
+    yield { paths, lines };
+  }
+}
+
+function messageProblems(message) {
+  const [subject, ...body] = message.split(/\r?\n/);
+  const problems = [];
+  if (!conventional.test(subject)) problems.push('non-conventional subject');
+  if ([...subject].length > 72) problems.push('subject exceeds 72 characters');
+  for (const [i, line] of body.entries()) {
+    if ([...line].length > 72 && !/https?:\/\/\S+/i.test(line)) problems.push(`line ${i + 2} exceeds 72 characters`);
+  }
+  return problems;
+}
+
+function commitHygiene(repo, range, changedLines, allowLarge) {
+  const history = git(repo, 'log', '--no-merges', '--no-show-signature', '--no-notes', '--format=%H%x00%B',
+    ...statFlags, range, '--');
+  const commits = [], invalidMessages = [], multiFileCommits = [], largeCommits = [];
+  for (const record of stats(history, true)) {
+    if (record.sha) {
+      const problems = messageProblems(record.message);
+      if (problems.length) invalidMessages.push({ sha: record.sha, problems });
+      commits.push({ sha: record.sha, fileCount: 0, lines: 0 });
+    } else {
+      const commit = commits.at(-1);
+      commit.fileCount++;
+      commit.lines += record.lines;
     }
   }
-  return [...paths].sort();
+  for (const { sha, fileCount, lines } of commits) {
+    if (fileCount > 1) multiFileCommits.push({ sha, fileCount });
+    if (lines > 200) largeCommits.push({ sha, changedLines: lines });
+  }
+  const commitCount = commits.length;
+  const oversized = commitCount > 40 || changedLines > 3000;
+  const failed = invalidMessages.length || multiFileCommits.length || (oversized && !allowLarge);
+  return fact(failed ? 'fail' : 'pass', {
+    commitCount, changedLines, invalidMessages, multiFileCommits, largeCommits, allowLarge,
+    ...(oversized && { reason: 'architectural-step-back', maxCommits: 40, maxChangedLines: 3000 }),
+  });
+}
+
+function compareHistory(repo, mergeBase, head, allowLarge) {
+  const paths = new Set();
+  let changedLines = 0;
+  for (const file of stats(git(repo, 'diff', ...statFlags, mergeBase, head, '--'))) {
+    for (const path of file.paths) paths.add(path);
+    if (!file.paths.every(lockfile)) changedLines += file.lines;
+  }
+  const hygiene = commitHygiene(repo, `${mergeBase}..${head}`, changedLines, allowLarge);
+  return { paths: [...paths].sort(), hygiene };
 }
 
 function parseObject(bytes, file) {
@@ -311,7 +373,7 @@ function main(argv) {
   const merge = runGit(repo, 'merge-base', base, head);
   const mergeBase = merge.exitCode === 0 && !merge.signalCode ? merge.stdout.toString().trim() : null;
   const comparisonError = mergeBase ? '' : merge.stderr.toString().trim() || 'no common ancestor';
-  const paths = mergeBase ? changedPaths(repo, mergeBase, head) : [];
+  const comparison = mergeBase ? compareHistory(repo, mergeBase, head, !!args['--allow-large']) : { paths: [] };
   const { stops, excludeStops = [] } = args['--stops'] ? readObject(args['--stops']) : baseStops(repo, base);
   for (const [name, patterns] of Object.entries({ stops, excludeStops })) {
     if (!Array.isArray(patterns) || !patterns.every(pattern => typeof pattern === 'string' && pattern.trim())) {
@@ -319,7 +381,7 @@ function main(argv) {
     }
   }
   const pr = args['--pr-file'] ? readObject(args['--pr-file']) : null;
-  const facts = evaluatePrGate({ paths, head, stops, excludeStops, pr, comparisonError, security: args['--security'] });
+  const facts = evaluatePrGate({ ...comparison, head, stops, excludeStops, pr, comparisonError, security: args['--security'] });
   console.log(JSON.stringify({ base, head, mergeBase, ...facts }, null, args['--json'] ? 0 : 2));
   return facts.summary.fail || facts.summary.unknown ? 2 : 0;
 }
