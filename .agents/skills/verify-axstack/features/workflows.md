@@ -665,13 +665,15 @@ and final-head reviewer/verifier delivery drives.
 ## Saved New-chat defaults and quota pacing
 
 Entry points: `bin/axstack-quota.js`, `skills/axstack/scripts/quota.js`, `quota-pace.js`,
-`quota-pick.js`, `quota-cache.js`, `quota-sources.js`, `sync-default.js`,
+`quota-pick.js`, `quota-cache.js`, `quota-sources.js`, `agy-usage.js`, `quota-rebalance.js`,
+`sync-default.js`,
 `default-settings.js`, `hub-usage.js`, `hub-secret.js`; policy and opt-in instructions:
 `skills/axstack/references/default-routing.md`. After Launch and Doctor:
 
 ```bash
 doctor > "$EVIDENCE/default-routing-doctor.log" 2>&1
 bun run test tests/workflows/quota-pace.test.js tests/workflows/quota-pick.test.js \
+  tests/workflows/agy-usage.test.js tests/workflows/quota-rebalance.test.js \
   tests/workflows/quota-cache.test.js tests/workflows/quota-cli.test.js \
   tests/workflows/default-routing.test.js tests/workflows/resolve-models.test.js \
   tests/workflows/default-reset-timing.test.js \
@@ -685,8 +687,11 @@ bun run test tests/workflows/quota-pace.test.js tests/workflows/quota-pick.test.
 
 Proof: live-shape fixtures (two Claude seats at 100%/42% with Fable scope, two
 Codex seats at 20%/16%, weekly-only) pace on viable seats; Antigravity 3p buckets
-never pace Google, native Google weekly buckets do; uncorroborated missing-session
-and malformed readings degrade only their seat. Ranking is transitive (3-point band,
+never pace Google. An executable fixture checks the hashed usage home, weekly and
+optional five-hour windows, timeouts, linked paths and independent stale fallback.
+Rebalance fixtures verify skip reasons, high-effort T3 selections, the 20-point
+lead, three-hour cooldown, emergency exits and opt-in cache records. Uncorroborated
+missing-session and malformed hub readings degrade only their seat. Ranking is transitive (3-point band,
 then weight times remaining). Role picks cover owner hysteresis (every eligible
 incumbent, unknown and behind included, keeps until a 10-point lead), paced
 driver/author with an Astra tie-break and `--lab` pin, reviewer multi-lab exclusion
