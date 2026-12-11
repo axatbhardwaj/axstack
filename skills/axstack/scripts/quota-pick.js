@@ -12,6 +12,12 @@ const MODELS = {
 export const BLOCKED = new Set(['exhausted', 'throttled', 'reserve']);
 const HEALTHY = new Set(['ok', 'unknown']);
 const KEY_OF = { claude: 'opus', google: 'neon', openai: 'astra' };
+// Match both fields: Antigravity can also serve third-party models.
+export function rebalanceLab(driver, model) {
+  return Object.values(KEY_OF).map((key) => MODELS[key])
+    .find(([, provider, slug]) => provider === driver && slug === model)?.[0];
+}
+
 export const ROLES = ['axstack-owner', 'axstack-driver', 'axstack-author', 'axstack-reviewer', 'axstack-scout',
   'axstack-verifier', 'axstack-sweeper', 'axstack-council'];
 
@@ -52,7 +58,8 @@ function candidate(ctx, key, value) {
   if (reason) { ctx.excluded.push({ lab, model, reason }); return null; }
   const pool = { state: 'unknown', headroom: 0, remaining: null, ...ctx.pools?.[lab], lab };
   // An unknown primary is not evidence for Opus overflow. Exclude it like a catalog gap.
-  if (ctx.rebalance && pool.state === 'unknown') {
+  if (ctx.rebalance && !BLOCKED.has(pool.state)
+    && (!['ok', 'behind'].includes(pool.state) || !Number.isFinite(ctx.pools?.[lab]?.headroom))) {
     ctx.excluded.push({ lab, model, reason: 'pool unknown' });
     return null;
   }
