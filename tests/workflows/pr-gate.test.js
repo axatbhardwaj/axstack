@@ -362,7 +362,7 @@ test('human and bot requests block until dismissal, with stale evidence only aft
     botChangesRequestedStale: [{ id: 2 }], staleBotDismissable: true, dismissRequiresComment: true,
   });
   const explicit = { ...request, authorType: 'Bot', author: 'scanner' };
-  const approved = { ...clean, author: 'scanner', state: 'APPROVED' };
+  const approved = { ...clean, author: 'scanner', isBot: true, state: 'APPROVED' };
   expect(review([explicit, approved])).toMatchObject({ status: 'fail', evidence: { staleBotDismissable: true } });
   expect(review([{ ...explicit, state: 'DISMISSED' }, approved]).status).toBe('pass');
   for (const entries of [
@@ -373,6 +373,55 @@ test('human and bot requests block until dismissal, with stale evidence only aft
   ]) {
     expect(review(entries)).toMatchObject({ status: 'fail', evidence: { botChangesRequestedStale: [], staleBotDismissable: false } });
   }
+});
+
+function requestEvidence(...reviews) {
+  const pr = { ...metadata(safe), reviews };
+  return evaluatePrGate({ paths: [], head: safe, pr }).terms['cross-lab-review'].evidence;
+}
+
+test('bare bot endings and explicit human signals keep change requests human', () => {
+  const authors = [
+    { author: 'talbot' }, { author: 'defi-bot' },
+    { author: 'scan[bot]', isBot: false, authorType: 'Bot' },
+    { author: 'scan[bot]', authorType: 'User', isBot: true },
+    { author: { login: 'scan[bot]', __typename: 'User', type: 'Bot' } },
+    { author: { login: 'scan[bot]', type: 'User' } },
+    { author: 'scan[bot]', user: { type: 'User' } },
+  ];
+  const reviews = authors.map((fields, id) => ({ ...fields, id, state: 'CHANGES_REQUESTED', commit_id: base }));
+  expect(requestEvidence(...reviews).humanChangesRequested.map(r => r.id)).toEqual(reviews.map(r => r.id));
+});
+
+test('a same-login follow-up must itself be a bot review', () => {
+  const request = { author: 'scanner', authorType: 'Bot', state: 'CHANGES_REQUESTED', commit_id: base };
+  const clean = { author: 'scanner', state: 'APPROVED', commit_id: safe, findings: 0 };
+  expect(requestEvidence(request, clean).staleBotDismissable).toBe(false);
+  expect(requestEvidence(request, { ...clean, author: { login: 'scanner', __typename: 'Bot' } }).staleBotDismissable).toBe(true);
+});
+
+test('only the latest same-bot review can establish a clean head', () => {
+  const bot = { author: 'scan[bot]' };
+  const request = { ...bot, id: 1, state: 'CHANGES_REQUESTED', commit_id: base, submittedAt: '2026-02-01' };
+  const clean = { ...bot, state: 'COMMENTED', findings: 0, commit_id: safe, submittedAt: '2026-02-02' };
+  for (const change of [{ findings: 2, blockers: ['open'] }, { state: 'CHANGES_REQUESTED' }, { commit_id: base }, { findings: undefined }]) {
+    const latest = { ...clean, ...change, submittedAt: '2026-02-03' };
+    const evidence = requestEvidence(request, clean, latest);
+    expect(evidence.botChangesRequestedCurrent.map(r => r.id)).toContain(1);
+    expect(evidence.staleBotDismissable).toBe(false);
+  }
+  const dirty = { ...clean, findings: 1, submittedAt: '2026-02-01T12:00:00Z' };
+  expect(requestEvidence(clean, dirty, request).staleBotDismissable).toBe(true);
+  expect(requestEvidence(request, clean, { ...dirty, author: 'other[bot]', submittedAt: '2026-02-03' }).staleBotDismissable).toBe(true);
+});
+
+test('REST submission times order reviews even when newest comes first', () => {
+  const request = { author: 'scan[bot]', state: 'CHANGES_REQUESTED', commit_id: base, submitted_at: '2026-02-02T00:00:00Z' };
+  const clean = { author: 'scan[bot]', state: 'COMMENTED', commit_id: safe, blockers: [], submitted_at: '2026-02-03T00:00:00Z' };
+  expect(requestEvidence(clean, request).staleBotDismissable).toBe(true);
+  expect(requestEvidence(request, { ...clean, submitted_at: '2026-02-01T00:00:00Z' }).staleBotDismissable).toBe(false);
+  const rest = { author: undefined, user: { login: 'defi-bot', type: 'Bot' } };
+  expect(requestEvidence({ ...clean, ...rest }, { ...request, ...rest }).staleBotDismissable).toBe(true);
 });
 
 function synthetic(parent, message, otherParent) {
@@ -411,15 +460,16 @@ test('the 41st non-merge commit triggers an explicit overridable step back', () 
 
 test('net diff size excludes locks and counts deletions, while individual large commits only warn', () => {
   git('checkout', '--detach', '-q', base);
-  for (const path of ['bun.lock', 'nested/package-lock.json', 'nested/yarn.lock']) {
+  for (const path of ['bun.lock', 'nested/bun.lockb', 'nested/package-lock.json', 'npm-shrinkwrap.json',
+    'deep/nested/pnpm-lock.yaml', 'nested/yarn.lock']) {
     put(path, 'lock\n'.repeat(3100));
     commit('build: update lock');
   }
-  put('source', 'line\n'.repeat(3000));
+  put('nested/other.lock', 'line\n'.repeat(3000));
   const limit = commit('feat: add source');
   rmSync(`${repo}/${deleted}`);
   const over = commit('chore: remove old test');
-  put('source', 'line\n'.repeat(2800));
+  put('nested/other.lock', 'line\n'.repeat(2800));
   const smaller = commit('refactor: trim source');
   git('checkout', '--detach', '-q', risk);
   expect(facts(over).code).toBe(2);
