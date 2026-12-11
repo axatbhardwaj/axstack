@@ -19,10 +19,15 @@ highest-priority routing-pool host with headroom for starting a new thread.
 
 Past load is the kernel 1/5/15-minute load average (/proc/loadavg), divided
 by the host's available CPUs (nproc); it is not an instant CPU percentage.
-Memory headroom is MemAvailable from /proc/meminfo. Eligible hosts with
-headroom are ranked by --priority order first (default: iobox > axat-vps >
-io > iosatellite > iobook), then by pressure = (0.5*1m + 0.3*5m + 0.2*15m)
-/ CPUs, then by usable memory. A host has headroom when pressure <= --max-load,
+Memory headroom is MemAvailable from /proc/meminfo. The pressure column is
+(0.5*1m + 0.3*5m + 0.2*15m) / CPUs, scaled by any host ceiling.
+Eligible hosts with headroom are ranked by --priority order first (default:
+iobox > axat-vps > io > iosatellite > iobook). Hosts with equal priority
+(unlisted hosts, or all hosts under --priority none) are then ranked by
+effective resource pressure: the highest of CPU pressure, disk IOPS and
+I/O stall PSI, each normalized to --max-load against its ceiling-scaled
+cutoff. Remaining ties go to more usable memory, then host name.
+A host has headroom when pressure <= --max-load,
 disk IOPS <= --max-iops, io PSI <= --max-io-psi and usable MemAvailable >= --min-mem-gib.
 Every manifest host is sampled and listed; hosts in both the manifest and the
 routing pool are eligible. Unreachable hosts are reported and the others are
@@ -74,10 +79,10 @@ function parseCeiling(spec) {
 function parsePriority(spec) {
   if (spec === 'none') return [];
   const hosts = spec.split(',');
-  if (hosts.length === 0 || hosts.some((host) => !validHostName(host))) {
+  if (hosts.some((host) => !validHostName(host))) {
     throw new Error(`--priority expects comma-separated host names or "none", got ${JSON.stringify(spec)}`);
   }
-  return [...new Set(hosts)];
+  return hosts;
 }
 
 function parseArgs(argv) {
