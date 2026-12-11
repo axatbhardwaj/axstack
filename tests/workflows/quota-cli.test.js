@@ -52,7 +52,7 @@ test('pick: reviewer multi-lab exclusion, exit 2 with none left, and council', (
   const r = await cli('pick', '--role', 'axstack-reviewer', '--author-lab', 'claude', '--author-lab', 'openai', ...base);
   expect(r.code).toBe(0);
   expect(r.json().target).toEqual({ providerInstanceId: 'antigravity', model: 'gemini-4-neon',
-    options: [{ id: 'thought_level', value: 'high' }] });
+    options: { thought_level: 'high' } });
   const none = await cli('pick', '--role', 'axstack-reviewer', '--author-lab', 'claude', '--author-lab', 'openai',
     '--exclude', 'google', ...base);
   expect(none.code).toBe(2);
@@ -65,9 +65,9 @@ test('pick: reviewer multi-lab exclusion, exit 2 with none left, and council', (
   expect(named.role).toBe('axstack-council');
   const driver = (await cli('pick', '--role', 'axstack-driver', ...base)).json();
   expect(driver.modelSelection).toEqual({ provider: 'codex', instanceId: 'codex', model: 'gpt-6.3-astra',
-    options: [{ id: 'reasoningEffort', value: 'high' }] });
+    options: { reasoningEffort: 'high' } });
   expect(driver.target).toEqual({ providerInstanceId: 'codex', model: 'gpt-6.3-astra',
-    options: [{ id: 'reasoningEffort', value: 'high' }] });
+    options: { reasoningEffort: 'high' } });
   expect((await cli('pick', '--role', 'axstack-escalate', ...base)).code).toBe(1);
   expect((await cli('pick', '--role', 'axstack-driver', '--kind', 'concrete', ...base)).code).toBe(1);
   const scout = (await cli('pick', '--role', 'axstack-scout', '--tokens', '120000', ...base)).json();
@@ -252,4 +252,55 @@ test('upstream errors and window labels never reach stdout or the cache', () => 
     expect(r.json().hubError).toBe(reason);
     expect(r.out + r.err).not.toContain('sentinel');
   }
+}));
+
+test('a pick in flight during a hold honors the hold committed before its cache merge', () => withHome(async ({ cli, put }) => {
+  const state = { calls: 0 };
+  let release;
+  state.gate = new Promise((r) => { release = r; });
+  const entered = new Promise((r) => { state.entered = r; });
+  const server = hubServer(state);
+  try {
+    const path = hubSettings(put, server.port);
+    const inflight = cli('pick', '--role', 'axstack-driver', '--lab', 'openai', '--settings', path, '--no-cache', '--json');
+    await entered;
+    expect((await cli('hold', '--lab', 'openai', '--until', iso(Date.now() + 3600000))).code).toBe(0);
+    release();
+    const r = await inflight;
+    expect(r.code).toBe(2);
+    expect(r.json()).toMatchObject({ action: 'held', pools: { openai: { state: 'exhausted' } } });
+  } finally { release(); server.stop(true); }
+}));
+
+test('hold and clear-hold refuse a cache file naming the settings or usage file before any write', () => withHome(async ({ dir, cli, put }) => {
+  fs.mkdirSync(`${dir}/.t3/userdata`, { recursive: true });
+  const home = `${dir}/.t3/userdata/settings.json`;
+  fs.writeFileSync(home, JSON.stringify(settings()));
+  const s = put('settings.json', settings());
+  const usage = put('u.json', [hub(liveIo())]);
+  const before = [home, s, usage].map((x) => fs.readFileSync(x, 'utf8'));
+  const until = ['--until', iso(Date.now() + 3600000)];
+  for (const [cache, extra] of [[home, []], [s, ['--settings', s]], [usage, ['--usage-file', usage]],
+    [usage, ['--settings', s, '--usage-file', usage]]]) {
+    expect((await cli('hold', '--lab', 'openai', ...until, '--cache-file', cache, ...extra)).code).toBe(1);
+    expect((await cli('clear-hold', '--lab', 'openai', '--cache-file', cache, ...extra)).code).toBe(1);
+  }
+  expect([home, s, usage].map((x) => fs.readFileSync(x, 'utf8'))).toEqual(before);
+  expect(fs.readdirSync(dir).sort()).toEqual(['.t3', 'settings.json', 'u.json']);
+}));
+
+test('an empty --usage-file or other value flag is an error and never reaches the live hub', () => withHome(async ({ dir, cli, put }) => {
+  const state = { calls: 0 };
+  const server = hubServer(state);
+  try {
+    const path = hubSettings(put, server.port);
+    for (const command of [['status'], ['default'], ['pick', '--role', 'axstack-driver']]) {
+      const r = await cli(...command, '--usage-file', '', '--settings', path, '--cache-file', `${dir}/q.json`, '--json');
+      expect(r.code).toBe(1);
+    }
+    expect((await cli('status', '--settings', '', '--json')).code).toBe(1);
+    expect((await cli('hold', '--lab', 'openai', '--until', iso(Date.now() + 3600000), '--cache-file', '')).code).toBe(1);
+    expect(state.calls).toBe(0);
+    expect(fs.existsSync(`${dir}/q.json`)).toBe(false);
+  } finally { server.stop(true); }
 }));
