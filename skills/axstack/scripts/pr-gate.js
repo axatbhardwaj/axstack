@@ -1,4 +1,7 @@
 #!/usr/bin/env bun
+import { readFileSync } from 'node:fs';
+import { gitArgv, gitEnv } from './git-argv.js';
+
 const builtinStops = [
   '**/migrations/**', '**/migration/**', '**/*migration*',
   '**/*auth*', '**/*secret*', '**/*.env', '**/*.env.*',
@@ -61,7 +64,7 @@ function checkRuns(pr) {
     const status = check?.status?.toUpperCase?.();
     const conclusion = check?.conclusion?.toUpperCase?.();
     if (!status || (status === 'COMPLETED' && !conclusion)) incomplete.push(check?.name ?? null);
-    else if (status !== 'COMPLETED' || !['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(conclusion)) blocking.push(check);
+    else if (status !== 'COMPLETED' || !['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(conclusion)) blocking.push({ name: check?.name ?? null, status, conclusion });
     else if (conclusion === 'SUCCESS') successes++;
   }
   const evidence = { total: pr.checks.length, successes, blocking, incomplete };
@@ -83,8 +86,8 @@ export function parseMarkers(body) {
 
 function crossLabReview(pr, head, maxRounds) {
   if (pr.commentsTruncated === true) return fact('unknown', { reason: 'truncated comments' });
-  const { unresolvedThreads = 0 } = pr;
-  if (!Number.isSafeInteger(unresolvedThreads) || unresolvedThreads < 0) return fact('unknown', { reason: 'invalid unresolvedThreads' });
+  const { unresolvedThreads } = pr;
+  if (unresolvedThreads !== undefined && (!Number.isSafeInteger(unresolvedThreads) || unresolvedThreads < 0)) return fact('unknown', { reason: 'invalid unresolvedThreads' });
   if (unresolvedThreads > 0) return fact('fail', { unresolvedThreads });
   const authorLabs = pr.authorLabs ?? [];
   if (!Array.isArray(authorLabs) || !authorLabs.every(lab => typeof lab === 'string' && lab.trim())) {
@@ -104,7 +107,7 @@ function crossLabReview(pr, head, maxRounds) {
       reviews.push(...markers.reviews);
     }
   }
-  const evidence = { head, maxRounds, authorLabs: [...labs], reviews, unresolvedThreads };
+  const evidence = { head, maxRounds, authorLabs: [...labs], reviews, unresolvedThreads: unresolvedThreads ?? null };
   if (!reviews.length) return fact('unknown', evidence);
   const current = reviews.filter(({ sha }) => sha.length >= 7 && head.startsWith(sha));
   if (!current.length) return fact('fail', { ...evidence, reason: 'no review at head' });
@@ -126,4 +129,105 @@ export function evaluatePrGate({ paths, head, pr = null, stops = [], security = 
   const summary = { pass: 0, fail: 0, unknown: 0, na: 0 };
   for (const { status } of Object.values(terms)) summary[status === 'n/a' ? 'na' : status]++;
   return { terms, summary };
+}
+
+const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> --base <ref> --head <ref>
+       [--pr-file <json>] [--stops <file>] [--security] [--json]
+--repo, --base, --head  Compare the two resolved commit trees in this checkout.
+--pr-file  Read saved PR metadata for scope, head, checks and cross-lab review.
+--stops    Add globs from {"stops":[...]} (default: <repo>/.axstack/stops.json if present).
+--security Allow review round 3, as for a changed stop path.
+--json     Emit compact JSON (default: indented JSON).
+--help     Show this help.
+
+Read-only Git via git-argv.js and optional JSON input files. Writes nothing and retains no state.
+Run from a trusted cwd with bun --no-env-file when inspecting another checkout.
+Facts describe the supplied snapshots only. No merge or grant of authority.
+Exit 0: every term is pass or n/a. Exit 1: invalid arguments, Git or input error.
+Exit 2: hold or incomplete (one or more fail or unknown terms).`;
+
+function options([command, ...argv]) {
+  if (command !== 'facts') throw Error('expected facts; see --help');
+  const args = {};
+  for (let i = 0; i < argv.length; i++) {
+    const key = argv[i];
+    if (Object.hasOwn(args, key)) throw Error(`duplicate argument: ${key}`);
+    if (key === '--json' || key === '--security') args[key] = true;
+    else if (['--repo', '--base', '--head', '--pr-file', '--stops'].includes(key)) {
+      const value = argv[++i];
+      if (!value || value.startsWith('-')) throw Error(`missing value for ${key}`);
+      args[key] = value;
+    } else throw Error(`unexpected argument: ${key}`);
+  }
+  for (const key of ['--repo', '--base', '--head']) if (!args[key]) throw Error(`missing ${key}`);
+  return args;
+}
+
+function git(repo, ...args) {
+  const result = Bun.spawnSync(gitArgv('-C', repo, ...args), {
+    env: { ...gitEnv(), GIT_NO_LAZY_FETCH: '1' }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
+  });
+  if (result.exitCode !== 0 || result.signalCode) throw Error(`git ${args[0]} failed: ${result.stderr.toString().trim()}`);
+  return new TextDecoder('utf-8', { fatal: true }).decode(result.stdout);
+}
+
+function changedPaths(repo, base, head) {
+  const records = git(repo, 'diff', '--numstat', '-z', '-M', '--no-relative', '--no-ext-diff',
+    '--no-textconv', '--ignore-submodules=none', base, head, '--').split('\0');
+  if (records.pop() !== '') throw Error('incomplete Git numstat output');
+  const paths = new Set();
+  for (let i = 0; i < records.length; i++) {
+    const row = records[i];
+    const path = row.slice(row.indexOf('\t', row.indexOf('\t') + 1) + 1);
+    if (path) paths.add(path);
+    else {
+      // A rename has an empty pathname followed by its two NUL-delimited endpoints.
+      paths.add(records[++i]);
+      paths.add(records[++i]);
+    }
+  }
+  return [...paths].sort();
+}
+
+function readObject(file, optional = false) {
+  let bytes;
+  try {
+    bytes = readFileSync(file, 'utf8');
+  } catch (error) {
+    if (optional && error.code === 'ENOENT') return null;
+    throw error;
+  }
+  const value = JSON.parse(bytes);
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw Error(`expected JSON object in ${file}`);
+  return value;
+}
+
+function main(argv) {
+  if (argv.join(' ') === '--help' || argv.join(' ') === 'facts --help') {
+    console.log(help);
+    return 0;
+  }
+  const args = options(argv);
+  const repo = args['--repo'];
+  const resolve = ref => git(repo, 'rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`).trim();
+  const base = resolve(args['--base']), head = resolve(args['--head']);
+  const paths = changedPaths(repo, base, head);
+  const config = readObject(args['--stops'] ?? `${repo}/.axstack/stops.json`, !args['--stops']);
+  const stops = config === null ? [] : config.stops;
+  if (!Array.isArray(stops) || !stops.every(pattern => typeof pattern === 'string' && pattern.trim())) {
+    throw Error('stops must be an array of non-empty glob strings');
+  }
+  const pr = args['--pr-file'] ? readObject(args['--pr-file']) : null;
+  const facts = evaluatePrGate({ paths, head, stops, pr, security: args['--security'] });
+  console.log(JSON.stringify({ base, head, ...facts }, null, args['--json'] ? 0 : 2));
+  return facts.summary.fail || facts.summary.unknown ? 2 : 0;
+}
+
+if (import.meta.main) {
+  try {
+    process.exitCode = main(process.argv.slice(2));
+  } catch (error) {
+    console.error(`pr-gate: ${error.message}`);
+    process.exitCode = 1;
+  }
 }
