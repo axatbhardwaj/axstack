@@ -16,11 +16,14 @@ export const ROLES = ['axstack-owner', 'axstack-driver', 'axstack-author', 'axst
   'axstack-verifier', 'axstack-sweeper', 'axstack-council'];
 
 // Code-level bans: no low/xhigh/max/Ultrafast, no Sonnet, frontier ceiling high, Haiku medium only.
+// T3 options are one { option: value } map entry.
 export function assertAllowed(target) {
-  const value = target?.options?.[0]?.value;
+  const options = target?.options;
+  const entries = options && typeof options === 'object' && !Array.isArray(options) ? Object.entries(options) : [];
+  const value = entries[0]?.[1];
   if (/^claude-sonnet-/.test(target?.model)) throw Error('Sonnet targets are banned');
-  const allowed = /^claude-haiku-/.test(target.model) ? ['medium'] : ['medium', 'high'];
-  if (target.options.length !== 1 || !allowed.includes(value)) throw Error(`banned effort ${value} for ${target.model}`);
+  const allowed = /^claude-haiku-/.test(target?.model) ? ['medium'] : ['medium', 'high'];
+  if (entries.length !== 1 || !allowed.includes(value)) throw Error(`banned effort ${value} for ${target?.model}`);
   return target;
 }
 
@@ -48,10 +51,10 @@ function candidate(ctx, key, value) {
   const reason = instance.reason ?? catalogReason(ctx.catalogs, instance.id, driver, model, option, value);
   if (reason) { ctx.excluded.push({ lab, model, reason }); return null; }
   const pool = { state: 'unknown', headroom: 0, remaining: null, ...ctx.pools?.[lab], lab };
-  const target = assertAllowed({ providerInstanceId: instance.id, model, options: [{ id: option, value }] });
+  const target = assertAllowed({ providerInstanceId: instance.id, model, options: { [option]: value } });
   // delegate_task takes target; t3_thread_launch takes modelSelection.
   return { lab, model, pool, target,
-    modelSelection: { provider: driver, instanceId: instance.id, model, options: target.options } };
+    modelSelection: { provider: driver, instanceId: instance.id, model, options: { ...target.options } } };
 }
 
 function usable(ctx, cands, blocked = BLOCKED) {
