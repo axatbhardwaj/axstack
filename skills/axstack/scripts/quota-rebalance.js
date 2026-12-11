@@ -1,5 +1,5 @@
 // Plan only. The caller owns t3_thread_configure and decides when to record a batch.
-import { LAB_OF } from './quota-pace.js';
+import { isGoogleId, LAB_OF } from './quota-pace.js';
 import { BLOCKED, pick } from './quota-pick.js';
 
 const busy = ['running', 'starting', 'preparing', 'queued'];
@@ -16,7 +16,7 @@ function currentLab({ providerInstanceId, model }, settings) {
   if (Object.hasOwn(LAB_OF, driver)) return LAB_OF[driver];
   if (/^claude-/i.test(model)) return 'claude';
   if (/^gpt-/i.test(model)) return 'openai';
-  if (/^(gemini-|neon)/i.test(model)) return 'google';
+  if (isGoogleId(model)) return 'google';
   return null;
 }
 
