@@ -689,8 +689,12 @@ Proof: live-shape fixtures (two Claude seats at 100%/42% with Fable scope, two
 Codex seats at 20%/16%, weekly-only) pace on viable seats; Antigravity 3p buckets
 never pace Google. An executable fixture checks the hashed usage home, weekly and
 optional five-hour windows, timeouts, linked paths and independent stale fallback.
-Rebalance fixtures verify skip reasons, high-effort T3 selections, the 20-point
-lead, three-hour cooldown, emergency exits and opt-in cache records. Uncorroborated
+Rebalance fixtures use caller-annotated owners and top-level drivers. They
+exclude incomplete reads, pinned or waiting parents, child drivers, worker
+titles, duplicate IDs and mismatched models. Check high-effort T3 selections,
+the measured 20-point lead, three-hour cooldown, emergency exits, opt-in
+plan records, malformed history and fixture clock errors. Probe fixtures
+check mixed sources, default warnings and read-only holds written mid-probe. Uncorroborated
 missing-session and malformed hub readings degrade only their seat. Ranking is transitive (3-point band,
 then weight times remaining). Role picks cover owner hysteresis (every eligible
 incumbent, unknown and behind included, keeps until a 10-point lead), paced
