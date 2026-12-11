@@ -72,9 +72,9 @@ class Usage extends Error {}
 export const TERM_IDS = ['inputs', 'scan-safety', 'discovery', 'file-safety', 'driver-binding', 'run-binding', 'schema'];
 export const HOSTS = ['io', 'iobook', 'iobox', 'iosatellite', 'axat-vps'];
 const MAX_DIRS = 5000;
-const MAX_FILE = 1024 * 1024;
+export const MAX_FILE = 1024 * 1024;
 const MAX_TOTAL = 64 * 1024 * 1024;
-const MAX_BLOCK = 16 * 1024;
+export const MAX_BLOCK = 16 * 1024;
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const noDots = (v) => !v.includes('..');
@@ -98,6 +98,7 @@ const WAIT_KINDS = ['active-worker', 'own-pr-ci-review', 'external-dependency', 
 const MECHANISMS = ['native-event', 'named-external-check', 'user-reply', 'none'];
 const OUTCOMES = ['resolved', 'completed', 'cancelled', 'accepted-handoff'];
 const CLEANUP_STATES = ['absent', 'stopped', 'preserved-shared', 'unknown'];
+const PR_URL = /^https:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/pull\/\d+$/;
 const longString = (v) => (typeof v === 'string' ? v.length > 1024 : Array.isArray(v) || isObj(v) ? Object.values(v).some(longString) : false);
 
 // Returns problem field names only, never field values.
@@ -119,6 +120,9 @@ export function validateWaitRecord(r) {
       ['lastMeaningfulProgress', isObj(r.lastMeaningfulProgress) && instant(r.lastMeaningfulProgress.at)
         && pointer(r.lastMeaningfulProgress.evidence)],
       ['nextEligibleCheck', r.nextEligibleCheck === null || instant(r.nextEligibleCheck)],
+      // A PR wake names its native watch, so its id is the canonical pull-request URL.
+      ['wake', !(r.wake?.mechanism === 'native-event' && typeof r.wake.id === 'string'
+        && ['pr', 'upstream-pr'].includes(r.dependency?.kind)) || PR_URL.test(r.wake.id)],
       ['snoozeUntil (legacy key; snooze is native T3 state)', !Object.hasOwn(r, 'snoozeUntil')]);
   } else if (r.recordType === 'closing') {
     checks.push(['outcome', OUTCOMES.includes(r.outcome)], ['evidence', pointers(r.evidence)],
@@ -129,24 +133,44 @@ export function validateWaitRecord(r) {
 }
 
 // ---- WR-3: Markdown structure --------------------------------------------------------------
-// Lines outside fenced code blocks and HTML comment blocks, with their indexes.
-function visibleLines(lines) {
-  const out = [];
-  let fence = false;
+// One pass shared by headers, headings, section bounds and JSON blocks. Text inside HTML comments
+// (single- or multi-line) is dropped; a fence closes only on its own marker character with at least
+// the opening length. Returns visible lines {line, index} and top-level fences {index, info, body}.
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+function parseMarkdown(markdown) {
+  const lines = markdown.split('\n');
+  const visible = [];
+  const fences = [];
+  let fence = null;
   let comment = false;
   lines.forEach((line, index) => {
-    if (comment) { if (line.includes('-->')) comment = false; return; }
-    if (/^\s*(?:```|~~~)/.test(line)) { fence = !fence; return; }
-    if (fence) return;
-    if (line.trimStart().startsWith('<!--') && !line.includes('-->')) { comment = true; return; }
-    out.push({ line, index });
+    if (fence) {
+      const close = line.match(FENCE);
+      if (close && !close[2].trim() && close[1][0] === fence.marker[0] && close[1].length >= fence.marker.length) {
+        fences.push({ index: fence.index, info: fence.info, body: lines.slice(fence.index + 1, index).join('\n') });
+        fence = null;
+      }
+      return;
+    }
+    let text = '';
+    for (let at = 0; at < line.length;) {
+      const next = line.indexOf(comment ? '-->' : '<!--', at);
+      if (next < 0) { if (!comment) text += line.slice(at); break; }
+      if (!comment) text += line.slice(at, next);
+      at = next + (comment ? 3 : 4);
+      comment = !comment;
+    }
+    const open = text.match(FENCE);
+    if (open && !(open[1][0] === '`' && open[2].includes('`'))) fence = { index, marker: open[1], info: open[2].trim() };
+    else visible.push({ line: text, index });
   });
-  return out;
+  if (fence) fences.push({ index: fence.index, info: fence.info, body: null });
+  return { lines, visible, fences };
 }
 export const HEADER = /^(?:[-*] )?(?:\*\*)?(?:Driver|Coordinator)(?::\*\*|\*\*:|:)\s+/;
-// Every Driver:/Coordinator: header line outside code fences, with its bound identity (or null).
+// Every visible Driver:/Coordinator: header line, with its bound identity (or null).
 export function bindingHeaders(markdown) {
-  return visibleLines(markdown.split('\n')).flatMap(({ line, index }) => {
+  return parseMarkdown(markdown).visible.flatMap(({ line, index }) => {
     const m = line.match(HEADER);
     if (!m) return [];
     const rest = line.slice(m[0].length).replace(/^(?:T3 thread |session )/, '').replace(/^`/, '');
@@ -154,23 +178,17 @@ export function bindingHeaders(markdown) {
     return [{ index, line, identity: token ? token.split('/')[0] : null }];
   });
 }
-// The single "## Wait" section: heading count and its fenced blocks.
+// The single visible "## Wait" section: heading count and its visible JSON fence bodies (null = unclosed).
 export function waitSection(markdown) {
-  const lines = markdown.split('\n');
-  const visible = visibleLines(lines);
+  const { lines, visible, fences } = parseMarkdown(markdown);
   const headings = visible.filter(({ line }) => /^## Wait\s*$/.test(line));
   if (headings.length !== 1) return { headings: headings.length, blocks: [] };
   const start = headings[0].index;
   const end = visible.find(({ line, index }) => index > start && /^#{1,2} /.test(line))?.index ?? lines.length;
-  const blocks = [];
-  let open = null;
-  for (let i = start + 1; i < end; i++) {
-    if (open === null && /^```(?:json)?\s*$/.test(lines[i])) open = i;
-    else if (open !== null && /^```\s*$/.test(lines[i])) { blocks.push(lines.slice(open + 1, i).join('\n')); open = null; }
-  }
-  return { headings: 1, start, end, blocks: open === null ? blocks : [...blocks, null] };
+  const blocks = fences.filter((f) => f.index > start && f.index < end && /^(?:json)?$/.test(f.info)).map((f) => f.body);
+  return { headings: 1, start, end, blocks };
 }
-const archived = (markdown) => visibleLines(markdown.split('\n'))
+const archived = (markdown) => parseMarkdown(markdown).visible
   .some(({ line }) => /^(?:[-*] )?(?:\*\*)?Status(?::\*\*|\*\*:|:)\s+`?Archived\b/.test(line));
 
 // Classifies one file for (thread, run). null = unrelated to --thread.
@@ -319,10 +337,20 @@ function envelope(host, terms, hit = null) {
     sha256: hit ? new Bun.CryptoHasher('sha256').update(hit.bytes).digest('hex') : null,
     mtime: hit ? hit.mtime.toISOString() : null, hostReadAt: new Date().toISOString(), terms, record: ok ? hit.record : null };
 }
+// True when dir or an ancestor has a .git entry, or one cannot be ruled out.
+function gitAncestor(dir) {
+  for (let at = dir; ; at = dirname(at)) {
+    try { lstatSync(join(at, '.git')); return true; } catch (error) { if (error.code !== 'ENOENT') return true; }
+    if (at === '/') return false;
+  }
+}
+// {dir} for a Git checkout, {nonGit} only when Git and the filesystem both confirm it, else {error}.
 function gitCommonDir(workspace) {
   const r = Bun.spawnSync(gitArgv('-C', workspace, 'rev-parse', '--path-format=absolute', '--git-common-dir'),
-    { env: gitEnv(), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
-  return r.exitCode === 0 ? r.stdout.toString().trim() : null;
+    { env: gitEnv(), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: 10000 });
+  if (r.exitCode === 0) return { dir: r.stdout.toString().trim() };
+  if (r.exitCode === 128 && /not a git repository/i.test(r.stderr.toString()) && !gitAncestor(workspace)) return { nonGit: true };
+  return { error: `Git metadata lookup failed (exit ${r.exitCode ?? 'timeout'})` };
 }
 function readCommand(o, print) {
   if (!('--thread' in o) || !('--run' in o)) throw new Usage('read needs --thread <threadId> and --run <nativeRunId>');
@@ -338,21 +366,22 @@ function readCommand(o, print) {
   }
   const ctx = { thread: o['--thread'], run: o['--run'], budget: { bytes: 0 }, unsafe: [], skipped: [], scanned: [], modeFails: [],
     bindFails: [], bindUnknown: [], indeterminate: [], candidates: [], binding: 0 };
-  let workspaceMissing = false;
+  let workspaceHold = null;
   if ('--workspace' in o) {
     let isDir = false;
     try { isDir = statSync(o['--workspace']).isDirectory(); } catch { isDir = false; }
-    const common = isDir ? gitCommonDir(o['--workspace']) : null;
-    if (!isDir) workspaceMissing = true;
-    else if (common) scanRoot(join(common, 'axstack/runs'), 'git-runs', ctx);
-    else ctx.skipped.push('git-runs: non-Git workspace');
+    const git = isDir ? gitCommonDir(o['--workspace']) : null;
+    if (!git) workspaceHold = '--workspace is missing or inaccessible';
+    else if (git.dir) scanRoot(join(git.dir, 'axstack/runs'), 'git-runs', ctx);
+    else if (git.nonGit) ctx.skipped.push('git-runs: non-Git workspace');
+    else workspaceHold = git.error;
   } else ctx.skipped.push('git-runs: no --workspace');
   scanRoot(join(stateDir, 'coordinator-runs'), 'coordinator-runs', ctx);
   scanRoot(join(stateDir, 'runs'), 'runs', ctx);
 
   const one = ctx.candidates.length === 1 ? ctx.candidates[0] : null;
   const roots = [...ctx.scanned, ...ctx.skipped].join('; ');
-  const discovery = workspaceMissing ? term('discovery', 'unknown', `--workspace is missing or inaccessible; ${roots}`)
+  const discovery = workspaceHold ? term('discovery', 'unknown', `${workspaceHold}; ${roots}`)
     : ctx.unsafe.length ? term('discovery', 'unknown', `scan incomplete; ${roots}`)
       : ctx.indeterminate.length ? term('discovery', 'unknown', `indeterminate same-owner claim: ${ctx.indeterminate.join('; ')}`)
         : one ? term('discovery', 'pass', `1 candidate; ${roots}`)
