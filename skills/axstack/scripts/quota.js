@@ -57,7 +57,7 @@ export function parseArgs(argv) {
       f[flag] = true;
     } else if (VALUE.includes(flag) || MULTI.includes(flag)) {
       const value = rest[++i];
-      if (value === undefined || value.startsWith('--')) throw Error(`missing value for ${flag}`);
+      if (value === undefined || value === '' || value.startsWith('--')) throw Error(`missing value for ${flag}`);
       if (MULTI.includes(flag)) f[flag].push(value);
       else if (Object.hasOwn(f, flag)) throw Error(`duplicate ${flag}`);
       else f[flag] = value;
@@ -67,7 +67,7 @@ export function parseArgs(argv) {
     if (!LABS.includes(lab)) throw Error(`invalid lab ${lab}`);
   }
   if (f['--apply'] && f['--dry-run']) throw Error('conflicting --apply and --dry-run');
-  if (f['--now'] && !f['--usage-file']) throw Error('--now requires --usage-file');
+  if (f['--now'] && !Object.hasOwn(f, '--usage-file')) throw Error('--now requires --usage-file');
   if (f['--tokens'] !== undefined && !/^\d+$/.test(f['--tokens'])) throw Error('--tokens must be a non-negative integer');
   if (f['--mode'] && !['browser', 'device', 'video'].includes(f['--mode'])) throw Error('invalid --mode');
   return f;
@@ -83,20 +83,33 @@ function sameFile(a, b) {
   } catch { return false; }
 }
 
+// Checked before any cache write, so that a dry-run or hold can never overwrite an input file.
+function refuseInputCache(cachePath, inputs) {
+  for (const input of inputs) {
+    if (cachePath && input && sameFile(cachePath, input)) throw Error('--cache-file must differ from --settings and --usage-file');
+  }
+}
+
+// An empty value is no path, so that it never falls back to a default or the live hub.
+function value(f, flag) {
+  if (Object.hasOwn(f, flag) && (typeof f[flag] !== 'string' || f[flag] === '')) throw Error(`missing value for ${flag}`);
+  return f[flag];
+}
+
 async function inputs(f, required) {
   const now = f['--now'] ? Date.parse(f['--now']) : Date.now();
   if (!Number.isFinite(now)) throw Error('invalid --now');
   let loaded = null;
-  try { loaded = loadSettings(f['--settings'] ?? settingsDefault()); }
-  catch (error) { if (f['--settings'] || required) throw error; }
-  const usage = f['--usage-file'] ? JSON.parse(await Bun.file(f['--usage-file']).text()) : null;
+  const settingsPath = value(f, '--settings');
+  const usagePath = value(f, '--usage-file');
+  const hasUsage = Object.hasOwn(f, '--usage-file');
+  try { loaded = loadSettings(settingsPath ?? settingsDefault()); }
+  catch (error) { if (settingsPath || required) throw error; }
+  const usage = hasUsage ? JSON.parse(await Bun.file(usagePath).text()) : null;
   // A supplied usage file is the only source, so that a null or object never falls through to the live hub.
-  if (f['--usage-file'] && !Array.isArray(usage)) throw Error('--usage-file must hold a snapshot array');
-  const cachePath = f['--cache-file'] ?? (f['--usage-file'] ? null : defaultCachePath());
-  // Checked before any cache write, so that a dry-run can never overwrite an input file.
-  for (const input of [loaded?.path, f['--usage-file']]) {
-    if (cachePath && input && sameFile(cachePath, input)) throw Error('--cache-file must differ from --settings and --usage-file');
-  }
+  if (hasUsage && !Array.isArray(usage)) throw Error('--usage-file must hold a snapshot array');
+  const cachePath = value(f, '--cache-file') ?? (hasUsage ? null : defaultCachePath());
+  refuseInputCache(cachePath, [loaded?.path, usagePath]);
   const g = await gather({ settings: loaded?.settings, settingsPath: loaded?.path, usage, cachePath,
     noCache: f['--no-cache'] === true, now });
   return { now, loaded, g };
@@ -111,7 +124,9 @@ export function decideDefault(settings, pools, catalogs) {
   /** @type {any} */
   const r = pick({ role: 'axstack-owner', pools, settings, catalogs, current: settings.defaultModelSelection?.model });
   if (r.action !== 'pick') return { ...result, reason: r.reason, excluded: r.excluded };
-  const selection = { instanceId: r.target.providerInstanceId, model: r.target.model, options: r.target.options };
+  // settings.json keeps T3's [{ id, value }] option list, unlike the delegate and launch option map.
+  const selection = { instanceId: r.target.providerInstanceId, model: r.target.model,
+    options: Object.entries(r.target.options).map(([id, v]) => ({ id, value: v })) };
   const same = JSON.stringify(selection) === JSON.stringify(settings.defaultModelSelection);
   return { ...result, action: same ? 'unchanged' : 'update', reason: same ? 'stable default' : 'paced owner target',
     lab: r.lab, selection, excluded: r.excluded };
@@ -169,7 +184,8 @@ async function run(f) {
     case 'hold':
     case 'clear-hold': {
       if (!f['--lab']) throw Error(`${f.command} needs --lab`);
-      const path = f['--cache-file'] ?? defaultCachePath();
+      const path = value(f, '--cache-file') ?? defaultCachePath();
+      refuseInputCache(path, [value(f, '--settings') ?? settingsDefault(), value(f, '--usage-file')]);
       const now = Date.now();
       const next = updateCache(path, (cache) => (f.command === 'hold' ? setHold(cache, f['--lab'], f['--until'], now)
         : clearHold(cache, f['--lab'])));
