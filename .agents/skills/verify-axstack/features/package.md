@@ -33,6 +33,7 @@ for MEMBER in skills/axstack-align/SKILL.md \
   skills/axstack/references/ui-verification.md \
   skills/axstack-brainstorm/SKILL.md \
   skills/axstack-brainstorm/references/arena.md bin/axstack.js skills/axstack/scripts/dispatch-plan.js \
+  skills/axstack/scripts/dispatch.js \
   skills/axstack/scripts/hooks-check.js \
   skills/axstack/scripts/design-matrix.js skills/axstack/references/axiomatic-design.md \
   skills/axstack-spec/SKILL.md skills/axstack-tickets/SKILL.md skills/axstack-implement/SKILL.md \
