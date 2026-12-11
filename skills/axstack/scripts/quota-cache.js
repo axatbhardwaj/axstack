@@ -22,12 +22,15 @@ function refuseLink(path) {
   } catch (error) { if (error.code !== 'ENOENT') throw error; }
 }
 
-// Every existing component is checked, so that no symlinked ancestor can redirect the cache.
+// Every existing raw component is checked before `..` collapses, so that `alias/../q.json` cannot hide a symlink.
 function refuseLinks(path) {
-  let at = '';
-  for (const part of nodePath.resolve(path).split('/').filter(Boolean)) {
-    at = `${at}/${part}`;
-    refuseLink(at);
+  const raw = nodePath.isAbsolute(path) ? path : `${process.cwd()}/${path}`;
+  for (const full of [raw, nodePath.resolve(path)]) {
+    let at = '';
+    for (const part of full.split('/').filter(Boolean)) {
+      at = `${at}/${part}`;
+      refuseLink(at);
+    }
   }
 }
 
