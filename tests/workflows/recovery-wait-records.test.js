@@ -20,13 +20,27 @@ rule('waiting turn writes a v2 record under ## Wait in progress.md', record,
   [/before ending/i, /any waiting turn/i, /owning Coordinator\/Driver/i, /\bwrites a\b/i, /schemaVersion:2/i, /## Wait/, /progress\.md/],
   'Before ending any waiting turn, the owning Coordinator/Driver writes a schemaVersion:2 record under ## Wait in its progress.md.',
   /\bwrites a\b/i, 'omits a');
+// The end-of-turn and creation-time rules keep both concepts, so genuine rewordings still pass.
+const lastAction = /\b(?:final|last)\b/i;
+const atCreation = /\b(?:when (?:it is |they are )?created|at creation(?: time)?|upon creation|on creation)\b/i;
 rule('final command or tool call is the wait-record.js --run self-check', record,
-  [/\bRun\b/, /wait-record\.js read/, /--thread <self>/, /--run <activeRunId>/, /final command or tool call/i, /waiting turn/i],
-  'Run wait-record.js read --thread <self> --run <activeRunId> as the final command or tool call of the waiting turn.',
-  /final command or tool call/i, 'first command');
+  [/\bRun\b/, /wait-record\.js read/, /--thread <self>/, /--run <activeRunId>/, lastAction, /\bcommand\b/i, /\btool call\b/i, /waiting turn/i],
+  'Run wait-record.js read --thread <self> --run <activeRunId> as the last action of the waiting turn, whether a command or a tool call.',
+  lastAction, 'first');
 rule('watch and schedule registrations are recorded when created', record,
-  [/record every watch\/schedule/i, /exact ID/i, /scope/i, /owner/i, /lifetime/i, /when created/i],
-  "Record every watch/schedule's exact ID, scope, owner and lifetime when created.", /when created/i, 'when retired');
+  [/record every watch\/schedule/i, /exact ID/i, /scope/i, /owner/i, /lifetime/i, atCreation],
+  "Record every watch/schedule's exact ID, scope, owner and lifetime at creation time.", atCreation, 'at cleanup');
+test('wait: equivalent rewordings of the end-of-turn and creation rules still satisfy their contracts', () => {
+  const text = normalize(read(record))
+    .replace('as the final command or tool call of the waiting turn', 'as the last action of the waiting turn, whether a command or a tool call')
+    .replace('lifetime when created', 'lifetime at creation time');
+  expect(requires(text, /\bRun\b/, /wait-record\.js read/, /--run <activeRunId>/, lastAction, /\bcommand\b/i, /\btool call\b/i, /waiting turn/i)).toBe(true);
+  expect(requires(text, /record every watch\/schedule/i, /exact ID/i, /lifetime/i, atCreation)).toBe(true);
+  const commandOnly = normalize(read(record)).replace('final command or tool call', 'final command');
+  expect(requires(commandOnly, /\bRun\b/, /wait-record\.js read/, lastAction, /\bcommand\b/i, /\btool call\b/i, /waiting turn/i)).toBe(false);
+  const atCleanup = normalize(read(record)).replace('lifetime when created', 'lifetime at cleanup');
+  expect(requires(atCleanup, /record every watch\/schedule/i, /exact ID/i, /lifetime/i, atCreation)).toBe(false);
+});
 rule('self-check receipt must match what was written', record,
   [/confirm/i, /exit 0/i, /\bpath\b/, /recordType/, /conditionId/, /runId/, /sha256/, /match/i],
   'Confirm exit 0 and that path, recordType, conditionId, runId and sha256 match the written record.',
