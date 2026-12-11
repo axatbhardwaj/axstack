@@ -1,21 +1,28 @@
 #!/usr/bin/env bun
 import { evaluate } from './evaluate.js';
-import { HOSTS, identity, isObj, pointer, term } from './observations.js';
-import { helperPath } from './records.js';
+import { resolve } from 'node:path';
+import { identity, isObj, term } from './observations.js';
+import { envelopeOk, sameRun, validRecord } from './records.js';
 
 const HELP = `VOA saved-observation preview (Bun >=1.3.14)
 Usage: bun voa.js [--mode status|recovery|send-check|cleanup|readback] --input <saved.json>
   --mode   Defaults to read-only status. Recovery, send-check and cleanup require explicit scope evidence.
            send-check also needs each owner's later revalidation observation.
-           readback runs one wait-record.js read plan from the input {mode, plan, owner, deadlineAt}.
+           readback reads one owner's "## Wait" through the installed ../../axstack/scripts/wait-record.js.
   --input  One saved schemaVersion:1 JSON file, at most 8 MiB.
   --help   Show flags and side effects.
 Reads only the given file; writes JSON to stdout and errors to stderr.
 No collection, network, sends, dispatch, scheduling, workflow selection, deletion or state.
-Exception: readback spawns its plan argv once with cwd / and no shell: a local wait-record.js read,
-or the ssh-argv plan only when the input mode is recovery or send-check, the plan environment matches
-the owner and pass budget remains. Its timeout is min(plan.timeoutMs, remaining budget); stdout over
-plan.maxStdoutBytes, any error or a mismatch gives waitRecord null with no retry.
+Exception: readback input {mode, owner {host, environmentId, threadId, threadLink, latestRunId, workspacePath?},
+  deadlineAt, local: true [, stateDir] | bindingPath [, plan]} spawns one derived argv with cwd / and no shell.
+  local runs: bun --no-env-file <helper> read --thread <owner.threadId> --run <owner.latestRunId> [--workspace]
+  [--state-dir]. bindingPath (recovery or send-check only) runs the argv that wait-record.js ssh-argv prints
+  for owner.host, the 0600 private binding, the owner thread and run; it must name owner.environmentId.
+  A caller plan never runs: any field differing from the derived plan holds. The timeout is
+  min(plan.timeoutMs, remaining budget); stdout is cut and the child killed past maxStdoutBytes. Only a
+  complete seven-term envelope with a valid v2 record for the owner host and run is stamped
+  {readAt, destinationHost, destinationEnvironmentId}; anything else gives waitRecord null with no retry.
+  Collectors save that nested waitRecord field.
 Input rows (see ../references/observations.md for the rules):
   host row    {host, environmentId, reachable, paginationComplete, evidence, threads[]}
   thread row  threadId, threadLink, title, project, branch, prs[], updatedAt, run (native last status),
@@ -28,9 +35,15 @@ Input rows (see ../references/observations.md for the rules):
               prWatches [{url, watching, watchStartedAt}] | null,
               schedules [{scheduledTaskId, boundThreadId, enabled, nextRunAt}] | null,
               activity[] + activityComplete, allowedHelperPaths[], waitRecord (readback output) | null
-  send-check  revalidation {waitRecord, activity, activityComplete, messages, historyKnown, rawGuards,
-              collectedAt, at}, read after the preview and before the deadline
+  send-check  revalidation {waitRecord, activity, activityComplete, messages, historyKnown, deliveryHistory,
+              rawGuards, collectedAt, at}, read after the preview and before the deadline. rawGuards repeats
+              every native guard and the blocker afresh; a missing one holds. Authority is re-read at its at.
   message     {id, runId, source native|schedule, role, author, text}
+  ownership   [{owner, role Coordinator|Driver|Worker, topLevel, scope, authorityEvidence, nextActionEvidence[]}]
+  blocker     {kind check|review|upstream-pr|dependency, id, state unexplained|open|cleared, nonHuman: true,
+              inspectedAt, evidence}
+  deliveryHistory {known, entries[{key [host, threadId, conditionId], outcome accepted|queued|running|ambiguous,
+              id, evidence}]}
   recovery    {scope, owner (existing designated recovery thread), trigger {source user|authorized-schedule, mode,
               scope, evidence}, existingThread: true, model, effort, expiresAt, canaryEvidence, scopeExclusive: true,
               idempotencyVerified: true, deliveryReadbackVerified: true, cleanupOwner, schedule null (explicit
@@ -46,50 +59,89 @@ Exit: 0 complete report (including failed criteria), 1 invalid input, 2 incomple
 See ../references/observations.md and ../references/recovery.md.
 `;
 
-const SSH_PREFIX = ['ssh', '-T', ...['BatchMode=yes', 'StrictHostKeyChecking=yes', 'IdentitiesOnly=yes', 'ConnectTimeout=5',
-  'ConnectionAttempts=1', 'ServerAliveInterval=2', 'ServerAliveCountMax=2', 'ControlMaster=no', 'ControlPath=none',
-  'ClearAllForwardings=yes', 'PermitLocalCommand=no', 'RemoteCommand=none', 'SendEnv=-*'].flatMap((option) => ['-o', option]), '--'];
+// The trusted wait-record.js installed beside this VOA skill derives every plan; no caller argv runs.
+const HELPER = resolve(import.meta.dir, '../../axstack/scripts/wait-record.js');
+const id = (value) => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9:._%@+-]{0,255}$/.test(value) && !value.includes('..');
+const absolute = (value) => typeof value === 'string' && /^\/[A-Za-z0-9._/@+-]+$/.test(value) && !value.split('/').includes('..');
 const strings = (value) => Array.isArray(value) && value.length > 0 && value.every((entry) => typeof entry === 'string');
+const workspace = (owner) => (owner.workspacePath == null ? [] : ['--workspace', owner.workspacePath]);
 
-// 'ssh' for the exact wait-record.js ssh-argv plan, 'local' for a direct helper read, else null.
-function planKind(plan) {
-  if (!isObj(plan) || !HOSTS.includes(plan.host) || !pointer(plan.environmentId) || !strings(plan.argv)
-    || !strings(plan.allowedHelperPaths) || !plan.allowedHelperPaths.every(helperPath)
-    || !Number.isInteger(plan.timeoutMs) || plan.timeoutMs <= 0 || plan.timeoutMs > 10000
-    || !Number.isInteger(plan.maxStdoutBytes) || plan.maxStdoutBytes <= 0 || plan.maxStdoutBytes > 65536) return null;
-  const argv = plan.argv;
-  const remote = argv.at(-1);
-  if (argv.length === SSH_PREFIX.length + 2 && SSH_PREFIX.every((value, index) => argv[index] === value)
-    && /^[a-z0-9_-]+@[a-z0-9.-]+$/.test(argv.at(-2)) && remote.startsWith("cd / && /usr/bin/env -i PATH=/usr/bin:/bin '")
-    && !/[;|&<>$`\\\n]/.test(remote.slice('cd / && '.length))
-    && plan.allowedHelperPaths.some((path) => remote.includes(` --no-env-file '${path}' read `))) return 'ssh';
-  return (argv[0] === 'bun' || /^\/[A-Za-z0-9._/-]*\/bun$/.test(argv[0])) && argv[1] === '--no-env-file'
-    && plan.allowedHelperPaths.includes(argv[2]) && argv[3] === 'read' ? 'local' : null;
+// Exact local read argv for the named owner thread and run.
+function localPlan(input, owner) {
+  if (!(input.stateDir === undefined || absolute(input.stateDir))) return null;
+  return { argv: [process.execPath, '--no-env-file', HELPER, 'read', '--thread', owner.threadId, '--run', owner.latestRunId,
+    ...workspace(owner), ...(input.stateDir === undefined ? [] : ['--state-dir', input.stateDir])],
+  timeoutMs: 10000, maxStdoutBytes: 65536 };
+}
+// The ssh-argv plan the installed helper prints from the private binding for the named owner thread and run.
+function remotePlan(input, owner) {
+  if (!absolute(input.bindingPath)) return null;
+  const out = Bun.spawnSync([process.execPath, '--no-env-file', HELPER, 'ssh-argv', '--host', owner.host, '--binding',
+    input.bindingPath, '--thread', owner.threadId, '--run', owner.latestRunId, ...workspace(owner)],
+  { cwd: '/', stdin: 'ignore', stdout: 'pipe', stderr: 'ignore', timeout: 10000 });
+  let plan = null;
+  try { plan = out.exitCode === 0 ? JSON.parse(out.stdout.toString()) : null; } catch { plan = null; }
+  return isObj(plan) && plan.host === owner.host && plan.environmentId === owner.environmentId && strings(plan.argv)
+    && Number.isInteger(plan.timeoutMs) && Number.isInteger(plan.maxStdoutBytes) ? plan : null;
+}
+// A caller's saved plan only ever confirms the derived one; any differing field holds.
+const confirms = (saved, plan) => saved === undefined || (isObj(saved)
+  && ['argv', 'host', 'environmentId', 'allowedHelperPaths'].every((key) => JSON.stringify(saved[key]) === JSON.stringify(plan[key])));
+
+// Runs argv with cwd / and no shell, killing it past maxBytes of stdout or timeoutMs.
+export async function boundedRun(argv, { timeoutMs, maxBytes }) {
+  let child;
+  try { child = Bun.spawn(argv, { cwd: '/', stdin: 'ignore', stdout: 'pipe', stderr: 'ignore' }); } catch {
+    return { exitCode: null, stdout: null };
+  }
+  const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+  const chunks = [];
+  let size = 0;
+  let complete = true;
+  try {
+    for await (const chunk of child.stdout) {
+      size += chunk.length;
+      if (size > maxBytes) { complete = false; child.kill('SIGKILL'); break; }
+      chunks.push(chunk);
+    }
+  } catch { complete = false; }
+  const exitCode = await child.exited;
+  clearTimeout(timer);
+  if (!complete || child.signalCode) return { exitCode: null, stdout: null };
+  return { exitCode, stdout: Buffer.concat(chunks) };
 }
 
-// One bounded wait-record.js read for one owner, stamped with the collector's clock and destination.
-export function readback(input, { spawn = Bun.spawnSync, now = Date.now } = {}) {
-  const { plan, owner } = isObj(input) ? input : {};
-  const kind = planKind(plan);
-  const remaining = Date.parse(input?.deadlineAt) - now();
+// One bounded wait-record.js read for one named owner, stamped with the collector's clock and destination.
+export async function readback(input, { run = boundedRun, now = Date.now } = {}) {
+  const request = isObj(input) ? input : {};
+  const owner = isObj(request.owner) ? request.owner : null;
+  const remote = request.bindingPath !== undefined;
+  const remaining = Date.parse(request.deadlineAt) - now();
   const terms = [
-    term('plan', kind ? 'pass' : 'fail', 'exact local read or wait-record.js ssh-argv plan'),
-    term('environment', identity(owner) && plan.host === owner.host && plan.environmentId === owner.environmentId ? 'pass' : 'fail',
-      `plan ${plan?.environmentId}; owner ${owner?.environmentId}`),
-    term('ssh-mode', kind !== 'ssh' || ['recovery', 'send-check'].includes(input.mode) ? 'pass' : 'fail',
+    term('owner', owner && identity(owner) && id(owner.threadId) && id(owner.latestRunId)
+      && (owner.workspacePath == null || absolute(owner.workspacePath)) ? 'pass' : 'fail', 'exact owner thread and latest run'),
+    term('ssh-mode', !remote || ['recovery', 'send-check'].includes(request.mode) ? 'pass' : 'fail',
       'cross-host SSH runs only in recovery or send-check'),
+    term('route', remote !== (request.local === true) ? 'pass' : 'fail', 'exactly one of bindingPath or local'),
     term('pass-budget', remaining > 0 ? 'pass' : 'fail', `${Number.isFinite(remaining) ? remaining : 'unknown'} ms left`),
   ];
-  if (terms.some((entry) => entry.state !== 'pass')) return { schemaVersion: 1, waitRecord: null, terms };
-  const result = spawn(plan.argv, { cwd: '/', timeout: Math.min(plan.timeoutMs, remaining),
-    stdin: 'ignore', stdout: 'pipe', stderr: 'ignore' });
-  const out = result.stdout ?? Buffer.alloc(0);
+  const result = (waitRecord = null) => ({ schemaVersion: 1, terms, waitRecord });
+  if (terms.some((entry) => entry.state !== 'pass')) return result();
+  const plan = remote ? remotePlan(request, owner) : localPlan(request, owner);
+  terms.push(term('plan', plan && confirms(request.plan, plan) ? 'pass' : 'fail',
+    remote ? 'derived by wait-record.js ssh-argv from the private binding' : 'derived local wait-record.js read'));
+  if (terms.at(-1).state !== 'pass') return result();
+  let out;
+  try {
+    out = await run(plan.argv, { timeoutMs: Math.min(plan.timeoutMs, 10000, remaining), maxBytes: Math.min(plan.maxStdoutBytes, 65536) });
+  } catch { out = { exitCode: null, stdout: null }; }
   let envelope = null;
-  if (out.length <= plan.maxStdoutBytes) try { envelope = JSON.parse(out.toString()); } catch { envelope = null; }
-  const ok = result.exitCode === 0 && envelope?.schemaVersion === 1 && envelope.host === owner.host;
-  terms.push(term('readback', ok ? 'pass' : 'unknown', `exit ${result.exitCode ?? 'timeout'}; ${out.length} stdout bytes`));
-  return { schemaVersion: 1, terms, waitRecord: ok ? { ...envelope, readAt: new Date(now()).toISOString(),
-    destinationHost: owner.host, destinationEnvironmentId: owner.environmentId } : null };
+  try { envelope = out?.exitCode === 0 && out.stdout ? JSON.parse(out.stdout.toString()) : null; } catch { envelope = null; }
+  const ok = envelopeOk(envelope) && validRecord(envelope.record) && envelope.host === owner.host
+    && sameRun(envelope, envelope.record) && envelope.record.runId === owner.latestRunId;
+  terms.push(term('readback', ok ? 'pass' : 'unknown', `exit ${out?.exitCode ?? 'none'}; complete helper envelope ${ok}`));
+  return result(ok ? { ...envelope, readAt: new Date(now()).toISOString(),
+    destinationHost: owner.host, destinationEnvironmentId: owner.environmentId } : null);
 }
 
 export async function main(args) {
@@ -111,7 +163,7 @@ export async function main(args) {
   const file = Bun.file(path);
   if (file.size > 8 * 1024 * 1024) throw Error('input exceeds 8 MiB');
   if (mode === 'readback') {
-    const read = readback(await file.json());
+    const read = await readback(await file.json());
     process.stdout.write(`${JSON.stringify(read, null, 2)}\n`);
     return read.waitRecord ? 0 : 2;
   }
