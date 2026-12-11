@@ -5,11 +5,37 @@ export const LAB_OF = { claudeAgent: 'claude', codex: 'openai', antigravity: 'go
 // Weights only break near-ties and forecast status; they never enter headroom.
 export const WEIGHTS = { claude: 0.58, openai: 0.21, google: 0.21 };
 
+// Hub seats without a 5h window need the hub's verified weekly-only corroboration.
+export const WEEKLY_ONLY = { claudeAgent: 'verified Claude weekly-only response', codex: 'verified Codex weekly-only response' };
+const KINDS = ['session', 'weekly', 'monthly'];
+const IDS = ['five_hour', 'seven_day', 'seven_day_fable', 'seven_day_opus', 'seven_day_other', 'primary', 'secondary',
+  'gemini_weekly', ...KINDS, 'other'];
+
 const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
 const percent = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 100;
+const plain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isScoped = (w) => String(w.id ?? '').startsWith('seven_day_');
 const isFable = (w) => w.id === 'seven_day_fable' || /fable/i.test(w.label ?? '');
 const isOpus = (w) => isScoped(w) && /opus/i.test(`${w.id} ${w.label ?? ''}`);
+
+function windowId(w, kind) {
+  const id = String(w.id ?? '');
+  if (IDS.includes(id)) return id;
+  if (!id.startsWith('seven_day_')) return kind;
+  const text = `${id} ${w.label ?? ''}`;
+  return /fable/i.test(text) ? 'seven_day_fable' : /opus/i.test(text) ? 'seven_day_opus' : 'seven_day_other';
+}
+
+// Fixed id and label tokens and typed metrics only, so that no upstream string is persisted or echoed.
+export function normalizeWindow(w) {
+  if (!plain(w)) return null;
+  const kind = KINDS.includes(w.kind) ? w.kind : 'other';
+  const id = windowId(w, kind);
+  const reset = typeof w.resetsAt === 'string' ? Date.parse(w.resetsAt) : Number.NaN;
+  return { id, kind, label: id, ...(typeof w.usedPercent === 'number' ? { usedPercent: w.usedPercent } : {}),
+    ...(Number.isFinite(reset) ? { resetsAt: new Date(reset).toISOString() } : {}),
+    ...(typeof w.windowDurationMins === 'number' ? { windowDurationMins: w.windowDurationMins } : {}) };
+}
 
 // A window with a bad reset still counts its usage, but earns a fixed untimed allowance.
 function pace(w, now) {
@@ -24,12 +50,14 @@ function pace(w, now) {
 
 export function paceAccount(account, now) {
   const u = account?.usageLimits;
-  if (!u || u.unavailable || !Array.isArray(u.windows)) return { unavailable: true };
+  if (!u || u.unavailable || !Array.isArray(u.windows) || !u.windows.every(plain)) return { unavailable: true };
   const weeklyRaw = u.windows.filter((w) => w?.kind === 'weekly' && !isScoped(w));
   const sessionRaw = u.windows.filter((w) => w?.kind === 'session');
   const weekly = weeklyRaw.map((w) => pace(w, now));
   const session = sessionRaw.map((w) => pace(w, now));
   if (weekly.length !== 1 || session.length > 1 || [...weekly, ...session].includes(null)) return { unavailable: true };
+  const corroboration = WEEKLY_ONLY[account.driver];
+  if (corroboration && !session.length && u.notApplicable?.session !== corroboration) return { unavailable: true };
   const applicable = [weekly[0], ...session];
   const opus = u.windows.filter(isOpus).map((w) => pace(w, now));
   const fableRaw = u.windows.find(isFable);
@@ -45,6 +73,7 @@ export function paceAccount(account, now) {
   };
 }
 
+export const usable = (account, now) => !paceAccount(account, now).unavailable;
 export const identity = (a) => `${a.driver}:${a.workspaceId ?? a.email ?? a.id}`;
 
 /** @param {string} lab @param {any[]} accounts @param {{ now?: number, holdUntil?: string | null }} [opts] */
@@ -101,10 +130,18 @@ export function pacePools(accounts, { now = Date.now(), holds = {} } = {}) {
     pacePool(lab, accounts.filter((a) => a.driver === DRIVERS[lab]), { now, holdUntil: holds[lab] ?? null })]));
 }
 
-// Best first: headroom decides unless within 3 points, then weight x remaining.
-export function compare(a, b) {
-  if (Math.abs(a.headroom - b.headroom) > 3) return b.headroom - a.headroom;
-  const share = (p) => (WEIGHTS[p.lab] ?? 0) * (p.remaining ?? 0);
-  return share(b) - share(a);
+const share = (p) => (WEIGHTS[p.lab] ?? 0) * (p.remaining ?? 0);
+// Only pools within 3 points of the top headroom compete; one total order then decides, so that ranking stays transitive.
+function leader(pools, prefer) {
+  const top = Math.max(...pools.map((p) => p.headroom));
+  return pools.filter((p) => p.headroom >= top - 3).sort((a, b) => Number(b.lab === prefer) - Number(a.lab === prefer)
+    || share(b) - share(a) || LABS.indexOf(a.lab) - LABS.indexOf(b.lab))[0];
 }
-export const rank = (pools) => [...pools].sort(compare);
+
+/** Best first. @param {any[]} pools @param {string | null} [prefer] lab that wins inside the 3-point band */
+export function rank(pools, prefer = null) {
+  const left = [...pools];
+  const out = [];
+  while (left.length) out.push(...left.splice(left.indexOf(leader(left, prefer)), 1));
+  return out;
+}
