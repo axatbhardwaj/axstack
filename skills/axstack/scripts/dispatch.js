@@ -82,9 +82,9 @@ function crossProviderError(capabilities, targetProvider, checkCrossProvider) {
   const inheritedId = typeof capabilities?.inheritedProviderInstanceId === 'string' && capabilities.inheritedProviderInstanceId.trim()
     ? capabilities.inheritedProviderInstanceId
     : null;
-  if (!inheritedId || targetProvider.providerInstanceId === inheritedId) return null;
+  if (inheritedId && targetProvider.providerInstanceId === inheritedId) return null;
   const inherited = capabilities.providers.find((x) => x?.providerInstanceId === inheritedId);
-  if (inherited && inherited.canRunCrossProviderChildTask !== true) {
+  if (inheritedId && inherited?.canRunCrossProviderChildTask !== true) {
     return `capabilities ${inheritedId} canRunCrossProviderChildTask is not true`;
   }
   if (targetProvider.canRunCrossProviderChildTask !== true) {
@@ -228,15 +228,15 @@ export async function dispatch(f) {
       }
     }
     const seats = pickedSeats.map((seat) => ({ ...seat, delegateArgs: { role: 'design', isolation: 'shared', target: seat.target } }));
-    if (f['--judge'] && seats.length < 3) {
+    if (seats.length !== 3) {
       const capReasons = excluded.filter((e) => e.reason?.startsWith('capability mismatch:')).map((e) => e.reason);
-      const baseReason = `council --judge requires 3 available labs (got ${seats.length})`;
+      const baseReason = `council requires 3 available labs (got ${seats.length})`;
       return {
         code: 2,
         result: {
           ...pickedBase,
           action: 'held',
-          mode: 'arena-judge',
+          mode: f['--judge'] ? 'arena-judge' : 'fast-council',
           excluded,
           reason: capReasons.length ? `${baseReason} (${capReasons.join('; ')})` : baseReason,
         },
