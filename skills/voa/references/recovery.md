@@ -13,10 +13,12 @@ axat-vps thread; no new top-level thread or timer is authorized by installation.
    poll running delegates, relaunch authors or keep a model waiting.
 2. Read back each run record with `voa.js --mode readback` for every idle unsettled
    owner free of hard human guards, even behind a downstream user-merge,
-   npm-stage or human-review gate. Use a local `wait-record.js read` plan, else the
+   npm-stage or human-review gate. Readback derives its argv from the private
+   binding and the owner thread and run: a local `wait-record.js read`, else the
    `wait-record.js ssh-argv` plan from the private `0600` `waitReadback` binding.
    It runs the plan argv with no shell only when its environment matches the
    owner and pass budget remains. Any failure leaves `waitRecord` null with no retry.
+   Save its nested `waitRecord` field.
    Save [structured observations](observations.md). Run
    `bun <skill>/scripts/voa.js --mode recovery --input <saved.json>` to inspect
    classification, each pass/fail/unknown/n/a term and evidence. This is a
