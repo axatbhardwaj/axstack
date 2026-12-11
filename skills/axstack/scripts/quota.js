@@ -110,7 +110,7 @@ async function inputs(f, required) {
   if (hasUsage && !Array.isArray(usage)) throw Error('--usage-file must hold a snapshot array');
   const cachePath = value(f, '--cache-file') ?? (hasUsage ? null : defaultCachePath());
   refuseInputCache(cachePath, [loaded?.path, usagePath]);
-  const g = await gather({ settings: loaded?.settings, settingsPath: loaded?.path, usage, cachePath,
+  const g = await gather({ settings: loaded?.settings, settingsPath: loaded?.path, agySettingsPath: settingsPath ?? settingsDefault(), usage, cachePath,
     noCache: f['--no-cache'] === true, now });
   return { now, loaded, g };
 }
