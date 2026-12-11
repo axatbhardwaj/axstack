@@ -23,8 +23,9 @@ test('--help lists subcommands, flags, exit codes and side effects', () => withH
   const { code, out } = await cli('--help');
   expect(code).toBe(0);
   for (const word of ['status', 'pick', '--council', 'default', 'hold', 'clear-hold', '--role', '--author-lab', '--exclude',
-    '--tokens', '--kind', '--mode', '--current', '--catalog-dir', '--cache-file', '--no-cache', '--apply', '--until',
-    'Exit', '2', 'defaultModelSelection', 'Writes']) expect(out).toContain(word);
+    '--tokens', '--mode', 'axstack-council', '--current', '--catalog-dir', '--cache-file', '--no-cache', '--apply', '--until',
+    'Exit', '2', 'defaultModelSelection', 'Writes', 'modelSelection']) expect(out).toContain(word);
+  for (const gone of ['--kind', 'axstack-escalate', 'xhigh|', 'max|']) expect(out).not.toContain(gone);
 }));
 
 test('status: live io seats, Antigravity 3p buckets ignored (Google unknown), native Neon bucket paced', () => withHome(async ({ cli, put }) => {
@@ -41,6 +42,7 @@ test('status: live io seats, Antigravity 3p buckets ignored (Google unknown), na
   expect(text.code).toBe(0);
   expect(text.out).toMatch(/google\s+ok/);
   expect(text.out).not.toContain('@example.test');
+  expect(text.out).toMatch(/claude\s.*seats 1\/2 viable/);
 }));
 
 test('pick: reviewer multi-lab exclusion, exit 2 with none left, and council', () => withHome(async ({ cli, put }) => {
@@ -56,7 +58,18 @@ test('pick: reviewer multi-lab exclusion, exit 2 with none left, and council', (
   expect(none.code).toBe(2);
   expect(none.json().action).toBe('held');
   const council = (await cli('pick', '--council', ...base)).json();
-  expect(council.targets.map((t) => t.model)).toEqual(['claude-fable-5-2', 'gemini-4-neon', 'gpt-6.3-astra']);
+  expect(council.seats.map((x) => x.target.model)).toEqual(['claude-fable-5-2', 'gemini-4-neon', 'gpt-6.3-astra']);
+  expect(council.seats.map((x) => x.modelSelection.provider)).toEqual(['claudeAgent', 'antigravity', 'codex']);
+  const named = (await cli('pick', '--role', 'axstack-council', ...base)).json();
+  expect(named.seats).toEqual(council.seats);
+  expect(named.role).toBe('axstack-council');
+  const driver = (await cli('pick', '--role', 'axstack-driver', ...base)).json();
+  expect(driver.modelSelection).toEqual({ provider: 'codex', instanceId: 'codex', model: 'gpt-6.3-astra',
+    options: [{ id: 'reasoningEffort', value: 'high' }] });
+  expect(driver.target).toEqual({ providerInstanceId: 'codex', model: 'gpt-6.3-astra',
+    options: [{ id: 'reasoningEffort', value: 'high' }] });
+  expect((await cli('pick', '--role', 'axstack-escalate', ...base)).code).toBe(1);
+  expect((await cli('pick', '--role', 'axstack-driver', '--kind', 'concrete', ...base)).code).toBe(1);
   const scout = (await cli('pick', '--role', 'axstack-scout', '--tokens', '120000', ...base)).json();
   expect(scout.target.model).toBe('claude-opus-5-5');
   expect((await cli('pick', '--role', 'axstack-bogus', ...base)).code).toBe(1);
@@ -112,13 +125,15 @@ test('Anthropic 429 flap is served from cache, then stale with a five-point pena
 function hubServer(state) {
   return Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(req) {
     state.calls++;
+    if (state.gate && !new URL(req.url).pathname.endsWith('auth-files')) { state.entered?.(); await state.gate; }
     if (req.headers.get('authorization') !== 'Bearer hub-key-sentinel') return new Response('', { status: 401 });
     if (new URL(req.url).pathname.endsWith('auth-files')) return Response.json({ files: [
       { id: 'c1', auth_index: 'c1', provider: 'claude', email: 'seat1@example.test' },
       { id: 'x1', auth_index: 'x1', provider: 'codex' }] });
     const body = await req.json();
     const reset = new Date(Date.now() + 84 * 3600000).toISOString();
-    const usage = body.auth_index === 'c1' ? { five_hour: null, seven_day: { utilization: 42, resets_at: reset } }
+    const usage = body.auth_index === 'c1' ? { five_hour: null, seven_day: { utilization: 42, resets_at: reset },
+      limits: [{ kind: 'weekly_all', group: 'weekly', is_active: true, percent: 42, resets_at: reset, scope: null }] }
       : { rate_limit: { primary_window: { used_percent: 20, limit_window_seconds: 604800,
         reset_at: Math.floor(Date.parse(reset) / 1000) } } };
     return Response.json({ status_code: 200, body: JSON.stringify(usage) });
@@ -163,4 +178,78 @@ test('default --apply writes nothing when every pool is unknown', () => withHome
   expect(r.code).toBe(2);
   expect(r.json()).toMatchObject({ action: 'held', reason: expect.stringMatching(/unknown/) });
   expect(fs.readFileSync(path, 'utf8')).toBe(before);
+}));
+
+const hubSettings = (put, port) => {
+  const s = settings();
+  s.usageLimitSources = { hub: { enabled: true, kind: 'cliproxy', managementKey: 'hub-key-sentinel', url: `http://127.0.0.1:${port}` } };
+  return put('userdata-settings.json', s);
+};
+
+test('a hold written while a hub refresh is in flight survives the refresh', () => withHome(async ({ dir, cli, put }) => {
+  const state = { calls: 0 };
+  let release;
+  state.gate = new Promise((r) => { release = r; });
+  const entered = new Promise((r) => { state.entered = r; });
+  const server = hubServer(state);
+  try {
+    const path = hubSettings(put, server.port);
+    const refresh = cli('status', '--settings', path, '--no-cache', '--json');
+    await entered;
+    const until = iso(Date.now() + 3600000);
+    expect((await cli('hold', '--lab', 'openai', '--until', until)).code).toBe(0);
+    release();
+    expect((await refresh).code).toBe(0);
+    const cache = JSON.parse(fs.readFileSync(`${dir}/.cache/axstack/quota.json`, 'utf8'));
+    expect(cache.holds).toEqual({ openai: new Date(Date.parse(until)).toISOString() });
+    expect(Object.keys(cache.accounts)).toHaveLength(2);
+    expect(fs.readdirSync(`${dir}/.cache/axstack`)).toEqual(['quota.json']);
+  } finally { release(); server.stop(true); }
+}));
+
+test('--usage-file must hold an array and never falls through to the live hub', () => withHome(async ({ cli, put }) => {
+  const state = { calls: 0 };
+  const server = hubServer(state);
+  try {
+    const path = hubSettings(put, server.port);
+    for (const [name, value] of [['null.json', null], ['object.json', {}], ['number.json', 5], ['text.json', 'x']]) {
+      const r = await cli('status', '--usage-file', put(name, value), '--settings', path, '--json');
+      expect(r.code).toBe(1);
+      const d = await cli('default', '--usage-file', put(name, value), '--settings', path, '--json');
+      expect(d.code).toBe(1);
+    }
+    expect(state.calls).toBe(0);
+  } finally { server.stop(true); }
+}));
+
+test('--cache-file naming the settings or usage file is refused before any write', () => withHome(async ({ dir, cli, put }) => {
+  const usage = put('u.json', [hub(liveIo())]);
+  const s = put('settings.json', settings());
+  fs.linkSync(s, `${dir}/hard.json`);
+  fs.symlinkSync(s, `${dir}/soft.json`);
+  const before = [fs.readFileSync(s, 'utf8'), fs.readFileSync(usage, 'utf8')];
+  for (const cache of [s, usage, `${dir}/hard.json`, `${dir}/soft.json`, 'settings.json']) {
+    for (const command of ['default', 'status', 'pick']) {
+      const extra = command === 'pick' ? ['--role', 'axstack-driver'] : [];
+      const r = await cli(command, ...extra, '--settings', s, '--usage-file', usage, '--cache-file', cache, ...at(NOW), '--json');
+      expect(r.code).toBe(1);
+    }
+  }
+  expect([fs.readFileSync(s, 'utf8'), fs.readFileSync(usage, 'utf8')]).toEqual(before);
+}));
+
+test('upstream errors and window labels never reach stdout or the cache', () => withHome(async ({ dir, cli, put }) => {
+  const raw = account('r', 'codex', [{ ...weekly(10, 84, 'primary'), label: 'label-sentinel' },
+    { ...weekly(5), id: 'seven_day_id-sentinel', label: 'label-sentinel' }]);
+  const cache = `${dir}/q.json`;
+  const ok = await cli('status', '--usage-file', put('u.json', [hub([raw])]), '--cache-file', cache, ...at(NOW), '--json');
+  expect(ok.code).toBe(0);
+  expect(fs.readFileSync(cache, 'utf8')).not.toContain('sentinel');
+  for (const [snapshot, reason] of [[{ ...hub([]), error: 'raw-upstream-sentinel' }, 'hub unavailable'],
+    [{ ...hub([]), error: 'hub usage unavailable' }, 'hub usage unavailable'],
+    [{ id: 'hub', kind: 'cliproxy', accounts: 'sentinel' }, 'invalid usage snapshot']]) {
+    const r = await cli('status', '--usage-file', put('e.json', [snapshot]), ...at(NOW), '--json');
+    expect(r.json().hubError).toBe(reason);
+    expect(r.out + r.err).not.toContain('sentinel');
+  }
 }));
