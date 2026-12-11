@@ -1,6 +1,6 @@
 // Only the official CLI accesses the T3-managed Antigravity account.
 import * as fs from 'node:fs';
-import { normalizeWindow } from './quota-pace.js';
+import { isGoogleId, normalizeWindow } from './quota-pace.js';
 
 const windows = [
   ['weekly', 'weekly', 'gemini_weekly', 10080],
@@ -12,7 +12,7 @@ export function normalizeAntigravity(s, now) {
   const groups = s.groups ?? s.command?.data?.groups ?? s.data?.groups ?? [];
   const buckets = [...(Array.isArray(s.buckets) ? s.buckets : []),
     ...(Array.isArray(groups) ? groups.flatMap((g) => (Array.isArray(g?.buckets) ? g.buckets : [])) : [])];
-  const native = buckets.filter((b) => typeof b?.id === 'string' && /^(gemini-|neon)/i.test(b.id));
+  const native = buckets.filter((b) => isGoogleId(b?.id));
   const readings = [];
   for (const [window, kind, id, windowDurationMins] of windows) {
     const matches = native.filter((b) => b.window === window);
