@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { readHub } from '../../skills/axstack/scripts/hub-usage.js';
-import { decide } from '../../skills/axstack/scripts/default-policy.js';
+import { pacePools } from '../../skills/axstack/scripts/quota-pace.js';
+import { gather } from '../../skills/axstack/scripts/quota-sources.js';
 import { fixture, now } from './default-routing-fixtures.js';
 
 const reset = new Date(now + 84 * 3600000).toISOString();
@@ -30,21 +31,22 @@ async function integrated(payloads, status = 200) {
     return f;
   } finally { server.stop(true); }
 }
-const decision = (f) => decide(f.settings, f.usage, f.catalogs, f.now);
+const paced = (f) => pacePools(f.usage[0].accounts, { now: f.now });
 
 for (const allWeekly of [false, true]) test(`corroborated Claude weekly-only integrates with ${allWeekly ? 'weekly-only' : 'ordinary'} accounts`, async () => {
   const f = await integrated([weeklyOnly(), allWeekly ? weeklyOnly(60) : ordinary()]);
   const before = JSON.stringify(f);
-  const r = decision(f);
-  expect(r.action).not.toBe('held');
+  const p = paced(f);
   const u = f.usage[0].accounts[0].usageLimits;
   expect(u.notApplicable).toEqual({ session: 'verified Claude weekly-only response' });
   expect(u.windows.map((w) => [w.id, w.usedPercent, w.resetsAt])).toEqual([
     ['seven_day', 20, reset], ['seven_day_fable', 25, reset],
   ]);
-  expect(r.pools.claudeAgent).toMatchObject({ weeklyRemaining: 60, eligibleAccounts: 2,
-    sessionRemaining: allWeekly ? null : 60, sessionStatus: allWeekly ? 'n/a' : 'applicable',
-    sessionAccounts: allWeekly ? 0 : 1, score: 10, untimedWindows: 0 });
+  expect(p.claude).toMatchObject({ state: 'ok', knownAccounts: 2, viableAccounts: 2,
+    sessionRemaining: allWeekly ? null : 60 });
+  expect(p.claude.remaining).toBeCloseTo(60);
+  expect(p.claude.headroom).toBeCloseTo(10);
+  expect(p.claude.fable.used).toBe(25);
   expect(f.usage[0].accounts.map((a) => a.id)).toEqual(['claude-0', 'claude-1', 'b']);
   expect(JSON.stringify(f)).toBe(before);
 });
@@ -91,16 +93,16 @@ const corruptions = [
   ['empty error field', (u) => { u.error = ''; }],
   ['uncorroborated flat scope', (u) => { u.seven_day_opus = { utilization: 100, resets_at: reset }; }],
 ];
-for (const [name, corrupt] of corruptions) test(`uncorroborated Claude weekly-only holds every account: ${name}`, async () => {
+for (const [name, corrupt] of corruptions) test(`uncorroborated Claude weekly-only never claims n/a: ${name}`, async () => {
   const payload = weeklyOnly(); corrupt(payload);
   const f = await integrated([ordinary(), payload]);
-  const before = JSON.stringify(f.settings);
   expect(f.usage[0].accounts.map((a) => a.id)).toEqual(['claude-0', 'claude-1', 'b']);
   expect(f.usage[0].accounts[1].usageLimits.notApplicable).toBeUndefined();
-  const r = decision(f);
-  expect(r.action).toBe('held');
-  expect(r.selection).toEqual(f.settings.defaultModelSelection);
-  expect(JSON.stringify(f.settings)).toBe(before);
+  // The healthy seat still paces the pool; the corrupted seat never counts as capacity.
+  const p = paced(f);
+  expect(p.claude).toMatchObject({ knownAccounts: 1, degradedAccounts: 1, viableAccounts: 1 });
+  expect(p.claude.remaining).toBeCloseTo(40);
+  expect(p.claude.state).not.toBe('unknown');
 });
 
 test('a present session remains applicable even when its limits row is inactive', async () => {
@@ -110,50 +112,50 @@ test('a present session remains applicable even when its limits row is inactive'
     resets_at: payload.five_hour.resets_at, scope: null });
   const f = await integrated([weeklyOnly(), payload]);
   expect(f.usage[0].accounts[1].usageLimits.notApplicable).toBeUndefined();
-  expect(decision(f).action).not.toBe('held');
-  expect(decision(f).pools.claudeAgent.sessionRemaining).toBe(96);
+  expect(paced(f).claude.sessionRemaining).toBe(96);
 });
 
-for (const field of ['checkedAt', 'accountCheckedAt', 'unavailable']) test(`weekly-only never bypasses ${field}`, async () => {
+for (const field of ['accountCheckedAt', 'unavailable']) test(`weekly-only never bypasses ${field}`, async () => {
   const f = await integrated([weeklyOnly(), ordinary()]);
-  if (field === 'checkedAt') f.usage[0].checkedAt = new Date(now - 300001).toISOString();
-  else if (field === 'accountCheckedAt') f.usage[0].accounts[0].usageLimits.checkedAt = new Date(now - 300001).toISOString();
-  else f.usage[0].accounts[0].usageLimits.unavailable = { reason: 'probeFailed' };
-  expect(decision(f).action).toBe('held');
+  const u = f.usage[0].accounts[0].usageLimits;
+  if (field === 'accountCheckedAt') u.checkedAt = new Date(now - 6 * 3600000 - 1).toISOString();
+  else u.unavailable = { reason: 'probeFailed' };
+  const g = await gather({ usage: f.usage, now });
+  expect(g.pools.claude).toMatchObject({ knownAccounts: 1, degradedAccounts: 1, partial: true });
 });
 
-test('provider HTTP failure retains a failed account and holds the decision', async () => {
+test('provider HTTP failure retains a failed account and leaves the pool unknown', async () => {
   const f = await integrated([weeklyOnly()], 500);
   expect(f.usage[0].accounts.map((a) => a.id)).toEqual(['claude-0', 'b']);
   expect(f.usage[0].accounts[0].usageLimits.unavailable?.reason).toBe('probeFailed');
-  expect(decision(f).action).toBe('held');
+  expect(paced(f).claude).toMatchObject({ state: 'unknown', degradedAccounts: 1 });
 });
 
 test('weekly exhaustion stays in the mean without creating session capacity', async () => {
   const f = await integrated([weeklyOnly(100), weeklyOnly(20)]);
-  let r = decision(f);
-  expect(r.action).not.toBe('held');
-  expect(r.pools.claudeAgent).toMatchObject({ sessionRemaining: null, weeklyRemaining: 40, eligibleAccounts: 1 });
+  let p = paced(f);
+  expect(p.claude).toMatchObject({ sessionRemaining: null, viableAccounts: 1, state: 'ok' });
+  expect(p.claude.remaining).toBeCloseTo(40);
   f.usage[0].accounts[1].usageLimits.windows[0].usedPercent = 100;
-  r = decision(f);
-  expect(r.pools.claudeAgent).toMatchObject({ weeklyRemaining: 0, eligibleAccounts: 0 });
-  expect(r.selection.instanceId).toBe('code');
-  f.usage[0].accounts[2].usageLimits.windows.forEach((w) => { w.usedPercent = 100; });
-  expect(decision(f).action).toBe('held');
+  p = paced(f);
+  expect(p.claude).toMatchObject({ remaining: 0, viableAccounts: 0, state: 'exhausted' });
 });
 
 test('inactive scoped Opus weekly capacity still constrains weekly-only eligibility', async () => {
   const payload = weeklyOnly();
   payload.limits[1].scope.model.display_name = 'Opus'; payload.limits[1].percent = 100;
   const f = await integrated([payload]);
-  expect(decision(f).action).not.toBe('held');
-  expect(decision(f).pools.claudeAgent.eligibleAccounts).toBe(0);
-  expect(decision(f).selection.instanceId).toBe('code');
+  expect(paced(f).claude).toMatchObject({ viableAccounts: 0, state: 'exhausted' });
 });
 
-for (const remaining of [29.99, 30]) test(`weekly-only Claude reserve uses its real weekly ${remaining}%`, async () => {
+for (const remaining of [29.99, 30]) test(`weekly-only Claude remaining uses its real weekly ${remaining}%`, async () => {
   const f = await integrated([weeklyOnly(100 - remaining)]);
-  f.usage[0].accounts[1].usageLimits.windows.forEach((w) => { w.usedPercent = 80; });
-  expect(decision(f).action).not.toBe('held');
-  expect(decision(f).selection.model).toBe(remaining === 30 ? 'claude-opus-5-5' : 'gpt-6.2-sol');
+  expect(paced(f).claude.remaining).toBeCloseTo(remaining);
+});
+
+test('an uncorroborated missing-session seat alone leaves the pool unknown, never healthy', async () => {
+  const payload = weeklyOnly(0); delete payload.limits;
+  const f = await integrated([payload]);
+  expect(f.usage[0].accounts[0].usageLimits.windows.map((w) => w.id)).toEqual(['seven_day']);
+  expect(paced(f).claude).toMatchObject({ state: 'unknown', knownAccounts: 0, viableAccounts: 0, degradedAccounts: 1 });
 });

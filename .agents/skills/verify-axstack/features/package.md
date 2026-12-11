@@ -60,10 +60,11 @@ for MEMBER in skills/axstack-align/SKILL.md \
   skills/axstack/systemd/axstack-single-server.timer \
   skills/axstack/scripts/sync-default.js \
   skills/axstack/scripts/hub-usage.js \
-  skills/axstack/scripts/default-policy.js \
+  skills/axstack/scripts/quota.js skills/axstack/scripts/quota-pace.js \
+  skills/axstack/scripts/quota-pick.js skills/axstack/scripts/quota-cache.js \
+  skills/axstack/scripts/quota-sources.js bin/axstack-quota.js \
   skills/axstack/scripts/default-settings.js \
   skills/axstack/scripts/hub-secret.js \
-  skills/axstack/scripts/driver-history.js \
   skills/axstack/references/thread-title-instructions.txt \
   skills/axstack/systemd/axstack-default-sync.service \
   skills/axstack/systemd/axstack-default-sync.timer \

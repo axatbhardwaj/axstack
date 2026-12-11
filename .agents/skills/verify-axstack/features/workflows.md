@@ -662,59 +662,56 @@ rewording probes prove instruction contracts only. Live token publish permission
 Follow [UI workflows and Explain delivery](ui.md) for the UI loop source checks
 and final-head reviewer/verifier delivery drives.
 
-## Saved New-chat defaults
+## Saved New-chat defaults and quota pacing
 
-Entry points: `skills/axstack/scripts/sync-default.js`, `default-policy.js`,
-`default-settings.js`, `hub-usage.js`, `hub-secret.js`, `driver-history.js`; policy and opt-in instructions:
+Entry points: `bin/axstack-quota.js`, `skills/axstack/scripts/quota.js`, `quota-pace.js`,
+`quota-pick.js`, `quota-cache.js`, `quota-sources.js`, `sync-default.js`,
+`default-settings.js`, `hub-usage.js`, `hub-secret.js`; policy and opt-in instructions:
 `skills/axstack/references/default-routing.md`. After Launch and Doctor:
 
 ```bash
 doctor > "$EVIDENCE/default-routing-doctor.log" 2>&1
-bun run test tests/workflows/default-routing.test.js \
-  tests/workflows/default-sol-reserve.test.js \
-  tests/workflows/resolve-models.test.js \
+bun run test tests/workflows/quota-pace.test.js tests/workflows/quota-pick.test.js \
+  tests/workflows/quota-cache.test.js tests/workflows/quota-cli.test.js \
+  tests/workflows/default-routing.test.js tests/workflows/resolve-models.test.js \
   tests/workflows/default-reset-timing.test.js \
   tests/workflows/default-cli.test.js tests/workflows/default-settings.test.js \
   tests/workflows/hub-usage.test.js tests/workflows/hub-secret.test.js \
-  tests/workflows/hub-weekly-only.test.js \
-  tests/workflows/driver-history.test.js tests/workflows/default-live-input.test.js \
+  tests/workflows/hub-weekly-only.test.js tests/workflows/default-live-input.test.js \
   tests/workflows/default-routing-assets.test.js \
   tests/workflows/pass-self-settle.test.js tests/workflows/hidden-author-dispatch.test.js \
   tests/workflows/runtime-safety.test.js > "$EVIDENCE/default-routing.log" 2>&1
 ```
 
-Proof: fresh fixture catalogs select Astra 6.2 medium and Sol 6.2 xhigh.
-Mixed old/new catalogs migrate old defaults to those exact selections; missing
-either required 6.2 model (including old-only catalogs) holds without substitution.
-Real mixed/codex-only preset Astra/Sol seats select 6.2 when advertised and retain
-latest-version resolution on older catalogs; Terra/Luna/Claude splits stay covered
-by the resolver suite. Fixtures establish no live availability or execution.
-Fixture CLI dry-run changes no bytes; apply changes only the default and
-preserves overrides/text-generation settings, modes and locks. A loopback hub
-drives the management envelope. Policy tests cover same-account eligibility,
-equal-account pooled minima, both-low <30% Sol admission, either-30% exclusion,
-non-low primary preference, scoped/exhausted/unknown holds, weekly-only n/a and
-primary fairness. Adapter-to-policy fixtures cover mixed/all-weekly-only Claude
-pools, corroborated explicit-null sessions, inactive-but-present 4% sessions,
-weekly/scoped exhaustion and no account discard. Missing or inconsistent weekly
-metadata, unknown/session limits (even inactive), malformed scopes/resets,
-provider errors and stale telemetry hold. Repeat this selection on cached minimum
-Bun 1.3.14 and authoring Bun; it proves no live account's plan or null semantics.
-Forbidden Sol is evicted before hysteresis. Null/absent resets
-retain usage with zero elapsed credit; malformed dates and stale telemetry hold.
-The CLI includes an idle Claude account with a null reset. Fixture masked keys
-resolve without leaking or persisting hydration. Read-only metadata covers
-web/mobile, completeness, unavailable diagnostics and bounded UTC tie rotation.
-The CLI drives a fake hub and fixture history DB. Title contracts retain role keys.
-No live request, settings write, timer activation, existing-thread mutation or
-title-model execution is covered. Verify New chat/client refresh only under driver
-authorization; unsupported T3 title settings remain held.
+Proof: live-shape fixtures (two Claude seats at 100%/42% with Fable scope, two
+Codex seats at 20%/16%, weekly-only) pace on viable seats; Antigravity 3p buckets
+never pace Google, native Google weekly buckets do; uncorroborated missing-session
+and malformed readings degrade only their seat. Ranking is transitive (3-point band,
+then weight times remaining). Role picks cover owner hysteresis (every eligible
+incumbent, unknown and behind included, keeps until a 10-point lead), paced
+driver/author with an Astra tie-break and `--lab` pin, reviewer multi-lab exclusion
+with a hold when none remain, scout 80k promotion, verifier Sol pin with holds
+instead of substitution, and `axstack-council` seats with Opus fallback on a closed
+Fable gate or catalog gap; every pick carries `target` and `modelSelection`; hard
+bans reject low, xhigh, max, Ultrafast and Sonnet. The cache is 0600, creates new
+directories 0700, refuses symlinks on any path component and cache paths naming an
+input, merges holds under a sibling lock, prunes seats a hub inventory dropped,
+never lets a malformed reading replace last-good telemetry, and stores hashed keys
+and fixed window tokens without emails, upstream labels, errors or secrets; a 429
+flap serves seats from the 90s cache, then marks them stale for six hours. A
+loopback hub proves the cache avoids refetching, that hub loss degrades to cached
+seats and that a hold written mid-refresh survives.
+Fixture CLI dry-run changes no bytes; apply changes only the default and preserves
+overrides. Every pool unknown writes nothing and exits 2. Fixtures establish no
+live availability, plan or execution; no live request, settings write, timer
+activation, existing-thread mutation or title-model execution is covered. Verify
+New chat/client refresh only under driver authorization.
 
-The five routing fixture files follow the existing `TMPDIR ?? '/tmp'` pattern so
+The routing fixture files follow the existing `TMPDIR ?? '/tmp'` pattern so
 CI's bare `bun test` entrypoint works without an exported TMPDIR. Each mkdtemp root
 is owned/private (0700); normal verification uses [Launch](../SKILL.md#launch)
 and its state root. For CI-equivalent reproduction, unset TMPDIR only in the isolated
-child test process and run those five files, retaining its setup-failure/pass logs.
+child test process and run those files, retaining its setup-failure/pass logs.
 Run that check and the full recipe on both matrix Bun versions when available.
 
 ## Native T3 workflow packaging

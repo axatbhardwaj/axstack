@@ -23,7 +23,8 @@
   },
   "bin": {
     "axstack": "bin/axstack.js",
-    "axnet-load": "tools/axnet-load/axnet-load.js"
+    "axnet-load": "tools/axnet-load/axnet-load.js",
+    "axstack-quota": "bin/axstack-quota.js"
   },
   "files": [
     "bin/",
