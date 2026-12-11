@@ -1,6 +1,6 @@
 # Bounded recovery procedure
 
-Read the current owner record under [Waiting-turn and closing records](run-record.md#waiting-turn-and-closing-records).
+Read the current owner record from `## Wait`, T3-native state and its activity self-check receipt under [Waiting-turn and closing records](run-record.md#waiting-turn-and-closing-records).
 Match exact owner host/environment/thread and accepted ownership, not title,
 parentThreadId or age. Unknown ownership/history/queue/activity, incomplete
 records or unavailable delivery/idempotency proof remain report-only.
