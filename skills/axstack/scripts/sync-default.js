@@ -4,7 +4,7 @@ import { main } from './quota.js';
 const help = `Usage: bun sync-default.js [--settings FILE] [--dry-run | --apply] [--usage-file FILE]
   [--catalog-dir DIR] [--cache-file FILE] [--no-cache] [--now ISO]
 Runs axstack-quota default: axstack-owner pacing between gemini-4-neon high and gpt-6.3-astra high,
-Opus high only when both are blocked. Unknown telemetry keeps the saved default.
+Opus high only when both are blocked. Any eligible incumbent stays until the other leads by 10.
   --settings FILE    T3 settings (default ~/.t3/userdata/settings.json)
   --usage-file FILE  Snapshot array instead of the configured cliproxy hub
   --catalog-dir DIR  T3 provider caches (default: caches beside userdata)
@@ -12,7 +12,7 @@ Opus high only when both are blocked. Unknown telemetry keeps the saved default.
   --no-cache         Skip the 90s fresh-cache read
   --now ISO          Fixture clock; requires --usage-file
   --help             Print this help
-Dry-run is the default and writes only the quota cache. --apply writes ONLY global
+Dry-run is the default and writes only the quota cache (never --settings or --usage-file). --apply writes ONLY global
 defaultModelSelection in --settings via a sibling lock and atomic rename; symlinks refused.
 When every pool is unknown nothing is written. Output contains no secrets or emails.
 Exit: 0 decision/unchanged, 1 input/I/O error, 2 held.`;
