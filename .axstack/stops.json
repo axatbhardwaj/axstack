@@ -3,6 +3,7 @@
     "skills/axstack/sandbox/**",
     "skills/axstack/sandbox",
     "tests/workflows/sandbox-*",
+    "tests/workflows/sandbox-*/**",
     "tests/workflows/prose-budget.json",
     "tests/workflows/prose-size.test.js"
   ]
