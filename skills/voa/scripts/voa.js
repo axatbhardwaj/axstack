@@ -17,8 +17,9 @@ Exception: readback input {mode, owner {host, environmentId, threadId, threadLin
   local runs: bun --no-env-file <helper> read --thread <owner.threadId> --run <owner.latestRunId> [--workspace]
   [--state-dir]. bindingPath (recovery or send-check only) runs the argv that wait-record.js ssh-argv prints
   for owner.host, the 0600 private binding, the owner thread and run; it must name owner.environmentId.
-  A caller plan never runs: any field differing from the derived plan holds. The timeout is
-  min(plan.timeoutMs, remaining budget); stdout is cut and the child killed past maxStdoutBytes. Only a
+  A caller plan never runs: any field differing from the derived plan holds. Planning and the read share
+  the pass budget; the read timeout is min(plan.timeoutMs, budget left after planning), and a read that
+  returns at or after deadlineAt gives null; stdout is cut and the child killed past maxStdoutBytes. Only a
   complete seven-term envelope with a valid v2 record for the owner host and run is stamped
   {readAt, destinationHost, destinationEnvironmentId}; anything else gives waitRecord null with no retry.
   Collectors save that nested waitRecord field.
@@ -73,13 +74,16 @@ function localPlan(input, owner) {
   timeoutMs: 10000, maxStdoutBytes: 65536 };
 }
 // The ssh-argv plan the installed helper prints from the private binding for the named owner thread and run.
-function remotePlan(input, owner) {
-  if (!absolute(input.bindingPath)) return null;
-  const out = Bun.spawnSync([process.execPath, '--no-env-file', HELPER, 'ssh-argv', '--host', owner.host, '--binding',
-    input.bindingPath, '--thread', owner.threadId, '--run', owner.latestRunId, ...workspace(owner)],
-  { cwd: '/', stdin: 'ignore', stdout: 'pipe', stderr: 'ignore', timeout: 10000 });
+// Planner failures stay report-only, and planning spends the same pass budget.
+function remotePlan(input, owner, remaining, spawn) {
+  if (!absolute(input.bindingPath) || !(remaining > 0)) return null;
   let plan = null;
-  try { plan = out.exitCode === 0 ? JSON.parse(out.stdout.toString()) : null; } catch { plan = null; }
+  try {
+    const out = spawn([process.execPath, '--no-env-file', HELPER, 'ssh-argv', '--host', owner.host, '--binding',
+      input.bindingPath, '--thread', owner.threadId, '--run', owner.latestRunId, ...workspace(owner)],
+    { cwd: '/', stdin: 'ignore', stdout: 'pipe', stderr: 'ignore', timeout: Math.min(10000, remaining) });
+    plan = out.exitCode === 0 ? JSON.parse(out.stdout.toString()) : null;
+  } catch { plan = null; }
   return isObj(plan) && plan.host === owner.host && plan.environmentId === owner.environmentId && strings(plan.argv)
     && Number.isInteger(plan.timeoutMs) && Number.isInteger(plan.maxStdoutBytes) ? plan : null;
 }
@@ -111,11 +115,12 @@ export async function boundedRun(argv, { timeoutMs, maxBytes }) {
 }
 
 // One bounded wait-record.js read for one named owner, stamped with the collector's clock and destination.
-export async function readback(input, { run = boundedRun, now = Date.now } = {}) {
+export async function readback(input, { run = boundedRun, now = Date.now, planSpawn = Bun.spawnSync } = {}) {
   const request = isObj(input) ? input : {};
   const owner = isObj(request.owner) ? request.owner : null;
   const remote = request.bindingPath !== undefined;
-  const remaining = Date.parse(request.deadlineAt) - now();
+  const deadline = Date.parse(request.deadlineAt);
+  const remaining = deadline - now();
   const terms = [
     term('owner', owner && identity(owner) && id(owner.threadId) && id(owner.latestRunId)
       && (owner.workspacePath == null || absolute(owner.workspacePath)) ? 'pass' : 'fail', 'exact owner thread and latest run'),
@@ -126,20 +131,24 @@ export async function readback(input, { run = boundedRun, now = Date.now } = {})
   ];
   const result = (waitRecord = null) => ({ schemaVersion: 1, terms, waitRecord });
   if (terms.some((entry) => entry.state !== 'pass')) return result();
-  const plan = remote ? remotePlan(request, owner) : localPlan(request, owner);
+  const plan = remote ? remotePlan(request, owner, remaining, planSpawn) : localPlan(request, owner);
   terms.push(term('plan', plan && confirms(request.plan, plan) ? 'pass' : 'fail',
     remote ? 'derived by wait-record.js ssh-argv from the private binding' : 'derived local wait-record.js read'));
   if (terms.at(-1).state !== 'pass') return result();
+  const left = deadline - now(); // planning may have used the budget
+  terms.push(term('transport-budget', left > 0 ? 'pass' : 'fail', `${left} ms left before the read`));
+  if (left <= 0) return result();
   let out;
   try {
-    out = await run(plan.argv, { timeoutMs: Math.min(plan.timeoutMs, 10000, remaining), maxBytes: Math.min(plan.maxStdoutBytes, 65536) });
+    out = await run(plan.argv, { timeoutMs: Math.min(plan.timeoutMs, 10000, left), maxBytes: Math.min(plan.maxStdoutBytes, 65536) });
   } catch { out = { exitCode: null, stdout: null }; }
+  const readAt = now();
   let envelope = null;
   try { envelope = out?.exitCode === 0 && out.stdout ? JSON.parse(out.stdout.toString()) : null; } catch { envelope = null; }
-  const ok = envelopeOk(envelope) && validRecord(envelope.record) && envelope.host === owner.host
+  const ok = readAt < deadline && envelopeOk(envelope) && validRecord(envelope.record) && envelope.host === owner.host
     && sameRun(envelope, envelope.record) && envelope.record.runId === owner.latestRunId;
-  terms.push(term('readback', ok ? 'pass' : 'unknown', `exit ${out?.exitCode ?? 'none'}; complete helper envelope ${ok}`));
-  return result(ok ? { ...envelope, readAt: new Date(now()).toISOString(),
+  terms.push(term('readback', ok ? 'pass' : 'unknown', `exit ${out?.exitCode ?? 'none'}; complete helper envelope before the deadline ${ok}`));
+  return result(ok ? { ...envelope, readAt: new Date(readAt).toISOString(),
     destinationHost: owner.host, destinationEnvironmentId: owner.environmentId } : null);
 }
 
