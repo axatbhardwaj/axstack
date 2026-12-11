@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { evaluatePrGate } from '../../skills/axstack/scripts/pr-gate.js';
 import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
 
 const root = `${import.meta.dir}/../..`;
@@ -11,7 +12,7 @@ const sandbox = 'skills/axstack/sandbox/foo.js';
 const deleted = 'tests/workflows/prose-size.test.js';
 const renamed = 'tmp/name\twith\nwhitespace.js';
 const env = { ...gitEnv(), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
-let base, safe, risk;
+let base, safe, risk, advancedBase, malformedBase, absentBase, unrelated;
 
 function git(...args) {
   const run = Bun.spawnSync(gitArgv('-C', repo, ...args), { env });
@@ -57,6 +58,17 @@ beforeAll(() => {
   for (const path of Object.keys(stopped).filter(path => path !== sandbox && path !== deleted)) put(path);
   put('docs/readme.md');
   risk = commit('risk');
+  git('checkout', '--detach', '-q', base);
+  put('billing/base-only');
+  put('.axstack/stops.json', JSON.stringify({ stops: ['src/**'] }));
+  advancedBase = commit('new base policy');
+  put('.axstack/stops.json', '{');
+  malformedBase = commit('invalid base policy');
+  rmSync(`${repo}/.axstack/stops.json`);
+  absentBase = commit('remove base policy');
+  unrelated = git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.test',
+    'commit-tree', `${risk}^{tree}`, '-m', 'independent root');
+  git('checkout', '--detach', '-q', risk);
 });
 afterAll(() => rmSync(owned, { recursive: true, force: true }));
 
@@ -101,7 +113,7 @@ test('built-in and explicit repository stops report exact paths and globs, inclu
   const term = result.data.terms['stop-paths'];
   expect(term.status).toBe('fail');
   for (const [path, pattern] of Object.entries(stopped)) {
-    expect(term.evidence.matches).toContainEqual({ path, patterns: [pattern] });
+    expect(term.evidence.matches.find(match => match.path === path)?.patterns).toContain(pattern);
   }
   expect(term.evidence.matches).toHaveLength(Object.keys(stopped).length);
   expect(JSON.parse(readFileSync(repoStops, 'utf8')).stops).toContain('skills/axstack/sandbox');
@@ -183,4 +195,107 @@ test('help documents inputs, effects and exits, and invalid input exits 1', () =
   expect(facts(safe, undefined, '--pr-file', `${owned}/malformed`).code).toBe(1);
   expect(facts(safe, undefined, '--stops', `${owned}/malformed`).code).toBe(1);
   expect(facts(safe, undefined, '--stops', `${owned}/absent`).code).toBe(1);
+});
+
+test('the packaged helper passes the run-record script inventory', () => {
+  const run = Bun.spawnSync([process.execPath, 'test', 'tests/workflows/run-record.test.js',
+    '-t', 'run-record helpers stay in packaged skills'], { cwd: root, env });
+  expect(run.exitCode, run.stderr.toString()).toBe(0);
+});
+
+function compare(from, to, directory = repo, ...extra) {
+  return invoke('facts', '--repo', directory, '--base', from, '--head', to, ...extra);
+}
+
+test.each([
+  ['src/auth/login.ts', '**/*auth*/**'],
+  ['secrets/prod-key.pem', '**/*secret*/**'],
+  ['deploy/prod-us/values.yaml', '**/deploy/prod*/**'],
+  ['db/migration-runner/index.ts', '**/*migration*/**'],
+  ['.axstack/stops.json', '.axstack/stops.json'],
+])('built-in stops cover %s', (path, pattern) => {
+  const term = evaluatePrGate({ paths: [path], head: safe }).terms['stop-paths'];
+  expect(term.status).toBe('fail');
+  expect(term.evidence.matches[0].patterns).toContain(pattern);
+});
+
+test('the repository stop covers files nested under a sandbox test directory', () => {
+  const path = 'tests/workflows/sandbox-suite/fixtures/example.js';
+  const stops = JSON.parse(readFileSync(repoStops, 'utf8')).stops;
+  const term = evaluatePrGate({ paths: [path], head: safe, stops }).terms['stop-paths'];
+  expect(term.status).toBe('fail');
+  expect(term.evidence.matches[0].patterns).toContain('tests/workflows/sandbox-*/**');
+});
+
+test('author provenance must come from a field or an author marker', () => {
+  const pr = { ...metadata(safe), authorLabs: [] };
+  expect(facts(safe, pr).data.terms['cross-lab-review'].status).toBe('unknown');
+  pr.body = '<!-- axstack-author labs=openai -->';
+  expect(facts(safe, pr).data.terms['cross-lab-review'].status).toBe('pass');
+});
+
+test.each([undefined, null, -1, 0.5, '0'])('unresolvedThreads %p is incomplete', count => {
+  const result = facts(safe, { ...metadata(safe), unresolvedThreads: count });
+  expect(result.data.terms['cross-lab-review'].status).toBe('unknown');
+  expect(result.code).toBe(2);
+});
+
+test('a change request at head blocks both review and comment markers', () => {
+  for (const review of [
+    { ...marker(safe), state: 'CHANGES_REQUESTED' },
+    { body: 'Please fix', state: 'CHANGES_REQUESTED', commit: { oid: safe } },
+    { body: 'Please fix', state: 'CHANGES_REQUESTED', commit_id: safe },
+  ]) {
+    const result = facts(safe, { ...metadata(safe), reviews: [review] });
+    expect(result.data.terms['cross-lab-review'].status).toBe('fail');
+    expect(result.code).toBe(2);
+  }
+  const stale = { ...marker(base), state: 'CHANGES_REQUESTED', commit: { oid: base } };
+  expect(facts(safe, { ...metadata(safe), reviews: [stale] }).code).toBe(0);
+});
+
+test.each(['APPROVED', 'COMMENTED', 'DISMISSED', 'PENDING'])('review state %s controls marker eligibility', state => {
+  const pr = { ...metadata(safe), comments: [], reviews: [{ ...marker(safe), state }] };
+  expect(facts(safe, pr).data.terms['cross-lab-review'].status)
+    .toBe(['APPROVED', 'COMMENTED'].includes(state) ? 'pass' : 'unknown');
+});
+
+test.each([
+  ['reviewsTruncated', 'cross-lab-review'], ['commentsTruncated', 'cross-lab-review'],
+  ['truncated', 'cross-lab-review'], ['checksTruncated', 'checks'], ['truncated', 'checks'],
+])('%s marks %s incomplete', (flag, term) => {
+  const result = facts(safe, { ...metadata(safe), [flag]: true });
+  expect(result.data.terms[term].status).toBe('unknown');
+  expect(result.code).toBe(2);
+});
+
+test('a base-only change is outside the PR diff', () => {
+  const result = compare(advancedBase, safe, repo, '--stops', repoStops);
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.data.terms['stop-paths'].evidence.pathsChecked).toBe(1);
+});
+
+test('the resolved base supplies policy from both the root and a subdirectory', () => {
+  for (const dir of [repo, `${repo}/src`]) {
+    const result = compare(advancedBase, safe, dir);
+    expect(result.data.terms['stop-paths'].evidence.matches)
+      .toContainEqual({ path: 'src/file.js', patterns: ['src/**'] });
+  }
+});
+
+test('malformed base policy is an input error and an explicit file overrides it', () => {
+  expect(compare(malformedBase, safe).code).toBe(1);
+  expect(compare(malformedBase, safe, repo, '--stops', repoStops).code).toBe(0);
+});
+
+test('missing base policy supplies no repository globs', () => {
+  const matches = compare(absentBase, risk).data.terms['stop-paths'].evidence.matches;
+  expect(matches.map(match => match.path)).not.toContain('docs/readme.md');
+});
+
+test('unrelated histories give unknown path evidence and exit 2', () => {
+  const result = compare(unrelated, risk);
+  expect(result.code, result.stderr).toBe(2);
+  expect(result.data.terms['stop-paths'].status).toBe('unknown');
+  expect(result.data.terms['stop-paths'].evidence.reason).toMatch(/ancestor|merge.base/i);
 });
