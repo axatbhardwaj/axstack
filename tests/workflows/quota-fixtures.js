@@ -11,7 +11,14 @@ export const session = (used, left = 2.5) => ({ id: 'five_hour', kind: 'session'
 export const scoped = (name, used, left = 84) => ({ id: `seven_day_${name.toLowerCase()}`, kind: 'weekly',
   label: `Weekly · ${name}`, usedPercent: used, resetsAt: hours(left), windowDurationMins: 10080 });
 
+// Hub seats without a 5h window carry the corroboration hub-usage.js emits for verified weekly-only responses.
+export const WEEKLY_ONLY = { claudeAgent: 'verified Claude weekly-only response', codex: 'verified Codex weekly-only response' };
+const corroborate = (driver, windows) => (WEEKLY_ONLY[driver] && !windows.some((w) => w?.kind === 'session')
+  ? { notApplicable: { session: WEEKLY_ONLY[driver] } } : {});
 export const account = (id, driver, windows, extra = {}) => ({ id, driver, ...extra,
+  usageLimits: { checkedAt: iso(NOW), windows, ...corroborate(driver, windows) } });
+// The same seat without corroboration: a missing 5h window is then corrupt telemetry.
+export const uncorroborated = (id, driver, windows, extra = {}) => ({ id, driver, ...extra,
   usageLimits: { checkedAt: iso(NOW), windows } });
 export const failed = (id, driver, extra = {}) => ({ id, driver, ...extra,
   usageLimits: { checkedAt: iso(NOW), windows: [], unavailable: { reason: 'probeFailed' } } });
