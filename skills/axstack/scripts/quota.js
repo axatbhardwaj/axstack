@@ -25,7 +25,7 @@ Flags:
   --no-cache          Skip the 90s fresh-cache read; 6h stale fallback and holds still apply
   --catalog-dir DIR   T3 provider caches; verifies model, option and ready instance
                       (default for default: caches beside userdata; pick and rebalance verify only when given)
-  --now ISO           Fixture clock; requires --usage-file except for rebalance
+  --now ISO           Fixture clock; requires --usage-file
   --json              JSON output (status prints a table otherwise)
   --role ID           ${ROLES.join('|')}
   --council           Alias of --role axstack-council: Fable (or Opus) / Neon / Astra high seats; needs two labs
@@ -35,7 +35,7 @@ Flags:
   --tokens N          Scout context; above 80000 promotes Haiku to Opus medium
   --mode M            Verifier: browser | device | video
   --current MODEL     Owner hysteresis: keep any eligible incumbent unless a challenger leads by 10 headroom
-  --threads FILE      Rebalance a JSON array of T3 thread summaries
+  --threads FILE      T3 thread reads annotated with role axstack-owner or axstack-driver
   --cooldown-mins N   Minimum minutes since last recorded switch (default 180)
   --threshold N       Minimum headroom lead in points (default 20); blocked pools override both guards
   --record            Record planned thread IDs and switch times in the active cache, prune after 7 days
@@ -86,7 +86,8 @@ export function parseArgs(argv) {
   } else if (f['--record'] || f['--threads'] || f['--cooldown-mins'] || f['--threshold']) {
     throw Error('rebalance flags require rebalance');
   }
-  if (command !== 'rebalance' && f['--now'] && !Object.hasOwn(f, '--usage-file')) throw Error('--now requires --usage-file');
+  if (f['--record'] && f['--usage-file'] && !f['--cache-file']) throw Error('--record with --usage-file requires --cache-file');
+  if (f['--now'] && !Object.hasOwn(f, '--usage-file')) throw Error('--now requires --usage-file');
   if (f['--tokens'] !== undefined && !/^\d+$/.test(f['--tokens'])) throw Error('--tokens must be a non-negative integer');
   if (f['--mode'] && !['browser', 'device', 'video'].includes(f['--mode'])) throw Error('invalid --mode');
   return f;
@@ -137,7 +138,7 @@ async function inputs(f, required) {
 
 async function runRebalance(f) {
   const threads = await Bun.file(f['--threads']).json();
-  if (!Array.isArray(threads) || threads.some((t) => typeof t?.threadId !== 'string' || !t.threadId)) {
+  if (!Array.isArray(threads) || threads.some((t) => typeof t?.threadId !== 'string' || !t.threadId.trim() || t.threadId !== t.threadId.trim())) {
     throw Error('--threads must hold an array of thread summaries with threadId');
   }
   const { now, loaded, g, cachePath } = await inputs(f, false);
@@ -146,7 +147,7 @@ async function runRebalance(f) {
   const plan = (lastSwitched) => planRebalance({ threads, pools: g.pools, settings, catalogs, now, lastSwitched,
     cooldownMs: f['--cooldown-mins'] === undefined ? undefined : Number(f['--cooldown-mins']) * 60000,
     threshold: f['--threshold'] === undefined ? undefined : Number(f['--threshold']) });
-  const record = Boolean(f['--record'] && cachePath);
+  const record = Boolean(f['--record']);
   const result = record ? recordRebalance(cachePath, now, plan) : plan(cachePath ? readCache(cachePath).rebalance : {});
   return { action: 'rebalance', recorded: record, ...result, ...g };
 }
@@ -173,8 +174,8 @@ export async function runDefault(f) {
   const dir = loaded.path.slice(0, loaded.path.lastIndexOf('/'));
   const catalogs = loadCatalogs(loaded.settings, f['--catalog-dir'] ?? `${dir}/../caches`);
   /** @type {any} */
-  const result = { ...decideDefault(loaded.settings, g.pools, catalogs), pools: g.pools, source: g.source,
-    ...(g.hubError ? { hubError: g.hubError } : {}), mode: f['--apply'] ? 'apply' : 'dry-run' };
+  const result = { ...decideDefault(loaded.settings, g.pools, catalogs), ...g,
+    mode: f['--apply'] ? 'apply' : 'dry-run' };
   if (result.action === 'update' && f['--apply']) {
     const status = commit(loaded.path, loaded.original, result.selection);
     result.action = status === 'updated' ? 'updated' : 'held';
