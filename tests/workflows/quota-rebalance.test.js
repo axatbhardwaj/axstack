@@ -164,9 +164,11 @@ test('each missing lifecycle or binding field independently prevents a switch', 
     const required = ['status', 'settled', 'archived', 'snoozed', 'pinned', 'activeRunId', 'parentThreadId',
       'relationshipToParent', 'blockedOnThreadWait', 'pendingBackgroundTasks', 'pendingRequestCount', 'model', 'providerInstanceId'];
     const rows = required.map((key) => ({ ...idle, threadId: key, [key]: undefined }));
-    const result = plan([idle, ...rows, { ...idle, threadId: 'tasks', pendingBackgroundTasks: { length: 0 } }]);
+    const malformed = [{ pendingBackgroundTasks: { length: 0 } }, { pinnedModel: 'true' },
+      { providerInstanceId: ['antigravity'] }];
+    const result = plan([idle, ...rows, ...malformed.map((fields, i) => ({ ...idle, threadId: String(i), ...fields }))]);
     expect(result.switches.map((s) => s.threadId)).toEqual(['owner']);
-    expect(result.skipped).toHaveLength(required.length + 1);
+    expect(result.skipped).toHaveLength(required.length + malformed.length);
   }));
 
 test('only caller-identified owners and drivers with matching native models qualify', () =>
