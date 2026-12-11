@@ -69,7 +69,7 @@ export async function gather(o) {
     try { cache = readCache(o.cachePath); } catch (error) { warnings.push(error.message); }
   }
   let holds = cache ? activeHolds(cache, o.now) : {};
-  let source = 'usage-file';
+  const sources = { hub: 'usage-file', agy: 'usage-file' };
   let accounts = [];
   let hubError = null;
   let agyError = null;
@@ -81,17 +81,19 @@ export async function gather(o) {
     ({ accounts, hubError, hubSeen } = fromSnapshots(o.usage, o.now));
   } else {
     const age = o.now - Date.parse(cache?.fetchedAt);
-    if (!o.noCache && age >= 0 && age <= FRESH_TTL) source = 'cache';
+    if (!o.noCache && age >= 0 && age <= FRESH_TTL) sources.hub = 'cache';
     else {
-      source = 'hub';
+      sources.hub = 'live';
       try {
         ({ accounts, hubError, hubSeen } = fromSnapshots(await readHub(o.settings, o.now, o.settingsPath), o.now));
       } catch { hubError = 'hub unavailable'; }
     }
-    if (cache && (source === 'cache' || hubError)) cached.push(...fromCache(cache, o.now, HUB_DRIVERS));
+    if (cache && (sources.hub === 'cache' || hubError)) cached.push(...fromCache(cache, o.now, HUB_DRIVERS));
+    if (hubError) sources.hub = cached.length ? 'cache' : 'unavailable';
 
     // The hub and agy can fail independently. Never re-hash cached identities as new readings.
     const google = cache ? fromCache(cache, o.now, ['antigravity']) : [];
+    sources.agy = google.length ? 'cache' : 'unavailable';
     if (!o.noCache && google.some((a) => !a.stale)) cached.push(...google);
     else {
       const probe = readAgy(o.settings, o.now, o.agySettingsPath ?? o.settingsPath);
@@ -99,6 +101,7 @@ export async function gather(o) {
         agyError = probe.error;
         cached.push(...google);
       } else {
+        sources.agy = 'live';
         refreshed.push('antigravity');
         accounts.push(...probe.accounts);
       }
@@ -107,7 +110,10 @@ export async function gather(o) {
   if (hubSeen && !hubError) refreshed.push(...HUB_DRIVERS);
   if (cache) {
     accounts = fillFailed(cache, accounts, o.now);
-    if (!o.readOnly && (refreshed.length || (o.usage && !hubError))) {
+    if (o.readOnly) {
+      // A hold may have changed during either probe. Never refresh cache bytes for a read-only caller.
+      holds = activeHolds(readCache(o.cachePath), o.now);
+    } else if (refreshed.length || (o.usage && !hubError)) {
       // Merge concurrent holds under the lock. Only a hub inventory renews the hub clock.
       try {
         const next = updateCache(o.cachePath, (disk) => {
@@ -122,6 +128,9 @@ export async function gather(o) {
   const pools = pacePools([...accounts, ...cached], { now: o.now, holds });
   if (hubError) for (const lab of ['claude', 'openai']) pools[lab].degraded = true;
   if (agyError) pools.google.degraded = true;
-  return { source, pools, holds, ...(hubError ? { hubError } : {}), ...(agyError ? { agyError } : {}),
+  const source = sources.hub === 'usage-file' ? 'usage-file'
+    : Object.values(sources).includes('cache') ? (Object.values(sources).includes('live') ? 'mixed' : 'cache')
+    : sources.hub === 'live' ? 'hub' : sources.agy === 'live' ? 'agy' : 'unavailable';
+  return { source, sources, pools, holds, ...(hubError ? { hubError } : {}), ...(agyError ? { agyError } : {}),
     ...(warnings.length ? { warnings } : {}) };
 }
