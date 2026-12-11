@@ -8,7 +8,9 @@ function skipReason(t) {
     || t.threadId.startsWith('thread:delegated-task:')) return 'inactive-or-subagent';
   if (!['idle', 'completed'].includes(t.status) || t.activeRunId !== null || t.blockedOnThreadWait !== false
     || t.pendingRequestCount !== 0 || !Array.isArray(t.pendingBackgroundTasks) || t.pendingBackgroundTasks.length) return 'busy';
-  if (t.pinned !== false || t.pinnedModel === true || t.model === 'gpt-6.2-sol') return 'pinned';
+  if (t.pinned !== false || (t.pinnedModel !== undefined && t.pinnedModel !== false)
+    || t.model === 'gpt-6.2-sol') return 'pinned';
+  if (typeof t.providerInstanceId !== 'string' || !t.providerInstanceId.trim()) return 'unknown-current-lab';
   // Ordinary manual chats also use Driver: titles. Only a caller can establish ownership.
   if (!['axstack-driver', 'axstack-owner'].includes(t.role)
     || /^\s*(?:Worker|Reviewer|Researcher|Subagent|Needs you):/i.test(t.title)) return 'unrelated';
