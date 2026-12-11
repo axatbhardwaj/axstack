@@ -115,20 +115,62 @@ export function parseMarkers(body) {
   return { reviews, authorLabs };
 }
 
+function reviewLogin(entry) {
+  const login = entry.author?.login ?? entry.author;
+  return typeof login === 'string' ? login.toLowerCase() : '';
+}
+
+function cleanReview(entry) {
+  if (!['COMMENTED', 'APPROVED'].includes(entry?.state)) return false;
+  const counts = [entry.findings, entry.blockers].filter(value => value !== undefined);
+  return counts.length > 0 && counts.every(value => value === 0 || (Array.isArray(value) && !value.length));
+}
+
+function changeRequests(entries, atHead) {
+  const humanChangesRequested = [], botChangesRequestedCurrent = [], botChangesRequestedStale = [];
+  const commitOf = entry => entry.commit?.oid ?? entry.commit_id;
+  for (const [index, entry] of entries.entries()) {
+    if (entry?.state !== 'CHANGES_REQUESTED') continue;
+    const author = reviewLogin(entry);
+    const commit = commitOf(entry);
+    const request = { id: entry.id, author, commit };
+    if (!(entry.isBot === true || entry.authorType === 'Bot' || /\[bot\]$|bot$/i.test(author))) {
+      humanChangesRequested.push(request);
+      continue;
+    }
+    const old = typeof commit === 'string' && /^[a-f\d]{7,64}$/i.test(commit) && !atHead(commit);
+    const superseded = old && author && entries.some((next, position) => {
+      if (!cleanReview(next) || reviewLogin(next) !== author || !atHead(commitOf(next))) return false;
+      // Saved reviews without timestamps are in submission order.
+      if (!entry.submittedAt && !next.submittedAt) return position > index;
+      return Date.parse(next.submittedAt) > Date.parse(entry.submittedAt);
+    });
+    (superseded ? botChangesRequestedStale : botChangesRequestedCurrent).push(request);
+  }
+  const staleBotDismissable = botChangesRequestedStale.length > 0;
+  return { humanChangesRequested, botChangesRequestedCurrent, botChangesRequestedStale,
+    staleBotDismissable, dismissRequiresComment: staleBotDismissable };
+}
+
 function crossLabReview(pr, head, maxRounds) {
   if (pr.reviewsTruncated === true || pr.commentsTruncated === true || pr.truncated === true) {
     return fact('unknown', { reason: 'incomplete review or comment list' });
   }
   const { unresolvedThreads } = pr;
+  const atHead = sha => typeof sha === 'string' && sha.length >= 7 && head.startsWith(sha.toLowerCase());
+  const savedReviews = pr.reviews === undefined ? [] : pr.reviews;
+  if (!Array.isArray(savedReviews)) return fact('unknown', { reason: 'invalid review list' });
+  const requests = changeRequests(savedReviews, atHead);
+  const requestEvidence = { head, maxRounds, unresolvedThreads, ...requests };
+  if (savedReviews.some(entry => entry?.state === 'CHANGES_REQUESTED')) return fact('fail', requestEvidence);
   if (!Number.isSafeInteger(unresolvedThreads) || unresolvedThreads < 0) return fact('unknown', { reason: 'invalid unresolvedThreads' });
-  if (unresolvedThreads > 0) return fact('fail', { unresolvedThreads });
+  if (unresolvedThreads > 0) return fact('fail', requestEvidence);
   const authorLabs = pr.authorLabs ?? [];
   if (!Array.isArray(authorLabs) || !authorLabs.every(lab => typeof lab === 'string' && lab.trim())) {
     return fact('unknown', { reason: 'invalid authorLabs' });
   }
   const labs = new Set(authorLabs.map(lab => lab.trim().toLowerCase()));
-  const reviews = [], blocking = [];
-  const atHead = sha => typeof sha === 'string' && sha.length >= 7 && head.startsWith(sha.toLowerCase());
+  const reviews = [];
   for (const lab of parseMarkers(typeof pr.body === 'string' ? pr.body : '').authorLabs) labs.add(lab);
   for (const field of ['comments', 'reviews']) {
     const entries = pr[field];
@@ -139,21 +181,13 @@ function crossLabReview(pr, head, maxRounds) {
       const markers = parseMarkers(typeof body === 'string' ? body : '');
       for (const lab of markers.authorLabs) labs.add(lab);
       const state = field === 'reviews' ? entry?.state : undefined;
-      if (state === 'CHANGES_REQUESTED') {
-        const commit = entry.commit?.oid ?? entry.commit_id;
-        const targets = markers.reviews.map(review => review.sha);
-        if (commit) targets.push(commit);
-        if (!targets.length || targets.some(atHead)) blocking.push({ state, targets });
-        continue;
-      }
       if (state !== undefined && !['APPROVED', 'COMMENTED'].includes(state)) continue;
       if (typeof body !== 'string') return fact('unknown', { reason: 'missing comment or review body' });
       reviews.push(...markers.reviews);
     }
   }
-  const evidence = { head, maxRounds, authorLabs: [...labs], reviews, unresolvedThreads };
+  const evidence = { ...requestEvidence, authorLabs: [...labs], reviews };
   if (!labs.size) return fact('unknown', { ...evidence, reason: 'missing author labs' });
-  if (blocking.length) return fact('fail', { ...evidence, blocking });
   if (!reviews.length) return fact('unknown', evidence);
   const current = reviews.filter(({ sha }) => atHead(sha));
   if (!current.length) return fact('fail', { ...evidence, reason: 'no review at head' });
@@ -186,6 +220,9 @@ const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> -
        [--pr-file <json>] [--stops <file>] [--security] [--json]
 --repo, --base, --head  Compare the merge-base to the resolved head in this checkout.
 --pr-file  Read saved scope, head, checks, reviews, body, reviewer requests and merge queue metadata.
+           Review order uses submittedAt or oldest-first input without timestamps.
+           Supply commit.oid or commit_id and explicit findings/blockers counts or lists
+           to identify clean bot follow-ups. All open change requests still block.
 --stops    Read {"stops":[...],"excludeStops":[...]} (default: .axstack/stops.json in the resolved base commit).
            Optional exclusions apply only to built-ins, never explicit stops or .axstack/stops.json.
 --security Allow review round 3, as for a changed stop path.
