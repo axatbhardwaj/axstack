@@ -78,18 +78,21 @@ function liveCapabilities({
       {
         providerInstanceId: 'codex',
         driverKind: 'codex',
+        canRunCrossProviderChildTask: true,
         canRunChildTask: codex,
         models: codexModels.map((id) => ({ id, options: [{ id: 'reasoningEffort', values: codexEfforts }] })),
       },
       {
         providerInstanceId: 'claudeAgent',
         driverKind: 'claudeAgent',
+        canRunCrossProviderChildTask: true,
         canRunChildTask: claude,
         models: claudeModels.map((id) => ({ id, options: [{ id: 'effort', values: claudeEfforts }] })),
       },
       {
         providerInstanceId: 'antigravity',
         driverKind: 'antigravity',
+        canRunCrossProviderChildTask: true,
         canRunChildTask: google,
         models: googleModels.map((id) => ({ id, options: [{ id: 'thought_level', values: googleEfforts }] })),
       },
@@ -358,6 +361,23 @@ describe('dispatch.js CLI', () => {
     }
   });
 
+  for (const inheritedProviderInstanceId of [null, 'missing']) {
+    test(`unverified parent ${inheritedProviderInstanceId} cannot bypass child restrictions`, () => {
+      const caps = { ...liveCapabilities(), inheritedProviderInstanceId };
+      if (inheritedProviderInstanceId === null) {
+        for (const provider of caps.providers) provider.canRunCrossProviderChildTask = false;
+      }
+      const fx = makeFixture({ caps });
+      for (const args of [['--council', '--judge'], ['--role', 'axstack-author']]) {
+        const r = runDispatch([...args, '--capabilities', fx.capsFile, ...fx.baseArgs]);
+        expect(r.exitCode).toBe(2);
+        expect(r.json.action).toBe('held');
+        expect(r.json.seats).toBeUndefined();
+        expect(r.json.delegateArgs).toBeUndefined();
+      }
+    });
+  }
+
   test('honors canRunCrossProviderChildTask when inheritedProviderInstanceId differs from target', () => {
     const caps = {
       ...liveCapabilities(),
@@ -450,11 +470,11 @@ describe('dispatch.js CLI', () => {
     expect(helpRes.stdout.toLowerCase()).toContain('hub');
   });
 
-  test('--council --judge holds with exit 2 when fewer than 3 labs are available', () => {
+  test.each([false, true])('council requires three labs (judge=%s)', (judge) => {
     const twoLabCaps = liveCapabilities();
     twoLabCaps.providers = twoLabCaps.providers.filter((p) => p.driverKind !== 'codex');
     const fx = makeFixture({ caps: twoLabCaps, usage: [] });
-    const r = runDispatch(['--council', '--judge', '--capabilities', fx.capsFile, ...fx.baseArgs]);
+    const r = runDispatch(['--council', ...(judge ? ['--judge'] : []), '--capabilities', fx.capsFile, ...fx.baseArgs]);
     expect(r.exitCode).toBe(2);
     expect(r.json.action).toBe('held');
     expect(r.json.reason).toMatch(/3/);
