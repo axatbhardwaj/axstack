@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { evaluate } from '../../skills/voa/scripts/evaluate.js';
-import { diagnostic, editWait, fixture, key, later, message, owner, thread, waitRecord } from './voa-fixtures.js';
+import { closingRecord, diagnostic, editWait, fixture, key, later, owner, register, thread } from './voa-fixtures.js';
 
 const recovery = (input) => evaluate(input, 'recovery');
 const none = (input) => expect(recovery(input).continuations).toEqual([]);
@@ -21,13 +21,17 @@ test('1: missing diagnosis produces one bounded diagnostic preview, preserving d
   }
 });
 
-test('2: the same historical condition after snooze receives no continuation', () => {
+test('2: the same historical condition after native snooze receives no continuation', () => {
   const input = fixture(); diagnostic(input);
-  editWait(input, (record) => { record.snoozeUntil = later; });
+  thread(input).snoozedUntil = later;
   none(input);
-  editWait(input, (record) => { record.snoozeUntil = null; });
-  thread(input).snoozeUntil = later;
+  thread(input).snoozedUntil = null; thread(input).snoozed = true; // indefinite native snooze
   none(input);
+  expect(recovery(input).owners[0].classification).toBe('explicit-pause');
+  const legacy = fixture(); diagnostic(legacy);
+  editWait(legacy, (record) => { record.snoozeUntil = null; }); // legacy record key is rejected
+  none(legacy);
+  expect(recovery(legacy).owners[0].terms).toContainEqual(expect.objectContaining({ term: 'current-record', state: 'unknown' }));
 });
 
 test('3: named upstream still open remains blocked with exact dependency evidence', () => {
@@ -52,15 +56,14 @@ test('4: cleared dependency gets one preview; same condition/head/restart/native
   expect(recovery(input).continuations).toHaveLength(1);
 });
 
-test('5: completed snapshots and owner closing blocks cannot redo implementation', () => {
+test('5: completed snapshots and owner closing records cannot redo implementation', () => {
   const input = fixture();
   thread(input).completed = true;
   expect(recovery(input).owners[0].classification).toBe('completed-cleanup');
   none(input);
   thread(input).completed = false;
-  const record = waitRecord(); record.recordType = 'closing'; record.outcome = 'completed';
-  record.evidence = ['native:closed']; record.cleanup = [];
-  thread(input).messages.push(message(record));
+  register(thread(input), closingRecord());
+  expect(recovery(input).owners[0].classification).toBe('completed-cleanup');
   none(input);
 });
 
@@ -83,13 +86,17 @@ test('7: active workers/children, unknown activity, failures, held queues and pa
     (row) => { row.run = 'future-status'; }, (row) => { row.childActivity = 'active'; },
     (row) => { row.childActivity = 'unknown'; }, (row) => { row.queue.held = true; },
     (row) => { row.paused = true; }, (row) => { row.paused = null; },
+    (row) => { row.activeRunId = 'native:run-2'; }, (row) => { delete row.activeRunId; },
+    (row) => { row.latestRunStatus = 'failed'; }, (row) => { row.blockedOnThreadWait = true; },
+    (row) => { row.blockedOnThreadWait = null; }, (row) => { row.pendingBackgroundTasks = [{ taskId: 'child' }]; },
+    (row) => { row.pendingBackgroundTasks = null; }, (row) => { row.snoozed = null; },
   ]) { const input = fixture(); mutate(thread(input)); none(input); }
   const input = fixture(); input.ownership[0].role = 'Worker'; none(input);
   input.ownership[0].role = 'Driver';
   editWait(input, (record) => { record.pause = true; }); none(input);
 });
 
-test('8: only a current native owner-authored complete record and exact ownership can register', () => {
+test('8: only a current native owner record, receipt and exact ownership can register', () => {
   for (const mutate of [
     (input) => { input.ownership = []; }, (input) => { input.ownership[0].topLevel = false; },
     (input) => { input.ownership[0].owner = { ...owner, environmentId: 'other' }; },
@@ -98,30 +105,25 @@ test('8: only a current native owner-authored complete record and exact ownershi
     (input) => { thread(input).messages[0].role = 'user'; },
     (input) => { thread(input).messages[0].source = 'user-paste'; },
     (input) => { thread(input).messages[0].author = { ...owner, threadId: 'other' }; },
-    (input) => { thread(input).messages.push({ ...message(waitRecord()), text: 'Later activity without fresh wait' }); },
+    (input) => { thread(input).messages = []; },
+    (input) => { thread(input).waitRecord = null; },
     (input) => { thread(input).historyKnown = false; },
     (input) => { thread(input).queue.known = false; },
     (input) => { input.deliveryHistory.known = false; },
-    (input) => { editWait(input, (record) => { record.schemaVersion = 2; }); },
+    (input) => { editWait(input, (record) => { record.schemaVersion = 1; }); },
     (input) => { editWait(input, (record) => { delete record.diagnosis; }); },
+    (input) => { editWait(input, (record) => { delete record.pause; }); },
     (input) => { editWait(input, (record) => { record.owner.threadId = 'other'; }); },
   ]) { const input = fixture(); mutate(input); none(input); }
 });
 
-test('real closing wire without dependency remains reportable in recovery', () => {
+test('real v2 closing wire without dependency remains reportable in recovery', () => {
   const input = fixture();
-  const closing = { schemaVersion: 1, recordType: 'closing', conditionId: 'upstream-1',
-    owner, outcome: 'completed', diagnosis: 'resolved', evidence: ['native:closed'],
-    authority: { scope: 'accepted-run', evidence: 'native:authority' },
-    nextAction: { action: 'none', mode: 'none', evidence: 'native:closed' },
-    wake: { mechanism: 'none', id: null, scope: 'upstream-1' },
-    lifetime: { scope: 'run', expiresAt: '2026-10-31T12:00:00Z' }, cleanupOwner: owner, cleanup: [] };
-  const closed = structuredClone(thread(input));
-  closed.messages = [message(closing)];
-  delete closed.blocker;
-  const result = recovery({ ...input, hosts: input.hosts.map((host) =>
-    host.host === 'axat-vps' ? { ...host, threads: [closed] } : host) });
+  register(thread(input), closingRecord());
+  delete thread(input).blocker;
+  const result = recovery(input);
   expect(result.owners[0].classification).toBe('completed-cleanup');
+  expect(result.owners[0].terms).toContainEqual(expect.objectContaining({ term: 'current-record', state: 'pass' }));
   expect(result.continuations).toEqual([]);
 });
 
@@ -138,28 +140,28 @@ for (const state of ['queued', 'running', 'delivered', 'completed', 'failed', 'c
   }
 }
 
-test('unknown run and zoneless snooze cannot enable recovery', () => {
+test('unknown run and zoneless native snooze cannot enable recovery', () => {
   const input = fixture(); thread(input).run = null; none(input);
   for (const zone of ['', 'Z', '+05:30']) {
     const snoozed = fixture();
-    editWait(snoozed, (record) => { record.snoozeUntil = `2026-10-31T12:05:00${zone}`; });
+    thread(snoozed).snoozedUntil = `2026-10-31T12:05:00${zone}`;
     none(snoozed);
   }
 });
 
-test('a later silent run invalidates the previous run wait block', () => {
+test('a later silent run invalidates the previous run wait record until it is refreshed', () => {
   const input = fixture();
   thread(input).latestRunId = 'native:run-2';
   none(input);
-  thread(input).messages[0].runId = 'native:run-2';
+  editWait(input, (record) => { record.runId = 'native:run-2'; });
   expect(recovery(input).continuations).toHaveLength(1);
   delete thread(input).latestRunId; none(input);
-  thread(input).latestRunId = 'native:run-2';
-  delete thread(input).messages[0].runId; none(input);
 });
 
-test('zone-less expired snooze is unknown rather than silently interpreted locally', () => {
+test('zone-less expired native snooze is unknown rather than silently interpreted locally', () => {
   const input = fixture();
-  editWait(input, (record) => { record.snoozeUntil = '2026-10-29T12:05:00'; });
+  thread(input).snoozedUntil = '2026-10-29T12:05:00';
   none(input);
+  thread(input).snoozedUntil = '2026-10-29T12:05:00Z';
+  expect(recovery(input).continuations).toHaveLength(1);
 });
