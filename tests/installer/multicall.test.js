@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from '../../src/posixpath.js';
-import { BUN_BIN, makeTempRoot } from './helpers.js';
+import { BUN_BIN, makeTempRoot, writeFixtureBundle } from './helpers.js';
 
 const ROOT = join(import.meta.dir, '../..');
 const CLI = join(ROOT, 'bin', 'axstack.js');
@@ -41,7 +41,7 @@ describe('multicall bin/axstack.js subcommands', () => {
     expect(load.stdout).toContain('Usage: axnet-load');
   });
 
-  test('axstack pr facts evaluates a real git diff via pr-gate', () => {
+  test('axstack pr facts delegates to canonical pr-gate with commit hygiene, --allow-large, excludeStops, and error parity', () => {
     const repo = makeTempRoot('axstack-pr-subcmd-');
     const git = (...args) => run('git', ['-C', repo, ...args]);
     expect(git('init', '-q').exitCode).toBe(0);
@@ -49,18 +49,74 @@ describe('multicall bin/axstack.js subcommands', () => {
     expect(git('config', 'user.name', 'Test').exitCode).toBe(0);
     writeFileSync(join(repo, 'app.js'), 'export const x = 1;\n');
     expect(git('add', 'app.js').exitCode).toBe(0);
-    expect(git('commit', '-q', '-m', 'init').exitCode).toBe(0);
+    expect(git('commit', '-q', '-m', 'chore: init').exitCode).toBe(0);
     const base = git('rev-parse', 'HEAD').stdout.trim();
     writeFileSync(join(repo, 'app.js'), 'export const x = 2;\n');
     expect(git('add', 'app.js').exitCode).toBe(0);
-    expect(git('commit', '-q', '-m', 'update').exitCode).toBe(0);
+    expect(git('commit', '-q', '-m', 'feat: update app').exitCode).toBe(0);
     const head = git('rev-parse', 'HEAD').stdout.trim();
 
     const r = run(BUN_BIN, [CLI, 'pr', 'facts', '--repo', repo, '--base', base, '--head', head, '--json']);
-    expect(r.exitCode).toBe(0);
+    expect(r.exitCode, r.stderr).toBe(0);
     const parsed = JSON.parse(r.stdout);
     expect(parsed.terms['stop-paths'].status).toBe('pass');
+    expect(parsed.terms['commit-hygiene'].status).toBe('pass');
     expect(parsed.summary.fail).toBe(0);
+    expect(parsed.summary.unknown).toBe(0);
+
+    // Non-conventional commit message must fail commit-hygiene (exit 2).
+    writeFileSync(join(repo, 'app.js'), 'export const x = 3;\n');
+    expect(git('add', 'app.js').exitCode).toBe(0);
+    expect(git('commit', '-q', '-m', 'bad subject').exitCode).toBe(0);
+    const badHead = git('rev-parse', 'HEAD').stdout.trim();
+    const bad = run(BUN_BIN, [CLI, 'pr', 'facts', '--repo', repo, '--base', base, '--head', badHead, '--json']);
+    expect(bad.exitCode).toBe(2);
+    expect(JSON.parse(bad.stdout).terms['commit-hygiene'].status).toBe('fail');
+
+    // --allow-large waives the >3000 non-lockfile line limit via canonical pr-gate.
+    expect(git('checkout', '-q', base).exitCode).toBe(0);
+    writeFileSync(join(repo, 'big.txt'), 'line\n'.repeat(3005));
+    expect(git('add', 'big.txt').exitCode).toBe(0);
+    expect(git('commit', '-q', '-m', 'feat: add large fixture').exitCode).toBe(0);
+    const largeHead = git('rev-parse', 'HEAD').stdout.trim();
+    const heldLarge = run(BUN_BIN, [CLI, 'pr', 'facts', '--repo', repo, '--base', base, '--head', largeHead, '--json']);
+    expect(heldLarge.exitCode).toBe(2);
+    expect(JSON.parse(heldLarge.stdout).terms['commit-hygiene'].status).toBe('fail');
+    const waivedLarge = run(BUN_BIN, [
+      CLI, 'pr', 'facts', '--repo', repo, '--base', base, '--head', largeHead, '--allow-large', '--json',
+    ]);
+    expect(waivedLarge.exitCode, waivedLarge.stderr).toBe(0);
+    expect(JSON.parse(waivedLarge.stdout).terms['commit-hygiene']).toMatchObject({
+      status: 'pass',
+      evidence: { allowLarge: true },
+    });
+
+    // excludeStops via --stops honors built-in exemptions identically to pr-gate.js.
+    expect(git('checkout', '-q', base).exitCode).toBe(0);
+    writeFileSync(join(repo, 'author.js'), 'export const a = 1;\n');
+    expect(git('add', 'author.js').exitCode).toBe(0);
+    expect(git('commit', '-q', '-m', 'feat: add author helper').exitCode).toBe(0);
+    const authHead = git('rev-parse', 'HEAD').stdout.trim();
+    const stopsFile = join(repo, 'stops.json');
+    writeFileSync(stopsFile, JSON.stringify({ stops: [], excludeStops: ['author.js'] }));
+    const exempted = run(BUN_BIN, [
+      CLI, 'pr', 'facts', '--repo', repo, '--base', base, '--head', authHead, '--stops', stopsFile, '--json',
+    ]);
+    expect(exempted.exitCode, exempted.stderr).toBe(0);
+    expect(JSON.parse(exempted.stdout).terms['stop-paths'].status).toBe('pass');
+
+    // Error/exit parity with direct pr-gate.js CLI.
+    const invalidSub = run(BUN_BIN, [CLI, 'pr', 'facts', '--wat']);
+    const invalidDirect = run(BUN_BIN, [join(ROOT, 'skills/axstack/scripts/pr-gate.js'), 'facts', '--wat']);
+    expect(invalidSub.exitCode).toBe(1);
+    expect(invalidSub.exitCode).toBe(invalidDirect.exitCode);
+    expect(invalidSub.stderr).toBe(invalidDirect.stderr);
+
+    const emptySub = run(BUN_BIN, [CLI, 'pr']);
+    const emptyDirect = run(BUN_BIN, [join(ROOT, 'skills/axstack/scripts/pr-gate.js')]);
+    expect(emptySub.exitCode).toBe(1);
+    expect(emptySub.exitCode).toBe(emptyDirect.exitCode);
+    expect(emptySub.stderr).toBe(emptyDirect.stderr);
   });
 
   test('package.json defines build:aot script compiling bin/axstack.js', () => {
@@ -107,5 +163,61 @@ describe('multicall bin/axstack.js subcommands', () => {
     const held = run(join(binDir, 'axstack-dispatch'), ['--role', 'axstack-reviewer', '--json'], { cwd: dir });
     expect(held.exitCode).toBe(2);
     expect(JSON.parse(held.stdout).reason).toContain('missing --author-lab');
-  }, 30000);
+
+    // Verify compiled axstack-pr BusyBox symlink enforces canonical pr-gate flags and errors.
+    const prErr = run(join(binDir, 'axstack-pr'), ['facts', '--wat'], { cwd: dir });
+    expect(prErr.exitCode).toBe(1);
+    expect(prErr.stderr).toContain('pr-gate: unexpected argument: --wat');
+
+    // Verify compiled workflow --help succeeds from an unrelated cwd.
+    const wfHelp = run(out, ['workflow', '--help'], { cwd: dir });
+    expect(wfHelp.exitCode, wfHelp.stderr).toBe(0);
+    expect(wfHelp.stdout).toContain('axstack workflow opt-in');
+
+    // Verify compiled install without --bundle succeeds from an unrelated cwd in a temp home.
+    const unrelatedCwd = join(dir, 'unrelated-cwd');
+    const tempHome = join(dir, 'temp-home');
+    const skillsDir = join(tempHome, 'installed-skills');
+    mkdirSync(unrelatedCwd, { recursive: true });
+    mkdirSync(tempHome, { recursive: true });
+    const installed = run(
+      out,
+      ['install', '--preset', 'mixed', '--skills-dir', skillsDir, '--no-claude-settings', '--yes'],
+      { cwd: unrelatedCwd, env: { ...Bun.env, HOME: tempHome } },
+    );
+    expect(installed.exitCode, `${installed.stdout}\n${installed.stderr}`).toBe(0);
+    expect(installed.stdout).toContain('preset mixed: ready');
+    expect(readFileSync(join(skillsDir, 'axstack-implement', 'SKILL.md'), 'utf8')).toContain('Implement');
+    expect(JSON.parse(readFileSync(join(skillsDir, 'axstack', 'roles.json'), 'utf8')).version).toBe(1);
+
+    // Verify colocated package path next to a copied compiled binary takes precedence over build root.
+    const colocatedRoot = writeFixtureBundle(dir, {
+      name: 'colocated-pkg',
+      skillName: 'axstack-colocated',
+      skillBody: '# Colocated Fixture Skill\n',
+    });
+    const colocatedDist = join(colocatedRoot, 'dist');
+    mkdirSync(colocatedDist, { recursive: true });
+    const colocatedBin = join(colocatedDist, 'axstack');
+    copyFileSync(out, colocatedBin);
+    const colocatedSkills = join(tempHome, 'colocated-skills');
+    const colocatedInstall = run(
+      colocatedBin,
+      ['install', '--preset', 'mixed', '--skills-dir', colocatedSkills, '--no-claude-settings', '--yes'],
+      { cwd: unrelatedCwd, env: { ...Bun.env, HOME: tempHome } },
+    );
+    expect(colocatedInstall.exitCode, `${colocatedInstall.stdout}\n${colocatedInstall.stderr}`).toBe(0);
+    expect(readFileSync(join(colocatedSkills, 'axstack-colocated', 'SKILL.md'), 'utf8')).toContain('Colocated Fixture Skill');
+
+    // Verify explicit --bundle override still takes precedence in compiled binary.
+    const explicitSkillsDir = join(tempHome, 'explicit-skills');
+    const explicit = run(
+      colocatedBin,
+      ['install', '--preset', 'mixed', '--bundle', ROOT, '--skills-dir', explicitSkillsDir, '--no-claude-settings', '--yes'],
+      { cwd: unrelatedCwd, env: { ...Bun.env, HOME: tempHome } },
+    );
+    expect(explicit.exitCode, `${explicit.stdout}\n${explicit.stderr}`).toBe(0);
+    expect(explicit.stdout).toContain('preset mixed: ready');
+    expect(readFileSync(join(explicitSkillsDir, 'axstack-implement', 'SKILL.md'), 'utf8')).toContain('Implement');
+  }, 45000);
 });
