@@ -685,14 +685,22 @@ bun run test tests/workflows/quota-pace.test.js tests/workflows/quota-pick.test.
 
 Proof: live-shape fixtures (two Claude seats at 100%/42% with Fable scope, two
 Codex seats at 20%/16%, weekly-only) pace on viable seats; Antigravity 3p buckets
-never pace Google, native Google weekly buckets do. Role picks cover owner
-hysteresis (10 points, unknown current kept), reviewer multi-lab exclusion with a
-hold when none remain, scout 80k promotion, verifier Sol pin with holds instead of
-substitution, Fable gates and council degradation; hard bans reject low, xhigh,
-max, Ultrafast and Sonnet. The cache is 0600 in a 0700 directory, refuses
-symlinks and stores hashed keys without emails or secrets; a 429 flap serves
-seats from the 90s cache, then marks them stale for six hours. A loopback hub
-proves the cache avoids refetching and that hub loss degrades to cached seats.
+never pace Google, native Google weekly buckets do; uncorroborated missing-session
+and malformed readings degrade only their seat. Ranking is transitive (3-point band,
+then weight times remaining). Role picks cover owner hysteresis (every eligible
+incumbent, unknown and behind included, keeps until a 10-point lead), paced
+driver/author with an Astra tie-break and `--lab` pin, reviewer multi-lab exclusion
+with a hold when none remain, scout 80k promotion, verifier Sol pin with holds
+instead of substitution, and `axstack-council` seats with Opus fallback on a closed
+Fable gate or catalog gap; every pick carries `target` and `modelSelection`; hard
+bans reject low, xhigh, max, Ultrafast and Sonnet. The cache is 0600, creates new
+directories 0700, refuses symlinks on any path component and cache paths naming an
+input, merges holds under a sibling lock, prunes seats a hub inventory dropped,
+never lets a malformed reading replace last-good telemetry, and stores hashed keys
+and fixed window tokens without emails, upstream labels, errors or secrets; a 429
+flap serves seats from the 90s cache, then marks them stale for six hours. A
+loopback hub proves the cache avoids refetching, that hub loss degrades to cached
+seats and that a hold written mid-refresh survives.
 Fixture CLI dry-run changes no bytes; apply changes only the default and preserves
 overrides. Every pool unknown writes nothing and exits 2. Fixtures establish no
 live availability, plan or execution; no live request, settings write, timer
