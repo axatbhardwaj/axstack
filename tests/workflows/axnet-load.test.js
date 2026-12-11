@@ -80,7 +80,7 @@ test('ranking normalizes load by CPUs and recommends only routing-pool hosts wit
     iobook: sample([0, 0, 0], 8),
     iobox: sample([4, 4, 4], 8),
     iosatellite: { ok: false, probe: 'ssh', error: 'ssh exit 255: Connection timed out' },
-    'axat-vps': sample([3, 3, 3], 4),
+    'axat-vps': sample([2, 2, 2], 4),
   };
   const result = rankHosts({ manifest, pool, samples, ...limits });
   expect(result.recommendation.host).toBe('iobox');
@@ -246,15 +246,21 @@ test('the documented bytecode compile yields a standalone executable running the
   expect(JSON.parse(out).recommendation.host).toBe('iobox');
 }, 90000);
 
-test('headroom and ordering use unrounded readings and respect access-only hosts in a stale pool', () => {
+test('headroom and ordering use unrounded readings and admit access-role hosts when in the pool', () => {
   const inputs = { manifest, pool: [...pool, 'iobook'], ...limits };
-  const report = rankHosts({ ...inputs, samples: {
-    iobook: sample([0, 0, 0], 1),
+  const fallback = rankHosts({ ...inputs, samples: {
+    iobook: sample([0, 0, 0], 1, 10, 16),
     iobox: sample([8.04, 8.04, 8.04], 10),
     iosatellite: sample([0, 0, 0], 8, 1.9999),
   } });
-  expect(report.recommendation).toBeNull();
-  const close = rankHosts({ ...inputs, samples: {
+  expect(fallback.recommendation?.host).toBe('iobook');
+  const overCap = rankHosts({ ...inputs, samples: {
+    iobook: sample([0.481, 0.481, 0.481], 1, 10, 16),
+    iobox: sample([8.04, 8.04, 8.04], 10),
+    iosatellite: sample([0, 0, 0], 8, 1.9999),
+  } });
+  expect(overCap.recommendation).toBeNull();
+  const close = rankHosts({ ...inputs, hostPriority: [], samples: {
     iobox: sample([1.01, 1.01, 1.01], 10, 4),
     iosatellite: sample([1.04, 1.04, 1.04], 10, 15),
   } });
@@ -352,6 +358,7 @@ test('disk IOPS and I/O stall PSI penalize ranking and enforce headroom cutoffs'
   const ranked = rankHosts({
     manifest,
     pool: ['iobox', 'iosatellite'],
+    hostPriority: [],
     samples: {
       iobox: { ok: true, probe: 'ssh', ...highIopsProbe },
       iosatellite: { ok: true, probe: 'ssh', ...quietProbe },
@@ -487,12 +494,12 @@ test('CLI --ceiling overrides default host ceilings and rejects invalid values',
   expect(defaultRun.code).toBe(0);
   expect(JSON.parse(defaultRun.out).recommendation.host).toBe('iobox');
 
-  // Uncapping io with --ceiling io=100 lets io (0.36) beat iobox (0.50).
-  const uncapped = run(dir, ['--json', '--local', 'none', '--ceiling', 'io=100']);
+  // Uncapping io with --ceiling io=100 and --priority none lets io (0.36) beat iobox (0.50).
+  const uncapped = run(dir, ['--json', '--local', 'none', '--ceiling', 'io=100', '--priority', 'none']);
   expect(uncapped.code).toBe(0);
   expect(JSON.parse(uncapped.out).recommendation.host).toBe('io');
 
-  // Capping iobox at 50% makes iobox 0.50/0.5 = 1.00 (no headroom), so io wins.
+  // Capping iobox at 50% makes iobox 0.50/0.5 = 1.00 (no headroom), so io wins even under default priority.
   const cappedIobox = run(dir, ['--json', '--local', 'none', '--ceiling', 'iobox=50']);
   expect(cappedIobox.code).toBe(0);
   expect(JSON.parse(cappedIobox.out).recommendation.host).toBe('io');
@@ -501,5 +508,185 @@ test('CLI --ceiling overrides default host ceilings and rejects invalid values',
     const res = run(dir, ['--ceiling', bad]);
     expect(res.code).toBe(1);
     expect(res.err).toMatch(/--ceiling/);
+  }
+});
+
+test('default priority order cascades iobox > axat-vps (75%) > io (60%) > iosatellite > iobook (60%)', () => {
+  const fullPool = ['iobox', 'axat-vps', 'io', 'iosatellite', 'iobook'];
+
+  // 1. iobox wins even when lower-priority hosts are completely idle.
+  const pickIobox = rankHosts({
+    manifest,
+    pool: fullPool,
+    samples: {
+      iobox: sample([5, 5, 5], 8, 10, 16),
+      'axat-vps': sample([0, 0, 0], 12, 24, 32),
+      io: sample([0, 0, 0], 28, 48, 60),
+      iosatellite: sample([0, 0, 0], 8, 12, 16),
+      iobook: sample([0, 0, 0], 22, 12, 16),
+    },
+    ...limits,
+  });
+  expect(pickIobox.recommendation?.host).toBe('iobox');
+  expect(pickIobox.hosts.map((row) => row.host)).toEqual(['iobox', 'axat-vps', 'io', 'iosatellite', 'iobook']);
+  expect(pickIobox.thresholds.hostPriority).toEqual(['iobox', 'axat-vps', 'io', 'iosatellite', 'iobook']);
+  expect(pickIobox.thresholds.hostCeilings).toEqual({ io: 0.6, iobook: 0.6, 'axat-vps': 0.75 });
+
+  // Table footer documents both priority order and all three default ceilings.
+  const table = formatTable(pickIobox);
+  expect(table).toMatch(/Host priority: iobox > axat-vps > io > iosatellite > iobook/);
+  expect(table).toMatch(/Host ceilings:.*axat-vps=75%/);
+  expect(table).toMatch(/Host ceilings:.*io=60%/);
+  expect(table).toMatch(/Host ceilings:.*iobook=60%/);
+
+  // 2. When iobox lacks headroom, axat-vps wins (up to 75% ceiling) over idle io/iosatellite/iobook.
+  const pickVps = rankHosts({
+    manifest,
+    pool: fullPool,
+    samples: {
+      iobox: sample([7, 7, 7], 8, 10, 16),
+      'axat-vps': sample([6, 6, 6], 10, 10, 32),
+      io: sample([0, 0, 0], 28, 48, 60),
+      iosatellite: sample([0, 0, 0], 8, 12, 16),
+      iobook: sample([0, 0, 0], 22, 12, 16),
+    },
+    ...limits,
+  });
+  expect(pickVps.recommendation?.host).toBe('axat-vps');
+  const vpsRow = pickVps.hosts.find((row) => row.host === 'axat-vps');
+  expect(vpsRow.ceiling).toBe(0.75);
+  expect(vpsRow.rawPressure).toBeCloseTo(0.6, 6);
+  expect(vpsRow.pressure).toBe(0.8);
+  expect(vpsRow.usableMemGib).toBe(2);
+
+  // 3. When axat-vps exceeds its 75% ceiling (0.601 raw -> 0.8013 scaled > 0.8), io wins (up to 60%).
+  const pickIo = rankHosts({
+    manifest,
+    pool: fullPool,
+    samples: {
+      iobox: sample([7, 7, 7], 8, 10, 16),
+      'axat-vps': sample([6.01, 6.01, 6.01], 10, 24, 32),
+      io: sample([4.8, 4.8, 4.8], 10, 26, 60),
+      iosatellite: sample([0, 0, 0], 8, 12, 16),
+      iobook: sample([0, 0, 0], 22, 12, 16),
+    },
+    ...limits,
+  });
+  expect(pickIo.recommendation?.host).toBe('io');
+  expect(pickIo.hosts.find((row) => row.host === 'axat-vps').reason).toMatch(/cap 75%/);
+
+  // 4. When io exceeds its 60% ceiling, iosatellite wins (uncapped) over idle iobook.
+  const pickSat = rankHosts({
+    manifest,
+    pool: fullPool,
+    samples: {
+      iobox: sample([7, 7, 7], 8, 10, 16),
+      'axat-vps': sample([6.01, 6.01, 6.01], 10, 24, 32),
+      io: sample([4.81, 4.81, 4.81], 10, 40, 60),
+      iosatellite: sample([6, 6, 6], 8, 10, 16),
+      iobook: sample([0, 0, 0], 22, 12, 16),
+    },
+    ...limits,
+  });
+  expect(pickSat.recommendation?.host).toBe('iosatellite');
+  expect(pickSat.hosts.find((row) => row.host === 'iosatellite').ceiling).toBe(1);
+
+  // 5. When 1-4 all lack headroom, iobook wins up to its 60% ceiling.
+  const pickBook = rankHosts({
+    manifest,
+    pool: fullPool,
+    samples: {
+      iobox: sample([7, 7, 7], 8, 10, 16),
+      'axat-vps': sample([6.01, 6.01, 6.01], 10, 24, 32),
+      io: sample([4.81, 4.81, 4.81], 10, 40, 60),
+      iosatellite: sample([7, 7, 7], 8, 10, 16),
+      iobook: sample([4.8, 4.8, 4.8], 10, 8.4, 16),
+    },
+    ...limits,
+  });
+  expect(pickBook.recommendation?.host).toBe('iobook');
+  const bookRow = pickBook.hosts.find((row) => row.host === 'iobook');
+  expect(bookRow.ceiling).toBe(0.6);
+  expect(bookRow.pressure).toBe(0.8);
+  expect(bookRow.usableMemGib).toBeCloseTo(2, 6);
+  expect(bookRow.reason).toMatch(/cap 60%/);
+
+  // 6. When iobook also crosses its 60% RAM reserve (40% of 16 = 6.4 GiB reserved; 8.3 avail -> 1.9 usable < 2), none.
+  const noneLeft = rankHosts({
+    manifest,
+    pool: fullPool,
+    samples: {
+      iobox: sample([7, 7, 7], 8, 10, 16),
+      'axat-vps': sample([6.01, 6.01, 6.01], 10, 24, 32),
+      io: sample([4.81, 4.81, 4.81], 10, 40, 60),
+      iosatellite: sample([7, 7, 7], 8, 10, 16),
+      iobook: sample([0, 0, 0], 10, 8.3, 16),
+    },
+    ...limits,
+  });
+  expect(noneLeft.recommendation).toBeNull();
+  expect(noneLeft.hosts.find((row) => row.host === 'iobook').reason).toMatch(/memory .* usable < 2 GiB.*cap 60%/);
+});
+
+test('axat-vps 75% ceiling scales RAM reserve, disk IOPS and IO PSI cutoffs', () => {
+  // 25% of 32 GiB = 8 GiB reserved; 9.9 avail -> 1.9 GiB usable < 2 GiB.
+  const overMem = rankHosts({
+    manifest,
+    pool: ['axat-vps'],
+    samples: { 'axat-vps': sample([0, 0, 0], 12, 9.9, 32) },
+    ...limits,
+  });
+  expect(overMem.recommendation).toBeNull();
+  expect(overMem.hosts[0].reason).toMatch(/memory .* usable < 2 GiB.*cap 75%/);
+
+  // Disk IOPS cutoff: 2000 * 0.75 = 1500.
+  const overDisk = rankHosts({
+    manifest,
+    pool: ['axat-vps'],
+    samples: { 'axat-vps': { ...sample([0, 0, 0], 12, 24, 32), diskIops: 1501, ioPsi: [0, 0, 0] } },
+    ...limits,
+  });
+  expect(overDisk.recommendation).toBeNull();
+  expect(overDisk.hosts[0].reason).toMatch(/disk 1501 IOPS > 1500.*cap 75%/);
+
+  // IO PSI cutoff: 25% * 0.75 = 18.75%.
+  const overPsi = rankHosts({
+    manifest,
+    pool: ['axat-vps'],
+    samples: { 'axat-vps': { ...sample([0, 0, 0], 12, 24, 32), diskIops: 0, ioPsi: [18.8, 18.8, 18.8] } },
+    ...limits,
+  });
+  expect(overPsi.recommendation).toBeNull();
+  expect(overPsi.hosts[0].reason).toMatch(/io stall 18\.8% > 18\.75%.*cap 75%/);
+});
+
+test('CLI --priority overrides default priority order and rejects invalid values', () => {
+  const dir = fixture();
+  writeFileSync(`${dir}/routing.json`, JSON.stringify({ schemaVersion: 1, pool: ['iobox', 'io', 'iobook'] }));
+  writeFileSync(`${dir}/iobox.out`, probeOutput({ load: [4, 4, 4], cpus: 8, totalKb: 16 * 1024 * 1024, availKb: 10 * 1024 * 1024 }));
+  writeFileSync(`${dir}/io.out`, probeOutput({ load: [1, 1, 1], cpus: 10, totalKb: 60 * 1024 * 1024, availKb: 40 * 1024 * 1024 }));
+  writeFileSync(`${dir}/iobook.out`, probeOutput({ load: [0, 0, 0], cpus: 8, totalKb: 16 * 1024 * 1024, availKb: 12 * 1024 * 1024 }));
+
+  // Default priority picks iobox despite higher pressure.
+  const def = run(dir, ['--json', '--local', 'none']);
+  expect(def.code).toBe(0);
+  expect(JSON.parse(def.out).recommendation.host).toBe('iobox');
+
+  // Custom --priority puts io first.
+  const custom = run(dir, ['--json', '--local', 'none', '--priority', 'io,iobox']);
+  expect(custom.code).toBe(0);
+  const customReport = JSON.parse(custom.out);
+  expect(customReport.recommendation.host).toBe('io');
+  expect(customReport.thresholds.hostPriority).toEqual(['io', 'iobox']);
+
+  // --priority none ranks purely by pressure (iobook at 0 beats io at 0.167 and iobox at 0.5).
+  const noPrio = run(dir, ['--json', '--local', 'none', '--priority', 'none']);
+  expect(noPrio.code).toBe(0);
+  expect(JSON.parse(noPrio.out).recommendation.host).toBe('iobook');
+
+  for (const bad of ['', 'io,,iobox', '-bad']) {
+    const res = run(dir, ['--priority', bad]);
+    expect(res.code).toBe(1);
+    expect(res.err).toMatch(/--priority/);
   }
 });
