@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
-import { paceAccount, pacePool, pacePools, rank } from '../../skills/axstack/scripts/quota-pace.js';
-import { account, failed, liveIo, NOW, iso, scoped, session, weekly } from './quota-fixtures.js';
+import { normalizeWindow, paceAccount, pacePool, pacePools, rank } from '../../skills/axstack/scripts/quota-pace.js';
+import { account, failed, liveIo, NOW, iso, scoped, session, uncorroborated, weekly } from './quota-fixtures.js';
 
 const one = (windows, extra) => paceAccount(account('a', 'claudeAgent', windows, extra), NOW);
 
@@ -101,9 +101,67 @@ test('Fable gate caps at 80% late in the week and needs 20% pool remaining', () 
   expect(none.fable).toMatchObject({ used: null, autoOk: false, councilOk: true });
 });
 
+const p = (lab, headroom, remaining) => ({ lab, headroom, remaining });
 test('rank prefers headroom; within 3 points larger weight x remaining wins', () => {
-  const p = (lab, headroom, remaining) => ({ lab, headroom, remaining });
   expect(rank([p('google', 10, 90), p('openai', 20, 10)]).map((x) => x.lab)).toEqual(['openai', 'google']);
   expect(rank([p('openai', 12, 90), p('claude', 10, 50)]).map((x) => x.lab)).toEqual(['claude', 'openai']);
   expect(rank([p('google', 0, null), p('openai', 2, 80)]).map((x) => x.lab)).toEqual(['openai', 'google']);
+});
+
+test('rank is transitive: only the band within 3 of the top headroom competes on weight x remaining', () => {
+  const three = [p('google', 10, 95), p('openai', 12, 80), p('claude', 14, 25)];
+  for (const order of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]) {
+    expect(rank(order.map((i) => three[i])).map((x) => x.lab)).toEqual(['openai', 'claude', 'google']);
+  }
+  expect(rank(three, 'claude')[0].lab).toBe('claude');
+  expect(rank([p('google', 5, 50), p('openai', 5, 50)], 'openai')[0].lab).toBe('openai');
+  // Exact equality falls back to fixed lab order, so that the pick never depends on input order.
+  expect(rank([p('google', 5, 50), p('openai', 5, 50 * 0.21 / 0.21)]).map((x) => x.lab))
+    .toEqual(rank([p('openai', 5, 50), p('google', 5, 50)]).map((x) => x.lab));
+});
+
+for (const [name, windows] of [['null', [weekly(20), null]], ['string', [weekly(20), 'seven_day']],
+  ['array', [weekly(20), []]], ['only null', [null]]]) test(`a ${name} window degrades the account instead of crashing`, () => {
+  expect(one(windows).unavailable).toBe(true);
+  const pool = pacePool('claude', [account('a', 'claudeAgent', windows), account('b', 'claudeAgent', [weekly(10)])], { now: NOW });
+  expect(pool).toMatchObject({ knownAccounts: 1, degradedAccounts: 1 });
+});
+
+test('a hub seat with no 5h window needs verified weekly-only corroboration', () => {
+  for (const driver of ['claudeAgent', 'codex']) {
+    expect(paceAccount(uncorroborated('a', driver, [weekly(20)]), NOW).unavailable).toBe(true);
+    expect(paceAccount(account('a', driver, [weekly(20)]), NOW).unavailable).toBeUndefined();
+    const wrong = account('a', driver, [weekly(20)]);
+    wrong.usageLimits.notApplicable = { session: 'plan says weekly' };
+    expect(paceAccount(wrong, NOW).unavailable).toBe(true);
+  }
+  const swapped = account('a', 'codex', [weekly(20)]);
+  swapped.usageLimits.notApplicable = { session: 'verified Claude weekly-only response' };
+  expect(paceAccount(swapped, NOW).unavailable).toBe(true);
+  expect(paceAccount(uncorroborated('a', 'claudeAgent', [weekly(20), session(10)]), NOW).unavailable).toBeUndefined();
+  expect(paceAccount(uncorroborated('g', 'antigravity', [weekly(20)]), NOW).unavailable).toBeUndefined();
+  const pool = pacePool('claude', [uncorroborated('a', 'claudeAgent', [weekly(0)]), account('b', 'claudeAgent', [weekly(40)])], { now: NOW });
+  expect(pool).toMatchObject({ knownAccounts: 1, viableAccounts: 1, degradedAccounts: 1 });
+  expect(pool.headroom).toBeCloseTo(10);
+});
+
+test('duplicate identities keep the first reading', () => {
+  const first = account('a', 'codex', [weekly(10)], { workspaceId: 'w' });
+  const second = account('b', 'codex', [weekly(90)], { workspaceId: 'w' });
+  expect(pacePool('openai', [first, second], { now: NOW }).remaining).toBeCloseTo(90);
+  expect(pacePool('openai', [second, first], { now: NOW }).remaining).toBeCloseTo(10);
+});
+
+test('normalized windows keep only fixed id and label tokens', () => {
+  const raw = { id: 'seven_day_fable_5_2', kind: 'weekly', label: 'Weekly · secret-label', usedPercent: 5,
+    resetsAt: iso(NOW + 1000), windowDurationMins: 10080, token: 'tok' };
+  expect(normalizeWindow(raw)).toEqual({ id: 'seven_day_fable', kind: 'weekly', label: 'seven_day_fable', usedPercent: 5,
+    resetsAt: iso(NOW + 1000), windowDurationMins: 10080 });
+  expect(normalizeWindow({ ...raw, id: 'seven_day_secret', label: 'x' }).id).toBe('seven_day_other');
+  expect(normalizeWindow({ ...raw, id: 'seven_day_opus', label: 'x' }).id).toBe('seven_day_opus');
+  expect(normalizeWindow({ ...raw, id: 'upstream-secret', kind: 'weekly' })).toMatchObject({ id: 'weekly', label: 'weekly' });
+  expect(normalizeWindow({ ...raw, id: 'x', kind: 'upstream-kind' })).toMatchObject({ id: 'other', kind: 'other' });
+  for (const id of ['five_hour', 'seven_day', 'primary', 'secondary', 'gemini_weekly']) expect(normalizeWindow({ ...raw, id }).id).toBe(id);
+  expect(normalizeWindow({ ...raw, resetsAt: 'secret' }).resetsAt).toBeUndefined();
+  expect(normalizeWindow(null)).toBeNull();
 });
