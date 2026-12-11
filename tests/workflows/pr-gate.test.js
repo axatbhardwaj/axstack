@@ -11,7 +11,7 @@ const repo = `${owned}/repo`;
 const sandbox = 'skills/axstack/sandbox/foo.js';
 const deleted = 'tests/workflows/prose-size.test.js';
 const renamed = 'tmp/name\twith\nwhitespace.js';
-const env = { ...gitEnv(), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+const env = { ...gitEnv(), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: `${owned}/gitconfig` };
 let base, safe, risk, advancedBase, malformedBase, absentBase, unrelated;
 
 function git(...args) {
