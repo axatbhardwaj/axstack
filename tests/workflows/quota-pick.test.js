@@ -7,25 +7,36 @@ const pool = (lab, state = 'ok', headroom = 0, remaining = 50, fable = null) => 
 const pools = (over = {}) => ({ claude: pool('claude'), openai: pool('openai'), google: pool('google'), ...over });
 const run = (role, p = pools(), extra = {}) => pick({ role, pools: p, settings: settings(), ...extra });
 const model = (r) => r.target?.model;
-const effort = (r) => r.target?.options[0].value;
+const effort = (r) => Object.values(r.target?.options ?? {})[0];
 
 test('targets are ready-to-pass T3 shapes bound to discovered instances', () => {
   const r = run('axstack-driver');
   expect(r).toMatchObject({ action: 'pick', role: 'axstack-driver', lab: 'openai' });
-  expect(r.target).toEqual({ providerInstanceId: 'codex', model: 'gpt-6.3-astra', options: [{ id: 'reasoningEffort', value: 'high' }] });
+  expect(r.target).toEqual({ providerInstanceId: 'codex', model: 'gpt-6.3-astra', options: { reasoningEffort: 'high' } });
   const s = settings(); s.providerInstances = { mine: { driver: 'codex', enabled: true } };
   expect(pick({ role: 'axstack-verifier', pools: pools(), settings: s }).target.providerInstanceId).toBe('mine');
 });
 
 for (const bad of [
-  { model: 'gpt-6.3-astra', options: [{ id: 'reasoningEffort', value: 'xhigh' }] },
-  { model: 'gpt-6.3-astra', options: [{ id: 'reasoningEffort', value: 'low' }] },
-  { model: 'claude-opus-5-5', options: [{ id: 'effort', value: 'max' }] },
-  { model: 'gemini-4-neon', options: [{ id: 'thought_level', value: 'Ultrafast' }] },
-  { model: 'claude-sonnet-5-5', options: [{ id: 'effort', value: 'medium' }] },
-  { model: 'claude-haiku-5-5', options: [{ id: 'effort', value: 'high' }] },
-]) test(`hard ban rejects ${bad.model} ${bad.options[0].value}`, () => {
+  { model: 'gpt-6.3-astra', options: { reasoningEffort: 'xhigh' } },
+  { model: 'gpt-6.3-astra', options: { reasoningEffort: 'low' } },
+  { model: 'claude-opus-5-5', options: { effort: 'max' } },
+  { model: 'gemini-4-neon', options: { thought_level: 'Ultrafast' } },
+  { model: 'claude-sonnet-5-5', options: { effort: 'medium' } },
+  { model: 'claude-haiku-5-5', options: { effort: 'high' } },
+  { model: 'gpt-6.3-astra', options: { reasoningEffort: 'high', effort: 'max' } },
+  { model: 'gpt-6.3-astra', options: [{ id: 'reasoningEffort', value: 'high' }] },
+  { model: 'gpt-6.3-astra', options: {} },
+]) test(`hard ban rejects ${bad.model} ${JSON.stringify(bad.options)}`, () => {
   expect(() => assertAllowed({ providerInstanceId: 'x', ...bad })).toThrow();
+});
+
+test('T3 delegate_task and t3_thread_launch options are an { option: value } map', () => {
+  expect(assertAllowed({ providerInstanceId: 'x', model: 'gemini-4-neon', options: { thought_level: 'high' } }).options)
+    .toEqual({ thought_level: 'high' });
+  const r = run('axstack-scout');
+  expect(r.target.options).toEqual({ effort: 'medium' });
+  expect(r.modelSelection.options).toEqual({ effort: 'medium' });
 });
 
 test('owner keeps current unless the challenger leads by at least 10 headroom points', () => {
@@ -35,7 +46,7 @@ test('owner keeps current unless the challenger leads by at least 10 headroom po
   expect(model(run('axstack-owner', p(14, 5), { current: 'gpt-6.3-astra' }))).toBe('gpt-6.3-astra');
   expect(model(run('axstack-owner', p(5, 14)))).toBe('gpt-6.3-astra');
   expect(effort(run('axstack-owner', p(20, 5)))).toBe('high');
-  expect(run('axstack-owner', p(20, 5)).target.options).toEqual([{ id: 'thought_level', value: 'high' }]);
+  expect(run('axstack-owner', p(20, 5)).target.options).toEqual({ thought_level: 'high' });
 });
 
 test('owner hysteresis holds every eligible incumbent, unknown included, until a 10-point lead', () => {
@@ -75,7 +86,7 @@ test('driver and author pace by headroom with an Astra tie-break inside 3 points
     expect(model(run(role, noAstra))).toBe('gemini-4-neon');
     const behind = pools({ claude: pool('claude', 'exhausted'), openai: pool('openai', 'behind', -30), google: pool('google', 'behind', -12) });
     expect(model(run(role, behind))).toBe('gemini-4-neon');
-    expect(run(role).target.options[0].value).toBe('high');
+    expect(run(role).target.options).toEqual({ reasoningEffort: 'high' });
     expect(model(run(role, pools(), { lab: 'google' }))).toBe('gemini-4-neon');
     expect(model(run(role, ahead, { lab: 'openai' }))).toBe('gpt-6.3-astra');
     expect(model(run(role, ahead, { lab: 'claude' }))).toBe('claude-opus-5-5');
@@ -120,7 +131,7 @@ test('roles are seven plus axstack-council; escalate is retired', () => {
 test('every pick carries a T3 launch modelSelection beside the delegate target', () => {
   const r = run('axstack-driver');
   expect(r.modelSelection).toEqual({ provider: 'codex', instanceId: 'codex', model: 'gpt-6.3-astra',
-    options: [{ id: 'reasoningEffort', value: 'high' }] });
+    options: { reasoningEffort: 'high' } });
   for (const role of ROLES.filter((x) => x !== 'axstack-council')) {
     const one = run(role);
     if (one.action !== 'pick') continue;
@@ -153,7 +164,7 @@ test('axstack-council returns blind high seats, degrades Fable to Opus, and need
   const all = run('axstack-council');
   expect(seatModels(all)).toEqual(['claude-fable-5-2', 'gemini-4-neon', 'gpt-6.3-astra']);
   expect(all.seats.map((x) => x.lab)).toEqual(['claude', 'google', 'openai']);
-  expect(all.seats.every((x) => x.target.options[0].value === 'high')).toBe(true);
+  expect(all.seats.map((x) => x.target.options)).toEqual([{ effort: 'high' }, { thought_level: 'high' }, { reasoningEffort: 'high' }]);
   for (const x of all.seats) {
     expect(x.modelSelection).toEqual({ provider: expect.any(String), instanceId: x.target.providerInstanceId,
       model: x.target.model, options: x.target.options });
