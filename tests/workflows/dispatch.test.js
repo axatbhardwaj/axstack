@@ -149,15 +149,25 @@ describe('dispatch.js CLI', () => {
     });
   });
 
-  test('axstack-driver emits t3_thread_launch with worktree workspaceStrategy', () => {
+  test('axstack-driver defaults to delegate_task child with valid delegateArgs', () => {
     const fx = makeFixture();
     const r = runDispatch(['--role', 'axstack-driver', '--lab', 'claude', ...fx.baseArgs]);
     expect(r.exitCode).toBe(0);
     expect(r.json.action).toBe('pick');
     expect(r.json.lab).toBe('claude');
-    expect(r.json.launchMode).toBe('t3_thread_launch');
+    expect(r.json.launchMode).toBe('delegate_task');
     expect(r.json.isolation).toBe('worktree');
-    expect(r.json.workspaceStrategy).toEqual({ type: 'worktree', startFromOrigin: true });
+    expect(r.json.launchArgs).toBeUndefined();
+    expect(r.json.workspaceStrategy).toBeUndefined();
+    expect(r.json.delegateArgs).toEqual({
+      role: 'general',
+      isolation: 'worktree',
+      target: {
+        providerInstanceId: 'claudeAgent',
+        model: 'claude-opus-5-5',
+        options: { effort: 'high' },
+      },
+    });
     expect(r.json.modelSelection).toEqual({
       provider: 'claudeAgent',
       instanceId: 'claudeAgent',
@@ -329,5 +339,127 @@ describe('dispatch.js CLI', () => {
     expect(r.exitCode).toBe(0);
     expect(r.json.lab).not.toBe('openai');
     expect(readFileSync(fx.cacheFile, 'utf8')).toBe(before);
+  });
+
+  test('rejects malformed --capabilities payloads including falsy JSON before pick or council', () => {
+    const fx = makeFixture({ usage: [] });
+    for (const raw of ['null', 'false', '0', '""', '[]', '{}', '{"providers":[null]}']) {
+      const badCaps = join(fx.dir, `bad-caps-${raw.replace(/[^a-z0-9]/gi, '_')}.json`);
+      writeFileSync(badCaps, raw);
+      const verifier = runDispatch([
+        '--role', 'axstack-verifier', '--mode', 'device', '--capabilities', badCaps, ...fx.baseArgs,
+      ]);
+      expect(verifier.exitCode, `verifier caps=${raw}`).toBe(1);
+      expect(verifier.stderr).toContain('--capabilities');
+
+      const council = runDispatch(['--council', '--judge', '--capabilities', badCaps, ...fx.baseArgs]);
+      expect(council.exitCode, `council caps=${raw}`).toBe(1);
+      expect(council.stderr).toContain('--capabilities');
+    }
+  });
+
+  test('honors canRunCrossProviderChildTask when inheritedProviderInstanceId differs from target', () => {
+    const caps = {
+      ...liveCapabilities(),
+      inheritedProviderInstanceId: 'codex',
+    };
+    for (const p of caps.providers) p.canRunCrossProviderChildTask = false;
+    const fx = makeFixture({ caps });
+
+    // Pinned cross-provider author must hold rather than emit delegate payload.
+    const pinnedCross = runDispatch([
+      '--role', 'axstack-author', '--lab', 'claude', '--capabilities', fx.capsFile, ...fx.baseArgs,
+    ]);
+    expect(pinnedCross.exitCode).toBe(2);
+    expect(pinnedCross.json.action).toBe('held');
+    expect(pinnedCross.json.reason).toMatch(/canRunCrossProviderChildTask/i);
+
+    // Same-provider child task stays allowed even when cross-provider is false.
+    const sameProvider = runDispatch([
+      '--role', 'axstack-author', '--lab', 'openai', '--capabilities', fx.capsFile, ...fx.baseArgs,
+    ]);
+    expect(sameProvider.exitCode).toBe(0);
+    expect(sameProvider.json.lab).toBe('openai');
+
+    // Unpinned cross-provider reviewer with author-lab openai has no legal provider -> holds.
+    const crossReviewer = runDispatch([
+      '--role', 'axstack-reviewer', '--author-lab', 'openai', '--capabilities', fx.capsFile, ...fx.baseArgs,
+    ]);
+    expect(crossReviewer.exitCode).toBe(2);
+    expect(crossReviewer.json.action).toBe('held');
+
+    // Target-side cross-provider false also blocks when inherited allows it.
+    const targetOnlyFalse = {
+      ...liveCapabilities(),
+      inheritedProviderInstanceId: 'codex',
+    };
+    for (const p of targetOnlyFalse.providers) {
+      p.canRunCrossProviderChildTask = p.providerInstanceId !== 'claudeAgent';
+    }
+    const fxTargetFalse = makeFixture({ caps: targetOnlyFalse });
+    const pinnedTargetFalse = runDispatch([
+      '--role', 'axstack-author', '--lab', 'claude', '--capabilities', fxTargetFalse.capsFile, ...fxTargetFalse.baseArgs,
+    ]);
+    expect(pinnedTargetFalse.exitCode).toBe(2);
+    expect(pinnedTargetFalse.json.action).toBe('held');
+    expect(pinnedTargetFalse.json.reason).toMatch(/canRunCrossProviderChildTask/i);
+  });
+
+  test('falls back to 6h stale cache during hub outage without modifying cache file', () => {
+    const threeMinutesAgo = new Date(Date.now() - 3 * 60_000).toISOString();
+    const staleCache = {
+      version: 1,
+      fetchedAt: threeMinutesAgo,
+      accounts: {
+        x: {
+          driver: 'codex',
+          checkedAt: threeMinutesAgo,
+          usageLimits: {
+            checkedAt: threeMinutesAgo,
+            windows: [{ kind: 'weekly', id: 'primary', usedPercent: 100, windowDurationMins: 10080 }],
+            notApplicable: { session: 'verified Codex weekly-only response' },
+          },
+        },
+      },
+      holds: {},
+    };
+    const fx = makeFixture({
+      cache: staleCache,
+      caps: liveCapabilities(),
+      customSettings: {
+        ...settings(),
+        usageLimitSources: [{ id: 's1', type: 'cliproxy', enabled: true, url: 'http://127.0.0.1:1', managementKey: 'test-key' }],
+      },
+    });
+    const before = readFileSync(fx.cacheFile, 'utf8');
+    // Omit --usage-file so dispatch attempts hub, hits outage, and must fall back to the 3m-old exhausted cache.
+    const r = runDispatch([
+      '--role', 'axstack-author', '--lab', 'openai',
+      '--settings', fx.settingsFile, '--cache-file', fx.cacheFile,
+      '--capabilities', fx.capsFile, '--json',
+    ]);
+    expect(r.exitCode).toBe(2);
+    expect(r.json.action).toBe('held');
+    expect(r.json.pools.openai.state).toBe('exhausted');
+    expect(r.json.pools.openai.stale).toBe(true);
+    expect(readFileSync(fx.cacheFile, 'utf8')).toBe(before);
+
+    // Help text must disclose possible live hub reads when --usage-file is omitted.
+    const helpRes = runDispatch(['--help']);
+    expect(helpRes.exitCode).toBe(0);
+    expect(helpRes.stdout.toLowerCase()).toContain('hub');
+  });
+
+  test('--council --judge holds with exit 2 when fewer than 3 labs are available', () => {
+    const twoLabCaps = liveCapabilities();
+    twoLabCaps.providers = twoLabCaps.providers.filter((p) => p.driverKind !== 'codex');
+    const fx = makeFixture({ caps: twoLabCaps, usage: [] });
+    const r = runDispatch(['--council', '--judge', '--capabilities', fx.capsFile, ...fx.baseArgs]);
+    expect(r.exitCode).toBe(2);
+    expect(r.json.action).toBe('held');
+    expect(r.json.reason).toMatch(/3/);
+    expect(r.json.seats).toBeUndefined();
+    expect(r.json.blindLabels).toBeUndefined();
+    expect(r.json.judgeRubric).toBeUndefined();
   });
 });
