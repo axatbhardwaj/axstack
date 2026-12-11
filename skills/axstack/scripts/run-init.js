@@ -75,8 +75,8 @@ export function main(argv, io = { stdout: (text) => process.stdout.write(text), 
       runId = `${date}-${slug}${suffix ? `-${suffix}` : ''}`;
       runDir = `${runs}/${runId}`;
       try {
-        mkdirSync(runDir);
-        // Explicit modes so that a permissive umask never leaves the run record group or world writable.
+        // Restrictive at creation and normalized after, so that no umask leaves the run record group or world writable.
+        mkdirSync(runDir, { mode: 0o700 });
         chmodSync(runDir, 0o700);
         break;
       } catch (error) {
@@ -92,7 +92,7 @@ export function main(argv, io = { stdout: (text) => process.stdout.write(text), 
       throw new Error('scratch ownership or permissions invalid; inspect the new scratch directory');
     }
     mkdirSync(evidenceDir);
-    writeFileSync(recordPath, template.replace(/^Run: .*$/m, `Run: ${runId}`), { flag: 'wx' });
+    writeFileSync(recordPath, template.replace(/^Run: .*$/m, `Run: ${runId}`), { flag: 'wx', mode: 0o600 });
     chmodSync(recordPath, 0o600);
     io.stdout(`${JSON.stringify({ runId, runDir, recordPath, evidenceDir, scratchDir,
       inputs: { head, gitCommonDir, template: source, slug, date },
