@@ -1,6 +1,5 @@
 import { afterAll, expect, test } from 'bun:test';
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { evaluate } from '../../skills/voa/scripts/evaluate.js';
 import { nativeState } from '../../skills/voa/scripts/observations.js';
 import { extractActivityReceipt } from '../../skills/voa/scripts/records.js';
@@ -330,7 +329,7 @@ test('F8: unknown native wake facts stay unknown; legacy blocks bind to the owne
 });
 
 // ---- VOA-4: readback derived only from the private binding and the named owner ---------------
-const sibling = `${import.meta.dir}/../../skills/axstack/scripts/wait-record.js`;
+const sibling = Bun.fileURLToPath(new URL('../../skills/axstack/scripts/wait-record.js', import.meta.url));
 const remoteOwner = { host: 'iosatellite', environmentId: 'env-iosatellite', threadId: 'driver',
   threadLink: 't3-thread://v2/env-iosatellite/driver' };
 const tmp = realpathSync(mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/voa-readback-`));
@@ -417,7 +416,7 @@ function stateWith(record) {
 test('F1: local readback derives the fixed helper argv from the owner and runs the real helper', async () => {
   const state = stateWith(waitRecord());
   const local = { mode: 'status', owner: { ...owner, latestRunId: runId }, deadlineAt: '2026-10-30T12:10:00Z', local: true, stateDir: state };
-  const derived = [process.execPath, '--no-env-file', resolve(sibling), 'read', '--thread', 'driver', '--run', runId, '--state-dir', state];
+  const derived = [process.execPath, '--no-env-file', sibling, 'read', '--thread', 'driver', '--run', runId, '--state-dir', state];
   const fake = runner(JSON.stringify(envelope(waitRecord())));
   expect((await readback(local, { run: fake.run, now })).waitRecord).toMatchObject({ destinationHost: 'axat-vps' });
   expect(fake.calls[0].argv).toEqual(derived);
@@ -428,7 +427,7 @@ test('F1: local readback derives the fixed helper argv from the owner and runs t
   expect(real.exitCode, real.stderr.toString()).toBe(0);
   expect(JSON.parse(real.stdout.toString()).terms.every((entry) => entry.state === 'pass')).toBe(true);
   for (const argv of [derived.map((v) => (v === 'driver' ? 'victim' : v)), derived.map((v) => (v === runId ? 'native:run-9' : v)),
-    ['/tmp/bun', ...derived.slice(1)], derived.map((v) => (v === resolve(sibling) ? '/tmp/x/scripts/wait-record.js' : v))]) {
+    ['/tmp/bun', ...derived.slice(1)], derived.map((v) => (v === sibling ? '/tmp/x/scripts/wait-record.js' : v))]) {
     const tampered = runner();
     expect((await readback({ ...local, plan: { argv } }, { run: tampered.run, now })).waitRecord).toBeNull();
     expect(tampered.calls).toEqual([]);
