@@ -98,8 +98,23 @@ function rule(name, path, concepts, paraphrase, direction, inverse, ban) {
     checkRule(voaDoc(path), accepts, paraphrase, [[direction, inverse]], concepts);
   });
 }
-rule('status sweeps use zero cross-host SSH', 'SKILL.md', [/status/i, /zero cross-host SSH/i],
-  'Status sweeps use zero cross-host SSH.', /zero/i, 'routine');
+rule('status wait-record collection uses zero cross-host SSH', 'SKILL.md', [/status/i, /wait-record collection/i, /zero cross-host SSH/i],
+  'Status wait-record collection uses zero cross-host SSH.', /zero/i, 'routine');
+rule('every status pass reads same-host waits locally', 'SKILL.md',
+  [/status pass/i, /read/i, /same-host/i, /--mode readback/, /local/i],
+  'Each status pass reads same-host waits with voa.js --mode readback and a local plan.', /same-host/i, 'remote');
+rule('collectors save the nested readback field', 'references/observations.md',
+  [/save/i, /nested waitRecord field/i, /--mode readback/],
+  'Save the nested waitRecord field of voa.js --mode readback output.', /nested/i, 'outer');
+rule('recovery saves the nested readback field', 'references/recovery.md',
+  [/save/i, /nested waitRecord field/i],
+  'Save its nested waitRecord field.', /nested/i, 'outer');
+rule('readback derives its argv from the private binding and named owner', 'references/recovery.md',
+  [/derives/i, /argv/i, /private binding/i, /owner thread and run/i],
+  'Readback derives its argv from the private binding and the owner thread and run.', /derives/i, 'accepts');
+test('VOA-4: verification no longer claims there is no execution adapter or an R7c prerequisite', () => {
+  expect(voaDoc('references/verification.md')).not.toMatch(/no execution adapter|R7c/);
+});
 rule('SSH is limited to the watchdog observation and the fixed readback', 'SKILL.md',
   [/SSH is permitted solely/i, /workflow-health observation/i, /wait-record\.js ssh-argv/, /recovery or send-check/i],
   'SSH is permitted solely for the workflow-health observation and the wait-record.js ssh-argv readback in recovery or send-check.',
