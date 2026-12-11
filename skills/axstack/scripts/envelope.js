@@ -3,7 +3,7 @@ import { FsLockError, closeFd, klock, readAt, replaceAt, walkAt } from './fs-loc
 import { gitArgv, gitEnv } from './git-argv.js';
 import { Hold, POLICY_KEYS, STATUSES, applyStreams, canonicalPolicy, initStreams, parseStreams, retiredSenders, serializeStreams,
   streamHealth, streamsFence, validPolicy } from './envelope-streams.js';
-import { bindingHeaders, MAX_BLOCK, MAX_FILE, validateWaitRecord, validId, waitSection } from './wait-record.js';
+import { bindingHeaders, classify, MAX_BLOCK, MAX_FILE, parseMarkdown, validateWaitRecord, validId, waitSection } from './wait-record.js';
 
 const help = `Usage:
   bun scripts/envelope.js make --kind <kind> [--ask <ask>] [--re <id>] --from <json> --to <json> --stream <s> --seq <n> [--refs <json>] --body <text> [--expects reply|none] [--policy <json>]
@@ -870,8 +870,10 @@ function renderWait(source, wait, actor) {
   if (headers[0]?.hasComment) throw new Hold('header', 'the Driver/Coordinator header line carries an HTML comment');
   const lines = text.split('\n');
   const header = `Coordinator: ${actor}`;
-  const run = lines.findIndex((l) => /^Run: /.test(l));
-  const title = lines.findIndex((l) => /^# /.test(l));
+  // Anchors come from visible plain lines only, so that a commented or fenced example never receives the header.
+  const safe = parseMarkdown(text).visible.filter((v) => !v.hasComment && !v.html);
+  const run = safe.find((v) => /^Run: /.test(v.line))?.index ?? -1;
+  const title = safe.find((v) => /^# /.test(v.line))?.index ?? -1;
   if (headers.length) lines[headers[0].index] = header;
   else if (run >= 0) lines.splice(run + 1, 0, header);
   else if (title >= 0) lines.splice(title + 1, 0, '', header);
@@ -907,9 +909,11 @@ function waitWriter(options) {
         const source = init ? `# Coordinator run ${rt.label}\n\n${section([], [], {})}` : current.toString('utf8');
         const text = renderWait(source, wait, actor);
         if (Buffer.byteLength(text) > MAX_FILE) throw new Hold('size', 'progress.md would exceed 1 MiB');
-        const back = waitSection(text);
-        if (ledgerFacts(text) !== ledgerFacts(source) || back.blocks.length !== 1 || back.blocks[0] !== waitJson(wait)) {
-          throw new Hold('roundtrip', 'candidate changes the ledger or does not read back its ## Wait');
+        // The reader's own classifier must see exactly this record under one clean header, so that every write reads back.
+        const check = classify(text, actor, wait.runId);
+        if (ledgerFacts(text) !== ledgerFacts(source) || check?.kind !== 'candidate' || check.headers.length !== 1
+          || check.bound.length !== 1 || check.headers[0].hasComment || JSON.stringify(check.record) !== JSON.stringify(wait)) {
+          throw new Hold('roundtrip', 'candidate changes the ledger or wait-record.js would not read back its ## Wait');
         }
         if (!init && text === source) return { terms, sha256: options['--expected-sha256'], noop: true };
         replaceAt(dfd, 'progress.md', text);
