@@ -866,6 +866,8 @@ function renderWait(source, wait, actor) {
   }
   const headers = bindingHeaders(text);
   if (headers.length > 1) throw new Hold('header', many);
+  // Rewriting a line that carries a comment would drop or expose comment text, so hold instead.
+  if (headers[0]?.hasComment) throw new Hold('header', 'the Driver/Coordinator header line carries an HTML comment');
   const lines = text.split('\n');
   const header = `Coordinator: ${actor}`;
   const run = lines.findIndex((l) => /^Run: /.test(l));
