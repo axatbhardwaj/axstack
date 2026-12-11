@@ -62,6 +62,7 @@ export async function workflowCli(args, packageRoot) {
   }
   const home = Bun.env.HOME;
   if (!home?.startsWith('/')) throw new Error('workflow command requires an absolute HOME');
+  if (!packageRoot) throw new Error('cannot locate Axstack package root from compiled binary');
   if (action === 'conformance') {
     const { runConformance } = await import('./workflow-conformance.js');
     await runConformance({ home, packageRoot, flags });
