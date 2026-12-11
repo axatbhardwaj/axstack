@@ -81,7 +81,7 @@ export async function gather(o) {
   if (o.cachePath) {
     try { cache = readCache(o.cachePath); } catch (error) { warnings.push(error.message); }
   }
-  const holds = cache ? activeHolds(cache, o.now) : {};
+  let holds = cache ? activeHolds(cache, o.now) : {};
   let source = 'usage-file';
   let accounts;
   let hubError = null;
@@ -105,7 +105,8 @@ export async function gather(o) {
     if (!hubError && source !== 'cache') {
       // A successful hub inventory is authoritative for which hub seats still exist.
       const refreshed = hubSeen ? HUB_DRIVERS : [];
-      try { updateCache(o.cachePath, (disk) => remember(disk, accounts, o.now, refreshed)); }
+      // The merged cache carries holds committed while the hub request ran, so that an in-flight pick honors them.
+      try { holds = activeHolds(updateCache(o.cachePath, (disk) => remember(disk, accounts, o.now, refreshed)), o.now); }
       catch (error) { warnings.push(error.message); }
     }
   }
