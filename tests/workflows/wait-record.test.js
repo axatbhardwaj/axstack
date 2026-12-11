@@ -589,9 +589,9 @@ test('F4 r2: the wake itself, not the dependency, decides when a PR URL is requi
   const wake = (id, scope, kind = 'check') => ({ dependency: { kind, id: 'https://github.com/o/r/pull/42', evidence: ['e'] },
     wake: { mechanism: 'native-event', id, scope } });
   const rejected = [wake('pr-42', 'PR watch'), wake('watch-1', 'PR watch'), wake('PR#7', 'progress check'),
-    wake('http://github.com/o/r/pull/42', 'review')];
+    wake('http://github.com/o/r/pull/42', 'review'), wake('child-9', 'PR watch child worker', 'pr')];
   const accepted = [wake('https://github.com/o/r/pull/42', 'PR watch'), wake('sched-1', '60m watch schedule', 'upstream-pr'),
-    wake('sched-1', 'schedule', 'upstream-pr'), wake('child-9', 'PR watch child worker', 'pr')];
+    wake('sched-1', 'schedule', 'upstream-pr'), wake('child-9', 'child worker', 'pr')];
   for (const over of rejected) expect(validateWaitRecord(waiting(over)), JSON.stringify(over.wake)).toContain('wake');
   for (const over of accepted) expect(validateWaitRecord(waiting(over)), JSON.stringify(over.wake)).toEqual([]);
   expect(validateWaitRecord(closing({ wake: { mechanism: 'native-event', id: 'pr-1', scope: 'PR watch' } }))).toContain('wake');
@@ -602,5 +602,137 @@ test('F4 r2: the wake itself, not the dependency, decides when a PR URL is requi
     expect([r.code, stateOf(r, 'schema')], JSON.stringify(over.wake)).toEqual([code, code ? 'fail' : 'pass']);
     const s = coordStore();
     expect(env('wait-apply', ...s.rt, '--init', '--actor-thread-id', T, '--wait-json', W(T, over)).code, JSON.stringify(over.wake)).toBe(code);
+  }
+});
+
+// ---- review r3 step-back: raw-line block classifier, reader-proven writer, monotonic wake ----------
+const decoy = `Driver: ${T}\n## Wait\n${JSON.stringify(waiting({ conditionId: 'decoy' }))}`;
+const FENCE_WRAPPERS = [['~~~text <!-- x -->', '~~~'], ['```text <!-- x -->', '```'], ['```text <!--', '```']];
+const HTML_LINES = ['<details>', '<div>', '<pre>', '<script>', '<!X', '<?x', '<![CDATA[', '</div>', '<custom-tag>', '   <div>'];
+const CONTROLS = ['<!-- single -->', '<!--\nmulti\nline\n-->', '<https://example.com/x>', '<t3-thread://thr-1>',
+  'Some <b>bold</b> text', 'Use `<!--` to open a comment'];
+const readFile = (text) => {
+  const dir = state();
+  put(`${dir}/runs`, 'b', text);
+  return readState(dir);
+};
+function coordWith(insert) {
+  const s = coordStore();
+  expect(env('ledger-apply', ...s.rt, '--init').code).toBe(0);
+  writeFileSync(s.pm, insert(readFileSync(s.pm, 'utf8')));
+  return s;
+}
+const beforeLedger = (block) => (text) => text.replace('\n## Stream ledger', `\n${block}\n\n## Stream ledger`);
+
+test('T1: a fence opener wins over comment markers in its info string', () => {
+  for (const [open, close] of FENCE_WRAPPERS) {
+    const hidden = `# Run\n\nStatus: Active\n\n${open}\n${decoy}\n${close}\n`;
+    expect(readFile(hidden).code, open).toBe(2);
+    const live = readFile(`${hidden}\n${progress()}`);
+    expect([live.code, live.out?.conditionId], open).toEqual([0, 'cond-1']);
+    const block = `${open}\n${decoy}\n${close}`;
+    const s = coordWith(beforeLedger(block));
+    const r = env('wait-apply', ...s.rt, '--expected-sha256', digest(s.pm), '--actor-thread-id', T, '--wait-json', W());
+    expect(r.code, `${open} ${JSON.stringify(r.out)}`).toBe(0);
+    expect(readFileSync(s.pm, 'utf8')).toContain(block);
+    const back = read(['read', '--thread', T, '--run', RUN, '--state-dir', s.stateDir]);
+    expect(back.code, back.raw).toBe(0);
+  }
+});
+
+test('T2: a line-start HTML block beside a related ## Wait holds at read and wait-apply', () => {
+  for (const html of HTML_LINES) {
+    const r = readFile(progress({ extra: `\n${html}\nnotes\n\n` }));
+    expect([r.code, stateOf(r, 'discovery')], html).toEqual([2, 'unknown']);
+    expect(JSON.stringify(r.out)).not.toContain('notes');
+    const s = coordWith(beforeLedger(`${html}\nnotes`));
+    const before = readFileSync(s.pm, 'utf8');
+    expect(env('wait-apply', ...s.rt, '--expected-sha256', digest(s.pm), '--actor-thread-id', T, '--wait-json', W()).code, html).toBe(2);
+    expect(readFileSync(s.pm, 'utf8')).toBe(before);
+  }
+});
+
+test('T3: comment blocks, autolinks, inline tags and code spans do not hold', () => {
+  for (const control of CONTROLS) {
+    const r = readFile(progress({ extra: `\n${control}\n\n` }));
+    expect(r.code, `${control}: ${r.raw}`).toBe(0);
+  }
+});
+
+test('T4: whenever read accepts a record, Bun Markdown renders the same live heading, JSON and header', () => {
+  const payload = `Driver: ${T}\n\nStatus: Active\n\n## Wait\n\n${fence(waiting())}`;
+  const wrappers = [...FENCE_WRAPPERS, ...HTML_LINES.map((h) => [h, '']), ...CONTROLS.map((c) => [c, ''])];
+  let live = 0;
+  for (const [open, close] of wrappers) {
+    for (const src of [`${open}\n${payload}${close}\n`, `${open}\n${close}\n\n${payload}`, `${open}\n${payload}`]) {
+      if (readFile(src).code !== 0) continue;
+      live += 1;
+      const html = Bun.markdown.html(src, { tables: false });
+      expect(html, src).toMatch(/<h2>Wait<\/h2>\n<pre><code class="language-json">/);
+      const outside = html.replace(/<pre>[\s\S]*?<\/pre>/g, '').replace(/<!--[\s\S]*?-->/g, '');
+      expect(outside, src).toMatch(/(?:^|\n|<p>)Driver: thr-1/);
+    }
+  }
+  expect(live).toBeGreaterThan(CONTROLS.length);
+});
+
+test('T5: wait-apply anchors on visible lines and proves its own read-back before writing', () => {
+  const hidden = '<!--\n# Fake title\nRun: fake\n-->\n```text\n# Fenced title\nRun: fenced\n```';
+  const s = coordWith((text) => `${hidden}\n${text}`);
+  const r = env('wait-apply', ...s.rt, '--expected-sha256', digest(s.pm), '--actor-thread-id', T, '--wait-json', W());
+  expect(r.code, JSON.stringify(r.out)).toBe(0);
+  const text = readFileSync(s.pm, 'utf8');
+  expect(text.startsWith(`${hidden}\n# Coordinator run crd-old\n\nCoordinator: ${T}\n`)).toBe(true);
+  const back = read(['read', '--thread', T, '--run', RUN, '--state-dir', s.stateDir]);
+  expect([back.code, back.out.sha256]).toEqual([0, digest(s.pm)]);
+  expect(back.out.terms.every((t) => t.state === 'pass')).toBe(true);
+  // No safe visible anchor: the header goes first.
+  const bare = coordWith((text) => `<!--\nRun: fake\n-->\n${text.slice(text.indexOf('## Stream ledger'))}`);
+  expect(env('wait-apply', ...bare.rt, '--expected-sha256', digest(bare.pm), '--actor-thread-id', T, '--wait-json', W()).code).toBe(0);
+  expect(readFileSync(bare.pm, 'utf8').startsWith(`Coordinator: ${T}\n\n<!--\nRun: fake\n-->\n`)).toBe(true);
+  expect(read(['read', '--thread', T, '--run', RUN, '--state-dir', bare.stateDir]).code).toBe(0);
+  // An unclosed fence would swallow the appended ## Wait: hold with bytes unchanged.
+  const open = coordWith((text) => `${text}\n\`\`\`text\nnotes\n`);
+  const before = readFileSync(open.pm, 'utf8');
+  expect(env('wait-apply', ...open.rt, '--expected-sha256', digest(open.pm), '--actor-thread-id', T, '--wait-json', W()).code).toBe(2);
+  expect(readFileSync(open.pm, 'utf8')).toBe(before);
+});
+
+const wakeOf = (id, scope, kind = 'check') => ({ dependency: { kind, id: 'https://github.com/o/r/pull/42', evidence: ['e'] },
+  wake: { mechanism: 'native-event', id, scope } });
+const REJECT = [['watch-1', 'PR watch for the integration task'], ['https://?/example/project/pull/42', 'PR watch'],
+  ['child-9', 'PR watch child worker'], ['https://GitHub.com/o/r/pull/42', 'PR watch'], ['https://github.com:443/o/r/pull/42', 'PR watch'],
+  ['https://github.com/o/r/pull/42/', 'PR watch'], ['https://github.com/o/r/pull/42?x=1', 'PR watch'],
+  ['https://github.com/o/r/pull/42#c', 'PR watch'], ['https://u@github.com/o/r/pull/42', 'PR watch'],
+  ['https://github.com/o/r/pull/042', 'PR watch'], ['http://github.com/o/r/pull/42', 'PR watch'], ['https://example.com/x', 'schedule'],
+  ['pr-7', 'upstream-1']];
+const ACCEPT = [['https://forge.example/o/r/pull/42', 'PR watch for the integration task', 'check'], ['sched-1', '60m watch schedule', 'check'],
+  ['sched-1', 'schedule', 'upstream-pr'], ['child-9', 'child worker', 'check'], ['thread:delegated-task:command%3Amcp%3Aabc', 'child', 'check'],
+  [null, 'PR watch', 'check']];
+test('T6: wake matrix for waiting-turn and closing at read and wait-apply', () => {
+  const records = (over) => [waiting(over), closing({ wake: over.wake })];
+  for (const [ids, want] of [[REJECT.map(([id, scope]) => wakeOf(id, scope)), 2], [ACCEPT.map(([id, scope, kind]) => wakeOf(id, scope, kind)), 0]]) {
+    for (const over of ids) {
+      for (const record of records(over)) {
+        const label = `${record.recordType} ${JSON.stringify(over.wake)}`;
+        expect(validateWaitRecord(record).includes('wake'), label).toBe(want === 2);
+        const live = record.recordType === 'closing' ? { ...record, runId: RUN } : record;
+        const r = readFile(progress({ wait: live }));
+        expect([r.code, stateOf(r, 'schema')], label).toEqual([want, want ? 'fail' : 'pass']);
+        const s = coordStore();
+        const json = JSON.stringify({ ...live, owner: { ...OWNER }, cleanupOwner: { ...OWNER } });
+        expect(env('wait-apply', ...s.rt, '--init', '--actor-thread-id', T, '--wait-json', json).code, label).toBe(want);
+      }
+    }
+  }
+});
+
+test('T7: appending scope words never turns a rejected wake into an accepted one', () => {
+  for (const [id, scope] of REJECT) {
+    for (const word of ['task', 'schedule', 'child', 'worker', 'cron', 'timer', 'subagent']) {
+      for (const record of [waiting(wakeOf(id, `${scope} ${word}`)), closing({ wake: wakeOf(id, `${scope} ${word}`).wake })]) {
+        expect(validateWaitRecord(record), `${id} ${scope} ${word}`).toContain('wake');
+      }
+    }
   }
 });
