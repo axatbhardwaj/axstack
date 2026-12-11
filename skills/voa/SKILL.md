@@ -28,7 +28,10 @@ separately authorized recovery schedule. Agent/delegate messages do not activate
    **io, iobook, iobox, iosatellite and axat-vps**. Run it in `functions.exec`
    or use its direct native fallback. Report per-host unsettled-thread coverage and unknown
    activity. Preserve exact identities and links. Never infer unseen owners idle.
-   Prefer native inventory to older snapshots. Avoid SQLite, SSH and provider CLIs.
+   Prefer native inventory to older snapshots. Avoid SQLite and provider CLIs.
+   Status uses zero cross-host SSH. SSH is permitted solely for the separately
+   bound workflow-health observation in step 5 and the fixed
+   `wait-record.js ssh-argv` readback in explicit recovery or send-check.
    Read flagged owners with `t3_thread_read` on their environment.
    Read the queue with `t3_queue`, action `list`. Follow queue pagination using
    the returned `cursor` within the work bound. Incomplete pages stay unknown.
