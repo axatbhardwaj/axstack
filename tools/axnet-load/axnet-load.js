@@ -27,8 +27,10 @@ iobox > axat-vps > io > iosatellite > iobook). Hosts with equal priority
 effective resource pressure: the highest of CPU pressure, disk IOPS and
 I/O stall PSI, each normalized to --max-load against its ceiling-scaled
 cutoff. Remaining ties go to more usable memory, then host name.
-A host has headroom when pressure <= --max-load,
-disk IOPS <= --max-iops, io PSI <= --max-io-psi and usable MemAvailable >= --min-mem-gib.
+A host needs pressure <= --max-load, io PSI <= --max-io-psi and usable
+MemAvailable >= --min-mem-gib. Disk IOPS above the scaled --max-iops limit
+block headroom unless weighted IO PSI is below 5% and IOPS are below 3x
+that limit. These brief spikes still affect ranking and emit a warning.
 Every manifest host is sampled and listed; hosts in both the manifest and the
 routing pool are eligible. Unreachable hosts are reported and the others are
 still ranked.
@@ -47,7 +49,7 @@ Options:
   --timeout <sec>      Per-host probe limit in seconds (default 8)
   --max-load <n>       Highest pressure per CPU with headroom (default 0.8)
   --min-mem-gib <n>    Lowest MemAvailable GiB with headroom (default 2)
-  --max-iops <n>       Highest disk IOPS with headroom (default 2000)
+  --max-iops <n>       Disk IOPS threshold before host ceilings (default 2000)
   --max-io-psi <pct>   Highest weighted I/O stall PSI % with headroom (default 25)
   --ceiling <host=pct> Per-host capacity ceiling in (0, 100], repeatable
                        (default axat-vps=75, io=60, iobook=60)
