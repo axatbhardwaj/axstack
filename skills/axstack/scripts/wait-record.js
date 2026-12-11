@@ -106,7 +106,8 @@ function canonicalPrUrl(id) {
   let u;
   try { u = new URL(id); } catch { return false; }
   return u.protocol === 'https:' && u.href === id && !u.username && !u.password && !u.port
-    && !u.search && !u.hash && u.hostname.includes('.')
+    && !u.search && !u.hash && u.hostname.length <= 253
+    && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(u.hostname)
     && /^\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/pull\/[1-9]\d*$/.test(u.pathname);
 }
 // A native wake whose scope names a PR watch, or whose id is a URL or PR shorthand, must be the canonical
@@ -164,7 +165,7 @@ export function parseMarkdown(markdown) {
   lines.forEach((line, index) => {
     if (fence) {
       const close = line.match(FENCE);
-      if (close && !close[2].trim() && close[1][0] === fence.marker[0] && close[1].length >= fence.marker.length) {
+      if (close && /^[ \t]*\r?$/.test(close[2]) && close[1][0] === fence.marker[0] && close[1].length >= fence.marker.length) {
         fences.push({ index: fence.index, info: fence.info, body: lines.slice(fence.index + 1, index).join('\n') });
         fence = null;
       }
@@ -190,7 +191,7 @@ const headersOf = ({ visible }) => visible.flatMap(({ line, index, hasComment })
 // Every visible Driver:/Coordinator: header line, with its bound identity (or null) and comment flag.
 export const bindingHeaders = (markdown) => headersOf(parseMarkdown(markdown));
 function sectionOf({ lines, visible, fences }) {
-  const headings = visible.filter(({ line }) => /^## Wait\s*$/.test(line));
+  const headings = visible.filter(({ line }) => /^## Wait[ \t]*\r?$/.test(line));
   if (headings.length !== 1) return { headings: headings.length, blocks: [] };
   const start = headings[0].index;
   const end = visible.find(({ line, index }) => index > start && /^#{1,2} /.test(line))?.index ?? lines.length;
