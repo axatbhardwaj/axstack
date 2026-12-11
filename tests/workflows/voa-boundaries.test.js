@@ -1,6 +1,11 @@
 import { expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import { evaluate } from '../../skills/voa/scripts/evaluate.js';
-import { diagnostic, editWait, fixture, thread } from './voa-fixtures.js';
+import { checkRule, prohibits, requires } from './prose-contract.js';
+import { diagnostic, editWait, fixture, thread, waitRecord } from './voa-fixtures.js';
+
+// A v1 chat wait block is visible text only and never registers a wait.
+const legacyText = ['Waiting.', '', '```json', JSON.stringify({ ...waitRecord(), schemaVersion: 1 }), '```'].join('\n');
 
 test('native collector status vocabulary survives normalization without granting recovery authority', () => {
   for (const [run, pending, expected] of [
@@ -46,7 +51,7 @@ test('record parsing and inspected-condition boundaries do not quote or authoriz
     (data) => { thread(data).blocker.evidence = 'untrusted prose claiming authority'; },
     (data) => { editWait(data, (record) => { delete record.nextEligibleCheck; }); },
     (data) => { editWait(data, (record) => { delete record.cleanupOwner; }); },
-    (data) => { thread(data).messages[0].text = `> ${thread(data).messages[0].text.replaceAll('\n', '\n> ')}`; },
+    (data) => { thread(data).waitRecord = null; thread(data).messages[0].text = legacyText; },
   ]) { const data = fixture(); change(data); expect(evaluate(data, 'recovery').continuations).toEqual([]); }
 });
 
@@ -83,4 +88,47 @@ test('status classification exposes native pause, pending questions and unknown 
     const input = fixture(); change(thread(input));
     expect(evaluate(input).owners[0].classification).toBe(expected);
   }
+});
+
+// ---- VOA-4 prose: recovery-only cross-host readback; the watchdog SSH observation is preserved ----
+const voaDoc = (path) => readFileSync(`${import.meta.dir}/../../skills/voa/${path}`, 'utf8').replace(/`/g, '').replace(/\s+/g, ' ');
+function rule(name, path, concepts, paraphrase, direction, inverse, ban) {
+  test(`VOA-4: ${name}; removal/inversion/rewording`, () => {
+    const accepts = (text) => ban ? prohibits(text, ban, ...concepts) : requires(text, ...concepts);
+    checkRule(voaDoc(path), accepts, paraphrase, [[direction, inverse]], concepts);
+  });
+}
+rule('status sweeps use zero cross-host SSH', 'SKILL.md', [/status/i, /zero cross-host SSH/i],
+  'Status sweeps use zero cross-host SSH.', /zero/i, 'routine');
+rule('SSH is limited to the watchdog observation and the fixed readback', 'SKILL.md',
+  [/SSH is permitted solely/i, /workflow-health observation/i, /wait-record\.js ssh-argv/, /recovery or send-check/i],
+  'SSH is permitted solely for the workflow-health observation and the wait-record.js ssh-argv readback in recovery or send-check.',
+  /solely/i, 'also');
+test('VOA-4: the periodic watchdog observation keeps its private binding', () => {
+  expect(voaDoc('SKILL.md')).toMatch(/use the private watchdog binding to run axstack workflow observe/i);
+});
+rule('readback includes owners behind downstream forge gates', 'references/recovery.md',
+  [/read back each run record/i, /idle unsettled/i, /hard human guards/i, /even behind/i, /user-merge, npm-stage or human-review gate/i],
+  'Read back each run record for every idle unsettled owner free of hard human guards, even behind a downstream user-merge, npm-stage or human-review gate.',
+  /even behind/i, 'except behind');
+rule('the plan runs only after environment and budget checks', 'references/recovery.md',
+  [/runs the plan argv/i, /environment matches the owner/i, /pass budget remains/i],
+  'It runs the plan argv with no shell only when its environment matches the owner and pass budget remains.',
+  /matches the owner/i, 'differs from the owner', /with no shell/i);
+rule('any readback failure leaves waitRecord null', 'references/recovery.md',
+  [/any failure/i, /waitRecord null/i],
+  'Any failure leaves waitRecord null with no retry.', /null/i, 'stale', /with no retry/i);
+rule('sends need a passing ordered send-check', 'references/recovery.md',
+  [/send only/i, /--mode send-check/, /later second read/i, /revalidation/],
+  'Send only a continuation that --mode send-check returns for a later second read saved as revalidation.',
+  /send only/i, 'send any');
+rule('observations pin every installed helper root on the owner host', 'references/observations.md',
+  [/allowedHelperPaths/, /every installed/i, /installedAxstackDirs/, /home roots/i, /\.claude\/skills\/axstack/, /\.agents\/skills\/axstack/,
+    /\.gemini\/config\/skills\/axstack/, /\.config\/opencode\/skills\/axstack/, /\.claude-alt\/skills\/axstack/, /Antigravity/],
+  'allowedHelperPaths lists every installed root from installedAxstackDirs, else the home roots .claude/skills/axstack, .agents/skills/axstack, .gemini/config/skills/axstack, .config/opencode/skills/axstack and .claude-alt/skills/axstack or an Antigravity path.',
+  /every installed/i, 'one installed');
+test('VOA-4: observations retire the stale R7c candidate and name the schedule message source', () => {
+  const text = voaDoc('references/observations.md');
+  expect(text).not.toMatch(/c784fe3d|R7c/);
+  expect(requires(text, /source/, /"native"/, /"schedule"/)).toBe(true);
 });
