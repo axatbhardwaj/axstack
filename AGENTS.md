@@ -64,12 +64,12 @@
   (W2-4 writer execution and plan), capture (W3-1 writer), evidence inspector
   (W3-2 fact), sandbox (W3-4 writer run/reap and plan), lane-owner facts
   (W4-3 fact), `pr-fresh` admission facts (W4-4 fact), image-resource extraction (W3-6),
-  the drift check (W2-1 fact check), quiet-gate facts (W4-2 fact mode), `envelope`
-  and `scope-claim` follow this rule; the existing scripts retain their behavior.
-  Fact and plan helpers (`fleet-route plan`, `dispatch-plan`, `pr-shape`, `readiness` without `--run`, `usage-split`, `hooks-check`, `design-matrix`, `envelope` `make`/`check`/`stream-health`, and the new helpers' fact/plan modes)
+  the drift check (W2-1 fact check), quiet-gate facts (W4-2 fact mode), `envelope`,
+  `scope-claim` and `wait-record` (fact and plan) follow this rule; the existing scripts retain their behavior.
+  Fact and plan helpers (`fleet-route plan`, `dispatch-plan`, `pr-shape`, `readiness` without `--run`, `usage-split`, `hooks-check`, `design-matrix`, `envelope` `make`/`check`/`stream-health`, `wait-record` `read`/`ssh-argv`, and the new helpers' fact/plan modes)
   use explicit inputs, read-only `git`/`gh`, saved T3 JSON or SQLite exports, or Markdown, output to stdout
   or a caller-given path, and keep no state between calls.
-  Writer helpers (`run-init`, `readiness --run`, scratch execution, capture, sandbox run/reap, `envelope` `advance`/`ledger-apply`/`streams-apply`, `scope-claim` including `transfer`)
+  Writer helpers (`run-init`, `readiness --run`, scratch execution, capture, sandbox run/reap, `envelope` `advance`/`ledger-apply`/`streams-apply`/`wait-apply`, `scope-claim` including `transfer`)
   disclose every side effect (process, filesystem, container, network and cleanup) in
   `--help` and write only those paths. All new helpers report each term as
   `pass`, `fail`, `unknown` or `n/a` with evidence. API, pagination and
@@ -81,8 +81,9 @@
   Each new helper supports `--help`, which lists its flags.
   New helper exit codes: 0 ok (including failed criteria), 1 error,
   2 hold or incomplete, 10 regression (readiness only).
-  For `hooks-check`, `envelope.js` and `scope-claim.js`, failed criteria are a hold.
-  `envelope.js` `make`, `check` and `stream-health` are fact helpers, while `streams-apply`, `advance` and `ledger-apply` are writers.
+  For `hooks-check`, `envelope.js`, `scope-claim.js` and `wait-record.js`, failed criteria are a hold.
+  `envelope.js` `make`, `check` and `stream-health` are fact helpers, while `streams-apply`, `advance`, `wait-apply` and `ledger-apply` are writers.
+  `wait-record.js` `read` defaults an omitted `--state-dir` to `~/.local/state/axstack`, so that a driver self-check needs no extra flag.
   Treat `scope-claim.js`, including `transfer`, as a writer helper.
   They keep state only under `<git-common-dir>/axstack/runs/`, `<git-common-dir>/axstack/claims/`
   and `~/.local/state/axstack/{coordinator-runs/,repo-anchors.json}`.
