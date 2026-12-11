@@ -15,14 +15,44 @@ const fact = (status, evidence) => ({ status, evidence });
 const noMetadata = () => fact('n/a', { reason: 'no --pr-file supplied' });
 const list = value => value.split(',').map(item => item.trim()).filter(Boolean);
 
-function stopPaths(paths, stops) {
+function stopPaths(paths, stops, excludeStops) {
   const patterns = [...new Set([...builtinStops, ...stops])];
-  const matches = [];
+  const matches = [], excluded = [];
   for (const path of paths) {
     const matched = patterns.filter(pattern => matchGlob(pattern, path));
-    if (matched.length) matches.push({ path, patterns: matched });
+    if (!matched.length) continue;
+    const exemptions = excludeStops.filter(pattern => matchGlob(pattern, path));
+    if (exemptions.length && path !== '.axstack/stops.json' && !matched.some(pattern => stops.includes(pattern))) {
+      excluded.push({ path, patterns: exemptions });
+    } else matches.push({ path, patterns: matched });
   }
-  return fact(matches.length ? 'fail' : 'pass', { pathsChecked: paths.length, matches });
+  return fact(matches.length ? 'fail' : 'pass', { pathsChecked: paths.length, matches, excluded });
+}
+
+function prBody({ body }) {
+  if (body === undefined) return fact('n/a', { reason: 'body omitted' });
+  if (typeof body !== 'string') return fact('unknown', { reason: 'invalid PR body' });
+  const lines = body.split('\n').length;
+  return fact(lines > 80 ? 'fail' : 'pass', { lines, maxLines: 80 });
+}
+
+function reviewers({ requestedReviewers, requestedTeams }) {
+  if (requestedReviewers === undefined && requestedTeams === undefined) return fact('n/a', { reason: 'review requests omitted' });
+  const count = value => value === undefined ? 0 : Array.isArray(value) ? value.length : null;
+  const people = count(requestedReviewers), teams = count(requestedTeams);
+  const evidence = { requestedReviewers: people, requestedTeams: teams };
+  if (people > 1 || teams > 0) return fact('fail', evidence);
+  return fact(people === null || teams === null ? 'unknown' : 'pass', evidence);
+}
+
+function mergeQueue({ mergeQueueEnabled, autoMergeEnabled, mergeQueueEntry }) {
+  if (mergeQueueEnabled === undefined) return fact('n/a', { reason: 'mergeQueueEnabled omitted' });
+  if (typeof mergeQueueEnabled !== 'boolean') return fact('unknown', { reason: 'invalid mergeQueueEnabled' });
+  const deadlocked = mergeQueueEnabled && autoMergeEnabled === true && !mergeQueueEntry;
+  return fact(deadlocked ? 'fail' : 'pass', {
+    mergeQueueEnabled, mergeMethod: 'merge', deadlocked,
+    forbiddenFlags: mergeQueueEnabled ? ['--delete-branch', '-d', '--match-head-commit'] : [],
+  });
 }
 
 function scopeLock(paths, body) {
@@ -132,13 +162,16 @@ function crossLabReview(pr, head, maxRounds) {
 }
 
 /** Evaluate one resolved Git comparison and its optional saved PR metadata. */
-export function evaluatePrGate({ paths, head, pr = null, stops = [], security = false, comparisonError = '' }) {
+export function evaluatePrGate({ paths, head, pr = null, stops = [], excludeStops = [], security = false, comparisonError = '' }) {
   const unknownPaths = comparisonError ? fact('unknown', { reason: comparisonError }) : null;
-  const stopped = unknownPaths ?? stopPaths(paths, stops);
+  const stopped = unknownPaths ?? stopPaths(paths, stops, excludeStops);
   const maxRounds = security || stopped.status === 'fail' ? 3 : 2;
   const unknownRoundBudget = security ? null : unknownPaths;
   const terms = {
     'stop-paths': stopped,
+    'pr-body': pr ? prBody(pr) : noMetadata(),
+    reviewers: pr ? reviewers(pr) : noMetadata(),
+    'merge-queue': pr ? mergeQueue(pr) : noMetadata(),
     'scope-lock': pr ? (unknownPaths ?? scopeLock(paths, pr.body)) : noMetadata(),
     'head-match': pr ? headMatch(head, pr.headRefOid) : noMetadata(),
     checks: pr ? checkRuns(pr) : noMetadata(),
@@ -152,8 +185,9 @@ export function evaluatePrGate({ paths, head, pr = null, stops = [], security = 
 const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> --base <ref> --head <ref>
        [--pr-file <json>] [--stops <file>] [--security] [--json]
 --repo, --base, --head  Compare the merge-base to the resolved head in this checkout.
---pr-file  Read saved PR metadata for scope, head, checks and cross-lab review.
---stops    Add globs from {"stops":[...]} (default: .axstack/stops.json in the resolved base commit if present).
+--pr-file  Read saved scope, head, checks, reviews, body, reviewer requests and merge queue metadata.
+--stops    Read {"stops":[...],"excludeStops":[...]} (default: .axstack/stops.json in the resolved base commit).
+           Optional exclusions apply only to built-ins, never explicit stops or .axstack/stops.json.
 --security Allow review round 3, as for a changed stop path.
 --json     Emit compact JSON (default: indented JSON).
 --help     Show this help.
@@ -241,12 +275,14 @@ function main(argv) {
   const mergeBase = merge.exitCode === 0 && !merge.signalCode ? merge.stdout.toString().trim() : null;
   const comparisonError = mergeBase ? '' : merge.stderr.toString().trim() || 'no common ancestor';
   const paths = mergeBase ? changedPaths(repo, mergeBase, head) : [];
-  const { stops } = args['--stops'] ? readObject(args['--stops']) : baseStops(repo, base);
-  if (!Array.isArray(stops) || !stops.every(pattern => typeof pattern === 'string' && pattern.trim())) {
-    throw Error('stops must be an array of non-empty glob strings');
+  const { stops, excludeStops = [] } = args['--stops'] ? readObject(args['--stops']) : baseStops(repo, base);
+  for (const [name, patterns] of Object.entries({ stops, excludeStops })) {
+    if (!Array.isArray(patterns) || !patterns.every(pattern => typeof pattern === 'string' && pattern.trim())) {
+      throw Error(`${name} must be an array of non-empty glob strings`);
+    }
   }
   const pr = args['--pr-file'] ? readObject(args['--pr-file']) : null;
-  const facts = evaluatePrGate({ paths, head, stops, pr, comparisonError, security: args['--security'] });
+  const facts = evaluatePrGate({ paths, head, stops, excludeStops, pr, comparisonError, security: args['--security'] });
   console.log(JSON.stringify({ base, head, mergeBase, ...facts }, null, args['--json'] ? 0 : 2));
   return facts.summary.fail || facts.summary.unknown ? 2 : 0;
 }
