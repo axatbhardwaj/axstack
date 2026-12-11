@@ -159,3 +159,21 @@ test('scope-claim pre-switch status ignores injected GIT_* filters and repositor
   expect(existsSync(marker)).toBe(false);
   expect(existsSync(`${decoy}/.git/axstack`)).toBe(false);
 });
+
+test('wait-record reads the explicit --workspace from a trusted cwd and ignores injected GIT_* redirects', () => {
+  const repo = fixture();
+  const decoy = fixture();
+  const runDir = `${repo}/.git/axstack/runs/20261211-wait-x`;
+  Bun.spawnSync(['mkdir', '-p', '-m', '700', runDir]);
+  const owner = { host: 'io', environmentId: 'env-1', threadId: 'thr-1', threadLink: 't3-thread://thr-1' };
+  const record = { schemaVersion: 2, recordType: 'closing', runId: 'run-1', recordedAt: '2026-12-11T10:00:00Z', conditionId: 'c-1',
+    diagnosis: 'done', owner, authority: { scope: 's', evidence: 'e' }, nextAction: { action: 'none', mode: 'none', evidence: 'e' },
+    wake: { mechanism: 'none', id: null, scope: 'closed' }, lifetime: { scope: 'closed', expiresAt: '2026-12-11T10:00:00Z' },
+    cleanupOwner: owner, outcome: 'completed', evidence: ['e'], cleanup: [] };
+  writeFileSync(`${runDir}/progress.md`, `Driver: thr-1\n\n## Wait\n\n\`\`\`json\n${JSON.stringify(record)}\n\`\`\`\n`, { mode: 0o600 });
+  const env = { ...process.env, GIT_DIR: `${decoy}/.git`, GIT_WORK_TREE: decoy, GIT_COMMON_DIR: `${decoy}/.git` };
+  const result = Bun.spawnSync([process.execPath, '--no-env-file', `${scripts}/wait-record.js`, 'read', '--thread', 'thr-1', '--run', 'run-1',
+    '--workspace', repo, '--state-dir', `${root}/no-state`], { cwd: '/', env });
+  expect(result.exitCode, result.stdout.toString()).toBe(0);
+  expect(JSON.parse(result.stdout.toString()).path.startsWith(`${repo}/.git/axstack/runs/`)).toBe(true);
+});
