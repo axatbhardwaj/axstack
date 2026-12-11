@@ -736,3 +736,53 @@ test('T7: appending scope words never turns a rejected wake into an accepted one
     }
   }
 });
+
+// ---- review r4: CommonMark closer whitespace and DNS host labels ---------------------------------
+const liveOracle = (src) => {
+  const html = Bun.markdown.html(src, { tables: false });
+  expect(html, src).toMatch(/<h2>Wait<\/h2>\n<pre><code class="language-json">/);
+  expect(html.replace(/<pre>[\s\S]*?<\/pre>/g, '').replace(/<!--[\s\S]*?-->/g, ''), src).toMatch(/(?:^|\n|<p>)Driver: thr-1/);
+};
+test('r4 F2: only ASCII spaces and tabs may follow a closing fence marker or ## Wait', () => {
+  for (const [marker, inner] of [['~~~', '```'], ['```', '~~~']]) {
+    const live = `Driver: ${T}\n\n## Wait\n\n${inner}json\n${JSON.stringify(waiting())}\n${inner}\n`;
+    for (const suffix of [' ', ' ', '\v', '\f']) {
+      const src = `# Run\n\nStatus: Active\n\n${marker}text\nexample\n${marker}${suffix}\n${live}`;
+      const r = readFile(src);
+      expect([r.code, stateOf(r, 'discovery')], JSON.stringify(marker + suffix)).toEqual([2, 'unknown']);
+      expect(Bun.markdown.html(src, { tables: false })).not.toContain('<h2>Wait</h2>');
+      const s = coordWith((text) => `${text}\n## Notes\n\n${marker}text\nexample\n${marker}${suffix}\nmore\n`);
+      const before = readFileSync(s.pm, 'utf8');
+      expect(env('wait-apply', ...s.rt, '--expected-sha256', digest(s.pm), '--actor-thread-id', T, '--wait-json', W()).code,
+        JSON.stringify(marker + suffix)).toBe(2);
+      expect(readFileSync(s.pm, 'utf8')).toBe(before);
+    }
+    const ok = `# Run\n\nStatus: Active\n\n${marker}text\nexample\n${marker} \t\n${live}`;
+    expect(readFile(ok).code, ok).toBe(0);
+    liveOracle(ok);
+    const s = coordWith((text) => `${text}\n## Notes\n\n${marker}text\nexample\n${marker} \t\nmore\n`);
+    expect(env('wait-apply', ...s.rt, '--expected-sha256', digest(s.pm), '--actor-thread-id', T, '--wait-json', W()).code).toBe(0);
+    expect(read(['read', '--thread', T, '--run', RUN, '--state-dir', s.stateDir]).code).toBe(0);
+  }
+  for (const suffix of [' ', ' ', '\v', '\f']) {
+    expect(readFile(progress({ wait: null, extra: `\n## Wait${suffix}\n\n${fence(waiting())}` })).code, JSON.stringify(suffix)).toBe(2);
+  }
+  expect(readFile(progress({ wait: null, extra: `\n## Wait \t\n\n${fence(waiting())}` })).code).toBe(0);
+});
+
+test('r4 F4: a canonical PR URL needs a multi-label DNS host with no empty or hyphen-edged label', () => {
+  const cases = [['https://forge..example/o/r/pull/42', 2], ['https://.forge.example/o/r/pull/42', 2],
+    ['https://forge.example./o/r/pull/42', 2], ['https://-forge.example/o/r/pull/42', 2], ['https://forge-.example/o/r/pull/42', 2],
+    ['https://forge.example/o/r/pull/42', 0], ['https://github.com/o/r/pull/42', 0], ['https://git.corp.example.co/o/r/pull/7', 0]];
+  for (const [id, want] of cases) {
+    const over = wakeOf(id, 'PR watch');
+    for (const record of [waiting(over), { ...closing({ wake: over.wake }), runId: RUN }]) {
+      const label = `${record.recordType} ${id}`;
+      expect(validateWaitRecord(record).includes('wake'), label).toBe(want === 2);
+      const r = readFile(progress({ wait: record }));
+      expect([r.code, stateOf(r, 'schema')], label).toEqual([want, want ? 'fail' : 'pass']);
+      const s = coordStore();
+      expect(env('wait-apply', ...s.rt, '--init', '--actor-thread-id', T, '--wait-json', JSON.stringify(record)).code, label).toBe(want);
+    }
+  }
+});
