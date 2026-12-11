@@ -11,7 +11,15 @@ axat-vps thread; no new top-level thread or timer is authorized by installation.
    Use native top-level inventory, history, owner queue and pending requests.
    Prefer native events; verify they cover the exact named dependency. Never
    poll running delegates, relaunch authors or keep a model waiting.
-2. Save [structured observations](observations.md). Run
+2. Read back each run record with `voa.js --mode readback` for every idle unsettled
+   owner free of hard human guards, even behind a downstream user-merge,
+   npm-stage or human-review gate. Readback derives its argv from the private
+   binding and the owner thread and run: a local `wait-record.js read`, else the
+   `wait-record.js ssh-argv` plan from the private `0600` `waitReadback` binding.
+   It runs the plan argv with no shell only when its environment matches the
+   owner and pass budget remains. Any failure leaves `waitRecord` null with no retry.
+   Save its nested `waitRecord` field.
+   Save [structured observations](observations.md). Run
    `bun <skill>/scripts/voa.js --mode recovery --input <saved.json>` to inspect
    classification, each pass/fail/unknown/n/a term and evidence. This is a
    stateless preview, not an authority verdict or executable action list.
@@ -31,7 +39,8 @@ axat-vps thread; no new top-level thread or timer is authorized by installation.
    resumes a queue or infers user approval. Completed delivery permits scoped
    cleanup reporting only, even with stale unsettled metadata.
 5. Before any send, re-read all native facts, activation binding and dedupe
-   evidence. Key = exact owner host/threadId/owner-issued conditionId. One
+   evidence. Send only a continuation that `--mode send-check` returns for a
+   later second read saved as `revalidation`. Key = exact owner host/threadId/owner-issued conditionId. One
    continuation maximum; repeated passes, native events, head changes, restart
    or owner revalidation with the same ID never resend. Accepted but unanswered
    and ambiguous delivery remain suppressed. Unknown history or queue means no
@@ -72,18 +81,12 @@ absence proof. Persistent shared service needs separate user authority.
 
 ## Cleanup preview
 
-Use `--mode cleanup` with the same saved input and `cleanup` containing exact
-`owner`, `scope`, `reason` (completed/cancelled/expired/empty/handoff),
-`authorized: true`, `authorityEvidence`, `inventoryKnown: true`, `resources`,
-`messages` and optional `readback: {known, scheduleIds, messageIds, evidence}`.
-For reason `empty`, require `openRegistrationsKnown: true` and
-`openRegistrations: []` from complete native registration inventory; no eligible
-continuation this pass is insufficient.
-Resources have `id`, exact `owner`, `scope`, `kind: "schedule"`, `lifetime:
-"run"` and evidence. Shared services have `lifetime: "shared"` and registration
-IDs; completing one registration preserves the service and all other runs.
-Messages need exact `id`, owner, scope, `source: "schedule"`, matching
-`scheduleId`, `duplicate: true` and evidence. Titles never identify ownership.
+Use `--mode cleanup` with the same saved input and the `cleanup` fields that
+`scripts/voa.js --help` lists. For reason `empty`, require
+`openRegistrationsKnown: true` and `openRegistrations: []` from complete native
+registration inventory; no eligible continuation this pass is insufficient.
+Shared services have `lifetime: "shared"` and registration IDs; completing one
+registration preserves the service and all other runs. Titles never identify ownership.
 
 The preview identifies exact owned IDs, preserving same-title/different-ID
 resources, user messages, shared services and other owners. It never deletes.

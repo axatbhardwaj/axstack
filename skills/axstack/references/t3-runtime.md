@@ -132,7 +132,7 @@ other role acts on it.
 
 ## Waiting turns and diagnosis
 
-Before ending a waiting turn, follow [Waiting-turn and closing records](run-record.md#waiting-turn-and-closing-records).
+Before ending a waiting turn, follow [Waiting-turn and closing records](run-record.md#waiting-turn-and-closing-records) for `## Wait` and its self-check.
 The Driver diagnoses stale reviews, failing checks and relevant upstream fixes
 immediately before ending a waiting turn. Inspect the blocker itself and record
 its cause or a specific unexplained blocker with `diagnosis: none` and an already

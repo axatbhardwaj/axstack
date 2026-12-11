@@ -4,6 +4,10 @@
     "reason": "Gemini models other than plain gemini-4-neon and the retired Google workflow routes are no longer supported workflow choices.",
     "exceptions": [
       {
+        "path": "skills/voa/references/observations.md",
+        "text": "`.gemini/config/skills/axstack`"
+      },
+      {
         "path": "docs/installation.md",
         "text": "`--harness antigravity` defaults to `~/.gemini/GEMINI.md`."
       },

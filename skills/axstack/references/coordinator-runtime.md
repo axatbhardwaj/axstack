@@ -99,6 +99,7 @@ Idle requires `activeRunId:null`, empty `pendingBackgroundTasks`,
 `blockedOnThreadWait:false` and `pendingRequestCount:0`.
 A queued or held send, pending request, live descendant, armed watch, unread
 handback, waiting-turn wake or recorded fallback Writer wake is a wait.
+A Coordinator writes its `## Wait` record only with `envelope.js wait-apply`.
 A Driver is orphaned only when active or blocked, idle, and ended without a wait
 or handback. Any positive or unknown liveness signal blocks orphan classification.
 An orphan becomes a user hold with zero automatic relaunches.

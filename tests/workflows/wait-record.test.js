@@ -820,3 +820,53 @@ test('r5 F4: an IPv4 literal is not a canonical PR host', () => {
     }
   }
 });
+
+// ---- PR-B: wire field names and schema parity with the VOA reader ------------------------------
+// Protocol field names are a wire contract, so they are pinned on the helper's --help schema source.
+test('--help names every waiting-turn and closing wire field', () => {
+  const r = read(['--help']);
+  for (const field of ['schemaVersion', 'recordType', 'runId', 'recordedAt', 'conditionId', 'diagnosis', 'owner',
+    'host', 'environmentId', 'threadId', 'threadLink', 'authority', 'scope', 'evidence', 'nextAction', 'action', 'mode',
+    'wake', 'mechanism', 'id', 'lifetime', 'expiresAt', 'cleanupOwner', 'waitKind', 'pause', 'dependency', 'kind',
+    'lastMeaningfulProgress', 'at', 'nextEligibleCheck', 'outcome', 'cleanup', 'state', 'receipt']) {
+    expect(r.raw, field).toMatch(new RegExp(`\\b${field}\\b`));
+  }
+  expect(r.raw).toMatch(/legacy snoozeUntil is rejected/);
+});
+
+test('wait-record.js and VOA records.js accept and reject the same v2 records', async () => {
+  const { validRecord } = await import('../../skills/voa/scripts/records.js');
+  const corpus = [waiting(), closing(), { ...closing(), cleanup: [{ id: 'sched-1', scope: 'run', state: 'absent', receipt: 'r-1' }] }];
+  for (const base of [waiting(), closing()]) {
+    for (const key of Object.keys(base)) {
+      const { [key]: _, ...without } = base;
+      corpus.push(without);
+      for (const value of [null, 0, '', 'x', [], {}, true, 'd'.repeat(1025), '2026-12-11T10:00:00']) corpus.push({ ...base, [key]: value });
+      if (base[key] && typeof base[key] === 'object' && !Array.isArray(base[key])) {
+        for (const inner of Object.keys(base[key])) {
+          const { [inner]: __, ...rest } = base[key];
+          corpus.push({ ...base, [key]: rest });
+          for (const value of [null, '', 7, 'bad link', '<t3-thread://x>']) corpus.push({ ...base, [key]: { ...base[key], [inner]: value } });
+        }
+      }
+    }
+    corpus.push({ ...base, snoozeUntil: null }, { ...base, owner: { ...OWNER, host: 'elsewhere' } },
+      { ...base, owner: { ...OWNER, threadLink: '<t3-thread://thr-1>' } }, { ...base, schemaVersion: 1 });
+  }
+  for (const [id, scope, kind] of [...REJECT, ...ACCEPT]) {
+    corpus.push(waiting(wakeOf(id, scope, kind)), closing({ wake: wakeOf(id, scope, kind).wake }));
+  }
+  for (const id of ['https://forge..example/o/r/pull/42', 'https://192.0.2.10/o/r/pull/42', 'https://forge.example/o/r/pull/42',
+    'https://github.com/o/r/pull/0', 'https://github.com/o/r/pull/1?x=1', 'https://user@github.com/o/r/pull/1']) {
+    corpus.push(waiting(wakeOf(id, 'PR watch')));
+  }
+  corpus.push(null, [], 'record', 7);
+  let accepted = 0;
+  for (const record of corpus) {
+    const helper = validateWaitRecord(record).length === 0;
+    expect(validRecord(record), JSON.stringify(record)?.slice(0, 160)).toBe(helper);
+    accepted += helper ? 1 : 0;
+  }
+  expect(accepted).toBeGreaterThan(10);
+  expect(corpus.length - accepted).toBeGreaterThan(200);
+});
