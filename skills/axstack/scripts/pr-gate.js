@@ -15,14 +15,44 @@ const fact = (status, evidence) => ({ status, evidence });
 const noMetadata = () => fact('n/a', { reason: 'no --pr-file supplied' });
 const list = value => value.split(',').map(item => item.trim()).filter(Boolean);
 
-function stopPaths(paths, stops) {
+function stopPaths(paths, stops, excludeStops) {
   const patterns = [...new Set([...builtinStops, ...stops])];
-  const matches = [];
+  const matches = [], excluded = [];
   for (const path of paths) {
     const matched = patterns.filter(pattern => matchGlob(pattern, path));
-    if (matched.length) matches.push({ path, patterns: matched });
+    if (!matched.length) continue;
+    const exemptions = excludeStops.filter(pattern => matchGlob(pattern, path));
+    if (exemptions.length && path !== '.axstack/stops.json' && !matched.some(pattern => stops.includes(pattern))) {
+      excluded.push({ path, patterns: exemptions });
+    } else matches.push({ path, patterns: matched });
   }
-  return fact(matches.length ? 'fail' : 'pass', { pathsChecked: paths.length, matches });
+  return fact(matches.length ? 'fail' : 'pass', { pathsChecked: paths.length, matches, excluded });
+}
+
+function prBody({ body }) {
+  if (body === undefined) return fact('n/a', { reason: 'body omitted' });
+  if (typeof body !== 'string') return fact('unknown', { reason: 'invalid PR body' });
+  const lines = body.split('\n').length;
+  return fact(lines > 80 ? 'fail' : 'pass', { lines, maxLines: 80 });
+}
+
+function reviewers({ requestedReviewers, requestedTeams }) {
+  if (requestedReviewers === undefined && requestedTeams === undefined) return fact('n/a', { reason: 'review requests omitted' });
+  const count = value => value === undefined ? 0 : Array.isArray(value) ? value.length : null;
+  const people = count(requestedReviewers), teams = count(requestedTeams);
+  const evidence = { requestedReviewers: people, requestedTeams: teams };
+  if (people > 1 || teams > 0) return fact('fail', evidence);
+  return fact(people === null || teams === null ? 'unknown' : 'pass', evidence);
+}
+
+function mergeQueue({ mergeQueueEnabled, autoMergeEnabled, mergeQueueEntry }) {
+  if (mergeQueueEnabled === undefined) return fact('n/a', { reason: 'mergeQueueEnabled omitted' });
+  if (typeof mergeQueueEnabled !== 'boolean') return fact('unknown', { reason: 'invalid mergeQueueEnabled' });
+  const deadlocked = mergeQueueEnabled && autoMergeEnabled === true && !mergeQueueEntry;
+  return fact(deadlocked ? 'fail' : 'pass', {
+    mergeQueueEnabled, mergeMethod: 'merge', deadlocked,
+    forbiddenFlags: mergeQueueEnabled ? ['--delete-branch', '-d', '--match-head-commit'] : [],
+  });
 }
 
 function scopeLock(paths, body) {
@@ -85,20 +115,83 @@ export function parseMarkers(body) {
   return { reviews, authorLabs };
 }
 
+function reviewLogin(entry) {
+  const login = entry.author?.login ?? entry.author ?? entry.user?.login;
+  return typeof login === 'string' ? login.toLowerCase() : '';
+}
+
+function isBotReview(entry) {
+  if (!entry || entry.isBot === false) return false;
+  const types = [entry.authorType, entry.author?.__typename, entry.author?.type, entry.user?.type];
+  if (types.some(type => typeof type === 'string' && type && type !== 'Bot')) return false;
+  return entry.isBot === true || types.includes('Bot') || /\[bot\]$/i.test(reviewLogin(entry));
+}
+
+function latestBotReview(entries, author) {
+  // Include the request itself so only a strictly later review can supersede it.
+  const reviews = entries.filter(next => isBotReview(next) && reviewLogin(next) === author);
+  const submitted = entry => entry.submittedAt ?? entry.submitted_at;
+  if (reviews.every(entry => submitted(entry) == null)) return reviews.at(-1);
+  let latest, latestTime = -Infinity;
+  for (const review of reviews) {
+    const time = Date.parse(submitted(review));
+    if (!Number.isFinite(time)) return;
+    if (time === latestTime) latest = undefined;
+    if (time > latestTime) {
+      latest = review;
+      latestTime = time;
+    }
+  }
+  return latest;
+}
+
+function cleanReview(entry) {
+  if (!['COMMENTED', 'APPROVED'].includes(entry?.state)) return false;
+  const counts = [entry.findings, entry.blockers].filter(value => value !== undefined);
+  return counts.length > 0 && counts.every(value => value === 0 || (Array.isArray(value) && !value.length));
+}
+
+function changeRequests(entries, atHead) {
+  const humanChangesRequested = [], botChangesRequestedCurrent = [], botChangesRequestedStale = [];
+  const commitOf = entry => entry.commit?.oid ?? entry.commit_id;
+  for (const entry of entries) {
+    if (entry?.state !== 'CHANGES_REQUESTED') continue;
+    const author = reviewLogin(entry);
+    const commit = commitOf(entry);
+    const request = { id: entry.id, author, commit };
+    if (!isBotReview(entry)) {
+      humanChangesRequested.push(request);
+      continue;
+    }
+    const old = typeof commit === 'string' && /^[a-f\d]{7,64}$/i.test(commit) && !atHead(commit);
+    const latest = old && author && latestBotReview(entries, author);
+    const superseded = cleanReview(latest) && atHead(commitOf(latest));
+    (superseded ? botChangesRequestedStale : botChangesRequestedCurrent).push(request);
+  }
+  const staleBotDismissable = botChangesRequestedStale.length > 0;
+  return { humanChangesRequested, botChangesRequestedCurrent, botChangesRequestedStale,
+    staleBotDismissable, dismissRequiresComment: staleBotDismissable };
+}
+
 function crossLabReview(pr, head, maxRounds) {
   if (pr.reviewsTruncated === true || pr.commentsTruncated === true || pr.truncated === true) {
     return fact('unknown', { reason: 'incomplete review or comment list' });
   }
   const { unresolvedThreads } = pr;
+  const atHead = sha => typeof sha === 'string' && sha.length >= 7 && head.startsWith(sha.toLowerCase());
+  const savedReviews = pr.reviews === undefined ? [] : pr.reviews;
+  if (!Array.isArray(savedReviews)) return fact('unknown', { reason: 'invalid review list' });
+  const requests = changeRequests(savedReviews, atHead);
+  const requestEvidence = { head, maxRounds, unresolvedThreads, ...requests };
+  if (savedReviews.some(entry => entry?.state === 'CHANGES_REQUESTED')) return fact('fail', requestEvidence);
   if (!Number.isSafeInteger(unresolvedThreads) || unresolvedThreads < 0) return fact('unknown', { reason: 'invalid unresolvedThreads' });
-  if (unresolvedThreads > 0) return fact('fail', { unresolvedThreads });
+  if (unresolvedThreads > 0) return fact('fail', requestEvidence);
   const authorLabs = pr.authorLabs ?? [];
   if (!Array.isArray(authorLabs) || !authorLabs.every(lab => typeof lab === 'string' && lab.trim())) {
     return fact('unknown', { reason: 'invalid authorLabs' });
   }
   const labs = new Set(authorLabs.map(lab => lab.trim().toLowerCase()));
-  const reviews = [], blocking = [];
-  const atHead = sha => typeof sha === 'string' && sha.length >= 7 && head.startsWith(sha.toLowerCase());
+  const reviews = [];
   for (const lab of parseMarkers(typeof pr.body === 'string' ? pr.body : '').authorLabs) labs.add(lab);
   for (const field of ['comments', 'reviews']) {
     const entries = pr[field];
@@ -109,21 +202,13 @@ function crossLabReview(pr, head, maxRounds) {
       const markers = parseMarkers(typeof body === 'string' ? body : '');
       for (const lab of markers.authorLabs) labs.add(lab);
       const state = field === 'reviews' ? entry?.state : undefined;
-      if (state === 'CHANGES_REQUESTED') {
-        const commit = entry.commit?.oid ?? entry.commit_id;
-        const targets = markers.reviews.map(review => review.sha);
-        if (commit) targets.push(commit);
-        if (!targets.length || targets.some(atHead)) blocking.push({ state, targets });
-        continue;
-      }
       if (state !== undefined && !['APPROVED', 'COMMENTED'].includes(state)) continue;
       if (typeof body !== 'string') return fact('unknown', { reason: 'missing comment or review body' });
       reviews.push(...markers.reviews);
     }
   }
-  const evidence = { head, maxRounds, authorLabs: [...labs], reviews, unresolvedThreads };
+  const evidence = { ...requestEvidence, authorLabs: [...labs], reviews };
   if (!labs.size) return fact('unknown', { ...evidence, reason: 'missing author labs' });
-  if (blocking.length) return fact('fail', { ...evidence, blocking });
   if (!reviews.length) return fact('unknown', evidence);
   const current = reviews.filter(({ sha }) => atHead(sha));
   if (!current.length) return fact('fail', { ...evidence, reason: 'no review at head' });
@@ -132,13 +217,18 @@ function crossLabReview(pr, head, maxRounds) {
 }
 
 /** Evaluate one resolved Git comparison and its optional saved PR metadata. */
-export function evaluatePrGate({ paths, head, pr = null, stops = [], security = false, comparisonError = '' }) {
+export function evaluatePrGate({ paths, head, pr = null, stops = [], excludeStops = [], security = false,
+  comparisonError = '', hygiene = null }) {
   const unknownPaths = comparisonError ? fact('unknown', { reason: comparisonError }) : null;
-  const stopped = unknownPaths ?? stopPaths(paths, stops);
+  const stopped = unknownPaths ?? stopPaths(paths, stops, excludeStops);
   const maxRounds = security || stopped.status === 'fail' ? 3 : 2;
   const unknownRoundBudget = security ? null : unknownPaths;
   const terms = {
     'stop-paths': stopped,
+    'commit-hygiene': unknownPaths ?? hygiene ?? fact('unknown', { reason: 'missing commit history' }),
+    'pr-body': pr ? prBody(pr) : noMetadata(),
+    reviewers: pr ? reviewers(pr) : noMetadata(),
+    'merge-queue': pr ? mergeQueue(pr) : noMetadata(),
     'scope-lock': pr ? (unknownPaths ?? scopeLock(paths, pr.body)) : noMetadata(),
     'head-match': pr ? headMatch(head, pr.headRefOid) : noMetadata(),
     checks: pr ? checkRuns(pr) : noMetadata(),
@@ -150,11 +240,17 @@ export function evaluatePrGate({ paths, head, pr = null, stops = [], security = 
 }
 
 const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> --base <ref> --head <ref>
-       [--pr-file <json>] [--stops <file>] [--security] [--json]
+       [--pr-file <json>] [--stops <file>] [--security] [--allow-large] [--json]
 --repo, --base, --head  Compare the merge-base to the resolved head in this checkout.
---pr-file  Read saved PR metadata for scope, head, checks and cross-lab review.
---stops    Add globs from {"stops":[...]} (default: .axstack/stops.json in the resolved base commit if present).
+--pr-file  Read saved scope, head, checks, reviews, body, reviewer requests and merge queue metadata.
+           Review order uses submittedAt or submitted_at, or oldest-first input without timestamps.
+           Supply commit.oid or commit_id and explicit findings/blockers counts or lists
+           to identify clean bot follow-ups. All open change requests still block.
+--stops    Read {"stops":[...],"excludeStops":[...]} (default: .axstack/stops.json in the resolved base commit).
+           Optional exclusions apply only to built-ins, never explicit stops or .axstack/stops.json.
 --security Allow review round 3, as for a changed stop path.
+--allow-large  Disclose but waive the 40 non-merge commit and 3000 non-lockfile line limits.
+           Single-file and Conventional Commit checks still apply to every non-merge commit.
 --json     Emit compact JSON (default: indented JSON).
 --help     Show this help.
 
@@ -170,7 +266,7 @@ function options([command, ...argv]) {
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i];
     if (Object.hasOwn(args, key)) throw Error(`duplicate argument: ${key}`);
-    if (key === '--json' || key === '--security') args[key] = true;
+    if (key === '--json' || key === '--security' || key === '--allow-large') args[key] = true;
     else if (['--repo', '--base', '--head', '--pr-file', '--stops'].includes(key)) {
       const value = argv[++i];
       if (!value || value.startsWith('-')) throw Error(`missing value for ${key}`);
@@ -193,22 +289,81 @@ function git(repo, ...args) {
   return new TextDecoder('utf-8', { fatal: true }).decode(result.stdout);
 }
 
-function changedPaths(repo, mergeBase, head) {
-  const records = git(repo, 'diff', '--numstat', '-z', '-M', '--no-relative', '--no-ext-diff',
-    '--no-textconv', '--ignore-submodules=none', mergeBase, head, '--').split('\0');
+const statFlags = ['--numstat', '-z', '-M', '--no-relative', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none'];
+const lockfiles = ['bun.lock', 'bun.lockb', 'package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock'];
+const lockfile = path => lockfiles.includes(path.split('/').at(-1));
+const conventional = /^(feat|fix|chore|docs|test|refactor|perf|ci|build|style|revert)(\([^)]+\))?!?: .+/;
+
+// Git log prefixes each group of numstat rows with a NUL-delimited SHA and message.
+function* stats(output, history = false) {
+  const records = output.split('\0');
   if (records.pop() !== '') throw Error('incomplete Git numstat output');
-  const paths = new Set();
-  for (let i = 0; i < records.length; i++) {
-    const row = records[i];
-    const path = row.slice(row.indexOf('\t', row.indexOf('\t') + 1) + 1);
-    if (path) paths.add(path);
-    else {
-      // A rename has an empty pathname followed by its two NUL-delimited endpoints.
-      paths.add(records[++i]);
-      paths.add(records[++i]);
+  let i = 0;
+  while (i < records.length) {
+    const row = records[i++];
+    const counts = /^\n?(\d+|-)\t(\d+|-)\t/.exec(row);
+    if (!counts) {
+      if (!history || !/^[a-f\d]{40,64}$/.test(row) || i === records.length) throw Error('invalid Git numstat output');
+      yield { sha: row, message: records[i++] };
+      continue;
+    }
+    // A rename counts as one file but both endpoints need policy checks.
+    const path = row.slice(counts[0].length);
+    const paths = path ? [path] : [records[i++], records[i++]];
+    if (!paths.every(Boolean)) throw Error('incomplete Git rename');
+    const lines = counts[1] === '-' ? 0 : Number(counts[1]) + Number(counts[2]);
+    yield { paths, lines };
+  }
+}
+
+function messageProblems(message) {
+  const [subject, ...body] = message.split(/\r?\n/);
+  const problems = [];
+  if (!conventional.test(subject)) problems.push('non-conventional subject');
+  if ([...subject].length > 72) problems.push('subject exceeds 72 characters');
+  for (const [i, line] of body.entries()) {
+    if ([...line].length > 72 && !/https?:\/\/\S+/i.test(line)) problems.push(`line ${i + 2} exceeds 72 characters`);
+  }
+  return problems;
+}
+
+function commitHygiene(repo, range, changedLines, allowLarge) {
+  const history = git(repo, 'log', '--no-merges', '--no-show-signature', '--no-notes', '--format=%H%x00%B',
+    ...statFlags, range, '--');
+  const commits = [], invalidMessages = [], multiFileCommits = [], largeCommits = [];
+  for (const record of stats(history, true)) {
+    if (record.sha) {
+      const problems = messageProblems(record.message);
+      if (problems.length) invalidMessages.push({ sha: record.sha, problems });
+      commits.push({ sha: record.sha, fileCount: 0, lines: 0 });
+    } else {
+      const commit = commits.at(-1);
+      commit.fileCount++;
+      commit.lines += record.lines;
     }
   }
-  return [...paths].sort();
+  for (const { sha, fileCount, lines } of commits) {
+    if (fileCount > 1) multiFileCommits.push({ sha, fileCount });
+    if (lines > 200) largeCommits.push({ sha, changedLines: lines });
+  }
+  const commitCount = commits.length;
+  const oversized = commitCount > 40 || changedLines > 3000;
+  const failed = invalidMessages.length || multiFileCommits.length || (oversized && !allowLarge);
+  return fact(failed ? 'fail' : 'pass', {
+    commitCount, changedLines, invalidMessages, multiFileCommits, largeCommits, allowLarge,
+    ...(oversized && { reason: 'architectural-step-back', maxCommits: 40, maxChangedLines: 3000 }),
+  });
+}
+
+function compareHistory(repo, mergeBase, head, allowLarge) {
+  const paths = new Set();
+  let changedLines = 0;
+  for (const file of stats(git(repo, 'diff', ...statFlags, mergeBase, head, '--'))) {
+    for (const path of file.paths) paths.add(path);
+    if (!file.paths.every(lockfile)) changedLines += file.lines;
+  }
+  const hygiene = commitHygiene(repo, `${mergeBase}..${head}`, changedLines, allowLarge);
+  return { paths: [...paths].sort(), hygiene };
 }
 
 function parseObject(bytes, file) {
@@ -240,13 +395,15 @@ function main(argv) {
   const merge = runGit(repo, 'merge-base', base, head);
   const mergeBase = merge.exitCode === 0 && !merge.signalCode ? merge.stdout.toString().trim() : null;
   const comparisonError = mergeBase ? '' : merge.stderr.toString().trim() || 'no common ancestor';
-  const paths = mergeBase ? changedPaths(repo, mergeBase, head) : [];
-  const { stops } = args['--stops'] ? readObject(args['--stops']) : baseStops(repo, base);
-  if (!Array.isArray(stops) || !stops.every(pattern => typeof pattern === 'string' && pattern.trim())) {
-    throw Error('stops must be an array of non-empty glob strings');
+  const comparison = mergeBase ? compareHistory(repo, mergeBase, head, !!args['--allow-large']) : { paths: [] };
+  const { stops, excludeStops = [] } = args['--stops'] ? readObject(args['--stops']) : baseStops(repo, base);
+  for (const [name, patterns] of Object.entries({ stops, excludeStops })) {
+    if (!Array.isArray(patterns) || !patterns.every(pattern => typeof pattern === 'string' && pattern.trim())) {
+      throw Error(`${name} must be an array of non-empty glob strings`);
+    }
   }
   const pr = args['--pr-file'] ? readObject(args['--pr-file']) : null;
-  const facts = evaluatePrGate({ paths, head, stops, pr, comparisonError, security: args['--security'] });
+  const facts = evaluatePrGate({ ...comparison, head, stops, excludeStops, pr, comparisonError, security: args['--security'] });
   console.log(JSON.stringify({ base, head, mergeBase, ...facts }, null, args['--json'] ? 0 : 2));
   return facts.summary.fail || facts.summary.unknown ? 2 : 0;
 }

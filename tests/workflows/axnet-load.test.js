@@ -467,7 +467,7 @@ test('io defaults to a 60% ceiling that scales pressure, reserves 40% RAM, and d
   const overDisk = rankHosts({
     manifest,
     pool: ['io'],
-    samples: { io: { ...sample([0, 0, 0], 10, 40, 60), diskIops: 1201, ioPsi: [0, 0, 0] } },
+    samples: { io: { ...sample([0, 0, 0], 10, 40, 60), diskIops: 1201, ioPsi: [5, 5, 5] } },
     ...limits,
   });
   expect(overDisk.recommendation).toBeNull();
@@ -647,7 +647,7 @@ test('axat-vps 75% ceiling scales RAM reserve, disk IOPS and IO PSI cutoffs', ()
   const overDisk = rankHosts({
     manifest,
     pool: ['axat-vps'],
-    samples: { 'axat-vps': { ...sample([0, 0, 0], 12, 24, 32), diskIops: 1501, ioPsi: [0, 0, 0] } },
+    samples: { 'axat-vps': { ...sample([0, 0, 0], 12, 24, 32), diskIops: 1501, ioPsi: [5, 5, 5] } },
     ...limits,
   });
   expect(overDisk.recommendation).toBeNull();
@@ -692,5 +692,29 @@ test('CLI --priority overrides default priority order and rejects invalid values
     const res = run(dir, ['--priority', bad]);
     expect(res.code).toBe(1);
     expect(res.err).toMatch(/--priority/);
+  }
+});
+
+test.each([
+  [1224, [0, 0, 0], true],
+  [3599, [9.99, 0, 0], true],
+  [1224, [10, 0, 0], false],
+  [1224, null, false],
+  [3600, [0, 0, 0], false],
+])('io at %i IOPS with PSI %p distinguishes spikes from disk pressure', (diskIops, ioPsi, headroom) => {
+  const result = rankHosts({
+    manifest, pool: ['io'], ...limits,
+    samples: { io: { ...sample([0, 0, 0], 28, 48, 60), diskIops, ioPsi } },
+  });
+  const row = result.hosts[0];
+  expect(row.headroom).toBe(headroom);
+  if (headroom) {
+    expect(result.recommendation.host).toBe('io');
+    expect(row.problems).toEqual([]);
+    expect(result.warnings.join(' ')).toMatch(/io.*IOPS.*PSI/);
+    expect(formatTable(result)).toContain(result.warnings[0]);
+  } else {
+    expect(result.recommendation).toBeNull();
+    expect(row.reason).toContain(`disk ${diskIops} IOPS > 1200`);
   }
 });
