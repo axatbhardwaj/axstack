@@ -1,33 +1,58 @@
 import { expect, test } from 'bun:test';
 import * as fs from 'node:fs';
-import { fixture, now } from './default-routing-fixtures.js';
+import { agy, catalogs, hub, liveIo, NOW, settings } from './quota-fixtures.js';
 const script = `${import.meta.dir}/../../skills/axstack/scripts/sync-default.js`;
 
-test('real CLI resolves relative settings, dry-run writes nothing, apply preserves overrides', () => {
+function withDir(run) {
   const dir = fs.mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/default-cli-`);
-  try {
-    const f = fixture();
-    fs.mkdirSync(`${dir}/userdata`); fs.mkdirSync(`${dir}/caches`);
-    for (const c of f.catalogs) fs.writeFileSync(`${dir}/caches/${c.instanceId}.json`, JSON.stringify(c));
-    fs.writeFileSync(`${dir}/usage.json`, JSON.stringify(f.usage));
-    const before = JSON.stringify(f.settings);
-    fs.writeFileSync(`${dir}/userdata/settings.json`, before, { mode: 0o600 });
-    const args = [process.execPath, script, '--settings', 'settings.json', '--usage-file', '../usage.json', '--now', new Date(now).toISOString()];
-    const invoke = (...extra) => Bun.spawnSync([...args, ...extra], { cwd: `${dir}/userdata`, stdout: 'pipe', stderr: 'pipe' });
-    const dry = invoke();
-    expect(dry.exitCode).toBe(0);
-    expect(JSON.parse(dry.stdout.toString()).action).toBe('update');
-    expect(fs.readFileSync(`${dir}/userdata/settings.json`, 'utf8')).toBe(before);
-    expect(fs.readdirSync(`${dir}/userdata`)).toEqual(['settings.json']);
-    const apply = invoke('--apply');
-    expect(apply.exitCode).toBe(0);
-    const after = JSON.parse(fs.readFileSync(`${dir}/userdata/settings.json`, 'utf8'));
-    expect(after.defaultModelSelection.model).toBe('gpt-6.2-astra');
-    expect(after.projectSettingsOverrides).toEqual(f.settings.projectSettingsOverrides);
-    expect(after.textGenerationModelSelection).toEqual(f.settings.textGenerationModelSelection);
-    expect(apply.stdout.toString()).not.toContain('fixture-secret');
-    const repeated = invoke('--apply');
-    expect(JSON.parse(repeated.stdout.toString()).action).toBe('unchanged');
-    expect(fs.readdirSync(`${dir}/userdata`)).toEqual(['settings.json']);
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  try { return run(dir); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+test('--help keeps the timer-compatible flags and discloses writes', () => {
+  const r = Bun.spawnSync([process.execPath, script, '--help'], { stdout: 'pipe' });
+  expect(r.exitCode).toBe(0);
+  for (const flag of ['--settings', '--dry-run', '--apply', '--usage-file', '--catalog-dir', '--cache-file', '--now',
+    'defaultModelSelection']) expect(r.stdout.toString()).toContain(flag);
+  expect(Bun.spawnSync([process.execPath, script, '--role', 'axstack-owner'], { stderr: 'pipe' }).exitCode).toBe(1);
 });
+
+test('real CLI: relative settings, dry-run writes nothing, apply preserves overrides and repeats unchanged', () => withDir((dir) => {
+  const s = settings();
+  fs.mkdirSync(`${dir}/userdata`); fs.mkdirSync(`${dir}/caches`);
+  for (const c of catalogs()) fs.writeFileSync(`${dir}/caches/${c.instanceId}.json`, JSON.stringify(c));
+  // Neon 60% used at mid-week sits 10 behind pace while Codex is 32 ahead: the owner moves to Astra.
+  fs.writeFileSync(`${dir}/usage.json`, JSON.stringify([hub(liveIo()), agy({ neonWeekly: 0.4 })]));
+  const before = JSON.stringify(s);
+  fs.writeFileSync(`${dir}/userdata/settings.json`, before, { mode: 0o600 });
+  const invoke = (...extra) => Bun.spawnSync([process.execPath, script, '--settings', 'settings.json', '--usage-file',
+    '../usage.json', '--cache-file', `${dir}/quota.json`, '--now', new Date(NOW).toISOString(), ...extra],
+  { cwd: `${dir}/userdata`, stdout: 'pipe', stderr: 'pipe', env: { PATH: process.env.PATH, HOME: dir } });
+  const dry = invoke();
+  expect(dry.exitCode).toBe(0);
+  expect(JSON.parse(dry.stdout.toString())).toMatchObject({ action: 'update', mode: 'dry-run' });
+  expect(fs.readFileSync(`${dir}/userdata/settings.json`, 'utf8')).toBe(before);
+  const apply = invoke('--apply');
+  expect(apply.exitCode).toBe(0);
+  expect(JSON.parse(apply.stdout.toString()).action).toBe('updated');
+  const after = JSON.parse(fs.readFileSync(`${dir}/userdata/settings.json`, 'utf8'));
+  expect(after.defaultModelSelection).toEqual({ instanceId: 'codex', model: 'gpt-6.3-astra',
+    options: [{ id: 'reasoningEffort', value: 'high' }] });
+  expect(after.projectSettingsOverrides).toEqual(s.projectSettingsOverrides);
+  expect(after.unrelated).toEqual(s.unrelated);
+  expect(apply.stdout.toString()).not.toContain('fixture-secret');
+  expect(apply.stdout.toString()).not.toContain('@example.test');
+  expect(JSON.parse(invoke('--apply').stdout.toString()).action).toBe('unchanged');
+  expect(fs.readdirSync(`${dir}/userdata`)).toEqual(['settings.json']);
+}));
+
+test('apply with every pool unknown exits 2 and leaves settings byte-identical', () => withDir((dir) => {
+  const s = settings();
+  s.usageLimitSources = { hub: { enabled: true, kind: 'cliproxy', managementKey: 'k', url: 'http://127.0.0.1:9' } };
+  const path = `${dir}/settings.json`;
+  fs.writeFileSync(path, JSON.stringify(s), { mode: 0o600 });
+  const r = Bun.spawnSync([process.execPath, script, '--settings', path, '--cache-file', `${dir}/q.json`, '--apply'],
+    { stdout: 'pipe', stderr: 'pipe', env: { PATH: process.env.PATH, HOME: dir } });
+  expect(r.exitCode).toBe(2);
+  expect(JSON.parse(r.stdout.toString())).toMatchObject({ action: 'held', reason: expect.stringMatching(/all pools unknown/) });
+  expect(fs.readFileSync(path, 'utf8')).toBe(JSON.stringify(s));
+}));

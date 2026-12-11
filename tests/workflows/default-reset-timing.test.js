@@ -1,52 +1,54 @@
 import { expect, test } from 'bun:test';
-import { decide } from '../../skills/axstack/scripts/default-policy.js';
 import { readHub } from '../../skills/axstack/scripts/hub-usage.js';
+import { pacePool } from '../../skills/axstack/scripts/quota-pace.js';
+import { gather } from '../../skills/axstack/scripts/quota-sources.js';
 import { fixture, now } from './default-routing-fixtures.js';
 
+const pool = (f, i, lab) => pacePool(lab, [f.usage[0].accounts[i]], { now });
+
 for (const account of [0, 1]) for (const window of [0, 1]) for (const reset of [null, undefined]) {
-  test(`known usage with unknown reset: account ${account}, window ${window}, ${reset}`, () => {
-    const f = fixture(); const w = f.usage[0].accounts[account].usageLimits.windows[window];
-    w.usedPercent = 40; w.resetsAt = reset;
+  test(`known usage with unknown reset is untimed, not unused: account ${account}, window ${window}, ${reset}`, () => {
+    const f = fixture(); const ws = f.usage[0].accounts[account].usageLimits.windows;
+    ws.forEach((w) => { w.usedPercent = 40; });
+    ws[window].resetsAt = reset;
     const before = JSON.stringify(f.usage);
-    const r = decide(f.settings, f.usage, f.catalogs, f.now);
-    expect(r.action).not.toBe('held');
-    const pool = r.pools[account ? 'codex' : 'claudeAgent'];
-    expect(pool[window ? 'weeklyRemaining' : 'sessionRemaining']).toBe(60);
-    expect(pool.untimedWindows).toBe(1);
-    expect(pool.score).toBe(-40);
+    const p = pool(f, account, account ? 'openai' : 'claude');
+    expect(p.state).not.toBe('unknown');
+    expect(p.remaining).toBeCloseTo(60);
+    // Untimed allowance (100 - 40) - 50 equals the mid-window pace of the timed window here.
+    expect(p.headroom).toBeCloseTo(10);
     expect(JSON.stringify(f.usage)).toBe(before);
   });
 }
 
-for (const used of [70, 70.01, 100]) test(`unknown reset preserves Codex usage/reserve at ${used}% used`, () => {
+test('unknown reset at 100% used still exhausts the account', () => {
   const f = fixture();
-  f.usage[0].accounts[0].usageLimits.windows.forEach((w) => { w.usedPercent = 100; });
-  f.usage[0].accounts[1].usageLimits.windows.forEach((w) => { w.usedPercent = used; w.resetsAt = null; });
-  const r = decide(f.settings, f.usage, f.catalogs, f.now);
-  if (used === 100) expect(r.action).toBe('held');
-  else expect(r.selection.model).toBe(used === 70 ? 'gpt-6.2-astra' : 'gpt-6.2-sol');
+  f.usage[0].accounts[1].usageLimits.windows.forEach((w) => { w.usedPercent = 100; w.resetsAt = null; });
+  expect(pool(f, 1, 'openai').state).toBe('exhausted');
 });
 
 for (const reset of [null, undefined]) for (const used of [0, 40, 100]) test(`unknown scoped Opus reset ${reset} keeps ${used}% usage`, () => {
   const f = fixture();
   f.usage[0].accounts[0].usageLimits.windows.push({ id: 'seven_day_opus', kind: 'weekly', label: 'Weekly · Opus',
     usedPercent: used, resetsAt: reset, windowDurationMins: 10080 });
-  const r = decide(f.settings, f.usage, f.catalogs, f.now);
-  expect(r.action).not.toBe('held');
-  expect(r.pools.claudeAgent.eligibleAccounts).toBe(used === 100 ? 0 : 1);
+  expect(pool(f, 0, 'claude').viableAccounts).toBe(used === 100 ? 0 : 1);
 });
 
 for (const bad of [false, 0, '', 'bad-date', new Date(now).toISOString(), new Date(now + 18000001).toISOString()]) {
-  test(`non-null malformed or expired reset still holds: ${bad}`, () => {
+  test(`malformed or expired reset counts usage as untimed: ${bad}`, () => {
     const f = fixture(); f.usage[0].accounts[0].usageLimits.windows[0].resetsAt = bad;
-    expect(decide(f.settings, f.usage, f.catalogs, f.now).action).toBe('held');
+    const p = pool(f, 0, 'claude');
+    expect(p.state).not.toBe('unknown');
+    expect(p.remaining).toBeCloseTo(30);
   });
 }
 
-test('unknown reset does not bypass stale telemetry', () => {
+test('telemetry older than six hours is unknown even with unknown resets', async () => {
   const f = fixture(); const u = f.usage[0].accounts[0].usageLimits;
-  u.windows.forEach((w) => { w.resetsAt = null; }); u.checkedAt = new Date(now - 300001).toISOString();
-  expect(decide(f.settings, f.usage, f.catalogs, f.now).action).toBe('held');
+  u.windows.forEach((w) => { w.resetsAt = null; }); u.checkedAt = new Date(now - 6 * 3600000 - 1).toISOString();
+  const g = await gather({ usage: f.usage, now });
+  expect(g.pools.claude.state).toBe('unknown');
+  expect(g.pools.openai.state).not.toBe('unknown');
 });
 
 test('hub rejects a malformed non-null Codex reset instead of silently dropping it', async () => {
