@@ -53,8 +53,9 @@ ssh-argv (plan) reads waitReadback[--host] from the --binding JSON file (regular
   common   schemaVersion:2, recordType "waiting-turn"|"closing", runId (native activeRunId), recordedAt (zoned ISO),
            owner {host, environmentId, threadId, threadLink}, conditionId, diagnosis, authority {scope, evidence},
            nextAction {action, mode, evidence}, wake {mechanism native-event|named-external-check|user-reply|none,
-           id string|null, scope; a native PR watch, named by scope or a PR-like id, uses the canonical
-           https://<host>/<owner>/<repo>/pull/<n> URL}, lifetime {scope, expiresAt zoned ISO}, cleanupOwner {host, environmentId,
+           id string|null, scope; a native-event id whose scope names a PR watch, or that is an http(s) URL
+           or pr-N/pull#N, must be exactly https://<host.tld>/<owner>/<repo>/pull/<n> with no port, user,
+           query, fragment or trailing slash}, lifetime {scope, expiresAt zoned ISO}, cleanupOwner {host, environmentId,
            threadId, threadLink}
   waiting-turn  waitKind active-worker|own-pr-ci-review|external-dependency|human-approval|explicit-pause|
            failed-interrupted|completed-cleanup|unknown, pause boolean (owner pause intent),
@@ -99,17 +100,22 @@ const WAIT_KINDS = ['active-worker', 'own-pr-ci-review', 'external-dependency', 
 const MECHANISMS = ['native-event', 'named-external-check', 'user-reply', 'none'];
 const OUTCOMES = ['resolved', 'completed', 'cancelled', 'accepted-handoff'];
 const CLEANUP_STATES = ['absent', 'stopped', 'preserved-shared', 'unknown'];
-const PR_URL = /^https:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/pull\/\d+$/;
 const PR_SCOPE = /\b(?:pr|pull[- ]?request)(?:\s+#?\d+)?\s+watch\b|\bpr[-_ ]?watch\b|\bwatch_pull_request\b/i;
-const OTHER_SCOPE = /\b(?:sched(?:ule|uled)?|cron|timer|child|worker|subagent|task)\b/i;
-const PR_LIKE_ID = /^(?:pr|pull)[-#]\d+$|^https?:\/\/.*\/pull\//i;
-// A native wake that names a PR watch, by its scope or its id, must carry the canonical PR URL;
-// schedule, task and child ids stay opaque pointers.
+// The exact https://<host>/<owner>/<repo>/pull/<n> form that URL parsing leaves unchanged.
+function canonicalPrUrl(id) {
+  let u;
+  try { u = new URL(id); } catch { return false; }
+  return u.protocol === 'https:' && u.href === id && !u.username && !u.password && !u.port
+    && !u.search && !u.hash && u.hostname.includes('.')
+    && /^\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/pull\/[1-9]\d*$/.test(u.pathname);
+}
+// A native wake whose scope names a PR watch, or whose id is a URL or PR shorthand, must be the canonical
+// PR URL. Scope words only ever add this requirement; other ids (schedule, task, child) stay opaque pointers.
 function validWake(w) {
   if (!isObj(w) || !MECHANISMS.includes(w.mechanism) || !text(w.scope) || !(w.id === null || pointer(w.id))) return false;
   const prWatch = w.mechanism === 'native-event' && typeof w.id === 'string'
-    && (PR_SCOPE.test(w.scope) && !OTHER_SCOPE.test(w.scope) || PR_LIKE_ID.test(w.id));
-  return !prWatch || PR_URL.test(w.id);
+    && (PR_SCOPE.test(w.scope) || /^https?:\/\//i.test(w.id) || /^(?:pr|pull)[-#]\d+$/i.test(w.id));
+  return !prWatch || canonicalPrUrl(w.id);
 }
 const longString = (v) => (typeof v === 'string' ? v.length > 1024 : Array.isArray(v) || isObj(v) ? Object.values(v).some(longString) : false);
 
@@ -142,13 +148,14 @@ export function validateWaitRecord(r) {
 }
 
 // ---- WR-3: Markdown structure --------------------------------------------------------------
-// One pass shared by headers, headings, section bounds and JSON blocks. A line starting with "<!--"
-// opens an HTML comment block (CommonMark type 2) that swallows whole lines through the one holding
-// "-->"; inline comments are stripped from ordinary lines, which never open a fence. A fence closes only
-// on its own marker character with at least the opening length. Returns visible lines
-// {line, raw, index, hasComment} and top-level fences {index, info, body}.
+// One pass over raw lines, never rewriting them, in this order: an open fence hides lines until a
+// closer with its marker character and at least its length; an open HTML comment block hides lines
+// through the one holding "-->"; a fence opener (even with comment markers in its info string) opens a
+// fence; a line starting with "<!--" opens a comment block; anything else is visible. Visible lines
+// carry hasComment (any comment marker) and html (a line-start HTML block this parser does not model).
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-function parseMarkdown(markdown) {
+const HTML_START = /^ {0,3}<(?:[A-Za-z][A-Za-z0-9-]*(?:[\s/>]|$)|\/[A-Za-z]|[?!])/;
+export function parseMarkdown(markdown) {
   const lines = markdown.split('\n');
   const visible = [];
   const fences = [];
@@ -164,37 +171,25 @@ function parseMarkdown(markdown) {
       return;
     }
     if (comment) { comment = !line.includes('-->'); return; }
-    if (/^ {0,3}<!--/.test(line)) { comment = !line.slice(line.indexOf('<!--') + 4).includes('-->'); return; }
-    const hasComment = line.includes('<!--') || line.includes('-->');
-    let text = '';
-    for (let at = 0; at < line.length;) {
-      const next = line.indexOf(comment ? '-->' : '<!--', at);
-      if (next < 0) { if (!comment) text += line.slice(at); break; }
-      if (!comment) text += line.slice(at, next);
-      at = next + (comment ? 3 : 4);
-      comment = !comment;
-    }
-    const open = hasComment ? null : line.match(FENCE);
-    if (open && !(open[1][0] === '`' && open[2].includes('`'))) fence = { index, marker: open[1], info: open[2].trim() };
-    else visible.push({ line: text, raw: line, index, hasComment });
+    const open = line.match(FENCE);
+    if (open && !(open[1][0] === '`' && open[2].includes('`'))) { fence = { index, marker: open[1], info: open[2].trim() }; return; }
+    if (/^ {0,3}<!--/.test(line)) { comment = !line.includes('-->'); return; }
+    visible.push({ line, raw: line, index, hasComment: line.includes('<!--') || line.includes('-->'), html: HTML_START.test(line) });
   });
   if (fence) fences.push({ index: fence.index, info: fence.info, body: null });
   return { lines, visible, fences };
 }
 export const HEADER = /^(?:[-*] )?(?:\*\*)?(?:Driver|Coordinator)(?::\*\*|\*\*:|:)\s+/;
+const headersOf = ({ visible }) => visible.flatMap(({ line, index, hasComment }) => {
+  const m = line.match(HEADER);
+  if (!m) return [];
+  const rest = line.slice(m[0].length).replace(/^(?:T3 thread |session )/, '').replace(/^`/, '');
+  const token = rest.match(/^[A-Za-z0-9:._%@+/-]+/)?.[0];
+  return [{ index, line, identity: token ? token.split('/')[0] : null, hasComment }];
+});
 // Every visible Driver:/Coordinator: header line, with its bound identity (or null) and comment flag.
-export function bindingHeaders(markdown) {
-  return parseMarkdown(markdown).visible.flatMap(({ line, index, hasComment }) => {
-    const m = line.match(HEADER);
-    if (!m) return [];
-    const rest = line.slice(m[0].length).replace(/^(?:T3 thread |session )/, '').replace(/^`/, '');
-    const token = rest.match(/^[A-Za-z0-9:._%@+/-]+/)?.[0];
-    return [{ index, line, identity: token ? token.split('/')[0] : null, hasComment }];
-  });
-}
-// The single visible "## Wait" section: heading count and its visible JSON fence bodies (null = unclosed).
-export function waitSection(markdown) {
-  const { lines, visible, fences } = parseMarkdown(markdown);
+export const bindingHeaders = (markdown) => headersOf(parseMarkdown(markdown));
+function sectionOf({ lines, visible, fences }) {
   const headings = visible.filter(({ line }) => /^## Wait\s*$/.test(line));
   if (headings.length !== 1) return { headings: headings.length, blocks: [] };
   const start = headings[0].index;
@@ -202,14 +197,16 @@ export function waitSection(markdown) {
   const blocks = fences.filter((f) => f.index > start && f.index < end && /^(?:json)?$/.test(f.info)).map((f) => f.body);
   return { headings: 1, start, end, blocks };
 }
-const archived = (markdown) => parseMarkdown(markdown).visible
-  .some(({ line }) => /^(?:[-*] )?(?:\*\*)?Status(?::\*\*|\*\*:|:)\s+`?Archived\b/.test(line));
+// The single visible "## Wait" section: heading count and its visible JSON fence bodies (null = unclosed).
+export const waitSection = (markdown) => sectionOf(parseMarkdown(markdown));
+const STATUS_ARCHIVED = /^(?:[-*] )?(?:\*\*)?Status(?::\*\*|\*\*:|:)\s+`?Archived\b/;
 
-// Classifies one file for (thread, run). null = unrelated to --thread.
-function classify(markdown, thread, run) {
-  const headers = bindingHeaders(markdown);
+// Classifies one file for (thread, run). null = unrelated to --thread. headers and bound are header lists.
+export function classify(markdown, thread, run) {
+  const parsed = parseMarkdown(markdown);
+  const headers = headersOf(parsed);
   const bound = headers.filter((h) => h.identity === thread);
-  const wait = waitSection(markdown);
+  const wait = sectionOf(parsed);
   let record = null;
   let why = null;
   if (wait.headings === 0) why = 'none';
@@ -223,10 +220,13 @@ function classify(markdown, thread, run) {
   }
   const ownerMatch = isObj(record) && isObj(record.owner) && record.owner.threadId === thread;
   if (!bound.length && !ownerMatch) return null;
-  const base = { headers: headers.length, bound: bound.length, record, why };
+  const base = { headers, bound, record, why };
+  // An HTML block can hide or expose lines in ways this parser does not model, so its visibility is unknown.
+  const html = wait.headings ? parsed.visible.filter((v) => v.html).map((v) => v.index + 1) : [];
+  if (html.length) return { ...base, kind: 'indeterminate', why: `unmodeled HTML outside code fences at line ${html.join(', ')}` };
   if (why === 'none') return { ...base, kind: 'none' };
   const matches = !why && ownerMatch && record.runId === run;
-  if (archived(markdown)) return { ...base, kind: matches ? 'candidate' : 'excluded' };
+  if (parsed.visible.some(({ line }) => STATUS_ARCHIVED.test(line))) return { ...base, kind: matches ? 'candidate' : 'excluded' };
   return { ...base, kind: why ? 'indeterminate' : matches ? 'candidate' : 'other' };
 }
 
@@ -325,7 +325,7 @@ function scanRun(root, name, kind, ctx) {
     if (!c) return;
     if (((file.mode | dir.mode) & 0o022) !== 0) ctx.modeFails.push(file.path);
     ctx.binding += 1;
-    if (c.headers > 1) ctx.bindFails.push(`${file.path}: more than one Driver/Coordinator header`);
+    if (c.headers.length > 1) ctx.bindFails.push(`${file.path}: more than one Driver/Coordinator header`);
     if (kind === 'coordinator-runs') {
       const streams = readBelow(dirFd, 'streams.json', root.canonical, ctx.budget);
       let owner;
@@ -335,7 +335,7 @@ function scanRun(root, name, kind, ctx) {
     }
     if (c.kind === 'indeterminate') ctx.indeterminate.push(`${file.path}: ${c.why}`);
     if (c.kind === 'candidate') {
-      if (!c.bound) ctx.bindFails.push(`${file.path}: matching ## Wait without a bound Driver/Coordinator header`);
+      if (!c.bound.length) ctx.bindFails.push(`${file.path}: matching ## Wait without a bound Driver/Coordinator header`);
       ctx.candidates.push({ ...file, record: c.record });
     }
   } finally {
