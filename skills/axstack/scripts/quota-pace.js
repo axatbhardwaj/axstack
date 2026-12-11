@@ -2,6 +2,7 @@
 export const LABS = ['claude', 'openai', 'google'];
 export const DRIVERS = { claude: 'claudeAgent', openai: 'codex', google: 'antigravity' };
 export const LAB_OF = { claudeAgent: 'claude', codex: 'openai', antigravity: 'google' };
+export const isGoogleId = (id) => typeof id === 'string' && /^(gemini-|neon)/i.test(id);
 // Weights only break near-ties and forecast status; they never enter headroom.
 export const WEIGHTS = { claude: 0.58, openai: 0.21, google: 0.21 };
 
