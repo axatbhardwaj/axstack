@@ -13,6 +13,32 @@ export const sameKey = (a, b) => Array.isArray(a) && Array.isArray(b) && a.lengt
   && a.every((value, index) => value === b[index]);
 export const validKey = (key) => Array.isArray(key) && key.length === 3 && HOSTS.includes(key[0]) && key.every(pointer);
 export const term = (name, state, evidence) => ({ term: name, state, evidence });
+export const isObj = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const bool = (value) => (typeof value === 'boolean' ? value : null);
+
+// Detailed t3_thread_read guard fields, normalized without inference: unknown stays null.
+export function nativeState(raw) {
+  return {
+    activeRunId: raw.activeRunId, latestRunStatus: raw.latestRunStatus,
+    blockedOnThreadWait: bool(raw.blockedOnThreadWait),
+    pendingBackgroundTasks: Array.isArray(raw.pendingBackgroundTasks) ? raw.pendingBackgroundTasks : null,
+    snoozed: bool(raw.snoozed), snoozeUntil: raw.snoozedUntil ?? raw.snoozeUntil ?? null, paused: bool(raw.paused),
+    workspacePath: raw.worktreePath ?? raw.workspaceRoot ?? null,
+  };
+}
+// 'active' on a positive native activity signal, 'pass' only when every idle field is explicit.
+export function nativeIdle(n) {
+  if (n.blockedOnThreadWait === true || n.pendingBackgroundTasks?.length > 0
+    || (n.activeRunId !== null && n.activeRunId !== undefined)) return 'active';
+  return n.activeRunId === null && n.latestRunStatus === 'completed' && n.blockedOnThreadWait === false
+    && n.pendingBackgroundTasks?.length === 0 ? 'pass' : 'unknown';
+}
+// 'pause' on native stop, pause or snooze (indefinite or future), 'clear' only when all are explicitly off.
+export function nativePause(n, at) {
+  if (n.paused === true || n.snoozed === true || (instant(n.snoozeUntil) && Date.parse(n.snoozeUntil) > at)) return 'pause';
+  return n.paused === false && n.snoozed === false
+    && (n.snoozeUntil === null || instant(n.snoozeUntil)) ? 'clear' : 'unknown';
+}
 
 export function threadStatus(thread, at) {
   let state = 'unknown';
@@ -58,7 +84,7 @@ export function normalize(input) {
     for (const thread of processed) {
       const owner = { host, environmentId: row.environmentId, threadId: thread.threadId, threadLink: thread.threadLink };
       threads.push({ owner, inventoryKnown: known && processed.length === rows.length && counts.get(thread.threadId) === 1,
-        raw: thread, ...threadStatus(thread, at) });
+        raw: thread, native: nativeState(thread), ...threadStatus(thread, at) });
     }
   }
   const observed = input.hosts.reduce((sum, row) => sum + (Array.isArray(row.threads) ? row.threads.length : 0), 0);
