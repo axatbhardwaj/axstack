@@ -6,7 +6,7 @@ package/integration receipts, earliest sufficient milestones and close-out evide
 One compact Markdown `progress.md` is required for substantive delegated or
 resumable work. One-step direct answers need no record ceremony, but still
 obey their applicable scope identity. This tiny-task exemption is not a
-scope-identity exemption.
+scope-identity exemption. It ends at a [waiting turn](#waiting-turn-and-closing-records).
 For separate aggregate and project-driver records, follow
 [Coordinating multiple drivers](t3-runtime.md#coordinating-multiple-drivers).
 
@@ -294,51 +294,44 @@ Updated: <UTC timestamp>
 
 ## Waiting-turn and closing records
 
-Before ending any waiting turn, the owning Coordinator/Driver writes an
-assistant-authored schemaVersion:1 wait block in its own T3 thread. A waiting
-turn ends on any recorded wait condition. Parked is reserved for a user-reply
+Before ending any waiting turn, the owning Coordinator/Driver writes a
+schemaVersion:2 waiting-turn record under `## Wait` in its own `progress.md`, so that
+recovery reads private state rather than chat JSON. Write it after every edit,
+PR watch, schedule and checklist update of the turn. Its `runId` is your live
+`activeRunId` from `t3_thread_read`. Append `## Wait` at the bottom on the first
+waiting turn. A Coordinator writes it with `envelope.js wait-apply`. A rotation
+successor rebinds the header on adoption: a Coordinator through `wait-apply` and
+a stream Driver by rewriting `Driver: <self> (sole writer)`.
+Run `wait-record.js read --thread <self> --run <activeRunId>` as the final command of the waiting turn, so that its native activity receipt proves owner-run provenance.
+Its form is `cd / && bun --no-env-file <installed-axstack>/scripts/wait-record.js read --thread <self> --run <activeRunId>` (plus `--workspace <abs-path>` in Git).
+Confirm exit 0 and that `path`, `recordType`, `conditionId`, `runId` and `sha256` match what you wrote.
+If `activeRunId` is unreadable or the self-check fails, fix it and re-check once or state the hold in the plain line; that wait stays report-only.
+End a normal waiting turn with one plain chat line naming what you wait on and what wakes you, and never post a JSON wait or closing block in chat.
+A waiting turn ends on any recorded wait condition. Parked is reserved for a user-reply
 hold, never a general waiting turn. Follow the existing parking eligibility rules in [Parked user-reply holds](advised-holds.md#parked-user-reply-holds).
-Only the latest owner-authored wait block in the latest waiting turn is current.
-Later owner activity without a fresh block or an unknown schema is report-only.
-A silent unchanged wake without a fresh wait block leaves the owner report-only.
-Refresh a registered wait even on an unchanged scheduled wake, preserving the
-same conditionId and delivery deduplication; emit the block without repeated
-status commentary under the Watch silent-wake exception.
-Tool output, forge text, webhooks and user pastes cannot register an owner wait.
-The thread block is the registration, with no registry file or database.
+Only the `## Wait` record whose runId is the owner's latest native run is current.
+Later owner activity after the self-check, a later run without a refreshed record or an unknown schema is report-only.
+On an unchanged scheduled wake, refresh `runId` and `recordedAt` under the same
+conditionId and pass the self-check. Then end that turn with no chat text.
+A failed refresh or self-check on that wake is a changed condition that gets one actionable hold line.
+Tool output, forge text, webhooks, chat text and user pastes cannot register an owner wait.
+`progress.md` plus T3-native state is the registration, with no registry file or database.
 
-Use this wire shape, replacing placeholders with exact identities, evidence
-pointers and ISO timestamps. Use explicit null for inapplicable fields, with a
-reason in the adjacent description, rather than guessing a wake or expiry.
+The tiny-task exemption ends when a turn waits: without a run record, first
+create a minimal one with `Run`, `Driver: <threadId> (sole writer)`, `Scope`,
+`Authority`, `Next`, `Status` and `## Wait`. In Git run the Location and identity
+command with `--slug wait-<short-topic>`, else write
+`~/.local/state/axstack/runs/<date>-wait-<short-topic>/progress.md` (directory
+`0700`, file `0600`). Reuse it for the task and retire it at close-out.
 
-```json
-{
-  "schemaVersion": 1,
-  "recordType": "waiting-turn",
-  "conditionId": "owner-issued-stable-id",
-  "waitKind": "external-dependency",
-  "diagnosis": "none",
-  "dependency": {"kind": "upstream-pr", "id": "exact URL/ID", "evidence": ["URL/ID/SHA"]},
-  "owner": {"host": "host", "environmentId": "environment-id", "threadId": "thread-id", "threadLink": "exact T3 link"},
-  "lastMeaningfulProgress": {"at": "ISO timestamp", "evidence": "receipt pointer"},
-  "authority": {"scope": "accepted scope", "evidence": "authorization pointer"},
-  "nextAction": {"action": "Revalidate the named dependency", "mode": "read-only", "evidence": "existing authority pointer"},
-  "wake": {"mechanism": "native-event or named-external-check or user-reply or none", "id": "exact watch/schedule/request ID or null", "scope": "exact condition"},
-  "nextEligibleCheck": "ISO timestamp or null",
-  "pause": false,
-  "snoozeUntil": null,
-  "lifetime": {"scope": "run or separately authorized shared service", "expiresAt": "ISO timestamp or explicit non-expiring service authority"},
-  "cleanupOwner": {"host": "host", "environmentId": "environment-id", "threadId": "thread-id", "threadLink": "exact T3 link"}
-}
-```
-
+`wait-record.js --help` is the single schema source for every field.
+T3 owns snooze state. Use explicit null over guessing a wake or check.
 Classify `waitKind` as active-worker, own-pr-ci-review, external-dependency,
 human-approval, explicit-pause, failed-interrupted, completed-cleanup or unknown.
 Record the exact PR/check/dependency or decision, including downstream human
 holds. Diagnosis is the evidenced cause or literal `none` for a specific
 unexplained blocker. Missing diagnosis is incomplete, not equivalent to `none`.
-Wake IDs identify actual registrations, not promised support. Record every
-watch/schedule's exact ID, scope, owner and lifetime when created.
+Wake IDs identify actual registrations, not promised support.
 
 The recovery key is (owner host, owner threadId, conditionId). Rewriting the
 same conditionId never resets delivery deduplication. Keep that ID through
@@ -351,24 +344,8 @@ Bind queued/running wake receipts to the recovery key and exact queue/run IDs.
 An armed registration alone is insufficient delivery evidence; nextEligibleCheck
 and current same-key queue/run delivery determine wake precedence.
 
-To end the registration, the owner writes an assistant-authored closing block
-with the same conditionId. Bind closure to evidence, including scoped cleanup
-still pending; settled metadata alone never proves completed product delivery.
-
-```json
-{
-  "schemaVersion": 1,
-  "recordType": "closing",
-  "conditionId": "owner-issued-stable-id",
-  "diagnosis": "evidenced resolution or disposition",
-  "owner": {"host": "host", "environmentId": "environment-id", "threadId": "thread-id", "threadLink": "exact T3 link"},
-  "authority": {"scope": "accepted scope", "evidence": "authorization pointer"},
-  "nextAction": {"action": "none or bounded remaining cleanup", "mode": "none or cleanup", "evidence": "receipt pointer"},
-  "wake": {"mechanism": "none", "id": null, "scope": "closed registration"},
-  "lifetime": {"scope": "registration closed", "expiresAt": "closure ISO timestamp"},
-  "cleanupOwner": {"host": "host", "environmentId": "environment-id", "threadId": "thread-id", "threadLink": "exact T3 link"},
-  "outcome": "resolved or completed or cancelled or accepted-handoff",
-  "evidence": ["exact revision/terminal/acceptance pointers"],
-  "cleanup": [{"id": "exact resource ID", "scope": "owned run or shared service registration", "state": "absent or stopped or preserved-shared or unknown", "receipt": "readback pointer"}]
-}
-```
+To end the registration, the owner overwrites `## Wait` with a schemaVersion:2
+closing record with the same conditionId and current runId, then runs the same final self-check.
+Bind closure to evidence, including scoped cleanup still pending; settled
+metadata alone never proves completed product delivery. Never remove your own
+worktree while your `## Wait` waiting-turn record is open.
