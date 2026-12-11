@@ -3,7 +3,7 @@ import { FsLockError, closeFd, klock, readAt, replaceAt, walkAt } from './fs-loc
 import { gitArgv, gitEnv } from './git-argv.js';
 import { Hold, POLICY_KEYS, STATUSES, applyStreams, canonicalPolicy, initStreams, parseStreams, retiredSenders, serializeStreams,
   streamHealth, streamsFence, validPolicy } from './envelope-streams.js';
-import { bindingHeaders, validateWaitRecord, validId, waitSection } from './wait-record.js';
+import { bindingHeaders, MAX_BLOCK, MAX_FILE, validateWaitRecord, validId, waitSection } from './wait-record.js';
 
 const help = `Usage:
   bun scripts/envelope.js make --kind <kind> [--ask <ask>] [--re <id>] --from <json> --to <json> --stream <s> --seq <n> [--refs <json>] --body <text> [--expects reply|none] [--policy <json>]
@@ -849,9 +849,10 @@ const ledgerFacts = (text) => {
   const pm = parseLedger(text, true);
   return JSON.stringify([pm.applied, pm.seqs, pm.order.map((k) => pm.rows[k])]);
 };
+const waitJson = (wait) => JSON.stringify(wait, null, 2);
 // Replaces (or appends) the one ## Wait section and points the one bound header at the actor.
 function renderWait(source, wait, actor) {
-  const block = `## Wait\n\n\`\`\`json\n${JSON.stringify(wait, null, 2)}\n\`\`\`\n`;
+  const block = `## Wait\n\n\`\`\`json\n${waitJson(wait)}\n\`\`\`\n`;
   const section = waitSection(source);
   if (section.headings > 1) throw new Hold('wait', 'progress.md has more than one ## Wait heading');
   const many = 'progress.md has more than one Driver/Coordinator header line';
@@ -885,6 +886,8 @@ function waitWriter(options) {
   const problems = validateWaitRecord(wait);
   if (problems.length) throw new Hold('wait', `--wait-json fails the v2 schema: ${problems.join(', ')}`);
   if (wait.owner.threadId !== actor) throw new Hold('actor', 'wait owner.threadId is not --actor-thread-id');
+  // The writer holds to the reader's bounds, so that wait-record.js read can always load what lands.
+  if (Buffer.byteLength(waitJson(wait)) > MAX_BLOCK) throw new Hold('size', '## Wait JSON would exceed 16 KiB');
   const rt = resolveRoot(options);
   const terms = [];
   const dfd = walkAt(rt.root, rt.segs, init);
@@ -901,8 +904,9 @@ function waitWriter(options) {
         terms.push({ id: 'digest', status: 'pass', evidence: init ? 'absent target (--init)' : options['--expected-sha256'] });
         const source = init ? `# Coordinator run ${rt.label}\n\n${section([], [], {})}` : current.toString('utf8');
         const text = renderWait(source, wait, actor);
+        if (Buffer.byteLength(text) > MAX_FILE) throw new Hold('size', 'progress.md would exceed 1 MiB');
         const back = waitSection(text);
-        if (ledgerFacts(text) !== ledgerFacts(source) || back.blocks.length !== 1 || back.blocks[0] !== JSON.stringify(wait, null, 2)) {
+        if (ledgerFacts(text) !== ledgerFacts(source) || back.blocks.length !== 1 || back.blocks[0] !== waitJson(wait)) {
           throw new Hold('roundtrip', 'candidate changes the ledger or does not read back its ## Wait');
         }
         if (!init && text === source) return { terms, sha256: options['--expected-sha256'], noop: true };
