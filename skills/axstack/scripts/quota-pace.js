@@ -60,13 +60,15 @@ export function paceAccount(account, now) {
   if (corroboration && !session.length && u.notApplicable?.session !== corroboration) return { unavailable: true };
   const applicable = [weekly[0], ...session];
   const opus = u.windows.filter(isOpus).map((w) => pace(w, now));
+  // A malformed Opus window is no evidence, so that it never replaces cached exhaustion.
+  if (opus.includes(null)) return { unavailable: true };
   const fableRaw = u.windows.find(isFable);
   const fable = fableRaw ? pace(fableRaw, now) : null;
   return {
     headroom: Math.min(...applicable.map((w) => w.headroom)),
     remaining: Math.min(...applicable.map((w) => w.remaining)),
     sessionRemaining: session[0]?.remaining ?? null,
-    viable: applicable.every((w) => w.used < 99) && opus.every((w) => w === null || w.used < 100),
+    viable: applicable.every((w) => w.used < 99) && opus.every((w) => w.used < 100),
     timed: applicable.every((w) => w.timed),
     stale: account.stale === true,
     fable: fable && { used: fable.used, elapsed: fable.elapsed },
