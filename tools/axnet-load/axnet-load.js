@@ -1,21 +1,37 @@
 #!/usr/bin/env bun
 // axnet-load: sample past load on every axnet host and recommend where to start a thread.
 import { readFileSync } from 'node:fs';
-import { DEFAULT_HOST_CEILINGS, formatTable, PROBE_COMMAND, parseProbe, rankHosts, sshArgs, validHostName } from './lib.js';
+import {
+  DEFAULT_HOST_CEILINGS,
+  DEFAULT_HOST_PRIORITY,
+  formatTable,
+  PROBE_COMMAND,
+  parseProbe,
+  rankHosts,
+  sshArgs,
+  validHostName,
+} from './lib.js';
 
 const HELP = `Usage: axnet-load [options]
 
 Samples every host in the fleet manifest in parallel and recommends the
-routing-pool host with the most headroom for starting a new thread.
+highest-priority routing-pool host with headroom for starting a new thread.
 
 Past load is the kernel 1/5/15-minute load average (/proc/loadavg), divided
 by the host's available CPUs (nproc); it is not an instant CPU percentage.
-Memory headroom is MemAvailable from /proc/meminfo. Hosts are ranked by
-pressure = (0.5*1m + 0.3*5m + 0.2*15m) / CPUs, then by available memory.
-A host has headroom when pressure <= --max-load and MemAvailable >= --min-mem-gib.
-Every manifest host is sampled and listed (including access-only hosts), but
-only non-access hosts in both the manifest and the routing pool are eligible.
-Unreachable hosts are reported and the others are still ranked.
+Memory headroom is MemAvailable from /proc/meminfo. The pressure column is
+(0.5*1m + 0.3*5m + 0.2*15m) / CPUs, scaled by any host ceiling.
+Eligible hosts with headroom are ranked by --priority order first (default:
+iobox > axat-vps > io > iosatellite > iobook). Hosts with equal priority
+(unlisted hosts, or all hosts under --priority none) are then ranked by
+effective resource pressure: the highest of CPU pressure, disk IOPS and
+I/O stall PSI, each normalized to --max-load against its ceiling-scaled
+cutoff. Remaining ties go to more usable memory, then host name.
+A host has headroom when pressure <= --max-load,
+disk IOPS <= --max-iops, io PSI <= --max-io-psi and usable MemAvailable >= --min-mem-gib.
+Every manifest host is sampled and listed; hosts in both the manifest and the
+routing pool are eligible. Unreachable hosts are reported and the others are
+still ranked.
 
 Probes are read-only: '${PROBE_COMMAND}'.
 The local host is read directly; others use 'ssh <short-name>' with
@@ -33,7 +49,10 @@ Options:
   --min-mem-gib <n>    Lowest MemAvailable GiB with headroom (default 2)
   --max-iops <n>       Highest disk IOPS with headroom (default 2000)
   --max-io-psi <pct>   Highest weighted I/O stall PSI % with headroom (default 25)
-  --ceiling <host=pct> Per-host capacity ceiling in (0, 100], repeatable (default io=60)
+  --ceiling <host=pct> Per-host capacity ceiling in (0, 100], repeatable
+                       (default axat-vps=75, io=60, iobook=60)
+  --priority <hosts>   Comma-separated host priority order, or "none"
+                       (default iobox,axat-vps,io,iosatellite,iobook)
   --help               Show this help
 
 Exit codes: 0 recommendation made, 1 error, 2 no eligible host has headroom.
@@ -57,6 +76,15 @@ function parseCeiling(spec) {
   return [host, pct / 100];
 }
 
+function parsePriority(spec) {
+  if (spec === 'none') return [];
+  const hosts = spec.split(',');
+  if (hosts.some((host) => !validHostName(host))) {
+    throw new Error(`--priority expects comma-separated host names or "none", got ${JSON.stringify(spec)}`);
+  }
+  return hosts;
+}
+
 function parseArgs(argv) {
   const home = Bun.env.HOME ?? '';
   const opts = {
@@ -71,6 +99,7 @@ function parseArgs(argv) {
     maxIops: 2000,
     maxIoPsi: 25,
     hostCeilings: { ...DEFAULT_HOST_CEILINGS },
+    hostPriority: [...DEFAULT_HOST_PRIORITY],
   };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
@@ -81,6 +110,10 @@ function parseArgs(argv) {
       if (value === undefined) throw new Error('--ceiling needs a value');
       const [host, ceiling] = parseCeiling(value);
       opts.hostCeilings[host] = ceiling;
+    } else if (flag === '--priority') {
+      const value = argv[++i];
+      if (value === undefined) throw new Error('--priority needs a value');
+      opts.hostPriority = parsePriority(value);
     } else if (Object.hasOwn(NUMBER_FLAGS, flag) || Object.hasOwn(PATH_FLAGS, flag)) {
       const value = argv[++i];
       if (value === undefined) throw new Error(`${flag} needs a value`);
@@ -181,6 +214,7 @@ async function main() {
     maxIops: opts.maxIops,
     maxIoPsi: opts.maxIoPsi,
     hostCeilings: opts.hostCeilings,
+    hostPriority: opts.hostPriority,
   });
   const report = { generatedAt: new Date().toISOString(), localHost: local, probeCommand: PROBE_COMMAND, ...result };
   process.stdout.write(opts.json ? `${JSON.stringify(report, null, 2)}\n` : formatTable(report));
