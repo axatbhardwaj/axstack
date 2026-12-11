@@ -159,6 +159,7 @@ test('package recipe requires every entry point and both current publication ref
     'skills/axstack/scripts/sync-default.js', 'skills/axstack/scripts/hub-usage.js',
     'skills/axstack/scripts/quota.js', 'skills/axstack/scripts/quota-pace.js',
     'skills/axstack/scripts/quota-pick.js', 'skills/axstack/scripts/quota-cache.js',
+    'skills/axstack/scripts/agy-usage.js', 'skills/axstack/scripts/quota-rebalance.js',
     'skills/axstack/scripts/quota-sources.js', 'bin/axstack-quota.js',
     'skills/axstack/scripts/default-settings.js', 'skills/axstack/scripts/hub-secret.js',
     'skills/axstack/references/thread-title-instructions.txt',
