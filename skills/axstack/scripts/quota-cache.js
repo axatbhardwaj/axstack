@@ -68,7 +68,12 @@ function lock(path) {
     catch (error) {
       if (error.code !== 'EEXIST') throw error;
       // A crashed writer leaves its lock behind; a writer holds it for milliseconds.
-      if (Date.now() - fs.lstatSync(path).mtimeMs > LOCK_STALE_MS) { fs.rmdirSync(path); continue; }
+      let since;
+      try { since = Date.now() - fs.lstatSync(path).mtimeMs; } catch (gone) { if (gone.code === 'ENOENT') continue; throw gone; }
+      if (since > LOCK_STALE_MS) {
+        try { fs.rmdirSync(path); } catch (gone) { if (gone.code !== 'ENOENT') throw gone; }
+        continue;
+      }
       if (i >= LOCK_TRIES) throw Error('quota cache locked');
       Bun.sleepSync(10 + 10 * Math.min(i, 5));
     }
