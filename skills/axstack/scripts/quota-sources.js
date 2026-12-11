@@ -1,10 +1,13 @@
 // Quota inputs: settings, catalogs, usage snapshots, live hub and cache. Returns paced pools.
 import * as fs from 'node:fs';
-import { activeHolds, FRESH_TTL, fillFailed, fromCache, readCache, remember, STALE_TTL, writeCache } from './quota-cache.js';
-import { pacePools } from './quota-pace.js';
+import { activeHolds, FRESH_TTL, fillFailed, fromCache, readCache, remember, STALE_TTL, updateCache } from './quota-cache.js';
+import { normalizeWindow, pacePools } from './quota-pace.js';
 import { readHub } from './hub-usage.js';
 
 const HUB_DRIVERS = ['claudeAgent', 'codex'];
+// A closed set of sanitized reasons, so that no raw upstream error string reaches stdout or the cache.
+const HUB_REASONS = ['hub unavailable', 'hub management key missing or unsafe', 'hub usage unavailable', 'invalid usage snapshot'];
+const reason = (error) => (HUB_REASONS.includes(error) ? error : 'hub unavailable');
 const iso = (ms) => new Date(ms).toISOString();
 
 export function loadSettings(requested) {
@@ -38,7 +41,7 @@ export function normalizeAntigravity(s, now) {
   if (!native.length) return null;
   const worst = native.reduce((a, b) => (b.remaining_fraction < a.remaining_fraction ? b : a));
   return { id: s.id ?? 'antigravity', driver: 'antigravity', usageLimits: { checkedAt: s.checkedAt ?? iso(now),
-    windows: [{ id: worst.id, kind: 'weekly', label: worst.id, usedPercent: 100 * (1 - worst.remaining_fraction),
+    windows: [{ id: 'gemini_weekly', kind: 'weekly', label: 'gemini_weekly', usedPercent: 100 * (1 - worst.remaining_fraction),
       ...(typeof worst.reset_time === 'string' ? { resetsAt: worst.reset_time } : {}), windowDurationMins: 10080 }] } };
 }
 
@@ -49,17 +52,25 @@ function aged(a, now) {
   return age > FRESH_TTL ? { ...a, stale: true } : a;
 }
 
+const tokenize = (a) => (Array.isArray(a.usageLimits?.windows)
+  ? { ...a, usageLimits: { ...a.usageLimits, windows: a.usageLimits.windows.map(normalizeWindow) } } : a);
+
 function fromSnapshots(snapshots, now) {
   const accounts = [];
   let hubError = null;
+  let hubSeen = false;
   for (const s of snapshots) {
     if (s?.kind === 'antigravity') {
       const a = normalizeAntigravity(s, now);
       if (a) accounts.push(a);
-    } else if (s?.error || !Array.isArray(s?.accounts)) hubError = s?.error ?? 'malformed usage snapshot';
-    else accounts.push(...s.accounts.filter((a) => HUB_DRIVERS.includes(a?.driver)));
+    } else if (s?.error) hubError = reason(s.error);
+    else if (!Array.isArray(s?.accounts)) hubError = 'invalid usage snapshot';
+    else {
+      hubSeen = true;
+      accounts.push(...s.accounts.filter((a) => HUB_DRIVERS.includes(a?.driver)));
+    }
   }
-  return { accounts: accounts.map((a) => aged(a, now)), hubError };
+  return { accounts: accounts.map((a) => aged(tokenize(a), now)), hubError, hubSeen };
 }
 
 /** @param {{ settings?: any, settingsPath?: string, usage?: any[] | null, cachePath?: string | null, noCache?: boolean,
@@ -74,7 +85,9 @@ export async function gather(o) {
   let source = 'usage-file';
   let accounts;
   let hubError = null;
-  if (o.usage) ({ accounts, hubError } = fromSnapshots(o.usage, o.now));
+  let hubSeen = false;
+  if (o.usage != null && !Array.isArray(o.usage)) throw Error('usage must be a snapshot array');
+  if (o.usage) ({ accounts, hubError, hubSeen } = fromSnapshots(o.usage, o.now));
   else if (cache && !o.noCache && o.now - Date.parse(cache.fetchedAt) >= 0 && o.now - Date.parse(cache.fetchedAt) <= FRESH_TTL) {
     source = 'cache';
     accounts = fromCache(cache, o.now, HUB_DRIVERS);
@@ -82,15 +95,17 @@ export async function gather(o) {
     source = 'hub';
     try {
       if (!o.settings) throw Error('settings unavailable');
-      ({ accounts, hubError } = fromSnapshots(await readHub(o.settings, o.now, o.settingsPath), o.now));
-    } catch (error) { hubError = error.message; accounts = []; }
+      ({ accounts, hubError, hubSeen } = fromSnapshots(await readHub(o.settings, o.now, o.settingsPath), o.now));
+    } catch { hubError = 'hub unavailable'; accounts = []; }
     if (hubError && cache) accounts = fromCache(cache, o.now, HUB_DRIVERS);
   }
   if (cache) {
     accounts = fillFailed(cache, accounts, o.now);
     // A cache hit never rewrites the cache, so that freshness cannot extend itself.
     if (!hubError && source !== 'cache') {
-      try { writeCache(o.cachePath, remember(cache, accounts.filter((a) => !a.stale), o.now)); }
+      // A successful hub inventory is authoritative for which hub seats still exist.
+      const refreshed = hubSeen ? HUB_DRIVERS : [];
+      try { updateCache(o.cachePath, (disk) => remember(disk, accounts, o.now, refreshed)); }
       catch (error) { warnings.push(error.message); }
     }
   }
