@@ -511,9 +511,11 @@ test('F3: wait-apply refuses a fence over 16 KiB or a file over 1 MiB without wr
   const before = readFileSync(s.pm, 'utf8');
   expect(env('wait-apply', ...s.rt, '--expected-sha256', digest(s.pm), '--actor-thread-id', T, '--wait-json', bigWait()).code).toBe(2);
   expect(readFileSync(s.pm, 'utf8')).toBe(before);
-  const padded = before.replace('\n## Wait', `\n${'p'.repeat(1024 * 1024 - before.length + 100)}\n\n## Wait`);
+  // Start just under 1 MiB so that the replace itself crosses the bound.
+  const padded = before.replace('\n## Stream ledger', `\n${'p'.repeat(1_048_500 - Buffer.byteLength(before) - 2)}\n\n## Stream ledger`);
   writeFileSync(s.pm, padded);
-  // The padding sits outside the ledger, so the file is readable only while it stays under 1 MiB.
+  expect(Buffer.byteLength(padded)).toBe(1_048_500);
+  expect(env('ledger-apply', ...s.rt, '--expected-sha256', digest(s.pm)).code).toBe(0);
   const grow = env('wait-apply', ...s.rt, '--expected-sha256', digest(s.pm), '--actor-thread-id', T, '--wait-json', W(T, { diagnosis: 'd'.repeat(1000) }));
   expect(grow.code, JSON.stringify(grow.out)).toBe(2);
   expect(readFileSync(s.pm, 'utf8')).toBe(padded);
@@ -558,4 +560,47 @@ process.stdout.write(JSON.stringify({ code, calls }));
   const call = (name, leaf) => out.calls.find(([n, l]) => n === name && l === leaf)?.[2];
   expect(call('mkdirSync', '20261211-wait-x')?.mode).toBe(0o700);
   expect(call('writeFileSync', 'progress.md')?.mode).toBe(0o600);
+});
+
+// ---- review r2 repairs -----------------------------------------------------------------------
+test('F2 r2: a comment-block line never yields a heading, header, status or fence', () => {
+  for (const wait of [`<!--\nold notes\n-->## Wait\n\n${fence(waiting())}`, `<!-- note -->## Wait\n\n${fence(waiting())}`]) {
+    const dir = state();
+    put(`${dir}/runs`, 'b', progress({ wait: null, extra: `\n${wait}` }));
+    const r = readState(dir);
+    expect([r.code, stateOf(r, 'discovery')], wait.slice(0, 20)).toEqual([2, 'unknown']);
+  }
+  expect(bindingHeaders(`<!-- x -->Driver: ${T}\n<!--\n-->Coordinator: ${T}\n`)).toEqual([]);
+  // An inline comment on an ordinary line keeps the header visible and flags it.
+  expect(bindingHeaders(`Driver: ${T} <!-- note -->\n`).map((h) => [h.identity, h.hasComment])).toEqual([[T, true]]);
+});
+
+test('F2 r2: wait-apply holds rather than rewrite a header line that carries a comment', () => {
+  const s = coordStore();
+  expect(env('ledger-apply', ...s.rt, '--init').code).toBe(0);
+  const seeded = readFileSync(s.pm, 'utf8').replace('\n\n## Stream ledger', `\n\nCoordinator: crd-old <!-- rotation note\nstill a comment -->\n\n## Stream ledger`);
+  writeFileSync(s.pm, seeded);
+  const r = env('wait-apply', ...s.rt, '--expected-sha256', digest(s.pm), '--actor-thread-id', T, '--wait-json', W());
+  expect(r.code, JSON.stringify(r.out)).toBe(2);
+  expect(readFileSync(s.pm, 'utf8')).toBe(seeded);
+});
+
+test('F4 r2: the wake itself, not the dependency, decides when a PR URL is required', () => {
+  const wake = (id, scope, kind = 'check') => ({ dependency: { kind, id: 'https://github.com/o/r/pull/42', evidence: ['e'] },
+    wake: { mechanism: 'native-event', id, scope } });
+  const rejected = [wake('pr-42', 'PR watch'), wake('watch-1', 'PR watch'), wake('PR#7', 'progress check'),
+    wake('http://github.com/o/r/pull/42', 'review')];
+  const accepted = [wake('https://github.com/o/r/pull/42', 'PR watch'), wake('sched-1', '60m watch schedule', 'upstream-pr'),
+    wake('sched-1', 'schedule', 'upstream-pr'), wake('child-9', 'PR watch child worker', 'pr')];
+  for (const over of rejected) expect(validateWaitRecord(waiting(over)), JSON.stringify(over.wake)).toContain('wake');
+  for (const over of accepted) expect(validateWaitRecord(waiting(over)), JSON.stringify(over.wake)).toEqual([]);
+  expect(validateWaitRecord(closing({ wake: { mechanism: 'native-event', id: 'pr-1', scope: 'PR watch' } }))).toContain('wake');
+  for (const [over, code] of [[rejected[0], 2], [rejected[1], 2], [accepted[0], 0], [accepted[1], 0], [accepted[2], 0]]) {
+    const dir = state();
+    put(`${dir}/runs`, 'b', progress({ wait: waiting(over) }));
+    const r = readState(dir);
+    expect([r.code, stateOf(r, 'schema')], JSON.stringify(over.wake)).toEqual([code, code ? 'fail' : 'pass']);
+    const s = coordStore();
+    expect(env('wait-apply', ...s.rt, '--init', '--actor-thread-id', T, '--wait-json', W(T, over)).code, JSON.stringify(over.wake)).toBe(code);
+  }
 });
