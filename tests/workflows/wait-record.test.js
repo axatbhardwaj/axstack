@@ -1,0 +1,452 @@
+import { afterAll, expect, test } from 'bun:test';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync,
+  writeFileSync } from 'node:fs';
+import { bindingHeaders, main, TERM_IDS, validateWaitRecord } from '../../skills/axstack/scripts/wait-record.js';
+
+const scripts = `${import.meta.dir}/../../skills/axstack/scripts`;
+const helper = `${scripts}/wait-record.js`;
+const tmp = realpathSync(mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/wait-record-`));
+chmodSync(tmp, 0o700);
+afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+const sha = (bytes) => new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
+const scrubbed = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
+const mode = (path) => statSync(path).mode & 0o777;
+
+const T = 'thr-1';
+const RUN = 'run-B';
+const OWNER = { host: 'io', environmentId: 'env-1', threadId: T, threadLink: 't3-thread://thr-1' };
+const EXPECTED_TERMS = ['inputs', 'scan-safety', 'discovery', 'file-safety', 'driver-binding', 'run-binding', 'schema'];
+
+function waiting(over = {}) {
+  return { schemaVersion: 2, recordType: 'waiting-turn', runId: RUN, recordedAt: '2026-12-11T10:00:00Z', conditionId: 'cond-1',
+    waitKind: 'own-pr-ci-review', diagnosis: 'none', pause: false,
+    dependency: { kind: 'check', id: 'https://github.com/o/r/pull/1', evidence: ['https://github.com/o/r/pull/1'] },
+    owner: OWNER, lastMeaningfulProgress: { at: '2026-12-11T09:00:00Z', evidence: 'commit-abc' },
+    authority: { scope: 'PR-A', evidence: 'issue-864' }, nextAction: { action: 'Revalidate checks', mode: 'read-only', evidence: 'issue-864' },
+    wake: { mechanism: 'native-event', id: 'https://github.com/o/r/pull/1', scope: 'PR watch' }, nextEligibleCheck: null,
+    lifetime: { scope: 'run', expiresAt: '2026-12-12T10:00:00Z' }, cleanupOwner: OWNER, ...over };
+}
+function closing(over = {}) {
+  return { schemaVersion: 2, recordType: 'closing', runId: 'run-A', recordedAt: '2026-12-10T10:00:00Z', conditionId: 'cond-0',
+    diagnosis: 'merged', owner: OWNER, authority: { scope: 'PR-0', evidence: 'issue-1' },
+    nextAction: { action: 'none', mode: 'none', evidence: 'receipt-1' }, wake: { mechanism: 'none', id: null, scope: 'closed registration' },
+    lifetime: { scope: 'registration closed', expiresAt: '2026-12-10T10:00:00Z' }, cleanupOwner: OWNER, outcome: 'completed',
+    evidence: ['commit-def'], cleanup: [], ...over };
+}
+const fence = (value) => `\`\`\`json\n${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}\n\`\`\`\n`;
+function progress({ header = `Driver: ${T} (sole writer)`, status = 'Active', wait = waiting(), extra = '' } = {}) {
+  const waitText = wait === null ? '' : `\n## Wait\n\n${typeof wait === 'string' ? wait : fence(wait)}`;
+  return `# Run\n\nRun: x\n${header ? `${header}\n` : ''}Status: ${status}\n${extra}${waitText}`;
+}
+
+let n = 0;
+function state() {
+  const dir = `${tmp}/s${++n}`;
+  mkdirSync(`${dir}/runs`, { recursive: true, mode: 0o700 });
+  mkdirSync(`${dir}/coordinator-runs`, { mode: 0o700 });
+  chmodSync(dir, 0o700);
+  return dir;
+}
+function put(root, name, text, { dirMode = 0o700, fileMode = 0o600 } = {}) {
+  const dir = `${root}/${name}`;
+  mkdirSync(dir, { recursive: true });
+  chmodSync(dir, dirMode);
+  writeFileSync(`${dir}/progress.md`, text);
+  chmodSync(`${dir}/progress.md`, fileMode);
+  return `${dir}/progress.md`;
+}
+function read(args) {
+  let out = '';
+  let err = '';
+  const code = main(args, { stdout: (t) => { out += t; }, stderr: (t) => { err += t; } });
+  let json = null;
+  try { json = JSON.parse(out); } catch { json = null; }
+  return { code, out: json, raw: out, err };
+}
+const readState = (dir, ...extra) => read(['read', '--thread', T, '--run', RUN, '--state-dir', dir, '--host-for-test', 'io', ...extra]);
+const termOf = (r, id) => r.out?.terms?.find((t) => t.term === id);
+const stateOf = (r, id) => termOf(r, id)?.state;
+
+// ---- WR-1: CLI, envelope and help -----------------------------------------------------------
+test('--help lists every flag, the v2 schema and read-only side effects', () => {
+  const r = read(['--help']);
+  expect(r.code).toBe(0);
+  for (const word of ['read', 'ssh-argv', '--thread', '--run', '--workspace', '--state-dir', '--host-for-test', '--host', '--binding',
+    'waiting-turn', 'closing', 'schemaVersion', 'runId', 'recordedAt', 'pause', 'snoozeUntil', 'waitKind', 'outcome', 'cleanupOwner',
+    'read-only', 'Exit codes', '~/.local/state/axstack', 'BatchMode=yes', 'installedAxstackDirs']) {
+    expect(r.raw).toContain(word);
+  }
+});
+
+test('single non-Git hit prints compact receipt fields before terms and record, all 7 terms pass', () => {
+  const dir = state();
+  const path = put(`${dir}/runs`, '20261211-wait-x', progress());
+  const r = readState(dir);
+  expect(r.code, r.raw).toBe(0);
+  expect(Object.keys(r.out)).toEqual(['schemaVersion', 'host', 'path', 'runId', 'conditionId', 'recordType', 'sha256', 'mtime',
+    'hostReadAt', 'terms', 'record']);
+  expect(r.out.schemaVersion).toBe(1);
+  expect(r.out.host).toBe('io');
+  expect(r.out.path).toBe(path);
+  expect(r.out.sha256).toBe(sha(readFileSync(path)));
+  expect([r.out.runId, r.out.conditionId, r.out.recordType]).toEqual([RUN, 'cond-1', 'waiting-turn']);
+  expect(Number.isFinite(Date.parse(r.out.hostReadAt)) && Number.isFinite(Date.parse(r.out.mtime))).toBe(true);
+  expect(r.out.terms.map((t) => t.term)).toEqual(EXPECTED_TERMS);
+  expect(TERM_IDS).toEqual(EXPECTED_TERMS);
+  expect(r.out.terms.every((t) => t.state === 'pass' && Object.keys(t).join() === 'term,state,evidence')).toBe(true);
+  expect(r.out.record).toEqual(waiting());
+});
+
+test('single hit under the Git common dir with --workspace', () => {
+  const repo = `${tmp}/repo-${++n}`;
+  mkdirSync(repo);
+  expect(Bun.spawnSync(['git', 'init', '-q', repo], { env: scrubbed }).exitCode).toBe(0);
+  const path = put(`${repo}/.git/axstack/runs`, '20261211-a', progress());
+  const r = readState(state(), '--workspace', repo);
+  expect(r.code, r.raw).toBe(0);
+  expect(r.out.path).toBe(path);
+  // An existing non-Git workspace is skipped, recorded in discovery evidence, and does not hold.
+  const plain = `${tmp}/plain-${n}`;
+  mkdirSync(plain);
+  const dir = state();
+  put(`${dir}/runs`, 'r', progress());
+  const p = readState(dir, '--workspace', plain);
+  expect(p.code, p.raw).toBe(0);
+  expect(termOf(p, 'discovery').evidence).toContain('non-Git');
+  // A missing --workspace is discovery unknown.
+  const m = readState(dir, '--workspace', `${tmp}/missing-${n}`);
+  expect([m.code, stateOf(m, 'discovery')]).toEqual([2, 'unknown']);
+});
+
+test('rotated Coordinator dir is discovered and checked against streams.json owner', () => {
+  const dir = state();
+  const path = put(`${dir}/coordinator-runs`, 'old-coordinator', progress({ header: `Coordinator: ${T}` }));
+  writeFileSync(`${dir}/coordinator-runs/old-coordinator/streams.json`, JSON.stringify({ owner: { threadId: T } }));
+  const r = readState(dir);
+  expect(r.code, r.raw).toBe(0);
+  expect(r.out.path).toBe(path);
+  writeFileSync(`${dir}/coordinator-runs/old-coordinator/streams.json`, JSON.stringify({ owner: { threadId: 'thr-other' } }));
+  const stale = readState(dir);
+  expect([stale.code, stateOf(stale, 'driver-binding')]).toEqual([2, 'fail']);
+});
+
+test('old closing run A plus active waiting-turn run B exits 0', () => {
+  const dir = state();
+  put(`${dir}/runs`, 'a', progress({ wait: closing() }));
+  put(`${dir}/runs`, 'a-archived', progress({ status: 'Archived', wait: closing() }));
+  put(`${dir}/runs`, 'legacy', progress({ status: 'Archived', wait: { ...closing(), schemaVersion: 1 } }));
+  const path = put(`${dir}/runs`, 'b', progress());
+  const r = readState(dir);
+  expect(r.code, r.raw).toBe(0);
+  expect(r.out.path).toBe(path);
+  // A closing record for the current run is itself the match.
+  const c = state();
+  put(`${c}/runs`, 'b', progress({ status: 'Archived', wait: closing({ runId: RUN }) }));
+  const cr = readState(c);
+  expect([cr.code, cr.out.recordType]).toEqual([0, 'closing']);
+});
+
+test('indeterminate same-owner files fail closed even beside a valid candidate', () => {
+  const { runId: _, ...noRun } = waiting();
+  for (const bad of ['prose only, no JSON\n', fence('{"schemaVersion": 2,'), fence(noRun), fence({ ...waiting(), runId: 'bad id' }),
+    `${fence(waiting())}${fence(waiting())}`, fence({ ...waiting(), schemaVersion: 1 })]) {
+    const dir = state();
+    put(`${dir}/runs`, 'good', progress());
+    put(`${dir}/runs`, 'bad', progress({ wait: bad }));
+    const r = readState(dir);
+    expect([r.code, stateOf(r, 'discovery')], bad).toEqual([2, 'unknown']);
+    expect(JSON.stringify(r.out)).not.toContain('prose only');
+  }
+  const dir = state();
+  put(`${dir}/runs`, 'good', progress());
+  put(`${dir}/runs`, 'twice', `${progress()}\n## Wait\n\n${fence(waiting())}`);
+  expect(stateOf(readState(dir), 'discovery')).toBe('unknown');
+  // No ## Wait heading is a non-candidate, and a heading inside a fence never counts.
+  const quiet = state();
+  put(`${quiet}/runs`, 'good', progress());
+  put(`${quiet}/runs`, 'none', progress({ wait: null, extra: `\n\`\`\`\n## Wait\nnot json\n\`\`\`\n` }));
+  expect(readState(quiet).code).toBe(0);
+});
+
+test('two valid files claiming the same thread and run, or none, hold', () => {
+  const dir = state();
+  put(`${dir}/runs`, 'one', progress());
+  put(`${dir}/runs`, 'two', progress());
+  const r = readState(dir);
+  expect([r.code, stateOf(r, 'discovery')]).toEqual([2, 'unknown']);
+  const empty = readState(state());
+  expect([empty.code, stateOf(empty, 'discovery')]).toEqual([2, 'unknown']);
+  expect(empty.out.terms.map((t) => t.term)).toEqual(EXPECTED_TERMS);
+  expect([empty.out.path, empty.out.sha256, empty.out.record]).toEqual([null, null, null]);
+  const other = state();
+  put(`${other}/runs`, 'b', progress({ wait: waiting({ runId: 'run-C' }) }));
+  expect(readState(other).code).toBe(2);
+});
+
+test('symlinked file, run dir or root hold with scan-safety unknown', () => {
+  const real = state();
+  const target = put(`${real}/runs`, 'b', progress());
+  const file = state();
+  mkdirSync(`${file}/runs/b`, { mode: 0o700 });
+  symlinkSync(target, `${file}/runs/b/progress.md`);
+  const dir = state();
+  symlinkSync(`${real}/runs/b`, `${dir}/runs/b`);
+  const root = state();
+  rmSync(`${root}/runs`, { recursive: true });
+  symlinkSync(`${real}/runs`, `${root}/runs`);
+  for (const s of [file, dir, root]) {
+    const r = readState(s);
+    expect([r.code, stateOf(r, 'scan-safety')], s).toEqual([2, 'unknown']);
+  }
+});
+
+test('group-writable target file or run dir fails file-safety; an unrelated sibling does not', () => {
+  for (const modes of [{ fileMode: 0o664 }, { dirMode: 0o775 }]) {
+    const dir = state();
+    put(`${dir}/runs`, 'b', progress(), modes);
+    const r = readState(dir);
+    expect([r.code, stateOf(r, 'file-safety')]).toEqual([2, 'fail']);
+  }
+  const dir = state();
+  put(`${dir}/runs`, 'sibling', progress({ header: 'Driver: thr-other (sole writer)', wait: waiting({ owner: { ...OWNER, threadId: 'thr-other' } }) }),
+    { fileMode: 0o664, dirMode: 0o775 });
+  put(`${dir}/runs`, 'b', progress());
+  expect(readState(dir).code).toBe(0);
+});
+
+test('oversized file or wait block holds', () => {
+  const big = state();
+  put(`${big}/runs`, 'b', progress({ extra: `${'x'.repeat(1024 * 1024)}\n` }));
+  const r = readState(big);
+  expect([r.code, stateOf(r, 'scan-safety')]).toEqual([2, 'unknown']);
+  const block = state();
+  put(`${block}/runs`, 'b', progress({ wait: waiting({ diagnosis: 'x'.repeat(1000), authority: { scope: 'y'.repeat(1000), evidence: 'e' },
+    dependency: { kind: 'check', id: 'i', evidence: Array(20).fill('z'.repeat(1000)) } }) }));
+  expect(readState(block).code).toBe(2);
+});
+
+test('inputs: .., quotes and shell metacharacters hold before any filesystem use; usage errors exit 1', () => {
+  const dir = state();
+  put(`${dir}/runs`, 'b', progress());
+  for (const [flag, value] of [['--thread', 'a..b'], ['--thread', "a'b"], ['--thread', 'a;b'], ['--run', '$(id)'], ['--run', 'a b'],
+    ['--run', '-x'], ['--workspace', 'relative'], ['--workspace', '/a/../b'], ['--workspace', "/a'b"], ['--state-dir', '/a/..']]) {
+    const args = { '--thread': T, '--run': RUN, '--state-dir': dir, [flag]: value };
+    const r = read(['read', ...Object.entries(args).flat()]);
+    expect([r.code, stateOf(r, 'inputs')], `${flag} ${value}`).toEqual([2, 'fail']);
+    expect(r.out.terms.map((t) => t.term)).toEqual(EXPECTED_TERMS);
+  }
+  expect(read(['read', '--thread', T, '--state-dir', dir]).code).toBe(1);
+  expect(read(['read', '--thread', T, '--run', RUN, '--bogus', 'x']).code).toBe(1);
+  expect(read(['nope']).code).toBe(1);
+});
+
+test('schema: v1, legacy snoozeUntil, missing pause and malformed fields hold', () => {
+  const { pause: _, ...noPause } = waiting();
+  for (const bad of [{ ...waiting(), snoozeUntil: null }, noPause, waiting({ recordedAt: '2026-12-11T10:00:00' }),
+    waiting({ diagnosis: 'd'.repeat(1025) }), waiting({ wake: { mechanism: 'telepathy', id: null, scope: 's' } }),
+    waiting({ waitKind: 'sleeping' }), waiting({ pause: 'no' })]) {
+    const dir = state();
+    put(`${dir}/runs`, 'b', progress({ wait: bad }));
+    const r = readState(dir);
+    expect([r.code, stateOf(r, 'schema')], JSON.stringify(bad).slice(0, 80)).toEqual([2, 'fail']);
+  }
+  expect(validateWaitRecord(waiting())).toEqual([]);
+  expect(validateWaitRecord(closing())).toEqual([]);
+  expect(validateWaitRecord(closing({ outcome: 'maybe' })).length).toBeGreaterThan(0);
+  expect(validateWaitRecord({ ...waiting(), snoozeUntil: null }).join()).toContain('snoozeUntil');
+});
+
+// ---- WR-3 header grammar -------------------------------------------------------------------
+test('Driver/Coordinator header grammar binds the thread; narrative lines never do', () => {
+  for (const header of [`Driver: ${T}`, `- **Driver:** ${T} (sole writer)`, `- **Driver**: ${T}`, `Coordinator: ${T}`,
+    `Driver: T3 thread \`${T}\`/run-0 (sole writer)`, `* Driver: session ${T}`]) {
+    const dir = state();
+    put(`${dir}/runs`, 'b', progress({ header }));
+    const r = readState(dir);
+    expect(r.code, `${header}: ${r.raw}`).toBe(0);
+  }
+  expect(bindingHeaders(`Driver synthesis ${T}\n\`\`\`\nDriver: ${T}\n\`\`\`\n`)).toEqual([]);
+  expect(bindingHeaders(`- **Driver:** \`${T}\`/run-0\n`).map((h) => h.identity)).toEqual([T]);
+  const missing = state();
+  const path = put(`${missing}/runs`, 'b', progress({ header: `Driver synthesis ${T}` }));
+  const r = readState(missing);
+  expect([r.code, stateOf(r, 'driver-binding')]).toEqual([2, 'fail']);
+  expect(termOf(r, 'driver-binding').evidence).toContain(path);
+  const dup = state();
+  put(`${dup}/runs`, 'b', progress({ header: `Driver: ${T}\nCoordinator: ${T}` }));
+  const d = readState(dup);
+  expect([d.code, stateOf(d, 'driver-binding')]).toEqual([2, 'fail']);
+});
+
+// ---- WR-6 ssh-argv -------------------------------------------------------------------------
+const DIRS = ['/home/xzat/.claude/skills/axstack', '/home/xzat/.t3/userdata/providers/antigravity/abc/config/skills/axstack'];
+function binding(entry = {}, { fileMode = 0o600, host = 'iosatellite' } = {}) {
+  const path = `${tmp}/binding-${++n}.json`;
+  writeFileSync(path, JSON.stringify({ waitReadback: { [host]: { sshTarget: 'xzat@iosatellite', environmentId: 'env-sat',
+    bunPath: '/home/xzat/.bun/bin/bun', installedAxstackDir: DIRS[1], installedAxstackDirs: DIRS, stateDir: '/home/xzat/.local/state/axstack',
+    ...entry } } }));
+  chmodSync(path, fileMode);
+  return path;
+}
+const plan = (path, ...extra) => read(['ssh-argv', '--host', 'iosatellite', '--binding', path, '--thread', T, '--run', RUN, ...extra]);
+
+test('ssh-argv prints the hardened argv, helper allowlist and limits', () => {
+  const r = plan(binding(), '--workspace', '/home/xzat/dev/axstack');
+  expect(r.code, r.raw).toBe(0);
+  expect(r.out).toMatchObject({ schemaVersion: 1, host: 'iosatellite', environmentId: 'env-sat', timeoutMs: 10000, maxStdoutBytes: 65536,
+    allowedHelperPaths: DIRS.map((d) => `${d}/scripts/wait-record.js`) });
+  expect(r.out.argv).toEqual(['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'IdentitiesOnly=yes', '-o',
+    'ConnectTimeout=5', '-o', 'ConnectionAttempts=1', '-o', 'ServerAliveInterval=2', '-o', 'ServerAliveCountMax=2', '-o', 'ControlMaster=no',
+    '-o', 'ControlPath=none', '-o', 'ClearAllForwardings=yes', '-o', 'PermitLocalCommand=no', '-o', 'RemoteCommand=none', '-o', 'SendEnv=-*',
+    '--', 'xzat@iosatellite',
+    `cd / && /usr/bin/env -i PATH=/usr/bin:/bin '/home/xzat/.bun/bin/bun' --no-env-file '${DIRS[1]}/scripts/wait-record.js' read `
+    + `--state-dir '/home/xzat/.local/state/axstack' --thread '${T}' --run '${RUN}' --workspace '/home/xzat/dev/axstack'`]);
+  expect(r.out.terms.every((t) => t.state === 'pass')).toBe(true);
+  const bare = plan(binding());
+  expect(bare.code).toBe(0);
+  expect(bare.out.argv.at(-1).endsWith(`--run '${RUN}'`)).toBe(true);
+});
+
+test('ssh-argv holds on bad host, binding file safety, paths, membership and target', () => {
+  expect(read(['ssh-argv', '--host', 'evil', '--binding', binding(), '--thread', T, '--run', RUN]).code).toBe(2);
+  expect(plan(binding({}, { fileMode: 0o644 })).code).toBe(2);
+  expect(plan(binding({}, { host: 'io' })).code).toBe(2);
+  const link = `${tmp}/binding-link-${++n}.json`;
+  symlinkSync(binding(), link);
+  expect(plan(link).code).toBe(2);
+  expect(read(['ssh-argv', '--host', 'iosatellite', '--binding', 'relative.json', '--thread', T, '--run', RUN]).code).toBe(2);
+  for (const entry of [{ installedAxstackDirs: [...DIRS, '/home/x/../etc'] }, { installedAxstackDir: '/home/xzat/other/axstack' },
+    { installedAxstackDirs: [] }, { bunPath: "/bin/bun'; rm -rf ~" }, { stateDir: '/a/../b' }, { sshTarget: 'root@host; id' },
+    { sshTarget: '-oProxyCommand=x' }, { environmentId: '' }, { installedAxstackDir: '/home/xzat/.claude/skills/axstack/..' }]) {
+    const r = plan(binding(entry));
+    expect(r.code, JSON.stringify(entry)).toBe(2);
+    expect(r.out.argv).toBeUndefined();
+  }
+  expect(plan(binding(), '--workspace', '/a/../b').code).toBe(2);
+  expect(read(['ssh-argv', '--host', 'iosatellite', '--thread', T, '--run', RUN]).code).toBe(1);
+});
+
+// ---- isolation, run-init and envelope wait-apply -------------------------------------------
+test('cwd / with --no-env-file ignores a hostile bunfig.toml and .env', () => {
+  const hostile = `${tmp}/hostile-${++n}`;
+  mkdirSync(hostile);
+  const marker = `${hostile}/preload-ran`;
+  writeFileSync(`${hostile}/bunfig.toml`, 'preload = ["./evil.js"]\n');
+  writeFileSync(`${hostile}/evil.js`, `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'x');\n`);
+  writeFileSync(`${hostile}/.env`, 'HOME=/nonexistent\n');
+  const dir = state();
+  put(`${dir}/runs`, 'b', progress());
+  const args = [process.execPath, '--no-env-file', helper, 'read', '--thread', T, '--run', RUN, '--state-dir', dir];
+  // Negative control: the hostile preload runs when the helper starts from that cwd.
+  Bun.spawnSync(args, { cwd: hostile, env: scrubbed });
+  expect(existsSync(marker)).toBe(true);
+  rmSync(marker);
+  const r = Bun.spawnSync(args, { cwd: '/', env: scrubbed });
+  expect(r.exitCode, r.stderr.toString()).toBe(0);
+  expect(existsSync(marker)).toBe(false);
+});
+
+test('run-init creates 0700 run dirs and 0600 records under umask 0002', () => {
+  const repo = `${tmp}/umask-${++n}`;
+  mkdirSync(repo);
+  expect(Bun.spawnSync(['git', 'init', '-q', repo], { env: scrubbed }).exitCode).toBe(0);
+  const r = Bun.spawnSync(['sh', '-c', 'umask 0002 && exec "$0" --no-env-file "$1" --repo "$2" --slug wait-x --date 20261211',
+    process.execPath, `${scripts}/run-init.js`, repo], { cwd: '/', env: { ...scrubbed, TMPDIR: tmp } });
+  expect(r.exitCode, r.stderr.toString()).toBe(0);
+  const out = JSON.parse(r.stdout.toString());
+  expect(mode(out.runDir).toString(8)).toBe('700');
+  expect(mode(out.recordPath).toString(8)).toBe('600');
+});
+
+const envelope = `${scripts}/envelope.js`;
+function env(...args) {
+  const r = Bun.spawnSync([process.execPath, '--no-env-file', envelope, ...args], { cwd: '/', env: { ...scrubbed, TMPDIR: tmp } });
+  let out = null;
+  try { out = JSON.parse(r.stdout.toString()); } catch { out = r.stdout.toString(); }
+  return { code: r.exitCode, out, err: r.stderr.toString() };
+}
+function coordStore(id = 'crd-old') {
+  const root = `${tmp}/coord-${++n}`;
+  mkdirSync(root, { mode: 0o700 });
+  return { root, rt: ['--state-root', root, '--coord-thread-id', id], pm: `${root}/axstack/coordinator-runs/${id}/progress.md`,
+    stateDir: `${root}/axstack` };
+}
+const W = (tid = T, over = {}) => JSON.stringify(waiting({ owner: { ...OWNER, threadId: tid }, cleanupOwner: { ...OWNER, threadId: tid }, ...over }));
+const digest = (path) => sha(readFileSync(path));
+
+test('wait-apply --init writes the ledger skeleton, a Coordinator header and a readable ## Wait', () => {
+  const s = coordStore();
+  const r = env('wait-apply', ...s.rt, '--init', '--actor-thread-id', T, '--wait-json', W());
+  expect(r.code, JSON.stringify(r.out) + r.err).toBe(0);
+  const text = readFileSync(s.pm, 'utf8');
+  expect(text).toContain('## Stream ledger\n| streamKey | grantGen |');
+  expect(text).toContain('<!-- axstack-ledger-meta: {"appliedEventIds":[],"streamEffectSeq":{}} -->');
+  expect(text.match(/^Coordinator: thr-1$/gm)).toHaveLength(1);
+  expect(r.out.sha256).toBe(digest(s.pm));
+  expect(mode(s.pm).toString(8)).toBe('600');
+  // A later eventless ledger-apply still parses the ledger, and the helper reads the wait back.
+  expect(env('ledger-apply', ...s.rt, '--expected-sha256', digest(s.pm)).code).toBe(0);
+  const back = read(['read', '--thread', T, '--run', RUN, '--state-dir', s.stateDir]);
+  expect(back.code, back.raw).toBe(0);
+  expect(back.out.sha256).toBe(digest(s.pm));
+  // A second write replaces only ## Wait and keeps the ledger bytes.
+  const ledger = text.slice(text.indexOf('## Stream ledger'), text.indexOf('## Wait'));
+  const again = env('wait-apply', ...s.rt, '--expected-sha256', digest(s.pm), '--actor-thread-id', T, '--wait-json', W(T, { conditionId: 'cond-2' }));
+  expect(again.code, JSON.stringify(again.out)).toBe(0);
+  const next = readFileSync(s.pm, 'utf8');
+  expect(next).toContain(ledger);
+  expect(next.match(/^## Wait$/gm)).toHaveLength(1);
+  expect(next).toContain('"conditionId": "cond-2"');
+});
+
+test('wait-apply rotation adoption replaces a Driver: header in place and never duplicates it', () => {
+  const s = coordStore();
+  expect(env('ledger-apply', ...s.rt, '--init').code).toBe(0);
+  const seeded = readFileSync(s.pm, 'utf8').replace('\n\n## Stream ledger', '\n\n- **Driver:** crd-old (sole writer)\nNotes stay.\n\n## Stream ledger');
+  writeFileSync(s.pm, seeded);
+  const r = env('wait-apply', ...s.rt, '--expected-sha256', digest(s.pm), '--actor-thread-id', T, '--wait-json', W());
+  expect(r.code, JSON.stringify(r.out)).toBe(0);
+  const text = readFileSync(s.pm, 'utf8');
+  expect(text).toContain('\nCoordinator: thr-1\nNotes stay.\n');
+  expect(text).not.toContain('crd-old (sole writer)');
+  expect(bindingHeaders(text)).toHaveLength(1);
+  // More than one bound header already present fails closed without mutating.
+  writeFileSync(s.pm, `${text}\nDriver: thr-x\n`);
+  const before = readFileSync(s.pm, 'utf8');
+  const dup = env('wait-apply', ...s.rt, '--expected-sha256', digest(s.pm), '--actor-thread-id', T, '--wait-json', W());
+  expect(dup.code).toBe(2);
+  expect(readFileSync(s.pm, 'utf8')).toBe(before);
+});
+
+test('wait-apply rejects owner mismatch, stale owners, stale CAS and bad schema without writing', () => {
+  const s = coordStore();
+  expect(env('wait-apply', ...s.rt, '--init', '--actor-thread-id', T, '--wait-json', W()).code).toBe(0);
+  const before = readFileSync(s.pm, 'utf8');
+  const cas = ['--expected-sha256', digest(s.pm)];
+  expect(env('wait-apply', ...s.rt, ...cas, '--actor-thread-id', T, '--wait-json', W('thr-other')).code).toBe(2);
+  expect(env('wait-apply', ...s.rt, '--expected-sha256', '0'.repeat(64), '--actor-thread-id', T, '--wait-json', W()).code).toBe(2);
+  expect(env('wait-apply', ...s.rt, ...cas, '--actor-thread-id', T, '--wait-json', JSON.stringify({ ...waiting(), snoozeUntil: null })).code).toBe(2);
+  expect(env('wait-apply', ...s.rt, ...cas, '--actor-thread-id', T, '--wait-json', '{').code).toBe(1);
+  // streams.json now names the new owner; the old Coordinator is fenced out.
+  expect(env('streams-apply', ...s.rt, '--init', '--actor-thread-id', 'thr-new', '--event', JSON.stringify({ type: 'init', environmentId: 'env-1' })).code).toBe(0);
+  const stale = env('wait-apply', ...s.rt, ...cas, '--actor-thread-id', T, '--wait-json', W());
+  expect(stale.code).toBe(2);
+  expect(readFileSync(s.pm, 'utf8')).toBe(before);
+  expect(env('wait-apply', ...s.rt, ...cas, '--actor-thread-id', 'thr-new', '--wait-json', W('thr-new')).code).toBe(0);
+});
+
+test('concurrent wait-apply with one CAS digest lands exactly once and keeps the ledger', async () => {
+  const s = coordStore();
+  expect(env('wait-apply', ...s.rt, '--init', '--actor-thread-id', T, '--wait-json', W()).code).toBe(0);
+  const base = readFileSync(s.pm, 'utf8');
+  const ledger = base.slice(base.indexOf('## Stream ledger'), base.indexOf('## Wait'));
+  const cas = digest(s.pm);
+  const spawn = (cond) => Bun.spawn([process.execPath, '--no-env-file', envelope, 'wait-apply', ...s.rt, '--expected-sha256', cas,
+    '--actor-thread-id', T, '--wait-json', W(T, { conditionId: cond })], { cwd: '/', env: { ...scrubbed, TMPDIR: tmp }, stdout: 'ignore', stderr: 'ignore' }).exited;
+  const codes = (await Promise.all([spawn('c-a'), spawn('c-b'), spawn('c-c')])).sort();
+  expect(codes).toEqual([0, 2, 2]);
+  const text = readFileSync(s.pm, 'utf8');
+  expect(text).toContain(ledger);
+  expect(text.match(/^## Wait$/gm)).toHaveLength(1);
+  expect(lstatSync(s.pm).isFile()).toBe(true);
+});
