@@ -1,37 +1,147 @@
-import { identity, instant, pointer, sameOwner } from './observations.js';
+import { HOSTS, identity, instant, isObj, pointer, sameOwner } from './observations.js';
 
 const text = (value) => typeof value === 'string' && value.trim().length > 0;
 const referenceList = (value) => Array.isArray(value) && value.length > 0 && value.every(pointer);
+const validId = (value) => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9:._%@+-]{0,255}$/.test(value) && !value.includes('..');
 const waitKinds = new Set(['active-worker', 'own-pr-ci-review', 'external-dependency', 'human-approval',
   'explicit-pause', 'failed-interrupted', 'completed-cleanup', 'unknown']);
+export const TERM_IDS = ['inputs', 'scan-safety', 'discovery', 'file-safety', 'driver-binding', 'run-binding', 'schema'];
 
-export function currentRecord(thread, owner, maxMessages) {
-  if (thread.historyKnown !== true || !Array.isArray(thread.messages) || thread.messages.length > maxMessages) return null;
-  // Native roles and authorship are supplied by the caller, never reconstructed from text.
-  const last = thread.messages.at(-1);
-  if (last?.role !== 'assistant' || last.source !== 'native' || !sameOwner(last.author, owner) || !pointer(last.id)
-    || !pointer(thread.latestRunId) || last.runId !== thread.latestRunId
-    || typeof last.text !== 'string') return null;
-  let record = null;
-  for (const match of last.text.matchAll(/(?:^|\n)```json\s*\n([\s\S]*?)\n```(?=\n|$)/g)) {
-    try { record = JSON.parse(match[1]); } catch { record = null; }
+// ---- v2 "## Wait" schema, kept in parity with wait-record.js validateWaitRecord ------------------
+const PR_SCOPE = /\b(?:pr|pull[- ]?request)(?:\s+#?\d+)?\s+watch\b|\bpr[-_ ]?watch\b|\bwatch_pull_request\b/i;
+function canonicalPrUrl(id) {
+  let url;
+  try { url = new URL(id); } catch { return false; }
+  return url.protocol === 'https:' && url.href === id && !url.username && !url.password && !url.port
+    && !url.search && !url.hash && url.hostname.length <= 253
+    && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(url.hostname)
+    && !/^\d+$/.test(url.hostname.split('.').at(-1))
+    && /^\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/pull\/[1-9]\d*$/.test(url.pathname);
+}
+function validWake(wake) {
+  if (!isObj(wake) || !['native-event', 'named-external-check', 'user-reply', 'none'].includes(wake.mechanism)
+    || !text(wake.scope) || !(wake.id === null || pointer(wake.id))) return false;
+  const prWatch = wake.mechanism === 'native-event' && typeof wake.id === 'string'
+    && (PR_SCOPE.test(wake.scope) || /^https?:\/\//i.test(wake.id) || /^(?:pr|pull)[-#]\d+$/i.test(wake.id));
+  return !prWatch || canonicalPrUrl(wake.id);
+}
+const longString = (value) => (typeof value === 'string' ? value.length > 1024
+  : Array.isArray(value) || isObj(value) ? Object.values(value).some(longString) : false);
+const owned = (value) => isObj(value) && identity(value);
+
+export function validRecord(r) {
+  if (!isObj(r) || r.schemaVersion !== 2 || !validId(r.runId) || !instant(r.recordedAt) || !owned(r.owner)
+    || !pointer(r.conditionId) || !text(r.diagnosis) || !isObj(r.authority) || !text(r.authority.scope)
+    || !pointer(r.authority.evidence) || !isObj(r.nextAction) || !text(r.nextAction.action) || !text(r.nextAction.mode)
+    || !pointer(r.nextAction.evidence) || !validWake(r.wake) || !isObj(r.lifetime) || !text(r.lifetime.scope)
+    || !instant(r.lifetime.expiresAt) || !owned(r.cleanupOwner) || longString(r)) return false;
+  if (r.recordType === 'closing') {
+    return ['resolved', 'completed', 'cancelled', 'accepted-handoff'].includes(r.outcome) && referenceList(r.evidence)
+      && Array.isArray(r.cleanup) && r.cleanup.every((c) => isObj(c) && pointer(c.id) && text(c.scope)
+        && ['absent', 'stopped', 'preserved-shared', 'unknown'].includes(c.state) && pointer(c.receipt));
   }
-  if (record?.schemaVersion !== 1 || !sameOwner(record.owner, owner) || !pointer(record.conditionId)
-    || !text(record.diagnosis) || !text(record.authority?.scope) || !pointer(record.authority?.evidence)
-    || !text(record.nextAction?.action) || !text(record.nextAction?.mode) || !pointer(record.nextAction?.evidence)
-    || !text(record.wake?.mechanism) || !(record.wake.id === null || pointer(record.wake.id))
-    || !text(record.wake.scope) || !text(record.lifetime?.scope) || !instant(record.lifetime.expiresAt)
-    || !identity(record.cleanupOwner)) return null;
-  if (record.recordType === 'closing') {
-    return ['resolved', 'completed', 'cancelled', 'accepted-handoff'].includes(record.outcome)
-      && referenceList(record.evidence) && Array.isArray(record.cleanup) ? record : null;
+  return r.recordType === 'waiting-turn' && waitKinds.has(r.waitKind) && typeof r.pause === 'boolean'
+    && isObj(r.dependency) && text(r.dependency.kind) && pointer(r.dependency.id) && referenceList(r.dependency.evidence)
+    && isObj(r.lastMeaningfulProgress) && instant(r.lastMeaningfulProgress.at) && pointer(r.lastMeaningfulProgress.evidence)
+    && (r.nextEligibleCheck === null || instant(r.nextEligibleCheck)) && !Object.hasOwn(r, 'snoozeUntil');
+}
+
+// ---- wait-record.js read envelope and its native activity receipt -------------------------------
+// A schemaVersion 1 read envelope whose exactly seven named terms all pass.
+export function envelopeOk(env) {
+  const ids = Array.isArray(env?.terms) ? env.terms.map((entry) => entry?.term) : [];
+  return isObj(env) && env.schemaVersion === 1 && HOSTS.includes(env.host)
+    && typeof env.path === 'string' && /^\/[A-Za-z0-9._/@+-]+$/.test(env.path) && /^[0-9a-f]{64}$/.test(env.sha256 ?? '')
+    && instant(env.hostReadAt) && validId(env.runId) && pointer(env.conditionId) && ['waiting-turn', 'closing'].includes(env.recordType)
+    && ids.length === TERM_IDS.length && new Set(ids).size === ids.length && TERM_IDS.every((id) => ids.includes(id))
+    && env.terms.every((entry) => entry.state === 'pass');
+}
+const sameRun = (a, b) => ['runId', 'conditionId', 'recordType'].every((field) => a[field] === b[field]);
+
+// An absolute installed <root>/scripts/wait-record.js path with no ".." segment.
+export const helperPath = (path) => typeof path === 'string' && /^\/[A-Za-z0-9._/-]+\/scripts\/wait-record\.js$/.test(path)
+  && !path.split('/').includes('..');
+const WRAPPER = /^(?:\/usr\/bin\/|\/bin\/)?(?:bash -lc|sh -c) (?:'([^']*)'|"([^"$`\\]*)")$/;
+// True for exactly `bun --no-env-file <allowed helper> read --thread <thread> --run <run>` plus optional
+// --workspace/--state-dir, after an optional bash -lc / sh -c wrapper and an optional `cd / &&` prefix.
+function selfCheck(command, helpers, thread, run) {
+  const wrapped = command.match(WRAPPER);
+  const line = (wrapped ? wrapped[1] ?? wrapped[2] : command).replace(/^cd \/ && /, '');
+  if (!/^[A-Za-z0-9 /._:%@+'-]+$/.test(line)) return false;
+  const words = line.split(' ').filter(Boolean).map((word) => (/^'[^']*'$/.test(word) ? word.slice(1, -1) : word));
+  const [bun, noEnv, script, sub, ...flags] = words;
+  if (words.some((word) => word.includes("'")) || !(bun === 'bun' || /^\/[A-Za-z0-9._/-]*\/bun$/.test(bun))
+    || noEnv !== '--no-env-file' || !helpers.includes(script) || sub !== 'read' || flags.length % 2) return false;
+  const seen = {};
+  for (let index = 0; index < flags.length; index += 2) {
+    if (!['--thread', '--run', '--workspace', '--state-dir'].includes(flags[index]) || flags[index] in seen) return false;
+    seen[flags[index]] = flags[index + 1];
   }
-  if (record.recordType !== 'waiting-turn' || !waitKinds.has(record.waitKind)
-    || !text(record.dependency?.kind) || !pointer(record.dependency?.id) || !referenceList(record.dependency?.evidence)
-    || !instant(record.lastMeaningfulProgress?.at) || !pointer(record.lastMeaningfulProgress?.evidence)
-    || typeof record.pause !== 'boolean' || !(record.snoozeUntil === null || instant(record.snoozeUntil))
-    || !(record.nextEligibleCheck === null || instant(record.nextEligibleCheck))) return null;
-  return record;
+  return seen['--thread'] === thread && seen['--run'] === run;
+}
+// Splits "$ <command>\n<stdout>" (Claude Agent, Codex) or the Antigravity "Created At ... Command output:" form.
+function commandOutput(body) {
+  if (typeof body !== 'string' || !body.startsWith('$ ')) return null;
+  const lines = body.replace(/\r/g, '').split('\n');
+  let rest = lines.slice(1);
+  if (rest[0]?.startsWith('Created At:')) {
+    const start = rest.indexOf('Command output:');
+    if (start < 0 || !rest.slice(0, start).includes('Command exited with code 0.')) return null;
+    rest = rest.slice(start + 1);
+  }
+  return { command: lines[0].slice(2), stdout: rest.join('\n').trim() };
+}
+
+// The owner's last command in latestRunId must be the completed, untruncated self-check of an installed
+// helper, followed only by reasoning, checkpoints and at most one assistant message.
+export function extractActivityReceipt(activity, owner, latestRunId, allowedHelperPaths, activityComplete) {
+  if (activityComplete !== true || !Array.isArray(activity) || !Array.isArray(allowedHelperPaths)
+    || allowedHelperPaths.length === 0 || !allowedHelperPaths.every(helperPath)) return null;
+  const items = activity.filter((entry) => entry?.runId === latestRunId);
+  if (!items.every((entry, index) => Number.isFinite(entry.position)
+    && (index === 0 || entry.position > items[index - 1].position))) return null;
+  const at = items.findLastIndex((entry) => entry.type === 'command_execution');
+  const check = items[at];
+  const suffix = items.slice(at + 1);
+  if (!check || check.sourceThreadId !== owner.threadId || check.status !== 'completed' || check.textTruncated === true
+    || check.nextTextOffset != null || suffix.some((entry) => !['reasoning', 'checkpoint', 'assistant_message'].includes(entry.type))
+    || suffix.filter((entry) => entry.type === 'assistant_message').length > 1) return null;
+  const parsed = commandOutput(check.text);
+  if (!parsed || !selfCheck(parsed.command, allowedHelperPaths, owner.threadId, latestRunId)) return null;
+  let receipt = null;
+  try { receipt = JSON.parse(parsed.stdout); } catch { return null; }
+  return envelopeOk(receipt) ? receipt : null;
+}
+
+// ---- current registration ------------------------------------------------------------------
+// The owner's v2 record, only when native run state, message tail, helper envelope, record, receipt
+// (when required) and both clocks agree. Anything else is null: current-record unknown, report-only.
+export function currentRecord(raw, owner, maxMessages, clock) {
+  if (raw.activeRunId !== null || raw.latestRunStatus !== 'completed' || !validId(raw.latestRunId)) return null;
+  const messages = raw.messages;
+  if (raw.historyKnown !== true || !Array.isArray(messages) || messages.length === 0 || messages.length > maxMessages) return null;
+  const last = messages.at(-1);
+  const ownerTurn = last?.role === 'assistant' && last.source === 'native' && sameOwner(last.author, owner);
+  const scheduledWake = last?.role === 'user' && last.source === 'schedule';
+  if (!pointer(last?.id) || !(ownerTurn || scheduledWake) || last.runId !== raw.latestRunId) return null;
+  const env = raw.waitRecord;
+  const record = env?.record;
+  if (!envelopeOk(env) || env.host !== owner.host || env.destinationHost !== owner.host
+    || env.destinationEnvironmentId !== owner.environmentId || !instant(env.readAt)
+    || !validRecord(record) || !sameOwner(record.owner, owner) || record.runId !== raw.latestRunId || !sameRun(env, record)) return null;
+  if (clock.provenance) {
+    const receipt = extractActivityReceipt(raw.activity, owner, raw.latestRunId, raw.allowedHelperPaths, raw.activityComplete);
+    if (!receipt || receipt.path !== env.path || receipt.sha256 !== env.sha256 || !sameRun(receipt, record)) return null;
+  }
+  // Owner clock: run start truncated to the second, record, helper read and run completion.
+  const completed = raw.latestRunCompletedAt;
+  if (!instant(raw.latestRunStartedAt) || !(completed == null || instant(completed))) return null;
+  const recorded = Date.parse(record.recordedAt);
+  if (Math.floor(Date.parse(raw.latestRunStartedAt) / 1000) * 1000 > recorded || recorded > Date.parse(env.hostReadAt)
+    || (completed != null && recorded > Date.parse(completed))) return null;
+  // VOA clock: collection, collector read, evaluation and deadline.
+  const readAt = Date.parse(env.readAt);
+  return clock.collectedAt <= readAt && readAt <= clock.at && clock.at < clock.deadlineAt ? record : null;
 }
 
 export function condition(record, blocker, at) {
