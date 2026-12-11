@@ -56,7 +56,7 @@ export function envelopeOk(env) {
     && ids.length === TERM_IDS.length && new Set(ids).size === ids.length && TERM_IDS.every((id) => ids.includes(id))
     && env.terms.every((entry) => entry.state === 'pass');
 }
-const sameRun = (a, b) => ['runId', 'conditionId', 'recordType'].every((field) => a[field] === b[field]);
+export const sameRun = (a, b) => ['runId', 'conditionId', 'recordType'].every((field) => a[field] === b[field]);
 
 // An absolute installed <root>/scripts/wait-record.js path with no ".." segment.
 export const helperPath = (path) => typeof path === 'string' && /^\/[A-Za-z0-9._/-]+\/scripts\/wait-record\.js$/.test(path)
@@ -104,13 +104,14 @@ export function extractActivityReceipt(activity, owner, latestRunId, allowedHelp
   const check = items[at];
   const suffix = items.slice(at + 1);
   if (!check || check.sourceThreadId !== owner.threadId || check.status !== 'completed' || check.textTruncated === true
-    || check.nextTextOffset != null || suffix.some((entry) => !['reasoning', 'checkpoint', 'assistant_message'].includes(entry.type))
+    || check.nextTextOffset != null || suffix.some((entry) => !['reasoning', 'checkpoint', 'assistant_message'].includes(entry.type)
+      || (entry.type === 'assistant_message' && entry.sourceThreadId !== owner.threadId))
     || suffix.filter((entry) => entry.type === 'assistant_message').length > 1) return null;
   const parsed = commandOutput(check.text);
   if (!parsed || !selfCheck(parsed.command, allowedHelperPaths, owner.threadId, latestRunId)) return null;
   let receipt = null;
   try { receipt = JSON.parse(parsed.stdout); } catch { return null; }
-  return envelopeOk(receipt) ? receipt : null;
+  return envelopeOk(receipt) && receipt.host === owner.host ? receipt : null;
 }
 
 // ---- current registration ------------------------------------------------------------------
