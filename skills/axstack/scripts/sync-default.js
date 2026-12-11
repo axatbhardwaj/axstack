@@ -11,6 +11,7 @@ Opus high only when both are blocked. Unknown telemetry keeps the saved default.
   --cache-file FILE  Quota cache (default $XDG_CACHE_HOME or ~/.cache, /axstack/quota.json)
   --no-cache         Skip the 90s fresh-cache read
   --now ISO          Fixture clock; requires --usage-file
+  --help             Print this help
 Dry-run is the default and writes only the quota cache. --apply writes ONLY global
 defaultModelSelection in --settings via a sibling lock and atomic rename; symlinks refused.
 When every pool is unknown nothing is written. Output contains no secrets or emails.
