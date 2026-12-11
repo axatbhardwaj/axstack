@@ -172,3 +172,18 @@ test('cached windows hold fixed id and label tokens and verified corroboration o
     ['seven_day_fable', 'seven_day_fable']]);
   expect(entry.usageLimits.notApplicable).toEqual({ session: 'verified Claude weekly-only response' });
 });
+
+test('a symlink before a .. segment is refused although the resolved path has none', () => withDir((dir) => {
+  fs.mkdirSync(`${dir}/other/sub`, { recursive: true });
+  fs.symlinkSync(`${dir}/other/sub`, `${dir}/alias`);
+  const path = `${dir}/alias/../q.json`;
+  expect(() => readCache(path)).toThrow(/symlink/);
+  expect(() => writeCache(path, readCache(`${dir}/none.json`))).toThrow(/symlink/);
+  expect(() => updateCache(path, (c) => c)).toThrow(/symlink/);
+  const cwd = process.cwd();
+  process.chdir(dir);
+  try { expect(() => writeCache('alias/../q.json', readCache(`${dir}/none.json`))).toThrow(/symlink/); }
+  finally { process.chdir(cwd); }
+  expect(fs.readdirSync(`${dir}/other`)).toEqual(['sub']);
+  expect(fs.readdirSync(dir).sort()).toEqual(['alias', 'other']);
+}));
