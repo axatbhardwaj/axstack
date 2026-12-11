@@ -2,8 +2,9 @@
 // axstack — installation/setup CLI. Installs owned skill bundles and selected
 // role data, configures Claude settings, and checks host capabilities.
 // Installation activates no workflows. T3 owns runtime and model calls.
-import { readFileSync } from 'node:fs';
-import { join, resolve } from '../src/posixpath.js';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from '../src/posixpath.js';
+import { buildPackageRoot } from '../src/build-root.js' with { type: 'macro' };
 import {
   checkInstructionBinding,
   installBundle,
@@ -23,6 +24,46 @@ import { workflowCli } from '../src/workflow-cli.js';
 // spaces/percent/hash characters survive verbatim).
 const HERE = import.meta.dir;
 const PACKAGE_ROOT = resolve(HERE, '..');
+const COMPILED = HERE.startsWith('/$bunfs');
+const BUILD_PACKAGE_ROOT = buildPackageRoot();
+
+function isDirectory(p) {
+  try {
+    return statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function hasPackageAssets(dir, requirePresets) {
+  return typeof dir === 'string' && dir.startsWith('/') && !dir.startsWith('/$bunfs')
+    && isDirectory(join(dir, 'skills'))
+    && (!requirePresets || isDirectory(join(dir, 'profiles', 'presets')));
+}
+
+function resolveDefaultPackageRoot({ requirePresets = true } = {}) {
+  if (!COMPILED) return PACKAGE_ROOT;
+  const candidates = [];
+  const addFromBinary = (binPath) => {
+    if (!binPath?.startsWith('/')) return;
+    const binDir = dirname(binPath);
+    candidates.push(binDir, dirname(binDir));
+  };
+  try {
+    addFromBinary(realpathSync(process.execPath));
+  } catch {
+    // ignore unresolvable execPath
+  }
+  addFromBinary(process.execPath);
+  candidates.push(BUILD_PACKAGE_ROOT);
+  const seen = new Set();
+  for (const dir of candidates) {
+    if (!dir || seen.has(dir)) continue;
+    seen.add(dir);
+    if (hasPackageAssets(dir, requirePresets)) return dir;
+  }
+  return null;
+}
 
 function homeDir() {
   // Tilde expansion needs a known absolute home; with HOME missing, empty,
@@ -281,7 +322,7 @@ async function main() {
   let parsed;
   try {
     if (Bun.argv[2] === 'workflow') {
-      await workflowCli(Bun.argv.slice(3), PACKAGE_ROOT);
+      await workflowCli(Bun.argv.slice(3), resolveDefaultPackageRoot({ requirePresets: false }));
       return;
     }
     parsed = parseArgs(Bun.argv.slice(2));
@@ -316,6 +357,10 @@ async function main() {
       const legacyCodexManifest = legacyCodexDir
         ? await readLegacySkillsManifest(legacyCodexDir)
         : null;
+      const bundleDir = flags.bundle ? resolve(flags.bundle) : resolveDefaultPackageRoot();
+      if (!bundleDir) {
+        throw new Error('cannot locate default Axstack bundle from compiled binary; pass --bundle <dir>');
+      }
       /**
        * @type {Awaited<ReturnType<typeof installBundle>> & {
        *   legacyCodex?: {removed: string[], preserved: string[], missing: string[], skipped?: boolean,
@@ -324,7 +369,7 @@ async function main() {
        * }}
        */
       const summary = await installBundle({
-        bundleDir: flags.bundle ? resolve(flags.bundle) : PACKAGE_ROOT,
+        bundleDir,
         skillsDir,
         preset: flags.preset,
         instructionsPath,
