@@ -40,6 +40,7 @@ export function readCache(path) {
   try { data = JSON.parse(fs.readFileSync(path, 'utf8')); }
   catch { return empty(); } // Missing or corrupt cache is only lost history.
   if (data?.version !== 1 || typeof data.accounts !== 'object' || typeof data.holds !== 'object') return empty();
+  if (!data.rebalance || typeof data.rebalance !== 'object' || Array.isArray(data.rebalance)) delete data.rebalance;
   return { ...empty(), ...data };
 }
 
