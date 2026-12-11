@@ -450,3 +450,112 @@ test('concurrent wait-apply with one CAS digest lands exactly once and keeps the
   expect(text.match(/^## Wait$/gm)).toHaveLength(1);
   expect(lstatSync(s.pm).isFile()).toBe(true);
 });
+
+// ---- review r1 repairs -----------------------------------------------------------------------
+test('F1: an unreadable Git workspace holds even with a valid fallback record; a genuine non-Git one does not', () => {
+  const broken = `${tmp}/broken-git-${++n}`;
+  mkdirSync(broken);
+  expect(Bun.spawnSync(['git', 'init', '-q', broken], { env: scrubbed }).exitCode).toBe(0);
+  writeFileSync(`${broken}/.git/config`, '[core\n\tbare = maybe\n');
+  const dir = state();
+  put(`${dir}/runs`, 'b', progress());
+  const r = readState(dir, '--workspace', broken);
+  expect([r.code, stateOf(r, 'discovery')]).toEqual([2, 'unknown']);
+  expect(termOf(r, 'discovery').evidence).toContain('Git');
+  const plain = `${tmp}/plain-git-${n}`;
+  mkdirSync(plain);
+  const ok = readState(dir, '--workspace', plain);
+  expect(ok.code, ok.raw).toBe(0);
+  expect(termOf(ok, 'discovery').evidence).toContain('non-Git');
+});
+
+const commented = `<!-- example, not live:\n${fence(waiting({ conditionId: 'example' }))}-->\n`;
+test('F2: a commented JSON fence is invisible inside ## Wait', () => {
+  const only = state();
+  put(`${only}/runs`, 'b', progress({ wait: commented }));
+  const r = readState(only);
+  expect([r.code, stateOf(r, 'discovery')]).toEqual([2, 'unknown']);
+  const single = state();
+  put(`${single}/runs`, 'b', progress({ wait: `<!-- ${fence(waiting()).replaceAll('\n', ' ')} -->\n` }));
+  expect(readState(single).code).toBe(2);
+  const beside = state();
+  put(`${beside}/runs`, 'b', progress({ wait: `${commented}\n${fence(waiting())}` }));
+  const b = readState(beside);
+  expect(b.code, b.raw).toBe(0);
+  expect(b.out.conditionId).toBe('cond-1');
+});
+
+test('F2: fences close only on the same marker with at least the opening length', () => {
+  const fake = fence(waiting({ conditionId: 'fake' }));
+  for (const wrapped of [`~~~text\n${fake}~~~\n`, `\`\`\`\`text\n${fake}\`\`\`\`\n`]) {
+    const dir = state();
+    put(`${dir}/runs`, 'b', progress({ wait: `${wrapped}\n${fence(waiting())}` }));
+    const r = readState(dir);
+    expect([r.code, r.out?.conditionId], wrapped.slice(0, 8)).toEqual([0, 'cond-1']);
+  }
+  // A ``` line inside a ~~~ fence neither closes it nor exposes a ## Wait heading.
+  const dir = state();
+  put(`${dir}/runs`, 'b', progress({ extra: '\n~~~\n```\n## Wait\n```\n~~~\n' }));
+  expect(readState(dir).code).toBe(0);
+  expect(bindingHeaders(`\`\`\`\`\n\`\`\`\nDriver: ${T}\n\`\`\`\`\n`)).toEqual([]);
+});
+
+const bigWait = (tid = T) => W(tid, { dependency: { kind: 'check', id: 'i', evidence: Array(20).fill('z'.repeat(1000)) } });
+test('F3: wait-apply refuses a fence over 16 KiB or a file over 1 MiB without writing', () => {
+  const fresh = coordStore();
+  const r = env('wait-apply', ...fresh.rt, '--init', '--actor-thread-id', T, '--wait-json', bigWait());
+  expect(r.code, JSON.stringify(r.out)).toBe(2);
+  expect(existsSync(fresh.pm)).toBe(false);
+  const s = coordStore();
+  expect(env('wait-apply', ...s.rt, '--init', '--actor-thread-id', T, '--wait-json', W()).code).toBe(0);
+  const before = readFileSync(s.pm, 'utf8');
+  expect(env('wait-apply', ...s.rt, '--expected-sha256', digest(s.pm), '--actor-thread-id', T, '--wait-json', bigWait()).code).toBe(2);
+  expect(readFileSync(s.pm, 'utf8')).toBe(before);
+  const padded = before.replace('\n## Wait', `\n${'p'.repeat(1024 * 1024 - before.length + 100)}\n\n## Wait`);
+  writeFileSync(s.pm, padded);
+  // The padding sits outside the ledger, so the file is readable only while it stays under 1 MiB.
+  const grow = env('wait-apply', ...s.rt, '--expected-sha256', digest(s.pm), '--actor-thread-id', T, '--wait-json', W(T, { diagnosis: 'd'.repeat(1000) }));
+  expect(grow.code, JSON.stringify(grow.out)).toBe(2);
+  expect(readFileSync(s.pm, 'utf8')).toBe(padded);
+});
+
+test('F4: a PR watch wake.id must be the canonical pull-request URL at read and wait-apply', () => {
+  const pr = (id) => ({ dependency: { kind: 'pr', id: 'https://github.com/org/repo/pull/123', evidence: ['e'] },
+    wake: { mechanism: 'native-event', id, scope: 'PR watch' } });
+  expect(validateWaitRecord(waiting(pr('pr-1')))).toContain('wake');
+  expect(validateWaitRecord(waiting(pr('https://github.com/org/repo/issues/123')))).toContain('wake');
+  expect(validateWaitRecord(waiting(pr('https://github.com/org/repo/pull/123')))).toEqual([]);
+  // Opaque schedule and child identities stay plain pointers.
+  expect(validateWaitRecord(waiting({ wake: { mechanism: 'native-event', id: 'sched-42', scope: 'schedule' } }))).toEqual([]);
+  const dir = state();
+  put(`${dir}/runs`, 'b', progress({ wait: waiting(pr('pr-1')) }));
+  const r = readState(dir);
+  expect([r.code, stateOf(r, 'schema')]).toEqual([2, 'fail']);
+  const s = coordStore();
+  expect(env('wait-apply', ...s.rt, '--init', '--actor-thread-id', T, '--wait-json', W(T, pr('pr-1'))).code).toBe(2);
+  expect(env('wait-apply', ...s.rt, '--init', '--actor-thread-id', T, '--wait-json', W(T, pr('https://github.com/org/repo/pull/123'))).code).toBe(0);
+});
+
+test('F5: run-init requests 0700 and 0600 at creation, not only by a later chmod', () => {
+  const repo = `${tmp}/create-${++n}`;
+  mkdirSync(repo);
+  expect(Bun.spawnSync(['git', 'init', '-q', repo], { env: scrubbed }).exitCode).toBe(0);
+  const spy = `${tmp}/spy-${n}.mjs`;
+  writeFileSync(spy, `import { mock } from 'bun:test';
+import * as real from 'node:fs';
+const fs = { ...real };
+const calls = [];
+const spy = (name) => (...a) => { calls.push([name, a[0].split('/').pop(), a.at(-1)]); return fs[name](...a); };
+mock.module('node:fs', () => ({ ...fs, mkdirSync: spy('mkdirSync'), writeFileSync: spy('writeFileSync') }));
+const { main } = await import(process.argv[2]);
+const code = main(['--repo', process.argv[3], '--slug', 'wait-x', '--date', '20261211'], { stdout: () => {}, stderr: (t) => process.stderr.write(t) });
+process.stdout.write(JSON.stringify({ code, calls }));
+`);
+  const r = Bun.spawnSync(['sh', '-c', 'umask 0002 && exec "$0" --no-env-file "$1" "$2" "$3"', process.execPath, spy, `${scripts}/run-init.js`, repo],
+    { cwd: '/', env: { ...scrubbed, TMPDIR: tmp } });
+  const out = JSON.parse(r.stdout.toString());
+  expect(out.code, r.stderr.toString()).toBe(0);
+  const call = (name, leaf) => out.calls.find(([n, l]) => n === name && l === leaf)?.[2];
+  expect(call('mkdirSync', '20261211-wait-x')?.mode).toBe(0o700);
+  expect(call('writeFileSync', 'progress.md')?.mode).toBe(0o600);
+});
