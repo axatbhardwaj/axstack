@@ -328,6 +328,49 @@ test('F8: unknown native wake facts stay unknown; legacy blocks bind to the owne
   expect(signal(other).legacyWaitBlock).toBe(false);
 });
 
+// ---- review r2: fresh second blocker, unknown guards, deadline-bound readback, row identity ----
+test('F2 r2: the second blocker must be inspected inside the second observation window', () => {
+  const at = (minutesAfterPreview) => new Date(Date.parse('2026-10-30T12:00:00Z') + minutesAfterPreview * 60000).toISOString();
+  for (const [inspectedAt, count] of [[at(0), 0], [at(0.5), 0], [at(1), 1], [at(1.5), 1], [at(2), 1], [at(2.5), 0],
+    ['2026-10-30T12:01:30', 0], ['not a time', 0]]) {
+    const input = fixture();
+    const second = revalidation(input); // collectedAt 12:01, at 12:02
+    second.rawGuards.blocker.inspectedAt = inspectedAt;
+    thread(input).revalidation = second;
+    expect(evaluate(input, 'send-check').continuations, inspectedAt).toHaveLength(count);
+  }
+});
+
+test('F3 r2: a closing record cannot clear incomplete native guards', () => {
+  const classOf = (change) => {
+    const input = fixture(); register(thread(input), closingRecord()); change(thread(input));
+    return evaluate(input).owners[0].classification;
+  };
+  for (const change of [(row) => { row.paused = null; }, (row) => { row.snoozed = 'unknown'; },
+    (row) => { delete row.blockedOnThreadWait; }, (row) => { delete row.pendingBackgroundTasks; },
+    (row) => { delete row.pendingRequests; }, (row) => { delete row.activeRunId; }]) {
+    expect(classOf(change)).toBe('unknown');
+  }
+  expect(classOf(() => {})).toBe('completed-cleanup');
+  expect(classOf((row) => { row.completed = true; row.paused = null; })).toBe('completed-cleanup');
+});
+
+test('F8 r2: a wake list row without its identity cannot prove absence', () => {
+  const signal = (input) => evaluate(input, 'recovery').owners[0].signals.wakeNative;
+  for (const [watches, expected] of [[[{ watching: true }], 'unknown'], [[null], 'unknown'], [[{ url: 7, watching: true }], 'unknown'],
+    [[], 'fail'], [[{ url: 'https://github.com/example/repo/pull/2', watching: true }], 'fail']]) {
+    const input = fixture(); thread(input).prWatches = watches;
+    expect(signal(input), JSON.stringify(watches)).toBe(expected);
+  }
+  for (const [schedules, expected] of [[[{ boundThreadId: owner.threadId, enabled: true }], 'unknown'], [['row'], 'unknown'],
+    [[], 'fail'], [[{ scheduledTaskId: 'schedule-2', boundThreadId: owner.threadId, enabled: true }], 'fail']]) {
+    const input = fixture();
+    editWait(input, (record) => { record.wake = { mechanism: 'native-event', id: 'schedule-1', scope: 'hourly check' }; });
+    thread(input).schedules = schedules;
+    expect(signal(input), JSON.stringify(schedules)).toBe(expected);
+  }
+});
+
 // ---- VOA-4: readback derived only from the private binding and the named owner ---------------
 const sibling = Bun.fileURLToPath(new URL('../../skills/axstack/scripts/wait-record.js', import.meta.url));
 const remoteOwner = { host: 'iosatellite', environmentId: 'env-iosatellite', threadId: 'driver',
@@ -451,6 +494,34 @@ test('F5: missing plans, spawn errors and incomplete output stay report-only', a
   for (const [stdout, code] of [[remoteEnvelope(), 255], [remoteEnvelope(), null], [null, 0]]) {
     expect((await readback(remote(), { run: async () => ({ exitCode: code, stdout }), now })).waitRecord).toBeNull();
   }
+});
+
+test('F5 r2: planner failures and a deadline crossed during planning or transport stay report-only', async () => {
+  const clock = (...times) => { let index = 0; return () => Date.parse(times[Math.min(index++, times.length - 1)]); };
+  const planning = remote({ deadlineAt: '2026-10-30T12:01:00Z' });
+  const thrown = await readback(planning, { run: runner().run, now, planSpawn: () => { throw new Error('spawn EAGAIN'); } });
+  expect(thrown.waitRecord).toBeNull();
+  const failing = runner();
+  expect((await readback(planning, { run: failing.run, now, planSpawn: () => ({ exitCode: 1, stdout: Buffer.from('') }) })).waitRecord).toBeNull();
+  expect(failing.calls).toEqual([]);
+  const timed = [];
+  await readback(remote({ deadlineAt: '2026-10-30T12:00:33Z' }), { run: runner().run, now,
+    planSpawn: (argv, options) => { timed.push(options.timeout); return Bun.spawnSync(argv, options); } });
+  expect(timed).toEqual([3000]);
+  const crossedPlanning = runner(); // the clock passes the deadline while the plan is derived
+  expect((await readback(planning, { run: crossedPlanning.run,
+    now: clock('2026-10-30T12:00:30Z', '2026-10-30T12:01:00Z') })).waitRecord).toBeNull();
+  expect(crossedPlanning.calls).toEqual([]);
+  const crossedTransport = runner(); // the read returns after the deadline
+  expect((await readback(planning, { run: crossedTransport.run,
+    now: clock('2026-10-30T12:00:30Z', '2026-10-30T12:00:40Z', '2026-10-30T12:01:00Z') })).waitRecord).toBeNull();
+  expect(crossedTransport.calls).toHaveLength(1);
+  expect(crossedTransport.calls[0].options.timeoutMs).toBe(10000);
+  const inTime = runner(); // positive control on the same clock shape
+  expect((await readback(planning, { run: inTime.run,
+    now: clock('2026-10-30T12:00:30Z', '2026-10-30T12:00:55Z', '2026-10-30T12:00:59Z') })).waitRecord)
+    .toMatchObject({ readAt: '2026-10-30T12:00:59.000Z' });
+  expect(inTime.calls[0].options.timeoutMs).toBe(5000);
 });
 
 test('F5: boundedRun stops reading and kills the child past the byte cap or timeout', async () => {
