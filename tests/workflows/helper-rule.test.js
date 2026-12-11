@@ -7,21 +7,21 @@ const guidance = () => sentences(readFileSync(`${import.meta.dir}/../../AGENTS.m
 const matrixHelper = /design[- ]matrix/i;
 const newHelperNames = [/usage-split/i, /evidence[- ](?:inspector|inspection)/i, /lane[- ]owner facts/i,
   /pr-fresh/i, /image[- ]resource extraction/i, /scratch/i, /capture/i, /sandbox/i, matrixHelper,
-  /drift[- ](?:check|inspection)/i, /quiet[- ]gate (?:facts|observations)/i, /envelope/i, /scope-claim/i];
+  /drift[- ](?:check|inspection)/i, /quiet[- ]gate (?:facts|observations)/i, /envelope/i, /scope-claim/i, /wait-record/i];
 const writerConcepts = [/process(?:es)?\b/i, /file[- ]?system/i, /containers?\b/i, /networks?\b/i,
   /clean[- ]?up/i, /scratch (?:execution|running)/i, /capture/i, /sandbox (?:run\/reap|reap\/run)/i];
 
 const rules = [
   ['scope', (text) => requires(text, /only the new helpers/i, /dispatch-plan/, /pr-shape/, /readiness/, /run-init/, /hooks-check/, ...newHelperNames),
-    'Only the new helpers scope-claim, envelope, quiet gate observations, drift inspection, image resource extraction, sandbox, capture, scratch, pr-fresh, lane owner facts, evidence inspection, usage-split, hooks-check, design matrix, run-init, readiness, pr-shape and dispatch-plan follow this rule.',
+    'Only the new helpers wait-record, scope-claim, envelope, quiet gate observations, drift inspection, image resource extraction, sandbox, capture, scratch, pr-fresh, lane owner facts, evidence inspection, usage-split, hooks-check, design matrix, run-init, readiness, pr-shape and dispatch-plan follow this rule.',
     [[/only the new helpers/i, 'all scripts']], [/hooks-check/, ...newHelperNames]],
   ['legacy behavior', (text) => requires(text, /existing scripts/i, /retain|keep/i, /behavior/i),
     'The existing scripts keep their behavior.', [[/retain|keep/i, 'change']]],
   ['pure facts', (text) => prohibits(text, /no state between calls/i, /fact.*plan helpers/i,
-    /dispatch-plan/, /pr-shape/, /readiness without --run/, /hooks-check/, matrixHelper, /explicit inputs/i, /read-only/i,
+    /dispatch-plan/, /pr-shape/, /readiness without --run/, /hooks-check/, matrixHelper, /wait-record read/, /explicit inputs/i, /read-only/i,
     /git/, /gh/, /saved T3 JSON/, /SQLite (?:exports|snapshots)/i, /Markdown/i, /stdout/, /caller-given path/i),
-    'Fact and plan helpers dispatch-plan, pr-shape, hooks-check, design matrix and readiness without --run consume explicit inputs, read-only git/gh or saved T3 JSON, SQLite snapshots or Markdown, emit to stdout or a caller-given path, and retain no state between calls.',
-    [[/no state between calls/i, 'persistent state between calls'], [/read-only/i, 'read-write']], [/hooks-check/, matrixHelper, /SQLite (?:exports|snapshots)/i, /Markdown/i]],
+    'Fact and plan helpers dispatch-plan, pr-shape, hooks-check, design matrix, wait-record read/ssh-argv and readiness without --run consume explicit inputs, read-only git/gh or saved T3 JSON, SQLite snapshots or Markdown, emit to stdout or a caller-given path, and retain no state between calls.',
+    [[/no state between calls/i, 'persistent state between calls'], [/read-only/i, 'read-write']], [/hooks-check/, matrixHelper, /wait-record read/, /SQLite (?:exports|snapshots)/i, /Markdown/i]],
   ['writer boundaries', (text) => requires(text, /writer helpers/i, /run-init/, /readiness --run/,
     /every side effect/i, /--help/, /write only (?:those|disclosed) paths/i, ...writerConcepts),
     'Writer helpers capture, scratch running, sandbox reap/run, readiness --run and run-init must list every side effect in --help covering processes, file system, containers, networks and clean-up, and write only disclosed paths.',
@@ -73,7 +73,7 @@ test('helper exit codes keep failed criteria separate from execution errors and 
 // role (former, legacy, ...) or a hedge such as "elsewhere" poisons the contract instead of being ignored.
 // Known limit: pronoun references to a helper in a sentence without its name are not attributed.
 const ROLE_SCAN = new RegExp(String.raw`(?<![\w-])(?:([\w-]+\.js)|(envelope|scope-claim|hooks-check|fs-lock|git-argv|dispatch-plan|pr-shape|readiness|run-init|usage-split|design-matrix)`
-  + String.raw`|(fact helpers?)|(writers?(?: helpers?)?)|(helpers?)|(elsewhere|otherwise|instead)|(make|check|advance|ledger-apply|streams-apply|stream-health))(?![\w-])`, 'gi');
+  + String.raw`|(fact helpers?)|(writers?(?: helpers?)?)|(helpers?)|(elsewhere|otherwise|instead)|(make|check|advance|ledger-apply|streams-apply|stream-health|wait-apply))(?![\w-])`, 'gi');
 const HEDGES = new Set(['former', 'formerly', 'legacy', 'deprecated', 'ex', 'previous', 'previously', 'old', 'non', 'pseudo', 'would-be']);
 const WANT_ROLES = { make: 'fact', check: 'fact', advance: 'writer', 'ledger-apply': 'writer' };
 function envelopeRoles(text) {
@@ -152,8 +152,10 @@ const registrations = [
     'Treat scope-claim.js as a writer helper.', [[/(?:is|as) a writer/i, 'as a reader']]],
   ['scope-claim transfer writer', [/scope-claim/, /transfer/, /(?:is|as) a writer/i],
     'scope-claim.js transfer is a writer helper.', [[/(?:is|as) a writer/i, 'as a reader']]],
-  ['messaging holds', [/hooks-check/, /envelope\.js/, /scope-claim\.js/, /failed criteria/i, /\bhold\b/i],
-    'Failed criteria are a hold for scope-claim.js, envelope.js and hooks-check.', [[/\bhold\b/gi, 'success']]],
+  ['messaging holds', [/hooks-check/, /envelope\.js/, /scope-claim\.js/, /wait-record\.js/, /failed criteria/i, /\bhold\b/i],
+    'Failed criteria are a hold for wait-record.js, scope-claim.js, envelope.js and hooks-check.', [[/\bhold\b/gi, 'success']]],
+  ['wait-record state-dir default', [/wait-record\.js/, /--state-dir/, /defaults?/i, /~\/\.local\/state\/axstack/],
+    'When --state-dir is omitted wait-record.js read defaults it to ~/.local/state/axstack.', [[/defaults?/i, 'never defaults']]],
   ['direct driver', [/current T3 thread/i, /direct driver/i],
     'The direct driver is the current T3 thread.', [[/direct driver/gi, 'delegated worker']]],
   ['stream forge owner', [/Coordinator/, /stream Driver/, /owns/i, /forge/i],
@@ -286,4 +288,16 @@ test('AGENTS.md envelope B2 roles: stream-health is a fact helper and streams-ap
     `${VALID_ROLES} In scope-claim.js, stream-health is a fact helper and streams-apply is a writer.`];
   for (const text of accepted) expect(b2(text), text.slice(0, 160)).toBe(true);
   for (const text of rejected) expect(b2(text), text.slice(0, 200)).toBe(false);
+});
+
+// WR-7: envelope.js wait-apply is a writer under the same clause ownership.
+test('AGENTS.md envelope roles: wait-apply is a writer', () => {
+  const wr = rolesFor({ ...WANT_B2, 'wait-apply': 'writer' });
+  checkRule(guidance(), wr,
+    'envelope.js stream-health, check and make are fact helpers, while wait-apply, ledger-apply, streams-apply and advance are writers.',
+    [[/fact helpers/gi, 'writer helpers']], [/wait-apply/]);
+  const rejected = [`${guidance()} In envelope.js, wait-apply is a fact helper.`,
+    'envelope.js make, check, stream-health and wait-apply are fact helpers, while advance, ledger-apply and streams-apply are writers.',
+    `${VALID_ROLES} In scope-claim.js, wait-apply is a writer.`];
+  for (const text of rejected) expect(wr(text), text.slice(0, 200)).toBe(false);
 });
