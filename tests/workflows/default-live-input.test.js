@@ -15,14 +15,15 @@ function hub(sentinel) {
     const { auth_index: id } = await req.json();
     const reset = new Date(Date.now() + 84 * 3600000).toISOString();
     const used = { c1: 100, c2: 42, x1: 20, x2: 16 }[id];
-    const usage = id.startsWith('c') ? { five_hour: null, seven_day: { utilization: used, resets_at: reset } }
+    const usage = id.startsWith('c') ? { five_hour: null, seven_day: { utilization: used, resets_at: reset },
+      limits: [{ kind: 'weekly_all', group: 'weekly', is_active: true, percent: used, resets_at: reset, scope: null }] }
       : { rate_limit: { primary_window: { used_percent: used, limit_window_seconds: 604800,
         reset_at: Math.floor(Date.parse(reset) / 1000) } } };
     return Response.json({ status_code: 200, body: JSON.stringify(usage) });
   } });
 }
 
-test('timer path: masked hub key, live seats, Neon kept, legacy default migrated, missing key degrades', async () => {
+test('timer path: masked hub key, live seats, unknown Neon yields to Astra, legacy default migrated, missing key degrades', async () => {
   const dir = fs.mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/default-live-input-`);
   const sentinel = 'cli-secret-sentinel';
   const server = hub(sentinel);
@@ -44,12 +45,14 @@ test('timer path: masked hub key, live seats, Neon kept, legacy default migrated
       for (const leak of [sentinel, '@example.test']) expect(out + err).not.toContain(leak);
       return { code, ...JSON.parse(out) };
     };
-    const kept = await invoke('--apply');
-    expect(kept).toMatchObject({ code: 0, action: 'unchanged', source: 'hub' });
-    expect(kept.selection.model).toBe('gemini-4-neon');
-    expect(kept.pools.claude).toMatchObject({ knownAccounts: 2, viableAccounts: 1 });
-    expect(kept.pools.openai.remaining).toBeCloseTo(82);
-    expect(kept.pools.google.state).toBe('unknown');
+    // Google has no hub telemetry: its unknown incumbent still yields to Astra 32 points ahead.
+    const moved = await invoke('--apply');
+    expect(moved).toMatchObject({ code: 0, action: 'updated', source: 'hub' });
+    expect(moved.selection.model).toBe('gpt-6.3-astra');
+    expect(moved.pools.claude).toMatchObject({ knownAccounts: 2, viableAccounts: 1 });
+    expect(moved.pools.openai.remaining).toBeCloseTo(82);
+    expect(moved.pools.google.state).toBe('unknown');
+    expect(await invoke('--apply')).toMatchObject({ code: 0, action: 'unchanged', source: 'cache' });
     const cache = fs.readFileSync(`${dir}/.cache/axstack/quota.json`, 'utf8');
     expect(cache).not.toContain(sentinel);
     expect(cache).not.toContain('@example.test');
