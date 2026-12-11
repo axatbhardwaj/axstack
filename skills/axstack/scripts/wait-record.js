@@ -108,6 +108,7 @@ function canonicalPrUrl(id) {
   return u.protocol === 'https:' && u.href === id && !u.username && !u.password && !u.port
     && !u.search && !u.hash && u.hostname.length <= 253
     && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(u.hostname)
+    && !/^\d+$/.test(u.hostname.split('.').at(-1))
     && /^\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/pull\/[1-9]\d*$/.test(u.pathname);
 }
 // A native wake whose scope names a PR watch, or whose id is a URL or PR shorthand, must be the canonical
@@ -162,10 +163,12 @@ export function parseMarkdown(markdown) {
   const fences = [];
   let fence = null;
   let comment = false;
-  lines.forEach((line, index) => {
+  lines.forEach((raw, index) => {
+    // A CRLF line is matched without its \r; raw keeps the original bytes.
+    const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
     if (fence) {
       const close = line.match(FENCE);
-      if (close && /^[ \t]*\r?$/.test(close[2]) && close[1][0] === fence.marker[0] && close[1].length >= fence.marker.length) {
+      if (close && /^[ \t]*$/.test(close[2]) && close[1][0] === fence.marker[0] && close[1].length >= fence.marker.length) {
         fences.push({ index: fence.index, info: fence.info, body: lines.slice(fence.index + 1, index).join('\n') });
         fence = null;
       }
@@ -175,7 +178,7 @@ export function parseMarkdown(markdown) {
     const open = line.match(FENCE);
     if (open && !(open[1][0] === '`' && open[2].includes('`'))) { fence = { index, marker: open[1], info: open[2].trim() }; return; }
     if (/^ {0,3}<!--/.test(line)) { comment = !line.includes('-->'); return; }
-    visible.push({ line, raw: line, index, hasComment: line.includes('<!--') || line.includes('-->'), html: HTML_START.test(line) });
+    visible.push({ line, raw, index, hasComment: line.includes('<!--') || line.includes('-->'), html: HTML_START.test(line) });
   });
   if (fence) fences.push({ index: fence.index, info: fence.info, body: null });
   return { lines, visible, fences };
