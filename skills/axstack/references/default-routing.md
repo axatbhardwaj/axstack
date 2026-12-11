@@ -72,18 +72,39 @@ two labs. Every pick carries `target` for `delegate_task` and `modelSelection` f
 
 ## Idle threads
 
-`axstack-quota rebalance --threads threads.json --json` reads an array of T3
-thread summaries and returns switches and skips. Busy, settled, archived,
-pinned, Sol and child threads stay put. Explicit drivers and titles beginning
-with `Driver:` use driver routing. Other threads use owner routing. A normal
-move needs a 20-point lead and three hours since the recorded switch.
-Exhausted, throttled and reserve pools can move immediately to a healthy lab.
+`axstack-quota rebalance --threads threads.json --json` returns an advisory
+plan. Supply a JSON array of fresh `t3_thread_read` summaries from one environment,
+because list rows can omit pending requests. The caller adds `role` from known
+run ownership (`axstack-owner` or `axstack-driver`), because ordinary chats can
+also have a `Driver:` title. A read supplies neither role nor environment.
+The caller can add `environmentId` for pass-through. A switch includes
+`threadId` and `to.modelSelection` for `t3_thread_configure`.
 
-The command never changes threads. Each switch supplies `threadId`,
-`environmentId` and `to.modelSelection` for `t3_thread_configure`.
-Only `--record` writes planned switch times by thread ID to the active cache.
-It prunes records older than seven days. With `--usage-file`, recording also
-needs an explicit `--cache-file`.
+Only top-level threads with unique IDs qualify. Delegated child drivers,
+waiting parents, worker titles and `Needs you:` notices stay put. Missing
+lifecycle fields also skip the thread. Eligible reads have all of these values:
+
+- `status` is `idle` or `completed`. Both `pendingRequestCount` and the length
+  of the `pendingBackgroundTasks` array are zero.
+- `activeRunId`, `parentThreadId` and `relationshipToParent` are null.
+- `pinned`, `settled`, `archived`, `snoozed` and `blockedOnThreadWait` are false.
+  A supplied `pinnedModel` must also be false.
+- `providerInstanceId` and `model` match native Neon, Astra or Opus.
+  Sol and third-party Antigravity models stay put.
+
+A normal move requires measured headroom on both sides, a 20-point lead
+and three hours since the recorded plan. Exhausted, throttled and reserve
+pools can move immediately to a healthy lab. Read-only planning checks holds
+again after probing. Status, rebalance and default JSON report `sources.hub`
+and `sources.agy` independently. A live probe paired with a cached reading
+has `source: "mixed"`. Probe errors and cache warnings appear when present.
+
+The command never changes threads. Only `--record` writes the quota cache.
+It records planned switch times by thread ID and prunes history older than
+seven days. A record gives no proof of a switch. Use `--now` only with
+`--usage-file` and specify a separate fixture `--cache-file` when recording
+snapshots, because a fixture clock can expire real holds and cooldowns.
+Missing required flags exit 1 before probing or writing.
 
 ## Run or enable
 
