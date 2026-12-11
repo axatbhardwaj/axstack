@@ -1,6 +1,6 @@
 // Plan only. The caller owns t3_thread_configure and decides when to record a batch.
 import { LABS } from './quota-pace.js';
-import { BLOCKED, pick, rebalanceLab } from './quota-pick.js';
+import { BLOCKED, measuredPool, pick, rebalanceLab } from './quota-pick.js';
 
 function skipReason(t) {
   if (t.settled !== false || t.archived !== false || t.snoozed !== false
@@ -35,7 +35,7 @@ export function planRebalance({ threads, pools, settings, catalogs, now, lastSwi
     if (LABS.every((lab) => pools[lab]?.state === 'unknown')) { skip('all-pools-unknown'); continue; }
     const pool = pools[current];
     const emergency = BLOCKED.has(pool?.state);
-    if (!emergency && (!['ok', 'behind'].includes(pool?.state) || !Number.isFinite(pool.headroom))) {
+    if (!emergency && !measuredPool(pool)) {
       skip('unknown-current-pool');
       continue;
     }
