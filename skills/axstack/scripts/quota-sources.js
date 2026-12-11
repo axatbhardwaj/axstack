@@ -60,6 +60,13 @@ function fromSnapshots(snapshots, now) {
   return { accounts: accounts.map((a) => aged(tokenize(a), now)), hubError, hubSeen };
 }
 
+function summarySource({ hub, agy }) {
+  if (hub === 'usage-file') return 'usage-file';
+  if (hub === 'cache' || agy === 'cache') return hub === 'live' || agy === 'live' ? 'mixed' : 'cache';
+  if (hub === 'live') return 'hub';
+  return agy === 'live' ? 'agy' : 'unavailable';
+}
+
 /** @param {{ settings?: any, settingsPath?: string, agySettingsPath?: string, usage?: any[] | null, cachePath?: string | null, noCache?: boolean, readOnly?: boolean,
  *   now: number }} o */
 export async function gather(o) {
@@ -128,9 +135,6 @@ export async function gather(o) {
   const pools = pacePools([...accounts, ...cached], { now: o.now, holds });
   if (hubError) for (const lab of ['claude', 'openai']) pools[lab].degraded = true;
   if (agyError) pools.google.degraded = true;
-  const source = sources.hub === 'usage-file' ? 'usage-file'
-    : Object.values(sources).includes('cache') ? (Object.values(sources).includes('live') ? 'mixed' : 'cache')
-    : sources.hub === 'live' ? 'hub' : sources.agy === 'live' ? 'agy' : 'unavailable';
-  return { source, sources, pools, holds, ...(hubError ? { hubError } : {}), ...(agyError ? { agyError } : {}),
+  return { source: summarySource(sources), sources, pools, holds, ...(hubError ? { hubError } : {}), ...(agyError ? { agyError } : {}),
     ...(warnings.length ? { warnings } : {}) };
 }
