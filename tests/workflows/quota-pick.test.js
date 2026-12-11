@@ -11,8 +11,8 @@ const effort = (r) => r.target?.options[0].value;
 
 test('targets are ready-to-pass T3 shapes bound to discovered instances', () => {
   const r = run('axstack-driver');
-  expect(r).toMatchObject({ action: 'pick', role: 'axstack-driver', lab: 'claude' });
-  expect(r.target).toEqual({ providerInstanceId: 'claudeAgent', model: 'claude-opus-5-5', options: [{ id: 'effort', value: 'high' }] });
+  expect(r).toMatchObject({ action: 'pick', role: 'axstack-driver', lab: 'openai' });
+  expect(r.target).toEqual({ providerInstanceId: 'codex', model: 'gpt-6.3-astra', options: [{ id: 'reasoningEffort', value: 'high' }] });
   const s = settings(); s.providerInstances = { mine: { driver: 'codex', enabled: true } };
   expect(pick({ role: 'axstack-verifier', pools: pools(), settings: s }).target.providerInstanceId).toBe('mine');
 });
