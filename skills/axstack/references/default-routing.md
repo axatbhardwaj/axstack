@@ -22,14 +22,19 @@ refused, requests time out after 15 seconds, and at most 32 accounts are queried
 Readings pass through a private cache (`$XDG_CACHE_HOME` or `~/.cache`, then
 `axstack/quota.json`; 0600 file, new directories 0700, symlinks refused anywhere on
 the path, atomic). Updates run under a sibling `.lock` directory and re-read holds
-from disk. It stores only tokenized window metrics keyed by a SHA-256 of the account
-identity, never emails, keys, tokens or upstream labels and errors. A cache file
-naming `--settings` or `--usage-file` is refused. A reading under 90 seconds old is
+from disk. Account metrics use fixed window labels and SHA-256 account keys.
+The cache excludes emails, credentials and upstream errors. A cache file naming
+`--settings`, `--threads` or `--usage-file` is refused. A reading under 90 seconds old is
 reused (`--no-cache` skips that); a failed seat or a down hub falls back to its last
 reading for six hours, marked stale. A successful hub inventory prunes seats it no
-longer lists. Google telemetry comes only from `--usage-file` Antigravity snapshots in
-this release: native Google weekly buckets pace it, while `3p-*` buckets describe
-other labs and are ignored. Otherwise Google is unknown.
+longer lists.
+
+For Google the enabled Antigravity instance runs `agy usage --json` with its
+T3 usage home and a ten-second timeout. Only agy handles login credentials.
+Native Gemini and Neon weekly and optional five-hour buckets pace Google.
+The `3p-*` buckets describe other labs. A failed probe uses the last good reading
+for up to six hours. Without one Google is unknown. Supplying `--usage-file`
+bypasses both live probes.
 
 Catalogs come from existing T3 `caches/<instanceId>.json` beside `userdata` for the
 enabled `antigravity`, `codex` and `claudeAgent` instances. A target needs its model
@@ -64,6 +69,21 @@ or Opus high on a closed gate or catalog gap, plus Neon and Astra high, and need
 two labs. Every pick carries `target` for `delegate_task` and `modelSelection` for
 `t3_thread_launch`. `axstack-quota hold --lab LAB
 --until ISO` marks a lab exhausted until then; `clear-hold` removes it.
+
+## Idle threads
+
+`axstack-quota rebalance --threads threads.json --json` reads an array of T3
+thread summaries and returns switches and skips. Busy, settled, archived,
+pinned, Sol and child threads stay put. Explicit drivers and titles beginning
+with `Driver:` use driver routing. Other threads use owner routing. A normal
+move needs a 20-point lead and three hours since the recorded switch.
+Exhausted, throttled and reserve pools can move immediately to a healthy lab.
+
+The command never changes threads. Each switch supplies `threadId`,
+`environmentId` and `to.modelSelection` for `t3_thread_configure`.
+Only `--record` writes planned switch times by thread ID to the active cache.
+It prunes records older than seven days. With `--usage-file`, recording also
+needs an explicit `--cache-file`.
 
 ## Run or enable
 
