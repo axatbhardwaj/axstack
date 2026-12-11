@@ -1,0 +1,261 @@
+#!/usr/bin/env bun
+import { readFileSync } from 'node:fs';
+import { gitArgv, gitEnv } from './git-argv.js';
+
+const builtinStops = [
+  '**/migrations/**', '**/migration/**', '**/*migration*', '**/*migration*/**',
+  '**/*auth*', '**/*auth*/**', '**/*secret*', '**/*secret*/**', '**/*.env', '**/*.env.*',
+  '**/billing/**', '**/payment*/**', '**/wallet*/**', '**/swap*/**', '**/bridge*/**',
+  '**/prod/**', '**/production/**', '**/*.prod.*', '**/deploy/prod*', '**/deploy/prod*/**',
+  '.axstack/stops.json',
+];
+
+export const matchGlob = (pattern, path) => new Bun.Glob(pattern).match(path);
+const fact = (status, evidence) => ({ status, evidence });
+const noMetadata = () => fact('n/a', { reason: 'no --pr-file supplied' });
+const list = value => value.split(',').map(item => item.trim()).filter(Boolean);
+
+function stopPaths(paths, stops) {
+  const patterns = [...new Set([...builtinStops, ...stops])];
+  const matches = [];
+  for (const path of paths) {
+    const matched = patterns.filter(pattern => matchGlob(pattern, path));
+    if (matched.length) matches.push({ path, patterns: matched });
+  }
+  return fact(matches.length ? 'fail' : 'pass', { pathsChecked: paths.length, matches });
+}
+
+function scopeLock(paths, body) {
+  if (body != null && typeof body !== 'string') return fact('unknown', { reason: 'invalid PR body' });
+  const declarations = [];
+  for (const [, comment] of (body ?? '').matchAll(/<!--([\s\S]*?)-->/g)) {
+    const direct = /^\s*axstack-scope:\s*([\s\S]*)$/.exec(comment);
+    if (direct) declarations.push(list(direct[1]));
+    if (!/^\s*axstack-meta\b/.test(comment)) continue;
+    const lines = comment.trim().slice('axstack-meta'.length).split(/\r?\n/);
+    for (const [i, line] of lines.entries()) {
+      const field = /^\s*scope:\s*(.*?)\s*$/.exec(line);
+      if (!field) continue;
+      const globs = list(field[1].replace(/^\[(.*)\]$/, '$1'));
+      for (const next of lines.slice(i + 1)) {
+        const item = /^\s*-\s+(.+?)\s*$/.exec(next);
+        if (!item) break;
+        globs.push(item[1]);
+      }
+      declarations.push(globs.map(glob => glob.replace(/^(["'])(.*)\1$/, '$2')));
+    }
+  }
+  if (!declarations.length) return fact('n/a', { reason: 'no scope declared' });
+  if (declarations.length > 1) return fact('unknown', { reason: 'multiple scope declarations' });
+  const [scope] = declarations;
+  const outOfScope = paths.filter(path => !scope.some(pattern => matchGlob(pattern, path)));
+  return fact(outOfScope.length ? 'fail' : 'pass', { scope, outOfScope });
+}
+
+function headMatch(head, headRefOid) {
+  if (!headRefOid) return fact('unknown', { head, reason: 'missing headRefOid' });
+  return fact(head === headRefOid ? 'pass' : 'fail', { head, headRefOid });
+}
+
+function checkRuns(pr) {
+  if (pr.checksTruncated === true || pr.truncated === true || !Array.isArray(pr.checks)) return fact('unknown', { reason: 'incomplete check list' });
+  const blocking = [], incomplete = [];
+  let successes = 0;
+  for (const check of pr.checks) {
+    const status = check?.status?.toUpperCase?.();
+    const conclusion = check?.conclusion?.toUpperCase?.();
+    if (!status || (status === 'COMPLETED' && !conclusion)) incomplete.push(check?.name ?? null);
+    else if (status !== 'COMPLETED' || !['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(conclusion)) blocking.push({ name: check?.name ?? null, status, conclusion });
+    else if (conclusion === 'SUCCESS') successes++;
+  }
+  const evidence = { total: pr.checks.length, successes, blocking, incomplete };
+  if (blocking.length) return fact('fail', evidence);
+  if (incomplete.length) return fact('unknown', evidence);
+  return fact(successes ? 'pass' : 'fail', evidence);
+}
+
+export function parseMarkers(body) {
+  const reviews = [], authorLabs = [];
+  for (const [, comment] of body.matchAll(/<!--([\s\S]*?)-->/g)) {
+    const review = /^axstack-review\s+r=(\d+)\s+sha=([a-f\d]+)\s+lab=([\w.-]+)$/i.exec(comment.trim());
+    if (review) reviews.push({ round: Number(review[1]), sha: review[2].toLowerCase(), lab: review[3].toLowerCase() });
+    const author = /^axstack-author\s+labs=([\w.,\s-]+)$/i.exec(comment.trim());
+    if (author) authorLabs.push(...list(author[1].toLowerCase()));
+  }
+  return { reviews, authorLabs };
+}
+
+function crossLabReview(pr, head, maxRounds) {
+  if (pr.reviewsTruncated === true || pr.commentsTruncated === true || pr.truncated === true) {
+    return fact('unknown', { reason: 'incomplete review or comment list' });
+  }
+  const { unresolvedThreads } = pr;
+  if (!Number.isSafeInteger(unresolvedThreads) || unresolvedThreads < 0) return fact('unknown', { reason: 'invalid unresolvedThreads' });
+  if (unresolvedThreads > 0) return fact('fail', { unresolvedThreads });
+  const authorLabs = pr.authorLabs ?? [];
+  if (!Array.isArray(authorLabs) || !authorLabs.every(lab => typeof lab === 'string' && lab.trim())) {
+    return fact('unknown', { reason: 'invalid authorLabs' });
+  }
+  const labs = new Set(authorLabs.map(lab => lab.trim().toLowerCase()));
+  const reviews = [], blocking = [];
+  const atHead = sha => typeof sha === 'string' && sha.length >= 7 && head.startsWith(sha.toLowerCase());
+  for (const lab of parseMarkers(typeof pr.body === 'string' ? pr.body : '').authorLabs) labs.add(lab);
+  for (const field of ['comments', 'reviews']) {
+    const entries = pr[field];
+    if (entries === undefined) continue;
+    if (!Array.isArray(entries)) return fact('unknown', { reason: 'invalid review list' });
+    for (const entry of entries) {
+      const body = typeof entry === 'string' ? entry : entry?.body;
+      const markers = parseMarkers(typeof body === 'string' ? body : '');
+      for (const lab of markers.authorLabs) labs.add(lab);
+      const state = field === 'reviews' ? entry?.state : undefined;
+      if (state === 'CHANGES_REQUESTED') {
+        const commit = entry.commit?.oid ?? entry.commit_id;
+        const targets = markers.reviews.map(review => review.sha);
+        if (commit) targets.push(commit);
+        if (!targets.length || targets.some(atHead)) blocking.push({ state, targets });
+        continue;
+      }
+      if (state !== undefined && !['APPROVED', 'COMMENTED'].includes(state)) continue;
+      if (typeof body !== 'string') return fact('unknown', { reason: 'missing comment or review body' });
+      reviews.push(...markers.reviews);
+    }
+  }
+  const evidence = { head, maxRounds, authorLabs: [...labs], reviews, unresolvedThreads };
+  if (!labs.size) return fact('unknown', { ...evidence, reason: 'missing author labs' });
+  if (blocking.length) return fact('fail', { ...evidence, blocking });
+  if (!reviews.length) return fact('unknown', evidence);
+  const current = reviews.filter(({ sha }) => atHead(sha));
+  if (!current.length) return fact('fail', { ...evidence, reason: 'no review at head' });
+  const conflicts = current.filter(({ round, lab }) => round < 1 || round > maxRounds || labs.has(lab));
+  return fact(conflicts.length ? 'fail' : 'pass', { ...evidence, conflicts });
+}
+
+/** Evaluate one resolved Git comparison and its optional saved PR metadata. */
+export function evaluatePrGate({ paths, head, pr = null, stops = [], security = false, comparisonError = '' }) {
+  const unknownPaths = comparisonError ? fact('unknown', { reason: comparisonError }) : null;
+  const stopped = unknownPaths ?? stopPaths(paths, stops);
+  const maxRounds = security || stopped.status === 'fail' ? 3 : 2;
+  const unknownRoundBudget = security ? null : unknownPaths;
+  const terms = {
+    'stop-paths': stopped,
+    'scope-lock': pr ? (unknownPaths ?? scopeLock(paths, pr.body)) : noMetadata(),
+    'head-match': pr ? headMatch(head, pr.headRefOid) : noMetadata(),
+    checks: pr ? checkRuns(pr) : noMetadata(),
+    'cross-lab-review': pr ? (unknownRoundBudget ?? crossLabReview(pr, head, maxRounds)) : noMetadata(),
+  };
+  const summary = { pass: 0, fail: 0, unknown: 0, na: 0 };
+  for (const { status } of Object.values(terms)) summary[status === 'n/a' ? 'na' : status]++;
+  return { terms, summary };
+}
+
+const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> --base <ref> --head <ref>
+       [--pr-file <json>] [--stops <file>] [--security] [--json]
+--repo, --base, --head  Compare the merge-base to the resolved head in this checkout.
+--pr-file  Read saved PR metadata for scope, head, checks and cross-lab review.
+--stops    Add globs from {"stops":[...]} (default: .axstack/stops.json in the resolved base commit if present).
+--security Allow review round 3, as for a changed stop path.
+--json     Emit compact JSON (default: indented JSON).
+--help     Show this help.
+
+Read-only Git via git-argv.js and optional JSON input files. Writes nothing and retains no state.
+Run from a trusted cwd with bun --no-env-file when inspecting another checkout.
+Facts describe the supplied snapshots only. No merge or grant of authority.
+Exit 0: every term is pass or n/a. Exit 1: invalid arguments, Git or input error.
+Exit 2: hold or incomplete (one or more fail or unknown terms).`;
+
+function options([command, ...argv]) {
+  if (command !== 'facts') throw Error('expected facts; see --help');
+  const args = {};
+  for (let i = 0; i < argv.length; i++) {
+    const key = argv[i];
+    if (Object.hasOwn(args, key)) throw Error(`duplicate argument: ${key}`);
+    if (key === '--json' || key === '--security') args[key] = true;
+    else if (['--repo', '--base', '--head', '--pr-file', '--stops'].includes(key)) {
+      const value = argv[++i];
+      if (!value || value.startsWith('-')) throw Error(`missing value for ${key}`);
+      args[key] = value;
+    } else throw Error(`unexpected argument: ${key}`);
+  }
+  for (const key of ['--repo', '--base', '--head']) if (!args[key]) throw Error(`missing ${key}`);
+  return args;
+}
+
+function runGit(repo, ...args) {
+  return Bun.spawnSync(gitArgv('-C', repo, ...args), {
+    env: { ...gitEnv(), GIT_NO_LAZY_FETCH: '1' }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
+  });
+}
+
+function git(repo, ...args) {
+  const result = runGit(repo, ...args);
+  if (result.exitCode !== 0 || result.signalCode) throw Error(`git ${args[0]} failed: ${result.stderr.toString().trim()}`);
+  return new TextDecoder('utf-8', { fatal: true }).decode(result.stdout);
+}
+
+function changedPaths(repo, mergeBase, head) {
+  const records = git(repo, 'diff', '--numstat', '-z', '-M', '--no-relative', '--no-ext-diff',
+    '--no-textconv', '--ignore-submodules=none', mergeBase, head, '--').split('\0');
+  if (records.pop() !== '') throw Error('incomplete Git numstat output');
+  const paths = new Set();
+  for (let i = 0; i < records.length; i++) {
+    const row = records[i];
+    const path = row.slice(row.indexOf('\t', row.indexOf('\t') + 1) + 1);
+    if (path) paths.add(path);
+    else {
+      // A rename has an empty pathname followed by its two NUL-delimited endpoints.
+      paths.add(records[++i]);
+      paths.add(records[++i]);
+    }
+  }
+  return [...paths].sort();
+}
+
+function parseObject(bytes, file) {
+  const value = JSON.parse(bytes);
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw Error(`expected JSON object in ${file}`);
+  return value;
+}
+
+function readObject(file) {
+  return parseObject(readFileSync(file, 'utf8'), file);
+}
+
+function baseStops(repo, base) {
+  const path = '.axstack/stops.json';
+  if (!git(repo, 'ls-tree', '-z', '--name-only', base, '--', path)) return { stops: [] };
+  const blob = `${base}:${path}`;
+  return parseObject(git(repo, 'show', blob), blob);
+}
+
+function main(argv) {
+  if (argv.join(' ') === '--help' || argv.join(' ') === 'facts --help') {
+    console.log(help);
+    return 0;
+  }
+  const args = options(argv);
+  const repo = git(args['--repo'], 'rev-parse', '--show-toplevel').replace(/\n$/, '');
+  const resolve = ref => git(repo, 'rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`).trim();
+  const base = resolve(args['--base']), head = resolve(args['--head']);
+  const merge = runGit(repo, 'merge-base', base, head);
+  const mergeBase = merge.exitCode === 0 && !merge.signalCode ? merge.stdout.toString().trim() : null;
+  const comparisonError = mergeBase ? '' : merge.stderr.toString().trim() || 'no common ancestor';
+  const paths = mergeBase ? changedPaths(repo, mergeBase, head) : [];
+  const { stops } = args['--stops'] ? readObject(args['--stops']) : baseStops(repo, base);
+  if (!Array.isArray(stops) || !stops.every(pattern => typeof pattern === 'string' && pattern.trim())) {
+    throw Error('stops must be an array of non-empty glob strings');
+  }
+  const pr = args['--pr-file'] ? readObject(args['--pr-file']) : null;
+  const facts = evaluatePrGate({ paths, head, stops, pr, comparisonError, security: args['--security'] });
+  console.log(JSON.stringify({ base, head, mergeBase, ...facts }, null, args['--json'] ? 0 : 2));
+  return facts.summary.fail || facts.summary.unknown ? 2 : 0;
+}
+
+if (import.meta.main) {
+  try {
+    process.exitCode = main(process.argv.slice(2));
+  } catch (error) {
+    console.error(`pr-gate: ${error.message}`);
+    process.exitCode = 1;
+  }
+}
