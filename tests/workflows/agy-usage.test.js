@@ -126,3 +126,26 @@ test('a stalled CLI is terminated after ten seconds and degrades safely', () =>
     expect(performance.now() - start).toBeGreaterThanOrEqual(9500);
     expect(performance.now() - start).toBeLessThan(16000);
   }), 25000);
+
+test('a fresh hub inventory does not suppress agy, renew failed Google data or duplicate restored accounts', () =>
+  fixture(async ({ read, script, cachePath }) => {
+    await read({ usage: [hub(liveIo())] });
+    const combined = await read();
+    expect(combined.pools.google.state).toBe('throttled');
+    expect(combined.pools.claude.knownAccounts).toBe(2);
+    script('exit 1');
+    await read({ usage: [hub(liveIo())], now: NOW + 95000 });
+    const fallback = await read({ now: NOW + 95001 });
+    expect(fallback.pools.google).toMatchObject({ stale: true, knownAccounts: 1 });
+    expect(Object.keys(JSON.parse(fs.readFileSync(cachePath, 'utf8')).accounts)).toHaveLength(5);
+  }));
+
+test('a symlink above the settings file cannot redirect the CLI to a different usage home', () =>
+  fixture(async ({ dir, calls }) => {
+    fs.symlinkSync(dir, `${dir}/alias`);
+    const r = Bun.spawnSync([process.execPath, `${import.meta.dir}/../../bin/axstack-quota.js`, 'status',
+      '--settings', `${dir}/alias/settings.json`, '--json'], { env: { HOME: dir } });
+    expect(r.exitCode).toBe(0);
+    expect(JSON.parse(r.stdout.toString()).pools.google.state).toBe('unknown');
+    expect(calls()).toBe(0);
+  }));
