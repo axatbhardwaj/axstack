@@ -20,11 +20,14 @@ hub-side `$TOKEN$` substitution. HTTPS is required except loopback, redirects ar
 refused, requests time out after 15 seconds, and at most 32 accounts are queried.
 
 Readings pass through a private cache (`$XDG_CACHE_HOME` or `~/.cache`, then
-`axstack/quota.json`; 0600 file in a 0700 directory, atomic, symlinks refused). It
-stores only window metrics keyed by a SHA-256 of the account identity, never emails,
-keys or tokens. A reading under 90 seconds old is reused (`--no-cache` skips that);
-a failed seat or a down hub falls back to its last reading for six hours, marked
-stale. Google telemetry comes only from `--usage-file` Antigravity snapshots in
+`axstack/quota.json`; 0600 file, new directories 0700, symlinks refused anywhere on
+the path, atomic). Updates run under a sibling `.lock` directory and re-read holds
+from disk. It stores only tokenized window metrics keyed by a SHA-256 of the account
+identity, never emails, keys, tokens or upstream labels and errors. A cache file
+naming `--settings` or `--usage-file` is refused. A reading under 90 seconds old is
+reused (`--no-cache` skips that); a failed seat or a down hub falls back to its last
+reading for six hours, marked stale. A successful hub inventory prunes seats it no
+longer lists. Google telemetry comes only from `--usage-file` Antigravity snapshots in
 this release: native Google weekly buckets pace it, while `3p-*` buckets describe
 other labs and are ignored. Otherwise Google is unknown.
 
@@ -35,7 +38,9 @@ by name. The script never refreshes providers.
 
 ## Policy
 
-Each account paces its aggregate weekly window and any applicable 5h window:
+Each account paces its aggregate weekly window and any applicable 5h window; a
+hub seat without a 5h window needs the hub's verified weekly-only corroboration,
+and a malformed reading only degrades its seat:
 headroom is elapsed-window percentage minus used percentage (an untimed or invalid
 reset earns remaining minus 50), and the worse window wins. Scoped model windows
 never replace the weekly window; a scoped Opus window at 100% blocks the seat. A
@@ -46,12 +51,18 @@ States: `exhausted` (manual hold or no viable seat), `unknown` (no telemetry),
 pace), `behind` (headroom below -10) or `ok`.
 
 The default follows the `axstack-owner` role: `gemini-4-neon` high or
-`gpt-6.3-astra` high, best headroom first, with near ties (3 points) broken by
-weight times remaining. The current default stays unless the other leads by 10
-points; an unknown current pool stays, because missing telemetry is no evidence.
-Opus high is used only when both labs are blocked or below -20 headroom; a catalog
-gap holds instead. When every pool is unknown nothing is written. Effort is never
-low, xhigh or max, and Sonnet is never selected. `axstack-quota hold --lab LAB
+`gpt-6.3-astra` high, best headroom first. Only pools within 3 points of the top
+headroom compete, then weight times remaining decides. Any eligible current
+default (`ok`, `unknown` or `behind`) stays until the other leads by 10 points;
+an `exhausted`, `throttled` or `reserve` one leaves at once. Opus high is used only
+when both labs are blocked or below -20 headroom; a catalog gap holds instead.
+When every pool is unknown nothing is written. Effort ceiling is high, and Sonnet
+is never selected. `axstack-quota pick` paces `axstack-driver` and `axstack-author`
+the same way across Astra, Opus and Neon high, with Astra first inside the band;
+`--lab` pins one lab. `axstack-council` (alias `--council`) returns Fable high,
+or Opus high on a closed gate or catalog gap, plus Neon and Astra high, and needs
+two labs. Every pick carries `target` for `delegate_task` and `modelSelection` for
+`t3_thread_launch`. `axstack-quota hold --lab LAB
 --until ISO` marks a lab exhausted until then; `clear-hold` removes it.
 
 ## Run or enable
