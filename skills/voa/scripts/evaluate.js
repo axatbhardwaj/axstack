@@ -85,16 +85,19 @@ function ownerTerms(input, row, record, at, base) {
 function classify(row, record, at) {
   const idle = nativeIdle(row.native);
   const pause = nativePause(row.native, at);
-  if (row.raw.completed === true || record?.recordType === 'closing') return 'completed-cleanup';
+  // Native completion is authoritative; native activity, pause and human guards outrank the wait record.
+  if (row.raw.completed === true) return 'completed-cleanup';
   if (row.state === 'working' || row.raw.childActivity === 'active' || idle === 'active') return 'active-worker';
   if (row.state === 'failed') return 'failed-interrupted';
   if (pause === 'pause' || record?.pause === true) return 'explicit-pause';
   if (row.state === 'needs-you' || row.raw.parkedUserReply === true) return 'human-approval';
+  if (record?.recordType === 'closing') return 'completed-cleanup';
   if (row.state === 'unknown' || row.raw.childActivity !== 'none' || idle !== 'pass' || pause !== 'clear') return 'unknown';
   return record?.waitKind ?? 'unknown';
 }
 
-// Non-gating status signals: never terms, never continuation or exit-code inputs.
+// Non-gating status signals: never terms, never continuation or exit-code inputs. Incomplete native
+// facts stay unknown; only positively observed absence in a complete list is fail.
 function wakeNative(row, record) {
   const wake = record?.recordType === 'waiting-turn' ? record.wake : null;
   if (wake?.mechanism !== 'native-event' || wake.id === null) return 'n/a';
@@ -102,16 +105,23 @@ function wakeNative(row, record) {
   const tasks = row.native.pendingBackgroundTasks;
   if (/^https:\/\//.test(wake.id)) {
     if (!Array.isArray(prWatches)) return 'unknown';
-    return prWatches.some((watch) => watch?.url === wake.id && watch.watching === true) ? 'pass' : 'fail';
+    const watches = prWatches.filter((watch) => watch?.url === wake.id);
+    if (watches.some((watch) => typeof watch.watching !== 'boolean')) return 'unknown';
+    return watches.some((watch) => watch.watching) ? 'pass' : 'fail';
   }
-  const schedule = Array.isArray(schedules) ? schedules.find((entry) => entry?.scheduledTaskId === wake.id) : null;
-  if (schedule) return schedule.enabled === true && schedule.boundThreadId === row.owner.threadId ? 'pass' : 'fail';
+  const rows = Array.isArray(schedules) ? schedules.filter((entry) => entry?.scheduledTaskId === wake.id) : [];
+  if (rows.length > 1) return 'unknown';
+  if (rows.length === 1) {
+    const [schedule] = rows;
+    if (typeof schedule.enabled !== 'boolean' || typeof schedule.boundThreadId !== 'string') return 'unknown';
+    return schedule.enabled && schedule.boundThreadId === row.owner.threadId ? 'pass' : 'fail';
+  }
   if (tasks?.some((task) => task?.taskId === wake.id || task?.childThreadId === wake.id)) return 'pass';
   return Array.isArray(schedules) && tasks ? 'fail' : 'unknown';
 }
-function legacyWaitBlock(raw) {
+function legacyWaitBlock(raw, owner) {
   if (raw.waitRecord != null || !Array.isArray(raw.messages)) return false;
-  const last = raw.messages.filter((message) => message?.role === 'assistant').at(-1);
+  const last = raw.messages.filter((message) => message?.role === 'assistant' && sameOwner(message.author, owner)).at(-1);
   if (typeof last?.text !== 'string') return false;
   return [...last.text.matchAll(/(?:^|\n)```json\s*\n([\s\S]*?)\n```(?=\n|$)/g)].some(([, json]) => {
     try { const block = JSON.parse(json); return block?.schemaVersion === 1 && block.recordType === 'waiting-turn'; } catch { return false; }
@@ -120,19 +130,31 @@ function legacyWaitBlock(raw) {
 
 const passing = (terms) => terms.every((entry) => ['pass', 'n/a'].includes(entry.state));
 const READ_IDENTITY = ['host', 'destinationEnvironmentId', 'path', 'runId', 'sha256', 'conditionId'];
-// send-check: a later second observation must pass on its own, match the preview read and stay ordered.
-function revalidate(input, row, at, base, clock) {
+// Every native guard the second read must observe afresh; none is inherited from the preview.
+const FRESH_GUARDS = ['activeRunId', 'latestRunId', 'latestRunStatus', 'latestRunStartedAt', 'latestRunCompletedAt',
+  'blockedOnThreadWait', 'pendingBackgroundTasks', 'snoozed', 'snoozedUntil', 'paused', 'pendingRequests', 'requestsKnown',
+  'run', 'childActivity', 'parkedUserReply', 'humanGate', 'completed', 'queue', 'wakeDeliveries', 'blocker'];
+// send-check: a complete later observation must pass on its own at its own time, with authority and
+// dedupe history re-read then, match the preview read and stay ordered.
+function revalidate(input, row, at, clock) {
   const r = row.raw.revalidation;
   const hold = (why) => term('revalidation', 'unknown', why);
   if (!isObj(r) || !isObj(r.rawGuards) || !instant(r.collectedAt) || !instant(r.at)) return hold('no second observation');
+  const missing = FRESH_GUARDS.filter((key) => !Object.hasOwn(r.rawGuards, key));
+  if (missing.length || !isObj(r.deliveryHistory)) {
+    return hold(`second observation lacks ${[...missing, ...(isObj(r.deliveryHistory) ? [] : ['deliveryHistory'])].join(', ')}`);
+  }
   const second = { at: Date.parse(r.at), collectedAt: Date.parse(r.collectedAt), readAt: Date.parse(r.waitRecord?.readAt) };
   if (!(at <= second.collectedAt && second.collectedAt <= second.readAt && second.readAt <= second.at
     && second.at < clock.deadlineAt)) return hold('second observation is not ordered after the preview and before the deadline');
-  const raw = { ...row.raw, ...r.rawGuards, waitRecord: r.waitRecord, activity: r.activity,
-    activityComplete: r.activityComplete, messages: r.messages, historyKnown: r.historyKnown };
+  const raw = { ...Object.fromEntries(FRESH_GUARDS.map((key) => [key, r.rawGuards[key]])),
+    threadId: row.raw.threadId, threadLink: row.raw.threadLink, allowedHelperPaths: row.raw.allowedHelperPaths,
+    waitRecord: r.waitRecord, activity: r.activity, activityComplete: r.activityComplete,
+    messages: r.messages, historyKnown: r.historyKnown };
   const fresh = { ...row, raw, native: nativeState(raw), ...threadStatus(raw, second.at) };
   const record = currentRecord(raw, row.owner, input.budget.maxMessages, { ...clock, ...second, provenance: true });
-  const checked = ownerTerms(input, fresh, record, second.at, base);
+  const later = { ...input, deliveryHistory: r.deliveryHistory };
+  const checked = ownerTerms(later, fresh, record, second.at, activation(input, second.at));
   const failed = checked.terms.filter((entry) => !['pass', 'n/a'].includes(entry.state)).map((entry) => entry.term);
   if (classify(fresh, record, second.at) === 'completed-cleanup' || !checked.reason || failed.length) {
     return hold(`second observation fails ${failed.join(', ') || 'its condition'}`);
@@ -158,12 +180,12 @@ export function evaluate(input, mode = 'status') {
     const classification = classify(row, record, saved.at);
     const { raw, inventoryKnown, native, ...status } = row;
     const facts = { ...status, humanGate: raw.humanGate ?? 'unknown', classification,
-      signals: { wakeNative: wakeNative(row, record), legacyWaitBlock: legacyWaitBlock(raw) },
+      signals: { wakeNative: wakeNative(row, record), legacyWaitBlock: legacyWaitBlock(raw, row.owner) },
       terms: [term('activity-known', row.state !== 'unknown' && ['none', 'active'].includes(raw.childActivity)
         && raw.requestsKnown === true ? 'pass' : 'unknown', `native run=${raw.run}; children=${raw.childActivity}`)] };
     if (recovering) {
       const checked = ownerTerms(input, row, record, saved.at, base);
-      if (mode === 'send-check') checked.terms.push(revalidate(input, row, saved.at, base, clock));
+      if (mode === 'send-check') checked.terms.push(revalidate(input, row, saved.at, clock));
       facts.terms = checked.terms;
       if (classification !== 'completed-cleanup' && checked.reason && passing(checked.terms)) {
         result.continuations.push({ key: checked.key, target: row.owner, reason: checked.reason,
