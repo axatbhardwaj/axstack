@@ -20,10 +20,13 @@ rule('waiting turn writes a v2 record under ## Wait in progress.md', record,
   [/before ending/i, /any waiting turn/i, /owning Coordinator\/Driver/i, /\bwrites a\b/i, /schemaVersion:2/i, /## Wait/, /progress\.md/],
   'Before ending any waiting turn, the owning Coordinator/Driver writes a schemaVersion:2 record under ## Wait in its progress.md.',
   /\bwrites a\b/i, 'omits a');
-rule('final command is the wait-record.js --run self-check', record,
-  [/\bRun\b/, /wait-record\.js read/, /--thread <self>/, /--run <activeRunId>/, /final command/i, /waiting turn/i],
-  'Run wait-record.js read --thread <self> --run <activeRunId> as the final command of the waiting turn.',
-  /final command/i, 'first command');
+rule('final command or tool call is the wait-record.js --run self-check', record,
+  [/\bRun\b/, /wait-record\.js read/, /--thread <self>/, /--run <activeRunId>/, /final command or tool call/i, /waiting turn/i],
+  'Run wait-record.js read --thread <self> --run <activeRunId> as the final command or tool call of the waiting turn.',
+  /final command or tool call/i, 'first command');
+rule('watch and schedule registrations are recorded when created', record,
+  [/record every watch\/schedule/i, /exact ID/i, /scope/i, /owner/i, /lifetime/i, /when created/i],
+  "Record every watch/schedule's exact ID, scope, owner and lifetime when created.", /when created/i, 'when retired');
 rule('self-check receipt must match what was written', record,
   [/confirm/i, /exit 0/i, /\bpath\b/, /recordType/, /conditionId/, /runId/, /sha256/, /match/i],
   'Confirm exit 0 and that path, recordType, conditionId, runId and sha256 match the written record.',
@@ -59,8 +62,8 @@ rule('failed refresh on that wake gets one hold line', record,
   'A failed refresh or self-check on that wake is a changed condition that gets one actionable hold line.',
   /one actionable hold line/i, 'silence');
 rule('watch: unchanged registered waits refresh ## Wait and self-check', watch,
-  [/unchanged scheduled wake/i, /registered recovery wait/i, /refresh/i, /## Wait/, /self-check/i],
-  'On an unchanged scheduled wake with a registered recovery wait, refresh its ## Wait record and pass the self-check.',
+  [/unchanged scheduled wake/i, /registered recovery wait/i, /refresh/i, /## Wait/, /self-check/i, /final command or tool call/i],
+  'On an unchanged scheduled wake with a registered recovery wait, refresh its ## Wait record and pass the self-check as the final command or tool call.',
   /refresh/i, 'ignore');
 rule('watch: that wake ends without text', watch,
   [/end the turn/i, /text or notification/i],
