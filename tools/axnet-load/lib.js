@@ -9,8 +9,21 @@ const GIB = 1024 ** 3;
 const HOST_NAME = /^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/;
 const ONE = { num: 1n, den: 1n };
 
-// Per-host capacity ceilings (fraction in (0, 1]). io reserves 40% headroom for interactive control-center use.
-export const DEFAULT_HOST_CEILINGS = Object.freeze({ io: 0.6 });
+// Preferred host ranking order; the first eligible host with headroom wins.
+export const DEFAULT_HOST_PRIORITY = Object.freeze([
+  'iobox',
+  'axat-vps',
+  'io',
+  'iosatellite',
+  'iobook',
+]);
+
+// Per-host capacity ceilings (fraction in (0, 1]); remainder stays reserved for host services or interactive use.
+export const DEFAULT_HOST_CEILINGS = Object.freeze({
+  'axat-vps': 0.75,
+  io: 0.6,
+  iobook: 0.6,
+});
 
 export function parseProbe(text) {
   const lines = text.split('\n').map((line) => line.trim());
@@ -285,7 +298,8 @@ function group(row) {
 function compare(a, b) {
   const byGroup = group(a) - group(b);
   if (byGroup || group(a) > 1) return byGroup || a.order - b.order;
-  return cmpRational(a.effectiveExact, b.effectiveExact)
+  return a.priorityRank - b.priorityRank
+    || cmpRational(a.effectiveExact, b.effectiveExact)
     || cmpRational(b.usableMemBytesExact, a.usableMemBytesExact)
     || a.host.localeCompare(b.host);
 }
@@ -299,29 +313,38 @@ export function rankHosts({
   maxIops = 2000,
   maxIoPsi = 25,
   hostCeilings = DEFAULT_HOST_CEILINGS,
+  hostPriority = DEFAULT_HOST_PRIORITY,
 }) {
   const known = new Set(manifest.map((host) => host.hostname));
   const poolSet = new Set(pool);
   const warnings = pool
     .filter((name) => !known.has(name))
     .map((name) => `${name} is in the routing pool but not in the manifest; never recommended`);
+  const priorityList = Array.isArray(hostPriority)
+    ? [...new Set(hostPriority.filter((name) => typeof name === 'string' && name.length > 0))]
+    : [];
+  const priorityIndex = new Map(priorityList.map((name, index) => [name, index]));
   const activeCeilings = {};
   const rows = manifest.map((entry, order) => {
     const host = entry.hostname;
     const sample = samples[host] ?? { ok: false, probe: 'none', error: 'not sampled' };
     const inPool = poolSet.has(host);
-    const eligible = inPool && entry.role !== 'access';
+    const eligible = inPool;
     const ceiling = resolveCeiling(host, hostCeilings);
     if (ceiling < 1) activeCeilings[host] = ceiling;
+    const priorityRank = priorityIndex.has(host) ? priorityIndex.get(host) : priorityList.length;
+    const priority = priorityIndex.has(host) ? priorityRank + 1 : null;
     const row = {
       host,
       role: entry.role ?? 'unknown',
       order,
+      priority,
+      priorityRank,
       probe: sample.probe,
       inPool,
       eligible,
       ceiling,
-      ineligible: !inPool ? `not in routing pool (role ${entry.role ?? 'unknown'})` : eligible ? null : 'access-only host',
+      ineligible: inPool ? null : `not in routing pool (role ${entry.role ?? 'unknown'})`,
     };
     return sample.ok
       ? measure(row, sample, { maxLoad, minMemGib, maxIops, maxIoPsi, ceiling })
@@ -333,6 +356,7 @@ export function rankHosts({
     if (group(row) === 0) row.rank = ++rank;
     row.reason = explain(row);
     delete row.order;
+    delete row.priorityRank;
     delete row.effectiveExact;
     delete row.usableMemBytesExact;
   }
@@ -348,7 +372,7 @@ export function rankHosts({
     recommendation,
     noHeadroom,
     warnings,
-    thresholds: { maxLoad, minMemGib, maxIops, maxIoPsi, hostCeilings: activeCeilings },
+    thresholds: { maxLoad, minMemGib, maxIops, maxIoPsi, hostCeilings: activeCeilings, hostPriority: priorityList },
   };
 }
 
@@ -375,10 +399,13 @@ export function formatTable(result) {
     row.reason,
   ]);
   const widths = header.map((cell, i) => Math.max(cell.length, ...body.map((cells) => String(cells[i]).length)));
-  const { maxLoad, minMemGib, maxIops = 2000, maxIoPsi = 25, hostCeilings = {} } = result.thresholds;
+  const { maxLoad, minMemGib, maxIops = 2000, maxIoPsi = 25, hostCeilings = {}, hostPriority = [] } = result.thresholds;
   const lines = [pad(header, widths), ...body.map((cells) => pad(cells, widths)), ''];
   lines.push(`Pressure = (0.5*1m + 0.3*5m + 0.2*15m) kernel load average / CPUs; headroom needs <= ${maxLoad},`);
   lines.push(`disk <= ${maxIops} IOPS, io PSI <= ${maxIoPsi}%, and >= ${minMemGib} GiB MemAvailable. Only routing-pool hosts in the manifest are eligible.`);
+  if (hostPriority.length > 0) {
+    lines.push(`Host priority: ${hostPriority.join(' > ')} (highest-priority eligible host with headroom wins).`);
+  }
   const ceilingEntries = Object.entries(hostCeilings).filter(([, value]) => value < 1);
   if (ceilingEntries.length > 0) {
     const summary = ceilingEntries.map(([host, value]) => `${host}=${Math.round(value * 100)}%`).join(', ');
