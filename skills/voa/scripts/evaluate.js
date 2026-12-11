@@ -92,7 +92,10 @@ function classify(row, record, at) {
   if (pause === 'pause' || record?.pause === true) return 'explicit-pause';
   if (row.state === 'needs-you' || row.raw.parkedUserReply === true) return 'human-approval';
   if (row.state === 'unknown' || row.raw.childActivity !== 'none' || idle !== 'pass' || pause !== 'clear') return 'unknown';
-  if (record?.recordType === 'closing') return 'completed-cleanup';
+  if (record?.recordType === 'closing') {
+    const covered = row.raw.requestsKnown === true && row.raw.pendingRequests === 0 && row.raw.parkedUserReply === false;
+    return covered ? 'completed-cleanup' : 'unknown'; // unverified request coverage cannot prove completion
+  }
   return record?.waitKind ?? 'unknown';
 }
 
