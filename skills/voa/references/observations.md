@@ -27,7 +27,7 @@ Axstack root on the owner host: `waitReadback[host].installedAxstackDirs`
 remotely, else the home roots `.claude/skills/axstack`, `.agents/skills/axstack`,
 `.gemini/config/skills/axstack`, `.config/opencode/skills/axstack` and real
 symlink aliases such as `.claude-alt/skills/axstack` or a T3 Antigravity path.
-`waitRecord` is the `voa.js --mode readback` output or null.
+Save the nested `waitRecord` field of `voa.js --mode readback` output, or null.
 
 Messages are in native history order with `source` `"native"` or `"schedule"`
 (a scheduled wake). Keep raw roles: tool output and user pastes are never
@@ -41,18 +41,11 @@ never infer them from message text. Chat JSON never registers a wait. The
 non-gating `signals` report `wakeNative` and `legacyWaitBlock`.
 The helper does not write wait records.
 
-For recovery only, include `ownership` rows: exact `owner`, `role` (Coordinator,
-Driver or Worker), `topLevel`, accepted `scope`, `authorityEvidence`, and
-`nextActionEvidence` (array of already accepted action pointers). Never infer
-these from a title or parent ID. A thread's `blocker` is a separately inspected
-structured fact with `kind` (`check`, `review`, `upstream-pr`, `dependency`),
-exact `id`, `state` (`unexplained`, `open`, `cleared`), `nonHuman: true`,
-`inspectedAt` and `evidence` pointer. It must match the owner's dependency.
-
-`deliveryHistory: {known, entries}` combines native owner history and recovery's
-own assistant-authored delivery receipts. Entries contain the `key` (three-item
-array: host, threadId, conditionId), `outcome` (accepted, queued, running,
-ambiguous), exact `id` and evidence pointer. Any matching entry suppresses a
+For recovery only, include the `ownership` rows, thread `blocker` facts and
+`deliveryHistory` that `scripts/voa.js --help` lists. Never infer ownership
+from a title or parent ID. A `blocker` is separately inspected and must match
+the owner's dependency. `deliveryHistory` combines native owner history and
+recovery's own assistant-authored delivery receipts. Any matching entry suppresses a
 resend, even when its receipt is ambiguous or the head changes. Never create a
 new local ledger. Queue items and wake deliveries retain exact `id`, `key`,
 `state`, and `source`; every same-key observation suppresses recovery, including delivered, completed,
