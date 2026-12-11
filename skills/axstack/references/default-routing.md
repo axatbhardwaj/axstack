@@ -31,7 +31,7 @@ longer lists.
 
 For Google the enabled Antigravity instance runs `agy usage --json` with its
 T3 usage home and a ten-second timeout. Only agy handles login credentials.
-Native Gemini and Neon weekly and optional five-hour buckets pace Google.
+Google pacing uses native weekly and optional five-hour buckets.
 The `3p-*` buckets describe other labs. A failed probe uses the last good reading
 for up to six hours. Without one Google is unknown. Supplying `--usage-file`
 bypasses both live probes.
