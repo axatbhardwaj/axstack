@@ -6,11 +6,13 @@ import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import { join } from './posixpath.js';
 
 export function findPathBinaries(command = 'axstack', pathEnv = Bun.env.PATH ?? '') {
-  const dirs = String(pathEnv).split(':').filter(Boolean);
+  const raw = String(pathEnv ?? '');
+  // POSIX PATH treats empty components in a non-empty PATH as the current working directory.
+  const dirs = raw === '' ? [] : raw.split(':').map((d) => (d === '' ? '.' : d));
   const seen = new Set();
   const entries = [];
   for (const dir of dirs) {
-    const candidate = join(dir, command);
+    const candidate = dir === '.' ? `./${command}` : join(dir, command);
     let real;
     try {
       const info = statSync(candidate);
