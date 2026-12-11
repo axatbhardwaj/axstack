@@ -74,7 +74,7 @@ function fromSnapshots(snapshots, now) {
 }
 
 /** @param {{ settings?: any, settingsPath?: string, usage?: any[] | null, cachePath?: string | null, noCache?: boolean,
- *   now: number }} o */
+ *   readOnly?: boolean, now: number }} o */
 export async function gather(o) {
   const warnings = [];
   let cache = null;
@@ -101,8 +101,8 @@ export async function gather(o) {
   }
   if (cache) {
     accounts = fillFailed(cache, accounts, o.now);
-    // A cache hit never rewrites the cache, so that freshness cannot extend itself.
-    if (!hubError && source !== 'cache') {
+    // A cache hit or read-only caller never rewrites the cache, so that freshness cannot extend itself or mutate disk.
+    if (!o.readOnly && !hubError && source !== 'cache') {
       // A successful hub inventory is authoritative for which hub seats still exist.
       const refreshed = hubSeen ? HUB_DRIVERS : [];
       // The merged cache carries holds committed while the hub request ran, so that an in-flight pick honors them.
