@@ -67,7 +67,8 @@ Report other projects' resources. Never touch them.
 
 Follow [Bounded recovery boundary](../axstack/references/t3-runtime.md#bounded-recovery-boundary)
 and [Waiting-turn and closing records](../axstack/references/run-record.md#waiting-turn-and-closing-records)
-when ending an owner condition. On completion/cancellation/handoff, reconcile
+when ending an owner condition. Keep an owner's worktree while its `## Wait`
+waiting-turn record is open. On completion/cancellation/handoff, reconcile
 ownership and delete only run-owned schedule IDs with absence readback.
 Stop owned watches and clear only identified owned duplicate scheduled messages,
 recording exact IDs, scope, owner, lifetime and receipts. Preserve user messages
