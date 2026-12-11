@@ -129,15 +129,18 @@ export function diagnostic(input) {
   thread(input).blocker.state = 'unexplained';
 }
 
-// A second, later observation of the same owner for --mode send-check.
+// A complete, later second observation of the same owner for --mode send-check. Every guard is fresh.
 export function revalidation(input, minutes = 1) {
   const row = thread(input);
   const stamp = (offset) => new Date(Date.parse(input.at) + offset * 60000).toISOString();
   return { waitRecord: { ...structuredClone(row.waitRecord), readAt: stamp(minutes) },
     activity: structuredClone(row.activity), activityComplete: true, messages: structuredClone(row.messages),
     historyKnown: true, collectedAt: stamp(minutes), at: stamp(minutes + 1),
+    deliveryHistory: { known: true, entries: [] },
     rawGuards: { activeRunId: null, latestRunId: row.latestRunId, latestRunStatus: 'completed',
+      latestRunStartedAt: row.latestRunStartedAt, latestRunCompletedAt: row.latestRunCompletedAt,
       blockedOnThreadWait: false, pendingBackgroundTasks: [], snoozed: false, snoozedUntil: null, paused: false,
-      pendingRequests: 0, requestsKnown: true, run: 'completed', childActivity: 'none',
-      queue: { known: true, held: false, items: [] }, wakeDeliveries: [] } };
+      pendingRequests: 0, requestsKnown: true, run: 'completed', childActivity: 'none', parkedUserReply: false,
+      humanGate: row.humanGate, completed: false, queue: { known: true, held: false, items: [] }, wakeDeliveries: [],
+      blocker: { ...structuredClone(row.blocker), inspectedAt: stamp(minutes) } } };
 }
