@@ -1,4 +1,4 @@
-// Private read-through quota cache and manual holds. Stores no emails, ids, keys or tokens.
+// Private read-through quota cache and manual holds. Account identities are hashed. Cooldowns use thread IDs.
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import { identity, LABS, normalizeWindow, usable, WEEKLY_ONLY } from './quota-pace.js';
@@ -108,13 +108,14 @@ function sanitize(a, now) {
   return { driver: a.driver, checkedAt, usageLimits: { checkedAt, windows: u.windows.map(normalizeWindow), ...verified } };
 }
 
-/** Drivers in `refreshed` had a successful hub inventory: their seats absent from `accounts` are pruned.
+/** Drivers in `refreshed` had a successful inventory: their seats absent from `accounts` are pruned.
  * @param {any} cache @param {any[]} accounts @param {number} now @param {string[]} [refreshed] */
 export function remember(cache, accounts, now, refreshed = []) {
   const present = new Set(accounts.map(accountKey));
   const kept = Object.entries(cache.accounts ?? {})
     .filter(([key, e]) => within(e, now) && (!refreshed.includes(e.driver) || present.has(key)));
-  const next = { version: 1, fetchedAt: iso(now), accounts: Object.fromEntries(kept), holds: activeHolds(cache, now) };
+  const next = { version: 1, fetchedAt: iso(now), accounts: Object.fromEntries(kept), holds: activeHolds(cache, now),
+    ...(cache.rebalance ? { rebalance: cache.rebalance } : {}) };
   const seen = new Set();
   for (const a of accounts) {
     const key = accountKey(a);
@@ -161,4 +162,17 @@ export function clearHold(cache, name) {
   const holds = { ...cache.holds };
   delete holds[lab(name)];
   return { ...cache, holds };
+}
+
+// Plan against the latest cooldowns inside the writer lock, so that concurrent batches cannot lose updates.
+export function recordRebalance(path, now, plan) {
+  let result;
+  updateCache(path, (cache) => {
+    const history = cache.rebalance ?? {};
+    result = plan(history);
+    const keep = Object.entries(history).filter(([, at]) => Date.parse(at) >= now - 7 * 86400000);
+    const changes = result.switches.map(({ threadId }) => [threadId, iso(now)]);
+    return { ...cache, rebalance: Object.fromEntries([...keep, ...changes]) };
+  });
+  return result;
 }
