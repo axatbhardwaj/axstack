@@ -332,8 +332,9 @@ export function rankHosts({
     const eligible = inPool;
     const ceiling = resolveCeiling(host, hostCeilings);
     if (ceiling < 1) activeCeilings[host] = ceiling;
-    const priorityRank = priorityIndex.has(host) ? priorityIndex.get(host) : priorityList.length;
-    const priority = priorityIndex.has(host) ? priorityRank + 1 : null;
+    const index = priorityIndex.get(host);
+    const priorityRank = index ?? priorityList.length;
+    const priority = index === undefined ? null : index + 1;
     const row = {
       host,
       role: entry.role ?? 'unknown',
