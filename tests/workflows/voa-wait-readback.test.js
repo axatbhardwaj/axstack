@@ -355,6 +355,21 @@ test('F3 r2: a closing record cannot clear incomplete native guards', () => {
   expect(classOf((row) => { row.completed = true; row.paused = null; })).toBe('completed-cleanup');
 });
 
+test('F3 r3: a closing record cannot clear unverified request or parked-reply coverage', () => {
+  const classOf = (change, mode) => {
+    const input = fixture(); register(thread(input), closingRecord()); change(thread(input));
+    return evaluate(input, mode).owners[0].classification;
+  };
+  for (const mode of ['status', 'recovery']) {
+    for (const change of [(row) => { row.requestsKnown = false; }, (row) => { delete row.requestsKnown; },
+      (row) => { row.parkedUserReply = null; }, (row) => { delete row.parkedUserReply; }]) {
+      expect(classOf(change, mode), mode).toBe('unknown');
+    }
+    expect(classOf(() => {}, mode)).toBe('completed-cleanup');
+    expect(classOf((row) => { row.completed = true; row.requestsKnown = false; }, mode)).toBe('completed-cleanup');
+  }
+});
+
 test('F8 r2: a wake list row without its identity cannot prove absence', () => {
   const signal = (input) => evaluate(input, 'recovery').owners[0].signals.wakeNative;
   for (const [watches, expected] of [[[{ watching: true }], 'unknown'], [[null], 'unknown'], [[{ url: 7, watching: true }], 'unknown'],
