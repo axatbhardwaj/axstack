@@ -68,16 +68,9 @@
 - For accepted structure-preserving work, run the same characterization check
   green before and after; do not manufacture a red.
 - Run tests with `bun:test`. Keep installer tests under `tests/installer/` and
-  workflow tests under `tests/workflows/`; prose-contract tests may read skill
-  Markdown directly.
+  workflow tests under `tests/workflows/`.
 - Use `bun run test <paths>` for targeted checks and `bun run test:all` for the full suite, with `TMPDIR` set to an owned 0700 directory outside
   `$HOME`; installer fixtures refuse home paths.
-- A prose-contract test of a semantic instruction must fail when the instruction
-  is removed or inverted and survive rewording; exact-text safety, exact prompt-byte,
-  or public-key contracts are exempt. Prose-contract review verifies the test's
-  declared removal, inversion, and paraphrase controls rather than unbounded
-  synonym fuzzing; re-review rounds verify fixed findings without inventing fresh
-  adversarial mutation probes on unchanged semantics.
 - Never edit live home configuration during development. Use temporary homes
   and fixtures.
 - Keep coherent commits around 200 lines when practical and use semantic
