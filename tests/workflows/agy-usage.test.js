@@ -148,6 +148,10 @@ test('a symlink above the settings file cannot redirect the CLI to a different u
     expect(r.exitCode).toBe(0);
     expect(JSON.parse(r.stdout.toString()).pools.google.state).toBe('unknown');
     expect(calls()).toBe(0);
+    const dispatch = Bun.spawnSync([process.execPath, `${import.meta.dir}/../../bin/axstack.js`,
+      'dispatch', '--role', 'axstack-author', '--settings', `${dir}/alias/settings.json`, '--json'], { env: { HOME: dir } });
+    expect([0, 2]).toContain(dispatch.exitCode);
+    expect(calls()).toBe(0);
   }));
 
 test('read-only probes honor concurrently written holds without updating cache bytes', () =>
@@ -188,3 +192,8 @@ test('mixed telemetry identifies which probe used the cache in either direction'
       expect(calls()).toBe(1);
     } finally { server.stop(true); }
   }));
+
+test('dispatch help discloses the live Google usage command', () => {
+  const help = Bun.spawnSync([process.execPath, `${import.meta.dir}/../../bin/axstack.js`, 'dispatch', '--help']);
+  expect(help.stdout.toString()).toContain('agy usage --json');
+});
