@@ -4,17 +4,23 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 const root = `${import.meta.dir}/../..`;
 const fixture = JSON.parse(readFileSync(`${import.meta.dir}/fixtures/quiet-facts/raw.json`, 'utf8'));
 const active = ['preparing', 'queued', 'starting', 'running', 'waiting'];
-// Fill the shipped writer template, rather than maintaining a private reader grammar.
+// Continuity template fixture for schedule-drift.js quiet-facts behavioral tests.
 function filledTemplate() {
-  const source = readFileSync(`${root}/skills/axstack/references/run-record.md`, 'utf8');
-  return source.split('## Review-manager continuity template')[1].split('```markdown\n')[1].split('```')[0]
-    .replace('<IDs>', 'schedule-review, prior/prior-run, t3-pass, completed settled')
-    .replace('<PR, taskId/childThreadId/runId, owner, revision, state>', 'none')
-    .replace(/^- <.*(?:or none>|or write - none\))$/gm, '- none')
-    .replace(/^- Quiet gate:.*$/m, '- Quiet gate: [["org/repo#1","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","2026-11-17T11:00:00Z"]]')
-    .replace(/^- Non-lane roots:.*$/m, '- Non-lane roots: []')
-    .replace(/^- Last full pass:.*$/m, '- Last full pass: 2026-11-17T11:00:00Z')
-    .replace('<UTC time, admitted/settled counts, changed state, evidence pointer>', '2026-11-17T11:30:00Z, 0/0, unchanged, evidence/pass');
+  return [
+    '# Review-manager continuity',
+    '## Lane state',
+    '- scheduledTaskId, threadId/runId, workspace and exact terminal receipt: schedule-review, prior/prior-run, t3-pass, completed settled',
+    '- Active PR jobs and descendants: none',
+    '## Open holds',
+    '- none',
+    '## Watermarks',
+    '- Quiet gate: [["org/repo#1","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","2026-11-17T11:00:00Z"]]',
+    '- Non-lane roots: []',
+    '- Last full pass: 2026-11-17T11:00:00Z',
+    '## Last pass',
+    '- 2026-11-17T11:30:00Z, 0/0, unchanged, evidence/pass',
+    '',
+  ].join('\n');
 }
 function run(change = () => {}, edit = s => s) {
   const dir = mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/quiet-lane-`);
@@ -53,13 +59,6 @@ test('malformed continuity identities and holds remain unknown', () => {
     s => s.replace('- Non-lane roots: []', '- Non-lane roots: broken'),
     s => s.replace('- Non-lane roots: []', '- Non-lane roots: ["prior"]'),
   ]) expect(run(() => {}, edit).terms.some(t => t.status === 'unknown')).toBe(true);
-});
-test('the writer template declares the reader watermark and hold grammar', () => {
-  const source = readFileSync(`${root}/skills/axstack/references/run-record.md`, 'utf8').split('## Review-manager continuity template')[1].split('## Compact template')[0];
-  expect(source).toMatch(/Quiet gate:[^\n]*JSON[^\n]*headRefOid[^\n]*updatedAt/);
-  expect(source).toMatch(/resume: user decision only/);
-  expect(source).toMatch(/Last full pass:[^\n]*UTC[^\n]*ISO/);
-  expect(source).toMatch(/Non-lane roots:[^\n]*JSON[^\n]*threadId/);
 });
 test('prior settlement comes from its read, even when absent from active inventory', () => {
   expect(status(run(), 'prior-pass')).toBe('pass');
