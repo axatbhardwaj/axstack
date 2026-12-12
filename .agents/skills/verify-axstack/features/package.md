@@ -42,7 +42,6 @@ for MEMBER in \
   skills/axstack/scripts/git-argv.js \
   skills/axstack/scripts/single-server.js \
   skills/axstack/scripts/wait-record.js \
-  skills/axstack/scripts/fs-lock.js \
   skills/axstack/scripts/schedule-drift.js \
   skills/axstack/scripts/pr-triage-binding.js \
   skills/axstack/scripts/t3-workflow-read.js \
@@ -107,7 +106,7 @@ bun run test tests/installer/package.test.js tests/workflows/prose-size.test.js 
   > "$EVIDENCE/package-tests.log" 2>&1
 ```
 
-Proof: exact-members index confirms all v2 CLIs, retained dependency scripts (`evidence-inspector.js`, `command-capture.js`, `fs-lock.js`), systemd units, sandbox assets, Mermaid vendor files, workflows, and kept skills are packed; repository verification assets and `docs/{specs,plans}/` are excluded; no `.tgz` archive is created.
+Proof: exact-members index confirms all v2 CLIs, retained dependency scripts (`evidence-inspector.js`, `command-capture.js`), systemd units, sandbox assets, Mermaid vendor files, workflows, and kept skills are packed; repository verification assets and `docs/{specs,plans}/` are excluded; no `.tgz` archive is created.
 
 ## Optional npm comparison
 
