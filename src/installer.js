@@ -1183,7 +1183,8 @@ export async function retireLegacySkills({
     throw new Error('legacy retirement requires canonical and legacy skills directories');
   }
   const canonicalRoot = await canonicalTargetDir(resolve(canonicalSkillsDir));
-  await readLegacySkillsManifest(legacySkillsDir);
+  const previous = await readLegacySkillsManifest(legacySkillsDir);
+  if (!previous) return { removed: [], preserved: [], missing: [], skipped: true };
   const legacyRoot = await canonicalTargetDir(resolve(legacySkillsDir));
   if (canonicalRoot === legacyRoot) return { removed: [], preserved: [], missing: [], skipped: true };
   assertOutsideHome(legacyRoot, { yes, kind: 'legacy Codex skills directory' });
