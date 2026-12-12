@@ -54,10 +54,10 @@ Prepare a mode-`0600` binding:
 }
 ```
 
-Use a canonical T3 project path, a mode-`0700` worktree root, and an `orchestration:read` token file (mode `0600`). The workflow binds the installed `axstack-owner` role; the first three distinct eligible heads are report-only.
+Use a canonical T3 project path, a mode-`0700` worktree root, and an `orchestration:read` token file (mode `0600`). `axstack-dependabot-merge@2` binds the installed `axstack-owner` role; the first three distinct eligible heads are report-only.
 
 ```sh
-axstack workflow opt-in --name axstack-dependabot-merge --binding /absolute/private/dependabot-v1.json --conformance /absolute/private/receipt.json --yes
+axstack workflow opt-in --name axstack-dependabot-merge --binding /absolute/private/dependabot-v2.json --conformance /absolute/private/receipt.json --yes
 ```
 
 An unresolved guard or pending CI pauses the run. Before a head is claimed, cancel the run to let the next slot collect fresh facts; after a claim, reconcile via `t3 workflow show <run-id>` and verify any remaining checkout in `worktreeRoot` is clean and unused before running `git worktree remove` without force.
@@ -68,7 +68,7 @@ The mode-`0600` binding supplies `mode` (`shadow` or `active`), local `project` 
 
 - Replay in `shadow` mode in an isolated T3 base before any live cutover; shadow runs create no claims or agent threads.
 - Active cleanup turns run only after positive five-host inventory, exclusive operation claims, effective binding readback, and clean/pushed worktree checks. Unknown coverage pauses or emits a report-only hold instead of mutating threads.
-- Keep one active owner: disable any predecessor schedule and read back its disabled state before opting in with `mode: "active"`, and bind `axstack-fleet-cleanup@1` in [Workflow health](workflow-health.md#trigger-bindings).
+- Keep one active owner: disable any predecessor schedule and read back its disabled state before opting in with `mode: "active"`, and bind `axstack-fleet-cleanup@2` in [Workflow health](workflow-health.md#trigger-bindings).
 
 ## Release reinstall binding
 
@@ -81,13 +81,14 @@ On `axat-vps`, prepare a mode-`0600` binding outside the repository and T3 base:
 | `reinstallScript`, `reinstallDigest` | Canonical path and exact SHA-256 of the owner-controlled reinstall script run over SSH on the four remote hosts. |
 | `globalBun` | Absolute VPS Bun binary used for the global package install. |
 | `project`, `bun`, `t3`, `roles`, `registryTokenFile` | Absolute paths for local failure-agent seat resolution and readback. |
+| `conformance` | Optional per-host map. Supply `{ "binding": "/absolute/private/config.json", "out": "/absolute/private/receipt.json" }` only for hosts with authorized disposable fixtures. Omitted hosts skip the refresh. |
 | `pollSeconds` | Seconds between tarball availability polls (use `10` on VPS). |
 
 ```sh
 axstack workflow opt-in --name axstack-release-reinstall --binding /absolute/private/release-reinstall.json --conformance /absolute/private/receipt.json --yes
 ```
 
-Verify `axstack-release-reinstall@2` in the native registry, then run authorized releases per [Release reinstall](host-operations.md#release-reinstall).
+Verify `axstack-release-reinstall@3` in the native registry, then run authorized releases per [Release reinstall](host-operations.md#release-reinstall).
 
 ## Roll forward or back
 
