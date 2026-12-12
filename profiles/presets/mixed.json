@@ -43,12 +43,12 @@
     {
       "id": "axstack-scout",
       "name": "Axstack scout",
-      "provider": "claude",
-      "modelClass": "haiku",
-      "model": "claude-haiku-5-5",
-      "modeId": "bypassPermissions",
+      "provider": "codex",
+      "modelClass": "sol",
+      "model": "gpt-6.2-sol",
+      "modeId": "full-access",
       "thinkingOptionId": "medium",
-      "notes": "Read-only exploration, grep, file maps, logs, and tracker checks. Dispatched via axstack dispatch --role axstack-scout [--tokens N]: fixed Haiku 5.5 medium at <=80000 tokens and auto-promotes to Opus 5.5 medium above 80000 tokens. Zero writes, zero ship verdicts."
+      "notes": "Read-only exploration, grep, file maps, logs, and tracker checks. Pinned to GPT-6.2 Sol medium for all context sizes. Hold when unavailable. Zero writes, zero ship verdicts."
     },
     {
       "id": "axstack-verifier",
