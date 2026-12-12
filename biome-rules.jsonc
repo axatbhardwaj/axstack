@@ -16,16 +16,6 @@
         // noTemplateCurlyInString: tests assert literal GitHub expressions and prompt markers.
         "noTemplateCurlyInString": "off"
       } } }
-    },
-    {
-      "includes": ["skills/axstack/scripts/readiness.js"],
-      // noAssignInExpressions: preserve #412; defer accumulator cleanup to a follow-up.
-      "linter": { "rules": { "suspicious": { "noAssignInExpressions": "off" } } }
-    },
-    {
-      "includes": ["skills/axstack/scripts/fleet-scope.js"],
-      // noControlCharactersInRegex: deliberately reject ASCII controls in supplied paths.
-      "linter": { "rules": { "suspicious": { "noControlCharactersInRegex": "off" } } }
     }
   ]
 }
