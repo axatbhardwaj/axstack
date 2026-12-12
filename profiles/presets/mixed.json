@@ -18,7 +18,7 @@
       "model": "gpt-6.3-astra",
       "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Autonomous stream driver launched via t3_thread_launch on a host with headroom from axnet-load --json. Paced via axstack-quota pick --role axstack-driver across GPT-6.3 Astra high, Opus 5.5 high, and Neon high (Astra tie-breaker within 3 pts). Runs axstack-implement and owns its PR stack."
+      "notes": "Use delegate_task for a child driver after checking host headroom with axnet-load --json. Paced via axstack-quota pick --role axstack-driver across GPT-6.3 Astra high, Opus 5.5 high, and Neon high (Astra tie-breaker within 3 pts). Runs axstack-implement and owns its PR stack."
     },
     {
       "id": "axstack-author",
