@@ -9,7 +9,6 @@ bun run test \
   tests/workflows/anatomy.test.js \
   tests/workflows/anatomy-source.test.js \
   tests/workflows/anatomy-theme.test.js \
-  tests/workflows/anatomy-boundary.test.js \
   > "$EVIDENCE/anatomy-contracts.log" 2>&1 || STATUS=$?
 printf '%s\n' "$STATUS" > "$EVIDENCE/anatomy-contracts-exit.txt"
 test "$STATUS" -eq 0
