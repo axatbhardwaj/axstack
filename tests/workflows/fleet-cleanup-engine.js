@@ -53,6 +53,10 @@ Object.assign(globalThis, {
       }),
     },
     agent: { try: (name, options) => unit(async () => {
+      if (scenario.quotaShiftAt === name) {
+        const google = new Date(Date.now() + 60_000).toISOString();
+        await Bun.write(dir + '/axstack/quota.json', JSON.stringify({ version: 1, accounts: {}, holds: { google } }));
+      }
       agents.push({ name, options });
       briefs.push(options.brief);
       await Bun.write(dir + '/briefs', JSON.stringify(briefs));

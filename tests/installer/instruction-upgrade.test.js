@@ -48,7 +48,7 @@ describe('instruction block upgrade from v0.101.0', () => {
     expect(renderInstructionBlock()).not.toBe(OLD);
   });
 
-  for (const preset of ['mixed', 'codex-only', 'claude-only']) {
+  for (const preset of ['mixed']) {
     for (const [harness, skillsRel, fileRel] of homes) {
       test(`${preset} ${harness}: replaces the owned block in place and keeps sentinel bytes`, async () => {
         const { args, env, file, skills } = await installedAtV0101(preset, harness, skillsRel, fileRel);

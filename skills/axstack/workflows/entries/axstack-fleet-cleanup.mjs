@@ -1,4 +1,5 @@
-import { driverReadback, ownerBinding } from '../dependabot-runtime.mjs';
+import { driverReadback } from '../dependabot-runtime.mjs';
+import { workflowBinding } from '../role-binding.mjs';
 import { id, identity, version, wakeBrief, workflow } from '../fleet-cleanup.mjs';
 import { cleanupBinding, cleanupObservation, cleanupReadback } from '../fleet-cleanup-runtime.mjs';
 
@@ -19,7 +20,8 @@ async function requireBinding() {
 
 function reserve(runId, items) {
   return store.transaction(Effect.gen(function* () {
-    const claims = items.map((item) => store.entry(identity + ':operation:' + item, Schema.String));
+    // Keep the original operation keys across upgrades to prevent duplicate cleanup.
+    const claims = items.map((item) => store.entry(workflow + '@1:operation:' + item, Schema.String));
     for (const claim of claims) {
       const prior = yield* claim.get;
       if (Option.isSome(prior) && prior.value !== runId) return { duplicate: true, owner: id(prior.value) ? prior.value : null };
@@ -35,8 +37,11 @@ async function verifyOwner(seat, result, replies, marker) {
     throw new Hold('cleanup owner did not return ' + marker);
   }
   const config = await requireBinding();
-  const current = await ownerBinding(base, config);
-  if (JSON.stringify(current) !== JSON.stringify(seat)) throw new Hold('effective owner binding changed');
+  // Recheck eligibility before sending work. Completed turns use their actual seat.
+  if (marker === 'AXSTACK-BOUND') {
+    const current = await workflowBinding(base, config, 'axstack-sweeper');
+    if (JSON.stringify(current) !== JSON.stringify(seat)) throw new Hold('effective owner binding changed');
+  }
   const view = await driverReadback(base, config, seat, null, threadId);
   const messages = view?.messages;
   const input = Array.isArray(messages) && messages.filter((message) => message.role === 'system');
@@ -67,7 +72,7 @@ export default T3.workflow(workflow, {
 
   const { project, seat } = yield* readStep('resolve-owner', async () => {
     const config = await requireBinding();
-    const resolvedSeat = await ownerBinding(base, config);
+    const resolvedSeat = await workflowBinding(base, config, 'axstack-sweeper');
     if (!resolvedSeat) throw new Hold('cleanup owner binding could not be resolved');
     return { project: config.project, seat: resolvedSeat };
   });

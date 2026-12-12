@@ -1,25 +1,13 @@
 import { afterEach, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from '../../src/posixpath.js';
+import { RETIRED_SKILL_NAMES, V2_SKILL_NAMES } from '../../src/installer.js';
+import { hashContent, writeManifest } from '../../src/manifest.js';
 import { makeTempRoot, runCli as runBunCli, writeFixtureBundle } from './helpers.js';
 
 const CLI = join(import.meta.dir, '../../bin/axstack.js');
 const FIRST_LINE = 'Use Axstack for engineering work: invoke the matching `axstack-*` skill directly.';
-const PHASE_SKILLS = [
-  'axstack-align',
-  'axstack-audit',
-  'axstack-cleanup',
-  'axstack-debug',
-  'axstack-explain',
-  'axstack-implement',
-  'axstack-improve',
-  'axstack-research',
-  'axstack-review',
-  'axstack-scout',
-  'axstack-spec',
-  'axstack-tickets',
-  'axstack-watch',
-];
+const V2_NAMED_SKILLS = V2_SKILL_NAMES.filter((name) => name !== 'axstack');
 const roots = [];
 
 afterEach(() => {
@@ -32,19 +20,46 @@ function fixtureRoot(prefix) {
   return root;
 }
 
-function writeSharedRootBundle(root, { allPhases = false } = {}) {
-  const skillNames = allPhases ? PHASE_SKILLS : [PHASE_SKILLS[0]];
+function writeSharedRootBundle(root, { allPhases = false, includeRetired = false } = {}) {
+  const skillNames = allPhases ? V2_NAMED_SKILLS : ['axstack-plan'];
   const bundle = writeFixtureBundle(root, { skillName: skillNames[0] });
   for (const skillName of skillNames.slice(1)) {
     const skillDir = join(bundle, 'skills', skillName);
     mkdirSync(skillDir, { recursive: true });
     writeFileSync(join(skillDir, 'SKILL.md'), `# ${skillName}\n`);
   }
+  if (includeRetired) {
+    for (const retired of RETIRED_SKILL_NAMES) {
+      const skillDir = join(bundle, 'skills', retired);
+      mkdirSync(skillDir, { recursive: true });
+      writeFileSync(join(skillDir, 'SKILL.md'), `# ${retired}\n`);
+    }
+  }
   const references = join(bundle, 'skills', 'axstack', 'references');
   mkdirSync(references, { recursive: true });
   writeFileSync(join(references, 'contracts.md'), '# Contracts\n');
   return bundle;
 }
+
+test('v2 skill inventory exports the exact 10 retired skills and active v2 skills including plan and council', () => {
+  expect(RETIRED_SKILL_NAMES).toEqual([
+    'axstack-align',
+    'axstack-audit',
+    'axstack-brainstorm',
+    'axstack-correct',
+    'axstack-improve',
+    'axstack-scout',
+    'axstack-spec',
+    'axstack-tickets',
+    'axstack-verify',
+    'axstack-watch',
+  ]);
+  expect(V2_SKILL_NAMES).toContain('axstack-plan');
+  expect(V2_SKILL_NAMES).toContain('axstack-council');
+  for (const retired of RETIRED_SKILL_NAMES) {
+    expect(V2_SKILL_NAMES).not.toContain(retired);
+  }
+});
 
 test('shared axstack root without SKILL.md installs', () => {
   const root = fixtureRoot('axstack-shared-root-');
@@ -72,9 +87,9 @@ test('axstack-* directory without SKILL.md keeps the existing validation error',
   expect(result.out).toContain('skill axstack-x is missing SKILL.md');
 });
 
-test('full phase fixture installs the shared-root directory set into a temporary home', () => {
+test('v2 bundle installs axstack-plan and axstack-council and never installs the 10 retired skills', () => {
   const root = fixtureRoot('axstack-shared-home-');
-  const bundle = writeSharedRootBundle(root, { allPhases: true });
+  const bundle = writeSharedRootBundle(root, { allPhases: true, includeRetired: true });
 
   runBunCli(CLI, [
     'install', '--preset', 'mixed', '--bundle', bundle,
@@ -82,15 +97,61 @@ test('full phase fixture installs the shared-root directory set into a temporary
   ], { env: { HOME: root } });
 
   const skillsDir = join(root, '.claude', 'skills');
-  expect(readdirSync(skillsDir).filter((name) => !name.startsWith('.')).sort()).toEqual([
-    'axstack',
-    ...PHASE_SKILLS,
-  ]);
-  for (const skillName of PHASE_SKILLS) {
+  expect(readdirSync(skillsDir).filter((name) => !name.startsWith('.')).sort()).toEqual(
+    [...V2_SKILL_NAMES].sort(),
+  );
+  for (const skillName of V2_NAMED_SKILLS) {
     expect(existsSync(join(skillsDir, skillName, 'SKILL.md'))).toBe(true);
+  }
+  for (const retired of RETIRED_SKILL_NAMES) {
+    expect(existsSync(join(skillsDir, retired))).toBe(false);
   }
   expect(existsSync(join(skillsDir, 'axstack', 'references'))).toBe(true);
   expect(existsSync(join(skillsDir, 'axstack', 'roles.json'))).toBe(true);
   expect(existsSync(join(skillsDir, 'axstack', 'SKILL.md'))).toBe(false);
   expect(readFileSync(join(root, '.claude', 'CLAUDE.md'), 'utf8').split('\n')[1]).toBe(FIRST_LINE);
+});
+
+test('upgrade retires pristine owned v1 retired skills while preserving user-edited retired skills', async () => {
+  const root = fixtureRoot('axstack-retire-upgrade-');
+  const bundle = writeSharedRootBundle(root, { allPhases: true });
+  const skillsDir = join(root, 'installed');
+
+  const manifestFiles = {};
+  for (const retired of RETIRED_SKILL_NAMES) {
+    const rel = `${retired}/SKILL.md`;
+    const body = Buffer.from(`# Legacy ${retired}\n`);
+    mkdirSync(join(skillsDir, retired), { recursive: true });
+    writeFileSync(join(skillsDir, rel), body);
+    manifestFiles[rel] = hashContent(body);
+  }
+  // User customized axstack-watch/SKILL.md: must survive upgrade as stale.
+  const editedRel = 'axstack-watch/SKILL.md';
+  writeFileSync(join(skillsDir, editedRel), '# User custom watch skill\n');
+
+  await writeManifest(skillsDir, {
+    version: 1,
+    files: manifestFiles,
+    profiles: { path: null, preset: null, entries: {} },
+    claudeSettings: { path: null },
+    instructions: { path: null, hash: null },
+  });
+
+  const upgraded = runBunCli(CLI, [
+    'install', '--preset', 'mixed', '--bundle', bundle, '--skills-dir', skillsDir,
+    '--no-claude-settings', '--yes',
+  ], { env: { HOME: root } });
+
+  expect(upgraded.ok).toBe(true);
+  expect(upgraded.out).toContain('retired skills:');
+  for (const retired of RETIRED_SKILL_NAMES) {
+    if (retired === 'axstack-watch') {
+      expect(readFileSync(join(skillsDir, editedRel), 'utf8')).toBe('# User custom watch skill\n');
+    } else {
+      expect(existsSync(join(skillsDir, retired))).toBe(false);
+    }
+  }
+  expect(upgraded.out).toContain('stale owned files left on disk: axstack-watch/SKILL.md');
+  expect(existsSync(join(skillsDir, 'axstack-plan', 'SKILL.md'))).toBe(true);
+  expect(existsSync(join(skillsDir, 'axstack-council', 'SKILL.md'))).toBe(true);
 });

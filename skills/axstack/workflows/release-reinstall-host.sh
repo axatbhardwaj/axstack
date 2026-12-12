@@ -7,6 +7,8 @@ version=$3
 global_bun=${4:-}
 data=$HOME/.local/share/axstack
 cli=$HOME/.local/bin/axstack
+global_cli=$HOME/.bun/bin/axstack
+global_entry=$HOME/.bun/install/global/node_modules/axstack/bin/axstack.js
 package_dir=$data/releases/$version/package
 
 emit() { printf 'AXSTACK %s\n' "$*"; }
@@ -43,7 +45,7 @@ timer() {
 skills() {
   local marker skill harness
   [[ -r $package_dir/bin/axstack.js && -s $package_dir/skills/axstack-implement/SKILL.md ]] || return 1
-  local -a markers=(axstack/references/contracts.md)
+  local -a markers=(axstack/references/t3-runtime.md)
   for skill in "$package_dir"/skills/axstack-* "$package_dir"/skills/voa; do
     markers+=("${skill##*/}/SKILL.md")
   done
@@ -59,6 +61,9 @@ skills() {
 
 observe() {
   installed=absent
+  if [[ $host == axat-vps && -L $cli ]]; then
+    [[ $cli -ef $global_entry && $global_cli -ef $global_entry ]] || return 1
+  fi
   if [[ -e $cli || -L $cli ]]; then
     installed=$("$cli" --version 2>/dev/null) || return 1
     [[ $installed == 'axstack '* ]] || return 1
@@ -88,7 +93,7 @@ observe() {
 ready() {
   [[ $installed == "$version" && $packaged == "$version" && $package_skills == present &&
      $default_sync == 'active enabled' && $single_server == 'active enabled' &&
-     ( $global == n/a || $global == "$version" ) ]]
+     ( $global == n/a || ( $global == "$version" && $cli -ef $global_entry && $global_cli -ef $global_entry ) ) ]]
 }
 
 receipt() {
@@ -103,22 +108,23 @@ stage_vps() (
   got=$(openssl dgst -sha512 -binary "axstack-$version.tgz" | base64 -w0) || return $?
   [[ $want == "sha512-$got" ]] || return 1
   tar -xzf "axstack-$version.tgz" || return $?
-  printf '#!/bin/sh\nexec "%s" "%s/bin/axstack.js" "$@"\n' "$global_bun" "$package_dir" > "$cli" &&
-    chmod 755 "$cli"
 )
 
 install_release() {
   if [[ $host == axat-vps ]]; then
     stage_vps || return $?
     # The shadow Claude settings are symlinked on this host.
-    env -u CLAUDE_CONFIG_DIR "$cli" install --preset mixed --harness claude --yes || return $?
-    env -u CLAUDE_CONFIG_DIR "$cli" install --preset mixed --harness codex --yes || return $?
-    env -u CLAUDE_CONFIG_DIR "$cli" install --preset mixed --harness opencode --no-claude-settings --yes || return $?
-    "$global_bun" add -g "axstack@$version"
+    env -u CLAUDE_CONFIG_DIR "$global_bun" "$package_dir/bin/axstack.js" install --preset mixed --harness claude --yes || return $?
+    env -u CLAUDE_CONFIG_DIR "$global_bun" "$package_dir/bin/axstack.js" install --preset mixed --harness codex --yes || return $?
+    env -u CLAUDE_CONFIG_DIR "$global_bun" "$package_dir/bin/axstack.js" install --preset mixed --harness opencode --no-claude-settings --yes || return $?
+    "$global_bun" add -g "axstack@$version" || return $?
+    # Both PATH entries must resolve to the one package-managed binary.
+    [[ -x $global_cli && $global_cli -ef $global_entry ]] || return 1
+    ln -sfnT -- "$global_cli" "$cli"
   else
     printf '%s\n' "$reinstall" | bash -s -- "$version" || return $?
     if [[ $host == io ]]; then
-      bash -lc '~/.local/bin/axstack install --preset mixed --harness opencode --no-claude-settings --yes'
+      bash -lc '"$HOME/.local/bin/axstack" install --preset mixed --harness opencode --no-claude-settings --yes'
     fi
   fi
 }
@@ -143,13 +149,20 @@ for existing in "$installed" "$global"; do
     hold newer
   fi
 done
-if ready; then receipt done; exit 0; fi
+if [[ $action == refresh ]]; then
+  ready || hold unknown
+  [[ -n ${fixture_binding:-} && -n ${receipt_path:-} ]] || hold unknown
+  "$cli" workflow refresh-conformance --binding "$fixture_binding" --out "$receipt_path" >/dev/null 2>&1 || hold conformance
+  emit refreshed
+  exit 0
+fi
+if ready; then receipt 'done'; exit 0; fi
 [[ $default_sync == 'active enabled' && $single_server == 'active enabled' ]] || hold timer
 if [[ $action == probe ]]; then emit pending; exit 0; fi
 [[ $action == apply && -n ${reinstall:-} && -w $data && -w $HOME/.local/bin &&
-   ! -L $cli && ! -L $data/releases && ! -L $data/releases/$version ]] || hold unknown
+   ( ! -L $cli || $host == axat-vps ) && ! -L $data/releases && ! -L $data/releases/$version ]] || hold unknown
 status=0
 install_release >/dev/null 2>&1 || status=$?
 observe || hold readback
 if ((status != 0)); then emit "failure install $status"; exit 0; fi
-if ready; then receipt done; else receipt mismatch; fi
+if ready; then receipt 'done'; else receipt mismatch; fi

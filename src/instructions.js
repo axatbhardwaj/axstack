@@ -1,33 +1,21 @@
 // Pure planning and byte-preserving edits for the Axstack-owned routing block.
 import { hashContent } from './manifest.js';
 
-const BEGIN = '<!-- axstack:begin v1 -->';
+const BEGIN = '<!-- axstack:begin v2 -->';
 const END = '<!-- axstack:end -->';
 
 export function renderInstructionBlock() {
   return [
     BEGIN,
     'Use Axstack for engineering work: invoke the matching `axstack-*` skill directly.',
-    'Route subagents, delegated workers, reviewers and cross-harness dispatch via T3 Code orchestration (`t3-code` MCP).',
-    'Use `delegate_task` for every delegated role, including authors with `isolation:"worktree"`.',
-    "A packaged workflow's `agent()` step can start a thread on its own host for its own run with explicit model binding.",
-    'Drivers can start packaged workflow runs. Workflows must not launch cross-host threads.',
-    'Top-level drivers use `t3_thread_launch` only on explicit user request or a runtime-accepted user standing intake grant for that one hand-off. Never use `t3_thread_launch` for delegated child threads. A Coordinator uses `t3_thread_launch` only for one Stream Driver per stream or its rotation successor, on its host or a linked worker. Cross-host `t3_thread_launch` is only one intake hand-off or one Coordinator stream placement, never remote workers, subagents or failure replacements.',
-    'Use `t3_thread_launch` for rare author fallback only when worktree isolation is unavailable on explicit user request and record each use in the run record.',
-    'Follow `references/t3-runtime.md` in the installed `axstack` skill.',
-    'At new-task intake, stay on this host and read `references/fleet-dispatch.md` and `references/fleet-route-schema.md` only when the user named another host, `fleet-routing.json` sets `intakeRouting: true` or the task needs resources only another fleet host has, because no other case moves it.',
-    'Route a whole task at most once via `fleet-route.js plan`. Missing intakeRouting means false. An explicit named host (pilot) needs no support record.',
-    'Without routing or a named host, hold host-bound work and name the needed host, so that it never runs here.',
-    'Scheduled work, status and follow-ups stay local. Preserve the routed marker and keep every worker local inside the task without per-dispatch routing.',
-    'Bind explicit environmentId, projectId, provider, model, options and runtimeMode from current destination observations.',
-    'Never let native main/UI balancing override explicit worker destinations.',
-    'Hold ambiguous launches and unknown execution authority. Never start a second driver while the first may exist.',
-    'With no launch call, stay local and check staffing. Transfer ownership only after `AXSTACK-ACCEPT` and one idempotent proceed per `references/fleet-dispatch.md`.',
-    'Absence of facts never authorizes a route.',
-    'Keep remote-author-coordinator off pending successful version-bound lifecycle gates.',
-    'User permits Axstack drivers in T3 to run full-access and create delegated writers and worktrees within approved scope.',
-    'Exact scoped authorization needs no additional permission flow.',
-    'Never use harness-native subagent tools for delegated work.',
+    'Choose a phase from `references/routing.md` and follow `references/t3-runtime.md` in the installed `axstack` skill.',
+    'Use `axstack dispatch` with current T3 capabilities and quota for v2 role selection. Hold unavailable targets.',
+    'Use T3 Code (`t3-code` MCP) `delegate_task` for every child including drivers. Never use harness-native subagents.',
+    'Keep authors in `isolation:"worktree"`. Use one reviewer outside every author lab at the exact head.',
+    'Use `t3_thread_launch` only for an explicitly requested separate top-level chat. Check existing work before retrying an uncertain launch.',
+    'Check `axnet-load --json` and project availability before placing a driver. Keep workers on the driver host.',
+    'Bind the observed environmentId, projectId, provider, model, options and runtimeMode within authorized scope.',
+    'Drivers may start packaged workflows. Workflow agent steps run only on their own host with explicit model binding.',
     END,
   ].join('\n');
 }

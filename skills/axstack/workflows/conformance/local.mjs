@@ -154,6 +154,8 @@ async function persistence(server) {
 
 async function upgrade(server) {
   rev(server, 1);
+  // Load each revision at startup, because hot reload may lag behind the next CLI call.
+  await server.restart();
   const first = server.start(waitName, 'first');
   await server.waitFor(first.runId, 'waiting');
   const secondFile = rev(server, 2);

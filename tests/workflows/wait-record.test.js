@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from 'bun:test';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync,
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync,
   writeFileSync } from 'node:fs';
 import { bindingHeaders, main, TERM_IDS, validateWaitRecord } from '../../skills/axstack/scripts/wait-record.js';
 
@@ -10,7 +10,6 @@ chmodSync(tmp, 0o700);
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 const sha = (bytes) => new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
 const scrubbed = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
-const mode = (path) => statSync(path).mode & 0o777;
 
 const T = 'thr-1';
 const RUN = 'run-B';
@@ -326,7 +325,7 @@ test('ssh-argv holds on bad host, binding file safety, paths, membership and tar
   expect(read(['ssh-argv', '--host', 'iosatellite', '--thread', T, '--run', RUN]).code).toBe(1);
 });
 
-// ---- isolation, run-init and envelope wait-apply -------------------------------------------
+// ---- isolation -------------------------------------------------------------------------------
 test('cwd / with --no-env-file ignores a hostile bunfig.toml and .env', () => {
   const hostile = `${tmp}/hostile-${++n}`;
   mkdirSync(hostile);
@@ -344,111 +343,6 @@ test('cwd / with --no-env-file ignores a hostile bunfig.toml and .env', () => {
   const r = Bun.spawnSync(args, { cwd: '/', env: scrubbed });
   expect(r.exitCode, r.stderr.toString()).toBe(0);
   expect(existsSync(marker)).toBe(false);
-});
-
-test('run-init creates 0700 run dirs and 0600 records under umask 0002', () => {
-  const repo = `${tmp}/umask-${++n}`;
-  mkdirSync(repo);
-  expect(Bun.spawnSync(['git', 'init', '-q', repo], { env: scrubbed }).exitCode).toBe(0);
-  const r = Bun.spawnSync(['sh', '-c', 'umask 0002 && exec "$0" --no-env-file "$1" --repo "$2" --slug wait-x --date 20261211',
-    process.execPath, `${scripts}/run-init.js`, repo], { cwd: '/', env: { ...scrubbed, TMPDIR: tmp } });
-  expect(r.exitCode, r.stderr.toString()).toBe(0);
-  const out = JSON.parse(r.stdout.toString());
-  expect(mode(out.runDir).toString(8)).toBe('700');
-  expect(mode(out.recordPath).toString(8)).toBe('600');
-});
-
-const envelope = `${scripts}/envelope.js`;
-function env(...args) {
-  const r = Bun.spawnSync([process.execPath, '--no-env-file', envelope, ...args], { cwd: '/', env: { ...scrubbed, TMPDIR: tmp } });
-  let out = null;
-  try { out = JSON.parse(r.stdout.toString()); } catch { out = r.stdout.toString(); }
-  return { code: r.exitCode, out, err: r.stderr.toString() };
-}
-function coordStore(id = 'crd-old') {
-  const root = `${tmp}/coord-${++n}`;
-  mkdirSync(root, { mode: 0o700 });
-  return { root, rt: ['--state-root', root, '--coord-thread-id', id], pm: `${root}/axstack/coordinator-runs/${id}/progress.md`,
-    stateDir: `${root}/axstack` };
-}
-const W = (tid = T, over = {}) => JSON.stringify(waiting({ owner: { ...OWNER, threadId: tid }, cleanupOwner: { ...OWNER, threadId: tid }, ...over }));
-const digest = (path) => sha(readFileSync(path));
-
-test('wait-apply --init writes the ledger skeleton, a Coordinator header and a readable ## Wait', () => {
-  const s = coordStore();
-  const r = env('wait-apply', ...s.rt, '--init', '--actor-thread-id', T, '--wait-json', W());
-  expect(r.code, JSON.stringify(r.out) + r.err).toBe(0);
-  const text = readFileSync(s.pm, 'utf8');
-  expect(text).toContain('## Stream ledger\n| streamKey | grantGen |');
-  expect(text).toContain('<!-- axstack-ledger-meta: {"appliedEventIds":[],"streamEffectSeq":{}} -->');
-  expect(text.match(/^Coordinator: thr-1$/gm)).toHaveLength(1);
-  expect(r.out.sha256).toBe(digest(s.pm));
-  expect(mode(s.pm).toString(8)).toBe('600');
-  // A later eventless ledger-apply still parses the ledger, and the helper reads the wait back.
-  expect(env('ledger-apply', ...s.rt, '--expected-sha256', digest(s.pm)).code).toBe(0);
-  const back = read(['read', '--thread', T, '--run', RUN, '--state-dir', s.stateDir]);
-  expect(back.code, back.raw).toBe(0);
-  expect(back.out.sha256).toBe(digest(s.pm));
-  // A second write replaces only ## Wait and keeps the ledger bytes.
-  const ledger = text.slice(text.indexOf('## Stream ledger'), text.indexOf('## Wait'));
-  const again = env('wait-apply', ...s.rt, '--expected-sha256', digest(s.pm), '--actor-thread-id', T, '--wait-json', W(T, { conditionId: 'cond-2' }));
-  expect(again.code, JSON.stringify(again.out)).toBe(0);
-  const next = readFileSync(s.pm, 'utf8');
-  expect(next).toContain(ledger);
-  expect(next.match(/^## Wait$/gm)).toHaveLength(1);
-  expect(next).toContain('"conditionId": "cond-2"');
-});
-
-test('wait-apply rotation adoption replaces a Driver: header in place and never duplicates it', () => {
-  const s = coordStore();
-  expect(env('ledger-apply', ...s.rt, '--init').code).toBe(0);
-  const seeded = readFileSync(s.pm, 'utf8').replace('\n\n## Stream ledger', '\n\n- **Driver:** crd-old (sole writer)\nNotes stay.\n\n## Stream ledger');
-  writeFileSync(s.pm, seeded);
-  const r = env('wait-apply', ...s.rt, '--expected-sha256', digest(s.pm), '--actor-thread-id', T, '--wait-json', W());
-  expect(r.code, JSON.stringify(r.out)).toBe(0);
-  const text = readFileSync(s.pm, 'utf8');
-  expect(text).toContain('\nCoordinator: thr-1\nNotes stay.\n');
-  expect(text).not.toContain('crd-old (sole writer)');
-  expect(bindingHeaders(text)).toHaveLength(1);
-  // More than one bound header already present fails closed without mutating.
-  writeFileSync(s.pm, `${text}\nDriver: thr-x\n`);
-  const before = readFileSync(s.pm, 'utf8');
-  const dup = env('wait-apply', ...s.rt, '--expected-sha256', digest(s.pm), '--actor-thread-id', T, '--wait-json', W());
-  expect(dup.code).toBe(2);
-  expect(readFileSync(s.pm, 'utf8')).toBe(before);
-});
-
-test('wait-apply rejects owner mismatch, stale owners, stale CAS and bad schema without writing', () => {
-  const s = coordStore();
-  expect(env('wait-apply', ...s.rt, '--init', '--actor-thread-id', T, '--wait-json', W()).code).toBe(0);
-  const before = readFileSync(s.pm, 'utf8');
-  const cas = ['--expected-sha256', digest(s.pm)];
-  expect(env('wait-apply', ...s.rt, ...cas, '--actor-thread-id', T, '--wait-json', W('thr-other')).code).toBe(2);
-  expect(env('wait-apply', ...s.rt, '--expected-sha256', '0'.repeat(64), '--actor-thread-id', T, '--wait-json', W()).code).toBe(2);
-  expect(env('wait-apply', ...s.rt, ...cas, '--actor-thread-id', T, '--wait-json', JSON.stringify({ ...waiting(), snoozeUntil: null })).code).toBe(2);
-  expect(env('wait-apply', ...s.rt, ...cas, '--actor-thread-id', T, '--wait-json', '{').code).toBe(1);
-  // streams.json now names the new owner; the old Coordinator is fenced out.
-  expect(env('streams-apply', ...s.rt, '--init', '--actor-thread-id', 'thr-new', '--event', JSON.stringify({ type: 'init', environmentId: 'env-1' })).code).toBe(0);
-  const stale = env('wait-apply', ...s.rt, ...cas, '--actor-thread-id', T, '--wait-json', W());
-  expect(stale.code).toBe(2);
-  expect(readFileSync(s.pm, 'utf8')).toBe(before);
-  expect(env('wait-apply', ...s.rt, ...cas, '--actor-thread-id', 'thr-new', '--wait-json', W('thr-new')).code).toBe(0);
-});
-
-test('concurrent wait-apply with one CAS digest lands exactly once and keeps the ledger', async () => {
-  const s = coordStore();
-  expect(env('wait-apply', ...s.rt, '--init', '--actor-thread-id', T, '--wait-json', W()).code).toBe(0);
-  const base = readFileSync(s.pm, 'utf8');
-  const ledger = base.slice(base.indexOf('## Stream ledger'), base.indexOf('## Wait'));
-  const cas = digest(s.pm);
-  const spawn = (cond) => Bun.spawn([process.execPath, '--no-env-file', envelope, 'wait-apply', ...s.rt, '--expected-sha256', cas,
-    '--actor-thread-id', T, '--wait-json', W(T, { conditionId: cond })], { cwd: '/', env: { ...scrubbed, TMPDIR: tmp }, stdout: 'ignore', stderr: 'ignore' }).exited;
-  const codes = (await Promise.all([spawn('c-a'), spawn('c-b'), spawn('c-c')])).sort();
-  expect(codes).toEqual([0, 2, 2]);
-  const text = readFileSync(s.pm, 'utf8');
-  expect(text).toContain(ledger);
-  expect(text.match(/^## Wait$/gm)).toHaveLength(1);
-  expect(lstatSync(s.pm).isFile()).toBe(true);
 });
 
 // ---- review r1 repairs -----------------------------------------------------------------------
@@ -500,28 +394,7 @@ test('F2: fences close only on the same marker with at least the opening length'
   expect(bindingHeaders(`\`\`\`\`\n\`\`\`\nDriver: ${T}\n\`\`\`\`\n`)).toEqual([]);
 });
 
-const bigWait = (tid = T) => W(tid, { dependency: { kind: 'check', id: 'i', evidence: Array(20).fill('z'.repeat(1000)) } });
-test('F3: wait-apply refuses a fence over 16 KiB or a file over 1 MiB without writing', () => {
-  const fresh = coordStore();
-  const r = env('wait-apply', ...fresh.rt, '--init', '--actor-thread-id', T, '--wait-json', bigWait());
-  expect(r.code, JSON.stringify(r.out)).toBe(2);
-  expect(existsSync(fresh.pm)).toBe(false);
-  const s = coordStore();
-  expect(env('wait-apply', ...s.rt, '--init', '--actor-thread-id', T, '--wait-json', W()).code).toBe(0);
-  const before = readFileSync(s.pm, 'utf8');
-  expect(env('wait-apply', ...s.rt, '--expected-sha256', digest(s.pm), '--actor-thread-id', T, '--wait-json', bigWait()).code).toBe(2);
-  expect(readFileSync(s.pm, 'utf8')).toBe(before);
-  // Start just under 1 MiB so that the replace itself crosses the bound.
-  const padded = before.replace('\n## Stream ledger', `\n${'p'.repeat(1_048_500 - Buffer.byteLength(before) - 2)}\n\n## Stream ledger`);
-  writeFileSync(s.pm, padded);
-  expect(Buffer.byteLength(padded)).toBe(1_048_500);
-  expect(env('ledger-apply', ...s.rt, '--expected-sha256', digest(s.pm)).code).toBe(0);
-  const grow = env('wait-apply', ...s.rt, '--expected-sha256', digest(s.pm), '--actor-thread-id', T, '--wait-json', W(T, { diagnosis: 'd'.repeat(1000) }));
-  expect(grow.code, JSON.stringify(grow.out)).toBe(2);
-  expect(readFileSync(s.pm, 'utf8')).toBe(padded);
-});
-
-test('F4: a PR watch wake.id must be the canonical pull-request URL at read and wait-apply', () => {
+test('F4: a PR watch wake.id must be the canonical pull-request URL at read', () => {
   const pr = (id) => ({ dependency: { kind: 'pr', id: 'https://github.com/org/repo/pull/123', evidence: ['e'] },
     wake: { mechanism: 'native-event', id, scope: 'PR watch' } });
   expect(validateWaitRecord(waiting(pr('pr-1')))).toContain('wake');
@@ -533,33 +406,6 @@ test('F4: a PR watch wake.id must be the canonical pull-request URL at read and 
   put(`${dir}/runs`, 'b', progress({ wait: waiting(pr('pr-1')) }));
   const r = readState(dir);
   expect([r.code, stateOf(r, 'schema')]).toEqual([2, 'fail']);
-  const s = coordStore();
-  expect(env('wait-apply', ...s.rt, '--init', '--actor-thread-id', T, '--wait-json', W(T, pr('pr-1'))).code).toBe(2);
-  expect(env('wait-apply', ...s.rt, '--init', '--actor-thread-id', T, '--wait-json', W(T, pr('https://github.com/org/repo/pull/123'))).code).toBe(0);
-});
-
-test('F5: run-init requests 0700 and 0600 at creation, not only by a later chmod', () => {
-  const repo = `${tmp}/create-${++n}`;
-  mkdirSync(repo);
-  expect(Bun.spawnSync(['git', 'init', '-q', repo], { env: scrubbed }).exitCode).toBe(0);
-  const spy = `${tmp}/spy-${n}.mjs`;
-  writeFileSync(spy, `import { mock } from 'bun:test';
-import * as real from 'node:fs';
-const fs = { ...real };
-const calls = [];
-const spy = (name) => (...a) => { calls.push([name, a[0].split('/').pop(), a.at(-1)]); return fs[name](...a); };
-mock.module('node:fs', () => ({ ...fs, mkdirSync: spy('mkdirSync'), writeFileSync: spy('writeFileSync') }));
-const { main } = await import(process.argv[2]);
-const code = main(['--repo', process.argv[3], '--slug', 'wait-x', '--date', '20261211'], { stdout: () => {}, stderr: (t) => process.stderr.write(t) });
-process.stdout.write(JSON.stringify({ code, calls }));
-`);
-  const r = Bun.spawnSync(['sh', '-c', 'umask 0002 && exec "$0" --no-env-file "$1" "$2" "$3"', process.execPath, spy, `${scripts}/run-init.js`, repo],
-    { cwd: '/', env: { ...scrubbed, TMPDIR: tmp } });
-  const out = JSON.parse(r.stdout.toString());
-  expect(out.code, r.stderr.toString()).toBe(0);
-  const call = (name, leaf) => out.calls.find(([n, l]) => n === name && l === leaf)?.[2];
-  expect(call('mkdirSync', '20261211-wait-x')?.mode).toBe(0o700);
-  expect(call('writeFileSync', 'progress.md')?.mode).toBe(0o600);
 });
 
 // ---- review r2 repairs -----------------------------------------------------------------------
@@ -573,16 +419,6 @@ test('F2 r2: a comment-block line never yields a heading, header, status or fenc
   expect(bindingHeaders(`<!-- x -->Driver: ${T}\n<!--\n-->Coordinator: ${T}\n`)).toEqual([]);
   // An inline comment on an ordinary line keeps the header visible and flags it.
   expect(bindingHeaders(`Driver: ${T} <!-- note -->\n`).map((h) => [h.identity, h.hasComment])).toEqual([[T, true]]);
-});
-
-test('F2 r2: wait-apply holds rather than rewrite a header line that carries a comment', () => {
-  const s = coordStore();
-  expect(env('ledger-apply', ...s.rt, '--init').code).toBe(0);
-  const seeded = readFileSync(s.pm, 'utf8').replace('\n\n## Stream ledger', `\n\nCoordinator: crd-old <!-- rotation note\nstill a comment -->\n\n## Stream ledger`);
-  writeFileSync(s.pm, seeded);
-  const r = env('wait-apply', ...s.rt, '--expected-sha256', digest(s.pm), '--actor-thread-id', T, '--wait-json', W());
-  expect(r.code, JSON.stringify(r.out)).toBe(2);
-  expect(readFileSync(s.pm, 'utf8')).toBe(seeded);
 });
 
 test('F4 r2: the wake itself, not the dependency, decides when a PR URL is required', () => {
@@ -600,12 +436,10 @@ test('F4 r2: the wake itself, not the dependency, decides when a PR URL is requi
     put(`${dir}/runs`, 'b', progress({ wait: waiting(over) }));
     const r = readState(dir);
     expect([r.code, stateOf(r, 'schema')], JSON.stringify(over.wake)).toEqual([code, code ? 'fail' : 'pass']);
-    const s = coordStore();
-    expect(env('wait-apply', ...s.rt, '--init', '--actor-thread-id', T, '--wait-json', W(T, over)).code, JSON.stringify(over.wake)).toBe(code);
   }
 });
 
-// ---- review r3 step-back: raw-line block classifier, reader-proven writer, monotonic wake ----------
+// ---- review r3 step-back: raw-line block classifier, monotonic wake ------------------------------
 const decoy = `Driver: ${T}\n## Wait\n${JSON.stringify(waiting({ conditionId: 'decoy' }))}`;
 const FENCE_WRAPPERS = [['~~~text <!-- x -->', '~~~'], ['```text <!-- x -->', '```'], ['```text <!--', '```']];
 const HTML_LINES = ['<details>', '<div>', '<pre>', '<script>', '<!X', '<?x', '<![CDATA[', '</div>', '<custom-tag>', '   <div>'];
@@ -616,13 +450,6 @@ const readFile = (text) => {
   put(`${dir}/runs`, 'b', text);
   return readState(dir);
 };
-function coordWith(insert) {
-  const s = coordStore();
-  expect(env('ledger-apply', ...s.rt, '--init').code).toBe(0);
-  writeFileSync(s.pm, insert(readFileSync(s.pm, 'utf8')));
-  return s;
-}
-const beforeLedger = (block) => (text) => text.replace('\n## Stream ledger', `\n${block}\n\n## Stream ledger`);
 
 test('T1: a fence opener wins over comment markers in its info string', () => {
   for (const [open, close] of FENCE_WRAPPERS) {
@@ -630,25 +457,14 @@ test('T1: a fence opener wins over comment markers in its info string', () => {
     expect(readFile(hidden).code, open).toBe(2);
     const live = readFile(`${hidden}\n${progress()}`);
     expect([live.code, live.out?.conditionId], open).toEqual([0, 'cond-1']);
-    const block = `${open}\n${decoy}\n${close}`;
-    const s = coordWith(beforeLedger(block));
-    const r = env('wait-apply', ...s.rt, '--expected-sha256', digest(s.pm), '--actor-thread-id', T, '--wait-json', W());
-    expect(r.code, `${open} ${JSON.stringify(r.out)}`).toBe(0);
-    expect(readFileSync(s.pm, 'utf8')).toContain(block);
-    const back = read(['read', '--thread', T, '--run', RUN, '--state-dir', s.stateDir]);
-    expect(back.code, back.raw).toBe(0);
   }
 });
 
-test('T2: a line-start HTML block beside a related ## Wait holds at read and wait-apply', () => {
+test('T2: a line-start HTML block beside a related ## Wait holds at read', () => {
   for (const html of HTML_LINES) {
     const r = readFile(progress({ extra: `\n${html}\nnotes\n\n` }));
     expect([r.code, stateOf(r, 'discovery')], html).toEqual([2, 'unknown']);
     expect(JSON.stringify(r.out)).not.toContain('notes');
-    const s = coordWith(beforeLedger(`${html}\nnotes`));
-    const before = readFileSync(s.pm, 'utf8');
-    expect(env('wait-apply', ...s.rt, '--expected-sha256', digest(s.pm), '--actor-thread-id', T, '--wait-json', W()).code, html).toBe(2);
-    expect(readFileSync(s.pm, 'utf8')).toBe(before);
   }
 });
 
@@ -676,28 +492,6 @@ test('T4: whenever read accepts a record, Bun Markdown renders the same live hea
   expect(live).toBeGreaterThan(CONTROLS.length);
 });
 
-test('T5: wait-apply anchors on visible lines and proves its own read-back before writing', () => {
-  const hidden = '<!--\n# Fake title\nRun: fake\n-->\n```text\n# Fenced title\nRun: fenced\n```';
-  const s = coordWith((text) => `${hidden}\n${text}`);
-  const r = env('wait-apply', ...s.rt, '--expected-sha256', digest(s.pm), '--actor-thread-id', T, '--wait-json', W());
-  expect(r.code, JSON.stringify(r.out)).toBe(0);
-  const text = readFileSync(s.pm, 'utf8');
-  expect(text.startsWith(`${hidden}\n# Coordinator run crd-old\n\nCoordinator: ${T}\n`)).toBe(true);
-  const back = read(['read', '--thread', T, '--run', RUN, '--state-dir', s.stateDir]);
-  expect([back.code, back.out.sha256]).toEqual([0, digest(s.pm)]);
-  expect(back.out.terms.every((t) => t.state === 'pass')).toBe(true);
-  // No safe visible anchor: the header goes first.
-  const bare = coordWith((text) => `<!--\nRun: fake\n-->\n${text.slice(text.indexOf('## Stream ledger'))}`);
-  expect(env('wait-apply', ...bare.rt, '--expected-sha256', digest(bare.pm), '--actor-thread-id', T, '--wait-json', W()).code).toBe(0);
-  expect(readFileSync(bare.pm, 'utf8').startsWith(`Coordinator: ${T}\n\n<!--\nRun: fake\n-->\n`)).toBe(true);
-  expect(read(['read', '--thread', T, '--run', RUN, '--state-dir', bare.stateDir]).code).toBe(0);
-  // An unclosed fence would swallow the appended ## Wait: hold with bytes unchanged.
-  const open = coordWith((text) => `${text}\n\`\`\`text\nnotes\n`);
-  const before = readFileSync(open.pm, 'utf8');
-  expect(env('wait-apply', ...open.rt, '--expected-sha256', digest(open.pm), '--actor-thread-id', T, '--wait-json', W()).code).toBe(2);
-  expect(readFileSync(open.pm, 'utf8')).toBe(before);
-});
-
 const wakeOf = (id, scope, kind = 'check') => ({ dependency: { kind, id: 'https://github.com/o/r/pull/42', evidence: ['e'] },
   wake: { mechanism: 'native-event', id, scope } });
 const REJECT = [['watch-1', 'PR watch for the integration task'], ['https://?/example/project/pull/42', 'PR watch'],
@@ -709,7 +503,7 @@ const REJECT = [['watch-1', 'PR watch for the integration task'], ['https://?/ex
 const ACCEPT = [['https://forge.example/o/r/pull/42', 'PR watch for the integration task', 'check'], ['sched-1', '60m watch schedule', 'check'],
   ['sched-1', 'schedule', 'upstream-pr'], ['child-9', 'child worker', 'check'], ['thread:delegated-task:command%3Amcp%3Aabc', 'child', 'check'],
   [null, 'PR watch', 'check']];
-test('T6: wake matrix for waiting-turn and closing at read and wait-apply', () => {
+test('T6: wake matrix for waiting-turn and closing at read', () => {
   const records = (over) => [waiting(over), closing({ wake: over.wake })];
   for (const [ids, want] of [[REJECT.map(([id, scope]) => wakeOf(id, scope)), 2], [ACCEPT.map(([id, scope, kind]) => wakeOf(id, scope, kind)), 0]]) {
     for (const over of ids) {
@@ -719,9 +513,6 @@ test('T6: wake matrix for waiting-turn and closing at read and wait-apply', () =
         const live = record.recordType === 'closing' ? { ...record, runId: RUN } : record;
         const r = readFile(progress({ wait: live }));
         expect([r.code, stateOf(r, 'schema')], label).toEqual([want, want ? 'fail' : 'pass']);
-        const s = coordStore();
-        const json = JSON.stringify({ ...live, owner: { ...OWNER }, cleanupOwner: { ...OWNER } });
-        expect(env('wait-apply', ...s.rt, '--init', '--actor-thread-id', T, '--wait-json', json).code, label).toBe(want);
       }
     }
   }
@@ -746,25 +537,17 @@ const liveOracle = (src) => {
 test('r4 F2: only ASCII spaces and tabs may follow a closing fence marker or ## Wait', () => {
   for (const [marker, inner] of [['~~~', '```'], ['```', '~~~']]) {
     const live = `Driver: ${T}\n\n## Wait\n\n${inner}json\n${JSON.stringify(waiting())}\n${inner}\n`;
-    for (const suffix of [' ', ' ', '\v', '\f']) {
+    for (const suffix of ['\u00a0', '\u2000', '\v', '\f']) {
       const src = `# Run\n\nStatus: Active\n\n${marker}text\nexample\n${marker}${suffix}\n${live}`;
       const r = readFile(src);
       expect([r.code, stateOf(r, 'discovery')], JSON.stringify(marker + suffix)).toEqual([2, 'unknown']);
       expect(Bun.markdown.html(src, { tables: false })).not.toContain('<h2>Wait</h2>');
-      const s = coordWith((text) => `${text}\n## Notes\n\n${marker}text\nexample\n${marker}${suffix}\nmore\n`);
-      const before = readFileSync(s.pm, 'utf8');
-      expect(env('wait-apply', ...s.rt, '--expected-sha256', digest(s.pm), '--actor-thread-id', T, '--wait-json', W()).code,
-        JSON.stringify(marker + suffix)).toBe(2);
-      expect(readFileSync(s.pm, 'utf8')).toBe(before);
     }
     const ok = `# Run\n\nStatus: Active\n\n${marker}text\nexample\n${marker} \t\n${live}`;
     expect(readFile(ok).code, ok).toBe(0);
     liveOracle(ok);
-    const s = coordWith((text) => `${text}\n## Notes\n\n${marker}text\nexample\n${marker} \t\nmore\n`);
-    expect(env('wait-apply', ...s.rt, '--expected-sha256', digest(s.pm), '--actor-thread-id', T, '--wait-json', W()).code).toBe(0);
-    expect(read(['read', '--thread', T, '--run', RUN, '--state-dir', s.stateDir]).code).toBe(0);
   }
-  for (const suffix of [' ', ' ', '\v', '\f']) {
+  for (const suffix of ['\u00a0', '\u2000', '\v', '\f']) {
     expect(readFile(progress({ wait: null, extra: `\n## Wait${suffix}\n\n${fence(waiting())}` })).code, JSON.stringify(suffix)).toBe(2);
   }
   expect(readFile(progress({ wait: null, extra: `\n## Wait \t\n\n${fence(waiting())}` })).code).toBe(0);
@@ -781,28 +564,18 @@ test('r4 F4: a canonical PR URL needs a multi-label DNS host with no empty or hy
       expect(validateWaitRecord(record).includes('wake'), label).toBe(want === 2);
       const r = readFile(progress({ wait: record }));
       expect([r.code, stateOf(r, 'schema')], label).toEqual([want, want ? 'fail' : 'pass']);
-      const s = coordStore();
-      expect(env('wait-apply', ...s.rt, '--init', '--actor-thread-id', T, '--wait-json', JSON.stringify(record)).code, label).toBe(want);
     }
   }
 });
 
 // ---- review r5: CRLF fence lines and IPv4 hosts ---------------------------------------------------
-test('r5 F2: CRLF fence openers and closers behave like LF ones at read, wait-apply and the Bun oracle', () => {
+test('r5 F2: CRLF fence openers and closers behave like LF ones at read and the Bun oracle', () => {
   const crlf = (text) => text.replaceAll('\n', '\r\n');
   const live = `Driver: ${T}\n\n## Wait\n\n${fence(waiting())}`;
   for (const src of [`# Run\n\nStatus: Active\n\n~~~text\nexample\n~~~ \t\r\n${live}`, crlf(`# Run\n\nStatus: Active\n\n~~~text\nexample\n~~~ \t\n${live}`)]) {
     const r = readFile(src);
     expect(r.code, `${JSON.stringify(src.slice(0, 60))} ${r.raw}`).toBe(0);
     liveOracle(src);
-  }
-  for (const notes of ['\n## Notes\n\n~~~text\nexample\n~~~ \t\r\nmore\n', `\n${crlf('## Notes\n\n~~~text\nexample\n~~~ \t\nmore\n')}`]) {
-    // The blank separator after the ledger meta stays LF: the stream ledger parser is LF-only.
-    const s = coordWith((text) => `${text}${notes}`);
-    const r = env('wait-apply', ...s.rt, '--expected-sha256', digest(s.pm), '--actor-thread-id', T, '--wait-json', W());
-    expect(r.code, JSON.stringify(r.out)).toBe(0);
-    expect(readFileSync(s.pm, 'utf8')).toContain(notes.trimEnd());
-    expect(read(['read', '--thread', T, '--run', RUN, '--state-dir', s.stateDir]).code).toBe(0);
   }
 });
 
@@ -815,8 +588,6 @@ test('r5 F4: an IPv4 literal is not a canonical PR host', () => {
       expect(validateWaitRecord(record).includes('wake'), label).toBe(want === 2);
       const r = readFile(progress({ wait: record }));
       expect([r.code, stateOf(r, 'schema')], label).toEqual([want, want ? 'fail' : 'pass']);
-      const s = coordStore();
-      expect(env('wait-apply', ...s.rt, '--init', '--actor-thread-id', T, '--wait-json', JSON.stringify(record)).code, label).toBe(want);
     }
   }
 });

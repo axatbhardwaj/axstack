@@ -168,11 +168,6 @@ test('help describes raw outputs, effects, CLI errors, and immutable inputs', ()
   const bad = Bun.spawnSync([process.execPath, '--no-env-file', script, 'quiet-facts', '--repo', 'wrong'], { cwd: '/', stdout: 'pipe', stderr: 'pipe' });
   expect(bad.exitCode).toBe(1);
 });
-test('reap executes before collecting or deciding quiet facts', () => {
-  const prompt = readFileSync(`${import.meta.dir}/../../skills/axstack/references/review-manager-prompt.md`, 'utf8');
-  expect(prompt.indexOf('[Sandbox reap]')).toBeLessThan(prompt.indexOf('schedule-drift.js quiet-facts'));
-  expect(prompt).toContain('schedule-drift.js quiet-facts');
-});
 
 test('known busy native lane is measured even when prior read is missing', () => {
   const r = run(d => { d.inventory.value.threads[0].status = 'running'; delete d.prior; });

@@ -119,14 +119,14 @@ describe('multicall bin/axstack.js subcommands', () => {
     expect(emptySub.stderr).toBe(emptyDirect.stderr);
   });
 
-  test('package.json defines build:aot script compiling bin/axstack.js', () => {
-    expect(PKG.scripts['build:aot']).toMatch(/^bun build --compile\b.*bin\/axstack\.js/);
+  test('package.json defines build:aot script compiling the AOT entry', () => {
+    expect(PKG.scripts['build:aot']).toMatch(/^bun build --compile\b.*bin\/axstack-aot\.js/);
   });
 
   test('compiled AOT binary supports subcommands and BusyBox argv[0] symlinks', () => {
     const dir = makeTempRoot('axstack-aot-');
     const out = join(dir, 'axstack');
-    const built = run(BUN_BIN, ['build', '--compile', CLI, '--outfile', out], { cwd: ROOT });
+    const built = run(BUN_BIN, ['build', '--compile', join(ROOT, 'bin/axstack-aot.js'), '--outfile', out], { cwd: ROOT });
     expect(built.exitCode, built.stderr).toBe(0);
 
     const version = run(out, ['--version'], { cwd: dir });

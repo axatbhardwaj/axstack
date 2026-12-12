@@ -1,49 +1,29 @@
-# Collect bounded fleet telemetry
+# Fleet load telemetry
 
-Entry: `skills/axstack/scripts/fleet-route.js sample|sample-recommend`, backed by
-fleet-sample, fleet-proc, fleet-sample-manifest, fleet-sample-io and
-fleet-sample-cli. Contract: `skills/axstack/references/fleet-route-schema.md`.
-Prerequisites: offline Launch/Doctor, Linux, Bun >=1.3.14. No fleet credentials,
-live SSH, T3 or deployment required. Fixture SSH binaries run only in TMPDIR.
+Entry points: `tools/axnet-load/axnet-load.js` (`axstack load` / `axnet-load`), `tools/axnet-load/lib.js`. Prerequisites: Launch's offline shell, Linux, Bun `>=1.3.14`. No live SSH, tailnet access, or host credentials are needed.
 
 ```bash
 doctor > "$EVIDENCE/telemetry-doctor.log" 2>&1
-bun run test tests/workflows/fleet-sample.test.js \
-  tests/workflows/fleet-sample-boundaries.test.js tests/workflows/fleet-sample-cli.test.js \
-  tests/workflows/fleet-route.test.js tests/workflows/fleet-route-eligibility.test.js \
-  tests/workflows/fleet-route-cli.test.js tests/workflows/dispatch-plan/fleet.test.js \
-  > "$EVIDENCE/telemetry-tests.log" 2>&1
-bun "$SCRIPTS/fleet-route.js" --help > "$EVIDENCE/telemetry-help.txt"
-bun -e 'import { sampleFleet } from "./skills/axstack/scripts/fleet-sample.js";
-import { telemetry } from "./skills/axstack/scripts/fleet-facts.js";
-const host = {id:"synthetic-local", environmentId:"env-synthetic-local"};
-const start = performance.now();
-const result = await sampleFleet({schemaVersion:1, hosts:[{hostId:host.id,
- environmentId:host.environmentId, transport:"local"}]}, [host], {intervalMs:5000, timeoutMs:10000});
-const elapsedMs = performance.now() - start;
-const sample = result.telemetry[0]; const normalized = telemetry(sample, Date.now());
-if (elapsedMs < 5000 || sample.status !== "ok" || sample.durationMs < 5000
- || sample.source !== "linux-proc-local" || normalized.status !== "measured"
- || normalized.windowStartedAt !== sample.windowStartedAt || normalized.ramLatestBp === null
- || normalized.ageMs < 0 || normalized.ageMs > 15000) throw Error("local sampling smoke failed");
-console.log(JSON.stringify({elapsedMs, result, normalized}, null, 2));' > "$EVIDENCE/telemetry-local.json"
+bun "$REPO/bin/axstack.js" load --help > "$EVIDENCE/telemetry-help.txt"
+STATUS=0
+bun run test tests/workflows/axnet-load.test.js > "$EVIDENCE/telemetry-tests.log" 2>&1 || STATUS=$?
+printf '%s\n' "$STATUS" > "$EVIDENCE/telemetry-tests-exit.txt"
+test "$STATUS" -eq 0
+bun -e 'const e = process.env.EVIDENCE;
+await Bun.write(e + "/fleet-manifest.json", JSON.stringify({ hosts: [{ hostname: "local-fixture", role: "worker" }] }));
+await Bun.write(e + "/fleet-routing.json", JSON.stringify({ pool: ["local-fixture"] }));'
+LOAD_STATUS=0
+bun "$REPO/bin/axstack.js" load \
+  --fleet "$EVIDENCE/fleet-manifest.json" \
+  --routing "$EVIDENCE/fleet-routing.json" \
+  --local local-fixture \
+  --max-load 100 --min-mem-gib 0.01 --max-iops 1000000 --max-io-psi 100 \
+  --json > "$EVIDENCE/telemetry-local.json" || LOAD_STATUS=$?
+printf '%s\n' "$LOAD_STATUS" > "$EVIDENCE/telemetry-local-exit.txt"
+test "$LOAD_STATUS" -eq 0
+bun -e 'const r = await Bun.file(process.env.EVIDENCE + "/telemetry-local.json").json();
+if (r.recommendation?.host !== "local-fixture" || !Array.isArray(r.hosts) || r.hosts.length !== 1 || !r.hosts[0].reachable)
+  throw Error("axnet-load local smoke failed: " + JSON.stringify(r));'
 ```
 
-Proof: the remote read command runs under sh and, when installed, fish. A valid
-CLI control invokes the SSH fixture, while an invalid C1 request fails before
-any SSH invocation. First-eight-counter CPU includes steal without guest double counting;
-endpoint-average/latest RAM and integer upward pressure round correctly. Valid
-manifest/config controls precede single-fact failures with exact reasons.
-Three synthetic hosts enter the same collection batch. Real six-second timeout,
-cancelled waits and killed/reaped local subprocess fixtures establish cleanup;
-remote clocks never enter facts and collector skew produces unknown. Unknown,
-future and >15000ms-old samples preserve provenance and do not disable routes.
-Sample/recommend emits a replayable envelope; unchanged C1 gate tests still
-reject unavailable/unauthorized or remote-author routes. Local real /proc smoke
-records actual duration and source; it proves this host only.
-
-Repeat targeted checks with the already available minimum Bun 1.3.14 binary;
-record its absolute path/version and output. Do not download in the offline
-namespace. Run the package recipe for all relative imports and schema coverage.
-Directed fleet matrix, remote SSH reachability, destination receipts, remote
-authors and deployment are C6/live boundaries and remain unverified here.
+Proof: `axstack load` (`axnet-load`) parses `/proc/loadavg`, `/proc/meminfo`, `/proc/pressure/io`, and 0.25s `/proc/diskstats` read-only, dampens brief disk IOPS spikes when IO PSI `< 5%` and IOPS `< 3x` scaled limit, ranks eligible routing-pool hosts by priority then normalized pressure, and writes nothing. Multi-host SSH reachability and live fleet placement remain separate live checks.

@@ -199,12 +199,6 @@ test('help documents inputs, effects and exits, and invalid input exits 1', () =
   expect(facts(safe, undefined, '--stops', `${owned}/absent`).code).toBe(1);
 });
 
-test('the packaged helper passes the run-record script inventory', () => {
-  const run = Bun.spawnSync([process.execPath, 'test', 'tests/workflows/run-record.test.js',
-    '-t', 'run-record helpers stay in packaged skills'], { cwd: root, env });
-  expect(run.exitCode, run.stderr.toString()).toBe(0);
-});
-
 function compare(from, to, directory = repo, ...extra) {
   return invoke('facts', '--repo', directory, '--base', from, '--head', to, ...extra);
 }

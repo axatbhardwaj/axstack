@@ -11,18 +11,15 @@
 - A packaged workflow's `agent()` step can start a thread on its own host for
   its own run with explicit model binding. Drivers can start packaged workflow
   runs. Workflows must not launch threads across hosts.
-- Keep the current T3 thread as the direct driver. Let it own scope, coordination, integration,
-  and forge mutations; keep each worker within its assigned files.
-  Under a Coordinator, each stream Driver owns its stream's forge mutations.
-- Follow [Parallel-first delivery](skills/axstack/references/parallel-first.md):
-  dispatch useful independent ready work before waiting. One PR may assemble
-  isolated package candidates, each with one writer, and one integration writer.
-  Return source fixes to the exclusive package or integration author.
+- Keep the current T3 thread responsible for scope and integration,
+  because the driver owns the resulting PR. Run independent authors in
+  separate worktrees with disjoint files. Give the exact integrated head
+  to one reviewer outside every author lab.
 - Use the phase skills under `skills/axstack*/SKILL.md`; keep shared references
   under `skills/axstack/references/`.
-- Select one explicit preset from `profiles/presets/mixed.json`,
-  `profiles/presets/codex-only.json`, or `profiles/presets/claude-only.json`.
-  Let the installer generate the installed `skills/axstack/roles.json` snapshot.
+- Use `axstack dispatch` with the live provider catalog for v2 roles,
+  because quota and model availability vary across hosts.
+  Use Council only for independent proposals or escalation.
 - Durable automation uses T3-native workflows and schedules; T3 owns their
   state. Workflows may observe threads and forge state on their own timers.
   Workflow code may add holds and wake owners but never grants authority;
@@ -39,13 +36,10 @@
   the server that holds T3's ownership lock, otherwise the server recorded in
   `server-runtime.json`.
   The timer has no workflow state. Its script launches no agent.
-- Use ordinary PR chains under [PR chains](skills/axstack/references/pr-chain.md);
-  preexisting native stacks retain `gh stack`. Workers do not push, submit, merge, publish,
-  or release. For own PRs, automatic merge is the default under the
-  [watch predicate](skills/axstack-watch/SKILL.md#5-state-readiness-precisely).
-  The recorded owning watch thread merges; excluded PRs follow its card and
-  user-merge rules. Standalone authorized maintenance, small, and adopted work
-  use the same predicate. User merges are bottom-up for a stack.
+- Follow [implementation](skills/axstack-implement/SKILL.md) for PRs and
+  CI through merge, because the driver owns forge changes and cleanup.
+  Merge green own PRs bottom-up at the reviewed SHA once findings are resolved.
+  Honor protected paths and user holds. Workers never push or merge.
 - In this repository, an agent driver may merge a Dependabot GitHub Actions PR only when all hold:
   author is `dependabot[bot]`, branch is `dependabot/github_actions/*`, and only `.github/workflows/` files change (including old and new rename paths);
   every changed `uses:` SHA pin resolves to the release tag the PR claims, verified via the GitHub API, and every tag ref is a release tag; for each changed action, the claim is the version named in the PR title, body or commit message.
@@ -53,40 +47,16 @@
   The `ci` workflow has run at the head and every check at the head has completed successfully (at least one check; none pending, failed or cancelled); merge with `gh pr merge <n> --merge --match-head-commit <sha>`.
   Otherwise leave the PR for the user. If either claim or tag cannot be determined or verified, leave the PR for the user.
   A workflow-started driver thread with the `axstack-owner` binding counts as an agent driver.
-  This is not a watch merge: watch §5 and the peer rules do not apply; these guards are the whole merge authority.
+  These guards are the whole merge authority for Dependabot Actions updates.
 
 ## Engineering
 
 - Keep changes simple and modular. Follow KISS, YAGNI, and SOLID.
 - For recurring mechanical classes, prefer a code, structure or check fix before an instruction change.
-- Only the new helpers `fleet-route plan`, `dispatch-plan`, `pr-shape`, `readiness`,
-  `run-init`, `usage-split` (fact), `hooks-check` (fact), `design-matrix` (fact), and this run's planned helpers: scratch
-  (W2-4 writer execution and plan), capture (W3-1 writer), evidence inspector
-  (W3-2 fact), sandbox (W3-4 writer run/reap and plan), lane-owner facts
-  (W4-3 fact), `pr-fresh` admission facts (W4-4 fact), image-resource extraction (W3-6),
-  the drift check (W2-1 fact check), quiet-gate facts (W4-2 fact mode), `envelope`,
-  `scope-claim` and `wait-record` (fact and plan) follow this rule; the existing scripts retain their behavior.
-  Fact and plan helpers (`fleet-route plan`, `dispatch-plan`, `pr-shape`, `readiness` without `--run`, `usage-split`, `hooks-check`, `design-matrix`, `envelope` `make`/`check`/`stream-health`, `wait-record` `read`/`ssh-argv`, and the new helpers' fact/plan modes)
-  use explicit inputs, read-only `git`/`gh`, saved T3 JSON or SQLite exports, or Markdown, output to stdout
-  or a caller-given path, and keep no state between calls.
-  Writer helpers (`run-init`, `readiness --run`, scratch execution, capture, sandbox run/reap, `envelope` `advance`/`ledger-apply`/`streams-apply`/`wait-apply`, `scope-claim` including `transfer`)
-  disclose every side effect (process, filesystem, container, network and cleanup) in
-  `--help` and write only those paths. All new helpers report each term as
-  `pass`, `fail`, `unknown` or `n/a` with evidence. API, pagination and
-  permission gaps are `unknown`. Helpers can add holds but never grant
-  authority or an aggregate verdict; summaries are counts only.
-  Agents call these helpers within their own turn. Workflow modules are not helpers.
-  Workflow steps can call only fact and plan helpers and the existing sandbox reap.
-  Helpers never merge, dispatch, notify, schedule, retry or pick the next phase.
-  Each new helper supports `--help`, which lists its flags.
-  New helper exit codes: 0 ok (including failed criteria), 1 error,
-  2 hold or incomplete, 10 regression (readiness only).
-  For `hooks-check`, `envelope.js`, `scope-claim.js` and `wait-record.js`, failed criteria are a hold.
-  `envelope.js` `make`, `check` and `stream-health` are fact helpers, while `streams-apply`, `advance`, `wait-apply` and `ledger-apply` are writers.
-  `wait-record.js` `read` defaults an omitted `--state-dir` to `~/.local/state/axstack`, so that a driver self-check needs no extra flag.
-  Treat `scope-claim.js`, including `transfer`, as a writer helper.
-  They keep state only under `<git-common-dir>/axstack/runs/`, `<git-common-dir>/axstack/claims/`
-  and `~/.local/state/axstack/{coordinator-runs/,repo-anchors.json}`.
+- Keep facts and plans read-only and report missing evidence as unknown,
+  because only the driver can decide to act.
+- Document flags and side effects in each helper’s `--help`, so that callers
+  can tell which files and services it touches.
 - Use strict TDD for behavior changes: run a meaningful check red before the
   implementation, then record green evidence. Do not count missing modules or
   unrelated setup failures as behavioral red.
@@ -139,8 +109,6 @@
   Vendored payloads need provenance and their upstream license. Use only the
   narrow Bun-backed `node:fs` and `node:fs/promises` built-in exception; do not
   introduce a Node.js runtime contract.
-- `fs-lock.js` (used by `envelope.js` and `scope-claim.js`) requires Linux/glibc and loads `libc.so.6`
-  through `bun:ffi`; a failed dlopen or another platform exits 1.
 - Run vendored Node-oriented anatomy code with Bun.
   Anatomy has no installer network or Git step; this exception adds no runtime dependencies.
 - Permit review-only Playwright MCP image checks against exact final page bytes before delivery; unobservable resources report unknown.

@@ -1,169 +1,90 @@
 # Axstack
 
-Engineering workflows for AI agents, from a first question to a reviewed PR.
+Quota-paced engineering workflows for AI agents on T3 Code, from planning to a reviewed, merged PR.
 
 ```text
-align → spec → tickets → implement → review → watch
+plan → implement → review → merge
 ```
 
-Axstack gives your current T3 thread a way to scope work, build it with tests, and
-review the exact result. T3 Code provides worktrees, agent threads, and visible
-coordination. You can start at the phase you need.
+Axstack pairs seven quota-paced roles plus an opt-in 3-lab Council with deterministic CLIs (`axstack quota`, `axstack dispatch`, `axstack pr`, `axstack load`) and lean phase skills. T3 Code is the only active runtime. Start at the phase you need.
 
 ## Why Axstack
 
 | Failure mode | How Axstack responds |
 | --- | --- |
-| Wrong thing built | Align rounds clarify the request; every brainstorm runs a light arena across configured families. Use judges only for Rung 2 hard-to-reverse choices. |
-| Nobody really reviewed it | Strict TDD checks behavior first; mixed authored review is cross-provider, and the first mixed peer review pairs Neon medium with Opus medium in isolated sessions at the exact revision. Peer follow-ups use one reviewer. |
-| Design rot | The design lens sketches boundaries before a build; Improve surfaces evidenced changes later. |
-| Agents left a mess | T3 makes delegation visible, one writer owns each isolated candidate, cleanup stays bounded, and watched own PRs merge under guarded rules. |
+| Wrong thing built | `axstack-plan` settles scope and acceptance; opt-in `axstack-council` runs 3 blind `high` lab proposals for direct synthesis. |
+| Weak or self-approved review | Strict TDD runs first, then one cross-lab `high` reviewer (`axstack-reviewer`) inspects the exact SHA with a 1-line user-harm proof per finding and a 2-round cap (3 on stop paths or security). |
+| Unsafe or noisy PR merges | `axstack pr facts` enforces stop paths (built-ins plus `.axstack/stops.json` across renames), Merge Queue safety, `--merge`-only policy, commit hygiene, PR body caps, and reviewer limits. |
+| Wasted quota or idle sprawl | `axstack quota` paces Claude, OpenAI, and Google pools with a strict `high` effort ceiling; work defaults to T3 child threads (`delegate_task`) with worktree isolation for writers. |
 
 ## Prerequisites
 
-Axstack supports only Linux hosts. You need Bun >=1.3.14, Git, the GitHub
-CLI (`gh`), and T3 Code stable `0.1.0` or newer
-on PATH. Nightly and other prerelease builds are unsupported. The providers
-selected by your preset must be available inside T3.
-
-Choose one explicit preset (each lists all role IDs for its routes): [mixed](profiles/presets/mixed.json)
-(recommended), [codex-only](profiles/presets/codex-only.json), or
-[claude-only](profiles/presets/claude-only.json). Mixed supports cross-provider
-implementation review; single-provider presets have workflow limits and are
-not automatic cross-class or cross-provider fallbacks when a model is unavailable. See
-[workflow and routing details](docs/workflows.md).
+Axstack supports Linux hosts only. You need **Bun >=1.3.14**, **Git**, **GitHub CLI (`gh`)**, and **T3 Code stable >=0.1.0** (`>=0.1.12` for native workflows) on `PATH`. Nightly and prerelease T3 builds are unsupported.
 
 ## Quick start
 
-Install the CLI and skills, then check your host. This example targets Codex:
+Install the CLI and skills, then verify the host (Codex example):
 
 ```sh
 bun add --global axstack
 export PATH="$HOME/.bun/bin:$PATH"
 axstack install --harness codex --preset mixed --yes
 axstack check --harness codex
+axstack quota status
 ```
 
-Reload the harness's skills in T3 after installation. A green check verifies
-local capabilities and installed files; it does not prove live provider readiness,
-schedule activation or mobile delivery. See [installation](docs/installation.md)
-for other harnesses, custom paths, upgrades, conflicts and uninstalling.
+Reload skills in T3 after installation. `axstack check` verifies local binaries, PATH shim drift, and owned instructions; it does not prove live provider auth or schedule activation. See [Installation](docs/installation.md) for all harnesses, flags, upgrades, and uninstall.
 
 ### First task
 
-Open your repository as a T3 project and start a driver thread.
-Codex invokes skills with `$skill`, and Claude uses `/skill`.
-For a small repair, send this request (replace `$` with `/` in Claude):
+Open your repository in T3 Code. Invoke skills with `$skill` in Codex or `/skill` in Claude:
 
 ```text
 $axstack-implement Fix the empty-state message in the existing list view within one PR, preserve list behavior, and verify the displayed result.
 ```
 
-Small, bounded changes can begin with your request or an existing issue;
-substantial work needs an approved spec and matching tickets before
-implementation. Research, explanation, and peer review can start directly.
-The driver returns a candidate revision, test evidence and unverified boundaries.
-You make decisions at holds and substantial-spec approval.
-Follow [getting started](docs/getting-started.md) for the full first-task journey
-and [guides](docs/guides.md) for features, reviews, watches, debugging and releases.
+See [Getting started](docs/getting-started.md) and [Guides](docs/guides.md) for full journeys.
 
-## What you can do (21 skills)
+## Skills (13 v2 skills)
 
 | Layer | Skill | What it does |
 | --- | --- | --- |
-| Plan | [axstack-align](skills/axstack-align/SKILL.md) | Settle scope through questions, a design lens sketch, and inline brainstorm validation. |
-| Plan | [axstack-brainstorm](skills/axstack-brainstorm/SKILL.md) | Validate an approach with independent candidates; judges for hard choices. |
-| Plan | [axstack-spec](skills/axstack-spec/SKILL.md) | Write and approve an observable specification. |
-| Plan | [axstack-tickets](skills/axstack-tickets/SKILL.md) | Break approved scope into executable tasks. |
-| Build | [axstack-implement](skills/axstack-implement/SKILL.md) | Build with strict TDD and an author → review → repair loop. |
-| Build | [axstack-debug](skills/axstack-debug/SKILL.md) | Diagnose a bug with a failing check and hand off a bounded repair. |
-| Build | [axstack-perf](skills/axstack-perf/SKILL.md) | Route measured performance work to Debug, Improve, or Implement. |
-| Verify | [axstack-review](skills/axstack-review/SKILL.md) | Review a PR or bounded codebase at an exact revision. |
-| Verify | [axstack-verify](skills/axstack-verify/SKILL.md) | Create, prove and maintain a repository verification skill. |
-| Verify | [axstack-improve](skills/axstack-improve/SKILL.md) | Find evidenced codebase improvements without editing code. |
-| Verify | [axstack-audit](skills/axstack-audit/SKILL.md) | Measure a run's outcomes and evidence gaps. |
-| Verify | [axstack-correct](skills/axstack-correct/SKILL.md) | Report repeated mistakes and propose stronger checks when invoked by the user. |
-| Operate | [axstack-watch](skills/axstack-watch/SKILL.md) | Observe or maintain an existing PR within its authority. |
-| Operate | [axstack-cleanup](skills/axstack-cleanup/SKILL.md) | Retire eligible completed agent resources. |
-| Operate | [axstack-publish](skills/axstack-publish/SKILL.md) | Publish one checked Explain article in the explicitly authorized private or public mode. |
-| Understand | [axstack-research](skills/axstack-research/SKILL.md) | Answer one bounded question with sources. |
-| Understand | [axstack-scout](skills/axstack-scout/SKILL.md) | Gather codebase evidence for an agent across several areas. |
-| Understand | [axstack-explain](skills/axstack-explain/SKILL.md) | Explain a system and separate known behavior from gaps. |
-| Understand | [axstack-anatomy](skills/axstack-anatomy/SKILL.md) | Build an isometric physical-object figure with the vendored anatomy kit. |
-
-Diagram-led explanations default to prose and native Mermaid fences in chat.
-Non-diagram layouts default to checked inline T3 pages.
-Use Anatomy only on an explicit isometric or physical-object figure request.
-Every Explain visual is authored and independently reviewed; plain prose stays proportional.
-[Architecture diagrams](skills/axstack-explain/references/architecture-diagram.md) add scout grounding,
-conditional research, specialist authorship and review by a different provider than the actual author.
+| Plan | `axstack-plan` | Settle scope, observable acceptance, and executable tasks *(ships in lean-skills branch)*. |
+| Plan | `axstack-council` | Opt-in 3-lab blind `high` proposals and direct synthesis (`--judge` for anonymized Arena ranking) *(ships in lean-skills branch)*. |
+| Build | [axstack-implement](skills/axstack-implement/SKILL.md) | Strict TDD build, isolated worktree author, cross-lab review/repair loop, and own-PR watch/merge. |
+| Build | [axstack-debug](skills/axstack-debug/SKILL.md) | Reproduce with a failing check, isolate root cause, and hand off a bounded repair. |
+| Build | [axstack-perf](skills/axstack-perf/SKILL.md) | Route measured performance work to debug, review, or implement. |
+| Verify | [axstack-review](skills/axstack-review/SKILL.md) | Exact-SHA cross-lab PR review or bounded codebase improvement pass. |
+| Operate | [axstack-cleanup](skills/axstack-cleanup/SKILL.md) | Retire eligible settled T3 threads, worktrees, and local branches. |
+| Operate | [axstack-publish](skills/axstack-publish/SKILL.md) | Publish one checked Explain HTML article under explicit private or public authorization. |
+| Operate | [voa](skills/voa/SKILL.md) | Fleet-wide read-only status across T3 threads, GitHub, and Linear. |
+| Understand | [axstack-research](skills/axstack-research/SKILL.md) | Answer one bounded question with source links and explicit limitations. |
+| Understand | [axstack-explain](skills/axstack-explain/SKILL.md) | Explain a system with Mermaid diagrams or checked inline T3 pages, separating facts from gaps. |
+| Understand | [axstack-anatomy](skills/axstack-anatomy/SKILL.md) | Build an explicit isometric or physical-object figure with the vendored Bun anatomy kit. |
+| Learn | [axstack-teach](skills/axstack-teach/SKILL.md) | Run a Socratic tutoring loop with adversarial review and inline visuals. |
 
 ## How work stays controlled
 
-- The current T3 thread drives scope, coordination, and publication. Delegation uses
-  visible T3 orchestration via the `t3-code` MCP; harness-native subagent
-  tools are forbidden. Separate worktrees keep one writer on each candidate. Useful isolated packages
-  can feed one PR with one integration writer; dispatch independent ready work
-  before waiting under [Parallel-first delivery](skills/axstack/references/parallel-first.md).
-  See the [T3 runtime boundary](skills/axstack/references/t3-runtime.md).
-- For parallel streams, a Tier-0 Coordinator runs on `antigravity`
-  with `gemini-4-neon` high or on `claudeAgent` with `claude-opus-5-5` high.
-  The Coordinator never runs `claude-opus-5-5` on `antigravity`. On an explicit
-  user grant it launches one Tier-1 Stream Driver per stream; Stream Drivers bind
-  `claudeAgent` with `claude-opus-5-5` at high or medium and delegate Tier-2
-  workers, which report through native task handback. The Coordinator and its
-  Stream Drivers exchange queued `AXSTACK-MSG v1` messages that carry data only.
-  Tier-2 workers never send `AXSTACK-MSG v1`. See
-  [Coordinator tiers](docs/concepts.md#coordinator-tiers).
-- Peer PRs receive two independent reviews on the first review and one reviewer
-  on follow-ups. Authored changes receive a reviewer
-  selected from the author's configured pairing. Reviews bind to exact revisions.
-  Cross-provider independence compares model families, so Claude on Antigravity
-  stays the Claude family.
-- Agents keep accepted decisions and evidence for resume. Missing authority,
-  unavailable models, and serious risks surface as holds. For own PRs, automatic
-  merge is the default under the
-  [watch predicate](skills/axstack-watch/SKILL.md#5-state-readiness-precisely).
-
-## Optional PR automation
-
-Manual review works without a schedule.
-Every verified own-PR publication arms or joins the driver's chat-run watch,
-subject to explicit stop-after-publication or observation requests.
-See [Host operations](docs/host-operations.md#chat-run-watch-activation) for wake activation and cadence.
-See [Chat-run PR watch](docs/workflows.md#chat-run-pr-watch) for the lifecycle and quiet cadence.
-
-An optional native T3 review manager runs finite peer-review passes every 30 minutes
-(`everyMs:1800000`); the review automation never merges for you. Installed guidance
-does not prove live behavior. See [PR-manager setup and safety](docs/host-operations.md#optional-native-peer-review-automation).
-
-
-## Automatic merge boundaries
-
-Eligible own PRs use guarded automatic merge; see [merge boundaries, exclusions and accepted risks](docs/workflows.md#automatic-merge-boundaries).
-
-## Some notes
-
-- T3 Code is the only supported active runtime. T3 owns durable automation state
-  for native workflows and schedules. The two opt-in systemd user timers
-  run stateless host maintenance. See [Runtime preflight and schedules](docs/host-operations.md#runtime-preflight-and-schedules).
-- The recorded owning watch thread merges eligible own PRs; excluded PRs use a merge card.
-- This is an early project; expect the workflows to evolve.
+- **T3 children by default:** All delegated workers—including drivers and worktree-isolated authors—run through `t3-code` MCP `delegate_task`. Never use harness-native subagent tools. Standalone top-level threads via `t3_thread_launch` require an explicit user request.
+- **Seven roles plus Council:** `axstack-owner`, `axstack-driver`, `axstack-author`, `axstack-reviewer`, `axstack-scout`, `axstack-verifier`, and `axstack-sweeper`, plus opt-in `axstack-council`. Effort is capped at `high`; `low`, `xhigh`, `max`, `Ultrafast`, and `Sonnet` targets are banned in code.
+- **Single cross-lab reviewer:** One `axstack-reviewer` pass at the exact SHA excludes every lab that authored or repaired the diff. Exit `2` if no other lab remains; never silently fall back to the same lab.
+- **Guarded auto-merge:** Own PRs merge with `--merge` once CI is green, review findings are addressed, and `axstack pr facts` reports no hold. Stop-list diffs (migrations, auth, secrets, money paths, prod config, and `.axstack/stops.json`), work deploying bases, and peer PRs stop at merge-ready for the user. See [PR gates and automatic merge](docs/workflows.md#pr-gates-and-automatic-merge).
+- **Visual defaults:** Diagram-led explanations default to prose and native Mermaid; non-diagram visuals default to checked inline T3 pages; `axstack-publish` writes standalone HTML; `axstack-anatomy` runs only on explicit isometric/physical-object requests.
+- **Opt-in host automation:** Installation enables no workflow or timer. Native T3 workflows require explicit conformance and opt-in; the two stateless systemd user timers (`axstack-default-sync`, `axstack-single-server`) remain disabled until explicitly enabled.
 
 ## Documentation
 
 | Page | Use it for |
 | --- | --- |
-| [Getting started](docs/getting-started.md) | Install, understand `check`, and run a first bounded task. |
-| [Concepts](docs/concepts.md) | Driver threads, phases, roles, presets, holds, evidence and provider bindings. |
-| [Guides](docs/guides.md) | Step-by-step journeys for features, fixes, reviews, watches, debugging and releases. |
-| [Workflows](docs/workflows.md) | Routing, review policy, merge boundaries, exclusions and accepted risks. |
-| [Installation](docs/installation.md) | CLI commands, harness paths, configuration, upgrades and troubleshooting. |
-| [Host operations](docs/host-operations.md) | Configure your host, provider runtimes, remote access and automations. |
-| [Skill writing](docs/skill-writing.md) | Contribute self-contained skills and contract tests. |
-
-See [PR scope and sizing](skills/axstack/references/pr-shape.md) for candidate
-shape and [Releases](https://github.com/axatbhardwaj/axstack/releases) for release history.
+| [Getting started](docs/getting-started.md) | Install, verify `axstack check`, and run a first bounded task. |
+| [Concepts](docs/concepts.md) | Orchestrator/drivers, seven roles plus Council, pacing, holds, and T3 boundary. |
+| [Guides](docs/guides.md) | Practical journeys for planning, fixes, reviews, debugging, visuals, and releases. |
+| [Workflows](docs/workflows.md) | Role policy, quota pacing, PR gates, stop paths, visual rules, and release flow. |
+| [Installation](docs/installation.md) | CLI subcommands, harness paths, safety guarantees, upgrades, and troubleshooting. |
+| [Host operations](docs/host-operations.md) | T3 host setup, timers, `axnet-load`, private previews, and 5-host release reinstall. |
+| [Workflow activation](docs/workflow-activation.md) | Native T3 workflow conformance, opt-in bindings, and roll forward/back. |
+| [Workflow health](docs/workflow-health.md) | Read-only observation and health checks for opted-in native workflows. |
+| [Skill writing](docs/skill-writing.md) | Authoring concise, self-contained skills and behavioral checks. |
 
 ## Development
 
@@ -171,22 +92,12 @@ shape and [Releases](https://github.com/axatbhardwaj/axstack/releases) for relea
 bun install --frozen-lockfile
 bun run lint
 bun run typecheck
+TMPDIR=$(mktemp -d /tmp/ax-XXXXXX) bun run test:all
 git config core.hooksPath .husky
 ```
 
-The hook is opt-in per clone via `git config core.hooksPath .husky` and requires
-`bun install`. Without dev tools it prints a setup hint and skips the checks.
-The hook runs lint and typecheck only. Biome formatting is optional for editors
-or manual use; commits do not enforce formatting. TypeScript checks JavaScript
-in `src/` and `bin/` without emitting files. All tooling is development-only and
-is excluded from packed assets by `package.json.files`.
-Regenerate `bun.lock` with the minimum Bun version in `package.json.engines`
-(currently 1.3.14); newer Bun versions can write an incompatible lockfile format.
+Keep `TMPDIR` on an owned `0700` directory outside `$HOME` when running tests. Regenerate `bun.lock` with the minimum Bun in `package.json.engines` (`1.3.14`). Development tooling is excluded from published tarballs by `package.json.files`.
 
 ## License
 
 [MIT](LICENSE) © 2026 Axat Bhardwaj.
-
-The [opt-in saved New-chat default script](skills/axstack/references/default-routing.md)
-uses subscription capacity and preserves project overrides; its five-minute timer
-is never enabled by installation. Role-labelled title instructions need T3 >=0.1.3.

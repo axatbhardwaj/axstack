@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { operation, replay, runId, secondOperation, workflow } from './fleet-cleanup-fixture.js';
 
 const claim = workflow + '@1:operation:' + operation;
-const marker = `AXSTACK-WAKE ${workflow}@1 run ${runId}`;
+const marker = `AXSTACK-WAKE ${workflow}@2 run ${runId}`;
 
 test('quiet inventories the five hosts and wakes no agent', async () => {
   const { result, agents, commands, triggers } = await replay();
@@ -20,7 +20,7 @@ test('eligible item claims one operation and runs in the verified owner thread',
   expect(result).toMatchObject({ decision: 'complete', items: [operation], gaps: [] });
   expect(agents.map(({ name }) => name)).toEqual(['prepare-owner', 'cleanup-owner']);
   expect(agents[0].options).toMatchObject({
-    model: { instanceId: 'codex', model: 'gpt-6.2-sol', options: [{ id: 'reasoningEffort', value: 'high' }] },
+    model: { instanceId: 'antigravity', model: 'gemini-4-neon', options: [{ id: 'thought_level', value: 'medium' }] },
     runtimeMode: 'full-access',
   });
   expect(agents[1].options.thread).toEqual({ threadId: 'workflow:c5-replay' });
@@ -121,9 +121,10 @@ for (const [label, scenario, reason, expected] of [
   ['owner thread from a different project', { ownerProjectId: '71710000-0000-4000-8000-000000000002' },
     'effective owner binding or transcript mismatched', ['prepare-owner']],
   ['catalog change after owner preparation', { catalogChangeAt: 2 }, 'effective owner binding changed', ['prepare-owner']],
-  ['catalog change after cleanup turn', { catalogChangeAt: 3 },
-    'effective owner binding changed', ['prepare-owner', 'cleanup-owner']],
+  ['quota hold before cleanup', { quotaShiftAt: 'prepare-owner' }, 'effective owner binding changed', ['prepare-owner']],
   ['effective binding mismatch', { readbackMismatch: true }, 'effective owner binding', ['prepare-owner']],
+  ['actual model changed after cleanup', { mismatchAt: 2 },
+    'effective owner binding', ['prepare-owner', 'cleanup-owner']],
   ['user takeover', { takenOver: true }, 'effective owner binding', ['prepare-owner']],
   ['cleanup agent hold', { workHold: true }, 'cleanup owner held', ['prepare-owner', 'cleanup-owner']],
 ]) {
@@ -217,4 +218,10 @@ test('the shadow exposes host gaps without creating a diagnostic thread', async 
   expect(result).toMatchObject({ decision: 'unknown', items: [], gaps: expect.arrayContaining(['iobox/host-unreachable']) });
   expect(agents).toEqual([]);
   expect(claims).toEqual({});
+}, 12_000);
+
+test('quota shifts after cleanup do not invalidate the verified owner', async () => {
+  const { result, agents } = await replay({ eligible: true, quotaShiftAt: 'cleanup-owner' });
+  expect(result).toMatchObject({ decision: 'complete', items: [operation] });
+  expect(agents.map(({ name }) => name)).toEqual(['prepare-owner', 'cleanup-owner']);
 }, 12_000);

@@ -1,4 +1,5 @@
-import { driverReadback, ownerBinding, validId } from '../dependabot-runtime.mjs';
+import { driverReadback, validId } from '../dependabot-runtime.mjs';
+import { workflowBinding } from '../role-binding.mjs';
 import { acquire, finish, firstPause } from '../release-reinstall-claims.mjs';
 import { hostRead, hosts, IDENTITY, latest, NAME, readBinding, tarball, validVersion, VERSION } from '../release-reinstall-runtime.mjs';
 
@@ -75,7 +76,7 @@ function reportFailure(runId, round) {
     const expected = yield* observe('failure-agent-seat-' + round, Effect.promise(async () => {
       const config = await readBinding(base);
       if (!config || config.wrongHost) return null;
-      const seat = await ownerBinding(base, config);
+      const seat = await workflowBinding(base, config, 'axstack-sweeper');
       return seat && { project: config.project, ...seat };
     }));
     if (!expected) return 'failure agent binding unknown';
@@ -119,6 +120,16 @@ export default workflow(NAME, {
     }
     const pending = Object.keys(outstanding);
     if (!pending.length) {
+      for (const host of hosts) {
+        yield* observe('refresh-' + host, Effect.gen(function* () {
+          const config = yield* Effect.promise(() => readBinding(base));
+          if (!config || config.wrongHost) return yield* hold(reason.binding);
+          if (!config.conformance?.[host]) return 'not requested';
+          const observation = yield* Effect.promise(() => hostRead(config, host, version, 'refresh'));
+          if (observation.state !== 'refreshed') return yield* hold(host + '=conformance refresh failed or unverified');
+          return 'refreshed';
+        }));
+      }
       return yield* observe('complete-' + round, Effect.gen(function* () {
         const stale = yield* Effect.promise(() => latest(version));
         if (stale) return yield* hold(stale);
