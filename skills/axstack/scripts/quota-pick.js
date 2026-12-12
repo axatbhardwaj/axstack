@@ -82,8 +82,8 @@ function usable(ctx, cands, blocked = BLOCKED) {
 function best(ctx, cands, prefer = null) {
   // Emergency moves require a healthy destination before the normal tie-break applies.
   const eligible = ctx.rebalance === 'emergency' ? cands.filter((c) => c.pool.state === 'ok') : cands;
-  const leader = rank(eligible.map((c) => c.pool), prefer)[0];
-  return eligible.find((c) => c.pool === leader) ?? null;
+  const leadingPool = rank(eligible.map((c) => c.pool), prefer)[0];
+  return eligible.find((c) => c.pool === leadingPool) ?? null;
 }
 // First healthy in priority order; otherwise the best-paced behind candidate.
 function firstHealthy(ctx, cands) {
@@ -91,7 +91,7 @@ function firstHealthy(ctx, cands) {
   return open.find((c) => HEALTHY.has(c.pool.state)) ?? best(ctx, open);
 }
 
-function owner(ctx, current) {
+function ownerPick(ctx, current) {
   const cands = [candidate(ctx, 'neon', 'high'), candidate(ctx, 'astra', 'high')];
   const live = usable(ctx, cands)
     .filter((c) => {
@@ -110,7 +110,7 @@ function owner(ctx, current) {
 function choose(role, ctx, o) {
   const high = (keys) => keys.map((k) => candidate(ctx, k, 'high'));
   switch (role) {
-    case 'axstack-owner': return owner(ctx, o.current);
+    case 'axstack-owner': return ownerPick(ctx, o.current);
     case 'axstack-driver':
     case 'axstack-author':
       // A --lab pin never substitutes; otherwise headroom paces, with Astra first inside the 3-point band.
