@@ -37,8 +37,11 @@ async function verifyOwner(seat, result, replies, marker) {
     throw new Hold('cleanup owner did not return ' + marker);
   }
   const config = await requireBinding();
-  const current = await workflowBinding(base, config, 'axstack-sweeper');
-  if (JSON.stringify(current) !== JSON.stringify(seat)) throw new Hold('effective owner binding changed');
+  // Recheck eligibility before sending work. Completed turns use their actual seat.
+  if (marker === 'AXSTACK-BOUND') {
+    const current = await workflowBinding(base, config, 'axstack-sweeper');
+    if (JSON.stringify(current) !== JSON.stringify(seat)) throw new Hold('effective owner binding changed');
+  }
   const view = await driverReadback(base, config, seat, null, threadId);
   const messages = view?.messages;
   const input = Array.isArray(messages) && messages.filter((message) => message.role === 'system');
