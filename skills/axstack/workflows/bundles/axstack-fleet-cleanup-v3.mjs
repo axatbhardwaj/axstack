@@ -334,8 +334,7 @@ var MODELS = {
   astra: ["openai", "codex", "gpt-6.3-astra", "reasoningEffort"],
   sol: ["openai", "codex", "gpt-6.2-sol", "reasoningEffort"],
   opus: ["claude", "claudeAgent", "claude-opus-5-5", "effort"],
-  fable: ["claude", "claudeAgent", "claude-fable-5-2", "effort"],
-  haiku: ["claude", "claudeAgent", "claude-haiku-5-5", "effort"]
+  fable: ["claude", "claudeAgent", "claude-fable-5-2", "effort"]
 };
 var BLOCKED = new Set(["exhausted", "throttled", "reserve"]);
 var HEALTHY = new Set(["ok", "unknown"]);
@@ -456,7 +455,7 @@ function choose(role, ctx, o) {
       return best(ctx, usable2(ctx, high(["neon", "astra", "opus"].filter((k) => !banned.has(MODELS[k][0])))));
     }
     case "axstack-scout":
-      return firstHealthy(ctx, [candidate(ctx, (o.tokens ?? 0) > 80000 ? "opus" : "haiku", "medium")]);
+      return firstHealthy(ctx, [candidate(ctx, "sol", "medium")]);
     case "axstack-verifier":
       return usable2(ctx, [candidate(ctx, o.mode === "video" ? "astra" : "sol", "high")], new Set(["exhausted", "throttled"]))[0] ?? null;
     case "axstack-sweeper":
@@ -545,7 +544,7 @@ async function workflowBinding(base, binding, role, cachePath = undefined) {
 
 // fleet-cleanup.mjs
 var workflow = "axstack-fleet-cleanup";
-var version = 2;
+var version = 3;
 var identity2 = workflow + "@" + version;
 var hosts = ["io", "iobook", "iobox", "iosatellite", "axat-vps"];
 var localHost = "axat-vps";

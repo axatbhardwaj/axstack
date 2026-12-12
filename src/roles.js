@@ -277,8 +277,8 @@ export function assessRoleReadiness(roles, preset) {
     }
     if (role.id === 'axstack-scout') {
       const cls = roleClass(role);
-      if (role.provider !== 'claude' || (cls !== 'haiku' && cls !== 'opus') || role.thinkingOptionId !== 'medium') {
-        gaps.push('axstack-scout requires Claude Haiku or Opus at medium effort');
+      if (role.provider !== 'codex' || cls !== 'sol' || role.thinkingOptionId !== 'medium') {
+        gaps.push('axstack-scout requires Codex Sol at medium effort');
       }
     }
     if (role.id === 'axstack-sweeper' && role.thinkingOptionId && role.thinkingOptionId !== 'medium') {

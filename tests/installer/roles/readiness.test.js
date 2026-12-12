@@ -111,9 +111,9 @@ test('readiness enforces coding Neon high, verifier Sol/Astra high, scout medium
   expect(assessRoleReadiness([verifierMed], 'mixed').gaps)
     .toContain('axstack-verifier requires codex Sol or Astra at high effort');
 
-  const scoutHigh = role('axstack-scout', 'claude-opus-5-5', { provider: 'claude', modelClass: 'opus', thinkingOptionId: 'high' });
+  const scoutHigh = role('axstack-scout', 'gpt-6.2-sol', { provider: 'codex', modelClass: 'sol', thinkingOptionId: 'high' });
   expect(assessRoleReadiness([scoutHigh], 'mixed').gaps)
-    .toContain('axstack-scout requires Claude Haiku or Opus at medium effort');
+    .toContain('axstack-scout requires Codex Sol at medium effort');
 });
 
 test('mixed readiness admits only plain Neon Antigravity with zero Claude failover', () => {

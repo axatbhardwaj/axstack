@@ -7,7 +7,6 @@ const MODELS = {
   sol: ['openai', 'codex', 'gpt-6.2-sol', 'reasoningEffort'],
   opus: ['claude', 'claudeAgent', 'claude-opus-5-5', 'effort'],
   fable: ['claude', 'claudeAgent', 'claude-fable-5-2', 'effort'],
-  haiku: ['claude', 'claudeAgent', 'claude-haiku-5-5', 'effort'],
 };
 export const BLOCKED = new Set(['exhausted', 'throttled', 'reserve']);
 const HEALTHY = new Set(['ok', 'unknown']);
@@ -122,7 +121,7 @@ function choose(role, ctx, o) {
       }
       return best(ctx, usable(ctx, high(['neon', 'astra', 'opus'].filter((k) => !banned.has(MODELS[k][0])))));
     }
-    case 'axstack-scout': return firstHealthy(ctx, [candidate(ctx, (o.tokens ?? 0) > 80000 ? 'opus' : 'haiku', 'medium')]);
+    case 'axstack-scout': return firstHealthy(ctx, [candidate(ctx, 'sol', 'medium')]);
     case 'axstack-verifier':
       // Pinned lab: never substitute, because verification evidence must come from this model.
       return usable(ctx, [candidate(ctx, o.mode === 'video' ? 'astra' : 'sol', 'high')], new Set(['exhausted', 'throttled']))[0] ?? null;

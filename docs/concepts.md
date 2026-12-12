@@ -33,7 +33,7 @@ Axstack maps all work to seven deterministic roles plus an opt-in multi-lab Coun
 | `axstack-driver` | Autonomous stream driver coordinating implementation, review, and PR lifecycle. |
 | `axstack-author` | Worktree-isolated code writer and repair owner (keep one author lab per PR when possible). |
 | `axstack-reviewer` | Single cross-lab `high` reviewer excluding every authoring/repair lab on the diff. |
-| `axstack-scout` | Read-only grep, file map, log, and tracker explorer (`Haiku medium` ≤80k tokens, `Opus medium` above). |
+| `axstack-scout` | Read-only grep, file map, log, and tracker explorer (`Sol medium` at all context sizes). |
 | `axstack-verifier` | Headed browser (`preview_*`/Playwright) and Android/iOS (`agent-device`) verifier (`Sol high`; `Astra high` for video). |
 | `axstack-sweeper` | Scheduled fleet sweeps, VOA collectors, triage, and auto-merger (`medium` tier). |
 | `axstack-council` | Opt-in 3-lab blind `high` proposals (`--council`) and optional anonymized ranking (`--council --judge`). |

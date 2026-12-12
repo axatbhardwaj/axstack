@@ -32,7 +32,7 @@ Flags:
   --author-lab LAB    Repeatable; reviewer never shares an author lab
   --exclude LAB       Repeatable; reviewer exclusion
   --lab LAB           Driver/author pin (holds rather than substitute); hold/clear-hold lab
-  --tokens N          Scout context; above 80000 promotes Haiku to Opus medium
+  --tokens N          Accepted for compatibility; Scout always uses Sol medium
   --mode M            Verifier: browser | device | video
   --current MODEL     Owner hysteresis: keep any eligible incumbent unless a challenger leads by 10 headroom
   --threads FILE      T3 thread reads annotated with role axstack-owner or axstack-driver
