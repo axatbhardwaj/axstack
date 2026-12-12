@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { findPathBinaries } from '../../src/path-shim.js';
 import { makeTempRoot } from '../installer/helpers.js';
 import { fakeFleet, targets, workflow, workflowVersion } from './release-reinstall-fixture.js';
 
@@ -75,7 +76,8 @@ function replay(options = {}) {
   const result = Bun.spawnSync([process.execPath, '-e', runner, workflows + '/' + workflow + '-v' + workflowVersion + '.mjs', fixture.prompts,
     options.version ?? 'v1.2.3', options.id ?? runId, JSON.stringify(options.store ?? [])], { env, timeout: 25_000 });
   expect(result.exitCode, result.stderr.toString()).toBe(0);
-  const actual = { ...JSON.parse(result.stdout.toString()), writes: fixture.writes(), events: fixture.events() };
+  const vpsCommands = findPathBinaries('axstack', home + '/.local/bin:' + home + '/.bun/bin').length;
+  const actual = { vpsCommands, ...JSON.parse(result.stdout.toString()), writes: fixture.writes(), events: fixture.events() };
   if (Bun.env.AXSTACK_C11_REPLAY_EVIDENCE && options.label) {
     writeFileSync(Bun.env.AXSTACK_C11_REPLAY_EVIDENCE + '/decision-' + options.label + '.json',
       JSON.stringify(actual, null, 2));
@@ -108,8 +110,8 @@ linuxTest('the shipped skill layout verifies on all five already installed hosts
 });
 
 linuxTest.each([
-  ['iobook', '.claude/skills/axstack-audit/SKILL.md'],
-  ['io', '.config/opencode/skills/axstack/references/contracts.md'],
+  ['iobook', '.claude/skills/axstack-review/SKILL.md'],
+  ['io', '.config/opencode/skills/axstack/references/t3-runtime.md'],
   ['axat-vps', '.config/opencode/skills/axstack-implement/SKILL.md'],
 ])('a stale installed marker on %s triggers only that host reinstall', (host, staleSkill) => {
   const actual = replay({ host, hostState: { version: '1.2.3', staleSkill } });
@@ -138,7 +140,7 @@ linuxTest.each([
     project: expect.stringMatching(/\/project$/), title: 'Axstack release reinstall failure', timeout: '10 minutes',
     brief: 'AXSTACK-WAKE ' + workflow + '@' + workflowVersion + ' run ' + runId +
       '\n\nRead this T3 workflow run and report the release reinstall failure in this thread. The release driver owns recovery and hold clearance.',
-    model: { instanceId: 'codex', model: 'gpt-6.2-sol', options: [{ id: 'reasoningEffort', value: 'high' }] },
+    model: { instanceId: 'antigravity', model: 'gemini-4-neon', options: [{ id: 'thought_level', value: 'medium' }] },
     runtimeMode: 'full-access',
   }]);
 });
@@ -199,4 +201,35 @@ linuxTest('success replay vps-clean-harness clears the shadow Claude environment
     'axat-vps opencode clean --no-claude-settings', 'axat-vps bun-global axstack@1.2.3',
   ]);
   expect(actual.calls).toEqual([]);
+});
+
+linuxTest('a current remotely installed symlink needs no rewrite', () => {
+  const actual = replay({ hostState: { version: '1.2.3', linkedCli: true } });
+  expect(actual.hold).toBeUndefined();
+  expect(actual.writes).toEqual([]);
+});
+
+linuxTest('VPS upgrades an existing wrapper without leaving a second PATH binary', () => {
+  const actual = replay({ host: 'axat-vps', hostState: { version: '1.2.3', legacyWrapper: true } });
+  expect(actual.hold).toBeUndefined();
+  expect(actual.vpsCommands).toBe(1);
+});
+
+const binding = { conformance: { iobook: { binding: '/private/fixture.json', out: '/private/receipt.json' } } };
+linuxTest('only the explicitly bound host refreshes disposable conformance fixtures', () => {
+  const actual = replay({ binding });
+  expect(actual.hold).toBeUndefined();
+  expect(actual.writes.filter((line) => line.includes('workflow'))).toEqual([
+    'iobook workflow refresh-conformance --binding /private/fixture.json --out /private/receipt.json',
+  ]);
+});
+
+linuxTest('a failed conformance refresh holds the release', () => {
+  expect(replay({ binding, hostState: { refreshExit: 2 } }).hold).toContain('iobook=conformance');
+});
+
+linuxTest('malformed conformance opt-in holds before installation', () => {
+  const actual = replay({ binding: { conformance: { io: { binding: '/private/fixture.json' } } } });
+  expect(actual.hold).toContain('private binding');
+  expect(actual.writes).toEqual([]);
 });
