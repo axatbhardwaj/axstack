@@ -12,7 +12,8 @@ repository and login (`gh api user --jq .login`):
 `gh search prs --involves @me --state open --draft=false --json number,repository,updatedAt,isDraft,author --limit 1000`
 Save `t3_thread_list` as `{args,value}` (includeSubagents:true, statuses:
 preparing/queued/starting/running/waiting; merged pages, nextCursor:null, matching total), and continuity from
-`~/.local/share/axstack/runs/review-manager/progress.md`.
+`~/.local/share/axstack/runs/review-manager/progress.md` on the default host.
+Use the bound path below when configured elsewhere.
 Read the recorded prior pass once with `t3_thread_read` before replacing prior identity.
 Record own pass threadId in review-manager continuity after reading the prior identity,
 before duplicate classification, then read back the identity save.
@@ -36,20 +37,15 @@ Otherwise run the full pass; incomplete evidence retains admission/cleanup holds
 
 Follow [Provider bindings](t3-runtime.md#preflight-and-binding).
 
-You are a fresh finite T3 review-manager pass in the recorded lane on VPS's
-`axatbhardwaj/axstack` clone. Fetch first; this unbound
-pass worktree starts from `origin/main`. Enter through installed `axstack-review`,
-which loads `../axstack/references/automations.md` relatively. Read [T3 runtime](t3-runtime.md). Reconcile lane ownership and duplicate status,
-then follow Provider bindings for shared schedule
-recreation and recorded instance update before verifying the recorded `axstack-owner`
-binding before admission. At pass start, every pass, including a duplicate,
-settles finished predecessor and duplicate pass threads under the Finite-session
-teardown guards before admission. Discover all eligible peer-review events and admit within measured host capacity.
-Use host-clone detached per-PR checkouts; preserve exact ownership and receipts.
-Report retained worktree count and disable the schedule and hold past its
-authorized limit. Only the owner retires settled predecessors and saves/reads back
-`~/.local/share/axstack/runs/review-manager/progress.md` using
-`run-record.md#review-manager-continuity-template`.
+Run a finite pass on the bound host and project. Check the actual scheduled
+binding and authorized limits before admission. Reconcile ownership, duplicates
+and outstanding work under [automations](automations.md) before starting
+[peer review](../../axstack-review/SKILL.md#peer-mode). Admit eligible events
+within measured capacity. Report retained worktrees. Hold admission above
+the authorized limit and disable the schedule only when explicitly authorized.
+Only the owner retires settled predecessors and updates the bound continuity
+file (default `~/.local/share/axstack/runs/review-manager/progress.md`)
+using the fields in `schedule-drift.js quiet-facts --help`.
 Resolve heads with `gh pr view --repo REPO NUMBER --json headRefOid` in the full pass.
 Full pass records Watermarks: `Quiet gate:` as the sorted list of JSON triples and
 `Last full pass:` as UTC only as owner-of-record, then reads back the save.
@@ -68,7 +64,7 @@ and empty passes too.
 
 Host operating policy (user-authorized; adapted to T3). Except for the TMPDIR rule and guarded pass-end settlement/next-pass verification, it applies to full passes only; a quiet pass follows the quiet check and guarded settlement above:
 
-Durable continuity: {{HOST_CONTINUITY_PATH}} — the fixed four-section template from run-record.md (Lane state, Open holds, Watermarks, Last pass), overwritten every full pass and read back before your turn ends. Superseded history goes once to progress.history.md beside it; read history only for a specific recovery question.
+Durable continuity: {{HOST_CONTINUITY_PATH}} — the four sections required by quiet-facts (Lane state, Open holds, Watermarks, Last pass), overwritten every full pass and read back before your turn ends. Superseded history goes once to progress.history.md beside it; read history only for a specific recovery question.
 
 Apply the host-declared operational limits:
 
