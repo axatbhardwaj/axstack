@@ -275,3 +275,20 @@ test('repeated Codex install stays idempotent after legacy retirement', () => {
   expect(repeated.out).toMatch(/idempotent|no changes/i);
   expect(existsSync(join(f.legacy, 'axstack-demo', 'SKILL.md'))).toBe(false);
 });
+
+test('edited retired files are reported without a phantom legacy migration', () => {
+  const f = fixture();
+  const old = 'axstack-improve/SKILL.md';
+  const file = join(f.canonical, old);
+  codexInstall(f);
+  const manifestPath = join(f.canonical, '.axstack-manifest.json');
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  manifest.files[old] = hashContent('old release');
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  mkdirSync(join(f.canonical, 'axstack-improve'));
+  writeFileSync(file, 'local edit');
+  const result = codexInstall(f);
+  expect(result.out).toContain('stale owned files left on disk: ' + old);
+  expect(readFileSync(file, 'utf8')).toBe('local edit');
+  expect(existsSync(f.legacy)).toBe(false);
+});
