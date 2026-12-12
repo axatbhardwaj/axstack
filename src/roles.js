@@ -24,7 +24,6 @@ export const HAIKU_EFFORTS = Object.freeze(['medium']);
 export const ANTIGRAVITY_BINDINGS = Object.freeze({
   'gemini-4-neon': Object.freeze(['medium', 'high']),
 });
-export const ANTIGRAVITY_CLAUDE_ROLE_IDS = Object.freeze([]);
 
 const MIXED_PROVIDERS = new Set(['codex', 'claude', 'antigravity']);
 const CLASS_PROVIDERS = Object.freeze({
