@@ -1,46 +1,51 @@
-const PROVIDER_BOUNDS = Object.freeze({
-  mixed: new Set(['codex', 'claude', 'antigravity']),
-  'codex-only': new Set(['codex']),
-  'claude-only': new Set(['claude']),
-});
+// V2 single-policy role contract: 7 quota roles + axstack-council.
+// Mirrors skills/axstack/scripts/model-binding.js and quota-pick.js ROLES
+// without importing skills/ so src/ ships standalone (model-binding-parity.test.js).
 
-// Mixed-preset seats that single-provider presets never request.
-export const MIXED_ONLY_ROLE_IDS = Object.freeze([
-  'axstack-planner-opus', 'axstack-arena-candidate-opus', 'axstack-arena-candidate-neon',
-  'axstack-research-code-neon', 'axstack-research-code-neon-high',
-  'axstack-research-web-neon', 'axstack-research-web-neon-high',
-  'axstack-explore-codebase-neon', 'axstack-explore-codebase-neon-high',
-  'axstack-advisor-neon', 'axstack-arena-judge-neon',
-  'axstack-stream-driver', 'axstack-stream-driver-medium',
-  'axstack-reviewer-peer-neon',
+export const QUOTA_ROLE_IDS = Object.freeze([
+  'axstack-owner',
+  'axstack-driver',
+  'axstack-author',
+  'axstack-reviewer',
+  'axstack-scout',
+  'axstack-verifier',
+  'axstack-sweeper',
 ]);
 
-// Retired seats: presets never ship them.
-export const RETIRED_ROLE_IDS = Object.freeze([
-  'axstack-arena-candidate-grok', 'axstack-research-x', 'axstack-arena-judge-opus',
-]);
+export const COUNCIL_ROLE_ID = 'axstack-council';
+export const COUNCIL_MODES = Object.freeze(['fast-council', 'arena-judge']);
 
-// Mirrors skills/axstack/scripts/model-binding.js; the installer ships src/ alone (model-binding-parity.test.js).
-// The only Antigravity pins Axstack binds, each with its exact thought_level allowlist.
+export const V2_ROLE_IDS = Object.freeze([...QUOTA_ROLE_IDS, COUNCIL_ROLE_ID]);
+const V2_ROLE_SET = new Set(V2_ROLE_IDS);
+
+export const ALLOWED_EFFORTS = Object.freeze(['medium', 'high']);
+export const HAIKU_EFFORTS = Object.freeze(['medium']);
+
 export const ANTIGRAVITY_BINDINGS = Object.freeze({
   'gemini-4-neon': Object.freeze(['medium', 'high']),
-  'claude-sonnet-5-5': Object.freeze(['low', 'medium', 'high']),
-  'claude-opus-5-5': Object.freeze(['low', 'medium', 'high']),
 });
+export const ANTIGRAVITY_CLAUDE_ROLE_IDS = Object.freeze([]);
 
-// Roles that may bind an Antigravity Claude pin, each with a one-hop Claude failover.
-export const ANTIGRAVITY_CLAUDE_ROLE_IDS = Object.freeze([
-  'axstack-research-requirements', 'axstack-research-code', 'axstack-research-web', 'axstack-explainer',
+const MIXED_PROVIDERS = new Set(['codex', 'claude', 'antigravity']);
+const CLASS_PROVIDERS = Object.freeze({
+  fable: 'claude', opus: 'claude', haiku: 'claude',
+  astra: 'codex', sol: 'codex',
+});
+const COUNCIL_LAB_FAMILY = Object.freeze({
+  claude: 'claude',
+  google: 'google',
+  openai: 'codex',
+});
+const CODING_NEON_HIGH_ROLES = new Set([
+  'axstack-owner', 'axstack-driver', 'axstack-author', 'axstack-reviewer',
 ]);
 
-// Exact Opus 5.5 binding per Stream Driver seat.
-const STREAM_DRIVER_EFFORTS = Object.freeze({ 'axstack-stream-driver': 'high', 'axstack-stream-driver-medium': 'medium' });
-
-// Model class -> provider, which is also the class's model family.
-const CLASS_PROVIDERS = Object.freeze({
-  fable: 'claude', opus: 'claude', sonnet: 'claude', haiku: 'claude',
-  astra: 'codex', sol: 'codex', luna: 'codex', terra: 'codex',
-});
+/** Allowed efforts for a model under v2 policy, or null when the model is banned. */
+export function allowedEfforts(model, modelClass = null) {
+  if ((typeof model === 'string' && /^claude-sonnet-/.test(model)) || modelClass === 'sonnet') return null;
+  if ((typeof model === 'string' && /^claude-haiku-/.test(model)) || modelClass === 'haiku') return HAIKU_EFFORTS;
+  return ALLOWED_EFFORTS;
+}
 
 /** Model family by model ID, independent of the provider that serves it. */
 export function modelFamily(model) {
@@ -66,20 +71,103 @@ export function deriveModelClass(model) {
     ?? null;
 }
 
-const AUTHORED_ROUTES = Object.freeze({
-  mixed: {
-    'codex/sol': ['axstack-reviewer-secondary', 'claude/opus', 'high'],
-    'claude/opus': ['axstack-reviewer-primary', 'codex/sol', 'high'],
-  },
-  'codex-only': {
-    'codex/sol': ['axstack-reviewer-secondary', 'codex/terra', 'high'],
-  },
-  'claude-only': {
-    'claude/opus': ['axstack-reviewer-secondary', 'claude/sonnet', 'medium'],
-  },
-});
+const roleClass = (role) => role?.modelClass ?? deriveModelClass(role?.model);
 
-const roleClass = (role) => role.modelClass ?? deriveModelClass(role.model);
+function assertEffortCeiling(id, model, modelClass, effort) {
+  const allowed = allowedEfforts(model, modelClass);
+  if (allowed === null) {
+    throw new Error(`invalid bundle roles: ${id} Sonnet models are banned in v2`);
+  }
+  if (effort !== undefined && !allowed.includes(effort)) {
+    throw new Error(
+      `invalid bundle roles: ${id} effort ${JSON.stringify(effort)} exceeds v2 ceiling (allowed: ${allowed.join(', ')})`,
+    );
+  }
+}
+
+function assertAntigravityRole(role, hasClass) {
+  if (hasClass) throw new Error(`invalid bundle roles: ${role.id} Antigravity takes no modelClass`);
+  if (role.modeId !== 'full-access') {
+    throw new Error(`invalid bundle roles: ${role.id} Antigravity requires modeId full-access`);
+  }
+  const efforts = Object.hasOwn(ANTIGRAVITY_BINDINGS, role.model) ? ANTIGRAVITY_BINDINGS[role.model] : null;
+  if (!efforts) {
+    throw new Error(
+      `invalid bundle roles: ${role.id} Antigravity requires an exact pin: ${Object.keys(ANTIGRAVITY_BINDINGS).join(', ')}`,
+    );
+  }
+  if (!efforts.includes(role.thinkingOptionId)) {
+    throw new Error(
+      `invalid bundle roles: ${role.id} Antigravity ${role.model} requires thought_level ${efforts.join(' or ')}`,
+    );
+  }
+}
+
+function assertModelClass(id, provider, model, modelClass) {
+  if (typeof modelClass !== 'string' || !Object.hasOwn(CLASS_PROVIDERS, modelClass)) {
+    throw new Error(`invalid bundle roles: ${id} has an unsupported modelClass`);
+  }
+  if (provider !== CLASS_PROVIDERS[modelClass]) {
+    throw new Error(`invalid bundle roles: ${id} model class does not match provider`);
+  }
+  if (typeof model === 'string' && deriveModelClass(model) !== modelClass) {
+    throw new Error(`invalid bundle roles: ${id} model pin does not match model class`);
+  }
+}
+
+function assertCouncilConfig(role) {
+  const cfg = role.council;
+  if (typeof cfg !== 'object' || cfg === null || Array.isArray(cfg)) {
+    throw new Error(`invalid bundle roles: ${role.id} council must be an object`);
+  }
+  if (!Array.isArray(cfg.modes) || cfg.modes.length === 0 ||
+    cfg.modes.some((mode) => !COUNCIL_MODES.includes(mode))) {
+    throw new Error(`invalid bundle roles: ${role.id} council modes must use ${COUNCIL_MODES.join(', ')}`);
+  }
+  if (!Array.isArray(cfg.seats) || cfg.seats.length !== 3) {
+    throw new Error(`invalid bundle roles: ${role.id} council requires exactly 3 blind high seats`);
+  }
+  const labs = new Set();
+  const families = new Set();
+  for (const seat of cfg.seats) {
+    if (!seat || typeof seat !== 'object' || Array.isArray(seat)) {
+      throw new Error(`invalid bundle roles: ${role.id} every council seat must be an object`);
+    }
+    if (!Object.hasOwn(COUNCIL_LAB_FAMILY, seat.lab) || labs.has(seat.lab)) {
+      throw new Error(`invalid bundle roles: ${role.id} council seats must cover claude, google, openai once each`);
+    }
+    labs.add(seat.lab);
+    if (!MIXED_PROVIDERS.has(seat.provider)) {
+      throw new Error(`invalid bundle roles: ${role.id} council seat ${seat.lab} has unsupported provider`);
+    }
+    if (typeof seat.model !== 'string' || seat.model.trim() === '') {
+      throw new Error(`invalid bundle roles: ${role.id} council seat ${seat.lab} requires a model`);
+    }
+    if (seat.thinkingOptionId !== 'high') {
+      throw new Error(`invalid bundle roles: ${role.id} council seat ${seat.lab} requires high effort`);
+    }
+    assertEffortCeiling(`${role.id}[${seat.lab}]`, seat.model, seat.modelClass, seat.thinkingOptionId);
+    if (seat.provider === 'antigravity') {
+      assertAntigravityRole({ ...seat, id: `${role.id}[${seat.lab}]` }, Object.hasOwn(seat, 'modelClass'));
+    } else if (Object.hasOwn(seat, 'modelClass')) {
+      assertModelClass(`${role.id}[${seat.lab}]`, seat.provider, seat.model, seat.modelClass);
+    }
+    const family = roleFamily(seat);
+    if (family !== COUNCIL_LAB_FAMILY[seat.lab] || families.has(family)) {
+      throw new Error(`invalid bundle roles: ${role.id} council seats must use 3 distinct model families matching their labs`);
+    }
+    families.add(family);
+    if (seat.fallbackModel !== undefined) {
+      if (typeof seat.fallbackModel !== 'string' || seat.fallbackModel.trim() === '') {
+        throw new Error(`invalid bundle roles: ${role.id} council seat ${seat.lab} fallbackModel must be a non-empty string`);
+      }
+      assertEffortCeiling(`${role.id}[${seat.lab}].fallbackModel`, seat.fallbackModel, null, seat.thinkingOptionId);
+      if (modelFamily(seat.fallbackModel) !== family) {
+        throw new Error(`invalid bundle roles: ${role.id} council seat ${seat.lab} fallbackModel must match seat family`);
+      }
+    }
+  }
+}
 
 export function assertBundleRoles(roles) {
   if (!Array.isArray(roles) || roles.length === 0) {
@@ -98,36 +186,24 @@ export function assertBundleRoles(roles) {
     if (!role.id.startsWith('axstack-')) {
       throw new Error('invalid bundle roles: every role needs a namespaced axstack-* id');
     }
+    if (!V2_ROLE_SET.has(role.id)) {
+      throw new Error(`invalid bundle roles: unknown or legacy v1 role ID ${role.id}; v2 roles are ${V2_ROLE_IDS.join(', ')}`);
+    }
     if (ids.has(role.id)) throw new Error(`invalid bundle roles: duplicate role ID ${role.id}`);
     ids.add(role.id);
-    if (Object.hasOwn(STREAM_DRIVER_EFFORTS, role.id) && (role.provider !== 'claude' || role.modelClass !== 'opus' ||
-      role.model !== 'claude-opus-5-5' || role.thinkingOptionId !== STREAM_DRIVER_EFFORTS[role.id] ||
-      role.modeId !== 'bypassPermissions')) {
-      throw new Error(`invalid bundle roles: ${role.id} Stream Driver requires claude/opus claude-opus-5-5 ` +
-        `${STREAM_DRIVER_EFFORTS[role.id]} bypassPermissions`);
+    if (Object.hasOwn(role, 'failover')) {
+      throw new Error(`invalid bundle roles: ${role.id} failover is removed in v2`);
+    }
+    if (!MIXED_PROVIDERS.has(role.provider)) {
+      throw new Error(`invalid bundle roles: ${role.id} unsupported provider ${JSON.stringify(role.provider)}`);
     }
     const hasClass = Object.hasOwn(role, 'modelClass');
-    if (hasClass && (typeof role.modelClass !== 'string' || !Object.hasOwn(CLASS_PROVIDERS, role.modelClass))) {
-      throw new Error(`invalid bundle roles: ${role.id} has an unsupported modelClass`);
-    }
-    if (hasClass && role.provider !== CLASS_PROVIDERS[role.modelClass]) {
-      throw new Error(`invalid bundle roles: ${role.id} model class does not match provider`);
-    }
+    if (hasClass) assertModelClass(role.id, role.provider, role.model, role.modelClass);
     if (!hasClass && !Object.hasOwn(role, 'model')) {
       throw new Error('invalid bundle roles: model must be a non-empty string or explicit null');
     }
     if (Object.hasOwn(role, 'model') && role.model !== null && (typeof role.model !== 'string' || role.model.trim() === '')) {
       throw new Error('invalid bundle roles: model must be a non-empty string or explicit null');
-    }
-    if (hasClass && typeof role.model === 'string' && deriveModelClass(role.model) !== role.modelClass) {
-      throw new Error(`invalid bundle roles: ${role.id} model pin does not match model class`);
-    }
-    if (role.provider === 'antigravity') assertAntigravityRole(role, hasClass);
-    else if (Object.hasOwn(role, 'failover')) {
-      throw new Error(`invalid bundle roles: ${role.id} failover is only valid on an Antigravity Claude seat`);
-    }
-    if (roleClass(role) === 'terra' && role.thinkingOptionId !== 'high') {
-      throw new Error(`invalid bundle roles: ${role.id} Terra requires exactly high effort`);
     }
     for (const field of ['icon', 'color', 'modeId', 'thinkingOptionId', 'notes']) {
       if (role[field] !== undefined && typeof role[field] !== 'string') {
@@ -140,113 +216,84 @@ export function assertBundleRoles(roles) {
     ) {
       throw new Error('invalid bundle roles: featureValues must be an object when present');
     }
+    assertEffortCeiling(role.id, role.model, role.modelClass, role.thinkingOptionId);
+    if (role.provider === 'antigravity') assertAntigravityRole(role, hasClass);
+    if (Object.hasOwn(role, 'council')) {
+      if (role.id !== COUNCIL_ROLE_ID) {
+        throw new Error(`invalid bundle roles: ${role.id} cannot declare council configuration`);
+      }
+      assertCouncilConfig(role);
+    }
   }
 }
 
-function assertAntigravityRole(role, hasClass) {
-  if (hasClass) throw new Error(`invalid bundle roles: ${role.id} Antigravity takes no modelClass`);
-  if (role.modeId !== 'full-access') throw new Error(`invalid bundle roles: ${role.id} Antigravity requires modeId full-access`);
-  const efforts = Object.hasOwn(ANTIGRAVITY_BINDINGS, role.model) ? ANTIGRAVITY_BINDINGS[role.model] : null;
-  if (!efforts) {
-    throw new Error(`invalid bundle roles: ${role.id} Antigravity requires an exact pin: ${Object.keys(ANTIGRAVITY_BINDINGS).join(', ')}`);
-  }
-  if (!efforts.includes(role.thinkingOptionId)) {
-    throw new Error(`invalid bundle roles: ${role.id} Antigravity ${role.model} requires thought_level ${efforts.join(' or ')}`);
-  }
-  const claude = modelFamily(role.model) === 'claude';
-  if (claude && !ANTIGRAVITY_CLAUDE_ROLE_IDS.includes(role.id)) {
-    throw new Error(`invalid bundle roles: ${role.id} is not an Antigravity Claude seat`);
-  }
-  if (claude ? role.failover !== 'claude' : Object.hasOwn(role, 'failover')) {
-    throw new Error(`invalid bundle roles: ${role.id} failover "claude" is required on, and only on, Antigravity Claude seats`);
-  }
-  const keys = Object.keys(role);
-  if (claude && keys.indexOf('failover') < keys.indexOf('model')) {
-    throw new Error(`invalid bundle roles: ${role.id} failover must follow model`);
-  }
-}
-
-// Two known, different model families; an unknown family cannot prove independence.
 function distinctFamilies(a, b) {
   const families = [roleFamily(a), roleFamily(b)];
   return !families.includes(null) && families[0] !== families[1];
 }
 
-// The Claude image a failover seat runs as: failover stripped, served by claude in bypass mode.
-function failoverImage(role) {
-  const { failover: _, ...rest } = role;
-  return { ...rest, provider: 'claude', modeId: 'bypassPermissions' };
-}
-
-export function assessRoleReadiness(roles, preset, { checkFailoverImage = true } = {}) {
-  assertBundleRoles(roles);
-  const bounds = PROVIDER_BOUNDS[preset];
-  if (!bounds) throw new Error(`cannot assess readiness for unknown preset: ${preset}`);
-  const byId = new Map(roles.map((role) => [role.id, role]));
+export function assessRoleReadiness(roles, preset) {
+  if (preset !== 'mixed') {
+    throw new Error(`cannot assess readiness for unknown preset: ${preset} (v2 supports only mixed)`);
+  }
+  if (!Array.isArray(roles) || roles.length === 0) {
+    return { ready: false, gaps: ['expected a non-empty roles array'] };
+  }
   const gaps = [];
-  const isIntentionalAbsence = (role) => role.model === null && (
-    (preset === 'codex-only' && ['axstack-advisor-claude', 'axstack-escalation-fable', 'axstack-research-web-sol', 'axstack-ui-verifier-sonnet'].includes(role.id)) ||
-    (preset === 'claude-only' && ['axstack-advisor-codex', 'axstack-arena-judge-astra', 'axstack-auditor-sol', 'axstack-research-code-sol', 'axstack-explore-execution-sol', 'axstack-explore-codebase-luna', 'axstack-research-web-sol', 'axstack-ui-verifier-sonnet'].includes(role.id))
-  );
+  const validRoles = [];
   for (const role of roles) {
-    if (RETIRED_ROLE_IDS.includes(role.id)) {
-      gaps.push(`retired role remains: ${role.id}`);
+    if (!role || typeof role !== 'object' || Array.isArray(role)) {
+      gaps.push('invalid role entry: expected an object');
       continue;
     }
-    if (preset !== 'mixed' && MIXED_ONLY_ROLE_IDS.includes(role.id)) {
-      gaps.push(`mixed-only role in ${preset}: ${role.id}`);
+    if (typeof role.id === 'string' && !V2_ROLE_SET.has(role.id)) {
+      gaps.push(`retired or unknown v1 role remains: ${role.id}`);
+      continue;
     }
-    if (!bounds.has(role.provider)) {
-      gaps.push(`${role.id} provider ${JSON.stringify(role.provider)} is outside ${preset} bounds (${[...bounds].join('|')})`);
+    try {
+      assertBundleRoles([role]);
+      validRoles.push(role);
+    } catch (error) {
+      gaps.push(error.message);
     }
-    if (!isIntentionalAbsence(role) && !Object.hasOwn(role, 'modelClass') && (typeof role.model !== 'string' || role.model.trim() === '')) {
+  }
+  const seen = new Set();
+  for (const role of validRoles) {
+    if (seen.has(role.id)) gaps.push(`duplicate role ID: ${role.id}`);
+    seen.add(role.id);
+    if (!Object.hasOwn(role, 'modelClass') && (typeof role.model !== 'string' || role.model.trim() === '')) {
       gaps.push(`${role.id} requires a configured model`);
     }
-  }
-
-  for (const id of ['axstack-reviewer-opus', 'axstack-reviewer-sol']) {
-    if (byId.has(id)) gaps.push(`legacy reviewer remains: ${id}`);
-  }
-  const primary = byId.get('axstack-reviewer-primary');
-  const secondary = byId.get('axstack-reviewer-secondary');
-  if (primary && secondary) {
-    const bothResolved = typeof primary.model === 'string' && typeof secondary.model === 'string';
-    const sameReviewer = bothResolved
-      ? primary.model === secondary.model
-      : roleClass(primary) !== null && roleClass(primary) === roleClass(secondary);
-    if (sameReviewer) gaps.push('reviewer pair must use two distinct models');
-    if (preset === 'mixed' && !distinctFamilies(primary, secondary)) {
-      gaps.push('mixed reviewer pair must use two distinct model families');
+    if (CODING_NEON_HIGH_ROLES.has(role.id) && role.model === 'gemini-4-neon' && role.thinkingOptionId !== 'high') {
+      gaps.push(`${role.id} must not bind gemini-4-neon below high`);
     }
-  }
-  const peerNeon = byId.get('axstack-reviewer-peer-neon');
-  const peer = byId.get('axstack-reviewer-peer');
-  if (preset === 'mixed' && peerNeon && peer && !distinctFamilies(peerNeon, peer)) {
-    gaps.push('mixed peer pair must use two distinct model families');
-  }
-
-  const author = byId.get('axstack-author');
-  if (author) {
-    const authorRoute = `${author.provider}/${roleClass(author) ?? author.model}`;
-    const route = AUTHORED_ROUTES[preset]?.[authorRoute];
-    if (!route) {
-      gaps.push(`authored routing gap: unsupported axstack-author route ${authorRoute}`);
-    } else {
-      const [reviewerId, reviewerRoute, effort] = route;
-      const reviewer = byId.get(reviewerId);
-      if (!reviewer || `${reviewer.provider}/${roleClass(reviewer)}` !== reviewerRoute || reviewer.thinkingOptionId !== effort) {
-        gaps.push(`authored routing gap: ${reviewerId} must be ${reviewerRoute}/${effort} for author ${authorRoute}`);
+    if (role.id === 'axstack-reviewer' && roleClass(role) === 'sol') {
+      gaps.push('axstack-reviewer must never select Sol');
+    }
+    if (role.id === 'axstack-verifier') {
+      const cls = roleClass(role);
+      if (role.provider !== 'codex' || (cls !== 'sol' && cls !== 'astra') || role.thinkingOptionId !== 'high') {
+        gaps.push('axstack-verifier requires codex Sol or Astra at high effort');
       }
     }
-  }
-  if (checkFailoverImage && roles.some((role) => role.failover === 'claude')) {
-    const projected = roles.map((role) => (role.failover === 'claude' ? failoverImage(role) : role));
-    try {
-      const image = assessRoleReadiness(projected, preset, { checkFailoverImage: false });
-      gaps.push(...image.gaps.map((gap) => `failover image: ${gap}`));
-    } catch (error) {
-      gaps.push(`failover image: ${error.message}`);
+    if (role.id === 'axstack-scout') {
+      const cls = roleClass(role);
+      if (role.provider !== 'claude' || (cls !== 'haiku' && cls !== 'opus') || role.thinkingOptionId !== 'medium') {
+        gaps.push('axstack-scout requires Claude Haiku or Opus at medium effort');
+      }
     }
+    if (role.id === 'axstack-sweeper' && role.thinkingOptionId && role.thinkingOptionId !== 'medium') {
+      gaps.push('axstack-sweeper requires medium effort');
+    }
+    if (role.id === COUNCIL_ROLE_ID && role.thinkingOptionId && role.thinkingOptionId !== 'high') {
+      gaps.push('axstack-council requires high effort');
+    }
+  }
+  const byId = new Map(validRoles.map((role) => [role.id, role]));
+  const author = byId.get('axstack-author');
+  const reviewer = byId.get('axstack-reviewer');
+  if (author && reviewer && !distinctFamilies(author, reviewer)) {
+    gaps.push('axstack-reviewer must use a distinct model family from axstack-author');
   }
   return { ready: gaps.length === 0, gaps };
 }
@@ -270,17 +317,19 @@ export function assessInstalledRoleSnapshot(bytes, expectedPreset, expectedRoles
   }
   try {
     assertBundleRoles(expectedRoles);
-    const readiness = assessRoleReadiness(snapshot.roles, expectedPreset);
-    const installedIds = new Set(snapshot.roles.map((role) => role.id));
+    const installedIds = new Set(snapshot.roles.filter((role) => role?.id).map((role) => role.id));
     const expectedIds = new Set(expectedRoles.map((role) => role.id));
     const gaps = [];
     for (const role of expectedRoles) {
       if (!installedIds.has(role.id)) gaps.push(`missing selected bundle role: ${role.id}`);
     }
     for (const role of snapshot.roles) {
-      if (!expectedIds.has(role.id)) gaps.push(`unexpected installed role: ${role.id}`);
+      if (role?.id && !expectedIds.has(role.id)) gaps.push(`unexpected installed role: ${role.id}`);
     }
-    gaps.push(...readiness.gaps);
+    const readiness = assessRoleReadiness(snapshot.roles, expectedPreset);
+    for (const gap of readiness.gaps) {
+      if (!gaps.includes(gap)) gaps.push(gap);
+    }
     return { ready: gaps.length === 0, gaps };
   } catch (error) {
     return { ready: false, gaps: [error.message] };
