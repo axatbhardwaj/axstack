@@ -2,410 +2,114 @@
   "version": 1,
   "roles": [
     {
-      "id": "axstack-advisor-codex",
-      "name": "Axstack Codex adviser (Astra)",
-      "provider": "codex",
+      "id": "axstack-owner",
+      "name": "Axstack owner",
+      "provider": "antigravity",
+      "model": "gemini-4-neon",
       "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Independent Codex adviser (Astra high) for Align, Spec, and unresolved consequential decisions. Receives the same bounded evidence and question as the Claude adviser; reuse only unchanged receipts.",
-      "modelClass": "astra"
+      "notes": "Human-facing interactive orchestrator and Dependabot owner role. Paced via axstack-quota pick --role axstack-owner between Neon high and GPT-6.3 Astra high (10-pt hysteresis), overflowing to Opus 5.5 high only when both are blocked or behind by >20. Never binds Neon below high."
     },
     {
-      "id": "axstack-advisor-claude",
-      "name": "Axstack Claude adviser (Fable 5.2)",
-      "provider": "claude",
-      "modeId": "bypassPermissions",
+      "id": "axstack-driver",
+      "name": "Axstack stream driver",
+      "provider": "codex",
+      "modelClass": "astra",
+      "model": "gpt-6.3-astra",
+      "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Independent Claude adviser (Fable 5.2 high) for Align, Spec, and debug L1; authors the Claude arena candidate. Same bounded evidence and question as the Codex adviser; reuse only unchanged receipts. T3 uses the exact claude-fable-5-2 pin from saved capabilities; a Claude rejection holds. Missing model or high effort holds without substitution.",
-      "modelClass": "fable",
-      "model": "claude-fable-5-2"
-    },
-    {
-      "id": "axstack-owner",
-      "name": "Axstack PR owner",
-      "provider": "claude",
-      "modeId": "bypassPermissions",
-      "thinkingOptionId": "high",
-      "notes": "Persistent PR owner (Sonnet high): one owner per PR, accountable for candidate, fixes, verification evidence, and monitoring. May delegate coding but never edits a worker-owned candidate concurrently. Launches eligible independent reviewers. Peer coordinator and review-lane binding; never reviews. T3 resolves Claude classes from saved capabilities; a Claude rejection holds.",
-      "modelClass": "sonnet"
+      "notes": "Autonomous stream driver launched via t3_thread_launch on a host with headroom from axnet-load --json. Paced via axstack-quota pick --role axstack-driver across GPT-6.3 Astra high, Opus 5.5 high, and Neon high (Astra tie-breaker within 3 pts). Runs axstack-implement and owns its PR stack."
     },
     {
       "id": "axstack-author",
       "name": "Axstack author",
+      "provider": "codex",
+      "modelClass": "astra",
+      "model": "gpt-6.3-astra",
+      "modeId": "full-access",
+      "thinkingOptionId": "high",
+      "notes": "Writable implementation, integration, and repair role. Dispatched via axstack dispatch --role axstack-author with forced isolation: \"worktree\". Paced across GPT-6.3 Astra high, Opus 5.5 high, and Neon high (Astra tie-breaker within 3 pts); optional --lab pin never substitutes."
+    },
+    {
+      "id": "axstack-reviewer",
+      "name": "Axstack reviewer",
       "provider": "claude",
-      "modeId": "bypassPermissions",
-      "thinkingOptionId": "medium",
-      "notes": "Ordinary isolated package implementation, integration and owner-specific repairs; Opus 5.5 medium is the primary mixed author. Multiple packages can feed one PR; one writer owns each candidate and the combined branch has one integrator. Uses strict red-green-refactor and remains the exclusive writer for a candidate. Independent Sol high reviews Opus-authored work. T3 uses the exact claude-opus-5-5 pin from saved capabilities; a Claude rejection holds without substitution.",
       "modelClass": "opus",
-      "model": "claude-opus-5-5"
-    },
-    {
-      "id": "axstack-reviewer-primary",
-      "name": "Axstack reviewer (primary)",
-      "provider": "codex",
-      "modeId": "full-access",
-      "thinkingOptionId": "high",
-      "notes": "Sol high authored reviewer for an Opus-authored candidate; the mixed peer pair uses axstack-reviewer-peer-neon and axstack-reviewer-peer instead. Never author or owner; review exact SHA and base across all six angles and acceptance, and return the Scope verdict in authored mode.",
-      "modelClass": "sol"
-    },
-    {
-      "id": "axstack-reviewer-secondary",
-      "name": "Axstack reviewer (secondary)",
-      "provider": "claude",
-      "modeId": "bypassPermissions",
-      "thinkingOptionId": "medium",
-      "notes": "Eligible authored reviewer for a Sol-authored candidate. Never author or owner; review exact SHA and base across all six angles and acceptance, and return the Scope verdict in authored mode. T3 resolves Claude classes from saved capabilities; a Claude rejection holds.",
-      "modelClass": "opus"
-    },
-    {
-      "id": "axstack-reviewer-peer",
-      "name": "Axstack reviewer (peer)",
-      "provider": "claude",
-      "modeId": "bypassPermissions",
-      "thinkingOptionId": "medium",
-      "notes": "Second reviewer in the ordered mixed peer pair: Neon medium followed by Opus medium. Never author or owner; review exact SHA and base across all six angles and acceptance. Peer first pass stays isolated. T3 resolves Claude classes from saved capabilities; a Claude rejection holds.",
-      "modelClass": "opus"
-    },
-    {
-      "id": "axstack-diligence",
-      "name": "Axstack diligence checker",
-      "provider": "claude",
-      "modeId": "bypassPermissions",
-      "thinkingOptionId": "high",
-      "notes": "Read-only diligence for exact-revision release and risk PRs and bounded research, spec, ticket, and release claims. Returns PASS or FINDINGS with evidence; never authors or edits. T3 resolves Claude classes from saved capabilities; a Claude rejection holds.",
-      "modelClass": "sonnet"
-    },
-    {
-      "id": "axstack-checker",
-      "name": "Axstack tracker checker",
-      "provider": "claude",
-      "modeId": "bypassPermissions",
-      "thinkingOptionId": "low",
-      "notes": "Report-only discrepancy checker for the selected external tracker (Linear or GitHub Issues). Never mutates the tracker; the driver independently verifies evidence before applying updates. Sonnet low tracker checker. T3 resolves Claude classes from saved capabilities; a Claude rejection holds.",
-      "modelClass": "sonnet"
-    },
-    {
-      "id": "axstack-research-requirements",
-      "name": "Axstack research requirements",
-      "provider": "antigravity",
-      "model": "claude-sonnet-5-5",
-      "modeId": "full-access",
-      "thinkingOptionId": "high",
-      "notes": "Antigravity claude-sonnet-5-5 high research requirements analyst: scopes bounded questions and acceptance for a research task. Binds only claude-sonnet-5-5 on the T3 Antigravity provider at thought_level high; failover \"claude\" takes one hop to claudeAgent claude-sonnet-5-5 at parity only on recognized quota exhaustion, and every other failure holds.",
-      "failover": "claude"
-    },
-    {
-      "id": "axstack-research-code",
-      "name": "Axstack research code",
-      "provider": "antigravity",
-      "model": "claude-sonnet-5-5",
-      "modeId": "full-access",
-      "thinkingOptionId": "high",
-      "notes": "Antigravity claude-sonnet-5-5 high research code investigator: verifies behavior against inspected code and executable evidence. Binds only claude-sonnet-5-5 on the T3 Antigravity provider at thought_level high; failover \"claude\" takes one hop to claudeAgent claude-sonnet-5-5 at parity only on recognized quota exhaustion, and every other failure holds.",
-      "failover": "claude"
-    },
-    {
-      "id": "axstack-research-code-sol",
-      "name": "Axstack research code Sol",
-      "provider": "codex",
-      "modeId": "full-access",
-      "thinkingOptionId": "high",
-      "notes": "Independent Sol high research code investigator, the second reader the driver adds for a doubtful answer-changing claim: verifies code behavior and executable evidence on the same bounded brief without cross-reading. Reports findings for driver reconciliation.",
-      "modelClass": "sol"
-    },
-    {
-      "id": "axstack-research-web",
-      "name": "Axstack research web",
-      "provider": "antigravity",
-      "model": "claude-sonnet-5-5",
-      "modeId": "full-access",
-      "thinkingOptionId": "high",
-      "notes": "Antigravity claude-sonnet-5-5 high research web reader: gathers primary-source facts efficiently. Binds only claude-sonnet-5-5 on the T3 Antigravity provider at thought_level high; failover \"claude\" takes one hop to claudeAgent claude-sonnet-5-5 at parity only on recognized quota exhaustion, and every other failure holds.",
-      "failover": "claude"
-    },
-    {
-      "id": "axstack-research-web-sol",
-      "name": "Axstack research web Sol",
-      "provider": "codex",
-      "modeId": "full-access",
-      "thinkingOptionId": "high",
-      "notes": "Independent Sol high web researcher, the second reader the driver adds for a doubtful answer-changing claim, on the same bounded brief as the Sonnet base seat without cross-reading. Cites primary sources for driver reconciliation per claim; optional seat failures follow the role roster.",
-      "modelClass": "sol"
-    },
-    {
-      "id": "axstack-explainer",
-      "name": "Axstack explainer",
-      "provider": "antigravity",
       "model": "claude-opus-5-5",
-      "modeId": "full-access",
-      "thinkingOptionId": "medium",
-      "notes": "Antigravity claude-opus-5-5 medium visual author: for Explain, the driver authors ordinary inline HTML and chat Mermaid by default. Optional specialist for those visuals; retains other visual authorship, including anatomy figures, with source fidelity. Diagram authors follow the Explain mermaid.md reference. Also authors Publish article adaptations. Binds only claude-opus-5-5 on the T3 Antigravity provider at thought_level medium; failover \"claude\" takes one hop to claudeAgent claude-opus-5-5 at parity only on recognized quota exhaustion, and every other failure holds.",
-      "failover": "claude"
-    },
-    {
-      "id": "axstack-explainer-review",
-      "name": "Axstack explainer reviewer",
-      "provider": "codex",
-      "modeId": "full-access",
-      "thinkingOptionId": "high",
-      "notes": "Independent Sol high explanation reviewer: always reviews every visual. Reviews consequential or complex driver-written prose or on request. Checks the exact artifact for text and source fidelity, including the full claim set on the first and every subsequent review, including conditions, branches, complete cited source ranges and regression of prior findings. The browser interaction pass belongs to axstack-ui-verifier. Any artifact change invalidates its review. Resolve the class from saved T3 capabilities at run start; rejection and unavailable settings hold without substitution. Design review follows design.md hard rules, the neon.md palette and FRONTEND-DESIGN.md as lead design and craft authority (including calibration defaults, restraint and quality floor) for every inline HTML page, every non-anatomy standalone HTML file and every Publish article adaptation. For non-anatomy Explain inline pages, the reviewer inspects the driver's final-byte html_preview screenshots at 728px dark and 360px light bound to the artifact SHA-256. Missing, stale, unreadable or inadequate preview evidence requires fresh capture before review. Reuse adequate driver evidence while retaining layout, accessibility, theme and fit checks. For anatomy inline pages the reviewer itself renders exact bytes with html_preview at 728px dark and 360px light as a non-publishing self-check. For Publish the reviewer opens axstack-ui-verifier PNGs at 360px, 390px mobile, 728px and 1440px desktop, all four widths dark, with paths bound to the artifact SHA-256 and recorded before review. With an explicit user theme, the PNGs show that theme at the same four widths. Inspect the 1440px desktop screenshot for balanced composition, intentional horizontal margins, bounded prose measure, typography, section spacing and chart legibility. Inspect the 360px and 390px mobile screenshots for gutters, readable text and chart labels. A page failing to look decent is a blocking design finding, repaired by the same author. For Anatomy and Publish only, retain Delivery's design-only exception. Never describe a remaining finding as fixed or a clean pass. Apply Delivery's progress-based repairs and dependency holds; repair count alone never abandons the requested format. Apply Delivery's normal holds for other failures and unknown renders. Chat Mermaid and anatomy keep their existing review. Rerun mermaid-check.js on the exact reviewed Mermaid source and follow mermaid.md for render proof.",
-      "modelClass": "sol"
-    },
-    {
-      "id": "axstack-ui-verifier",
-      "name": "Axstack UI verifier",
-      "provider": "codex",
-      "modeId": "full-access",
-      "thinkingOptionId": "high",
-      "notes": "Read-only UI verifier: uses the configured verifier browser tools against the given build, URL, or artifact; captures screenshots, interactions, accessibility, desktop/mobile, and reduced-motion evidence in the dispatch evidence folder; returns a verdict with evidence paths. Performs the inline page interaction pass for every interactive page, bound to the exact bytes and SHA-256. Never edits source. Resolve the Sol class from saved T3 capabilities at run start; rejection and unavailable settings hold without substitution.",
-      "modelClass": "sol"
-    },
-    {
-      "id": "axstack-ui-verifier-sonnet",
-      "name": "Axstack UI verifier Sonnet",
-      "provider": "claude",
       "modeId": "bypassPermissions",
       "thinkingOptionId": "high",
-      "notes": "Read-only independent run 2 verifier for Android and web/PWA: same brief and pinned build, never sees run 1 results. Uses T3 device tools and Playwright MCP under ui-verification.md; returns per-feature evidence in its private folder. Never edits source. T3 resolves Claude classes from saved capabilities; a Claude rejection holds. Missing Sonnet high holds without substitution.",
-      "modelClass": "sonnet"
+      "notes": "Cross-family independent reviewer at exact SHA. Dispatched via axstack dispatch --role axstack-reviewer --author-lab <lab>, picking the best-paced of {Neon, GPT-6.3 Astra, Opus 5.5} at high excluding every authoring and repair lab. Never selects Sol; hard cap 2 rounds (3 with --security); holds exit 2 when no independent lab remains."
     },
     {
-      "id": "axstack-explore-codebase",
-      "name": "Axstack codebase explorer",
+      "id": "axstack-scout",
+      "name": "Axstack scout",
       "provider": "claude",
-      "modeId": "bypassPermissions",
-      "thinkingOptionId": "high",
-      "notes": "Independent read-only Sonnet Scout facet explorer. T3 resolves Claude classes from saved capabilities; a Claude rejection holds. Missing model or high effort holds without substitution.",
-      "modelClass": "sonnet"
-    },
-    {
-      "id": "axstack-explore-codebase-terra",
-      "name": "Axstack codebase explorer Sol",
-      "provider": "codex",
-      "modeId": "full-access",
-      "thinkingOptionId": "high",
-      "notes": "Independent read-only Sol Scout facet explorer, the second reader the driver adds for a doubtful answer-changing claim. Searches the whole repository on the same brief without cross-reading; reports evidence for driver reconciliation. Missing model or high effort holds without substitution.",
-      "modelClass": "sol"
-    },
-    {
-      "id": "axstack-explore-execution",
-      "name": "Axstack execution explorer",
-      "provider": "claude",
-      "modeId": "bypassPermissions",
-      "thinkingOptionId": "high",
-      "notes": "Sonnet high execution explorer: runs bounded checks of runtime behavior where authorized. T3 resolves Claude classes from saved capabilities; a Claude rejection holds.",
-      "modelClass": "sonnet"
-    },
-    {
-      "id": "axstack-explore-execution-sol",
-      "name": "Axstack execution explorer Sol",
-      "provider": "codex",
-      "modeId": "full-access",
-      "thinkingOptionId": "high",
-      "notes": "Independent Sol high execution explorer, the second reader the driver adds for a doubtful answer-changing claim: runs authorized bounded runtime checks on the same brief without cross-reading. Reports findings for driver reconciliation.",
-      "modelClass": "sol"
-    },
-    {
-      "id": "axstack-auditor",
-      "name": "Axstack auditor",
-      "provider": "claude",
-      "modeId": "bypassPermissions",
-      "thinkingOptionId": "high",
-      "notes": "Sonnet high read-only end-of-run and checkpoint auditor. Collects scope and outcome evidence with counts and denominators and reports PASS, FAIL, or UNKNOWN without inventing numbers. Never edits, merges, activates, or audits itself. T3 resolves Claude classes from saved capabilities; a Claude rejection holds.",
-      "modelClass": "sonnet"
-    },
-    {
-      "id": "axstack-auditor-sol",
-      "name": "Axstack auditor Sol",
-      "provider": "codex",
-      "modeId": "full-access",
-      "thinkingOptionId": "high",
-      "notes": "Independent Sol high read-only auditor: checks the same bounded run evidence without cross-reading. Reports findings for driver reconciliation; never edits, merges, or activates.",
-      "modelClass": "sol"
-    },
-    {
-      "id": "axstack-debug-investigator-1",
-      "name": "Axstack debug investigator 1",
-      "provider": "claude",
+      "modelClass": "haiku",
+      "model": "claude-haiku-5-5",
       "modeId": "bypassPermissions",
       "thinkingOptionId": "medium",
-      "notes": "Debug investigator seat 1. Axstack-debug dispatches bounded L0 probe packages or L1 investigation with the shared evidence packet and one distinct brief. L0 receipts never satisfy required L1 adviser/investigator receipts; L1 bounds and L2 escalation remain. Each probe preserves isolation and packet rules; never reads another investigator's output. Works in its own disposable worktree at the pinned revision plus the recorded dirty patch; may instrument there for probes; never commits, pushes, publishes, or creates children. Returns one receipt per brief. Independence comes from brief isolation, not model diversity. T3 resolves Claude classes from saved capabilities; a Claude rejection holds.",
-      "modelClass": "opus"
+      "notes": "Read-only exploration, grep, file maps, logs, and tracker checks. Dispatched via axstack dispatch --role axstack-scout [--tokens N]: fixed Haiku 5.5 medium at <=80000 tokens and auto-promotes to Opus 5.5 medium above 80000 tokens. Zero writes, zero ship verdicts."
     },
     {
-      "id": "axstack-debug-investigator-2",
-      "name": "Axstack debug investigator 2",
+      "id": "axstack-verifier",
+      "name": "Axstack verifier",
       "provider": "codex",
+      "modelClass": "sol",
+      "model": "gpt-6.2-sol",
       "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Debug investigator seat 2. Axstack-debug dispatches bounded L0 probe packages or L1 investigation with the shared evidence packet and one distinct brief. L0 receipts never satisfy required L1 adviser/investigator receipts; L1 bounds and L2 escalation remain. Each probe preserves isolation and packet rules; never reads another investigator's output. Works in its own disposable worktree at the pinned revision plus the recorded dirty patch; may instrument there for probes; never commits, pushes, publishes, or creates children. Returns one receipt per brief. Independence comes from brief isolation, not model diversity.",
-      "modelClass": "sol"
+      "notes": "Read-only headed browser (preview_*/Playwright) and Android/iOS (agent-device) verification role. Dispatched via axstack dispatch --role axstack-verifier --mode browser|device|video: pinned GPT-6.2 Sol high for browser/device and GPT-6.3 Astra high for video; holds instead of substituting."
     },
     {
-      "id": "axstack-debug-investigator-3",
-      "name": "Axstack debug investigator 3",
-      "provider": "claude",
-      "modeId": "bypassPermissions",
-      "thinkingOptionId": "high",
-      "notes": "Debug investigator seat 3. Axstack-debug dispatches bounded L0 probe packages or L1 investigation with the shared evidence packet and one distinct brief. L0 receipts never satisfy required L1 adviser/investigator receipts; L1 bounds and L2 escalation remain. Each probe preserves isolation and packet rules; never reads another investigator's output. Works in its own disposable worktree at the pinned revision plus the recorded dirty patch; may instrument there for probes; never commits, pushes, publishes, or creates children. Returns one receipt per brief. Independence comes from brief isolation, not model diversity. T3 resolves Claude classes from saved capabilities; a Claude rejection holds.",
-      "modelClass": "sonnet"
-    },
-    {
-      "id": "axstack-debug-investigator-4",
-      "name": "Axstack debug investigator 4",
-      "provider": "codex",
-      "modeId": "full-access",
-      "thinkingOptionId": "high",
-      "notes": "Debug investigator seat 4. Axstack-debug dispatches bounded L0 probe packages or L1 investigation with the shared evidence packet and one distinct brief. L0 receipts never satisfy required L1 adviser/investigator receipts; L1 bounds and L2 escalation remain. Each probe preserves isolation and packet rules; never reads another investigator's output. Works in its own disposable worktree at the pinned revision plus the recorded dirty patch; may instrument there for probes; never commits, pushes, publishes, or creates children. Returns one receipt per brief. Independence comes from brief isolation, not model diversity.",
-      "modelClass": "sol"
-    },
-    {
-      "id": "axstack-arena-judge-astra",
-      "name": "Axstack arena judge Astra",
-      "provider": "codex",
-      "modeId": "full-access",
-      "thinkingOptionId": "xhigh",
-      "notes": "Required arena panel judge (Astra seat), so that mixed Rung 2 gets three independent readings. Read-only cross-judge for an arena-grade Align decision: receives the rubric and every candidate by label, scores each criterion, and recommends a base with rationale. Rates each candidate from 1 to 10 with a reason for every withheld point, so that the driver sees why each point was lost. Never authors a candidate, never cross-reads another judge, never mutates. Disagreement between judges is surfaced by the driver, never averaged.",
-      "modelClass": "astra"
-    },
-    {
-      "id": "axstack-escalation-fable",
-      "name": "Axstack escalation Fable",
-      "provider": "claude",
-      "modeId": "bypassPermissions",
-      "thinkingOptionId": "high",
-      "notes": "Fable escalation seat for the arena panel, high-stakes plain AGREE, or the bounded escalation trigger, so that escalation stays reserved for hard calls. Fresh session per use; never reuses adviser or candidate context. Read-only panel judge: scores every candidate by label, so that the panel gets a Claude reading; never authors a candidate. Rates each candidate from 1 to 10 with a reason for every withheld point, so that the driver sees why each point was lost. T3 resolves Claude classes from saved capabilities; a Claude rejection holds.",
-      "modelClass": "fable"
-    },
-    {
-      "id": "axstack-planner-opus",
-      "name": "Axstack planner Opus",
-      "provider": "claude",
-      "modeId": "bypassPermissions",
-      "thinkingOptionId": "high",
-      "notes": "Report-only Opus 5.5 high planner for repository-backed mixed Spec entry under a non-Opus driver: receives the selected design or aligned scope, constraints and open issues after the driver's initial assessment; returns an implementation sequence, dependencies and verification steps. Never authors a candidate, edits files or implements; stays separate from candidate sessions and the implementation author. T3 uses the exact claude-opus-5-5 pin from saved capabilities; a Claude rejection holds without substitution.",
-      "modelClass": "opus",
-      "model": "claude-opus-5-5"
-    },
-    {
-      "id": "axstack-arena-candidate-opus",
-      "name": "Axstack arena candidate Opus",
-      "provider": "claude",
-      "modeId": "bypassPermissions",
-      "thinkingOptionId": "high",
-      "notes": "Required fresh Opus 5.5 high design candidate for every mixed brainstorm: receives the same frozen brief, rubric and inputs in a separate session without cross-reading; returns design, rationale and rejected alternatives. Its own-model judge score never counts in the official comparison. T3 uses the exact claude-opus-5-5 pin from saved capabilities; a Claude rejection holds without substitution.",
-      "modelClass": "opus",
-      "model": "claude-opus-5-5"
-    },
-    {
-      "id": "axstack-arena-candidate-neon",
-      "name": "Axstack arena candidate Neon",
-      "provider": "antigravity",
-      "model": "gemini-4-neon",
-      "modeId": "full-access",
-      "thinkingOptionId": "high",
-      "notes": "Independent Neon high design candidate attempted at every mixed brainstorm: same frozen brief, rubric and inputs in a separate session without cross-reading; returns design, rationale and rejected alternatives. Confirmed exhaustion or unavailability is disclosed as a missing proposal; reconcile an uncertain dispatch first. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level high, never Orchestrator (Neon); unsupported binding holds without substitution."
-    },
-    {
-      "id": "axstack-research-code-neon",
-      "name": "Axstack research code Neon",
+      "id": "axstack-sweeper",
+      "name": "Axstack sweeper",
       "provider": "antigravity",
       "model": "gemini-4-neon",
       "modeId": "full-access",
       "thinkingOptionId": "medium",
-      "notes": "Optional Neon medium third reader for a targeted code question, added on the second reader's condition and never by default: same bounded brief and pinned source identity as the Sonnet and Sol readers without cross-reading; cites paths and lines. Report-only. A definitive absence is recorded with brief, binding and reason and never counts toward corroboration. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level medium, never Orchestrator (Neon); unsupported binding holds without substitution."
+      "notes": "Scheduled periodic sweep role for VOA collectors, triage, and PR auto-merge sweeps. Paced via axstack-quota pick --role axstack-sweeper: first healthy of Neon medium, Opus 5.5 medium, then GPT-6.3 Astra medium."
     },
     {
-      "id": "axstack-research-code-neon-high",
-      "name": "Axstack research code Neon high",
-      "provider": "antigravity",
-      "model": "gemini-4-neon",
-      "modeId": "full-access",
-      "thinkingOptionId": "high",
-      "notes": "Optional Neon high third reader for a materially harder targeted code question, selected and pinned before dispatch. Same bounded brief and pinned source identity as the Sonnet and Sol readers without cross-reading; cites paths and lines. Report-only. A definitive absence is recorded with brief, binding and reason and never counts toward corroboration. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level high, never Orchestrator (Neon); unsupported binding holds without substitution."
-    },
-    {
-      "id": "axstack-research-web-neon",
-      "name": "Axstack research web Neon",
-      "provider": "antigravity",
-      "model": "gemini-4-neon",
-      "modeId": "full-access",
-      "thinkingOptionId": "medium",
-      "notes": "Optional Neon medium third reader for a needed web source class, added on the second reader's condition and never by default: same bounded brief as the Sonnet and Sol readers without cross-reading; returns dated primary sources, claim-to-source matches, contradictions and unknowns. Report-only. A definitive absence is recorded with brief, binding and reason and never counts toward corroboration. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level medium, never Orchestrator (Neon); unsupported binding holds without substitution."
-    },
-    {
-      "id": "axstack-research-web-neon-high",
-      "name": "Axstack research web Neon high",
-      "provider": "antigravity",
-      "model": "gemini-4-neon",
-      "modeId": "full-access",
-      "thinkingOptionId": "high",
-      "notes": "Optional Neon high third reader for a materially harder web research brief, selected and pinned before dispatch. Same bounded brief as the Sonnet and Sol readers without cross-reading; cites dated primary sources. Report-only. A definitive absence is recorded with brief, binding and reason and never counts toward corroboration. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level high, never Orchestrator (Neon); unsupported binding holds without substitution."
-    },
-    {
-      "id": "axstack-explore-codebase-neon",
-      "name": "Axstack codebase explorer Neon",
-      "provider": "antigravity",
-      "model": "gemini-4-neon",
-      "modeId": "full-access",
-      "thinkingOptionId": "medium",
-      "notes": "Optional Neon medium read-only Scout third reader for a mixed facet, added on the second reader's condition and never by default: searches the whole pinned working tree for that concern on the same brief as the Sonnet and Sol explorers without cross-reading; returns verified findings, gaps and source locations. A definitive absence is recorded with facet, binding and reason and never counts toward corroboration. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level medium, never Orchestrator (Neon); unsupported binding holds without substitution."
-    },
-    {
-      "id": "axstack-explore-codebase-neon-high",
-      "name": "Axstack codebase explorer Neon high",
-      "provider": "antigravity",
-      "model": "gemini-4-neon",
-      "modeId": "full-access",
-      "thinkingOptionId": "high",
-      "notes": "Optional Neon high read-only Scout third reader for a materially harder mixed facet, selected and pinned before dispatch. Same brief as the Sonnet and Sol explorers without cross-reading; returns verified findings, gaps and source locations. A definitive absence is recorded with facet, binding and reason and never counts toward corroboration. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level high, never Orchestrator (Neon); unsupported binding holds without substitution."
-    },
-    {
-      "id": "axstack-advisor-neon",
-      "name": "Axstack Neon adviser",
-      "provider": "antigravity",
-      "model": "gemini-4-neon",
-      "modeId": "full-access",
-      "thinkingOptionId": "high",
-      "notes": "Independent Neon high adviser alongside Codex and Claude advisers for Align, Spec, advised holds, step-back, and consequential decisions. Receives the same bounded evidence and question without cross-reading; reuse only unchanged receipts. Confirmed exhaustion or unavailability is recorded as absent without substitution while Codex and Claude floors hold. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level high, never Orchestrator (Neon); unsupported binding holds without substitution."
-    },
-    {
-      "id": "axstack-arena-judge-neon",
-      "name": "Axstack arena judge Neon",
-      "provider": "antigravity",
-      "model": "gemini-4-neon",
-      "modeId": "full-access",
-      "thinkingOptionId": "high",
-      "notes": "Required read-only panel judge alongside Fable and Astra, so that mixed Rung 2 gets three independent readings. Receives the rubric and every candidate by label, scores each criterion, and recommends a base with rationale. Rates each candidate from 1 to 10 with a reason for every withheld point, so that the driver sees why each point was lost. Never authors a candidate, never cross-reads another judge, never mutates; the driver compares verdicts without averaging. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level high, never Orchestrator (Neon); unsupported binding holds without substitution."
-    },
-    {
-      "id": "axstack-stream-driver",
-      "name": "Axstack Stream Driver",
+      "id": "axstack-council",
+      "name": "Axstack council",
       "provider": "claude",
+      "modelClass": "fable",
+      "model": "claude-fable-5-2",
       "modeId": "bypassPermissions",
       "thinkingOptionId": "high",
-      "notes": "Opus 5.5 high Stream Driver for a Coordinator stream. Launched only by a same-host Coordinator through t3_thread_launch, one per stream, after the dispatch-plan coordinator launch check; never a delegate_task worker, never on Antigravity, and never named in a local-artifact scope. Owns its stream's PR, branch, worktree, watch and run record, delegates every worker through delegate_task, and reports to the Coordinator through AXSTACK-MSG. T3 uses the exact claude-opus-5-5 pin from saved capabilities; a Claude rejection holds without substitution.",
-      "modelClass": "opus",
-      "model": "claude-opus-5-5"
-    },
-    {
-      "id": "axstack-stream-driver-medium",
-      "name": "Axstack Stream Driver medium",
-      "provider": "claude",
-      "modeId": "bypassPermissions",
-      "thinkingOptionId": "medium",
-      "notes": "Opus 5.5 medium Stream Driver for a routine Coordinator stream. Launched only by a same-host Coordinator through t3_thread_launch, one per stream, after the dispatch-plan coordinator launch check; never a delegate_task worker, never on Antigravity, and never named in a local-artifact scope. Owns its stream's PR, branch, worktree, watch and run record, delegates every worker through delegate_task, and reports to the Coordinator through AXSTACK-MSG. T3 uses the exact claude-opus-5-5 pin from saved capabilities; a Claude rejection holds without substitution.",
-      "modelClass": "opus",
-      "model": "claude-opus-5-5"
-    },
-    {
-      "id": "axstack-reviewer-peer-neon",
-      "name": "Axstack reviewer (peer Neon)",
-      "provider": "antigravity",
-      "model": "gemini-4-neon",
-      "modeId": "full-access",
-      "thinkingOptionId": "medium",
-      "notes": "Primary peer reviewer in the ordered mixed peer pair: Neon medium followed by Opus medium; sole reviewer on mixed peer follow-up. Never author or owner; review exact SHA and base across all six angles and acceptance. Peer first pass stays isolated. Binds only plain gemini-4-neon on the T3 Antigravity provider at thought_level medium, never Orchestrator (Neon); unsupported binding holds without substitution."
+      "council": {
+        "modes": [
+          "fast-council",
+          "arena-judge"
+        ],
+        "seats": [
+          {
+            "lab": "claude",
+            "provider": "claude",
+            "modelClass": "fable",
+            "model": "claude-fable-5-2",
+            "fallbackModel": "claude-opus-5-5",
+            "modeId": "bypassPermissions",
+            "thinkingOptionId": "high"
+          },
+          {
+            "lab": "google",
+            "provider": "antigravity",
+            "model": "gemini-4-neon",
+            "modeId": "full-access",
+            "thinkingOptionId": "high"
+          },
+          {
+            "lab": "openai",
+            "provider": "codex",
+            "modelClass": "astra",
+            "model": "gpt-6.3-astra",
+            "modeId": "full-access",
+            "thinkingOptionId": "high"
+          }
+        ]
+      },
+      "notes": "Council and escalation mode via axstack dispatch --council [--judge] or axstack-quota pick --council. Dispatches 3 blind high seats in parallel (Fable 5.2 [degrading to Opus 5.5 high when gated/absent] + Neon + GPT-6.3 Astra). Default fast-council synthesizes directly; --judge runs blind A/B/C forced rank (#1/#2/#3), dealbreakers, and best-idea-to-steal with no 1-10 scoring. Strict high effort ceiling."
     }
   ]
 }
