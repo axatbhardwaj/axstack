@@ -235,17 +235,17 @@ describe('dispatch.js CLI', () => {
     expect(r4Security.json.circuitBreaker).toBe('escalate-to-council');
   });
 
-  test('axstack-scout 80k promotion and axstack-verifier Sol/Astra pin', () => {
+  test('axstack-scout Sol pin and axstack-verifier Sol/Astra pin', () => {
     const fx = makeFixture();
     const smallScout = runDispatch(['--role', 'axstack-scout', '--tokens', '80000', ...fx.baseArgs]);
     expect(smallScout.exitCode).toBe(0);
-    expect(smallScout.json.target.model).toBe('claude-haiku-5-5');
-    expect(smallScout.json.target.options).toEqual({ effort: 'medium' });
+    expect(smallScout.json.target.model).toBe('gpt-6.2-sol');
+    expect(smallScout.json.target.options).toEqual({ reasoningEffort: 'medium' });
 
     const bigScout = runDispatch(['--role', 'axstack-scout', '--tokens', '80001', ...fx.baseArgs]);
     expect(bigScout.exitCode).toBe(0);
-    expect(bigScout.json.target.model).toBe('claude-opus-5-5');
-    expect(bigScout.json.target.options).toEqual({ effort: 'medium' });
+    expect(bigScout.json.target.model).toBe('gpt-6.2-sol');
+    expect(bigScout.json.target.options).toEqual({ reasoningEffort: 'medium' });
 
     const verifierBrowser = runDispatch(['--role', 'axstack-verifier', '--mode', 'browser', ...fx.baseArgs]);
     expect(verifierBrowser.exitCode).toBe(0);
