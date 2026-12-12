@@ -12,7 +12,7 @@ function skipReason(t) {
     || t.model === 'gpt-6.2-sol') return 'pinned';
   if (typeof t.providerInstanceId !== 'string' || !t.providerInstanceId.trim()) return 'unknown-current-lab';
   // Ordinary manual chats also use Driver: titles. Only a caller can establish ownership.
-  if (!['axstack-driver', 'axstack-owner'].includes(t.role)
+  if (typeof t.title !== 'string' || !['axstack-driver', 'axstack-owner'].includes(t.role)
     || /^\s*(?:Worker|Reviewer|Researcher|Subagent|Needs you):/i.test(t.title)) return 'unrelated';
   return null;
 }
