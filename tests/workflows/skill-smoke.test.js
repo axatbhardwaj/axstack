@@ -92,12 +92,13 @@ const RETIRED_V1_ROLES = Object.freeze([
   'axstack-ui-verifier-sonnet',
 ]);
 
-// Removed v1 scripts (evidence-inspector.js and fs-lock.js are retained for live consumers).
+// Removed v1 scripts (evidence-inspector.js is retained for live consumers).
 const REMOVED_V1_SCRIPTS = Object.freeze([
   'envelope.js',
   'envelope-streams.js',
   'scope-claim.js',
   'scope-conflict.js',
+  'fs-lock.js',
   'run-init.js',
   'check-run.js',
   'ledger-reconcile.js',
@@ -461,7 +462,6 @@ const VALID_REPO = {
   'skills/axstack/scripts/quota-pick.js': '// axstack-owner axstack-driver axstack-author axstack-reviewer axstack-scout axstack-council axstack-verifier axstack-sweeper\n',
   'skills/axstack/scripts/dispatch.js': '// axstack-owner axstack-driver axstack-author axstack-reviewer axstack-scout axstack-council axstack-verifier axstack-sweeper\n',
   'skills/axstack/scripts/evidence-inspector.js': '// retained for live sandbox consumers\n',
-  'skills/axstack/scripts/fs-lock.js': '// retained for wait-record\n',
   'skills/axstack-implement/SKILL.md': [
     '---',
     'name: axstack-implement',
