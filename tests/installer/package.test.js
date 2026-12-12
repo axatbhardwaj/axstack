@@ -441,3 +441,22 @@ test('combined-like fixture package packs and cycles end to end', () => {
   expect(statSync(join(extracted, 'bin', 'axstack.js')).mode & 0o111).not.toBe(0);
   fullCycle(extracted, neutral, 'combined-mixed', 'mixed');
 });
+
+test('Bun runs the published CLI and subcommands from a global node_modules install', () => {
+  const home = makeTempRoot('axstack-global-bin-');
+  const pkg = join(home, 'node_modules', 'axstack');
+  const tgz = packDir(ROOT, home);
+  mkdirSync(pkg, { recursive: true });
+  expect(run('tar', ['-xzf', tgz, '--strip-components=1', '-C', pkg]).exitCode).toBe(0);
+  const cli = join(home, 'axstack');
+  symlinkSync(join(pkg, 'bin', 'axstack.js'), cli);
+  for (const [args, marker] of [
+    [['--version'], 'axstack ' + JSON.parse(readFileSync(join(pkg, 'package.json'), 'utf8')).version],
+    [['dispatch', '--help'], 'axstack dispatch'],
+    [['workflow', '--help'], 'refresh-conformance'],
+  ]) {
+    const result = run(BUN_BIN, [cli, ...args], { cwd: home, env: { ...Bun.env, HOME: home } });
+    expect(result.exitCode, result.out).toBe(0);
+    expect(result.stdout).toContain(marker);
+  }
+}, 30000);
