@@ -441,6 +441,7 @@ export async function writeAtomic(dest, bytes, { mode } = {}) {
   }
 }
 
+/** @param {{skillsDir?: string, bundleRoles?: any}} [options] */
 export async function checkInstalledRoles({ skillsDir, bundleRoles = null } = {}) {
   if (!skillsDir) return null;
   const skillsRoot = await canonicalTargetDir(resolve(skillsDir));
