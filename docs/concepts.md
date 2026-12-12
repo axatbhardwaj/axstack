@@ -1,131 +1,64 @@
 # Concepts
 
-Axstack provides engineering instructions and evidence conventions. T3 Code
-provides the active runtime. Start with [getting started](getting-started.md);
-use [guides](guides.md) to choose a journey and [workflows](workflows.md) for policy.
+Axstack provides lean engineering skills, a seven-role quota-paced routing model, and deterministic CLI checks. T3 Code is the only active runtime. Start with [Getting started](getting-started.md); use [Guides](guides.md) for task journeys and [Workflows](workflows.md) for policy.
 
-## Driver thread
+## Orchestrator and drivers
 
-Your current T3 conversation is the driver. It owns scope, coordination,
-integration coordination and forge actions. Workers return evidence to it; one author writes
-each candidate in an isolated worktree. A different idle thread does not inherit
-ownership. Independent isolated packages can feed one PR with a sole integration
-writer; the driver dispatches useful ready work before waiting under
-[Parallel-first delivery](../skills/axstack/references/parallel-first.md).
-Explicit transfer requires a recorded recipient acceptance.
+Your interactive T3 thread is `axstack-owner`. It scopes work, owns user holds, and coordinates delivery.
+
+- **T3 children by default:** Delegated workers, reviewers, verifiers, and drivers run as T3 child threads through `t3-code` MCP `delegate_task`. Writers receive `isolation:"worktree"` so each candidate has an exclusive checkout.
+- **Standalone threads only when explicit:** Top-level drivers use `t3_thread_launch` only after an explicit user request (for example, an explicit standalone stream or cross-host placement selected via `axstack load --json`). Every other top-level launch, including using `t3_thread_launch` as an author fallback when worktree isolation is unavailable, requires an explicit user request.
+- **No harness-native subagents:** Never use harness-native subagent tools for delegated work; keep all delegation visible in T3 Code.
 
 ## Phases
 
-The delivery path is Align → Spec → Tickets → Implement → Review → Watch.
-Align settles what to build; Spec records an approved baseline; Tickets makes
-that baseline executable. Implement builds and repairs; Review assesses an exact
-revision; Watch reconciles PR state. You can enter directly for research,
-explanation, peer review or a bounded codebase review.
+The core delivery flow is:
 
-## Small and substantial work
+```text
+plan → implement → review → merge
+```
 
-A small, clear one-PR change starts from your request or selected issue. The
-driver snapshots its acceptance checks and exclusions as a small-change intent.
-Substantial work needs an approved spec and matching ticket map before a build.
-An unsettled material design question goes through Align. Ordinary sequential
-test and implementation steps do not turn a small change into substantial work.
+- `axstack-plan` settles scope, observable acceptance, and executable tasks for substantial work.
+- `axstack-implement` runs strict TDD in an isolated author worktree, gets one cross-lab review at the exact SHA, checks PR gates, watches CI, and auto-merges eligible own PRs.
+- `axstack-review` runs exact-SHA peer PR review or bounded codebase improvement analysis.
+- Direct entry skills (`axstack-debug`, `axstack-perf`, `axstack-research`, `axstack-explain`, `axstack-publish`, `axstack-anatomy`, `axstack-teach`, `axstack-cleanup`, `axstack-council`, `voa`) need no planning ceremony.
 
-## Roles and presets
+## Seven roles plus Council
 
-A role is a named responsibility such as author, reviewer or adviser. A preset
-assigns those roles to provider, model class, effort and permission intent.
-Choose `mixed`, `codex-only` or `claude-only` explicitly at installation.
-The installer writes the selected preset and complete role table to
-`<skills-dir>/axstack/roles.json`. The driver snapshots it for a new run, resolves
-exact models from saved T3 capabilities, and reuses the snapshot on resume.
-The running conversation supplies the current driver's model; presets have no
-current-chat driver role. Only `mixed` adds the Stream Driver roles that
-[Coordinator tiers](#coordinator-tiers) use.
+Axstack maps all work to seven deterministic roles plus an opt-in multi-lab Council, with a hard `high` effort ceiling enforced in code (`low`, `xhigh`, `max`, `Ultrafast`, and `Sonnet` targets are banned):
 
-See [Role presets](workflows.md#role-presets) for the role table. Installing a
-preset does not demonstrate that its providers can authenticate or execute.
+| Role | Responsibility |
+| --- | --- |
+| `axstack-owner` | Human-facing interactive T3 thread, New-chat default, VOA, and Dependabot owner contract. |
+| `axstack-driver` | Autonomous stream driver coordinating implementation, review, and PR lifecycle. |
+| `axstack-author` | Worktree-isolated code writer and repair owner (keep one author lab per PR when possible). |
+| `axstack-reviewer` | Single cross-lab `high` reviewer excluding every authoring/repair lab on the diff. |
+| `axstack-scout` | Read-only grep, file map, log, and tracker explorer (`Haiku medium` ≤80k tokens, `Opus medium` above). |
+| `axstack-verifier` | Headed browser (`preview_*`/Playwright) and Android/iOS (`agent-device`) verifier (`Sol high`; `Astra high` for video). |
+| `axstack-sweeper` | Scheduled fleet sweeps, VOA collectors, triage, and auto-merger (`medium` tier). |
+| `axstack-council` | Opt-in 3-lab blind `high` proposals (`--council`) and optional anonymized ranking (`--council --judge`). |
 
-## Holds
+See [Seven roles plus Council](workflows.md#seven-roles-plus-council) for exact bindings and pacing rules.
 
-A hold stops affected work when authority, scope, provider availability or
-required evidence is missing. A serious risk stops the dependent dangerous
-action. The driver records the reason and resume condition. Waiting, silence or
-a tool's acceptance response does not prove completion.
+## Quota pacing and dispatch
 
-## Run record
+`axstack quota` (also `axstack-quota`) computes normalized headroom across live Claude, OpenAI, and Google pools:
 
-A substantive or resumable run has a private `progress.md` beneath the absolute
-Git common directory. The driver alone writes its decisions, owners, exact
-revisions and evidence pointers. It is a derived record: T3 state, Git, forge
-state and approved scope remain authoritative. Credentials and private prompts
-do not belong in it.
+- Claude and OpenAI usage comes from the configured CLIProxyAPI hub; Google Neon usage comes from the official `agy usage --json` CLI in T3's hashed usage home (`gemini-weekly` and `gemini-5h` only; `3p-*` buckets are ignored).
+- A private `0600` cache (`~/.cache/axstack/quota.json`) serves fresh reads for 90 seconds, falls back to stale telemetry for up to 6 hours, and drops individual failing seats without poisoning the pool.
+- `axstack dispatch` wraps `axstack quota pick`, validates the target against saved T3 `orchestrator_capabilities`, forces `isolation:"worktree"` for writers, blocks same-lab review, and enforces the 2-round review cap (3 on stop paths or `--security`).
+
+## Holds and stop paths
+
+A hold stops only the affected action when authority, provider availability, cross-lab independence, or verification evidence is missing.
+
+- `axstack pr facts` deterministically checks stop paths (built-in migrations, auth, secrets, billing/payment/wallet/swap/bridge, prod config, plus repo `.axstack/stops.json` across both old and new rename paths), Merge Queue safety, `--merge` method, commit hygiene, PR body length, reviewer limits, and cross-lab review markers.
+- Helpers report `pass`, `fail`, `unknown`, or `n/a` and exit `2` on holds; they never merge, dispatch, or grant aggregate authority.
 
 ## T3 runtime boundary
 
-Delegation uses the `t3-code` MCP. Use async `delegate_task` for every delegated role, including authors with
-`isolation:"worktree"` in their own SHA-pinned worktrees.
-Every other top-level launch, including an author fallback, requires an explicit user request.
-Top-level drivers use `t3_thread_launch` only after an explicit user request.
-Preserve existing accepted authorization within its exact scope.
-Use `t3_thread_launch` as a rare author fallback only when worktree isolation
-is unavailable and after an explicit user request, and record each use in the
-run record. Configuration read-back,
-run receipts and revision-bound completion are separate from capability
-discovery. Read the [runtime contract](../skills/axstack/references/t3-runtime.md)
-immediately before dispatch, receipt consumption or recovery.
+Read [t3-runtime.md](../skills/axstack/references/t3-runtime.md) before dispatch, receipt reads, or recovery. Save `orchestrator_capabilities` once per thread before the first `delegate_task`.
 
-## Coordinator tiers
-
-An optional three-tier shape runs parallel streams; single-driver runs stay unchanged.
-The Tier-0 Coordinator binds `antigravity` with `gemini-4-neon` at `high`, or
-`claudeAgent` with `claude-opus-5-5` at `high`.
-The Coordinator never runs `claude-opus-5-5` on `antigravity`.
-It coordinates and triages only: it runs no authors, reviewers or watches.
-Only on an explicit user grant, a Coordinator uses `t3_thread_launch` for one
-Stream Driver per stream or its rotation successor, on its host or a linked worker;
-it never launches one spontaneously. A standing backlog grant names one backlog
-and covers one fresh Stream Driver per spec in it. Each Stream Driver keeps one
-immutable spec. The Coordinator orchestrates Driver rotation, and rotates itself
-only on an explicit user request; see
-[Stream rotation](../skills/axstack/references/coordinator-runtime.md#stream-rotation).
-Tier-1 Stream Drivers bind `claudeAgent` with `claude-opus-5-5` at high or medium.
-Each owns its stream's PR, branch, worktree, watch and run record.
-Tier-2 workers, reviewers and advisers start through `delegate_task`.
-Tier-2 workers never launch a Driver.
-
-The Coordinator and its Stream Drivers, plus verified sibling Drivers where the
-protocol allows, exchange queued `AXSTACK-MSG v1` messages that carry data only;
-a message never grants authority, launches work or mutates state.
-Tier-2 workers never send `AXSTACK-MSG v1`; they report back through native task handback.
-
-The Coordinator acquires the stream's scope claim with `scope-claim` before
-launching its Stream Driver, and binds it before sending proceed.
-The Stream Driver checks the bound claim and expands it before any write, child or PR.
-Each author then runs the two-turn author fence: first, the author proves its
-checkout in a read-only turn without writes.
-The Driver enrolls that checkout, then authorizes and binds the write turn.
-Finally, the author checks its own run and scope before editing.
-While a stream is unsettled, the Coordinator keeps one 60-minute backstop
-schedule that checks only for orphaned Drivers; queued handbacks remain the
-primary wake, and an orphan becomes a user hold without relaunch.
-
-## Provider bindings
-
-Claude binds to T3 instance `claudeAgent`, apart from the four Wave 2 Antigravity
-Claude seats below; Codex binds to `codex`.
-Neon binds to `antigravity` with the plain `gemini-4-neon` model and an explicit
-`thought_level` of `medium` or `high`; no other Google model is eligible.
-Cross-provider independence compares model families: a Claude model is the
-Claude family on `claudeAgent` or `antigravity`.
-A usage-limited instance holds the work without failover, except under the
-gated Wave 2 quota rule below.
-In released Wave 1 (v0.92.0), every Claude seat stays on `claudeAgent` and the production
-quota-signature list is empty, so every quota failure holds without failover.
-Wave 2 (v0.93.0) ships in this source, and its rollout applies only after live checks pass and iobox completes
-Antigravity sign-in: the three mixed Research roles and the explainer then move to
-Antigravity Claude, with one-hop failover to `claudeAgent` on recognized quota exhaustion only.
-Wave 2 keeps the production quota-signature list (`QUOTA_SIGNATURES` in `dispatch-plan.js`)
-empty, so automated failover stays dormant and every quota failure holds until a follow-up
-code change adds a signature verified from a real quota readback ([#786](https://github.com/axatbhardwaj/axstack/issues/786)).
-Auth, timeout and refusal failures still hold.
-See [Provider bindings](../skills/axstack/references/t3-runtime.md#preflight-and-binding).
+- Check child questions via `t3_pending_request_list(childThreadId)`; never answer trust or permission prompts for a worker.
+- Antigravity's `"background tasks stopped"` server-restart notice does not kill server-side T3 `delegate_task` children; verify child state via T3 reads before retrying.
+- Use real-disk scratch worktrees (`~/.cache/axstack-worktrees/`) rather than `/tmp` tmpfs for heavy builds.
