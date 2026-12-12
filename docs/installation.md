@@ -63,7 +63,11 @@ Removes only unchanged manifest-owned files (use `--force` to also remove edited
 | `axstack dispatch` | `axstack-dispatch` | Capabilities-checked dispatch targets for the 7 roles or `--council [--judge]`. |
 | `axstack pr` | `axstack-pr` | Read-only PR gate facts (`axstack pr facts`): stop paths, commit hygiene, Merge Queue safety, reviews, scope lock. |
 | `axstack load` | `axnet-load` | Parallel fleet host CPU/load, disk IOPS (spike-dampened), IO PSI, and RAM sampler. |
-| `axstack workflow` | — | Native T3 workflow `conformance`, `opt-in`, `remove`, `observe`, and `health`. |
+| `axstack workflow` | — | Native T3 workflow `conformance` (alias `refresh-conformance`), `opt-in`, `remove`, `observe`, and `health`. |
+
+The npm package exposes `axstack`, `axstack-quota` and `axnet-load`. Use the subcommands for dispatch and PR checks.
+
+For all four aliases, run `bun run build:aot` from a source checkout or extracted tarball outside `node_modules`. The build entry `bin/axstack-aot.js` uses a Bun macro to remember the source directory. Keep `dist/axstack` with its parent package assets and point each alias at that executable. Plain JavaScript symlinks lose the alias name when Bun resolves the script path.
 
 ## Packaged scripts and timers
 
