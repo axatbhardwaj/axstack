@@ -1,5 +1,7 @@
 # Review manager prompt
 
+This is the fresh finite T3 review-manager pass. Reuse this thread for the pass.
+
 First command of every pass, quiet check included: use an owned 0700 TMPDIR under the system temp dir (never under $HOME or a shared root); give each PR job its own TMPDIR. The login shell is fish; write shell commands in bash syntax and run them with bash.
 
 At start of every pass before quiet exit, follow [Sandbox reap](../sandbox/reap.md).
