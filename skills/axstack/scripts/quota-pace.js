@@ -2,6 +2,7 @@
 export const LABS = ['claude', 'openai', 'google'];
 export const DRIVERS = { claude: 'claudeAgent', openai: 'codex', google: 'antigravity' };
 export const LAB_OF = { claudeAgent: 'claude', codex: 'openai', antigravity: 'google' };
+export const isGoogleId = (id) => typeof id === 'string' && /^(gemini-|neon)/i.test(id);
 // Weights only break near-ties and forecast status; they never enter headroom.
 export const WEIGHTS = { claude: 0.58, openai: 0.21, google: 0.21 };
 
@@ -9,7 +10,7 @@ export const WEIGHTS = { claude: 0.58, openai: 0.21, google: 0.21 };
 export const WEEKLY_ONLY = { claudeAgent: 'verified Claude weekly-only response', codex: 'verified Codex weekly-only response' };
 const KINDS = ['session', 'weekly', 'monthly'];
 const IDS = ['five_hour', 'seven_day', 'seven_day_fable', 'seven_day_opus', 'seven_day_other', 'primary', 'secondary',
-  'gemini_weekly', ...KINDS, 'other'];
+  'gemini_weekly', 'gemini_5h', ...KINDS, 'other'];
 
 const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
 const percent = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 100;

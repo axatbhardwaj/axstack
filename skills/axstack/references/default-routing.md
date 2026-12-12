@@ -22,14 +22,19 @@ refused, requests time out after 15 seconds, and at most 32 accounts are queried
 Readings pass through a private cache (`$XDG_CACHE_HOME` or `~/.cache`, then
 `axstack/quota.json`; 0600 file, new directories 0700, symlinks refused anywhere on
 the path, atomic). Updates run under a sibling `.lock` directory and re-read holds
-from disk. It stores only tokenized window metrics keyed by a SHA-256 of the account
-identity, never emails, keys, tokens or upstream labels and errors. A cache file
-naming `--settings` or `--usage-file` is refused. A reading under 90 seconds old is
+from disk. Account metrics use fixed window labels and SHA-256 account keys.
+The cache excludes emails, credentials and upstream errors. A cache file naming
+`--settings`, `--threads` or `--usage-file` is refused. A reading under 90 seconds old is
 reused (`--no-cache` skips that); a failed seat or a down hub falls back to its last
 reading for six hours, marked stale. A successful hub inventory prunes seats it no
-longer lists. Google telemetry comes only from `--usage-file` Antigravity snapshots in
-this release: native Google weekly buckets pace it, while `3p-*` buckets describe
-other labs and are ignored. Otherwise Google is unknown.
+longer lists.
+
+For Google the enabled Antigravity instance runs `agy usage --json` with its
+T3 usage home and a ten-second timeout. Only agy handles login credentials.
+Google pacing uses native weekly and optional five-hour buckets.
+The `3p-*` buckets describe other labs. A failed probe uses the last good reading
+for up to six hours. Without one Google is unknown. Supplying `--usage-file`
+bypasses both live probes.
 
 Catalogs come from existing T3 `caches/<instanceId>.json` beside `userdata` for the
 enabled `antigravity`, `codex` and `claudeAgent` instances. A target needs its model
@@ -64,6 +69,42 @@ or Opus high on a closed gate or catalog gap, plus Neon and Astra high, and need
 two labs. Every pick carries `target` for `delegate_task` and `modelSelection` for
 `t3_thread_launch`. `axstack-quota hold --lab LAB
 --until ISO` marks a lab exhausted until then; `clear-hold` removes it.
+
+## Idle threads
+
+`axstack-quota rebalance --threads threads.json --json` returns an advisory
+plan. Supply a JSON array of fresh `t3_thread_read` summaries from one environment,
+because list rows can omit pending requests. The caller adds `role` from known
+run ownership (`axstack-owner` or `axstack-driver`), because ordinary chats can
+also have a `Driver:` title. A read supplies neither role nor environment.
+The caller can add `environmentId` for pass-through. A switch includes
+`threadId` and `to.modelSelection` for `t3_thread_configure`.
+
+Only top-level threads with unique IDs qualify. Delegated child drivers,
+waiting parents, worker titles and `Needs you:` notices stay put. Missing
+lifecycle fields also skip the thread. Eligible reads have all of these values:
+
+- `status` is `idle` or `completed`. Both `pendingRequestCount` and the length
+  of the `pendingBackgroundTasks` array are zero.
+- `activeRunId`, `parentThreadId` and `relationshipToParent` are null.
+- `pinned`, `settled`, `archived`, `snoozed` and `blockedOnThreadWait` are false.
+  A supplied `pinnedModel` must also be false.
+- `providerInstanceId` and `model` match native Neon, Astra or Opus.
+  Sol and third-party Antigravity models stay put.
+
+A normal move requires measured headroom on both sides, a 20-point lead
+and three hours since the recorded plan. Exhausted, throttled and reserve
+pools can move immediately to a healthy lab. Read-only planning checks holds
+again after probing. Status, rebalance and default JSON report `sources.hub`
+and `sources.agy` independently. A live probe paired with a cached reading
+has `source: "mixed"`. Probe errors and cache warnings appear when present.
+
+The command never changes threads. Only `--record` writes the quota cache.
+It records planned switch times by thread ID and prunes history older than
+seven days. A record gives no proof of a switch. Use `--now` only with
+`--usage-file` and specify a separate fixture `--cache-file` when recording
+snapshots, because a fixture clock can expire real holds and cooldowns.
+Missing required flags exit 1 before probing or writing.
 
 ## Run or enable
 

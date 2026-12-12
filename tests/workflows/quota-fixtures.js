@@ -38,7 +38,7 @@ export const agy = ({ neonWeekly = null, threeP = true } = {}) => ({ id: 'agy', 
   groups: [
     ...(neonWeekly === null ? [] : [{ name: 'Gemini Models', buckets: [
       { id: 'gemini-weekly', window: 'weekly', remaining_fraction: neonWeekly, reset_time: hours(84) },
-      { id: 'gemini-5h', window: '5h', remaining_fraction: 0.01, reset_time: hours(2) }] }]),
+      { id: 'gemini-5h', window: '5h', remaining_fraction: 0.8, reset_time: hours(2) }] }]),
     ...(threeP ? [{ name: 'Claude and GPT models', buckets: [
       { id: '3p-weekly', window: 'weekly', remaining_fraction: 0, reset_time: '1970-01-01T00:00:00Z' },
       { id: '3p-5h', window: '5h', remaining_fraction: 0, reset_time: '1970-01-01T00:00:00Z' }] }] : []),

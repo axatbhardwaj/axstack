@@ -20,8 +20,8 @@
         "text": "| Antigravity IDE / `agy` CLI | `~/.gemini/config/skills` | documented upstream |"
       },
       {
-        "path": "skills/axstack/scripts/quota-sources.js",
-        "text": "/^(gemini-|neon)/"
+        "path": "skills/axstack/scripts/quota-pace.js",
+        "text": "/^(gemini-|neon)/i"
       }
     ]
   },

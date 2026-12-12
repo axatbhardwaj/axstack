@@ -9,9 +9,20 @@ const MODELS = {
   fable: ['claude', 'claudeAgent', 'claude-fable-5-2', 'effort'],
   haiku: ['claude', 'claudeAgent', 'claude-haiku-5-5', 'effort'],
 };
-const BLOCKED = new Set(['exhausted', 'throttled', 'reserve']);
+export const BLOCKED = new Set(['exhausted', 'throttled', 'reserve']);
 const HEALTHY = new Set(['ok', 'unknown']);
 const KEY_OF = { claude: 'opus', google: 'neon', openai: 'astra' };
+
+export function measuredPool(pool) {
+  return ['ok', 'behind'].includes(pool?.state) && Number.isFinite(pool.headroom);
+}
+
+// Match both fields: Antigravity can also serve third-party models.
+export function rebalanceLab(driver, model) {
+  return Object.values(KEY_OF).map((key) => MODELS[key])
+    .find(([, provider, slug]) => provider === driver && slug === model)?.[0];
+}
+
 export const ROLES = ['axstack-owner', 'axstack-driver', 'axstack-author', 'axstack-reviewer', 'axstack-scout',
   'axstack-verifier', 'axstack-sweeper', 'axstack-council'];
 
@@ -51,6 +62,11 @@ function candidate(ctx, key, value) {
   const reason = instance.reason ?? catalogReason(ctx.catalogs, instance.id, driver, model, option, value);
   if (reason) { ctx.excluded.push({ lab, model, reason }); return null; }
   const pool = { state: 'unknown', headroom: 0, remaining: null, ...ctx.pools?.[lab], lab };
+  // An unknown primary is not evidence for Opus overflow. Exclude it like a catalog gap.
+  if (ctx.rebalance && !BLOCKED.has(pool.state) && !measuredPool(ctx.pools?.[lab])) {
+    ctx.excluded.push({ lab, model, reason: 'pool unknown' });
+    return null;
+  }
   const target = assertAllowed({ providerInstanceId: instance.id, model, options: { [option]: value } });
   // delegate_task takes target; t3_thread_launch takes modelSelection.
   return { lab, model, pool, target,
@@ -63,11 +79,16 @@ function usable(ctx, cands, blocked = BLOCKED) {
     return c && !blocked.has(c.pool.state);
   });
 }
-const best = (cands, prefer = null) => cands.find((c) => c.pool === rank(cands.map((x) => x.pool), prefer)[0]) ?? null;
+function best(ctx, cands, prefer = null) {
+  // Emergency moves require a healthy destination before the normal tie-break applies.
+  const eligible = ctx.rebalance === 'emergency' ? cands.filter((c) => c.pool.state === 'ok') : cands;
+  const leader = rank(eligible.map((c) => c.pool), prefer)[0];
+  return eligible.find((c) => c.pool === leader) ?? null;
+}
 // First healthy in priority order; otherwise the best-paced behind candidate.
 function firstHealthy(ctx, cands) {
   const open = usable(ctx, cands);
-  return open.find((c) => HEALTHY.has(c.pool.state)) ?? best(open);
+  return open.find((c) => HEALTHY.has(c.pool.state)) ?? best(ctx, open);
 }
 
 function owner(ctx, current) {
@@ -83,7 +104,7 @@ function owner(ctx, current) {
   // Every eligible incumbent (ok, unknown or behind) stays until a 10-point lead, so that the default never flaps.
   const kept = live.find((c) => c.model === current);
   if (kept && !live.some((c) => c.pool.headroom >= kept.pool.headroom + 10)) return kept;
-  return best(live);
+  return best(ctx, live);
 }
 
 function choose(role, ctx, o) {
@@ -93,13 +114,13 @@ function choose(role, ctx, o) {
     case 'axstack-driver':
     case 'axstack-author':
       // A --lab pin never substitutes; otherwise headroom paces, with Astra first inside the 3-point band.
-      return best(usable(ctx, high(o.lab ? [KEY_OF[o.lab]] : ['astra', 'opus', 'neon'])), 'openai');
+      return best(ctx, usable(ctx, high(o.lab ? [KEY_OF[o.lab]] : ['astra', 'opus', 'neon'])), 'openai');
     case 'axstack-reviewer': {
       const banned = new Set([...(o.authorLabs ?? []), ...(o.exclude ?? [])]);
       for (const k of ['neon', 'astra', 'opus']) {
         if (banned.has(MODELS[k][0])) ctx.excluded.push({ lab: MODELS[k][0], model: MODELS[k][2], reason: 'author or excluded lab' });
       }
-      return best(usable(ctx, high(['neon', 'astra', 'opus'].filter((k) => !banned.has(MODELS[k][0])))));
+      return best(ctx, usable(ctx, high(['neon', 'astra', 'opus'].filter((k) => !banned.has(MODELS[k][0])))));
     }
     case 'axstack-scout': return firstHealthy(ctx, [candidate(ctx, (o.tokens ?? 0) > 80000 ? 'opus' : 'haiku', 'medium')]);
     case 'axstack-verifier':
@@ -118,11 +139,11 @@ function council(ctx) {
   return usable(ctx, [claude, candidate(ctx, 'neon', 'high'), candidate(ctx, 'astra', 'high')]);
 }
 
-/** @param {{ role: string, pools?: any, settings?: any, catalogs?: any[] | null, current?: string, lab?: string,
+/** @param {{ role: string, rebalance?: 'normal' | 'emergency', pools?: any, settings?: any, catalogs?: any[] | null, current?: string, lab?: string,
  *   authorLabs?: string[], exclude?: string[], tokens?: number, mode?: string }} o */
 export function pick(o) {
   if (!ROLES.includes(o.role)) throw Error(`unknown role ${o.role}`);
-  const ctx = { pools: o.pools ?? {}, settings: o.settings, catalogs: o.catalogs ?? null, excluded: [] };
+  const ctx = { rebalance: o.rebalance, pools: o.pools ?? {}, settings: o.settings, catalogs: o.catalogs ?? null, excluded: [] };
   const degraded = Object.values(ctx.pools).filter((p) => p?.degraded || p?.partial || p?.stale).map((p) => p.lab);
   const base = { role: o.role, pools: ctx.pools, excluded: ctx.excluded, degraded };
   if (o.role === 'axstack-council') {

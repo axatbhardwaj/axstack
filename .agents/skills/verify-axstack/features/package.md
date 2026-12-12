@@ -21,6 +21,10 @@ find "$REPO" -maxdepth 1 -name '*.tgz' -printf '%f\n' | sort \
 find "$REPO" -maxdepth 1 -name '*.tgz' -printf '%f\n' | sort \
   > "$EVIDENCE/archives-after.txt"
 cmp "$EVIDENCE/archives-before.txt" "$EVIDENCE/archives-after.txt"
+declare -A PACKED=()
+while read -r KIND SIZE FILE || [[ -n "$FILE" ]]; do
+  if [[ "$KIND" == packed && -n "$FILE" ]]; then PACKED["$FILE"]=1; fi
+done < "$EVIDENCE/pack.log"
 for MEMBER in skills/axstack-align/SKILL.md \
   skills/axstack-audit/SKILL.md \
   skills/axstack-audit/references/record.md \
@@ -63,6 +67,7 @@ for MEMBER in skills/axstack-align/SKILL.md \
   skills/axstack/scripts/hub-usage.js \
   skills/axstack/scripts/quota.js skills/axstack/scripts/quota-pace.js \
   skills/axstack/scripts/quota-pick.js skills/axstack/scripts/quota-cache.js \
+  skills/axstack/scripts/agy-usage.js skills/axstack/scripts/quota-rebalance.js \
   skills/axstack/scripts/quota-sources.js bin/axstack-quota.js \
   skills/axstack/scripts/default-settings.js \
   skills/axstack/scripts/hub-secret.js \
@@ -82,7 +87,7 @@ for MEMBER in skills/axstack-align/SKILL.md \
   skills/axstack-teach/LICENSE.md \
   skills/axstack-teach/PROVENANCE.md \
   skills/axstack-watch/references/repair-publication.md; do
-  grep -Fq " $MEMBER" "$EVIDENCE/pack.log"
+  [[ -n "${PACKED[$MEMBER]:-}" ]] || { echo "Missing package member: $MEMBER" >&2; exit 1; }
 done
 if grep -Eq '\.agents/|\.claude/|verify-axstack/|tests/workflows/fixtures/mermaid/' "$EVIDENCE/pack.log"; then
   echo 'repository verification files unexpectedly packaged' >&2
