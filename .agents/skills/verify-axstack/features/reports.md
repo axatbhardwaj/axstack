@@ -1,6 +1,6 @@
 # PR gates, shape, and retained receipts
 
-Entry points: `skills/axstack/scripts/{pr-gate,pr-shape,pr-digest,schedule-drift,wait-record,fs-lock,evidence-inspector,command-capture,capture-identity}.js`. Prerequisites: Launch's offline shell and temporary-home install; run repository-inspecting helpers from trusted cwd `/` with `bun --no-env-file`.
+Entry points: `skills/axstack/scripts/{pr-gate,pr-shape,pr-digest,schedule-drift,wait-record,evidence-inspector,command-capture,capture-identity}.js`. Prerequisites: Launch's offline shell and temporary-home install; run repository-inspecting helpers from trusted cwd `/` with `bun --no-env-file`.
 
 ## PR gate facts and PR shape
 
@@ -35,9 +35,9 @@ if (sh.totals.additions !== 1 || sh["sandbox-path"].status !== "pass") throw Err
 if (sb["sandbox-path"].status !== "fail") throw Error("pr-shape sandbox hold missing");'
 ```
 
-## Retained dependency helpers (`evidence-inspector`, `command-capture`, `fs-lock`)
+## Retained dependency helpers (`evidence-inspector`, `command-capture`)
 
-Retained where active workflows require them: `evidence-inspector.js` for peer-sandbox receipt verification, `command-capture.js` for `sandbox/launcher-capture.js` and `mermaid-export.js`, and `fs-lock.js` for `wait-record.js`.
+Retained where active workflows require them: `evidence-inspector.js` for peer-sandbox receipt verification, `command-capture.js` for `sandbox/launcher-capture.js` and `mermaid-export.js`.
 
 ```bash
 doctor > "$EVIDENCE/inspector-doctor.log" 2>&1
@@ -77,4 +77,4 @@ printf '%s\n' "$STATUS" > "$EVIDENCE/reports-tests-exit.txt"
 test "$STATUS" -eq 0
 ```
 
-Proof: `axstack pr facts` passes clean single-file Conventional Commits and holds (`exit 2`) on `.axstack/stops.json` protected paths; `pr-shape` measures additions and `sandbox-path`; `evidence-inspector` measures open limitations read-only without mutating input; `wait-record` (`fs-lock`) and `capture` (`command-capture`) pass offline fixtures.
+Proof: `axstack pr facts` passes clean single-file Conventional Commits and holds (`exit 2`) on `.axstack/stops.json` protected paths; `pr-shape` measures additions and `sandbox-path`; `evidence-inspector` measures open limitations read-only without mutating input; `wait-record` and `capture` (`command-capture`) pass offline fixtures.
