@@ -2,8 +2,9 @@
 // axstack — installation/setup CLI. Installs owned skill bundles and selected
 // role data, configures Claude settings, and checks host capabilities.
 // Installation activates no workflows. T3 owns runtime and model calls.
-import { readFileSync } from 'node:fs';
-import { join, resolve } from '../src/posixpath.js';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from '../src/posixpath.js';
+import { buildPackageRoot } from '../src/build-root.js' with { type: 'macro' };
 import {
   checkInstructionBinding,
   installBundle,
@@ -15,12 +16,54 @@ import {
 import { BUN_FLOOR, checkCapabilities, meetsFloor, runRealCheck } from '../src/capabilities.js';
 import { findLegacyRoutingLines } from '../src/instructions.js';
 import { harnessLocations } from '../src/locations.js';
+import { resolveMulticall, runMulticall } from '../src/multicall.js';
+import { checkPathShims } from '../src/path-shim.js';
 import { workflowCli } from '../src/workflow-cli.js';
 
 // import.meta.dir is already a filesystem path (no URL conversion, so
 // spaces/percent/hash characters survive verbatim).
 const HERE = import.meta.dir;
 const PACKAGE_ROOT = resolve(HERE, '..');
+const COMPILED = HERE.startsWith('/$bunfs');
+const BUILD_PACKAGE_ROOT = buildPackageRoot();
+
+function isDirectory(p) {
+  try {
+    return statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function hasPackageAssets(dir, requirePresets) {
+  return typeof dir === 'string' && dir.startsWith('/') && !dir.startsWith('/$bunfs')
+    && isDirectory(join(dir, 'skills'))
+    && (!requirePresets || isDirectory(join(dir, 'profiles', 'presets')));
+}
+
+function resolveDefaultPackageRoot({ requirePresets = true } = {}) {
+  if (!COMPILED) return PACKAGE_ROOT;
+  const candidates = [];
+  const addFromBinary = (binPath) => {
+    if (!binPath?.startsWith('/')) return;
+    const binDir = dirname(binPath);
+    candidates.push(binDir, dirname(binDir));
+  };
+  try {
+    addFromBinary(realpathSync(process.execPath));
+  } catch {
+    // ignore unresolvable execPath
+  }
+  addFromBinary(process.execPath);
+  candidates.push(BUILD_PACKAGE_ROOT);
+  const seen = new Set();
+  for (const dir of candidates) {
+    if (!dir || seen.has(dir)) continue;
+    seen.add(dir);
+    if (hasPackageAssets(dir, requirePresets)) return dir;
+  }
+  return null;
+}
 
 function homeDir() {
   // Tilde expansion needs a known absolute home; with HOME missing, empty,
@@ -32,11 +75,16 @@ function homeDir() {
   return home;
 }
 
-function packageVersion() {
+async function packageVersion() {
   try {
     return JSON.parse(readFileSync(join(PACKAGE_ROOT, 'package.json'), 'utf8')).version;
   } catch {
-    return 'unknown';
+    try {
+      const mod = await import('../package.json', { with: { type: 'json' } });
+      return mod.default?.version ?? 'unknown';
+    } catch {
+      return 'unknown';
+    }
   }
 }
 
@@ -47,6 +95,7 @@ Usage:
   axstack check [--bundle <dir>] [--instructions <file>] [--skills-dir <dir>|--harness <name>]
   axstack uninstall --skills-dir <dir> [--instructions <file>] [--claude-settings <file>|--no-claude-settings] [--harness <name>] [--force] [--yes]
   axstack workflow --help
+  axstack quota --help | pr --help | dispatch --help | load --help
   axstack --help | --version
 
 Commands:
@@ -264,10 +313,16 @@ function checkRuntimeFloor() {
 
 async function main() {
   if (!checkRuntimeFloor()) return;
+  const multicall = resolveMulticall();
+  if (multicall) {
+    const code = await runMulticall(multicall);
+    if (typeof code === 'number') process.exitCode = code;
+    return;
+  }
   let parsed;
   try {
     if (Bun.argv[2] === 'workflow') {
-      await workflowCli(Bun.argv.slice(3), PACKAGE_ROOT);
+      await workflowCli(Bun.argv.slice(3), resolveDefaultPackageRoot({ requirePresets: false }));
       return;
     }
     parsed = parseArgs(Bun.argv.slice(2));
@@ -284,7 +339,7 @@ async function main() {
     return;
   }
   if (command === 'version') {
-    console.log(`axstack ${packageVersion()}`);
+    console.log(`axstack ${await packageVersion()}`);
     return;
   }
 
@@ -302,6 +357,10 @@ async function main() {
       const legacyCodexManifest = legacyCodexDir
         ? await readLegacySkillsManifest(legacyCodexDir)
         : null;
+      const bundleDir = flags.bundle ? resolve(flags.bundle) : resolveDefaultPackageRoot();
+      if (!bundleDir) {
+        throw new Error('cannot locate default Axstack bundle from compiled binary; pass --bundle <dir>');
+      }
       /**
        * @type {Awaited<ReturnType<typeof installBundle>> & {
        *   legacyCodex?: {removed: string[], preserved: string[], missing: string[], skipped?: boolean,
@@ -310,7 +369,7 @@ async function main() {
        * }}
        */
       const summary = await installBundle({
-        bundleDir: flags.bundle ? resolve(flags.bundle) : PACKAGE_ROOT,
+        bundleDir,
         skillsDir,
         preset: flags.preset,
         instructionsPath,
@@ -412,6 +471,16 @@ async function main() {
     }
     if (command === 'check') {
       const report = await checkCapabilities(runRealCheck);
+      const pathShim = checkPathShims({ runningVersion: await packageVersion() });
+      if (pathShim.entries.length > 0) {
+        report.checks.push({
+          name: 'axstack-path',
+          label: 'axstack PATH shims',
+          ok: pathShim.ok,
+          detail: pathShim.detail,
+        });
+      }
+      if (!pathShim.ok && pathShim.gap) report.gaps.push(pathShim.gap);
       if (flags.bundle) {
         const bundle = await validateBundle(resolve(flags.bundle));
         const presetNames = Object.keys(bundle.presets);

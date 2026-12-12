@@ -178,6 +178,7 @@ test('run-record helpers stay in packaged skills; evidence archival has no runti
     `${root}/skills/axstack/scripts/mermaid-figure.js`,
     `${root}/skills/axstack/scripts/sync-default.js`,
     `${root}/skills/axstack/scripts/dispatch-plan.js`,
+    `${root}/skills/axstack/scripts/dispatch.js`,
     `${root}/skills/axstack/scripts/evidence-inspector.js`,
     `${root}/skills/axstack/scripts/fleet-config.js`,
     `${root}/skills/axstack/scripts/fleet-destination.js`,

@@ -133,6 +133,7 @@ test('package recipe requires every entry point and both current publication ref
     'skills/axstack/references/ui-verification.md',
     'skills/axstack-brainstorm/SKILL.md',
     'skills/axstack-brainstorm/references/arena.md', 'bin/axstack.js', 'skills/axstack/scripts/dispatch-plan.js',
+    'skills/axstack/scripts/dispatch.js',
     'skills/axstack/scripts/hooks-check.js',
     'skills/axstack/scripts/mermaid-check.js', 'skills/axstack/scripts/mermaid-export.js',
     'skills/axstack/scripts/mermaid-figure.js', 'skills/axstack-explain/assets/diagram-viewer.css',
