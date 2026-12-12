@@ -2,7 +2,7 @@
 
 Linux is the only supported host OS. Axstack's Bun CLI installs owned skills and role data, checks host capabilities and PATH shims, and provides multicall subcommands for quota pacing, dispatch, PR gates, fleet load, and native T3 workflows.
 
-Requirements: **Bun >=1.3.14**, **Git**, **GitHub CLI (`gh`)**, and **T3 Code stable >=0.1.0** (`>=0.1.12` for native workflows). Axstack has no runtime package dependencies and uses only the Bun-backed `node:fs` and `node:fs/promises` built-ins. The vendored anatomy kit runs with Bun; `fs-lock.js` (used by `wait-record.js`) requires Linux/glibc via `bun:ffi`.
+Requirements: **Bun >=1.3.14**, **Git**, **GitHub CLI (`gh`)**, and **T3 Code stable >=0.1.0** (`>=0.1.12` for native workflows). Axstack has no runtime package dependencies. The vendored anatomy kit runs with Bun.
 
 For host services, timers, and release rollouts, see [Host operations](host-operations.md).
 
@@ -72,7 +72,7 @@ Installed under `<skills-dir>/axstack/scripts/`:
 - **Quota & routing:** `quota.js`, `quota-pace.js`, `quota-pick.js`, `quota-cache.js`, `quota-rebalance.js`, `quota-sources.js`, `agy-usage.js`, `hub-usage.js`, `hub-secret.js`, `default-settings.js`, `sync-default.js`, `dispatch.js`, `model-binding.js`.
 - **Git & PR gates:** `pr-gate.js`, `pr-shape.js`, `pr-digest.js`, `git-argv.js`, `test-repository.js`.
 - **Visuals:** `mermaid-check.js`, `mermaid-export.js`, `mermaid-figure.js`, `image-evidence.js`.
-- **Runtime, sandbox & timer dependencies:** `single-server.js`, `wait-record.js` (uses `fs-lock.js`), `schedule-drift.js`, `pr-triage-binding.js`, `t3-workflow-read.js`, `capture-identity.js`, `command-capture.js` (used by `sandbox/launcher-capture.js` and `mermaid-export.js`), `evidence-inspector.js` (peer-sandbox receipts).
+- **Runtime, sandbox & timer dependencies:** `single-server.js`, `wait-record.js`, `schedule-drift.js`, `pr-triage-binding.js`, `t3-workflow-read.js`, `capture-identity.js`, `command-capture.js` (used by `sandbox/launcher-capture.js` and `mermaid-export.js`), `evidence-inspector.js` (peer-sandbox receipts).
 
 Opt-in systemd user unit templates ship in `<skills-dir>/axstack/systemd/` (`axstack-default-sync.{service,timer}` and `axstack-single-server.{service,timer}`). Installation copies them as inert assets and never enables either timer.
 
