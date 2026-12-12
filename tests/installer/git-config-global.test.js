@@ -40,8 +40,8 @@ test('scan recognizes unsafe assignment forms and ignores comments, prose and pr
 
 test('quote-bearing regexes in real source cannot hide later unsafe assignments', () => {
   const placements = [
-    ['skills/axstack/scripts/readiness.js', ['  return JSON.parse(stripped.replace(', 'function pemStatus(text) {']],
-    ['tests/workflows/approval-carryover.test.js', ['  checkRule(watch,', "test('carryover requires"]],
+    ['src/instructions.js', ['export const LEGACY_ROUTING_PATTERN =', 'export function findLegacyRoutingLines']],
+    ['skills/axstack/scripts/quota.js', ['export function parseArgs', 'export function decideDefault']],
   ];
   for (const [path, anchors] of placements) {
     const source = readFileSync(`${root}/${path}`, 'utf8');
@@ -53,6 +53,8 @@ test('quote-bearing regexes in real source cannot hide later unsafe assignments'
       expect(unsafeAssignments(injected), `${path}: before ${anchor}`).toHaveLength(1);
     }
   }
+  const regexFixture = `const re = /"[^"]*"|'[^']*'/g;\n${examples.unsafe[5]}\n`;
+  expect(unsafeAssignments(regexFixture)).toHaveLength(1);
 });
 
 test('scan covers code, config and recipes while excluding docs and only its isolated negative fixture', () => {
