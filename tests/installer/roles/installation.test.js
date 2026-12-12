@@ -45,7 +45,7 @@ test('installed mixed preset exposes exactly the 7 quota roles plus axstack-coun
   expect(assessInstalledRoleSnapshot(bytes, 'mixed', bundled)).toEqual({ ready: true, gaps: [] });
 });
 
-test('pristine legacy v1 44-role installation upgrades cleanly to v2 mixed and reports role diff', async () => {
+test('pristine legacy v1 role snapshot upgrades cleanly to v2 mixed and reports role diff', async () => {
   const rootDir = makeTempRoot('axstack-v1-to-v2-upgrade-');
   const skillsDir = join(rootDir, 'installed');
   mkdirSync(join(skillsDir, 'axstack'), { recursive: true });
@@ -68,7 +68,9 @@ test('pristine legacy v1 44-role installation upgrades cleanly to v2 mixed and r
     instructions: { path: null, hash: null },
   });
 
-  const args = ['install', '--bundle', root, '--preset', 'mixed', '--skills-dir', skillsDir, '--no-claude-settings', '--yes'];
+  const profiles = JSON.parse(readFileSync(`${root}/profiles/presets/mixed.json`, 'utf8')).roles;
+  const bundle = writeFixtureBundle(rootDir, { profiles });
+  const args = ['install', '--bundle', bundle, '--preset', 'mixed', '--skills-dir', skillsDir, '--no-claude-settings', '--yes'];
   const upgraded = runCli(cli, args, { env: { HOME: rootDir } });
   expect(upgraded.out).toContain('updated: axstack/roles.json');
   expect(upgraded.out).toContain('added role IDs: axstack-driver, axstack-reviewer, axstack-scout, axstack-verifier, axstack-sweeper, axstack-council');
@@ -100,7 +102,9 @@ test('user-edited v1 roles.json survives v2 upgrade and fails readiness with exa
     instructions: { path: null, hash: null },
   });
 
-  const args = ['install', '--bundle', root, '--preset', 'mixed', '--skills-dir', skillsDir, '--no-claude-settings', '--yes'];
+  const profiles = JSON.parse(readFileSync(`${root}/profiles/presets/mixed.json`, 'utf8')).roles;
+  const bundle = writeFixtureBundle(rootDir, { profiles });
+  const args = ['install', '--bundle', bundle, '--preset', 'mixed', '--skills-dir', skillsDir, '--no-claude-settings', '--yes'];
   const preserved = runCli(cli, args, { env: { HOME: rootDir }, expectFail: true });
   expect(preserved.out).toContain('preserved user edits');
   expect(preserved.out).toContain('preset mixed: NOT ready');
