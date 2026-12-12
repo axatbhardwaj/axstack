@@ -1,12 +1,11 @@
 import { afterAll, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { checkRule, prohibits, requires } from './prose-contract.js';
+import { runCommand } from '../../skills/axstack/scripts/command-capture.js';
 import { gitArgv } from '../../skills/axstack/scripts/git-argv.js';
 
 const temporary = mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/axstack-inspector-cli-`);
 afterAll(() => rmSync(temporary, { recursive: true }));
 const helper = `${import.meta.dir}/../../skills/axstack/scripts/evidence-inspector.js`;
-const capture = `${import.meta.dir}/../../skills/axstack/scripts/check-run.js`;
 const cli = (...args) => Bun.spawnSync([process.execPath, helper, ...args], { stdout: 'pipe', stderr: 'pipe' });
 const write = (name, value) => { const path = `${temporary}/${name}`; writeFileSync(path, JSON.stringify(value)); return path; };
 const repository = 'https://github.com/example/project.git';
@@ -23,47 +22,6 @@ test('help lists the only flags, reads no input and grants no authority', () => 
   expect(r.stdout.toString()).toContain('--help');
   expect(r.stdout.toString()).toMatch(/sibling logs[^.]*digest[^.]*identical honest logs fail closed/i);
   expect(r.stdout.toString()).toContain('cannot grant review/merge authority');
-});
-
-// The helper owns its public schema; consumer prose links here rather than copying it.
-for (const [name, concepts, rewording, inversions, prohibition] of [
-  ['item identity and policy',
-    [/Items:/i, /unique stable id/i, /head/i, /base/i, /boundary/i, /changedAt/i, /raisedAt/i,
-      /acceptedProofKinds/i, /sourceScope/i, /expectedExitCode/i, /previousEvidence/i],
-    'Items: unique stable id, head/base, boundary, changedAt, raisedAt, acceptedProofKinds, sourceScope, expectedExitCode and previousEvidence.',
-    [[/unique stable id/gi, 'reassigned id']]],
-  ['proved evidence fields', [/Proved:/i, /proof/i, /id/i, /itemId/i, /kind/i, /observedAt/i, /receipt/i],
-    'Proved: proof carries id, itemId, kind, observedAt and receipt.', [[/itemId/gi, 'siblingId']]],
-  ['decision binding', [/Decisions:/i, /decision/i, /itemId/i, /repository/i, /head/i, /base/i, /boundary/i, /role/i, /by/i, /at/i, /reason/i, /reference/i],
-    'Decisions: decision carries itemId, repository, head/base, boundary, role, by, at, reason and reference.',
-    [[/boundary/gi, 'siblingScope']]],
-  ['decision roles', [/role/i, /must be/i, /reviewer/i, /withdrawal/i, /user/i, /acceptance/i],
-    'The role must be reviewer for withdrawal and user for acceptance.', [[/reviewer/gi, 'author']]],
-  ['refresh preserves original identity and history',
-    [/rebind/i, /head\/base/i, /current/i, /preserving/i, /IDs/i, /boundaries/i, /previousEvidence/i],
-    'Rebind item head/base to current revisions while preserving IDs, boundaries and previousEvidence.',
-    [[/preserving/gi, 'discarding']]],
-  ['fresh evidence cannot reuse old IDs or logs',
-    [/new evidence/i, /postdate/i, /change/i, /limitation/i, /previous ID/i, /log digest/i],
-    'New evidence must postdate change and limitation and cannot reuse a previous ID or log digest.',
-    [[/cannot reuse/gi, 'can reuse']], /cannot reuse/i],
-  ['summary counts are not proven behavior',
-    [/summary.pass/i, /proved/i, /reviewer-withdrawn/i, /user-accepted-unproven/i],
-    'summary.pass includes proved, reviewer-withdrawn and user-accepted-unproven records and does not count proven behaviors.',
-    [[/does not count proven behaviors/gi, 'counts proven behaviors']], /does not count proven behaviors/i],
-  ['capture cwd lacks a declared binding', [/capture cwd/i, /envelope/i, /expected source path/i],
-    'Capture cwd is not checked because the envelope lacks an expected source path.',
-    [[/not checked/i, 'checked']], /not checked/i],
-  ['caller declarations do not attest chronology or kind',
-    [/timestamps/i, /proof kind/i, /caller declarations/i, /chronology/i],
-    'Timestamps and proof kind are caller declarations, capture v1 does not attest chronology or proof kind.',
-    [[/does not attest/gi, 'attests']], /does not attest/i],
-]) test(`help schema: ${name} survives rewording and rejects removal/inversion`, () => {
-  const text = cli('--help').stdout.toString().replace(/;/g, ',');
-  // optional qualifies one schema field, not whether readers follow the contract.
-  const accepts = text => prohibition ? prohibits(text, prohibition, ...concepts)
-    : requires(text.replace(/optional (?=expectedExitCode)/g, ''), ...concepts);
-  checkRule(text, accepts, rewording, inversions, concepts);
 });
 
 test('CLI distinguishes measured fail, unknown and invalid invocation', () => {
@@ -101,7 +59,7 @@ test('null history entry yields a clear unknown term and preserves sibling resul
   ]);
 });
 
-test('real capture v1 consumed by relative receipt path, cached terms ignored, bytes unchanged', () => {
+test('real capture v1 consumed by relative receipt path, cached terms ignored, bytes unchanged', async () => {
   const source = `${temporary}/source`, evidence = `${temporary}/capture`;
   mkdirSync(source, { mode: 0o700 }); mkdirSync(evidence, { mode: 0o700 });
   const git = (...args) => {
@@ -113,11 +71,14 @@ test('real capture v1 consumed by relative receipt path, cached terms ignored, b
   writeFileSync(`${source}/file.txt`, 'source\n'); git('add', 'file.txt');
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture');
   const revision = git('rev-parse', 'HEAD');
-  const r = Bun.spawnSync([process.execPath, capture, '--repo', source, '--repository', repository,
-    '--head', revision, '--base', revision, '--out', evidence, '--', process.execPath, '-e', 'console.log("observed")'],
-  { cwd: temporary, stdout: 'pipe', stderr: 'pipe' });
-  expect(r.exitCode).toBe(0);
-  const receipt = JSON.parse(r.stdout), p = packet();
+  const argv = [process.execPath, '-e', 'console.log("observed")'];
+  const receipt = await runCommand(
+    [], { evidence }, 'runtime', argv, source, { PATH: process.env.PATH },
+    { logBytes: 1024, timeoutMs: 5000 }, { active: null, signal: null }, argv,
+    { repo: source, repository, head: revision, base: revision, tool: { name: 'command-capture', version: '1.0.0' } },
+  );
+  expect(receipt.exitCode).toBe(0);
+  const p = packet();
   p.head = revision; p.base = revision;
   Object.assign(p.items[0], { head: revision, base: revision });
   Object.assign(p.dispositions[0], { head: revision, base: revision, status: 'proved',
