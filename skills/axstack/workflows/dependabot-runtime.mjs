@@ -74,54 +74,10 @@ const [origin, tokenPath, method, threadId] = Bun.argv.slice(1);
 console.log(JSON.stringify(await readWorkflowRpc(origin, tokenPath, method, threadId ? { threadId } : {})));
 `;
 
-async function runtimeRpc(binding, origin, method, threadId) {
+export async function runtimeRpc(binding, origin, method, threadId) {
   if (typeof origin !== 'string') return null;
   return json(await run(binding.bun, ['--no-env-file', '-e', rpcScript, origin,
     binding.registryTokenFile, method, ...(threadId ? [threadId] : [])]));
-}
-
-function roleSelection(snapshot, catalog) {
-  const roles = snapshot?.version === 1 && snapshot.roles?.filter((candidateRole) => candidateRole.id === 'axstack-owner');
-  if (!roles || roles.length !== 1 || !Array.isArray(catalog)) return null;
-  const [role] = roles;
-  const codex = role.provider === 'codex' && role.modeId === 'full-access';
-  const claude = role.provider === 'claude' && role.modeId === 'bypassPermissions';
-  if (!codex && !claude) return null;
-  const instanceId = codex ? 'codex' : 'claudeAgent';
-  const instances = catalog.filter((entry) => entry.instanceId === instanceId && entry.driver === instanceId);
-  const [instance] = instances;
-  if (instances.length !== 1 || !instance.enabled || !instance.installed ||
-      ['error', 'disabled'].includes(instance.status) || instance.availability === 'unavailable' ||
-      instance.supportsTextGeneration === false ||
-      (instance.supportedRuntimeModes && !instance.supportedRuntimeModes.includes('full-access'))) return null;
-  const safeClass = typeof role.modelClass === 'string' && /^[a-z]+$/.test(role.modelClass);
-  const family = !safeClass ? null : codex
-    ? new RegExp(`^gpt-([0-9]+(?:\\.[0-9]+)*)-${role.modelClass}$`)
-    : new RegExp(`^claude-${role.modelClass}-([0-9]+-[0-9]+)$`);
-  const models = instance.models.filter((candidateModel) => candidateModel.supportsTextGeneration !== false &&
-    (role.model ? candidateModel.slug === role.model : family?.test(candidateModel.slug)));
-  const [model] = models.sort((a, b) => b.slug.localeCompare(a.slug, 'en', { numeric: true }));
-  const id = codex ? 'reasoningEffort' : 'effort';
-  const descriptor = model?.capabilities?.optionDescriptors?.find((item) => item.id === id);
-  if (!descriptor?.options?.some((option) => option.id === role.thinkingOptionId)) return null;
-  return { model: { instanceId, model: model.slug, options: [{ id, value: role.thinkingOptionId }] },
-    runtimeMode: 'full-access' };
-}
-
-export async function ownerBinding(base, binding) {
-  try {
-    const [roles, state] = await Promise.all([
-      readFile(binding.roles, 'utf8'),
-      readFile(base + '/userdata/server-runtime.json', 'utf8'),
-    ]);
-    const { origin, pid, startedAt } = json(state);
-    const apiConfig = await runtimeRpc(binding, origin, 'server.getConfig');
-    const after = json(await readFile(base + '/userdata/server-runtime.json', 'utf8'));
-    if (after?.pid !== pid || after?.startedAt !== startedAt || after?.origin !== origin) return null;
-    return roleSelection(json(roles), apiConfig?.providers);
-  } catch {
-    return null;
-  }
 }
 
 const identifier = /^[A-Za-z0-9_-]+$/;
