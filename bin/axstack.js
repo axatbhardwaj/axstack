@@ -6,6 +6,7 @@ import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from '../src/posixpath.js';
 import { buildPackageRoot } from '../src/build-root.js' with { type: 'macro' };
 import {
+  checkInstalledRoles,
   checkInstructionBinding,
   installBundle,
   readLegacySkillsManifest,
@@ -91,7 +92,7 @@ async function packageVersion() {
 const HELP = `axstack — Axstack setup CLI (installation bookkeeping only)
 
 Usage:
-  axstack install --preset <mixed|codex-only|claude-only> --bundle <dir> --skills-dir <dir> [--instructions <file>] [--claude-settings <file>|--no-claude-settings] [--harness <name>] [--force] [--yes]
+  axstack install --preset mixed --bundle <dir> --skills-dir <dir> [--instructions <file>] [--claude-settings <file>|--no-claude-settings] [--harness <name>] [--force] [--yes]
   axstack check [--bundle <dir>] [--instructions <file>] [--skills-dir <dir>|--harness <name>]
   axstack uninstall --skills-dir <dir> [--instructions <file>] [--claude-settings <file>|--no-claude-settings] [--harness <name>] [--force] [--yes]
   axstack workflow --help
@@ -107,9 +108,9 @@ Commands:
 
 Flags:
   --bundle <dir>      Bundle root holding skills/axstack-*/SKILL.md and
-                      profiles/presets/*.json role data. Defaults to the package root.
-  --preset <name>     Required routing preset: mixed, codex-only, or claude-only.
-                      Aliases: codex = codex-only; claude = claude-only.
+                      profiles/presets/mixed.json role data. Defaults to the package root.
+  --preset <name>     Required routing preset: mixed (codex-only and claude-only
+                      were retired in v2).
   --skills-dir <dir>  Explicit install target. Overrides harness skill defaults
                       and automatic legacy Codex skill retirement.
   --instructions <file>
@@ -365,7 +366,8 @@ async function main() {
        * @type {Awaited<ReturnType<typeof installBundle>> & {
        *   legacyCodex?: {removed: string[], preserved: string[], missing: string[], skipped?: boolean,
        *     held?: boolean, failed?: boolean, failure?: boolean, reason?: string},
-       *   addedRoleIds?: string[], removedRoleIds?: string[], changedRoleModels?: string[], notes?: string[]
+       *   addedRoleIds?: string[], removedRoleIds?: string[], changedRoleModels?: string[],
+       *   retiredSkills?: string[], notes?: string[]
        * }}
        */
       const summary = await installBundle({
@@ -411,6 +413,7 @@ async function main() {
         if (summary.addedRoleIds?.length) console.log(`added role IDs: ${summary.addedRoleIds.join(', ')}`);
         if (summary.removedRoleIds?.length) console.log(`removed role IDs: ${summary.removedRoleIds.join(', ')}`);
         if (summary.changedRoleModels?.length) console.log(`changed role models: ${summary.changedRoleModels.join(', ')}`);
+        if (summary.retiredSkills?.length) console.log(`retired skills: ${summary.retiredSkills.join(', ')}`);
         if (summary.removed.length) console.log(`removed: ${summary.removed.join(', ')}`);
         if (summary.unchanged.length) console.log(`unchanged: ${summary.unchanged.join(', ')}`);
       }
@@ -481,21 +484,34 @@ async function main() {
         });
       }
       if (!pathShim.ok && pathShim.gap) report.gaps.push(pathShim.gap);
+      let bundle = null;
       if (flags.bundle) {
-        const bundle = await validateBundle(resolve(flags.bundle));
+        bundle = await validateBundle(resolve(flags.bundle), 'mixed');
         const presetNames = Object.keys(bundle.presets);
         console.log(
           `bundle ok: ${bundle.files.length} skill files, ` +
             (presetNames.length > 0 ? `role presets ${presetNames.join(', ')}` : 'no role presets'),
         );
+        if (bundle.readiness && !bundle.readiness.ready) {
+          for (const gap of bundle.readiness.gaps) report.gaps.push(`bundle roles: ${gap}`);
+        }
+      }
+      let checkSkillsDir = flags['skills-dir'] ? expandHome(flags['skills-dir']) : null;
+      if (!checkSkillsDir && flags.harness) checkSkillsDir = resolveHarnessTarget(flags.harness);
+      if (checkSkillsDir) {
+        const installedRoles = await checkInstalledRoles({
+          skillsDir: checkSkillsDir,
+          bundleRoles: bundle?.bundleRoles ?? null,
+        });
+        if (installedRoles && !installedRoles.ready) {
+          for (const gap of installedRoles.gaps) report.gaps.push(`installed roles: ${gap}`);
+        }
       }
       if (flags.instructions || flags.harness) {
-        let skillsDir = flags['skills-dir'] ? expandHome(flags['skills-dir']) : null;
-        if (!skillsDir && flags.harness) skillsDir = resolveHarnessTarget(flags.harness);
         const instructionsPath = flags.instructions
           ? expandHome(flags.instructions)
           : resolveHarnessInstructions(flags.harness);
-        const instruction = await checkInstructionBinding({ skillsDir, instructionsPath });
+        const instruction = await checkInstructionBinding({ skillsDir: checkSkillsDir, instructionsPath });
         console.log(
           `instruction ${instruction.status}: ${instruction.path}` +
             (instruction.reason ? ` (${instruction.reason})` : ''),
