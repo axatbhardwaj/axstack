@@ -6,7 +6,7 @@ const skill = `${import.meta.dir}/../../skills/axstack`;
 const identity = 'axstack-pr-triage@1';
 const runId = '0'.repeat(32);
 const threadId = 'report-thread';
-const selection = { instanceId: 'codex', model: 'gpt-6.2-sol', options: [{ id: 'reasoningEffort', value: 'high' }] };
+const selection = { instanceId: 'antigravity', model: 'gemini-4-neon', options: [{ id: 'thought_level', value: 'medium' }] };
 
 async function evaluate(generator) {
   let next = generator.next();
@@ -17,7 +17,7 @@ async function evaluate(generator) {
 const effect = (run) => ({ *[Symbol.iterator]() { return yield run; }, run });
 
 async function fixture(repositories, {
-  options = ['high'], effective = selection, age = 0, drift = false, repeat = false,
+  options = ['medium'], effective = selection, age = 0, drift = false, repeat = false,
   report = { outcome: 'done', value: 'Fixture report.', thread: { threadId } },
 } = {}) {
   const root = makeTempRoot('axstack-triage-workflow-');
@@ -26,17 +26,18 @@ async function fixture(repositories, {
   const skills = `${root}/skills`;
   for (const directory of [work, `${base}/userdata`, `${skills}/scripts`]) mkdirSync(directory, { recursive: true });
   copyFileSync(`${skill}/workflows/bundles/${identity.replace('@', '-v')}.mjs`, `${work}/triage.mjs`);
-  for (const script of ['model-binding.js', 'pr-triage-binding.js', 'resolve-models.js', 't3-workflow-read.js']) {
+  for (const script of ['quota-cache.js', 'quota-pick.js', 'quota-pace.js', 'pr-triage-binding.js', 't3-workflow-read.js']) {
     copyFileSync(`${skill}/scripts/${script}`, `${skills}/scripts/${script}`);
   }
   mkdirSync(`${skills}/references`);
   copyFileSync(`${skill}/references/pr-triage-collect.js`, `${skills}/references/pr-triage-collect.js`);
-  const roles = JSON.parse(await Bun.file(`${skill}/../../profiles/presets/mixed.json`).text());
-  writeFileSync(`${skills}/roles.json`, JSON.stringify({ version: 1, roles: roles.roles }));
+  writeFileSync(`${skills}/roles.json`, JSON.stringify({ version: 1, roles: [{
+    id: 'axstack-sweeper', provider: 'antigravity', modeId: 'full-access', model: selection.model, thinkingOptionId: 'medium',
+  }] }));
   writeFileSync(`${root}/gh`, `#!/bin/sh\nexec '${process.execPath}' --no-env-file '${import.meta.dir}/pr-triage-forge-fixture.js' "$@"\n`, { mode: 0o700 });
   writeFileSync(`${root}/bun`, `#!/bin/sh
 printf '%s:%s\\n' "\${AXSTACK_TRIAGE_TEST_SECRET:+set}" "\${GH_TOKEN:+set}" >> '${root}/helper-env'
-PATH='${root}':"$PATH" TRIAGE_TEST_TRACE='${root}/forge.jsonl' exec '${process.execPath}' "$@"
+HOME='${root}' PATH='${root}':"$PATH" TRIAGE_TEST_TRACE='${root}/forge.jsonl' exec '${process.execPath}' "$@"
 `, { mode: 0o700 });
   writeFileSync(`${root}/registry-token`, 'fixture-read-token', { mode: 0o600 });
   const binding = JSON.stringify({ bun: `${root}/bun`, skillsDirectory: skills, project: 'fixture-project',
@@ -60,8 +61,8 @@ PATH='${root}':"$PATH" TRIAGE_TEST_TRACE='${root}/forge.jsonl' exec '${process.e
         const { id, tag, payload } = JSON.parse(raw);
         rpcReads.push(tag);
         const value = tag === 'server.getConfig' ? { providers: [{
-          instanceId: 'codex', driver: 'codex', installed: true, enabled: true, status: 'ready', models: [{
-            slug: 'gpt-6.2-sol', capabilities: { optionDescriptors: [{ id: 'reasoningEffort', options: options.map((id) => ({ id })) }] },
+          instanceId: 'antigravity', driver: 'antigravity', installed: true, enabled: true, status: 'ready', models: [{
+            slug: 'gemini-4-neon', capabilities: { optionDescriptors: [{ id: 'thought_level', options: options.map((id) => ({ id })) }] },
           }],
         }] } : tag === 'orchestration.getThreadProjection' && payload.threadId === threadId ? {
           thread: { id: threadId, modelSelection: effective, runtimeMode: 'full-access' },
@@ -164,7 +165,7 @@ test('host binding drift and stale slots hold before consulting the forge or pro
 
 test('an effective binding mismatch holds a started report', async () => {
   const { result, calls, rpcReads } = await fixture(['five/project'], {
-    effective: { ...selection, options: [{ id: 'reasoningEffort', value: 'low' }] },
+    effective: { ...selection, options: [{ id: 'thought_level', value: 'low' }] },
   });
   expect(result).toEqual({ status: 'paused', detail: 'effective report agent binding mismatched' });
   expect(calls).toHaveLength(1);
