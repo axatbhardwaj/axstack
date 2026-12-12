@@ -59,6 +59,7 @@ export async function replay(scenario = {}) {
     decisions: scenario.eligible ? [decision, ...(scenario.second ? [{ ...decision, threadId: secondThreadId }] : [])] : [],
   };
   let catalogReads = 0;
+  let projectionReads = 0;
   const updatedCatalog = catalog.map((provider) => ({
     ...provider, models: provider.models.map((entry) => ({ ...entry, slug: 'unavailable-model' })),
   }));
@@ -80,7 +81,7 @@ export async function replay(scenario = {}) {
           const observedCatalog = catalogReads >= (scenario.catalogChangeAt ?? Infinity) ? updatedCatalog : catalog;
           result = { providers: scenario.catalogGap ? [] : observedCatalog };
         } else {
-          result = { thread: { id: ownerThread, runtimeMode: 'full-access', modelSelection: scenario.readbackMismatch
+          result = { thread: { id: ownerThread, runtimeMode: 'full-access', modelSelection: scenario.readbackMismatch || ++projectionReads === scenario.mismatchAt
             ? { ...model, options: [] } : model } };
         }
         ws.send(JSON.stringify({ _tag: 'Chunk', requestId: requestId ?? id, values: [result] }));
