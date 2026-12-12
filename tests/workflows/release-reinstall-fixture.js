@@ -1,4 +1,4 @@
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import catalog from '../../skills/axstack/workflows/catalog.json';
 
 export const workflow = 'axstack-release-reinstall';
@@ -40,7 +40,11 @@ function installHarness(home, root, harness) {
 
 function installGlobal(home, version) {
   const global = home + '/.bun/install/global/node_modules/axstack';
-  mkdirSync(global, { recursive: true });
+  mkdirSync(global + '/bin', { recursive: true });
+  const dir = home + '/.bun/bin';
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(global + '/bin/axstack.js', '#!/bin/sh\nprintf "axstack ' + version + '\\n"\n', executable);
+  if (!existsSync(dir + '/axstack')) symlinkSync(global + '/bin/axstack.js', dir + '/axstack');
   writeFileSync(global + '/package.json', JSON.stringify({ name: 'axstack', version }));
 }
 
@@ -51,7 +55,13 @@ function populate(home, version, host) {
   if (host === 'io' || host === 'axat-vps') installHarness(home, root, 'opencode');
   if (host === 'axat-vps') installGlobal(home, version);
   mkdirSync(home + '/.local/bin', { recursive: true });
-  writeFileSync(home + '/.local/bin/axstack', '#!/bin/sh\n[ "$1" != install ] || { fake-install opencode ' + version +
+  if (host === 'axat-vps') {
+    const cli = home + '/.local/bin/axstack';
+    if (existsSync(cli)) unlinkSync(cli);
+    symlinkSync(home + '/.bun/bin/axstack', cli);
+    return;
+  }
+  writeFileSync(home + '/.local/bin/axstack', '#!/bin/sh\n[ "$1" != workflow ] || { fake-install "$@"; exit; }\n[ "$1" != install ] || { fake-install opencode ' + version +
     ' "$@"; exit; }\nprintf "axstack ' + version + '\\n"\n', executable);
 }
 
@@ -74,7 +84,7 @@ export function fakeFleet(server, bundle) {
     writeFileSync(stateFiles[host], '{}');
   }
   const runner = `#!${process.execPath}
-import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 const { log, registryFile, stateFiles, homes, routes, prompts, bindingFile, repo, packageFiles, skillFiles, harnessRoots } = ${JSON.stringify(controls)};
 const packageDir = ${packageDir};
 ${[copy, stagePackage, installHarness, installGlobal, populate].join('\n')}
@@ -172,7 +182,10 @@ if (name === 'npm' || name === 'curl') {
   } else if (args.includes('--property=DropInPaths')) console.log(fixture.dropIn ?? '');
   else process.exit(98);
 } else if (name === 'fake-install') {
-  if (args[0] === 'reinstall') {
+  if (args[0] === 'workflow') {
+    emit('write ' + local + ' ' + args.join(' '));
+    process.exit(state(local).refreshExit ?? 0);
+  } else if (args[0] === 'reinstall') {
     emit('write ' + local + ' reinstall ' + args[1]);
     const fixture = state(local);
     if (fixture.exit) process.exit(fixture.exit);
@@ -187,8 +200,8 @@ if (name === 'npm' || name === 'curl') {
 } else if (name === 'fixture-rpc') {
   if (args.includes('server.getConfig')) {
     console.log(JSON.stringify({ providers: [{
-      instanceId: 'codex', driver: 'codex', enabled: true, installed: true, models: [{
-        slug: 'gpt-6.2-sol', capabilities: { optionDescriptors: [{ id: 'reasoningEffort', options: [{ id: 'high' }] }] },
+      instanceId: 'antigravity', driver: 'antigravity', enabled: true, installed: true, status: 'ready', models: [{
+        slug: 'gemini-4-neon', capabilities: { optionDescriptors: [{ id: 'thought_level', options: [{ id: 'medium' }] }] },
       }],
     }] }));
   } else {
@@ -235,6 +248,16 @@ if (name === 'npm' || name === 'curl') {
     writeFileSync(stateFiles[id], JSON.stringify(fixture));
     const home = homes[id];
     if (fixture.version) populate(home, fixture.version, id);
+    if (fixture.linkedCli) {
+      const cli = home + '/.local/bin/axstack';
+      copyFileSync(cli, cli + '-installed');
+      unlinkSync(cli);
+      symlinkSync(cli + '-installed', cli);
+    }
+    if (fixture.legacyWrapper) {
+      unlinkSync(home + '/.local/bin/axstack');
+      writeFileSync(home + '/.local/bin/axstack', '#!/bin/sh\necho axstack ' + fixture.version + '\n', executable);
+    }
     if (fixture.globalVersion) installGlobal(home, fixture.globalVersion);
     if (fixture.staleSkill) writeFileSync(home + '/' + fixture.staleSkill, 'stale fixture bytes\n');
     if (fixture.malformedPackage) {
@@ -247,11 +270,11 @@ if (name === 'npm' || name === 'curl') {
   function registry(fixture) {
     writeFileSync(registryFile, JSON.stringify(fixture));
   }
-  function changeBinding({ digest: changed, scriptDigest, missingHost, wrongLocalHostname, agent, insecureBinding } = {}) {
+  function changeBinding({ digest: changed, scriptDigest, missingHost, wrongLocalHostname, agent, insecureBinding, conformance } = {}) {
     const hosts = { ...routes };
     if (missingHost) delete hosts.io;
     const binding = JSON.stringify({
-      hosts, localHostname: wrongLocalHostname ? 'wrong-host' : Bun.spawnSync(['hostname']).stdout.toString().trim().split('.')[0],
+      hosts, conformance, localHostname: wrongLocalHostname ? 'wrong-host' : Bun.spawnSync(['hostname']).stdout.toString().trim().split('.')[0],
       reinstallScript: script, reinstallDigest: scriptDigest ?? digest(readFileSync(script)),
       globalBun: bin + '/bun-global', project: server.project,
       bun: agent ? bin + '/fixture-rpc' : process.execPath, t3: agent ? bin + '/fixture-t3' : server.t3, roles: server.root + '/roles.json',
@@ -263,7 +286,7 @@ if (name === 'npm' || name === 'curl') {
       writeFileSync(server.base + '/userdata/server-runtime.json',
         JSON.stringify({ origin: 'http://127.0.0.1:1', pid: 123, startedAt: 'fixture' }), privateFile);
       writeFileSync(server.root + '/roles.json', JSON.stringify({ version: 1, roles: [{
-        id: 'axstack-owner', provider: 'codex', modeId: 'full-access', model: 'gpt-6.2-sol', thinkingOptionId: 'high',
+        id: 'axstack-sweeper', provider: 'antigravity', modeId: 'full-access', model: 'gemini-4-neon', thinkingOptionId: 'medium',
       }] }), privateFile);
     }
     writeFileSync(server.base + '/.axstack-workflows.json', JSON.stringify({ version: 1, workflows: {
