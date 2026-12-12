@@ -72,7 +72,7 @@ Optionally set `AXSTACK_SINGLE_SERVER_NOTIFY` in a service drop-in to pipe kill 
 
 ## Fleet host placement
 
-Use `axstack load --json` (`axnet-load`) before placing an explicit standalone Stream Driver (`t3_thread_launch`) across the fleet (`io`, `iobook`, `iobox`, `iosatellite`, `axat-vps`):
+Use `axstack load --json` (`axnet-load`) before placing any new driver across the fleet (`io`, `iobook`, `iobox`, `iosatellite`, `axat-vps`):
 
 ```sh
 axstack load --json
@@ -80,7 +80,7 @@ axstack load --json
 
 - Samples `/proc/loadavg`, `/proc/meminfo`, `/proc/pressure/io`, and 0.25s `/proc/diskstats` read-only across all manifest hosts (`~/.config/haoshoku/fleet.json` and `fleet-routing.json`).
 - Ranks eligible routing-pool hosts by priority (`iobox > axat-vps > io > iosatellite > iobook` default), then normalized pressure. Brief disk IOPS spikes above the scaled `--max-iops` cutoff do not block headroom when weighted IO PSI is below 5% and IOPS are below 3× the limit.
-- Scope `axstack load` to explicit Stream Driver placement—not per-child `delegate_task`. Account for host capabilities (Playwright/device testing on `iosatellite`, heavy builds, laptop thermals, and project availability).
+- Use `delegate_task` for child drivers. Keep workers on their driver’s host without repeating the placement check. Account for host capabilities (Playwright/device testing on `iosatellite`, heavy builds, laptop thermals, and project availability).
 
 ## Private PR previews
 
