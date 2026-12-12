@@ -65,7 +65,7 @@ test('v2 bundle roles enforce effort ceiling, Haiku medium-only, Sonnet ban, and
     role('axstack-driver', 'gpt-6.3-astra', { modelClass: 'astra', modeId: 'full-access', thinkingOptionId: 'high' }),
     role('axstack-author', 'gpt-6.3-astra', { modelClass: 'astra', modeId: 'full-access', thinkingOptionId: 'high' }),
     role('axstack-reviewer', 'claude-opus-5-5', { provider: 'claude', modelClass: 'opus', modeId: 'bypassPermissions', thinkingOptionId: 'high' }),
-    role('axstack-scout', 'claude-haiku-5-5', { provider: 'claude', modelClass: 'haiku', modeId: 'bypassPermissions', thinkingOptionId: 'medium' }),
+    role('axstack-scout', 'gpt-6.2-sol', { provider: 'codex', modelClass: 'sol', modeId: 'full-access', thinkingOptionId: 'medium' }),
     role('axstack-verifier', 'gpt-6.2-sol', { modelClass: 'sol', modeId: 'full-access', thinkingOptionId: 'high' }),
     role('axstack-sweeper', 'gemini-4-neon', { provider: 'antigravity', modeId: 'full-access', thinkingOptionId: 'medium' }),
   ];
