@@ -1,6 +1,7 @@
 import { briefs, identity, version, workflow } from '../dependabot-brief.mjs';
+import { workflowBinding } from '../role-binding.mjs';
 import { repository, scanPulls } from '../dependabot-facts.mjs';
-import { driverReadback, github, ownerBinding, parseYaml, verifiedBinding } from '../dependabot-runtime.mjs';
+import { driverReadback, github, parseYaml, verifiedBinding } from '../dependabot-runtime.mjs';
 import { cleanupWorktree, prepareWorktree, retainedCheckout } from '../dependabot-worktree.mjs';
 
 const { workflow: define, agent, every, step, store } = T3;
@@ -86,7 +87,7 @@ function handleHead(runId, pull) {
 
     const { project, ...expected } = yield* effectStep(label + '-owner-catalog', async () => {
       const config = await requireBinding();
-      const seat = await ownerBinding(base, config);
+      const seat = await workflowBinding(base, config, 'axstack-owner');
       if (!seat) throw new Hold('owner binding could not be resolved from installed roles and the live catalog');
       return { ...seat, project: config.project };
     });
