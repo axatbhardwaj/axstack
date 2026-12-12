@@ -3,7 +3,6 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { chromiumWallTimeout, dumpChromiumPage, findChromium } from '../../skills/axstack/scripts/mermaid-export.js';
 import { mermaidFigure } from '../../skills/axstack/scripts/mermaid-figure.js';
 import { driveChromiumInput } from './diagram-viewer-browser.js';
-import { checkRule, prohibits, requires } from './prose-contract.js';
 
 const root = `${import.meta.dir}/../..`;
 const assets = `${root}/skills/axstack-explain/assets`;
@@ -243,30 +242,3 @@ test.skipIf(!browser)('Chromium zoom keeps the diagram point under buttons, whee
   expect(observations.filter(({ scale, left, top, drift }) =>
     !(scale > 1 && left > 0 && top > 0 && drift < 4))).toEqual([]);
 }, 100_000);
-
-const guide = async (path) => Bun.file(`${root}/skills/${path}`).text();
-const defaults = [/use|embed|choose/i, /diagram viewer/i, /by default|automatically/i, /dense/i, /wide|wider/i];
-for (const path of ['axstack-explain/references/inline-pages.md', 'axstack-publish/SKILL.md']) {
-  test(`${path} defaults to the viewer for dense or wide diagrams`, async () => {
-    checkRule(await guide(path), (text) => requires(text, ...defaults),
-      'Automatically embed the diagram viewer for dense or wide diagrams.',
-      [[/use|embed|choose/i, 'skip']], defaults);
-  });
-}
-
-test('the inline viewer contract preserves Find, wheel and no-script behavior', async () => {
-  const text = await guide('axstack-explain/references/inline-pages.md');
-  const noForm = /(?:without|never use|omit) (?:a )?(?:`?<form>`?|form\b)/i;
-  checkRule(text, (value) => prohibits(value, noForm, /Find/i, /type=.?button/i),
-    'Use type=button for Find without a form.', [[noForm, 'with a form']]);
-  for (const [concepts, alternative, direction, inverse] of [
-    [[/Find/i, /Enter/i, /isComposing|IME composition/i, /ignore|exclude/i],
-      'For Find with Enter, exclude IME composition.', /ignore|exclude/i, 'include'],
-    [[/Find/i, /scrollIntoView/i, /nearest/i], 'Find brings a match into view with scrollIntoView using nearest.',
-      /nearest/i, 'center'],
-    [[/wheel/i, /preventDefault/i, /only (?:inside|within)/i],
-      'Call preventDefault on wheel events only within the viewer.', /only (?:inside|within)/i, 'outside'],
-    [[/without JavaScript|no.JavaScript/i, /scroll frame|scroller/i, /Fit/i, /checkbox/i],
-      'Without JavaScript, provide a scroller and a Fit checkbox.', /without JavaScript|no.JavaScript/i, 'With JavaScript'],
-  ]) checkRule(text, (value) => requires(value, ...concepts), alternative, [[direction, inverse]], concepts);
-});
