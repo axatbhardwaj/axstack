@@ -47,7 +47,7 @@ const co = await Bun.file(e + "/dispatch-council.json").json();
 if (!st.pools?.claude || !st.pools?.openai || !st.pools?.google) throw Error("missing pool status");
 if (au.isolation !== "worktree" || !au.target?.model) throw Error("author must force worktree");
 if (rv.lab === "openai" || !rv.target?.model) throw Error("reviewer shared author lab");
-if (!Array.isArray(co.seats) || co.seats.length < 2 || co.mode !== "arena-judge") throw Error("council seats/judge mismatch");'
+if (!Array.isArray(co.seats) || co.seats.length !== 3 || co.mode !== "arena-judge") throw Error("council seats/judge mismatch");'
 ```
 
 Run the quota and dispatch unit suites:
