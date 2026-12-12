@@ -4,7 +4,7 @@ Entry points: `bin/axstack.js`, `src/installer.js`, `src/capabilities.js`, `src/
 
 ```bash
 doctor > "$EVIDENCE/install-doctor.log" 2>&1
-export PRESET=mixed # Recommended v2 policy; current CLI also accepts codex-only|claude-only.
+export PRESET=mixed
 bun "$REPO/bin/axstack.js" --version > "$EVIDENCE/version.log"
 bun -e 'const p = await Bun.file("package.json").json(); const v = await Bun.file(process.env.EVIDENCE + "/version.log").text(); if (v.trim() !== "axstack " + p.version) throw Error(v);'
 bun "$REPO/bin/axstack.js" install --preset "$PRESET" --bundle "$REPO" \
@@ -23,6 +23,7 @@ printf '%s\n' "${CHECK_STATUS:-0}" > "$EVIDENCE/check-exit.txt"
 grep -Eq 'bundle ok:|instruction owned:' "$EVIDENCE/check.log"
 test -f "$HOME/.agents/skills/.axstack-manifest.json"
 test -f "$HOME/.agents/skills/axstack/roles.json"
+grep -Fxq '<!-- axstack:begin v2 -->' "$HOME/AGENTS.md"
 test -f "$HOME/.agents/skills/axstack-anatomy/SKILL.md"
 cmp "$REPO/skills/axstack-publish/SKILL.md" "$HOME/.agents/skills/axstack-publish/SKILL.md"
 cp "$HOME/.agents/skills/.axstack-manifest.json" "$EVIDENCE/install-manifest.json"
@@ -54,4 +55,4 @@ printf '%s\n' "$STATUS" > "$EVIDENCE/install-suite-exit.txt"
 test "$STATUS" -eq 0
 ```
 
-Proof: version matches `package.json`; install writes owned skills, `roles.json`, and the `<!-- axstack:begin v1 -->` routing block; repeat install is idempotent; `check` validates bundle, instructions, capabilities, and `axstack-path` shim drift; all five multicall subcommands respond to `--help`. Offline missing `git`/`gh`/`t3` rows are explicit environment gaps, not a host check pass. Installation alone never proves live harness reload or provider auth.
+Proof: version matches `package.json`; install writes owned skills, `roles.json`, and the `<!-- axstack:begin v2 -->` routing block; repeat install is idempotent; `check` validates bundle, instructions, capabilities, and `axstack-path` shim drift; all five multicall subcommands respond to `--help`. Offline missing `git`/`gh`/`t3` rows are explicit environment gaps, not a host check pass. Installation alone never proves live harness reload or provider auth.
