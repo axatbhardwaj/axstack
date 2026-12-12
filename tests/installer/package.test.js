@@ -347,6 +347,7 @@ test('CLI reports the release version', () => {
   expect(result.out).toBe(`axstack ${version}\n`);
 });
 
+// The packed cycle runs six CLI processes over the full skill inventory.
 test.each(['mixed'])(
   'packed CLI installs, updates, and uninstalls from a neutral cwd (%s)', (preset) => {
   const outDir = join(makeTempRoot('axstack-pack-'), 'out');
@@ -361,7 +362,7 @@ test.each(['mixed'])(
   expect(statSync(join(pkgDir, 'bin', 'axstack.js')).mode & 0o111).not.toBe(0);
   ensureBundleAssets(pkgDir, 'root-package');
   fullCycle(pkgDir, neutral, `root-${preset}`, preset);
-}, 15000);
+}, 60_000);
 
 test('partial asset tree fails loudly instead of augmenting', () => {
   // Deliberately partial fixture independent of the package branch: a fresh
