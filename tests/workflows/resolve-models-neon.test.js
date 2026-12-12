@@ -2,7 +2,6 @@ import { expect, test } from 'bun:test';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import {
   ANTIGRAVITY_BINDINGS,
-  ANTIGRAVITY_CLAUDE_ROLE_IDS,
   antigravityEfforts,
   modelFamily,
   roleFamily,
@@ -11,16 +10,14 @@ import {
 const root = `${import.meta.dir}/../..`;
 const bindingScript = `${root}/skills/axstack/scripts/model-binding.js`;
 
-test('model-binding exports frozen Antigravity pins, efforts, and Claude role allowlist', () => {
+test('model-binding exports frozen Antigravity pins and efforts', () => {
   expect(Object.isFrozen(ANTIGRAVITY_BINDINGS)).toBe(true);
-  expect(Object.isFrozen(ANTIGRAVITY_CLAUDE_ROLE_IDS)).toBe(true);
   for (const efforts of Object.values(ANTIGRAVITY_BINDINGS)) {
     expect(Object.isFrozen(efforts)).toBe(true);
   }
   expect(antigravityEfforts('gemini-4-neon')).toEqual(['medium', 'high']);
   expect(() => { ANTIGRAVITY_BINDINGS['claude-haiku-5-5'] = ['high']; }).toThrow(TypeError);
   expect(() => { ANTIGRAVITY_BINDINGS['gemini-4-neon'].push('low'); }).toThrow(TypeError);
-  expect(() => { ANTIGRAVITY_CLAUDE_ROLE_IDS.push('axstack-author'); }).toThrow(TypeError);
   for (const model of ['claude-haiku-5-5', 'claude-fable-5-2', 'gemini-pro-orchestrator-neon', 'toString', '', null]) {
     expect(antigravityEfforts(model)).toBeNull();
   }
@@ -57,8 +54,9 @@ test.each([
   [{ provider: 'codex', modelClass: 'sol' }, 'codex'],
   [{ provider: 'claude', model: null, modelClass: 'fable' }, 'claude'],
   [{ model: 'gpt-6.2-sol', modelClass: 'opus' }, 'codex'],
-  ...['fable', 'opus', 'sonnet', 'haiku'].map((modelClass) => [{ modelClass }, 'claude']),
-  ...['astra', 'sol', 'luna', 'terra'].map((modelClass) => [{ modelClass }, 'codex']),
+  ...['fable', 'opus', 'haiku'].map((modelClass) => [{ modelClass }, 'claude']),
+  ...['astra', 'sol'].map((modelClass) => [{ modelClass }, 'codex']),
+  ...['sonnet', 'luna', 'terra'].map((modelClass) => [{ modelClass }, null]),
   [{ modelClass: 'neon' }, null],
   [{ modelClass: 'toString' }, null],
   [{}, null],
