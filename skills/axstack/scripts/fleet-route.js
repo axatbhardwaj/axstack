@@ -84,7 +84,3 @@ export function recommend(input, now) {
     selected, flags, counts, eligible, excluded });
 }
 
-if (import.meta.main) {
-  const { main } = await import('./fleet-route-cli.js');
-  process.exitCode = await main(process.argv.slice(2));
-}
