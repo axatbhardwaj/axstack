@@ -93,49 +93,6 @@ async function runtimeRpc(binding, origin, method, threadId) {
     ...threadId ? [threadId] : []
   ]));
 }
-function roleSelection(snapshot, catalog) {
-  const roles = snapshot?.version === 1 && snapshot.roles?.filter((candidateRole) => candidateRole.id === "axstack-owner");
-  if (!roles || roles.length !== 1 || !Array.isArray(catalog))
-    return null;
-  const [role] = roles;
-  const codex = role.provider === "codex" && role.modeId === "full-access";
-  const claude = role.provider === "claude" && role.modeId === "bypassPermissions";
-  if (!codex && !claude)
-    return null;
-  const instanceId = codex ? "codex" : "claudeAgent";
-  const instances = catalog.filter((entry) => entry.instanceId === instanceId && entry.driver === instanceId);
-  const [instance] = instances;
-  if (instances.length !== 1 || !instance.enabled || !instance.installed || ["error", "disabled"].includes(instance.status) || instance.availability === "unavailable" || instance.supportsTextGeneration === false || instance.supportedRuntimeModes && !instance.supportedRuntimeModes.includes("full-access"))
-    return null;
-  const safeClass = typeof role.modelClass === "string" && /^[a-z]+$/.test(role.modelClass);
-  const family = !safeClass ? null : codex ? new RegExp(`^gpt-([0-9]+(?:\\.[0-9]+)*)-${role.modelClass}$`) : new RegExp(`^claude-${role.modelClass}-([0-9]+-[0-9]+)$`);
-  const models = instance.models.filter((candidateModel) => candidateModel.supportsTextGeneration !== false && (role.model ? candidateModel.slug === role.model : family?.test(candidateModel.slug)));
-  const [model] = models.sort((a, b) => b.slug.localeCompare(a.slug, "en", { numeric: true }));
-  const id = codex ? "reasoningEffort" : "effort";
-  const descriptor = model?.capabilities?.optionDescriptors?.find((item) => item.id === id);
-  if (!descriptor?.options?.some((option) => option.id === role.thinkingOptionId))
-    return null;
-  return {
-    model: { instanceId, model: model.slug, options: [{ id, value: role.thinkingOptionId }] },
-    runtimeMode: "full-access"
-  };
-}
-async function ownerBinding(base, binding) {
-  try {
-    const [roles, state] = await Promise.all([
-      readFile(binding.roles, "utf8"),
-      readFile(base + "/userdata/server-runtime.json", "utf8")
-    ]);
-    const { origin, pid, startedAt } = json(state);
-    const apiConfig = await runtimeRpc(binding, origin, "server.getConfig");
-    const after = json(await readFile(base + "/userdata/server-runtime.json", "utf8"));
-    if (after?.pid !== pid || after?.startedAt !== startedAt || after?.origin !== origin)
-      return null;
-    return roleSelection(json(roles), apiConfig?.providers);
-  } catch {
-    return null;
-  }
-}
 async function driverReadback(base, binding, expected, worktree, threadId, { exclusive = false } = {}) {
   if (typeof threadId !== "string" || !/^[A-Za-z0-9:_-]{1,160}$/.test(threadId))
     return null;
@@ -167,10 +124,429 @@ async function driverReadback(base, binding, expected, worktree, threadId, { exc
   return observed;
 }
 
+// role-binding.mjs
+import { readFile as readFile2 } from "node:fs/promises";
+
+// ../scripts/quota-cache.js
+import * as fs from "node:fs";
+import * as nodePath from "node:path";
+
+// ../scripts/quota-pace.js
+var LABS = ["claude", "openai", "google"];
+var DRIVERS = { claude: "claudeAgent", openai: "codex", google: "antigravity" };
+var WEIGHTS = { claude: 0.58, openai: 0.21, google: 0.21 };
+var WEEKLY_ONLY = { claudeAgent: "verified Claude weekly-only response", codex: "verified Codex weekly-only response" };
+var KINDS = ["session", "weekly", "monthly"];
+var IDS = [
+  "five_hour",
+  "seven_day",
+  "seven_day_fable",
+  "seven_day_opus",
+  "seven_day_other",
+  "primary",
+  "secondary",
+  "gemini_weekly",
+  "gemini_5h",
+  ...KINDS,
+  "other"
+];
+var mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
+var percent = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 100;
+var plain = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+var isScoped = (w) => String(w.id ?? "").startsWith("seven_day_");
+var isFable = (w) => w.id === "seven_day_fable" || /fable/i.test(w.label ?? "");
+var isOpus = (w) => isScoped(w) && /opus/i.test(`${w.id} ${w.label ?? ""}`);
+function pace(w, now) {
+  if (!percent(w?.usedPercent) || !(w.windowDurationMins > 0) || !Number.isFinite(w.windowDurationMins))
+    return null;
+  const span = w.windowDurationMins * 60000;
+  const reset = typeof w.resetsAt === "string" ? Date.parse(w.resetsAt) : Number.NaN;
+  const timed = Number.isFinite(reset) && reset > now && reset - now <= span;
+  const elapsed = timed ? Math.min(1, Math.max(0, 1 - (reset - now) / span)) : 0;
+  const used = w.usedPercent;
+  return { used, remaining: 100 - used, elapsed, timed, headroom: timed ? 100 * elapsed - used : 100 - used - 50 };
+}
+function paceAccount(account, now) {
+  const u = account?.usageLimits;
+  if (!u || u.unavailable || !Array.isArray(u.windows) || !u.windows.every(plain))
+    return { unavailable: true };
+  const weeklyRaw = u.windows.filter((w) => w?.kind === "weekly" && !isScoped(w));
+  const sessionRaw = u.windows.filter((w) => w?.kind === "session");
+  const weekly = weeklyRaw.map((w) => pace(w, now));
+  const session = sessionRaw.map((w) => pace(w, now));
+  if (weekly.length !== 1 || session.length > 1 || [...weekly, ...session].includes(null))
+    return { unavailable: true };
+  const corroboration = WEEKLY_ONLY[account.driver];
+  if (corroboration && !session.length && u.notApplicable?.session !== corroboration)
+    return { unavailable: true };
+  const applicable = [weekly[0], ...session];
+  const opus = u.windows.filter(isOpus).map((w) => pace(w, now));
+  if (opus.includes(null))
+    return { unavailable: true };
+  const fableRaw = u.windows.find(isFable);
+  const fable = fableRaw ? pace(fableRaw, now) : null;
+  return {
+    headroom: Math.min(...applicable.map((w) => w.headroom)),
+    remaining: Math.min(...applicable.map((w) => w.remaining)),
+    sessionRemaining: session[0]?.remaining ?? null,
+    viable: applicable.every((w) => w.used < 99) && opus.every((w) => w.used < 100),
+    timed: applicable.every((w) => w.timed),
+    stale: account.stale === true,
+    fable: fable && { used: fable.used, elapsed: fable.elapsed }
+  };
+}
+var identity = (a) => `${a.driver}:${a.workspaceId ?? a.email ?? a.id}`;
+function pacePool(lab, accounts, { now = Date.now(), holdUntil = null } = {}) {
+  const seen = new Set;
+  let duplicates = 0;
+  const unique = accounts.filter((a) => {
+    const key = identity(a);
+    if (seen.has(key)) {
+      duplicates++;
+      return false;
+    }
+    seen.add(key);
+    return true;
+  });
+  const rows = unique.map((a) => paceAccount(a, now));
+  const known = rows.filter((r) => !r.unavailable);
+  const viable = known.filter((r) => r.viable);
+  const held = typeof holdUntil === "string" && Date.parse(holdUntil) > now;
+  const pool = {
+    lab,
+    driver: DRIVERS[lab],
+    weight: WEIGHTS[lab],
+    knownAccounts: known.length,
+    viableAccounts: viable.length,
+    degradedAccounts: rows.length - known.length,
+    partial: known.length > 0 && known.length < rows.length,
+    duplicates,
+    hold: held ? holdUntil : null,
+    stale: false,
+    headroom: 0,
+    remaining: null,
+    sessionRemaining: null,
+    forecast: null,
+    fable: null
+  };
+  if (known.length) {
+    const contributing = viable.length ? viable : known;
+    pool.stale = contributing.some((r) => r.stale);
+    pool.remaining = mean(known.map((r) => r.remaining));
+    pool.headroom = mean(contributing.map((r) => r.headroom)) - (pool.stale ? 5 : 0);
+    const sessions = viable.filter((r) => r.sessionRemaining !== null).map((r) => r.sessionRemaining);
+    pool.sessionRemaining = sessions.length ? mean(sessions) : null;
+    pool.forecast = pool.weight * pool.remaining;
+  }
+  pool.state = held || known.length && !viable.length ? "exhausted" : !known.length ? "unknown" : pool.sessionRemaining !== null && pool.sessionRemaining < 10 ? "throttled" : pool.remaining < 10 && pool.headroom < 0 ? "reserve" : pool.headroom < -10 ? "behind" : "ok";
+  if (lab === "claude")
+    pool.fable = fableGate(viable, pool);
+  return pool;
+}
+function fableGate(viable, pool) {
+  const windows = viable.map((r) => r.fable).filter(Boolean);
+  const used = windows.length ? mean(windows.map((w) => w.used)) : null;
+  const elapsed = windows.length ? mean(windows.map((w) => w.elapsed)) : 0;
+  const open = pool.state !== "exhausted" && pool.state !== "throttled";
+  return {
+    used,
+    elapsed,
+    autoOk: used !== null && used < Math.min(80, 100 * elapsed + 20) && (pool.remaining ?? 0) >= 20 && open,
+    councilOk: (used === null || used < 95) && open
+  };
+}
+function pacePools(accounts, { now = Date.now(), holds = {} } = {}) {
+  return Object.fromEntries(LABS.map((lab) => [
+    lab,
+    pacePool(lab, accounts.filter((a) => a.driver === DRIVERS[lab]), { now, holdUntil: holds[lab] ?? null })
+  ]));
+}
+var share = (p) => (WEIGHTS[p.lab] ?? 0) * (p.remaining ?? 0);
+function leader(pools, prefer) {
+  const top = Math.max(...pools.map((p) => p.headroom));
+  return pools.filter((p) => p.headroom >= top - 3).sort((a, b) => Number(b.lab === prefer) - Number(a.lab === prefer) || share(b) - share(a) || LABS.indexOf(a.lab) - LABS.indexOf(b.lab))[0];
+}
+function rank(pools, prefer = null) {
+  const left = [...pools];
+  const out = [];
+  while (left.length)
+    out.push(...left.splice(left.indexOf(leader(left, prefer)), 1));
+  return out;
+}
+
+// ../scripts/quota-cache.js
+var FRESH_TTL = 90000;
+var STALE_TTL = 6 * 3600000;
+var empty = () => ({ version: 1, fetchedAt: null, accounts: {}, holds: {} });
+function defaultCachePath(env = process.env) {
+  return `${env.XDG_CACHE_HOME ?? `${env.HOME}/.cache`}/axstack/quota.json`;
+}
+function refuseLink(path) {
+  try {
+    if (fs.lstatSync(path).isSymbolicLink())
+      throw Error(`quota cache symlink refused: ${path}`);
+  } catch (error) {
+    if (error.code !== "ENOENT")
+      throw error;
+  }
+}
+function refuseLinks(path) {
+  const raw = nodePath.isAbsolute(path) ? path : `${process.cwd()}/${path}`;
+  for (const full of [raw, nodePath.resolve(path)]) {
+    let at = "";
+    for (const part of full.split("/").filter(Boolean)) {
+      at = `${at}/${part}`;
+      refuseLink(at);
+    }
+  }
+}
+function readCache(path) {
+  refuseLinks(path);
+  let data;
+  try {
+    data = JSON.parse(fs.readFileSync(path, "utf8"));
+  } catch {
+    return empty();
+  }
+  if (data?.version !== 1 || typeof data.accounts !== "object" || typeof data.holds !== "object")
+    return empty();
+  if (!data.rebalance || typeof data.rebalance !== "object" || Array.isArray(data.rebalance))
+    delete data.rebalance;
+  return { ...empty(), ...data };
+}
+var age = (entry, now) => now - Date.parse(entry?.checkedAt);
+var within = (entry, now) => age(entry, now) >= 0 && age(entry, now) <= STALE_TTL;
+var restore = (base, entry, now) => ({
+  ...base,
+  usageLimits: entry.usageLimits,
+  ...age(entry, now) > FRESH_TTL ? { stale: true } : {}
+});
+function fromCache(cache, now, drivers = null) {
+  return Object.entries(cache.accounts ?? {}).filter(([, e]) => within(e, now) && (!drivers || drivers.includes(e.driver))).map(([key, e]) => restore({ id: key, driver: e.driver }, e, now));
+}
+function activeHolds(cache, now) {
+  return Object.fromEntries(Object.entries(cache.holds ?? {}).filter(([k, v]) => LABS.includes(k) && Date.parse(v) > now));
+}
+
+// ../scripts/quota-pick.js
+var MODELS = {
+  neon: ["google", "antigravity", "gemini-4-neon", "thought_level"],
+  astra: ["openai", "codex", "gpt-6.3-astra", "reasoningEffort"],
+  sol: ["openai", "codex", "gpt-6.2-sol", "reasoningEffort"],
+  opus: ["claude", "claudeAgent", "claude-opus-5-5", "effort"],
+  fable: ["claude", "claudeAgent", "claude-fable-5-2", "effort"],
+  haiku: ["claude", "claudeAgent", "claude-haiku-5-5", "effort"]
+};
+var BLOCKED = new Set(["exhausted", "throttled", "reserve"]);
+var HEALTHY = new Set(["ok", "unknown"]);
+var KEY_OF = { claude: "opus", google: "neon", openai: "astra" };
+function measuredPool(pool) {
+  return ["ok", "behind"].includes(pool?.state) && Number.isFinite(pool.headroom);
+}
+var ROLES = [
+  "axstack-owner",
+  "axstack-driver",
+  "axstack-author",
+  "axstack-reviewer",
+  "axstack-scout",
+  "axstack-verifier",
+  "axstack-sweeper",
+  "axstack-council"
+];
+function assertAllowed(target) {
+  const options = target?.options;
+  const entries = options && typeof options === "object" && !Array.isArray(options) ? Object.entries(options) : [];
+  const value = entries[0]?.[1];
+  if (/^claude-sonnet-/.test(target?.model))
+    throw Error("Sonnet targets are banned");
+  const allowed = /^claude-haiku-/.test(target?.model) ? ["medium"] : ["medium", "high"];
+  if (entries.length !== 1 || !allowed.includes(value))
+    throw Error(`banned effort ${value} for ${target?.model}`);
+  return target;
+}
+function instanceFor(settings, driver) {
+  if (!settings)
+    return { id: driver };
+  const ids = Object.entries(settings.providerInstances ?? {}).filter(([, p]) => p?.enabled === true && p.driver === driver);
+  if (ids.length !== 1)
+    return { reason: ids.length ? `ambiguous enabled ${driver} instances` : `no enabled ${driver} instance` };
+  return { id: ids[0][0] };
+}
+function catalogReason(catalogs, id, driver, model, option, value) {
+  if (!Array.isArray(catalogs))
+    return null;
+  const c = catalogs.find((x) => x?.instanceId === id);
+  if (!c || c.driver !== driver)
+    return `catalog missing for ${id}`;
+  if (c.enabled !== true || c.installed !== true || c.status !== "ready")
+    return `catalog ${id} not ready`;
+  const m = c.models?.find((x) => x.slug === model);
+  if (!m)
+    return `catalog lacks ${model}`;
+  const ok = m.capabilities?.optionDescriptors?.some((o) => o.id === option && o.options?.some((v) => v.id === value));
+  return ok ? null : `catalog lacks ${option}=${value}`;
+}
+function candidate(ctx, key, value) {
+  const [lab, driver, model, option] = MODELS[key];
+  const instance = instanceFor(ctx.settings, driver);
+  const reason = instance.reason ?? catalogReason(ctx.catalogs, instance.id, driver, model, option, value);
+  if (reason) {
+    ctx.excluded.push({ lab, model, reason });
+    return null;
+  }
+  const pool = { state: "unknown", headroom: 0, remaining: null, ...ctx.pools?.[lab], lab };
+  if (ctx.rebalance && !BLOCKED.has(pool.state) && !measuredPool(ctx.pools?.[lab])) {
+    ctx.excluded.push({ lab, model, reason: "pool unknown" });
+    return null;
+  }
+  const target = assertAllowed({ providerInstanceId: instance.id, model, options: { [option]: value } });
+  return {
+    lab,
+    model,
+    pool,
+    target,
+    modelSelection: { provider: driver, instanceId: instance.id, model, options: { ...target.options } }
+  };
+}
+function usable2(ctx, cands, blocked = BLOCKED) {
+  return cands.filter((c) => {
+    if (c && blocked.has(c.pool.state))
+      ctx.excluded.push({ lab: c.lab, model: c.model, reason: `pool ${c.pool.state}` });
+    return c && !blocked.has(c.pool.state);
+  });
+}
+function best(ctx, cands, prefer = null) {
+  const eligible = ctx.rebalance === "emergency" ? cands.filter((c) => c.pool.state === "ok") : cands;
+  const leadingPool = rank(eligible.map((c) => c.pool), prefer)[0];
+  return eligible.find((c) => c.pool === leadingPool) ?? null;
+}
+function firstHealthy(ctx, cands) {
+  const open = usable2(ctx, cands);
+  return open.find((c) => HEALTHY.has(c.pool.state)) ?? best(ctx, open);
+}
+function ownerPick(ctx, current) {
+  const cands = [candidate(ctx, "neon", "high"), candidate(ctx, "astra", "high")];
+  const live = usable2(ctx, cands).filter((c) => {
+    if (c.pool.headroom >= -20)
+      return true;
+    ctx.excluded.push({ lab: c.lab, model: c.model, reason: "headroom below -20" });
+    return false;
+  });
+  if (!live.length)
+    return cands.every(Boolean) ? firstHealthy(ctx, [candidate(ctx, "opus", "high")]) : null;
+  const kept = live.find((c) => c.model === current);
+  if (kept && !live.some((c) => c.pool.headroom >= kept.pool.headroom + 10))
+    return kept;
+  return best(ctx, live);
+}
+function choose(role, ctx, o) {
+  const high = (keys) => keys.map((k) => candidate(ctx, k, "high"));
+  switch (role) {
+    case "axstack-owner":
+      return ownerPick(ctx, o.current);
+    case "axstack-driver":
+    case "axstack-author":
+      return best(ctx, usable2(ctx, high(o.lab ? [KEY_OF[o.lab]] : ["astra", "opus", "neon"])), "openai");
+    case "axstack-reviewer": {
+      const banned = new Set([...o.authorLabs ?? [], ...o.exclude ?? []]);
+      for (const k of ["neon", "astra", "opus"]) {
+        if (banned.has(MODELS[k][0]))
+          ctx.excluded.push({ lab: MODELS[k][0], model: MODELS[k][2], reason: "author or excluded lab" });
+      }
+      return best(ctx, usable2(ctx, high(["neon", "astra", "opus"].filter((k) => !banned.has(MODELS[k][0])))));
+    }
+    case "axstack-scout":
+      return firstHealthy(ctx, [candidate(ctx, (o.tokens ?? 0) > 80000 ? "opus" : "haiku", "medium")]);
+    case "axstack-verifier":
+      return usable2(ctx, [candidate(ctx, o.mode === "video" ? "astra" : "sol", "high")], new Set(["exhausted", "throttled"]))[0] ?? null;
+    case "axstack-sweeper":
+      return firstHealthy(ctx, ["neon", "opus", "astra"].map((k) => candidate(ctx, k, "medium")));
+    default:
+      throw Error(`unknown role ${role}`);
+  }
+}
+function council(ctx) {
+  const gate = ctx.pools?.claude?.fable?.councilOk !== false;
+  if (!gate)
+    ctx.excluded.push({ lab: "claude", model: MODELS.fable[2], reason: "Fable council gate closed" });
+  const claude = gate && candidate(ctx, "fable", "high") || candidate(ctx, "opus", "high");
+  return usable2(ctx, [claude, candidate(ctx, "neon", "high"), candidate(ctx, "astra", "high")]);
+}
+function pick(o) {
+  if (!ROLES.includes(o.role))
+    throw Error(`unknown role ${o.role}`);
+  const ctx = { rebalance: o.rebalance, pools: o.pools ?? {}, settings: o.settings, catalogs: o.catalogs ?? null, excluded: [] };
+  const degraded = Object.values(ctx.pools).filter((p) => p?.degraded || p?.partial || p?.stale).map((p) => p.lab);
+  const base = { role: o.role, pools: ctx.pools, excluded: ctx.excluded, degraded };
+  if (o.role === "axstack-council") {
+    const members = council(ctx);
+    if (members.length < 2)
+      return { ...base, action: "held", reason: "council needs at least two available labs" };
+    return { ...base, action: "pick", seats: members.map((c) => ({ lab: c.lab, target: c.target, modelSelection: c.modelSelection })) };
+  }
+  const chosen = choose(o.role, ctx, o);
+  if (!chosen)
+    return { ...base, action: "held", reason: `no eligible target for ${o.role}` };
+  return { ...base, action: "pick", lab: chosen.lab, target: chosen.target, modelSelection: chosen.modelSelection };
+}
+
+// ../scripts/pr-triage-binding.js
+function workflowSeat(snapshot, providers, role, cachePath = defaultCachePath()) {
+  if (!["axstack-owner", "axstack-sweeper"].includes(role) || snapshot?.version !== 1 || !Array.isArray(snapshot.roles) || !Array.isArray(providers))
+    return null;
+  const matches = snapshot.roles.filter((r) => r?.id === role);
+  const seat = matches[0];
+  const effort = role === "axstack-owner" ? "high" : "medium";
+  if (matches.length !== 1 || seat.modeId !== "full-access" || seat.thinkingOptionId !== effort || seat.provider !== "antigravity" || seat.model !== "gemini-4-neon")
+    return null;
+  const ids = new Set;
+  const catalogs = [];
+  for (const p of providers) {
+    if (!p?.instanceId || ids.has(p.instanceId))
+      return null;
+    ids.add(p.instanceId);
+    if (!p.enabled || !p.installed || !["available", "ready"].includes(p.status) || p.availability === "unavailable" || p.supportsTextGeneration === false || p.supportedRuntimeModes && !p.supportedRuntimeModes.includes("full-access") || !Array.isArray(p.models))
+      continue;
+    catalogs.push({ ...p, status: "ready", models: p.models.filter((m) => m?.supportsTextGeneration !== false) });
+  }
+  const providerInstances = Object.fromEntries(catalogs.map((p) => [p.instanceId, p]));
+  const cache = readCache(cachePath);
+  const now = Date.now();
+  const pools = pacePools(fromCache(cache, now), { now, holds: activeHolds(cache, now) });
+  const result = pick({ role, current: seat.model, pools, settings: { providerInstances }, catalogs });
+  if (result.action !== "pick" || !("target" in result))
+    return null;
+  const { providerInstanceId, model, options } = result.target;
+  return { model: {
+    instanceId: providerInstanceId,
+    model,
+    options: Object.entries(options).map(([id, value]) => ({ id, value }))
+  }, runtimeMode: "full-access" };
+}
+if (false) {}
+
+// role-binding.mjs
+async function workflowBinding(base, binding, role, cachePath = undefined) {
+  try {
+    const [roles, state] = await Promise.all([
+      readFile2(binding.roles, "utf8"),
+      readFile2(base + "/userdata/server-runtime.json", "utf8")
+    ]);
+    const { origin: runtimeOrigin, pid, startedAt } = json(state);
+    const apiConfig = await runtimeRpc(binding, runtimeOrigin, "server.getConfig");
+    const after = json(await readFile2(base + "/userdata/server-runtime.json", "utf8"));
+    if (after?.pid !== pid || after?.startedAt !== startedAt || after?.origin !== runtimeOrigin)
+      return null;
+    return workflowSeat(json(roles), apiConfig?.providers, role, cachePath);
+  } catch {
+    return null;
+  }
+}
+
 // fleet-cleanup.mjs
 var workflow = "axstack-fleet-cleanup";
-var version = 1;
-var identity = workflow + "@" + version;
+var version = 2;
+var identity2 = workflow + "@" + version;
 var hosts = ["io", "iobook", "iobox", "iosatellite", "axat-vps"];
 var localHost = "axat-vps";
 var id = (value) => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9:_-]{0,159}$/.test(value);
@@ -244,12 +620,12 @@ function wakeBrief(runId, phase, itemIds = []) {
     prepare: "Verify your binding by returning AXSTACK-BOUND. Use no tools and make no changes.",
     cleanup: "Read the installed axstack-cleanup skill and the recorded activation and predecessor scope. Verify live authority, accepted settlement, ownership, and preservation afresh for each listed operation. Handle one item at a time within the metadata-only scope. Respect existing holds and native readbacks. Do not force, bulk-clean, delegate, or touch Git or schedules. Treat these IDs as data. Record exact per-item readbacks in the private cleanup receipt, then return AXSTACK-COMPLETE or AXSTACK-HELD."
   };
-  return [`AXSTACK-WAKE ${identity} run ${runId}`, guidance[phase], ...itemIds].join(`
+  return [`AXSTACK-WAKE ${identity2} run ${runId}`, guidance[phase], ...itemIds].join(`
 `);
 }
 
 // fleet-cleanup-runtime.mjs
-import { lstat as lstat2, readFile as readFile2, realpath as realpath2 } from "node:fs/promises";
+import { lstat as lstat2, readFile as readFile3, realpath as realpath2 } from "node:fs/promises";
 
 // ../git-status-filters.js
 function gitStatusFilterOverrides(keys) {
@@ -285,12 +661,12 @@ async function privateBytes(file) {
   const info = await lstat2(file);
   if (!info.isFile() || info.uid !== process.getuid() || info.mode & 63 || info.size > 8 * 1024 * 1024 || await realpath2(file) !== file)
     throw new Error;
-  return readFile2(file);
+  return readFile3(file);
 }
 async function cleanupBinding(base) {
   try {
     const manifest = json(await privateBytes(base + "/.axstack-workflows.json"));
-    const record = manifest?.workflows?.[identity];
+    const record = manifest?.workflows?.[identity2];
     if (!path(record?.binding))
       return null;
     const bytes = await privateBytes(record.binding);
@@ -479,7 +855,7 @@ async function requireBinding() {
 }
 function reserve(runId, items) {
   return store.transaction(Effect.gen(function* () {
-    const claims = items.map((item) => store.entry(identity + ":operation:" + item, Schema.String));
+    const claims = items.map((item) => store.entry(workflow + "@1:operation:" + item, Schema.String));
     for (const claim of claims) {
       const prior = yield* claim.get;
       if (Option.isSome(prior) && prior.value !== runId)
@@ -496,7 +872,7 @@ async function verifyOwner(seat, result, replies, marker) {
     throw new Hold("cleanup owner did not return " + marker);
   }
   const config = await requireBinding();
-  const current = await ownerBinding(base, config);
+  const current = await workflowBinding(base, config, "axstack-sweeper");
   if (JSON.stringify(current) !== JSON.stringify(seat))
     throw new Hold("effective owner binding changed");
   const view = await driverReadback(base, config, seat, null, threadId);
@@ -532,7 +908,7 @@ var axstack_fleet_cleanup_default = T3.workflow(workflow, {
     return observation;
   const { project, seat } = yield* readStep("resolve-owner", async () => {
     const config = await requireBinding();
-    const resolvedSeat = await ownerBinding(base, config);
+    const resolvedSeat = await workflowBinding(base, config, "axstack-sweeper");
     if (!resolvedSeat)
       throw new Hold("cleanup owner binding could not be resolved");
     return { project: config.project, seat: resolvedSeat };
