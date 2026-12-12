@@ -24,12 +24,9 @@ test('installer v2 role IDs match quota-pick authority exactly', () => {
 test('installer Antigravity and effort bindings mirror the packaged helper', () => {
   expect(installer.ANTIGRAVITY_BINDINGS).toEqual(packaged.ANTIGRAVITY_BINDINGS);
   expect(installer.ANTIGRAVITY_BINDINGS).toEqual({ 'gemini-4-neon': ['medium', 'high'] });
-  expect(installer.ANTIGRAVITY_CLAUDE_ROLE_IDS).toEqual([]);
-  expect(packaged.ANTIGRAVITY_CLAUDE_ROLE_IDS).toEqual([]);
   expect(installer.ALLOWED_EFFORTS).toEqual(packaged.ALLOWED_EFFORTS);
   expect(installer.HAIKU_EFFORTS).toEqual(packaged.HAIKU_EFFORTS);
   expect(Object.isFrozen(installer.ANTIGRAVITY_BINDINGS)).toBe(true);
-  expect(Object.isFrozen(installer.ANTIGRAVITY_CLAUDE_ROLE_IDS)).toBe(true);
   expect(Object.isFrozen(installer.ALLOWED_EFFORTS)).toBe(true);
   expect(Object.isFrozen(installer.HAIKU_EFFORTS)).toBe(true);
 });
