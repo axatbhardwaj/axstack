@@ -11,9 +11,6 @@ export const ANTIGRAVITY_BINDINGS = Object.freeze({
   'gemini-4-neon': Object.freeze(['medium', 'high']),
 });
 
-// V2 binds zero Antigravity Claude seats (retained empty until legacy callers retire).
-export const ANTIGRAVITY_CLAUDE_ROLE_IDS = Object.freeze([]);
-
 const CLASS_FAMILY = Object.freeze({
   fable: 'claude', opus: 'claude', haiku: 'claude',
   astra: 'codex', sol: 'codex',
