@@ -6,7 +6,7 @@ Run [Launch and Doctor](../SKILL.md) before any offline path below. Each file li
 | --- | --- | --- |
 | Install, check, PATH shims, multicall | [install.md](install.md) | Owned install/repeat/uninstall, PATH shim drift, legacy Codex retirement, multicall `--help` |
 | Quota pacing & role/council dispatch | [dispatch.md](dispatch.md) | Headroom pacing, 90s/6h cache, 7 roles + `--council [--judge]`, worktree force, cross-lab block, round cap |
-| PR gates, shape, & retained receipts | [reports.md](reports.md) | `axstack pr facts` stop paths & commit hygiene, `pr-shape` proof, `wait-record` (`fs-lock`), `evidence-inspector`, `command-capture` |
+| PR gates, shape, & retained receipts | [reports.md](reports.md) | `axstack pr facts` stop paths & commit hygiene, `pr-shape` proof, `wait-record`, `evidence-inspector`, `command-capture` |
 | Package payload & exclusions | [package.md](package.md) | Exact-members Bash index over `bun pm pack --dry-run`, repo-skill exclusion, no `.tgz` written |
 | Timers, native workflows, sandbox, release | [workflows.md](workflows.md) | `sync-default`, `single-server`, peer Docker sandbox tests, native workflow bundles/health, `publish.yml` token probe |
 | Fleet load telemetry | [telemetry.md](telemetry.md) | `axstack load` (`axnet-load`) local `/proc` sampling, IOPS spike dampening, read-only JSON output |
