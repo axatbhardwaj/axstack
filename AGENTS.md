@@ -109,7 +109,6 @@
   Vendored payloads need provenance and their upstream license. Use only the
   narrow Bun-backed `node:fs` and `node:fs/promises` built-in exception; do not
   introduce a Node.js runtime contract.
-- Keep the Linux/glibc requirement for `fs-lock.js`, because it loads `libc.so.6` via Bun FFI and fails closed elsewhere.
 - Run vendored Node-oriented anatomy code with Bun.
   Anatomy has no installer network or Git step; this exception adds no runtime dependencies.
 - Permit review-only Playwright MCP image checks against exact final page bytes before delivery; unobservable resources report unknown.
