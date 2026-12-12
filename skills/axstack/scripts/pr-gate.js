@@ -383,36 +383,34 @@ function baseStops(repo, base) {
   return parseObject(git(repo, 'show', blob), blob);
 }
 
-function main(argv) {
-  if (argv.join(' ') === '--help' || argv.join(' ') === 'facts --help') {
-    console.log(help);
-    return 0;
-  }
-  const args = options(argv);
-  const repo = git(args['--repo'], 'rev-parse', '--show-toplevel').replace(/\n$/, '');
-  const resolve = ref => git(repo, 'rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`).trim();
-  const base = resolve(args['--base']), head = resolve(args['--head']);
-  const merge = runGit(repo, 'merge-base', base, head);
-  const mergeBase = merge.exitCode === 0 && !merge.signalCode ? merge.stdout.toString().trim() : null;
-  const comparisonError = mergeBase ? '' : merge.stderr.toString().trim() || 'no common ancestor';
-  const comparison = mergeBase ? compareHistory(repo, mergeBase, head, !!args['--allow-large']) : { paths: [] };
-  const { stops, excludeStops = [] } = args['--stops'] ? readObject(args['--stops']) : baseStops(repo, base);
-  for (const [name, patterns] of Object.entries({ stops, excludeStops })) {
-    if (!Array.isArray(patterns) || !patterns.every(pattern => typeof pattern === 'string' && pattern.trim())) {
-      throw Error(`${name} must be an array of non-empty glob strings`);
-    }
-  }
-  const pr = args['--pr-file'] ? readObject(args['--pr-file']) : null;
-  const facts = evaluatePrGate({ ...comparison, head, stops, excludeStops, pr, comparisonError, security: args['--security'] });
-  console.log(JSON.stringify({ base, head, mergeBase, ...facts }, null, args['--json'] ? 0 : 2));
-  return facts.summary.fail || facts.summary.unknown ? 2 : 0;
-}
-
-if (import.meta.main) {
+export function main(argv) {
   try {
-    process.exitCode = main(process.argv.slice(2));
+    if (argv.join(' ') === '--help' || argv.join(' ') === 'facts --help') {
+      console.log(help);
+      return 0;
+    }
+    const args = options(argv);
+    const repo = git(args['--repo'], 'rev-parse', '--show-toplevel').replace(/\n$/, '');
+    const resolve = ref => git(repo, 'rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`).trim();
+    const base = resolve(args['--base']), head = resolve(args['--head']);
+    const merge = runGit(repo, 'merge-base', base, head);
+    const mergeBase = merge.exitCode === 0 && !merge.signalCode ? merge.stdout.toString().trim() : null;
+    const comparisonError = mergeBase ? '' : merge.stderr.toString().trim() || 'no common ancestor';
+    const comparison = mergeBase ? compareHistory(repo, mergeBase, head, !!args['--allow-large']) : { paths: [] };
+    const { stops, excludeStops = [] } = args['--stops'] ? readObject(args['--stops']) : baseStops(repo, base);
+    for (const [name, patterns] of Object.entries({ stops, excludeStops })) {
+      if (!Array.isArray(patterns) || !patterns.every(pattern => typeof pattern === 'string' && pattern.trim())) {
+        throw Error(`${name} must be an array of non-empty glob strings`);
+      }
+    }
+    const pr = args['--pr-file'] ? readObject(args['--pr-file']) : null;
+    const facts = evaluatePrGate({ ...comparison, head, stops, excludeStops, pr, comparisonError, security: args['--security'] });
+    console.log(JSON.stringify({ base, head, mergeBase, ...facts }, null, args['--json'] ? 0 : 2));
+    return facts.summary.fail || facts.summary.unknown ? 2 : 0;
   } catch (error) {
     console.error(`pr-gate: ${error.message}`);
-    process.exitCode = 1;
+    return 1;
   }
 }
+
+if (import.meta.main) process.exitCode = main(process.argv.slice(2));
