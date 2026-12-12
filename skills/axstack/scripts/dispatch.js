@@ -16,9 +16,9 @@ export const help = `Usage:
 Flags: --role (${ROLES.join('|')}), --council, --judge, --author-lab, --lab, --exclude,
   --tokens, --mode (browser|device|video), --round, --security, --capabilities,
   --settings, --usage-file, --catalog-dir, --cache-file, --now, --json, --help.
-Read-only: reads settings, usage snapshots (or the configured cliproxy hub when
-  --usage-file is omitted), quota cache (90s fresh / 6h stale fallback and holds),
-  catalogs, and capabilities JSON; writes nothing and retains no state.
+Read-only: reads settings, quota cache (90s fresh / 6h stale fallback and holds),
+  catalogs and capabilities JSON. Without --usage-file, may query the cliproxy hub
+  and run agy usage --json in the T3 usage home (10s timeout). No cache writes.
 Exit codes: 0 ok, 1 error, 2 hold/blocked.`;
 
 const VALUE = ['--role', '--lab', '--tokens', '--mode', '--round', '--capabilities',
@@ -176,14 +176,15 @@ async function readInputs(f, checkCrossProvider) {
   const capabilities = hasCapabilities ? JSON.parse(fs.readFileSync(f['--capabilities'], 'utf8')) : null;
   if (hasCapabilities) validateCapabilities(capabilities);
   let loaded = null;
-  try { loaded = loadSettings(f['--settings'] ?? `${process.env.HOME}/.t3/userdata/settings.json`); }
+  const agySettingsPath = f['--settings'] ?? `${process.env.HOME}/.t3/userdata/settings.json`;
+  try { loaded = loadSettings(agySettingsPath); }
   catch (err) { if (f['--settings']) throw err; }
   const hasUsage = Object.hasOwn(f, '--usage-file');
   const usage = hasUsage ? JSON.parse(fs.readFileSync(f['--usage-file'], 'utf8')) : null;
   if (hasUsage && !Array.isArray(usage)) throw Error('--usage-file must hold a snapshot array');
   const cachePath = f['--cache-file'] ?? (hasUsage ? null : defaultCachePath());
   const g = await gather({
-    settings: loaded?.settings, settingsPath: loaded?.path, usage,
+    settings: loaded?.settings, settingsPath: loaded?.path, agySettingsPath, usage,
     cachePath, readOnly: true, now,
   });
   const dirCatalogs = f['--catalog-dir'] ? loadCatalogs(loaded?.settings, f['--catalog-dir']) : null;
