@@ -100,7 +100,7 @@ export async function replay(scenario = {}) {
     const binding = JSON.stringify(config);
     const record = { binding: dir + '/binding.json', bindingDigest: new Bun.CryptoHasher('sha256').update(binding).digest('hex') };
     writeFileSync(dir + '/binding.json', scenario.bindingGap ? binding + ' ' : binding, { mode: 0o600 });
-    writeFileSync(dir + '/.axstack-workflows.json', JSON.stringify({ workflows: { [workflow + '@2']: record } }), { mode: 0o600 });
+    writeFileSync(dir + '/.axstack-workflows.json', JSON.stringify({ workflows: { [workflow + '@3']: record } }), { mode: 0o600 });
     writeFileSync(dir + '/receipt', JSON.stringify(receipt), { mode: 0o600 });
     writeFileSync(dir + '/token', 'fixture-only', { mode: 0o600 });
     writeFileSync(dir + '/calls', '');
