@@ -71,7 +71,7 @@ test('pick: reviewer multi-lab exclusion, exit 2 with none left, and council', (
   expect((await cli('pick', '--role', 'axstack-escalate', ...base)).code).toBe(1);
   expect((await cli('pick', '--role', 'axstack-driver', '--kind', 'concrete', ...base)).code).toBe(1);
   const scout = (await cli('pick', '--role', 'axstack-scout', '--tokens', '120000', ...base)).json();
-  expect(scout.target.model).toBe('claude-opus-5-5');
+  expect(scout.target.model).toBe('gpt-6.2-sol');
   expect((await cli('pick', '--role', 'axstack-bogus', ...base)).code).toBe(1);
 }));
 
