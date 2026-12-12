@@ -161,10 +161,10 @@ test('waiting parents, delegated drivers and non-idle reads never move', () =>
 
 test('each missing lifecycle or binding field independently prevents a switch', () =>
   fixture(({ plan }) => {
-    const required = ['status', 'settled', 'archived', 'snoozed', 'pinned', 'activeRunId', 'parentThreadId',
+    const required = ['title', 'status', 'settled', 'archived', 'snoozed', 'pinned', 'activeRunId', 'parentThreadId',
       'relationshipToParent', 'blockedOnThreadWait', 'pendingBackgroundTasks', 'pendingRequestCount', 'model', 'providerInstanceId'];
     const rows = required.map((key) => ({ ...idle, threadId: key, [key]: undefined }));
-    const malformed = [{ pendingBackgroundTasks: { length: 0 } }, { pinnedModel: 'true' },
+    const malformed = [{ title: 9 }, { pendingBackgroundTasks: { length: 0 } }, { pinnedModel: 'true' },
       { providerInstanceId: ['antigravity'] }];
     const result = plan([idle, ...rows, ...malformed.map((fields, i) => ({ ...idle, threadId: String(i), ...fields }))]);
     expect(result.switches.map((s) => s.threadId)).toEqual(['owner']);
