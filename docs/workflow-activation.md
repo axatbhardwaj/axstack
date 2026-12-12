@@ -9,7 +9,7 @@ Axstack ships native T3 workflow sources and bundles in the npm package (`skills
 3. Run conformance on that host and opt in using its private receipt (a T3 version change, different environment, or failed receipt holds opt-in until conformance passes again):
 
 ```sh
-axstack workflow conformance --binding /absolute/private/conformance.json --out /absolute/private/receipt.json
+axstack workflow refresh-conformance --binding /absolute/private/conformance.json --out /absolute/private/receipt.json
 axstack workflow opt-in --name axstack-load-probe --binding /absolute/private/probe.json --conformance /absolute/private/receipt.json --yes
 ```
 
@@ -30,7 +30,7 @@ Prepare a mode-`0600` private binding outside the repository and T3 base:
 ```
 
 - `registryTokenFile` (mode `0600`) holds a T3 token scoped to `orchestration:read` for local registry and binding readback.
-- The server's `gh` login determines which author's open PRs are reported. The report turn runs read-only with the installed triage report seat *(rebound to `axstack-sweeper` in the workflow-role-rebinding branch)*.
+- The server's `gh` login determines which author's open PRs are reported. The report turn runs read-only with the installed `axstack-sweeper` role.
 
 ```sh
 axstack workflow opt-in --name axstack-pr-triage --binding /absolute/private/pr-triage.json --conformance /absolute/private/receipt.json --yes
