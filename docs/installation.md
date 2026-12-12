@@ -13,13 +13,13 @@ For host services, timers, and release rollouts, see [Host operations](host-oper
 ### Install
 
 ```text
-axstack install --preset <mixed|codex-only|claude-only> --bundle <dir> --skills-dir <dir> [--instructions <file>] [--claude-settings <file>|--no-claude-settings] [--harness <name>] [--force] [--yes]
+axstack install --preset mixed --bundle <dir> --skills-dir <dir> [--instructions <file>] [--claude-settings <file>|--no-claude-settings] [--harness <name>] [--force] [--yes]
 ```
 
-- `--preset` is required by the current CLI (`mixed` is the recommended v2 policy; `codex` and `claude` are aliases for `codex-only` and `claude-only` until the single-policy installer migration merges).
-- `--bundle` defaults to the package root containing `skills/` and `profiles/presets/*.json`.
+- Pass `--preset mixed` on every install. Single-provider presets and their aliases are retired.
+- `--bundle` defaults to the package root containing `skills/` and `profiles/presets/mixed.json`.
 - `--skills-dir` overrides the harness default. For Codex, the canonical default is `~/.agents/skills`; an explicit `--skills-dir` disables automatic legacy `$CODEX_HOME/skills` retirement.
-- `--instructions` selects the file receiving the managed `<!-- axstack:begin v1 -->` routing block (defaults: `~/.claude/CLAUDE.md`, `$CODEX_HOME/AGENTS.md` or `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`, `~/.gemini/GEMINI.md`).
+- `--instructions` selects the file receiving the managed `<!-- axstack:begin v2 -->` routing block (defaults: `~/.claude/CLAUDE.md`, `$CODEX_HOME/AGENTS.md` or `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`, `~/.gemini/GEMINI.md`).
 - `--harness` resolves skill and instruction defaults for `claude`, `codex`, `opencode`, or `antigravity`. Grok requires explicit `--skills-dir`.
 - `--claude-settings` / `--no-claude-settings` control the optional Claude Code subagent-default key; they do not configure T3 roles.
 - `--force` replaces edited owned files and adopts unknown files at bundle destinations.
@@ -78,11 +78,11 @@ Opt-in systemd user unit templates ship in `<skills-dir>/axstack/systemd/` (`axs
 
 ## Role data and presets
 
-The installer copies the selected preset from `profiles/presets/*.json` to `<skills-dir>/axstack/roles.json` as an owned file. Live v2 routing uses `axstack quota` and `axstack dispatch` across seven roles plus Council (`axstack-owner`, `axstack-driver`, `axstack-author`, `axstack-reviewer`, `axstack-scout`, `axstack-verifier`, `axstack-sweeper`, `axstack-council`). See [Seven roles plus Council](workflows.md#seven-roles-plus-council).
+The installer copies the single v2 policy from `profiles/presets/mixed.json` to `<skills-dir>/axstack/roles.json` as an owned file. Live v2 routing uses `axstack quota` and `axstack dispatch` across seven roles plus Council (`axstack-owner`, `axstack-driver`, `axstack-author`, `axstack-reviewer`, `axstack-scout`, `axstack-verifier`, `axstack-sweeper`, `axstack-council`). See [Seven roles plus Council](workflows.md#seven-roles-plus-council).
 
 ## Owned instruction block
 
-The `<!-- axstack:begin v1 -->` / `<!-- axstack:end -->` block routes all delegated workers, reviewers, and cross-harness work through `t3-code` MCP `delegate_task` (with `isolation:"worktree"` for writers) and forbids harness-native subagent tools.
+The `<!-- axstack:begin v2 -->` / `<!-- axstack:end -->` block routes all delegated workers, reviewers, and cross-harness work through `t3-code` MCP `delegate_task` (with `isolation:"worktree"` for writers) and forbids harness-native subagent tools.
 
 - Top-level drivers use `t3_thread_launch` only after an explicit user request.
 - Every other top-level launch, including using `t3_thread_launch` as an author fallback, requires an explicit user request.
