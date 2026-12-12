@@ -14,7 +14,7 @@ const p = (id, provider, model, effort = 'high') => ({
 const V2_ROLES = [
   p('axstack-author', 'codex', 'gpt-6.3-astra', 'high'),
   p('axstack-reviewer', 'claude', 'claude-opus-5-5', 'high'),
-  p('axstack-scout', 'claude', 'claude-haiku-5-5', 'medium'),
+  p('axstack-scout', 'codex', 'gpt-6.2-sol', 'medium'),
 ];
 
 function fixture() {
