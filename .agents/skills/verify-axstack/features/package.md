@@ -68,6 +68,8 @@ for MEMBER in \
   skills/axstack/vendor/mermaid/PROVENANCE.md \
   skills/axstack/workflows/catalog.json \
   skills/axstack/workflows/bundle-digests.json \
+  skills/axstack-plan/SKILL.md \
+  skills/axstack-council/SKILL.md \
   skills/axstack-implement/SKILL.md \
   skills/axstack-review/SKILL.md \
   skills/axstack-debug/SKILL.md \
@@ -96,8 +98,6 @@ if grep -Eq '\.agents/|\.claude/|verify-axstack/|tests/workflows/fixtures/mermai
   exit 1
 fi
 ```
-
-*Parallel-branch note:* once `refactor/axstack-v2-lean-skills` merges, add `skills/axstack-plan/SKILL.md` and `skills/axstack-council/SKILL.md` to the `for MEMBER` list above. Once `feat/v2-quota-roles-installer-migration` merges, update `profiles/presets/mixed.json` if role data moves to `profiles/roles.json`.
 
 Run the package and prose-budget suites:
 
