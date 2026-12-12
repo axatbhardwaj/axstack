@@ -108,7 +108,7 @@ test('migration transfers an unchanged legacy AGENTS.md binding into a preinstal
   expect(canonicalManifest.instructions.path).toBe(instructions);
   expect(existsSync(join(f.legacy, '.axstack-manifest.json'))).toBe(false);
   expect(existsSync(join(f.legacy, 'axstack-demo', 'SKILL.md'))).toBe(false);
-  expect(readFileSync(instructions, 'utf8')).toContain('<!-- axstack:begin v1 -->');
+  expect(readFileSync(instructions, 'utf8')).toContain('<!-- axstack:begin v2 -->');
 });
 
 test('migration accepts an older managed instruction block and retires the legacy install', () => {
