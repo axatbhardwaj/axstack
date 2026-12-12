@@ -105,7 +105,7 @@ Record the run ID and reconcile via `t3 workflow show <run-id> --json`:
 - **Running / waiting:** keep a one-shot check (~30 min) bound to the release driver.
 - **Paused / unreadable:** hold in the driver thread listing outstanding hosts from the journal; resume after restoring access. For a failed install, retry with a fresh key (e.g. `vX.Y.Z-2`).
 - **Cancelled with stale lease:** verify the installer exited, then clear `t3 workflow store delete release-reinstall:release:<version>:<host>` and `t3 workflow store delete release-reinstall:host:<host>`.
-- **Completed with five receipts:** record per-host installed version, PATH shim cleanliness (`axstack check`), `axstack-quota status`, `sync-default --dry-run`, both timers' active/enabled states and pool drop-in, VPS global Bun package, and `iosatellite` provisioning plus closed-lid verification state separately. Refresh native workflow conformance (`axstack workflow conformance`) on opted-in hosts after bundle or T3 updates.
+- **Completed with five receipts:** record per-host installed version, PATH shim cleanliness (`axstack check`), `axstack-quota status`, `sync-default --dry-run`, both timers' active/enabled states and pool drop-in, VPS global Bun package, and `iosatellite` provisioning plus closed-lid verification state separately. Refresh native workflow conformance (`axstack workflow refresh-conformance --binding <file> --out <receipt>`) on opted-in hosts after bundle or T3 updates.
 
 ### Manual reinstall and rollback
 
