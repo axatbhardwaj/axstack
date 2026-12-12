@@ -1,48 +1,54 @@
 import { expect, test } from 'bun:test';
 import { assertBundleRoles, assessRoleReadiness, deriveModelClass } from '../../../src/roles.js';
 
-const role = (id, model = 'model') => ({
+const role = (id, model = 'gpt-6.3-astra', overrides = {}) => ({
   id,
   name: id,
   provider: 'codex',
   model,
+  thinkingOptionId: 'high',
+  ...overrides,
 });
 
-
-test('model classes derive only from complete Codex IDs and Claude family prefixes', () => {
+test('model classes accept v2 Codex and Claude families and reject legacy or mismatched classes', () => {
+  for (const [modelClass, id, provider, effort] of [
+    ['astra', 'gpt-6.3-astra', 'codex', 'high'],
+    ['sol', 'gpt-6.2-sol', 'codex', 'high'],
+    ['fable', 'claude-fable-5-2', 'claude', 'high'],
+    ['opus', 'claude-opus-5-5', 'claude', 'high'],
+    ['haiku', 'claude-haiku-5-5', 'claude', 'medium'],
+  ]) {
+    expect(() => assertBundleRoles([role('axstack-driver', id, {
+      provider, modelClass, thinkingOptionId: effort,
+    })]), `${modelClass} ${id}`).not.toThrow();
+  }
   for (const [modelClass, id, provider] of [
-    ['sol', 'gpt-6.10-sol', 'codex'],
-    ['astra', 'gpt-6-astra', 'codex'],
+    ['sonnet', 'claude-sonnet-5-5', 'claude'],
     ['luna', 'gpt-6.1-luna', 'codex'],
     ['terra', 'gpt-6.1-terra', 'codex'],
-    ...['fable', 'opus', 'sonnet', 'haiku'].map((name) => [name, `claude-${name}-5-5`, 'claude']),
   ]) {
-    expect(() => assertBundleRoles([{ ...role('axstack-driver', id), provider, modelClass, ...(modelClass === 'terra' ? { thinkingOptionId: 'high' } : {}) }])).not.toThrow();
+    expect(() => assertBundleRoles([role('axstack-driver', id, { provider, modelClass })]), modelClass).toThrow();
   }
   for (const id of ['gpt-5.6-terra', 'gpt-5.5', 'gpt-reserve', 'gpt-6-sol-preview', 'xgpt-6-sol']) {
-    expect(() => assertBundleRoles([{ ...role('axstack-driver', id), modelClass: 'sol' }])).toThrow();
+    expect(() => assertBundleRoles([role('axstack-driver', id, { modelClass: 'sol' })])).toThrow();
   }
 });
 
 test('deriveModelClass maps exact model families and rejects IDs outside them', () => {
   for (const [model, expected] of [
-    ['gpt-6-sol', 'sol'],
-    ['gpt-6.1-sol', 'sol'],
-    ['gpt-6.10-luna', 'luna'],
-    ['gpt-6.1-terra', 'terra'],
-    ['gpt-5.6-sol', 'sol'],
-    ['gpt-5.6-luna', 'luna'],
-    ['gpt-5.6-terra', 'terra'],
+    ['gpt-6.3-astra', 'astra'],
+    ['gpt-6.2-sol', 'sol'],
+    ['claude-fable-5-2', 'fable'],
     ['claude-opus-5-5', 'opus'],
+    ['claude-haiku-5-5', 'haiku'],
+    ['claude-sonnet-5-5', 'sonnet'],
+    ['gpt-6.1-luna', 'luna'],
+    ['gpt-6.1-terra', 'terra'],
     ['gpt-5.5', null],
     ['gpt-reserve', null],
     ['gpt-sol', null],
     ['gpt-6..1-sol', null],
     ['gpt-6-sol-mini', null],
-    ['gpt-6.1-terra-preview', null],
-    ['gpt-6..1-terra', null],
-    ['xgpt-6.1-terra', null],
-    ['gpt-terra', null],
     ['xgpt-6-sol', null],
     ['claude-opus', null],
     ['claude-opusx-5', null],
@@ -53,41 +59,76 @@ test('deriveModelClass maps exact model families and rejects IDs outside them', 
   }
 });
 
-test('role rows accept class only, class with matching pin, legacy pin and allowlisted absence', () => {
-  const rows = [
-    { id: 'axstack-driver', name: 'Driver', provider: 'codex', modelClass: 'sol' },
-    { ...role('axstack-monitor', null), modelClass: 'astra' },
-    { ...role('axstack-advisor-claude', 'claude-opus-5-5'), provider: 'claude', modelClass: 'opus' },
-    { ...role('axstack-research-code', 'gpt-5.6-terra'), thinkingOptionId: 'high' },
-    { ...role('axstack-checker', null), provider: 'claude', modelClass: 'sonnet' },
-    { ...role('axstack-research-code-sol', null), modelClass: 'terra', thinkingOptionId: 'high' },
+test('v2 bundle roles enforce effort ceiling, Haiku medium-only, Sonnet ban, and v2 role IDs', () => {
+  const valid = [
+    role('axstack-owner', 'gemini-4-neon', { provider: 'antigravity', modeId: 'full-access', thinkingOptionId: 'high' }),
+    role('axstack-driver', 'gpt-6.3-astra', { modelClass: 'astra', modeId: 'full-access', thinkingOptionId: 'high' }),
+    role('axstack-author', 'gpt-6.3-astra', { modelClass: 'astra', modeId: 'full-access', thinkingOptionId: 'high' }),
+    role('axstack-reviewer', 'claude-opus-5-5', { provider: 'claude', modelClass: 'opus', modeId: 'bypassPermissions', thinkingOptionId: 'high' }),
+    role('axstack-scout', 'claude-haiku-5-5', { provider: 'claude', modelClass: 'haiku', modeId: 'bypassPermissions', thinkingOptionId: 'medium' }),
+    role('axstack-verifier', 'gpt-6.2-sol', { modelClass: 'sol', modeId: 'full-access', thinkingOptionId: 'high' }),
+    role('axstack-sweeper', 'gemini-4-neon', { provider: 'antigravity', modeId: 'full-access', thinkingOptionId: 'medium' }),
   ];
-  expect(() => assertBundleRoles(rows)).not.toThrow();
-  expect(assessRoleReadiness(rows, 'mixed')).toEqual({ ready: true, gaps: [] });
-});
+  expect(() => assertBundleRoles(valid)).not.toThrow();
+  expect(assessRoleReadiness(valid, 'mixed')).toEqual({ ready: true, gaps: [] });
 
-test('role rows reject class/provider and pin/class mismatches before installation', () => {
-  for (const [row, message] of [
-    [{ ...role('axstack-driver', null), provider: 'claude', modelClass: 'sol' }, /class.*provider/i],
-    [{ ...role('axstack-driver', 'gpt-6-luna'), modelClass: 'sol' }, /pin.*class/i],
-    [{ ...role('axstack-driver', 'gpt-5.6-terra'), modelClass: 'sol' }, /pin.*class/i],
-    [{ ...role('axstack-driver', null), provider: 'claude', modelClass: 'terra' }, /class.*provider/i],
-    [{ ...role('axstack-driver', null), modelClass: 'unknown' }, /modelClass/i],
-    [{ ...role('axstack-driver', null), modelClass: ['sol'] }, /modelClass/i],
+  for (const [bad, pattern] of [
+    [role('axstack-diligence', 'claude-opus-5-5', { provider: 'claude' }), /legacy|unknown|v2 role/i],
+    [role('axstack-reviewer-primary', 'gpt-6.2-sol'), /legacy|unknown|v2 role/i],
+    [role('axstack-escalate', 'claude-fable-5-2', { provider: 'claude' }), /legacy|unknown|v2 role/i],
+    [role('axstack-author', 'claude-sonnet-5-5', { provider: 'claude' }), /sonnet/i],
+    [role('axstack-author', 'gpt-6.3-astra', { thinkingOptionId: 'low' }), /effort|low/i],
+    [role('axstack-author', 'gpt-6.3-astra', { thinkingOptionId: 'xhigh' }), /effort|xhigh/i],
+    [role('axstack-author', 'claude-opus-5-5', { provider: 'claude', thinkingOptionId: 'max' }), /effort|max/i],
+    [role('axstack-owner', 'gemini-4-neon', { provider: 'antigravity', modeId: 'full-access', thinkingOptionId: 'Ultrafast' }), /effort|thought_level|medium or high/i],
+    [role('axstack-scout', 'claude-haiku-5-5', { provider: 'claude', modelClass: 'haiku', thinkingOptionId: 'high' }), /haiku|medium/i],
+    [role('axstack-driver', null, { provider: 'claude', modelClass: 'sol' }), /class.*provider/i],
+    [role('axstack-driver', 'gpt-6.3-astra', { modelClass: 'sol' }), /pin.*class/i],
+    [role('axstack-driver', null, { modelClass: 'unknown' }), /modelClass/i],
+    [role('axstack-driver', null, { modelClass: ['sol'] }), /modelClass/i],
     [{ id: 'axstack-driver', name: 'Driver', provider: 'codex' }, /model/i],
+    [role('axstack-driver', 'gpt-6.3-astra', { failover: 'claude' }), /failover/i],
+    [role('axstack-owner', 'claude-opus-5-5', { provider: 'antigravity', modeId: 'full-access', thinkingOptionId: 'high' }), /gemini-4-neon/],
   ]) {
-    expect(() => assertBundleRoles([row])).toThrow(message);
+    expect(() => assertBundleRoles([bad]), JSON.stringify(bad)).toThrow(pattern);
   }
 });
 
+test('axstack-council validates 3 blind high seats across distinct labs with no xhigh or max', () => {
+  const council = {
+    id: 'axstack-council',
+    name: 'Axstack council',
+    provider: 'claude',
+    modelClass: 'fable',
+    model: 'claude-fable-5-2',
+    modeId: 'bypassPermissions',
+    thinkingOptionId: 'high',
+    council: {
+      modes: ['fast-council', 'arena-judge'],
+      seats: [
+        { lab: 'claude', provider: 'claude', modelClass: 'fable', model: 'claude-fable-5-2', fallbackModel: 'claude-opus-5-5', modeId: 'bypassPermissions', thinkingOptionId: 'high' },
+        { lab: 'google', provider: 'antigravity', model: 'gemini-4-neon', modeId: 'full-access', thinkingOptionId: 'high' },
+        { lab: 'openai', provider: 'codex', modelClass: 'astra', model: 'gpt-6.3-astra', modeId: 'full-access', thinkingOptionId: 'high' },
+      ],
+    },
+  };
+  expect(() => assertBundleRoles([council])).not.toThrow();
+  expect(assessRoleReadiness([council], 'mixed')).toEqual({ ready: true, gaps: [] });
 
-test('bundle validation requires high for any Terra class or explicit model pin', () => {
-  for (const binding of [{ modelClass: 'terra' }, { model: 'gpt-6.1-terra' }]) {
-    for (const effort of [undefined, 'medium', 'xhigh']) {
-      expect(() => assertBundleRoles([{ id: 'axstack-custom', name: 'Custom', provider: 'codex',
-        ...binding, ...(effort ? { thinkingOptionId: effort } : {}) }])).toThrow(/Terra.*high/i);
-    }
-    expect(() => assertBundleRoles([{ id: 'axstack-custom', name: 'Custom', provider: 'codex',
-      ...binding, thinkingOptionId: 'high' }])).not.toThrow();
-  }
+  expect(() => assertBundleRoles([{ ...role('axstack-author'), council: council.council }])).toThrow(/council/i);
+  expect(() => assertBundleRoles([{ ...council, council: { ...council.council, seats: council.council.seats.slice(0, 2) } }])).toThrow(/3.*seat/i);
+  expect(() => assertBundleRoles([{
+    ...council,
+    council: {
+      ...council.council,
+      seats: council.council.seats.map((s) => (s.lab === 'openai' ? { ...s, thinkingOptionId: 'xhigh' } : s)),
+    },
+  }])).toThrow(/high/i);
+  expect(() => assertBundleRoles([{
+    ...council,
+    council: {
+      ...council.council,
+      seats: council.council.seats.map((s) => (s.lab === 'google' ? { ...s, provider: 'codex', model: 'gpt-6.2-sol' } : s)),
+    },
+  }])).toThrow(/distinct.*famil|antigravity|lab/i);
 });
