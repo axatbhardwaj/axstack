@@ -18,6 +18,7 @@ while read -r KIND SIZE FILE || [[ -n "$FILE" ]]; do
 done < "$EVIDENCE/pack.log"
 for MEMBER in \
   bin/axstack.js \
+  bin/axstack-aot.js \
   bin/axstack-quota.js \
   tools/axnet-load/axnet-load.js \
   tools/axnet-load/lib.js \
