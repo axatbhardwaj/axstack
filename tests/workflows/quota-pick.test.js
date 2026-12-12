@@ -35,8 +35,8 @@ test('T3 delegate_task and t3_thread_launch options are an { option: value } map
   expect(assertAllowed({ providerInstanceId: 'x', model: 'gemini-4-neon', options: { thought_level: 'high' } }).options)
     .toEqual({ thought_level: 'high' });
   const r = run('axstack-scout');
-  expect(r.target.options).toEqual({ effort: 'medium' });
-  expect(r.modelSelection.options).toEqual({ effort: 'medium' });
+  expect(r.target.options).toEqual({ reasoningEffort: 'medium' });
+  expect(r.modelSelection.options).toEqual({ reasoningEffort: 'medium' });
 });
 
 test('owner keeps current unless the challenger leads by at least 10 headroom points', () => {
@@ -115,10 +115,13 @@ test('reviewer excludes every author lab, never picks Sol, and holds without a l
   expect(JSON.stringify(blocked)).not.toContain('gpt-6.2-sol');
 });
 
-for (const [tokens, expected, value] of [[undefined, 'claude-haiku-5-5', 'medium'], [80000, 'claude-haiku-5-5', 'medium'],
-  [80001, 'claude-opus-5-5', 'medium']]) test(`scout with ${tokens} tokens -> ${expected}`, () => {
+for (const tokens of [undefined, 80000, 80001]) test(`scout stays on Sol medium with ${tokens} tokens`, () => {
   const r = run('axstack-scout', pools(), { tokens });
-  expect([model(r), effort(r)]).toEqual([expected, value]);
+  expect([model(r), effort(r)]).toEqual(['gpt-6.2-sol', 'medium']);
+});
+
+test('scout holds when Codex is exhausted even if Claude is healthy', () => {
+  expect(run('axstack-scout', pools({ openai: pool('openai', 'exhausted') })).action).toBe('held');
 });
 
 test('roles are seven plus axstack-council; escalate is retired', () => {
