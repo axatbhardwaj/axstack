@@ -1,8 +1,7 @@
 // Read-only wait-record fact helper (read) and hardened SSH readback plan helper (ssh-argv).
-import { constants, closeSync, fstatSync, lstatSync, openSync, readlinkSync, readSync, realpathSync, statSync } from 'node:fs';
+import { constants, closeSync, fstatSync, lstatSync, openSync, readdirSync, readlinkSync, readSync, realpathSync, statSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { FsLockError, closeFd, listAt, openAt, statAt, walkAt } from './fs-lock.js';
 import { gitArgv, gitEnv } from './git-argv.js';
 
 const help = `Usage:
@@ -273,6 +272,27 @@ function readBelow(dirFd, name, root, budget) {
     closeSync(fd);
   }
 }
+// Walk one component at a time through the pinned parent fd, so that a
+// concurrent rename cannot substitute a symlink between inspection and open.
+function openDirectory(path) {
+  try {
+    return openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  } catch (error) {
+    throw new Unsafe(`${path}: ${error.code ?? 'directory open failed'}`);
+  }
+}
+function openCanonical(path) {
+  let fd = openDirectory('/');
+  for (const name of path.slice(1).split('/')) {
+    const parent = fd;
+    try {
+      fd = openDirectory(`/proc/self/fd/${parent}/${name}`);
+    } finally {
+      closeSync(parent);
+    }
+  }
+  return fd;
+}
 // Opens a root directory without following it; null when absent.
 function openRoot(path) {
   let st;
@@ -282,10 +302,10 @@ function openRoot(path) {
   }
   if (st.isSymbolicLink() || !st.isDirectory()) throw new Unsafe(`${path}: root is a symlink or not a directory`);
   const canonical = join(realpathSync(dirname(path)), basename(path));
-  const fd = walkAt(canonical, [], false);
+  const fd = openCanonical(canonical);
   const real = fstatSync(fd);
-  if (real.ino !== st.ino || real.uid !== process.getuid()) {
-    closeFd(fd);
+  if (real.dev !== st.dev || real.ino !== st.ino || real.uid !== process.getuid()) {
+    closeSync(fd);
     throw new Unsafe(`${path}: root changed or not owned by this uid`);
   }
   return { fd, canonical };
@@ -294,30 +314,35 @@ function openRoot(path) {
 function scanRoot(rootPath, kind, ctx) {
   let root;
   try { root = openRoot(rootPath); } catch (error) {
-    if (error instanceof Unsafe || error instanceof FsLockError && error.code === 2) return void ctx.unsafe.push(error.message);
+    if (error instanceof Unsafe) return void ctx.unsafe.push(error.message);
     throw error;
   }
   if (!root) return void ctx.skipped.push(`${kind}: absent`);
   try {
-    const names = listAt(root.fd);
+    const names = readdirSync(`/proc/self/fd/${root.fd}`).sort();
     if (names.length > MAX_DIRS) return void ctx.unsafe.push(`${kind}: more than ${MAX_DIRS} run dirs`);
     ctx.scanned.push(`${kind}: ${names.length} entries`);
     for (const name of names) {
       if (name.startsWith('.')) continue;
       try { scanRun(root, name, kind, ctx); } catch (error) {
-        if (error instanceof Unsafe || error instanceof FsLockError && error.code === 2) ctx.unsafe.push(error.message);
+        if (error instanceof Unsafe) ctx.unsafe.push(error.message);
         else throw error;
       }
     }
   } finally {
-    closeFd(root.fd);
+    closeSync(root.fd);
   }
 }
 function scanRun(root, name, kind, ctx) {
-  const entry = statAt(root.fd, name);
-  if (entry === 'symlink') throw new Unsafe(`${root.canonical}/${name}: run dir is a symlink`);
-  if (entry !== 'dir') return;
-  const dirFd = openAt(root.fd, name);
+  const path = `/proc/self/fd/${root.fd}/${name}`;
+  let entry;
+  try { entry = lstatSync(path); } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw new Unsafe(`${path}: ${error.code}`);
+  }
+  if (entry.isSymbolicLink()) throw new Unsafe(`${root.canonical}/${name}: run dir is a symlink`);
+  if (!entry.isDirectory()) return;
+  const dirFd = openDirectory(path);
   try {
     const dir = fstatSync(dirFd);
     const dirPath = fdPath(dirFd);
@@ -343,7 +368,7 @@ function scanRun(root, name, kind, ctx) {
       ctx.candidates.push({ ...file, record: c.record });
     }
   } finally {
-    closeFd(dirFd);
+    closeSync(dirFd);
   }
 }
 

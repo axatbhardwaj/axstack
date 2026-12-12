@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { operation, replay, runId, secondOperation, workflow } from './fleet-cleanup-fixture.js';
 
 const claim = workflow + '@1:operation:' + operation;
-const marker = `AXSTACK-WAKE ${workflow}@1 run ${runId}`;
+const marker = `AXSTACK-WAKE ${workflow}@2 run ${runId}`;
 
 test('quiet inventories the five hosts and wakes no agent', async () => {
   const { result, agents, commands, triggers } = await replay();
@@ -20,7 +20,7 @@ test('eligible item claims one operation and runs in the verified owner thread',
   expect(result).toMatchObject({ decision: 'complete', items: [operation], gaps: [] });
   expect(agents.map(({ name }) => name)).toEqual(['prepare-owner', 'cleanup-owner']);
   expect(agents[0].options).toMatchObject({
-    model: { instanceId: 'codex', model: 'gpt-6.2-sol', options: [{ id: 'reasoningEffort', value: 'high' }] },
+    model: { instanceId: 'antigravity', model: 'gemini-4-neon', options: [{ id: 'thought_level', value: 'medium' }] },
     runtimeMode: 'full-access',
   });
   expect(agents[1].options.thread).toEqual({ threadId: 'workflow:c5-replay' });

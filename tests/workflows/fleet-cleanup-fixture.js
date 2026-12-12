@@ -16,13 +16,13 @@ const hosts = ['io', 'iobook', 'iobox', 'iosatellite', 'axat-vps'];
 const ownerThread = 'workflow:c5-replay';
 
 const catalog = [{
-  instanceId: 'codex', driver: 'codex', enabled: true, installed: true,
+  instanceId: 'antigravity', driver: 'antigravity', enabled: true, installed: true,
   status: 'available', availability: 'available', supportedRuntimeModes: ['full-access'],
-  models: [{ slug: 'gpt-6.2-sol', capabilities: {
-    optionDescriptors: [{ id: 'reasoningEffort', options: [{ id: 'high' }] }],
+  models: [{ slug: 'gemini-4-neon', capabilities: {
+    optionDescriptors: [{ id: 'thought_level', options: [{ id: 'medium' }] }],
   } }],
 }];
-const model = { instanceId: 'codex', model: 'gpt-6.2-sol', options: [{ id: 'reasoningEffort', value: 'high' }] };
+const model = { instanceId: 'antigravity', model: 'gemini-4-neon', options: [{ id: 'thought_level', value: 'medium' }] };
 
 export async function replay(scenario = {}) {
   const dir = makeTempRoot('axstack-fleet-cleanup-');
@@ -60,7 +60,7 @@ export async function replay(scenario = {}) {
   };
   let catalogReads = 0;
   const updatedCatalog = catalog.map((provider) => ({
-    ...provider, models: provider.models.map((entry) => ({ ...entry, slug: 'gpt-6.3-sol' })),
+    ...provider, models: provider.models.map((entry) => ({ ...entry, slug: 'unavailable-model' })),
   }));
   const socket = Bun.serve({
     hostname: '127.0.0.1', port: 0, fetch(request, server) {
@@ -99,13 +99,13 @@ export async function replay(scenario = {}) {
     const binding = JSON.stringify(config);
     const record = { binding: dir + '/binding.json', bindingDigest: new Bun.CryptoHasher('sha256').update(binding).digest('hex') };
     writeFileSync(dir + '/binding.json', scenario.bindingGap ? binding + ' ' : binding, { mode: 0o600 });
-    writeFileSync(dir + '/.axstack-workflows.json', JSON.stringify({ workflows: { [workflow + '@1']: record } }), { mode: 0o600 });
+    writeFileSync(dir + '/.axstack-workflows.json', JSON.stringify({ workflows: { [workflow + '@2']: record } }), { mode: 0o600 });
     writeFileSync(dir + '/receipt', JSON.stringify(receipt), { mode: 0o600 });
     writeFileSync(dir + '/token', 'fixture-only', { mode: 0o600 });
     writeFileSync(dir + '/calls', '');
     writeFileSync(dir + '/briefs', '[]');
     writeFileSync(dir + '/roles.json', JSON.stringify({
-      version: 1, roles: [{ id: 'axstack-owner', provider: 'codex', modelClass: 'sol', modeId: 'full-access', thinkingOptionId: 'high' }],
+      version: 1, roles: [{ id: 'axstack-sweeper', provider: 'antigravity', model: 'gemini-4-neon', modeId: 'full-access', thinkingOptionId: 'medium' }],
     }));
     writeFileSync(dir + '/userdata/server-runtime.json', JSON.stringify({
       origin: `http://127.0.0.1:${socket.port}`, pid: 99, startedAt: scheduledAt,
@@ -127,7 +127,7 @@ await fake(${JSON.stringify(binary)}, ${JSON.stringify(dir)});
     }
     const harness = import.meta.dir + '/fleet-cleanup-engine.js';
     const child = Bun.spawn([process.execPath, harness, dir, entryPath, scenario.runKey ?? runId, scheduledAt], {
-      env: { ...Bun.env, AXSTACK_PRIVATE_TEST: 'must not reach subprocesses' }, stdout: 'pipe', stderr: 'pipe',
+      env: { ...Bun.env, XDG_CACHE_HOME: dir, AXSTACK_PRIVATE_TEST: 'must not reach subprocesses' }, stdout: 'pipe', stderr: 'pipe',
     });
     const [out, err, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
     if (exit) throw new Error(err);

@@ -1,37 +1,47 @@
-import { resolveModel } from './resolve-models.js';
-import { readWorkflowRpc } from './t3-workflow-read.js';
+import { activeHolds, defaultCachePath, fromCache, readCache } from './quota-cache.js';
+import { pacePools } from './quota-pace.js';
+import { pick } from './quota-pick.js';
 
-const ROLE = 'axstack-auditor-sol';
 const ID = /^[A-Za-z0-9:_-]{1,160}$/;
 const observed = (binding) => ({ status: 'pass', binding });
 const unknown = (reason) => ({ status: 'unknown', reason });
 
-function reportBinding(roles, providers) {
-  const matches = roles?.version === 1 && Array.isArray(roles.roles) ? roles.roles.filter((role) => role?.id === ROLE) : [];
-  const role = matches[0];
-  if (matches.length !== 1 || role.provider !== 'codex' || role.modeId !== 'full-access') {
-    return unknown('installed report role is missing, ambiguous, or has a different runtime mode');
+// Workflow hosts use the quota cache read-only. Never start a provider probe or
+// write quota state from a scheduled workflow.
+export function workflowSeat(snapshot, providers, role, cachePath = defaultCachePath()) {
+  if (!['axstack-owner', 'axstack-sweeper'].includes(role) || snapshot?.version !== 1 ||
+      !Array.isArray(snapshot.roles) || !Array.isArray(providers)) return null;
+  const matches = snapshot.roles.filter((r) => r?.id === role);
+  const seat = matches[0];
+  const effort = role === 'axstack-owner' ? 'high' : 'medium';
+  if (matches.length !== 1 || seat.modeId !== 'full-access' || seat.thinkingOptionId !== effort ||
+      seat.provider !== 'antigravity' || seat.model !== 'gemini-4-neon') return null;
+
+  const ids = new Set();
+  const catalogs = [];
+  for (const p of providers) {
+    if (!p?.instanceId || ids.has(p.instanceId)) return null;
+    ids.add(p.instanceId);
+    if (!p.enabled || !p.installed || !['available', 'ready'].includes(p.status) ||
+        p.availability === 'unavailable' || p.supportsTextGeneration === false ||
+        (p.supportedRuntimeModes && !p.supportedRuntimeModes.includes('full-access')) ||
+        !Array.isArray(p.models)) continue;
+    catalogs.push({ ...p, status: 'ready', models: p.models.filter((m) => m?.supportsTextGeneration !== false) });
   }
-  if (!Array.isArray(providers)) return unknown('live T3 provider catalog is unreadable');
-  const seats = providers.filter((seat) => seat?.instanceId === role.provider);
-  const seat = seats[0];
-  if (seats.length !== 1 || seat.driver !== 'codex' || seat.enabled !== true || seat.installed !== true ||
-      seat.status === 'error' || !Array.isArray(seat.models)) return unknown('Codex provider seat is unavailable or ambiguous');
-  try {
-    const models = seat.models.map((model) => ({ id: model.slug, options: model.capabilities?.optionDescriptors }));
-    const resolved = resolveModel({ providers: [{ providerInstanceId: seat.instanceId, driverKind: seat.driver, models }] }, {
-      provider: role.provider, model: role.model, class: role.modelClass, effort: role.thinkingOptionId, excluded: [],
-    });
-    return observed({
-      model: { instanceId: resolved.providerInstanceId, model: resolved.model, options: [resolved.effortOption] },
-      runtimeMode: role.modeId,
-    });
-  } catch {
-    return unknown('report model or effort is unavailable in the live catalog');
-  }
+  const providerInstances = Object.fromEntries(catalogs.map((p) => [p.instanceId, p]));
+  const cache = readCache(cachePath);
+  const now = Date.now();
+  const pools = pacePools(fromCache(cache, now), { now, holds: activeHolds(cache, now) });
+  const result = pick({ role, current: seat.model, pools, settings: { providerInstances }, catalogs });
+  if (result.action !== 'pick' || !('target' in result)) return null;
+  const { providerInstanceId, model, options } = result.target;
+  return { model: { instanceId: providerInstanceId, model,
+    options: Object.entries(options).map(([id, value]) => ({ id, value })) }, runtimeMode: 'full-access' };
 }
 
 async function readBinding(runtimeFile, registryTokenFile, rolesFile, threadId = undefined) {
+  // Only the standalone Bun helper loads RPC code. T3 embeds its own copy as text.
+  const { readWorkflowRpc } = await import(new URL('./t3-workflow-read.js', import.meta.url).href);
   const runtime = await Bun.file(runtimeFile).json().catch(() => null);
   if (typeof runtime?.origin !== 'string') return unknown('local T3 runtime metadata is unreadable');
   const { origin } = runtime;
@@ -48,14 +58,15 @@ async function readBinding(runtimeFile, registryTokenFile, rolesFile, threadId =
     Bun.file(rolesFile).json().catch(() => null), readWorkflowRpc(origin, registryTokenFile, 'server.getConfig', {}),
   ]);
   if (!roles) return unknown('installed role snapshot is unreadable');
-  return reportBinding(roles, config?.providers);
+  const seat = workflowSeat(roles, config?.providers, 'axstack-sweeper');
+  return seat ? observed(seat) : unknown('report model or effort is unavailable in the live catalog');
 }
 
 if (import.meta.main) {
   const args = Bun.argv.slice(2);
   if (args.length === 1 && args[0] === '--help') {
     console.log(`Usage: bun --no-env-file pr-triage-binding.js RUNTIME_JSON REGISTRY_TOKEN_FILE ROLES_JSON [THREAD_ID]
-Read local T3 runtime metadata, a private read-scoped token, and installed roles.
+Read local T3 runtime metadata, a private read-scoped token, installed roles and quota cache.
 With THREAD_ID, read the effective thread binding instead of resolving the report seat.
 Queries loopback T3 and writes only the binding observation to stdout.
 Exit 0 for an observed binding, 2 for incomplete evidence, 1 for invalid arguments.`);

@@ -32,7 +32,8 @@ test('only gh receives the forge credential and neither helper inherits unrelate
 });
 
 test('the shared T3 RPC bridge resolves the owner seat and checks its effective thread options', async () => {
-  const { driverReadback, ownerBinding } = await import('../../skills/axstack/workflows/dependabot-runtime.mjs');
+  const { driverReadback } = await import('../../skills/axstack/workflows/dependabot-runtime.mjs');
+  const { workflowBinding } = await import('../../skills/axstack/workflows/role-binding.mjs');
   const base = makeTempRoot('c10-owner-rpc-');
   const { mkdirSync } = await import('node:fs');
   mkdirSync(`${base}/userdata`);
@@ -41,7 +42,7 @@ test('the shared T3 RPC bridge resolves the owner seat and checks its effective 
   const token = `${base}/token`;
   const roles = `${base}/roles.json`;
   const t3 = `${base}/t3`;
-  const seat = { instanceId: 'codex', model: 'gpt-6.2-sol', options: [{ id: 'reasoningEffort', value: 'high' }] };
+  const seat = { instanceId: 'antigravity', model: 'gemini-4-neon', options: [{ id: 'thought_level', value: 'high' }] };
   let options = seat.options;
   const tags = [];
   const server = Bun.serve({
@@ -61,8 +62,8 @@ test('the shared T3 RPC bridge resolves the owner seat and checks its effective 
             ? {
                 providers: [
                   {
-                    instanceId: 'codex',
-                    driver: 'codex',
+                    instanceId: 'antigravity',
+                    driver: 'antigravity',
                     enabled: true,
                     installed: true,
                     status: 'ready',
@@ -72,7 +73,7 @@ test('the shared T3 RPC bridge resolves the owner seat and checks its effective 
                         capabilities: {
                           optionDescriptors: [
                             {
-                              id: 'reasoningEffort',
+                              id: 'thought_level',
                               options: [{ id: 'high' }],
                             },
                           ],
@@ -98,9 +99,9 @@ test('the shared T3 RPC bridge resolves the owner seat and checks its effective 
         roles: [
           {
             id: 'axstack-owner',
-            provider: 'codex',
+            provider: 'antigravity',
             modeId: 'full-access',
-            modelClass: 'sol',
+            model: 'gemini-4-neon',
             thinkingOptionId: 'high',
           },
         ],
@@ -131,10 +132,10 @@ test('the shared T3 RPC bridge resolves the owner seat and checks its effective 
     writeFileSync(t3, '#!/bin/sh\nprintf "%s\\n" ' + "'" + JSON.stringify(view) + "'\n", { mode: 0o700 });
 
     const binding = { bun: process.execPath, roles, registryTokenFile: token, t3 };
-    const expected = await ownerBinding(base, binding);
+    const expected = await workflowBinding(base, binding, 'axstack-owner', base + '/quota.json');
     expect(expected).toEqual({ model: seat, runtimeMode: 'full-access' });
     expect(await driverReadback(base, binding, expected, worktreePath, threadId)).toEqual(view);
-    options = [{ id: 'reasoningEffort', value: 'low' }];
+    options = [{ id: 'thought_level', value: 'low' }];
     expect(await driverReadback(base, binding, expected, worktreePath, threadId)).toBeNull();
     expect(tags).toEqual([
       'server.getConfig',
@@ -144,4 +145,43 @@ test('the shared T3 RPC bridge resolves the owner seat and checks its effective 
   } finally {
     await server.stop(true);
   }
+});
+
+test('workflow seats respect installed authority, live modes and quota holds without writing the cache', async () => {
+  const { workflowSeat } = await import('../../skills/axstack/scripts/pr-triage-binding.js');
+  const root = makeTempRoot('workflow-seats-');
+  const cache = root + '/quota.json';
+  const role = (id, thinkingOptionId) => ({
+    id, provider: 'antigravity', model: 'gemini-4-neon', thinkingOptionId, modeId: 'full-access',
+  });
+  const owner = role('axstack-owner', 'high');
+  const sweeper = role('axstack-sweeper', 'medium');
+  const snapshot = { version: 1, roles: [owner, sweeper] };
+  const provider = (driver, slug, id) => ({
+    instanceId: driver + '-pool', driver, enabled: true, installed: true, status: 'ready',
+    models: [{ slug, capabilities: { optionDescriptors: [{ id, options: [{ id: 'medium' }, { id: 'high' }] }] } }],
+  });
+  const neon = provider('antigravity', owner.model, 'thought_level');
+  const opus = provider('claudeAgent', 'claude-opus-5-5', 'effort');
+  const astra = provider('codex', 'gpt-6.3-astra', 'reasoningEffort');
+  for (const roles of [[sweeper], [owner, owner], [{ ...owner, modeId: 'auto' }], [{ ...owner, thinkingOptionId: 'medium' }]]) {
+    expect(workflowSeat({ version: 1, roles }, [neon], owner.id, cache)).toBeNull();
+  }
+  for (const providers of [[neon, neon], [{ ...neon, supportedRuntimeModes: ['auto'] }],
+    [{ ...neon, availability: 'unavailable' }], [{ ...neon, supportsTextGeneration: false }]]) {
+    expect(workflowSeat(snapshot, providers, owner.id, cache)).toBeNull();
+  }
+  const providers = [astra, opus, neon];
+  const seat = (id) => workflowSeat(snapshot, providers, id, cache)?.model;
+  expect(seat(owner.id)).toEqual({ instanceId: 'antigravity-pool', model: owner.model,
+    options: [{ id: 'thought_level', value: 'high' }] });
+  expect(seat(sweeper.id).model).toBe(owner.model);
+  const until = new Date(Date.now() + 60_000).toISOString();
+  const bytes = JSON.stringify({ version: 1, accounts: {}, holds: { google: until } });
+  writeFileSync(cache, bytes, { mode: 0o600 });
+  expect(seat(owner.id)).toEqual({ instanceId: 'codex-pool', model: 'gpt-6.3-astra',
+    options: [{ id: 'reasoningEffort', value: 'high' }] });
+  expect(seat(sweeper.id)).toEqual({ instanceId: 'claudeAgent-pool', model: 'claude-opus-5-5',
+    options: [{ id: 'effort', value: 'medium' }] });
+  expect(await Bun.file(cache).text()).toBe(bytes);
 });

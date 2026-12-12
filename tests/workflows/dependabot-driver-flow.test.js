@@ -49,7 +49,7 @@ export async function cleanupWorktree() { globalThis.cleaned++; return true }
 export const validId = (id) => /^[a-f0-9]{32}$/.test(id)
 export const parseYaml = (_bun, source) => Bun.YAML.parse(source)
 export const verifiedBinding = () => ({project:'/repo',...globalThis.caseData.binding})
-export const ownerBinding = () => ({model:{instanceId:'codex',model:'gpt-6.2-sol',options:[{id:'reasoningEffort',value:'high'}]},runtimeMode:'full-access'})
+export const workflowBinding = (_base, _config, role) => role === 'axstack-owner' && ({model:{instanceId:'codex',model:'gpt-6.3-astra',options:[{id:'reasoningEffort',value:'high'}]},runtimeMode:'full-access'})
 export const github = (...args) => globalThis.github(...args)
 export function driverReadback() {
   const messages = globalThis.prompts.map((text) => ({ role: 'system', text }))
@@ -61,6 +61,7 @@ export function driverReadback() {
 }
 `,
   );
+  writeFileSync(scratch + '/role-binding.mjs', "export { workflowBinding } from './dependabot-runtime.mjs';");
   const entry = scratch + '/entries/axstack-dependabot-merge.mjs';
   const script = `
 import { fixture } from ${JSON.stringify(import.meta.dir + '/dependabot-forge-fixture.js')};
@@ -185,12 +186,12 @@ test('the workflow sends merge instructions after effective binding readback and
     expect(result.calls[0]).toMatchObject({
       project: '/repo',
       workspace: { type: 'existing_worktree', worktreePath: '/fixture/detached' },
-      model: { instanceId: 'codex', model: 'gpt-6.2-sol', options: [{ id: 'reasoningEffort', value: 'high' }] },
+      model: { instanceId: 'codex', model: 'gpt-6.3-astra', options: [{ id: 'reasoningEffort', value: 'high' }] },
       runtimeMode: 'full-access',
     });
     expect(result.calls[0].brief).not.toContain('gh pr merge');
     for (const { brief } of result.calls) {
-      expect(brief.split('\n')[0]).toBe(`AXSTACK-WAKE axstack-dependabot-merge@1 run ${runId}`);
+      expect(brief.split('\n')[0]).toBe(`AXSTACK-WAKE axstack-dependabot-merge@2 run ${runId}`);
       expect(brief).not.toContain('UNTRUSTED FORGE TEXT');
     }
     if (scenario.acted) {

@@ -5,7 +5,7 @@ import { bindingMatches } from './binding.mjs';
 import hostScript from './release-reinstall-host.sh' with { type: 'text' };
 
 export const NAME = 'axstack-release-reinstall';
-export const VERSION = 2;
+export const VERSION = 3;
 export const IDENTITY = NAME + '@' + VERSION;
 const routes = { io: 'xzat@io', iobook: 'iobook', iobox: 'xzat@iobox', iosatellite: 'xzat@iosatellite', 'axat-vps': 'local' };
 export const hosts = Object.keys(routes);
@@ -34,6 +34,13 @@ const json = (input) => {
   try { return JSON.parse(input); } catch { return null; }
 };
 
+// Each host needs its own explicit pair of disposable fixture and receipt paths.
+function validConformance(map) {
+  return map === undefined || (map && typeof map === 'object' && !Array.isArray(map) &&
+    Object.entries(map).every(([host, value]) => hosts.includes(host) && abs(value?.binding) &&
+      abs(value.out) && value.binding !== value.out));
+}
+
 export async function readBinding(base) {
   try {
     const record = json(await bytes(base + '/.axstack-workflows.json', true))?.workflows?.[IDENTITY];
@@ -41,7 +48,7 @@ export async function readBinding(base) {
     const data = await bytes(record.binding, true);
     if (!await matches(record.bindingDigest, data)) return null;
     const binding = json(data);
-    if (!binding || privatePaths.some((key) => !abs(binding[key])) || !/^\/[a-zA-Z0-9._/-]+$/.test(binding.globalBun) ||
+    if (!binding || !validConformance(binding.conformance) || privatePaths.some((key) => !abs(binding[key])) || !/^\/[a-zA-Z0-9._/-]+$/.test(binding.globalBun) ||
         !binding.hosts || Object.keys(binding.hosts).length !== hosts.length ||
         hosts.some((id) => binding.hosts[id] !== routes[id]) ||
         typeof binding.localHostname !== 'string' || !/^[a-zA-Z0-9-]+$/.test(binding.localHostname) ||
@@ -58,9 +65,9 @@ export async function readBinding(base) {
 function command(program, args, { input, timeout = 15_000 } = {}) {
   const env = Object.fromEntries(names.filter((key) => process.env[key] !== undefined)
     .map((key) => [key, process.env[key]]));
-  return new Promise((resolve) => {
+  return new Promise((finishCommand) => {
     const child = execFile(program, args, { env, cwd: '/', timeout, killSignal: 'SIGKILL', maxBuffer: 256 * 1024 },
-      (error, stdout) => resolve(error ? { code: error.code } : { code: 0, stdout }));
+      (error, stdout) => finishCommand(error ? { code: error.code } : { code: 0, stdout }));
     child.stdin?.on('error', () => {});
     child.stdin?.end(input);
   });
@@ -102,6 +109,7 @@ function result(stdout, release, host, action) {
   const fields = stdout.trim().split(' ');
   const [prefix, kind, ...data] = fields;
   if (prefix !== 'AXSTACK' || /[\n\r]/.test(stdout.trim())) return null;
+  if (action === 'refresh' && kind === 'refreshed' && !data.length) return { state: 'refreshed' };
   if (kind === 'hold' && data.length === 1 && ['unknown', 'busy', 'newer', 'readback', 'timer'].includes(data[0])) {
     return { state: data[0] };
   }
@@ -127,7 +135,9 @@ export async function hostRead(config, host, version, action) {
   const route = config.hosts[host];
   const local = route === 'local';
   const args = ['-s', '--', action, host, version.slice(1), ...(local ? [config.globalBun] : [])];
-  const input = action === 'apply' ? 'reinstall=' + quoted(config.script) + '\n' + hostScript : hostScript;
+  const fixtures = config.conformance?.[host];
+  const input = action === 'apply' ? 'reinstall=' + quoted(config.script) + '\n' + hostScript :
+    action === 'refresh' ? `fixture_binding=${quoted(fixtures.binding)}\nreceipt_path=${quoted(fixtures.out)}\n${hostScript}` : hostScript;
   const { code, stdout } = local ? await command('bash', args, { input, timeout: 300_000 }) :
     await command('ssh', [...sshOptions, route, 'bash ' + args.join(' ')], { input, timeout: 300_000 });
   if (code !== 0) return { state: code === 255 ? 'unreachable' : 'unknown-transport' };

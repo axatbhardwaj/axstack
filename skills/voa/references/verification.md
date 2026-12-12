@@ -1,19 +1,15 @@
 # Local verification and live boundary
 
-In an Axstack source checkout, use the repository `verify-axstack` Launch and
-Doctor with [scratch.js](../../axstack/scripts/scratch.js) command scratch,
-an isolated fixture HOME and offline network namespace. Consult the helper's
-`--help` for effects and the [repository command recipe](../../axstack/references/workspace-hygiene.md#safe-deletion)
-for explicit repository selection and child exit checks. Run these actual interfaces
-from the source checkout (or use `bun --cwd=<repo>` when wrapping them):
+Run the checks from the Axstack source checkout with an isolated fixture
+home and an owned 0700 `TMPDIR` outside that home. Use only disposable test
+data, because these checks exercise installation and cleanup boundaries.
 
 ```bash
 bun run test tests/workflows/voa-install.test.js \
   tests/workflows/voa-recovery.test.js tests/workflows/voa-cleanup.test.js \
   tests/workflows/voa-boundaries.test.js tests/workflows/voa-coverage.test.js \
   tests/workflows/voa-cli.test.js
-bun run test tests/installer/package.test.js tests/installer/regressions.test.js \
-  tests/installer/preset-bundle-validation.test.js tests/workflows/prose-size.test.js
+bun run test tests/installer/package.test.js tests/workflows/voa-wait-readback.test.js
 bun pm pack --dry-run
 ```
 

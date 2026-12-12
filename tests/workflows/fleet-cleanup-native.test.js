@@ -4,7 +4,7 @@ import { usingIsolatedT3 } from '../../skills/axstack/workflows/conformance/isol
 import { scheduledAt, workflow } from './fleet-cleanup-fixture.js';
 
 const t3 = Bun.which('t3');
-const filename = workflow + '-v1.mjs';
+const filename = workflow + '-v2.mjs';
 
 test.skipIf(!t3)('isolated T3 loads MIG-9 and pauses on a missing private binding', async () => {
   await usingIsolatedT3({

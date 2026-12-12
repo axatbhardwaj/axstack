@@ -32,8 +32,8 @@ Save the nested `waitRecord` field of `voa.js --mode readback` output, or null.
 Messages are in native history order with `source` `"native"` or `"schedule"`
 (a scheduled wake). Keep raw roles: tool output and user pastes are never
 assistant messages. The current record is the helper-read `## Wait` record of
-the native `latestRunId` from
-[waiting-turn records](../../axstack/references/run-record.md#waiting-turn-and-closing-records).
+the native `latestRunId`. See [the readback helper](../../axstack/scripts/wait-record.js)
+and its `--help` for the supported schema. Missing records confer no recovery authority.
 The last message must be the owner's native assistant line or a schedule
 message in that run. Native guards are read first and override it. Recovery also
 binds it to the activity self-check receipt. Missing run IDs are report-only;

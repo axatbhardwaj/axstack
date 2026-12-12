@@ -13,7 +13,7 @@ export async function fake(binary, dir) {
       thread: {
         threadId: ownerThread, projectId: scenario.ownerProjectId ?? projectId,
         createdBy: 'system', creationSource: 'server', status: 'completed',
-        archived: false, pinned: false, worktreePath: null, providerInstanceId: 'codex', model: 'gpt-6.2-sol',
+        archived: false, pinned: false, worktreePath: null, providerInstanceId: 'antigravity', model: 'gemini-4-neon',
         runtimeMode: 'full-access',
       },
       messages: [...briefs.map((text) => ({ role: 'system', text })),
