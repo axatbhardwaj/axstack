@@ -191,6 +191,7 @@ test('package recipe requires every entry point and both current publication ref
         { env, stdout: 'pipe', stderr: 'pipe' }).exitCode;
     };
     expect(check(members)).toBe(0);
+    expect(check(members.map((path) => path === 'bin/axstack.js' ? path + '.bak' : path))).toBe(1);
     for (const missing of members) {
       expect(check(members.filter((path) => path !== missing)), missing).toBe(1);
     }
