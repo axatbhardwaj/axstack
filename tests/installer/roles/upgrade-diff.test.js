@@ -16,23 +16,35 @@ function upgrade(prefix, oldRoles, newRoles) {
   return runCli(cli, args(newBundle), { env: { HOME: rootDir } }).out;
 }
 
-const web = { id: 'axstack-research-web', name: 'Web', provider: 'claude', model: 'claude-sonnet-5-5',
-  modeId: 'bypassPermissions', thinkingOptionId: 'high' };
+const driver = {
+  id: 'axstack-driver',
+  name: 'Driver',
+  provider: 'codex',
+  model: 'gpt-6.3-astra',
+  modeId: 'full-access',
+  thinkingOptionId: 'high',
+};
 
 test('upgrade reports a provider-only role change', () => {
-  const out = upgrade('axstack-upgrade-provider-', [{ ...web, provider: 'codex' }], [web]);
-  expect(out).toContain('changed role models: axstack-research-web (provider)');
+  const out = upgrade('axstack-upgrade-provider-', [{ ...driver, provider: 'claude' }], [driver]);
+  expect(out).toContain('changed role models: axstack-driver (provider)');
 });
 
-test('upgrade reports a move to Antigravity Claude with failover', () => {
-  const moved = { id: web.id, name: web.name, provider: 'antigravity', model: web.model, failover: 'claude',
-    modeId: 'full-access', thinkingOptionId: 'high' };
-  expect(upgrade('axstack-upgrade-failover-', [web], [moved]))
-    .toContain('changed role models: axstack-research-web (provider, failover)');
+test('upgrade reports a move to Antigravity Neon', () => {
+  const moved = {
+    id: driver.id,
+    name: driver.name,
+    provider: 'antigravity',
+    model: 'gemini-4-neon',
+    modeId: 'full-access',
+    thinkingOptionId: 'high',
+  };
+  expect(upgrade('axstack-upgrade-neon-', [driver], [moved]))
+    .toContain('changed role models: axstack-driver (provider, model)');
 });
 
 test('upgrade omits the role-model line when only effort or mode changes', () => {
-  const out = upgrade('axstack-upgrade-effort-', [web], [{ ...web, thinkingOptionId: 'medium' }]);
+  const out = upgrade('axstack-upgrade-effort-', [driver], [{ ...driver, thinkingOptionId: 'medium' }]);
   expect(out).toContain('axstack/roles.json');
   expect(out).not.toContain('changed role models:');
 });
