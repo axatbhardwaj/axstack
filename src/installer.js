@@ -48,7 +48,6 @@ import {
   stripInstructionBlock,
 } from './instructions.js';
 import {
-  MIXED_ONLY_ROLE_IDS,
   assertBundleRoles,
   assessInstalledRoleSnapshot,
   assessRoleReadiness,
@@ -57,20 +56,48 @@ import {
 
 export const PRESET_ALIASES = Object.freeze({
   mixed: 'mixed',
-  codex: 'codex-only',
-  'codex-only': 'codex-only',
-  claude: 'claude-only',
-  'claude-only': 'claude-only',
 });
-export const PRESET_CHOICES = Object.freeze(['mixed', 'codex-only', 'claude-only']);
+export const PRESET_CHOICES = Object.freeze(['mixed']);
+export const RETIRED_PRESETS = Object.freeze(['codex-only', 'claude-only', 'codex', 'claude']);
+
+export const RETIRED_SKILL_NAMES = Object.freeze([
+  'axstack-align',
+  'axstack-audit',
+  'axstack-brainstorm',
+  'axstack-correct',
+  'axstack-improve',
+  'axstack-scout',
+  'axstack-spec',
+  'axstack-tickets',
+  'axstack-verify',
+  'axstack-watch',
+]);
+const RETIRED_SKILL_SET = new Set(RETIRED_SKILL_NAMES);
+
+export const V2_SKILL_NAMES = Object.freeze([
+  'axstack',
+  'axstack-anatomy',
+  'axstack-cleanup',
+  'axstack-council',
+  'axstack-debug',
+  'axstack-explain',
+  'axstack-implement',
+  'axstack-perf',
+  'axstack-plan',
+  'axstack-publish',
+  'axstack-research',
+  'axstack-review',
+  'axstack-teach',
+  'voa',
+]);
 
 export function normalizePreset(preset) {
+  if (RETIRED_PRESETS.includes(preset)) {
+    throw new Error(`single-provider preset ${preset} was retired in v2; re-run with --preset mixed`);
+  }
   const normalized = PRESET_ALIASES[preset];
   if (!normalized) {
-    throw new Error(
-      `install requires --preset <${PRESET_CHOICES.join('|')}> ` +
-        `(aliases: codex, claude); got ${preset ?? 'nothing'}`,
-    );
+    throw new Error(`install requires --preset <${PRESET_CHOICES.join('|')}>; got ${preset ?? 'nothing'}`);
   }
   return normalized;
 }
@@ -240,11 +267,12 @@ export async function validateBundle(bundleDir, selectedPreset = null) {
     throw new Error('bundle skills/ must be a real directory, not a symlink');
   }
   const entries = await readdir(skillsRoot, { withFileTypes: true });
-  const isShippedSkill = (name) => name.startsWith('axstack') || name === 'voa';
+  const isKnownSkill = (name) => name.startsWith('axstack') || name === 'voa';
+  const isShippedSkill = (name) => isKnownSkill(name) && !RETIRED_SKILL_SET.has(name);
   // Symlinked (or non-directory) top-level skill entries must be rejected,
   // not silently skipped: Dirent.isDirectory() is false for symlinks.
   for (const entry of entries) {
-    if (!isShippedSkill(entry.name)) continue;
+    if (!isKnownSkill(entry.name)) continue;
     const entryStat = await lstat(join(skillsRoot, entry.name));
     if (entryStat.isSymbolicLink() || !entryStat.isDirectory()) {
       throw new Error(
@@ -252,6 +280,10 @@ export async function validateBundle(bundleDir, selectedPreset = null) {
       );
     }
   }
+  const retiredSkillsSkipped = entries
+    .filter((e) => e.isDirectory() && RETIRED_SKILL_SET.has(e.name))
+    .map((e) => e.name)
+    .sort();
   const skillDirs = entries.filter((e) => e.isDirectory() && isShippedSkill(e.name));
   if (skillDirs.length === 0) {
     throw new Error('bundle contains no axstack-* skill directories under skills/');
@@ -306,6 +338,9 @@ export async function validateBundle(bundleDir, selectedPreset = null) {
         throw new Error(`bundle preset ${entry.name} is not valid JSON`);
       }
       const stem = entry.name.slice(0, -'.json'.length);
+      if (stem !== 'mixed') {
+        throw new Error(`bundle preset ${entry.name} is unsupported in v2; only mixed.json is allowed`);
+      }
       if (parsed?.version !== 1) {
         throw new Error(`bundle preset ${entry.name} must declare version 1`);
       }
@@ -320,22 +355,6 @@ export async function validateBundle(bundleDir, selectedPreset = null) {
       presets[stem] = parsed.roles;
     }
 
-    const idSets = Object.entries(presets).map(([name, roles]) => [
-      name,
-      roles
-        .filter(({ id }) => name !== 'mixed' || !MIXED_ONLY_ROLE_IDS.includes(id))
-        .map(({ id }) => name === 'mixed' && id === 'axstack-explore-codebase-terra'
-          ? 'axstack-explore-codebase-luna'
-          : id).sort(),
-    ]);
-    const [reference] = idSets;
-    for (const [name, ids] of idSets.slice(1)) {
-      if (JSON.stringify(ids) !== JSON.stringify(reference[1])) {
-        throw new Error(
-          `bundle presets must expose an identical role ID set except for the mixed Scout counterpart and mixed-only seats; ${reference[0]} and ${name} differ`,
-        );
-      }
-    }
     if (selectedPreset && !(selectedPreset in presets)) {
       throw new Error(`selected preset ${selectedPreset} not found in bundle profiles/presets`);
     }
@@ -357,6 +376,7 @@ export async function validateBundle(bundleDir, selectedPreset = null) {
     presets,
     selectedPreset,
     bundleRoles,
+    retiredSkillsSkipped,
     readiness: bundleRoles ? assessRoleReadiness(bundleRoles, selectedPreset) : null,
   };
 }
@@ -419,6 +439,30 @@ export async function writeAtomic(dest, bytes, { mode } = {}) {
   } catch (err) {
     throw new Error(`wrote ${dest} but could not set permissions: ${err.message}`);
   }
+}
+
+export async function checkInstalledRoles({ skillsDir, bundleRoles = null } = {}) {
+  if (!skillsDir) return null;
+  const skillsRoot = await canonicalTargetDir(resolve(skillsDir));
+  const { dest, current } = await readOwnedTarget(skillsRoot, 'axstack/roles.json');
+  if (current === null) return null;
+  if (bundleRoles) {
+    return { path: dest, ...assessInstalledRoleSnapshot(current, 'mixed', bundleRoles) };
+  }
+  let snapshot;
+  try {
+    snapshot = JSON.parse(current.toString());
+  } catch {
+    return { path: dest, ready: false, gaps: ['installed axstack/roles.json is not valid JSON'] };
+  }
+  if (snapshot?.version !== 1 || snapshot?.preset !== 'mixed' || !Array.isArray(snapshot?.roles)) {
+    return {
+      path: dest,
+      ready: false,
+      gaps: [`installed role snapshot must be version 1 for preset mixed (got preset ${JSON.stringify(snapshot?.preset)})`],
+    };
+  }
+  return { path: dest, ...assessRoleReadiness(snapshot.roles, 'mixed') };
 }
 
 /** @param {Pick<InstallerOptions, 'skillsDir' | 'instructionsPath'>} [options] */
@@ -687,7 +731,7 @@ export async function installBundle({
           const changedRoleModels = bundle.bundleRoles.flatMap((role) => {
             const previous = oldById.get(role.id);
             if (!previous) return [];
-            const fields = ['provider', 'modelClass', 'model', 'failover'].filter((field) => previous[field] !== role[field]);
+            const fields = ['provider', 'modelClass', 'model'].filter((field) => previous[field] !== role[field]);
             return fields.length ? [`${role.id} (${fields.join(', ')})`] : [];
           });
           summary.addedRoleIds = addedRoleIds;
@@ -705,6 +749,7 @@ export async function installBundle({
     // preserved/reported, never deleted from a stale snapshot. Only
     // manifest-owned pristine paths are ever deleted, guarded by the same
     // ownership/hash check uninstall uses.
+    const retiredSkillsRemoved = new Set();
     for (const { rel } of stalePlan) {
       const { dest, current, mode } = await readOwnedTarget(skillsRoot, rel);
       if (current === null || hashContent(current) !== ownedFiles[rel]) {
@@ -716,7 +761,10 @@ export async function installBundle({
       await rm(dest);
       await pruneEmptyParents(dest, skillsRoot);
       summary.removed.push(rel);
+      const top = rel.split('/')[0];
+      if (RETIRED_SKILL_SET.has(top)) retiredSkillsRemoved.add(top);
     }
+    if (retiredSkillsRemoved.size > 0) summary.retiredSkills = [...retiredSkillsRemoved].sort();
 
     let instructionReport = null;
     let nextInstructions = boundInstructions;

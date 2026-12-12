@@ -146,6 +146,20 @@ test('missing conformance resources produce a private hold receipt for this T3 e
   expect(optIn(true)).toContain('conformance');
 });
 
+test('workflow refresh-conformance aliases workflow conformance with the same flags and validation', () => {
+  const { call, binding, receipt, optIn } = setup();
+  expect(call(['workflow', '--help'])).toContain('refresh-conformance');
+  expect(call(['workflow', 'refresh-conformance', '--bogus', '1'], true)).toContain('invalid workflow option');
+  expect(call(['workflow', 'refresh-conformance', '--binding', binding, '--out', binding], true))
+    .toContain('distinct absolute --binding and --out');
+  expect(call(['workflow', 'refresh-conformance', '--binding', binding, '--out', receipt], true))
+    .toContain('conformance');
+  expect(JSON.parse(readFileSync(receipt, 'utf8'))).toMatchObject({
+    status: 'unknown', environment: 'fixture-environment', version: '0.1.12',
+  });
+  expect(optIn(true)).toContain('conformance');
+});
+
 test('a missing forge binding names merge-capable credentials scoped to the disposable repository', () => {
   const { call, binding, receipt } = setup();
   call(['workflow', 'conformance', '--binding', binding, '--out', receipt], true);

@@ -16,7 +16,7 @@ test('real bundle install exposes axstack-cleanup through Codex discovery', () =
   roots.push(home);
 
   runCli(CLI, [
-    'install', '--preset', 'codex-only', '--bundle', ROOT,
+    'install', '--preset', 'mixed', '--bundle', ROOT,
     '--harness', 'codex', '--yes',
   ], { env: { HOME: home, CODEX_HOME: join(home, '.codex') } });
 

@@ -20,6 +20,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from '../../src/posixpath.js';
+import { RETIRED_SKILL_NAMES } from '../../src/installer.js';
 import { publicDocPaths, relativeLinks } from '../workflows/public-docs.js';
 import { BUN_BIN, makeTempRoot, runCli as runBunCli, writeFixtureBundle } from './helpers.js';
 
@@ -181,15 +182,17 @@ function fullCycle(pkgDir, neutral, label, preset) {
   writeFileSync(sentinel, 'unrelated\n');
 
   const allAssets = skillAssets(pkgDir);
-  const packageOnly = allAssets.filter((path) => path.startsWith('axstack/workflows/'));
-  const rels = allAssets.filter((path) => !packageOnly.includes(path));
+  const retiredSet = new Set(RETIRED_SKILL_NAMES);
+  const skippedAssets = allAssets.filter((path) =>
+    path.startsWith('axstack/workflows/') || retiredSet.has(path.split('/')[0]));
+  const rels = allAssets.filter((path) => !skippedAssets.includes(path));
   if (label.startsWith('root-')) expect(rels).toContain('axstack-publish/SKILL.md');
   expect(rels.length).toBeGreaterThan(0);
   expect(rels.filter((r) => r.endsWith('SKILL.md')).length).toBeGreaterThan(0);
 
   const installed = runPacked(['install', '--preset', preset, '--bundle', pkgDir, '--skills-dir', skillsDir]);
   expect(installed.ok).toBe(true);
-  for (const rel of packageOnly) expect(existsSync(join(skillsDir, rel))).toBe(false);
+  for (const rel of skippedAssets) expect(existsSync(join(skillsDir, rel))).toBe(false);
   const bundledRoles = roleRecords(pkgDir, preset);
   expect(bundledRoles.length).toBeGreaterThan(0);
   for (const rel of rels) {
@@ -243,7 +246,12 @@ test('tarball members match the full source tree with no silent omissions', () =
   expect(listing.length).toBeGreaterThan(0);
   const expected = expectedMembers(ROOT);
   expect(listing).toContain('package/skills/axstack-publish/SKILL.md');
-  expect(listing).toContain('package/skills/axstack/scripts/hooks-check.js');
+  for (const script of ['quota.js', 'quota-pick.js', 'dispatch.js', 'pr-gate.js', 'model-binding.js']) {
+    expect(listing).toContain(`package/skills/axstack/scripts/${script}`);
+  }
+  expect(listing).toContain('package/profiles/presets/mixed.json');
+  expect(listing).not.toContain('package/profiles/presets/codex-only.json');
+  expect(listing).not.toContain('package/profiles/presets/claude-only.json');
   expect([...expected].filter((m) => !listing.includes(m))).toEqual([]);
   expect(listing.filter((m) => !expected.has(m))).toEqual([]);
   for (const asset of ['scripts/single-server.js', 'systemd/axstack-single-server.service', 'systemd/axstack-single-server.timer']) {
@@ -339,7 +347,7 @@ test('CLI reports the release version', () => {
   expect(result.out).toBe(`axstack ${version}\n`);
 });
 
-test.each(['mixed', 'codex-only', 'claude-only'])(
+test.each(['mixed'])(
   'packed CLI installs, updates, and uninstalls from a neutral cwd (%s)', (preset) => {
   const outDir = join(makeTempRoot('axstack-pack-'), 'out');
   mkdirSync(outDir, { recursive: true });
@@ -387,24 +395,23 @@ test('combined-like fixture package packs and cycles end to end', () => {
     mkdirSync(join(pkgDir, 'src'), { recursive: true });
     writeFileSync(join(pkgDir, 'src', f.slice(join(ROOT, 'src').length + 1)), readFileSync(f));
   }
-  const skillNames = ['axstack-align', 'axstack-review', 'axstack-watch'];
+  const skillNames = ['axstack-plan', 'axstack-review', 'axstack-council'];
   for (const name of skillNames) {
     mkdirSync(join(pkgDir, 'skills', name, 'references'), { recursive: true });
     writeFileSync(join(pkgDir, 'skills', name, 'SKILL.md'), `# ${name}\n`);
     writeFileSync(join(pkgDir, 'skills', name, 'references', 'notes.md'), `# ${name} refs\n`);
   }
-  const profileIds = ['axstack-driver', 'axstack-reviewer'];
   mkdirSync(join(pkgDir, 'profiles', 'presets'), { recursive: true });
-  for (const preset of ['mixed', 'codex-only', 'claude-only']) {
-    const provider = preset === 'claude-only' ? 'claude' : 'codex';
-    writeFileSync(
-      join(pkgDir, 'profiles', 'presets', `${preset}.json`),
-      JSON.stringify({
-        version: 1,
-        roles: profileIds.map((id) => ({ id, name: id, provider, model: 'm' })),
-      }),
-    );
-  }
+  writeFileSync(
+    join(pkgDir, 'profiles', 'presets', 'mixed.json'),
+    JSON.stringify({
+      version: 1,
+      roles: [
+        { id: 'axstack-driver', name: 'Driver', provider: 'codex', modelClass: 'astra', model: 'gpt-6.3-astra', modeId: 'full-access', thinkingOptionId: 'high' },
+        { id: 'axstack-reviewer', name: 'Reviewer', provider: 'claude', modelClass: 'opus', model: 'claude-opus-5-5', modeId: 'bypassPermissions', thinkingOptionId: 'high' },
+      ],
+    }),
+  );
   writeFileSync(join(pkgDir, 'README.md'), '# Combined fixture\n');
   writeFileSync(join(pkgDir, 'LICENSE'), 'MIT fixture\n');
 
@@ -424,9 +431,7 @@ test('combined-like fixture package packs and cycles end to end', () => {
     expect(listing.includes(`package/skills/${name}/references/notes.md`)).toBe(true);
   }
   expect(listing.includes('package/profiles/paseo.json')).toBe(false);
-  for (const preset of ['mixed', 'codex-only', 'claude-only']) {
-    expect(listing.includes(`package/profiles/presets/${preset}.json`)).toBe(true);
-  }
+  expect(listing.includes('package/profiles/presets/mixed.json')).toBe(true);
 
   const neutral = makeTempRoot('axstack-combined-smoke-');
   const extractDir = join(neutral, 'extract');
@@ -434,7 +439,5 @@ test('combined-like fixture package packs and cycles end to end', () => {
   expect(run('tar', ['-xzf', tgz, '-C', extractDir]).exitCode).toBe(0);
   const extracted = join(extractDir, 'package');
   expect(statSync(join(extracted, 'bin', 'axstack.js')).mode & 0o111).not.toBe(0);
-  for (const preset of ['mixed', 'codex-only', 'claude-only']) {
-    fullCycle(extracted, neutral, `combined-${preset}`, preset);
-  }
+  fullCycle(extracted, neutral, 'combined-mixed', 'mixed');
 });

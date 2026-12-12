@@ -2,6 +2,7 @@ const HELP = `Usage:
   axstack workflow opt-in --name <workflow> --binding <private.json> --conformance <receipt.json> --yes
   axstack workflow remove --name <workflow> --version <version> --yes
   axstack workflow conformance --binding <private.json> --out <receipt.json>
+  axstack workflow refresh-conformance --binding <private.json> --out <receipt.json>
   axstack workflow health --input <observations.json|->
   axstack workflow observe --base-dir <base> --conformance <receipt.json> [--registry-token-file <file>]
 
@@ -28,6 +29,7 @@ const options = {
   'opt-in': ['name', 'binding', 'conformance', 'yes'],
   remove: ['name', 'version', 'yes'],
   conformance: ['binding', 'out'],
+  'refresh-conformance': ['binding', 'out'],
   health: ['input'],
   observe: ['base-dir', 'conformance', 'registry-token-file'],
 };
@@ -63,7 +65,7 @@ export async function workflowCli(args, packageRoot) {
   const home = Bun.env.HOME;
   if (!home?.startsWith('/')) throw new Error('workflow command requires an absolute HOME');
   if (!packageRoot) throw new Error('cannot locate Axstack package root from compiled binary');
-  if (action === 'conformance') {
+  if (action === 'conformance' || action === 'refresh-conformance') {
     const { runConformance } = await import('./workflow-conformance.js');
     await runConformance({ home, packageRoot, flags });
   } else {

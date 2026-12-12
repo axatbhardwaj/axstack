@@ -347,15 +347,16 @@ test('CLI default inside HOME skips without --yes and installs with confirmation
   expect(readJson(join(home, '.claude', 'settings.json')).env[SETTING]).toBe('opus');
 });
 
-test('CLI honors CLAUDE_CONFIG_DIR for the Codex-only preset', () => {
+test('CLI honors CLAUDE_CONFIG_DIR for a non-Claude-provider preset role', () => {
   const root = makeTempRoot('axstack-claude-config-dir-');
   const profile = {
     id: 'axstack-driver',
     name: 'Driver',
     provider: 'codex',
-    model: 'example-model',
+    model: 'gpt-6.3-astra',
+    thinkingOptionId: 'high',
   };
-  const bundle = writeFixtureBundle(root, { presets: { 'codex-only': [profile] } });
+  const bundle = writeFixtureBundle(root, { presets: { mixed: [profile] } });
   const skillsDir = join(root, 'skills');
   const home = join(root, 'home');
   const configDir = join(root, 'claude-config');
@@ -366,7 +367,7 @@ test('CLI honors CLAUDE_CONFIG_DIR for the Codex-only preset', () => {
   chmodSync(join(bin, 'claude'), 0o755);
 
   const result = runCli([
-    'install', '--preset', 'codex-only', '--bundle', bundle, '--skills-dir', skillsDir,
+    'install', '--preset', 'mixed', '--bundle', bundle, '--skills-dir', skillsDir,
   ], { env: { HOME: home, PATH: bin, CLAUDE_CONFIG_DIR: configDir } });
 
   const settingsPath = join(configDir, 'settings.json');
