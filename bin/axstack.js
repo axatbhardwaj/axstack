@@ -4,7 +4,6 @@
 // Installation activates no workflows. T3 owns runtime and model calls.
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from '../src/posixpath.js';
-import { buildPackageRoot } from '../src/build-root.js' with { type: 'macro' };
 import {
   checkInstalledRoles,
   checkInstructionBinding,
@@ -26,7 +25,7 @@ import { workflowCli } from '../src/workflow-cli.js';
 const HERE = import.meta.dir;
 const PACKAGE_ROOT = resolve(HERE, '..');
 const COMPILED = HERE.startsWith('/$bunfs');
-const BUILD_PACKAGE_ROOT = buildPackageRoot();
+
 
 function isDirectory(p) {
   try {
@@ -42,7 +41,7 @@ function hasPackageAssets(dir, requirePresets) {
     && (!requirePresets || isDirectory(join(dir, 'profiles', 'presets')));
 }
 
-function resolveDefaultPackageRoot({ requirePresets = true } = {}) {
+function resolveDefaultPackageRoot(buildRoot, { requirePresets = true } = {}) {
   if (!COMPILED) return PACKAGE_ROOT;
   const candidates = [];
   const addFromBinary = (binPath) => {
@@ -56,7 +55,7 @@ function resolveDefaultPackageRoot({ requirePresets = true } = {}) {
     // ignore unresolvable execPath
   }
   addFromBinary(process.execPath);
-  candidates.push(BUILD_PACKAGE_ROOT);
+  candidates.push(buildRoot);
   const seen = new Set();
   for (const dir of candidates) {
     if (!dir || seen.has(dir)) continue;
@@ -312,7 +311,7 @@ function checkRuntimeFloor() {
   return true;
 }
 
-async function main() {
+export async function main(buildRoot = null) {
   if (!checkRuntimeFloor()) return;
   const multicall = resolveMulticall();
   if (multicall) {
@@ -323,7 +322,7 @@ async function main() {
   let parsed;
   try {
     if (Bun.argv[2] === 'workflow') {
-      await workflowCli(Bun.argv.slice(3), resolveDefaultPackageRoot({ requirePresets: false }));
+      await workflowCli(Bun.argv.slice(3), resolveDefaultPackageRoot(buildRoot, { requirePresets: false }));
       return;
     }
     parsed = parseArgs(Bun.argv.slice(2));
@@ -358,7 +357,7 @@ async function main() {
       const legacyCodexManifest = legacyCodexDir
         ? await readLegacySkillsManifest(legacyCodexDir)
         : null;
-      const bundleDir = flags.bundle ? resolve(flags.bundle) : resolveDefaultPackageRoot();
+      const bundleDir = flags.bundle ? resolve(flags.bundle) : resolveDefaultPackageRoot(buildRoot);
       if (!bundleDir) {
         throw new Error('cannot locate default Axstack bundle from compiled binary; pass --bundle <dir>');
       }
@@ -574,4 +573,4 @@ async function main() {
   }
 }
 
-await main();
+if (import.meta.main) await main();
