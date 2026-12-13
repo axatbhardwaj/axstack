@@ -33,9 +33,9 @@ state and keep diagnosis separate from landing a fix.
    Use [Plan](../axstack-plan/SKILL.md) for a material redesign. Verify both
    repros and adjacent behavior after the repair.
 
-A probe or broken setup is no fix attempt. Carry actual failed attempts
-forward across restarts. After a failed fix recheck assumptions against new
-evidence. After two failed fixes or a moving symptom stop speculative repairs
-and use [Council](../axstack-council/SKILL.md) for a different approach.
-Get a decision before a third attempt. Never hide a regression with a bypass
-or a retry loop.
+Exclude probes and setup failures. Carry failed attempts across restarts
+and recheck assumptions. Automatically use [Council](../axstack-council/SKILL.md)
+after two failed fixes or sooner on stalls or moving symptoms, because a
+new hypothesis needs testing. Resume authorized repairs with regression
+proof under [review limits](../axstack-implement/SKILL.md#3-publish-and-review).
+Never hide regressions with a bypass or a retry loop.
