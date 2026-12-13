@@ -17,11 +17,9 @@ The reviewer reads and verifies. Authors own repairs.
    is unknown, report incomplete and continue safe inspection.
 2. Follow [T3 preflight](../axstack/references/t3-runtime.md#preflight-and-binding).
    Send one fresh `axstack-reviewer` per round through `delegate_task`.
-   Use `axstack dispatch --role axstack-reviewer --author-lab openai --round 1 --capabilities "$CAPS" --json`
-   with actual values. Repeat `--author-lab` once for **each** contributing
-   lab. Exclude every author and repair lab. If none remain, hold. The
-   ordinary cap is **two rounds per PR**, **three** for a security or stop-path
-   review with `--security`. A changed head or session never resets it.
+   Repeat `--author-lab` for every writer and repair lab and hold if none
+   remain independent. Pass the actual `--round` and use `--security` for
+   security or sensitive paths, because the budget follows the work.
 3. Give the reviewer the request, approved spec and tickets where applicable,
    exclusions, exact revisions, diff, actual check evidence, CI and feedback.
    Inspect immutable Git objects or a pinned read-only copy. Keep outputs
@@ -37,17 +35,17 @@ The reviewer reads and verifies. Authors own repairs.
    proof of **user harm**, supporting evidence, and the smallest correction
    or test. Recheck alleged regressions against base. Separate prior defects
    from new ones. Drop unsupported claims. Preferences are non-blocking.
-   Stop when no validated findings remain.
+   Finish the safe review after a High and collect all findings, because
+   piecemeal feedback burns rounds. Block approval and merge on genuine
+   findings, because green CI cannot clear them.
 
-Return the exact base and head, lab, round, checks and limitations. Use
-`APPROVE` only with verified scope and evidence and no material defects.
-Use `REQUEST_CHANGES` for substantiated blockers and `INCOMPLETE` for
-missing required evidence. Never promote unknowns to approval. Supply the
-[review marker](../axstack-implement/references/pr.md#forge-snapshot) only
-for a verified approval. Each recheck uses a fresh child and includes prior
-findings, responses, the current delta and affected contracts. After the cap
-hold approval and return the unresolved decision to
-[Implement](../axstack-implement/SKILL.md#3-publish-and-review).
+Return exact base and head, lab, round, checks and limits. Use `REQUEST_CHANGES`
+for proven blockers and `INCOMPLETE` for missing evidence. Reserve `APPROVE`
+and the [marker](../axstack-implement/references/pr.md#forge-snapshot) for
+verified clean passes. Give each fresh reviewer prior findings, responses,
+delta and affected contracts. Route stalls and exhausted rounds to the owner
+for [recovery](../axstack-implement/SKILL.md#3-publish-and-review), because
+reviewers cannot extend limits.
 
 ## Peer mode
 
