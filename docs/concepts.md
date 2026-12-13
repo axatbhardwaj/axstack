@@ -25,7 +25,7 @@ plan → implement → review → merge
 
 ## Seven roles plus Council
 
-Axstack maps all work to seven deterministic roles plus an opt-in multi-lab Council, with a hard `high` effort ceiling enforced in code (`low`, `xhigh`, `max`, `Ultrafast`, and `Sonnet` targets are banned):
+Axstack maps all work to seven deterministic roles plus a multi-lab Council, with a hard `high` effort ceiling enforced in code (`low`, `xhigh`, `max`, `Ultrafast`, and `Sonnet` targets are banned):
 
 | Role | Responsibility |
 | --- | --- |
@@ -36,7 +36,7 @@ Axstack maps all work to seven deterministic roles plus an opt-in multi-lab Coun
 | `axstack-scout` | Read-only grep, file map, log, and tracker explorer (`Sol medium` at all context sizes). |
 | `axstack-verifier` | Headed browser (`preview_*`/Playwright) and Android/iOS (`agent-device`) verifier (`Sol high`; `Astra high` for video). |
 | `axstack-sweeper` | Scheduled fleet sweeps, VOA collectors, triage, and auto-merger (`medium` tier). |
-| `axstack-council` | Opt-in 3-lab blind `high` proposals (`--council`) and optional anonymized ranking (`--council --judge`). |
+| `axstack-council` | Requested comparisons and automatic stall recovery with 3-lab blind `high` proposals (`--council`) and optional anonymized ranking (`--council --judge`). |
 
 See [Seven roles plus Council](workflows.md#seven-roles-plus-council) for exact bindings and pacing rules.
 
@@ -46,13 +46,14 @@ See [Seven roles plus Council](workflows.md#seven-roles-plus-council) for exact 
 
 - Claude and OpenAI usage comes from the configured CLIProxyAPI hub; Google Neon usage comes from the official `agy usage --json` CLI in T3's hashed usage home (`gemini-weekly` and `gemini-5h` only; `3p-*` buckets are ignored).
 - A private `0600` cache (`~/.cache/axstack/quota.json`) serves fresh reads for 90 seconds, falls back to stale telemetry for up to 6 hours, and drops individual failing seats without poisoning the pool.
-- `axstack dispatch` wraps `axstack quota pick`, validates the target against saved T3 `orchestrator_capabilities`, forces `isolation:"worktree"` for writers, blocks same-lab review, and enforces the 2-round review cap (3 on stop paths or `--security`).
+- `axstack dispatch` wraps `axstack quota pick`, validates the target against saved T3 `orchestrator_capabilities`, forces `isolation:"worktree"` for writers, blocks same-lab review, and shares [bounded review recovery](workflows.md#review-recovery) with `axstack pr facts`.
 
 ## Holds and stop paths
 
 A hold stops only the affected action when authority, provider availability, cross-lab independence, or verification evidence is missing.
 
-- `axstack pr facts` deterministically checks stop paths (built-in migrations, auth, secrets, billing/payment/wallet/swap/bridge, prod config, plus repo `.axstack/stops.json` across both old and new rename paths), Merge Queue safety, `--merge` method, commit hygiene, PR body length, reviewer limits, and cross-lab review markers.
+- `axstack pr facts` checks the driver’s explicit `--effect` evidence, sensitive paths and repository stops across both rename endpoints, Merge Queue safety, `--merge` method, commit hygiene, PR body length, reviewer limits, and cross-lab review markers.
+- Sensitive globs call for enhanced review. Explicit repository limits still block. The driver investigates unknown deployment effects, using Council if stuck. Merges or promotions to staging or higher and live effects on any branch require human consent.
 - Helpers report `pass`, `fail`, `unknown`, or `n/a` and exit `2` on holds; they never merge, dispatch, or grant aggregate authority.
 
 ## T3 runtime boundary
