@@ -89,3 +89,13 @@ test('desktop rollback distinguishes absent and null bindings and leaves no rece
     expect(existsSync(settings + '.voa.json')).toBe(false);
   }
 });
+
+test('desktop saves the exact real directory T3 checks when starting up', () => {
+  const { settings, frontend, run } = fixture();
+  mkdirSync(frontend);
+  writeFileSync(join(frontend, 'index.html'), 'test');
+  writeFileSync(settings, '{}');
+  run(['enable', '--settings', settings, '--frontend', frontend + '/']);
+  expect(JSON.parse(readFileSync(settings, 'utf8')).customFrontend.directory).toBe(frontend);
+  run(['disable', '--settings', settings]);
+});
