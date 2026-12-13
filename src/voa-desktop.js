@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from './posixpath.js';
 
 function readObject(path, optional = false) {
@@ -27,7 +27,8 @@ function replace(path, value) {
   }
 }
 
-export function switchFrontend(settings, frontend) {
+export function switchFrontend(settings, requested) {
+  const frontend = requested ? realpathSync(requested) : undefined;
   const receipt = settings + '.voa.json';
   const data = readObject(settings);
   const saved = readObject(receipt, true);
