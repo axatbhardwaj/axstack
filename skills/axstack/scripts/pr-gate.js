@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { readFileSync } from 'node:fs';
+import { reviewBudget, reviewOverrun } from './review-budget.js';
 import { gitArgv, gitEnv } from './git-argv.js';
 
 const builtinStops = [
@@ -17,16 +18,23 @@ const list = value => value.split(',').map(item => item.trim()).filter(Boolean);
 
 function stopPaths(paths, stops, excludeStops) {
   const patterns = [...new Set([...builtinStops, ...stops])];
-  const matches = [], excluded = [];
+  const matches = [], excluded = [], blockedPaths = [];
   for (const path of paths) {
     const matched = patterns.filter(pattern => matchGlob(pattern, path));
     if (!matched.length) continue;
     const exemptions = excludeStops.filter(pattern => matchGlob(pattern, path));
-    if (exemptions.length && path !== '.axstack/stops.json' && !matched.some(pattern => stops.includes(pattern))) {
-      excluded.push({ path, patterns: exemptions });
-    } else matches.push({ path, patterns: matched });
+    const restricted = path === '.axstack/stops.json' || matched.some(pattern => stops.includes(pattern));
+    if (restricted) blockedPaths.push(path);
+    if (exemptions.length && !restricted) excluded.push({ path, patterns: exemptions });
+    else matches.push({ path, patterns: matched });
   }
-  return fact(matches.length ? 'fail' : 'pass', { pathsChecked: paths.length, matches, excluded });
+  return fact(blockedPaths.length ? 'fail' : 'pass', { pathsChecked: paths.length, matches, excluded, blockedPaths });
+}
+
+function mergeEffect(effect) {
+  if (effect === 'below-staging') return fact('pass', { effect });
+  if (effect === 'staging-or-higher' || effect === 'live') return fact('fail', { effect, reason: 'human consent required' });
+  return fact('unknown', { reason: 'verify target and actual effects before merge' });
 }
 
 function prBody({ body }) {
@@ -173,7 +181,7 @@ function changeRequests(entries, atHead) {
     staleBotDismissable, dismissRequiresComment: staleBotDismissable };
 }
 
-function crossLabReview(pr, head, maxRounds) {
+function crossLabReview(pr, head, budget) {
   if (pr.reviewsTruncated === true || pr.commentsTruncated === true || pr.truncated === true) {
     return fact('unknown', { reason: 'incomplete review or comment list' });
   }
@@ -182,7 +190,7 @@ function crossLabReview(pr, head, maxRounds) {
   const savedReviews = pr.reviews === undefined ? [] : pr.reviews;
   if (!Array.isArray(savedReviews)) return fact('unknown', { reason: 'invalid review list' });
   const requests = changeRequests(savedReviews, atHead);
-  const requestEvidence = { head, maxRounds, unresolvedThreads, ...requests };
+  const requestEvidence = { head, ...budget, unresolvedThreads, ...requests };
   if (savedReviews.some(entry => entry?.state === 'CHANGES_REQUESTED')) return fact('fail', requestEvidence);
   if (!Number.isSafeInteger(unresolvedThreads) || unresolvedThreads < 0) return fact('unknown', { reason: 'invalid unresolvedThreads' });
   if (unresolvedThreads > 0) return fact('fail', requestEvidence);
@@ -210,21 +218,28 @@ function crossLabReview(pr, head, maxRounds) {
   const evidence = { ...requestEvidence, authorLabs: [...labs], reviews };
   if (!labs.size) return fact('unknown', { ...evidence, reason: 'missing author labs' });
   if (!reviews.length) return fact('unknown', evidence);
+  const highestRound = reviews.reduce((max, review) => Math.max(max, review.round), 0);
+  const overrun = reviewOverrun(highestRound, budget);
+  if (overrun) return fact('fail', { ...evidence, ...overrun });
   const current = reviews.filter(({ sha }) => atHead(sha));
   if (!current.length) return fact('fail', { ...evidence, reason: 'no review at head' });
-  const conflicts = current.filter(({ round, lab }) => round < 1 || round > maxRounds || labs.has(lab));
+  if (!current.some(review => review.round === highestRound)) {
+    return fact('fail', { ...evidence, reason: 'round predates review history' });
+  }
+  const conflicts = current.filter(({ round, lab }) => round < 1 || labs.has(lab));
   return fact(conflicts.length ? 'fail' : 'pass', { ...evidence, conflicts });
 }
 
 /** Evaluate one resolved Git comparison and its optional saved PR metadata. */
 export function evaluatePrGate({ paths, head, pr = null, stops = [], excludeStops = [], security = false,
-  comparisonError = '', hygiene = null }) {
+  afterCouncil = false, effect = undefined, comparisonError = '', hygiene = null }) {
   const unknownPaths = comparisonError ? fact('unknown', { reason: comparisonError }) : null;
   const stopped = unknownPaths ?? stopPaths(paths, stops, excludeStops);
-  const maxRounds = security || stopped.status === 'fail' ? 3 : 2;
+  const budget = reviewBudget(security || !!stopped.evidence.matches?.length, afterCouncil);
   const unknownRoundBudget = security ? null : unknownPaths;
   const terms = {
     'stop-paths': stopped,
+    effect: pr || effect !== undefined ? mergeEffect(effect) : noMetadata(),
     'commit-hygiene': unknownPaths ?? hygiene ?? fact('unknown', { reason: 'missing commit history' }),
     'pr-body': pr ? prBody(pr) : noMetadata(),
     reviewers: pr ? reviewers(pr) : noMetadata(),
@@ -232,7 +247,7 @@ export function evaluatePrGate({ paths, head, pr = null, stops = [], excludeStop
     'scope-lock': pr ? (unknownPaths ?? scopeLock(paths, pr.body)) : noMetadata(),
     'head-match': pr ? headMatch(head, pr.headRefOid) : noMetadata(),
     checks: pr ? checkRuns(pr) : noMetadata(),
-    'cross-lab-review': pr ? (unknownRoundBudget ?? crossLabReview(pr, head, maxRounds)) : noMetadata(),
+    'cross-lab-review': pr ? (unknownRoundBudget ?? crossLabReview(pr, head, budget)) : noMetadata(),
   };
   const summary = { pass: 0, fail: 0, unknown: 0, na: 0 };
   for (const { status } of Object.values(terms)) summary[status === 'n/a' ? 'na' : status]++;
@@ -240,7 +255,7 @@ export function evaluatePrGate({ paths, head, pr = null, stops = [], excludeStop
 }
 
 const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> --base <ref> --head <ref>
-       [--pr-file <json>] [--stops <file>] [--security] [--allow-large] [--json]
+       [--pr-file <json>] [--effect <value>] [--stops <file>] [--security] [--after-council] [--allow-large] [--json]
 --repo, --base, --head  Compare the merge-base to the resolved head in this checkout.
 --pr-file  Read saved scope, head, checks, reviews, body, reviewer requests and merge queue metadata.
            Review order uses submittedAt or submitted_at, or oldest-first input without timestamps.
@@ -248,7 +263,11 @@ const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> -
            to identify clean bot follow-ups. All open change requests still block.
 --stops    Read {"stops":[...],"excludeStops":[...]} (default: .axstack/stops.json in the resolved base commit).
            Optional exclusions apply only to built-ins, never explicit stops or .axstack/stops.json.
---security Allow review round 3, as for a changed stop path.
+--effect   Trusted driver assessment: below-staging | staging-or-higher | live | unknown.
+           With --pr-file, missing or unknown holds. Include releases on any branch under live.
+--security Review cap 3 instead of 2. Sensitive paths imply this even without a repository hold.
+--after-council  Owner verified three completed seats and round history. One +2 window only
+           (absolute 4 or 5 including past rounds). Never approval or merge authority.
 --allow-large  Disclose but waive the 40 non-merge commit and 3000 non-lockfile line limits.
            Single-file and Conventional Commit checks still apply to every non-merge commit.
 --json     Emit compact JSON (default: indented JSON).
@@ -266,14 +285,17 @@ function options([command, ...argv]) {
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i];
     if (Object.hasOwn(args, key)) throw Error(`duplicate argument: ${key}`);
-    if (key === '--json' || key === '--security' || key === '--allow-large') args[key] = true;
-    else if (['--repo', '--base', '--head', '--pr-file', '--stops'].includes(key)) {
+    if (key === '--json' || key === '--security' || key === '--after-council' || key === '--allow-large') args[key] = true;
+    else if (['--repo', '--base', '--head', '--pr-file', '--stops', '--effect'].includes(key)) {
       const value = argv[++i];
       if (!value || value.startsWith('-')) throw Error(`missing value for ${key}`);
       args[key] = value;
     } else throw Error(`unexpected argument: ${key}`);
   }
   for (const key of ['--repo', '--base', '--head']) if (!args[key]) throw Error(`missing ${key}`);
+  if (args['--effect'] && !['below-staging', 'staging-or-higher', 'live', 'unknown'].includes(args['--effect'])) {
+    throw Error('invalid --effect');
+  }
   return args;
 }
 
@@ -404,7 +426,8 @@ export function main(argv) {
       }
     }
     const pr = args['--pr-file'] ? readObject(args['--pr-file']) : null;
-    const facts = evaluatePrGate({ ...comparison, head, stops, excludeStops, pr, comparisonError, security: args['--security'] });
+    const facts = evaluatePrGate({ ...comparison, head, stops, excludeStops, pr, comparisonError,
+      security: args['--security'], afterCouncil: args['--after-council'], effect: args['--effect'] });
     console.log(JSON.stringify({ base, head, mergeBase, ...facts }, null, args['--json'] ? 0 : 2));
     return facts.summary.fail || facts.summary.unknown ? 2 : 0;
   } catch (error) {
