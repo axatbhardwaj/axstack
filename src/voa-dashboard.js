@@ -1,4 +1,4 @@
-import { average, groups, measure, percent } from './voa-progress.js';
+import { average, groups, measure, percent, uniqueTickets } from './voa-progress.js';
 
 const styles = `
 :root {
@@ -55,17 +55,13 @@ function freshness({ at, gaps = [] }, minutes, now) {
     ${gaps.length ? `<p class="warn">Gaps · ${escapeText(gaps.join(' · '))}</p>` : ''}`;
 }
 
-function uniqueTickets(tickets) {
-  return [...new Map(tickets.map((ticket) => [ticket.id, ticket])).values()];
-}
-
 function ticketCount(tickets) {
   return tickets.length ? `${tickets.filter((t) => t.done).length}/${tickets.length} tickets done` : 'Unmatched';
 }
 
 function goalRow(goal) {
   const tickets = uniqueTickets(goal.tickets);
-  const dependency = goal.dependencies.length ? `Depends on ${goal.dependencies.join(', ')}` : '';
+  const dependency = goal.dependencies?.length ? `Depends on ${goal.dependencies.join(', ')}` : '';
   return `<details><summary><strong>${escapeText(goal.title)}</strong> · ${escapeText(goal.owner || 'Unassigned')}
     <small> · ${ticketCount(tickets)}</small>${goal.review ? ' · <strong class="warn">Review needed</strong>' : ''}</summary>
     <p>${meta(goal.checked ? 'Checked' : 'Unchecked', dependency)}</p>
@@ -73,10 +69,10 @@ function goalRow(goal) {
 }
 
 function blockerRow(blocker, hours) {
-  const { title, owner, by, affected } = blocker;
+  const { title, owner, by = [], affected = [] } = blocker;
   const waiting = by.length && `Waiting on ${by.join(', ')}`;
   const impacts = affected.length && `Affects ${affected.join(', ')}`;
-  return `<strong class="warn">${hours}h</strong> ${escapeText(title)}
+  return `<strong class="warn">${hours}h</strong> ${escapeText(title || blocker.id || 'Blocked')}
     <p>${meta(owner || 'Unassigned', waiting, impacts)}</p>`;
 }
 
@@ -89,7 +85,7 @@ function weekly(week, now) {
     .filter((b) => Number.isFinite(b.since) && hours(b) >= 8)
     .sort((a, b) => a.since - b.since);
   const notes = week.assessments ?? [];
-  return `<header><h2>Week ${escapeText(week.week)} · ${escapeText(week.plan || 'Weekly goals')}</h2>
+  return `<header><h2>Week ${escapeText(week.week ?? '')} · ${escapeText(week.plan || 'Weekly goals')}</h2>
     ${tickets.length ? `<strong>${ticketCount(tickets)}</strong>` : ''}</header>
     <p>${meta(week.start, week.end, week.cycle)}</p>${freshness(week, 135, now)}
     <h3>Team blockers · 8h+ observed</h3>
