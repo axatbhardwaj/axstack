@@ -2,9 +2,9 @@
 
 1. **Find the owner.** Read the request, project instructions, selected
    [phase](routing.md) and existing T3 work. Reuse an active driver even across
-   projects. On adoption confirm the PR, ownership, authorized actions, head,
-   base, open feedback, outstanding work and consumed review rounds, because
-   restarting a thread changes none of them.
+   projects. On adoption reconcile PR ownership, authority, revisions,
+   feedback and spent rounds and resume [recovery](../../axstack-implement/SKILL.md#3-publish-and-review)
+   for stalled work, because adoption preserves history.
 2. **Work.** Agree on observable success and the smallest useful scope. Follow
    [parallel delivery](parallel-first.md#ready-work). The driver integrates
    results and checks evidence. An assigned worker returns only its part.
