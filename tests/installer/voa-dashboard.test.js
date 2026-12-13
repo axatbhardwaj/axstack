@@ -118,3 +118,11 @@ test('renders only escaped display fields with no links, executable markup or ex
   expect(html).toContain('name="viewport"');
   expect(html).toContain("default-src 'none'");
 });
+
+test('glass report adapts foreground and card tint to the system appearance', () => {
+  const page = renderDashboard({ status, week: null, slices: [] });
+  expect(page).toContain('color-scheme: light dark');
+  expect(page).toContain('var(--foreground, light-dark(');
+  expect(page).toContain('var(--card, light-dark(');
+  expect(page).toContain('34%, transparent');
+});
