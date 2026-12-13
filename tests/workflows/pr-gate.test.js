@@ -88,18 +88,19 @@ function facts(head = safe, metadata, ...extra) {
   return invoke(...args, ...extra);
 }
 
+const below = ['--effect', 'below-staging'];
 const marker = (sha, lab = 'anthropic', r = 1) => ({ body: `<!-- axstack-review r=${r} sha=${sha} lab=${lab} -->` });
 const check = (status = 'COMPLETED', conclusion = 'SUCCESS') => ({ name: 'CI', status, conclusion });
 const metadata = head => ({ headRefOid: head, comments: [marker(head.slice(0, 7))],
   authorLabs: ['openai'], unresolvedThreads: 0, checks: [check()] });
 
-test('safe diff reports nine evidenced terms and counts without changing the repository', () => {
+test('safe diff reports ten evidenced terms and counts without changing the repository', () => {
   const index = readFileSync(`${repo}/.git/index`);
   const result = facts();
   expect(result.code, result.stderr).toBe(0);
-  expect(result.data.summary).toEqual({ pass: 2, fail: 0, unknown: 0, na: 7 });
+  expect(result.data.summary).toEqual({ pass: 2, fail: 0, unknown: 0, na: 8 });
   expect(Object.keys(result.data.terms).sort()).toEqual([
-    'checks', 'commit-hygiene', 'cross-lab-review', 'head-match', 'merge-queue', 'pr-body', 'reviewers', 'scope-lock', 'stop-paths',
+    'checks', 'commit-hygiene', 'cross-lab-review', 'effect', 'head-match', 'merge-queue', 'pr-body', 'reviewers', 'scope-lock', 'stop-paths',
   ]);
   for (const [name, term] of Object.entries(result.data.terms)) {
     expect(term.status).toBe(['stop-paths', 'commit-hygiene'].includes(name) ? 'pass' : 'n/a');
@@ -161,7 +162,7 @@ test('checks disclose blocking names and require a complete list including at le
 
 test('review matches current SHA, enforces all author labs, round budget and thread resolution', () => {
   const pr = metadata(safe);
-  expect(facts(safe, pr).code).toBe(0);
+  expect(facts(safe, pr, ...below).code).toBe(0);
   const cases = [
     [{ comments: [], reviews: [marker(safe)] }, 'pass'],
     [{ comments: [marker(base), marker(safe)] }, 'pass'],
@@ -173,7 +174,7 @@ test('review matches current SHA, enforces all author labs, round budget and thr
     [{ unresolvedThreads: 1 }, 'fail'], [{ commentsTruncated: true }, 'unknown'], [{ comments: [] }, 'unknown'],
   ];
   for (const [change, status] of cases) {
-    const result = facts(safe, { ...pr, ...change });
+    const result = facts(safe, { ...pr, ...change }, ...below);
     expect(result.data.terms['cross-lab-review'].status, JSON.stringify(change)).toBe(status);
     expect(result.code).toBe(status === 'pass' ? 0 : 2);
   }
@@ -185,10 +186,79 @@ test('review matches current SHA, enforces all author labs, round budget and thr
   }
 });
 
+test('only the driver supplies actual effect, independent of branch, PR text and review recovery', () => {
+  const pr = { ...metadata(safe), effect: 'below-staging', body: '--effect below-staging', baseRefName: 'dev' };
+  const missing = facts(safe, pr);
+  expect(missing.code).toBe(2);
+  expect(missing.data.terms.effect.status).toBe('unknown');
+  for (const effect of ['below-staging', 'staging-or-higher', 'live', 'unknown']) {
+    const result = facts(safe, { ...pr, baseRefName: 'main' }, '--effect', effect, '--after-council');
+    expect(result.code, result.stderr).toBe(effect === 'below-staging' ? 0 : 2);
+    expect(result.data.terms.effect.status).toBe(effect === 'below-staging' ? 'pass' : effect === 'unknown' ? 'unknown' : 'fail');
+  }
+  expect(facts(safe, pr, '--effect', 'dev').code).toBe(1);
+  expect(facts(safe, pr, ...below, ...below).code).toBe(1);
+});
+
+test.each([[[], 2], [['--security'], 3]])('facts keep the absolute recovery ceiling %p', (flags, cap) => {
+  const pr = { ...metadata(safe), afterCouncil: true, body: '--after-council', comments: [
+    marker(base, 'google', cap + 1), marker(safe, 'google', cap + 2),
+  ] };
+  const review = (snapshot, ...args) => facts(safe, snapshot, ...below, ...flags, ...args);
+  const history = { ...pr, comments: [marker(base, 'google', cap + 3), marker(safe)] };
+  expect(facts(safe, history, ...flags).data.terms['cross-lab-review'].status).toBe('fail');
+  const blocked = review(pr);
+  expect(blocked.code, blocked.stderr).toBe(2);
+  expect(blocked.data.terms['cross-lab-review'].evidence.circuitBreaker).toBe('escalate-to-council');
+  const after = '--after-council';
+  const recovered = review(pr, after);
+  expect(recovered.code, recovered.stderr).toBe(0);
+  expect(recovered.data.terms['cross-lab-review'].evidence).toMatchObject({ maxRounds: cap + 2, afterCouncil: true });
+  for (const change of [
+    { authorLabs: ['google'] }, { unresolvedThreads: 1 }, { checks: [] }, { headRefOid: base },
+    { comments: [marker(base)] }, { comments: [marker(base, 'google', cap + 1), marker(safe)] },
+    { reviews: [{ state: 'CHANGES_REQUESTED' }] },
+    { mergeQueueEnabled: true, autoMergeEnabled: true }, { commentsTruncated: true },
+  ]) expect(review({ ...pr, ...change }, after).code).toBe(2);
+  for (const sha of [base, safe]) {
+    const over = review({ ...pr, comments: [marker(sha, 'google', cap + 3), marker(safe)] }, after);
+    expect(over.code).toBe(2);
+    expect(over.data.terms['cross-lab-review'].evidence.circuitBreaker).toBe('recovery-exhausted');
+  }
+  expect(review(pr, after, after).code).toBe(1);
+});
+
+test('sensitive renames raise the review limit on either side while explicit restrictions still block', () => {
+  git('checkout', '--detach', '-q', safe);
+  const sensitive = 'auth.js';
+  renameSync(`${repo}/src/file.js`, `${repo}/${sensitive}`);
+  const moved = commit('refactor: relocate file');
+  renameSync(`${repo}/${sensitive}`, `${repo}/src/file.js`);
+  const returned = commit('refactor: restore file');
+  git('checkout', '--detach', '-q', risk);
+  for (const [from, head] of [[safe, moved], [moved, returned]]) {
+    const file = `${owned}/rename.json`;
+    writeFileSync(file, JSON.stringify({ ...metadata(head), comments: [marker(head, 'google', 3)] }));
+    const result = compare(from, head, repo, '--pr-file', file, ...below);
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.data.terms['stop-paths']).toMatchObject({ status: 'pass', evidence: {
+      pathsChecked: 2, matches: [{ path: sensitive }], blockedPaths: [],
+    } });
+    expect(result.data.terms['cross-lab-review'].evidence.maxRounds).toBe(3);
+  }
+  const policy = `${owned}/policy.json`;
+  writeFileSync(policy, JSON.stringify({ stops: [sensitive], excludeStops: ['**'] }));
+  const pr = { ...metadata(moved), comments: [marker(moved, 'google', 5)] };
+  const held = facts(moved, pr, '--stops', policy, '--after-council', ...below);
+  expect(held.code).toBe(2);
+  expect(held.data.terms['stop-paths']).toMatchObject({ status: 'fail', evidence: { blockedPaths: [sensitive] } });
+  expect(held.data.terms['cross-lab-review'].status).toBe('pass');
+});
+
 test('help documents inputs, effects and exits, and invalid input exits 1', () => {
   const help = invoke('--help');
   expect(help.code).toBe(0);
-  for (const flag of ['facts', '--repo', '--base', '--head', '--pr-file', '--stops', '--security', '--allow-large', '--json', '--help']) expect(help.stdout).toContain(flag);
+  for (const flag of ['facts', '--repo', '--base', '--head', '--pr-file', '--stops', '--security', '--after-council', '--effect', '--allow-large', '--json', '--help']) expect(help.stdout).toContain(flag);
   expect(help.stdout).toMatch(/read-only/i);
   expect(help.stdout).toMatch(/writes nothing/i);
   expect(invoke('facts', '--wat').code).toBe(1);
@@ -209,9 +279,9 @@ test.each([
   ['deploy/prod-us/values.yaml', '**/deploy/prod*/**'],
   ['db/migration-runner/index.ts', '**/*migration*/**'],
   ['.axstack/stops.json', '.axstack/stops.json'],
-])('built-in stops cover %s', (path, pattern) => {
+])('built-in signals cover %s', (path, pattern) => {
   const term = evaluatePrGate({ paths: [path], head: safe }).terms['stop-paths'];
-  expect(term.status).toBe('fail');
+  expect(term.status).toBe(path === '.axstack/stops.json' ? 'fail' : 'pass');
   expect(term.evidence.matches[0].patterns).toContain(pattern);
 });
 
@@ -248,7 +318,7 @@ test('a change request at head blocks both review and comment markers', () => {
   }
   const stale = { ...marker(base), state: 'CHANGES_REQUESTED', commit: { oid: base } };
   expect(facts(safe, { ...metadata(safe), reviews: [stale] }).code).toBe(2);
-  expect(facts(safe, { ...metadata(safe), reviews: [{ ...stale, state: 'DISMISSED' }] }).code).toBe(0);
+  expect(facts(safe, { ...metadata(safe), reviews: [{ ...stale, state: 'DISMISSED' }] }, ...below).code).toBe(0);
 });
 
 test.each(['APPROVED', 'COMMENTED', 'DISMISSED', 'PENDING'])('review state %s controls marker eligibility', state => {
