@@ -2,20 +2,20 @@ import { average, groups, measure, percent } from './voa-progress.js';
 
 const styles = `
 :root {
-  color-scheme: dark;
-  --ink: var(--foreground, #f4f6fb);
-  --ground: var(--background, #07080d);
+  color-scheme: light dark;
+  --ink: var(--foreground, light-dark(#101522, #f4f6fb));
+  --ground: var(--background, light-dark(#ffffff, #07080d));
   --subtle: color-mix(in srgb, var(--ink) 75%, var(--ground));
   --line: color-mix(in srgb, var(--ink) 20%, var(--ground));
-  --data: var(--success, #39ff88);
-  --action: var(--info, #4cc2ff);
+  --data: var(--success, light-dark(#006c48, #39ff88));
+  --action: var(--info, light-dark(#005394, #4cc2ff));
 }
 html, body, main { background: transparent !important; margin: 0 }
 body { color: var(--ink); font: 1rem/1.5 system-ui, sans-serif; font-variant-numeric: tabular-nums }
 main { max-width: 62rem; margin-inline: auto; overflow-wrap: anywhere }
 section {
   backdrop-filter: blur(18px);
-  background: color-mix(in srgb, var(--card, #12141f) 34%, transparent);
+  background: color-mix(in srgb, var(--card, light-dark(#f3f5fa, #12141f)) 34%, transparent);
   padding: 1rem; border-radius: var(--radius, .9rem); margin-block: .75rem;
 }
 h1, h2, h3, p { margin: 0 }
@@ -25,7 +25,7 @@ h2 { font-size: 1.45rem }
 h3 { font-size: 1.1rem; margin-top: 1rem }
 p, small { color: var(--subtle); font-size: .92rem }
 strong { color: var(--ink) }
-.warn { color: color-mix(in srgb, var(--warning, #ffc56c) 55%, var(--ink)) }
+.warn { color: color-mix(in srgb, var(--warning, light-dark(#8a4400, #ffc56c)) 55%, var(--ink)) }
 header, .feeds { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem 1rem }
 header { justify-content: space-between }
 .feeds { margin-top: .75rem }
