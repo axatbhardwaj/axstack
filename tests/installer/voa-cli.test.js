@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from '../../src/posixpath.js';
 import { makeTempRoot, runCli } from './helpers.js';
 
@@ -53,7 +53,7 @@ test('desktop switch is reversible and preserves unrelated changes', () => {
   const read = () => JSON.parse(readFileSync(settings, 'utf8'));
   writeFileSync(settings, JSON.stringify(initial));
   mkdirSync(frontend);
-  run(['enable', ...args], true);
+  expect(run(['enable', ...args], true)).toContain('nonempty index.html');
   expect(read()).toEqual(initial);
   writeFileSync(join(frontend, 'index.html'), '<!doctype html>');
   run(['enable', ...args]);
@@ -96,6 +96,49 @@ test('desktop saves the exact real directory T3 checks when starting up', () => 
   writeFileSync(join(frontend, 'index.html'), 'test');
   writeFileSync(settings, '{}');
   run(['enable', '--settings', settings, '--frontend', frontend + '/']);
+  run(['enable', '--settings', settings, '--frontend', frontend]);
+  symlinkSync(frontend, frontend + '-link');
+  run(['enable', '--settings', settings, '--frontend', frontend + '-link/'], true);
   expect(JSON.parse(readFileSync(settings, 'utf8')).customFrontend.directory).toBe(frontend);
   run(['disable', '--settings', settings]);
+});
+
+test('dashboard rejects corrupt reports instead of masking stale or missing coverage', () => {
+  const { home, run } = fixture();
+  const args = ['dashboard', '--state-dir', home];
+  const snapshot = { at: Date.now(), feeds: {}, slices: [] };
+  for (const change of [{ at: '2020-01-01' }, { gaps: {} }]) {
+    writeFileSync(join(home, 'snapshot.json'), JSON.stringify({ ...snapshot, ...change }));
+    run(args, true);
+  }
+  writeFileSync(join(home, 'snapshot.json'), JSON.stringify(snapshot));
+  for (const report of [null, { at: '2020-01-01', goals: [], blockers: [] }]) {
+    writeFileSync(join(home, 'week.json'), JSON.stringify(report));
+    run(args, true);
+  }
+});
+
+test('both views count anonymous tickets separately and accept sparse week details', () => {
+  const { home, run } = fixture();
+  const args = ['--state-dir', home];
+  const at = Date.now();
+  const ticket = { id: 'TEST-1', done: true };
+  writeFileSync(join(home, 'snapshot.json'), JSON.stringify({ at, feeds: {}, slices: [] }));
+  writeFileSync(
+    join(home, 'week.json'),
+    JSON.stringify({
+      at,
+      plan: 'Plan',
+      cycle: 'Cycle',
+      start: 'Mon',
+      end: 'Sun',
+      goals: [{ title: 'Ship', owner: 'Jo', tickets: [ticket, ticket, { done: false }, { done: true }] }],
+      blockers: [{ id: 'TEST-2', since: at - 8 * 3600000, owner: 'Jo' }],
+    }),
+  );
+  expect(run(['week', ...args])).toContain('2/3');
+  const html = run(['dashboard', ...args]);
+  expect(html).toContain('2/3 tickets done');
+  expect(html).toContain('TEST-2');
+  expect(html).not.toContain('undefined');
 });
