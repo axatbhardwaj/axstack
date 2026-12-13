@@ -27,8 +27,21 @@ function replace(path, value) {
   }
 }
 
+function buildPath(path) {
+  try {
+    const raw = path.replace(/\/+$/, '') || '/';
+    if (!lstatSync(raw).isDirectory()) throw new Error();
+    const directory = realpathSync(raw);
+    const index = lstatSync(join(directory, 'index.html'));
+    if (index.isFile() && index.size) return directory;
+  } catch {
+    // Use the same diagnostic for missing and invalid builds.
+  }
+  throw new Error('Expected a local frontend directory with a nonempty index.html');
+}
+
 export function switchFrontend(settings, requested) {
-  const frontend = requested ? realpathSync(requested) : undefined;
+  const frontend = requested ? buildPath(requested) : undefined;
   const receipt = settings + '.voa.json';
   const data = readObject(settings);
   const saved = readObject(receipt, true);
@@ -46,10 +59,6 @@ export function switchFrontend(settings, requested) {
     }
   }
   if (frontend) {
-    const index = lstatSync(join(frontend, 'index.html'));
-    if (!lstatSync(frontend).isDirectory() || !index.isFile() || !index.size) {
-      throw new Error('Expected a local frontend directory with a nonempty index.html');
-    }
     if (saved) {
       if (saved.directory !== frontend) throw new Error('Disable the current VOA frontend first');
       return;
