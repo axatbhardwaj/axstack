@@ -2,6 +2,7 @@
 // Deterministic v2 dispatch CLI: wraps quota-pick.js with worktree isolation,
 // cross-lab review round caps, live capabilities validation, and council modes.
 import * as fs from 'node:fs';
+import { reviewBudget, reviewOverrun } from './review-budget.js';
 import { defaultCachePath } from './quota-cache.js';
 import { DRIVERS, LABS } from './quota-pace.js';
 import { pick, ROLES } from './quota-pick.js';
@@ -9,13 +10,16 @@ import { gather, loadCatalogs, loadSettings } from './quota-sources.js';
 
 export const help = `Usage:
   axstack dispatch --role <id> [--author-lab LAB]... [--lab LAB] [--exclude LAB]...
-                   [--tokens N] [--mode browser|device|video] [--round N] [--security]
+                   [--tokens N] [--mode browser|device|video] [--round N] [--security] [--after-council]
                    [--capabilities FILE] [--settings FILE] [--usage-file FILE]
                    [--catalog-dir DIR] [--cache-file FILE] [--now ISO] [--json]
   axstack dispatch --council [--judge] [--capabilities FILE] [...] [--json]
 Flags: --role (${ROLES.join('|')}), --council, --judge, --author-lab, --lab, --exclude,
   --tokens, --mode (browser|device|video), --round, --security, --capabilities,
   --settings, --usage-file, --catalog-dir, --cache-file, --now, --json, --help.
+Reviewer: --round counts all attempts. Cap 2, or 3 for --security (including sensitive paths).
+  --after-council requires --round and owner verification of all three seats and history.
+  One extra window only (absolute 4 or 5). Recovery never grants approval.
 Read-only: reads settings, quota cache (90s fresh / 6h stale fallback and holds),
   catalogs and capabilities JSON. Without --usage-file, may query the cliproxy hub
   and run agy usage --json in the T3 usage home (10s timeout). No cache writes.
@@ -24,7 +28,7 @@ Exit codes: 0 ok, 1 error, 2 hold/blocked.`;
 const VALUE = ['--role', '--lab', '--tokens', '--mode', '--round', '--capabilities',
   '--settings', '--usage-file', '--catalog-dir', '--cache-file', '--now'];
 const MULTI = ['--author-lab', '--exclude'];
-const BOOL = ['--council', '--judge', '--security', '--json'];
+const BOOL = ['--council', '--judge', '--security', '--after-council', '--json'];
 const DELEGATE_ROLE = {
   'axstack-driver': 'general',
   'axstack-author': 'implementation', 'axstack-reviewer': 'review',
@@ -57,6 +61,9 @@ export function parseArgs(argv) {
   if (f['--now'] && !Object.hasOwn(f, '--usage-file')) throw Error('--now requires --usage-file');
   if (f['--tokens'] !== undefined && !/^\d+$/.test(f['--tokens'])) throw Error('--tokens must be a non-negative integer');
   if (f['--round'] !== undefined && !/^[1-9]\d*$/.test(f['--round'])) throw Error('--round must be a positive integer');
+  if (f['--after-council'] && (role !== 'axstack-reviewer' || !f['--round'])) {
+    throw Error('--after-council requires --role axstack-reviewer and --round');
+  }
   if (f['--mode'] && !['browser', 'device', 'video'].includes(f['--mode'])) throw Error('invalid --mode');
   return { ...f, role };
 }
@@ -194,19 +201,13 @@ async function readInputs(f, checkCrossProvider) {
 
 export async function dispatch(f) {
   const { role } = f;
+  let review;
   if (role === 'axstack-reviewer') {
     if (!f['--author-lab'].length) return { code: 2, result: { action: 'held', role, reason: 'missing --author-lab', excluded: [] } };
-    const round = f['--round'] === undefined ? 1 : Number(f['--round']);
-    const maxRounds = f['--security'] ? 3 : 2;
-    if (round > maxRounds) {
-      return {
-        code: 2,
-        result: {
-          action: 'held', role, round, maxRounds, security: !!f['--security'],
-          circuitBreaker: 'escalate-to-council', reason: `review round ${round} exceeds cap ${maxRounds}; escalate to council`, excluded: [],
-        },
-      };
-    }
+    const round = Number(f['--round'] ?? 1);
+    review = { round, ...reviewBudget(f['--security'], f['--after-council']) };
+    const overrun = reviewOverrun(round, review);
+    if (overrun) return { code: 2, result: { action: 'held', role, ...review, ...overrun, excluded: [] } };
   }
   const checkCrossProvider = role !== 'axstack-owner';
   const { loaded, g, capabilities, catalogs } = await readInputs(f, checkCrossProvider);
@@ -257,9 +258,7 @@ export async function dispatch(f) {
   if (role === 'axstack-owner') return { code: 0, result: { ...picked, excluded, launchMode: 'session' } };
   const isolation = role === 'axstack-author' || role === 'axstack-driver' ? 'worktree' : 'shared';
   const delegateArgs = { role: DELEGATE_ROLE[role], isolation, target: picked.target };
-  const extra = role === 'axstack-reviewer'
-    ? { round: f['--round'] === undefined ? 1 : Number(f['--round']), maxRounds: f['--security'] ? 3 : 2, security: !!f['--security'] } : {};
-  return { code: 0, result: { ...picked, excluded, ...extra, launchMode: 'delegate_task', isolation, delegateArgs } };
+  return { code: 0, result: { ...picked, excluded, ...review, launchMode: 'delegate_task', isolation, delegateArgs } };
 }
 
 export async function main(argv) {
