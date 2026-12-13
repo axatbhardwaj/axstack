@@ -94,6 +94,7 @@ Usage:
   axstack install --preset mixed --bundle <dir> --skills-dir <dir> [--instructions <file>] [--claude-settings <file>|--no-claude-settings] [--harness <name>] [--force] [--yes]
   axstack check [--bundle <dir>] [--instructions <file>] [--skills-dir <dir>|--harness <name>]
   axstack uninstall --skills-dir <dir> [--instructions <file>] [--claude-settings <file>|--no-claude-settings] [--harness <name>] [--force] [--yes]
+  axstack voa --help
   axstack workflow --help
   axstack quota --help | pr --help | dispatch --help | load --help
   axstack --help | --version
@@ -321,6 +322,11 @@ export async function main(buildRoot = null) {
   }
   let parsed;
   try {
+    if (Bun.argv[2] === 'voa') {
+      const { voaCli } = await import('../src/voa-cli.js');
+      await voaCli(Bun.argv.slice(3));
+      return;
+    }
     if (Bun.argv[2] === 'workflow') {
       await workflowCli(Bun.argv.slice(3), resolveDefaultPackageRoot(buildRoot, { requirePresets: false }));
       return;
