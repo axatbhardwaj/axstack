@@ -13,8 +13,10 @@ repository policy to the actual scope.
   reopen only the affected decisions, so that unrelated work can continue.
   For a material ambiguity give options, a recommendation and its trade-off.
 - Raise credible security, funds, data-loss, downtime or major design risk in
-  the owning T3 thread immediately. Hold dangerous actions and affected
-  approval or merge claims. Give evidence, impact and what would clear it.
+  T3 immediately with evidence, impact and clearance criteria. Hold dangerous
+  actions and affected approval or merge while continuing safe work, because
+  diagnosis can resolve risk. Ask only for required consent, human-only
+  credentials or irreversible acts, because reversible work can proceed.
 - Stay within authorized identities, data, environments, spend and time.
   Never expose tokens, passwords, private keys or recovery material in tasks,
   patches, logs, screenshots or replies. Keep private evidence outside
