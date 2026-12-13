@@ -1,7 +1,7 @@
 import { lstatSync } from 'node:fs';
 import { join } from './posixpath.js';
 
-import { average, groups, measure, percent } from './voa-progress.js';
+import { average, groups, measure, percent, uniqueTickets } from './voa-progress.js';
 
 const minute = 60_000;
 const hour = 60 * minute;
@@ -31,12 +31,13 @@ function listLines(slices) {
 function weekLines(report, stamp) {
   const { plan, start, end, cycle, goals, blockers, assessments = [], at } = report;
   const lines = [`${plan} · ${start} to ${end} · ${cycle} · ${stamp}`];
-  for (const { owner, title, tickets, review } of goals) {
+  for (const { owner, title, tickets: input, review } of goals) {
+    const tickets = uniqueTickets(input);
     const done = tickets.filter((ticket) => ticket.done).length;
     const count = tickets.length ? `${done}/${tickets.length}` : 'unmatched';
     lines.push(`${owner} · ${title} · ${count}${review ? ' · review' : ''}`);
   }
-  for (const { id, owner, since, by } of blockers) {
+  for (const { id, owner, since, by = [] } of blockers) {
     if (!Number.isFinite(since)) continue;
     const hours = Math.floor((at - since) / hour);
     if (hours >= 8) lines.push(`${id} ${owner} ${hours}h ${by.join(', ')}`.trimEnd());
@@ -56,13 +57,10 @@ function feedCounts(feeds) {
 function format(data, view, json) {
   const { at, gaps = [], slices, feeds } = data;
   const weekly = view === 'week';
-  if (!Number.isFinite(at) || !Array.isArray(gaps)) throw new Error();
-  if (!weekly && !Array.isArray(slices)) throw new Error();
   const stamp = new Date(at).toISOString();
   const stale = Date.now() - at > (weekly ? 135 : 30) * minute;
   let lines;
   if (weekly) {
-    if (!Array.isArray(data.goals) || !Array.isArray(data.blockers)) throw new Error();
     if (json) return JSON.stringify(data);
     lines = weekLines(data, stamp);
   } else if (view === 'list') {
@@ -103,7 +101,19 @@ export async function readVoaData(stateDir, view, optional = false) {
     throw new Error(`Cannot read VOA ${name}`);
   }
   try {
-    return JSON.parse(raw);
+    const data = JSON.parse(raw);
+    const optionalList = (value) => value === undefined || Array.isArray(value);
+    if (!Number.isFinite(data.at) || !optionalList(data.gaps)) throw new Error();
+    if (view === 'week') {
+      if (!Array.isArray(data.goals) || !Array.isArray(data.blockers)) throw new Error();
+      for (const goal of data.goals) {
+        if (!Array.isArray(goal.tickets) || !optionalList(goal.dependencies)) throw new Error();
+      }
+      for (const b of data.blockers) {
+        if (!optionalList(b.by) || !optionalList(b.affected)) throw new Error();
+      }
+    } else if (!Array.isArray(data.slices)) throw new Error();
+    return data;
   } catch {
     throw new Error(`Invalid VOA ${name}`);
   }
