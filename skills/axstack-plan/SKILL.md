@@ -32,17 +32,14 @@ delivery are distinct requests. Stop at the requested outcome.
 
 ## Decide
 
-For a bounded change capture acceptance checks and exclusions in the request
-or issue and proceed if delivery is authorized. For open-ended work, compare
-viable options under the same constraints. Include the simplest workable
-option, trade-offs, reversibility and what evidence would change the choice.
-Use [Council](../axstack-council/SKILL.md) for a requested panel or a genuine
-impasse. Use [Research](../axstack-research/SKILL.md) for missing evidence.
-
-Resolve facts from sources first. Ask only questions that change scope or
-risk. Group related decisions, name who can answer, and put the recommended
-option with its downside first. A prototype can settle a question about use
-or behavior before committing to a design.
+Proceed autonomously on reversible choices in scope, because the existing
+grant covers them. Compare viable options including the simplest against
+acceptance checks, exclusions, trade-offs and decisive evidence. Use
+[Research](../axstack-research/SKILL.md) for missing facts and automatically
+use [Council](../axstack-council/SKILL.md) at impasse or on request,
+so that alternatives get independent scrutiny.
+For human-only decisions group questions by owner with a recommendation
+and downside, so that consent stays specific.
 
 ## Prototype
 
