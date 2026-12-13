@@ -26,3 +26,12 @@ export function groups(points) {
   const groups = areas.size || mine.length ? [['Mine', mine], ...areas] : [];
   return [...groups, ['End to end', points]];
 }
+
+export function uniqueTickets(tickets) {
+  const distinct = new Map();
+  for (const ticket of tickets) {
+    const key = typeof ticket.id === 'string' && ticket.id.trim() ? ticket.id : Symbol();
+    distinct.set(key, ticket);
+  }
+  return [...distinct.values()];
+}
