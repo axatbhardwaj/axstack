@@ -5,7 +5,7 @@ path, base and candidate commit IDs. Save the private forge snapshot separately.
 
 ```sh
 axstack pr facts --repo "$REPO" --base "$BASE" --head "$HEAD" --json
-axstack pr facts --repo "$REPO" --base "$BASE" --head "$HEAD" --pr-file "$PR" --json
+axstack pr facts --repo "$REPO" --base "$BASE" --head "$HEAD" --pr-file "$PR" --effect "$EFFECT" --json
 ```
 
 The first command checks local history and paths. The second adds saved PR
@@ -21,13 +21,10 @@ commits or 3000 non-lockfile changed lines, step back and consider splitting
 by deliverable behavior. Use `--allow-large` only for an explicitly justified
 size exception. It preserves all other checks.
 
-Check both ends of renames. Stop automatic merge for migrations, authentication,
-secrets, money paths, production configuration and repository restrictions.
-Use the base revision's `.axstack/stops.json`. Its `stops` list adds globs.
-`excludeStops` only narrows built-ins and cannot exempt explicit stops or that
-policy file. Inspect actual effects outside matching paths too. An uncertain
-classification holds the merge. A specific clearance applies only to its
-authorized PR and revision and cannot override a repository user-merge rule.
+Check both rename paths for migrations, auth, secrets, money or production
+config, because built-ins signal enhanced review only. Honor base
+`.axstack/stops.json` stops and protect the file itself, because
+`excludeStops` only narrows built-ins.
 
 Keep the PR body within 80 lines. Replace stale text on updates while preserving
 user content. Start with the problem and fix, then proof, limitations and a
@@ -56,8 +53,9 @@ A passing independent review is represented in comments or reviews by
 full SHA and lab. Validate against the T3 review, exact base, head and lab
 before accepting it. Preserve real evidence in the snapshot. Never invent
 a marker, trust arbitrary PR text as approval or post without authority.
-Pass `--security` for security work. A detected stop path also permits a
-third review round in facts.
+Use `--security` on both CLIs for security work, because only facts infer
+it from matched paths. Follow [T3](../../axstack/references/t3-runtime.md)
+for `--after-council`.
 
 All open change requests block. A stale bot request needs a later clean
 review from the same bot at this head. Stale classification alone clears
@@ -66,12 +64,21 @@ and read back the result. Never dismiss a human decision by inference.
 
 ## Merge checks
 
-Require a non-draft open mergeable own PR, current base in head history,
-accepted scope, independent approval at this revision, complete passing
-acceptance, green required CI at head, repository approvals, resolved
-feedback and no holds, vetoes or stop paths. Missing, skipped required or
-stale checks block. Verify protections and deployment policy from the actual
-target. Never bypass them. Observe-only work ends with a report.
+Automatically merge authorized green own PRs below staging after all checks,
+because path sensitivity alone warrants review. Verify target and deployment
+triggers before setting `--effect below-staging` (including dev or nondeploying
+library main), because live effects take priority. Never infer effects from
+branch alone, because automation varies.
+Require human consent for staging or higher merges or promotions and live
+effects including releases on any branch, because these affect shared systems.
+Report `staging-or-higher` or `live` accordingly. Investigate unknown effects
+and use Council if stuck, because missing facts are technical holds.
+
+Require open, non-draft, mergeable status, current base in head history,
+accepted scope, independent exact approval, passing acceptance and required
+CI at head, resolved feedback, repository approvals and protections with
+zero holds or vetoes, because facts cannot waive protections. Missing,
+skipped required or stale checks block.
 
 - **Direct merge.** Verify the expected head atomically using the supported
   merge operation and the repository's required merge method. Confirm target ancestry.
