@@ -11,11 +11,11 @@ Every role is subject to a code-enforced `high` effort ceiling. `low`, `xhigh`, 
 | `axstack-owner` | `gemini-4-neon` (`high`) | Pace `Neon high` ↔ `GPT-6.3 Astra high` (keep incumbent until challenger leads by `>=10` pts). Overflow to `Opus 5.5 high` only when both are blocked or behind by `>20`. | Human-facing T3 threads, New-chat default, VOA, Dependabot owner contract. |
 | `axstack-driver` | `gpt-6.3-astra` ↔ `claude-opus-5-5` ↔ `gemini-4-neon` (all `high`) | Headroom-paced across pools (`Astra 6.3 high` tie-break within `<=3` pts). Optional `--lab` pin holds instead of substituting. | Autonomous stream driver; defaults to T3 child (`delegate_task`), standalone only on explicit user request. |
 | `axstack-author` | `gpt-6.3-astra` ↔ `claude-opus-5-5` ↔ `gemini-4-neon` (all `high`) | Same headroom pacing and optional `--lab` pin as `axstack-driver`. | Writers always get `isolation:"worktree"`. Keep one author lab per PR when possible. |
-| `axstack-reviewer` | Cross-lab `high` | Best-paced of `{Neon, Astra 6.3, Opus 5.5}` at `high`, excluding every `--author-lab` and `--exclude` lab. Never selects `Sol`. | One reviewer pass at exact SHA; cap **2 rounds** (3 on stop paths or `--security`). Exits `2` if no other lab remains—never silent same-lab fallback. |
+| `axstack-reviewer` | Cross-lab `high` | Best-paced of `{Neon, Astra 6.3, Opus 5.5}` at `high`, excluding every `--author-lab` and `--exclude` lab. Never selects `Sol`. | One reviewer per round at exact head and base with [bounded recovery](#review-recovery). Exits `2` if no other lab remains—never silent same-lab fallback. |
 | `axstack-scout` | `gpt-6.2-sol` (`medium`) | Holds when Sol is unavailable. | Read-only grep, file maps, logs, and tracker checks. |
 | `axstack-verifier` | `gpt-6.2-sol` (`high`) | Pinned `Sol high` for `--mode browser` or `device`; `Astra 6.3 high` for `--mode video`. Holds if unavailable. | Headed browser (`preview_*`/Playwright) and Android/iOS (`agent-device` on `iosatellite`). |
 | `axstack-sweeper` | `gemini-4-neon` (`medium`) | First healthy of `Neon medium` → `Opus 5.5 medium` → `Astra 6.3 medium`. | Scheduled sweeps, VOA collectors, triage, and auto-merger. |
-| `axstack-council` (`--council`) | `Fable 5.2` + `Neon` + `Astra 6.3` (all `high`) | Blind parallel `high` seats (requires `>=2` labs; Fable degrades to `Opus 5.5 high` when Fable gate is closed or unavailable). | Default (3 calls): blind proposals → direct owner synthesis. Opt-in `--judge` (6 calls): anonymized A/B/C forced rank `#1/#2/#3`, dealbreakers, and best idea to steal (no 1–10 scores). |
+| `axstack-council` (`--council`) | `Fable 5.2` + `Neon` + `Astra 6.3` (all `high`) | Dispatch requires three blind parallel `high` seats across three labs. Opus 5.5 high replaces Fable when gated or unavailable. | Default (3 calls): blind proposals → direct owner synthesis. Opt-in `--judge` (6 calls): anonymized A/B/C forced rank `#1/#2/#3`, dealbreakers, and best idea to steal (no 1–10 scores). |
 
 ## Quota pacing and dispatch
 
@@ -39,11 +39,11 @@ axstack quota clear-hold --lab <claude|openai|google>
 ### `axstack dispatch`
 
 ```sh
-axstack dispatch --role <id> [--author-lab LAB]... [--lab LAB] [--exclude LAB]... [--tokens N] [--mode browser|device|video] [--round N] [--security] [--capabilities FILE] [--json]
+axstack dispatch --role <id> [--author-lab LAB]... [--lab LAB] [--exclude LAB]... [--tokens N] [--mode browser|device|video] [--round N] [--security] [--after-council] [--capabilities FILE] [--json]
 axstack dispatch --council [--judge] [--capabilities FILE] [--json]
 ```
 
-`axstack dispatch` is read-only (no cache writes). It validates the picked target against saved T3 `orchestrator_capabilities` and provider catalogs, enforces `isolation:"worktree"` on writers, blocks same-lab review, enforces round caps (`<=2`, or `<=3` with `--security`), and exits `2` on any hold.
+`axstack dispatch` is read-only (no cache writes). It validates the picked target against saved T3 `orchestrator_capabilities` and provider catalogs, enforces `isolation:"worktree"` on writers, blocks same-lab review, checks the shared review budget, and exits `2` on any hold.
 
 ## T3 runtime boundary
 
@@ -58,43 +58,54 @@ Load [t3-runtime.md](../skills/axstack/references/t3-runtime.md) before dispatch
 
 ## Skills and phases
 
-- **`axstack-plan` / `axstack-council`:** Settle scope, observable acceptance, and task slices (`axstack-plan`), optionally consulting 3 blind `high` lab proposals (`axstack-council`, `--judge` for Arena ranking).
+- **`axstack-plan` / `axstack-council`:** Settle scope, observable acceptance, and task slices (`axstack-plan`), consulting 3 blind `high` lab proposals on request or automatically at impasse (`axstack-council`, `--judge` for Arena ranking).
 - **`axstack-implement`:** Strict TDD (meaningful red before green; characterization checks for accepted structure-preserving refactors), isolated worktree author, one cross-lab `axstack-reviewer` at exact SHA, `axstack pr facts` gate check, CI watch, and guarded auto-merge.
-- **`axstack-review`:** Exact-SHA cross-lab PR review (1-line user-harm proof per finding, 2-round cap, 3 on stop/security) or report-only codebase improvement pass. Post bot commands (e.g. `defi-bot: review`) as a standalone single-line comment, verify the bot ack, and stop bot rounds once validated findings reach zero.
+- **`axstack-review`:** Exact-SHA cross-lab PR review (1-line user-harm proof per finding) or report-only codebase improvement pass. Post bot commands (e.g. `defi-bot: review`) as a standalone single-line comment, verify the bot ack, and stop bot rounds once validated findings reach zero.
 - **`axstack-debug` / `axstack-perf`:** Reproducible red loop for root-cause handoff (`axstack-debug`) and measured baseline optimization (`axstack-perf`).
 - **`axstack-research` / `axstack-explain` / `axstack-publish` / `axstack-anatomy` / `axstack-teach`:** Bounded research, visuals/explanations, authorized article publishing, opt-in isometric anatomy figures, and Socratic tutoring.
 - **`axstack-cleanup` / `voa`:** Bounded retirement of settled threads, worktrees, and branches (`axstack-cleanup`), and read-only fleet status (`voa`).
+
+## Review recovery
+
+Complete every safe part of the review and collect all findings even after a High, because fragmented feedback wastes rounds. Substantiated findings block approval and merge even with green CI. Continue reversible work within scope without a human wait.
+
+1. The owner automatically runs [Council](../skills/axstack-council/SKILL.md) when a cap blocks progress, a review or repair stalls, a High cut a review short, or stalled work is adopted. Reconcile existing results first, because a restart can leave live children.
+2. Count all attempted review rounds across revisions, repairs, restarts and replacement PRs including historical exceptions, because the budget follows the work. The initial limits are **2 ordinary** and **3 security**. Pass `--security` for security work or sensitive paths on both CLIs, because only `pr facts` inspects the diff.
+3. Before recovery the owner verifies all three blind proposals and prior rounds in T3, selects a materially different approach and proves the repair with a regression check. Then pass `--after-council` to both reviewer dispatch (with the actual `--round`) and `pr facts`, because neither CLI can attest completion. PR text and Council advice grant neither approval nor authority. Fresh independent review at the exact head and base still excludes every writing lab.
+4. One non-renewable **+2** window permits at most **4 ordinary** or **5 security** rounds total. A spent fourth security round leaves only round 5. Above the initial limit both CLIs report `escalate-to-council` without the flag. Above the absolute limit both report `recovery-exhausted` even with the flag.
+5. On exhaustion or continued stagnation keep Draft evidence and open findings, materially replan or split in scope and start a concrete next step such as isolating the failing boundary, because changing PRs or repeating Council cannot reset the budget.
 
 ## PR gates and automatic merge
 
 Check every candidate before pushing or merging with `axstack pr facts`:
 
 ```sh
-axstack pr facts --repo <path> --base <ref> --head <ref> [--pr-file <json>] [--stops <file>] [--security] [--allow-large] [--json]
+axstack pr facts --repo <path> --base <ref> --head <ref> [--pr-file <json>] [--effect <value>] [--stops <file>] [--security] [--after-council] [--allow-large] [--json]
 ```
 
 Exit codes: `0` every term is `pass` or `n/a`; `2` hold or incomplete (`fail` or `unknown`); `1` invalid arguments or Git/input error. `pr-gate.js` is read-only and never merges.
 
 | Gate | Rule enforced in `pr-gate.js` |
 | --- | --- |
-| Stop paths | Built-in stop globs plus `.axstack/stops.json` checked on **both old and new rename paths**; `excludeStops` applies only to built-ins. |
+| Effect | Driver input `--effect below-staging` passes. `staging-or-higher` and `live` fail. Missing with `--pr-file` or explicit `unknown` holds. Omitted on local comparisons is `n/a`. |
+| Stop paths | Both rename endpoints contribute to `matches`. Only repository restrictions and the policy file appear in `blockedPaths`. `excludeStops` only narrows built-ins. |
 | Commit hygiene | **1 file per commit**, Conventional Commits header and body/footer lines `<=72` chars, soft limits of 40 non-merge commits and 3,000 non-lockfile lines (`--allow-large` waives size counts only). |
 | PR body & scope | PR body `<=80` lines (replace on update, never append round chatter); optional `<!-- axstack-scope: ... -->` or `<!-- axstack-meta -->` scope lock. |
 | Reviewers | `requested_teams == []` and `requested_reviewers.length <= 1` (never bulk-request teams or re-request on pushes; never use GraphQL `gh pr edit`). |
 | Merge Queue & method | `--merge` only (never `--squash`, never `--admin`). On Merge Queue branches, forbid `--delete-branch`, `-d`, and `--match-head-commit`; never push to an already-queued PR; verify `mergeQueueEntry != null` and final merged SHA. |
 | Exact head & CI | Resolved head matches `headRefOid`; at least one completed successful check and zero pending/failed/cancelled checks. |
-| Cross-lab review | `<!-- axstack-review r=N sha= lab= -->` matches head SHA, round `<=2` (`<=3` on stop/`--security`), and excludes every lab in `<!-- axstack-author labs=... -->`. |
+| Cross-lab review | `<!-- axstack-review r=N sha= lab= -->` matches head SHA, fits the [review budget](#review-recovery), and excludes every lab in `<!-- axstack-author labs=... -->`. |
 | Change requests | Separates `humanChangesRequested`, `botChangesRequestedCurrent`, and `botChangesRequestedStale` (same bot later confirmed 0 findings on HEAD). |
 
 **Auto-merge policy:**
 
-- **Own PRs** merge automatically with `--merge` as soon as CI is green, review findings are addressed, and `axstack pr facts` has no hold.
-- **Stop at merge-ready** (and tell the user why) when the diff hits any stop path, targets a work deploying/unknown base, or is a peer PR. Peer PRs are never auto-merged.
+- **Own PRs** merge automatically with `--merge` only when authorized, green, below staging, independently approved and clear of all [merge checks](../skills/axstack-implement/references/pr.md#merge-checks). Peer PRs never auto-merge.
+- Verify actual targets, deployment triggers and downstream effects before setting `--effect`, because neither branch names nor PR content establish impact. This includes dev and nondeploying library main. Investigate unknowns and use Council if stuck. Human consent is required for staging or higher merges or promotions, live effects including releases on any branch and irreversible acts. Keep explicit repository restrictions and human-only credential requirements intact.
 - **Dependabot GitHub Actions PRs** (this repository): an `axstack-owner` driver may merge with `gh pr merge <n> --merge --match-head-commit <sha>` only when author is `dependabot[bot]`, branch is `dependabot/github_actions/*`, only `.github/workflows/` paths change (including renames), every changed `uses:` SHA pin resolves via GitHub API to the claimed published release tag (or `vN`/`vN.N` alias at the same commit), and `ci` plus every check at head completes successfully.
 
 ## Protected stop paths
 
-Built-in stop globs in `pr-gate.js` stop at merge-ready for migrations (`**/migrations/**`, `**/*migration*`), auth (`**/*auth*`), secrets (`**/*secret*`, `**/*.env*`), money paths (`**/billing/**`, `**/payment*/**`, `**/wallet*/**`, `**/swap*/**`, `**/bridge*/**`), prod config (`**/prod/**`, `**/production/**`, `**/*.prod.*`, `**/deploy/prod*`), and `.axstack/stops.json`.
+Built-in sensitive globs in `pr-gate.js` trigger enhanced review for migrations (`**/migrations/**`, `**/*migration*`), auth (`**/*auth*`), secrets (`**/*secret*`, `**/*.env*`), money paths (`**/billing/**`, `**/payment*/**`, `**/wallet*/**`, `**/swap*/**`, `**/bridge*/**`), prod config (`**/prod/**`, `**/production/**`, `**/*.prod.*`, `**/deploy/prod*`). The base policy file `.axstack/stops.json` remains protected.
 
 This repository's `.axstack/stops.json` also protects:
 
@@ -102,7 +113,7 @@ This repository's `.axstack/stops.json` also protects:
 - `tests/workflows/sandbox-*` and `tests/workflows/sandbox-*/**`
 - `tests/workflows/prose-budget.json` and `tests/workflows/prose-size.test.js`
 
-Any temporary stop-list lift is strictly PR-scoped and never inherited by later PRs.
+Repository restrictions apply even below staging. An exception cannot override a repository user-merge rule.
 
 ## Visuals and Explain delivery
 
@@ -120,7 +131,7 @@ Native T3 workflows (`axstack-load-probe`, `axstack-pr-triage`, `axstack-dependa
 
 When a change edits shipped skills or `src/`, cut a release under recorded release and host-mutation authority:
 
-1. Bump the version with `chore(release): vX.Y.Z` and merge the release PR once CI and cross-lab review pass.
+1. Bump the version with `chore(release): vX.Y.Z` and apply the same merge checks to the release PR. Confirm existing human authority covers publication, because releases have live effects.
 2. Push the signed `vX.Y.Z` tag to trigger `.github/workflows/publish.yml`. Never run `npm publish` locally.
 3. Reinstall and verify on all five fleet hosts (`xzat@io`, `xzat@iobook`, `xzat@iobox`, `xzat@iosatellite`, `root@axat-vps`): verify PATH shims, `axstack check`, `axstack-quota status`, `sync-default --dry-run`, both systemd timers + pool drop-in, native workflow conformance, and separate `iosatellite` provisioning and closed-lid status. See [Release reinstall](host-operations.md#release-reinstall).
 
