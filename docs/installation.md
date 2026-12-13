@@ -27,6 +27,8 @@ axstack install --preset mixed --bundle <dir> --skills-dir <dir> [--instructions
 
 On default Codex installs, Axstack installs `~/.agents/skills`, then retires unchanged files tracked by legacy `$CODEX_HOME/skills/.axstack-manifest.json` and transfers an unchanged owned `AGENTS.md` binding without altering bytes. Modified, unowned, or symlinked files are preserved and reported.
 
+On upgrades, sync the managed routing block in each installed harness through the installer, because manual edits cause ownership conflicts. Check both `AGENTS.md` and `CLAUDE.md` for automatic Council recovery and verified effect guidance. Preserve unrelated user text during sync. Report conflicting legacy path or round instructions outside the block separately.
+
 ### Check
 
 ```text
@@ -61,7 +63,7 @@ Removes only unchanged manifest-owned files (use `--force` to also remove edited
 | --- | --- | --- |
 | `axstack quota` | `axstack-quota` | Pool status, role/council picks, idle rebalance plans, saved New-chat default, manual lab holds. |
 | `axstack dispatch` | `axstack-dispatch` | Capabilities-checked dispatch targets for the 7 roles or `--council [--judge]`. |
-| `axstack pr` | `axstack-pr` | Read-only PR gate facts (`axstack pr facts`): stop paths, commit hygiene, Merge Queue safety, reviews, scope lock. |
+| `axstack pr` | `axstack-pr` | Read-only PR gate facts (`axstack pr facts`): driver-supplied effects, sensitive paths, repository stops, commit hygiene, Merge Queue safety, reviews, scope lock. |
 | `axstack load` | `axnet-load` | Parallel fleet host CPU/load, disk IOPS (spike-dampened), IO PSI, and RAM sampler. |
 | `axstack workflow` | — | Native T3 workflow `conformance` (alias `refresh-conformance`), `opt-in`, `remove`, `observe`, and `health`. |
 
@@ -74,7 +76,7 @@ For all four aliases, run `bun run build:aot` from a source checkout or extracte
 Installed under `<skills-dir>/axstack/scripts/`:
 
 - **Quota & routing:** `quota.js`, `quota-pace.js`, `quota-pick.js`, `quota-cache.js`, `quota-rebalance.js`, `quota-sources.js`, `agy-usage.js`, `hub-usage.js`, `hub-secret.js`, `default-settings.js`, `sync-default.js`, `dispatch.js`, `model-binding.js`.
-- **Git & PR gates:** `pr-gate.js`, `pr-shape.js`, `pr-digest.js`, `git-argv.js`, `test-repository.js`.
+- **Git & PR gates:** `pr-gate.js`, `review-budget.js`, `pr-shape.js`, `pr-digest.js`, `git-argv.js`, `test-repository.js`.
 - **Visuals:** `mermaid-check.js`, `mermaid-export.js`, `mermaid-figure.js`, `image-evidence.js`.
 - **Runtime, sandbox & timer dependencies:** `single-server.js`, `wait-record.js`, `schedule-drift.js`, `pr-triage-binding.js`, `t3-workflow-read.js`, `capture-identity.js`, `command-capture.js` (used by `sandbox/launcher-capture.js` and `mermaid-export.js`), `evidence-inspector.js` (peer-sandbox receipts).
 

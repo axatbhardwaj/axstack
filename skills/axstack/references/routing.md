@@ -3,7 +3,7 @@
 | Need | Entry |
 | --- | --- |
 | Decide scope, compare approaches, write a spec, map tickets | [Plan](../../axstack-plan/SKILL.md) |
-| Compare independent proposals on a requested or stuck decision | [Council](../../axstack-council/SKILL.md) |
+| Requested comparison or automatic recovery on stalled review or repair | [Council](../../axstack-council/SKILL.md) |
 | Establish a fact across sources | [Research](../../axstack-research/SKILL.md) |
 | Explain, diagram or defend a decision | [Explain](../../axstack-explain/SKILL.md) |
 | Build an explicitly requested physical figure or tutor interactively | [Anatomy](../../axstack-anatomy/SKILL.md) or [Teach](../../axstack-teach/SKILL.md) |

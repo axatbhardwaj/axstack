@@ -56,15 +56,26 @@ before pushing. Never push into a queue entry. Read back the remote SHA,
 PR URL, target and check state. Link the PR in T3 immediately on creation,
 adoption or push. Investigate an ambiguous write before retrying.
 
-Run [Review](../axstack-review/SKILL.md#candidate-review) at the verified
-head and base, alongside CI. Local-only work and weekly test audits use the
-same review before publication when review is required. Keep one independent
-reviewer per round. Route findings to the exclusive writer. Refresh proof,
-review and PR facts on changed inputs. Count across the PR, including repairs
-and restarts. Stop at two rounds, or three for security or stop-path work.
-On exhaustion return unresolved evidence and a proposed change of approach
-to [Council](../axstack-council/SKILL.md). Never reset the count or treat
-advice as approval.
+Run one independent [Review](../axstack-review/SKILL.md#candidate-review)
+per round at the verified head and base alongside CI. Include local work and
+weekly test audits before publication when review is required. Route findings
+to the writer and refresh proof, review and facts on changed inputs.
+
+Automatically run [Council](../axstack-council/SKILL.md) at an unresolved cap,
+stalled review or repair, early High stop or adoption of such work, because
+repeating a failed approach wastes rounds. Count every attempted round
+including exceptions across repairs, restarts and replacement PRs, because
+history follows the work. Only after completed Council and a changed
+approach with regression proof, extend the cap of 2 rounds (3 for security
+or sensitive paths) by one non-renewable +2 window up to 4 ordinary or 5
+security total, so that recovery stays bounded. A spent fourth security
+round leaves one.
+
+At final exhaustion or continued stagnation keep the PR in Draft, preserve
+evidence, materially replan or split within scope and start the next safe
+action autonomously, because another identical pass adds nothing. Record
+the concrete next test in T3 and retain findings without cycling PRs,
+so that limits still apply.
 
 ## 4. Watch and repair
 
@@ -89,11 +100,9 @@ command running. Use `unwatch_pull_request` at handback.
 
 ## 5. Merge and finish
 
-Only the accountable owner merges an authorized own PR. Immediately reread
-[all merge checks](references/pr.md#merge-checks). A stop path leaves the
-PR for the user at merge-ready once all other checks pass. Peer, observation
-and triage work never merges. Follow repository-specific limits even when
-the CLI cannot see them.
+The owner rechecks [merge conditions](references/pr.md#merge-checks)
+and explicit repository limits immediately before merging, because facts
+can go stale. Peer, observation and triage work never merges.
 
 Verify the actual merged SHA on the target branch. A failing post-merge
 target build pauses further automatic merges until reconciled. Check the

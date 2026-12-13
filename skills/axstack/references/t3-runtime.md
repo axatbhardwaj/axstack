@@ -59,9 +59,11 @@ ambiguous response, or switch to native agents or a provider CLI.
 | `axstack-sweeper` | Scheduled collection and triage at medium effort within the job's permissions. |
 
 [Council](../../axstack-council/SKILL.md) uses `--council` for three blind
-high seats. Labs are `openai`, `claude` and `google`. High is the ceiling.
-Use live dispatch output for provider options, because different providers
-name effort differently.
+high seats (openai, claude, google). High is the ceiling. For recovery the
+owner verifies three completed proposals and round history in T3 before
+`--after-council` on both `dispatch` and `pr facts`, because plans and PR text
+cannot prove completion. Reuse verified completions on restart, because a
+second panel cannot renew recovery.
 
 ## Brief and return
 

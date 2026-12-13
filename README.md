@@ -6,15 +6,15 @@ Quota-paced engineering workflows for AI agents on T3 Code, from planning to a r
 plan → implement → review → merge
 ```
 
-Axstack pairs seven quota-paced roles plus an opt-in 3-lab Council with deterministic CLIs (`axstack quota`, `axstack dispatch`, `axstack pr`, `axstack load`) and lean phase skills. T3 Code is the only active runtime. Start at the phase you need.
+Axstack pairs seven quota-paced roles plus a 3-lab Council with deterministic CLIs (`axstack quota`, `axstack dispatch`, `axstack pr`, `axstack load`) and lean phase skills. T3 Code is the only active runtime. Start at the phase you need.
 
 ## Why Axstack
 
 | Failure mode | How Axstack responds |
 | --- | --- |
-| Wrong thing built | `axstack-plan` settles scope and acceptance; opt-in `axstack-council` runs 3 blind `high` lab proposals for direct synthesis. |
-| Weak or self-approved review | Strict TDD runs first, then one cross-lab `high` reviewer (`axstack-reviewer`) inspects the exact SHA with a 1-line user-harm proof per finding and a 2-round cap (3 on stop paths or security). |
-| Unsafe or noisy PR merges | `axstack pr facts` enforces stop paths (built-ins plus `.axstack/stops.json` across renames), Merge Queue safety, `--merge`-only policy, commit hygiene, PR body caps, and reviewer limits. |
+| Wrong thing built | `axstack-plan` settles scope and acceptance; `axstack-council` runs 3 blind `high` lab proposals for direct synthesis. |
+| Weak or self-approved review | Strict TDD runs first, then one cross-lab `high` reviewer (`axstack-reviewer`) inspects the exact SHA with a 1-line user-harm proof per finding and [bounded Council recovery](docs/workflows.md#review-recovery). |
+| Unsafe or noisy PR merges | `axstack pr facts` checks actual effect evidence, sensitive paths, explicit repository stops across renames, Merge Queue safety, `--merge`-only policy, commit hygiene, PR body caps, and reviewer limits. |
 | Wasted quota or idle sprawl | `axstack quota` paces Claude, OpenAI, and Google pools with a strict `high` effort ceiling; work defaults to T3 child threads (`delegate_task`) with worktree isolation for writers. |
 
 ## Prerequisites
@@ -50,7 +50,7 @@ See [Getting started](docs/getting-started.md) and [Guides](docs/guides.md) for 
 | Layer | Skill | What it does |
 | --- | --- | --- |
 | Plan | `axstack-plan` | Settle scope, observable acceptance, and executable tasks *(ships in lean-skills branch)*. |
-| Plan | `axstack-council` | Opt-in 3-lab blind `high` proposals and direct synthesis (`--judge` for anonymized Arena ranking) *(ships in lean-skills branch)*. |
+| Plan | `axstack-council` | Three blind proposals on request or automatically on stalls. Optional `--judge` for anonymized ranking. |
 | Build | [axstack-implement](skills/axstack-implement/SKILL.md) | Strict TDD build, isolated worktree author, cross-lab review/repair loop, and own-PR watch/merge. |
 | Build | [axstack-debug](skills/axstack-debug/SKILL.md) | Reproduce with a failing check, isolate root cause, and hand off a bounded repair. |
 | Build | [axstack-perf](skills/axstack-perf/SKILL.md) | Route measured performance work to debug, review, or implement. |
@@ -66,9 +66,9 @@ See [Getting started](docs/getting-started.md) and [Guides](docs/guides.md) for 
 ## How work stays controlled
 
 - **T3 children by default:** All delegated workers—including drivers and worktree-isolated authors—run through `t3-code` MCP `delegate_task`. Never use harness-native subagent tools. Standalone top-level threads via `t3_thread_launch` require an explicit user request.
-- **Seven roles plus Council:** `axstack-owner`, `axstack-driver`, `axstack-author`, `axstack-reviewer`, `axstack-scout`, `axstack-verifier`, and `axstack-sweeper`, plus opt-in `axstack-council`. Effort is capped at `high`; `low`, `xhigh`, `max`, `Ultrafast`, and `Sonnet` targets are banned in code.
+- **Seven roles plus Council:** `axstack-owner`, `axstack-driver`, `axstack-author`, `axstack-reviewer`, `axstack-scout`, `axstack-verifier`, and `axstack-sweeper`, plus `axstack-council`. Effort is capped at `high`; `low`, `xhigh`, `max`, `Ultrafast`, and `Sonnet` targets are banned in code.
 - **Single cross-lab reviewer:** One `axstack-reviewer` pass at the exact SHA excludes every lab that authored or repaired the diff. Exit `2` if no other lab remains; never silently fall back to the same lab.
-- **Guarded auto-merge:** Own PRs merge with `--merge` once CI is green, review findings are addressed, and `axstack pr facts` reports no hold. Stop-list diffs (migrations, auth, secrets, money paths, prod config, and `.axstack/stops.json`), work deploying bases, and peer PRs stop at merge-ready for the user. See [PR gates and automatic merge](docs/workflows.md#pr-gates-and-automatic-merge).
+- **Guarded auto-merge:** Authorized own PRs below staging merge with `--merge` after green CI, independent approval, resolved findings and all other gates. Sensitive paths trigger enhanced review. Explicit repository stops remain binding. Staging or higher and live effects including releases require human consent. Peer PRs never auto-merge. See [PR gates and automatic merge](docs/workflows.md#pr-gates-and-automatic-merge).
 - **Visual defaults:** Diagram-led explanations default to prose and native Mermaid; non-diagram visuals default to checked inline T3 pages; `axstack-publish` writes standalone HTML; `axstack-anatomy` runs only on explicit isometric/physical-object requests.
 - **Opt-in host automation:** Installation enables no workflow or timer. Native T3 workflows require explicit conformance and opt-in; the two stateless systemd user timers (`axstack-default-sync`, `axstack-single-server`) remain disabled until explicitly enabled.
 

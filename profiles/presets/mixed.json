@@ -18,7 +18,7 @@
       "model": "gpt-6.3-astra",
       "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Use delegate_task for a child driver after checking host headroom with axnet-load --json. Paced via axstack-quota pick --role axstack-driver across GPT-6.3 Astra high, Opus 5.5 high, and Neon high (Astra tie-breaker within 3 pts). Runs axstack-implement and owns its PR stack."
+      "notes": "Use delegate_task for a child driver after checking host headroom with axnet-load --json. Paced via axstack-quota pick --role axstack-driver across GPT-6.3 Astra high, Opus 5.5 high, and Neon high (Astra tie-breaker within 3 pts). Runs axstack-implement and owns its PR stack. Verify actual merge effects and explicit repository limits, because branch names cannot prove safety."
     },
     {
       "id": "axstack-author",
@@ -38,7 +38,7 @@
       "model": "claude-opus-5-5",
       "modeId": "bypassPermissions",
       "thinkingOptionId": "high",
-      "notes": "Cross-family independent reviewer at exact SHA. Dispatched via axstack dispatch --role axstack-reviewer --author-lab <lab>, picking the best-paced of {Neon, GPT-6.3 Astra, Opus 5.5} at high excluding every authoring and repair lab. Never selects Sol; hard cap 2 rounds (3 with --security); holds exit 2 when no independent lab remains."
+      "notes": "Cross-family independent reviewer at exact SHA. Dispatched via axstack dispatch --role axstack-reviewer --author-lab <lab>, picking the best-paced of {Neon, GPT-6.3 Astra, Opus 5.5} at high excluding every authoring and repair lab. Never selects Sol. Holds exit 2 when no independent lab remains. Complete safe review after a High, because all findings matter. Cap 2 rounds (3 with --security), or 4 (5 security) with verified --after-council recovery."
     },
     {
       "id": "axstack-scout",
@@ -109,7 +109,7 @@
           }
         ]
       },
-      "notes": "Council and escalation mode via axstack dispatch --council [--judge] or axstack-quota pick --council. Dispatches 3 blind high seats in parallel (Fable 5.2 [degrading to Opus 5.5 high when gated/absent] + Neon + GPT-6.3 Astra). Default fast-council synthesizes directly; --judge runs blind A/B/C forced rank (#1/#2/#3), dealbreakers, and best-idea-to-steal with no 1-10 scoring. Strict high effort ceiling."
+      "notes": "Automatic recovery on review or repair stalls, because a different approach needs independent proposals. Advisory only via axstack dispatch --council [--judge] or axstack-quota pick --council. Dispatches 3 blind high seats in parallel (Fable 5.2 [degrading to Opus 5.5 high when gated/absent] + Neon + GPT-6.3 Astra). Default fast-council synthesizes directly; --judge runs blind A/B/C forced rank (#1/#2/#3), dealbreakers, and best-idea-to-steal with no 1-10 scoring. Strict high effort ceiling."
     }
   ]
 }

@@ -1,14 +1,16 @@
 ---
 name: axstack-council
-description: Use for a requested comparison of independent designs or a stuck decision. Three blind proposals by default, optional anonymized judging with --judge.
+description: Use for a requested comparison of independent designs or automatic review or repair recovery. Three blind proposals by default, optional anonymized judging with --judge.
 ---
 
 # Council
 
 Follow [contracts](../axstack/references/contracts.md) and
 [T3 preflight](../axstack/references/t3-runtime.md#preflight-and-binding).
-Use the council for a real choice, including a pivot after exhausted repair
-rounds. It cannot approve changes or reset a review limit.
+For recovery require a changed approach and red-to-green regression evidence
+before fresh independent review, because advice needs validation.
+Council never grants approval or resets rounds, because
+[limits](../axstack-implement/SKILL.md#3-publish-and-review) still apply.
 
 1. Freeze one brief with the question, current facts, evidence pointers,
    constraints, alternatives already ruled out, success criteria and return
@@ -22,7 +24,7 @@ rounds. It cannot approve changes or reset a review limit.
 3. Pass each seat's `delegateArgs` to a separate read-only `delegate_task`
    in parallel. Give all three identical inputs and separate private outputs.
    Never disclose other proposals, seat assignments or interim results.
-4. By default the owner synthesizes directly after those three calls.
+4. The owner synthesizes all three completed proposals.
    Check claims against primary evidence, compare on the same criteria and
    explain decisive disagreements. Select or combine concrete ideas. Report
    the recommendation, costs, unresolved risks and next check.

@@ -235,6 +235,30 @@ describe('dispatch.js CLI', () => {
     expect(r4Security.json.circuitBreaker).toBe('escalate-to-council');
   });
 
+  test.each([[[], 2], [['--security'], 3]])('one recovery window after Council %p', (flags, cap) => {
+    const fx = makeFixture();
+    const args = ['--role', 'axstack-reviewer', '--author-lab', 'openai', ...flags, ...fx.baseArgs];
+    const review = (n, ...extra) => runDispatch([...args, '--round', String(n), ...extra]);
+    expect(review(cap + 3).json.circuitBreaker).toBe('recovery-exhausted');
+    const after = '--after-council';
+    for (const round of [cap + 1, cap + 2]) {
+      expect(review(round).json.circuitBreaker).toBe('escalate-to-council');
+      const resumed = review(round, after);
+      expect(resumed.exitCode, resumed.stderr).toBe(0);
+      expect(resumed.json).toMatchObject({ round, maxRounds: cap + 2, afterCouncil: true });
+      expect(resumed.json.lab).not.toBe('openai');
+    }
+    const terminal = review(cap + 3, after);
+    expect(terminal.exitCode).toBe(2);
+    expect(terminal.json.circuitBreaker).toBe('recovery-exhausted');
+    expect(terminal.json.delegateArgs).toBeUndefined();
+    expect(review(cap + 1, after, '--author-lab', 'google', '--author-lab', 'claude').exitCode).toBe(2);
+    expect(review(cap + 1, after, after).exitCode).toBe(1);
+    expect(runDispatch([...args, after]).exitCode).toBe(1);
+    expect(runDispatch(['--council', after, ...fx.baseArgs]).exitCode).toBe(1);
+    expect(runDispatch(['--help']).stdout).toContain(after);
+  });
+
   test('axstack-scout Sol pin and axstack-verifier Sol/Astra pin', () => {
     const fx = makeFixture();
     const smallScout = runDispatch(['--role', 'axstack-scout', '--tokens', '80000', ...fx.baseArgs]);
