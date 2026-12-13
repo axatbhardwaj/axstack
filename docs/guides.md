@@ -18,8 +18,8 @@ $axstack-implement Fix the empty-state message in the list view and verify the r
 
 - New behavior uses strict TDD: capture a meaningful failing test first, then pass it. Accepted structure-preserving refactors keep the same characterization check green before and after.
 - Keep commits to **one file per commit**, ~200 lines soft target, Conventional Commits headers and body lines `<=72` characters.
-- One cross-lab `axstack-reviewer` verifies the exact head SHA (capped at 2 rounds, 3 on stop paths or security).
-- Own PRs auto-merge with `--merge` when CI is green and `axstack pr facts` passes, unless a stop path or work deploying-base gate stops at merge-ready.
+- One cross-lab `axstack-reviewer` verifies the exact head and base per round. Stalls trigger [Council recovery](workflows.md#review-recovery).
+- Authorized green own PRs below staging auto-merge with `--merge` after independent approval and all checks. Sensitive paths receive enhanced review. Explicit repository holds remain binding. Staging or higher and live effects require human consent.
 
 ## Review a PR
 
