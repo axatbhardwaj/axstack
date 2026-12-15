@@ -67,7 +67,39 @@ overlapping views. End to end counts each root once.
 The report shows blockers observed for at least eight hours as of collection.
 Snapshot and week become stale after 30 and 135 minutes respectively.
 
-## Optional T3 Desktop integration
+## Axstack Now for T3 Desktop
+
+The release includes the installer and pins the compatible T3 version,
+frontend revision and SHA-256 digest. The desktop files travel separately
+over the private fleet connection. Running `axstack install` alone leaves
+T3 Desktop unchanged.
+
+On a supported fleet desktop, close T3 and run `haoshoku --axstack`.
+Haoshoku can reuse an exact local copy or fetch the pinned build. Open
+**Axstack VOA → Arrange** to move sections or reset the order. Live agents
+starts above Weekly progress. Each desktop remembers its own layout.
+
+For an already downloaded build, check the desktop version against the
+release and use absolute paths to the build and existing settings file.
+
+```sh
+axstack voa release --json
+axstack voa verify --frontend /absolute/path/to/dist
+axstack voa install --frontend /absolute/path/to/dist --settings /absolute/desktop-settings.json
+```
+
+Verification includes hidden files and rejects missing, extra or changed
+files and symlinks. Install repeats that verification before changing the
+desktop binding. An existing manual binding to another build is left alone.
+An exact match with no receipt stays unmanaged. A matching VOA receipt
+can enroll in upgrades and retains the original binding for rollback.
+Keep the previous build until you have verified the new one.
+
+Live agents uses T3 connections and permissions. Private reports and
+fleet rankings still need their own data sources. Installation creates
+no accounts, workflows or schedules.
+
+## Manual T3 Desktop switch
 
 Close T3 Desktop before switching. Supply an existing desktop settings JSON
 object and a trusted, compatible T3 frontend build with an index.html.
@@ -83,4 +115,4 @@ Reopen T3 after either command. Enable stores the previous customFrontend
 binding in a private .voa.json receipt beside the settings file. Disable
 restores it, preserving other settings, and removes the receipt. If you
 changed the binding manually, the switch refuses to overwrite it. Disable
-before uninstalling Axstack or moving to a different build.
+before uninstalling Axstack or switching manually to a different build.
