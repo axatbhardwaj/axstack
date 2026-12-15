@@ -74,7 +74,7 @@ See [Getting started](docs/getting-started.md) and [Guides](docs/guides.md) for 
 
 ## Documentation
 
-[Axstack VOA](docs/voa.md) is optional. Run `axstack voa --help` for offline reports and the reversible T3 Desktop frontend switch.
+[Axstack VOA](docs/voa.md) is optional. Run `axstack voa --help` for offline reports and verified Axstack Now desktop installation.
 
 | Page | Use it for |
 | --- | --- |

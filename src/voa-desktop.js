@@ -40,7 +40,7 @@ function buildPath(path) {
   throw new Error('Expected a local frontend directory with a nonempty index.html');
 }
 
-export function switchFrontend(settings, requested) {
+export function switchFrontend(settings, requested, { managed = false } = {}) {
   const frontend = requested ? buildPath(requested) : undefined;
   const receipt = settings + '.voa.json';
   const data = readObject(settings);
@@ -50,6 +50,7 @@ export function switchFrontend(settings, requested) {
     if (
       saved.version !== 1 ||
       !isAbsolute(saved.directory) ||
+      (Object.hasOwn(saved, 'managed') && saved.managed !== true) ||
       typeof saved.present !== 'boolean' ||
       saved.present !== Object.hasOwn(saved, 'previous')
     )
@@ -59,21 +60,34 @@ export function switchFrontend(settings, requested) {
     }
   }
   if (frontend) {
-    if (saved) {
-      if (saved.directory !== frontend) throw new Error('Disable the current VOA frontend first');
+    if (saved?.directory === frontend) {
+      // Only a verified match can enroll an existing manual receipt in upgrades.
+      if (managed && !saved.managed) replace(receipt, { ...saved, managed: true });
       return;
     }
-    writeNew(receipt, {
-      version: 1,
-      directory: frontend,
-      present: Object.hasOwn(data, 'customFrontend'),
-      previous: data.customFrontend,
-    });
+    if (saved) {
+      if (!managed || !saved.managed) throw new Error('Disable the current VOA frontend first');
+      replace(receipt, { ...saved, directory: frontend });
+    } else {
+      const current = data.customFrontend;
+      if (managed && current != null) {
+        if (current.directory === frontend && Object.keys(current).length === 1) return;
+        throw new Error('A different desktop frontend is already configured');
+      }
+      writeNew(receipt, {
+        version: 1,
+        directory: frontend,
+        ...(managed ? { managed: true } : {}),
+        present: Object.hasOwn(data, 'customFrontend'),
+        previous: current,
+      });
+    }
     data.customFrontend = { directory: frontend };
     try {
       replace(settings, data);
     } catch (error) {
-      unlinkSync(receipt);
+      if (saved) replace(receipt, saved);
+      else unlinkSync(receipt);
       throw error;
     }
   } else {
