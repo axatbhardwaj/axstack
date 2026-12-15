@@ -31,8 +31,6 @@ and removes that receipt. No command starts or restarts T3.
 No network requests, account setup, model calls or schedules.`;
 
 const reports = ['status', 'list', 'week'];
-/** @type {(settings: string, frontend: string, options: { managed: true }) => void} */
-const installFrontend = switchFrontend;
 
 export async function voaCli(argv) {
   const [action, ...args] = argv;
@@ -70,7 +68,7 @@ export async function voaCli(argv) {
       if (realpathSync(settings) !== settings || settings.startsWith(`${frontend}/`)) {
         throw new Error('Expected a canonical settings path outside the frontend');
       }
-      installFrontend(settings, frontend, { managed: true });
+      switchFrontend(settings, frontend, { managed: true });
     } else {
       switchFrontend(settings, frontend);
     }
