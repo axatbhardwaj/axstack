@@ -1,11 +1,16 @@
+import { realpathSync } from 'node:fs';
 import { isAbsolute } from './posixpath.js';
 import { renderDashboard } from './voa-dashboard.js';
 import { switchFrontend } from './voa-desktop.js';
+import { verifyFrontend, voaRelease } from './voa-release.js';
 import { dashboardData, readVoaData, readVoaReport } from './voa-report.js';
 
 const help = `Usage:
   axstack voa status|list|week [--state-dir DIR] [--json]
   axstack voa dashboard [--state-dir DIR]
+  axstack voa release --json
+  axstack voa verify --frontend DIR
+  axstack voa install --frontend DIR --settings FILE
   axstack voa enable --settings FILE --frontend DIR
   axstack voa disable --settings FILE
 
@@ -15,24 +20,34 @@ week reads week.json goals and blockers. --json emits machine-readable data.
 Dashboard writes private offline HTML to stdout from snapshot.json and optional
 week.json. Keep redirected output private.
 
+Release prints the pinned Axstack Now frontend revision, digest and T3 Desktop
+version. Verify checks a local frontend against that digest. Install verifies
+it before updating desktop settings. Use canonical paths without symlinks.
+
 Close T3 Desktop first. Enable sets customFrontend in an existing desktop
 settings JSON file to a trusted local T3 build containing index.html. It saves
 the prior binding beside FILE in FILE.voa.json. Disable restores the binding
-and removes that receipt. Neither command restarts T3.
+and removes that receipt. No command starts or restarts T3.
 No network requests, account setup, model calls or schedules.`;
 
 const reports = ['status', 'list', 'week'];
+/** @type {(settings: string, frontend: string, options: { managed: true }) => void} */
+const installFrontend = switchFrontend;
 
 export async function voaCli(argv) {
   const [action, ...args] = argv;
-  if (!action || action === '--help' || args.includes('--help')) return console.log(help);
+  if (!action || (action === '--help' && !args.length)) return console.log(help);
   const allowed = new Map([
+    ['release', ['--json']],
+    ['verify', ['--frontend']],
+    ['install', ['--frontend', '--settings']],
     ['enable', ['--settings', '--frontend']],
     ['disable', ['--settings']],
     ['dashboard', ['--state-dir']],
     ...reports.map((name) => /** @type {[string, string[]]} */ ([name, ['--state-dir', '--json']])),
   ]).get(action);
   if (!allowed) throw new Error('Unknown VOA command. See axstack voa --help');
+  if (args.length === 1 && args[0] === '--help') return console.log(help);
   const options = new Map();
   while (args.length) {
     const key = args.shift();
@@ -44,9 +59,21 @@ export async function voaCli(argv) {
       options.set(key, value);
     }
   }
-  if (action === 'enable' || action === 'disable') {
+  if (action !== 'dashboard' && !reports.includes(action)) {
     for (const key of allowed) if (!options.has(key)) throw new Error(`Missing ${key}`);
-    switchFrontend(options.get('--settings'), options.get('--frontend'));
+    if (action === 'release') return console.log(JSON.stringify(voaRelease));
+    const frontend = options.get('--frontend');
+    const settings = options.get('--settings');
+    if (action === 'verify' || action === 'install') {
+      verifyFrontend(frontend);
+      if (action === 'verify') return console.log('VOA frontend verified.');
+      if (realpathSync(settings) !== settings || settings.startsWith(`${frontend}/`)) {
+        throw new Error('Expected a canonical settings path outside the frontend');
+      }
+      installFrontend(settings, frontend, { managed: true });
+    } else {
+      switchFrontend(settings, frontend);
+    }
     return console.log('Desktop settings updated. Reopen T3 Desktop to apply.');
   }
   const state = options.get('--state-dir') ?? process.env.AXSTACK_VOA_DIR;
