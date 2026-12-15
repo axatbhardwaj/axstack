@@ -58,7 +58,9 @@ export function verifyFrontend(frontend, expected = voaRelease.sha256) {
     const names = readdirSync(join(frontend, directory), { encoding: 'buffer' });
     entries += names.length;
     if (entries > 16384) throw new Error('VOA frontend exceeds entry limit');
-    for (const raw of names) {
+    for (const entry of names) {
+      // Bun 1.3 returns Uint8Array here and newer releases return Buffer.
+      const raw = Buffer.from(entry);
       const name = raw.toString('utf8');
       if (ambiguous(name) || !raw.equals(Buffer.from(name))) throw new Error('Ambiguous VOA frontend filename');
       const relative = join(directory, name);
