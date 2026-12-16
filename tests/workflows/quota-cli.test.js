@@ -24,7 +24,8 @@ test('--help lists subcommands, flags, exit codes and side effects', () => withH
   expect(code).toBe(0);
   for (const word of ['status', 'pick', '--council', 'default', 'hold', 'clear-hold', '--role', '--author-lab', '--exclude',
     '--tokens', '--mode', 'axstack-council', '--current', '--catalog-dir', '--cache-file', '--no-cache', '--apply', '--until',
-    'Exit', '2', 'defaultModelSelection', 'Writes', 'modelSelection']) expect(out).toContain(word);
+    'Exit', '2', 'defaultModelSelection', 'Writes', 'modelSelection', '--purpose', 'performance|investigation|peer',
+    'planning uses --council']) expect(out).toContain(word);
   for (const gone of ['--kind', 'axstack-escalate', 'xhigh|', 'max|']) expect(out).not.toContain(gone);
 }));
 
@@ -74,6 +75,30 @@ test('pick: reviewer multi-lab exclusion, exit 2 with none left, and council', (
   expect(scout.target).toEqual({ providerInstanceId: 'codex', model: 'gpt-6.3-astra',
     options: { reasoningEffort: 'medium' } });
   expect((await cli('pick', '--role', 'axstack-bogus', ...base)).code).toBe(1);
+}));
+
+test('pick --purpose is validated per role, echoed, and planning points to --council', () => withHome(async ({ cli, put }) => {
+  const base = ['--usage-file', put('u.json', [hub(liveIo()), agy({ neonWeekly: 0.8 })]), '--settings', put('s.json', settings()),
+    ...at(NOW), '--json'];
+  const r = await cli('pick', '--role', 'axstack-author', '--purpose', 'performance', ...base);
+  expect(r.code).toBe(0);
+  expect(r.json().purpose).toBe('performance');
+  for (const [args, message] of [
+    [['--role', 'axstack-driver', '--purpose', 'planning'], 'purpose planning uses --council'],
+    [['--role', 'axstack-author', '--purpose', 'speed'], 'invalid purpose speed'],
+    [['--role', 'axstack-owner', '--purpose', 'performance'], 'purpose performance does not apply to axstack-owner'],
+    [['--role', 'axstack-reviewer', '--author-lab', 'claude', '--purpose', 'investigation'], 'does not apply to axstack-reviewer'],
+    [['--council', '--purpose', 'peer'], 'purpose peer does not apply to axstack-council'],
+    [['--role', 'axstack-author', '--purpose', 'peer', '--purpose', 'peer'], 'duplicate --purpose'],
+  ]) {
+    const bad = await cli('pick', ...args, ...base);
+    expect([bad.code, bad.out]).toEqual([1, '']);
+    expect(bad.err).toContain(message);
+  }
+  for (const command of ['status', 'default']) {
+    const bad = await cli(command, '--purpose', 'peer', ...base);
+    expect([bad.code, bad.err.trim()]).toEqual([1, 'axstack-quota: --purpose requires pick']);
+  }
 }));
 
 test('pick verifier holds on exhausted OpenAI and on a catalog without Astra', () => withHome(async ({ dir, cli, put }) => {
