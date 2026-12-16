@@ -45,6 +45,8 @@ axstack dispatch --council [--judge] [--capabilities FILE] [--json]
 
 `axstack dispatch` is read-only (no cache writes). It validates the picked target against saved T3 `orchestrator_capabilities` and provider catalogs, enforces `isolation:"worktree"` on writers, blocks same-lab review, checks the shared review budget, and exits `2` on any hold.
 
+Pass every known `--author-lab` for review, because each writing lab must be excluded. For a human peer PR with no lab provenance use `--purpose peer` and disclose the missing provenance, because that review cannot establish cross-lab independence. Authored review still holds without a lab.
+
 ## T3 runtime boundary
 
 Load [t3-runtime.md](../skills/axstack/references/t3-runtime.md) before dispatch, receipt reads, or recovery, and save `orchestrator_capabilities` once per thread before the first `delegate_task`.
