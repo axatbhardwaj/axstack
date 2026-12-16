@@ -1,6 +1,6 @@
 ---
 name: voa-send
-description: Canonical workflow for all outbound messages to people on Axat's behalf (chat, DMs, Teams, Slack, Telegram, email), with Teams authority, dual prep, lint, and Sol delivery. Never use for reports to Axat.
+description: Canonical workflow for all outbound messages to people on Axat's behalf (chat, DMs, Teams, Slack, Telegram, email), with Teams authority, dual prep, lint, and Astra delivery. Never use for reports to Axat.
 ---
 
 # VOA Send
@@ -23,7 +23,7 @@ Teams, Slack, Telegram, email). **Never** use for reports or T3 replies to Axat.
   Other agents/threads may read Teams, draft exact copy, verify Axat's approval
   and hand off exact draft plus requesting thread link/ID to VOA via
   `t3_thread_send`; never send from another browser session.
-- **Executor:** `gpt-6.2-sol` (`reasoningEffort: high`) on `iobook` only is
+- **Executor:** `gpt-6.3-astra` (`reasoningEffort: medium`) on `iobook` only is
   VOA's sole Teams send-only executor via T3 `preview_*` (never independent
   authority; never rewrites copy).
 
@@ -41,8 +41,8 @@ Teams, Slack, Telegram, email). **Never** use for reports or T3 replies to Axat.
    ```
    See `--help` for flags, limits, format (`p`, `strong`, `ul`, `li`, `a`, `at`,
    or plain text for `chat`/`dm`) and side effects.
-4. **Deliver (Teams):** VOA dispatches Sol high on `iobook` to recheck approval,
-   recipient/channel, duplicates, privacy/secrets/PII and native formatting,
+4. **Deliver (Teams):** VOA dispatches Astra medium on `iobook` to recheck
+   approval, recipient/channel, duplicates, privacy/secrets/PII and native formatting,
    resolve `<at>` draft markers via Teams' native mention picker and verify each
    target (pasting text is not proof; fail closed if unsure), then send verbatim
    via T3 `preview_*`. Hold duplicates/unknowns. Read back recipient and
