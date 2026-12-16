@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import { commit } from './default-settings.js';
 import { clearHold, defaultCachePath, readCache, recordRebalance, setHold, updateCache } from './quota-cache.js';
 import { LABS } from './quota-pace.js';
-import { pick, ROLES } from './quota-pick.js';
+import { pick, preferredLab, ROLES } from './quota-pick.js';
 import { planRebalance } from './quota-rebalance.js';
 import { gather, loadCatalogs, loadSettings } from './quota-sources.js';
 
@@ -211,6 +211,8 @@ async function run(f) {
       if (f['--council'] && f['--role'] && f['--role'] !== 'axstack-council') throw Error('conflicting --council and --role');
       const role = f['--council'] ? 'axstack-council' : f['--role'];
       if (!role) throw Error('pick needs --role or --council');
+      if (!ROLES.includes(role)) throw Error(`unknown role ${role}`);
+      preferredLab(role, f['--purpose']);
       const { loaded, g } = await inputs(f, false);
       const catalogs = f['--catalog-dir'] ? loadCatalogs(loaded?.settings, f['--catalog-dir']) : null;
       const r = pick({ role, pools: g.pools, settings: loaded?.settings, catalogs, current: f['--current'], lab: f['--lab'],
