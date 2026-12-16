@@ -508,7 +508,7 @@ async function driverReadback(base, binding, expected, worktree, threadId, { exc
 
 // dependabot-brief.mjs
 var workflow = "axstack-dependabot-merge";
-var version = 3;
+var version = 4;
 var identity = workflow + "@" + version;
 function briefs(runId, number, head) {
   if (!validId(runId) || !numberId(number) || !isSha(head))
@@ -736,7 +736,6 @@ function activeHolds(cache, now) {
 var MODELS = {
   neon: ["google", "antigravity", "gemini-4-neon", "thought_level"],
   astra: ["openai", "codex", "gpt-6.3-astra", "reasoningEffort"],
-  sol: ["openai", "codex", "gpt-6.2-sol", "reasoningEffort"],
   opus: ["claude", "claudeAgent", "claude-opus-5-5", "effort"],
   fable: ["claude", "claudeAgent", "claude-fable-5-2", "effort"]
 };
@@ -859,9 +858,9 @@ function choose(role, ctx, o) {
       return best(ctx, usable2(ctx, high(["neon", "astra", "opus"].filter((k) => !banned.has(MODELS[k][0])))));
     }
     case "axstack-scout":
-      return firstHealthy(ctx, [candidate(ctx, "sol", "medium")]);
+      return firstHealthy(ctx, [candidate(ctx, "astra", "medium")]);
     case "axstack-verifier":
-      return usable2(ctx, [candidate(ctx, o.mode === "video" ? "astra" : "sol", "high")], new Set(["exhausted", "throttled"]))[0] ?? null;
+      return usable2(ctx, [candidate(ctx, "astra", o.mode === "video" ? "high" : "medium")], new Set(["exhausted", "throttled"]))[0] ?? null;
     case "axstack-sweeper":
       return firstHealthy(ctx, ["neon", "opus", "astra"].map((k) => candidate(ctx, k, "medium")));
     default:
