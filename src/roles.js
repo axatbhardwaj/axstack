@@ -35,6 +35,7 @@ const COUNCIL_LAB_FAMILY = Object.freeze({
   google: 'google',
   openai: 'codex',
 });
+const ASTRA_MEDIUM_ROLES = new Set(['axstack-scout', 'axstack-verifier']);
 const CODING_NEON_HIGH_ROLES = new Set([
   'axstack-owner', 'axstack-driver', 'axstack-author', 'axstack-reviewer',
 ]);
@@ -269,17 +270,10 @@ export function assessRoleReadiness(roles, preset) {
     if (role.id === 'axstack-reviewer' && roleClass(role) === 'sol') {
       gaps.push('axstack-reviewer must never select Sol');
     }
-    if (role.id === 'axstack-verifier') {
-      const cls = roleClass(role);
-      if (role.provider !== 'codex' || (cls !== 'sol' && cls !== 'astra') || role.thinkingOptionId !== 'high') {
-        gaps.push('axstack-verifier requires codex Sol or Astra at high effort');
-      }
-    }
-    if (role.id === 'axstack-scout') {
-      const cls = roleClass(role);
-      if (role.provider !== 'codex' || cls !== 'sol' || role.thinkingOptionId !== 'medium') {
-        gaps.push('axstack-scout requires Codex Sol at medium effort');
-      }
+    // Video verification switches to Astra high at dispatch, so that the installed binding stays medium.
+    if (ASTRA_MEDIUM_ROLES.has(role.id)
+      && (role.provider !== 'codex' || roleClass(role) !== 'astra' || role.thinkingOptionId !== 'medium')) {
+      gaps.push(`${role.id} requires Codex Astra at medium effort`);
     }
     if (role.id === 'axstack-sweeper' && role.thinkingOptionId && role.thinkingOptionId !== 'medium') {
       gaps.push('axstack-sweeper requires medium effort');

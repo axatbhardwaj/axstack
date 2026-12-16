@@ -12,8 +12,8 @@ Every role is subject to a code-enforced `high` effort ceiling. `low`, `xhigh`, 
 | `axstack-driver` | `gpt-6.3-astra` ↔ `claude-opus-5-5` ↔ `gemini-4-neon` (all `high`) | Headroom-paced across pools (`Astra 6.3 high` tie-break within `<=3` pts). Optional `--lab` pin holds instead of substituting. | Autonomous stream driver; defaults to T3 child (`delegate_task`), standalone only on explicit user request. |
 | `axstack-author` | `gpt-6.3-astra` ↔ `claude-opus-5-5` ↔ `gemini-4-neon` (all `high`) | Same headroom pacing and optional `--lab` pin as `axstack-driver`. | Writers always get `isolation:"worktree"`. Keep one author lab per PR when possible. |
 | `axstack-reviewer` | Cross-lab `high` | Best-paced of `{Neon, Astra 6.3, Opus 5.5}` at `high`, excluding every `--author-lab` and `--exclude` lab. Never selects `Sol`. | One reviewer per round at exact head and base with [bounded recovery](#review-recovery). Exits `2` if no other lab remains—never silent same-lab fallback. |
-| `axstack-scout` | `gpt-6.2-sol` (`medium`) | Holds when Sol is unavailable. | Read-only grep, file maps, logs, and tracker checks. |
-| `axstack-verifier` | `gpt-6.2-sol` (`high`) | Pinned `Sol high` for `--mode browser` or `device`; `Astra 6.3 high` for `--mode video`. Holds if unavailable. | Headed browser (`preview_*`/Playwright) and Android/iOS (`agent-device` on `iosatellite`). |
+| `axstack-scout` | `gpt-6.3-astra` (`medium`) | Holds when Astra or medium is unavailable. | Read-only grep, file maps, logs, and tracker checks. |
+| `axstack-verifier` | `gpt-6.3-astra` (`medium`) | Pinned `Astra 6.3 medium` for `--mode browser` or `device`; `Astra 6.3 high` for `--mode video`. Holds if unavailable. | Headed browser (`preview_*`/Playwright) and Android/iOS (`agent-device` on `iosatellite`). |
 | `axstack-sweeper` | `gemini-4-neon` (`medium`) | First healthy of `Neon medium` → `Opus 5.5 medium` → `Astra 6.3 medium`. | Scheduled sweeps, VOA collectors, triage, and auto-merger. |
 | `axstack-council` (`--council`) | `Fable 5.2` + `Neon` + `Astra 6.3` (all `high`) | Dispatch requires three blind parallel `high` seats across three labs. Opus 5.5 high replaces Fable when gated or unavailable. | Default (3 calls): blind proposals → direct owner synthesis. Opt-in `--judge` (6 calls): anonymized A/B/C forced rank `#1/#2/#3`, dealbreakers, and best idea to steal (no 1–10 scores). |
 
@@ -121,7 +121,7 @@ Repository restrictions apply even below staging. An exception cannot override a
 - **Inline T3 pages:** Non-diagram `axstack-explain` visuals render inline via `html_preview` → `html_render` with transparent `html`, `body`, and outer wrapper, inheriting T3 theme variables.
 - **Published articles:** `axstack-publish` writes standalone dark Neon HTML verified at 360, 390, 728, and 1440px, with exact-byte cross-lab review and explicit per-request private or public audience authority.
 - **Anatomy:** `axstack-anatomy` runs only on explicit isometric or physical-object figure requests using the vendored Bun kit.
-- **Browser verification:** Interactive pages and UI verification run through `axstack-verifier` (`gpt-6.2-sol` high).
+- **Browser verification:** Interactive pages and UI verification run through `axstack-verifier` (`gpt-6.3-astra` medium).
 
 ## Optional native automations
 

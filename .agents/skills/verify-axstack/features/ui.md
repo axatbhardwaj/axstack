@@ -20,7 +20,7 @@ Proof: pinned Pele `1.13.0` checks Mermaid fences and chat sizing; with Chromium
 
 ## Browser verification handoff
 
-For interactive Explain pages, Publish articles, or product UI changes, delegate browser inspection to `axstack-verifier` (`gpt-6.2-sol` high) at the exact artifact SHA-256 on its own loopback instance:
+For interactive Explain pages, Publish articles, or product UI changes, delegate browser inspection to `axstack-verifier` (`gpt-6.3-astra` medium) at the exact artifact SHA-256 on its own loopback instance:
 
 - **Inline T3 pages:** capture 728px dark and 360px light screenshots verifying transparent outer wrapper, T3 theme inheritance, console/network cleanliness, and interactive states.
 - **Publish articles:** capture dark Neon screenshots at **360, 390, 728, and 1440px** before exact-byte cross-lab review; verify private or public audience authority per request.

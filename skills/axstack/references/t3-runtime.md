@@ -54,8 +54,8 @@ ambiguous response, or switch to native agents or a provider CLI.
 | `axstack-driver` | Own an explicitly assigned stream in a worktree. Include authority for its own children where needed. |
 | `axstack-author` | Write one bounded candidate with `isolation:"worktree"`. Pin a required lab with `--lab`. |
 | `axstack-reviewer` | Read independently at high effort. Repeat `--author-lab` for every writer and repair lab. |
-| `axstack-scout` | Read-only maps, logs and tracker facts. Use Sol medium for every context size. Hold when unavailable. |
-| `axstack-verifier` | Browser and device use Sol high. Video uses Astra high. Supply `--mode browser`, `device` or `video`. |
+| `axstack-scout` | Read-only maps, logs and tracker facts. Use Astra medium for every context size. Hold when unavailable. |
+| `axstack-verifier` | Browser and device use Astra medium. Video uses Astra high. Supply `--mode browser`, `device` or `video`. |
 | `axstack-sweeper` | Scheduled collection and triage at medium effort within the job's permissions. |
 
 [Council](../../axstack-council/SKILL.md) uses `--council` for three blind

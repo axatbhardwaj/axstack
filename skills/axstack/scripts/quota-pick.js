@@ -4,7 +4,6 @@ import { rank } from './quota-pace.js';
 const MODELS = {
   neon: ['google', 'antigravity', 'gemini-4-neon', 'thought_level'],
   astra: ['openai', 'codex', 'gpt-6.3-astra', 'reasoningEffort'],
-  sol: ['openai', 'codex', 'gpt-6.2-sol', 'reasoningEffort'],
   opus: ['claude', 'claudeAgent', 'claude-opus-5-5', 'effort'],
   fable: ['claude', 'claudeAgent', 'claude-fable-5-2', 'effort'],
 };
@@ -121,10 +120,10 @@ function choose(role, ctx, o) {
       }
       return best(ctx, usable(ctx, high(['neon', 'astra', 'opus'].filter((k) => !banned.has(MODELS[k][0])))));
     }
-    case 'axstack-scout': return firstHealthy(ctx, [candidate(ctx, 'sol', 'medium')]);
+    case 'axstack-scout': return firstHealthy(ctx, [candidate(ctx, 'astra', 'medium')]);
     case 'axstack-verifier':
-      // Pinned lab: never substitute, because verification evidence must come from this model.
-      return usable(ctx, [candidate(ctx, o.mode === 'video' ? 'astra' : 'sol', 'high')], new Set(['exhausted', 'throttled']))[0] ?? null;
+      // Pinned model and effort: never substitute, because verification evidence must come from this binding.
+      return usable(ctx, [candidate(ctx, 'astra', o.mode === 'video' ? 'high' : 'medium')], new Set(['exhausted', 'throttled']))[0] ?? null;
     case 'axstack-sweeper': return firstHealthy(ctx, ['neon', 'opus', 'astra'].map((k) => candidate(ctx, k, 'medium')));
     default: throw Error(`unknown role ${role}`);
   }
