@@ -1,6 +1,6 @@
 ---
 name: axstack-council
-description: Use for a requested comparison of independent designs or automatic review or repair recovery. Three blind proposals by default, optional anonymized judging with --judge.
+description: Use for substantive planning, a requested comparison of independent designs or automatic review or repair recovery. Three blind proposals by default, optional anonymized judging with --judge.
 ---
 
 # Council

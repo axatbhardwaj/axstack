@@ -3,8 +3,9 @@ import { main } from './quota.js';
 
 const help = `Usage: bun sync-default.js [--settings FILE] [--dry-run | --apply] [--usage-file FILE]
   [--catalog-dir DIR] [--cache-file FILE] [--no-cache] [--now ISO]
-Runs axstack-quota default: axstack-owner pacing between gemini-4-neon high and gpt-6.3-astra high,
-Opus high only when both are blocked. Any eligible incumbent stays until the other leads by 10.
+Runs axstack-quota default, pacing axstack-owner across
+gemini-4-neon, gpt-6.3-astra and claude-opus-5-5 high above -20 headroom, Astra first inside 3 points.
+Any eligible incumbent stays until another leads by 10.
   --settings FILE    T3 settings (default ~/.t3/userdata/settings.json)
   --usage-file FILE  Snapshot array instead of the configured cliproxy hub
   --catalog-dir DIR  T3 provider caches (default: caches beside userdata)

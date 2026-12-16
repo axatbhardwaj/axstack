@@ -22,7 +22,8 @@ function fixture(run) {
     for (const c of catalogs()) put(`${c.instanceId}.json`, c);
     const cli = (...args) => Bun.spawnSync([process.execPath, `${import.meta.dir}/../../bin/axstack-quota.js`, 'rebalance', ...args],
       { cwd: dir, env: { HOME: dir, TMPDIR: dir } });
-    const usage = (gap = 20) => [hub([account('c', 'claudeAgent', [weekly(5)]), account('x', 'codex', [weekly(50 - gap)])]),
+    // Claude sits at +5, so that Opus trails Astra and owner moves exercise the threshold against Astra.
+    const usage = (gap = 20) => [hub([account('c', 'claudeAgent', [weekly(45)]), account('x', 'codex', [weekly(50 - gap)])]),
       { ...agy(), buckets: [{ id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.5 }] }];
     const plan = (threads, snapshots = usage(), ...flags) => {
       const r = cli('--threads', put('threads.json', threads), '--usage-file', put('usage.json', snapshots),
@@ -53,8 +54,8 @@ test('eligible owners and drivers emit T3 selections while busy, inactive, child
       reason: 'headroom-gap', from: { lab: 'google', model: 'gemini-4-neon' }, to: { lab: 'openai',
         target: { providerInstanceId: 'codex', model: 'gpt-6.3-astra', options: { reasoningEffort: 'high' } },
         modelSelection: { provider: 'codex', instanceId: 'codex', model: 'gpt-6.3-astra', options: { reasoningEffort: 'high' } } } });
-    for (const s of result.switches.slice(1)) expect(s).toMatchObject({ role: 'axstack-driver', to: { lab: 'claude',
-      modelSelection: { model: 'claude-opus-5-5', options: { effort: 'high' } } } });
+    for (const s of result.switches.slice(1)) expect(s).toMatchObject({ role: 'axstack-driver', to: { lab: 'openai',
+      modelSelection: { model: 'gpt-6.3-astra', options: { reasoningEffort: 'high' } } } });
   }));
 
 test('20 points is inclusive, unknown pools and unavailable catalogs cannot cause a switch', () =>
@@ -91,7 +92,7 @@ test('record is opt-in, prunes only old ids and survives status refreshes until 
     expect(fs.existsSync(`${cache}.lock`)).toBe(false);
   }));
 
-test('emergency exits ignore recent switches and thresholds, with Opus only after both owner labs fail', () =>
+test('emergency exits ignore recent switches and thresholds and need a healthy destination', () =>
   fixture(({ plan, put, usage }) => {
     put('quota.json', { version: 1, accounts: {}, holds: {}, rebalance: { owner: iso(NOW - 1) } });
     for (const [weeklyLeft, sessionLeft] of [[0, 0.9], [0.8, 0.05], [0.05, 0.9]]) {
@@ -120,7 +121,7 @@ test('rebalance validates input before writing and documents its side effects', 
     expect(fs.readFileSync(threads, 'utf8')).toBe(JSON.stringify([idle]));
   }));
 
-test('a blocked driver exits to measured healthy headroom even when unknown or behind labs compete', () => {
+test('blocked owners and drivers exit to measured healthy headroom even when unknown or behind labs compete', () => {
   const owner = { ...idle, providerInstanceId: 'my-google' };
   const config = settings();
   config.providerInstances['my-google'] = config.providerInstances.antigravity;
@@ -130,8 +131,8 @@ test('a blocked driver exits to measured healthy headroom even when unknown or b
   const input = { threads: [owner, { ...owner, threadId: 'd', role: 'axstack-driver' }], pools, settings: config, now: NOW };
   const before = JSON.stringify(input);
   const plan = planRebalance(input);
-  expect(plan.switches.map((s) => [s.threadId, s.from.lab, s.to.lab])).toEqual([['d', 'google', 'claude']]);
-  expect(plan.skipped[0].reason).toBe('no-eligible-target');
+  // Opus is a normal owner candidate, so that the owner leaves a blocked Neon like the driver.
+  expect(plan.switches.map((s) => [s.threadId, s.from.lab, s.to.lab])).toEqual([['owner', 'google', 'claude'], ['d', 'google', 'claude']]);
   expect(JSON.stringify(input)).toBe(before);
   expect(planRebalance(input)).toEqual(plan);
   pools.claude = { state: 'behind', headroom: -15 };

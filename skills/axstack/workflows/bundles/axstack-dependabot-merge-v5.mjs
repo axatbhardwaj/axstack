@@ -508,7 +508,7 @@ async function driverReadback(base, binding, expected, worktree, threadId, { exc
 
 // dependabot-brief.mjs
 var workflow = "axstack-dependabot-merge";
-var version = 4;
+var version = 5;
 var identity = workflow + "@" + version;
 function briefs(runId, number, head) {
   if (!validId(runId) || !numberId(number) || !isSha(head))
@@ -755,6 +755,23 @@ var ROLES = [
   "axstack-sweeper",
   "axstack-council"
 ];
+var PREFER = {
+  "axstack-owner": { "": "openai" },
+  "axstack-driver": { "": "openai", performance: "google", investigation: "google" },
+  "axstack-author": { "": "claude", performance: "google", investigation: "google" },
+  "axstack-reviewer": { "": "openai", peer: "google" }
+};
+var PURPOSES = ["performance", "investigation", "peer"];
+function preferredLab(role, purpose) {
+  if (purpose === "planning")
+    throw Error("purpose planning uses --council for three blind proposals");
+  if (purpose !== undefined && !PURPOSES.includes(purpose))
+    throw Error(`invalid purpose ${purpose}`);
+  const lab = PREFER[role]?.[purpose ?? ""];
+  if (purpose !== undefined && !lab)
+    throw Error(`purpose ${purpose} does not apply to ${role}`);
+  return lab ?? null;
+}
 function assertAllowed(target) {
   const options = target?.options;
   const entries = options && typeof options === "object" && !Array.isArray(options) ? Object.entries(options) : [];
@@ -817,45 +834,49 @@ function usable2(ctx, cands, blocked = BLOCKED) {
     return c && !blocked.has(c.pool.state);
   });
 }
-function best(ctx, cands, prefer = null) {
+var trusted = (c) => measuredPool(c.pool) && !c.pool.stale;
+function best(ctx, cands, prefer = null, guarded = false) {
   const eligible = ctx.rebalance === "emergency" ? cands.filter((c) => c.pool.state === "ok") : cands;
-  const leadingPool = rank(eligible.map((c) => c.pool), prefer)[0];
+  const own = eligible.find((c) => c.lab === prefer);
+  const yields = guarded && own && !trusted(own) && eligible.some((c) => c !== own && trusted(c));
+  const leadingPool = rank(eligible.map((c) => c.pool), yields ? null : prefer)[0];
   return eligible.find((c) => c.pool === leadingPool) ?? null;
 }
 function firstHealthy(ctx, cands) {
   const open = usable2(ctx, cands);
   return open.find((c) => HEALTHY.has(c.pool.state)) ?? best(ctx, open);
 }
-function ownerPick(ctx, current) {
-  const cands = [candidate(ctx, "neon", "high"), candidate(ctx, "astra", "high")];
-  const live = usable2(ctx, cands).filter((c) => {
+function ownerPick(ctx, current, prefer) {
+  const cands = usable2(ctx, [candidate(ctx, "neon", "high"), candidate(ctx, "astra", "high"), candidate(ctx, "opus", "high")]);
+  const live = cands.filter((c) => {
     if (c.pool.headroom >= -20)
       return true;
     ctx.excluded.push({ lab: c.lab, model: c.model, reason: "headroom below -20" });
     return false;
   });
-  if (!live.length)
-    return cands.every(Boolean) ? firstHealthy(ctx, [candidate(ctx, "opus", "high")]) : null;
   const kept = live.find((c) => c.model === current);
-  if (kept && !live.some((c) => c.pool.headroom >= kept.pool.headroom + 10))
+  const ahead = kept ? live.filter((c) => c.pool.headroom >= kept.pool.headroom + 10) : live;
+  if (kept && !ahead.length)
     return kept;
-  return best(ctx, live);
+  return best(ctx, ahead, prefer, true);
 }
 function choose(role, ctx, o) {
   const high = (keys) => keys.map((k) => candidate(ctx, k, "high"));
+  const prefer = preferredLab(role, o.purpose);
+  const guarded = role !== "axstack-driver" || o.purpose !== undefined;
   switch (role) {
     case "axstack-owner":
-      return ownerPick(ctx, o.current);
+      return ownerPick(ctx, o.current, prefer);
     case "axstack-driver":
     case "axstack-author":
-      return best(ctx, usable2(ctx, high(o.lab ? [KEY_OF[o.lab]] : ["astra", "opus", "neon"])), "openai");
+      return best(ctx, usable2(ctx, high(o.lab ? [KEY_OF[o.lab]] : ["astra", "opus", "neon"])), prefer, guarded);
     case "axstack-reviewer": {
       const banned = new Set([...o.authorLabs ?? [], ...o.exclude ?? []]);
       for (const k of ["neon", "astra", "opus"]) {
         if (banned.has(MODELS[k][0]))
           ctx.excluded.push({ lab: MODELS[k][0], model: MODELS[k][2], reason: "author or excluded lab" });
       }
-      return best(ctx, usable2(ctx, high(["neon", "astra", "opus"].filter((k) => !banned.has(MODELS[k][0])))));
+      return best(ctx, usable2(ctx, high(["neon", "astra", "opus"].filter((k) => !banned.has(MODELS[k][0])))), prefer, true);
     }
     case "axstack-scout":
       return firstHealthy(ctx, [candidate(ctx, "astra", "medium")]);
@@ -877,9 +898,16 @@ function council(ctx) {
 function pick(o) {
   if (!ROLES.includes(o.role))
     throw Error(`unknown role ${o.role}`);
+  preferredLab(o.role, o.purpose);
   const ctx = { rebalance: o.rebalance, pools: o.pools ?? {}, settings: o.settings, catalogs: o.catalogs ?? null, excluded: [] };
   const degraded = Object.values(ctx.pools).filter((p) => p?.degraded || p?.partial || p?.stale).map((p) => p.lab);
-  const base = { role: o.role, pools: ctx.pools, excluded: ctx.excluded, degraded };
+  const base = {
+    role: o.role,
+    ...o.purpose === undefined ? {} : { purpose: o.purpose },
+    pools: ctx.pools,
+    excluded: ctx.excluded,
+    degraded
+  };
   if (o.role === "axstack-council") {
     const members = council(ctx);
     if (members.length < 2)

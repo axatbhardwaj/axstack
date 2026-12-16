@@ -184,4 +184,15 @@ test('workflow seats respect installed authority, live modes and quota holds wit
   expect(seat(sweeper.id)).toEqual({ instanceId: 'claudeAgent-pool', model: 'claude-opus-5-5',
     options: [{ id: 'effort', value: 'medium' }] });
   expect(await Bun.file(cache).text()).toBe(bytes);
+  // A measured Opus lead of 10 or more takes the owner seat from an unknown Neon incumbent.
+  const at = new Date().toISOString();
+  const resets = new Date(Date.now() + 84 * 3600_000).toISOString();
+  const opusLead = JSON.stringify({ version: 1, holds: {}, accounts: { seat: { driver: 'claudeAgent', checkedAt: at,
+    usageLimits: { checkedAt: at, notApplicable: { session: 'verified Claude weekly-only response' },
+      windows: [{ id: 'seven_day', kind: 'weekly', label: 'seven_day', usedPercent: 10, resetsAt: resets, windowDurationMins: 10080 }] } } } });
+  writeFileSync(cache, opusLead, { mode: 0o600 });
+  expect(seat(owner.id)).toEqual({ instanceId: 'claudeAgent-pool', model: 'claude-opus-5-5',
+    options: [{ id: 'effort', value: 'high' }] });
+  expect(seat(sweeper.id).model).toBe(owner.model);
+  expect(await Bun.file(cache).text()).toBe(opusLead);
 });

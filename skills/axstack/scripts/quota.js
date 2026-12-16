@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import { commit } from './default-settings.js';
 import { clearHold, defaultCachePath, readCache, recordRebalance, setHold, updateCache } from './quota-cache.js';
 import { LABS } from './quota-pace.js';
-import { pick, ROLES } from './quota-pick.js';
+import { pick, preferredLab, ROLES } from './quota-pick.js';
 import { planRebalance } from './quota-rebalance.js';
 import { gather, loadCatalogs, loadSettings } from './quota-sources.js';
 
@@ -34,6 +34,8 @@ Flags:
   --lab LAB           Driver/author pin (holds rather than substitute); hold/clear-hold lab
   --tokens N          Accepted for compatibility; Scout always uses Astra medium
   --mode M            Verifier: browser | device | video
+  --purpose P         Pick only, performance|investigation|peer: driver and author take the first two, reviewer
+                      takes peer; each prefers Neon inside the 3-point band; planning uses --council
   --current MODEL     Owner hysteresis: keep any eligible incumbent unless a challenger leads by 10 headroom
   --threads FILE      T3 thread reads annotated with role axstack-owner or axstack-driver
   --cooldown-mins N   Minimum minutes since last recorded switch (default 180)
@@ -51,7 +53,7 @@ Writes: only the quota cache file (0600, new dirs 0700, sibling .lock dir, atomi
 or secrets; refused when it names --settings, --threads or --usage-file) and, on default --apply, the global defaultModelSelection in settings (lock + atomic rename).`;
 
 const VALUE = ['--settings', '--usage-file', '--cache-file', '--now', '--catalog-dir', '--role', '--lab', '--tokens',
-  '--mode', '--current', '--until', '--threads', '--threshold', '--cooldown-mins'];
+  '--mode', '--current', '--until', '--threads', '--threshold', '--cooldown-mins', '--purpose'];
 const MULTI = ['--author-lab', '--exclude'];
 const BOOL = ['--no-cache', '--json', '--apply', '--dry-run', '--council', '--record'];
 
@@ -75,6 +77,7 @@ export function parseArgs(argv) {
     if (!LABS.includes(lab)) throw Error(`invalid lab ${lab}`);
   }
   if (f['--apply'] && f['--dry-run']) throw Error('conflicting --apply and --dry-run');
+  if (f['--purpose'] && command !== 'pick') throw Error('--purpose requires pick');
   if (command === 'rebalance') {
     if (!f['--threads']) throw Error('rebalance needs --threads');
     for (const flag of ['--cooldown-mins', '--threshold']) {
@@ -208,10 +211,12 @@ async function run(f) {
       if (f['--council'] && f['--role'] && f['--role'] !== 'axstack-council') throw Error('conflicting --council and --role');
       const role = f['--council'] ? 'axstack-council' : f['--role'];
       if (!role) throw Error('pick needs --role or --council');
+      if (!ROLES.includes(role)) throw Error(`unknown role ${role}`);
+      preferredLab(role, f['--purpose']);
       const { loaded, g } = await inputs(f, false);
       const catalogs = f['--catalog-dir'] ? loadCatalogs(loaded?.settings, f['--catalog-dir']) : null;
       const r = pick({ role, pools: g.pools, settings: loaded?.settings, catalogs, current: f['--current'], lab: f['--lab'],
-        authorLabs: f['--author-lab'], exclude: f['--exclude'], mode: f['--mode'],
+        authorLabs: f['--author-lab'], exclude: f['--exclude'], mode: f['--mode'], purpose: f['--purpose'],
         tokens: f['--tokens'] === undefined ? undefined : Number(f['--tokens']) });
       print(r);
       return r.action === 'held' ? 2 : 0;

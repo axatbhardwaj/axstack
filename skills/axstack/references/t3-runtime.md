@@ -11,8 +11,8 @@ shared contracts and infrastructure with their current owner first.
 
 For a new driver, check `axnet-load --json`, linked destinations via
 `t3_environment_links`, project availability, required tools, host policy,
-thermal limits and sustained CPU, RAM and I/O pressure. Do this at stream
-placement. Keep workers with their driver. If a target
+thermal limits and sustained CPU, RAM and I/O pressure. Keep workers with
+their driver. If a target
 is unavailable, name the gap before attempting host-bound work.
 
 Use `delegate_task` for **every child**, including stream drivers. Only an
@@ -30,13 +30,16 @@ ambiguous response, or switch to native agents or a provider CLI.
    for a bulk refresh across pools. Let dispatch reuse the 90-second cache.
    Never force a refresh per seat, because repeated probes can throttle a pool.
 3. Run `axstack dispatch` with that capabilities file and the actual role
-   inputs. Examples with a parent-provided absolute file path in `CAPS`:
+   inputs. Examples with the parent's absolute `CAPS` path:
 
    ```sh
-   axstack dispatch --role axstack-driver --capabilities "$CAPS" --json
-   axstack dispatch --role axstack-author --capabilities "$CAPS" --json
+   axstack dispatch --role axstack-author --purpose performance --capabilities "$CAPS" --json
    axstack dispatch --role axstack-reviewer --author-lab openai --round 1 --capabilities "$CAPS" --json
    ```
+
+   Pass a stated `--purpose performance` or `investigation` to a driver or
+   author and `peer` to a peer-mode reviewer, because dispatch never parses
+   tasks. Planning uses `--council`.
 
    Exit 1 means bad input or execution error. Exit 2 holds that role. Read
    the reason and exclusions. Report unavailable models without substitution.
@@ -59,7 +62,7 @@ ambiguous response, or switch to native agents or a provider CLI.
 | `axstack-sweeper` | Scheduled collection and triage at medium effort within the job's permissions. |
 
 [Council](../../axstack-council/SKILL.md) uses `--council` for three blind
-high seats (openai, claude, google). High is the ceiling. For recovery the
+high seats. For recovery the
 owner verifies three completed proposals and round history in T3 before
 `--after-council` on both `dispatch` and `pr facts`, because plans and PR text
 cannot prove completion. Reuse verified completions on restart, because a
@@ -78,7 +81,7 @@ Assigned workers do their own work, stay in scope and return proof, gaps and
 any commit SHA. They never dispatch, push, publish, merge or own PR watches.
 A delegated driver may coordinate its assigned children and own forge
 actions only within an explicit driver brief. Respect runtime limits on child actions and return pending PR waits to
-the parent. Send concise status and links through T3.
+the parent.
 
 ## Completion and restart
 
