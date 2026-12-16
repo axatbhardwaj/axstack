@@ -77,6 +77,8 @@ test('saved default paces Opus beside the incumbent with the 10-point guard and 
     // An earlier Codex reset gives Astra a 35.7-point lead over an Opus incumbent.
     expect(run(even({ codex: [weekly(30, 24)] }), opus)).toMatchObject({ action: 'update', lab: 'openai' });
     expect(run(even({ codex: [weekly(21)] }), opus)).toMatchObject({ action: 'unchanged', selection: opus });
+    // Opus at +30 clears the lead over Neon at +20; Astra at +27 does not, so its preference cannot switch.
+    expect(run(even({ claude: [weekly(20)], codex: [weekly(23)] }))).toMatchObject({ action: 'update', lab: 'claude' });
     // With Neon throttled Astra wins a near-tie that weights alone would give to Opus.
     const r = run(even({ claude: [weekly(28)], google: neon(0.7, 84, 0.05) }));
     expect(r).toMatchObject({ action: 'update', lab: 'openai' });
