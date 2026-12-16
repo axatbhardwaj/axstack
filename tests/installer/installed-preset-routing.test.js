@@ -39,7 +39,7 @@ function liveCapabilities({
   };
 }
 
-test('installed mixed v2 roles align with installed dispatch.js authority and hold when verifier Sol is unavailable', () => {
+test('installed mixed v2 roles align with installed dispatch.js authority and hold when verifier Astra is unavailable', () => {
   const root = makeTempRoot('axstack-v2-dispatch-routing-');
   const home = join(root, 'home');
   mkdirSync(home);
@@ -70,12 +70,15 @@ test('installed mixed v2 roles align with installed dispatch.js authority and ho
   const dispatchScript = join(skillsDir, 'axstack/scripts/dispatch.js');
   const baseArgs = ['--settings', settingsFile, '--usage-file', usageFile, '--capabilities', capsFile, '--json'];
 
-  const verifier = JSON.parse(runCli(dispatchScript, ['--role', 'axstack-verifier', '--mode', 'browser', ...baseArgs], options).out);
-  expect(verifier).toMatchObject({
-    action: 'pick',
-    role: 'axstack-verifier',
-    target: { providerInstanceId: 'codex', model: 'gpt-6.2-sol', options: { reasoningEffort: 'high' } },
-  });
+  const installed = Object.fromEntries(roles.map((r) => [r.id, r]));
+  const astraMedium = { providerInstanceId: 'codex', model: 'gpt-6.3-astra', options: { reasoningEffort: 'medium' } };
+  for (const [role, mode] of [['axstack-verifier', 'browser'], ['axstack-verifier', 'device'], ['axstack-scout', 'browser']]) {
+    const picked = JSON.parse(runCli(dispatchScript, ['--role', role, '--mode', mode, ...baseArgs], options).out);
+    expect(picked).toMatchObject({ action: 'pick', role, target: astraMedium });
+    expect([installed[role].model, installed[role].thinkingOptionId]).toEqual(['gpt-6.3-astra', 'medium']);
+  }
+  const video = JSON.parse(runCli(dispatchScript, ['--role', 'axstack-verifier', '--mode', 'video', ...baseArgs], options).out);
+  expect(video.target).toEqual({ ...astraMedium, options: { reasoningEffort: 'high' } });
 
   const author = JSON.parse(runCli(dispatchScript, ['--role', 'axstack-author', ...baseArgs], options).out);
   expect(author).toMatchObject({
@@ -95,10 +98,10 @@ test('installed mixed v2 roles align with installed dispatch.js authority and ho
   expect(council.mode).toBe('fast-council');
   expect(council.seats.map((s) => s.lab).sort()).toEqual(['claude', 'google', 'openai']);
 
-  // Verifier must hold rather than substitute when Sol or high effort is absent.
+  // Verifier must hold rather than substitute when Astra or medium effort is absent.
   for (const caps of [
-    liveCapabilities({ codexModels: ['gpt-6.3-astra'] }),
-    liveCapabilities({ codexEfforts: ['medium'] }),
+    liveCapabilities({ codexModels: ['gpt-6.2-sol'] }),
+    liveCapabilities({ codexEfforts: ['high'] }),
   ]) {
     writeFileSync(capsFile, JSON.stringify(caps));
     const held = Bun.spawnSync([process.execPath, dispatchScript, '--role', 'axstack-verifier', '--mode', 'browser', ...baseArgs], {
