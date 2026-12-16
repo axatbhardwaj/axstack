@@ -19,7 +19,8 @@ Flags: --role (${ROLES.join('|')}), --council, --judge, --author-lab, --lab, --e
   --settings, --usage-file, --catalog-dir, --cache-file, --now, --json, --help.
 Purpose: performance|investigation|peer. Driver and author take the first two, reviewer takes
   peer; each prefers Neon inside the 3-point band. Purpose planning uses --council.
-Reviewer: --round counts all attempts. Cap 2, or 3 for --security (including sensitive paths).
+Reviewer: supply every --author-lab. Only --purpose peer permits human work without a lab.
+  --round counts all attempts. Cap 2, or 3 for --security (including sensitive paths).
   --after-council requires --round and owner verification of all three seats and history.
   One extra window only (absolute 4 or 5). Recovery never grants approval.
 Read-only: reads settings, quota cache (90s fresh / 6h stale fallback and holds),
@@ -206,7 +207,9 @@ export async function dispatch(f) {
   const { role } = f;
   let review;
   if (role === 'axstack-reviewer') {
-    if (!f['--author-lab'].length) return { code: 2, result: { action: 'held', role, reason: 'missing --author-lab', excluded: [] } };
+    if (!f['--author-lab'].length && f['--purpose'] !== 'peer') {
+      return { code: 2, result: { action: 'held', role, reason: 'missing --author-lab', excluded: [] } };
+    }
     const round = Number(f['--round'] ?? 1);
     review = { round, ...reviewBudget(f['--security'], f['--after-council']) };
     const overrun = reviewOverrun(round, review);
