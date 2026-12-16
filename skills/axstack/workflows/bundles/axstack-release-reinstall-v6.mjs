@@ -453,9 +453,10 @@ function ownerPick(ctx, current, prefer) {
     return false;
   });
   const kept = live.find((c) => c.model === current);
-  if (kept && !live.some((c) => c.pool.headroom >= kept.pool.headroom + 10))
+  const ahead = kept ? live.filter((c) => c.pool.headroom >= kept.pool.headroom + 10) : live;
+  if (kept && !ahead.length)
     return kept;
-  return best(ctx, live, prefer, true);
+  return best(ctx, ahead, prefer, true);
 }
 function choose(role, ctx, o) {
   const high = (keys) => keys.map((k) => candidate(ctx, k, "high"));
