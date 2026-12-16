@@ -108,7 +108,7 @@ describe('dispatch.js CLI', () => {
       '--role', '--council', '--judge', '--author-lab', '--lab', '--exclude',
       '--tokens', '--mode', '--round', '--security', '--capabilities',
       '--settings', '--usage-file', '--catalog-dir', '--cache-file', '--now', '--json',
-      'read-only', '0', '1', '2',
+      'read-only', '0', '1', '2', '--purpose', 'performance|investigation|peer', 'planning uses --council',
     ]) {
       expect(r.stdout.toLowerCase()).toContain(token.toLowerCase());
     }
@@ -150,6 +150,36 @@ describe('dispatch.js CLI', () => {
       isolation: 'worktree',
       target: r.json.target,
     });
+  });
+
+  test('--purpose steers driver, author and reviewer near-ties and planning goes to --council', () => {
+    const fx = makeFixture({ usage: [hub([account('c1', 'claudeAgent', [weekly(30)]), account('x1', 'codex', [weekly(30)])]),
+      agy({ neonWeekly: 0.7 })] });
+    const lab = (...args) => runDispatch([...args, ...fx.baseArgs]).json;
+    expect(lab('--role', 'axstack-author').lab).toBe('claude');
+    expect(lab('--role', 'axstack-driver').lab).toBe('openai');
+    for (const role of ['axstack-driver', 'axstack-author']) {
+      const r = lab('--role', role, '--purpose', 'performance');
+      expect([r.purpose, r.lab, r.delegateArgs.target.model, r.isolation]).toEqual(['performance', 'google', 'gemini-4-neon', 'worktree']);
+      expect(lab('--role', role, '--purpose', 'investigation').lab).toBe('google');
+    }
+    expect(lab('--role', 'axstack-reviewer', '--author-lab', 'claude').lab).toBe('openai');
+    const peer = lab('--role', 'axstack-reviewer', '--author-lab', 'claude', '--purpose', 'peer', '--round', '1');
+    expect([peer.purpose, peer.lab, peer.delegateArgs.role]).toEqual(['peer', 'google', 'review']);
+    for (const [args, message] of [
+      [['--role', 'axstack-author', '--purpose', 'planning'], 'purpose planning uses --council'],
+      [['--role', 'axstack-driver', '--purpose', 'planning'], 'purpose planning uses --council'],
+      [['--council', '--purpose', 'planning'], 'purpose planning uses --council'],
+      [['--council', '--purpose', 'peer'], 'purpose peer does not apply to axstack-council'],
+      [['--role', 'axstack-owner', '--purpose', 'performance'], 'does not apply to axstack-owner'],
+      [['--role', 'axstack-author', '--purpose', 'peer'], 'does not apply to axstack-author'],
+      [['--role', 'axstack-verifier', '--purpose', 'investigation'], 'does not apply to axstack-verifier'],
+      [['--role', 'axstack-author', '--purpose', 'fast'], 'invalid purpose fast'],
+    ]) {
+      const bad = runDispatch([...args, ...fx.baseArgs]);
+      expect([bad.exitCode, bad.stdout]).toEqual([1, '']);
+      expect(bad.stderr).toContain(message);
+    }
   });
 
   test('axstack-driver defaults to delegate_task child with valid delegateArgs', () => {
