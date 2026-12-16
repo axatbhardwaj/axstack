@@ -78,7 +78,7 @@ function candidate(ctx, key, value) {
   const reason = instance.reason ?? catalogReason(ctx.catalogs, instance.id, driver, model, option, value);
   if (reason) { ctx.excluded.push({ lab, model, reason }); return null; }
   const pool = { state: 'unknown', headroom: 0, remaining: null, ...ctx.pools?.[lab], lab };
-  // An unknown primary is not evidence for Opus overflow. Exclude it like a catalog gap.
+  // An unknown pool is no evidence for a move. Exclude it like a catalog gap.
   if (ctx.rebalance && !BLOCKED.has(pool.state) && !measuredPool(ctx.pools?.[lab])) {
     ctx.excluded.push({ lab, model, reason: 'pool unknown' });
     return null;
