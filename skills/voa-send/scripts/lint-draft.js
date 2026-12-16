@@ -28,7 +28,8 @@ Usage: bun lint-draft.js --kind chat|dm|tech|standup [--format auto|html|text] [
 Limits:
   input <= 64 KiB; visible chars <= 800 (chat/dm), 1200 (tech), 2200 (standup);
   paragraphs <= 360 chars and <= 3 lines; bullets <= 260 chars and <= 3 lines;
-  link label <= 48 chars; links <= 4/block and <= 3 (chat/dm), 4 (tech), 12 (standup).
+  link label <= 48 chars; links <= 4/block and <= 3 (chat/dm), 4 (tech), 12 (standup);
+  standard/numeric HTML entities are decoded before checks and unsupported entities fail.
 Exit codes: 0 passed, 1 lint errors found, 2 invalid usage or unreadable/oversized input.
 Side effects: reads only the given draft file or stdin and writes the report to stdout
 (usage/IO errors to stderr). No network, browser, sends, state, or file writes.
@@ -42,10 +43,32 @@ const AI_MODEL_RE = new RegExp(
   `\\b(?:claude(?:-[\\w.-]+)?|opus|sonnet|haiku|anthropic|openai|chatgpt|codex|copilot|astra|fable|gpt-\\d[\\w.-]*|${GEM_TOKEN}(?:-[\\w.-]+)?|ai\\s+assistant|large\\s+language\\s+model|llm|(?:neon|sol)\\s+(?:high|medium|low|model))\\b`,
   'i',
 );
-const AI_FOOTER_RE = /\b(?:generated|drafted|written|prepared|composed|sent|powered|automated)\s+(?:by|via|with)\s+(?:ai|an?\s+ai|bot|agent|assistant|automation|model|llm|neon|sol|astra|opus|claude|gpt)\b|\bai[- ]generated\b|\bco-authored-by:/i;
+const AI_FOOTER_RE = new RegExp(
+  [
+    '\\b(?:generated|drafted|written|prepared|composed|created|edited|summarized|assisted|sent|powered|automated)\\s+(?:by|via|with|using|from)\\s+(?:an?\\s+)?(?:ai(?:\\s+\\w+)?|bot|agent|assistant|automation|model|llm|neon|sol|astra|opus|claude|gpt)\\b',
+    '\\bai[-\\s](?:generated|drafted|written|assisted|powered|bot|agent)\\b',
+    '\\bco-authored-by:',
+    '(?:^|\\s)(?:--|—|–|-)\\s*(?:ai|ai\\s+assistant|bot|agent|assistant)\\s*[.!]?$',
+  ].join('|'),
+  'i',
+);
 const JARGON_RE = /\b(?:voa|axstack(?:-[\w-]+)?|sub-?agents?|stream\s+driver|t3\s+code|t3-thread:\/\/|t3_thread_\w+|delegate_task|preview_open|axat-vps|iobook|iobox|iosatellite|wave\s*\d+|s\d+-s\d+)\b/i;
-const SIGNOFF_RE = /^(?:best(?:\s+regards)?|kind\s+regards|warm\s+regards|regards|cheers|sincerely|thanks|thank\s+you|yours\s+(?:truly|sincerely)|sent\s+from\b.*)(?:[,!.]|\s*,\s*[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?\.?)?\s*$/i;
-const SIGNATURE_RE = /^(?:--|—|–|-)\s*[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?\s*$/;
+const NAME_WORD_SRC = '(?:[\\p{Lu}\\p{Lt}][\\p{L}\\p{M}\'’-]{1,24}|[\\p{Lo}]{2,12})';
+const SUFFIX_SRC = '(?:\\s+(?:Jr\\.?|Sr\\.?|II|III|IV))?';
+const PERSON_NAME_SRC = `${NAME_WORD_SRC}(?:\\s+${NAME_WORD_SRC}){0,2}${SUFFIX_SRC}`;
+const PERSON_NAME_RE = new RegExp(`^${PERSON_NAME_SRC}$`, 'u');
+const HANDLE_TOKEN_RE = /^[\p{L}\p{M}][\p{L}\p{M}0-9._'’-]{1,30}$/u;
+const DOMAIN_TLD_RE = /\.(?:com|org|net|io|dev|co|ai|app|gov|edu|xyz|invalid)$/i;
+const SUFFIX_ONLY_RE = /^(?:jr|sr|ii|iii|iv)\.?$/i;
+const MENTION_RE = /(?:^|[\s([{"'“‘])@([\p{L}\p{M}][\p{L}\p{M}0-9._'’-]{1,30})/gu;
+const LEAD_COLON_RE = new RegExp(`^\\s*(?:(?:question\\s+)?(?:for|to)\\s+)?(${PERSON_NAME_SRC})\\s*:`, 'u');
+const LEAD_BRACKET_RE = new RegExp(`^\\s*\\[(${PERSON_NAME_SRC})\\]`, 'u');
+const LEAD_VOCATIVE_RE = new RegExp(`^\\s*(${PERSON_NAME_SRC})\\s*,`, 'u');
+const TRAIL_VOCATIVE_RE = new RegExp(`,\\s*(${PERSON_NAME_SRC})\\s*\\?\\s*$`, 'u');
+const PAREN_OWNER_RE = new RegExp(`\\((${PERSON_NAME_SRC})\\)\\s*\\??\\s*$`, 'u');
+const TRAILING_PAREN_RE = new RegExp(`^\\s*\\((${PERSON_NAME_SRC})\\)`, 'u');
+const SIGNOFF_RE = /^(?:best(?:\s+regards)?|kind\s+regards|warm\s+regards|regards|cheers|sincerely|thanks|thank\s+you|yours\s+(?:truly|sincerely)|sent\s+from\b.*)(?:[,!.]|\s*,\s*[\p{L}\p{M}'’.-]+(?:\s+[\p{L}\p{M}'’.-]+){0,2}[.!]?)?\s*$/iu;
+const SIGNATURE_RE = /^(?:--|—|–|-)\s*[\p{Lu}\p{Lt}\p{Lo}][\p{L}\p{M}'’.-]*(?:\s+[\p{Lu}\p{Lt}\p{Lo}][\p{L}\p{M}'’.-]*){0,2}\s*$/u;
 const BARE_URL_RE = /\b(?:https?:\/\/\S+|www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+[^\s]*)/i;
 const MD_BOLD_RE = /\*\*[^*\n]*\*\*|\*\*|__[^_\n]+__/;
 const MD_HEADING_RE = /^\s*#{1,6}\s+\S/;
@@ -71,32 +94,61 @@ const NON_OWNERS = new Set([
   'was', 'were', 'have', 'has', 'what', 'where', 'why', 'how', 'who',
 ]);
 
+const GROUP_WORDS = new Set([
+  'team', 'group', 'squad', 'channel', 'everyone', 'all', 'here', 'folks', 'devs',
+  'reviewers', 'maintainers', 'owners', 'leads', 'admins', 'oncall', 'triage', 'bot',
+  'bots', 'desk', 'committee', 'department', 'dept', 'org', 'division', 'guild', 'crew',
+  'staff', 'people', 'users', 'members', 'engineers', 'designers', 'managers', 'support',
+  'ops', 'qa', 'infra', 'security', 'engineering', 'product', 'design', 'backend',
+  'frontend', 'mobile', 'devops',
+]);
+
 function isNamedPerson(candidate) {
   const clean = candidate.trim().replace(/^@/, '');
-  if (!/^[A-Z][a-z]{1,24}(?:\s+[A-Z][a-z]{1,24})?$/.test(clean)) return false;
-  return clean.split(/\s+/).every((part) => !NON_OWNERS.has(part.toLowerCase()));
+  if (!PERSON_NAME_RE.test(clean)) return false;
+  const baseWords = clean.split(/\s+/).filter((part) => !SUFFIX_ONLY_RE.test(part));
+  if (baseWords.length === 0) return false;
+  return baseWords.every((part) => {
+    const sub = part.toLowerCase().split('-').filter(Boolean);
+    return sub.length > 0 && sub.every((w) => !NON_OWNERS.has(w) && !GROUP_WORDS.has(w));
+  });
 }
 
 function isNamedHandle(candidate) {
   const clean = candidate.trim().replace(/^@/, '');
-  if (!/^[A-Za-z][A-Za-z0-9._-]{1,30}(?:\s+[A-Za-z][A-Za-z0-9._-]{1,30})?$/.test(clean)) return false;
-  return !NON_OWNERS.has(clean.toLowerCase());
+  if (!clean || clean.includes('@') || DOMAIN_TLD_RE.test(clean)) return false;
+  const parts = clean.split(/\s+/);
+  const baseParts = parts.filter((part) => !SUFFIX_ONLY_RE.test(part));
+  if (baseParts.length === 0 || baseParts.length > 3) return false;
+  if (!baseParts.every((part) => HANDLE_TOKEN_RE.test(part))) return false;
+  const subtokens = baseParts.flatMap((part) => part.toLowerCase().split(/[._-]+/).filter(Boolean));
+  if (subtokens.length === 0) return false;
+  if (subtokens.some((tok) => GROUP_WORDS.has(tok))) return false;
+  return !subtokens.every((tok) => NON_OWNERS.has(tok));
+}
+
+function isValidAreaLabel(label) {
+  if (!label || label.length > 40 || /[?!]/.test(label)) return false;
+  const words = label.split(/\s+/).filter(Boolean);
+  if (words.length === 0 || words.length > 4) return false;
+  const alnum = label.match(/[\p{L}\p{N}]/gu) ?? [];
+  return alnum.length >= 2;
 }
 
 function questionHasOwner(sentence, mentionsInSpan) {
   if (mentionsInSpan.some((m) => isNamedHandle(m))) return true;
-  for (const m of sentence.matchAll(/@([A-Za-z][A-Za-z0-9._-]{1,30})/g)) {
+  for (const m of sentence.matchAll(MENTION_RE)) {
     if (isNamedHandle(m[1])) return true;
   }
-  const leadColon = sentence.match(/^\s*(?:(?:question\s+)?(?:for|to)\s+)?([A-Z][a-z]{1,24}(?:\s+[A-Z][a-z]{1,24})?)\s*:/);
+  const leadColon = sentence.match(LEAD_COLON_RE);
   if (leadColon && isNamedPerson(leadColon[1])) return true;
-  const leadBracket = sentence.match(/^\s*\[([A-Z][a-z]{1,24}(?:\s+[A-Z][a-z]{1,24})?)\]/);
+  const leadBracket = sentence.match(LEAD_BRACKET_RE);
   if (leadBracket && isNamedPerson(leadBracket[1])) return true;
-  const leadVocative = sentence.match(/^\s*([A-Z][a-z]{1,24}(?:\s+[A-Z][a-z]{1,24})?)\s*,/);
+  const leadVocative = sentence.match(LEAD_VOCATIVE_RE);
   if (leadVocative && isNamedPerson(leadVocative[1])) return true;
-  const trailVocative = sentence.match(/,\s*([A-Z][a-z]{1,24}(?:\s+[A-Z][a-z]{1,24})?)\s*\?\s*$/);
+  const trailVocative = sentence.match(TRAIL_VOCATIVE_RE);
   if (trailVocative && isNamedPerson(trailVocative[1])) return true;
-  const parenOwner = sentence.match(/\(([A-Z][a-z]{1,24}(?:\s+[A-Z][a-z]{1,24})?)\)\s*\??\s*$/);
+  const parenOwner = sentence.match(PAREN_OWNER_RE);
   if (parenOwner && isNamedPerson(parenOwner[1])) return true;
   return false;
 }
@@ -134,7 +186,7 @@ function checkBlockQuestions(block, { stripLeadingBold = false }, push) {
     const qIdx = rawSpan.indexOf('?');
     if (qIdx !== -1) {
       const qLine = charLines[spanStart + qIdx] ?? block.line;
-      const trailingParen = text.slice(spanEnd).match(/^\s*\(([A-Z][a-z]{1,24}(?:\s+[A-Z][a-z]{1,24})?)\)/);
+      const trailingParen = text.slice(spanEnd).match(TRAILING_PAREN_RE);
       const checkText = trailingParen ? `${rawSpan}${trailingParen[0]}` : rawSpan;
       const inSpanMentions = mentionSpans
         .filter((m) => m.end > spanStart && m.start < spanEnd)
@@ -147,6 +199,15 @@ function checkBlockQuestions(block, { stripLeadingBold = false }, push) {
   }
 }
 
+function matchLine(re, text, charLines, fallback) {
+  const m = text.match(re);
+  if (!m) return null;
+  let idx = m.index ?? 0;
+  const end = idx + m[0].length;
+  while (idx < end && /\s/.test(text[idx])) idx += 1;
+  return charLines[idx] ?? charLines[m.index ?? 0] ?? fallback;
+}
+
 function checkBlockLines(block, parsedFormat, isLastBlock, push) {
   const lines = [];
   let cur = null;
@@ -156,34 +217,49 @@ function checkBlockLines(block, parsedFormat, isLastBlock, push) {
       cur = null;
       continue;
     }
-    if (!cur) cur = { line: seg.line, text: '' };
-    cur.text += seg.text;
+    if (!cur) cur = { line: seg.line, text: '', charLines: [] };
+    for (let i = 0; i < seg.text.length; i += 1) {
+      cur.text += seg.text[i];
+      cur.charLines.push(seg.line);
+    }
   }
   if (cur) lines.push(cur);
 
   for (let idx = 0; idx < lines.length; idx += 1) {
-    const { line, text } = lines[idx];
+    const { line, text, charLines } = lines[idx];
     const trimmed = text.trim();
     if (!trimmed) continue;
 
-    if (MD_BOLD_RE.test(text)) push(line, 'raw-markdown', 'raw markdown bold markers (** or __) are not allowed');
-    if (MD_HEADING_RE.test(text)) push(line, 'raw-markdown', 'raw markdown heading (# ...) is not allowed');
-    if (text.includes('`')) push(line, 'raw-markdown', 'raw markdown backticks are not allowed');
-    if (MD_LINK_RE.test(text)) push(line, 'raw-markdown', 'raw markdown link [text](url) is not allowed');
-    if (MD_QUOTE_RE.test(text)) push(line, 'raw-markdown', 'raw markdown blockquote (> ...) is not allowed');
-    if (MD_HR_RE.test(text)) push(line, 'raw-markdown', 'raw markdown horizontal rule is not allowed');
-    if (parsedFormat === 'html' && block.tag === 'p' && MD_LIST_RE.test(text)) {
-      push(line, 'raw-markdown', 'use native <ul><li> bullets instead of raw markdown lists');
+    const boldLine = matchLine(MD_BOLD_RE, text, charLines, line);
+    if (boldLine !== null) push(boldLine, 'raw-markdown', 'raw markdown bold markers (** or __) are not allowed');
+    const headingLine = matchLine(MD_HEADING_RE, text, charLines, line);
+    if (headingLine !== null) push(headingLine, 'raw-markdown', 'raw markdown heading (# ...) is not allowed');
+    const tickIdx = text.indexOf('`');
+    if (tickIdx !== -1) push(charLines[tickIdx] ?? line, 'raw-markdown', 'raw markdown backticks are not allowed');
+    const linkLine = matchLine(MD_LINK_RE, text, charLines, line);
+    if (linkLine !== null) push(linkLine, 'raw-markdown', 'raw markdown link [text](url) is not allowed');
+    const quoteLine = matchLine(MD_QUOTE_RE, text, charLines, line);
+    if (quoteLine !== null) push(quoteLine, 'raw-markdown', 'raw markdown blockquote (> ...) is not allowed');
+    const hrLine = matchLine(MD_HR_RE, text, charLines, line);
+    if (hrLine !== null) push(hrLine, 'raw-markdown', 'raw markdown horizontal rule is not allowed');
+    if (parsedFormat === 'html' && block.tag === 'p') {
+      const listLine = matchLine(MD_LIST_RE, text, charLines, line);
+      if (listLine !== null) push(listLine, 'raw-markdown', 'use native <ul><li> bullets instead of raw markdown lists');
     }
-    if (BARE_URL_RE.test(text)) push(line, 'bare-url', 'bare URL in visible text; use an inline short <a href> link');
-    if (AI_MODEL_RE.test(text) || AI_FOOTER_RE.test(text)) {
-      push(line, 'ai-attribution', 'AI attribution, footer, or model name is not allowed');
+    const urlLine = matchLine(BARE_URL_RE, text, charLines, line);
+    if (urlLine !== null) push(urlLine, 'bare-url', 'bare URL in visible text; use an inline short <a href> link');
+    const aiLine = matchLine(AI_MODEL_RE, text, charLines, line) ?? matchLine(AI_FOOTER_RE, text, charLines, line);
+    if (aiLine !== null) {
+      push(aiLine, 'ai-attribution', 'AI attribution, footer, or model name is not allowed');
     }
-    if (JARGON_RE.test(text)) push(line, 'internal-jargon', 'internal agent/workflow jargon is not allowed');
+    const jargonLine = matchLine(JARGON_RE, text, charLines, line);
+    if (jargonLine !== null) push(jargonLine, 'internal-jargon', 'internal agent/workflow jargon is not allowed');
 
     const atMessageEnd = isLastBlock && idx >= lines.length - 2;
+    const firstNonWs = text.search(/\S/);
+    const lineStart = firstNonWs === -1 ? line : (charLines[firstNonWs] ?? line);
     if (SIGNOFF_RE.test(trimmed) || (atMessageEnd && SIGNATURE_RE.test(trimmed))) {
-      push(line, 'signoff', 'sign-off or closing signature line is not allowed');
+      push(lineStart, 'signoff', 'sign-off or closing signature line is not allowed');
     }
   }
 }
@@ -210,7 +286,7 @@ function checkStandup(parsed, push) {
       const isNone = currentSection === 'blockers' && /^none\.?$/i.test(block.trimmed);
       if (block.listDepth === 1 && !isNone) {
         const label = block.leadingBold?.text.trim() ?? '';
-        if (!label || label.length > 40 || /[?!]/.test(label)) {
+        if (!isValidAreaLabel(label)) {
           push(block.line, 'standup-area-label', 'top-level stand-up bullet must start with a native bold area label');
         }
       }
@@ -259,6 +335,9 @@ export function lintDraft(raw, { kind = 'chat', format = 'auto' } = {}) {
   for (const bad of parsed.disallowedTags) {
     push(bad.line, 'disallowed-html', `HTML tag <${bad.tag}> is not allowed in Teams drafts`);
   }
+  for (const ent of parsed.unsupportedEntities) {
+    push(ent.line, 'unsupported-entity', `unsupported HTML entity ${ent.entity}; use plain Unicode text or standard entities`);
+  }
   for (const bad of parsed.badLinks) {
     push(bad.line, 'invalid-link', bad.reason);
   }
@@ -284,8 +363,7 @@ export function lintDraft(raw, { kind = 'chat', format = 'auto' } = {}) {
 
     if (isFirstTech) {
       const label = block.leadingBold?.text.trim() ?? '';
-      const words = label ? label.split(/\s+/).length : 0;
-      if (!label || block.leadingBold.wholeBlockBold || label.length > 40 || words > 4 || /[?!]/.test(label)) {
+      if (!isValidAreaLabel(label) || block.leadingBold.wholeBlockBold) {
         push(block.line, 'tech-opening-bold-area', 'Tech update must open with a short native bold area label followed by outcome');
       }
     }
