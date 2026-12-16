@@ -21,21 +21,26 @@ const NAMED_ENTITIES = {
   newline: '\n', tab: '\t',
 };
 
-const ENTITY_RE = /&(?:#[xX]([0-9a-fA-F]+);?|#(\d+);?|([a-zA-Z][a-zA-Z0-9]+);)/g;
+const LEGACY_ENTITIES = 'nbsp|amp|lt|gt|quot|copy|reg|middot|times|iquest|iexcl';
+const ENTITY_RE = new RegExp(
+  `&(?:#[xX]([0-9a-fA-F]+);?|#(\\d+);?|([a-zA-Z][a-zA-Z0-9]+);|(${LEGACY_ENTITIES})(?![A-Za-z0-9=]))`,
+  'gi',
+);
 
 function validScalar(code) {
   return Number.isFinite(code) && code >= 1 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff);
 }
 
 export function decodeEntities(text, { line = 1, unsupported = null } = {}) {
-  return text.replace(ENTITY_RE, (full, hex, dec, name) => {
+  return text.replace(ENTITY_RE, (full, hex, dec, name, legacy) => {
     if (hex || dec) {
       const code = Number.parseInt(hex ?? dec, hex ? 16 : 10);
       if (validScalar(code)) return String.fromCodePoint(code);
       if (unsupported) unsupported.push({ entity: full, line });
       return full;
     }
-    const decoded = NAMED_ENTITIES[name.toLowerCase()];
+    const key = (name ?? legacy).toLowerCase();
+    const decoded = NAMED_ENTITIES[key];
     if (decoded !== undefined) return decoded;
     if (unsupported) unsupported.push({ entity: full, line });
     return full;
