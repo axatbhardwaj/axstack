@@ -101,6 +101,24 @@ test('pick --purpose is validated per role, echoed, and planning points to --cou
   }
 }));
 
+test('invalid pick roles and purposes fail before quota probes or cache writes', () => withHome(async ({ dir, cli, put }) => {
+  const state = { calls: 0 };
+  const server = hubServer(state);
+  try {
+    const path = hubSettings(put, server.port);
+    for (const args of [
+      ['--role', 'axstack-unknown'],
+      ['--role', 'axstack-author', '--purpose', 'planning'],
+      ['--role', 'axstack-author', '--purpose', 'speed'],
+      ['--role', 'axstack-owner', '--purpose', 'performance'],
+    ]) {
+      const cache = `${dir}/q.json`;
+      const r = await cli('pick', ...args, '--settings', path, '--cache-file', cache, '--json');
+      expect([r.code, state.calls, fs.existsSync(cache)]).toEqual([1, 0, false]);
+    }
+  } finally { server.stop(true); }
+}));
+
 test('pick verifier holds on exhausted OpenAI and on a catalog without Astra', () => withHome(async ({ dir, cli, put }) => {
   const spent = [account('x1', 'codex', [weekly(100)]), account('x2', 'codex', [weekly(99.5)])];
   const usage = put('u.json', [hub([...liveIo().slice(0, 2), ...spent])]);
