@@ -24,6 +24,24 @@ export function rebalanceLab(driver, model) {
 export const ROLES = ['axstack-owner', 'axstack-driver', 'axstack-author', 'axstack-reviewer', 'axstack-scout',
   'axstack-verifier', 'axstack-sweeper', 'axstack-council'];
 
+// Lab each role prefers inside the 3-point band, by optional purpose. Nothing parses tasks for a purpose.
+const PREFER = {
+  'axstack-owner': { '': 'openai' },
+  'axstack-driver': { '': 'openai', performance: 'google', investigation: 'google' },
+  'axstack-author': { '': 'claude', performance: 'google', investigation: 'google' },
+  'axstack-reviewer': { '': 'openai', peer: 'google' },
+};
+export const PURPOSES = ['performance', 'investigation', 'peer'];
+
+// Planning is a council question, so that no single seat silently plans alone.
+export function preferredLab(role, purpose) {
+  if (purpose === 'planning') throw Error('purpose planning uses --council for three blind proposals');
+  if (purpose !== undefined && !PURPOSES.includes(purpose)) throw Error(`invalid purpose ${purpose}`);
+  const lab = PREFER[role]?.[purpose ?? ''];
+  if (purpose !== undefined && !lab) throw Error(`purpose ${purpose} does not apply to ${role}`);
+  return lab ?? null;
+}
+
 // Code-level bans: no low/xhigh/max/Ultrafast, no Sonnet, frontier ceiling high, Haiku medium only.
 // T3 options are one { option: value } map entry.
 export function assertAllowed(target) {
@@ -89,36 +107,35 @@ function firstHealthy(ctx, cands) {
   return open.find((c) => HEALTHY.has(c.pool.state)) ?? best(ctx, open);
 }
 
-function ownerPick(ctx, current) {
-  const cands = [candidate(ctx, 'neon', 'high'), candidate(ctx, 'astra', 'high')];
-  const live = usable(ctx, cands)
-    .filter((c) => {
-      if (c.pool.headroom >= -20) return true;
-      ctx.excluded.push({ lab: c.lab, model: c.model, reason: 'headroom below -20' });
-      return false;
-    });
-  // Overflow needs both labs out on pace evidence; a catalog gap holds instead.
-  if (!live.length) return cands.every(Boolean) ? firstHealthy(ctx, [candidate(ctx, 'opus', 'high')]) : null;
+function ownerPick(ctx, current, prefer) {
+  const cands = usable(ctx, [candidate(ctx, 'neon', 'high'), candidate(ctx, 'astra', 'high'), candidate(ctx, 'opus', 'high')]);
+  // One -20 floor for every lab, so that Opus is a normal owner rather than an overflow.
+  const live = cands.filter((c) => {
+    if (c.pool.headroom >= -20) return true;
+    ctx.excluded.push({ lab: c.lab, model: c.model, reason: 'headroom below -20' });
+    return false;
+  });
   // Every eligible incumbent (ok, unknown or behind) stays until a 10-point lead, so that the default never flaps.
   const kept = live.find((c) => c.model === current);
   if (kept && !live.some((c) => c.pool.headroom >= kept.pool.headroom + 10)) return kept;
-  return best(ctx, live);
+  return best(ctx, live, prefer);
 }
 
 function choose(role, ctx, o) {
   const high = (keys) => keys.map((k) => candidate(ctx, k, 'high'));
+  const prefer = preferredLab(role, o.purpose);
   switch (role) {
-    case 'axstack-owner': return ownerPick(ctx, o.current);
+    case 'axstack-owner': return ownerPick(ctx, o.current, prefer);
     case 'axstack-driver':
     case 'axstack-author':
-      // A --lab pin never substitutes; otherwise headroom paces, with Astra first inside the 3-point band.
-      return best(ctx, usable(ctx, high(o.lab ? [KEY_OF[o.lab]] : ['astra', 'opus', 'neon'])), 'openai');
+      // A --lab pin never substitutes; otherwise headroom paces and the role preference wins only inside the band.
+      return best(ctx, usable(ctx, high(o.lab ? [KEY_OF[o.lab]] : ['astra', 'opus', 'neon'])), prefer);
     case 'axstack-reviewer': {
       const banned = new Set([...(o.authorLabs ?? []), ...(o.exclude ?? [])]);
       for (const k of ['neon', 'astra', 'opus']) {
         if (banned.has(MODELS[k][0])) ctx.excluded.push({ lab: MODELS[k][0], model: MODELS[k][2], reason: 'author or excluded lab' });
       }
-      return best(ctx, usable(ctx, high(['neon', 'astra', 'opus'].filter((k) => !banned.has(MODELS[k][0])))));
+      return best(ctx, usable(ctx, high(['neon', 'astra', 'opus'].filter((k) => !banned.has(MODELS[k][0])))), prefer);
     }
     case 'axstack-scout': return firstHealthy(ctx, [candidate(ctx, 'astra', 'medium')]);
     case 'axstack-verifier':
@@ -138,12 +155,14 @@ function council(ctx) {
 }
 
 /** @param {{ role: string, rebalance?: 'normal' | 'emergency', pools?: any, settings?: any, catalogs?: any[] | null, current?: string, lab?: string,
- *   authorLabs?: string[], exclude?: string[], tokens?: number, mode?: string }} o */
+ *   authorLabs?: string[], exclude?: string[], tokens?: number, mode?: string, purpose?: string }} o */
 export function pick(o) {
   if (!ROLES.includes(o.role)) throw Error(`unknown role ${o.role}`);
+  preferredLab(o.role, o.purpose);
   const ctx = { rebalance: o.rebalance, pools: o.pools ?? {}, settings: o.settings, catalogs: o.catalogs ?? null, excluded: [] };
   const degraded = Object.values(ctx.pools).filter((p) => p?.degraded || p?.partial || p?.stale).map((p) => p.lab);
-  const base = { role: o.role, pools: ctx.pools, excluded: ctx.excluded, degraded };
+  const base = { role: o.role, ...(o.purpose === undefined ? {} : { purpose: o.purpose }), pools: ctx.pools,
+    excluded: ctx.excluded, degraded };
   if (o.role === 'axstack-council') {
     const members = council(ctx);
     if (members.length < 2) return { ...base, action: 'held', reason: 'council needs at least two available labs' };
