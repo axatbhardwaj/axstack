@@ -89,6 +89,7 @@ export const V2_SKILL_NAMES = Object.freeze([
   'axstack-review',
   'axstack-teach',
   'voa',
+  'voa-send',
 ]);
 
 export function normalizePreset(preset) {
@@ -267,7 +268,7 @@ export async function validateBundle(bundleDir, selectedPreset = null) {
     throw new Error('bundle skills/ must be a real directory, not a symlink');
   }
   const entries = await readdir(skillsRoot, { withFileTypes: true });
-  const isKnownSkill = (name) => name.startsWith('axstack') || name === 'voa';
+  const isKnownSkill = (name) => name.startsWith('axstack') || name === 'voa' || name === 'voa-send';
   const isShippedSkill = (name) => isKnownSkill(name) && !RETIRED_SKILL_SET.has(name);
   // Symlinked (or non-directory) top-level skill entries must be rejected,
   // not silently skipped: Dirent.isDirectory() is false for symlinks.
