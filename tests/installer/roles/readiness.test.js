@@ -85,7 +85,7 @@ test('readiness enforces cross-family author/reviewer independence and forbids S
     .toContain('axstack-reviewer must never select Sol');
 });
 
-test('readiness enforces coding Neon high, verifier Sol/Astra high, scout medium, and sweeper medium', () => {
+test('readiness enforces coding Neon high, verifier and scout Astra medium, and sweeper medium', () => {
   const neonCoding = role('axstack-author', 'gemini-4-neon', {
     provider: 'antigravity', modeId: 'full-access', thinkingOptionId: 'medium',
   });
@@ -103,17 +103,25 @@ test('readiness enforces coding Neon high, verifier Sol/Astra high, scout medium
   });
   expect(assessRoleReadiness([sweeperNeonMed], 'mixed')).toEqual({ ready: true, gaps: [] });
 
-  const verifierWrongModel = role('axstack-verifier', 'claude-opus-5-5', { provider: 'claude', modelClass: 'opus' });
-  expect(assessRoleReadiness([verifierWrongModel], 'mixed').gaps)
-    .toContain('axstack-verifier requires codex Sol or Astra at high effort');
+  const astraMedium = { modelClass: 'astra', modeId: 'full-access', thinkingOptionId: 'medium' };
+  for (const id of ['axstack-verifier', 'axstack-scout']) {
+    expect(assessRoleReadiness([role(id, 'gpt-6.3-astra', astraMedium)], 'mixed'), id)
+      .toEqual({ ready: true, gaps: [] });
+  }
 
-  const verifierMed = role('axstack-verifier', 'gpt-6.2-sol', { modelClass: 'sol', thinkingOptionId: 'medium' });
-  expect(assessRoleReadiness([verifierMed], 'mixed').gaps)
-    .toContain('axstack-verifier requires codex Sol or Astra at high effort');
-
-  const scoutHigh = role('axstack-scout', 'gpt-6.2-sol', { provider: 'codex', modelClass: 'sol', thinkingOptionId: 'high' });
-  expect(assessRoleReadiness([scoutHigh], 'mixed').gaps)
-    .toContain('axstack-scout requires Codex Sol at medium effort');
+  const verifierGap = 'axstack-verifier requires Codex Astra at medium effort';
+  const scoutGap = 'axstack-scout requires Codex Astra at medium effort';
+  for (const [id, gap] of [['axstack-verifier', verifierGap], ['axstack-scout', scoutGap]]) {
+    for (const bad of [
+      role(id, 'claude-opus-5-5', { provider: 'claude', modelClass: 'opus', thinkingOptionId: 'medium' }),
+      role(id, 'gpt-6.2-sol', { modelClass: 'sol', thinkingOptionId: 'medium' }),
+      role(id, 'gpt-6.2-sol', { modelClass: 'sol', thinkingOptionId: 'high' }),
+      role(id, 'gpt-6.3-astra', { ...astraMedium, thinkingOptionId: 'high' }),
+      role(id, 'gpt-6.3-astra', { ...astraMedium, thinkingOptionId: undefined }),
+    ]) {
+      expect(assessRoleReadiness([bad], 'mixed').gaps, `${id} ${bad.model} ${bad.thinkingOptionId}`).toContain(gap);
+    }
+  }
 });
 
 test('mixed readiness admits only plain Neon Antigravity with zero Claude failover', () => {
@@ -141,7 +149,8 @@ test('mixed readiness admits only plain Neon Antigravity with zero Claude failov
 });
 
 test('installed snapshot readiness holds tampered effort or banned models', () => {
-  const expected = [role('axstack-verifier', 'gpt-6.2-sol', { modelClass: 'sol', thinkingOptionId: 'high' })];
+  const expected = [role('axstack-verifier', 'gpt-6.3-astra', { modelClass: 'astra', thinkingOptionId: 'medium' })];
+  expect(assessInstalledRoleSnapshot(installedRoleBytes('mixed', expected), 'mixed', expected).ready).toBe(true);
   for (const bad of [
     { ...expected[0], thinkingOptionId: 'xhigh' },
     { ...expected[0], thinkingOptionId: 'low' },
