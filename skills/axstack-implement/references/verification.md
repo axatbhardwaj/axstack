@@ -24,8 +24,8 @@ within explicit authority.
 ## Browser and device
 
 Follow [T3 dispatch](../../axstack/references/t3-runtime.md) with
-`axstack-verifier` at `gpt-6.2-sol` high for browser, Playwright, Android
-or iOS. Check the selected catalog and report missing capability. Video mode
+`axstack-verifier` (`gpt-6.3-astra` medium) for browser, Playwright,
+Android or iOS. Check the selected catalog and report missing capability. Video mode
 uses Astra high. The verifier never edits source. Give it the served SHA,
 target, allowed interactions, cleanup boundaries and a private output path.
 
