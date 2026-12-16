@@ -95,10 +95,14 @@ function usable(ctx, cands, blocked = BLOCKED) {
     return c && !blocked.has(c.pool.state);
   });
 }
-function best(ctx, cands, prefer = null) {
+const trusted = (c) => measuredPool(c.pool) && !c.pool.stale;
+function best(ctx, cands, prefer = null, guarded = false) {
   // Emergency moves require a healthy destination before the normal tie-break applies.
   const eligible = ctx.rebalance === 'emergency' ? cands.filter((c) => c.pool.state === 'ok') : cands;
-  const leadingPool = rank(eligible.map((c) => c.pool), prefer)[0];
+  const own = eligible.find((c) => c.lab === prefer);
+  // A guarded preference yields when its pool is unknown or stale, so that it never beats measured headroom.
+  const yields = guarded && own && !trusted(own) && eligible.some((c) => c !== own && trusted(c));
+  const leadingPool = rank(eligible.map((c) => c.pool), yields ? null : prefer)[0];
   return eligible.find((c) => c.pool === leadingPool) ?? null;
 }
 // First healthy in priority order; otherwise the best-paced behind candidate.
@@ -118,24 +122,26 @@ function ownerPick(ctx, current, prefer) {
   // Every eligible incumbent (ok, unknown or behind) stays until a 10-point lead, so that the default never flaps.
   const kept = live.find((c) => c.model === current);
   if (kept && !live.some((c) => c.pool.headroom >= kept.pool.headroom + 10)) return kept;
-  return best(ctx, live, prefer);
+  return best(ctx, live, prefer, true);
 }
 
 function choose(role, ctx, o) {
   const high = (keys) => keys.map((k) => candidate(ctx, k, 'high'));
   const prefer = preferredLab(role, o.purpose);
+  // The driver's Astra tie-break predates the freshness guard and stays unguarded.
+  const guarded = role !== 'axstack-driver' || o.purpose !== undefined;
   switch (role) {
     case 'axstack-owner': return ownerPick(ctx, o.current, prefer);
     case 'axstack-driver':
     case 'axstack-author':
       // A --lab pin never substitutes; otherwise headroom paces and the role preference wins only inside the band.
-      return best(ctx, usable(ctx, high(o.lab ? [KEY_OF[o.lab]] : ['astra', 'opus', 'neon'])), prefer);
+      return best(ctx, usable(ctx, high(o.lab ? [KEY_OF[o.lab]] : ['astra', 'opus', 'neon'])), prefer, guarded);
     case 'axstack-reviewer': {
       const banned = new Set([...(o.authorLabs ?? []), ...(o.exclude ?? [])]);
       for (const k of ['neon', 'astra', 'opus']) {
         if (banned.has(MODELS[k][0])) ctx.excluded.push({ lab: MODELS[k][0], model: MODELS[k][2], reason: 'author or excluded lab' });
       }
-      return best(ctx, usable(ctx, high(['neon', 'astra', 'opus'].filter((k) => !banned.has(MODELS[k][0])))), prefer);
+      return best(ctx, usable(ctx, high(['neon', 'astra', 'opus'].filter((k) => !banned.has(MODELS[k][0])))), prefer, true);
     }
     case 'axstack-scout': return firstHealthy(ctx, [candidate(ctx, 'astra', 'medium')]);
     case 'axstack-verifier':
