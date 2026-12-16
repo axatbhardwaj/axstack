@@ -259,26 +259,24 @@ describe('dispatch.js CLI', () => {
     expect(runDispatch(['--help']).stdout).toContain(after);
   });
 
-  test('axstack-scout Sol pin and axstack-verifier Sol/Astra pin', () => {
+  test('axstack-scout and axstack-verifier pin Astra medium, video Astra high', () => {
     const fx = makeFixture();
-    const smallScout = runDispatch(['--role', 'axstack-scout', '--tokens', '80000', ...fx.baseArgs]);
-    expect(smallScout.exitCode).toBe(0);
-    expect(smallScout.json.target.model).toBe('gpt-6.2-sol');
-    expect(smallScout.json.target.options).toEqual({ reasoningEffort: 'medium' });
+    const astra = (effort) => ({ providerInstanceId: 'codex', model: 'gpt-6.3-astra', options: { reasoningEffort: effort } });
+    for (const tokens of ['80000', '80001']) {
+      const scout = runDispatch(['--role', 'axstack-scout', '--tokens', tokens, ...fx.baseArgs]);
+      expect(scout.exitCode).toBe(0);
+      expect(scout.json.target).toEqual(astra('medium'));
+    }
 
-    const bigScout = runDispatch(['--role', 'axstack-scout', '--tokens', '80001', ...fx.baseArgs]);
-    expect(bigScout.exitCode).toBe(0);
-    expect(bigScout.json.target.model).toBe('gpt-6.2-sol');
-    expect(bigScout.json.target.options).toEqual({ reasoningEffort: 'medium' });
-
-    const verifierBrowser = runDispatch(['--role', 'axstack-verifier', '--mode', 'browser', ...fx.baseArgs]);
-    expect(verifierBrowser.exitCode).toBe(0);
-    expect(verifierBrowser.json.target.model).toBe('gpt-6.2-sol');
-    expect(verifierBrowser.json.target.options).toEqual({ reasoningEffort: 'high' });
+    for (const mode of ['browser', 'device']) {
+      const verifier = runDispatch(['--role', 'axstack-verifier', '--mode', mode, ...fx.baseArgs]);
+      expect(verifier.exitCode).toBe(0);
+      expect(verifier.json.target).toEqual(astra('medium'));
+    }
 
     const verifierVideo = runDispatch(['--role', 'axstack-verifier', '--mode', 'video', ...fx.baseArgs]);
     expect(verifierVideo.exitCode).toBe(0);
-    expect(verifierVideo.json.target.model).toBe('gpt-6.3-astra');
+    expect(verifierVideo.json.target).toEqual(astra('high'));
   });
 
   test('--capabilities skips unavailable provider/model and re-picks when multi-lab', () => {
@@ -315,15 +313,37 @@ describe('dispatch.js CLI', () => {
     expect(verifier.json.reason).toMatch(/capability|canRunChildTask/i);
 
     // 3. Required option value missing
+    const fxNoMedium = makeFixture({
+      caps: liveCapabilities({ codexEfforts: ['low', 'high'] }),
+    });
+    for (const role of ['axstack-scout', 'axstack-verifier']) {
+      const noMedium = runDispatch([
+        '--role', role, '--mode', 'device', '--capabilities', fxNoMedium.capsFile, ...fxNoMedium.baseArgs,
+      ]);
+      expect(noMedium.exitCode).toBe(2);
+      expect(noMedium.json.action).toBe('held');
+      expect(noMedium.json.reason).toMatch(/capability|reasoningEffort=medium/i);
+    }
     const fxNoHigh = makeFixture({
       caps: liveCapabilities({ codexEfforts: ['low', 'medium'] }),
     });
     const noHigh = runDispatch([
-      '--role', 'axstack-verifier', '--mode', 'device', '--capabilities', fxNoHigh.capsFile, ...fxNoHigh.baseArgs,
+      '--role', 'axstack-verifier', '--mode', 'video', '--capabilities', fxNoHigh.capsFile, ...fxNoHigh.baseArgs,
     ]);
     expect(noHigh.exitCode).toBe(2);
     expect(noHigh.json.action).toBe('held');
     expect(noHigh.json.reason).toMatch(/capability|reasoningEffort=high/i);
+
+    // 4. Astra missing never substitutes Sol for scout or verifier
+    const fxNoAstra = makeFixture({
+      caps: liveCapabilities({ codexModels: ['gpt-6.2-sol'] }),
+    });
+    for (const role of ['axstack-scout', 'axstack-verifier']) {
+      const noAstra = runDispatch(['--role', role, '--capabilities', fxNoAstra.capsFile, ...fxNoAstra.baseArgs]);
+      expect(noAstra.exitCode).toBe(2);
+      expect(noAstra.json.action).toBe('held');
+      expect(JSON.stringify(noAstra.json)).not.toContain('"model":"gpt-6.2-sol"');
+    }
   });
 
   test('--council emits 3 blind high seats and --judge adds blindLabels and arena rubric', () => {
