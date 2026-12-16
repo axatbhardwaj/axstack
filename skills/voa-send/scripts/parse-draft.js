@@ -23,7 +23,7 @@ const NAMED_ENTITIES = {
 
 const LEGACY_ENTITIES = 'nbsp|amp|lt|gt|quot|copy|reg|middot|times|iquest|iexcl';
 const ENTITY_RE = new RegExp(
-  `&(?:#[xX]([0-9a-fA-F]+);?|#(\\d+);?|([a-zA-Z][a-zA-Z0-9]+);|(${LEGACY_ENTITIES})(?![A-Za-z0-9=]))`,
+  `&(?:#[xX]([0-9a-fA-F]+);?|#(\\d+);?|([a-zA-Z][a-zA-Z0-9]+);|(${LEGACY_ENTITIES}))`,
   'gi',
 );
 
