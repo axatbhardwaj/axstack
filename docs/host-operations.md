@@ -22,7 +22,7 @@ Neither timer launches agents or keeps workflow state.
 
 ## Saved New-chat defaults
 
-`sync-default.js` runs `axstack quota default`, pacing `axstack-owner` between `gemini-4-neon` (`high`) and `gpt-6.3-astra` (`high`) with a 10-point hysteresis band, falling back to `claude-opus-5-5` (`high`) only when both are blocked.
+`sync-default.js` runs `axstack quota default`, pacing `axstack-owner` across `gemini-4-neon`, `gpt-6.3-astra` and `claude-opus-5-5` (all `high`) above `-20` headroom, with Astra first within 3 points and a 10-point hysteresis band.
 
 Preview without modifying T3 settings (dry-run is the default):
 
