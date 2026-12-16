@@ -13,6 +13,9 @@ test('--help keeps the timer-compatible flags and discloses writes', () => {
   expect(r.exitCode).toBe(0);
   for (const flag of ['--settings', '--dry-run', '--apply', '--usage-file', '--catalog-dir', '--cache-file', '--now',
     'defaultModelSelection']) expect(r.stdout.toString()).toContain(flag);
+  // Opus is a normal owner candidate with the same -20 floor, so that help never promises overflow-only Opus.
+  expect(r.stdout.toString()).toContain('gemini-4-neon, gpt-6.3-astra and claude-opus-5-5 high above -20 headroom');
+  expect(r.stdout.toString()).not.toContain('only when both are blocked');
   expect(Bun.spawnSync([process.execPath, script, '--role', 'axstack-owner'], { stderr: 'pipe' }).exitCode).toBe(1);
 });
 
