@@ -9,19 +9,34 @@ const HTML_DETECT_RE = /<\/?(?:p|strong|b|em|i|ul|ol|li|a|br|span|at|div|h[1-6])
 
 const NAMED_ENTITIES = {
   amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ',
+  ensp: ' ', emsp: ' ', thinsp: ' ',
+  mdash: '—', ndash: '–', hellip: '…', lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”',
+  bull: '•', middot: '·', copy: '©', reg: '®', trade: '™', times: '×', rarr: '→', larr: '←',
+  quest: '?', excl: '!', ast: '*', midast: '*', num: '#', grave: '`',
+  lbrack: '[', lsqb: '[', rbrack: ']', rsqb: ']', lpar: '(', rpar: ')',
+  lowbar: '_', colon: ':', sol: '/', commat: '@', period: '.', comma: ',',
+  semi: ';', hyphen: '-', dash: '‐', plus: '+', equals: '=', verbar: '|', tilde: '~',
+  newline: '\n', tab: '\t',
 };
 
-export function decodeEntities(text) {
-  return text.replace(/&(?:#x([0-9a-fA-F]+)|#(\d+)|([a-zA-Z]+));/g, (full, hex, dec, name) => {
+export function decodeEntities(text, { line = 1, unsupported = null } = {}) {
+  return text.replace(/&(?:#x([0-9a-fA-F]+)|#(\d+)|([a-zA-Z][a-zA-Z0-9]+));/g, (full, hex, dec, name) => {
     if (hex) {
       const code = Number.parseInt(hex, 16);
-      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : full;
+      if (Number.isFinite(code) && code > 0 && code <= 0x10ffff) return String.fromCodePoint(code);
+      if (unsupported) unsupported.push({ entity: full, line });
+      return full;
     }
     if (dec) {
       const code = Number.parseInt(dec, 10);
-      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : full;
+      if (Number.isFinite(code) && code > 0 && code <= 0x10ffff) return String.fromCodePoint(code);
+      if (unsupported) unsupported.push({ entity: full, line });
+      return full;
     }
-    return NAMED_ENTITIES[name.toLowerCase()] ?? full;
+    const decoded = NAMED_ENTITIES[name.toLowerCase()];
+    if (decoded !== undefined) return decoded;
+    if (unsupported) unsupported.push({ entity: full, line });
+    return full;
   });
 }
 
@@ -86,19 +101,24 @@ function makeBlock(tag, line, listDepth = 0) {
   };
 }
 
-function appendTextSegments(block, rawText, startLine, flags) {
+function appendTextSegments(block, rawText, startLine, flags, unsupported = null) {
   const parts = rawText.split('\n');
   let line = startLine;
   for (let idx = 0; idx < parts.length; idx += 1) {
-    const part = decodeEntities(parts[idx]);
     if (idx > 0) {
-      block.segments.push({ text: '\n', line: line, ...flags, isNewline: true });
+      block.segments.push({ text: '\n', line, ...flags, isNewline: true });
       line += 1;
     }
-    if (part.length > 0) {
-      block.segments.push({ text: part, line, ...flags, isNewline: false });
-      if (block.firstTokenKind === null && part.trim().length > 0) {
-        block.firstTokenKind = flags.inBold ? 'bold' : 'text';
+    const decoded = decodeEntities(parts[idx], { line, unsupported });
+    const subParts = decoded.split(/\r?\n/);
+    for (let s = 0; s < subParts.length; s += 1) {
+      if (s > 0) block.segments.push({ text: '\n', line, ...flags, isNewline: true });
+      const part = subParts[s];
+      if (part.length > 0) {
+        block.segments.push({ text: part, line, ...flags, isNewline: false });
+        if (block.firstTokenKind === null && part.trim().length > 0) {
+          block.firstTokenKind = flags.inBold ? 'bold' : 'text';
+        }
       }
     }
   }
@@ -150,6 +170,7 @@ function parsePlainText(src) {
     links: [],
     disallowedTags: [],
     badLinks: [],
+    unsupportedEntities: [],
     visibleText: blocks.map((b) => b.trimmed).join('\n\n'),
   };
 }
@@ -178,6 +199,7 @@ function parseHtml(src) {
   const links = [];
   const disallowedTags = [];
   const badLinks = [];
+  const unsupportedEntities = [];
   let implicitBlock = null;
   let listDepth = 0;
   let boldDepth = 0;
@@ -186,6 +208,7 @@ function parseHtml(src) {
   let activeLeadingBold = null;
 
   const currentBlock = () => blockStack[blockStack.length - 1] ?? null;
+  const activeBlock = () => currentBlock() ?? implicitBlock;
   const ensureBlock = (line) => {
     const active = currentBlock();
     if (active) return active;
@@ -201,10 +224,10 @@ function parseHtml(src) {
     .on('voa-root', {
       text(chunk) {
         if (!chunk.text) return;
-        const target = chunk.text.trim().length > 0 ? ensureBlock(curLine) : currentBlock();
+        const target = chunk.text.trim().length > 0 ? ensureBlock(curLine) : activeBlock();
         const flags = { inBold: boldDepth > 0, inLink: activeLink !== null, inMention: mentionDepth > 0 };
         if (target) {
-          curLine = appendTextSegments(target, chunk.text, curLine, flags);
+          curLine = appendTextSegments(target, chunk.text, curLine, flags, unsupportedEntities);
         } else {
           curLine += chunk.text.split('\n').length - 1;
         }
@@ -223,10 +246,8 @@ function parseHtml(src) {
           disallowedTags.push({ tag, line: pos.openLine });
         }
         if (tag === 'br') {
-          const target = currentBlock();
-          if (target) {
-            target.segments.push({ text: '\n', line: pos.openLine, inBold: boldDepth > 0, inLink: activeLink !== null, inMention: mentionDepth > 0, isNewline: true });
-          }
+          const target = ensureBlock(pos.openLine);
+          target.segments.push({ text: '\n', line: pos.openLine, inBold: boldDepth > 0, inLink: activeLink !== null, inMention: mentionDepth > 0, isNewline: true });
           return;
         }
         if (tag === 'ul' || tag === 'ol') {
@@ -308,6 +329,7 @@ function parseHtml(src) {
     links,
     disallowedTags,
     badLinks,
+    unsupportedEntities,
     visibleText: finalized.map((b) => b.trimmed).filter(Boolean).join('\n'),
   };
 }
