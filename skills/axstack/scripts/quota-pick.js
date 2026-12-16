@@ -120,9 +120,11 @@ function ownerPick(ctx, current, prefer) {
     return false;
   });
   // Every eligible incumbent (ok, unknown or behind) stays until a 10-point lead, so that the default never flaps.
+  // Only challengers that lead alone compete, so that a band preference never switches to a near lab.
   const kept = live.find((c) => c.model === current);
-  if (kept && !live.some((c) => c.pool.headroom >= kept.pool.headroom + 10)) return kept;
-  return best(ctx, live, prefer, true);
+  const ahead = kept ? live.filter((c) => c.pool.headroom >= kept.pool.headroom + 10) : live;
+  if (kept && !ahead.length) return kept;
+  return best(ctx, ahead, prefer, true);
 }
 
 function choose(role, ctx, o) {
