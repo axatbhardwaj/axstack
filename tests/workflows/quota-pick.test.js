@@ -171,6 +171,31 @@ test('--purpose peer prefers Neon for the reviewer and keeps writer exclusions',
   expect(model(run('axstack-reviewer', neonBand(), { purpose: 'peer', authorLabs: ['google'] }))).not.toBe('gemini-4-neon');
 });
 
+test('a new preference never lets unknown or stale telemetry beat measured headroom', () => {
+  const unknown = (lab) => ({ ...pool(lab, 'unknown', 0, null), stale: false });
+  const stale = (lab, h) => ({ ...pool(lab, 'ok', h, 50), stale: true });
+  // Without the guard each preferred lab below would win its band; weights decide instead.
+  expect(model(run('axstack-owner', pools({ openai: unknown('openai'), google: pool('google', 'ok', 1, 90),
+    claude: pool('claude', 'ok', 2, 10) })))).toBe('gemini-4-neon');
+  expect(model(run('axstack-owner', pools({ openai: stale('openai', 2), google: pool('google', 'ok', 1, 90),
+    claude: pool('claude', 'exhausted') })))).toBe('gemini-4-neon');
+  expect(model(run('axstack-author', pools({ claude: unknown('claude'), openai: pool('openai', 'ok', 1, 90),
+    google: pool('google', 'ok', 2, 10) })))).toBe('gpt-6.3-astra');
+  expect(model(run('axstack-reviewer', pools({ openai: unknown('openai'), google: pool('google', 'ok', 1, 90) }),
+    { authorLabs: ['claude'] }))).toBe('gemini-4-neon');
+  expect(model(run('axstack-driver', pools({ google: stale('google', 2), openai: pool('openai', 'ok', 1, 90),
+    claude: pool('claude', 'exhausted') }), { purpose: 'performance' }))).toBe('gpt-6.3-astra');
+  // With no measured competitor the preference stands, and an unknown incumbent still stays.
+  const blind = pools({ claude: unknown('claude'), openai: unknown('openai'), google: unknown('google') });
+  expect(model(run('axstack-author', blind))).toBe('claude-opus-5-5');
+  expect(model(run('axstack-owner', blind))).toBe('gpt-6.3-astra');
+  expect(model(run('axstack-owner', pools({ openai: unknown('openai'), google: pool('google', 'ok', 9, 90) }),
+    { current: 'gpt-6.3-astra' }))).toBe('gpt-6.3-astra');
+  // The driver's existing Astra tie-break is unchanged.
+  expect(model(run('axstack-driver', pools({ openai: unknown('openai'), claude: pool('claude', 'ok', 2, 90),
+    google: pool('google', 'exhausted') })))).toBe('gpt-6.3-astra');
+});
+
 test('planning, unknown and role-incompatible purposes are rejected', () => {
   for (const role of ['axstack-driver', 'axstack-author', 'axstack-reviewer']) {
     expect(() => run(role, pools(), { purpose: 'planning' })).toThrow(/--council/);
