@@ -71,22 +71,24 @@ test('pick: reviewer multi-lab exclusion, exit 2 with none left, and council', (
   expect((await cli('pick', '--role', 'axstack-escalate', ...base)).code).toBe(1);
   expect((await cli('pick', '--role', 'axstack-driver', '--kind', 'concrete', ...base)).code).toBe(1);
   const scout = (await cli('pick', '--role', 'axstack-scout', '--tokens', '120000', ...base)).json();
-  expect(scout.target.model).toBe('gpt-6.2-sol');
+  expect(scout.target).toEqual({ providerInstanceId: 'codex', model: 'gpt-6.3-astra',
+    options: { reasoningEffort: 'medium' } });
   expect((await cli('pick', '--role', 'axstack-bogus', ...base)).code).toBe(1);
 }));
 
-test('pick verifier holds on exhausted OpenAI and on a catalog without Sol', () => withHome(async ({ dir, cli, put }) => {
+test('pick verifier holds on exhausted OpenAI and on a catalog without Astra', () => withHome(async ({ dir, cli, put }) => {
   const spent = [account('x1', 'codex', [weekly(100)]), account('x2', 'codex', [weekly(99.5)])];
   const usage = put('u.json', [hub([...liveIo().slice(0, 2), ...spent])]);
   const r = await cli('pick', '--role', 'axstack-verifier', '--usage-file', usage, ...at(NOW), '--json');
   expect(r.code).toBe(2);
   fs.mkdirSync(`${dir}/caches`);
-  for (const c of catalogs(['gpt-6.2-sol'])) put(`caches/${c.instanceId}.json`, c);
+  for (const c of catalogs(['gpt-6.3-astra'])) put(`caches/${c.instanceId}.json`, c);
   const ok = put('ok.json', [hub(liveIo())]);
   const missing = await cli('pick', '--role', 'axstack-verifier', '--usage-file', ok, '--catalog-dir', `${dir}/caches`,
     '--settings', put('settings.json', settings()), ...at(NOW), '--json');
   expect(missing.code).toBe(2);
-  expect(JSON.stringify(missing.json().excluded)).toContain('catalog');
+  expect(missing.json().excluded).toContainEqual({ lab: 'openai', model: 'gpt-6.3-astra',
+    reason: 'catalog lacks gpt-6.3-astra' });
 }));
 
 test('hold and clear-hold write only the cache file and exhaust the lab meanwhile', () => withHome(async ({ dir, cli, put }) => {
