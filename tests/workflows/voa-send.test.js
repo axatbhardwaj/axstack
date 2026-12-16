@@ -333,3 +333,150 @@ describe('voa-send CLI interface and skill contract', () => {
     expect(contracts).toContain('../../voa-send/SKILL.md');
   });
 });
+
+describe('voa-send draft linter: round 1 review regressions', () => {
+  test('rejects email addresses and group mentions as question owners while accepting Unicode names', () => {
+    const email = lintDraft('Can anyone check ops@example.com?', { kind: 'chat' });
+    expect(email.ok).toBe(false);
+    expect(email.errors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ line: 1, rule: 'unowned-question' })]),
+    );
+
+    const groupAt = lintDraft('<p><at>QA Team</at>, can anyone review?</p>', { kind: 'chat' });
+    expect(groupAt.ok).toBe(false);
+    expect(groupAt.errors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ line: 1, rule: 'unowned-question' })]),
+    );
+
+    const groupHandle = lintDraft('@qa-team can you verify staging?', { kind: 'chat' });
+    expect(groupHandle.ok).toBe(false);
+    expect(groupHandle.errors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ line: 1, rule: 'unowned-question' })]),
+    );
+
+    const unicodeAt = lintDraft('<p><at>José García</at>, can you help?</p>', { kind: 'chat' });
+    expect(unicodeAt.ok).toBe(true);
+    expect(unicodeAt.errors).toEqual([]);
+
+    const unicodePlain = lintDraft('José García: can you confirm staging?\nCan you also check, Zoë?', { kind: 'dm' });
+    expect(unicodePlain.ok).toBe(true);
+    expect(unicodePlain.errors).toEqual([]);
+
+    const suffixOwner = lintDraft('Asha Jr.: can you sign off before 5pm?', { kind: 'dm' });
+    expect(suffixOwner.ok).toBe(true);
+    expect(suffixOwner.errors).toEqual([]);
+  });
+
+  test('flags common AI footers, AI signatures, and Unicode/suffix sign-offs', () => {
+    const usingAi = lintDraft('Staging checks are green.\nGenerated using AI.', { kind: 'dm' });
+    expect(usingAi.ok).toBe(false);
+    expect(usingAi.errors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ line: 2, rule: 'ai-attribution' })]),
+    );
+
+    const dashAi = lintDraft('Staging checks are green.\n— AI', { kind: 'dm' });
+    expect(dashAi.ok).toBe(false);
+    expect(dashAi.errors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ line: 2, rule: 'ai-attribution' })]),
+    );
+
+    const unicodeSignoff = lintDraft('QA is complete.\nThanks, José García', { kind: 'dm' });
+    expect(unicodeSignoff.ok).toBe(false);
+    expect(unicodeSignoff.errors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ line: 2, rule: 'signoff' })]),
+    );
+
+    const suffixSignoff = lintDraft('QA is complete.\nBest regards, Asha Jr.', { kind: 'dm' });
+    expect(suffixSignoff.ok).toBe(false);
+    expect(suffixSignoff.errors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ line: 2, rule: 'signoff' })]),
+    );
+  });
+
+  test('preserves whitespace and <br> line breaks in implicit HTML fragments', () => {
+    const brUrl = lintDraft('<strong>Read</strong><br>https://example.com', { kind: 'chat' });
+    expect(brUrl.ok).toBe(false);
+    expect(brUrl.errors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ line: 1, rule: 'bare-url' })]),
+    );
+
+    const brHeading = lintDraft('<strong>QA:</strong> ready.<br># Heading', { kind: 'chat' });
+    expect(brHeading.ok).toBe(false);
+    expect(brHeading.errors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ line: 1, rule: 'raw-markdown' })]),
+    );
+
+    const brTooManyLines = lintDraft('<strong>QA:</strong> line 1<br>line 2<br>line 3<br>line 4', { kind: 'chat' });
+    expect(brTooManyLines.ok).toBe(false);
+    expect(brTooManyLines.errors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ line: 1, rule: 'paragraph-length' })]),
+    );
+  });
+
+  test('decodes named HTML entities for visible checks and rejects unsupported entities', () => {
+    const questEntity = lintDraft('<p>Ready to deploy&quest;</p>', { kind: 'chat' });
+    expect(questEntity.ok).toBe(false);
+    expect(questEntity.errors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ line: 1, rule: 'unowned-question' })]),
+    );
+
+    const astEntity = lintDraft('<p>&ast;&ast;QA&ast;&ast; deployed.</p>', { kind: 'chat' });
+    expect(astEntity.ok).toBe(false);
+    expect(astEntity.errors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ line: 1, rule: 'raw-markdown' })]),
+    );
+
+    const newlineEntity = lintDraft('<p>QA ready.&#10;# Heading</p>', { kind: 'chat' });
+    expect(newlineEntity.ok).toBe(false);
+    expect(newlineEntity.errors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ line: 1, rule: 'raw-markdown' })]),
+    );
+
+    const unsupported = lintDraft('<p>QA &unknownentity; deployed.</p>', { kind: 'chat' });
+    expect(unsupported.ok).toBe(false);
+    expect(unsupported.errors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ line: 1, rule: 'unsupported-entity' })]),
+    );
+
+    const commonEntities = lintDraft('<p>Status&nbsp;is ready &mdash; tests &amp; checks passed.</p>', { kind: 'chat' });
+    expect(commonEntities.ok).toBe(true);
+    expect(commonEntities.errors).toEqual([]);
+  });
+
+  test('rejects punctuation-only Tech and stand-up area labels', () => {
+    const colonArea = lintDraft('<p><strong>:</strong> Sign-in is fixed.</p>', { kind: 'tech' });
+    expect(colonArea.ok).toBe(false);
+    expect(colonArea.errors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ line: 1, rule: 'tech-opening-bold-area' })]),
+    );
+
+    const standupColonArea = lintDraft(
+      [
+        '<p><strong>Done</strong></p>',
+        '<ul><li><strong>:</strong> Fixed login race.</li></ul>',
+        '<p><strong>Next</strong></p>',
+        '<ul><li><strong>CI:</strong> Verify staging.</li></ul>',
+        '<p><strong>Blockers</strong></p>',
+        '<ul><li>None.</li></ul>',
+      ].join('\n'),
+      { kind: 'standup' },
+    );
+    expect(standupColonArea.ok).toBe(false);
+    expect(standupColonArea.errors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ line: 2, rule: 'standup-area-label' })]),
+    );
+  });
+
+  test('reports exact source line for tokens after multiline HTML tags', () => {
+    const splitTag = [
+      '<p>See <a',
+      'href="https://example.com">#42</a> **today**</p>',
+    ].join('\n');
+    const res = lintDraft(splitTag, { kind: 'chat' });
+    expect(res.ok).toBe(false);
+    expect(res.errors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ line: 2, rule: 'raw-markdown' })]),
+    );
+    expect(res.errors.some((e) => e.line === 1)).toBe(false);
+  });
+});
