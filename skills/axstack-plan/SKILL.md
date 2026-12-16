@@ -25,19 +25,18 @@ delivery are distinct requests. Stop at the requested outcome.
    update Linear items for them. If the right GitHub issue, PR or file is
    unclear, ask before creating a planning artifact. Return a chat draft
    while placement is unresolved.
-4. Find existing drivers across projects via [T3](../axstack/references/t3-runtime.md).
-   Reuse matching work and coordinate shared infrastructure, contracts and
-   interfaces with their owners before a new stream. A shared dependency
-   needs one compatible change order.
+4. Coordinate shared infrastructure, contracts and interfaces with their
+   owners before a new stream, because a shared dependency needs one
+   compatible change order.
 
 ## Decide
 
 Proceed autonomously on reversible choices in scope, because the existing
 grant covers them. Compare viable options including the simplest against
 acceptance checks, exclusions, trade-offs and decisive evidence. Use
-[Research](../axstack-research/SKILL.md) for missing facts and automatically
-use [Council](../axstack-council/SKILL.md) at impasse or on request,
-so that alternatives get independent scrutiny.
+[Research](../axstack-research/SKILL.md) for missing facts. Send substantive
+scope, design, spec and ticket work to [Council](../axstack-council/SKILL.md)
+by default, so that alternatives get independent scrutiny. Never plan it alone.
 For human-only decisions group questions by owner with a recommendation
 and downside, so that consent stays specific.
 
