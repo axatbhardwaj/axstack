@@ -53,6 +53,7 @@ const AI_FOOTER_RE = new RegExp(
   'i',
 );
 const JARGON_RE = /\b(?:voa|axstack(?:-[\w-]+)?|sub-?agents?|stream\s+driver|t3\s+code|t3-thread:\/\/|t3_thread_\w+|delegate_task|preview_open|axat-vps|iobook|iobox|iosatellite|wave\s*\d+|s\d+-s\d+)\b/i;
+
 const NAME_WORD_SRC = '(?:[\\p{Lu}\\p{Lt}][\\p{L}\\p{M}\'’-]{1,24}|[\\p{Lo}]{2,12})';
 const SUFFIX_SRC = '(?:\\s+(?:Jr\\.?|Sr\\.?|II|III|IV))?';
 const PERSON_NAME_SRC = `${NAME_WORD_SRC}(?:\\s+${NAME_WORD_SRC}){0,2}${SUFFIX_SRC}`;
@@ -60,13 +61,25 @@ const PERSON_NAME_RE = new RegExp(`^${PERSON_NAME_SRC}$`, 'u');
 const HANDLE_TOKEN_RE = /^[\p{L}\p{M}][\p{L}\p{M}0-9._'’-]{1,30}$/u;
 const DOMAIN_TLD_RE = /\.(?:com|org|net|io|dev|co|ai|app|gov|edu|xyz|invalid)$/i;
 const SUFFIX_ONLY_RE = /^(?:jr|sr|ii|iii|iv)\.?$/i;
-const MENTION_RE = /(?:^|[\s([{"'“‘])@([\p{L}\p{M}][\p{L}\p{M}0-9._'’-]{1,30})/gu;
-const LEAD_COLON_RE = new RegExp(`^\\s*(?:(?:question\\s+)?(?:for|to)\\s+)?(${PERSON_NAME_SRC})\\s*:`, 'u');
-const LEAD_BRACKET_RE = new RegExp(`^\\s*\\[(${PERSON_NAME_SRC})\\]`, 'u');
-const LEAD_VOCATIVE_RE = new RegExp(`^\\s*(${PERSON_NAME_SRC})\\s*,`, 'u');
-const TRAIL_VOCATIVE_RE = new RegExp(`,\\s*(${PERSON_NAME_SRC})\\s*\\?\\s*$`, 'u');
-const PAREN_OWNER_RE = new RegExp(`\\((${PERSON_NAME_SRC})\\)\\s*\\??\\s*$`, 'u');
-const TRAILING_PAREN_RE = new RegExp(`^\\s*\\((${PERSON_NAME_SRC})\\)`, 'u');
+
+const MENTION_TOKEN_SRC = '\\uE000M(\\d+)\\uE001';
+const AT_HANDLE_SRC = '@[\\p{L}\\p{M}][\\p{L}\\p{M}0-9._\'’-]{1,30}';
+const OWNER_ATOM_SRC = `(?:\\uE000M\\d+\\uE001|${AT_HANDLE_SRC}|${PERSON_NAME_SRC})`;
+
+const LABEL_PREFIX_RE = /^(?:(?:question\s+)?(?:for|to))\s+/i;
+const GREET_PREFIX_RE = /^(?:hi|hey|hello)\s+/i;
+const LEAD_COLON_RE = new RegExp(`^(${OWNER_ATOM_SRC})\\s*:`, 'u');
+const LEAD_BRACKET_RE = new RegExp(`^\\[(${OWNER_ATOM_SRC})\\]`, 'u');
+const LEAD_VOCATIVE_RE = new RegExp(`^(${OWNER_ATOM_SRC})\\s*,`, 'u');
+const LEAD_DIRECT_MENTION_RE = new RegExp(
+  `^(\\uE000M\\d+\\uE001|${AT_HANDLE_SRC})\\s+(?:can|could|will|would|should|do|did|have|are|please)\\b`,
+  'iu',
+);
+const TRAIL_VOCATIVE_RE = new RegExp(`,\\s*(${OWNER_ATOM_SRC})\\s*\\?\\s*$`, 'u');
+const PAREN_OWNER_RE = new RegExp(`\\((${OWNER_ATOM_SRC})\\)\\s*\\??\\s*$`, 'u');
+const TRAILING_PAREN_RE = /^\s*\([^)\n]{1,64}\)/;
+const MENTION_TOKEN_RE = new RegExp(`^${MENTION_TOKEN_SRC}$`);
+
 const SIGNOFF_RE = /^(?:best(?:\s+regards)?|kind\s+regards|warm\s+regards|regards|cheers|sincerely|thanks|thank\s+you|yours\s+(?:truly|sincerely)|sent\s+from\b.*)(?:[,!.]|\s*,\s*[\p{L}\p{M}'’.-]+(?:\s+[\p{L}\p{M}'’.-]+){0,2}[.!]?)?\s*$/iu;
 const SIGNATURE_RE = /^(?:--|—|–|-)\s*[\p{Lu}\p{Lt}\p{Lo}][\p{L}\p{M}'’.-]*(?:\s+[\p{Lu}\p{Lt}\p{Lo}][\p{L}\p{M}'’.-]*){0,2}\s*$/u;
 const BARE_URL_RE = /\b(?:https?:\/\/\S+|www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+[^\s]*)/i;
@@ -104,7 +117,7 @@ const GROUP_WORDS = new Set([
 ]);
 
 function isNamedPerson(candidate) {
-  const clean = candidate.trim().replace(/^@/, '');
+  const clean = candidate.trim();
   if (!PERSON_NAME_RE.test(clean)) return false;
   const baseWords = clean.split(/\s+/).filter((part) => !SUFFIX_ONLY_RE.test(part));
   if (baseWords.length === 0) return false;
@@ -117,13 +130,11 @@ function isNamedPerson(candidate) {
 function isNamedHandle(candidate) {
   const clean = candidate.trim().replace(/^@/, '');
   if (!clean || clean.includes('@') || DOMAIN_TLD_RE.test(clean)) return false;
-  const parts = clean.split(/\s+/);
-  const baseParts = parts.filter((part) => !SUFFIX_ONLY_RE.test(part));
+  const baseParts = clean.split(/\s+/).filter((part) => !SUFFIX_ONLY_RE.test(part));
   if (baseParts.length === 0 || baseParts.length > 3) return false;
   if (!baseParts.every((part) => HANDLE_TOKEN_RE.test(part))) return false;
   const subtokens = baseParts.flatMap((part) => part.toLowerCase().split(/[._-]+/).filter(Boolean));
-  if (subtokens.length === 0) return false;
-  if (subtokens.some((tok) => GROUP_WORDS.has(tok))) return false;
+  if (subtokens.length === 0 || subtokens.some((tok) => GROUP_WORDS.has(tok))) return false;
   return !subtokens.every((tok) => NON_OWNERS.has(tok));
 }
 
@@ -131,50 +142,63 @@ function isValidAreaLabel(label) {
   if (!label || label.length > 40 || /[?!]/.test(label)) return false;
   const words = label.split(/\s+/).filter(Boolean);
   if (words.length === 0 || words.length > 4) return false;
-  const alnum = label.match(/[\p{L}\p{N}]/gu) ?? [];
-  return alnum.length >= 2;
+  return (label.match(/[\p{L}\p{N}]/gu) ?? []).length >= 2;
 }
 
-function questionHasOwner(sentence, mentionsInSpan) {
-  if (mentionsInSpan.some((m) => isNamedHandle(m))) return true;
-  for (const m of sentence.matchAll(MENTION_RE)) {
-    if (isNamedHandle(m[1])) return true;
+function validateOwnerSlot(token, mentionById) {
+  const m = token.match(MENTION_TOKEN_RE);
+  if (m) return isNamedHandle(mentionById.get(Number(m[1])) ?? '');
+  if (token.startsWith('@')) return isNamedHandle(token);
+  return isNamedPerson(token);
+}
+
+function replaceMentionsWithTokens(text, mentions) {
+  if (!mentions.length) return { tokenized: text, mentionById: new Map() };
+  const sorted = [...mentions].sort((a, b) => a.start - b.start);
+  const mentionById = new Map();
+  let out = '';
+  let pos = 0;
+  for (const m of sorted) {
+    if (m.start < pos || m.start > text.length) continue;
+    const end = Math.min(m.end, text.length);
+    out += text.slice(pos, m.start);
+    out += `\uE000M${m.id}\uE001`;
+    mentionById.set(m.id, m.text);
+    pos = end;
   }
-  const leadColon = sentence.match(LEAD_COLON_RE);
-  if (leadColon && isNamedPerson(leadColon[1])) return true;
-  const leadBracket = sentence.match(LEAD_BRACKET_RE);
-  if (leadBracket && isNamedPerson(leadBracket[1])) return true;
-  const leadVocative = sentence.match(LEAD_VOCATIVE_RE);
-  if (leadVocative && isNamedPerson(leadVocative[1])) return true;
-  const trailVocative = sentence.match(TRAIL_VOCATIVE_RE);
-  if (trailVocative && isNamedPerson(trailVocative[1])) return true;
-  const parenOwner = sentence.match(PAREN_OWNER_RE);
-  if (parenOwner && isNamedPerson(parenOwner[1])) return true;
+  out += text.slice(pos);
+  return { tokenized: out, mentionById };
+}
+
+function questionHasOwner(spanText, spanMentions) {
+  const { tokenized, mentionById } = replaceMentionsWithTokens(spanText, spanMentions);
+  const trimmed = tokenized.trim();
+  const afterLabelPrefix = trimmed.replace(LABEL_PREFIX_RE, '');
+  const afterGreetPrefix = trimmed.replace(GREET_PREFIX_RE, '');
+
+  const leadColon = afterLabelPrefix.match(LEAD_COLON_RE);
+  if (leadColon && validateOwnerSlot(leadColon[1], mentionById)) return true;
+
+  const leadBracket = trimmed.match(LEAD_BRACKET_RE);
+  if (leadBracket && validateOwnerSlot(leadBracket[1], mentionById)) return true;
+
+  const leadVocative = afterGreetPrefix.match(LEAD_VOCATIVE_RE);
+  if (leadVocative && validateOwnerSlot(leadVocative[1], mentionById)) return true;
+
+  const leadDirect = afterGreetPrefix.match(LEAD_DIRECT_MENTION_RE);
+  if (leadDirect && validateOwnerSlot(leadDirect[1], mentionById)) return true;
+
+  const trailVocative = trimmed.match(TRAIL_VOCATIVE_RE);
+  if (trailVocative && validateOwnerSlot(trailVocative[1], mentionById)) return true;
+
+  const parenOwner = trimmed.match(PAREN_OWNER_RE);
+  if (parenOwner && validateOwnerSlot(parenOwner[1], mentionById)) return true;
+
   return false;
 }
 
-function checkBlockQuestions(block, { stripLeadingBold = false }, push) {
-  let startOffset = 0;
-  if (stripLeadingBold && block.leadingBold && !block.leadingBold.text.includes('?')) {
-    const leadLen = block.leadingBold.text.length;
-    if (leadLen < block.text.length) startOffset = leadLen;
-  }
-  const text = block.text.slice(startOffset);
-  const charLines = block.charLines.slice(startOffset);
+function checkSentenceSpanQuestions(text, charLines, mentions, fallbackLine, push) {
   if (!text.includes('?')) return;
-
-  // Build mention spans relative to block.text.
-  const mentionSpans = [];
-  let cursor = 0;
-  for (const seg of block.segments) {
-    const end = cursor + seg.text.length;
-    if (seg.inMention && seg.text.trim().length > 0) {
-      mentionSpans.push({ start: cursor - startOffset, end: end - startOffset, text: seg.text.trim() });
-    }
-    cursor = end;
-  }
-
-  // Split into sentence-like spans preserving exact character offsets.
   let spanStart = 0;
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i];
@@ -185,17 +209,49 @@ function checkBlockQuestions(block, { stripLeadingBold = false }, push) {
     const rawSpan = text.slice(spanStart, spanEnd);
     const qIdx = rawSpan.indexOf('?');
     if (qIdx !== -1) {
-      const qLine = charLines[spanStart + qIdx] ?? block.line;
-      const trailingParen = text.slice(spanEnd).match(TRAILING_PAREN_RE);
-      const checkText = trailingParen ? `${rawSpan}${trailingParen[0]}` : rawSpan;
-      const inSpanMentions = mentionSpans
-        .filter((m) => m.end > spanStart && m.start < spanEnd)
-        .map((m) => m.text);
-      if (!questionHasOwner(checkText, inSpanMentions)) {
+      const qLine = charLines[spanStart + qIdx] ?? fallbackLine;
+      const tail = text.slice(spanEnd);
+      const trailingParen = tail.match(TRAILING_PAREN_RE);
+      const fullEnd = trailingParen ? spanEnd + trailingParen[0].length : spanEnd;
+      const checkText = text.slice(spanStart, fullEnd);
+      const spanMentions = mentions
+        .filter((m) => m.start >= spanStart && m.end <= fullEnd)
+        .map((m) => ({ id: m.id, start: m.start - spanStart, end: m.end - spanStart, text: m.text }));
+      if (!questionHasOwner(checkText, spanMentions)) {
         push(qLine, 'unowned-question', 'question must label a named owner');
       }
     }
     spanStart = spanEnd;
+  }
+}
+
+function checkBlockQuestions(block, format, { stripLeadingBold = false }, push) {
+  if (format === 'text') {
+    let text = '';
+    const charLines = [];
+    for (let idx = 0; idx < block.renderedLines.length; idx += 1) {
+      const rl = block.renderedLines[idx];
+      if (idx > 0) { text += '\n'; charLines.push(rl.line); }
+      text += rl.text;
+      charLines.push(...rl.charLines);
+    }
+    checkSentenceSpanQuestions(text, charLines, [], block.line, push);
+    return;
+  }
+
+  for (let idx = 0; idx < block.renderedLines.length; idx += 1) {
+    const rl = block.renderedLines[idx];
+    let offset = 0;
+    if (idx === 0 && stripLeadingBold && block.leadingBold && !block.leadingBold.text.includes('?')) {
+      const len = block.leadingBold.renderedLen ?? 0;
+      if (len > 0 && len < rl.text.length) offset = len;
+    }
+    const text = rl.text.slice(offset);
+    const charLines = rl.charLines.slice(offset);
+    const mentions = rl.mentions
+      .filter((m) => m.start >= offset)
+      .map((m) => ({ id: m.id, start: m.start - offset, end: m.end - offset, text: m.text }));
+    checkSentenceSpanQuestions(text, charLines, mentions, rl.line, push);
   }
 }
 
@@ -208,59 +264,61 @@ function matchLine(re, text, charLines, fallback) {
   return charLines[idx] ?? charLines[m.index ?? 0] ?? fallback;
 }
 
-function checkBlockLines(block, parsedFormat, isLastBlock, push) {
-  const lines = [];
-  let cur = null;
-  for (const seg of block.segments) {
-    if (seg.isNewline) {
-      if (cur) lines.push(cur);
-      cur = null;
-      continue;
-    }
-    if (!cur) cur = { line: seg.line, text: '', charLines: [] };
-    for (let i = 0; i < seg.text.length; i += 1) {
-      cur.text += seg.text[i];
-      cur.charLines.push(seg.line);
-    }
+function checkLineStartMarkdown(lineObj, parsedFormat, blockTag, push) {
+  const { line, text, charLines } = lineObj;
+  const headingLine = matchLine(MD_HEADING_RE, text, charLines, line);
+  if (headingLine !== null) push(headingLine, 'raw-markdown', 'raw markdown heading (# ...) is not allowed');
+  const quoteLine = matchLine(MD_QUOTE_RE, text, charLines, line);
+  if (quoteLine !== null) push(quoteLine, 'raw-markdown', 'raw markdown blockquote (> ...) is not allowed');
+  const hrLine = matchLine(MD_HR_RE, text, charLines, line);
+  if (hrLine !== null) push(hrLine, 'raw-markdown', 'raw markdown horizontal rule is not allowed');
+  if (parsedFormat === 'html' && blockTag === 'p') {
+    const listLine = matchLine(MD_LIST_RE, text, charLines, line);
+    if (listLine !== null) push(listLine, 'raw-markdown', 'use native <ul><li> bullets instead of raw markdown lists');
   }
-  if (cur) lines.push(cur);
+}
 
-  for (let idx = 0; idx < lines.length; idx += 1) {
-    const { line, text, charLines } = lines[idx];
+function checkBlockLines(block, parsedFormat, isLastNonEmpty, push) {
+  const rLines = block.renderedLines;
+  for (let idx = 0; idx < rLines.length; idx += 1) {
+    const rl = rLines[idx];
+    const { line, text, charLines } = rl;
     const trimmed = text.trim();
-    if (!trimmed) continue;
 
+    checkLineStartMarkdown(rl, parsedFormat, block.tag, push);
     const boldLine = matchLine(MD_BOLD_RE, text, charLines, line);
     if (boldLine !== null) push(boldLine, 'raw-markdown', 'raw markdown bold markers (** or __) are not allowed');
-    const headingLine = matchLine(MD_HEADING_RE, text, charLines, line);
-    if (headingLine !== null) push(headingLine, 'raw-markdown', 'raw markdown heading (# ...) is not allowed');
     const tickIdx = text.indexOf('`');
     if (tickIdx !== -1) push(charLines[tickIdx] ?? line, 'raw-markdown', 'raw markdown backticks are not allowed');
     const linkLine = matchLine(MD_LINK_RE, text, charLines, line);
     if (linkLine !== null) push(linkLine, 'raw-markdown', 'raw markdown link [text](url) is not allowed');
-    const quoteLine = matchLine(MD_QUOTE_RE, text, charLines, line);
-    if (quoteLine !== null) push(quoteLine, 'raw-markdown', 'raw markdown blockquote (> ...) is not allowed');
-    const hrLine = matchLine(MD_HR_RE, text, charLines, line);
-    if (hrLine !== null) push(hrLine, 'raw-markdown', 'raw markdown horizontal rule is not allowed');
-    if (parsedFormat === 'html' && block.tag === 'p') {
-      const listLine = matchLine(MD_LIST_RE, text, charLines, line);
-      if (listLine !== null) push(listLine, 'raw-markdown', 'use native <ul><li> bullets instead of raw markdown lists');
-    }
     const urlLine = matchLine(BARE_URL_RE, text, charLines, line);
     if (urlLine !== null) push(urlLine, 'bare-url', 'bare URL in visible text; use an inline short <a href> link');
     const aiLine = matchLine(AI_MODEL_RE, text, charLines, line) ?? matchLine(AI_FOOTER_RE, text, charLines, line);
-    if (aiLine !== null) {
-      push(aiLine, 'ai-attribution', 'AI attribution, footer, or model name is not allowed');
-    }
+    if (aiLine !== null) push(aiLine, 'ai-attribution', 'AI attribution, footer, or model name is not allowed');
     const jargonLine = matchLine(JARGON_RE, text, charLines, line);
     if (jargonLine !== null) push(jargonLine, 'internal-jargon', 'internal agent/workflow jargon is not allowed');
 
-    const atMessageEnd = isLastBlock && idx >= lines.length - 2;
-    const firstNonWs = text.search(/\S/);
-    const lineStart = firstNonWs === -1 ? line : (charLines[firstNonWs] ?? line);
+    const atMessageEnd = isLastNonEmpty && idx >= rLines.length - 2;
     if (SIGNOFF_RE.test(trimmed) || (atMessageEnd && SIGNATURE_RE.test(trimmed))) {
-      push(lineStart, 'signoff', 'sign-off or closing signature line is not allowed');
+      push(line, 'signoff', 'sign-off or closing signature line is not allowed');
     }
+  }
+
+  if (parsedFormat === 'html') {
+    for (const sl of block.sourceLines) checkLineStartMarkdown(sl, parsedFormat, block.tag, push);
+  }
+
+  if (rLines.length > 1) {
+    let folded = '';
+    const foldedLines = [];
+    for (let idx = 0; idx < rLines.length; idx += 1) {
+      if (idx > 0) { folded += ' '; foldedLines.push(rLines[idx].line); }
+      folded += rLines[idx].text;
+      foldedLines.push(...rLines[idx].charLines);
+    }
+    const aiLine = matchLine(AI_FOOTER_RE, folded, foldedLines, block.line);
+    if (aiLine !== null) push(aiLine, 'ai-attribution', 'AI attribution, footer, or model name is not allowed');
   }
 }
 
@@ -285,7 +343,7 @@ function checkStandup(parsed, push) {
       sectionBullets[currentSection] += 1;
       const isNone = currentSection === 'blockers' && /^none\.?$/i.test(block.trimmed);
       if (block.listDepth === 1 && !isNone) {
-        const label = block.leadingBold?.text.trim() ?? '';
+        const label = block.leadingBold?.text ?? '';
         if (!isValidAreaLabel(label)) {
           push(block.line, 'standup-area-label', 'top-level stand-up bullet must start with a native bold area label');
         }
@@ -295,8 +353,7 @@ function checkStandup(parsed, push) {
 
   const order = seen.map((s) => s.name);
   if (JSON.stringify(order) !== JSON.stringify(expected)) {
-    const line = seen[0]?.line ?? 1;
-    push(line, 'standup-sections', 'stand-up must contain native bold Done, Next, Blockers sections in exact order');
+    push(seen[0]?.line ?? 1, 'standup-sections', 'stand-up must contain native bold Done, Next, Blockers sections in exact order');
   }
   if (sectionBullets.done === 0 || sectionBullets.next === 0) {
     push(1, 'standup-bullets', 'stand-up Done and Next sections require native <ul><li> bullet lists');
@@ -320,8 +377,9 @@ export function lintDraft(raw, { kind = 'chat', format = 'auto' } = {}) {
   }
 
   const parsed = parseDraft(raw, format);
+  const nonEmptyBlocks = parsed.blocks.filter((b) => b.renderedLines.length > 0);
 
-  if (parsed.visibleText.trim().length === 0) {
+  if (nonEmptyBlocks.length === 0) {
     push(1, 'empty-draft', 'draft has no visible text');
     if (kind === 'tech' && parsed.format === 'html') {
       push(1, 'tech-opening-bold-area', 'Tech update must open with a short native bold area label followed by outcome');
@@ -342,27 +400,26 @@ export function lintDraft(raw, { kind = 'chat', format = 'auto' } = {}) {
     push(bad.line, 'invalid-link', bad.reason);
   }
   for (const link of parsed.links) {
-    const label = link.text.trim();
-    if (!label) push(link.line, 'invalid-link', 'link label must not be empty');
-    else if (label.length > LIMITS.maxLinkTextChars) {
+    if (!link.text) push(link.line, 'invalid-link', 'link label must not be empty');
+    else if (link.text.length > LIMITS.maxLinkTextChars) {
       push(link.line, 'invalid-link', `link label exceeds ${LIMITS.maxLinkTextChars} chars`);
     }
   }
 
-  let linkOnlyBlocks = 0;
-  let firstNonEmptySeen = false;
-  for (let idx = 0; idx < parsed.blocks.length; idx += 1) {
-    const block = parsed.blocks[idx];
-    const isLast = idx === parsed.blocks.length - 1;
-    checkBlockLines(block, parsed.format, isLast, push);
+  let linkOnlyLines = 0;
+  let firstLinkOnlyLine = null;
+  const firstBlock = nonEmptyBlocks[0];
+  const lastBlock = nonEmptyBlocks[nonEmptyBlocks.length - 1];
 
-    const isFirstTech = kind === 'tech' && parsed.format === 'html' && !firstNonEmptySeen && block.trimmed.length > 0;
+  for (const block of nonEmptyBlocks) {
+    const isFirstTech = kind === 'tech' && parsed.format === 'html' && block === firstBlock;
     const isStandupArea = kind === 'standup' && parsed.format === 'html' && block.tag === 'li' && block.listDepth === 1;
-    if (block.trimmed.length > 0) firstNonEmptySeen = true;
-    checkBlockQuestions(block, { stripLeadingBold: isFirstTech || isStandupArea }, push);
+
+    checkBlockLines(block, parsed.format, block === lastBlock, push);
+    checkBlockQuestions(block, parsed.format, { stripLeadingBold: isFirstTech || isStandupArea }, push);
 
     if (isFirstTech) {
-      const label = block.leadingBold?.text.trim() ?? '';
+      const label = block.leadingBold?.text ?? '';
       if (!isValidAreaLabel(label) || block.leadingBold.wholeBlockBold) {
         push(block.line, 'tech-opening-bold-area', 'Tech update must open with a short native bold area label followed by outcome');
       }
@@ -381,22 +438,18 @@ export function lintDraft(raw, { kind = 'chat', format = 'auto' } = {}) {
     if (block.links.length > LIMITS.maxLinksPerBlock) {
       push(block.line, 'excessive-links', `block has ${block.links.length} links (max ${LIMITS.maxLinksPerBlock})`);
     }
-    if (block.links.length > 0) {
-      const nonLinkText = block.segments
-        .filter((s) => !s.inLink)
-        .map((s) => s.text)
-        .join('')
-        .replace(/[^A-Za-z0-9]+/g, '');
-      if (nonLinkText.length === 0) linkOnlyBlocks += 1;
-      if (block.links.length >= 2 && nonLinkText.length <= 12) {
-        push(block.line, 'link-dump', 'link dump detected; inline short links inside concise prose');
+    for (const rl of block.renderedLines) {
+      if (rl.linkCount > 0 && rl.nonLinkChars === 0) {
+        linkOnlyLines += 1;
+        if (firstLinkOnlyLine === null) firstLinkOnlyLine = rl.firstLinkLine ?? rl.line;
+      } else if (rl.linkCount >= 2 && rl.nonLinkChars <= 12) {
+        push(rl.firstLinkLine ?? rl.line, 'link-dump', 'link dump detected; inline short links inside concise prose');
       }
     }
   }
 
-  if (linkOnlyBlocks >= 2) {
-    const firstLinkBlock = parsed.blocks.find((b) => b.links.length > 0);
-    push(firstLinkBlock?.line ?? 1, 'link-dump', 'multiple link-only blocks detected; avoid link dumps');
+  if (linkOnlyLines >= 2) {
+    push(firstLinkOnlyLine ?? 1, 'link-dump', 'multiple link-only lines detected; avoid link dumps');
   }
   if (parsed.links.length > LIMITS.maxTotalLinks[kind]) {
     push(parsed.links[LIMITS.maxTotalLinks[kind]].line, 'excessive-links', `too many links (${parsed.links.length} > max ${LIMITS.maxTotalLinks[kind]} for ${kind})`);
