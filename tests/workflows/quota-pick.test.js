@@ -102,6 +102,17 @@ test('owner keeps any eligible incumbent, Opus included, until a 10-point lead',
   expect(model(run('axstack-owner', p(10, 0, 0), { current: 'gemini-4-neon' }))).toBe('claude-opus-5-5');
 });
 
+test('owner switches only to a challenger that alone leads the incumbent by 10', () => {
+  const p = (claude, google, openai) => pools({ claude: pool('claude', 'ok', claude), google: pool('google', 'ok', google),
+    openai: pool('openai', 'ok', openai) });
+  // Astra sits inside the 3-point band but only 7 ahead, so the Astra preference cannot claim the switch.
+  expect(model(run('axstack-owner', p(10, 0, 7), { current: 'gemini-4-neon' }))).toBe('claude-opus-5-5');
+  expect(model(run('axstack-owner', p(7, 0, 10), { current: 'gemini-4-neon' }))).toBe('gpt-6.3-astra');
+  // Once both clear the lead the band and the Astra preference apply as before.
+  expect(model(run('axstack-owner', p(12, 0, 10), { current: 'gemini-4-neon' }))).toBe('gpt-6.3-astra');
+  expect(model(run('axstack-owner', p(9, 0, 7), { current: 'gemini-4-neon' }))).toBe('gemini-4-neon');
+});
+
 test('owner prefers Astra inside the 3-point band and weights decide outside it', () => {
   const band = pools({ google: pool('google', 'ok', 12, 90), openai: pool('openai', 'ok', 10, 10), claude: pool('claude', 'ok', 11, 25) });
   expect(model(run('axstack-owner', band))).toBe('gpt-6.3-astra');
