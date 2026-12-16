@@ -40,12 +40,12 @@ Passing lint grants no authority to send; Axat's explicit per-message approval i
 // Constructed dynamically so repository retired-model smoke checks do not flag linter patterns.
 const GEM_TOKEN = ['gem', 'ini'].join('');
 const AI_MODEL_RE = new RegExp(
-  `\\b(?:claude(?:-[\\w.-]+)?|opus|sonnet|haiku|anthropic|openai|chatgpt|codex|copilot|astra|fable|gpt-\\d[\\w.-]*|${GEM_TOKEN}(?:-[\\w.-]+)?|ai\\s+assistant|large\\s+language\\s+model|llm|(?:neon|sol)\\s+(?:high|medium|low|model))\\b`,
+  `\\b(?:claude(?:[-\\s][\\w.-]+)?|opus|sonnet|haiku|anthropic|openai|chatgpt|codex|copilot|astra|fable|gpt[-\\s]?\\d[\\w.-]*|o[134]-(?:mini|pro|preview|high)|deepseek(?:-[\\w.-]+)?|llama[-\\s]?\\d[\\w.-]*|mistral(?:-[\\w.-]+)?|qwen(?:[-\\s]?\\d[\\w.-]*)?|perplexity|grok(?:[-\\s]?\\d[\\w.-]*)?|${GEM_TOKEN}(?:[-\\s][\\w.-]+)?|ai\\s+assistant|large\\s+language\\s+model|llm|(?:neon|sol)\\s+(?:high|medium|low|model))\\b`,
   'i',
 );
 const AI_FOOTER_RE = new RegExp(
   [
-    '\\b(?:generated|drafted|written|prepared|composed|created|edited|summarized|assisted|sent|powered|automated)\\s+(?:by|via|with|using|from)\\s+(?:an?\\s+)?(?:ai(?:\\s+\\w+)?|bot|agent|assistant|automation|model|llm|neon|sol|astra|opus|claude|gpt)\\b',
+    '\\b(?:generated|drafted|written|prepared|composed|created|edited|summarized|reviewed|assisted|sent|powered|automated)\\s+(?:by|via|with|using|from)\\s+(?:(?:the\\s+)?help\\s+(?:of|from)\\s+)?(?:an?\\s+)?(?:ai(?:\\s+\\w+)?|bot|agent|assistant|automation|model|llm|o[134](?:-\\w+)?|neon|sol|astra|opus|claude|gpt)\\b',
     '\\bai[-\\s](?:generated|drafted|written|assisted|powered|bot|agent)\\b',
     '\\bco-authored-by:',
     '(?:^|\\s)(?:--|—|–|-)\\s*(?:ai|ai\\s+assistant|bot|agent|assistant)\\s*[.!]?$',
@@ -89,10 +89,12 @@ const MD_LINK_RE = /\[[^\]\n]+\]\([^)\n]+\)/;
 const MD_QUOTE_RE = /^\s*>\s+\S/;
 const MD_HR_RE = /^\s*[-*_]{3,}\s*$/;
 const MD_LIST_RE = /^\s*[-*]\s+\S/;
+const ABBREV_END_RE = /\b(?:e\.g|i\.e|etc|vs|mr|mrs|ms|dr|jr|sr|st|approx|fig|no|a\.m|p\.m)\.$/i;
+const CLOSING_PUNCT_RE = /^["'”’»)\]]/;
 
 const NON_OWNERS = new Set([
   'hi', 'hey', 'hello', 'morning', 'folks', 'team', 'all', 'everyone', 'channel', 'here',
-  'anyone', 'someone', 'everybody', 'anybody', 'guys', 'yes', 'no', 'ok', 'okay', 'sure',
+  'anyone', 'someone', 'everybody', 'anybody', 'nobody', 'guys', 'yes', 'no', 'ok', 'okay', 'sure',
   'thanks', 'please', 'also', 'otherwise', 'however', 'meanwhile', 'note', 'fyi', 'btw',
   'actually', 'quick', 'wait', 'sorry', 'just', 'so', 'well', 'and', 'but', 'or', 'if',
   'when', 'while', 'after', 'before', 'since', 'for', 'with', 'from', 'about', 'update',
@@ -105,11 +107,19 @@ const NON_OWNERS = new Set([
   'sync', 'search', 'alerts', 'billing', 'support', 'product', 'design', 'engineering',
   'eng', 'can', 'could', 'should', 'would', 'will', 'do', 'does', 'did', 'is', 'are',
   'was', 'were', 'have', 'has', 'what', 'where', 'why', 'how', 'who',
+  'today', 'tomorrow', 'yesterday', 'tonight', 'now', 'later', 'soon', 'asap', 'eod',
+  'eow', 'eta', 'tbd', 'wip', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday',
+  'saturday', 'sunday', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun', 'jan', 'feb',
+  'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec', 'january', 'february',
+  'march', 'april', 'june', 'july', 'august', 'september', 'october', 'november',
+  'december', 'utc', 'ist', 'pst', 'est', 'gmt', 'cet', 'pt', 'et',
 ]);
 
 const GROUP_WORDS = new Set([
   'team', 'group', 'squad', 'channel', 'everyone', 'all', 'here', 'folks', 'devs',
-  'reviewers', 'maintainers', 'owners', 'leads', 'admins', 'oncall', 'triage', 'bot',
+  'anyone', 'someone', 'everybody', 'anybody', 'nobody', 'today', 'tomorrow', 'yesterday',
+  'asap', 'eod', 'status', 'update', 'done', 'next', 'blockers', 'blocker', 'question',
+  'help', 'reviewers', 'maintainers', 'owners', 'leads', 'admins', 'oncall', 'triage', 'bot',
   'bots', 'desk', 'committee', 'department', 'dept', 'org', 'division', 'guild', 'crew',
   'staff', 'people', 'users', 'members', 'engineers', 'designers', 'managers', 'support',
   'ops', 'qa', 'infra', 'security', 'engineering', 'product', 'design', 'backend',
@@ -127,7 +137,7 @@ function isNamedPerson(candidate) {
   });
 }
 
-function isNamedHandle(candidate) {
+function isNamedHandle(candidate, { explicitAt = false } = {}) {
   const clean = candidate.trim().replace(/^@/, '');
   if (!clean || clean.includes('@') || DOMAIN_TLD_RE.test(clean)) return false;
   const baseParts = clean.split(/\s+/).filter((part) => !SUFFIX_ONLY_RE.test(part));
@@ -135,7 +145,7 @@ function isNamedHandle(candidate) {
   if (!baseParts.every((part) => HANDLE_TOKEN_RE.test(part))) return false;
   const subtokens = baseParts.flatMap((part) => part.toLowerCase().split(/[._-]+/).filter(Boolean));
   if (subtokens.length === 0 || subtokens.some((tok) => GROUP_WORDS.has(tok))) return false;
-  return !subtokens.every((tok) => NON_OWNERS.has(tok));
+  return explicitAt ? true : !subtokens.every((tok) => NON_OWNERS.has(tok));
 }
 
 function isValidAreaLabel(label) {
@@ -147,7 +157,7 @@ function isValidAreaLabel(label) {
 
 function validateOwnerSlot(token, mentionById) {
   const m = token.match(MENTION_TOKEN_RE);
-  if (m) return isNamedHandle(mentionById.get(Number(m[1])) ?? '');
+  if (m) return isNamedHandle(mentionById.get(Number(m[1])) ?? '', { explicitAt: true });
   if (token.startsWith('@')) return isNamedHandle(token);
   return isNamedPerson(token);
 }
@@ -203,16 +213,23 @@ function checkSentenceSpanQuestions(text, charLines, mentions, fallbackLine, pus
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i];
     const isEnd = i === text.length - 1;
-    const isSentenceEnd = (ch === '.' || ch === '!' || ch === '?') && (isEnd || /\s/.test(text[i + 1]));
+    let endIdx = i + 1;
+    let isSentenceEnd = false;
+    if (ch === '.' || ch === '!' || ch === '?') {
+      const isAbbrev = ch === '.' && ABBREV_END_RE.test(text.slice(spanStart, i + 1));
+      if (!isAbbrev) {
+        while (endIdx < text.length && CLOSING_PUNCT_RE.test(text[endIdx])) endIdx += 1;
+        isSentenceEnd = endIdx === text.length || /\s/.test(text[endIdx]);
+      }
+    }
     if (!isSentenceEnd && !isEnd) continue;
-    const spanEnd = i + 1;
-    const rawSpan = text.slice(spanStart, spanEnd);
+    const rawSpan = text.slice(spanStart, endIdx);
     const qIdx = rawSpan.indexOf('?');
+    let fullEnd = endIdx;
     if (qIdx !== -1) {
       const qLine = charLines[spanStart + qIdx] ?? fallbackLine;
-      const tail = text.slice(spanEnd);
-      const trailingParen = tail.match(TRAILING_PAREN_RE);
-      const fullEnd = trailingParen ? spanEnd + trailingParen[0].length : spanEnd;
+      const trailingParen = text.slice(endIdx).match(TRAILING_PAREN_RE);
+      if (trailingParen) fullEnd = endIdx + trailingParen[0].length;
       const checkText = text.slice(spanStart, fullEnd);
       const spanMentions = mentions
         .filter((m) => m.start >= spanStart && m.end <= fullEnd)
@@ -221,7 +238,8 @@ function checkSentenceSpanQuestions(text, charLines, mentions, fallbackLine, pus
         push(qLine, 'unowned-question', 'question must label a named owner');
       }
     }
-    spanStart = spanEnd;
+    spanStart = fullEnd;
+    i = fullEnd - 1;
   }
 }
 
@@ -255,58 +273,77 @@ function checkBlockQuestions(block, format, { stripLeadingBold = false }, push) 
   }
 }
 
-function matchLine(re, text, charLines, fallback) {
-  const m = text.match(re);
-  if (!m) return null;
-  let idx = m.index ?? 0;
-  const end = idx + m[0].length;
-  while (idx < end && /\s/.test(text[idx])) idx += 1;
-  return charLines[idx] ?? charLines[m.index ?? 0] ?? fallback;
+function matchLines(re, text, charLines, fallback) {
+  const globalRe = re.flags.includes('g') ? re : new RegExp(re.source, `${re.flags}g`);
+  const found = [];
+  for (const m of text.matchAll(globalRe)) {
+    let idx = m.index ?? 0;
+    const end = idx + m[0].length;
+    while (idx < end && /\s/.test(text[idx])) idx += 1;
+    found.push(charLines[idx] ?? charLines[m.index ?? 0] ?? fallback);
+  }
+  return found;
 }
 
 function checkLineStartMarkdown(lineObj, parsedFormat, blockTag, push) {
   const { line, text, charLines } = lineObj;
-  const headingLine = matchLine(MD_HEADING_RE, text, charLines, line);
-  if (headingLine !== null) push(headingLine, 'raw-markdown', 'raw markdown heading (# ...) is not allowed');
-  const quoteLine = matchLine(MD_QUOTE_RE, text, charLines, line);
-  if (quoteLine !== null) push(quoteLine, 'raw-markdown', 'raw markdown blockquote (> ...) is not allowed');
-  const hrLine = matchLine(MD_HR_RE, text, charLines, line);
-  if (hrLine !== null) push(hrLine, 'raw-markdown', 'raw markdown horizontal rule is not allowed');
+  for (const l of matchLines(MD_HEADING_RE, text, charLines, line)) {
+    push(l, 'raw-markdown', 'raw markdown heading (# ...) is not allowed');
+  }
+  for (const l of matchLines(MD_QUOTE_RE, text, charLines, line)) {
+    push(l, 'raw-markdown', 'raw markdown blockquote (> ...) is not allowed');
+  }
+  for (const l of matchLines(MD_HR_RE, text, charLines, line)) {
+    push(l, 'raw-markdown', 'raw markdown horizontal rule is not allowed');
+  }
   if (parsedFormat === 'html' && blockTag === 'p') {
-    const listLine = matchLine(MD_LIST_RE, text, charLines, line);
-    if (listLine !== null) push(listLine, 'raw-markdown', 'use native <ul><li> bullets instead of raw markdown lists');
+    for (const l of matchLines(MD_LIST_RE, text, charLines, line)) {
+      push(l, 'raw-markdown', 'use native <ul><li> bullets instead of raw markdown lists');
+    }
+  }
+}
+
+function checkSignoffLines(lines, isLastNonEmpty, push) {
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const { line, text } = lines[idx];
+    const trimmed = text.trim();
+    const atMessageEnd = isLastNonEmpty && idx >= lines.length - 2;
+    if (SIGNOFF_RE.test(trimmed) || (atMessageEnd && SIGNATURE_RE.test(trimmed))) {
+      push(line, 'signoff', 'sign-off or closing signature line is not allowed');
+    }
   }
 }
 
 function checkBlockLines(block, parsedFormat, isLastNonEmpty, push) {
   const rLines = block.renderedLines;
-  for (let idx = 0; idx < rLines.length; idx += 1) {
-    const rl = rLines[idx];
+  for (const rl of rLines) {
     const { line, text, charLines } = rl;
-    const trimmed = text.trim();
 
     checkLineStartMarkdown(rl, parsedFormat, block.tag, push);
-    const boldLine = matchLine(MD_BOLD_RE, text, charLines, line);
-    if (boldLine !== null) push(boldLine, 'raw-markdown', 'raw markdown bold markers (** or __) are not allowed');
-    const tickIdx = text.indexOf('`');
-    if (tickIdx !== -1) push(charLines[tickIdx] ?? line, 'raw-markdown', 'raw markdown backticks are not allowed');
-    const linkLine = matchLine(MD_LINK_RE, text, charLines, line);
-    if (linkLine !== null) push(linkLine, 'raw-markdown', 'raw markdown link [text](url) is not allowed');
-    const urlLine = matchLine(BARE_URL_RE, text, charLines, line);
-    if (urlLine !== null) push(urlLine, 'bare-url', 'bare URL in visible text; use an inline short <a href> link');
-    const aiLine = matchLine(AI_MODEL_RE, text, charLines, line) ?? matchLine(AI_FOOTER_RE, text, charLines, line);
-    if (aiLine !== null) push(aiLine, 'ai-attribution', 'AI attribution, footer, or model name is not allowed');
-    const jargonLine = matchLine(JARGON_RE, text, charLines, line);
-    if (jargonLine !== null) push(jargonLine, 'internal-jargon', 'internal agent/workflow jargon is not allowed');
-
-    const atMessageEnd = isLastNonEmpty && idx >= rLines.length - 2;
-    if (SIGNOFF_RE.test(trimmed) || (atMessageEnd && SIGNATURE_RE.test(trimmed))) {
-      push(line, 'signoff', 'sign-off or closing signature line is not allowed');
+    for (const l of matchLines(MD_BOLD_RE, text, charLines, line)) {
+      push(l, 'raw-markdown', 'raw markdown bold markers (** or __) are not allowed');
+    }
+    for (let i = 0; i < text.length; i += 1) {
+      if (text[i] === '`') push(charLines[i] ?? line, 'raw-markdown', 'raw markdown backticks are not allowed');
+    }
+    for (const l of matchLines(MD_LINK_RE, text, charLines, line)) {
+      push(l, 'raw-markdown', 'raw markdown link [text](url) is not allowed');
+    }
+    for (const l of matchLines(BARE_URL_RE, text, charLines, line)) {
+      push(l, 'bare-url', 'bare URL in visible text; use an inline short <a href> link');
+    }
+    for (const l of [...matchLines(AI_MODEL_RE, text, charLines, line), ...matchLines(AI_FOOTER_RE, text, charLines, line)]) {
+      push(l, 'ai-attribution', 'AI attribution, footer, or model name is not allowed');
+    }
+    for (const l of matchLines(JARGON_RE, text, charLines, line)) {
+      push(l, 'internal-jargon', 'internal agent/workflow jargon is not allowed');
     }
   }
+  checkSignoffLines(rLines, isLastNonEmpty, push);
 
   if (parsedFormat === 'html') {
     for (const sl of block.sourceLines) checkLineStartMarkdown(sl, parsedFormat, block.tag, push);
+    checkSignoffLines(block.sourceLines, isLastNonEmpty, push);
   }
 
   if (rLines.length > 1) {
@@ -317,8 +354,9 @@ function checkBlockLines(block, parsedFormat, isLastNonEmpty, push) {
       folded += rLines[idx].text;
       foldedLines.push(...rLines[idx].charLines);
     }
-    const aiLine = matchLine(AI_FOOTER_RE, folded, foldedLines, block.line);
-    if (aiLine !== null) push(aiLine, 'ai-attribution', 'AI attribution, footer, or model name is not allowed');
+    for (const l of matchLines(AI_FOOTER_RE, folded, foldedLines, block.line)) {
+      push(l, 'ai-attribution', 'AI attribution, footer, or model name is not allowed');
+    }
   }
 }
 
@@ -442,7 +480,8 @@ export function lintDraft(raw, { kind = 'chat', format = 'auto' } = {}) {
       if (rl.linkCount > 0 && rl.nonLinkChars === 0) {
         linkOnlyLines += 1;
         if (firstLinkOnlyLine === null) firstLinkOnlyLine = rl.firstLinkLine ?? rl.line;
-      } else if (rl.linkCount >= 2 && rl.nonLinkChars <= 12) {
+      }
+      if (rl.linkCount >= 2 && rl.nonLinkChars <= 12) {
         push(rl.firstLinkLine ?? rl.line, 'link-dump', 'link dump detected; inline short links inside concise prose');
       }
     }
