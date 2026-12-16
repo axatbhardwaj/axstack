@@ -115,9 +115,24 @@ test('reviewer excludes every author lab, never picks Sol, and holds without a l
   expect(JSON.stringify(blocked)).not.toContain('gpt-6.2-sol');
 });
 
-for (const tokens of [undefined, 80000, 80001]) test(`scout stays on Sol medium with ${tokens} tokens`, () => {
+for (const tokens of [undefined, 80000, 80001]) test(`scout stays on Astra medium with ${tokens} tokens`, () => {
   const r = run('axstack-scout', pools(), { tokens });
-  expect([model(r), effort(r)]).toEqual(['gpt-6.2-sol', 'medium']);
+  expect([model(r), effort(r)]).toEqual(['gpt-6.3-astra', 'medium']);
+});
+
+// Drop one effort from one catalog model, so that a missing effort must hold.
+const withoutEffort = (slug, value) => catalogs().map((c) => ({ ...c, models: c.models.map((m) => (m.slug !== slug ? m
+  : { ...m, capabilities: { optionDescriptors: m.capabilities.optionDescriptors.map((o) => ({
+    ...o, options: o.options.filter((v) => v.id !== value) })) } })) }));
+
+test('scout holds instead of substituting when Astra or medium is missing', () => {
+  const gone = run('axstack-scout', pools(), { catalogs: catalogs(['gpt-6.3-astra']) });
+  expect(gone.action).toBe('held');
+  expect(gone.excluded[0]).toMatchObject({ model: 'gpt-6.3-astra', reason: 'catalog lacks gpt-6.3-astra' });
+  const noMedium = run('axstack-scout', pools(), { catalogs: withoutEffort('gpt-6.3-astra', 'medium') });
+  expect(noMedium.action).toBe('held');
+  expect(noMedium.excluded[0].reason).toBe('catalog lacks reasoningEffort=medium');
+  expect(JSON.stringify([gone, noMedium])).not.toContain('gpt-6.2-sol');
 });
 
 test('scout holds when Codex is exhausted even if Claude is healthy', () => {
@@ -146,15 +161,26 @@ test('every pick carries a T3 launch modelSelection beside the delegate target',
     .toMatchObject({ provider: 'antigravity', instanceId: 'mine', model: 'gemini-4-neon' });
 });
 
-test('verifier pins Sol high (Astra for video) and holds instead of substituting', () => {
-  expect([model(run('axstack-verifier')), effort(run('axstack-verifier'))]).toEqual(['gpt-6.2-sol', 'high']);
-  expect(model(run('axstack-verifier', pools(), { mode: 'video' }))).toBe('gpt-6.3-astra');
+test('verifier pins Astra medium for browser and device, Astra high for video, and holds', () => {
+  for (const mode of [undefined, 'browser', 'device']) {
+    const r = run('axstack-verifier', pools(), { mode });
+    expect([model(r), effort(r)]).toEqual(['gpt-6.3-astra', 'medium']);
+  }
+  const video = run('axstack-verifier', pools(), { mode: 'video' });
+  expect([model(video), effort(video)]).toEqual(['gpt-6.3-astra', 'high']);
   for (const state of ['exhausted', 'throttled']) {
     expect(run('axstack-verifier', pools({ openai: pool('openai', state) })).action).toBe('held');
   }
-  const missing = run('axstack-verifier', pools(), { catalogs: catalogs(['gpt-6.2-sol']) });
+  const missing = run('axstack-verifier', pools(), { catalogs: catalogs(['gpt-6.3-astra']) });
   expect(missing.action).toBe('held');
   expect(missing.excluded[0].reason).toMatch(/catalog/);
+  const noMedium = run('axstack-verifier', pools(), { mode: 'device', catalogs: withoutEffort('gpt-6.3-astra', 'medium') });
+  expect(noMedium.action).toBe('held');
+  expect(noMedium.excluded[0].reason).toBe('catalog lacks reasoningEffort=medium');
+  const noHigh = run('axstack-verifier', pools(), { mode: 'video', catalogs: withoutEffort('gpt-6.3-astra', 'high') });
+  expect(noHigh.action).toBe('held');
+  expect(noHigh.excluded[0].reason).toBe('catalog lacks reasoningEffort=high');
+  expect(JSON.stringify([missing, noMedium, noHigh])).not.toContain('gpt-6.2-sol');
 });
 
 test('sweeper prefers Neon medium, then Opus medium', () => {
