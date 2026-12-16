@@ -5,18 +5,20 @@ import * as fs from 'node:fs';
 import { reviewBudget, reviewOverrun } from './review-budget.js';
 import { defaultCachePath } from './quota-cache.js';
 import { DRIVERS, LABS } from './quota-pace.js';
-import { pick, ROLES } from './quota-pick.js';
+import { pick, preferredLab, ROLES } from './quota-pick.js';
 import { gather, loadCatalogs, loadSettings } from './quota-sources.js';
 
 export const help = `Usage:
   axstack dispatch --role <id> [--author-lab LAB]... [--lab LAB] [--exclude LAB]...
-                   [--tokens N] [--mode browser|device|video] [--round N] [--security] [--after-council]
+                   [--purpose P] [--tokens N] [--mode browser|device|video] [--round N] [--security] [--after-council]
                    [--capabilities FILE] [--settings FILE] [--usage-file FILE]
                    [--catalog-dir DIR] [--cache-file FILE] [--now ISO] [--json]
   axstack dispatch --council [--judge] [--capabilities FILE] [...] [--json]
 Flags: --role (${ROLES.join('|')}), --council, --judge, --author-lab, --lab, --exclude,
-  --tokens, --mode (browser|device|video), --round, --security, --capabilities,
+  --purpose, --tokens, --mode (browser|device|video), --round, --security, --capabilities,
   --settings, --usage-file, --catalog-dir, --cache-file, --now, --json, --help.
+Purpose: performance|investigation|peer. Driver and author take the first two, reviewer takes
+  peer; each prefers Neon inside the 3-point band. Purpose planning uses --council.
 Reviewer: --round counts all attempts. Cap 2, or 3 for --security (including sensitive paths).
   --after-council requires --round and owner verification of all three seats and history.
   One extra window only (absolute 4 or 5). Recovery never grants approval.
@@ -25,7 +27,7 @@ Read-only: reads settings, quota cache (90s fresh / 6h stale fallback and holds)
   and run agy usage --json in the T3 usage home (10s timeout). No cache writes.
 Exit codes: 0 ok, 1 error, 2 hold/blocked.`;
 
-const VALUE = ['--role', '--lab', '--tokens', '--mode', '--round', '--capabilities',
+const VALUE = ['--role', '--lab', '--purpose', '--tokens', '--mode', '--round', '--capabilities',
   '--settings', '--usage-file', '--catalog-dir', '--cache-file', '--now'];
 const MULTI = ['--author-lab', '--exclude'];
 const BOOL = ['--council', '--judge', '--security', '--after-council', '--json'];
@@ -58,6 +60,7 @@ export function parseArgs(argv) {
   if (!role) throw Error('dispatch requires --role or --council');
   if (!ROLES.includes(role)) throw Error(`unknown role ${role}`);
   if (f['--judge'] && role !== 'axstack-council') throw Error('--judge requires --council');
+  preferredLab(role, f['--purpose']);
   if (f['--now'] && !Object.hasOwn(f, '--usage-file')) throw Error('--now requires --usage-file');
   if (f['--tokens'] !== undefined && !/^\d+$/.test(f['--tokens'])) throw Error('--tokens must be a non-negative integer');
   if (f['--round'] !== undefined && !/^[1-9]\d*$/.test(f['--round'])) throw Error('--round must be a positive integer');
@@ -214,7 +217,7 @@ export async function dispatch(f) {
   /** @type {any} */
   const picked = pick({
     role, pools: g.pools, settings: loaded?.settings, catalogs, lab: f['--lab'], authorLabs: f['--author-lab'],
-    exclude: f['--exclude'], mode: f['--mode'], tokens: f['--tokens'] === undefined ? undefined : Number(f['--tokens']),
+    exclude: f['--exclude'], mode: f['--mode'], purpose: f['--purpose'], tokens: f['--tokens'] === undefined ? undefined : Number(f['--tokens']),
   });
   const excluded = annotateCapabilities(picked.excluded, capabilities, loaded?.settings, checkCrossProvider);
   if (picked.action !== 'pick') {
