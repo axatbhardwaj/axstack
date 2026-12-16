@@ -22,7 +22,7 @@ For a mechanical Bun build smoke, copy `kit/`, `scripts/inline-kit.mjs`, and `ex
 
 ## Browser acceptance handoff
 
-For changed rendering or theme behavior, delegate this path to `axstack-verifier` (`gpt-6.2-sol` high) at the exact final head with the built page bytes, SHA-256, and a private evidence folder on its own host-loopback server:
+For changed rendering or theme behavior, delegate this path to `axstack-verifier` (`gpt-6.3-astra` medium) at the exact final head with the built page bytes, SHA-256, and a private evidence folder on its own host-loopback server:
 
 - Test at **728px** and **360px** in both dark and light modes (including OS appearance opposite the simulated T3 frame), on load and after live `--background` / `data-axstack-theme` changes.
 - Require `body[data-theme]` and computed root `color-scheme` to match the resolved theme.
