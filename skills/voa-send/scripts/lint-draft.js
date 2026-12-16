@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { readFileSync, statSync } from 'node:fs';
 import { parseDraft } from './parse-draft.js';
+import { checkBlockQuestions } from './question-owner.js';
 
 export const KINDS = Object.freeze(['chat', 'dm', 'tech', 'standup']);
 export const FORMATS = Object.freeze(['auto', 'html', 'text']);
@@ -40,7 +41,7 @@ Passing lint grants no authority to send; Axat's explicit per-message approval i
 // Constructed dynamically so repository retired-model smoke checks do not flag linter patterns.
 const GEM_TOKEN = ['gem', 'ini'].join('');
 const AI_MODEL_RE = new RegExp(
-  `\\b(?:claude(?:[-\\s][\\w.-]+)?|opus|sonnet|haiku|anthropic|openai|chatgpt|codex|copilot|astra|fable|gpt[-\\s]?\\d[\\w.-]*|o[134]-(?:mini|pro|preview|high)|deepseek(?:-[\\w.-]+)?|llama[-\\s]?\\d[\\w.-]*|mistral(?:-[\\w.-]+)?|qwen(?:[-\\s]?\\d[\\w.-]*)?|perplexity|grok(?:[-\\s]?\\d[\\w.-]*)?|${GEM_TOKEN}(?:[-\\s][\\w.-]+)?|ai\\s+assistant|large\\s+language\\s+model|llm|(?:neon|sol)\\s+(?:high|medium|low|model))\\b`,
+  `\\b(?:claude(?:\\s+\\d[\\w.-]*|-[\\w.-]+)?|opus|sonnet|haiku|anthropic|openai|chatgpt|codex|copilot|astra|fable|gpt[-\\s]?\\d[\\w.-]*|o[134]-(?:mini|pro|preview|high)|deepseek(?:-[\\w.-]+)?|llama[-\\s]?\\d[\\w.-]*|mistral(?:-[\\w.-]+)?|qwen(?:[-\\s]?\\d[\\w.-]*)?|perplexity|grok(?:[-\\s]?\\d[\\w.-]*)?|${GEM_TOKEN}(?:\\s+\\d[\\w.-]*|-[\\w.-]+)?|ai\\s+assistant|large\\s+language\\s+model|llm|(?:neon|sol)\\s+(?:high|medium|low|model))\\b`,
   'i',
 );
 const AI_FOOTER_RE = new RegExp(
@@ -54,32 +55,6 @@ const AI_FOOTER_RE = new RegExp(
 );
 const JARGON_RE = /\b(?:voa|axstack(?:-[\w-]+)?|sub-?agents?|stream\s+driver|t3\s+code|t3-thread:\/\/|t3_thread_\w+|delegate_task|preview_open|axat-vps|iobook|iobox|iosatellite|wave\s*\d+|s\d+-s\d+)\b/i;
 
-const NAME_WORD_SRC = '(?:[\\p{Lu}\\p{Lt}][\\p{L}\\p{M}\'’-]{1,24}|[\\p{Lo}]{2,12})';
-const SUFFIX_SRC = '(?:\\s+(?:Jr\\.?|Sr\\.?|II|III|IV))?';
-const PERSON_NAME_SRC = `${NAME_WORD_SRC}(?:\\s+${NAME_WORD_SRC}){0,2}${SUFFIX_SRC}`;
-const PERSON_NAME_RE = new RegExp(`^${PERSON_NAME_SRC}$`, 'u');
-const HANDLE_TOKEN_RE = /^[\p{L}\p{M}][\p{L}\p{M}0-9._'’-]{1,30}$/u;
-const DOMAIN_TLD_RE = /\.(?:com|org|net|io|dev|co|ai|app|gov|edu|xyz|invalid)$/i;
-const SUFFIX_ONLY_RE = /^(?:jr|sr|ii|iii|iv)\.?$/i;
-
-const MENTION_TOKEN_SRC = '\\uE000M(\\d+)\\uE001';
-const AT_HANDLE_SRC = '@[\\p{L}\\p{M}][\\p{L}\\p{M}0-9._\'’-]{1,30}';
-const OWNER_ATOM_SRC = `(?:\\uE000M\\d+\\uE001|${AT_HANDLE_SRC}|${PERSON_NAME_SRC})`;
-
-const LABEL_PREFIX_RE = /^(?:(?:question\s+)?(?:for|to))\s+/i;
-const GREET_PREFIX_RE = /^(?:hi|hey|hello)\s+/i;
-const LEAD_COLON_RE = new RegExp(`^(${OWNER_ATOM_SRC})\\s*:`, 'u');
-const LEAD_BRACKET_RE = new RegExp(`^\\[(${OWNER_ATOM_SRC})\\]`, 'u');
-const LEAD_VOCATIVE_RE = new RegExp(`^(${OWNER_ATOM_SRC})\\s*,`, 'u');
-const LEAD_DIRECT_MENTION_RE = new RegExp(
-  `^(\\uE000M\\d+\\uE001|${AT_HANDLE_SRC})\\s+(?:can|could|will|would|should|do|did|have|are|please)\\b`,
-  'iu',
-);
-const TRAIL_VOCATIVE_RE = new RegExp(`,\\s*(${OWNER_ATOM_SRC})\\s*\\?\\s*$`, 'u');
-const PAREN_OWNER_RE = new RegExp(`\\((${OWNER_ATOM_SRC})\\)\\s*\\??\\s*$`, 'u');
-const TRAILING_PAREN_RE = /^\s*\([^)\n]{1,64}\)/;
-const MENTION_TOKEN_RE = new RegExp(`^${MENTION_TOKEN_SRC}$`);
-
 const SIGNOFF_RE = /^(?:best(?:\s+regards)?|kind\s+regards|warm\s+regards|regards|cheers|sincerely|thanks|thank\s+you|yours\s+(?:truly|sincerely)|sent\s+from\b.*)(?:[,!.]|\s*,\s*[\p{L}\p{M}'’.-]+(?:\s+[\p{L}\p{M}'’.-]+){0,2}[.!]?)?\s*$/iu;
 const SIGNATURE_RE = /^(?:--|—|–|-)\s*[\p{Lu}\p{Lt}\p{Lo}][\p{L}\p{M}'’.-]*(?:\s+[\p{Lu}\p{Lt}\p{Lo}][\p{L}\p{M}'’.-]*){0,2}\s*$/u;
 const BARE_URL_RE = /\b(?:https?:\/\/\S+|www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+[^\s]*)/i;
@@ -89,188 +64,12 @@ const MD_LINK_RE = /\[[^\]\n]+\]\([^)\n]+\)/;
 const MD_QUOTE_RE = /^\s*>\s+\S/;
 const MD_HR_RE = /^\s*[-*_]{3,}\s*$/;
 const MD_LIST_RE = /^\s*[-*]\s+\S/;
-const ABBREV_END_RE = /\b(?:e\.g|i\.e|etc|vs|mr|mrs|ms|dr|jr|sr|st|approx|fig|no|a\.m|p\.m)\.$/i;
-const CLOSING_PUNCT_RE = /^["'”’»)\]]/;
-
-const NON_OWNERS = new Set([
-  'hi', 'hey', 'hello', 'morning', 'folks', 'team', 'all', 'everyone', 'channel', 'here',
-  'anyone', 'someone', 'everybody', 'anybody', 'nobody', 'guys', 'yes', 'no', 'ok', 'okay', 'sure',
-  'thanks', 'please', 'also', 'otherwise', 'however', 'meanwhile', 'note', 'fyi', 'btw',
-  'actually', 'quick', 'wait', 'sorry', 'just', 'so', 'well', 'and', 'but', 'or', 'if',
-  'when', 'while', 'after', 'before', 'since', 'for', 'with', 'from', 'about', 'update',
-  'status', 'summary', 'context', 'question', 'q', 'ask', 'done', 'next', 'blockers',
-  'blocker', 'validation', 'scope', 'safety', 'limits', 'auth', 'ci', 'cd', 'qa', 'api',
-  'sdk', 'ui', 'ux', 'ios', 'android', 'web', 'mobile', 'backend', 'frontend', 'infra',
-  'ops', 'devops', 'security', 'wallet', 'passkeys', 'payments', 'bridge', 'earn', 'swap',
-  'trade', 'send', 'funding', 'recovery', 'onboarding', 'staging', 'prod', 'production',
-  'dev', 'release', 'build', 'deploy', 'tests', 'testing', 'docs', 'perf', 'db', 'database',
-  'sync', 'search', 'alerts', 'billing', 'support', 'product', 'design', 'engineering',
-  'eng', 'can', 'could', 'should', 'would', 'will', 'do', 'does', 'did', 'is', 'are',
-  'was', 'were', 'have', 'has', 'what', 'where', 'why', 'how', 'who',
-  'today', 'tomorrow', 'yesterday', 'tonight', 'now', 'later', 'soon', 'asap', 'eod',
-  'eow', 'eta', 'tbd', 'wip', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday',
-  'saturday', 'sunday', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun', 'jan', 'feb',
-  'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec', 'january', 'february',
-  'march', 'april', 'june', 'july', 'august', 'september', 'october', 'november',
-  'december', 'utc', 'ist', 'pst', 'est', 'gmt', 'cet', 'pt', 'et',
-]);
-
-const GROUP_WORDS = new Set([
-  'team', 'group', 'squad', 'channel', 'everyone', 'all', 'here', 'folks', 'devs',
-  'anyone', 'someone', 'everybody', 'anybody', 'nobody', 'today', 'tomorrow', 'yesterday',
-  'asap', 'eod', 'status', 'update', 'done', 'next', 'blockers', 'blocker', 'question',
-  'help', 'reviewers', 'maintainers', 'owners', 'leads', 'admins', 'oncall', 'triage', 'bot',
-  'bots', 'desk', 'committee', 'department', 'dept', 'org', 'division', 'guild', 'crew',
-  'staff', 'people', 'users', 'members', 'engineers', 'designers', 'managers', 'support',
-  'ops', 'qa', 'infra', 'security', 'engineering', 'product', 'design', 'backend',
-  'frontend', 'mobile', 'devops',
-]);
-
-function isNamedPerson(candidate) {
-  const clean = candidate.trim();
-  if (!PERSON_NAME_RE.test(clean)) return false;
-  const baseWords = clean.split(/\s+/).filter((part) => !SUFFIX_ONLY_RE.test(part));
-  if (baseWords.length === 0) return false;
-  return baseWords.every((part) => {
-    const sub = part.toLowerCase().split('-').filter(Boolean);
-    return sub.length > 0 && sub.every((w) => !NON_OWNERS.has(w) && !GROUP_WORDS.has(w));
-  });
-}
-
-function isNamedHandle(candidate, { explicitAt = false } = {}) {
-  const clean = candidate.trim().replace(/^@/, '');
-  if (!clean || clean.includes('@') || DOMAIN_TLD_RE.test(clean)) return false;
-  const baseParts = clean.split(/\s+/).filter((part) => !SUFFIX_ONLY_RE.test(part));
-  if (baseParts.length === 0 || baseParts.length > 3) return false;
-  if (!baseParts.every((part) => HANDLE_TOKEN_RE.test(part))) return false;
-  const subtokens = baseParts.flatMap((part) => part.toLowerCase().split(/[._-]+/).filter(Boolean));
-  if (subtokens.length === 0 || subtokens.some((tok) => GROUP_WORDS.has(tok))) return false;
-  return explicitAt ? true : !subtokens.every((tok) => NON_OWNERS.has(tok));
-}
 
 function isValidAreaLabel(label) {
   if (!label || label.length > 40 || /[?!]/.test(label)) return false;
   const words = label.split(/\s+/).filter(Boolean);
   if (words.length === 0 || words.length > 4) return false;
   return (label.match(/[\p{L}\p{N}]/gu) ?? []).length >= 2;
-}
-
-function validateOwnerSlot(token, mentionById) {
-  const m = token.match(MENTION_TOKEN_RE);
-  if (m) return isNamedHandle(mentionById.get(Number(m[1])) ?? '', { explicitAt: true });
-  if (token.startsWith('@')) return isNamedHandle(token);
-  return isNamedPerson(token);
-}
-
-function replaceMentionsWithTokens(text, mentions) {
-  if (!mentions.length) return { tokenized: text, mentionById: new Map() };
-  const sorted = [...mentions].sort((a, b) => a.start - b.start);
-  const mentionById = new Map();
-  let out = '';
-  let pos = 0;
-  for (const m of sorted) {
-    if (m.start < pos || m.start > text.length) continue;
-    const end = Math.min(m.end, text.length);
-    out += text.slice(pos, m.start);
-    out += `\uE000M${m.id}\uE001`;
-    mentionById.set(m.id, m.text);
-    pos = end;
-  }
-  out += text.slice(pos);
-  return { tokenized: out, mentionById };
-}
-
-function questionHasOwner(spanText, spanMentions) {
-  const { tokenized, mentionById } = replaceMentionsWithTokens(spanText, spanMentions);
-  const trimmed = tokenized.trim();
-  const afterLabelPrefix = trimmed.replace(LABEL_PREFIX_RE, '');
-  const afterGreetPrefix = trimmed.replace(GREET_PREFIX_RE, '');
-
-  const leadColon = afterLabelPrefix.match(LEAD_COLON_RE);
-  if (leadColon && validateOwnerSlot(leadColon[1], mentionById)) return true;
-
-  const leadBracket = trimmed.match(LEAD_BRACKET_RE);
-  if (leadBracket && validateOwnerSlot(leadBracket[1], mentionById)) return true;
-
-  const leadVocative = afterGreetPrefix.match(LEAD_VOCATIVE_RE);
-  if (leadVocative && validateOwnerSlot(leadVocative[1], mentionById)) return true;
-
-  const leadDirect = afterGreetPrefix.match(LEAD_DIRECT_MENTION_RE);
-  if (leadDirect && validateOwnerSlot(leadDirect[1], mentionById)) return true;
-
-  const trailVocative = trimmed.match(TRAIL_VOCATIVE_RE);
-  if (trailVocative && validateOwnerSlot(trailVocative[1], mentionById)) return true;
-
-  const parenOwner = trimmed.match(PAREN_OWNER_RE);
-  if (parenOwner && validateOwnerSlot(parenOwner[1], mentionById)) return true;
-
-  return false;
-}
-
-function checkSentenceSpanQuestions(text, charLines, mentions, fallbackLine, push) {
-  if (!text.includes('?')) return;
-  let spanStart = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    const isEnd = i === text.length - 1;
-    let endIdx = i + 1;
-    let isSentenceEnd = false;
-    if (ch === '.' || ch === '!' || ch === '?') {
-      const isAbbrev = ch === '.' && ABBREV_END_RE.test(text.slice(spanStart, i + 1));
-      if (!isAbbrev) {
-        while (endIdx < text.length && CLOSING_PUNCT_RE.test(text[endIdx])) endIdx += 1;
-        isSentenceEnd = endIdx === text.length || /\s/.test(text[endIdx]);
-      }
-    }
-    if (!isSentenceEnd && !isEnd) continue;
-    const rawSpan = text.slice(spanStart, endIdx);
-    const qIdx = rawSpan.indexOf('?');
-    let fullEnd = endIdx;
-    if (qIdx !== -1) {
-      const qLine = charLines[spanStart + qIdx] ?? fallbackLine;
-      const trailingParen = text.slice(endIdx).match(TRAILING_PAREN_RE);
-      if (trailingParen) fullEnd = endIdx + trailingParen[0].length;
-      const checkText = text.slice(spanStart, fullEnd);
-      const spanMentions = mentions
-        .filter((m) => m.start >= spanStart && m.end <= fullEnd)
-        .map((m) => ({ id: m.id, start: m.start - spanStart, end: m.end - spanStart, text: m.text }));
-      if (!questionHasOwner(checkText, spanMentions)) {
-        push(qLine, 'unowned-question', 'question must label a named owner');
-      }
-    }
-    spanStart = fullEnd;
-    i = fullEnd - 1;
-  }
-}
-
-function checkBlockQuestions(block, format, { stripLeadingBold = false }, push) {
-  if (format === 'text') {
-    let text = '';
-    const charLines = [];
-    for (let idx = 0; idx < block.renderedLines.length; idx += 1) {
-      const rl = block.renderedLines[idx];
-      if (idx > 0) { text += '\n'; charLines.push(rl.line); }
-      text += rl.text;
-      charLines.push(...rl.charLines);
-    }
-    checkSentenceSpanQuestions(text, charLines, [], block.line, push);
-    return;
-  }
-
-  for (let idx = 0; idx < block.renderedLines.length; idx += 1) {
-    const rl = block.renderedLines[idx];
-    let offset = 0;
-    if (idx === 0 && stripLeadingBold && block.leadingBold && !block.leadingBold.text.includes('?')) {
-      const len = block.leadingBold.renderedLen ?? 0;
-      if (len > 0 && len < rl.text.length) offset = len;
-    }
-    const text = rl.text.slice(offset);
-    const charLines = rl.charLines.slice(offset);
-    const mentions = rl.mentions
-      .filter((m) => m.start >= offset)
-      .map((m) => ({ id: m.id, start: m.start - offset, end: m.end - offset, text: m.text }));
-    checkSentenceSpanQuestions(text, charLines, mentions, rl.line, push);
-  }
 }
 
 function matchLines(re, text, charLines, fallback) {
@@ -489,6 +288,33 @@ export function lintDraft(raw, { kind = 'chat', format = 'auto' } = {}) {
 
   if (linkOnlyLines >= 2) {
     push(firstLinkOnlyLine ?? 1, 'link-dump', 'multiple link-only lines detected; avoid link dumps');
+  }
+  let runStart = 0;
+  while (runStart < nonEmptyBlocks.length) {
+    if (nonEmptyBlocks[runStart].tag !== 'p' || /[.!?]\s*$/.test(nonEmptyBlocks[runStart].trimmed)) {
+      runStart += 1;
+      continue;
+    }
+    let runEnd = runStart;
+    while (runEnd + 1 < nonEmptyBlocks.length && nonEmptyBlocks[runEnd + 1].tag === 'p') {
+      runEnd += 1;
+      if (/[.!?]\s*$/.test(nonEmptyBlocks[runEnd].trimmed)) break;
+    }
+    if (runEnd > runStart) {
+      let joined = '';
+      const joinedLines = [];
+      for (let i = runStart; i <= runEnd; i += 1) {
+        const blk = nonEmptyBlocks[i];
+        const lineObj = i === runStart ? blk.renderedLines[blk.renderedLines.length - 1] : blk.renderedLines[0];
+        if (i > runStart) { joined += ' '; joinedLines.push(lineObj.line); }
+        joined += lineObj.text;
+        joinedLines.push(...lineObj.charLines);
+      }
+      for (const l of matchLines(AI_FOOTER_RE, joined, joinedLines, nonEmptyBlocks[runStart].line)) {
+        push(l, 'ai-attribution', 'AI attribution, footer, or model name is not allowed');
+      }
+    }
+    runStart = runEnd + 1;
   }
   if (parsed.links.length > LIMITS.maxTotalLinks[kind]) {
     push(parsed.links[LIMITS.maxTotalLinks[kind]].line, 'excessive-links', `too many links (${parsed.links.length} > max ${LIMITS.maxTotalLinks[kind]} for ${kind})`);
