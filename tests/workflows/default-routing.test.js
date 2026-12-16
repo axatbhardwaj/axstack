@@ -51,10 +51,13 @@ test('Google and OpenAI both blocked overflow to Opus high', () => {
   expect(r.selection).toEqual({ instanceId: 'claudeAgent', model: 'claude-opus-5-5', options: [{ id: 'effort', value: 'high' }] });
 });
 
-test('missing catalog models hold with named exclusions instead of guessing', () => {
-  const r = decideDefault(settings(), pools(liveIo(), 0.8), catalogs(['gemini-4-neon', 'gpt-6.3-astra']));
+test('missing catalog models are named; Opus serves alone and a full gap holds instead of guessing', () => {
+  const opus = decideDefault(settings(), pools(liveIo(), 0.8), catalogs(['gemini-4-neon', 'gpt-6.3-astra']));
+  expect(opus).toMatchObject({ action: 'update', lab: 'claude', selection: { model: 'claude-opus-5-5' } });
+  expect(opus.excluded.map((e) => e.model)).toEqual(['gemini-4-neon', 'gpt-6.3-astra']);
+  const r = decideDefault(settings(), pools(liveIo(), 0.8), catalogs(['gemini-4-neon', 'gpt-6.3-astra', 'claude-opus-5-5']));
   expect(r.action).toBe('held');
-  expect(r.excluded.map((e) => e.model)).toEqual(expect.arrayContaining(['gemini-4-neon', 'gpt-6.3-astra']));
+  expect(r.excluded.map((e) => e.model)).toEqual(['gemini-4-neon', 'gpt-6.3-astra', 'claude-opus-5-5']);
   const none = decideDefault(settings(), pools(liveIo(), 0.8), []);
   expect(none.action).toBe('held');
 });
