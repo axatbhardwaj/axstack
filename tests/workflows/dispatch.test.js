@@ -182,6 +182,18 @@ describe('dispatch.js CLI', () => {
     }
   });
 
+  test('human peer review needs no invented lab and still enforces exclusions and round limits', () => {
+    const fx = makeFixture({ usage: [hub([account('c', 'claudeAgent', [weekly(30)]), account('x', 'codex', [weekly(30)])]),
+      agy({ neonWeekly: 0.7 })] });
+    const review = (...args) => runDispatch(['--role', 'axstack-reviewer', ...args, ...fx.baseArgs]);
+    const peer = (...args) => review('--purpose', 'peer', ...args);
+    expect(review().json.reason).toBe('missing --author-lab');
+    expect(peer().json.lab).toBe('google');
+    expect(peer('--exclude', 'google', '--author-lab', 'claude').json.lab).toBe('openai');
+    expect(peer('--author-lab', 'google', '--author-lab', 'claude', '--exclude', 'openai').exitCode).toBe(2);
+    expect(peer('--round', '3').exitCode).toBe(2);
+  });
+
   test('axstack-driver defaults to delegate_task child with valid delegateArgs', () => {
     const fx = makeFixture();
     const r = runDispatch(['--role', 'axstack-driver', '--lab', 'claude', ...fx.baseArgs]);
