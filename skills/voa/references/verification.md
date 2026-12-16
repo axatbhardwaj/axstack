@@ -1,34 +1,26 @@
 # Local verification and live boundary
 
-Run the checks from the Axstack source checkout with an isolated fixture
-home and an owned 0700 `TMPDIR` outside that home. Use only disposable test
-data, because these checks exercise installation and cleanup boundaries.
+Run checks from the Axstack checkout with an isolated fixture home and an owned
+0700 `TMPDIR` outside `$HOME`, using disposable data only.
 
 ```bash
 bun run test tests/workflows/voa-install.test.js \
   tests/workflows/voa-recovery.test.js tests/workflows/voa-cleanup.test.js \
   tests/workflows/voa-boundaries.test.js tests/workflows/voa-coverage.test.js \
-  tests/workflows/voa-cli.test.js
+  tests/workflows/voa-cli.test.js tests/workflows/voa-send.test.js
 bun run test tests/installer/package.test.js tests/workflows/voa-wait-readback.test.js
 bun pm pack --dry-run
 ```
 
-The fixed cases exercise pre/post snooze, specific missing diagnosis, open and
-cleared dependencies, head/restart/native-event dedupe, completion, human/auth
-and question holds, active/unknown Workers, untrusted/incomplete records,
-partial five-host inventory and budgets, exact owned cleanup and shared
-services, status isolation, wake precedence and directed C4/C5 proof.
-CLI checks use saved synthetic JSON, no provider CLI on PATH, and an empty
-fixture HOME with Bun's transpiler cache disabled. They compare input bytes
-and output determinism. Readback tests use a fake runner. Package tests extract
-the actual artifact and byte-check all installed assets through uninstall.
-Skill Creator's `quick_validate.py skills/voa` validates authoring metadata;
-Python is a development validator, not a shipped VOA runtime.
+Fixtures cover snooze, diagnosis, dependencies, dedupe, completion, holds,
+Workers, bad/incomplete records, five-host budgets, owned cleanup/shared
+services, status isolation, wake precedence, C4/C5 proof and `voa-send`
+lint/install. CLI tests use synthetic JSON, no provider CLI on PATH and empty
+fixture HOME; readback uses a fake runner; package tests byte-check through
+uninstall. `quick_validate.py` checks authoring metadata only (not shipped).
 
-Fixture success cannot prove native authentication, inventory/API pagination,
-cross-host write links, events/idempotency, Stop/restart/provider-failure queues,
-schedule binding, real SSH readback, actual deletion or live delivery. The
-Coordinator owns the separately authorized bounded R7d canary after source review.
-Record exact versions, host/thread, scope, budgets, expiry, delivery IDs and
-cleanup readbacks. Preserve unknowns and perform no live canary from author
-fixtures. Installation alone neither activates recovery nor changes schedules.
+Fixtures cannot prove native auth, pagination, cross-host links,
+events/idempotency, Stop/restart/provider-failure queues, schedule binding,
+SSH readback, deletion, live delivery or Teams browser delivery. Coordinator
+owns any authorized canary after review (versions, host/thread, scope, budgets,
+expiry, delivery IDs, cleanup readbacks). Install activates no recovery/timers.

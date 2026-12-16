@@ -11,6 +11,7 @@
 | Review a candidate, peer PR or improvement opportunity | [Review](../../axstack-review/SKILL.md) |
 | Build, repair, adopt or watch an own PR | [Implement](../../axstack-implement/SKILL.md) |
 | Publish one authorized article | [Publish](../../axstack-publish/SKILL.md) |
+| Outbound messages to people on Axat's behalf (`axstack-message` label; never reports to Axat) | [VOA Send](../../voa-send/SKILL.md) |
 | Retire owned, settled resources | [Cleanup](../../axstack-cleanup/SKILL.md) |
 
 Use the request or chosen issue directly for a bounded change with clear
