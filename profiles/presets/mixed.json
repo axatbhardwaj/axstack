@@ -44,21 +44,21 @@
       "id": "axstack-scout",
       "name": "Axstack scout",
       "provider": "codex",
-      "modelClass": "sol",
-      "model": "gpt-6.2-sol",
+      "modelClass": "astra",
+      "model": "gpt-6.3-astra",
       "modeId": "full-access",
       "thinkingOptionId": "medium",
-      "notes": "Read-only exploration, grep, file maps, logs, and tracker checks. Pinned to GPT-6.2 Sol medium for all context sizes. Hold when unavailable. Zero writes, zero ship verdicts."
+      "notes": "Read-only exploration, grep, file maps, logs, and tracker checks. Pinned to GPT-6.3 Astra medium for all context sizes. Hold when unavailable. Zero writes, zero ship verdicts."
     },
     {
       "id": "axstack-verifier",
       "name": "Axstack verifier",
       "provider": "codex",
-      "modelClass": "sol",
-      "model": "gpt-6.2-sol",
+      "modelClass": "astra",
+      "model": "gpt-6.3-astra",
       "modeId": "full-access",
-      "thinkingOptionId": "high",
-      "notes": "Read-only headed browser (preview_*/Playwright) and Android/iOS (agent-device) verification role. Dispatched via axstack dispatch --role axstack-verifier --mode browser|device|video: pinned GPT-6.2 Sol high for browser/device and GPT-6.3 Astra high for video; holds instead of substituting."
+      "thinkingOptionId": "medium",
+      "notes": "Read-only headed browser (preview_*/Playwright) and Android/iOS (agent-device) verification role. Dispatched via axstack dispatch --role axstack-verifier --mode browser|device|video: pinned GPT-6.3 Astra medium for browser/device and GPT-6.3 Astra high for video; holds instead of substituting."
     },
     {
       "id": "axstack-sweeper",
