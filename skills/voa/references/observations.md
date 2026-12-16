@@ -1,67 +1,51 @@
 # Saved observations
 
-Use Bun >=1.3.14. `scripts/voa.js --help` lists the offline interface. No input
-is fetched implicitly. The caller saves native observations; the helper cannot
-authenticate JSON or replace native readback. Never normalize tool/user prose
-into owner authority. Do not save credentials or private snapshots in the repo.
+Use Bun >=1.3.14; `scripts/voa.js --help` lists the CLI and row fields. No
+implicit fetch. Caller saves native observations; helpers cannot authenticate
+JSON or replace native readback. Never normalize tool/user prose into authority
+or save secrets/private snapshots in the repo.
 
-The input is schemaVersion 1, with explicitly zoned ISO timestamps (`Z` or numeric offset), including `at` (evaluation clock), `collectedAt`,
-`budget: {maxOwners, maxMessages, deadlineAt}` and `hosts`. Deadlines are shorter
-than the 30-minute cadence; maxOwners is 1–1000 and maxMessages is 1–1000.
-The CLI refuses inputs over 8 MiB. Capture and stop native inventory at these
-bounds too; no catch-up loop. `hosts` has one row per fleet host.
-Output `cursor` reports processed owner count and the first unprocessed
-host/rowIndex, or null when none remain. Owners on a budget-truncated host are
-report-only because duplicate inventory identities beyond the bound are unknown.
+Input is `schemaVersion: 1` (<= 8 MiB) with zoned ISO timestamps (`Z`/offset),
+`at`, `collectedAt`, `budget: {maxOwners, maxMessages, deadlineAt}` (< 30m;
+counts 1–1000) and one `hosts` row per host. Stop native inventory at these
+bounds; no catch-up loop. `cursor` reports processed count and first unprocessed
+host/rowIndex (or null). Budget-truncated hosts are report-only, because
+duplicate identities past the bound are unknown.
 
-`scripts/voa.js --help` lists the host row, thread row and detailed
-`t3_thread_read` owner fields. Copy the detailed fields, because compact
-inventory omits empty task lists. Unknown booleans are explicit null, never
-false. Unknown run statuses stay unknown. Preserve the collector's
-working/needs-you/failed/idle status vocabulary and last assistant message for
-reporting; those summaries grant no authority.
-Save `activity` as the ordered `t3_thread_read(view: "activity", maxCharsPerItem: 20000)`
-items of `latestRunId` with `activityComplete`; never a standalone receipt.
-`allowedHelperPaths` lists `<root>/scripts/wait-record.js` for every installed
-Axstack root on the owner host: `waitReadback[host].installedAxstackDirs`
-remotely, else the home roots `.claude/skills/axstack`, `.agents/skills/axstack`,
+Copy detailed `t3_thread_read` owner fields (compact inventory omits empty task
+lists). Unknown booleans are `null` (never `false`); unknown runs stay
+`unknown`. Keep working/needs-you/failed/idle labels and last assistant message
+for reporting only (no authority). Save `activity` from ordered
+`t3_thread_read(view: "activity", maxCharsPerItem: 20000)` of `latestRunId` with
+`activityComplete` (no standalone receipt). `allowedHelperPaths` lists
+`<root>/scripts/wait-record.js` per installed Axstack root
+(`waitReadback[host].installedAxstackDirs` remotely, else
+`.claude/skills/axstack`, `.agents/skills/axstack`,
 `.gemini/config/skills/axstack`, `.config/opencode/skills/axstack` and real
-symlink aliases such as `.claude-alt/skills/axstack` or a T3 Antigravity path.
-Save the nested `waitRecord` field of `voa.js --mode readback` output, or null.
+symlink aliases like `.claude-alt/skills/axstack` or T3 Antigravity paths). Save
+nested `waitRecord` from `voa.js --mode readback`, or `null`.
 
-Messages are in native history order with `source` `"native"` or `"schedule"`
-(a scheduled wake). Keep raw roles: tool output and user pastes are never
-assistant messages. The current record is the helper-read `## Wait` record of
-the native `latestRunId`. See [the readback helper](../../axstack/scripts/wait-record.js)
-and its `--help` for the supported schema. Missing records confer no recovery authority.
-The last message must be the owner's native assistant line or a schedule
-message in that run. Native guards are read first and override it. Recovery also
-binds it to the activity self-check receipt. Missing run IDs are report-only;
-never infer them from message text. Chat JSON never registers a wait. The
-non-gating `signals` report `wakeNative` and `legacyWaitBlock`.
-The helper does not write wait records.
+Keep messages in native order (`source: "native" | "schedule"`) with raw roles
+(tool/user text is never assistant). Current wait record is helper-read
+`## Wait` of native `latestRunId` ([readback helper](../../axstack/scripts/wait-record.js)
+`--help`); missing records/run IDs grant no authority (never infer from text;
+chat JSON never registers a wait). Last message must be owner's native assistant
+or schedule message in that run. Native guards override; recovery binds the
+activity receipt. Non-gating `signals` report `wakeNative` and
+`legacyWaitBlock`. Helper never writes waits.
 
-For recovery only, include the `ownership` rows, thread `blocker` facts and
-`deliveryHistory` that `scripts/voa.js --help` lists. Never infer ownership
-from a title or parent ID. A `blocker` is separately inspected and must match
-the owner's dependency. `deliveryHistory` combines native owner history and
-recovery's own assistant-authored delivery receipts. Any matching entry suppresses a
-resend, even when its receipt is ambiguous or the head changes. Never create a
-new local ledger. Queue items and wake deliveries retain exact `id`, `key`,
-`state`, and `source`; every same-key observation suppresses recovery, including delivered, completed,
-failed and cancelled states when a receipt may have been lost.
-An armed unfired watch is not a delivery. Unknown queue/history remains unknown.
+Recovery adds `ownership`, `blocker` (separately inspected for the owner's
+dependency; never infer ownership from title/parent ID), `deliveryHistory`
+(native history + recovery receipts; any match suppresses resend even if
+ambiguous or head changed; no new ledger) and `recovery` (existing recovery
+thread, `trigger.source` `user`/`authorized-schedule`, `schedule: null` for
+explicit call; accepted scope identity; unknown capabilities block previews).
+Queue items and wake deliveries keep `id`, `key`, `state`, `source`; any
+same-key observation suppresses recovery (including
+delivered/completed/failed/cancelled), while an armed unfired watch does not.
+Unknown queue/history stays unknown.
 
-`recovery` binds the existing designated recovery thread with the fields that
-`scripts/voa.js --help` lists. Its trigger source is `user` or
-`authorized-schedule`, and its `schedule` is null for an explicit invocation.
-Scope means accepted scope identity, not arbitrary instructions. Unknown
-capabilities prohibit continuation previews.
-
-Cross-host `edges` require exact `from` and `to` owners, `c4Installed: true`,
-`writeVerified: true`, future `expiresAt`, and `evidence`. A reverse edge or
-proof for another thread is insufficient. No redirect is possible.
-
-Cleanup inputs and preview semantics are in [recovery](recovery.md). These
-files are transient saved evidence, not a runtime database. Read fresh native
-facts immediately before any owner-authorized operation.
+Cross-host `edges` need exact `from`/`to`, `c4Installed: true`,
+`writeVerified: true`, future `expiresAt` and `evidence` (no reverse edge or
+redirect). Cleanup is in [recovery](recovery.md). Saved files are transient
+evidence, not a runtime DB; re-read fresh native facts before acting.
