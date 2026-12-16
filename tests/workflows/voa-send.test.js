@@ -480,3 +480,132 @@ describe('voa-send draft linter: round 1 review regressions', () => {
     expect(res.errors.some((e) => e.line === 1)).toBe(false);
   });
 });
+
+describe('voa-send draft linter: round 2 normalized rendered-view regressions', () => {
+  test('decodes uppercase/lowercase hex and semicolon-less numeric entities without double-decoding', () => {
+    for (const ending of ['?', '&#x3f;', '&#X3F;', '&#63;', '&#63', '&quest;']) {
+      const res = lintDraft(`<p>Should we merge${ending}</p>`, { kind: 'chat' });
+      expect(res.ok).toBe(false);
+      expect(res.errors).toEqual(
+        expect.arrayContaining([expect.objectContaining({ line: 1, rule: 'unowned-question' })]),
+      );
+    }
+
+    const hexBold = lintDraft('<p>&#X2A;&#X2A;QA&#X2A;&#X2A; ready.</p>', { kind: 'chat' });
+    expect(hexBold.ok).toBe(false);
+    expect(hexBold.errors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ line: 1, rule: 'raw-markdown' })]),
+    );
+
+    const noDoubleDecode = lintDraft('<p>R&amp;D checks &amp;quest; literal and query <a href="https://example.com/a?x=1&amp;y=2">#1</a>.</p>', { kind: 'chat' });
+    expect(noDoubleDecode.ok).toBe(true);
+    expect(noDoubleDecode.errors).toEqual([]);
+
+    const badSurrogate = lintDraft('<p>Bad &#xD800; char.</p>', { kind: 'chat' });
+    expect(badSurrogate.ok).toBe(false);
+    expect(badSurrogate.errors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ line: 1, rule: 'unsupported-entity' })]),
+    );
+  });
+
+  test('normalizes HTML soft wrapping while preserving source lines and source-line Markdown starts', () => {
+    for (const sep of [' ', '\n', '   ', '<span> </span>', '&nbsp;']) {
+      const wrappedAi = lintDraft(`<p>Generated using${sep}AI.</p>`, { kind: 'chat' });
+      expect(wrappedAi.ok).toBe(false);
+      expect(wrappedAi.errors).toEqual(
+        expect.arrayContaining([expect.objectContaining({ line: 1, rule: 'ai-attribution' })]),
+      );
+
+      const forMina = lintDraft(`<p>For${sep}Mina: can you check staging?</p>`, { kind: 'chat' });
+      expect(forMina.ok).toBe(true);
+      expect(forMina.errors).toEqual([]);
+
+      const unownedWrap = lintDraft(`<p>Can we${sep}merge?</p>`, { kind: 'chat' });
+      expect(unownedWrap.ok).toBe(false);
+      expect(unownedWrap.errors).toEqual(
+        expect.arrayContaining([expect.objectContaining({ line: sep === '\n' ? 2 : 1, rule: 'unowned-question' })]),
+      );
+
+      const unicodeSplit = lintDraft(`<p><at>José${sep}García</at>, can you confirm?</p>`, { kind: 'chat' });
+      expect(unicodeSplit.ok).toBe(true);
+      expect(unicodeSplit.errors).toEqual([]);
+    }
+
+    const sourceHeading = lintDraft('<p>Update ready.\n# Raw Heading</p>', { kind: 'chat' });
+    expect(sourceHeading.ok).toBe(false);
+    expect(sourceHeading.errors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ line: 2, rule: 'raw-markdown' })]),
+    );
+  });
+
+  test('enforces positional owner slots, assembled nested mentions, and hard-break boundaries', () => {
+    const incidental = lintDraft('<p>Has anyone heard from <at>Mina</at>?</p>', { kind: 'chat' });
+    expect(incidental.ok).toBe(false);
+    expect(incidental.errors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ line: 1, rule: 'unowned-question' })]),
+    );
+
+    const nestedGroup = lintDraft('<at>Core <span>Team</span></at>, can anyone review?', { kind: 'chat' });
+    expect(nestedGroup.ok).toBe(false);
+    expect(nestedGroup.errors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ line: 1, rule: 'unowned-question' })]),
+    );
+
+    for (const sep of ['<br>', '<br/>', '</p><p>', '</p>\n<p>']) {
+      const line = sep.includes('\n') ? 2 : 1;
+      const crossBreak = lintDraft(`<p>Thanks <at>Mina</at>${sep}Can anyone take this?</p>`, { kind: 'chat' });
+      expect(crossBreak.ok).toBe(false);
+      expect(crossBreak.errors).toEqual(
+        expect.arrayContaining([expect.objectContaining({ line, rule: 'unowned-question' })]),
+      );
+    }
+
+    const capPrefix = lintDraft('For Mina: can you check staging?', { kind: 'dm' });
+    expect(capPrefix.ok).toBe(true);
+    expect(capPrefix.errors).toEqual([]);
+
+    const lowerName = lintDraft('For mina: can you check staging?', { kind: 'dm' });
+    expect(lowerName.ok).toBe(false);
+    expect(lowerName.errors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ line: 1, rule: 'unowned-question' })]),
+    );
+
+    const trailingHandleMention = lintDraft('<p>Can we ship this? (<at>devon.smith</at>)</p>', { kind: 'chat' });
+    expect(trailingHandleMention.ok).toBe(true);
+    expect(trailingHandleMention.errors).toEqual([]);
+
+    const trailingGroupMention = lintDraft('<p>Can we ship this? (<at>QA <span>Team</span></at>)</p>', { kind: 'chat' });
+    expect(trailingGroupMention.ok).toBe(false);
+    expect(trailingGroupMention.errors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ line: 1, rule: 'unowned-question' })]),
+    );
+  });
+
+  test('detects <br> and paragraph link dumps at the first link-only line and catches signatures before empty tails', () => {
+    const a = '<a href="https://example.com/a">PR #1</a>';
+    const b = '<a href="https://example.com/b">PR #2</a>';
+    for (const sep of ['<br>', '<br/>', '</p><p>', '</p>\n<p>']) {
+      const line = sep.includes('\n') ? 2 : 1;
+      const dump = lintDraft(`<p>Shipping today.${sep}${a}${sep}${b}</p>`, { kind: 'chat' });
+      expect(dump.ok).toBe(false);
+      expect(dump.errors).toEqual(
+        expect.arrayContaining([expect.objectContaining({ line, rule: 'link-dump' })]),
+      );
+    }
+
+    const dumpAfterInline = lintDraft(`<p>See ${a} for details.</p>\n<p>${a}</p>\n<p>${b}</p>`, { kind: 'chat' });
+    expect(dumpAfterInline.ok).toBe(false);
+    expect(dumpAfterInline.errors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ line: 2, rule: 'link-dump' })]),
+    );
+    expect(dumpAfterInline.errors.some((e) => e.rule === 'link-dump' && e.line === 1)).toBe(false);
+
+    for (const tail of ['<p></p>', '<p>&nbsp;</p>', '<p><br></p>']) {
+      const trailingEmptySig = lintDraft(`<p>Staging looks good.</p><p>— Axat</p>${tail}`, { kind: 'dm' });
+      expect(trailingEmptySig.ok).toBe(false);
+      expect(trailingEmptySig.errors).toEqual(
+        expect.arrayContaining([expect.objectContaining({ line: 1, rule: 'signoff' })]),
+      );
+    }
+  });
+});
