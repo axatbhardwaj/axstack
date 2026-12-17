@@ -166,15 +166,20 @@ test('every successful pick and dispatch names a sanitized reason', () => {
   expect(reasons.pin.reason).toBe('pin: --lab claude');
   expect(reasons.incumbent.reason).toBe('incumbent: no challenger leads by 10 points');
   for (const [role, extra] of [['axstack-author', { purpose: 'complex' }], ['axstack-verifier', { mode: 'video' }],
-    ['axstack-scout', {}], ['axstack-sweeper', { purpose: 'maintenance', tokens: 10 }]]) {
+    ['axstack-sweeper', { purpose: 'maintenance', tokens: 10 }]]) {
     expect(run(role, pools(), extra).reason, role).toBe('pin: required binding');
   }
   expect(run('axstack-sweeper').reason).toBe('preference: first healthy in the fixed chain');
-  expect(run('axstack-council').reason).toBe('pin: one high seat per lab');
+  // The scout role is the scouting panel, so that it shares the Council panel reason.
+  for (const [role, extra] of [['axstack-council', {}], ['axstack-council', { phase: 'research', budget: true, tokens: 10 }],
+    ['axstack-scout', { tokens: 10 }]]) {
+    expect(run(role, pools(), extra).reason, role).toBe('pin: phase proposals and fresh judges');
+  }
   const accounts = [hub([account('c', 'claudeAgent', [weekly(30)], { email: 'seat@example.test', workspaceId: 'ws-secret' }),
     account('o', 'codex', [weekly(30)], { workspaceId: 'ws-hidden' })]), agy({ neonWeekly: 0.7 })];
   for (const args of [['--role', 'axstack-author'], ['--role', 'axstack-reviewer', '--author-lab', 'openai'],
-    ['--role', 'axstack-owner'], ['--role', 'axstack-author', '--lab', 'claude']]) {
+    ['--role', 'axstack-owner'], ['--role', 'axstack-author', '--lab', 'claude'], ['--council', '--phase', 'alignment'],
+    ['--role', 'axstack-scout', '--tokens', '10']]) {
     for (const r of [dispatch(args, accounts), quota(args, accounts)]) {
       expect(r.code, args.join(' ')).toBe(0);
       expect(r.json.reason, args.join(' ')).toMatch(/^(preference|pacing|pin|incumbent): [a-z0-9 .:-]+$/);
