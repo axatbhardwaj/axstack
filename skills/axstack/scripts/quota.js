@@ -29,7 +29,7 @@ Flags:
   --json              JSON output (status prints a table otherwise)
   --role ID           ${ROLES.join('|')}
   --council           Alias of --role axstack-council: three proposals and three blind high judges, always judged;
-                      holds unless every seat is available
+                      holds unless every seat is available. Single-role filters are invalid on panels.
   --phase P           Council phase (${PHASES.join('|')}), default spec
   --budget            Budget research proposals with --phase research
   --author-lab LAB    Repeatable lab or complete writer model ID; reviewer never shares an author lab; providers,
@@ -86,7 +86,10 @@ export function parseArgs(argv) {
   f['--author-lab'] = f['--author-lab'].map(labOf);
   f['--exclude'] = f['--exclude'].map(labOf);
   if (f['--apply'] && f['--dry-run']) throw Error('conflicting --apply and --dry-run');
-  for (const flag of ['--purpose', '--phase', '--budget']) if (f[flag] && command !== 'pick') throw Error(`${flag} requires pick`);
+  for (const flag of ['--role', '--council', '--purpose', '--phase', '--budget']) if (f[flag] && command !== 'pick') throw Error(`${flag} requires pick`);
+  if (command === 'pick') {
+    for (const flag of ['--apply', '--dry-run', '--until']) if (f[flag]) throw Error(`${flag} does not apply to pick`);
+  }
   if (command === 'rebalance') {
     if (!f['--threads']) throw Error('rebalance needs --threads');
     for (const flag of ['--cooldown-mins', '--threshold']) {
