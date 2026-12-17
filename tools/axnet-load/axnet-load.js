@@ -42,11 +42,13 @@ Nothing is written, launched, scheduled or retained between runs.
 
 Options:
   --json               Print the JSON report instead of the table
+  --fleet and --routing require regular files containing UTF-8 JSON.
   --fleet <path>       Fleet manifest (default ~/.config/haoshoku/fleet.json)
   --routing <path>     Override both defaults, including invalid ones.
                        Default ~/.config/axstack/fleet-routing.json
                        Only if absent, read ~/.config/haoshoku/fleet-routing.json
-                       Implicit paths reject symlinks. Invalid or unreadable
+                       Implicit pools reject symlinks. Every pool entry
+                       must be a valid host name. Invalid or unreadable
                        pools stop before probes. No migration writes.
   --local <host>       Name of this host (default: kernel hostname); a name not in
                        the manifest probes every host over ssh
@@ -142,9 +144,9 @@ function defaultRouting() {
     // Inspect parents too, because a dangling directory link also yields ENOENT.
     try {
       for (const parent of [config, directory]) {
-        if (!lstatSync(parent).isDirectory()) throw new Error('unsafe directory');
+        if (!lstatSync(parent).isDirectory()) throw new Error('unsafe directory, use --routing for intentional links');
       }
-      if (!lstatSync(path).isFile()) throw new Error('unsafe file');
+      if (!lstatSync(path).isFile()) throw new Error('unsafe file, use --routing for intentional links');
       return path;
     } catch (error) {
       if (owner === 'axstack' && error.code === 'ENOENT') continue;
@@ -155,14 +157,16 @@ function defaultRouting() {
 
 function readJson(path, what, implicit = false) {
   let fd;
+  let reason = 'expected a regular file';
   try {
     const flags = constants.O_RDONLY | constants.O_NONBLOCK | (implicit ? constants.O_NOFOLLOW : 0);
     fd = openSync(path, flags);
-    if (!fstatSync(fd).isFile()) throw new Error('expected regular file');
+    if (!fstatSync(fd).isFile()) throw new Error(reason);
     const bytes = readFileSync(fd);
+    reason = 'invalid JSON or UTF-8';
     return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   } catch (error) {
-    throw new Error(`cannot read ${what} ${path}: ${error.code ?? 'expected a regular JSON file'}`);
+    throw new Error(`cannot read ${what} ${path}: ${error.code ?? reason}`);
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
