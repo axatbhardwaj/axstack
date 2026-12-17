@@ -28,15 +28,16 @@ function withHome(run) {
 }
 const model = (r) => r.target?.model;
 
-test('an earlier weekly reset outpaces the author Opus preference; even pacing lets Opus win the band', () =>
+test('an earlier weekly reset outpaces the author Sol preference; even pacing lets Sol win the band', () =>
   withHome(({ pick }) => {
-    expect(model(pick('axstack-author', even()))).toBe('claude-opus-5-5');
+    expect(model(pick('axstack-author', even()))).toBe('gpt-6.2-sol');
     expect(model(pick('axstack-driver', even()))).toBe('gpt-6.3-astra');
-    // Codex resets in 24h instead of 84h: +55.7 beats Opus at +20 outside the band.
-    expect(model(pick('axstack-author', even({ codex: [weekly(30, 24)] })))).toBe('gpt-6.3-astra');
-    // Astra 3 points ahead stays inside the inclusive band; 4 points leaves it.
-    expect(model(pick('axstack-author', even({ codex: [weekly(27)] })))).toBe('claude-opus-5-5');
-    expect(model(pick('axstack-author', even({ codex: [weekly(26)] })))).toBe('gpt-6.3-astra');
+    expect(model(pick('axstack-owner', even()))).toBe('claude-opus-5-5');
+    // Claude resets in 24h instead of 84h: +55.7 beats Sol at +20 outside the band.
+    expect(model(pick('axstack-author', even({ claude: [weekly(30, 24)] })))).toBe('claude-opus-5-5');
+    // Opus 3 points ahead stays inside the inclusive band; 4 points leaves it.
+    expect(model(pick('axstack-author', even({ claude: [weekly(27)] })))).toBe('gpt-6.2-sol');
+    expect(model(pick('axstack-author', even({ claude: [weekly(26)] })))).toBe('claude-opus-5-5');
     // Reset timing outside the band also beats a purpose preference.
     expect(model(pick('axstack-author', even({ codex: [weekly(30, 24)] }), '--purpose', 'investigation'))).toBe('gpt-6.3-astra');
   }));
@@ -48,23 +49,24 @@ test('purposes and pins steer only near-ties on real windows', () => withHome(({
     expect(model(pick(role, even(), '--purpose', 'investigation', '--lab', 'openai'))).toBe('gpt-6.3-astra');
   }
   expect(model(pick('axstack-reviewer', even(), '--author-lab', 'claude'))).toBe('gpt-6.3-astra');
+  expect(model(pick('axstack-reviewer', even(), '--author-lab', 'openai'))).toBe('gemini-4-neon');
   expect(model(pick('axstack-reviewer', even(), '--author-lab', 'claude', '--purpose', 'peer'))).toBe('gemini-4-neon');
   expect(model(pick('axstack-reviewer', even(), '--author-lab', 'openai', '--author-lab', 'google'))).toBe('claude-opus-5-5');
 }));
 
 test('session limits, exhaustion, reserve and holds remove a preferred lab before the band', () =>
   withHome(({ put, pick }) => {
-    for (const [claude, reason] of [[[weekly(30), session(92)], 'pool throttled'], [[weekly(99.5)], 'pool exhausted'],
+    for (const [codex, reason] of [[[weekly(30), session(92)], 'pool throttled'], [[weekly(99.5)], 'pool exhausted'],
       [[weekly(92)], 'pool reserve']]) {
-      const r = pick('axstack-author', even({ claude }));
-      expect(model(r)).toBe('gpt-6.3-astra');
-      expect(r.excluded).toContainEqual({ lab: 'claude', model: 'claude-opus-5-5', reason });
+      const r = pick('axstack-author', even({ codex }));
+      expect(model(r)).toBe('claude-opus-5-5');
+      expect(r.excluded).toContainEqual({ lab: 'openai', model: 'gpt-6.2-sol', reason });
     }
     // A manual hold exhausts the pool even while its windows read +20.
-    const cache = put('quota.json', { version: 1, accounts: {}, holds: { claude: hours(1) } });
+    const cache = put('quota.json', { version: 1, accounts: {}, holds: { openai: hours(1) } });
     const held = pick('axstack-author', even(), '--cache-file', cache);
-    expect(model(held)).toBe('gpt-6.3-astra');
-    expect(held.excluded).toContainEqual({ lab: 'claude', model: 'claude-opus-5-5', reason: 'pool exhausted' });
+    expect(model(held)).toBe('claude-opus-5-5');
+    expect(held.excluded).toContainEqual({ lab: 'openai', model: 'gpt-6.2-sol', reason: 'pool exhausted' });
   }));
 
 test('saved default paces Opus beside the incumbent with the 10-point guard and reset timing', () =>
@@ -79,9 +81,9 @@ test('saved default paces Opus beside the incumbent with the 10-point guard and 
     expect(run(even({ codex: [weekly(21)] }), opus)).toMatchObject({ action: 'unchanged', selection: opus });
     // Opus at +30 clears the lead over Neon at +20; Astra at +27 does not, so its preference cannot switch.
     expect(run(even({ claude: [weekly(20)], codex: [weekly(23)] }))).toMatchObject({ action: 'update', lab: 'claude' });
-    // With Neon throttled Astra wins a near-tie that weights alone would give to Opus.
-    const r = run(even({ claude: [weekly(28)], google: neon(0.7, 84, 0.05) }));
-    expect(r).toMatchObject({ action: 'update', lab: 'openai' });
+    // With Neon throttled Opus 2 points back still wins the band.
+    const r = run(even({ codex: [weekly(28)], google: neon(0.7, 84, 0.05) }));
+    expect(r).toMatchObject({ action: 'update', lab: 'claude' });
   }));
 
 test('rebalance moves an idle owner to Opus only past the 20-point threshold', () => withHome(({ put, quota }) => {
