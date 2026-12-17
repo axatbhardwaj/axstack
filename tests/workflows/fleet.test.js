@@ -56,6 +56,9 @@ for (const [expected, change] of [
   ['authority fail', { rows: [{ ...row, authority: { ...authority, quote: 'read only' } }] }],
   ['authority unknown', { threads: [root] }],
   ['authority unknown', { rows: [{ ...row, authority: null }] }],
+  ['admission unknown', unspawned({ projectPresent: true, author: 0, reviewer: 0 })],
+  ['authority fail', { threads: [root, { ...owner, messages: ['only  read'] }] }],
+  ['settled unknown', { threads: [owner, { ...root, parentId: 'c' }, child] }],
   ['admission unknown', unspawned({ host: 'io' })],
   ...[{ host: null }, { projectPresent: false }, { author: 1 }, { reviewer: 2 }].map(fields =>
     ['admission fail', unspawned({ ...admission, ...fields })]),
@@ -205,4 +208,15 @@ test('facts reads the saved file and reports an active row without PRs', () => f
   const result = run(['facts', '--snapshot', path, '--now', now]);
   expect(result.code).toBe(0);
   for (const name of ['settled', 'head', 'checks', 'watch', 'relay']) expect(result.out).toContain(name + ' n/a');
+}));
+
+test('a prefix of a parent grant still widens it', () => fixture((args, file) => {
+  const parent = expected.replace('- grant: read', '- grant: read docs');
+  expect(run([...args, '--parent-brief', file('parent', parent)]))
+    .toEqual({ code: 2, out: '', err: 'hold: grant "read" widens parent\n' });
+}));
+
+test('a parent without a Grants section is invalid', () => fixture((args, file) => {
+  const parent = expected.replace('## Grants\n- grant: read\n', '');
+  expect(run([...args, '--parent-brief', file('parent', parent)]).code).toBe(1);
 }));
