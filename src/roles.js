@@ -70,6 +70,7 @@ const COUNCIL_FALLBACK = Object.freeze({ claude: BINDINGS.opus.model });
  * A row pins an exact model, a class, or both; a class alone resolves to its one model.
  */
 export function bindingOf(row) {
+  if (typeof row?.thinkingOptionId !== 'string') return null;
   const pinned = row?.model !== undefined && row?.model !== null;
   const hasClass = row?.modelClass !== undefined && row?.modelClass !== null;
   const name = Object.keys(BINDINGS).find((key) => {
@@ -179,7 +180,7 @@ function assertCouncilConfig(role) {
     if (!seat || typeof seat !== 'object' || Array.isArray(seat)) {
       throw new Error(`invalid bundle roles: ${role.id} every council seat must be an object`);
     }
-    if (!Object.hasOwn(COUNCIL_SEAT_BINDINGS, seat.lab) || labs.has(seat.lab)) {
+    if (typeof seat.lab !== 'string' || !Object.hasOwn(COUNCIL_SEAT_BINDINGS, seat.lab) || labs.has(seat.lab)) {
       throw new Error(`invalid bundle roles: ${role.id} council seats must cover claude, google, openai once each`);
     }
     labs.add(seat.lab);
