@@ -1,0 +1,183 @@
+// Axstack 3.0 S1 review repairs: exact lab inputs, reviewer provenance, freshness, inclusive bands,
+// verifier blocks and sanitized pick reasons, through pick() and both CLIs.
+import { expect, test } from 'bun:test';
+import { writeFileSync } from 'node:fs';
+import { join } from '../../src/posixpath.js';
+import { labOf, pick } from '../../skills/axstack/scripts/quota-pick.js';
+import { makeTempDir } from '../temp-dir.js';
+import { account, agy, catalogs, hub, iso, NOW, settings, weekly } from './quota-fixtures.js';
+
+const ROOT = join(import.meta.dir, '../..');
+const pool = (lab, state = 'ok', headroom = 0, remaining = 50, extra = {}) => ({ lab, state, headroom, remaining,
+  fable: lab === 'claude' ? { used: 10, autoOk: true, councilOk: true } : null, ...extra });
+const pools = (over = {}) => ({ claude: pool('claude'), openai: pool('openai'), google: pool('google'), ...over });
+const run = (role, p = pools(), extra = {}) => pick({ role, pools: p, settings: settings(), ...extra });
+
+// One private fixture directory per CLI call, so that no run reads another's usage.
+function cli(script, args, usage) {
+  const dir = makeTempDir(join(Bun.env.TMPDIR ?? '/tmp', 's1-repairs-'));
+  const write = (name, data) => {
+    const path = join(dir, `${name}.json`);
+    writeFileSync(path, JSON.stringify(data));
+    return path;
+  };
+  for (const c of catalogs()) write(c.instanceId, c);
+  // A missing usage file proves that the CLI decided before reading telemetry.
+  const usageFile = usage === null ? join(dir, 'absent.json') : write('usage', usage);
+  const r = Bun.spawnSync([process.execPath, join(ROOT, 'skills/axstack/scripts', script), ...args,
+    '--settings', write('settings', settings()), '--usage-file', usageFile, '--catalog-dir', dir, '--now', iso(NOW), '--json'],
+  { env: { ...Bun.env, HOME: dir, XDG_CACHE_HOME: dir }, stdout: 'pipe', stderr: 'pipe', timeout: 15000 });
+  let json = null;
+  try { json = JSON.parse(r.stdout.toString()); } catch { /* error or help output */ }
+  return { code: r.exitCode, json, stderr: r.stderr.toString() };
+}
+const dispatch = (args, usage) => cli('dispatch.js', args, usage);
+const quota = (args, usage) => cli('quota.js', ['pick', ...args], usage);
+// True weekly half-window fractions: Claude and Codex used percent, Google remaining fraction.
+const usage = (claude, openai, google) => [hub([
+  ...(claude === null ? [] : [account('c', 'claudeAgent', [weekly(claude)])]),
+  ...(openai === null ? [] : [account('o', 'codex', [weekly(openai)])]),
+]), agy({ neonWeekly: google })];
+const even = usage(30, 30, 0.7);
+
+test('lab inputs accept only exact labs or complete recognized model IDs', () => {
+  for (const id of ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.1-luna', 'gpt-6.1-terra']) expect(labOf(id), id).toBe('openai');
+  for (const id of ['claude-opus-5-5', 'claude-fable-5-2', 'claude-haiku-5-5', 'claude-sonnet-5-5']) expect(labOf(id), id).toBe('claude');
+  expect(labOf('gemini-4-neon')).toBe('google');
+  for (const bad of ['gpt-6.2-sol,gemini-4-neon', 'claude-proxy', 'claude-opus', 'claude-opus-5-5-proxy', 'gpt-6',
+    'gpt-6.2', 'gpt-6.2-sol-mini', 'gpt-6.2-sol ', 'gpt-4o', 'claude-x-1', 'gemini-4-neon-preview', 'codex', 'garbage']) {
+    expect(() => labOf(bad), bad).toThrow(/invalid lab/);
+  }
+});
+
+test('both CLIs reject combined, proxy, provider and garbage labs before telemetry', () => {
+  for (const flag of ['--author-lab', '--exclude']) {
+    for (const bad of ['gpt-6.2-sol,gemini-4-neon', 'claude-proxy', 'codex', 'antigravity', 'garbage']) {
+      const base = flag === '--exclude' ? ['--author-lab', 'claude'] : [];
+      for (const r of [dispatch(['--role', 'axstack-reviewer', ...base, flag, bad], null),
+        quota(['--role', 'axstack-reviewer', ...base, flag, bad], null)]) {
+        expect(r.code, `${flag} ${bad}`).toBe(1);
+        expect(r.stderr, `${flag} ${bad}`).toContain(`invalid lab ${bad}`);
+      }
+    }
+  }
+});
+
+test('repeated author and exclude flags exclude every named lab', () => {
+  const writers = ['--role', 'axstack-reviewer', '--author-lab', 'gpt-6.2-sol', '--author-lab', 'gemini-4-neon'];
+  for (const r of [dispatch(writers, even), quota(writers, even)]) expect([r.code, r.json.lab]).toEqual([0, 'claude']);
+  const excluded = ['--role', 'axstack-reviewer', '--author-lab', 'claude', '--exclude', 'gpt-6.3-astra', '--exclude', 'google'];
+  for (const r of [dispatch(excluded, even), quota(excluded, even)]) expect([r.code, r.json.action]).toEqual([2, 'held']);
+});
+
+test('a reviewer without author provenance holds in pick and both CLIs, and peer review still picks', () => {
+  for (const extra of [{}, { exclude: ['openai'] }, { authorLabs: [] }]) {
+    const r = run('axstack-reviewer', pools(), extra);
+    expect(r.action, JSON.stringify(extra)).toBe('held');
+    expect(r.reason).toBe('missing --author-lab');
+    expect(r.target).toBeUndefined();
+  }
+  expect(run('axstack-reviewer', pools(), { purpose: 'peer' }).action).toBe('pick');
+  for (const args of [[], ['--exclude', 'openai']]) {
+    for (const r of [dispatch(['--role', 'axstack-reviewer', ...args], null), quota(['--role', 'axstack-reviewer', ...args], null)]) {
+      expect(r.code, args.join(' ')).toBe(2);
+      expect(r.json).toMatchObject({ action: 'held', reason: 'missing --author-lab' });
+    }
+  }
+  for (const r of [dispatch(['--role', 'axstack-reviewer', '--purpose', 'peer'], even),
+    quota(['--role', 'axstack-reviewer', '--purpose', 'peer'], even)]) {
+    expect([r.code, r.json.action, r.json.lab]).toEqual([0, 'pick', 'google']);
+  }
+});
+
+test('a stale or unknown driver preference never beats fresh measured headroom', () => {
+  const fresh = pool('claude', 'ok', 2, 50);
+  for (const openai of [pool('openai', 'ok', 0, 50, { stale: true }), pool('openai', 'unknown', 0, null)]) {
+    for (const purpose of [undefined]) {
+      const r = run('axstack-driver', pools({ claude: fresh, openai, google: pool('google', 'exhausted', -50) }), { purpose });
+      expect([r.lab, r.target.model], openai.state).toEqual(['claude', 'claude-opus-5-5']);
+    }
+  }
+  // The same yield holds for Neon under performance.
+  const neonStale = run('axstack-driver', pools({ claude: fresh, google: pool('google', 'ok', 0, 50, { stale: true }),
+    openai: pool('openai', 'exhausted', -50) }), { purpose: 'performance' });
+  expect(neonStale.lab).toBe('claude');
+  // With no fresh alternative the preference still applies, and a fresh tie keeps Astra.
+  const allStale = run('axstack-driver', pools({ claude: pool('claude', 'ok', 2, 50, { stale: true }),
+    openai: pool('openai', 'ok', 0, 50, { stale: true }), google: pool('google', 'exhausted', -50) }));
+  expect(allStale.lab).toBe('openai');
+  expect(run('axstack-driver', pools({ claude: fresh, google: pool('google', 'exhausted', -50) })).lab).toBe('openai');
+  // CLI: Codex unknown and stale both yield to fresh Claude when Google is exhausted.
+  const unknown = dispatch(['--role', 'axstack-driver'], usage(48, null, 0));
+  expect([unknown.code, unknown.json.lab]).toEqual([0, 'claude']);
+  const stale = dispatch(['--role', 'axstack-driver'], [hub([account('c', 'claudeAgent', [weekly(48)]),
+    account('o', 'codex', [weekly(45)], { stale: true })]), agy({ neonWeekly: 0 })]);
+  expect([stale.code, stale.json.lab]).toEqual([0, 'claude']);
+});
+
+test('inclusive 3 and 10 point thresholds survive floating point drift', () => {
+  // Pure pick: a 3.000000000000004 gap is the inclusive band edge.
+  const edge = pools({ claude: pool('claude', 'ok', 15, 10), google: pool('google', 'ok', 18.000000000000004, 90),
+    openai: pool('openai', 'exhausted', -49) });
+  expect(run('axstack-owner', edge).lab).toBe('claude');
+  const lead = pools({ claude: pool('claude', 'ok', 10), google: pool('google', 'ok', 19.999999999999996),
+    openai: pool('openai', 'exhausted', -49) });
+  expect(run('axstack-owner', lead, { current: 'claude-opus-5-5' }).lab).toBe('google');
+  // CLI with weekly half-window fractions: 68% vs 65% remaining is the band edge.
+  const band = quota(['--role', 'axstack-owner'], usage(35, 99, 0.68));
+  expect([band.code, band.json.lab]).toEqual([0, 'claude']);
+  // 69% vs 65% is outside the band, so that pacing wins.
+  expect(quota(['--role', 'axstack-owner'], usage(35, 99, 0.69)).json.lab).toBe('google');
+  // 70% vs 60% is exactly the 10-point lead, so that the challenger replaces the incumbent.
+  const moved = quota(['--role', 'axstack-owner', '--current', 'claude-opus-5-5'], usage(40, 99, 0.7));
+  expect([moved.code, moved.json.lab]).toEqual([0, 'google']);
+  // 70% vs 61% is a 9-point lead, so that the incumbent stays.
+  expect(quota(['--role', 'axstack-owner', '--current', 'claude-opus-5-5'], usage(39, 99, 0.7)).json.lab).toBe('claude');
+  // Reviewer after an OpenAI writer: Neon 3 behind Opus stays preferred; 4 behind does not.
+  const review = dispatch(['--role', 'axstack-reviewer', '--author-lab', 'openai'], usage(27, 30, 0.7));
+  expect([review.code, review.json.lab]).toEqual([0, 'google']);
+  expect(dispatch(['--role', 'axstack-reviewer', '--author-lab', 'openai'], usage(26, 30, 0.7)).json.lab).toBe('claude');
+});
+
+test('browser, device and video verifiers hold on every shared blocked state', () => {
+  for (const state of ['exhausted', 'throttled', 'reserve']) {
+    for (const mode of ['browser', 'device', 'video']) {
+      const r = run('axstack-verifier', pools({ openai: pool('openai', state, -42, 8) }), { mode });
+      expect(r.action, `${state} ${mode}`).toBe('held');
+      expect(r.excluded).toContainEqual({ lab: 'openai', model: 'gpt-6.3-astra', reason: `pool ${state}` });
+    }
+  }
+  for (const mode of ['browser', 'video']) {
+    const r = dispatch(['--role', 'axstack-verifier', '--mode', mode], usage(30, 92, 0.7));
+    expect([r.code, r.json.action], mode).toEqual([2, 'held']);
+  }
+});
+
+test('every successful pick and dispatch names a sanitized reason', () => {
+  const reasons = {
+    preference: run('axstack-driver'),
+    pacing: run('axstack-driver', pools({ claude: pool('claude', 'ok', 20) })),
+    pin: run('axstack-author', pools(), { lab: 'claude' }),
+    incumbent: run('axstack-owner', pools(), { current: 'gemini-4-neon' }),
+  };
+  expect(reasons.preference.reason).toBe('preference: openai inside the 3-point band');
+  expect(reasons.pacing.reason).toBe('pacing: best headroom');
+  expect(reasons.pin.reason).toBe('pin: --lab claude');
+  expect(reasons.incumbent.reason).toBe('incumbent: no challenger leads by 10 points');
+  for (const [role, extra] of [['axstack-author', { purpose: 'complex' }], ['axstack-verifier', { mode: 'video' }],
+    ['axstack-scout', {}], ['axstack-sweeper', { purpose: 'maintenance', tokens: 10 }]]) {
+    expect(run(role, pools(), extra).reason, role).toBe('pin: required binding');
+  }
+  expect(run('axstack-sweeper').reason).toBe('preference: first healthy in the fixed chain');
+  expect(run('axstack-council').reason).toBe('pin: one high seat per lab');
+  const accounts = [hub([account('c', 'claudeAgent', [weekly(30)], { email: 'seat@example.test', workspaceId: 'ws-secret' }),
+    account('o', 'codex', [weekly(30)], { workspaceId: 'ws-hidden' })]), agy({ neonWeekly: 0.7 })];
+  for (const args of [['--role', 'axstack-author'], ['--role', 'axstack-reviewer', '--author-lab', 'openai'],
+    ['--role', 'axstack-owner'], ['--role', 'axstack-author', '--lab', 'claude']]) {
+    for (const r of [dispatch(args, accounts), quota(args, accounts)]) {
+      expect(r.code, args.join(' ')).toBe(0);
+      expect(r.json.reason, args.join(' ')).toMatch(/^(preference|pacing|pin|incumbent): [a-z0-9 .:-]+$/);
+      expect(r.json.reason).not.toMatch(/seat|ws-|@/);
+    }
+  }
+});
