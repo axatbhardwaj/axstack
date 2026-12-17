@@ -8,6 +8,81 @@ Start these journeys in your T3 thread using `$skill` in Codex or `/skill` in Cl
 2. For high-stakes or ambiguous architecture choices, invoke `$axstack-council` (3 blind lab proposals, always ranked by 3 anonymous `high` judges before the owner decides).
 3. Run `$axstack-implement Build the approved slices.` The driver delegates each writer to an isolated worktree (`axstack-author`), runs one cross-lab `axstack-reviewer` at the exact SHA, checks `axstack pr facts`, and merges eligible own PRs once CI is green.
 
+### Check a draft ticket map
+
+Read the accepted requirements and the relevant project glossary entries at
+the approved revision. Use concrete examples to settle ambiguous terms during
+alignment. Keep accepted definitions in the project glossary and decisions
+that outlive the ticket in an ADR.
+
+Save this example as `tickets.json` and run the local checker from a source
+checkout. With installed skills, use `axstack/scripts/ticket-check.js` under
+your skills directory.
+
+```sh
+bun skills/axstack/scripts/ticket-check.js tickets.json
+```
+
+```json
+{
+  "acceptedRevision": "spec-v1",
+  "requirements": ["R1"],
+  "glossary": [
+    {"term": "Target", "definition": "A path a harness reads"},
+    {"term": "Destination", "definition": "The underlying file to update"}
+  ],
+  "proposedTerms": [],
+  "tickets": [
+    {
+      "id": "T1",
+      "revision": "spec-v1",
+      "requirementIds": ["R1"],
+      "outcome": "List the paths the fixture harness reads",
+      "exclusions": ["Live harness configuration"],
+      "owner": "Fixture maintainer",
+      "dependencies": [],
+      "target": "Disposable harness fixture",
+      "acceptanceChecks": ["List both configured alias paths"],
+      "falseSuccess": "A single path is shown after resolving both aliases",
+      "evidence": ["Command output showing both configured alias paths"]
+    },
+    {
+      "id": "T2",
+      "revision": "spec-v1",
+      "requirementIds": ["R1"],
+      "outcome": "Trace the listed paths to the file they share",
+      "exclusions": ["Changes to live files"],
+      "owner": "Fixture maintainer",
+      "dependencies": ["T1"],
+      "target": "Disposable fixture with two aliases to one file",
+      "acceptanceChecks": ["Resolve both aliases to one underlying file"],
+      "falseSuccess": "Both aliases exist but resolve to different files",
+      "evidence": ["Command output showing the same resolved file for both"]
+    }
+  ]
+}
+```
+
+The checker reports two tickets covering one accepted requirement. Each
+ticket needs at least one requirement, acceptance check and evidence item.
+Use empty arrays for no dependencies, exclusions, glossary entries or
+proposed terms. IDs and revisions are case-sensitive tokens without spaces.
+Use `{ "term": "...", "definition": "..." }` objects for both term lists.
+Term names ignore case and extra whitespace. When a proposal repeats an
+accepted term, its definition must match after collapsing whitespace.
+
+A dependency names a prerequisite ticket in this map. Try making `T1`
+depend on `T2` to see the cycle. Adding `R2` to `requirements` without
+linking it produces an orphan. Proposing the accepted definitions with
+`Target` and `Destination` swapped produces two conflicts.
+
+Exit `0` means the draft is structurally valid, `1` identifies validation
+errors, and `2` indicates a usage or file error. Read back the source
+revision and assess the slices and proof yourself. The checker reads only
+the local file. If authorized, one publisher writes the chosen tickets to
+GitHub for personal work or to Linear via Executor for `defi-com` work,
+then verifies the published set.
+
 ## Small fix
 
 For a clear one-PR change, start directly in implementation:
