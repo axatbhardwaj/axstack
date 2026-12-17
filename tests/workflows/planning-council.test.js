@@ -45,7 +45,7 @@ test('Council dispatches a phase and requires completion proof before synthesis'
     expect(council).toContain(phase);
   }
   expect(requires(council, /evidenceCheck/, /exit/i, /0/)).toBe(true);
-  expect(requires(council, /plan/i, /not/i, /completed calls/i)).toBe(true);
+  expect(prohibits(council, /never/i, /plan/i, /completed calls/i)).toBe(true);
   expect(requires(council, /Fable/, /fallback/i, /disclose/i)).toBe(true);
   expect(requires(council, /same-lab/i, /ignore/i)).toBe(true);
 });
