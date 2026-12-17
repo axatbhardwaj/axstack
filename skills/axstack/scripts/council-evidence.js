@@ -15,6 +15,11 @@ const LEAKS = [
 
 const sha256 = (text) => new Bun.CryptoHasher('sha256').update(text).digest('hex');
 const text = (value) => typeof value === 'string' && value.trim() !== '';
+// A run reference is one whitespace-free token, so that spacing never makes a reused run look fresh.
+const token = (value) => typeof value === 'string' && /^\S+$/.test(value);
+// Exactly A, B and C once each as strings, so that arrays or joined text never pass as labels.
+const permutation = (values) => Array.isArray(values) && values.length === LABELS.length
+  && values.every((v) => LABELS.includes(v)) && new Set(values).size === LABELS.length;
 
 // Seat models for the phase, so that a wrong lab or model cannot pass as a proposal or judge.
 function expectedSeats(phase, budget) {
@@ -42,7 +47,7 @@ function checkSeats(kind, seats, expected, errors) {
       errors.push(`${kind} ${lab} uses Opus without a disclosed Fable fallback`);
     }
     if (seat.effort !== expected.effort) errors.push(`${kind} ${lab} effort must be ${expected.effort}`);
-    if (!text(seat.run)) errors.push(`${kind} ${lab} run reference is missing`);
+    if (!token(seat.run)) errors.push(`${kind} ${lab} run reference is missing or has whitespace`);
   }
   return seats;
 }
@@ -51,17 +56,18 @@ function checkDigests(e, proposals, judges, errors) {
   for (const field of ['briefDigest', 'packetDigest']) {
     if (typeof e[field] !== 'string' || !HEX.test(e[field])) errors.push(`${field} must be a lowercase SHA-256 hex digest`);
   }
-  if (e.brief !== undefined && (typeof e.brief !== 'string' || sha256(e.brief) !== e.briefDigest)) {
-    errors.push('brief digest does not match the brief');
-  }
-  if (typeof e.packet !== 'string' || sha256(e.packet) !== e.packetDigest) errors.push('packet digest does not match the packet');
+  // Blank text hashes cleanly yet carries nothing, so that an empty brief or packet holds.
+  if (e.brief !== undefined && !text(e.brief)) errors.push('brief must not be empty');
+  else if (e.brief !== undefined && sha256(e.brief) !== e.briefDigest) errors.push('brief digest does not match the brief');
+  if (!text(e.packet)) errors.push('packet must not be empty');
+  else if (sha256(e.packet) !== e.packetDigest) errors.push('packet digest does not match the packet');
   for (const p of proposals) if (p?.briefDigest !== e.briefDigest) errors.push(`proposal ${p?.lab} brief digest differs`);
   for (const j of judges) if (j?.packetDigest !== e.packetDigest) errors.push(`judge ${j?.lab} packet digest differs`);
 }
 
 function checkAttribution(e, seats, errors) {
   if (typeof e.packet !== 'string') return;
-  const runs = seats.map((s) => s?.run).filter(text);
+  const runs = seats.map((s) => s?.run).filter(token);
   if (runs.some((run) => e.packet.includes(run)) || LEAKS.some((re) => re.test(e.packet))) {
     errors.push('attribution leak in the anonymous packet');
   }
@@ -70,7 +76,7 @@ function checkAttribution(e, seats, errors) {
 function checkJudgment(judge, errors) {
   const name = `judge ${judge?.lab}`;
   const rank = judge?.rank;
-  if (!Array.isArray(rank) || rank.length !== 3 || [...rank].sort().join() !== LABELS.join()) {
+  if (!permutation(rank)) {
     errors.push(`${name} rank must order A, B and C once each`);
   }
   if (!Array.isArray(judge?.objections)
@@ -108,9 +114,9 @@ export function checkEvidence(evidence, expected = {}) {
   const seats = expectedSeats(phase, budget);
   const proposals = checkSeats('proposal', evidence.proposals, seats.proposal, errors);
   const judges = checkSeats('judge', evidence.judges, seats.judge, errors);
-  const runs = [...proposals, ...judges].map((s) => s?.run).filter(text);
+  const runs = [...proposals, ...judges].map((s) => s?.run).filter(token);
   for (const run of new Set(runs.filter((run, i) => runs.indexOf(run) !== i))) errors.push(`duplicate run ${run}`);
-  if (proposals.length && [...proposals.map((p) => p?.label)].sort().join() !== LABELS.join()) {
+  if (proposals.length && !permutation(proposals.map((p) => p?.label))) {
     errors.push('proposal labels must be A, B and C once each');
   }
   checkDigests(evidence, proposals, judges, errors);
