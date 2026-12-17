@@ -25,11 +25,12 @@ const driver = {
   thinkingOptionId: 'high',
 };
 
-test('upgrade reports a provider-only role change', () => {
-  // Only a model outside every known family can change provider alone, so that the move stays valid.
-  const opaque = { ...driver, model: 'fixture-model' };
-  const out = upgrade('axstack-upgrade-provider-', [{ ...opaque, provider: 'claude' }], [opaque]);
-  expect(out).toContain('changed role models: axstack-driver (provider)');
+test('upgrade reports provider, class and model changes', () => {
+  // Every supported model has one provider, so that a provider change always moves a class or model too.
+  const { model: _, ...astra } = { ...driver, modelClass: 'astra' };
+  const opus = { ...driver, provider: 'claude', modelClass: 'opus', model: 'claude-opus-5-5', modeId: 'bypassPermissions' };
+  const out = upgrade('axstack-upgrade-provider-', [astra], [opus]);
+  expect(out).toContain('changed role models: axstack-driver (provider, modelClass, model)');
 });
 
 test('upgrade reports a move to Antigravity Neon', () => {
