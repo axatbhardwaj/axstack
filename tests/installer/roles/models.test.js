@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { assertBundleRoles, assessRoleReadiness, deriveModelClass } from '../../../src/roles.js';
+import { COUNCIL_PHASE_MODELS, assertBundleRoles, assessRoleReadiness, deriveModelClass } from '../../../src/roles.js';
 
 const role = (id, model = 'gpt-6.3-astra', overrides = {}) => ({
   id,
@@ -17,6 +17,8 @@ test('model classes accept v2 Codex and Claude families and reject legacy or mis
     ['fable', 'claude-fable-5-2', 'claude', 'high'],
     ['opus', 'claude-opus-5-5', 'claude', 'high'],
     ['haiku', 'claude-haiku-5-5', 'claude', 'medium'],
+    ['luna', 'gpt-6-luna', 'codex', 'medium'],
+    ['terra', 'gpt-6.1-terra', 'codex', 'medium'],
   ]) {
     expect(() => assertBundleRoles([role('axstack-driver', id, {
       provider, modelClass, thinkingOptionId: effort,
@@ -24,8 +26,8 @@ test('model classes accept v2 Codex and Claude families and reject legacy or mis
   }
   for (const [modelClass, id, provider] of [
     ['sonnet', 'claude-sonnet-5-5', 'claude'],
-    ['luna', 'gpt-6.1-luna', 'codex'],
-    ['terra', 'gpt-6.1-terra', 'codex'],
+    ['luna', 'claude-haiku-5-5', 'claude'],
+    ['terra', 'gpt-6.3-astra', 'codex'],
   ]) {
     expect(() => assertBundleRoles([role('axstack-driver', id, { provider, modelClass })]), modelClass).toThrow();
   }
@@ -65,7 +67,7 @@ test('v2 bundle roles enforce effort ceiling, Haiku medium-only, Sonnet ban, and
     role('axstack-driver', 'gpt-6.3-astra', { modelClass: 'astra', modeId: 'full-access', thinkingOptionId: 'high' }),
     role('axstack-author', 'gpt-6.3-astra', { modelClass: 'astra', modeId: 'full-access', thinkingOptionId: 'high' }),
     role('axstack-reviewer', 'claude-opus-5-5', { provider: 'claude', modelClass: 'opus', modeId: 'bypassPermissions', thinkingOptionId: 'high' }),
-    role('axstack-scout', 'gpt-6.3-astra', { provider: 'codex', modelClass: 'astra', modeId: 'full-access', thinkingOptionId: 'medium' }),
+    role('axstack-scout', 'gpt-6-luna', { provider: 'codex', modelClass: 'luna', modeId: 'full-access', thinkingOptionId: 'medium' }),
     role('axstack-verifier', 'gpt-6.3-astra', { modelClass: 'astra', modeId: 'full-access', thinkingOptionId: 'medium' }),
     role('axstack-sweeper', 'gemini-4-neon', { provider: 'antigravity', modeId: 'full-access', thinkingOptionId: 'medium' }),
   ];
@@ -94,7 +96,7 @@ test('v2 bundle roles enforce effort ceiling, Haiku medium-only, Sonnet ban, and
   }
 });
 
-test('axstack-council validates 3 blind high seats across distinct labs with no xhigh or max', () => {
+test('axstack-council validates 3 blind high judges across distinct labs with no xhigh or max', () => {
   const council = {
     id: 'axstack-council',
     name: 'Axstack council',
@@ -104,8 +106,9 @@ test('axstack-council validates 3 blind high seats across distinct labs with no 
     modeId: 'bypassPermissions',
     thinkingOptionId: 'high',
     council: {
-      modes: ['fast-council', 'arena-judge'],
-      seats: [
+      modes: ['judged'],
+      phases: COUNCIL_PHASE_MODELS,
+      judges: [
         { lab: 'claude', provider: 'claude', modelClass: 'fable', model: 'claude-fable-5-2', fallbackModel: 'claude-opus-5-5', modeId: 'bypassPermissions', thinkingOptionId: 'high' },
         { lab: 'google', provider: 'antigravity', model: 'gemini-4-neon', modeId: 'full-access', thinkingOptionId: 'high' },
         { lab: 'openai', provider: 'codex', modelClass: 'astra', model: 'gpt-6.3-astra', modeId: 'full-access', thinkingOptionId: 'high' },
@@ -116,19 +119,19 @@ test('axstack-council validates 3 blind high seats across distinct labs with no 
   expect(assessRoleReadiness([council], 'mixed')).toEqual({ ready: true, gaps: [] });
 
   expect(() => assertBundleRoles([{ ...role('axstack-author'), council: council.council }])).toThrow(/council/i);
-  expect(() => assertBundleRoles([{ ...council, council: { ...council.council, seats: council.council.seats.slice(0, 2) } }])).toThrow(/3.*seat/i);
+  expect(() => assertBundleRoles([{ ...council, council: { ...council.council, judges: council.council.judges.slice(0, 2) } }])).toThrow(/3.*judge/i);
   expect(() => assertBundleRoles([{
     ...council,
     council: {
       ...council.council,
-      seats: council.council.seats.map((s) => (s.lab === 'openai' ? { ...s, thinkingOptionId: 'xhigh' } : s)),
+      judges: council.council.judges.map((s) => (s.lab === 'openai' ? { ...s, thinkingOptionId: 'xhigh' } : s)),
     },
   }])).toThrow(/high/i);
   expect(() => assertBundleRoles([{
     ...council,
     council: {
       ...council.council,
-      seats: council.council.seats.map((s) => (s.lab === 'google' ? { ...s, provider: 'codex', model: 'gpt-6.2-sol' } : s)),
+      judges: council.council.judges.map((s) => (s.lab === 'google' ? { ...s, provider: 'codex', model: 'gpt-6.2-sol' } : s)),
     },
   }])).toThrow(/council seat google requires one of: antigravity gemini-4-neon high/);
 });
