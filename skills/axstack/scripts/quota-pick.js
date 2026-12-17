@@ -1,5 +1,5 @@
 // Pure role policy: paced pools + optional catalogs -> one T3 target, a council, or a hold.
-import { LABS, rank } from './quota-pace.js';
+import { atLeast, LABS, rank } from './quota-pace.js';
 
 const MODELS = {
   neon: ['google', 'antigravity', 'gemini-4-neon', 'thought_level'],
@@ -49,14 +49,26 @@ export function preferredLab(role, purpose, banned = new Set()) {
   return labs?.find((lab) => !banned.has(lab)) ?? null;
 }
 
-// A lab by exact name or by model family, so that a provider, proxy or alias never stands in for a lab.
-// Google has one pinned model, so that any other Google ID fails closed.
+// Complete model IDs of each recognized family, so that a list, proxy or alias never passes as one.
+const MODEL_IDS = [
+  ['openai', /^gpt-\d+(\.\d+)*-(astra|sol|luna|terra)$/],
+  ['claude', /^claude-(fable|opus|sonnet|haiku)-\d+(-\d+)*$/],
+  // Google has one pinned model, so that any other Google ID fails closed.
+  ['google', new RegExp(`^${MODELS.neon[2]}$`)],
+];
+
+// A lab by exact name or by complete model ID, so that a provider, proxy or alias never stands in for a lab.
 export function labOf(value) {
   if (LABS.includes(value)) return value;
-  const lab = typeof value !== 'string' ? null : /^gpt-\d/.test(value) ? 'openai'
-    : /^claude-[a-z]/.test(value) ? 'claude' : value === MODELS.neon[2] ? 'google' : null;
+  const lab = typeof value === 'string' ? MODEL_IDS.find(([, id]) => id.test(value))?.[0] : null;
   if (!lab) throw Error(`invalid lab ${value}`);
   return lab;
+}
+
+// A formal review needs the actual writer labs, so that an exclusion alone never implies independence.
+export function provenanceGap(o) {
+  const review = o.role === 'axstack-reviewer' && o.purpose !== 'peer';
+  return review && !o.authorLabs?.length ? 'missing --author-lab' : null;
 }
 
 // Every input check that needs no usage data, so that callers reject malformed requests before probing.
@@ -121,75 +133,90 @@ function candidate(ctx, key, value) {
     modelSelection: { provider: driver, instanceId: instance.id, model, options: { ...target.options } } };
 }
 
-function usable(ctx, cands, blocked = BLOCKED) {
+// Every role shares one blocked set, so that no pinned binding runs on a reserved or throttled pool.
+function usable(ctx, cands) {
   return cands.filter((c) => {
-    if (c && blocked.has(c.pool.state)) ctx.excluded.push({ lab: c.lab, model: c.model, reason: `pool ${c.pool.state}` });
-    return c && !blocked.has(c.pool.state);
+    if (c && BLOCKED.has(c.pool.state)) ctx.excluded.push({ lab: c.lab, model: c.model, reason: `pool ${c.pool.state}` });
+    return c && !BLOCKED.has(c.pool.state);
   });
 }
 const trusted = (c) => measuredPool(c.pool) && !c.pool.stale;
-function best(ctx, cands, prefer = null, guarded = false) {
+function best(ctx, cands, prefer = null) {
   // Emergency moves require a healthy destination before the normal tie-break applies.
   const eligible = ctx.rebalance === 'emergency' ? cands.filter((c) => c.pool.state === 'ok') : cands;
   const own = eligible.find((c) => c.lab === prefer);
-  // A guarded preference yields when its pool is unknown or stale, so that it never beats measured headroom.
-  const yields = guarded && own && !trusted(own) && eligible.some((c) => c !== own && trusted(c));
-  const leadingPool = rank(eligible.map((c) => c.pool), yields ? null : prefer)[0];
+  // A preference yields when its pool is unknown or stale, so that it never beats measured headroom.
+  const yields = own && !trusted(own) && eligible.some((c) => c !== own && trusted(c));
+  const pools = eligible.map((c) => c.pool);
+  const leadingPool = rank(pools, yields ? null : prefer)[0];
+  ctx.why = leadingPool && leadingPool !== rank(pools)[0] ? `preference: ${leadingPool.lab} inside the 3-point band`
+    : 'pacing: best headroom';
   return eligible.find((c) => c.pool === leadingPool) ?? null;
 }
 // First healthy in priority order; otherwise the best-paced behind candidate.
 function firstHealthy(ctx, cands) {
   const open = usable(ctx, cands);
-  return open.find((c) => HEALTHY.has(c.pool.state)) ?? best(ctx, open);
+  const healthy = open.find((c) => HEALTHY.has(c.pool.state));
+  if (!healthy) return best(ctx, open);
+  ctx.why = 'preference: first healthy in the fixed chain';
+  return healthy;
+}
+// A binding that never substitutes, so that its reason names the pin rather than pacing.
+function pinned(ctx, cands, why = 'pin: required binding') {
+  ctx.why = why;
+  return usable(ctx, cands)[0] ?? null;
 }
 
 function ownerPick(ctx, current, prefer) {
   const cands = usable(ctx, [candidate(ctx, 'neon', 'high'), candidate(ctx, 'astra', 'high'), candidate(ctx, 'opus', 'high')]);
   // One -20 floor for every lab, so that Opus is a normal owner rather than an overflow.
   const live = cands.filter((c) => {
-    if (c.pool.headroom >= -20) return true;
+    if (atLeast(c.pool.headroom, -20)) return true;
     ctx.excluded.push({ lab: c.lab, model: c.model, reason: 'headroom below -20' });
     return false;
   });
   // Every eligible incumbent (ok, unknown or behind) stays until a 10-point lead, so that the default never flaps.
   // Only challengers that lead alone compete, so that a band preference never switches to a near lab.
   const kept = live.find((c) => c.model === current);
-  const ahead = kept ? live.filter((c) => c.pool.headroom >= kept.pool.headroom + 10) : live;
-  if (kept && !ahead.length) return kept;
-  return best(ctx, ahead, prefer, true);
+  const ahead = kept ? live.filter((c) => atLeast(c.pool.headroom - kept.pool.headroom, 10)) : live;
+  if (kept && !ahead.length) {
+    ctx.why = 'incumbent: no challenger leads by 10 points';
+    return kept;
+  }
+  return best(ctx, ahead, prefer);
 }
 
 function choose(role, ctx, o) {
   const high = (keys) => keys.map((k) => candidate(ctx, k, 'high'));
   const prefer = preferredLab(role, o.purpose, ctx.banned);
-  // The driver's Astra tie-break predates the freshness guard and stays unguarded.
-  const guarded = role !== 'axstack-driver' || o.purpose !== undefined;
+  // A --lab pin never substitutes, so that its reason is the pin rather than pacing.
+  const paced = (cands) => (o.lab ? pinned(ctx, cands, `pin: --lab ${o.lab}`) : best(ctx, usable(ctx, cands), prefer));
   switch (role) {
     case 'axstack-owner': return ownerPick(ctx, o.current, prefer);
     case 'axstack-driver':
       // A --lab pin never substitutes; otherwise headroom paces and the role preference wins only inside the band.
-      return best(ctx, usable(ctx, high(o.lab ? [KEY_OF[o.lab]] : ['astra', 'opus', 'neon'])), prefer, guarded);
+      return paced(high(o.lab ? [KEY_OF[o.lab]] : ['astra', 'opus', 'neon']));
     case 'axstack-author': {
       // An explicit complex selection is one required binding, so that it holds rather than substitute.
-      if (o.purpose === 'complex') return usable(ctx, [candidate(ctx, 'astra', 'medium')])[0] ?? null;
+      if (o.purpose === 'complex') return pinned(ctx, [candidate(ctx, 'astra', 'medium')]);
       // Routine writing binds Sol for OpenAI; performance and investigation keep Astra.
       const keys = o.purpose === undefined ? { ...KEY_OF, openai: 'sol' } : KEY_OF;
-      return best(ctx, usable(ctx, high(o.lab ? [keys[o.lab]] : [keys.openai, 'opus', 'neon'])), prefer, guarded);
+      return paced(high(o.lab ? [keys[o.lab]] : [keys.openai, 'opus', 'neon']));
     }
     case 'axstack-reviewer':
       for (const k of ['neon', 'astra', 'opus']) {
         if (ctx.banned.has(MODELS[k][0])) ctx.excluded.push({ lab: MODELS[k][0], model: MODELS[k][2], reason: 'author or excluded lab' });
       }
-      return best(ctx, usable(ctx, high(['neon', 'astra', 'opus'].filter((k) => !ctx.banned.has(MODELS[k][0])))), prefer, true);
-    case 'axstack-scout': return firstHealthy(ctx, [candidate(ctx, 'astra', 'medium')]);
+      return best(ctx, usable(ctx, high(['neon', 'astra', 'opus'].filter((k) => !ctx.banned.has(MODELS[k][0])))), prefer);
+    case 'axstack-scout': return pinned(ctx, [candidate(ctx, 'astra', 'medium')]);
     case 'axstack-verifier':
       // Pinned model and effort: never substitute, because verification evidence must come from this binding.
-      return usable(ctx, [candidate(ctx, 'astra', o.mode === 'video' ? 'high' : 'medium')], new Set(['exhausted', 'throttled']))[0] ?? null;
+      return pinned(ctx, [candidate(ctx, 'astra', o.mode === 'video' ? 'high' : 'medium')]);
     case 'axstack-sweeper':
       // Maintenance binds Haiku medium only within its context limit, so that a larger sweep holds.
       if (o.purpose === 'maintenance') {
         if (o.tokens > MAINTENANCE_TOKENS) { ctx.reason = 'maintenance sweep above 80k tokens'; return null; }
-        return usable(ctx, [candidate(ctx, 'haiku', 'medium')])[0] ?? null;
+        return pinned(ctx, [candidate(ctx, 'haiku', 'medium')]);
       }
       // Existing collection, triage and merge automation keeps the fixed Neon medium chain.
       return firstHealthy(ctx, ['neon', 'opus', 'astra'].map((k) => candidate(ctx, k, 'medium')));
@@ -209,20 +236,22 @@ function council(ctx) {
  *   authorLabs?: string[], exclude?: string[], tokens?: number, mode?: string, purpose?: string }} o */
 export function pick(o) {
   checkRequest(o);
+  const gap = provenanceGap(o);
+  if (gap) return { role: o.role, ...(o.purpose === undefined ? {} : { purpose: o.purpose }), action: 'held', reason: gap, excluded: [] };
   // Reviewers exclude every writer and excluded lab before pacing.
   const banned = new Set(o.role === 'axstack-reviewer' ? [...(o.authorLabs ?? []), ...(o.exclude ?? [])].map(labOf) : []);
   /** @type {any} */
   const ctx = { role: o.role, rebalance: o.rebalance, pools: o.pools ?? {}, settings: o.settings, catalogs: o.catalogs ?? null,
-    excluded: [], banned, reason: null };
+    excluded: [], banned, reason: null, why: null };
   const degraded = Object.values(ctx.pools).filter((p) => p?.degraded || p?.partial || p?.stale).map((p) => p.lab);
   const base = { role: o.role, ...(o.purpose === undefined ? {} : { purpose: o.purpose }), pools: ctx.pools,
     excluded: ctx.excluded, degraded };
   if (o.role === 'axstack-council') {
     const members = council(ctx);
     if (members.length < 2) return { ...base, action: 'held', reason: 'council needs at least two available labs' };
-    return { ...base, action: 'pick', seats: members.map((c) => ({ lab: c.lab, target: c.target, modelSelection: c.modelSelection })) };
+    return { ...base, action: 'pick', reason: 'pin: one high seat per lab', seats: members.map((c) => ({ lab: c.lab, target: c.target, modelSelection: c.modelSelection })) };
   }
   const chosen = choose(o.role, ctx, o);
   if (!chosen) return { ...base, action: 'held', reason: ctx.reason ?? `no eligible target for ${o.role}` };
-  return { ...base, action: 'pick', lab: chosen.lab, target: chosen.target, modelSelection: chosen.modelSelection };
+  return { ...base, action: 'pick', reason: ctx.why, lab: chosen.lab, target: chosen.target, modelSelection: chosen.modelSelection };
 }
