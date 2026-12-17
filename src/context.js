@@ -65,7 +65,9 @@ function checkAlias(home, alias, path, exists) {
   return true;
 }
 
-const marker = /<!--\s*axstack(?:-context|\s*:|\s+(?:begin|end)\b)/gi;
+// Reserve Axstack comments except known metadata, because a misspelled
+// delimiter cannot establish ownership of an instruction block.
+const marker = /<!--\s*axstack(?!-(?:author|automation|meta|review|scope)(?=[\s:]))/gi;
 
 function profileText(home, name) {
   const text = read(home, `${PROFILE}/${name}.md`);
@@ -77,6 +79,7 @@ function profileText(home, name) {
 export function projectContext(text, core, legacy) {
   const routing = locateInstructionBlock(text);
   requireSafe((text.match(marker)?.length ?? 0) === (routing ? 2 : 0));
+  if (routing) requireSafe(routing.block.endsWith('<!-- axstack:end -->'));
   const body = core.endsWith('\n') ? core : `${core}\n`;
   const block = `<!-- axstack-context:begin v1 -->\n${body}<!-- axstack-context:end -->\n`;
   if (!text) return block;
