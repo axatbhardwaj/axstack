@@ -168,3 +168,33 @@ for (const fault of ['throw', 'input', 'concurrent', 'alias']) {
     if (fault === 'concurrent') expect(result.gaps.join()).toContain('reconciliation');
   });
 }
+
+test('reject duplicate routing across the managed block', () => {
+  run('install', true);
+  put(claude, read(claude) + suffix);
+  expect(statuses(2)[0]).toBe('conflicting');
+  run('uninstall', true, 2);
+});
+
+test('doctor checks the full live Antigravity file at the inclusive limit', () => {
+  run('install', true);
+  const bytes = read(gemini);
+  put(gemini, bytes.padEnd(24000, 'x'));
+  expect(statuses(0)[3]).toBe('current');
+  put(gemini, bytes.padEnd(24001, 'x'));
+  expect(run('doctor', false, 2).gaps.join()).toContain('24000');
+});
+
+test('before each write reject a changed mode and a redirected parent', () => {
+  const result = context.runContext(home, 'install', true, path => {
+    if (path === claude) chmodSync(file(codex), 0o400);
+  });
+  expect(result.action).toBe('held');
+  expect(read(claude)).toBe('old' + suffix);
+  expect(mode(codex)).toBe(0o400);
+  const redirect = context.runContext(home, 'install', true, path => {
+    if (path === claude) symlinkSync('.codex-alt', file('.gemini'));
+  });
+  expect(redirect.action).toBe('held');
+  expect(existsSync(file('.codex-alt/GEMINI.md'))).toBeFalse();
+});
