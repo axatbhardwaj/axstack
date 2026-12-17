@@ -161,7 +161,7 @@ test('every successful pick and dispatch names a sanitized reason', () => {
     incumbent: run('axstack-owner', pools(), { current: 'gemini-4-neon' }),
   };
   expect(reasons.preference.reason).toBe('preference: openai inside the 3-point band');
-  expect(reasons.pacing.reason).toBe('pacing: best headroom');
+  expect(reasons.pacing.reason).toBe('pacing: best paced pool');
   expect(reasons.pin.reason).toBe('pin: --lab claude');
   expect(reasons.incumbent.reason).toBe('incumbent: no challenger leads by 10 points');
   for (const [role, extra] of [['axstack-author', { purpose: 'complex' }], ['axstack-verifier', { mode: 'video' }],
