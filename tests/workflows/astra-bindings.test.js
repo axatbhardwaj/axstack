@@ -19,6 +19,8 @@ function activePaths() {
 // The picker binds Sol for authors only, and assertAllowed enforces that scope in code.
 const SOL_CODE = new Set(['skills/axstack/scripts/quota-rebalance.js', 'skills/axstack/scripts/quota-pick.js']);
 const PRESETS = 'profiles/presets/';
+// Native bundles are byte-verified builds of the picker, so that they inherit its code-level Sol scope.
+const BUNDLES = 'skills/axstack/workflows/bundles/';
 const SOL = /gpt-6\.2-sol|GPT-6\.2 Sol|\bSol (?:6\.2 )?(?:high|medium|delivery)\b|'sol', '(?:high|medium)'/;
 // A Sol binding outside the author role is an offender, so that S1 keeps Sol a routine writer only.
 const solOffender = (line) => SOL.test(line) && !/\bauthors?\b/i.test(line);
@@ -34,7 +36,7 @@ test('the Sol matcher flags non-author bindings and admits author bindings', () 
 });
 
 test('active skills, docs and workflows bind Sol only for the author', () => {
-  const offenders = activePaths().filter((path) => !SOL_CODE.has(path) && !path.startsWith(PRESETS))
+  const offenders = activePaths().filter((path) => !SOL_CODE.has(path) && !path.startsWith(PRESETS) && !path.startsWith(BUNDLES))
     .flatMap((path) => read(path).split('\n')
       .map((line, i) => [path, i + 1, line])
       .filter(([, , line]) => solOffender(line))
