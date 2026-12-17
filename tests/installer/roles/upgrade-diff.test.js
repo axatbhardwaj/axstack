@@ -26,7 +26,9 @@ const driver = {
 };
 
 test('upgrade reports a provider-only role change', () => {
-  const out = upgrade('axstack-upgrade-provider-', [{ ...driver, provider: 'claude' }], [driver]);
+  // Only a model outside every known family can change provider alone, so that the move stays valid.
+  const opaque = { ...driver, model: 'fixture-model' };
+  const out = upgrade('axstack-upgrade-provider-', [{ ...opaque, provider: 'claude' }], [opaque]);
   expect(out).toContain('changed role models: axstack-driver (provider)');
 });
 
@@ -44,7 +46,9 @@ test('upgrade reports a move to Antigravity Neon', () => {
 });
 
 test('upgrade omits the role-model line when only effort or mode changes', () => {
-  const out = upgrade('axstack-upgrade-effort-', [driver], [{ ...driver, thinkingOptionId: 'medium' }]);
+  // A complex Astra author may run medium, so that an effort-only change stays ready.
+  const author = { ...driver, id: 'axstack-author', modelClass: 'astra' };
+  const out = upgrade('axstack-upgrade-effort-', [author], [{ ...author, thinkingOptionId: 'medium' }]);
   expect(out).toContain('axstack/roles.json');
   expect(out).not.toContain('changed role models:');
 });
