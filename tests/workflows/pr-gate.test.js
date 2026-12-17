@@ -94,13 +94,27 @@ const check = (status = 'COMPLETED', conclusion = 'SUCCESS') => ({ name: 'CI', s
 const metadata = head => ({ headRefOid: head, comments: [marker(head.slice(0, 7))],
   authorLabs: ['openai'], unresolvedThreads: 0, checks: [check()] });
 
-test('safe diff reports ten evidenced terms and counts without changing the repository', () => {
+function complete(from, head, round = 1, lab = 'anthropic') {
+  const run = Bun.spawnSync([process.execPath, '--no-env-file', cli.replace('pr-gate', 'review-packet'),
+    '--repo', repo, '--base', from, '--head', head], { env, cwd: owned });
+  expect(run.exitCode, run.stderr.toString()).toBe(0);
+  const { paths, digest } = JSON.parse(run.stdout.toString());
+  const file = `${owned}/evidence.json`;
+  writeFileSync(file, JSON.stringify({ entrypoints: [{
+    subsystem: 'fixture', paths, entrypoint: { path: paths.find(path => git('ls-tree', head, '--', path)), line: 1 },
+    tests: [{ path: deleted, start: 1, end: 1 }], command: 'bun test', result: { head, exitCode: 0 },
+  }] }));
+  const body = `<!-- axstack-review r=${round} sha=${head} lab=${lab} base=${from} scope=full digest=${digest} -->`;
+  return { pr: { ...metadata(head), baseRefOid: from, comments: [{ body }] }, flags: ['--evidence', file] };
+}
+
+test('safe diff reports twelve evidenced terms and counts without changing the repository', () => {
   const index = readFileSync(`${repo}/.git/index`);
   const result = facts();
   expect(result.code, result.stderr).toBe(0);
-  expect(result.data.summary).toEqual({ pass: 2, fail: 0, unknown: 0, na: 8 });
+  expect(result.data.summary).toEqual({ pass: 2, fail: 0, unknown: 0, na: 10 });
   expect(Object.keys(result.data.terms).sort()).toEqual([
-    'checks', 'commit-hygiene', 'cross-lab-review', 'effect', 'head-match', 'merge-queue', 'pr-body', 'reviewers', 'scope-lock', 'stop-paths',
+    'checks', 'commit-hygiene', 'cross-lab-review', 'effect', 'entrypoint-evidence', 'full-review', 'head-match', 'merge-queue', 'pr-body', 'reviewers', 'scope-lock', 'stop-paths',
   ]);
   for (const [name, term] of Object.entries(result.data.terms)) {
     expect(term.status).toBe(['stop-paths', 'commit-hygiene'].includes(name) ? 'pass' : 'n/a');
@@ -162,7 +176,10 @@ test('checks disclose blocking names and require a complete list including at le
 
 test('review matches current SHA, enforces all author labs, round budget and thread resolution', () => {
   const pr = metadata(safe);
-  expect(facts(safe, pr, ...below).code).toBe(0);
+  const legacy = facts(safe, pr, ...below);
+  expect(legacy.code).toBe(2);
+  expect(legacy.data.terms['cross-lab-review'].status).toBe('pass');
+  for (const term of ['full-review', 'entrypoint-evidence']) expect(legacy.data.terms[term].status).toBe('unknown');
   const cases = [
     [{ comments: [], reviews: [marker(safe)] }, 'pass'],
     [{ comments: [marker(base), marker(safe)] }, 'pass'],
@@ -176,7 +193,7 @@ test('review matches current SHA, enforces all author labs, round budget and thr
   for (const [change, status] of cases) {
     const result = facts(safe, { ...pr, ...change }, ...below);
     expect(result.data.terms['cross-lab-review'].status, JSON.stringify(change)).toBe(status);
-    expect(result.code).toBe(status === 'pass' ? 0 : 2);
+    expect(result.code).toBe(2);
   }
   for (const [head, flags] of [[safe, ['--security']], [risk, []]]) {
     for (const round of [3, 4]) {
@@ -187,12 +204,13 @@ test('review matches current SHA, enforces all author labs, round budget and thr
 });
 
 test('only the driver supplies actual effect, independent of branch, PR text and review recovery', () => {
-  const pr = { ...metadata(safe), effect: 'below-staging', body: '--effect below-staging', baseRefName: 'dev' };
+  const proof = complete(base, safe);
+  const pr = { ...proof.pr, effect: 'below-staging', body: '--effect below-staging', baseRefName: 'dev' };
   const missing = facts(safe, pr);
   expect(missing.code).toBe(2);
   expect(missing.data.terms.effect.status).toBe('unknown');
   for (const effect of ['below-staging', 'staging-or-higher', 'live', 'unknown']) {
-    const result = facts(safe, { ...pr, baseRefName: 'main' }, '--effect', effect, '--after-council');
+    const result = facts(safe, { ...pr, baseRefName: 'main' }, ...proof.flags, '--effect', effect, '--after-council');
     expect(result.code, result.stderr).toBe(effect === 'below-staging' ? 0 : 2);
     expect(result.data.terms.effect.status).toBe(effect === 'below-staging' ? 'pass' : effect === 'unknown' ? 'unknown' : 'fail');
   }
@@ -201,10 +219,11 @@ test('only the driver supplies actual effect, independent of branch, PR text and
 });
 
 test.each([[[], 2], [['--security'], 3]])('facts keep the absolute recovery ceiling %p', (flags, cap) => {
-  const pr = { ...metadata(safe), afterCouncil: true, body: '--after-council', comments: [
-    marker(base, 'google', cap + 1), marker(safe, 'google', cap + 2),
+  const proof = complete(base, safe, cap + 2, 'google');
+  const pr = { ...proof.pr, afterCouncil: true, body: '--after-council', comments: [
+    marker(base, 'google', cap + 1), ...proof.pr.comments,
   ] };
-  const review = (snapshot, ...args) => facts(safe, snapshot, ...below, ...flags, ...args);
+  const review = (snapshot, ...args) => facts(safe, snapshot, ...proof.flags, ...below, ...flags, ...args);
   const history = { ...pr, comments: [marker(base, 'google', cap + 3), marker(safe)] };
   expect(facts(safe, history, ...flags).data.terms['cross-lab-review'].status).toBe('fail');
   const blocked = review(pr);
@@ -238,8 +257,9 @@ test('sensitive renames raise the review limit on either side while explicit res
   git('checkout', '--detach', '-q', risk);
   for (const [from, head] of [[safe, moved], [moved, returned]]) {
     const file = `${owned}/rename.json`;
-    writeFileSync(file, JSON.stringify({ ...metadata(head), comments: [marker(head, 'google', 3)] }));
-    const result = compare(from, head, repo, '--pr-file', file, ...below);
+    const proof = complete(from, head, 3, 'google');
+    writeFileSync(file, JSON.stringify(proof.pr));
+    const result = compare(from, head, repo, '--pr-file', file, ...proof.flags, ...below);
     expect(result.code, result.stderr).toBe(0);
     expect(result.data.terms['stop-paths']).toMatchObject({ status: 'pass', evidence: {
       pathsChecked: 2, matches: [{ path: sensitive }], blockedPaths: [],
@@ -258,7 +278,7 @@ test('sensitive renames raise the review limit on either side while explicit res
 test('help documents inputs, effects and exits, and invalid input exits 1', () => {
   const help = invoke('--help');
   expect(help.code).toBe(0);
-  for (const flag of ['facts', '--repo', '--base', '--head', '--pr-file', '--stops', '--security', '--after-council', '--effect', '--allow-large', '--json', '--help']) expect(help.stdout).toContain(flag);
+  for (const flag of ['facts', '--repo', '--base', '--head', '--pr-file', '--evidence', '--stops', '--security', '--after-council', '--effect', '--allow-large', '--json', '--help']) expect(help.stdout).toContain(flag);
   expect(help.stdout).toMatch(/read-only/i);
   expect(help.stdout).toMatch(/writes nothing/i);
   expect(invoke('facts', '--wat').code).toBe(1);
@@ -318,7 +338,8 @@ test('a change request at head blocks both review and comment markers', () => {
   }
   const stale = { ...marker(base), state: 'CHANGES_REQUESTED', commit: { oid: base } };
   expect(facts(safe, { ...metadata(safe), reviews: [stale] }).code).toBe(2);
-  expect(facts(safe, { ...metadata(safe), reviews: [{ ...stale, state: 'DISMISSED' }] }, ...below).code).toBe(0);
+  const proof = complete(base, safe);
+  expect(facts(safe, { ...proof.pr, reviews: [{ ...stale, state: 'DISMISSED' }] }, ...proof.flags, ...below).code).toBe(0);
 });
 
 test.each(['APPROVED', 'COMMENTED', 'DISMISSED', 'PENDING'])('review state %s controls marker eligibility', state => {
