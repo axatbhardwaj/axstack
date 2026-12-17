@@ -66,6 +66,8 @@ function codeLines(source) {
   return source.replace(tokens, token => /^\/[^/*]/.test(token) ? token : token.replace(/[^\n]/g, ' ')).split('\n');
 }
 
+const lineCount = source => source ? source.split('\n').length - Number(source.endsWith('\n')) : 0;
+
 function signalsFor(repo, files) {
   const signals = [], seen = new Map();
   function add(kind, details) {
@@ -95,13 +97,15 @@ function signalsFor(repo, files) {
     }
   }
   for (const { path, id, oldId, patch } of files) {
-    if (!id) continue;
+    if (!id || id === oldId) continue;
     const bytes = git(repo, 'cat-file', 'blob', id);
     if (bytes.includes(0)) continue;
     const source = bytes.toString();
-    const lines = source.split('\n').length - Number(source.endsWith('\n'));
-    if (lines > 400) add('large-file', { path, lines });
-    if (id === oldId) continue;
+    const lines = lineCount(source);
+    if (lines > 400) {
+      const prior = oldId ? lineCount(git(repo, 'cat-file', 'blob', oldId).toString()) : 0;
+      if (prior <= 400 || lines - prior > 100) add('large-file', { path, lines });
+    }
     const code = codeLines(source);
     let line = 0;
     const block = [];
