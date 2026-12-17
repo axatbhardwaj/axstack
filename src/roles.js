@@ -267,8 +267,9 @@ export function assessRoleReadiness(roles, preset) {
     if (CODING_NEON_HIGH_ROLES.has(role.id) && role.model === 'gemini-4-neon' && role.thinkingOptionId !== 'high') {
       gaps.push(`${role.id} must not bind gemini-4-neon below high`);
     }
-    if (role.id === 'axstack-reviewer' && roleClass(role) === 'sol') {
-      gaps.push('axstack-reviewer must never select Sol');
+    // Sol writes routine changes only, so that it never reviews, drives or sweeps.
+    if (role.id !== 'axstack-author' && roleClass(role) === 'sol') {
+      gaps.push(`${role.id} may bind Sol only as axstack-author`);
     }
     // Video verification switches to Astra high at dispatch, so that the installed binding stays medium.
     if (ASTRA_MEDIUM_ROLES.has(role.id)
