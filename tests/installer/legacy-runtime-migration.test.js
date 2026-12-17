@@ -17,7 +17,7 @@ function writeLegacyRuntimeBundle(root, { skillBody = '# Axstack\n', roles } = {
     provider: 'codex',
     model: 'gpt-test',
     modeId: 'default',
-    thinkingOptionId: 'medium',
+    thinkingOptionId: 'high',
     notes: 'Fixture role.',
   }];
   writeFileSync(
