@@ -87,6 +87,11 @@ describe('v2 preset bundle validation', () => {
       ['luna-reviewer', opusAuthor(pin('axstack-reviewer', 'codex', 'gpt-6-luna', 'high'))],
       ['malformed-sol-sweeper', pin('axstack-sweeper', 'codex', 'gpt-6.2-sol-bad', 'medium')],
       ['effortless-haiku-sweeper', pin('axstack-sweeper', 'claude', 'claude-haiku-5-5', undefined)],
+      ['missing-council', shipped.map((r) => {
+        const copy = { ...r };
+        delete copy.council;
+        return copy;
+      })],
       ['sol-council-seat', seat('openai', { model: 'gpt-6.2-sol', modelClass: 'sol' })],
       ['hydrogen-council-seat', seat('google', { model: 'gemini-4-hydrogen' })],
       ['astra-scout', pin('axstack-scout', 'codex', 'gpt-6.3-astra', 'medium')],
@@ -99,7 +104,7 @@ describe('v2 preset bundle validation', () => {
         'install', '--preset', 'mixed', '--bundle', bundle, '--skills-dir', skillsDir,
         '--no-claude-settings', '--yes',
       ], { env: { HOME: root }, expectFail: true });
-      expect(result.out, name).toMatch(/requires a supported binding|council seat/);
+      expect(result.out, name).toMatch(/requires a supported binding|council seat|council must be an object/);
       expect(existsSync(skillsDir), name).toBe(false);
     }
     // A valid mixed variant with an Opus reviewer pinned without a class still installs.
@@ -116,9 +121,9 @@ describe('v2 preset bundle validation', () => {
   for (const field of ['lab', 'thinkingOptionId']) {
     test(`rejects an array-valued Council ${field} before installation`, () => {
       const { roles } = JSON.parse(readFileSync(join(import.meta.dir, '../../profiles/presets/mixed.json'), 'utf8'));
-      const { seats } = roles.find((r) => r.id === 'axstack-council').council;
-      const openai = seats.find((s) => s.lab === 'openai');
-      if (field === 'lab') seats[seats.findIndex((s) => s.lab === 'google')] = { ...openai, lab: ['openai'] };
+      const { judges } = roles.find((r) => r.id === 'axstack-council').council;
+      const openai = judges.find((s) => s.lab === 'openai');
+      if (field === 'lab') judges[judges.findIndex((s) => s.lab === 'google')] = { ...openai, lab: ['openai'] };
       else openai.thinkingOptionId = ['high'];
       const root = makeTempRoot('axstack-seat-type-');
       const bundle = writeFixtureBundle(root, { presets: { mixed: roles } });
