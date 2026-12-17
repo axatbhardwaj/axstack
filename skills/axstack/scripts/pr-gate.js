@@ -276,6 +276,24 @@ const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> -
 --json     Emit compact JSON (default: indented JSON).
 --help     Show this help.
 
+Collect complete, current, paginated evidence. Include these fields in a JSON object.
+
+- headRefOid, body, requestedReviewers, requestedTeams. Check team
+  and individual requests against authority. Never re-request on each push.
+- checks with name, status and conclusion, and unresolvedThreads as a
+  count. Preserve truncation flags, because partial data cannot prove green.
+- authorLabs from all actual writers, integrators who edited and repairers.
+  Include comments and reviews with bodies and real review states. For
+  bot classification retain author identity and type, commit SHA, submission
+  time and explicit finding or blocker counts. Mark incomplete reads unknown.
+- mergeQueueEnabled, autoMergeEnabled and mergeQueueEntry from current
+  repository rules and the PR. Missing queue visibility blocks enqueue.
+
+A passing independent review is represented in comments or reviews by
+<!-- axstack-review r=1 sha=FULL_HEAD lab=google --> with actual round,
+full SHA and lab.
+
+See axstack pr review --help for the review packet and receipt.
 Read-only Git via git-argv.js and optional JSON input files. Writes nothing and retains no state.
 Run from a trusted cwd with bun --no-env-file when inspecting another checkout.
 Facts describe the supplied snapshots only. No merge or grant of authority.
