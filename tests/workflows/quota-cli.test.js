@@ -24,7 +24,8 @@ test('--help lists subcommands, flags, exit codes and side effects', () => withH
   expect(code).toBe(0);
   for (const word of ['status', 'pick', '--council', 'default', 'hold', 'clear-hold', '--role', '--author-lab', '--exclude',
     '--tokens', '--mode', 'axstack-council', '--current', '--catalog-dir', '--cache-file', '--no-cache', '--apply', '--until',
-    'Exit', '2', 'defaultModelSelection', 'Writes', 'modelSelection', '--purpose', 'performance|investigation|peer',
+    'Exit', '2', 'defaultModelSelection', 'Writes', 'modelSelection', '--purpose',
+    'performance|investigation|peer|complex|maintenance', 'Astra medium', 'Haiku medium', '80000', 'writer model ID',
     'planning uses --council']) expect(out).toContain(word);
   for (const gone of ['--kind', 'axstack-escalate', 'xhigh|', 'max|']) expect(out).not.toContain(gone);
 }));
@@ -111,12 +112,31 @@ test('invalid pick roles and purposes fail before quota probes or cache writes',
       ['--role', 'axstack-author', '--purpose', 'planning'],
       ['--role', 'axstack-author', '--purpose', 'speed'],
       ['--role', 'axstack-owner', '--purpose', 'performance'],
+      ['--role', 'axstack-author', '--purpose', 'complex', '--lab', 'google'],
+      ['--role', 'axstack-sweeper', '--purpose', 'maintenance'],
+      ['--role', 'axstack-reviewer', '--author-lab', 'codex'],
+      ['--role', 'axstack-reviewer', '--author-lab', 'claude', '--exclude', 'antigravity'],
     ]) {
       const cache = `${dir}/q.json`;
       const r = await cli('pick', ...args, '--settings', path, '--cache-file', cache, '--json');
       expect([r.code, state.calls, fs.existsSync(cache)]).toEqual([1, 0, false]);
     }
   } finally { server.stop(true); }
+}));
+
+test('pick binds S1 complex authors, maintenance sweeps and writer model IDs', () => withHome(async ({ cli, put }) => {
+  const base = ['--usage-file', put('u.json', [hub(liveIo()), agy({ neonWeekly: 0.8 })]), '--settings', put('s.json', settings()),
+    ...at(NOW), '--json'];
+  const target = async (...args) => (await cli('pick', ...args, ...base)).json().target;
+  expect(await target('--role', 'axstack-author', '--purpose', 'complex')).toEqual({ providerInstanceId: 'codex',
+    model: 'gpt-6.3-astra', options: { reasoningEffort: 'medium' } });
+  expect(await target('--role', 'axstack-sweeper', '--purpose', 'maintenance', '--tokens', '80000')).toEqual({
+    providerInstanceId: 'claudeAgent', model: 'claude-haiku-5-5', options: { effort: 'medium' } });
+  const big = await cli('pick', '--role', 'axstack-sweeper', '--purpose', 'maintenance', '--tokens', '80001', ...base);
+  expect([big.code, big.json().reason]).toEqual([2, 'maintenance sweep above 80k tokens']);
+  const review = (await cli('pick', '--role', 'axstack-reviewer', '--author-lab', 'gpt-6.2-sol', ...base)).json();
+  expect(review.lab).not.toBe('openai');
+  expect(review.excluded).toContainEqual(expect.objectContaining({ lab: 'openai', reason: 'author or excluded lab' }));
 }));
 
 test('pick verifier holds on exhausted OpenAI and on a catalog without Astra', () => withHome(async ({ dir, cli, put }) => {
