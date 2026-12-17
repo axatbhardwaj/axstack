@@ -35,7 +35,7 @@ afterAll(() => rmSync(repo, { recursive: true, force: true }));
 
 function completed(overrides = {}) {
   return {
-    digest, run: 'run-1', status: 'completed', provider: 'claudeAgent', model: 'claude-haiku-5-5',
+    digest, run: 'run-1', status: 'completed', provider: 'claudeAgent', model: 'claude-haiku-5-5', effort: 'medium',
     verdict: 'one', splitPoints: [], reason: 'One format change', ...overrides,
   };
 }
@@ -75,11 +75,14 @@ test('incomplete runs and substitutions hold Ready while Draft can continue', ()
   for (const patch of [
     { status: 'unavailable' }, { status: 'running' }, { run: '  ' }, { run: 1 },
     { provider: undefined }, { provider: 'other' }, { model: undefined },
-    { model: 'claude-opus-4-7' }, { verdict: 'maybe' },
+    { model: 'claude-opus-4-7' }, { verdict: 'maybe' }, { effort: undefined }, { effort: 'low' }, { effort: 'high' },
+    { splitPoints: ['a.js', 'b.js'] }, { splitPoints: 'none' }, { splitPoints: undefined },
+    { reason: '' }, { reason: undefined },
   ]) {
     const fact = logicalScope({ result: completed(patch), digest });
     expect(fact.status).toBe('unknown');
     expect(fact.evidence.hold).toContain('Draft');
+    expect(fact.evidence).toMatchObject({ run: completed(patch).run, status: completed(patch).status });
   }
 });
 
