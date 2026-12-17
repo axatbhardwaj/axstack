@@ -1,0 +1,107 @@
+import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
+import { checkRule, reasonOf, requires, sentences } from './prose-contract.js';
+
+const repo = mkdtempSync(`${process.env.TMPDIR}/packet-`);
+const env = { ...gitEnv(), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+const cli = `${import.meta.dir}/../../bin/axstack.js`;
+const moved = 'new name\twith\nlines';
+let root, base, head;
+function git(...args) {
+  const r = Bun.spawnSync(gitArgv('-C', repo, '-c', 'user.name=Tester', '-c', 'user.email=test@example.test', ...args), { env });
+  expect(r.exitCode, r.stderr.toString()).toBe(0);
+  return r.stdout.toString().trim();
+}
+function commit(...parents) {
+  return git('commit-tree', 'HEAD^{tree}', '-m', 'fixture', ...parents.flatMap(p => ['-p', p]));
+}
+beforeAll(() => {
+  git('init', '-q');
+  writeFileSync(`${repo}/old`, 'moved');
+  writeFileSync(`${repo}/gone`, 'deleted');
+  git('add', '.');
+  git('commit', '-qm', 'root');
+  root = git('rev-parse', 'HEAD');
+  renameSync(`${repo}/old`, `${repo}/${moved}`);
+  rmSync(`${repo}/gone`);
+  const common = 'const rx = /a+b/i;\na();\nb();\nc();\nd();\ne();\nf();\n';
+  writeFileSync(`${repo}/a.js`, common + 'ledger._conn();\n' + '\n'.repeat(393));
+  writeFileSync(`${repo}/b.js`, common + 'this._own();\n');
+  git('add', '.');
+  git('commit', '-qm', 'head');
+  head = git('rev-parse', 'HEAD');
+  base = commit(root);
+});
+afterAll(() => rmSync(repo, { recursive: true, force: true }));
+
+function review(b = base, h = head, receipt = undefined, code = 0) {
+  const args = ['pr', 'review', '--repo', repo, '--base', b, '--head', h, '--json'];
+  if (receipt) {
+    writeFileSync(`${repo}/receipt`, JSON.stringify(receipt));
+    args.push('--receipt', `${repo}/receipt`);
+  }
+  const r = Bun.spawnSync([process.execPath, '--no-env-file', cli, ...args], { env });
+  expect(r.exitCode, r.stderr.toString() || r.stdout.toString()).toBe(code);
+  return JSON.parse(r.stdout.toString());
+}
+
+test('packet binds full resolved commits and both rename sides including whitespace and deletions', () => {
+  const p = review(base.slice(0, 10), 'HEAD');
+  const scope = { version: 1, base, mergeBase: root, head, paths: ['a.js', 'b.js', 'gone', moved, 'old'] };
+  expect(p).toMatchObject(scope);
+  expect(p.digest).toBe(new Bun.CryptoHasher('sha256').update(JSON.stringify(scope)).digest('hex'));
+  expect(review(root).digest).not.toBe(p.digest);
+  expect(Object.keys(p.rubric)).toEqual(['security', 'correctness', 'integration', 'requirements', 'solid', 'simplicity']);
+  expect(p.rubric.correctness).toMatch(/NaN.*case.*equal.*non-2xx.*backward.*restart/i);
+  expect(p.signals.map(s => s.kind)).toEqual(expect.arrayContaining([
+    'large-file', 'private-reach', 'duplicate-block', 'duplicate-regex',
+  ]));
+  expect(p.signals.filter(s => s.kind === 'private-reach')).toHaveLength(1);
+  expect(new Set(p.signals.map(s => s.id)).size).toBe(p.signals.length);
+  expect(review().signals).toEqual(p.signals);
+  expect(p.terms).toEqual(review(head).terms);
+});
+
+test('both criss-cross and unrelated histories hold without a digest', () => {
+  for (const [b, h] of [[commit(base, head), commit(head, base)], [commit(), head]]) {
+    const p = review(b, h, undefined, 2);
+    expect(p.terms.ancestry.status).toBe('unknown');
+    expect(p.digest).toBeUndefined();
+  }
+});
+
+test('receipt needs the current digest, reviewer identity and complete evidence', () => {
+  const p = review();
+  const receipt = {
+    digest: p.digest, round: 1, lab: 'google', run: 'run-1',
+    angles: Object.fromEntries(Object.keys(p.rubric).map(id => [id, 'checked defaults'])),
+    signals: Object.fromEntries(p.signals.map(({ id }) => [id, { disposition: 'retain', evidence: 'a.js:8' }])),
+    paths: Object.fromEntries(p.paths.map(path => [path, 'checked callers'])),
+  };
+  expect(review(base, head, receipt).terms.receipt.status).toBe('pass');
+  for (const mutate of [
+    r => { delete r.angles.solid; }, r => { delete r.signals[p.signals[0].id]; },
+    r => { r.signals[p.signals[0].id].evidence = ' '; }, r => { delete r.paths.gone; },
+    r => { r.digest = review(root).digest; }, r => { r.round = 0; },
+    r => { r.run = ''; }, r => { r.lab = null; },
+  ]) {
+    const copy = structuredClone(receipt);
+    mutate(copy);
+    expect(review(base, head, copy, 2).terms.receipt.status).toBe('fail');
+  }
+});
+
+for (const [skill, concepts, paraphrase, verb] of [
+  ['review', [/run|use/i, /axstack pr review/, /return/i, /receipt/i, /all|every/i, /angle/i, /signal/i, /merge-base\.\.head/],
+    'Use axstack pr review and return a receipt for every angle and signal over merge-base..head', /return/i],
+  ['council', [/seatRules/, /follow|apply/i, /brief/i, /packet/i, /verbatim|exact/i],
+    'Apply seatRules verbatim in the packet and brief', /follow|apply/i],
+]) {
+  test(`${skill} requires complete instructions with a reason`, async () => {
+    const text = await Bun.file(`${import.meta.dir}/../../skills/axstack-${skill}/SKILL.md`).text();
+    const accepts = clause => requires(clause, ...concepts);
+    checkRule(text, accepts, paraphrase, [[verb, 'never $&']], concepts);
+    expect(sentences(text).filter(accepts).flatMap(reasonOf).length).toBeGreaterThan(0);
+  });
+}
