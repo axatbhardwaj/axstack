@@ -148,3 +148,15 @@ test('common Markdown attribution and T3 thread links hold even with matching di
     }), leak).toMatch(/attribution/);
   }
 });
+
+test('every judge must give at least one evidenced objection', () => {
+  for (const i of [0, 1, 2]) {
+    expect(errors((e) => { e.judges[i].objections = []; })).toMatch(/objection.*evidence/);
+  }
+});
+
+test('direct evidence calls validate the requested phase and budget before checking seats', () => {
+  expect(() => check(valid(), { phase: 'nope' })).toThrow(/invalid phase/);
+  expect(() => check(valid(), { phase: 'spec', budget: true })).toThrow(/budget applies only/);
+  expect(() => check(valid(), { phase: 'research', budget: 'false' })).toThrow(/budget.*boolean/);
+});
