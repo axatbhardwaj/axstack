@@ -13,7 +13,7 @@ export const ANTIGRAVITY_BINDINGS = Object.freeze({
 
 const CLASS_FAMILY = Object.freeze({
   fable: 'claude', opus: 'claude', haiku: 'claude',
-  astra: 'codex', sol: 'codex',
+  astra: 'codex', sol: 'codex', luna: 'codex', terra: 'codex',
 });
 
 /** Allowed efforts for a model under v2 policy, or null when the model is banned. */
@@ -41,7 +41,7 @@ export function antigravityEfforts(model) {
 /** Model family by model ID, independent of the provider that serves it. */
 export function modelFamily(model) {
   if (typeof model !== 'string') return null;
-  if (model === 'gemini-4-neon') return 'google';
+  if (model === 'gemini-4-neon' || model === 'gemini-4-hydrogen') return 'google';
   if (model.startsWith('claude-')) return 'claude';
   if (model.startsWith('gpt-')) return 'codex';
   if (model.startsWith('grok-')) return 'grok';
