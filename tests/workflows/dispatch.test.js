@@ -112,6 +112,7 @@ describe('dispatch.js CLI', () => {
       'astra medium', 'haiku medium', '80000', '--phase', 'scout|research|alignment|spec|tickets|recovery',
       '--budget', '--evidence', 'always judged', 'never completed calls', 'axstack-council-evidence/1',
       'briefDigest', 'packetDigest', 'proposals[]', 'judges[]', 'strongestIdea', 'fallback',
+      'whitespace-free run', 'packet and any brief must be non-empty',
     ]) {
       expect(r.stdout.toLowerCase()).toContain(token.toLowerCase());
     }
