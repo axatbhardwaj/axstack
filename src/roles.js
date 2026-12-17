@@ -32,16 +32,62 @@ const CLASS_PROVIDERS = Object.freeze({
 });
 // The provider that serves each model family, so that a proxy never serves another lab's model.
 const FAMILY_PROVIDERS = Object.freeze({ claude: 'claude', codex: 'codex', google: 'antigravity' });
-const COUNCIL_LAB_FAMILY = Object.freeze({
-  claude: 'claude',
-  google: 'google',
-  openai: 'codex',
+
+// Every model Axstack binds, by exact provider, model pin and class, so that a prefix or proxy never matches.
+export const BINDINGS = Object.freeze({
+  neon: Object.freeze({ provider: 'antigravity', model: 'gemini-4-neon' }),
+  astra: Object.freeze({ provider: 'codex', model: 'gpt-6.3-astra', modelClass: 'astra' }),
+  sol: Object.freeze({ provider: 'codex', model: 'gpt-6.2-sol', modelClass: 'sol' }), // axstack-author only
+  opus: Object.freeze({ provider: 'claude', model: 'claude-opus-5-5', modelClass: 'opus' }),
+  fable: Object.freeze({ provider: 'claude', model: 'claude-fable-5-2', modelClass: 'fable' }),
+  haiku: Object.freeze({ provider: 'claude', model: 'claude-haiku-5-5', modelClass: 'haiku' }),
 });
-const ASTRA_MEDIUM_ROLES = new Set(['axstack-scout', 'axstack-verifier']);
-const CODING_NEON_HIGH_ROLES = new Set([
-  'axstack-owner', 'axstack-driver', 'axstack-author', 'axstack-reviewer',
-]);
-const HIGH_ROLES = new Set(['axstack-owner', 'axstack-driver', 'axstack-reviewer']);
+
+// The only installed binding and effort each role accepts, mirroring the quota-pick pools,
+// so that readiness and install hold any binding dispatch would never pick.
+export const ROLE_BINDINGS = Object.freeze({
+  'axstack-owner': Object.freeze(['neon high', 'astra high', 'opus high']),
+  'axstack-driver': Object.freeze(['astra high', 'opus high', 'neon high']),
+  'axstack-author': Object.freeze(['sol high', 'astra high', 'opus high', 'neon high', 'astra medium']),
+  'axstack-reviewer': Object.freeze(['neon high', 'astra high', 'opus high']),
+  'axstack-scout': Object.freeze(['astra medium']),
+  'axstack-verifier': Object.freeze(['astra medium']),
+  'axstack-sweeper': Object.freeze(['neon medium', 'opus medium', 'astra medium', 'haiku medium']),
+  'axstack-council': Object.freeze(['fable high', 'opus high']),
+});
+
+// Each Council lab seats one exact high binding, so that only that lab's own model takes a seat.
+export const COUNCIL_SEAT_BINDINGS = Object.freeze({
+  claude: Object.freeze(['fable high', 'opus high']),
+  google: Object.freeze(['neon high']),
+  openai: Object.freeze(['astra high']),
+});
+// Only the Claude seat degrades, and only to Opus, so that a gated Fable keeps its lab.
+const COUNCIL_FALLBACK = Object.freeze({ claude: BINDINGS.opus.model });
+
+/**
+ * Binding name and effort of a role or seat row, like "astra high", or null when unsupported.
+ * A row pins an exact model, a class, or both; a class alone resolves to its one model.
+ */
+export function bindingOf(row) {
+  const pinned = row?.model !== undefined && row?.model !== null;
+  const hasClass = row?.modelClass !== undefined && row?.modelClass !== null;
+  const name = Object.keys(BINDINGS).find((key) => {
+    const binding = BINDINGS[key];
+    return row?.provider === binding.provider
+      && (pinned ? row.model === binding.model : hasClass)
+      && (!hasClass || row.modelClass === binding.modelClass);
+  });
+  return name ? `${name} ${row.thinkingOptionId}` : null;
+}
+
+// Spell out provider and model for a binding entry, so that a gap names the exact target.
+function describeBindings(entries) {
+  return entries.map((entry) => {
+    const [name, effort] = entry.split(' ');
+    return `${BINDINGS[name].provider} ${BINDINGS[name].model} ${effort}`;
+  }).join(', ');
+}
 
 /** Allowed efforts for a model under v2 policy, or null when the model is banned. */
 export function allowedEfforts(model, modelClass = null) {
@@ -73,8 +119,6 @@ export function deriveModelClass(model) {
     ?? model.match(/^claude-(fable|opus|sonnet|haiku)-/)?.[1]
     ?? null;
 }
-
-const roleClass = (role) => role?.modelClass ?? deriveModelClass(role?.model);
 
 function assertEffortCeiling(id, model, modelClass, effort) {
   const allowed = allowedEfforts(model, modelClass);
@@ -131,43 +175,25 @@ function assertCouncilConfig(role) {
     throw new Error(`invalid bundle roles: ${role.id} council requires exactly 3 blind high seats`);
   }
   const labs = new Set();
-  const families = new Set();
   for (const seat of cfg.seats) {
     if (!seat || typeof seat !== 'object' || Array.isArray(seat)) {
       throw new Error(`invalid bundle roles: ${role.id} every council seat must be an object`);
     }
-    if (!Object.hasOwn(COUNCIL_LAB_FAMILY, seat.lab) || labs.has(seat.lab)) {
+    if (!Object.hasOwn(COUNCIL_SEAT_BINDINGS, seat.lab) || labs.has(seat.lab)) {
       throw new Error(`invalid bundle roles: ${role.id} council seats must cover claude, google, openai once each`);
     }
     labs.add(seat.lab);
-    if (!MIXED_PROVIDERS.has(seat.provider)) {
-      throw new Error(`invalid bundle roles: ${role.id} council seat ${seat.lab} has unsupported provider`);
+    // Distinct labs with one exact binding each imply three distinct model families.
+    const allowed = COUNCIL_SEAT_BINDINGS[seat.lab];
+    if (!allowed.includes(bindingOf(seat))) {
+      throw new Error(`invalid bundle roles: ${role.id} council seat ${seat.lab} requires one of: ${describeBindings(allowed)}`);
     }
-    if (typeof seat.model !== 'string' || seat.model.trim() === '') {
-      throw new Error(`invalid bundle roles: ${role.id} council seat ${seat.lab} requires a model`);
-    }
-    if (seat.thinkingOptionId !== 'high') {
-      throw new Error(`invalid bundle roles: ${role.id} council seat ${seat.lab} requires high effort`);
-    }
-    assertEffortCeiling(`${role.id}[${seat.lab}]`, seat.model, seat.modelClass, seat.thinkingOptionId);
     if (seat.provider === 'antigravity') {
       assertAntigravityRole({ ...seat, id: `${role.id}[${seat.lab}]` }, Object.hasOwn(seat, 'modelClass'));
-    } else if (Object.hasOwn(seat, 'modelClass')) {
-      assertModelClass(`${role.id}[${seat.lab}]`, seat.provider, seat.model, seat.modelClass);
     }
-    const family = roleFamily(seat);
-    if (family !== COUNCIL_LAB_FAMILY[seat.lab] || families.has(family)) {
-      throw new Error(`invalid bundle roles: ${role.id} council seats must use 3 distinct model families matching their labs`);
-    }
-    families.add(family);
-    if (seat.fallbackModel !== undefined) {
-      if (typeof seat.fallbackModel !== 'string' || seat.fallbackModel.trim() === '') {
-        throw new Error(`invalid bundle roles: ${role.id} council seat ${seat.lab} fallbackModel must be a non-empty string`);
-      }
-      assertEffortCeiling(`${role.id}[${seat.lab}].fallbackModel`, seat.fallbackModel, null, seat.thinkingOptionId);
-      if (modelFamily(seat.fallbackModel) !== family) {
-        throw new Error(`invalid bundle roles: ${role.id} council seat ${seat.lab} fallbackModel must match seat family`);
-      }
+    if (seat.fallbackModel !== undefined && seat.fallbackModel !== COUNCIL_FALLBACK[seat.lab]) {
+      throw new Error(`invalid bundle roles: ${role.id} council seat ${seat.lab} fallbackModel must be `
+        + (COUNCIL_FALLBACK[seat.lab] ?? 'absent'));
     }
   }
 }
@@ -268,35 +294,10 @@ export function assessRoleReadiness(roles, preset) {
   for (const role of validRoles) {
     if (seen.has(role.id)) gaps.push(`duplicate role ID: ${role.id}`);
     seen.add(role.id);
-    if (!Object.hasOwn(role, 'modelClass') && (typeof role.model !== 'string' || role.model.trim() === '')) {
-      gaps.push(`${role.id} requires a configured model`);
-    }
-    if (CODING_NEON_HIGH_ROLES.has(role.id) && role.model === 'gemini-4-neon' && role.thinkingOptionId !== 'high') {
-      gaps.push(`${role.id} must not bind gemini-4-neon below high`);
-    }
-    // Sol writes routine changes only, so that it never reviews, drives or sweeps.
-    if (role.id !== 'axstack-author' && roleClass(role) === 'sol') {
-      gaps.push(`${role.id} may bind Sol only as axstack-author`);
-    }
-    // Owner, driver and formal review run at high, so that a medium or Haiku seat never decides alone.
-    if (HIGH_ROLES.has(role.id) && role.thinkingOptionId !== 'high') {
-      gaps.push(`${role.id} requires high effort`);
-    }
-    // Only an explicit complex author runs Astra medium, so that routine Sol writing stays at high.
-    if (role.id === 'axstack-author' && role.thinkingOptionId !== 'high'
-      && !(roleClass(role) === 'astra' && role.thinkingOptionId === 'medium')) {
-      gaps.push('axstack-author requires high effort except Astra medium');
-    }
-    // Video verification switches to Astra high at dispatch, so that the installed binding stays medium.
-    if (ASTRA_MEDIUM_ROLES.has(role.id)
-      && (role.provider !== 'codex' || roleClass(role) !== 'astra' || role.thinkingOptionId !== 'medium')) {
-      gaps.push(`${role.id} requires Codex Astra at medium effort`);
-    }
-    if (role.id === 'axstack-sweeper' && role.thinkingOptionId && role.thinkingOptionId !== 'medium') {
-      gaps.push('axstack-sweeper requires medium effort');
-    }
-    if (role.id === COUNCIL_ROLE_ID && role.thinkingOptionId && role.thinkingOptionId !== 'high') {
-      gaps.push('axstack-council requires high effort');
+    // One exact allow-list per role, so that any binding outside it holds.
+    const allowed = ROLE_BINDINGS[role.id];
+    if (!allowed.includes(bindingOf(role))) {
+      gaps.push(`${role.id} requires a supported binding: ${describeBindings(allowed)}`);
     }
   }
   const byId = new Map(validRoles.map((role) => [role.id, role]));
