@@ -108,3 +108,26 @@ test('help documents race modes, slots, evidence format, gates and privacy', () 
     expect(r.stdout, token).toContain(token);
   }
 });
+
+test('a race needs at least one source of model availability before reading usage', () => {
+  const { args } = fixture();
+  const gap = 'race: provide --capabilities or --catalog-dir';
+  held(runDispatch(['--race', 'standard', ...args.slice(0, 4), ...args.slice(8)]), gap);
+  held(runDispatch(['--race', 'standard', '--usage-file', '/missing/usage.json']), gap);
+  expect(runDispatch(['--race', 'standard', ...args.slice(0, 4), ...args.slice(6)]).exitCode).toBe(0);
+  expect(runDispatch(['--race', 'standard', ...args.slice(0, 6), ...args.slice(8)]).exitCode).toBe(0);
+});
+
+test('missing settings cannot imply three enabled instances', () => {
+  held(runDispatch(['--race', 'standard', ...fixture().args.slice(2)]), 'race: enabled instances unknown');
+});
+
+test('empty usage cannot establish capacity for a race', () => {
+  held(race('standard', [], fixture({ use: [] })), 'formal-review: pool unknown');
+});
+
+test('capabilities must identify the driver for every race binding', () => {
+  const caps = capabilities();
+  delete caps.providers[0].driverKind;
+  held(race('standard', [], fixture({ caps })), 'author-openai: held: capability');
+});
