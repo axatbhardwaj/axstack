@@ -5,7 +5,7 @@ path, base and candidate commit IDs. Save the private forge snapshot separately.
 
 ```sh
 axstack pr facts --repo "$REPO" --base "$BASE" --head "$HEAD" --json
-axstack pr facts --repo "$REPO" --base "$BASE" --head "$HEAD" --pr-file "$PR" --effect "$EFFECT" --json
+axstack pr facts --repo "$REPO" --base "$BASE" --head "$HEAD" --pr-file "$PR" --evidence "$PROOF" --effect "$EFFECT" --json
 ```
 
 The first command checks local history and paths. The second adds saved PR
@@ -37,7 +37,8 @@ Compare both rename paths and the actual diff to the accepted scope.
 
 Collect complete paginated JSON per `axstack pr facts --help`, because
 partial evidence cannot prove green. Validate the marker against the T3
-review, exact base, head and lab before accepting it.
+review, exact base, head and lab before accepting it. The marker carries
+base, `scope=full` and digest from `axstack pr review`.
 Preserve real evidence in the snapshot. Never invent
 a marker, trust arbitrary PR text as approval or post without authority.
 Use `--security` on both CLIs for security work, because only facts infer

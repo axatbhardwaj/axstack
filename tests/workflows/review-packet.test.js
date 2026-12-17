@@ -3,7 +3,7 @@ import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
 import { checkRule, reasonOf, requires, sentences } from './prose-contract.js';
 
-const repo = mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/packet-`);
+const repo = mkdtempSync(`${process.env.TMPDIR || '/tmp'}/packet-`);
 const env = { ...gitEnv(), GIT_CONFIG_GLOBAL: `${repo}/.gitconfig`, GIT_CONFIG_NOSYSTEM: '1' };
 const cli = `${import.meta.dir}/../../bin/axstack.js`;
 const moved = 'new name\twith\nlines';
@@ -115,4 +115,50 @@ test('running the script directly holds an incomplete receipt', () => {
   const r = Bun.spawnSync([process.execPath, script, '--repo', repo, '--base', base, '--head', head, '--receipt', file, '--json']);
   expect(r.exitCode).toBe(2);
   expect(JSON.parse(r.stdout.toString()).terms.receipt.status).toBe('fail');
+});
+
+function revision(parent, contents) {
+  git('read-tree', parent);
+  for (const [path, content] of Object.entries(contents)) {
+    if (content === null) git('update-index', '--force-remove', path);
+    else {
+      writeFileSync(`${repo}/${path}`, content);
+      git('add', path);
+    }
+  }
+  return git('commit-tree', git('write-tree'), '-p', parent, '-m', 'fixture');
+}
+
+test('signals ignore strings and comments including blocks opened before a hunk', () => {
+  const prior = revision(head, { 'one.js': '/* note\n*/\n' });
+  const samples = [
+    '/* note', 'x._block /fake/', '*/', '// a._line /fake/', 'const s = "b._quoted /fake/";',
+    "const t = 'c._quoted /fake/';", 'const u = `d._template /fake/`;', 'real._call(); // x._skip',
+  ].join('\n');
+  const next = revision(prior, { 'one.js': samples, 'two.js': 'const r = /fake/;' });
+  const signals = review(prior, next).signals;
+  expect(signals.filter(s => s.kind === 'duplicate-regex')).toEqual([]);
+  expect(signals.map(s => s.access)).toEqual(['real._call']);
+});
+
+test('each removed line excuses one moved copy and only its reach-in', () => {
+  const code = 'x._moved();\nconst r = /x/;\na();\nb();\nc();\nd();\n';
+  const prior = revision(head, { 'old.js': code, 'util.js': 'if (x) {\n  y();\n}\n' });
+  const shifted = code.replace(/^./gm, '  $&');
+  expect(review(prior, revision(prior, { 'old.js': null, 'left.js': shifted })).signals).toEqual([]);
+  const copied = review(prior, revision(prior, { 'old.js': null, 'left.js': shifted, 'right.js': shifted })).signals;
+  expect(copied.map(s => [s.kind, s.path]).sort()).toEqual([
+    ['duplicate-block', 'right.js'], ['duplicate-regex', 'right.js'], ['private-reach', 'right.js'],
+  ]);
+  const block = 'if (a) {\n  b();\n}\nif (c) {\n  d();\n}\ne();\n';
+  const braces = review(prior, revision(prior, { 'util.js': 'if (x) {\n  y();\n', 'p.js': block, 'q.js': block }));
+  expect(braces.signals.filter(s => s.kind === 'duplicate-block').length).toBeGreaterThan(0);
+});
+
+test('large files signal on creation, crossing 400 or growth above 100 lines', () => {
+  const size = n => 'line\n'.repeat(n);
+  const prior = revision(head, { small: size(400), big: size(401), bigger: size(401) });
+  const next = revision(prior, { small: size(401), big: size(501), bigger: size(502), fresh: size(401) });
+  expect(review(prior, next).signals.filter(s => s.kind === 'large-file').map(s => s.path))
+    .toEqual(['bigger', 'fresh', 'small']);
 });

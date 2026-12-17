@@ -107,7 +107,7 @@ Complete every safe part of the review and collect all findings even after a Hig
 Check every candidate before pushing or merging with `axstack pr facts`:
 
 ```sh
-axstack pr facts --repo <path> --base <ref> --head <ref> [--pr-file <json>] [--effect <value>] [--stops <file>] [--security] [--after-council] [--allow-large] [--json]
+axstack pr facts --repo <path> --base <ref> --head <ref> [--pr-file <json>] [--evidence <json>] [--effect <value>] [--stops <file>] [--security] [--after-council] [--allow-large] [--json]
 ```
 
 Exit codes: `0` every term is `pass` or `n/a`; `2` hold or incomplete (`fail` or `unknown`); `1` invalid arguments or Git/input error. `pr-gate.js` is read-only and never merges.
@@ -121,6 +121,8 @@ Exit codes: `0` every term is `pass` or `n/a`; `2` hold or incomplete (`fail` or
 | Reviewers | `requested_teams == []` and `requested_reviewers.length <= 1` (never bulk-request teams or re-request on pushes; never use GraphQL `gh pr edit`). |
 | Merge Queue & method | `--merge` only (never `--squash`, never `--admin`). On Merge Queue branches, forbid `--delete-branch`, `-d`, and `--match-head-commit`; never push to an already-queued PR; verify `mergeQueueEntry != null` and final merged SHA. |
 | Exact head & CI | Resolved head matches `headRefOid`; at least one completed successful check and zero pending/failed/cancelled checks. |
+| Whole-branch review | One independent highest-round `<!-- axstack-review r=N sha= lab= base= scope=full digest= -->` matches the full head, forge `baseRefOid` and the `axstack pr review` packet digest. Legacy and short markers count only for round history. |
+| Entrypoint evidence | `--evidence` maps every changed non-test path to an entrypoint and test lines that exist at head, with a zero-exit command result at the full head SHA. Missing proof holds. |
 | Cross-lab review | `<!-- axstack-review r=N sha= lab= -->` matches head SHA, fits the [review budget](#review-recovery), and excludes every lab in `<!-- axstack-author labs=... -->`. |
 | Change requests | Separates `humanChangesRequested`, `botChangesRequestedCurrent`, and `botChangesRequestedStale` (same bot later confirmed 0 findings on HEAD). |
 

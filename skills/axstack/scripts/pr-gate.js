@@ -1,5 +1,8 @@
 #!/usr/bin/env bun
 import { readFileSync } from 'node:fs';
+import { reviewHistory, fullReview } from './review-marker.js';
+import { entrypointEvidence } from './entrypoint-evidence.js';
+import { packetScope } from './review-packet.js';
 import { reviewBudget, reviewOverrun } from './review-budget.js';
 import { gitArgv, gitEnv } from './git-argv.js';
 
@@ -115,16 +118,7 @@ function checkRuns(pr) {
   return fact(successes ? 'pass' : 'fail', evidence);
 }
 
-export function parseMarkers(body) {
-  const reviews = [], authorLabs = [];
-  for (const [, comment] of body.matchAll(/<!--([\s\S]*?)-->/g)) {
-    const review = /^axstack-review\s+r=(\d+)\s+sha=([a-f\d]+)\s+lab=([\w.-]+)$/i.exec(comment.trim());
-    if (review) reviews.push({ round: Number(review[1]), sha: review[2].toLowerCase(), lab: review[3].toLowerCase() });
-    const author = /^axstack-author\s+labs=([\w.,\s-]+)$/i.exec(comment.trim());
-    if (author) authorLabs.push(...list(author[1].toLowerCase()));
-  }
-  return { reviews, authorLabs };
-}
+export { parseMarkers } from './review-marker.js';
 
 function reviewLogin(entry) {
   const login = entry.author?.login ?? entry.author ?? entry.user?.login;
@@ -197,31 +191,12 @@ function crossLabReview(pr, head, budget) {
   if (savedReviews.some(entry => entry?.state === 'CHANGES_REQUESTED')) return fact('fail', requestEvidence);
   if (!Number.isSafeInteger(unresolvedThreads) || unresolvedThreads < 0) return fact('unknown', { reason: 'invalid unresolvedThreads' });
   if (unresolvedThreads > 0) return fact('fail', requestEvidence);
-  const authorLabs = pr.authorLabs ?? [];
-  if (!Array.isArray(authorLabs) || !authorLabs.every(lab => typeof lab === 'string' && lab.trim())) {
-    return fact('unknown', { reason: 'invalid authorLabs' });
-  }
-  const labs = new Set(authorLabs.map(lab => lab.trim().toLowerCase()));
-  const reviews = [];
-  for (const lab of parseMarkers(typeof pr.body === 'string' ? pr.body : '').authorLabs) labs.add(lab);
-  for (const field of ['comments', 'reviews']) {
-    const entries = pr[field];
-    if (entries === undefined) continue;
-    if (!Array.isArray(entries)) return fact('unknown', { reason: 'invalid review list' });
-    for (const entry of entries) {
-      const body = typeof entry === 'string' ? entry : entry?.body;
-      const markers = parseMarkers(typeof body === 'string' ? body : '');
-      for (const lab of markers.authorLabs) labs.add(lab);
-      const state = field === 'reviews' ? entry?.state : undefined;
-      if (state !== undefined && !['APPROVED', 'COMMENTED'].includes(state)) continue;
-      if (typeof body !== 'string') return fact('unknown', { reason: 'missing comment or review body' });
-      reviews.push(...markers.reviews);
-    }
-  }
+  const history = reviewHistory(pr);
+  if (history.status) return history;
+  const { labs, reviews, highestRound } = history;
   const evidence = { ...requestEvidence, authorLabs: [...labs], reviews };
   if (!labs.size) return fact('unknown', { ...evidence, reason: 'missing author labs' });
   if (!reviews.length) return fact('unknown', evidence);
-  const highestRound = reviews.reduce((max, review) => Math.max(max, review.round), 0);
   const overrun = reviewOverrun(highestRound, budget);
   if (overrun) return fact('fail', { ...evidence, ...overrun });
   const current = reviews.filter(({ sha }) => atHead(sha));
@@ -234,12 +209,13 @@ function crossLabReview(pr, head, budget) {
 }
 
 /** Evaluate one resolved Git comparison and its optional saved PR metadata. */
-export function evaluatePrGate({ paths, head, pr = null, stops = [], excludeStops = [], security = false,
+export function evaluatePrGate({ paths, head, repo, scope, evidence, pr = null, stops = [], excludeStops = [], security = false,
   afterCouncil = false, effect = undefined, comparisonError = '', hygiene = null }) {
   const unknownPaths = comparisonError ? fact('unknown', { reason: comparisonError }) : null;
   const stopped = unknownPaths ?? stopPaths(paths, stops, excludeStops);
   const budget = reviewBudget(security || !!stopped.evidence.matches?.length, afterCouncil);
   const unknownRoundBudget = security ? null : unknownPaths;
+  const local = !pr && !evidence ? fact('n/a', { reason: 'no --pr-file or --evidence supplied' }) : null;
   const terms = {
     'stop-paths': stopped,
     effect: pr || effect !== undefined ? mergeEffect(effect) : noMetadata(),
@@ -250,6 +226,8 @@ export function evaluatePrGate({ paths, head, pr = null, stops = [], excludeStop
     'scope-lock': pr ? (unknownPaths ?? scopeLock(paths, pr.body)) : noMetadata(),
     'head-match': pr ? headMatch(head, pr.headRefOid) : noMetadata(),
     checks: pr ? checkRuns(pr) : noMetadata(),
+    'full-review': local ?? fullReview(pr, scope),
+    'entrypoint-evidence': local ?? unknownPaths ?? entrypointEvidence(repo, head, paths, evidence?.entrypoints),
     'cross-lab-review': pr ? (unknownRoundBudget ?? crossLabReview(pr, head, budget)) : noMetadata(),
   };
   const summary = { pass: 0, fail: 0, unknown: 0, na: 0 };
@@ -258,12 +236,19 @@ export function evaluatePrGate({ paths, head, pr = null, stops = [], excludeStop
 }
 
 const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> --base <ref> --head <ref>
-       [--pr-file <json>] [--effect <value>] [--stops <file>] [--security] [--after-council] [--allow-large] [--json]
+       [--pr-file <json>] [--evidence FILE] [--effect <value>] [--stops <file>] [--security] [--after-council] [--allow-large] [--json]
 --repo, --base, --head  Compare the merge-base to the resolved head in this checkout.
 --pr-file  Read saved scope, head, checks, reviews, body, reviewer requests and merge queue metadata.
            Review order uses submittedAt or submitted_at, or oldest-first input without timestamps.
            Supply commit.oid or commit_id and explicit findings/blockers counts or lists
            to identify clean bot follow-ups. All open change requests still block.
+--evidence Read driver JSON {entrypoints: [{subsystem, paths: [changed paths],
+           entrypoint: {path, line}, tests: [{path, start, end}], command, result: {head, exitCode}}]}.
+           Use positive 1-based inclusive lines in head files and a zero exit at that full SHA.
+           Cover deletions and both rename sides. Exempt test/, tests/, __tests__/ at any depth
+           and filenames *.test.*, *.spec.*, *_test.*, test_*.* from changed path accounting.
+           Reviewers verify the real call chain, because this checks completeness only.
+           Either snapshot enables both terms. Missing proof holds.
 --stops    Read {"stops":[...],"excludeStops":[...]} (default: .axstack/stops.json in the resolved base commit).
            Optional exclusions apply only to built-ins, never explicit stops or .axstack/stops.json.
 --effect   Trusted driver assessment: below-staging | staging-or-higher | live | unknown.
@@ -278,7 +263,7 @@ const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> -
 
 Collect complete, current, paginated evidence. Include these fields in a JSON object.
 
-- headRefOid, body, requestedReviewers, requestedTeams. Check team
+- headRefOid, baseRefOid, body, requestedReviewers, requestedTeams. Check team
   and individual requests against authority. Never re-request on each push.
 - checks with name, status and conclusion, and unresolvedThreads as a
   count. Preserve truncation flags, because partial data cannot prove green.
@@ -290,8 +275,10 @@ Collect complete, current, paginated evidence. Include these fields in a JSON ob
   repository rules and the PR. Missing queue visibility blocks enqueue.
 
 A passing independent review is represented in comments or reviews by
-<!-- axstack-review r=1 sha=FULL_HEAD lab=google --> with actual round,
-full SHA and lab.
+<!-- axstack-review r=N sha=FULLHEAD lab=L base=B scope=full digest=D -->
+Use the highest round N, independent lab L, full head and forge base SHAs
+and digest D from axstack pr review. Legacy and short markers count for history.
+The driver verifies the actual T3 run, because markers can be copied.
 
 See axstack pr review --help for the review packet and receipt.
 Read-only Git via git-argv.js and optional JSON input files. Writes nothing and retains no state.
@@ -307,7 +294,7 @@ function options([command, ...argv]) {
     const key = argv[i];
     if (Object.hasOwn(args, key)) throw Error(`duplicate argument: ${key}`);
     if (key === '--json' || key === '--security' || key === '--after-council' || key === '--allow-large') args[key] = true;
-    else if (['--repo', '--base', '--head', '--pr-file', '--stops', '--effect'].includes(key)) {
+    else if (['--repo', '--base', '--head', '--pr-file', '--evidence', '--stops', '--effect'].includes(key)) {
       const value = argv[++i];
       if (!value || value.startsWith('-')) throw Error(`missing value for ${key}`);
       args[key] = value;
@@ -322,7 +309,7 @@ function options([command, ...argv]) {
 
 function runGit(repo, ...args) {
   return Bun.spawnSync(gitArgv('-C', repo, ...args), {
-    env: { ...gitEnv(), GIT_NO_LAZY_FETCH: '1' }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
+    env: { ...gitEnv(), GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1' }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
   });
 }
 
@@ -447,7 +434,9 @@ export function main(argv) {
       }
     }
     const pr = args['--pr-file'] ? readObject(args['--pr-file']) : null;
-    const facts = evaluatePrGate({ ...comparison, head, stops, excludeStops, pr, comparisonError,
+    const evidence = args['--evidence'] ? readObject(args['--evidence']) : undefined;
+    const scope = pr || evidence ? packetScope(repo, base, head) : undefined;
+    const facts = evaluatePrGate({ ...comparison, repo, scope, evidence, head, stops, excludeStops, pr, comparisonError,
       security: args['--security'], afterCouncil: args['--after-council'], effect: args['--effect'] });
     console.log(JSON.stringify({ base, head, mergeBase, ...facts }, null, args['--json'] ? 0 : 2));
     return facts.summary.fail || facts.summary.unknown ? 2 : 0;

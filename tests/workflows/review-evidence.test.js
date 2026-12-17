@@ -1,0 +1,181 @@
+import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
+
+const dir = mkdtempSync(`${process.env.TMPDIR || '/tmp'}/review-proof-`);
+const repo = `${dir}/repo`;
+const scripts = `${import.meta.dir}/../../skills/axstack/scripts`;
+const env = { ...gitEnv(), GIT_CONFIG_GLOBAL: `${dir}/gitconfig`, GIT_CONFIG_NOSYSTEM: '1', GIT_NO_LAZY_FETCH: '1' };
+const put = (path, text) => writeFileSync(`${repo}/${path}`, text);
+let base, prior, head, digest;
+function git(...args) {
+  const r = Bun.spawnSync(gitArgv('-C', repo, '-c', 'user.name=Tester', '-c', 'user.email=test@example.test', ...args), { env });
+  expect(r.exitCode, r.stderr.toString()).toBe(0);
+  return r.stdout.toString().trim();
+}
+function commit(message) {
+  git('add', '-A');
+  git('commit', '-qm', message);
+  return git('rev-parse', 'HEAD');
+}
+function cli(script, ...args) {
+  const r = Bun.spawnSync([process.execPath, '--no-env-file', `${scripts}/${script}.js`, ...args, '--repo', repo, '--json'],
+    { env, cwd: dir });
+  expect([0, 2], r.stderr.toString()).toContain(r.exitCode);
+  return { ...JSON.parse(r.stdout.toString()), code: r.exitCode };
+}
+const packet = (from, to) => cli('review-packet', '--base', from, '--head', to);
+beforeAll(() => {
+  mkdirSync(repo);
+  git('init', '-q');
+  put('old.js', 'export const a = 1;\n');
+  put('gone.js', 'deleted');
+  put('gone.test.js', 'deleted test');
+  put('same.test.js', 'import { test, expect } from "bun:test";\ntest("ok", () => expect(true).toBe(true));\n');
+  base = commit('test: baseline');
+  renameSync(`${repo}/old.js`, `${repo}/new.js`);
+  commit('refactor: rename');
+  rmSync(`${repo}/gone.js`);
+  commit('refactor: remove obsolete file');
+  rmSync(`${repo}/gone.test.js`);
+  prior = commit('test: drop obsolete test');
+  put('main.js', 'export const main = 1;\n');
+  head = commit('feat: add entrypoint');
+  digest = packet(base, head).digest;
+  put('gone.test.js', 'untracked');
+  put('same.test.js', '');
+});
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+function facts(pr, evidence, to = head, from = base) {
+  const args = ['facts', '--base', from, '--head', to, '--effect', 'below-staging'];
+  for (const [flag, data] of [['--pr-file', pr], ['--evidence', evidence]]) {
+    if (data === undefined) continue;
+    const file = `${dir}/${flag}.json`;
+    writeFileSync(file, JSON.stringify(data));
+    args.push(flag, file);
+  }
+  return cli('pr-gate', ...args);
+}
+const marker = (fields = {}) => {
+  const attrs = { r: 1, sha: head, lab: 'google', base, scope: 'full', digest, ...fields };
+  return `<!-- axstack-review ${Object.entries(attrs).map(([k, v]) => k + '=' + v).join(' ')} -->`;
+};
+const snapshot = () => ({
+  baseRefOid: base, headRefOid: head, comments: [marker()], authorLabs: ['openai'],
+  checks: [{ status: 'COMPLETED', conclusion: 'SUCCESS' }], unresolvedThreads: 0,
+});
+const full = changes => facts({ ...snapshot(), ...changes }).terms['full-review'];
+
+test('full review rejects deltas, copied markers, short SHAs and non-independent labs', () => {
+  const delta = packet(prior, head);
+  for (const comment of [
+    marker({ base: prior, digest: delta.digest }), marker({ digest: delta.digest }),
+    marker({ sha: prior, digest: packet(base, prior).digest }), marker({ sha: head.slice(0, 8) }),
+    marker({ lab: 'OpenAI' }), marker({ scope: 'delta' }), marker({ base: prior }),
+    `<!-- axstack-review r=1 sha=${head} lab=google -->`,
+  ]) {
+    const term = full({ comments: [comment] });
+    expect(term.status, comment).toBe('fail');
+    expect(term.evidence.markers[0].reasons.length).toBeGreaterThan(0);
+  }
+  expect(full({ body: '<!-- axstack-author labs=google -->' }).status).toBe('fail');
+  expect(full({ baseRefOid: prior }).status).toBe('fail');
+});
+
+test('legacy and abbreviated markers still raise the highest round', () => {
+  for (const sha of [head, head.slice(0, 7)]) {
+    const legacy = `<!-- axstack-review r=2 sha=${sha} lab=google -->`;
+    expect(full({ comments: [marker(), legacy] }).status).toBe('fail');
+    expect(full({ comments: [legacy], reviews: [{ body: marker({ r: 2 }), state: 'APPROVED' }] }).status).toBe('pass');
+  }
+});
+
+test('incomplete history, ineligible reviews and ambiguous ancestry hold', () => {
+  for (const change of [
+    { comments: [] }, { commentsTruncated: true }, { reviewsTruncated: true }, { authorLabs: [] },
+    { baseRefOid: undefined }, { baseRefOid: base.slice(0, 7) },
+    { comments: [], reviews: [{ body: marker(), state: 'DISMISSED' }] },
+  ]) expect(full(change).status).toBe('unknown');
+  const sibling = git('commit-tree', 'HEAD^{tree}', '-m', 'sibling', '-p', base);
+  const merge = (a, b) => git('commit-tree', 'HEAD^{tree}', '-m', 'merge', '-p', a, '-p', b);
+  const from = merge(head, sibling);
+  const result = facts({ ...snapshot(), baseRefOid: from }, undefined, merge(sibling, head), from);
+  expect(result.terms['full-review'].status).toBe('unknown');
+});
+
+const proof = () => ({
+  subsystem: 'orders', paths: ['old.js', 'new.js', 'gone.js', 'main.js'],
+  entrypoint: { path: 'main.js', line: 1 }, tests: [{ path: 'same.test.js', start: 1, end: 2 }],
+  command: 'bun test same.test.js', result: { head, exitCode: 0 },
+});
+const entry = changes => facts(undefined, { entrypoints: [{ ...proof(), ...changes }] }).terms['entrypoint-evidence'];
+
+test('a complete snapshot passes using an unchanged test from head despite working tree edits', () => {
+  const result = facts(snapshot(), { entrypoints: [proof()] });
+  expect(result.terms['entrypoint-evidence'].status).toBe('pass');
+  expect(result.terms['full-review'].status).toBe('pass');
+  expect(result.code).toBe(0);
+});
+
+test('missing proof holds and reports uncovered deletions and both sides of renames', () => {
+  const partial = facts(undefined, {});
+  expect(partial.terms['full-review'].status).toBe('unknown');
+  expect(partial.terms['entrypoint-evidence'].status).toBe('unknown');
+  for (const change of [{ command: ' ' }, { result: null }, { tests: [] }, { entrypoint: null }, { subsystem: '' }]) {
+    expect(entry(change).status).toBe('unknown');
+  }
+  expect(entry({ paths: ['main.js'] })).toMatchObject({
+    status: 'unknown', evidence: { uncovered: ['gone.js', 'new.js', 'old.js'] },
+  });
+});
+
+test('absent files, invalid lines and stale or failing results override missing proof', () => {
+  for (const change of [
+    { entrypoint: { path: 'old.js', line: 1 } }, { entrypoint: { path: 'main.js', line: 2 } },
+    { entrypoint: { path: 'main.js', line: 0 } }, { tests: [{ path: 'gone.test.js', start: 1, end: 1 }] },
+    ...[[0, 1], [1, 3], [2, 1], [1, 1.5]].map(([start, end]) => ({ tests: [{ path: 'same.test.js', start, end }] })),
+    { result: { head: prior, exitCode: 0 } }, { result: { head, exitCode: '0' } },
+  ]) expect(entry({ ...change, command: '' }).status, JSON.stringify(change)).toBe('fail');
+});
+
+test('hand wiring misses double wrapping while stock cancel detects it and proves the repair', () => {
+  git('restore', 'same.test.js');
+  rmSync(`${repo}/gone.test.js`);
+  const gateway = `export class PaperTransport {
+  send(id) { return id; }
+}
+export class OrderGateway {
+  constructor(transport) { this.transport = transport; }
+  cancel(id) { return this.transport.send(id); }
+}
+`;
+  const factory = 'export const stock = () => new OrderGateway(new PaperTransport());';
+  put('orders.js', gateway + factory.replace('new PaperTransport()', 'new OrderGateway(new PaperTransport())'));
+  const check = expression => `import { test, expect } from 'bun:test';
+import { OrderGateway, PaperTransport, stock } from './orders.js';
+test('cancel', () => expect(${expression}.cancel(42)).toBe(42));
+`;
+  put('hand.test.js', check('new OrderGateway(new PaperTransport())'));
+  put('stock.test.js', check('stock()'));
+  const broken = commit('feat: add stock factory');
+  function run(file) {
+    return Bun.spawnSync([process.execPath, '--no-env-file', 'test', file], { cwd: repo, env });
+  }
+  function stockEvidence(to, code) {
+    const result = run('stock.test.js');
+    expect(result.exitCode, result.stderr.toString()).toBe(code);
+    if (code) expect(result.stderr.toString()).toContain('send is not a function');
+    const evidence = { entrypoints: [{
+      subsystem: 'orders', paths: ['orders.js'], entrypoint: { path: 'orders.js', line: 8 },
+      tests: [{ path: 'stock.test.js', start: 3, end: 3 }], command: 'bun --no-env-file test stock.test.js',
+      result: { head: to, exitCode: result.exitCode },
+    }] };
+    return facts(undefined, evidence, to, head).terms['entrypoint-evidence'].status;
+  }
+  expect(run('hand.test.js').exitCode).toBe(0);
+  const failed = stockEvidence(broken, 1);
+  put('orders.js', gateway + factory);
+  const repaired = stockEvidence(commit('fix: wrap paper transport once'), 0);
+  expect([failed, repaired]).toEqual(['fail', 'pass']);
+});

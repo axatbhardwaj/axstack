@@ -44,20 +44,29 @@ function git(repo, ...args) {
 
 const diff = ['diff', '--diff-algorithm=myers', '--inter-hunk-context=0', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--ignore-submodules=none'];
 
-function changes(repo, mergeBase, head) {
+function changes(repo, mergeBase, head, files) {
   const raw = git(repo, ...diff, '--raw', '--no-abbrev', '-z', '-M', mergeBase, head, '--');
   const fields = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw).split('\0');
-  const paths = new Set(), files = [];
+  const paths = new Set();
   for (let i = 0; i < fields.length - 1;) {
     const [before, after, oldId, id, status] = fields[i++].split(' ');
     const oldPath = fields[i++];
     const path = status.startsWith('R') ? fields[i++] : oldPath;
     paths.add(oldPath);
     paths.add(path);
-    if (after.startsWith('100')) files.push({ path, id, oldId: before.startsWith(':100') ? oldId : null });
+    const oldBlob = before.startsWith(':100') ? oldId : null;
+    files.push({ path, id: after.startsWith('100') ? id : null, oldId: oldBlob });
   }
-  return { paths: [...paths].sort(), files };
+  return [...paths].sort();
 }
+
+// Mask whole source before selecting added lines so block comments can span hunks.
+function codeLines(source) {
+  const tokens = /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`|(?<![\w./])\/(?:\\.|[^/\\\s])+\/[dgimsuvy]*/g;
+  return source.replace(tokens, token => /^\/[^/*]/.test(token) ? token : token.replace(/[^\n]/g, ' ')).split('\n');
+}
+
+const lineCount = source => source ? source.split('\n').length - Number(source.endsWith('\n')) : 0;
 
 function signalsFor(repo, files) {
   const signals = [], seen = new Map();
@@ -71,22 +80,48 @@ function signalsFor(repo, files) {
     else if (first.path !== location.path) add(kind, { first, ...location, fingerprint: key });
   }
   files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-  for (const { path, id, oldId } of files) {
+  // Count removed lines so each one excuses a single moved copy, not every duplicate.
+  const removed = new Map();
+  const remove = line => removed.set(line, (removed.get(line) ?? 0) + 1);
+  for (const file of files) {
+    const { id, oldId } = file;
+    if (!oldId || id === oldId) continue;
+    if (!id) {
+      const bytes = git(repo, 'cat-file', 'blob', oldId);
+      if (!bytes.includes(0)) for (const line of bytes.toString().split('\n')) remove(line.trim());
+      continue;
+    }
+    file.patch = git(repo, ...diff, '-U0', oldId, id).toString().split('\n');
+    let inHunk = false;
+    for (const line of file.patch) {
+      if (line.startsWith('@@ ')) inHunk = true;
+      if (inHunk && line.startsWith('-')) remove(line.slice(1).trim());
+    }
+  }
+  for (const { path, id, oldId, patch } of files) {
+    if (!id || id === oldId) continue;
     const bytes = git(repo, 'cat-file', 'blob', id);
     if (bytes.includes(0)) continue;
     const source = bytes.toString();
-    const lines = source.split('\n').length - Number(source.endsWith('\n'));
-    if (lines > 400) add('large-file', { path, lines });
-    if (id === oldId) continue;
+    const lines = lineCount(source);
+    if (lines > 400) {
+      const prior = oldId ? lineCount(git(repo, 'cat-file', 'blob', oldId).toString()) : 0;
+      if (prior <= 400 || lines - prior > 100) add('large-file', { path, lines });
+    }
+    const code = codeLines(source);
     let line = 0;
     const block = [];
     function inspect(text) {
       const location = { path, line: ++line };
-      for (const match of text.matchAll(/(?<![\w$])([\w$]+)\._[a-zA-Z]\w*/g)) {
+      const key = text.trim();
+      // A moved line keeps an existing reach-in but still counts toward duplication.
+      const moved = key && removed.get(key) > 0;
+      if (moved) removed.set(key, removed.get(key) - 1);
+      for (const match of moved ? [] : code[line - 1].matchAll(/(?<![\w$])([\w$]+)\._[a-zA-Z]\w*/g)) {
         const [access, owner] = match;
         if (!['this', 'self', 'cls'].includes(owner)) add('private-reach', { ...location, access, column: match.index + 1 });
       }
-      for (const match of text.matchAll(/(?<![\w./])\/(?:\\.|[^/\\\s])+\/[dgimsuvy]*/g)) {
+      for (const match of code[line - 1].matchAll(/(?<![\w./])\/(?:\\.|[^/\\\s])+\/[dgimsuvy]*/g)) {
         duplicate('duplicate-regex', match[0], { ...location, column: match.index + 1 });
       }
       if (!text.trim()) return;
@@ -99,8 +134,7 @@ function signalsFor(repo, files) {
       continue;
     }
     let inHunk = false;
-    const patch = git(repo, ...diff, '-U0', oldId, id).toString();
-    for (const text of patch.split('\n')) {
+    for (const text of patch) {
       const hunk = /^@@ .*? \+(\d+)/.exec(text);
       if (hunk) {
         inHunk = true;
@@ -141,6 +175,16 @@ function validateReceipt(file, packet) {
   return term(errors.length ? 'fail' : 'pass', { errors, digest: packet.digest });
 }
 
+// The packet CLI also needs the changed blobs for signals. Facts only need scope.
+export function packetScope(repo, base, head, files = []) {
+  const bases = git(repo, 'merge-base', '--all', base, head).toString().trim().split('\n').filter(Boolean);
+  if (bases.length !== 1) return { bases };
+  const [mergeBase] = bases;
+  const paths = changes(repo, mergeBase, head, files);
+  const scope = { base, mergeBase, head, paths };
+  return { ...scope, digest: hash({ version: 1, ...scope }) };
+}
+
 export function main(argv) {
   try {
     if (argv.length === 1 && argv[0] === '--help') {
@@ -151,18 +195,16 @@ export function main(argv) {
     const repo = args['--repo'];
     const resolve = ref => git(repo, 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}').toString().trim();
     const base = resolve(args['--base']), head = resolve(args['--head']);
-    const bases = git(repo, 'merge-base', '--all', base, head).toString().trim().split('\n').filter(Boolean);
+    const files = [];
+    const scope = packetScope(repo, base, head, files);
     const print = packet => console.log(JSON.stringify(packet, null, args['--json'] ? 0 : 2));
-    if (bases.length !== 1) {
-      print({ base, head, terms: { ancestry: term('unknown', { bases }) } });
+    if (!('mergeBase' in scope)) {
+      print({ base, head, terms: { ancestry: term('unknown', { bases: scope.bases }) } });
       return 2;
     }
-    const [mergeBase] = bases;
-    const { paths, files } = changes(repo, mergeBase, head);
-    const scope = { version: 1, base, mergeBase, head, paths };
-    const packet = { ...scope, digest: hash(scope), rubric, signals: signalsFor(repo, files) };
+    const packet = { version: 1, ...scope, rubric, signals: signalsFor(repo, files) };
     const receipt = validateReceipt(args['--receipt'], packet);
-    print({ ...packet, terms: { ancestry: term('pass', { bases }), receipt } });
+    print({ ...packet, terms: { ancestry: term('pass', { bases: [scope.mergeBase] }), receipt } });
     return receipt.status === 'fail' ? 2 : 0;
   } catch (error) {
     console.error(`pr review: ${error.message}`);
