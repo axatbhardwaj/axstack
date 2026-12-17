@@ -1,5 +1,5 @@
 {
-  "acceptedRevision": "r3",
+  "acceptedRevision": "r4",
   "requirements": [
     "R1",
     "R2",
@@ -45,7 +45,7 @@
   "tickets": [
     {
       "id": "T1",
-      "revision": "r3",
+      "revision": "r4",
       "requirementIds": [
         "R3",
         "R4",
@@ -73,7 +73,7 @@
     },
     {
       "id": "T2",
-      "revision": "r3",
+      "revision": "r4",
       "requirementIds": [
         "R1",
         "R2",
@@ -86,7 +86,7 @@
       ],
       "outcome": "axstack context sync previews and applies one canonical commit and doctor reports drift.",
       "owner": "axstack-author in a worktree, driven by this driver",
-      "target": "src/context-source.js, src/context.js CLI, docs/installation.md, tests/installer/context-source.test.js, writer lock sharing in src/context-apply.js",
+      "target": "src/context-source.js, src/context.js CLI, lock owner record and recovery in src/context-apply.js and src/context-state.js, docs/installation.md, tests/installer/context-source.test.js",
       "exclusions": [
         "Creating the private repository",
         "Timers or daemons",
@@ -101,7 +101,11 @@
         "Good to bad to --revision good ends with good sources and outputs",
         "A pending record survives a crash; doctor says interrupted; resume completes only on from or to digests",
         "Seed adoption succeeds only on byte-identical sources",
-        "Wrong repository or non-private visibility holds before fetch"
+        "Wrong repository or non-private visibility holds before fetch",
+        "Doctor returns each state in the spec table with its exit code",
+        "recover --apply completes after a crash after each harness replacement and before manifest publication, only when the owner process is dead and every file matches a recorded snapshot",
+        "Invalid name, symlink, incomplete tree and unmanaged extra file each hold with no write",
+        "Another private repository with self-consistent metadata and a fork both hold"
       ],
       "falseSuccess": "Rollback reinstates bad outputs, a crash resumes blindly, or all hosts equally behind read current.",
       "evidence": [
@@ -112,7 +116,7 @@
     },
     {
       "id": "T3",
-      "revision": "r3",
+      "revision": "r4",
       "requirementIds": [
         "R5",
         "R6"
@@ -130,7 +134,10 @@
         "Stale, future and failed samples read unknown",
         "denies excludes regardless of observations",
         "teams-read is unknown while container access is unobservable",
-        "Missing or malformed fact reads unknown while observed false excludes"
+        "Missing or malformed fact reads unknown while observed false excludes",
+        "gpu without nvidiactl is excluded and unattended on battery is excluded",
+        "teams-read with display false is excluded and otherwise unknown",
+        "Unknown task throws; absent card or another host observation is unknown"
       ],
       "falseSuccess": "pgrep -f matches the probe shell, or axat-vps becomes eligible when Ardia is observed.",
       "evidence": [
@@ -140,7 +147,7 @@
     },
     {
       "id": "T4",
-      "revision": "r3",
+      "revision": "r4",
       "requirementIds": [
         "R6"
       ],
@@ -167,7 +174,7 @@
     },
     {
       "id": "T5",
-      "revision": "r3",
+      "revision": "r4",
       "requirementIds": [
         "R1",
         "R7"
@@ -187,9 +194,10 @@
       "acceptanceChecks": [
         "Seed commit digests equal current host bytes",
         "Every card validates with the T1 parser",
-        "Each host adopts the seed then applies the policy commit with a backup and doctor current"
+        "Each host adopts the seed then applies the policy commit with a backup and doctor current",
+        "All four rendered harness files carry the browser rule, io for other tests, the VOA sweep on io and the axat-vps exclusion"
       ],
-      "falseSuccess": "Policy text drifts from the approved D3 and D4 wording.",
+      "falseSuccess": "core.md keeps the io-only browser rule or the policy drifts from the approved D3 and D4 wording.",
       "evidence": [
         "Digest comparison against all five hosts",
         "Policy diff shown in the T5 report"
@@ -197,7 +205,7 @@
     },
     {
       "id": "T6",
-      "revision": "r3",
+      "revision": "r4",
       "requirementIds": [
         "R9",
         "R10",
@@ -221,7 +229,11 @@
         "Each exclusion is tested alone in an eligible directory",
         "Empty remote creates the host branch and a concurrent creation holds",
         "Repeat with no change makes no commit",
-        "Files above 1 MiB are skipped and listed; a snapshot above 100 MiB holds and lists the largest paths"
+        "Files above 1 MiB are skipped and listed; a snapshot above 100 MiB holds and lists the largest paths",
+        "access_token, refresh_token, a short password and env syntax inside an eligible text file hold",
+        "settings.json.orig, CLAUDE.md.bak and a renamed settings export are excluded",
+        "Identity is derived from the gh login and another private repository or a fork holds",
+        "An insteadOf rewrite cannot move the push away from the verified destination"
       ],
       "falseSuccess": "The scan reads files before staging, a quoted credential field passes, or git config redirects the push.",
       "evidence": [
