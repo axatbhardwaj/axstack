@@ -1,0 +1,221 @@
+{
+  "acceptedRevision": "r2",
+  "requirements": [
+    "R1",
+    "R2",
+    "R3",
+    "R4",
+    "R5",
+    "R6",
+    "R7",
+    "R8",
+    "R9",
+    "R10",
+    "R11"
+  ],
+  "glossary": [
+    {
+      "term": "Context",
+      "definition": "Private harness rules rendered by axstack context into one owned block per harness file."
+    }
+  ],
+  "proposedTerms": [
+    {
+      "term": "Host card",
+      "definition": "Declared hosts/<host>.md with role, summary, accepts and denies for one host."
+    },
+    {
+      "term": "Observation",
+      "definition": "A read-time fact with value, state and observedAt that is never persisted."
+    },
+    {
+      "term": "Placement state",
+      "definition": "eligible, unknown or excluded for one host and task class, with a reason."
+    },
+    {
+      "term": "Canonical commit",
+      "definition": "The private source repository commit a sync resolved and applied."
+    },
+    {
+      "term": "State backup",
+      "definition": "On-demand push of scanned Axstack state text to a per-host branch of the private axstack-state repository."
+    }
+  ],
+  "tickets": [
+    {
+      "id": "T1",
+      "revision": "r2",
+      "requirementIds": [
+        "R3",
+        "R4",
+        "R8"
+      ],
+      "dependencies": [],
+      "outcome": "Host cards parse and render This host plus a declared fleet index; a missing card is a doctor gap.",
+      "owner": "axstack-author in a worktree, driven by this driver",
+      "target": "src/context-hosts.js, src/context-modules.js, one profile line in src/context.js, tests/installer/context-hosts.test.js",
+      "exclusions": [
+        "Network reads",
+        "Observed facts",
+        "axstack fleet"
+      ],
+      "acceptanceChecks": [
+        "Injected hostname renders its card",
+        "Missing card renders This host: unknown and doctor exits 2",
+        "Rendered GEMINI file stays under 24000 bytes"
+      ],
+      "falseSuccess": "Renders only because the development hostname matches a fixture.",
+      "evidence": [
+        "Red then green fixtures with injected hostnames including mismatch and missing"
+      ]
+    },
+    {
+      "id": "T2",
+      "revision": "r2",
+      "requirementIds": [
+        "R1",
+        "R2",
+        "R8"
+      ],
+      "dependencies": [
+        "T1",
+        "T6"
+      ],
+      "outcome": "axstack context sync previews and applies one canonical commit and doctor reports drift.",
+      "owner": "axstack-author in a worktree, driven by this driver",
+      "target": "src/context-source.js, src/context.js CLI, docs/installation.md, tests/installer/context-source.test.js",
+      "exclusions": [
+        "Creating the private repository",
+        "Timers or daemons",
+        "Changing the v1 manifest",
+        "bin/axstack.js and AGENTS.md (owned by T6)"
+      ],
+      "acceptanceChecks": [
+        "Preview writes nothing",
+        "Apply writes 0600 sources and renders and a repeat writes nothing",
+        "Local edit holds",
+        "Doctor reports behind when all hosts lag"
+      ],
+      "falseSuccess": "All hosts equally behind read current, or a crash after source write reads as a local edit.",
+      "evidence": [
+        "Fixture fetcher one commit ahead",
+        "Fault injection between source write and render expects pending-render"
+      ]
+    },
+    {
+      "id": "T3",
+      "revision": "r2",
+      "requirementIds": [
+        "R5",
+        "R6"
+      ],
+      "dependencies": [],
+      "outcome": "A pure probe parser and fail-closed classify return eligible, unknown or excluded with reasons.",
+      "owner": "axstack-author in a worktree, driven by this driver",
+      "target": "src/host-capabilities.js, tests/installer/host-capabilities.test.js",
+      "exclusions": [
+        "SSH execution",
+        "axstack fleet command",
+        "Persisting observations"
+      ],
+      "acceptanceChecks": [
+        "Stale, future and failed samples read unknown",
+        "denies excludes regardless of observations",
+        "teams-read is unknown while container access is unobservable"
+      ],
+      "falseSuccess": "pgrep -f matches the probe shell, or axat-vps becomes eligible when Ardia is observed.",
+      "evidence": [
+        "Parser fixture with a probing shell line",
+        "axat-vps fixture with Ardia true returns excluded"
+      ]
+    },
+    {
+      "id": "T4",
+      "revision": "r2",
+      "requirementIds": [
+        "R6"
+      ],
+      "dependencies": [
+        "T1",
+        "T3"
+      ],
+      "outcome": "axstack fleet view joins cards, one probe per host and routes into per-task placement states.",
+      "owner": "orchestrator fan-out driver (HOLD for sequencing)",
+      "target": "axstack fleet command files owned by the fan-out driver",
+      "exclusions": [
+        "Dispatching agents",
+        "Granting authority"
+      ],
+      "acceptanceChecks": [
+        "Collector-side timestamps",
+        "Card denies overrides fleet-routing taskOrders",
+        "Unreachable host reads unknown"
+      ],
+      "falseSuccess": "Ranks by load before filtering denies and required facts.",
+      "evidence": [
+        "Contract fixtures from T3 run through the command"
+      ]
+    },
+    {
+      "id": "T5",
+      "revision": "r2",
+      "requirementIds": [
+        "R1",
+        "R7"
+      ],
+      "dependencies": [
+        "T1",
+        "T2"
+      ],
+      "outcome": "Private repository seeded from current identical bytes with five host cards and capability-routed fleet.md and ui.md.",
+      "owner": "this driver; Axat consented 2026-12-18 to repo creation, seeding and hash-guarded apply on five hosts",
+      "target": "private axatbhardwaj/axstack-context repository",
+      "exclusions": [
+        "Host rollout and release",
+        "Ardia installation",
+        "Teams sign-in"
+      ],
+      "acceptanceChecks": [
+        "Seed commit digests equal current host bytes",
+        "Every card validates with the T1 parser",
+        "Policy text matches Axat's approved wording"
+      ],
+      "falseSuccess": "Policy text drifts from the approved D3 and D4 wording.",
+      "evidence": [
+        "Digest comparison against all five hosts",
+        "Policy diff shown in the T5 report"
+      ]
+    },
+    {
+      "id": "T6",
+      "revision": "r2",
+      "requirementIds": [
+        "R9",
+        "R10",
+        "R11"
+      ],
+      "dependencies": [],
+      "outcome": "axstack state backup previews, scans and pushes allowlisted state text to host/<hostname> in private axstack-state.",
+      "owner": "axstack-author in a worktree, driven by this driver",
+      "target": "src/state-backup.js, src/secret-scan.js, bin/axstack.js, AGENTS.md Interfaces, docs/host-operations.md, tests/installer/state-backup.test.js",
+      "exclusions": [
+        "Timers or daemons",
+        "Context sources",
+        "Binaries, archives, worktree caches and settings backups"
+      ],
+      "acceptanceChecks": [
+        "Preview writes nothing",
+        "Any secret hit holds the commit and never prints the value",
+        "Public or unknown visibility holds before git runs",
+        "Repeat with no change makes no commit",
+        "Files above 1 MiB are skipped and listed; a snapshot above 100 MiB holds and lists the largest paths"
+      ],
+      "falseSuccess": "The scan reads files before staging so a later write slips through, or settings copies with .md names are included.",
+      "evidence": [
+        "Fixture token written after selection must hold",
+        "Fixture tree with before-x/orig/CLAUDE.md and context/backups stays excluded",
+        "Local bare remote fixture for push and no-change runs"
+      ]
+    }
+  ]
+}
