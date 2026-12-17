@@ -379,3 +379,27 @@ test('an empty --usage-file or other value flag is an error and never reaches th
     expect(fs.existsSync(`${dir}/q.json`)).toBe(false);
   } finally { server.stop(true); }
 }));
+
+test('incompatible panel flags fail before quota probes or cache writes', () => withHome(async ({ dir, cli, put }) => {
+  const cache = `${dir}/cache.json`;
+  const inputs = ['--settings', put('s.json', settings()), '--usage-file', put('u.json', [hub(liveIo()), agy()]),
+    '--cache-file', cache, ...at(NOW), '--json'];
+  for (const panel of [['--council'], ['--role', 'axstack-scout', '--tokens', '100']]) {
+    for (const flags of [['--lab', 'claude'], ['--exclude', 'google'], ['--author-lab', 'openai'],
+      ['--mode', 'video'], ['--current', 'claude-opus-5-5'], ['--apply'], ['--dry-run'], ['--until', iso(NOW)]]) {
+      const result = await cli('pick', ...panel, ...flags, ...inputs);
+      expect([result.code, result.out, fs.existsSync(cache)], flags.join(' ')).toEqual([1, '', false]);
+      expect(result.err).toContain(flags[0]);
+    }
+    const beforeRead = await cli('pick', ...panel, '--exclude', 'google', '--settings', `${dir}/absent`);
+    expect(beforeRead.err).toContain('--exclude does not apply');
+  }
+}));
+
+test('panel selection is exclusive to pick', () => withHome(async ({ dir, cli }) => {
+  for (const flags of [['--council'], ['--role', 'axstack-scout']]) {
+    const bad = await cli('status', ...flags, '--usage-file', `${dir}/missing`);
+    expect(bad.code).toBe(1);
+    expect(bad.err).toContain('requires pick');
+  }
+}));
