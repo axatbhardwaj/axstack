@@ -101,15 +101,19 @@ test('scoped models are allowed only in their designated seats', () => {
   const t = (model, option, value = 'medium') => ({ providerInstanceId: 'x', model, options: { [option]: value } });
   const cases = [
     [t('claude-sonnet-5-5', 'effort'), ['proposal:research']],
-    [t('gpt-6.2-sol', 'reasoningEffort'), ['axstack-author', 'proposal:research']],
+    // Sol writes at high and proposes research at medium.
+    [t('gpt-6.2-sol', 'reasoningEffort'), ['proposal:research']],
+    [t('gpt-6.2-sol', 'reasoningEffort', 'high'), ['axstack-author']],
     [t('gpt-6-luna', 'reasoningEffort'), ['proposal:scout']],
     [t('gpt-6.1-terra', 'reasoningEffort'), ['proposal:budget-research']],
-    [t('gemini-4-hydrogen', 'thought_level'), ['proposal:scout', 'proposal:research', 'proposal:budget-research']],
+    [t('gemini-4-hydrogen', 'thought_level'), ['proposal:scout', 'proposal:research', 'proposal:budget-research',
+      'race-author']],
     [t('claude-haiku-5-5', 'effort'), ['axstack-sweeper', 'proposal:scout', 'proposal:budget-research']],
   ];
   const scopes = ['axstack-owner', 'axstack-driver', 'axstack-author', 'axstack-reviewer', 'axstack-scout',
     'axstack-verifier', 'axstack-sweeper', 'axstack-council', 'judge', 'proposal:scout', 'proposal:research',
-    'proposal:budget-research', 'proposal:alignment', 'proposal:spec', 'proposal:tickets', 'proposal:recovery', undefined];
+    'proposal:budget-research', 'proposal:alignment', 'proposal:spec', 'proposal:tickets', 'proposal:recovery', 'race-author',
+    undefined];
   for (const [target, allowed] of cases) {
     for (const scope of scopes) {
       if (allowed.includes(scope)) expect(assertAllowed(target, scope), `${target.model} ${scope}`).toEqual(target);
