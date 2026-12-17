@@ -1,115 +1,27 @@
-import {
-  closeSync, constants, fstatSync, lstatSync, openSync,
-  readFileSync, readlinkSync, realpathSync,
-} from 'node:fs';
-import { locateInstructionBlock } from './instructions.js';
+import { applyContext } from './context-apply.js';
+import { profileText, projectFile } from './context-block.js';
+import { FILES, GEMINI, contextFiles, requireSafe } from './context-files.js';
+import { LOCK, loadState, sameFile } from './context-state.js';
+export { projectContext } from './context-block.js';
 
-const PROFILE = '.config/axstack/context';
-const GEMINI = '.gemini/GEMINI.md';
-const FILES = [
-  ['.claude/CLAUDE.md', '.claude-alt/CLAUDE.md'],
-  ['.codex/AGENTS.md', '.codex-alt/AGENTS.md'],
-  ['.config/opencode/AGENTS.md'],
-  [GEMINI],
-];
-
-function requireSafe(condition) {
-  if (!condition) throw new Error('unsafe context input');
-}
-
-function checkOwner(stat) {
-  requireSafe(stat.uid === process.geteuid());
-  if (!stat.isSymbolicLink()) requireSafe(!(stat.mode & 0o022));
-}
-
-// Only the final component of an alternate may be a symlink.
-function inspect(home, path) {
-  let current = home;
-  for (const part of path.split('/')) {
-    current = `${current}/${part}`;
-    const stat = lstatSync(current, { throwIfNoEntry: false });
-    if (!stat) return null;
-    checkOwner(stat);
-    if (current === `${home}/${path}`) return stat;
-    requireSafe(stat.isDirectory());
-  }
-}
-
-function read(home, path) {
-  const stat = inspect(home, path);
-  if (!stat) return null;
-  requireSafe(stat.isFile() && stat.nlink === 1);
-  const fd = openSync(`${home}/${path}`,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const opened = fstatSync(fd);
-    checkOwner(opened);
-    requireSafe(opened.dev === stat.dev && opened.ino === stat.ino &&
-      opened.nlink === 1 && opened.isFile());
-    const text = new TextDecoder('utf-8', {
-      fatal: true, ignoreBOM: true,
-    }).decode(readFileSync(fd));
-    requireSafe(!text.includes('\0'));
-    return text;
-  } finally {
-    closeSync(fd);
-  }
-}
-
-function checkAlias(home, alias, path, exists) {
-  const stat = inspect(home, alias);
-  if (!stat) return false;
-  requireSafe(exists && stat.isSymbolicLink());
-  const link = readlinkSync(`${home}/${alias}`);
-  requireSafe(link === `${home}/${path}` || link === `../${path}`);
-  return true;
-}
-
-// Reserve Axstack comments except known metadata, because a misspelled
-// delimiter cannot establish ownership of an instruction block.
-const marker = /<!--\s*axstack(?!-(?:author|automation|meta|review|scope)(?=[\s:]))/gi;
-
-function profileText(home, name) {
-  const text = read(home, `${PROFILE}/${name}.md`);
-  if (name === 'legacy' && text === null) return null;
-  requireSafe(text?.trim() && !text.match(marker));
-  return text;
-}
-
-export function projectContext(text, core, legacy) {
-  const routing = locateInstructionBlock(text);
-  requireSafe((text.match(marker)?.length ?? 0) === (routing ? 2 : 0));
-  if (routing) requireSafe(routing.block.endsWith('<!-- axstack:end -->'));
-  const body = core.endsWith('\n') ? core : `${core}\n`;
-  const block = `<!-- axstack-context:begin v1 -->\n${body}<!-- axstack-context:end -->\n`;
-  if (!text) return block;
-  if (!legacy) {
-    const separator = text.endsWith('\n') ? '\n' : '\n\n';
-    return `${text}${separator}${block}`;
-  }
-  requireSafe(text.startsWith(legacy));
-  const suffix = text.slice(legacy.length);
-  // Keep CRLF together, because a prefix ending between its bytes is not a full line.
-  requireSafe(!(legacy.endsWith('\r') && suffix.startsWith('\n')));
-  requireSafe(!suffix || legacy.endsWith('\n') || /^\r?\n/.test(suffix));
-  return `${block}${suffix}`;
-}
-
-function preview(home) {
+export function runContext(home, verb, apply, afterWrite = undefined) {
   const destinations = [];
   const gaps = [];
   const held = { action: 'held', destinations, gaps };
+  const doctor = verb === 'doctor';
+  const restore = verb === 'restore';
+  const changes = [];
+  let files;
+  let state;
   try {
-    requireSafe(home?.startsWith('/') && home !== '/' &&
-      realpathSync(home) === home);
-    const stat = lstatSync(home);
-    checkOwner(stat);
-    requireSafe(stat.isDirectory());
+    files = contextFiles(home);
+    requireSafe(!files.inspect(LOCK));
+    state = loadState(files);
+    if (restore) requireSafe(state.raw);
   } catch {
-    gaps.push('Unsafe HOME');
+    gaps.push('Unsafe home, busy writer or unavailable recovery state');
     return held;
   }
-
   function check(path, operation) {
     try {
       return operation();
@@ -117,53 +29,95 @@ function preview(home) {
       gaps.push(`Cannot safely preview ${path}`);
     }
   }
-
-  const core = check('core.md', () => profileText(home, 'core'));
-  const legacy = check('legacy.md', () => profileText(home, 'legacy'));
-  for (const [path, alias] of FILES) {
-    const text = check(path, () => read(home, path));
-    const targets = [path];
-    if (alias && check(alias, () =>
-      checkAlias(home, alias, path, typeof text === 'string'))) {
-      targets.push(alias);
-    }
-    if (!core || legacy === undefined || text === undefined) continue;
+  const profile = doctor || verb === 'install' ? {
+    core: check('core.md', () => profileText(files, 'core')),
+    legacy: check('legacy.md', () => profileText(files, 'legacy')),
+  } : null;
+  for (const [index, pair] of FILES.entries()) {
+    const [path, alias] = pair;
+    const before = check(path, () => files.read(path));
+    const targets = check(alias ?? path, () => files.targets(pair, !!before));
+    const item = { path, targets: targets ?? [path], bytes: Buffer.byteLength(before?.text ?? '') };
+    if (doctor) destinations.push({ ...item, status: 'conflicting' });
+    if (!targets || before === undefined || (profile && (!profile.core || profile.legacy === undefined))) continue;
     check(path, () => {
-      const bytes = Buffer.byteLength(projectContext(text ?? '', core, legacy));
-      destinations.push({ path, targets, bytes });
-      if (path === GEMINI && bytes > 24000) {
-        gaps.push(`${path} exceeds 24000 bytes`);
+      const row = state.rows[index];
+      const owner = row?.current.owner;
+      const oldSeparator = owner?.separator ?? null;
+      let after;
+      let separator;
+      if (restore) {
+        requireSafe(sameFile(before, row.current.file));
+        after = row.previous.file;
+        requireSafe(after || targets.length === 1);
+      } else {
+        const plan = projectFile(before, owner, verb, profile?.core, profile?.legacy);
+        // Both sides must fit, because restore must be able to write the original.
+        if (path === GEMINI && item.bytes > 24000) {
+          gaps.push(`${path} already exceeds 24000 bytes`);
+          return;
+        }
+        if (doctor) {
+          destinations.at(-1).status = plan.status;
+          if (plan.status !== 'current') gaps.push(`${path}: ${plan.status}`);
+          return;
+        }
+        requireSafe(plan.text !== undefined);
+        separator = plan.separator;
+        after = plan.text === null ? null : {
+          text: plan.text, mode: before?.mode ?? 0o600, gid: before?.gid ?? process.getegid(),
+        };
       }
+      item.bytes = Buffer.byteLength(after?.text ?? '');
+      destinations.push(item);
+      if (path === GEMINI && item.bytes > 24000) gaps.push(`${path} exceeds 24000 bytes`);
+      changes.push({ path, pair, targets, before, after, oldSeparator, separator });
     });
   }
-  return gaps.length ? held : { action: 'preview', destinations, gaps };
+  if (gaps.length) return held;
+  const changed = changes.some(change => !sameFile(change.before, change.after));
+  if (apply && changed && !doctor) {
+    try {
+      applyContext(files, state, changes, profile, restore, afterWrite, gaps);
+    } catch {
+      gaps.push('Context transaction stopped');
+      return held;
+    }
+  }
+  const action = doctor ? 'current' : !apply ? 'preview' : changed ? 'applied' : 'unchanged';
+  return { action, destinations, gaps };
 }
 
-const HELP = `Usage: axstack context install [--json]
-Read-only preview of ~/.config/axstack/context/core.md and optional
-legacy.md against Claude, Codex, OpenCode and Antigravity instructions.
-Existing alternate links must point directly to their primary.
---json prints destinations, targets, projected bytes and gaps.
-Preview writes no files, launches no services and grants no approvals.
-For uncached Bun source runs set BUN_RUNTIME_TRANSPILER_CACHE_PATH=0.
-Exit 0 for preview, 2 for held, 1 for invalid arguments.`;
+const HELP = `Usage: axstack context install|uninstall|restore [--apply] [--json]
+       axstack context doctor [--json]
+Install reads ~/.config/axstack/context/core.md and optional legacy.md.
+Doctor checks sources and ownership without writes. Mutators preview by default.
+--apply updates Claude, Codex, OpenCode and Antigravity instructions and
+backups under ~/.local/state/axstack/context. It creates missing directories
+and uses an exclusive writer/ lock there. Alternate links must
+point directly to their primary. Uninstall strips owned context only.
+Restore recovers the last pre-apply files and modes if outputs still match.
+--json prints action, destinations, targets, bytes, doctor status and gaps.
+No services or approvals. For uncached Bun runs set BUN_RUNTIME_TRANSPILER_CACHE_PATH=0.
+Exit 0 for success, 2 for held, 1 for invalid arguments.`;
 
-export function contextCli(args) {
-  if (args[0] === 'install') args = args.slice(1);
-  else if (args.length !== 1 || args[0] !== '--help') throw new Error(HELP);
-  if (args.length === 1 && args[0] === '--help') {
+export function contextCli(argv) {
+  const [verb, ...args] = argv;
+  const valid = ['install', 'doctor', 'uninstall', 'restore'].includes(verb);
+  if ((verb === '--help' && !args.length) || (valid && args.length === 1 && args[0] === '--help')) {
     console.log(HELP);
     return 0;
   }
-  if (args.length > 1 || (args.length && args[0] !== '--json')) {
+  if (!valid || new Set(args).size !== args.length ||
+    args.some(arg => arg !== '--json' && (arg !== '--apply' || verb === 'doctor'))) {
     throw new Error(HELP);
   }
-  const plan = preview(Bun.env.HOME);
-  if (args.length) console.log(JSON.stringify(plan));
+  const plan = runContext(Bun.env.HOME, verb, args.includes('--apply'));
+  if (args.includes('--json')) console.log(JSON.stringify(plan));
   else {
-    console.log(`Context install: ${plan.action}`);
+    console.log(`Context ${verb}: ${plan.action}`);
     for (const item of plan.destinations) {
-      console.log(`${item.path}: ${item.bytes} bytes (${item.targets.join(', ')})`);
+      console.log(`${item.path}: ${item.status ?? `${item.bytes} bytes`} (${item.targets.join(', ')})`);
     }
     for (const gap of plan.gaps) console.log(gap);
   }

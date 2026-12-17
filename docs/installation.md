@@ -29,6 +29,49 @@ On default Codex installs, Axstack installs `~/.agents/skills`, then retires unc
 
 On upgrades, sync the managed routing block in each installed harness through the installer, because manual edits cause ownership conflicts. Check both `AGENTS.md` and `CLAUDE.md` for automatic Council recovery and verified effect guidance. Preserve unrelated user text during sync. Report conflicting legacy path or round instructions outside the block separately.
 
+### Private harness context
+
+Package and skill installs leave context alone. `axstack context install`
+previews the private rules in `~/.config/axstack/context/core.md` for Claude,
+Codex, OpenCode and Antigravity. Optional `legacy.md` must match an exact
+leading set of complete lines in each nonempty unmanaged file, because only
+that prefix can be replaced safely. Direct alternate links share one write.
+
+```sh
+axstack context install --json
+axstack context install --apply
+axstack context doctor --json
+axstack context uninstall
+axstack context restore
+```
+
+Doctor is read-only and reports missing, outdated, locally modified,
+conflicting or current context. Exit 2 indicates a hold, 1 invalid arguments
+and 0 success. All commands accept `--json`. Mutators preview unless given
+`--apply`. Uninstall removes only owned context and its separator. Restore
+undoes the last install or uninstall, including permissions and prior absence,
+if complete outputs still match. Neither recovery command needs the profile.
+
+The private directory `~/.local/state/axstack/context/` holds `manifest.json`
+and content-addressed `backups/`. A failed batch rolls back unchanged outputs.
+If `writer/` remains after interruption or a reconciliation warning, compare
+its pending manifest and backups with live files before clearing it, because
+another writer or a later edit may still need protection.
+
+Restore covers one change. Before another install or uninstall, keep a
+private copy of the original files and their permissions if you need a
+longer rollback window, because the next change replaces the restore point.
+Neither the current nor the proposed Antigravity file may exceed 24,000
+bytes. A larger original would prevent a safe restore.
+
+If doctor reports a missing owned destination, stop other writers and keep
+the manifest and backups intact, because deleting them loses ownership of
+the remaining blocks. Compare the missing file with the last verified
+snapshot for that home. Recover only the missing file or block from a
+matching backup and preserve later edits, because restore checks the full
+file and permissions. If you cannot establish a match, leave the operation
+on hold for manual reconciliation. Rerun doctor before applying changes.
+
 ### Check
 
 ```text
