@@ -25,9 +25,9 @@ Council: --phase defaults to spec. --budget selects budget research. Every phase
   (Fable or a disclosed Opus fallback, Astra, Neon). --judge is a compatible no-op alias.
   Scout and budget research need --tokens up to 80000 for the Haiku seat. --role axstack-scout
   is the scouting panel. Any missing seat holds. Proposals and judges return separate delegateArgs.
-  A plan is never completed calls. --evidence FILE validates completed calls statelessly
+  A plan is never completed calls. --evidence FILE checks supplied records offline
   (seats, labs, runs, digests, attribution, ranks): exit 0 valid, 2 held, 1 unreadable.
-Evidence JSON: { format: "axstack-council-evidence/1", phase, budget, briefDigest, brief?,
+Evidence JSON: { format: "axstack-council-evidence/1", phase, budget?, briefDigest, brief?,
   packetDigest, packet, proposals[]: { label A|B|C, lab, model, effort, run, briefDigest,
   fallback? }, judges[]: { lab, model, effort, run, packetDigest, rank [3 labels],
   objections [{ label, evidence }], strongestIdea, fallback? } }. Digests are SHA-256 hex.
@@ -43,7 +43,7 @@ Reviewer: supply every --author-lab as a lab or complete writer model ID; provid
   --purpose peer permits human work without a lab.
 Output: every pick names a sanitized reason (preference, pacing, pin or incumbent).
   --round counts all attempts. Cap 2, or 3 for --security (including sensitive paths).
-  --after-council requires --round and owner verification of all three seats and history.
+  --after-council requires --round and owner verification of three proposals and three judgments against T3 history.
   One extra window only (absolute 4 or 5). Recovery never grants approval.
 Read-only: reads settings, quota cache (90s fresh / 6h stale fallback and holds),
   catalogs and capabilities JSON. Without --usage-file, may query the cliproxy hub
