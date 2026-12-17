@@ -116,7 +116,7 @@ Exit codes: `0` every term is `pass` or `n/a`; `2` hold or incomplete (`fail` or
 | --- | --- |
 | Effect | Driver input `--effect below-staging` passes. `staging-or-higher` and `live` fail. Missing with `--pr-file` or explicit `unknown` holds. Omitted on local comparisons is `n/a`. |
 | Stop paths | Both rename endpoints contribute to `matches`. Only repository restrictions and the policy file appear in `blockedPaths`. `excludeStops` only narrows built-ins. |
-| Commit hygiene | **1 file per commit**, Conventional Commits header and body/footer lines `<=72` chars, soft limits of 40 non-merge commits and 3,000 non-lockfile lines (`--allow-large` waives size counts only). |
+| Commit hygiene | **1 file per commit**, Conventional Commits header and body/footer lines `<=72` chars, soft limits of 40 non-merge commits and 1,500 non-lockfile lines (split into stacked PRs) (`--allow-large` waives size counts only). |
 | PR body & scope | PR body `<=80` lines (replace on update, never append round chatter); optional `<!-- axstack-scope: ... -->` or `<!-- axstack-meta -->` scope lock. |
 | Reviewers | `requested_teams == []` and `requested_reviewers.length <= 1` (never bulk-request teams or re-request on pushes; never use GraphQL `gh pr edit`). |
 | Merge Queue & method | `--merge` only (never `--squash`, never `--admin`). On Merge Queue branches, forbid `--delete-branch`, `-d`, and `--match-head-commit`; never push to an already-queued PR; verify `mergeQueueEntry != null` and final merged SHA. |

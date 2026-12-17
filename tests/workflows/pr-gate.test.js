@@ -529,24 +529,24 @@ test('net diff size excludes locks and counts deletions, while individual large 
     put(path, 'lock\n'.repeat(3100));
     commit('build: update lock');
   }
-  put('nested/other.lock', 'line\n'.repeat(3000));
+  put('nested/other.lock', 'line\n'.repeat(1500));
   const limit = commit('feat: add source');
   rmSync(`${repo}/${deleted}`);
   const over = commit('chore: remove old test');
-  put('nested/other.lock', 'line\n'.repeat(2800));
+  put('nested/other.lock', 'line\n'.repeat(1400));
   const smaller = commit('refactor: trim source');
   git('checkout', '--detach', '-q', risk);
   expect(facts(over).code).toBe(2);
   const result = facts(limit);
   expect(result.code).toBe(0);
   const { largeCommits, changedLines } = result.data.terms['commit-hygiene'].evidence;
-  expect(changedLines).toBe(3000);
-  expect(largeCommits).toContainEqual({ sha: limit, changedLines: 3000 });
+  expect(changedLines).toBe(1500);
+  expect(largeCommits).toContainEqual({ sha: limit, changedLines: 1500 });
   expect(facts(over).data.terms['commit-hygiene']).toMatchObject({
-    status: 'fail', evidence: { changedLines: 3001, reason: 'architectural-step-back' },
+    status: 'fail', evidence: { changedLines: 1501, reason: 'architectural-step-back', maxChangedLines: 1500 },
   });
   expect(facts(over, undefined, '--allow-large').data.terms['commit-hygiene'].status).toBe('pass');
   expect(facts(smaller).data.terms['commit-hygiene']).toMatchObject({
-    status: 'pass', evidence: { changedLines: 2801, largeCommits },
+    status: 'pass', evidence: { changedLines: 1401, largeCommits },
   });
 });

@@ -15,11 +15,11 @@ only supplied terms. Inspect every result, because omitted data can be
 
 ## Before push
 
-Check one file per non-merge commit and Conventional Commit messages within
-72 columns. Aim for roughly 200 changed lines per commit. Above 40 non-merge
-commits or 3000 non-lockfile changed lines, step back and consider splitting
-by deliverable behavior. Use `--allow-large` only for an explicitly justified
-size exception. It preserves all other checks.
+Use one file per non-merge commit and Conventional Commits within 72
+columns. Aim for ~200 lines per commit. Above 40 non-merge commits or 1500
+non-lockfile lines, split into PRs stacked on parent branches, one deliverable
+behavior each, because reviewers miss defects in big diffs. `--allow-large`
+waives only size limits, for justified exceptions.
 
 Check both rename paths for migrations, auth, secrets, money or production
 config, because built-ins signal enhanced review only. Honor base
