@@ -67,7 +67,7 @@ describe('v2 preset bundle validation', () => {
   });
 
   // Exact bindings hold before any write, so that a proxy or unknown pin never installs.
-  test('holds unsupported role and council seat bindings before any write', () => {
+  test('holds unsupported role and council judge bindings before any write', () => {
     const shipped = JSON.parse(readFileSync(join(import.meta.dir, '..', '..', 'profiles', 'presets', 'mixed.json'), 'utf8')).roles;
     const pin = (id, provider, model, effort) => shipped.map((r) => {
       if (r.id !== id) return r;
@@ -75,7 +75,7 @@ describe('v2 preset bundle validation', () => {
       return { ...rest, provider, model, ...(effort === undefined ? {} : { thinkingOptionId: effort }) };
     });
     const seat = (lab, change) => shipped.map((r) => (r.id === 'axstack-council'
-      ? { ...r, council: { ...r.council, seats: r.council.seats.map((s) => (s.lab === lab ? { ...s, ...change } : s)) } }
+      ? { ...r, council: { ...r.council, judges: r.council.judges.map((s) => (s.lab === lab ? { ...s, ...change } : s)) } }
       : r));
     const opusAuthor = (roles) => roles.map((r) => (r.id === 'axstack-author'
       ? { ...r, provider: 'claude', model: 'claude-opus-5-5', modelClass: 'opus', modeId: 'bypassPermissions' } : r));
@@ -88,6 +88,8 @@ describe('v2 preset bundle validation', () => {
       ['malformed-sol-sweeper', pin('axstack-sweeper', 'codex', 'gpt-6.2-sol-bad', 'medium')],
       ['effortless-haiku-sweeper', pin('axstack-sweeper', 'claude', 'claude-haiku-5-5', undefined)],
       ['sol-council-seat', seat('openai', { model: 'gpt-6.2-sol', modelClass: 'sol' })],
+      ['hydrogen-council-seat', seat('google', { model: 'gemini-4-hydrogen' })],
+      ['astra-scout', pin('axstack-scout', 'codex', 'gpt-6.3-astra', 'medium')],
       ['proxy-council-fallback', seat('claude', { fallbackModel: 'claude-proxy' })],
     ]) {
       const root = makeTempRoot(`axstack-binding-${name}-`);
