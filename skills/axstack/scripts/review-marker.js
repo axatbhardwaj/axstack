@@ -2,8 +2,12 @@ const fact = (status, evidence) => ({ status, evidence });
 export function parseMarkers(body) {
   const reviews = [], authorLabs = [];
   for (const [, comment] of body.matchAll(/<!--([\s\S]*?)-->/g)) {
-    const review = /^axstack-review\s+r=(\d+)\s+sha=([a-f\d]+)\s+lab=([\w.-]+)$/i.exec(comment.trim());
-    if (review) reviews.push({ round: Number(review[1]), sha: review[2].toLowerCase(), lab: review[3].toLowerCase() });
+    const review = /^axstack-review\s+r=(\d+)\s+sha=([a-f\d]+)\s+lab=([\w.-]+)(?:\s+base=(\S+))?(?:\s+scope=(\S+))?(?:\s+digest=(\S+))?$/i.exec(comment.trim());
+    if (review) {
+      const [, round, sha, lab, base, scope, digest] = review;
+      reviews.push({ round: Number(round), sha: sha.toLowerCase(), lab: lab.toLowerCase(),
+        ...(base && { base: base.toLowerCase() }), ...(scope && { scope }), ...(digest && { digest }) });
+    }
     const author = /^axstack-author\s+labs=([\w.,\s-]+)$/i.exec(comment.trim());
     if (author) authorLabs.push(...author[1].toLowerCase().split(',').map(lab => lab.trim()).filter(Boolean));
   }
@@ -39,6 +43,31 @@ export function reviewHistory(pr) {
   return { labs, reviews, highestRound };
 }
 
-export function fullReview() {
-  return fact('unknown', { reason: 'missing review proof' });
+export function fullReview(pr, scope) {
+  if (!pr) return fact('unknown', { reason: 'missing PR snapshot' });
+  if (!scope?.digest) return fact('unknown', { reason: 'no unique review scope', bases: scope?.bases });
+  const { base, head, digest } = scope;
+  const { baseRefOid } = pr;
+  if (typeof baseRefOid !== 'string' || !/^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(baseRefOid)) {
+    return fact('unknown', { reason: 'missing or invalid baseRefOid' });
+  }
+  if (baseRefOid.toLowerCase() !== base) return fact('fail', { reason: 'forge base mismatch', baseRefOid, base });
+  const history = reviewHistory(pr);
+  if (history.status) return history;
+  const { labs, reviews, highestRound } = history;
+  if (!labs.size || !reviews.length) {
+    return fact('unknown', { reason: !labs.size ? 'missing author labs' : 'missing review markers' });
+  }
+  const markers = reviews.map(marker => {
+    const reasons = [];
+    if (!Number.isSafeInteger(marker.round) || marker.round < 1 || marker.round !== highestRound) reasons.push('round');
+    if (marker.sha !== head) reasons.push('head');
+    if (marker.base !== base) reasons.push('base');
+    if (marker.scope !== 'full') reasons.push('scope');
+    if (marker.digest !== digest) reasons.push('digest');
+    if (labs.has(marker.lab)) reasons.push('author lab');
+    return { ...marker, reasons };
+  });
+  const pass = markers.some(marker => !marker.reasons.length);
+  return fact(pass ? 'pass' : 'fail', { base, head, digest, highestRound, markers });
 }
