@@ -25,7 +25,9 @@ The reviewer reads and verifies. Authors own repairs.
    Inspect immutable Git objects or a pinned read-only copy. Keep outputs
    private and never change the shared checkout. A reviewer asked to perform
    this step does the work directly without dispatching another reviewer.
-4. Load relevant project glossary terms when defined, so that review uses
+4. Run `axstack pr review` and return a receipt covering all angles and
+   signals over merge-base..head, because fixes can hide earlier defects.
+   Load relevant project glossary terms when defined, so that review uses
    accepted meanings. Trace requirements to implementation and primary proof
    against any stated false success. Compare diff and approved scope both ways.
    Check callers, boundaries, errors, compatibility, data integrity, rollout,
