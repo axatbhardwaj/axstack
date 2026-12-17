@@ -4,6 +4,7 @@ import { LABS } from './quota-pace.js';
 import { COUNCIL_PHASES, councilPhase, JUDGES, MODEL_IDS } from './quota-pick.js';
 
 export const EVIDENCE_FORMAT = 'axstack-council-evidence/1';
+export const seatRules = 'Ignore effort already spent on drafts and prefer one fixed rule over opt-in modes unless both modes serve distinct proven needs, because speculative switches multiply failure paths.';
 const LABELS = ['A', 'B', 'C'];
 const HEX = /^[0-9a-f]{64}$/;
 // Metadata lines, self-identification and signatures reveal a seat even after names are removed.
@@ -58,11 +59,11 @@ function checkDigests(e, proposals, judges, errors) {
   for (const field of ['briefDigest', 'packetDigest']) {
     if (typeof e[field] !== 'string' || !HEX.test(e[field])) errors.push(`${field} must be a lowercase SHA-256 hex digest`);
   }
-  // Blank text hashes cleanly yet carries nothing, so that an empty brief or packet holds.
-  if (e.brief !== undefined && !text(e.brief)) errors.push('brief must not be empty');
-  else if (e.brief !== undefined && sha256(e.brief) !== e.briefDigest) errors.push('brief digest does not match the brief');
-  if (!text(e.packet)) errors.push('packet must not be empty');
-  else if (sha256(e.packet) !== e.packetDigest) errors.push('packet digest does not match the packet');
+  for (const field of ['brief', 'packet']) {
+    const value = e[field];
+    if (!text(value) || !value.includes(seatRules)) errors.push(`${field} must contain seatRules verbatim`);
+    if (text(value) && sha256(value) !== e[field + 'Digest']) errors.push(`${field} digest does not match the ${field}`);
+  }
   for (const p of proposals) if (p?.briefDigest !== e.briefDigest) errors.push(`proposal ${p?.lab} brief digest differs`);
   for (const j of judges) if (j?.packetDigest !== e.packetDigest) errors.push(`judge ${j?.lab} packet digest differs`);
 }
