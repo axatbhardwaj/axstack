@@ -1,0 +1,76 @@
+import { expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import * as roles from '../../../src/roles.js';
+import * as packaged from '../../../skills/axstack/scripts/model-binding.js';
+import { COUNCIL_PHASES, JUDGES, MODEL_IDS } from '../../../skills/axstack/scripts/quota-pick.js';
+
+const root = import.meta.dir.slice(0, -'/tests/installer/roles'.length);
+const preset = () => JSON.parse(readFileSync(`${root}/profiles/presets/mixed.json`, 'utf8')).roles;
+const byId = (id) => preset().find((r) => r.id === id);
+const role = (id, model, overrides = {}) => ({ id, name: id, provider: 'codex', model, thinkingOptionId: 'medium', ...overrides });
+
+test('the shipped Council role is always judged with three high judges and the picker phase table', () => {
+  const { council } = byId('axstack-council');
+  expect(council.modes).toEqual(['judged']);
+  expect(council).not.toHaveProperty('seats');
+  expect(council.judges.map((s) => [s.lab, s.model, s.thinkingOptionId])).toEqual([
+    ['claude', MODEL_IDS[JUDGES.claude], 'high'], ['google', MODEL_IDS[JUDGES.google], 'high'],
+    ['openai', MODEL_IDS[JUDGES.openai], 'high']]);
+  expect(council.judges[0].fallbackModel).toBe('claude-opus-5-5');
+  const picker = Object.fromEntries(Object.entries(COUNCIL_PHASES).map(([phase, { effort, seats }]) => [phase,
+    { effort, models: Object.fromEntries(Object.entries(seats).map(([lab, key]) => [lab, MODEL_IDS[key]])) }]));
+  expect(council.phases).toEqual(picker);
+  expect(roles.COUNCIL_PHASE_MODELS).toEqual(picker);
+});
+
+test('preset validation rejects unjudged modes, legacy seats and drifted phases', () => {
+  const good = byId('axstack-council');
+  const bad = (council) => () => roles.assertBundleRoles([{ ...good, council: { ...good.council, ...council } }]);
+  expect(() => roles.assertBundleRoles([good])).not.toThrow();
+  expect(bad({ modes: ['fast-council'] })).toThrow(/judged/);
+  expect(bad({ modes: ['judged', 'arena-judge'] })).toThrow(/judged/);
+  expect(bad({ judges: good.council.judges.slice(0, 2) })).toThrow(/3 blind high judges/);
+  expect(bad({ judges: undefined, seats: good.council.judges })).toThrow(/3 blind high judges/);
+  const phases = structuredClone(good.council.phases);
+  phases.spec.models.claude = 'claude-sonnet-5-5';
+  expect(bad({ phases })).toThrow(/phase table/);
+  const medium = structuredClone(good.council.phases);
+  medium.recovery.effort = 'medium';
+  expect(bad({ phases: medium })).toThrow(/phase table/);
+  expect(bad({ phases: undefined })).toThrow(/phase table/);
+});
+
+test('readiness pins the scout role to Codex Luna medium as the scouting panel seat', () => {
+  expect(byId('axstack-scout')).toMatchObject({ provider: 'codex', modelClass: 'luna', model: 'gpt-6-luna',
+    thinkingOptionId: 'medium' });
+  const luna = role('axstack-scout', 'gpt-6-luna', { modelClass: 'luna', modeId: 'full-access' });
+  expect(roles.assessRoleReadiness([luna], 'mixed')).toEqual({ ready: true, gaps: [] });
+  const astra = role('axstack-scout', 'gpt-6.3-astra', { modelClass: 'astra', modeId: 'full-access' });
+  expect(roles.assessRoleReadiness([astra], 'mixed').gaps).toContain('axstack-scout requires Codex Luna at medium effort');
+});
+
+test('readiness keeps scoped models in their designated roles', () => {
+  const cases = [
+    ['luna', 'gpt-6-luna', 'codex', 'axstack-scout'],
+    ['terra', 'gpt-6.1-terra', 'codex', null],
+    ['haiku', 'claude-haiku-5-5', 'claude', 'axstack-sweeper'],
+  ];
+  for (const [modelClass, model, provider, allowed] of cases) {
+    for (const id of roles.V2_ROLE_IDS.filter((x) => x !== allowed && x !== 'axstack-council')) {
+      const gaps = roles.assessRoleReadiness([role(id, model, { provider, modelClass })], 'mixed').gaps;
+      expect(gaps, `${model} ${id}`).toContain(`${id} may not bind ${modelClass}`);
+    }
+  }
+  const sweeper = role('axstack-sweeper', 'claude-haiku-5-5', { provider: 'claude', modelClass: 'haiku' });
+  expect(roles.assessRoleReadiness([sweeper], 'mixed').gaps).not.toContain('axstack-sweeper may not bind haiku');
+  // Hydrogen has no Antigravity role pin, so that it serves only Council proposals.
+  expect(() => roles.assertBundleRoles([{ ...role('axstack-owner', 'gemini-4-hydrogen'), provider: 'antigravity',
+    modeId: 'full-access' }])).toThrow(/exact pin/);
+});
+
+test('Hydrogen, Luna and Terra resolve to their labs in both binding helpers', () => {
+  for (const helper of [roles, packaged]) {
+    expect(['gemini-4-hydrogen', 'gpt-6-luna', 'gpt-6.1-terra'].map(helper.modelFamily)).toEqual(['google', 'codex', 'codex']);
+    expect(['luna', 'terra'].map((modelClass) => helper.roleFamily({ modelClass }))).toEqual(['codex', 'codex']);
+  }
+});
