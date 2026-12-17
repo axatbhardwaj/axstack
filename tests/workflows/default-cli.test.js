@@ -16,6 +16,9 @@ test('--help keeps the timer-compatible flags and discloses writes', () => {
   // Opus is a normal owner candidate with the same -20 floor, so that help never promises overflow-only Opus.
   expect(r.stdout.toString()).toContain('gemini-4-neon, gpt-6.3-astra and claude-opus-5-5 high above -20 headroom');
   expect(r.stdout.toString()).not.toContain('only when both are blocked');
+  // The mixed owner prefers Opus inside the band, so that help names the actual near-tie winner.
+  expect(r.stdout.toString()).toContain('Opus first inside 3 points');
+  expect(r.stdout.toString()).not.toContain('Astra first');
   expect(Bun.spawnSync([process.execPath, script, '--role', 'axstack-owner'], { stderr: 'pipe' }).exitCode).toBe(1);
 });
 
