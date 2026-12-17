@@ -1,9 +1,46 @@
 #!/usr/bin/env bun
-const USAGE = `Usage: bun ticket-check.js <draft.json>
+const USAGE = String.raw`Usage: bun ticket-check.js <draft.json> [--mermaid | --ticket ID --changed FILE]
+       bun ticket-check.js --spec FILE.md
        bun ticket-check.js --help
-Reads one local JSON ticket map and writes diagnostics or a summary.
-Exit 0 for valid drafts or help, 1 for validation errors, 2 for usage or unreadable JSON.
-Side effects: reads the supplied file. Makes no file writes or network calls.`;
+
+Draft JSON: acceptedRevision (token), requirements (nonempty unique tokens),
+glossary and proposedTerms (arrays of {term, definition} with nonempty text,
+unique normalized terms per array and consistent definitions across arrays),
+tickets (nonempty array), designDiagram (generated Mermaid string).
+Tokens exclude whitespace, control and format characters.
+Ticket: unique id token, revision equal to acceptedRevision, nonempty text
+outcome, owner, target and falseSuccess, text arrays exclusions, acceptanceChecks
+and evidence (only exclusions may be empty). requirementIds is a nonempty
+unique subset of requirements. Cover every requirement at this revision.
+dependencies is an array of unique ticket ids and must be acyclic.
+
+kind: concept or sync (optional for a single ticket). Both kinds require
+nonempty paths (unique relative POSIX Bun.Glob patterns without empty, . or ..
+segments) and nonempty testPaths matched by their own paths. Across tickets
+literal prefixes cannot be empty, equal or ancestors by / segment. Use the
+whole literal path or the directory before the first * ? [ or {.
+concept: empty dependencies and nonempty unique actions matching ^[A-Za-z][\w-]*$.
+sync: when (one Concept.action), where (nonempty text), then (nonempty array
+of Concept.action). Split at the last dot. Depend on exactly the referenced
+concepts with declared actions, plus any required syncs.
+
+Matrix rows link requirements to concepts directly and via sync then effects.
+Empty rows hold. One cell per row is uncoupled (ticket order). Otherwise
+remove the first singleton row's column repeatedly in declared row order.
+Success is decoupled (removal order), a stall is coupled (invalid).
+Append syncs in dependency order with ties broken by ticket order.
+Skip the matrix without concepts.
+
+--mermaid prints the diagram ignoring missing or stale designDiagram.
+Otherwise match it exactly after CRLF normalization and trimming the end.
+--ticket ID --changed FILE checks name-only or TAB-separated git diff
+--name-status -M paths, including both sides of renames and copies.
+--spec checks the first Mermaid fence for an ELK flowchart and runs
+mermaid-check.js --overview on the document.
+Exit 0 for success or help, 1 for invalid input, 2 for usage, unreadable
+input or unavailable renderer.
+Side effects: reads supplied files and runs the local overview checker for
+--spec. Makes no file writes or network calls.`;
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isText = (value) => typeof value === 'string' && value.trim() !== '';
@@ -107,7 +144,7 @@ function checkPaths(ticket, path, owners, issues) {
     for (const other of owners) {
       if (other.path === path) continue;
       if (!root || !other.root || root === other.root ||
-          root.startsWith(other.root + '/') || other.root.startsWith(root + '/')) {
+          root.startsWith(`${other.root}/`) || other.root.startsWith(`${root}/`)) {
         issues.push(`${other.path} path ${quote(other.pattern)} nests with ${path} path ${quote(pattern)}`);
       }
     }
@@ -287,8 +324,8 @@ flowchart TB
   const used = new Set();
   const syncs = new Set();
   for (const [index, { id, kind }] of tickets.entries()) {
-    let name = 'tkt_' + id.replace(/[^A-Za-z0-9]/g, '_');
-    while (used.has(name)) name += '_' + index;
+    let name = `tkt_${id.replace(/[^A-Za-z0-9]/g, '_')}`;
+    while (used.has(name)) name += `_${index}`;
     used.add(name);
     nodes.set(id, name);
     if (kind === 'sync') syncs.add(id);
@@ -324,14 +361,99 @@ flowchart TB
   return lines.join('\n');
 }
 
+async function checkChanged(draft, id, file) {
+  const ticket = draft.tickets.find(entry => entry.id === id);
+  if (!ticket) {
+    console.error(`unknown ticket ${quote(id)}`);
+    return 1;
+  }
+  let text;
+  try {
+    text = await Bun.file(file).text();
+  } catch {
+    console.error('Could not read --changed file.');
+    return 2;
+  }
+  const globs = Array.isArray(ticket.paths) ? ticket.paths.filter(repoPath).map(p => new Bun.Glob(p)) : [];
+  let count = 0;
+  let outside = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (!line) continue;
+    const [status, ...names] = line.split('\t');
+    const paths = names.length ? names : [status];
+    if (names.length && (names.length !== (/^[RC]/.test(status) ? 2 : 1) || names.includes(''))) {
+      console.error('Invalid --changed record.');
+      return 1;
+    }
+    for (const path of paths) {
+      count++;
+      if (!repoPath(path) || !globs.some(glob => glob.match(path))) {
+        console.error(`changed path ${quote(path)} is outside ticket ${quote(id)}`);
+        outside = true;
+      }
+    }
+  }
+  if (!count) console.error('--changed lists no paths');
+  if (!count || outside) return 1;
+  console.log(`Ticket ${id} owns ${count} changed paths.`);
+  return 0;
+}
+
+function firstMermaid(markdown) {
+  let marker;
+  let source;
+  for (const line of markdown.split(/\r?\n/)) {
+    if (!marker) {
+      const open = line.match(/^\s*(?:(?:[-+*]|\d+[.)])\s+)?(\x60{3,}|~{3,})(.*)$/);
+      if (!open || (open[1][0] === '\x60' && open[2].includes('\x60'))) continue;
+      marker = open[1];
+      if (/^mermaid(?:\s|$)/i.test(open[2].trim())) source = [];
+    } else if (line.trim().startsWith(marker) && [...line.trim()].every(char => char === marker[0])) {
+      if (source) return source;
+      marker = undefined;
+    } else if (source) {
+      source.push(line.trim());
+    }
+  }
+  return [];
+}
+
+async function checkSpec(file) {
+  let lines;
+  try {
+    lines = firstMermaid(await Bun.file(file).text());
+  } catch {
+    console.error('Could not read --spec file.');
+    return 2;
+  }
+  const start = lines.findIndex(Boolean);
+  const end = lines.indexOf('---', start + 1);
+  const header = lines.slice(end + 1).find(line => line && !line.startsWith('%%'));
+  if (lines[start] !== '---' || end < 0 || !/^flowchart\b/.test(header ?? '') ||
+      !lines.slice(start + 1, end).some(line => /^layout:\s*(elk|"elk"|'elk')$/.test(line))) {
+    console.error('First Mermaid fence must be a flowchart with layout: elk in front matter.');
+    return 1;
+  }
+  const checker = `${import.meta.dir}/mermaid-check.js`;
+  const result = Bun.spawnSync([process.execPath, checker, '--overview', file]);
+  process.stderr.write(result.stderr);
+  if (result.exitCode === 3) console.error('hold: renderer unavailable');
+  if (result.exitCode !== 0) return result.exitCode === 1 ? 1 : 2;
+  console.log('Spec diagram ok.');
+  return 0;
+}
+
 async function main(args) {
   if (args.length === 1 && args[0] === '--help') {
     console.log(USAGE);
     return 0;
   }
+  if (args.length === 2 && args[0] === '--spec' && !args[1].startsWith('-')) return checkSpec(args[1]);
+  const changed = args.length === 5 && args[1] === '--ticket' && args[3] === '--changed'
+    && isToken(args[2]) && !args[4].startsWith('-');
   const mermaid = args.length === 2 && args.includes('--mermaid');
   if (mermaid) args = args.filter(arg => arg !== '--mermaid');
-  if (args.length !== 1 || args[0].startsWith('-')) {
+  if ((!changed && args.length !== 1) || args[0].startsWith('-')) {
     console.error(USAGE);
     return 2;
   }
@@ -356,6 +478,7 @@ async function main(args) {
     console.error('designDiagram does not match the generated diagram; run ticket-check --mermaid <draft>');
     return 1;
   }
+  if (changed) return checkChanged(draft, args[2], args[4]);
   const tickets = draft.tickets.length;
   const requirements = draft.requirements.length;
   const ticketLabel = tickets === 1 ? 'ticket' : 'tickets';
