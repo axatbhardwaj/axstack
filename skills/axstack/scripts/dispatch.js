@@ -5,7 +5,7 @@ import * as fs from 'node:fs';
 import { reviewBudget, reviewOverrun } from './review-budget.js';
 import { defaultCachePath } from './quota-cache.js';
 import { DRIVERS, LABS } from './quota-pace.js';
-import { pick, preferredLab, ROLES } from './quota-pick.js';
+import { checkRequest, labOf, pick, ROLES } from './quota-pick.js';
 import { gather, loadCatalogs, loadSettings } from './quota-sources.js';
 
 export const help = `Usage:
@@ -17,9 +17,12 @@ export const help = `Usage:
 Flags: --role (${ROLES.join('|')}), --council, --judge, --author-lab, --lab, --exclude,
   --purpose, --tokens, --mode (browser|device|video), --round, --security, --capabilities,
   --settings, --usage-file, --catalog-dir, --cache-file, --now, --json, --help.
-Purpose: performance|investigation|peer. Driver and author take the first two, reviewer takes
-  peer; each prefers Neon inside the 3-point band. Purpose planning uses --council.
-Reviewer: supply every --author-lab. Only --purpose peer permits human work without a lab.
+Purpose: performance|investigation|peer|complex|maintenance. Driver and author take the first
+  two and prefer Neon inside the 3-point band. Reviewer takes peer and prefers Neon. Author
+  takes complex for one Astra medium binding that holds instead of substituting. Sweeper takes
+  maintenance for Haiku medium with --tokens up to 80000. Purpose planning uses --council.
+Reviewer: supply every --author-lab as a lab or writer model ID; provider names exit 1.
+  Only --purpose peer permits human work without a lab.
   --round counts all attempts. Cap 2, or 3 for --security (including sensitive paths).
   --after-council requires --round and owner verification of all three seats and history.
   One extra window only (absolute 4 or 5). Recovery never grants approval.
@@ -53,17 +56,19 @@ export function parseArgs(argv) {
       else f[flag] = val;
     } else throw Error(`unknown argument ${flag}`);
   }
-  for (const lab of [...f['--author-lab'], ...f['--exclude'], ...(f['--lab'] ? [f['--lab']] : [])]) {
-    if (!LABS.includes(lab)) throw Error(`invalid lab ${lab}`);
-  }
+  if (f['--lab'] && !LABS.includes(f['--lab'])) throw Error(`invalid lab ${f['--lab']}`);
+  // Writer model IDs resolve by family, so that no alias evades a review exclusion.
+  f['--author-lab'] = f['--author-lab'].map(labOf);
+  f['--exclude'] = f['--exclude'].map(labOf);
   if (f['--council'] && f['--role'] && f['--role'] !== 'axstack-council') throw Error('conflicting --council and --role');
   const role = f['--council'] ? 'axstack-council' : f['--role'];
   if (!role) throw Error('dispatch requires --role or --council');
   if (!ROLES.includes(role)) throw Error(`unknown role ${role}`);
   if (f['--judge'] && role !== 'axstack-council') throw Error('--judge requires --council');
-  preferredLab(role, f['--purpose']);
   if (f['--now'] && !Object.hasOwn(f, '--usage-file')) throw Error('--now requires --usage-file');
   if (f['--tokens'] !== undefined && !/^\d+$/.test(f['--tokens'])) throw Error('--tokens must be a non-negative integer');
+  checkRequest({ role, purpose: f['--purpose'], lab: f['--lab'], authorLabs: f['--author-lab'], exclude: f['--exclude'],
+    tokens: f['--tokens'] === undefined ? undefined : Number(f['--tokens']) });
   if (f['--round'] !== undefined && !/^[1-9]\d*$/.test(f['--round'])) throw Error('--round must be a positive integer');
   if (f['--after-council'] && (role !== 'axstack-reviewer' || !f['--round'])) {
     throw Error('--after-council requires --role axstack-reviewer and --round');
