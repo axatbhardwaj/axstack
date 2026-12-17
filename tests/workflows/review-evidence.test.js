@@ -112,7 +112,7 @@ const proof = () => ({
 const entry = changes => facts(undefined, { entrypoints: [{ ...proof(), ...changes }] }).terms['entrypoint-evidence'];
 
 test('a complete snapshot passes using an unchanged test from head despite working tree edits', () => {
-  const result = facts(snapshot(), { entrypoints: [proof()], isolation: { groups: [] } });
+  const result = facts(snapshot(), { entrypoints: [proof()], isolation: { groups: [] }, logicalScope: scoped() });
   expect(result.terms['entrypoint-evidence'].status).toBe('pass');
   expect(result.terms['full-review'].status).toBe('pass');
   expect(result.code).toBe(0);
@@ -127,6 +127,23 @@ test('pr facts reads the parallel writer roster from evidence', () => {
   expect(isolation([writers([prior])]).status).toBe('unknown');
   expect(facts(undefined, {}).terms['author-isolation'].status).toBe('unknown');
   expect(facts(undefined, undefined).terms['author-isolation'].status).toBe('n/a');
+});
+
+const scoped = (changes = {}) => ({
+  digest, run: 'run-1', status: 'completed', provider: 'claudeAgent', model: 'claude-haiku-5-5',
+  verdict: 'one', splitPoints: [], reason: 'one deliverable', ...changes,
+});
+
+test('pr facts binds the sweeper scope verdict to the current packet', () => {
+  const scope = changes => facts(undefined, { logicalScope: scoped(changes) });
+  expect(scope().terms['logical-scope'].status).toBe('pass');
+  expect(scope({ verdict: 'split', splitPoints: ['new.js'] }).terms['logical-scope'].status).toBe('fail');
+  expect(scope({ digest: packet(prior, head).digest }).terms['logical-scope'].status).toBe('fail');
+  const unavailable = scope({ status: 'unavailable' });
+  expect(unavailable.terms['logical-scope'].status).toBe('unknown');
+  expect(unavailable.code).toBe(2);
+  expect(facts(undefined, {}).terms['logical-scope'].status).toBe('unknown');
+  expect(facts(undefined, undefined).terms['logical-scope'].status).toBe('n/a');
 });
 
 test('missing proof holds and reports uncovered deletions and both sides of renames', () => {
