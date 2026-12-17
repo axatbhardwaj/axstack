@@ -15,7 +15,7 @@ function writeLegacyRuntimeBundle(root, { skillBody = '# Axstack\n', roles } = {
     id: 'axstack-driver',
     name: 'Axstack driver',
     provider: 'codex',
-    model: 'gpt-test',
+    model: 'gpt-6.3-astra',
     modeId: 'default',
     thinkingOptionId: 'high',
     notes: 'Fixture role.',
