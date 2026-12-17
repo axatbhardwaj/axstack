@@ -176,3 +176,34 @@ test('private inputs cannot create or consume routing markers', () => {
   put(`${profile}/legacy.md`, route);
   preview(2);
 });
+
+test('only canonical routing markers may delimit an existing block', () => {
+  const opening = '<!-- axstack:begin v2 -->\nroute\n';
+  for (const end of ['<!--axstack:end-->', '<!--\naxstack:end\n-->', '<!-- axstack:end  -->']) {
+    put(claude, opening + end);
+    preview(2);
+  }
+  put(claude, opening + '<!-- axstack:end -->\n');
+  preview();
+});
+
+test('reject ambiguous Axstack delimiters in destinations and profile inputs', () => {
+  for (const delimiter of ['axstack context:begin v1', 'axstack_context:end',
+    'axstack-begin v2', 'axstack-end', 'Axstack.context:begin v1', 'axstack:unknown']) {
+    const comment = `<!-- ${delimiter} -->\n`;
+    expect(() => projectContext(comment, core, null)).toThrow();
+    put(`${profile}/core.md`, comment + core);
+    preview(2);
+    put(`${profile}/core.md`, core);
+    put(`${profile}/legacy.md`, comment);
+    preview(2);
+    rmSync(`${home}/${profile}/legacy.md`);
+  }
+});
+
+test('unrelated comments and review metadata retain their bytes', () => {
+  for (const tag of ['note', 'axstack-review r=1', 'axstack-scope: docs/**', 'axstack-author lab=google']) {
+    const comment = `<!-- ${tag} -->\n`;
+    expect(projectContext(comment, core, null)).toBe(comment + '\n' + block);
+  }
+});
