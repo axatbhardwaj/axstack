@@ -58,6 +58,20 @@ If `writer/` remains after interruption or a reconciliation warning, compare
 its pending manifest and backups with live files before clearing it, because
 another writer or a later edit may still need protection.
 
+Restore covers one change. Before another install or uninstall, keep a
+private copy of the original files and their permissions if you need a
+longer rollback window, because the next change replaces the restore point.
+Neither the current nor the proposed Antigravity file may exceed 24,000
+bytes. A larger original would prevent a safe restore.
+
+If doctor reports a missing owned destination, stop other writers and keep
+the manifest and backups intact, because deleting them loses ownership of
+the remaining blocks. Compare the missing file with the last verified
+snapshot for that home. Recover only the missing file or block from a
+matching backup and preserve later edits, because restore checks the full
+file and permissions. If you cannot establish a match, leave the operation
+on hold for manual reconciliation. Rerun doctor before applying changes.
+
 ### Check
 
 ```text
