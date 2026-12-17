@@ -31,7 +31,8 @@ Evidence JSON: { format: "axstack-council-evidence/1", phase, budget, briefDiges
   packetDigest, packet, proposals[]: { label A|B|C, lab, model, effort, run, briefDigest,
   fallback? }, judges[]: { lab, model, effort, run, packetDigest, rank [3 labels],
   objections [{ label, evidence }], strongestIdea, fallback? } }. Digests are SHA-256 hex.
-  fallback is { from, reason } for Opus replacing Fable. The packet must hold no run
+  fallback is { from, reason } for Opus replacing Fable. Each run is one whitespace-free run
+  reference. The packet and any brief must be non-empty, and the packet must hold no run
   reference, metadata line or self-identification. Valid output adds outsideLabPoints.
 Purpose: performance|investigation|peer|complex|maintenance. Driver and author take the first
   two and prefer Neon inside the 3-point band. Reviewer takes peer and prefers Neon. Author
