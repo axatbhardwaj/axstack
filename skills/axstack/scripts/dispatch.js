@@ -31,6 +31,7 @@ Evidence JSON: { format: "axstack-council-evidence/1", phase, budget?, briefDige
   packetDigest, packet, proposals[]: { label A|B|C, lab, model, effort, run, briefDigest,
   fallback? }, judges[]: { lab, model, effort, run, packetDigest, rank [3 labels],
   objections [{ label, evidence }], strongestIdea, fallback? } }. Digests are SHA-256 hex.
+  Each judge needs at least one objection with evidence.
   fallback is { from, reason } for Opus replacing Fable. Each run is one whitespace-free run
   reference. The packet and any brief must be non-empty, and the packet must hold no run
   reference, metadata line or self-identification. Valid output adds outsideLabPoints.
@@ -55,7 +56,7 @@ const VALUE = ['--role', '--lab', '--purpose', '--tokens', '--mode', '--round', 
 const MULTI = ['--author-lab', '--exclude'];
 const BOOL = ['--council', '--judge', '--budget', '--security', '--after-council', '--json'];
 // Single-role flags that a Council panel rejects, so that no flag silently narrows or skips a seat.
-const NOT_PANEL = ['--author-lab', '--exclude', '--lab', '--mode', '--round', '--security', '--after-council'];
+const NOT_PANEL = ['--round', '--security', '--after-council'];
 const EVIDENCE_ONLY = ['--council', '--phase', '--budget', '--judge', '--evidence', '--json'];
 const DELEGATE_ROLE = {
   'axstack-driver': 'general',
@@ -95,12 +96,12 @@ export function parseArgs(argv) {
   }
   if (role === 'axstack-council' || role === 'axstack-scout') {
     for (const flag of NOT_PANEL) {
-      if (Array.isArray(f[flag]) ? f[flag].length : f[flag] !== undefined) throw Error(`${flag} does not apply to a Council panel`);
+      if (f[flag] !== undefined) throw Error(`${flag} does not apply to a Council panel`);
     }
   }
   if (f['--now'] && !Object.hasOwn(f, '--usage-file')) throw Error('--now requires --usage-file');
   if (f['--tokens'] !== undefined && !/^\d+$/.test(f['--tokens'])) throw Error('--tokens must be a non-negative integer');
-  const request = { role, purpose: f['--purpose'], lab: f['--lab'], authorLabs: f['--author-lab'], exclude: f['--exclude'],
+  const request = { role, mode: f['--mode'], purpose: f['--purpose'], lab: f['--lab'], authorLabs: f['--author-lab'], exclude: f['--exclude'],
     phase: f['--phase'], budget: f['--budget'], tokens: f['--tokens'] === undefined ? undefined : Number(f['--tokens']) };
   // Evidence checks need no context size, so that only the phase table is validated here.
   if (f['--evidence']) councilPhase({ ...request, tokens: 0 });
