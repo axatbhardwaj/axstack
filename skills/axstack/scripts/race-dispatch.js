@@ -1,0 +1,98 @@
+// `axstack dispatch --race` glue: live inputs -> six bound slots or a whole-race hold, plus offline evidence checks.
+// It plans and checks only, because T3 launches each slot and only the owner decides from evidence.
+import { bindPinned } from './quota-pick.js';
+import { checkRaceEvidence } from './race-evidence.js';
+import { reviewBudget, reviewOverrun } from './review-budget.js';
+import { planRace, raceSlots } from './writer-race.js';
+
+export const RACE_MODES = ['standard', 'budget'];
+export const RACE_FORMAT = 'axstack-race-evidence/1';
+const DELEGATE_ROLE = { 'axstack-author': 'implementation', 'axstack-reviewer': 'review', 'axstack-verifier': 'test' };
+const REASON = 'pin: race table binding';
+const RECHECK = 'Rerun this exact command before each delegate_task; any hold stops the race and binds no slot.';
+const MERGE_GATE = 'A recorded formal review is optional pre-review only; an independent formal review at the final '
+  + 'head is still required before merge. Evidence is never approval.';
+const OWNER_CHECK = 'The owner verifies each run, model, effort and real worktree path against T3 history.';
+
+// Labs each read-only slot must not share, so that a judge never grades its own lab and review stays independent.
+const exclusions = (mode) => raceSlots(mode).flatMap((s) => {
+  if (s.excludeLabs) return [{ slot: s.slot, labs: [...s.excludeLabs], reason: 'writing labs' }];
+  if (s.subject) return [{ slot: s.slot, labs: [s.subject.replace('author-', '')], reason: 'subject lab' }];
+  return [];
+});
+
+const delegateArgs = (s) => ({ role: DELEGATE_ROLE[s.role], isolation: s.isolation === 'worktree' ? 'worktree' : 'shared',
+  target: s.target });
+
+// The full CLI result for a planner result and review budget, so that live output and evidence share one shape.
+function render(plan, budget) {
+  return { action: plan.action, mode: plan.mode, reviewLab: plan.reviewLab, ...budget, launchMode: 'delegate_task',
+    slots: plan.slots.map((s) => ({ ...s, reason: REASON, delegateArgs: delegateArgs(s) })),
+    exclusions: exclusions(plan.mode), gaps: plan.gaps, recheck: RECHECK, mergeGate: MERGE_GATE, ownerCheck: OWNER_CHECK,
+    evidenceCheck: `axstack dispatch --race ${plan.mode} --evidence FILE` };
+}
+
+const budgetOf = (round, security, afterCouncil) => ({ round, ...reviewBudget(security, afterCouncil) });
+
+/** A cap hold before any input is read, or null, so that a spent review budget never probes usage. */
+export function raceCapHold(f) {
+  const budget = budgetOf(Number(f['--round'] ?? 1), f['--security'] === true, f['--after-council'] === true);
+  const overrun = reviewOverrun(budget.round, budget);
+  if (!overrun) return null;
+  return { code: 2, result: { action: 'held', mode: f['--race'], ...budget, ...overrun, slots: [],
+    gaps: [`formal-review: ${overrun.circuitBreaker}`] } };
+}
+
+/**
+ * Plan a race from live inputs. `capabilityGap(binding)` returns a mismatch or null.
+ * Every hold reason is a fixed code, so that no catalog, capability or account text reaches the output.
+ */
+export function racePlan(f, { pools, settings, catalogs, capabilityGap }) {
+  const resolve = ({ key, effort, scope }) => {
+    const c = bindPinned({ key, effort, scope, pools, settings, catalogs });
+    if (c.action !== 'pick') return c;
+    return capabilityGap(c) ? { action: 'held', reason: 'capability' } : c;
+  };
+  const plan = planRace({ mode: f['--race'], resolve });
+  const result = render(plan, budgetOf(Number(f['--round'] ?? 1), f['--security'] === true, f['--after-council'] === true));
+  return { code: plan.action === 'plan' ? 0 : 2, result };
+}
+
+const isRecord = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const same = (a, b) => Bun.deepEquals(a, b, true);
+
+// Gaps between a recorded CLI plan and the shape this command renders for it, so that edits and hidden fields hold.
+function recordedGaps(mode, rec) {
+  if (rec.mode !== mode) return { gaps: [`plan: mode is not ${mode}`] };
+  if (!Array.isArray(rec.slots) || !rec.slots.every(isRecord)) return { gaps: ['plan: not a ready race plan'] };
+  const core = { action: rec.action, mode, reviewLab: rec.reviewLab, gaps: [],
+    slots: rec.slots.map(({ reason, delegateArgs: _, ...s }) => s) };
+  const flags = [rec.security, rec.afterCouncil];
+  const round = Number.isSafeInteger(rec.round) && rec.round > 0 ? rec.round : null;
+  if (!round || !flags.every((x) => typeof x === 'boolean')) return { core, gaps: ['plan: review budget malformed'] };
+  const expected = render(core, budgetOf(round, ...flags));
+  const gaps = [];
+  const keys = [...new Set([...Object.keys(expected), ...Object.keys(rec)])].filter((k) => k !== 'slots');
+  for (const k of keys) if (!same(rec[k], expected[k])) gaps.push(`plan: ${Object.hasOwn(expected, k) ? k : 'field'} is not planned`);
+  rec.slots.forEach((s, i) => {
+    const want = expected.slots[i];
+    if (!same(s.delegateArgs, want.delegateArgs) || s.reason !== want.reason) gaps.push(`${want.slot}: delegateArgs is not planned`);
+  });
+  if (reviewOverrun(round, expected)) gaps.push('plan: review round exceeds cap');
+  return { core, gaps };
+}
+
+/**
+ * Check a recorded plan and race evidence offline. Malformed input throws for exit 1, and unmet evidence exits 2.
+ * It never probes providers, reads usage or writes, because recorded evidence is only data.
+ */
+export function raceEvidence(mode, doc) {
+  if (!isRecord(doc) || doc.format !== RACE_FORMAT || !isRecord(doc.plan) || !isRecord(doc.evidence)) {
+    throw Error(`--evidence must be an ${RACE_FORMAT} object with plan and evidence objects`);
+  }
+  const { core, gaps } = recordedGaps(mode, doc.plan);
+  const checked = core ? checkRaceEvidence(core, doc.evidence) : { facts: {}, gaps: [] };
+  const all = [...gaps, ...checked.gaps];
+  return { code: all.length ? 2 : 0, result: { action: all.length ? 'held' : 'valid', mode, facts: checked.facts,
+    gaps: all, mergeGate: MERGE_GATE, ownerCheck: OWNER_CHECK } };
+}
