@@ -78,9 +78,28 @@ Use `axstack load --json` (`axnet-load`) before placing any new driver across th
 axstack load --json
 ```
 
-- Samples `/proc/loadavg`, `/proc/meminfo`, `/proc/pressure/io`, and 0.25s `/proc/diskstats` read-only across all manifest hosts (`~/.config/haoshoku/fleet.json` and `fleet-routing.json`).
+- Samples `/proc/loadavg`, `/proc/meminfo`, `/proc/pressure/io`, and 0.25s `/proc/diskstats` read-only across all hosts in the OS inventory (`~/.config/haoshoku/fleet.json`).
 - Ranks eligible routing-pool hosts by priority (`iobox > axat-vps > io > iosatellite > iobook` default), then normalized pressure. Brief disk IOPS spikes above the scaled `--max-iops` cutoff do not block headroom when weighted IO PSI is below 5% and IOPS are below 3× the limit.
 - Use `delegate_task` for child drivers. Keep workers on their driver’s host without repeating the placement check. Account for host capabilities (Playwright/device testing on `iosatellite`, heavy builds, laptop thermals, and project availability).
+
+### Private routing pool
+
+Axstack reads `~/.config/axstack/fleet-routing.json`. Only an absent file
+permits read-only fallback to `~/.config/haoshoku/fleet-routing.json`.
+A malformed, unreadable or non-regular pool stops the command before probes.
+Both default paths reject symlinks from `.config` through the file, including
+dangling links. An explicit `--routing <path>` skips both defaults and
+allows an intentional symlink. The command never migrates files.
+
+For a staged handoff, the owner should inspect the legacy file and any
+existing Axstack policy first, because custom pools and opt-ins may differ.
+Keep existing Axstack policies and explicit overrides intact. If the Axstack
+file is absent, stage an exact byte copy of the inspected regular file in a
+private temporary file (mode `0600`) inside the owner-controlled Axstack
+directory. Compare it with the original using `cmp` and install it atomically
+without replacement (for example with `ln -T` followed by removing the
+temporary name), so that a concurrent policy change cannot be overwritten.
+Leave the legacy file in place for older installations.
 
 ## Private PR previews
 
