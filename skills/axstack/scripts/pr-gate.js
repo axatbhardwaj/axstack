@@ -209,12 +209,13 @@ function crossLabReview(pr, head, budget) {
 }
 
 /** Evaluate one resolved Git comparison and its optional saved PR metadata. */
-export function evaluatePrGate({ paths, head, pr = null, stops = [], excludeStops = [], security = false,
+export function evaluatePrGate({ paths, head, repo, scope, evidence, pr = null, stops = [], excludeStops = [], security = false,
   afterCouncil = false, effect = undefined, comparisonError = '', hygiene = null }) {
   const unknownPaths = comparisonError ? fact('unknown', { reason: comparisonError }) : null;
   const stopped = unknownPaths ?? stopPaths(paths, stops, excludeStops);
   const budget = reviewBudget(security || !!stopped.evidence.matches?.length, afterCouncil);
   const unknownRoundBudget = security ? null : unknownPaths;
+  const local = !pr && !evidence ? fact('n/a', { reason: 'no --pr-file or --evidence supplied' }) : null;
   const terms = {
     'stop-paths': stopped,
     effect: pr || effect !== undefined ? mergeEffect(effect) : noMetadata(),
@@ -225,6 +226,8 @@ export function evaluatePrGate({ paths, head, pr = null, stops = [], excludeStop
     'scope-lock': pr ? (unknownPaths ?? scopeLock(paths, pr.body)) : noMetadata(),
     'head-match': pr ? headMatch(head, pr.headRefOid) : noMetadata(),
     checks: pr ? checkRuns(pr) : noMetadata(),
+    'full-review': local ?? fullReview(pr, scope),
+    'entrypoint-evidence': local ?? unknownPaths ?? entrypointEvidence(repo, head, paths, evidence?.entrypoints),
     'cross-lab-review': pr ? (unknownRoundBudget ?? crossLabReview(pr, head, budget)) : noMetadata(),
   };
   const summary = { pass: 0, fail: 0, unknown: 0, na: 0 };
@@ -233,12 +236,19 @@ export function evaluatePrGate({ paths, head, pr = null, stops = [], excludeStop
 }
 
 const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> --base <ref> --head <ref>
-       [--pr-file <json>] [--effect <value>] [--stops <file>] [--security] [--after-council] [--allow-large] [--json]
+       [--pr-file <json>] [--evidence FILE] [--effect <value>] [--stops <file>] [--security] [--after-council] [--allow-large] [--json]
 --repo, --base, --head  Compare the merge-base to the resolved head in this checkout.
 --pr-file  Read saved scope, head, checks, reviews, body, reviewer requests and merge queue metadata.
            Review order uses submittedAt or submitted_at, or oldest-first input without timestamps.
            Supply commit.oid or commit_id and explicit findings/blockers counts or lists
            to identify clean bot follow-ups. All open change requests still block.
+--evidence Read driver JSON {entrypoints: [{subsystem, paths: [changed paths],
+           entrypoint: {path, line}, tests: [{path, start, end}], command, result: {head, exitCode}}]}.
+           Use positive 1-based inclusive lines in head files and a zero exit at that full SHA.
+           Cover deletions and both rename sides. Exempt test/, tests/, __tests__/ at any depth
+           and filenames *.test.*, *.spec.*, *_test.*, test_*.* from changed path accounting.
+           Reviewers verify the real call chain, because this checks completeness only.
+           Either snapshot enables both terms. Missing proof holds.
 --stops    Read {"stops":[...],"excludeStops":[...]} (default: .axstack/stops.json in the resolved base commit).
            Optional exclusions apply only to built-ins, never explicit stops or .axstack/stops.json.
 --effect   Trusted driver assessment: below-staging | staging-or-higher | live | unknown.
@@ -253,7 +263,7 @@ const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> -
 
 Collect complete, current, paginated evidence. Include these fields in a JSON object.
 
-- headRefOid, body, requestedReviewers, requestedTeams. Check team
+- headRefOid, baseRefOid, body, requestedReviewers, requestedTeams. Check team
   and individual requests against authority. Never re-request on each push.
 - checks with name, status and conclusion, and unresolvedThreads as a
   count. Preserve truncation flags, because partial data cannot prove green.
@@ -265,8 +275,10 @@ Collect complete, current, paginated evidence. Include these fields in a JSON ob
   repository rules and the PR. Missing queue visibility blocks enqueue.
 
 A passing independent review is represented in comments or reviews by
-<!-- axstack-review r=1 sha=FULL_HEAD lab=google --> with actual round,
-full SHA and lab.
+<!-- axstack-review r=N sha=FULLHEAD lab=L base=B scope=full digest=D -->
+Use the highest round N, independent lab L, full head and forge base SHAs
+and digest D from axstack pr review. Legacy and short markers count for history.
+The driver verifies the actual T3 run, because markers can be copied.
 
 See axstack pr review --help for the review packet and receipt.
 Read-only Git via git-argv.js and optional JSON input files. Writes nothing and retains no state.
@@ -282,7 +294,7 @@ function options([command, ...argv]) {
     const key = argv[i];
     if (Object.hasOwn(args, key)) throw Error(`duplicate argument: ${key}`);
     if (key === '--json' || key === '--security' || key === '--after-council' || key === '--allow-large') args[key] = true;
-    else if (['--repo', '--base', '--head', '--pr-file', '--stops', '--effect'].includes(key)) {
+    else if (['--repo', '--base', '--head', '--pr-file', '--evidence', '--stops', '--effect'].includes(key)) {
       const value = argv[++i];
       if (!value || value.startsWith('-')) throw Error(`missing value for ${key}`);
       args[key] = value;
@@ -297,7 +309,7 @@ function options([command, ...argv]) {
 
 function runGit(repo, ...args) {
   return Bun.spawnSync(gitArgv('-C', repo, ...args), {
-    env: { ...gitEnv(), GIT_NO_LAZY_FETCH: '1' }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
+    env: { ...gitEnv(), GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1' }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
   });
 }
 
@@ -422,7 +434,9 @@ export function main(argv) {
       }
     }
     const pr = args['--pr-file'] ? readObject(args['--pr-file']) : null;
-    const facts = evaluatePrGate({ ...comparison, head, stops, excludeStops, pr, comparisonError,
+    const evidence = args['--evidence'] ? readObject(args['--evidence']) : undefined;
+    const scope = pr || evidence ? packetScope(repo, base, head) : undefined;
+    const facts = evaluatePrGate({ ...comparison, repo, scope, evidence, head, stops, excludeStops, pr, comparisonError,
       security: args['--security'], afterCouncil: args['--after-council'], effect: args['--effect'] });
     console.log(JSON.stringify({ base, head, mergeBase, ...facts }, null, args['--json'] ? 0 : 2));
     return facts.summary.fail || facts.summary.unknown ? 2 : 0;
