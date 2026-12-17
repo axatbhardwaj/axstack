@@ -22,15 +22,16 @@ const PRESETS = 'profiles/presets/';
 // Native bundles are byte-verified builds of the picker, so that they inherit its code-level Sol scope.
 const BUNDLES = 'skills/axstack/workflows/bundles/';
 const SOL = /gpt-6\.2-sol|GPT-6\.2 Sol|\bSol (?:6\.2 )?(?:high|medium|delivery)\b|'sol', '(?:high|medium)'/;
-// A Sol binding outside the author role is an offender, so that S1 keeps Sol a routine writer only.
-const solOffender = (line) => SOL.test(line) && !/\bauthors?\b/i.test(line);
+// A Sol binding outside authors and research proposals is an offender, so that Sol stays a writer and researcher.
+const solOffender = (line) => SOL.test(line) && !/\bauthors?\b|\bresearch\b/i.test(line);
 const solRoles = (roles) => roles.filter((r) => r.model === 'gpt-6.2-sol' || r.modelClass === 'sol').map((r) => r.id);
 
 test('the Sol matcher flags non-author bindings and admits author bindings', () => {
   for (const line of ['reviewer binds gpt-6.2-sol', 'Driver: GPT-6.2 Sol high', 'sweeps use Sol medium', "['sol', 'high']"]) {
     expect(solOffender(line), line).toBe(true);
   }
-  for (const line of ['Routine author: Sol 6.2 high', '`axstack-author` binds `gpt-6.2-sol`', 'Authors use Sol high', 'Astra medium']) {
+  for (const line of ['Routine author: Sol 6.2 high', '`axstack-author` binds `gpt-6.2-sol`', 'Authors use Sol high', 'Astra medium',
+    'Research proposals use Sol medium']) {
     expect(solOffender(line), line).toBe(false);
   }
 });
@@ -44,16 +45,19 @@ test('active skills, docs and workflows bind Sol only for the author', () => {
   expect(offenders).toEqual([]);
 });
 
-test('presets bind Sol high for the author and nowhere else', () => {
+test('presets bind Sol high for the author and the research proposal only', () => {
   const mixed = JSON.parse(read(`${PRESETS}mixed.json`)).roles;
   const author = mixed.find((r) => r.id === 'axstack-author');
   expect([author.provider, author.modelClass, author.model, author.thinkingOptionId])
     .toEqual(['codex', 'sol', 'gpt-6.2-sol', 'high']);
   for (const name of readdirSync(`${root}/${PRESETS}`)) {
     const roles = JSON.parse(read(`${PRESETS}${name}`)).roles;
-    const seats = roles.flatMap((r) => r.council?.seats ?? []);
+    const judges = roles.flatMap((r) => r.council?.judges ?? []);
     expect(solRoles(roles).filter((id) => id !== 'axstack-author'), name).toEqual([]);
-    expect(solRoles(seats.map((seat) => ({ ...seat, id: `council:${seat.lab}` }))), name).toEqual([]);
+    expect(solRoles(judges.map((seat) => ({ ...seat, id: `council:${seat.lab}` }))), name).toEqual([]);
+    const solPhases = roles.flatMap((r) => Object.entries(r.council?.phases ?? {}))
+      .filter(([, { models }]) => Object.values(models).includes('gpt-6.2-sol')).map(([phase]) => phase);
+    expect(solPhases, name).toEqual(name === 'mixed.json' ? ['research'] : []);
   }
 });
 
