@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
+import { checkRule, reasonOf, requires, sentences } from './prose-contract.js';
 import { BRIEF, HELP, logicalScope } from '../../skills/axstack/scripts/logical-scope.js';
 
 const repo = mkdtempSync(`${process.env.TMPDIR || '/tmp'}/logical-scope-`);
@@ -87,4 +88,13 @@ test('driver help and sweeper brief fit the inline contract', () => {
   expect(HELP.split('\n').length).toBeLessThanOrEqual(8);
   expect(BRIEF).toContain('splitPoints');
   expect(BRIEF.split('\n').length).toBeLessThanOrEqual(12);
+});
+
+test('pr guidance requires the sweeper scope verdict before Ready with a reason', async () => {
+  const text = await Bun.file(`${import.meta.dir}/../../skills/axstack-implement/references/pr.md`).text();
+  const concepts = [/record/i, /axstack-sweeper/, /logicalScope/, /Ready/];
+  const accepts = clause => requires(clause, ...concepts);
+  checkRule(text, accepts, 'Record the axstack-sweeper verdict as logicalScope evidence before Ready',
+    [[/record/i, 'never $&']], concepts);
+  expect(sentences(text).filter(accepts).flatMap(reasonOf).length).toBeGreaterThan(0);
 });
