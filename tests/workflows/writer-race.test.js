@@ -1,12 +1,17 @@
-import { expect, test } from 'bun:test';
-import { DEFAULT_PINS, planRace, raceSlots } from '../../skills/axstack/scripts/writer-race.js';
+import { expect, mock, test } from 'bun:test';
+import * as quotaPick from '../../skills/axstack/scripts/quota-pick.js';
 
-// Fixture-only Hydrogen pin: the repository pins no Hydrogen model ID yet.
-const PINS = { hydrogen: 'gemini-4-hydrogen' };
+// Record policy scopes while keeping the real checks, so that a spy never weakens other files.
+const scopes = [];
+const realAssert = quotaPick.assertAllowed;
+mock.module('../../skills/axstack/scripts/quota-pick.js', () => ({ ...quotaPick,
+  assertAllowed: (target, role) => { scopes.push([target?.model, role]); return realAssert(target, role); } }));
+const { DEFAULT_PINS, planGaps, planRace, raceSlots } = await import('../../skills/axstack/scripts/writer-race.js');
+
 const LAB = { astra: 'openai', sol: 'openai', neon: 'google', hydrogen: 'google', opus: 'claude' };
 const DRIVER = { openai: 'codex', google: 'antigravity', claude: 'claudeAgent' };
 const OPTION = { openai: 'reasoningEffort', google: 'thought_level', claude: 'effort' };
-const MODEL = { ...DEFAULT_PINS, ...PINS };
+const MODEL = DEFAULT_PINS;
 
 // A quota-pick style resolution with private extras that a plan must never copy.
 const pickFor = ({ key, effort }, over = {}) => {
@@ -14,12 +19,13 @@ const pickFor = ({ key, effort }, over = {}) => {
   const model = MODEL[key];
   const options = { [OPTION[lab]]: effort };
   return { action: 'pick', lab, model, pool: { lab, state: 'ok', headroom: 5, email: 'seat@example.test' },
-    target: { providerInstanceId: DRIVER[lab], model, options },
-    modelSelection: { provider: DRIVER[lab], instanceId: DRIVER[lab], model, options: { ...options } }, ...over };
+    target: { providerInstanceId: DRIVER[lab], model, options, trace: 'private-extra' },
+    modelSelection: { provider: DRIVER[lab], instanceId: DRIVER[lab], model, options: { ...options }, note: 'private-extra' },
+    ...over };
 };
 const calls = [];
 const resolver = (patch = () => ({})) => (req) => { calls.push(req); return pickFor(req, patch(req)); };
-const plan = (mode, patch, pins = PINS) => planRace({ mode, resolve: resolver(patch), pins });
+const plan = (mode, patch) => planRace({ mode, resolve: resolver(patch) });
 const bySlot = (p) => Object.fromEntries(p.slots.map((s) => [s.slot, s]));
 
 test('standard race binds Astra and Neon medium authors in worktrees', () => {
@@ -31,10 +37,19 @@ test('standard race binds Astra and Neon medium authors in worktrees', () => {
   expect(s['author-google']).toMatchObject({ key: 'neon', effort: 'medium', lab: 'google', isolation: 'worktree' });
 });
 
-test('budget race binds Sol high and Hydrogen medium authors', () => {
+test('budget race binds Sol high and the pinned Hydrogen medium authors', () => {
+  expect(DEFAULT_PINS.hydrogen).toBe('gemini-4-hydrogen');
   const s = bySlot(plan('budget'));
   expect(s['author-openai']).toMatchObject({ key: 'sol', effort: 'high', model: 'gpt-6.2-sol', isolation: 'worktree' });
   expect(s['author-google']).toMatchObject({ key: 'hydrogen', effort: 'medium', model: 'gemini-4-hydrogen' });
+});
+
+test('Hydrogen is checked under the race-author scope and Sol only as an author', () => {
+  scopes.length = 0;
+  plan('budget');
+  expect(scopes).toContainEqual(['gemini-4-hydrogen', 'race-author']);
+  expect(scopes.filter(([model]) => model === 'gpt-6.2-sol')).toEqual([['gpt-6.2-sol', 'axstack-author']]);
+  expect(scopes.filter(([, role]) => role === 'race-author')).toEqual([['gemini-4-hydrogen', 'race-author']]);
 });
 
 for (const mode of ['standard', 'budget']) test(`${mode} keeps fixed cross-challenges, verifier and review`, () => {
@@ -65,15 +80,22 @@ test('the resolver receives model key, effort, purpose and role for every slot',
   ]);
 });
 
-test('a plan copies only binding fields, never pools or account data', () => {
-  const text = JSON.stringify(plan('standard'));
-  expect(text).not.toContain('example.test');
-  expect(text).not.toContain('headroom');
+test('a plan copies only trusted binding fields, never pools, extras or account data', () => {
+  const p = plan('standard');
+  const text = JSON.stringify(p);
+  for (const word of ['example.test', 'headroom', 'private-extra']) expect(text).not.toContain(word);
+  expect(bySlot(p).verifier.target).toEqual({ providerInstanceId: 'codex', model: 'gpt-6.3-astra',
+    options: { reasoningEffort: 'medium' } });
+  expect(bySlot(p).verifier.modelSelection).toEqual({ provider: 'codex', instanceId: 'codex', model: 'gpt-6.3-astra',
+    options: { reasoningEffort: 'medium' } });
 });
 
-test('raceSlots is a pure table and rejects unknown modes', () => {
+test('raceSlots is a pure table and rejects unknown modes without echoing input', () => {
   expect(raceSlots('budget').map((s) => s.slot)).toHaveLength(6);
-  expect(() => raceSlots('turbo')).toThrow('unknown race mode turbo');
+  expect(() => raceSlots('turbo')).toThrow('unknown race mode');
+  expect(() => raceSlots('turbo')).not.toThrow('turbo');
+  expect(() => raceSlots(['standard'])).toThrow('unknown race mode');
+  expect(() => raceSlots('constructor')).toThrow('unknown race mode');
   expect(() => planRace({ mode: 'standard' })).toThrow('resolve');
 });
 
@@ -82,36 +104,86 @@ const held = (p, text) => {
   expect(p.slots).toEqual([]);
   expect(p.gaps.join('\n')).toContain(text);
 };
+const leaks = (p, word) => expect(JSON.stringify(p)).not.toContain(word);
 
 test('a held or absent binding holds the whole race and names the slot', () => {
   held(plan('standard', (r) => (r.slot === 'verifier' ? { action: 'held', reason: 'catalog lacks gpt-6.3-astra' } : {})),
     'verifier: held: catalog lacks gpt-6.3-astra');
   held(planRace({ mode: 'standard', resolve: (r) => (r.slot === 'formal-review' ? null : pickFor(r)) }),
     'formal-review: held: no binding');
-  held(planRace({ mode: 'standard', resolve: () => { throw Error('probe failed'); } }), 'author-openai: probe failed');
+  held(planRace({ mode: 'standard', resolve: () => { throw Error('probe failed'); } }), 'author-openai: resolver failed');
+});
+
+test('gaps never echo resolver errors, reasons or values', () => {
+  const secret = 'seat@example.test token=abc';
+  const thrown = planRace({ mode: 'standard', resolve: () => { throw Error(secret); } });
+  leaks(thrown, 'example.test');
+  const reason = plan('standard', (r) => (r.slot === 'verifier' ? { action: 'held', reason: secret } : {}));
+  held(reason, 'verifier: held');
+  leaks(reason, 'example.test');
+  for (const patch of [{ lab: secret }, { model: secret }, { pool: { state: secret } }]) {
+    leaks(plan('standard', (r) => (r.slot === 'verifier' ? patch : {})), 'example.test');
+  }
 });
 
 test('wrong model, lab or effort fails closed without a swap', () => {
-  held(plan('standard', (r) => (r.key === 'neon' ? { model: 'gemini-3-pro' } : {})), 'author-google: model gemini-3-pro');
-  held(plan('standard', (r) => (r.slot === 'formal-review' ? { lab: 'openai' } : {})), 'formal-review: lab openai');
+  held(plan('standard', (r) => (r.key === 'neon' ? { model: 'gemini-3-pro' } : {})), 'author-google: model is not gemini-4-neon');
+  held(plan('standard', (r) => (r.slot === 'formal-review' ? { lab: 'openai' } : {})), 'formal-review: lab is not claude');
   // A consistent binding at another effort, so that only the effort differs.
   const at = (slot, effort) => (r) => (r.slot === slot ? pickFor({ ...r, effort }) : {});
-  held(plan('budget', at('author-openai', 'medium')), 'author-openai: effort medium is not high');
-  held(plan('standard', at('verifier', 'xhigh')), 'verifier: banned effort xhigh');
+  held(plan('budget', at('author-openai', 'medium')), 'author-openai: effort is not reasoningEffort high');
+  held(plan('standard', at('verifier', 'xhigh')), 'verifier: effort is not reasoningEffort medium');
 });
 
-test('blocked pools and incomplete bindings hold', () => {
-  held(plan('standard', (r) => (r.key === 'opus' ? { pool: { lab: 'claude', state: 'reserve' } } : {})),
-    'formal-review: pool reserve');
+test('only the exact provider effort option binds', () => {
+  const opts = (options) => (r) => (r.slot === 'author-openai'
+    ? { target: { ...pickFor(r).target, options }, modelSelection: { ...pickFor(r).modelSelection, options } } : {});
+  held(plan('standard', opts({ other: 'medium' })), 'author-openai: effort is not reasoningEffort medium');
+  held(plan('standard', opts({ thought_level: 'medium' })), 'author-openai: effort');
+  held(plan('standard', opts({ reasoningEffort: 'medium', fast: 'on' })), 'author-openai: effort');
+  held(plan('standard', opts(['medium'])), 'author-openai: effort');
+});
+
+test('blank or mismatched instances and incomplete bindings hold', () => {
+  const instance = (id) => (r) => (r.slot === 'author-openai'
+    ? { target: { ...pickFor(r).target, providerInstanceId: id }, modelSelection: { ...pickFor(r).modelSelection, instanceId: id } }
+    : {});
+  for (const id of ['', ' ', ' codex', ['codex'], 7]) held(plan('standard', instance(id)), 'author-openai: incomplete binding');
   held(plan('standard', (r) => (r.slot === 'author-openai' ? { modelSelection: undefined } : {})),
     'author-openai: incomplete binding');
   held(plan('standard', (r) => (r.slot === 'challenge-openai' ? { target: { model: MODEL.neon,
     options: { thought_level: 'high' } } } : {})), 'challenge-openai: incomplete binding');
   held(plan('standard', (r) => (r.slot === 'verifier' ? { modelSelection: { ...pickFor(r).modelSelection,
     provider: 'claudeAgent' } } : {})), 'verifier: incomplete binding');
+  held(plan('standard', (r) => (r.slot === 'verifier' ? { target: { ...pickFor(r).target, model: 'gpt-6.2-sol' } } : {})),
+    'verifier: incomplete binding');
 });
 
-test('budget mode holds without a Hydrogen pin and pins cannot replace policy models', () => {
-  held(plan('budget', undefined, {}), 'author-google: no pinned model for hydrogen');
-  expect(() => plan('standard', undefined, { astra: 'gpt-6.2-sol' })).toThrow('cannot replace pinned astra');
+test('blocked pools hold', () => {
+  held(plan('standard', (r) => (r.key === 'opus' ? { pool: { lab: 'claude', state: 'reserve' } } : {})),
+    'formal-review: pool reserve');
+});
+
+test('callers cannot supply model pins', () => {
+  const p = planRace({ mode: 'standard', resolve: resolver(), pins: { astra: 'gpt-6.2-sol' } });
+  expect(bySlot(p)['author-openai'].model).toBe('gpt-6.3-astra');
+  held(planRace({ mode: 'standard', resolve: resolver((r) => (r.key === 'astra' ? { model: 'gpt-6.2-sol' } : {})),
+    pins: { astra: 'gpt-6.2-sol' } }), 'model is not gpt-6.3-astra');
+});
+
+test('planGaps accepts a planner result and rejects forged or partial plans', () => {
+  for (const mode of ['standard', 'budget']) expect(planGaps(plan(mode))).toEqual([]);
+  const forged = (mutate) => { const p = structuredClone(plan('standard')); mutate(p); return planGaps(p).join('\n'); };
+  expect(forged((p) => { p.action = 'held'; })).toContain('plan: not a ready race plan');
+  expect(forged((p) => { p.mode = 'turbo'; })).toContain('plan: not a ready race plan');
+  expect(forged((p) => { p.reviewLab = 'openai'; })).toContain('plan: review lab is not claude');
+  expect(forged((p) => { p.slots = p.slots.filter((s) => !s.subject); })).toContain('challenge-google: missing');
+  expect(forged((p) => { p.slots.push(structuredClone(p.slots[0])); })).toContain('author-openai: duplicate');
+  expect(forged((p) => { p.slots.push({ slot: 'author-claude' }); })).toContain('plan: unplanned slot');
+  expect(forged((p) => { p.slots[4].model = 'gpt-6.2-sol'; })).toContain('verifier: model is not gpt-6.3-astra');
+  expect(forged((p) => { p.slots[2].subject = 'author-openai'; })).toContain('challenge-google: subject');
+  expect(forged((p) => { p.slots[5].excludeLabs = ['openai']; })).toContain('formal-review: excludeLabs');
+  expect(forged((p) => { p.slots[0].target.providerInstanceId = ' '; })).toContain('author-openai: incomplete binding');
+  expect(forged((p) => { p.slots[0].effort = 'high'; })).toContain('author-openai: effort');
+  expect(planGaps(null)).toEqual(['plan: not a ready race plan']);
 });
