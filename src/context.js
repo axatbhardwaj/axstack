@@ -52,9 +52,13 @@ export function runContext(home, verb, apply, afterWrite = undefined) {
         requireSafe(after || targets.length === 1);
       } else {
         const plan = projectFile(before, owner, verb, profile?.core, profile?.legacy);
+        // Both sides must fit, because restore must be able to write the original.
+        if (path === GEMINI && item.bytes > 24000) {
+          gaps.push(`${path} already exceeds 24000 bytes`);
+          return;
+        }
         if (doctor) {
           destinations.at(-1).status = plan.status;
-          if (path === GEMINI && item.bytes > 24000) gaps.push(`${path} exceeds 24000 bytes`);
           if (plan.status !== 'current') gaps.push(`${path}: ${plan.status}`);
           return;
         }
@@ -89,7 +93,8 @@ const HELP = `Usage: axstack context install|uninstall|restore [--apply] [--json
 Install reads ~/.config/axstack/context/core.md and optional legacy.md.
 Doctor checks sources and ownership without writes. Mutators preview by default.
 --apply updates Claude, Codex, OpenCode and Antigravity instructions and
-backups under ~/.local/state/axstack/context. Alternate links must
+backups under ~/.local/state/axstack/context. It creates missing directories
+and uses an exclusive writer/ lock there. Alternate links must
 point directly to their primary. Uninstall strips owned context only.
 Restore recovers the last pre-apply files and modes if outputs still match.
 --json prints action, destinations, targets, bytes, doctor status and gaps.
