@@ -25,6 +25,7 @@ const identity = stat => stat && [
 
 // Remember each component, including absent files, across preflight and commit.
 export function contextFiles(home) {
+  requireSafe(!home?.split('/').some(part => part === '.codex-alt' || part === '.claude-alt'));
   const identities = new Map();
   function inspect(path, refresh = false) {
     requireSafe(home?.startsWith('/') && home !== '/' && realpathSync(home) === home);
