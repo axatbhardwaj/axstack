@@ -1,11 +1,12 @@
 #!/usr/bin/env bun
 // Deterministic v2 dispatch CLI: wraps quota-pick.js with worktree isolation,
-// cross-lab review round caps, live capabilities validation, and council modes.
+// cross-lab review round caps, live capabilities validation, and judged Council phase panels.
 import * as fs from 'node:fs';
+import { checkEvidence } from './council-evidence.js';
 import { reviewBudget, reviewOverrun } from './review-budget.js';
 import { defaultCachePath } from './quota-cache.js';
 import { DRIVERS, LABS } from './quota-pace.js';
-import { checkRequest, labOf, pick, provenanceGap, ROLES } from './quota-pick.js';
+import { checkRequest, councilPhase, labOf, PHASES, pick, provenanceGap, ROLES } from './quota-pick.js';
 import { gather, loadCatalogs, loadSettings } from './quota-sources.js';
 
 export const help = `Usage:
@@ -13,10 +14,19 @@ export const help = `Usage:
                    [--purpose P] [--tokens N] [--mode browser|device|video] [--round N] [--security] [--after-council]
                    [--capabilities FILE] [--settings FILE] [--usage-file FILE]
                    [--catalog-dir DIR] [--cache-file FILE] [--now ISO] [--json]
-  axstack dispatch --council [--judge] [--capabilities FILE] [...] [--json]
-Flags: --role (${ROLES.join('|')}), --council, --judge, --author-lab, --lab, --exclude,
-  --purpose, --tokens, --mode (browser|device|video), --round, --security, --capabilities,
-  --settings, --usage-file, --catalog-dir, --cache-file, --now, --json, --help.
+  axstack dispatch --council [--phase P] [--budget] [--judge] [--tokens N] [--capabilities FILE] [...] [--json]
+  axstack dispatch --council [--phase P] [--budget] --evidence FILE [--json]
+Flags: --role (${ROLES.join('|')}), --council, --phase (${PHASES.join('|')}), --budget, --judge,
+  --evidence, --author-lab, --lab, --exclude, --purpose, --tokens, --mode (browser|device|video),
+  --round, --security, --capabilities, --settings, --usage-file, --catalog-dir, --cache-file,
+  --now, --json, --help.
+Council: --phase defaults to spec. --budget selects budget research. Every phase is always judged:
+  three proposals from distinct labs on identical inputs, then three fresh blind high judges
+  (Fable or a disclosed Opus fallback, Astra, Neon). --judge is a compatible no-op alias.
+  Scout and budget research need --tokens up to 80000 for the Haiku seat. --role axstack-scout
+  is the scouting panel. Any missing seat holds. Proposals and judges return separate delegateArgs.
+  A plan is never completed calls. --evidence FILE validates completed calls statelessly
+  (seats, labs, runs, digests, attribution, ranks): exit 0 valid, 2 held, 1 unreadable.
 Purpose: performance|investigation|peer|complex|maintenance. Driver and author take the first
   two and prefer Neon inside the 3-point band. Reviewer takes peer and prefers Neon. Author
   takes complex for one Astra medium binding that holds instead of substituting. Sweeper takes
@@ -34,9 +44,12 @@ Read-only: reads settings, quota cache (90s fresh / 6h stale fallback and holds)
 Exit codes: 0 ok, 1 error, 2 hold/blocked.`;
 
 const VALUE = ['--role', '--lab', '--purpose', '--tokens', '--mode', '--round', '--capabilities',
-  '--settings', '--usage-file', '--catalog-dir', '--cache-file', '--now'];
+  '--settings', '--usage-file', '--catalog-dir', '--cache-file', '--now', '--phase', '--evidence'];
 const MULTI = ['--author-lab', '--exclude'];
-const BOOL = ['--council', '--judge', '--security', '--after-council', '--json'];
+const BOOL = ['--council', '--judge', '--budget', '--security', '--after-council', '--json'];
+// Single-role flags that a Council panel rejects, so that no flag silently narrows or skips a seat.
+const NOT_PANEL = ['--author-lab', '--exclude', '--lab', '--mode', '--round', '--security', '--after-council'];
+const EVIDENCE_ONLY = ['--council', '--phase', '--budget', '--judge', '--evidence', '--json'];
 const DELEGATE_ROLE = {
   'axstack-driver': 'general',
   'axstack-author': 'implementation', 'axstack-reviewer': 'review',
@@ -67,10 +80,24 @@ export function parseArgs(argv) {
   if (!role) throw Error('dispatch requires --role or --council');
   if (!ROLES.includes(role)) throw Error(`unknown role ${role}`);
   if (f['--judge'] && role !== 'axstack-council') throw Error('--judge requires --council');
+  if (f['--evidence']) {
+    if (role !== 'axstack-council') throw Error('--evidence requires --council');
+    const extra = Object.keys(f).filter((k) => k.startsWith('--') && !EVIDENCE_ONLY.includes(k)
+      && (Array.isArray(f[k]) ? f[k].length : f[k] !== undefined));
+    if (extra.length) throw Error(`--evidence takes only ${EVIDENCE_ONLY.join(', ')} (got ${extra.join(', ')})`);
+  }
+  if (role === 'axstack-council' || role === 'axstack-scout') {
+    for (const flag of NOT_PANEL) {
+      if (Array.isArray(f[flag]) ? f[flag].length : f[flag] !== undefined) throw Error(`${flag} does not apply to a Council panel`);
+    }
+  }
   if (f['--now'] && !Object.hasOwn(f, '--usage-file')) throw Error('--now requires --usage-file');
   if (f['--tokens'] !== undefined && !/^\d+$/.test(f['--tokens'])) throw Error('--tokens must be a non-negative integer');
-  checkRequest({ role, purpose: f['--purpose'], lab: f['--lab'], authorLabs: f['--author-lab'], exclude: f['--exclude'],
-    tokens: f['--tokens'] === undefined ? undefined : Number(f['--tokens']) });
+  const request = { role, purpose: f['--purpose'], lab: f['--lab'], authorLabs: f['--author-lab'], exclude: f['--exclude'],
+    phase: f['--phase'], budget: f['--budget'], tokens: f['--tokens'] === undefined ? undefined : Number(f['--tokens']) };
+  // Evidence checks need no context size, so that only the phase table is validated here.
+  if (f['--evidence']) councilPhase({ ...request, tokens: 0 });
+  else checkRequest(request);
   if (f['--round'] !== undefined && !/^[1-9]\d*$/.test(f['--round'])) throw Error('--round must be a positive integer');
   if (f['--after-council'] && (role !== 'axstack-reviewer' || !f['--round'])) {
     throw Error('--after-council requires --role axstack-reviewer and --round');
@@ -210,8 +237,35 @@ async function readInputs(f, checkCrossProvider) {
   return { loaded, g, capabilities, catalogs: dirCatalogs && capCatalogs ? intersectCatalogs(dirCatalogs, capCatalogs) : (capCatalogs ?? dirCatalogs) };
 }
 
+// Delegate roles per seat: discovery proposals research, decisions design and judges review.
+function panelSeat(seat, delegateRole) {
+  return { ...seat, delegateArgs: { role: delegateRole, isolation: 'shared', target: seat.target } };
+}
+
+function councilResult(picked, excluded, capabilities, checkCrossProvider) {
+  const { proposals, judges, ...base } = picked;
+  for (const seat of [...proposals, ...judges]) {
+    const err = capabilities && capabilityMismatch(capabilities, seat.target, DRIVERS[seat.lab], { checkCrossProvider });
+    if (err) return { code: 2, result: { ...base, action: 'held', excluded, reason: `capability mismatch: ${err}` } };
+  }
+  const proposalRole = ['scout', 'research'].includes(picked.phase) ? 'research' : 'design';
+  const evidenceCheck = `axstack dispatch --council --phase ${picked.phase}${picked.budget ? ' --budget' : ''} --evidence FILE`;
+  return { code: 0, result: { ...base, excluded, mode: 'judged', requiredCalls: 6,
+    proposals: proposals.map((seat) => panelSeat(seat, proposalRole)),
+    judges: judges.map((seat) => panelSeat(seat, 'review')),
+    blindLabels: ['A', 'B', 'C'],
+    judgeRubric: { forcedRank: ['#1', '#2', '#3'],
+      requiredSections: ['forced-rank', 'objections-with-evidence', 'strongest-idea'], bannedScoring: '1-10' },
+    evidenceCheck } };
+}
+
 export async function dispatch(f) {
   const { role } = f;
+  if (f['--evidence']) {
+    const result = checkEvidence(JSON.parse(fs.readFileSync(f['--evidence'], 'utf8')),
+      { phase: f['--phase'] ?? 'spec', budget: f['--budget'] === true });
+    return { code: result.action === 'valid' ? 0 : 2, result };
+  }
   let review;
   if (role === 'axstack-reviewer') {
     const gap = provenanceGap({ role, authorLabs: f['--author-lab'], purpose: f['--purpose'] });
@@ -227,42 +281,14 @@ export async function dispatch(f) {
   const picked = pick({
     role, pools: g.pools, settings: loaded?.settings, catalogs, lab: f['--lab'], authorLabs: f['--author-lab'],
     exclude: f['--exclude'], mode: f['--mode'], purpose: f['--purpose'], tokens: f['--tokens'] === undefined ? undefined : Number(f['--tokens']),
+    phase: f['--phase'], budget: f['--budget'],
   });
   const excluded = annotateCapabilities(picked.excluded, capabilities, loaded?.settings, checkCrossProvider);
   if (picked.action !== 'pick') {
     const capReasons = excluded.filter((e) => e.reason?.startsWith('capability mismatch:')).map((e) => e.reason);
     return { code: 2, result: { ...picked, excluded, reason: capReasons.length ? `${picked.reason} (${capReasons.join('; ')})` : picked.reason } };
   }
-  if (role === 'axstack-council') {
-    const { seats: pickedSeats, ...pickedBase } = picked;
-    if (capabilities) {
-      for (const seat of pickedSeats) {
-        const err = capabilityMismatch(capabilities, seat.target, DRIVERS[seat.lab], { checkCrossProvider });
-        if (err) return { code: 2, result: { ...pickedBase, action: 'held', excluded, reason: `capability mismatch: ${err}` } };
-      }
-    }
-    const seats = pickedSeats.map((seat) => ({ ...seat, delegateArgs: { role: 'design', isolation: 'shared', target: seat.target } }));
-    if (seats.length !== 3) {
-      const capReasons = excluded.filter((e) => e.reason?.startsWith('capability mismatch:')).map((e) => e.reason);
-      const baseReason = `council requires 3 available labs (got ${seats.length})`;
-      return {
-        code: 2,
-        result: {
-          ...pickedBase,
-          action: 'held',
-          mode: f['--judge'] ? 'arena-judge' : 'fast-council',
-          excluded,
-          reason: capReasons.length ? `${baseReason} (${capReasons.join('; ')})` : baseReason,
-        },
-      };
-    }
-    const blindLabels = f['--judge'] ? ['A', 'B', 'C'] : undefined;
-    const judgeRubric = blindLabels ? {
-      forcedRank: ['#1', '#2', '#3'],
-      requiredSections: ['forced-rank', 'dealbreakers', 'best-idea-to-steal'], bannedScoring: '1-10',
-    } : undefined;
-    return { code: 0, result: { ...pickedBase, excluded, seats, mode: f['--judge'] ? 'arena-judge' : 'fast-council', ...(blindLabels ? { blindLabels, judgeRubric } : {}) } };
-  }
+  if (role === 'axstack-council' || role === 'axstack-scout') return councilResult(picked, excluded, capabilities, checkCrossProvider);
   if (capabilities) {
     const err = capabilityMismatch(capabilities, picked.target, DRIVERS[picked.lab], { checkCrossProvider });
     if (err) return { code: 2, result: { ...picked, action: 'held', excluded, reason: `capability mismatch: ${err}` } };
