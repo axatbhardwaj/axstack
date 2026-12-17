@@ -21,8 +21,10 @@ Purpose: performance|investigation|peer|complex|maintenance. Driver and author t
   two and prefer Neon inside the 3-point band. Reviewer takes peer and prefers Neon. Author
   takes complex for one Astra medium binding that holds instead of substituting. Sweeper takes
   maintenance for Haiku medium with --tokens up to 80000. Purpose planning uses --council.
-Reviewer: supply every --author-lab as a lab or writer model ID; provider names exit 1.
-  Only --purpose peer permits human work without a lab.
+Reviewer: supply every --author-lab as a lab or complete writer model ID; providers, lists and
+  proxies exit 1. Without --author-lab it holds before probing, even with --exclude; only
+  --purpose peer permits human work without a lab.
+Output: every pick names a sanitized reason (preference, pacing, pin or incumbent).
   --round counts all attempts. Cap 2, or 3 for --security (including sensitive paths).
   --after-council requires --round and owner verification of all three seats and history.
   One extra window only (absolute 4 or 5). Recovery never grants approval.
