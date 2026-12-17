@@ -14,7 +14,7 @@ const RACE_SCOPED = new Set(['neon', 'hydrogen']);
 // Fixed hold codes, so that resolver text such as account names or paths never reaches a gap.
 const HOLD_CODES = new Set(['catalog', 'capability', 'instance', 'policy', 'unavailable']);
 // Pool states a slot may bind on. Blocked states hold by name and anything else is invalid.
-const OPEN_POOLS = new Set(['ok', 'behind', 'unknown']);
+const OPEN_POOLS = new Set(['ok', 'behind']);
 
 const isMode = (mode) => typeof mode === 'string' && Object.hasOwn(AUTHORS, mode);
 
@@ -82,7 +82,7 @@ function trusted(spec, c) {
 function poolGap(spec, pool) {
   if (pool === null || typeof pool !== 'object' || Array.isArray(pool)) return 'pool missing';
   if (pool.lab !== spec.lab) return `pool lab is not ${spec.lab}`;
-  if (BLOCKED.has(pool.state)) return `pool ${pool.state}`;
+  if (pool.state === 'unknown' || BLOCKED.has(pool.state)) return `pool ${pool.state}`;
   return OPEN_POOLS.has(pool.state) ? null : 'pool invalid';
 }
 
@@ -141,6 +141,7 @@ export function planGaps(plan) {
     const gap = rec.effort !== spec.effort ? `effort is not ${spec.effort}`
       : field ? `${Object.hasOwn(spec, field) ? field : 'field'} is not planned` : bindingGap(spec, rec);
     if (gap) gaps.push(`${spec.slot}: ${gap}`);
+    else if (!Bun.deepEquals(rec, trusted(spec, rec), true)) gaps.push(`${spec.slot}: binding is not planned`);
   }
   return gaps;
 }
