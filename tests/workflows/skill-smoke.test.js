@@ -154,7 +154,8 @@ const RETIRED_PATTERNS = {
   ],
   forbiddenHostRefs: ['/home/', '/Users/', 'C:\\', '~/.agents', 'matt-pocock', 'poteto', 'haoshoku'],
   readOnlySymlink: /\bread[-\s]+only\b[^.!?]{0,160}\bsymlink(?:s|ed|ing)?\b|\bsymlink(?:s|ed|ing)?\b[^.!?]{0,160}\bread[-\s]+only\b/i,
-  retiredGemini: /\bgemini\b(?!-4-neon\b)/i,
+  // Hydrogen is the scoped Council proposal pin beside Neon.
+  retiredGemini: /\bgemini\b(?!-4-(?:neon|hydrogen)\b)/i,
 };
 
 function normalizeSegs(segs) {
@@ -430,6 +431,10 @@ function checkSafetyGates(base) {
     }
     if (repoRel === 'skills/axstack/scripts/quota-pace.js') {
       geminiText = geminiText.replaceAll('/^(gemini-|neon)/i', 'neon-bucket-re');
+    }
+    // The attribution check names vendors to detect self-identification, not to bind a model.
+    if (repoRel === 'skills/axstack/scripts/council-evidence.js') {
+      geminiText = geminiText.replace('(Claude|GPT|ChatGPT|Gemini|Codex|OpenAI|Anthropic|Google)', 'vendor-names');
     }
     if (RETIRED_PATTERNS.retiredGemini.test(geminiText)) {
       issues.push(`${repoRel}: retired non-gemini-4-neon reference`);

@@ -43,9 +43,10 @@ const even = usage(30, 30, 0.7);
 test('lab inputs accept only exact labs or complete recognized model IDs', () => {
   for (const id of ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.1-luna', 'gpt-6.1-terra']) expect(labOf(id), id).toBe('openai');
   for (const id of ['claude-opus-5-5', 'claude-fable-5-2', 'claude-haiku-5-5', 'claude-sonnet-5-5']) expect(labOf(id), id).toBe('claude');
-  expect(labOf('gemini-4-neon')).toBe('google');
+  for (const id of ['gemini-4-neon', 'gemini-4-hydrogen']) expect(labOf(id), id).toBe('google');
   for (const bad of ['gpt-6.2-sol,gemini-4-neon', 'claude-proxy', 'claude-opus', 'claude-opus-5-5-proxy', 'gpt-6',
-    'gpt-6.2', 'gpt-6.2-sol-mini', 'gpt-6.2-sol ', 'gpt-4o', 'claude-x-1', 'gemini-4-neon-preview', 'codex', 'garbage']) {
+    'gpt-6.2', 'gpt-6.2-sol-mini', 'gpt-6.2-sol ', 'gpt-4o', 'claude-x-1', 'gemini-4-neon-preview', 'codex', 'garbage',
+    'gemini-4-hydrogen-preview', 'gemini-4-hydrogen,gemini-4-neon', 'gemini-4-neonhydrogen', 'gemini-4']) {
     expect(() => labOf(bad), bad).toThrow(/invalid lab/);
   }
 });
@@ -165,15 +166,20 @@ test('every successful pick and dispatch names a sanitized reason', () => {
   expect(reasons.pin.reason).toBe('pin: --lab claude');
   expect(reasons.incumbent.reason).toBe('incumbent: no challenger leads by 10 points');
   for (const [role, extra] of [['axstack-author', { purpose: 'complex' }], ['axstack-verifier', { mode: 'video' }],
-    ['axstack-scout', {}], ['axstack-sweeper', { purpose: 'maintenance', tokens: 10 }]]) {
+    ['axstack-sweeper', { purpose: 'maintenance', tokens: 10 }]]) {
     expect(run(role, pools(), extra).reason, role).toBe('pin: required binding');
   }
   expect(run('axstack-sweeper').reason).toBe('preference: first healthy in the fixed chain');
-  expect(run('axstack-council').reason).toBe('pin: one high seat per lab');
+  // The scout role is the scouting panel, so that it shares the Council panel reason.
+  for (const [role, extra] of [['axstack-council', {}], ['axstack-council', { phase: 'research', budget: true, tokens: 10 }],
+    ['axstack-scout', { tokens: 10 }]]) {
+    expect(run(role, pools(), extra).reason, role).toBe('pin: phase proposals and fresh judges');
+  }
   const accounts = [hub([account('c', 'claudeAgent', [weekly(30)], { email: 'seat@example.test', workspaceId: 'ws-secret' }),
     account('o', 'codex', [weekly(30)], { workspaceId: 'ws-hidden' })]), agy({ neonWeekly: 0.7 })];
   for (const args of [['--role', 'axstack-author'], ['--role', 'axstack-reviewer', '--author-lab', 'openai'],
-    ['--role', 'axstack-owner'], ['--role', 'axstack-author', '--lab', 'claude']]) {
+    ['--role', 'axstack-owner'], ['--role', 'axstack-author', '--lab', 'claude'], ['--council', '--phase', 'alignment'],
+    ['--role', 'axstack-scout', '--tokens', '10']]) {
     for (const r of [dispatch(args, accounts), quota(args, accounts)]) {
       expect(r.code, args.join(' ')).toBe(0);
       expect(r.json.reason, args.join(' ')).toMatch(/^(preference|pacing|pin|incumbent): [a-z0-9 .:-]+$/);

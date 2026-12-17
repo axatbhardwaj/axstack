@@ -6,12 +6,39 @@ const MODELS = {
   astra: ['openai', 'codex', 'gpt-6.3-astra', 'reasoningEffort'],
   opus: ['claude', 'claudeAgent', 'claude-opus-5-5', 'effort'],
   fable: ['claude', 'claudeAgent', 'claude-fable-5-2', 'effort'],
-  // Routine author only: assertAllowed rejects Sol for every other role.
+  // SCOPES limits these models to named roles or Council proposal seats.
   sol: ['openai', 'codex', 'gpt-6.2-sol', 'reasoningEffort'],
-  // Maintenance sweeps only, at medium effort and up to MAINTENANCE_TOKENS.
   haiku: ['claude', 'claudeAgent', 'claude-haiku-5-5', 'effort'],
+  sonnet: ['claude', 'claudeAgent', 'claude-sonnet-5-5', 'effort'],
+  luna: ['openai', 'codex', 'gpt-6-luna', 'reasoningEffort'],
+  terra: ['openai', 'codex', 'gpt-6.1-terra', 'reasoningEffort'],
+  hydrogen: ['google', 'antigravity', 'gemini-4-hydrogen', 'thought_level'],
+};
+// Scoped models serve only these roles or seats, so that a cheaper or narrower model never takes another role.
+const SCOPES = {
+  sol: ['axstack-author', 'proposal:research'],
+  haiku: ['axstack-sweeper', 'proposal:scout', 'proposal:budget-research'],
+  sonnet: ['proposal:research'],
+  luna: ['proposal:scout'],
+  terra: ['proposal:budget-research'],
+  hydrogen: ['proposal:scout', 'proposal:research', 'proposal:budget-research'],
 };
 export const MAINTENANCE_TOKENS = 80000;
+// Proposal models per Council phase. Discovery proposes at medium while decisions and recovery use high.
+export const COUNCIL_PHASES = {
+  scout: { effort: 'medium', seats: { claude: 'haiku', openai: 'luna', google: 'hydrogen' } },
+  research: { effort: 'medium', seats: { claude: 'sonnet', openai: 'sol', google: 'hydrogen' } },
+  'budget-research': { effort: 'medium', seats: { claude: 'haiku', openai: 'terra', google: 'hydrogen' } },
+  alignment: { effort: 'high', seats: { claude: 'opus', openai: 'astra', google: 'neon' } },
+  spec: { effort: 'high', seats: { claude: 'fable', openai: 'astra', google: 'neon' } },
+  tickets: { effort: 'high', seats: { claude: 'opus', openai: 'astra', google: 'neon' } },
+  recovery: { effort: 'high', seats: { claude: 'fable', openai: 'astra', google: 'neon' } },
+};
+export const PHASES = ['scout', 'research', 'alignment', 'spec', 'tickets', 'recovery'];
+// Fresh blind judges for every phase, one per lab at high effort.
+export const JUDGES = { claude: 'fable', openai: 'astra', google: 'neon' };
+export const MODEL_IDS = Object.fromEntries(Object.entries(MODELS).map(([key, [, , slug]]) => [key, slug]));
+const KEY_BY_MODEL = Object.fromEntries(Object.entries(MODELS).map(([key, [, , slug]]) => [slug, key]));
 export const BLOCKED = new Set(['exhausted', 'throttled', 'reserve']);
 const HEALTHY = new Set(['ok', 'unknown']);
 const KEY_OF = { claude: 'opus', google: 'neon', openai: 'astra' };
@@ -51,17 +78,17 @@ export function preferredLab(role, purpose, banned = new Set()) {
 
 // Complete model IDs of each recognized family, so that a list, proxy or alias never passes as one.
 /** @type {[string, RegExp][]} */
-const MODEL_IDS = [
+const LAB_PATTERNS = [
   ['openai', /^gpt-\d+(\.\d+)*-(astra|sol|luna|terra)$/],
   ['claude', /^claude-(fable|opus|sonnet|haiku)-\d+(-\d+)*$/],
-  // Google has one pinned model, so that any other Google ID fails closed.
-  ['google', new RegExp(`^${MODELS.neon[2]}$`)],
+  // Google has pinned models only, so that any other Google ID fails closed.
+  ['google', new RegExp(`^(${MODELS.neon[2]}|${MODELS.hydrogen[2]})$`)],
 ];
 
 // A lab by exact name or by complete model ID, so that a provider, proxy or alias never stands in for a lab.
 export function labOf(value) {
   if (LABS.includes(value)) return value;
-  const lab = typeof value === 'string' ? MODEL_IDS.find(([, id]) => id.test(value))?.[0] : null;
+  const lab = typeof value === 'string' ? LAB_PATTERNS.find(([, id]) => id.test(value))?.[0] : null;
   if (!lab) throw Error(`invalid lab ${value}`);
   return lab;
 }
@@ -84,16 +111,45 @@ export function checkRequest(o) {
   if (o.purpose === 'maintenance' && !(Number.isSafeInteger(o.tokens) && o.tokens >= 0)) {
     throw Error('purpose maintenance requires --tokens');
   }
+  councilPhase(o);
 }
 
-// Code-level bans: no low/xhigh/max/Ultrafast, no Sonnet, Sol for authors only, frontier ceiling high, Haiku medium only.
-// T3 options are one { option: value } map entry.
-export function assertAllowed(target, role = undefined) {
+// The phase table key for a Council or scout request, so that scout dispatch is always the scouting panel.
+export function councilPhase(o) {
+  const panel = o.role === 'axstack-council' || o.role === 'axstack-scout';
+  if (!panel) {
+    if (o.phase !== undefined || o.budget) throw Error('--phase and --budget require --council');
+    return null;
+  }
+  // Reject narrowing flags before telemetry, because every selected panel needs all three labs.
+  for (const [flag, value] of [['--lab', o.lab], ['--mode', o.mode], ['--current', o.current],
+    ['--author-lab', o.authorLabs], ['--exclude', o.exclude]]) {
+    if (Array.isArray(value) ? value.length : value != null) throw Error(`${flag} does not apply to a Council panel`);
+  }
+  if (o.budget !== undefined && typeof o.budget !== 'boolean') throw Error('Council budget must be a boolean');
+  const phase = o.phase ?? (o.role === 'axstack-scout' ? 'scout' : 'spec');
+  if (!PHASES.includes(phase)) throw Error(`invalid phase ${phase}`);
+  if (o.role === 'axstack-scout' && phase !== 'scout') throw Error('axstack-scout takes only --phase scout');
+  if (o.budget && phase !== 'research') throw Error('--budget applies only to --phase research');
+  const key = o.budget ? 'budget-research' : phase;
+  // Haiku proposals need a stated context, so that a larger brief holds instead of overflowing 80k.
+  if (Object.values(COUNCIL_PHASES[key].seats).includes('haiku') && !(Number.isSafeInteger(o.tokens) && o.tokens >= 0)) {
+    throw Error(`--phase ${phase}${o.budget ? ' --budget' : ''} requires --tokens for its Haiku proposal`);
+  }
+  return key;
+}
+
+// Code-level bans: no low/xhigh/max/Ultrafast, scoped models only in SCOPES, frontier ceiling high, Haiku medium only.
+// Scope is a role ID, judge or proposal:<phase key>. T3 options are one { option: value } map entry.
+export function assertAllowed(target, scope = undefined) {
   const options = target?.options;
   const entries = options && typeof options === 'object' && !Array.isArray(options) ? Object.entries(options) : [];
   const value = entries[0]?.[1];
-  if (/^claude-sonnet-/.test(target?.model)) throw Error('Sonnet targets are banned');
-  if (/^gpt-[\d.]+-sol$/.test(target?.model) && role !== 'axstack-author') throw Error('Sol targets are limited to axstack-author');
+  const family = /^claude-sonnet-/.test(target?.model) ? 'sonnet' : /^gpt-[\d.]+-sol$/.test(target?.model) ? 'sol'
+    : KEY_BY_MODEL[target?.model];
+  if (SCOPES[family] && !SCOPES[family].includes(scope)) {
+    throw Error(`${target.model} targets are limited to ${SCOPES[family].join(', ')}`);
+  }
   const allowed = /^claude-haiku-/.test(target?.model) ? ['medium'] : ['medium', 'high'];
   if (entries.length !== 1 || !allowed.includes(value)) throw Error(`banned effort ${value} for ${target?.model}`);
   return target;
@@ -117,7 +173,7 @@ function catalogReason(catalogs, id, driver, model, option, value) {
   return ok ? null : `catalog lacks ${option}=${value}`;
 }
 
-function candidate(ctx, key, value) {
+function candidate(ctx, key, value, scope = ctx.role) {
   const [lab, driver, model, option] = MODELS[key];
   const instance = instanceFor(ctx.settings, driver);
   const reason = instance.reason ?? catalogReason(ctx.catalogs, instance.id, driver, model, option, value);
@@ -128,7 +184,7 @@ function candidate(ctx, key, value) {
     ctx.excluded.push({ lab, model, reason: 'pool unknown' });
     return null;
   }
-  const target = assertAllowed({ providerInstanceId: instance.id, model, options: { [option]: value } }, ctx.role);
+  const target = assertAllowed({ providerInstanceId: instance.id, model, options: { [option]: value } }, scope);
   // delegate_task takes target; t3_thread_launch takes modelSelection.
   return { lab, model, pool, target,
     modelSelection: { provider: driver, instanceId: instance.id, model, options: { ...target.options } } };
@@ -209,7 +265,6 @@ function choose(role, ctx, o) {
         if (ctx.banned.has(MODELS[k][0])) ctx.excluded.push({ lab: MODELS[k][0], model: MODELS[k][2], reason: 'author or excluded lab' });
       }
       return best(ctx, usable(ctx, high(['neon', 'astra', 'opus'].filter((k) => !ctx.banned.has(MODELS[k][0])))), prefer);
-    case 'axstack-scout': return pinned(ctx, [candidate(ctx, 'astra', 'medium')]);
     case 'axstack-verifier':
       // Pinned model and effort: never substitute, because verification evidence must come from this binding.
       return pinned(ctx, [candidate(ctx, 'astra', o.mode === 'video' ? 'high' : 'medium')]);
@@ -225,16 +280,38 @@ function choose(role, ctx, o) {
   }
 }
 
-// Fable falls back to Opus on a closed gate or a catalog gap, so that Claude keeps its council seat.
-function council(ctx) {
+// Fable falls back to Opus high on a closed gate or a catalog gap and discloses it, so that Claude keeps its seat.
+function councilSeat(ctx, lab, key, effort, scope) {
+  if (key !== 'fable') return usable(ctx, [candidate(ctx, key, effort, scope)])[0];
   const gate = ctx.pools?.claude?.fable?.councilOk !== false;
-  if (!gate) ctx.excluded.push({ lab: 'claude', model: MODELS.fable[2], reason: 'Fable council gate closed' });
-  const claude = (gate && candidate(ctx, 'fable', 'high')) || candidate(ctx, 'opus', 'high');
-  return usable(ctx, [claude, candidate(ctx, 'neon', 'high'), candidate(ctx, 'astra', 'high')]);
+  const before = ctx.excluded.length;
+  if (!gate) ctx.excluded.push({ lab, model: MODELS.fable[2], reason: 'Fable council gate closed' });
+  const fable = gate && usable(ctx, [candidate(ctx, 'fable', 'high', scope)])[0];
+  if (fable) return fable;
+  const opus = usable(ctx, [candidate(ctx, 'opus', 'high', scope)])[0];
+  return opus && { ...opus, fallback: { from: MODELS.fable[2], reason: ctx.excluded[before]?.reason ?? 'Fable unavailable' } };
+}
+
+// Three proposals and three fresh judges or a hold, so that no phase runs with a missing lab or judgment.
+function council(ctx, key, base, tokens) {
+  const { effort, seats } = COUNCIL_PHASES[key];
+  if (Object.values(seats).includes('haiku') && tokens > MAINTENANCE_TOKENS) {
+    return { ...base, action: 'held', reason: 'Haiku proposal above 80k tokens' };
+  }
+  const bound = (kind, table, value, scope) => LABS.map((lab) => {
+    const c = councilSeat(ctx, lab, table[lab], value, scope);
+    if (!c) return { missing: `${kind} ${lab}` };
+    return { lab, model: c.model, target: c.target, modelSelection: c.modelSelection, ...(c.fallback ? { fallback: c.fallback } : {}) };
+  });
+  const proposals = bound('proposal', seats, effort, `proposal:${key}`);
+  const judges = bound('judge', JUDGES, 'high', 'judge');
+  const missing = [...proposals, ...judges].filter((s) => s.missing).map((s) => s.missing);
+  if (missing.length) return { ...base, action: 'held', reason: `incomplete council: missing ${missing.join(', ')}` };
+  return { ...base, action: 'pick', reason: 'pin: phase proposals and fresh judges', effort, proposals, judges };
 }
 
 /** @param {{ role: string, rebalance?: 'normal' | 'emergency', pools?: any, settings?: any, catalogs?: any[] | null, current?: string, lab?: string,
- *   authorLabs?: string[], exclude?: string[], tokens?: number, mode?: string, purpose?: string }} o */
+ *   authorLabs?: string[], exclude?: string[], tokens?: number, mode?: string, purpose?: string, phase?: string, budget?: boolean }} o */
 export function pick(o) {
   checkRequest(o);
   const gap = provenanceGap(o);
@@ -247,10 +324,10 @@ export function pick(o) {
   const degraded = Object.values(ctx.pools).filter((p) => p?.degraded || p?.partial || p?.stale).map((p) => p.lab);
   const base = { role: o.role, ...(o.purpose === undefined ? {} : { purpose: o.purpose }), pools: ctx.pools,
     excluded: ctx.excluded, degraded };
-  if (o.role === 'axstack-council') {
-    const members = council(ctx);
-    if (members.length < 2) return { ...base, action: 'held', reason: 'council needs at least two available labs' };
-    return { ...base, action: 'pick', reason: 'pin: one high seat per lab', seats: members.map((c) => ({ lab: c.lab, target: c.target, modelSelection: c.modelSelection })) };
+  const key = councilPhase(o);
+  if (key) {
+    return council(ctx, key, { ...base, phase: key === 'budget-research' ? 'research' : key, budget: key === 'budget-research' },
+      o.tokens);
   }
   const chosen = choose(o.role, ctx, o);
   if (!chosen) return { ...base, action: 'held', reason: ctx.reason ?? `no eligible target for ${o.role}` };

@@ -25,7 +25,7 @@ plan → implement → review → merge
 
 ## Seven roles plus Council
 
-Axstack maps all work to seven deterministic roles plus a multi-lab Council, with a hard `high` effort ceiling enforced in code (`low`, `xhigh`, `max`, `Ultrafast`, and `Sonnet` targets are banned):
+Axstack maps all work to seven deterministic roles plus a multi-lab Council, with a hard `high` effort ceiling enforced in code (`low`, `xhigh`, `max` and `Ultrafast` targets are banned; scoped models such as `Sonnet` serve only designated seats):
 
 | Role | Responsibility |
 | --- | --- |
@@ -33,10 +33,10 @@ Axstack maps all work to seven deterministic roles plus a multi-lab Council, wit
 | `axstack-driver` | Autonomous stream driver coordinating implementation, review, and PR lifecycle. |
 | `axstack-author` | Worktree-isolated code writer and repair owner (keep one author lab per PR when possible). |
 | `axstack-reviewer` | Single cross-lab `high` reviewer excluding every authoring/repair lab on the diff. |
-| `axstack-scout` | Read-only grep, file map, log, and tracker explorer (`Astra medium` at all context sizes). |
+| `axstack-scout` | Read-only codebase scouting panel: the Council scout phase (`Luna`, `Haiku` and `Hydrogen` medium proposals, three blind judges; `--tokens` up to `80000`). |
 | `axstack-verifier` | Headed browser (`preview_*`/Playwright) and Android/iOS (`agent-device`) verifier (`Astra medium`; `Astra high` for video). |
 | `axstack-sweeper` | Scheduled fleet sweeps, VOA collectors, triage, and auto-merger (`medium` tier). |
-| `axstack-council` | Requested comparisons and automatic stall recovery with 3-lab blind `high` proposals (`--council`) and optional anonymized ranking (`--council --judge`). |
+| `axstack-council` | Planning phases, requested comparisons and automatic stall recovery (`--council --phase P`): 3-lab blind proposals, always followed by 3 blind `high` judges. |
 
 See [Seven roles plus Council](workflows.md#seven-roles-plus-council) for exact bindings and pacing rules.
 

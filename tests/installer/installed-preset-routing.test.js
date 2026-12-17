@@ -7,10 +7,10 @@ import { makeTempRoot, runCli, writeFixtureBundle } from './helpers.js';
 const CLI = join(import.meta.dir, '..', '..', 'bin', 'axstack.js');
 
 function liveCapabilities({
-  codexModels = ['gpt-6.3-astra', 'gpt-6.2-sol'],
+  codexModels = ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6-luna'],
   codexEfforts = ['medium', 'high'],
   claudeModels = ['claude-opus-5-5', 'claude-fable-5-2', 'claude-haiku-5-5'],
-  googleModels = ['gemini-4-neon'],
+  googleModels = ['gemini-4-neon', 'gemini-4-hydrogen'],
 } = {}) {
   return {
     providers: [
@@ -72,11 +72,18 @@ test('installed mixed v2 roles align with installed dispatch.js authority and ho
 
   const installed = Object.fromEntries(roles.map((r) => [r.id, r]));
   const astraMedium = { providerInstanceId: 'codex', model: 'gpt-6.3-astra', options: { reasoningEffort: 'medium' } };
-  for (const [role, mode] of [['axstack-verifier', 'browser'], ['axstack-verifier', 'device'], ['axstack-scout', 'browser']]) {
+  for (const mode of ['browser', 'device']) {
+    const role = 'axstack-verifier';
     const picked = JSON.parse(runCli(dispatchScript, ['--role', role, '--mode', mode, ...baseArgs], options).out);
     expect(picked).toMatchObject({ action: 'pick', role, target: astraMedium });
     expect([installed[role].model, installed[role].thinkingOptionId]).toEqual(['gpt-6.3-astra', 'medium']);
   }
+  // The installed scout role is the scouting panel's OpenAI seat.
+  const scout = JSON.parse(runCli(dispatchScript, ['--role', 'axstack-scout', '--tokens', '1000', ...baseArgs], options).out);
+  expect(scout).toMatchObject({ action: 'pick', role: 'axstack-scout', phase: 'scout' });
+  const openaiSeat = scout.proposals.find((s) => s.lab === 'openai').target;
+  expect([openaiSeat.model, openaiSeat.options.reasoningEffort])
+    .toEqual([installed['axstack-scout'].model, installed['axstack-scout'].thinkingOptionId]);
   const video = JSON.parse(runCli(dispatchScript, ['--role', 'axstack-verifier', '--mode', 'video', ...baseArgs], options).out);
   expect(video.target).toEqual({ ...astraMedium, options: { reasoningEffort: 'high' } });
 
@@ -96,8 +103,10 @@ test('installed mixed v2 roles align with installed dispatch.js authority and ho
 
   const council = JSON.parse(runCli(dispatchScript, ['--council', ...baseArgs], options).out);
   expect(council.action).toBe('pick');
-  expect(council.mode).toBe('fast-council');
-  expect(council.seats.map((s) => s.lab).sort()).toEqual(['claude', 'google', 'openai']);
+  expect(council.mode).toBe('judged');
+  const { phases, judges } = installed['axstack-council'].council;
+  expect(Object.fromEntries(council.proposals.map((s) => [s.lab, s.target.model]))).toEqual(phases.spec.models);
+  expect(council.judges.map((s) => s.target.model).sort()).toEqual(judges.map((s) => s.model).sort());
 
   // Verifier must hold rather than substitute when Astra or medium effort is absent.
   for (const caps of [

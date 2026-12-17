@@ -1,43 +1,39 @@
 ---
 name: axstack-council
-description: Use for substantive planning, a requested comparison of independent designs or automatic review or repair recovery. Three blind proposals by default, optional anonymized judging with --judge.
+description: Use for substantive planning, a requested comparison of independent designs or automatic review or repair recovery. Three blind proposals, always judged by three blind judges.
 ---
 
 # Council
 
 Follow [contracts](../axstack/references/contracts.md) and
 [T3 preflight](../axstack/references/t3-runtime.md#preflight-and-binding).
-For recovery require a changed approach and red-to-green regression evidence
-before fresh independent review, because advice needs validation.
-Council never grants approval or resets rounds, because
+Run only the phases a task needs, because a fully specified change goes
+straight to implementation. For recovery require a changed approach and
+red-to-green regression evidence before fresh independent review, because
+advice needs validation. Council never grants approval or resets rounds, because
 [limits](../axstack-implement/SKILL.md#3-publish-and-review) still apply.
 
-1. Freeze one brief with the question, current facts, evidence pointers,
-   constraints, alternatives already ruled out, success criteria and return
-   format. Ask each seat for an actionable proposal, trade-offs, strongest
-   objection, likely failure and the cheapest discriminating check.
-2. Run `axstack dispatch --council --capabilities "$CAPS" --json`.
-   Use `--judge` only on request. Require three distinct lab seats at high
-   effort. The picker supplies Fable or Opus, Neon and Astra. Hold a missing
-   seat and report the gap, because an incomplete panel cannot support the
-   promised comparison.
-3. Pass each seat's `delegateArgs` to a separate read-only `delegate_task`
-   in parallel. Give all three identical inputs and separate private outputs.
-   Never disclose other proposals, seat assignments or interim results.
-4. The owner synthesizes all three completed proposals.
-   Check claims against primary evidence, compare on the same criteria and
-   explain decisive disagreements. Select or combine concrete ideas. Report
-   the recommendation, costs, unresolved risks and next check.
-
-## Optional judging
-
-With `--judge`, first collect the same three proposals. Strip names, models,
-metadata and identifying links. Shuffle the mapping privately and label the
-substance A, B and C without changing the technical claims. Use three fresh
-blind children, one per returned lab, with the same anonymized packet and
-`judgeRubric`. Never reveal the mapping or other ranks.
-
-Require a forced rank **#1 / #2 / #3** without ties, dealbreakers with evidence
-and the best idea to steal. No numerical scores. After all six calls, the
-owner reconciles the rankings and evidence, reports dissent and explains the
-choice. Treat votes as advice. A decision requiring user consent remains open.
+1. Freeze one brief with the question, source revision, acceptance criteria,
+   exclusions, evidence pointers, output budget and return format. Record its
+   SHA-256. Ask for a proposal, trade-offs, strongest objection, likely failure
+   and the cheapest discriminating check.
+2. Run `axstack dispatch --council --phase P --capabilities "$CAPS" --json`
+   with `scout`, `research`, `alignment`, `spec` (default), `tickets` or
+   `recovery`. Add `--budget` for budget research and `--tokens` for a Haiku
+   seat. Hold a missing seat on exit 2 and report the gap, because an incomplete
+   panel cannot support the comparison. Disclose any returned Fable fallback.
+3. Pass each `proposals[].delegateArgs` to a separate read-only
+   `delegate_task` in parallel with the identical brief. Never disclose other
+   proposals, seats or interim results.
+4. Every phase is always judged. Strip names, models, run links and metadata.
+   Shuffle privately and label the substance A, B and C. Give the same packet
+   and `judgeRubric` to three fresh judges via `judges[].delegateArgs`. Require
+   a forced rank without ties, objections with evidence and the strongest idea
+   to keep. No numerical scores.
+5. Record both digests, labels and runs per `axstack dispatch --help`.
+   Match models, effort, brief and packet to six completed T3 runs even
+   after `evidenceCheck` exits 0, because records cannot prove execution.
+   Hold on gaps. Never treat a plan as completed calls.
+6. Check decisive claims against primary evidence. A reproducible failure
+   defeats a favorable vote. Ignore same-lab endorsements. Report the decision,
+   dissent, user decisions and gaps in T3 evidence, not in the parent.

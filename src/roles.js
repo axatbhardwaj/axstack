@@ -13,7 +13,19 @@ export const QUOTA_ROLE_IDS = Object.freeze([
 ]);
 
 export const COUNCIL_ROLE_ID = 'axstack-council';
-export const COUNCIL_MODES = Object.freeze(['fast-council', 'arena-judge']);
+// Council is always judged, so that no preset can install an unjudged mode.
+export const COUNCIL_MODES = Object.freeze(['judged']);
+// Mirrors quota-pick.js COUNCIL_PHASES: proposal models per lab and effort for each phase.
+const phase = (effort, claude, openai, google) => Object.freeze({ effort, models: Object.freeze({ claude, openai, google }) });
+export const COUNCIL_PHASE_MODELS = Object.freeze({
+  scout: phase('medium', 'claude-haiku-5-5', 'gpt-6-luna', 'gemini-4-hydrogen'),
+  research: phase('medium', 'claude-sonnet-5-5', 'gpt-6.2-sol', 'gemini-4-hydrogen'),
+  'budget-research': phase('medium', 'claude-haiku-5-5', 'gpt-6.1-terra', 'gemini-4-hydrogen'),
+  alignment: phase('high', 'claude-opus-5-5', 'gpt-6.3-astra', 'gemini-4-neon'),
+  spec: phase('high', 'claude-fable-5-2', 'gpt-6.3-astra', 'gemini-4-neon'),
+  tickets: phase('high', 'claude-opus-5-5', 'gpt-6.3-astra', 'gemini-4-neon'),
+  recovery: phase('high', 'claude-fable-5-2', 'gpt-6.3-astra', 'gemini-4-neon'),
+});
 
 export const V2_ROLE_IDS = Object.freeze([...QUOTA_ROLE_IDS, COUNCIL_ROLE_ID]);
 const V2_ROLE_SET = new Set(V2_ROLE_IDS);
@@ -28,7 +40,7 @@ export const ANTIGRAVITY_BINDINGS = Object.freeze({
 const MIXED_PROVIDERS = new Set(['codex', 'claude', 'antigravity']);
 const CLASS_PROVIDERS = Object.freeze({
   fable: 'claude', opus: 'claude', haiku: 'claude',
-  astra: 'codex', sol: 'codex',
+  astra: 'codex', sol: 'codex', luna: 'codex', terra: 'codex',
 });
 // The provider that serves each model family, so that a proxy never serves another lab's model.
 const FAMILY_PROVIDERS = Object.freeze({ claude: 'claude', codex: 'codex', google: 'antigravity' });
@@ -41,6 +53,7 @@ export const BINDINGS = Object.freeze({
   opus: Object.freeze({ provider: 'claude', model: 'claude-opus-5-5', modelClass: 'opus' }),
   fable: Object.freeze({ provider: 'claude', model: 'claude-fable-5-2', modelClass: 'fable' }),
   haiku: Object.freeze({ provider: 'claude', model: 'claude-haiku-5-5', modelClass: 'haiku' }),
+  luna: Object.freeze({ provider: 'codex', model: 'gpt-6-luna', modelClass: 'luna' }), // axstack-scout only
 });
 
 // The only installed binding and effort each role accepts, mirroring the quota-pick pools,
@@ -50,7 +63,7 @@ export const ROLE_BINDINGS = Object.freeze({
   'axstack-driver': Object.freeze(['astra high', 'opus high', 'neon high']),
   'axstack-author': Object.freeze(['sol high', 'astra high', 'opus high', 'neon high', 'astra medium']),
   'axstack-reviewer': Object.freeze(['neon high', 'astra high', 'opus high']),
-  'axstack-scout': Object.freeze(['astra medium']),
+  'axstack-scout': Object.freeze(['luna medium']),
   'axstack-verifier': Object.freeze(['astra medium']),
   'axstack-sweeper': Object.freeze(['neon medium', 'opus medium', 'astra medium', 'haiku medium']),
   'axstack-council': Object.freeze(['fable high', 'opus high']),
@@ -100,7 +113,7 @@ export function allowedEfforts(model, modelClass = null) {
 /** Model family by model ID, independent of the provider that serves it. */
 export function modelFamily(model) {
   if (typeof model !== 'string') return null;
-  if (model === 'gemini-4-neon') return 'google';
+  if (model === 'gemini-4-neon' || model === 'gemini-4-hydrogen') return 'google';
   if (model.startsWith('claude-')) return 'claude';
   if (model.startsWith('gpt-')) return 'codex';
   if (model.startsWith('grok-')) return 'grok';
@@ -168,15 +181,17 @@ function assertCouncilConfig(role) {
   if (typeof cfg !== 'object' || cfg === null || Array.isArray(cfg)) {
     throw new Error(`invalid bundle roles: ${role.id} council must be an object`);
   }
-  if (!Array.isArray(cfg.modes) || cfg.modes.length === 0 ||
-    cfg.modes.some((mode) => !COUNCIL_MODES.includes(mode))) {
-    throw new Error(`invalid bundle roles: ${role.id} council modes must use ${COUNCIL_MODES.join(', ')}`);
+  if (JSON.stringify(cfg.modes) !== JSON.stringify(COUNCIL_MODES)) {
+    throw new Error(`invalid bundle roles: ${role.id} council modes must be exactly ${COUNCIL_MODES.join(', ')}`);
   }
-  if (!Array.isArray(cfg.seats) || cfg.seats.length !== 3) {
-    throw new Error(`invalid bundle roles: ${role.id} council requires exactly 3 blind high seats`);
+  if (!Bun.deepEquals(cfg.phases, COUNCIL_PHASE_MODELS, true)) {
+    throw new Error(`invalid bundle roles: ${role.id} council phases must match the judged phase table`);
+  }
+  if (Object.hasOwn(cfg, 'seats') || !Array.isArray(cfg.judges) || cfg.judges.length !== 3) {
+    throw new Error(`invalid bundle roles: ${role.id} council requires exactly 3 blind high judges`);
   }
   const labs = new Set();
-  for (const seat of cfg.seats) {
+  for (const seat of cfg.judges) {
     if (!seat || typeof seat !== 'object' || Array.isArray(seat)) {
       throw new Error(`invalid bundle roles: ${role.id} every council seat must be an object`);
     }
@@ -252,7 +267,7 @@ export function assertBundleRoles(roles) {
     if (family && FAMILY_PROVIDERS[family] !== role.provider) {
       throw new Error(`invalid bundle roles: ${role.id} model family does not match provider`);
     }
-    if (Object.hasOwn(role, 'council')) {
+    if (role.id === COUNCIL_ROLE_ID || Object.hasOwn(role, 'council')) {
       if (role.id !== COUNCIL_ROLE_ID) {
         throw new Error(`invalid bundle roles: ${role.id} cannot declare council configuration`);
       }

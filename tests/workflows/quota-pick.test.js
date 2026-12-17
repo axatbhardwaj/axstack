@@ -34,7 +34,7 @@ for (const bad of [
 test('T3 delegate_task and t3_thread_launch options are an { option: value } map', () => {
   expect(assertAllowed({ providerInstanceId: 'x', model: 'gemini-4-neon', options: { thought_level: 'high' } }).options)
     .toEqual({ thought_level: 'high' });
-  const r = run('axstack-scout');
+  const r = run('axstack-verifier');
   expect(r.target.options).toEqual({ reasoningEffort: 'medium' });
   expect(r.modelSelection.options).toEqual({ reasoningEffort: 'medium' });
 });
@@ -234,9 +234,12 @@ test('reviewer excludes every author lab, never picks Sol, and holds without a l
   expect(JSON.stringify(blocked)).not.toContain('gpt-6.2-sol');
 });
 
-for (const tokens of [undefined, 80000, 80001]) test(`scout stays on Astra medium with ${tokens} tokens`, () => {
+const scoutSeat = (r, lab) => r.proposals?.find((x) => x.lab === lab)?.target.model;
+for (const tokens of [0, 80000]) test(`scout panel binds Luna, Haiku and Hydrogen medium with ${tokens} tokens`, () => {
   const r = run('axstack-scout', pools(), { tokens });
-  expect([model(r), effort(r)]).toEqual(['gpt-6.3-astra', 'medium']);
+  expect(['openai', 'claude', 'google'].map((lab) => scoutSeat(r, lab)))
+    .toEqual(['gpt-6-luna', 'claude-haiku-5-5', 'gemini-4-hydrogen']);
+  expect(r.proposals.map((x) => Object.values(x.target.options)[0])).toEqual(['medium', 'medium', 'medium']);
 });
 
 // Drop one effort from one catalog model, so that a missing effort must hold.
@@ -244,18 +247,18 @@ const withoutEffort = (slug, value) => catalogs().map((c) => ({ ...c, models: c.
   : { ...m, capabilities: { optionDescriptors: m.capabilities.optionDescriptors.map((o) => ({
     ...o, options: o.options.filter((v) => v.id !== value) })) } })) }));
 
-test('scout holds instead of substituting when Astra or medium is missing', () => {
-  const gone = run('axstack-scout', pools(), { catalogs: catalogs(['gpt-6.3-astra']) });
+test('scout holds instead of substituting when Luna or medium is missing', () => {
+  const gone = run('axstack-scout', pools(), { tokens: 10, catalogs: catalogs(['gpt-6-luna']) });
   expect(gone.action).toBe('held');
-  expect(gone.excluded[0]).toMatchObject({ model: 'gpt-6.3-astra', reason: 'catalog lacks gpt-6.3-astra' });
-  const noMedium = run('axstack-scout', pools(), { catalogs: withoutEffort('gpt-6.3-astra', 'medium') });
+  expect(gone.excluded[0]).toMatchObject({ model: 'gpt-6-luna', reason: 'catalog lacks gpt-6-luna' });
+  const noMedium = run('axstack-scout', pools(), { tokens: 10, catalogs: withoutEffort('gpt-6-luna', 'medium') });
   expect(noMedium.action).toBe('held');
   expect(noMedium.excluded[0].reason).toBe('catalog lacks reasoningEffort=medium');
   expect(JSON.stringify([gone, noMedium])).not.toContain('gpt-6.2-sol');
 });
 
 test('scout holds when Codex is exhausted even if Claude is healthy', () => {
-  expect(run('axstack-scout', pools({ openai: pool('openai', 'exhausted') })).action).toBe('held');
+  expect(run('axstack-scout', pools({ openai: pool('openai', 'exhausted') }), { tokens: 10 }).action).toBe('held');
 });
 
 test('roles are seven plus axstack-council; escalate is retired', () => {
@@ -269,7 +272,7 @@ test('every pick carries a T3 launch modelSelection beside the delegate target',
   const r = run('axstack-driver');
   expect(r.modelSelection).toEqual({ provider: 'codex', instanceId: 'codex', model: 'gpt-6.3-astra',
     options: { reasoningEffort: 'high' } });
-  for (const role of ROLES.filter((x) => x !== 'axstack-council')) {
+  for (const role of ROLES.filter((x) => !['axstack-council', 'axstack-scout'].includes(x))) {
     const one = run(role);
     if (one.action !== 'pick') continue;
     expect(one.modelSelection).toEqual({ provider: expect.any(String), instanceId: one.target.providerInstanceId,
@@ -307,30 +310,30 @@ test('sweeper prefers Neon medium, then Opus medium', () => {
   expect(model(run('axstack-sweeper', pools({ google: pool('google', 'exhausted') })))).toBe('claude-opus-5-5');
 });
 
-const seatModels = (r) => r.seats.map((x) => x.target.model);
-test('axstack-council returns blind high seats, degrades Fable to Opus, and needs two labs', () => {
+const seatModels = (r) => r.proposals.map((x) => x.target.model);
+test('axstack-council returns blind high spec seats, degrades Fable to Opus, and holds a missing lab', () => {
   const all = run('axstack-council');
-  expect(seatModels(all)).toEqual(['claude-fable-5-2', 'gemini-4-neon', 'gpt-6.3-astra']);
-  expect(all.seats.map((x) => x.lab)).toEqual(['claude', 'google', 'openai']);
-  expect(all.seats.map((x) => x.target.options)).toEqual([{ effort: 'high' }, { thought_level: 'high' }, { reasoningEffort: 'high' }]);
-  for (const x of all.seats) {
+  expect(seatModels(all)).toEqual(['claude-fable-5-2', 'gpt-6.3-astra', 'gemini-4-neon']);
+  expect(all.proposals.map((x) => x.lab)).toEqual(['claude', 'openai', 'google']);
+  expect(all.proposals.map((x) => x.target.options)).toEqual([{ effort: 'high' }, { reasoningEffort: 'high' }, { thought_level: 'high' }]);
+  for (const x of [...all.proposals, ...all.judges]) {
     expect(x.modelSelection).toEqual({ provider: expect.any(String), instanceId: x.target.providerInstanceId,
       model: x.target.model, options: x.target.options });
   }
   expect(JSON.stringify(all)).not.toMatch(/"(max|xhigh)"/);
   const degraded = run('axstack-council', pools({ claude: pool('claude', 'ok', 0, 50, { used: 96, autoOk: false, councilOk: false }) }));
-  expect(degraded.seats[0].target.model).toBe('claude-opus-5-5');
+  expect(degraded.proposals[0].target.model).toBe('claude-opus-5-5');
   const two = run('axstack-council', pools({ google: pool('google', 'exhausted') }));
-  expect(two.seats).toHaveLength(2);
-  expect(run('axstack-council', pools({ google: pool('google', 'exhausted'), openai: pool('openai', 'throttled') })).action).toBe('held');
+  expect(two.action).toBe('held');
+  expect(two).not.toHaveProperty('proposals');
 });
 
 test('council keeps the Claude seat on Opus high when the catalog lacks Fable', () => {
   const r = run('axstack-council', pools(), { catalogs: catalogs(['claude-fable-5-2']) });
-  expect(seatModels(r)).toEqual(['claude-opus-5-5', 'gemini-4-neon', 'gpt-6.3-astra']);
+  expect(seatModels(r)).toEqual(['claude-opus-5-5', 'gpt-6.3-astra', 'gemini-4-neon']);
   expect(r.excluded).toEqual(expect.arrayContaining([expect.objectContaining({ model: 'claude-fable-5-2' })]));
   const neither = run('axstack-council', pools(), { catalogs: catalogs(['claude-fable-5-2', 'claude-opus-5-5']) });
-  expect(seatModels(neither)).toEqual(['gemini-4-neon', 'gpt-6.3-astra']);
+  expect(neither.action).toBe('held');
 });
 
 test('catalogs gate candidates with recorded exclusion reasons', () => {

@@ -26,6 +26,7 @@ for MEMBER in \
   skills/axstack/references/t3-runtime.md \
   skills/axstack/scripts/quota.js \
   skills/axstack/scripts/quota-pace.js \
+  skills/axstack/scripts/council-evidence.js \
   skills/axstack/scripts/quota-pick.js \
   skills/axstack/scripts/quota-cache.js \
   skills/axstack/scripts/quota-rebalance.js \

@@ -4,7 +4,7 @@ T3 Code is the only active runtime. It owns threads, runs, worktrees, delegated 
 
 ## Seven roles plus Council
 
-Every role is subject to a code-enforced `high` effort ceiling. `low`, `xhigh`, `max`, `Ultrafast`, and `Sonnet` targets are banned in `quota-pick.js` and `dispatch.js`.
+Every role is subject to a code-enforced `high` effort ceiling. `low`, `xhigh`, `max` and `Ultrafast` targets are banned in `quota-pick.js` and `dispatch.js`. Scoped models serve only their designated seats, because a narrower model must not take a general role: `Sol 6.2` for authors and research proposals, `Sonnet 5.5` for research proposals, `Haiku 5.5` for maintenance sweeps and scout or budget research proposals (up to `80000` tokens), `Luna 6` for scout proposals, `Terra 6.1` for budget research proposals and `Hydrogen 4` for discovery proposals.
 
 | Role ID | Default / Paced Binding | Pacing Rule (`axstack quota pick`) | Guardrails |
 | --- | --- | --- | --- |
@@ -12,10 +12,24 @@ Every role is subject to a code-enforced `high` effort ceiling. `low`, `xhigh`, 
 | `axstack-driver` | `gpt-6.3-astra` ↔ `claude-opus-5-5` ↔ `gemini-4-neon` (all `high`) | Headroom-paced across pools (`Astra 6.3 high` tie-break within `<=3` pts; `--purpose performance` or `investigation` prefers `Neon`). Optional `--lab` pin holds instead of substituting. | Autonomous stream driver; defaults to T3 child (`delegate_task`), standalone only on explicit user request. |
 | `axstack-author` | `gpt-6.2-sol` ↔ `claude-opus-5-5` ↔ `gemini-4-neon` (all `high`) | Routine authors pace `Sol 6.2 high`, `Opus 5.5 high` and `Neon high`, and `Sol 6.2 high` wins the `<=3` pt tie-break. `--purpose complex` pins one `Astra 6.3 medium` author and holds instead of substituting. `--purpose performance` or `investigation` paces `Astra 6.3 high`, `Opus` and `Neon` with `Neon` preferred. Optional `--lab` pin holds instead of substituting. `--purpose planning` is rejected: plan with `--council`. | Writers always get `isolation:"worktree"`. Keep one author lab per PR when possible. |
 | `axstack-reviewer` | Cross-lab `high` | Best-paced of `{Neon, Astra 6.3, Opus 5.5}` at `high`, excluding every `--author-lab` and `--exclude` lab, given as a lab or complete model ID (providers, lists and proxies exit `1`). Holds with exit `2` without `--author-lab` unless `--purpose peer`, even with `--exclude`. `Astra 6.3` wins within `<=3` pts, or `Neon` after an OpenAI writer or with `--purpose peer`. OpenAI and Google writers leave only `Opus`; all three labs hold. Never selects `Sol`. | One reviewer per round at exact head and base with [bounded recovery](#review-recovery). Exits `2` if no other lab remains—never silent same-lab fallback. |
-| `axstack-scout` | `gpt-6.3-astra` (`medium`) | Holds when Astra or medium is unavailable. | Read-only grep, file maps, logs, and tracker checks. |
+| `axstack-scout` | Scouting panel (installed seat `gpt-6-luna` `medium`) | `--role axstack-scout --tokens N` returns the Council scout phase: `Luna 6`, `Haiku 5.5` and `Hydrogen 4` medium proposals plus three blind high judges. Holds on any missing seat or above `80000` tokens. | Read-only call paths, callers, invariants and test gaps. |
 | `axstack-verifier` | `gpt-6.3-astra` (`medium`) | Pinned `Astra 6.3 medium` for `--mode browser` or `device`; `Astra 6.3 high` for `--mode video`. Holds if unavailable, exhausted, throttled or in reserve. | Headed browser (`preview_*`/Playwright) and Android/iOS (`agent-device` on `iosatellite`). |
 | `axstack-sweeper` | `gemini-4-neon` (`medium`) | First healthy of `Neon medium` → `Opus 5.5 medium` → `Astra 6.3 medium` for existing automation. `--purpose maintenance --tokens N` pins `Haiku 5.5 medium` up to `80000` tokens and holds above it. | Scheduled sweeps, VOA collectors, triage, auto-merger, and general maintenance sweeps. |
-| `axstack-council` (`--council`) | `Fable 5.2` + `Neon` + `Astra 6.3` (all `high`) | Dispatch requires three blind parallel `high` seats across three labs. Opus 5.5 high replaces Fable when gated or unavailable. | Default (3 calls): blind proposals → direct owner synthesis. Opt-in `--judge` (6 calls): anonymized A/B/C forced rank `#1/#2/#3`, dealbreakers, and best idea to steal (no 1–10 scores). |
+| `axstack-council` (`--council --phase P`) | Phase proposals plus judges `Fable 5.2` (or disclosed `Opus 5.5`), `Neon` and `Astra 6.3` (all `high`) | See [Council phases](#council-phases). Any missing proposal or judge holds. | Always 6 calls: blind proposals, then anonymized A/B/C forced rank `#1/#2/#3`, objections with evidence and the strongest idea (no 1–10 scores). `--judge` is a compatible alias. |
+
+### Council phases
+
+`--phase` defaults to `spec`. Discovery proposals use `medium`; decisions and recovery use `high`.
+
+| Phase | OpenAI | Anthropic | Google |
+| --- | --- | --- | --- |
+| `scout` | `gpt-6-luna` | `claude-haiku-5-5` | `gemini-4-hydrogen` |
+| `research` | `gpt-6.2-sol` | `claude-sonnet-5-5` | `gemini-4-hydrogen` |
+| `research --budget` | `gpt-6.1-terra` | `claude-haiku-5-5` | `gemini-4-hydrogen` |
+| `alignment`, `tickets` | `gpt-6.3-astra` | `claude-opus-5-5` | `gemini-4-neon` |
+| `spec`, `recovery` | `gpt-6.3-astra` | `claude-fable-5-2` | `gemini-4-neon` |
+
+A dispatch plan is never completed calls. Validate the finished panel with `axstack dispatch --council --phase P --evidence FILE`, because only supplied evidence proves each seat, judgment, digest and anonymous packet. It exits `0` valid, `2` held with every error and `1` for unreadable input. `axstack dispatch --help` lists the evidence format.
 
 ## Quota pacing and dispatch
 
@@ -24,7 +38,7 @@ Every role is subject to a code-enforced `high` effort ceiling. `low`, `xhigh`, 
 ```sh
 axstack quota status [--json]
 axstack quota pick --role <id> [--author-lab LAB]... [--exclude LAB]... [--lab LAB] [--purpose performance|investigation|peer|complex|maintenance] [--tokens N] [--mode browser|device|video] [--catalog-dir DIR] [--json]
-axstack quota pick --council [--catalog-dir DIR] [--json]
+axstack quota pick --council [--phase P] [--budget] [--tokens N] [--catalog-dir DIR] [--json]
 axstack quota rebalance --threads <file.json> [--cooldown-mins 180] [--threshold 20] [--record] [--json]
 axstack quota default [--dry-run | --apply] [--settings FILE] [--catalog-dir DIR]
 axstack quota hold --lab <claude|openai|google> --until <ISO>
@@ -40,7 +54,8 @@ axstack quota clear-hold --lab <claude|openai|google>
 
 ```sh
 axstack dispatch --role <id> [--author-lab LAB]... [--lab LAB] [--exclude LAB]... [--purpose P] [--tokens N] [--mode browser|device|video] [--round N] [--security] [--after-council] [--capabilities FILE] [--json]
-axstack dispatch --council [--judge] [--capabilities FILE] [--json]
+axstack dispatch --council [--phase scout|research|alignment|spec|tickets|recovery] [--budget] [--tokens N] [--capabilities FILE] [--json]
+axstack dispatch --council [--phase P] [--budget] --evidence FILE [--json]
 ```
 
 `axstack dispatch` is read-only (no cache writes). It validates the picked target against saved T3 `orchestrator_capabilities` and provider catalogs, enforces `isolation:"worktree"` on writers, blocks same-lab review, checks the shared review budget, and exits `2` on any hold.
@@ -60,7 +75,7 @@ Load [t3-runtime.md](../skills/axstack/references/t3-runtime.md) before dispatch
 
 ## Skills and phases
 
-- **`axstack-plan` / `axstack-council`:** Settle scope, observable acceptance, and task slices (`axstack-plan`), sending substantive scope, design, spec and ticket work to 3 blind `high` lab proposals by default (`axstack-council`, owner synthesis, `--judge` only on request). Already defined tasks skip another planning round.
+- **`axstack-plan` / `axstack-council`:** Settle scope, observable acceptance, and task slices (`axstack-plan`), sending substantive scope, design, spec and ticket work to a judged Council phase by default (`axstack-council`: three blind proposals, three blind judges, owner decision). Already defined tasks skip another planning round.
 - **`axstack-implement`:** Strict TDD (meaningful red before green; characterization checks for accepted structure-preserving refactors), isolated worktree author, one cross-lab `axstack-reviewer` at exact SHA, `axstack pr facts` gate check, CI watch, and guarded auto-merge.
 - **`axstack-review`:** Exact-SHA cross-lab PR review (1-line user-harm proof per finding) or report-only codebase improvement pass. Post bot commands (e.g. `defi-bot: review`) as a standalone single-line comment, verify the bot ack, and stop bot rounds once validated findings reach zero.
 - **`axstack-debug` / `axstack-perf`:** Reproducible red loop for root-cause handoff (`axstack-debug`) and measured baseline optimization (`axstack-perf`).
@@ -73,7 +88,7 @@ Complete every safe part of the review and collect all findings even after a Hig
 
 1. The owner automatically runs [Council](../skills/axstack-council/SKILL.md) when a cap blocks progress, a review or repair stalls, a High cut a review short, or stalled work is adopted. Reconcile existing results first, because a restart can leave live children.
 2. Count all attempted review rounds across revisions, repairs, restarts and replacement PRs including historical exceptions, because the budget follows the work. The initial limits are **2 ordinary** and **3 security**. Pass `--security` for security work or sensitive paths on both CLIs, because only `pr facts` inspects the diff.
-3. Before recovery the owner verifies all three blind proposals and prior rounds in T3, selects a materially different approach and proves the repair with a regression check. Then pass `--after-council` to both reviewer dispatch (with the actual `--round`) and `pr facts`, because neither CLI can attest completion. PR text and Council advice grant neither approval nor authority. Fresh independent review at the exact head and base still excludes every writing lab.
+3. Before recovery the owner verifies three blind proposals, three fresh judgments and prior rounds in T3, selects a materially different approach and proves the repair with a regression check. Then pass `--after-council` to both reviewer dispatch (with the actual `--round`) and `pr facts`, because neither CLI can attest completion. PR text and Council advice grant neither approval nor authority. Fresh independent review at the exact head and base still excludes every writing lab.
 4. One non-renewable **+2** window permits at most **4 ordinary** or **5 security** rounds total. A spent fourth security round leaves only round 5. Above the initial limit both CLIs report `escalate-to-council` without the flag. Above the absolute limit both report `recovery-exhausted` even with the flag.
 5. On exhaustion or continued stagnation keep Draft evidence and open findings, materially replan or split in scope and start a concrete next step such as isolating the failing boundary, because changing PRs or repeating Council cannot reset the budget.
 

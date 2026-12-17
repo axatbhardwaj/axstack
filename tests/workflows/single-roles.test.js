@@ -184,15 +184,17 @@ test('maintenance sweeps bind Haiku medium only up to 80k tokens', () => {
   expect(bind(run('axstack-sweeper'))).toEqual(['gemini-4-neon', 'medium']);
 });
 
-test('Sol is scoped to the author role and Sonnet stays banned', () => {
+test('Sol is scoped to the author role and Sonnet to the research proposal', () => {
   const sol = { providerInstanceId: 'codex', model: 'gpt-6.2-sol', options: { reasoningEffort: 'high' } };
   expect(assertAllowed(sol, 'axstack-author')).toEqual(sol);
   for (const role of [...ROLES, undefined]) {
     if (role === 'axstack-author') continue;
-    expect(() => assertAllowed(sol, role), String(role)).toThrow(/Sol/);
+    expect(() => assertAllowed(sol, role), String(role)).toThrow(/gpt-6\.2-sol targets are limited to/);
   }
-  expect(() => assertAllowed({ providerInstanceId: 'claudeAgent', model: 'claude-sonnet-5-5', options: { effort: 'high' } },
-    'axstack-author')).toThrow(/Sonnet/);
+  for (const role of [...ROLES, undefined]) {
+    expect(() => assertAllowed({ providerInstanceId: 'claudeAgent', model: 'claude-sonnet-5-5', options: { effort: 'high' } },
+      role)).toThrow(/claude-sonnet-5-5 targets are limited to proposal:research/);
+  }
   // Video and UI verification stay on Astra.
   expect(bind(run('axstack-verifier', pools(), { mode: 'video' }))).toEqual(['gpt-6.3-astra', 'high']);
   expect(bind(run('axstack-verifier', pools(), { mode: 'browser' }))).toEqual(['gpt-6.3-astra', 'medium']);
@@ -200,7 +202,7 @@ test('Sol is scoped to the author role and Sonnet stays banned', () => {
   for (const role of ROLES.filter((x) => x !== 'axstack-author')) {
     for (const p of [pools(), pools({ openai: pool('openai', 'ok', 40) }), pools({ claude: pool('claude', 'exhausted'),
       google: pool('google', 'exhausted') })]) {
-      const extra = role === 'axstack-reviewer' ? { authorLabs: ['claude'] } : {};
+      const extra = role === 'axstack-reviewer' ? { authorLabs: ['claude'] } : role === 'axstack-scout' ? { tokens: 10 } : {};
       expect(JSON.stringify(run(role, p, extra)), role).not.toContain('gpt-6.2-sol');
     }
   }

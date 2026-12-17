@@ -53,9 +53,9 @@ export const settings = () => ({
 });
 
 const models = {
-  claudeAgent: ['effort', ['claude-opus-5-5', 'claude-fable-5-2', 'claude-haiku-5-5']],
-  codex: ['reasoningEffort', ['gpt-6.3-astra', 'gpt-6.2-sol']],
-  antigravity: ['thought_level', ['gemini-4-neon']],
+  claudeAgent: ['effort', ['claude-opus-5-5', 'claude-fable-5-2', 'claude-haiku-5-5', 'claude-sonnet-5-5']],
+  codex: ['reasoningEffort', ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6-luna', 'gpt-6.1-terra']],
+  antigravity: ['thought_level', ['gemini-4-neon', 'gemini-4-hydrogen']],
 };
 export const catalogs = (omit = []) => Object.entries(models).map(([driver, [option, slugs]]) => ({
   instanceId: driver, driver, checkedAt: iso(NOW), enabled: true, installed: true, status: 'ready',

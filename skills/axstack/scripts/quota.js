@@ -4,14 +4,14 @@ import * as fs from 'node:fs';
 import { commit } from './default-settings.js';
 import { clearHold, defaultCachePath, readCache, recordRebalance, setHold, updateCache } from './quota-cache.js';
 import { LABS } from './quota-pace.js';
-import { checkRequest, labOf, pick, provenanceGap, ROLES } from './quota-pick.js';
+import { checkRequest, labOf, PHASES, pick, provenanceGap, ROLES } from './quota-pick.js';
 import { planRebalance } from './quota-rebalance.js';
 import { gather, loadCatalogs, loadSettings } from './quota-sources.js';
 
 export const help = `Usage: axstack-quota <command> [flags]
 Commands:
   status       Paced pool state for claude, openai and google
-  pick         One role target (--role ID) or blind high council (--role axstack-council | --council);
+  pick         One role target (--role ID) or a judged Council panel (--role axstack-council | --council);
                each pick has target (delegate_task) and modelSelection (t3_thread_launch)
   rebalance    Plan idle thread changes for t3_thread_configure (never changes threads)
   default      Saved New-chat default via axstack-owner pacing; dry-run unless --apply
@@ -28,12 +28,16 @@ Flags:
   --now ISO           Fixture clock; requires --usage-file
   --json              JSON output (status prints a table otherwise)
   --role ID           ${ROLES.join('|')}
-  --council           Alias of --role axstack-council: Fable (or Opus) / Neon / Astra high seats; needs two labs
+  --council           Alias of --role axstack-council: three proposals and three blind high judges, always judged;
+                      holds unless every seat is available. Single-role filters are invalid on panels.
+  --phase P           Council phase (${PHASES.join('|')}), default spec
+  --budget            Budget research proposals with --phase research
   --author-lab LAB    Repeatable lab or complete writer model ID; reviewer never shares an author lab; providers,
                       lists and proxies exit 1; a reviewer without one holds before probing unless --purpose peer
   --exclude LAB       Repeatable lab or complete model ID; reviewer exclusion
   --lab LAB           Driver/author pin (holds rather than substitute); hold/clear-hold lab
-  --tokens N          Maintenance sweep context size; Scout always uses Astra medium
+  --tokens N          Context size for maintenance sweeps and Haiku Council seats (scout and budget research);
+                      above 80000 holds; axstack-scout is the scouting panel
   --mode M            Verifier: browser | device | video; holds on exhausted, throttled or reserve pools
   --purpose P         Pick only, performance|investigation|peer|complex|maintenance: driver and author take the
                       first two and prefer Neon inside the 3-point band, reviewer takes peer and prefers Neon,
@@ -47,7 +51,8 @@ Flags:
                       (rebalance is read-only by default; --usage-file needs --cache-file to record)
   --apply | --dry-run Default only; dry-run is the default
   --until ISO         Hold expiry
-Labs: ${LABS.join('|')}. Effort ceiling high; low, Ultrafast and Sonnet targets are banned.
+Labs: ${LABS.join('|')}. Effort ceiling high; low and Ultrafast are banned. Sol, Sonnet, Haiku, Luna, Terra and
+Hydrogen serve only their scoped roles or Council proposal seats.
 Exit: 0 ok, 1 error, 2 hold (no eligible target, or default kept).
 Reads: settings, provider catalogs, usage and thread files, quota cache, configured agy usage --json
 (T3 usage home, 10s timeout, CLI manages its own login) and the configured cliproxy hub
@@ -56,9 +61,9 @@ Writes: only the quota cache file (0600, new dirs 0700, sibling .lock dir, atomi
 or secrets; refused when it names --settings, --threads or --usage-file) and, on default --apply, the global defaultModelSelection in settings (lock + atomic rename).`;
 
 const VALUE = ['--settings', '--usage-file', '--cache-file', '--now', '--catalog-dir', '--role', '--lab', '--tokens',
-  '--mode', '--current', '--until', '--threads', '--threshold', '--cooldown-mins', '--purpose'];
+  '--mode', '--current', '--until', '--threads', '--threshold', '--cooldown-mins', '--purpose', '--phase'];
 const MULTI = ['--author-lab', '--exclude'];
-const BOOL = ['--no-cache', '--json', '--apply', '--dry-run', '--council', '--record'];
+const BOOL = ['--no-cache', '--json', '--apply', '--dry-run', '--council', '--record', '--budget'];
 
 export function parseArgs(argv) {
   const [command, ...rest] = argv;
@@ -81,7 +86,10 @@ export function parseArgs(argv) {
   f['--author-lab'] = f['--author-lab'].map(labOf);
   f['--exclude'] = f['--exclude'].map(labOf);
   if (f['--apply'] && f['--dry-run']) throw Error('conflicting --apply and --dry-run');
-  if (f['--purpose'] && command !== 'pick') throw Error('--purpose requires pick');
+  for (const flag of ['--role', '--council', '--purpose', '--phase', '--budget']) if (f[flag] && command !== 'pick') throw Error(`${flag} requires pick`);
+  if (command === 'pick') {
+    for (const flag of ['--apply', '--dry-run', '--until']) if (f[flag]) throw Error(`${flag} does not apply to pick`);
+  }
   if (command === 'rebalance') {
     if (!f['--threads']) throw Error('rebalance needs --threads');
     for (const flag of ['--cooldown-mins', '--threshold']) {
@@ -217,7 +225,8 @@ async function run(f) {
       if (!role) throw Error('pick needs --role or --council');
       if (!ROLES.includes(role)) throw Error(`unknown role ${role}`);
       const request = { role, current: f['--current'], lab: f['--lab'], authorLabs: f['--author-lab'], exclude: f['--exclude'],
-        mode: f['--mode'], purpose: f['--purpose'], tokens: f['--tokens'] === undefined ? undefined : Number(f['--tokens']) };
+        mode: f['--mode'], purpose: f['--purpose'], tokens: f['--tokens'] === undefined ? undefined : Number(f['--tokens']),
+        phase: f['--phase'], budget: f['--budget'] };
       checkRequest(request);
       // A reviewer without writer provenance holds before probing, so that no telemetry is read for it.
       const gap = provenanceGap(request);

@@ -40,11 +40,11 @@ ambiguous response, or switch to native agents or a provider CLI.
    Pass a stated `--purpose performance` or `investigation` to a driver or
    author, `complex` to an author, `peer` to a peer-mode reviewer and
    `maintenance` with `--tokens` to a sweeper, because dispatch never parses
-   tasks. Planning uses `--council`.
+   tasks. Planning uses `--council --phase P` with separate proposals and judges.
 
    Exit 1 means bad input or an error. Exit 2 holds that role. Read
    the reason and exclusions. Report unavailable models without substitution.
-4. Use the returned `delegateArgs` (per seat for council), preserving role,
+4. Use the returned `delegateArgs` (per Council seat), preserving role,
    isolation, provider instance, model and options. Add observed environment
    and project IDs to `target`, an authorized `runtimeMode`, a short title
    and a self-contained `task`. Check the destination and the actual binding
@@ -58,13 +58,12 @@ ambiguous response, or switch to native agents or a provider CLI.
 | `axstack-driver` | Own an explicitly assigned stream in a worktree. Include authority for its own children where needed. |
 | `axstack-author` | Write one bounded candidate with `isolation:"worktree"`. Pin a required lab with `--lab`. |
 | `axstack-reviewer` | Read independently at high effort. Repeat `--author-lab` for every writer and repair lab. |
-| `axstack-scout` | Read-only maps, logs and tracker facts. Use Astra medium for every context size. Hold when unavailable. |
+| `axstack-scout` | Read-only maps as the Council scouting panel. Pass `--tokens`. Hold when unavailable. |
 | `axstack-verifier` | Browser and device use Astra medium. Video uses Astra high. Supply `--mode browser`, `device` or `video`. |
 | `axstack-sweeper` | Scheduled collection and triage at medium effort within the job's permissions. |
 
-[Council](../../axstack-council/SKILL.md) uses `--council` for three blind
-high seats. For recovery the
-owner verifies three completed proposals and round history in T3 before
+For [Council](../../axstack-council/SKILL.md) recovery the
+owner verifies three completed proposals, three judgments and round history in T3 before
 `--after-council` on both `dispatch` and `pr facts`, because plans and PR text
 cannot prove completion. Reuse verified completions on restart, because a
 second panel cannot renew recovery.

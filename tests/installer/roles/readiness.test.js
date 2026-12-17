@@ -107,7 +107,7 @@ test('readiness scopes Sol to the author role and keeps Sonnet banned', () => {
   }
 });
 
-test('readiness enforces coding Neon high, verifier and scout Astra medium, and sweeper medium', () => {
+test('readiness enforces coding Neon high, verifier Astra medium, scout Luna medium, and sweeper medium', () => {
   const neonCoding = role('axstack-author', 'gemini-4-neon', {
     provider: 'antigravity', modeId: 'full-access', thinkingOptionId: 'medium',
   });
@@ -124,18 +124,18 @@ test('readiness enforces coding Neon high, verifier and scout Astra medium, and 
   expect(assessRoleReadiness([sweeperNeonMed], 'mixed')).toEqual({ ready: true, gaps: [] });
 
   const astraMedium = { modelClass: 'astra', modeId: 'full-access', thinkingOptionId: 'medium' };
-  for (const id of ['axstack-verifier', 'axstack-scout']) {
-    expect(assessRoleReadiness([role(id, 'gpt-6.3-astra', astraMedium)], 'mixed'), id)
-      .toEqual({ ready: true, gaps: [] });
-  }
+  const lunaMedium = { modelClass: 'luna', modeId: 'full-access', thinkingOptionId: 'medium' };
+  expect(assessRoleReadiness([role('axstack-verifier', 'gpt-6.3-astra', astraMedium)], 'mixed')).toEqual({ ready: true, gaps: [] });
+  expect(assessRoleReadiness([role('axstack-scout', 'gpt-6-luna', lunaMedium)], 'mixed')).toEqual({ ready: true, gaps: [] });
 
-  for (const id of ['axstack-verifier', 'axstack-scout']) {
+  for (const [id, pinned, pin] of [['axstack-verifier', 'gpt-6.3-astra', astraMedium],
+    ['axstack-scout', 'gpt-6-luna', lunaMedium]]) {
     for (const bad of [
       role(id, 'claude-opus-5-5', { provider: 'claude', modelClass: 'opus', thinkingOptionId: 'medium' }),
       role(id, 'gpt-6.2-sol', { modelClass: 'sol', thinkingOptionId: 'medium' }),
       role(id, 'gpt-6.2-sol', { modelClass: 'sol', thinkingOptionId: 'high' }),
-      role(id, 'gpt-6.3-astra', { ...astraMedium, thinkingOptionId: 'high' }),
-      role(id, 'gpt-6.3-astra', { ...astraMedium, thinkingOptionId: undefined }),
+      role(id, pinned, { ...pin, thinkingOptionId: 'high' }),
+      role(id, pinned, { ...pin, thinkingOptionId: undefined }),
     ]) {
       expect(bindingGap(id)(assessRoleReadiness([bad], 'mixed').gaps), `${id} ${bad.model} ${bad.thinkingOptionId}`)
         .toBe(true);
@@ -237,6 +237,9 @@ test('readiness admits only the exact supported binding of each role', () => {
     ['malformed Sol sweeper', pin('axstack-sweeper', 'codex', 'gpt-6.2-sol-bad', 'medium'), 'axstack-sweeper'],
     ['Haiku sweeper without effort', pin('axstack-sweeper', 'claude', 'claude-haiku-5-5', undefined), 'axstack-sweeper'],
     ['Opus scout', pin('axstack-scout', 'claude', 'claude-opus-5-5', 'medium'), 'axstack-scout'],
+    ['Astra scout', pin('axstack-scout', 'codex', 'gpt-6.3-astra', 'medium'), 'axstack-scout'],
+    ['Luna high scout', pin('axstack-scout', 'codex', 'gpt-6-luna', 'high'), 'axstack-scout'],
+    ['Terra scout', pin('axstack-scout', 'codex', 'gpt-6.1-terra', 'medium'), 'axstack-scout'],
     ['Haiku driver', pin('axstack-driver', 'claude', 'claude-haiku-5-5', 'medium'), 'axstack-driver'],
     ['Opus 5.4 owner', pin('axstack-owner', 'claude', 'claude-opus-5-4', 'high'), 'axstack-owner'],
     ['Astra 6.2 driver', pin('axstack-driver', 'codex', 'gpt-6.2-astra', 'high'), 'axstack-driver'],
@@ -266,19 +269,19 @@ test('readiness admits only the exact supported binding of each role', () => {
     ['Haiku sweeper', pin('axstack-sweeper', 'claude', 'claude-haiku-5-5', 'medium')],
     ['Opus council', pin('axstack-council', 'claude', 'claude-opus-5-5', 'high')],
     ['class-only Sol author', pin('axstack-author', 'codex', null, 'high', { modelClass: 'sol' })],
-    ['class-only Astra scout', pin('axstack-scout', 'codex', undefined, 'medium', { modelClass: 'astra' })],
+    ['class-only Luna scout', pin('axstack-scout', 'codex', undefined, 'medium', { modelClass: 'luna' })],
   ]) {
     expect(assessRoleReadiness(roles, 'mixed'), name).toEqual({ ready: true, gaps: [] });
   }
 });
 
-// Each Council seat binds its own lab exactly, so that only that lab's model takes a seat.
-test('council seats and fallback admit only their exact lab bindings', () => {
+// Each Council judge binds its own lab exactly, so that only that lab's model takes a seat.
+test('council judges and fallback admit only their exact lab bindings', () => {
   const shipped = JSON.parse(readFileSync(`${root}/profiles/presets/mixed.json`, 'utf8')).roles;
   const council = shipped.find((r) => r.id === 'axstack-council');
   const seat = (lab, change) => ({
     ...council,
-    council: { ...council.council, seats: council.council.seats.map((s) => (s.lab === lab
+    council: { ...council.council, judges: council.council.judges.map((s) => (s.lab === lab
       ? Object.fromEntries(Object.entries({ ...s, ...change }).filter(([, v]) => v !== undefined)) : s)) },
   });
   expect(() => assertBundleRoles([council])).not.toThrow();
@@ -287,13 +290,17 @@ test('council seats and fallback admit only their exact lab bindings', () => {
     seat('claude', { modelClass: undefined }),
     seat('openai', { modelClass: undefined }),
   ]) {
-    expect(() => assertBundleRoles([valid]), JSON.stringify(valid.council.seats)).not.toThrow();
+    expect(() => assertBundleRoles([valid]), JSON.stringify(valid.council.judges)).not.toThrow();
     expect(assessRoleReadiness([valid], 'mixed')).toEqual({ ready: true, gaps: [] });
   }
   for (const [name, bad] of [
     ['Sol openai seat', seat('openai', { modelClass: 'sol', model: 'gpt-6.2-sol' })],
     ['Sol openai seat without class', seat('openai', { modelClass: undefined, model: 'gpt-6.2-sol' })],
     ['Luna openai seat', seat('openai', { modelClass: undefined, model: 'gpt-6-luna' })],
+    ['Hydrogen google seat', seat('google', { model: 'gemini-4-hydrogen' })],
+    ['Neon medium google seat', seat('google', { thinkingOptionId: 'medium' })],
+    ['Terra openai seat', seat('openai', { modelClass: 'terra', model: 'gpt-6.1-terra' })],
+    ['Sonnet claude seat', seat('claude', { modelClass: undefined, model: 'claude-sonnet-5-5', fallbackModel: undefined })],
     ['proxy claude seat', seat('claude', { modelClass: undefined, model: 'claude-proxy', fallbackModel: undefined })],
     ['Haiku claude seat', seat('claude', { modelClass: 'haiku', model: 'claude-haiku-5-5', fallbackModel: undefined })],
     ['Astra via Claude without class', seat('openai', { modelClass: undefined, provider: 'claude' })],
