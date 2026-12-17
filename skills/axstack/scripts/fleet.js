@@ -18,6 +18,33 @@ failed or unknown terms, or a grant wider than the parent's.
 
 axstack-status/1 spec=<id>@<rev> state=<token> prs=<url>@<sha>:<checks>[,…]|- wait=<url>[,…]|- hold=<code>:<owner>|- next=<rest of line>`;
 
+const factsHelp = `Snapshot schema (one JSON object, [] denotes an array):
+  observedAt: ISO timestamp
+  rows: [{id, threadId|null, statusLine, authority: {sourceThreadId, quote},
+          relayedEventIds: [id], admission: {host|null, projectPresent, author, reviewer}}]
+  threads: [{id, parentId|null, state, messages: [text]}]
+  prs: [{url, headSha: 40 hex, checks: [{name, status, conclusion|null}]}]
+  watches: [url]
+  events: [{id, prUrl, kind}]
+
+Term rules (pass|fail|unknown|n/a). Inapplicable terms are n/a.
+  fresh     | Within the time window passes. Stale or invalid time is unknown.
+  thread    | Assigned thread found passes. Absent thread is unknown.
+  status    | Assigned row needs a parseable matching spec id. Missing is unknown.
+  settled   | For done, thread and transitive descendants must be terminal
+            | (idle, completed, failed, cancelled, interrupted). Running or waiting
+            | fails. Missing, cyclic or unrecognized state is unknown.
+  head      | Each PR SHA must match the forge. Missing PR is unknown.
+  checks    | Completed success, neutral or skipped pass. Failure, cancelled,
+            | timed_out or action_required fail. Pending or empty is unknown.
+  watch     | Every wait URL must be watched.
+  relay     | Each distinct event id for PR or wait URLs must be relayed.
+  authority | Quote must occur verbatim in a source message. Missing evidence is unknown.
+  admission | Unassigned rows need a host, projectPresent true and both exits zero.
+            | Null host, false or nonzero fails. Missing evidence is unknown.
+  hold      | Assigned rows pass only with hold=-. Otherwise report code:owner.
+For multiple PRs, fail takes precedence over unknown and then pass.`;
+
 const present = value => typeof value === 'string' && value.trim().length > 0;
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const hex = /^[a-fA-F0-9]{40}$/;
@@ -140,7 +167,7 @@ function checks(pr) {
 function authority(source, threads) {
   if (!present(source?.sourceThreadId) || !present(source.quote)) return unknown('missing authority');
   const messages = threads.find(t => t.id === source.sourceThreadId)?.messages;
-  if (!messages) return unknown('no source messages');
+  if (!messages?.length) return unknown('no source messages');
   return messages.some(text => text.includes(source.quote)) ? pass('verbatim') : fail('quote absent');
 }
 
@@ -179,16 +206,28 @@ function rowTerms(row, data, fresh) {
   };
 }
 
-function facts(opts) {
-  const data = JSON.parse(readFileSync(opts.snapshot === '-' ? 0 : opts.snapshot, 'utf8'));
+export function readSnapshot(pathOrDash) {
+  const data = JSON.parse(readFileSync(pathOrDash === '-' ? 0 : pathOrDash, 'utf8'));
   validate(data);
+  return data;
+}
+
+function textField(value) {
+  return JSON.stringify(value).slice(1, -1).replace(/[\u007f-\u009f\u2028\u2029]/g,
+    char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
+}
+
+function facts(opts) {
+  const data = readSnapshot(opts.snapshot);
   const observedAt = data.observedAt ?? null;
   const fresh = freshness(observedAt, opts);
   const rows = data.rows.map(row => ({ id: row.id, terms: rowTerms(row, data, fresh) }));
   if (opts.json) console.log(JSON.stringify({ observedAt, rows }));
   else if (!rows.length) console.log('rows n/a');
   else for (const { id, terms } of rows) {
-    for (const [name, { value, detail }] of Object.entries(terms)) console.log(id, name, value, detail);
+    for (const [name, { value, detail }] of Object.entries(terms)) {
+      console.log([textField(id), name, value, textField(detail)].join(' '));
+    }
   }
   return rows.length && rows.every(r => Object.values(r.terms).every(t => ['pass', 'n/a'].includes(t.value))) ? 0 : 2;
 }
@@ -198,7 +237,7 @@ export function main(argv) {
   try {
     if ((command === '--help' && !args.length) ||
         (['facts', 'brief'].includes(command) && args.length === 1 && args[0] === '--help')) {
-      console.log(help);
+      console.log(command === 'facts' ? help + '\n\n' + factsHelp : help);
       return 0;
     }
     if (command === 'brief') return brief(options(command, args));
