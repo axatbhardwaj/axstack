@@ -17,6 +17,8 @@ const role = (id, model = 'gpt-6.3-astra', overrides = {}) => ({
   thinkingOptionId: 'high',
   ...overrides,
 });
+// The allow-list gap of a role, so that each expectation names the role rather than one message.
+const bindingGap = (id) => (gaps) => gaps.some((gap) => gap.startsWith(`${id} requires a supported binding: `));
 
 test('shipped mixed preset contains exactly the 7 quota roles plus axstack-council and is ready', () => {
   const payload = JSON.parse(readFileSync(`${root}/profiles/presets/mixed.json`, 'utf8'));
@@ -81,19 +83,19 @@ test('readiness enforces cross-family author/reviewer independence and forbids S
   expect(assessRoleReadiness([author, neonRev], 'mixed')).toEqual({ ready: true, gaps: [] });
   expect(assessRoleReadiness([author, astraRev], 'mixed').gaps)
     .toContain('axstack-reviewer must use a distinct model family from axstack-author');
-  expect(assessRoleReadiness([opusRev.provider === 'claude' ? { ...author, provider: 'claude', model: 'claude-opus-5-5', modelClass: 'opus' } : author, solRev], 'mixed').gaps)
-    .toContain('axstack-reviewer may bind Sol only as axstack-author');
+  expect(bindingGap('axstack-reviewer')(assessRoleReadiness([
+    { ...author, provider: 'claude', model: 'claude-opus-5-5', modelClass: 'opus' }, solRev], 'mixed').gaps)).toBe(true);
 });
 
 test('readiness scopes Sol to the author role and keeps Sonnet banned', () => {
   const solAuthor = role('axstack-author', 'gpt-6.2-sol', { modelClass: 'sol' });
   const opusRev = role('axstack-reviewer', 'claude-opus-5-5', { provider: 'claude', modelClass: 'opus' });
   expect(assessRoleReadiness([solAuthor, opusRev], 'mixed')).toEqual({ ready: true, gaps: [] });
-  expect(assessRoleReadiness([role('axstack-author', null, { modelClass: 'sol' })], 'mixed').gaps)
-    .not.toContain('axstack-author may bind Sol only as axstack-author');
+  expect(assessRoleReadiness([role('axstack-author', null, { modelClass: 'sol' })], 'mixed'))
+    .toEqual({ ready: true, gaps: [] });
   for (const id of ['axstack-owner', 'axstack-driver', 'axstack-reviewer', 'axstack-scout', 'axstack-verifier', 'axstack-sweeper']) {
     for (const sol of [role(id, 'gpt-6.2-sol', { modelClass: 'sol' }), role(id, null, { modelClass: 'sol' })]) {
-      expect(assessRoleReadiness([sol], 'mixed').gaps, id).toContain(`${id} may bind Sol only as axstack-author`);
+      expect(bindingGap(id)(assessRoleReadiness([sol], 'mixed').gaps), id).toBe(true);
     }
   }
   // A Sol reviewer stays dependent on the Sol author's family, so that an alias cannot pass review independence.
@@ -109,14 +111,12 @@ test('readiness enforces coding Neon high, verifier and scout Astra medium, and 
   const neonCoding = role('axstack-author', 'gemini-4-neon', {
     provider: 'antigravity', modeId: 'full-access', thinkingOptionId: 'medium',
   });
-  expect(assessRoleReadiness([neonCoding], 'mixed').gaps)
-    .toContain('axstack-author must not bind gemini-4-neon below high');
+  expect(bindingGap('axstack-author')(assessRoleReadiness([neonCoding], 'mixed').gaps)).toBe(true);
 
   const ownerNeonMed = role('axstack-owner', 'gemini-4-neon', {
     provider: 'antigravity', modeId: 'full-access', thinkingOptionId: 'medium',
   });
-  expect(assessRoleReadiness([ownerNeonMed], 'mixed').gaps)
-    .toContain('axstack-owner must not bind gemini-4-neon below high');
+  expect(bindingGap('axstack-owner')(assessRoleReadiness([ownerNeonMed], 'mixed').gaps)).toBe(true);
 
   const sweeperNeonMed = role('axstack-sweeper', 'gemini-4-neon', {
     provider: 'antigravity', modeId: 'full-access', thinkingOptionId: 'medium',
@@ -129,9 +129,7 @@ test('readiness enforces coding Neon high, verifier and scout Astra medium, and 
       .toEqual({ ready: true, gaps: [] });
   }
 
-  const verifierGap = 'axstack-verifier requires Codex Astra at medium effort';
-  const scoutGap = 'axstack-scout requires Codex Astra at medium effort';
-  for (const [id, gap] of [['axstack-verifier', verifierGap], ['axstack-scout', scoutGap]]) {
+  for (const id of ['axstack-verifier', 'axstack-scout']) {
     for (const bad of [
       role(id, 'claude-opus-5-5', { provider: 'claude', modelClass: 'opus', thinkingOptionId: 'medium' }),
       role(id, 'gpt-6.2-sol', { modelClass: 'sol', thinkingOptionId: 'medium' }),
@@ -139,7 +137,8 @@ test('readiness enforces coding Neon high, verifier and scout Astra medium, and 
       role(id, 'gpt-6.3-astra', { ...astraMedium, thinkingOptionId: 'high' }),
       role(id, 'gpt-6.3-astra', { ...astraMedium, thinkingOptionId: undefined }),
     ]) {
-      expect(assessRoleReadiness([bad], 'mixed').gaps, `${id} ${bad.model} ${bad.thinkingOptionId}`).toContain(gap);
+      expect(bindingGap(id)(assessRoleReadiness([bad], 'mixed').gaps), `${id} ${bad.model} ${bad.thinkingOptionId}`)
+        .toBe(true);
     }
   }
 });
@@ -188,17 +187,17 @@ test('readiness checks provider family, role effort and class for every frontier
   const swap = (id, change) => shipped.map((r) => (r.id === id ? { ...r, ...change } : r));
   for (const [roles, gap] of [
     [swap('axstack-reviewer', { model: 'claude-haiku-5-5', modelClass: 'haiku', thinkingOptionId: 'medium' }),
-      'axstack-reviewer requires high effort'],
-    [swap('axstack-reviewer', { thinkingOptionId: 'medium' }), 'axstack-reviewer requires high effort'],
-    [swap('axstack-author', { thinkingOptionId: 'medium' }), 'axstack-author requires high effort except Astra medium'],
+      bindingGap('axstack-reviewer')],
+    [swap('axstack-reviewer', { thinkingOptionId: 'medium' }), bindingGap('axstack-reviewer')],
+    [swap('axstack-author', { thinkingOptionId: 'medium' }), bindingGap('axstack-author')],
     [swap('axstack-author', { provider: 'claude', modelClass: undefined }),
-      'invalid bundle roles: axstack-author model family does not match provider'],
-    [swap('axstack-driver', { model: 'gpt-6.2-sol', modelClass: 'sol' }), 'axstack-driver may bind Sol only as axstack-author'],
-    [swap('axstack-owner', { thinkingOptionId: 'medium' }), 'axstack-owner requires high effort'],
-    [swap('axstack-driver', { thinkingOptionId: 'medium' }), 'axstack-driver requires high effort'],
+      (gaps) => gaps.includes('invalid bundle roles: axstack-author model family does not match provider')],
+    [swap('axstack-driver', { model: 'gpt-6.2-sol', modelClass: 'sol' }), bindingGap('axstack-driver')],
+    [swap('axstack-owner', { thinkingOptionId: 'medium' }), bindingGap('axstack-owner')],
+    [swap('axstack-driver', { thinkingOptionId: 'medium' }), bindingGap('axstack-driver')],
   ]) {
     const result = assessRoleReadiness(roles.map((r) => JSON.parse(JSON.stringify(r))), 'mixed');
-    expect(result.gaps, gap).toContain(gap);
+    expect(gap(result.gaps), result.gaps.join('; ')).toBe(true);
   }
   // Supported bindings stay ready: complex Astra medium author, Haiku or Neon medium sweeper.
   for (const roles of [
@@ -215,17 +214,20 @@ test('readiness checks provider family, role effort and class for every frontier
   }
 });
 
-// One exact binding per role entry, so that a known prefix, proxy or missing effort never passes.
+// One exact binding per role entry, so that no prefix or proxy passes as a supported model.
 test('readiness admits only the exact supported binding of each role', () => {
   const shipped = JSON.parse(readFileSync(`${root}/profiles/presets/mixed.json`, 'utf8')).roles;
   const pin = (id, provider, model, effort, extra = {}) => shipped.map((r) => {
     if (r.id !== id) return r;
     const { modelClass: _, ...rest } = r;
-    return { ...rest, provider, model, thinkingOptionId: effort, ...extra };
+    // An undefined field is omitted, so that a fixture means a missing model or effort.
+    return Object.fromEntries(Object.entries({ ...rest, provider, model, thinkingOptionId: effort, ...extra })
+      .filter(([, value]) => value !== undefined));
   });
   const opusAuthor = (roles) => roles.map((r) => (r.id === 'axstack-author'
     ? { ...r, provider: 'claude', model: 'claude-opus-5-5', modelClass: 'opus', modeId: 'bypassPermissions' } : r));
-  const gap = (id) => new RegExp(`^${id} requires a supported binding`);
+  // The structural effort ceiling may name the role first, so that either check proves the hold.
+  const gap = (id) => new RegExp(`^(${id} requires a supported binding|invalid bundle roles: ${id} effort)`);
   for (const [name, roles, id] of [
     ['unknown owner', pin('axstack-owner', 'codex', 'unknown', 'high'), 'axstack-owner'],
     ['unknown driver', pin('axstack-driver', 'codex', 'original', 'high'), 'axstack-driver'],
@@ -270,7 +272,7 @@ test('readiness admits only the exact supported binding of each role', () => {
   }
 });
 
-// Each Council seat binds its own lab exactly, so that Sol, a proxy or a wrong provider never takes a seat.
+// Each Council seat binds its own lab exactly, so that only that lab's model takes a seat.
 test('council seats and fallback admit only their exact lab bindings', () => {
   const shipped = JSON.parse(readFileSync(`${root}/profiles/presets/mixed.json`, 'utf8')).roles;
   const council = shipped.find((r) => r.id === 'axstack-council');
