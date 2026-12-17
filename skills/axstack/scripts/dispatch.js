@@ -27,6 +27,12 @@ Council: --phase defaults to spec. --budget selects budget research. Every phase
   is the scouting panel. Any missing seat holds. Proposals and judges return separate delegateArgs.
   A plan is never completed calls. --evidence FILE validates completed calls statelessly
   (seats, labs, runs, digests, attribution, ranks): exit 0 valid, 2 held, 1 unreadable.
+Evidence JSON: { format: "axstack-council-evidence/1", phase, budget, briefDigest, brief?,
+  packetDigest, packet, proposals[]: { label A|B|C, lab, model, effort, run, briefDigest,
+  fallback? }, judges[]: { lab, model, effort, run, packetDigest, rank [3 labels],
+  objections [{ label, evidence }], strongestIdea, fallback? } }. Digests are SHA-256 hex.
+  fallback is { from, reason } for Opus replacing Fable. The packet must hold no run
+  reference, metadata line or self-identification. Valid output adds outsideLabPoints.
 Purpose: performance|investigation|peer|complex|maintenance. Driver and author take the first
   two and prefer Neon inside the 3-point band. Reviewer takes peer and prefers Neon. Author
   takes complex for one Astra medium binding that holds instead of substituting. Sweeper takes
