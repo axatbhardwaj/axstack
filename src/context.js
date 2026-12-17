@@ -54,6 +54,7 @@ export function runContext(home, verb, apply, afterWrite = undefined) {
         const plan = projectFile(before, owner, verb, profile?.core, profile?.legacy);
         if (doctor) {
           destinations.at(-1).status = plan.status;
+          if (path === GEMINI && item.bytes > 24000) gaps.push(`${path} exceeds 24000 bytes`);
           if (plan.status !== 'current') gaps.push(`${path}: ${plan.status}`);
           return;
         }
