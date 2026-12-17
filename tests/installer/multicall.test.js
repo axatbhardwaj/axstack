@@ -23,7 +23,7 @@ function run(cmd, args, { cwd, env } = {}) {
 }
 
 describe('multicall bin/axstack.js subcommands', () => {
-  test('routes quota, pr, dispatch, and load subcommands through bin/axstack.js', () => {
+  test('routes quota, pr, dispatch, fleet, and load subcommands through bin/axstack.js', () => {
     const quota = run(BUN_BIN, [CLI, 'quota', '--help']);
     expect(quota.exitCode).toBe(0);
     expect(quota.stdout).toContain('Usage: axstack-quota');
@@ -35,6 +35,11 @@ describe('multicall bin/axstack.js subcommands', () => {
     const dispatch = run(BUN_BIN, [CLI, 'dispatch', '--help']);
     expect(dispatch.exitCode).toBe(0);
     expect(dispatch.stdout).toContain('axstack dispatch');
+
+    const fleet = run(BUN_BIN, [CLI, 'fleet', '--help']);
+    expect(fleet.exitCode).toBe(0);
+    expect(fleet.stdout).toContain('axstack fleet facts');
+    expect(run(BUN_BIN, [CLI, '--help']).stdout).toContain('fleet --help');
 
     const load = run(BUN_BIN, [CLI, 'load', '--help']);
     expect(load.exitCode).toBe(0);
@@ -137,6 +142,7 @@ describe('multicall bin/axstack.js subcommands', () => {
       ['quota', 'Usage: axstack-quota'],
       ['pr', 'pr-gate'],
       ['dispatch', 'axstack dispatch'],
+      ['fleet', 'axstack fleet facts'],
       ['load', 'Usage: axnet-load'],
     ]) {
       const r = run(out, [sub, '--help'], { cwd: dir });
