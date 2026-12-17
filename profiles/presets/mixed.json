@@ -44,11 +44,11 @@
       "id": "axstack-scout",
       "name": "Axstack scout",
       "provider": "codex",
-      "modelClass": "astra",
-      "model": "gpt-6.3-astra",
+      "modelClass": "luna",
+      "model": "gpt-6-luna",
       "modeId": "full-access",
       "thinkingOptionId": "medium",
-      "notes": "Read-only exploration, grep, file maps, logs, and tracker checks. Pinned to GPT-6.3 Astra medium for all context sizes. Hold when unavailable. Zero writes, zero ship verdicts."
+      "notes": "Read-only codebase scouting panel. axstack dispatch --role axstack-scout --tokens N returns the Council scout phase: GPT-6 Luna, Haiku 5.5 and Gemini 4 Hydrogen medium proposals on one brief, then three blind high judges. Haiku needs --tokens up to 80000. Holds on any missing seat. Zero writes, zero ship verdicts."
     },
     {
       "id": "axstack-verifier",
@@ -79,10 +79,67 @@
       "thinkingOptionId": "high",
       "council": {
         "modes": [
-          "fast-council",
-          "arena-judge"
+          "judged"
         ],
-        "seats": [
+        "phases": {
+          "scout": {
+            "effort": "medium",
+            "models": {
+              "claude": "claude-haiku-5-5",
+              "openai": "gpt-6-luna",
+              "google": "gemini-4-hydrogen"
+            }
+          },
+          "research": {
+            "effort": "medium",
+            "models": {
+              "claude": "claude-sonnet-5-5",
+              "openai": "gpt-6.2-sol",
+              "google": "gemini-4-hydrogen"
+            }
+          },
+          "budget-research": {
+            "effort": "medium",
+            "models": {
+              "claude": "claude-haiku-5-5",
+              "openai": "gpt-6.1-terra",
+              "google": "gemini-4-hydrogen"
+            }
+          },
+          "alignment": {
+            "effort": "high",
+            "models": {
+              "claude": "claude-opus-5-5",
+              "openai": "gpt-6.3-astra",
+              "google": "gemini-4-neon"
+            }
+          },
+          "spec": {
+            "effort": "high",
+            "models": {
+              "claude": "claude-fable-5-2",
+              "openai": "gpt-6.3-astra",
+              "google": "gemini-4-neon"
+            }
+          },
+          "tickets": {
+            "effort": "high",
+            "models": {
+              "claude": "claude-opus-5-5",
+              "openai": "gpt-6.3-astra",
+              "google": "gemini-4-neon"
+            }
+          },
+          "recovery": {
+            "effort": "high",
+            "models": {
+              "claude": "claude-fable-5-2",
+              "openai": "gpt-6.3-astra",
+              "google": "gemini-4-neon"
+            }
+          }
+        },
+        "judges": [
           {
             "lab": "claude",
             "provider": "claude",
@@ -109,7 +166,7 @@
           }
         ]
       },
-      "notes": "Automatic recovery on review or repair stalls, because a different approach needs independent proposals. Advisory only via axstack dispatch --council [--judge] or axstack-quota pick --council. Dispatches 3 blind high seats in parallel (Fable 5.2 [degrading to Opus 5.5 high when gated/absent] + Neon + GPT-6.3 Astra). Default fast-council synthesizes directly; --judge runs blind A/B/C forced rank (#1/#2/#3), dealbreakers, and best-idea-to-steal with no 1-10 scoring. Strict high effort ceiling."
+      "notes": "Advisory panels for scouting, research, alignment, spec, tickets and recovery via axstack dispatch --council --phase P [--budget]. Each phase dispatches three proposals from distinct labs on one frozen brief, then three fresh blind high judges (Fable 5.2 or a disclosed Opus 5.5 fallback, GPT-6.3 Astra, Neon) with forced A/B/C rank, objections with evidence and the strongest idea. Always judged; --judge is an alias. Holds on any missing seat. axstack dispatch --council --evidence FILE validates completed calls. Never grants approval or review rounds."
     }
   ]
 }
