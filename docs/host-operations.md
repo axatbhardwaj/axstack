@@ -80,7 +80,7 @@ axstack load --json
 
 - Samples `/proc/loadavg`, `/proc/meminfo`, `/proc/pressure/io`, and 0.25s `/proc/diskstats` read-only across all hosts in the OS inventory (`~/.config/haoshoku/fleet.json`).
 - Ranks eligible routing-pool hosts by priority (`iobox > axat-vps > io > iosatellite > iobook` default), then normalized pressure. Brief disk IOPS spikes above the scaled `--max-iops` cutoff do not block headroom when weighted IO PSI is below 5% and IOPS are below 3× the limit.
-- Use `delegate_task` for child drivers. Keep workers on their driver’s host without repeating the placement check. Account for host capabilities (Playwright/device testing on `iosatellite`, heavy builds, laptop thermals, and project availability).
+- Use `delegate_task` for child drivers. Keep workers on their driver’s host without repeating the placement check. Account for host capabilities (browser testing through the Ardia CLI on `io`, device testing on `iosatellite`, heavy builds, laptop thermals, and project availability).
 
 ### Private routing pool
 
