@@ -216,3 +216,43 @@ test('sync dependencies must match both trigger and effects', () => {
   plan.tickets[1].dependencies.pop();
   rejected(plan, 'tickets[1].dependencies');
 });
+
+test('uncoupled concepts retain ticket order before dependency-ordered syncs', () => {
+  const plan = draft();
+  plan.requirements.unshift('R2');
+  const sync = plan.tickets[1];
+  plan.tickets.push(concept('B', 'R2'));
+  for (const id of ['S', 'U']) {
+    plan.tickets.push({ ...sync, id, paths: [id], testPaths: [id], dependencies: ['T1'] });
+  }
+  sync.dependencies.push('S');
+  expect(check(plan).out).toContain('Matrix uncoupled. Merge order: T1, B, S, T2, U.');
+});
+
+test('peel the first singleton repeatedly, including sync effects but excluding triggers', () => {
+  const plan = draft();
+  plan.requirements.push('R2', 'R3');
+  plan.tickets.push(concept('B', 'R2'), concept('C', 'R3'));
+  Object.assign(plan.tickets[1], { when: 'C.read', then: ['B.read'], dependencies: ['C', 'B'] });
+  expect(check(plan).out).toContain('Matrix decoupled. Merge order: B, T1, C, T2.');
+});
+
+test('a stalled peel reports only remaining rows and columns', () => {
+  const plan = draft();
+  plan.requirements.push('R2');
+  plan.tickets.push(concept('B', 'R1'), concept('C', 'R1', 'R2'));
+  const err = rejected(plan, 'design matrix is coupled: requirements', 'R1', 'share concepts', 'T1', 'B');
+  expect(err).not.toContain('R2');
+});
+
+test('unmapped requirements hold even when orphan checks also fail', () => {
+  const plan = draft();
+  plan.requirements.push('F');
+  rejected(plan, 'hold: requirement "F" maps to no concept', 'orphaned requirement "F"');
+});
+
+test('a kindless map keeps the original summary', () => {
+  const plan = single();
+  delete plan.tickets[0].kind;
+  expect(check(plan).out).toBe('Checked 1 ticket, 1 accepted requirement.\n');
+});
