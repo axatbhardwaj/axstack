@@ -32,9 +32,22 @@ test('already defined tasks go straight to work without another planning round',
     'Use the chosen issue directly for a bounded change with acceptance checks.', [/directly/i, 'after planning']);
 });
 
-test('Council names planning while judging stays on request', () => {
+test('Council names planning and always judges, so that --judge never gates judging', () => {
   expect(council).toMatch(/^description: Use for substantive planning, /m);
-  expect(requires(council, /--judge/i, /only/i, /request/i)).toBe(true);
+  expect(council).not.toMatch(/only on request|optional judging/i);
+  expect(requires(council, /always/i, /judg/i)).toBe(true);
+  expect(requires(council, /three fresh/i, /judges/i)).toBe(true);
+});
+
+test('Council dispatches a phase and requires completion proof before synthesis', () => {
+  expect(council).toContain('axstack dispatch --council --phase');
+  for (const phase of ['scout', 'research', 'alignment', 'spec', 'tickets', 'recovery', '--budget']) {
+    expect(council).toContain(phase);
+  }
+  expect(requires(council, /evidenceCheck/, /exit/i, /0/)).toBe(true);
+  expect(requires(council, /plan/i, /not/i, /completed calls/i)).toBe(true);
+  expect(requires(council, /Fable/, /fallback/i, /disclose/i)).toBe(true);
+  expect(requires(council, /same-lab/i, /ignore/i)).toBe(true);
 });
 
 test('runtime guidance passes stated purposes to dispatch and plans with --council', () => {
@@ -42,5 +55,6 @@ test('runtime guidance passes stated purposes to dispatch and plans with --counc
   rule(runtime, [/--purpose performance/, /investigation/, /peer/, /driver or author/i, /reviewer/i],
     'Add --purpose performance to a driver or author, investigation likewise and peer to a reviewer.', [/peer/, 'planning']);
   expect(requires(runtime, /planning/i, /--council/)).toBe(true);
+  expect(requires(runtime, /--phase/, /proposals/, /judges/)).toBe(true);
   expect(runtime).not.toMatch(/--purpose planning/);
 });
