@@ -110,7 +110,8 @@ describe('dispatch.js CLI', () => {
       '--settings', '--usage-file', '--catalog-dir', '--cache-file', '--now', '--json',
       'read-only', '0', '1', '2', '--purpose', 'performance|investigation|peer|complex|maintenance', 'planning uses --council',
       'astra medium', 'haiku medium', '80000', '--phase', 'scout|research|alignment|spec|tickets|recovery',
-      '--budget', '--evidence', 'always judged', 'never completed calls',
+      '--budget', '--evidence', 'always judged', 'never completed calls', 'axstack-council-evidence/1',
+      'briefDigest', 'packetDigest', 'proposals[]', 'judges[]', 'strongestIdea', 'fallback',
     ]) {
       expect(r.stdout.toLowerCase()).toContain(token.toLowerCase());
     }
