@@ -32,6 +32,7 @@ const OWNER_PROFILE = {
   name: 'Owner',
   provider: 'codex',
   model: 'original',
+  thinkingOptionId: 'high',
 };
 
 test('manifest temp symlink to outside is not followed or renamed', () => {
