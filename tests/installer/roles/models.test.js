@@ -130,5 +130,5 @@ test('axstack-council validates 3 blind high seats across distinct labs with no 
       ...council.council,
       seats: council.council.seats.map((s) => (s.lab === 'google' ? { ...s, provider: 'codex', model: 'gpt-6.2-sol' } : s)),
     },
-  }])).toThrow(/distinct.*famil|antigravity|lab/i);
+  }])).toThrow(/council seat google requires one of: antigravity gemini-4-neon high/);
 });
