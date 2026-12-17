@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { BUN_BIN, makeTempRoot } from '../installer/helpers.js';
 import { formatTable, PROBE_COMMAND, parseProbe, rankHosts, sshArgs } from '../../tools/axnet-load/lib.js';
 
@@ -230,6 +230,39 @@ for (const [kind, setup] of Object.entries({
   });
 }
 
+test('a linked config directory needs an explicit routing choice before probing', () => {
+  const { dir, legacy, load } = routingFixture();
+  renameSync(`${dir}/.config`, `${dir}/dotfiles`);
+  symlinkSync('dotfiles', `${dir}/.config`);
+  const result = load();
+  expect(result.code).toBe(1);
+  expect(result.err).toContain('--routing');
+  expect(existsSync(`${dir}/ssh.log`)).toBe(false);
+  expect(JSON.parse(load('--routing', legacy).out).recommendation.host).toBe('io');
+});
+
+for (const flag of ['--routing', '--fleet']) {
+  test(`explicit ${flag} refuses a FIFO without waiting for a writer`, () => {
+    const { dir, load } = routingFixture();
+    const fifo = `${dir}/pipe`;
+    expect(Bun.spawnSync(['mkfifo', fifo]).exitCode).toBe(0);
+    const result = load(flag, fifo);
+    expect(result.code).toBe(1);
+    expect(result.err).toContain('regular file');
+    expect(existsSync(`${dir}/ssh.log`)).toBe(false);
+  });
+}
+
+test('bad routing JSON is distinct from file errors and never echoes content', () => {
+  const { dir, load } = routingFixture();
+  writeFileSync(`${dir}/bad`, '{"private-value":');
+  const result = load('--routing', `${dir}/bad`);
+  expect(result.code).toBe(1);
+  expect(result.err).toContain('invalid JSON');
+  expect(result.err).not.toContain('private-value');
+  expect(existsSync(`${dir}/ssh.log`)).toBe(false);
+});
+
 test('implicit routing rejects linked directories and legacy files', () => {
   const { dir, legacy, load } = routingFixture();
   const parent = `${dir}/.config/axstack`;
@@ -291,6 +324,7 @@ test('CLI help documents run, compile and output modes; bad input fails cleanly'
   expect(help.code).toBe(0);
   expect(help.out).toMatch(/bun build --compile --bytecode/);
   expect(help.out).toMatch(/--json/);
+  expect(help.out).toContain('--fleet and --routing require regular files');
   expect(help.out).toContain('~/.config/axstack/fleet-routing.json');
   expect(help.out).toMatch(/1\/5\/15-minute/);
   const bad = run(dir, ['--bogus']);
