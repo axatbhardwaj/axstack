@@ -144,7 +144,8 @@ test('absent, invalid or mismatched pools hold', () => {
   for (const state of ['weird', undefined, 'constructor']) held(at({ lab: 'google', state }), 'author-google: pool invalid');
   held(at({ lab: 'openai', state: 'ok' }), 'author-google: pool lab is not google');
   held(at({ state: 'ok' }), 'author-google: pool lab is not google');
-  for (const state of ['ok', 'behind', 'unknown']) expect(at({ lab: 'google', state }).action).toBe('plan');
+  held(at({ lab: 'google', state: 'unknown' }), 'author-google: pool unknown');
+  for (const state of ['ok', 'behind']) expect(at({ lab: 'google', state }).action).toBe('plan');
 });
 
 test('wrong model, lab or effort fails closed without a swap', () => {
