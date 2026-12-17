@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import * as fleet from '../../skills/axstack/scripts/fleet.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 
 const sha = 'a'.repeat(40);
@@ -219,4 +220,41 @@ test('a prefix of a parent grant still widens it', () => fixture((args, file) =>
 test('a parent without a Grants section is invalid', () => fixture((args, file) => {
   const parent = expected.replace('## Grants\n- grant: read\n', '');
   expect(run([...args, '--parent-brief', file('parent', parent)]).code).toBe(1);
+}));
+
+test('empty source messages leave authority unknown', () => {
+  const result = facts({ threads: [root, { ...owner, messages: [] }] });
+  expect(result.code).toBe(2);
+  expect(result.out).toContain('s authority unknown');
+});
+
+test('text facts keep row ids and details on one line while JSON preserves input', () => {
+  const id = 's\r\u2028\u2029';
+  const threadId = 't\ns hold pass\t\u001b\u0085';
+  const change = { rows: [{ ...row, id, threadId }] };
+  const result = facts(change);
+  expect(result.code).toBe(2);
+  expect(result.out).toContain('s\\r\\u2028\\u2029 thread unknown t\\ns hold pass\\t\\u001b\\u0085');
+  expect(result.out.trimEnd().split('\n')).toHaveLength(11);
+  const [json] = JSON.parse(facts(change, '--json').out).rows;
+  expect(json.id).toBe(id);
+  expect(json.terms.thread.detail).toBe(threadId);
+});
+
+test('facts help describes the snapshot and term rules', () => {
+  const { out } = run(['facts', '--help']);
+  for (const text of ['observedAt', 'relayedEventIds', 'parentId', 'headSha', 'projectPresent',
+    'pass|fail|unknown|n/a', 'transitive descendants', 'verbatim', 'event id']) expect(out).toContain(text);
+  for (const name of 'fresh thread status settled head checks watch relay authority admission hold'.split(' ')) {
+    expect(out).toMatch(new RegExp('^  ' + name + ' +\\|', 'm'));
+  }
+});
+
+test('readSnapshot and facts reject the same malformed shape', () => fixture((_, file) => {
+  const path = file('bad', JSON.stringify({ ...snapshot, threads: {} }));
+  const result = run(['facts', '--snapshot', path]);
+  expect(result.code).toBe(1);
+  expect(result.err).toBe('fleet: invalid snapshot shape\n');
+  expect(() => fleet.readSnapshot(path)).toThrow('invalid snapshot shape');
+  expect(fleet.readSnapshot(file('good', JSON.stringify(snapshot)))).toEqual(snapshot);
 }));
