@@ -107,7 +107,7 @@ test('readiness scopes Sol to the author role and keeps Sonnet banned', () => {
   }
 });
 
-test('readiness enforces coding Neon high, verifier and scout Astra medium, and sweeper medium', () => {
+test('readiness enforces coding Neon high, verifier Astra medium, scout Luna medium, and sweeper medium', () => {
   const neonCoding = role('axstack-author', 'gemini-4-neon', {
     provider: 'antigravity', modeId: 'full-access', thinkingOptionId: 'medium',
   });
@@ -124,18 +124,18 @@ test('readiness enforces coding Neon high, verifier and scout Astra medium, and 
   expect(assessRoleReadiness([sweeperNeonMed], 'mixed')).toEqual({ ready: true, gaps: [] });
 
   const astraMedium = { modelClass: 'astra', modeId: 'full-access', thinkingOptionId: 'medium' };
-  for (const id of ['axstack-verifier', 'axstack-scout']) {
-    expect(assessRoleReadiness([role(id, 'gpt-6.3-astra', astraMedium)], 'mixed'), id)
-      .toEqual({ ready: true, gaps: [] });
-  }
+  const lunaMedium = { modelClass: 'luna', modeId: 'full-access', thinkingOptionId: 'medium' };
+  expect(assessRoleReadiness([role('axstack-verifier', 'gpt-6.3-astra', astraMedium)], 'mixed')).toEqual({ ready: true, gaps: [] });
+  expect(assessRoleReadiness([role('axstack-scout', 'gpt-6-luna', lunaMedium)], 'mixed')).toEqual({ ready: true, gaps: [] });
 
-  for (const id of ['axstack-verifier', 'axstack-scout']) {
+  for (const [id, pinned, pin] of [['axstack-verifier', 'gpt-6.3-astra', astraMedium],
+    ['axstack-scout', 'gpt-6-luna', lunaMedium]]) {
     for (const bad of [
       role(id, 'claude-opus-5-5', { provider: 'claude', modelClass: 'opus', thinkingOptionId: 'medium' }),
       role(id, 'gpt-6.2-sol', { modelClass: 'sol', thinkingOptionId: 'medium' }),
       role(id, 'gpt-6.2-sol', { modelClass: 'sol', thinkingOptionId: 'high' }),
-      role(id, 'gpt-6.3-astra', { ...astraMedium, thinkingOptionId: 'high' }),
-      role(id, 'gpt-6.3-astra', { ...astraMedium, thinkingOptionId: undefined }),
+      role(id, pinned, { ...pin, thinkingOptionId: 'high' }),
+      role(id, pinned, { ...pin, thinkingOptionId: undefined }),
     ]) {
       expect(bindingGap(id)(assessRoleReadiness([bad], 'mixed').gaps), `${id} ${bad.model} ${bad.thinkingOptionId}`)
         .toBe(true);
