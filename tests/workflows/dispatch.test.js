@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from '../../src/posixpath.js';
 import { makeTempDir } from '../temp-dir.js';
 import { account, agy, catalogs, hub, iso, NOW, scoped, settings, weekly } from './quota-fixtures.js';
+const seatRules = 'Ignore effort already spent on drafts and prefer one fixed rule over opt-in modes unless both modes serve distinct proven needs, because speculative switches multiply failure paths.';
 
 const ROOT = join(import.meta.dir, '../..');
 const SCRIPT = join(ROOT, 'skills/axstack/scripts/dispatch.js');
@@ -465,6 +466,7 @@ describe('dispatch.js CLI', () => {
       expect(seat.delegateArgs).toEqual({ role: 'review', isolation: 'shared', target: seat.target });
       expect(Object.values(seat.target.options)).toEqual(['high']);
     }
+    expect(spec.json.seatRules).toBe(seatRules);
     expect(spec.json.judgeRubric).toEqual({ forcedRank: ['#1', '#2', '#3'],
       requiredSections: ['forced-rank', 'objections-with-evidence', 'strongest-idea'], bannedScoring: '1-10' });
     expect(spec.json.evidenceCheck).toBe('axstack dispatch --council --phase spec --evidence FILE');
@@ -520,13 +522,13 @@ describe('dispatch.js CLI', () => {
   test('--evidence validates supplied Council evidence without probing', () => {
     const fx = makeFixture();
     const sha = (text) => new Bun.CryptoHasher('sha256').update(text).digest('hex');
-    const brief = 'Frozen brief';
-    const packet = '## A\none\n## B\ntwo\n## C\nthree';
+    const brief = seatRules + ' Frozen brief';
+    const packet = seatRules + '\n## A\none\n## B\ntwo\n## C\nthree';
     const seat = (lab, model, run, extra) => ({ lab, model, effort: 'high', run, ...extra });
     const judge = (lab, model, run, rank) => seat(lab, model, run, { packetDigest: sha(packet), rank,
       objections: [{ label: rank[2], evidence: 'The proposal omits a rollback check.' }], strongestIdea: 'keep it' });
     const evidence = { format: 'axstack-council-evidence/1', phase: 'recovery', briefDigest: sha(brief), packetDigest: sha(packet),
-      packet,
+      brief, packet,
       proposals: [seat('claude', 'claude-fable-5-2', 'p1', { label: 'A', briefDigest: sha(brief) }),
         seat('openai', 'gpt-6.3-astra', 'p2', { label: 'B', briefDigest: sha(brief) }),
         seat('google', 'gemini-4-neon', 'p3', { label: 'C', briefDigest: sha(brief) })],
@@ -539,6 +541,10 @@ describe('dispatch.js CLI', () => {
     expect(ok.json).toMatchObject({ action: 'valid', phase: 'recovery', outsideLabPoints: { A: 3, B: 4, C: 2 } });
     const wrongPhase = runDispatch(['--council', '--evidence', file, '--json']);
     expect([wrongPhase.exitCode, wrongPhase.json.action]).toEqual([2, 'held']);
+    writeFileSync(file, JSON.stringify({ ...evidence, brief: undefined }));
+    const absent = runDispatch(['--council', '--phase', 'recovery', '--evidence', file, '--json']);
+    expect(absent.exitCode).toBe(2);
+    expect(absent.json.errors.join(' ')).toMatch(/brief/);
     evidence.judges.pop();
     writeFileSync(file, JSON.stringify(evidence));
     const missing = runDispatch(['--council', '--phase', 'recovery', '--evidence', file, '--json']);
