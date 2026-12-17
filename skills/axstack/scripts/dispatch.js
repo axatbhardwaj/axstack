@@ -5,7 +5,7 @@ import * as fs from 'node:fs';
 import { reviewBudget, reviewOverrun } from './review-budget.js';
 import { defaultCachePath } from './quota-cache.js';
 import { DRIVERS, LABS } from './quota-pace.js';
-import { checkRequest, labOf, pick, ROLES } from './quota-pick.js';
+import { checkRequest, labOf, pick, provenanceGap, ROLES } from './quota-pick.js';
 import { gather, loadCatalogs, loadSettings } from './quota-sources.js';
 
 export const help = `Usage:
@@ -212,9 +212,8 @@ export async function dispatch(f) {
   const { role } = f;
   let review;
   if (role === 'axstack-reviewer') {
-    if (!f['--author-lab'].length && f['--purpose'] !== 'peer') {
-      return { code: 2, result: { action: 'held', role, reason: 'missing --author-lab', excluded: [] } };
-    }
+    const gap = provenanceGap({ role, authorLabs: f['--author-lab'], purpose: f['--purpose'] });
+    if (gap) return { code: 2, result: { action: 'held', role, reason: gap, excluded: [] } };
     const round = Number(f['--round'] ?? 1);
     review = { round, ...reviewBudget(f['--security'], f['--after-council']) };
     const overrun = reviewOverrun(round, review);
