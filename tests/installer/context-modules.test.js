@@ -136,3 +136,29 @@ for (const file of [path, `${modules}/extra.md`]) {
     expect(() => read(codex)).toThrow();
   });
 }
+
+test('source and compiled module plans and installed bytes agree', () => {
+  const cli = `${import.meta.dir}/../../bin/axstack`;
+  const binary = `${makeTempRoot()}/axstack`;
+  expect(Bun.spawnSync([process.execPath, 'build', '--compile',
+    `${cli}-aot.js`, '--outfile', binary]).exitCode).toBe(0);
+  function exercise(command) {
+    const dir = makeTempRoot();
+    mkdirSync(`${dir}/${modules}`, { recursive: true });
+    writeFileSync(`${dir}/${profile}/core.md`, core);
+    writeFileSync(`${dir}/${path}`, widget);
+    const plans = [];
+    for (const args of [['install'], ['install', '--apply'], ['doctor'], ['install', '--apply']]) {
+      const result = Bun.spawnSync([...command, 'context', ...args, '--json'], {
+        env: { HOME: dir, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' },
+      });
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout.toString()).not.toContain(dir);
+      plans.push(JSON.parse(result.stdout.toString()));
+    }
+    const text = readFileSync(`${dir}/${codex}`, 'utf8');
+    expect(text).toContain(trigger);
+    return { plans, text };
+  }
+  expect(exercise([binary])).toEqual(exercise([process.execPath, `${cli}.js`]));
+});
