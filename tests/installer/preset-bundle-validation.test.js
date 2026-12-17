@@ -111,6 +111,25 @@ describe('v2 preset bundle validation', () => {
     expect(ok.out).toContain('preset mixed: ready');
   });
 
+  for (const field of ['lab', 'thinkingOptionId']) {
+    test(`rejects an array-valued Council ${field} before installation`, () => {
+      const { roles } = JSON.parse(readFileSync(join(import.meta.dir, '../../profiles/presets/mixed.json'), 'utf8'));
+      const { seats } = roles.find((r) => r.id === 'axstack-council').council;
+      const openai = seats.find((s) => s.lab === 'openai');
+      if (field === 'lab') seats[seats.findIndex((s) => s.lab === 'google')] = { ...openai, lab: ['openai'] };
+      else openai.thinkingOptionId = ['high'];
+      const root = makeTempRoot('axstack-seat-type-');
+      const bundle = writeFixtureBundle(root, { presets: { mixed: roles } });
+      const skillsDir = join(root, 'installed');
+      const result = runCli([
+        'install', '--preset', 'mixed', '--bundle', bundle, '--skills-dir', skillsDir,
+        '--no-claude-settings', '--yes',
+      ], { env: { HOME: root }, expectFail: true });
+      expect(result.out).toMatch(/council seat/i);
+      expect(existsSync(skillsDir)).toBe(false);
+    });
+  }
+
   test('ships the v2 quota and dispatch scripts and generated roles.json', async () => {
     const validated = await validateBundle(join(import.meta.dir, '..', '..'), 'mixed');
     const rels = validated.files.map(({ rel }) => rel);
