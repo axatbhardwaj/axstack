@@ -64,6 +64,16 @@ axstack context uninstall
 axstack context restore
 ```
 
+Optional `hosts/<host>.md` cards declare `host` (the file stem), `role`,
+`summary` and optional `accepts` and `denies` lists drawn from
+`browser-test`, `teams-read`, `android-emulator`, `heavy-cpu`, `gpu` and
+`unattended`. When `hosts/` exists, install renders **This host** from the
+card matching the kernel hostname and a declared **Fleet hosts** index.
+An invalid card holds, because routing must not read a malformed host fact.
+A missing local card renders `This host: unknown` and doctor reports
+`hostCard: "missing"` with exit 2, because an unknown host cannot be routed.
+Without `hosts/`, doctor reports `hostCard: "absent"` and the render is unchanged.
+
 Doctor is read-only and reports missing, outdated, locally modified,
 conflicting or current context. Exit 2 indicates a hold, 1 invalid arguments
 and 0 success. All commands accept `--json`. Mutators preview unless given
