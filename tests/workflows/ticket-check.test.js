@@ -13,6 +13,7 @@ const glossary = [
 
 function draft() {
   const ticket = (id, outcome, dependencies) => ({
+    paths: [`${id}/**`], testPaths: [`${id}/test.js`],
     id, revision, outcome, dependencies, requirementIds: ['R1'],
     exclusions: ['Live configuration'], owner: 'Example integration owner',
     target: 'Disposable harness fixture', acceptanceChecks: ['Observe the expected fixture path'],
@@ -22,8 +23,9 @@ function draft() {
   return {
     acceptedRevision: revision, requirements: ['R1'], glossary, proposedTerms: [],
     tickets: [
-      ticket('T1', 'Identify the path read by the harness', []),
-      ticket('T2', 'Identify the file updated through an alias', ['T1']),
+      { ...ticket('T1', 'Identify the path read by the harness', []), kind: 'concept', actions: ['read'] },
+      { ...ticket('T2', 'Identify the file updated through an alias', ['T1']),
+        kind: 'sync', when: 'T1.read', where: 'alias exists', then: ['T1.read'] },
     ],
   };
 }
@@ -75,10 +77,11 @@ test('missing requirement links and uncovered accepted requirements are reported
 
 test('dependency cycles report a closed path, including self-dependencies', () => {
   const plan = draft();
-  plan.tickets[0].dependencies = ['T2'];
-  rejected(plan, 'dependency cycle: "T1" -> "T2" -> "T1"');
-  plan.tickets[0].dependencies = ['T1'];
-  rejected(plan, 'dependency cycle: "T1" -> "T1"');
+  plan.tickets.push({ ...plan.tickets[1], id: 'T3', paths: ['other'], testPaths: ['other'], dependencies: ['T1', 'T2'] });
+  plan.tickets[1].dependencies.push('T3');
+  rejected(plan, 'dependency cycle: "T2" -> "T3" -> "T2"');
+  plan.tickets[1].dependencies = ['T1', 'T2'];
+  rejected(plan, 'dependency cycle: "T2" -> "T2"');
 });
 
 test('duplicate IDs and links are distinct from shared requirement coverage', () => {
@@ -137,4 +140,79 @@ test('help and input errors avoid printing the input or parser internals', () =>
   const file = `${scratch}/malformed.json`;
   writeFileSync(file, '{"private draft text"');
   expect(invoke(file)).toEqual({ exitCode: 2, out: '', err: 'Could not read the draft as JSON.\n' });
+});
+
+function single() {
+  const plan = draft();
+  plan.tickets.pop();
+  return plan;
+}
+
+function concept(id, ...requirementIds) {
+  return { ...draft().tickets[0], id, paths: [id], testPaths: [id], requirementIds };
+}
+
+for (const [field, value] of [
+  ['kind', undefined], ['kind', 'invalid'], ['paths', []], ['paths', ['/abs']],
+  ['paths', ['src/../file']], ['paths', ['a', 'a']], ['paths', ['a\\b']],
+  ['actions', []], ['actions', ['read', 'read']], ['actions', ['1read']],
+  ['testPaths', []], ['testPaths', ['elsewhere']],
+]) {
+  test(`reject concept ${field} = ${JSON.stringify(value)}`, () => {
+    const plan = draft();
+    plan.tickets[0][field] = value;
+    rejected(plan, `tickets[0].${field}`);
+  });
+}
+
+test('kind is optional only for one ticket and checked when present', () => {
+  const plan = single();
+  delete plan.tickets[0].kind;
+  expect(check(plan).exitCode).toBe(0);
+  plan.tickets[0].kind = null;
+  rejected(plan, 'tickets[0].kind');
+});
+
+for (const pattern of ['T2', 'T2/a', 'T2/a*.js', 'T2/{a,b}', 'T2/?', 'T2/[abc]', '*.js']) {
+  test(`path nesting uses the directory prefix of ${pattern}`, () => {
+    const plan = draft();
+    plan.tickets[0].paths = [pattern];
+    rejected(plan, `tickets[0] path "${pattern}" nests with tickets[1] path "T2/**"`);
+  });
+}
+
+test('segment boundaries and dotted concept ids', () => {
+  const plan = draft();
+  Object.assign(plan.tickets[0], { id: 'a.b', paths: ['src/a'], testPaths: ['src/a'] });
+  Object.assign(plan.tickets[1], { dependencies: ['a.b'], when: 'a.b.read', then: ['a.b.read'],
+    paths: ['src/ab'], testPaths: ['src/ab'] });
+  expect(check(plan).exitCode).toBe(0);
+});
+
+test('concepts cannot depend on another ticket', () => {
+  const plan = draft();
+  plan.tickets[0].dependencies.push('T2');
+  rejected(plan, 'concept "T1" must not depend on tickets');
+});
+
+for (const [field, value, message] of [
+  ['when', ['T1.read']], ['when', 'T1.write', 'undeclared action "T1.write"'],
+  ['then', []], ['then', ['T2.read'], 'undeclared action "T2.read"'],
+  ['where', ' '], ['testPaths', ['T1/test.js']], ['dependencies', []],
+]) {
+  test(`reject sync ${field} = ${JSON.stringify(value)}`, () => {
+    const plan = draft();
+    plan.tickets[1][field] = value;
+    rejected(plan, message ?? `tickets[1].${field}`);
+  });
+}
+
+test('sync dependencies must match both trigger and effects', () => {
+  const plan = draft();
+  plan.tickets.push(concept('C', 'R1'));
+  plan.tickets[1].dependencies.push('C');
+  rejected(plan, 'tickets[1].dependencies');
+  plan.tickets[1].then = ['C.read'];
+  plan.tickets[1].dependencies.pop();
+  rejected(plan, 'tickets[1].dependencies');
 });
