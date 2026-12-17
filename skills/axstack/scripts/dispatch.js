@@ -17,7 +17,8 @@ export const help = `Usage:
                    [--catalog-dir DIR] [--cache-file FILE] [--now ISO] [--json]
   axstack dispatch --council [--phase P] [--budget] [--judge] [--tokens N] [--capabilities FILE] [...] [--json]
   axstack dispatch --council [--phase P] [--budget] --evidence FILE [--json]
-  axstack dispatch --race standard|budget [--round N] [--security] [--after-council] [--capabilities FILE] [...] [--json]
+  axstack dispatch --race standard|budget [--round N] [--security] [--after-council]
+                   (--capabilities FILE | --catalog-dir DIR) [...] [--json]
   axstack dispatch --race standard|budget --evidence FILE [--json]
 Flags: --role (${ROLES.join('|')}), --council, --phase (${PHASES.join('|')}), --budget, --judge,
   --race (${RACE_MODES.join('|')}), --evidence, --author-lab, --lab, --exclude, --purpose, --tokens, --mode (browser|device|video),
@@ -38,7 +39,8 @@ Evidence JSON: { format: "axstack-council-evidence/1", phase, budget?, briefDige
   fallback is { from, reason } for Opus replacing Fable. Each run is one whitespace-free run
   reference. The packet and any brief must be non-empty, and the packet must hold no run
   reference, metadata line or self-identification. Valid output adds outsideLabPoints.
-Race: competing writers. standard binds Astra medium and Neon medium authors; budget binds Sol high
+Race: supply --capabilities FILE or --catalog-dir DIR and use enabled settings instances.
+  Unknown quota holds the race. Standard binds Astra medium and Neon medium authors. Budget binds Sol high
   and Hydrogen medium. Both add fresh read-only high cross-challenges by the opposing writing lab,
   an Astra medium verifier and an Opus high formal review outside both writing labs. Any blocked
   model, effort, provider, capability, instance, quota or review cap holds every slot with fixed
@@ -190,7 +192,7 @@ export function capabilityMismatch(capabilities, target, driver = null, { checkC
   }
   const p = capabilities.providers.find((x) => x?.providerInstanceId === target.providerInstanceId);
   if (!p) return `capabilities missing providerInstanceId ${target.providerInstanceId}`;
-  if (driver && p.driverKind && p.driverKind !== driver) return `capabilities driver mismatch for ${target.providerInstanceId}`;
+  if (driver && p.driverKind !== driver) return `capabilities driver mismatch for ${target.providerInstanceId}`;
   if (p.canRunChildTask !== true) return `capabilities ${target.providerInstanceId} canRunChildTask is not true`;
   const crossErr = crossProviderError(capabilities, p, checkCrossProvider);
   if (crossErr) return crossErr;
@@ -270,6 +272,7 @@ async function readInputs(f, checkCrossProvider) {
   const agySettingsPath = f['--settings'] ?? `${process.env.HOME}/.t3/userdata/settings.json`;
   try { loaded = loadSettings(agySettingsPath); }
   catch (err) { if (f['--settings']) throw err; }
+  if (f['--race'] && !loaded?.settings) return null;
   const hasUsage = Object.hasOwn(f, '--usage-file');
   const usage = hasUsage ? JSON.parse(fs.readFileSync(f['--usage-file'], 'utf8')) : null;
   if (hasUsage && !Array.isArray(usage)) throw Error('--usage-file must hold a snapshot array');
@@ -311,7 +314,11 @@ async function race(f) {
   if (f['--evidence']) return raceEvidence(f['--race'], JSON.parse(fs.readFileSync(f['--evidence'], 'utf8')));
   const hold = raceCapHold(f);
   if (hold) return hold;
-  const { loaded, g, capabilities, dirCatalogs } = await readInputs(f, true);
+  const missing = (gap) => ({ code: 2, result: { action: 'held', mode: f['--race'], slots: [], gaps: [gap] } });
+  if (!f['--capabilities'] && !f['--catalog-dir']) return missing('race: provide --capabilities or --catalog-dir');
+  const inputs = await readInputs(f, true);
+  if (!inputs) return missing('race: enabled instances unknown');
+  const { loaded, g, capabilities, dirCatalogs } = inputs;
   return racePlan(f, { pools: g.pools, settings: loaded?.settings, catalogs: dirCatalogs,
     capabilityGap: (c) => capabilities && capabilityMismatch(capabilities, c.target, DRIVERS[c.lab]) });
 }
