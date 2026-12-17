@@ -63,7 +63,7 @@ ambiguous response, or switch to native agents or a provider CLI.
 | `axstack-sweeper` | Scheduled collection and triage at medium effort within the job's permissions. |
 
 For [Council](../../axstack-council/SKILL.md) recovery the
-owner verifies three completed proposals and round history in T3 before
+owner verifies three completed proposals, three judgments and round history in T3 before
 `--after-council` on both `dispatch` and `pr facts`, because plans and PR text
 cannot prove completion. Reuse verified completions on restart, because a
 second panel cannot renew recovery.
