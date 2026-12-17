@@ -94,3 +94,22 @@ test('evidence that conflicts with the launch plan or misses requirements holds'
   held((d) => { d.evidence.challenges[1].runId = 'run-author-openai\u200b'; }, 'challenge-openai: run ID malformed');
   held((d) => { d.evidence.review = run('formal-review', { lab: 'openai', head: H2 }); }, 'formal-review: lab is not claude');
 });
+
+test('a hidden field in either recorded binding holds even if mirrored in launch arguments', () => {
+  for (const field of ['target', 'modelSelection']) {
+    held((d) => {
+      const s = d.plan.slots[0];
+      s[field].extra = 'private';
+      s.delegateArgs.target = s.target;
+    }, 'author-openai: binding is not planned');
+  }
+});
+
+test('diagnostics never echo an unplanned slot identifier', () => {
+  const r = check((d) => {
+    d.plan.slots[0].slot = 'private-value';
+    delete d.plan.slots[0].reason;
+  });
+  expect(r.exitCode).toBe(2);
+  expect(r.stdout).not.toContain('private-value');
+});
