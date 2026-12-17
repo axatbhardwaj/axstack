@@ -3,6 +3,7 @@
 // cross-lab review round caps, live capabilities validation, and judged Council phase panels.
 import * as fs from 'node:fs';
 import { checkEvidence } from './council-evidence.js';
+import { RACE_FORMAT, RACE_MODES, raceCapHold, raceEvidence, racePlan } from './race-dispatch.js';
 import { reviewBudget, reviewOverrun } from './review-budget.js';
 import { defaultCachePath } from './quota-cache.js';
 import { DRIVERS, LABS } from './quota-pace.js';
@@ -16,8 +17,10 @@ export const help = `Usage:
                    [--catalog-dir DIR] [--cache-file FILE] [--now ISO] [--json]
   axstack dispatch --council [--phase P] [--budget] [--judge] [--tokens N] [--capabilities FILE] [...] [--json]
   axstack dispatch --council [--phase P] [--budget] --evidence FILE [--json]
+  axstack dispatch --race standard|budget [--round N] [--security] [--after-council] [--capabilities FILE] [...] [--json]
+  axstack dispatch --race standard|budget --evidence FILE [--json]
 Flags: --role (${ROLES.join('|')}), --council, --phase (${PHASES.join('|')}), --budget, --judge,
-  --evidence, --author-lab, --lab, --exclude, --purpose, --tokens, --mode (browser|device|video),
+  --race (${RACE_MODES.join('|')}), --evidence, --author-lab, --lab, --exclude, --purpose, --tokens, --mode (browser|device|video),
   --round, --security, --capabilities, --settings, --usage-file, --catalog-dir, --cache-file,
   --now, --json, --help.
 Council: --phase defaults to spec. --budget selects budget research. Every phase is always judged:
@@ -35,6 +38,19 @@ Evidence JSON: { format: "axstack-council-evidence/1", phase, budget?, briefDige
   fallback is { from, reason } for Opus replacing Fable. Each run is one whitespace-free run
   reference. The packet and any brief must be non-empty, and the packet must hold no run
   reference, metadata line or self-identification. Valid output adds outsideLabPoints.
+Race: competing writers. standard binds Astra medium and Neon medium authors; budget binds Sol high
+  and Hydrogen medium. Both add fresh read-only high cross-challenges by the opposing writing lab,
+  an Astra medium verifier and an Opus high formal review outside both writing labs. Any blocked
+  model, effort, provider, capability, instance, quota or review cap holds every slot with fixed
+  codes. Only the two authors get worktree delegateArgs. Rerun before each delegate_task. A plan
+  never launches, selects or approves. A recorded review is optional pre-review; an independent
+  formal review is still required before merge. --evidence FILE checks { format: "${RACE_FORMAT}",
+  plan (this command's output), evidence: { base, brief (sha256), contributors[], candidates[]:
+  { slot, runId, lab, model, effort, base, brief, head, isolation, workspace }, challenges[]:
+  { ..., subject, head, verdict pass|fail }, verification: { ..., subject, head, artifactDigest,
+  environment, commands[], observed, links[], limits[] (may be empty) }, review? } } offline:
+  exit 0 valid, 2 held, 1 malformed. Run IDs are visible ASCII. Workspaces are canonical absolute
+  paths. Links and limits stay private. The owner verifies T3 history and real paths.
 Purpose: performance|investigation|peer|complex|maintenance. Driver and author take the first
   two and prefer Neon inside the 3-point band. Reviewer takes peer and prefers Neon. Author
   takes complex for one Astra medium binding that holds instead of substituting. Sweeper takes
@@ -51,13 +67,17 @@ Read-only: reads settings, quota cache (90s fresh / 6h stale fallback and holds)
   and run agy usage --json in the T3 usage home (10s timeout). No cache writes.
 Exit codes: 0 ok, 1 error, 2 hold/blocked.`;
 
-const VALUE = ['--role', '--lab', '--purpose', '--tokens', '--mode', '--round', '--capabilities',
+const VALUE = ['--race', '--role', '--lab', '--purpose', '--tokens', '--mode', '--round', '--capabilities',
   '--settings', '--usage-file', '--catalog-dir', '--cache-file', '--now', '--phase', '--evidence'];
 const MULTI = ['--author-lab', '--exclude'];
 const BOOL = ['--council', '--judge', '--budget', '--security', '--after-council', '--json'];
 // Single-role flags that a Council panel rejects, so that no flag silently narrows or skips a seat.
 const NOT_PANEL = ['--round', '--security', '--after-council'];
 const EVIDENCE_ONLY = ['--council', '--phase', '--budget', '--judge', '--evidence', '--json'];
+// Flags a race plan never takes, so that no single-role or panel flag narrows or skips a race slot.
+const NOT_RACE = ['--role', '--council', '--phase', '--budget', '--judge', '--author-lab', '--exclude', '--lab', '--purpose',
+  '--tokens', '--mode'];
+const RACE_EVIDENCE = ['--race', '--evidence', '--json'];
 const DELEGATE_ROLE = {
   'axstack-driver': 'general',
   'axstack-author': 'implementation', 'axstack-reviewer': 'review',
@@ -79,6 +99,7 @@ export function parseArgs(argv) {
       else f[flag] = val;
     } else throw Error(`unknown argument ${flag}`);
   }
+  if (f['--race'] !== undefined) return raceArgs(f);
   if (f['--lab'] && !LABS.includes(f['--lab'])) throw Error(`invalid lab ${f['--lab']}`);
   // Writer model IDs resolve by family, so that no alias evades a review exclusion.
   f['--author-lab'] = f['--author-lab'].map(labOf);
@@ -112,6 +133,23 @@ export function parseArgs(argv) {
   }
   if (f['--mode'] && !['browser', 'device', 'video'].includes(f['--mode'])) throw Error('invalid --mode');
   return { ...f, role };
+}
+
+const given = (f, k) => (Array.isArray(f[k]) ? f[k].length > 0 : f[k] !== undefined);
+
+// Race flags are checked before any input is read, so that a bad combination never probes usage.
+function raceArgs(f) {
+  if (!RACE_MODES.includes(f['--race'])) throw Error(`invalid --race; use ${RACE_MODES.join(' or ')}`);
+  const bad = NOT_RACE.find((k) => given(f, k));
+  if (bad) throw Error(`--race does not take ${bad}`);
+  if (f['--evidence']) {
+    const extra = Object.keys(f).filter((k) => given(f, k) && !RACE_EVIDENCE.includes(k));
+    if (extra.length) throw Error(`--race --evidence takes only ${RACE_EVIDENCE.join(', ')}`);
+  }
+  if (f['--round'] !== undefined && !/^[1-9]\d*$/.test(f['--round'])) throw Error('--round must be a positive integer');
+  if (f['--after-council'] && !f['--round']) throw Error('--after-council requires --round');
+  if (f['--now'] && !Object.hasOwn(f, '--usage-file')) throw Error('--now requires --usage-file');
+  return { ...f, role: null };
 }
 
 function isCapabilitiesObject(capabilities) {
@@ -242,7 +280,8 @@ async function readInputs(f, checkCrossProvider) {
   });
   const dirCatalogs = f['--catalog-dir'] ? loadCatalogs(loaded?.settings, f['--catalog-dir']) : null;
   const capCatalogs = hasCapabilities ? capabilitiesToCatalogs(capabilities, { checkCrossProvider }) : null;
-  return { loaded, g, capabilities, catalogs: dirCatalogs && capCatalogs ? intersectCatalogs(dirCatalogs, capCatalogs) : (capCatalogs ?? dirCatalogs) };
+  return { loaded, g, capabilities, dirCatalogs,
+    catalogs: dirCatalogs && capCatalogs ? intersectCatalogs(dirCatalogs, capCatalogs) : (capCatalogs ?? dirCatalogs) };
 }
 
 // Delegate roles per seat: discovery proposals research, decisions design and judges review.
@@ -267,7 +306,18 @@ function councilResult(picked, excluded, capabilities, checkCrossProvider) {
     evidenceCheck } };
 }
 
+// A race checks catalogs and capabilities separately, so that each hold names its fixed code.
+async function race(f) {
+  if (f['--evidence']) return raceEvidence(f['--race'], JSON.parse(fs.readFileSync(f['--evidence'], 'utf8')));
+  const hold = raceCapHold(f);
+  if (hold) return hold;
+  const { loaded, g, capabilities, dirCatalogs } = await readInputs(f, true);
+  return racePlan(f, { pools: g.pools, settings: loaded?.settings, catalogs: dirCatalogs,
+    capabilityGap: (c) => capabilities && capabilityMismatch(capabilities, c.target, DRIVERS[c.lab]) });
+}
+
 export async function dispatch(f) {
+  if (f['--race'] !== undefined) return race(f);
   const { role } = f;
   if (f['--evidence']) {
     const result = checkEvidence(JSON.parse(fs.readFileSync(f['--evidence'], 'utf8')),
