@@ -80,20 +80,22 @@ function signalsFor(repo, files) {
     else if (first.path !== location.path) add(kind, { first, ...location, fingerprint: key });
   }
   files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-  const removed = new Set();
+  // Count removed lines so each one excuses a single moved copy, not every duplicate.
+  const removed = new Map();
+  const remove = line => removed.set(line, (removed.get(line) ?? 0) + 1);
   for (const file of files) {
     const { id, oldId } = file;
     if (!oldId || id === oldId) continue;
     if (!id) {
       const bytes = git(repo, 'cat-file', 'blob', oldId);
-      if (!bytes.includes(0)) for (const line of bytes.toString().split('\n')) removed.add(line.trim());
+      if (!bytes.includes(0)) for (const line of bytes.toString().split('\n')) remove(line.trim());
       continue;
     }
     file.patch = git(repo, ...diff, '-U0', oldId, id).toString().split('\n');
     let inHunk = false;
     for (const line of file.patch) {
       if (line.startsWith('@@ ')) inHunk = true;
-      if (inHunk && line.startsWith('-')) removed.add(line.slice(1).trim());
+      if (inHunk && line.startsWith('-')) remove(line.slice(1).trim());
     }
   }
   for (const { path, id, oldId, patch } of files) {
@@ -111,11 +113,11 @@ function signalsFor(repo, files) {
     const block = [];
     function inspect(text) {
       const location = { path, line: ++line };
-      if (removed.has(text.trim())) {
-        block.length = 0;
-        return;
-      }
-      for (const match of code[line - 1].matchAll(/(?<![\w$])([\w$]+)\._[a-zA-Z]\w*/g)) {
+      const key = text.trim();
+      // A moved line keeps an existing reach-in but still counts toward duplication.
+      const moved = key && removed.get(key) > 0;
+      if (moved) removed.set(key, removed.get(key) - 1);
+      for (const match of moved ? [] : code[line - 1].matchAll(/(?<![\w$])([\w$]+)\._[a-zA-Z]\w*/g)) {
         const [access, owner] = match;
         if (!['this', 'self', 'cls'].includes(owner)) add('private-reach', { ...location, access, column: match.index + 1 });
       }
