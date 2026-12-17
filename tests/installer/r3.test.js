@@ -31,7 +31,7 @@ const OWNER_PROFILE = {
   id: 'axstack-owner',
   name: 'Owner',
   provider: 'codex',
-  model: 'original',
+  model: 'gpt-6.3-astra',
   thinkingOptionId: 'high',
 };
 
