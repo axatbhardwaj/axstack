@@ -12,7 +12,7 @@ Axstack pairs seven quota-paced roles plus a 3-lab Council with deterministic CL
 
 | Failure mode | How Axstack responds |
 | --- | --- |
-| Wrong thing built | `axstack-plan` settles scope and acceptance; `axstack-council` runs 3 blind `high` lab proposals for direct synthesis. |
+| Wrong thing built | `axstack-plan` settles scope and acceptance; `axstack-council` runs 3 blind lab proposals, then 3 blind `high` judges, for the owner's decision. |
 | Weak or self-approved review | Strict TDD runs first, then one cross-lab `high` reviewer (`axstack-reviewer`) inspects the exact SHA with a 1-line user-harm proof per finding and [bounded Council recovery](docs/workflows.md#review-recovery). |
 | Unsafe or noisy PR merges | `axstack pr facts` checks actual effect evidence, sensitive paths, explicit repository stops across renames, Merge Queue safety, `--merge`-only policy, commit hygiene, PR body caps, and reviewer limits. |
 | Wasted quota or idle sprawl | `axstack quota` paces Claude, OpenAI, and Google pools with a strict `high` effort ceiling; work defaults to T3 child threads (`delegate_task`) with worktree isolation for writers. |
@@ -50,7 +50,7 @@ See [Getting started](docs/getting-started.md) and [Guides](docs/guides.md) for 
 | Layer | Skill | What it does |
 | --- | --- | --- |
 | Plan | `axstack-plan` | Settle scope, observable acceptance, and executable tasks *(ships in lean-skills branch)*. |
-| Plan | `axstack-council` | Three blind proposals on request or automatically on stalls. Optional `--judge` for anonymized ranking. |
+| Plan | `axstack-council` | Judged phases (scout, research, alignment, spec, tickets, recovery): three blind proposals and three blind judges, on request or automatically on stalls. |
 | Build | [axstack-implement](skills/axstack-implement/SKILL.md) | Strict TDD build, isolated worktree author, cross-lab review/repair loop, and own-PR watch/merge. |
 | Build | [axstack-debug](skills/axstack-debug/SKILL.md) | Reproduce with a failing check, isolate root cause, and hand off a bounded repair. |
 | Build | [axstack-perf](skills/axstack-perf/SKILL.md) | Route measured performance work to debug, review, or implement. |
@@ -66,7 +66,7 @@ See [Getting started](docs/getting-started.md) and [Guides](docs/guides.md) for 
 ## How work stays controlled
 
 - **T3 children by default:** All delegated workers—including drivers and worktree-isolated authors—run through `t3-code` MCP `delegate_task`. Never use harness-native subagent tools. Standalone top-level threads via `t3_thread_launch` require an explicit user request.
-- **Seven roles plus Council:** `axstack-owner`, `axstack-driver`, `axstack-author`, `axstack-reviewer`, `axstack-scout`, `axstack-verifier`, and `axstack-sweeper`, plus `axstack-council`. Effort is capped at `high`; `low`, `xhigh`, `max`, `Ultrafast`, and `Sonnet` targets are banned in code.
+- **Seven roles plus Council:** `axstack-owner`, `axstack-driver`, `axstack-author`, `axstack-reviewer`, `axstack-scout`, `axstack-verifier`, and `axstack-sweeper`, plus `axstack-council`. Effort is capped at `high`; `low`, `xhigh`, `max` and `Ultrafast` targets are banned in code, and scoped models such as `Sonnet` serve only their designated Council or role seats.
 - **Single cross-lab reviewer:** One `axstack-reviewer` pass at the exact SHA excludes every lab that authored or repaired the diff. Exit `2` if no other lab remains; never silently fall back to the same lab.
 - **Guarded auto-merge:** Authorized own PRs below staging merge with `--merge` after green CI, independent approval, resolved findings and all other gates. Sensitive paths trigger enhanced review. Explicit repository stops remain binding. Staging or higher and live effects including releases require human consent. Peer PRs never auto-merge. See [PR gates and automatic merge](docs/workflows.md#pr-gates-and-automatic-merge).
 - **Visual defaults:** Diagram-led explanations default to prose and native Mermaid; non-diagram visuals default to checked inline T3 pages; `axstack-publish` writes standalone HTML; `axstack-anatomy` runs only on explicit isometric/physical-object requests.
