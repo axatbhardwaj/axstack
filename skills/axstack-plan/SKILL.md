@@ -13,11 +13,11 @@ the decision and stop at the requested outcome.
 1. Read the request, plan and open issues or PRs. Pin repo and revisions.
    Trace a representative caller to its result. Identify the problem, users,
    current behavior, desired outcome, constraints and exclusions.
-2. Track **defi-com** work only in Linear via Executor. Use Executor with the
-   intended account for Notion. Before opening a stream, check lead, cycle,
-   start date, status, assignee, scope and dependencies. Leave future or
-   other-lead work pending explicit assignment, because visibility grants no
-   ownership.
+2. Track **defi-com** work only in Linear via Executor. Access Notion only
+   via Executor with the intended account. Before opening a stream, check
+   lead, cycle, start date, status, assignee, scope and dependencies. Leave
+   future or other-lead work pending explicit assignment, because visibility
+   grants no ownership.
 3. Use GitHub for other repos' specs and issues. Reserve Linear for
    **defi-com**. Ask before creating an artifact if its issue, PR or file is
    unclear. Draft in chat until resolved.
@@ -30,7 +30,8 @@ Read the project glossary during alignment. Test ambiguous terms with
 examples before updating the glossary, so that each change resolves a real
 distinction. Use an ADR for decisions that outlive the ticket.
 
-Make reversible in-scope choices, because the existing grant covers them.
+Proceed autonomously on reversible choices in scope, because the existing
+grant covers them.
 Compare viable options including the simplest against checks, exclusions,
 trade-offs and evidence. [Research](../axstack-research/SKILL.md) missing
 facts. Default substantive scope, design, spec and ticket work to
