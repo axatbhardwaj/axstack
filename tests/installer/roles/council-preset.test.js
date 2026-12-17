@@ -8,6 +8,8 @@ const root = import.meta.dir.slice(0, -'/tests/installer/roles'.length);
 const preset = () => JSON.parse(readFileSync(`${root}/profiles/presets/mixed.json`, 'utf8')).roles;
 const byId = (id) => preset().find((r) => r.id === id);
 const role = (id, model, overrides = {}) => ({ id, name: id, provider: 'codex', model, thinkingOptionId: 'medium', ...overrides });
+// The exact allow-list gap of a role, so that a scoped model holds wherever it is not listed.
+const bindingGap = (id, gaps) => gaps.some((gap) => gap.startsWith(`${id} requires a supported binding: `));
 
 test('the shipped Council role is always judged with three high judges and the picker phase table', () => {
   const { council } = byId('axstack-council');
@@ -46,7 +48,8 @@ test('readiness pins the scout role to Codex Luna medium as the scouting panel s
   const luna = role('axstack-scout', 'gpt-6-luna', { modelClass: 'luna', modeId: 'full-access' });
   expect(roles.assessRoleReadiness([luna], 'mixed')).toEqual({ ready: true, gaps: [] });
   const astra = role('axstack-scout', 'gpt-6.3-astra', { modelClass: 'astra', modeId: 'full-access' });
-  expect(roles.assessRoleReadiness([astra], 'mixed').gaps).toContain('axstack-scout requires Codex Luna at medium effort');
+  expect(roles.assessRoleReadiness([astra], 'mixed').gaps)
+    .toContain('axstack-scout requires a supported binding: codex gpt-6-luna medium');
 });
 
 test('readiness keeps scoped models in their designated roles', () => {
@@ -58,11 +61,11 @@ test('readiness keeps scoped models in their designated roles', () => {
   for (const [modelClass, model, provider, allowed] of cases) {
     for (const id of roles.V2_ROLE_IDS.filter((x) => x !== allowed && x !== 'axstack-council')) {
       const gaps = roles.assessRoleReadiness([role(id, model, { provider, modelClass })], 'mixed').gaps;
-      expect(gaps, `${model} ${id}`).toContain(`${id} may not bind ${modelClass}`);
+      expect(bindingGap(id, gaps), `${model} ${id}`).toBe(true);
     }
   }
   const sweeper = role('axstack-sweeper', 'claude-haiku-5-5', { provider: 'claude', modelClass: 'haiku' });
-  expect(roles.assessRoleReadiness([sweeper], 'mixed').gaps).not.toContain('axstack-sweeper may not bind haiku');
+  expect(roles.assessRoleReadiness([sweeper], 'mixed')).toEqual({ ready: true, gaps: [] });
   // Hydrogen has no Antigravity role pin, so that it serves only Council proposals.
   expect(() => roles.assertBundleRoles([{ ...role('axstack-owner', 'gemini-4-hydrogen'), provider: 'antigravity',
     modeId: 'full-access' }])).toThrow(/exact pin/);
