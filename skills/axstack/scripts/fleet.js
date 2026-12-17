@@ -40,8 +40,10 @@ function options(command, args) {
     }
     const value = args[++i];
     if (!present(value) || value.startsWith('--') || /[\r\n]/.test(value)) throw Error('invalid ' + flag);
-    if (repeat) (values[key] ??= []).push(value);
-    else values[key] = value;
+    if (repeat) {
+      values[key] ??= [];
+      values[key].push(value);
+    } else values[key] = value;
   }
   for (const key of required) if (!(key in values)) throw Error('missing --' + key);
   return values;
@@ -72,7 +74,8 @@ function validate(data) {
         optional(r.admission, record) && optional(r.relayedEventIds, ids => list(ids, present))) ||
       !list(data.threads, t => named(t) && optional(t.parentId, present) &&
         optional(t.messages, messages => list(messages, text => typeof text === 'string'))) ||
-      !list(data.prs, p => record(p) && present(p.url) && hex.test(p.headSha) && list(p.checks, record)) ||
+      !list(data.prs, p => record(p) && present(p.url) && present(p.headSha) && hex.test(p.headSha) &&
+        list(p.checks, c => record(c) && present(c.name) && present(c.status) && optional(c.conclusion, present))) ||
       !list(data.watches, present) || !list(data.events, e => named(e) && present(e.prUrl))) {
     throw Error('invalid snapshot shape');
   }
@@ -92,8 +95,11 @@ function worst(values) {
 }
 
 function time(iso) {
-  return typeof iso === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)$/.test(iso)
+  const timestamp = typeof iso === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)$/.test(iso)
     ? Date.parse(iso) : NaN;
+  if (!Number.isFinite(timestamp)) return NaN;
+  const day = iso.slice(0, 10);
+  return new Date(day).toISOString().startsWith(day) ? timestamp : NaN;
 }
 
 function freshness(observedAt, opts) {
@@ -204,8 +210,6 @@ export function main(argv) {
   }
 }
 
-if (import.meta.main) process.exitCode = main(Bun.argv.slice(2));
-
 function parentTerms(path) {
   const lines = readFileSync(path, 'utf8').split(/\r?\n/);
   const grants = lines.indexOf('## Grants');
@@ -230,7 +234,7 @@ function hash(path) {
 function brief(opts) {
   if (!hex.test(opts.base)) throw Error('invalid --base');
   if (!/^t3-thread:\/\/\S+$/.test(opts.source)) throw Error('invalid --source');
-  if (/[ @\s]/.test(opts.spec + opts.rev)) throw Error('invalid spec or revision');
+  if (/[@\s]/.test(opts.spec + opts.rev)) throw Error('invalid spec or revision');
   const words = readFileSync(opts['authority-file'], 'utf8');
   if (!present(words)) throw Error('empty authority');
   const specHash = hash(opts['spec-file']);
@@ -256,7 +260,7 @@ function brief(opts) {
     '## Authority',
     '- source: ' + opts.source,
     '- verify: read the source with t3_thread_read and find the words below verbatim before any act they authorize, otherwise hold that act.',
-    ...words.replace(/\r?\n$/, '').split(/\r?\n/).map(line => '> ' + line),
+    ...words.replace(/\r\n?/g, '\n').replace(/\n$/, '').split(/\n/).map(line => '> ' + line),
     '## Grants',
     ...opts.grant.map(text => '- grant: ' + text),
     '## Exclusions',
@@ -267,3 +271,5 @@ function brief(opts) {
   ].join('\n'));
   return 0;
 }
+
+if (import.meta.main) process.exitCode = main(Bun.argv.slice(2));
