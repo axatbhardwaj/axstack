@@ -3,6 +3,8 @@ import {
   chmodSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync,
   rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
+import { contextFiles } from '../../src/context-files.js';
+import { createDesktopSettings } from '../../src/desktop-setup.js';
 import { makeTempRoot } from './helpers.js';
 
 const bin = `${import.meta.dir}/../../bin`;
@@ -114,4 +116,15 @@ test('only explicit install accepts apply', () => {
     ['install', '--unknown'], ['private-marker']]) run(args, 1);
   expect(run(['--help'], 0)).toContain('--apply');
   expect(snapshot()).toEqual(before);
+});
+
+test('a concurrent creator wins after preflight without losing a byte', () => {
+  const files = contextFiles(home);
+  expect(files.read('.t3/userdata/desktop-settings.json')).toBeNull();
+  files.directory('.t3/userdata');
+  writeFileSync(file, 'private-marker', { mode: 0o600 });
+  const before = snapshot();
+  expect(() => createDesktopSettings(files)).toThrow(/EEXIST/);
+  expect(snapshot()).toEqual(before);
+  expect(readFileSync(file, 'utf8')).toBe('private-marker');
 });
