@@ -1,0 +1,170 @@
+import { afterEach, beforeEach, expect, test } from 'bun:test';
+import {
+  chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
+  readlinkSync, rmSync, symlinkSync, writeFileSync,
+} from 'node:fs';
+import * as context from '../../src/context.js';
+import { makeTempRoot } from './helpers.js';
+
+const cli = `${import.meta.dir}/../../bin/axstack.js`;
+const profile = '.config/axstack/context';
+const state = '.local/state/axstack/context';
+const paths = ['.claude/CLAUDE.md', '.codex/AGENTS.md', '.config/opencode/AGENTS.md', '.gemini/GEMINI.md'];
+const [claude, codex, open, gemini] = paths;
+const suffix = '\r\n<!-- axstack:begin v2 -->\nroute\n<!-- axstack:end -->\nprivate';
+let home;
+let command;
+const file = path => `${home}/${path}`;
+const read = path => readFileSync(file(path), 'utf8');
+const mode = path => lstatSync(file(path)).mode & 0o777;
+function put(path, text) {
+  mkdirSync(file(path.slice(0, path.lastIndexOf('/'))), { recursive: true });
+  writeFileSync(file(path), text, { mode: 0o600 });
+}
+function snapshot(path = home) {
+  const stat = lstatSync(path, { bigint: true });
+  return [path, stat.ino, stat.ctimeNs, stat.isDirectory() &&
+    readdirSync(path).sort().map(name => snapshot(`${path}/${name}`))];
+}
+beforeEach(() => {
+  home = makeTempRoot();
+  command = [process.execPath, cli];
+  put(`${profile}/core.md`, 'private rules');
+  for (const path of [claude, codex]) {
+    put(path, 'old' + suffix);
+    const alias = path.replace('/', '-alt/');
+    mkdirSync(file(alias.split('/')[0]));
+    symlinkSync('../' + path, file(alias));
+  }
+  chmodSync(file(claude), 0o640);
+});
+afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+function run(verb, apply = false, code = 0) {
+  const before = snapshot();
+  const result = Bun.spawnSync([...command, 'context', verb, '--json', ...(apply ? ['--apply'] : [])], {
+    env: { HOME: home, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' },
+  });
+  const output = result.stdout.toString() + result.stderr.toString();
+  expect(output).not.toContain(home);
+  expect(output).not.toContain('private');
+  expect(result.exitCode).toBe(code);
+  if (!apply) expect(snapshot()).toEqual(before);
+  return JSON.parse(output);
+}
+const statuses = code => run('doctor', false, code).destinations.map(item => item.status);
+
+for (const runtime of ['source', 'compiled']) {
+  test(`${runtime} restores exact legacy, modes, absence and ownership`, () => {
+    if (runtime === 'compiled') {
+      command = [file('axstack')];
+      expect(Bun.spawnSync([process.execPath, 'build', '--compile',
+        cli.replace('axstack.js', 'axstack-aot.js'), '--outfile', command[0]]).exitCode).toBe(0);
+    }
+    put(`${profile}/legacy.md`, 'old');
+    expect(statuses(2)).toEqual(paths.map(() => 'missing'));
+    expect(run('install', true).destinations.flatMap(d => d.targets)).toHaveLength(6);
+    expect(mode(claude)).toBe(0o640);
+    expect(read(claude).endsWith(suffix)).toBeTrue();
+    expect(statuses(0)).toEqual(paths.map(() => 'current'));
+    const before = snapshot();
+    run('install', true);
+    expect(snapshot()).toEqual(before);
+    rmSync(file(profile), { recursive: true });
+    run('doctor', false, 2);
+    run('install', true, 2);
+    run('uninstall');
+    run('uninstall', true);
+    expect(read(claude)).toBe(suffix);
+    run('restore');
+    run('restore', true);
+    expect(read(claude)).toContain('private rules');
+    run('uninstall', true);
+  }, 30000);
+}
+
+test('restore checks complete outputs and recovers prior absence', () => {
+  put(`${profile}/legacy.md`, 'old');
+  run('install', true);
+  const bytes = read(codex);
+  put(codex, bytes + 'override');
+  run('restore', true, 2);
+  expect(read(codex)).toBe(bytes + 'override');
+  put(codex, bytes);
+  chmodSync(file(codex), 0o640);
+  run('restore', true, 2);
+  chmodSync(file(codex), 0o600);
+  rmSync(file(profile), { recursive: true });
+  run('restore', true);
+  expect(read(claude)).toBe('old' + suffix);
+  expect(mode(claude)).toBe(0o640);
+  expect(existsSync(file(open))).toBeFalse();
+});
+
+test('source drift, managed drift, conflicting markers and unrelated edits', () => {
+  run('install', true);
+  put(`${profile}/core.md`, 'new');
+  expect(statuses(2)).toEqual(paths.map(() => 'outdated'));
+  put(claude, read(claude) + 'later');
+  run('install', true);
+  expect(read(claude)).toContain('new');
+  run('restore', true);
+  expect(statuses(2)[0]).toBe('outdated');
+  const bytes = read(claude);
+  put(claude, bytes.replace('private rules', 'local'));
+  put(codex, read(codex).repeat(2));
+  expect(statuses(2).slice(0, 2)).toEqual(['locally modified', 'conflicting']);
+  run('install', true, 2);
+  run('uninstall', true, 2);
+  put(claude, bytes);
+  put(codex, read(codex).slice(0, read(codex).length / 2));
+  run('uninstall', true);
+  expect(read(claude)).toBe('old' + suffix + 'later');
+  put(open, read(gemini) + bytes);
+  expect(statuses(2)[2]).toBe('conflicting');
+});
+
+for (const corrupt of ['backup', 'manifest.json']) {
+  test(`private state rejects damaged ${corrupt} before writes`, () => {
+    run('install', true);
+    expect(mode(state)).toBe(0o700);
+    expect(mode(state + '/backups')).toBe(0o700);
+    const name = corrupt === 'backup' ? 'backups/' + readdirSync(file(state + '/backups'))[0] : corrupt;
+    expect(mode(state + '/' + name)).toBe(0o600);
+    put(state + '/' + name, '{}');
+    const before = snapshot();
+    for (const verb of ['install', 'uninstall', 'restore']) run(verb, true, 2);
+    expect(snapshot()).toEqual(before);
+  });
+}
+
+test('four writes, no alias replacements and no second writer', () => {
+  const seen = [];
+  run('install');
+  const result = context.runContext(home, 'install', true, path => {
+    seen.push(path);
+    expect(context.runContext(home, 'install', true).action).toBe('held');
+  });
+  expect(result.action).toBe('applied');
+  expect(seen).toEqual(paths);
+  expect(readlinkSync(file('.codex-alt/AGENTS.md'))).toBe('../' + codex);
+});
+
+for (const fault of ['throw', 'input', 'concurrent', 'alias']) {
+  test(`partial failure guards rollback on ${fault}`, () => {
+    run('install');
+    const before = read(claude);
+    const result = context.runContext(home, 'install', true, path => {
+      if (path !== claude) return;
+      if (fault === 'input') put(`${profile}/core.md`, 'changed');
+      if (fault === 'concurrent') put(claude, 'later');
+      if (fault === 'alias') rmSync(file('.codex-alt/AGENTS.md'));
+      if (fault === 'throw') throw new Error('injected');
+    });
+    expect(result.action).toBe('held');
+    expect(read(claude)).toBe(fault === 'concurrent' ? 'later' : before);
+    expect(read(codex)).toBe(before);
+    expect(mode(claude)).toBe(0o640);
+    if (fault === 'concurrent') expect(result.gaps.join()).toContain('reconciliation');
+  });
+}
