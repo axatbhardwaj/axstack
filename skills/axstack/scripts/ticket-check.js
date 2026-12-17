@@ -272,11 +272,65 @@ function validate(draft) {
   return { issues, matrix };
 }
 
+function diagramSource({ acceptedRevision, tickets, requirements }, { classification, rows }) {
+  const lines = [`---
+config:
+  layout: elk
+  flowchart:
+    nodeSpacing: 90
+    rankSpacing: 110
+---
+flowchart TB
+  accTitle: Ticket map ${acceptedRevision}
+  accDescr: Concept tickets carry their requirement links. Sync tickets join the concept actions they name. Matrix ${classification}.`];
+  const nodes = new Map();
+  const used = new Set();
+  const syncs = new Set();
+  for (const [index, { id, kind }] of tickets.entries()) {
+    let name = 'tkt_' + id.replace(/[^A-Za-z0-9]/g, '_');
+    while (used.has(name)) name += '_' + index;
+    used.add(name);
+    nodes.set(id, name);
+    if (kind === 'sync') syncs.add(id);
+  }
+
+  const groups = new Map([['concept', 'Concepts'], ['sync', 'Syncs'], [undefined, 'Tickets']]);
+  for (const [kind, title] of groups) {
+    const group = tickets.filter(ticket => ticket.kind === kind);
+    if (!group.length) continue;
+    lines.push(`  subgraph ${title}`);
+    for (const { id, requirementIds } of group) {
+      const refs = requirements.filter(ref => kind === 'concept' ? rows.get(ref).has(id) : requirementIds.includes(ref));
+      const label = `${id}<br/>${refs.join(' ')}`.replaceAll(';', '#59;').replaceAll('"', '#quot;');
+      lines.push(`    ${nodes.get(id)}["${label}"]`);
+    }
+    lines.push('  end');
+  }
+  for (const ticket of tickets) {
+    if (ticket.kind !== 'sync') continue;
+    const trigger = actionRef(ticket.when);
+    const node = nodes.get(ticket.id);
+    lines.push(`  ${nodes.get(trigger.id)} -->|"${trigger.action}"| ${node}`);
+    for (const ref of ticket.then) {
+      const effect = actionRef(ref);
+      lines.push(`  ${node} -->|"${effect.action}"| ${nodes.get(effect.id)}`);
+    }
+  }
+  for (const ticket of tickets) {
+    for (const dep of ticket.dependencies) {
+      if (!ticket.kind || syncs.has(dep)) lines.push(`  ${nodes.get(dep)} --> ${nodes.get(ticket.id)}`);
+    }
+  }
+  return lines.join('\n');
+}
+
 async function main(args) {
   if (args.length === 1 && args[0] === '--help') {
     console.log(USAGE);
     return 0;
   }
+  const mermaid = args.length === 2 && args.includes('--mermaid');
+  if (mermaid) args = args.filter(arg => arg !== '--mermaid');
   if (args.length !== 1 || args[0].startsWith('-')) {
     console.error(USAGE);
     return 2;
@@ -291,6 +345,15 @@ async function main(args) {
   const { issues, matrix } = validate(draft);
   if (issues.length) {
     console.error(issues.join('\n'));
+    return 1;
+  }
+  const diagram = diagramSource(draft, matrix);
+  if (mermaid) {
+    console.log(diagram);
+    return 0;
+  }
+  if (typeof draft.designDiagram !== 'string' || draft.designDiagram.replaceAll('\r\n', '\n').trimEnd() !== diagram) {
+    console.error('designDiagram does not match the generated diagram; run ticket-check --mermaid <draft>');
     return 1;
   }
   const tickets = draft.tickets.length;
