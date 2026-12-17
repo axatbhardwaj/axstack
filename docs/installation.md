@@ -62,7 +62,7 @@ Removes only unchanged manifest-owned files (use `--force` to also remove edited
 | Subcommand | Alias / Bin | Purpose |
 | --- | --- | --- |
 | `axstack quota` | `axstack-quota` | Pool status, role/council picks, idle rebalance plans, saved New-chat default, manual lab holds. |
-| `axstack dispatch` | `axstack-dispatch` | Capabilities-checked dispatch targets for the 7 roles or `--council [--judge]`. |
+| `axstack dispatch` | `axstack-dispatch` | Capabilities-checked dispatch targets for the 7 roles, judged `--council --phase` panels and stateless `--evidence` checks. |
 | `axstack pr` | `axstack-pr` | Read-only PR gate facts (`axstack pr facts`): driver-supplied effects, sensitive paths, repository stops, commit hygiene, Merge Queue safety, reviews, scope lock. |
 | `axstack load` | `axnet-load` | Parallel fleet host CPU/load, disk IOPS (spike-dampened), IO PSI, and RAM sampler. |
 | `axstack workflow` | — | Native T3 workflow `conformance` (alias `refresh-conformance`), `opt-in`, `remove`, `observe`, and `health`. |
