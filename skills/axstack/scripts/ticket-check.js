@@ -171,8 +171,52 @@ function checkKinds(tickets, issues) {
   }
 }
 
+function designMatrix({ tickets, requirements }, issues) {
+  const concepts = tickets.filter(ticket => ticket.kind === 'concept').map(ticket => ticket.id);
+  if (!concepts.length) return { classification: 'n/a', rows: new Map(), order: [] };
+  const rows = new Map(requirements.map(ref => [ref, new Set()]));
+  const syncs = tickets.filter(ticket => ticket.kind === 'sync');
+  for (const ticket of tickets) {
+    const ids = ticket.kind === 'concept' ? [ticket.id] : ticket.then.map(ref => actionRef(ref).id);
+    for (const ref of ticket.requirementIds) {
+      for (const id of ids) rows.get(ref).add(id);
+    }
+  }
+
+  const remaining = new Map();
+  for (const [ref, cells] of rows) {
+    if (!cells.size) issues.push(`hold: requirement ${quote(ref)} maps to no concept`);
+    else remaining.set(ref, new Set(cells));
+  }
+  const uncoupled = [...remaining.values()].every(cells => cells.size === 1);
+  const order = uncoupled ? concepts : [];
+  while (!uncoupled && remaining.size) {
+    const singleton = [...remaining.values()].find(cells => cells.size === 1);
+    if (!singleton) {
+      const shared = concepts.filter(id => [...remaining.values()].some(cells => cells.has(id)));
+      issues.push(`design matrix is coupled: requirements ${[...remaining.keys()].join(', ')} share concepts ${shared.join(', ')}`);
+      return;
+    }
+    const [id] = singleton;
+    order.push(id);
+    for (const [ref, cells] of remaining) {
+      cells.delete(id);
+      if (!cells.size) remaining.delete(ref);
+    }
+  }
+
+  const merged = new Set(order);
+  while (syncs.length) {
+    const next = syncs.findIndex(ticket => ticket.dependencies.every(id => merged.has(id)));
+    const [ticket] = syncs.splice(next, 1);
+    order.push(ticket.id);
+    merged.add(ticket.id);
+  }
+  return { classification: uncoupled ? 'uncoupled' : 'decoupled', rows, order };
+}
+
 function validate(draft) {
-  if (!isObject(draft)) return ['draft must be a JSON object'];
+  if (!isObject(draft)) return { issues: ['draft must be a JSON object'] };
   const issues = [];
   const { acceptedRevision } = draft;
   if (!isToken(acceptedRevision)) issues.push('acceptedRevision must be a nonempty token');
@@ -214,9 +258,6 @@ function validate(draft) {
     else graph.set(id, dependencies);
   }
 
-  for (const ref of requirements) {
-    if (!covered.has(ref)) issues.push(`orphaned requirement ${quote(ref)} at acceptedRevision`);
-  }
   for (const [id, dependencies] of graph) {
     for (const dependency of dependencies) {
       if (!graph.has(dependency)) issues.push(`ticket ${quote(id)} has dangling dependency ${quote(dependency)}`);
@@ -224,7 +265,11 @@ function validate(draft) {
   }
   checkCycles(graph, issues);
   if (Array.isArray(draft.tickets)) checkKinds(draft.tickets, issues);
-  return issues;
+  const matrix = issues.length ? undefined : designMatrix(draft, issues);
+  for (const ref of requirements) {
+    if (!covered.has(ref)) issues.push(`orphaned requirement ${quote(ref)} at acceptedRevision`);
+  }
+  return { issues, matrix };
 }
 
 async function main(args) {
@@ -243,7 +288,7 @@ async function main(args) {
     console.error('Could not read the draft as JSON.');
     return 2;
   }
-  const issues = validate(draft);
+  const { issues, matrix } = validate(draft);
   if (issues.length) {
     console.error(issues.join('\n'));
     return 1;
@@ -252,7 +297,9 @@ async function main(args) {
   const requirements = draft.requirements.length;
   const ticketLabel = tickets === 1 ? 'ticket' : 'tickets';
   const requirementLabel = requirements === 1 ? 'requirement' : 'requirements';
-  console.log(`Checked ${tickets} ${ticketLabel}, ${requirements} accepted ${requirementLabel}.`);
+  const summary = matrix.order.length
+    ? ` Matrix ${matrix.classification}. Merge order: ${matrix.order.join(', ')}.` : '';
+  console.log(`Checked ${tickets} ${ticketLabel}, ${requirements} accepted ${requirementLabel}.${summary}`);
   return 0;
 }
 
