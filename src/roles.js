@@ -30,6 +30,8 @@ const CLASS_PROVIDERS = Object.freeze({
   fable: 'claude', opus: 'claude', haiku: 'claude',
   astra: 'codex', sol: 'codex',
 });
+// The provider that serves each model family, so that a proxy never serves another lab's model.
+const FAMILY_PROVIDERS = Object.freeze({ claude: 'claude', codex: 'codex', google: 'antigravity' });
 const COUNCIL_LAB_FAMILY = Object.freeze({
   claude: 'claude',
   google: 'google',
@@ -39,6 +41,7 @@ const ASTRA_MEDIUM_ROLES = new Set(['axstack-scout', 'axstack-verifier']);
 const CODING_NEON_HIGH_ROLES = new Set([
   'axstack-owner', 'axstack-driver', 'axstack-author', 'axstack-reviewer',
 ]);
+const HIGH_ROLES = new Set(['axstack-owner', 'axstack-driver', 'axstack-reviewer']);
 
 /** Allowed efforts for a model under v2 policy, or null when the model is banned. */
 export function allowedEfforts(model, modelClass = null) {
@@ -218,6 +221,10 @@ export function assertBundleRoles(roles) {
     }
     assertEffortCeiling(role.id, role.model, role.modelClass, role.thinkingOptionId);
     if (role.provider === 'antigravity') assertAntigravityRole(role, hasClass);
+    const family = modelFamily(role.model);
+    if (family && FAMILY_PROVIDERS[family] !== role.provider) {
+      throw new Error(`invalid bundle roles: ${role.id} model family does not match provider`);
+    }
     if (Object.hasOwn(role, 'council')) {
       if (role.id !== COUNCIL_ROLE_ID) {
         throw new Error(`invalid bundle roles: ${role.id} cannot declare council configuration`);
@@ -270,6 +277,15 @@ export function assessRoleReadiness(roles, preset) {
     // Sol writes routine changes only, so that it never reviews, drives or sweeps.
     if (role.id !== 'axstack-author' && roleClass(role) === 'sol') {
       gaps.push(`${role.id} may bind Sol only as axstack-author`);
+    }
+    // Owner, driver and formal review run at high, so that a medium or Haiku seat never decides alone.
+    if (HIGH_ROLES.has(role.id) && role.thinkingOptionId !== 'high') {
+      gaps.push(`${role.id} requires high effort`);
+    }
+    // Only an explicit complex author runs Astra medium, so that routine Sol writing stays at high.
+    if (role.id === 'axstack-author' && role.thinkingOptionId !== 'high'
+      && !(roleClass(role) === 'astra' && role.thinkingOptionId === 'medium')) {
+      gaps.push('axstack-author requires high effort except Astra medium');
     }
     // Video verification switches to Astra high at dispatch, so that the installed binding stays medium.
     if (ASTRA_MEDIUM_ROLES.has(role.id)
