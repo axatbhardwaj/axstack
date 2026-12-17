@@ -1,6 +1,6 @@
-# Context source and host routing: ticket map · r3
+# Context source and host routing: ticket map · r4
 
-Spec: [context-sot-host-routing.md](../specs/context-sot-host-routing.md) r3 (r1 approved 2026-12-18; r2 adds T6; r3 applies review round 1). Checker input: [context-sot-host-routing-tasks.json](context-sot-host-routing-tasks.json).
+Spec: [context-sot-host-routing.md](../specs/context-sot-host-routing.md) r3 (r1 approved 2026-12-18; r2 adds T6; r3 and r4 apply review rounds 1 and 2). Checker input: [context-sot-host-routing-tasks.json](context-sot-host-routing-tasks.json).
 
 ```mermaid
 ---
@@ -38,7 +38,7 @@ flowchart TB
 | Ticket | Outcome | Reqs | Depends | Files | Owner |
 |---|---|---|---|---|---|
 | **T1** | Cards parsed; **This host** and the fleet index render; a missing card is a doctor gap | R3 R4 R8 | — | new `src/context-hosts.js`, `src/context-modules.js`, one profile line in `src/context.js`, `tests/installer/context-hosts.test.js` | author in worktree |
-| **T2** | `context sync` preview, apply, pending-record recovery and rollback, plus doctor drift | R1 R2 R8 R12 | T1, T6 | new `src/context-source.js`, `src/context.js` CLI, writer lock sharing in `src/context-apply.js`, `docs/installation.md`, `tests/installer/context-source.test.js` | author in worktree |
+| **T2** | `context sync`, `context recover`, rollback and the doctor state table | R1 R2 R8 R12 | T1, T6 | new `src/context-source.js`, `src/context.js` CLI, lock owner record and recovery in `src/context-apply.js` and `src/context-state.js`, `docs/installation.md`, `tests/installer/context-source.test.js` | author in worktree |
 | **T3** | Pure probe parser and fail-closed `classify` | R5 R6 | — | new `src/host-capabilities.js`, `tests/installer/host-capabilities.test.js` | author in worktree |
 | **T4** | `axstack fleet view` joins cards, probes and routes | R6 | T1, T3 | the fan-out driver's `axstack fleet` files | **fan-out driver (HOLD)** |
 | **T5** | Seed commit `4e17d025` (done), then cards and policy text; after a separately authorized release, adopt the seed and apply the policy commit on five hosts with hash guards and backups | R1 R7 | T1, T2 | private repo, then five hosts | this driver (consent given for repo and host apply; release excluded) |
@@ -51,17 +51,21 @@ flowchart TB
 | T1 | It renders on the dev host only because the hostname happens to match | Fixtures inject the hostname, including a mismatch and a missing card |
 | T1 | The index omits a card | The index line count equals the card count, offline |
 | T2 | All hosts equally behind read `current` | Fixture with a bare remote one commit ahead; doctor must say `behind` |
-| T2 | A crash mid-apply reads as a local edit or resumes blindly | Fault injection after a partial source write leaves a pending record. Doctor says `interrupted`; resume completes only when each file matches `from` or `to` |
+| T2 | A crash mid-apply reads as a local edit or resumes blindly | Fault injection after a partial source write, after each harness replacement and before manifest publication. Doctor says `interrupted`, and `recover --apply` completes only when sources match `from` or `to` and outputs match their before or after snapshots, with the owner process dead |
+| T2 | A bad tree is partly applied | Invalid name, symlink, incomplete tree and an unmanaged extra local file each hold with no write |
 | T2 | Rollback silently reinstates the bad outputs | An end-to-end good → bad → `--revision good` run ends with good sources and good outputs on all four harnesses |
 | T2 | First adoption never converges | Adopting the byte-identical seed succeeds and fixes 0644 modes; a later apply reaches the policy commit |
 | T3 | `pgrep -f` matches the probe's own shell | Parser fixture with a probing shell line must read Ardia `false` |
 | T3 | axat-vps is eligible once Ardia is observed | Fixture with Ardia true on axat-vps must return `excluded` |
+| T3 | A class passes without its evidence | `gpu` without `/dev/nvidiactl` is excluded; `unattended` on battery is excluded; `teams-read` with display false is excluded and otherwise `unknown`; an unknown task throws; an absent card or another host's observation is `unknown` |
 | T5 | Policy text ships without Axat's wording approval | Wording follows approved D3 and D4 verbatim, and the diff is shown in the T5 report |
+| T5 | `core.md` still says browser tests run on io only | All four rendered harness files are checked for the new browser rule, io for other tests, the VOA sweep on io and the axat-vps exclusion |
 | T6 | The scan passes because it read files before staging, not the staged bytes | Fixture writes a token after selection; the commit must hold |
 | T6 | Push goes to a public repo | Visibility fixture `public` and `unknown` both hold before any git command |
 | T6 | Settings copies slip in through `.md` extensions | Each exclusion is tested on its own inside an otherwise eligible `runs/x/` directory |
-| T6 | A quoted JSON credential passes the scan | Fixtures for `"api_key": "..."`, YAML `token: ...` and an env file hold |
-| T6 | The push goes somewhere other than the verified repo | Wrong `full_name`, a visibility flip before push and an `insteadOf` rewrite in a fixture global config all hold |
+| T6 | A quoted JSON credential passes the scan | Fixtures for `"api_key": "..."`, `access_token`, `refresh_token`, YAML `token: ...`, a short `password: x`, and `PASSWORD=...` inside an eligible `notes.txt` all hold |
+| T6 | A settings copy passes under a backup suffix | `settings.json.orig`, `CLAUDE.md.bak` and a renamed settings export (`export.json` with `permissions` and `hooks`) are each excluded |
+| T6 | The push goes somewhere other than the approved repo | Another private repo with self-consistent metadata, a fork and a visibility flip before push all hold. With an `insteadOf` rewrite in a fixture global config, the commit lands in the verified bare repo and nowhere else |
 | T6 | First push fails or races | An empty bare remote creates `host/<name>`; a concurrent creation makes the push hold |
 
 **Integration check.** Run `sync` and `install` in a temporary home against a local fixture repo holding five cards. Expect render under 24,000 B, the correct This-host section per injected hostname, and doctor `current`.
