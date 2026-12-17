@@ -21,19 +21,17 @@ function writerPaths(repo, { start, tip }) {
       || git(repo, 'cat-file', '-t', sha).trim() !== 'commit') return null;
   }
   git(repo, 'merge-base', '--is-ancestor', start, tip);
-  const commits = git(repo, 'rev-list', '--no-merges', `${start}..${tip}`).trim();
+  const commits = git(repo, 'rev-list', `${start}..${tip}`).trim();
   const paths = new Map();
   if (!commits) return paths;
   for (const commit of commits.split('\n')) {
-    const fields = git(repo, 'diff-tree', '--root', '--no-commit-id', '-r', '-M',
+    // -c lists merge paths that differ from every parent; renames list both ends as D and A.
+    const fields = git(repo, 'diff-tree', '-c', '--no-renames', '--root', '--no-commit-id', '-r',
       '--name-status', '-z', commit).split('\0');
-    for (let i = 0; i < fields.length - 1;) {
-      const count = fields[i++].startsWith('R') ? 2 : 1;
-      for (let n = 0; n < count; n++) {
-        const path = fields[i++];
-        if (!paths.has(path)) paths.set(path, new Set());
-        paths.get(path).add(commit);
-      }
+    for (let i = 1; i < fields.length; i += 2) {
+      const path = fields[i];
+      if (!paths.has(path)) paths.set(path, new Set());
+      paths.get(path).add(commit);
     }
   }
   return paths;
