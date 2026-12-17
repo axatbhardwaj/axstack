@@ -73,7 +73,7 @@ describe('multicall bin/axstack.js subcommands', () => {
     expect(bad.exitCode).toBe(2);
     expect(JSON.parse(bad.stdout).terms['commit-hygiene'].status).toBe('fail');
 
-    // --allow-large waives the >3000 non-lockfile line limit via canonical pr-gate.
+    // --allow-large waives the >1500 non-lockfile line limit via canonical pr-gate.
     expect(git('checkout', '-q', base).exitCode).toBe(0);
     writeFileSync(join(repo, 'big.txt'), 'line\n'.repeat(3005));
     expect(git('add', 'big.txt').exitCode).toBe(0);
