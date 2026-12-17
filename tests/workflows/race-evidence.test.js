@@ -34,7 +34,8 @@ const evidence = () => ({
     run('challenge-openai', { subject: 'author-openai', head: H1, verdict: 'fail' }),
   ],
   verification: run('verifier', { subject: 'author-openai', head: H1, artifactDigest: 'c'.repeat(64),
-    environment: 'linux-x64', commands: ['bun run test'], observed: 'one write', secret: 'private-extra' }),
+    environment: 'linux-x64', commands: ['bun run test'], observed: 'one write', links: ['t3://run/private-link'],
+    limits: ['no device coverage'], secret: 'private-extra' }),
 });
 const gapsOf = (mutate, plan = PLAN) => {
   const e = evidence();
@@ -54,7 +55,8 @@ test('complete evidence reports facts and no gaps but never a verdict or selecti
       { slot: 'challenge-openai', subject: 'author-openai', verdict: 'fail' }],
     verification: { subject: 'author-openai', head: H1, artifactDigest: 'c'.repeat(64) }, review: 'not recorded' });
   const text = JSON.stringify(r);
-  for (const word of ['selected', 'approved', 'winner', 'complete', 'ready', '/w/one', 'private-extra', 'linux-x64']) {
+  for (const word of ['selected', 'approved', 'winner', 'complete', 'ready', '/w/one', 'private-extra', 'linux-x64',
+    'private-link', 'device coverage']) {
     expect(text).not.toContain(word);
   }
 });
@@ -109,6 +111,34 @@ test('shared or non-worktree workspaces and identical or malformed heads are gap
   has((e) => { e.candidates[1].head = 'h2'; }, 'author-google: head malformed');
 });
 
+test('workspaces are distinct canonical absolute paths that never nest', () => {
+  for (const ws of ['/w/./two', '/w/two/', 'w/two', '/w//two', '/w/../two', '/', '/w/two/.', 'C:\\w\\two']) {
+    has((e) => { e.candidates[1].workspace = ws; }, 'author-google: workspace not canonical');
+  }
+  // A lexical alias of the other workspace is never counted as a distinct worktree.
+  const alias = gapsOf((e) => { e.candidates[0].workspace = '/fixture/a'; e.candidates[1].workspace = '/fixture/./a'; });
+  expect(alias).toContain('author-google: workspace not canonical');
+  expect(gapsOf((e) => { e.candidates[0].workspace = '/fixture/a'; e.candidates[1].workspace = '/fixture/a'; }))
+    .toContain('candidates: identical workspace');
+  has((e) => { e.candidates[1].workspace = '/w/one/two'; }, 'candidates: nested workspace');
+  has((e) => { e.candidates[0].workspace = '/w/two/one'; }, 'candidates: nested workspace');
+  expect(gapsOf((e) => { e.candidates[1].workspace = '/w/one-two'; })).toEqual([]);
+});
+
+test('a candidate head equal to the base is a gap', () => {
+  has((e) => { e.candidates[0].head = BASE; }, 'author-openai: head equals base');
+});
+
+test('verification needs private evidence links and explicit limits', () => {
+  expect(gapsOf((e) => { e.verification.limits = []; })).toEqual([]);
+  for (const links of [undefined, [], [' '], ['ok', 7], 't3://run']) {
+    has((e) => { e.verification.links = links; }, 'verifier: links missing');
+  }
+  for (const limits of [undefined, null, [' '], [7], 'none']) {
+    has((e) => { e.verification.limits = limits; }, 'verifier: limits malformed');
+  }
+});
+
 test('challenges need exactly the two planned slots with verdicts', () => {
   has((e) => { e.challenges.pop(); }, 'challenge-openai: missing');
   has((e) => { e.challenges.push({ ...e.challenges[0], runId: 'run-x' }); }, 'challenge-google: duplicate');
@@ -126,6 +156,10 @@ test('blank, padded, reused or malformed run IDs are gaps', () => {
   has((e) => { e.verification.runId = ' run-author-openai'; }, 'verifier: run ID malformed');
   has((e) => { e.verification.runId = ['run-x']; }, 'verifier: run ID malformed');
   has(review({ runId: 'run-verifier' }), 'formal-review: run ID reused');
+  // Invisible or non-ASCII characters cannot make a reused run look fresh.
+  for (const id of ['run-author-openai\u200b', '\u200brun-author-openai', 'run-author-openai\u00a0', 'run-\u0430uthor']) {
+    has((e) => { e.challenges[0].runId = id; }, 'challenge-google: run ID malformed');
+  }
 });
 
 test('wrong lab, model or actual effort against the plan is a gap', () => {
