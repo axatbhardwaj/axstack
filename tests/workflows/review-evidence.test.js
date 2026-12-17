@@ -130,7 +130,7 @@ test('pr facts reads the parallel writer roster from evidence', () => {
 });
 
 const scoped = (changes = {}) => ({
-  digest, run: 'run-1', status: 'completed', provider: 'claudeAgent', model: 'claude-haiku-5-5',
+  digest, run: 'run-1', status: 'completed', provider: 'claudeAgent', model: 'claude-haiku-5-5', effort: 'medium',
   verdict: 'one', splitPoints: [], reason: 'one deliverable', ...changes,
 });
 
