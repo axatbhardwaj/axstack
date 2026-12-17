@@ -162,3 +162,71 @@ test('reject command syntax even when a file with that name exists', () => {
     apply();
   }
 });
+
+for (const kind of ['shims', 'writable', 'parent']) {
+  test(`reject an intermediate ${kind} hop even when the final binary is safe`, () => {
+    const dir = `${home}/${kind}`;
+    mkdirSync(dir, { recursive: true });
+    if (kind !== 'shims') chmodSync(dir, 0o777);
+    if (kind !== 'parent') symlinkSync('../lib/vendor', `${dir}/middle`);
+    rmSync(binary);
+    symlinkSync(kind === 'parent' ? '../parent/../lib/vendor' : `../${kind}/middle`, binary);
+    expect(apply()).toBe('held');
+    expect(JSON.parse(read())).toEqual(original);
+  });
+}
+
+test('recheck intermediate links even when swapping them retains the same target', async () => {
+  const { setupProviders } = await import('../../src/provider-setup.js');
+  const middle = `${home}/bin/middle`;
+  symlinkSync('../lib', middle);
+  rmSync(binary);
+  symlinkSync('middle/vendor', binary);
+  expect(setupProviders(home, false).action).toBe('preview');
+  const result = setupProviders(home, true, () => {
+    renameSync(middle, middle + '.old');
+    symlinkSync('../lib', middle);
+  });
+  expect(result.action).toBe('held');
+  expect(JSON.parse(read())).toEqual(original);
+  expect(apply(0)).toBe('applied');
+});
+
+test('hold on a redirected T3 home without changing the default settings', () => {
+  const cli = [process.execPath, `${import.meta.dir}/../../bin/axstack.js`];
+  const result = Bun.spawnSync([...cli, 'providers', 'install', '--apply', '--json'], {
+    env: { HOME: home, T3CODE_HOME: `${home}/other`, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' },
+  });
+  expect(result.exitCode).toBe(2);
+  expect(JSON.parse(read())).toEqual(original);
+});
+
+test('provider help works for either verb only when used alone', () => {
+  for (const verb of ['install', 'doctor']) {
+    expect(run(0, verb, '--help')).toContain('--apply');
+    run(1, verb, '--help', '--apply');
+  }
+});
+
+test('compiled provider setup distinguishes safe, cyclic and shim chains', () => {
+  const out = `${home}/cli`;
+  const built = Bun.spawnSync([process.execPath, 'build', '--compile',
+    `${import.meta.dir}/../../bin/axstack-aot.js`, '--outfile', out]);
+  expect(built.exitCode).toBe(0);
+  const check = () => Bun.spawnSync([out, 'providers', 'install', '--apply', '--json'],
+    { env: { HOME: home }, timeout: 5000 }).exitCode;
+  const middle = `${home}/bin/middle`;
+  symlinkSync(target, `${home}/shims/vendor`);
+  symlinkSync('../shims/vendor', middle);
+  rmSync(binary);
+  symlinkSync(middle, binary);
+  expect(check()).toBe(2);
+  rmSync(middle);
+  symlinkSync('vendor', middle);
+  expect(check()).toBe(2);
+  expect(JSON.parse(read())).toEqual(original);
+  rmSync(middle);
+  symlinkSync(target, middle);
+  expect(check()).toBe(0);
+  expect(JSON.parse(read()).providerInstances['hidden-id'].config.binaryPath).toBe(binary);
+}, 30000);
