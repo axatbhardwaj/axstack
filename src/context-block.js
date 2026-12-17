@@ -40,6 +40,7 @@ export function splitContext(text, separator) {
     return null;
   }
   requireSafe(['', '\n', '\n\n'].includes(separator));
+  locateInstructionBlock(text);
   const start = text.indexOf(begin);
   const finish = text.indexOf(end);
   requireSafe(finish > start && (!start || text[start - 1] === '\n'));
