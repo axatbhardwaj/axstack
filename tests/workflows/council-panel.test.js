@@ -124,3 +124,14 @@ test('new model IDs resolve to their lab and unknown Google IDs still fail close
     .toEqual(['openai', 'openai', 'claude', 'google']);
   expect(() => labOf('gemini-4-helium')).toThrow(/invalid lab/);
 });
+
+test('both panel routes reject single-role filters in shared request validation', () => {
+  for (const role of ['axstack-council', 'axstack-scout']) {
+    for (const filter of [{ lab: 'claude' }, { authorLabs: ['openai'] }, { exclude: ['google'] },
+      { current: 'claude-opus-5-5' }, { mode: 'video' }]) {
+      const request = { role, tokens: 100, ...filter };
+      expect(() => checkRequest(request)).toThrow(/does not apply to a Council panel/);
+      expect(() => pick(request)).toThrow(/does not apply to a Council panel/);
+    }
+  }
+});
