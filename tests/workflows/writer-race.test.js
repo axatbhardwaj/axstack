@@ -1,17 +1,12 @@
-import { expect, mock, test } from 'bun:test';
-import * as quotaPick from '../../skills/axstack/scripts/quota-pick.js';
+import { expect, test } from 'bun:test';
+import { MODEL_IDS } from '../../skills/axstack/scripts/quota-pick.js';
+import * as race from '../../skills/axstack/scripts/writer-race.js';
 
-// Record policy scopes while keeping the real checks, so that a spy never weakens other files.
-const scopes = [];
-const realAssert = quotaPick.assertAllowed;
-mock.module('../../skills/axstack/scripts/quota-pick.js', () => ({ ...quotaPick,
-  assertAllowed: (target, role) => { scopes.push([target?.model, role]); return realAssert(target, role); } }));
-const { DEFAULT_PINS, planGaps, planRace, raceSlots } = await import('../../skills/axstack/scripts/writer-race.js');
-
+const { planGaps, planRace, raceSlots } = race;
 const LAB = { astra: 'openai', sol: 'openai', neon: 'google', hydrogen: 'google', opus: 'claude' };
 const DRIVER = { openai: 'codex', google: 'antigravity', claude: 'claudeAgent' };
 const OPTION = { openai: 'reasoningEffort', google: 'thought_level', claude: 'effort' };
-const MODEL = DEFAULT_PINS;
+const MODEL = MODEL_IDS;
 
 // A quota-pick style resolution with private extras that a plan must never copy.
 const pickFor = ({ key, effort }, over = {}) => {
@@ -38,18 +33,24 @@ test('standard race binds Astra and Neon medium authors in worktrees', () => {
 });
 
 test('budget race binds Sol high and the pinned Hydrogen medium authors', () => {
-  expect(DEFAULT_PINS.hydrogen).toBe('gemini-4-hydrogen');
   const s = bySlot(plan('budget'));
   expect(s['author-openai']).toMatchObject({ key: 'sol', effort: 'high', model: 'gpt-6.2-sol', isolation: 'worktree' });
   expect(s['author-google']).toMatchObject({ key: 'hydrogen', effort: 'medium', model: 'gemini-4-hydrogen' });
 });
 
-test('Hydrogen is checked under the race-author scope and Sol only as an author', () => {
-  scopes.length = 0;
-  plan('budget');
-  expect(scopes).toContainEqual(['gemini-4-hydrogen', 'race-author']);
-  expect(scopes.filter(([model]) => model === 'gpt-6.2-sol')).toEqual([['gpt-6.2-sol', 'axstack-author']]);
-  expect(scopes.filter(([, role]) => role === 'race-author')).toEqual([['gemini-4-hydrogen', 'race-author']]);
+test('slots bind the shared quota-pick model IDs without a shadow table', () => {
+  expect(race.DEFAULT_PINS).toBeUndefined();
+  for (const mode of ['standard', 'budget']) {
+    for (const s of raceSlots(mode)) expect(s.model, s.slot).toBe(MODEL_IDS[s.key]);
+  }
+});
+
+test('Google race authors pass policy only under the race-author scope', () => {
+  for (const mode of ['standard', 'budget']) expect(plan(mode).action).toBe('plan');
+  const scoped = Object.fromEntries(raceSlots('budget').map((s) => [s.slot, s.scope]));
+  expect(scoped).toEqual({ 'author-openai': 'axstack-author', 'author-google': 'race-author',
+    'challenge-google': 'axstack-reviewer', 'challenge-openai': 'axstack-reviewer', verifier: 'axstack-verifier',
+    'formal-review': 'axstack-reviewer' });
 });
 
 for (const mode of ['standard', 'budget']) test(`${mode} keeps fixed cross-challenges, verifier and review`, () => {
@@ -70,13 +71,13 @@ for (const mode of ['standard', 'budget']) test(`${mode} keeps fixed cross-chall
 test('the resolver receives model key, effort, purpose and role for every slot', () => {
   calls.length = 0;
   plan('standard');
-  expect(calls.map((c) => [c.slot, c.key, c.effort, c.purpose, c.role])).toEqual([
-    ['author-openai', 'astra', 'medium', 'race-author', 'axstack-author'],
-    ['author-google', 'neon', 'medium', 'race-author', 'axstack-author'],
-    ['challenge-google', 'astra', 'high', 'cross-challenge', 'axstack-reviewer'],
-    ['challenge-openai', 'neon', 'high', 'cross-challenge', 'axstack-reviewer'],
-    ['verifier', 'astra', 'medium', 'verification', 'axstack-verifier'],
-    ['formal-review', 'opus', 'high', 'formal-review', 'axstack-reviewer'],
+  expect(calls.map((c) => [c.slot, c.key, c.effort, c.purpose, c.role, c.scope])).toEqual([
+    ['author-openai', 'astra', 'medium', 'race-author', 'axstack-author', 'axstack-author'],
+    ['author-google', 'neon', 'medium', 'race-author', 'axstack-author', 'race-author'],
+    ['challenge-google', 'astra', 'high', 'cross-challenge', 'axstack-reviewer', 'axstack-reviewer'],
+    ['challenge-openai', 'neon', 'high', 'cross-challenge', 'axstack-reviewer', 'axstack-reviewer'],
+    ['verifier', 'astra', 'medium', 'verification', 'axstack-verifier', 'axstack-verifier'],
+    ['formal-review', 'opus', 'high', 'formal-review', 'axstack-reviewer', 'axstack-reviewer'],
   ]);
 });
 
@@ -107,8 +108,8 @@ const held = (p, text) => {
 const leaks = (p, word) => expect(JSON.stringify(p)).not.toContain(word);
 
 test('a held or absent binding holds the whole race and names the slot', () => {
-  held(plan('standard', (r) => (r.slot === 'verifier' ? { action: 'held', reason: 'catalog lacks gpt-6.3-astra' } : {})),
-    'verifier: held: catalog lacks gpt-6.3-astra');
+  held(plan('standard', (r) => (r.slot === 'verifier' ? { action: 'held', reason: 'catalog' } : {})),
+    'verifier: held: catalog');
   held(planRace({ mode: 'standard', resolve: (r) => (r.slot === 'formal-review' ? null : pickFor(r)) }),
     'formal-review: held: no binding');
   held(planRace({ mode: 'standard', resolve: () => { throw Error('probe failed'); } }), 'author-openai: resolver failed');
@@ -124,6 +125,26 @@ test('gaps never echo resolver errors, reasons or values', () => {
   for (const patch of [{ lab: secret }, { model: secret }, { pool: { state: secret } }]) {
     leaks(plan('standard', (r) => (r.slot === 'verifier' ? patch : {})), 'example.test');
   }
+});
+
+test('held reasons pass only as fixed codes, never as resolver text', () => {
+  for (const reason of ['catalog lacks gpt-6.3-astra', 'acct.user-01', 'seat 1', 'ws-1', 'codex_main', 'constructor']) {
+    const p = plan('standard', (r) => (r.slot === 'verifier' ? { action: 'held', reason } : {}));
+    expect(p.gaps).toEqual(['verifier: held: no binding']);
+  }
+  for (const code of ['catalog', 'capability', 'instance', 'policy', 'unavailable']) {
+    expect(plan('standard', (r) => (r.slot === 'verifier' ? { action: 'held', reason: code } : {})).gaps)
+      .toEqual([`verifier: held: ${code}`]);
+  }
+});
+
+test('absent, invalid or mismatched pools hold', () => {
+  const at = (pool) => plan('standard', (r) => (r.slot === 'author-google' ? { pool } : {}));
+  for (const pool of [undefined, null, 'ok', []]) held(at(pool), 'author-google: pool missing');
+  for (const state of ['weird', undefined, 'constructor']) held(at({ lab: 'google', state }), 'author-google: pool invalid');
+  held(at({ lab: 'openai', state: 'ok' }), 'author-google: pool lab is not google');
+  held(at({ state: 'ok' }), 'author-google: pool lab is not google');
+  for (const state of ['ok', 'behind', 'unknown']) expect(at({ lab: 'google', state }).action).toBe('plan');
 });
 
 test('wrong model, lab or effort fails closed without a swap', () => {
