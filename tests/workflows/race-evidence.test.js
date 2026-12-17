@@ -1,13 +1,14 @@
 import { expect, test } from 'bun:test';
 import { checkRaceEvidence } from '../../skills/axstack/scripts/race-evidence.js';
-import { DEFAULT_PINS, planRace } from '../../skills/axstack/scripts/writer-race.js';
+import { MODEL_IDS } from '../../skills/axstack/scripts/quota-pick.js';
+import { planRace } from '../../skills/axstack/scripts/writer-race.js';
 
 const LAB = { astra: 'openai', sol: 'openai', neon: 'google', hydrogen: 'google', opus: 'claude' };
 const DRIVER = { openai: 'codex', google: 'antigravity', claude: 'claudeAgent' };
 const OPTION = { openai: 'reasoningEffort', google: 'thought_level', claude: 'effort' };
 const resolve = ({ key, effort }) => {
   const lab = LAB[key];
-  const model = DEFAULT_PINS[key];
+  const model = MODEL_IDS[key];
   const options = { [OPTION[lab]]: effort };
   return { action: 'pick', lab, model, pool: { lab, state: 'ok' },
     target: { providerInstanceId: DRIVER[lab], model, options },
