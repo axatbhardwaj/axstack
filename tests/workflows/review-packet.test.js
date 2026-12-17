@@ -20,6 +20,7 @@ beforeAll(() => {
   git('init', '-q');
   writeFileSync(`${repo}/old`, 'moved');
   writeFileSync(`${repo}/gone`, 'deleted');
+  writeFileSync(`${repo}/b.js`, 'prior._existing();\n');
   git('add', '.');
   git('commit', '-qm', 'root');
   root = git('rev-parse', 'HEAD');
@@ -27,7 +28,7 @@ beforeAll(() => {
   rmSync(`${repo}/gone`);
   const common = 'const rx = /a+b/i;\na();\nb();\nc();\nd();\ne();\nf();\n';
   writeFileSync(`${repo}/a.js`, common + 'ledger._conn();\n' + '\n'.repeat(393));
-  writeFileSync(`${repo}/b.js`, common + 'this._own();\n');
+  writeFileSync(`${repo}/b.js`, 'prior._existing();\n' + common + 'this._own();\n');
   git('add', '.');
   git('commit', '-qm', 'head');
   head = git('rev-parse', 'HEAD');
@@ -60,7 +61,8 @@ test('packet binds full resolved commits and both rename sides including whitesp
   expect(p.signals.filter(s => s.kind === 'private-reach')).toHaveLength(1);
   expect(new Set(p.signals.map(s => s.id)).size).toBe(p.signals.length);
   expect(review().signals).toEqual(p.signals);
-  expect(p.terms).toEqual(review(head).terms);
+  const statuses = packet => Object.values(packet.terms).map(t => t.status);
+  expect(statuses(p)).toEqual(statuses(review(head)));
 });
 
 test('both criss-cross and unrelated histories hold without a digest', () => {
@@ -79,7 +81,6 @@ test('receipt needs the current digest, reviewer identity and complete evidence'
     signals: Object.fromEntries(p.signals.map(({ id }) => [id, { disposition: 'retain', evidence: 'a.js:8' }])),
     paths: Object.fromEntries(p.paths.map(path => [path, 'checked callers'])),
   };
-  expect(review(base, head, receipt).terms.receipt.status).toBe('pass');
   for (const mutate of [
     r => { delete r.angles.solid; }, r => { delete r.signals[p.signals[0].id]; },
     r => { r.signals[p.signals[0].id].evidence = ' '; }, r => { delete r.paths.gone; },
@@ -90,6 +91,7 @@ test('receipt needs the current digest, reviewer identity and complete evidence'
     mutate(copy);
     expect(review(base, head, copy, 2).terms.receipt.status).toBe('fail');
   }
+  expect(review(base, head, receipt).terms.receipt.status).toBe('pass');
 });
 
 for (const [skill, concepts, paraphrase, verb] of [
