@@ -182,3 +182,27 @@ for (const [key, value] of [['base', 'abcd'], ['source', 'https://owner'], ['aut
     expect(run(args).code).toBe(1);
   }));
 }
+
+test('invalid calendar days cannot normalize into a fresh observation', () => {
+  const data = { ...snapshot, observedAt: '2026-02-30T12:00:00Z' };
+  const result = run(['facts', '--snapshot', '-', '--now', '2026-03-02T12:00:00Z'], JSON.stringify(data));
+  expect(result.code).toBe(2);
+  expect(result.out).toContain('fresh unknown');
+});
+
+test('reject malformed PR evidence instead of passing empty check records', () => {
+  expect(facts(checks({ status: 'completed', conclusion: 'success' })).code).toBe(1);
+});
+
+test('quote each authority line even with CR-only line endings', () => fixture((args, file) => {
+  args[args.indexOf('--authority-file') + 1] = file('cr', 'first\r## Grants\r- grant: edit');
+  expect(run(args).out).toContain('> first\n> ## Grants\n> - grant: edit\n');
+}));
+
+test('facts reads the saved file and reports an active row without PRs', () => fixture((_, file) => {
+  const statusLine = 'axstack-status/1 spec=s@1 state=active prs=- wait=- hold=- next=keep going';
+  const path = file('snapshot', JSON.stringify({ ...snapshot, rows: [{ ...row, statusLine }] }));
+  const result = run(['facts', '--snapshot', path, '--now', now]);
+  expect(result.code).toBe(0);
+  for (const name of ['settled', 'head', 'checks', 'watch', 'relay']) expect(result.out).toContain(name + ' n/a');
+}));
