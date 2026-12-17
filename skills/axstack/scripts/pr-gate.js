@@ -15,6 +15,9 @@ export const matchGlob = (pattern, path) => new Bun.Glob(pattern).match(path);
 const fact = (status, evidence) => ({ status, evidence });
 const noMetadata = () => fact('n/a', { reason: 'no --pr-file supplied' });
 const list = value => value.split(',').map(item => item.trim()).filter(Boolean);
+// Size limits that trigger the architectural step-back hold.
+const MAX_COMMITS = 40;
+const MAX_CHANGED_LINES = 1500;
 
 function stopPaths(paths, stops, excludeStops) {
   const patterns = [...new Set([...builtinStops, ...stops])];
@@ -268,7 +271,7 @@ const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> -
 --security Review cap 3 instead of 2. Sensitive paths imply this even without a repository hold.
 --after-council  Owner verified three proposals and three judgments against T3 history. One +2 window only
            (absolute 4 or 5 including past rounds). Never approval or merge authority.
---allow-large  Disclose but waive the 40 non-merge commit and 3000 non-lockfile line limits.
+--allow-large  Disclose but waive the ${MAX_COMMITS} non-merge commit and ${MAX_CHANGED_LINES} non-lockfile line limits.
            Single-file and Conventional Commit checks still apply to every non-merge commit.
 --json     Emit compact JSON (default: indented JSON).
 --help     Show this help.
@@ -369,11 +372,11 @@ function commitHygiene(repo, range, changedLines, allowLarge) {
     if (lines > 200) largeCommits.push({ sha, changedLines: lines });
   }
   const commitCount = commits.length;
-  const oversized = commitCount > 40 || changedLines > 3000;
+  const oversized = commitCount > MAX_COMMITS || changedLines > MAX_CHANGED_LINES;
   const failed = invalidMessages.length || multiFileCommits.length || (oversized && !allowLarge);
   return fact(failed ? 'fail' : 'pass', {
     commitCount, changedLines, invalidMessages, multiFileCommits, largeCommits, allowLarge,
-    ...(oversized && { reason: 'architectural-step-back', maxCommits: 40, maxChangedLines: 3000 }),
+    ...(oversized && { reason: 'architectural-step-back', maxCommits: MAX_COMMITS, maxChangedLines: MAX_CHANGED_LINES }),
   });
 }
 
