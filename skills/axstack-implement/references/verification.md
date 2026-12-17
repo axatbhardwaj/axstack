@@ -24,17 +24,18 @@ within explicit authority.
 ## Browser and device
 
 Follow [T3 dispatch](../../axstack/references/t3-runtime.md) with
-`axstack-verifier` (`gpt-6.3-astra` medium) for browser, Playwright,
-Android or iOS. Check the selected catalog and report missing capability. Video mode
-uses Astra high. The verifier never edits source. Give it the served SHA,
+`axstack-verifier` (`gpt-6.3-astra` medium) for browser or
+device. Check the selected catalog and report missing capability. Video uses
+Astra high. The verifier never edits source. Give it the served SHA,
 target, allowed interactions, cleanup boundaries and a private output path.
 
-1. For requested browser work use T3 `preview_status` then `preview_open`
-   as needed, or Playwright MCP under the active browser policy. Prefer a
-   headed test on the test host. Check desktop and narrow mobile layouts,
-   keyboard and focus, accessible names, contrast, reduced motion, loading,
-   empty, error, retry and rollback behavior where relevant. Check external
-   requests and console errors without leaking private payloads.
+1. Use the Ardia CLI on `io` and close each agent-owned tab. Use Playwright
+   only for anonymous checks, because it lacks sign-ins. An unavailable
+   `io` or container is a gap, because the CLI cannot reach it. Check
+   desktop and narrow mobile layouts, keyboard and focus, accessible names,
+   contrast, reduced motion, loading, empty, error, retry and rollback
+   behavior where relevant. Check external requests and console errors
+   without leaking private payloads.
 2. For native devices obtain `hostId` and `deviceId` with `device_list`,
    use `device_open`, then its returned `agent-device` command for every
    app launch, interaction and recording. Open the app before input.
