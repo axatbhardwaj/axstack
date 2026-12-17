@@ -54,7 +54,8 @@ function changes(repo, mergeBase, head) {
     const path = status.startsWith('R') ? fields[i++] : oldPath;
     paths.add(oldPath);
     paths.add(path);
-    if (after.startsWith('100')) files.push({ path, id, oldId: before.startsWith(':100') ? oldId : null });
+    const oldBlob = before.startsWith(':100') ? oldId : null;
+    files.push({ path, id: after.startsWith('100') ? id : null, oldId: oldBlob });
   }
   return { paths: [...paths].sort(), files };
 }
@@ -77,7 +78,24 @@ function signalsFor(repo, files) {
     else if (first.path !== location.path) add(kind, { first, ...location, fingerprint: key });
   }
   files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-  for (const { path, id, oldId } of files) {
+  const removed = new Set();
+  for (const file of files) {
+    const { id, oldId } = file;
+    if (!oldId || id === oldId) continue;
+    if (!id) {
+      const bytes = git(repo, 'cat-file', 'blob', oldId);
+      if (!bytes.includes(0)) for (const line of bytes.toString().split('\n')) removed.add(line.trim());
+      continue;
+    }
+    file.patch = git(repo, ...diff, '-U0', oldId, id).toString().split('\n');
+    let inHunk = false;
+    for (const line of file.patch) {
+      if (line.startsWith('@@ ')) inHunk = true;
+      if (inHunk && line.startsWith('-')) removed.add(line.slice(1).trim());
+    }
+  }
+  for (const { path, id, oldId, patch } of files) {
+    if (!id) continue;
     const bytes = git(repo, 'cat-file', 'blob', id);
     if (bytes.includes(0)) continue;
     const source = bytes.toString();
@@ -89,6 +107,10 @@ function signalsFor(repo, files) {
     const block = [];
     function inspect(text) {
       const location = { path, line: ++line };
+      if (removed.has(text.trim())) {
+        block.length = 0;
+        return;
+      }
       for (const match of code[line - 1].matchAll(/(?<![\w$])([\w$]+)\._[a-zA-Z]\w*/g)) {
         const [access, owner] = match;
         if (!['this', 'self', 'cls'].includes(owner)) add('private-reach', { ...location, access, column: match.index + 1 });
@@ -106,8 +128,7 @@ function signalsFor(repo, files) {
       continue;
     }
     let inHunk = false;
-    const patch = git(repo, ...diff, '-U0', oldId, id).toString();
-    for (const text of patch.split('\n')) {
+    for (const text of patch) {
       const hunk = /^@@ .*? \+(\d+)/.exec(text);
       if (hunk) {
         inHunk = true;
