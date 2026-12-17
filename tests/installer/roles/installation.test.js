@@ -116,13 +116,14 @@ test('user-edited v1 roles.json survives v2 upgrade and fails readiness with exa
 test('upgrade reports existing v2 role IDs when modelClass or model changes', () => {
   const rootDir = makeTempRoot('axstack-model-field-upgrade-');
   const skillsDir = join(rootDir, 'installed');
+  // Sol stays on the author, because readiness scopes Sol to that role.
   const old = [
-    role('axstack-driver', 'gpt-6.2-sol'),
+    role('axstack-driver', 'gpt-6.3-astra'),
     role('axstack-author', 'gpt-6.2-sol'),
     role('axstack-reviewer', 'claude-opus-5-5', { provider: 'claude', modelClass: 'opus' }),
   ];
   const current = [
-    { ...old[0], modelClass: 'sol' },
+    { ...old[0], modelClass: 'astra' },
     { ...old[1], model: 'gpt-6.3-astra', modelClass: 'astra' },
     { ...old[2] },
   ];
