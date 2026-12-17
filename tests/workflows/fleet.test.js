@@ -118,7 +118,7 @@ for (const args of [[], ['facts'], ['brief']]) {
 }
 
 function fixture(fn) {
-  const dir = mkdtempSync(process.env.TMPDIR + '/fleet-');
+  const dir = mkdtempSync((process.env.TMPDIR ?? '/tmp') + '/fleet-');
   function file(name, body) {
     const path = dir + '/' + name;
     writeFileSync(path, body);
