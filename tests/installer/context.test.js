@@ -130,9 +130,9 @@ test('reject redirected reads, shared inodes and writable ancestors', () => {
   preview(2);
 });
 
-test('help describes preview and mutation is unavailable', () => {
+test('help describes preview and rejects malformed commands', () => {
   expect(run('install', '--help').output).toContain('preview');
-  for (const args of [[], ['install', '--apply'], ['doctor'], ['install', '--json', '--json']]) {
+  for (const args of [[], ['doctor', '--apply'], ['restore', '--apply', '--apply'], ['unknown'], ['install', '--bad'], ['install', '--json', '--json']]) {
     expect(run(...args).code).toBe(1);
   }
 });
