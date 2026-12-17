@@ -78,9 +78,36 @@ Use `axstack load --json` (`axnet-load`) before placing any new driver across th
 axstack load --json
 ```
 
-- Samples `/proc/loadavg`, `/proc/meminfo`, `/proc/pressure/io`, and 0.25s `/proc/diskstats` read-only across all manifest hosts (`~/.config/haoshoku/fleet.json` and `fleet-routing.json`).
+- Samples `/proc/loadavg`, `/proc/meminfo`, `/proc/pressure/io`, and 0.25s `/proc/diskstats` read-only across all hosts in the OS inventory (`~/.config/haoshoku/fleet.json`).
 - Ranks eligible routing-pool hosts by priority (`iobox > axat-vps > io > iosatellite > iobook` default), then normalized pressure. Brief disk IOPS spikes above the scaled `--max-iops` cutoff do not block headroom when weighted IO PSI is below 5% and IOPS are below 3× the limit.
 - Use `delegate_task` for child drivers. Keep workers on their driver’s host without repeating the placement check. Account for host capabilities (Playwright/device testing on `iosatellite`, heavy builds, laptop thermals, and project availability).
+
+### Private routing pool
+
+Axstack reads `~/.config/axstack/fleet-routing.json`. Only an absent file
+permits read-only fallback to `~/.config/haoshoku/fleet-routing.json`.
+A malformed, unreadable or non-regular pool stops the command before probes.
+Both default paths reject symlinks from `.config` through the file, including
+dangling links. An explicit `--routing <path>` skips both defaults and
+allows an intentional symlink. Both `--fleet` and `--routing` require regular
+UTF-8 JSON files. A single invalid host name rejects the entire pool.
+The command never migrates files. Once the Axstack file exists, later
+changes to the legacy file have no effect on default routing.
+
+Before upgrading, check each host for symlinks in both default pool paths
+from `~/.config` through the files, because a linked default stops placement.
+For a trusted dotfiles link, supply its intended pool with `--routing` in
+every caller before upgrading or pause the migration. Keep the link intact.
+
+After retiring the old pool writer in step 4 below, compare both paths
+with the recorded baseline, because custom pools and opt-ins may differ.
+Keep existing Axstack policies and explicit overrides intact. If the Axstack
+file is absent, stage an exact byte copy of the inspected regular file in a
+private temporary file (mode `0600`) inside the owner-controlled Axstack
+directory. Compare it with the original using `cmp` and install it atomically
+without replacement (for example with `ln -T` followed by removing the
+temporary name), so that a concurrent policy change cannot be overwritten.
+Leave the legacy file in place for older installations.
 
 ## Private PR previews
 
@@ -91,6 +118,65 @@ Run PR previews only on `axat-vps` behind a private tailnet endpoint backed by a
 Native T3 workflows (`axstack-load-probe`, `axstack-pr-triage`, `axstack-dependabot-merge`, `axstack-fleet-cleanup`, `axstack-release-reinstall`, `axstack-review-manager`, `axstack-watch-backstops`) remain disabled until explicitly opted in. See [Workflow activation](workflow-activation.md) and [Workflow health](workflow-health.md).
 
 When rendering any host schedule prompt checked by `schedule-drift.js`, substitute every `{{HOST_*}}` token from the private host binding; never deploy a prompt with an unfilled placeholder.
+
+## Handing off an existing shared profile
+
+This is a one-time migration. The routine release workflow below does not
+coordinate the change of writer. The operating system still owns installed
+software, transport, service readiness and the host inventory.
+
+1. **Record the baseline.** Inventory each package entry point, enabled
+   harness, provider registration, workflow opt-in, timer and pool override.
+   Identify every writer of the legacy routing pool, including Haoshoku
+   setup and scheduled deployments. Check the [pool paths](#private-routing-pool)
+   and record each host's active path, explicit overrides and SHA-256 digest.
+   Take private snapshots of instruction bytes, permissions and alias targets.
+   Preserve the prior verified package and installer for rollback. Keep the
+   original profile, overrides and optional templates outside the package,
+   because these files may contain personal instructions.
+2. **Stage the release.** Verify the published version and registry integrity
+   before installing a canary, because a version string alone cannot identify
+   the artifact. Update the owned skills and routing block for each installed
+   harness. Stage the [context sources](installation.md#private-harness-context),
+   exact legacy prefix and [optional settings](installation.md#optional-harness-settings).
+   Defer the routing pool copy to step 4. Keep the existing context writer active.
+   Run `axstack context install --json` without `--apply`. A successful preview
+   must account for every target and preserve all text outside that prefix.
+   Before first activation, `axstack context doctor --json` reports missing
+   managed blocks. Any other unexpected state stops expansion.
+3. **Verify every installation.** Repeat on the remaining hosts only after
+   the canary passes, because mixed versions complicate recovery. Check
+   `axstack --version`, PATH aliases, `axstack check` for each harness, live
+   catalogs and role picks, quota, timer state, pool overrides and existing
+   workflow registrations against the baseline. Run only the applicable
+   settings doctors. Verify the effective pool digest against each host's
+   baseline before retirement. Verify existing desktop and private integration opt-ins
+   separately. A skipped check does not verify a requested binding.
+4. **Retire the old writer.** Deploy the installer-only Haoshoku path after
+   every host passes, because a remaining legacy writer can replace active
+   context. Verify every installed CLI copy and default setup path. In
+   disposable homes, check that retired commands refuse writes and repeated
+   setup leaves user files untouched. Include a control that rewrites the
+   same bytes, because content hashes alone miss duplicate writes.
+   Stop or redirect all legacy pool deployments and confirm retirement
+   on every host before making any [pool copy](#private-routing-pool).
+   Compare the new and recorded digests before routing new work. Maintain
+   future policy changes in Axstack or the chosen explicit override.
+5. **Activate.** After verifying retirement everywhere, repeat the preview
+   and run `axstack context install --apply`, then `axstack context doctor`.
+   Confirm one replacement per destination, preserved aliases, routing,
+   overrides and file modes. Repeat apply must leave current files untouched.
+   Verify each host's effective pool path and digest against the baseline.
+
+On drift, failed checks or overlapping writers, stop expansion and keep
+both writers idle, because further changes can replace the last restore
+point. Preview `axstack context restore` for each activated home and apply
+only when the outputs still match. Reconcile later edits against private
+snapshots before retrying. Verify restored bytes and permissions before
+returning to the previous installer and verified package. Recheck aliases,
+overrides, routing, timers and opt-ins before resuming the old writer.
+When restoring legacy routing, remove only an unchanged pool copy created
+by this migration, because later policy edits need manual reconciliation.
 
 ## Release reinstall
 

@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from 'bun:test';
-import { chmodSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { BUN_BIN, makeTempRoot } from '../installer/helpers.js';
 import { formatTable, PROBE_COMMAND, parseProbe, rankHosts, sshArgs } from '../../tools/axnet-load/lib.js';
 
@@ -161,8 +161,12 @@ cat "${dir}/$host.out"
 }
 
 function run(dir, args, program = [BUN_BIN, CLI]) {
+  return invoke(dir, [...program, '--fleet', `${dir}/fleet.json`, '--routing', `${dir}/routing.json`, ...args]);
+}
+
+function invoke(dir, command) {
   const child = Bun.spawnSync(
-    [...program, '--fleet', `${dir}/fleet.json`, '--routing', `${dir}/routing.json`, ...args],
+    command,
     {
       env: { PATH: `${dir}:${Bun.env.PATH}`, HOME: dir },
       stdout: 'pipe',
@@ -172,6 +176,104 @@ function run(dir, args, program = [BUN_BIN, CLI]) {
   );
   return { code: child.exitCode, out: child.stdout.toString(), err: child.stderr.toString() };
 }
+
+function routingFixture(program = [BUN_BIN, CLI]) {
+  const dir = fixture();
+  const legacy = `${dir}/.config/haoshoku/fleet-routing.json`;
+  const primary = `${dir}/.config/axstack/fleet-routing.json`;
+  mkdirSync(`${dir}/.config/haoshoku`, { recursive: true });
+  writeFileSync(`${dir}/.config/haoshoku/fleet.json`, readFileSync(`${dir}/fleet.json`));
+  writeFileSync(legacy, '{"pool":["io"],"custom":true}');
+  const load = (...args) => invoke(dir, [...program, '--json', '--local', 'none', '--min-mem-gib', '1', ...args]);
+  return { dir, legacy, primary, load };
+}
+
+function checkRouting(program = [BUN_BIN, CLI]) {
+  const { dir, legacy, primary, load } = routingFixture(program);
+  const original = statSync(legacy, { bigint: true }).ctimeNs;
+  expect(JSON.parse(load().out).recommendation.host).toBe('io');
+  expect(existsSync(`${dir}/.config/axstack`)).toBe(false);
+  mkdirSync(`${dir}/.config/axstack`);
+  expect(JSON.parse(load().out).recommendation.host).toBe('io');
+  writeFileSync(primary, '{"pool":["iobook"]}');
+  const before = statSync(primary, { bigint: true }).ctimeNs;
+  expect(JSON.parse(load().out).recommendation.host).toBe('iobook');
+  expect(statSync(primary, { bigint: true }).ctimeNs).toBe(before);
+  writeFileSync(primary, '{"private-value":');
+  expect(load().code).toBe(1);
+  symlinkSync(`${dir}/routing.json`, `${dir}/override`);
+  expect(JSON.parse(load('--routing', `${dir}/override`).out).recommendation.host).toBe('iobox');
+  expect(load('--routing', `${dir}/missing`).code).toBe(1);
+  expect(statSync(legacy, { bigint: true }).ctimeNs).toBe(original);
+}
+
+test('routing prefers Axstack, falls back read-only and respects explicit paths', () => checkRouting());
+
+for (const [kind, setup] of Object.entries({
+  malformed: path => writeFileSync(path, '{"private-value":'),
+  invalid: path => writeFileSync(path, '{"pool":[null]}'),
+  unreadable: path => writeFileSync(path, '{"pool":["io"]}', { mode: 0 }),
+  directory: path => mkdirSync(path),
+  fifo: path => expect(Bun.spawnSync(['mkfifo', path]).exitCode).toBe(0),
+  dangling: path => symlinkSync('missing', path),
+  linked: (path, legacy) => symlinkSync(legacy, path),
+})) {
+  test(`routing rejects ${kind} primary before probing`, () => {
+    const { dir, legacy, primary, load } = routingFixture();
+    mkdirSync(`${dir}/.config/axstack`);
+    setup(primary, legacy);
+    const result = load();
+    expect(result.code).toBe(1);
+    expect(result.err).toContain(primary);
+    expect(result.err).not.toContain('private-value');
+    expect(existsSync(`${dir}/ssh.log`)).toBe(false);
+  });
+}
+
+test('a linked config directory needs an explicit routing choice before probing', () => {
+  const { dir, legacy, load } = routingFixture();
+  renameSync(`${dir}/.config`, `${dir}/dotfiles`);
+  symlinkSync('dotfiles', `${dir}/.config`);
+  const result = load();
+  expect(result.code).toBe(1);
+  expect(result.err).toContain('--routing');
+  expect(existsSync(`${dir}/ssh.log`)).toBe(false);
+  expect(JSON.parse(load('--routing', legacy).out).recommendation.host).toBe('io');
+});
+
+for (const flag of ['--routing', '--fleet']) {
+  test(`explicit ${flag} refuses a FIFO without waiting for a writer`, () => {
+    const { dir, load } = routingFixture();
+    const fifo = `${dir}/pipe`;
+    expect(Bun.spawnSync(['mkfifo', fifo]).exitCode).toBe(0);
+    const result = load(flag, fifo);
+    expect(result.code).toBe(1);
+    expect(result.err).toContain('regular file');
+    expect(existsSync(`${dir}/ssh.log`)).toBe(false);
+  });
+}
+
+test('bad routing JSON is distinct from file errors and never echoes content', () => {
+  const { dir, load } = routingFixture();
+  writeFileSync(`${dir}/bad`, '{"private-value":');
+  const result = load('--routing', `${dir}/bad`);
+  expect(result.code).toBe(1);
+  expect(result.err).toContain('invalid JSON');
+  expect(result.err).not.toContain('private-value');
+  expect(existsSync(`${dir}/ssh.log`)).toBe(false);
+});
+
+test('implicit routing rejects linked directories and legacy files', () => {
+  const { dir, legacy, load } = routingFixture();
+  const parent = `${dir}/.config/axstack`;
+  symlinkSync('missing', parent);
+  expect(load().code).toBe(1);
+  rmSync(parent);
+  rmSync(legacy);
+  symlinkSync(`${dir}/routing.json`, legacy);
+  expect(load().code).toBe(1);
+  expect(existsSync(`${dir}/ssh.log`)).toBe(false);
+});
 
 test('CLI samples all hosts in parallel over ssh, reports unreachable ones and still recommends', () => {
   const dir = fixture();
@@ -222,6 +324,8 @@ test('CLI help documents run, compile and output modes; bad input fails cleanly'
   expect(help.code).toBe(0);
   expect(help.out).toMatch(/bun build --compile --bytecode/);
   expect(help.out).toMatch(/--json/);
+  expect(help.out).toContain('--fleet and --routing require regular files');
+  expect(help.out).toContain('~/.config/axstack/fleet-routing.json');
   expect(help.out).toMatch(/1\/5\/15-minute/);
   const bad = run(dir, ['--bogus']);
   expect(bad.code).toBe(1);
@@ -238,6 +342,7 @@ test('the documented bytecode compile yields a standalone executable running the
     { stdout: 'pipe', stderr: 'pipe', timeout: 60000 },
   );
   expect(build.exitCode, build.stderr.toString()).toBe(0);
+  checkRouting([`${dir}/axnet-load`]);
   const help = run(dir, ['--help'], [`${dir}/axnet-load`]);
   expect(help.code).toBe(0);
   expect(help.out).toMatch(/^Usage: axnet-load/);

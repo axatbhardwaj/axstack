@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // axnet-load: sample past load on every axnet host and recommend where to start a thread.
-import { readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs';
 import {
   DEFAULT_HOST_CEILINGS,
   DEFAULT_HOST_PRIORITY,
@@ -42,8 +42,14 @@ Nothing is written, launched, scheduled or retained between runs.
 
 Options:
   --json               Print the JSON report instead of the table
+  --fleet and --routing require regular files containing UTF-8 JSON.
   --fleet <path>       Fleet manifest (default ~/.config/haoshoku/fleet.json)
-  --routing <path>     Routing pool (default ~/.config/haoshoku/fleet-routing.json)
+  --routing <path>     Override both defaults, including invalid ones.
+                       Default ~/.config/axstack/fleet-routing.json
+                       Only if absent, read ~/.config/haoshoku/fleet-routing.json
+                       Implicit pools reject symlinks. Every pool entry
+                       must be a valid host name. Invalid or unreadable
+                       pools stop before probes. No migration writes.
   --local <host>       Name of this host (default: kernel hostname); a name not in
                        the manifest probes every host over ssh
   --timeout <sec>      Per-host probe limit in seconds (default 8)
@@ -93,7 +99,7 @@ function parseArgs(argv) {
     json: false,
     help: false,
     fleet: `${home}/.config/haoshoku/fleet.json`,
-    routing: `${home}/.config/haoshoku/fleet-routing.json`,
+    routing: null,
     local: null,
     timeout: 8,
     maxLoad: 0.8,
@@ -130,22 +136,53 @@ function parseArgs(argv) {
   return opts;
 }
 
-function readJson(path, what) {
+function defaultRouting() {
+  const config = `${Bun.env.HOME ?? ''}/.config`;
+  for (const owner of ['axstack', 'haoshoku']) {
+    const directory = `${config}/${owner}`;
+    const path = `${directory}/fleet-routing.json`;
+    // Inspect parents too, because a dangling directory link also yields ENOENT.
+    try {
+      for (const parent of [config, directory]) {
+        if (!lstatSync(parent).isDirectory()) throw new Error('unsafe directory, use --routing for intentional links');
+      }
+      if (!lstatSync(path).isFile()) throw new Error('unsafe file, use --routing for intentional links');
+      return path;
+    } catch (error) {
+      if (owner === 'axstack' && error.code === 'ENOENT') continue;
+      throw new Error(`cannot read routing pool ${path}: ${error.code ?? error.message}`);
+    }
+  }
+}
+
+function readJson(path, what, implicit = false) {
+  let fd;
+  let reason = 'expected a regular file';
   try {
-    return JSON.parse(readFileSync(path, 'utf8'));
+    const flags = constants.O_RDONLY | constants.O_NONBLOCK | (implicit ? constants.O_NOFOLLOW : 0);
+    fd = openSync(path, flags);
+    if (!fstatSync(fd).isFile()) throw new Error(reason);
+    const bytes = readFileSync(fd);
+    reason = 'invalid JSON or UTF-8';
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   } catch (error) {
-    throw new Error(`cannot read ${what} ${path}: ${error.message}`);
+    throw new Error(`cannot read ${what} ${path}: ${error.code ?? reason}`);
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 
 function loadConfig(opts) {
   const fleet = readJson(opts.fleet, 'fleet manifest');
-  const routing = readJson(opts.routing, 'routing pool');
-  if (!Array.isArray(fleet.hosts)) throw new Error(`fleet manifest ${opts.fleet} has no hosts array`);
-  if (!Array.isArray(routing.pool)) throw new Error(`routing pool ${opts.routing} has no pool array`);
+  const path = opts.routing ?? defaultRouting();
+  const routing = readJson(path, 'routing pool', opts.routing === null);
+  if (!Array.isArray(fleet?.hosts)) throw new Error(`fleet manifest ${opts.fleet} has no hosts array`);
+  if (!Array.isArray(routing?.pool) || !routing.pool.every(validHostName)) {
+    throw new Error(`routing pool ${path} requires a pool array of host names`);
+  }
   const manifest = fleet.hosts.filter((host) => validHostName(host?.hostname));
   if (manifest.length !== fleet.hosts.length) throw new Error(`fleet manifest ${opts.fleet} has an invalid hostname`);
-  return { manifest, pool: routing.pool.filter((name) => typeof name === 'string') };
+  return { manifest, pool: routing.pool };
 }
 
 function localHostName() {
