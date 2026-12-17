@@ -133,11 +133,14 @@ export function pacePools(accounts, { now = Date.now(), holds = {} } = {}) {
     pacePool(lab, accounts.filter((a) => a.driver === DRIVERS[lab]), { now, holdUntil: holds[lab] ?? null })]));
 }
 
+// Inclusive point thresholds compare with a tolerance, so that float drift never moves an edge.
+export const atLeast = (value, threshold) => value >= threshold - 1e-9;
+
 const share = (p) => (WEIGHTS[p.lab] ?? 0) * (p.remaining ?? 0);
 // Only pools within 3 points of the top headroom compete; one total order then decides, so that ranking stays transitive.
 function leader(pools, prefer) {
   const top = Math.max(...pools.map((p) => p.headroom));
-  return pools.filter((p) => p.headroom >= top - 3).sort((a, b) => Number(b.lab === prefer) - Number(a.lab === prefer)
+  return pools.filter((p) => atLeast(p.headroom, top - 3)).sort((a, b) => Number(b.lab === prefer) - Number(a.lab === prefer)
     || share(b) - share(a) || LABS.indexOf(a.lab) - LABS.indexOf(b.lab))[0];
 }
 
