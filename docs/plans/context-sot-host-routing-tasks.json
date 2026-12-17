@@ -1,5 +1,5 @@
 {
-  "acceptedRevision": "r2",
+  "acceptedRevision": "r3",
   "requirements": [
     "R1",
     "R2",
@@ -11,7 +11,8 @@
     "R8",
     "R9",
     "R10",
-    "R11"
+    "R11",
+    "R12"
   ],
   "glossary": [
     {
@@ -44,7 +45,7 @@
   "tickets": [
     {
       "id": "T1",
-      "revision": "r2",
+      "revision": "r3",
       "requirementIds": [
         "R3",
         "R4",
@@ -62,7 +63,8 @@
       "acceptanceChecks": [
         "Injected hostname renders its card",
         "Missing card renders This host: unknown and doctor exits 2",
-        "Rendered GEMINI file stays under 24000 bytes"
+        "Rendered GEMINI file stays under 24000 bytes",
+        "With no network the fleet index renders exactly one line per card in host order"
       ],
       "falseSuccess": "Renders only because the development hostname matches a fixture.",
       "evidence": [
@@ -71,11 +73,12 @@
     },
     {
       "id": "T2",
-      "revision": "r2",
+      "revision": "r3",
       "requirementIds": [
         "R1",
         "R2",
-        "R8"
+        "R8",
+        "R12"
       ],
       "dependencies": [
         "T1",
@@ -83,7 +86,7 @@
       ],
       "outcome": "axstack context sync previews and applies one canonical commit and doctor reports drift.",
       "owner": "axstack-author in a worktree, driven by this driver",
-      "target": "src/context-source.js, src/context.js CLI, docs/installation.md, tests/installer/context-source.test.js",
+      "target": "src/context-source.js, src/context.js CLI, docs/installation.md, tests/installer/context-source.test.js, writer lock sharing in src/context-apply.js",
       "exclusions": [
         "Creating the private repository",
         "Timers or daemons",
@@ -92,19 +95,24 @@
       ],
       "acceptanceChecks": [
         "Preview writes nothing",
-        "Apply writes 0600 sources and renders and a repeat writes nothing",
+        "Apply writes 0600 sources even for identical bytes, removes obsolete managed sources and renders; a repeat writes nothing",
         "Local edit holds",
-        "Doctor reports behind when all hosts lag"
+        "Doctor reports behind when all hosts lag",
+        "Good to bad to --revision good ends with good sources and outputs",
+        "A pending record survives a crash; doctor says interrupted; resume completes only on from or to digests",
+        "Seed adoption succeeds only on byte-identical sources",
+        "Wrong repository or non-private visibility holds before fetch"
       ],
-      "falseSuccess": "All hosts equally behind read current, or a crash after source write reads as a local edit.",
+      "falseSuccess": "Rollback reinstates bad outputs, a crash resumes blindly, or all hosts equally behind read current.",
       "evidence": [
         "Fixture fetcher one commit ahead",
-        "Fault injection between source write and render expects pending-render"
+        "Fault injection after partial source write",
+        "End-to-end rollback fixture across four harness files"
       ]
     },
     {
       "id": "T3",
-      "revision": "r2",
+      "revision": "r3",
       "requirementIds": [
         "R5",
         "R6"
@@ -121,7 +129,8 @@
       "acceptanceChecks": [
         "Stale, future and failed samples read unknown",
         "denies excludes regardless of observations",
-        "teams-read is unknown while container access is unobservable"
+        "teams-read is unknown while container access is unobservable",
+        "Missing or malformed fact reads unknown while observed false excludes"
       ],
       "falseSuccess": "pgrep -f matches the probe shell, or axat-vps becomes eligible when Ardia is observed.",
       "evidence": [
@@ -131,7 +140,7 @@
     },
     {
       "id": "T4",
-      "revision": "r2",
+      "revision": "r3",
       "requirementIds": [
         "R6"
       ],
@@ -158,7 +167,7 @@
     },
     {
       "id": "T5",
-      "revision": "r2",
+      "revision": "r3",
       "requirementIds": [
         "R1",
         "R7"
@@ -167,18 +176,18 @@
         "T1",
         "T2"
       ],
-      "outcome": "Private repository seeded from current identical bytes with five host cards and capability-routed fleet.md and ui.md.",
+      "outcome": "Seed commit made from identical bytes, then host cards and capability policy; after a separately authorized release the seed is adopted and the policy commit applied on five hosts.",
       "owner": "this driver; Axat consented 2026-12-18 to repo creation, seeding and hash-guarded apply on five hosts",
       "target": "private axatbhardwaj/axstack-context repository",
       "exclusions": [
-        "Host rollout and release",
+        "Release",
         "Ardia installation",
         "Teams sign-in"
       ],
       "acceptanceChecks": [
         "Seed commit digests equal current host bytes",
         "Every card validates with the T1 parser",
-        "Policy text matches Axat's approved wording"
+        "Each host adopts the seed then applies the policy commit with a backup and doctor current"
       ],
       "falseSuccess": "Policy text drifts from the approved D3 and D4 wording.",
       "evidence": [
@@ -188,33 +197,37 @@
     },
     {
       "id": "T6",
-      "revision": "r2",
+      "revision": "r3",
       "requirementIds": [
         "R9",
         "R10",
-        "R11"
+        "R11",
+        "R12"
       ],
       "dependencies": [],
-      "outcome": "axstack state backup previews, scans and pushes allowlisted state text to host/<hostname> in private axstack-state.",
+      "outcome": "axstack state backup previews, scans and pushes all text state except secrets, settings copies, binaries, bundles and caches to host/<hostname> in the verified private axstack-state.",
       "owner": "axstack-author in a worktree, driven by this driver",
       "target": "src/state-backup.js, src/secret-scan.js, bin/axstack.js, AGENTS.md Interfaces, docs/host-operations.md, tests/installer/state-backup.test.js",
       "exclusions": [
         "Timers or daemons",
         "Context sources",
-        "Binaries, archives, worktree caches and settings backups"
+        "Binaries, archives, bundles, caches and settings or credential copies"
       ],
       "acceptanceChecks": [
         "Preview writes nothing",
         "Any secret hit holds the commit and never prints the value",
-        "Public or unknown visibility holds before git runs",
+        "Quoted JSON, YAML and env credential fields hold",
+        "Wrong full_name, public or unknown visibility and a visibility flip before push hold",
+        "Each exclusion is tested alone in an eligible directory",
+        "Empty remote creates the host branch and a concurrent creation holds",
         "Repeat with no change makes no commit",
         "Files above 1 MiB are skipped and listed; a snapshot above 100 MiB holds and lists the largest paths"
       ],
-      "falseSuccess": "The scan reads files before staging so a later write slips through, or settings copies with .md names are included.",
+      "falseSuccess": "The scan reads files before staging, a quoted credential field passes, or git config redirects the push.",
       "evidence": [
         "Fixture token written after selection must hold",
-        "Fixture tree with before-x/orig/CLAUDE.md and context/backups stays excluded",
-        "Local bare remote fixture for push and no-change runs"
+        "Local bare remote fixtures for first push, no change and race",
+        "Fixture global git config with insteadOf must not redirect"
       ]
     }
   ]
