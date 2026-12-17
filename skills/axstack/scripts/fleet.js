@@ -195,6 +195,7 @@ export function main(argv) {
       console.log(help);
       return 0;
     }
+    if (command === 'brief') return brief(options(command, args));
     if (command === 'facts') return facts(options(command, args));
     throw Error('expected facts or brief');
   } catch (error) {
@@ -204,3 +205,65 @@ export function main(argv) {
 }
 
 if (import.meta.main) process.exitCode = main(Bun.argv.slice(2));
+
+function parentTerms(path) {
+  const lines = readFileSync(path, 'utf8').split(/\r?\n/);
+  const grants = lines.indexOf('## Grants');
+  const exclusions = lines.indexOf('## Exclusions');
+  const end = lines.indexOf('## Return');
+  const entries = lines.slice(grants + 1, exclusions);
+  const limits = lines.slice(exclusions + 1, end);
+  if (!lines[0].startsWith('axstack-brief/1 spec=') ||
+      !(grants > 0 && exclusions > grants + 1 && end > exclusions + 1) ||
+      !entries.every(line => /^- grant: .*?\S.*$/.test(line)) ||
+      !(limits.length === 1 && limits[0] === '- none' || limits.every(line => /^- exclude: .*?\S.*$/.test(line))) ||
+      lines.lastIndexOf('## Exclusions') !== exclusions || lines.lastIndexOf('## Grants') !== grants) {
+    throw Error('invalid parent brief');
+  }
+  return { entries, limits: limits.filter(line => line !== '- none') };
+}
+
+function hash(path) {
+  return new Bun.CryptoHasher('sha256').update(readFileSync(path)).digest('hex');
+}
+
+function brief(opts) {
+  if (!hex.test(opts.base)) throw Error('invalid --base');
+  if (!/^t3-thread:\/\/\S+$/.test(opts.source)) throw Error('invalid --source');
+  if (/[ @\s]/.test(opts.spec + opts.rev)) throw Error('invalid spec or revision');
+  const words = readFileSync(opts['authority-file'], 'utf8');
+  if (!present(words)) throw Error('empty authority');
+  const specHash = hash(opts['spec-file']);
+  const mapHash = hash(opts.map);
+  const inherited = opts['parent-brief'] ? parentTerms(opts['parent-brief']) : null;
+  const wider = opts.grant.find(text => inherited && !inherited.entries.includes('- grant: ' + text));
+  if (wider) {
+    console.error('hold: grant "' + wider + '" widens parent');
+    return 2;
+  }
+  const limits = [...(inherited?.limits ?? []), ...(opts.exclude ?? []).map(text => '- exclude: ' + text)];
+  const spec = opts.spec + '@' + opts.rev;
+  console.log([
+    'axstack-brief/1 spec=' + spec,
+    '## Spec',
+    '- id: ' + opts.spec,
+    '- revision: ' + opts.rev,
+    '- spec sha256: ' + specHash,
+    '- map sha256: ' + mapHash,
+    '- base: ' + opts.base,
+    '- environmentId: ' + opts.env,
+    '- projectId: ' + opts.project,
+    '## Authority',
+    '- source: ' + opts.source,
+    '- verify: read the source with t3_thread_read and find the words below verbatim before any act they authorize, otherwise hold that act.',
+    ...words.replace(/\r?\n$/, '').split(/\r?\n/).map(line => '> ' + line),
+    '## Grants',
+    ...opts.grant.map(text => '- grant: ' + text),
+    '## Exclusions',
+    ...(limits.length ? limits : ['- none']),
+    '## Return',
+    'Final line of every turn: axstack-status/1 spec=' + spec +
+      ' state=<state> prs=<url>@<sha>:<checks>|- wait=<urls>|- hold=<code>:<owner>|- next=<text>',
+  ].join('\n'));
+  return 0;
+}
