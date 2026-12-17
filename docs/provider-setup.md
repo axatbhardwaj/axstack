@@ -9,8 +9,11 @@ The optional user-owned `~/.config/axstack/harness/providers.json` is a
 nonempty JSON object. Its only keys are a subset of `claudeAgent`, `codex`
 and `antigravity`. Each value is one absolute executable path without
 whitespace, shell syntax, arguments or variable expansion. Ordinary vendor
-links may point to regular executable files owned by you or root. Shim
-directories and group- or world-writable binaries are rejected.
+links may point to regular executable files owned by you or root. Each link and
+directory on the way to the executable is checked again before saving,
+because a changed intermediate link can redirect the same configured path.
+Shim directories and group- or world-writable binaries are rejected.
+A nondefault `T3CODE_HOME` holds the command before reading settings.
 
 1. Run `axstack providers install` for a read-only preview.
 2. Run `axstack providers install --apply` to fill missing paths. One
