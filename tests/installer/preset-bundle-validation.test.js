@@ -36,6 +36,36 @@ describe('v2 preset bundle validation', () => {
     }
   });
 
+  test('holds a preset that is not ready before any installation write', () => {
+    const shipped = JSON.parse(readFileSync(join(import.meta.dir, '..', '..', 'profiles', 'presets', 'mixed.json'), 'utf8')).roles;
+    const swap = (id, change) => shipped.map((r) => (r.id === id ? { ...r, ...change } : r));
+    for (const [name, roles] of [
+      ['haiku-reviewer', swap('axstack-reviewer', { model: 'claude-haiku-5-5', modelClass: 'haiku', thinkingOptionId: 'medium' })],
+      ['opus-medium-reviewer', swap('axstack-reviewer', { thinkingOptionId: 'medium' })],
+      ['sol-medium-author', swap('axstack-author', { thinkingOptionId: 'medium' })],
+      ['sol-via-claude', swap('axstack-author', { provider: 'claude', modelClass: undefined })],
+      ['sol-driver', swap('axstack-driver', { model: 'gpt-6.2-sol', modelClass: 'sol' })],
+    ]) {
+      const root = makeTempRoot(`axstack-unready-${name}-`);
+      const bundle = writeFixtureBundle(root, { presets: { mixed: JSON.parse(JSON.stringify(roles)) } });
+      const skillsDir = join(root, 'installed');
+      const result = runCli([
+        'install', '--preset', 'mixed', '--bundle', bundle, '--skills-dir', skillsDir,
+        '--no-claude-settings', '--yes',
+      ], { env: { HOME: root }, expectFail: true });
+      expect(result.out, name).toMatch(/preset mixed: NOT ready|model family does not match provider/);
+      expect(existsSync(skillsDir), name).toBe(false);
+    }
+    // The shipped preset still installs.
+    const root = makeTempRoot('axstack-ready-mixed-');
+    const skillsDir = join(root, 'installed');
+    const ok = runCli([
+      'install', '--preset', 'mixed', '--bundle', writeFixtureBundle(root, { profiles: shipped }), '--skills-dir', skillsDir,
+      '--no-claude-settings', '--yes',
+    ], { env: { HOME: root } });
+    expect(ok.out).toContain('preset mixed: ready');
+  });
+
   test('ships the v2 quota and dispatch scripts and generated roles.json', async () => {
     const validated = await validateBundle(join(import.meta.dir, '..', '..'), 'mixed');
     const rels = validated.files.map(({ rel }) => rel);
