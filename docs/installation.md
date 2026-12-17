@@ -29,6 +29,25 @@ On default Codex installs, Axstack installs `~/.agents/skills`, then retires unc
 
 On upgrades, sync the managed routing block in each installed harness through the installer, because manual edits cause ownership conflicts. Check both `AGENTS.md` and `CLAUDE.md` for automatic Council recovery and verified effect guidance. Preserve unrelated user text during sync. Report conflicting legacy path or round instructions outside the block separately.
 
+### Optional harness settings
+
+Installing the package or skills does not opt a host into these settings.
+Each command has a read-only `doctor` and an `install` preview. Use
+`install --apply` only after checking the preview, because existing
+preferences and opt-ins belong to the user.
+
+| Command | Scope |
+| --- | --- |
+| [`axstack harness`](harness.md) | Private Claude status script and ignore file, plus the Codex status line |
+| [`axstack providers`](provider-setup.md) | Missing executable paths for providers already enabled in T3 |
+| [`axstack desktop`](desktop-setup.md) | Initial Local preference for a desktop paired with a separate service |
+
+These commands leave credentials and MCP registrations alone. Register
+Executor through the intended client's supported settings. In T3 use
+`t3_mcp_server_update` for MCP changes, because T3 owns its registrations.
+Keep an existing [VOA frontend](voa.md) on its separate opt-in path,
+because status lines and provider setup cannot establish frontend compatibility.
+
 ### Private harness context
 
 Package and skill installs leave context alone. `axstack context install`
