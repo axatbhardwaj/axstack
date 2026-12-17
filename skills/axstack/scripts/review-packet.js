@@ -44,10 +44,10 @@ function git(repo, ...args) {
 
 const diff = ['diff', '--diff-algorithm=myers', '--inter-hunk-context=0', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--ignore-submodules=none'];
 
-function changes(repo, mergeBase, head) {
+function changes(repo, mergeBase, head, files) {
   const raw = git(repo, ...diff, '--raw', '--no-abbrev', '-z', '-M', mergeBase, head, '--');
   const fields = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw).split('\0');
-  const paths = new Set(), files = [];
+  const paths = new Set();
   for (let i = 0; i < fields.length - 1;) {
     const [before, after, oldId, id, status] = fields[i++].split(' ');
     const oldPath = fields[i++];
@@ -57,7 +57,7 @@ function changes(repo, mergeBase, head) {
     const oldBlob = before.startsWith(':100') ? oldId : null;
     files.push({ path, id: after.startsWith('100') ? id : null, oldId: oldBlob });
   }
-  return { paths: [...paths].sort(), files };
+  return [...paths].sort();
 }
 
 // Mask whole source before selecting added lines so block comments can span hunks.
@@ -173,6 +173,16 @@ function validateReceipt(file, packet) {
   return term(errors.length ? 'fail' : 'pass', { errors, digest: packet.digest });
 }
 
+// The packet CLI also needs the changed blobs for signals. Facts only need scope.
+export function packetScope(repo, base, head, files = []) {
+  const bases = git(repo, 'merge-base', '--all', base, head).toString().trim().split('\n').filter(Boolean);
+  if (bases.length !== 1) return { bases };
+  const [mergeBase] = bases;
+  const paths = changes(repo, mergeBase, head, files);
+  const scope = { base, mergeBase, head, paths };
+  return { ...scope, digest: hash({ version: 1, ...scope }) };
+}
+
 export function main(argv) {
   try {
     if (argv.length === 1 && argv[0] === '--help') {
@@ -183,18 +193,16 @@ export function main(argv) {
     const repo = args['--repo'];
     const resolve = ref => git(repo, 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}').toString().trim();
     const base = resolve(args['--base']), head = resolve(args['--head']);
-    const bases = git(repo, 'merge-base', '--all', base, head).toString().trim().split('\n').filter(Boolean);
+    const files = [];
+    const scope = packetScope(repo, base, head, files);
     const print = packet => console.log(JSON.stringify(packet, null, args['--json'] ? 0 : 2));
-    if (bases.length !== 1) {
-      print({ base, head, terms: { ancestry: term('unknown', { bases }) } });
+    if (scope.bases) {
+      print({ base, head, terms: { ancestry: term('unknown', { bases: scope.bases }) } });
       return 2;
     }
-    const [mergeBase] = bases;
-    const { paths, files } = changes(repo, mergeBase, head);
-    const scope = { version: 1, base, mergeBase, head, paths };
-    const packet = { ...scope, digest: hash(scope), rubric, signals: signalsFor(repo, files) };
+    const packet = { version: 1, ...scope, rubric, signals: signalsFor(repo, files) };
     const receipt = validateReceipt(args['--receipt'], packet);
-    print({ ...packet, terms: { ancestry: term('pass', { bases }), receipt } });
+    print({ ...packet, terms: { ancestry: term('pass', { bases: [scope.mergeBase] }), receipt } });
     return receipt.status === 'fail' ? 2 : 0;
   } catch (error) {
     console.error(`pr review: ${error.message}`);
