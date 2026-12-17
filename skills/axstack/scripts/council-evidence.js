@@ -1,0 +1,121 @@
+// Stateless check of completed Council evidence: six calls, labs, runs, digests, attribution and rankings.
+// It reads only the supplied object, so that it never launches, stores or approves anything.
+import { LABS } from './quota-pace.js';
+import { COUNCIL_PHASES, JUDGES, MODEL_IDS } from './quota-pick.js';
+
+export const EVIDENCE_FORMAT = 'axstack-council-evidence/1';
+const LABELS = ['A', 'B', 'C'];
+const HEX = /^[0-9a-f]{64}$/;
+// Metadata lines, self-identification and signatures reveal a seat even after names are removed.
+const LEAKS = [
+  /^\s*(model|provider|lab|author|seat)\s*[:=]/im,
+  /\b(as|I am|I'm)\s+(an?\s+)?(Claude|GPT|ChatGPT|Gemini|Codex|OpenAI|Anthropic|Google)\b/i,
+  /\b(Co-Authored-By|Generated (by|with))\b/i,
+];
+
+const sha256 = (text) => new Bun.CryptoHasher('sha256').update(text).digest('hex');
+const text = (value) => typeof value === 'string' && value.trim() !== '';
+
+// Seat models for the phase, so that a wrong lab or model cannot pass as a proposal or judge.
+function expectedSeats(phase, budget) {
+  const { effort, seats } = COUNCIL_PHASES[budget ? 'budget-research' : phase];
+  return { proposal: { effort, models: seats }, judge: { effort: 'high', models: JUDGES } };
+}
+
+function checkSeats(kind, seats, expected, errors) {
+  const noun = kind === 'proposal' ? 'proposals' : 'judgments';
+  if (!Array.isArray(seats) || seats.length !== 3) {
+    errors.push(`expected 3 ${noun}, got ${Array.isArray(seats) ? seats.length : 'none'}`);
+    return [];
+  }
+  const labs = new Set();
+  for (const seat of seats) {
+    const lab = seat?.lab;
+    if (!LABS.includes(lab)) { errors.push(`invalid ${kind} lab ${lab}`); continue; }
+    if (labs.has(lab)) errors.push(`duplicate ${kind} lab ${lab}`);
+    labs.add(lab);
+    const want = MODEL_IDS[expected.models[lab]];
+    // Fable may yield to Opus high only with a disclosed fallback.
+    const fallback = want === MODEL_IDS.fable && seat.model === MODEL_IDS.opus;
+    if (seat.model !== want && !fallback) errors.push(`${kind} ${lab} must use ${want}, got ${seat.model}`);
+    if (fallback && !(seat.fallback?.from === want && text(seat.fallback?.reason))) {
+      errors.push(`${kind} ${lab} uses Opus without a disclosed Fable fallback`);
+    }
+    if (seat.effort !== expected.effort) errors.push(`${kind} ${lab} effort must be ${expected.effort}`);
+    if (!text(seat.run)) errors.push(`${kind} ${lab} run reference is missing`);
+  }
+  return seats;
+}
+
+function checkDigests(e, proposals, judges, errors) {
+  for (const field of ['briefDigest', 'packetDigest']) {
+    if (typeof e[field] !== 'string' || !HEX.test(e[field])) errors.push(`${field} must be a lowercase SHA-256 hex digest`);
+  }
+  if (e.brief !== undefined && (typeof e.brief !== 'string' || sha256(e.brief) !== e.briefDigest)) {
+    errors.push('brief digest does not match the brief');
+  }
+  if (typeof e.packet !== 'string' || sha256(e.packet) !== e.packetDigest) errors.push('packet digest does not match the packet');
+  for (const p of proposals) if (p?.briefDigest !== e.briefDigest) errors.push(`proposal ${p?.lab} brief digest differs`);
+  for (const j of judges) if (j?.packetDigest !== e.packetDigest) errors.push(`judge ${j?.lab} packet digest differs`);
+}
+
+function checkAttribution(e, seats, errors) {
+  if (typeof e.packet !== 'string') return;
+  const runs = seats.map((s) => s?.run).filter(text);
+  if (runs.some((run) => e.packet.includes(run)) || LEAKS.some((re) => re.test(e.packet))) {
+    errors.push('attribution leak in the anonymous packet');
+  }
+}
+
+function checkJudgment(judge, errors) {
+  const name = `judge ${judge?.lab}`;
+  const rank = judge?.rank;
+  if (!Array.isArray(rank) || rank.length !== 3 || [...rank].sort().join() !== LABELS.join()) {
+    errors.push(`${name} rank must order A, B and C once each`);
+  }
+  if (!Array.isArray(judge?.objections)
+    || judge.objections.some((o) => !LABELS.includes(o?.label) || !text(o?.evidence))) {
+    errors.push(`${name} objection needs a label and evidence`);
+  }
+  if (!text(judge?.strongestIdea)) errors.push(`${name} strongest idea is missing`);
+  if (Object.hasOwn(judge ?? {}, 'score') || Object.hasOwn(judge ?? {}, 'scores')) {
+    errors.push(`${name} must not give numerical scores`);
+  }
+}
+
+// Points from judges outside each candidate's lab: #1 earns 2 and #2 earns 1. Same-lab endorsements never count.
+function outsideLabPoints(proposals, judges) {
+  const points = {};
+  for (const p of proposals) {
+    points[p.label] = judges.filter((j) => j.lab !== p.lab)
+      .reduce((sum, j) => sum + Math.max(0, 2 - j.rank.indexOf(p.label)), 0);
+  }
+  return points;
+}
+
+/** Validate supplied evidence for one phase. Returns valid or held with every error found. */
+export function checkEvidence(evidence, expected = {}) {
+  if (evidence === null || typeof evidence !== 'object' || Array.isArray(evidence)) {
+    throw Error('evidence must be a JSON object');
+  }
+  const phase = expected.phase ?? 'spec';
+  const budget = expected.budget === true;
+  const errors = [];
+  if (evidence.format !== EVIDENCE_FORMAT) errors.push(`format must be ${EVIDENCE_FORMAT}`);
+  if (evidence.phase !== phase || (evidence.budget === true) !== budget) {
+    errors.push(`evidence phase ${evidence.phase}${evidence.budget ? ' budget' : ''} does not match ${phase}${budget ? ' budget' : ''}`);
+  }
+  const seats = expectedSeats(phase, budget);
+  const proposals = checkSeats('proposal', evidence.proposals, seats.proposal, errors);
+  const judges = checkSeats('judge', evidence.judges, seats.judge, errors);
+  const runs = [...proposals, ...judges].map((s) => s?.run).filter(text);
+  for (const run of new Set(runs.filter((run, i) => runs.indexOf(run) !== i))) errors.push(`duplicate run ${run}`);
+  if (proposals.length && [...proposals.map((p) => p?.label)].sort().join() !== LABELS.join()) {
+    errors.push('proposal labels must be A, B and C once each');
+  }
+  checkDigests(evidence, proposals, judges, errors);
+  checkAttribution(evidence, [...proposals, ...judges], errors);
+  for (const judge of judges) checkJudgment(judge, errors);
+  if (errors.length) return { action: 'held', phase, budget, errors };
+  return { action: 'valid', phase, budget, errors, outsideLabPoints: outsideLabPoints(proposals, judges) };
+}
