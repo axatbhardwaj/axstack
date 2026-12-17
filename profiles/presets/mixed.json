@@ -58,7 +58,7 @@
       "model": "gpt-6.3-astra",
       "modeId": "full-access",
       "thinkingOptionId": "medium",
-      "notes": "Read-only headed browser (preview_*/Playwright) and Android/iOS (agent-device) verification role. Dispatched via axstack dispatch --role axstack-verifier --mode browser|device|video: pinned GPT-6.3 Astra medium for browser/device and GPT-6.3 Astra high for video; holds instead of substituting."
+      "notes": "Read-only headed browser (Ardia CLI on io; Playwright for anonymous byte checks) and Android/iOS (agent-device) verification role. Dispatched via axstack dispatch --role axstack-verifier --mode browser|device|video: pinned GPT-6.3 Astra medium for browser/device and GPT-6.3 Astra high for video; holds instead of substituting."
     },
     {
       "id": "axstack-sweeper",

@@ -34,7 +34,7 @@ Axstack maps all work to seven deterministic roles plus a multi-lab Council, wit
 | `axstack-author` | Worktree-isolated code writer and repair owner (keep one author lab per PR when possible). |
 | `axstack-reviewer` | Single cross-lab `high` reviewer excluding every authoring/repair lab on the diff. |
 | `axstack-scout` | Read-only codebase scouting panel: the Council scout phase (`Luna`, `Haiku` and `Hydrogen` medium proposals, three blind judges; `--tokens` up to `80000`). |
-| `axstack-verifier` | Headed browser (`preview_*`/Playwright) and Android/iOS (`agent-device`) verifier (`Astra medium`; `Astra high` for video). |
+| `axstack-verifier` | Headed browser (Ardia CLI on `io`; Playwright for anonymous byte checks) and Android/iOS (`agent-device`) verifier (`Astra medium`; `Astra high` for video). |
 | `axstack-sweeper` | Scheduled fleet sweeps, VOA collectors, triage, and auto-merger (`medium` tier). |
 | `axstack-council` | Planning phases, requested comparisons and automatic stall recovery (`--council --phase P`): 3-lab blind proposals, always followed by 3 blind `high` judges. |
 

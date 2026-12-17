@@ -24,14 +24,14 @@ within explicit authority.
 ## Browser and device
 
 Follow [T3 dispatch](../../axstack/references/t3-runtime.md) with
-`axstack-verifier` (`gpt-6.3-astra` medium) for browser, Playwright,
-Android or iOS. Check the selected catalog and report missing capability. Video mode
-uses Astra high. The verifier never edits source. Give it the served SHA,
-target, allowed interactions, cleanup boundaries and a private output path.
+`axstack-verifier` (`gpt-6.3-astra` medium) for browser or device. Report
+missing capability. Video uses Astra high. Verifiers never edit source. Pass
+served SHA, target, allowed actions, cleanup bounds and private output path.
 
-1. For requested browser work use T3 `preview_status` then `preview_open`
-   as needed, or Playwright MCP under the active browser policy. Prefer a
-   headed test on the test host. Check desktop and narrow mobile layouts,
+1. For browser checks use the Ardia CLI on `io` and close owned tabs, because
+   `io` hosts the test browser. Use Playwright only for anonymous checks,
+   because it lacks sign-ins. Unavailable `io` or container tabs are a gap,
+   because the CLI cannot reach them. Check desktop and narrow mobile layouts,
    keyboard and focus, accessible names, contrast, reduced motion, loading,
    empty, error, retry and rollback behavior where relevant. Check external
    requests and console errors without leaking private payloads.
