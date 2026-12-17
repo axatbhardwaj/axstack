@@ -103,3 +103,79 @@ test('incomplete history, ineligible reviews and ambiguous ancestry hold', () =>
   const result = facts({ ...snapshot(), baseRefOid: from }, undefined, merge(sibling, head), from);
   expect(result.terms['full-review'].status).toBe('unknown');
 });
+
+const proof = () => ({
+  subsystem: 'orders', paths: ['old.js', 'new.js', 'gone.js', 'main.js'],
+  entrypoint: { path: 'main.js', line: 1 }, tests: [{ path: 'same.test.js', start: 1, end: 2 }],
+  command: 'bun test same.test.js', result: { head, exitCode: 0 },
+});
+const entry = changes => facts(undefined, { entrypoints: [{ ...proof(), ...changes }] }).terms['entrypoint-evidence'];
+
+test('a complete snapshot passes using an unchanged test from head despite working tree edits', () => {
+  const result = facts(snapshot(), { entrypoints: [proof()] });
+  expect(result.terms['entrypoint-evidence'].status).toBe('pass');
+  expect(result.terms['full-review'].status).toBe('pass');
+  expect(result.code).toBe(0);
+});
+
+test('missing proof holds and reports uncovered deletions and both sides of renames', () => {
+  const partial = facts(undefined, {});
+  expect(partial.terms['full-review'].status).toBe('unknown');
+  expect(partial.terms['entrypoint-evidence'].status).toBe('unknown');
+  for (const change of [{ command: ' ' }, { result: null }, { tests: [] }, { entrypoint: null }, { subsystem: '' }]) {
+    expect(entry(change).status).toBe('unknown');
+  }
+  expect(entry({ paths: ['main.js'] })).toMatchObject({
+    status: 'unknown', evidence: { uncovered: ['gone.js', 'new.js', 'old.js'] },
+  });
+});
+
+test('absent files, invalid lines and stale or failing results override missing proof', () => {
+  for (const change of [
+    { entrypoint: { path: 'old.js', line: 1 } }, { entrypoint: { path: 'main.js', line: 2 } },
+    { entrypoint: { path: 'main.js', line: 0 } }, { tests: [{ path: 'gone.test.js', start: 1, end: 1 }] },
+    ...[[0, 1], [1, 3], [2, 1], [1, 1.5]].map(([start, end]) => ({ tests: [{ path: 'same.test.js', start, end }] })),
+    { result: { head: prior, exitCode: 0 } }, { result: { head, exitCode: '0' } },
+  ]) expect(entry({ ...change, command: '' }).status, JSON.stringify(change)).toBe('fail');
+});
+
+test('hand wiring misses double wrapping while stock cancel detects it and proves the repair', () => {
+  git('restore', 'same.test.js');
+  rmSync(`${repo}/gone.test.js`);
+  const gateway = `export class PaperTransport {
+  send(id) { return id; }
+}
+export class OrderGateway {
+  constructor(transport) { this.transport = transport; }
+  cancel(id) { return this.transport.send(id); }
+}
+`;
+  const factory = 'export const stock = () => new OrderGateway(new PaperTransport());';
+  put('orders.js', gateway + factory.replace('new PaperTransport()', 'new OrderGateway(new PaperTransport())'));
+  const check = expression => `import { test, expect } from 'bun:test';
+import { OrderGateway, PaperTransport, stock } from './orders.js';
+test('cancel', () => expect(${expression}.cancel(42)).toBe(42));
+`;
+  put('hand.test.js', check('new OrderGateway(new PaperTransport())'));
+  put('stock.test.js', check('stock()'));
+  const broken = commit('feat: add stock factory');
+  function run(file) {
+    return Bun.spawnSync([process.execPath, '--no-env-file', 'test', file], { cwd: repo, env });
+  }
+  function stockEvidence(to, code) {
+    const result = run('stock.test.js');
+    expect(result.exitCode, result.stderr.toString()).toBe(code);
+    if (code) expect(result.stderr.toString()).toContain('send is not a function');
+    const evidence = { entrypoints: [{
+      subsystem: 'orders', paths: ['orders.js'], entrypoint: { path: 'orders.js', line: 8 },
+      tests: [{ path: 'stock.test.js', start: 3, end: 3 }], command: 'bun --no-env-file test stock.test.js',
+      result: { head: to, exitCode: result.exitCode },
+    }] };
+    return facts(undefined, evidence, to, head).terms['entrypoint-evidence'].status;
+  }
+  expect(run('hand.test.js').exitCode).toBe(0);
+  const failed = stockEvidence(broken, 1);
+  put('orders.js', gateway + factory);
+  const repaired = stockEvidence(commit('fix: wrap paper transport once'), 0);
+  expect([failed, repaired]).toEqual(['fail', 'pass']);
+});
