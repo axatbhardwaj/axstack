@@ -339,7 +339,7 @@ for (const line of ['R100\tother\tT1/new', 'C090\tT1/old\tother', 'other', 'D\to
 test('validate map before ownership and distinguish empty, unknown and unreadable', () => {
   expect(changed('\n')).toMatchObject({ exitCode: 1, err: expect.stringContaining('--changed lists no paths') });
   expect(changed('T1/a', 'missing').exitCode).toBe(1);
-  expect(changed('', 'missing', { designDiagram: '' }).err).toContain('designDiagram');
+  expect(changed('', 'missing', { ...draft(), designDiagram: '' }).err).toContain('designDiagram');
   expect(withDiagram(draft(), '--ticket', 'T1', '--changed', `${scratch}/absent`).exitCode).toBe(2);
   expect(check(draft(), '--changed', 'file').exitCode).toBe(2);
 });
