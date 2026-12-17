@@ -476,7 +476,7 @@ function best(ctx, cands, prefer = null) {
   const yields = own && !trusted(own) && eligible.some((c) => c !== own && trusted(c));
   const pools = eligible.map((c) => c.pool);
   const leadingPool = rank(pools, yields ? null : prefer)[0];
-  ctx.why = leadingPool && leadingPool !== rank(pools)[0] ? `preference: ${leadingPool.lab} inside the 3-point band` : "pacing: best headroom";
+  ctx.why = leadingPool && leadingPool !== rank(pools)[0] ? `preference: ${leadingPool.lab} inside the 3-point band` : "pacing: best paced pool";
   return eligible.find((c) => c.pool === leadingPool) ?? null;
 }
 function firstHealthy(ctx, cands) {
