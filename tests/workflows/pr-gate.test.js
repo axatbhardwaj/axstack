@@ -103,18 +103,21 @@ function complete(from, head, round = 1, lab = 'anthropic') {
   writeFileSync(file, JSON.stringify({ entrypoints: [{
     subsystem: 'fixture', paths, entrypoint: { path: paths.find(path => git('ls-tree', head, '--', path)), line: 1 },
     tests: [{ path: deleted, start: 1, end: 1 }], command: 'bun test', result: { head, exitCode: 0 },
-  }], isolation: { groups: [] } }));
+  }], isolation: { groups: [] }, logicalScope: {
+    digest, run: 'run-1', status: 'completed', provider: 'claudeAgent', model: 'claude-haiku-5-5', effort: 'medium',
+    verdict: 'one', splitPoints: [], reason: 'one fixture change',
+  } }));
   const body = `<!-- axstack-review r=${round} sha=${head} lab=${lab} base=${from} scope=full digest=${digest} -->`;
   return { pr: { ...metadata(head), baseRefOid: from, comments: [{ body }] }, flags: ['--evidence', file] };
 }
 
-test('safe diff reports thirteen evidenced terms and counts without changing the repository', () => {
+test('safe diff reports fourteen evidenced terms and counts without changing the repository', () => {
   const index = readFileSync(`${repo}/.git/index`);
   const result = facts();
   expect(result.code, result.stderr).toBe(0);
-  expect(result.data.summary).toEqual({ pass: 2, fail: 0, unknown: 0, na: 11 });
+  expect(result.data.summary).toEqual({ pass: 2, fail: 0, unknown: 0, na: 12 });
   expect(Object.keys(result.data.terms).sort()).toEqual([
-    'author-isolation', 'checks', 'commit-hygiene', 'cross-lab-review', 'effect', 'entrypoint-evidence', 'full-review', 'head-match', 'merge-queue', 'pr-body', 'reviewers', 'scope-lock', 'stop-paths',
+    'author-isolation', 'checks', 'commit-hygiene', 'cross-lab-review', 'effect', 'entrypoint-evidence', 'full-review', 'head-match', 'logical-scope', 'merge-queue', 'pr-body', 'reviewers', 'scope-lock', 'stop-paths',
   ]);
   for (const [name, term] of Object.entries(result.data.terms)) {
     expect(term.status).toBe(['stop-paths', 'commit-hygiene'].includes(name) ? 'pass' : 'n/a');
@@ -179,7 +182,7 @@ test('review matches current SHA, enforces all author labs, round budget and thr
   const legacy = facts(safe, pr, ...below);
   expect(legacy.code).toBe(2);
   expect(legacy.data.terms['cross-lab-review'].status).toBe('pass');
-  for (const term of ['full-review', 'entrypoint-evidence', 'author-isolation']) expect(legacy.data.terms[term].status).toBe('unknown');
+  for (const term of ['full-review', 'entrypoint-evidence', 'author-isolation', 'logical-scope']) expect(legacy.data.terms[term].status).toBe('unknown');
   const cases = [
     [{ comments: [], reviews: [marker(safe)] }, 'pass'],
     [{ comments: [marker(base), marker(safe)] }, 'pass'],
