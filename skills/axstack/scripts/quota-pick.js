@@ -301,7 +301,7 @@ function council(ctx, key, base, tokens) {
   const judges = bound('judge', JUDGES, 'high', 'judge');
   const missing = [...proposals, ...judges].filter((s) => s.missing).map((s) => s.missing);
   if (missing.length) return { ...base, action: 'held', reason: `incomplete council: missing ${missing.join(', ')}` };
-  return { ...base, action: 'pick', effort, proposals, judges };
+  return { ...base, action: 'pick', reason: 'pin: phase proposals and fresh judges', effort, proposals, judges };
 }
 
 /** @param {{ role: string, rebalance?: 'normal' | 'emergency', pools?: any, settings?: any, catalogs?: any[] | null, current?: string, lab?: string,
