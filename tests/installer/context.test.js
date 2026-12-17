@@ -3,6 +3,7 @@ import {
   chmodSync, linkSync, lstatSync, mkdirSync, readdirSync, readlinkSync,
   rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
+import { projectContext } from '../../src/context.js';
 import { makeTempRoot } from './helpers.js';
 
 const cli = `${import.meta.dir}/../../bin/axstack.js`;
@@ -27,7 +28,7 @@ afterEach(() => rmSync(home, { recursive: true, force: true }));
 
 function run(...args) {
   const result = Bun.spawnSync([process.execPath, cli, 'context', ...args], {
-    env: { HOME: home, BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" }, timeout: 5000,
+    env: { HOME: home, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' }, timeout: 5000,
   });
   const output = result.stdout.toString() + result.stderr.toString();
   expect(output).not.toContain('private');
@@ -35,12 +36,12 @@ function run(...args) {
   return { code: result.exitCode, output };
 }
 
-function snapshot() {
-  return ['', ...readdirSync(home, { recursive: true }).sort()].map(path => {
-    const file = `${home}/${path}`;
-    const stat = lstatSync(file, { bigint: true });
-    return [path, stat.ino, stat.mode, stat.ctimeNs, stat.isSymbolicLink() && readlinkSync(file)];
-  });
+function snapshot(file = home) {
+  const stat = lstatSync(file, { bigint: true });
+  const children = stat.isDirectory()
+    ? readdirSync(file).sort().map(name => snapshot(`${file}/${name}`))
+    : stat.isSymbolicLink() && readlinkSync(file);
+  return [file, stat.ino, stat.mode, stat.ctimeNs, children];
 }
 
 function preview(code = 0) {
@@ -74,6 +75,8 @@ test('four primaries, then six targets but still four destinations', () => {
 
 test('legacy prefix requires a line boundary and preserves routing and overrides', () => {
   const suffix = '\r\n<!-- axstack:begin v2 -->\nroute\n<!-- axstack:end -->\nprivate';
+  expect(projectContext(`old${suffix}`, core, 'old')).toBe(`${block}${suffix}`);
+  expect(projectContext(suffix, core, null)).toBe(`${suffix}\n\n${block}`);
   put(`${profile}/legacy.md`, 'old');
   put(claude, 'old' + suffix);
   expect(preview().destinations[0].bytes).toBe(Buffer.byteLength(block + suffix));
@@ -93,7 +96,7 @@ test('inclusive whole-file Antigravity limit counts UTF-8 bytes', () => {
 
 test('invalid input, unowned blocks and ambiguous markers hold', () => {
   for (const bad of [Buffer.from([255]), 'abc\0', block, '<!-- axstack:end -->',
-    '<!-- axstack-context:begin v2 -->', '<!--axstack-context:end-->']) {
+    '<!-- axstack-context:begin v2 -->', '<!--axstack-context:end-->', '<!-- axstack-context begin -->']) {
     put(claude, bad);
     preview(2);
   }
