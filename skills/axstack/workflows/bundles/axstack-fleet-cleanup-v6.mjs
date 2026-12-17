@@ -333,8 +333,11 @@ var MODELS = {
   neon: ["google", "antigravity", "gemini-4-neon", "thought_level"],
   astra: ["openai", "codex", "gpt-6.3-astra", "reasoningEffort"],
   opus: ["claude", "claudeAgent", "claude-opus-5-5", "effort"],
-  fable: ["claude", "claudeAgent", "claude-fable-5-2", "effort"]
+  fable: ["claude", "claudeAgent", "claude-fable-5-2", "effort"],
+  sol: ["openai", "codex", "gpt-6.2-sol", "reasoningEffort"],
+  haiku: ["claude", "claudeAgent", "claude-haiku-5-5", "effort"]
 };
+var MAINTENANCE_TOKENS = 80000;
 var BLOCKED = new Set(["exhausted", "throttled", "reserve"]);
 var HEALTHY = new Set(["ok", "unknown"]);
 var KEY_OF = { claude: "opus", google: "neon", openai: "astra" };
@@ -352,28 +355,54 @@ var ROLES = [
   "axstack-council"
 ];
 var PREFER = {
-  "axstack-owner": { "": "openai" },
-  "axstack-driver": { "": "openai", performance: "google", investigation: "google" },
-  "axstack-author": { "": "claude", performance: "google", investigation: "google" },
-  "axstack-reviewer": { "": "openai", peer: "google" }
+  "axstack-owner": { "": ["claude"] },
+  "axstack-driver": { "": ["openai"], performance: ["google"], investigation: ["google"] },
+  "axstack-author": { "": ["openai"], complex: ["openai"], performance: ["google"], investigation: ["google"] },
+  "axstack-reviewer": { "": ["openai", "google"], peer: ["google"] },
+  "axstack-sweeper": { maintenance: ["claude"] }
 };
-var PURPOSES = ["performance", "investigation", "peer"];
-function preferredLab(role, purpose) {
+var PURPOSES = ["performance", "investigation", "peer", "complex", "maintenance"];
+function preferredLab(role, purpose, banned = new Set) {
   if (purpose === "planning")
     throw Error("purpose planning uses --council for three blind proposals");
   if (purpose !== undefined && !PURPOSES.includes(purpose))
     throw Error(`invalid purpose ${purpose}`);
-  const lab = PREFER[role]?.[purpose ?? ""];
-  if (purpose !== undefined && !lab)
+  const labs = PREFER[role]?.[purpose ?? ""];
+  if (purpose !== undefined && !labs)
     throw Error(`purpose ${purpose} does not apply to ${role}`);
-  return lab ?? null;
+  return labs?.find((lab) => !banned.has(lab)) ?? null;
 }
-function assertAllowed(target) {
+function labOf(value) {
+  if (LABS.includes(value))
+    return value;
+  const lab = typeof value !== "string" ? null : /^gpt-\d/.test(value) ? "openai" : /^claude-[a-z]/.test(value) ? "claude" : value === MODELS.neon[2] ? "google" : null;
+  if (!lab)
+    throw Error(`invalid lab ${value}`);
+  return lab;
+}
+function checkRequest(o) {
+  if (!ROLES.includes(o.role))
+    throw Error(`unknown role ${o.role}`);
+  preferredLab(o.role, o.purpose);
+  for (const lab of [...o.authorLabs ?? [], ...o.exclude ?? []])
+    labOf(lab);
+  if (o.lab != null && !LABS.includes(o.lab))
+    throw Error(`invalid lab ${o.lab}`);
+  if (o.purpose === "complex" && o.lab != null && o.lab !== "openai") {
+    throw Error(`purpose complex pins Astra medium and conflicts with --lab ${o.lab}`);
+  }
+  if (o.purpose === "maintenance" && !(Number.isSafeInteger(o.tokens) && o.tokens >= 0)) {
+    throw Error("purpose maintenance requires --tokens");
+  }
+}
+function assertAllowed(target, role = undefined) {
   const options = target?.options;
   const entries = options && typeof options === "object" && !Array.isArray(options) ? Object.entries(options) : [];
   const value = entries[0]?.[1];
   if (/^claude-sonnet-/.test(target?.model))
     throw Error("Sonnet targets are banned");
+  if (/^gpt-[\d.]+-sol$/.test(target?.model) && role !== "axstack-author")
+    throw Error("Sol targets are limited to axstack-author");
   const allowed = /^claude-haiku-/.test(target?.model) ? ["medium"] : ["medium", "high"];
   if (entries.length !== 1 || !allowed.includes(value))
     throw Error(`banned effort ${value} for ${target?.model}`);
@@ -414,7 +443,7 @@ function candidate(ctx, key, value) {
     ctx.excluded.push({ lab, model, reason: "pool unknown" });
     return null;
   }
-  const target = assertAllowed({ providerInstanceId: instance.id, model, options: { [option]: value } });
+  const target = assertAllowed({ providerInstanceId: instance.id, model, options: { [option]: value } }, ctx.role);
   return {
     lab,
     model,
@@ -458,27 +487,37 @@ function ownerPick(ctx, current, prefer) {
 }
 function choose(role, ctx, o) {
   const high = (keys) => keys.map((k) => candidate(ctx, k, "high"));
-  const prefer = preferredLab(role, o.purpose);
+  const prefer = preferredLab(role, o.purpose, ctx.banned);
   const guarded = role !== "axstack-driver" || o.purpose !== undefined;
   switch (role) {
     case "axstack-owner":
       return ownerPick(ctx, o.current, prefer);
     case "axstack-driver":
-    case "axstack-author":
       return best(ctx, usable2(ctx, high(o.lab ? [KEY_OF[o.lab]] : ["astra", "opus", "neon"])), prefer, guarded);
-    case "axstack-reviewer": {
-      const banned = new Set([...o.authorLabs ?? [], ...o.exclude ?? []]);
+    case "axstack-author": {
+      if (o.purpose === "complex")
+        return usable2(ctx, [candidate(ctx, "astra", "medium")])[0] ?? null;
+      const keys = o.purpose === undefined ? { ...KEY_OF, openai: "sol" } : KEY_OF;
+      return best(ctx, usable2(ctx, high(o.lab ? [keys[o.lab]] : [keys.openai, "opus", "neon"])), prefer, guarded);
+    }
+    case "axstack-reviewer":
       for (const k of ["neon", "astra", "opus"]) {
-        if (banned.has(MODELS[k][0]))
+        if (ctx.banned.has(MODELS[k][0]))
           ctx.excluded.push({ lab: MODELS[k][0], model: MODELS[k][2], reason: "author or excluded lab" });
       }
-      return best(ctx, usable2(ctx, high(["neon", "astra", "opus"].filter((k) => !banned.has(MODELS[k][0])))), prefer, true);
-    }
+      return best(ctx, usable2(ctx, high(["neon", "astra", "opus"].filter((k) => !ctx.banned.has(MODELS[k][0])))), prefer, true);
     case "axstack-scout":
       return firstHealthy(ctx, [candidate(ctx, "astra", "medium")]);
     case "axstack-verifier":
       return usable2(ctx, [candidate(ctx, "astra", o.mode === "video" ? "high" : "medium")], new Set(["exhausted", "throttled"]))[0] ?? null;
     case "axstack-sweeper":
+      if (o.purpose === "maintenance") {
+        if (o.tokens > MAINTENANCE_TOKENS) {
+          ctx.reason = "maintenance sweep above 80k tokens";
+          return null;
+        }
+        return usable2(ctx, [candidate(ctx, "haiku", "medium")])[0] ?? null;
+      }
       return firstHealthy(ctx, ["neon", "opus", "astra"].map((k) => candidate(ctx, k, "medium")));
     default:
       throw Error(`unknown role ${role}`);
@@ -492,10 +531,18 @@ function council(ctx) {
   return usable2(ctx, [claude, candidate(ctx, "neon", "high"), candidate(ctx, "astra", "high")]);
 }
 function pick(o) {
-  if (!ROLES.includes(o.role))
-    throw Error(`unknown role ${o.role}`);
-  preferredLab(o.role, o.purpose);
-  const ctx = { rebalance: o.rebalance, pools: o.pools ?? {}, settings: o.settings, catalogs: o.catalogs ?? null, excluded: [] };
+  checkRequest(o);
+  const banned = new Set(o.role === "axstack-reviewer" ? [...o.authorLabs ?? [], ...o.exclude ?? []].map(labOf) : []);
+  const ctx = {
+    role: o.role,
+    rebalance: o.rebalance,
+    pools: o.pools ?? {},
+    settings: o.settings,
+    catalogs: o.catalogs ?? null,
+    excluded: [],
+    banned,
+    reason: null
+  };
   const degraded = Object.values(ctx.pools).filter((p) => p?.degraded || p?.partial || p?.stale).map((p) => p.lab);
   const base = {
     role: o.role,
@@ -512,7 +559,7 @@ function pick(o) {
   }
   const chosen = choose(o.role, ctx, o);
   if (!chosen)
-    return { ...base, action: "held", reason: `no eligible target for ${o.role}` };
+    return { ...base, action: "held", reason: ctx.reason ?? `no eligible target for ${o.role}` };
   return { ...base, action: "pick", lab: chosen.lab, target: chosen.target, modelSelection: chosen.modelSelection };
 }
 
@@ -571,7 +618,7 @@ async function workflowBinding(base, binding, role, cachePath = undefined) {
 
 // fleet-cleanup.mjs
 var workflow = "axstack-fleet-cleanup";
-var version = 5;
+var version = 6;
 var identity2 = workflow + "@" + version;
 var hosts = ["io", "iobook", "iobox", "iosatellite", "axat-vps"];
 var localHost = "axat-vps";
