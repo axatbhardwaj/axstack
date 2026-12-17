@@ -50,6 +50,7 @@ export function preferredLab(role, purpose, banned = new Set()) {
 }
 
 // Complete model IDs of each recognized family, so that a list, proxy or alias never passes as one.
+/** @type {[string, RegExp][]} */
 const MODEL_IDS = [
   ['openai', /^gpt-\d+(\.\d+)*-(astra|sol|luna|terra)$/],
   ['claude', /^claude-(fable|opus|sonnet|haiku)-\d+(-\d+)*$/],
