@@ -104,7 +104,7 @@ function complete(from, head, round = 1, lab = 'anthropic') {
     subsystem: 'fixture', paths, entrypoint: { path: paths.find(path => git('ls-tree', head, '--', path)), line: 1 },
     tests: [{ path: deleted, start: 1, end: 1 }], command: 'bun test', result: { head, exitCode: 0 },
   }], isolation: { groups: [] }, logicalScope: {
-    digest, run: 'run-1', status: 'completed', provider: 'claudeAgent', model: 'claude-haiku-5-5',
+    digest, run: 'run-1', status: 'completed', provider: 'claudeAgent', model: 'claude-haiku-5-5', effort: 'medium',
     verdict: 'one', splitPoints: [], reason: 'one fixture change',
   } }));
   const body = `<!-- axstack-review r=${round} sha=${head} lab=${lab} base=${from} scope=full digest=${digest} -->`;
