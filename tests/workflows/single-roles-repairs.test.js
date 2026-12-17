@@ -43,9 +43,10 @@ const even = usage(30, 30, 0.7);
 test('lab inputs accept only exact labs or complete recognized model IDs', () => {
   for (const id of ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.1-luna', 'gpt-6.1-terra']) expect(labOf(id), id).toBe('openai');
   for (const id of ['claude-opus-5-5', 'claude-fable-5-2', 'claude-haiku-5-5', 'claude-sonnet-5-5']) expect(labOf(id), id).toBe('claude');
-  expect(labOf('gemini-4-neon')).toBe('google');
+  for (const id of ['gemini-4-neon', 'gemini-4-hydrogen']) expect(labOf(id), id).toBe('google');
   for (const bad of ['gpt-6.2-sol,gemini-4-neon', 'claude-proxy', 'claude-opus', 'claude-opus-5-5-proxy', 'gpt-6',
-    'gpt-6.2', 'gpt-6.2-sol-mini', 'gpt-6.2-sol ', 'gpt-4o', 'claude-x-1', 'gemini-4-neon-preview', 'codex', 'garbage']) {
+    'gpt-6.2', 'gpt-6.2-sol-mini', 'gpt-6.2-sol ', 'gpt-4o', 'claude-x-1', 'gemini-4-neon-preview', 'codex', 'garbage',
+    'gemini-4-hydrogen-preview', 'gemini-4-hydrogen,gemini-4-neon', 'gemini-4-neonhydrogen', 'gemini-4']) {
     expect(() => labOf(bad), bad).toThrow(/invalid lab/);
   }
 });
