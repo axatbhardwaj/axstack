@@ -665,10 +665,11 @@ function pacePools(accounts, { now = Date.now(), holds = {} } = {}) {
     pacePool(lab, accounts.filter((a) => a.driver === DRIVERS[lab]), { now, holdUntil: holds[lab] ?? null })
   ]));
 }
+var atLeast = (value, threshold) => value >= threshold - 0.000000001;
 var share = (p) => (WEIGHTS[p.lab] ?? 0) * (p.remaining ?? 0);
 function leader(pools, prefer) {
   const top = Math.max(...pools.map((p) => p.headroom));
-  return pools.filter((p) => p.headroom >= top - 3).sort((a, b) => Number(b.lab === prefer) - Number(a.lab === prefer) || share(b) - share(a) || LABS.indexOf(a.lab) - LABS.indexOf(b.lab))[0];
+  return pools.filter((p) => atLeast(p.headroom, top - 3)).sort((a, b) => Number(b.lab === prefer) - Number(a.lab === prefer) || share(b) - share(a) || LABS.indexOf(a.lab) - LABS.indexOf(b.lab))[0];
 }
 function rank(pools, prefer = null) {
   const left = [...pools];
@@ -776,13 +777,22 @@ function preferredLab(role, purpose, banned = new Set) {
     throw Error(`purpose ${purpose} does not apply to ${role}`);
   return labs?.find((lab) => !banned.has(lab)) ?? null;
 }
+var MODEL_IDS = [
+  ["openai", /^gpt-\d+(\.\d+)*-(astra|sol|luna|terra)$/],
+  ["claude", /^claude-(fable|opus|sonnet|haiku)-\d+(-\d+)*$/],
+  ["google", new RegExp(`^${MODELS.neon[2]}$`)]
+];
 function labOf(value) {
   if (LABS.includes(value))
     return value;
-  const lab = typeof value !== "string" ? null : /^gpt-\d/.test(value) ? "openai" : /^claude-[a-z]/.test(value) ? "claude" : value === MODELS.neon[2] ? "google" : null;
+  const lab = typeof value === "string" ? MODEL_IDS.find(([, id]) => id.test(value))?.[0] : null;
   if (!lab)
     throw Error(`invalid lab ${value}`);
   return lab;
+}
+function provenanceGap(o) {
+  const review = o.role === "axstack-reviewer" && o.purpose !== "peer";
+  return review && !o.authorLabs?.length ? "missing --author-lab" : null;
 }
 function checkRequest(o) {
   if (!ROLES.includes(o.role))
@@ -856,71 +866,83 @@ function candidate(ctx, key, value) {
     modelSelection: { provider: driver, instanceId: instance.id, model, options: { ...target.options } }
   };
 }
-function usable2(ctx, cands, blocked = BLOCKED) {
+function usable2(ctx, cands) {
   return cands.filter((c) => {
-    if (c && blocked.has(c.pool.state))
+    if (c && BLOCKED.has(c.pool.state))
       ctx.excluded.push({ lab: c.lab, model: c.model, reason: `pool ${c.pool.state}` });
-    return c && !blocked.has(c.pool.state);
+    return c && !BLOCKED.has(c.pool.state);
   });
 }
 var trusted = (c) => measuredPool(c.pool) && !c.pool.stale;
-function best(ctx, cands, prefer = null, guarded = false) {
+function best(ctx, cands, prefer = null) {
   const eligible = ctx.rebalance === "emergency" ? cands.filter((c) => c.pool.state === "ok") : cands;
   const own = eligible.find((c) => c.lab === prefer);
-  const yields = guarded && own && !trusted(own) && eligible.some((c) => c !== own && trusted(c));
-  const leadingPool = rank(eligible.map((c) => c.pool), yields ? null : prefer)[0];
+  const yields = own && !trusted(own) && eligible.some((c) => c !== own && trusted(c));
+  const pools = eligible.map((c) => c.pool);
+  const leadingPool = rank(pools, yields ? null : prefer)[0];
+  ctx.why = leadingPool && leadingPool !== rank(pools)[0] ? `preference: ${leadingPool.lab} inside the 3-point band` : "pacing: best headroom";
   return eligible.find((c) => c.pool === leadingPool) ?? null;
 }
 function firstHealthy(ctx, cands) {
   const open = usable2(ctx, cands);
-  return open.find((c) => HEALTHY.has(c.pool.state)) ?? best(ctx, open);
+  const healthy = open.find((c) => HEALTHY.has(c.pool.state));
+  if (!healthy)
+    return best(ctx, open);
+  ctx.why = "preference: first healthy in the fixed chain";
+  return healthy;
+}
+function pinned(ctx, cands, why = "pin: required binding") {
+  ctx.why = why;
+  return usable2(ctx, cands)[0] ?? null;
 }
 function ownerPick(ctx, current, prefer) {
   const cands = usable2(ctx, [candidate(ctx, "neon", "high"), candidate(ctx, "astra", "high"), candidate(ctx, "opus", "high")]);
   const live = cands.filter((c) => {
-    if (c.pool.headroom >= -20)
+    if (atLeast(c.pool.headroom, -20))
       return true;
     ctx.excluded.push({ lab: c.lab, model: c.model, reason: "headroom below -20" });
     return false;
   });
   const kept = live.find((c) => c.model === current);
-  const ahead = kept ? live.filter((c) => c.pool.headroom >= kept.pool.headroom + 10) : live;
-  if (kept && !ahead.length)
+  const ahead = kept ? live.filter((c) => atLeast(c.pool.headroom - kept.pool.headroom, 10)) : live;
+  if (kept && !ahead.length) {
+    ctx.why = "incumbent: no challenger leads by 10 points";
     return kept;
-  return best(ctx, ahead, prefer, true);
+  }
+  return best(ctx, ahead, prefer);
 }
 function choose(role, ctx, o) {
   const high = (keys) => keys.map((k) => candidate(ctx, k, "high"));
   const prefer = preferredLab(role, o.purpose, ctx.banned);
-  const guarded = role !== "axstack-driver" || o.purpose !== undefined;
+  const paced = (cands) => o.lab ? pinned(ctx, cands, `pin: --lab ${o.lab}`) : best(ctx, usable2(ctx, cands), prefer);
   switch (role) {
     case "axstack-owner":
       return ownerPick(ctx, o.current, prefer);
     case "axstack-driver":
-      return best(ctx, usable2(ctx, high(o.lab ? [KEY_OF[o.lab]] : ["astra", "opus", "neon"])), prefer, guarded);
+      return paced(high(o.lab ? [KEY_OF[o.lab]] : ["astra", "opus", "neon"]));
     case "axstack-author": {
       if (o.purpose === "complex")
-        return usable2(ctx, [candidate(ctx, "astra", "medium")])[0] ?? null;
+        return pinned(ctx, [candidate(ctx, "astra", "medium")]);
       const keys = o.purpose === undefined ? { ...KEY_OF, openai: "sol" } : KEY_OF;
-      return best(ctx, usable2(ctx, high(o.lab ? [keys[o.lab]] : [keys.openai, "opus", "neon"])), prefer, guarded);
+      return paced(high(o.lab ? [keys[o.lab]] : [keys.openai, "opus", "neon"]));
     }
     case "axstack-reviewer":
       for (const k of ["neon", "astra", "opus"]) {
         if (ctx.banned.has(MODELS[k][0]))
           ctx.excluded.push({ lab: MODELS[k][0], model: MODELS[k][2], reason: "author or excluded lab" });
       }
-      return best(ctx, usable2(ctx, high(["neon", "astra", "opus"].filter((k) => !ctx.banned.has(MODELS[k][0])))), prefer, true);
+      return best(ctx, usable2(ctx, high(["neon", "astra", "opus"].filter((k) => !ctx.banned.has(MODELS[k][0])))), prefer);
     case "axstack-scout":
-      return firstHealthy(ctx, [candidate(ctx, "astra", "medium")]);
+      return pinned(ctx, [candidate(ctx, "astra", "medium")]);
     case "axstack-verifier":
-      return usable2(ctx, [candidate(ctx, "astra", o.mode === "video" ? "high" : "medium")], new Set(["exhausted", "throttled"]))[0] ?? null;
+      return pinned(ctx, [candidate(ctx, "astra", o.mode === "video" ? "high" : "medium")]);
     case "axstack-sweeper":
       if (o.purpose === "maintenance") {
         if (o.tokens > MAINTENANCE_TOKENS) {
           ctx.reason = "maintenance sweep above 80k tokens";
           return null;
         }
-        return usable2(ctx, [candidate(ctx, "haiku", "medium")])[0] ?? null;
+        return pinned(ctx, [candidate(ctx, "haiku", "medium")]);
       }
       return firstHealthy(ctx, ["neon", "opus", "astra"].map((k) => candidate(ctx, k, "medium")));
     default:
@@ -936,6 +958,9 @@ function council(ctx) {
 }
 function pick(o) {
   checkRequest(o);
+  const gap = provenanceGap(o);
+  if (gap)
+    return { role: o.role, ...o.purpose === undefined ? {} : { purpose: o.purpose }, action: "held", reason: gap, excluded: [] };
   const banned = new Set(o.role === "axstack-reviewer" ? [...o.authorLabs ?? [], ...o.exclude ?? []].map(labOf) : []);
   const ctx = {
     role: o.role,
@@ -945,7 +970,8 @@ function pick(o) {
     catalogs: o.catalogs ?? null,
     excluded: [],
     banned,
-    reason: null
+    reason: null,
+    why: null
   };
   const degraded = Object.values(ctx.pools).filter((p) => p?.degraded || p?.partial || p?.stale).map((p) => p.lab);
   const base = {
@@ -959,12 +985,12 @@ function pick(o) {
     const members = council(ctx);
     if (members.length < 2)
       return { ...base, action: "held", reason: "council needs at least two available labs" };
-    return { ...base, action: "pick", seats: members.map((c) => ({ lab: c.lab, target: c.target, modelSelection: c.modelSelection })) };
+    return { ...base, action: "pick", reason: "pin: one high seat per lab", seats: members.map((c) => ({ lab: c.lab, target: c.target, modelSelection: c.modelSelection })) };
   }
   const chosen = choose(o.role, ctx, o);
   if (!chosen)
     return { ...base, action: "held", reason: ctx.reason ?? `no eligible target for ${o.role}` };
-  return { ...base, action: "pick", lab: chosen.lab, target: chosen.target, modelSelection: chosen.modelSelection };
+  return { ...base, action: "pick", reason: ctx.why, lab: chosen.lab, target: chosen.target, modelSelection: chosen.modelSelection };
 }
 
 // ../scripts/pr-triage-binding.js
