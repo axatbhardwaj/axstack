@@ -82,7 +82,27 @@ test('readiness enforces cross-family author/reviewer independence and forbids S
   expect(assessRoleReadiness([author, astraRev], 'mixed').gaps)
     .toContain('axstack-reviewer must use a distinct model family from axstack-author');
   expect(assessRoleReadiness([opusRev.provider === 'claude' ? { ...author, provider: 'claude', model: 'claude-opus-5-5', modelClass: 'opus' } : author, solRev], 'mixed').gaps)
-    .toContain('axstack-reviewer must never select Sol');
+    .toContain('axstack-reviewer may bind Sol only as axstack-author');
+});
+
+test('readiness scopes Sol to the author role and keeps Sonnet banned', () => {
+  const solAuthor = role('axstack-author', 'gpt-6.2-sol', { modelClass: 'sol' });
+  const opusRev = role('axstack-reviewer', 'claude-opus-5-5', { provider: 'claude', modelClass: 'opus' });
+  expect(assessRoleReadiness([solAuthor, opusRev], 'mixed')).toEqual({ ready: true, gaps: [] });
+  expect(assessRoleReadiness([role('axstack-author', null, { modelClass: 'sol' })], 'mixed').gaps)
+    .not.toContain('axstack-author may bind Sol only as axstack-author');
+  for (const id of ['axstack-owner', 'axstack-driver', 'axstack-reviewer', 'axstack-scout', 'axstack-verifier', 'axstack-sweeper']) {
+    for (const sol of [role(id, 'gpt-6.2-sol', { modelClass: 'sol' }), role(id, null, { modelClass: 'sol' })]) {
+      expect(assessRoleReadiness([sol], 'mixed').gaps, id).toContain(`${id} may bind Sol only as axstack-author`);
+    }
+  }
+  // A Sol reviewer stays dependent on the Sol author's family, so that an alias cannot pass review independence.
+  expect(assessRoleReadiness([solAuthor, role('axstack-reviewer', 'gpt-6.3-astra', { modelClass: 'astra' })], 'mixed').gaps)
+    .toContain('axstack-reviewer must use a distinct model family from axstack-author');
+  for (const id of ['axstack-author', 'axstack-reviewer']) {
+    expect(assessRoleReadiness([role(id, 'claude-sonnet-5-5', { provider: 'claude', modelClass: 'sonnet' })], 'mixed').ready)
+      .toBe(false);
+  }
 });
 
 test('readiness enforces coding Neon high, verifier and scout Astra medium, and sweeper medium', () => {
