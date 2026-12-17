@@ -4,7 +4,7 @@ import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
 import { checkRule, reasonOf, requires, sentences } from './prose-contract.js';
 
 const repo = mkdtempSync(`${process.env.TMPDIR}/packet-`);
-const env = { ...gitEnv(), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+const env = { ...gitEnv(), GIT_CONFIG_GLOBAL: `${repo}/.gitconfig`, GIT_CONFIG_NOSYSTEM: '1' };
 const cli = `${import.meta.dir}/../../bin/axstack.js`;
 const moved = 'new name\twith\nlines';
 let root, base, head;
