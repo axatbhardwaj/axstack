@@ -104,7 +104,7 @@ Usage:
   axstack desktop install|doctor  See desktop --help.
   axstack context install|doctor|uninstall|restore  See context --help.
   axstack harness install|doctor  See harness --help.
-  axstack quota --help | pr --help | dispatch --help | load --help
+  axstack quota --help | pr --help | dispatch --help | load --help | fleet --help
   axstack --help | --version
 
 Commands:
