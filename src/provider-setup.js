@@ -113,7 +113,8 @@ Reads the private providers.json profile and T3 settings.json. No service change
 ${scope}
 Exit 0 success or skipped, 1 invalid arguments, 2 held or doctor found drift.`;
 
-export function providersCli([verb, ...flags]) {
+export function providersCli(argv) {
+  const [verb, ...flags] = argv;
   if (verb === '--help' && !flags.length) {
     console.log(help);
     return 0;
