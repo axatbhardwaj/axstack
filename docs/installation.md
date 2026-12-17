@@ -127,7 +127,7 @@ When Claude settings management is enabled (not `--no-claude-settings`), Axstack
 ## Exit codes and troubleshooting
 
 - `0`: Clean or idempotent install (including preserved edits to ordinary skill files), gap-free `check`, completed `uninstall`, `--help`, or `--version`.
-- `1`: Bun `<1.3.14`, invalid/obsolete flags, missing `--yes` for home writes, bundle/symlink/manifest errors, ownership/instruction conflicts, role readiness gaps, PATH shim drift, or failed capability probes.
+- `1`: Bun `<1.3.14`, invalid/obsolete flags, missing `--yes` for home writes, bundle/symlink/manifest errors, ownership/instruction conflicts, role readiness gaps (an unready bundle preset stops install before any write), PATH shim drift, or failed capability probes.
 
 When `axstack check` reports `axstack-path` drift, remove or relink the shadowed binary so a single `axstack` realpath resolves on `PATH`, then rerun `axstack check`.
 
