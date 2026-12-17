@@ -5,7 +5,7 @@ Start these journeys in your T3 thread using `$skill` in Codex or `/skill` in Cl
 ## Plan and build a feature
 
 1. Run `$axstack-plan Scope account recovery with clear acceptance criteria and task slices.` to settle requirements, trade-offs, and executable slices.
-2. For high-stakes or ambiguous architecture choices, invoke `$axstack-council` (3 blind `high` lab proposals for direct synthesis, or add `--judge` for anonymized 3-lab Arena ranking).
+2. For high-stakes or ambiguous architecture choices, invoke `$axstack-council` (3 blind lab proposals, always ranked by 3 anonymous `high` judges before the owner decides).
 3. Run `$axstack-implement Build the approved slices.` The driver delegates each writer to an isolated worktree (`axstack-author`), runs one cross-lab `axstack-reviewer` at the exact SHA, checks `axstack pr facts`, and merges eligible own PRs once CI is green.
 
 ## Small fix
