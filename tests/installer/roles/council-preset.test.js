@@ -77,3 +77,11 @@ test('Hydrogen, Luna and Terra resolve to their labs in both binding helpers', (
     expect(['luna', 'terra'].map((modelClass) => helper.roleFamily({ modelClass }))).toEqual(['codex', 'codex']);
   }
 });
+
+test('judged presets accept reordered phase keys and reject leftover legacy seats', () => {
+  const role = byId('axstack-council');
+  role.council.phases = Object.fromEntries(Object.entries(role.council.phases).reverse());
+  expect(roles.assessRoleReadiness([role], 'mixed').ready).toBe(true);
+  role.council.seats = role.council.judges;
+  expect(roles.assessRoleReadiness([role], 'mixed').ready).toBe(false);
+});
