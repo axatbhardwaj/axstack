@@ -66,9 +66,9 @@ function liveCapabilities({
   codex = true,
   claude = true,
   google = true,
-  codexModels = ['gpt-6.3-astra', 'gpt-6.2-sol'],
-  claudeModels = ['claude-opus-5-5', 'claude-fable-5-2', 'claude-haiku-5-5'],
-  googleModels = ['gemini-4-neon'],
+  codexModels = ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6-luna', 'gpt-6.1-terra'],
+  claudeModels = ['claude-opus-5-5', 'claude-fable-5-2', 'claude-haiku-5-5', 'claude-sonnet-5-5'],
+  googleModels = ['gemini-4-neon', 'gemini-4-hydrogen'],
   codexEfforts = ['low', 'medium', 'high', 'xhigh'],
   claudeEfforts = ['low', 'medium', 'high'],
   googleEfforts = ['low', 'medium', 'high'],
@@ -109,7 +109,8 @@ describe('dispatch.js CLI', () => {
       '--tokens', '--mode', '--round', '--security', '--capabilities',
       '--settings', '--usage-file', '--catalog-dir', '--cache-file', '--now', '--json',
       'read-only', '0', '1', '2', '--purpose', 'performance|investigation|peer|complex|maintenance', 'planning uses --council',
-      'astra medium', 'haiku medium', '80000',
+      'astra medium', 'haiku medium', '80000', '--phase', 'scout|research|alignment|spec|tickets|recovery',
+      '--budget', '--evidence', 'always judged', 'never completed calls',
     ]) {
       expect(r.stdout.toLowerCase()).toContain(token.toLowerCase());
     }
@@ -302,14 +303,17 @@ describe('dispatch.js CLI', () => {
     expect(runDispatch(['--help']).stdout).toContain(after);
   });
 
-  test('axstack-scout and axstack-verifier pin Astra medium, video Astra high', () => {
+  test('axstack-scout dispatches the scouting panel and verifier pins Astra medium, video Astra high', () => {
     const fx = makeFixture();
     const astra = (effort) => ({ providerInstanceId: 'codex', model: 'gpt-6.3-astra', options: { reasoningEffort: effort } });
-    for (const tokens of ['80000', '80001']) {
-      const scout = runDispatch(['--role', 'axstack-scout', '--tokens', tokens, ...fx.baseArgs]);
-      expect(scout.exitCode).toBe(0);
-      expect(scout.json.target).toEqual(astra('medium'));
-    }
+    const scout = runDispatch(['--role', 'axstack-scout', '--tokens', '80000', ...fx.baseArgs]);
+    expect(scout.exitCode).toBe(0);
+    expect(scout.json).toMatchObject({ role: 'axstack-scout', phase: 'scout', mode: 'judged' });
+    expect(scout.json.proposals.map((s) => s.target.model).sort())
+      .toEqual(['claude-haiku-5-5', 'gemini-4-hydrogen', 'gpt-6-luna']);
+    expect(scout.json.proposals.map((s) => s.delegateArgs.role)).toEqual(['research', 'research', 'research']);
+    const big = runDispatch(['--role', 'axstack-scout', '--tokens', '80001', ...fx.baseArgs]);
+    expect([big.exitCode, big.json.action, big.json.reason]).toEqual([2, 'held', 'Haiku proposal above 80k tokens']);
 
     for (const mode of ['browser', 'device']) {
       const verifier = runDispatch(['--role', 'axstack-verifier', '--mode', mode, ...fx.baseArgs]);
@@ -360,10 +364,8 @@ describe('dispatch.js CLI', () => {
     const fxNoMedium = makeFixture({
       caps: liveCapabilities({ codexEfforts: ['low', 'high'] }),
     });
-    for (const role of ['axstack-scout', 'axstack-verifier']) {
-      const noMedium = runDispatch([
-        '--role', role, '--mode', 'device', '--capabilities', fxNoMedium.capsFile, ...fxNoMedium.baseArgs,
-      ]);
+    for (const args of [['--role', 'axstack-scout', '--tokens', '10'], ['--role', 'axstack-verifier', '--mode', 'device']]) {
+      const noMedium = runDispatch([...args, '--capabilities', fxNoMedium.capsFile, ...fxNoMedium.baseArgs]);
       expect(noMedium.exitCode).toBe(2);
       expect(noMedium.json.action).toBe('held');
       expect(noMedium.json.reason).toMatch(/capability|reasoningEffort=medium/i);
@@ -382,8 +384,8 @@ describe('dispatch.js CLI', () => {
     const fxNoAstra = makeFixture({
       caps: liveCapabilities({ codexModels: ['gpt-6.2-sol'] }),
     });
-    for (const role of ['axstack-scout', 'axstack-verifier']) {
-      const noAstra = runDispatch(['--role', role, '--capabilities', fxNoAstra.capsFile, ...fxNoAstra.baseArgs]);
+    for (const args of [['--role', 'axstack-scout', '--tokens', '10'], ['--role', 'axstack-verifier']]) {
+      const noAstra = runDispatch([...args, '--capabilities', fxNoAstra.capsFile, ...fxNoAstra.baseArgs]);
       expect(noAstra.exitCode).toBe(2);
       expect(noAstra.json.action).toBe('held');
       expect(JSON.stringify(noAstra.json)).not.toContain('"model":"gpt-6.2-sol"');
@@ -446,35 +448,102 @@ describe('dispatch.js CLI', () => {
     expect(runDispatch(['--role', 'axstack-author', '--lab', 'gpt-6.2-sol', ...fx.baseArgs]).exitCode).toBe(1);
   });
 
-  test('--council emits 3 blind high seats and --judge adds blindLabels and arena rubric', () => {
+  test('--council plans three proposals and three blind judges for every phase, with --judge as an alias', () => {
     const fx = makeFixture({ caps: liveCapabilities() });
-    const fast = runDispatch(['--council', '--capabilities', fx.capsFile, ...fx.baseArgs]);
-    expect(fast.exitCode).toBe(0);
-    expect(fast.json.action).toBe('pick');
-    expect(fast.json.mode).toBe('fast-council');
-    expect(fast.json.seats).toHaveLength(3);
-    expect(fast.json.seats.map((s) => s.lab).sort()).toEqual(['claude', 'google', 'openai']);
-    for (const seat of fast.json.seats) {
-      expect(seat.delegateArgs).toEqual({
-        role: 'design',
-        isolation: 'shared',
-        target: seat.target,
-      });
+    const spec = runDispatch(['--council', '--capabilities', fx.capsFile, ...fx.baseArgs]);
+    expect(spec.exitCode).toBe(0);
+    expect(spec.json).toMatchObject({ action: 'pick', role: 'axstack-council', phase: 'spec', budget: false, mode: 'judged',
+      requiredCalls: 6, blindLabels: ['A', 'B', 'C'] });
+    expect(spec.json.proposals.map((s) => s.lab)).toEqual(['claude', 'openai', 'google']);
+    expect(spec.json.judges.map((s) => s.target.model)).toEqual(['claude-fable-5-2', 'gpt-6.3-astra', 'gemini-4-neon']);
+    for (const seat of spec.json.proposals) {
+      expect(seat.delegateArgs).toEqual({ role: 'design', isolation: 'shared', target: seat.target });
+    }
+    for (const seat of spec.json.judges) {
+      expect(seat.delegateArgs).toEqual({ role: 'review', isolation: 'shared', target: seat.target });
       expect(Object.values(seat.target.options)).toEqual(['high']);
     }
-    expect(fast.json.blindLabels).toBeUndefined();
+    expect(spec.json.judgeRubric).toEqual({ forcedRank: ['#1', '#2', '#3'],
+      requiredSections: ['forced-rank', 'objections-with-evidence', 'strongest-idea'], bannedScoring: '1-10' });
+    expect(spec.json.evidenceCheck).toBe('axstack dispatch --council --phase spec --evidence FILE');
+    expect(spec.json).not.toHaveProperty('seats');
 
-    const judge = runDispatch(['--council', '--judge', '--capabilities', fx.capsFile, ...fx.baseArgs]);
-    expect(judge.exitCode).toBe(0);
-    expect(judge.json.mode).toBe('arena-judge');
-    expect(judge.json.blindLabels).toEqual(['A', 'B', 'C']);
-    expect(judge.json.judgeRubric).toMatchObject({
-      forcedRank: ['#1', '#2', '#3'],
-      bannedScoring: '1-10',
-    });
-    expect(judge.json.judgeRubric.requiredSections).toEqual(
-      expect.arrayContaining(['forced-rank', 'dealbreakers', 'best-idea-to-steal']),
-    );
+    const judged = runDispatch(['--council', '--judge', '--capabilities', fx.capsFile, ...fx.baseArgs]);
+    expect(judged.json.proposals).toEqual(spec.json.proposals);
+    expect(judged.json.mode).toBe('judged');
+
+    const research = runDispatch(['--council', '--phase', 'research', '--capabilities', fx.capsFile, ...fx.baseArgs]);
+    expect(research.json.proposals.map((s) => s.target.model)).toEqual(['claude-sonnet-5-5', 'gpt-6.2-sol', 'gemini-4-hydrogen']);
+    expect(research.json.proposals.map((s) => s.delegateArgs.role)).toEqual(['research', 'research', 'research']);
+    const budget = runDispatch(['--council', '--phase', 'research', '--budget', '--tokens', '5000', '--capabilities',
+      fx.capsFile, ...fx.baseArgs]);
+    expect(budget.json).toMatchObject({ phase: 'research', budget: true });
+    expect(budget.json.proposals.map((s) => s.target.model)).toEqual(['claude-haiku-5-5', 'gpt-6.1-terra', 'gemini-4-hydrogen']);
+    expect(budget.json.evidenceCheck).toBe('axstack dispatch --council --phase research --budget --evidence FILE');
+  });
+
+  test('a Fable fallback is disclosed on the seat it replaces', () => {
+    const fx = makeFixture({ caps: liveCapabilities({ claudeModels: ['claude-opus-5-5'] }) });
+    const r = runDispatch(['--council', '--phase', 'recovery', '--capabilities', fx.capsFile, ...fx.baseArgs]);
+    expect(r.exitCode).toBe(0);
+    for (const seat of [r.json.proposals[0], r.json.judges[0]]) {
+      expect(seat.target.model).toBe('claude-opus-5-5');
+      expect(seat.fallback.from).toBe('claude-fable-5-2');
+    }
+  });
+
+  test('incompatible Council flags exit 1 before probing providers or reading inputs', () => {
+    const missing = ['--usage-file', '/nonexistent/usage.json', '--settings', '/nonexistent/settings.json', '--json'];
+    for (const [args, message] of [
+      [['--council', '--phase', 'planning'], 'invalid phase planning'],
+      [['--council', '--budget'], '--budget applies only to --phase research'],
+      [['--council', '--phase', 'scout'], 'requires --tokens'],
+      [['--phase', 'spec', '--role', 'axstack-author'], '--phase and --budget require --council'],
+      [['--role', 'axstack-scout', '--phase', 'spec', '--tokens', '1'], 'axstack-scout takes only --phase scout'],
+      [['--council', '--round', '1'], '--round does not apply to a Council panel'],
+      [['--council', '--lab', 'openai'], '--lab does not apply to a Council panel'],
+      [['--council', '--author-lab', 'openai'], '--author-lab does not apply to a Council panel'],
+      [['--role', 'axstack-scout', '--tokens', '1', '--mode', 'browser'], '--mode does not apply to a Council panel'],
+      [['--council', '--security'], '--security does not apply to a Council panel'],
+      [['--council', '--purpose', 'planning'], 'purpose planning uses --council'],
+      [['--council', '--evidence', '/nonexistent/e.json', '--capabilities', '/x'], '--evidence takes only'],
+      [['--role', 'axstack-author', '--evidence', '/nonexistent/e.json'], '--evidence requires --council'],
+    ]) {
+      const r = runDispatch([...args, ...missing]);
+      expect([r.exitCode, r.stdout], args.join(' ')).toEqual([1, '']);
+      expect(r.stderr, args.join(' ')).toContain(message);
+    }
+  });
+
+  test('--evidence validates supplied Council evidence without probing', () => {
+    const fx = makeFixture();
+    const sha = (text) => new Bun.CryptoHasher('sha256').update(text).digest('hex');
+    const brief = 'Frozen brief';
+    const packet = '## A\none\n## B\ntwo\n## C\nthree';
+    const seat = (lab, model, run, extra) => ({ lab, model, effort: 'high', run, ...extra });
+    const judge = (lab, model, run, rank) => seat(lab, model, run, { packetDigest: sha(packet), rank,
+      objections: [], strongestIdea: 'keep it' });
+    const evidence = { format: 'axstack-council-evidence/1', phase: 'recovery', briefDigest: sha(brief), packetDigest: sha(packet),
+      packet,
+      proposals: [seat('claude', 'claude-fable-5-2', 'p1', { label: 'A', briefDigest: sha(brief) }),
+        seat('openai', 'gpt-6.3-astra', 'p2', { label: 'B', briefDigest: sha(brief) }),
+        seat('google', 'gemini-4-neon', 'p3', { label: 'C', briefDigest: sha(brief) })],
+      judges: [judge('claude', 'claude-fable-5-2', 'j1', ['B', 'C', 'A']), judge('openai', 'gpt-6.3-astra', 'j2', ['A', 'C', 'B']),
+        judge('google', 'gemini-4-neon', 'j3', ['B', 'A', 'C'])] };
+    const file = join(fx.dir, 'evidence.json');
+    writeFileSync(file, JSON.stringify(evidence));
+    const ok = runDispatch(['--council', '--phase', 'recovery', '--evidence', file, '--json']);
+    expect(ok.exitCode).toBe(0);
+    expect(ok.json).toMatchObject({ action: 'valid', phase: 'recovery', outsideLabPoints: { A: 3, B: 4, C: 2 } });
+    const wrongPhase = runDispatch(['--council', '--evidence', file, '--json']);
+    expect([wrongPhase.exitCode, wrongPhase.json.action]).toEqual([2, 'held']);
+    evidence.judges.pop();
+    writeFileSync(file, JSON.stringify(evidence));
+    const missing = runDispatch(['--council', '--phase', 'recovery', '--evidence', file, '--json']);
+    expect([missing.exitCode, missing.json.action]).toEqual([2, 'held']);
+    expect(missing.json.errors).toContain('expected 3 judgments, got 2');
+    writeFileSync(file, 'not json');
+    expect(runDispatch(['--council', '--phase', 'recovery', '--evidence', file]).exitCode).toBe(1);
   });
 
   test('dispatch.js honors active holds in --cache-file while staying strictly read-only', () => {
@@ -516,7 +585,7 @@ describe('dispatch.js CLI', () => {
         const r = runDispatch([...args, '--capabilities', fx.capsFile, ...fx.baseArgs]);
         expect(r.exitCode).toBe(2);
         expect(r.json.action).toBe('held');
-        expect(r.json.seats).toBeUndefined();
+        expect(r.json.proposals).toBeUndefined();
         expect(r.json.delegateArgs).toBeUndefined();
       }
     });
@@ -614,15 +683,16 @@ describe('dispatch.js CLI', () => {
     expect(helpRes.stdout.toLowerCase()).toContain('hub');
   });
 
-  test.each([false, true])('council requires three labs (judge=%s)', (judge) => {
+  test.each([false, true])('council holds without all three labs (judge=%s)', (judge) => {
     const twoLabCaps = liveCapabilities();
     twoLabCaps.providers = twoLabCaps.providers.filter((p) => p.driverKind !== 'codex');
     const fx = makeFixture({ caps: twoLabCaps, usage: [] });
     const r = runDispatch(['--council', ...(judge ? ['--judge'] : []), '--capabilities', fx.capsFile, ...fx.baseArgs]);
     expect(r.exitCode).toBe(2);
     expect(r.json.action).toBe('held');
-    expect(r.json.reason).toMatch(/3/);
-    expect(r.json.seats).toBeUndefined();
+    expect(r.json.reason).toMatch(/incomplete council: missing proposal openai/);
+    expect(r.json.proposals).toBeUndefined();
+    expect(r.json.judges).toBeUndefined();
     expect(r.json.blindLabels).toBeUndefined();
     expect(r.json.judgeRubric).toBeUndefined();
   });
