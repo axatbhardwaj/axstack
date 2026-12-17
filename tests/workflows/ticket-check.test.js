@@ -318,3 +318,68 @@ test('single kindless diagrams have a Tickets group and no matrix class', () => 
   const { out } = check(plan, '--mermaid');
   expect(out).toContain('Matrix n/a.\n  subgraph Tickets');
 });
+
+function changed(text, id = 'T1', plan = draft()) {
+  const file = `${scratch}/changes`;
+  writeFileSync(file, text);
+  return check({ designDiagram: diagram, ...plan }, '--ticket', id, '--changed', file);
+}
+
+test('count plain paths, status records and both sides of copies and renames', () => {
+  expect(changed('T1/a b\nM\tT1/c\nC080\tT1/d\tT1/e\nR100\tT1/f\tT1/g\n'))
+    .toEqual({ exitCode: 0, out: 'Ticket T1 owns 6 changed paths.\n', err: '' });
+});
+
+for (const line of ['R100\tother\tT1/new', 'C090\tT1/old\tother', 'other', 'D\tother']) {
+  test(`reject outside path in ${line}`, () => {
+    expect(changed(line)).toEqual({ exitCode: 1, out: '', err: 'changed path "other" is outside ticket "T1"\n' });
+  });
+}
+
+test('validate map before ownership and distinguish empty, unknown and unreadable', () => {
+  expect(changed('\n')).toMatchObject({ exitCode: 1, err: expect.stringContaining('--changed lists no paths') });
+  expect(changed('T1/a', 'missing').exitCode).toBe(1);
+  expect(changed('', 'missing', { designDiagram: '' }).err).toContain('designDiagram');
+  expect(withDiagram(draft(), '--ticket', 'T1', '--changed', `${scratch}/absent`).exitCode).toBe(2);
+  expect(check(draft(), '--changed', 'file').exitCode).toBe(2);
+});
+
+function spec(markdown) {
+  const file = `${scratch}/spec.md`;
+  writeFileSync(file, markdown);
+  return invoke('--spec', file);
+}
+
+const fenced = source => '~~~mermaid\n' + source + '\n~~~\n';
+
+test('spec requires an ELK flowchart in the first Mermaid fence', () => {
+  expect(spec('# no diagram').exitCode).toBe(1);
+  expect(spec(fenced('sequenceDiagram') + fenced(diagram)).exitCode).toBe(1);
+  const fallback = diagram.replace('  layout: elk\n', '').replace('flowchart TB', 'flowchart TB\n%% layout-fallback: legacy');
+  expect(spec(fenced(fallback) + fenced(diagram)).exitCode).toBe(1);
+  expect(spec('~~~js\nx\n~~~\n' + fenced(diagram))).toMatchObject({ exitCode: 0, out: 'Spec diagram ok.\n' });
+});
+
+test('pass overview errors through to the caller', () => {
+  expect(spec(fenced(diagram.replace('flowchart TB', 'flowchart LR'))))
+    .toMatchObject({ exitCode: 1, err: expect.stringContaining('overview block 1') });
+});
+
+test('unavailable renderer holds with exit 2 and preserves stderr', async () => {
+  const copy = `${scratch}/ticket-check.js`;
+  await Bun.write(copy, Bun.file(script));
+  writeFileSync(`${scratch}/mermaid-check.js`, 'console.error("offline"); process.exit(3);');
+  const file = `${scratch}/valid.md`;
+  writeFileSync(file, fenced(diagram));
+  const result = Bun.spawnSync([process.execPath, copy, '--spec', file]);
+  expect(result.exitCode).toBe(2);
+  expect(result.stderr.toString()).toContain('offline\nhold: renderer unavailable');
+});
+
+test('help describes the complete schema and command forms', () => {
+  const { out } = invoke('--help');
+  for (const word of ['--changed', '--ticket', '--spec', '--mermaid', 'actions', 'testPaths',
+    'designDiagram', 'dependencies', 'Concept.action', 'uncoupled', 'decoupled', 'coupled']) {
+    expect(out).toContain(word);
+  }
+});
