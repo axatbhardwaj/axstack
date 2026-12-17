@@ -97,7 +97,7 @@ Usage:
   axstack uninstall --skills-dir <dir> [--instructions <file>] [--claude-settings <file>|--no-claude-settings] [--harness <name>] [--force] [--yes]
   axstack voa --help
   axstack workflow --help
-  axstack context install [--json]  Read-only core preview. See context --help.
+  axstack context install|doctor|uninstall|restore  See context --help.
   axstack quota --help | pr --help | dispatch --help | load --help
   axstack --help | --version
 
