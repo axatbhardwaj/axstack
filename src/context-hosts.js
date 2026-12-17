@@ -1,0 +1,74 @@
+import { readFileSync } from 'node:fs';
+import { profileText } from './context-block.js';
+import { PROFILE, requireSafe } from './context-files.js';
+import { frontMatter, listMarkdown } from './context-modules.js';
+import { hashContent } from './manifest.js';
+
+const directory = `${PROFILE}/hosts`;
+export const TASK_CLASSES = [
+  'browser-test', 'teams-read', 'android-emulator', 'heavy-cpu', 'gpu', 'unattended',
+];
+
+// Pure parser shared with placement, so that routing reads the same declared facts.
+export function parseHostCard(name, text) {
+  const stem = name.replace(/\.md$/, '');
+  requireSafe(/^[a-z0-9][a-z0-9-]*$/.test(stem));
+  const { fields, body } = frontMatter(text, ['host', 'role', 'summary', 'accepts', 'denies']);
+  // Keep the rendered body free of control bytes, because it reaches every agent prompt.
+  requireSafe(!/[^\P{Cc}\t\n\r]/u.test(body));
+  const list = key => fields.get(key)?.split(',').map(value => value.trim()) ?? [];
+  const accepts = list('accepts');
+  const denies = list('denies');
+  for (const values of [accepts, denies]) {
+    requireSafe(values.every(value => TASK_CLASSES.includes(value)) &&
+      new Set(values).size === values.length);
+  }
+  const role = fields.get('role');
+  const summary = fields.get('summary');
+  requireSafe(fields.get('host') === stem && role && summary &&
+    !accepts.some(value => denies.includes(value)));
+  return { host: stem, role, summary, accepts, denies, body, hash: hashContent(text) };
+}
+
+// Cards sorted by host, or null without hosts/, because unseeded hosts have no cards yet.
+export function readHosts(files) {
+  const names = listMarkdown(files, directory);
+  return names && names.map(name => {
+    requireSafe(/^[a-z0-9][a-z0-9-]*\.md$/.test(name));
+    return parseHostCard(name, profileText(files, `hosts/${name.slice(0, -3)}`));
+  }).sort((left, right) => (left.host < right.host ? -1 : 1));
+}
+
+// Kernel hostname without node:os, because src/ allows only the node:fs built-ins.
+export function localHostname() {
+  try {
+    return readFileSync('/proc/sys/kernel/hostname', 'utf8').trim();
+  } catch {
+    return Bun.spawnSync(['uname', '-n']).stdout.toString().trim();
+  }
+}
+
+export function hostCardStatus({ hosts, hostname }) {
+  if (!hosts) return 'absent';
+  return hosts.some(card => card.host === hostname) ? 'present' : 'missing';
+}
+
+// Append This host and the fleet index, leaving the text unchanged without hosts/.
+export function withHosts(text, profile) {
+  if (!profile?.hosts) return text;
+  const { hosts, hostname } = profile;
+  const list = values => (values.length ? values.join(', ') : 'none');
+  const local = hosts.find(card => card.host === hostname);
+  const self = local ? [
+    `${local.host} · ${local.role} · ${local.summary}`,
+    `Accepts (declared): ${list(local.accepts)}`,
+    `Denies (declared): ${list(local.denies)}`,
+    local.body.trim(),
+    'Declared only; confirm live state with `axstack fleet view --task <class> --json`' +
+      ' before routing, because declared facts can be stale.',
+  ] : [`This host: unknown (no hosts/${hostname}.md).`];
+  const fleet = hosts.map(card => `- ${card.host}: ${card.role}, ${card.summary}; ` +
+    `accepts ${list(card.accepts)}; denies ${list(card.denies)}`);
+  const index = fleet.length ? ['', '## Fleet hosts (declared)', ...fleet] : [];
+  return [text, '## This host', ...self, ...index, ''].join('\n');
+}
