@@ -13,16 +13,19 @@ red-to-green regression evidence before fresh independent review, because
 advice needs validation. Council never grants approval or resets rounds, because
 [limits](../axstack-implement/SKILL.md#3-publish-and-review) still apply.
 
-1. Freeze one brief with the question, source revision, acceptance criteria,
-   exclusions, evidence pointers, output budget and return format. Record its
-   SHA-256. Ask for a proposal, trade-offs, strongest objection, likely failure
+1. Draft one brief with the question, source revision, acceptance criteria,
+   exclusions, evidence pointers, output budget and return format. Ask for a
+   proposal, trade-offs, strongest objection, likely failure
    and the cheapest discriminating check.
 2. Run `axstack dispatch --council --phase P --capabilities "$CAPS" --json`
    with `scout`, `research`, `alignment`, `spec` (default), `tickets` or
    `recovery`. Add `--budget` for budget research and `--tokens` for a Haiku
    seat. Hold a missing seat on exit 2 and report the gap, because an incomplete
    panel cannot support the comparison. Disclose any returned Fable fallback.
-3. Pass each `proposals[].delegateArgs` to a separate read-only
+3. Include `seatRules` verbatim in the brief and packet and have each seat
+   follow them, because draft effort can bias decisions. Freeze the brief
+   and record its SHA-256.
+   Pass each `proposals[].delegateArgs` to a separate read-only
    `delegate_task` in parallel with the identical brief. Never disclose other
    proposals, seats or interim results.
 4. Every phase is always judged. Strip names, models, run links and metadata.
