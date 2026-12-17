@@ -111,6 +111,53 @@ Native T3 workflows (`axstack-load-probe`, `axstack-pr-triage`, `axstack-dependa
 
 When rendering any host schedule prompt checked by `schedule-drift.js`, substitute every `{{HOST_*}}` token from the private host binding; never deploy a prompt with an unfilled placeholder.
 
+## Handing off an existing shared profile
+
+This is a one-time migration. The routine release workflow below does not
+coordinate the change of writer. The operating system still owns installed
+software, transport, service readiness and the host inventory.
+
+1. **Record the baseline.** Inventory each package entry point, enabled
+   harness, provider registration, workflow opt-in, timer and pool override.
+   Take private snapshots of instruction bytes, permissions and alias targets.
+   Preserve the prior verified package and installer for rollback. Keep the
+   original profile, overrides and optional templates outside the package,
+   because these files may contain personal instructions.
+2. **Stage the release.** Verify the published version and registry integrity
+   before installing a canary, because a version string alone cannot identify
+   the artifact. Update the owned skills and routing block for each installed
+   harness. Stage the reviewed [private inputs](installation.md#optional-harness-settings)
+   and the exact legacy prefix. Keep the existing context writer active.
+   Run `axstack context install --json` without `--apply`. A successful preview
+   must account for every target and preserve all text outside that prefix.
+   Before first activation, `axstack context doctor --json` reports missing
+   managed blocks. Any other unexpected state stops expansion.
+3. **Verify every installation.** Repeat on the remaining hosts only after
+   the canary passes, because mixed versions complicate recovery. Check
+   `axstack --version`, PATH aliases, `axstack check` for each harness, live
+   catalogs and role picks, quota, timer state, pool overrides and existing
+   workflow registrations against the baseline. Run only the applicable
+   settings doctors. Verify existing desktop and private integration opt-ins
+   separately. A skipped check does not verify a requested binding.
+4. **Retire the old writer.** Deploy the package-only handoff only after
+   every host passes, because a remaining legacy writer can replace active
+   context. Verify every installed CLI copy and default setup path. In
+   disposable homes, check that retired commands refuse writes and repeated
+   setup leaves user files untouched. Include a control that rewrites the
+   same bytes, because content hashes alone miss duplicate writes.
+5. **Activate.** After verifying retirement everywhere, repeat the preview
+   and run `axstack context install --apply`, then `axstack context doctor`.
+   Confirm one replacement per destination, preserved aliases, routing,
+   overrides and file modes. Repeat apply must leave current files untouched.
+
+On drift, failed checks or overlapping writers, stop expansion and keep
+both writers idle, because further changes can replace the last restore
+point. Preview `axstack context restore` for each activated home and apply
+only when the outputs still match. Reconcile later edits against private
+snapshots before retrying. Verify restored bytes and permissions before
+returning to the previous installer and verified package. Recheck aliases,
+overrides, routing, timers and opt-ins before resuming the old writer.
+
 ## Release reinstall
 
 After tag-triggered npm publication (`.github/workflows/publish.yml`), verify npm serves `vX.Y.Z`, then start `axstack-release-reinstall` on `axat-vps` when its [private binding and opt-in](workflow-activation.md#release-reinstall-binding) are active:
