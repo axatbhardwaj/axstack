@@ -1,3 +1,4 @@
+import { readModules } from './context-modules.js';
 import { rmdirSync, unlinkSync } from 'node:fs';
 import { profileText } from './context-block.js';
 import { requireSafe } from './context-files.js';
@@ -20,7 +21,8 @@ export function applyContext(files, state, changes, profile, restore, afterWrite
     requireSafe(files.inspect(LOCK)?.isDirectory() && loadState(files).raw === state.raw);
     if (profile) {
       requireSafe(profileText(files, 'core') === profile.core &&
-        profileText(files, 'legacy') === profile.legacy);
+        profileText(files, 'legacy') === profile.legacy &&
+        JSON.stringify(readModules(files)) === JSON.stringify(profile.modules));
     }
     for (const change of changes) {
       const expected = written.has(change) ? change.after : change.before;

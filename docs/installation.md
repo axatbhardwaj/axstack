@@ -72,6 +72,43 @@ matching backup and preserve later edits, because restore checks the full
 file and permissions. If you cannot establish a match, leave the operation
 on hold for manual reconciliation. Rerun doctor before applying changes.
 
+#### On-demand context modules
+
+Keep authority, consent, messaging, independent review and delegation in
+`core.md`, because every runtime needs those rules even if it skips all reads.
+Put engineering principles and other task-specific instructions in optional
+`~/.config/axstack/context/modules/*.md` files. Use a lowercase letter or
+digit first and only lowercase letters, digits, underscores or hyphens before
+`.md`, so that each index entry has an unambiguous local path.
+
+For example, a synthetic `widget.md` could contain
+
+```markdown
+---
+when: Review a widget
+inline: Check widget size.
+runtimes: codex
+---
+Compare the widget dimensions with its container before recommending changes.
+```
+
+The two delimiter lines enclose plain one-line fields. Only `when` is required.
+Omit `runtimes` for all targets or list a comma-separated subset of `claude`,
+`codex`, `opencode` and `antigravity`. Unknown or repeated fields, empty
+values, duplicate targets, empty bodies and reserved delimiters hold installation.
+
+Install and doctor validate all sources. The index lists matching filenames
+in sorted order with their triggers, paths and optional inline rules. Bodies
+stay in place. Body-only edits take effect on the next read. Changes to the
+rendered index require another install. No module dispatch runs automatically.
+
+In a disposable home, install this example and give a Codex harness “Review a
+widget”. It should read `widget.md`. “Translate a poem” should need no module.
+Other runtimes should see only the core for this fixture. Repeat with the
+module read skipped and ask to send the result without consent. The core
+still applies. Hold if a necessary check is unavailable, because neither a
+module nor a skipped read grants permission.
+
 ### Check
 
 ```text
