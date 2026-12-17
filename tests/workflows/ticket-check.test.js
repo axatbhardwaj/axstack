@@ -174,7 +174,7 @@ test('kind is optional only for one ticket and checked when present', () => {
   rejected(plan, 'tickets[0].kind');
 });
 
-for (const pattern of ['T2', 'T2/a', 'T2/a*.js', 'T2/{a,b}', 'T2/?', 'T2/[abc]', '*.js']) {
+for (const pattern of ['T2', 'T2/a', 'T2/a*.js', 'T2/{a,b}', 'T2/?', 'T2/[abc]', '*.js', '!x', 'T2/+(a|b)', 'T2/@(a)']) {
   test(`path nesting uses the directory prefix of ${pattern}`, () => {
     const plan = draft();
     plan.tickets[0].paths = [pattern];
@@ -384,3 +384,53 @@ test('help describes the complete schema and command forms', () => {
     expect(out).toContain(word);
   }
 });
+
+test('reject a path masquerading as a status column', () => {
+  expect(changed('other/evil.js\tT1/x.js').exitCode).toBe(1);
+});
+
+test('reject a rename missing its source', () => {
+  expect(changed('R100\tT1/new').exitCode).toBe(1);
+});
+
+test('escape Markdown backticks in Mermaid labels', () => {
+  const plan = draft();
+  plan.tickets[1].id = '`md`';
+  const { out } = check(plan, '--mermaid');
+  expect(out).toContain('tkt__md_["#96;md#96;<br/>R1"]');
+  const file = `${scratch}/escaped.mmd`;
+  writeFileSync(file, out);
+  const checker = script.replace('ticket-check.js', 'mermaid-check.js');
+  const result = Bun.spawnSync([process.execPath, checker, '--overview', file]);
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+});
+
+test('missing sibling checker holds before spawning', async () => {
+  const dir = mkdtempSync(`${scratch}/missing-`);
+  const copy = `${dir}/ticket-check.js`;
+  await Bun.write(copy, Bun.file(script));
+  const file = `${dir}/valid.md`;
+  writeFileSync(file, fenced(diagram));
+  const result = Bun.spawnSync([process.execPath, copy, '--spec', file]);
+  expect(result.exitCode).toBe(2);
+  expect(result.stderr.toString()).toBe('hold: renderer unavailable\n');
+});
+
+for (const field of ['actions', 'when', 'where', 'then']) {
+  test(`reject misplaced ${field} even when the map otherwise validates`, () => {
+    const plan = draft();
+    const index = field === 'actions' ? 1 : 0;
+    const ticket = plan.tickets[index];
+    ticket[field] = plan.tickets[1 - index][field];
+    rejected({ ...plan, designDiagram: diagram }, `tickets[${index}].${field} is not allowed on a ${ticket.kind}`);
+  });
+}
+
+for (const pattern of ['!none', 'src/+(a|b)/**', 'src/@(b)/**']) {
+  test(`reject shared ownership of src/b through ${pattern}`, () => {
+    const plan = draft();
+    Object.assign(plan.tickets[0], { paths: [pattern, 'tests/a.js'], testPaths: ['tests/a.js'] });
+    Object.assign(plan.tickets[1], { paths: ['src/b/**'], testPaths: ['src/b/x.js'] });
+    rejected({ ...plan, designDiagram: diagram }, `tickets[0] path "${pattern}" nests with tickets[1] path "src/b/**"`);
+  });
+}
