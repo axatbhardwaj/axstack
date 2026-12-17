@@ -33,7 +33,7 @@ test('installed mixed preset exposes exactly the 7 quota roles plus axstack-coun
   const byId = Object.fromEntries(snapshot.roles.map((r) => [r.id, r]));
   expect(byId['axstack-owner']).toMatchObject({ provider: 'antigravity', model: 'gemini-4-neon', modeId: 'full-access', thinkingOptionId: 'high' });
   expect(byId['axstack-driver']).toMatchObject({ provider: 'codex', modelClass: 'astra', model: 'gpt-6.3-astra', modeId: 'full-access', thinkingOptionId: 'high' });
-  expect(byId['axstack-author']).toMatchObject({ provider: 'codex', modelClass: 'astra', model: 'gpt-6.3-astra', modeId: 'full-access', thinkingOptionId: 'high' });
+  expect(byId['axstack-author']).toMatchObject({ provider: 'codex', modelClass: 'sol', model: 'gpt-6.2-sol', modeId: 'full-access', thinkingOptionId: 'high' });
   expect(byId['axstack-reviewer']).toMatchObject({ provider: 'claude', modelClass: 'opus', model: 'claude-opus-5-5', modeId: 'bypassPermissions', thinkingOptionId: 'high' });
   expect(byId['axstack-scout']).toMatchObject({ provider: 'codex', modelClass: 'astra', model: 'gpt-6.3-astra', modeId: 'full-access', thinkingOptionId: 'medium' });
   expect(byId['axstack-verifier']).toMatchObject({ provider: 'codex', modelClass: 'astra', model: 'gpt-6.3-astra', modeId: 'full-access', thinkingOptionId: 'medium' });
