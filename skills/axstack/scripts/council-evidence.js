@@ -1,7 +1,7 @@
 // Stateless check of completed Council evidence: six calls, labs, runs, digests, attribution and rankings.
 // It reads only the supplied object, so that it never launches, stores or approves anything.
 import { LABS } from './quota-pace.js';
-import { COUNCIL_PHASES, JUDGES, MODEL_IDS } from './quota-pick.js';
+import { COUNCIL_PHASES, councilPhase, JUDGES, MODEL_IDS } from './quota-pick.js';
 
 export const EVIDENCE_FORMAT = 'axstack-council-evidence/1';
 const LABELS = ['A', 'B', 'C'];
@@ -24,8 +24,8 @@ const permutation = (values) => Array.isArray(values) && values.length === LABEL
   && values.every((v) => LABELS.includes(v)) && new Set(values).size === LABELS.length;
 
 // Seat models for the phase, so that a wrong lab or model cannot pass as a proposal or judge.
-function expectedSeats(phase, budget) {
-  const { effort, seats } = COUNCIL_PHASES[budget ? 'budget-research' : phase];
+function expectedSeats(key) {
+  const { effort, seats } = COUNCIL_PHASES[key];
   return { proposal: { effort, models: seats }, judge: { effort: 'high', models: JUDGES } };
 }
 
@@ -81,7 +81,7 @@ function checkJudgment(judge, errors) {
   if (!permutation(rank)) {
     errors.push(`${name} rank must order A, B and C once each`);
   }
-  if (!Array.isArray(judge?.objections)
+  if (!Array.isArray(judge?.objections) || judge.objections.length === 0
     || judge.objections.some((o) => !LABELS.includes(o?.label) || !text(o?.evidence))) {
     errors.push(`${name} objection needs a label and evidence`);
   }
@@ -106,14 +106,14 @@ export function checkEvidence(evidence, expected = {}) {
   if (evidence === null || typeof evidence !== 'object' || Array.isArray(evidence)) {
     throw Error('evidence must be a JSON object');
   }
-  const phase = expected.phase ?? 'spec';
-  const budget = expected.budget === true;
+  const { phase = 'spec', budget = false } = expected;
+  const key = councilPhase({ role: 'axstack-council', phase, budget, tokens: 0 });
   const errors = [];
   if (evidence.format !== EVIDENCE_FORMAT) errors.push(`format must be ${EVIDENCE_FORMAT}`);
   if (evidence.phase !== phase || (evidence.budget === undefined ? false : evidence.budget) !== budget) {
     errors.push(`evidence phase or budget does not match ${phase}${budget ? ' budget' : ''}`);
   }
-  const seats = expectedSeats(phase, budget);
+  const seats = expectedSeats(key);
   const proposals = checkSeats('proposal', evidence.proposals, seats.proposal, errors);
   const judges = checkSeats('judge', evidence.judges, seats.judge, errors);
   const runs = [...proposals, ...judges].map((s) => s?.run).filter(token);
