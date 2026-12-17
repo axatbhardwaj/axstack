@@ -59,6 +59,12 @@ function changes(repo, mergeBase, head) {
   return { paths: [...paths].sort(), files };
 }
 
+// Mask whole source before selecting added lines so block comments can span hunks.
+function codeLines(source) {
+  const tokens = /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`|(?<![\w./])\/(?:\\.|[^/\\\s])+\/[dgimsuvy]*/g;
+  return source.replace(tokens, token => /^\/[^/*]/.test(token) ? token : token.replace(/[^\n]/g, ' ')).split('\n');
+}
+
 function signalsFor(repo, files) {
   const signals = [], seen = new Map();
   function add(kind, details) {
@@ -78,15 +84,16 @@ function signalsFor(repo, files) {
     const lines = source.split('\n').length - Number(source.endsWith('\n'));
     if (lines > 400) add('large-file', { path, lines });
     if (id === oldId) continue;
+    const code = codeLines(source);
     let line = 0;
     const block = [];
     function inspect(text) {
       const location = { path, line: ++line };
-      for (const match of text.matchAll(/(?<![\w$])([\w$]+)\._[a-zA-Z]\w*/g)) {
+      for (const match of code[line - 1].matchAll(/(?<![\w$])([\w$]+)\._[a-zA-Z]\w*/g)) {
         const [access, owner] = match;
         if (!['this', 'self', 'cls'].includes(owner)) add('private-reach', { ...location, access, column: match.index + 1 });
       }
-      for (const match of text.matchAll(/(?<![\w./])\/(?:\\.|[^/\\\s])+\/[dgimsuvy]*/g)) {
+      for (const match of code[line - 1].matchAll(/(?<![\w./])\/(?:\\.|[^/\\\s])+\/[dgimsuvy]*/g)) {
         duplicate('duplicate-regex', match[0], { ...location, column: match.index + 1 });
       }
       if (!text.trim()) return;
