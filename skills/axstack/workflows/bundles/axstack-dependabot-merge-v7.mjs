@@ -842,6 +842,18 @@ function councilPhase(o) {
       throw Error("--phase and --budget require --council");
     return null;
   }
+  for (const [flag, value] of [
+    ["--lab", o.lab],
+    ["--mode", o.mode],
+    ["--current", o.current],
+    ["--author-lab", o.authorLabs],
+    ["--exclude", o.exclude]
+  ]) {
+    if (Array.isArray(value) ? value.length : value != null)
+      throw Error(`${flag} does not apply to a Council panel`);
+  }
+  if (o.budget !== undefined && typeof o.budget !== "boolean")
+    throw Error("Council budget must be a boolean");
   const phase = o.phase ?? (o.role === "axstack-scout" ? "scout" : "spec");
   if (!PHASES.includes(phase))
     throw Error(`invalid phase ${phase}`);
