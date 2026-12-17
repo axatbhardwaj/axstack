@@ -140,3 +140,11 @@ test('signals ignore strings and comments including blocks opened before a hunk'
   expect(signals.filter(s => s.kind === 'duplicate-regex')).toEqual([]);
   expect(signals.map(s => s.access)).toEqual(['real._call']);
 });
+
+test('trimmed lines moved from a deleted file do not trigger duplicate or reach signals', () => {
+  const code = 'x._moved();\nconst r = /x/;\na();\nb();\nc();\nd();\n';
+  const prior = revision(head, { 'old.js': code });
+  const shifted = code.replace(/^./gm, '  $&');
+  const next = revision(prior, { 'old.js': null, 'left.js': shifted, 'right.js': shifted });
+  expect(review(prior, next).signals).toEqual([]);
+});
