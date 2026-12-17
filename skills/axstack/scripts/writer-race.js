@@ -8,13 +8,14 @@ const KEY_LAB = Object.freeze({ astra: 'openai', sol: 'openai', neon: 'google', 
 
 // Exact model IDs per key. Hydrogen has no repository pin yet, so that budget mode holds until an adapter supplies one.
 export const DEFAULT_PINS = Object.freeze({
-  astra: 'gpt-6.3-astra', sol: 'gpt-6.2-sol', neon: 'gemini-4-neon', opus: 'claude-opus-5-5',
+  astra: 'gpt-6.3-astra', neon: 'gemini-4-neon', opus: 'claude-opus-5-5',
+  sol: 'gpt-6.2-sol', // budget race authors only; assertAllowed rejects Sol for every other role
 });
 
 // Author bindings per mode. Every other slot is fixed across modes.
 const AUTHORS = Object.freeze({
   standard: { openai: ['astra', 'medium'], google: ['neon', 'medium'] },
-  budget: { openai: ['sol', 'high'], google: ['hydrogen', 'medium'] },
+  budget: { openai: ['sol', 'high'], google: ['hydrogen', 'medium'] }, // Sol binds authors only
 });
 const REVIEW_LAB = 'claude';
 
