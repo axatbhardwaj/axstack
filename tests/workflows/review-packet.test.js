@@ -116,3 +116,27 @@ test('running the script directly holds an incomplete receipt', () => {
   expect(r.exitCode).toBe(2);
   expect(JSON.parse(r.stdout.toString()).terms.receipt.status).toBe('fail');
 });
+
+function revision(parent, contents) {
+  git('read-tree', parent);
+  for (const [path, content] of Object.entries(contents)) {
+    if (content === null) git('update-index', '--force-remove', path);
+    else {
+      writeFileSync(`${repo}/${path}`, content);
+      git('add', path);
+    }
+  }
+  return git('commit-tree', git('write-tree'), '-p', parent, '-m', 'fixture');
+}
+
+test('signals ignore strings and comments including blocks opened before a hunk', () => {
+  const prior = revision(head, { 'one.js': '/* note\n*/\n' });
+  const samples = [
+    '/* note', 'x._block /fake/', '*/', '// a._line /fake/', 'const s = "b._quoted /fake/";',
+    "const t = 'c._quoted /fake/';", 'const u = `d._template /fake/`;', 'real._call(); // x._skip',
+  ].join('\n');
+  const next = revision(prior, { 'one.js': samples, 'two.js': 'const r = /fake/;' });
+  const signals = review(prior, next).signals;
+  expect(signals.filter(s => s.kind === 'duplicate-regex')).toEqual([]);
+  expect(signals.map(s => s.access)).toEqual(['real._call']);
+});
