@@ -1,5 +1,8 @@
 #!/usr/bin/env bun
 import { readFileSync } from 'node:fs';
+import { reviewHistory, fullReview } from './review-marker.js';
+import { entrypointEvidence } from './entrypoint-evidence.js';
+import { packetScope } from './review-packet.js';
 import { reviewBudget, reviewOverrun } from './review-budget.js';
 import { gitArgv, gitEnv } from './git-argv.js';
 
@@ -115,16 +118,7 @@ function checkRuns(pr) {
   return fact(successes ? 'pass' : 'fail', evidence);
 }
 
-export function parseMarkers(body) {
-  const reviews = [], authorLabs = [];
-  for (const [, comment] of body.matchAll(/<!--([\s\S]*?)-->/g)) {
-    const review = /^axstack-review\s+r=(\d+)\s+sha=([a-f\d]+)\s+lab=([\w.-]+)$/i.exec(comment.trim());
-    if (review) reviews.push({ round: Number(review[1]), sha: review[2].toLowerCase(), lab: review[3].toLowerCase() });
-    const author = /^axstack-author\s+labs=([\w.,\s-]+)$/i.exec(comment.trim());
-    if (author) authorLabs.push(...list(author[1].toLowerCase()));
-  }
-  return { reviews, authorLabs };
-}
+export { parseMarkers } from './review-marker.js';
 
 function reviewLogin(entry) {
   const login = entry.author?.login ?? entry.author ?? entry.user?.login;
@@ -197,31 +191,12 @@ function crossLabReview(pr, head, budget) {
   if (savedReviews.some(entry => entry?.state === 'CHANGES_REQUESTED')) return fact('fail', requestEvidence);
   if (!Number.isSafeInteger(unresolvedThreads) || unresolvedThreads < 0) return fact('unknown', { reason: 'invalid unresolvedThreads' });
   if (unresolvedThreads > 0) return fact('fail', requestEvidence);
-  const authorLabs = pr.authorLabs ?? [];
-  if (!Array.isArray(authorLabs) || !authorLabs.every(lab => typeof lab === 'string' && lab.trim())) {
-    return fact('unknown', { reason: 'invalid authorLabs' });
-  }
-  const labs = new Set(authorLabs.map(lab => lab.trim().toLowerCase()));
-  const reviews = [];
-  for (const lab of parseMarkers(typeof pr.body === 'string' ? pr.body : '').authorLabs) labs.add(lab);
-  for (const field of ['comments', 'reviews']) {
-    const entries = pr[field];
-    if (entries === undefined) continue;
-    if (!Array.isArray(entries)) return fact('unknown', { reason: 'invalid review list' });
-    for (const entry of entries) {
-      const body = typeof entry === 'string' ? entry : entry?.body;
-      const markers = parseMarkers(typeof body === 'string' ? body : '');
-      for (const lab of markers.authorLabs) labs.add(lab);
-      const state = field === 'reviews' ? entry?.state : undefined;
-      if (state !== undefined && !['APPROVED', 'COMMENTED'].includes(state)) continue;
-      if (typeof body !== 'string') return fact('unknown', { reason: 'missing comment or review body' });
-      reviews.push(...markers.reviews);
-    }
-  }
+  const history = reviewHistory(pr);
+  if (history.status) return history;
+  const { labs, reviews, highestRound } = history;
   const evidence = { ...requestEvidence, authorLabs: [...labs], reviews };
   if (!labs.size) return fact('unknown', { ...evidence, reason: 'missing author labs' });
   if (!reviews.length) return fact('unknown', evidence);
-  const highestRound = reviews.reduce((max, review) => Math.max(max, review.round), 0);
   const overrun = reviewOverrun(highestRound, budget);
   if (overrun) return fact('fail', { ...evidence, ...overrun });
   const current = reviews.filter(({ sha }) => atHead(sha));
