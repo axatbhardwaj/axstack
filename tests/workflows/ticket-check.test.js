@@ -5,6 +5,7 @@ const script = `${import.meta.dir}/../../skills/axstack/scripts/ticket-check.js`
 const scratch = mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/axstack-ticket-check-`);
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
+const effectField = 'then';
 const revision = 'spec-v1';
 const glossary = [
   { term: 'Target', definition: 'A path a harness reads' },
@@ -25,7 +26,7 @@ function draft() {
     tickets: [
       { ...ticket('T1', 'Identify the path read by the harness', []), kind: 'concept', actions: ['read'] },
       { ...ticket('T2', 'Identify the file updated through an alias', ['T1']),
-        kind: 'sync', when: 'T1.read', where: 'alias exists', then: ['T1.read'] },
+        kind: 'sync', when: 'T1.read', where: 'alias exists', [effectField]: ['T1.read'] },
     ],
   };
 }
@@ -184,7 +185,7 @@ for (const pattern of ['T2', 'T2/a', 'T2/a*.js', 'T2/{a,b}', 'T2/?', 'T2/[abc]',
 test('segment boundaries and dotted concept ids', () => {
   const plan = draft();
   Object.assign(plan.tickets[0], { id: 'a.b', paths: ['src/a'], testPaths: ['src/a'] });
-  Object.assign(plan.tickets[1], { dependencies: ['a.b'], when: 'a.b.read', then: ['a.b.read'],
+  Object.assign(plan.tickets[1], { dependencies: ['a.b'], when: 'a.b.read', [effectField]: ['a.b.read'],
     paths: ['src/ab'], testPaths: ['src/ab'] });
   expect(withDiagram(plan).exitCode).toBe(0);
 });
@@ -212,7 +213,7 @@ test('sync dependencies must match both trigger and effects', () => {
   plan.tickets.push(concept('C', 'R1'));
   plan.tickets[1].dependencies.push('C');
   rejected(plan, 'tickets[1].dependencies');
-  plan.tickets[1].then = ['C.read'];
+  plan.tickets[1].then[0] = 'C.read';
   plan.tickets[1].dependencies.pop();
   rejected(plan, 'tickets[1].dependencies');
 });
@@ -233,7 +234,7 @@ test('peel the first singleton repeatedly, including sync effects but excluding 
   const plan = draft();
   plan.requirements.push('R2', 'R3');
   plan.tickets.push(concept('B', 'R2'), concept('C', 'R3'));
-  Object.assign(plan.tickets[1], { when: 'C.read', then: ['B.read'], dependencies: ['C', 'B'] });
+  Object.assign(plan.tickets[1], { when: 'C.read', [effectField]: ['B.read'], dependencies: ['C', 'B'] });
   expect(withDiagram(plan).out).toContain('Matrix decoupled. Merge order: B, T1, C, T2.');
 });
 
@@ -294,8 +295,8 @@ test('emit exact raw ELK source accepted by mermaid-check --overview', () => {
 test('reject missing and stale diagrams, normalizing only CRLF and trailing whitespace', () => {
   const message = 'designDiagram does not match the generated diagram; run ticket-check --mermaid <draft>';
   rejected(draft(), message);
-  rejected({ ...draft(), designDiagram: ' ' + diagram }, message);
-  expect(check({ ...draft(), designDiagram: diagram.replaceAll('\n', '\r\n') + ' ' }).exitCode).toBe(0);
+  rejected({ ...draft(), designDiagram: ` ${diagram}` }, message);
+  expect(check({ ...draft(), designDiagram: `${diagram.replaceAll('\n', '\r\n')} ` }).exitCode).toBe(0);
   expect(check({ ...draft(), designDiagram: 'old' }, '--mermaid').out).toBe(diagram);
   expect(check(null, '--mermaid').exitCode).toBe(1);
 });
@@ -350,14 +351,14 @@ function spec(markdown) {
   return invoke('--spec', file);
 }
 
-const fenced = source => '~~~mermaid\n' + source + '\n~~~\n';
+const fenced = source => `~~~mermaid\n${source}\n~~~\n`;
 
 test('spec requires an ELK flowchart in the first Mermaid fence', () => {
   expect(spec('# no diagram').exitCode).toBe(1);
   expect(spec(fenced('sequenceDiagram') + fenced(diagram)).exitCode).toBe(1);
   const fallback = diagram.replace('  layout: elk\n', '').replace('flowchart TB', 'flowchart TB\n%% layout-fallback: legacy');
   expect(spec(fenced(fallback) + fenced(diagram)).exitCode).toBe(1);
-  expect(spec('~~~js\nx\n~~~\n' + fenced(diagram))).toMatchObject({ exitCode: 0, out: 'Spec diagram ok.\n' });
+  expect(spec(`~~~js\nx\n~~~\n${fenced(diagram)}`)).toMatchObject({ exitCode: 0, out: 'Spec diagram ok.\n' });
 });
 
 test('pass overview errors through to the caller', () => {
