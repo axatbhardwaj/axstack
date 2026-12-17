@@ -255,7 +255,7 @@ const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> -
            Either snapshot enables the snapshot terms. Missing proof holds.
 ${isolationHelp.replace(/^/gm, '           ')}
 ${scopeHelp.replace(/^/gm, '           ')}
-           Sweeper brief (axstack dispatch --role axstack-sweeper --purpose maintenance):
+           Sweeper brief (axstack dispatch --role axstack-sweeper --purpose maintenance --tokens N, N <= 80000):
 ${sweeperBrief.replace(/^/gm, '             ')}
 --stops    Read {"stops":[...],"excludeStops":[...]} (default: .axstack/stops.json in the resolved base commit).
            Optional exclusions apply only to built-ins, never explicit stops or .axstack/stops.json.
