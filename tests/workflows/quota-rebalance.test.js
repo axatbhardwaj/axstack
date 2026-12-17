@@ -69,6 +69,27 @@ test('20 points is inclusive, unknown pools and unavailable catalogs cannot caus
     expect(plan([idle]).switches).toEqual([]);
   }));
 
+test('only challengers meeting the idle threshold compete for a role preference', () =>
+  fixture(({ plan }) => {
+    const usage = (claude, openai) => [hub([account('c', 'claudeAgent', [weekly(50 - claude)]),
+      account('x', 'codex', [weekly(50 - openai)])]), agy({ neonWeekly: 0.5 })];
+    expect(plan([idle], usage(17, 20)).switches[0]?.to.lab).toBe('openai');
+    expect(plan([idle], usage(20, 23)).switches[0]?.to.lab).toBe('claude');
+    const driver = { ...idle, role: 'axstack-driver' };
+    expect(plan([driver], usage(20, 17)).switches[0]?.to.lab).toBe('claude');
+    expect(plan([driver], usage(15, 14), '--threshold', '15').switches[0]?.to.lab).toBe('claude');
+    const opus = { ...idle, providerInstanceId: 'claudeAgent', model: 'claude-opus-5-5' };
+    expect(plan([opus], usage(0, 0), '--threshold', '0').skipped[0]?.reason).toBe('same-lab');
+  }));
+
+test('the idle threshold includes a 20-point lead from a fractional weekly reading', () =>
+  fixture(({ plan }) => {
+    const owner = { ...idle, providerInstanceId: 'codex', model: 'gpt-6.3-astra' };
+    const usage = (neonWeekly) => [hub([account('x', 'codex', [weekly(50)])]), agy({ neonWeekly })];
+    expect(plan([owner], usage(0.7)).switches[0]?.to.lab).toBe('google');
+    expect(plan([owner], usage(0.69999)).switches).toEqual([]);
+  }));
+
 test('record is opt-in, prunes only old ids and survives status refreshes until the 3-hour boundary', () =>
   fixture(({ plan, cache, put, usage, dir }) => {
     expect(plan([idle]).switches).toHaveLength(1);

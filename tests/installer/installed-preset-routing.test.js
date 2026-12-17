@@ -85,8 +85,8 @@ test('installed mixed v2 roles align with installed dispatch.js authority and ho
     action: 'pick',
     role: 'axstack-author',
     isolation: 'worktree',
-    // With no measured pool the author's Opus near-tie preference stands.
-    target: { providerInstanceId: 'claudeAgent', model: 'claude-opus-5-5', options: { effort: 'high' } },
+    // With no measured pool the author's Sol near-tie preference stands.
+    target: { providerInstanceId: 'codex', model: 'gpt-6.2-sol', options: { reasoningEffort: 'high' } },
   });
 
   const reviewer = JSON.parse(runCli(dispatchScript, ['--role', 'axstack-reviewer', '--author-lab', 'openai', ...baseArgs], options).out);

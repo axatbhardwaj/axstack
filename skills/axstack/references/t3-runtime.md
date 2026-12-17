@@ -38,10 +38,11 @@ ambiguous response, or switch to native agents or a provider CLI.
    ```
 
    Pass a stated `--purpose performance` or `investigation` to a driver or
-   author and `peer` to a peer-mode reviewer, because dispatch never parses
+   author, `complex` to an author, `peer` to a peer-mode reviewer and
+   `maintenance` with `--tokens` to a sweeper, because dispatch never parses
    tasks. Planning uses `--council`.
 
-   Exit 1 means bad input or execution error. Exit 2 holds that role. Read
+   Exit 1 means bad input or an error. Exit 2 holds that role. Read
    the reason and exclusions. Report unavailable models without substitution.
 4. Use the returned `delegateArgs` (per seat for council), preserving role,
    isolation, provider instance, model and options. Add observed environment
@@ -53,7 +54,7 @@ ambiguous response, or switch to native agents or a provider CLI.
 
 | Binding | Use |
 | --- | --- |
-| `axstack-owner` | Interactive session and final trade-offs. This selection has no child arguments. |
+| `axstack-owner` | Interactive session and final trade-offs. No child arguments. |
 | `axstack-driver` | Own an explicitly assigned stream in a worktree. Include authority for its own children where needed. |
 | `axstack-author` | Write one bounded candidate with `isolation:"worktree"`. Pin a required lab with `--lab`. |
 | `axstack-reviewer` | Read independently at high effort. Repeat `--author-lab` for every writer and repair lab. |

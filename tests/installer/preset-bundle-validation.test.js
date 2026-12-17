@@ -36,6 +36,100 @@ describe('v2 preset bundle validation', () => {
     }
   });
 
+  test('holds a preset that is not ready before any installation write', () => {
+    const shipped = JSON.parse(readFileSync(join(import.meta.dir, '..', '..', 'profiles', 'presets', 'mixed.json'), 'utf8')).roles;
+    const swap = (id, change) => shipped.map((r) => (r.id === id ? { ...r, ...change } : r));
+    for (const [name, roles] of [
+      ['haiku-reviewer', swap('axstack-reviewer', { model: 'claude-haiku-5-5', modelClass: 'haiku', thinkingOptionId: 'medium' })],
+      ['opus-medium-reviewer', swap('axstack-reviewer', { thinkingOptionId: 'medium' })],
+      ['sol-medium-author', swap('axstack-author', { thinkingOptionId: 'medium' })],
+      ['sol-via-claude', swap('axstack-author', { provider: 'claude', modelClass: undefined })],
+      ['sol-driver', swap('axstack-driver', { model: 'gpt-6.2-sol', modelClass: 'sol' })],
+    ]) {
+      const root = makeTempRoot(`axstack-unready-${name}-`);
+      const bundle = writeFixtureBundle(root, { presets: { mixed: JSON.parse(JSON.stringify(roles)) } });
+      const skillsDir = join(root, 'installed');
+      const result = runCli([
+        'install', '--preset', 'mixed', '--bundle', bundle, '--skills-dir', skillsDir,
+        '--no-claude-settings', '--yes',
+      ], { env: { HOME: root }, expectFail: true });
+      expect(result.out, name).toMatch(/preset mixed: NOT ready|model family does not match provider/);
+      expect(existsSync(skillsDir), name).toBe(false);
+    }
+    // The shipped preset still installs.
+    const root = makeTempRoot('axstack-ready-mixed-');
+    const skillsDir = join(root, 'installed');
+    const ok = runCli([
+      'install', '--preset', 'mixed', '--bundle', writeFixtureBundle(root, { profiles: shipped }), '--skills-dir', skillsDir,
+      '--no-claude-settings', '--yes',
+    ], { env: { HOME: root } });
+    expect(ok.out).toContain('preset mixed: ready');
+  });
+
+  // Exact bindings hold before any write, so that a proxy or unknown pin never installs.
+  test('holds unsupported role and council seat bindings before any write', () => {
+    const shipped = JSON.parse(readFileSync(join(import.meta.dir, '..', '..', 'profiles', 'presets', 'mixed.json'), 'utf8')).roles;
+    const pin = (id, provider, model, effort) => shipped.map((r) => {
+      if (r.id !== id) return r;
+      const { modelClass: _, thinkingOptionId: __, ...rest } = r;
+      return { ...rest, provider, model, ...(effort === undefined ? {} : { thinkingOptionId: effort }) };
+    });
+    const seat = (lab, change) => shipped.map((r) => (r.id === 'axstack-council'
+      ? { ...r, council: { ...r.council, seats: r.council.seats.map((s) => (s.lab === lab ? { ...s, ...change } : s)) } }
+      : r));
+    const opusAuthor = (roles) => roles.map((r) => (r.id === 'axstack-author'
+      ? { ...r, provider: 'claude', model: 'claude-opus-5-5', modelClass: 'opus', modeId: 'bypassPermissions' } : r));
+    for (const [name, roles] of [
+      ['unknown-owner', pin('axstack-owner', 'codex', 'unknown', 'high')],
+      ['unknown-driver', pin('axstack-driver', 'codex', 'original', 'high')],
+      ['luna-author', pin('axstack-author', 'codex', 'gpt-6-luna', 'high')],
+      ['proxy-reviewer', pin('axstack-reviewer', 'claude', 'claude-proxy', 'high')],
+      ['luna-reviewer', opusAuthor(pin('axstack-reviewer', 'codex', 'gpt-6-luna', 'high'))],
+      ['malformed-sol-sweeper', pin('axstack-sweeper', 'codex', 'gpt-6.2-sol-bad', 'medium')],
+      ['effortless-haiku-sweeper', pin('axstack-sweeper', 'claude', 'claude-haiku-5-5', undefined)],
+      ['sol-council-seat', seat('openai', { model: 'gpt-6.2-sol', modelClass: 'sol' })],
+      ['proxy-council-fallback', seat('claude', { fallbackModel: 'claude-proxy' })],
+    ]) {
+      const root = makeTempRoot(`axstack-binding-${name}-`);
+      const bundle = writeFixtureBundle(root, { presets: { mixed: roles } });
+      const skillsDir = join(root, 'installed');
+      const result = runCli([
+        'install', '--preset', 'mixed', '--bundle', bundle, '--skills-dir', skillsDir,
+        '--no-claude-settings', '--yes',
+      ], { env: { HOME: root }, expectFail: true });
+      expect(result.out, name).toMatch(/requires a supported binding|council seat/);
+      expect(existsSync(skillsDir), name).toBe(false);
+    }
+    // A valid mixed variant with an Opus reviewer pinned without a class still installs.
+    const root = makeTempRoot('axstack-binding-valid-');
+    const skillsDir = join(root, 'installed');
+    const ok = runCli([
+      'install', '--preset', 'mixed', '--bundle',
+      writeFixtureBundle(root, { presets: { mixed: pin('axstack-reviewer', 'claude', 'claude-opus-5-5', 'high') } }),
+      '--skills-dir', skillsDir, '--no-claude-settings', '--yes',
+    ], { env: { HOME: root } });
+    expect(ok.out).toContain('preset mixed: ready');
+  });
+
+  for (const field of ['lab', 'thinkingOptionId']) {
+    test(`rejects an array-valued Council ${field} before installation`, () => {
+      const { roles } = JSON.parse(readFileSync(join(import.meta.dir, '../../profiles/presets/mixed.json'), 'utf8'));
+      const { seats } = roles.find((r) => r.id === 'axstack-council').council;
+      const openai = seats.find((s) => s.lab === 'openai');
+      if (field === 'lab') seats[seats.findIndex((s) => s.lab === 'google')] = { ...openai, lab: ['openai'] };
+      else openai.thinkingOptionId = ['high'];
+      const root = makeTempRoot('axstack-seat-type-');
+      const bundle = writeFixtureBundle(root, { presets: { mixed: roles } });
+      const skillsDir = join(root, 'installed');
+      const result = runCli([
+        'install', '--preset', 'mixed', '--bundle', bundle, '--skills-dir', skillsDir,
+        '--no-claude-settings', '--yes',
+      ], { env: { HOME: root }, expectFail: true });
+      expect(result.out).toMatch(/council seat/i);
+      expect(existsSync(skillsDir)).toBe(false);
+    });
+  }
+
   test('ships the v2 quota and dispatch scripts and generated roles.json', async () => {
     const validated = await validateBundle(join(import.meta.dir, '..', '..'), 'mixed');
     const rels = validated.files.map(({ rel }) => rel);

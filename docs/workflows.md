@@ -8,13 +8,13 @@ Every role is subject to a code-enforced `high` effort ceiling. `low`, `xhigh`, 
 
 | Role ID | Default / Paced Binding | Pacing Rule (`axstack quota pick`) | Guardrails |
 | --- | --- | --- | --- |
-| `axstack-owner` | `gemini-4-neon` (`high`) | Pace `Neon high` ↔ `GPT-6.3 Astra high` ↔ `Opus 5.5 high`, excluding any lab below `-20` headroom. `Astra 6.3 high` wins within `<=3` pts; keep the incumbent until a challenger leads by `>=10` pts. | Human-facing T3 threads, New-chat default, VOA, Dependabot owner contract. |
+| `axstack-owner` | `gemini-4-neon` (`high`) | Pace `Neon high` ↔ `GPT-6.3 Astra high` ↔ `Opus 5.5 high`, excluding any lab below `-20` headroom. `Opus 5.5 high` wins within `<=3` pts; keep the incumbent until a challenger leads by `>=10` pts. | Human-facing T3 threads, New-chat default, VOA, Dependabot owner contract. |
 | `axstack-driver` | `gpt-6.3-astra` ↔ `claude-opus-5-5` ↔ `gemini-4-neon` (all `high`) | Headroom-paced across pools (`Astra 6.3 high` tie-break within `<=3` pts; `--purpose performance` or `investigation` prefers `Neon`). Optional `--lab` pin holds instead of substituting. | Autonomous stream driver; defaults to T3 child (`delegate_task`), standalone only on explicit user request. |
-| `axstack-author` | `gpt-6.3-astra` ↔ `claude-opus-5-5` ↔ `gemini-4-neon` (all `high`) | Same pacing, purposes and optional `--lab` pin as `axstack-driver`, but `Opus 5.5 high` wins the `<=3` pt tie-break. `--purpose planning` is rejected: plan with `--council`. | Writers always get `isolation:"worktree"`. Keep one author lab per PR when possible. |
-| `axstack-reviewer` | Cross-lab `high` | Best-paced of `{Neon, Astra 6.3, Opus 5.5}` at `high`, excluding every `--author-lab` and `--exclude` lab. `Astra 6.3` wins within `<=3` pts (`Neon` with `--purpose peer`). Never selects `Sol`. | One reviewer per round at exact head and base with [bounded recovery](#review-recovery). Exits `2` if no other lab remains—never silent same-lab fallback. |
+| `axstack-author` | `gpt-6.2-sol` ↔ `claude-opus-5-5` ↔ `gemini-4-neon` (all `high`) | Routine authors pace `Sol 6.2 high`, `Opus 5.5 high` and `Neon high`, and `Sol 6.2 high` wins the `<=3` pt tie-break. `--purpose complex` pins one `Astra 6.3 medium` author and holds instead of substituting. `--purpose performance` or `investigation` paces `Astra 6.3 high`, `Opus` and `Neon` with `Neon` preferred. Optional `--lab` pin holds instead of substituting. `--purpose planning` is rejected: plan with `--council`. | Writers always get `isolation:"worktree"`. Keep one author lab per PR when possible. |
+| `axstack-reviewer` | Cross-lab `high` | Best-paced of `{Neon, Astra 6.3, Opus 5.5}` at `high`, excluding every `--author-lab` and `--exclude` lab, given as a lab or complete model ID (providers, lists and proxies exit `1`). Holds with exit `2` without `--author-lab` unless `--purpose peer`, even with `--exclude`. `Astra 6.3` wins within `<=3` pts, or `Neon` after an OpenAI writer or with `--purpose peer`. OpenAI and Google writers leave only `Opus`; all three labs hold. Never selects `Sol`. | One reviewer per round at exact head and base with [bounded recovery](#review-recovery). Exits `2` if no other lab remains—never silent same-lab fallback. |
 | `axstack-scout` | `gpt-6.3-astra` (`medium`) | Holds when Astra or medium is unavailable. | Read-only grep, file maps, logs, and tracker checks. |
-| `axstack-verifier` | `gpt-6.3-astra` (`medium`) | Pinned `Astra 6.3 medium` for `--mode browser` or `device`; `Astra 6.3 high` for `--mode video`. Holds if unavailable. | Headed browser (`preview_*`/Playwright) and Android/iOS (`agent-device` on `iosatellite`). |
-| `axstack-sweeper` | `gemini-4-neon` (`medium`) | First healthy of `Neon medium` → `Opus 5.5 medium` → `Astra 6.3 medium`. | Scheduled sweeps, VOA collectors, triage, and auto-merger. |
+| `axstack-verifier` | `gpt-6.3-astra` (`medium`) | Pinned `Astra 6.3 medium` for `--mode browser` or `device`; `Astra 6.3 high` for `--mode video`. Holds if unavailable, exhausted, throttled or in reserve. | Headed browser (`preview_*`/Playwright) and Android/iOS (`agent-device` on `iosatellite`). |
+| `axstack-sweeper` | `gemini-4-neon` (`medium`) | First healthy of `Neon medium` → `Opus 5.5 medium` → `Astra 6.3 medium` for existing automation. `--purpose maintenance --tokens N` pins `Haiku 5.5 medium` up to `80000` tokens and holds above it. | Scheduled sweeps, VOA collectors, triage, auto-merger, and general maintenance sweeps. |
 | `axstack-council` (`--council`) | `Fable 5.2` + `Neon` + `Astra 6.3` (all `high`) | Dispatch requires three blind parallel `high` seats across three labs. Opus 5.5 high replaces Fable when gated or unavailable. | Default (3 calls): blind proposals → direct owner synthesis. Opt-in `--judge` (6 calls): anonymized A/B/C forced rank `#1/#2/#3`, dealbreakers, and best idea to steal (no 1–10 scores). |
 
 ## Quota pacing and dispatch
@@ -23,7 +23,7 @@ Every role is subject to a code-enforced `high` effort ceiling. `low`, `xhigh`, 
 
 ```sh
 axstack quota status [--json]
-axstack quota pick --role <id> [--author-lab LAB]... [--lab LAB] [--purpose performance|investigation|peer] [--tokens N] [--mode browser|device|video] [--catalog-dir DIR] [--json]
+axstack quota pick --role <id> [--author-lab LAB]... [--exclude LAB]... [--lab LAB] [--purpose performance|investigation|peer|complex|maintenance] [--tokens N] [--mode browser|device|video] [--catalog-dir DIR] [--json]
 axstack quota pick --council [--catalog-dir DIR] [--json]
 axstack quota rebalance --threads <file.json> [--cooldown-mins 180] [--threshold 20] [--record] [--json]
 axstack quota default [--dry-run | --apply] [--settings FILE] [--catalog-dir DIR]
@@ -33,8 +33,8 @@ axstack quota clear-hold --lab <claude|openai|google>
 
 - **Telemetry sources:** Claude and OpenAI seats are read from the configured CLIProxyAPI hub (masked keys resolved in memory, never printed); Google Neon seats come from the official `agy usage --json` CLI in T3's hashed usage home (`gemini-weekly` and `gemini-5h` only—`3p-*` third-party buckets are ignored).
 - **Cache and resilience:** `~/.cache/axstack/quota.json` (`0600`, hashed keys, no emails or secrets) serves fresh reads for **90 seconds** and stale fallback for **6 hours**. Individual failing accounts drop as partial rather than failing the whole pool.
-- **Pacing:** `headroom = 100 * elapsed - used`, taking the minimum of weekly and applicable 5-hour windows. A role or `--purpose` preference, then pool weights, break ties only within `<=3` headroom points. A new preference yields when its own pool is unknown or stale and another candidate is measured.
-- **Output:** `pick` emits both `target` (for `delegate_task`) and `modelSelection` (for `t3_thread_launch`). `rebalance` is read-only by default and plans idle-only switches (`t3_thread_configure`) respecting cooldown and headroom lead unless an emergency pool block overrides.
+- **Pacing:** `headroom = 100 * elapsed - used`, taking the minimum of weekly and applicable 5-hour windows. A role or `--purpose` preference, then pool weights, break ties only within `<=3` headroom points. Every preference, including the driver's, yields when its own pool is unknown or stale and another candidate is measured. The 3-point band and 10-point lead are inclusive.
+- **Output:** `pick` emits both `target` (for `delegate_task`) and `modelSelection` (for `t3_thread_launch`), plus a `reason` starting `preference`, `pacing`, `pin` or `incumbent` with no account identifiers. `rebalance` is read-only by default and plans idle-only switches (`t3_thread_configure`) respecting cooldown and headroom lead unless an emergency pool block overrides.
 
 ### `axstack dispatch`
 

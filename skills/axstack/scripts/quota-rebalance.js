@@ -1,5 +1,5 @@
 // Plan only. The caller owns t3_thread_configure and decides when to record a batch.
-import { LABS } from './quota-pace.js';
+import { atLeast, LABS } from './quota-pace.js';
 import { BLOCKED, measuredPool, pick, rebalanceLab } from './quota-pick.js';
 
 function skipReason(t) {
@@ -40,15 +40,20 @@ export function planRebalance({ threads, pools, settings, catalogs, now, lastSwi
       continue;
     }
     if (!emergency && now - Date.parse(lastSwitched[threadId]) < cooldownMs) { skip('cooldown'); continue; }
-    // No incumbent here: the rebalance threshold replaces the saved default's 10-point hysteresis.
-    const choice = pick({ role, pools, settings, catalogs, rebalance: emergency ? 'emergency' : 'normal' });
-    if (!('lab' in choice)) { skip('no-eligible-target'); continue; }
-    const { lab, target, modelSelection } = choice;
-    if (lab === current) { skip('same-lab'); continue; }
-    if (!emergency && pools[lab].headroom < pool.headroom + threshold) {
-      skip('insufficient-headroom');
+    // Apply the lead first, so that a preferred pool below threshold cannot hide a valid move.
+    const challengers = emergency ? pools : Object.fromEntries(Object.entries(pools).filter(([, other]) =>
+      measuredPool(other) && atLeast(other.headroom - pool.headroom, threshold)));
+    const select = (available) => pick({ role, pools: available, settings, catalogs, rebalance: emergency ? 'emergency' : 'normal' });
+    const choice = select(challengers);
+    if (!('lab' in choice)) {
+      // Consult the full ranking only to explain a skipped move.
+      const ranked = emergency ? choice : select(pools);
+      if (!('lab' in ranked)) skip('no-eligible-target');
+      else skip(ranked.lab === current ? 'same-lab' : 'insufficient-headroom');
       continue;
     }
+    const { lab, target, modelSelection } = choice;
+    if (lab === current) { skip('same-lab'); continue; }
     switches.push({ threadId, environmentId, title, role, reason: emergency ? 'emergency-pool-blocked' : 'headroom-gap',
       from: { lab: current, model }, to: { lab, target, modelSelection } });
   }

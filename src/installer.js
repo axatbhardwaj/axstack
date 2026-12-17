@@ -559,6 +559,10 @@ export async function installBundle({
 
   // Phase 0: validate everything before mutating anything.
   const bundle = await validateBundle(bundleDir, selectedPreset);
+  // An unready preset would install roles dispatch must refuse, so that it holds before any write.
+  if (bundle.readiness && !bundle.readiness.ready) {
+    throw new Error(`preset ${selectedPreset}: NOT ready — ${bundle.readiness.gaps.join('; ')}`);
+  }
   const skillsRoot = await canonicalTargetDir(resolve(skillsDir));
   const instructionsFile = instructionsPath
     ? await canonicalInstructionFile(instructionsPath)

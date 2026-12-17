@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import { commit } from './default-settings.js';
 import { clearHold, defaultCachePath, readCache, recordRebalance, setHold, updateCache } from './quota-cache.js';
 import { LABS } from './quota-pace.js';
-import { pick, preferredLab, ROLES } from './quota-pick.js';
+import { checkRequest, labOf, pick, provenanceGap, ROLES } from './quota-pick.js';
 import { planRebalance } from './quota-rebalance.js';
 import { gather, loadCatalogs, loadSettings } from './quota-sources.js';
 
@@ -29,13 +29,16 @@ Flags:
   --json              JSON output (status prints a table otherwise)
   --role ID           ${ROLES.join('|')}
   --council           Alias of --role axstack-council: Fable (or Opus) / Neon / Astra high seats; needs two labs
-  --author-lab LAB    Repeatable; reviewer never shares an author lab
-  --exclude LAB       Repeatable; reviewer exclusion
+  --author-lab LAB    Repeatable lab or complete writer model ID; reviewer never shares an author lab; providers,
+                      lists and proxies exit 1; a reviewer without one holds before probing unless --purpose peer
+  --exclude LAB       Repeatable lab or complete model ID; reviewer exclusion
   --lab LAB           Driver/author pin (holds rather than substitute); hold/clear-hold lab
-  --tokens N          Accepted for compatibility; Scout always uses Astra medium
-  --mode M            Verifier: browser | device | video
-  --purpose P         Pick only, performance|investigation|peer: driver and author take the first two, reviewer
-                      takes peer; each prefers Neon inside the 3-point band; planning uses --council
+  --tokens N          Maintenance sweep context size; Scout always uses Astra medium
+  --mode M            Verifier: browser | device | video; holds on exhausted, throttled or reserve pools
+  --purpose P         Pick only, performance|investigation|peer|complex|maintenance: driver and author take the
+                      first two and prefer Neon inside the 3-point band, reviewer takes peer and prefers Neon,
+                      author complex pins Astra medium and holds, sweeper maintenance pins Haiku medium with
+                      --tokens up to 80000; planning uses --council
   --current MODEL     Owner hysteresis: keep any eligible incumbent unless a challenger leads by 10 headroom
   --threads FILE      T3 thread reads annotated with role axstack-owner or axstack-driver
   --cooldown-mins N   Minimum minutes since last recorded switch (default 180)
@@ -73,9 +76,10 @@ export function parseArgs(argv) {
       else f[flag] = value;
     } else throw Error(`unknown argument ${flag}`);
   }
-  for (const lab of [...f['--author-lab'], ...f['--exclude'], ...(f['--lab'] ? [f['--lab']] : [])]) {
-    if (!LABS.includes(lab)) throw Error(`invalid lab ${lab}`);
-  }
+  if (f['--lab'] && !LABS.includes(f['--lab'])) throw Error(`invalid lab ${f['--lab']}`);
+  // Writer model IDs resolve by family, so that no alias evades a review exclusion.
+  f['--author-lab'] = f['--author-lab'].map(labOf);
+  f['--exclude'] = f['--exclude'].map(labOf);
   if (f['--apply'] && f['--dry-run']) throw Error('conflicting --apply and --dry-run');
   if (f['--purpose'] && command !== 'pick') throw Error('--purpose requires pick');
   if (command === 'rebalance') {
@@ -212,12 +216,18 @@ async function run(f) {
       const role = f['--council'] ? 'axstack-council' : f['--role'];
       if (!role) throw Error('pick needs --role or --council');
       if (!ROLES.includes(role)) throw Error(`unknown role ${role}`);
-      preferredLab(role, f['--purpose']);
+      const request = { role, current: f['--current'], lab: f['--lab'], authorLabs: f['--author-lab'], exclude: f['--exclude'],
+        mode: f['--mode'], purpose: f['--purpose'], tokens: f['--tokens'] === undefined ? undefined : Number(f['--tokens']) };
+      checkRequest(request);
+      // A reviewer without writer provenance holds before probing, so that no telemetry is read for it.
+      const gap = provenanceGap(request);
+      if (gap) {
+        print({ role, action: 'held', reason: gap, excluded: [] });
+        return 2;
+      }
       const { loaded, g } = await inputs(f, false);
       const catalogs = f['--catalog-dir'] ? loadCatalogs(loaded?.settings, f['--catalog-dir']) : null;
-      const r = pick({ role, pools: g.pools, settings: loaded?.settings, catalogs, current: f['--current'], lab: f['--lab'],
-        authorLabs: f['--author-lab'], exclude: f['--exclude'], mode: f['--mode'], purpose: f['--purpose'],
-        tokens: f['--tokens'] === undefined ? undefined : Number(f['--tokens']) });
+      const r = pick({ ...request, pools: g.pools, settings: loaded?.settings, catalogs });
       print(r);
       return r.action === 'held' ? 2 : 0;
     }

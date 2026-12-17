@@ -179,8 +179,9 @@ test('workflow seats respect installed authority, live modes and quota holds wit
   const until = new Date(Date.now() + 60_000).toISOString();
   const bytes = JSON.stringify({ version: 1, accounts: {}, holds: { google: until } });
   writeFileSync(cache, bytes, { mode: 0o600 });
-  expect(seat(owner.id)).toEqual({ instanceId: 'codex-pool', model: 'gpt-6.3-astra',
-    options: [{ id: 'reasoningEffort', value: 'high' }] });
+  // With Neon held and no measured pool the owner's Opus near-tie preference stands.
+  expect(seat(owner.id)).toEqual({ instanceId: 'claudeAgent-pool', model: 'claude-opus-5-5',
+    options: [{ id: 'effort', value: 'high' }] });
   expect(seat(sweeper.id)).toEqual({ instanceId: 'claudeAgent-pool', model: 'claude-opus-5-5',
     options: [{ id: 'effort', value: 'medium' }] });
   expect(await Bun.file(cache).text()).toBe(bytes);
