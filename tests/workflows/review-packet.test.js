@@ -141,12 +141,18 @@ test('signals ignore strings and comments including blocks opened before a hunk'
   expect(signals.map(s => s.access)).toEqual(['real._call']);
 });
 
-test('trimmed lines moved from a deleted file do not trigger duplicate or reach signals', () => {
+test('each removed line excuses one moved copy and only its reach-in', () => {
   const code = 'x._moved();\nconst r = /x/;\na();\nb();\nc();\nd();\n';
-  const prior = revision(head, { 'old.js': code });
+  const prior = revision(head, { 'old.js': code, 'util.js': 'if (x) {\n  y();\n}\n' });
   const shifted = code.replace(/^./gm, '  $&');
-  const next = revision(prior, { 'old.js': null, 'left.js': shifted, 'right.js': shifted });
-  expect(review(prior, next).signals).toEqual([]);
+  expect(review(prior, revision(prior, { 'old.js': null, 'left.js': shifted })).signals).toEqual([]);
+  const copied = review(prior, revision(prior, { 'old.js': null, 'left.js': shifted, 'right.js': shifted })).signals;
+  expect(copied.map(s => [s.kind, s.path]).sort()).toEqual([
+    ['duplicate-block', 'right.js'], ['duplicate-regex', 'right.js'], ['private-reach', 'right.js'],
+  ]);
+  const block = 'if (a) {\n  b();\n}\nif (c) {\n  d();\n}\ne();\n';
+  const braces = review(prior, revision(prior, { 'util.js': 'if (x) {\n  y();\n', 'p.js': block, 'q.js': block }));
+  expect(braces.signals.filter(s => s.kind === 'duplicate-block').length).toBeGreaterThan(0);
 });
 
 test('large files signal on creation, crossing 400 or growth above 100 lines', () => {
