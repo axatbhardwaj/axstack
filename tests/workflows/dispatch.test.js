@@ -524,7 +524,7 @@ describe('dispatch.js CLI', () => {
     const packet = '## A\none\n## B\ntwo\n## C\nthree';
     const seat = (lab, model, run, extra) => ({ lab, model, effort: 'high', run, ...extra });
     const judge = (lab, model, run, rank) => seat(lab, model, run, { packetDigest: sha(packet), rank,
-      objections: [], strongestIdea: 'keep it' });
+      objections: [{ label: rank[2], evidence: 'The proposal omits a rollback check.' }], strongestIdea: 'keep it' });
     const evidence = { format: 'axstack-council-evidence/1', phase: 'recovery', briefDigest: sha(brief), packetDigest: sha(packet),
       packet,
       proposals: [seat('claude', 'claude-fable-5-2', 'p1', { label: 'A', briefDigest: sha(brief) }),
