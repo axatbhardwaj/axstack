@@ -26,11 +26,13 @@ test('model-binding exports frozen Antigravity pins and efforts', () => {
 test('model-binding stays self-contained with no retired Gemini pins', () => {
   const source = readFileSync(bindingScript, 'utf8');
   expect(source).not.toMatch(/^\s*import\b|\bimport\(|\brequire\(/m);
-  expect(source).not.toMatch(/\bgemini\b(?!-4-neon\b)/);
+  // Hydrogen is the scoped Council proposal pin beside Neon.
+  expect(source).not.toMatch(/\bgemini\b(?!-4-(?:neon|hydrogen)\b)/);
 });
 
 test.each([
   ['gemini-4-neon', 'google'],
+  ['gemini-4-hydrogen', 'google'],
   ['claude-opus-5-5', 'claude'],
   ['claude-haiku-5-5', 'claude'],
   ['gpt-6.2-sol', 'codex'],
@@ -55,8 +57,8 @@ test.each([
   [{ provider: 'claude', model: null, modelClass: 'fable' }, 'claude'],
   [{ model: 'gpt-6.2-sol', modelClass: 'opus' }, 'codex'],
   ...['fable', 'opus', 'haiku'].map((modelClass) => [{ modelClass }, 'claude']),
-  ...['astra', 'sol'].map((modelClass) => [{ modelClass }, 'codex']),
-  ...['sonnet', 'luna', 'terra'].map((modelClass) => [{ modelClass }, null]),
+  ...['astra', 'sol', 'luna', 'terra'].map((modelClass) => [{ modelClass }, 'codex']),
+  [{ modelClass: 'sonnet' }, null],
   [{ modelClass: 'neon' }, null],
   [{ modelClass: 'toString' }, null],
   [{}, null],
