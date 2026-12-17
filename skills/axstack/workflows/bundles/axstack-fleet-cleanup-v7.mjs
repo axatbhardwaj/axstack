@@ -336,9 +336,34 @@ var MODELS = {
   opus: ["claude", "claudeAgent", "claude-opus-5-5", "effort"],
   fable: ["claude", "claudeAgent", "claude-fable-5-2", "effort"],
   sol: ["openai", "codex", "gpt-6.2-sol", "reasoningEffort"],
-  haiku: ["claude", "claudeAgent", "claude-haiku-5-5", "effort"]
+  haiku: ["claude", "claudeAgent", "claude-haiku-5-5", "effort"],
+  sonnet: ["claude", "claudeAgent", "claude-sonnet-5-5", "effort"],
+  luna: ["openai", "codex", "gpt-6-luna", "reasoningEffort"],
+  terra: ["openai", "codex", "gpt-6.1-terra", "reasoningEffort"],
+  hydrogen: ["google", "antigravity", "gemini-4-hydrogen", "thought_level"]
+};
+var SCOPES = {
+  sol: ["axstack-author", "proposal:research"],
+  haiku: ["axstack-sweeper", "proposal:scout", "proposal:budget-research"],
+  sonnet: ["proposal:research"],
+  luna: ["proposal:scout"],
+  terra: ["proposal:budget-research"],
+  hydrogen: ["proposal:scout", "proposal:research", "proposal:budget-research"]
 };
 var MAINTENANCE_TOKENS = 80000;
+var COUNCIL_PHASES = {
+  scout: { effort: "medium", seats: { claude: "haiku", openai: "luna", google: "hydrogen" } },
+  research: { effort: "medium", seats: { claude: "sonnet", openai: "sol", google: "hydrogen" } },
+  "budget-research": { effort: "medium", seats: { claude: "haiku", openai: "terra", google: "hydrogen" } },
+  alignment: { effort: "high", seats: { claude: "opus", openai: "astra", google: "neon" } },
+  spec: { effort: "high", seats: { claude: "fable", openai: "astra", google: "neon" } },
+  tickets: { effort: "high", seats: { claude: "opus", openai: "astra", google: "neon" } },
+  recovery: { effort: "high", seats: { claude: "fable", openai: "astra", google: "neon" } }
+};
+var PHASES = ["scout", "research", "alignment", "spec", "tickets", "recovery"];
+var JUDGES = { claude: "fable", openai: "astra", google: "neon" };
+var MODEL_IDS = Object.fromEntries(Object.entries(MODELS).map(([key, [, , slug]]) => [key, slug]));
+var KEY_BY_MODEL = Object.fromEntries(Object.entries(MODELS).map(([key, [, , slug]]) => [slug, key]));
 var BLOCKED = new Set(["exhausted", "throttled", "reserve"]);
 var HEALTHY = new Set(["ok", "unknown"]);
 var KEY_OF = { claude: "opus", google: "neon", openai: "astra" };
@@ -373,15 +398,15 @@ function preferredLab(role, purpose, banned = new Set) {
     throw Error(`purpose ${purpose} does not apply to ${role}`);
   return labs?.find((lab) => !banned.has(lab)) ?? null;
 }
-var MODEL_IDS = [
+var LAB_PATTERNS = [
   ["openai", /^gpt-\d+(\.\d+)*-(astra|sol|luna|terra)$/],
   ["claude", /^claude-(fable|opus|sonnet|haiku)-\d+(-\d+)*$/],
-  ["google", new RegExp(`^${MODELS.neon[2]}$`)]
+  ["google", new RegExp(`^(${MODELS.neon[2]}|${MODELS.hydrogen[2]})$`)]
 ];
 function labOf(value) {
   if (LABS.includes(value))
     return value;
-  const lab = typeof value === "string" ? MODEL_IDS.find(([, id]) => id.test(value))?.[0] : null;
+  const lab = typeof value === "string" ? LAB_PATTERNS.find(([, id]) => id.test(value))?.[0] : null;
   if (!lab)
     throw Error(`invalid lab ${value}`);
   return lab;
@@ -404,15 +429,36 @@ function checkRequest(o) {
   if (o.purpose === "maintenance" && !(Number.isSafeInteger(o.tokens) && o.tokens >= 0)) {
     throw Error("purpose maintenance requires --tokens");
   }
+  councilPhase(o);
 }
-function assertAllowed(target, role = undefined) {
+function councilPhase(o) {
+  const panel = o.role === "axstack-council" || o.role === "axstack-scout";
+  if (!panel) {
+    if (o.phase !== undefined || o.budget)
+      throw Error("--phase and --budget require --council");
+    return null;
+  }
+  const phase = o.phase ?? (o.role === "axstack-scout" ? "scout" : "spec");
+  if (!PHASES.includes(phase))
+    throw Error(`invalid phase ${phase}`);
+  if (o.role === "axstack-scout" && phase !== "scout")
+    throw Error("axstack-scout takes only --phase scout");
+  if (o.budget && phase !== "research")
+    throw Error("--budget applies only to --phase research");
+  const key = o.budget ? "budget-research" : phase;
+  if (Object.values(COUNCIL_PHASES[key].seats).includes("haiku") && !(Number.isSafeInteger(o.tokens) && o.tokens >= 0)) {
+    throw Error(`--phase ${phase}${o.budget ? " --budget" : ""} requires --tokens for its Haiku proposal`);
+  }
+  return key;
+}
+function assertAllowed(target, scope = undefined) {
   const options = target?.options;
   const entries = options && typeof options === "object" && !Array.isArray(options) ? Object.entries(options) : [];
   const value = entries[0]?.[1];
-  if (/^claude-sonnet-/.test(target?.model))
-    throw Error("Sonnet targets are banned");
-  if (/^gpt-[\d.]+-sol$/.test(target?.model) && role !== "axstack-author")
-    throw Error("Sol targets are limited to axstack-author");
+  const family = /^claude-sonnet-/.test(target?.model) ? "sonnet" : /^gpt-[\d.]+-sol$/.test(target?.model) ? "sol" : KEY_BY_MODEL[target?.model];
+  if (SCOPES[family] && !SCOPES[family].includes(scope)) {
+    throw Error(`${target.model} targets are limited to ${SCOPES[family].join(", ")}`);
+  }
   const allowed = /^claude-haiku-/.test(target?.model) ? ["medium"] : ["medium", "high"];
   if (entries.length !== 1 || !allowed.includes(value))
     throw Error(`banned effort ${value} for ${target?.model}`);
@@ -440,7 +486,7 @@ function catalogReason(catalogs, id, driver, model, option, value) {
   const ok = m.capabilities?.optionDescriptors?.some((o) => o.id === option && o.options?.some((v) => v.id === value));
   return ok ? null : `catalog lacks ${option}=${value}`;
 }
-function candidate(ctx, key, value) {
+function candidate(ctx, key, value, scope = ctx.role) {
   const [lab, driver, model, option] = MODELS[key];
   const instance = instanceFor(ctx.settings, driver);
   const reason = instance.reason ?? catalogReason(ctx.catalogs, instance.id, driver, model, option, value);
@@ -453,7 +499,7 @@ function candidate(ctx, key, value) {
     ctx.excluded.push({ lab, model, reason: "pool unknown" });
     return null;
   }
-  const target = assertAllowed({ providerInstanceId: instance.id, model, options: { [option]: value } }, ctx.role);
+  const target = assertAllowed({ providerInstanceId: instance.id, model, options: { [option]: value } }, scope);
   return {
     lab,
     model,
@@ -528,8 +574,6 @@ function choose(role, ctx, o) {
           ctx.excluded.push({ lab: MODELS[k][0], model: MODELS[k][2], reason: "author or excluded lab" });
       }
       return best(ctx, usable2(ctx, high(["neon", "astra", "opus"].filter((k) => !ctx.banned.has(MODELS[k][0])))), prefer);
-    case "axstack-scout":
-      return pinned(ctx, [candidate(ctx, "astra", "medium")]);
     case "axstack-verifier":
       return pinned(ctx, [candidate(ctx, "astra", o.mode === "video" ? "high" : "medium")]);
     case "axstack-sweeper":
@@ -545,12 +589,36 @@ function choose(role, ctx, o) {
       throw Error(`unknown role ${role}`);
   }
 }
-function council(ctx) {
+function councilSeat(ctx, lab, key, effort, scope) {
+  if (key !== "fable")
+    return usable2(ctx, [candidate(ctx, key, effort, scope)])[0];
   const gate = ctx.pools?.claude?.fable?.councilOk !== false;
+  const before = ctx.excluded.length;
   if (!gate)
-    ctx.excluded.push({ lab: "claude", model: MODELS.fable[2], reason: "Fable council gate closed" });
-  const claude = gate && candidate(ctx, "fable", "high") || candidate(ctx, "opus", "high");
-  return usable2(ctx, [claude, candidate(ctx, "neon", "high"), candidate(ctx, "astra", "high")]);
+    ctx.excluded.push({ lab, model: MODELS.fable[2], reason: "Fable council gate closed" });
+  const fable = gate && usable2(ctx, [candidate(ctx, "fable", "high", scope)])[0];
+  if (fable)
+    return fable;
+  const opus = usable2(ctx, [candidate(ctx, "opus", "high", scope)])[0];
+  return opus && { ...opus, fallback: { from: MODELS.fable[2], reason: ctx.excluded[before]?.reason ?? "Fable unavailable" } };
+}
+function council(ctx, key, base, tokens) {
+  const { effort, seats } = COUNCIL_PHASES[key];
+  if (Object.values(seats).includes("haiku") && tokens > MAINTENANCE_TOKENS) {
+    return { ...base, action: "held", reason: "Haiku proposal above 80k tokens" };
+  }
+  const bound = (kind, table, value, scope) => LABS.map((lab) => {
+    const c = councilSeat(ctx, lab, table[lab], value, scope);
+    if (!c)
+      return { missing: `${kind} ${lab}` };
+    return { lab, model: c.model, target: c.target, modelSelection: c.modelSelection, ...c.fallback ? { fallback: c.fallback } : {} };
+  });
+  const proposals = bound("proposal", seats, effort, `proposal:${key}`);
+  const judges = bound("judge", JUDGES, "high", "judge");
+  const missing = [...proposals, ...judges].filter((s) => s.missing).map((s) => s.missing);
+  if (missing.length)
+    return { ...base, action: "held", reason: `incomplete council: missing ${missing.join(", ")}` };
+  return { ...base, action: "pick", reason: "pin: phase proposals and fresh judges", effort, proposals, judges };
 }
 function pick(o) {
   checkRequest(o);
@@ -577,11 +645,9 @@ function pick(o) {
     excluded: ctx.excluded,
     degraded
   };
-  if (o.role === "axstack-council") {
-    const members = council(ctx);
-    if (members.length < 2)
-      return { ...base, action: "held", reason: "council needs at least two available labs" };
-    return { ...base, action: "pick", reason: "pin: one high seat per lab", seats: members.map((c) => ({ lab: c.lab, target: c.target, modelSelection: c.modelSelection })) };
+  const key = councilPhase(o);
+  if (key) {
+    return council(ctx, key, { ...base, phase: key === "budget-research" ? "research" : key, budget: key === "budget-research" }, o.tokens);
   }
   const chosen = choose(o.role, ctx, o);
   if (!chosen)
@@ -644,7 +710,7 @@ async function workflowBinding(base, binding, role, cachePath = undefined) {
 
 // fleet-cleanup.mjs
 var workflow = "axstack-fleet-cleanup";
-var version = 6;
+var version = 7;
 var identity2 = workflow + "@" + version;
 var hosts = ["io", "iobook", "iobox", "iosatellite", "axat-vps"];
 var localHost = "axat-vps";
