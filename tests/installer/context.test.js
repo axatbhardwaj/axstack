@@ -136,3 +136,43 @@ test('help describes preview and mutation is unavailable', () => {
     expect(run(...args).code).toBe(1);
   }
 });
+
+test('legacy matching never splits a CRLF pair', () => {
+  put(claude, 'old\r\nmore\n');
+  put(`${profile}/legacy.md`, 'old\r');
+  preview(2);
+  for (const legacy of ['old', 'old\r\n']) {
+    put(`${profile}/legacy.md`, legacy);
+    preview();
+  }
+});
+
+test('ambiguous marker spellings hold while unrelated comments survive', () => {
+  put(claude, '<!-- axstack-review example -->\n');
+  preview();
+  for (const token of ['axstack begin v2', 'axstack end', 'axstack-context_v1', 'axstack-context1:begin']) {
+    put(claude, `<!-- ${token} -->\n`);
+    preview(2);
+  }
+});
+
+test('UTF-8 BOM bytes count toward the cap and exact legacy identity', () => {
+  const size = 24000 - Buffer.byteLength(block) - 2;
+  put(gemini, '\uFEFF' + 'x'.repeat(size));
+  expect(preview(2).destinations.at(-1).bytes).toBe(24003);
+  put(gemini, '\uFEFFold\n');
+  put(`${profile}/legacy.md`, 'old\n');
+  preview(2);
+  put(`${profile}/legacy.md`, '\uFEFFold\n');
+  preview();
+});
+
+test('private inputs cannot create or consume routing markers', () => {
+  const route = '<!-- axstack:begin v2 -->\nroute\n<!-- axstack:end -->\n';
+  put(claude, route);
+  put(`${profile}/core.md`, route);
+  preview(2);
+  put(`${profile}/core.md`, core);
+  put(`${profile}/legacy.md`, route);
+  preview(2);
+});
