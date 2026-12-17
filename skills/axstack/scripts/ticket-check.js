@@ -82,6 +82,95 @@ function checkCycles(graph, issues) {
   }
 }
 
+function repoPath(value) {
+  return isText(value) && !value.includes('\\') && !value.includes('\0')
+    && !value.split('/').some(part => !part || part === '..' || part === '.');
+}
+
+function prefix(pattern) {
+  const wildcard = pattern.search(/[*?[{]/);
+  if (wildcard < 0) return pattern;
+  return pattern.slice(0, Math.max(0, pattern.lastIndexOf('/', wildcard)));
+}
+
+function checkPaths(ticket, path, owners, issues) {
+  const patterns = new Set();
+  const globs = [];
+  for (const pattern of list(ticket.paths, `${path}.paths`, issues, true)) {
+    if (!repoPath(pattern)) {
+      issues.push(`${path}.paths requires repository-relative POSIX patterns`);
+      continue;
+    }
+    if (patterns.has(pattern)) issues.push(`${path}.paths duplicates ${quote(pattern)}`);
+    patterns.add(pattern);
+    const root = prefix(pattern);
+    for (const other of owners) {
+      if (other.path === path) continue;
+      if (!root || !other.root || root === other.root ||
+          root.startsWith(other.root + '/') || other.root.startsWith(root + '/')) {
+        issues.push(`${other.path} path ${quote(other.pattern)} nests with ${path} path ${quote(pattern)}`);
+      }
+    }
+    owners.push({ path, root, pattern });
+    globs.push(new Bun.Glob(pattern));
+  }
+  for (const test of list(ticket.testPaths, `${path}.testPaths`, issues, true)) {
+    if (!repoPath(test) || !globs.some(glob => glob.match(test))) {
+      issues.push(`${path}.testPaths must be covered by its paths: ${quote(test)}`);
+    }
+  }
+}
+
+function actionRef(ref) {
+  const dot = ref.lastIndexOf('.');
+  return { id: ref.slice(0, dot), action: ref.slice(dot + 1) };
+}
+
+function checkKinds(tickets, issues) {
+  const concepts = new Map();
+  const owners = [];
+  const syncs = [];
+  for (const [index, ticket] of tickets.entries()) {
+    if (!isObject(ticket) || (tickets.length === 1 && !('kind' in ticket))) continue;
+    const path = `tickets[${index}]`;
+    if (ticket.kind !== 'concept' && ticket.kind !== 'sync') {
+      issues.push(`${path}.kind must be concept or sync`);
+      continue;
+    }
+    checkPaths(ticket, path, owners, issues);
+    if (ticket.kind === 'sync') {
+      syncs.push({ ticket, path });
+      continue;
+    }
+    const actions = references(ticket.actions, `${path}.actions`, issues);
+    for (const action of actions) {
+      if (!/^[A-Za-z][\w-]*$/.test(action)) issues.push(`${path}.actions has invalid action ${quote(action)}`);
+    }
+    concepts.set(ticket.id, actions);
+    if (ticket.dependencies?.length) issues.push(`concept ${quote(ticket.id)} must not depend on tickets`);
+  }
+
+  for (const { ticket, path } of syncs) {
+    if (!isText(ticket.where)) issues.push(`${path}.where must be nonempty text`);
+    const named = new Set();
+    const effects = list(ticket.then, `${path}.then`, issues, true);
+    for (const ref of [ticket.when, ...effects]) {
+      if (!isToken(ref) || !ref.includes('.')) {
+        issues.push(`${path}.when/then: undeclared action ${quote(ref)}`);
+        continue;
+      }
+      const { id, action } = actionRef(ref);
+      if (!concepts.get(id)?.has(action)) issues.push(`${path} undeclared action ${quote(ref)}`);
+      named.add(id);
+    }
+    if (!Array.isArray(ticket.dependencies)) continue;
+    const deps = new Set(ticket.dependencies);
+    for (const id of concepts.keys()) {
+      if (named.has(id) !== deps.has(id)) issues.push(`${path}.dependencies mismatch for concept ${quote(id)}`);
+    }
+  }
+}
+
 function validate(draft) {
   if (!isObject(draft)) return ['draft must be a JSON object'];
   const issues = [];
@@ -134,6 +223,7 @@ function validate(draft) {
     }
   }
   checkCycles(graph, issues);
+  if (Array.isArray(draft.tickets)) checkKinds(draft.tickets, issues);
   return issues;
 }
 
