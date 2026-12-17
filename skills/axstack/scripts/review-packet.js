@@ -196,7 +196,7 @@ export function main(argv) {
     const files = [];
     const scope = packetScope(repo, base, head, files);
     const print = packet => console.log(JSON.stringify(packet, null, args['--json'] ? 0 : 2));
-    if (scope.bases) {
+    if (!('mergeBase' in scope)) {
       print({ base, head, terms: { ancestry: term('unknown', { bases: scope.bases }) } });
       return 2;
     }
