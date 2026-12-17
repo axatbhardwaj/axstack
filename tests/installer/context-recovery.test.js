@@ -198,3 +198,37 @@ test('before each write reject a changed mode and a redirected parent', () => {
   expect(redirect.action).toBe('held');
   expect(existsSync(file('.codex-alt/GEMINI.md'))).toBeFalse();
 });
+
+test('late rollback preserves a concurrent edit and undoes other replacements', () => {
+  const result = context.runContext(home, 'install', true, path => {
+    if (path === open) {
+      put(codex, 'later');
+      throw new Error('injected');
+    }
+  });
+  expect(result.action).toBe('held');
+  expect(result.gaps.join()).toContain('reconciliation');
+  expect(read(codex)).toBe('later');
+  expect(read(claude)).toBe('old' + suffix);
+  expect(existsSync(file(open))).toBeFalse();
+  expect(existsSync(file(state + '/writer/pending.json'))).toBeTrue();
+  run('install', true, 2);
+});
+
+test('reject redirected state and a rehashed manifest with a foreign path', () => {
+  symlinkSync('.codex-alt', file('.local'));
+  const before = snapshot();
+  run('install', true, 2);
+  expect(snapshot()).toEqual(before);
+  rmSync(file('.local'));
+  run('install', true);
+  const manifest = state + '/manifest.json';
+  const data = JSON.parse(read(manifest));
+  delete data.checksum;
+  data.entries[0].path = '.codex-alt/AGENTS.md';
+  data.checksum = new Bun.CryptoHasher('sha256').update(JSON.stringify(data)).digest('hex');
+  put(manifest, JSON.stringify(data));
+  const corrupt = snapshot();
+  run('restore', true, 2);
+  expect(snapshot()).toEqual(corrupt);
+});
