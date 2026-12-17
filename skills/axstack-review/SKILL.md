@@ -25,12 +25,13 @@ The reviewer reads and verifies. Authors own repairs.
    Inspect immutable Git objects or a pinned read-only copy. Keep outputs
    private and never change the shared checkout. A reviewer asked to perform
    this step does the work directly without dispatching another reviewer.
-4. Reopen primary evidence. Map each requirement to implementation and proof.
-   Compare the whole diff to approved scope in both directions. Check callers,
-   boundary conditions, error handling, compatibility, data integrity, rollout,
-   cost and test sensitivity. Reproduce key claims where safe. Verify the
-   actual command, outcome, revision and CI coverage. Inspect release claims
-   against merged changes. Missing or stale evidence stays unknown.
+4. Load relevant project glossary terms when defined, so that review uses
+   accepted meanings. Trace requirements to implementation and primary proof
+   against any stated false success. Compare diff and approved scope both ways.
+   Check callers, boundaries, errors, compatibility, data integrity, rollout,
+   cost and test sensitivity. Reproduce claims where safe. Verify commands,
+   outcomes, revisions and CI coverage. Check release claims against merged
+   changes. Missing or stale evidence stays unknown.
 5. For each finding cite file and line, triggering input or state, a one-line
    proof of **user harm**, supporting evidence, and the smallest correction
    or test. Recheck alleged regressions against base. Separate prior defects
