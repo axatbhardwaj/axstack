@@ -61,9 +61,9 @@ test('presets bind Sol high for the author and the research proposal only', () =
   }
 });
 
-test('scout, browser and device verifiers and the Teams executor use Astra medium', () => {
+test('browser and device verifiers and the Teams executor use Astra medium while scout is a panel', () => {
   const runtime = read('skills/axstack/references/t3-runtime.md');
-  expect(runtime).toMatch(/`axstack-scout` \|[^\n]*Astra medium for every context size/);
+  expect(runtime).toMatch(/`axstack-scout` \|[^\n]*scouting panel[^\n]*--tokens/);
   expect(runtime).toMatch(/`axstack-verifier` \|[^\n]*Browser and device use Astra medium\. Video uses Astra high\./);
   const send = read('skills/voa-send/SKILL.md');
   expect(send).toMatch(/\*\*Executor:\*\* `gpt-6\.3-astra` \(`reasoningEffort: medium`\) on `iobook` only/);
