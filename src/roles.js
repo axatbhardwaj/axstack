@@ -184,10 +184,10 @@ function assertCouncilConfig(role) {
   if (JSON.stringify(cfg.modes) !== JSON.stringify(COUNCIL_MODES)) {
     throw new Error(`invalid bundle roles: ${role.id} council modes must be exactly ${COUNCIL_MODES.join(', ')}`);
   }
-  if (JSON.stringify(cfg.phases) !== JSON.stringify(COUNCIL_PHASE_MODELS)) {
+  if (!Bun.deepEquals(cfg.phases, COUNCIL_PHASE_MODELS, true)) {
     throw new Error(`invalid bundle roles: ${role.id} council phases must match the judged phase table`);
   }
-  if (!Array.isArray(cfg.judges) || cfg.judges.length !== 3) {
+  if (Object.hasOwn(cfg, 'seats') || !Array.isArray(cfg.judges) || cfg.judges.length !== 3) {
     throw new Error(`invalid bundle roles: ${role.id} council requires exactly 3 blind high judges`);
   }
   const labs = new Set();
@@ -267,7 +267,7 @@ export function assertBundleRoles(roles) {
     if (family && FAMILY_PROVIDERS[family] !== role.provider) {
       throw new Error(`invalid bundle roles: ${role.id} model family does not match provider`);
     }
-    if (Object.hasOwn(role, 'council')) {
+    if (role.id === COUNCIL_ROLE_ID || Object.hasOwn(role, 'council')) {
       if (role.id !== COUNCIL_ROLE_ID) {
         throw new Error(`invalid bundle roles: ${role.id} cannot declare council configuration`);
       }
