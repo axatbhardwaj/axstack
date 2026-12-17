@@ -81,8 +81,8 @@ export function preferredLab(role, purpose, banned = new Set()) {
 const LAB_PATTERNS = [
   ['openai', /^gpt-\d+(\.\d+)*-(astra|sol|luna|terra)$/],
   ['claude', /^claude-(fable|opus|sonnet|haiku)-\d+(-\d+)*$/],
-  // Google has one pinned model, so that any other Google ID fails closed.
-  ['google', new RegExp(`^${MODELS.neon[2]}$`)],
+  // Google has pinned models only, so that any other Google ID fails closed.
+  ['google', new RegExp(`^(${MODELS.neon[2]}|${MODELS.hydrogen[2]})$`)],
 ];
 
 // A lab by exact name or by complete model ID, so that a provider, proxy or alias never stands in for a lab.
