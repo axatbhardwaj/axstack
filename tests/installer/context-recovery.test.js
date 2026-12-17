@@ -232,3 +232,55 @@ test('reject redirected state and a rehashed manifest with a foreign path', () =
   run('restore', true, 2);
   expect(snapshot()).toEqual(corrupt);
 });
+
+test('reject a migration whose previous Gemini bytes cannot be restored', () => {
+  for (const size of [24001, 24000]) {
+    const legacy = 'Ω'.repeat(11999) + 'x'.repeat(size - 23998);
+    put(`${profile}/legacy.md`, legacy);
+    for (const path of paths) put(path, legacy);
+    const before = snapshot();
+    if (size > 24000) {
+      expect(run('install', false, 2).gaps.join()).toContain('24000');
+      run('install', true, 2);
+      expect(snapshot()).toEqual(before);
+    } else {
+      run('install', true);
+      run('restore', true);
+      expect(read(gemini)).toBe(legacy);
+    }
+  }
+});
+
+test('a checksummed recovery manifest from another home cannot claim files', () => {
+  run('install', true);
+  const manifest = state + '/manifest.json';
+  const data = JSON.parse(read(manifest));
+  const digest = text => new Bun.CryptoHasher('sha256').update(text).digest('hex');
+  delete data.checksum;
+  data.home = digest(home + '/another-home');
+  data.checksum = digest(JSON.stringify(data));
+  put(manifest, JSON.stringify(data));
+  const before = snapshot();
+  run('doctor', false, 2);
+  for (const verb of ['install', 'uninstall', 'restore']) run(verb, true, 2);
+  expect(snapshot()).toEqual(before);
+});
+
+test('help identifies created directories and the writer lock', () => {
+  const result = Bun.spawnSync([...command, 'context', '--help'], {
+    env: { HOME: home, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' },
+  });
+  const help = result.stdout.toString();
+  expect(help).toContain('missing directories');
+  expect(help).toContain('writer/');
+});
+
+test('a shadow directory cannot serve as the context home', () => {
+  for (const root of ['.codex-alt', '.claude-alt/nested']) {
+    put(`${root}/${profile}/core.md`, 'private rules');
+    const before = snapshot();
+    const result = context.runContext(file(root), 'install', true);
+    expect(result.action).toBe('held');
+    expect(snapshot()).toEqual(before);
+  }
+});
