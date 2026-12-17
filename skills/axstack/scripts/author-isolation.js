@@ -21,17 +21,25 @@ function writerPaths(repo, { start, tip }) {
       || git(repo, 'cat-file', '-t', sha).trim() !== 'commit') return null;
   }
   git(repo, 'merge-base', '--is-ancestor', start, tip);
-  const commits = git(repo, 'rev-list', `${start}..${tip}`).trim();
+  // Parents come first, so membership in `line` marks commits descended from start.
+  const commits = git(repo, 'rev-list', '--reverse', '--topo-order', '--parents', `${start}..${tip}`).trim();
+  const line = new Set([start.toLowerCase()]);
   const paths = new Map();
   if (!commits) return paths;
-  for (const commit of commits.split('\n')) {
-    // -c lists merge paths that differ from every parent; renames list both ends as D and A.
-    const fields = git(repo, 'diff-tree', '-c', '--no-renames', '--root', '--no-commit-id', '-r',
-      '--name-status', '-z', commit).split('\0');
-    for (let i = 1; i < fields.length; i += 2) {
-      const path = fields[i];
-      if (!paths.has(path)) paths.set(path, new Set());
-      paths.get(path).add(commit);
+  const diff = ['diff-tree', '--no-renames', '--no-commit-id', '-r', '--name-only', '-z'];
+  for (const [commit, ...parents] of commits.split('\n').map(row => row.split(' '))) {
+    const onLine = [...new Set(parents.filter(parent => line.has(parent)))];
+    if (onLine.length) line.add(commit);
+    // A merge on the start line is compared with each such parent, because -c hides paths
+    // where the merge keeps a pre-start version. Elsewhere -c avoids blaming pre-start work.
+    const runs = parents.length > 1 && onLine.length
+      ? onLine.map(parent => [...diff, parent, commit])
+      : [[...diff, '-c', '--root', commit]];
+    for (const args of runs) {
+      for (const path of git(repo, ...args).split('\0').filter(Boolean)) {
+        if (!paths.has(path)) paths.set(path, new Set());
+        paths.get(path).add(commit);
+      }
     }
   }
   return paths;
