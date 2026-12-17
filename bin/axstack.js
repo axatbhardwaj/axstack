@@ -19,6 +19,7 @@ import { harnessLocations } from '../src/locations.js';
 import { resolveMulticall, runMulticall } from '../src/multicall.js';
 import { checkPathShims } from '../src/path-shim.js';
 import { workflowCli } from '../src/workflow-cli.js';
+import { providersCli } from '../src/provider-setup.js';
 import { contextCli } from '../src/context.js';
 import { harnessCli } from '../src/harness.js';
 
@@ -98,6 +99,7 @@ Usage:
   axstack uninstall --skills-dir <dir> [--instructions <file>] [--claude-settings <file>|--no-claude-settings] [--harness <name>] [--force] [--yes]
   axstack voa --help
   axstack workflow --help
+  axstack providers install|doctor  See providers --help.
   axstack context install|doctor|uninstall|restore  See context --help.
   axstack harness install|doctor  See harness --help.
   axstack quota --help | pr --help | dispatch --help | load --help
@@ -328,6 +330,10 @@ export async function main(buildRoot = null) {
   try {
     if (Bun.argv[2] === 'harness') {
       process.exitCode = harnessCli(Bun.argv.slice(3));
+      return;
+    }
+    if (Bun.argv[2] === 'providers') {
+      process.exitCode = providersCli(Bun.argv.slice(3));
       return;
     }
     if (Bun.argv[2] === 'context') {
