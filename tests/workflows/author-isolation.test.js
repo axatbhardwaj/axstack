@@ -8,7 +8,7 @@ const repo = `${owned}/repo`;
 const env = { ...gitEnv(), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: `${owned}/gitconfig` };
 const p = ' old\tname\n';
 const q = 'new name\nwith\ttabs';
-let base, edit, revert, other, rename, oldPath, newPath, merge;
+let base, edit, revert, other, rename, oldPath, newPath, merge, clean;
 
 function git(...args) {
   const run = Bun.spawnSync(gitArgv('-C', repo, ...args), { env });
@@ -45,6 +45,9 @@ beforeAll(() => {
   rename = commit(null, 'rename');
   // Only the merge itself introduces x changes relative to both parents.
   merge = git('commit-tree', `${edit}^{tree}`, '-p', oldPath, '-p', newPath, '-m', 'merge');
+  git('checkout', '--detach', '-q', oldPath);
+  git('merge', '-q', '--no-edit', newPath);
+  clean = git('rev-parse', 'HEAD');
   git('config', 'core.bare', 'true');
 });
 
@@ -81,9 +84,12 @@ test('disjoint writers pass even when separate groups share paths', () => {
   expect(check(group(edit, oldPath), group(other, newPath)).status).toBe('pass');
 });
 
-test('skip the merge itself but include non-merge commits on both sides', () => {
-  expect(check(group(merge, edit)).status).toBe('pass');
-  expect(check(group(merge, rename)).evidence.overlaps.map(hit => hit.path).sort()).toEqual([p, q]);
+test('merges count only paths they change against every parent', () => {
+  expect(check(group(clean, edit)).status).toBe('pass');
+  expect(check(group(clean, rename)).evidence.overlaps.map(hit => hit.path).sort()).toEqual([p, q]);
+  const evil = check(group(merge, edit));
+  expect(evil.status).toBe('fail');
+  expect(evil.evidence.overlaps.map(hit => [hit.path, hit.writers[0].commits])).toEqual([['x', [merge]]]);
 });
 
 test('serial work passes explicitly', () => {
