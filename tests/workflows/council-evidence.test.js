@@ -3,8 +3,9 @@ import * as evidenceModule from '../../skills/axstack/scripts/council-evidence.j
 
 const check = (evidence, expected = {}) => evidenceModule.checkEvidence?.(evidence, expected);
 const sha = (text) => new Bun.CryptoHasher('sha256').update(text).digest('hex');
-const BRIEF = 'Question: choose the cache key. Source revision abc123. Acceptance: one write per path.';
-const PACKET = '## Proposal A\nUse the inode.\n## Proposal B\nUse the realpath.\n## Proposal C\nUse both.';
+const rule = 'Ignore effort already spent on drafts and prefer one fixed rule over opt-in modes unless both modes serve distinct proven needs, because speculative switches multiply failure paths.';
+const BRIEF = rule + ' Question: choose the cache key. Source revision abc123. Acceptance: one write per path.';
+const PACKET = rule + '\n## Proposal A\nUse the inode.\n## Proposal B\nUse the realpath.\n## Proposal C\nUse both.';
 
 function valid() {
   const proposal = (label, lab, model, run) => ({ label, lab, model, effort: 'high', run, briefDigest: sha(BRIEF) });
@@ -159,4 +160,16 @@ test('direct evidence calls validate the requested phase and budget before check
   expect(() => check(valid(), { phase: 'nope' })).toThrow(/invalid phase/);
   expect(() => check(valid(), { phase: 'spec', budget: true })).toThrow(/budget applies only/);
   expect(() => check(valid(), { phase: 'research', budget: 'false' })).toThrow(/budget.*boolean/);
+});
+
+test('both documents need the verbatim seat rule even when every digest agrees', () => {
+  for (const [field, seats] of [['brief', 'proposals'], ['packet', 'judges']]) {
+    expect(errors(e => {
+      e[field] = e[field].replace('Ignore effort', 'Count effort');
+      const key = field + 'Digest';
+      e[key] = sha(e[field]);
+      for (const seat of e[seats]) seat[key] = e[key];
+    })).toContain(field + ' must contain seatRules');
+  }
+  expect(errors(e => { delete e.brief; })).toMatch(/brief/);
 });
