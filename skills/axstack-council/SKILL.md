@@ -30,10 +30,10 @@ advice needs validation. Council never grants approval or resets rounds, because
    and `judgeRubric` to three fresh judges via `judges[].delegateArgs`. Require
    a forced rank without ties, objections with evidence and the strongest idea
    to keep. No numerical scores.
-5. Record both digests, actual models, labels and T3 run references in the
-   format `axstack dispatch --help` lists. Never treat a plan as completed calls.
-   Proceed only when `evidenceCheck` from the plan exits 0, because supplied
-   evidence alone proves the six calls.
+5. Record both digests, labels and runs per `axstack dispatch --help`.
+   Match models, effort, brief and packet to six completed T3 runs even
+   after `evidenceCheck` exits 0, because records cannot prove execution.
+   Hold on gaps. Never treat a plan as completed calls.
 6. Check decisive claims against primary evidence. A reproducible failure
    defeats a favorable vote. Ignore same-lab endorsements. Report the decision,
    dissent, user decisions and gaps in T3 evidence, not in the parent.
