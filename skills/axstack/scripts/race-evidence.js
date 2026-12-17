@@ -5,7 +5,13 @@ import { planGaps, raceSlots } from './writer-race.js';
 
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const DIGEST = /^(?:sha256:)?[0-9a-f]{64}$/;
-const RUN_ID = /^\S{1,200}$/;
+// Visible ASCII only, so that an invisible or look-alike character never makes a reused run look fresh.
+const RUN_ID = /^[\x21-\x7e]{1,200}$/;
+// Absolute POSIX path in lexical canonical form, so that an alias never counts as another worktree.
+// The owner still verifies real paths in T3 history, because a lexical check cannot resolve links.
+const canonical = (p) => typeof p === 'string' && p.length > 1 && p.startsWith('/') && !p.endsWith('/')
+  && p.slice(1).split('/').every((seg) => seg && seg !== '.' && seg !== '..' && !/[\0\\]/.test(seg));
+const nested = (a, b) => a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 const VERDICTS = ['pass', 'fail'];
 const matches = (re, value) => typeof value === 'string' && re.test(value);
 const text = (value) => typeof value === 'string' && /\S/.test(value);
@@ -65,12 +71,16 @@ export function checkRaceEvidence(plan, e) {
   const heads = {};
   for (const [name, c] of Object.entries(candidates)) {
     const ok = clean(name, [...runGaps(spec[name], c, e), matches(COMMIT, c.head) ? null : 'head malformed',
-      c.isolation === 'worktree' ? null : 'isolation is not worktree', text(c.workspace) ? null : 'workspace missing']);
+      matches(COMMIT, c.head) && c.head === e.base ? 'head equals base' : null,
+      c.isolation === 'worktree' ? null : 'isolation is not worktree',
+      !text(c.workspace) ? 'workspace missing' : canonical(c.workspace) ? null : 'workspace not canonical']);
     if (ok) heads[name] = c.head;
   }
   const pair = Object.values(candidates);
   if (pair.length === 2) {
-    if (text(pair[0].workspace) && pair[0].workspace === pair[1].workspace) add('candidates', ['identical workspace']);
+    const [a, b] = pair.map((c) => c.workspace);
+    if (canonical(a) && a === b) add('candidates', ['identical workspace']);
+    if (canonical(a) && canonical(b) && nested(a, b)) add('candidates', ['nested workspace']);
     if (matches(COMMIT, pair[0].head) && pair[0].head === pair[1].head) add('candidates', ['identical head']);
   }
   const headOf = (subject) => (typeof subject === 'string' && Object.hasOwn(heads, subject) ? heads[subject] : null);
@@ -95,7 +105,10 @@ export function checkRaceEvidence(plan, e) {
     !vSubject || (headOf(vSubject) && v.head === headOf(vSubject)) ? null : `head is not ${vSubject} head`,
     matches(DIGEST, v.artifactDigest) ? null : 'artifactDigest malformed',
     text(v.environment) ? null : 'environment missing', text(v.observed) ? null : 'observed missing',
-    Array.isArray(v.commands) && v.commands.length && v.commands.every(text) ? null : 'commands missing'])
+    Array.isArray(v.commands) && v.commands.length && v.commands.every(text) ? null : 'commands missing',
+    // Links and limits stay private to the owner, so that only their presence is checked here.
+    Array.isArray(v.links) && v.links.length && v.links.every(text) ? null : 'links missing',
+    Array.isArray(v.limits) && v.limits.every(text) ? null : 'limits malformed'])
     : clean('verifier', ['missing']);
 
   // Contributors: known writer labs only, including the verified candidate and never the reserved review lab.
