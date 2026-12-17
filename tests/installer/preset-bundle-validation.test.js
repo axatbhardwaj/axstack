@@ -66,6 +66,51 @@ describe('v2 preset bundle validation', () => {
     expect(ok.out).toContain('preset mixed: ready');
   });
 
+  // Exact bindings hold before any write, so that a proxy or unknown pin never installs.
+  test('holds unsupported role and council seat bindings before any write', () => {
+    const shipped = JSON.parse(readFileSync(join(import.meta.dir, '..', '..', 'profiles', 'presets', 'mixed.json'), 'utf8')).roles;
+    const pin = (id, provider, model, effort) => shipped.map((r) => {
+      if (r.id !== id) return r;
+      const { modelClass: _, thinkingOptionId: __, ...rest } = r;
+      return { ...rest, provider, model, ...(effort === undefined ? {} : { thinkingOptionId: effort }) };
+    });
+    const seat = (lab, change) => shipped.map((r) => (r.id === 'axstack-council'
+      ? { ...r, council: { ...r.council, seats: r.council.seats.map((s) => (s.lab === lab ? { ...s, ...change } : s)) } }
+      : r));
+    const opusAuthor = (roles) => roles.map((r) => (r.id === 'axstack-author'
+      ? { ...r, provider: 'claude', model: 'claude-opus-5-5', modelClass: 'opus', modeId: 'bypassPermissions' } : r));
+    for (const [name, roles] of [
+      ['unknown-owner', pin('axstack-owner', 'codex', 'unknown', 'high')],
+      ['unknown-driver', pin('axstack-driver', 'codex', 'original', 'high')],
+      ['luna-author', pin('axstack-author', 'codex', 'gpt-6-luna', 'high')],
+      ['proxy-reviewer', pin('axstack-reviewer', 'claude', 'claude-proxy', 'high')],
+      ['luna-reviewer', opusAuthor(pin('axstack-reviewer', 'codex', 'gpt-6-luna', 'high'))],
+      ['malformed-sol-sweeper', pin('axstack-sweeper', 'codex', 'gpt-6.2-sol-bad', 'medium')],
+      ['effortless-haiku-sweeper', pin('axstack-sweeper', 'claude', 'claude-haiku-5-5', undefined)],
+      ['sol-council-seat', seat('openai', { model: 'gpt-6.2-sol', modelClass: 'sol' })],
+      ['proxy-council-fallback', seat('claude', { fallbackModel: 'claude-proxy' })],
+    ]) {
+      const root = makeTempRoot(`axstack-binding-${name}-`);
+      const bundle = writeFixtureBundle(root, { presets: { mixed: roles } });
+      const skillsDir = join(root, 'installed');
+      const result = runCli([
+        'install', '--preset', 'mixed', '--bundle', bundle, '--skills-dir', skillsDir,
+        '--no-claude-settings', '--yes',
+      ], { env: { HOME: root }, expectFail: true });
+      expect(result.out, name).toMatch(/requires a supported binding|council seat/);
+      expect(existsSync(skillsDir), name).toBe(false);
+    }
+    // A valid mixed variant with an Opus reviewer pinned without a class still installs.
+    const root = makeTempRoot('axstack-binding-valid-');
+    const skillsDir = join(root, 'installed');
+    const ok = runCli([
+      'install', '--preset', 'mixed', '--bundle',
+      writeFixtureBundle(root, { presets: { mixed: pin('axstack-reviewer', 'claude', 'claude-opus-5-5', 'high') } }),
+      '--skills-dir', skillsDir, '--no-claude-settings', '--yes',
+    ], { env: { HOME: root } });
+    expect(ok.out).toContain('preset mixed: ready');
+  });
+
   test('ships the v2 quota and dispatch scripts and generated roles.json', async () => {
     const validated = await validateBundle(join(import.meta.dir, '..', '..'), 'mixed');
     const rels = validated.files.map(({ rel }) => rel);
