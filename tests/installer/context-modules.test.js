@@ -97,6 +97,7 @@ test('unsafe metadata and paths hold before writing', () => {
     widget.replace(trigger, 'x\nwhen: y'), widget.replace(rule, ''),
     widget.replace(rule, 'x\ny'), widget.replace(body, '  '),
     widget.replace(body, '<!-- axstack:end -->'), widget.replace(trigger, 'x\u2028y'),
+    widget.replace(trigger, 'x\ty'), widget.replace(rule, 'x\x1by'),
     ...['', 'unknown', 'codex,', 'codex,codex'].map(value => widget.replace('codex', value)),
   ]) {
     put(path, text);
