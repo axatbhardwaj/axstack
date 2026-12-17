@@ -26,7 +26,8 @@ test('--help lists subcommands, flags, exit codes and side effects', () => withH
     '--tokens', '--mode', 'axstack-council', '--current', '--catalog-dir', '--cache-file', '--no-cache', '--apply', '--until',
     'Exit', '2', 'defaultModelSelection', 'Writes', 'modelSelection', '--purpose',
     'performance|investigation|peer|complex|maintenance', 'Astra medium', 'Haiku medium', '80000', 'writer model ID',
-    'planning uses --council']) expect(out).toContain(word);
+    'planning uses --council', '--phase', 'scout|research|alignment|spec|tickets|recovery', '--budget',
+    'always judged']) expect(out).toContain(word);
   for (const gone of ['--kind', 'axstack-escalate', 'xhigh|', 'max|']) expect(out).not.toContain(gone);
 }));
 
@@ -60,11 +61,17 @@ test('pick: reviewer multi-lab exclusion, exit 2 with none left, and council', (
   expect(none.code).toBe(2);
   expect(none.json().action).toBe('held');
   const council = (await cli('pick', '--council', ...base)).json();
-  expect(council.seats.map((x) => x.target.model)).toEqual(['claude-fable-5-2', 'gemini-4-neon', 'gpt-6.3-astra']);
-  expect(council.seats.map((x) => x.modelSelection.provider)).toEqual(['claudeAgent', 'antigravity', 'codex']);
+  expect(council.phase).toBe('spec');
+  expect(council.proposals.map((x) => x.target.model)).toEqual(['claude-fable-5-2', 'gpt-6.3-astra', 'gemini-4-neon']);
+  expect(council.judges.map((x) => x.modelSelection.provider)).toEqual(['claudeAgent', 'codex', 'antigravity']);
   const named = (await cli('pick', '--role', 'axstack-council', ...base)).json();
-  expect(named.seats).toEqual(council.seats);
+  expect(named.proposals).toEqual(council.proposals);
   expect(named.role).toBe('axstack-council');
+  const budget = await cli('pick', '--council', '--phase', 'research', '--budget', '--tokens', '100', ...base);
+  expect(budget.code).toBe(0);
+  expect(budget.json().proposals.map((x) => x.target.model)).toEqual(['claude-haiku-5-5', 'gpt-6.1-terra', 'gemini-4-hydrogen']);
+  expect((await cli('pick', '--council', '--phase', 'planning', ...base)).code).toBe(1);
+  expect((await cli('pick', '--role', 'axstack-driver', '--phase', 'spec', ...base)).code).toBe(1);
   const driver = (await cli('pick', '--role', 'axstack-driver', ...base)).json();
   expect(driver.modelSelection).toEqual({ provider: 'codex', instanceId: 'codex', model: 'gpt-6.3-astra',
     options: { reasoningEffort: 'high' } });
@@ -72,9 +79,11 @@ test('pick: reviewer multi-lab exclusion, exit 2 with none left, and council', (
     options: { reasoningEffort: 'high' } });
   expect((await cli('pick', '--role', 'axstack-escalate', ...base)).code).toBe(1);
   expect((await cli('pick', '--role', 'axstack-driver', '--kind', 'concrete', ...base)).code).toBe(1);
-  const scout = (await cli('pick', '--role', 'axstack-scout', '--tokens', '120000', ...base)).json();
-  expect(scout.target).toEqual({ providerInstanceId: 'codex', model: 'gpt-6.3-astra',
-    options: { reasoningEffort: 'medium' } });
+  const scout = (await cli('pick', '--role', 'axstack-scout', '--tokens', '80000', ...base)).json();
+  expect(scout).toMatchObject({ phase: 'scout', action: 'pick' });
+  expect(scout.proposals.map((x) => x.target.model)).toEqual(['claude-haiku-5-5', 'gpt-6-luna', 'gemini-4-hydrogen']);
+  const bigScout = await cli('pick', '--role', 'axstack-scout', '--tokens', '120000', ...base);
+  expect([bigScout.code, bigScout.json().reason]).toEqual([2, 'Haiku proposal above 80k tokens']);
   expect((await cli('pick', '--role', 'axstack-bogus', ...base)).code).toBe(1);
 }));
 
