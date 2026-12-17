@@ -14,7 +14,7 @@ export function renderInstructionBlock() {
     'Keep authors in `isolation:"worktree"`. Use one reviewer outside every author lab at the exact head.',
     'Finish safe reviews after a High and block approval and merge on genuine findings, because CI can miss defects.',
     'Automatically use Council at review caps with open findings, stalls, early High stops or adoption of stalled work, because recovery needs a changed approach.',
-    'After three completed seats, verified T3 history and regression proof use --after-council on both dispatch and pr facts for one +2 window (2 to 4, security 3 to 5), because restarts and replacement PRs retain spent rounds.',
+    'Verify three proposals and three judgments against T3 history and prove the repair before using --after-council on both dispatch and pr facts for one +2 window (2 to 4, security 3 to 5), because restarts and replacement PRs retain spent rounds.',
     'At exhaustion keep Draft evidence and replan or split in scope autonomously, because repeating the same review adds nothing.',
     'Auto-merge authorized green own PRs below staging after all checks and explicit repository restrictions clear, because sensitive paths alone trigger enhanced review.',
     'Verify actual effects and investigate unknowns, because branch names cannot prove deployment. Require human consent for staging or higher merges or promotions, live effects including releases on any branch and irreversible acts, because they affect shared state.',
