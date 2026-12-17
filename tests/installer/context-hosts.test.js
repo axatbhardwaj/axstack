@@ -1,0 +1,175 @@
+import { beforeEach, expect, test } from 'bun:test';
+import {
+  linkSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync,
+} from 'node:fs';
+import { runContext } from '../../src/context.js';
+import { parseHostCard } from '../../src/context-hosts.js';
+import { makeTempRoot } from './helpers.js';
+
+const profile = '.config/axstack/context';
+const hosts = `${profile}/hosts`;
+const modules = `${profile}/modules`;
+const outputs = ['.claude/CLAUDE.md', '.codex/AGENTS.md', '.config/opencode/AGENTS.md', '.gemini/GEMINI.md'];
+const core = 'Core rule.\n';
+const design = '---\nwhen: Design a bridge\n---\nPrinciples';
+const index = [
+  '## On-demand modules',
+  'Read only matching files when their triggers apply, because unrelated modules are optional.',
+  'Hold if a necessary check is missing, because no module or omission grants authority.',
+  `- Design a bridge → \`~/${modules}/design.md\``,
+].join('\n');
+const confirm = 'Declared only; confirm live state with `axstack fleet view --task <class> --json`' +
+  ' before routing, because declared facts can be stale.';
+const card = (host, fields = {}) => {
+  const values = {
+    host, role: 'worker', summary: `${host} box, 8 CPU`,
+    accepts: 'browser-test, android-emulator', denies: 'teams-read, heavy-cpu', ...fields,
+  };
+  const lines = Object.entries(values).filter(([, value]) => value !== null)
+    .map(([key, value]) => `${key}: ${value}`);
+  return `---\n${lines.join('\n')}\n---\n- Verify ${host} before unattended use.\n`;
+};
+let home;
+const put = (file, text) => writeFileSync(`${home}/${file}`, text);
+const read = file => readFileSync(`${home}/${file}`, 'utf8');
+const run = (verb, hostname) => runContext(home, verb, verb !== 'doctor', undefined, hostname);
+
+beforeEach(() => {
+  home = makeTempRoot();
+  mkdirSync(`${home}/${profile}`, { recursive: true });
+  put(`${profile}/core.md`, core);
+});
+
+function seedHosts(names) {
+  mkdirSync(`${home}/${hosts}`);
+  for (const name of names) put(`${hosts}/${name}.md`, card(name));
+}
+
+test('characterization: without hosts/ the render is unchanged by the hostname', () => {
+  const block = body => `<!-- axstack-context:begin v1 -->\n${body}<!-- axstack-context:end -->\n`;
+  expect(run('install', 'io').action).toBe('applied');
+  for (const file of outputs) expect(read(file)).toBe(block(core));
+  mkdirSync(`${home}/${modules}`);
+  put(`${modules}/design.md`, design);
+  expect(run('install', 'io').action).toBe('applied');
+  for (const file of outputs) expect(read(file)).toBe(block(`${core}\n${index}\n`));
+  expect(run('doctor', 'io').action).toBe('current');
+});
+
+test('doctor reports an absent hosts/ directory without a gap', () => {
+  expect(run('install', 'io').action).toBe('applied');
+  expect(run('doctor', 'io')).toMatchObject({ action: 'current', gaps: [], hostCard: 'absent' });
+});
+
+test('local card renders This host and the fleet index in host order', () => {
+  mkdirSync(`${home}/${modules}`);
+  put(`${modules}/design.md`, design);
+  seedHosts(['vps', 'io-lab', 'io']);
+  expect(run('install', 'io').action).toBe('applied');
+  const fleet = ['io', 'io-lab', 'vps'].map(host => `- ${host}: worker, ${host} box, 8 CPU; ` +
+    'accepts browser-test, android-emulator; denies teams-read, heavy-cpu');
+  const expected = [
+    `${core}\n${index}\n`,
+    '## This host', 'io · worker · io box, 8 CPU',
+    'Accepts (declared): browser-test, android-emulator',
+    'Denies (declared): teams-read, heavy-cpu',
+    '- Verify io before unattended use.', confirm, '',
+    '## Fleet hosts (declared)', ...fleet, '',
+  ].join('\n');
+  for (const file of outputs) {
+    expect(read(file)).toBe(`<!-- axstack-context:begin v1 -->\n${expected}<!-- axstack-context:end -->\n`);
+  }
+  expect(run('doctor', 'io')).toMatchObject({ action: 'current', gaps: [], hostCard: 'present' });
+  expect(run('install', 'io').action).toBe('unchanged');
+  expect(run('doctor', 'vps').destinations.map(row => row.status)).toEqual(Array(4).fill('outdated'));
+});
+
+test('missing local card renders unknown and doctor holds with a gap', () => {
+  seedHosts(['io', 'vps']);
+  expect(run('install', 'ghost').action).toBe('applied');
+  const text = read('.codex/AGENTS.md');
+  expect(text).toContain('## This host\nThis host: unknown (no hosts/ghost.md).\n');
+  expect(text).toContain('## Fleet hosts (declared)\n- io: ');
+  expect(text).not.toContain(confirm);
+  const result = run('doctor', 'ghost');
+  expect(result.hostCard).toBe('missing');
+  expect(result.gaps.length).toBeGreaterThan(0);
+  expect(result.action).toBe('held');
+  expect(run('doctor', 'io')).toMatchObject({ hostCard: 'present' });
+});
+
+test('an empty hosts/ directory still reports a missing local card', () => {
+  seedHosts([]);
+  expect(run('install', 'io').action).toBe('applied');
+  expect(read('.codex/AGENTS.md')).toContain('This host: unknown (no hosts/io.md).');
+  expect(run('doctor', 'io')).toMatchObject({ action: 'held', hostCard: 'missing' });
+});
+
+test('parseHostCard returns the shared shape', () => {
+  const text = card('iosatellite', { accepts: null });
+  expect(parseHostCard('iosatellite.md', text)).toMatchObject({
+    host: 'iosatellite', role: 'worker', summary: 'iosatellite box, 8 CPU',
+    accepts: [], denies: ['teams-read', 'heavy-cpu'],
+    body: '- Verify iosatellite before unattended use.\n',
+  });
+  expect(parseHostCard('iosatellite.md', text).hash).toMatch(/^[0-9a-f]{64}$/);
+});
+
+const invalid = [
+  card('other'), card('io', { surprise: 'x' }), card('io', { accepts: 'teams-read' }),
+  card('io', { accepts: 'laser' }), card('io', { denies: 'gpu, gpu' }),
+  card('io', { accepts: 'gpu,' }), card('io', { role: null }), card('io', { summary: null }),
+  card('io', { summary: 'x\x1by' }), card('io', { role: ' ' }),
+  card('io').replace('role: worker', 'role: worker\nrole: lead'),
+  card('io').replace(/---\n- Verify.*\n$/, '---\n  \n'),
+  card('io').replace('- Verify', 'x\x07'), 'no front matter\n',
+];
+// The safe read path rejects Axstack markers, so the pure parser need not.
+const marked = card('io').replace('- Verify', '<!-- axstack:end -->');
+
+test('invalid cards hold install and doctor before writing', () => {
+  for (const text of invalid) {
+    expect(() => parseHostCard('io.md', text)).toThrow();
+  }
+  seedHosts(['vps']);
+  for (const text of [...invalid, marked]) {
+    put(`${hosts}/io.md`, text);
+    expect(run('install', 'io').action).toBe('held');
+    expect(run('doctor', 'io').action).toBe('held');
+  }
+  expect(readdirSync(home)).toEqual(['.config']);
+});
+
+test('linked cards, linked hosts/ and bad file names hold', () => {
+  seedHosts(['io']);
+  const path = `${hosts}/io.md`;
+  linkSync(`${home}/${path}`, `${home}/copy`);
+  expect(run('install', 'io').action).toBe('held');
+  renameSync(`${home}/${path}`, `${home}/original`);
+  symlinkSync(`${home}/original`, `${home}/${path}`);
+  expect(run('install', 'io').action).toBe('held');
+  renameSync(`${home}/${path}`, `${home}/link`);
+  for (const name of ['IO', 'io_lab', '-io']) {
+    put(`${hosts}/${name}.md`, card(name));
+    expect(run('install', 'io').action).toBe('held');
+    renameSync(`${home}/${hosts}/${name}.md`, `${home}/${name}`);
+  }
+  renameSync(`${home}/${hosts}`, `${home}/hosts-old`);
+  symlinkSync(`${home}/hosts-old`, `${home}/${hosts}`);
+  expect(run('install', 'io').action).toBe('held');
+  expect(readdirSync(home).sort()).toEqual(['-io', '.config', 'IO', 'copy', 'hosts-old', 'io_lab', 'link', 'original']);
+});
+
+test('a large fleet index still respects the Antigravity cap', () => {
+  mkdirSync(`${home}/${hosts}`);
+  const summary = 'x'.repeat(800);
+  for (let index = 0; index < 32; index += 1) {
+    put(`${hosts}/h${index}.md`, card(`h${index}`, { summary }));
+  }
+  const result = run('install', 'h0');
+  expect(result.action).toBe('held');
+  expect(result.gaps).toContain('.gemini/GEMINI.md exceeds 24000 bytes');
+  expect(readdirSync(home)).toEqual(['.config']);
+  for (let index = 8; index < 32; index += 1) put(`${hosts}/h${index}.md`, card(`h${index}`));
+  expect(run('install', 'h0').action).toBe('applied');
+});
