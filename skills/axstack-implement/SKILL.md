@@ -13,11 +13,12 @@ or merge authority.
 ## 1. Start or resume
 
 Read the request or approved spec and linked tickets under
-[Plan](../axstack-plan/SKILL.md#intake). Identify exclusions, checks, owner,
-actual base branch and SHA, and existing work. For a watch, read the current
-PR first. Reconcile ownership, queued state, checks, feedback, authorship and
-prior rounds before acting. Reuse an existing driver across projects. If the
-request is local only, end at verified local delivery.
+[Plan](../axstack-plan/SKILL.md#intake). Load relevant project glossary terms
+when defined, so that code and checks use accepted meanings. Pin exclusions,
+checks, owner, base branch and SHA, and existing work. For a watch, read the
+PR first and reconcile ownership, queue, checks, feedback, authorship and
+prior rounds. Reuse existing drivers across projects. Local requests end at
+verified local delivery.
 
 Follow [parallel delivery](../axstack/references/parallel-first.md) and
 [T3 dispatch](../axstack/references/t3-runtime.md). Prefer one theme per PR
