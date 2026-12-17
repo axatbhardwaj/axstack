@@ -148,3 +148,11 @@ test('trimmed lines moved from a deleted file do not trigger duplicate or reach 
   const next = revision(prior, { 'old.js': null, 'left.js': shifted, 'right.js': shifted });
   expect(review(prior, next).signals).toEqual([]);
 });
+
+test('large files signal on creation, crossing 400 or growth above 100 lines', () => {
+  const size = n => 'line\n'.repeat(n);
+  const prior = revision(head, { small: size(400), big: size(401), bigger: size(401) });
+  const next = revision(prior, { small: size(401), big: size(501), bigger: size(502), fresh: size(401) });
+  expect(review(prior, next).signals.filter(s => s.kind === 'large-file').map(s => s.path))
+    .toEqual(['bigger', 'fresh', 'small']);
+});
