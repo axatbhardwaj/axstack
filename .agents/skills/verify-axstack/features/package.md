@@ -27,6 +27,9 @@ for MEMBER in \
   skills/axstack/scripts/quota.js \
   skills/axstack/scripts/quota-pace.js \
   skills/axstack/scripts/council-evidence.js \
+  skills/axstack/scripts/writer-race.js \
+  skills/axstack/scripts/race-dispatch.js \
+  skills/axstack/scripts/race-evidence.js \
   skills/axstack/scripts/quota-pick.js \
   skills/axstack/scripts/quota-cache.js \
   skills/axstack/scripts/quota-rebalance.js \

@@ -350,7 +350,12 @@ var SCOPES = {
   sonnet: ["proposal:research"],
   luna: ["proposal:scout"],
   terra: ["proposal:budget-research"],
-  hydrogen: ["proposal:scout", "proposal:research", "proposal:budget-research"]
+  hydrogen: ["proposal:scout", "proposal:research", "proposal:budget-research", "race-author"]
+};
+var SCOPED_EFFORTS = {
+  sol: { "axstack-author": ["high"], "proposal:research": ["medium"] },
+  neon: { "axstack-author": ["high"], "race-author": ["medium"] },
+  hydrogen: { "race-author": ["medium"] }
 };
 var MAINTENANCE_TOKENS = 80000;
 var COUNCIL_PHASES = {
@@ -476,6 +481,9 @@ function assertAllowed(target, scope = undefined) {
   const allowed = /^claude-haiku-/.test(target?.model) ? ["medium"] : ["medium", "high"];
   if (entries.length !== 1 || !allowed.includes(value))
     throw Error(`banned effort ${value} for ${target?.model}`);
+  const scoped = SCOPED_EFFORTS[family]?.[scope];
+  if (scoped && !scoped.includes(value))
+    throw Error(`${target.model} effort in ${scope} is limited to ${scoped.join(", ")}`);
   return target;
 }
 function instanceFor(settings, driver) {
@@ -951,7 +959,7 @@ if ready; then receipt 'done'; else receipt mismatch; fi
 
 // release-reinstall-runtime.mjs
 var NAME = "axstack-release-reinstall";
-var VERSION = 8;
+var VERSION = 9;
 var IDENTITY = NAME + "@" + VERSION;
 var routes = { io: "xzat@io", iobook: "iobook", iobox: "xzat@iobox", iosatellite: "xzat@iosatellite", "axat-vps": "local" };
 var hosts = Object.keys(routes);

@@ -348,7 +348,12 @@ var SCOPES = {
   sonnet: ["proposal:research"],
   luna: ["proposal:scout"],
   terra: ["proposal:budget-research"],
-  hydrogen: ["proposal:scout", "proposal:research", "proposal:budget-research"]
+  hydrogen: ["proposal:scout", "proposal:research", "proposal:budget-research", "race-author"]
+};
+var SCOPED_EFFORTS = {
+  sol: { "axstack-author": ["high"], "proposal:research": ["medium"] },
+  neon: { "axstack-author": ["high"], "race-author": ["medium"] },
+  hydrogen: { "race-author": ["medium"] }
 };
 var MAINTENANCE_TOKENS = 80000;
 var COUNCIL_PHASES = {
@@ -474,6 +479,9 @@ function assertAllowed(target, scope = undefined) {
   const allowed = /^claude-haiku-/.test(target?.model) ? ["medium"] : ["medium", "high"];
   if (entries.length !== 1 || !allowed.includes(value))
     throw Error(`banned effort ${value} for ${target?.model}`);
+  const scoped = SCOPED_EFFORTS[family]?.[scope];
+  if (scoped && !scoped.includes(value))
+    throw Error(`${target.model} effort in ${scope} is limited to ${scoped.join(", ")}`);
   return target;
 }
 function instanceFor(settings, driver) {
@@ -722,7 +730,7 @@ async function workflowBinding(base, binding, role, cachePath = undefined) {
 
 // fleet-cleanup.mjs
 var workflow = "axstack-fleet-cleanup";
-var version = 7;
+var version = 8;
 var identity2 = workflow + "@" + version;
 var hosts = ["io", "iobook", "iobox", "iosatellite", "axat-vps"];
 var localHost = "axat-vps";

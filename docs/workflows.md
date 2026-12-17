@@ -4,7 +4,7 @@ T3 Code is the only active runtime. It owns threads, runs, worktrees, delegated 
 
 ## Seven roles plus Council
 
-Every role is subject to a code-enforced `high` effort ceiling. `low`, `xhigh`, `max` and `Ultrafast` targets are banned in `quota-pick.js` and `dispatch.js`. Scoped models serve only their designated seats, because a narrower model must not take a general role: `Sol 6.2` for authors and research proposals, `Sonnet 5.5` for research proposals, `Haiku 5.5` for maintenance sweeps and scout or budget research proposals (up to `80000` tokens), `Luna 6` for scout proposals, `Terra 6.1` for budget research proposals and `Hydrogen 4` for discovery proposals.
+Every role is subject to a code-enforced `high` effort ceiling. `low`, `xhigh`, `max` and `Ultrafast` targets are banned in `quota-pick.js` and `dispatch.js`. Scoped models serve only their designated seats, because a narrower model must not take a general role: `Sol 6.2` for authors and research proposals, `Sonnet 5.5` for research proposals, `Haiku 5.5` for maintenance sweeps and scout or budget research proposals (up to `80000` tokens), `Luna 6` for scout proposals, `Terra 6.1` for budget research proposals and `Hydrogen 4` for discovery proposals and budget race authors.
 
 | Role ID | Default / Paced Binding | Pacing Rule (`axstack quota pick`) | Guardrails |
 | --- | --- | --- | --- |
@@ -56,9 +56,19 @@ axstack quota clear-hold --lab <claude|openai|google>
 axstack dispatch --role <id> [--author-lab LAB]... [--lab LAB] [--exclude LAB]... [--purpose P] [--tokens N] [--mode browser|device|video] [--round N] [--security] [--after-council] [--capabilities FILE] [--json]
 axstack dispatch --council [--phase scout|research|alignment|spec|tickets|recovery] [--budget] [--tokens N] [--capabilities FILE] [--json]
 axstack dispatch --council [--phase P] [--budget] --evidence FILE [--json]
+axstack dispatch --race standard|budget [--round N] [--security] [--after-council] (--capabilities FILE | --catalog-dir DIR) [--json]
+axstack dispatch --race standard|budget --evidence FILE [--json]
 ```
 
 `axstack dispatch` is read-only (no cache writes). It validates the picked target against saved T3 `orchestrator_capabilities` and provider catalogs, enforces `isolation:"worktree"` on writers, blocks same-lab review, checks the shared review budget, and exits `2` on any hold.
+
+#### Competing writers (`--race`)
+
+Race only when plausible alternatives exist and one check can tell them apart. Never race deployments, messages, credentials or other external effects. `standard` binds `Astra 6.3` medium and `Neon 4` medium authors. `budget` binds `Sol 6.2` high and `Hydrogen 4` medium authors. Neon and Hydrogen medium bind only under the race-author scope, so that a routine author never drops to medium. Both modes add a fresh read-only high cross-challenge from each writing lab against the other candidate, an `Astra 6.3` medium verifier, and an `Opus 5.5` high formal review reserved outside both writing labs.
+
+Pass current T3 `--capabilities` before each launch, because a cached catalog alone cannot establish delegation rights. A catalog directory alone supports offline planning. If both are supplied, every slot must satisfy both. Missing model data, missing settings or unknown quota holds the race. Each slot uses the shared `quota-pick` model ID and effort policy. Any gap holds every slot with a fixed code (`catalog`, `capability`, `instance`, `policy`, `unavailable`, `pool <state>`), because a partial race is not independent. Review caps (`--round`, `--security`, `--after-council`) hold before any usage is read. Only the two authors get `isolation:"worktree"` delegate args. Rerun the command before each `delegate_task`, because pools can change between launches. A plan never launches, selects or approves.
+
+`--evidence FILE` takes `{ format: "axstack-race-evidence/1", plan, evidence }`, where `plan` is the recorded command output. It checks offline, without probing providers or writing, that the plan matches the canonical table for `--race MODE` with no altered or hidden fields, and that the evidence names fresh visible-ASCII run IDs, canonical absolute worktree paths, heads that differ from the base, both cross-challenges, and a verifier record with commands, observed effects, private links and explicit (possibly empty) limits. Exit `0` valid, `2` held, `1` malformed. A recorded review is optional pre-review only. An independent formal review at the final head is still required before merge. The owner verifies actual runs and real paths against T3 history, because a lexical check cannot.
 
 Pass every known `--author-lab` for review, because each writing lab must be excluded. For a human peer PR with no lab provenance use `--purpose peer` and disclose the missing provenance, because that review cannot establish cross-lab independence. Authored review still holds without a lab.
 

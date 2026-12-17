@@ -16,7 +16,7 @@ test.skipIf(!t3)(
     const archive = readdirSync(scratch).find((file) => file.endsWith('.tgz'));
     const unpack = Bun.spawnSync(['tar', '-xzf', archive], { cwd: scratch });
     expect(unpack.exitCode).toBe(0);
-    const file = name + '-v7.mjs';
+    const file = name + '-v8.mjs';
     const bundle = readFileSync(`${scratch}/package/skills/axstack/workflows/bundles/${file}`);
     let headIndex = 0;
     const runId = (index) => ({ scheduledAt: new Date(Date.UTC(2026, 10, 26, 0, 30 * index)).toISOString() });
@@ -45,7 +45,7 @@ test.skipIf(!t3)(
             JSON.stringify({
               version: 1,
               workflows: {
-                [name + '@7']: {
+                [name + '@8']: {
                   binding: path,
                   digest: new Bun.CryptoHasher('sha256').update(bundle).digest('hex'),
                   bindingDigest: new Bun.CryptoHasher('sha256').update(binding).digest('hex'),
@@ -106,9 +106,9 @@ console.log('\\n' + JSON.stringify(data.body));
               {
                 host: 'fixture',
                 reachable: true,
-                policies: { [name + '@7']: policy },
+                policies: { [name + '@8']: policy },
                 manifest: JSON.parse(readFileSync(server.base + '/.axstack-workflows.json', 'utf8')),
-                registry: { workflows: [{ name, version: 7 }] },
+                registry: { workflows: [{ name, version: 8 }] },
                 activeRuns: { running: [], waiting: [], paused: [{ ...held, runId: started.runId }] },
               },
             ],
