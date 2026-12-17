@@ -169,3 +169,5 @@ export function main(argv) {
     return 1;
   }
 }
+
+if (import.meta.main) process.exitCode = main(process.argv.slice(2));
