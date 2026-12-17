@@ -1,30 +1,20 @@
 // Pure competing-writer planner (spec R1 and R4). It plans bindings only and launches nothing.
 // A caller-supplied resolver applies shared quota policy, so that this module never duplicates pacing or catalogs.
 import { DRIVERS } from './quota-pace.js';
-import { assertAllowed, BLOCKED } from './quota-pick.js';
+import { assertAllowed, BLOCKED, modelSpec } from './quota-pick.js';
 
-// Lab per model key, so that a proxy or alias can never move a slot to another lab.
-const KEY_LAB = Object.freeze({ astra: 'openai', sol: 'openai', neon: 'google', hydrogen: 'google', opus: 'claude' });
-// The exact T3 effort option per lab, so that a look-alike option never passes as the effort.
-const OPTION = Object.freeze({ openai: 'reasoningEffort', google: 'thought_level', claude: 'effort' });
-
-// Exact model IDs per key. Callers cannot add or replace pins, so that no plan binds an arbitrary model.
-// A later quota integration will merge this table with the picker's pins.
-export const DEFAULT_PINS = Object.freeze({
-  astra: 'gpt-6.3-astra', neon: 'gemini-4-neon', opus: 'claude-opus-5-5', hydrogen: 'gemini-4-hydrogen',
-  sol: 'gpt-6.2-sol', // budget race authors only; assertAllowed rejects Sol for every other role
-});
-
-// Author bindings per mode. Every other slot is fixed across modes.
+// Author bindings per mode as [model key, effort]. Every other slot is fixed across modes.
 const AUTHORS = Object.freeze({
   standard: { openai: ['astra', 'medium'], google: ['neon', 'medium'] },
   budget: { openai: ['sol', 'high'], google: ['hydrogen', 'medium'] }, // Sol binds authors only
 });
 const REVIEW_LAB = 'claude';
-// Hydrogen is a race author only, so that its policy check uses a scope that no other role can claim.
-const SCOPE = Object.freeze({ hydrogen: 'race-author' });
-// Resolver reasons that are plain words only, so that account data or paths never reach a gap.
-const SAFE_REASON = /^[\w .:-]{1,120}$/;
+// Google race authors bind under a scope that no other role can claim, so that their medium binding stays race-only.
+const RACE_SCOPED = new Set(['neon', 'hydrogen']);
+// Fixed hold codes, so that resolver text such as account names or paths never reaches a gap.
+const HOLD_CODES = new Set(['catalog', 'capability', 'instance', 'policy', 'unavailable']);
+// Pool states a slot may bind on. Blocked states hold by name and anything else is invalid.
+const OPEN_POOLS = new Set(['ok', 'behind', 'unknown']);
 
 const isMode = (mode) => typeof mode === 'string' && Object.hasOwn(AUTHORS, mode);
 
@@ -32,20 +22,23 @@ const isMode = (mode) => typeof mode === 'string' && Object.hasOwn(AUTHORS, mode
 export function raceSlots(mode) {
   if (!isMode(mode)) throw Error('unknown race mode');
   const authors = AUTHORS[mode];
-  const bind = (spec) => ({ ...spec, lab: KEY_LAB[spec.key], model: DEFAULT_PINS[spec.key] });
+  // Lab and model come from the shared quota-pick table, so that an alias or copy never moves a slot.
+  const bind = (spec) => ({ ...spec, lab: modelSpec(spec.key)?.lab, model: modelSpec(spec.key)?.model });
   const author = (lab) => ({ slot: `author-${lab}`, role: 'axstack-author', purpose: 'race-author',
-    key: authors[lab][0], effort: authors[lab][1], isolation: 'worktree' });
+    key: authors[lab][0], effort: authors[lab][1], isolation: 'worktree',
+    scope: RACE_SCOPED.has(authors[lab][0]) ? 'race-author' : 'axstack-author' });
   // Each writing lab challenges the other candidate with a fresh read-only high-effort agent.
   const challenge = (subjectLab, key) => ({ slot: `challenge-${subjectLab}`, role: 'axstack-reviewer',
-    purpose: 'cross-challenge', key, effort: 'high', subject: `author-${subjectLab}`, readOnly: true, fresh: true });
+    scope: 'axstack-reviewer', purpose: 'cross-challenge', key, effort: 'high', subject: `author-${subjectLab}`,
+    readOnly: true, fresh: true });
   return [
     author('openai'), author('google'),
     challenge('google', 'astra'), challenge('openai', 'neon'),
-    { slot: 'verifier', role: 'axstack-verifier', purpose: 'verification', key: 'astra', effort: 'medium',
-      readOnly: true, fresh: true },
+    { slot: 'verifier', role: 'axstack-verifier', scope: 'axstack-verifier', purpose: 'verification', key: 'astra',
+      effort: 'medium', readOnly: true, fresh: true },
     // The third lab stays reserved even when one candidate is discarded, so that review stays independent.
-    { slot: 'formal-review', role: 'axstack-reviewer', purpose: 'formal-review', key: 'opus', effort: 'high',
-      excludeLabs: ['openai', 'google'], readOnly: true, fresh: true },
+    { slot: 'formal-review', role: 'axstack-reviewer', scope: 'axstack-reviewer', purpose: 'formal-review', key: 'opus',
+      effort: 'high', excludeLabs: ['openai', 'google'], readOnly: true, fresh: true },
   ].map(bind);
 }
 
@@ -60,16 +53,17 @@ function bindingGap(spec, c) {
   if (c.model !== spec.model) return `model is not ${spec.model}`;
   const t = c.target;
   const ms = c.modelSelection;
+  const option = modelSpec(spec.key)?.option;
   const exact = (options) => {
     const list = entries(options);
-    return list.length === 1 && list[0][0] === OPTION[spec.lab] && list[0][1] === spec.effort;
+    return list.length === 1 && list[0][0] === option && list[0][1] === spec.effort;
   };
   const complete = nonblank(t?.providerInstanceId) && t.model === spec.model && ms?.provider === DRIVERS[spec.lab]
     && ms.instanceId === t.providerInstanceId && ms.model === spec.model;
   if (!complete) return 'incomplete binding';
-  if (!exact(t.options) || !exact(ms.options)) return `effort is not ${OPTION[spec.lab]} ${spec.effort}`;
+  if (!exact(t.options) || !exact(ms.options)) return `effort is not ${option} ${spec.effort}`;
   try {
-    assertAllowed(t, SCOPE[spec.key] ?? spec.role);
+    assertAllowed(t, spec.scope);
   } catch {
     return 'policy rejects binding';
   }
@@ -79,18 +73,22 @@ function bindingGap(spec, c) {
 // A fresh binding from validated values only, so that extras on the resolver result never leave it.
 function trusted(spec, c) {
   const id = c.target.providerInstanceId;
-  const options = () => ({ [OPTION[spec.lab]]: spec.effort });
+  const options = () => ({ [modelSpec(spec.key)?.option]: spec.effort });
   return { ...spec, target: { providerInstanceId: id, model: spec.model, options: options() },
     modelSelection: { provider: DRIVERS[spec.lab], instanceId: id, model: spec.model, options: options() } };
 }
 
+// A pool must be a record for the slot's lab in an open state, so that an absent or forged reading never plans.
+function poolGap(spec, pool) {
+  if (pool === null || typeof pool !== 'object' || Array.isArray(pool)) return 'pool missing';
+  if (pool.lab !== spec.lab) return `pool lab is not ${spec.lab}`;
+  if (BLOCKED.has(pool.state)) return `pool ${pool.state}`;
+  return OPEN_POOLS.has(pool.state) ? null : 'pool invalid';
+}
+
 function resolutionGap(spec, c) {
-  if (c?.action !== 'pick') {
-    const reason = c?.reason;
-    return `held: ${typeof reason === 'string' && SAFE_REASON.test(reason) ? reason : 'no binding'}`;
-  }
-  if (BLOCKED.has(c.pool?.state)) return `pool ${c.pool.state}`;
-  return bindingGap(spec, c);
+  if (c?.action !== 'pick') return `held: ${HOLD_CODES.has(c?.reason) ? c.reason : 'no binding'}`;
+  return poolGap(spec, c.pool) ?? bindingGap(spec, c);
 }
 
 /**
@@ -104,11 +102,11 @@ export function planRace({ mode, resolve }) {
   const gaps = [];
   const slots = [];
   for (const spec of specs) {
-    const { slot, role, key, effort, purpose } = spec;
+    const { slot, role, key, effort, purpose, scope } = spec;
     let gap;
     let c;
     try {
-      c = resolve({ slot, role, key, effort, purpose });
+      c = resolve({ slot, role, key, effort, purpose, scope });
       gap = resolutionGap(spec, c);
     } catch {
       gap = 'resolver failed';
