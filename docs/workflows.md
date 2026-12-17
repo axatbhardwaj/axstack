@@ -123,6 +123,7 @@ Exit codes: `0` every term is `pass` or `n/a`; `2` hold or incomplete (`fail` or
 | Exact head & CI | Resolved head matches `headRefOid`; at least one completed successful check and zero pending/failed/cancelled checks. |
 | Whole-branch review | One independent highest-round `<!-- axstack-review r=N sha= lab= base= scope=full digest= -->` matches the full head, forge `baseRefOid` and the `axstack pr review` packet digest. Legacy and short markers count only for round history. |
 | Entrypoint evidence | `--evidence` maps every changed non-test path to an entrypoint and test lines that exist at head, with a zero-exit command result at the full head SHA. Missing proof holds. |
+| Author isolation | `--evidence` `isolation` lists T3-verified parallel writers with start and tip SHAs. Paths shared by two writers in one group fail, compared per commit with both rename endpoints. An incomplete roster holds. |
 | Cross-lab review | `<!-- axstack-review r=N sha= lab= -->` matches head SHA, fits the [review budget](#review-recovery), and excludes every lab in `<!-- axstack-author labs=... -->`. |
 | Change requests | Separates `humanChangesRequested`, `botChangesRequestedCurrent`, and `botChangesRequestedStale` (same bot later confirmed 0 findings on HEAD). |
 

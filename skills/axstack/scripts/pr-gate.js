@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { reviewHistory, fullReview } from './review-marker.js';
 import { entrypointEvidence } from './entrypoint-evidence.js';
+import { authorIsolation, HELP as isolationHelp } from './author-isolation.js';
 import { packetScope } from './review-packet.js';
 import { reviewBudget, reviewOverrun } from './review-budget.js';
 import { gitArgv, gitEnv } from './git-argv.js';
@@ -228,6 +229,7 @@ export function evaluatePrGate({ paths, head, repo, scope, evidence, pr = null, 
     checks: pr ? checkRuns(pr) : noMetadata(),
     'full-review': local ?? fullReview(pr, scope),
     'entrypoint-evidence': local ?? unknownPaths ?? entrypointEvidence(repo, head, paths, evidence?.entrypoints),
+    'author-isolation': local ?? authorIsolation({ repo, roster: evidence?.isolation }),
     'cross-lab-review': pr ? (unknownRoundBudget ?? crossLabReview(pr, head, budget)) : noMetadata(),
   };
   const summary = { pass: 0, fail: 0, unknown: 0, na: 0 };
@@ -248,7 +250,8 @@ const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> -
            Cover deletions and both rename sides. Exempt test/, tests/, __tests__/ at any depth
            and filenames *.test.*, *.spec.*, *_test.*, test_*.* from changed path accounting.
            Reviewers verify the real call chain, because this checks completeness only.
-           Either snapshot enables both terms. Missing proof holds.
+           Either snapshot enables the snapshot terms. Missing proof holds.
+${isolationHelp.replace(/^/gm, '           ')}
 --stops    Read {"stops":[...],"excludeStops":[...]} (default: .axstack/stops.json in the resolved base commit).
            Optional exclusions apply only to built-ins, never explicit stops or .axstack/stops.json.
 --effect   Trusted driver assessment: below-staging | staging-or-higher | live | unknown.

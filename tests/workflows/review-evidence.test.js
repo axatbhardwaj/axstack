@@ -112,10 +112,21 @@ const proof = () => ({
 const entry = changes => facts(undefined, { entrypoints: [{ ...proof(), ...changes }] }).terms['entrypoint-evidence'];
 
 test('a complete snapshot passes using an unchanged test from head despite working tree edits', () => {
-  const result = facts(snapshot(), { entrypoints: [proof()] });
+  const result = facts(snapshot(), { entrypoints: [proof()], isolation: { groups: [] } });
   expect(result.terms['entrypoint-evidence'].status).toBe('pass');
   expect(result.terms['full-review'].status).toBe('pass');
   expect(result.code).toBe(0);
+});
+
+test('pr facts reads the parallel writer roster from evidence', () => {
+  const isolation = groups => facts(undefined, { isolation: { groups } }).terms['author-isolation'];
+  const writers = tips => ({ complete: true, writers: tips.map((tip, i) => ({ id: `w${i}`, start: base, tip })) });
+  expect(isolation([])).toMatchObject({ status: 'pass', evidence: { reason: 'serial work only' } });
+  expect(isolation([writers([prior, head])]).status).toBe('fail');
+  expect(isolation([{ ...writers([prior, head]), complete: false }]).status).toBe('fail');
+  expect(isolation([writers([prior])]).status).toBe('unknown');
+  expect(facts(undefined, {}).terms['author-isolation'].status).toBe('unknown');
+  expect(facts(undefined, undefined).terms['author-isolation'].status).toBe('n/a');
 });
 
 test('missing proof holds and reports uncovered deletions and both sides of renames', () => {
