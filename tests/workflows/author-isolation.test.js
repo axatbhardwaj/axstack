@@ -92,6 +92,43 @@ test('merges count only paths they change against every parent', () => {
   expect(evil.evidence.overlaps.map(hit => [hit.path, hit.writers[0].commits])).toEqual([['x', [merge]]]);
 });
 
+// Trees hold x, z and y. S is the writers' start; D branches before it.
+function graph() {
+  const blob = value => {
+    const run = Bun.spawnSync(gitArgv('-C', repo, 'hash-object', '-w', '--stdin'), { env, stdin: Buffer.from(value) });
+    return run.stdout.toString().trim();
+  };
+  const tree = (x, z, y) => {
+    const rows = [['x', x], ['y', y], ['z', z]].map(([name, v]) => `100644 blob ${blob(v)}\t${name}\n`).join('');
+    const run = Bun.spawnSync(gitArgv('-C', repo, 'mktree'), { env, stdin: Buffer.from(rows) });
+    return run.stdout.toString().trim();
+  };
+  const node = (t, ...parents) => git('commit-tree', t, ...parents.flatMap(p => ['-p', p]), '-m', 'graph');
+  const R = node(tree('0', '0', '0'));
+  const S = node(tree('1', '1', '0'), R);
+  const D = node(tree('0', '0', '1'), R);
+  const M = node(tree('0', '1', '1'), D, S);
+  const edit = file => node(tree(...['x', 'z', 'y'].map((name, i) => name === file ? '2' : ['1', '1', '0'][i])), S);
+  return { R, S, D, M, T: node(tree('1', '1', '1'), S, M), ours: node(tree('0', '0', '0'), R, S),
+    caseB: node(tree('0', '1', '1'), S, D), clean: node(tree('1', '1', '1'), S, D), edit };
+}
+
+function pair(start, tip, other) {
+  return check({ complete: true, writers: [{ id: '0', start, tip }, { id: '1', start, tip: other }] });
+}
+
+test('merges that keep a pre-start version still count paths changed since start', () => {
+  const g = graph();
+  for (const tip of [g.ours, g.caseB]) expect(pair(g.S, tip, g.edit('x')).status).toBe('fail');
+  expect(pair(g.S.toUpperCase(), g.caseB, g.edit('x')).status).toBe('fail');
+  const undone = pair(g.S, g.T, g.edit('x'));
+  expect(undone.status).toBe('fail');
+  expect(undone.evidence.overlaps[0].writers[0].commits.sort()).toEqual([g.M, g.T].sort());
+  expect(pair(g.S, g.T, g.edit('z')).status).toBe('pass');
+  expect(pair(g.S, g.clean, g.edit('x')).status).toBe('pass');
+  expect(pair(g.S, g.clean, g.edit('y')).status).toBe('fail');
+});
+
 test('serial work passes explicitly', () => {
   expect(check()).toMatchObject({ status: 'pass', evidence: { reason: 'serial work only' } });
 });
