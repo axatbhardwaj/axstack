@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import { commit } from './default-settings.js';
 import { clearHold, defaultCachePath, readCache, recordRebalance, setHold, updateCache } from './quota-cache.js';
 import { LABS } from './quota-pace.js';
-import { checkRequest, labOf, pick, ROLES } from './quota-pick.js';
+import { checkRequest, labOf, pick, provenanceGap, ROLES } from './quota-pick.js';
 import { planRebalance } from './quota-rebalance.js';
 import { gather, loadCatalogs, loadSettings } from './quota-sources.js';
 
@@ -218,6 +218,12 @@ async function run(f) {
       const request = { role, current: f['--current'], lab: f['--lab'], authorLabs: f['--author-lab'], exclude: f['--exclude'],
         mode: f['--mode'], purpose: f['--purpose'], tokens: f['--tokens'] === undefined ? undefined : Number(f['--tokens']) };
       checkRequest(request);
+      // A reviewer without writer provenance holds before probing, so that no telemetry is read for it.
+      const gap = provenanceGap(request);
+      if (gap) {
+        print({ role, action: 'held', reason: gap, excluded: [] });
+        return 2;
+      }
       const { loaded, g } = await inputs(f, false);
       const catalogs = f['--catalog-dir'] ? loadCatalogs(loaded?.settings, f['--catalog-dir']) : null;
       const r = pick({ ...request, pools: g.pools, settings: loaded?.settings, catalogs });
