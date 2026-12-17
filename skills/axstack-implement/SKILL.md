@@ -21,7 +21,8 @@ request is local only, end at verified local delivery.
 
 Follow [parallel delivery](../axstack/references/parallel-first.md) and
 [T3 dispatch](../axstack/references/t3-runtime.md). Prefer one theme per PR
-and one author lab across its changes. Give each `axstack-author` an isolated
+and one author lab across its changes. Race authors only when one check
+separates plausible alternatives. Give each `axstack-author` an isolated
 worktree, exclusive files and an acceptance test. Identify the integration
 writer and agree on interfaces before dependent edits. Use real disk under
 `~/.cache/axstack-worktrees/` for large scratch builds and disposable Git
@@ -57,7 +58,8 @@ PR URL, target and check state. Link the PR in T3 immediately on creation,
 adoption or push. Investigate an ambiguous write before retrying.
 
 Run one independent [Review](../axstack-review/SKILL.md#candidate-review)
-per round at the verified head and base alongside CI. Include local work and
+per round at the verified head and base alongside CI. Race judging
+and evidence never replace it. Include local work and
 weekly test audits before publication when review is required. Route findings
 to the writer and refresh proof, review and facts on changed inputs.
 
