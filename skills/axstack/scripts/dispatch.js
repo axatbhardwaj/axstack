@@ -2,7 +2,7 @@
 // Deterministic v2 dispatch CLI: wraps quota-pick.js with worktree isolation,
 // cross-lab review round caps, live capabilities validation, and judged Council phase panels.
 import * as fs from 'node:fs';
-import { checkEvidence } from './council-evidence.js';
+import { checkEvidence, seatRules } from './council-evidence.js';
 import { RACE_FORMAT, RACE_MODES, raceCapHold, raceEvidence, racePlan } from './race-dispatch.js';
 import { reviewBudget, reviewOverrun } from './review-budget.js';
 import { defaultCachePath } from './quota-cache.js';
@@ -31,13 +31,13 @@ Council: --phase defaults to spec. --budget selects budget research. Every phase
   is the scouting panel. Any missing seat holds. Proposals and judges return separate delegateArgs.
   A plan is never completed calls. --evidence FILE checks supplied records offline
   (seats, labs, runs, digests, attribution, ranks): exit 0 valid, 2 held, 1 unreadable.
-Evidence JSON: { format: "axstack-council-evidence/1", phase, budget?, briefDigest, brief?,
+Evidence JSON: { format: "axstack-council-evidence/1", phase, budget?, briefDigest, brief,
   packetDigest, packet, proposals[]: { label A|B|C, lab, model, effort, run, briefDigest,
   fallback? }, judges[]: { lab, model, effort, run, packetDigest, rank [3 labels],
   objections [{ label, evidence }], strongestIdea, fallback? } }. Digests are SHA-256 hex.
   Each judge needs at least one objection with evidence.
   fallback is { from, reason } for Opus replacing Fable. Each run is one whitespace-free run
-  reference. The packet and any brief must be non-empty, and the packet must hold no run
+  reference. Include seatRules verbatim in both brief and packet. The packet must hold no run
   reference, metadata line or self-identification. Valid output adds outsideLabPoints.
 Race: supply --capabilities FILE or --catalog-dir DIR and use enabled settings instances.
   Unknown quota holds the race. Standard binds Astra medium and Neon medium authors. Budget binds Sol high
@@ -300,7 +300,7 @@ function councilResult(picked, excluded, capabilities, checkCrossProvider) {
   }
   const proposalRole = ['scout', 'research'].includes(picked.phase) ? 'research' : 'design';
   const evidenceCheck = `axstack dispatch --council --phase ${picked.phase}${picked.budget ? ' --budget' : ''} --evidence FILE`;
-  return { code: 0, result: { ...base, excluded, mode: 'judged', requiredCalls: 6,
+  return { code: 0, result: { ...base, excluded, mode: 'judged', requiredCalls: 6, seatRules,
     proposals: proposals.map((seat) => panelSeat(seat, proposalRole)),
     judges: judges.map((seat) => panelSeat(seat, 'review')),
     blindLabels: ['A', 'B', 'C'],

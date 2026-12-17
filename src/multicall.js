@@ -40,6 +40,10 @@ export async function runMulticall(route) {
       return await main(route.args);
     }
     case 'pr': {
+      if (route.args[0] === 'review') {
+        const { main } = await import('../skills/axstack/scripts/review-packet.js');
+        return main(route.args.slice(1));
+      }
       const { main } = await import('../skills/axstack/scripts/pr-gate.js');
       return main(route.args);
     }
