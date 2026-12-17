@@ -182,3 +182,35 @@ test('installed snapshot readiness holds tampered effort or banned models', () =
     expect(readback.gaps.length).toBeGreaterThan(0);
   }
 });
+
+test('readiness checks provider family, role effort and class for every frontier binding', () => {
+  const shipped = JSON.parse(readFileSync(`${root}/profiles/presets/mixed.json`, 'utf8')).roles;
+  const swap = (id, change) => shipped.map((r) => (r.id === id ? { ...r, ...change } : r));
+  for (const [roles, gap] of [
+    [swap('axstack-reviewer', { model: 'claude-haiku-5-5', modelClass: 'haiku', thinkingOptionId: 'medium' }),
+      'axstack-reviewer requires high effort'],
+    [swap('axstack-reviewer', { thinkingOptionId: 'medium' }), 'axstack-reviewer requires high effort'],
+    [swap('axstack-author', { thinkingOptionId: 'medium' }), 'axstack-author requires high effort except Astra medium'],
+    [swap('axstack-author', { provider: 'claude', modelClass: undefined }),
+      'invalid bundle roles: axstack-author model family does not match provider'],
+    [swap('axstack-driver', { model: 'gpt-6.2-sol', modelClass: 'sol' }), 'axstack-driver may bind Sol only as axstack-author'],
+    [swap('axstack-owner', { thinkingOptionId: 'medium' }), 'axstack-owner requires high effort'],
+    [swap('axstack-driver', { thinkingOptionId: 'medium' }), 'axstack-driver requires high effort'],
+  ]) {
+    const result = assessRoleReadiness(roles.map((r) => JSON.parse(JSON.stringify(r))), 'mixed');
+    expect(result.gaps, gap).toContain(gap);
+  }
+  // Supported bindings stay ready: complex Astra medium author, Haiku or Neon medium sweeper.
+  for (const roles of [
+    swap('axstack-author', { model: 'gpt-6.3-astra', modelClass: 'astra', thinkingOptionId: 'medium' }),
+    swap('axstack-sweeper', { provider: 'claude', model: 'claude-haiku-5-5', modelClass: 'haiku', modeId: 'bypassPermissions' }),
+    shipped,
+  ]) {
+    expect(assessRoleReadiness(roles, 'mixed')).toEqual({ ready: true, gaps: [] });
+  }
+  for (const [provider, model] of [['codex', 'claude-opus-5-5'], ['claude', 'gpt-6.3-astra'], ['codex', 'gemini-4-neon'],
+    ['claude', 'grok-4']]) {
+    expect(() => assertBundleRoles([role('axstack-driver', model, { provider })]), `${provider} ${model}`)
+      .toThrow(/model family does not match provider/);
+  }
+});
