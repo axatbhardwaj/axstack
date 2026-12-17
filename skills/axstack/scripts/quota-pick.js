@@ -21,7 +21,13 @@ const SCOPES = {
   sonnet: ['proposal:research'],
   luna: ['proposal:scout'],
   terra: ['proposal:budget-research'],
-  hydrogen: ['proposal:scout', 'proposal:research', 'proposal:budget-research'],
+  hydrogen: ['proposal:scout', 'proposal:research', 'proposal:budget-research', 'race-author'],
+};
+// Efforts a model may hold per scope, so that a race-only or research-only effort never reaches another role.
+const SCOPED_EFFORTS = {
+  sol: { 'axstack-author': ['high'], 'proposal:research': ['medium'] },
+  neon: { 'axstack-author': ['high'], 'race-author': ['medium'] },
+  hydrogen: { 'race-author': ['medium'] },
 };
 export const MAINTENANCE_TOKENS = 80000;
 // Proposal models per Council phase. Discovery proposes at medium while decisions and recovery use high.
@@ -152,7 +158,29 @@ export function assertAllowed(target, scope = undefined) {
   }
   const allowed = /^claude-haiku-/.test(target?.model) ? ['medium'] : ['medium', 'high'];
   if (entries.length !== 1 || !allowed.includes(value)) throw Error(`banned effort ${value} for ${target?.model}`);
+  const scoped = SCOPED_EFFORTS[family]?.[scope];
+  if (scoped && !scoped.includes(value)) throw Error(`${target.model} effort in ${scope} is limited to ${scoped.join(', ')}`);
   return target;
+}
+
+/** Lab, provider, model and option of a model key, or null, so that callers bind the shared table without a copy. */
+export function modelSpec(key) {
+  if (typeof key !== 'string' || !Object.hasOwn(MODELS, key)) return null;
+  const [lab, provider, model, option] = MODELS[key];
+  return { lab, provider, model, option };
+}
+
+/**
+ * One pinned key at an exact effort under the shared policy, or a hold with a fixed code.
+ * It never substitutes, so that a race slot binds its table entry or holds. The caller checks the returned pool.
+ */
+export function bindPinned({ key, effort, scope, pools = {}, settings = undefined, catalogs = null }) {
+  if (!modelSpec(key)) return { action: 'held', reason: 'policy' };
+  const ctx = { role: scope, pools, settings, catalogs, excluded: [] };
+  let c;
+  try { c = candidate(ctx, key, effort, scope); } catch { return { action: 'held', reason: 'policy' }; }
+  if (!c) return { action: 'held', reason: ctx.excluded[0]?.reason.startsWith('catalog') ? 'catalog' : 'instance' };
+  return { action: 'pick', ...c };
 }
 
 function instanceFor(settings, driver) {
