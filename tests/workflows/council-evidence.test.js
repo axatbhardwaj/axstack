@@ -133,3 +133,18 @@ test('empty or blank packets and briefs hold even with a matching digest', () =>
       for (const p of e.proposals) p.briefDigest = e.briefDigest; }), JSON.stringify(brief)).toMatch(/brief/);
   }
 });
+
+test('run references reject invisible characters and budget is a boolean', () => {
+  expect(errors((e) => { e.judges[0].run = 'run-p1\u200b'; })).toMatch(/run/);
+  expect(errors((e) => { e.budget = 'false'; })).toMatch(/budget/);
+});
+
+test('common Markdown attribution and T3 thread links hold even with matching digests', () => {
+  for (const leak of ['**Author:** Claude', '- Model: Astra', '## Proposal A by OpenAI', '[source](t3-thread://v2/env/thread)']) {
+    expect(errors((e) => {
+      e.packet += `\n${leak}`;
+      e.packetDigest = sha(e.packet);
+      for (const j of e.judges) j.packetDigest = e.packetDigest;
+    }), leak).toMatch(/attribution/);
+  }
+});
