@@ -50,10 +50,11 @@ export function preferredLab(role, purpose, banned = new Set()) {
 }
 
 // A lab by exact name or by model family, so that a provider, proxy or alias never stands in for a lab.
+// Google has one pinned model, so that any other Google ID fails closed.
 export function labOf(value) {
   if (LABS.includes(value)) return value;
   const lab = typeof value !== 'string' ? null : /^gpt-\d/.test(value) ? 'openai'
-    : /^claude-[a-z]/.test(value) ? 'claude' : /^gemini-\d/.test(value) ? 'google' : null;
+    : /^claude-[a-z]/.test(value) ? 'claude' : value === MODELS.neon[2] ? 'google' : null;
   if (!lab) throw Error(`invalid lab ${value}`);
   return lab;
 }
