@@ -18,7 +18,8 @@ kind: concept or sync (optional for a single ticket). Both kinds require
 nonempty paths (unique relative POSIX Bun.Glob patterns without empty, . or ..
 segments) and nonempty testPaths matched by their own paths. Across tickets
 literal prefixes cannot be empty, equal or ancestors by / segment. Use the
-whole literal path or the directory before the first * ? [ or {.
+whole literal path or the directory before the first * ? [ { ( or !.
+Only concepts allow actions. Only syncs allow when, where and then.
 concept: empty dependencies and nonempty unique actions matching ^[A-Za-z][\w-]*$.
 sync: when (one Concept.action), where (nonempty text), then (nonempty array
 of Concept.action). Split at the last dot. Depend on exactly the referenced
@@ -35,6 +36,7 @@ Skip the matrix without concepts.
 Otherwise match it exactly after CRLF normalization and trimming the end.
 --ticket ID --changed FILE checks name-only or TAB-separated git diff
 --name-status -M paths, including both sides of renames and copies.
+Status columns must match ^[ACDMRTUXB]+\d*$.
 --spec checks the first Mermaid fence for an ELK flowchart and runs
 mermaid-check.js --overview on the document.
 Exit 0 for success or help, 1 for invalid input, 2 for usage, unreadable
@@ -125,7 +127,7 @@ function repoPath(value) {
 }
 
 function prefix(pattern) {
-  const wildcard = pattern.search(/[*?[{]/);
+  const wildcard = pattern.search(/[*?[{(!]/);
   if (wildcard < 0) return pattern;
   return pattern.slice(0, Math.max(0, pattern.lastIndexOf('/', wildcard)));
 }
@@ -175,6 +177,10 @@ function checkKinds(tickets, issues) {
       continue;
     }
     checkPaths(ticket, path, owners, issues);
+    const forbidden = ticket.kind === 'sync' ? ['actions'] : ['when', 'where', 'then'];
+    for (const field of forbidden) {
+      if (field in ticket) issues.push(`${path}.${field} is not allowed on a ${ticket.kind}`);
+    }
     if (ticket.kind === 'sync') {
       syncs.push({ ticket, path });
       continue;
@@ -338,7 +344,8 @@ flowchart TB
     lines.push(`  subgraph ${title}`);
     for (const { id, requirementIds } of group) {
       const refs = requirements.filter(ref => kind === 'concept' ? rows.get(ref).has(id) : requirementIds.includes(ref));
-      const label = `${id}<br/>${refs.join(' ')}`.replaceAll(';', '#59;').replaceAll('"', '#quot;');
+      const label = `${id}<br/>${refs.join(' ')}`
+        .replaceAll(';', '#59;').replaceAll('"', '#quot;').replaceAll('`', '#96;');
       lines.push(`    ${nodes.get(id)}["${label}"]`);
     }
     lines.push('  end');
@@ -381,7 +388,8 @@ async function checkChanged(draft, id, file) {
     if (!line) continue;
     const [status, ...names] = line.split('\t');
     const paths = names.length ? names : [status];
-    if (names.length && (names.length !== (/^[RC]/.test(status) ? 2 : 1) || names.includes(''))) {
+    if (names.length && (!/^[ACDMRTUXB]+\d*$/.test(status) ||
+        names.length !== (/^[RC]/.test(status) ? 2 : 1) || names.includes(''))) {
       console.error('Invalid --changed record.');
       return 1;
     }
@@ -435,6 +443,10 @@ async function checkSpec(file) {
     return 1;
   }
   const checker = `${import.meta.dir}/mermaid-check.js`;
+  if (!await Bun.file(checker).exists()) {
+    console.error('hold: renderer unavailable');
+    return 2;
+  }
   const result = Bun.spawnSync([process.execPath, checker, '--overview', file]);
   process.stderr.write(result.stderr);
   if (result.exitCode === 3) console.error('hold: renderer unavailable');
