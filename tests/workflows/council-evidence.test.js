@@ -104,3 +104,32 @@ test('the requested phase must match the evidence', () => {
   expect(errors((e) => { e.format = 'v0'; })).toMatch(/format/);
   expect(() => check(null)).toThrow(/evidence must be a JSON object/);
 });
+
+// A joined string hides arrays, so that only exact string labels may order or name a proposal.
+test('rankings and labels admit only exact string labels', () => {
+  expect(errors((e) => { e.judges[0].rank = [['B'], ['C'], ['A']]; })).toMatch(/judge openai rank/);
+  expect(errors((e) => { e.judges[0].rank = ['B,C', 'A', '']; })).toMatch(/judge openai rank/);
+  expect(errors((e) => { e.judges[0].rank = [' B', 'C', 'A']; })).toMatch(/judge openai rank/);
+  expect(errors((e) => { e.proposals[0].label = ['A']; })).toMatch(/labels/);
+  expect(errors((e) => { e.proposals[0].label = 'a'; })).toMatch(/labels/);
+});
+
+// A run reference is one token, so that whitespace never makes a reused run look fresh.
+test('run references with whitespace hold instead of passing as fresh runs', () => {
+  for (const run of ['run-p1 ', ' run-p1', 'run-p1\n', 'run p1']) {
+    expect(errors((e) => { e.judges[0].run = run; }), JSON.stringify(run)).toMatch(/judge openai run/);
+  }
+  expect(errors((e) => { e.proposals[1].run = '\trun-p1'; })).toMatch(/proposal claude run/);
+});
+
+// A digest of empty text proves nothing was judged, so that an empty packet or brief holds.
+test('empty or blank packets and briefs hold even with a matching digest', () => {
+  for (const packet of ['', '  \n\t']) {
+    expect(errors((e) => { e.packet = packet; e.packetDigest = sha(packet);
+      for (const j of e.judges) j.packetDigest = e.packetDigest; }), JSON.stringify(packet)).toMatch(/packet/);
+  }
+  for (const brief of ['', ' \n']) {
+    expect(errors((e) => { e.brief = brief; e.briefDigest = sha(brief);
+      for (const p of e.proposals) p.briefDigest = e.briefDigest; }), JSON.stringify(brief)).toMatch(/brief/);
+  }
+});
