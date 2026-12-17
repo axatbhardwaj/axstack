@@ -121,6 +121,12 @@ export function councilPhase(o) {
     if (o.phase !== undefined || o.budget) throw Error('--phase and --budget require --council');
     return null;
   }
+  // Reject narrowing flags before telemetry, because every selected panel needs all three labs.
+  for (const [flag, value] of [['--lab', o.lab], ['--mode', o.mode], ['--current', o.current],
+    ['--author-lab', o.authorLabs], ['--exclude', o.exclude]]) {
+    if (Array.isArray(value) ? value.length : value != null) throw Error(`${flag} does not apply to a Council panel`);
+  }
+  if (o.budget !== undefined && typeof o.budget !== 'boolean') throw Error('Council budget must be a boolean');
   const phase = o.phase ?? (o.role === 'axstack-scout' ? 'scout' : 'spec');
   if (!PHASES.includes(phase)) throw Error(`invalid phase ${phase}`);
   if (o.role === 'axstack-scout' && phase !== 'scout') throw Error('axstack-scout takes only --phase scout');
