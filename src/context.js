@@ -65,7 +65,7 @@ function checkAlias(home, alias, path, exists) {
   return true;
 }
 
-const marker = /<!--\s*axstack(?:-context\b|\s*:)/gi;
+const marker = /<!--\s*axstack(?:-context|\s*:|\s+(?:begin|end)\b)/gi;
 
 function profileText(home, name) {
   const text = read(home, `${PROFILE}/${name}.md`);
@@ -86,6 +86,8 @@ export function projectContext(text, core, legacy) {
   }
   requireSafe(text.startsWith(legacy));
   const suffix = text.slice(legacy.length);
+  // Keep CRLF together, because a prefix ending between its bytes is not a full line.
+  requireSafe(!(legacy.endsWith('\r') && suffix.startsWith('\n')));
   requireSafe(!suffix || legacy.endsWith('\n') || /^\r?\n/.test(suffix));
   return `${block}${suffix}`;
 }
