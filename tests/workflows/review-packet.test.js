@@ -107,3 +107,12 @@ for (const [skill, concepts, paraphrase, verb] of [
     expect(sentences(text).filter(accepts).flatMap(reasonOf).length).toBeGreaterThan(0);
   });
 }
+
+test('running the script directly holds an incomplete receipt', () => {
+  const file = `${repo}/empty-receipt.json`;
+  writeFileSync(file, '{}');
+  const script = `${import.meta.dir}/../../skills/axstack/scripts/review-packet.js`;
+  const r = Bun.spawnSync([process.execPath, script, '--repo', repo, '--base', base, '--head', head, '--receipt', file, '--json']);
+  expect(r.exitCode).toBe(2);
+  expect(JSON.parse(r.stdout.toString()).terms.receipt.status).toBe('fail');
+});
