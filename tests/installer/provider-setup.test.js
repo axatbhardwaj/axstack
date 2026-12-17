@@ -139,3 +139,26 @@ for (const name of ['template', 'settings']) {
     expect(JSON.parse(read())).toEqual(original);
   });
 }
+
+test('recheck every input identity after staging and discard the temporary file on failure', async () => {
+  const { setupProviders } = await import('../../src/provider-setup.js');
+  for (const file of [template, settings, target, binary]) {
+    const result = setupProviders(home, true, () => {
+      renameSync(file, file + '.old');
+      if (file === binary) symlinkSync('../lib/vendor', file);
+      else writeFileSync(file, readFileSync(file + '.old'), { mode: lstatSync(file + '.old').mode });
+    });
+    expect(result.action).toBe('held');
+    rmSync(file + '.old');
+    expect(JSON.parse(read())).toEqual(original);
+    expect(readdirSync(`${home}/.t3/userdata`)).toEqual(['settings.json']);
+  }
+});
+
+test('reject command syntax even when a file with that name exists', () => {
+  for (const suffix of [' --flag', ' argument', '$VAR', ';arg', '`arg`']) {
+    symlinkSync(target, binary + suffix);
+    put(template, { codex: binary + suffix });
+    apply();
+  }
+});
