@@ -150,7 +150,8 @@ test('driver and author pace by headroom; driver Astra and author Sol win inside
 
 test('reviewer near-ties are transitive across three labs', () => {
   const p = pools({ google: pool('google', 'ok', 10, 95), openai: pool('openai', 'ok', 12, 80), claude: pool('claude', 'ok', 14, 25) });
-  expect(model(run('axstack-reviewer', p))).toBe('gpt-6.3-astra');
+  // Peer review needs no writer lab; Neon trails outside the band and weights rank the rest.
+  expect(model(run('axstack-reviewer', p, { purpose: 'peer' }))).toBe('gpt-6.3-astra');
   expect(model(run('axstack-reviewer', p, { authorLabs: ['openai'] }))).toBe('claude-opus-5-5');
 });
 
@@ -203,9 +204,9 @@ test('a new preference never lets unknown or stale telemetry beat measured headr
   expect(model(run('axstack-owner', blind))).toBe('claude-opus-5-5');
   expect(model(run('axstack-owner', pools({ openai: unknown('openai'), google: pool('google', 'ok', 9, 90) }),
     { current: 'gpt-6.3-astra' }))).toBe('gpt-6.3-astra');
-  // The driver's existing Astra tie-break is unchanged.
+  // The driver's Astra tie-break yields too, so that no role keeps a freshness exemption.
   expect(model(run('axstack-driver', pools({ openai: unknown('openai'), claude: pool('claude', 'ok', 2, 90),
-    google: pool('google', 'exhausted') })))).toBe('gpt-6.3-astra');
+    google: pool('google', 'exhausted') })))).toBe('claude-opus-5-5');
 });
 
 test('planning, unknown and role-incompatible purposes are rejected', () => {
