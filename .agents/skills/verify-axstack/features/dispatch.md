@@ -1,6 +1,6 @@
 # Quota pacing and dispatch
 
-Entry points: `bin/axstack-quota.js`, `skills/axstack/scripts/{quota,quota-pace,quota-pick,quota-cache,quota-rebalance,quota-sources,agy-usage,dispatch,model-binding}.js`. Prerequisites: Launch's offline shell and sanitized fixtures only; no live hub, `agy` probe, or T3 dispatch.
+Entry points: `bin/axstack-quota.js`, `skills/axstack/scripts/{quota,quota-pace,quota-pick,quota-cache,quota-rebalance,quota-sources,agy-usage,dispatch,council-evidence,model-binding}.js`. Prerequisites: Launch's offline shell and sanitized fixtures only; no live hub, `agy` probe, or T3 dispatch.
 
 ```bash
 doctor > "$EVIDENCE/dispatch-doctor.log" 2>&1
@@ -27,7 +27,7 @@ bun "$REPO/bin/axstack.js" dispatch --role axstack-reviewer --author-lab openai 
   --usage-file "$EVIDENCE/quota-usage.json" \
   --catalog-dir "$EVIDENCE/quota-catalogs" \
   --now "$NOW_ISO" --json > "$EVIDENCE/dispatch-reviewer.json"
-bun "$REPO/bin/axstack.js" dispatch --council --judge \
+bun "$REPO/bin/axstack.js" dispatch --council --phase recovery \
   --settings "$EVIDENCE/quota-settings.json" \
   --usage-file "$EVIDENCE/quota-usage.json" \
   --catalog-dir "$EVIDENCE/quota-catalogs" \
@@ -47,7 +47,8 @@ const co = await Bun.file(e + "/dispatch-council.json").json();
 if (!st.pools?.claude || !st.pools?.openai || !st.pools?.google) throw Error("missing pool status");
 if (au.isolation !== "worktree" || !au.target?.model) throw Error("author must force worktree");
 if (rv.lab === "openai" || !rv.target?.model) throw Error("reviewer shared author lab");
-if (!Array.isArray(co.seats) || co.seats.length !== 3 || co.mode !== "arena-judge") throw Error("council seats/judge mismatch");'
+if (co.mode !== "judged" || co.requiredCalls !== 6 || co.proposals?.length !== 3 || co.judges?.length !== 3) throw Error("council panel mismatch");
+if (new Set(co.proposals.map((s) => s.lab)).size !== 3 || co.judges.some((s) => s.delegateArgs?.role !== "review")) throw Error("council labs or judges mismatch");'
 ```
 
 Run the quota and dispatch unit suites:
@@ -63,9 +64,11 @@ bun run test \
   tests/workflows/quota-rebalance.test.js \
   tests/workflows/agy-usage.test.js \
   tests/workflows/dispatch.test.js \
+  tests/workflows/council-panel.test.js \
+  tests/workflows/council-evidence.test.js \
   > "$EVIDENCE/dispatch-tests.log" 2>&1 || STATUS=$?
 printf '%s\n' "$STATUS" > "$EVIDENCE/dispatch-tests-exit.txt"
 test "$STATUS" -eq 0
 ```
 
-Proof: all three labs pace from sanitized hub + `agy` fixtures (ignoring `3p-*` buckets); `axstack dispatch` forces `isolation:"worktree"` on writers, excludes every author lab from `axstack-reviewer`, enforces the 2-round review cap (`exit 2` on round 3 without `--security`), emits blind `high` Council seats with `--judge`, and bans `low`/`xhigh`/`max`/`Ultrafast`/`Sonnet` targets. Offline fixtures prove CLI logic only, not live provider auth or T3 execution.
+Proof: all three labs pace from sanitized hub + `agy` fixtures (ignoring `3p-*` buckets); `axstack dispatch` forces `isolation:"worktree"` on writers, excludes every author lab from `axstack-reviewer`, enforces the 2-round review cap (`exit 2` on round 3 without `--security`), plans always-judged Council phases with three proposals and three blind `high` judges, validates completed Council evidence statelessly, bans `low`/`xhigh`/`max`/`Ultrafast` targets and scopes Sol, Sonnet, Haiku, Luna, Terra and Hydrogen to their designated seats. Offline fixtures prove CLI logic only, not live provider auth or T3 execution.
