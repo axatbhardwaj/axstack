@@ -108,7 +108,8 @@ describe('dispatch.js CLI', () => {
       '--role', '--council', '--judge', '--author-lab', '--lab', '--exclude',
       '--tokens', '--mode', '--round', '--security', '--capabilities',
       '--settings', '--usage-file', '--catalog-dir', '--cache-file', '--now', '--json',
-      'read-only', '0', '1', '2', '--purpose', 'performance|investigation|peer', 'planning uses --council',
+      'read-only', '0', '1', '2', '--purpose', 'performance|investigation|peer|complex|maintenance', 'planning uses --council',
+      'astra medium', 'haiku medium', '80000',
     ]) {
       expect(r.stdout.toLowerCase()).toContain(token.toLowerCase());
     }
@@ -136,13 +137,13 @@ describe('dispatch.js CLI', () => {
     expect(r.json.isolation).toBe('worktree');
     expect(r.json.target).toEqual({
       providerInstanceId: 'codex',
-      model: 'gpt-6.3-astra',
+      model: 'gpt-6.2-sol',
       options: { reasoningEffort: 'high' },
     });
     expect(r.json.modelSelection).toEqual({
       provider: 'codex',
       instanceId: 'codex',
-      model: 'gpt-6.3-astra',
+      model: 'gpt-6.2-sol',
       options: { reasoningEffort: 'high' },
     });
     expect(r.json.delegateArgs).toEqual({
@@ -156,7 +157,7 @@ describe('dispatch.js CLI', () => {
     const fx = makeFixture({ usage: [hub([account('c1', 'claudeAgent', [weekly(30)]), account('x1', 'codex', [weekly(30)])]),
       agy({ neonWeekly: 0.7 })] });
     const lab = (...args) => runDispatch([...args, ...fx.baseArgs]).json;
-    expect(lab('--role', 'axstack-author').lab).toBe('claude');
+    expect(lab('--role', 'axstack-author').delegateArgs.target.model).toBe('gpt-6.2-sol');
     expect(lab('--role', 'axstack-driver').lab).toBe('openai');
     for (const role of ['axstack-driver', 'axstack-author']) {
       const r = lab('--role', role, '--purpose', 'performance');
@@ -323,25 +324,26 @@ describe('dispatch.js CLI', () => {
 
   test('--capabilities skips unavailable provider/model and re-picks when multi-lab', () => {
     const fx = makeFixture({
-      caps: liveCapabilities({ codexModels: ['gpt-6.2-sol'] }), // lacks gpt-6.3-astra
+      caps: liveCapabilities({ codexModels: ['gpt-6.3-astra'] }), // lacks gpt-6.2-sol
     });
     const r = runDispatch(['--role', 'axstack-author', '--capabilities', fx.capsFile, ...fx.baseArgs]);
     expect(r.exitCode).toBe(0);
+    // A routine author paces to another lab and never swaps Sol for Astra.
     expect(r.json.lab).not.toBe('openai');
-    expect(r.json.excluded.some((e) => e.lab === 'openai' && /gpt-6\.3-astra/.test(e.reason))).toBe(true);
+    expect(r.json.excluded.some((e) => e.lab === 'openai' && /gpt-6\.2-sol/.test(e.reason))).toBe(true);
   });
 
   test('--capabilities holds with exit 2 (never silently substitutes) on pinned or unavailable targets', () => {
     // 1. Pinned lab lacks model
     const fxMissingModel = makeFixture({
-      caps: liveCapabilities({ codexModels: ['gpt-6.2-sol'] }),
+      caps: liveCapabilities({ codexModels: ['gpt-6.3-astra'] }),
     });
     const pinned = runDispatch([
       '--role', 'axstack-author', '--lab', 'openai', '--capabilities', fxMissingModel.capsFile, ...fxMissingModel.baseArgs,
     ]);
     expect(pinned.exitCode).toBe(2);
     expect(pinned.json.action).toBe('held');
-    expect(pinned.json.reason).toMatch(/capability|gpt-6\.3-astra/i);
+    expect(pinned.json.reason).toMatch(/capability|gpt-6\.2-sol/i);
 
     // 2. Provider has canRunChildTask === false
     const fxNoChild = makeFixture({
@@ -386,6 +388,62 @@ describe('dispatch.js CLI', () => {
       expect(noAstra.json.action).toBe('held');
       expect(JSON.stringify(noAstra.json)).not.toContain('"model":"gpt-6.2-sol"');
     }
+  });
+
+  test('--purpose complex dispatches one Astra medium author or holds', () => {
+    const fx = makeFixture({ caps: liveCapabilities() });
+    const r = runDispatch(['--role', 'axstack-author', '--purpose', 'complex', '--capabilities', fx.capsFile, ...fx.baseArgs]);
+    expect(r.exitCode).toBe(0);
+    expect([r.json.purpose, r.json.isolation]).toEqual(['complex', 'worktree']);
+    expect(r.json.delegateArgs).toEqual({ role: 'implementation', isolation: 'worktree',
+      target: { providerInstanceId: 'codex', model: 'gpt-6.3-astra', options: { reasoningEffort: 'medium' } } });
+    const fxNoAstra = makeFixture({ caps: liveCapabilities({ codexModels: ['gpt-6.2-sol'] }) });
+    const held = runDispatch(['--role', 'axstack-author', '--purpose', 'complex', '--capabilities', fxNoAstra.capsFile,
+      ...fxNoAstra.baseArgs]);
+    expect([held.exitCode, held.json.action]).toEqual([2, 'held']);
+    expect(JSON.stringify(held.json.target ?? null)).toBe('null');
+    const conflict = runDispatch(['--role', 'axstack-author', '--purpose', 'complex', '--lab', 'claude', ...fx.baseArgs]);
+    expect([conflict.exitCode, conflict.stdout]).toEqual([1, '']);
+    expect(conflict.stderr).toContain('purpose complex pins Astra medium');
+  });
+
+  test('--purpose maintenance dispatches Haiku medium sweeps only up to 80000 tokens', () => {
+    const fx = makeFixture({ caps: liveCapabilities() });
+    const sweep = (...args) => runDispatch(['--role', 'axstack-sweeper', '--purpose', 'maintenance', ...args,
+      '--capabilities', fx.capsFile, ...fx.baseArgs]);
+    const ok = sweep('--tokens', '80000');
+    expect(ok.exitCode).toBe(0);
+    expect(ok.json.delegateArgs).toEqual({ role: 'general', isolation: 'shared',
+      target: { providerInstanceId: 'claudeAgent', model: 'claude-haiku-5-5', options: { effort: 'medium' } } });
+    const big = sweep('--tokens', '80001');
+    expect([big.exitCode, big.json.action]).toEqual([2, 'held']);
+    expect(big.json.reason).toContain('80k');
+    const missing = sweep();
+    expect([missing.exitCode, missing.stdout]).toEqual([1, '']);
+    expect(missing.stderr).toContain('purpose maintenance requires --tokens');
+    const automation = runDispatch(['--role', 'axstack-sweeper', '--capabilities', fx.capsFile, ...fx.baseArgs]);
+    expect(automation.json.target).toEqual({ providerInstanceId: 'antigravity', model: 'gemini-4-neon',
+      options: { thought_level: 'medium' } });
+  });
+
+  test('reviewer resolves writer models to labs and rejects provider aliases', () => {
+    const fx = makeFixture({ usage: [hub([account('c', 'claudeAgent', [weekly(30)]), account('x', 'codex', [weekly(10)])]),
+      agy({ neonWeekly: 0.7 })] });
+    const review = (...args) => runDispatch(['--role', 'axstack-reviewer', ...args, ...fx.baseArgs]);
+    const model = review('--author-lab', 'gpt-6.2-sol');
+    expect(model.exitCode).toBe(0);
+    expect(model.json.lab).toBe('google');
+    expect(model.json.excluded).toContainEqual(expect.objectContaining({ lab: 'openai', reason: 'author or excluded lab' }));
+    expect(review('--author-lab', 'openai', '--author-lab', 'gemini-4-neon').json.target.model).toBe('claude-opus-5-5');
+    expect(review('--author-lab', 'gpt-6.2-sol', '--author-lab', 'google', '--exclude', 'claude-opus-5-5').exitCode).toBe(2);
+    for (const alias of ['codex', 'antigravity', 'claudeAgent', 'anthropic', 'OpenAI']) {
+      for (const flag of ['--author-lab', '--exclude']) {
+        const bad = review('--author-lab', 'claude', flag, alias);
+        expect([bad.exitCode, bad.stdout], `${flag} ${alias}`).toEqual([1, '']);
+        expect(bad.stderr).toContain(`invalid lab ${alias}`);
+      }
+    }
+    expect(runDispatch(['--role', 'axstack-author', '--lab', 'gpt-6.2-sol', ...fx.baseArgs]).exitCode).toBe(1);
   });
 
   test('--council emits 3 blind high seats and --judge adds blindLabels and arena rubric', () => {
