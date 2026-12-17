@@ -3,7 +3,7 @@
 import { bindPinned } from './quota-pick.js';
 import { checkRaceEvidence } from './race-evidence.js';
 import { reviewBudget, reviewOverrun } from './review-budget.js';
-import { planRace, raceSlots } from './writer-race.js';
+import { planGaps, planRace, raceSlots } from './writer-race.js';
 
 export const RACE_MODES = ['standard', 'budget'];
 export const RACE_FORMAT = 'axstack-race-evidence/1';
@@ -67,11 +67,13 @@ function recordedGaps(mode, rec) {
   if (!Array.isArray(rec.slots) || !rec.slots.every(isRecord)) return { gaps: ['plan: not a ready race plan'] };
   const core = { action: rec.action, mode, reviewLab: rec.reviewLab, gaps: [],
     slots: rec.slots.map(({ reason, delegateArgs: _, ...s }) => s) };
+  // Check slot identities before rendering diagnostics, so that unknown names stay private.
+  const gaps = planGaps(core);
+  if (gaps.length) return { gaps };
   const flags = [rec.security, rec.afterCouncil];
   const round = Number.isSafeInteger(rec.round) && rec.round > 0 ? rec.round : null;
   if (!round || !flags.every((x) => typeof x === 'boolean')) return { core, gaps: ['plan: review budget malformed'] };
   const expected = render(core, budgetOf(round, ...flags));
-  const gaps = [];
   const keys = [...new Set([...Object.keys(expected), ...Object.keys(rec)])].filter((k) => k !== 'slots');
   for (const k of keys) if (!same(rec[k], expected[k])) gaps.push(`plan: ${Object.hasOwn(expected, k) ? k : 'field'} is not planned`);
   rec.slots.forEach((s, i) => {
