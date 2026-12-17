@@ -1,4 +1,4 @@
-import { accessSync, constants, lstatSync, realpathSync } from 'node:fs';
+import { accessSync, constants, lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import { contextFiles, requireSafe } from './context-files.js';
 import { normalize } from './posixpath.js';
 
@@ -26,23 +26,39 @@ function parse(text) {
 function executable(path) {
   requireSafe(typeof path === 'string' && path.startsWith('/') && normalize(path) === path);
   requireSafe(!/[\s\p{Cc}$`;&|<>\\]/u.test(path) && path.isWellFormed());
-  const resolved = realpathSync(path);
   const identities = [];
-  for (const name of new Set([path, resolved])) {
-    let current = '';
-    for (const part of name.slice(1).split('/')) {
-      requireSafe(!/^(?:shims?|\.codex-alt|\.claude-alt)$/i.test(part));
-      current += '/' + part;
-      const stat = lstatSync(current, { bigint: true });
-      requireSafe(stat.uid === 0n || stat.uid === BigInt(process.geteuid()));
-      if (!stat.isSymbolicLink()) {
-        requireSafe(!(stat.mode & 0o022n) || (stat.isDirectory() && (stat.mode & 0o1000n)));
-      }
-      if (current === resolved) requireSafe(stat.isFile() && (stat.mode & 0o111n));
-      identities.push([current, stat.dev, stat.ino, stat.uid, stat.gid, stat.mode,
-        stat.isDirectory() ? null : stat.ctimeNs].join(':'));
+  const parents = [];
+  const pending = path.split('/');
+  let links = 0;
+  // Resolve .. only after walking the preceding component, because even
+  // a directory left by a relative link must be safe to traverse.
+  while (pending.length) {
+    const part = pending.shift();
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      parents.pop();
+      continue;
     }
+    requireSafe(!/^(?:shims?|\.codex-alt|\.claude-alt)$/i.test(part));
+    const current = `/${[...parents, part].join('/')}`;
+    const stat = lstatSync(current, { bigint: true });
+    requireSafe(stat.uid === 0n || stat.uid === BigInt(process.geteuid()));
+    identities.push([current, stat.dev, stat.ino, stat.uid, stat.gid, stat.mode,
+      stat.isDirectory() ? null : stat.ctimeNs].join(':'));
+    if (stat.isSymbolicLink()) {
+      requireSafe(++links <= 40);
+      const target = readlinkSync(current);
+      if (target.startsWith('/')) parents.length = 0;
+      pending.unshift(...target.split('/'));
+      continue;
+    }
+    requireSafe(!(stat.mode & 0o022n) || (stat.isDirectory() && (stat.mode & 0o1000n)));
+    if (pending.length) requireSafe(stat.isDirectory());
+    else requireSafe(stat.isFile() && (stat.mode & 0o111n));
+    parents.push(part);
   }
+  const resolved = `/${parents.join('/')}`;
+  requireSafe(realpathSync(path) === resolved && lstatSync(resolved).isFile());
   accessSync(path, constants.X_OK);
   return JSON.stringify(identities);
 }
@@ -109,23 +125,28 @@ axstack providers doctor [--json]
 
 Install previews missing binary paths for existing enabled T3 registrations.
 Only --apply writes settings. Doctor is read-only. An absent profile skips settings.
-Reads the private providers.json profile and T3 settings.json. No service changes.
+Reads ~/.config/axstack/harness/providers.json and ~/.t3/userdata/settings.json.
+Redirected T3 homes and unsafe executable link chains hold. No service changes.
 ${scope}
 Exit 0 success or skipped, 1 invalid arguments, 2 held or doctor found drift.`;
 
 export function providersCli(argv) {
   const [verb, ...flags] = argv;
-  if (verb === '--help' && !flags.length) {
+  const install = verb === 'install';
+  if ((verb === '--help' && !flags.length) ||
+      ((install || verb === 'doctor') && flags.length === 1 && flags[0] === '--help')) {
     console.log(help);
     return 0;
   }
-  const install = verb === 'install';
   if ((!install && verb !== 'doctor') || new Set(flags).size !== flags.length
       || flags.some(flag => flag !== '--json' && !(install && flag === '--apply'))) {
     console.error(help);
     return 1;
   }
-  const result = setupProviders(Bun.env.HOME, flags.includes('--apply'));
+  const { HOME, T3CODE_HOME } = Bun.env;
+  const result = T3CODE_HOME === undefined || T3CODE_HOME === `${HOME}/.t3`
+    ? setupProviders(HOME, flags.includes('--apply'))
+    : { action: 'held', reason: 'redirected T3 home' };
   if (!install && result.action === 'preview') result.action = 'missing';
   console.log(flags.includes('--json') ? JSON.stringify({ ...result, scope })
     : [result.action, result.reason, result.missing, result.filled, scope].filter(Boolean).join(' '));
