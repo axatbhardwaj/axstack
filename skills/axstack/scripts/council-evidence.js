@@ -8,7 +8,9 @@ const LABELS = ['A', 'B', 'C'];
 const HEX = /^[0-9a-f]{64}$/;
 // Metadata lines, self-identification and signatures reveal a seat even after names are removed.
 const LEAKS = [
-  /^\s*(model|provider|lab|author|seat)\s*[:=]/im,
+  /^[-*># \t]*(model|provider|lab|author|seat)\**\s*[:=]/im,
+  /^\s*#*\s*proposal [ABC] by\s+/im,
+  /t3-thread:\/\//i,
   /\b(as|I am|I'm)\s+(an?\s+)?(Claude|GPT|ChatGPT|Gemini|Codex|OpenAI|Anthropic|Google)\b/i,
   /\b(Co-Authored-By|Generated (by|with))\b/i,
 ];
@@ -16,7 +18,7 @@ const LEAKS = [
 const sha256 = (text) => new Bun.CryptoHasher('sha256').update(text).digest('hex');
 const text = (value) => typeof value === 'string' && value.trim() !== '';
 // A run reference is one whitespace-free token, so that spacing never makes a reused run look fresh.
-const token = (value) => typeof value === 'string' && /^\S+$/.test(value);
+const token = (value) => typeof value === 'string' && !/[\s\p{Cc}\p{Cf}]/u.test(value) && value.length > 0;
 // Exactly A, B and C once each as strings, so that arrays or joined text never pass as labels.
 const permutation = (values) => Array.isArray(values) && values.length === LABELS.length
   && values.every((v) => LABELS.includes(v)) && new Set(values).size === LABELS.length;
@@ -108,8 +110,8 @@ export function checkEvidence(evidence, expected = {}) {
   const budget = expected.budget === true;
   const errors = [];
   if (evidence.format !== EVIDENCE_FORMAT) errors.push(`format must be ${EVIDENCE_FORMAT}`);
-  if (evidence.phase !== phase || (evidence.budget === true) !== budget) {
-    errors.push(`evidence phase ${evidence.phase}${evidence.budget ? ' budget' : ''} does not match ${phase}${budget ? ' budget' : ''}`);
+  if (evidence.phase !== phase || (evidence.budget === undefined ? false : evidence.budget) !== budget) {
+    errors.push(`evidence phase or budget does not match ${phase}${budget ? ' budget' : ''}`);
   }
   const seats = expectedSeats(phase, budget);
   const proposals = checkSeats('proposal', evidence.proposals, seats.proposal, errors);
