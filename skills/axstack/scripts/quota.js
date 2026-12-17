@@ -29,11 +29,12 @@ Flags:
   --json              JSON output (status prints a table otherwise)
   --role ID           ${ROLES.join('|')}
   --council           Alias of --role axstack-council: Fable (or Opus) / Neon / Astra high seats; needs two labs
-  --author-lab LAB    Repeatable lab or writer model ID; reviewer never shares an author lab; provider names exit 1
-  --exclude LAB       Repeatable lab or model ID; reviewer exclusion
+  --author-lab LAB    Repeatable lab or complete writer model ID; reviewer never shares an author lab; providers,
+                      lists and proxies exit 1; a reviewer without one holds before probing unless --purpose peer
+  --exclude LAB       Repeatable lab or complete model ID; reviewer exclusion
   --lab LAB           Driver/author pin (holds rather than substitute); hold/clear-hold lab
   --tokens N          Maintenance sweep context size; Scout always uses Astra medium
-  --mode M            Verifier: browser | device | video
+  --mode M            Verifier: browser | device | video; holds on exhausted, throttled or reserve pools
   --purpose P         Pick only, performance|investigation|peer|complex|maintenance: driver and author take the
                       first two and prefer Neon inside the 3-point band, reviewer takes peer and prefers Neon,
                       author complex pins Astra medium and holds, sweeper maintenance pins Haiku medium with
