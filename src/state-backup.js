@@ -140,8 +140,11 @@ function openStateRoot(home) {
       dir = dir ? `${dir}/${part}` : part;
       const parent = fd;
       fd = -1;
-      fd = openSync(at(parent, part), DIR_OPEN);
-      closeSync(parent);
+      try {
+        fd = openSync(at(parent, part), DIR_OPEN);
+      } finally {
+        closeSync(parent);
+      }
       const stat = fstatSync(fd);
       if (stat.uid !== process.geteuid() || (dir === STATE_DIR && stat.mode & 0o022)) {
         throw Object.assign(new Error(), { code: 'EPERM' });
