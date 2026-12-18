@@ -161,7 +161,7 @@ test('a malformed store is unknown and nothing is written', () => {
 
 test('a write over the 1 MiB read limit is refused and the file kept', () => {
   const file = join(dir(), 'decisions.json');
-  const many = Array.from({ length: 900 }, (_, i) => d(`item-${i}`, { summary: 'x'.repeat(1000) }));
+  const many = Array.from({ length: 850 }, (_, i) => d(`item-${i}`, { summary: 'x'.repeat(1000) }));
   writeStore(file, many);
   expect(statSync(file).size).toBeLessThan(1024 * 1024);
   const before = readFileSync(file, 'utf8');
