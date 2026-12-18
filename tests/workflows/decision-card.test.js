@@ -245,3 +245,9 @@ for (const [why, pair] of [
     ].join('\n'));
   });
 }
+
+test('card items carry exactly the keys --help documents', () => {
+  const keys = ['number', 'runId', 'threadLink', 'code', 'owner', 'action', 'options'];
+  expect(Object.keys(json([hold()]).cards[0].items[0])).toEqual(keys);
+  expect(run(['--help'], '').out).toContain(`items: [{${keys.join(', ')}}]`);
+});
