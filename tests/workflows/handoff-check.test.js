@@ -8,8 +8,7 @@ import { githubPrUrl } from '../../skills/axstack/scripts/lib/strict-input.js';
 import { makeTempDir } from '../temp-dir.js';
 import { applyLookalike, LOOKALIKES } from './fixtures/strict-input-lookalikes.js';
 
-// Integration fixture: handoff-check spawns the real hold-check, tracker-receipt, consent-ref, forge-collect and
-// decision-record CLIs. Every value is synthetic, and a stub gh first on PATH stands in for the forge.
+// Integration fixture over the real helper CLIs; every value is synthetic, and a stub gh on PATH is the forge.
 const repo = `${import.meta.dir}/../..`;
 const script = `${repo}/skills/axstack/scripts/handoff-check.js`;
 const lifecycle = `${repo}/skills/axstack/references/lifecycle.md`;
@@ -23,14 +22,12 @@ const root = makeTempDir(join(process.env.TMPDIR ?? '/tmp', 'axstack-handoff-che
 let seq = 0;
 const runDir = () => { const dir = join(root, `run-${++seq}`); mkdirSync(dir, { mode: 0o700 }); return dir; };
 
-// ---- forge stub: one canned graphql response per call (out2, when present, answers the re-read) for the requested
-// PR number. Every call is logged with its GitHub host, repository and number and whether enterprise variables leaked.
+// ---- forge stub: answers the requested PR and logs each call's host, repo, number and leaked enterprise vars.
 const STUB = `#!/bin/sh
 owner=; name=; number=
 for a in "$@"; do case "$a" in owner=*) owner=\${a#owner=};; name=*) name=\${a#name=};; number=*) number=\${a#number=};; esac; done
 echo "$1 $2 host=\${GH_HOST:-unset} repo=$owner/$name pr=$number enterprise=\${GH_ENTERPRISE_TOKEN:+set} ghrepo=\${GH_REPO:+set}" >> "$STUB_DIR/calls"
-if [ "$(grep -c . "$STUB_DIR/calls")" -ge 2 ] && [ -f "$STUB_DIR/out2" ]; then f=out2; else f=out; fi
-sed -e "s#__REPO__#$owner/$name#g" -e "s#__NUM__#$number#g" "$STUB_DIR/$f"
+sed -e "s#__REPO__#$owner/$name#g" -e "s#__NUM__#$number#g" "$STUB_DIR/out"
 exit "$(cat "$STUB_DIR/code")"
 `;
 const call = (pr = 7, name = R) => `api graphql host=github.com repo=${name} pr=${pr} enterprise= ghrepo=`;
@@ -87,6 +84,8 @@ const prRecord = (scope = 'read-only', url = PR7) => record(scope, { waitKind: '
 const prHold = { record: prRecord(), step: prStep(), grants: [] };
 const upstreamHold = (id) => ({ record: record('read-only', { waitKind: 'external-dependency',
   dependency: { kind: 'upstream-pr', id, evidence: ['none', 'progress'] } }), step, grants: [] });
+// A copy of readHold with one leaf set by path.
+const holdWith = (path, value) => { const hold = structuredClone(readHold); setLeaf(hold, path, value); return hold; };
 
 // ---- tracker-receipt: a fresh complete personal GitHub read ----
 const EXPECT = `github:${R}#7`;
@@ -116,11 +115,15 @@ const consent = (quote = QUOTE) => ({
     title: null, text: QUOTE, textTruncated: false, nextTextOffset: null, updatedAt: '2026-12-17T09:00:00Z' }] },
 });
 
-// ---- decision-record ----
 const decision = (id = 'merge-into-dev') => ({ id, state: 'open', summary: 'Merge the reviewed PR into dev', source: '',
   scope: `${R} run`, revision: '1' });
 
-function finish(r, dir, store, stubDir) {
+// Run the CLI once and read back its terms, the logged gh calls and the persisted decision ids.
+function check(input, { dir = runDir(), stub, args = ['--json'], env = {}, store = join(dir, 'decisions.json') } = {}) {
+  const stubDir = stub ?? forgeStub(dir);
+  const bytes = Buffer.isBuffer(input) ? input : Buffer.from(typeof input === 'string' ? input : JSON.stringify(input));
+  const r = Bun.spawnSync([process.execPath, '--no-env-file', script, 'check', '--input', '-', '--decisions', store, ...args], {
+    cwd: dir, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_DIR: stubDir, ...env }, stdin: bytes, stdout: 'pipe', stderr: 'pipe' });
   const out = r.stdout.toString();
   let json = null;
   try { json = JSON.parse(out); } catch { json = null; }
@@ -129,17 +132,6 @@ function finish(r, dir, store, stubDir) {
   const calls = existsSync(join(stubDir, 'calls')) ? readFileSync(join(stubDir, 'calls'), 'utf8').trim().split('\n') : [];
   const persisted = existsSync(store) ? JSON.parse(readFileSync(store, 'utf8')).decisions.map((d) => d.id) : [];
   return { code: r.exitCode, out, err: r.stderr.toString(), json, terms, states, store, dir, calls, persisted };
-}
-function prepare(input, { dir = runDir(), stub, args = ['--json'], env: extraEnv = {}, store = join(dir, 'decisions.json') } = {}) {
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_DIR: stub ?? forgeStub(dir), ...extraEnv };
-  const argv = [process.execPath, '--no-env-file', script, 'check', '--input', '-', '--decisions', store, ...args];
-  const bytes = Buffer.isBuffer(input) ? input : Buffer.from(typeof input === 'string' ? input : JSON.stringify(input));
-  const opts = { cwd: dir, env, stdin: bytes, stdout: 'pipe', stderr: 'pipe' };
-  return { argv, opts, dir, store, stubDir: env.STUB_DIR };
-}
-function check(input, options) {
-  const { argv, opts, dir, store, stubDir } = prepare(input, options);
-  return finish(Bun.spawnSync(argv, opts), dir, store, stubDir);
 }
 test('help documents the flags, input schema, term order, allow list, files and services touched, and no authority', () => {
   const r = Bun.spawnSync([process.execPath, '--no-env-file', script, '--help']);
@@ -153,7 +145,6 @@ test('help documents the flags, input schema, term order, allow list, files and 
   expect(text).toContain(TERMS.join(', '));
 });
 
-// ---- acceptance: tracker ----
 test('acceptance: a tracker question without a passing receipt exits 2 and names the missing read', () => {
   const r = check({ hold: readHold, tracker: { expect: EXPECT }, decisions: [decision()] });
   expect([r.code, r.json?.terms.map((t) => t.term), r.states.tracker, r.terms.tracker?.evidence.missing, r.states.record, r.persisted])
@@ -174,7 +165,6 @@ test('success: a reversible read with a passing receipt exits 0 with only the ap
   expect(r.terms.hold.evidence).toMatchObject({ decision: 'reversible-step', holdCode: null });
 });
 
-// ---- acceptance: consent is evidence with its scope not compared ----
 test('acceptance: a consent hold with a passing consent-ref is evidence, never a grant, and stays unknown', () => {
   const r = check({ hold: consentHold, consent: consent(), decisions: [decision()] });
   expect([r.code, r.states, r.calls, r.persisted]).toEqual([2,
@@ -204,27 +194,21 @@ test('integration: all four checks run through the real CLIs and record the deci
   expect(text.out).toContain('consent unknown');
 });
 
-// ---- PR identity ----
 test('a PR wait needs explicit forge coordinates that match its one pull request', () => {
-  const missing = check({ hold: prHold, decisions: [decision()] });
-  expect([missing.code, missing.states.forge, missing.terms.forge.evidence.missing, missing.calls, missing.persisted])
-    .toEqual([2, 'unknown', `forge read of ${R}#7`, [], ['merge-into-dev']]);
-  const mismatched = check({ hold: prHold, forge: { repo: R, pr: 8 }, decisions: [decision()] });
-  expect([mismatched.code, mismatched.states.forge, mismatched.terms.forge.evidence.reason, mismatched.calls])
-    .toEqual([2, 'unknown', 'forge coordinates do not match the PR wait', []]);
-  const two = check({ hold: { ...prHold, step: prStep(R, 9) }, forge: { repo: R, pr: 7 }, decisions: [decision()] });
-  expect([two.code, two.states.forge, two.terms.forge.evidence.reason, two.calls])
-    .toEqual([2, 'unknown', 'the PR wait names more than one pull request', []]);
-  const kindOnly = check({ hold: { ...readHold, record: record('read-only', { waitKind: 'own-pr-ci-review' }) },
-    forge: { repo: R, pr: 7 }, decisions: [decision()] });
-  expect([kindOnly.code, kindOnly.states.forge, kindOnly.terms.forge.evidence.reason, kindOnly.calls])
-    .toEqual([2, 'unknown', 'the PR wait names no comparable pull request', []]);
-  const matched = check({ hold: prHold, forge: { repo: R.toUpperCase(), pr: 7 }, decisions: [decision()] });
-  expect([matched.code, matched.states.forge, matched.calls.length, matched.persisted]).toEqual([0, 'pass', 2, ['merge-into-dev']]);
-  const upstream = check({ hold: upstreamHold(PR8), forge: { repo: R, pr: 7 }, decisions: [decision()] });
-  expect([upstream.code, upstream.states.forge, upstream.calls]).toEqual([2, 'unknown', []]);
-  const read = check({ hold: upstreamHold(PR8), forge: { repo: R, pr: 8 }, decisions: [decision()] });
-  expect([read.code, read.states.forge, read.calls]).toEqual([0, 'pass', [call(8), call(8)]]);
+  const kindOnly = { ...readHold, record: record('read-only', { waitKind: 'own-pr-ci-review' }) };
+  for (const [label, hold, forge, code, state, evidence, calls] of [
+    ['missing', prHold, undefined, 2, 'unknown', { missing: `forge read of ${R}#7` }, []],
+    ['mismatched', prHold, { repo: R, pr: 8 }, 2, 'unknown', { reason: 'forge coordinates do not match the PR wait' }, []],
+    ['two PRs', { ...prHold, step: prStep(R, 9) }, { repo: R, pr: 7 }, 2, 'unknown', { reason: 'the PR wait names more than one pull request' }, []],
+    ['kind only', kindOnly, { repo: R, pr: 7 }, 2, 'unknown', { reason: 'the PR wait names no comparable pull request' }, []],
+    ['matched, case-folded', prHold, { repo: R.toUpperCase(), pr: 7 }, 0, 'pass', {}, [call(7, R.toUpperCase()), call(7, R.toUpperCase())]],
+    ['upstream PR 8 beside 7', upstreamHold(PR8), { repo: R, pr: 7 }, 2, 'unknown', {}, []],
+    ['upstream PR 8 read', upstreamHold(PR8), { repo: R, pr: 8 }, 0, 'pass', {}, [call(8), call(8)]],
+  ]) {
+    const r = check({ hold, forge, decisions: [decision()] });
+    const named = Object.fromEntries(Object.keys(evidence).map((key) => [key, r.terms.forge.evidence[key]]));
+    expect([label, r.code, r.states.forge, named, r.calls, r.persisted]).toEqual([label, code, state, evidence, calls, ['merge-into-dev']]);
+  }
 });
 
 test('forge reads are pinned to github.com and the stub answers the requested PR', () => {
@@ -250,12 +234,9 @@ test('a PR number beyond the safe integer range is unresolved and never read', (
 });
 
 test('a scope resolves only on a valid, evidenced, known-key waiting-turn record', () => {
-  const holds = [];
-  for (const evidence of [undefined, '', '   ']) {
-    const authority = evidence === undefined ? { scope: 'read-only' } : { scope: 'read-only', evidence };
-    holds.push({ ...prHold, record: { ...prRecord(), authority } });
-  }
-  holds.push({ ...prHold, record: { ...prRecord(), owner: { ...who, extra: 'x' } } }, { ...prHold, extra: 'x' });
+  const holds = [{ scope: 'read-only' }, { scope: 'read-only', evidence: '' }, { scope: 'read-only', evidence: '   ' }]
+    .map((authority) => ({ ...prHold, record: { ...prRecord(), authority } }))
+    .concat({ ...prHold, record: { ...prRecord(), owner: { ...who, extra: 'x' } } }, { ...prHold, extra: 'x' });
   for (const hold of holds) {
     const r = check({ hold, forge: { repo: R, pr: 7 }, decisions: [decision()] });
     expect([r.code, r.states.forge, r.terms.forge.evidence.reason, r.calls, r.persisted])
@@ -296,8 +277,7 @@ test('an invalid envelope exits 1, writes nothing and never echoes a value', () 
   }
 });
 
-// ---- the allow list ----
-// The local strict-input section keeps the agreed lib/strict-input.js rows; each row is tested through the CLI only.
+// ---- the allow list: the lib/strict-input.js rows, through the CLI ----
 test('githubPrUrl: only the exact github.com PR URL row reads the forge, with its digits kept as given', () => {
   for (const [id, forge] of [[PR7, { repo: R, pr: 7 }],
     ['https://github.com/Sample-Dev/repo.js/pull/123456789012345', { repo: 'Sample-Dev/repo.js', pr: 123456789012345 }]]) {
@@ -311,9 +291,10 @@ test('githubPrUrl: only the exact github.com PR URL row reads the forge, with it
     `https://GitHub.com/${R}/pull/7`, `https://github.com:443/${R}/pull/7`, `https://user@github.com/${R}/pull/7`,
     `https://git.example.org/${R}/pull/7`, `https://github.com/${R}/pulls/7`, `https://github.com/${R}/%70ull/7`,
     `https://github.com/${R}/pull/%37`, `https://github.com/a/b/c/pull/7`, `https://github.com/${R}/pull/7\u200b`, 'pr-7', `${R}#7`]) {
-    const r = check({ hold: upstreamHold(id), forge: { repo: R, pr: 7 }, decisions: [decision()] });
-    expect([id, r.code, r.states.forge, r.calls, r.persisted]).toEqual([id, 2, 'unknown', [], ['merge-into-dev']]);
+    expect([id, sweepCase({ hold: upstreamHold(id), forge: { repo: R, pr: 7 }, decisions: [] })]).toEqual([id, { state: 'unknown', calls: 0 }]);
   }
+  const control = check({ hold: upstreamHold(`${PR7}/`), forge: { repo: R, pr: 7 }, decisions: [decision()] });
+  expect([control.code, control.states.forge, control.calls, control.persisted]).toEqual([2, 'unknown', [], ['merge-into-dev']]);
 });
 
 test('forge.repo follows the GitHub owner and repository rules of lib/strict-input.js', () => {
@@ -362,11 +343,9 @@ test('--input must be strict UTF-8 and forge.repo a repoSlug, else exit 1 with n
 const UUID_A = '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
 const UUID_B = 'f0e1d2c3-b4a5-4968-8776-5a4b3c2d1e0f';
 const SHA = 'c7d4b30aa880d94c04ae0d3527d3ef9e90d50486';
-// A PR wait shaped like a real producer record (synthetic values): identity fields are typed, so that only the
-// dependency, wake and evidence pointers decide whether the forge check can run.
+// A PR wait shaped like a real producer record (synthetic values).
 const LAUNCH = `mcp:launch:${'0a79a382'.repeat(8)}`;
-// Node ids: the task slot is a lowercase UUID or a T3 workflow step request label (<run>:<step label>:step-N:aN,
-// its colons encoded as %253A), as in the scrubbed producer fixtures. A label holds when a segment is PR-like.
+// Node ids: the task slot is a lowercase UUID or a step request label (<run>:<label>:step-N:aN, colons as %253A).
 const nodeId = (verb = 'delegate-task', task = UUID_B) => `node:delegated-task:command%3Amcp%3A${UUID_A}%3A${verb}%3A${task}`;
 const NODE = nodeId('delegate-task', 'sample-run%253Areviewer%253Astep-11%253Aa1');
 const NODE_PR = nodeId('delegate-task', 'sample-run%253Apr-8%253Astep-11%253Aa1');
@@ -398,27 +377,27 @@ test('identity fields are typed, so a producer-shaped PR wait reaches the forge 
 });
 
 test('a node id label slot is non-PR unless a segment has a free digit or breaks its grammar', () => {
-  // Digit-free segments and the named step-N and aN slots read the forge beside matching coordinates, so
-  // reviewer-primary and pull-request words without a number are non-PR (digits only in named slots).
+  // Digit-free segments and the step-N and aN slots are non-PR, reviewer-primary and pull-request included.
   for (const task of ['sample-run%253Areviewer%253Astep-11%253Aa1', '20261101-sample-run-b%253Aaxstack-author%253Astep-5%253Aa1%253Astep-7',
     'step-one', 'run%253Aaxstack-reviewer-primary%253Astep-1', 'merge-request-run', 'run%253Apull-request', 'run-', 'run--a']) {
     for (const verb of ['delegate-task', 'thread-send']) {
-      const hold = structuredClone(readHold);
-      hold.record.dependency.evidence[1] = nodeId(verb, task);
       // Proven non-PR with no coordinates is n/a; coordinates alone never name a PR.
-      const r = check({ hold, decisions: [decision()] });
-      expect([task, verb, r.code, r.states.forge, r.calls.length]).toEqual([task, verb, 0, 'n/a', 0]);
+      const hold = holdWith('record.dependency.evidence[1]', nodeId(verb, task));
+      expect([task, verb, sweepCase({ hold, decisions: [] })]).toEqual([task, verb, { state: 'n/a', calls: 0 }]);
     }
   }
+  const control = check({ hold: holdWith('record.dependency.evidence[1]', nodeId('delegate-task', 'run%253Aaxstack-reviewer-primary%253Astep-1')),
+    decisions: [decision()] });
+  expect([control.code, control.states.forge, control.calls]).toEqual([0, 'n/a', []]);
   // A free digit run holds, and so does a label that breaks the grammar.
   for (const task of ['run%253Apr-8', 'run%253A8', `${UUID_B}x`, 'run%253Amr-8', 'upstream-pr8', 'Run%253Astep', 'run%253astep', 'run%25step', 'run%2Fstep', 'run%253A%253Astep',
     'run%253A', '%253Arun', 'run_a', '-run', 'run\u00e9', 'run%253A\uff18', 'run\u200b']) {
-    const hold = structuredClone(readHold);
-    hold.record.dependency.evidence[1] = nodeId('delegate-task', task);
-    const r = check({ hold, forge: { repo: R, pr: 7 }, decisions: [decision()] });
+    const hold = holdWith('record.dependency.evidence[1]', nodeId('delegate-task', task));
+    const { term: t, calls } = sweepTerm({ hold, forge: { repo: R, pr: 7 }, decisions: [] });
     const paths = validateWaitRecord(hold.record).length ? undefined : ['record.dependency.evidence[1]'];
-    expect([task, r.code, r.states.forge, r.calls.length, r.terms.forge?.evidence.paths]).toEqual([task, 2, 'unknown', 0, paths]);
+    expect([task, t.state, calls, t.evidence.paths]).toEqual([task, 'unknown', 0, paths]);
   }
+  expectHeld('spawned label control', holdWith('record.dependency.evidence[1]', nodeId('delegate-task', 'run%253Apr-8')));
 });
 
 test('run-relative paths and node ids hold unless they match their exact grammar', () => {
@@ -427,25 +406,21 @@ test('run-relative paths and node ids hold unless they match their exact grammar
     NODE_PR, nodeId('delegate-task', UUID_B.toUpperCase()), nodeId('send-thread'),
     `${nodeId()}%3Aa1`, nodeId().replace('command%3Amcp', 'command%3Ampc'),
     `x${nodeId()}`, nodeId().replace('%3A', '%3a')]) {
-    const hold = structuredClone(readHold);
-    hold.record.dependency.evidence[1] = value;
-    const r = check({ hold, forge: value === 'progress' ? undefined : { repo: R, pr: 7 }, decisions: [decision()] });
-    // A plain token such as progress is already non-PR. Every other value holds with no read: on its own path, or
-    // through an unresolved scope when wait-record.js rejects it (such as ../progress.md).
-    const want = value === 'progress' ? [0, 'n/a', 0] : [2, 'unknown', 0];
-    expect([value, r.code, r.states.forge, r.calls.length]).toEqual([value, ...want]);
+    const hold = holdWith('record.dependency.evidence[1]', value);
+    const { term: t, calls } = sweepTerm({ hold, forge: value === 'progress' ? undefined : { repo: R, pr: 7 }, decisions: [] });
+    // progress is a plain token; every other value holds on its own path, or as an unresolved scope (../progress.md).
+    expect([value, t.state, calls]).toEqual([value, value === 'progress' ? 'n/a' : 'unknown', 0]);
     const paths = validateWaitRecord(hold.record).length ? undefined : ['record.dependency.evidence[1]'];
-    if (value !== 'progress') expect([value, r.terms.forge.evidence.paths]).toEqual([value, paths]);
+    if (value !== 'progress') expect([value, t.evidence.paths]).toEqual([value, paths]);
   }
+  expectHeld('spawned path control', holdWith('record.dependency.evidence[1]', 'evidence/record-26.json'));
 });
 
 test('a PR-like value in a typed identity field still holds', () => {
   for (const [path, value] of [['record.runId', 'run-pr-8'], ['record.conditionId', `${R}#8`], ['record.owner.threadId', 'pull%2F8'],
     ['record.cleanupOwner.environmentId', '8'], ['record.owner.threadLink', 't3-thread://v2/env/pr-8'],
     ['record.authority.scope', 'merge PR 8 into dev'], ['record.conditionId', 'mr-8']]) {
-    const hold = structuredClone(readHold);
-    setLeaf(hold, path, value);
-    const r = check({ hold, forge: { repo: R, pr: 7 }, decisions: [decision()] });
+    const r = check({ hold: holdWith(path, value), forge: { repo: R, pr: 7 }, decisions: [decision()] });
     expect([path, value, r.states.forge, r.terms.forge?.evidence.paths, r.calls]).toEqual([path, value, 'unknown', [path], []]);
   }
 });
@@ -454,23 +429,16 @@ test('a PR-like value in a typed identity field still holds', () => {
 const ALLOWED = [
   ['token', 'record.dependency.evidence[0]', 'own-pr-ci-review'],
   ['token with one colon', 'record.dependency.id', 'thread:delegated-task'],
-  // wait-record.js threadLink's scheme (wait-record.test.js t3-thread://thr-1), with token ids only.
-  ['T3 thread link with a token id', 'record.dependency.evidence[1]', 't3-thread://thr-one'],
-  // launch-check.js t3-thread://v2/<environment>/<thread>, with both ids UUIDs.
-  ['T3 v2 thread link with UUIDs', 'record.authority.evidence', `t3-thread://v2/${UUID_A}/${UUID_B}`],
-  // pr-digest.js oid and race-evidence.js COMMIT: 40 lowercase hex.
-  ['commit id', 'record.lastMeaningfulProgress.evidence', SHA],
-  // Run-relative evidence paths, as in the producer fixtures: token segments, a dotted extension, an optional anchor.
-  ['run-relative evidence path', 'record.nextAction.evidence', 'progress.md'],
+  ['T3 thread link with a token id (wait-record.js threadLink)', 'record.dependency.evidence[1]', 't3-thread://thr-one'],
+  ['T3 v2 thread link with UUIDs (launch-check.js)', 'record.authority.evidence', `t3-thread://v2/${UUID_A}/${UUID_B}`],
+  ['commit id (pr-digest.js oid, race-evidence.js COMMIT)', 'record.lastMeaningfulProgress.evidence', SHA],
+  ['run-relative evidence path (producer fixtures)', 'record.nextAction.evidence', 'progress.md'],
   ['run-relative evidence path with an anchor', 'record.nextAction.evidence', 'progress.md#next'],
   ['nested run-relative evidence path', 'record.dependency.evidence[1]', 'evidence/stage-a/driver/record.md'],
   ['run-relative brief', 'record.authority.evidence', 'brief.md'],
-  // Delegated-task node ids: launch-check.test.js delegated-task:command%3Amcp%3A<parent>%3Adelegate-task%3A<child>,
-  // with both ids lowercase UUIDs, for delegate-task and thread-send.
-  ['delegated-task node id', 'record.dependency.evidence[0]', nodeId()],
+  ['delegated-task node id (launch-check.test.js)', 'record.dependency.evidence[0]', nodeId()],
   ['delegated-task node id for thread-send', 'record.wake.id', nodeId('thread-send')],
   ['delegated-task node id with a step request label', 'record.dependency.evidence[1]', NODE],
-  // Identity and typed fields are not pointers: wait-record.js validates them, and only a PR-like value holds.
   ['typed identity: UUID environment', 'record.owner.environmentId', UUID_A],
   ['typed identity: launch thread id', 'record.owner.threadId', `mcp:launch:${'0a79a382'.repeat(8)}`],
   ['typed identity: launch run id', 'record.runId', `run:thread:mcp%3Alaunch%3A${'0a79a382'.repeat(8)}:ordinal:1`],
@@ -490,57 +458,44 @@ function setLeaf(target, path, value) {
 }
 test('each allow-listed grammar stays n/a with no forge and exits 0', () => {
   for (const [label, path, value] of ALLOWED) {
-    const hold = structuredClone(readHold);
-    setLeaf(hold, path, value);
+    const hold = holdWith(path, value);
     expect([label, validateWaitRecord(hold.record)]).toEqual([label, []]);
-    const r = check({ hold, decisions: [decision()] });
-    expect([label, r.code, r.states.forge, r.calls, r.persisted]).toEqual([label, 0, 'n/a', [], ['merge-into-dev']]);
+    expect([label, sweepCase({ hold, decisions: [] })]).toEqual([label, { state: 'n/a', calls: 0 }]);
   }
+  const [, path, value] = ALLOWED.find(([label]) => label === 'delegated-task node id with a step request label');
+  const r = check({ hold: holdWith(path, value), decisions: [decision()] });
+  expect([r.code, r.states.forge, r.calls, r.persisted]).toEqual([0, 'n/a', [], ['merge-into-dev']]);
 });
 
-// Every PR spelling from review rounds 1 to 4 of #976.
+// Every PR spelling from review rounds 1 to 4 of #976, then look-alikes, PR refs, T3 links, GitHub autolinks and
+// PR-like or malformed path segments, UUID slots and node id labels.
 const SPELLINGS = [
-  // round 1 and 2
-  PR8, `https://git.example.org/${R}/pull/8`, `${R}#8`,
-  // round 3
-  `${PR8}/`, `${PR8}?x=1`, `${PR8}#top`, `https://github.com/${R}/%70ull/8`, `https://github.com/${R}/pull/%38`,
+  PR8, `https://git.example.org/${R}/pull/8`, `${R}#8`, `${PR8}/`, `${PR8}?x=1`, `${PR8}#top`, `https://github.com/${R}/%70ull/8`, `https://github.com/${R}/pull/%38`,
   `https://github.com/${R}/%2570ull/8`, '%70%72-8', `https://GitHub.com/${R}/Pull/8`, `HTTPS://github.com/${R}/pull/8`,
   'https://github.com/SAMPLE-DEV/SAMPLE-REPO/pull/8', 'pr-8', 'PR_8', 'pr8', 'Pr 8', '#8', '!8', 'upstream_pr-8',
   'upstream%5Fpr-8', 'merge-request-8', 'PullRequest8', 'mr!8', `https://github.com/${R}/pulls/8`,
   `https://gitlab.example.org/${R}/-/merge_requests/8`, `ssh://github.com/${R}/pull/8`, `https://github.com/${R}/pull/9007199254740993`,
-  // round 4
   'pullRequestNumber=8', 'pullRequestId=8', 'prNumber=8', 'upstreamPR-8', 'pullRequestNumber%3D8',
-  // look-alikes: zero-width, non-breaking space, full-width digit, Cyrillic homoglyph, combining mark, 16 digits
   `${PR8}\u200b`, 'pr\u00a08', `https://github.com/${R}/pull/\uff18`, `https://gith\u0443b.com/${R}/pull/8`, 'p\u0301r-8',
   `https://github.com/${R}/pull/1234567890123456`,
-  // GitHub's PR ref namespace and bare paths, which repoSlug or branchName accept as typed fields
   'pull/8/head', 'pull/8', `${R}/pull/8`, 'pr.8',
-  // T3 thread links whose ids carry dots or digits
   't3-thread://github.com/pull-8', 't3-thread://pull-8', '<t3-thread://env-one/pr-8>',
-  // a bare number, a v2 link whose thread is not a UUID, and an Actions run URL
   '8', `t3-thread://v2/${UUID_A}/pull-8`, `https://github.com/${R}/actions/runs/8`,
-  // GitHub autolinked references: GH-N (also encoded), owner/repo#N and issue URLs with and without a scheme
   'GH-8', 'gh-8', 'GH%2D8', 'GH%25252D8', `https://github.com/${R}/issues/8`, `github.com/${R}/issues/8`, nodeId('delegate-task', 'run%253Agh-8%253Astep-1'),
-  // PR-like, digit and non-ASCII variants inside run-relative path segments and node id UUID slots
   'pull/8.md', 'docs/pr-8.md', 'progress.md#pr-8', 'progress.md#pr8', 'pr8.md', 'progress.md#\u0440r', 'progr\u0435ss.md',
   'progress\uff0emd', 'progress.md\u200b', `node:delegated-task:command%3Amcp%3A${UUID_A}%3Adelegate-task%3Apull-8`,
   `node:delegated-task:command%3Amcp%3A${UUID_A}%3Adelegate-task%3A${UUID_B.replace('0', '\uff10')}`,
   `node:delegated-task:command%3Amcp%3A${UUID_A.replace('-', '\u200b-')}%3Adelegate-task%3A${UUID_B}`,
   `node:delegated-task:command%3Amcp%3A${UUID_A}%3Adelegate-task%3A${UUID_B}%2Fpull%2F8`,
-  // PR-like and malformed segments inside node id label slots
   nodeId('delegate-task', 'run%253Apr-8'), nodeId('delegate-task', 'upstream-pr8'), nodeId('thread-send', 'run%253A8'),
   nodeId('delegate-task', 'run%253Apull%253A8'), nodeId('delegate-task', 'run%253Amr-8%253Aa1'), nodeId('delegate-task', 'run%253A\uff18'),
   nodeId('delegate-task', 'run\u200b%253Astep-1'), nodeId('delegate-task', 'run%253Apull%252F8'),
 ];
-// The sweeps run in process: hold-check's pure classifyInput is the classification its CLI prints, and forgeCheck is
-// the scope and forge term handoff-check runs, with a counting stub in place of the forge-collect read. A passing
-// stub read means any case that reached the read would pass, so a case holds only when it never reads. One spawned
-// case per sweep is the end-to-end control.
+// Sweeps run in process: hold-check's classifyInput, then forgeCheck with a counting stub read that would pass, so a
+// case holds only when it never reads. One spawned case per sweep is the end-to-end control.
 const mod = await import(script);
 const { forgeCheck } = mod;
-// Pinned measurements, filled in from the run that implements the decision.
-// The free-digit exceptions all sit in named slots: ordinal:N in the run ids, step-N and aN in the labels and node
-// ids, step-N in the evidence path and the Linear key in the link.
+// Pinned free-digit exceptions, all in named slots: ordinal:N, step-N, aN and the Linear key.
 const FREE_DIGIT_EXCEPTIONS = 26;
 const FREE_DIGIT_EXCEPTIONS_BY_PATH = { 'hold.record.conditionId': 2, 'hold.record.dependency.evidence[1]': 3,
   'hold.record.dependency.evidence[2]': 2, 'hold.record.dependency.id': 6, 'hold.record.runId': 3, 'hold.record.wake.id': 4,
@@ -559,44 +514,49 @@ function trackerVerified(tracker) {
   } catch { return false; }
 }
 // A case whose input is invalid (the CLI exits 1) reports state invalid: it never reads and is never n/a.
-function sweepCase(input) {
+function sweepTerm(input) {
   let calls = 0;
   let holdOut = null;
   try { holdOut = classifyInput(structuredClone(input.hold)); } catch { holdOut = null; }
   try {
-    const t = forgeCheck(input, holdOut, trackerVerified(input.tracker), () => { calls++; return PASSING_READ; });
-    return { state: t.state, calls };
-  } catch { return { state: 'invalid', calls }; }
+    return { term: forgeCheck(input, holdOut, trackerVerified(input.tracker), () => { calls++; return PASSING_READ; }), calls };
+  } catch { return { term: null, calls }; }
 }
-const PROSE = ['record.diagnosis', 'record.nextAction.action', 'record.wake.scope', 'record.lifetime.scope', 'record.dependency.kind'];
-function stringLeaves(value, path, out = []) {
-  if (typeof value === 'string') out.push(path);
-  else if (Array.isArray(value)) for (const [i, v] of value.entries()) stringLeaves(v, `${path}[${i}]`, out);
-  else if (value && typeof value === 'object') for (const [k, v] of Object.entries(value)) stringLeaves(v, `${path}.${k}`, out);
+function sweepCase(input) {
+  const { term: t, calls } = sweepTerm(input);
+  return { state: t ? t.state : 'invalid', calls };
+}
+// In process, alone and beside PR 7: never n/a, never a read.
+function expectHeldInProcess(label, hold, extra = {}) {
+  for (const forge of [undefined, { repo: R, pr: 7 }]) {
+    expect([label, forge?.pr, sweepCase({ hold, forge, decisions: [], ...extra })]).toEqual([label, forge?.pr, { state: 'unknown', calls: 0 }]);
+  }
+}
+// Every [path, value] under a root in document order, containers included, and the non-prose string leaves of one.
+const PROSE = ['diagnosis', 'nextAction.action', 'wake.scope', 'lifetime.scope', 'dependency.kind'];
+const prose = (path) => PROSE.some((p) => path.endsWith(`record.${p}`));
+function walk(value, path, out = []) {
+  out.push([path, value]);
+  if (Array.isArray(value)) for (const [i, v] of value.entries()) walk(v, `${path}[${i}]`, out);
+  else if (value && typeof value === 'object') for (const [k, v] of Object.entries(value)) walk(v, `${path}.${k}`, out);
   return out;
 }
+const stringLeaves = (value, path) => walk(value, path).filter(([p, v]) => typeof v === 'string' && !prose(p));
 
 test('acceptance: any pointer outside the allow list leaves forge unknown with zero gh calls', () => {
   // Controls: the clean hold is n/a in process and through the CLI, and one held spelling holds through the CLI too.
   expect(sweepCase({ hold: readHold, decisions: [] })).toEqual({ state: 'n/a', calls: 0 });
   const base = check({ hold: readHold, decisions: [decision()] });
   expect([base.code, base.states.forge, base.calls]).toEqual([0, 'n/a', []]);
-  const control = structuredClone(readHold);
-  control.record.dependency.id = 'GH-8';
-  const held = check({ hold: control, forge: { repo: R, pr: 7 }, decisions: [decision()] });
+  const held = check({ hold: holdWith('record.dependency.id', 'GH-8'), forge: { repo: R, pr: 7 }, decisions: [decision()] });
   expect([held.code, held.states.forge, held.calls, held.persisted]).toEqual([2, 'unknown', [], ['merge-into-dev']]);
-  const leaves = [...stringLeaves(readHold.record, 'record'), ...stringLeaves(readHold.step.target, 'step.target')]
-    .filter((path) => !PROSE.includes(path));
+  const leaves = [...stringLeaves(readHold.record, 'record'), ...stringLeaves(readHold.step.target, 'step.target')].map(([path]) => path);
   expect(leaves).toEqual(expect.arrayContaining(['record.owner.environmentId', 'record.owner.threadId', 'record.cleanupOwner.threadId',
     'record.conditionId', 'record.authority.evidence', 'record.nextAction.evidence', 'record.wake.id', 'record.dependency.id',
     'record.dependency.evidence[0]', 'record.dependency.evidence[1]', 'record.lastMeaningfulProgress.evidence']));
   const holds = [];
   for (const path of leaves) {
-    for (const value of SPELLINGS) {
-      const hold = structuredClone(readHold);
-      setLeaf(hold, path, value);
-      holds.push([`${path} ${value}`, hold]);
-    }
+    for (const value of SPELLINGS) holds.push([`${path} ${value}`, holdWith(path, value)]);
   }
   // The typed ref field of a {repo, ref} target is swept too.
   for (const value of SPELLINGS) {
@@ -614,9 +574,8 @@ test('acceptance: any pointer outside the allow list leaves forge unknown with z
   expect([holds.length * 2 > 3000, escaped.slice(0, 20)]).toEqual([true, []]);
 });
 
-// Shared look-alike vectors over every pointer leaf, from multi-letter allow-listed bases, so that replace vectors
-// collide with a real letter. Each base alone keeps forge n/a (a PR URL base reads its matching forge); each
-// look-alike of it must leave forge unknown with zero gh calls.
+// Shared look-alike vectors over every pointer leaf from multi-letter bases (so replace vectors collide): each base is
+// n/a alone (a PR URL base reads its own forge), each look-alike is unknown with zero gh calls.
 test('shared LOOKALIKES over every pointer leaf never pass as non-PR or read the forge', () => {
   const POINTER_LEAVES = ['record.authority.evidence', 'record.nextAction.evidence', 'record.wake.id', 'record.dependency.id',
     'record.dependency.evidence[0]', 'record.dependency.evidence[1]', 'record.lastMeaningfulProgress.evidence'];
@@ -629,12 +588,7 @@ test('shared LOOKALIKES over every pointer leaf never pass as non-PR or read the
     ['step.target', { repo: 'kit/sit', ref: 'kit/sit' }, 'ref'], ['step.target', { repo: 'kit/sit', ref: 'kit/sit' }, 'repo'],
     ['step.target', { repo: 'kit/sit', path: 'kit/sit.md' }, 'path'],
   ];
-  const hold = (path, value, field) => {
-    const h = structuredClone(readHold);
-    if (field) setLeaf(h, path, { ...value });
-    else setLeaf(h, path, value);
-    return h;
-  };
+  const hold = (path, value, field) => holdWith(path, field ? { ...value } : value);
   // Controls: one base through the CLI is n/a, and one look-alike of it holds through the CLI.
   const cliBase = check({ hold: hold('record.dependency.id', 'kit-sit'), decisions: [decision()] });
   expect([cliBase.code, cliBase.states.forge, cliBase.calls]).toEqual([0, 'n/a', []]);
@@ -670,8 +624,7 @@ test('shared LOOKALIKES over every pointer leaf never pass as non-PR or read the
   expect([cases > 1500, leaks.slice(0, 20)]).toEqual([true, []]);
 });
 
-// ---- review round 1 of the handoff check ----
-// Each case runs twice: with no coordinates and beside unrelated PR 7 coordinates. Neither may read or pass.
+// ---- review round 1: each case runs alone and beside unrelated PR 7 coordinates; neither may read or pass ----
 function expectHeld(label, hold, extra = {}) {
   for (const forge of [undefined, { repo: R, pr: 7 }]) {
     const r = check({ hold, forge, decisions: [decision()], ...extra });
@@ -680,18 +633,16 @@ function expectHeld(label, hold, extra = {}) {
   }
 }
 
-// GitHub's autolinked references (docs.github.com, autolinked-references-and-urls): #N, GH-N, owner/repo#N, and
-// issue and pull request URLs.
+// GitHub's autolinked references (docs.github.com): #N, GH-N, owner/repo#N, and issue and pull request URLs.
 test('round 1: GitHub autolinked references hold in typed fields and node labels', () => {
   for (const [path, value] of [['record.conditionId', 'GH-8'], ['record.conditionId', 'GH%2D8'], ['record.conditionId', 'gh-8'],
     ['record.runId', 'run-GH%25252D8'], ['record.conditionId', '#8'], ['record.conditionId', `${R}#8`],
     ['record.authority.scope', 'see GH-8'], ['record.conditionId', `github.com/${R}/issues/8`],
     ['record.conditionId', `https://github.com/${R}/issues/8`], ['record.conditionId', 'run%E0%A4%A'],
     ['record.dependency.evidence[1]', nodeId('delegate-task', 'run%253Agh-8%253Astep-1')]]) {
-    const hold = structuredClone(readHold);
-    setLeaf(hold, path, value);
-    expectHeld(`${path} ${value}`, hold);
+    expectHeldInProcess(`${path} ${value}`, holdWith(path, value));
   }
+  expectHeld('spawned autolink control', holdWith('record.conditionId', 'GH%2D8'));
 });
 
 test('council: a target outside hold-check\'s four read shapes holds at step.target', () => {
@@ -716,7 +667,6 @@ test('round 1: untyped target keys never reach the output', () => {
     expect([r.code, r.calls, r.out.includes(SECRET), r.err.includes(SECRET)]).toEqual([2, [], false, false]);
   }
   const r = check({ hold: { ...readHold, step: { ...step, target } }, decisions: [decision()] });
-  // Known keys keep their schema name (repo holds as an untyped slug); other keys are [key N], whatever their text.
   // An untyped target is one fixed path, whatever its keys say.
   expect(r.terms.forge.evidence.paths).toEqual(['step.target']);
 });
@@ -741,8 +691,7 @@ test('round 1: a tracker item that names a pull request feeds the PR scope', () 
   expect([linear.code, linear.states.tracker, linear.states.forge, linear.calls]).toEqual([0, 'pass', 'n/a', []]);
 });
 
-// ---- council decision for #995 round 2: positive closed grammars over the whole surface ----
-// A real-shaped non-PR wait (synthetic values) that touches every grammar row, with a verified Linear tracker.
+// ---- council decision for #995 round 2: a real-shaped non-PR wait touching every row, with a verified tracker ----
 const LAUNCH_HEX = '0a79a382'.repeat(8);
 const STEP_LABEL = '20261101-sample-run-b%253Aaxstack-author%253Astep-5%253Aa1';
 const richWho = { host: 'axat-vps', environmentId: UUID_A, threadId: UUID_B, threadLink: `t3-thread://v2/${UUID_A}/${UUID_B}` };
@@ -771,8 +720,7 @@ test('council: PR 8 in step.class, step.undo, grants or a tracker leaf never rea
     ['verified Linear links PR 8', withTracker({ expect: LINEAR, receipt: { ...linearReceipt(), links: [linearReceipt().links[0], PR8] } })],
     ['unverified item.url PR 8', withTracker({ expect: LINEAR, receipt: { ...linearReceipt(), item: { ...linearReceipt().item, url: PR8 } } })],
   ];
-  // In process: alone and beside PR 7 never read; beside matching PR 8 a proven scope reads PR 8, while an unverified
-  // tracker counts only its PR URL, so its other leaves stay unresolved and it never reads at all.
+  // Alone and beside PR 7 never read; beside PR 8 a proven scope reads it, and an unverified tracker never reads.
   for (const [label, { _tracker, ...hold }] of [...cases, ['unverified notion expect', { ...readHold,
     _tracker: { expect: `notion:${'a'.repeat(32)}` } }]]) {
     const extra = _tracker ? { tracker: _tracker } : {};
@@ -818,23 +766,11 @@ test('council: every Object.prototype name, an unknown flag or a positional exit
   }
 });
 
-// Every position of the whole surface: record leaves and containers (prose excepted), step class, target, undo and
-// grants, and the tracker expect, item and links.
-const PROSE_PATHS = new Set(['hold.record.diagnosis', 'hold.record.nextAction.action', 'hold.record.wake.scope',
-  'hold.record.lifetime.scope', 'hold.record.dependency.kind']);
-function surfacePositions(input) {
-  const out = [];
-  const walk = (value, path) => {
-    if (!PROSE_PATHS.has(path)) out.push(path);
-    if (Array.isArray(value)) for (const [i, v] of value.entries()) walk(v, `${path}[${i}]`);
-    else if (value && typeof value === 'object') for (const [k, v] of Object.entries(value)) walk(v, `${path}.${k}`);
-  };
-  walk(input.hold.record, 'hold.record');
-  walk(input.hold.step.target, 'hold.step.target');
-  out.push('hold.step.class', 'hold.step.undo', 'hold.step.undo[0]', 'hold.grants', 'hold.grants[0]', 'tracker.expect',
-    'tracker.receipt.item.id', 'tracker.receipt.item.url', 'tracker.receipt.links', 'tracker.receipt.links[0]', 'tracker.receipt.links[1]');
-  return out;
-}
+// Every position of the surface: record (prose excepted), step class, target, undo, grants and tracker leaves.
+const surfacePositions = (input) => [...walk(input.hold.record, 'hold.record'), ...walk(input.hold.step.target, 'hold.step.target')]
+  .map(([path]) => path).filter((path) => !prose(path)).concat('hold.step.class', 'hold.step.undo', 'hold.step.undo[0]', 'hold.grants',
+    'hold.grants[0]', 'tracker.expect', 'tracker.receipt.item.id', 'tracker.receipt.item.url', 'tracker.receipt.links',
+    'tracker.receipt.links[0]', 'tracker.receipt.links[1]');
 const encodeTimes = (text, n) => (n ? encodeTimes(encodeURIComponent(text), n - 1) : text);
 const nest = (value, key, depth) => (depth ? nest(key === null ? [value] : { [key]: value }, key, depth - 1) : value);
 function plantPayloads() {
@@ -867,24 +803,11 @@ test('council: PR 8 planted anywhere on the surface is never n/a and never reads
   expect([positions.length > 40, cases > 10000, escaped.slice(0, 20)]).toEqual([true, true, []]);
 });
 
-// Every non-prose string leaf of the surface, with an 8 inserted at every offset. Only named digit slots (step-N, aN,
-// ordinal:N and the Linear key) may stay non-PR; the count of those exceptions is pinned.
-function stringPositions(input) {
-  const out = [];
-  const walk = (value, path) => {
-    if (typeof value === 'string') { if (!PROSE_PATHS.has(path)) out.push([path, value]); }
-    else if (Array.isArray(value)) for (const [i, v] of value.entries()) walk(v, `${path}[${i}]`);
-    else if (value && typeof value === 'object') for (const [k, v] of Object.entries(value)) walk(v, `${path}.${k}`);
-  };
-  walk(input.hold.record, 'hold.record');
-  walk(input.hold.step.target, 'hold.step.target');
-  walk(input.hold.step.class, 'hold.step.class');
-  walk(input.tracker.expect, 'tracker.expect');
-  walk(input.tracker.receipt.item.id, 'tracker.receipt.item.id');
-  walk(input.tracker.receipt.item.url, 'tracker.receipt.item.url');
-  walk(input.tracker.receipt.links, 'tracker.receipt.links');
-  return out;
-}
+// An 8 at every offset of every non-prose string leaf; only named digit slots may stay non-PR (count pinned).
+const stringPositions = (input) => [['hold.record', input.hold.record], ['hold.step.target', input.hold.step.target],
+  ['hold.step.class', input.hold.step.class], ['tracker.expect', input.tracker.expect], ['tracker.receipt.item.id', input.tracker.receipt.item.id],
+  ['tracker.receipt.item.url', input.tracker.receipt.item.url], ['tracker.receipt.links', input.tracker.receipt.links]]
+  .flatMap(([path, value]) => stringLeaves(value, path));
 test('council: a free digit anywhere but a named slot makes forge unknown', () => {
   const base = richInput();
   const exceptions = [];
@@ -906,9 +829,8 @@ test('council: a free digit anywhere but a named slot makes forge unknown', () =
     FREE_DIGIT_EXCEPTIONS_BY_PATH]);
 });
 
-// The 27 scrubbed producer fixtures (tests/workflows/fixtures/wait-v1-typed), each record built as wait-record.js
-// build does: the typed facts with schemaVersion 2. At least 6 of the 7 PR waits classify; case-18 holds on its
-// GitHub Actions run URL.
+// The 27 producer fixtures, built as wait-record.js build does (typed facts with schemaVersion 2): at least 6 of 7 PR
+// waits classify, and case-18 holds on its GitHub Actions run URL.
 const FIXTURES = `${repo}/tests/workflows/fixtures/wait-v1-typed`;
 const fixtureCases = () => readdirSync(FIXTURES).sort().flatMap((f) => JSON.parse(readFileSync(join(FIXTURES, f), 'utf8')));
 test('council: the 27 producer fixtures classify at least 6 of 7 PR waits', () => {
@@ -933,6 +855,8 @@ test('council: the 27 producer fixtures classify at least 6 of 7 PR waits', () =
 });
 
 // One positive control per grammar row: each value, alone in its leaf, keeps forge n/a in process.
+const NOTION_ID = '0123abcd0123456789ab0123456789ab';
+const NOTION_URL = `https://www.notion.so/sample-space/Sample-Page-${NOTION_ID}`;
 test('council: each grammar row admits its cited form', () => {
   const rows = [
     ['token', 'hold.record.dependency.evidence[0]', 'own-pr-ci-review'],
@@ -952,16 +876,12 @@ test('council: each grammar row admits its cited form', () => {
     ['commit id', 'hold.record.lastMeaningfulProgress.evidence', SHA],
     ['{repo, ref} target', 'hold.step.target', { repo: R, ref: 'feat/flow-notes' }],
     ['{repo, runId} target', 'hold.step.target', { repo: R, runId: 9001 }],
-    ['notion tracker', 'tracker', null],
+    ['notion tracker', 'tracker', { expect: `notion:${NOTION_ID}`, receipt: { ...linearReceipt(), system: 'notion',
+      item: { id: NOTION_ID, url: NOTION_URL, updatedAt: ago(3600) }, links: [NOTION_URL] } }],
   ];
   for (const [label, path, value] of rows) {
     const input = richInput();
-    if (path === 'tracker') {
-      const id = '0123abcd0123456789ab0123456789ab';
-      const url = `https://www.notion.so/sample-space/Sample-Page-${id}`;
-      input.tracker = { expect: `notion:${id}`, receipt: { ...linearReceipt(), system: 'notion', item: { id, url, updatedAt: ago(3600) },
-        links: [url] } };
-    } else setLeaf(input, path, value);
+    setLeaf(input, path, value);
     expect([label, sweepCase(input)]).toEqual([label, { state: 'n/a', calls: 0 }]);
   }
 });
@@ -969,8 +889,7 @@ test('council: each grammar row admits its cited form', () => {
 // ---- review round 3: owner parity for every semantic row, and no recursion on invalid records ----
 test('round 3: an impossible instant is unresolved, alone and beside matching PR coordinates', () => {
   const impossible = '2026-99-99T99:99:99Z';
-  const alone = structuredClone(readHold);
-  alone.record.dependency.id = impossible;
+  const alone = holdWith('record.dependency.id', impossible);
   const r = check({ hold: alone, decisions: [decision()] });
   expect([r.code, r.states.forge, r.terms.forge.evidence.paths, r.calls]).toEqual([2, 'unknown', ['record.dependency.id'], []]);
   const beside = { ...structuredClone(alone), step: prStep() };
@@ -978,8 +897,7 @@ test('round 3: an impossible instant is unresolved, alone and beside matching PR
   expect([read.code, read.states.forge, read.calls, read.persisted]).toEqual([2, 'unknown', [], ['merge-into-dev']]);
 });
 
-// For every row naming a form an owner already validates, a sample the owner rejects is unresolved here. Each owner
-// check is the owner's own: an exported predicate, or wait-record.js validateWaitRecord naming the field it rejects.
+// A sample a row's owner rejects (its exported predicate, or validateWaitRecord naming the field) is unresolved here.
 const waitRejects = (field, record) => validateWaitRecord(record).includes(field);
 const OWNER_PARITY = [
   ['instant (wait-record.js instant)', (v) => waitRejects('recordedAt', { recordedAt: v }),
@@ -995,10 +913,8 @@ const OWNER_PARITY = [
 test('round 3: a sample an owner rejects is unresolved for every semantic row', () => {
   for (const [row, ownerRejects, samples] of OWNER_PARITY) {
     for (const sample of samples) {
-      const hold = structuredClone(readHold);
-      hold.record.dependency.evidence[1] = sample;
       // Alone, an accepted sample would be n/a, so unknown proves the row refused it.
-      const r = sweepCase({ hold, decisions: [] });
+      const r = sweepCase({ hold: holdWith('record.dependency.evidence[1]', sample), decisions: [] });
       expect([row, sample, ownerRejects(sample), r]).toEqual([row, sample, true, { state: 'unknown', calls: 0 }]);
     }
   }
@@ -1014,20 +930,18 @@ test('round 3: a deeply nested invalid record still records the decision and nev
 });
 
 // Disabling the sync makes this fail: a Return step that stops naming the handoff check drops the call.
+const returnStep = () => { const text = readFileSync(lifecycle, 'utf8'); return [text, text.slice(text.indexOf('5. **Return.**'))]; };
 test('lifecycle Return step requires handoff-check.js before a hold or question reaches a parent', () => {
-  const text = readFileSync(lifecycle, 'utf8');
-  const ret = text.slice(text.indexOf('5. **Return.**'));
+  const [text, ret] = returnStep();
   expect(ret.startsWith('5. **Return.**')).toBe(true);
   expect(ret).toContain('handoff-check.js');
   expect(ret).toMatch(/hold or question/);
   expect(Buffer.byteLength(text)).toBeLessThanOrEqual(LIFECYCLE_BYTES_ON_MAIN);
 });
 
-// The Return step points at building the Wait record before a waiting stop, because handoff-check reads that record.
-// wait-v2.md ships with the Wait v2 producer; the link resolves once that change merges.
+// The Return step points at building the Wait record (wait-v2.md), because handoff-check reads that record.
 test('lifecycle Return step points to building the Wait record before a waiting stop', () => {
-  const text = readFileSync(lifecycle, 'utf8');
-  const ret = text.slice(text.indexOf('5. **Return.**'));
+  const [, ret] = returnStep();
   expect(ret).toMatch(/Before a waiting stop, build\s+the Wait record \(\[wait-v2\]\(wait-v2\.md\)\)\./);
   expect(ret.indexOf('wait-v2.md')).toBeLessThan(ret.indexOf('handoff-check.js'));
 });
