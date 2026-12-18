@@ -69,6 +69,7 @@ Scope: one scope from the whole hold, derived once and shared by forge and conse
   pass, so that a closing, invalid, unknown-key or evidence-less record (authority.evidence missing, empty or blank)
   makes forge unknown and consent never pass. Each pointer is, in one closed list:
     comparable            exactly wait-record.js's canonicalPrUrl grammar on github.com (owner/name#n, case-folded)
+                          with n a safe integer; a larger number is unresolved
     recognized non-forge  only when every rule holds: one percent-decoding succeeds and leaves no escape behind; any
                           scheme is http, https or t3-thread; an http(s) URL has no percent-escape; and neither the raw
                           nor the decoded text holds a PR word (pull, pulls, pr, prs, mr, mrs, pullrequest(s),
@@ -77,7 +78,8 @@ Scope: one scope from the whole hold, derived once and shared by forge and conse
                           /merge_requests/8 and %70ull are never other.
     unresolved            anything else, such as another host's PR URL or a non-canonical PR URL; never discarded
                           because another pointer matched
-  The typed step target is one small shape check: {repo, ref} with a validRefname ref, {repo, pr} or {repo, path}.
+  The typed step target is one small shape check: {repo, ref} with a validRefname ref, {repo, pr} with a safe
+  positive integer pr, or {repo, path}. forge.pr past the safe integer range is unknown with zero gh calls.
   A pr key in any other target shape is unresolved. Prose never decides: the PR word list never reads a prose leaf.
 Open gap: a PR named only by an opaque dependency.id (such as sched-1) beside a prose dependency.kind such as
   upstream-pr carries nothing comparable and is not seen; closing it needs a typed PR dependency in Wait v2.
@@ -213,9 +215,10 @@ const unresolvedPointer = { kind: 'unresolved' };
 export function classifyPointer(value) {
   if (canonicalPrUrl(value)) {
     const u = new URL(value);
-    if (u.hostname !== 'github.com') return unresolvedPointer;
-    const [, owner, name, , number] = u.pathname.split('/');
-    return { kind: 'pr', key: prKey(`${owner}/${name}`, Number(number)) };
+    const [, owner, name, , digits] = u.pathname.split('/');
+    // The digits stay a string; a number past the safe integer range cannot name one PR exactly.
+    if (u.hostname !== 'github.com' || !Number.isSafeInteger(Number(digits))) return unresolvedPointer;
+    return { kind: 'pr', key: prKey(`${owner}/${name}`, digits) };
   }
   let decoded;
   try { decoded = decodeURIComponent(value); } catch { return unresolvedPointer; }
@@ -231,7 +234,7 @@ function typedTarget(target) {
   if (!isObject(target) || typeof target.repo !== 'string' || !REPO.test(target.repo)) return null;
   const keys = Object.keys(target).sort().join(',');
   if (keys === 'ref,repo' && validRefname(target.ref)) return { repo: target.repo, ref: target.ref };
-  if (keys === 'pr,repo' && Number.isInteger(target.pr) && target.pr > 0) return { repo: target.repo, pr: target.pr };
+  if (keys === 'pr,repo' && Number.isSafeInteger(target.pr) && target.pr > 0) return { repo: target.repo, pr: target.pr };
   if (keys === 'path,repo' && typeof target.path === 'string' && target.path) return { repo: target.repo, path: target.path };
   return null;
 }
@@ -292,6 +295,9 @@ function forgeCheck(forge, scope) {
   if (!scope.resolved) return result(term('forge', 'unknown', { reason: 'scope unresolved: no classified waiting-turn record' }));
   if (scope.unresolved.length) {
     return result(term('forge', 'unknown', { reason: 'a pull request pointer forge-collect cannot read', paths: scope.unresolved }));
+  }
+  if (forge && !Number.isSafeInteger(forge.pr)) {
+    return result(term('forge', 'unknown', { reason: 'forge coordinates are not a safe integer' }));
   }
   if (scope.prs.length > 1) return result(term('forge', 'unknown', { reason: 'the PR wait names more than one pull request' }));
   if (!forge) return result(term('forge', 'unknown', { missing: `forge read of ${scope.prs[0] ?? 'the PR wait'}` }));
