@@ -56,14 +56,18 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const SHA = /^(?:[0-9a-f]{7,40}|[0-9a-f]{64})$/;
 const shaOk = (v) => SHA.test(v) && !/^0+$/.test(v);
 // Each class: target shapes, canonical key (for grants), token parser (the same validators) and undo template.
-const pathClass = (undo, undoHelp) => ({
-  target: (t) => hasKeys(t, ['repo', 'path']) && repoOk(t.repo) && pathOk(t.path), key: (t) => `${t.repo}:${t.path}`,
+// Path classes carry structured facts the agent asserts about the one file the step touches, so that the undo can
+// never exceed the grant while the decision still reads no file system.
+const pathClass = (facts, undo, undoHelp) => ({
+  target: (t) => hasKeys(t, ['repo', 'path', ...Object.keys(facts)]) && repoOk(t.repo) && pathOk(t.path)
+    && Object.entries(facts).every(([k, v]) => t[k] === v),
+  key: (t) => `${t.repo}:${t.path}`,
   token: (repo, tail) => {
     if (!repoOk(repo)) return null;
     if (tail.endsWith('/')) return pathOk(tail.slice(0, -1)) ? { prefix: true } : null;
     return pathOk(tail) ? { prefix: false } : null;
   },
-  targetHelp: '{repo, path}', undo, undoHelp,
+  targetHelp: `{repo, path, ${Object.entries(facts).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join(', ')}}`, undo, undoHelp,
 });
 const branchClass = (keys, undo, undoHelp) => ({
   target: (t) => hasKeys(t, keys) && repoOk(t.repo) && branchOk(t.branch) && (!keys.includes('remote') || REMOTES.has(t.remote)),
@@ -71,8 +75,9 @@ const branchClass = (keys, undo, undoHelp) => ({
   targetHelp: `{${keys.join(', ')}}`, undo, undoHelp,
 });
 export const CLASSES = new Map([
-  ['edit-worktree-files', pathClass((t, u) => same(u, argv('git', 'checkout', '--', t.path)), 'git checkout -- <path>')],
-  ['write-scratch', pathClass((t, u) => same(u, argv('rm', '--', t.path)), 'rm -- <path>')],
+  ['edit-worktree-files', pathClass({ kind: 'file', tracked: true, clean: true },
+    (t, u) => same(u, argv('git', 'checkout', '--', t.path)), 'git checkout -- <path>')],
+  ['write-scratch', pathClass({ kind: 'file', existed: false }, (t, u) => same(u, argv('rm', '--', t.path)), 'rm -- <path>')],
   ['commit', branchClass(['repo', 'branch'], (_t, u) => same(u, argv('git', 'reset', '--soft', 'HEAD~1')),
     'git reset --soft HEAD~1')],
   ['rebase-own-branch', branchClass(['repo', 'branch'], (t, u) => same(u, argv('git', 'reset', '--hard', `${t.branch}@{1}`)),
@@ -185,6 +190,9 @@ authority.scope: a string, as wait-record.js requires, with structure inside it:
   restriction fail.
 Classes, typed targets and the one undo argv template each, shown space-separated (operands must equal the target):
 ${[...CLASSES].map(([id, c]) => `  ${id.padEnd(20)}target ${c.targetHelp}\n${' '.repeat(22)}undo ${c.undoHelp}`).join('\n')}
+  edit-worktree-files and write-scratch name one file and assert its facts (kind "file"; tracked and clean for an
+  edit; existed false for a scratch write); a missing or other value is unknown. A directory-prefix grant may still
+  cover the file. The decision reads no file system; the facts are the agent's structured claim.
   Settings, bulk deletion, reviewer or people requests, others' work, spend and credentials have no class, so they
   always hold. A previous SHA is 7 to 40 or 64 hex digits and never the all-zero null object id.
 Atom grammar (one parser for step.target, grant tokens and scope tokens): repo is owner/name; paths, branches and refs
@@ -210,15 +218,19 @@ Terms, in order (state pass|fail|unknown|n/a):
   authority-source  record.authority.evidence must be a non-blank pointer, else unknown.
   restriction       fails when any grant string is not a token or authority.scope is not structured (see above), or
                     when the scope is "${READ_ONLY_SCOPE}" and the step is not read-only.
-  grant             a grant token and, for an array scope, a scope token both cover the class and canonical target,
-                    else fail; n/a for read-only.
+  grant             a grant token and, unless the scope is "${READ_ONLY_SCOPE}", a token of the scope string both cover
+                    the class and canonical target, else fail; n/a for read-only.
   undo              step.undo equals the class template bound to the target, else fail.
-  assumption        the proceed path must carry a non-blank step.assumption to record, else unknown; n/a when paused.
+  assumption        a non-blank assumption is a structural prerequisite of the proceed path: a missing, empty or
+                    whitespace-only step.assumption is unknown (holdCode null); n/a when paused. Only its presence
+                    is read and reported, never its text.
 Output (--json): {schemaVersion:1, tool:"hold-check", mode:"classify", terms, decision:"hold"|"reversible-step",
-  holdCode, operation, targetShape, prose, assumption, grantsAuthority:false}. Text output prints one
-  "term state evidence" line per term and a final decision line. Output never echoes a raw input value: evidence names
-  field paths and allowlisted classes only, prose is listed by field path, assumption is echoed only on a
-  reversible-step, and usage and file-read errors use fixed diagnostics.
+  holdCode, operation, targetShape, prose, assumption: {field, present}, grantsAuthority:false}. Text output prints
+  one "term state evidence" line per term and a final decision line. No output, held or reversible, echoes a raw input
+  value: evidence names field paths and allowlisted classes only, prose and the assumption are reported by field path
+  and presence, and usage and file-read errors use fixed diagnostics.
+Prose invariance: for valid, non-blank prose, no change to any prose field (text, case, punctuation or added words)
+  changes the decision or the hold code. A blank assumption is the one prose-shaped prerequisite (see assumption).
 holdCode: irreversible for an unknown operation or a failed undo; else consent for an owner pause, a shape problem,
   missing authority evidence, a restriction or a missing grant; null when only the assumption is missing.
   Owner codes are ${OWNER_HOLD_CODES.join(', ')}; credential is never inferred, because no class touches credentials.
@@ -313,7 +325,7 @@ export function classifyInput(data) {
   // No raw input value leaves the tool: only the class, the target shape, field paths and fixed evidence.
   return { schemaVersion: 1, tool: 'hold-check', mode: 'classify', terms, decision: proceed ? 'reversible-step' : 'hold',
     holdCode, operation: known ? step.class : null, targetShape: known ? Object.keys(step.target).sort() : null, prose,
-    assumption: proceed ? step.assumption : null, grantsAuthority: false };
+    assumption: { field: 'step.assumption', present: text(step.assumption) }, grantsAuthority: false };
 }
 
 function readInput(path) {
