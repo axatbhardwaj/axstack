@@ -1,9 +1,156 @@
-// Read-only comparison of a consent reference's scope with a verified scope. Evidence only, never a grant.
-// Inert scaffold: the compare mode lands with its tests.
+// Read-only comparison of a consent reference's repository and branch with a verified scope. Evidence only, never a grant.
+import { readFileSync } from 'node:fs';
+import { validRefname } from './consent-ref.js';
 
-export function main(_argv, io = { stdout: (t) => process.stdout.write(t), stderr: (t) => process.stderr.write(t) }) {
-  io.stderr('handoff-check-consent error: not implemented\n');
-  return 1;
+export const TERMS = ['repo', 'branch'];
+export const NOTE = 'evidence only, never a grant';
+const MAX_INPUT_BYTES = 4 * 1024 * 1024;
+const FLAGS = ['--input', '--json'];
+const INPUT_KEYS = ['reference', 'target', 'forge'];
+// consent-ref.js's repo grammar; it is not exported, so it is copied here.
+const REPO = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
+
+export const HELP = `Usage:
+  bun --no-env-file scripts/handoff-check-consent.js compare --input FILE [--json]
+  bun --no-env-file scripts/handoff-check-consent.js [compare] --help
+
+compare reads one JSON object from --input (- for stdin, at most 4 MiB) and compares a consent reference's
+repository and branch with a verified scope. It reads only that file or stdin, writes nothing and uses no network
+and no GitHub CLI. It never creates, stores or widens consent.
+  --input  input file path, or - for stdin (required)
+  --json   print {schemaVersion:1, tool, mode, terms, note, grantsAuthority:false}
+           instead of text lines "<term> <state> <evidence JSON>"
+
+Input schema (closed top level; each key may be absent or null):
+  {reference: <consent reference as consent-ref.js defines it; only repo and target are read>,
+   target: <hold step target: {repo, ref} | {repo, pr} | {repo, path} | {repo, runId} | null>,
+   forge: <forge-collect collect --json output | null>}
+A non-object input, an unexpected top-level key, bad JSON or an unknown flag is invalid (exit 1). A reference,
+target or forge read that is absent, malformed or incomparable never fails the input: its terms are unknown.
+
+Where the verified scope comes from:
+  repo     target.repo, compared case-insensitively with reference.repo.
+  branch   a typed {repo, ref} target whose ref is a valid refname (consent-ref validRefname), compared exactly; and
+           for a {repo, ref} or {repo, pr} target, the forge read's baseRefName (from the head-base term evidence).
+           Freshness: the forge base counts only from a stable double read: tool forge-collect, mode collect,
+           schemaVersion 1, reads.pullRequest and reads.recheck both null, no term evidence carrying firstState
+           or malformed, and a valid baseRefName. This holds even when head-base fails for another reason, such
+           as a conflicting pull request. The helper reads no clock: the caller owns the read's age.
+           A path or run target, a null target, a target with both ref and pr, or a pull request target without
+           a stable read names no verified branch. The pull request number is not compared: references carry none.
+
+Terms, in this order: ${TERMS.join(', ')} ({term, state, evidence}; state pass|fail|unknown).
+  Each axis fails when any verified source mismatches, is unknown when any source is absent, malformed or
+  unverified (or none exists), and passes only when every source matches. evidence.comparison is
+  match|mismatch|unknown; evidence holds fixed labels only and never echoes a repository, branch or other value.
+
+Exit 0 only when both terms pass, 1 for invalid input or usage, 2 for any fail or unknown.
+Output is ${NOTE}: it always carries grantsAuthority:false and never grants authority.`;
+
+class Usage extends Error {}
+
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const term = (name, state, evidence) => ({ term: name, state, evidence });
+const COMPARISON = { pass: 'match', fail: 'mismatch', unknown: 'unknown' };
+const check = (source, ok, same, issue) => ({ source, state: !ok ? 'unknown' : same ? 'pass' : 'fail', ...(!ok && { issue }) });
+
+// Any mismatch fails; otherwise any unverified source or no source at all leaves the axis unknown.
+function axis(name, sources, emptyIssue) {
+  const states = sources.map(s => s.state);
+  const state = states.includes('fail') ? 'fail' : !states.length || states.includes('unknown') ? 'unknown' : 'pass';
+  return term(name, state, { comparison: COMPARISON[state], sources, ...(!sources.length && { issue: emptyIssue }) });
+}
+
+function repoTerm(reference, target) {
+  const want = isObject(reference) && typeof reference.repo === 'string' && REPO.test(reference.repo) ? reference.repo : null;
+  if (!want) return axis('repo', [{ source: 'reference', state: 'unknown', issue: 'reference repo is absent or invalid' }]);
+  if (!isObject(target)) return axis('repo', [], 'no typed target');
+  const have = typeof target.repo === 'string' && REPO.test(target.repo) ? target.repo : null;
+  return axis('repo', [check('target-repo', have, have?.toLowerCase() === want.toLowerCase(), 'target repo is absent or invalid')]);
+}
+
+// The base counts only from two identical successful reads that decoded cleanly.
+function forgeBase(forge) {
+  if (!isObject(forge) || forge.tool !== 'forge-collect' || forge.mode !== 'collect' || forge.schemaVersion !== 1
+    || !Array.isArray(forge.terms) || !forge.terms.every(t => isObject(t) && isObject(t.evidence))) {
+    return { issue: 'not a forge-collect read' };
+  }
+  if (!isObject(forge.reads) || forge.reads.pullRequest !== null || forge.reads.recheck !== null) return { issue: 'a read failed' };
+  if (forge.terms.some(t => 'firstState' in t.evidence)) return { issue: 'reads differ' };
+  if (forge.terms.some(t => 'malformed' in t.evidence)) return { issue: 'read is malformed' };
+  const base = forge.terms.find(t => t.term === 'head-base')?.evidence.baseRefName;
+  return validRefname(base) ? { base } : { issue: 'base is absent or not a valid refname' };
+}
+
+function branchTerm(reference, target, forge) {
+  const want = isObject(reference) && validRefname(reference.target) ? reference.target : null;
+  if (!want) return axis('branch', [{ source: 'reference', state: 'unknown', issue: 'reference target is absent or invalid' }]);
+  if (!isObject(target)) return axis('branch', [], 'no typed target');
+  const hasRef = Object.hasOwn(target, 'ref');
+  const hasPr = Object.hasOwn(target, 'pr');
+  if (hasRef && hasPr) return axis('branch', [{ source: 'target', state: 'unknown', issue: 'target names both ref and pr' }]);
+  if (!hasRef && !hasPr) return axis('branch', [], 'target names no branch');
+  const sources = [];
+  if (hasRef) sources.push(check('typed-ref', validRefname(target.ref), target.ref === want, 'ref is null or invalid'));
+  if (hasPr && !(Number.isSafeInteger(target.pr) && target.pr > 0)) {
+    sources.push({ source: 'target-pr', state: 'unknown', issue: 'pr is not a positive integer' });
+  }
+  if (forge !== null && forge !== undefined) {
+    const { base, issue } = forgeBase(forge);
+    sources.push(check('forge-base', base, base === want, issue));
+  } else if (hasPr) {
+    sources.push({ source: 'forge-base', state: 'unknown', issue: 'no verified forge read' });
+  }
+  return axis('branch', sources);
+}
+
+export function compare(input) {
+  if (!isObject(input)) throw new Usage('input must be one JSON object');
+  if (Object.keys(input).some(key => !INPUT_KEYS.includes(key))) throw new Usage('input has an unexpected key');
+  const { reference, target, forge } = input;
+  return [repoTerm(reference, target), branchTerm(reference, target, forge)];
+}
+
+function parse(argv) {
+  const [mode, ...rest] = argv;
+  if (mode !== 'compare') throw new Usage('pass the compare mode; use --help');
+  const options = { json: false };
+  const seen = new Set();
+  for (let i = 0; i < rest.length; i++) {
+    const flag = rest[i];
+    // Check the closed flag list before reading a value so that no unknown argument is echoed.
+    if (!FLAGS.includes(flag)) throw new Usage('unknown argument; use --help');
+    if (seen.has(flag)) throw new Usage(`${flag} given twice`);
+    seen.add(flag);
+    if (flag === '--json') { options.json = true; continue; }
+    const value = rest[++i];
+    if (value === undefined) throw new Usage(`${flag} needs a value`);
+    options.input = value;
+  }
+  if (!options.input) throw new Usage('--input is required');
+  return options;
+}
+
+function readInput(path) {
+  const bytes = readFileSync(path === '-' ? 0 : path);
+  if (bytes.length > MAX_INPUT_BYTES) throw new Usage('input is larger than 4 MiB');
+  try { return JSON.parse(bytes.toString('utf8')); } catch { throw new Usage('input is not valid JSON'); }
+}
+
+export function main(argv, io = { stdout: (t) => process.stdout.write(t), stderr: (t) => process.stderr.write(t) }) {
+  try {
+    const help = argv.length === 1 ? argv[0] === '--help' : argv.length === 2 && argv[0] === 'compare' && argv[1] === '--help';
+    if (help) { io.stdout(`${HELP}\n`); return 0; }
+    const options = parse(argv);
+    const terms = compare(readInput(options.input));
+    const out = { schemaVersion: 1, tool: 'handoff-check-consent', mode: 'compare', terms, note: NOTE, grantsAuthority: false };
+    io.stdout(options.json ? `${JSON.stringify(out)}\n`
+      : `${terms.map(t => `${t.term} ${t.state} ${JSON.stringify(t.evidence)}`).join('\n')}\n${NOTE}\ngrantsAuthority false\n`);
+    return terms.every(t => t.state === 'pass') ? 0 : 2;
+  } catch (error) {
+    io.stderr(`handoff-check-consent error: ${error instanceof Usage ? error.message : 'could not read input'}\n`);
+    return 1;
+  }
 }
 
 if (import.meta.main) process.exitCode = main(process.argv.slice(2));
