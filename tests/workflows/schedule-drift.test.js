@@ -195,3 +195,23 @@ test('native predecessor comparison includes every byte of the packaged native p
   });
   expect(status(report, 'review-manager-prompt.md.prompt')).toBe('fail');
 });
+
+// Characterisation of the existing modes: exact bytes and exit codes stay unchanged.
+const sha256 = (text) => new Bun.CryptoHasher('sha256').update(text).digest('hex');
+const raw = (args) => {
+  const result = Bun.spawnSync([process.execPath, script, ...args], { stdout: 'pipe', stderr: 'pipe' });
+  return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };
+};
+test('existing help, compare and quiet-facts keep their bytes and exit contract', () => {
+  const help = raw(['--help']);
+  expect([help.code, sha256(help.out)]).toEqual([0, 'b14de2f54e1a9133b6b6bcbe4369c498d1a826dfdb515f24141bc79512d9d10b']);
+  const quiet = raw(['quiet-facts', '--help']);
+  expect([quiet.code, sha256(quiet.out)]).toEqual([0, 'a0611cfbe5763f427adebf637b819c743011a1ad6a0f6578c3dba106a659b37d']);
+  expect(raw(['quiet-facts', '--bogus', 'x'])).toEqual({ code: 1, out: '', err: 'schedule-drift: invalid quiet-facts argument\n' });
+  expect(raw(['--bogus', 'x'])).toEqual({ code: 1, out: '', err: 'schedule-drift: invalid argument: --bogus\n' });
+  const { code, dir } = run();
+  expect(code).toBe(0);
+  const data = structuredClone(fixture);
+  const compare = raw(['--export', `${dir}/export.json`, '--bindings', `${dir}/bindings.json`, '--prompts', dir, '--now', data.now]);
+  expect([compare.code, sha256(compare.out)]).toEqual([0, '6cac16c437ae626b73dbfa844c4b4e05b5b9aea3004671000e451aaa28906bb1']);
+});
