@@ -360,8 +360,160 @@ function quietFacts(args) {
   return rawQuietFacts(args, input ?? {}, continuity, inputSha256, continuitySha256);
 }
 
+const AUDIT_HELP = `schedule-drift audit — five-host schedule, trigger and run receipt audit
+  bun schedule-drift.js audit --export FILE ... --now ISO [--max-age-seconds N] [--run-window-seconds N] [--json]
+  --export FILE  Repeatable saved host export, one per host:
+                 {version:1,host,exportedAt,complete:true,tasks:[{scheduledTaskId,enabled,...}],
+                  declared:{schedules:[{scheduledTaskId,enabled}],workflows:[{name,version,triggers:[...]}]},
+                  registry:{definition:{problem},workflows:[{name,version,triggers}]},
+                  journal:{complete:true,triggers:[{triggerId,nextAt}]},
+                  runs:{complete:true,receipts:[{triggerId|scheduledTaskId,runId,status,at}]}}.
+                 declared comes from the host's private binding. registry and journal are the
+                 native workflow observe input; runs are saved run receipts for the same host.
+                 An export naming a host outside the five exits 1; an unreadable one is ignored.
+  --now ISO      Observation time with timezone. Required.
+  --max-age-seconds N     Maximum export age, inclusive; default 300. Future exports are unknown.
+  --run-window-seconds N  A receipt counts as recent when its at is within N seconds before
+                          --now; default 86400.
+  --json         Print the JSON report (default output is also JSON).
+  --help         Show this help.
+Rows: one required row per host io, iobook, iobox, iosatellite, axat-vps, in that order,
+each with terms HOST.export, HOST.schedules, HOST.triggers, HOST.runs.
+  export     one fresh complete export for the host; missing, duplicate, stale, future,
+             incomplete or malformed is unknown and makes the host's other terms unknown.
+  schedules  each declared schedule exists exactly once with its declared enabled state.
+             No declaration is unknown; an empty declaration is n/a.
+  triggers   loader problem is null, each declared workflow is registered once at its version
+             and triggers, no undeclared workflow is registered, and each registered workflow
+             with triggers has a journal trigger. Missing registry or incomplete journal is unknown.
+  runs       each active trigger (every journal trigger and every enabled task) has a receipt
+             within the run window. A registered trigger without one fails; an incomplete
+             receipt list is unknown; no active trigger is n/a.
+  When terms disagree, fail outranks unknown, which outranks pass.
+No writes, subprocesses, network, database access, schedule mutations or persistent state.
+Evidence prints counts, workflow names and hashed schedule IDs, never prompts or host values.
+Output: {schemaVersion:1, tool, mode, observedAt, terms:[{term, state, evidence}], counts,
+grantsAuthority:false}. Output never grants authority.
+Exit: 0 every term passes or is n/a, 1 invalid usage, 2 any fail or unknown.
+`;
+const AUDIT_HOSTS = ['io', 'iobook', 'iobox', 'iosatellite', 'axat-vps'];
+const idHash = (value) => sha256(String(value)).slice(0, 12);
+const worst = (states) => states.includes('fail') ? 'fail' : states.includes('unknown') ? 'unknown' : 'pass';
+
+function auditOptions(argv) {
+  const args = { '--export': [], '--max-age-seconds': '300', '--run-window-seconds': '86400' }, seen = new Set();
+  for (let i = 0; i < argv.length; i++) {
+    const key = argv[i];
+    if (key === '--json') continue;
+    const value = argv[++i];
+    if (!['--export', '--now', '--max-age-seconds', '--run-window-seconds'].includes(key) || !value || value.startsWith('--') ||
+        key !== '--export' && seen.has(key)) throw Error(`invalid audit argument: ${key}`);
+    seen.add(key);
+    if (key === '--export') args[key].push(value);
+    else args[key] = value;
+  }
+  const positive = (value) => /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value));
+  if (!args['--export'].length || !Number.isFinite(time(args['--now'])) ||
+      !positive(args['--max-age-seconds']) || !positive(args['--run-window-seconds'])) {
+    throw Error('expected --export FILE ..., timezone-qualified --now and positive --max-age-seconds and --run-window-seconds');
+  }
+  return args;
+}
+
+function auditSchedules(source) {
+  const declared = source.declared?.schedules;
+  if (!Array.isArray(declared) || !declared.every((d) => nonempty(d?.scheduledTaskId) && typeof d.enabled === 'boolean')) {
+    return ['unknown', 'schedule declaration missing or malformed'];
+  }
+  if (!declared.length) return ['n/a', 'no declared schedules'];
+  const states = [], missing = [], mismatched = [];
+  for (const want of declared) {
+    const found = source.tasks.filter((task) => task?.scheduledTaskId === want.scheduledTaskId);
+    if (found.length !== 1) { missing.push(idHash(want.scheduledTaskId)); states.push('fail'); }
+    else if (typeof found[0].enabled !== 'boolean') states.push('unknown');
+    else if (found[0].enabled !== want.enabled) { mismatched.push(idHash(want.scheduledTaskId)); states.push('fail'); }
+    else states.push('pass');
+  }
+  return [worst(states), { declared: declared.length, missing, enabledMismatch: mismatched }];
+}
+
+function auditTriggers(source) {
+  const declared = source.declared?.workflows, registry = source.registry, journal = source.journal;
+  const validDeclared = Array.isArray(declared) && declared.every((w) => nonempty(w?.name) && Number.isSafeInteger(w.version) &&
+    Array.isArray(w.triggers));
+  if (!validDeclared || !object(registry?.definition) || !Object.hasOwn(registry.definition, 'problem') ||
+      !Array.isArray(registry.workflows) || journal?.complete !== true || !Array.isArray(journal.triggers)) {
+    return ['unknown', 'workflow declaration, registry or complete journal missing'];
+  }
+  const names = declared.map((w) => w.name);
+  const drift = declared.filter((want) => {
+    const rows = registry.workflows.filter((row) => row?.name === want.name);
+    return rows.length !== 1 || rows[0].version !== want.version || !equal(rows[0].triggers, want.triggers);
+  }).map((w) => w.name);
+  const undeclared = registry.workflows.filter((row) => !names.includes(row?.name)).map((row) => String(row?.name));
+  const unscheduled = registry.workflows.filter((row) => Array.isArray(row?.triggers) && row.triggers.length &&
+    !journal.triggers.some((t) => t?.triggerId?.startsWith?.(`${row.name}/`))).map((row) => String(row.name));
+  const problem = registry.definition.problem !== null;
+  if (!problem && !declared.length && !registry.workflows.length) return ['n/a', 'no declared or registered workflows'];
+  const state = problem || drift.length || undeclared.length || unscheduled.length ? 'fail' : 'pass';
+  return [state, { loaderProblem: problem, drift, undeclared, unscheduled }];
+}
+
+function auditRuns(source, now, windowMs) {
+  const journal = source.journal;
+  if (journal?.complete !== true || !Array.isArray(journal.triggers)) return ['unknown', 'active trigger inventory unknown'];
+  const active = [
+    ...journal.triggers.filter((t) => nonempty(t?.triggerId)).map((t) => ['triggerId', t.triggerId]),
+    ...source.tasks.filter((task) => task?.enabled === true && nonempty(task.scheduledTaskId)).map((task) => ['scheduledTaskId', task.scheduledTaskId]),
+  ];
+  if (!active.length) return ['n/a', 'no active triggers'];
+  const receipts = source.runs?.complete === true && Array.isArray(source.runs.receipts) ? source.runs.receipts : null;
+  if (!receipts) return ['unknown', { active: active.length, receipts: 'incomplete or missing' }];
+  const recent = (r) => time(r?.at) <= now && time(r?.at) >= now - windowMs;
+  const missing = active.filter(([key, id]) => !receipts.some((r) => r?.[key] === id && recent(r)))
+    .map(([key, id]) => key === 'triggerId' ? id : `schedule:${idHash(id)}`);
+  return [missing.length ? 'fail' : 'pass', { active: active.length, withoutRecentReceipt: missing, windowSeconds: windowMs / 1000 }];
+}
+
+function auditHosts(args) {
+  const byHost = new Map(AUDIT_HOSTS.map((host) => [host, []]));
+  let unreadable = 0;
+  for (const path of args['--export']) {
+    let source;
+    try { source = JSON.parse(readFileSync(path, 'utf8')); } catch { unreadable++; continue; }
+    if (!object(source) || !nonempty(source.host)) { unreadable++; continue; }
+    if (!byHost.has(source.host)) throw Error('export names a host outside io, iobook, iobox, iosatellite, axat-vps');
+    byHost.get(source.host).push(source);
+  }
+  const now = time(args['--now']), maxAge = Number(args['--max-age-seconds']), windowMs = Number(args['--run-window-seconds']) * 1000;
+  const terms = [];
+  for (const [host, rows] of byHost) {
+    const source = rows.length === 1 ? rows[0] : null;
+    const age = (now - time(source?.exportedAt)) / 1000;
+    const fresh = source?.version === 1 && source.complete === true && Array.isArray(source.tasks) &&
+      Number.isFinite(age) && age >= 0 && age <= maxAge;
+    terms.push({ term: `${host}.export`, state: fresh ? 'pass' : 'unknown', evidence: { exports: rows.length, ageSeconds: Number.isFinite(age) ? age : null } });
+    const facts = fresh ? [auditSchedules(source), auditTriggers(source), auditRuns(source, now, windowMs)]
+      : Array(3).fill(['unknown', 'no single fresh complete export for this host']);
+    for (const [i, name] of ['schedules', 'triggers', 'runs'].entries()) {
+      terms.push({ term: `${host}.${name}`, state: facts[i][0], evidence: facts[i][1] });
+    }
+  }
+  const counts = Object.fromEntries(['pass', 'fail', 'unknown', 'n/a'].map((s) => [s, terms.filter((t) => t.state === s).length]));
+  return { schemaVersion: 1, tool: 'schedule-drift', mode: 'audit', observedAt: args['--now'], unreadableExports: unreadable,
+    terms, counts, grantsAuthority: false };
+}
+
 try {
-  if (process.argv[2] === 'quiet-facts') {
+  if (process.argv[2] === 'audit') {
+    if (process.argv.length === 4 && process.argv[3] === '--help') console.log(AUDIT_HELP);
+    else {
+      const report = auditHosts(auditOptions(process.argv.slice(3)));
+      console.log(JSON.stringify(report, null, 2));
+      process.exitCode = report.counts.fail || report.counts.unknown ? 2 : 0;
+    }
+  }
+  else if (process.argv[2] === 'quiet-facts') {
     if (process.argv.length === 4 && process.argv[3] === '--help') console.log(QUIET_HELP);
     else {
       const report = quietFacts(quietOptions(process.argv.slice(3)));
