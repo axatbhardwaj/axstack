@@ -7,7 +7,7 @@ import { RACE_FORMAT, RACE_MODES, raceCapHold, raceEvidence, racePlan } from './
 import { reviewBudget, reviewOverrun } from './review-budget.js';
 import { defaultCachePath } from './quota-cache.js';
 import { DRIVERS, LABS } from './quota-pace.js';
-import { checkRequest, COUNCIL_PICK_REASON, councilPhase, labOf, modelSpec, PHASES, pick, planCouncil, provenanceGap,
+import { catalogReason, checkRequest, COUNCIL_PICK_REASON, councilPhase, labOf, modelSpec, PHASES, pick, planCouncil, provenanceGap,
   ROLES } from './quota-pick.js';
 import { gather, loadCatalogs, loadSettings } from './quota-sources.js';
 
@@ -61,17 +61,19 @@ Linked: --linked-capabilities FILE (Council only; needs --capabilities) places a
   linked host serving the same providerInstanceId, driver, model and options, whose provider sets
   canRunCrossProviderChildTask true (no same-provider exemption across hosts). FILE: { format:
   "axstack-linked-capabilities/1", hosts[]: { environmentId, label, projectId, readAt (RFC 3339
-  with Z or an offset), capabilities { providers[] } } }. Hosts are tried in file order. A host
+  with Z, +HH:MM or +HHMM), capabilities { providers[] } } }. Hosts are tried in file order. A host
   is fresh when readAt is a real calendar time within 15 minutes of --now (or the clock) and not
-  in the future, compared as exact instants with every fractional digit of readAt and --now;
-  leap seconds are rejected. A stale, future, malformed or projectless host, or one with invalid
+  in the future, compared as exact instants with every fractional digit of readAt and --now and
+  four-digit years kept literal; leap seconds are rejected. --now takes the same forms, any other
+  --now exits 1. A stale, future, malformed or projectless host, or one with invalid
   capabilities, is never used and is listed in linkedHosts as unknown with a reason. A placed
   seat's target gains environmentId and projectId and the seat gains placement { environmentId,
   label, projectId, reason }. A model, provider or option is never substituted.
 Capabilities: every role checks --capabilities, the re-read and each linked host with one strict
   validator: unique non-empty providerInstanceId, both canRunChildTask and
-  canRunCrossProviderChildTask booleans, a models array (may be empty), model and option ids,
-  options absent, null or an array, and option values that are strings or booleans. An invalid
+  canRunCrossProviderChildTask booleans, a models array (may be empty) with unique model ids,
+  options absent, null or an array with unique option ids, and option values that are strings or
+  booleans. The --catalog-dir check reuses pick's catalog predicate (enabled, installed, ready). An invalid
   --capabilities or re-read, or an unreadable or malformed FILE, exits 1; an invalid linked host
   is unknown. Results with either flag, and every reread result, carry grantsAuthority: false.
   Dispatch only reads these files and calls no T3 or network service for them.
@@ -212,6 +214,8 @@ function isCapabilitiesObject(capabilities) {
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const nonEmpty = (v) => typeof v === 'string' && v.trim() !== '';
 const optionValue = (v) => typeof v === 'string' || typeof v === 'boolean';
+// Duplicate ids could disagree, so that a lookup taking the first one would trust an arbitrary entry.
+const hasDuplicate = (ids) => new Set(ids).size !== ids.length;
 
 // One strict check of the T3 capabilities shape for every role and input, so that no partial provider or option is used.
 // A missing driverKind matches no driver and holds, so that it stays a capability mismatch rather than malformed input.
@@ -231,12 +235,14 @@ function capabilitiesShapeError(caps) {
       if (typeof p[k] !== 'boolean') return `provider ${id} needs a ${k} boolean`;
     }
     if (!Array.isArray(p.models)) return `provider ${id} needs a models array`;
+    if (hasDuplicate(p.models.map((m) => m?.id))) return `provider ${id} has duplicate model ids`;
     for (const m of p.models) {
       if (!isObject(m) || !nonEmpty(m.id)) return `provider ${id} models entries need an id string`;
       if (m.options != null && !Array.isArray(m.options)) return `model ${id}/${m.id} options must be an array or null`;
       const bad = (m.options ?? []).some((o) => !isObject(o) || !nonEmpty(o.id) || !Array.isArray(o.values)
         || !o.values.every(optionValue));
       if (bad) return `model ${id}/${m.id} options need an id and string or boolean values`;
+      if (hasDuplicate((m.options ?? []).map((o) => o.id))) return `model ${id}/${m.id} has duplicate option ids`;
     }
   }
   return null;
@@ -323,7 +329,8 @@ function intersectCatalogs(a, b) {
   });
 }
 
-const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/;
+// RFC 3339 with Z, +HH:MM or the compact +HHMM offset; every other form is rejected.
+const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:[Zz]|([+-])(\d{2}):?(\d{2}))$/;
 
 // An exact UTC instant as whole seconds and fraction digits, so that no rounding moves a freshness bound.
 // It checks the calendar without Date normalisation and rejects leap seconds, so that each text maps to one instant.
@@ -336,8 +343,13 @@ function instantOf(text) {
   const [oh, om] = [Number(m[9] ?? 0), Number(m[10] ?? 0)];
   if (!days || d < 1 || d > days || h > 23 || mi > 59 || sec > 59 || oh > 23 || om > 59) return null;
   const offset = (m[8] === '-' ? -1 : 1) * (oh * 60 + om) * 60;
-  return { s: Date.UTC(y, mo - 1, d, h, mi, sec) / 1000 - offset, f: m[7] ?? '' };
+  // setUTCFullYear keeps a four-digit year literal, so that 0099 never aliases to 1999 as Date.UTC would.
+  const midnight = new Date(0);
+  midnight.setUTCFullYear(y, mo - 1, d);
+  return { s: midnight.getTime() / 1000 + h * 3600 + mi * 60 + sec - offset, f: m[7] ?? '' };
 }
+
+const msOf = (t) => t.s * 1000 + Number(t.f.slice(0, 3).padEnd(3, '0'));
 
 const instantFromMs = (ms) => ({ s: Math.floor(ms / 1000), f: String(ms % 1000).padStart(3, '0') });
 
@@ -391,10 +403,10 @@ function annotateCapabilities(excluded, capabilities, settings, checkCrossProvid
 }
 
 async function readInputs(f, checkCrossProvider) {
-  const now = f['--now'] ? Date.parse(f['--now']) : Date.now();
-  if (!Number.isFinite(now)) throw Error('invalid --now');
-  // Freshness keeps every --now digit, so that a fractional instant never rounds across a bound.
-  const exactNow = (f['--now'] && instantOf(f['--now'])) || instantFromMs(now);
+  // --now must be RFC 3339 and keeps every digit, so that no accepted form rounds or aliases across a bound.
+  const exactNow = f['--now'] ? instantOf(f['--now']) : instantFromMs(Date.now());
+  if (!exactNow) throw Error('invalid --now: use RFC 3339 with Z, +HH:MM or +HHMM');
+  const now = msOf(exactNow);
   const hasCapabilities = Object.hasOwn(f, '--capabilities');
   const capabilities = hasCapabilities ? JSON.parse(fs.readFileSync(f['--capabilities'], 'utf8')) : null;
   if (hasCapabilities) validateCapabilities(capabilities);
@@ -451,12 +463,9 @@ function blinkGap(first, target, driver) {
   return p.canRunChildTask !== true || !offers(p, target);
 }
 
-function servedBy(catalogs, target, driver) {
-  const c = catalogs.find((x) => x?.instanceId === target.providerInstanceId);
-  const m = c?.driver === driver && c.status === 'ready' ? c.models?.find((x) => x?.slug === target.model) : null;
-  return Boolean(m) && Object.entries(target.options).every(([k, v]) => (m.capabilities?.optionDescriptors ?? [])
-    .some((o) => o?.id === k && o.options?.some((x) => x?.id === v)));
-}
+// pick's own catalogReason, so that enabled, installed and ready mean the same for the catalog-dir check.
+const servedBy = (catalogs, target, driver) => Object.entries(target.options)
+  .every(([k, v]) => !catalogReason(catalogs, target.providerInstanceId, driver, target.model, k, v));
 
 // One source serves one target exactly under the first read parent, so that no fact mixes across reads or hosts.
 // A linked host always needs its own cross-provider permission, so that no same-provider exemption crosses hosts.
