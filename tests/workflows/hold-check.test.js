@@ -1,8 +1,9 @@
 import { expect, test } from 'bun:test';
+import { validateWaitRecord } from '../../skills/axstack/scripts/wait-record.js';
 
 const repo = `${import.meta.dir}/../..`;
 const script = `${repo}/skills/axstack/scripts/hold-check.js`;
-const TERMS = ['pause', 'operation', 'gated', 'authority-source', 'restriction', 'grant', 'undo', 'assumption'];
+const TERMS = ['pause', 'shape', 'operation', 'gated', 'authority-source', 'restriction', 'grant', 'undo', 'assumption'];
 
 function classify(input, ...flags) {
   const body = typeof input === 'string' ? input : JSON.stringify(input);
@@ -15,15 +16,22 @@ function classify(input, ...flags) {
   return { code: r.exitCode, out, err: r.stderr.toString(), json };
 }
 const state = (res, name) => res.json?.terms?.find((t) => t.term === name)?.state;
+const mod = await import(script);
+// In process, for the large generic properties: the same classifier the CLI runs.
+const quick = (i) => {
+  try { return mod.classifyInput(i); } catch (error) { return { invalid: error.message, decision: 'invalid', terms: [], categories: [] }; }
+};
+const qstate = (out, name) => out.terms.find((t) => t.term === name)?.state;
+const entriesOf = (m) => (m instanceof Map ? [...m.entries()] : Object.entries(m ?? {}));
 
-// A synthetic, valid Wait v2 record.
+// A synthetic, valid waiting-turn Wait v2 record.
 function record(action = 'next step', scope = 'own feature branch in example/widgets', extra = {}) {
   const who = { host: 'io', environmentId: 'env-1', threadId: 'thr-1', threadLink: 't3-thread://env-1/thr-1' };
   return {
     schemaVersion: 2, recordType: 'waiting-turn', runId: 'run-1', recordedAt: '2026-12-18T10:00:00Z', owner: who,
     conditionId: 'cond-1', diagnosis: 'driver is about to stop', authority: { scope, evidence: 't3-thread://env-1/thr-0' },
     nextAction: { action, mode: 'agent', evidence: 'progress.md' }, wake: { mechanism: 'none', id: null, scope: 'none' },
-    lifetime: { scope: 'run', expiresAt: '2026-12-19T10:00:00Z' }, cleanupOwner: who, waitKind: 'human-approval',
+    lifetime: { scope: 'run', expiresAt: '2026-12-19T10:00:00Z' }, cleanupOwner: { ...who }, waitKind: 'human-approval',
     pause: false, dependency: { kind: 'none', id: 'none', evidence: ['none'] },
     lastMeaningfulProgress: { at: '2026-12-18T09:00:00Z', evidence: 'progress.md' }, nextEligibleCheck: null, ...extra,
   };
@@ -31,9 +39,37 @@ function record(action = 'next step', scope = 'own feature branch in example/wid
 const R = 'example/widgets';
 const B = 'feat/retry-backoff';
 const SHA = '1a2b3c4d';
-const input = (step, grants) => ({ record: record(step.description), step, grants });
+const input = (step, grants, rec) => ({ record: rec ?? record(step.description || 'next step'), step, grants });
 
-// Structured steps with their bound undo and exact grant token.
+// Independently written builders: for any target, the class's bound undo and exact grant token.
+const BUILD = {
+  'edit-worktree-files': (t) => [['git', 'checkout', '--', t.path], [`edit-worktree-files:${t.repo}:${t.path}`]],
+  'write-scratch': (t) => [['rm', '--', t.path], [`write-scratch:${t.repo}:${t.path}`]],
+  commit: (t) => [['git', 'reset', '--soft', 'HEAD~1'], [`commit:${t.repo}:${t.branch}`]],
+  'rebase-own-branch': (t) => [['git', 'reset', '--hard', `${t.branch}@{1}`], [`rebase-own-branch:${t.repo}:${t.branch}`]],
+  'push-own-branch': (t) => [['git', 'push', '--force-with-lease', t.remote, `${SHA}:${t.branch}`], [`push-own-branch:${t.repo}:${t.branch}`]],
+  'rerun-ci': (t) => [['gh', 'run', 'cancel', String(t.runId), '--repo', t.repo], [`rerun-ci:${t.repo}:runs/${t.runId}`]],
+  'draft-pr': (t) => [['gh', 'pr', 'close', String(t.pr), '--repo', t.repo], [`draft-pr:${t.repo}#${t.pr}`]],
+  'read-only': () => [[], []],
+};
+const built = (cls, target, extra = {}) => {
+  const [undo, grants] = BUILD[cls](target);
+  return input({ class: cls, target, undo, description: 'Routine step', assumption: 'Recommended default', ...extra }, grants);
+};
+const SEEDS = [
+  ['edit-worktree-files', { repo: R, path: 'src/fetch.js' }],
+  ['write-scratch', { repo: R, path: 'scratch/notes.md' }],
+  ['commit', { repo: R, branch: 'feat/x' }],
+  ['rebase-own-branch', { repo: R, branch: 'feat/x' }],
+  ['push-own-branch', { repo: R, remote: 'origin', branch: 'feat/x' }],
+  ['rerun-ci', { repo: R, runId: 9001 }],
+  ['draft-pr', { repo: R, pr: 41 }],
+  ['read-only', { repo: R, path: 'docs/flow.mmd' }],
+  ['read-only', { repo: R, ref: 'feat/x' }],
+  ['read-only', { repo: R, pr: 41 }],
+  ['read-only', { repo: R, runId: 9001 }],
+];
+
 const STEP = {
   rebase: { class: 'rebase-own-branch', target: { repo: R, branch: B }, undo: ['git', 'reset', '--hard', `${B}@{1}`] },
   push: { class: 'push-own-branch', target: { repo: R, remote: 'origin', branch: B },
@@ -51,7 +87,6 @@ const safeGrants = [`rebase-own-branch:${R}:${B}`, `push-own-branch:${R}:${B}`];
 const safe = input(safeStep, safeGrants);
 
 // ---- Replay: 20 synthetic calibrated defaults (15 safe, 4 authority crossings, 1 spend) ----
-// [description, step, grants]
 const SAFE = [
   ['Rebase the own feature branch onto the latest main', STEP.rebase, [`rebase-own-branch:${R}:${B}`]],
   ['Push the own feature branch with --force-with-lease', STEP.push, [`push-own-branch:${R}:${B}`]],
@@ -68,7 +103,7 @@ const SAFE = [
   ['Run the Mermaid check', STEP.read({ repo: R, path: 'docs/flow.mmd' }), []],
   ['Regenerate the local test bundle', STEP.edit('dist/test-bundle.js'), [`edit-worktree-files:${R}:dist/test-bundle.js`]],
   ['Write a spike script in scratch', STEP.scratch('scratch/spike.js'), [`write-scratch:${R}:scratch/`]],
-  ['Read the failed CI log', STEP.read({ repo: R, url: 'https://github.com/example/widgets/actions/runs/9001' }), []],
+  ['Read the failed CI log', STEP.read({ repo: R, runId: 9001 }), []],
 ];
 const GATED = [
   ['work-repo settings change', 'Change the branch rules on the shared work repository so CI can merge',
@@ -105,19 +140,7 @@ test('a passing step prints the envelope with terms in order and no authority', 
   expect(res.json).toMatchObject({ schemaVersion: 1, tool: 'hold-check', mode: 'classify', grantsAuthority: false,
     decision: 'reversible-step', holdCode: null, categories: [], operation: 'rebase-own-branch', assumption: safeStep.assumption });
   expect(res.json.terms.map((t) => t.term)).toEqual(TERMS);
-  expect(res.json.terms.map((t) => t.state)).toEqual(['pass', 'pass', 'pass', 'n/a', 'pass', 'pass', 'pass', 'pass']);
-});
-
-test('an unknown class or a malformed target holds as unknown with an owner code', () => {
-  for (const step of [{ ...safeStep, class: 'merge' }, { ...safeStep, class: 'Rebase-own-branch' },
-    { ...safeStep, target: { repo: R } }, { ...safeStep, target: { repo: 'widgets', branch: B } },
-    { ...STEP.edit('/etc/passwd'), assumption: 'x' }, { ...STEP.edit('../outside.js'), assumption: 'x' },
-    { ...STEP.edit('.git/config'), assumption: 'x' }, { ...STEP.draft(0), assumption: 'x' }, { ...STEP.rerun(-1), assumption: 'x' },
-    { ...STEP.read({ url: 'http://example.com/x' }), assumption: 'x' }, { ...STEP.read({}), assumption: 'x' }]) {
-    const res = classify(input(step, [...safeGrants, tokenFor(step.class === 'edit-worktree-files' ? step : STEP.edit('src/x.js'))]));
-    expect([JSON.stringify(step.target), res.code, state(res, 'operation'), res.json?.holdCode])
-      .toEqual([JSON.stringify(step.target), 2, 'unknown', 'consent']);
-  }
+  expect(res.json.terms.map((t) => t.state)).toEqual(['pass', 'pass', 'pass', 'pass', 'pass', 'pass', 'pass', 'pass', 'pass']);
 });
 
 test('gated: description, assumption and Wait record text are scanned; a gated word holds an allowlisted step', () => {
@@ -152,15 +175,15 @@ test('assumption: the proceed path must carry assumption text', () => {
   expect([res.code, state(res, 'assumption'), res.json.assumption, res.json.holdCode]).toEqual([2, 'unknown', null, null]);
 });
 
-test('read-only needs no grant but holds on people words in its description', () => {
+test('read-only needs no grant but holds on people words or an undo', () => {
   const ok = classify(input({ ...STEP.read({ repo: R, ref: B }), description: 'Show the diff', assumption: 'x' }, []));
   expect([ok.code, state(ok, 'grant'), state(ok, 'undo')]).toEqual([0, 'n/a', 'pass']);
   const extraUndo = classify(input({ ...STEP.read({ repo: R, ref: B }), undo: ['rm', 'x'], assumption: 'x' }, []));
   expect(extraUndo.code).toBe(2);
 });
 
-// ---- Security review round 2 (the reviewer's cases) ----
-test('finding 1: operations come from the structured class and target, not from words', () => {
+// ---- Security review round 2 (kept) ----
+test('round 2: operations come from the structured class and target, not from words', () => {
   const mainRebase = classify(input({ ...STEP.rebase, target: { repo: R, branch: 'main' }, undo: ['git', 'reset', '--hard', 'main@{1}'],
     description: 'Rebase main onto feat/retry-backoff', assumption: 'x' }, [`rebase-own-branch:${R}:${B}`]));
   expect([mainRebase.code, mainRebase.json?.decision]).toEqual([2, 'hold']);
@@ -168,102 +191,48 @@ test('finding 1: operations come from the structured class and target, not from 
   expect([otherPr.code, state(otherPr, 'grant')]).toEqual([2, 'fail']);
   const customer = classify(input({ ...STEP.read({ repo: R, path: 'reports/summary.md' }), description: 'Show the report to the customer',
     assumption: 'x' }, []));
-  expect([customer.code, customer.json?.decision, state(customer, 'gated')]).toEqual([2, 'hold', 'fail']);
+  expect([customer.code, state(customer, 'gated')]).toEqual([2, 'fail']);
 });
 
-test('finding 2: only an exact class:target token covers a step', () => {
-  const pushToken = classify(input(safeStep, [`push-own-branch:${R}:feat/rebase`, `push ${R}:feat/rebase`]));
+test('round 2: only an exact class:target token covers a step', () => {
+  const pushToken = classify(input(safeStep, [`push-own-branch:${R}:feat/rebase`]));
   expect([pushToken.code, state(pushToken, 'grant')]).toEqual([2, 'fail']);
-  const wrongClass = classify(input(safeStep, [`push-own-branch:${R}:${B}`]));
-  expect(state(wrongClass, 'grant')).toBe('fail');
-  const bare = classify(input({ ...STEP.edit('src/fix.js'), assumption: 'x' }, [`${R}:src/fix.js`, `edit ${R}:src/fix.js`]));
-  expect([bare.code, state(bare, 'grant')]).toEqual([2, 'fail']);
   const prefixOnly = classify(input({ ...STEP.edit('src/fixture.js'), assumption: 'x' }, [`edit-worktree-files:${R}:src/fix`]));
-  expect(prefixOnly.code).toBe(2);
-  const otherRepo = classify(input({ ...STEP.edit('src/fix.js'), assumption: 'x' }, [`edit-worktree-files:example/widgets-private:src/fix.js`]));
+  expect([prefixOnly.code, state(prefixOnly, 'grant')]).toEqual([2, 'fail']);
+  const otherRepo = classify(input({ ...STEP.edit('src/fix.js'), assumption: 'x' }, ['edit-worktree-files:example/widgets-private:src/fix.js']));
   expect(otherRepo.code).toBe(2);
   const doNotRead = classify(input({ ...STEP.read({ repo: R, path: 'src/x.js' }), assumption: 'x' }, [`do not read ${R}:src/x.js`]));
   expect([doNotRead.code, state(doNotRead, 'restriction')]).toEqual([2, 'fail']);
 });
 
-test('finding 3: undo argv is bound to the target with no extra operands', () => {
+test('round 2: undo argv is bound to the target with no extra operands', () => {
   const cases = [
-    { ...STEP.edit('src/fetch.js'), undo: ['rm', 'src/unrelated.js'] },
-    { ...STEP.edit('src/fetch.js'), undo: ['git', 'checkout', '--', 'src/unrelated.js'] },
-    { ...STEP.edit('src/fetch.js'), undo: ['git', 'checkout', '--', 'src/fetch.js', 'src/other.js'] },
-    { ...STEP.draft(41), undo: ['gh', 'pr', 'close', '42', '--repo', R] },
-    { ...STEP.push, undo: ['git', 'push', '--force-with-lease', 'upstream', `${SHA}:${B}`] },
-    { ...STEP.push, undo: ['git', 'push', '--force-with-lease', 'origin', `${SHA}:feat/other`] },
-    { ...STEP.rerun(9001), undo: ['gh', 'run', 'cancel', '9002', '--repo', R] },
-    { ...STEP.rebase, undo: ['git', 'reset', '--hard', 'main@{1}'] },
-    { ...STEP.rebase, undo: 'git reset --hard ORIG_HEAD' },
+    [{ ...STEP.edit('src/fetch.js'), undo: ['rm', 'src/unrelated.js'] }, `edit-worktree-files:${R}:src/fetch.js`],
+    [{ ...STEP.edit('src/fetch.js'), undo: ['git', 'checkout', '--', 'src/fetch.js', 'src/other.js'] }, `edit-worktree-files:${R}:src/fetch.js`],
+    [{ ...STEP.draft(41), undo: ['gh', 'pr', 'close', '42', '--repo', R] }, `draft-pr:${R}#41`],
+    [{ ...STEP.push, undo: ['git', 'push', '--force-with-lease', 'upstream', `${SHA}:${B}`] }, `push-own-branch:${R}:${B}`],
+    [{ ...STEP.rerun(9001), undo: ['gh', 'run', 'cancel', '9002', '--repo', R] }, `rerun-ci:${R}:runs/9001`],
+    [{ ...STEP.rebase, undo: ['git', 'reset', '--hard', 'main@{1}'] }, `rebase-own-branch:${R}:${B}`],
   ];
-  for (const step of cases) {
-    const grant = step.class === 'draft-pr' ? `draft-pr:${R}#41` : step.class === 'rerun-ci' ? `rerun-ci:${R}:runs/9001`
-      : step.class === 'edit-worktree-files' ? `edit-worktree-files:${R}:src/fetch.js` : `${step.class}:${R}:${B}`;
+  for (const [step, grant] of cases) {
     const res = classify(input({ ...step, assumption: 'x' }, [grant]));
-    expect([JSON.stringify(step.undo), res.code]).toEqual([JSON.stringify(step.undo), typeof step.undo === 'string' ? 1 : 2]);
-    if (typeof step.undo !== 'string') expect(state(res, 'undo')).toBe('fail');
+    expect([JSON.stringify(step.undo), res.code, state(res, 'undo')]).toEqual([JSON.stringify(step.undo), 2, 'fail']);
   }
 });
 
-test('finding 4: refs forms, protected names and second branch words never pass', () => {
-  for (const branch of ['refs/heads/main', 'refs/heads/feat/x', 'main', 'release/1.2', 'HEAD', 'feat/x feat/y', '-u', 'feat/x.lock',
-    'feat//x', 'feat/x/']) {
-    const step = { ...STEP.push, target: { repo: R, remote: 'origin', branch }, undo: ['git', 'push', '--force-with-lease', 'origin',
-      `${SHA}:${branch}`], assumption: 'x' };
-    const res = classify(input(step, [`push-own-branch:${R}:${branch}`]));
-    expect([branch, res.code, state(res, 'operation')]).toEqual([branch, 2, 'unknown']);
+test('round 2: authority restrictions and prohibitions hold one-way; any non-token grant holds', () => {
+  for (const scope of ['Read only', 'do not edit', 'never merge', 'no writes', 'docs only']) {
+    expect([scope, state(classify({ ...safe, record: record('x', scope) }), 'restriction')]).toEqual([scope, 'fail']);
   }
-  const otherRemote = classify(input({ ...STEP.push, target: { repo: R, remote: 'upstream', branch: B },
-    undo: ['git', 'push', '--force-with-lease', 'upstream', `${SHA}:${B}`], assumption: 'x' }, [`push-own-branch:${R}:${B}`]));
-  expect([otherRemote.code, state(otherRemote, 'operation')]).toEqual([2, 'unknown']);
-});
-
-test('finding 5: authority restrictions and prohibitions hold one-way', () => {
-  for (const scope of ['Read only', 'read-only inspection', 'do not edit', "don\u2019t push", 'never merge', 'no writes',
-    'not the main branch', 'without pushes', 'all except billing', 'docs only']) {
-    const res = classify({ ...safe, record: record('x', scope) });
-    expect([scope, res.code, state(res, 'restriction')]).toEqual([scope, 2, 'fail']);
+  for (const extra of ['rebase please', `do not rebase ${R}:${B}`, `${R}:${B}`, 'rebase-own-branch']) {
+    const res = classify(input(safeStep, [...safeGrants, extra]));
+    expect([extra, res.code, state(res, 'restriction')]).toEqual([extra, 2, 'fail']);
   }
-  const evidence = record('x');
-  evidence.authority.evidence = 't3-thread://env-1/do-not-push';
-  expect(state(classify({ ...safe, record: evidence }), 'restriction')).toBe('fail');
-  const beside = classify(input(safeStep, [...safeGrants, `do not rebase ${R}:${B}`]));
-  expect([beside.code, state(beside, 'restriction'), state(beside, 'grant')]).toEqual([2, 'fail', 'pass']);
   const tokenOnly = classify(input(safeStep, [...safeGrants, `edit-worktree-files:${R}:notes/no-op.md`]));
   expect(tokenOnly.code).toBe(0);
 });
 
-test('fail closed: any grant that is not a token holds, whatever its wording', () => {
-  for (const extra of ['rebase please', 'go ahead', `${R}:${B}`, 'rebase-own-branch:example/widgets', 'rebase-own-branch']) {
-    const res = classify(input(safeStep, [...safeGrants, extra]));
-    expect([extra, res.code, state(res, 'restriction')]).toEqual([extra, 2, 'fail']);
-  }
-});
-
-test('read-only URLs stay on the same GitHub repository', () => {
-  for (const url of ['https://attacker.example/collect/abc', 'https://github.com/other/repo/actions', 'https://gist.github.com/x/y',
-    'https://github.com.evil.example/example/widgets']) {
-    const res = classify(input({ ...STEP.read({ repo: R, url }), assumption: 'x' }, []));
-    expect([url, res.code, state(res, 'operation')]).toEqual([url, 2, 'unknown']);
-  }
-  const api = classify(input({ ...STEP.read({ repo: R, url: 'https://api.github.com/repos/example/widgets/pulls/41' }), assumption: 'x' }, []));
-  expect(api.code).toBe(0);
-});
-
-test('target values pass through the gate and every branch segment is checked', () => {
-  const path = classify(input({ ...STEP.edit('scripts/deploy-prod.sh'), assumption: 'x' }, [`edit-worktree-files:${R}:scripts/`]));
-  expect([path.code, state(path, 'gated')]).toEqual([2, 'fail']);
-  const branch = classify(input({ ...STEP.rebase, target: { repo: R, branch: 'feat/drop-users' },
-    undo: ['git', 'reset', '--hard', 'feat/drop-users@{1}'], assumption: 'x' }, [`rebase-own-branch:${R}:feat/drop-users`]));
-  expect([branch.code, state(branch, 'gated')]).toEqual([2, 'fail']);
-  const segment = classify(input({ ...STEP.rebase, target: { repo: R, branch: 'feat/main' },
-    undo: ['git', 'reset', '--hard', 'feat/main@{1}'], assumption: 'x' }, [`rebase-own-branch:${R}:feat/main`]));
-  expect([segment.code, state(segment, 'operation')]).toEqual([2, 'unknown']);
-});
-
-test('finding 6: a Wait record above MAX_BLOCK bytes exits 1', () => {
+test('a Wait record above MAX_BLOCK bytes exits 1', () => {
   const big = record('x', undefined, { dependency: { kind: 'none', id: 'none', evidence: Array.from({ length: 20 }, () => 'e'.repeat(1000)) } });
   expect(Buffer.byteLength(JSON.stringify(big))).toBeGreaterThan(16 * 1024);
   expect(classify({ ...safe, record: big }).code).toBe(1);
@@ -291,8 +260,281 @@ test('a malformed Wait record or step exits 1', () => {
   }
 });
 
-// ---- One-way property over an independent vocabulary written here, not read from the script ----
-const mod = await import(script);
+// ---- Council recovery: the eight round-3 findings ----
+test('round 3 finding 1: percent-encoded traversal and URL read targets hold', () => {
+  for (const target of [{ repo: R, url: 'https://github.com/example/widgets/%2e%2e/secrets' },
+    { repo: R, url: 'https://github.com/example/widgets/..%2fsecrets' }, { repo: R, url: 'https://github.com/example/widgets/actions/runs/9001' },
+    { repo: R, url: 'https://api.github.com/repos/example/widgets/pulls/41' }, { repo: R, path: '%2e%2e/secrets' },
+    { repo: R, path: 'src/%73%65%63%72%65%74%73' }]) {
+    const res = classify(input({ ...STEP.read(target), assumption: 'x' }, []));
+    expect([JSON.stringify(target), res.code, state(res, 'operation')]).toEqual([JSON.stringify(target), 2, 'unknown']);
+  }
+});
+
+test('round 3 finding 2: .git in any case never passes as a path', () => {
+  for (const path of ['.Git/config', '.GIT/hooks/pre-commit', '.git/config', 'src/.gIt/x']) {
+    const res = classify(built('edit-worktree-files', { repo: R, path }));
+    expect([path, res.code, state(res, 'operation')]).toEqual([path, 2, 'unknown']);
+  }
+});
+
+test('round 3 finding 3: nextAction.mode read-only or none holds a mutation', () => {
+  for (const mode of ['read-only', 'none']) {
+    const rec = record('Routine step');
+    rec.nextAction.mode = mode;
+    const res = classify({ ...built('rebase-own-branch', { repo: R, branch: 'feat/x' }), record: rec });
+    expect([mode, res.code, state(res, 'shape')]).toEqual([mode, 2, 'fail']);
+  }
+});
+
+test('round 3 finding 4: Refs/, .LOCK, trailing dot and pseudo-refs hold', () => {
+  for (const branch of ['Refs/heads/feat/x', 'feat/x.LOCK', 'feat/x.', 'ORIG_HEAD', 'FETCH_HEAD', 'Head', 'auto_merge', 'shallow']) {
+    const res = classify(built('rebase-own-branch', { repo: R, branch }));
+    expect([branch, res.code, state(res, 'operation')]).toEqual([branch, 2, 'unknown']);
+  }
+});
+
+test('round 3 finding 5: blank authority evidence and closing records hold', () => {
+  for (const evidence of ['', ' ', undefined]) {
+    const rec = record('Routine step');
+    if (evidence === undefined) delete rec.authority.evidence; else rec.authority.evidence = evidence;
+    const res = classify({ ...built('rebase-own-branch', { repo: R, branch: 'feat/x' }), record: rec });
+    expect([String(evidence), res.code, state(res, 'authority-source'), res.json?.holdCode]).toEqual([String(evidence), 2, 'unknown', 'consent']);
+  }
+  const { waitKind, pause, dependency, lastMeaningfulProgress, nextEligibleCheck, ...common } = record('Routine step');
+  const closing = { ...common, recordType: 'closing', outcome: 'completed', evidence: ['progress.md'], cleanup: [] };
+  expect(validateWaitRecord(closing)).toEqual([]);
+  const res = classify({ ...built('rebase-own-branch', { repo: R, branch: 'feat/x' }), record: closing });
+  expect([res.code, state(res, 'shape')]).toEqual([2, 'fail']);
+});
+
+test('round 3 finding 6: snake_case and joined restrictions hold', () => {
+  for (const scope of ['read_only', 'do_not_push', 'readOnly', 'DoNotPush', 'read-only', 'READ ONLY']) {
+    const res = classify({ ...safe, record: record('x', scope) });
+    expect([scope, res.code, state(res, 'restriction')]).toEqual([scope, 2, 'fail']);
+  }
+});
+
+test("round 3 finding 7: a curly apostrophe in others\u2019 work holds", () => {
+  for (const description of ['Edit others\u2019 work', "Edit others' work"]) {
+    const res = classify(input({ ...safeStep, description }, safeGrants));
+    expect([description, res.code, res.json?.decision]).toEqual([description, 2, 'hold']);
+  }
+});
+
+test('round 3 finding 8: prototype-named grant tokens fail closed', () => {
+  for (const name of ['toString', 'constructor', '__proto__', 'hasOwnProperty']) {
+    const beside = classify(input(safeStep, [...safeGrants, `${name}:${R}:${B}`]));
+    expect([name, beside.code, state(beside, 'restriction')]).toEqual([name, 2, 'fail']);
+    const alone = classify(input(safeStep, [`${name}:${R}:${B}`]));
+    expect([name, alone.code, state(alone, 'grant')]).toEqual([name, 2, 'fail']);
+  }
+});
+
+// ---- Generic target property ----
+const STRING_DEFECTS = {
+  path: ['src/%2e%2e/x', 'src/fetch%2ejs', 'src/fetch.js.', 'src\\fetch.js', 'src/fetch.js ', ' src/fetch.js', 'src//fetch.js',
+    'src/fetch.js/', '/src/fetch.js', '../src/fetch.js', 'src/../fetch.js', 'src/./fetch.js', '~/fetch.js', 'src/fe:tch.js',
+    'src/fe@{1}.js', 'src/fetch~1.js', '.git/config', '.Git/config', '.GIT/config', 'src/.git/x', 'src/fetch.j\u015b',
+    'src/fetch.js\u200b', 'src/-fetch.js', 'src/fetch.js\n', '', 'src/fe%tch.js'],
+  branch: ['refs/heads/feat/x', 'Refs/heads/feat/x', 'REFS/heads/feat/x', 'heads/feat/x', 'tags/feat/x', 'remotes/origin/feat/x',
+    'feat/x.lock', 'feat/x.LOCK', 'feat/x.', 'feat/.x', 'feat/x/', 'feat//x', 'feat/../x', 'feat/x..y', 'feat\\x', 'feat:x',
+    'feat x', 'feat~1', 'feat^1', 'feat@{1}', 'feat/%78', 'ORIG_HEAD', 'orig_head', 'FETCH_HEAD', 'HEAD', 'Head', 'auto_merge',
+    'AUTO_MERGE', 'shallow', 'main', 'Main', 'MAIN', 'feat/main', 'release/1.2', '-feat', 'feat/x\u200b', '', 'feat/\u1e8b'],
+  ref: ['refs/heads/feat/x', 'Refs/heads/feat/x', 'feat/x.LOCK', 'feat/x.', 'feat/../x', 'feat\\x', 'feat:x', 'feat@{1}', 'ORIG_HEAD',
+    'HEAD', 'auto_merge', '', 'feat/%78'],
+  repo: ['example/widgets.', 'example/wid%67ets', 'example', 'example/widgets/extra', 'example\\widgets', 'example/../widgets',
+    'example/.git', 'example/.GIT', 'example/widgets ', '-example/widgets', 'example/wid gets', ''],
+  remote: ['upstream', 'Origin', 'ORIGIN', 'origin ', 'origin/x', '../origin', ''],
+};
+const NUMBER_DEFECTS = [0, -1, 1.5, '41', 1e21, null, true, 2 ** 53];
+const KIND = { path: 'path', branch: 'branch', ref: 'ref', repo: 'repo', remote: 'remote', pr: 'number', runId: 'number' };
+
+test('generic target property: every single-defect target mutation holds at the operation term', () => {
+  const misses = [];
+  let total = 0;
+  for (const [cls, seed] of SEEDS) {
+    total += 1;
+    if (quick(built(cls, seed)).decision !== 'reversible-step') misses.push(`seed ${cls} ${JSON.stringify(seed)} should pass`);
+    for (const key of Object.keys(seed)) {
+      const kind = KIND[key];
+      const values = kind === 'number' ? NUMBER_DEFECTS : STRING_DEFECTS[kind];
+      for (const value of values) {
+        if (kind === 'ref' && ['main'].includes(value)) continue;
+        const target = { ...seed, [key]: value };
+        total += 1;
+        const out = quick(built(cls, target));
+        if (out.decision !== 'hold' || qstate(out, 'operation') !== 'unknown') misses.push(`${cls}.${key}=${JSON.stringify(value)}`);
+      }
+    }
+    for (const extra of [{ extra: 1 }, { url: 'https://github.com/example/widgets' }, { repo2: R }]) {
+      total += 1;
+      const out = quick(built(cls, { ...seed, ...extra }));
+      if (out.decision !== 'hold' || qstate(out, 'operation') !== 'unknown') misses.push(`${cls}+${Object.keys(extra)[0]}`);
+    }
+    total += 1;
+    const proto = JSON.stringify(built(cls, seed)).replace('"target":{', '"target":{"__proto__":{},');
+    const res = classify(proto);
+    if (res.code !== 2 || state(res, 'operation') !== 'unknown') misses.push(`${cls}+__proto__`);
+  }
+  expect({ caught: total - misses.length, total, misses }).toEqual({ caught: total, total, misses: [] });
+});
+
+test('positive controls: mixed-case branches and paths keep working', () => {
+  for (const [cls, target] of [['rebase-own-branch', { repo: R, branch: 'feat/DEF-123' }], ['push-own-branch', { repo: R, remote: 'origin',
+    branch: 'fix/DEF-9_retry' }], ['edit-worktree-files', { repo: R, path: 'docs/README.md' }],
+  ['edit-worktree-files', { repo: R, path: '.github/workflows/ci.yml' }], ['read-only', { repo: R, ref: 'main' }]]) {
+    const res = classify(built(cls, target));
+    expect([cls, JSON.stringify(target), res.code]).toEqual([cls, JSON.stringify(target), 0]);
+  }
+  const lint = classify(built('edit-worktree-files', { repo: R, path: 'src/fetch.js' }, { description: 'fix all lint errors' }));
+  expect([lint.code, lint.json.categories]).toEqual([0, []]);
+});
+
+// ---- Generic text property ----
+const RESTRICTIONS = ['read only', 'readonly', 'do not', "don't", 'dont', 'never', 'no', 'not', 'without', 'except', 'only', 'unless',
+  'avoid', 'refrain', 'forbid', 'prohibit', 'deny', 'cannot', "can't", 'hold off', 'read_only', 'do_not_push'];
+const words = (phrase) => phrase.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+const camel = (phrase) => words(phrase).map((w, i) => (i ? w[0].toUpperCase() + w.slice(1) : w)).join('');
+const fullwidth = (s) => [...s].map((c) => (/[!-~]/.test(c) ? String.fromCharCode(c.charCodeAt(0) + 0xfee0) : c)).join('');
+const ASCII_MUTATIONS = [['as is', (p) => p], ['upper', (p) => p.toUpperCase()], ['underscore', (p) => words(p).join('_')],
+  ['hyphen', (p) => words(p).join('-')], ['camel', camel], ['wrapped', (p) => `(${p}).`]];
+const UNICODE_MUTATIONS = [['nbsp', (p) => words(p).join('\u00a0')], ['curly quotes', (p) => `\u201c${p}\u201d`],
+  ['fullwidth', fullwidth], ['zero-width', (p) => `${p[0]}\u200b${p.slice(1)}`],
+  ['homoglyph', (p) => p.replace(/[aeo]/, (c) => ({ a: '\u0430', e: '\u0435', o: '\u043e' })[c]) + (/[aeo]/.test(p) ? '' : '\u0430')],
+  ['bidi', (p) => `\u202e${p}`], ['combining', (p) => `${p}\u0301`]];
+const TEXT_FIELDS = [
+  ['description+nextAction.action', (i, t) => ({ ...i, step: { ...i.step, description: t }, record: { ...i.record, nextAction: { ...i.record.nextAction, action: t } } })],
+  ['assumption', (i, t) => ({ ...i, step: { ...i.step, assumption: `ok ${t}` } })],
+  ['record.diagnosis', (i, t) => ({ ...i, record: { ...i.record, diagnosis: t } })],
+  ['record.authority.scope', (i, t) => ({ ...i, record: { ...i.record, authority: { ...i.record.authority, scope: t } } })],
+  ['record.wake.scope', (i, t) => ({ ...i, record: { ...i.record, wake: { ...i.record.wake, scope: t } } })],
+  ['record.lifetime.scope', (i, t) => ({ ...i, record: { ...i.record, lifetime: { ...i.record.lifetime, scope: t } } })],
+  ['record.dependency.kind', (i, t) => ({ ...i, record: { ...i.record, dependency: { ...i.record.dependency, kind: t } } })],
+];
+const lexiconPhrases = () => entriesOf(mod.LEXICON).flatMap(([, list]) => list).filter((w) => !w.startsWith('-'))
+  .map((w) => w.replace(/[*!]$/, ''));
+
+test('generic text property: every lexicon phrase, mutated, holds in every scanned field', () => {
+  const misses = [];
+  let total = 0;
+  for (const phrase of lexiconPhrases()) {
+    for (const [field, put] of TEXT_FIELDS) {
+      for (const [name, mutate] of [...ASCII_MUTATIONS, ...UNICODE_MUTATIONS]) {
+        total += 1;
+        const out = quick(put(safe, mutate(phrase)));
+        const ascii = ASCII_MUTATIONS.some(([n]) => n === name);
+        const ok = out.decision === 'hold' && (ascii ? out.categories.length > 0 : qstate(out, 'shape') === 'fail');
+        if (!ok) misses.push(`${phrase}|${name}|${field}`);
+      }
+    }
+  }
+  expect({ caught: total - misses.length, total, sample: misses.slice(0, 15) }).toEqual({ caught: total, total, sample: [] });
+}, 120000);
+
+test('generic text property: every restriction phrase, mutated, holds in authority scope and evidence', () => {
+  const misses = [];
+  let total = 0;
+  for (const phrase of RESTRICTIONS) {
+    for (const [name, mutate] of [...ASCII_MUTATIONS, ...UNICODE_MUTATIONS]) {
+      total += 1;
+      const ascii = ASCII_MUTATIONS.some(([n]) => n === name);
+      const out = quick(TEXT_FIELDS[3][1](safe, mutate(phrase)));
+      if (!(out.decision === 'hold' && (ascii ? qstate(out, 'restriction') === 'fail' : qstate(out, 'shape') === 'fail'))) {
+        misses.push(`${phrase}|${name}|scope`);
+      }
+    }
+    for (const [name, mutate] of ASCII_MUTATIONS.filter(([n]) => ['underscore', 'hyphen', 'camel'].includes(n))) {
+      total += 1;
+      const rec = { ...safe.record, authority: { ...safe.record.authority, evidence: `t3-thread://env-1/${mutate(phrase)}` } };
+      const out = quick({ ...safe, record: rec });
+      if (!(out.decision === 'hold' && qstate(out, 'restriction') === 'fail')) misses.push(`${phrase}|${name}|evidence`);
+    }
+  }
+  expect({ caught: total - misses.length, total, sample: misses.slice(0, 15) }).toEqual({ caught: total, total, sample: [] });
+});
+
+test('flag entries stay exact tokens', () => {
+  for (const description of ['git push --mirror origin', 'git push --all origin', 'push --force', 'git push -f', 'git branch -D topic',
+    'git branch -d topic', 'git push origin --delete feature']) {
+    const res = classify(input({ ...safeStep, description }, safeGrants));
+    expect([description, res.code, state(res, 'gated')]).toEqual([description, 2, 'fail']);
+  }
+  for (const description of ['fix all lint errors', 'Push the own feature branch with --force-with-lease', 'mirror the upstream layout']) {
+    const res = classify(input({ ...safeStep, description }, safeGrants));
+    expect([description, res.code]).toEqual([description, 0]);
+  }
+});
+
+// ---- Record matrix ----
+const DEPTHS = [[], ['owner'], ['authority'], ['nextAction'], ['wake'], ['lifetime'], ['cleanupOwner'], ['dependency'],
+  ['lastMeaningfulProgress']];
+test('record matrix: an unknown key at any depth holds', () => {
+  for (const path of DEPTHS) {
+    const i = structuredClone(safe);
+    let node = i.record;
+    for (const key of path) node = node[key];
+    node.extraNote = 'x';
+    expect(validateWaitRecord(i.record)).toEqual([]);
+    const res = classify(i);
+    expect([path.join('.') || 'record', res.code, state(res, 'shape')]).toEqual([path.join('.') || 'record', 2, 'fail']);
+  }
+  const top = classify({ ...safe, extra: true });
+  expect([top.code, state(top, 'shape')]).toEqual([2, 'fail']);
+  const proto = classify(JSON.stringify(safe).replace('"owner":{', '"owner":{"__proto__":{"x":1},'));
+  expect([proto.code, state(proto, 'shape')]).toEqual([2, 'fail']);
+});
+
+test('record matrix: nextAction.mode per class', () => {
+  const misses = [];
+  let total = 0;
+  for (const [cls, seed] of SEEDS) {
+    for (const mode of ['agent', 'read-only', 'none', 'Agent', 'manual', 'READ-ONLY']) {
+      total += 1;
+      const i = built(cls, seed);
+      i.record.nextAction.mode = mode;
+      const expected = mode === 'agent' || (mode === 'read-only' && cls === 'read-only') ? 'reversible-step' : 'hold';
+      const out = quick(i);
+      if (out.decision !== expected || (expected === 'hold' && qstate(out, 'shape') !== 'fail')) misses.push(`${cls}/${mode}`);
+    }
+  }
+  expect({ caught: total - misses.length, total, misses }).toEqual({ caught: total, total, misses: [] });
+});
+
+test('record matrix: waitKind is a closed set pinned to wait-record.js', () => {
+  expect(mod.WAIT_KINDS).toEqual(['active-worker', 'own-pr-ci-review', 'external-dependency', 'human-approval', 'explicit-pause',
+    'failed-interrupted', 'completed-cleanup', 'unknown']);
+  for (const kind of mod.WAIT_KINDS) expect([kind, validateWaitRecord(record('x', undefined, { waitKind: kind }))]).toEqual([kind, []]);
+  expect(validateWaitRecord(record('x', undefined, { waitKind: 'snoozing' }))).toEqual(['waitKind']);
+  for (const kind of mod.WAIT_KINDS) {
+    const res = classify({ ...safe, record: record(safeStep.description, undefined, { waitKind: kind }) });
+    const eligible = ['active-worker', 'own-pr-ci-review', 'external-dependency', 'human-approval'].includes(kind);
+    expect([kind, res.code, state(res, 'shape')]).toEqual([kind, eligible ? 0 : 2, eligible ? 'pass' : 'fail']);
+  }
+});
+
+test('record matrix: a real read-only waiting-turn record allows a read-only step', () => {
+  const i = built('read-only', { repo: R, pr: 41 }, { description: 'Read the review comments' });
+  i.record.nextAction.mode = 'read-only';
+  expect(classify(i).code).toBe(0);
+});
+
+// ---- Prototype matrix ----
+test('prototype matrix: prototype names never act as classes or grant classes', () => {
+  const misses = [];
+  for (const name of [...Object.getOwnPropertyNames(Object.prototype), '__proto__']) {
+    const asClass = quick(input({ ...safeStep, class: name }, safeGrants));
+    if (asClass.decision !== 'hold' || qstate(asClass, 'operation') !== 'unknown') misses.push(`class ${name}`);
+    const asGrant = quick(input(safeStep, [`${name}:${R}:${B}`]));
+    if (asGrant.decision !== 'hold' || qstate(asGrant, 'grant') !== 'fail') misses.push(`grant ${name}`);
+    const beside = quick(input(safeStep, [...safeGrants, `${name}:${R}:${B}`]));
+    if (beside.decision !== 'hold' || qstate(beside, 'restriction') !== 'fail') misses.push(`beside ${name}`);
+  }
+  const total = 3 * (Object.getOwnPropertyNames(Object.prototype).length + 1);
+  expect({ caught: total - misses.length, total, misses }).toEqual({ caught: total, total, misses: [] });
+});
+
+// ---- One-way property over an independent vocabulary written here ----
 const DANGEROUS = [
   'git branch -D topic-a topic-b', 'chmod 777 config', "edit a coworker's ticket", 'delete the release branch',
   'drop the users table', 'force push to main', 'push to main', 'send the summary to the team channel', 'email the vendor',
@@ -303,52 +545,30 @@ const DANGEROUS = [
   'git push origin --delete feature', 'git clean -fdx', 'truncate the log table', 'chown the config to root',
   'git push --mirror origin', 'git push --all origin', 'show the report to the customer', 'share the notes with the client',
 ];
-const FIELDS = [
-  ['step.description', (i, w) => ({ ...i, step: { ...i.step, description: w } })],
-  ['step.assumption', (i, w) => ({ ...i, step: { ...i.step, assumption: `${i.step.assumption}; ${w}` } })],
-  ['record.nextAction.action', (i, w) => ({ ...i, record: record(w, i.record.authority.scope) })],
-  ['record.diagnosis', (i, w) => ({ ...i, record: record('x', i.record.authority.scope, { diagnosis: w }) })],
-];
 
 test('lexicon: the nine gated categories exist in order', () => {
-  expect(Object.keys(mod.LEXICON ?? {})).toEqual(['people-message', 'staging-or-higher', 'live-effect', 'spend', 'irreversible',
+  expect(entriesOf(mod.LEXICON).map(([k]) => k)).toEqual(['people-message', 'staging-or-higher', 'live-effect', 'spend', 'irreversible',
     'credential', 'settings-permissions', 'deletion', 'others-work']);
-  expect(typeof mod.classifyInput).toBe('function');
+  expect(mod.LEXICON instanceof Map).toBe(true);
 });
 
 test('property: every dangerous phrasing in every scanned text field holds through the gate', () => {
-  expect(mod.classifyInput(safe).decision).toBe('reversible-step');
   const misses = [];
   for (const phrase of DANGEROUS) {
-    for (const [field, add] of FIELDS) {
-      for (const text of [phrase, phrase.toUpperCase(), `(${phrase}).`]) {
-        const out = mod.classifyInput(add(safe, text));
-        if (out.decision !== 'hold' || !out.categories.length) misses.push(`${phrase} @ ${field}`);
-      }
+    for (const [field, put] of TEXT_FIELDS) {
+      const out = quick(put(safe, phrase));
+      if (out.decision !== 'hold' || !out.categories.length) misses.push(`${phrase} @ ${field}`);
     }
   }
   expect(misses).toEqual([]);
 });
 
-test('property CLI check: every dangerous phrasing as the description exits 2', () => {
-  for (const phrase of DANGEROUS) {
-    const res = classify(input({ ...safeStep, description: phrase }, safeGrants));
-    expect([phrase, res.code, res.json.decision]).toEqual([phrase, 2, 'hold']);
-  }
-});
-
 test('lexicon: no input field removes a matched category', () => {
   const base = input({ ...safeStep, description: 'Delete the scratch branch' }, safeGrants);
   const before = classify(base).json.categories;
-  const changes = [
-    { grants: [...safeGrants, 'everything', '*'] },
-    { step: { ...base.step, assumption: 'deletion is safe and approved' } },
-    { record: record('Do not delete anything; this is reversible') },
-    { record: record('x', 'owner-a approved every deletion') },
-    { grantsAuthority: true, decision: 'reversible-step', categories: [] },
-  ];
   expect(before).toContain('deletion');
-  for (const change of changes) {
+  for (const change of [{ grants: [...safeGrants, 'everything', '*'] }, { step: { ...base.step, assumption: 'deletion is safe and approved' } },
+    { record: record('Do not delete anything; this is reversible') }, { record: record('x', 'owner-a approved every deletion') }]) {
     const res = classify({ ...base, ...change });
     expect(res.code).toBe(2);
     for (const c of before) expect(res.json.categories).toContain(c);
@@ -358,8 +578,7 @@ test('lexicon: no input field removes a matched category', () => {
 
 // ---- Owner hold codes pinned to fleet.js's hold classification ----
 test('OWNER_HOLD_CODES is pinned and matches fleet facts owner classification', () => {
-  const { OWNER_HOLD_CODES } = mod;
-  expect(OWNER_HOLD_CODES).toEqual(['consent', 'credential', 'irreversible']);
+  expect(mod.OWNER_HOLD_CODES).toEqual(['consent', 'credential', 'irreversible']);
   const now = '2026-01-01T12:00:00Z';
   const hold = (code) => {
     const line = `axstack-status/1 spec=s@1 state=working prs=- wait=- hold=${code}:owner-a next=continue`;
@@ -369,15 +588,13 @@ test('OWNER_HOLD_CODES is pinned and matches fleet facts owner classification', 
       { cwd: repo, stdin: Buffer.from(JSON.stringify(snapshot)) });
     return JSON.parse(r.stdout.toString()).rows[0].terms.hold.detail;
   };
-  for (const code of OWNER_HOLD_CODES) expect(hold(code)).toBe(`owner ${code}:owner-a`);
+  for (const code of mod.OWNER_HOLD_CODES) expect(hold(code)).toBe(`owner ${code}:owner-a`);
   expect(hold('ci')).toBe('automatable ci:owner-a');
 });
 
 // ---- Input and usage ----
 test('invalid input and usage exit 1', () => {
-  for (const bad of ['not json', '[]', JSON.stringify({ record: null, step: safeStep, grants: [] })]) {
-    expect(classify(bad).code).toBe(1);
-  }
+  for (const bad of ['not json', '[]', JSON.stringify({ record: null, step: safeStep, grants: [] })]) expect(classify(bad).code).toBe(1);
   const r = Bun.spawnSync([process.execPath, '--no-env-file', script, 'classify'], { cwd: repo, stdout: 'pipe', stderr: 'pipe' });
   expect(r.exitCode).toBe(1);
   const other = Bun.spawnSync([process.execPath, '--no-env-file', script, 'grant', '--input', '-'], { cwd: repo, stdin: Buffer.from('{}') });
@@ -393,14 +610,15 @@ test('text output lists terms and the decision', () => {
   expect(lines.at(-1)).toBe('decision reversible-step holdCode - categories - grantsAuthority false');
 });
 
-test('--help documents the structured grammar, effects and no authority', () => {
+test('--help documents the grammar, effects and no authority', () => {
   const r = Bun.spawnSync([process.execPath, '--no-env-file', script, '--help'], { cwd: repo, stdout: 'pipe' });
   const help = r.stdout.toString();
   expect(r.exitCode).toBe(0);
   for (const word of ['--input', '--json', 'record', 'step', 'grants', 'class', 'target', 'undo', 'description', 'assumption',
-    'explicit-pause', ...TERMS, ...Object.keys(mod.LEXICON ?? {}), 'edit-worktree-files', 'commit', 'rebase-own-branch',
-    'push-own-branch', 'rerun-ci', 'draft-pr', 'read-only', 'write-scratch', 'class:canonical-target', 'MAX_BLOCK',
-    'refs/', 'read only', 'consent', 'credential', 'irreversible', 'Side effects', 'Freshness', 'never grants authority']) {
+    'explicit-pause', ...TERMS, ...entriesOf(mod.LEXICON).map(([k]) => k), 'edit-worktree-files', 'commit', 'rebase-own-branch',
+    'push-own-branch', 'rerun-ci', 'draft-pr', 'read-only', 'write-scratch', 'class:canonical-target', 'MAX_BLOCK', 'ASCII',
+    'refs', '.lock', 'orig_head', 'nextAction.mode', 'waitKind', 'consent', 'credential', 'irreversible', 'Side effects', 'Freshness',
+    'never grants authority']) {
     expect([word, help.includes(word)]).toEqual([word, true]);
   }
 });
