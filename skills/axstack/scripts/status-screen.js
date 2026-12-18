@@ -14,7 +14,8 @@ changed prints "changed true|false" and "fingerprint <hex>": true when the finge
 
 Flags:
   --input FILE|-       JSON input file, or - for stdin
-  --now ISO            current time, zoned ISO (for example 2026-12-18T12:00:00Z)
+  --now ISO            current time, zoned ISO (for example 2026-12-18T12:00:00Z); an impossible
+                       date or hour (2026-02-30, 24:00) is invalid input
   --previous HEX|-     changed only: the last posted fingerprint (64 lowercase hex), or - for none
   --json               print {schemaVersion:1, tool, mode, terms, grantsAuthority:false, screen, overdue,
                        fingerprint} plus {previous, changed} for changed
@@ -25,7 +26,7 @@ Input (one JSON object; unknown keys are invalid input):
   work          single-line text naming the work
   host          single-line host name
   link          single-line link to the run or thread
-  checkpointAt  optional zoned ISO; overdue is true when --now is after it
+  checkpointAt  optional zoned ISO, same rules as --now; overdue is true when --now is after it
 
 Screen fields:
   wait   state, hold, each PR as <url>@<sha12> <checks>, each wait URL, the record's waitKind
@@ -56,10 +57,12 @@ const HEX = /^[0-9a-f]{64}$/;
 const INPUT_KEYS = ['statusLine', 'record', 'work', 'host', 'link', 'checkpointAt'];
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const line = (v) => typeof v === 'string' && v.trim().length > 0 && !/[\r\n]/.test(v);
+// Zoned ISO with hours 00-23 and a real calendar day, because Date.parse rolls 02-30 over to March.
 const instant = (v) =>
   typeof v === 'string' &&
-  /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(v) &&
-  Number.isFinite(Date.parse(v));
+  /^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(v) &&
+  Number.isFinite(Date.parse(v)) &&
+  new Date(v.slice(0, 10)).toISOString().startsWith(v.slice(0, 10));
 const term = (name, state, evidence) => ({ term: name, state, evidence });
 
 function options(mode, args) {
