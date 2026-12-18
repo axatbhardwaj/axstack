@@ -33,14 +33,18 @@ host/<hostname> of the state repository bound in
 ~/.local/state/axstack/repos.json (see axstack bind --help). A missing binding
 holds. On demand only: no timer or daemon.
 
+HOME must be absolute and .local, .local/state and the state directory must be
+real directories owned by this user; otherwise it holds before reading anything.
 Selection walks the state tree without following links and keeps every
 regular file that is valid UTF-8 text with no NUL byte; other files are
-counted as binary. Each file is opened once without following links, checked
-against the inode lstat saw and read into memory; a file that changes while
-it is read holds. The commit holds exactly those bytes, and the report lists
-each file's size and sha256. It excludes archives and bundles by extension, cache trees
-(node_modules, .git or any tree holding .git, .cache, __pycache__, .venv,
-target, dist) and writer backups (backups/, context/, before-*/, orig/).
+counted as binary. Each file is opened once without following links or
+blocking and read into memory. Its device, inode, size, mtime and ctime must
+match across the walk's lstat and the descriptor before and after reading, so
+a file that changes at any point holds. The commit holds exactly those bytes,
+and the report lists each file's size and sha256 from them. It excludes
+archives and bundles by extension, cache trees (node_modules, .git or any tree
+holding .git, .cache, __pycache__, .venv, target, dist) and writer backups
+(backups/, context/, before-*/, orig/).
 Names are matched case-insensitively after stripping backup suffixes (.orig
 .bak .old .backup .save .prev .tmp ~ and numeric or dated suffixes): CLAUDE.md,
 AGENTS.md, GEMINI.md, config.toml, auth*.json, *.pem, *.key and anything
@@ -55,26 +59,29 @@ Flags:
            full_name equal the binding, private is true and fork is
            false. Then in an owned 0700 temporary directory under $TMPDIR
            (or /tmp) run git with GIT_CONFIG_GLOBAL set to an empty file
-           there, GIT_CONFIG_NOSYSTEM=1 and only the gh credential helper:
-           ls-remote --exit-code host/<hostname> (absent starts a new
-           history), verify the repository again and fetch it at depth 1.
-           The index is built from the exact selected bytes with git
-           hash-object --no-filters and update-index, so attributes, filters
-           and ignore files cannot change it. The staged tree is read back
-           and must equal the selection byte for byte, its total must fit
-           the 100 MiB budget, and the scan runs on those staged blobs. Then
-           it commits once, verifies the repository again and pushes without
-           force. An unchanged snapshot makes no commit. The temporary
-           directory is always removed.
+           there, GIT_CONFIG_NOSYSTEM=1, core.hooksPath=/dev/null,
+           core.fsmonitor=false, an empty init template and only the gh
+           credential helper: ls-remote --exit-code host/<hostname>
+           (absent starts a new history), verify the repository again and
+           fetch it at depth 1. The index is built from the exact selected
+           bytes with git hash-object --no-filters and update-index, so
+           attributes, filters and ignore files cannot change it. The
+           staged tree is read back at stage 0 and must equal the selection
+           byte for byte, its total must fit the 100 MiB budget, and the
+           scan runs on those staged blobs. Then it commits once, verifies
+           the repository again and pushes without force. An unchanged
+           snapshot makes no commit. The temporary directory is always
+           removed.
   --json   Print the result as JSON.
 
-git and gh run with an allowlisted environment (PATH, HOME, TMPDIR, USER, XDG
-config and runtime dirs, the D-Bus address and gh token variables) pinned to
-github.com, so GIT_DIR, GIT_CONFIG_*, hooks, proxies and askpass from the caller
-are ignored.
+git and gh run with an allowlisted environment (PATH, HOME, TMPDIR, USER,
+XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS, GH_TOKEN and GITHUB_TOKEN) pinned to
+github.com. A caller's gh config directory, GIT_DIR, GIT_CONFIG_*, hooks,
+proxies and askpass are never passed.
 
 Without --apply it reads the state tree and binding only: no writes, no git,
-no gh, no network. It never writes to ~/.local/state/axstack and never prints tokens.
+no gh, no network. It never writes to ~/.local/state/axstack and never
+prints tokens.
 Operational failures such as a missing gh or git, an unreadable file or a
 failed write hold with exit 2 and a reason, also under --json.
 Exit codes: 0 preview, applied or unchanged; 2 hold; 1 bad arguments only.`;
@@ -254,19 +261,24 @@ const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const objectId = result => (result.code === 0 && OBJECT_ID.test(result.stdout.trim()) ? result.stdout.trim() : null);
 const equalBytes = (a, b) => a.length === b.length && a.every((byte, i) => byte === b[i]);
 
-/** Parses `git cat-file --batch` output into blob byte arrays in request order. */
-function batchBlobs(bytes) {
+/**
+ * Parses `git cat-file --batch` output for the requested ids, in order. Each record must name its id and
+ * `blob`, give a decimal size that fits the buffer and end with LF, and nothing may follow the last record.
+ */
+function batchBlobs(bytes, ids) {
   const blobs = [];
   let at = 0;
-  while (at < bytes.length) {
+  for (const id of ids) {
     const end = bytes.indexOf(10, at);
-    const header = new TextDecoder().decode(bytes.subarray(at, end)).split(' ');
-    if (end < 0 || header[1] !== 'blob') return null;
-    const size = Number(header[2]);
-    blobs.push(bytes.subarray(end + 1, end + 1 + size));
-    at = end + 2 + size;
+    if (end < 0) return null;
+    const [oid, type, size, ...rest] = new TextDecoder().decode(bytes.subarray(at, end)).split(' ');
+    if (rest.length || oid !== id || type !== 'blob' || !/^\d{1,15}$/.test(size ?? '')) return null;
+    const stop = end + 1 + Number(size);
+    if (stop >= bytes.length || bytes[stop] !== 10) return null;
+    blobs.push(bytes.subarray(end + 1, stop));
+    at = stop + 1;
   }
-  return blobs;
+  return at === bytes.length ? blobs : null;
 }
 
 /**
@@ -290,17 +302,19 @@ function stage({ files, contents, git, blobs, limits }) {
   const listed = git(['ls-files', '-s', '-z']);
   const entries = listed.stdout.split('\0').filter(Boolean).map(line => {
     const tab = line.indexOf('\t');
-    const [mode, id] = line.slice(0, tab).split(' ');
-    return { mode, id, path: line.slice(tab + 1) };
+    const [mode, id, stage] = line.slice(0, tab).split(' ');
+    return { mode, id, stage, path: line.slice(tab + 1) };
   });
   const differs = { hold: 'the staged snapshot differs from the selection' };
   const byPath = new Map(entries.map(entry => [entry.path, entry]));
-  if (listed.code || entries.length !== snapshot.length || snapshot.some(({ path }) => byPath.get(path)?.mode !== '100644')) {
+  // Every selected path must sit once at stage 0 as a regular blob and nothing else may be staged.
+  const entryOk = entry => entry?.mode === '100644' && entry.stage === '0';
+  if (listed.code || entries.length !== snapshot.length || snapshot.some(({ path }) => !entryOk(byPath.get(path)))) {
     return differs;
   }
   const ordered = snapshot.map(({ path }) => byPath.get(path));
   const read = git(['cat-file', '--batch'], ordered.map(entry => `${entry.id}\n`).join(''));
-  const staged = read.code ? null : batchBlobs(read.bytes);
+  const staged = read.code ? null : batchBlobs(read.bytes, ordered.map(entry => entry.id));
   if (!staged || staged.length !== snapshot.length) return differs;
   // Scan the exact staged blob bytes first, so that a credential that reached git is reported as such.
   const findings = snapshot.flatMap(({ path }, i) => scanText(path, asText(staged[i]) ?? ''));
@@ -317,10 +331,11 @@ function push({ record, host, files, contents, run, remoteUrl, tmpdir, now, limi
   const repo = record.fullName;
   const branch = `refs/heads/host/${host}`;
   const url = remoteUrl(repo);
+  // Everything that can throw runs before the temporary directory exists, so that a failure leaves nothing.
+  const when = now().toISOString();
   const base = mkdtempSync(`${tmpdir}/axstack-state-`);
   const work = `${base}/repo`;
   const blobs = `${base}/blobs`;
-  const when = now().toISOString();
   const env = {
     GIT_CONFIG_GLOBAL: `${base}/gitconfig`, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0',
     GIT_AUTHOR_NAME: `axstack state backup ${host}`, GIT_AUTHOR_EMAIL: 'axstack-state-backup@localhost',
@@ -431,7 +446,8 @@ function print(result) {
 
 export function stateCli(argv) {
   const [verb, ...args] = argv;
-  if (((verb === '--help' || verb === '-h') && !args.length) || (verb === 'backup' && args.join() === '--help')) {
+  const help = arg => arg === '--help' || arg === '-h';
+  if ((help(verb) && !args.length) || (verb === 'backup' && args.length === 1 && help(args[0]))) {
     console.log(HELP);
     return 0;
   }
