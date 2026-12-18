@@ -48,6 +48,10 @@ export async function runMulticall(route) {
       return main(route.args);
     }
     case 'fleet': {
+      if (route.args[0] === 'view') {
+        const { main } = await import('./fleet-view.js');
+        return main(route.args.slice(1));
+      }
       const { main } = await import('../skills/axstack/scripts/fleet.js');
       return main(route.args);
     }

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 
 const help = `Usage:
+  axstack fleet view --snapshot FILE [--task CLASS] [--host NAME] [--now ISO] [--max-age SECONDS] [--json]
   axstack fleet facts --snapshot FILE [--now ISO] [--stale-after SECONDS] [--json]
   axstack fleet brief --spec ID --rev REV --spec-file PATH --map FILE --base SHA
     --env ID --project ID --source URL --authority-file FILE --grant TEXT ...
@@ -102,6 +103,7 @@ function validate(data) {
   const named = item => record(item) && present(item.id);
   const optional = (value, valid) => value == null || valid(value);
   if (!record(data) ||
+      ('hosts' in data && !list(data.hosts, h => record(h) && record(h.card))) ||
       !list(data.rows, r => named(r) && optional(r.threadId, present) &&
         optional(r.statusLine, v => typeof v === 'string') && optional(r.authority, record) &&
         optional(r.admission, record) && optional(r.relayedEventIds, ids => list(ids, present))) ||
@@ -127,7 +129,7 @@ function worst(values) {
   return values.find(t => t.value === 'fail') ?? values.find(t => t.value === 'unknown') ?? values[0] ?? na;
 }
 
-function time(iso) {
+export function time(iso) {
   const timestamp = typeof iso === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)$/.test(iso)
     ? Date.parse(iso) : NaN;
   if (!Number.isFinite(timestamp)) return NaN;
@@ -225,7 +227,7 @@ export function readSnapshot(pathOrDash) {
   return data;
 }
 
-function textField(value) {
+export function textField(value) {
   return JSON.stringify(value).slice(1, -1).replace(/[\u0020\u007f-\u009f\u2028\u2029]/g,
     char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
 }
