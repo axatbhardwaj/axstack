@@ -2,11 +2,14 @@ import { describe, expect, test } from 'bun:test';
 import { writeFileSync } from 'node:fs';
 import { join } from '../../src/posixpath.js';
 import { makeTempDir } from '../temp-dir.js';
-import { account, agy, hub, iso, NOW, scoped, settings, weekly } from './quota-fixtures.js';
+import { pick } from '../../skills/axstack/scripts/quota-pick.js';
+import { account, agy, catalogs, hub, iso, NOW, scoped, settings, weekly } from './quota-fixtures.js';
 
 const SCRIPT = join(import.meta.dir, '../../skills/axstack/scripts/dispatch.js');
 const ASTRA = 'gpt-6.3-astra';
 const MINUTE = 60_000;
+const NEXT = 'Re-read the same host\'s capabilities at least 30 s later and rerun with --capabilities-reread FILE;'
+  + ' optionally add --linked-capabilities FILE built from linked hosts\' orchestrator_capabilities.';
 
 function run(args) {
   const r = Bun.spawnSync([process.execPath, SCRIPT, ...args], { stdout: 'pipe', stderr: 'pipe', timeout: 15000 });
@@ -45,8 +48,10 @@ function fixture(linked, driver = caps({ codexModels: ['gpt-6.2-sol'] }), reread
     : write('linked.json', Array.isArray(linked) ? { format: 'axstack-linked-capabilities/1', hosts: linked } : linked);
   const rereadArgs = ['--capabilities-reread', write('reread.json', reread)];
   const linkedArgs = linked === undefined ? [] : ['--linked-capabilities', linkedFile];
+  // today() re-reads with no linked hosts, so that its result is today's hold for a seat missing from both reads.
   return { dir, write, base, linkedFile, withLinked: () => run([...base, ...rereadArgs, ...linkedArgs]),
-    noReread: () => run([...base, ...linkedArgs]), without: () => run(base) };
+    noReread: () => run([...base, ...linkedArgs]), today: () => run([...base, ...rereadArgs]),
+    without: (...more) => run([...base, ...more]) };
 }
 
 const seats = (plan) => [...plan.proposals, ...plan.judges];
@@ -86,17 +91,36 @@ describe('dispatch --capabilities-reread', () => {
     const noHigh = caps({ codexEfforts: ['low', 'medium'] });
     const held = fixture(undefined, caps({ codexModels: ['gpt-6.2-sol'] }), noHigh);
     const r = held.withLinked();
-    expect([r.exitCode, r.json.action, r.json.reason]).toEqual([2, 'held', held.without().json.reason]);
+    expect([r.exitCode, r.json.action, r.json.reason]).toEqual([2, 'held', fixture(undefined).today().json.reason]);
     const placed = fixture([host('iobook')], caps({ codexModels: ['gpt-6.2-sol'] }), noHigh).withLinked();
     expect(placed.exitCode).toBe(0);
     for (const seat of openai(placed.json)) expect([seat.placement.label, seat.reason]).toEqual(['iobook', undefined]);
   });
 
-  test('without either new flag the hold is unchanged', () => {
+  test('without either new flag a capability gap asks for a re-read with the exact retry', () => {
     const r = fixture(undefined).without();
+    expect(r.exitCode).toBe(2);
+    expect(r.json).toMatchObject({ action: 'reread', rereadAfterSeconds: 30, next: NEXT,
+      seats: [{ kind: 'proposal', lab: 'openai', model: ASTRA }, { kind: 'judge', lab: 'openai', model: ASTRA }] });
+    expect(r.json).not.toHaveProperty('proposals');
+    expect(r.json).not.toHaveProperty('linkedHosts');
+    expect(fixture([host('iobook')]).noReread().json.next).toBe(NEXT);
+  });
+
+  test('a seat missing for quota keeps today\'s hold without a re-read', () => {
+    const fx = fixture(undefined, caps());
+    const cache = fx.write('cache.json', { version: 1, fetchedAt: iso(NOW), accounts: {}, holds: { openai: iso(NOW + 3600_000) } });
+    const r = fx.without('--cache-file', cache);
     expect([r.exitCode, r.json.action]).toEqual([2, 'held']);
-    expect(r.json.reason).toMatch(/^incomplete council: missing proposal openai, judge openai \(capability mismatch/);
-    expect(r.json).not.toHaveProperty('seats');
+    expect(r.json.reason).toMatch(/^incomplete council: missing proposal openai, judge openai/);
+    expect(r.json).not.toHaveProperty('next');
+  });
+
+  test('quota-pick still words a missing Council seat as dispatch parses it', () => {
+    const r = pick({ role: 'axstack-council', phase: 'recovery', settings: settings(), catalogs: catalogs([ASTRA]) });
+    expect(r.action).toBe('held');
+    expect(r.reason).toBe('incomplete council: missing proposal openai, judge openai');
+    expect(r.excluded).toContainEqual({ lab: 'openai', model: ASTRA, reason: `catalog lacks ${ASTRA}` });
   });
 
   test('the re-read flag is council only, needs --capabilities and must be valid JSON capabilities', () => {
@@ -121,7 +145,7 @@ describe('dispatch --capabilities-reread', () => {
 describe('dispatch --linked-capabilities', () => {
   test('places a seat the driver lacks on the one fresh linked host that serves it exactly', () => {
     const fx = fixture([host('iobook')]);
-    const today = fx.without();
+    const today = fx.today();
     expect([today.exitCode, today.json.reason]).toEqual([2, expect.stringContaining(`lacks model ${ASTRA}`)]);
     const r = fx.withLinked();
     expect(r.exitCode).toBe(0);
@@ -181,7 +205,7 @@ describe('dispatch --linked-capabilities', () => {
     for (const linked of [[host('iobook', { capabilities: caps({ codexModels: ['gpt-6.2-sol'] }) })],
       [host('iobook', { capabilities: caps({ codexEfforts: ['low', 'medium'] }) })]]) {
       const fx = fixture(linked);
-      const today = fx.without();
+      const today = fx.today();
       const r = fx.withLinked();
       expect(r.exitCode).toBe(2);
       expect(r.json.action).toBe('held');
@@ -197,7 +221,7 @@ describe('dispatch --linked-capabilities', () => {
     const fx = fixture(bad);
     const r = fx.withLinked();
     expect(r.exitCode).toBe(2);
-    expect(r.json.reason).toBe(fx.without().json.reason);
+    expect(r.json.reason).toBe(fx.today().json.reason);
     expect(r.json.linkedHosts.map((h) => [h.index, h.state])).toEqual(bad.map((_, i) => [i, 'unknown']));
     expect(r.json.linkedHosts.map((h) => h.reason)).toEqual([expect.stringMatching(/stale/), expect.stringMatching(/future/),
       expect.stringMatching(/capabilities/), expect.stringMatching(/projectId/), expect.stringMatching(/readAt/),
