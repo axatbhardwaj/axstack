@@ -124,3 +124,13 @@ test('every upgrade guide input and command behaves as the guide states', () => 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('the greeting example binds the audited ticket to the example PR and review', async () => {
+  const { evaluateScopeAudit } = await import('../../skills/axstack/scripts/scope-audit.js');
+  const example = name => JSON.parse(blocks.find(block => block.info === name).body);
+  const proof = example('evidence.json').scopeAudit;
+  expect(proof.url).toBe(example('pr-after.json').url);
+  expect(proof.digest).toBe('$DIGEST');
+  expect(proof.ticket.paths).toEqual(['src/greet.js', 'tests/greet.test.js']);
+  expect(evaluateScopeAudit(proof)).toEqual({ verdict: 'proceed' });
+});

@@ -370,6 +370,13 @@ function checkRemovedRefs(base) {
   return issues;
 }
 
+// Match only the auditor seat, because other bindings in these files still need checking.
+const auditHelium = new Map([
+  ['skills/axstack/scripts/scope-audit.js', "  ['antigravity', 'gemini-helium', 'thought_level'],"],
+  ['skills/axstack/scripts/ticket-check.js', 'Seats (each option medium): antigravity gemini-helium thought_level,'],
+  ['skills/axstack-plan/SKILL.md', 'antigravity/gemini-helium (thought_level), claudeAgent/claude-sonnet-5-5'],
+]);
+
 function checkSafetyGates(base) {
   const issues = [];
   const activeRoots = ['skills', 'src', 'bin', 'profiles', 'tests', 'AGENTS.md', 'package.json'];
@@ -425,7 +432,8 @@ function checkSafetyGates(base) {
     if (RETIRED_PATTERNS.readOnlySymlink.test(text)) {
       issues.push(`${repoRel}: K06 read-only symlink advice forbidden`);
     }
-    let geminiText = text;
+    const seat = auditHelium.get(repoRel);
+    let geminiText = seat ? text.split('\n').filter((line) => line !== seat).join('\n') : text;
     if (repoRel === 'skills/voa/references/observations.md') {
       geminiText = geminiText.replaceAll('`.gemini/config/skills/axstack`', 'antigravity-skills-dir');
     }
@@ -599,6 +607,15 @@ test('fixture: removed-refs validator catches retired v1 skills, removed scripts
     'skills/axstack/references/contracts.md': 'Use AXSTACK-MSG envelopes and run-record.md.\n',
   });
   expect(checkRemovedRefs(removedProto).length).toBeGreaterThan(0);
+});
+
+test('fixture: auditor declarations do not hide unsupported Gemini bindings', () => {
+  for (const [path, seat] of auditHelium) {
+    const scan = (text) => checkSafetyGates(makeRepo({ ...VALID_REPO, [path]: text }));
+    expect(scan(seat)).toEqual([]);
+    expect(scan(seat.replace('gemini-helium', 'gemini-4-helium'))).toHaveLength(1);
+    expect(scan(`${seat}\nreviewer: gemini-4.1-neon`)).toHaveLength(1);
+  }
 });
 
 test('fixture: safety gates catch retired runtime, predecessor, host paths, read-only symlinks, and retired Gemini IDs', () => {

@@ -76,3 +76,29 @@ One authorized publisher files tickets and checks links, scope, owners and
 dependency direction against the draft.
 Return full URLs. Give [Implement](../axstack-implement/SKILL.md)
 the accepted revision, glossary terms, checked map and open decisions.
+
+## Before writing
+
+Audit every new or changed ticket including review additions and legacy maps
+before assigning authors, because drivers cannot exempt their own work.
+Pin approved text and approval record in private `scopeAudit` and check each
+`source` against history, because only planned `spec` work can cite approval
+as need. Require independent evidence for a `finding`, `idea` or outside request
+even under a broad line, because a hypothetical case proves nothing.
+
+Send identical frozen `ticket-check MAP --audit-packet` output to three blind
+read-only T3 tasks at medium, so that each judges independently. Bind
+antigravity/gemini-helium (thought_level), claudeAgent/claude-sonnet-5-5
+(effort) and codex/gpt-6.2-sol (reasoningEffort). Request one JSON vote per
+ticket following `--help` with its binding, exact line, need and costs.
+Drop without need, ask-axat for need outside scope and proceed for covered
+need, so that unsupported work stops. Verify three distinct completed runs,
+identical inputs and cited sources before recording votes, because offline
+checks cannot establish truth or relevance.
+
+Log drops and refusals outside the map in one line and batch asks and splits
+with costs and evidence to the orchestrator, so that Axat sees open decisions.
+Read Axat’s original T3 reply for that proposal and pin an approved amendment
+before re-auditing the revised map, because a copied answer grants nothing.
+Reuse votes only for identical ticket and spec digests and revision, because
+even one new acceptance condition can expand scope.

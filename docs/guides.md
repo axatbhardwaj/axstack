@@ -15,12 +15,15 @@ the approved revision. Use concrete examples to settle ambiguous terms during
 alignment. Keep accepted definitions in the project glossary and decisions
 that outlive the ticket in an ADR.
 
+The example audit records are fictional. For real maps, pin the approved spec and approval reference and collect three blind votes before handoff, because legacy diagrams alone cannot admit work.
+
 Save this example as `tickets.json` and run the local checker from a source
 checkout. With installed skills, use `axstack/scripts/ticket-check.js` under
 your skills directory. The checker generates the design diagram; store it in
 `designDiagram` and check the draft again.
 
 ```sh
+bun skills/axstack/scripts/ticket-check.js tickets.json --audit-packet > packet.json
 bun skills/axstack/scripts/ticket-check.js tickets.json --mermaid > diagram.mmd
 bun -e 'const d = await Bun.file("tickets.json").json(); d.designDiagram = await Bun.file("diagram.mmd").text(); await Bun.write("tickets.json", JSON.stringify(d, null, 2));'
 bun skills/axstack/scripts/ticket-check.js tickets.json
@@ -35,11 +38,27 @@ bun skills/axstack/scripts/ticket-check.js tickets.json
     {"term": "Destination", "definition": "The underlying file to update"}
   ],
   "proposedTerms": [],
+  "scopeAudit": {
+    "spec": "List the configured alias paths and trace their shared file.",
+    "approvalRef": "records/approval.md",
+    "votes": {
+      "alias-paths": [
+        {"id":"alias-paths","revision":"spec-v1","ticketDigest":"8cc52fdc75fdbc0a7d8cd6298a999e72cac7931921bc778c06930da3fac71cee","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"antigravity","model":"gemini-helium","options":{"thought_level":"medium"},"run":"run-antigravity","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"},
+        {"id":"alias-paths","revision":"spec-v1","ticketDigest":"8cc52fdc75fdbc0a7d8cd6298a999e72cac7931921bc778c06930da3fac71cee","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"claudeAgent","model":"claude-sonnet-5-5","options":{"effort":"medium"},"run":"run-claudeAgent","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"},
+        {"id":"alias-paths","revision":"spec-v1","ticketDigest":"8cc52fdc75fdbc0a7d8cd6298a999e72cac7931921bc778c06930da3fac71cee","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"codex","model":"gpt-6.2-sol","options":{"reasoningEffort":"medium"},"run":"run-codex","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"}
+      ],
+      "shared-file": [
+        {"id":"shared-file","revision":"spec-v1","ticketDigest":"e411b140b0d49571d295c6fd7f53564c40a3eb84c54790ca167c77911ee22c75","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"antigravity","model":"gemini-helium","options":{"thought_level":"medium"},"run":"run-antigravity","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"},
+        {"id":"shared-file","revision":"spec-v1","ticketDigest":"e411b140b0d49571d295c6fd7f53564c40a3eb84c54790ca167c77911ee22c75","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"claudeAgent","model":"claude-sonnet-5-5","options":{"effort":"medium"},"run":"run-claudeAgent","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"},
+        {"id":"shared-file","revision":"spec-v1","ticketDigest":"e411b140b0d49571d295c6fd7f53564c40a3eb84c54790ca167c77911ee22c75","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"codex","model":"gpt-6.2-sol","options":{"reasoningEffort":"medium"},"run":"run-codex","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"}
+      ]
+    }
+  },
   "tickets": [
     {
       "id": "alias-paths",
       "kind": "concept",
-      "revision": "spec-v1",
+      "source":"spec","revision": "spec-v1",
       "requirementIds": ["aliases-resolve"],
       "outcome": "List the paths the fixture harness reads",
       "exclusions": ["Live harness configuration"],
@@ -56,7 +75,7 @@ bun skills/axstack/scripts/ticket-check.js tickets.json
     {
       "id": "shared-file",
       "kind": "sync",
-      "revision": "spec-v1",
+      "source":"spec","revision": "spec-v1",
       "requirementIds": ["aliases-resolve"],
       "outcome": "Trace the listed paths to the file they share",
       "exclusions": ["Changes to live files"],

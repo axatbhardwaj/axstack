@@ -29,6 +29,8 @@ stand for your own values:
 
 This 3.0.2 draft has no `designDiagram`.
 
+The example audit records are fictional. For real maps, pin the approved spec and approval reference and collect three blind votes before handoff, because legacy diagrams alone cannot admit work.
+
 ```json ticket-one-before.json
 {
   "acceptedRevision": "spec-v1",
@@ -71,10 +73,21 @@ output as the `designDiagram` string.
   "requirements": ["aliases-resolve"],
   "glossary": [],
   "proposedTerms": [],
+  "scopeAudit": {
+    "spec": "List the configured alias paths and trace their shared file.",
+    "approvalRef": "records/approval.md",
+    "votes": {
+      "alias-paths": [
+        {"id":"alias-paths","revision":"spec-v1","ticketDigest":"7712632f3e91df269d7816a6e7caf8498634fad77d0f16a0014410c6b7372941","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"antigravity","model":"gemini-helium","options":{"thought_level":"medium"},"run":"run-antigravity","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"},
+        {"id":"alias-paths","revision":"spec-v1","ticketDigest":"7712632f3e91df269d7816a6e7caf8498634fad77d0f16a0014410c6b7372941","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"claudeAgent","model":"claude-sonnet-5-5","options":{"effort":"medium"},"run":"run-claudeAgent","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"},
+        {"id":"alias-paths","revision":"spec-v1","ticketDigest":"7712632f3e91df269d7816a6e7caf8498634fad77d0f16a0014410c6b7372941","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"codex","model":"gpt-6.2-sol","options":{"reasoningEffort":"medium"},"run":"run-codex","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"}
+      ]
+    }
+  },
   "tickets": [
     {
       "id": "alias-paths",
-      "revision": "spec-v1",
+      "source":"spec","revision": "spec-v1",
       "requirementIds": ["aliases-resolve"],
       "outcome": "List the paths the fixture harness reads",
       "exclusions": [],
@@ -159,11 +172,27 @@ Run `ticket-check.js --help` for every field.
   "requirements": ["aliases-resolve"],
   "glossary": [],
   "proposedTerms": [],
+  "scopeAudit": {
+    "spec": "List the configured alias paths and trace their shared file.",
+    "approvalRef": "records/approval.md",
+    "votes": {
+      "alias-paths": [
+        {"id":"alias-paths","revision":"spec-v1","ticketDigest":"87328eb521bf7bfcb0d96d4e82567b57cb84714d06faad285e6c0fb9925e6919","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"antigravity","model":"gemini-helium","options":{"thought_level":"medium"},"run":"run-antigravity","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"},
+        {"id":"alias-paths","revision":"spec-v1","ticketDigest":"87328eb521bf7bfcb0d96d4e82567b57cb84714d06faad285e6c0fb9925e6919","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"claudeAgent","model":"claude-sonnet-5-5","options":{"effort":"medium"},"run":"run-claudeAgent","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"},
+        {"id":"alias-paths","revision":"spec-v1","ticketDigest":"87328eb521bf7bfcb0d96d4e82567b57cb84714d06faad285e6c0fb9925e6919","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"codex","model":"gpt-6.2-sol","options":{"reasoningEffort":"medium"},"run":"run-codex","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"}
+      ],
+      "shared-file": [
+        {"id":"shared-file","revision":"spec-v1","ticketDigest":"7a3e81259092ba60645b2e1078fff73bdc1da15bc7642fbe289a56b861e877cd","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"antigravity","model":"gemini-helium","options":{"thought_level":"medium"},"run":"run-antigravity","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"},
+        {"id":"shared-file","revision":"spec-v1","ticketDigest":"7a3e81259092ba60645b2e1078fff73bdc1da15bc7642fbe289a56b861e877cd","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"claudeAgent","model":"claude-sonnet-5-5","options":{"effort":"medium"},"run":"run-claudeAgent","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"},
+        {"id":"shared-file","revision":"spec-v1","ticketDigest":"7a3e81259092ba60645b2e1078fff73bdc1da15bc7642fbe289a56b861e877cd","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"codex","model":"gpt-6.2-sol","options":{"reasoningEffort":"medium"},"run":"run-codex","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"}
+      ]
+    }
+  },
   "tickets": [
     {
       "id": "alias-paths",
       "kind": "concept",
-      "revision": "spec-v1",
+      "source":"spec","revision": "spec-v1",
       "requirementIds": ["aliases-resolve"],
       "outcome": "List the paths the fixture harness reads",
       "exclusions": [],
@@ -180,7 +209,7 @@ Run `ticket-check.js --help` for every field.
     {
       "id": "shared-file",
       "kind": "sync",
-      "revision": "spec-v1",
+      "source":"spec","revision": "spec-v1",
       "requirementIds": ["aliases-resolve"],
       "outcome": "Trace the listed paths to the file they share",
       "exclusions": [],
@@ -252,6 +281,7 @@ axstack pr review --repo $REPO --base $BASE --head $HEAD --json
 
 ```json pr-after.json
 {
+  "url": "https://github.com/example/greeting/pull/1",
   "headRefOid": "$HEAD",
   "baseRefOid": "$BASE",
   "authorLabs": ["claude"],
@@ -263,6 +293,44 @@ axstack pr review --repo $REPO --base $BASE --head $HEAD --json
 
 ```json evidence.json
 {
+  "scopeAudit": {
+    "spec": "Add a greeting and its test.",
+    "approvalRef": "records/approval.md",
+    "votes": [
+      {"id":"greet","revision":"spec-v1","ticketDigest":"9fa34c34cceacb64c7ed743293b993fd91813b61be83c32e91ebe3dd064f5cbc","specDigest":"6ade78b79aef3faf88ea141f2c05678df3c10a2042566493367244b839c22193","provider":"antigravity","model":"gemini-helium","options":{"thought_level":"medium"},"run":"run-antigravity","status":"completed","specLine":"Add a greeting and its test.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"},
+      {"id":"greet","revision":"spec-v1","ticketDigest":"9fa34c34cceacb64c7ed743293b993fd91813b61be83c32e91ebe3dd064f5cbc","specDigest":"6ade78b79aef3faf88ea141f2c05678df3c10a2042566493367244b839c22193","provider":"claudeAgent","model":"claude-sonnet-5-5","options":{"effort":"medium"},"run":"run-claudeAgent","status":"completed","specLine":"Add a greeting and its test.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"},
+      {"id":"greet","revision":"spec-v1","ticketDigest":"9fa34c34cceacb64c7ed743293b993fd91813b61be83c32e91ebe3dd064f5cbc","specDigest":"6ade78b79aef3faf88ea141f2c05678df3c10a2042566493367244b839c22193","provider":"codex","model":"gpt-6.2-sol","options":{"reasoningEffort":"medium"},"run":"run-codex","status":"completed","specLine":"Add a greeting and its test.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"}
+    ],
+    "url": "https://github.com/example/greeting/pull/1",
+    "digest": "$DIGEST",
+    "ticket": {
+      "id": "greet",
+      "revision": "spec-v1",
+      "source": "spec",
+      "outcome": "Greet a caller by name",
+      "owner": "Fixture maintainer",
+      "target": "Greeting module",
+      "paths": [
+        "src/greet.js",
+        "tests/greet.test.js"
+      ],
+      "testPaths": [
+        "tests/greet.test.js"
+      ],
+      "dependencies": [],
+      "exclusions": [],
+      "requirementIds": [
+        "greeting"
+      ],
+      "acceptanceChecks": [
+        "Return a personal greeting"
+      ],
+      "falseSuccess": "Missing name",
+      "evidence": [
+        "Greeting test output"
+      ]
+    }
+  },
   "entrypoints": [{
     "subsystem": "greeting",
     "paths": ["src/greet.js"],

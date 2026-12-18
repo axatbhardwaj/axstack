@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-const USAGE = String.raw`Usage: bun ticket-check.js <draft.json> [--mermaid | --ticket ID --changed FILE]
+const USAGE = String.raw`Usage: bun ticket-check.js <draft.json> [--mermaid | --audit-packet | --ticket ID --changed FILE]
        bun ticket-check.js --spec FILE.md
        bun ticket-check.js --help
 
@@ -13,6 +13,21 @@ outcome, owner, target and falseSuccess, text arrays exclusions, acceptanceCheck
 and evidence (only exclusions may be empty). requirementIds is a nonempty
 unique subset of requirements. Cover every requirement at this revision.
 dependencies is an array of unique ticket ids and must be acyclic.
+
+Ticket source: spec (planned), finding or idea. Private map scopeAudit:
+{spec: approved UTF-8 text, approvalRef: verified link or path, votes: {ID: [vote,...]}}.
+--audit-packet prints spec, approvalRef and proposals (ticket and binding)
+without votes or diagram. Both draft outputs are for preparation only.
+Vote: id, revision, ticketDigest (SHA-256 of recursively key-sorted JSON),
+specDigest (SHA-256 of exact spec), provider, model, options, run (distinct T3 id),
+status "completed", specLine (whole line or "none"), need ("none" or
+{kind: "approval"|"external", ref: link or path}), cost (nonnegative integers
+prs, lines, reviewRounds), verdict (proceed, ask-axat or drop).
+Use approvalRef only for quoted planned work. External references must differ.
+Use https:// or t3-thread:// links or slash-separated paths.
+Seats (each option medium): antigravity gemini-helium thought_level,
+claudeAgent claude-sonnet-5-5 effort, codex gpt-6.2-sol reasoningEffort.
+Normal and changed-path checks require every ticket to proceed.
 
 Prefer readable ticket and requirement ids, because opaque codes hide intent.
 A whole id of 1 to 3 ASCII letters (either case) followed by 1 to 3 digits with
@@ -42,7 +57,7 @@ When labels fall below 12px at 860px, try linked tiers of 4, 3 then 2
 tickets per kind. If none fit, show merge order ranges with requirements
 and sync edges in source comments and the success summary.
 Above 25 real edges, the overview uses the original layout at natural size.
-Without --mermaid match designDiagram exactly after CRLF normalization and trimming the end.
+For admission match designDiagram exactly after CRLF normalization and trimming the end.
 --ticket ID --changed FILE checks name-only or TAB-separated git diff
 --name-status -M paths, including both sides of renames and copies.
 Status columns must match ^[ACDMRTUXB]+\d*$.
@@ -563,6 +578,8 @@ async function main(args) {
   const changed = args.length === 5 && args[1] === '--ticket' && args[3] === '--changed'
     && isToken(args[2]) && !args[4].startsWith('-');
   const mermaid = args.length === 2 && args.includes('--mermaid');
+  const packet = args.length === 2 && args[1] === '--audit-packet';
+  if (packet) args = args.slice(0, 1);
   if (mermaid) args = args.filter(arg => arg !== '--mermaid');
   if ((!changed && args.length !== 1) || args[0].startsWith('-')) {
     console.error(USAGE);
@@ -570,7 +587,8 @@ async function main(args) {
   }
   let draft;
   try {
-    draft = await Bun.file(args[0]).json();
+    const bytes = await Bun.file(args[0]).arrayBuffer();
+    draft = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   } catch {
     console.error('Could not read the draft as JSON.');
     return 2;
@@ -580,6 +598,16 @@ async function main(args) {
   if (issues.length) {
     console.error(issues.join('\n'));
     return 1;
+  }
+  if (packet) {
+    const { blindPacket } = await import('./scope-audit.js');
+    const input = blindPacket(draft);
+    if (!input) {
+      console.error('scope audit requires ticket source, spec and approvalRef');
+      return 1;
+    }
+    console.log(JSON.stringify(input));
+    return 0;
   }
   const generated = await diagramSource(draft, matrix);
   if (!generated) {
@@ -593,6 +621,18 @@ async function main(args) {
   }
   if (typeof draft.designDiagram !== 'string' || draft.designDiagram.replaceAll('\r\n', '\n').trimEnd() !== diagram) {
     console.error('designDiagram does not match the generated diagram; run ticket-check --mermaid <draft>');
+    return 1;
+  }
+  const { evaluateScopeAudit } = await import('./scope-audit.js');
+  const { spec, approvalRef, votes } = draft.scopeAudit ?? {};
+  for (const ticket of draft.tickets) {
+    const result = evaluateScopeAudit({ ticket, spec, approvalRef, votes: votes?.[ticket.id] });
+    if (result.verdict !== 'proceed') {
+      issues.push(`scope audit ${quote(ticket.id)}: ${result.reason ?? result.verdict}`);
+    }
+  }
+  if (issues.length) {
+    console.error(issues.join('\n'));
     return 1;
   }
   if (changed) return checkChanged(draft, args[2], args[4]);
