@@ -543,7 +543,8 @@ describe('PROBE', () => {
     expect(script).not.toContain('find -L');
     expect(script).not.toMatch(/\b(awk|sed)\b/);
     expect(script).not.toMatch(/=(yes|no|unknown)\b/);
-    const writes = script.match(/>+\s*[^&\s]+/g) ?? [];
+    // A redirect target ends at whitespace, `;`, `)` or a closing quote.
+    const writes = script.match(/>+\s*[^&\s;)"]+/g) ?? [];
     expect(writes.every((w) => /^>\s*\/dev\/null$/.test(w))).toBe(true);
   });
 
