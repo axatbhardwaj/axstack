@@ -59,8 +59,9 @@ Terms, in this fixed order (state pass|fail|unknown|n/a):
                 merge_method and the absence of required_linear_history. Any
                 unread input makes it unknown; proven restrictions stay in
                 evidence.reasons.
-  rulesets      Each required status check has a SUCCESS run from the rule's
-                integration_id when set. Skipped, neutral or absent fails; pending
+  rulesets      Every check run and status context with a required name (from
+                the rule's integration_id when set) is SUCCESS. Skipped, neutral,
+                failing or absent fails; pending
                 or a check without app provenance is unknown, and so is every
                 required check while the check list is incomplete or not at
                 head (evidence.unread). Every active rule
@@ -153,20 +154,23 @@ function connections(pr) {
 function toCheck(node) {
   if (node?.__typename !== 'StatusContext') {
     const appId = node?.checkSuite?.app?.databaseId;
-    return { name: node?.name ?? null, status: node?.status ?? null, conclusion: node?.conclusion ?? null,
+    return { kind: 'CheckRun', name: node?.name ?? null, status: node?.status ?? null, conclusion: node?.conclusion ?? null,
       appId: Number.isInteger(appId) ? appId : null };
   }
   const done = ['SUCCESS', 'FAILURE', 'ERROR'].includes(node.state);
-  return { name: node.context ?? null, status: done ? 'COMPLETED' : (node.state ?? null), conclusion: done ? node.state : null,
-    appId: null };
+  return { kind: 'StatusContext', name: node.context ?? null, status: done ? 'COMPLETED' : (node.state ?? null),
+    conclusion: done ? node.state : null, appId: null };
 }
 
 // A required check needs SUCCESS from its rule's integration, because skipped or neutral proves nothing ran.
+// Every matching check run and status context must succeed, so one kind cannot cover for the other.
 function requiredCheck({ context, integration_id: app }, checks) {
   const named = checks.filter(check => check.name === context);
   const matching = Number.isInteger(app) ? named.filter(check => check.appId === app) : named;
-  if (matching.some(check => check.status === 'COMPLETED' && check.conclusion === 'SUCCESS')) return 'satisfied';
-  if (matching.some(check => check.status !== 'COMPLETED' || !check.conclusion)) return 'pending';
+  const pending = check => check.status !== 'COMPLETED' || !check.conclusion;
+  if (matching.some(check => !pending(check) && check.conclusion !== 'SUCCESS')) return 'missing';
+  if (matching.some(pending)) return 'pending';
+  if (matching.length) return 'satisfied';
   return named.some(check => check.appId === null) && Number.isInteger(app) ? 'unproven' : 'missing';
 }
 
