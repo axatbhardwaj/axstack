@@ -7,12 +7,9 @@ import { join } from '../../src/posixpath.js';
 import { runHostCheck } from '../../skills/axstack/scripts/host-check.js';
 
 const ROOT = realpathSync(join(import.meta.dir, '../..'));
-const CLI = join(ROOT, 'bin/axstack.js');
+const ENTRY = join(ROOT, JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).bin.axstack);
 const BUN_BIN = process.execPath;
-
-const tmpParent = Bun.env.TMPDIR && !Bun.env.TMPDIR.startsWith(Bun.env.HOME ?? '\0')
-  ? Bun.env.TMPDIR
-  : '/tmp';
+const tmpParent = Bun.env.TMPDIR && !Bun.env.TMPDIR.startsWith(Bun.env.HOME ?? '\0') ? Bun.env.TMPDIR : '/tmp';
 const SCRATCH = realpathSync(mkdtempSync(join(tmpParent, 'axstack-host-sync-')));
 chmodSync(SCRATCH, 0o700);
 afterAll(() => rmSync(SCRATCH, { recursive: true, force: true }));
@@ -28,54 +25,26 @@ function makeHomeWithCard(host, { accepts, denies }) {
     chmodSync(rel ? join(home, rel) : home, 0o700);
   }
   const cardText = [
-    '---',
-    `host: ${host}`,
-    'role: worker',
-    'summary: sync fixture host',
-    `accepts: ${accepts.join(', ')}`,
-    `denies: ${denies.join(', ')}`,
-    '---',
-    'Run `axstack host check --json` before asking Axat about host facts, because the local preflight can answer them directly.',
-    '',
+    '---', `host: ${host}`, 'role: worker', 'summary: sync fixture host',
+    `accepts: ${accepts.join(', ')}`, `denies: ${denies.join(', ')}`, '---',
+    'Run `axstack host check --json` before asking Axat about host facts, because the local preflight can answer them directly.', '',
   ].join('\n');
   writeFileSync(join(hostsDir, `${host}.md`), cardText, { mode: 0o600 });
   return { dir, home, cardText };
 }
 
 function sampleProbeOutput({
-  host = 'axat-vps',
-  ardiaRunning = true,
-  ardiaCli = true,
-  display = true,
-  kvm = false,
-  gpu = false,
-  cpus = 12,
-  memTotal = 32000000,
-  memAvailable = 16000000,
-  chassis = '3',
+  host = 'axat-vps', ardiaRunning = true, ardiaCli = true, display = true,
+  kvm = false, gpu = false, cpus = 12, memTotal = 32000000, memAvailable = 16000000, chassis = '3',
 } = {}) {
   return [
-    `hostname=${host}`,
-    `pgrep.rc=${ardiaRunning ? 0 : 1}`,
-    `ardia.cli.f=${ardiaCli ? 0 : 1}`,
-    `ardia.cli.x=${ardiaCli ? 0 : 1}`,
-    `ardia.ready.rc=${ardiaCli ? 0 : 'skip'}`,
-    'sock.run.rc=0',
-    `sock.run.n=${display ? 1 : 0}`,
-    'sock.x11.rc=absent',
-    'sock.x11.n=0',
-    `kvm.c=${kvm ? 0 : 1}`,
-    `kvm.r=${kvm ? 0 : 1}`,
-    `kvm.w=${kvm ? 0 : 1}`,
-    `gpu.rc=${gpu ? 0 : 1}`,
-    'lid=absent',
-    `chassis=${chassis}`,
-    `cpus=${cpus}`,
-    `mem.total=MemTotal:       ${memTotal} kB`,
-    `mem.available=MemAvailable:   ${memAvailable} kB`,
-    'ps.ls=0',
-    'ps.end=ok',
-    '',
+    `hostname=${host}`, `pgrep.rc=${ardiaRunning ? 0 : 1}`,
+    `ardia.cli.f=${ardiaCli ? 0 : 1}`, `ardia.cli.x=${ardiaCli ? 0 : 1}`, `ardia.ready.rc=${ardiaCli ? 0 : 'skip'}`,
+    'sock.run.rc=0', `sock.run.n=${display ? 1 : 0}`, 'sock.x11.rc=absent', 'sock.x11.n=0',
+    `kvm.c=${kvm ? 0 : 1}`, `kvm.r=${kvm ? 0 : 1}`, `kvm.w=${kvm ? 0 : 1}`, `gpu.rc=${gpu ? 0 : 1}`,
+    'lid=absent', `chassis=${chassis}`, `cpus=${cpus}`,
+    `mem.total=MemTotal:       ${memTotal} kB`, `mem.available=MemAvailable:   ${memAvailable} kB`,
+    'ps.ls=0', 'ps.end=ok', '',
   ].join('\n');
 }
 
@@ -94,61 +63,29 @@ describe('host check sync with host-capabilities, context-hosts and host-placeme
 
   test('probe facts match parseObservation and card denies override observed capabilities via classify', () => {
     const host = 'axat-vps';
-    const { home, cardText } = makeHomeWithCard(host, {
-      accepts: ['heavy-cpu', 'unattended'],
-      denies: ['browser-test', 'teams-read', 'gpu'],
-    });
+    const { home, cardText } = makeHomeWithCard(host, { accepts: ['heavy-cpu', 'unattended'], denies: ['browser-test', 'teams-read', 'gpu'] });
     const parsedCard = parseHostCard(`${host}.md`, cardText);
-    const rawProbe = sampleProbeOutput({
-      host,
-      ardiaRunning: true,
-      ardiaCli: true,
-      display: true,
-      kvm: false,
-      gpu: true,
-    });
+    const rawProbe = sampleProbeOutput({ host, ardiaRunning: true, ardiaCli: true, display: true, kvm: false, gpu: true });
     const nowMs = 1_797_590_000_000;
     const expectedObs = parseObservation(rawProbe, { receivedAtMs: nowMs });
-
     const report = runHostCheck({
-      home,
-      env: { HOME: home, PATH: '' },
-      hostname: host,
-      now: () => nowMs,
+      home, env: { HOME: home, PATH: '' }, hostname: host, now: () => nowMs,
       runProbe: () => ({ ok: true, exitCode: 0, stdout: rawProbe }),
     });
 
     const cap = report.groups.capability;
     expect(cap.observation).toEqual(expectedObs);
-
     for (const factName of Object.keys(FACT_TYPES)) {
       const expected = expectedObs.facts[factName];
       const reported = cap.facts.find((f) => f.name === `probe.${factName}`);
       expect(reported, `missing probe.${factName}`).toBeDefined();
-      if (expected.state === 'observed') {
-        expect(reported.status).toBe('pass');
-        expect(reported.value).toEqual(expected.value);
-      } else {
-        expect(reported.status).toBe('unknown');
-        expect(reported.value).toBeNull();
-      }
+      expect(reported.status).toBe(expected.state === 'observed' ? 'pass' : 'unknown');
+      expect(reported.value).toEqual(expected.state === 'observed' ? expected.value : null);
     }
+    expect(cap.facts.find((f) => f.name === 'card.denies')).toMatchObject({ status: 'pass', value: ['browser-test', 'teams-read', 'gpu'] });
 
-    const deniesFact = cap.facts.find((f) => f.name === 'card.denies');
-    expect(deniesFact).toMatchObject({
-      status: 'pass',
-      value: ['browser-test', 'teams-read', 'gpu'],
-    });
-
-    // Even with Ardia + display + gpu observed true, card denies MUST exclude those tasks via classify.
     for (const task of TASK_CLASSES) {
-      const expectedVerdict = classify(JSON.stringify({
-        card: parsedCard,
-        observation: expectedObs,
-        task,
-        nowMs,
-      }));
-      expect(cap.placement[task]).toEqual(expectedVerdict);
+      expect(cap.placement[task]).toEqual(classify(JSON.stringify({ card: parsedCard, observation: expectedObs, task, nowMs })));
     }
     expect(cap.placement['browser-test']).toEqual({ state: 'excluded', reason: 'denied by host card' });
     expect(cap.placement['teams-read']).toEqual({ state: 'excluded', reason: 'denied by host card' });
@@ -160,27 +97,17 @@ describe('host check sync with host-capabilities, context-hosts and host-placeme
 
   test('damaged probe output degrades every probe fact to unknown while card denies still apply', () => {
     const host = 'axat-vps';
-    const { home } = makeHomeWithCard(host, {
-      accepts: ['heavy-cpu'],
-      denies: ['browser-test'],
-    });
+    const { home } = makeHomeWithCard(host, { accepts: ['heavy-cpu'], denies: ['browser-test'] });
     const nowMs = 1_797_590_000_000;
     const damaged = `${sampleProbeOutput({ host })}extra=forged\n`;
-    const expectedObs = parseObservation(damaged, { receivedAtMs: nowMs });
-
     const report = runHostCheck({
-      home,
-      env: { HOME: home, PATH: '' },
-      hostname: host,
-      now: () => nowMs,
+      home, env: { HOME: home, PATH: '' }, hostname: host, now: () => nowMs,
       runProbe: () => ({ ok: true, exitCode: 0, stdout: damaged }),
     });
-
     const cap = report.groups.capability;
-    expect(cap.observation).toEqual(expectedObs);
+    expect(cap.observation).toEqual(parseObservation(damaged, { receivedAtMs: nowMs }));
     for (const factName of Object.keys(FACT_TYPES)) {
-      const reported = cap.facts.find((f) => f.name === `probe.${factName}`);
-      expect(reported?.status, factName).toBe('unknown');
+      expect(cap.facts.find((f) => f.name === `probe.${factName}`)?.status, factName).toBe('unknown');
     }
     expect(cap.placement['browser-test']).toEqual({ state: 'excluded', reason: 'denied by host card' });
     expect(cap.placement['heavy-cpu'].state).toBe('unknown');
@@ -189,10 +116,7 @@ describe('host check sync with host-capabilities, context-hosts and host-placeme
   test('live CLI execution matches real PROBE + parseObservation and surfaces local card denies', () => {
     const host = localHostname();
     expect(host).toBeTruthy();
-    const { dir, home } = makeHomeWithCard(host, {
-      accepts: ['heavy-cpu'],
-      denies: ['browser-test', 'teams-read'],
-    });
+    const { dir, home } = makeHomeWithCard(host, { accepts: ['heavy-cpu'], denies: ['browser-test', 'teams-read'] });
     const bin = join(dir, 'bin');
     mkdirSync(bin, { recursive: true, mode: 0o700 });
     for (const [name, script] of [
@@ -204,35 +128,19 @@ describe('host check sync with host-capabilities, context-hosts and host-placeme
       writeFileSync(join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
       chmodSync(join(bin, name), 0o755);
     }
-
     const liveProbe = Bun.spawnSync(['/bin/sh', '-c', PROBE], {
-      env: { HOME: home, PATH: process.env.PATH, LC_ALL: 'C' },
-      stdin: 'ignore',
-      stdout: 'pipe',
-      stderr: 'pipe',
-      timeout: 10000,
+      env: { HOME: home, PATH: process.env.PATH, LC_ALL: 'C' }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: 10000,
     });
     expect(liveProbe.exitCode).toBe(0);
     const expected = parseObservation(liveProbe.stdout.toString(), { receivedAtMs: Date.now() });
 
-    const res = Bun.spawnSync([BUN_BIN, CLI, 'host', 'check', '--json'], {
-      cwd: ROOT,
-      env: {
-        HOME: home,
-        PATH: `${bin}:${process.env.PATH}`,
-        LC_ALL: 'C',
-        BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0',
-      },
-      stdin: 'ignore',
-      stdout: 'pipe',
-      stderr: 'pipe',
-      timeout: 15000,
+    const res = Bun.spawnSync([BUN_BIN, ENTRY, 'host', 'check', '--json'], {
+      cwd: ROOT, env: { HOME: home, PATH: `${bin}:${process.env.PATH}`, LC_ALL: 'C' },
+      stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: 15000,
     });
     expect(res.exitCode, res.stderr.toString()).toBe(0);
     const cap = JSON.parse(res.stdout.toString()).groups.capability;
-
     expect(cap.observation.host).toBe(expected.host);
-    // Stable hardware/OS facts must agree exactly with the live shared parser.
     for (const key of ['ardia.running', 'ardia.cli', 'display', 'kvm', 'gpu', 'lid', 'ac', 'cpus', 'mem.total.kib']) {
       expect(cap.observation.facts[key].state, key).toBe(expected.facts[key].state);
       expect(cap.observation.facts[key].value, key).toEqual(expected.facts[key].value);
