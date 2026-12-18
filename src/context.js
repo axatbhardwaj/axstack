@@ -1,6 +1,6 @@
 import { indexedCore, readModules } from './context-modules.js';
 import { applyContext } from './context-apply.js';
-import { hostCardStatus, localHostname, readHosts, withHosts } from './context-hosts.js';
+import { hostCardStatus, localHostname, validHostname, readHosts, withHosts } from './context-hosts.js';
 import { profileText, projectFile } from './context-block.js';
 import { FILES, GEMINI, contextFiles, requireSafe } from './context-files.js';
 import { LOCK, loadState, sameFile } from './context-state.js';
@@ -38,7 +38,7 @@ export function runContext(home, verb, apply, afterWrite = undefined, hostname =
     hosts: check('hosts', () => readHosts(files)),
     hostname: undefined,
   } : null;
-  if (profile?.hosts) profile.hostname = hostname ?? localHostname();
+  if (profile?.hosts) profile.hostname = hostname === undefined ? localHostname() : validHostname(hostname);
   for (const [index, pair] of FILES.entries()) {
     const [path, alias] = pair;
     const before = check(path, () => files.read(path));
