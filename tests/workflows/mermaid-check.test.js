@@ -269,6 +269,29 @@ test('reports the Markdown source line on a parse failure', async () => {
   expect(code).toBe(1);
 });
 
+const invisibleChain = ['B', ...Array.from({ length: 20 }, (_, i) => `Spacer${i}`)].join(' ~~~ ');
+
+test('invisible links do not make a legible overview dense', async () => {
+  const source = `${tier}B --> C --> D --> E --> F --> G --> H --> I --> J --> K\n${invisibleChain}\n`;
+  const { code, out, err } = await check('fits.mmd', source, '--overview');
+  expect(code, err).toBe(0);
+  expect(out).not.toContain('dense overview');
+});
+
+test('invisible links do not exempt a wide overview from the label size check', async () => {
+  const branches = Array.from({ length: 9 }, (_, i) => `B --> Task${i}[Review task ${i}]`).join('\n');
+  const { code, err } = await check('wide.mmd', `${tier}${branches}\n${invisibleChain}\n`, '--overview');
+  expect(code).toBe(1);
+  expect(err).toMatch(/label size .*px is below 12px at 860px/);
+});
+
+test('26 real edges including open, dotted and thick links make an overview dense', async () => {
+  const chain = Array.from({ length: 22 }, (_, i) => ` --> Step${i}`).join('');
+  const { code, out, err } = await check('real.mmd', `${tier}B --- C -.-> D ==> E${chain}\n`, '--overview');
+  expect(code, err).toBe(0);
+  expect(out).toContain('dense overview: needs zoom/pan in chat; natural-size labels 16px');
+});
+
 test('density warnings are advisory when the view fits', async () => {
   const nodes = Array.from({ length: 9 }, (_, index) => `n${index} --> n${index + 1}`).join('\n');
   const { code, err } = await check('dense.mmd', `${flow}${nodes}\n`);
