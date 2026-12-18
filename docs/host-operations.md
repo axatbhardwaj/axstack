@@ -72,7 +72,7 @@ Optionally set `AXSTACK_SINGLE_SERVER_NOTIFY` in a service drop-in to pipe kill 
 
 ## Fleet host placement
 
-Use `axstack load --json` (`axnet-load`) before placing any new driver across the fleet (`io`, `iobook`, `iobox`, `iosatellite`, `axat-vps`):
+Use `axstack load --json` before placing any new driver across the fleet (`io`, `iobook`, `iobox`, `iosatellite`, `axat-vps`):
 
 ```sh
 axstack load --json
@@ -191,7 +191,7 @@ Record the run ID and reconcile via `t3 workflow show <run-id> --json`:
 - **Running / waiting:** keep a one-shot check (~30 min) bound to the release driver.
 - **Paused / unreadable:** hold in the driver thread listing outstanding hosts from the journal; resume after restoring access. For a failed install, retry with a fresh key (e.g. `vX.Y.Z-2`).
 - **Cancelled with stale lease:** verify the installer exited, then clear `t3 workflow store delete release-reinstall:release:<version>:<host>` and `t3 workflow store delete release-reinstall:host:<host>`.
-- **Completed with five receipts:** record per-host installed version, PATH shim cleanliness (`axstack check`), `axstack-quota status`, `sync-default --dry-run`, both timers' active/enabled states and pool drop-in, VPS global Bun package, and `iosatellite` provisioning plus closed-lid verification state separately. Refresh native workflow conformance (`axstack workflow refresh-conformance --binding <file> --out <receipt>`) on opted-in hosts after bundle or T3 updates.
+- **Completed with five receipts:** record per-host installed version, PATH shim cleanliness (`axstack check`), `axstack quota status`, `sync-default --dry-run`, both timers' active/enabled states and pool drop-in, VPS global Bun package, and `iosatellite` provisioning plus closed-lid verification state separately. Refresh native workflow conformance (`axstack workflow refresh-conformance --binding <file> --out <receipt>`) on opted-in hosts after bundle or T3 updates.
 
 ### Manual reinstall and rollback
 
@@ -199,5 +199,5 @@ When the workflow is dormant (or after reconciling its host claims), reinstall m
 
 1. On the four SSH hosts, pipe the owner-controlled reinstall script to `bash -s -- X.Y.Z` (verifies `npm pack` SHA-512, extracts to `~/.local/share/axstack/releases/X.Y.Z/package`, updates the CLI shim, and runs Claude/Codex installs; add OpenCode on `io` with `--no-claude-settings --yes`).
 2. On `axat-vps`, stage the verified package locally, run Claude, Codex, and OpenCode installs with `env -u CLAUDE_CONFIG_DIR` (`--no-claude-settings` for OpenCode), and update the global CLI with `/root/.bun/bin/bun add -g axstack@X.Y.Z`.
-3. Verify on all five hosts: `which -a axstack` / `axstack check` (zero PATH shim drift), `axstack --version`, `axstack-quota status`, `sync-default --dry-run`, `axstack-default-sync.timer`, `axstack-single-server.timer`, pool drop-in, and separate `iosatellite` provisioning and closed-lid status.
+3. Verify on all five hosts: `which -a axstack` / `axstack check` (zero PATH shim drift), `axstack --version`, `axstack quota status`, `sync-default --dry-run`, `axstack-default-sync.timer`, `axstack-single-server.timer`, pool drop-in, and separate `iosatellite` provisioning and closed-lid status.
 4. For rollback under recorded authority, cancel or drain active workflow runs, restore the target version via the manual installer, and verify the same per-host receipts.
