@@ -22,6 +22,7 @@ const wrapperTags = new Set('article aside blockquote details dialog div fieldse
 const paletteQuery = /\(\s*prefers-color-scheme\b/i;
 const marker = `data-glass-${crypto.randomUUID()}`;
 const cssAtom = /\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\\(?:[\da-f]{1,6}[\t\n\f\r ]?|[\s\S])/gi;
+const selectorTokens = /\[\s*data-theme(?=[\s~|^$*=\]])(?:[^\]"']|"[^"]*"|'[^']*')*\]|::[\w-]+|:(?:root|hover|active|focus(?:-visible|-within)?|visited|target|before|after|first-line|first-letter)(?![\w-])/gi;
 
 function cssText(source) {
   return source.replace(cssAtom, (token) => token.startsWith('/*') ? ' ' : token);
@@ -132,6 +133,20 @@ function solidMark({ property, value }) {
     && /^(?:#[\da-f]+|[\w-]+|(?:var|rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\([\s\S]*\))$/i.test(value);
 }
 
+function shellSubject(target) {
+  let stateful = false;
+  let pseudoElement = false;
+  const tokens = new RegExp(`${cssAtom.source}|${selectorTokens.source}`, 'gi');
+  const selector = target.replace(tokens, (token) => {
+    if (/^:root$/i.test(token)) return ':not(:not(html))';
+    if (/^::|^:(?:before|after|first-line|first-letter)$/i.test(token)) pseudoElement = true;
+    if (!/^[:\[]/.test(token)) return token;
+    stateful = true;
+    return '';
+  });
+  return { selector, stateful, pseudoElement };
+}
+
 function attr(element, name) {
   return (element.getAttribute(name) ?? '').replace(/&(?:#(x[\da-f]+|\d+);?|([\w]+);)/gi, (whole, point, named) => {
     if (!point) return { amp: '&', apos: "'", colon: ':', lpar: '(', percnt: '%', quot: '"', rpar: ')', Tab: '\t', NewLine: '\n' }[named] ?? whole;
@@ -181,9 +196,13 @@ async function inspect(bytes) {
       }
     } })
     .on('style', {
-      element(element) { sources.push({ css: '', conditional: !!attr(element, 'media').trim() }); },
+      element(element) {
+        const type = attr(element, 'type').trim().toLowerCase();
+        sources.push({ css: '', conditional: !!attr(element, 'media').trim() || (type !== '' && type !== 'text/css') });
+      },
       text(chunk) { sources.at(-1).css += chunk.text; },
     })
+    .on('template style', { element() { sources.at(-1).conditional = true; } })
     .transform(new Response(bytes)).text();
 
   let rootReset = false;
@@ -213,14 +232,12 @@ async function inspect(bytes) {
       continue;
     }
     // Match the static subject of a state selector to catch shell paint in any state.
-    const normalized = rule.target.replace(/:root\b/gi, ':not(:not(html))');
-    const selector = normalized.replace(/:(?:hover|active|focus(?:-visible|-within)?|visited|target)\b|\[data-theme(?:[^\]"']|"[^"]*"|'[^']*')*\]/gi, '');
-    const pseudoElement = /::[\w-]+|:(?:before|after|first-line|first-letter)\b/i.test(selector);
+    const { selector, stateful, pseudoElement } = shellSubject(rule.target);
     if (pseudoElement) continue;
     try {
       rewriter.on(selector || '*', { element(element) {
         rule.shell ||= element.hasAttribute(marker);
-        if (element.getAttribute(marker) === 'html' && selector === normalized
+        if (element.getAttribute(marker) === 'html' && !stateful
           && !rule.conditional && resetsBackground) rootReset = true;
       } });
     } catch {
@@ -236,7 +253,8 @@ async function inspect(bytes) {
     }
   }
   if (!rootReset || !hasHtml) findings.unshift({
-    rule: 'transparent-shell', target: 'html', detail: 'add an explicit html tag with an unconditional transparent background to override the embed',
+    rule: 'transparent-shell', target: 'html',
+    detail: hasHtml ? 'reset the injected html background to transparent unconditionally' : 'add an explicit html tag with a transparent background',
   });
   if (!hasBody) add('transparent-shell', 'body', 'add an explicit body tag to identify its first block wrapper');
   return { sha256: new Bun.CryptoHasher('sha256').update(bytes).digest('hex'), findings };
