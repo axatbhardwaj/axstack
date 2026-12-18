@@ -1,10 +1,12 @@
 import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { findChromium } from '../../skills/axstack/scripts/mermaid-export.js';
-import { renderedCases } from './fixtures/inline-glass/rendered-cases.js';
+import { mermaidFigure } from '../../skills/axstack/scripts/mermaid-figure.js';
+import { bomShellPage, renderedCases } from './fixtures/inline-glass/rendered-cases.js';
 
 const checker = `${import.meta.dir}/../../skills/axstack-explain/scripts/inline-glass-check.js`;
 const fixtures = `${import.meta.dir}/fixtures/inline-glass`;
+const viewerAssets = `${import.meta.dir}/../../skills/axstack-explain/assets`;
 const browser = findChromium();
 if (!browser) test.skip('inline glass Chromium cases: chromium, google-chrome and T3 headless shell unavailable', () => {});
 let browserNoSandbox = process.getuid?.() === 0;
@@ -73,9 +75,24 @@ for (const [file, ...rules] of [
 
 test.skipIf(!browser)('viewer.html with the shipped stylesheet', async () => {
   const page = await Bun.file(`${fixtures}/viewer.html`).text();
-  const css = await Bun.file(`${import.meta.dir}/../../skills/axstack-explain/assets/diagram-viewer.css`).text();
+  const css = await Bun.file(`${viewerAssets}/diagram-viewer.css`).text();
   withDocument(page.replace('<!-- VIEWER_CSS -->', `<style>${css}</style>`), (file) => inspect(file, 0));
 }, timeout);
+
+for (const enhanced of [false, true]) {
+  test.skipIf(!browser)(`real Mermaid viewer ${enhanced ? 'with' : 'without'} enhancement`, async () => {
+    const css = await Bun.file(`${viewerAssets}/diagram-viewer.css`).text();
+    const figure = mermaidFigure({
+      id: 'glass',
+      svg: '<svg width="240" height="120" viewBox="0 0 240 120"><rect width="240" height="120"/></svg>',
+      viewer: true,
+    });
+    const script = enhanced ? `<script>${await Bun.file(`${viewerAssets}/diagram-viewer.js`).text()}</script>` : '';
+    const readiness = enhanced ? 'figure:not([data-diagram-ready]){background:red}' : '';
+    const html = `<!doctype html><style>html{background:transparent}${css}${readiness}</style><main>${figure}</main>${script}`;
+    withDocument(html, (file) => inspect(file, 0));
+  }, timeout);
+}
 
 test.skipIf(!browser)('the result digest binds to the original bytes', async () => {
   const file = `${fixtures}/glass.html`;
@@ -83,6 +100,11 @@ test.skipIf(!browser)('the result digest binds to the original bytes', async () 
   const actual = inspect(file, 0);
   expect(actual.sha256).toBe(new Bun.CryptoHasher('sha256').update(bytes).digest('hex'));
 }, timeout);
+
+test.skipIf(!browser)('the BOM is included in the raw-byte digest', () => withDocument(bomShellPage, (file) => {
+  const actual = inspect(file, 2, 'transparent-shell');
+  expect(actual.sha256).toBe(new Bun.CryptoHasher('sha256').update(bomShellPage).digest('hex'));
+}), timeout);
 
 test('missing Chromium exits 3', () => {
   const result = run('--browser', '/nonexistent', `${fixtures}/glass.html`);
