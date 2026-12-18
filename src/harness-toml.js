@@ -1,8 +1,9 @@
 import { requireSafe } from './context-files.js';
+import { parseTomlStrict } from './toml-strict.js';
 
 export function mergeStatusLine(text, template) {
   /** @type {{ tui?: { status_line?: string[] } }} */
-  const request = Bun.TOML.parse(template);
+  const request = parseTomlStrict(template);
   const items = request.tui?.status_line;
   requireSafe(Array.isArray(items));
   requireSafe(items.length &&
@@ -10,7 +11,7 @@ export function mergeStatusLine(text, template) {
     Bun.deepEquals(request, { tui: { status_line: items } }, true));
 
   /** @type {{ tui?: { status_line?: unknown } }} */
-  const config = Bun.TOML.parse(text);
+  const config = parseTomlStrict(text);
   if (config.tui?.status_line !== undefined) {
     requireSafe(Bun.deepEquals(config.tui.status_line, items, true));
     return text;
@@ -34,6 +35,6 @@ export function mergeStatusLine(text, template) {
     output = text.slice(0, end) + separator + line + text.slice(end);
   }
   config.tui.status_line = items;
-  requireSafe(Bun.deepEquals(Bun.TOML.parse(output), config, true));
+  requireSafe(Bun.deepEquals(parseTomlStrict(output), config, true));
   return output;
 }
