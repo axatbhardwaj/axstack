@@ -360,3 +360,22 @@ test('a rollup from another commit proves no ruleset or pr-gate check', () => {
   expect(data.prFile.checks).toBeNull();
   expect(gate(data.prFile).checks.status).toBe('unknown');
 });
+
+for (const [name, change] of [
+  ['an omitted autoMergeRequest', { autoMergeRequest: undefined }],
+  ['an invalid autoMergeRequest', { autoMergeRequest: 'armed' }],
+  ['an omitted mergeQueueEntry', { mergeQueueEntry: undefined }],
+  ['a queue entry without state', { mergeQueueEntry: { position: 1 } }],
+  ['a queue entry with an unknown state', { mergeQueueEntry: { state: 'PAUSED', position: 1 } }],
+]) {
+  test(`an active queue with ${name} is unknown, and pr-gate holds too`, () => {
+    const { code, data, state } = collect(responses({ pr: change, rules: [queue()] }));
+    expect([code, state['merge-queue']]).toEqual([2, 'unknown']);
+    expect(data.prFile.mergeQueueEnabled).toBeNull();
+  });
+}
+
+test('without a queue rule omitted queue fields do not block', () => {
+  const { code, state } = collect(responses({ pr: { autoMergeRequest: undefined, mergeQueueEntry: undefined } }));
+  expect([code, state['merge-queue']]).toEqual([0, 'pass']);
+});
