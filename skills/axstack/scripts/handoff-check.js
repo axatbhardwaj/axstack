@@ -53,7 +53,8 @@ Terms, in this fixed order: ${TERMS.join(', ')} (state pass|fail|unknown|n/a).
            record without it is legacy, never read as null), hold-check's shape and authority-source terms pass and
            step.target is a hold-check read-only target shape (so an untyped target such as {pr: 8} holds). Veto,
            also unknown with zero calls: a {repo, pr} step.target or githubPrUrl dependency.id naming another pull
-           request (owner/name ASCII case-folded, number exact; beside null any such PR). Otherwise null is n/a
+           request (owner/name ASCII case-folded, number exact; beside null any such PR), or a target pr that
+           parseRequest rejects or a /pull/-shaped dependency.id that githubPrUrl rejects. Otherwise null is n/a
            and {repo, number} reads that pull request only; pass needs forge-collect's two complete matching reads
            (evidence.blockers lists its fail or unknown terms). The tracker and untyped leaves never select or veto.
            Trust boundary: a wrong dependency.pr is the producer's defect, and wait-record.js build rejects every
@@ -158,6 +159,8 @@ const fold = (s) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
 const samePr = (a, b) => fold(a.repo.owner) === fold(b.repo.owner) && fold(a.repo.name) === fold(b.repo.name) && a.pr === b.pr;
 const prName = (p) => `${p.repo.owner}/${p.repo.name}#${p.pr}`;
 const readTarget = CLASSES.get('read-only').target;
+// A dependency.id that looks like a pull request path, plain or percent-encoded; githubPrUrl decides whether it parses.
+const prShaped = (v) => typeof v === 'string' && /(?:\/|%2f)pulls?(?:\/|%2f)/i.test(v);
 const passed = (holdOut, name) => holdOut?.terms?.find((t) => t.term === name)?.state === 'pass';
 // A closed {repo, number} that forge-collect's own request grammar accepts, else null.
 const typedPr = (v) => (isObject(v) && Object.keys(v).length === 2 && Object.hasOwn(v, 'repo') && Object.hasOwn(v, 'number')
@@ -172,7 +175,10 @@ function forgeScope(hold, holdOut) {
   if (!readTarget(target)) return { reason: 'step.target is not a typed read target' };
   const pr = record.dependency.pr === null ? null : typedPr(record.dependency.pr);
   if (record.dependency.pr !== null && !pr) return { reason: 'dependency.pr is not a closed {repo, number}' };
-  const vetoes = [Object.hasOwn(target, 'pr') && parseRequest({ repo: target.repo, number: target.pr }), githubPrUrl(record.dependency.id)];
+  // A veto source that is present but fails its owner's parse holds, so that no grammar gap skips a veto.
+  const vetoes = [Object.hasOwn(target, 'pr') && (parseRequest({ repo: target.repo, number: target.pr }) ?? 'unparsed'),
+    prShaped(record.dependency.id) && (githubPrUrl(record.dependency.id) ?? 'unparsed')];
+  if (vetoes.includes('unparsed')) return { reason: 'a typed field names a pull request its owner cannot parse' };
   if (vetoes.some((named) => named && !(pr && samePr(named, pr)))) return { reason: 'a typed field names another pull request' };
   return { pr };
 }
