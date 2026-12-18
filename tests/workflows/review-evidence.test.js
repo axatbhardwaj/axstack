@@ -92,12 +92,26 @@ test('retargeting a child preserves review only for the same head and verified p
   });
 });
 
-test('distinct merge-bases can produce identical raw child diffs', () => {
-  const twin = git('commit-tree', prior + '^{tree}', '-m', 'twin', '-p', base);
-  const child = git('commit-tree', head + '^{tree}', '-m', 'child', '-p', prior, '-p', twin);
-  const comment = marker({ sha: child, base: prior, digest: packet(prior, child).digest });
-  const pr = { ...snapshot(), headRefOid: child, baseRefOid: twin, comments: [comment] };
-  expect(facts(pr, undefined, child, twin).terms['full-review'].status).toBe('pass');
+test('an earlier base qualifies only when the new base contains it', () => {
+  const tree = sha => sha + '^{tree}';
+  let n = 0;
+  const commit = (from, ...parents) => git('commit-tree', tree(from), '-m', `graph ${n++}`,
+    ...parents.flatMap(p => ['-p', p]));
+  const review = (oldBase, sha, newBase) => {
+    const comment = marker({ sha, base: oldBase, digest: packet(oldBase, sha).digest });
+    const pr = { ...snapshot(), headRefOid: sha, baseRefOid: newBase, comments: [comment] };
+    return facts(pr, undefined, sha, newBase).terms['full-review'].status;
+  };
+  // Distinct but tree-identical merge-bases on an ancestor chain keep the review.
+  const prior2 = commit(prior, prior);
+  const child = commit(head, prior2);
+  expect(review(prior, child, commit(prior, base, prior2))).toBe('pass');
+  // An unmerged sibling, a newer descendant and the head itself never qualify.
+  const sibling = commit(base, base), main = commit(base, base), fork = commit(head, base);
+  expect(review(sibling, fork, main)).toBe('fail');
+  expect(review(commit(base, base), fork, base)).toBe('fail');
+  const empty = commit(base, base);
+  expect(review(empty, empty, base)).toBe('fail');
 });
 
 test('full review rejects deltas, copied markers, short SHAs and non-independent labs', () => {
