@@ -30,12 +30,12 @@ test('Neon on pace keeps the default; Neon 10+ points behind Astra moves it to A
   expect(r).toMatchObject({ action: 'update', lab: 'openai', selection: astra });
 });
 
-test('a legacy Opus medium or Sol xhigh default migrates to the paced owner target', () => {
-  for (const legacy of [
+test('a configured Opus medium or legacy Sol xhigh default moves to the paced owner target when Astra leads', () => {
+  for (const selection of [
     { instanceId: 'claudeAgent', model: 'claude-opus-5-5', options: [{ id: 'effort', value: 'medium' }] },
     { instanceId: 'codex', model: 'gpt-6.2-sol', options: [{ id: 'reasoningEffort', value: 'xhigh' }] },
   ]) {
-    const s = { ...settings(), defaultModelSelection: legacy };
+    const s = { ...settings(), defaultModelSelection: selection };
     expect(decideDefault(s, pools(liveIo()), catalogs()).selection).toEqual(astra);
   }
 });
@@ -45,10 +45,10 @@ test('every pool unknown holds and keeps the saved default', () => {
   expect(r).toMatchObject({ action: 'held', selection: neon, reason: expect.stringMatching(/all pools unknown/) });
 });
 
-test('Google and OpenAI both blocked overflow to Opus high', () => {
+test('Google and OpenAI both blocked leave Opus medium eligible', () => {
   const spent = [account('x1', 'codex', [weekly(100)]), account('g', 'antigravity', [weekly(99.5)])];
   const r = decideDefault(settings(), pools([...liveIo().slice(0, 2), ...spent]), catalogs());
-  expect(r.selection).toEqual({ instanceId: 'claudeAgent', model: 'claude-opus-5-5', options: [{ id: 'effort', value: 'high' }] });
+  expect(r.selection).toEqual({ instanceId: 'claudeAgent', model: 'claude-opus-5-5', options: [{ id: 'effort', value: 'medium' }] });
 });
 
 test('missing catalog models are named; Opus serves alone and a full gap holds instead of guessing', () => {
