@@ -345,7 +345,7 @@ test('the documented bytecode compile yields a standalone executable running the
   checkRouting([`${dir}/axnet-load`]);
   const help = run(dir, ['--help'], [`${dir}/axnet-load`]);
   expect(help.code).toBe(0);
-  expect(help.out).toMatch(/^Usage: axnet-load/);
+  expect(help.out).toMatch(/^Usage: axstack load/);
   const { code, out } = run(dir, ['--json', '--local', 'none'], [`${dir}/axnet-load`]);
   expect(code).toBe(0);
   expect(JSON.parse(out).recommendation.host).toBe('iobox');
