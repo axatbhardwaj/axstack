@@ -1,5 +1,5 @@
 {
-  "acceptedRevision": "r4",
+  "acceptedRevision": "r5",
   "requirements": [
     "R1",
     "R2",
@@ -45,7 +45,7 @@
   "tickets": [
     {
       "id": "T1",
-      "revision": "r4",
+      "revision": "r5",
       "requirementIds": [
         "R3",
         "R4",
@@ -73,20 +73,19 @@
     },
     {
       "id": "T2",
-      "revision": "r4",
+      "revision": "r5",
       "requirementIds": [
         "R1",
         "R2",
-        "R8",
-        "R12"
+        "R8"
       ],
       "dependencies": [
         "T1",
         "T6"
       ],
-      "outcome": "axstack context sync previews and applies one canonical commit and doctor reports drift.",
+      "outcome": "axstack context sync applies one commit through a single journal transaction, recover rolls back by state, and doctor reports the state table.",
       "owner": "axstack-author in a worktree, driven by this driver",
-      "target": "src/context-source.js, src/context.js CLI, lock owner record and recovery in src/context-apply.js and src/context-state.js, docs/installation.md, tests/installer/context-source.test.js",
+      "target": "src/context-source.js, src/context.js CLI, journal and source-aware verify in src/context-apply.js and src/context-state.js, docs/installation.md, tests/installer/context-source.test.js",
       "exclusions": [
         "Creating the private repository",
         "Timers or daemons",
@@ -95,28 +94,24 @@
       ],
       "acceptanceChecks": [
         "Preview writes nothing",
-        "Apply writes 0600 sources even for identical bytes, removes obsolete managed sources and renders; a repeat writes nothing",
-        "Local edit holds",
-        "Doctor reports behind when all hosts lag",
-        "Good to bad to --revision good ends with good sources and outputs",
-        "A pending record survives a crash; doctor says interrupted; resume completes only on from or to digests",
-        "Seed adoption succeeds only on byte-identical sources",
-        "Wrong repository or non-private visibility holds before fetch",
-        "Doctor returns each state in the spec table with its exit code",
-        "recover --apply completes after a crash after each harness replacement and before manifest publication, only when the owner process is dead and every file matches a recorded snapshot",
+        "Apply writes sources at 0600 and all outputs; a repeat writes nothing",
+        "Kill-at-k loop over every write including manifest and source.json publication converges under recover --apply to all-before or all-after with no lock",
+        "A tampered entry makes recover hold",
+        "Adoption proceeds only on byte-identical sources",
+        "Doctor returns each source and hostCard state with its exit code",
+        "Equal-behind hosts read behind",
         "Invalid name, symlink, incomplete tree and unmanaged extra file each hold with no write",
-        "Another private repository with self-consistent metadata and a fork both hold"
+        "The existing v1 manifest and context-recovery tests stay green"
       ],
-      "falseSuccess": "Rollback reinstates bad outputs, a crash resumes blindly, or all hosts equally behind read current.",
+      "falseSuccess": "Recovery leaves a mixed state, or a crash before the journal is mistaken for an edit.",
       "evidence": [
-        "Fixture fetcher one commit ahead",
-        "Fault injection after partial source write",
-        "End-to-end rollback fixture across four harness files"
+        "Kill-at-k child-process loop",
+        "Existing context-recovery suite unchanged"
       ]
     },
     {
       "id": "T3",
-      "revision": "r4",
+      "revision": "r5",
       "requirementIds": [
         "R5",
         "R6"
@@ -131,13 +126,9 @@
         "Persisting observations"
       ],
       "acceptanceChecks": [
-        "Stale, future and failed samples read unknown",
-        "denies excludes regardless of observations",
-        "teams-read is unknown while container access is unobservable",
-        "Missing or malformed fact reads unknown while observed false excludes",
-        "gpu without nvidiactl is excluded and unattended on battery is excluded",
-        "teams-read with display false is excluded and otherwise unknown",
-        "Unknown task throws; absent card or another host observation is unknown"
+        "A generated matrix over the R6 rule for every task class and fact state",
+        "Stale, future and other-host observations read unknown",
+        "pgrep -x avoids self-match and the probe writes nothing"
       ],
       "falseSuccess": "pgrep -f matches the probe shell, or axat-vps becomes eligible when Ardia is observed.",
       "evidence": [
@@ -147,7 +138,7 @@
     },
     {
       "id": "T4",
-      "revision": "r4",
+      "revision": "r5",
       "requirementIds": [
         "R6"
       ],
@@ -174,7 +165,7 @@
     },
     {
       "id": "T5",
-      "revision": "r4",
+      "revision": "r5",
       "requirementIds": [
         "R1",
         "R7"
@@ -194,8 +185,9 @@
       "acceptanceChecks": [
         "Seed commit digests equal current host bytes",
         "Every card validates with the T1 parser",
-        "Each host adopts the seed then applies the policy commit with a backup and doctor current",
-        "All four rendered harness files carry the browser rule, io for other tests, the VOA sweep on io and the axat-vps exclusion"
+        "Each host binding equals the approved IDs in Decisions",
+        "Each host adopts the seed then applies the policy commit with doctor current",
+        "All four rendered outputs carry the browser rule, io for other tests, the VOA sweep on io and the axat-vps exclusion"
       ],
       "falseSuccess": "core.md keeps the io-only browser rule or the policy drifts from the approved D3 and D4 wording.",
       "evidence": [
@@ -205,7 +197,7 @@
     },
     {
       "id": "T6",
-      "revision": "r4",
+      "revision": "r5",
       "requirementIds": [
         "R9",
         "R10",
@@ -213,9 +205,9 @@
         "R12"
       ],
       "dependencies": [],
-      "outcome": "axstack state backup previews, scans and pushes all text state except secrets, settings copies, binaries, bundles and caches to host/<hostname> in the verified private axstack-state.",
+      "outcome": "axstack bind records approved repository IDs, a shared verifier guards every network call, and axstack state backup pushes scanned text state to host/<hostname>.",
       "owner": "axstack-author in a worktree, driven by this driver",
-      "target": "src/state-backup.js, src/secret-scan.js, bin/axstack.js, AGENTS.md Interfaces, docs/host-operations.md, tests/installer/state-backup.test.js",
+      "target": "src/repo-binding.js, src/state-backup.js, src/secret-scan.js, bin/axstack.js, AGENTS.md Interfaces, docs/host-operations.md, tests/installer/repo-binding.test.js, tests/installer/state-backup.test.js, tests/installer/secret-scan.test.js",
       "exclusions": [
         "Timers or daemons",
         "Context sources",
@@ -223,23 +215,20 @@
       ],
       "acceptanceChecks": [
         "Preview writes nothing",
-        "Any secret hit holds the commit and never prints the value",
-        "Quoted JSON, YAML and env credential fields hold",
-        "Wrong full_name, public or unknown visibility and a visibility flip before push hold",
-        "Each exclusion is tested alone in an eligible directory",
+        "bind refuses to replace a different binding",
+        "Switched login with same-named repositories, recreated repository, fork and visibility flip all hold with zero git invocations",
+        "An insteadOf rewrite cannot move the push",
+        "Each strict credential key in four syntaxes with a one-character string or a number holds and prints no value",
+        "The benign corpus (author, authorized_by, token_count, max_tokens, has_password false, digests) passes",
+        "Each exclusion class is tested alone in an eligible directory",
         "Empty remote creates the host branch and a concurrent creation holds",
-        "Repeat with no change makes no commit",
-        "Files above 1 MiB are skipped and listed; a snapshot above 100 MiB holds and lists the largest paths",
-        "access_token, refresh_token, a short password and env syntax inside an eligible text file hold",
-        "settings.json.orig, CLAUDE.md.bak and a renamed settings export are excluded",
-        "Identity is derived from the gh login and another private repository or a fork holds",
-        "An insteadOf rewrite cannot move the push away from the verified destination"
+        "Files above 1 MiB are skipped and listed; a snapshot above 100 MiB holds"
       ],
-      "falseSuccess": "The scan reads files before staging, a quoted credential field passes, or git config redirects the push.",
+      "falseSuccess": "The scan misses a short credential, blocks on ordinary metadata, or the push follows the active login to another account.",
       "evidence": [
-        "Fixture token written after selection must hold",
-        "Local bare remote fixtures for first push, no change and race",
-        "Fixture global git config with insteadOf must not redirect"
+        "gh stub with two logins and different repository IDs",
+        "Key by syntax fixture matrix with a benign corpus",
+        "Local bare remote fixtures"
       ]
     }
   ]
