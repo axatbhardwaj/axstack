@@ -22,7 +22,8 @@ const help = `Usage:
 Run before a run stops with a hold or a question, so that a source, a script or standing consent answers
 first. Spawns each helper CLI below with the same Bun and never reimplements one.
   --input      one JSON object (- for stdin, at most 6 MiB, strict UTF-8 with no BOM)
-  --decisions  the decision store decision-record.js writes (*.json; see its --help for the file rules)
+  --decisions  the decision store decision-record.js writes (*.json; see its --help for the file rules). A path that
+               is not *.json or has an empty, . or .. segment is invalid input (exit 1) before any check runs
   --json       print {schemaVersion:1, tool:"handoff-check", mode:"check", terms, grantsAuthority:false}
                instead of text lines "<term> <state> <evidence JSON>" and a final "grantsAuthority false"
 
@@ -403,7 +404,15 @@ function parseArgs(args) {
     o[key] = rest[++i];
   }
   if (o.input === undefined || o.decisions === undefined) throw new Usage('check needs --input and --decisions');
+  if (!decisionsPath(o.decisions)) throw new Usage('--decisions must be a *.json path with no empty, . or .. segment');
   return o;
+}
+
+// decision-record.js refuses a store that is not *.json or has an empty, . or .. segment. Checking that shape before
+// any check runs keeps a bad path from spending forge reads on a run that cannot record.
+function decisionsPath(path) {
+  const parts = path.split('/').slice(path.startsWith('/') ? 1 : 0);
+  return parts.every((part) => part !== '' && part !== '.' && part !== '..') && /^.+\.json$/.test(parts.at(-1));
 }
 
 function readInput(path) {
