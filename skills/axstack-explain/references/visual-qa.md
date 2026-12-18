@@ -7,8 +7,8 @@ Bind all screenshots, actions and results to the exact final SHA-256. Use
 For Anatomy the reviewer also previews both themes independently.
 
 For standalone HTML and Publish, capture 360, 390, 728 and 1440px with
-Playwright MCP before review. Use dark Neon only unless the user requested
-another theme. Anatomy retains its own themes. Give the reviewer readable
+Playwright MCP before review. Follow the [Neon theme rules](neon.md#palette-and-roles).
+Anatomy retains its own themes. Give the reviewer readable
 PNGs, paths and hashes. Verify interactions and [diagram controls](inline-pages.md#check-the-exact-bytes)
 where present.
 
