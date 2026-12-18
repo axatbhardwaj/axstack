@@ -109,6 +109,9 @@
 - Permit review-only Playwright MCP image checks against exact final page bytes before delivery; unobservable resources report unknown.
 - Permit only local read-only Git checks (`rev-parse` and `status --porcelain --ignored`)
   for legacy archify release.
+- `axstack bind` may read repository metadata with `gh api repos/<owner/name>`
+  for each repository it is named, because a binding must record verified
+  repository IDs.
 - Keep installer surfaces in `src/`, `bin/`, `package.json`, and
   `tests/installer/`.
 - Keep workflow surfaces in `skills/`, `profiles/`, `tests/workflows/`,
