@@ -462,6 +462,24 @@ test('characterization: a matching response keeps its exact stdout bytes and exi
   expect([online.code, online.stdout]).toEqual([0, expected]);
 });
 
+test('characterization: a stable conflict keeps its exact collect bytes and exit 2, live and offline', () => {
+  const conflict = { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' };
+  const terms = CLEAN_OUTPUT.terms.map(entry => {
+    if (entry.term === 'head-base') {
+      return { ...entry, state: 'fail', evidence: { ...entry.evidence, ...conflict, reason: 'merge conflict' } };
+    }
+    if (entry.term === 'merge-state') {
+      return { ...entry, state: 'fail', evidence: { ...entry.evidence, ...conflict, cause: 'conflict' } };
+    }
+    return entry;
+  });
+  const expected = `${JSON.stringify({ ...CLEAN_OUTPUT, terms, blockers: ['head-base', 'merge-state'] })}\n`;
+  const read = { out: JSON.stringify(liveRead(conflict)) };
+  for (const result of [collect(responses({ pr: conflict })), live({ pr: read, recheck: read })]) {
+    expect([result.code, result.stdout, result.stderr]).toEqual([2, expected, '']);
+  }
+});
+
 const notFound = JSON.stringify({ errors: [{ type: 'NOT_FOUND', message: 'Could not resolve' }] });
 const failed = status => ({ code: 1, out: notFound, err: `gh: request failed (HTTP ${status})` });
 const intact = status => ({ code: 1, out: JSON.stringify(gql(pullRequest())), err: `gh: request failed (HTTP ${status})` });
@@ -653,6 +671,104 @@ test('request: a valid request still makes exactly two GraphQL calls', () => {
 // Exported collect parses its request the same way: only an absent request is offline, and any other invalid
 // explicit request holds every term with one fixed reason that names no value.
 const cleanPair = () => ({ pullRequest: liveRead(), recheck: liveRead() });
+
+const SCOPE_REQUEST = { repo: 'example/repo', number: 7 };
+const STABLE_SCOPE = { repo: { owner: 'example', name: 'repo' }, pr: '7', baseRefName: 'main' };
+const savedPair = (pullRequest, recheck = pullRequest) => ({ pullRequest, recheck });
+
+// Run a Bun CLI probe for the pure export, keeping an undefined result distinct from JSON null.
+function probeScopes(cases) {
+  const script = `
+    import { stableScope } from ${JSON.stringify(cli)};
+    const cases = await Bun.stdin.json();
+    console.log(JSON.stringify(cases.map(({ reads, request }) => ({ scope: stableScope(reads, request) }))));
+  `;
+  const result = Bun.spawnSync([process.execPath, '--no-env-file', '--eval', script], {
+    cwd: owned, stdin: Buffer.from(JSON.stringify(cases)),
+  });
+  expect([result.exitCode, result.stderr.toString()]).toEqual([0, '']);
+  return JSON.parse(result.stdout.toString()).map(({ scope }) => scope);
+}
+
+function* snapshotLeaves(value, path = []) {
+  if (value === null || typeof value !== 'object') {
+    yield [path, value];
+    return;
+  }
+  for (const [key, child] of Object.entries(value)) yield* snapshotLeaves(child, [...path, key]);
+}
+
+function changedLeaf(read, path, value) {
+  const recheck = structuredClone(read);
+  const parent = path.slice(0, -1).reduce((node, key) => node[key], recheck);
+  const key = path.at(-1);
+  const alternatives = {
+    nameWithOwner: 'Example/Repo', url: 'https://github.com/Example/Repo/pull/7',
+    headRefOid: 'c'.repeat(40), baseRefOid: 'c'.repeat(40), oid: 'c'.repeat(40),
+    state: { OPEN: 'CLOSED', QUEUED: 'LOCKED', APPROVED: 'COMMENTED', SUCCESS: 'FAILURE' }[value],
+  };
+  parent[key] = alternatives[key] ?? (typeof value === 'boolean' ? !value
+    : typeof value === 'number' ? value + 1 : `${value}-changed`);
+  return recheck;
+}
+
+test('stable scope rejects every queried leaf change in the re-read', () => {
+  const read = liveRead({ ...armed, ...contexts(run('ci'), status('legacy', 'SUCCESS')),
+    reviewRequests: page([{ requestedReviewer: { __typename: 'User', login: 'reviewer-two' } },
+      { requestedReviewer: { __typename: 'Team', slug: 'example-team' } }]) });
+  const leaves = [...snapshotLeaves(read)];
+  const cases = leaves.map(([path, value]) => ({ reads: savedPair(read, changedLeaf(read, path, value)), request: SCOPE_REQUEST }));
+  const [control, ...scopes] = probeScopes([{ reads: savedPair(read), request: SCOPE_REQUEST }, ...cases]);
+  const changes = leaves.flatMap(([path], index) => scopes[index] === null ? [] : [[path.join('.'), scopes[index]]]);
+  expect(changes).toEqual([]);
+  expect(control).toEqual(STABLE_SCOPE);
+});
+
+test('stable scope ignores key order in the re-read', () => {
+  const read = liveRead({}, 'Example/Repo');
+  const recheck = JSON.parse(JSON.stringify(read, (_key, value) => (value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).reverse()) : value)));
+  expect(probeScopes([{ reads: savedPair(read, recheck), request: SCOPE_REQUEST }])).toEqual([STABLE_SCOPE]);
+});
+
+test('stable scope keeps the base of a stable merge conflict', () => {
+  const baseRefName = 'release/stable';
+  const read = liveRead({ baseRefName, mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' });
+  expect(probeScopes([{ reads: savedPair(read), request: SCOPE_REQUEST }])).toEqual([{ ...STABLE_SCOPE, baseRefName }]);
+});
+
+test('stable scope rejects invalid requests and mismatched returned identities', () => {
+  const cases = [
+    ['PR 5 for PR 7', savedPair(liveRead({ number: 5, url: 'https://github.com/example/repo/pull/5' }))],
+    ['another repository', savedPair(liveRead({ url: 'https://github.com/other/repo/pull/7' }, 'other/repo'))],
+    ['URL with another PR number', savedPair(liveRead({ url: 'https://github.com/example/repo/pull/5' }))],
+    ['URL with another host', savedPair(liveRead({ url: 'https://example.test/example/repo/pull/7' }))],
+    ['invalid request repository', cleanPair(), { ...SCOPE_REQUEST, repo: 'example/..' }],
+    ['invalid request number', cleanPair(), { ...SCOPE_REQUEST, number: '7' }],
+    ['missing request', cleanPair(), null],
+  ];
+  expectRejectedScopes(cases);
+});
+
+test('stable scope rejects unavailable reads, malformed fields, bad numbers and invalid branches', () => {
+  const cases = [
+    ['missing pair', null],
+    ['missing re-read', savedPair(liveRead(), null)],
+    ['failed first read', savedPair({ httpStatus: 403 }, liveRead())],
+    ['failed re-read', savedPair(liveRead(), { errors: [{ type: 'FORBIDDEN' }] })],
+    ['repeated malformed field', savedPair(liveRead({ comments: page([{ body: false, author: user }]) }))],
+    ['omitted field', savedPair(liveRead({ isDraft: undefined }))],
+    ...[0, -1, 2 ** 53].map(number => [`returned number ${number}`, savedPair(liveRead({ number }))]),
+    ...['release/.locked', 'release/a.lock', 'release//stable'].map(baseRefName => [baseRefName, savedPair(liveRead({ baseRefName }))]),
+  ];
+  expectRejectedScopes(cases);
+});
+
+function expectRejectedScopes(cases) {
+  const scopes = probeScopes(cases.map(([, reads, request = SCOPE_REQUEST]) => ({ reads, request })));
+  expect(cases.map(([label], index) => [label, scopes[index]])).toEqual(cases.map(([label]) => [label, null]));
+}
+
 const INVALID = 'invalid request';
 for (const [name, request] of [
   ['an array repo', { repo: ['example/repo'], number: 7 }], ['a number repo', { repo: 7, number: 7 }],

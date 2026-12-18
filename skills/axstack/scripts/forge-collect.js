@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { readFileSync } from 'node:fs';
-import { decodeUtf8, githubPrUrl, repoSlug } from './lib/strict-input.js';
+import { branchName, decodeUtf8, githubPrUrl, repoSlug } from './lib/strict-input.js';
 
 export const TERMS = ['pagination', 'head-base', 'checks', 'reviews', 'threads', 'merge-queue', 'merge-state'];
 
@@ -386,6 +386,20 @@ function gate(first, second) {
   if (second.failed) return `re-read failed: ${second.failed}`;
   const changed = Object.keys({ ...first.pr, ...second.pr }).filter(key => canonical(first.pr[key]) !== canonical(second.pr[key]));
   return changed.length ? `pull request changed during collection: ${changed.join(', ')}` : null;
+}
+
+/** Return the requested PR's repository, number and base when two saved reads establish its scope. */
+export function stableScope(reads, request) {
+  const wanted = parseRequest(request);
+  if (!wanted || !record(reads)) return null;
+  const { pullRequest, recheck } = reads;
+  const first = decode(pullRequest, wanted), second = decode(recheck, wanted);
+  if (first.failed || gate(first, second)) return null;
+  if (Object.keys(first.byTerm).length || Object.keys(second.byTerm).length) return null;
+  // The repository name lives outside the PR snapshot, so compare it separately.
+  if (pullRequest.data.repository.nameWithOwner !== recheck.data.repository.nameWithOwner) return null;
+  const baseRefName = branchName(first.pr.baseRefName);
+  return baseRefName === null ? null : { ...wanted, baseRefName };
 }
 
 const blockersOf = terms => terms.filter(({ state }) => state === 'fail' || state === 'unknown').map(({ term }) => term);
