@@ -89,6 +89,23 @@ const fact = (overrides, name) => verdict(parse(overrides).facts[name]);
 const rejected = (obs) => obs.host === null && Object.values(obs.facts).every((f) => f.state === 'unknown');
 const rejects = (text) => rejected(parseObservation(text, AT));
 
+// Every record whose value is an exit status.
+const EXIT_KEYS = [
+  'pgrep.rc',
+  'ardia.cli.f',
+  'ardia.cli.x',
+  'ardia.ready.rc',
+  'sock.run.rc',
+  'sock.x11.rc',
+  'kvm.c',
+  'kvm.r',
+  'kvm.w',
+  'gpu.rc',
+  'cpus.rc',
+  'mem.rc',
+  'ps.ls',
+];
+
 // One supply as three records; 'err' and 'absent' are statuses, anything else is an ok value.
 function supply(name, type, online = 'absent', scope = 'absent') {
   const record = (attr, value) => `${name} ${attr} ${value === 'err' || value === 'absent' ? value : `ok ${value}`}`;
@@ -340,9 +357,19 @@ describe('the strict grammar rejects the whole observation', () => {
     for (const name of ['.', '..', 'a'.repeat(256), 'a'.repeat(1_000_000)]) {
       mutants.push([`supply name of ${name.length} chars`, valid.map((line) => line.replace(/^ps=AC /, `ps=${name} `))]);
     }
+    const OPTIONAL = new Set(['hostname', 'mem.total', 'mem.available']);
+    valid.forEach((line, i) => {
+      const key = line.slice(0, line.indexOf('='));
+      const without = [...valid.slice(0, i), ...valid.slice(i + 1)];
+      if (!OPTIONAL.has(key)) mutants.push([`delete required ${i}`, without]);
+      mutants.push([`trailing CR ${i}`, valid.map((old, j) => (j === i ? `${old}\r` : old))]);
+      mutants.push([`trailing space ${i}`, valid.map((old, j) => (j === i ? `${old} ` : old))]);
+    });
+    for (const key of EXIT_KEYS) mutants.push([`${key} 256`, swapLine(key, `${key}=256`)]);
     const survivors = mutants.filter(([, lines]) => !rejects(`${lines.join('\n')}\n`)).map(([name]) => name);
     expect(survivors).toEqual([]);
-    expect(mutants.length).toBe(valid.length * 3 + 2 + 1 + 2 + 4);
+    const required = valid.filter((line) => !/^(hostname|mem\.total|mem\.available)=/.test(line)).length;
+    expect(mutants.length).toBe(valid.length * 5 + 2 + 1 + 2 + 4 + required + EXIT_KEYS.length);
   });
 });
 
@@ -449,7 +476,7 @@ const readArgs = (path) => {
 
 // Runs PROBE with fixture paths swapped in and a PATH holding only the probe's tools.
 // setup(root, home) may build fixtures and returns path replacements.
-function runProbe({ shell = 'sh', hide = [], fakes = {}, setup, inspect } = {}) {
+function runProbe({ shell = 'sh', hide = [], fakes = {}, setup, inspect, binSh, env = {} } = {}) {
   const root = mkdtempSync(join(TMP, 'probe-fix-'));
   try {
     const bin = join(root, 'bin');
@@ -463,7 +490,7 @@ function runProbe({ shell = 'sh', hide = [], fakes = {}, setup, inspect } = {}) 
     }
     const home = join(root, 'home');
     mkdirSync(home);
-    let command = PROBE;
+    let command = binSh ? PROBE.replace('/bin/sh -c ', `${binSh} -c `) : PROBE;
     for (const [from, to] of Object.entries(setup?.(root, home) ?? {})) command = command.replaceAll(from, to);
     const run = Bun.spawnSync([Bun.which(shell), '-c', command], {
       cwd: home,
@@ -474,6 +501,7 @@ function runProbe({ shell = 'sh', hide = [], fakes = {}, setup, inspect } = {}) 
         XDG_DATA_HOME: join(root, 'xdg'),
         XDG_STATE_HOME: join(root, 'xdg'),
         XDG_CACHE_HOME: join(root, 'xdg'),
+        ...env,
       },
     });
     const text = run.stdout.toString();
@@ -488,10 +516,13 @@ const probeFact = (name, options) => verdict(parseObservation(runProbe(options),
 // Builds a power_supply tree. An entry is a record of attribute files, { link } for a
 // symlinked entry, or { loop: true } to add a subsystem link back to the class directory.
 // Attribute values are written verbatim, so a test controls every byte.
-function supplies(tree, { chassis = null, unreadable = [], classMode = null } = {}) {
+function supplies(tree, { chassis = null, unreadable = [], classMode = null, classFile = false } = {}) {
   return (root) => {
     const sysfs = join(root, 'power_supply');
-    if (tree) {
+    if (classFile) {
+      writeFileSync(sysfs, '');
+      chmodSync(sysfs, 0o755);
+    } else if (tree) {
       mkdirSync(sysfs);
       for (const [name, entry] of Object.entries(tree)) {
         if (entry.link) {
@@ -546,7 +577,7 @@ function lids(states) {
 }
 
 // Probes display with real Unix sockets (and plain files) in the runtime and X11 dirs.
-function probeSockets(shell, { run = [], x11 = [], runFiles = [], x11Files = [] }) {
+function probeSockets(shell, { run = [], x11 = [], runFiles = [], x11Files = [] }, probeOptions = {}) {
   const root = mkdtempSync(join(TMP, 'probe-sock-'));
   const servers = [];
   try {
@@ -559,7 +590,7 @@ function probeSockets(shell, { run = [], x11 = [], runFiles = [], x11Files = [] 
     for (const name of runFiles) writeFileSync(join(runDir, name), '');
     for (const name of x11Files) writeFileSync(join(x11Dir, name), '');
     const setup = () => ({ '/run/user': join(root, 'run-user'), '/tmp/.X11-unix': x11Dir });
-    return probeFact('display', { shell, setup });
+    return probeFact('display', { shell, setup, ...probeOptions });
   } finally {
     for (const server of servers) server.stop(true);
     removeFixture(root);
@@ -578,6 +609,9 @@ describe('PROBE', () => {
     expect(script).not.toMatch(/\b(awk|sed)\b/);
     expect(script).not.toMatch(/=(yes|no|unknown)\b/);
     expect(script).toContain('timeout -k 1 5 "$A" methods </dev/null >/dev/null 2>&1');
+    expect(script.startsWith('set -f; LC_ALL=C; export LC_ALL; ')).toBe(true);
+    expect(script).toContain('for p in "$2/$3"*;');
+    expect(script).toContain('test -d "$P" && ls -1A "$P"');
     // The CLI path is only ever file-tested or asked for `methods`.
     const otherUses = script
       .replaceAll('test -f "$A"', '')
@@ -809,6 +843,18 @@ describe('PROBE', () => {
       expect(host('i\0o\n')).toBeNull();
     });
 
+    test(`odd supply names and a plain class file never read as mains under ${shell}`, () => {
+      const ac = (tree, opts) => probeFact('ac', { shell, setup: supplies(tree, { chassis: 3, ...opts }) });
+      expect(ac({ 'BAT\n0': { type: 'Battery' } })).toBe('unknown');
+      expect(ac({ '..dots': { type: 'Battery' } })).toBe(false);
+      expect(ac(null, { classFile: true })).toBe('unknown');
+    });
+
+    test(`multi-line socket names never count under ${shell}`, () => {
+      expect(probeSockets(shell, { run: ['wayland-0\n1'] })).toBe(false);
+      expect(probeSockets(shell, { x11: ['X0\n1'] })).toBe(false);
+    });
+
     test(`each socket dir counts only its own family under ${shell}`, () => {
       expect(probeSockets(shell, { run: ['wayland-0'] })).toBe(true);
       expect(probeSockets(shell, { x11: ['X0'] })).toBe(true);
@@ -846,6 +892,17 @@ describe('PROBE', () => {
       });
     });
   }
+
+  const BASH = Bun.which('bash');
+  const UTF8 = ['C.UTF-8', 'en_US.UTF-8'];
+  test.skipIf(!BASH)('non-ASCII digits never count as sockets in a UTF-8 bash posix shell (skipped without bash)', () => {
+    for (const locale of UTF8) {
+      const options = { binSh: `${BASH} --posix`, env: { LC_ALL: locale, LANG: locale } };
+      expect(probeSockets('sh', { run: ['wayland-\u0660'] }, options)).toBe(false);
+      expect(probeSockets('sh', { x11: ['X\uFF10'] }, options)).toBe(false);
+      expect(probeSockets('sh', { run: ['wayland-0'] }, options)).toBe(true);
+    }
+  });
 
   test.skipIf(!Bun.which('sh'))('display reads yes when the own Wayland socket exists (skipped without sh)', () => {
     const root = mkdtempSync(join(TMP, 'probe-sock-'));
