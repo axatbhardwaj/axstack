@@ -1,7 +1,7 @@
 import { indexedCore, readModules } from './context-modules.js';
 import { applyContext } from './context-apply.js';
 import {
-  hostCardReport, localHostname, validHostname, readHosts, withHosts,
+  hostCardState, localHostname, plannedHostCard, validHostname, readHosts, withHosts,
 } from './context-hosts.js';
 import { profileText, projectFile } from './context-block.js';
 import { FILES, GEMINI, contextFiles, requireSafe } from './context-files.js';
@@ -9,30 +9,45 @@ import { LOCK, loadState, sameFile } from './context-state.js';
 export { projectContext } from './context-block.js';
 
 // Every doctor result leaves through withHostCard, because a dropped field would hide the card status.
+// Doctor calls afterWrite with hostCard and plan after each step, so that tests can inject a race.
 export function runContext(home, verb, apply, afterWrite = undefined, hostname = undefined) {
   if (verb !== 'doctor') return planContext(home, verb, apply, afterWrite, hostname);
   const local = hostname === undefined ? localHostname() : validHostname(hostname);
-  const hostCard = localHostCard(home, local);
-  return withHostCard(planContext(home, verb, apply, afterWrite, local), hostCard);
+  const before = localHostCard(home, local);
+  afterWrite?.('hostCard');
+  const seen = {};
+  const result = planContext(home, verb, apply, afterWrite, local, seen);
+  afterWrite?.('plan');
+  const planned = plannedHostCard(seen.hosts, local);
+  return withHostCard(result, [before, planned, localHostCard(home, local)]);
 }
 
 // An unsafe home reads as unreadable, because the card could not be checked.
 function localHostCard(home, hostname) {
   try {
-    return hostCardReport(contextFiles(home), hostname);
+    return hostCardState(contextFiles(home), hostname);
   } catch {
-    return 'unreadable';
+    return { status: 'unreadable' };
   }
 }
 
+const cardKey = state => state && `${state.status}:${state.hash ?? ''}`;
+
+// Report the last read and hold on any change, because snapshots that differ describe no real state.
 // A missing or unreadable card is a gap, because doctor exits 0 only for present or absent.
-function withHostCard(result, hostCard) {
-  const gaps = ['missing', 'unreadable'].includes(hostCard)
-    ? [...result.gaps, `Host card ${hostCard}`] : result.gaps;
+function withHostCard(result, [before, planned, after]) {
+  const changed = cardKey(before) !== cardKey(after) ||
+    (planned !== null && cardKey(planned) !== cardKey(after));
+  const hostCard = after.status;
+  const gaps = [
+    ...result.gaps,
+    ...(changed ? ['Host card changed during doctor'] : []),
+    ...(['missing', 'unreadable'].includes(hostCard) ? [`Host card ${hostCard}`] : []),
+  ];
   return { ...result, action: gaps.length ? 'held' : result.action, gaps, hostCard };
 }
 
-function planContext(home, verb, apply, afterWrite, hostname) {
+function planContext(home, verb, apply, afterWrite, hostname, seen = {}) {
   const destinations = [];
   const gaps = [];
   const held = { action: 'held', destinations, gaps };
@@ -64,6 +79,7 @@ function planContext(home, verb, apply, afterWrite, hostname) {
     hosts: check('hosts', () => readHosts(files)),
     hostname: undefined,
   } : null;
+  seen.hosts = profile?.hosts;
   if (profile?.hosts) profile.hostname = hostname === undefined ? localHostname() : validHostname(hostname);
   for (const [index, pair] of FILES.entries()) {
     const [path, alias] = pair;
