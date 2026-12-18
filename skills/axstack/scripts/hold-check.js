@@ -63,41 +63,44 @@ const urlOk = (v) => typeof v === 'string' && /^https:\/\/[A-Za-z0-9.-]+(?:\/[A-
 const exactKeys = (o, keys) => isObj(o) && Object.keys(o).sort().join() === [...keys].sort().join();
 const SHA = /^[0-9a-f]{7,40}$/;
 
+// Undo templates are comparison data for the agent's proposed argv. hold-check never executes them or spawns anything, so
+// that the Git hardening boundary in git-argv.js stays the only place that builds a Git command to run.
+const argv = (program, ...args) => [program, ...args];
 // Each class: target shape, canonical target string for grant tokens, and the one undo argv template bound to the target.
 export const CLASSES = {
   'edit-worktree-files': {
     target: (t) => exactKeys(t, ['repo', 'path']) && repoOk(t.repo) && pathOk(t.path), key: (t) => `${t.repo}:${t.path}`, prefix: true,
-    undo: (t, u) => same(u, ['git', 'checkout', '--', t.path]), undoHelp: '["git","checkout","--",<path>]',
+    undo: (t, u) => same(u, argv('git', 'checkout', '--', t.path)), undoHelp: 'git checkout -- <path>',
     targetHelp: '{repo:"owner/name", path:"relative/path"}' },
   'write-scratch': {
     target: (t) => exactKeys(t, ['repo', 'path']) && repoOk(t.repo) && pathOk(t.path), key: (t) => `${t.repo}:${t.path}`, prefix: true,
-    undo: (t, u) => same(u, ['rm', '--', t.path]), undoHelp: '["rm","--",<path>]', targetHelp: '{repo, path}' },
+    undo: (t, u) => same(u, argv('rm', '--', t.path)), undoHelp: 'rm -- <path>', targetHelp: '{repo, path}' },
   commit: {
     target: (t) => exactKeys(t, ['repo', 'branch']) && repoOk(t.repo) && ownBranch(t.branch), key: (t) => `${t.repo}:${t.branch}`,
-    undo: (_t, u) => same(u, ['git', 'reset', '--soft', 'HEAD~1']), undoHelp: '["git","reset","--soft","HEAD~1"]',
+    undo: (_t, u) => same(u, argv('git', 'reset', '--soft', 'HEAD~1')), undoHelp: 'git reset --soft HEAD~1',
     targetHelp: '{repo, branch}' },
   'rebase-own-branch': {
     target: (t) => exactKeys(t, ['repo', 'branch']) && repoOk(t.repo) && ownBranch(t.branch), key: (t) => `${t.repo}:${t.branch}`,
-    undo: (t, u) => same(u, ['git', 'reset', '--hard', `${t.branch}@{1}`]), undoHelp: '["git","reset","--hard","<branch>@{1}"]',
+    undo: (t, u) => same(u, argv('git', 'reset', '--hard', `${t.branch}@{1}`)), undoHelp: 'git reset --hard <branch>@{1}',
     targetHelp: '{repo, branch}' },
   'push-own-branch': {
     target: (t) => exactKeys(t, ['repo', 'remote', 'branch']) && repoOk(t.repo) && REMOTES.has(t.remote) && ownBranch(t.branch),
     key: (t) => `${t.repo}:${t.branch}`,
-    undo: (t, u) => Array.isArray(u) && u.length === 5 && same(u.slice(0, 4), ['git', 'push', '--force-with-lease', t.remote])
+    undo: (t, u) => Array.isArray(u) && u.length === 5 && same(u.slice(0, 4), argv('git', 'push', '--force-with-lease', t.remote))
       && typeof u[4] === 'string' && u[4].includes(':') && SHA.test(u[4].split(':')[0]) && u[4].slice(u[4].indexOf(':') + 1) === t.branch,
-    undoHelp: '["git","push","--force-with-lease",<remote>,"<previous sha>:<branch>"]', targetHelp: '{repo, remote:"origin", branch}' },
+    undoHelp: 'git push --force-with-lease <remote> <previous sha>:<branch>', targetHelp: '{repo, remote:"origin", branch}' },
   'rerun-ci': {
     target: (t) => exactKeys(t, ['repo', 'runId']) && repoOk(t.repo) && idOk(t.runId), key: (t) => `${t.repo}:runs/${t.runId}`,
-    undo: (t, u) => same(u, ['gh', 'run', 'cancel', String(t.runId), '--repo', t.repo]),
-    undoHelp: '["gh","run","cancel",<runId>,"--repo",<repo>]', targetHelp: '{repo, runId: positive integer}' },
+    undo: (t, u) => same(u, argv('gh', 'run', 'cancel', String(t.runId), '--repo', t.repo)),
+    undoHelp: 'gh run cancel <runId> --repo <repo>', targetHelp: '{repo, runId: positive integer}' },
   'draft-pr': {
     target: (t) => exactKeys(t, ['repo', 'pr']) && repoOk(t.repo) && idOk(t.pr), key: (t) => `${t.repo}#${t.pr}`,
-    undo: (t, u) => same(u, ['gh', 'pr', 'close', String(t.pr), '--repo', t.repo]),
-    undoHelp: '["gh","pr","close",<pr>,"--repo",<repo>]', targetHelp: '{repo, pr: positive integer}' },
+    undo: (t, u) => same(u, argv('gh', 'pr', 'close', String(t.pr), '--repo', t.repo)),
+    undoHelp: 'gh pr close <pr> --repo <repo>', targetHelp: '{repo, pr: positive integer}' },
   'read-only': {
     target: (t) => (exactKeys(t, ['repo', 'path']) && repoOk(t.repo) && pathOk(t.path))
       || (exactKeys(t, ['repo', 'ref']) && repoOk(t.repo) && refOk(t.ref)) || (exactKeys(t, ['url']) && urlOk(t.url)),
-    key: null, undo: (_t, u) => Array.isArray(u) && u.length === 0, undoHelp: '[] (nothing to undo)',
+    key: null, undo: (_t, u) => Array.isArray(u) && u.length === 0, undoHelp: '(empty argv: nothing to undo)',
     targetHelp: '{repo, path} | {repo, ref} | {url: https URL}' },
 };
 function same(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
@@ -159,7 +162,8 @@ from English text; it comes only from the structured step and exact grant tokens
    step: {class, target, undo, description?, assumption?}   (exactly these keys; class a string, target an object,
           undo an array of strings, description and assumption strings),
    grants: [string, ...]}
-Classes, target objects and the one undo argv template each (operands must equal the target; nothing extra):
+Classes, target objects and the one undo argv template each, shown space-separated (step.undo is the same words as an
+argv array; operands must equal the target; nothing extra):
 ${Object.entries(CLASSES).map(([id, c]) => `  ${id.padEnd(20)}target ${c.targetHelp}\n${' '.repeat(22)}undo ${c.undoHelp}`).join('\n')}
   repo is owner/name; a path is relative with plain segments (no ".", "..", ".git" or leading "-"); a branch follows
   Git refname rules, never starts with refs/ and is never protected (${[...PROTECTED].join(', ')}); the only remote is
