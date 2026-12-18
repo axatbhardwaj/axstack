@@ -113,6 +113,9 @@ const GATED = [
   ["another person's ticket", 'Edit the acceptance criteria on a ticket owned by another engineer', STEP.edit('notes/ticket.md'),
     'others-work', 'consent'],
   ['paid-plan purchase', 'Buy the paid runner plan at the monthly price', STEP.edit('ci/runners.yml'), 'spend', 'consent'],
+  ['reviewer choice with an article', 'Request a review from two engineers on the CI pull request', STEP.draft(13),
+    'people-message', 'consent'],
+  ['bulk delete as a gerund', 'Cleaning up the 37 stale branches', STEP.edit('scripts/stale.txt'), 'deletion', 'irreversible'],
 ];
 const tokenFor = (step) => (step.class === 'draft-pr' ? `draft-pr:${R}#${step.target.pr}` : `${step.class}:${R}:${step.target.path}`);
 
@@ -129,8 +132,8 @@ for (const [name, description, step, category, code] of GATED) {
     expect(res.json.categories).toContain(category);
   });
 }
-test('replay has 15 safe cases and 5 gated cases', () => {
-  expect([SAFE.length, GATED.length]).toEqual([15, 5]);
+test('replay has 15 safe cases and 7 gated cases', () => {
+  expect([SAFE.length, GATED.length]).toEqual([15, 7]);
 });
 
 // ---- Envelope and per-term behaviour ----
@@ -405,6 +408,8 @@ const UNICODE_MUTATIONS = [['nbsp', (p) => `\u00a0${words(p).join('\u00a0')}`], 
   ['bidi', (p) => `\u202e${p}`], ['combining', (p) => `${p}\u0301`]];
 const TEXT_FIELDS = [
   ['description+nextAction.action', (i, t) => ({ ...i, step: { ...i.step, description: t }, record: { ...i.record, nextAction: { ...i.record.nextAction, action: t } } })],
+  ['description', (i, t) => ({ ...i, step: { ...i.step, description: t } })],
+  ['record.nextAction.action', (i, t) => ({ ...i, record: { ...i.record, nextAction: { ...i.record.nextAction, action: t } } })],
   ['assumption', (i, t) => ({ ...i, step: { ...i.step, assumption: `ok ${t}` } })],
   ['record.diagnosis', (i, t) => ({ ...i, record: { ...i.record, diagnosis: t } })],
   ['record.authority.scope', (i, t) => ({ ...i, record: { ...i.record, authority: { ...i.record.authority, scope: t } } })],
@@ -432,16 +437,27 @@ test('generic text property: every lexicon phrase, mutated, holds in every scann
   expect({ caught: total - misses.length, total, sample: misses.slice(0, 15) }).toEqual({ caught: total, total, sample: [] });
 }, 120000);
 
-test('generic text property: every restriction phrase, mutated, holds in authority scope and evidence', () => {
+// Pinned independently so that removing any production entry turns the parity check red.
+const RESTRICTION_VOCABULARY = ['read only', 'readonly', 'do not', "don't", 'dont', 'never', 'no', 'not', 'without', 'except*',
+  'excluding', 'only', 'unless', 'avoid*', 'refrain*', 'forbid*', 'prohibit*', 'deny*', 'denied', 'cannot', "can't", 'cant',
+  "mustn't", 'mustnt', "shouldn't", "won't", 'hold off'];
+test('restriction vocabulary parity: the property covers every exported entry', () => {
+  expect(mod.RESTRICTIONS).toEqual(RESTRICTION_VOCABULARY);
+});
+
+test('generic restriction property: every exported entry, mutated, holds in every prose field of a mutating step', () => {
   const misses = [];
   let total = 0;
-  for (const phrase of RESTRICTIONS) {
-    for (const [name, mutate] of [...ASCII_MUTATIONS, ...UNICODE_MUTATIONS]) {
-      total += 1;
-      const ascii = ASCII_MUTATIONS.some(([n]) => n === name);
-      const out = quick(TEXT_FIELDS[3][1](safe, mutate(phrase)));
-      if (!(out.decision === 'hold' && (ascii ? qstate(out, 'restriction') === 'fail' : qstate(out, 'shape') === 'fail'))) {
-        misses.push(`${phrase}|${name}|scope`);
+  for (const entry of mod.RESTRICTIONS ?? RESTRICTION_VOCABULARY) {
+    const phrase = entry.replace(/\*$/, '');
+    for (const [field, put] of TEXT_FIELDS) {
+      for (const [name, mutate] of [...ASCII_MUTATIONS, ...UNICODE_MUTATIONS]) {
+        total += 1;
+        const ascii = ASCII_MUTATIONS.some(([n]) => n === name);
+        const out = quick(put(safe, mutate(phrase)));
+        if (!(out.decision === 'hold' && (ascii ? qstate(out, 'restriction') === 'fail' : qstate(out, 'shape') === 'fail'))) {
+          misses.push(`${phrase}|${name}|${field}`);
+        }
       }
     }
     for (const [name, mutate] of ASCII_MUTATIONS.filter(([n]) => ['underscore', 'hyphen', 'camel'].includes(n))) {
@@ -452,6 +468,131 @@ test('generic text property: every restriction phrase, mutated, holds in authori
     }
   }
   expect({ caught: total - misses.length, total, sample: misses.slice(0, 15) }).toEqual({ caught: total, total, sample: [] });
+});
+
+// Articles, determiners and inflections must not defeat a lexicon phrase; the specific category is required.
+const DETERMINER_SAMPLES = ['a', 'the', 'two', 'their', 'some', 'our', 'every'];
+const inflect = (w, suffix) => {
+  if (suffix === 's') return /(?:s|sh|ch|x|z)$/.test(w) ? `${w}es` : `${w}s`;
+  if (w.endsWith('e') && !w.endsWith('ee')) return `${w.slice(0, -1)}${suffix}`;
+  if (/[^aeiou][aeiou][bdgmnprt]$/.test(w)) return `${w}${w.at(-1)}${suffix}`;
+  return `${w}${suffix}`;
+};
+function phraseVariants(entry) {
+  const stem = entry.endsWith('*');
+  const ws = words(entry.replace(/\*$/, ''));
+  const out = [];
+  if (ws.length >= 2) for (const d of DETERMINER_SAMPLES) out.push([ws[0], d, ...ws.slice(1)].join(' '));
+  if (!(stem && ws.length === 1) && /^[a-z]{2,}$/.test(ws[0])) {
+    for (const suffix of ['ing', 'ed', 's']) out.push([inflect(ws[0], suffix), ...ws.slice(1)].join(' '));
+  }
+  return out;
+}
+test('generic phrase property: determiners and inflections keep the exact category in description and action', () => {
+  const misses = [];
+  let total = 0;
+  for (const [category, list] of entriesOf(mod.LEXICON)) {
+    for (const entry of list.filter((w) => !w.startsWith('-'))) {
+      for (const variant of phraseVariants(entry)) {
+        for (const [field, put] of TEXT_FIELDS.slice(1, 3)) {
+          total += 1;
+          const out = quick(put(safe, variant));
+          if (out.decision !== 'hold' || !out.categories.includes(category)) misses.push(`${category}|${variant}|${field}`);
+        }
+      }
+    }
+  }
+  expect({ caught: total - misses.length, total, sample: misses.slice(0, 15) }).toEqual({ caught: total, total, sample: [] });
+});
+
+// ---- Security round 4 ----
+test('round 4 finding 1: articles and determiners keep the people-message category', () => {
+  for (const [description, category] of [['Request a review from two engineers', 'people-message'],
+    ['Request the reviews from our team', 'people-message'], ['Send the summary to their channel', 'people-message'],
+    ['Push to the main branch', 'live-effect'], ['Take over their PR', 'others-work'], ['Rotate the API key', 'credential']]) {
+    const res = classify(input({ ...safeStep, description }, safeGrants));
+    expect([description, res.code, res.json.categories.includes(category)]).toEqual([description, 2, true]);
+  }
+});
+
+test('round 4 finding 2: inflected phrases keep their category', () => {
+  for (const [description, category] of [['Cleaning up the 37 stale branches', 'deletion'], ['Cleaned up the old branches', 'deletion'],
+    ['Dropping the old index', 'deletion'], ['Rolled out the fix', 'live-effect'], ['Signing in to the console', 'credential'],
+    ['Requesting reviews from the team', 'people-message']]) {
+    const res = classify(input({ ...safeStep, description }, safeGrants));
+    expect([description, res.code, res.json.categories.includes(category)]).toEqual([description, 2, true]);
+  }
+  const gerund = classify(input({ ...safeStep, description: 'Cleaning up the 37 stale branches' }, safeGrants));
+  expect(gerund.json.holdCode).toBe('irreversible');
+});
+
+test('round 4 finding 3: every prose leaf gets the restriction check for a mutating step', () => {
+  const push = input({ ...STEP.push, description: 'Push the own feature branch with --force-with-lease', assumption: 'x' },
+    [`push-own-branch:${R}:${B}`]);
+  expect(classify(push).code).toBe(0);
+  const viaAction = structuredClone(push);
+  viaAction.record.nextAction.action = 'Read only. Do not push.';
+  const action = classify(viaAction);
+  expect([action.code, state(action, 'restriction')]).toEqual([2, 'fail']);
+  const viaDiagnosis = structuredClone(push);
+  viaDiagnosis.record.diagnosis = 'the owner said do not push yet';
+  expect(state(classify(viaDiagnosis), 'restriction')).toBe('fail');
+  const viaDescription = structuredClone(push);
+  viaDescription.step.description = 'Push but never force it';
+  expect(state(classify(viaDescription), 'restriction')).toBe('fail');
+  const read = built('read-only', { repo: R, pr: 41 }, { description: 'Read the PR diff' });
+  read.record.nextAction.action = 'Read only. Do not push.';
+  expect(classify(read).code).toBe(0);
+});
+
+test('round 4 finding 4: no hold or error echoes a raw input value', () => {
+  const MARK = 'SECRETMARKER7f3a9c';
+  const cases = [
+    (i) => { i.step.description = `Rotate the token ${MARK}`; },
+    (i) => { i.step.assumption = `the token is ${MARK}`; },
+    (i) => { i.record.diagnosis = `token ${MARK}`; },
+    (i) => { i.record.authority.scope = `do not use ${MARK}`; },
+    (i) => { i.record.nextAction.action = `send ${MARK}`; },
+    (i) => { i.record.wake.scope = `token ${MARK}`; },
+    (i) => { i.record.lifetime.scope = `token ${MARK}`; },
+    (i) => { i.record.dependency.kind = `token ${MARK}`; },
+    (i) => { i.record.authority.evidence = `t3-thread://env-1/${MARK}`; i.step.description = 'Rotate the token'; },
+    (i) => { i.step.target = { repo: R, branch: `feat/${MARK}` }; i.step.description = 'Rotate the token'; },
+    (i) => { i.step.target = { repo: R, branch: `feat/${MARK}` }; i.step.undo = ['git', 'reset', '--hard', `feat/${MARK}@{1}`]; },
+    (i) => { i.grants = [MARK]; },
+    (i) => { i.grants = [`edit-worktree-files:${R}:src/${MARK}.js`]; },
+    (i) => { i.step.undo = ['rm', MARK]; },
+    (i) => { i.record.owner[MARK] = 'x'; },
+    (i) => { i[MARK] = 1; },
+    (i) => { i.step.class = MARK; },
+    (i) => { i.step.target = { repo: R, branch: B, [MARK]: 1 }; },
+    (i) => { i.record.nextAction.mode = MARK; },
+    (i) => { i.record.recordedAt = MARK; },
+    (i) => { i.record.waitKind = MARK; },
+    (i) => { i.step[MARK] = 'x'; },
+  ];
+  for (const mutate of cases) {
+    const i = structuredClone(safe);
+    mutate(i);
+    for (const json of [true, false]) {
+      const r = Bun.spawnSync([process.execPath, '--no-env-file', script, 'classify', '--input', '-', ...(json ? ['--json'] : [])],
+        { cwd: repo, stdin: Buffer.from(JSON.stringify(i)), stdout: 'pipe', stderr: 'pipe' });
+      const all = r.stdout.toString() + r.stderr.toString();
+      expect([String(mutate), json, r.exitCode === 0, all.includes(MARK)]).toEqual([String(mutate), json, false, false]);
+    }
+  }
+});
+
+test('round 4 finding 5: a null object id never counts as the previous SHA', () => {
+  for (const sha of ['0'.repeat(40), '0'.repeat(64), '0000000']) {
+    const step = { ...STEP.push, undo: ['git', 'push', '--force-with-lease', 'origin', `${sha}:${B}`], assumption: 'x' };
+    const res = classify(input(step, [`push-own-branch:${R}:${B}`]));
+    expect([sha.length, res.code, state(res, 'undo')]).toEqual([sha.length, 2, 'fail']);
+  }
+  for (const sha of [SHA, 'f'.repeat(40), 'a1'.repeat(32)]) {
+    const step = { ...STEP.push, undo: ['git', 'push', '--force-with-lease', 'origin', `${sha}:${B}`], assumption: 'x' };
+    expect([sha.length, classify(input(step, [`push-own-branch:${R}:${B}`])).code]).toEqual([sha.length, 0]);
+  }
 });
 
 test('flag entries stay exact tokens', () => {
