@@ -5,15 +5,19 @@
 // normalizes. Every check returns null for unknown.
 //
 // Export                       | Accepts exactly                                   | Returns
-// decodeUtf8(bytes)            | a Uint8Array of valid UTF-8 (fatal), no BOM       | string or null
+// decodeUtf8(bytes)            | a Uint8Array (Buffer included) of valid UTF-8     | string or null
+//                              | (fatal) without BOM; any other type is null       |
 // readStrictJson(path,         | a regular file (no symlink) of at most maxBytes,  | {value} or {reason}
-//   {maxBytes})                | strict UTF-8 without BOM, valid JSON              |
+//   {maxBytes})                | strict UTF-8 without BOM, valid JSON; maxBytes is |
+//                              | a positive safe integer or the reason is bad-limit|
 // ticketId(s)                  | ^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$, not none or     | s or null
 //                              | unknown in any case                               |
 // repoSlug(s)                  | owner/name, each ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$| {owner, name} or null
 //                              | and not . or ..                                   |
 // branchName(s)                | ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ without ..    | s or null
-//                              | // @{ a trailing / or . or a .lock suffix         |
+//                              | // @{ a trailing / or . or a path segment that    |
+//                              | starts with . or ends with .lock, so that every   |
+//                              | accepted value passes git check-ref-format        |
 // githubPrUrl(s)               | exactly https://github.com/<owner>/<name>/pull/<n>| {repo: {owner, name},
 //                              | with a repoSlug pair and n of 1-15 digits with no |  pr: '<digits>'} or null
 //                              | leading zero                                      |
@@ -120,7 +124,8 @@ export function repoSlug(s) {
 }
 
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
-const BRANCH_FORBIDDEN = /\.\.|\/\/|@\{|[/.]$|\.lock$/;
+// Segment rules match git check-ref-format: no segment starts with . or ends with .lock.
+const BRANCH_FORBIDDEN = /\.\.|\/\/|@\{|[/.]$|(?:^|\/)\.|\.lock(?:\/|$)/;
 export const branchName = (s) => (match(BRANCH, s) && !BRANCH_FORBIDDEN.test(s) ? s : null);
 
 const PR_URL = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/([1-9][0-9]{0,14})$/;
