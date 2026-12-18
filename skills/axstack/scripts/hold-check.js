@@ -51,7 +51,11 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 // Each class: target shapes, canonical key (for grants), token parser (the same validators) and undo template. Every
 // mutating undo names its exact target (path, runId or pr). write-scratch carries the facts the agent asserts about the
 // one new file, so that rm removes only what the step created while the decision still reads no file system.
-const SCRATCH_FACTS = { kind: 'file', existed: false };
+// parentExisted: the file's directory existed before, so that rm leaves no created directory behind.
+const SCRATCH_FACTS = { kind: 'file', existed: false, parentExisted: true };
+// A rerun is reversible only when cancelling it restores everything: a pull_request run that deploys nothing and
+// shares no concurrency group (a shared group can cancel another run, which no cancel restores).
+const RERUN_FACTS = { trigger: 'pull_request', deploys: false, concurrency: 'none' };
 export const CLASSES = new Map([
   ['write-scratch', {
     target: (t) => hasKeys(t, ['repo', 'path', ...Object.keys(SCRATCH_FACTS)]) && repoOk(t.repo) && pathOk(t.path)
@@ -62,21 +66,16 @@ export const CLASSES = new Map([
       if (tail.endsWith('/')) return pathOk(tail.slice(0, -1)) ? { prefix: true } : null;
       return pathOk(tail) ? { prefix: false } : null;
     },
-    targetHelp: '{repo, path, kind: "file", existed: false}', undo: (t, u) => same(u, argv('rm', '--', t.path)),
+    targetHelp: '{repo, path, kind: "file", existed: false, parentExisted: true}', undo: (t, u) => same(u, argv('rm', '--', t.path)),
     undoHelp: 'rm -- <path>' }],
   ['rerun-ci', {
-    // Cancelling cannot undo a publish or deploy, so only a non-deploying pull_request run is reversible.
-    target: (t) => hasKeys(t, ['repo', 'runId', 'trigger', 'deploys']) && repoOk(t.repo) && idOk(t.runId)
-      && t.trigger === 'pull_request' && t.deploys === false,
+    target: (t) => hasKeys(t, ['repo', 'runId', ...Object.keys(RERUN_FACTS)]) && repoOk(t.repo) && idOk(t.runId)
+      && Object.entries(RERUN_FACTS).every(([k, v]) => t[k] === v),
     key: (t) => `${t.repo}:runs/${t.runId}`,
     token: (repo, tail) => (repoOk(repo) && /^runs\/[1-9][0-9]*$/.test(tail) && idOk(Number(tail.slice(5))) ? { prefix: false } : null),
-    targetHelp: '{repo, runId, trigger: "pull_request", deploys: false}',
+    targetHelp: '{repo, runId, trigger: "pull_request", deploys: false, concurrency: "none"}',
     undo: (t, u) => same(u, argv('gh', 'run', 'cancel', String(t.runId), '--repo', t.repo)),
     undoHelp: 'gh run cancel <runId> --repo <repo>' }],
-  ['draft-pr', {
-    target: (t) => hasKeys(t, ['repo', 'pr']) && repoOk(t.repo) && idOk(t.pr), key: (t) => `${t.repo}#${t.pr}`, token: null,
-    targetHelp: '{repo, pr}', undo: (t, u) => same(u, argv('gh', 'pr', 'close', String(t.pr), '--repo', t.repo)),
-    undoHelp: 'gh pr close <pr> --repo <repo>' }],
   ['read-only', {
     target: (t) => (hasKeys(t, ['repo', 'path']) && repoOk(t.repo) && pathOk(t.path))
       || (hasKeys(t, ['repo', 'ref']) && repoOk(t.repo) && refOk(t.ref))
@@ -93,11 +92,6 @@ export function parseToken(grant) {
   if (colon < 1 || cls === undefined || cls.key === null) return null;
   const rest = grant.slice(colon + 1);
   const name = grant.slice(0, colon);
-  if (name === 'draft-pr') {
-    const [repo, pr, more] = rest.split('#');
-    return more === undefined && repoOk(repo) && /^[1-9][0-9]*$/.test(pr ?? '') && idOk(Number(pr)) && `${repo}#${Number(pr)}` === rest
-      ? { cls: name, key: rest } : null;
-  }
   const at = rest.indexOf(':');
   if (at < 1) return null;
   const ok = cls.token(rest.slice(0, at), rest.slice(at + 1));
@@ -172,15 +166,18 @@ authority.scope: a string, as wait-record.js requires, with structure inside it:
   for my approval"), an empty segment, a leading or trailing space, a tab, a newline or any other whitespace makes
   restriction fail.
 Fixed rule: No reversible class runs git in its undo, because filters, hooks, line-ending conversion and a HEAD
-  elsewhere make a git undo change more than its target. The reversible set is exactly these four classes, each with
-  its typed target and the one undo argv template, shown space-separated (operands must equal the target):
+  elsewhere make a git undo change more than its target. A class stays reversible only when its undo provably
+  restores the target and leaves everything else unchanged. The reversible set is exactly these three classes, each
+  with its typed target and the one undo argv template, shown space-separated (operands must equal the target):
 ${[...CLASSES].map(([id, c]) => `  ${id.padEnd(20)}target ${c.targetHelp}\n${' '.repeat(22)}undo ${c.undoHelp}`).join('\n')}
-  write-scratch names one file and asserts its facts (kind "file", existed false); a missing or other value is
-  unknown. A directory-prefix grant may still cover the file. rerun-ci holds unless trigger is "pull_request" and
-  deploys is false, because cancelling cannot undo a publish or deploy. Facts are caller claims; hold-check reads no
-  file system, Git or network.
-  edit-worktree-files, commit, rebase-own-branch and push-own-branch are not classes: such a step holds with operation
-  unknown and holdCode irreversible, and their tokens fail restriction in grants and scope. A hold from this
+  write-scratch names one file and asserts its facts (kind "file", existed false, parentExisted true, so that rm
+  leaves no created directory behind); a missing or other value is unknown. A directory-prefix grant may still cover
+  the file. rerun-ci holds unless trigger is "pull_request", deploys is false and concurrency is "none", because
+  cancelling cannot undo a publish, a deploy or another run cancelled by a shared concurrency group. Facts are caller
+  claims; hold-check reads no file system, Git or network.
+  edit-worktree-files, commit, rebase-own-branch, push-own-branch and draft-pr are not classes: such a step holds with
+  operation unknown and holdCode irreversible, and their tokens fail restriction in grants and scope. draft-pr is out
+  because GitHub assigns the number on creation, so the undo has nothing to bind to before the step. A hold from this
   classifier never revokes standing own-branch authority: own-branch edits, commits, rebases and pushes run under
   that authority, not through this classifier.
   Settings, bulk deletion, reviewer or people requests, others' work, spend and credentials have no class, so they
@@ -193,7 +190,7 @@ Atom grammar (one parser for step.target, grant tokens and scope tokens): repo i
   and runId are positive integers.
 Grant tokens: class:canonical-target, matched by exact class and exact target bytes:
   write-scratch:<repo>:<path>         (or a directory prefix <repo>:<dir>/)
-  rerun-ci:<repo>:runs/<runId>   draft-pr:<repo>#<pr>
+  rerun-ci:<repo>:runs/<runId>
   read-only needs no grant. Any grant string that is not a token holds the step.
 Record leaf table: every Wait v2 leaf is identity, prose, the structured scope or a closed enum and is visited; an
   unknown key at any depth, or an unknown top-level input key, holds. recordType must be waiting-turn (closing holds);
