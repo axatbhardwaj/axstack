@@ -288,6 +288,18 @@ describe('malformed inputs', () => {
       expect(result.state).toBe('unknown');
     }
   });
+
+  test('card hosts outside the card name grammar read as a malformed card', () => {
+    for (const host of ['_invalid', 'IO', 'io.local', '-io', ' io', 'io\n', 'a'.repeat(64)]) {
+      const result = classify({
+        card: { host, accepts: TASK_CLASSES, denies: [] },
+        observation: { ...envelope(), host },
+        task: 'heavy-cpu',
+        nowMs: NOW,
+      });
+      expect(result).toEqual({ state: 'unknown', reason: 'malformed host card' });
+    }
+  });
 });
 
 describe('hostile card arrays', () => {
