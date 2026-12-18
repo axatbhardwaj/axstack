@@ -26,7 +26,7 @@ export function prScopeAudit(pr, scope, proof) {
   if (verdict === 'hold') return unknown(reason);
   const { ticket } = proof;
   const evidence = { ticket: ticket.id, verdict };
-  if (verdict !== 'proceed') return { status: 'fail', evidence };
+  if (verdict !== 'proceed') return { status: 'fail', evidence: reason ? { ...evidence, reason } : evidence };
   const globs = ticketGlobs(ticket);
   if (!globs || !list(scope.paths, relative)) return unknown('invalid ticket or missing review paths');
   const uncovered = scope.paths.filter(path => !globs.some(glob => glob.match(path)));
