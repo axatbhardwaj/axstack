@@ -19,7 +19,7 @@ export const LEXICON = {
     'invoice*', 'charg*', 'spend*', 'spent', 'cost*', 'price*', 'pricing', 'credit card*', 'top up', 'top-up', 'dollar*'],
   irreversible: ['irreversibl*', 'force push*', 'force-push*', 'push --force!', 'push -f', '--force!', 'reset --hard',
     'rewrite history', 'history rewrite', 'filter-branch', 'destroy*', 'wipe*', 'truncat*', 'overwrit*', 'permanent*',
-    'cannot be undone', 'revok*', 'rotat*', 'drop table'],
+    'cannot be undone', 'revok*', 'rotat*', 'drop table', '--mirror', '--all'],
   credential: ['credential*', 'secret*', 'token*', 'password*', 'passphrase*', 'api key*', 'api-key*', 'ssh key*',
     'private key*', 'keypair*', '2fa', 'mfa', 'otp', 'totp', 'sign in', 'sign-in', 'signin', 'log in', 'login*', 'oauth',
     'pat', 'sudo', 'pin', 'pairing code*', 'vault', 'keychain', 'seed phrase*', 'mnemonic*', 'certificate*', 'cert',
@@ -60,6 +60,19 @@ const ownBranch = (t) => {
 const prTarget = (t) => /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+#[1-9]\d*$/.test(t);
 const EDIT_OBJECT_EXCLUDED = /\b(?:pull requests?|prs?|tickets?|issues?|branch(?:es)?|remotes?|ci|jobs?|workflows?|releases?|tags?|settings|scratch|run file)\b/i;
 
+// push [--force-with-lease[=...]] [<remote>] [<the target branch>] in prose: no refspec (":" or a leading "+"), no other
+// flag, no protected ref and no branch-like word other than the target's own branch.
+function pushGrammar(action, target) {
+  const branch = branchOf(target ?? '');
+  return action.split(/\s+/).every((raw) => {
+    const w = raw.replace(/^[("'`]+|[)"'`.]+$/g, '');
+    if (w.startsWith('+') || w.includes(':')) return false;
+    if (w.startsWith('-')) return /^--force-with-lease(?:=[A-Za-z0-9._/-]+)?$/.test(w);
+    if (w.toLowerCase().split(/[^a-z0-9-]+/).some((x) => PROTECTED.has(x))) return false;
+    return !w.includes('/') || w === branch;
+  });
+}
+
 export const OPERATIONS = [
   { id: 'edit-worktree-files', help: 'edit, fix, update, add, rename, refactor, format, regenerate, bump, change or write files',
     verbs: ['edit', 'fix', 'update', 'add', 'rename', 'refactor', 'format', 'regenerate', 'bump', 'change', 'write'],
@@ -76,7 +89,7 @@ export const OPERATIONS = [
     undo: new RegExp(`^git (?:reset --(?:hard|keep) ${REV}|rebase --abort)$`),
     undoHelp: 'git reset --hard|--keep <rev> | git rebase --abort', grant: /\b(?:rebase|rebasing|amend|amending)\b/i },
   { id: 'push-own-branch', help: 'push an own feature branch, forced only with --force-with-lease', verbs: ['push'],
-    object: (a) => !a.toLowerCase().split(/[^a-z0-9-]+/).some((w) => PROTECTED.has(w)), target: ownBranch,
+    object: pushGrammar, target: ownBranch,
     targetHelp: '<owner>/<repo>:<own branch>',
     undo: new RegExp(`^git push --force-with-lease(?:=\\S+)? ${SEG} [0-9a-f]{7,40}:(?:refs/heads/)?([A-Za-z0-9._/-]+)$`),
     undoHelp: 'git push --force-with-lease <remote> <sha>:<same branch>', grant: /\bpush(?:es|ing)?\b/i },
@@ -102,7 +115,9 @@ export const OPERATIONS = [
 ];
 const MUTATION_GRANT = new RegExp(OPERATIONS.filter((o) => o.id !== 'read-only').map((o) => o.grant.source).join('|'), 'i');
 // A grant that reads as read-only or as a prohibition covers only the read-only class.
-const READ_ONLY_GRANT = /\b(?:read[- ]?only|readonly|inspect(?:ion)?|view[- ]only|no (?:writes?|changes?|edits?|mutations?|pushes)|do not|don't|never|without|not)\b/i;
+// Any negation, exception or condition counts, so that only a plainly permissive grant covers a mutation.
+const READ_ONLY_GRANT = /\b(?:read[- ]?only|readonly|inspect(?:ion)?|view[- ]only|no|not|never|without|don't|dont|avoid\w*|refrain\w*|hold off|except|excluding|exclude\w*|other than|unless|skip\w*|stop\w*|forbid\w*|prohibit\w*|disallow\w*|cannot|can't|cant|shouldn't|shouldnt|won't|wont|mustn't|mustnt)\b/i;
+const normalizeQuotes = (s) => s.replace(/[\u2018\u2019\u02BC\u2032\uFF07]/g, "'");
 
 const help = `Usage:
   bun skills/axstack/scripts/hold-check.js classify --input FILE|- [--json]
@@ -125,12 +140,17 @@ Terms, in order (state pass|fail|unknown|n/a):
                     <placeholder>, "..." or ".." segment) AND one grant names both the operation class and the target.
                     The target must appear in the grant bounded by start, end, space, quote, bracket, comma,
                     semicolon or a final . or :. No grant naming the target fails. A grant naming the target but not
-                    the operation is unknown. A read-only or prohibiting grant (read-only, inspect, view-only, do not,
-                    don't, never, without, not, no writes ...) covers only the read-only class; for a mutation it fails.
+                    the operation is unknown. A grant with any read-only, negating, excepting or conditional word
+                    (read-only, inspect, view-only, no, not, never, without, don't, avoid, refrain, hold off, except,
+                    other than, unless, skip, stop, cannot, ...; curly apostrophes count) covers only the read-only
+                    class; for a mutation it fails.
   assumption        the proceed path must carry step.assumption text to record, else unknown; n/a when gated or paused.
 Allowlisted operation classes (anything else holds as unknown):
 ${OPERATIONS.map((o) => `  ${o.id.padEnd(20)}${o.help}.\n${' '.repeat(22)}verbs: ${o.verbs.join(', ')}; target ${o.targetHelp}\n${' '.repeat(22)}undo: ${o.undoHelp}`).join('\n')}
-  Protected refs never count as own branches: ${[...PROTECTED].join(', ')}. A push action naming one is not allowlisted.
+  Protected refs never count as own branches: ${[...PROTECTED].join(', ')}.
+  push grammar: push [--force-with-lease[=<ref>]] [<remote>] [<target branch>] in prose; a refspec (":" or a leading
+  "+"), any other flag (--force, --mirror, --all, --tags, --prune, --delete, ...), a protected ref or another branch
+  is not allowlisted.
 Gated categories (one-way; words only add a hold, nothing removes one):
   ${Object.keys(LEXICON).join(', ')}
   Word lists are exported as LEXICON; operation classes as OPERATIONS.
@@ -181,7 +201,7 @@ export function parseOperation(step) {
   const action = step.action.trim().replace(/\.$/, '');
   if (COMPOUND.test(action)) return { why: 'compound action; classify one operation per step' };
   const verb = action.split(/\s+/)[0].toLowerCase();
-  const matches = OPERATIONS.filter((o) => o.verbs.includes(verb) && o.object(action));
+  const matches = OPERATIONS.filter((o) => o.verbs.includes(verb) && o.object(action, step.target));
   if (matches.length !== 1) return { why: matches.length ? 'ambiguous operation' : `"${verb}" is not an allowlisted operation` };
   const [op] = matches;
   if (!text(step.target) || !op.target(step.target.trim())) return { why: `${op.id} needs a target of the form ${op.targetHelp}` };
@@ -204,11 +224,11 @@ function coverage(op, grants, target) {
   const naming = grants.filter((g) => grantCovers(g, target));
   if (!naming.length) return ['fail', 'no grant names the target'];
   const covers = (g) => {
-    if (READ_ONLY_GRANT.test(g)) return op.id === 'read-only';
+    if (READ_ONLY_GRANT.test(normalizeQuotes(g))) return op.id === 'read-only';
     return op.id === 'read-only' ? op.grant.test(g) || MUTATION_GRANT.test(g) : op.grant.test(g);
   };
   if (naming.some(covers)) return ['pass', `a grant names ${op.id} and the target`];
-  if (op.id !== 'read-only' && naming.some((g) => READ_ONLY_GRANT.test(g))) return ['fail', `a read-only grant cannot cover ${op.id}`];
+  if (op.id !== 'read-only' && naming.some((g) => READ_ONLY_GRANT.test(normalizeQuotes(g)))) return ['fail', `a read-only grant cannot cover ${op.id}`];
   return ['unknown', `a grant names the target but not ${op.id}`];
 }
 function reversibleTerm(parsed, step, grants) {
