@@ -42,7 +42,7 @@ See [Seven roles plus Council](workflows.md#seven-roles-plus-council) for exact 
 
 ## Quota pacing and dispatch
 
-`axstack quota` (also `axstack-quota`) computes normalized headroom across live Claude, OpenAI, and Google pools:
+`axstack quota` computes normalized headroom across live Claude, OpenAI, and Google pools:
 
 - Claude and OpenAI usage comes from the configured CLIProxyAPI hub; Google Neon usage comes from the official `agy usage --json` CLI in T3's hashed usage home (`gemini-weekly` and `gemini-5h` only; `3p-*` buckets are ignored).
 - A private `0600` cache (`~/.cache/axstack/quota.json`) serves fresh reads for 90 seconds, falls back to stale telemetry for up to 6 hours, and drops individual failing seats without poisoning the pool.
