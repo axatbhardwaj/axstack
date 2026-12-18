@@ -61,21 +61,49 @@ export const tokenize = (text) => text.replace(/([a-z])([A-Z])/g, '$1 $2').repla
   .replace(/([A-Za-z])([0-9])/g, '$1 $2').replace(/([0-9])([A-Za-z])/g, '$1 $2')
   .toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
 const rawTokens = (text) => text.split(/\s+/).map((w) => w.replace(/^[("'`[]+|[)"'`\],;.:!?]+$/g, '')).filter(Boolean);
-const compileEntry = (entry) => {
+// The one phrase compiler. Loose entries (the lexicon) let articles and determiners sit between phrase words and match
+// each word's inflections (-s, -es, -d, -ed, -ing, a dropped e, a doubled consonant, y to ies or ied), so that "request
+// a review" and "cleaning up" keep their category. Restriction entries are compiled strict, because inflecting function
+// words makes other words ("not" to "notes").
+export const DETERMINERS = new Set(['a', 'an', 'the', 'some', 'any', 'all', 'both', 'each', 'every', 'several', 'many', 'few',
+  'one', 'two', 'three', 'four', 'five', 'our', 'their', 'my', 'your', 'his', 'her', 'its', 'this', 'that', 'these', 'those']);
+const isDeterminer = (w) => DETERMINERS.has(w) || /^[0-9]+$/.test(w);
+export function inflectionOf(token, base) {
+  if (token === base) return true;
+  const last = base.at(-1);
+  const forms = [`${base}s`, `${base}es`, `${base}d`, `${base}ed`, `${base}ing`, `${base}${last}ed`, `${base}${last}ing`];
+  if (base.endsWith('e')) forms.push(`${base.slice(0, -1)}ing`, `${base.slice(0, -1)}ed`);
+  if (base.endsWith('y')) forms.push(`${base.slice(0, -1)}ies`, `${base.slice(0, -1)}ied`);
+  return forms.includes(token);
+}
+const compileEntry = (entry, loose) => {
   if (entry.startsWith('-')) return { entry, flag: entry };
   const stem = entry.endsWith('*');
-  return { entry, words: tokenize(stem ? entry.slice(0, -1) : entry), stem };
+  return { entry, words: tokenize(stem ? entry.slice(0, -1) : entry), stem, loose };
 };
+function wordMatches(c, j, token) {
+  if (token === undefined) return false;
+  const base = c.words[j];
+  if (c.stem && j === c.words.length - 1) return token.startsWith(base);
+  return c.loose ? inflectionOf(token, base) : token === base;
+}
 function entryMatches(c, words, raw) {
   if (c.flag) return raw.includes(c.flag);
-  const last = c.words.length - 1;
-  for (let i = 0; i + last < words.length; i++) {
-    if (c.words.every((w, j) => (j === last && c.stem ? words[i + j].startsWith(w) : words[i + j] === w))) return true;
+  for (let i = 0; i < words.length; i++) {
+    if (!wordMatches(c, 0, words[i])) continue;
+    let at = i + 1;
+    let j = 1;
+    while (j < c.words.length && at < words.length) {
+      if (wordMatches(c, j, words[at])) { j++; at++; }
+      else if (c.loose && isDeterminer(words[at])) at++;
+      else break;
+    }
+    if (j === c.words.length) return true;
   }
   return false;
 }
-const LEXICON_ENTRIES = new Map([...LEXICON].map(([category, list]) => [category, list.map(compileEntry)]));
-const RESTRICTION_ENTRIES = RESTRICTIONS.map(compileEntry);
+const LEXICON_ENTRIES = new Map([...LEXICON].map(([category, list]) => [category, list.map((e) => compileEntry(e, true))]));
+const RESTRICTION_ENTRIES = RESTRICTIONS.map((e) => compileEntry(e, false));
 
 // ---- One atom grammar for every target string ----------------------------------------------------
 // ASCII segments that start and end alphanumeric (a path segment may lead with a dot); no %, \, ~, :, @{, space,
@@ -117,7 +145,9 @@ const hasKeys = (o, keys) => o !== null && typeof o === 'object' && !Array.isArr
 // anything, so that the Git hardening boundary in git-argv.js stays the only place that builds a Git command to run.
 const argv = (program, ...args) => [program, ...args];
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-const SHA = /^[0-9a-f]{7,40}$/;
+// A previous commit id: 7 to 40 hex (SHA-1) or 64 hex (SHA-256), never the all-zero null object id.
+const SHA = /^(?:[0-9a-f]{7,40}|[0-9a-f]{64})$/;
+const shaOk = (v) => SHA.test(v) && !/^0+$/.test(v);
 // Each class: target shapes, canonical key (for grants), token parser (the same validators) and undo template.
 const pathClass = (undo, undoHelp) => ({
   target: (t) => hasKeys(t, ['repo', 'path']) && repoOk(t.repo) && pathOk(t.path), key: (t) => `${t.repo}:${t.path}`,
@@ -141,7 +171,7 @@ export const CLASSES = new Map([
   ['rebase-own-branch', branchClass(['repo', 'branch'], (t, u) => same(u, argv('git', 'reset', '--hard', `${t.branch}@{1}`)),
     'git reset --hard <branch>@{1}')],
   ['push-own-branch', branchClass(['repo', 'remote', 'branch'], (t, u) => Array.isArray(u) && u.length === 5
-    && same(u.slice(0, 4), argv('git', 'push', '--force-with-lease', t.remote)) && SHA.test(u[4].split(':')[0])
+    && same(u.slice(0, 4), argv('git', 'push', '--force-with-lease', t.remote)) && shaOk(u[4].split(':')[0])
     && u[4] === `${u[4].split(':')[0]}:${t.branch}`, 'git push --force-with-lease origin <previous sha>:<branch>')],
   ['rerun-ci', {
     target: (t) => hasKeys(t, ['repo', 'runId']) && repoOk(t.repo) && idOk(t.runId), key: (t) => `${t.repo}:runs/${t.runId}`,
@@ -203,7 +233,7 @@ function walk(node, value, path, out) {
     }
     for (const key of Object.keys(value)) {
       const child = node.fields.get(key);
-      if (child === undefined) out.shape.push(`unknown key ${path}.${key}`);
+      if (child === undefined) out.shape.push(`an unknown key under ${path}`);
       else walk(child, value[key], `${path}.${key}`, out);
     }
   } else if (node.kind === 'array') {
@@ -214,12 +244,11 @@ function walk(node, value, path, out) {
     for (const [i, v] of value.entries()) walk(node.of, v, `${path}[${i}]`, out);
   } else if (node.kind === 'prose') out.prose.push([path, value]);
   else if (node.kind === 'enum') {
-    if (!node.values.has(value)) out.shape.push(`${path} ${JSON.stringify(value)} is not allowed`);
+    if (!node.values.has(value)) out.shape.push(`${path} is outside its closed set`);
   } else if (node.kind === 'mode') out.mode = value;
 }
 const INPUT_KEYS = new Set(['record', 'step', 'grants']);
 const STEP_KEYS = new Set(['class', 'target', 'undo', 'description', 'assumption']);
-const RESTRICTED_FIELDS = new Set(['record.authority.scope', 'record.authority.evidence']);
 
 const help = `Usage:
   bun skills/axstack/scripts/hold-check.js classify --input FILE|- [--json]
@@ -251,9 +280,12 @@ Record leaf table: every Wait v2 leaf is identity, prose or a closed enum and is
   or an unknown top-level input key, holds. recordType must be waiting-turn (closing holds); waitKind must be one of
   ${ELIGIBLE_WAIT_KINDS.join(', ')}; nextAction.mode must be agent, or read-only for a read-only step.
 Word checks: one tokenizer. Text with any character outside printable ASCII (non-ASCII letters, combining marks, format
-  or bidi characters) holds and is never stripped. Otherwise camelCase splits, case folds and every other
-  non-alphanumeric run separates words; lexicon and restriction phrases compile through the same function. Flag entries
-  (--force, -f, --mirror, --all, -d, -D, --delete) match only exact whitespace-delimited tokens.
+  or bidi characters) holds and is never stripped. Otherwise camelCase and letter-digit boundaries split, case folds
+  and every other non-alphanumeric run separates words; lexicon and restriction phrases compile through the same
+  function. Lexicon phrases are loose: articles and determiners (${[...DETERMINERS].join(', ')} and numbers) may sit
+  between words, and each word matches its inflections (-s, -es, -d, -ed, -ing, dropped e, doubled consonant, -ies,
+  -ied). Restriction phrases are strict. Flag entries (--force, -f, --mirror, --all, -d, -D, --delete) match only exact
+  whitespace-delimited tokens.
 Terms, in order (state pass|fail|unknown|n/a):
   pause             fails when record.waitKind is "explicit-pause" or record.pause is true; checked first.
   shape             fails on the record leaf table, an unknown input key or text outside printable ASCII.
@@ -261,17 +293,22 @@ Terms, in order (state pass|fail|unknown|n/a):
   gated             fails when a gated category matches step.description, step.assumption, any step.target value or a
                     Wait record prose leaf, even for an allowlisted class. The word list only adds holds.
   authority-source  record.authority.evidence must be non-blank, else unknown.
-  restriction       fails when any grant string is not a token, or when record.authority.scope or evidence contains a
+  restriction       fails when any grant string is not a token, or, for any class but read-only, when a prose field
+                    (step.description, step.assumption or any Wait record prose leaf: diagnosis, authority.scope,
+                    authority.evidence, nextAction.action, wake.scope, lifetime.scope, dependency.kind) contains a
                     restriction phrase (${RESTRICTIONS.join(', ')}).
   grant             a token covers the class and canonical target, else fail; n/a for read-only.
-  undo              step.undo equals the class template bound to the target, else fail.
+  undo              step.undo equals the class template bound to the target, else fail. A previous SHA is 7 to 40 or 64
+                    hex digits and never the all-zero null object id.
   assumption        the proceed path must carry step.assumption text to record, else unknown; n/a when gated or paused.
 Gated categories (one-way; words only add a hold, nothing removes one):
   ${[...LEXICON.keys()].join(', ')}
   Word lists are exported as LEXICON and RESTRICTIONS (Maps and arrays); classes as CLASSES (a Map).
 Output (--json): {schemaVersion:1, tool:"hold-check", mode:"classify", terms, decision:"hold"|"reversible-step",
-  holdCode, operation, categories, step, assumption, grantsAuthority:false}. Text output prints one
-  "term state evidence" line per term and a final decision line.
+  holdCode, operation, targetShape, categories, assumption, grantsAuthority:false}. Text output prints one
+  "term state evidence" line per term and a final decision line. Output never echoes a raw input value: term evidence
+  names field paths, classes from the allowlist, word-list entries and categories only; assumption is echoed only on a
+  reversible-step, and usage errors name fields, never values.
 holdCode: credential when credential matches; else irreversible when irreversible or deletion matches; else consent
   for any other gated category, an owner pause, a shape problem, an unknown operation, a restriction, a missing grant
   or missing authority evidence; null only when only the undo or the assumption is missing.
@@ -313,16 +350,18 @@ function parseInput(data) {
 // Pure classifier over parsed input; throws Usage on invalid input.
 export function classifyInput(data) {
   const { record, grants, step, extraKeys } = parseInput(data);
-  const leaves = { shape: extraKeys.map((k) => `unknown input key ${k}`), prose: [], mode: undefined };
+  const leaves = { shape: extraKeys.length ? ['an unknown input key'] : [], prose: [], mode: undefined };
   walk(RECORD_TABLE, record, 'record', leaves);
   const cls = CLASSES.get(step.class);
   const known = cls?.target(step.target) === true;
   if (leaves.mode !== 'agent' && !(leaves.mode === 'read-only' && step.class === 'read-only')) {
-    leaves.shape.push(`record.nextAction.mode ${JSON.stringify(leaves.mode)} does not allow ${step.class}`);
+    leaves.shape.push('record.nextAction.mode does not allow this step class');
   }
   const fields = [['step.description', step.description], ['step.assumption', step.assumption], ...leaves.prose,
-    ...Object.entries(step.target).map(([k, v]) => [`step.target.${k}`, typeof v === 'string' ? v : String(v)])]
+    ...Object.values(step.target).map((v) => ['step.target', typeof v === 'string' ? v : String(v)])]
     .filter(([, v]) => typeof v === 'string');
+  // Every prose field gets the restriction check for a mutating step; a read-only step may run under a read-only record.
+  const restrictable = step.class !== 'read-only';
   const hits = [];
   const restrictions = [];
   for (const [field, value] of fields) {
@@ -333,7 +372,9 @@ export function classifyInput(data) {
       const hit = entries.find((c) => entryMatches(c, words, raw));
       if (hit) hits.push({ category, field, word: hit.entry });
     }
-    if (RESTRICTED_FIELDS.has(field) && RESTRICTION_ENTRIES.some((c) => entryMatches(c, words, raw))) restrictions.push(field);
+    if (restrictable && field !== 'step.target' && RESTRICTION_ENTRIES.some((c) => entryMatches(c, words, raw))) {
+      restrictions.push(field);
+    }
   }
   const tokens = grants.map((g) => parseToken(g));
   // Fail closed: a grant that is not a token holds whatever its wording, so that no negation list has to be complete.
@@ -356,7 +397,7 @@ export function classifyInput(data) {
       : term('authority-source', 'unknown', 'no record.authority.evidence'),
     restrictions.length ? term('restriction', 'fail', `restriction in ${restrictions.join(', ')}`) : term('restriction', 'pass', 'no restriction'),
     !known ? term('grant', 'unknown', 'no allowlisted operation') : cls.key === null ? term('grant', 'n/a', 'read-only needs no grant')
-      : covered ? term('grant', 'pass', `a token covers ${step.class}:${key}`) : term('grant', 'fail', `no token ${step.class}:${key}`),
+      : covered ? term('grant', 'pass', 'a token covers the class and target') : term('grant', 'fail', 'no token covers the class and target'),
     !known ? term('undo', 'unknown', 'no allowlisted operation')
       : cls.undo(step.target, step.undo) ? term('undo', 'pass', `matches ${cls.undoHelp}`) : term('undo', 'fail', `expected ${cls.undoHelp}`),
     gated || paused ? term('assumption', 'n/a', 'gated or paused; no proceed path')
@@ -368,9 +409,10 @@ export function classifyInput(data) {
     || terms[6].state === 'fail';
   const holdCode = proceed ? null : categories.includes('credential') ? 'credential'
     : categories.includes('irreversible') || categories.includes('deletion') ? 'irreversible' : owner ? 'consent' : null;
+  // No raw input value leaves the tool on a hold: only the class, the target shape, field paths and categories.
   return { schemaVersion: 1, tool: 'hold-check', mode: 'classify', terms, decision: proceed ? 'reversible-step' : 'hold',
-    holdCode, operation: known ? step.class : null, categories, step,
-    assumption: !gated && !paused && text(step.assumption) ? step.assumption : null, grantsAuthority: false };
+    holdCode, operation: known ? step.class : null, targetShape: known ? Object.keys(step.target).sort() : null, categories,
+    assumption: proceed ? step.assumption : null, grantsAuthority: false };
 }
 
 function readInput(path) {
@@ -385,7 +427,7 @@ function parseArgs(args) {
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === '--json') o.json = true;
     else if (rest[i] === '--input' && o.input === undefined && rest[i + 1] !== undefined && !rest[i + 1].startsWith('--')) o.input = rest[++i];
-    else throw new Usage(`unexpected argument ${rest[i]}; use --help`);
+    else throw new Usage('unexpected argument; use --help');
   }
   if (o.input === undefined) throw new Usage('classify needs --input FILE|-');
   return o;
