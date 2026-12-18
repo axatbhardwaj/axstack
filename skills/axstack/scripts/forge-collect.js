@@ -89,6 +89,12 @@ omitted from either read (explicit null is a value), makes head-base, reviews,
 rulesets and merge-state unknown, with the first read in evidence.stale. Local terms can only add blockers.
 blockers lists every fail or unknown term in that order. The first is the real
 blocker, because an unproven term blocks a merge as much as a failed one.
+Malformed evidence: a present modelled rule parameter of the wrong type is
+unknown, never dropped: required_approving_review_count (non-negative integer),
+required_status_checks context (string) and integration_id (integer),
+strict_required_status_checks_policy (boolean), allowed_merge_methods (array of
+merge, squash or rebase) and merge_queue merge_method (MERGE, SQUASH or REBASE).
+Other parameters are not modelled and are left to merge-state's CLEAN.
 Freshness: facts describe one collection. Any hasNextPage true, a rules page of
 100 entries, or any HTTP status on settings or rules makes the affected term
 unknown, never pass. Classic branch protection is not read; only merge-state's
@@ -132,6 +138,9 @@ const term = (name, state, evidence) => ({ term: name, state, evidence });
 const complete = connection => connection?.pageInfo?.hasNextPage === false && Array.isArray(connection.nodes);
 const nodes = connection => (Array.isArray(connection?.nodes) ? connection.nodes : []);
 const GREEN = ['SUCCESS', 'NEUTRAL', 'SKIPPED'];
+const has = (parameters, key) => record(parameters) && key in parameters;
+const METHODS = ['merge', 'squash', 'rebase'];
+const QUEUE_METHODS = ['MERGE', 'SQUASH', 'REBASE'];
 const DECISIONS = ['APPROVED', 'CHANGES_REQUESTED', 'REVIEW_REQUIRED', null];
 
 function pullRequestOf(response) {
@@ -237,13 +246,16 @@ function checksTerm(pr, checks, truncated) {
 
 // The approval lower bound: the largest required count among the base branch's pull_request rules.
 // required is null when rules are unread; approvers is null when the review list is incomplete.
+// A present count that is not a non-negative integer is malformed, so the bound is unknown.
 function approvals(rules, pr, truncated) {
-  const counts = (rules.rules ?? []).filter(rule => rule?.type === 'pull_request')
-    .map(rule => rule.parameters?.required_approving_review_count).filter(Number.isInteger);
-  const required = rules.rules ? Math.max(0, ...counts) : null;
+  const counts = (rules.rules ?? []).filter(rule => rule?.type === 'pull_request' && has(rule.parameters, 'required_approving_review_count'))
+    .map(rule => rule.parameters.required_approving_review_count);
+  const valid = counts.filter(count => Number.isInteger(count) && count >= 0);
+  const required = rules.rules ? Math.max(0, ...valid) : null;
   const authors = nodes(pr.reviews).filter(review => review?.state === 'APPROVED').map(review => review.author?.login);
   const approvers = truncated ? null : new Set(authors.filter(Boolean)).size;
-  return { required, approvers, short: required > 0 && approvers !== null && approvers < required };
+  const malformed = valid.length < counts.length;
+  return { required, approvers, malformed, short: required > 0 && approvers !== null && approvers < required };
 }
 
 // Any change request blocks, matching pr-gate, because GitHub keeps one until it is dismissed.
@@ -254,6 +266,7 @@ function reviewsTerm(pr, truncated, need) {
   const changesRequested = nodes(pr.reviews).filter(review => review?.state === 'CHANGES_REQUESTED').map(review => review.id ?? null);
   const evidence = { reviewDecision: pr.reviewDecision, changesRequested, required: need.required, approvers: need.approvers };
   if (changesRequested.length || pr.reviewDecision === 'CHANGES_REQUESTED' || need.short) return term('reviews', 'fail', evidence);
+  if (need.malformed) return term('reviews', 'unknown', { ...evidence, reason: 'malformed required_approving_review_count' });
   if (need.required === 0) return term('reviews', pr.reviewDecision === 'REVIEW_REQUIRED' ? 'fail' : 'pass', evidence);
   if (pr.reviewDecision === 'APPROVED') return term('reviews', 'pass', evidence);
   return term('reviews', 'unknown', { ...evidence, reason: 'GitHub has not approved' });
@@ -304,8 +317,12 @@ function mergeMethod(repository, rules, unread = []) {
   for (const rule of rules.rules ?? []) {
     const { allowed_merge_methods: allowed, merge_method: queued } = rule?.parameters ?? {};
     if (rule?.type === 'required_linear_history') reasons.add('required_linear_history');
-    if (rule?.type === 'pull_request' && Array.isArray(allowed) && !allowed.includes('merge')) reasons.add('allowed_merge_methods');
-    if (rule?.type === 'merge_queue' && typeof queued !== 'string') unknown.push('merge_queue: missing merge_method');
+    if (rule?.type === 'pull_request' && has(rule.parameters, 'allowed_merge_methods')) {
+      if (!Array.isArray(allowed) || !allowed.every(method => METHODS.includes(method))) {
+        unknown.push('pull_request: malformed allowed_merge_methods');
+      } else if (!allowed.includes('merge')) reasons.add('allowed_merge_methods');
+    }
+    if (rule?.type === 'merge_queue' && !QUEUE_METHODS.includes(queued)) unknown.push('merge_queue: missing or unknown merge_method');
     else if (rule?.type === 'merge_queue' && queued !== 'MERGE') reasons.add('merge_queue');
   }
   if (!rules.rules) unknown.push(`rules: ${rules.reason}`);
@@ -340,21 +357,32 @@ function rulesetsTerm(rules, checks, mergeStateStatus, need) {
   const types = rules.rules.map(rule => rule?.type ?? null);
   const unevaluated = new Set(types.filter(type => !EVALUATED.includes(type)));
   const found = { missing: new Set(), pending: new Set(), unproven: new Set(), unread: new Set() };
+  // A present modelled parameter of the wrong type cannot be judged, so it is unknown.
+  const malformed = new Set(need.malformed ? ['pull_request.required_approving_review_count'] : []);
   for (const rule of rules.rules.filter(rule => rule?.type === 'required_status_checks')) {
     const required = rule.parameters?.required_status_checks;
+    const policy = rule.parameters?.strict_required_status_checks_policy;
+    if (has(rule.parameters, 'strict_required_status_checks_policy') && typeof policy !== 'boolean') {
+      malformed.add('required_status_checks.strict_required_status_checks_policy');
+    }
     if (!Array.isArray(required)) unevaluated.add('required_status_checks');
     for (const check of Array.isArray(required) ? required : []) {
-      const state = checks ? requiredCheck(check ?? {}, checks) : 'unread';
-      if (state !== 'satisfied') found[state].add(check?.context ?? null);
+      if (typeof check?.context !== 'string') malformed.add('required_status_checks.context');
+      else if (has(check, 'integration_id') && !Number.isInteger(check.integration_id)) malformed.add(`${check.context}.integration_id`);
+      else {
+        const state = checks ? requiredCheck(check, checks) : 'unread';
+        if (state !== 'satisfied') found[state].add(check.context);
+      }
     }
   }
   const base = upToDate(rules.rules, mergeStateStatus);
   const approvalsUnread = need.required > 0 && need.approvers === null;
   const evidence = { types, ...Object.fromEntries(Object.entries(found).map(([key, set]) => [key, [...set]])),
-    unevaluated: [...unevaluated], mergeStateStatus, strict: base.strict, ...(base.reason && { reason: base.reason }),
+    unevaluated: [...unevaluated], malformed: [...malformed], mergeStateStatus, strict: base.strict,
+    ...(base.reason && { reason: base.reason }),
     approvals: { required: need.required, approvers: need.approvers } };
   const unsure = found.pending.size || found.unproven.size || found.unread.size || unevaluated.size
-    || base.state === 'unknown' || approvalsUnread;
+    || malformed.size || base.state === 'unknown' || approvalsUnread;
   const failed = found.missing.size || base.state === 'fail' || need.short;
   return term('rulesets', failed ? 'fail' : unsure ? 'unknown' : 'pass', evidence);
 }
