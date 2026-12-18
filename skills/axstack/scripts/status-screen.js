@@ -40,8 +40,9 @@ Input (one JSON object; unknown keys, including "", are invalid input and all ar
   work          single-line text naming the work
   host          single-line host name
   link          single-line link to the run or thread
-  Single-line text has a visible character (not only spaces or zero-width and format characters),
-  no control characters (C0 or C1, including U+0085) and no U+2028 or U+2029.
+  Single-line text has a visible character (not only spaces, zero-width, format or default-ignorable
+  characters such as variation selectors), no control characters (C0 or C1, including U+0085) and
+  no U+2028 or U+2029.
   Every screen field, including those built from status line tokens, must be single-line text,
   because fleet.js parseStatus accepts such characters inside tokens.
   checkpointAt  optional zoned ISO, same rules as --now; overdue is true only when --now is strictly
@@ -78,11 +79,14 @@ Output never grants authority; grantsAuthority is always false.`;
 const HEX = /^[0-9a-f]{64}$/;
 const INPUT_KEYS = ['statusLine', 'record', 'work', 'host', 'link', 'checkpointAt'];
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-// Single-line visible text: at least one character that is not a space, separator or format character,
+// Single-line visible text: at least one character that is not a space, separator, format or
+// default-ignorable character (variation selectors and fillers render as nothing),
 // no control characters (\p{Cc} covers CR, LF, ESC, VT, NUL and U+0085) and no line or paragraph
 // separators, so that no field can be blank, forge another screen line or hide one.
 const line = (v) =>
-  typeof v === 'string' && /[^\s\p{Z}\p{Cf}]/u.test(v) && !/[\p{Cc}\u2028\u2029]/u.test(v);
+  typeof v === 'string' &&
+  /[^\s\p{Z}\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(v) &&
+  !/[\p{Cc}\u2028\u2029]/u.test(v);
 const INSTANT = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)(?::(\d\d)(?:\.(\d+))?)?(?:Z|([+-])(\d\d):(\d\d))$/;
 
 // Zoned ISO to {seconds: whole UTC epoch seconds, fraction: every fractional digit}, or null. The
