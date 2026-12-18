@@ -558,6 +558,34 @@ await main();
   return { code: result.exitCode, output: result.stdout.toString() + result.stderr.toString() };
 }
 
+// Each fault changes voa/report.json right after the walk's lstat and returns the earlier lstat result.
+function changedAfterLstat(change) {
+  return runFaulted(`let done = false;
+mock.module('node:fs', () => ({ ...real, lstatSync(path, ...rest) {
+  const info = real.lstatSync(path, ...rest);
+  if (!done && String(path).endsWith('/voa/report.json')) {
+    done = true;
+    ${change}
+  }
+  return info;
+} }));`, 'state', 'backup', '--json');
+}
+
+test('a file that grows past the limit between lstat and open holds instead of committing a prefix', () => {
+  const { code, output } = changedAfterLstat(`real.appendFileSync(path, 'x'.repeat(2 << 20));`);
+  expect(code).toBe(2);
+  const plan = JSON.parse(output);
+  expect(plan.holds).toContain('voa/report.json changed while it was read');
+  expect(plan.files.map(f => f.path)).not.toContain('voa/report.json');
+});
+
+test('a same-size rewrite with its mtime restored holds through ctime', () => {
+  const { code, output } = changedAfterLstat(`real.writeFileSync(path, '{"no":true}\\n');
+    real.utimesSync(path, info.atime, info.mtime);`);
+  expect(code).toBe(2);
+  expect(JSON.parse(output).holds).toContain('voa/report.json changed while it was read');
+});
+
 test('a file swapped between lstat and open holds', () => {
   const { code, output } = runFaulted(`mock.module('node:fs', () => ({ ...real, lstatSync(path, ...rest) {
   const info = real.lstatSync(path, ...rest);
