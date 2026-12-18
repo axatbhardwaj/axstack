@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { githubPrUrl } from '../../skills/axstack/scripts/lib/strict-input.js';
 import { validateWaitRecord } from '../../skills/axstack/scripts/wait-record.js';
+import { validRecord } from '../../skills/voa/scripts/records.js';
 import { makeTempDir } from '../temp-dir.js';
 
 const helper = `${import.meta.dir}/../../skills/axstack/scripts/wait-record.js`;
@@ -119,8 +121,14 @@ describe('read and ssh-argv stay byte-identical', () => {
 
 // ---- build: typed facts in, one Wait v2 record printed --------------------------------------------
 const fixtureDir = `${import.meta.dir}/fixtures/wait-v1-typed`;
-const CASES = readdirSync(fixtureDir).sort().flatMap((name) => JSON.parse(readFileSync(`${fixtureDir}/${name}`, 'utf8')));
-const facts = (over = {}) => { const { schemaVersion, ...rest } = v2(over); return rest; };
+const fixtures = (legacy) => readdirSync(fixtureDir).sort().filter((name) => name.endsWith('.legacy.json') === legacy)
+  .flatMap((name) => JSON.parse(readFileSync(`${fixtureDir}/${name}`, 'utf8')));
+const CASES = fixtures(false);
+const PR = { repo: 'o/r', number: 1 };
+const facts = (over = {}) => {
+  const { schemaVersion, ...rest } = v2();
+  return { ...rest, dependency: { ...rest.dependency, pr: PR }, ...over };
+};
 const closingFacts = () => ({ ...facts({ recordType: 'closing', outcome: 'completed', evidence: ['commit-def'], cleanup: [] }),
   waitKind: undefined, pause: undefined, dependency: undefined, lastMeaningfulProgress: undefined, nextEligibleCheck: undefined });
 const json = (value) => JSON.stringify(value, (_k, v) => (v === undefined ? undefined : v));
@@ -139,6 +147,97 @@ function readBack(section, threadId, runId) {
   return run(['read', '--thread', threadId, '--run', runId, '--state-dir', dir, '--host-for-test', 'io']);
 }
 const schemaOf = (r) => parsed(r)?.terms?.find((t) => t.term === 'schema')?.state;
+
+test('fixture labels match the declared dependency and the originals replay as legacy', () => {
+  const typed = CASES.filter(({ input }) => input.recordType === 'waiting-turn');
+  expect(typed.filter(({ prWait }) => prWait)).toHaveLength(7);
+  expect(typed.filter(({ prWait }) => !prWait)).toHaveLength(17);
+  const legacy = fixtures(true);
+  const restored = CASES.map((row) => {
+    if (row.input.recordType === 'closing') {
+      expect(row.input, row.case).not.toHaveProperty('dependency');
+      return row;
+    }
+    const { pr, ...dependency } = row.input.dependency;
+    expect(Object.hasOwn(row.input.dependency, 'pr'), row.case).toBe(true);
+    expect(pr !== null, row.case).toBe(row.prWait);
+    const upstream = githubPrUrl(dependency.id);
+    expect(pr, row.case).toEqual(row.prWait
+      ? { repo: `${upstream.repo.owner}/${upstream.repo.name}`, number: Number(upstream.pr) } : null);
+    return { ...row, input: { ...row.input, dependency } };
+  });
+  expect(restored).toEqual(legacy);
+  for (const { case: label, input } of legacy) {
+    const record = { schemaVersion: 2, ...input };
+    const back = readBack(SECTION(record), input.owner.threadId, input.runId);
+    expect([back.code, parsed(back)?.record], label).toEqual([0, record]);
+  }
+});
+
+test('build requires dependency.pr and read preserves its absence', () => {
+  const { schemaVersion, ...input } = v2();
+  expect(tokens(receipt(build(input, '--json'), 2))).toEqual(['dependency.pr']);
+  const readResult = run(readArgs(stateWith(v2())));
+  expect([readResult.code, parsed(readResult)?.record, validRecord(v2())]).toEqual([0, v2(), true]);
+});
+
+test('closing build output without a dependency matches the pre-change section', () => {
+  const input = JSON.parse(json(closingFacts()));
+  const text = build(input);
+  expect([text.code, text.out, text.err]).toEqual([0, SECTION({ schemaVersion: 2, ...input }), '']);
+});
+
+describe('dependency.pr parity across build, read and VOA', () => {
+  const prFacts = (pr, dependencyOver = {}, over = {}) =>
+    facts({ dependency: { ...v2().dependency, pr, ...dependencyOver }, ...over });
+  const external = { waitKind: 'external-dependency' };
+  const opaque = { id: 'check-1' };
+  const cases = [
+    ['explicit non-PR wait', prFacts(null, opaque, external), true],
+    ['case-folds ASCII repo and ignores wake scope', prFacts({ ...PR, repo: 'O/R' }, {}, {
+      wake: { mechanism: 'native-event', id: 'https://github.com/x/y/pull/42', scope: 'PR watch' },
+    }), true],
+    ['typed PR with opaque id', prFacts({ repo: 'a-b/.github', number: 999999999999999 }, opaque), true],
+    ['own PR cannot be null', prFacts(null, opaque), false],
+    ['PR id cannot be null', prFacts(null, {}, external), false],
+    ['mismatched PR number', prFacts({ ...PR, number: 2 }), false],
+    ['mismatched PR repo', prFacts({ ...PR, repo: 'o/x' }), false],
+    ['noncanonical PR id does not constrain the typed field', prFacts(PR, { id: 'https://github.com/o/x/pull/2/' }), true],
+    ['unknown literal', prFacts('unknown', opaque), false],
+    ['array', prFacts([PR], opaque), false],
+    ['missing number', prFacts({ repo: PR.repo }, opaque), false],
+    ['extra key', prFacts({ ...PR, extra: true }, opaque), false],
+    ['own __proto__ key', prFacts(JSON.parse('{"repo":"o/r","number":1,"__proto__":{}}'), opaque), false],
+    ['invalid owner', prFacts({ ...PR, repo: 'a--b/r' }, opaque), false],
+    ['invalid repo', prFacts({ ...PR, repo: 'o/..' }, opaque), false],
+    ['non-ASCII repo', prFacts({ ...PR, repo: 'o/K' }, opaque), false],
+    ...[0, -1, 1.5, '1', 1000000000000000, Number.MAX_SAFE_INTEGER + 1]
+      .map((number) => [`invalid number ${number} (${typeof number})`, prFacts({ ...PR, number }, opaque), false]),
+    ['closing record', { ...closingFacts(), dependency: { pr: null } }, false],
+  ];
+  test.each(cases)('%s', (_label, input, ok) => {
+    const record = { schemaVersion: 2, ...JSON.parse(json(input)) };
+    const printed = build(input, '--json');
+    const back = readBack(SECTION(record), record.owner.threadId, record.runId);
+    expect({
+      build: printed.code,
+      buildField: tokens(parsed(printed)).includes('dependency.pr'),
+      read: back.code,
+      schema: schemaOf(back),
+      helper: validateWaitRecord(record),
+      voa: validRecord(record),
+    }).toEqual({ build: ok ? 0 : 2, buildField: !ok, read: ok ? 0 : 2, schema: ok ? 'pass' : 'fail',
+      helper: ok ? [] : ['dependency.pr'], voa: ok });
+    if (ok) expect([parsed(printed).record, parsed(back).record]).toEqual([record, record]);
+  });
+
+  test('only exactly two own keys are accepted in memory', () => {
+    for (const pr of [Object.create(PR), { ...PR, [Symbol('extra')]: true }, Object.defineProperty({ ...PR }, 'extra', { value: true })]) {
+      const record = { schemaVersion: 2, ...prFacts(pr, opaque) };
+      expect([validateWaitRecord(record), validRecord(record)]).toEqual([['dependency.pr'], false]);
+    }
+  });
+});
 
 describe('build turns typed facts into a Wait v2 record that read accepts', () => {
   test('every converted real v1 case builds a record validateWaitRecord accepts and read finds', () => {
@@ -180,7 +279,7 @@ describe('build turns typed facts into a Wait v2 record that read accepts', () =
 
   test('text output is exactly the ## Wait section and JSON output never grants authority', () => {
     const text = build(facts());
-    expect([text.code, text.out, text.err]).toEqual([0, SECTION(v2()), '']);
+    expect([text.code, text.out, text.err]).toEqual([0, SECTION({ schemaVersion: 2, ...facts() }), '']);
     const out = parsed(build(closingFacts(), '--json'));
     expect(out).toMatchObject({ schemaVersion: 1, tool: 'wait-record', mode: 'build', ok: true, grantsAuthority: false });
     expect(out.terms.map((t) => [t.term, t.state])).toEqual([['facts', 'pass']]);
@@ -191,6 +290,7 @@ describe('build turns typed facts into a Wait v2 record that read accepts', () =
   test('--help documents build as print-only and --out is gone', () => {
     const help = run(['--help']).out;
     for (const word of ['build --input FILE|- [--json]', 'prints', 'writes nothing']) expect(help).toContain(word);
+    for (const word of ['dependency.pr', 'one wait per GitHub PR', 'non-GitHub PR']) expect(help).toContain(word);
     expect(help).not.toContain('--out');
     expect(run(['build', '--input', '-', '--out', `${tmp}/progress.md`], json(facts())).code).toBe(1);
   });
@@ -276,6 +376,8 @@ describe('skill prose tells a waiting run to build Wait v2 with the helper', () 
     expect(text).toContain('## Wait');
     expect(text).toMatch(/`wait-record\.js read`/);
     expect(text).toMatch(/exit 2/);
+    expect(text).toMatch(/one wait per GitHub PR/);
+    expect(text).toMatch(/non-GitHub PR/);
     expect(text).not.toMatch(/--out|```json|"schemaVersion"/);
     expect(Buffer.byteLength(text)).toBeLessThanOrEqual(269);
   });
@@ -369,10 +471,11 @@ describe('both sides of every bound', () => {
     const sized = (target) => {
       const input = facts();
       const size = () => Buffer.byteLength(JSON.stringify({ schemaVersion: 2, ...input }, null, 2));
-      input.dependency.evidence = [];
-      while (size() < target - 1100) input.dependency.evidence.push('e'.repeat(1000));
-      input.dependency.evidence.push('e');
-      input.dependency.evidence[input.dependency.evidence.length - 1] = 'e'.repeat(1 + target - size());
+      const slots = 16;
+      input.dependency.evidence = Array(slots).fill('');
+      const bytes = target - size();
+      const perSlot = Math.floor(bytes / slots);
+      input.dependency.evidence = input.dependency.evidence.map((_, i) => 'e'.repeat(perSlot + (i < bytes % slots ? 1 : 0)));
       expect(size()).toBe(target);
       return input;
     };
@@ -406,7 +509,7 @@ describe('sentinel property: every invalid mutation gets one fixed-vocabulary re
   // Pinned literally rather than imported, so that a new phrase in wait-record.js fails here until it is reviewed.
   const FIELDS = ['recordType', 'runId', 'recordedAt', 'owner', 'conditionId', 'diagnosis', 'authority', 'nextAction', 'wake', 'lifetime',
     'cleanupOwner', 'waitKind', 'pause', 'dependency', 'lastMeaningfulProgress', 'nextEligibleCheck', 'outcome', 'evidence', 'cleanup',
-    'snoozeUntil', 'schemaVersion'];
+    'snoozeUntil', 'schemaVersion', 'dependency.pr'];
   const NESTED = ['owner', 'cleanupOwner', 'authority', 'nextAction', 'wake', 'lifetime', 'dependency', 'lastMeaningfulProgress', 'cleanup'];
   const FACT_VOCAB = new Set([...FIELDS, ...FIELDS.map((f) => `${f} (a string over 1024 characters)`), ...NESTED.map((f) => `${f} has an unknown key`),
     'an unknown key', 'owner.threadId', 'cleanupOwner.threadId', 'nesting depth', 'structure size', 'record over 16 KiB',
@@ -450,7 +553,7 @@ describe('sentinel property: every invalid mutation gets one fixed-vocabulary re
     words: kind === 'long string' ? [`${path[0]} (a string over 1024 characters)`] : [],
     make: (s) => json(setAt(TEMPLATES[t], path, '@@HOLE@@')).replace('"@@HOLE@@"', gen(s)) });
   const keyCase = (t, level, kind, gen) => ({ label: `${t} key ${name(level)} ${kind}`, code: 2,
-    words: [level.length ? `${level[0]} has an unknown key` : 'an unknown key'],
+    words: [level.join('.') === 'dependency.pr' ? 'dependency.pr' : level.length ? `${level[0]} has an unknown key` : 'an unknown key'],
     make: (s) => json(setAt(TEMPLATES[t], [...level, '@@KEY@@'], '@@HOLE@@')).replace('"@@KEY@@":"@@HOLE@@"', `${JSON.stringify(s(12))}:${gen(s)}`) });
   const KEY_VALUES = { 'long string': (s) => JSON.stringify(s(1025)), 'short string': (s) => JSON.stringify(s(12)) };
   const INPUT = [

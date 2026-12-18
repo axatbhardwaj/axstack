@@ -3,8 +3,9 @@ import { constants, closeSync, fstatSync, lstatSync, openSync, readdirSync, read
   statSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { parseRequest } from './forge-collect.js';
 import { gitArgv, gitEnv } from './git-argv.js';
-import { decodeUtf8 } from './lib/strict-input.js';
+import { decodeUtf8, githubPrUrl } from './lib/strict-input.js';
 
 const help = `Usage:
   bun --no-env-file scripts/wait-record.js read --thread <threadId> --run <nativeRunId> [--workspace <abs-path>]
@@ -62,18 +63,23 @@ ssh-argv (plan) reads waitReadback[--host] from the --binding JSON file (regular
            threadId, threadLink}
   waiting-turn  waitKind active-worker|own-pr-ci-review|external-dependency|human-approval|explicit-pause|
            failed-interrupted|completed-cleanup|unknown, pause boolean (owner pause intent),
-           dependency {kind, id, evidence[]}, lastMeaningfulProgress {at, evidence}, nextEligibleCheck zoned ISO|null;
+           dependency {kind, id, evidence[], pr}, lastMeaningfulProgress {at, evidence}, nextEligibleCheck zoned ISO|null;
            legacy snoozeUntil is rejected (snooze is native T3 state). Canonical non-null wake.id: PR url,
            scheduledTaskId, taskId or childThreadId.
   closing  outcome resolved|completed|cancelled|accepted-handoff, evidence[], cleanup[{id, scope,
            state absent|stopped|preserved-shared|unknown, receipt}]
+  dependency.pr is only for waiting-turn. It is null for no PR or exactly {repo, number} with a GitHub owner/name
+  and positive integer of 1-15 digits. own-pr-ci-review requires a PR. If dependency.id is a canonical GitHub PR URL,
+  the owner/name must match ignoring ASCII case and the number must match exactly. Legacy reads keep the key absent.
 
 build (printer) turns typed facts into one "## Wait" v2 section and prints it, so that no agent hand-writes the JSON.
   It writes nothing.
   --input  one JSON object (- for stdin, at most 1 MiB, strict UTF-8 without BOM): every field of the record above
            except schemaVersion, which build supplies as 2. Keys are closed per recordType: an unknown key, a
            schemaVersion, a legacy snoozeUntil or a key of the other recordType is a fact problem. owner.threadId and
-           cleanupOwner.threadId follow the --thread pattern, so that read can find the record.
+           cleanupOwner.threadId follow the --thread pattern, so that read can find the record. A waiting-turn input
+           must include dependency.pr. Use one wait per GitHub PR or omit the record. Omit a non-GitHub PR wait
+           because null declares no PR.
   --json   print one receipt {schemaVersion:1, tool:"wait-record", mode:"build", ok, terms, grantsAuthority:false, record,
            section} for every exit; record and section are null unless ok. Without --json build prints the section,
            or one "term state evidence" line.
@@ -138,6 +144,19 @@ function validWake(w) {
     && (PR_SCOPE.test(w.scope) || /^https?:\/\//i.test(w.id) || /^(?:pr|pull)[-#]\d+$/i.test(w.id));
   return !prWatch || canonicalPrUrl(w.id);
 }
+
+const hasDependencyPr = (dependency) => dependency != null && Object.hasOwn(dependency, 'pr');
+function validDependencyPr(r) {
+  if (r.recordType !== 'waiting-turn') return false;
+  const { pr, id } = r.dependency;
+  const linked = githubPrUrl(id);
+  if (pr === null) return r.waitKind !== 'own-pr-ci-review' && linked === null;
+  if (!isObj(pr) || Reflect.ownKeys(pr).length !== 2 || !Object.hasOwn(pr, 'repo') || !Object.hasOwn(pr, 'number')) return false;
+  const request = parseRequest(pr);
+  return request !== null && (linked === null || request.pr === linked.pr
+    && pr.repo.toLowerCase() === `${linked.repo.owner}/${linked.repo.name}`.toLowerCase());
+}
+
 // ---- Shape pass: one bounded, iterative walk shared by read and build ------------------------------
 export const MAX_DEPTH = 16;
 export const MAX_NODES = 16384;
@@ -202,6 +221,7 @@ export function validateWaitRecord(r, shape = inspectShape(r)) {
       ['cleanup', Array.isArray(r.cleanup) && r.cleanup.every((c) => isObj(c) && pointer(c.id) && text(c.scope)
         && CLEANUP_STATES.includes(c.state) && pointer(c.receipt))]);
   }
+  if (hasDependencyPr(r.dependency)) checks.push(['dependency.pr', validDependencyPr(r)]);
   return checks.filter(([, ok]) => !ok).map(([name]) => name);
 }
 
@@ -564,14 +584,14 @@ const RECORD_KEYS = {
 };
 const WHO_KEYS = ['host', 'environmentId', 'threadId', 'threadLink'];
 const NESTED_KEYS = { owner: WHO_KEYS, cleanupOwner: WHO_KEYS, authority: ['scope', 'evidence'], nextAction: ['action', 'mode', 'evidence'],
-  wake: ['mechanism', 'id', 'scope'], lifetime: ['scope', 'expiresAt'], dependency: ['kind', 'id', 'evidence'],
+  wake: ['mechanism', 'id', 'scope'], lifetime: ['scope', 'expiresAt'], dependency: ['kind', 'id', 'evidence', 'pr'],
   lastMeaningfulProgress: ['at', 'evidence'] };
 const CLEANUP_KEYS = ['id', 'scope', 'state', 'receipt'];
 const NAMED_KEYS = new Set([...RECORD_KEYS['waiting-turn'], ...RECORD_KEYS.closing, 'schemaVersion', 'snoozeUntil']);
 // Build's fixed diagnostic vocabulary: a raw problem outside it prints as UNNAMED and still fails.
 const BUILD_WORDS = new Set([...SCHEMA_FIELDS, ...[...SCHEMA_FIELDS].map((f) => `${f} (a string over 1024 characters)`),
   ...[...Object.keys(NESTED_KEYS), 'cleanup'].map((f) => `${f} has an unknown key`), 'an unknown key', 'owner.threadId',
-  'cleanupOwner.threadId', 'nesting depth', 'structure size', 'record over 16 KiB', 'schemaVersion (build supplies it)',
+  'cleanupOwner.threadId', 'dependency.pr', 'nesting depth', 'structure size', 'record over 16 KiB', 'schemaVersion (build supplies it)',
   'snoozeUntil (legacy key; snooze is native T3 state)']);
 const UNNAMED = 'an unnamed fact problem';
 // Problem names only: a known field name or a fixed phrase, never an input value or an unknown key's name.
@@ -586,6 +606,7 @@ function factProblems(facts, record, shape) {
   for (const [name, keys] of Object.entries(NESTED_KEYS)) {
     if (isObj(facts[name]) && Object.keys(facts[name]).some((k) => !keys.includes(k))) problems.push(`${name} has an unknown key`);
   }
+  if (type === 'waiting-turn' && !hasDependencyPr(facts.dependency)) problems.push('dependency.pr');
   if (Array.isArray(facts.cleanup) && facts.cleanup.some((c) => isObj(c) && Object.keys(c).some((k) => !CLEANUP_KEYS.includes(k)))) {
     problems.push('cleanup has an unknown key');
   }
