@@ -65,7 +65,8 @@ const marker = (fields = {}) => {
 const url = 'https://github.com/example/repo/pull/7';
 const snapshot = () => ({
   url,
-  baseRefOid: base, headRefOid: head, comments: [marker()], authorLabs: ['openai'],
+  baseRefOid: base, baseTipOid: base, headRefOid: head, comments: [marker()], authorLabs: ['openai'],
+  ciRuns: [{ workflow: 'ci', event: 'pull_request', id: 1, attempt: 1, headSha: head, testedBaseSha: base }],
   checks: [{ status: 'COMPLETED', conclusion: 'SUCCESS' }], unresolvedThreads: 0,
 });
 const full = changes => facts({ ...snapshot(), ...changes }).terms['full-review'];
