@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { chmodSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { validateWaitRecord } from '../../skills/axstack/scripts/wait-record.js';
 import { makeTempDir } from '../temp-dir.js';
 
 const helper = `${import.meta.dir}/../../skills/axstack/scripts/wait-record.js`;
@@ -102,5 +103,188 @@ describe('read and ssh-argv stay byte-identical', () => {
     const digests = Object.fromEntries(Object.entries(got).map(([name, text]) => [name, sha(text)]));
     if (process.env.WAIT_RECORD_PRINT_PINS) console.log(JSON.stringify({ digests, got }, null, 1));
     expect(digests).toEqual(PINNED);
+  });
+});
+
+// ---- build: typed facts in, one Wait v2 record out ----------------------------------------------
+
+const fixtureDir = `${import.meta.dir}/fixtures/wait-v1-typed`;
+const CASES = readdirSync(fixtureDir).sort().flatMap((name) => JSON.parse(readFileSync(`${fixtureDir}/${name}`, 'utf8')));
+const facts = (over = {}) => { const { schemaVersion, ...rest } = v2(over); return rest; };
+const closingFacts = () => ({ ...facts({ recordType: 'closing', outcome: 'completed', evidence: ['commit-def'], cleanup: [] }),
+  waitKind: undefined, pause: undefined, dependency: undefined, lastMeaningfulProgress: undefined, nextEligibleCheck: undefined });
+const json = (value) => JSON.stringify(value, (_k, v) => (v === undefined ? undefined : v));
+const build = (input, ...extra) => run(['build', '--input', '-', ...extra], typeof input === 'string' ? input : json(input));
+const parsed = (r) => { try { return JSON.parse(r.out); } catch { return null; } };
+let m = 0;
+function runDir(text) {
+  const dir = `${tmp}/b${++m}`;
+  mkdirSync(`${dir}/runs/r1`, { recursive: true, mode: 0o700 });
+  mkdirSync(`${dir}/coordinator-runs`, { mode: 0o700 });
+  for (const d of [dir, `${dir}/runs`, `${dir}/runs/r1`]) chmodSync(d, 0o700);
+  const path = `${dir}/runs/r1/progress.md`;
+  if (text !== null) { writeFileSync(path, text); chmodSync(path, 0o600); }
+  return { dir, path };
+}
+const header = (thread) => `# Run\n\nRun: x\nDriver: ${thread} (sole writer)\nStatus: Active\n`;
+const SECTION = (record) => `## Wait\n\n\`\`\`json\n${JSON.stringify(record, null, 2)}\n\`\`\`\n`;
+
+describe('build turns typed facts into a valid Wait v2 record', () => {
+  test('every converted real v1 case builds a record validateWaitRecord accepts and read finds', () => {
+    expect(CASES).toHaveLength(27);
+    const wrong = [];
+    for (const c of CASES) {
+      const printed = build(c.input, '--json');
+      const out = parsed(printed);
+      const record = { schemaVersion: 2, ...c.input };
+      if (printed.code !== 0 || !Bun.deepEquals(out?.record, record) || validateWaitRecord(out?.record).length) {
+        wrong.push(`${c.case} print exit ${printed.code}`);
+        continue;
+      }
+      const { dir, path } = runDir(header(c.input.owner.threadId));
+      const written = build(c.input, '--out', path);
+      const back = run(['read', '--thread', c.input.owner.threadId, '--run', c.input.runId, '--state-dir', dir, '--host-for-test', 'io']);
+      if (written.code !== 0 || back.code !== 0 || !Bun.deepEquals(parsed(back)?.record, record)) {
+        wrong.push(`${c.case} write exit ${written.code} read exit ${back.code}`);
+      }
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  test('text output is exactly the ## Wait section and JSON output never grants authority', () => {
+    const text = build(facts());
+    expect([text.code, text.out, text.err]).toEqual([0, SECTION(v2()), '']);
+    const out = parsed(build(closingFacts(), '--json'));
+    expect(out).toMatchObject({ schemaVersion: 1, tool: 'wait-record', mode: 'build', grantsAuthority: false, written: false, path: null });
+    expect(out.terms.map((t) => [t.term, t.state])).toEqual([['facts', 'pass'], ['target', 'n/a'], ['write', 'n/a']]);
+    expect(validateWaitRecord(out.record)).toEqual([]);
+    expect(out.section).toBe(SECTION(out.record));
+  });
+
+  test('--help documents build, its flags and its only write', () => {
+    const help = run(['--help']).out;
+    for (const word of ['build --input FILE|- [--out <progress.md>] [--json]', '--out', 'temporary file', 'rename', 'writes nothing'])
+      expect(help).toContain(word);
+  });
+});
+
+describe('a missing or invalid fact exits 2, names the fact and writes nothing', () => {
+  const SECRET = 'sekrit-value-xyz';
+  const drop = (o, path) => { const copy = structuredClone(o); const keys = path.split('.'); const last = keys.pop();
+    delete keys.reduce((v, k) => v[k], copy)[last]; return copy; };
+  const set = (o, path, value) => { const copy = structuredClone(o); const keys = path.split('.'); const last = keys.pop();
+    keys.reduce((v, k) => v[k], copy)[last] = value; return copy; };
+  const waitingKeys = ['recordType', 'runId', 'recordedAt', 'owner', 'conditionId', 'diagnosis', 'authority', 'nextAction', 'wake',
+    'lifetime', 'cleanupOwner', 'waitKind', 'pause', 'dependency', 'lastMeaningfulProgress', 'nextEligibleCheck'];
+  const cases = [
+    ...waitingKeys.map((k) => [`missing ${k}`, drop(facts(), k), k === 'recordType' ? 'recordType' : k]),
+    ...['outcome', 'evidence', 'cleanup'].map((k) => [`missing closing ${k}`, drop(JSON.parse(json(closingFacts())), k), k]),
+    ['missing owner.threadLink', drop(facts(), 'owner.threadLink'), 'owner'],
+    ['missing dependency.evidence', drop(facts(), 'dependency.evidence'), 'dependency'],
+    ['invalid runId', set(facts(), 'runId', `../${SECRET}`), 'runId'],
+    ['invalid recordedAt', set(facts(), 'recordedAt', SECRET), 'recordedAt'],
+    ['invalid owner.host', set(facts(), 'owner.host', SECRET), 'owner'],
+    ['prose in a pointer', set(facts(), 'authority.evidence', `user said ${SECRET}`), 'authority'],
+    ['blank diagnosis', set(facts(), 'diagnosis', '  '), 'diagnosis'],
+    ['unknown waitKind', set(facts(), 'waitKind', SECRET), 'waitKind'],
+    ['shorthand PR wake id', set(facts(), 'wake.id', 'pr-8'), 'wake'],
+    ['legacy snoozeUntil', { ...facts(), snoozeUntil: SECRET }, 'snoozeUntil'],
+    ['caller-supplied schemaVersion', { ...facts(), schemaVersion: 2 }, 'schemaVersion'],
+    ['unknown top-level key', { ...facts(), [SECRET]: 1 }, 'an unknown key'],
+    ['unknown nested key', set(facts(), `owner.${SECRET}`, 'x'), 'owner has an unknown key'],
+    ['closing key on a waiting turn', { ...facts(), outcome: 'completed' }, 'outcome'],
+    ['waiting key on a closing record', { ...JSON.parse(json(closingFacts())), waitKind: 'unknown' }, 'waitKind'],
+  ];
+
+  test('each case exits 2 naming the fact, never echoing the value, and leaves --out byte-identical', () => {
+    const wrong = [];
+    for (const [label, input, fact] of cases) {
+      const original = `${header(T)}\nNotes: keep\n`;
+      const { dir, path } = runDir(original);
+      const before = readdirSync(`${dir}/runs/r1`);
+      const r = build(input, '--out', path, '--json');
+      const out = parsed(r);
+      const evidence = JSON.stringify(out?.terms ?? r.out);
+      if (r.code !== 2 || !evidence.includes(fact) || `${r.out}${r.err}`.includes(SECRET) || out?.written !== false
+        || readFileSync(path, 'utf8') !== original || !Bun.deepEquals(readdirSync(`${dir}/runs/r1`), before)) {
+        wrong.push(`${label}: exit ${r.code} ${evidence.slice(0, 160)}`);
+      }
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  test('without --out a failing build prints no section', () => {
+    const r = build(drop(facts(), 'runId'));
+    expect(r.code).toBe(2);
+    expect(r.out).not.toContain('## Wait');
+    expect(r.out).toContain('runId');
+  });
+
+  test('input that is not one strict JSON object is usage (exit 1)', () => {
+    for (const input of ['', '{', '[]', 'null', '"x"', '\ufeff{}']) expect(build(input).code, JSON.stringify(input)).toBe(1);
+    expect(run(['build', '--input', '-', '--bogus', 'x'], '{}').code).toBe(1);
+    expect(run(['build'], '{}').code).toBe(1);
+    expect(run(['build', '--input', `${tmp}/absent.json`]).code).toBe(1);
+  });
+});
+
+describe('--out replaces or inserts only the ## Wait section, atomically', () => {
+  const before = `${header(T)}\n## Plan\n\n- one\n- two\n`;
+  const after = '# Appendix\n\nkeep this \u00e9 byte for byte\n';
+
+  test('an existing ## Wait section is replaced and every other byte is unchanged', () => {
+    const old = '## Wait\n\n```json\n{"schemaVersion":1,"recordType":"waiting-turn"}\n```\n\nold prose\n\n';
+    const { path } = runDir(`${before}\n${old}${after}`);
+    const r = build(facts(), '--out', path, '--json');
+    expect(r.code, r.out).toBe(0);
+    expect(readFileSync(path, 'utf8')).toBe(`${before}\n${SECTION(v2())}\n${after}`);
+    expect(parsed(r)).toMatchObject({ written: true, path });
+    expect(lstatSync(path).mode & 0o777).toBe(0o600);
+  });
+
+  test('a file without ## Wait gets the section appended and keeps its bytes as a prefix', () => {
+    const { dir, path } = runDir(`${before}${after}`);
+    expect(build(facts(), '--out', path).code).toBe(0);
+    expect(readFileSync(path, 'utf8')).toBe(`${before}${after}\n${SECTION(v2())}`);
+    expect(readdirSync(`${dir}/runs/r1`)).toEqual(['progress.md']);
+    expect(run(readArgs(dir)).code).toBe(0);
+  });
+
+  test('a rebuilt record replaces the previous one in place', () => {
+    const { path } = runDir(`${before}${after}`);
+    expect(build(facts(), '--out', path).code).toBe(0);
+    expect(build(facts({ runId: 'run-C', conditionId: 'cond-2' }), '--out', path).code).toBe(0);
+    expect(readFileSync(path, 'utf8')).toBe(`${before}${after}\n${SECTION(v2({ runId: 'run-C', conditionId: 'cond-2' }))}`);
+  });
+
+  test('an unsafe or unreadable target, or one read would not find, exits 2 and is left unchanged', () => {
+    const wrong = [];
+    const check = (label, path, original) => {
+      const r = build(facts(), '--out', path, '--json');
+      const out = parsed(r);
+      const target = out?.terms?.find((t) => t.term === 'target');
+      const unchanged = original === null ? !existsSync(path) : readFileSync(path, 'utf8') === original;
+      if (r.code !== 2 || target?.state !== 'fail' || out?.written !== false || !unchanged) wrong.push(`${label}: exit ${r.code} ${JSON.stringify(target)}`);
+    };
+    const missing = runDir(null);
+    check('missing file', missing.path, null);
+    const real = runDir(`${before}${after}`);
+    const link = `${tmp}/link-progress.md`;
+    symlinkSync(real.path, link);
+    check('symlink', link, `${before}${after}`);
+    const shared = runDir(`${before}${after}`);
+    chmodSync(shared.path, 0o620);
+    check('group-writable file', shared.path, `${before}${after}`);
+    const otherOwner = runDir(`${header('thr-other')}\n`);
+    check('header binds another thread', otherOwner.path, `${header('thr-other')}\n`);
+    const twoWaits = `${before}\n## Wait\n\nx\n\n## Wait\n\ny\n`;
+    check('two ## Wait headings', runDir(twoWaits).path, twoWaits);
+    const html = `${before}\n<div>\n\n## Wait\n\n</div>\n`;
+    check('unmodeled HTML', runDir(html).path, html);
+    const notUtf8 = runDir('x');
+    writeFileSync(notUtf8.path, Buffer.from([0x44, 0x72, 0xff, 0x0a]));
+    check('invalid UTF-8', notUtf8.path, readFileSync(notUtf8.path, 'utf8'));
+    check('relative path', 'runs/r1/progress.md', null);
+    expect(wrong).toEqual([]);
   });
 });
