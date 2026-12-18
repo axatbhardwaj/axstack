@@ -112,6 +112,11 @@
 - `axstack bind` may read repository metadata with `gh api repos/<owner/name>`
   for each repository it is named, because a binding must record verified
   repository IDs.
+- `axstack state backup --apply` may read the bound state repository's
+  metadata with `gh api repos/<fullName>` before ls-remote, fetch and push,
+  and may fetch and push one per-host branch of that private repository through
+  git with the gh credential helper, because only that bound repository was
+  approved.
 - Keep installer surfaces in `src/`, `bin/`, `package.json`, and
   `tests/installer/`.
 - Keep workflow surfaces in `skills/`, `profiles/`, `tests/workflows/`,
