@@ -87,15 +87,12 @@ function summarizeGroup(facts, detailOverride) {
 
 function findOnPath(name, pathValue) {
   if (typeof pathValue !== 'string' || !pathValue) return null;
-  const euid = typeof process.geteuid === 'function' ? process.geteuid() : -1;
   for (const entry of pathValue.split(':')) {
     if (!entry) continue;
     const candidate = join(entry, name);
     try {
       const st = statSync(candidate);
       if (!st.isFile() || (st.mode & 0o111) === 0) continue;
-      // Reject owner-non-executable files (e.g. 0001) even when running as root.
-      if (st.uid === euid && (st.mode & 0o100) === 0) continue;
       accessSync(candidate, constants.X_OK);
       return candidate;
     } catch { /* ignore inaccessible or non-executable entries */ }
@@ -304,8 +301,8 @@ function checkLimits(home, env, procLimitsPath) {
     const rt = readTextFile(join(home, '.t3/userdata/server-runtime.json'));
     if (rt.ok) {
       try {
-        const parsed = JSON.parse(rt.text);
-        if (typeof parsed?.serverVersion === 'string' && parsed.serverVersion.trim()) t3Ver = parsed.serverVersion.trim();
+        const ver = JSON.parse(rt.text)?.serverVersion;
+        if (typeof ver === 'string' && /^v?\d+\.\d+\.\d+(?:[.-][A-Za-z0-9.+-]{1,32})?$/.test(ver.trim())) t3Ver = ver.trim();
       } catch { /* ignore malformed runtime json */ }
     }
   }
@@ -353,6 +350,34 @@ function matchRefspecPattern(pattern, ref) {
     : null;
 }
 
+function parseGitConfigValue(raw) {
+  let out = '';
+  let inQuote = false;
+  let unquotedTrail = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (!inQuote && (ch === '#' || ch === ';')) break;
+    if (ch === '"') {
+      inQuote = !inQuote;
+      unquotedTrail = 0;
+      continue;
+    }
+    if (ch === '\\') {
+      if (i + 1 >= raw.length) return null; // line continuation unsupported
+      const esc = raw[++i];
+      const mapped = esc === '\\' ? '\\' : esc === '"' ? '"' : esc === 'n' ? '\n' : esc === 't' ? '\t' : esc === 'b' ? '\b' : null;
+      if (mapped === null) return null;
+      out += mapped;
+      unquotedTrail = 0;
+      continue;
+    }
+    out += ch;
+    unquotedTrail = !inQuote && (ch === ' ' || ch === '\t') ? unquotedTrail + 1 : 0;
+  }
+  if (inQuote) return null;
+  return unquotedTrail > 0 ? out.slice(0, -unquotedTrail) : out;
+}
+
 function parseGitTrackingConfig(configText, branch) {
   let sectionType = '';
   let sectionName = '';
@@ -362,16 +387,21 @@ function parseGitTrackingConfig(configText, branch) {
   for (const rawLine of configText.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#') || line.startsWith(';')) continue;
-    const sec = /^\[\s*([A-Za-z0-9-]+)(?:\s+"((?:\\.|[^"\\])*)")?\s*\]$/.exec(line);
-    if (sec) {
+    if (line.startsWith('[')) {
+      const sec = /^\[\s*([A-Za-z][A-Za-z0-9-]*)(?:\s+"((?:\\.|[^"\\])*)"|\s*\.\s*([A-Za-z0-9.-]+))?\s*\](?:\s*[#;].*)?$/.exec(line);
+      if (!sec) return null;
       sectionType = sec[1].toLowerCase();
-      sectionName = (sec[2] ?? '').replace(/\\(.)/g, '$1');
+      if (sectionType === 'include' || sectionType === 'includeif') return null;
+      sectionName = sec[2] !== undefined ? sec[2].replace(/\\(.)/g, '$1') : (sec[3] ?? '');
       continue;
     }
-    const kv = /^([A-Za-z0-9-]+)\s*=\s*(.*)$/.exec(line);
-    if (!kv) continue;
-    const key = kv[1].toLowerCase();
-    const val = kv[2].replace(/\s+[#;].*$/, '').trim();
+    if (!sectionType) return null;
+    const eq = line.indexOf('=');
+    const rawKey = (eq === -1 ? line.replace(/\s*[#;].*$/, '') : line.slice(0, eq)).trim();
+    if (!/^[A-Za-z][A-Za-z0-9-]*$/.test(rawKey)) return null;
+    const val = eq === -1 ? 'true' : parseGitConfigValue(line.slice(eq + 1).trimStart());
+    if (val === null) return null;
+    const key = rawKey.toLowerCase();
     if (sectionType === 'branch' && sectionName === branch) {
       if (key === 'remote') remote = val;
       else if (key === 'merge') merge = val;
@@ -384,7 +414,6 @@ function parseGitTrackingConfig(configText, branch) {
   if (remote === '.') return fullMerge;
   const specs = fetches.get(remote);
   if (!specs?.length) return null;
-  // Negative refspecs exclude matching refs even if a positive refspec matches.
   for (const spec of specs) {
     if (spec.startsWith('^') && matchRefspecPattern(spec.slice(1), fullMerge) !== null) return null;
   }
@@ -392,13 +421,13 @@ function parseGitTrackingConfig(configText, branch) {
     if (spec.startsWith('^')) continue;
     const cleaned = spec.replace(/^\+/, '');
     const colon = cleaned.indexOf(':');
-    if (colon <= 0) continue;
+    if (colon <= 0) return null;
     const [src, dst] = [cleaned.slice(0, colon), cleaned.slice(colon + 1)];
     const captured = matchRefspecPattern(src, fullMerge);
     if (captured === null) continue;
     if (!src.includes('*')) return dst.includes('*') ? null : dst;
     const dstStar = dst.indexOf('*');
-    if (dstStar === -1 || dst.indexOf('*', dstStar + 1) !== -1) continue;
+    if (dstStar === -1 || dst.indexOf('*', dstStar + 1) !== -1) return null;
     return `${dst.slice(0, dstStar)}${captured}${dst.slice(dstStar + 1)}`;
   }
   return null;
@@ -460,13 +489,15 @@ function readSqliteHeaderMode(dbPath) {
   }
 }
 
-function checkWalFreshness(dbPath) {
+function snapshotDbState(dbPath) {
   try {
+    const st = statSync(dbPath);
+    if (!st.isFile()) return { ok: false, detail: 'T3 project database unreadable or invalid' };
     const walStat = lstatSync(`${dbPath}-wal`, { throwIfNoEntry: false });
-    if (!walStat) return { ok: true };
-    return !walStat.isFile() || walStat.size > 0
-      ? { ok: false, detail: 'T3 project database has uncheckpointed writes (-wal); freshness cannot be established' }
-      : { ok: true };
+    if (walStat && (!walStat.isFile() || walStat.size > 0)) {
+      return { ok: false, detail: 'T3 project database has uncheckpointed writes (-wal); freshness cannot be established' };
+    }
+    return { ok: true, id: `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}` };
   } catch {
     return { ok: false, detail: 'T3 project database WAL state unreadable' };
   }
@@ -476,32 +507,39 @@ function readT3Projects(home, env) {
   const dbPath = join(home, '.t3/userdata/statev2.sqlite');
   const header = readSqliteHeaderMode(dbPath);
   if (!header.ok) return { ok: false, detail: header.absent ? 'T3 project database not found' : 'T3 project database unreadable or invalid' };
-  const walState = checkWalFreshness(dbPath);
-  if (!walState.ok) return walState;
+  const before = snapshotDbState(dbPath);
+  if (!before.ok) return before;
 
   const sql = 'SELECT title, workspace_root FROM projection_projects WHERE deleted_at IS NULL AND archived_at IS NULL ORDER BY workspace_root';
+  let result;
   if (header.wal) {
-    // WAL DBs opened normally create -shm/-wal files; use immutable URI via sqlite3 so HOME stays untouched.
+    // WAL DBs opened normally create -shm/-wal; use -init /dev/null and immutable URI so HOME stays untouched.
     const sqliteBin = findOnPath('sqlite3', env.PATH);
     if (!sqliteBin) return { ok: false, detail: 'WAL T3 project database requires sqlite3 for zero-write read' };
     const uri = `file:${dbPath.replace(/%/g, '%25').replace(/\?/g, '%3f').replace(/#/g, '%23')}?mode=ro&immutable=1`;
-    const res = runCmd([sqliteBin, '-json', uri, sql], env);
+    const res = runCmd([sqliteBin, '-init', '/dev/null', '-json', uri, sql], env);
     if (!res.ok || res.exitCode !== 0) return { ok: false, detail: 'T3 project database unreadable' };
-    if (!res.stdout.trim()) return { ok: true, projects: [] };
+    if (!res.stdout.trim()) result = { ok: true, projects: [] };
+    else {
+      try {
+        const rows = JSON.parse(res.stdout);
+        result = Array.isArray(rows) ? { ok: true, projects: rows } : { ok: false, detail: 'T3 project query malformed' };
+      } catch { result = { ok: false, detail: 'T3 project query malformed' }; }
+    }
+  } else {
+    let db;
     try {
-      const rows = JSON.parse(res.stdout);
-      return Array.isArray(rows) ? { ok: true, projects: rows } : { ok: false, detail: 'T3 project query malformed' };
-    } catch { return { ok: false, detail: 'T3 project query malformed' }; }
+      db = new Database(dbPath, { readonly: true });
+      result = { ok: true, projects: db.query(sql).all() };
+    } catch { result = { ok: false, detail: 'T3 project database unreadable' }; }
+    finally { try { db?.close(); } catch { /* ignore */ } }
   }
-  let db;
-  try {
-    db = new Database(dbPath, { readonly: true });
-    return { ok: true, projects: db.query(sql).all() };
-  } catch {
-    return { ok: false, detail: 'T3 project database unreadable' };
-  } finally {
-    try { db?.close(); } catch { /* ignore */ }
+  if (!result.ok) return result;
+  const after = snapshotDbState(dbPath);
+  if (!after.ok || after.id !== before.id) {
+    return { ok: false, detail: 'T3 project database changed during read; freshness cannot be established' };
   }
+  return result;
 }
 
 function checkCheckouts(home, env) {
