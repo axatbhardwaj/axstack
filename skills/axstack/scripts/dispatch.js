@@ -45,10 +45,13 @@ Re-read: --capabilities-reread FILE (Council only; needs --capabilities) is a se
   driver host in the same capabilities shape, taken at least 30 seconds after --capabilities,
   because catalogs blink. A seat the first read lacks and the re-read serves exactly stays on the
   driver host, unplaced, with reason "catalog re-read". Each seat the first read lacks tries the
-  re-read, then linked hosts in file order, then holds as before. With --linked-capabilities and
-  no re-read, such a seat exits 2 with action "reread", rereadAfterSeconds 30 and seats[]: { kind
-  proposal|judge, lab, model } instead of placing it; this is not the model-missing hold.
-  Without either flag the output is unchanged.
+  re-read, then linked hosts in file order, then holds as before. Without a re-read, a Council
+  seat --capabilities lacks (provider, model or option absent, or canRunChildTask not true)
+  exits 2 with action "reread", rereadAfterSeconds 30, seats[]: { kind proposal|judge, lab,
+  model } and a fixed next naming the retry, with or without --linked-capabilities, instead of
+  holding or placing it. Exit 2 stays a hold for callers that do not know the action. Seats
+  missing for quota, routing (including canRunCrossProviderChildTask) or lab exclusion hold as
+  before.
 Linked: --linked-capabilities FILE (Council only; needs --capabilities) places a seat the driver
   capabilities lack on a linked host serving the same providerInstanceId, model and options.
   FILE: { format: "axstack-linked-capabilities/1", hosts[]: { environmentId, label, projectId,
@@ -105,6 +108,8 @@ const NOT_RACE = ['--role', '--council', '--phase', '--budget', '--judge', '--au
 // Flags that only widen a Council plan beyond the first --capabilities read.
 const COUNCIL_CATALOG = ['--linked-capabilities', '--capabilities-reread'];
 const REREAD_AFTER_SECONDS = 30;
+const REREAD_NEXT = 'Re-read the same host\'s capabilities at least 30 s later and rerun with --capabilities-reread FILE;'
+  + ' optionally add --linked-capabilities FILE built from linked hosts\' orchestrator_capabilities.';
 const LINKED_FORMAT = 'axstack-linked-capabilities/1';
 const LINKED_FRESH_MS = 15 * 60_000;
 const RACE_EVIDENCE = ['--race', '--evidence', '--json'];
@@ -393,8 +398,10 @@ function panelSeat(seat, delegateRole) {
   return { ...seat, delegateArgs: { role: delegateRole, isolation: 'shared', target: seat.target } };
 }
 
-// Linked placement without a re-read asks for one first, so that a catalog blink never moves a seat to another host.
-const rereadNeeded = (reads) => Boolean(reads.linked) && !reads.reread;
+// A Council capability gap without a re-read asks for one, so that a catalog blink neither stalls nor moves a seat.
+const rereadNeeded = (reads) => reads.council && Boolean(reads.capabilities) && !reads.reread;
+// Only an absent provider model or option or an unready provider can blink, so that routing limits keep today's hold.
+const BLINK = /^(capability mismatch: )?capabilities (missing providerInstanceId |\S+ lacks |\S+ canRunChildTask is not true)/;
 
 // A seat the first read lacks tries the re-read and then linked hosts in file order, so that nothing is substituted.
 function placeSeat(seat, reads) {
@@ -403,7 +410,7 @@ function placeSeat(seat, reads) {
   const err = capabilities && mismatch(capabilities);
   if (!err) return { seat };
   if (reread && !mismatch(reread)) return { seat: { ...seat, reason: 'catalog re-read' } };
-  if (rereadNeeded(reads)) return { ask: true };
+  if (rereadNeeded(reads) && BLINK.test(err)) return { ask: true };
   const h = linked?.hosts.find((x) => !mismatch(x.capabilities));
   if (!h) return { err };
   const placement = { environmentId: h.environmentId, label: h.label, projectId: h.projectId,
@@ -414,13 +421,14 @@ function placeSeat(seat, reads) {
 function rereadResult(base, excluded, seats, hosts) {
   const lacks = seats.map((s) => `${s.kind} ${s.lab} ${s.model}`).join(', ');
   return { code: 2, result: { ...base, action: 'reread', rereadAfterSeconds: REREAD_AFTER_SECONDS,
-    reason: `catalog re-read needed: first read lacks ${lacks}`, seats, excluded, ...hosts } };
+    reason: `catalog re-read needed: first read lacks ${lacks}`, next: REREAD_NEXT, seats, excluded, ...hosts } };
 }
 
-// Missing Council seats with a catalog gap, so that a blink asks for a re-read instead of holding.
-function heldCatalogSeats(picked) {
+// Missing Council seats with a --capabilities gap, so that quota or routing gaps keep today's hold.
+// pick has no structured missing list, so that this parses its reason and a test pins the wording.
+function heldCatalogSeats(picked, excluded) {
   const missing = picked.reason?.match(/^incomplete council: missing (.+)$/)?.[1].split(', ') ?? [];
-  const gaps = new Set(picked.excluded.filter((e) => e.reason?.startsWith('catalog')).map((e) => e.lab));
+  const gaps = new Set(excluded.filter((e) => BLINK.test(e.reason ?? '')).map((e) => e.lab));
   const seats = COUNCIL_PHASES[picked.budget ? 'budget-research' : picked.phase]?.seats;
   return missing.map((s) => s.split(' ')).filter(([, lab]) => gaps.has(lab))
     .map(([kind, lab]) => ({ kind, lab, model: MODEL_IDS[(kind === 'judge' ? JUDGES : seats)[lab]] }));
@@ -480,7 +488,7 @@ export async function dispatch(f) {
   }
   const checkCrossProvider = role !== 'axstack-owner';
   const { loaded, g, capabilities, reread, linked, catalogs } = await readInputs(f, checkCrossProvider);
-  const reads = { capabilities, reread, linked, checkCrossProvider };
+  const reads = { council: role === 'axstack-council', capabilities, reread, linked, checkCrossProvider };
   /** @type {any} */
   const picked = pick({
     role, pools: g.pools, settings: loaded?.settings, catalogs, lab: f['--lab'], authorLabs: f['--author-lab'],
@@ -490,7 +498,7 @@ export async function dispatch(f) {
   const excluded = annotateCapabilities(picked.excluded, capabilities, loaded?.settings, checkCrossProvider);
   if (picked.action !== 'pick') {
     const hosts = linked ? { linkedHosts: linked.report } : {};
-    const ask = rereadNeeded(reads) ? heldCatalogSeats(picked) : [];
+    const ask = rereadNeeded(reads) ? heldCatalogSeats(picked, excluded) : [];
     if (ask.length) return rereadResult(picked, excluded, ask, hosts);
     const capReasons = excluded.filter((e) => e.reason?.startsWith('capability mismatch:')).map((e) => e.reason);
     return { code: 2, result: { ...picked, excluded, reason: capReasons.length ? `${picked.reason} (${capReasons.join('; ')})` : picked.reason,
