@@ -709,13 +709,13 @@ function workflowInputs(snapshot, providers, role, cachePath) {
   const cache = readCache(cachePath);
   const now = Date.now();
   const pools = pacePools(fromCache(cache, now), { now, holds: activeHolds(cache, now) });
-  return { role, current: seat.model, pools, settings: { providerInstances }, catalogs };
+  return { cache, now, request: { role, current: seat.model, pools, settings: { providerInstances }, catalogs } };
 }
 function workflowSeat(snapshot, providers, role, cachePath = defaultCachePath()) {
   const inputs = workflowInputs(snapshot, providers, role, cachePath);
   if (!inputs)
     return null;
-  const result = pick(inputs);
+  const result = pick(inputs.request);
   return result.action === "pick" && "target" in result ? bindingFor(result.target) : null;
 }
 function bindingFor({ providerInstanceId, model, options }) {
