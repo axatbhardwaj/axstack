@@ -395,8 +395,6 @@ test('positive controls: mixed-case branches and paths keep working', () => {
 });
 
 // ---- Generic text property ----
-const RESTRICTIONS = ['read only', 'readonly', 'do not', "don't", 'dont', 'never', 'no', 'not', 'without', 'except', 'only', 'unless',
-  'avoid', 'refrain', 'forbid', 'prohibit', 'deny', 'cannot', "can't", 'hold off', 'read_only', 'do_not_push'];
 const words = (phrase) => phrase.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
 const camel = (phrase) => words(phrase).map((w, i) => (i ? w[0].toUpperCase() + w.slice(1) : w)).join('');
 const fullwidth = (s) => [...s].map((c) => (/[!-~]/.test(c) ? String.fromCharCode(c.charCodeAt(0) + 0xfee0) : c)).join('');
