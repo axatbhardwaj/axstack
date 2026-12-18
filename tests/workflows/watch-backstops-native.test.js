@@ -539,10 +539,13 @@ export default T3.workflow('axstack-ack-probe', { version: 1, payload: Schema.Nu
   () => Effect.gen(function* () {
     const entry = T3.store.entry('axstack-ack-probe:relay', Schema.Json);
     const next = { screens: {}, bounced: { child: '${'b'.repeat(64)}' }, cards: null, generation: 1 };
-    const acked = yield* T3.step('relay-ack-1', { returns: Schema.Json }, acknowledge(entry, next, ['child']));
+    const box = T3.store.entry('axstack-ack-probe:outbox', Schema.Json);
+    yield* T3.step('outbox', { returns: Schema.Json }, T3.store.transaction(box.set({ key: 'k' })).pipe(Effect.as(true)));
+    const acked = yield* T3.step('relay-ack-1', { returns: Schema.Json }, acknowledge(entry, next, ['child'], box));
     const stored = yield* T3.step('read-ack', { returns: Schema.Json }, Effect.gen(function* () {
       const value = yield* entry.get;
-      return Option.isSome(value) ? value.value : null;
+      const left = yield* box.get;
+      return { value: Option.isSome(value) ? value.value : null, outbox: Option.isSome(left) ? left.value : null };
     }));
     return { acked, stored };
   }));
@@ -555,7 +558,8 @@ export default T3.workflow('axstack-ack-probe', { version: 1, payload: Schema.Nu
     } }, async (server) => {
       const run = server.start('axstack-ack-probe', 'ack-probe');
       expect((await server.waitFor(run.runId, 'completed')).result).toEqual({
-        acked: { acked: true, pending: ['child'] }, stored: { screens: {}, bounced: {}, cards: null, generation: 1 },
+        acked: { acked: true, pending: ['child'] },
+        stored: { value: { screens: {}, bounced: {}, cards: null, generation: 1 }, outbox: null },
       });
     });
   } finally {
@@ -619,3 +623,123 @@ test('the inlined workspace grammar matches what relay-facts accepts', async () 
     expect(workspacePath(workspace)).toBe(run.exitCode !== 1);
   }
 });
+
+// Round 3 review classes.
+
+// E: every engine projection and view has only keys a real T3 0.1.16 capture has, and relays over that shape.
+const golden = JSON.parse(readFileSync(new URL('./fixtures/t3-0.1.16-delegated-child.json', import.meta.url), 'utf8'));
+const keyPaths = (value, path = '', out = new Set()) => {
+  if (Array.isArray(value)) for (const item of value) keyPaths(item, path + '[]', out);
+  else if (value && typeof value === 'object') {
+    for (const [key, item] of Object.entries(value)) keyPaths(item, `${path}.${key}`, out.add(`${path}.${key}`));
+  }
+  return out;
+};
+test('every engine projection and view has only keys the golden T3 capture has', () => {
+  const replayed = replay({ dumpShapes: true, children: [{}, { hold: 'read' }, { hold: 'push' }] });
+  const allowed = { projection: keyPaths(golden.projection), view: keyPaths(golden.view) };
+  for (const shape of replayed.shapes) {
+    const kind = 'runs' in shape ? 'projection' : 'view';
+    expect([...keyPaths(shape)].filter((path) => !allowed[kind].has(path))).toEqual([]);
+  }
+});
+
+test('over the golden T3 shape an ordinary status screens, a reversible hold bounces and an owner hold cards', () => {
+  const replayed = replay({ children: [{}, { hold: 'read' }, { hold: 'push' }] });
+  expect(replayed.slots[0].gap).toBeUndefined();
+  const posted = payload(relayed(replayed)[0]);
+  expect(posted.screens).toHaveLength(3);
+  expect(posted.bounced.map(({ child }) => child)).toEqual([replayed.childIds[1]]);
+  expect(posted.cards).toHaveLength(1);
+  expect(replayed.childMessages.map((messages) => messages.length)).toEqual([0, 1, 0]);
+});
+
+// F: a pending delivery is reconciled before any fresh proposal, and unreadable history holds.
+for (const betweenRuns of ['sibling', 'hideSibling']) {
+  test(`a retry after a ${betweenRuns} change delivers the pending relay once`, () => {
+    const replayed = replay({ children: [{ hold: 'push' }, {}], failAck: true, rerun: 1, rounds: 2, betweenRuns });
+    expect(replayed.result.decision).toBe('complete');
+    expect(new Set(relayed(replayed).map(relayKey)).size).toBe(1);
+    expect(replayed.agents.filter(({ options }) => options.thread.threadId === replayed.ownerId)).toHaveLength(1);
+  });
+}
+
+for (const [target, prefix] of [['owner', 'relay-pending-'], ['child', 'recheck-pending-']]) {
+  test(`an unreadable ${target} history during a retry holds and never sends twice`, () => {
+    // Three attempts each start a slot, so the receipt completes after the third.
+    const replayed = replay({ children: [{ hold: 'read' }], failAck: true, rerun: 2, rounds: 3,
+      hideDuringStep: { prefix, target, nth: 2 } });
+    expect(replayed.results[1]).toMatchObject({ decision: 'paused', reason: 'delivery history is unknown' });
+    expect(replayed.result.decision).toBe('complete');
+    expect(relayed(replayed)).toHaveLength(1);
+    expect(replayed.childMessages[0]).toHaveLength(1);
+  });
+}
+
+test('a card deferred by busy sibling work is delivered once across settle, busy and settle', () => {
+  const replayed = replay({ children: [{ hold: 'push' }, {}], writer: true, rounds: 3,
+    siblingSequence: [{ working: true, next: 'second step' }, { working: false, next: 'second step' }] });
+  expect(relayed(replayed).filter((text) => payload(text).cards.length)).toHaveLength(1);
+});
+
+// G: a bounce is woken only while relay-facts still proposes the same hold and route.
+for (const change of ['snapshot', 'status', 'record', 'route']) {
+  test(`a child whose ${change} changes between plan and wake is not woken`, () => {
+    const replayed = replay({ children: [{ hold: 'read' }], changeDuringDelivery: change });
+    expect(relayed(replayed)).toHaveLength(1);
+    expect(replayed.childMessages[0]).toEqual([]);
+  });
+}
+
+// H: a verified terminal v1 predecessor releases its lease; an active one still holds.
+for (const [status, decision] of [['completed', 'complete'], ['cancelled', 'complete'], ['running', 'paused']]) {
+  test(`a ${status} v1 predecessor ${decision === 'complete' ? 'releases' : 'keeps'} the owner lease`, () => {
+    const replayed = replay({ prior: status, priorVersion: 1 });
+    expect(replayed.result.decision).toBe(decision);
+    if (decision === 'paused') expect(replayed.result.reason).toMatch(/already has an active backstop/);
+  });
+}
+
+test.skipIf(!t3)('in isolated real T3 a v2 run reads the v1 lease and recognises its terminal v1 run', async () => {
+  const { usingIsolatedT3 } = await import('../../skills/axstack/workflows/conformance/isolated.mjs');
+  const dir = mkdtempSync((process.env.TMPDIR ?? '/tmp') + '/axstack-lease-probe-');
+  const runtime = new URL('../../skills/axstack/workflows/watch-backstops-runtime.mjs', import.meta.url).pathname;
+  const probe = (version, body) => `import { priorState } from ${JSON.stringify(runtime)};
+export default T3.workflow('axstack-watch-backstops', { version: ${version}, payload: Schema.Json, returns: Schema.Json,
+  resumeAfter: [] }, (input, { id }) => Effect.gen(function* () {
+  const lease = T3.store.entry('axstack-watch-backstops:live:owner', Schema.Json);
+  ${body}
+}));`;
+  const build = async (version, body) => {
+    writeFileSync(dir + `/v${version}.mjs`, probe(version, body));
+    const built = await Bun.build({ entrypoints: [dir + `/v${version}.mjs`], target: 'node', format: 'esm' });
+    return built.outputs[0].text();
+  };
+  try {
+    const v1 = await build(1, `yield* T3.step('owner-lease', { returns: Schema.Json },
+    T3.store.transaction(lease.set({ runId: id, round: 0 })).pipe(Effect.as(true)));
+  return { runId: id };`);
+    const v2 = await build(2, `const held = yield* T3.step('read-lease', { returns: Schema.Json }, Effect.gen(function* () {
+    const value = yield* lease.get;
+    return Option.isSome(value) ? value.value : null;
+  }));
+  const status = yield* T3.step('prior', { returns: Schema.Json }, Effect.promise(() =>
+    priorState(input.base, { t3: input.t3 }, held.runId)));
+  return { held, status };`);
+    await usingIsolatedT3({ t3, beforeStart(server) {
+      writeFileSync(server.workflows + '/axstack-watch-backstops-v1.mjs', v1);
+    } }, async (server) => {
+      const first = server.start('axstack-watch-backstops', 'v1-lease', null);
+      await server.waitFor(first.runId, 'completed');
+      rmSync(server.workflows + '/axstack-watch-backstops-v1.mjs');
+      writeFileSync(server.workflows + '/axstack-watch-backstops-v2.mjs', v2);
+      await server.restart();
+      const second = server.start('axstack-watch-backstops', 'v2-lease', { base: server.base, t3 });
+      expect((await server.waitFor(second.runId, 'completed')).result).toEqual({
+        held: { runId: first.runId, round: 0 }, status: 'completed',
+      });
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 120_000);
