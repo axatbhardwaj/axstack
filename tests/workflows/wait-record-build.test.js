@@ -288,3 +288,18 @@ describe('--out replaces or inserts only the ## Wait section, atomically', () =>
     expect(wrong).toEqual([]);
   });
 });
+
+describe('skill prose tells a waiting run to build Wait v2 with the helper', () => {
+  const doc = `${import.meta.dir}/../../skills/axstack/references/wait-v2.md`;
+
+  test('wait-v2.md names the build command exactly as --help documents it and fits the prose headroom', () => {
+    expect(existsSync(doc)).toBe(true);
+    const text = readFileSync(doc, 'utf8');
+    const command = /`(wait-record\.js build [^`]+)`/.exec(text)?.[1];
+    expect(command).toBe('wait-record.js build --input - --out <progress.md>');
+    expect(run(['--help']).out).toContain('build --input FILE|- [--out <progress.md>]');
+    expect(text).toMatch(/exit 2/);
+    expect(text).not.toMatch(/```json|"schemaVersion"/);
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(343);
+  });
+});
