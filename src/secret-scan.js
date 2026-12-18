@@ -1,0 +1,69 @@
+// Dependency-free credential scan for text that leaves the host.
+// Findings name the path, line and rule only, never the matched value.
+/** @type {[string, RegExp][]} */
+const RULES = [
+  ['github-token', /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/],
+  ['anthropic-key', /\bsk-ant-[A-Za-z0-9_-]{20,}/],
+  ['openai-key', /\bsk-(?!ant-)[A-Za-z0-9_-]{20,}/],
+  ['google-api-key', /\bAIza[0-9A-Za-z_-]{35}/],
+  ['aws-access-key', /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/],
+  ['slack-token', /\bxox[abpr]-[A-Za-z0-9-]{10,}/],
+  ['npm-token', /\bnpm_[A-Za-z0-9]{36}\b/],
+  ['private-key', /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/],
+  ['jwt', /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/],
+  ['op-reference', /\bop:\/\/[^\s'"]+/],
+  // HTTP header syntax only: the colon follows the name directly and a scheme precedes the value.
+  ['authorization-header', /(?:^|[\s'"])authorization:[ \t]*(?:bearer|basic|token|digest)[ \t]+[^\s'"]+/i],
+];
+
+// One key and its scalar value in JSON, YAML, TOML, env, flag or query syntax. The value sits in a
+// lookahead so a value that itself holds `key=value` is matched again as its own field.
+const FIELD = /(?<!\w)["']?([A-Za-z_][\w.-]*)["']?\s*[:=]\s*(?=("(?:[^"\\]|\\.)*"|'[^']*'|["'].*|[^\s,;{}[\]"'&]+)?)/g;
+// Tier 1: closed credential nouns, matched against the final one or two key tokens.
+const STRICT = new Set(['password', 'passwd', 'passphrase', 'secret', 'token', 'cookie', 'authorization', 'auth',
+  'apikey', 'accesskey', 'accesstoken', 'refreshtoken', 'idtoken', 'authtoken', 'bearertoken', 'sessiontoken',
+  'privatekey', 'clientsecret']);
+// Tier 2: ambiguous nouns that hold only on an opaque token-like value.
+const AMBIGUOUS = new Set(['session', 'credential', 'credentials', 'creds', 'signingkey', 'secretkey', 'encryptionkey']);
+const OPAQUE = /^[A-Za-z0-9_\-+/=.:~]{16,}$/;
+const NOT_A_VALUE = /^(?:true|false|null|none|nil|~)$/i;
+
+function keyTokens(key) {
+  return key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase().split(/[\s_.-]+/).filter(Boolean);
+}
+
+function nounIn(set, tokens) {
+  return set.has(tokens.at(-1) ?? '') || set.has(tokens.slice(-2).join(''));
+}
+
+/** @returns {string | null} the credential rule a key and value pair breaks */
+function fieldRule(key, raw) {
+  const quoted = /^["']/.test(raw);
+  const value = !quoted ? raw : raw.length > 1 && raw.endsWith(raw[0]) ? raw.slice(1, -1) : raw.slice(1);
+  if (!value || (!quoted && NOT_A_VALUE.test(value))) return null;
+  const tokens = keyTokens(key);
+  if (nounIn(STRICT, tokens)) return 'credential-field';
+  if (nounIn(AMBIGUOUS, tokens) && OPAQUE.test(value)) return 'credential-opaque';
+  return null;
+}
+
+function fieldRules(line) {
+  const rules = new Set();
+  for (const [, key, raw = ''] of line.matchAll(FIELD)) {
+    const rule = fieldRule(key, raw);
+    if (rule) rules.add(rule);
+  }
+  return rules;
+}
+
+/** @returns {{path: string, line: number, rule: string}[]} */
+export function scanText(path, text) {
+  const findings = [];
+  text.split('\n').forEach((content, index) => {
+    const line = index + 1;
+    for (const [rule, pattern] of RULES) if (pattern.test(content)) findings.push({ path, line, rule });
+    for (const rule of fieldRules(content)) findings.push({ path, line, rule });
+  });
+  return findings;
+}
