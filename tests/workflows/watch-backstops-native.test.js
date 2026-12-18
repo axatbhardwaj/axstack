@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 
 const harness = new URL('./watch-backstops-engine.js', import.meta.url).pathname;
 const shipped = new URL('../../skills/axstack/workflows/entries/axstack-watch-backstops.mjs', import.meta.url).pathname;
@@ -518,3 +518,104 @@ for (const umask of ['002', '022', '077']) {
     expect(posted.bounced).toEqual([expect.objectContaining({ child: replayed.childIds[1], decision: 'reversible-step' })]);
   });
 }
+
+// Round 2 review classes.
+
+// A: the engine checks every step result against Schema.Json as T3 does, and real T3 runs the ack itself.
+test('every relay acknowledgement returns JSON, so the run continues past its first ack', () => {
+  const replayed = replay({ children: [{}], writer: true, rounds: 2 });
+  expect(replayed.result.decision).toBe('complete');
+  expect(replayed.readbacks).toHaveLength(2);
+});
+
+const t3 = Bun.which('t3');
+test.skipIf(!t3)('the relay acknowledgement completes in isolated real T3 and keeps an undelivered bounce pending', async () => {
+  const { usingIsolatedT3 } = await import('../../skills/axstack/workflows/conformance/isolated.mjs');
+  const dir = mkdtempSync((process.env.TMPDIR ?? '/tmp') + '/axstack-ack-probe-');
+  try {
+    writeFileSync(dir + '/entry.mjs', `import { acknowledge } from ${JSON.stringify(
+      new URL('../../skills/axstack/workflows/watch-backstops.mjs', import.meta.url).pathname)};
+export default T3.workflow('axstack-ack-probe', { version: 1, payload: Schema.Null, returns: Schema.Json, resumeAfter: [] },
+  () => Effect.gen(function* () {
+    const entry = T3.store.entry('axstack-ack-probe:relay', Schema.Json);
+    const next = { screens: {}, bounced: { child: '${'b'.repeat(64)}' }, cards: null, generation: 1 };
+    const acked = yield* T3.step('relay-ack-1', { returns: Schema.Json }, acknowledge(entry, next, ['child']));
+    const stored = yield* T3.step('read-ack', { returns: Schema.Json }, Effect.gen(function* () {
+      const value = yield* entry.get;
+      return Option.isSome(value) ? value.value : null;
+    }));
+    return { acked, stored };
+  }));
+`);
+    const built = await Bun.build({ entrypoints: [dir + '/entry.mjs'], target: 'node', format: 'esm' });
+    expect(built.success).toBe(true);
+    const bytes = await built.outputs[0].text();
+    await usingIsolatedT3({ t3, beforeStart(server) {
+      writeFileSync(server.workflows + '/axstack-ack-probe-v1.mjs', bytes);
+    } }, async (server) => {
+      const run = server.start('axstack-ack-probe', 'ack-probe');
+      expect((await server.waitFor(run.runId, 'completed')).result).toEqual({
+        acked: { acked: true, pending: ['child'] }, stored: { screens: {}, bounced: {}, cards: null, generation: 1 },
+      });
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 90_000);
+
+// B: only what readback confirmed is acknowledged; an undelivered bounce is proposed again.
+test('a child unreadable during delivery is woken exactly once when it is readable on the next tick', () => {
+  const replayed = replay({ children: [{ hold: 'read' }], dropChildDuringDelivery: true, writer: true, rounds: 2 });
+  expect(replayed.result.decision).toBe('complete');
+  expect(replayed.childMessages[0]).toHaveLength(1);
+});
+
+// C: every planned fact must still hold live before a child wake.
+for (const change of ['run', 'receipt', 'lineage']) {
+  test(`a child whose ${change} changes between plan and delivery is not woken from the stale plan`, () => {
+    const replayed = replay({ children: [{ hold: 'read' }], changeDuringDelivery: change });
+    expect(relayed(replayed)).toHaveLength(1);
+    expect(replayed.childMessages[0]).toEqual([]);
+  });
+}
+
+// D: an unreadable or rejected input is an explicit unknown or gap, never a silent omission.
+test('an unreadable sibling is unknown work, so the owner card waits', () => {
+  const replayed = replay({ children: [{ hold: 'push' }, { hidden: true }] });
+  expect(replayed.slots[0]).toMatchObject({ decision: 'wake', gap: expect.stringMatching(/lineage/) });
+  expect(payload(relayed(replayed)[0]).cards).toEqual([]);
+});
+
+for (const [field, scenario, gap] of [
+  ['projection', { children: [{ hidden: true }] }, /lineage/],
+  ['environment id', { children: [{}], noEnvironmentId: true }, /environment id/],
+  ['worktree', { children: [{ badWorkspace: true }] }, /worktree/],
+  ['status line', { children: [{ noStatusLine: true }] }, /child/],
+]) {
+  test(`an unreadable or rejected child ${field} is a gap that wakes the owner`, () => {
+    const replayed = replay({ ...scenario, prs: true });
+    expect(replayed.slots[0]).toMatchObject({ decision: 'wake', gap: expect.stringMatching(gap) });
+    expect(replayed.agents).toHaveLength(1);
+  });
+}
+
+for (const name of ['workspace', 'workspace+build', 'workspace@build']) {
+  test(`a real Git worktree named ${name} finds its run and bounces a typed read`, () => {
+    const replayed = replay({ children: [{ hold: 'read', workspace: name }] });
+    expect(replayed.slots[0].gap).toBeUndefined();
+    expect(replayed.childMessages[0]).toHaveLength(1);
+  });
+}
+
+test('the inlined workspace grammar matches what relay-facts accepts', async () => {
+  const { workspacePath } = await import('../../skills/axstack/workflows/watch-backstops.mjs');
+  const script = new URL('../../skills/axstack/scripts/relay-facts.js', import.meta.url).pathname;
+  for (const workspace of ['/a/b', '/a+b/c@d', '/a b', 'rel/a', '/a/../b', '/a//b', '/a/./b', '/a:b', '/a/b/']) {
+    const child = { threadId: 'child-1', runId: 'run-1', statusLine: null, host: 'io',
+      link: 't3-thread://v2/env/child-1', state: null, workspace };
+    const run = Bun.spawnSync([process.execPath, '--no-env-file', script, 'observe', '--input', '-', '--json'], {
+      stdin: Buffer.from(JSON.stringify({ ownerId: 'owner', stateDir: '/tmp', now: new Date(0).toISOString(),
+        children: [child] })) });
+    expect(workspacePath(workspace)).toBe(run.exitCode !== 1);
+  }
+});
