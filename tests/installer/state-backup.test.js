@@ -587,12 +587,15 @@ test('cli prints findings as path:line rule only and exits 2', () => {
   expect(output).not.toContain(home);
 });
 
-test('this preview-only cli rejects --apply with exit 1', () => {
+test('the cli accepts --apply once the write side exists', () => {
+  // Without a binding the run holds before any network call, so acceptance shows as exit 2, not usage exit 1.
+  rmSync(`${home}/${STATE}/repos.json`);
   for (const args of [['--apply'], ['--apply', '--json']]) {
     const { code, output } = runCli('state', 'backup', ...args);
-    expect(code).toBe(1);
-    expect(output).toContain('Usage: axstack state backup');
+    expect(code).toBe(2);
+    expect(output).not.toContain('Usage: axstack state backup');
   }
+  expect(JSON.parse(runCli('state', 'backup', '--apply', '--json').output).action).toBe('hold');
 });
 
 test('repos.json rewritten between the binding read and the walk holds', () => {

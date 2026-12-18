@@ -1,7 +1,10 @@
 // `axstack state backup`: on-demand backup of state text to a per-host branch; preview by default.
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync } from 'node:fs';
 import {
-  boundRecord, defaultRun, errorReason, parseBindings, stateDirHold, validHome,
+  closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync,
+  readdirSync, rmSync, writeFileSync,
+} from 'node:fs';
+import {
+  boundRecord, defaultRun, errorReason, parseBindings, stateDirHold, validHome, verifyBound,
 } from './repo-binding.js';
 import { scanText } from './secret-scan.js';
 
@@ -10,6 +13,10 @@ export { defaultRun };
 export const STATE_LIMITS = { file: 1 << 20, total: 100 << 20 };
 const STATE_DIR = '.local/state/axstack';
 const HOST = /^[a-z0-9][a-z0-9-]*$/;
+// git ignores user and system config (an owned empty GIT_CONFIG_GLOBAL) and uses only the gh helper.
+const GIT = ['git', '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential',
+  '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
+  '-c', 'http.followRedirects=false'];
 const SKIP_DIRS = new Set(['backups', 'context', 'orig', 'node_modules', '.git', '.cache', '__pycache__',
   '.venv', 'target', 'dist']);
 const BACKUP_SUFFIX = /(?:\.(?:orig|bak|old|backup|save|prev|tmp)|~|[.-]\d[\d.:tz-]*)$/;
@@ -20,7 +27,7 @@ const SETTINGS_KEYS = ['permissions', 'env', 'hooks', 'mcpServers', 'apiKeyHelpe
 const PREFIX = 8192;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
-export const HELP = `Usage: axstack state backup [--json]
+export const HELP = `Usage: axstack state backup [--apply] [--json]
 
 Backs up state text from ~/.local/state/axstack to branch host/<hostname> of
 the repository bound in repos.json (see axstack bind). On demand only. A
@@ -34,13 +41,29 @@ and credential copies, and settings-export JSON. A file over 1 MiB is listed
 and skipped; over 100 MiB in total holds. repos.json is read through the
 same held root. A secret scan of contents and path names holds on any hit and
 prints path:line rule only; a path with a finding shows as <redacted path N>.
+One outbound gate scans every string handed to git (hostname, branch,
+author, subject, date, paths and contents) before any git call; a hit shows
+as a placeholder such as <hostname>.
 
 Flags:
+  --apply  Verify the binding with \`gh api repos/<fullName>\` (id, owner.id,
+           full_name, private, not a fork) before ls-remote, fetch and push.
+           In an owned 0700 temporary directory, run git with
+           GIT_CONFIG_GLOBAL set to an empty file, GIT_CONFIG_NOSYSTEM=1, no
+           hooks or fsmonitor, http.followRedirects=false, an empty template,
+           an empty HOME so that .netrc is never read, and only the gh
+           credential helper with GH_CONFIG_DIR=~/.config/gh from the real
+           HOME. Stage the exact selected bytes with hash-object
+           --no-filters, check the staged tree and blobs, commit once and
+           push without force.
   --json   Print the result as JSON.
 
-It writes nothing and runs no command. Operational failures hold with exit 2
-and a reason, also under --json.
-Exit codes: 0 preview; 2 hold; 1 bad arguments only.`;
+git and gh get an allowlisted environment (PATH, HOME, TMPDIR, USER,
+XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS, GH_TOKEN and GITHUB_TOKEN) pinned to
+github.com. A caller's gh config directory is never passed.
+Without --apply nothing is written and no command runs. Operational
+failures hold with exit 2 and a reason, also under --json.
+Exit codes: 0 preview, applied or unchanged; 2 hold; 1 bad arguments only.`;
 
 function readHostname() {
   for (const file of ['/proc/sys/kernel/hostname', '/etc/hostname']) {
@@ -283,8 +306,164 @@ export function selectState(home, limits = STATE_LIMITS) {
   return { binding, files, contents, skippedLarge, findings, binary, holds };
 }
 
-/** @param {{home: string, hostname?: () => string, limits?: typeof STATE_LIMITS}} options */
-export function stateBackup({ home, hostname = readHostname, limits = STATE_LIMITS }) {
+const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const objectId = result => (result.code === 0 && OBJECT_ID.test(result.stdout.trim()) ? result.stdout.trim() : null);
+
+/**
+ * The one outbound scan. Every string handed to git passes here as [placeholder, text, content] before any
+ * git call; a finding names only the placeholder, so that the value is never printed. Content keeps its line
+ * numbers, and a whole string such as a path or the hostname reports line 0 like a path label.
+ */
+export function outboundGate(entries) {
+  return entries.flatMap(([placeholder, text, content = false]) => {
+    const found = scanText(placeholder, text);
+    return content ? found : [...new Set(found.map(finding => finding.rule))].map(rule => ({ path: placeholder, line: 0, rule }));
+  });
+}
+
+// The git strings that derive from the hostname, shared by the gate and the commit so that both see the same text.
+const commitStrings = host => ({ branch: `refs/heads/host/${host}`, name: `axstack state backup ${host}`,
+  email: 'axstack-state-backup@localhost', subject: `axstack state backup ${host}` });
+const METADATA = [['<hostname>', 'host'], ['<branch>', 'branch'], ['<author name>', 'name'], ['<author email>', 'email'],
+  ['<commit subject>', 'subject']];
+
+/** Parses `git cat-file --batch` output for `ids` in order; any framing fault returns null. */
+function batchBlobs(bytes, ids) {
+  const blobs = [];
+  let at = 0;
+  for (const id of ids) {
+    const end = bytes.indexOf(10, at);
+    if (end < 0) return null;
+    const [oid, type, size, ...rest] = new TextDecoder().decode(bytes.subarray(at, end)).split(' ');
+    if (rest.length || oid !== id || type !== 'blob' || !/^\d{1,15}$/.test(size ?? '')) return null;
+    const stop = end + 1 + Number(size);
+    if (stop >= bytes.length || bytes[stop] !== 10) return null;
+    blobs.push(bytes.subarray(end + 1, stop));
+    at = stop + 1;
+  }
+  return at === bytes.length ? blobs : null;
+}
+
+/** Stages the exact selected bytes without filters and requires the staged tree to equal them. */
+function stage({ files, contents, git, blobs, limits }) {
+  // Stage the bytes read once during selection; the source tree is never read again.
+  const snapshot = files.map(({ path }) => ({ path, bytes: contents.get(path) }));
+  for (const [i, { bytes }] of snapshot.entries()) writeFileSync(`${blobs}/${i}`, bytes, { mode: 0o600 });
+  const hashed = git(['hash-object', '-w', '--no-filters', '--stdin-paths'],
+    snapshot.map((_, i) => `${blobs}/${i}\n`).join(''));
+  const ids = hashed.stdout.split('\n').filter(Boolean);
+  if (hashed.code || ids.length !== snapshot.length || !ids.every(id => OBJECT_ID.test(id))) {
+    return { hold: 'git hash-object failed' };
+  }
+  if (git(['update-index', '-z', '--add', '--index-info'],
+    snapshot.map(({ path }, i) => `100644 ${ids[i]}\t${path}\0`).join('')).code) {
+    return { hold: 'git update-index failed' };
+  }
+  const listed = git(['ls-files', '-s', '-z']);
+  const entries = listed.stdout.split('\0').filter(Boolean).map(line => {
+    const tab = line.indexOf('\t');
+    const [mode, id, stage] = line.slice(0, tab).split(' ');
+    return { mode, id, stage, path: line.slice(tab + 1) };
+  });
+  // Every staged path string passes the gate too, and one with a finding is reported only by its position.
+  const pathFindings = outboundGate(entries.map((entry, i) => [`<staged path ${i + 1}>`, entry.path]));
+  if (pathFindings.length) return { findings: pathFindings };
+  const differs = { hold: 'the staged snapshot differs from the selection' };
+  const byPath = new Map(entries.map(entry => [entry.path, entry]));
+  // Every selected path must sit once at stage 0 as a regular blob and nothing else may be staged.
+  const entryOk = entry => entry?.mode === '100644' && entry.stage === '0';
+  if (listed.code || entries.length !== snapshot.length || snapshot.some(({ path }) => !entryOk(byPath.get(path)))) {
+    return differs;
+  }
+  const ordered = snapshot.map(({ path }) => byPath.get(path));
+  const read = git(['cat-file', '--batch'], ordered.map(entry => `${entry.id}\n`).join(''));
+  const staged = read.code ? null : batchBlobs(read.bytes, ordered.map(entry => entry.id));
+  if (!staged || staged.length !== snapshot.length) return differs;
+  // Scan the exact staged blob bytes first, so that a credential that reached git is reported as such.
+  const findings = outboundGate(snapshot.map(({ path }, i) => [path, asText(staged[i]) ?? '', true]));
+  if (findings.length) return { findings };
+  if (snapshot.some(({ bytes }, i) => !equalBytes(bytes, staged[i]))) return differs;
+  // Enforce the budget on the staged sizes as well as the selected sizes.
+  const bytes = staged.reduce((sum, blob) => sum + blob.length, 0);
+  if (bytes > limits.total) return { hold: `staged snapshot of ${bytes} bytes exceeds the ${limits.total} byte budget` };
+  return { staged, entries: ordered };
+}
+
+/** Stages the selection on top of the host branch, then commits and pushes once. */
+function push({ home, record, host, files, contents, run, remoteUrl, tmpdir, now, limits }) {
+  const repo = record.fullName;
+  const strings = commitStrings(host);
+  const { branch } = strings;
+  const url = remoteUrl(repo);
+  // Everything that can throw runs before the temporary directory exists, so that a failure leaves nothing.
+  const when = now().toISOString();
+  const dated = outboundGate([['<commit date>', when]]);
+  if (dated.length) return { findings: dated };
+  const base = mkdtempSync(`${tmpdir}/axstack-state-`);
+  const work = `${base}/repo`;
+  const blobs = `${base}/blobs`;
+  // git gets an empty private HOME, so that it never reads .netrc or other files there. The gh credential
+  // helper still finds the real gh config through GH_CONFIG_DIR built from the validated HOME.
+  const env = {
+    HOME: `${base}/home`, GH_CONFIG_DIR: `${home}/.config/gh`,
+    GIT_CONFIG_GLOBAL: `${base}/gitconfig`, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0',
+    GIT_AUTHOR_NAME: strings.name, GIT_AUTHOR_EMAIL: strings.email,
+    GIT_COMMITTER_NAME: strings.name, GIT_COMMITTER_EMAIL: strings.email,
+    GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when,
+  };
+  /** @param {string[]} args @param {string} [input] */
+  const git = (args, input) => run([...GIT, ...args], { cwd: work, env, ...(input === undefined ? {} : { input }) });
+  try {
+    writeFileSync(env.GIT_CONFIG_GLOBAL, '', { mode: 0o600 });
+    mkdirSync(env.HOME, { mode: 0o700 });
+    mkdirSync(work, { mode: 0o700 });
+    mkdirSync(blobs, { mode: 0o700 });
+    // An empty template keeps sample hooks and template config out of the temporary repository.
+    if (git(['init', '-q', '--template=', '-b', 'backup']).code) return { hold: 'git init failed' };
+    const remote = git(['ls-remote', '--exit-code', url, branch]);
+    let parent = null;
+    if (remote.code === 0) {
+      const verified = verifyBound(run, record);
+      if (verified.hold) return { hold: verified.hold };
+      if (git(['fetch', '-q', '--depth', '1', url, branch]).code) return { hold: `cannot fetch host/${host} from ${repo}` };
+      parent = objectId(git(['rev-parse', '--verify', '-q', 'FETCH_HEAD^{commit}']));
+      if (!parent) return { hold: `cannot fetch host/${host} from ${repo}` };
+    } else if (remote.code !== 2) return { hold: `cannot read host/${host} from ${repo}` };
+    const staged = stage({ files, contents, git, blobs, limits });
+    if (!staged.staged) return staged;
+    const tree = objectId(git(['write-tree']));
+    if (!tree) return { hold: 'git write-tree failed' };
+    // The tree to commit must list exactly the staged blobs, checked before the unchanged test and commit-tree.
+    const listed = git(['ls-tree', '-r', '-z', tree]);
+    const want = staged.entries.map(entry => `100644 blob ${entry.id}\t${entry.path}`).sort();
+    if (listed.code || listed.stdout.split('\0').filter(Boolean).sort().join('\0') !== want.join('\0')) {
+      return { hold: 'the tree to commit differs from the staged snapshot' };
+    }
+    if (parent) {
+      const parentTree = objectId(git(['rev-parse', '--verify', '-q', `${parent}^{tree}`]));
+      if (!parentTree) return { hold: 'git rev-parse failed' };
+      if (parentTree === tree) return { action: 'unchanged' };
+    }
+    const commit = objectId(git(['commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', strings.subject]));
+    if (!commit) return { hold: 'git commit-tree failed' };
+    const recheck = verifyBound(run, record);
+    if (recheck.hold) return { hold: recheck.hold };
+    if (git(['push', '-q', url, `${commit}:${branch}`]).code) return { hold: `push to host/${host} was rejected` };
+    return { action: 'applied', commit };
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+}
+
+/**
+ * @param {{home: string, apply?: boolean, hostname?: () => string, run?: typeof defaultRun,
+ *   remoteUrl?: (repo: string) => string, limits?: typeof STATE_LIMITS, tmpdir?: string, now?: () => Date}} options
+ */
+export function stateBackup({
+  home, apply = false, hostname = readHostname, run = defaultRun,
+  remoteUrl = repo => `https://github.com/${repo}.git`, limits = STATE_LIMITS,
+  tmpdir = Bun.env.TMPDIR || '/tmp', now = () => new Date(),
+}) {
   const holds = [];
   const host = hostname();
   // The hostname, branch and repository are scanned before any return, so that no hold prints a credential.
@@ -305,10 +484,16 @@ export function stateBackup({ home, hostname = readHostname, limits = STATE_LIMI
   if (binding.hold && !selection.holds.includes(binding.hold)) holds.push(binding.hold);
   const { files } = selection;
   holds.push(...selection.holds);
+  // Every outbound string passes the gate before any git call; a hit in the metadata also hides the branch.
+  const strings = { host, ...commitStrings(host) };
+  const outbound = outboundGate([...METADATA.map(([placeholder, key]) => [placeholder, strings[key]]),
+    ...files.flatMap(({ path }, i) => [[`<path ${i + 1}>`, path], [path, asText(contents.get(path)) ?? '', true]])]);
+  const leaked = outbound.some(finding => METADATA.some(([placeholder]) => finding.path === placeholder));
+  selection.findings = [...new Map([...selection.findings, ...outbound].map(f => [JSON.stringify(f), f])).values()];
   const bytes = files.reduce((sum, file) => sum + file.bytes, 0);
   const result = {
-    action: 'preview', repo: repoRules.length ? '<redacted repo>' : record?.fullName ?? null, branch, ...selection, bytes,
-    holds, largest: [],
+    action: 'preview', repo: repoRules.length ? '<redacted repo>' : record?.fullName ?? null,
+    branch: leaked ? '<redacted branch>' : branch, ...selection, bytes, holds, largest: [],
   };
   if (bytes > limits.total) {
     holds.push(`snapshot of ${bytes} bytes exceeds the ${limits.total} byte budget`);
@@ -316,7 +501,21 @@ export function stateBackup({ home, hostname = readHostname, limits = STATE_LIMI
   }
   if (selection.findings.length) holds.push('secret scan found credentials');
   if (holds.length || !record) return { ...result, action: 'hold' };
-  return result;
+  if (!apply) return result;
+
+  const verified = verifyBound(run, record);
+  if (verified.hold) return { ...result, action: 'hold', holds: [verified.hold] };
+  let outcome;
+  try {
+    outcome = push({ home, record, host, files, contents, run, remoteUrl, tmpdir, now, limits });
+  } catch (error) {
+    outcome = { hold: `state backup failed (${errorReason(error)})` };
+  }
+  if (outcome.findings) {
+    return { ...result, action: 'hold', findings: outcome.findings, holds: ['secret scan found credentials'] };
+  }
+  if (outcome.hold) return { ...result, action: 'hold', holds: [outcome.hold] };
+  return { ...result, ...outcome };
 }
 
 // Walked names may hold newlines or escape sequences, so text output quotes them to keep one record per line.
@@ -339,13 +538,13 @@ export function stateCli(argv) {
     console.log(HELP);
     return 0;
   }
-  if (verb !== 'backup' || new Set(args).size !== args.length || args.some(a => a !== '--json')) {
+  if (verb !== 'backup' || new Set(args).size !== args.length || args.some(a => a !== '--apply' && a !== '--json')) {
     console.error(HELP);
     return 1;
   }
   let result;
   try {
-    result = stateBackup({ home: Bun.env.HOME });
+    result = stateBackup({ home: Bun.env.HOME, apply: args.includes('--apply') });
   } catch (error) {
     result = { action: 'hold', repo: null, branch: null, files: [], bytes: 0, skippedLarge: [], findings: [],
       binary: 0, holds: [`state backup failed (${errorReason(error)})`], largest: [] };

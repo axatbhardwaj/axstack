@@ -106,7 +106,7 @@ Usage:
   axstack desktop install|doctor  See desktop --help.
   axstack context install|doctor|uninstall|restore  See context --help.
   axstack bind [--context <owner/name>] [--state <owner/name>] [--apply]  See bind --help.
-  axstack state backup [--json]  See state --help.
+  axstack state backup [--apply] [--json]  See state --help.
   axstack harness install|doctor  See harness --help.
   axstack quota --help | pr --help | dispatch --help | load --help | fleet --help
   axstack --help | --version
