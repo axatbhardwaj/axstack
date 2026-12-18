@@ -16,10 +16,14 @@ Read one pull request snapshot twice, read-only, and name its first real merge b
               mergeQueueEntry, reviewRequests, reviews, comments, reviewThreads
               and the last commit's statusCheckRollup contexts (first 100 of
               each). The second read is the re-read. No REST call is made.
-              Each read must return the requested number, the requested
-              repository (owner/name compared case-insensitively) and a url on
-              host github.com. A mismatch fails that read as "returned pull
-              request mismatch: <fields>", naming number, repository or host and
+              Each read must return the requested number and repository
+              (nameWithOwner), and a url string exactly
+              https://github.com/<owner>/<name>/pull/<n> with no query,
+              fragment, port, userinfo, percent-escape or trailing slash, where
+              n has 1-15 digits and no leading zero, naming the same repository
+              and number. Owner/name compare case-insensitively. A mismatch
+              fails that read as "returned pull request mismatch: <fields>",
+              naming number, repository, url, url repository or url number and
               never the requested or returned values.
 --input FILE  Offline mode. Reads the saved responses of both reads (- for stdin):
               {pullRequest: <first read>, recheck: <re-read>}. Other keys are
@@ -203,14 +207,30 @@ const AFFECTS = [
   { field: /^commits\b/, terms: ['checks'] }, { field: /^/, terms: ['pagination'] },
 ];
 
+// --- githubPrUrl: the shared strict-input grammar, kept local until that module lands. ---
+const SLUG_PART = '[A-Za-z0-9][A-Za-z0-9._-]{0,99}';
+const PR_URL = new RegExp(`^https://github\\.com/(${SLUG_PART})/(${SLUG_PART})/pull/([1-9][0-9]{0,14})$`);
+
+/** Accept exactly https://github.com/<owner>/<name>/pull/<n>, else null. Never trims, decodes or folds case. */
+function githubPrUrl(s) {
+  const match = typeof s === 'string' ? PR_URL.exec(s) : null;
+  if (!match || !Number.isSafeInteger(Number(match[3]))) return null;
+  return { repo: { owner: match[1], name: match[2] }, pr: match[3] };
+}
+// --- end githubPrUrl ---
+
+const sameRepo = (value, repo) => typeof value === 'string' && value.toLowerCase() === repo.toLowerCase();
+
 // Name the request fields a read does not match, never their values. A missing or malformed field mismatches.
-function mismatches(response, { repo, number, host }) {
-  const repository = response.data?.repository;
-  const name = repository?.nameWithOwner, url = URL.parse(String(repository?.pullRequest?.url));
+// The URL must parse exactly and agree with the request, so it cannot contradict number or nameWithOwner.
+function mismatches(response, { repo, number }) {
+  const repository = response.data?.repository, url = githubPrUrl(repository?.pullRequest?.url);
   return [
     repository?.pullRequest?.number !== number && 'number',
-    !(typeof name === 'string' && name.toLowerCase() === repo.toLowerCase()) && 'repository',
-    url?.host !== host && 'host',
+    !sameRepo(repository?.nameWithOwner, repo) && 'repository',
+    !url && 'url',
+    url && !sameRepo(`${url.repo.owner}/${url.repo.name}`, repo) && 'url repository',
+    url && url.pr !== String(number) && 'url number',
   ].filter(Boolean);
 }
 
@@ -361,7 +381,7 @@ const blockersOf = terms => terms.filter(({ state }) => state === 'fail' || stat
 
 /**
  * Evaluate two saved snapshot reads into ordered terms, blockers, failed reads and a pr-gate --pr-file object.
- * An optional request {repo, number, host} fails each read that returned another pull request.
+ * An optional request {repo, number} fails each read that returned another pull request.
  */
 export function collect({ pullRequest, recheck }, request = null) {
   const first = decode(pullRequest, request), second = decode(recheck, request);
@@ -462,7 +482,7 @@ export function main(argv) {
     }
     const args = options(argv);
     const responses = args['--input'] ? readInput(args['--input']) : fetchLive(args['--repo'], args['--pr']);
-    const request = args['--input'] ? null : { repo: args['--repo'], number: Number(args['--pr']), host: 'github.com' };
+    const request = args['--input'] ? null : { repo: args['--repo'], number: Number(args['--pr']) };
     const { terms, blockers, reads, prFile } = collect(responses, request);
     const output = { schemaVersion: 1, tool: 'forge-collect', mode: 'collect', terms, grantsAuthority: false, blockers, reads, prFile };
     console.log(JSON.stringify(output, null, args['--json'] ? 0 : 2));
