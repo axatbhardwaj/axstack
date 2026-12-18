@@ -118,3 +118,134 @@ describe('malformed UTF-8 is unknown with a fixed reason', () => {
   });
 });
 
+describe('grammars accept exact values and reject look-alikes', () => {
+  test('every LOOKALIKES vector applied to a valid value of each grammar returns null', () => {
+    const leaks = [];
+    for (const [name, { check, valid }] of Object.entries(GRAMMARS)) {
+      for (const base of valid) {
+        for (const vector of LOOKALIKES) {
+          const input = applyLookalike(vector, base);
+          if (check(input) !== null) leaks.push(`${name} ${vector.name} ${JSON.stringify(input)}`);
+        }
+      }
+    }
+    expect(leaks).toEqual([]);
+  });
+
+  test('look-alike strings inserted at every position of each valid value return null', () => {
+    const leaks = [];
+    for (const [name, { check, valid }] of Object.entries(GRAMMARS)) {
+      for (const base of valid) {
+        for (const vector of LOOKALIKES) {
+          const text = vector.suffix ?? vector.prefix ?? vector.replace;
+          for (let i = 0; i <= base.length; i++) {
+            const inputs = [base.slice(0, i) + text + base.slice(i)];
+            if (i < base.length) inputs.push(base.slice(0, i) + text + base.slice(i + 1));
+            for (const input of inputs) if (check(input) !== null) leaks.push(`${name} ${vector.name} at ${i}`);
+          }
+        }
+      }
+    }
+    expect(leaks).toEqual([]);
+  });
+
+  test('valid values pass unchanged and case-distinct ids stay distinct', () => {
+    for (const [name, { check, valid }] of Object.entries(GRAMMARS)) {
+      for (const s of valid) expect(check(s)).toEqual(accepted(name, s));
+    }
+    expect(ticketId('ABC-123')).toBe('ABC-123');
+    expect(ticketId('abc-123')).toBe('abc-123');
+    expect(branchName('Feat/X')).toBe('Feat/X');
+    expect(branchName('feat/x')).toBe('feat/x');
+    expect(repoSlug('Octo/Repo')).toEqual({ owner: 'Octo', name: 'Repo' });
+  });
+
+  test('an exhaustive BMP code unit inside each valid value is accepted only from the ASCII grammar set', () => {
+    const shapes = [
+      ['ticketId', ticketId, (c) => `A${c}`, /^[A-Za-z0-9.-]$/],
+      ['repoSlug', repoSlug, (c) => `o/n${c}x`, /^[A-Za-z0-9._-]$/],
+      ['branchName', branchName, (c) => `a${c}b`, /^[A-Za-z0-9._/-]$/],
+      ['githubPrUrl', githubPrUrl, (c) => `https://github.com/o${c}x/r/pull/1`, /^[A-Za-z0-9._-]$/],
+    ];
+    const wrong = [];
+    for (let u = 0; u <= 0xffff; u++) {
+      const c = String.fromCharCode(u);
+      for (const [name, check, shape, allowed] of shapes) {
+        const input = shape(c);
+        const expected = allowed.test(c) ? accepted(name, input) : null;
+        if (!Bun.deepEquals(check(input), expected)) wrong.push(`${name} U+${u.toString(16)}`);
+      }
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  test('no grammar trims, case-folds or accepts non-strings', () => {
+    for (const { check, valid } of Object.values(GRAMMARS)) {
+      for (const s of valid)
+        for (const padded of [` ${s}`, `${s} `, `${s}\n`, `\t${s}`]) expect(check(padded)).toBeNull();
+      for (const other of [null, undefined, 7, ['a'], { toString: () => valid[0] }, new String(valid[0])]) {
+        expect(check(other)).toBeNull();
+      }
+    }
+  });
+
+  test('ticketId follows its grammar and rejects none and unknown in any case', () => {
+    for (const s of ['none', 'NONE', 'None', 'nOnE', 'unknown', 'UNKNOWN', 'Unknown', 'unKnoWn'])
+      expect(ticketId(s)).toBeNull();
+    for (const s of ['', '.a', '-a', '_a', 'a_b', 'a/b', 'a b', 'A'.repeat(65)]) expect(ticketId(s)).toBeNull();
+    expect(ticketId('A'.repeat(64))).toBe('A'.repeat(64));
+  });
+
+  test('repoSlug follows its grammar', () => {
+    const bad = [
+      'a',
+      'a/',
+      '/a',
+      'a/b/c',
+      './a',
+      'a/.',
+      '../a',
+      'a/..',
+      '-a/b',
+      'a/_b',
+      'a//b',
+      `${'o'.repeat(101)}/n`,
+      `o/${'n'.repeat(101)}`,
+    ];
+    for (const s of bad) expect(repoSlug(s)).toBeNull();
+    expect(repoSlug(`${'o'.repeat(100)}/${'n'.repeat(100)}`)).toEqual({
+      owner: 'o'.repeat(100),
+      name: 'n'.repeat(100),
+    });
+  });
+
+  test('branchName follows its grammar', () => {
+    const bad = [
+      '',
+      'a..b',
+      'a//b',
+      '/a',
+      'a/',
+      '.a',
+      'a.',
+      'a.lock',
+      'feat/x.lock',
+      'a@{1}',
+      'a b',
+      'a~1',
+      'a^',
+      'a:b',
+      'a?b',
+      'a*b',
+      'a[b',
+      'a\\b',
+      '-a',
+      '_a',
+      'a'.repeat(201),
+    ];
+    for (const s of bad) expect(branchName(s)).toBeNull();
+    expect(branchName('a'.repeat(200))).toBe('a'.repeat(200));
+    expect(branchName('a.locks')).toBe('a.locks');
+  });
+});
+
