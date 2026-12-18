@@ -126,6 +126,10 @@ for (const [why, args, stdin] of [
   ['an invalid checkpoint', ['render', '--input', '-', '--now', now], input({ checkpointAt: 'soon' })],
   ['a missing --now', ['render', '--input', '-'], input()],
   ['an invalid --now', ['render', '--input', '-', '--now', 'today'], input()],
+  ...['2026-02-30T00:00:00Z', '2026-02-29T12:00:00Z', '2026-04-31T00:00:00+05:30', '2026-12-18T24:00:00Z'].flatMap((day) => [
+    [`an impossible --now ${day}`, ['render', '--input', '-', '--now', day], input()],
+    [`an impossible checkpoint ${day}`, ['render', '--input', '-', '--now', now], input({ checkpointAt: day })],
+  ]),
   ['an unknown flag', ['render', '--input', '-', '--now', now, '--grant', 'x'], input()],
   ['an unknown mode', ['show', '--input', '-', '--now', now], input()],
 ]) {
