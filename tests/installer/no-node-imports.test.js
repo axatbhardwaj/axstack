@@ -75,6 +75,6 @@ describe('bun-native import surface', () => {
     }
     const help = Bun.spawnSync([process.execPath, join(ROOT, 'bin', 'axstack-quota.js'), '--help'], { stdout: 'pipe' });
     expect(help.exitCode).toBe(0);
-    expect(help.stdout.toString()).toContain('Usage: axstack-quota');
+    expect(help.stdout.toString()).toContain('Usage: axstack quota');
   });
 });
