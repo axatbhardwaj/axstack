@@ -11,6 +11,11 @@ const INPUT_KEYS = ['reference', 'target', 'forge'];
 
 // ---- strict-input interface: a local copy until scripts/lib/strict-input.js merges, then one import ----
 // Same names and behaviour as the shared module: null means unknown, and nothing is trimmed or normalised.
+const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+function decodeUtf8(bytes) {
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return null;
+  try { return UTF8.decode(bytes); } catch { return null; }
+}
 const SLUG_PART = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 function repoSlug(s) {
   if (typeof s !== 'string') return null;
@@ -21,7 +26,8 @@ function repoSlug(s) {
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
 function branchName(s) {
   if (typeof s !== 'string' || !BRANCH.test(s)) return null;
-  if (s.includes('..') || s.includes('//') || s.includes('@{') || s.endsWith('/') || s.endsWith('.') || s.endsWith('.lock')) return null;
+  if (s.includes('..') || s.includes('//') || s.includes('@{')) return null;
+  if (s.endsWith('/') || s.endsWith('.') || s.endsWith('.lock')) return null;
   return s;
 }
 // ---- end strict-input interface ----
@@ -34,7 +40,8 @@ export const HELP = `Usage:
   bun --no-env-file scripts/handoff-check-consent.js compare --input FILE [--json]
   bun --no-env-file scripts/handoff-check-consent.js [compare] --help
 
-compare reads one JSON object from --input (- for stdin, at most 4 MiB) and compares a consent reference's
+compare reads one JSON object from --input (- for stdin, at most 4 MiB, strict UTF-8 with no byte order mark;
+any invalid byte, even in an ignored field, is invalid input) and compares a consent reference's
 repository and branch with a verified scope. It reads only that file or stdin, writes nothing and uses no network
 and no GitHub CLI. It never creates, stores or widens consent.
   --input  input file path, or - for stdin (required)
@@ -185,7 +192,9 @@ function parse(argv) {
 function readInput(path) {
   const bytes = readFileSync(path === '-' ? 0 : path);
   if (bytes.length > MAX_INPUT_BYTES) throw new Usage('input is larger than 4 MiB');
-  try { return JSON.parse(bytes.toString('utf8')); } catch { throw new Usage('input is not valid JSON'); }
+  const text = decodeUtf8(bytes);
+  if (text === null) throw new Usage('input is not valid UTF-8');
+  try { return JSON.parse(text); } catch { throw new Usage('input is not valid JSON'); }
 }
 
 export function main(argv, io = { stdout: (t) => process.stdout.write(t), stderr: (t) => process.stderr.write(t) }) {
