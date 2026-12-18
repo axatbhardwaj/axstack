@@ -402,23 +402,60 @@ if [ "$code" = kill ]; then kill -KILL $$; fi
 exit "$code"
 `;
 
-function live(calls = {}) {
+// A live read also names its repository and URL, which the live query selects.
+const liveRead = (change = {}, nameWithOwner = 'example/repo') => ({ data: { repository: { nameWithOwner,
+  pullRequest: pullRequest({ url: 'https://github.com/example/repo/pull/7', ...change }) } } });
+
+function live(calls = {}, request = ['--repo', 'example/repo', '--pr', '7']) {
   const bin = `${owned}/bin`;
   if (!existsSync(bin)) {
     mkdirSync(bin);
     writeFileSync(`${bin}/gh`, STUB, { mode: 0o700 });
   }
   const dir = mkdtempSync(`${owned}/stub-`);
-  const snapshot = { out: JSON.stringify(gql(pullRequest())) };
+  const snapshot = { out: JSON.stringify(liveRead()) };
   for (const [kind, { code = 0, out = '', err = '' }] of Object.entries({ pr: snapshot, recheck: snapshot, rest: {}, ...calls })) {
     writeFileSync(`${dir}/${kind}.out`, out);
     writeFileSync(`${dir}/${kind}.err`, err);
     writeFileSync(`${dir}/${kind}.code`, String(code));
   }
-  const result = parse(Bun.spawnSync([process.execPath, '--no-env-file', cli, 'collect', '--repo', 'example/repo', '--pr', '7',
-    '--json'], { cwd: owned, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_DIR: dir } }));
+  const result = parse(Bun.spawnSync([process.execPath, '--no-env-file', cli, 'collect', ...request, '--json'],
+    { cwd: owned, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_DIR: dir } }));
   return { ...result, calls: readFileSync(`${dir}/calls`, 'utf8').trim().split('\n') };
 }
+
+// Characterization: a matching response keeps the exact output and exit code, live and offline.
+const CLEAN_OUTPUT = {
+  schemaVersion: 1, tool: 'forge-collect', mode: 'collect',
+  terms: [
+    { term: 'pagination', state: 'pass', evidence: { truncated: [] } },
+    { term: 'head-base', state: 'pass', evidence: { headRefOid: HEAD, baseRefOid: BASE, baseRefName: 'main',
+      mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' } },
+    { term: 'checks', state: 'pass', evidence: { total: 1, successes: 1, blocking: [], pending: [] } },
+    { term: 'reviews', state: 'pass', evidence: { reviewDecision: 'APPROVED', changesRequested: [] } },
+    { term: 'threads', state: 'pass', evidence: { unresolvedThreads: 0 } },
+    { term: 'merge-queue', state: 'pass', evidence: { mergeQueueEnabled: false, autoMergeEnabled: false, entryState: null,
+      problems: [] } },
+    { term: 'merge-state', state: 'pass', evidence: { state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE',
+      mergeStateStatus: 'CLEAN' } },
+  ],
+  grantsAuthority: false, blockers: [], reads: { pullRequest: null, recheck: null },
+  prFile: {
+    headRefOid: HEAD, baseRefOid: BASE, body: 'Synthetic change.', requestedReviewers: ['reviewer-two'], requestedTeams: [],
+    checks: [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }], checksTruncated: false, unresolvedThreads: 0,
+    reviews: [{ id: 'r1', state: 'APPROVED', body: 'ok', submittedAt: '2026-01-01T00:00:00Z', author: user, commit: { oid: HEAD } }],
+    reviewsTruncated: false, comments: [{ body: 'note', author: user }], commentsTruncated: false,
+    mergeQueueEnabled: false, autoMergeEnabled: false, mergeQueueEntry: null,
+  },
+};
+
+test('characterization: a matching response keeps its exact output and exit 0, live and offline', () => {
+  const expected = JSON.stringify(CLEAN_OUTPUT);
+  const offline = collect(responses());
+  const online = live();
+  expect([offline.code, JSON.stringify(offline.data)]).toEqual([0, expected]);
+  expect([online.code, JSON.stringify(online.data)]).toEqual([0, expected]);
+});
 
 const notFound = JSON.stringify({ errors: [{ type: 'NOT_FOUND', message: 'Could not resolve' }] });
 const failed = status => ({ code: 1, out: notFound, err: `gh: request failed (HTTP ${status})` });
