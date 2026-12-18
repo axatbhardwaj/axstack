@@ -1,5 +1,5 @@
-import { parseTomlStrict } from '../skills/axstack/scripts/toml-strict.js';
 import { requireSafe } from './context-files.js';
+import { parseTomlStrict } from './toml-strict.js';
 
 export function mergeStatusLine(text, template) {
   /** @type {{ tui?: { status_line?: string[] } }} */
