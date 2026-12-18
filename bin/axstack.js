@@ -23,6 +23,7 @@ import { providersCli } from '../src/provider-setup.js';
 import { desktopCli } from '../src/desktop-setup.js';
 import { contextCli } from '../src/context.js';
 import { bindCli } from '../src/repo-binding.js';
+import { stateCli } from '../src/state-backup.js';
 import { harnessCli } from '../src/harness.js';
 
 // import.meta.dir is already a filesystem path (no URL conversion, so
@@ -105,6 +106,7 @@ Usage:
   axstack desktop install|doctor  See desktop --help.
   axstack context install|doctor|uninstall|restore  See context --help.
   axstack bind [--context <owner/name>] [--state <owner/name>] [--apply]  See bind --help.
+  axstack state backup [--json]  See state --help.
   axstack harness install|doctor  See harness --help.
   axstack quota --help | pr --help | dispatch --help | load --help | fleet --help
   axstack --help | --version
@@ -346,6 +348,10 @@ export async function main(buildRoot = null) {
     }
     if (Bun.argv[2] === 'context') {
       process.exitCode = contextCli(Bun.argv.slice(3));
+      return;
+    }
+    if (Bun.argv[2] === 'state') {
+      process.exitCode = stateCli(Bun.argv.slice(3));
       return;
     }
     if (Bun.argv[2] === 'bind') {
