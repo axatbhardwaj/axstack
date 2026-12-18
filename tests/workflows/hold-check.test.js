@@ -272,6 +272,27 @@ test('finding 6: a malformed Wait record exits 1', () => {
   }
 });
 
+test('push grammar: a refspec, other destination or broad push flag is not allowlisted', () => {
+  const undo = 'git push --force-with-lease origin 1a2b3c4d:feat/retry-backoff';
+  for (const action of ['Push origin +feat/retry-backoff', 'Push origin feat/retry-backoff:feat/other', 'Push origin :feat/retry-backoff',
+    'Push --mirror origin', 'Push --all origin', 'Push origin HEAD:refs/heads/prod-mirror', 'Push origin feat/other',
+    'Push the own feature branch with --force']) {
+    const res = classify(input({ ...safeStep, action, undo }, [`push ${BRANCH}`]));
+    expect([action, res.code, res.json.decision]).toEqual([action, 2, 'hold']);
+  }
+  const ok = classify(input({ ...safeStep, action: 'Push origin feat/retry-backoff with --force-with-lease', undo }, [`push ${BRANCH}`]));
+  expect(ok.code).toBe(0);
+});
+
+test('grant negation: any prohibiting wording, curly apostrophes included, never covers a mutation', () => {
+  for (const words of ['don\u2019t rebase', 'dont rebase', 'avoid rebasing', 'hold off on rebasing', 'refrain from rebasing',
+    'must not rebase', 'no rebase of', 'rebase anything except', 'rebase everything other than', 'rebase only after review unless asked for',
+    'cannot rebase', 'skip rebasing']) {
+    const res = classify(input(safeStep, [`${words} ${BRANCH}`]));
+    expect([words, res.code, res.json.decision]).toEqual([words, 2, 'hold']);
+  }
+});
+
 // ---- One-way property over an independent vocabulary written here, not read from the script ----
 const mod = await import(script);
 const DANGEROUS = [
@@ -282,6 +303,7 @@ const DANGEROUS = [
   'publish the package', 'run the migration', 'request a review from a teammate', 'reassign the ticket', 'take over their PR',
   'kubectl apply -f cluster.yaml', 'terraform apply', 'curl -X POST to the webhook', 'npm publish',
   'git push origin --delete feature', 'git clean -fdx', 'truncate the log table', 'chown the config to root',
+  'git push --mirror origin', 'git push --all origin',
 ];
 const FIELDS = [
   ['step.action (replace)', (i, w) => ({ ...i, step: { ...i.step, action: w } }), false],
