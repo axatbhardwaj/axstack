@@ -14,6 +14,9 @@ light and dark with two sentinel T3 palettes. Paint checks cover computed
 background-color and background-image in the light DOM, including ::before,
 ::after and active ::backdrop. Use html_preview to assess other paint, shadow
 DOM and nested frames. Palette-dependent nested mixes can contain literal colors.
+Finishes finite animations and samples across a roughly 200ms quiet window.
+Endless paint animations or paint unsettled after 2500ms are findings. Check
+later work (such as a 500ms timer) in html_preview and with the verifier.
 Effects: read-only for the input. Creates and removes a private temporary
 browser profile and renders offline. Authored scripts run in sandboxed frames.
 Exit: 0 pass, 1 usage/read error, 2 findings, 3 Chromium or probe unavailable.`;
@@ -57,8 +60,8 @@ async function findingsFor(chromium, html, browserNoSandbox) {
     const script = `(${inspectPage})(${config},${inspectFrame})`.replaceAll('</script>', '<\\/script>');
     await Bun.write(page, `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}">
 <pre id="result">pending</pre><script>${script}</script>`);
-    // Sandboxed renderers can receive their viewport after host load. Shorter
-    // budgets expired before their animation-frame samples reached the host.
+    // The host pauses virtual time while sandboxed frames settle. The wall
+    // deadline also covers Chromium startup and a stalled authored script.
     const dom = await dumpChromiumPage(chromium, page, {
       browserNoSandbox, scratch, virtualBudgetMs: 60_000, wallTimeoutMs: 30_000,
     });
