@@ -6,6 +6,7 @@ import {
 import { spawnEnv } from '../../src/repo-binding.js';
 import { defaultRun, stateBackup } from '../../src/state-backup.js';
 import { makeTempRoot } from './helpers.js';
+import { runChild } from './state-fixture.js';
 
 const STATE = '.local/state/axstack';
 const REPO = 'alice/axstack-state';
@@ -715,4 +716,57 @@ test('cli help documents flags and effects, and bad arguments exit 1', () => {
   expect(runCli('state', 'backup', '--apply', '--apply').code).toBe(1);
   expect(runCli('--help').output).toContain('axstack state backup');
   expect(runCli('--help').output).toContain('axstack context install|doctor|uninstall|restore  ');
+});
+
+// Every outbound string passes one scan gate before any git call.
+const SLACK_HOST = 'xoxb-1234567890-abcdefghijkl';
+
+test('a secret in the hostname holds before any command and is never printed', () => {
+  for (const apply of [false, true]) {
+    const result = backup({ apply, hostname: () => SLACK_HOST });
+    expect(result.action).toBe('hold');
+    expect(result.branch).toBe('<redacted branch>');
+    expect(result.findings).toContainEqual({ path: '<hostname>', line: 0, rule: 'slack-token' });
+    expect(JSON.stringify(result)).not.toContain(SLACK_HOST);
+  }
+  expect(calls).toEqual([]);
+  expect(refs(bare)).toBe('');
+});
+
+test('every string in the pushed commit passes the outbound gate before the first git call', () => {
+  const scan = `${import.meta.dir}/../../src/secret-scan.js`;
+  const out = `${tmp}/gate.json`;
+  // The gate opens with <hostname>, which the selection never scans, so every later scan is the gate's. A
+  // marker records the first git spawn, so that each string must be gated before it.
+  const { code } = runChild({ home, tmp, body: `import { writeFileSync } from 'node:fs';
+const realScan = (await import(${JSON.stringify(scan)})).scanText;
+const seen = [];
+let gate = false;
+mock.module(${JSON.stringify(scan)}, () => ({ scanText(path, text) {
+  gate ||= path === '<hostname>';
+  if (gate) seen.push([path, text]);
+  return realScan(path, text);
+} }));
+const { stateBackup, defaultRun } = await import(${JSON.stringify(`${import.meta.dir}/../../src/state-backup.js`)});
+const result = stateBackup({ home: ${JSON.stringify(home)}, apply: true, hostname: () => 'testhost', tmpdir: ${JSON.stringify(tmp)},
+  remoteUrl: () => ${JSON.stringify(`file://${bare}`)}, now: () => new Date('2026-12-18T00:00:00Z'),
+  run: (cmd, opts) => {
+    if (cmd[0] === 'git' && !seen.includes('git')) seen.push('git');
+    return cmd[0] === 'gh' ? { code: 0, stdout: ${JSON.stringify(JSON.stringify(META))}, stderr: '' } : defaultRun(cmd, opts);
+  } });
+writeFileSync(${JSON.stringify(out)}, JSON.stringify({ action: result.action, seen }));` });
+  expect(code).toBe(0);
+  const { action, seen } = JSON.parse(readFileSync(out, 'utf8'));
+  expect(action).toBe('applied');
+  const before = seen.slice(0, seen.indexOf('git'));
+  const [name, email, committer, committerEmail, subject] = git('--git-dir', bare, 'log', '-1',
+    '--format=%an%n%ae%n%cn%n%ce%n%s', 'host/testhost').split('\n');
+  expect([committer, committerEmail]).toEqual([name, email]);
+  for (const pair of [['<hostname>', 'testhost'], ['<branch>', refs(bare)], ['<author name>', name], ['<author email>', email],
+    ['<commit subject>', subject]]) expect(before).toContainEqual(pair);
+  expect(seen).toContainEqual(['<commit date>', '2026-12-18T00:00:00.000Z']);
+  remoteFiles().forEach((path, i) => {
+    expect(before).toContainEqual([`<path ${i + 1}>`, path]);
+    expect(before).toContainEqual([path, `${git('--git-dir', bare, 'cat-file', 'blob', `host/testhost:${path}`)}\n`]);
+  });
 });
