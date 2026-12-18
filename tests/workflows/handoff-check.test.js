@@ -93,6 +93,13 @@ const receipt = () => ({
   item: { id: '7', url: `https://github.com/${R}/issues/7`, updatedAt: ago(3600) },
   readAt: ago(60), complete: true, links: [`https://github.com/${R}/issues/7`],
 });
+// A Linear work item: tracker-receipt verifies it is on linear.app, so it cannot name a GitHub pull request.
+const LINEAR = 'linear:example/ABC-12';
+const linearReceipt = () => ({
+  system: 'linear', via: 'executor', account: 'work-bot@example.test', scope: 'work',
+  item: { id: 'ABC-12', url: 'https://linear.app/example/issue/ABC-12/sample-task', updatedAt: ago(3600) },
+  readAt: ago(60), complete: true, links: ['https://linear.app/example/issue/ABC-12/sample-task'],
+});
 
 // ---- consent-ref: the owner's whole saved message from a captured thread read ----
 const QUOTE = `You may merge ${R} into dev without asking again.`;
@@ -120,8 +127,7 @@ function finish(r, dir, store, stubDir) {
   const persisted = existsSync(store) ? JSON.parse(readFileSync(store, 'utf8')).decisions.map((d) => d.id) : [];
   return { code: r.exitCode, out, err: r.stderr.toString(), json, terms, states, store, dir, calls, persisted };
 }
-function prepare(input, { dir = runDir(), stub, args = ['--json'], env: extraEnv = {} } = {}) {
-  const store = join(dir, 'decisions.json');
+function prepare(input, { dir = runDir(), stub, args = ['--json'], env: extraEnv = {}, store = join(dir, 'decisions.json') } = {}) {
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_DIR: stub ?? forgeStub(dir), ...extraEnv };
   const argv = [process.execPath, '--no-env-file', script, 'check', '--input', '-', '--decisions', store, ...args];
   const bytes = Buffer.isBuffer(input) ? input : Buffer.from(typeof input === 'string' ? input : JSON.stringify(input));
@@ -167,7 +173,7 @@ test('a tracker question with a stale receipt fails and is never a pass', () => 
 
 // The success test: disabling the sync (an inert helper) makes it fail.
 test('success: a reversible read with a passing receipt exits 0 with only the applicable checks', () => {
-  const r = check({ hold: readHold, tracker: { expect: EXPECT, receipt: receipt() }, decisions: [decision()] });
+  const r = check({ hold: readHold, tracker: { expect: LINEAR, receipt: linearReceipt() }, decisions: [decision()] });
   expect([r.code, r.err, r.states, r.calls, r.persisted]).toEqual([0, '',
     { hold: 'pass', tracker: 'pass', consent: 'n/a', forge: 'n/a', record: 'pass' }, [], ['merge-into-dev']]);
   expect(r.json).toMatchObject({ schemaVersion: 1, tool: 'handoff-check', mode: 'check', grantsAuthority: false });
@@ -192,7 +198,7 @@ test('acceptance: a consent hold with a passing consent-ref is evidence, never a
 });
 
 test('integration: all four checks run through the real CLIs and record the decision', () => {
-  const r = check({ hold: { record: prRecord('merge-into-dev'), step: prStep(), grants: [] }, tracker: { expect: EXPECT, receipt: receipt() },
+  const r = check({ hold: { record: prRecord('merge-into-dev'), step: prStep(), grants: [] }, tracker: { expect: LINEAR, receipt: linearReceipt() },
     consent: consent(), forge: { repo: R, pr: 7 }, decisions: [decision(), decision('rebase-first')] });
   expect([r.code, r.states, r.calls, r.persisted]).toEqual([2,
     { hold: 'fail', tracker: 'pass', consent: 'unknown', forge: 'pass', record: 'pass' }, [call(), call()],
@@ -518,6 +524,8 @@ const SPELLINGS = [
   't3-thread://github.com/pull-8', 't3-thread://pull-8', '<t3-thread://env-one/pr-8>',
   // a bare number, a v2 link whose thread is not a UUID, and an Actions run URL
   '8', `t3-thread://v2/${UUID_A}/pull-8`, `https://github.com/${R}/actions/runs/8`,
+  // GitHub autolinked references: GH-N (also encoded), owner/repo#N and issue URLs with and without a scheme
+  'GH-8', 'gh-8', 'GH%2D8', 'GH%25252D8', `https://github.com/${R}/issues/8`, `github.com/${R}/issues/8`, nodeId('delegate-task', 'run%253Agh-8%253Astep-1'),
   // PR-like, digit and non-ASCII variants inside run-relative path segments and node id UUID slots
   'pull/8.md', 'docs/pr-8.md', 'progress.md#pr-8', 'progress.md#pr8', 'pr8.md', 'progress.md#\u0440r', 'progr\u0435ss.md',
   'progress\uff0emd', 'progress.md\u200b', `node:delegated-task:command%3Amcp%3A${UUID_A}%3Adelegate-task%3Apull-8`,
@@ -641,6 +649,67 @@ test('shared LOOKALIKES over every pointer leaf never pass as non-PR or read the
   await Promise.all(Array.from({ length: 8 }, worker));
   expect([cases.length > 700, leaks.slice(0, 20)]).toEqual([true, []]);
 }, SWEEP_TIMEOUT_MS);
+
+// ---- review round 1 of the handoff check ----
+// Each case runs twice: with no coordinates and beside unrelated PR 7 coordinates. Neither may read or pass.
+function expectHeld(label, hold, extra = {}) {
+  for (const forge of [undefined, { repo: R, pr: 7 }]) {
+    const r = check({ hold, forge, decisions: [decision()], ...extra });
+    expect([label, forge ? 'beside PR 7' : 'alone', r.states.forge, r.calls, r.persisted])
+      .toEqual([label, forge ? 'beside PR 7' : 'alone', 'unknown', [], ['merge-into-dev']]);
+  }
+}
+
+// GitHub's autolinked references (docs.github.com, autolinked-references-and-urls): #N, GH-N, owner/repo#N, and
+// issue and pull request URLs.
+test('round 1: GitHub autolinked references hold in typed fields and node labels', () => {
+  for (const [path, value] of [['record.conditionId', 'GH-8'], ['record.conditionId', 'GH%2D8'], ['record.conditionId', 'gh-8'],
+    ['record.runId', 'run-GH%25252D8'], ['record.conditionId', '#8'], ['record.conditionId', `${R}#8`],
+    ['record.authority.scope', 'see GH-8'], ['record.conditionId', `github.com/${R}/issues/8`],
+    ['record.conditionId', `https://github.com/${R}/issues/8`], ['record.conditionId', 'run%E0%A4%A'],
+    ['record.dependency.evidence[1]', nodeId('delegate-task', 'run%253Agh-8%253Astep-1')]]) {
+    const hold = structuredClone(readHold);
+    setLeaf(hold, path, value);
+    expectHeld(`${path} ${value}`, hold);
+  }
+});
+
+test('round 1: a nested numeric PR key in an untyped target names a PR', () => {
+  for (const target of [{ repo: R, reviews: [{ pr: 8 }] }, { repo: R, meta: { number: 8 } }, { repo: R, pullRequest: '8' },
+    { repo: R, data: [{ pull_request: { number: 8 } }] }, { reviews: [{ PR: 8 }] }]) {
+    expectHeld(JSON.stringify(target), { ...readHold, step: { ...step, target } });
+  }
+});
+
+test('round 1: untyped target keys never reach the output', () => {
+  const target = { repo: R, [`https://example.org/${SECRET}`]: 'x', nested: { [`k-${SECRET}`]: 'https://example.org/value' } };
+  for (const args of [['--json'], []]) {
+    const r = check({ hold: { ...readHold, step: { ...step, target } }, forge: { repo: R, pr: 7 }, decisions: [decision()] }, { args });
+    expect([r.code, r.calls, r.out.includes(SECRET), r.err.includes(SECRET)]).toEqual([2, [], false, false]);
+  }
+  const r = check({ hold: { ...readHold, step: { ...step, target } }, decisions: [decision()] });
+  expect(r.terms.forge.evidence.paths).toEqual(['step.target.[key 1]', 'step.target.nested.[key 0]']);
+});
+
+test('round 1: an invalid --decisions path exits 1 before any check, read or write', () => {
+  for (const name of ['decisions.txt', '', 'a//decisions.json', 'a/../decisions.json', './decisions.json', 'decisions.json/', '.json']) {
+    const dir = runDir();
+    // A raw string path: join() would normalize the // . and .. segments this test needs.
+    const r = check({ hold: prHold, forge: { repo: R, pr: 7 }, decisions: [decision()] }, { dir, store: name && `${dir}/${name}` });
+    expect([name, r.code, r.calls, readdirSync(dir).sort()]).toEqual([name, 1, [], ['stub']]);
+  }
+});
+
+test('round 1: a tracker item that names a pull request feeds the PR scope', () => {
+  const prReceipt = () => ({ ...receipt(), item: { id: '8', url: PR8, updatedAt: ago(3600) }, links: [PR8] });
+  expectHeld('verified PR receipt', readHold, { tracker: { expect: `github:${R}#8`, receipt: prReceipt() } });
+  expectHeld('stale PR receipt', readHold, { tracker: { expect: `github:${R}#8`, receipt: { ...prReceipt(), readAt: ago(7200) } } });
+  expectHeld('issue receipt', readHold, { tracker: { expect: EXPECT, receipt: receipt() } });
+  expectHeld('no receipt', readHold, { tracker: { expect: `github:${R}#8` } });
+  // A verified Linear item is not a GitHub pull request, so the forge check stays n/a.
+  const linear = check({ hold: readHold, tracker: { expect: LINEAR, receipt: linearReceipt() }, decisions: [decision()] });
+  expect([linear.code, linear.states.tracker, linear.states.forge, linear.calls]).toEqual([0, 'pass', 'n/a', []]);
+});
 
 // Disabling the sync makes this fail: a Return step that stops naming the handoff check drops the call.
 test('lifecycle Return step requires handoff-check.js before a hold or question reaches a parent', () => {
