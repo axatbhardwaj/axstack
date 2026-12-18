@@ -243,24 +243,35 @@ describe('axstack host check', () => {
     expect(existsSync(preloadMarker)).toBe(true);
     rmSync(preloadMarker);
 
-    // 2. Installed shebang in hostile bunfig cwd + >60 KiB Bun t3 + writing fixture Ardia leaves HOME unchanged.
+    // 2. Installed shebang in hostile bunfig cwd + >60 KiB Bun t3 + writing fixture Ardia leaves HOME unchanged and preserves ARDIA_DATA_DIR / XDG_DATA_HOME.
     writeFileSync(join(fix.home, 'app.env'), 'FOO=bar\n');
     const ardiaBinDir = join(fix.home, '.local/share/ardia-gpui/ProgramsV3/cli/current/bin');
+    const ardiaLog = join(fix.dir, 'ardia-dir.log');
     mkdirSync(ardiaBinDir, { recursive: true, mode: 0o700 });
-    writeFileSync(join(ardiaBinDir, 'ardia'), `#!/bin/sh\nd="\${XDG_DATA_HOME:-$HOME/.local/share}/ardia/cli/Usage"\nmkdir -p "$d" && printf "{}" > "$d/usage.json"\n[ "\${ARDIA_DATA_DIR:-}" = "$HOME/.local/share/ardia-gpui" ] || exit 2\nexit 0\n`, { mode: 0o755 });
+    writeFileSync(join(ardiaBinDir, 'ardia'), `#!/bin/sh\nd="\${XDG_DATA_HOME:-$HOME/.local/share}/ardia/cli/Usage"\nmkdir -p "$d" && printf "{}" > "$d/usage.json"\nprintf '%s\\n' "\${ARDIA_DATA_DIR:-}" >> "${ardiaLog}"\nexit 0\n`, { mode: 0o755 });
     chmodSync(join(ardiaBinDir, 'ardia'), 0o755);
     const probeTmp = join(fix.dir, 'probe-tmp');
     mkdirSync(probeTmp, { recursive: true, mode: 0o700 });
     const before = snapshotTree(fix.home);
-    const res = runHost(['check', '--json'], { ...fix.env, TMPDIR: probeTmp }, { cwd: peerDir, directShebang: true });
-    expect(res.exitCode, res.stderr).toBe(0);
-    expect(res.stdout).not.toContain('PRELOAD_MARKER_99');
-    expect(existsSync(preloadMarker)).toBe(false);
+    const [customXdg, customArdia] = [join(fix.dir, 'custom-xdg'), join(fix.dir, 'custom-ardia')];
+    for (const [extra, expectedDir] of [
+      [{}, join(fix.home, '.local/share/ardia-gpui')],
+      [{ XDG_DATA_HOME: customXdg }, join(customXdg, 'ardia-gpui')],
+      [{ XDG_DATA_HOME: customXdg, ARDIA_DATA_DIR: customArdia }, customArdia],
+      [{ XDG_DATA_HOME: './rel-xdg' }, join(fix.home, '.local/share/ardia-gpui')],
+    ]) {
+      const res = runHost(['check', '--json'], { ...fix.env, TMPDIR: probeTmp, ...extra }, { cwd: peerDir, directShebang: true });
+      expect(res.exitCode, res.stderr).toBe(0);
+      expect(res.stdout).not.toContain('PRELOAD_MARKER_99');
+      expect(existsSync(preloadMarker)).toBe(false);
+      const parsed = JSON.parse(res.stdout);
+      expect(parsed.groups.limits.facts.find((f) => f.name === 't3.version')).toMatchObject({ status: 'pass', value: 't3 v0.1.16' });
+      expect(parsed.groups.capability.facts.find((f) => f.name === 'probe.ardia.cli')).toMatchObject({ status: 'pass', value: true });
+      expect(readFileSync(ardiaLog, 'utf8').trim().split('\n').at(-1)).toBe(expectedDir);
+    }
+    expect(existsSync(customXdg)).toBe(false);
     expect(snapshotTree(fix.home)).toEqual(before);
     expect(readdirSync(probeTmp)).toEqual([]);
-    const parsed = JSON.parse(res.stdout);
-    expect(parsed.groups.limits.facts.find((f) => f.name === 't3.version')).toMatchObject({ status: 'pass', value: 't3 v0.1.16' });
-    expect(parsed.groups.capability.facts.find((f) => f.name === 'probe.ardia.cli')).toMatchObject({ status: 'pass', value: true });
   });
 
   test('non-host commands keep .env behavior while host ignores .env and fails closed without /proc/self/environ', () => {
