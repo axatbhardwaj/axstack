@@ -42,7 +42,10 @@ Term rules (pass|fail|unknown|n/a). Inapplicable terms are n/a.
   authority | Quote must occur verbatim in a source message. Missing evidence is unknown.
   admission | Unassigned rows need a host, projectPresent true and both exits zero.
             | Null host, false or nonzero fails. Missing evidence is unknown.
-  hold      | Assigned rows pass only with hold=-. Otherwise report code:owner.
+  hold      | Assigned rows pass only with hold=-. Other holds fail:
+            | owner <code>:<owner> for consent, credential or irreversible,
+            | automatable <code>:<owner> for all other codes.
+Text fields are JSON-escaped. Tools should prefer --json.
 For multiple PRs, fail takes precedence over unknown and then pass.`;
 
 const present = value => typeof value === 'string' && value.trim().length > 0;
@@ -180,6 +183,13 @@ function admission({ host, projectPresent, author, reviewer }) {
     ? pass(host) : unknown('incomplete placement');
 }
 
+function holdTerm(hold) {
+  if (!hold) return fail('status unavailable');
+  if (hold === '-') return pass('clear');
+  const owner = ['consent', 'credential', 'irreversible'].includes(hold.split(':', 1)[0]);
+  return fail((owner ? 'owner ' : 'automatable ') + hold);
+}
+
 function rowTerms(row, data, fresh) {
   const { threadId, statusLine } = row;
   const status = threadId && parseStatus(statusLine);
@@ -202,7 +212,7 @@ function rowTerms(row, data, fresh) {
     relay: !ids.size ? na : pending.length ? fail(pending.join(', ')) : pass('all relayed'),
     authority: authority(row.authority, data.threads),
     admission: threadId ? na : admission(row.admission ?? {}),
-    hold: !threadId ? na : status?.hold === '-' ? pass('clear') : fail(status?.hold ?? 'status unavailable'),
+    hold: threadId ? holdTerm(status?.hold) : na,
   };
 }
 
@@ -213,7 +223,7 @@ export function readSnapshot(pathOrDash) {
 }
 
 function textField(value) {
-  return JSON.stringify(value).slice(1, -1).replace(/[\u007f-\u009f\u2028\u2029]/g,
+  return JSON.stringify(value).slice(1, -1).replace(/[\u0020\u007f-\u009f\u2028\u2029]/g,
     char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
 }
 
@@ -284,7 +294,8 @@ function brief(opts) {
     console.error('hold: grant "' + wider + '" widens parent');
     return 2;
   }
-  const limits = [...(inherited?.limits ?? []), ...(opts.exclude ?? []).map(text => '- exclude: ' + text)];
+  const limits = new Set(inherited?.limits);
+  for (const text of opts.exclude ?? []) limits.add('- exclude: ' + text);
   const spec = opts.spec + '@' + opts.rev;
   console.log([
     'axstack-brief/1 spec=' + spec,
@@ -303,10 +314,11 @@ function brief(opts) {
     '## Grants',
     ...opts.grant.map(text => '- grant: ' + text),
     '## Exclusions',
-    ...(limits.length ? limits : ['- none']),
+    ...(limits.size ? limits : ['- none']),
     '## Return',
     'Final line of every turn: axstack-status/1 spec=' + spec +
       ' state=<state> prs=<url>@<sha>:<checks>|- wait=<urls>|- hold=<code>:<owner>|- next=<text>',
+    'Hold for the owner only with code consent, credential or irreversible. Resolve anything else from a source, a script or standing consent.',
   ].join('\n'));
   return 0;
 }
