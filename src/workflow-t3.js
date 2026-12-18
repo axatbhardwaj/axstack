@@ -9,6 +9,10 @@ const TERMINAL = new Set(['completed', 'stopped', 'skipped', 'cancelled']);
 const NOT_LOADED = 'This server defines no workflows yet. Add a file to the workflows folder of its T3 home.';
 const COMMAND_TIMEOUT_MS = 10_000;
 const PROBE_RETRY_BUDGET_MS = 5000;
+const PROBE_RETRY_PAUSE_MS = 150;
+const PROBE_MAX_RETRIES = 33;
+// The probe reads only this monotonic clock, because a wall clock can step backwards.
+const monotonicNow = () => performance.now();
 
 export function workflowT3Version(t3) {
   const check = Bun.spawnSync([t3, '--version'], { timeout: 10_000 });
@@ -40,9 +44,9 @@ function notLoadedRefusal(result) {
     result.stderr.toString().replace(/\n$/, '') === NOT_LOADED;
 }
 
-function runWorkflow(t3, base, verb, args, timeout, spawn = Bun.spawnSync) {
+function runWorkflow(t3, base, verb, args, timeout, spawn = Bun.spawnSync, killSignal) {
   const result = spawn([t3, 'workflow', verb, '--base-dir', base, '--json', ...args], {
-    timeout, stdout: 'pipe', stderr: 'pipe',
+    timeout, stdout: 'pipe', stderr: 'pipe', ...(killSignal ? { killSignal } : {}),
   });
   if (result.exitCode !== 0) {
     throw Object.assign(new Error(`T3 workflow ${verb} failed; check server availability and workflow registration`), {
@@ -86,11 +90,15 @@ export async function requireRegistration(base, name, version, tokenPath) {
   throw new Error(`T3 registry did not confirm ${name}@${version} with the read-scoped token`);
 }
 
-// The first start keeps the usual command timeout. After a not-loaded refusal it retries only that
-// refusal for 5 s and every retry and pause fits what is left. The one key makes a late start the same run.
+// The first start keeps the usual command timeout. After the exact not-loaded refusal it retries
+// only that refusal, at most 33 times, within 5 s measured on the monotonic clock from that refusal.
+// No retry is scheduled after the deadline and no requested timeout extends past it, given a working
+// monotonic clock and Bun enforcing timeouts. The worst case is the 10 s first start plus 5 s.
+// A non-finite or backward reading fails closed at once. The one key makes a late start the same run.
 async function startProbe(t3, base, name, { now, sleep, spawn }) {
   const key = 'axstack-opt-in-' + crypto.randomUUID();
-  const start = (timeout) => runWorkflow(t3, base, 'start', [name, '--key', key, '--input', 'null'], timeout, spawn);
+  const start = (timeout, killSignal) =>
+    runWorkflow(t3, base, 'start', [name, '--key', key, '--input', 'null'], timeout, spawn, killSignal);
   let refusal;
   try {
     return start(COMMAND_TIMEOUT_MS);
@@ -98,33 +106,42 @@ async function startProbe(t3, base, name, { now, sleep, spawn }) {
     if (!error.notLoaded) throw error;
     refusal = error;
   }
-  const deadline = now() + PROBE_RETRY_BUDGET_MS;
-  for (;;) {
-    const pause = Math.min(150, deadline - now());
-    if (pause > 0) await sleep(pause);
-    // Each retry gets exactly the positive budget just checked so its timeout is never zero or unbounded.
-    const left = deadline - now();
-    if (left <= 0) throw refusal;
+  let last = -Infinity;
+  const read = () => {
+    const reading = now();
+    if (!Number.isFinite(reading) || reading < last) throw refusal;
+    last = reading;
+    return reading;
+  };
+  const first = read();
+  for (let retry = 1; retry <= PROBE_MAX_RETRIES; retry += 1) {
+    // Pause only when a retry can follow it, so the loop never ends on a dead sleep.
+    if (Math.floor(PROBE_RETRY_BUDGET_MS - (read() - first)) > PROBE_RETRY_PAUSE_MS) await sleep(PROBE_RETRY_PAUSE_MS);
+    // Bun rejects a fractional timeout and treats 0 as unbounded, so only a positive integer is spawned.
+    const timeout = Math.floor(Math.min(PROBE_RETRY_BUDGET_MS - (read() - first),
+      PROBE_RETRY_BUDGET_MS - PROBE_RETRY_PAUSE_MS * retry));
+    if (timeout < 1) break;
     try {
-      return start(left);
+      return start(timeout, 'SIGKILL');
     } catch (error) {
       if (!error.notLoaded) throw error;
       refusal = error;
     }
   }
+  throw refusal;
 }
 
 // `clock` lets tests drive the start retry with a virtual now, sleep and process spawn.
 export async function requireProbe(t3, base, name, version,
-  clock = { now: Date.now, sleep: Bun.sleep, spawn: Bun.spawnSync }) {
+  clock = { now: monotonicNow, sleep: Bun.sleep, spawn: Bun.spawnSync }) {
   const identity = name + '@' + version;
   const { run } = await startProbe(t3, base, name, clock);
   if (run?.workflow !== name || run.version !== version || typeof run.runId !== 'string') {
     throw new Error(`T3 registration differs from expected ${identity}`);
   }
-  const deadline = Date.now() + 15_000;
+  const deadline = monotonicNow() + 15_000;
   let observed = run;
-  while (observed?.status === 'running' && Date.now() < deadline) {
+  while (observed?.status === 'running' && monotonicNow() < deadline) {
     await Bun.sleep(150);
     observed = workflowCommand(t3, base, 'show', run.runId).run;
   }
