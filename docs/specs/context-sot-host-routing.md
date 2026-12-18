@@ -1,6 +1,6 @@
-# Context single source of truth, host cards and state backup · r4
+# Context single source of truth, host cards and state backup · r5
 
-Status: **approved r1 by Axat 2026-12-18 with all recommended decisions (D1 to D5)**. r2 adds T6 state backup at Axat's request; its repo choice is a driver decision recorded below. r3 and r4 apply independent review rounds 1 and 2 (rollback, crash recovery, repository binding, doctor states, placement evidence, T6 selection per Axat's 2026-12-18 confirmation).
+Status: **approved r1 by Axat 2026-12-18 with all recommended decisions (D1 to D5)**. r2 adds T6 state backup at Axat's request; its repo choice is a driver decision recorded below. r3 and r4 apply review rounds 1 and 2. r5 applies the recovery Council after round 3: one journal, ID-pinned repositories, a two-tier scan and a slimmer spec.
 Base: `origin/main` 8d2574946. Ticket map: [context-sot-host-routing-tasks.md](../plans/context-sot-host-routing-tasks.md).
 
 **Outcome.** Axat edits the Context once, in one private repository, and each host converges with one previewed command.
@@ -91,125 +91,127 @@ Records stay in the driver thread.
 | **Observation** | `{value, state, observedAt}` per fact, never stored | `probe`, `parse` | T3 |
 | **Placement** | Per task class: `eligible`, `unknown` or `excluded` with a reason | `classify`, `rank` | T3 contract, T4 command |
 | **State backup** | Selected text files, scan result, size, last pushed commit per host branch | `select`, `scan`, `preview`, `push` | T6 |
+| **Binding** | Recorded `{id, ownerId, fullName}` per repository | `bind`, `verify` | T6, used by T2 |
 
 | Sync | When | Then |
 |---|---|---|
-| S1 | Source `apply` writes new sources | Render `install` runs under the same writer lock, in one command |
+| S1 | Source `apply` runs | One journal transaction writes sources, outputs, manifest and `source.json` under one lock |
 | S2 | Render `install` runs | Host card `local` adds **This host**; `index` adds one line per host, marked "declared, confirm with fleet view" |
 | S3 | Placement `classify` runs | Card `denies` first, then each required observation, then the existing axnet-load ranking |
 | S4 | `doctor` runs | Source `drift` against the canonical commit, plus Render status and the card being present |
 | S5 | State backup `push` is requested | `select` then `scan`; any hit or a snapshot-budget breach holds before a commit exists |
 
 ```axstack-matrix
-{"version":1,"split":"context-routing","parent":null,"claim":"ordered","columns":["source-sync","host-card","observation","placement","state-backup"],"rows":[
-  {"fr":"R1-canonical","dp":"source-sync","cells":{"source-sync":"X","host-card":"0","observation":"0","placement":"0","state-backup":"0"}},
-  {"fr":"R3-host-routing","dp":"host-card","cells":{"source-sync":"X","host-card":"X","observation":"0","placement":"0","state-backup":"0"}},
-  {"fr":"R5-observed","dp":"observation","cells":{"source-sync":"0","host-card":"0","observation":"X","placement":"0","state-backup":"0"}},
-  {"fr":"R6-placement","dp":"placement","cells":{"source-sync":"0","host-card":"X","observation":"X","placement":"X","state-backup":"0"}},
-  {"fr":"R9-state-backup","dp":"state-backup","cells":{"source-sync":"0","host-card":"0","observation":"0","placement":"0","state-backup":"X"}}
-],"evidence":"Sync delivers hosts/*.md (fixed layout) so it affects host routing. Placement consumes parsed cards and observations through the data contracts below. Observations never read sources or cards. Placement writes nothing back. State backup reads only ~/.local/state/axstack and writes only the separate state repo; it excludes the context writer state. No cycle."}
+{"version":1,"split":"context-routing","parent":null,"claim":"ordered","columns":["source-sync","host-card","observation","placement","state-backup","binding"],"rows":[
+  {"fr":"R1-canonical","dp":"source-sync","cells":{"source-sync":"X","host-card":"0","observation":"0","placement":"0","state-backup":"0","binding":"X"}},
+  {"fr":"R3-host-routing","dp":"host-card","cells":{"source-sync":"X","host-card":"X","observation":"0","placement":"0","state-backup":"0","binding":"0"}},
+  {"fr":"R5-observed","dp":"observation","cells":{"source-sync":"0","host-card":"0","observation":"X","placement":"0","state-backup":"0","binding":"0"}},
+  {"fr":"R6-placement","dp":"placement","cells":{"source-sync":"0","host-card":"X","observation":"X","placement":"X","state-backup":"0","binding":"0"}},
+  {"fr":"R9-state-backup","dp":"state-backup","cells":{"source-sync":"0","host-card":"0","observation":"0","placement":"0","state-backup":"X","binding":"X"}},
+  {"fr":"R12-binding","dp":"binding","cells":{"source-sync":"0","host-card":"0","observation":"0","placement":"0","state-backup":"0","binding":"X"}}
+],"evidence":"Sync delivers hosts/*.md (fixed layout) so it affects host routing. Placement consumes parsed cards and observations through data contracts. Sync and backup both call the binding verifier before network use. The binding reads only its own record and gh metadata. No cycle."}
 ```
 
-**Matrix check (manual; no shipped helper).** Edges: source-sync → host routing, host-card → placement, observation → placement. State backup has no off-diagonal mark. Acyclic, so the design is **ordered** and the claim matches. T1, T3 and T6 can start against the fixed layout and contracts.
+**Matrix check (manual; no shipped helper).** Edges: source-sync → host routing, host-card → placement, observation → placement, binding → canonical source, binding → state backup. Acyclic, so the design is **ordered** and the claim matches. T1, T3 and T6 can start against the fixed layout and contracts, and T2 follows T6 for the binding.
 
 ## Requirements
 
-| ID | Requirement | Acceptance |
+The spec states invariants and contracts. Exact lists, crash points and truth tables live in the ticket acceptance tests, because executable fixtures are reviewed with the code.
+
+| ID | Requirement | Observable acceptance |
 |---|---|---|
-| R1 | One canonical private, versioned source. One command per host previews, then applies | `sync` preview writes nothing; `sync --apply` writes sources at 0600 and renders. A repeat apply writes nothing |
-| R2 | Each host reports drift against the canonical commit, without a daemon | doctor returns one source state from the table in Interfaces, with exit 0 only for `current` or `unmanaged`. All five hosts identically behind still read `behind` |
-| R3 | The host card is the only host-specific source, and its routing reaches local agents | The rendered block holds **This host** from `hosts/<hostname>.md`. A missing card renders `This host: unknown` and doctor exits 2 |
-| R4 | Every host holds every card offline | With the network unavailable, the fleet index renders exactly one line per card in `hosts/`, in host order, marked declared |
-| R5 | Observations are read-time `{value, state, observedAt}` | Stale (>60 s), future, failed or mismatched identity reads `unknown`. Never written to disk or rendered |
-| R6 | Placement fails closed | Precedence: unknown task → error; no card → `unknown`; `denies` → `excluded`; task not in `accepts` → `excluded`; missing, stale, future or other-host observation → `unknown`; a required fact observed `false` → `excluded`; a required fact missing or malformed → `unknown`; else `eligible`. axat-vps is excluded for browser and Teams even with Ardia observed |
-| R7 | Policy text routes by capability | `core.md`, `fleet.md` and `ui.md` replace "io only" for browser tests. On all four rendered harness files, non-browser tests stay on io, the VOA browser sweep stays on io, and axat-vps is never used for browser tests or Teams reads |
-| R8 | The writer's safety model holds | One writer lock shared by sync and render, 0600/0700, 24,000 B cap, preview default. Rollback is `sync --apply --revision <previousCommit>` alone, which re-renders. An end-to-end test of good → bad → rollback ends with good sources and good outputs |
-| R9 | On-demand private backup of Axstack state text | `state backup` preview writes nothing. `--apply` commits to `host/<hostname>` in the private state repo. A repeat with no change makes no commit. Holds if the repo is not private or its visibility is unknown |
-| R10 | All text state, minus secrets, settings copies, binaries, bundles and caches, within a size budget | Selects any UTF-8 text file without NUL bytes, regardless of topic, because Axat accepted work-derived content on 2026-12-18. Excludes binaries, archives and bundles, caches, writer backups, and settings, credential and instruction copies by name. Each exclusion is tested on its own in an otherwise eligible directory. A file above 1 MiB is skipped and listed in the result. A snapshot above 100 MiB holds and lists the largest paths. On axat-vps today this is about 21.6 MB |
-| R11 | No credentials are ever committed | A built-in secret scan runs on the exact staged bytes before every commit, including structured credential fields in JSON, YAML, TOML and env files. Any hit holds the whole commit and reports path, line and rule, never the value |
-| R12 | Network operations are bound to the approved private repositories | Identity is derived, never configured: `<login>/axstack-context` and `<login>/axstack-state`, where `<login>` is `gh api user`. Before every read or push, `gh api repos/<derived>` must return exactly that `full_name`, the same owner login, `private: true` and `fork: false`. Git uses a URL built from the verified name with global and system git config disabled, and visibility is rechecked immediately before push. Fixtures cover another private repository whose metadata matches its own name, a fork, a visibility flip before push and an `insteadOf` rewrite; the push must land in the verified destination |
+| R1 | One canonical private, versioned source. One command per host previews, then applies | Preview writes nothing. Apply converges sources and all four outputs to one commit. A repeat apply writes nothing |
+| R2 | Each host reports drift against the canonical commit, without a daemon | Doctor returns one state from the table below. Five hosts that are equally behind all read `behind` |
+| R3 | The host card is the only host-specific source, and its routing reaches local agents | Every output holds **This host** from the local card, or a fixed unknown line |
+| R4 | Every host holds every card offline | With no network, the fleet index has exactly one line per card |
+| R5 | Observations are read-time `{value, state, observedAt}` and never stored | A stale, future, failed or other-host sample reads `unknown` |
+| R6 | Placement fails closed under one rule | The rule below, tested as a generated matrix in T3 |
+| R7 | Policy text routes by capability | In all four rendered outputs: browser tests are routed by fleet view; other tests and the VOA sweep stay on io; axat-vps never takes browser tests or Teams reads |
+| R8 | One recoverable transaction covers sources and outputs | A process killed after any write converges under `recover --apply` to the all-before or all-after state, and leaves no lock |
+| R9 | On-demand private backup of Axstack state text | Preview writes nothing. Apply pushes `host/<hostname>`. A repeat with no change makes no commit |
+| R10 | All text state except secrets, settings copies, binaries, bundles and caches | Each exclusion class is tested alone in an otherwise eligible directory. Topic and work origin are never filtered |
+| R11 | No credential is ever committed | The two-tier scan below runs on the exact staged bytes. Any hit holds the commit and prints path, line and rule only |
+| R12 | Network operations are bound to the approved repositories | The repository ID, owner ID, name, `private` and `fork: false` must all match the binding before every read and push. The active login only authenticates |
+
+**R6 rule.** The first matching row wins. Every task class has a fixed set of required facts.
+
+| Order | Condition | Result |
+|---|---|---|
+| 1 | Unknown task class | error |
+| 2 | No card for the host | `unknown` |
+| 3 | Task in `denies`, or not in `accepts` | `excluded` |
+| 4 | No observation, or stale, future or other-host observation | `unknown` |
+| 5 | Any required fact observed `false` | `excluded` |
+| 6 | Any required fact missing, malformed or unobservable | `unknown` |
+| 7 | Otherwise | `eligible` |
+
+| Task | Required facts |
+|---|---|
+| browser-test | `ardia.running`, `ardia.cli`, `display` |
+| teams-read | `ardia.cli`, `display`, `container-access` (no probe exists, so it is always unobservable) |
+| android-emulator | `kvm` |
+| heavy-cpu | `cpus`, `mem.available.kib` |
+| gpu | `gpu` |
+| unattended | `ac` |
 
 ## Interfaces
 
-**Source layout** (private repo, allowlist; anything else holds the whole tree). Names are single path components matching `^[a-z0-9][a-z0-9-]{0,62}\.md$`, and a card's `host` equals its file stem:
+**Source layout.** The private repo holds only `core.md`, `legacy.md`, `modules/<name>.md` and `hosts/<host>.md`. Names are single components matching `^[a-z0-9][a-z0-9-]{0,62}\.md$`. A card's `host` equals its stem. Any other entry holds the whole sync, because a partial tree is never applied.
 
-```text
-core.md  legacy.md  modules/<name>.md  hosts/<host>.md
-```
+**Repository binding (R12).**
+- `axstack bind --context <owner/name> --state <owner/name> [--apply]` checks each repository and records `{id, ownerId, fullName}` in `~/.local/state/axstack/repos.json` (0600). It refuses to replace a different binding, because a binding is an approval record.
+- Every read or push calls `gh api repos/<fullName>` and requires the recorded `id` and `owner.id`, the same `full_name`, `private: true` and `fork: false`. Anything else holds, because a same-named repository under another login has a different ID.
+- Git uses a URL built from the verified name, with global and system git config disabled, so that `insteadOf` cannot redirect a push.
+- Shipped code has no default binding. The approved IDs are in Decisions, and T5 binds each host to them.
 
-**`axstack context sync [--revision <sha>] [--apply] [--json]`**
+**`axstack context sync [--revision <sha>] [--apply] [--json]`.**
+- Sync resolves `main`, or `--revision`, to a commit. It fetches and validates the whole tree in memory, then renders all four outputs in memory before any write.
+- Apply runs one transaction through the existing writer:
+  - Under the lock it writes one journal, `writer/pending.json`, before the first mutation. The journal lists every managed source, every output and the source record, each with its before and after image in `backups/`.
+  - It then writes the sources and the outputs, then the v1 manifest, then `source.json`.
+  - `source.json` is the single commit point, because it is published last.
+  - Verification during the write compares each entry with its journal image, so planned source changes do not abort the batch.
+- Adoption: with no `source.json`, apply proceeds only when every local source equals the requested revision byte for byte, because anything else is an unrecorded edit. Mode is set to 0600 even for identical bytes.
+- Rollback to an earlier commit is `sync --apply --revision <commit>`.
+- `context restore` keeps its existing meaning of undoing the last single apply, and is not used after a revision rollback.
 
-| Step | Behaviour |
+**`axstack context recover [--apply]`.** Recovery is classified by state and only ever rolls back, because the writer already rolls back on in-process failure. It acts only when the lock's owner process is dead, or when the lock has no owner record and no journal and is older than 60 seconds.
+
+| State | Action |
 |---|---|
-| Resolve | Derive the repo per R12 and verify it, because only that repository was approved. Resolve `main` once to a commit via `gh api` with a 10 s timeout, or use `--revision` |
-| Fetch | Fetch the complete tree and its blobs at that commit into memory. Validate every file before any write: links, non-regular entries, unknown paths, invalid names, invalid front matter or cards, and Axstack markers hold the whole sync |
-| Preview | Diff against the local profile and run the existing render preview on the fetched bytes. Exit 0 preview, 2 hold |
-| Apply | Take the writer lock once, because sync and render must not interleave. The lock directory holds `owner.json` `{pid, bootId, startedAt}`. Hold if a managed local source matches neither its last applied digest nor the target, because that is an unrecorded edit. Write the source pending record `source.json` `{version, state: "pending", target, previous, files: {path: {from, to}}}` before mutating, because recovery needs the target. Write sources at 0600, setting the mode even for identical bytes. Remove managed sources absent from the target, and hold on unmanaged extra files, because they may be someone's work. Render with the existing output transaction (its `writer/pending.json`), then mark the source record `applied` and release the lock |
-| Recover | `axstack context recover [--apply]` replaces manual lock removal, because deleting the lock directory loses the output pending record. It proceeds only when `owner.json` names a process that is not alive on the same boot. It reads both pending records and validates every source against its `from` or `to` digest and every harness output against its before or after snapshot in `backups/`. If all match, apply completes the transaction forward: remaining outputs, then the manifest, then the source record, then lock removal. Any other state holds and lists the paths. Fault-injection fixtures crash after each harness replacement and before manifest publication |
-| Adopt | With no record, `sync --apply --revision <seed>` adopts only when every local source equals the seed byte for byte, because anything else is a local edit. Modes are then fixed to 0600. Otherwise it holds with the differing paths. The seed is `axstack-context` commit `4e17d025`, made from the identical five-host bytes. A later `sync --apply` moves to the policy commit |
+| No journal | Nothing was mutated, or the commit finished. Remove the lock |
+| Journal present and `source.json` equals the journal's after image | Committed. Remove the journal, then the lock |
+| Journal present, every entry at its before or after image | Restore every before image in reverse, then remove the journal and the lock |
+| Anything else | Hold and list the paths |
 
-**`axstack context doctor`** gains `source: {commit, canonical, state}` and `hostCard`. `--offline` skips the single remote resolve. The first matching row wins:
+**`axstack context doctor`.** It reports `source` and `hostCard`, and the first matching row wins. `--offline` skips the single remote resolve. Exit is 0 only for `current`, `unmanaged`, `present` and `absent`.
 
-| Source state | When | Exit |
-|---|---|---|
-| `interrupted` | The writer lock or a pending record exists | 2 |
-| `locally-modified` | A managed source matches no applied digest | 2 |
-| `pending-render` | Sources match the applied commit but an output is not `current` | 2 |
-| `unmanaged` | No source record yet, before first adoption | 0 |
-| `unknown` | The canonical commit cannot be resolved | 2 |
-| `behind` | Applied commit differs from canonical | 2 |
-| `current` | Applied commit equals canonical and outputs are current | 0 |
-
-| `hostCard` | When | Exit |
-|---|---|---|
-| `absent` | No `hosts/` directory, before seeding | 0 |
-| `missing` | `hosts/` exists but has no card for this host | 2 |
-| `present` | The local card exists and validates | 0 |
-
-**`axstack context restore`** keeps its current meaning: it undoes the last single apply. It is never combined with a revision rollback, because a sync replaces its restore point.
-
-**Host card** `hosts/<host>.md`. Front matter is a closed set; the vocabulary is `browser-test`, `teams-read`, `android-emulator`, `heavy-cpu`, `gpu`, `unattended`.
-
-```markdown
----
-host: iosatellite
-role: worker
-summary: lid-closed laptop on AC, 8 CPU, 15 GB
-accepts: browser-test, android-emulator
-denies: teams-read, heavy-cpu
----
-- Verify lid, AC, SSH and T3 before unattended use. No credentials or timers.
-```
-
-`hosts/axat-vps.md` carries `denies: browser-test, teams-read`. `hosts/io.md` notes that Teams sits in the Work container and that sign-in is Axat-only.
-
-**`axstack state backup [--apply] [--json]`** (T6)
-
-| Step | Behaviour |
+| `source` | When |
 |---|---|
-| Select | Walk `~/.local/state/axstack` without following links. Keep every regular UTF-8 text file without NUL bytes; anything unreadable as text is excluded and counted, so nothing is committed unscanned |
-| Exclude | Archives and bundles (`.tar .gz .tgz .zst .xz .bz2 .zip .7z .bundle .jar .whl .deb .rpm .AppImage .iso .dmg`), because they are not text evidence. Caches (`node_modules`, `.git` and trees containing it, `.cache`, `__pycache__`, `.venv`, `target`, `dist`), because they are reproducible. Writer backups (`backups/`, `context/`, `before-*/`, `orig/`), because they copy settings. Names are matched after stripping backup suffixes (`.orig .bak .old .backup .save .prev .tmp ~` and numeric or dated suffixes), case-insensitively: `claude.md`, `agents.md`, `gemini.md`, anything containing `settings`, `credential`, `secret`, `token`, `netrc` or `.env`, plus `config.toml`, `auth*.json`, `*.pem` and `*.key`. JSON whose top-level object has two or more of `permissions`, `env`, `hooks`, `mcpServers`, `apiKeyHelper`, `enabledPlugins`, `statusLine` or `model_providers` is a settings export and is excluded |
-| Budget | Skip and list any file above 1 MiB. Hold when the snapshot exceeds 100 MiB |
-| Scan | Built-in rules, no dependencies: GitHub, OpenAI, Anthropic, Google, AWS, Slack and npm token shapes, PEM private keys, JWTs, `op://` and `Authorization:` headers. Structured fields in JSON, YAML, TOML or env syntax are matched by key after lowercasing and removing `_`, `-` and `.`: a key containing `password`, `passwd`, `secret` or `privatekey` holds on any non-empty value; a key containing `token`, `apikey`, `accesskey`, `clientsecret`, `cookie`, `session` or `auth` holds on a value of 8 or more characters. Any hit holds, because a missed secret cannot be recalled from Git history |
-| Push | Verify the repo per R12. Use an owned 0700 temp directory. `git ls-remote --exit-code` on `host/<hostname>`: exit 2 means the branch is absent, so start an orphan history; any other failure holds. Otherwise fetch it with depth 1. Mirror the selection, scan the staged bytes, commit, recheck visibility, then push without force. A rejected push, such as a concurrent branch creation, holds. Remove the temp directory afterwards |
+| `interrupted` | A lock or journal exists |
+| `locally-modified` | A managed source differs from `source.json` |
+| `pending-render` | Sources match but an output is not current |
+| `unmanaged` | No `source.json` yet |
+| `unknown` | The canonical commit cannot be resolved |
+| `behind` | The applied commit differs from canonical |
+| `current` | Otherwise |
 
-The context sources are already in `axstack-context`, so T6 never copies `~/.config/axstack/context`.
+| `hostCard` | When |
+|---|---|
+| `absent` | No `hosts/` directory |
+| `missing` | `hosts/` exists without a valid card for this hostname |
+| `present` | The local card exists and validates |
 
-**Capability contract** (`src/host-capabilities.js`, pure, no I/O):
-- `PROBE`: one read-only POSIX command printing `hostname` first, then using `pgrep -x ardia`, the absolute Ardia CLI path, the Wayland socket, `/dev/kvm`, `/dev/nvidiactl`, lid and AC state, `nproc` and `/proc/meminfo`.
-- `parseObservation(text, receivedAtMs)` returns the facts.
-- `classify({card, observation, routes, task, nowMs})` returns a placement state and a reason.
+**`axstack state backup [--apply] [--json]` (T6).**
+- Selection: every UTF-8 text file without NUL under `~/.local/state/axstack`. Excluded classes: binaries, archives and bundles, caches, writer backups, and settings, credential and instruction copies (by name after stripping backup suffixes, plus settings-export JSON). A file over 1 MiB is skipped and listed. A snapshot over 100 MiB holds.
+- Scan tier 1 (strict): known token shapes, PEM keys, JWTs, `op://`, `Authorization:` values, and explicit credential keys. Keys are tokenized on `_`, `-`, `.` and camelCase, and the final tokens must equal a closed credential noun such as `password`, `secret`, `token`, `api key`, `access token` or `refresh token`. Metadata suffixes such as `count`, `type` and `id` do not match. Any non-empty string or number value holds; booleans and null pass.
+- Scan tier 2 (key-scoped heuristic): ambiguous keys such as `session`, `credential` or `signing key` hold only on an opaque value of 16 or more token-like characters.
+- No substring or entropy rule applies, so `author` and digests in evidence files never match. Any hit in either tier holds the commit, because a committed secret cannot be recalled.
+- Push: verify the binding, fetch `host/<hostname>`, or start it when `ls-remote --exit-code` proves it absent. Then mirror, scan the staged bytes, commit, recheck the binding and push without force.
 
-| Task | Required observed facts (missing or malformed means unknown, observed `false` excludes) | Task order |
-|---|---|---|
-| browser-test | Ardia running, CLI present, display | iosatellite, iobox, io, iobook |
-| teams-read | `ardia.cli`, `display` and `container-access`. Container access is **unobservable today**, so the best result is `unknown`; an observed `false` prerequisite still excludes | io, iobook |
-| android-emulator | `/dev/kvm` | iobox, iosatellite, io |
-| heavy-cpu | `cpus` and `mem.available.kib` | existing axnet-load ranking |
-| gpu | `gpu` (`/dev/nvidiactl` present) | existing axnet-load ranking |
-| unattended | `ac` (true when on mains or when the host has no battery) | existing axnet-load ranking |
+**Placement contract** (`src/host-capabilities.js`, pure). `PROBE` prints `key=value` facts and runs unchanged under fish, bash and sh. `parseObservation` timestamps with the collector's clock. `classify` applies the R6 rule. Task order and load ranking belong to fleet view.
 
-**`axstack fleet view [--task <class>] [--host <h>] [--json]`**: owned by the fan-out driver (HOLD for sequencing). It joins `fleet.json`, `fleet-routing.json` routes, cards and one probe per host, with collector-side timestamps. Per host it returns `{declared, observed, context.commit, tasks[class]: {state, reason}}`. It dispatches nothing and grants nothing. Card `denies` overrides `fleet-routing.json` `taskOrders`.
+**`axstack fleet view [--task <class>] [--host <h>] [--json]`.** Owned by the fan-out driver. It joins `fleet.json`, `fleet-routing.json` routes, the cards and one probe per host. Per host it returns `{declared, observed, context.commit, tasks[class]: {state, reason}}`. It dispatches nothing and grants nothing. Card `denies` overrides `fleet-routing.json` `taskOrders`.
 
 ## Verified facts (2026-12-18)
 
@@ -226,19 +228,21 @@ The context sources are already in `axstack-context`, so T6 never copies `~/.con
 
 | Risk | Mitigation |
 |---|---|
-| A bad commit reaches every host | Preview first. Apply binds the resolved commit. Roll back with `sync --apply --revision <previousCommit>` alone, which re-renders the good revision. Do not run `context restore` after it |
-| Crash mid-apply | The pending record names the target and both digests per file. Doctor reports `interrupted`, and a guarded resume completes or holds |
+| A bad commit reaches every host | Preview first. Apply binds the resolved commit. Roll back with `sync --apply --revision <previousCommit>` |
+| Crash mid-apply | One journal before any mutation, with `source.json` as the commit point. `recover --apply` rolls back by state |
 | Agent trusts a declared `accepts` | Rendered lines say "declared, confirm with fleet view". Placement fails closed on unknown |
 | Locked keyring blocks `gh` over SSH | Doctor reads `unknown`; no write happens |
 | Private repo leak | Branch protection is unavailable on the free plan (403). Axat stays sole collaborator; changes are reviewed in PRs |
-| Secret reaches the state repo | Fail-closed scan of staged bytes, including structured credential fields, plus settings and credential name exclusions. If one slips through, rotate the secret first, then rewrite the branch with Axat's consent |
+| Secret reaches the state repo | Two-tier fail-closed scan of staged bytes, plus name exclusions. If one slips through, rotate the secret first, then rewrite the branch with Axat's consent |
 | Work-derived content on personal GitHub | Axat accepted this trade-off over restic on 2026-12-18. The repo stays private, and push holds if its visibility is not `private` |
 
 ## Decisions (approved 2026-12-18)
 
 1. **D1**: create a private `axatbhardwaj/axstack-context`.
-2. **D2**: an AGENTS.md Interfaces exception for `gh` reads of that repo. T6 extends it to git fetch and push of the private `axstack-state` through the gh credential helper. Both identities are derived per R12, so no config file can redirect them.
+2. **D2**: an AGENTS.md Interfaces exception for `gh` reads of that repo. T6 extends it to git fetch and push of the private `axstack-state` through the gh credential helper.
 3. **D3**: browser tests go to hosts where Ardia is observed ready, iosatellite first. All other tests stay on io.
 4. **D4**: Teams reads stay `unknown` (a gap) until the Work container is reachable.
 5. **D5**: drift checks run on demand only, with no timer.
 6. **T6 repo (driver decision)**: a separate private `axstack-state`, for the reasons in Decision.
+7. **Approved identities (R12)**: `axatbhardwaj/axstack-context` id `1501341371` and `axatbhardwaj/axstack-state` id `1501341426`, owner id `85934401`. Both were verified private and not forks via `gh api` on 2026-12-18.
+8. **Council recovery (driver decision, 2026-12-18)**: after three security review rounds, a recovery Council chose one journal with rollback-only recovery, ID-pinned repositories and a two-tier scan. Detailed lists moved to the ticket tests.
