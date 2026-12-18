@@ -4,7 +4,7 @@ import { join } from '../../src/posixpath.js';
 
 // Shipped text must call `axstack quota|pr|dispatch|load`, because the hyphenated
 // aliases can shadow the installed package with an older release on PATH.
-// docs/installation.md is excluded, because it documents how the check holds them.
+// docs/installation.md is excluded, because it documents how to remove stale aliases.
 const ROOT = join(import.meta.dir, '../..');
 const ALIAS = /\b(?:axstack-quota|axstack-dispatch|axnet-load)\b|\baxstack-pr\b(?!-)/;
 
