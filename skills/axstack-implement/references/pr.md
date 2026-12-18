@@ -1,9 +1,8 @@
 # PR facts and merge checks
 
-Run installed `axstack pr facts --json` from a trusted directory with actual
-repo path, base and candidate SHAs. Save the private forge snapshot separately.
-See `axstack pr facts --help` for local history and path checks and adding saved
-PR facts, evidence and effect.
+From a trusted directory use installed `axstack pr facts --json` with actual
+repo path, base and head SHAs. Save the private forge snapshot separately.
+See `axstack pr facts --help` for local checks and snapshot flags.
 Exit 1 is error and 2 a failed or unknown term. Exit 0 covers only supplied
 terms. Inspect every result, because omitted data can be `n/a` and the CLI
 neither queries live state nor authorizes a merge.
@@ -42,9 +41,9 @@ it from matched paths. Follow [T3](../../axstack/references/t3-runtime.md)
 for `--after-council`.
 
 All open change requests block. A stale bot request still needs a later clean
-review from that bot at this head. Use only separately authorized resolution
-with an explanation and read back the result. Never dismiss a human decision
-by inference.
+review from that bot at this head. Stale classification alone clears nothing.
+Use only separately authorized resolution with an explanation and read back
+the result. Never dismiss a human decision by inference.
 
 ## Merge checks
 
