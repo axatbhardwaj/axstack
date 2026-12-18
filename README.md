@@ -83,7 +83,7 @@ See [Getting started](docs/getting-started.md) and [Guides](docs/guides.md) for 
 | [Guides](docs/guides.md) | Practical journeys for planning, fixes, reviews, debugging, visuals, and releases. |
 | [Workflows](docs/workflows.md) | Role policy, quota pacing, PR gates, stop paths, visual rules, and release flow. |
 | [Installation](docs/installation.md) | CLI subcommands, harness paths, safety guarantees, upgrades, and troubleshooting. |
-| [Host operations](docs/host-operations.md) | T3 host setup, timers, `axnet-load`, private previews, and 5-host release reinstall. |
+| [Host operations](docs/host-operations.md) | T3 host setup, timers, `axstack load`, private previews, and 5-host release reinstall. |
 | [Workflow activation](docs/workflow-activation.md) | Native T3 workflow conformance, opt-in bindings, and roll forward/back. |
 | [Workflow health](docs/workflow-health.md) | Read-only observation and health checks for opted-in native workflows. |
 | [Skill writing](docs/skill-writing.md) | Authoring concise, self-contained skills and behavioral checks. |
