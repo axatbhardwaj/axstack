@@ -38,8 +38,12 @@ const ARDIA_CLI = '$HOME/.local/share/ardia-gpui/ProgramsV3/cli/current/bin/ardi
 // - Every record is always printed, with `err` when its source failed (`-`
 //   for the hostname, because `err` is a valid host name), so a missing
 //   record always means a damaged sample.
-// - Memory is not read here, so heavy-cpu stays unknown until a memory
-//   source is added.
+// - Memory is one framed read of meminfo that counts only when the whole
+//   read is valid: every line matches the kernel line grammar
+//   `Name: <digits>[ kB]` and MemTotal and MemAvailable each appear exactly
+//   once with a kB unit and a canonical count of at most fifteen digits.
+//   Otherwise both records are `err`, because a read that is wrong anywhere
+//   vouches for nothing.
 // - Supplies are enumerated by glob, never by word splitting, and links are
 //   never followed. Only an unmatched glob pattern is skipped, so an entry
 //   that cannot be inspected is reported as `err` instead of vanishing.
@@ -73,6 +77,9 @@ const SCRIPT = [
   'c=0; lv=absent; set +f; for f in /proc/acpi/button/lid/*/state; do if test -e "$f" || test -L "$f"; then c=$((c+1)); if v=$(one "$f"); then lv="$v"; else lv=err; fi; fi; done; set -f; if test "$c" -gt 1; then lv=multiple; fi; o lid "$lv"',
   'if v=$(one /sys/class/dmi/id/chassis_type); then o chassis "$v"; else o chassis err; fi',
   'if v=$(run2 nproc); then o cpus "$v"; else o cpus err; fi',
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
+  'meminfo() { t=err; a=err; body 1 || return 0; nt=0; na=0; tv=; av=; r=$b; while test -n "$r"; do l=${r%%"$NL"*}; r=${r#*"$NL"}; n=${l%%:*}; v=${l#*:}; case "$n" in ""|[!A-Za-z]*|*[!A-Za-z0-9_"()"]*) return 0;; esac; case "$v" in " "*) ;; *) return 0;; esac; while case "$v" in " "*) true;; *) false;; esac; do v=${v#" "}; done; u=${v%" kB"}; case "$u" in ""|*[!0-9]*) return 0;; esac; case "$n" in MemTotal|MemAvailable) case "$v" in *" kB") ;; *) return 0;; esac; case "$u" in 0?*|????????????????*) return 0;; esac;; esac; case "$n" in MemTotal) tv=$l; nt=$((nt+1));; MemAvailable) av=$l; na=$((na+1));; esac; done; if test "$nt" = 1 && test "$na" = 1; then t=$tv; a=$av; fi; }',
+  '{ tr -c "[:print:]$NL" "?" 2>/dev/null < /proc/meminfo; echo "=$?"; } | { meminfo; o mem.total "$t"; o mem.available "$a"; }',
   'P=/sys/class/power_supply',
   'test -d "$P" && ls -1A "$P" >/dev/null 2>&1 && test -x "$P"; o ps.ls "$?"',
   // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
@@ -89,6 +96,7 @@ const RC = '[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5]';
 // At most 15 digits, so every count that passes is a safe integer.
 const COUNT = '0|[1-9][0-9]{0,14}';
 const exact = (source) => new RegExp(`^(?:${source})$`);
+const meminfo = (name) => new RegExp(`^(?:${name}: +(?:${COUNT}) kB|err)$`);
 
 // Every record the probe prints, in its order. Each is required, because the
 // probe always prints it with `err` when its source failed. The supply frame
@@ -111,6 +119,8 @@ const SCHEMA = Object.freeze([
   { key: 'lid', value: /^(?:state: +[a-z]+|absent|err|multiple)$/ },
   { key: 'chassis', value: exact(`${COUNT}|err`) },
   { key: 'cpus', value: exact(`${COUNT}|err`) },
+  { key: 'mem.total', value: meminfo('MemTotal') },
+  { key: 'mem.available', value: meminfo('MemAvailable') },
   { key: 'ps.ls', value: exact(RC) },
 ]);
 
@@ -180,6 +190,14 @@ function allFlags(records, keys) {
 
 // Every count already matched the grammar, so Number() is exact.
 const toCount = (raw) => (raw === undefined || raw === 'err' ? undefined : Number(raw));
+const meminfoCount = (raw) => Number(/ (\d+) kB$/.exec(raw)[1]);
+// Both memory facts come from one read, so they count together or not at all.
+function memoryPair(records, key) {
+  const total = records.get('mem.total');
+  const available = records.get('mem.available');
+  if (total === 'err' || available === 'err') return undefined;
+  return meminfoCount(records.get(key));
+}
 
 // A regular executable file is true only once `methods` exited 0. A present
 // file that did not answer is unknown, because the one-time Allow click may
@@ -260,6 +278,8 @@ const DERIVE = Object.freeze({
   lid: ({ records }) => deriveLid(records),
   ac: (parsed) => deriveAc(parsed),
   cpus: ({ records }) => toCount(records.get('cpus')),
+  'mem.total.kib': ({ records }) => memoryPair(records, 'mem.total'),
+  'mem.available.kib': ({ records }) => memoryPair(records, 'mem.available'),
 });
 
 // A new object per fact, so that no two facts share state.

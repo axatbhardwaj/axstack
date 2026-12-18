@@ -47,6 +47,8 @@ const RAW = {
   lid: 'state:      open',
   chassis: '10',
   cpus: '8',
+  'mem.total': 'MemTotal:       16000000 kB',
+  'mem.available': 'MemAvailable:    8000000 kB',
   'ps.ls': '0',
   ps: ['AC type ok Mains', 'AC online ok 1', 'AC scope absent'],
   'ps.end': 'ok',
@@ -61,6 +63,8 @@ const GOOD = {
   lid: 'open',
   ac: true,
   cpus: 8,
+  'mem.total.kib': 16000000,
+  'mem.available.kib': 8000000,
 };
 
 // Renders records in RAW order with the probe's trailing newline; an array
@@ -198,6 +202,24 @@ describe('parseObservation on valid samples', () => {
     expect(fact({ cpus: 'err' }, 'cpus')).toBe('unknown');
     expect(fact({ cpus: '0' }, 'cpus')).toBe('unknown');
     expect(rejects(raw({ 'cpus.rc': '0' }))).toBe(true);
+    expect(fact({ 'mem.total': 'err', 'mem.available': 'err' }, 'mem.total.kib')).toBe('unknown');
+    expect(parse({ 'mem.total': 'err', 'mem.available': 'err' }).host).toBe('io');
+    expect(rejects(raw({ 'mem.rc': '0' }))).toBe(true);
+    expect(fact({ 'mem.available': 'MemAvailable:          0 kB' }, 'mem.available.kib')).toBe(0);
+    expect(fact({ 'mem.available': 'MemAvailable: 3500 kB' }, 'mem.available.kib')).toBe(3500);
+  });
+
+  test('a half memory read counts for neither memory fact', () => {
+    const good = { 'mem.total': 'MemTotal: 16 kB', 'mem.available': 'MemAvailable: 8 kB' };
+    for (const broken of ['mem.total', 'mem.available']) {
+      const obs = parse({ ...good, [broken]: 'err' });
+      const memory = [verdict(obs.facts['mem.total.kib']), verdict(obs.facts['mem.available.kib'])];
+      const heavy = classify(JSON.stringify({ card: card('io'), observation: obs, task: 'heavy-cpu', nowMs: NOW }));
+      expect([broken, memory, heavy]).toEqual([broken, ['unknown', 'unknown'], { state: 'unknown', reason: 'mem.available.kib is unknown' }]);
+      // Facts from other sources stay observed.
+      expect([broken, obs.host, verdict(obs.facts.cpus), verdict(obs.facts.ac)]).toEqual([broken, 'io', 8, true]);
+    }
+    expect([verdict(parse(good).facts['mem.total.kib']), verdict(parse(good).facts['mem.available.kib'])]).toEqual([16, 8]);
   });
 
   test('a hostname outside the card name grammar leaves the host unknown', () => {
@@ -226,14 +248,29 @@ describe('parseObservation on valid samples', () => {
     expect(verdict(obs.facts.cpus)).toBe(8);
   });
 
-  test('hostname is required', () => {
-    for (const key of ['hostname']) {
+  test('hostname and both memory records are required', () => {
+    for (const key of ['hostname', 'mem.total', 'mem.available']) {
       expect([key, rejects(raw({ [key]: undefined }))]).toEqual([key, true]);
     }
   });
 });
 
 describe('the strict grammar rejects the whole observation', () => {
+  test('for any memory record that is not exactly `<name>: <int> kB`', () => {
+    for (const value of [
+      'MemAvailable: 3500 garbage',
+      'MemAvailable: 3500',
+      'MemAvailable:3500 kB',
+      'MemAvailable: 3500 kB ',
+      'MemAvailable: 03500 kB',
+      'MemAvailable: 3500 KB',
+      'MemTotal: 3500 kB',
+      `MemAvailable: ${'9'.repeat(16)} kB`,
+    ]) {
+      expect(rejects(raw({ 'mem.available': value }))).toBe(true);
+    }
+  });
+
   test('for counts, codes and markers outside their exact value grammar', () => {
     const bad = [
       { cpus: '9'.repeat(310) },
@@ -244,10 +281,12 @@ describe('the strict grammar rejects the whole observation', () => {
       { 'gpu.rc': '256' },
       { 'pgrep.rc': '999' },
       { 'mem.rc': '0' },
+      { 'mem.total': '' },
       { hostname: '' },
       { 'kvm.w': '260' },
       { 'ardia.ready.rc': '256' },
       { 'sock.run.rc': '256' },
+      { 'mem.available': 'MemAvailable: 3500 kB ?unterminated' },
       { 'cpus.rc': '0' },
       { 'pgrep.rc': '00' },
       { 'pgrep.rc': ' 0' },
@@ -363,6 +402,7 @@ describe('the strict grammar rejects the whole observation', () => {
     expect(survivors).toEqual([]);
     // Five per-line edits, every deletion, two unit drops, the frame swap, two codes and four names.
     const units = valid.filter((line) => line.endsWith(' kB')).length;
+    expect(units).toBe(2);
     expect(mutants.length).toBe(valid.length * 6 + units + 1 + 2 + 4 + EXIT_KEYS.length);
   });
 });
@@ -475,31 +515,10 @@ describe('ac Cartesian oracle', () => {
   });
 });
 
-describe('memory is outside this probe', () => {
-  test('a valid sample has no memory facts so heavy-cpu fails closed', () => {
-    const obs = parse();
-    expect(obs.host).toBe('io');
-    expect(Object.keys(obs.facts)).not.toContain('mem.available.kib');
-    expect(Object.keys(obs.facts)).not.toContain('mem.total.kib');
-    expect(classify(JSON.stringify({ card: card('io'), observation: obs, task: 'heavy-cpu', nowMs: NOW }))).toEqual({
-      state: 'unknown',
-      reason: 'mem.available.kib is unknown',
-    });
-  });
-
-  test('memory records are unknown keys and the probe never reads meminfo', () => {
-    const lines = rawLines();
-    const at = lines.indexOf('cpus=8') + 1;
-    const withMemory = [...lines.slice(0, at), 'mem.total=MemTotal: 16 kB', 'mem.available=MemAvailable: 8 kB', ...lines.slice(at)];
-    expect(rejects(`${withMemory.join('\n')}\n`)).toBe(true);
-    expect(PROBE).not.toContain('meminfo');
-  });
-});
-
 describe('classify through the single entry point', () => {
   test('a parsed sample is eligible and a rejected one is unknown', () => {
     expect(classify(JSON.stringify({ card: card('io'), observation: parse(), task: 'unattended', nowMs: NOW })).state).toBe('eligible');
-    const rejectedObs = parseObservation(raw({ cpus: '08' }), AT);
+    const rejectedObs = parseObservation(raw({ 'mem.available': 'MemAvailable: 3500 garbage' }), AT);
     expect(classify(JSON.stringify({ card: card('io'), observation: rejectedObs, task: 'heavy-cpu', nowMs: NOW })).state).toBe('unknown');
   });
 });
@@ -754,6 +773,7 @@ describe('PROBE', () => {
         const obs = parseObservation(text, { receivedAtMs: AT });
         expect(obs.host).toBeTruthy();
         expect(obs.facts.cpus.state).toBe('observed');
+        expect(obs.facts['mem.available.kib'].state).toBe('observed');
         expect(obs.facts['ardia.cli']).toEqual({ value: false, state: 'observed', observedAt: AT });
       } finally {
         rmSync(dir, { recursive: true, force: true });
@@ -872,12 +892,24 @@ describe('PROBE', () => {
       30_000,
     );
 
-    test(`cpus needs its source to exit 0 under ${shell}`, () => {
+    test(`cpus and memory need their sources to exit 0 under ${shell}`, () => {
       const cpus = (fakes, hide) => probeFact('cpus', { shell, fakes, hide });
       expect(cpus({ nproc: 'echo 8' })).toBe(8);
       expect(cpus({ nproc: 'echo 8; exit 1' })).toBe('unknown');
       expect(cpus({ nproc: 'echo 8; echo 9' })).toBe('unknown');
       expect(cpus({}, ['nproc'])).toBe('unknown');
+      const missing = (root) => ({ '/proc/meminfo': join(root, 'missing-meminfo') });
+      expect(probeFact('mem.available.kib', { shell, setup: missing })).toBe('unknown');
+      const odd = (root) => {
+        writeFileSync(join(root, 'meminfo'), 'MemTotal:       16000000 kB\nMemAvailable:    3500 garbage\n');
+        return { '/proc/meminfo': join(root, 'meminfo') };
+      };
+      expect(probeFact('mem.available.kib', { shell, setup: odd })).toBe('unknown');
+      const good = (root) => {
+        writeFileSync(join(root, 'meminfo'), 'MemTotal:       16000000 kB\nMemFree: 1 kB\nMemAvailable:    3500 kB\n');
+        return { '/proc/meminfo': join(root, 'meminfo') };
+      };
+      expect(probeFact('mem.available.kib', { shell, setup: good })).toBe(3500);
     });
 
     test(`NUL bytes and broken framing turn values into err under ${shell}`, () => {
@@ -893,6 +925,18 @@ describe('PROBE', () => {
       expect(cpus('printf "8\\n\\n"')).toBe('unknown');
       expect(cpus('printf "8"')).toBe('unknown');
       expect(cpus('printf "8\\n"')).toBe(8);
+      const memory = (text) =>
+        probeFact('mem.available.kib', {
+          shell,
+          setup: (root) => {
+            writeFileSync(join(root, 'meminfo'), text);
+            return { '/proc/meminfo': join(root, 'meminfo') };
+          },
+        });
+      expect(memory('MemTotal:  16000000 kB\nMemAvailable:  3500 kB\n')).toBe(3500);
+      expect(memory('MemTotal:  16000000 kB\nMemAvailable:  35\u000000 kB\n')).toBe('unknown');
+      expect(memory('MemTotal:  16000000 kB\nMemAvailable:  3500 kB\nMemAvailable:  99')).toBe('unknown');
+      expect(memory('MemTotal:  16000000 kB\nMemAvailable:  3500 kB')).toBe('unknown');
       const host = (text) =>
         parseObservation(
           runProbe({
@@ -944,9 +988,15 @@ describe('PROBE', () => {
       expect(verdict(observe({ id: `echo ${UID}; exit 1` }, displays({})).facts.display)).toBe('unknown');
       const tr = observe({ tr: PASS_THEN_FAIL }, supplies({ AC: { type: 'Mains', online: 1 } }, { chassis: 3 }));
       expect(tr.host).toBeNull();
-      for (const name of ['cpus', 'ac', 'lid']) {
+      for (const name of ['cpus', 'mem.available.kib', 'mem.total.kib', 'ac', 'lid']) {
         expect([name, verdict(tr.facts[name])]).toEqual([name, 'unknown']);
       }
+      const unreadable = (root) => {
+        writeFileSync(join(root, 'meminfo'), 'MemTotal:  16000000 kB\nMemAvailable:  3500 kB\n');
+        chmodSync(join(root, 'meminfo'), 0o000);
+        return { '/proc/meminfo': join(root, 'meminfo') };
+      };
+      expect(verdict(observe({}, unreadable).facts['mem.available.kib'])).toBe('unknown');
       const healthy = observe({}, supplies({ AC: { type: 'Mains', online: 1 } }, { chassis: 3 }));
       expect([verdict(healthy.facts.ac), healthy.facts.cpus.state]).toEqual([true, 'observed']);
     });
@@ -973,6 +1023,90 @@ describe('PROBE', () => {
       const failed = probeHost('');
       expect(failed.startsWith('hostname=-\n')).toBe(true);
       expect(parseObservation(failed, AT).host).toBeNull();
+    });
+
+    test(`memory keeps the shared framing invariant under ${shell}`, () => {
+      const REAL_TR = Bun.which('tr');
+      // A tr that forges the memory read only, and behaves normally for every other source.
+      const memoryTr = (bytes, rc) => (root) =>
+        `if [ /dev/stdin -ef ${join(root, 'meminfo')} ]; then printf "${bytes}"; exit ${rc}; fi; exec ${REAL_TR} "$@"`;
+      const observe = (fakes, text = 'MemTotal: 16 kB\nMemAvailable: 8 kB\n') =>
+        parseObservation(
+          runProbe({
+            shell,
+            fakes,
+            setup: (root) => {
+              writeFileSync(join(root, 'meminfo'), text);
+              return { '/proc/meminfo': join(root, 'meminfo') };
+            },
+          }),
+          AT,
+        );
+      const memory = (obs) => [verdict(obs.facts['mem.total.kib']), verdict(obs.facts['mem.available.kib'])];
+      const heavy = (obs) => classify(JSON.stringify({ card: card(obs.host), observation: obs, task: 'heavy-cpu', nowMs: NOW })).state;
+      const forged = 'MemTotal: 16 kB\\nMemAvailable: 8 kB\\n=0\\npartial';
+      for (const [label, tr, text] of [
+        ['forged status then a failed read', memoryTr(forged, 1)],
+        ['forged status then a clean read', memoryTr(forged, 0)],
+        ['unterminated tail', memoryTr('MemTotal: 16 kB\\nMemAvailable: 8 kB', 0)],
+        ['embedded status line', memoryTr('MemTotal: 16 kB\\n=0\\nMemAvailable: 8 kB\\n', 0)],
+        ['embedded status in the file', null, 'MemTotal: 16 kB\n=0\nMemAvailable: 8 kB\n'],
+        ['unterminated file', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB'],
+        ['duplicate record in the file', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\nMemAvailable: 9 kB\n'],
+        ['NUL inside a memory line', null, 'MemTotal: 16 kB\nMemAvailable: 8\u0000 kB\n'],
+        ['NUL in an unrelated line', null, 'Cached: \u0000\nMemTotal: 16 kB\nMemAvailable: 8 kB\n'],
+        // Every line must match the kernel meminfo grammar, not just the two lines read.
+        ['indented repeat of a record', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\n MemAvailable: 0 kB\n'],
+        ['trailing blank line', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\n\n'],
+        ['junk line', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\njunk\n'],
+        ['line without a colon value', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\nCached:\n'],
+        ['line without a space after the colon', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\nCached:4 kB\n'],
+        ['line with a trailing space', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\nCached: 4 kB \n'],
+        ['line with a bad unit', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\nCached: 4 MB\n'],
+        ['line with a bad name', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\nCa-ched: 4 kB\n'],
+        // The name must be non-empty and start with a letter.
+        ['empty name', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\n: 4 kB\n'],
+        ['name starting with a digit', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\n9Cached: 4 kB\n'],
+        ['name starting with an underscore', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\n_Cached: 4 kB\n'],
+        ['name starting with a parenthesis', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\n(anon): 4 kB\n'],
+        // Only a colon separates the name from the value.
+        ['equals delimiter', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\nCached= 4 kB\n'],
+        ['semicolon delimiter', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\nCached; 4 kB\n'],
+        ['space delimiter', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\nCached 4 kB\n'],
+        ['equals delimiter on a record', null, 'MemTotal: 16 kB\nMemAvailable= 8 kB\n'],
+        // The value must hold at least one digit.
+        ['empty numeric value', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\nCached: \n'],
+        ['empty numeric value with a unit', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\nCached:  kB\n'],
+        ['tab instead of spaces', null, 'MemTotal: 16 kB\nMemAvailable:\t8 kB\n'],
+        ['empty read', null, ''],
+        // The two records also need their exact form, so they never reach the grammar damaged.
+        ['record without a unit', null, 'MemTotal: 16 kB\nMemAvailable: 8\n'],
+        ['record with a leading zero', null, 'MemTotal: 16 kB\nMemAvailable: 08 kB\n'],
+        ['record past fifteen digits', null, `MemTotal: 16 kB\nMemAvailable: ${'9'.repeat(16)} kB\n`],
+        ['missing MemTotal', null, 'MemAvailable: 8 kB\n'],
+      ]) {
+        const obs = observe(tr ? { tr } : {}, text);
+        expect([label, memory(obs), heavy(obs)]).toEqual([label, ['unknown', 'unknown'], 'unknown']);
+        // A failed source blocks only the tasks that need it.
+        expect([label, obs.host !== null, obs.facts.cpus.state]).toEqual([label, true, 'observed']);
+      }
+      const healthy = observe({ tr: memoryTr('MemTotal: 16 kB\\nMemAvailable: 8 kB\\n', 0) });
+      expect([memory(healthy), heavy(healthy)]).toEqual([[16, 8], 'eligible']);
+      // A full kernel-shaped read with other keys, parentheses and unit-less counts stays observed.
+      const full = observe(
+        {},
+        [
+          'MemTotal:       16 kB',
+          'MemFree:         4 kB',
+          'MemAvailable:    8 kB',
+          'Buffers:         1 kB',
+          'Active(anon):    2 kB',
+          'HugePages_Total:       0',
+          'Hugepagesize:       2048 kB',
+          '',
+        ].join('\n'),
+      );
+      expect([memory(full), heavy(full)]).toEqual([[16, 8], 'eligible']);
     });
 
     test(`an unreadable hostname fails only the host under ${shell}`, () => {
