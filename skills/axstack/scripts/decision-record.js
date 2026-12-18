@@ -11,8 +11,8 @@ const help = `Usage:
 The decision store is a dedicated JSON file that no other tool writes (for example <run-dir>/decisions.json):
   {schemaVersion:1, decisions:[decision, ...]}, written canonically (two-space JSON, fixed key order, final newline).
 record reads {decisions: [decision, ...]} from --input (- for stdin) and appends the new records to --file, creating
-  it when missing. Records identical to a stored one are skipped, so that a retried batch stays exit 0; the merged
-  log is replayed and written only when every term passes.
+  it when missing. Records identical to a stored one are skipped, so that a retried batch stays exit 0; a repeat
+  inside one batch is not skipped. The merged log is replayed and written only when every term passes.
 resume compares --file with a --previous snapshot (an earlier copy of the store; a missing snapshot counts as empty)
   and prints only changed heads plus one pending list (proposed, open and unresolved items).
 decision (strings; unknown keys are invalid):
@@ -340,8 +340,8 @@ function recordMode(o) {
     lock = acquireLock(o.file);
     const current = readStore(o.file, '--file');
     const existing = current?.records ?? [];
-    // Skip records already stored so that a retried batch stays exit 0.
-    const added = incoming.filter((r, i) => ![...existing, ...incoming.slice(0, i)].some((x) => same(x, r)));
+    // Skip only records already stored so that a retried batch stays exit 0; repeats inside the batch meet the replay.
+    const added = incoming.filter((r) => !existing.some((x) => same(x, r)));
     const merged = [...existing, ...added];
     const content = added.length ? render(merged) : null;
     const terms = [term('file-safety', 'pass', current ? 'owner-only regular file, locked' : 'absent; will be created 0600'),
