@@ -303,6 +303,15 @@ for (const [secretName, secret] of Object.entries(MATRIX_SECRETS)) {
   }
 }
 
+test('a JWT holds after any delimiter, including a dash or inside a longer run', () => {
+  const jwt = `eyJ${fill(20, 'p')}.eyJ${fill(30, 'q')}.${fill(43, 'r')}`;
+  for (const line of [`jwt-${jwt}`, `x--${jwt}`, `id_${jwt}`, `a.${jwt}`, `-${jwt}-`, `(${jwt})`, `token:${jwt}`]) {
+    expect(scanText('a.log', line).map(f => f.rule)).toContain('jwt');
+  }
+  expect(scanText('a.log', `eyJ${fill(7, 'p')}.${fill(20, 'q')}.${fill(20, 'r')}`)).toEqual([]);
+  expect(scanText('a.log', `eyJ${fill(20, 'p')}.${fill(7, 'q')}.${fill(20, 'r')}`)).toEqual([]);
+});
+
 test('reports each rule once per line with its own line number', () => {
   const key = `AKIA${fill(16, 'Z')}`;
   expect(scanText('x.log', `ok\n${key} ${key}\nok\n${key}\n`)).toEqual([
