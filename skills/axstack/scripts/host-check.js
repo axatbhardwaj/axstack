@@ -8,6 +8,7 @@ import { contextFiles } from '../../../src/context-files.js';
 import { localHostname, readHosts } from '../../../src/context-hosts.js';
 import { parseObservation, PROBE } from '../../../src/host-capabilities.js';
 import { classify, TASK_CLASSES } from '../../../src/host-placement.js';
+import { harnessLocations } from '../../../src/locations.js';
 import { basename, join, resolve } from '../../../src/posixpath.js';
 
 export const BASELINE_TOOLS = Object.freeze(['bun', 'git', 'gh', 'axstack']);
@@ -229,16 +230,23 @@ export function parseTomlMcpServers(text) {
   return [...names].sort();
 }
 
+function antigravityConfigDir(home) {
+  const skillsDir = harnessLocations().find((entry) => entry.harness === 'antigravity')?.skillsDir;
+  const top = skillsDir?.startsWith('~/') ? skillsDir.slice(2).split('/')[0] : null;
+  return top ? join(home, top) : null;
+}
+
 function checkMcpServers(home, env) {
   if (!home?.startsWith('/')) return summarizeGroup([makeFact('mcp.configs', 'unknown', 'HOME is unset or relative')]);
   const claudeDir = env.CLAUDE_CONFIG_DIR ? resolve(env.CLAUDE_CONFIG_DIR) : join(home, '.claude');
   const codexDir = env.CODEX_HOME ? resolve(env.CODEX_HOME) : join(home, '.codex');
+  const agyDir = antigravityConfigDir(home);
   const sources = [
     { name: 't3', path: join(home, '.t3/userdata/settings.json'), format: 'json' },
     { name: 'claude.user', path: join(home, '.claude.json'), format: 'json' },
     { name: 'claude.settings', path: join(claudeDir, 'settings.json'), format: 'json' },
     { name: 'codex', path: join(codexDir, 'config.toml'), format: 'toml' },
-    { name: 'gemini', path: join(home, '.gemini/settings.json'), format: 'json' },
+    ...(agyDir ? [{ name: 'antigravity', path: join(agyDir, 'settings.json'), format: 'json' }] : []),
     { name: 'opencode', path: join(home, '.config/opencode/opencode.json'), format: 'opencode' },
   ];
   const facts = [];
