@@ -471,15 +471,21 @@ test('forge base: only a base every branch owner accepts verifies the pull reque
   expect(fast({ reference: reference('a'.repeat(200)), target: PR_TARGET, forge: FORGE.stable('a'.repeat(200)) }).code).toBe(0);
 }, SWEEP_TIMEOUT_MS);
 
-// Forge-path mutation sweep: a change to one read, or an identity or base change to both, never passes.
-// The same harmless change to both reads (head, mergeability or state) still verifies the base.
-const PR_PATHS = ['number', 'url', 'baseRefName', 'headRefOid', 'baseRefOid', 'body', 'state', 'mergeable', 'reviews', 'commits'];
-const FORGE_PATHS = ['', 'data', 'data.repository', 'data.repository.nameWithOwner', 'data.repository.pullRequest',
-  ...PR_PATHS.map(key => `data.repository.pullRequest.${key}`)];
+// Forge-path mutation sweep over every path of the passing read: a change to one read, or an identity or base
+// change to both, never passes. The same harmless change to both reads (head, mergeability or state) still verifies.
+function readPaths(value, prefix = '') {
+  if (value === null || typeof value !== 'object') return [];
+  return Object.entries(value).flatMap(([key, inner]) => {
+    const path = prefix ? `${prefix}.${key}` : key;
+    return [path, ...readPaths(inner, path)];
+  });
+}
+const FORGE_PATHS = ['', ...readPaths(FORGE.stable('dev').pullRequest)];
 const OTHER_VALUES = { 'data.repository.nameWithOwner': 'other-owner/other-repo', 'data.repository.pullRequest.number': 5,
   'data.repository.pullRequest.url': `https://github.com/${REPO}/pull/5`, 'data.repository.pullRequest.baseRefName': 'main',
   'data.repository.pullRequest.headRefOid': 'c'.repeat(40), 'data.repository.pullRequest.mergeable': 'CONFLICTING',
   'data.repository.pullRequest.state': 'CLOSED' };
+const READ_PATH_COUNT = 50;
 const HARMLESS_BOTH = ['data.repository.pullRequest.headRefOid', 'data.repository.pullRequest.mergeable', 'data.repository.pullRequest.state'];
 const IDENTITY_PATHS = ['data', 'data.repository', 'data.repository.nameWithOwner', 'data.repository.pullRequest',
   'data.repository.pullRequest.number', 'data.repository.pullRequest.url', 'data.repository.pullRequest.baseRefName'];
@@ -516,10 +522,14 @@ test('forge mutation sweep: no read mutant is more permissive than the collector
       }
     }
   }
+  // Every path of the read is swept (the whole read plus 49 nested paths), including ones no identity rule names.
+  expect(FORGE_PATHS).toContain('data.repository.pullRequest.isDraft');
+  expect(FORGE_PATHS).toContain('data.repository.pullRequest.commits.nodes.0.commit.statusCheckRollup.contexts.nodes.0.conclusion');
+  expect(FORGE_PATHS.length).toBe(READ_PATH_COUNT);
   // Swapped reads of two different snapshots never verify.
   const swapped = { pullRequest: gqlRead({ baseRefName: 'main' }), recheck: gqlRead({ baseRefName: 'dev' }) };
   expect(fast({ ...base, forge: swapped }).states.branch).toBe('unknown');
-  expect(total).toBeGreaterThan(300);
+  expect(total).toBeGreaterThan(900);
 }, SWEEP_TIMEOUT_MS);
 
 // ---- Review round 3: hostile failure markers stay unknown instead of throwing ----
