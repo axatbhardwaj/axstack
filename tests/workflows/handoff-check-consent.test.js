@@ -10,7 +10,8 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 function run(args, input) {
   const child = Bun.spawnSync([process.execPath, '--no-env-file', script, ...args], {
-    cwd: dir, stdin: input === undefined ? 'ignore' : Buffer.from(typeof input === 'string' ? input : JSON.stringify(input)),
+    cwd: dir, stdin: input === undefined ? 'ignore'
+      : Buffer.isBuffer(input) ? input : Buffer.from(typeof input === 'string' ? input : JSON.stringify(input)),
   });
   return { code: child.exitCode, stdout: child.stdout.toString(), stderr: child.stderr.toString() };
 }
@@ -330,4 +331,36 @@ test('look-alike sweep: no repository or branch variant on any side passes', () 
         .toEqual({ vector: vector.name, side, code: 2, branch: want });
     }
   }
+});
+
+// ---- Review round 1: input bytes must be strict UTF-8 with no byte order mark ----
+test('raw bytes: invalid UTF-8 or a byte order mark exits 1 with a fixed message, even in an ignored field', () => {
+  const good = { reference: { ...reference(), quote: 'QUOTE' }, target: { repo: REPO, ref: 'dev' }, forge: null };
+  const bytes = (patch, at = 'QUOTE') => {
+    const [head, tail] = JSON.stringify(good).split(at);
+    return Buffer.concat([Buffer.from(head), Buffer.from(patch), Buffer.from(tail)]);
+  };
+  expect(run(['compare', '--input', '-'], bytes([0x51])).code).toBe(0);
+  expect(run(['compare', '--input', '-'], bytes([0xc3, 0xa9])).code).toBe(0);
+  const bad = {
+    'stray 0xFF in the quote': bytes([0xff]),
+    'overlong slash': bytes([0xc0, 0xaf]),
+    'encoded surrogate': bytes([0xed, 0xa0, 0x80]),
+    'truncated sequence': bytes([0xe2, 0x82]),
+    'above U+10FFFF': bytes([0xf4, 0x90, 0x80, 0x80]),
+    'byte order mark': Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(JSON.stringify(good))]),
+  };
+  for (const [name, input] of Object.entries(bad)) {
+    const path = `${dir}/raw-${name.replaceAll(' ', '-')}.json`;
+    writeFileSync(path, input);
+    for (const args of [['compare', '--input', '-', '--json'], ['compare', '--input', path]]) {
+      const result = run(args, args.includes('-') ? input : undefined);
+      expect({ name, code: result.code, stdout: result.stdout, stderr: result.stderr })
+        .toEqual({ name, code: 1, stdout: '', stderr: 'handoff-check-consent error: input is not valid UTF-8\n' });
+    }
+  }
+  // A bad byte inside an ignored forge field is still refused.
+  const [head, tail] = JSON.stringify({ ...good, forge: { ...FORGE.stable('dev'), note: 'X' } }).split('"X"');
+  expect(run(['compare', '--input', '-'], Buffer.concat([Buffer.from(`${head}"`), Buffer.from([0xff]), Buffer.from(`"${tail}`)])).code).toBe(1);
+  expect(run(['--help']).stdout).toContain('strict UTF-8');
 });
