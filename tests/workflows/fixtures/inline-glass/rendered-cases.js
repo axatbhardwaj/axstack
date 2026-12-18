@@ -9,6 +9,28 @@ const mainTint = 'main{background:color-mix(in srgb,var(--card) 34%,transparent)
 
 export const bomShellPage = `\uFEFF${page(reset + mainTint, shell, '<title>Sample</title>')}`;
 
+// Keep the expected token inventory independent of sentinel injection.
+export const colorTokens = ('background foreground ring border input card card-foreground popover popover-foreground primary primary-foreground '
+  + 'secondary secondary-foreground muted muted-foreground accent accent-foreground accent-surface accent-surface-foreground '
+  + 'destructive destructive-foreground destructive-surface success success-foreground warning warning-foreground warning-surface '
+  + 'info info-foreground code-background code-foreground chart-1 chart-2 chart-3 chart-4 chart-5 chart-6 sidebar sidebar-foreground sidebar-primary '
+  + 'sidebar-primary-foreground sidebar-accent sidebar-accent-foreground sidebar-border sidebar-ring').split(' ');
+export const colorTokenPage = page(reset, `<main>${colorTokens.map((token) =>
+  `<div id="${token}" style="background:var(--${token})"></div>`).join('')}</main>
+<script>
+  const theme = getComputedStyle(document.documentElement);
+  if (['--font-sans', '--radius', '--font-mono'].some(token => !theme.getPropertyValue(token).trim())) {
+    document.body.style.background = 'red';
+  }
+</script>`);
+
+function backdropPage(element, method) {
+  const attributes = element === 'dialog' ? '' : 'popover';
+  return page(`${reset} #surface{background:transparent;color:inherit} #surface::backdrop{background:#111}`,
+    `<main><${element} id="surface" ${attributes}>Sample</${element}></main>`
+    + (method ? `<script>document.getElementById('surface').${method}()</script>` : ''));
+}
+
 export const renderedCases = [
   fail('unclosed string with no later quote', page(`${reset}
     .broken { --label: "unterminated
@@ -72,4 +94,9 @@ export const renderedCases = [
   fail('computed palette switch on an after pseudo-element', page(
     `${reset} p::after{content:"";color:light-dark(red,blue)}`), 'no-palette-switch', 'p::after'),
   pass('opaque pseudo-element without content', page(`${reset} body::before{content:none;background:red}`)),
+  fail('opaque modal dialog backdrop', backdropPage('dialog', 'showModal'), 'transparent-shell', 'dialog#surface::backdrop'),
+  fail('opaque open popover backdrop', backdropPage('div', 'showPopover'), 'transparent-shell', 'div#surface::backdrop'),
+  pass('opaque backdrop on a closed dialog', backdropPage('dialog')),
+  fail('palette query on a picture source', page(reset,
+    '<main><picture><source media="(prefers-color-scheme: dark)"><img alt=""></picture></main>'), 'no-palette-switch', 'source[media]'),
 ];
