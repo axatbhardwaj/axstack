@@ -148,6 +148,10 @@ function readBinding(rootFd, limit) {
     const seen = lstatSync(path);
     read = { seen, content: seen.isFile() ? readRegular(path, limit, seen) : null };
     if (read.content?.changed) return { binding: { hold: 'repos.json changed while it was read' }, read };
+    // A binding is validated only when read in full, so that no record is derived from a truncated prefix.
+    if (read.content && read.content.size > limit) {
+      return { binding: { hold: `repos.json is larger than the ${limit} byte limit` }, read };
+    }
     const parsed = parseBindings(read.content ? utf8.decode(read.content.bytes) : '', seen);
     return { binding: 'hold' in parsed ? parsed : boundRecord(parsed.bindings, 'state'), read };
   } catch (error) {
