@@ -79,12 +79,16 @@ for (const [name, label, over] of [
   ['owner', 'no hold and no record', { statusLine: status({ hold: '-' }), record: undefined }],
   ['next', 'next=- and no record', { statusLine: status({ next: '-' }), record: undefined }],
   ['host', 'empty', { host: '' }],
-  ['host', 'blank', { host: '   ' }],
   ['host', 'missing', { host: undefined }],
-  ['host', 'multi-line', { host: 'io\nwork: forged' }],
   ['link', 'empty', { link: '' }],
   ['link', 'missing', { link: undefined }],
   ['work', 'not a string', { work: 7 }],
+  ['work', 'over 1024 code units', { work: 'a'.repeat(1025) }],
+  ['host', 'with a lone high surrogate', { host: 'io\ud800' }],
+  ['link', 'with a lone low surrogate', { link: '\udc00link' }],
+  ['next', 'with a lone surrogate', { statusLine: status({ next: 'merge \ud800' }) }],
+  ['owner', 'with a lone surrogate', { statusLine: status({ hold: 'consent:\udfff' }) }],
+  ['wait', 'with a lone surrogate state', { statusLine: status().replace('state=waiting', 'state=wa\ud800') }],
 ]) {
   test(`${name} ${label} exits 2`, () => {
     const value = input(over);
@@ -232,17 +236,6 @@ for (const keys of [[''], ['', 'checkpontAt'], ['ower', 'grant']]) {
     expect(result.code).toBe(1);
     for (const key of keys) expect(result.err).toContain(JSON.stringify(key));
   });
-}
-
-for (const [name, char] of [['U+2028', '\u2028'], ['U+2029', '\u2029'], ['ESC', '\u001b'], ['VT', '\u000b'], ['NUL', '\u0000']]) {
-  for (const field of ['work', 'host', 'link']) {
-    test(`${name} in ${field} exits 2`, () => {
-      const out = json(input({ [field]: `io${char}forged` }));
-      expect(out.code).toBe(2);
-      expect(state(out, field)).toBe('fail');
-      expect(out.screen).toBeNull();
-    });
-  }
 }
 
 const overdueAt = (at, checkpointAt) => {
@@ -406,58 +399,23 @@ test('recursively reversed keys give the same fingerprint', () => {
   expect(json(reversed(value)).fingerprint).toBe(json(value).fingerprint);
 });
 
-// Every derived screen field gets the same single-line check, so that no status line token can add or hide a line.
-for (const [label, token, bad, field] of [
-  ['NEL in state', 'state=waiting', 'state=a\u0085b', 'wait'],
-  ['ESC in state', 'state=waiting', 'state=a\u001b[2Jb', 'wait'],
-  ['NUL in state', 'state=waiting', 'state=a\u0000b', 'wait'],
-  ['ESC in PR checks', ':pass ', ':pa\u001bss ', 'wait'],
-  ['NUL in a wait URL', `wait=${pr}`, `wait=${pr}\u0000`, 'wait'],
-  ['NEL in the hold code', 'hold=consent:', 'hold=con\u0085sent:', 'wait'],
-  ['ESC in the hold owner', ':owner-a', ':owner\u001b-a', 'owner'],
-  ['NEL in next', 'next=merge', 'next=me\u0085rge', 'next'],
-]) {
-  test(`${label} is refused with exit 2`, () => {
-    const line = status().replace(token, bad);
-    expect(line).not.toBe(status());
-    expect(parseStatus(line)).not.toBeNull();
-    const out = json(input({ statusLine: line }));
-    expect([out.code, state(out, field), out.screen]).toEqual([2, 'fail', null]);
-    expect(render(input({ statusLine: line })).code).toBe(2);
-  });
-}
+// No text judgement: any string of 1-1024 code units without lone surrogates passes and comes back
+// unchanged through ASCII-only escaped JSON, so that a caller can print it safely.
+const NASTY = ['\u001b[2J', 'a\u0000b', '\u0085', 'x\u2028y', '\u2029', '\u200b', '\ufe0f', '\u3164', '   ',
+  'line\nbreak', 'tab\there', '"quoted" \\ back', '</script>', '\u007f', '\ud83d\ude00 emoji',
+  '\ud83d\ude00'.repeat(512), 'a'.repeat(1024)];
+test('any valid string round-trips through escaped ASCII JSON unchanged', () => {
+  for (const value of NASTY) {
+    const result = render(input({ work: value, host: value, link: value }));
+    expect([JSON.stringify(value), result.code]).toEqual([JSON.stringify(value), 0]);
+    expect(result.out).toMatch(/^[\x20-\x7e]*\n$/);
+    expect(JSON.parse(result.out).screen).toMatchObject({ work: value, host: value, link: value });
+  }
+});
 
-// Text with no visible character (only zero-width or format characters and spaces) is as empty as "".
-for (const [label, over, field] of [
-  ['zero-width work', { work: '\u200b' }, 'work'],
-  ['zero-width host', { host: '\u2060 \u200b' }, 'host'],
-  ['zero-width link', { link: '\ufeff' }, 'link'],
-  ['a zero-width next', { statusLine: status({ next: '\u200b' }) }, 'next'],
-  ['a zero-width hold owner', { statusLine: status({ hold: 'consent:\u200b' }) }, 'owner'],
-]) {
-  test(`${label} exits 2`, () => {
-    const out = json(input(over));
-    expect([out.code, state(out, field), out.screen]).toEqual([2, 'fail', null]);
-  });
-}
-
-// Default-ignorable characters such as variation selectors render as nothing, so they never make text visible.
-for (const [label, over, field] of [
-  ['a lone U+FE0F work', { work: '\ufe0f' }, 'work'],
-  ['a lone U+034F host', { host: '\u034f' }, 'host'],
-  ['a lone U+FE0F link', { link: '\ufe0f' }, 'link'],
-  ['a lone U+034F next', { statusLine: status({ next: '\u034f' }) }, 'next'],
-  ['a lone U+FE0F hold owner', { statusLine: status({ hold: 'consent:\ufe0f' }) }, 'owner'],
-  ['a U+3164 filler host', { host: '\u3164' }, 'host'],
-]) {
-  test(`${label} exits 2`, () => {
-    const out = json(input(over));
-    expect([out.code, state(out, field), out.screen]).toEqual([2, 'fail', null]);
-  });
-}
-
-test('visible text with a variation selector still renders', () => {
-  const out = json(input({ work: 'Ship it \u2714\ufe0f', statusLine: status({ next: 'merge \u2714\ufe0f' }) }));
-  expect(out.code).toBe(0);
-  expect(out.screen).toMatchObject({ work: 'Ship it \u2714\ufe0f', next: 'merge \u2714\ufe0f' });
+test('unknown key names are escaped to ASCII on stderr', () => {
+  const result = render({ ...input(), 'x\u2028y\u001b': 1 });
+  expect(result.code).toBe(1);
+  expect(result.err).toMatch(/^[\x20-\x7e]*\n$/);
+  expect(result.err).toContain('"x\\u2028y\\u001b"');
 });
