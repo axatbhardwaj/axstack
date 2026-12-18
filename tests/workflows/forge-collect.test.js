@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { collect as evaluate } from '../../skills/axstack/scripts/forge-collect.js';
+import { collect as evaluate, stableScope } from '../../skills/axstack/scripts/forge-collect.js';
 import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
 import { applyLookalike, LOOKALIKES } from './fixtures/strict-input-lookalikes.js';
 
@@ -698,24 +698,30 @@ function* snapshotLeaves(value, path = []) {
   for (const [key, child] of Object.entries(value)) yield* snapshotLeaves(child, [...path, key]);
 }
 
+function replaceLeaf(read, path, replacement) {
+  const updated = structuredClone(read);
+  const parent = path.slice(0, -1).reduce((node, key) => node[key], updated);
+  parent[path.at(-1)] = replacement;
+  return updated;
+}
+
 function changedLeaf(read, path, value) {
-  const recheck = structuredClone(read);
-  const parent = path.slice(0, -1).reduce((node, key) => node[key], recheck);
-  const key = path.at(-1);
   const alternatives = {
     nameWithOwner: 'Example/Repo', url: 'https://github.com/Example/Repo/pull/7',
     headRefOid: 'c'.repeat(40), baseRefOid: 'c'.repeat(40), oid: 'c'.repeat(40),
     state: { OPEN: 'CLOSED', QUEUED: 'LOCKED', APPROVED: 'COMMENTED', SUCCESS: 'FAILURE' }[value],
   };
-  parent[key] = alternatives[key] ?? (typeof value === 'boolean' ? !value
+  const replacement = alternatives[path.at(-1)] ?? (typeof value === 'boolean' ? !value
     : typeof value === 'number' ? value + 1 : `${value}-changed`);
-  return recheck;
+  return replaceLeaf(read, path, replacement);
 }
 
+const fullSnapshot = () => liveRead({ ...armed, ...contexts(run('ci'), status('legacy', 'SUCCESS')),
+  reviewRequests: page([{ requestedReviewer: { __typename: 'User', login: 'reviewer-two' } },
+    { requestedReviewer: { __typename: 'Team', slug: 'example-team' } }]) });
+
 test('stable scope rejects every queried leaf change in the re-read', () => {
-  const read = liveRead({ ...armed, ...contexts(run('ci'), status('legacy', 'SUCCESS')),
-    reviewRequests: page([{ requestedReviewer: { __typename: 'User', login: 'reviewer-two' } },
-      { requestedReviewer: { __typename: 'Team', slug: 'example-team' } }]) });
+  const read = fullSnapshot();
   const leaves = [...snapshotLeaves(read)];
   const cases = leaves.map(([path, value]) => ({ reads: savedPair(read, changedLeaf(read, path, value)), request: SCOPE_REQUEST }));
   const [control, ...scopes] = probeScopes([{ reads: savedPair(read), request: SCOPE_REQUEST }, ...cases]);
@@ -723,6 +729,42 @@ test('stable scope rejects every queried leaf change in the re-read', () => {
   expect(changes).toEqual([]);
   expect(control).toEqual(STABLE_SCOPE);
 });
+
+const HOSTILE_VALUES = [
+  ['non-callable toString', { toString: 0 }],
+  ['non-callable valueOf', { valueOf: 0 }],
+  ['array of objects', [{ toString: 0 }]],
+  ['nested object', { detail: { toString: 0 } }],
+];
+
+for (const readKey of ['pullRequest', 'recheck']) {
+  for (const [field, reason] of [['unavailable', 'unavailable: malformed value'], ['httpStatus', 'HTTP malformed value']]) {
+    for (const [label, value] of HOSTILE_VALUES) {
+      const reads = { ...cleanPair(), [readKey]: { ...liveRead(), [field]: value } };
+      test(`hostile ${readKey}.${field} (${label}): stable scope returns null`, () => {
+        expect(stableScope(reads, SCOPE_REQUEST)).toBeNull();
+      });
+      test(`hostile ${readKey}.${field} (${label}): collect returns unknown terms`, () => {
+        const { code, data, stderr } = collect(reads);
+        expect([code, data?.reads[readKey], allUnknown(data), data?.blockers, stderr])
+          .toEqual([2, reason, true, TERM_NAMES, '']);
+      });
+    }
+  }
+
+  test(`hostile scalar leaf sweep: ${readKey} holds both collector entry points`, () => {
+    const read = { ...fullSnapshot(), httpStatus: 200 };
+    for (const [path] of snapshotLeaves(read)) {
+      for (const [label, value] of HOSTILE_VALUES) {
+        const reads = { ...savedPair(read), [readKey]: replaceLeaf(read, path, value) };
+        const result = evaluate(reads, SCOPE_REQUEST);
+        const scope = stableScope(reads, SCOPE_REQUEST);
+        expect([path.join('.'), label, scope, result.blockers, allUnknown(result)])
+          .toEqual([path.join('.'), label, null, TERM_NAMES, true]);
+      }
+    }
+  });
+}
 
 test('stable scope ignores key order in the re-read', () => {
   const read = liveRead({}, 'Example/Repo');
