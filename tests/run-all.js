@@ -6,7 +6,9 @@ const root = mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/axstack-suite-`);
 try {
   const child = Bun.spawn([process.execPath,
     `${import.meta.dir}/../skills/axstack/scripts/test-repository.js`, ...process.argv.slice(2)], {
-    env: { ...process.env, TMPDIR: root },
+    // Bun 1.3.14 caches large modules under $TMPDIR/bun when a test unsets HOME.
+    // The cache only speeds startup, so disabling it keeps the leak check exact.
+    env: { ...process.env, TMPDIR: root, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' },
     stdin: 'inherit', stdout: 'inherit', stderr: 'inherit',
   });
   const status = await child.exited;
