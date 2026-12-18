@@ -61,7 +61,7 @@ export const CLASSES = new Map([
 const ID = { kind: 'identity' };
 const PROSE = { kind: 'prose' };
 const enumOf = (...values) => ({ kind: 'enum', values: new Set(values) });
-const obj = (entries) => ({ kind: 'object', fields: new Map(entries) });
+const obj = (entries, nullable = false) => ({ kind: 'object', fields: new Map(entries), nullable });
 const WHO = obj([['host', ID], ['environmentId', ID], ['threadId', ID], ['threadLink', ID]]);
 const RECORD_TABLE = obj([
   ['schemaVersion', enumOf(2)], ['recordType', enumOf('waiting-turn')], ['runId', ID], ['recordedAt', ID], ['owner', WHO],
@@ -69,13 +69,15 @@ const RECORD_TABLE = obj([
   ['nextAction', obj([['action', PROSE], ['mode', { kind: 'mode' }], ['evidence', ID]])],
   ['wake', obj([['mechanism', ID], ['id', ID], ['scope', PROSE]])], ['lifetime', obj([['scope', PROSE], ['expiresAt', ID]])],
   ['cleanupOwner', WHO], ['waitKind', enumOf(...ELIGIBLE_WAIT_KINDS)], ['pause', enumOf(false, true)],
-  ['dependency', obj([['kind', PROSE], ['id', ID], ['evidence', { kind: 'array', of: ID }]])],
+  ['dependency', obj([['kind', PROSE], ['id', ID], ['evidence', { kind: 'array', of: ID }],
+    ['pr', obj([['repo', ID], ['number', ID]], true)]])],
   ['lastMeaningfulProgress', obj([['at', ID], ['evidence', ID]])], ['nextEligibleCheck', ID],
 ]);
 // Visits every leaf: unknown keys and values outside a closed set are shape problems; prose leaves are collected
 // as field paths only, so that prose is evidence for the parent and never decides.
 function walk(node, value, path, out) {
   if (node.kind === 'object') {
+    if (node.nullable && value === null) return;
     if (value === null || typeof value !== 'object' || Array.isArray(value)) {
       out.shape.push(`${path} is not an object`);
       return;
@@ -137,6 +139,7 @@ Atom grammar for read targets: repo is owner/name; paths and refs are ASCII segm
   ...), auto_merge and shallow. pr and runId are positive integers.
 Record leaf table: every Wait v2 leaf is identity, prose, the structured scope or a closed enum and is visited; an
   unknown key at any depth, or an unknown top-level input key, holds. recordType must be waiting-turn (closing holds);
+  dependency.pr may be absent on legacy records, null or a closed {repo, number} checked by the Wait v2 schema;
   waitKind must be one of ${ELIGIBLE_WAIT_KINDS.join(', ')}; nextAction.mode must be agent, or read-only for a
   read-only step.
 Terms, in order (state pass|fail|unknown|n/a):
