@@ -9,7 +9,7 @@ VOA reports what moved across Axat's hosts, threads, PRs and tickets, what is
 blocked and who owns the next step.
 
 Periodic sweeps use six read-only T3 collectors and an `axstack-owner` to merge
-reports (`axstack-quota pick --role axstack-sweeper --json`, Neon medium
+reports (`axstack quota pick --role axstack-sweeper --json`, Neon medium
 default). Keep each collector's private scope, because only its binding defines
 readable sources. Direct pings use native reads inline. Never create schedules or
 dispatch from a collector.
