@@ -379,6 +379,15 @@ describe('one plain-data copy of the input', () => {
     }
   });
 
+  test('nesting deeper than eight levels reads malformed', () => {
+    let deep = 'leaf';
+    for (let level = 0; level < 8; level++) deep = { next: deep };
+    expect(classify({ card: { ...card('io'), extra: deep }, observation: envelope(), task: 'gpu', nowMs: NOW }))
+      .toEqual(malformed);
+    expect(classify({ card: { ...card('io'), extra: { next: 'leaf' } }, observation: envelope(), task: 'gpu', nowMs: NOW }).state)
+      .toBe('eligible');
+  });
+
   test('plain records, null-prototype records and undefined fields are accepted', () => {
     const bare = Object.assign(Object.create(null), card('io'));
     expect(classify({ card: bare, observation: envelope(), task: 'gpu', nowMs: NOW, maxAgeMs: undefined }))
