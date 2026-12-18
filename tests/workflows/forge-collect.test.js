@@ -1,0 +1,508 @@
+import { afterAll, expect, test } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
+
+const root = `${import.meta.dir}/../..`;
+const cli = `${root}/skills/axstack/scripts/forge-collect.js`;
+const owned = mkdtempSync(`${process.env.TMPDIR || '/tmp'}/forge-collect-`);
+afterAll(() => rmSync(owned, { recursive: true, force: true }));
+
+const TERM_NAMES = ['pagination', 'head-base', 'checks', 'reviews', 'threads', 'merge-queue', 'merge-state'];
+const HEAD = 'a'.repeat(40);
+const BASE = 'b'.repeat(40);
+const user = { login: 'reviewer-one', __typename: 'User' };
+const page = (nodes, hasNextPage = false) => ({ pageInfo: { hasNextPage }, nodes });
+const run = (name, conclusion = 'SUCCESS', status = 'COMPLETED') => ({ __typename: 'CheckRun', name, status, conclusion });
+const status = (context, state) => ({ __typename: 'StatusContext', context, state });
+const gql = pullRequest => ({ data: { repository: { pullRequest } } });
+const armed = { autoMergeRequest: { enabledAt: '2026-01-01T00:00:00Z' }, mergeQueueEntry: { state: 'QUEUED', position: 1 } };
+
+function pullRequest(change = {}) {
+  const head = change.headRefOid ?? HEAD;
+  return {
+    number: 7, headRefOid: head, baseRefOid: BASE, baseRefName: 'main', body: 'Synthetic change.',
+    state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED',
+    isMergeQueueEnabled: false, autoMergeRequest: null, mergeQueueEntry: null,
+    reviewRequests: page([{ requestedReviewer: { __typename: 'User', login: 'reviewer-two' } }]),
+    reviews: page([{ id: 'r1', state: 'APPROVED', body: 'ok', submittedAt: '2026-01-01T00:00:00Z',
+      author: user, commit: { oid: head } }]),
+    comments: page([{ body: 'note', author: user }]),
+    reviewThreads: page([{ isResolved: true }]),
+    commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { contexts: page([run('ci')]) } } }] },
+    ...change,
+  };
+}
+
+// Both reads run the same snapshot query, so an unchanged pull request reads back identically.
+function responses({ pr = {}, recheck } = {}) {
+  const first = pullRequest(pr);
+  return { pullRequest: gql(first), recheck: recheck ?? gql(structuredClone(first)) };
+}
+
+function parse(result) {
+  const stdout = result.stdout.toString();
+  const data = stdout.startsWith('{') ? JSON.parse(stdout) : null;
+  const state = Object.fromEntries((data?.terms ?? []).map(({ term, state }) => [term, state]));
+  return { code: result.exitCode, stderr: result.stderr.toString(), data, state };
+}
+
+function collect(input, ...args) {
+  return parse(Bun.spawnSync([process.execPath, '--no-env-file', cli, 'collect', '--input', '-', '--json', ...args], {
+    cwd: owned, stdin: Buffer.from(typeof input === 'string' ? input : JSON.stringify(input)),
+  }));
+}
+
+const contexts = (...nodes) => ({ commits: { nodes: [{ commit: { oid: HEAD, statusCheckRollup: { contexts: page(nodes) } } }] } });
+const allUnknown = data => data?.terms.every(({ state }) => state === 'unknown');
+
+test('a clean snapshot passes every term in order, exits 0 and grants nothing', () => {
+  const { code, data } = collect(responses());
+  expect(code).toBe(0);
+  expect(data).toMatchObject({ schemaVersion: 1, tool: 'forge-collect', mode: 'collect', grantsAuthority: false, blockers: [],
+    reads: { pullRequest: null, recheck: null } });
+  expect(data.terms.map(({ term, state }) => `${term} ${state}`)).toEqual(TERM_NAMES.map(term => `${term} pass`));
+});
+
+test('prFile carries the pr-gate --pr-file fields from the forge', () => {
+  const { data } = collect(responses());
+  expect(data.prFile).toEqual({
+    headRefOid: HEAD, baseRefOid: BASE, body: 'Synthetic change.',
+    requestedReviewers: ['reviewer-two'], requestedTeams: [],
+    checks: [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }], checksTruncated: false,
+    unresolvedThreads: 0,
+    reviews: [{ id: 'r1', state: 'APPROVED', body: 'ok', submittedAt: '2026-01-01T00:00:00Z', author: user, commit: { oid: HEAD } }],
+    reviewsTruncated: false,
+    comments: [{ body: 'note', author: user }], commentsTruncated: false,
+    mergeQueueEnabled: false, autoMergeEnabled: false, mergeQueueEntry: null,
+  });
+});
+
+test('a status context maps to a check and team requests stay separate', () => {
+  const pr = { ...contexts(status('legacy', 'PENDING')),
+    reviewRequests: page([{ requestedReviewer: { __typename: 'Team', slug: 'core' } }]) };
+  const { data, state } = collect(responses({ pr }));
+  expect(data.prFile.checks).toEqual([{ name: 'legacy', status: 'PENDING', conclusion: null }]);
+  expect(data.prFile).toMatchObject({ requestedReviewers: [], requestedTeams: ['core'] });
+  expect(state.checks).toBe('unknown');
+});
+
+for (const [connection, term, flag] of [
+  ['reviews', 'reviews', 'reviewsTruncated'], ['comments', 'pagination', 'commentsTruncated'],
+  ['reviewThreads', 'threads', null], ['checks', 'checks', 'checksTruncated'], ['reviewRequests', 'pagination', null],
+]) {
+  test(`hasNextPage on ${connection} makes ${term} unknown, never pass`, () => {
+    const pr = connection === 'checks' ? contexts(run('ci'))
+      : { [connection]: { ...pullRequest()[connection], pageInfo: { hasNextPage: true } } };
+    if (connection === 'checks') pr.commits.nodes[0].commit.statusCheckRollup.contexts.pageInfo.hasNextPage = true;
+    const { code, data, state } = collect(responses({ pr }));
+    expect([code, state.pagination, state[term]]).toEqual([2, 'unknown', 'unknown']);
+    expect(data.terms[0].evidence.truncated).toEqual([connection]);
+    if (flag) expect(data.prFile[flag]).toBe(true);
+  });
+}
+
+test('missing pageInfo cannot prove a complete read', () => {
+  const { state } = collect(responses({ pr: { reviewThreads: { nodes: [] } } }));
+  expect([state.pagination, state.threads]).toEqual(['unknown', 'unknown']);
+});
+
+for (const [expected, pr] of [
+  ['fail', contexts(run('ci'), run('lint', 'FAILURE'))],
+  ['fail', contexts(status('legacy', 'ERROR'))],
+  ['unknown', contexts(run('ci'), run('lint', null, 'IN_PROGRESS'))],
+  ['fail', contexts()],
+  ['unknown', { commits: { nodes: [{ commit: { oid: 'c'.repeat(40), statusCheckRollup: null } }] } }],
+]) {
+  test(`checks ${expected}: ${JSON.stringify(pr).slice(0, 90)}`, () => {
+    expect(collect(responses({ pr })).state.checks).toBe(expected);
+  });
+}
+
+// Approvals come only from GitHub's reviewDecision; nothing is counted locally.
+for (const [expected, change] of [
+  ['fail', { reviewDecision: 'CHANGES_REQUESTED' }],
+  ['fail', { reviewDecision: 'REVIEW_REQUIRED', reviews: page([]) }],
+  ['fail', { reviewDecision: null, reviews: page([{ id: 'r2', state: 'CHANGES_REQUESTED', body: 'no',
+    submittedAt: '2026-01-01T00:00:00Z', author: user, commit: { oid: HEAD } }]) }],
+  ['pass', { reviewDecision: null }],
+  ['pass', { reviewDecision: 'APPROVED', reviews: page([]) }],
+  ['unknown', { reviewDecision: 'MAYBE' }],
+]) {
+  test(`reviews ${expected}: ${JSON.stringify(change).slice(0, 90)}`, () => {
+    expect(collect(responses({ pr: change })).state.reviews).toBe(expected);
+  });
+}
+
+test('an unresolved thread fails threads and counts in prFile', () => {
+  const { data, state } = collect(responses({ pr: { reviewThreads: page([{ isResolved: false }, { isResolved: true }]) } }));
+  expect([state.threads, data.prFile.unresolvedThreads]).toEqual(['fail', 1]);
+});
+
+for (const [expected, change] of [
+  ['fail', { isMergeQueueEnabled: true, autoMergeRequest: armed.autoMergeRequest }],
+  ['fail', { mergeQueueEntry: { state: 'UNMERGEABLE', position: 0 } }],
+  ['pass', { isMergeQueueEnabled: true, ...armed }],
+  ['pass', { isMergeQueueEnabled: true }],
+  ['unknown', { isMergeQueueEnabled: true, autoMergeRequest: undefined }],
+  ['unknown', { isMergeQueueEnabled: true, mergeQueueEntry: { position: 1 } }],
+  ['unknown', { isMergeQueueEnabled: true, mergeQueueEntry: { state: 'PAUSED', position: 1 } }],
+  ['unknown', { isMergeQueueEnabled: null }],
+  ['unknown', { isMergeQueueEnabled: undefined }],
+]) {
+  test(`merge-queue ${expected} for ${JSON.stringify(change)}`, () => {
+    const { data, state } = collect(responses({ pr: change }));
+    expect(state['merge-queue']).toBe(expected);
+    if (expected === 'unknown') expect(data.prFile.mergeQueueEnabled).toBeNull();
+  });
+}
+
+test('a non-JSON input file is invalid input', () => {
+  const { code, stderr, data } = collect('{');
+  expect([code, data]).toEqual([1, null]);
+  expect(stderr).toStartWith('forge-collect: ');
+});
+
+// A failed or malformed pull request read proves nothing, so it holds every term instead of exiting 1.
+for (const [name, input] of [
+  ['a GraphQL error', { ...responses(), pullRequest: { errors: [{ message: 'Could not resolve' }] } }],
+  ['a FORBIDDEN GraphQL error', { ...responses(), pullRequest: { data: { repository: null }, errors: [{ type: 'FORBIDDEN' }] } }],
+  ['an HTTP 403', { ...responses(), pullRequest: { httpStatus: 403 } }],
+  ['a string "403" status with an intact body', { ...responses(), pullRequest: { ...gql(pullRequest()), httpStatus: '403' } }],
+  ['a missing pull request', { ...responses(), pullRequest: gql(null) }],
+  ['an invalid head', responses({ pr: { headRefOid: 'not-a-sha' } })],
+]) {
+  test(`${name} on the first read holds every term with prFile null`, () => {
+    const { code, data } = collect(input);
+    expect([code, data?.prFile, allUnknown(data), typeof data?.reads.pullRequest]).toEqual([2, null, true, 'string']);
+  });
+}
+
+// Exit 0 needs two identical complete reads, so any re-read difference or failure holds every term.
+for (const [initial, change] of [['CONFLICTING', { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' }], ['CLEAN', {}]]) {
+  for (const [name, recheck] of [
+    ['a moved head', again => gql({ ...again, headRefOid: 'c'.repeat(40) })],
+    ['a moved base', again => gql({ ...again, baseRefOid: 'c'.repeat(40) })],
+    ['a retargeted base', again => gql({ ...again, baseRefName: 'next' })],
+    ['a missing re-read', () => null],
+    ['a 403 re-read', () => ({ httpStatus: 403 })],
+    ['a string "403" re-read with an intact body', again => ({ ...gql(again), httpStatus: '403' })],
+    ['a changed verdict at the same SHAs', again => gql({ ...again, mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED' })],
+    ['a new review thread', again => gql({ ...again, reviewThreads: page([{ isResolved: true }, { isResolved: true }]) })],
+    ['reviewDecision omitted from the re-read', again => gql(Object.fromEntries(Object.entries(again)
+      .filter(([key]) => key !== 'reviewDecision')))],
+  ]) {
+    test(`snapshot: initial ${initial} with ${name} holds every term and keeps the first read`, () => {
+      const input = responses({ pr: change });
+      input.recheck = recheck(input.recheck.data.repository.pullRequest);
+      const { code, data } = collect(input);
+      expect([code, allUnknown(data), data.prFile.headRefOid]).toEqual([2, true, HEAD]);
+      expect(data.terms[1].evidence.firstState).toBe(initial === 'CLEAN' ? 'pass' : 'fail');
+    });
+  }
+}
+
+test('snapshot: explicit null reviewDecision on both reads stays a clean positive control', () => {
+  expect(collect(responses({ pr: { reviewDecision: null } }))).toMatchObject({ code: 0, data: { blockers: [] } });
+});
+
+test('snapshot: a stable CONFLICTING verdict fails head-base first', () => {
+  const { data, state } = collect(responses({ pr: { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' } }));
+  expect([state['head-base'], state['merge-state'], data.blockers[0], data.terms.at(-1).evidence.cause])
+    .toEqual(['fail', 'fail', 'head-base', 'conflict']);
+});
+
+// GitHub's verdict is the second key: only the clean tuple may exit 0.
+const MISSING = undefined;
+const sweep = {
+  mergeStateStatus: [['BEHIND', 'fail'], ['BLOCKED', 'fail'], ['CLEAN', 'pass'], ['DIRTY', 'fail'], ['DRAFT', 'fail'],
+    ['HAS_HOOKS', 'unknown'], ['UNKNOWN', 'unknown'], ['UNSTABLE', 'unknown']],
+  mergeable: [['CONFLICTING', 'fail'], ['MERGEABLE', 'pass'], ['UNKNOWN', 'unknown']],
+  isDraft: [[true, 'fail'], [false, 'pass']],
+  state: [['OPEN', 'pass'], ['CLOSED', 'fail'], ['MERGED', 'fail']],
+};
+for (const values of Object.values(sweep)) values.push([null, 'unknown'], [MISSING, 'unknown'], ['INVENTED', 'unknown']);
+
+for (const [baseline, pr] of [['no queue', {}], ['an active queue', { isMergeQueueEnabled: true, ...armed }]]) {
+  test(`clean oracle: ${baseline} positive control exits 0`, () => {
+    const { code, data } = collect(responses({ pr }));
+    expect([code, data.blockers, data.terms.at(-1).term]).toEqual([0, [], 'merge-state']);
+  });
+  for (const [field, values] of Object.entries(sweep)) {
+    for (const [value, expected] of values) {
+      const label = value === MISSING ? 'missing' : JSON.stringify(value);
+      test(`clean oracle: ${baseline} with ${field} ${label} makes merge-state ${expected}`, () => {
+        const { code, data, state } = collect(responses({ pr: { ...pr, [field]: value } }));
+        expect([state['merge-state'], code]).toEqual([expected, expected === 'pass' ? 0 : 2]);
+        const only = data.blockers.length === 1 && data.blockers[0] === 'merge-state';
+        expect(data.terms.at(-1).evidence.unexplained === true).toBe(only);
+        if (data.blockers.length > 1) expect(data.blockers[0]).not.toBe('merge-state');
+      });
+    }
+  }
+}
+
+for (const [cause, change] of [
+  ['closed', { state: 'MERGED', mergeStateStatus: 'UNKNOWN' }], ['draft', { isDraft: true, mergeStateStatus: 'DRAFT' }],
+  ['behind', { mergeStateStatus: 'BEHIND' }], ['see earlier blockers', { mergeStateStatus: 'BLOCKED', reviewDecision: 'REVIEW_REQUIRED' }],
+  ['GitHub blocked, cause not read', { mergeStateStatus: 'BLOCKED' }],
+]) {
+  test(`merge-state names its cause: ${cause}`, () => {
+    const { data } = collect(responses({ pr: change }));
+    expect(data.terms.at(-1).evidence.cause).toBe(cause);
+  });
+}
+
+test('help names the only gh endpoint, the input schema and no writes', () => {
+  const result = Bun.spawnSync([process.execPath, '--no-env-file', cli, '--help'], { cwd: owned });
+  const help = result.stdout.toString();
+  expect(result.exitCode).toBe(0);
+  for (const text of ['gh api graphql', '--input FILE', 'httpStatus', 'unavailable', 'No writes', 'never grants authority',
+    'unexplained', 'isMergeQueueEnabled', 'cause not read', ...TERM_NAMES]) {
+    expect(help).toContain(text);
+  }
+  for (const text of ['rules/branches', 'repos/OWNER/NAME', 'merge-method', 'rulesets']) expect(help).not.toContain(text);
+});
+
+for (const args of [['--repo', 'example/repo'], ['--repo', 'not a repo', '--pr', '1'], ['--input', '-', '--pr', '1'], ['--bogus']]) {
+  test(`usage error exits 1: ${args.join(' ')}`, () => {
+    const result = Bun.spawnSync([process.execPath, '--no-env-file', cli, 'collect', ...args], { cwd: owned, stdin: Buffer.from('{}') });
+    expect([result.exitCode, result.stdout.toString()]).toEqual([1, '']);
+  });
+}
+
+function git(repo, ...args) {
+  const result = Bun.spawnSync(gitArgv('-C', repo, ...args), {
+    env: { ...gitEnv(), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: `${owned}/gitconfig` },
+  });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  return result.stdout.toString().trim();
+}
+
+let fixture;
+// One synthetic base and head commit shared by every pr-gate run.
+function gateFixture() {
+  if (fixture) return fixture;
+  const repo = `${owned}/repo`;
+  mkdirSync(repo);
+  git(repo, 'init', '-q');
+  const commit = (path, message) => {
+    writeFileSync(`${repo}/${path}`, `${path}\n`);
+    git(repo, 'add', '-A');
+    git(repo, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.test', 'commit', '-qm', message);
+    return git(repo, 'rev-parse', 'HEAD');
+  };
+  const base = commit('base.txt', 'chore: base');
+  fixture = { repo, base, head: commit('feature.txt', 'feat: add feature') };
+  return fixture;
+}
+
+function gate(prFileJson) {
+  const { repo, base, head } = gateFixture();
+  const prFile = `${owned}/pr.json`;
+  writeFileSync(prFile, JSON.stringify(prFileJson));
+  const result = Bun.spawnSync([process.execPath, '--no-env-file', `${root}/skills/axstack/scripts/pr-gate.js`, 'facts',
+    '--repo', repo, '--base', base, '--head', head, '--pr-file', prFile, '--effect', 'below-staging', '--json'],
+  { cwd: owned, env: { ...gitEnv(), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: `${owned}/gitconfig` } });
+  expect(result.stderr.toString()).toBe('');
+  expect(result.exitCode).toBe(2);
+  return JSON.parse(result.stdout.toString()).terms;
+}
+
+const atFixture = (nodes, oid) => {
+  const { base, head } = gateFixture();
+  return { headRefOid: head, baseRefOid: base, reviews: page([]),
+    commits: { nodes: [{ commit: { oid: oid ?? head, statusCheckRollup: { contexts: page(nodes) } } }] } };
+};
+
+test('prFile loads in pr-gate facts --pr-file with no schema error', () => {
+  const terms = gate(collect(responses({ pr: atFixture([run('ci')]) })).data.prFile);
+  for (const term of ['head-match', 'checks', 'reviewers', 'merge-queue', 'pr-body']) expect(terms[term].status).toBe('pass');
+  expect(terms['cross-lab-review'].evidence.reason).toBe('missing author labs');
+});
+
+test('truncated checks stay unknown in pr-gate', () => {
+  const pr = atFixture([run('ci')]);
+  pr.commits.nodes[0].commit.statusCheckRollup.contexts.pageInfo.hasNextPage = true;
+  const { data, state } = collect(responses({ pr }));
+  expect(state.checks).toBe('unknown');
+  expect(gate(data.prFile).checks.status).toBe('unknown');
+});
+
+test('a rollup from another commit gives pr-gate no checks', () => {
+  const { data, state } = collect(responses({ pr: atFixture([run('ci')], 'c'.repeat(40)) }));
+  expect([state.checks, data.prFile.checks]).toEqual(['unknown', null]);
+  expect(gate(data.prFile).checks.status).toBe('unknown');
+});
+
+// Generic sweep: probe every path of the clean snapshot with a wrongly typed or blank value.
+// Bodies are blank, comments empty, and fields whose null is a clean state (no review policy, no auto-merge,
+// no queue entry) are already null, so every probe changes evidence that a term or prFile reads.
+// The fixture is a deep copy, so a probe never leaks into a shared object.
+function richInput() {
+  const pr = pullRequest({
+    body: '', reviewDecision: null, comments: page([]),
+    reviews: page([{ id: 'r1', state: 'APPROVED', body: '', submittedAt: '2026-01-01T00:00:00Z', author: user, commit: { oid: HEAD } }]),
+    ...contexts(run('ci'), status('lint', 'SUCCESS')),
+  });
+  return structuredClone({ pullRequest: gql(pr), recheck: gql(pr) });
+}
+
+const readPaths = (value, prefix = []) => (value === null || typeof value !== 'object' ? []
+  : Object.entries(value).flatMap(([key, inner]) => [[...prefix, key], ...readPaths(inner, [...prefix, key])]));
+const PROBES = [['null', null], ['an array wrapper', 'wrap'], ['a string', 'INVENTED'], ['a number', 7],
+  ['an empty object', {}], ['a blank string', '']];
+
+test('sweep: the rich clean snapshot is a positive control', () => {
+  expect(collect(richInput())).toMatchObject({ code: 0, data: { blockers: [] } });
+});
+
+// GitHub's schema makes these nullable and null is a clean state, so their own tests below cover null.
+const NULLABLE = /\.(author|requestedReviewer|enabledAt)$|\.reviews\.nodes\.\d+\.commit$/;
+
+for (const path of readPaths(richInput().pullRequest).map(path => ['pullRequest', ...path])) {
+  const original = path.reduce((value, key) => value[key], richInput());
+  for (const [label, probe] of PROBES) {
+    const value = probe === 'wrap' ? [original] : probe;
+    if (value === null && NULLABLE.test(path.join('.'))) continue;
+    // A same-typed probe can be a valid value, so only type changes and blanks are probed.
+    const sameType = typeof value === typeof original && (typeof value === 'number' || (typeof value === 'string' && value));
+    if (sameType || JSON.stringify(value) === JSON.stringify(original)) continue;
+    test(`sweep: ${path.join('.')} as ${label} on both reads never exits 0`, () => {
+      const input = richInput();
+      for (const read of ['pullRequest', 'recheck']) {
+        path.slice(1, -1).reduce((parent, key) => parent[key], input[read])[path.at(-1)] = structuredClone(value);
+      }
+      expect(collect(input).code).not.toBe(0);
+    });
+  }
+  // Every queried key is required, so deleting any object key from both reads is never clean.
+  if (Array.isArray(path.slice(0, -1).reduce((value, key) => value[key], richInput()))) continue;
+  test(`sweep: ${path.join('.')} deleted from both reads never exits 0`, () => {
+    const input = richInput();
+    for (const read of ['pullRequest', 'recheck']) {
+      Reflect.deleteProperty(path.slice(1, -1).reduce((parent, key) => parent[key], input[read]), path.at(-1));
+    }
+    expect(collect(input).code).not.toBe(0);
+  });
+}
+
+// Transport: a synthetic gh first on PATH replays one canned response per call, with no network.
+// The first graphql call is the read and the second the re-read; every call is logged.
+const STUB = `#!/bin/sh
+echo "$1 $2" >> "$STUB_DIR/calls"
+n=$(grep -c . "$STUB_DIR/calls")
+case "$*" in
+  "api graphql"*) if [ "$n" -eq 1 ]; then kind=pr; else kind=recheck; fi ;;
+  *) kind=rest ;;
+esac
+cat "$STUB_DIR/$kind.out"
+cat "$STUB_DIR/$kind.err" >&2
+code=$(cat "$STUB_DIR/$kind.code")
+if [ "$code" = kill ]; then kill -KILL $$; fi
+exit "$code"
+`;
+
+function live(calls = {}) {
+  const bin = `${owned}/bin`;
+  if (!existsSync(bin)) {
+    mkdirSync(bin);
+    writeFileSync(`${bin}/gh`, STUB, { mode: 0o700 });
+  }
+  const dir = mkdtempSync(`${owned}/stub-`);
+  const snapshot = { out: JSON.stringify(gql(pullRequest())) };
+  for (const [kind, { code = 0, out = '', err = '' }] of Object.entries({ pr: snapshot, recheck: snapshot, rest: {}, ...calls })) {
+    writeFileSync(`${dir}/${kind}.out`, out);
+    writeFileSync(`${dir}/${kind}.err`, err);
+    writeFileSync(`${dir}/${kind}.code`, String(code));
+  }
+  const result = parse(Bun.spawnSync([process.execPath, '--no-env-file', cli, 'collect', '--repo', 'example/repo', '--pr', '7',
+    '--json'], { cwd: owned, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_DIR: dir } }));
+  return { ...result, calls: readFileSync(`${dir}/calls`, 'utf8').trim().split('\n') };
+}
+
+const notFound = JSON.stringify({ errors: [{ type: 'NOT_FOUND', message: 'Could not resolve' }] });
+const failed = status => ({ code: 1, out: notFound, err: `gh: request failed (HTTP ${status})` });
+const intact = status => ({ code: 1, out: JSON.stringify(gql(pullRequest())), err: `gh: request failed (HTTP ${status})` });
+const reset = { code: 1, err: 'gh: connection reset by peer' };
+
+test('transport: a clean live read makes exactly two GraphQL calls and no REST call', () => {
+  const { code, data, calls } = live();
+  expect([code, data.blockers, calls]).toEqual([0, [], ['api graphql', 'api graphql']]);
+});
+
+for (const [name, pr] of [
+  ...[401, 403, 404, 429, 502].map(code => [`HTTP ${code} with an error body`, failed(code)]),
+  ['HTTP 422 with an intact body', intact(422)],
+  ['a GraphQL error without HTTP status', { code: 1, out: notFound, err: 'gh: Could not resolve' }],
+  ['non-JSON output on success', { code: 0, out: 'not json' }],
+  ['a connection reset', reset],
+]) {
+  test(`transport: ${name} on the first read holds every term with prFile null`, () => {
+    const { code, data } = live({ pr });
+    expect([code, data?.prFile, allUnknown(data), typeof data?.reads.pullRequest]).toEqual([2, null, true, 'string']);
+  });
+}
+
+for (const [name, calls, keepsPrFile] of [
+  ['HTTP 422 with an intact body on the re-read', { recheck: intact(422) }, true],
+  ['a connection reset on the re-read', { recheck: reset }, true],
+  ['a connection reset on the re-read after an initial 403', { pr: failed(403), recheck: reset }, false],
+]) {
+  test(`transport: ${name} exits 2 and keeps first-read evidence`, () => {
+    const { code, data } = live(calls);
+    expect([code, allUnknown(data), data.prFile !== null]).toEqual([2, true, keepsPrFile]);
+    expect(data.reads.recheck).toMatch(/^(HTTP 422|unavailable: )/);
+  });
+}
+
+// A non-zero gh exit is never success, whatever its body or stderr says.
+const clean = JSON.stringify(gql(pullRequest()));
+const emptyErrors = JSON.stringify({ ...gql(pullRequest()), errors: [] });
+for (const [name, call, read] of [
+  ['an HTTP 200 on stderr', { code: 1, out: clean, err: 'gh: odd failure (HTTP 200)' }, /^unavailable: /],
+  ['an empty errors array', { code: 1, out: emptyErrors, err: 'gh: odd failure' }, /^unavailable: /],
+  ['HTTP 200 before HTTP 403 on stderr', { code: 1, out: clean, err: 'gh: HTTP 200 then (HTTP 403)' }, /^HTTP 403$/],
+  ['a signal after a clean body', { code: 'kill', out: clean }, /^unavailable: /],
+]) {
+  test(`non-zero exit: ${name} on the first read is not success`, () => {
+    const { code, data } = live({ pr: call });
+    expect([code, data?.prFile, allUnknown(data)]).toEqual([2, null, true]);
+    expect(data.reads.pullRequest).toMatch(read);
+  });
+
+  test(`non-zero exit: ${name} on the re-read is not success`, () => {
+    const { code, data } = live({ recheck: call });
+    expect([code, allUnknown(data), data.prFile?.headRefOid]).toEqual([2, true, HEAD]);
+    expect(data.reads.recheck).toMatch(read);
+  });
+}
+
+// A review state outside GitHub's enum proves nothing about approval.
+for (const state of ['changes_requested', 'INVENTED']) {
+  test(`review state ${state} makes reviews unknown`, () => {
+    const reviews = page([{ id: 'r1', state, body: 'x', submittedAt: '2026-01-01T00:00:00Z', author: user, commit: { oid: HEAD } }]);
+    const { code, data, state: terms } = collect(responses({ pr: { reviews } }));
+    expect([code, terms.reviews]).toEqual([2, 'unknown']);
+    expect(data.terms[3].evidence.malformed).toEqual(['reviews.nodes.0.state']);
+  });
+}
+
+// GitHub-nullable fields: a ghost author, a garbage-collected review commit, an auto-merge without a
+// timestamp and a deleted requested reviewer are clean, and a null reviewer is not counted as a person.
+const ghost = { id: 'r1', state: 'APPROVED', body: 'ok', submittedAt: '2026-01-01T00:00:00Z', author: null, commit: null };
+for (const [name, change] of [
+  ['a ghost review and comment author with a garbage-collected review commit',
+    { reviews: page([ghost]), comments: page([{ body: 'note', author: null }]) }],
+  ['auto-merge with a null enabledAt in an active queue',
+    { isMergeQueueEnabled: true, ...armed, autoMergeRequest: { enabledAt: null } }],
+  ['a deleted requested reviewer', { reviewRequests: page([{ requestedReviewer: null },
+    { requestedReviewer: { __typename: 'User', login: 'reviewer-two' } }]) }],
+]) {
+  test(`GitHub-nullable: ${name} still passes the collector and loads in pr-gate`, () => {
+    const { code, data } = collect(responses({ pr: { ...atFixture([run('ci')]), ...change } }));
+    expect([code, data.blockers]).toEqual([0, []]);
+    const terms = gate(data.prFile);
+    for (const term of ['head-match', 'checks', 'reviewers', 'merge-queue']) expect(terms[term].status).toBe('pass');
+    if (name.includes('reviewer')) expect(data.prFile.requestedReviewers).toEqual(['reviewer-two']);
+  });
+}
