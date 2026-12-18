@@ -24,10 +24,11 @@ function check(input) {
   return { ...result, out, states };
 }
 
-// Items mirror a saved t3_thread_read: extra T3 fields are present and ignored.
+// Items mirror a captured t3_thread_read: extra T3 fields are present and ignored.
 const item = (position, patch = {}) => ({
-  position, messageId: `msg-${position}`, sourceThreadId: 'thread-owner-1', runId: 'run-1', createdBy: 'user',
-  type: 'user_message', status: 'completed', text: 'Morning.', textTruncated: false, nextTextOffset: null, ...patch,
+  position, visibility: 'local', sourceThreadId: 'thread-owner-1', itemId: `item-${position}`, runId: 'run-1',
+  messageId: `msg-${position}`, createdBy: 'user', creationSource: 'web', type: 'user_message', status: 'completed',
+  title: null, text: 'Morning.', textTruncated: false, nextTextOffset: null, updatedAt: '2026-12-17T09:00:00Z', ...patch,
 });
 const items = (text = SOURCE) => [
   item(1, { text: 'Stop every merge until I say so.' }),
@@ -44,7 +45,12 @@ const reference = (patch = {}) => ({
   action: 'merge', repo: 'sample-dev/sample-repo', target: 'dev', quote: SOURCE,
   source: { threadId: 'thread-owner-1', messageId: 'msg-2' }, expiresAt: '2026-12-31T00:00:00Z', ...patch,
 });
-const input = (refPatch = {}, list = items(), readPatch = {}) => ({ reference: reference(refPatch), read: read(list, readPatch) });
+// The t3_thread_read arguments that produced the read: an unfiltered read from the start of the thread.
+const REQUEST = { threadId: 'thread-owner-1', view: 'messages', afterPosition: -1 };
+const input = (refPatch = {}, list = items(), readPatch = {}) => ({
+  reference: reference(refPatch), request: REQUEST, read: read(list, readPatch),
+});
+const requested = (request, list = items()) => ({ ...input({}, list), request });
 // Paired mutation: the owner text and the quote change together while the reference stays fixed.
 const paired = (text, refPatch = {}) => input({ quote: text, ...refPatch }, items(text));
 
@@ -57,7 +63,8 @@ test('help documents flags, schema, templates, terms, effects and no authority',
   const { code, stdout } = run(['--help']);
   expect(code).toBe(0);
   for (const word of ['check', '--input', '--now', '--json', 'reference', 'read', 'items', 'position', 'messageId',
-    'textTruncated', 'hasMore', 'createdBy', 'user_message', 'expiresAt', 'RFC 3339',
+    'textTruncated', 'hasMore', 'createdBy', 'user_message', 'expiresAt', 'RFC 3339', 'request', 'itemId',
+    'textOffset', 'beforePosition', 'afterPosition', 'visibility', 'sourceThreadId', 'at most three fraction digits',
     'You may {action} {repo} into {target} without asking again.', '{Action} {repo} into {target}.',
     'writes nothing', 'never grants authority', 'fleet brief --grant']) {
     expect(stdout).toContain(word);
@@ -269,6 +276,61 @@ test('round 3: times with more than millisecond precision are invalid input', ()
   expect(check(input({ expiresAt: '2026-12-31T00:00:00.0001Z' })).code).toBe(1);
   expect(run(['check', '--input', '-', '--now', '2026-12-18T12:00:00.0001Z'], input()).code).toBe(1);
   expect(check(input({ expiresAt: '2026-12-18T12:00:00.001Z' })).code).toBe(0);
+});
+
+test('split review: an itemId, offset or bounded read is unknown', () => {
+  const rows = [
+    requested({ threadId: 'thread-owner-1', itemId: 'item-2' }, [item(2, { text: SOURCE })]),
+    requested({ threadId: 'thread-owner-1', itemId: 'item-2', textOffset: 4 }, [item(2, { text: SHORT })]),
+    requested({ threadId: 'thread-owner-1', textOffset: 0 }),
+    requested({ threadId: 'thread-owner-1', beforePosition: 9 }),
+    requested({ threadId: 'thread-owner-1', afterPosition: 2 }),
+    requested({ threadId: 'thread-owner-1', afterPosition: 4 }),
+    requested({ threadId: 'thread-other-2', afterPosition: -1 }),
+    { reference: reference(), read: read() },
+    input({}, items().map(i => i.position === 2 ? { ...i, nextTextOffset: 40 } : i)),
+  ];
+  for (const payload of rows) {
+    const result = check(payload);
+    expectNoPass(result);
+    expect(result.states.source).toBe('unknown');
+  }
+});
+
+test('split review: an unfiltered read from before the source through the latest item passes', () => {
+  for (const request of [
+    REQUEST, { threadId: 'thread-owner-1', afterPosition: 1 }, { threadId: 'thread-owner-1' },
+    { threadId: 'thread-owner-1', view: 'activity', limit: 100, maxCharsPerItem: 20000, runLimit: 5, environmentId: 'env-1' },
+  ]) expect(check(requested(request)).code).toBe(0);
+});
+
+test('split review: a malformed request is invalid input without echo', () => {
+  for (const request of [[], { threadId: 'thread-owner-1', extra: SECRET }, { threadId: 'thread-owner-1', afterPosition: '1' },
+    { threadId: 'thread-owner-1', view: SECRET }, { threadId: 7 }, { afterPosition: -1 }]) {
+    const result = run(['check', '--input', '-', '--now', NOW, '--json'], requested(request));
+    expect(result.code).toBe(1);
+    expect(result.stdout + result.stderr).not.toContain(SECRET);
+  }
+});
+
+test('split review: an inherited or foreign-origin source item is unknown', () => {
+  for (const patch of [{ visibility: 'inherited' }, { visibility: undefined }, { sourceThreadId: 'thread-parent-0' }]) {
+    const result = check(input({}, items().map(i => i.position === 2 ? { ...i, ...patch } : i)));
+    expectNoPass(result);
+    expect(result.states.source).toBe('unknown');
+  }
+  expect(check(input({}, items().map(i => i.position === 2 ? { ...i, sourceThreadId: undefined } : i))).code).toBe(0);
+});
+
+test('split review: --help counts only alone or after check', () => {
+  expect(run(['--help']).code).toBe(0);
+  expect(run(['check', '--help']).code).toBe(0);
+  for (const args of [['check', '--input', '-', '--help'], ['check', '--input', '-', '--now', '--help', '--json'],
+    ['check', `--${SECRET}`, '--help'], ['--help', 'check'], ['grant', '--help']]) {
+    const result = run(args, input());
+    expect(result.code).toBe(1);
+    expect(result.stdout + result.stderr).not.toContain(SECRET);
+  }
 });
 
 test('the check writes nothing and leaves its input untouched', () => {
