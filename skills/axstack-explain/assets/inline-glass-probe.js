@@ -19,7 +19,7 @@ export function inspectFrame(receipt) {
 
   function snapshot() {
     const { documentElement: html, body } = document;
-    const metadata = 'style, script, template, link, meta, noscript';
+    const metadata = 'style, script, template, link, meta, noscript, title';
     const wrapper = [...body.children].find((element) => !element.matches(metadata));
     const shell = [html, body, wrapper].filter(Boolean);
     const outlines = new Map();
@@ -61,30 +61,59 @@ export function inspectFrame(receipt) {
       }
     }
 
-    function checkState(rule, parentSelector) {
-      let selector = rule.selectorText;
-      if (parentSelector) {
-        const parent = `:is(${parentSelector})`;
-        selector = selector.includes('&') ? selector.replaceAll('&', parent) : `${parent} ${selector}`;
-      }
-      const declarations = paint.map((property) => [property, rule.style.getPropertyValue(property)])
-        .filter(([, value]) => value);
-      if (!declarations.length) return selector;
+    function bindSelector(selector, parent, scope = ':root') {
+      let nested = false;
+      const placeholders = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\\.|:scope(?![\w-])|&/gi;
+      const bound = selector.replace(placeholders, (token) => {
+        if (token === '&') {
+          nested = true;
+          return `:is(${parent || scope})`;
+        }
+        return token.toLowerCase() === ':scope' ? `:is(${scope})` : token;
+      });
+      return parent && !nested ? `:is(${parent}) ${bound}` : bound;
+    }
 
+    function selectorFor(element) {
+      const parent = element?.parentElement;
+      if (!parent) return ':root';
+      return `${selectorFor(parent)} > :nth-child(${[...parent.children].indexOf(element) + 1})`;
+    }
+
+    function withoutStates(selector) {
       // Preserve quoted attribute values while neutralizing state pseudo-classes.
       const states = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\\.|:(?:hover|focus(?:-visible|-within)?|active)(?![\w-])/gi;
-      const neutral = selector.replace(states, (token) => token.startsWith(':') ? ':is(*)' : token);
-      if (selector !== neutral) {
-        for (const element of shell) {
-          if (element.matches(neutral) && paintsShell(element, declarations)) {
-            findings.push({
-              rule: 'transparent-shell', target: rule.selectorText,
-              detail: `authored interaction state paints the ${describe(element)} background`,
-            });
-          }
+      return selector.replace(states, (token) => token.startsWith(':') ? ':is(*)' : token);
+    }
+
+    function withinScopes(element, scopes) {
+      let subject = element;
+      for (let index = scopes.length - 1; index >= 0; index--) {
+        const { start, end } = scopes[index];
+        const root = subject.closest(withoutStates(start));
+        if (!root) return false;
+        const limit = end && element.closest(withoutStates(end));
+        if (limit && limit !== root && root.contains(limit)) return false;
+        subject = root;
+      }
+      return true;
+    }
+
+    function checkState(selector, style, target, scopes) {
+      const neutral = withoutStates(selector);
+      if (neutral === selector) return;
+      const background = paint.map((property) => [property, style.getPropertyValue(property)]).filter(([, value]) => value);
+      if (!background.length) return;
+      const custom = [...style].filter((property) => property.startsWith('--'))
+        .map((property) => [property, style.getPropertyValue(property)]);
+      for (const element of shell) {
+        if (element.matches(neutral) && withinScopes(element, scopes) && paintsShell(element, [...custom, ...background])) {
+          findings.push({
+            rule: 'transparent-shell', target,
+            detail: `authored interaction state paints the ${describe(element)} background`,
+          });
         }
       }
-      return selector;
     }
 
     const seen = new Set();
@@ -95,12 +124,26 @@ export function inspectFrame(receipt) {
       rules(sheet.cssRules, target);
     }
 
-    function rules(list, target, parentSelector = '') {
+    function rules(list, target, parentSelector = '', scopes = []) {
       for (const rule of list) {
-        const selector = rule instanceof CSSStyleRule ? checkState(rule, parentSelector) : parentSelector;
+        const scope = scopes.at(-1)?.start;
+        if (typeof CSSScopeRule !== 'undefined' && rule instanceof CSSScopeRule) {
+          const start = rule.start ? bindSelector(rule.start, parentSelector, scope)
+            : selectorFor(rule.parentStyleSheet.ownerNode?.parentElement);
+          const end = rule.end && bindSelector(rule.end, '', start);
+          rules(rule.cssRules, target, parentSelector, [...scopes, { start, end }]);
+          continue;
+        }
+        let selector = parentSelector;
+        if (rule instanceof CSSStyleRule) {
+          selector = bindSelector(rule.selectorText, parentSelector, scope);
+          checkState(selector, rule.style, rule.selectorText, scopes);
+        } else if (selector && typeof CSSNestedDeclarations !== 'undefined' && rule instanceof CSSNestedDeclarations) {
+          checkState(selector, rule.style, selector, scopes);
+        }
         if (rule instanceof CSSMediaRule || rule instanceof CSSImportRule) media(rule.media.mediaText, target);
         if (rule instanceof CSSImportRule) sheetRules(rule.styleSheet, '@import');
-        if (rule.cssRules) rules(rule.cssRules, target, selector);
+        if (rule.cssRules) rules(rule.cssRules, target, selector, scopes);
       }
     }
 
@@ -218,7 +261,7 @@ export function inspectPage({ html, frames, base, tokens, palettes }, inspectFra
     iframe.style.position = 'absolute';
     iframe.style.inset = '0';
     iframe.srcdoc = '<!doctype html><meta charset="utf-8">'
-      + `<style>${base}:root{color-scheme:${scheme};--font-sans:system-ui;${theme}}</style>`
+      + `<style>${base}:root{color-scheme:${scheme};--font-sans:system-ui;--font-mono:ui-monospace,monospace;--radius:0.5rem;${theme}}</style>`
       + `<script>(${inspectFrame})(${JSON.stringify(receipt)})</` + 'script>' + html;
     document.body.append(iframe);
     pending.set(iframe.contentWindow, { iframe, receipt, width, scheme, palette });
