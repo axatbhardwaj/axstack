@@ -1,5 +1,5 @@
 {
-  "acceptedRevision": "r5",
+  "acceptedRevision": "r6",
   "requirements": [
     "R1",
     "R2",
@@ -12,7 +12,8 @@
     "R9",
     "R10",
     "R11",
-    "R12"
+    "R12",
+    "R13"
   ],
   "glossary": [
     {
@@ -45,11 +46,10 @@
   "tickets": [
     {
       "id": "T1",
-      "revision": "r5",
+      "revision": "r6",
       "requirementIds": [
         "R3",
-        "R4",
-        "R8"
+        "R4"
       ],
       "dependencies": [],
       "outcome": "Host cards parse and render This host plus a declared fleet index; a missing card is a doctor gap.",
@@ -69,49 +69,24 @@
       "falseSuccess": "Renders only because the development hostname matches a fixture.",
       "evidence": [
         "Red then green fixtures with injected hostnames including mismatch and missing"
-      ]
-    },
-    {
-      "id": "T2",
-      "revision": "r5",
-      "requirementIds": [
-        "R1",
-        "R2",
-        "R8"
       ],
-      "dependencies": [
-        "T1",
-        "T6"
+      "kind": "concept",
+      "actions": [
+        "parse",
+        "render"
       ],
-      "outcome": "axstack context sync applies one commit through a single journal transaction, recover rolls back by state, and doctor reports the state table.",
-      "owner": "axstack-author in a worktree, driven by this driver",
-      "target": "src/context-source.js, src/context.js CLI, journal and source-aware verify in src/context-apply.js and src/context-state.js, docs/installation.md, tests/installer/context-source.test.js",
-      "exclusions": [
-        "Creating the private repository",
-        "Timers or daemons",
-        "Changing the v1 manifest",
-        "bin/axstack.js and AGENTS.md (owned by T6)"
+      "paths": [
+        "src/context-hosts.js",
+        "src/context-modules.js",
+        "tests/installer/context-hosts.test.js"
       ],
-      "acceptanceChecks": [
-        "Preview writes nothing",
-        "Apply writes sources at 0600 and all outputs; a repeat writes nothing",
-        "Kill-at-k loop over every write including manifest and source.json publication converges under recover --apply to all-before or all-after with no lock",
-        "A tampered entry makes recover hold",
-        "Adoption proceeds only on byte-identical sources",
-        "Doctor returns each source and hostCard state with its exit code",
-        "Equal-behind hosts read behind",
-        "Invalid name, symlink, incomplete tree and unmanaged extra file each hold with no write",
-        "The existing v1 manifest and context-recovery tests stay green"
-      ],
-      "falseSuccess": "Recovery leaves a mixed state, or a crash before the journal is mistaken for an edit.",
-      "evidence": [
-        "Kill-at-k child-process loop",
-        "Existing context-recovery suite unchanged"
+      "testPaths": [
+        "tests/installer/context-hosts.test.js"
       ]
     },
     {
       "id": "T3",
-      "revision": "r5",
+      "revision": "r6",
       "requirementIds": [
         "R5",
         "R6"
@@ -134,11 +109,283 @@
       "evidence": [
         "Parser fixture with a probing shell line",
         "axat-vps fixture with Ardia true returns excluded"
+      ],
+      "kind": "concept",
+      "actions": [
+        "probe",
+        "classify"
+      ],
+      "paths": [
+        "src/host-capabilities.js",
+        "tests/installer/host-capabilities.test.js"
+      ],
+      "testPaths": [
+        "tests/installer/host-capabilities.test.js"
+      ]
+    },
+    {
+      "id": "T6",
+      "revision": "r6",
+      "requirementIds": [
+        "R9",
+        "R10",
+        "R11",
+        "R12"
+      ],
+      "dependencies": [],
+      "outcome": "axstack bind records approved repository IDs, a shared verifier guards every network call, and axstack state backup pushes scanned text state to host/<hostname>.",
+      "owner": "axstack-author in a worktree, driven by this driver",
+      "target": "src/repo-binding.js, src/state-backup.js, src/secret-scan.js, bin/axstack.js, AGENTS.md Interfaces and their tests",
+      "exclusions": [
+        "Timers or daemons",
+        "Context sources",
+        "Binaries, archives, bundles, caches and settings or credential copies"
+      ],
+      "acceptanceChecks": [
+        "Preview writes nothing",
+        "bind refuses to replace a different binding",
+        "Switched login with same-named repositories, recreated repository, fork and visibility flip all hold with zero git invocations",
+        "An insteadOf rewrite cannot move the push",
+        "Each strict credential key in four syntaxes with a one-character string or a number holds and prints no value",
+        "The benign corpus (author, authorized_by, token_count, max_tokens, has_password false, digests) passes",
+        "Each exclusion class is tested alone in an eligible directory",
+        "Empty remote creates the host branch and a concurrent creation holds",
+        "Files above 1 MiB are skipped and listed; a snapshot above 100 MiB holds"
+      ],
+      "falseSuccess": "The scan misses a short credential, blocks on ordinary metadata, or the push follows the active login to another account.",
+      "evidence": [
+        "gh stub with two logins and different repository IDs",
+        "Key by syntax fixture matrix with a benign corpus",
+        "Local bare remote fixtures"
+      ],
+      "kind": "concept",
+      "actions": [
+        "bind",
+        "verify",
+        "scan",
+        "push"
+      ],
+      "paths": [
+        "src/repo-binding.js",
+        "src/state-backup.js",
+        "src/secret-scan.js",
+        "bin/axstack.js",
+        "AGENTS.md",
+        "tests/installer/repo-binding.test.js",
+        "tests/installer/state-backup.test.js",
+        "tests/installer/secret-scan.test.js"
+      ],
+      "testPaths": [
+        "tests/installer/repo-binding.test.js",
+        "tests/installer/state-backup.test.js",
+        "tests/installer/secret-scan.test.js"
+      ]
+    },
+    {
+      "id": "T2",
+      "revision": "r6",
+      "requirementIds": [
+        "R1",
+        "R2",
+        "R8"
+      ],
+      "dependencies": [],
+      "outcome": "axstack context sync applies one commit through a single journal transaction, recover rolls back by state, and doctor reports the state table.",
+      "owner": "axstack-author in a worktree, driven by this driver",
+      "target": "src/context-source.js, src/context.js CLI, journal and source-aware verify in src/context-apply.js and src/context-state.js, docs/installation.md, tests/installer/context-source.test.js. T1 landed its render wiring in src/context.js and src/context-apply.js through PR 925 before T2 took ownership of those files",
+      "exclusions": [
+        "Creating the private repository",
+        "Timers or daemons",
+        "Changing the v1 manifest format",
+        "Files owned by T6"
+      ],
+      "acceptanceChecks": [
+        "Preview writes nothing",
+        "Apply writes sources at 0600 and all outputs; a repeat writes nothing",
+        "Kill-at-k loop over every write including manifest and source.json publication converges under recover --apply to all-before or all-after with no lock",
+        "A tampered entry makes recover hold",
+        "Adoption proceeds only on byte-identical sources",
+        "Doctor returns each source and hostCard state with its exit code",
+        "Equal-behind hosts read behind",
+        "Invalid name, symlink, incomplete tree and unmanaged extra file each hold with no write",
+        "The existing v1 manifest and context-recovery tests stay green"
+      ],
+      "falseSuccess": "Recovery leaves a mixed state, or a crash before the journal is mistaken for an edit.",
+      "evidence": [
+        "Kill-at-k child-process loop",
+        "Existing context-recovery suite unchanged"
+      ],
+      "kind": "concept",
+      "actions": [
+        "resolve",
+        "apply",
+        "recover"
+      ],
+      "paths": [
+        "src/context-source.js",
+        "src/context.js",
+        "src/context-apply.js",
+        "src/context-state.js",
+        "docs/installation.md",
+        "tests/installer/context-source.test.js"
+      ],
+      "testPaths": [
+        "tests/installer/context-source.test.js"
+      ]
+    },
+    {
+      "id": "T7",
+      "revision": "r6",
+      "requirementIds": [
+        "R13"
+      ],
+      "dependencies": [],
+      "outcome": "axstack host check reports local host facts as pass, fail or unknown so agents answer host questions before asking Axat.",
+      "owner": "axstack-author in a worktree, driven by this driver",
+      "target": "skills/axstack/scripts/host-check.js routed as axstack host through src/multicall.js, tests/workflows/host-check.test.js",
+      "exclusions": [
+        "Any write or network mutation",
+        "Reporting secret values",
+        "Inferring the agent runtime mode",
+        "Running git because checkout drift reads ref files only"
+      ],
+      "acceptanceChecks": [
+        "Every fact group reports pass, fail or unknown with a detail",
+        "Unreadable sources report unknown, never pass",
+        "Env files and MCP configs report names only",
+        "The check writes nothing in a temporary HOME",
+        "Exit 0 with no failures, 2 when a required fact fails, 1 for bad arguments",
+        "The local card denies appear as capability facts",
+        "Checkout drift compares HEAD with its upstream ref from ref files without running git"
+      ],
+      "falseSuccess": "An unreadable source reports pass, or a secret value reaches the output.",
+      "evidence": [
+        "Fixture HOME with token-bearing env and MCP files",
+        "Stubbed missing systemctl and failing gh"
+      ],
+      "kind": "concept",
+      "actions": [
+        "report"
+      ],
+      "paths": [
+        "skills/axstack/scripts/host-check.js",
+        "src/multicall.js",
+        "tests/workflows/host-check.test.js"
+      ],
+      "testPaths": [
+        "tests/workflows/host-check.test.js"
+      ]
+    },
+    {
+      "id": "S1",
+      "revision": "r6",
+      "kind": "sync",
+      "when": "T2.apply",
+      "where": "inside the one-journal writer transaction",
+      "then": [
+        "T1.render"
+      ],
+      "dependencies": [
+        "T1",
+        "T2"
+      ],
+      "requirementIds": [
+        "R3"
+      ],
+      "outcome": "Applying a synced commit renders This host and the fleet index from the synced cards in the same transaction.",
+      "owner": "axstack-author in a worktree, driven by this driver",
+      "target": "tests/installer/context-render-sync.test.js",
+      "exclusions": [],
+      "acceptanceChecks": [
+        "A card change in the synced commit appears in all four outputs after one apply",
+        "A crash between card write and render recovers to all-before"
+      ],
+      "falseSuccess": "Cards update on disk but outputs keep the old index.",
+      "evidence": [
+        "Integration fixture with a local fake repository"
+      ],
+      "paths": [
+        "tests/installer/context-render-sync.test.js"
+      ],
+      "testPaths": [
+        "tests/installer/context-render-sync.test.js"
+      ]
+    },
+    {
+      "id": "S2",
+      "revision": "r6",
+      "kind": "sync",
+      "when": "T2.resolve",
+      "where": "before any network read",
+      "then": [
+        "T6.verify"
+      ],
+      "dependencies": [
+        "T2",
+        "T6"
+      ],
+      "requirementIds": [
+        "R12"
+      ],
+      "outcome": "Context sync verifies the recorded binding before every read.",
+      "owner": "axstack-author in a worktree, driven by this driver",
+      "target": "tests/installer/context-binding-sync.test.js",
+      "exclusions": [],
+      "acceptanceChecks": [
+        "A switched login with a same-named repository holds before any fetch",
+        "A missing binding holds with a bind hint"
+      ],
+      "falseSuccess": "Sync reads whatever repository the active login resolves.",
+      "evidence": [
+        "gh stub with two logins and different repository IDs"
+      ],
+      "paths": [
+        "tests/installer/context-binding-sync.test.js"
+      ],
+      "testPaths": [
+        "tests/installer/context-binding-sync.test.js"
+      ]
+    },
+    {
+      "id": "S4",
+      "revision": "r6",
+      "kind": "sync",
+      "when": "T7.report",
+      "where": "on the local host",
+      "then": [
+        "T1.parse",
+        "T3.probe"
+      ],
+      "dependencies": [
+        "T1",
+        "T3",
+        "T7"
+      ],
+      "requirementIds": [
+        "R13"
+      ],
+      "outcome": "Host check reports capability facts from the shared probe and the local card.",
+      "owner": "axstack-author in a worktree, driven by this driver",
+      "target": "tests/workflows/host-check-sync.test.js",
+      "exclusions": [],
+      "acceptanceChecks": [
+        "Card denies appear as capability facts",
+        "Probe facts match the T3 parser"
+      ],
+      "falseSuccess": "Host check reimplements the probe and drifts from placement.",
+      "evidence": [
+        "Fixture card and probe output"
+      ],
+      "paths": [
+        "tests/workflows/host-check-sync.test.js"
+      ],
+      "testPaths": [
+        "tests/workflows/host-check-sync.test.js"
       ]
     },
     {
       "id": "T4",
-      "revision": "r5",
+      "revision": "r6",
       "requirementIds": [
         "R6"
       ],
@@ -161,18 +408,32 @@
       "falseSuccess": "Ranks by load before filtering denies and required facts.",
       "evidence": [
         "Contract fixtures from T3 run through the command"
+      ],
+      "kind": "sync",
+      "when": "T3.classify",
+      "where": "fleet view runs for a task class on each host",
+      "then": [
+        "T1.parse",
+        "T3.probe"
+      ],
+      "paths": [
+        "skills/axstack/scripts/fleet.js",
+        "tests/workflows/fleet.test.js"
+      ],
+      "testPaths": [
+        "tests/workflows/fleet.test.js"
       ]
     },
     {
       "id": "T5",
-      "revision": "r5",
+      "revision": "r6",
       "requirementIds": [
-        "R1",
         "R7"
       ],
       "dependencies": [
         "T1",
-        "T2"
+        "T2",
+        "T7"
       ],
       "outcome": "Seed commit made from identical bytes, then host cards and capability policy; after a separately authorized release the seed is adopted and the policy commit applied on five hosts.",
       "owner": "this driver; Axat consented 2026-12-18 to repo creation, seeding and hash-guarded apply on five hosts",
@@ -187,49 +448,29 @@
         "Every card validates with the T1 parser",
         "Each host binding equals the approved IDs in Decisions",
         "Each host adopts the seed then applies the policy commit with doctor current",
-        "All four rendered outputs carry the browser rule, io for other tests, the VOA sweep on io and the axat-vps exclusion"
+        "All four rendered outputs carry the browser rule, io for other tests, the VOA sweep on io and the axat-vps exclusion",
+        "core.md no longer carries the io-only test and Ardia lines and each card carries its host test-routing line and the host-check line",
+        "Always-loaded core shrinks by about 288 bytes"
       ],
       "falseSuccess": "core.md keeps the io-only browser rule or the policy drifts from the approved D3 and D4 wording.",
       "evidence": [
         "Digest comparison against all five hosts",
         "Policy diff shown in the T5 report"
-      ]
-    },
-    {
-      "id": "T6",
-      "revision": "r5",
-      "requirementIds": [
-        "R9",
-        "R10",
-        "R11",
-        "R12"
       ],
-      "dependencies": [],
-      "outcome": "axstack bind records approved repository IDs, a shared verifier guards every network call, and axstack state backup pushes scanned text state to host/<hostname>.",
-      "owner": "axstack-author in a worktree, driven by this driver",
-      "target": "src/repo-binding.js, src/state-backup.js, src/secret-scan.js, bin/axstack.js, AGENTS.md Interfaces, docs/host-operations.md, tests/installer/repo-binding.test.js, tests/installer/state-backup.test.js, tests/installer/secret-scan.test.js",
-      "exclusions": [
-        "Timers or daemons",
-        "Context sources",
-        "Binaries, archives, bundles, caches and settings or credential copies"
+      "kind": "sync",
+      "when": "T2.apply",
+      "where": "on each host after a separately authorized release with standing consent",
+      "then": [
+        "T1.render",
+        "T7.report"
       ],
-      "acceptanceChecks": [
-        "Preview writes nothing",
-        "bind refuses to replace a different binding",
-        "Switched login with same-named repositories, recreated repository, fork and visibility flip all hold with zero git invocations",
-        "An insteadOf rewrite cannot move the push",
-        "Each strict credential key in four syntaxes with a one-character string or a number holds and prints no value",
-        "The benign corpus (author, authorized_by, token_count, max_tokens, has_password false, digests) passes",
-        "Each exclusion class is tested alone in an eligible directory",
-        "Empty remote creates the host branch and a concurrent creation holds",
-        "Files above 1 MiB are skipped and listed; a snapshot above 100 MiB holds"
+      "paths": [
+        "docs/host-operations.md"
       ],
-      "falseSuccess": "The scan misses a short credential, blocks on ordinary metadata, or the push follows the active login to another account.",
-      "evidence": [
-        "gh stub with two logins and different repository IDs",
-        "Key by syntax fixture matrix with a benign corpus",
-        "Local bare remote fixtures"
+      "testPaths": [
+        "docs/host-operations.md"
       ]
     }
-  ]
+  ],
+  "designDiagram": "---\nconfig:\n  layout: elk\n  flowchart:\n    nodeSpacing: 90\n    rankSpacing: 110\n---\nflowchart TB\n  accTitle: Ticket map r6\n  accDescr: Concept tickets carry their requirement links. Sync tickets join the concept actions they name. Matrix decoupled.\n  subgraph Concepts\n    tkt_T1[\"T1<br/>R3 R4 R6 R7 R13\"]\n    tkt_T3[\"T3<br/>R5 R6 R13\"]\n    tkt_T6[\"T6<br/>R9 R10 R11 R12\"]\n    tkt_T2[\"T2<br/>R1 R2 R8\"]\n    tkt_T7[\"T7<br/>R7 R13\"]\n  end\n  subgraph Syncs\n    tkt_S1[\"S1<br/>R3\"]\n    tkt_S2[\"S2<br/>R12\"]\n    tkt_S4[\"S4<br/>R13\"]\n    tkt_T4[\"T4<br/>R6\"]\n    tkt_T5[\"T5<br/>R7\"]\n  end\n  tkt_T2 -->|\"apply\"| tkt_S1\n  tkt_S1 -->|\"render\"| tkt_T1\n  tkt_T2 -->|\"resolve\"| tkt_S2\n  tkt_S2 -->|\"verify\"| tkt_T6\n  tkt_T7 -->|\"report\"| tkt_S4\n  tkt_S4 -->|\"parse\"| tkt_T1\n  tkt_S4 -->|\"probe\"| tkt_T3\n  tkt_T3 -->|\"classify\"| tkt_T4\n  tkt_T4 -->|\"parse\"| tkt_T1\n  tkt_T4 -->|\"probe\"| tkt_T3\n  tkt_T2 -->|\"apply\"| tkt_T5\n  tkt_T5 -->|\"render\"| tkt_T1\n  tkt_T5 -->|\"report\"| tkt_T7"
 }
