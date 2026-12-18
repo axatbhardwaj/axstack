@@ -296,7 +296,7 @@ test('fixture commits start no background git maintenance that could change a sn
   git('init', '-q', repo);
   writeFileSync(`${repo}/a.md`, 'a\n');
   git('-C', repo, 'add', '-A');
-  const trace = `${repo}.trace`;
+  const trace = `${makeTempRoot('axstack-state-trace-')}/trace`;
   expect(defaultRun(['git', '-C', repo, ...FIXTURE_COMMIT, 'commit', '-qm', 'one'], { env: { GIT_TRACE: trace } }).code).toBe(0);
   expect(readFileSync(trace, 'utf8')).not.toMatch(/maintenance run|gc --auto/);
 });
