@@ -93,7 +93,8 @@ export function inspectFrame(receipt, width, dark) {
       parent.postMessage({ receipt, error: String(error) }, '*');
     }
   }
-  addEventListener('load', () => requestAnimationFrame(sample), { once: true });
+  // Let authored load handlers' first animation frame paint before sampling.
+  addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(sample)), { once: true });
 }
 
 export function inspectPage({ html, frames, base, tokens, palettes }, inspectFrame) {
