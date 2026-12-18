@@ -2,8 +2,8 @@
 
 ## Placement and ownership
 
-The current thread owns the request. Find drivers across projects and linked
-environments with `t3_thread_list` and `t3_thread_read`. Reuse matching drivers
+This thread owns the request. Find drivers across projects and linked
+hosts via `t3_thread_list` and `t3_thread_read`. Reuse matching drivers
 and coordinate shared contracts and infrastructure with owners first, because
 streams can compete.
 
@@ -11,19 +11,19 @@ Check `axnet-load --json`, `t3_environment_links`, project, tools, host policy,
 thermal limits and sustained CPU, RAM and I/O pressure before placement.
 Keep workers with their driver. Flag unavailable targets before host-bound work.
 
-Use `delegate_task` for **every child**, including stream drivers. Only an
-explicit request for a separate top-level chat uses `t3_thread_launch` with
-the selected destination and `modelSelection`.
-Never create a child's checkout in a shell, launch a replacement after an
-ambiguous response, or switch to native agents or a provider CLI.
+Use `delegate_task` for **every child**, including stream drivers. Reserve
+`t3_thread_launch` with destination and `modelSelection` for explicitly
+requested top-level chats.
+Never create child checkouts in shell, retry ambiguous launches or switch
+to native agents or provider CLIs.
 
 ## Preflight and binding
 
 1. Call `orchestrator_capabilities` before first delegation and again only on
-   error or user-named provider change. Privately save destination capabilities
-   including providers.
+   error or user-named provider change. Save destination capabilities and
+   providers privately.
 2. Run `axstack-quota status --json` once per batch and reuse the 90-second
-   cache, because per-seat refreshes can throttle pools.
+   cache, because pools throttle repeated calls.
 3. Run `axstack dispatch` with actual inputs and an absolute parent `CAPS` path:
 
    ```sh
@@ -33,30 +33,29 @@ ambiguous response, or switch to native agents or a provider CLI.
 
    Pass a stated `--purpose performance` or `investigation` to a driver or
    author, `complex` to an author, `peer` to a peer-mode reviewer and
-   `maintenance` with `--tokens` to a sweeper, because dispatch never parses
-   tasks. Planning uses `--council --phase P` with separate proposals and judges.
+   `maintenance` with `--tokens` to a sweeper, because dispatch ignores task text.
+   Planning uses `--council --phase P` with separate proposals and judges.
    A race (`--race standard|budget`) holds all slots on any gap, because a
    partial race is not independent. Rerun it before each launch.
 
-   Exit 1 signals error and 2 a hold. Read reasons and exclusions. Report
-   unavailable models without substitution.
+   Exit 1 signals error and 2 a hold. Read reasons and exclusions. Flag missing
+   models without swaps.
 4. Preserve `delegateArgs` role, isolation, provider instance, model and
-   options. Add observed environment
-   and project IDs to `target`, an authorized `runtimeMode`, a short title
-   and a self-contained `task`. Check the destination and actual binding on
-   return. Plans neither launch nor authorize.
+   options. Add observed environment and project IDs to `target`, authorized
+   `runtimeMode`, short title and self-contained `task`. Verify destination
+   and binding on return. Plans neither launch nor authorize.
 
 ## Roles
 
 | Binding | Use |
 | --- | --- |
-| `axstack-owner` | Interactive session and final trade-offs. No child arguments. |
-| `axstack-driver` | Own an explicitly assigned stream in a worktree, with authority for its children where needed. |
-| `axstack-author` | Write one bounded candidate with `isolation:"worktree"`. Pin a required lab with `--lab`. |
-| `axstack-reviewer` | Read independently at high effort. Repeat `--author-lab` for every writer and repair lab. |
+| `axstack-owner` | Interactive session and final trade-offs. No child args. |
+| `axstack-driver` | Own an explicitly assigned stream in a worktree. Require grants for children. |
+| `axstack-author` | One scoped candidate with `isolation:"worktree"`. Pin labs via `--lab`. |
+| `axstack-reviewer` | Review independently at high effort. Pass `--author-lab` per writer and repair lab. |
 | `axstack-scout` | Read-only maps as the Council scouting panel. Pass `--tokens`. Hold when unavailable. |
 | `axstack-verifier` | Browser and device use Astra medium. Video uses Astra high. Supply `--mode browser`, `device` or `video`. |
-| `axstack-sweeper` | Scheduled collection and triage at medium effort within the job's permissions. |
+| `axstack-sweeper` | Scheduled collection and triage within job grants at medium effort. |
 
 For [Council](../../axstack-council/SKILL.md) recovery the
 owner verifies three completed proposals, three judgments and round history in T3 before
@@ -76,8 +75,10 @@ Include scope, evidence, checks, limits and a private output path, because
 children see only the task. Supply owned immutable local documents with SHA-256.
 Keep secrets and private data out of tasks.
 
-Workers return proof, gaps and SHA without delegating, pushing, publishing
-or merging.
+Workers stay in scope and return proof, gaps and SHA without delegating,
+pushing, publishing or merging, because grants are bounded.
+Children return pending PR waits to their parent in `wait=`, because only
+the root watches PRs.
 Drivers coordinate children and forge actions only by explicit brief.
 Each driver's last line uses `axstack-status/1`, so that parents can read state.
 Hold for the owner only with `consent`, `credential` or `irreversible` and
@@ -91,7 +92,7 @@ event, an owner message or the backstop timer, because polling wastes quota.
 On each wake take one snapshot of runs including grandchildren, heads, CI,
 quota and load for `axstack fleet facts --snapshot FILE`, because state drifts.
 Only the root watches PRs and relays events down each hop once per ID, so that
-children avoid duplicate wakes.
+wakes stay unique.
 
 Follow delegate `next` without polling. Cancel unwanted tasks with
 `task_cancel`. Reconcile runs, effects and ownership before retrying after
