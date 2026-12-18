@@ -2,6 +2,17 @@
 import { readFileSync } from 'node:fs';
 import { modelFamily } from './model-binding.js';
 
+const LAB_FAMILY = { claude: 'claude', openai: 'codex', codex: 'codex', google: 'google', grok: 'grok' };
+const EFFORT_IDS = ['effort', 'reasoningEffort', 'thought_level'];
+const EFFORT_SUFFIX = /^(.+)-(low|medium|high|xhigh|max)$/;
+const ACTIVE = ['preparing', 'queued', 'starting', 'running', 'waiting'];
+const TERMINAL = ['completed', 'failed', 'cancelled', 'interrupted', 'rolled_back'];
+const STOPPED = ['cancelled', 'interrupted'];
+const WORK_STATES = ['working', 'waiting_for_children', 'result_available'];
+const ROLES = ['implementation', 'review', 'research', 'test', 'general', 'design'];
+const RUNTIME_MODES = ['approval-required', 'auto-accept-edits', 'auto', 'full-access'];
+const ECHO_KEYS = ['delegateArgs', 'target'];
+
 const help = `Usage:
   bun launch-check.js compare --request FILE --projection FILE [--writer-lab LAB ...] [--json]
   bun launch-check.js verify-cancel --projection FILE --task ID [--json]
@@ -13,6 +24,8 @@ child's own T3 reads show, and verify that a cancelled task stopped.
                    bad value exits 1): {taskId, childThreadId, parentWorktreePath|null,
                    environmentId, projectId, runtimeMode, delegateArgs: {role, isolation
                    worktree|shared, target: {providerInstanceId, model, options: {ID: string|boolean}}}}.
+                   runtimeMode ${RUNTIME_MODES.join('|')}
+                   role ${ROLES.join('|')}
                    delegateArgs is the dispatch output used unchanged; taskId and childThreadId come
                    from the delegate_task result.
 --projection FILE  Exactly {task: <task_status(taskId) result>, thread: <t3_thread_read(childThreadId)
@@ -26,6 +39,11 @@ child's own T3 reads show, and verify that a cancelled task stopped.
                      runCount, providerInstanceId, model, runtimeMode, worktreePath|null.
                    thread.recentRuns: [{runId, ordinal, status, providerInstanceId, model, executedModel|null}]
                      with unique runId and ordinal. Older runs need only runId, ordinal and status.
+                   verify-cancel only: task.latestTerminalStatus. compare only: both links, every
+                     providerInstanceId, model and executedModel, task.options, thread.projectId,
+                     runtimeMode and worktreePath. Each mode ignores the fields it does not read.
+                   A link is a bare t3-thread://v2/<environment>/<thread> or a markdown link ending in
+                     (that destination); its thread must be the read's own thread (task: childThreadId).
                    A malformed or contradictory witness is unknown, never pass.
 --writer-lab LAB   Repeatable writer lab (claude, openai, google, grok) or writer model ID.
                    Enables the reviewer-lab term for a review role; otherwise it is n/a.
@@ -36,8 +54,9 @@ child's own T3 reads show, and verify that a cancelled task stopped.
 Run pointers: the latest run is the unique highest ordinal; its runId must equal latestRunId and
 its ordinal runCount; every older run is terminal; activeRunId is null with a terminal latest run
 or equals it with an active one; thread.status equals the latest run status; task.workState is
-working for an active latest run, else result_available or waiting_for_children. Otherwise every
-term that reads the latest run is unknown.
+working for an active latest run, else result_available or waiting_for_children; task.status is
+active for an active latest run and terminal when workState is result_available (any status with
+waiting_for_children). Otherwise every term that reads the latest run is unknown.
 Active statuses: preparing queued starting running waiting. Terminal: completed failed cancelled
 interrupted rolled_back.
 
@@ -79,16 +98,6 @@ with task_cancel and then runs verify-cancel. Output never grants authority.
 Exit: 0 every applicable term passes, 1 invalid input or usage, 2 any fail or unknown.
 `;
 
-const LAB_FAMILY = { claude: 'claude', openai: 'codex', codex: 'codex', google: 'google', grok: 'grok' };
-const EFFORT_IDS = ['effort', 'reasoningEffort', 'thought_level'];
-const EFFORT_SUFFIX = /^(.+)-(low|medium|high|xhigh|max)$/;
-const ACTIVE = ['preparing', 'queued', 'starting', 'running', 'waiting'];
-const TERMINAL = ['completed', 'failed', 'cancelled', 'interrupted', 'rolled_back'];
-const STOPPED = ['cancelled', 'interrupted'];
-const WORK_STATES = ['working', 'waiting_for_children', 'result_available'];
-const ROLES = ['implementation', 'review', 'research', 'test', 'general', 'design'];
-const RUNTIME_MODES = ['approval-required', 'auto-accept-edits', 'auto', 'full-access'];
-const ECHO_KEYS = ['delegateArgs', 'target'];
 
 // ---- Decoding: raw JSON becomes typed values or Unknown; nothing invalid is filtered or defaulted.
 class Unknown {
@@ -166,8 +175,16 @@ function unwrap(raw, path) {
   return texts.length === 1 && record(texts[0]) ? texts[0] : new Unknown(`${path}.content`, 'expected one JSON text item');
 }
 
-const environmentOf = (link) => isUnknown(link) ? link
-  : /t3-thread:\/\/v2\/([^/)\s]+)\//.exec(link)?.[1] ?? new Unknown('link', 'no t3-thread://v2/ environment segment');
+const LINK = /^t3-thread:\/\/v2\/([^/\s()]+)\/([^/\s()]+)$/;
+// The environment named by a link destination that points at this read's own thread; titles never count.
+function environmentOf(link, ownThread) {
+  if (isUnknown(link)) return link;
+  if (isUnknown(ownThread)) return ownThread;
+  const destination = /\]\(([^()\s]*)\)$/.exec(link)?.[1] ?? link;
+  const parts = LINK.exec(destination);
+  if (!parts) return new Unknown('link', 'no t3-thread://v2/<environment>/<thread> destination');
+  return parts[2] === ownThread ? parts[1] : new Unknown('link', 'link destination names another thread');
+}
 const echoed = (value) => record(value) && ECHO_KEYS.some((key) => Object.hasOwn(value, key));
 
 function decodeTask(raw) {
@@ -175,9 +192,10 @@ function decodeTask(raw) {
   const at = (key, valid) => field(task, key, 'task', valid);
   const options = at('options', (v) => Array.isArray(v) && v.every((o) => record(o) && text(o.id) && (text(o.value) || typeof o.value === 'boolean')) &&
     new Set(v.map((o) => o.id)).size === v.length);
+  const childThreadId = at('childThreadId', text);
   return {
     echo: echoed(task),
-    taskId: at('taskId', text), childThreadId: at('childThreadId', text), environment: environmentOf(at('link', text)),
+    taskId: at('taskId', text), childThreadId, environment: environmentOf(at('link', text), childThreadId),
     status: at('status', oneOf([...ACTIVE, ...TERMINAL])), workState: at('workState', oneOf(WORK_STATES)),
     latestTerminalStatus: at('latestTerminalStatus', (v) => v === null || TERMINAL.includes(v)),
     providerInstanceId: at('providerInstanceId', text), model: at('model', text), executedModel: at('executedModel', textOrNull),
@@ -209,9 +227,10 @@ function decodeThread(raw) {
     }
   }
   if (!isUnknown(runs)) runs = [...runs].sort((a, b) => b.ordinal - a.ordinal);
+  const threadId = at('threadId', text);
   return {
     echo: echoed(read) || echoed(thread),
-    threadId: at('threadId', text), projectId: at('projectId', text), environment: environmentOf(at('link', text)),
+    threadId, projectId: at('projectId', text), environment: environmentOf(at('link', text), threadId),
     status: at('status', oneOf(['idle', ...ACTIVE, ...TERMINAL])), latestRunId: at('latestRunId', textOrNull),
     activeRunId: at('activeRunId', textOrNull), runCount: at('runCount', count),
     providerInstanceId: at('providerInstanceId', text), model: at('model', text), runtimeMode: at('runtimeMode', text),
@@ -233,7 +252,7 @@ function decodeProjection(path) {
 function latestRun(task, thread) {
   const { runs } = thread;
   if (isUnknown(runs)) return runs;
-  const bad = [thread.latestRunId, thread.activeRunId, thread.runCount, thread.status, task.workState].find(isUnknown);
+  const bad = [thread.latestRunId, thread.activeRunId, thread.runCount, thread.status, task.workState, task.status].find(isUnknown);
   if (bad) return bad;
   if (!runs.length) return new Unknown('thread.recentRuns', 'no runs');
   const [latest, ...older] = runs;
@@ -245,6 +264,8 @@ function latestRun(task, thread) {
     [active ? thread.activeRunId === latest.runId : thread.activeRunId === null, 'activeRunId disagrees with the latest run'],
     [thread.status === latest.status, 'thread status disagrees with the latest run'],
     [active ? task.workState === 'working' : task.workState !== 'working', 'task workState disagrees with the latest run'],
+    [!active || ACTIVE.includes(task.status), 'task status is terminal beside an active latest run'],
+    [task.workState !== 'result_available' || TERMINAL.includes(task.status), 'task status is active beside an available result'],
   ];
   const failed = checks.find(([ok]) => !ok);
   return failed ? new Unknown('thread.recentRuns', failed[1]) : latest;
@@ -269,7 +290,7 @@ function executed(value, requested) {
   const suffix = value === requested ? null : EFFORT_SUFFIX.exec(value);
   return { model: suffix ? suffix[1] : value, effort: suffix ? suffix[2] : null };
 }
-const writerFamily = (lab) => LAB_FAMILY[lab] ?? modelFamily(lab);
+const writerFamily = (lab) => Object.hasOwn(LAB_FAMILY, lab) ? LAB_FAMILY[lab] : modelFamily(lab);
 
 /** @returns {[string, any]} */
 function effortTerm(wanted, observed) {
