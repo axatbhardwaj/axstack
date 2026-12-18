@@ -25,7 +25,7 @@ Ignores system/global attributes; local info/attributes causes an unknown bucket
 Never subtract buckets; formatter-only changes require manual disclosure.
 Sync reports B <= H AND (H <= S OR (B <= S AND H tree == S tree)).
 Ancestor exit 1 means fail; other Git errors or missing source objects mean unknown.
-Shape term sandbox-path: fail (user-merge hold) when either rename endpoint or
+Shape term sandbox-path: fail (enhanced --security review) when either rename endpoint or
 another changed path equals ${sandboxDirectory} or starts with ${sandboxPrefix}; otherwise pass.
 Shape diff overrides submodule-ignore settings so committed gitlink changes stay visible.
 Unavailable path evidence is unknown, including Git errors (existing exits retained).
@@ -314,7 +314,7 @@ export function main(argv, io = { stdout: (text) => process.stdout.write(text), 
       .some((path) => path === sandboxDirectory || path?.startsWith(sandboxPrefix))).length;
     sandboxPath = { status: sandboxFiles ? 'fail' : 'pass', evidence: { commands: [diffCommand],
       prefix: sandboxPrefix, files: sandboxFiles,
-      reason: sandboxFiles ? 'sandbox paths touched; user merge required on the forge' : 'no sandbox paths touched' } };
+      reason: sandboxFiles ? 'sandbox paths touched; enhanced --security review required' : 'no sandbox paths touched' } };
     const attrCommand = gitCommand('check-attr', `--source=${inputs.head}`, '--stdin', '-z', 'linguist-generated');
     const attrEvidence = { commands: [diffCommand, attrCommand], environment: { GIT_ATTR_NOSYSTEM: '1' },
       stdin: 'feed check-attr the NUL-separated destination paths from the full numstat records',

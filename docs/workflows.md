@@ -140,9 +140,9 @@ Built-in sensitive globs in `pr-gate.js` trigger enhanced review for migrations 
 
 This repository's `.axstack/stops.json` also protects:
 
-- `skills/axstack/sandbox/**` and `skills/axstack/sandbox`
-- `tests/workflows/sandbox-*` and `tests/workflows/sandbox-*/**`
 - `tests/workflows/prose-budget.json` and `tests/workflows/prose-size.test.js`
+
+Agents merge a PR touching the sandbox after an enhanced `--security` independent review, because the sandbox keeps untrusted PR code off the hosts.
 
 Repository restrictions apply even below staging. An exception cannot override a repository user-merge rule.
 

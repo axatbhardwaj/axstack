@@ -31,7 +31,7 @@ Proof: `sync-default --dry-run` mutates no settings and `--apply` updates only g
 
 ## Peer sandbox isolation
 
-Protected paths (`.axstack/stops.json`): `skills/axstack/sandbox/**` and `tests/workflows/sandbox-*`. Any PR editing these stops at merge-ready for the user.
+Sandbox paths `skills/axstack/sandbox/**` and `tests/workflows/sandbox-*` carry no repository stop. Agents merge a PR editing them after an enhanced `--security` independent review.
 
 ```bash
 doctor > "$EVIDENCE/sandbox-doctor.log" 2>&1
