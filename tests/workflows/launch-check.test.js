@@ -110,6 +110,41 @@ test('a null executed model at launch time is unknown, never a pass', () => {
   expect(report.cancel).toBeNull();
 });
 
+test('a null executed model on the latest run is unknown even when the task copy is set', () => {
+  const { code, report } = compare((_, p) => { latest(p).executedModel = null; });
+  expect(code).toBe(2);
+  expect(state(report, 'model')).toBe('unknown');
+});
+
+test('an omitted executed model on the latest run is unknown', () => {
+  const { code, report } = compare((_, p) => { delete latest(p).executedModel; });
+  expect(code).toBe(2);
+  expect(state(report, 'model')).toBe('unknown');
+});
+
+for (const [name, extra] of [
+  ['a newer run without an ordinal', { runId: 'run:newer', status: 'running', providerInstanceId: 'codex', executedModel: 'gpt-6.3-astra' }],
+  ['two runs sharing the latest ordinal', { runId: 'run:twin', ordinal: 1, status: 'running', providerInstanceId: 'codex', executedModel: 'gpt-6.3-astra' }],
+]) test(`${name} makes the latest run ambiguous and its terms unknown`, () => {
+  const { code, report } = compare((_, p) => { p.thread.recentRuns.unshift(extra); });
+  expect(code).toBe(2);
+  expect(state(report, 'provider')).toBe('unknown');
+  expect(state(report, 'model')).toBe('unknown');
+});
+
+for (const [name, change, expected] of [
+  ['omitted child worktree for a shared request', (r, p) => { r.delegateArgs.isolation = 'shared'; delete p.thread.thread.worktreePath; }, 'unknown'],
+  ['omitted child worktree for a worktree request', (_, p) => { delete p.thread.thread.worktreePath; }, 'unknown'],
+  ['omitted parent path for a shared request', (r, p) => { r.delegateArgs.isolation = 'shared'; delete r.parentWorktreePath; p.thread.thread.worktreePath = null; }, 'unknown'],
+  ['explicit null parent path with a distinct child worktree', (r) => { r.parentWorktreePath = null; }, 'pass'],
+  ['explicit null parent path and null child for a shared request', (r, p) => { r.delegateArgs.isolation = 'shared'; r.parentWorktreePath = null; p.thread.thread.worktreePath = null; }, 'pass'],
+]) test(`isolation with an ${name} is ${expected}`, () => {
+  const { code, report } = compare(change);
+  expect(state(report, 'isolation')).toBe(expected);
+  expect(code).toBe(expected === 'pass' ? 0 : 2);
+  expect(report.cancel).toBeNull();
+});
+
 test('effort comes from the task options, never from the request', () => {
   const { code, report } = compare((_, p) => { p.task.options = []; latest(p).executedModel = 'gemini-4-neon'; });
   expect(code).toBe(2);
