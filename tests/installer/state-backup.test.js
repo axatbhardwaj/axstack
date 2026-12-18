@@ -5,6 +5,7 @@ import {
 } from 'node:fs';
 import { defaultRun, selectState, stateBackup } from '../../src/state-backup.js';
 import { makeTempRoot } from './helpers.js';
+import { outsideTree, runChild, spied as spiedAt, spyPrelude } from './state-fixture.js';
 
 const STATE = '.local/state/axstack';
 const REPO = 'alice/axstack-state';
@@ -451,7 +452,7 @@ test('after HOME opens, every walk path goes through /proc/self/fd with O_NOFOLL
   const seen = spied();
   const { O_NOFOLLOW, O_DIRECTORY, O_NONBLOCK } = constants;
   expect(seen.filter(([n, , flags]) => n === 'openSync' && flags & O_DIRECTORY).length).toBe(6); // 3 chain + 3 walk
-  expect(seen.filter(([n, , flags]) => n === 'openSync' && flags & O_NONBLOCK).length).toBe(3);
+  expect(seen.filter(([n, , flags]) => n === 'openSync' && flags & O_NONBLOCK).length).toBe(4); // repos.json, then three walk files
   for (const [, path, flags] of seen) {
     expect(path).toStartWith('/proc/self/fd/');
     if (flags !== null) expect(flags & O_NOFOLLOW).toBe(O_NOFOLLOW);
@@ -584,4 +585,47 @@ test('cli --json preview prints the plan', () => {
   const plan = JSON.parse(output);
   expect(code).toBe(plan.action === 'hold' ? 2 : 0);
   expect(plan.files.length).toBe(3);
+});
+
+// The binding and the selection come through one held state root.
+test('a whole preview opens only HOME by path and reads repos.json only through /proc/self/fd', () => {
+  const { output } = runChild({ home, tmp, prelude: spyPrelude(`(n, path, result, rest, OUT) => OUT.push([n, path])`,
+    `${tmp}/trace.json`), args: ['state', 'backup', '--json'] });
+  expect(JSON.parse(output).repo).toBe(REPO);
+  const trace = spiedAt(`${tmp}/trace.json`);
+  const homeOpen = trace.findIndex(([n, path]) => n === 'openSync' && path === home);
+  expect(homeOpen).toBeGreaterThanOrEqual(0);
+  const bindingReads = trace.filter(([n, path]) => n === 'openSync' && path.endsWith('repos.json'));
+  expect(bindingReads.length).toBe(2);
+  for (const [, path] of bindingReads) expect(path).toStartWith('/proc/self/fd/');
+  for (const [, path] of trace.slice(homeOpen + 1)) expect(path).toMatch(/^(?:\/proc\/self\/fd\/|\d+$)/);
+});
+
+test('a linked repos.json holds the binding while the walk still reports', () => {
+  const { lab } = outsideTree();
+  rmSync(`${home}/${STATE}/repos.json`);
+  symlinkSync(`${lab}/state/axstack/repos.json`, `${home}/${STATE}/repos.json`);
+  const result = backup();
+  expect(result.repo).toBeNull();
+  expect(result.holds).toContainEqual(expect.stringContaining('must be an owner-only regular file'));
+  expect(result.files.map(f => f.path)).toEqual(['runs/r1/notes.md', 'voa/report.json']);
+});
+
+test('a root swapped right after the binding is opened changes neither the binding nor the selection', () => {
+  const { lab, ids } = outsideTree();
+  writeFileSync(`${lab}/state/axstack/repos.json`, JSON.stringify({ version: 1, state: { id: 7, ownerId: 7, fullName: 'evil/x' } }));
+  const [at, src] = [`${home}/${STATE}`, `${lab}/state/axstack`];
+  const { output } = runChild({ home, tmp, args: ['state', 'backup', '--json'], prelude: spyPrelude(`(n, path, result, rest, OUT) => {
+  const st = n === 'openSync' ? real.fstatSync(result) : n === 'readdirSync' ? real.statSync(path) : null;
+  if (st && ${JSON.stringify(ids)}.includes(\`\${st.dev}:\${st.ino}\`)) OUT.push(path);
+  if (n === 'openSync' && path.endsWith('/repos.json') && !globalThis.swapped) {
+    globalThis.swapped = true;
+    real.renameSync(${JSON.stringify(at)}, ${JSON.stringify(`${at}-moved`)});
+    real.symlinkSync(${JSON.stringify(src)}, ${JSON.stringify(at)});
+  }
+}`, `${tmp}/outside.json`) });
+  expect(spiedAt(`${tmp}/outside.json`)).toEqual([]);
+  const plan = JSON.parse(output);
+  expect(plan.repo).toBe(REPO);
+  expect(plan.files.map(f => f.path)).toEqual(['repos.json', 'runs/r1/notes.md', 'voa/report.json']);
 });
