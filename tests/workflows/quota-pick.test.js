@@ -235,10 +235,10 @@ test('reviewer excludes every author lab, never picks Sol, and holds without a l
 });
 
 const scoutSeat = (r, lab) => r.proposals?.find((x) => x.lab === lab)?.target.model;
-for (const tokens of [0, 80000]) test(`scout panel binds Luna, Haiku and Hydrogen medium with ${tokens} tokens`, () => {
+for (const tokens of [0, 80000]) test(`scout panel binds Luna, Haiku and Helium medium with ${tokens} tokens`, () => {
   const r = run('axstack-scout', pools(), { tokens });
   expect(['openai', 'claude', 'google'].map((lab) => scoutSeat(r, lab)))
-    .toEqual(['gpt-6-luna', 'claude-haiku-5-5', 'gemini-4-hydrogen']);
+    .toEqual(['gpt-6-luna', 'claude-haiku-5-5', 'gemini-helium']);
   expect(r.proposals.map((x) => Object.values(x.target.options)[0])).toEqual(['medium', 'medium', 'medium']);
 });
 
