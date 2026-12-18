@@ -7,7 +7,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 // placeholders for paths, SHAs and digests are substituted, and only these
 // entrypoints run, so that the page cannot execute anything else.
 // Set UPGRADE_GUIDE_BEFORE_ROOT to an extracted `git archive v3.0.2` to also
-// check that every *-before.json command exits 0 on 3.0.2.
+// check that every *-before.json command exits 0 on 3.0.2. No command may warn,
+// because the guide's examples should model readable ids.
 const root = `${import.meta.dir}/../..`;
 const guide = readFileSync(`${root}/docs/upgrading-v4.md`, 'utf8');
 const entrypoints = {
@@ -98,6 +99,7 @@ test('every upgrade guide input and command behaves as the guide states', () => 
         const result = run(argv(line, values, root), work, dir);
         expect(result.code, `${line}\n${result.out}`).toBe(exit);
         for (const diagnostic of diagnostics) expect(result.out, line).toContain(diagnostic);
+        expect(result.out, line).not.toContain('warning:');
         ran++;
         const input = /(\S+)-(before|after)\.json/.exec(line);
         if (input) pairs.set(`${input[1]} ${input[2]}`, exit);
