@@ -128,15 +128,19 @@ Decide whether a PR backstop tick must wake its owner. Skip only when every fact
 term passes for every PR; any change, failure or unknown wakes.
 
 --input FILE      Saved GraphQL response {data:{repository:{pr0:PULL_REQUEST,...}}} from the
-                  wake query (fields below).
---repo, --prs     Read the same query live with gh api graphql (network, read-only).
+                  wake query (fields below). Every repository value must be a pull request.
+--repo, --prs     Read the same query live with gh api graphql (network, read-only). --prs takes
+                  distinct numbers; alias prN must answer for the Nth one. A missing answer is
+                  unknown, an answer naming another number fails, and every requested PR gets terms.
 --watermark FILE  The watermark printed by the previous wake run, or a saved wake-query
                   response. A missing, unreadable or malformed watermark is unknown and wakes.
 --json            Print the JSON report (default output is also JSON).
 --help            Show this help.
 
-Saved PULL_REQUEST fields. Every field is required; an omitted field is unknown and
-|null marks the only fields where null is a value:
+Decoding: the input and a saved-response watermark are decoded before anything is compared.
+An errors key in any form (even null or []) makes that side unknown. Saved PULL_REQUEST
+fields. Every field is required; an omitted field is unknown and |null marks the only fields
+where null is a value:
   number, headRefOid, baseRefOid, body, isDraft, state, mergeable
   commits(last: 1) with exactly one node: commit.statusCheckRollup|null
     .contexts nodes: CheckRun {id, name, status, conclusion|null, startedAt|null,
@@ -150,19 +154,29 @@ Saved PULL_REQUEST fields. Every field is required; an omitted field is unknown 
   mergeQueueEntry|null {state, position}; null means not queued
   autoMergeRequest|null {mergeMethod, enabledAt|null}; null means auto-merge is off
   Every connection needs pageInfo.hasNextPage false and a nodes array.
-Unrequested fields are ignored and never printed.
+Domains: OIDs are 40 lowercase hex; times are full zoned ISO (Z or +hh:mm) within real
+calendar and clock bounds; enum fields take any GraphQL enum name, so an unrecognised value
+is compared as a string; databaseId, runNumber, runAttempt and number are positive integers
+and position is a non-negative integer; ids, names, slugs and logins are non-empty; bodies
+may be empty. A check node with keys of both CheckRun and StatusContext, a reviewer with both
+login and slug, a duplicate id, reviewer or PR number, or any other value outside its domain is
+malformed. Unrequested fields are ignored and never printed; members are compared as sets.
 
 Terms, in order: input, watermark, then per PR (ascending number) pr-N.head, pr-N.base,
 pr-N.state (state, isDraft, mergeable, body digest), pr-N.checks, pr-N.reviews (reviews and
 review requests), pr-N.threads (review threads and conversation comments), pr-N.labels,
 pr-N.merge-queue, pr-N.auto-merge. Each passes when equal to the watermark and fails when
-changed. A truncated page, an omitted or malformed field, a PR absent on either side, or
-GraphQL errors make that term unknown, on the input or the watermark side.
+changed. A malformed side makes the input or watermark term unknown; a malformed field makes
+its PR term unknown, on the input or the watermark side, and so does a PR absent on either side.
 Freshness: read the input in the same tick; save the printed watermark only after the
 owner has reconciled every delta.
-Watermark: per PR {head, base, state, checks, reviews, threads, labels (sha256 digests of the
-documented fields), merge-queue, auto-merge}; null marks an unknown term. Evidence prints
-OIDs, queue facts and digests, never bodies or other input text.
+Watermark: per PR {auto-merge, base, checks, head, labels, merge-queue, reviews, state,
+threads} with sorted keys at every level; checks, labels, reviews, state and threads are sha256
+digests of the canonical documented fields; merge-queue is {queued:false} or {position, queued:
+true, state}; auto-merge is {enabled:false} or {enabled:true, enabledAt, mergeMethod}; null marks
+an unknown term. A printed watermark must have this exact key set; key order never matters.
+Evidence prints OIDs, queue facts, digests and, for unknown terms, field paths with reasons,
+never bodies or other input text.
 Effects: reads the named files; --repo runs gh api graphql. No writes or persistent state.
 Output: {schemaVersion:1, tool, mode, decision skip|wake, terms:[{term, state, evidence}],
 watermark, grantsAuthority:false}. Output never grants authority.
