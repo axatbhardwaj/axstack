@@ -212,8 +212,16 @@ describe('parseObservation on valid samples', () => {
     expect(parse({ hostname: 'io-2' }).host).toBe('io-2');
   });
 
-  test('an unreadable hostname leaves the host unknown but keeps the other facts', () => {
+  test('a real host named err is a host and only the dash marks a failed read', () => {
+    expect(parse({ hostname: 'err' }).host).toBe('err');
     const obs = parse({ hostname: 'err' });
+    expect(classify(JSON.stringify({ card: card('err'), observation: obs, task: 'gpu', nowMs: NOW })).state).toBe('eligible');
+    expect(rejects(raw({ hostname: '' }))).toBe(true);
+    expect(rejects(raw({ hostname: '--' }))).toBe(true);
+  });
+
+  test('an unreadable hostname leaves the host unknown but keeps the other facts', () => {
+    const obs = parse({ hostname: '-' });
     expect(obs.host).toBeNull();
     expect(verdict(obs.facts.cpus)).toBe(8);
   });
@@ -660,7 +668,27 @@ function probeSockets(shell, { run = [], x11 = [], runFiles = [], x11Files = [] 
   }
 }
 
+// Runs the probe's own helper definitions with a test command, so body can be checked directly.
+const HELPERS = PROBE.slice(SCRIPT_PREFIX.length, PROBE.indexOf('one() {'));
+function runBody(input, count) {
+  const command = `${HELPERS}printf "%s" "$IN" | { if body ${count}; then printf "ok:%s" "$b"; else printf "fail"; fi; }`;
+  return Bun.spawnSync(['/bin/sh', '-c', command], { env: { PATH: process.env.PATH, IN: input } }).stdout.toString();
+}
+
 describe('PROBE', () => {
+  test('body takes only the final status lines and rejects any earlier status line', () => {
+    expect(HELPERS).toContain('body() {');
+    expect(runBody('v\n=0\n', 1)).toBe('ok:v\n');
+    expect(runBody('a\nb\n=0\n=0\n', 2)).toBe('ok:a\nb\n');
+    expect(runBody('=0\n', 1)).toBe('ok:');
+    expect(runBody('a\n=0\nb\n=0\n', 1)).toBe('fail');
+    expect(runBody('=0\nb\n=0\n', 1)).toBe('fail');
+    expect(runBody('v\n=0\n=0\n', 1)).toBe('fail');
+    expect(runBody('v\n=1\n', 1)).toBe('fail');
+    expect(runBody('v=0\n', 1)).toBe('fail');
+    expect(runBody('v\n', 1)).toBe('fail');
+  });
+
   test('is one /bin/sh script with no single quote, backslash, verdict or link-following find', () => {
     expect(PROBE.startsWith(SCRIPT_PREFIX)).toBe(true);
     expect(PROBE.endsWith("'")).toBe(true);
@@ -928,6 +956,23 @@ describe('PROBE', () => {
       expect(ac).toBe('unknown');
       expect(probeFact('cpus', { shell, fakes: { nproc: 'printf "8\\n=0\\n"' } })).toBe('unknown');
       expect(probeFact('cpus', { shell, fakes: { nproc: 'printf "8\\n=0\\n=0\\n"' } })).toBe('unknown');
+    });
+
+    test(`a host named err reads as err and a failed read as the dash under ${shell}`, () => {
+      const probeHost = (text) =>
+        runProbe({
+          shell,
+          setup: (root) => {
+            writeFileSync(join(root, 'hostname'), text);
+            return { '/proc/sys/kernel/hostname': join(root, 'hostname') };
+          },
+        });
+      const ok = probeHost('err\n');
+      expect(ok).toContain('\nhostname=err\n'.slice(1));
+      expect(parseObservation(ok, AT).host).toBe('err');
+      const failed = probeHost('');
+      expect(failed.startsWith('hostname=-\n')).toBe(true);
+      expect(parseObservation(failed, AT).host).toBeNull();
     });
 
     test(`an unreadable hostname fails only the host under ${shell}`, () => {
