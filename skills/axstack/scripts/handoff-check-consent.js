@@ -2,35 +2,13 @@
 import { readFileSync } from 'node:fs';
 import { validRefname } from './consent-ref.js';
 import { TERMS as FORGE_TERMS } from './forge-collect.js';
+import { branchName, decodeUtf8, repoSlug } from './lib/strict-input.js';
 
 export const TERMS = ['repo', 'branch'];
 export const NOTE = 'evidence only, never a grant';
 const MAX_INPUT_BYTES = 4 * 1024 * 1024;
 const FLAGS = ['--input', '--json'];
 const INPUT_KEYS = ['reference', 'target', 'forge'];
-
-// ---- strict-input interface: a local copy until scripts/lib/strict-input.js merges, then one import ----
-// Same names and behaviour as the shared module: null means unknown, and nothing is trimmed or normalised.
-const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-function decodeUtf8(bytes) {
-  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return null;
-  try { return UTF8.decode(bytes); } catch { return null; }
-}
-const SLUG_PART = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
-function repoSlug(s) {
-  if (typeof s !== 'string') return null;
-  const parts = s.split('/');
-  if (parts.length !== 2 || !parts.every(part => SLUG_PART.test(part) && part !== '.' && part !== '..')) return null;
-  return { owner: parts[0], name: parts[1] };
-}
-const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
-function branchName(s) {
-  if (typeof s !== 'string' || !BRANCH.test(s)) return null;
-  if (s.includes('..') || s.includes('//') || s.includes('@{')) return null;
-  if (s.endsWith('/') || s.endsWith('.') || s.endsWith('.lock')) return null;
-  return s;
-}
-// ---- end strict-input interface ----
 
 // A branch must pass both the shared grammar and consent-ref's refname check.
 const branchOk = s => branchName(s) !== null && validRefname(s);
@@ -56,9 +34,10 @@ A non-object input, an unexpected top-level key, bad JSON or an unknown flag is 
 target or forge read that is absent, malformed or incomparable never fails the input: its terms are unknown.
 
 Grammar, on the reference, the target and the forge base alike (an invalid value on any side is unknown):
-  repository  owner/name, each part [A-Za-z0-9][A-Za-z0-9._-]{0,99}, never . or ..
-  branch      [A-Za-z0-9][A-Za-z0-9._/-]{0,199} with no .., //, @{, trailing / or ., or .lock suffix, and also
-              consent-ref's refname check (no component starting with . or ending in .lock)
+  repository  strict-input repoSlug: GitHub's owner/name rules (owner 1-39 alphanumerics with single inner
+              hyphens; name 1-100 of letters, digits, ., _ and -, never . or ..)
+  branch      strict-input branchName ([A-Za-z0-9][A-Za-z0-9._/-]{0,199} with no .., //, @{, trailing / or .,
+              or segment starting with . or ending in .lock) and also consent-ref's refname check
   Values are never trimmed, case-folded, decoded or normalised before these checks, so look-alikes stay unknown.
 
 Where the verified scope comes from:
