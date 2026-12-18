@@ -66,13 +66,38 @@ function fieldRules(line) {
   return [];
 }
 
+// Escaped text such as JSON inside a JSON string hides its quotes behind backslashes, so each line is also
+// scanned after up to three rounds of unescaping. An escaped newline splits the variant into separate lines.
+const MAX_UNESCAPE = 3;
+const ESCAPE = /\\(u[0-9a-fA-F]{4}|[\s\S])/g;
+const unescapeOnce = text => text.replace(ESCAPE, (_, c) => {
+  if (c.length === 5) return String.fromCharCode(Number.parseInt(c.slice(1), 16));
+  return c === 'n' || c === 'r' ? '\n' : c === 't' ? '\t' : c;
+});
+
+function variants(line) {
+  const out = [line];
+  for (let current = line, round = 0; round < MAX_UNESCAPE && current.includes('\\'); round++) {
+    const next = unescapeOnce(current);
+    if (next === current) break;
+    out.push(next);
+    current = next;
+  }
+  return out;
+}
+
 /** @returns {{path: string, line: number, rule: string}[]} */
 export function scanText(path, text) {
   const findings = [];
   text.split('\n').forEach((content, index) => {
-    const line = index + 1;
-    for (const [rule, pattern] of RULES) if (pattern.test(content)) findings.push({ path, line, rule });
-    for (const rule of fieldRules(content)) findings.push({ path, line, rule });
+    const rules = new Set();
+    for (const variant of variants(content)) {
+      for (const part of variant.split('\n')) {
+        for (const [rule, pattern] of RULES) if (pattern.test(part)) rules.add(rule);
+        for (const rule of fieldRules(part)) rules.add(rule);
+      }
+    }
+    for (const rule of rules) findings.push({ path, line: index + 1, rule });
   });
   return findings;
 }
