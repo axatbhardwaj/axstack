@@ -246,6 +246,45 @@ export function collect({ pullRequest, repository, rules, recheck }) {
 
 const blockersOf = terms => terms.filter(({ state }) => state === 'fail' || state === 'unknown').map(({ term }) => term);
 
+const PAGE = 'pageInfo { hasNextPage }';
+const ACTOR = 'author { login __typename }';
+const VARIABLES = 'query($owner: String!, $name: String!, $number: Int!)';
+const QUERY = `${VARIABLES} { repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+  number headRefOid baseRefOid baseRefName body reviewDecision
+  autoMergeRequest { enabledAt mergeMethod } mergeQueueEntry { state position }
+  reviewRequests(first: 100) { ${PAGE} nodes { requestedReviewer { __typename
+    ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { slug } } } }
+  reviews(first: 100) { ${PAGE} nodes { id state body submittedAt ${ACTOR} commit { oid } } }
+  comments(first: 100) { ${PAGE} nodes { body ${ACTOR} } }
+  reviewThreads(first: 100) { ${PAGE} nodes { isResolved } }
+  commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { ${PAGE} nodes { __typename
+    ... on CheckRun { name status conclusion } ... on StatusContext { context state } } } } } } }
+} } }`;
+const RECHECK = `${VARIABLES} { repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+  headRefOid baseRefOid baseRefName } } }`;
+
+// GET or GraphQL query only. A REST HTTP error becomes {httpStatus} so its term is unknown.
+function gh(args) {
+  const result = Bun.spawnSync(['gh', 'api', ...args], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+  if (result.exitCode === 0 && !result.signalCode) return JSON.parse(result.stdout.toString());
+  const stderr = result.stderr.toString().trim();
+  const status = /HTTP (\d{3})/.exec(stderr)?.[1];
+  if (status) return { httpStatus: Number(status) };
+  throw Error(`gh api ${args[0]} failed: ${stderr.split('\n')[0]}`);
+}
+
+function fetchLive(repo, number) {
+  const [owner, name] = repo.split('/');
+  const variables = ['-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${number}`];
+  const pullRequest = gh(['graphql', '-f', `query=${QUERY}`, ...variables]);
+  const base = pullRequest?.data?.repository?.pullRequest?.baseRefName;
+  const branch = typeof base === 'string' ? base.split('/').map(encodeURIComponent).join('/') : null;
+  const repository = gh([`repos/${repo}`]);
+  const rules = branch ? gh([`repos/${repo}/rules/branches/${branch}?per_page=100`]) : null;
+  const recheck = gh(['graphql', '-f', `query=${RECHECK}`, ...variables]);
+  return { pullRequest, repository, rules, recheck };
+}
+
 export function main(argv) {
   try {
     if (argv.join(' ') === '--help' || argv.join(' ') === 'collect --help') {
@@ -253,11 +292,11 @@ export function main(argv) {
       return 0;
     }
     const args = options(argv);
-    if (!args['--input']) throw Error('live mode is not implemented');
-    const result = collect(readInput(args['--input']));
-    const output = { schemaVersion: 1, tool: 'forge-collect', mode: 'collect', ...result, grantsAuthority: false };
+    const responses = args['--input'] ? readInput(args['--input']) : fetchLive(args['--repo'], args['--pr']);
+    const { terms, blockers, prFile } = collect(responses);
+    const output = { schemaVersion: 1, tool: 'forge-collect', mode: 'collect', terms, grantsAuthority: false, blockers, prFile };
     console.log(JSON.stringify(output, null, args['--json'] ? 0 : 2));
-    return result.blockers.length ? 2 : 0;
+    return blockers.length ? 2 : 0;
   } catch (error) {
     console.error(`forge-collect: ${error.message}`);
     return 1;
