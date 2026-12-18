@@ -370,40 +370,163 @@ const AUDIT_HELP = `schedule-drift audit — five-host schedule, trigger and run
                   runs:{complete:true,receipts:[{triggerId|scheduledTaskId,runId,status,at}]}}.
                  declared comes from the host's private binding. registry and journal are the
                  native workflow observe input; runs are saved run receipts for the same host.
-                 An export naming a host outside the five exits 1; an unreadable one is ignored.
+                 Export sections require every field listed here and tolerate extra fields;
+                 a receipt has exactly these keys. An export naming a host outside the five
+                 exits 1. An unreadable or unaccounted export makes every host export unknown:
+                 an unreadable file, invalid JSON, a non-object or a missing or empty host.
   --now ISO      Observation time with timezone. Required.
   --max-age-seconds N     Maximum export age, inclusive; default 300. Future exports are unknown.
   --run-window-seconds N  A receipt counts as recent when its at is within N seconds before
                           --now; default 86400.
   --json         Print the JSON report (default output is also JSON).
   --help         Show this help.
+Times are full ISO date-times with Z or +HH:MM and real calendar and clock bounds; a time that
+only parses by rolling over (for example 2026-02-30) is malformed, and a malformed --now exits 1.
+Every input is decoded before evaluation; malformed evidence is unknown and is never dropped.
 Rows: one required row per host io, iobook, iobox, iosatellite, axat-vps, in that order,
 each with terms HOST.export, HOST.schedules, HOST.triggers, HOST.runs.
-  export     one fresh complete export for the host; missing, duplicate, stale, future,
-             incomplete or malformed is unknown and makes the host's other terms unknown.
-  schedules  each declared schedule exists exactly once with its declared enabled state.
-             No declaration is unknown; an empty declaration is n/a.
+  export     one fresh complete export for the host; every task row needs a
+             unique non-empty scheduledTaskId and a boolean enabled. A missing, duplicate, stale,
+             future, incomplete or malformed export is unknown and makes the host's other terms unknown.
+  schedules  each declared schedule (unique IDs) exists with its declared enabled state.
+             A missing or malformed declaration is unknown; an empty declaration is n/a.
   triggers   loader problem is null, each declared workflow is registered once at its version
-             and triggers, and no undeclared workflow is registered. Each registered trigger
-             "every N<s|m|h|d>" has exactly one journal entry NAME/every:<ms> whose nextAt is
-             after exportedAt and at most one interval later, and no other journal entry exists.
-             A missing registry, an incomplete or malformed journal, or a trigger in any other
-             form is unknown.
+             and triggers, and no undeclared workflow is registered. Trigger lists are
+             compared as sets. Each registered trigger "every N<s|m|h|d>" has exactly one journal entry
+             NAME/every:<ms> whose nextAt is after exportedAt and at most one interval later, and
+             no other journal entry exists. A missing or malformed declaration or registry, an
+             incomplete or malformed journal, or a trigger in any other form is unknown.
   runs       each active trigger (every registered trigger, every journal trigger and every
              enabled task) has its own receipt within the run window. A receipt carries exactly
-             one of triggerId or scheduledTaskId plus runId, status and a timezone-qualified at.
-             A registered trigger without one fails; an incomplete list or any malformed receipt
-             is unknown; no active trigger is n/a. Receipt status is recorded, not judged.
+             one of triggerId or scheduledTaskId plus runId, status and at. Receipts keep
+             one owner per runId: started and completed receipts of one owner may share it.
+             The registry, journal and receipts are validated before n/a: a malformed one, an
+             incomplete list, a runId with two owners or a future receipt is unknown. A
+             registered trigger without a recent receipt fails; no active trigger is n/a.
+             Receipt status is recorded, not judged.
   When terms disagree, fail outranks unknown, which outranks pass.
 No writes, subprocesses, network, database access, schedule mutations or persistent state.
-Evidence prints counts, workflow names and hashed schedule IDs, never prompts or host values.
-Output: {schemaVersion:1, tool, mode, observedAt, terms:[{term, state, evidence}], counts,
-grantsAuthority:false}. Output never grants authority.
+Evidence prints counts, workflow names, hashed schedule IDs and malformed JSON paths, never
+prompts or host values.
+Output: {schemaVersion:1, tool, mode, observedAt, unaccountedExports, terms:[{term, state,
+evidence}], counts, grantsAuthority:false}. Output never grants authority.
 Exit: 0 every term passes or is n/a, 1 invalid usage, 2 any fail or unknown.
 `;
 const AUDIT_HOSTS = ['io', 'iobook', 'iobox', 'iosatellite', 'axat-vps'];
 const idHash = (value) => sha256(String(value)).slice(0, 12);
-const worst = (states) => states.includes('fail') ? 'fail' : states.includes('unknown') ? 'unknown' : 'pass';
+const sorted = (values) => [...values].sort();
+
+// Full zoned ISO time with real calendar and clock bounds; Bun's Date.parse alone rolls 2026-02-30 over.
+function isoTime(value) {
+  const match = typeof value === 'string' &&
+    /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d{1,9})?(?:Z|[+-](\d\d):(\d\d))$/.exec(value);
+  if (!match) return NaN;
+  const [year, month, day, hour, minute, second, offsetHour = 0, offsetMinute = 0] = match.slice(1).map((v) => Number(v ?? 0));
+  const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return month >= 1 && month <= 12 && day >= 1 && day <= days && hour <= 23 && minute <= 59 && second <= 59 &&
+    offsetHour <= 23 && offsetMinute <= 59 ? Date.parse(value) : NaN;
+}
+
+// Decoders return {value} or {unknown: path, reason}; evaluators only see decoded values.
+class Unknown extends Error {
+  constructor(path, reason) { super(reason); this.path = path; }
+}
+const need = (ok, path, reason) => { if (!ok) throw new Unknown(path, reason); };
+const decode = (fn, ...args) => {
+  try { return { value: fn(...args) }; } catch (error) {
+    if (error instanceof Unknown) return { unknown: error.path, reason: error.message };
+    throw error;
+  }
+};
+const plain = (v, path) => { need(object(v), path, 'expected an object'); return v; };
+const list = (v, path) => { need(Array.isArray(v), path, 'expected a list'); return v; };
+const text = (v, path) => { need(nonempty(v), path, 'expected a non-empty string'); return v; };
+const flag = (v, path) => { need(typeof v === 'boolean', path, 'expected a boolean'); return v; };
+const distinct = (values, path) => { need(new Set(values).size === values.length, path, 'duplicate identity'); return values; };
+const instant = (v, path) => { const ms = isoTime(v); need(Number.isFinite(ms), path, 'expected a calendar-valid zoned time'); return ms; };
+
+// Rows of {scheduledTaskId, enabled} with unique IDs, as a Map from ID to enabled.
+function decodeSwitches(rows, path) {
+  const decoded = list(rows, path).map((row, i) => {
+    plain(row, `${path}[${i}]`);
+    return [text(row.scheduledTaskId, `${path}[${i}].scheduledTaskId`), flag(row.enabled, `${path}[${i}].enabled`)];
+  });
+  distinct(decoded.map(([id]) => id), path);
+  return new Map(decoded);
+}
+
+function decodeHeader(source, now, maxAge) {
+  need(source.version === 1, 'version', 'expected version 1');
+  need(source.complete === true, 'complete', 'expected a complete export');
+  const exportedAt = instant(source.exportedAt, 'exportedAt'), age = (now - exportedAt) / 1000;
+  need(age >= 0 && age <= maxAge, 'exportedAt', 'stale or future export');
+  return { exportedAt, age, tasks: decodeSwitches(source.tasks, 'tasks') };
+}
+
+const UNIT_MS = { s: 1000, m: 60000, h: 3600000, d: 86400000 };
+// A registry trigger "every 30m" has the journal identity NAME/every:1800000; other forms are unknown.
+function decodeWorkflows(rows, path) {
+  const decoded = list(rows, path).map((row, i) => {
+    const at = `${path}[${i}]`;
+    plain(row, at);
+    need(Number.isSafeInteger(row.version) && row.version > 0, `${at}.version`, 'expected a positive integer');
+    const triggers = sorted(distinct(list(row.triggers, `${at}.triggers`).map((trigger, j) => {
+      need(typeof trigger === 'string' && /^every [1-9]\d*[smhd]$/.test(trigger), `${at}.triggers[${j}]`, 'expected every N<s|m|h|d>');
+      return trigger;
+    }), `${at}.triggers`));
+    const name = text(row.name, `${at}.name`);
+    const ids = triggers.map((trigger) => {
+      const ms = Number(trigger.slice(6, -1)) * UNIT_MS[trigger.at(-1)];
+      return { id: `${name}/every:${ms}`, ms };
+    });
+    distinct(ids.map((t) => t.id), `${at}.triggers`);
+    return { name, version: row.version, triggers, ids };
+  });
+  distinct(decoded.map((row) => row.name), path);
+  return decoded;
+}
+
+function decodeRegistry(registry) {
+  plain(registry, 'registry');
+  const definition = plain(registry.definition, 'registry.definition');
+  need(Object.hasOwn(definition, 'problem') && (definition.problem === null || nonempty(definition.problem)),
+    'registry.definition.problem', 'expected null or a non-empty string');
+  return { problem: definition.problem, workflows: decodeWorkflows(registry.workflows, 'registry.workflows') };
+}
+
+function decodeJournal(journal) {
+  plain(journal, 'journal');
+  need(journal.complete === true, 'journal.complete', 'expected a complete journal');
+  return list(journal.triggers, 'journal.triggers').map((row, i) => {
+    plain(row, `journal.triggers[${i}]`);
+    return { id: text(row.triggerId, `journal.triggers[${i}].triggerId`), nextAt: instant(row.nextAt, `journal.triggers[${i}].nextAt`) };
+  });
+}
+
+const RECEIPT_KEYS = ['at', 'runId', 'status'];
+// Receipts have exact keys and keep one owner per runId; a future receipt is unknown.
+function decodeRuns(runs, now) {
+  plain(runs, 'runs');
+  need(runs.complete === true, 'runs.complete', 'expected a complete receipt list');
+  const owners = new Map();
+  return list(runs.receipts, 'runs.receipts').map((row, i) => {
+    const at = `runs.receipts[${i}]`;
+    plain(row, at);
+    const keys = Object.keys(row).sort(), kind = keys.filter((key) => key === 'triggerId' || key === 'scheduledTaskId');
+    need(kind.length === 1 && equal(keys.filter((key) => key !== kind[0]), RECEIPT_KEYS), at, 'expected exactly one owner, runId, status and at');
+    const receipt = { owner: `${kind[0]}:${text(row[kind[0]], `${at}.${kind[0]}`)}`, runId: text(row.runId, `${at}.runId`),
+      status: text(row.status, `${at}.status`), at: instant(row.at, `${at}.at`) };
+    need(receipt.at <= now, `${at}.at`, 'future receipt');
+    need((owners.get(receipt.runId) ?? receipt.owner) === receipt.owner, `${at}.runId`, 'one runId with two owners');
+    owners.set(receipt.runId, receipt.owner);
+    return receipt;
+  });
+}
+
+const unknownEvidence = (...results) => {
+  const bad = results.find((result) => 'unknown' in result);
+  return { malformed: bad.unknown, reason: bad.reason };
+};
 
 function auditOptions(argv) {
   const args = { '--export': [], '--max-age-seconds': '300', '--run-window-seconds': '86400' }, seen = new Set();
@@ -418,134 +541,91 @@ function auditOptions(argv) {
     else args[key] = value;
   }
   const positive = (value) => /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value));
-  if (!args['--export'].length || !Number.isFinite(time(args['--now'])) ||
+  if (!args['--export'].length || !Number.isFinite(isoTime(args['--now'])) ||
       !positive(args['--max-age-seconds']) || !positive(args['--run-window-seconds'])) {
     throw Error('expected --export FILE ..., timezone-qualified --now and positive --max-age-seconds and --run-window-seconds');
   }
   return args;
 }
 
-function auditSchedules(source) {
-  const declared = source.declared?.schedules;
-  if (!Array.isArray(declared) || !declared.every((d) => nonempty(d?.scheduledTaskId) && typeof d.enabled === 'boolean')) {
-    return ['unknown', 'schedule declaration missing or malformed'];
+function auditSchedules(header, declared) {
+  if ('unknown' in declared) return ['unknown', unknownEvidence(declared)];
+  if (!declared.value.size) return ['n/a', 'no declared schedules'];
+  const missing = [], mismatched = [];
+  for (const [id, enabled] of declared.value) {
+    if (!header.tasks.has(id)) missing.push(idHash(id));
+    else if (header.tasks.get(id) !== enabled) mismatched.push(idHash(id));
   }
-  if (!declared.length) return ['n/a', 'no declared schedules'];
-  const states = [], missing = [], mismatched = [];
-  for (const want of declared) {
-    const found = source.tasks.filter((task) => task?.scheduledTaskId === want.scheduledTaskId);
-    if (found.length !== 1) { missing.push(idHash(want.scheduledTaskId)); states.push('fail'); }
-    else if (typeof found[0].enabled !== 'boolean') states.push('unknown');
-    else if (found[0].enabled !== want.enabled) { mismatched.push(idHash(want.scheduledTaskId)); states.push('fail'); }
-    else states.push('pass');
-  }
-  return [worst(states), { declared: declared.length, missing, enabledMismatch: mismatched }];
+  return [missing.length || mismatched.length ? 'fail' : 'pass',
+    { declared: declared.value.size, missing: sorted(missing), enabledMismatch: sorted(mismatched) }];
 }
 
-const UNIT_MS = { s: 1000, m: 60000, h: 3600000, d: 86400000 };
-// A registry trigger "every 30m" has the journal identity NAME/every:1800000; other forms are unknown.
-const intervalMs = (trigger) => {
-  const match = typeof trigger === 'string' ? /^every ([1-9]\d*)([smhd])$/.exec(trigger) : null;
-  return match ? Number(match[1]) * UNIT_MS[match[2]] : null;
-};
-
-// Journal identities every registered trigger must have, or null when any registry row or trigger is malformed.
-function expectedTriggers(registry) {
-  const out = [];
-  for (const row of registry.workflows) {
-    if (!nonempty(row?.name) || !Array.isArray(row.triggers)) return null;
-    for (const trigger of row.triggers) {
-      const ms = intervalMs(trigger);
-      if (!ms) return null;
-      out.push({ id: `${row.name}/every:${ms}`, ms });
-    }
-  }
-  return out;
-}
-
-const validJournal = (journal) => journal?.complete === true && Array.isArray(journal.triggers) &&
-  journal.triggers.every((t) => nonempty(t?.triggerId) && Number.isFinite(time(t.nextAt)));
-
-function auditTriggers(source) {
-  const declared = source.declared?.workflows, registry = source.registry, journal = source.journal;
-  const validDeclared = Array.isArray(declared) && declared.every((w) => nonempty(w?.name) && Number.isSafeInteger(w.version) &&
-    Array.isArray(w.triggers));
-  if (!validDeclared || !object(registry?.definition) || !Object.hasOwn(registry.definition, 'problem') ||
-      !Array.isArray(registry.workflows) || !validJournal(journal)) {
-    return ['unknown', 'workflow declaration, registry or complete journal missing or malformed'];
-  }
-  const expected = expectedTriggers(registry);
-  if (!expected) return ['unknown', 'a registered trigger is not an every-N interval or a registry row is malformed'];
-  const names = declared.map((w) => w.name);
-  const drift = declared.filter((want) => {
-    const rows = registry.workflows.filter((row) => row?.name === want.name);
-    return rows.length !== 1 || rows[0].version !== want.version || !equal(rows[0].triggers, want.triggers);
+function auditTriggers(header, declared, registry, journal) {
+  if ([declared, registry, journal].some((result) => 'unknown' in result)) return ['unknown', unknownEvidence(declared, registry, journal)];
+  const { problem, workflows } = registry.value, wanted = declared.value, entries = journal.value;
+  if (problem === null && !wanted.length && !workflows.length && !entries.length) return ['n/a', 'no declared or registered workflows'];
+  const drift = wanted.filter((want) => {
+    const row = workflows.find((w) => w.name === want.name);
+    return !row || row.version !== want.version || !equal(row.triggers, want.triggers);
   }).map((w) => w.name);
-  const undeclared = registry.workflows.filter((row) => !names.includes(row.name)).map((row) => String(row.name));
-  const exportedAt = time(source.exportedAt);
-  const ids = expected.map((t) => t.id);
+  const undeclared = workflows.filter((row) => !wanted.some((w) => w.name === row.name)).map((row) => row.name);
+  const expected = workflows.flatMap((row) => row.ids), ids = expected.map((t) => t.id);
   const unscheduled = [], offCadence = [];
   for (const { id, ms } of expected) {
-    const rows = journal.triggers.filter((t) => t.triggerId === id);
-    const next = rows.length === 1 ? time(rows[0].nextAt) : NaN;
-    if (rows.length !== 1 || ids.filter((other) => other === id).length !== 1) unscheduled.push(id);
-    else if (!(next > exportedAt && next <= exportedAt + ms)) offCadence.push(id);
+    const rows = entries.filter((t) => t.id === id);
+    if (rows.length !== 1) unscheduled.push(id);
+    else if (!(rows[0].nextAt > header.exportedAt && rows[0].nextAt <= header.exportedAt + ms)) offCadence.push(id);
   }
-  const unregistered = journal.triggers.filter((t) => !ids.includes(t.triggerId)).map((t) => t.triggerId);
-  const problem = registry.definition.problem !== null;
-  if (!problem && !declared.length && !registry.workflows.length && !journal.triggers.length) return ['n/a', 'no declared or registered workflows'];
-  const state = problem || drift.length || undeclared.length || unscheduled.length || offCadence.length || unregistered.length ? 'fail' : 'pass';
-  return [state, { loaderProblem: problem, drift, undeclared, unscheduled, offCadence, unregistered }];
+  const unregistered = entries.filter((t) => !ids.includes(t.id)).map((t) => t.id);
+  const loaderProblem = problem !== null;
+  const state = loaderProblem || drift.length || undeclared.length || unscheduled.length || offCadence.length || unregistered.length ? 'fail' : 'pass';
+  return [state, { loaderProblem, drift: sorted(drift), undeclared: sorted(undeclared), unscheduled: sorted(unscheduled),
+    offCadence: sorted(offCadence), unregistered: sorted(new Set(unregistered)) }];
 }
 
-// A receipt has exactly one identity, a runId, a status and a timezone-qualified time.
-const validReceipt = (r) => object(r) && nonempty(r.runId) && nonempty(r.status) && Number.isFinite(time(r.at)) &&
-  ['triggerId', 'scheduledTaskId'].filter((key) => Object.hasOwn(r, key)).length === 1 &&
-  (nonempty(r.triggerId) || nonempty(r.scheduledTaskId));
-
-function auditRuns(source, now, windowMs) {
-  const expected = Array.isArray(source.registry?.workflows) ? expectedTriggers(source.registry) : null;
-  if (!expected || !validJournal(source.journal)) return ['unknown', 'active trigger inventory unknown'];
-  const triggerIds = [...new Set([...expected.map((t) => t.id), ...source.journal.triggers.map((t) => t.triggerId)])];
-  const active = [
-    ...triggerIds.map((id) => ['triggerId', id]),
-    ...source.tasks.filter((task) => task?.enabled === true && nonempty(task.scheduledTaskId)).map((task) => ['scheduledTaskId', task.scheduledTaskId]),
-  ];
+function auditRuns(header, registry, journal, runs, now, windowMs) {
+  if ([registry, journal, runs].some((result) => 'unknown' in result)) return ['unknown', unknownEvidence(registry, journal, runs)];
+  const triggers = new Set([...registry.value.workflows.flatMap((row) => row.ids.map((t) => t.id)), ...journal.value.map((t) => t.id)]);
+  const active = [...[...triggers].map((id) => [`triggerId:${id}`, id]),
+    ...[...header.tasks].filter(([, enabled]) => enabled).map(([id]) => [`scheduledTaskId:${id}`, `schedule:${idHash(id)}`])];
   if (!active.length) return ['n/a', 'no active triggers'];
-  const receipts = source.runs?.complete === true && Array.isArray(source.runs.receipts) ? source.runs.receipts : null;
-  if (!receipts?.every(validReceipt)) return ['unknown', { active: active.length, receipts: 'incomplete, missing or malformed' }];
-  const recent = (r) => time(r.at) <= now && time(r.at) >= now - windowMs;
-  const missing = active.filter(([key, id]) => !receipts.some((r) => r[key] === id && recent(r)))
-    .map(([key, id]) => key === 'triggerId' ? id : `schedule:${idHash(id)}`);
-  return [missing.length ? 'fail' : 'pass', { active: active.length, withoutRecentReceipt: missing, windowSeconds: windowMs / 1000 }];
+  const missing = active.filter(([owner]) => !runs.value.some((r) => r.owner === owner && r.at >= now - windowMs)).map(([, shown]) => shown);
+  return [missing.length ? 'fail' : 'pass', { active: active.length, withoutRecentReceipt: sorted(missing), windowSeconds: windowMs / 1000 }];
 }
 
 function auditHosts(args) {
   const byHost = new Map(AUDIT_HOSTS.map((host) => [host, []]));
-  let unreadable = 0;
+  let unaccounted = 0;
   for (const path of args['--export']) {
     let source;
-    try { source = JSON.parse(readFileSync(path, 'utf8')); } catch { unreadable++; continue; }
-    if (!object(source) || !nonempty(source.host)) { unreadable++; continue; }
+    try { source = JSON.parse(readFileSync(path, 'utf8')); } catch { unaccounted++; continue; }
+    if (!object(source) || !nonempty(source.host)) { unaccounted++; continue; }
     if (!byHost.has(source.host)) throw Error('export names a host outside io, iobook, iobox, iosatellite, axat-vps');
     byHost.get(source.host).push(source);
   }
-  const now = time(args['--now']), maxAge = Number(args['--max-age-seconds']), windowMs = Number(args['--run-window-seconds']) * 1000;
+  const now = isoTime(args['--now']), maxAge = Number(args['--max-age-seconds']), windowMs = Number(args['--run-window-seconds']) * 1000;
   const terms = [];
   for (const [host, rows] of byHost) {
-    const source = rows.length === 1 ? rows[0] : null;
-    const age = (now - time(source?.exportedAt)) / 1000;
-    const fresh = source?.version === 1 && source.complete === true && Array.isArray(source.tasks) &&
-      Number.isFinite(age) && age >= 0 && age <= maxAge;
-    terms.push({ term: `${host}.export`, state: fresh ? 'pass' : 'unknown', evidence: { exports: rows.length, ageSeconds: Number.isFinite(age) ? age : null } });
-    const facts = fresh ? [auditSchedules(source), auditTriggers(source), auditRuns(source, now, windowMs)]
-      : Array(3).fill(['unknown', 'no single fresh complete export for this host']);
+    const source = rows.length === 1 && !unaccounted ? rows[0] : null;
+    const header = source ? decode(decodeHeader, source, now, maxAge) : { unknown: null, reason: 'no single accounted export for this host' };
+    const exportEvidence = { exports: rows.length, unaccountedExports: unaccounted,
+      ageSeconds: 'value' in header ? header.value.age : null, ...('unknown' in header ? unknownEvidence(header) : {}) };
+    terms.push({ term: `${host}.export`, state: 'value' in header ? 'pass' : 'unknown', evidence: exportEvidence });
+    let facts = Array(3).fill(['unknown', 'no single fresh complete well-formed export for this host']);
+    if ('value' in header) {
+      const declared = decode((d) => plain(d, 'declared'), source.declared);
+      const schedules = 'value' in declared ? decode(decodeSwitches, declared.value.schedules, 'declared.schedules') : declared;
+      const workflows = 'value' in declared ? decode(decodeWorkflows, declared.value.workflows, 'declared.workflows') : declared;
+      const registry = decode(decodeRegistry, source.registry), journal = decode(decodeJournal, source.journal);
+      facts = [auditSchedules(header.value, schedules), auditTriggers(header.value, workflows, registry, journal),
+        auditRuns(header.value, registry, journal, decode(decodeRuns, source.runs, now), now, windowMs)];
+    }
     for (const [i, name] of ['schedules', 'triggers', 'runs'].entries()) {
       terms.push({ term: `${host}.${name}`, state: facts[i][0], evidence: facts[i][1] });
     }
   }
   const counts = Object.fromEntries(['pass', 'fail', 'unknown', 'n/a'].map((s) => [s, terms.filter((t) => t.state === s).length]));
-  return { schemaVersion: 1, tool: 'schedule-drift', mode: 'audit', observedAt: args['--now'], unreadableExports: unreadable,
+  return { schemaVersion: 1, tool: 'schedule-drift', mode: 'audit', observedAt: args['--now'], unaccountedExports: unaccounted,
     terms, counts, grantsAuthority: false };
 }
 
