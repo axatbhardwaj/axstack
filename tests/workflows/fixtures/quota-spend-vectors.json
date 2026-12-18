@@ -1,0 +1,135 @@
+{
+ "generator": "Python 3 fractions.Fraction shares rounded half to even, checked against decimal ROUND_HALF_EVEN; floatBaseline replays the 18 Dec float formula for the work shares",
+ "categories": [["Status", "status|monitor"], ["Reviews", "review"], ["Planning", "\\bplan"]],
+ "cases": [
+  {
+   "name": "cached 1, 3, 44",
+   "note": "Exact tie: Building is 3/48 = 6.25 percent and Status 93.75; half to even gives 6.2 and 93.8.",
+   "exclude": null,
+   "inputs": [
+    {"host": "io", "rows": [
+     {"title": "Status a", "model": "claude-x", "inp": 1, "cached": 1, "created": 0, "outp": 0, "tid": "t"},
+     {"title": "Build b", "model": "claude-x", "inp": 3, "cached": 3, "created": 0, "outp": 0, "tid": "t"},
+     {"title": "Status c", "model": "gpt-6", "inp": 44, "cached": 44, "created": 0, "outp": 0, "tid": "t"}
+    ]}
+   ],
+   "expect": {
+    "turns": 3,
+    "weighted": 4.8,
+    "work": [["Status", 93.8], ["Building", 6.2]],
+    "labs": [["OpenAI", 91.7], ["Claude", 8.3]],
+    "hosts": [["io", 100.0]],
+    "matrix": {"Building": {"Claude": 6.2}, "Status": {"Claude": 2.1, "OpenAI": 91.7}},
+    "dropped": {"turns": 0, "weighted": 0.0, "share": 0.0}
+   },
+   "floatBaseline": {"Building": 6.3, "Status": 93.8}
+  },
+  {
+   "name": "cached 1, 14, 17",
+   "note": "Exact tie: Status holds 1 and 17 of 32, which is 56.25 percent; half to even gives 56.2.",
+   "exclude": null,
+   "inputs": [
+    {"host": "io", "rows": [
+     {"title": "Status a", "model": "claude-x", "inp": 1, "cached": 1, "created": 0, "outp": 0, "tid": "t"},
+     {"title": "Build b", "model": "gpt-6", "inp": 14, "cached": 14, "created": 0, "outp": 0, "tid": "t"},
+     {"title": "Status c", "model": "claude-x", "inp": 17, "cached": 17, "created": 0, "outp": 0, "tid": "t"}
+    ]}
+   ],
+   "expect": {
+    "turns": 3,
+    "weighted": 3.2,
+    "work": [["Status", 56.2], ["Building", 43.8]],
+    "labs": [["Claude", 56.2], ["OpenAI", 43.8]],
+    "hosts": [["io", 100.0]],
+    "matrix": {"Building": {"OpenAI": 43.8}, "Status": {"Claude": 56.2}},
+    "dropped": {"turns": 0, "weighted": 0.0, "share": 0.0}
+   },
+   "floatBaseline": {"Building": 43.8, "Status": 56.3}
+  },
+  {
+   "name": "quarters of 16",
+   "note": "Weights 1, 3, 5 and 7 of 16 are exact quarter ties in work, lab and matrix.",
+   "exclude": null,
+   "inputs": [
+    {"host": "io", "rows": [
+     {"title": "Status a", "model": "claude-x", "inp": 1, "cached": 0, "created": 0, "outp": 0, "tid": "t"},
+     {"title": "Review b", "model": "gpt-6", "inp": 3, "cached": 0, "created": 0, "outp": 0, "tid": "t"},
+     {"title": "Plan c", "model": "gemini-4-neon-high", "inp": 5, "cached": 0, "created": 0, "outp": 0, "tid": "t"},
+     {"title": "Other d", "model": "other-model", "inp": 7, "cached": 0, "created": 0, "outp": 0, "tid": "t"}
+    ]}
+   ],
+   "expect": {
+    "turns": 4,
+    "weighted": 16.0,
+    "work": [["Building", 43.8], ["Planning", 31.2], ["Reviews", 18.8], ["Status", 6.2]],
+    "labs": [["Other", 43.8], ["Google", 31.2], ["OpenAI", 18.8], ["Claude", 6.2]],
+    "hosts": [["io", 100.0]],
+    "matrix": {"Building": {"Other": 43.8}, "Planning": {"Google": 31.2}, "Reviews": {"OpenAI": 18.8}, "Status": {"Claude": 6.2}},
+    "dropped": {"turns": 0, "weighted": 0.0, "share": 0.0}
+   },
+   "floatBaseline": {"Building": 43.8, "Planning": 31.2, "Reviews": 18.8, "Status": 6.2}
+  },
+  {
+   "name": "mixed two hosts",
+   "note": "Every weight term, the uncached floor, null title and model, and two hosts.",
+   "exclude": null,
+   "inputs": [
+    {"host": "io", "rows": [
+     {"title": "Review the parser", "model": "claude-opus-5-5", "inp": 900000, "cached": 700000, "created": 50000, "outp": 9000, "tid": "t"},
+     {"title": "Status monitor sweep", "model": "gpt-6.3-astra", "inp": 400000, "cached": 300000, "created": 0, "outp": 3000, "tid": "t"},
+     {"title": "Plan the cache", "model": "gemini-4-neon-high", "inp": 120000, "cached": 20000, "created": 0, "outp": 7000, "tid": "t"},
+     {"title": "Implement the cache", "model": "claude-fable-5-2", "inp": 300000, "cached": 250000, "created": 60000, "outp": 12000, "tid": "t"},
+     {"title": null, "model": null, "inp": 5000, "cached": 0, "created": 0, "outp": 100, "tid": null}
+    ]},
+    {"host": "iobox", "rows": [
+     {"title": "Second review pass", "model": "gpt-6.1-terra", "inp": 600000, "cached": 590000, "created": 0, "outp": 2000, "tid": "t"},
+     {"title": "Kitchen recipe chat", "model": "claude-opus-5-5", "inp": 800000, "cached": 100000, "created": 0, "outp": 40000, "tid": "t"},
+     {"title": "Planning notes", "model": "other-model", "inp": 70000, "cached": 0, "created": 0, "outp": 1000, "tid": "t"},
+     {"title": "Hydrogen pass", "model": "gemini-4-hydrogen-medium", "inp": 90000, "cached": 10000, "created": 0, "outp": 500, "tid": "t"},
+     {"title": "Floor case", "model": "gpt-6", "inp": 500, "cached": 600, "created": 100, "outp": 0, "tid": "t"}
+    ]}
+   ],
+   "expect": {
+    "turns": 10,
+    "weighted": 1922685.0,
+    "work": [["Building", 60.3], ["Reviews", 21.1], ["Planning", 11.0], ["Status", 7.5]],
+    "labs": [["Claude", 72.7], ["OpenAI", 11.7], ["Google", 11.5], ["Other", 4.2]],
+    "hosts": [["iobox", 59.7], ["io", 40.3]],
+    "matrix": {"Building": {"Claude": 55.7, "Google": 4.3, "OpenAI": 0.0, "Other": 0.3}, "Planning": {"Google": 7.1, "Other": 3.9}, "Reviews": {"Claude": 17.0, "OpenAI": 4.1}, "Status": {"OpenAI": 7.5}},
+    "dropped": {"turns": 0, "weighted": 0.0, "share": 0.0}
+   },
+   "floatBaseline": {"Building": 60.3, "Planning": 11.0, "Reviews": 21.1, "Status": 7.5}
+  },
+  {
+   "name": "mixed with exclude",
+   "note": "The same rows with one title dropped by --exclude.",
+   "exclude": "KITCHEN|recipe",
+   "inputs": [
+    {"host": "io", "rows": [
+     {"title": "Review the parser", "model": "claude-opus-5-5", "inp": 900000, "cached": 700000, "created": 50000, "outp": 9000, "tid": "t"},
+     {"title": "Status monitor sweep", "model": "gpt-6.3-astra", "inp": 400000, "cached": 300000, "created": 0, "outp": 3000, "tid": "t"},
+     {"title": "Plan the cache", "model": "gemini-4-neon-high", "inp": 120000, "cached": 20000, "created": 0, "outp": 7000, "tid": "t"},
+     {"title": "Implement the cache", "model": "claude-fable-5-2", "inp": 300000, "cached": 250000, "created": 60000, "outp": 12000, "tid": "t"},
+     {"title": null, "model": null, "inp": 5000, "cached": 0, "created": 0, "outp": 100, "tid": null}
+    ]},
+    {"host": "iobox", "rows": [
+     {"title": "Second review pass", "model": "gpt-6.1-terra", "inp": 600000, "cached": 590000, "created": 0, "outp": 2000, "tid": "t"},
+     {"title": "Kitchen recipe chat", "model": "claude-opus-5-5", "inp": 800000, "cached": 100000, "created": 0, "outp": 40000, "tid": "t"},
+     {"title": "Planning notes", "model": "other-model", "inp": 70000, "cached": 0, "created": 0, "outp": 1000, "tid": "t"},
+     {"title": "Hydrogen pass", "model": "gemini-4-hydrogen-medium", "inp": 90000, "cached": 10000, "created": 0, "outp": 500, "tid": "t"},
+     {"title": "Floor case", "model": "gpt-6", "inp": 500, "cached": 600, "created": 100, "outp": 0, "tid": "t"}
+    ]}
+   ],
+   "expect": {
+    "turns": 9,
+    "weighted": 1012685.0,
+    "work": [["Reviews", 40.1], ["Building", 24.6], ["Planning", 20.9], ["Status", 14.3]],
+    "labs": [["Claude", 48.1], ["OpenAI", 22.1], ["Google", 21.8], ["Other", 7.9]],
+    "hosts": [["io", 76.5], ["iobox", 23.5]],
+    "matrix": {"Building": {"Claude": 15.8, "Google": 8.2, "OpenAI": 0.0, "Other": 0.5}, "Planning": {"Google": 13.5, "Other": 7.4}, "Reviews": {"Claude": 32.3, "OpenAI": 7.8}, "Status": {"OpenAI": 14.3}},
+    "dropped": {"turns": 1, "weighted": 910000.0, "share": 47.3}
+   },
+   "floatBaseline": {"Building": 24.6, "Planning": 20.9, "Reviews": 40.1, "Status": 14.3}
+  }
+ ]
+}
