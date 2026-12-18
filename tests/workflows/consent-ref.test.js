@@ -92,7 +92,7 @@ test('dots, colons and at signs extend a name instead of ending it', () => {
   for (const patch of [
     { quote: 'Merge sample-dev/sample-repo.v2 into dev:next', target: 'dev:next' },
     { quote: 'Merge sample-dev/sample-repo.v2 into dev:next', repo: 'sample-dev/sample-repo.v2' },
-    { quote: 'sample-repo.v2 into dev:next or @dev', repo: 'sample-repo.v2', target: 'dev', action: 'next' },
+    { quote: 'Merge sample-dev/sample-repo.v2 into dev:next or @dev', repo: 'sample-dev/sample-repo.v2', action: 'next' },
   ]) {
     const { states } = check(input({ ...patch, source: { threadId: 'thread-owner-1', messageId: 'm8' } }, extra));
     expect(states).toMatchObject({ quote: 'pass', scope: 'fail' });
@@ -100,6 +100,25 @@ test('dots, colons and at signs extend a name instead of ending it', () => {
   const final = [message('m8', 'user', 'Merge sample-dev/sample-repo into dev.', '2026-12-17T11:00:00Z')];
   const ok = check(input({ quote: 'Merge sample-dev/sample-repo into dev.', source: { threadId: 'thread-owner-1', messageId: 'm8' } }, final));
   expect(ok.code).toBe(0);
+});
+
+test('a quote or name sliced from a longer token in the message fails', () => {
+  const at = (id, text) => ({ extra: [message(id, 'user', text, '2026-12-17T11:00:00Z')], source: { threadId: 'thread-owner-1', messageId: id } });
+  for (const [text, patch] of [
+    ['You may merge sample-dev/sample-repo into dev-preview now.', {}],
+    ['Into dev, merge sample-dev/sample-repo-sandbox now.', { quote: 'Into dev, merge sample-dev/sample-repo' }],
+    ['Please unmerge sample-dev/sample-repo into dev today.', {}],
+    ['Merge sample-dev/sample-repo into dev..main today.', { quote: 'Merge sample-dev/sample-repo into dev' }],
+  ]) {
+    const { extra, source } = at('m8', text);
+    const { code, states } = check(input({ ...patch, source }, extra));
+    expect(code).toBe(2);
+    expect(states.quote).toBe('fail');
+  }
+  const ranged = at('m8', 'Merge sample-dev/sample-repo into dev..main today.');
+  const { code, states } = check(input({ quote: 'Merge sample-dev/sample-repo into dev..main', source: ranged.source }, ranged.extra));
+  expect(code).toBe(2);
+  expect(states).toMatchObject({ quote: 'pass', scope: 'fail' });
 });
 
 test('expired references exit 2 and no expiry is not applicable', () => {
