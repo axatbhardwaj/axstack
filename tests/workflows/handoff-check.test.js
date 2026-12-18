@@ -675,10 +675,15 @@ test('round 1: GitHub autolinked references hold in typed fields and node labels
 });
 
 test('round 1: a nested numeric PR key in an untyped target names a PR', () => {
-  for (const target of [{ repo: R, reviews: [{ pr: 8 }] }, { repo: R, meta: { number: 8 } }, { repo: R, pullRequest: '8' },
-    { repo: R, data: [{ pull_request: { number: 8 } }] }, { reviews: [{ PR: 8 }] }]) {
+  // No other leaf here holds, so only the numeric value under pr or number can name the PR.
+  for (const target of [{ reviews: [{ pr: 8 }] }, { meta: { number: 8 } }, { data: [{ number: '8' }] }, { reviews: [{ pr: '8' }] },
+    { runId: 4, items: [[{ number: 8 }]] }]) {
     expectHeld(JSON.stringify(target), { ...readHold, step: { ...step, target } });
   }
+  // A PR-like key holds by itself, and a number under any other key names nothing.
+  expectHeld('PR-like key', { ...readHold, step: { ...step, target: { reviews: [{ pullRequest: { id: 'x' } }] } } });
+  const count = check({ hold: { ...readHold, step: { ...step, target: { count: 8, items: [{ size: 3 }] } } }, decisions: [decision()] });
+  expect([count.states.forge, count.calls]).toEqual(['n/a', []]);
 });
 
 test('round 1: untyped target keys never reach the output', () => {
