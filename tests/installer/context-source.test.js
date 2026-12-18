@@ -219,15 +219,84 @@ test('sync rollback without hosts/ leaves no empty hosts/ and pending-render kee
 
 test('first-entry mode correction interrupted right after pending.json reports rollback', () => {
   fx.commitTree({ 'core.md': 'Core.\n', 'modules/m.md': '---\nwhen: M\n---\nBody.\n' });
-  expect(fx.runCli(['sync', '--apply', '--json']).code).toBe(0);
-  chmodSync(`${fx.home}/${PROFILE}/core.md`, 0o644);
-  const ops = spawnSyncPreload(fx.home, ['sync', '--apply', '--json'], { AX_LOG_OPS: '1' }).ops;
+  const target = `${fx.root}/first-entry`;
+  const seed = () => {
+    rmSync(target, { recursive: true, force: true });
+    mkdirSync(target, { recursive: true, mode: 0o700 });
+    fx.writeBinding(target);
+    expect(fx.runCli(['sync', '--apply', '--json'], { targetHome: target }).code).toBe(0);
+    chmodSync(`${target}/${PROFILE}/core.md`, 0o644);
+  };
+  seed();
+  const ops = spawnSyncPreload(target, ['sync', '--apply', '--json'], { AX_LOG_OPS: '1' }).ops;
   const pendOp = ops.findIndex(l => l.includes(':rename:') && l.endsWith('/pending.json')) + 1;
-  chmodSync(`${fx.home}/${PROFILE}/core.md`, 0o644);
-  expect(spawnSyncPreload(fx.home, ['sync', '--apply', '--json'], { AX_KILL_AT: String(pendOp) }).code).not.toBe(0);
-  expect(fx.runCli(['recover', '--json'])).toMatchObject({ code: 0, json: { action: 'preview', state: 'rollback' } });
-  expect(fx.runCli(['recover', '--apply', '--json'])).toMatchObject({ code: 0, json: { action: 'applied', state: 'rollback' } });
-  expect(lstatSync(`${fx.home}/${PROFILE}/core.md`).mode & 0o777).toBe(0o644);
+  seed();
+  expect(spawnSyncPreload(target, ['sync', '--apply', '--json'], { AX_KILL_AT: String(pendOp) }).code).not.toBe(0);
+  expect(fx.runCli(['recover', '--json'], { targetHome: target })).toMatchObject({ code: 0, json: { action: 'preview', state: 'rollback' } });
+  expect(fx.runCli(['recover', '--apply', '--json'], { targetHome: target })).toMatchObject({ code: 0, json: { action: 'applied', state: 'rollback' } });
+  expect(lstatSync(`${target}/${PROFILE}/core.md`).mode & 0o777).toBe(0o644);
+});
+
+test('source-only sync refreshes restore boundary so restore preserves outputs, repeat stays write-free', () => {
+  const { commit: c1 } = fx.commitTree({
+    'core.md': 'Core.\n', 'modules/design.md': '---\nwhen: Design\n---\nBody v1.\n',
+  });
+  expect(fx.runCli(['sync', '--apply', '--json'])).toMatchObject({ code: 0, json: { action: 'applied', commit: c1 } });
+  const outputs = Object.fromEntries(OUTPUTS.map(p => [p, readFileSync(`${fx.home}/${p}`, 'utf8')]));
+
+  const { commit: c2 } = fx.commitTree({
+    'core.md': 'Core.\n', 'modules/design.md': '---\nwhen: Design\n---\nBody v2.\n',
+  });
+  expect(fx.runCli(['sync', '--apply', '--json'])).toMatchObject({ code: 0, json: { action: 'applied', commit: c2 } });
+  const afterSecond = treeSnapshot(fx.home);
+  expect(fx.runCli(['sync', '--apply', '--json'])).toMatchObject({ code: 0, json: { action: 'unchanged', commit: c2 } });
+  expect(treeSnapshot(fx.home)).toEqual(afterSecond);
+
+  expect(fx.runCli(['restore', '--apply', '--json'])).toMatchObject({ code: 0, json: { action: 'unchanged' } });
+  for (const p of OUTPUTS) expect(readFileSync(`${fx.home}/${p}`, 'utf8')).toBe(outputs[p]);
+  expect(fx.runCli(['doctor', '--json'])).toMatchObject({ code: 0, json: { action: 'current', source: 'current' } });
+});
+
+test('source added during sync is preserved as foreign, reported, held and rolled back', () => {
+  const m1 = '---\nwhen: One\n---\nFirst.\n', m2 = '---\nwhen: One\n---\nSecond.\n';
+  const extra = '---\nwhen: Extra\n---\nAdded mid-sync.\n', late = '---\nwhen: Late\n---\nAdded late.\n';
+  fx.commitTree({ 'core.md': 'Core v1.\n', 'modules/one.md': m1 });
+  expect(fx.runCli(['sync', '--apply', '--json']).code).toBe(0);
+  const beforeOut = Object.fromEntries(OUTPUTS.map(p => [p, readFileSync(`${fx.home}/${p}`, 'utf8')]));
+  const beforeManifest = readFileSync(`${fx.home}/${STATE}/manifest.json`, 'utf8');
+  const beforeSource = readFileSync(`${fx.home}/${STATE}/source.json`, 'utf8');
+
+  fx.commitTree({ 'core.md': 'Core v2.\n', 'modules/one.md': m2 });
+  const mid = context.runContextSync({
+    home: fx.home, apply: true, hostname: 'io', run: fx.runGh,
+    afterWrite(p) { if (p === `${PROFILE}/core.md`) putFile(fx.home, `${PROFILE}/modules/extra.md`, extra); },
+  });
+  expect(mid.action).toBe('held');
+  expect(mid.gaps.join('\n')).toContain(`${PROFILE}/modules/extra.md`);
+  expect(readFileSync(`${fx.home}/${PROFILE}/modules/extra.md`, 'utf8')).toBe(extra);
+  expect(readFileSync(`${fx.home}/${PROFILE}/core.md`, 'utf8')).toBe('Core v1.\n');
+  expect(readFileSync(`${fx.home}/${PROFILE}/modules/one.md`, 'utf8')).toBe(m1);
+  for (const p of OUTPUTS) expect(readFileSync(`${fx.home}/${p}`, 'utf8')).toBe(beforeOut[p]);
+  expect(readFileSync(`${fx.home}/${STATE}/manifest.json`, 'utf8')).toBe(beforeManifest);
+  expect(readFileSync(`${fx.home}/${STATE}/source.json`, 'utf8')).toBe(beforeSource);
+  expect(existsSync(`${fx.home}/${STATE}/writer/pending.json`)).toBe(true);
+
+  rmSync(`${fx.home}/${PROFILE}/modules/extra.md`);
+  expect(context.recoverContext(fx.home, { apply: true, isAlive: () => false }))
+    .toMatchObject({ action: 'applied', state: 'rollback' });
+  const lateRes = context.runContextSync({
+    home: fx.home, apply: true, hostname: 'io', run: fx.runGh,
+    afterWrite(p) { if (p === `${STATE}/source.json`) putFile(fx.home, `${PROFILE}/modules/late.md`, late); },
+  });
+  expect(lateRes.action).toBe('held');
+  expect(lateRes.gaps.join('\n')).toContain(`${PROFILE}/modules/late.md`);
+  expect(readFileSync(`${fx.home}/${PROFILE}/modules/late.md`, 'utf8')).toBe(late);
+  expect(readFileSync(`${fx.home}/${PROFILE}/core.md`, 'utf8')).toBe('Core v1.\n');
+  expect(readFileSync(`${fx.home}/${PROFILE}/modules/one.md`, 'utf8')).toBe(m1);
+  for (const p of OUTPUTS) expect(readFileSync(`${fx.home}/${p}`, 'utf8')).toBe(beforeOut[p]);
+  expect(readFileSync(`${fx.home}/${STATE}/manifest.json`, 'utf8')).toBe(beforeManifest);
+  expect(readFileSync(`${fx.home}/${STATE}/source.json`, 'utf8')).toBe(beforeSource);
+  expect(existsSync(`${fx.home}/${STATE}/writer/pending.json`)).toBe(true);
 });
 
 test('help documents sync, recover, doctor flags and side effects and rejects bad args', () => {
