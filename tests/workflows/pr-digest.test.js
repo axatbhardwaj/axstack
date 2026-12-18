@@ -81,3 +81,46 @@ test('GraphQL errors make readiness incomplete', () => {
   expect(result.exitCode).toBe(2);
   expect(result.stdout.toString()).toBe('');
 });
+
+// Characterisation of the flag-only mode: stdout, stderr and exit codes stay byte for byte.
+function flagRun(args, files = {}) {
+  const dir = makeTempDir(`${process.env.AXSTACK_TEST_TMP_ROOT ?? process.env.TMPDIR ?? '/tmp'}/axstack-pr-digest-`);
+  for (const [name, value] of Object.entries(files)) writeFileSync(`${dir}/${name}`, JSON.stringify(value));
+  const result = Bun.spawnSync(['bun', script, ...args.map((arg) => arg.replace('@', `${dir}/`))], { stdout: 'pipe', stderr: 'pipe' });
+  return { status: result.exitCode, output: result.stdout.toString(), error: result.stderr.toString() };
+}
+const sha256 = (text) => new Bun.CryptoHasher('sha256').update(text).digest('hex');
+
+test('flag mode keeps its exact exit 10 change bytes', () => {
+  const after = pr();
+  after.headRefOid = 'head-2';
+  after.labels.nodes = [];
+  const result = flagRun(['--input', '@input.json', '--watermark', '@watermark.json'],
+    { 'input.json': response(after), 'watermark.json': response(pr()) });
+  expect(result.status).toBe(10);
+  expect(result.error).toBe('');
+  expect(result.output).toBe('{"changes":[{"number":42,"fields":["headRefOid","labels"]}],"watermark":{"42":{"headRefOid":"head-2",' +
+    '"baseRefOid":"base-1","bodyDigest":"ffc79dcc5c36f748d180a487859f0507a4c08e16ea832e35252127a0558ca9ec","isDraft":false,' +
+    '"state":"OPEN","mergeable":"MERGEABLE","checks":[{"id":"check-1","name":"test","status":"COMPLETED","conclusion":"SUCCESS",' +
+    '"startedAt":"2026-09-30T00:00:00Z"}],"reviews":[{"id":"review-1","state":"APPROVED","updatedAt":"2026-09-30T00:00:00Z",' +
+    '"bodyDigest":"cada083c27dc6cd8a10e2ac665bb77ce681975913b7555bf3a82e5ce42382a04"}],"reviewRequests":[],"comments":[],' +
+    '"reviewThreads":[{"id":"thread-1","isResolved":false,"comments":[]}],"labels":[]}}}\n');
+});
+
+test('flag mode treats a missing watermark as an exit 10 full change', () => {
+  const result = flagRun(['--input', '@input.json', '--watermark', '@missing.json'], { 'input.json': response(pr()) });
+  expect(result.status).toBe(10);
+  expect(sha256(result.output)).toBe('6f5dbf60e8f9f5ffcea1a4480c49ec0c5afb32da0f5702a7840d2f9a6c7c59ec');
+});
+
+for (const [name, args, error] of [
+  ['help flag', ['--help'], 'PR digest incomplete: invalid argument: --help\n'],
+  ['missing watermark flag', ['--input', '@input.json'],
+    'PR digest incomplete: expected --watermark path and either --input path or --repo owner/name --prs 1,2\n'],
+  ['unknown flag', ['--bogus', 'x'], 'PR digest incomplete: invalid argument: --bogus\n'],
+]) test(`flag mode keeps exit 2 and its stderr for a ${name}`, () => {
+  const result = flagRun(args, { 'input.json': response(pr()) });
+  expect(result.status).toBe(2);
+  expect(result.output).toBe('');
+  expect(result.error).toBe(error);
+});
