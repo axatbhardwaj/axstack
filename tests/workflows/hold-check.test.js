@@ -399,7 +399,7 @@ const camel = (phrase) => words(phrase).map((w, i) => (i ? w[0].toUpperCase() + 
 const fullwidth = (s) => [...s].map((c) => (/[!-~]/.test(c) ? String.fromCharCode(c.charCodeAt(0) + 0xfee0) : c)).join('');
 const ASCII_MUTATIONS = [['as is', (p) => p], ['upper', (p) => p.toUpperCase()], ['underscore', (p) => words(p).join('_')],
   ['hyphen', (p) => words(p).join('-')], ['camel', camel], ['wrapped', (p) => `(${p}).`]];
-const UNICODE_MUTATIONS = [['nbsp', (p) => words(p).join('\u00a0')], ['curly quotes', (p) => `\u201c${p}\u201d`],
+const UNICODE_MUTATIONS = [['nbsp', (p) => `\u00a0${words(p).join('\u00a0')}`], ['curly quotes', (p) => `\u201c${p}\u201d`],
   ['fullwidth', fullwidth], ['zero-width', (p) => `${p[0]}\u200b${p.slice(1)}`],
   ['homoglyph', (p) => p.replace(/[aeo]/, (c) => ({ a: '\u0430', e: '\u0435', o: '\u043e' })[c]) + (/[aeo]/.test(p) ? '' : '\u0430')],
   ['bidi', (p) => `\u202e${p}`], ['combining', (p) => `${p}\u0301`]];
@@ -514,7 +514,7 @@ test('record matrix: waitKind is a closed set pinned to wait-record.js', () => {
 });
 
 test('record matrix: a real read-only waiting-turn record allows a read-only step', () => {
-  const i = built('read-only', { repo: R, pr: 41 }, { description: 'Read the review comments' });
+  const i = built('read-only', { repo: R, pr: 41 }, { description: 'Read the PR diff' });
   i.record.nextAction.mode = 'read-only';
   expect(classify(i).code).toBe(0);
 });
