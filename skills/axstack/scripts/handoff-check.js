@@ -61,8 +61,9 @@ Scope: derived once from the whole hold. Every string leaf of hold.record (array
   invalid, unknown-key or evidence-less record (authority.evidence missing, empty or blank) makes forge unknown.
 Allow list: a pointer is non-PR only when it fully matches one of these closed grammars; there is no deny list.
     token          [a-z][a-z-]* with one optional ":" and the same again (no digit, case, =, #, !, /, %, _)
-    T3 thread link t3-thread://ID or t3-thread://ID/ID, bare or in angle brackets, each ID wait-record.js validId
-                   ([A-Za-z0-9][A-Za-z0-9:._%@+-]{0,255}, no ".."), as in wait-record.test.js t3-thread://thr-1
+    T3 thread link t3-thread://ID or t3-thread://ID/ID, bare or in angle brackets (wait-record.js threadLink, as
+                   in wait-record.test.js t3-thread://thr-1), each ID a token, so t3-thread://thr-1 itself and
+                   t3-thread://github.com/pull-8 are unresolved
     instant        wait-record.js RFC 3339 instant, as in wait-record.test.js 2026-12-11T10:00:00Z
   The only comparable PR pointer is a githubPrUrl (owner/name#n, case-folded). Everything else is unresolved and
   never discarded because another pointer matched. A typed step target is one small shape check whose fields are
@@ -77,9 +78,9 @@ Strict input: a local section keeps the agreed lib/strict-input.js rows under th
     branchName   ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ with no .., //, @{, trailing / or ., or .lock suffix
     githubPrUrl  exactly https://github.com/<owner>/<name>/pull/<n>, n 1 to 15 digits with no leading zero, kept
                  a string; no query, fragment, port, userinfo, percent-escape or trailing slash
-Over-holding is accepted: ids with digits (run-1, a UUID or a commit SHA), file names such as progress.md, any URL
-  other than a canonical PR URL, uppercase repositories and free-text scopes are unresolved and hold forge unknown,
-  because only an allow-listed grammar can prove a pointer names no pull request.
+Over-holding is accepted: ids with digits (run-1, a UUID, a commit SHA or a T3 link to one), file names such as
+  progress.md, owner/name slugs outside a typed target, any URL other than a githubPrUrl and free-text scopes are
+  unresolved and hold forge unknown, because only an allow-listed grammar can prove a pointer names no pull request.
 Open gap: a PR named only by an opaque token dependency.id (such as upstream-pr) beside a prose dependency.kind
   carries nothing comparable and is not seen; closing it needs a typed PR dependency in Wait v2.
 A helper that cannot start, exits 1, times out (${TIMEOUT_MS / 1000} s) or prints no valid output is unknown; a
@@ -222,9 +223,10 @@ export function githubPrUrl(s) {
 // or _ can appear, so that no token can carry a PR number.
 const TOKEN = '[a-z][a-z-]*';
 const TOKEN_POINTER = new RegExp(`^${TOKEN}(?::${TOKEN})?$`);
-// T3 thread link: wait-record.js threadLink (t3-thread://, bare or in angle brackets) with one or two ids of its
-// validId shape, as in wait-record.test.js 't3-thread://thr-1'.
-const T3_ID = '[A-Za-z0-9][A-Za-z0-9:._%@+-]{0,255}';
+// T3 thread link: wait-record.js threadLink's scheme and forms (t3-thread://, bare or in angle brackets, as in
+// wait-record.test.js 't3-thread://thr-1') with one or two token ids, because an id with digits or dots, such as
+// t3-thread://github.com/pull-8, could carry a PR.
+const T3_ID = `${TOKEN}(?::${TOKEN})?`;
 const T3_LINK = new RegExp(`^(?:t3-thread://${T3_ID}(?:/${T3_ID})?|<t3-thread://${T3_ID}(?:/${T3_ID})?>)$`);
 // RFC 3339 instant: wait-record.js instant, as in wait-record.test.js recordedAt '2026-12-11T10:00:00Z'.
 const INSTANT = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/;
@@ -237,7 +239,7 @@ const TARGET_PATH = new RegExp(`^${SEGMENT}(?:/${SEGMENT})*$`);
 export function classifyPointer(value) {
   const pr = githubPrUrl(value);
   if (pr) return { kind: 'pr', key: prKey(`${pr.repo.owner}/${pr.repo.name}`, pr.pr) };
-  const allowed = TOKEN_POINTER.test(value) || INSTANT.test(value) || (T3_LINK.test(value) && !value.includes('..'));
+  const allowed = TOKEN_POINTER.test(value) || INSTANT.test(value) || T3_LINK.test(value);
   return { kind: allowed ? 'other' : 'unresolved' };
 }
 
