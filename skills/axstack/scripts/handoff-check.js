@@ -59,13 +59,15 @@ Terms, in this fixed order: ${TERMS.join(', ')} (state pass|fail|unknown|n/a).
 Scope: derived once from the whole hold. The pointer leaves of hold.record are wake.id, dependency.id,
   dependency.evidence[*], authority.evidence, nextAction.evidence and lastMeaningfulProgress.evidence. The other
   non-prose leaves (runId, recordedAt, owner.*, cleanupOwner.*, conditionId, authority.scope and the closed enums) are
-  typed fields that validateWaitRecord checks, so they are not classified; but a typed field that is PR-like (after
-  up to three percent-decodings: a leftover escape, a character outside printable ASCII and space, a URL scheme
-  other than a leading t3-thread://, # or !, the letters pr, pull or mr, merge before request, or a bare number) is
-  unresolved; waitKind is exempt because own-pr-ci-review already makes forge apply. Prose paths are the ones
-  hold-check reports. The scope is unresolved unless the record is a waiting-turn that wait-record.js
-  validateWaitRecord accepts and hold-check's shape and authority-source terms both pass, so that a closing,
-  invalid, unknown-key or evidence-less record (authority.evidence missing, empty or blank) makes forge unknown.
+  typed fields that validateWaitRecord checks, so they are not classified; but a typed field that is PR-like is
+  unresolved. PR-like is checked after percent-decoding to a fixed point (a decode error or 16 rounds still
+  changing holds): GitHub's autolinked references (#N, owner/repo#N, GH-N, issue and pull request URLs with or
+  without a scheme), the letters pr, pull or mr, merge before request, !, a bare number, a character outside
+  printable ASCII and space, or a URL scheme other than a leading t3-thread://. waitKind is exempt because
+  own-pr-ci-review already makes forge apply. Prose paths are the ones hold-check reports. The scope is
+  unresolved unless the record is a waiting-turn that wait-record.js validateWaitRecord accepts and hold-check's
+  shape and authority-source terms both pass, so that a closing, invalid, unknown-key or evidence-less record
+  (authority.evidence missing, empty or blank) makes forge unknown.
 Allow list: a pointer is non-PR only when it fully matches one of these closed grammars; there is no deny list.
     token          [a-z][a-z-]* with one optional ":" and the same again (no digit, case, =, #, !, /, %, _)
     T3 thread link t3-thread://ID or t3-thread://ID/ID (wait-record.js threadLink, as in wait-record.test.js
@@ -263,23 +265,32 @@ export function classifyPointer(value) {
 // that validateWaitRecord, required for a resolved scope, already checks.
 const POINTER_PATH = /^record\.(?:wake\.id|dependency\.id|dependency\.evidence\[\d+\]|authority\.evidence|nextAction\.evidence|lastMeaningfulProgress\.evidence)$/;
 
-// A typed field must still never hide a PR, so that skipping its classification grants nothing. It is PR-like when,
-// after up to three percent-decodings, it holds a leftover escape, any character outside printable ASCII and space,
-// a URL scheme other than a leading t3-thread://, a # or !, the letters pr, pull or mr, merge before request, or is a
-// bare number. waitKind is exempt, because own-pr-ci-review is a closed value that already makes forge apply.
+// A typed field must still never hide a PR, so that skipping its classification grants nothing. The value is
+// percent-decoded to a fixed point first; a decode error or a value still changing after 16 rounds holds.
+// PR-like forms, in one set:
+//   GitHub's autolinked references (https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-
+//   formatting/autolinked-references-and-urls): #N and owner/repo#N, GH-N, and issue and pull request URLs, with or
+//   without a scheme (/issues/N, /pull/N, /pulls/N);
+//   the pr, pull and mr letter runs, merge before request, a ! shorthand and a bare number;
+//   any character outside printable ASCII and space, and any URL scheme other than a leading t3-thread://.
+// waitKind is exempt, because own-pr-ci-review is a closed value that already makes forge apply.
 // This deny list is deliberate: it only adds holds and never grants a pass, and full allow lists here would hold every
 // real record again.
+const MAX_DECODE_ROUNDS = 16;
+const GITHUB_AUTOLINK = /#\d|(?:^|[^a-z0-9])gh-\d|\/(?:issues|pull|pulls)\/\d/;
+const PR_SPELLING = /[#!]|pr|pull|mr|merge[^a-z]*req|^[0-9]+$/;
 export function prLike(value) {
   let text = value;
-  for (let round = 0; round < 3; round++) {
+  for (let round = 0; ; round++) {
     let decoded;
     try { decoded = decodeURIComponent(text); } catch { return true; }
     if (decoded === text) break;
+    if (round === MAX_DECODE_ROUNDS) return true;
     text = decoded;
   }
   const lower = text.toLowerCase();
-  if (/%[0-9a-f]{2}|[^\x20-\x7e]/.test(lower) || lower.replace(/^t3-thread:\/\//, '').includes('://')) return true;
-  return /[#!]|pr|pull|mr|merge[^a-z]*req|^[0-9]+$/.test(lower);
+  if (/[^\x20-\x7e]/.test(lower) || lower.replace(/^t3-thread:\/\//, '').includes('://')) return true;
+  return GITHUB_AUTOLINK.test(lower) || PR_SPELLING.test(lower);
 }
 
 // The one small shape check for a typed step target: {repo, ref} with a branchName ref, {repo, pr} with a safe
