@@ -215,3 +215,127 @@ test('existing help, compare and quiet-facts keep their bytes and exit contract'
   const compare = raw(['--export', `${dir}/export.json`, '--bindings', `${dir}/bindings.json`, '--prompts', dir, '--now', data.now]);
   expect([compare.code, sha256(compare.out)]).toEqual([0, '6cac16c437ae626b73dbfa844c4b4e05b5b9aea3004671000e451aaa28906bb1']);
 });
+
+// Audit mode: one required row per host, never a pass for a host without an export.
+const HOSTS = ['io', 'iobook', 'iobox', 'iosatellite', 'axat-vps'];
+const AUDIT_TERMS = ['export', 'schedules', 'triggers', 'runs'];
+const AUDIT_NOW = '2026-12-18T12:00:00Z';
+const TRIGGER = 'axstack-backstop/every:1800000';
+const hostExport = (host) => ({
+  version: 1, host, exportedAt: '2026-12-18T11:59:00Z', complete: true,
+  tasks: [{ scheduledTaskId: `synthetic-${host}-0`, projectId: 'synthetic-project',
+    schedule: { type: 'interval', everyMs: 1800000 }, enabled: true }],
+  declared: {
+    schedules: [{ scheduledTaskId: `synthetic-${host}-0`, enabled: true }],
+    workflows: [{ name: 'axstack-backstop', version: 1, triggers: ['every 30m'] }],
+  },
+  registry: { definition: { problem: null }, workflows: [{ name: 'axstack-backstop', version: 1, triggers: ['every 30m'] }] },
+  journal: { complete: true, triggers: [{ triggerId: TRIGGER, nextAt: '2026-12-18T12:10:00Z' }] },
+  runs: { complete: true, receipts: [
+    { triggerId: TRIGGER, runId: 'run-1', status: 'completed', at: '2026-12-18T11:40:00Z' },
+    { scheduledTaskId: `synthetic-${host}-0`, runId: 'run-2', status: 'completed', at: '2026-12-18T11:45:00Z' },
+  ] },
+});
+function audit(change = () => {}, extra = []) {
+  const exports = Object.fromEntries(HOSTS.map((host) => [host, hostExport(host)]));
+  change(exports);
+  const dir = mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/schedule-audit-`);
+  roots.push(dir);
+  const args = ['audit'];
+  for (const [name, data] of Object.entries(exports)) {
+    if (data === undefined) continue;
+    writeFileSync(`${dir}/${name}.json`, typeof data === 'string' ? data : JSON.stringify(data));
+    args.push('--export', `${dir}/${name}.json`);
+  }
+  const result = raw([...args, '--now', AUDIT_NOW, ...extra, '--json']);
+  let report = null;
+  try { report = JSON.parse(result.out); } catch { /* stays null */ }
+  return { ...result, report };
+}
+const auditState = (report, term) => report.terms.find((row) => row.term === term)?.state;
+
+test('audit passes five fresh hosts in fixed host and term order', () => {
+  const { code, report } = audit();
+  expect(code).toBe(0);
+  expect(report).toMatchObject({ schemaVersion: 1, tool: 'schedule-drift', mode: 'audit', grantsAuthority: false });
+  expect(report.terms.map((row) => row.term)).toEqual(HOSTS.flatMap((host) => AUDIT_TERMS.map((term) => `${host}.${term}`)));
+  expect(report.terms.every((row) => row.state === 'pass')).toBe(true);
+});
+
+test('a missing host export is unknown on every term, never pass', () => {
+  const { code, report } = audit((e) => { e.iosatellite = undefined; });
+  expect(code).toBe(2);
+  for (const term of AUDIT_TERMS) expect(auditState(report, `iosatellite.${term}`)).toBe('unknown');
+  expect(auditState(report, 'io.runs')).toBe('pass');
+});
+
+test('two exported hosts leave the other three rows unknown', () => {
+  const { code, report } = audit((e) => { e.iobook = e.iobox = e.iosatellite = undefined; });
+  expect(code).toBe(2);
+  expect(report.terms).toHaveLength(20);
+  expect(report.terms.filter((row) => row.state === 'unknown')).toHaveLength(12);
+});
+
+for (const [name, change] of [
+  ['no receipt', (e) => { e['axat-vps'].runs.receipts.shift(); }],
+  ['a receipt older than the window', (e) => { e['axat-vps'].runs.receipts[0].at = '2026-12-16T11:40:00Z'; }],
+  ['an enabled schedule without a receipt', (e) => { e['axat-vps'].runs.receipts.pop(); }],
+]) test(`a registered trigger with ${name} fails runs`, () => {
+  const { code, report } = audit(change);
+  expect(code).toBe(2);
+  expect(auditState(report, 'axat-vps.runs')).toBe('fail');
+});
+
+test('the run window flag narrows recent receipts', () => {
+  const change = (e) => { e.io.runs.receipts[0].at = '2026-12-18T10:00:00Z'; };
+  expect(auditState(audit(change).report, 'io.runs')).toBe('pass');
+  expect(auditState(audit(change, ['--run-window-seconds', '3600']).report, 'io.runs')).toBe('fail');
+});
+
+test('an incomplete run receipt list is unknown', () => {
+  const { code, report } = audit((e) => { e.io.runs.complete = false; });
+  expect(code).toBe(2);
+  expect(auditState(report, 'io.runs')).toBe('unknown');
+});
+
+for (const [name, change, term, expected] of [
+  ['disabled declared schedule', (e) => { e.iobox.tasks[0].enabled = false; }, 'schedules', 'fail'],
+  ['missing declared schedule', (e) => { e.iobox.tasks = []; }, 'schedules', 'fail'],
+  ['missing declaration', (e) => { delete e.iobox.declared; }, 'schedules', 'unknown'],
+  ['registry version drift', (e) => { e.iobox.registry.workflows[0].version = 2; }, 'triggers', 'fail'],
+  ['undeclared registered workflow', (e) => { e.iobox.registry.workflows.push({ name: 'extra', version: 1, triggers: [] }); }, 'triggers', 'fail'],
+  ['registry loader problem', (e) => { e.iobox.registry.definition.problem = 'parse error'; }, 'triggers', 'fail'],
+  ['missing registry', (e) => { delete e.iobox.registry; }, 'triggers', 'unknown'],
+  ['incomplete journal', (e) => { e.iobox.journal.complete = false; }, 'triggers', 'unknown'],
+]) test(`audit reports ${name} as ${expected}`, () => {
+  const { code, report } = audit(change);
+  expect(code).toBe(2);
+  expect(auditState(report, `iobox.${term}`)).toBe(expected);
+});
+
+for (const [name, change] of [
+  ['stale', (e) => { e.iobook.exportedAt = '2026-12-18T11:00:00Z'; }],
+  ['future', (e) => { e.iobook.exportedAt = '2026-12-18T12:00:01Z'; }],
+  ['incomplete', (e) => { e.iobook.complete = false; }],
+  ['malformed', (e) => { e.iobook = '{'; }],
+]) test(`a ${name} export makes that host unknown`, () => {
+  const { code, report } = audit(change);
+  expect(code).toBe(2);
+  for (const term of AUDIT_TERMS) expect(auditState(report, `iobook.${term}`)).toBe('unknown');
+});
+
+test('duplicate exports for one host are unknown', () => {
+  const { code, report } = audit((e) => { e.copy = hostExport('io'); });
+  expect(code).toBe(2);
+  expect(auditState(report, 'io.export')).toBe('unknown');
+});
+
+test('audit help documents flags; invalid usage exits 1', () => {
+  const help = raw(['audit', '--help']);
+  expect(help.code).toBe(0);
+  for (const text of ['--export', '--now', '--max-age-seconds', '--run-window-seconds', '--json', 'io, iobook, iobox, iosatellite, axat-vps',
+    'No writes', 'never grants authority']) expect(help.out).toContain(text);
+  expect(raw(['audit', '--export']).code).toBe(1);
+  expect(audit((e) => { e.extra = hostExport('elsewhere'); }).code).toBe(1);
+  expect(raw(['audit', '--export', '/nonexistent.json']).code).toBe(1);
+});
