@@ -79,10 +79,11 @@ review or merge a peer PR.
 ## Improvement discovery
 
 Scope to a named subsystem, flow or recent hot spot. Inspect code, callers,
-history and tests. Use `axstack-scout` for broad maps. Find maintenance costs,
+history and tests. Use `axstack-scout` for broad maps. Look for actual maintenance costs,
 leaky interfaces, hidden state, duplicate policy and needless indirection.
-Rank a few worthwhile changes by user impact, risk and effort. Cite friction, a simpler
-alternative, invariants and a concrete acceptance check. No change is a valid result.
+Rank a few worthwhile changes by user impact, risk and effort. Cite the existing
+friction, a simpler alternative, invariants and a concrete acceptance check.
+No change is a valid result.
 
 - For UI, use [real render evidence](../axstack-implement/references/verification.md)
   at the target revision. Tie hierarchy, spacing, contrast and interaction
