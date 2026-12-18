@@ -66,6 +66,8 @@ const STRICT_EXTRAS = [
   `x.access_token=y`, `user:password=w`, `see https://example.test/cb?code=1&token=abc`, `GITHUB_TOKEN: x`,
   `"dbPassword": "x"`, `aws.secretAccessKey: x`, `{"user":"a","accessToken":"k"}`, `Cookie: a=b`,
   `refresh-token = "x"`, `"privateKey": "x"`, `"coinmarketcap_api_key": "x"`, `client.secret=1`,
+  `obj["x"].password=hunter2`, `fn().token=abc`, `list[0].access_token: k`, `a?.b.secret = s`,
+  `${'a'.repeat(300)}_password=x`, `${'a.'.repeat(200)}password=x`, `${'a-'.repeat(200)}token: x`,
 ];
 for (const line of STRICT_EXTRAS) {
   test(`strict form holds: ${line.slice(0, 24)}`, () => {
@@ -142,6 +144,9 @@ const LONG_LINES = {
   'key: quote chains': `${'a:"'.repeat(66_000)}`,
   'repeated credential fields': `${'token='.repeat(33_000)}`,
   'repeated password keys': `${'password:'.repeat(22_000)}`,
+  'one dash run': `${'-'.repeat(200_000)}a`,
+  'dot and dash runs between keys': `${'.-'.repeat(100_000)}a=1`,
+  'bracketed member chains': `${'x].'.repeat(66_000)}`,
 };
 for (const [name, line] of Object.entries(LONG_LINES)) {
   test(`a 200 KB line of ${name} scans in under 100 ms`, () => {
