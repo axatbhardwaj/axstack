@@ -22,8 +22,9 @@ const TOOL_NAME = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/;
 const GH_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const SEMVER_2 = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const SUDO_NO_N_RE = /(?:invalid|illegal|unrecognized|unknown)\s+option\b|usage:\s*sudo\b/i;
-const TIMER_DATE = String.raw`(?:n/a|-|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+(?:[A-Z]{2,5}|[+-]\d{2}:?\d{2}))`;
-const TIMER_DATE_PARTS = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})\s+(?:[A-Z]{2,5}|[+-](\d{2}):?(\d{2}))$/;
+const WEEKDAYS = Object.freeze(['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']);
+const TIMER_DATE = String.raw`(?:n/a|-|(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat)\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+(?:[A-Z]{2,5}|[+-]\d{2}(?::?\d{2})?))`;
+const TIMER_DATE_PARTS = /^(Sun|Mon|Tue|Wed|Thu|Fri|Sat)\s+(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})\s+(?:[A-Z]{2,5}|[+-](\d{2})(?::?(\d{2}))?)$/;
 const TIMER_DUR_PART = String.raw`(?:\d+(?:y|yr|w|d|h|hr|min|s|ms|us)|\d+\s+(?:year|years|month|months|week|weeks|day|days))`;
 const TIMER_LEFT = String.raw`(?:n/a|-|${TIMER_DUR_PART}(?:\s+${TIMER_DUR_PART})*(?:\s+left)?)`;
 const TIMER_PASSED = String.raw`(?:n/a|-|${TIMER_DUR_PART}(?:\s+${TIMER_DUR_PART})*\s+ago)`;
@@ -443,11 +444,12 @@ function validTimerDate(field) {
   if (field === '-' || field === 'n/a') return true;
   const m = TIMER_DATE_PARTS.exec(field);
   if (!m) return false;
-  const [y, mo, d, h, mi, s, oh, om] = m.slice(1).map((v) => (v === undefined ? 0 : Number(v)));
+  const dow = WEEKDAYS.indexOf(m[1]);
+  const [y, mo, d, h, mi, s, oh, om] = m.slice(2).map((v) => (v === undefined ? 0 : Number(v)));
   if (mo < 1 || mo > 12 || d < 1 || h > 23 || mi > 59 || s > 59 || oh > 23 || om > 59) return false;
   const dt = new Date(0);
   dt.setUTCFullYear(y, mo - 1, d);
-  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d && dt.getUTCDay() === dow;
 }
 
 function parseSystemdTimerLine(line) {
@@ -477,7 +479,7 @@ function checkTimers(env) {
       axstackTimers.add(parsed.unit);
     }
   }
-  const validFacts = [...axstackTimers].sort().map((unit) => makeFact(`timer.${unit}`, 'pass', `active timer ${unit}`, { unit }));
+  const validFacts = [...axstackTimers].sort().map((unit) => makeFact(`timer.${unit}`, 'pass', `listed timer ${unit}`, { unit }));
   if (!validFacts.length && !invalidFacts.length) {
     return summarizeGroup([makeFact('systemd.timers', 'pass', 'no axstack-* user timers', { timers: [] })]);
   }
@@ -494,9 +496,9 @@ function loadLocalCard(home, host) {
   } catch { return { state: 'unreadable', card: null }; }
 }
 
-function buildReadOnlyProbe() {
-  if (!PROBE.includes(ARDIA_METHODS_CMD)) return null;
-  const safe = PROBE.replaceAll(ARDIA_METHODS_CMD, 'o ardia.ready.rc 2');
+function buildReadOnlyProbe(probeText = PROBE) {
+  if (!probeText.includes(ARDIA_METHODS_CMD)) return null;
+  const safe = probeText.replaceAll(ARDIA_METHODS_CMD, 'o ardia.ready.rc 2');
   return safe.includes('"$A" methods') ? null : safe;
 }
 
@@ -509,20 +511,20 @@ function deriveArdiaDataDir(env, home) {
   return dataHome ? join(dataHome, 'ardia-gpui') : null;
 }
 
-function probeArdiaSocket(env, home) {
+function probeArdiaSocket(env, home, getUid = () => process.getuid?.()) {
   const dir = deriveArdiaDataDir(env, home);
   if (!dir) return 'unknown';
   try {
     const st = lstatSync(join(dir, 'ArdiaControl.sock'));
-    const uid = process.getuid?.();
+    const uid = getUid();
     return st.isSocket() && (uid === undefined || st.uid === uid) ? 'present' : 'absent';
   } catch (err) {
     return err?.code === 'ENOENT' ? 'absent' : 'unknown';
   }
 }
 
-function checkCapability({ home, env, host, runProbe, now }) {
-  const safeProbe = runProbe ? null : buildReadOnlyProbe();
+function checkCapability({ home, env, host, runProbe, probeText, getUid, now }) {
+  const safeProbe = runProbe ? null : buildReadOnlyProbe(probeText);
   const probeRes = runProbe
     ? runProbe()
     : safeProbe
@@ -534,7 +536,7 @@ function checkCapability({ home, env, host, runProbe, now }) {
   const facts = PROBE_FACT_ORDER.map((name) => {
     const fact = observation.facts[name];
     if (name === 'ardia.cli' && !runProbe && fact?.state !== 'observed') {
-      const sock = probeArdiaSocket(env, home);
+      const sock = probeArdiaSocket(env, home, getUid);
       return makeFact('probe.ardia.cli', 'unknown', `ardia.cli is unknown (read-only check skips ardia methods; control socket ${sock})`, { value: null });
     }
     return fact?.state === 'observed'
@@ -583,7 +585,8 @@ function resolveLocalHost(env, { readKernelHostname, hostnameTimeoutMs }) {
  * @param {{
  *   requireTools?: string[], env?: Record<string, string | undefined>, home?: string,
  *   hostname?: string | (() => string | null), readKernelHostname?: () => string,
- *   hostnameTimeoutMs?: number, procLimitsPath?: string,
+ *   hostnameTimeoutMs?: number, procLimitsPath?: string, probeText?: string,
+ *   getUid?: () => number | undefined,
  *   runProbe?: () => { ok: boolean, exitCode: number | null, stdout: string, stderr?: string },
  *   now?: () => number,
  * }} [options]
@@ -591,7 +594,7 @@ function resolveLocalHost(env, { readKernelHostname, hostnameTimeoutMs }) {
 export function runHostCheck({
   requireTools = [], env = process.env, home = env.HOME, hostname = undefined,
   readKernelHostname = undefined, hostnameTimeoutMs = 5000, procLimitsPath = '/proc/self/limits',
-  runProbe = undefined, now = () => Date.now(),
+  probeText = PROBE, getUid = undefined, runProbe = undefined, now = () => Date.now(),
 } = {}) {
   const { path: safePath, dropped: droppedRelativePath } = sanitizePath(env.PATH, env.AXSTACK_RELATIVE_PATH_DROPPED === '1');
   const cleanEnv = { ...env, PATH: safePath };
@@ -605,7 +608,7 @@ export function runHostCheck({
     limits: checkLimits(home, cleanEnv, procLimitsPath),
     t3Settings: checkT3Settings(home),
     timers: checkTimers(cleanEnv),
-    capability: checkCapability({ home, env: cleanEnv, host, runProbe, now }),
+    capability: checkCapability({ home, env: cleanEnv, host, runProbe, probeText, getUid, now }),
     runtimeMode: checkRuntimeMode(),
   };
   const summary = { pass: 0, fail: 0, unknown: 0, requiredFail: 0 };
