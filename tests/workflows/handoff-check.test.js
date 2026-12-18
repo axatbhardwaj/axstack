@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileS
 import { join } from '../../src/posixpath.js';
 import { validateWaitRecord } from '../../skills/axstack/scripts/wait-record.js';
 import { makeTempDir } from '../temp-dir.js';
+import { applyLookalike, LOOKALIKES } from './fixtures/strict-input-lookalikes.js';
 
 // Integration fixture: handoff-check spawns the real hold-check, tracker-receipt, consent-ref, forge-collect and
 // decision-record CLIs. Every value is synthetic, and a stub gh first on PATH stands in for the forge.
@@ -452,6 +453,63 @@ test('acceptance: any pointer outside the allow list leaves forge unknown with z
   };
   await Promise.all(Array.from({ length: 8 }, worker));
   expect([cases.length > 1000, escaped.slice(0, 20)]).toEqual([true, []]);
+}, 600000);
+
+// Shared look-alike vectors over every pointer leaf, from multi-letter allow-listed bases, so that replace vectors
+// collide with a real letter. Each base alone keeps forge n/a (a PR URL base reads its matching forge); each
+// look-alike of it must leave forge unknown with zero gh calls.
+test('shared LOOKALIKES over every pointer leaf never pass as non-PR or read the forge', async () => {
+  const TOKEN_LEAVES = ['record.runId', 'record.conditionId', 'record.owner.environmentId', 'record.owner.threadId',
+    'record.cleanupOwner.environmentId', 'record.cleanupOwner.threadId', 'record.authority.evidence', 'record.nextAction.evidence',
+    'record.wake.id', 'record.dependency.id', 'record.dependency.evidence[0]', 'record.dependency.evidence[1]',
+    'record.lastMeaningfulProgress.evidence'];
+  const rows = [
+    ...TOKEN_LEAVES.map((path) => [path, 'kit-sit']), ['record.dependency.id', 'oak:ash'],
+    ...['record.owner.threadLink', 'record.cleanupOwner.threadLink'].map((path) => [path, 't3-thread://kit/sit']),
+    ...['record.recordedAt', 'record.lifetime.expiresAt', 'record.lastMeaningfulProgress.at', 'record.nextEligibleCheck']
+      .map((path) => [path, '2026-12-11T10:00:00Z']),
+    ['step.target', { repo: 'kit/sit', ref: 'kit/sit' }, 'ref'], ['step.target', { repo: 'kit/sit', ref: 'kit/sit' }, 'repo'],
+    ['step.target', { repo: 'kit/sit', path: 'kit/sit.md' }, 'path'],
+  ];
+  const hold = (path, value, field) => {
+    const h = structuredClone(readHold);
+    if (field) setLeaf(h, path, { ...value });
+    else setLeaf(h, path, value);
+    return h;
+  };
+  const cases = [];
+  for (const [path, base, field] of rows) {
+    const base0 = field ? base[field] : base;
+    const baseline = check({ hold: hold(path, base, field), decisions: [decision()] });
+    expect([path, field, base0, baseline.states.forge, baseline.calls]).toEqual([path, field, base0, 'n/a', []]);
+    for (const vector of LOOKALIKES) {
+      const value = applyLookalike(vector, base0);
+      const h = field ? hold(path, { ...base, [field]: value }, field) : hold(path, value);
+      cases.push({ label: `${path}${field ? `.${field}` : ''} ${vector.name}`, input: { hold: h, decisions: [decision()] } });
+      cases.push({ label: `${path}${field ? `.${field}` : ''} ${vector.name} beside PR 7`, input: { hold: h, forge: { repo: R, pr: 7 },
+        decisions: [decision()] } });
+    }
+  }
+  // A canonical PR URL base reads only its own coordinates; each look-alike of it is unresolved.
+  const prBase = 'https://github.com/kit/sit/pull/7';
+  const prRead = check({ hold: upstreamHold(prBase), forge: { repo: 'kit/sit', pr: 7 }, decisions: [decision()] });
+  expect([prRead.code, prRead.states.forge, prRead.calls]).toEqual([0, 'pass', [call(7, 'kit/sit'), call(7, 'kit/sit')]]);
+  for (const vector of LOOKALIKES) {
+    cases.push({ label: `githubPrUrl ${vector.name}`, input: { hold: upstreamHold(applyLookalike(vector, prBase)),
+      forge: { repo: 'kit/sit', pr: 7 }, decisions: [decision()] } });
+  }
+  const leaks = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < cases.length) {
+      const { label, input } = cases[next++];
+      const r = await checkAsync(input);
+      const ok = r.code === 2 && r.states.forge === 'unknown' && r.calls.length === 0 && r.persisted.join() === 'merge-into-dev';
+      if (!ok) leaks.push(`${label}: ${r.code} ${JSON.stringify(r.states)} calls=${r.calls.length}`);
+    }
+  };
+  await Promise.all(Array.from({ length: 8 }, worker));
+  expect([cases.length > 2500, leaks.slice(0, 20)]).toEqual([true, []]);
 }, 600000);
 
 // Disabling the sync makes this fail: a Return step that stops naming the handoff check drops the call.
