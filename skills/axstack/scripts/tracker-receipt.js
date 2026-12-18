@@ -32,8 +32,10 @@ Terms, in this order: ${TERMS.join(', ')} ({term, state, evidence}; state pass|f
   account   non-blank, and equal to the declared --account for the receipt scope when one is given.
             A scope with no declaration while another scope is declared is unknown.
   item      item.url is https on the system host (linear.app, notion.so or *.notion.site, github.com) and
-            one path segment equals item.id or ends with "-<id>" (case-insensitive, a leading # ignored;
-            a Notion UUID matches without dashes).
+            names item.id at the system's own path position (case-insensitive, a leading # ignored; an
+            empty id fails): github /<owner>/<repo>/(issues|pull|discussions)/<id>, linear
+            /<workspace>/issue/<id>, notion a path segment equal to the id or ending in "-<id>" (a UUID
+            matches without dashes). A missing system is unknown.
   fresh     readAt is within --max-age-seconds of --now, not after --now, and not before item.updatedAt.
             Stale, future or pre-update reads fail. A missing or unparseable time is unknown.
   complete  complete is true and links holds at least one http(s) URL.
@@ -83,12 +85,24 @@ function accountTerm({ account, scope }, declared) {
 function idForms(id) {
   const plain = id.trim().replace(/^#/, '').toLowerCase();
   const dashless = plain.replaceAll('-', '');
+  if (!plain) return [];
   return /^[0-9a-f]{32}$/.test(dashless) ? [plain, dashless] : [plain];
+}
+
+// Each system names its item at a fixed path position, so a look-alike segment elsewhere cannot match.
+function namesItem(system, segments, forms) {
+  if (system === 'github') {
+    return ['issues', 'pull', 'discussions'].includes(segments[2]) && forms.includes(segments[3]);
+  }
+  if (system === 'linear') return segments[1] === 'issue' && forms.includes(segments[2]);
+  return segments.some(s => forms.some(f => s === f || s.endsWith(`-${f}`)));
 }
 
 function itemTerm({ system, item }) {
   const evidence = { id: item?.id, url: item?.url };
-  if (!item || typeof item !== 'object' || missing(item.id) || missing(item.url)) return term('item', 'unknown', evidence);
+  if (!item || typeof item !== 'object' || missing(item.id) || missing(item.url) || missing(system)) {
+    return term('item', 'unknown', evidence);
+  }
   const id = typeof item.id === 'number' ? String(item.id) : item.id;
   const url = httpUrl(item.url, ['https:']);
   const host = Object.hasOwn(HOSTS, system) && url && HOSTS[system].test(url.hostname);
@@ -96,8 +110,7 @@ function itemTerm({ system, item }) {
   const segments = url.pathname.split('/').filter(Boolean).map(s => {
     try { return decodeURIComponent(s).toLowerCase(); } catch { return s.toLowerCase(); }
   });
-  const forms = idForms(id);
-  const ok = segments.some(s => forms.some(f => s === f || s.endsWith(`-${f}`)));
+  const ok = namesItem(system, segments, idForms(id));
   return term('item', ok ? 'pass' : 'fail', evidence);
 }
 
