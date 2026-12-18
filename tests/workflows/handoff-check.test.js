@@ -39,7 +39,8 @@ const pullRequest = () => ({ number: '__NUM__', url: 'https://github.com/__REPO_
   reviewDecision: 'APPROVED', isMergeQueueEnabled: false, autoMergeRequest: null, mergeQueueEntry: null, reviewRequests: page([]),
   reviews: page([{ id: 'rv1', state: 'APPROVED', body: 'ok', submittedAt: '2026-12-18T09:00:00Z', author: { login: 'reviewer-one', __typename: 'User' },
     commit: { oid: HEAD } }]), comments: page([]), reviewThreads: page([{ isResolved: true }]), commits: { nodes: [{ commit: { oid: HEAD,
-    statusCheckRollup: { contexts: page([{ __typename: 'CheckRun', name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }]) } } }] } });
+    statusCheckRollup: { contexts: page([{ __typename: 'CheckRun', name: 'ci', status: 'COMPLETED',
+      conclusion: 'SUCCESS', startedAt: '2026-01-01T00:00:00Z' }]) } } }] } });
 const gql = () => JSON.stringify({ data: { repository: { nameWithOwner: '__REPO__', pullRequest: pullRequest() } } })
   .replace('"number":"__NUM__"', '"number":__NUM__');
 function forgeStub(dir, { code = 0, out = gql() } = {}) {

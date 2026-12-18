@@ -14,7 +14,9 @@ const HEAD = 'a'.repeat(40);
 const BASE = 'b'.repeat(40);
 const user = { login: 'reviewer-one', __typename: 'User' };
 const page = (nodes, hasNextPage = false) => ({ pageInfo: { hasNextPage }, nodes });
-const run = (name, conclusion = 'SUCCESS', status = 'COMPLETED') => ({ __typename: 'CheckRun', name, status, conclusion });
+const run = (name, conclusion = 'SUCCESS', status = 'COMPLETED') => ({
+  __typename: 'CheckRun', name, status, conclusion, startedAt: '2026-01-01T00:00:00Z',
+});
 const status = (context, state) => ({ __typename: 'StatusContext', context, state });
 const gql = pullRequest => ({ data: { repository: { pullRequest } } });
 const armed = { autoMergeRequest: { enabledAt: '2026-01-01T00:00:00Z' }, mergeQueueEntry: { state: 'QUEUED', position: 1 } };
@@ -259,7 +261,7 @@ test('help names the only gh endpoint, the input schema and no writes', () => {
   const help = result.stdout.toString();
   expect(result.exitCode).toBe(0);
   for (const text of ['gh api graphql', '--input FILE', 'httpStatus', 'unavailable', 'No writes', 'never grants authority',
-    'unexplained', 'isMergeQueueEnabled', 'cause not read', ...TERM_NAMES]) {
+    'unexplained', 'isMergeQueueEnabled', 'cause not read', 'startedAt', 'databaseId', 'workflow id', ...TERM_NAMES]) {
     expect(help).toContain(text);
   }
   for (const text of ['rules/branches', 'repos/OWNER/NAME', 'merge-method', 'rulesets']) expect(help).not.toContain(text);
@@ -302,7 +304,7 @@ function gate(prFileJson) {
   const { repo, base, head } = gateFixture();
   const prFile = `${owned}/pr.json`;
   writeFileSync(prFile, JSON.stringify(prFileJson));
-  const result = Bun.spawnSync([process.execPath, '--no-env-file', `${root}/skills/axstack/scripts/pr-gate.js`, 'facts',
+  const result = Bun.spawnSync([process.execPath, '--no-env-file', `${root}/bin/axstack-entry.js`, 'pr', 'facts',
     '--repo', repo, '--base', base, '--head', head, '--pr-file', prFile, '--effect', 'below-staging', '--json'],
   { cwd: owned, env: { ...gitEnv(), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: `${owned}/gitconfig` } });
   expect(result.stderr.toString()).toBe('');
@@ -334,6 +336,87 @@ test('a rollup from another commit gives pr-gate no checks', () => {
   const { data, state } = collect(responses({ pr: atFixture([run('ci')], 'c'.repeat(40)) }));
   expect([state.checks, data.prFile.checks]).toEqual(['unknown', null]);
   expect(gate(data.prFile).checks.status).toBe('unknown');
+});
+
+const WORKFLOW = { workflow: { id: 'workflow-one' } };
+const SUITE = { app: { slug: 'fixture-ci' }, workflowRun: WORKFLOW };
+const EARLY = '2026-01-02T00:00:00Z';
+const LATE = '2026-01-02T00:10:00Z';
+const checkRun = (name, conclusion, startedAt, databaseId, fields = {}) => ({
+  ...run(name, conclusion), startedAt, databaseId, checkSuite: SUITE, ...fields,
+});
+const collectRuns = (...runs) => collect(responses({ pr: atFixture(runs) }));
+const checksOf = result => result.data?.prFile.checks?.map(({ name, status, conclusion }) => [name, status, conclusion]);
+
+test('latest checks: plain collect sends only the green suite to axstack pr facts', () => {
+  const mid = '2026-01-02T00:05:00Z';
+  const veryLate = '2026-01-02T00:20:00Z';
+  const suites = [
+    [1, EARLY, veryLate, 'CANCELLED', 'FAILURE'],
+    [2, mid, veryLate, 'CANCELLED', 'FAILURE'],
+    [3, LATE, LATE, 'SUCCESS', 'SUCCESS'],
+  ];
+  const jobs = ['test (linux, 1.3.14)', 'test (linux, 1.4)'];
+  const runs = suites.flatMap(([id, start, end, ...verdicts]) => jobs.map((name, index) =>
+    checkRun(name, verdicts[index], start, 10 * id + index, {
+      completedAt: end, checkSuite: { ...SUITE, databaseId: id },
+    })));
+  const current = collectRuns(...runs);
+  expect([current.code, current.data.mode, current.state.checks, gate(current.data.prFile).checks.status, checksOf(current)])
+    .toEqual([0, 'collect', 'pass', 'pass', jobs.map(name => [name, 'COMPLETED', 'SUCCESS'])]);
+});
+
+for (const conclusion of ['CANCELLED', 'FAILURE', null]) {
+  const runStatus = conclusion === null ? 'IN_PROGRESS' : 'COMPLETED';
+  test(`latest checks: newer ${conclusion ?? runStatus} replaces older success and blocks`, () => {
+    const result = collectRuns(checkRun('ci', 'SUCCESS', EARLY, 1), checkRun('ci', conclusion, LATE, 2, { status: runStatus }));
+    expect([result.code, result.state.checks, checksOf(result)])
+      .toEqual([2, conclusion === null ? 'unknown' : 'fail', [['ci', runStatus, conclusion]]]);
+    expect(gate(result.data.prFile).checks.status).toBe('fail');
+  });
+}
+
+for (const startedAt of [undefined, null, '2026-02-31T00:00:00Z']) {
+  test(`latest checks: startedAt ${startedAt} is unknown in the collector and axstack pr facts`, () => {
+    const result = collectRuns(checkRun('ci', 'FAILURE', startedAt, 1), checkRun('ci', 'SUCCESS', LATE, 2));
+    const checks = result.data.terms.find(({ term }) => term === 'checks');
+    expect([result.code, checks.state, gate(result.data.prFile).checks.status, checks.evidence.unorderedRuns])
+      .toEqual([2, 'unknown', 'unknown', ['ci']]);
+  });
+}
+
+test('latest checks: equal start times select the larger numeric run id in either order', () => {
+  const lower = checkRun('ci', 'FAILURE', LATE, 9);
+  const higher = checkRun('ci', 'SUCCESS', LATE, 10);
+  for (const runs of [[lower, higher], [higher, lower]]) {
+    const result = collectRuns(...runs);
+    expect([result.code, result.state.checks, checksOf(result)]).toEqual([0, 'pass', [['ci', 'COMPLETED', 'SUCCESS']]]);
+  }
+});
+
+test('latest checks: equal start times without orderable run ids keep both runs', () => {
+  const result = collectRuns(checkRun('ci', 'FAILURE', LATE, null), checkRun('ci', 'SUCCESS', LATE, 2));
+  expect([result.code, result.state.checks, checksOf(result)?.length]).toEqual([2, 'fail', 2]);
+});
+
+for (const [reason, checkSuite, newestSuite = SUITE] of [
+  ['different apps', { ...SUITE, app: { slug: 'fixture-other' } }],
+  ['different workflows', { ...SUITE, workflowRun: { workflow: { id: 'workflow-two' } } }],
+  ['unknown workflow', { ...SUITE, workflowRun: null }],
+  ['omitted workflow', { app: SUITE.app }],
+  ['neither workflow is known', { ...SUITE, workflowRun: null }, { ...SUITE, workflowRun: null }],
+]) {
+  test(`latest checks: ${reason} keep both runs with the same name`, () => {
+    const result = collectRuns(checkRun('ci', 'FAILURE', EARLY, 1, { checkSuite }),
+      checkRun('ci', 'SUCCESS', LATE, 2, { checkSuite: newestSuite }));
+    expect([result.code, result.state.checks, checksOf(result)])
+      .toEqual([2, 'fail', [['ci', 'COMPLETED', 'FAILURE'], ['ci', 'COMPLETED', 'SUCCESS']]]);
+  });
+}
+
+test('latest checks: repeated status contexts keep their existing behavior', () => {
+  const result = collectRuns(status('ci', 'FAILURE'), status('ci', 'SUCCESS'), checkRun('ci', 'SUCCESS', LATE, 2));
+  expect([result.code, result.state.checks, checksOf(result)?.length]).toEqual([2, 'fail', 3]);
 });
 
 // Generic sweep: probe every path of the clean snapshot with a wrongly typed or blank value.
@@ -392,6 +475,7 @@ for (const path of readPaths(richInput().pullRequest).map(path => ['pullRequest'
 // The first graphql call is the read and the second the re-read; every call is logged.
 const STUB = `#!/bin/sh
 echo "$1 $2" >> "$STUB_DIR/calls"
+echo "$4" >> "$STUB_DIR/queries"
 n=$(grep -c . "$STUB_DIR/calls")
 case "$*" in
   "api graphql"*) if [ "$n" -eq 1 ]; then kind=pr; else kind=recheck; fi ;;
@@ -425,8 +509,19 @@ function live(calls = {}, request = ['--repo', 'example/repo', '--pr', '7']) {
     { cwd: owned, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_DIR: dir } }));
   // No log means gh was never called, so the call list is empty.
   const log = existsSync(`${dir}/calls`) ? readFileSync(`${dir}/calls`, 'utf8').trim() : '';
-  return { ...result, calls: log ? log.split('\n') : [] };
+  const queries = log ? readFileSync(`${dir}/queries`, 'utf8') : '';
+  return { ...result, calls: log ? log.split('\n') : [], queries };
 }
+
+test('latest checks: both live reads request bounded run ordering and workflow identity', () => {
+  const out = JSON.stringify(liveRead(contexts(checkRun('ci', 'SUCCESS', LATE, 1))));
+  const result = live({ pr: { out }, recheck: { out } });
+  expect([result.code, result.calls]).toEqual([0, ['api graphql', 'api graphql']]);
+  expect(result.queries.match(/contexts\(first: 100\)/g)?.length).toBe(2);
+  expect(result.queries.match(
+    /startedAt databaseId\s+checkSuite \{ app \{ slug \} workflowRun \{ workflow \{ id \} \} \}/g,
+  )?.length).toBe(2);
+});
 
 // Characterization: a matching response keeps the exact output and exit code, live and offline.
 const CLEAN_OUTPUT = {
