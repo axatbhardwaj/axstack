@@ -18,7 +18,7 @@ export const renderedCases = [
     body { background: white; }
     p::before { content: "later"; }
   `), 'transparent-shell'),
-  fail('unclosed comment before the reset', page('/* open\n' + reset), 'transparent-shell'),
+  fail('unclosed comment before the reset', page(`/* open\n${reset}`), 'transparent-shell'),
   fail('invalid html comma-list member', page('html, . { background: transparent }'), 'transparent-shell'),
   fail('unknown html comma-list member', page('html, :future-state { background: transparent }'), 'transparent-shell'),
   fail('body paint via data stylesheet link', page(reset, shell,
