@@ -280,3 +280,124 @@ describe('skill prose tells a waiting run to build Wait v2 with the helper', () 
     expect(Buffer.byteLength(text)).toBeLessThanOrEqual(269);
   });
 });
+
+// ---- Council decision for #991: bounded shape pass, fixed vocabulary, one receipt writer ------------
+// read keeps an open key surface: an overlong extra field reports "string length", and now a record deeper than 16
+// levels or with more than 16,384 values fails its schema term. skills/voa/scripts/records.js keeps its own recursive
+// validator in this PR, so on deep extras the two readers can diverge; that is intended until the follow-up ticket
+// "bounded walk for the VOA records validator".
+const factsJson = (input = facts()) => json(input).slice(0, -1);
+const withRaw = (key, rawValue, input) => `${factsJson(input)},${JSON.stringify(key)}:${rawValue}}`;
+const nest = (levels, leaf = '0') => `${'['.repeat(levels)}${leaf}${']'.repeat(levels)}`;
+const countValues = (value) => {
+  let n = 0;
+  for (const stack = [value]; stack.length;) {
+    const v = stack.pop();
+    n += 1;
+    if (v !== null && typeof v === 'object') stack.push(...Object.values(v));
+  }
+  return n;
+};
+const tokens = (out) => (out?.terms?.[0]?.evidence ?? '').replace(/^missing or invalid: /, '').split(', ');
+function receipt(r, code) {
+  const out = parsed(r);
+  expect([r.code, r.err, r.out.split('\n').length], r.out.slice(0, 200)).toEqual([code, '', 2]);
+  expect(out).toMatchObject({ schemaVersion: 1, tool: 'wait-record', mode: 'build', ok: code === 0, grantsAuthority: false });
+  if (code !== 0) expect([out.record, out.section]).toEqual([null, null]);
+  return out;
+}
+
+describe('round-2 reproductions get one fixed-vocabulary receipt', () => {
+  test('an overlong value under an unknown key never prints the key name', () => {
+    const input = withRaw('privateKeyName', JSON.stringify('v'.repeat(1025)));
+    const out = receipt(build(input, '--json'), 2);
+    expect(tokens(out)).toEqual(['an unknown key']);
+    const text = build(input);
+    expect([text.code, text.err, text.out]).toEqual([2, '', 'facts fail "missing or invalid: an unknown key"\n']);
+  });
+
+  test('50,000 nested arrays exit 2 with a nesting depth receipt in both modes', () => {
+    const input = withRaw('x', nest(50000));
+    expect(tokens(receipt(build(input, '--json'), 2))).toEqual(['nesting depth']);
+    const text = build(input);
+    expect([text.code, text.err, text.out]).toEqual([2, '', 'facts fail "missing or invalid: nesting depth"\n']);
+  });
+
+  test('read fails a deep extra field under 16 KiB on its schema term instead of passing or crashing', () => {
+    const record = `${json(v2()).slice(0, -1)},"x":${nest(5000)}}`;
+    expect(Buffer.byteLength(record)).toBeLessThan(16 * 1024);
+    const dir = stateWith(null);
+    writeFileSync(`${dir}/runs/r1/progress.md`, `${progressText(null)}\n## Wait\n\n\`\`\`json\n${record}\n\`\`\`\n`);
+    const r = run(readArgs(dir));
+    expect([r.code, r.err]).toEqual([2, '']);
+    expect(parsed(r).terms.find((t) => t.term === 'schema')).toEqual({ term: 'schema', state: 'fail', evidence: 'invalid: nesting depth' });
+  });
+});
+
+describe('both sides of every bound', () => {
+  const readDeep = (levels) => {
+    const dir = stateWith(null);
+    writeFileSync(`${dir}/runs/r1/progress.md`, `${progressText(null)}\n## Wait\n\n\`\`\`json\n${json(v2()).slice(0, -1)},"x":${nest(levels)}}\n\`\`\`\n`);
+    return run(readArgs(dir));
+  };
+
+  test('depth 16 passes and depth 17 is nesting depth, through build and read', () => {
+    // The root object is level 1, so "x" with 15 arrays reaches 16.
+    expect(tokens(receipt(build(withRaw('x', nest(15)), '--json'), 2))).toEqual(['an unknown key']);
+    expect(tokens(receipt(build(withRaw('x', nest(16)), '--json'), 2))).toEqual(['nesting depth']);
+    expect(readDeep(15).code).toBe(0);
+    const deep = readDeep(16);
+    expect([deep.code, parsed(deep).terms.at(-1).evidence]).toEqual([2, 'invalid: nesting depth']);
+  });
+
+  test('16,384 values pass and 16,385 are structure size', () => {
+    const base = countValues({ ...facts(), x: [] });
+    const at = (total) => withRaw('x', `[${Array(total - base).fill(0).join(',')}]`);
+    expect(countValues(JSON.parse(at(16384)))).toBe(16384);
+    expect(tokens(receipt(build(at(16384), '--json'), 2))).toEqual(['an unknown key']);
+    expect(tokens(receipt(build(at(16385), '--json'), 2))).toEqual(['structure size']);
+  });
+
+  test('strings of 1,024 characters pass and 1,025 name only a schema field', () => {
+    expect(receipt(build(facts({ diagnosis: 'd'.repeat(1024) }), '--json'), 0).ok).toBe(true);
+    expect(tokens(receipt(build(facts({ diagnosis: 'd'.repeat(1025) }), '--json'), 2))).toEqual(['diagnosis (a string over 1024 characters)']);
+    const owner = tokens(receipt(build(facts({ owner: { ...OWNER, environmentId: 'e'.repeat(1025) } }), '--json'), 2));
+    expect(owner).toContain('owner (a string over 1024 characters)');
+  });
+
+  test('a record of 16,384 bytes builds and 16,385 is record over 16 KiB', () => {
+    const sized = (target) => {
+      const input = facts();
+      const size = () => Buffer.byteLength(JSON.stringify({ schemaVersion: 2, ...input }, null, 2));
+      input.dependency.evidence = [];
+      while (size() < target - 1100) input.dependency.evidence.push('e'.repeat(1000));
+      input.dependency.evidence.push('e');
+      input.dependency.evidence[input.dependency.evidence.length - 1] = 'e'.repeat(1 + target - size());
+      expect(size()).toBe(target);
+      return input;
+    };
+    expect(receipt(build(sized(16384), '--json'), 0).ok).toBe(true);
+    expect(tokens(receipt(build(sized(16385), '--json'), 2))).toEqual(['record over 16 KiB']);
+  });
+
+  test('input of 1 MiB is read and 1 MiB + 1 byte is an input receipt', () => {
+    const padded = (bytes) => { const text = json(facts()); return `${text}${' '.repeat(bytes - Buffer.byteLength(text))}`; };
+    expect(receipt(build(padded(1024 * 1024), '--json'), 0).ok).toBe(true);
+    const over = receipt(build(padded(1024 * 1024 + 1), '--json'), 1);
+    expect(over.terms).toEqual([{ term: 'input', state: 'fail', evidence: '--input is over 1 MiB' }]);
+  });
+
+  test('wide arrays and objects, __proto__ and constructor keys, bad UTF-8 and malformed JSON each get one receipt', () => {
+    expect(tokens(receipt(build(withRaw('x', `[${Array(300000).fill(0).join(',')}]`), '--json'), 2))).toEqual(['structure size']);
+    const wide = `{${Array.from({ length: 20000 }, (_, i) => `"k${i}":0`).join(',')}}`;
+    expect(tokens(receipt(build(withRaw('x', wide), '--json'), 2))).toEqual(['structure size']);
+    expect(tokens(receipt(build(withRaw('__proto__', JSON.stringify('v'.repeat(1025))), '--json'), 2))).toEqual(['an unknown key']);
+    expect(tokens(receipt(build(withRaw('constructor', '{"a":1}'), '--json'), 2))).toEqual(['an unknown key']);
+    const ownerProto = `${factsJson().replace('"owner":{', '"owner":{"__proto__":1,')}}`;
+    expect(tokens(receipt(build(ownerProto, '--json'), 2))).toEqual(['owner has an unknown key']);
+    const badUtf8 = run(['build', '--input', '-', '--json'], Buffer.from([0x7b, 0xff, 0x7d]));
+    expect(receipt(badUtf8, 1).terms[0].evidence).toBe('--input is not strict UTF-8 without BOM');
+    expect(receipt(build('{"a":', '--json'), 1).terms[0].evidence).toBe('--input is not JSON');
+    expect(receipt(run(['build', '--json'], '{}'), 1).terms[0].evidence).toBe('build needs --input');
+  });
+});
