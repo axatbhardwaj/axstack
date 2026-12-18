@@ -3,6 +3,7 @@
 // and reimplements none of them. A consent reference is evidence for the parent with its scope not compared here.
 // It never grants authority.
 import { readFileSync } from 'node:fs';
+import { branchName, decodeUtf8, githubPrUrl, repoSlug } from './lib/strict-input.js';
 import { parseExpect } from './tracker-receipt.js';
 import { validateWaitRecord } from './wait-record.js';
 
@@ -73,13 +74,14 @@ Allow list: a pointer is non-PR only when it fully matches one of these closed g
   token extensions), because a slug or refname such as pull/8 or pull/8/head can carry a PR; otherwise it is
   unresolved. Any other target shape is untyped and its string leaves are pointers; a pr key in it is unresolved.
   Prose is never read.
-Strict input: a local section keeps the agreed lib/strict-input.js rows under the same names until that module
-  merges. None trims, case-folds, percent-decodes or normalizes.
+Strict input: lib/strict-input.js supplies these rows; none trims, case-folds, percent-decodes or normalizes.
     decodeUtf8   --input is decoded with a fatal UTF-8 decoder; invalid UTF-8 or a BOM is invalid input (exit 1)
-    repoSlug     owner/name, each [A-Za-z0-9][A-Za-z0-9._-]{0,99} and neither . nor ..; also forge.repo
-    branchName   ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ with no .., //, @{, trailing / or ., or .lock suffix
-    githubPrUrl  exactly https://github.com/<owner>/<name>/pull/<n>, n 1 to 15 digits with no leading zero, kept
-                 a string; no query, fragment, port, userinfo, percent-escape or trailing slash
+    repoSlug     owner/name with GitHub's rules (owner 1-39 alphanumerics with single inner hyphens; name
+                 [A-Za-z0-9._-]{1,100} but not . or ..); also forge.repo
+    branchName   ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ with no .., //, @{, trailing / or ., or a segment that starts
+                 with . or ends with .lock
+    githubPrUrl  exactly https://github.com/<owner>/<name>/pull/<n> with a repoSlug pair and n 1 to 15 digits with
+                 no leading zero, kept a string
 Over-holding is accepted: ids with digits (run-1, a UUID, a commit SHA or a T3 link to one), file names such as
   progress.md, slugs or refs with case, digits or dots, any URL other than a githubPrUrl and free-text scopes are
   unresolved and hold forge unknown, because only an allow-listed grammar can prove a pointer names no pull request.
@@ -184,41 +186,6 @@ function trackerTerm(tracker) {
 }
 
 const prKey = (repo, pr) => `${repo.toLowerCase()}#${pr}`;
-
-// ---- strict input: the agreed rows of lib/strict-input.js (draft strict-input.md), kept local until it merges ----
-// Same names and results, so that a follow-up can swap in the import. None trims, case-folds, percent-decodes or
-// normalizes, so that the value a caller sees is the value that was checked. Each returns null for unknown.
-const SLUG_PART = '[A-Za-z0-9][A-Za-z0-9._-]{0,99}';
-const SLUG = new RegExp(`^(${SLUG_PART})/(${SLUG_PART})$`);
-const PR_URL = new RegExp(`^https://github\\.com/(${SLUG_PART}/${SLUG_PART})/pull/([1-9][0-9]{0,14})$`);
-
-/** Valid UTF-8 with no BOM, decoded fatally; else null. */
-export function decodeUtf8(bytes) {
-  let text;
-  try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); } catch { return null; }
-  return text.startsWith('\ufeff') ? null : text;
-}
-
-/** owner/name, each part [A-Za-z0-9][A-Za-z0-9._-]{0,99} and neither . nor ..; else null. */
-export function repoSlug(s) {
-  const m = typeof s === 'string' ? SLUG.exec(s) : null;
-  if (!m || [m[1], m[2]].some((part) => part === '.' || part === '..')) return null;
-  return { owner: m[1], name: m[2] };
-}
-
-/** An ASCII git refname subset with no .., //, @{, leading or trailing / or ., or .lock suffix; else null. */
-export function branchName(s) {
-  if (typeof s !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/.test(s)) return null;
-  if (['..', '//', '@{'].some((bad) => s.includes(bad)) || /[/.]$/.test(s) || s.endsWith('.lock')) return null;
-  return s;
-}
-
-/** Exactly https://github.com/<owner>/<name>/pull/<n>, n 1 to 15 digits with no leading zero; digits stay a string. */
-export function githubPrUrl(s) {
-  const m = typeof s === 'string' ? PR_URL.exec(s) : null;
-  const repo = m && repoSlug(m[1]);
-  return repo && Number.isSafeInteger(Number(m[2])) ? { repo, pr: m[2] } : null;
-}
 
 // ---- The allow list: a pointer is non-PR only when it fully matches one of these closed grammars ----
 // token: lowercase letters and dashes, with one optional colon and the same again. No digit, case, =, #, !, /, %
