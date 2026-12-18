@@ -22,14 +22,17 @@ a probe fails, or a hostile input now passes.
 |---|---|---|---|
 | `forge-collect.js` live read of a renamed repository | 0 | 2 | Update the configured `--repo` to the current `owner/name` |
 | `forge-collect.js` live read on a GitHub Enterprise host | 0 | 2 | Save both reads and run `collect --input` |
+| `forge-collect.js` live read of a GitHub managed user's repository (`alex_octo`) | 0 | 1 | Save both reads and run `collect --input` |
 | `forge-collect.js` owner or number that GitHub refuses | 2 | 1 | Pass a real `owner/name` and a number of at most 15 digits |
-| `hold-check.js` on a record with a typed `dependency.pr` | 2 | 0 | None: 7.0.0 accepts the field `build` writes |
+| `hold-check.js` on a record with a `dependency.pr`, typed or `null` | 2 | 0 | None: 7.0.0 accepts the field `build` writes |
+| `hold-check.js` on a paused record with a `dependency.pr` | 2 | 2, shape now passes | None |
+| `--help` of `forge-collect.js`, `hold-check.js` and `wait-record.js` | 0 | 0, new text | None |
 | `axstack host -h`, or `host` with other flags and `--help` | 0 | 1 | Run `axstack host --help` alone |
 | `axstack host check --help` | 1 | 0 | None |
 | `axstack host --help` and bare `axstack host` | 0 and 1 | same exits, new text | None |
 | Workflow opt-in on a late load or a forward clock step | 1 | 0 | None |
 | Workflow opt-in on a backward clock step past 15 seconds | 0 | 1 | Rerun the opt-in |
-| npm `axstack` bin under an `env` without `-S` | 0 | 1 | Use GNU coreutils 8.30 or later, or run `bun <package>/bin/axstack.js` |
+| npm `axstack` bin under an `env` without `-S` | 0 | 125 (GNU before 8.30) or 1 (BusyBox) | Use GNU coreutils 8.30 or later, or run `bun <package>/bin/axstack.js` |
 
 Each section shows the 6.0.0 input, what 7.0.0 reports, and the fix.
 `tests/workflows/upgrading-v7.test.js` writes every file on this page and runs
@@ -541,12 +544,311 @@ from the Enterprise server and collect them with `--input`.
 bun skills/axstack/scripts/forge-collect.js collect --input enterprise-reads.json --json
 ```
 
+## GitHub managed user accounts
+
+7.0.0 checks `--repo` against Axstack's owner grammar, which follows GitHub's
+public owner rules and has no underscore. GitHub Enterprise managed user
+accounts carry an underscore and a shortcode, such as `alex_octo`, and may
+own personal repositories. 6.0.0 read such a repository, while 7.0.0 exits 1
+before any `gh` call. A later release will accept the managed user form.
+
+```json github.json
+{
+  "alex_octo/app#7": {
+    "data": {
+      "repository": {
+        "nameWithOwner": "alex_octo/app",
+        "pullRequest": {
+          "number": 7,
+          "url": "https://github.com/alex_octo/app/pull/7",
+          "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "baseRefName": "main",
+          "body": "Synthetic change.",
+          "state": "OPEN",
+          "isDraft": false,
+          "mergeable": "MERGEABLE",
+          "mergeStateStatus": "CLEAN",
+          "reviewDecision": "APPROVED",
+          "isMergeQueueEnabled": false,
+          "autoMergeRequest": null,
+          "mergeQueueEntry": null,
+          "reviewRequests": {
+            "pageInfo": {
+              "hasNextPage": false
+            },
+            "nodes": []
+          },
+          "reviews": {
+            "pageInfo": {
+              "hasNextPage": false
+            },
+            "nodes": [
+              {
+                "id": "r1",
+                "state": "APPROVED",
+                "body": "ok",
+                "submittedAt": "2026-01-01T00:00:00Z",
+                "author": {
+                  "login": "reviewer-one",
+                  "__typename": "User"
+                },
+                "commit": {
+                  "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+              }
+            ]
+          },
+          "comments": {
+            "pageInfo": {
+              "hasNextPage": false
+            },
+            "nodes": []
+          },
+          "reviewThreads": {
+            "pageInfo": {
+              "hasNextPage": false
+            },
+            "nodes": [
+              {
+                "isResolved": true
+              }
+            ]
+          },
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "statusCheckRollup": {
+                    "contexts": {
+                      "pageInfo": {
+                        "hasNextPage": false
+                      },
+                      "nodes": [
+                        {
+                          "__typename": "CheckRun",
+                          "name": "ci",
+                          "status": "COMPLETED",
+                          "conclusion": "SUCCESS"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+```sh exit=1 before=0 case=forge-managed-user
+bun skills/axstack/scripts/forge-collect.js collect --repo alex_octo/app --pr 7 --json
+```
+
+```text
+expected --repo OWNER/NAME and --pr N
+```
+
+Until then, save both reads with `gh` and collect them with `--input`, which
+has no request to check.
+
+```json managed-reads.json
+{
+  "pullRequest": {
+    "data": {
+      "repository": {
+        "nameWithOwner": "alex_octo/app",
+        "pullRequest": {
+          "number": 7,
+          "url": "https://github.com/alex_octo/app/pull/7",
+          "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "baseRefName": "main",
+          "body": "Synthetic change.",
+          "state": "OPEN",
+          "isDraft": false,
+          "mergeable": "MERGEABLE",
+          "mergeStateStatus": "CLEAN",
+          "reviewDecision": "APPROVED",
+          "isMergeQueueEnabled": false,
+          "autoMergeRequest": null,
+          "mergeQueueEntry": null,
+          "reviewRequests": {
+            "pageInfo": {
+              "hasNextPage": false
+            },
+            "nodes": []
+          },
+          "reviews": {
+            "pageInfo": {
+              "hasNextPage": false
+            },
+            "nodes": [
+              {
+                "id": "r1",
+                "state": "APPROVED",
+                "body": "ok",
+                "submittedAt": "2026-01-01T00:00:00Z",
+                "author": {
+                  "login": "reviewer-one",
+                  "__typename": "User"
+                },
+                "commit": {
+                  "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+              }
+            ]
+          },
+          "comments": {
+            "pageInfo": {
+              "hasNextPage": false
+            },
+            "nodes": []
+          },
+          "reviewThreads": {
+            "pageInfo": {
+              "hasNextPage": false
+            },
+            "nodes": [
+              {
+                "isResolved": true
+              }
+            ]
+          },
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "statusCheckRollup": {
+                    "contexts": {
+                      "pageInfo": {
+                        "hasNextPage": false
+                      },
+                      "nodes": [
+                        {
+                          "__typename": "CheckRun",
+                          "name": "ci",
+                          "status": "COMPLETED",
+                          "conclusion": "SUCCESS"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "recheck": {
+    "data": {
+      "repository": {
+        "nameWithOwner": "alex_octo/app",
+        "pullRequest": {
+          "number": 7,
+          "url": "https://github.com/alex_octo/app/pull/7",
+          "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "baseRefName": "main",
+          "body": "Synthetic change.",
+          "state": "OPEN",
+          "isDraft": false,
+          "mergeable": "MERGEABLE",
+          "mergeStateStatus": "CLEAN",
+          "reviewDecision": "APPROVED",
+          "isMergeQueueEnabled": false,
+          "autoMergeRequest": null,
+          "mergeQueueEntry": null,
+          "reviewRequests": {
+            "pageInfo": {
+              "hasNextPage": false
+            },
+            "nodes": []
+          },
+          "reviews": {
+            "pageInfo": {
+              "hasNextPage": false
+            },
+            "nodes": [
+              {
+                "id": "r1",
+                "state": "APPROVED",
+                "body": "ok",
+                "submittedAt": "2026-01-01T00:00:00Z",
+                "author": {
+                  "login": "reviewer-one",
+                  "__typename": "User"
+                },
+                "commit": {
+                  "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+              }
+            ]
+          },
+          "comments": {
+            "pageInfo": {
+              "hasNextPage": false
+            },
+            "nodes": []
+          },
+          "reviewThreads": {
+            "pageInfo": {
+              "hasNextPage": false
+            },
+            "nodes": [
+              {
+                "isResolved": true
+              }
+            ]
+          },
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "statusCheckRollup": {
+                    "contexts": {
+                      "pageInfo": {
+                        "hasNextPage": false
+                      },
+                      "nodes": [
+                        {
+                          "__typename": "CheckRun",
+                          "name": "ci",
+                          "status": "COMPLETED",
+                          "conclusion": "SUCCESS"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+```sh exit=0
+bun skills/axstack/scripts/forge-collect.js collect --input managed-reads.json --json
+```
+
 ## Requests GitHub refuses
 
-7.0.0 checks `--repo` against GitHub's owner and name rules, and `--pr` for 1
-to 15 digits, before any `gh` call. A typo such as `my_org` (GitHub owner
-names have no underscore) or a 16-digit number reached GitHub on 6.0.0, which
-could not find it, and exited 2. 7.0.0 exits 1 before asking.
+7.0.0 also checks `--pr` for 1 to 15 digits. A typo such as `my-org-` (an
+owner cannot end with a hyphen) or a 16-digit number reached GitHub on 6.0.0,
+which could not find it, and exited 2. 7.0.0 exits 1 before asking.
 
 ```json github.json
 {
@@ -643,7 +945,7 @@ could not find it, and exited 2. 7.0.0 exits 1 before asking.
 ```
 
 ```sh exit=1 before=2 case=forge-owner-refused
-bun skills/axstack/scripts/forge-collect.js collect --repo my_org/other --pr 7 --json
+bun skills/axstack/scripts/forge-collect.js collect --repo my-org-/other --pr 7 --json
 ```
 
 ```text
@@ -750,10 +1052,197 @@ bun skills/axstack/scripts/hold-check.js classify --input hold-pr.json --json
 "decision":"reversible-step"
 ```
 
+A paused record still holds with exit 2, but its shape now passes, so that
+the pause is the only reason for the hold.
+
+```json hold-pr-paused.json
+{
+  "record": {
+    "schemaVersion": 2,
+    "recordType": "waiting-turn",
+    "runId": "run-B",
+    "recordedAt": "2026-12-11T10:00:00Z",
+    "conditionId": "cond-1",
+    "waitKind": "active-worker",
+    "diagnosis": "none",
+    "pause": true,
+    "dependency": {
+      "kind": "delegated-tasks",
+      "id": "task-1",
+      "evidence": [
+        "record.md"
+      ],
+      "pr": null
+    },
+    "owner": {
+      "host": "io",
+      "environmentId": "env-1",
+      "threadId": "thr-1",
+      "threadLink": "t3-thread://thr-1"
+    },
+    "lastMeaningfulProgress": {
+      "at": "2026-12-11T09:00:00Z",
+      "evidence": "commit-abc"
+    },
+    "authority": {
+      "scope": "read-only",
+      "evidence": "issue-864"
+    },
+    "nextAction": {
+      "action": "Revalidate checks",
+      "mode": "read-only",
+      "evidence": "issue-864"
+    },
+    "wake": {
+      "mechanism": "native-event",
+      "id": null,
+      "scope": "delegated task completion"
+    },
+    "nextEligibleCheck": null,
+    "lifetime": {
+      "scope": "run",
+      "expiresAt": "2026-12-12T10:00:00Z"
+    },
+    "cleanupOwner": {
+      "host": "io",
+      "environmentId": "env-1",
+      "threadId": "thr-1",
+      "threadLink": "t3-thread://thr-1"
+    }
+  },
+  "step": {
+    "class": "read-only",
+    "target": {
+      "repo": "o/r",
+      "path": "README.md"
+    },
+    "undo": [],
+    "assumption": "the file exists"
+  },
+  "grants": []
+}
+```
+
+```sh exit=2 before=2 case=hold-pr-paused
+bun skills/axstack/scripts/hold-check.js classify --input hold-pr-paused.json --json
+```
+
+```text
+"term":"shape","state":"pass"
+```
+
+`build` writes `dependency.pr: null` for a wait on something other than a pull
+request. 6.0.0 held that record too, and 7.0.0 classifies it.
+
+```json hold-pr-null.json
+{
+  "record": {
+    "schemaVersion": 2,
+    "recordType": "waiting-turn",
+    "runId": "run-B",
+    "recordedAt": "2026-12-11T10:00:00Z",
+    "conditionId": "cond-1",
+    "waitKind": "active-worker",
+    "diagnosis": "none",
+    "pause": false,
+    "dependency": {
+      "kind": "delegated-tasks",
+      "id": "task-1",
+      "evidence": [
+        "record.md"
+      ],
+      "pr": null
+    },
+    "owner": {
+      "host": "io",
+      "environmentId": "env-1",
+      "threadId": "thr-1",
+      "threadLink": "t3-thread://thr-1"
+    },
+    "lastMeaningfulProgress": {
+      "at": "2026-12-11T09:00:00Z",
+      "evidence": "commit-abc"
+    },
+    "authority": {
+      "scope": "read-only",
+      "evidence": "issue-864"
+    },
+    "nextAction": {
+      "action": "Revalidate checks",
+      "mode": "read-only",
+      "evidence": "issue-864"
+    },
+    "wake": {
+      "mechanism": "native-event",
+      "id": null,
+      "scope": "delegated task completion"
+    },
+    "nextEligibleCheck": null,
+    "lifetime": {
+      "scope": "run",
+      "expiresAt": "2026-12-12T10:00:00Z"
+    },
+    "cleanupOwner": {
+      "host": "io",
+      "environmentId": "env-1",
+      "threadId": "thr-1",
+      "threadLink": "t3-thread://thr-1"
+    }
+  },
+  "step": {
+    "class": "read-only",
+    "target": {
+      "repo": "o/r",
+      "path": "README.md"
+    },
+    "undo": [],
+    "assumption": "the file exists"
+  },
+  "grants": []
+}
+```
+
+```sh exit=0 before=2 case=hold-pr-null
+bun skills/axstack/scripts/hold-check.js classify --input hold-pr-null.json --json
+```
+
+```text
+"decision":"reversible-step"
+```
+
+## Changed help
+
+These still exit 0, and their help now describes the 7.0.0 checks.
+
+```sh exit=0 before=0 case=forge-help
+bun skills/axstack/scripts/forge-collect.js --help
+```
+
+```text
+repository nameWithOwner and repository.pullRequest(number)
+```
+
+```sh exit=0 before=0 case=hold-help
+bun skills/axstack/scripts/hold-check.js --help
+```
+
+```text
+dependency.pr may be absent on legacy records
+```
+
+```sh exit=0 before=0 case=wait-help
+bun skills/axstack/scripts/wait-record.js --help
+```
+
+```text
+16 levels deep and 16,384 values
+```
+
 ## The host subcommand
 
 `axstack host` was an unknown command on 6.0.0, whose setup parser printed the
-general help whenever `-h` or `--help` appeared. 7.0.0 routes `host` to its own
+general help when `-h` or `--help` came alone or with its own setup flags,
+such as `--yes`. 7.0.0 routes `host` to its own
 parser, which takes `--help` alone or `check`.
 
 ```sh exit=1 before=0 case=host-short-help
@@ -814,11 +1303,11 @@ two things, and test-owned probes against a fake `t3` show both:
 - When T3 loads the workflow file late, `start` answers "This server defines
   no workflows yet". 6.0.0 failed at once with exit 1, and 7.0.0 retries for up
   to 5 seconds and passes (probe `workflow-late`).
-- The 15 second completion deadline now uses a monotonic clock. A wall clock
-  step 20 seconds forward ended the 6.0.0 wait early with exit 1, and 7.0.0
-  passes (`workflow-clock-forward`). A step 5 seconds back gave 6.0.0 extra time
-  for a run that finished after 15.8 seconds, and 7.0.0 stops at 15 seconds with
-  exit 1 (`workflow-clock-back`).
+- The 15 second polling deadline now uses a monotonic clock. A wall clock step
+  20 seconds forward ended the 6.0.0 wait early and cancelled the run with
+  exit 1, and 7.0.0 passes (`workflow-clock-forward`). A step 5 seconds back gave
+  6.0.0 extra polls for a run that finished after 15.8 seconds, and 7.0.0 stops
+  polling at 15 seconds, cancels the run and exits 1 (`workflow-clock-back`).
 
 Rerun the opt-in when a slow run misses the deadline.
 
@@ -826,10 +1315,10 @@ Rerun the opt-in when a slow run misses the deadline.
 
 The npm `axstack` bin is now `bin/axstack-entry.js`, whose shebang is
 `#!/usr/bin/env -S bun --config=/dev/null`. An `env` without `-S` support,
-such as BusyBox or GNU coreutils before 8.30 (Alpine without coreutils, Ubuntu
-18.04, CentOS 7), rejects that line, so every npm-bin command exits 1 before
-Bun starts. The probe `bin-old-env` runs both versions' shebang under such an
-`env`, and a control runs it under GNU `env`. Install GNU coreutils 8.30 or
+such as GNU coreutils before 8.30 (Ubuntu 18.04, CentOS 7) or BusyBox (Alpine
+without coreutils), rejects that line before Bun starts. GNU exits 125 and
+BusyBox exits 1. The probes `bin-gnu-old-env` and `bin-busybox-env` run both
+versions' shebang under each, and a control runs it under current GNU `env`. Install GNU coreutils 8.30 or
 later, or run `bun <package>/bin/axstack.js` directly.
 
 ## Malformed and hostile input
@@ -842,7 +1331,7 @@ changed check, so that another member of a class needs no new case.
 |---|---|---|---|
 | `github-answer` | A live `gh` answer GitHub never sends: another repository, number or host, no `nameWithOwner` or `url`, bytes that are not strict UTF-8, or an answer to an owner, name or number outside GitHub's grammar | Each read fails and the collect holds with exit 2, and an ungrammatical request exits 1 before `gh` | `class=github-answer` below |
 | `saved-read` | A hand-edited saved read for `collect --input`: a `commits.nodes` that is not a list, an object failure marker, or an own key such as `__proto__` in only one read | Holds with exit 2, where 6.0.0 passed or crashed with exit 1 | `class=saved-read` below |
-| `wait-record` | A Wait record outside the schema: over 16 levels or 16,384 values, or a `dependency.pr` that is not a valid typed pull request, in any reader (`wait-record.js read`, `status-screen.js` render and changed, VOA readback, recovery and send-check, `hold-check.js`) | Readers fail the record (exit 2, or VOA reads back unknown), and `hold-check.js` rejects it as malformed input with exit 1 | `class=wait-record` below |
+| `wait-record` | A Wait record outside the schema. Over 16 levels or 16,384 values fails `wait-record.js read`, `status-screen.js` render and changed, and VOA readback, which runs `read`. A `dependency.pr` that is not a valid typed pull request fails those readers and also VOA recovery and send-check on saved records, which check `dependency.pr` but not depth or size | Readers fail the record (exit 2, or VOA reads back unknown), and `hold-check.js` rejects it as malformed input with exit 1 | `class=wait-record` below |
 | `toml` | Broken TOML table headers in `~/.codex/config.toml` or the Codex status-line template, under Bun 1.3.14 | `axstack harness install` and `doctor` hold with exit 2 | probe `toml` in the test |
 | `proc-environ` | A host that refuses `/proc/self/environ` to the npm bin | `axstack host` exits 2, because it cannot isolate its environment | probe `proc-environ` in the test |
 | `cwd-bunfig` | A `bunfig.toml` in the working directory, such as an injected preload | The npm bin no longer loads it | probe `cwd-bunfig` in the test |
