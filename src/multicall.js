@@ -13,7 +13,7 @@ export const APPLET_ALIASES = {
   'axnet-load': 'load',
 };
 
-export const SUBCOMMANDS = ['quota', 'pr', 'dispatch', 'load'];
+export const SUBCOMMANDS = ['quota', 'pr', 'dispatch', 'load', 'fleet'];
 
 function aliasOf(candidate) {
   if (typeof candidate !== 'string' || !candidate) return null;
@@ -45,6 +45,10 @@ export async function runMulticall(route) {
         return main(route.args.slice(1));
       }
       const { main } = await import('../skills/axstack/scripts/pr-gate.js');
+      return main(route.args);
+    }
+    case 'fleet': {
+      const { main } = await import('../skills/axstack/scripts/fleet.js');
       return main(route.args);
     }
     case 'load': {
