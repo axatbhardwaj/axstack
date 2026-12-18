@@ -21,7 +21,8 @@ decision (strings; unknown keys are invalid):
    verbatim words for this record), grantsAuthority? (false only; stored as false on every record)}
 Strings: no string may hold U+FFFD, a lone surrogate or a control character, except line breaks and tabs inside quote.
   summary, scope, revision and supersedes must contain a Unicode letter or digit.
-Files: --file and --previous must be named *.json. An existing one must be a regular, owner-only 0600 file of this uid
+Files: --file and --previous must be named *.json and be normal paths: an empty (//), . or .. segment is a file-safety
+  fail, so that a symlinked parent cannot hide behind one. An existing one must be a regular, owner-only 0600 file of this uid
   (not a symlink); its parent directory must not be a symlink, must be owned by this uid and must not be group or world
   writable. This holds for record and resume alike. record creates new files 0600.
 Sources: before grouping, a T3 link in angle brackets (<t3-thread://...>) counts as the same source as the bare link
@@ -126,6 +127,10 @@ function checkName(path, flag) {
 }
 // False when the parent is missing; throws Held when it is unsafe.
 function checkParent(path) {
+  // Only a normal path, so that lstat of its parent cannot follow a symlink through a trailing slash, . or .. segment.
+  if (path.split('/').slice(path.startsWith('/') ? 1 : 0).some((s) => s === '' || s === '.' || s === '..')) {
+    throw new Held('file-safety', 'fail', `${path} is not a normal path (empty, . or .. segment)`);
+  }
   let st;
   try { st = lstatSync(parentOf(path)); } catch (error) {
     if (error.code === 'ENOENT') return false;
