@@ -412,6 +412,22 @@ for (const [name, change] of [
   expect(state(report, 'model')).toBe('unknown');
 });
 
+for (const lab of ['toString', '__proto__', 'constructor', 'hasOwnProperty']) {
+  test(`an inherited object key ${lab} is not a writer lab`, () => {
+    const { code, error } = compare(reviewer, ['--writer-lab', lab]);
+    expect(code).toBe(1);
+    expect(error).toContain('unknown writer lab');
+  });
+}
+test('help lists every allowed runtime mode and delegate role', () => {
+  const help = cli(['--help']).output;
+  for (const value of ['approval-required', 'auto-accept-edits', 'auto', 'full-access',
+    'implementation', 'review', 'research', 'test', 'general', 'design']) expect(help).toMatch(new RegExp(`\\b${value}\\b`));
+  expect(help).toContain('runtimeMode approval-required|auto-accept-edits|auto|full-access');
+  expect(help).toContain('role implementation|review|research|test|general|design');
+  expect(help).toContain('verify-cancel only');
+});
+
 // ---- Generic sweep: mutate every JSON path of the real-shaped baselines and judge each result by a declared domain table.
 // Roles: compared (any change must be detected), checked (an invalid value must not exit 0), ignored (stdout stays identical),
 // closed/open records (an undeclared key is invalid / ignored) and set lists (order is ignored; ids must stay unique).
