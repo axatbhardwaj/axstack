@@ -1,6 +1,8 @@
 // Read-only, deny-by-default hold classifier. The decision is a function of structured fields only: a closed class
 // with a typed target, exact grant tokens, a bound undo, the closed Wait v2 enums and a structured authority scope.
 // Prose (description, assumption and every prose leaf of the Wait record) never decides. It never grants authority.
+// Fixed rule: no reversible class runs git in its undo, because filters, hooks, line-ending conversion and a HEAD
+// elsewhere make a git undo change more than its target.
 import { readFileSync } from 'node:fs';
 import { MAX_BLOCK, validateWaitRecord } from './wait-record.js';
 
@@ -20,9 +22,6 @@ const SEGMENT = /^[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?$/;
 const PATH_SEGMENT = /^\.?[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?$/;
 const NAMESPACES = new Set(['refs', 'heads', 'tags', 'remotes', 'notes', 'replace', 'stash']);
 const PSEUDO_REFS = new Set(['head', 'auto_merge', 'shallow']);
-const PROTECTED = new Set(['main', 'master', 'trunk', 'dev', 'develop', 'development', 'staging', 'stage', 'production',
-  'prod', 'live', 'release', 'releases', 'hotfix', 'gh-pages', 'default']);
-const REMOTES = new Set(['origin']);
 function segments(value, pattern) {
   if (typeof value !== 'string' || value.length === 0 || value.length > 1024 || value.includes('..')) return null;
   const parts = value.split('/');
@@ -42,52 +41,29 @@ const refOk = (v) => {
   return p !== null && !NAMESPACES.has(fold(p[0])) && !p.some((s) => fold(s).endsWith('.lock') || PSEUDO_REFS.has(fold(s))
     || fold(s).endsWith('_head'));
 };
-// An own branch: a valid ref with no protected segment.
-const branchOk = (v) => refOk(v) && !v.split('/').some((s) => PROTECTED.has(fold(s)));
 const idOk = (v) => Number.isSafeInteger(v) && v > 0;
 const hasKeys = (o, keys) => o !== null && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).length === keys.length
   && keys.every((k) => Object.hasOwn(o, k));
 
-// Undo templates are comparison data for the agent's proposed argv. hold-check never executes them or spawns
-// anything, so that the Git hardening boundary in git-argv.js stays the only place that builds a Git command to run.
+// Undo templates are comparison data for the agent's proposed argv; hold-check never executes them or spawns anything.
 const argv = (program, ...args) => [program, ...args];
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-// An observed object id: a full 40 (SHA-1) or 64 (SHA-256) lowercase hex id, never the all-zero null object id.
-const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-const shaOk = (v) => typeof v === 'string' && FULL_SHA.test(v) && !/^0+$/.test(v);
-// Each class: target shapes, canonical key (for grants), token parser (the same validators) and undo template.
-// Path classes carry structured facts the agent asserts about the one file the step touches, so that the undo can
-// never exceed the grant while the decision still reads no file system.
-const pathClass = (facts, undo, undoHelp) => ({
-  target: (t) => hasKeys(t, ['repo', 'path', ...Object.keys(facts)]) && repoOk(t.repo) && pathOk(t.path)
-    && Object.entries(facts).every(([k, v]) => t[k] === v),
-  key: (t) => `${t.repo}:${t.path}`,
-  token: (repo, tail) => {
-    if (!repoOk(repo)) return null;
-    if (tail.endsWith('/')) return pathOk(tail.slice(0, -1)) ? { prefix: true } : null;
-    return pathOk(tail) ? { prefix: false } : null;
-  },
-  targetHelp: `{repo, path, ${Object.entries(facts).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join(', ')}}`, undo, undoHelp,
-});
-// Every mutating class carries the observed fact its undo restores, and the undo operand must equal it exactly, so
-// that no undo is accepted without being bound to the state it restores. Facts are the caller's structured claim.
-const branchClass = (keys, shas, undo, undoHelp) => ({
-  target: (t) => hasKeys(t, [...keys, ...shas]) && repoOk(t.repo) && branchOk(t.branch)
-    && (!keys.includes('remote') || REMOTES.has(t.remote)) && shas.every((k) => shaOk(t[k])),
-  key: (t) => `${t.repo}:${t.branch}`, token: (repo, tail) => (repoOk(repo) && branchOk(tail) ? { prefix: false } : null),
-  targetHelp: `{${[...keys, ...shas].join(', ')}}`, undo, undoHelp,
-});
+// Each class: target shapes, canonical key (for grants), token parser (the same validators) and undo template. Every
+// mutating undo names its exact target (path, runId or pr). write-scratch carries the facts the agent asserts about the
+// one new file, so that rm removes only what the step created while the decision still reads no file system.
+const SCRATCH_FACTS = { kind: 'file', existed: false };
 export const CLASSES = new Map([
-  ['edit-worktree-files', pathClass({ kind: 'file', tracked: true, clean: true },
-    (t, u) => same(u, argv('git', 'checkout', '--', t.path)), 'git checkout -- <path>')],
-  ['write-scratch', pathClass({ kind: 'file', existed: false }, (t, u) => same(u, argv('rm', '--', t.path)), 'rm -- <path>')],
-  ['commit', branchClass(['repo', 'branch'], ['headBefore'], (t, u) => same(u, argv('git', 'reset', '--soft', t.headBefore)),
-    'git reset --soft <headBefore>')],
-  ['rebase-own-branch', branchClass(['repo', 'branch'], ['tipBefore'], (t, u) => same(u, argv('git', 'reset', '--hard', t.tipBefore)),
-    'git reset --hard <tipBefore>')],
-  ['push-own-branch', branchClass(['repo', 'remote', 'branch'], ['remoteBefore', 'pushed'], (t, u) => same(u,
-    argv('git', 'push', `--force-with-lease=${t.branch}:${t.pushed}`, t.remote, `${t.remoteBefore}:${t.branch}`)),
-  'git push --force-with-lease=<branch>:<pushed> origin <remoteBefore>:<branch>')],
+  ['write-scratch', {
+    target: (t) => hasKeys(t, ['repo', 'path', ...Object.keys(SCRATCH_FACTS)]) && repoOk(t.repo) && pathOk(t.path)
+      && Object.entries(SCRATCH_FACTS).every(([k, v]) => t[k] === v),
+    key: (t) => `${t.repo}:${t.path}`,
+    token: (repo, tail) => {
+      if (!repoOk(repo)) return null;
+      if (tail.endsWith('/')) return pathOk(tail.slice(0, -1)) ? { prefix: true } : null;
+      return pathOk(tail) ? { prefix: false } : null;
+    },
+    targetHelp: '{repo, path, kind: "file", existed: false}', undo: (t, u) => same(u, argv('rm', '--', t.path)),
+    undoHelp: 'rm -- <path>' }],
   ['rerun-ci', {
     // Cancelling cannot undo a publish or deploy, so only a non-deploying pull_request run is reversible.
     target: (t) => hasKeys(t, ['repo', 'runId', 'trigger', 'deploys']) && repoOk(t.repo) && idOk(t.runId)
@@ -195,27 +171,28 @@ authority.scope: a string, as wait-record.js requires, with structure inside it:
   token goes through the same atom-grammar token parser as the grants. Any non-token word (free text such as "wait
   for my approval"), an empty segment, a leading or trailing space, a tab, a newline or any other whitespace makes
   restriction fail.
-Classes, typed targets and the one undo argv template each, shown space-separated (operands must equal the target):
+Fixed rule: No reversible class runs git in its undo, because filters, hooks, line-ending conversion and a HEAD
+  elsewhere make a git undo change more than its target. The reversible set is exactly these four classes, each with
+  its typed target and the one undo argv template, shown space-separated (operands must equal the target):
 ${[...CLASSES].map(([id, c]) => `  ${id.padEnd(20)}target ${c.targetHelp}\n${' '.repeat(22)}undo ${c.undoHelp}`).join('\n')}
-  edit-worktree-files and write-scratch name one file and assert its facts (kind "file"; tracked and clean for an
-  edit; existed false for a scratch write); a missing or other value is unknown. A directory-prefix grant may still
-  cover the file. The decision reads no file system; the facts are the agent's structured claim.
+  write-scratch names one file and asserts its facts (kind "file", existed false); a missing or other value is
+  unknown. A directory-prefix grant may still cover the file. rerun-ci holds unless trigger is "pull_request" and
+  deploys is false, because cancelling cannot undo a publish or deploy. Facts are caller claims; hold-check reads no
+  file system, Git or network.
+  edit-worktree-files, commit, rebase-own-branch and push-own-branch are not classes: such a step holds with operation
+  unknown and holdCode irreversible, and their tokens fail restriction in grants and scope. A hold from this
+  classifier never revokes standing own-branch authority: own-branch edits, commits, rebases and pushes run under
+  that authority, not through this classifier.
   Settings, bulk deletion, reviewer or people requests, others' work, spend and credentials have no class, so they
-  always hold. Every mutating class carries the observed fact its undo restores, and the undo operand must equal it
-  exactly: commit headBefore, rebase-own-branch tipBefore, push-own-branch remoteBefore and pushed (each a full 40 or
-  64 lowercase hex id, never the all-zero null id), rerun-ci trigger "pull_request" with deploys false, and the file
-  facts above. A missing or malformed fact makes operation unknown, so an initial commit, a branch new on the remote
-  and a push, release or dispatch run always hold. Facts are caller claims; hold-check reads no Git or network.
-Atom grammar (one parser for step.target, grant tokens and scope tokens): repo is owner/name; paths, branches and refs
-  are ASCII segments that start and end alphanumeric (a path segment may lead with a dot) with no %, \\, ~, :, @{,
-  space, empty segment or "..". Nothing is decoded and the target must rebuild byte for byte. Deny checks run
-  case-folded: a .git path segment, a refs, heads, tags, remotes, notes, replace or stash prefix, a .lock suffix, the
-  pseudo-refs head, *_head (orig_head, fetch_head ...), auto_merge and shallow, and for changed branches any protected
-  segment. Allow and grant matching use the exact bytes. pr and runId are positive integers; the only remote is origin.
+  always hold.
+Atom grammar (one parser for step.target, grant tokens and scope tokens): repo is owner/name; paths and refs are
+  ASCII segments that start and end alphanumeric (a path segment may lead with a dot) with no %, \\, ~, :, @{, space,
+  empty segment or "..". Nothing is decoded and the target must rebuild byte for byte. Deny checks run case-folded: a
+  .git path segment, a refs, heads, tags, remotes, notes, replace or stash prefix, a .lock suffix and the pseudo-refs
+  head, *_head (orig_head, fetch_head ...), auto_merge and shallow. Allow and grant matching use the exact bytes. pr
+  and runId are positive integers.
 Grant tokens: class:canonical-target, matched by exact class and exact target bytes:
-  edit-worktree-files:<repo>:<path>   (or a directory prefix <repo>:<dir>/)
   write-scratch:<repo>:<path>         (or a directory prefix <repo>:<dir>/)
-  commit:<repo>:<branch>   rebase-own-branch:<repo>:<branch>   push-own-branch:<repo>:<branch>
   rerun-ci:<repo>:runs/<runId>   draft-pr:<repo>#<pr>
   read-only needs no grant. Any grant string that is not a token holds the step.
 Record leaf table: every Wait v2 leaf is identity, prose, the structured scope or a closed enum and is visited; an
