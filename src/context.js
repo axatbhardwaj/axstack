@@ -36,6 +36,7 @@ export function runContext(home, verb, apply, afterWrite = undefined, hostname =
     modules: check('modules', () => readModules(files)),
     legacy: check('legacy.md', () => profileText(files, 'legacy')),
     hosts: check('hosts', () => readHosts(files)),
+    hostname: undefined,
   } : null;
   if (profile?.hosts) profile.hostname = hostname ?? localHostname();
   for (const [index, pair] of FILES.entries()) {
