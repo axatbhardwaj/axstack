@@ -5,6 +5,8 @@ import { join } from './posixpath.js';
 
 export { CONFORMANCE_SUITE } from '../skills/axstack/workflows/workflow-contract.mjs';
 const TERMINAL = new Set(['completed', 'stopped', 'skipped', 'cancelled']);
+// T3 refuses starts with this text until its server has loaded a workflow file.
+const NOT_LOADED = 'This server defines no workflows yet.';
 
 export function workflowT3Version(t3) {
   const check = Bun.spawnSync([t3, '--version'], { timeout: 10_000 });
@@ -30,7 +32,11 @@ export function workflowCommand(t3, base, verb, ...args) {
   const result = Bun.spawnSync([t3, 'workflow', verb, '--base-dir', base, '--json', ...args], {
     timeout: 10_000, stderr: 'pipe',
   });
-  if (result.exitCode !== 0) throw new Error(`T3 workflow ${verb} failed; check server availability and workflow registration`);
+  if (result.exitCode !== 0) {
+    throw Object.assign(new Error(`T3 workflow ${verb} failed; check server availability and workflow registration`), {
+      notLoaded: result.stderr.toString().includes(NOT_LOADED),
+    });
+  }
   try {
     return JSON.parse(result.stdout.toString());
   } catch {
@@ -68,9 +74,23 @@ export async function requireRegistration(base, name, version, tokenPath) {
   throw new Error(`T3 registry did not confirm ${name}@${version} with the read-scoped token`);
 }
 
+// Retries only T3's not-loaded refusal for 5 s; the one key makes a late-landing start the same run.
+async function startProbe(t3, base, name) {
+  const key = 'axstack-opt-in-' + crypto.randomUUID();
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    try {
+      return workflowCommand(t3, base, 'start', name, '--key', key, '--input', 'null');
+    } catch (error) {
+      if (!error.notLoaded || Date.now() >= deadline) throw error;
+    }
+    await Bun.sleep(150);
+  }
+}
+
 export async function requireProbe(t3, base, name, version) {
   const identity = name + '@' + version;
-  const { run } = workflowCommand(t3, base, 'start', name, '--key', 'axstack-opt-in-' + crypto.randomUUID(), '--input', 'null');
+  const { run } = await startProbe(t3, base, name);
   if (run?.workflow !== name || run.version !== version || typeof run.runId !== 'string') {
     throw new Error(`T3 registration differs from expected ${identity}`);
   }
