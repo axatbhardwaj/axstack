@@ -39,6 +39,11 @@ test('Council names planning and always judges, so that --judge never gates judg
   expect(requires(council, /three fresh/i, /judges/i)).toBe(true);
 });
 
+test('Council gates judge dispatch on the frozen packet and rechecks after repairing leaks', () => {
+  expect(council).toMatch(/council-evidence\.js preflight.+?(?:exit 0|succeeds).+?three fresh judges/s);
+  expect(requires(council, /redact/i, /reshuffle/i, /refreeze/i, /recheck/i)).toBe(true);
+});
+
 test('Council dispatches a phase and requires completion proof before synthesis', () => {
   expect(council).toContain('axstack dispatch --council --phase');
   for (const phase of ['scout', 'research', 'alignment', 'spec', 'tickets', 'recovery', '--budget']) {
