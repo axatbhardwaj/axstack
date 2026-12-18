@@ -178,13 +178,21 @@ test('--help exits 0 and documents flags, inputs, freshness, side effects and au
   }
 });
 
-// Ready work prose: drivers must start ready work at once and must print the READY-IDLE line.
+// Ready work prose: drivers must check capacity, start ready work at once and print the READY-IDLE line.
 const parallelPath = `${repo}/skills/axstack/references/parallel-first.md`;
 const readyWork = (text) => text.split('## Ready work')[1].split('\n## ')[0];
-const startsAll = (text) => requires(readyWork(text), /drivers must start every ready ticket, review and Council at once/i,
-  /separate worktrees with disjoint files/i, /serialize only on real dependencies or shared resources/i);
+const startsAll = (text) => requires(readyWork(text), /drivers must check review capacity, CPU, memory, disk and budget/i,
+  /then start every ready ticket, review and Council at once/i, /separate worktrees with disjoint files/i,
+  /serialize only on real dependencies or shared resources/i);
 const printsLine = (text) => requires(readyWork(text), /drivers must print/i, /`ready-idle\.js list`/, /`READY-IDLE` line/,
   /beside WAIT lines/);
+
+// Remove a phrase even where the prose wraps it across lines.
+const drop = (text, phrase, to = '') => {
+  const pattern = new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+'));
+  expect([phrase, pattern.test(text)]).toEqual([phrase, true]);
+  return text.replace(pattern, to);
+};
 
 test('Ready work makes starting ready work and the READY-IDLE line mandatory', () => {
   const text = readFileSync(parallelPath, 'utf8');
@@ -194,9 +202,13 @@ test('Ready work makes starting ready work and the READY-IDLE line mandatory', (
   expect(reasons).toContain('idle ready work wastes wall time');
   expect(reasons).toContain('the owner sees idle ready work');
   // Dropping "must" or the READY-IDLE line breaks the rule, so that this test catches the edit.
-  expect(startsAll(text.replace('Drivers must start', 'Drivers start'))).toBe(false);
-  expect(printsLine(text.replace('Drivers must print', 'Drivers print'))).toBe(false);
-  expect(printsLine(text.replace(' as a `READY-IDLE` line', ''))).toBe(false);
+  expect(startsAll(drop(text, 'Drivers must check', 'Drivers check'))).toBe(false);
+  // Dropping any capacity check fails too.
+  for (const check of ['review capacity, ', 'CPU, ', 'memory, ', 'disk and budget', 'check review capacity, CPU, memory, disk and budget, then ']) {
+    expect([check, startsAll(drop(text, check))]).toEqual([check, false]);
+  }
+  expect(printsLine(drop(text, 'Drivers must print', 'Drivers print'))).toBe(false);
+  expect(printsLine(drop(text, ' as a `READY-IDLE` line'))).toBe(false);
 });
 
 test('parallel-first.md does not grow past its 1065 bytes on main', () => {
