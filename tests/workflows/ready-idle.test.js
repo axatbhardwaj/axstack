@@ -436,3 +436,38 @@ test('every code point as a prefix or suffix of none, unknown and A follows the 
   for (const reserved of ['none', 'NONE', 'Unknown', 'uNkNoWn']) expect(ticketId(reserved)).toBeNull();
   for (const notString of [7, null, undefined, ['A'], { id: 'A' }]) expect(ticketId(notString)).toBeNull();
 });
+
+// A dependency chain as long as fits under the 1 MiB input limit, written in either order.
+// Short base-36 ids make the chain as deep as the limit allows (about 29,000 tickets).
+// forward: ticket 0 depends on ticket 1, 1 on 2 and so on, so the last ticket is the only ready one.
+const chainId = (i) => i.toString(36);
+function chainMap(forward) {
+  const LIMIT = 1024 * 1024;
+  const entry = (i, n) => ({ id: chainId(i),
+    dependencies: forward ? (i + 1 < n ? [chainId(i + 1)] : []) : (i > 0 ? [chainId(i - 1)] : []) });
+  const size = (e) => Buffer.byteLength(JSON.stringify(e));
+  // {"tickets":[ ... ]} plus one comma between entries; only the last forward entry depends on n.
+  let interior = 0;
+  let n = 1;
+  while (13 + (n + 1) + interior + size(entry(n - 1, Infinity)) + size(entry(n, n + 1)) <= LIMIT) {
+    interior += size(entry(n - 1, Infinity));
+    n++;
+  }
+  const text = JSON.stringify({ tickets: Array.from({ length: n }, (_, i) => entry(i, n)) });
+  return { n, text };
+}
+
+test('a dependency chain near the 1 MiB limit is checked without recursion in either order', () => {
+  const got = [];
+  const want = [];
+  for (const forward of [true, false]) {
+    const { n, text } = chainMap(forward);
+    expect(Buffer.byteLength(text)).toBeGreaterThan(1024 * 1024 - 64);
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(1024 * 1024);
+    expect(n).toBeGreaterThan(29000);
+    const r = run({ m: text, c: kids([]), done: merged([]) });
+    got.push([forward, n, r.code, r.out, r.err]);
+    want.push([forward, n, 2, `READY-IDLE ${chainId(forward ? n - 1 : 0)}\n`, '']);
+  }
+  expect(got).toEqual(want);
+});
