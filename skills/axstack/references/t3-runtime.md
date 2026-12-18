@@ -8,7 +8,7 @@ and coordinate shared contracts and infrastructure with owners first, because
 streams can compete.
 
 Check `axstack load --json`, `t3_environment_links`, project, tools, host policy,
-thermal limits and sustained CPU, RAM and I/O pressure before placement.
+thermal limits and sustained CPU, RAM and I/O pressure before placing.
 Keep workers with their driver. Flag unavailable targets before host-bound work.
 
 Use `delegate_task` for **every child**, including stream drivers. Reserve
