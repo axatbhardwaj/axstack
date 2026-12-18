@@ -116,7 +116,7 @@ export function inspectFrame(receipt, width, dark) {
   }
 
   async function settle() {
-    const deadline = performance.now() + 2500;
+    const maxWindows = 10;
     const painted = new Map();
     const findings = new Map();
     let endless = false;
@@ -138,13 +138,13 @@ export function inspectFrame(receipt, width, dark) {
     let previous = observe();
     let canonical = JSON.stringify(previous);
     let changed = '';
-    while (!endless && performance.now() < deadline) {
+    // Count completed sampling windows so style reads and scheduler delays do not consume the limit.
+    for (let attempt = 0; attempt < maxWindows && !endless; attempt++) {
       let quiet = true;
       // Short, unequal steps expose recurring paint within the quiet window.
       for (const [delay, frames] of [[29, 1], [37, 1], [41, 1], [47, 1], [31, 1]]) {
-        const remaining = deadline - performance.now();
-        if (remaining <= 0 || endless) break;
-        await new Promise((resolve) => setTimeout(resolve, Math.min(delay, remaining)));
+        if (endless) break;
+        await new Promise((resolve) => setTimeout(resolve, delay));
         await waitFrames(frames);
         const current = observe();
         const next = JSON.stringify(current);
@@ -155,11 +155,11 @@ export function inspectFrame(receipt, width, dark) {
         previous = current;
         canonical = next;
       }
-      if (quiet && !endless && performance.now() < deadline) return previous;
+      if (quiet && !endless) return previous;
     }
     if (!endless) {
-      findings.set('deadline', {
-        rule: 'rest-state-unstable', target: changed || 'document', detail: 'audited state did not settle within 2500ms',
+      findings.set('sampling-limit', {
+        rule: 'rest-state-unstable', target: changed || 'document', detail: `audited state kept changing across ${maxWindows} sampling windows`,
       });
     }
     return { ...previous, unstable: true, painted: [...painted.values()], findings: [...findings.values()] };
