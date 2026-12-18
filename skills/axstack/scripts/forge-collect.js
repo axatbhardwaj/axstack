@@ -187,7 +187,7 @@ function snapshot(pr, recheck) {
     return { stable: false, reason: denied ? `re-read denied: ${denied}` : 'missing re-read', moved: null, stale };
   }
   const moved = SNAPSHOT.filter(key => (again[key] ?? null) !== stale[key]);
-  return moved.length ? { stable: false, reason: 'pull request changed during collection', moved, stale } : { stable: true };
+  return { stable: !moved.length, reason: moved.length ? 'pull request changed during collection' : null, moved, stale };
 }
 
 // An unstable snapshot proves nothing about PR state, so the first read is kept only as evidence.
