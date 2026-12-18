@@ -200,6 +200,35 @@ function fixtureDb(path, { wal = false, open = false, usages = null } = {}) {
   return db;
 }
 
+// A writer in its own process, so that reading files from the test process never drops its POSIX locks.
+// wal adds one uncheckpointed turn (inp 7) to a closed fixture; exclusive holds BEGIN EXCLUSIVE.
+const WRITER = `import { Database } from 'bun:sqlite';
+const db = new Database(process.env.DB);
+if (process.env.MODE === 'wal') {
+  db.run('pragma journal_mode=wal'); db.run('pragma wal_autocheckpoint=0');
+  db.run('insert into orchestration_v2_projection_provider_turns values (?, ?, ?, ?)', ['w1', 'th1', new Date().toISOString(),
+    JSON.stringify({ turnTokenUsage: { models: ['gpt-6'], inputTokens: 7 } })]);
+  db.query('select count(*) from orchestration_v2_projection_provider_turns').get();
+} else db.run('begin exclusive');
+console.log('ready');
+for await (const _ of Bun.stdin.stream()) break;
+db.close();`;
+async function childWriter(db, mode) {
+  const p = Bun.spawn([process.execPath, '-e', WRITER], { stdin: 'pipe', stdout: 'pipe',
+    env: { PATH: process.env.PATH, DB: db, MODE: mode } });
+  const reader = p.stdout.getReader();
+  expect(new TextDecoder().decode((await reader.read()).value)).toContain('ready');
+  return { close: async () => { p.stdin.write('x\n'); p.stdin.end(); await p.exited; } };
+}
+async function inTemp(run) {
+  const dir = fs.mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/quota-spend-`);
+  const cli = (...args) => {
+    const p = Bun.spawnSync([process.execPath, spend, ...args], { cwd: dir, env: { PATH: process.env.PATH, HOME: dir, TMPDIR: process.env.TMPDIR } });
+    return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString(), json: () => JSON.parse(p.stdout.toString()) };
+  };
+  try { await run({ dir, cli }); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
 // Every file in a directory with its bytes and mtime, so that any created or touched file shows.
 const snapshot = (dir) => fs.readdirSync(dir).sort().map((f) => [f, fs.statSync(`${dir}/${f}`).mtimeMs,
   Bun.hash(fs.readFileSync(`${dir}/${f}`)).toString()]);
@@ -252,16 +281,25 @@ test('invalid input exits 1; unreadable database or export, partial or stale inp
   expect(cli('export').code).toBe(2);
 
   const ok = put('ok.json', exportDoc('io', [row('a', 'claude-x', 1, 0, 0, 0)]));
+  // Every term not assessed reads unknown, so that no early return can report pass.
   const check = (file) => {
     const r = cli('report', '--input', ok, '--input', file, '--json');
-    return [r.code, r.json().terms.filter((t) => t.state !== 'pass').map((t) => t.term), r.json().grantsAuthority];
+    return [r.code, r.json().terms.filter((t) => t.state !== 'pass').map((t) => [t.term, t.state, t.evidence]), r.json().grantsAuthority];
   };
-  expect(check(`${dir}/absent.json`)).toEqual([2, ['inputs'], false]);
-  expect(check(put('garbled.json', '{nope'))).toEqual([2, ['inputs'], false]);
-  expect(check(put('wrong.json', { format: 'other/1', host: 'iobox', rows: [] }))).toEqual([2, ['inputs'], false]);
-  expect(check(put('partial.json', exportDoc('iobox', [{ title: 'a', model: 'gpt', inp: 1 }])))).toEqual([2, ['complete'], false]);
-  expect(check(put('stale.json', exportDoc('iobox', [], '2020-01-01T00:00:00.000Z')))).toEqual([2, ['fresh'], false]);
-  expect(check(put('dup.json', exportDoc('io', [])))).toEqual([2, ['inputs'], false]);
+  const skipped = (...terms) => terms.map((t) => [t, 'unknown', 'input 2: not assessed']);
+  const unread = [['inputs', 'fail', 'input 2: unreadable'], ...skipped('complete', 'fresh')];
+  expect(check(`${dir}/absent.json`)).toEqual([2, unread, false]);
+  expect(check(put('garbled.json', '{nope'))).toEqual([2, unread, false]);
+  expect(check(put('wrong.json', { format: 'other/1', host: 'iobox', rows: [] })))
+    .toEqual([2, [['inputs', 'fail', 'input 2: format, days, exportedAt'], ...skipped('fresh')], false]);
+  expect(check(put('partial.json', exportDoc('iobox', [{ title: 'a', model: 'gpt', inp: 1 }]))))
+    .toEqual([2, [['complete', 'fail', 'input 2: rows[0].cached']], false]);
+  expect(check(put('stale.json', exportDoc('iobox', [], '2020-01-01T00:00:00.000Z'))))
+    .toEqual([2, [['fresh', 'fail', 'input 2: exportedAt stale']], false]);
+  expect(check(put('dup.json', exportDoc('io', [])))).toEqual([2, [['inputs', 'fail', 'input 2: host repeated']], false]);
+  // A failure found on its own survives beside an unassessed term.
+  expect(check(put('both.json', { ...exportDoc('iobox', [{ inp: 1 }]), exportedAt: 'x' }))).toEqual([2,
+    [['inputs', 'fail', 'input 2: exportedAt'], ['complete', 'fail', 'input 2: rows[0].title'], ...skipped('fresh')], false]);
 }));
 
 test('export refuses a closed WAL database rather than create its -wal and -shm sidecars', () => withDir(({ dir, cli }) => {
@@ -278,19 +316,20 @@ test('export refuses a closed WAL database rather than create its -wal and -shm 
   expect(snapshot(`${dir}/db`)).toEqual(before);
 }));
 
-test('export reads committed WAL data from an in-use database and changes no file', () => withDir(({ dir, cli }) => {
+test('export reads committed WAL data from an in-use database and changes no file', () => inTemp(async ({ dir, cli }) => {
   fs.mkdirSync(`${dir}/db`);
   const db = `${dir}/db/state.sqlite`;
-  const writer = fixtureDb(db, { wal: true, open: true });
+  fixtureDb(db);
+  const writer = await childWriter(db, 'wal');
   try {
     const before = snapshot(`${dir}/db`);
     expect(before.map(([f]) => f)).toEqual(['state.sqlite', 'state.sqlite-shm', 'state.sqlite-wal']);
     const r = cli('export', '--db', db, '--json');
     expect(r.err).toBe('');
     expect(r.code).toBe(0);
-    expect(r.json().rows.map((x) => x.inp).sort((a, b) => a - b)).toEqual([0, 1000]);
+    expect(r.json().rows.map((x) => x.inp).sort((a, b) => a - b)).toEqual([0, 7, 1000]);
     expect(snapshot(`${dir}/db`)).toEqual(before);
-  } finally { writer.close(); }
+  } finally { await writer.close(); }
 }));
 
 test('report validates the full export schema and reports field paths without values', () => withDir(({ cli, put }) => {
@@ -305,15 +344,15 @@ test('report validates the full export schema and reports field paths without va
     ['numericTid', exportDoc('iobox', [{ ...good, tid: 7 }]), 'complete', 'rows[0].tid'],
     ['objectDays', { ...exportDoc('iobox', [good]), days: { LEAKME: 'LEAKME' } }, 'inputs', 'days'],
     ['bigDays', { ...exportDoc('iobox', [good]), days: 3651 }, 'inputs', 'days'],
-    ['badTime', exportDoc('iobox', [good], 'LEAKME'), 'inputs', 'exportedAt'],
+    ['badTime', exportDoc('iobox', [good], 'LEAKME'), 'inputs', 'exportedAt', ['fresh']],
     ['noHost', exportDoc('', [good]), 'inputs', 'host'],
-    ['rowsObject', { ...exportDoc('iobox', []), rows: { LEAKME: 1 } }, 'inputs', 'rows'],
+    ['rowsObject', { ...exportDoc('iobox', []), rows: { LEAKME: 1 } }, 'inputs', 'rows', ['complete']],
   ];
-  for (const [name, doc, term, path] of cases) {
+  for (const [name, doc, term, path, unknown = []] of cases) {
     const r = cli('report', '--input', ok, '--input', put(`${name}.json`, doc), '--json');
-    const failed = r.json().terms.filter((t) => t.state !== 'pass');
-    expect([name, r.code, failed.map((t) => t.term)]).toEqual([name, 2, [term]]);
-    expect([name, failed[0].evidence]).toEqual([name, `input 2: ${path}`]);
+    const failed = r.json().terms.filter((t) => t.state !== 'pass').map((t) => [t.term, t.state, t.evidence]);
+    const want = [[term, 'fail', `input 2: ${path}`], ...unknown.map((u) => [u, 'unknown', 'input 2: not assessed'])];
+    expect([name, r.code, failed]).toEqual([name, 2, want]);
     expect([name, r.out.includes('LEAKME')]).toEqual([name, false]);
   }
 }));
@@ -362,7 +401,39 @@ test('exportedAt accepts only the writer form and fails hostile timestamps witho
   for (const [i, at] of hostile.entries()) {
     const r = cli('report', '--input', ok, '--input', put(`t${i}.json`, exportDoc('iobox', [], at)), '--json');
     const failed = r.json().terms.filter((t) => t.state !== 'pass');
-    expect([at, r.code, failed]).toEqual([at, 2, [{ term: 'inputs', state: 'fail', evidence: 'input 2: exportedAt' }]]);
+    expect([at, r.code, failed]).toEqual([at, 2, [{ term: 'inputs', state: 'fail', evidence: 'input 2: exportedAt' },
+      { term: 'fresh', state: 'unknown', evidence: 'input 2: not assessed' }]]);
     expect([at, `${r.out}${r.err}`.includes('LEAKME')]).toEqual([at, false]);
   }
+}));
+
+// The test owns the writer and the barrier, so that the last-writer close lands exactly between check and open.
+test('a last writer closing between the sidecar check and the open leaves no file created or changed', async () => {
+  const { exportRows } = await import(spend);
+  const dir = fs.mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/quota-spend-`);
+  try {
+    const db = `${dir}/s.sqlite`;
+    const writer = fixtureDb(db, { wal: true, open: true });
+    let calls = 0;
+    let afterClose = null;
+    const rows = exportRows(db, 7, { afterCheck: () => { calls++; writer.close(); afterClose = snapshot(dir); } });
+    expect(calls).toBe(1);
+    expect(afterClose.map(([f]) => f)).toEqual(['s.sqlite', 's.sqlite-shm', 's.sqlite-wal']);
+    expect(snapshot(dir)).toEqual(afterClose);
+    expect(rows.map((x) => x.inp).sort((a, b) => a - b)).toEqual([0, 1000]);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('export exits 2 with a fixed reason while a writer holds the database exclusively', () => inTemp(async ({ dir, cli }) => {
+  fs.mkdirSync(`${dir}/db`);
+  const db = `${dir}/db/s.sqlite`;
+  fixtureDb(db);
+  const before = snapshot(`${dir}/db`);
+  const writer = await childWriter(db, 'exclusive');
+  try {
+    const r = cli('export', '--db', db, '--json');
+    expect([r.code, r.json().terms]).toEqual([2, [{ term: 'database', state: 'fail',
+      evidence: 'database is locked by a writer; shared lock not taken' }]]);
+    expect(snapshot(`${dir}/db`)).toEqual(before);
+  } finally { await writer.close(); }
 }));
