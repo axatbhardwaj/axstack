@@ -127,17 +127,21 @@ async function capturePage(child, wallTimeoutMs) {
   }
 }
 
-export async function dumpChromiumPage(chromium, page, { browserNoSandbox = false, scratch = '', virtualBudgetMs = VIRTUAL_TIME_BUDGET_MS } = {}) {
+export async function dumpChromiumPage(chromium, page, {
+  browserNoSandbox = false,
+  scratch = '',
+  virtualBudgetMs = VIRTUAL_TIME_BUDGET_MS,
+  wallTimeoutMs = chromiumWallTimeout(virtualBudgetMs),
+} = {}) {
   if (!scratch) {
     // Keep Chromium's SingletonSocket path short regardless of the caller's TMPDIR.
     const owned = mkdtempSync('/tmp/axstack-mermaid-page-');
     try {
-      return await dumpChromiumPage(chromium, page, { browserNoSandbox, scratch: owned, virtualBudgetMs });
+      return await dumpChromiumPage(chromium, page, { browserNoSandbox, scratch: owned, virtualBudgetMs, wallTimeoutMs });
     } finally {
       rmSync(owned, { recursive: true, force: true });
     }
   }
-  const wallTimeoutMs = chromiumWallTimeout(virtualBudgetMs);
   const argv = [
     chromium,
     '--headless',
