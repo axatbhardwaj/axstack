@@ -287,20 +287,28 @@ export function selectState(home, limits = STATE_LIMITS) {
 export function stateBackup({ home, hostname = readHostname, limits = STATE_LIMITS }) {
   const holds = [];
   const host = hostname();
+  // The hostname, branch and repository are scanned before any return, so that no hold prints a credential.
+  const rules = text => [...new Set(scanText('', text).map(finding => finding.rule))];
+  const hostRules = [...new Set([...rules(host), ...rules(`refs/heads/host/${host}`)])];
+  const branch = hostRules.length ? '<redacted branch>' : `host/${host}`;
   // HOME and every state ancestor are checked before any walk, because a link could point it outside.
-  const nothing = hold => ({ action: 'hold', repo: null, branch: `host/${host}`, files: [], skippedLarge: [],
+  const nothing = hold => ({ action: 'hold', repo: null, branch, files: [], skippedLarge: [],
     findings: [], binary: 0, bytes: 0, holds: [hold], largest: [] });
   const unsafe = validHome(home) ? stateDirHold(home) : 'HOME must be an absolute path';
   if (unsafe) return nothing(unsafe);
   if (!HOST.test(host)) holds.push('hostname must match ^[a-z0-9][a-z0-9-]*$');
   const { binding, contents, ...selection } = selectState(home, limits);
   const record = binding.record ?? null;
+  const repoRules = record ? rules(record.fullName) : [];
+  selection.findings.push(...hostRules.map(rule => ({ path: '<hostname>', line: 0, rule })),
+    ...repoRules.map(rule => ({ path: '<repo>', line: 0, rule })));
   if (binding.hold && !selection.holds.includes(binding.hold)) holds.push(binding.hold);
   const { files } = selection;
   holds.push(...selection.holds);
   const bytes = files.reduce((sum, file) => sum + file.bytes, 0);
   const result = {
-    action: 'preview', repo: record?.fullName ?? null, branch: `host/${host}`, ...selection, bytes, holds, largest: [],
+    action: 'preview', repo: repoRules.length ? '<redacted repo>' : record?.fullName ?? null, branch, ...selection, bytes,
+    holds, largest: [],
   };
   if (bytes > limits.total) {
     holds.push(`snapshot of ${bytes} bytes exceeds the ${limits.total} byte budget`);
@@ -316,7 +324,7 @@ const shown = text => (/\p{Cc}/u.test(text) ? JSON.stringify(text) : text);
 
 function print(result) {
   console.log(`State backup ${result.action}: ${result.files.length} files, ${result.bytes} bytes, ` +
-    `${result.binary} binary excluded -> ${result.repo ?? 'unbound'} ${result.branch}`);
+    `${result.binary} binary excluded -> ${shown(result.repo ?? 'unbound')} ${shown(result.branch ?? '')}`);
   if (result.commit) console.log(`commit ${result.commit}`);
   for (const file of result.skippedLarge) console.log(`skipped (over 1 MiB): ${shown(file.path)} ${file.bytes} bytes`);
   for (const file of result.largest) console.log(`large: ${shown(file.path)} ${file.bytes} bytes`);
