@@ -124,3 +124,19 @@ test('view rejects impossible dates and times before the Unix epoch', () => {
     expect(result).toMatchObject({ code: 1, err: expect.stringContaining('invalid --now') });
   }
 });
+
+test('view rejects fractional maximum ages', () => {
+  expect(view([sample('a')], '--max-age', '1.5')).toMatchObject({
+    code: 1, err: expect.stringContaining('invalid --max-age'),
+  });
+});
+
+test('view preserves the host name when accepts is malformed', () => {
+  const host = sample('io');
+  host.card.accepts = 'gpu';
+  const result = view([host], '--task', 'gpu', '--json');
+  expect(result.code).toBe(2);
+  expect(JSON.parse(result.out).rows).toEqual([
+    { host: 'io', task: 'gpu', state: 'unknown', reason: 'malformed host card' },
+  ]);
+});
