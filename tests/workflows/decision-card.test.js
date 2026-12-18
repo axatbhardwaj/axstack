@@ -1,0 +1,279 @@
+import { expect, test } from 'bun:test';
+import { OWNER_HOLD_CODES as FLEET_OWNER_HOLD_CODES } from '../../skills/axstack/scripts/fleet.js';
+
+const script = `${import.meta.dir}/../../skills/axstack/scripts/decision-card.js`;
+const options = [
+  { label: 'Wait a day', recommended: false, downside: 'Delays the merge by a day' },
+  { label: 'Approve as drafted', recommended: true, downside: 'Ships without a second read' },
+];
+const hold = (over = {}) => ({
+  runId: 'run-1', threadLink: 't3-thread://env-1/thread-1', code: 'consent', owner: 'owner-a',
+  action: 'Post the release note', options, independentWorkOpen: false, ...over,
+});
+
+function run(args, stdin) {
+  const result = Bun.spawnSync([process.execPath, script, ...args], {
+    stdin: Buffer.from(typeof stdin === 'string' ? stdin : JSON.stringify(stdin)),
+  });
+  return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };
+}
+const batch = (holds, ...extra) => run(['batch', '--input', '-', ...extra], { holds });
+const json = (holds) => {
+  const result = batch(holds, '--json');
+  return { code: result.code, ...JSON.parse(result.out) };
+};
+const state = (out, name) => out.terms.find((t) => t.term === name)?.state;
+
+const mixed = [
+  hold(),
+  hold({ runId: 'run-2', code: 'credential', action: 'Rotate the deploy key' }),
+  hold({ runId: 'run-3', code: 'review', action: 'Rerun the flaky check' }),
+  hold({ runId: 'run-3', code: 'irreversible', action: 'Delete the old bucket' }),
+  hold({ runId: 'run-4', code: 'Consent', action: 'Rebase onto main' }),
+];
+
+test('three owner holds in give one card out; automatable codes never reach it', () => {
+  const out = json(mixed);
+  expect(out.code).toBe(2);
+  expect(out.cards).toHaveLength(1);
+  expect(out.cards[0].owner).toBe('owner-a');
+  expect(out.cards[0].items.map((i) => [i.number, i.code, i.action])).toEqual([
+    [1, 'consent', 'Post the release note'],
+    [2, 'credential', 'Rotate the deploy key'],
+    [3, 'irreversible', 'Delete the old bucket'],
+  ]);
+  expect(out.automatable.map((h) => [h.code, h.action])).toEqual([
+    ['review', 'Rerun the flaky check'],
+    ['Consent', 'Rebase onto main'],
+  ]);
+  for (const action of ['Rerun the flaky check', 'Rebase onto main']) {
+    expect(JSON.stringify(out.cards)).not.toContain(action);
+  }
+});
+
+test('JSON carries the fixed term order and never grants authority', () => {
+  const out = json(mixed);
+  expect(out).toMatchObject({ schemaVersion: 1, tool: 'decision-card', mode: 'batch', grantsAuthority: false });
+  expect(out.terms.map((t) => t.term)).toEqual(['duplicates', 'options', 'automatable', 'owner']);
+  expect(out.terms.map((t) => t.state)).toEqual(['pass', 'pass', 'fail', 'fail']);
+  expect(out.terms.every((t) => typeof t.evidence === 'string')).toBe(true);
+});
+
+test('one card per owner, owners and items in input order', () => {
+  const out = json([hold({ owner: 'owner-b' }), hold({ runId: 'run-2' }), hold({ runId: 'run-3', owner: 'owner-b' })]);
+  expect(out.cards.map((c) => [c.owner, c.items.map((i) => i.runId)])).toEqual([
+    ['owner-b', ['run-1', 'run-3']],
+    ['owner-a', ['run-2']],
+  ]);
+});
+
+test('batch prints only JSON: a numbered card, the Recommended option first, every downside', () => {
+  const extra = { label: 'Edit first', recommended: false, downside: 'Needs another draft' };
+  const holds = [hold({ options: [...options, extra] })];
+  const result = batch(holds);
+  expect(result.code).toBe(2);
+  expect(result.out).toBe(batch(holds, '--json').out);
+  expect(JSON.parse(result.out).cards).toEqual([{ owner: 'owner-a', items: [{
+    number: 1, runId: 'run-1', threadLink: 't3-thread://env-1/thread-1', code: 'consent', owner: 'owner-a',
+    action: 'Post the release note', options: [options[1], options[0], extra],
+  }] }]);
+});
+
+test('automatable holds are listed in the JSON, not carded', () => {
+  const holds = [hold({ code: 'review', options: [] })];
+  const result = batch(holds);
+  expect(result.code).toBe(2);
+  expect(result.out).toBe(batch(holds, '--json').out);
+  expect(JSON.parse(result.out)).toMatchObject({ cards: [], automatable: [{ code: 'review', runId: 'run-1' }] });
+});
+
+test('no holds pass with no card', () => {
+  const out = json([]);
+  expect(out).toMatchObject({ code: 0, cards: [], automatable: [], deferred: [] });
+  expect(out.terms.map((t) => t.state)).toEqual(['pass', 'n/a', 'pass', 'pass']);
+});
+
+test('owner hold codes are pinned to consent, credential and irreversible', async () => {
+  const { OWNER_HOLD_CODES } = await import(script);
+  expect(OWNER_HOLD_CODES).toEqual(['consent', 'credential', 'irreversible']);
+  expect(Object.isFrozen(OWNER_HOLD_CODES)).toBe(true);
+  // The same constant fleet.js exports, so that the two lists cannot drift.
+  expect(OWNER_HOLD_CODES).toEqual(FLEET_OWNER_HOLD_CODES);
+  expect(OWNER_HOLD_CODES).toBe(FLEET_OWNER_HOLD_CODES);
+  for (const code of OWNER_HOLD_CODES) expect(json([hold({ code })]).cards).toHaveLength(1);
+  for (const code of ['Consent', 'CREDENTIAL', 'credentials', 'irreversible-ish', 'review', 'ci-retry']) {
+    const out = json([hold({ code })]);
+    expect(out.cards).toEqual([]);
+    expect(out.automatable).toHaveLength(1);
+  }
+});
+
+for (const [why, args, stdin] of [
+  ['non-JSON input', ['batch', '--input', '-'], 'not json'],
+  ['missing holds', ['batch', '--input', '-'], {}],
+  ['an unknown input key', ['batch', '--input', '-'], { holds: [], extra: 1 }],
+  ['an unknown hold key', ['batch', '--input', '-'], { holds: [hold({ grant: true })] }],
+  ['a hold without runId', ['batch', '--input', '-'], { holds: [hold({ runId: '' })] }],
+  ['a code with a space', ['batch', '--input', '-'], { holds: [hold({ code: 'consent ' })] }],
+  ...[
+    ['runId', 'over 1024 code units', 'r'.repeat(1025)],
+    ['action', 'a lone high surrogate', 'Post \ud800'],
+    ['owner', 'a lone low surrogate', '\udc00owner'],
+    ['threadLink', 'an empty string', ''],
+    ['code', 'a lone surrogate', 'consent\ud800'],
+  ].map(([key, what, value]) => [`${key} with ${what}`, ['batch', '--input', '-'], { holds: [hold({ [key]: value })] }]),
+  ['a non-boolean independentWorkOpen', ['batch', '--input', '-'], { holds: [hold({ independentWorkOpen: 'no' })] }],
+  ['options that are not objects', ['batch', '--input', '-'], { holds: [hold({ options: ['yes'] })] }],
+  ...[
+    ['carded', {}],
+    ['deferred', { independentWorkOpen: true }],
+    ['automatable', { code: 'review' }],
+  ].map(([where, over]) => [
+    `an unknown option key on the ${where} hold`,
+    ['batch', '--input', '-'],
+    { holds: [hold({ ...over, options: [{ ...options[1], grant: true }] })] },
+  ]),
+  ['an unknown flag', ['batch', '--input', '-', '--grant'], { holds: [] }],
+  ['a missing --input', ['batch'], { holds: [] }],
+  ['an unknown mode', ['card', '--input', '-'], { holds: [] }],
+]) {
+  test(`${why} exits 1`, () => {
+    const result = run(args, stdin);
+    expect(result.code).toBe(1);
+    expect(result.err).toStartWith('decision-card: ');
+  });
+}
+
+test('--help documents the mode, flags, schema, freshness, effects and authority', () => {
+  for (const args of [['--help'], ['batch', '--help']]) {
+    const result = run(args, '');
+    expect(result.code).toBe(0);
+    for (const word of ['batch', '--input', '--json', 'runId', 'threadLink', 'independentWorkOpen', 'recommended',
+      'downside', 'consent', 'credential', 'irreversible', 'automatable', 'deferred', 'Freshness', 'Side effects',
+      'Exit codes', 'never grants authority']) {
+      expect(result.out).toContain(word);
+    }
+  }
+});
+
+test('a hold whose run still lists open independent work is deferred, not carded', () => {
+  const out = json([
+    hold({ independentWorkOpen: true }),
+    hold({ action: 'Rotate the deploy key', code: 'credential' }),
+    hold({ runId: 'run-2', action: 'Delete the old bucket', code: 'irreversible' }),
+  ]);
+  expect(out.code).toBe(2);
+  expect(out.deferred.map((h) => [h.runId, h.action])).toEqual([
+    ['run-1', 'Post the release note'],
+    ['run-1', 'Rotate the deploy key'],
+  ]);
+  expect(out.cards.map((c) => c.items.map((i) => i.runId))).toEqual([['run-2']]);
+});
+
+test('only deferred holds post no card and pass', () => {
+  const out = json([hold({ independentWorkOpen: true, options: [] })]);
+  expect(out).toMatchObject({ code: 0, cards: [] });
+  expect(out.deferred).toHaveLength(1);
+  expect(out.terms.map((t) => t.state)).toEqual(['pass', 'n/a', 'pass', 'pass']);
+  const holds = [hold({ independentWorkOpen: true })];
+  expect(batch(holds).out).toBe(batch(holds, '--json').out);
+});
+
+test('duplicate holds by action and run collapse', () => {
+  const out = json([hold(), hold({ runId: 'run-2' }), hold(), hold({ independentWorkOpen: false })]);
+  expect(out.code).toBe(2);
+  expect(out.cards[0].items.map((i) => i.runId)).toEqual(['run-1', 'run-2']);
+  expect(out.terms[0]).toMatchObject({ term: 'duplicates', state: 'pass', evidence: '2 collapsed' });
+});
+
+test('a duplicate that reports open independent work still defers its run', () => {
+  const out = json([hold(), hold({ independentWorkOpen: true })]);
+  expect(out.cards).toEqual([]);
+  expect(out.deferred).toHaveLength(1);
+});
+
+test('conflicting duplicates are unknown and post no card', () => {
+  const out = json([hold(), hold({ owner: 'owner-b' }), hold({ runId: 'run-2' })]);
+  expect(out).toMatchObject({ code: 2, cards: null });
+  expect(state(out, 'duplicates')).toBe('unknown');
+  expect(out.terms[0].evidence).toContain('run-1');
+});
+
+const incomplete = (over) => ({ label: 'Approve', recommended: true, downside: 'Ships today', ...over });
+for (const [why, opts] of [
+  ['no options', []],
+  ['no recommended option', [incomplete({ recommended: false })]],
+  ['two recommended options', [incomplete(), incomplete({ label: 'Other' })]],
+  ['a recommended flag that is not boolean', [incomplete({ recommended: 'yes' })]],
+  ['a missing downside', [incomplete({ downside: undefined })]],
+  ['an empty downside', [incomplete({ downside: '' })]],
+  ['a downside on another option missing', [incomplete(), { label: 'Wait', recommended: false }]],
+  ['an empty label', [incomplete({ label: '' })]],
+  ['a downside over 1024 code units', [incomplete({ downside: 'd'.repeat(1025) })]],
+  ['a label with a lone surrogate', [incomplete({ label: 'Approve \ud800' })]],
+]) {
+  test(`a carded hold with ${why} is unknown and posts no card`, () => {
+    const out = json([hold({ options: opts.map((o) => JSON.parse(JSON.stringify(o))) }), hold({ runId: 'run-2' })]);
+    expect(out).toMatchObject({ code: 2, cards: null });
+    expect(state(out, 'options')).toBe('unknown');
+    expect(out.terms[1].evidence).toBe('run-1 hold 1');
+    expect(batch([hold({ options: opts })]).out).toBe(batch([hold({ options: opts })], '--json').out);
+  });
+}
+
+test('automatable and deferred holds need no complete options', () => {
+  const out = json([hold({ code: 'review', options: [] }), hold({ runId: 'run-2', independentWorkOpen: true, options: [] })]);
+  expect(state(out, 'options')).toBe('n/a');
+  expect(out.cards).toEqual([]);
+});
+
+test('duplicates whose option keys come in another order still collapse', () => {
+  const reordered = options.map(({ label, recommended, downside }) => ({ downside, recommended, label }));
+  const out = json([hold(), hold({ options: reordered })]);
+  expect(out.terms[0]).toMatchObject({ term: 'duplicates', state: 'pass', evidence: '1 collapsed' });
+  expect(out.cards.map((c) => c.items.length)).toEqual([1]);
+});
+
+for (const [why, pair] of [
+  ['automatable first', [hold({ code: 'review' }), hold({ code: 'irreversible' })]],
+  ['owner code first', [hold({ code: 'irreversible' }), hold({ code: 'review' })]],
+  ['in a deferred run', [hold({ independentWorkOpen: true }), hold({ code: 'review', independentWorkOpen: true })]],
+]) {
+  test(`a conflicting duplicate pair (${why}) is withheld from every list`, () => {
+    const other = hold({ runId: 'run-2', code: 'review', action: 'Rerun the flaky check' });
+    const out = json([...pair, other]);
+    expect(out).toMatchObject({ code: 2, cards: null, deferred: [] });
+    expect(out.automatable.map((h) => h.runId)).toEqual(['run-2']);
+    expect(out.terms.map((t) => t.state)).toEqual(['unknown', 'n/a', 'unknown', 'unknown']);
+    expect(out.terms[2].evidence).toBe('1 conflicting duplicate(s) withheld');
+    expect(batch(pair).out).toBe(batch(pair, '--json').out);
+  });
+}
+
+test('card items carry exactly the keys --help documents', () => {
+  const keys = ['number', 'runId', 'threadLink', 'code', 'owner', 'action', 'options'];
+  expect(Object.keys(json([hold()]).cards[0].items[0])).toEqual(keys);
+  expect(run(['--help'], '').out).toContain(`items: [{${keys.join(', ')}}]`);
+});
+
+// No text judgement: any string of 1-1024 code units without lone surrogates passes and comes back
+// unchanged through ASCII-only escaped JSON, so that a caller can print it safely.
+const NASTY = ['\u001b[2J', 'a\u0000b', '\u0085', 'x\u2028y', '\u2029', '\u200b', '\ufe0f', '\u3164', '   ',
+  'line\nbreak', 'tab\there', '"quoted" \\ back', '</script>', '\u007f', '\u202eevil', '\ud83d\ude00 emoji',
+  '\ud83d\ude00'.repeat(512), 'a'.repeat(1024)];
+test('any valid string round-trips through escaped ASCII JSON unchanged', () => {
+  for (const value of NASTY) {
+    const option = { label: value, recommended: true, downside: value };
+    const result = batch([hold({ runId: value, threadLink: value, owner: value, action: value, options: [option] })]);
+    expect([JSON.stringify(value), result.code]).toEqual([JSON.stringify(value), 2]);
+    expect(result.out).toMatch(/^[\x20-\x7e]*\n$/);
+    expect(JSON.parse(result.out).cards[0]).toEqual({ owner: value, items: [{ number: 1, runId: value,
+      threadLink: value, code: 'consent', owner: value, action: value, options: [option] }] });
+  }
+});
+
+test('--help states the output escaping and the caller duty to escape values for display', () => {
+  const help = run(['--help'], '').out;
+  expect(help).toContain('\\uXXXX');
+  expect(help).toContain('Callers must escape every value before showing it to people');
+});
