@@ -23,8 +23,8 @@ Input (one JSON object; unknown keys at any level are invalid input):
   independentWorkOpen               boolean
 
 Output:
-  cards        [{owner, items: [{number, runId, threadLink, code, action, options}]}], owners and items
-               in input order, each item's options with the Recommended option first
+  cards        [{owner, items: [{number, runId, threadLink, code, owner, action, options}]}], owners and
+               items in input order, each item's options with the Recommended option first
   automatable  holds whose code is not an owner code, in input order
   deferred     owner holds of a run where any hold reports independentWorkOpen true; they wait
                until that run's independent work ends
