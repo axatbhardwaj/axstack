@@ -97,15 +97,22 @@ test('a covered ask cannot skip validation of the remaining seats', () => {
   expect(evaluateScopeAudit(input)).toEqual({ verdict: 'hold', reason: 'invalid seat or run for codex' });
 });
 
-test('a hypothetical enterprise managed owner with no affected record drops', () => {
+test('a hypothetical enterprise managed owner cannot proceed outside the approved scope', () => {
   const ticket = {
     id: 'support-managed-owners', revision: 'approved', source: 'finding',
     acceptanceChecks: ['Accept a hypothetical alex_octo owner with no known affected repository or record'],
   };
   const { scopeAudit } = audited({ tickets: [ticket] });
-  const votes = scopeAudit.votes[ticket.id];
-  for (const vote of votes) Object.assign(vote, { verdict: 'drop', need: 'none', specLine: 'none' });
-  expect(verdict({ ...scopeAudit, ticket, votes })).toBe('drop');
+  const decide = answer => {
+    const votes = scopeAudit.votes[ticket.id].map(vote => ({ ...vote, ...answer }));
+    return verdict({ ...scopeAudit, ticket, votes });
+  };
+  expect(decide({ verdict: 'proceed' })).toBe('hold');
+  expect(decide({ verdict: 'proceed', need: 'none' })).toBe('hold');
+  expect(decide({ verdict: 'proceed', need: { kind: 'external', ref: 'alex_octo' } })).toBe('hold');
+  expect(decide({ verdict: 'proceed', need: external, specLine: 'none' })).toBe('hold');
+  expect(decide({ verdict: 'ask-axat', need: external, specLine: 'none' })).toBe('escalate');
+  expect(decide({ verdict: 'drop', need: 'none', specLine: 'none' })).toBe('drop');
 });
 
 test('external evidence must identify a separate path or link', () => {
