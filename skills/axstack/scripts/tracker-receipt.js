@@ -38,6 +38,7 @@ const IDS = { github: new RegExp(`^${NUMBER}$`), linear: new RegExp(`^${KEY}$`),
 export const HELP = `Usage:
   bun --no-env-file scripts/tracker-receipt.js check --input FILE --expect IDENTITY [--now TIME]
       [--max-age-seconds N] [--account work=ACCOUNT] [--account personal=ACCOUNT] [--json]
+  bun --no-env-file scripts/tracker-receipt.js [check] --help   (help only alone or right after check)
 
 check reads one JSON receipt from --input (- for stdin, at most 1 MiB) and checks it before a tracker
 question reaches a parent. It reads only that file or stdin, writes nothing and uses no network.
@@ -59,8 +60,9 @@ Receipt schema (closed: no other keys, exact JSON types, no coercion):
 A wrong type or an unexpected key is invalid input (exit 1); errors name the field, never its value.
 A missing field makes its term unknown.
 
-Times are RFC 3339: YYYY-MM-DDTHH:MM:SS[.fraction] then Z or +HH:MM/-HH:MM, uppercase T and Z, years
-1970-9999, real calendar days (leap years included), seconds 00-59. Other strings are unknown.
+Times are RFC 3339: YYYY-MM-DDTHH:MM:SS[.fff] then Z or +HH:MM/-HH:MM, uppercase T and Z, years
+1970-9999, real calendar days (leap years included), seconds 00-59, at most three fraction digits so
+that every accepted time compares exactly at millisecond precision. Other strings are unknown.
 
 URLs (item.url and every link) must already be canonical: the input string must equal
 https://<lowercase host><path> as the WHATWG URL parser rebuilds it, with no port, userinfo, query,
@@ -73,7 +75,8 @@ Terms, in this order: ${TERMS.join(', ')} ({term, state, evidence}; state pass|f
   system    scope work needs system linear or notion via executor; scope personal needs github via gh.
             Anything else fails.
   account   non-blank, and equal to the declared --account for the receipt scope when one is given.
-            A scope with no declaration while another scope is declared is unknown.
+            A scope with no declaration while another scope is declared is unknown. Evidence holds only
+            {present, declared, matches} flags; no account value is printed.
   item      item.url is on the system host (linear.app, notion.so, www.notion.so or <space>.notion.site,
             github.com) and its path fits the system grammar:
               github  /<owner>/<repo>/(issues|pull|discussions)/<positive integer>[/]
@@ -149,13 +152,15 @@ function systemTerm({ system, via, scope }) {
   return term('system', ok ? 'pass' : 'fail', evidence);
 }
 
+// Evidence carries presence and match flags only, because an account value can hold a secret.
 function accountTerm({ account, scope }, declared) {
   const expected = Object.hasOwn(declared, scope) ? declared[scope] : undefined;
-  const evidence = { account: nonblank(account) ? account : label(account, []), declared: expected ?? null };
+  const matches = nonblank(account) && expected !== undefined ? account.toLowerCase() === expected : null;
+  const evidence = { present: nonblank(account), declared: expected !== undefined, matches };
   if (missing(account)) return term('account', 'unknown', evidence);
   if (!nonblank(account)) return term('account', 'fail', evidence);
   if (expected === undefined) return term('account', Object.keys(declared).length ? 'unknown' : 'pass', evidence);
-  return term('account', account.toLowerCase() === expected ? 'pass' : 'fail', evidence);
+  return term('account', matches ? 'pass' : 'fail', evidence);
 }
 
 function itemTerm({ system, item }, expected) {
@@ -251,7 +256,8 @@ function readInput(path) {
 
 export function main(argv, io = { stdout: (t) => process.stdout.write(t), stderr: (t) => process.stderr.write(t) }) {
   try {
-    if (argv.includes('--help')) { io.stdout(`${HELP}\n`); return 0; }
+    const help = argv.length === 1 ? argv[0] === '--help' : argv.length === 2 && argv[0] === 'check' && argv[1] === '--help';
+    if (help) { io.stdout(`${HELP}\n`); return 0; }
     const options = parse(argv);
     const terms = checkReceipt(readInput(options.input), options);
     const out = { schemaVersion: 1, tool: 'tracker-receipt', mode: 'check', now: new Date(options.now).toISOString(),
