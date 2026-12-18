@@ -2,17 +2,20 @@
 
 ## Ready work
 
-Start independent, useful work before waiting. Split by behavior and file
-ownership. Check dependencies, review capacity, CPU, memory, disk and budget
-before increasing concurrency. Serialize conflicting writes, shared sessions,
-contended benchmarks and work whose input is still changing.
+Start ready work and keep unrelated work moving while a dependency is blocked,
+because only dependents must wait. Check dependencies, review capacity, CPU,
+memory, disk and budget. Serialize conflicting writes, shared sessions,
+contended benchmarks and work on changing inputs.
 
-Use [T3 children](t3-runtime.md) with one writer per candidate and a named
-owner of shared glue. Give each a pinned starting point, acceptance checks,
-allowed paths, exclusions and the expected return. Keep one author lab across
-a PR where practical, so that an independent review lab remains available.
-A read-only worker reports gaps to the driver and leaves source alone.
+When `ticket-check` reports uncoupled, launch concept authors in parallel
+worktrees, or for decoupled maps follow merge order, because dependencies
+limit concurrency. Test each concept alone from base and have one same-lab
+author write syncs after their concepts, so that failures stay isolated.
+The driver writes nothing, so that an outside lab can review.
 
-Combine ready candidates in dependency order. Diagnose failures on the
-combined tree, return local repairs to their owner and recheck integration
-after changes. Keep unrelated work moving while a dependency is blocked.
+Check every author diff with `ticket-check MAP --ticket ID --changed FILE`,
+because scope can drift. Give [T3 children](t3-runtime.md) exclusive paths,
+base, checks, exclusions and return format. Combine in dependency order,
+return failures to their owners and recheck integration after repairs.
+Read-only workers report gaps to the driver and leave source alone, because
+authors own edits.
