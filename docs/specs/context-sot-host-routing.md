@@ -1,6 +1,6 @@
-# Context single source of truth, host cards and state backup · r5
+# Context single source of truth, host cards and state backup · r6
 
-Status: **approved r1 by Axat 2026-12-18 with all recommended decisions (D1 to D5)**. r2 adds T6 state backup at Axat's request; its repo choice is a driver decision recorded below. r3 and r4 apply review rounds 1 and 2. r5 applies the recovery Council after round 3: one journal, ID-pinned repositories, a two-tier scan and a slimmer spec.
+Status: **approved r1 by Axat 2026-12-18 with all recommended decisions (D1 to D5)**. r2 adds T6 state backup at Axat's request; its repo choice is a driver decision recorded below. r3 and r4 apply review rounds 1 and 2. r5 applies the recovery Council after round 3: one journal, ID-pinned repositories, a two-tier scan and a slimmer spec. r6 adds T7 host check and applies review rounds 4 and 5. The review window is exhausted, so this PR stays Draft as the design record, and the remaining findings are carried as ticket acceptance checks.
 Base: `origin/main` 7f422986b. Ticket map: [context-sot-host-routing-tasks.md](../plans/context-sot-host-routing-tasks.md).
 
 **Outcome.** Axat edits the Context once, in one private repository, and each host converges with one previewed command.
@@ -170,7 +170,7 @@ The spec states invariants and contracts. Exact lists, crash points and truth ta
 **`axstack context sync [--revision <sha>] [--apply] [--json]`.**
 - Sync resolves `main`, or `--revision`, to a commit. It fetches and validates the whole tree in memory, then renders all four outputs in memory before any write.
 - Apply runs one transaction through the existing writer:
-  - Under the lock it writes one journal, `writer/pending.json`, before the first mutation. The journal lists every managed source, every output, the v1 manifest and `source.json`, each with its before and after image in `backups/`. An entry whose bytes do not change has equal images.
+  - Under the lock it writes one journal, `writer/pending.json`, before the first mutation. The journal lists every managed source, every output, the v1 manifest and `source.json`, each with its before and after image in `backups/`. An image is existence, bytes, mode and gid, as in the existing writer, so a mode-only change such as 0644 to 0600 is a real change.
   - It then writes the sources, the outputs, the v1 manifest and `source.json`, in that order.
   - The transaction is committed only when every journal entry equals its after image, because a single file cannot prove that every other write landed. `install`, `uninstall` and `restore` use the same journal without source entries.
   - Verification during the write compares each entry with its journal image, so planned source changes do not abort the batch.
@@ -219,7 +219,7 @@ The spec states invariants and contracts. Exact lists, crash points and truth ta
 | Fact group | Source | Never reported |
 |---|---|---|
 | Tools | `PATH` lookup for a baseline (`bun`, `git`, `gh`, `axstack`) plus each `--require` | — |
-| Identity and auth | `gh api user` login, `gh auth status`, `sudo -n true` | Tokens and passwords |
+| Identity and auth | `gh api user` login, `gh auth status`, `sudo -Nnv` (reports `unknown` where `-N` is unsupported, because a plain `sudo -n true` can refresh cached credentials) | Tokens and passwords |
 | Env files | Key names in `~/*.env` | Values |
 | MCP servers | Server names in the harness config files | Commands, arguments and env values |
 | Limits and revision | `ulimit -n`, `ulimit -u`, installed `axstack --version` and the T3 version | — |
@@ -228,7 +228,7 @@ The spec states invariants and contracts. Exact lists, crash points and truth ta
 | Timers | `systemctl --user list-timers` entries named `axstack-*` | — |
 | Capability | The T3 `PROBE` facts (display, Ardia, kvm, gpu, ac) and the local card's `denies` | — |
 
-The agent's own runtime mode, such as full access, is a T3 thread property, so the check reports it as `unknown` and points to the thread settings. Each host card body carries one line that tells agents to run `axstack host check --json` before asking.
+The agent's own runtime mode, such as full access, is a T3 thread property, so the check reports it as `unknown` and points to the thread settings. Each host card body carries the line "Run `axstack host check --json` before asking Axat about host facts, because the local preflight can answer them directly."
 
 **`axstack fleet view [--task <class>] [--host <h>] [--json]`.** Owned by the fan-out driver. It joins `fleet.json`, `fleet-routing.json` routes, the cards and one probe per host. Per host it returns `{declared, observed, context.commit, tasks[class]: {state, reason}}`. It dispatches nothing and grants nothing. Card `denies` overrides `fleet-routing.json` `taskOrders`.
 
@@ -248,7 +248,7 @@ The agent's own runtime mode, such as full access, is a T3 thread property, so t
 | Risk | Mitigation |
 |---|---|
 | A bad commit reaches every host | Preview first. Apply binds the resolved commit. Roll back with `sync --apply --revision <previousCommit>` |
-| Crash mid-apply | One journal before any mutation, with `source.json` as the commit point. `recover --apply` rolls back by state |
+| Crash mid-apply | One journal before any mutation. A transaction is committed only when every entry equals its after image. `recover --apply` rolls back by state |
 | Agent trusts a declared `accepts` | Rendered lines say "declared, confirm with fleet view". Placement fails closed on unknown |
 | Locked keyring blocks `gh` over SSH | Doctor reads `unknown`; no write happens |
 | Private repo leak | Branch protection is unavailable on the free plan (403). Axat stays sole collaborator; changes are reviewed in PRs |
