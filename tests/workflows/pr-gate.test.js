@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { evaluatePrGate } from '../../skills/axstack/scripts/pr-gate.js';
 import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
+import { audited } from './scope-audit-fixture.js';
 
 const root = `${import.meta.dir}/../..`;
 const cli = `${root}/skills/axstack/scripts/pr-gate.js`;
@@ -98,7 +99,14 @@ function complete(from, head, round = 1, lab = 'anthropic') {
   expect(run.exitCode, run.stderr.toString()).toBe(0);
   const { paths, digest } = JSON.parse(run.stdout.toString());
   const file = `${owned}/evidence.json`;
-  writeFileSync(file, JSON.stringify({ entrypoints: [{
+  const url = 'https://github.com/example/repo/pull/7';
+  const ticket = {
+    id: 'fixture', revision: 'v1', source: 'spec', outcome: 'Update the fixture', owner: 'Tester', target: 'fixture',
+    paths: [...paths, deleted], testPaths: [deleted], dependencies: [], exclusions: [], requirementIds: ['fixture'],
+    acceptanceChecks: ['Check fixture'], falseSuccess: 'No change', evidence: ['Test output'],
+  };
+  const { scopeAudit } = audited({ tickets: [ticket] });
+  writeFileSync(file, JSON.stringify({ scopeAudit: { ...scopeAudit, votes: scopeAudit.votes.fixture, ticket, url, digest }, entrypoints: [{
     subsystem: 'fixture', paths, entrypoint: { path: paths.find(path => git('ls-tree', head, '--', path)), line: 1 },
     tests: [{ path: deleted, start: 1, end: 1 }], command: 'bun test', result: { head, exitCode: 0 },
   }], isolation: { groups: [] }, logicalScope: {
@@ -106,16 +114,22 @@ function complete(from, head, round = 1, lab = 'anthropic') {
     verdict: 'one', splitPoints: [], reason: 'one fixture change',
   } }));
   const body = `<!-- axstack-review r=${round} sha=${head} lab=${lab} base=${from} scope=full digest=${digest} -->`;
-  return { pr: { ...metadata(head), baseRefOid: from, comments: [{ body }] }, flags: ['--evidence', file] };
+  return { pr: { url, ...metadata(head), baseRefOid: from, comments: [{ body }] }, flags: ['--evidence', file] };
 }
 
-test('safe diff reports fourteen evidenced terms and counts without changing the repository', () => {
+test.each(['--pr-file', '--evidence'])('%s rejects invalid UTF-8 inside JSON strings', flag => {
+  const file = `${owned}/invalid.json`;
+  writeFileSync(file, Buffer.concat([Buffer.from('{"name":"'), Buffer.from([0xff]), Buffer.from('"}')]));
+  expect(facts(safe, undefined, flag, file).code).toBe(1);
+});
+
+test('safe diff reports fifteen evidenced terms and counts without changing the repository', () => {
   const index = readFileSync(`${repo}/.git/index`);
   const result = facts();
   expect(result.code, result.stderr).toBe(0);
-  expect(result.data.summary).toEqual({ pass: 2, fail: 0, unknown: 0, na: 12 });
+  expect(result.data.summary).toEqual({ pass: 2, fail: 0, unknown: 0, na: 13 });
   expect(Object.keys(result.data.terms).sort()).toEqual([
-    'author-isolation', 'checks', 'commit-hygiene', 'cross-lab-review', 'effect', 'entrypoint-evidence', 'full-review', 'head-match', 'logical-scope', 'merge-queue', 'pr-body', 'reviewers', 'scope-lock', 'stop-paths',
+    'author-isolation', 'checks', 'commit-hygiene', 'cross-lab-review', 'effect', 'entrypoint-evidence', 'full-review', 'head-match', 'logical-scope', 'merge-queue', 'pr-body', 'reviewers', 'scope-audit', 'scope-lock', 'stop-paths',
   ]);
   for (const [name, term] of Object.entries(result.data.terms)) {
     expect(term.status).toBe(['stop-paths', 'commit-hygiene'].includes(name) ? 'pass' : 'n/a');
