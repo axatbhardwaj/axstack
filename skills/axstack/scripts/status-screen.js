@@ -1,8 +1,21 @@
 // Read-only status screen: render one six-field screen from a status line and its Wait v2 record,
-// and tell whether its timestamp-free fingerprint changed.
+// and tell whether its fingerprint (everything but VOLATILE_PATHS) changed.
 import { readFileSync } from 'node:fs';
 import { parseStatus } from './fleet.js';
 import { validateWaitRecord } from './wait-record.js';
+
+// Paths removed before hashing, each with its reason. Everything else in the parsed input is hashed.
+const VOLATILE = [
+  ['record.runId', 'a restarted run gets a new id for the same wait'],
+  ['record.recordedAt', 'rewritten on every save of the record'],
+  ['record.lastMeaningfulProgress.at', 'progress time moves while the evidence pointer stays hashed'],
+  ['record.lifetime.expiresAt', 'renewing the same wait extends it'],
+  ['record.wake.id', 'a schedule or task id rotates when the same wake is re-armed'],
+  ['record.nextEligibleCheck', 'its time moves each tick; whether it is null or set stays hashed'],
+  ['checkpointAt', 'enters only through the overdue boolean'],
+  ['--now', 'enters only through the overdue boolean'],
+];
+export const VOLATILE_PATHS = Object.freeze(VOLATILE.map(([path]) => path));
 
 const help = `Usage:
   bun skills/axstack/scripts/status-screen.js render --input FILE|- --now ISO [--json]
@@ -45,11 +58,14 @@ Terms, in order (state pass|fail|unknown|n/a):
   owner, next  present single-line text from the sources above, else fail (unknown when the line is unparsed)
   link         present single-line text, else fail
 
-Fingerprint: sha256 of canonical JSON of the six screen fields, the parsed status (spec id and
-  revision, state, every PR url, full head SHA and checks, wait URLs, hold, next) and the overdue
-  boolean. No timestamp enters it: recordedAt, progress times, --now and checkpointAt only matter
-  through overdue, so the first overdue tick changes it once and a restart with the same content does
-  not. A refused screen has fingerprint null and changed null.
+Fingerprint (by exclusion): one stable object holds the full parseStatus result, the whole valid
+  Wait v2 record (or null), work, host, link and the overdue boolean. The paths below are removed,
+  then the domain "status-screen/1" and the canonical JSON (keys sorted at every level, arrays in
+  order) are hashed with sha256. The screen is rendered from the same stripped object, so anything
+  shown is fingerprinted. Unknown record keys are hashed too. A refused screen has fingerprint null
+  and changed null.
+Volatile paths (VOLATILE_PATHS) and why each is excluded:
+${VOLATILE.map(([path, reason]) => `  ${path.padEnd(34)}${reason}`).join('\n')}
 
 Freshness: no time window. Only overdue compares --now with checkpointAt; record times are not compared.
 Side effects: none. Reads only --input (or stdin); writes stdout and stderr only; no network.
@@ -137,24 +153,55 @@ function waitText(status, record, overdue) {
   return parts.join('; ');
 }
 
+// Removes VOLATILE_PATHS in place; nextEligibleCheck keeps only whether it is set.
+function strip(stable) {
+  for (const path of VOLATILE_PATHS) {
+    const keys = path.split('.');
+    const leaf = keys.pop();
+    const parent = keys.reduce((value, key) => (isObj(value) ? value[key] : undefined), stable);
+    if (!isObj(parent) || !Object.hasOwn(parent, leaf)) continue;
+    if (path === 'record.nextEligibleCheck') parent[leaf] = parent[leaf] !== null;
+    else delete parent[leaf];
+  }
+  return stable;
+}
+
+// Canonical JSON: object keys sorted at every level, arrays kept in order.
+const canonical = (value) =>
+  Array.isArray(value)
+    ? `[${value.map(canonical).join(',')}]`
+    : isObj(value)
+      ? `{${Object.keys(value)
+          .sort()
+          .map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`)
+          .join(',')}}`
+      : JSON.stringify(value);
+
 const fieldTerm = (name, value, source) =>
   line(value) ? term(name, 'pass', source) : term(name, 'fail', 'missing, empty, multi-line or control characters');
 
 // Pure: returns {terms, screen, overdue, fingerprint}; screen and fingerprint are null unless every
-// term passes or is n/a.
+// term passes or is n/a. The screen and the fingerprint come from one stripped stable object.
 export function evaluate(data, now) {
-  const status = parseStatus(data.statusLine);
   const problems = data.record === undefined ? null : validateWaitRecord(data.record);
-  const record = problems?.length === 0 ? data.record : null;
   const overdue = data.checkpointAt !== undefined && later(parseInstant(now), parseInstant(data.checkpointAt));
-  const holdOwner = status && status.hold !== '-' ? status.hold.slice(status.hold.indexOf(':') + 1) : null;
-  const fields = {
+  const stable = strip({
+    status: parseStatus(data.statusLine),
+    record: problems?.length === 0 ? structuredClone(data.record) : null,
     work: data.work,
     host: data.host,
+    link: data.link,
+    overdue,
+  });
+  const { status, record } = stable;
+  const holdOwner = status && status.hold !== '-' ? status.hold.slice(status.hold.indexOf(':') + 1) : null;
+  const fields = {
+    work: stable.work,
+    host: stable.host,
     wait: status ? waitText(status, record, overdue) : null,
     owner: holdOwner ?? record?.owner.threadLink,
     next: status && status.next !== '-' ? status.next : record?.nextAction.action,
-    link: data.link,
+    link: stable.link,
   };
   const unparsed = (name) => term(name, 'unknown', 'status line unparsed');
   const terms = [
@@ -173,9 +220,7 @@ export function evaluate(data, now) {
   ];
   const ok = terms.every((t) => t.state === 'pass' || t.state === 'n/a');
   if (!ok) return { terms, screen: null, overdue, fingerprint: null };
-  const { id, rev, state, prs, wait, hold, next } = status;
-  const canonical = JSON.stringify({ screen: fields, status: { id, rev, state, prs, wait, hold, next }, overdue });
-  const fingerprint = new Bun.CryptoHasher('sha256').update(`status-screen/1\n${canonical}`).digest('hex');
+  const fingerprint = new Bun.CryptoHasher('sha256').update(`status-screen/1\n${canonical(stable)}`).digest('hex');
   return { terms, screen: fields, overdue, fingerprint };
 }
 
