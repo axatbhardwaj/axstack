@@ -350,7 +350,7 @@ var SCOPES = {
   sonnet: ["proposal:research"],
   luna: ["proposal:scout"],
   terra: ["proposal:budget-research"],
-  helium: DISCOVERY_SCOPES,
+  helium: [...DISCOVERY_SCOPES, "classification"],
   hydrogen: DISCOVERY_SCOPES
 };
 var SCOPED_EFFORTS = {
@@ -478,6 +478,8 @@ function assertAllowed(target, scope = undefined) {
   const family = /^claude-sonnet-/.test(target?.model) ? "sonnet" : /^gpt-[\d.]+-sol$/.test(target?.model) ? "sol" : KEY_BY_MODEL[target?.model];
   if (/^gemini-/i.test(target?.model) && !family)
     throw Error("unknown Gemini model");
+  if (scope === "classification" && (!["helium", "neon"].includes(family) || entries[0]?.[0] !== "thought_level" || value !== "medium"))
+    throw Error("invalid classification binding");
   if (SCOPES[family] && !SCOPES[family].includes(scope)) {
     throw Error(`${target.model} targets are limited to ${SCOPES[family].join(", ")}`);
   }
@@ -683,7 +685,7 @@ function pick(o) {
 }
 
 // ../scripts/pr-triage-binding.js
-function workflowSeat(snapshot, providers, role, cachePath = defaultCachePath()) {
+function workflowInputs(snapshot, providers, role, cachePath) {
   if (!["axstack-owner", "axstack-sweeper"].includes(role) || snapshot?.version !== 1 || !Array.isArray(snapshot.roles) || !Array.isArray(providers))
     return null;
   const matches = snapshot.roles.filter((r) => r?.id === role);
@@ -705,10 +707,16 @@ function workflowSeat(snapshot, providers, role, cachePath = defaultCachePath())
   const cache = readCache(cachePath);
   const now = Date.now();
   const pools = pacePools(fromCache(cache, now), { now, holds: activeHolds(cache, now) });
-  const result = pick({ role, current: seat.model, pools, settings: { providerInstances }, catalogs });
-  if (result.action !== "pick" || !("target" in result))
+  return { role, current: seat.model, pools, settings: { providerInstances }, catalogs };
+}
+function workflowSeat(snapshot, providers, role, cachePath = defaultCachePath()) {
+  const inputs = workflowInputs(snapshot, providers, role, cachePath);
+  if (!inputs)
     return null;
-  const { providerInstanceId, model, options } = result.target;
+  const result = pick(inputs);
+  return result.action === "pick" && "target" in result ? bindingFor(result.target) : null;
+}
+function bindingFor({ providerInstanceId, model, options }) {
   return { model: {
     instanceId: providerInstanceId,
     model,
@@ -737,7 +745,7 @@ async function workflowBinding(base, binding, role, cachePath = undefined) {
 
 // fleet-cleanup.mjs
 var workflow = "axstack-fleet-cleanup";
-var version = 9;
+var version = 10;
 var identity2 = workflow + "@" + version;
 var hosts = ["io", "iobook", "iobox", "iosatellite", "axat-vps"];
 var localHost = "axat-vps";
