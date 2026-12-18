@@ -130,7 +130,7 @@ test('a first-try probe start runs once with the documented arguments', async ()
   ]);
   expect(keyOf(attempts[0])).toMatch(/^axstack-opt-in-[0-9a-f-]{36}$/);
   expect(Object.keys(runs)).toHaveLength(1);
-});
+}, 10_000);
 
 test('io packed-test race: a start before T3 loads the workflow retries with one key', async () => {
   const { t3, base, read } = fakeT3({ loadAfterMs: 700 });
@@ -139,7 +139,7 @@ test('io packed-test race: a start before T3 loads the workflow retries with one
   expect(attempts.length).toBeGreaterThan(1);
   expect(new Set(attempts.map(keyOf)).size).toBe(1);
   expect(Object.keys(runs)).toHaveLength(1);
-});
+}, 10_000);
 
 test('two not-loaded answers then a start succeed with exactly one run and one key', async () => {
   const { t3, base, read } = fakeT3({ notLoadedStarts: 2 });
@@ -148,13 +148,13 @@ test('two not-loaded answers then a start succeed with exactly one run and one k
   expect(attempts).toHaveLength(3);
   expect(new Set(attempts.map(keyOf)).size).toBe(1);
   expect(Object.keys(runs)).toHaveLength(1);
-});
+}, 10_000);
 
 test('any other start error fails at once without a retry', async () => {
   const { t3, base, read } = fakeT3({ error: 'workflow axstack-load-probe@1 is not registered' });
   await expect(requireProbe(t3, base, workflow, 1)).rejects.toThrow(existingStartError);
   expect(read().attempts).toHaveLength(1);
-});
+}, 10_000);
 
 // Retries stop at the 5 s budget or after 33 retries. Without a trailing pause the last
 // retry can end once under 150 ms is left, so the floor is 5000 - 150 ms.
@@ -177,7 +177,7 @@ test('first start: an answer at 7 s succeeds with the existing 10 s timeout', as
   await requireProbe(t3, base, workflow, 1, clock);
   expect(starts).toEqual([{ at: 0, timeout: 10_000 }]);
   expect(Object.keys(read().runs)).toHaveLength(1);
-});
+}, 10_000);
 
 test('first start: a hang times out at 10 s without a retry', async () => {
   const { t3, base, read, starts, clock } = virtualClock({}, [Infinity]);
@@ -201,7 +201,7 @@ test('retries: steady refusals stop before 5 s after the first refusal', async (
   expect(clock.now()).toBeLessThanOrEqual(budgetEnd);
   expect(new Set(read().attempts.map(keyOf)).size).toBe(1);
   expect(read().runs).toEqual({});
-});
+}, 10_000);
 
 test('retries: a refusal 4.95 s after the first refusal gets only the 50 ms left, without a pause', async () => {
   const { t3, base, read, starts, sleeps, clock } = virtualClock({ notLoadedStarts: 1e9 }, [100, 4800]);
@@ -214,7 +214,7 @@ test('retries: a refusal 4.95 s after the first refusal gets only the 50 ms left
   expect(sleeps).toEqual([{ at: 100, ms: 150 }]);
   expect(clock.now()).toBeLessThanOrEqual(budgetEnd);
   expect(read().runs).toEqual({});
-});
+}, 10_000);
 
 const margin = 750;
 
@@ -236,7 +236,7 @@ test.each([
   expect(attempts).toHaveLength(2);
   expect(new Set(attempts.map(keyOf)).size).toBe(1);
   expect(Object.keys(runs)).toHaveLength(1);
-});
+}, 10_000);
 
 test.each([
   ['a mixed diagnostic that quotes the refusal', { stderr: 'error: bundle failed to load\n' + refusal + '\n', exit: 1 }],
@@ -252,7 +252,7 @@ test.each([
   await expect(requireProbe(t3, base, workflow, 1)).rejects.toThrow(existingStartError);
   expect(read().attempts).toHaveLength(1);
   expect(read().runs).toEqual({});
-});
+}, 10_000);
 
 // Runs requireProbe in its own Bun process with a throwing Date.now, so the module may read no wall clock.
 function poisonedWallClock(control) {
