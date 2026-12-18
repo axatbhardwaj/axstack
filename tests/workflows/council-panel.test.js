@@ -12,9 +12,9 @@ const bind = (seats) => Object.fromEntries(seats.map((s) => [s.lab, [s.target.mo
 const JUDGES = { claude: ['claude-fable-5-2', 'high'], openai: ['gpt-6.3-astra', 'high'], google: ['gemini-4-neon', 'high'] };
 
 const PANELS = [
-  ['scout', false, 'medium', { openai: 'gpt-6-luna', claude: 'claude-haiku-5-5', google: 'gemini-4-hydrogen' }],
-  ['research', false, 'medium', { openai: 'gpt-6.2-sol', claude: 'claude-sonnet-5-5', google: 'gemini-4-hydrogen' }],
-  ['research', true, 'medium', { openai: 'gpt-6.1-terra', claude: 'claude-haiku-5-5', google: 'gemini-4-hydrogen' }],
+  ['scout', false, 'medium', { openai: 'gpt-6-luna', claude: 'claude-haiku-5-5', google: 'gemini-helium' }],
+  ['research', false, 'medium', { openai: 'gpt-6.2-sol', claude: 'claude-sonnet-5-5', google: 'gemini-helium' }],
+  ['research', true, 'medium', { openai: 'gpt-6.1-terra', claude: 'claude-haiku-5-5', google: 'gemini-helium' }],
   ['alignment', false, 'high', { openai: 'gpt-6.3-astra', claude: 'claude-opus-5-5', google: 'gemini-4-neon' }],
   ['spec', false, 'high', { openai: 'gpt-6.3-astra', claude: 'claude-fable-5-2', google: 'gemini-4-neon' }],
   ['tickets', false, 'high', { openai: 'gpt-6.3-astra', claude: 'claude-opus-5-5', google: 'gemini-4-neon' }],
@@ -69,9 +69,9 @@ test('an incomplete proposal or judging phase holds instead of shrinking the pan
   expect(noGoogle).toMatchObject({ action: 'held', phase: 'spec' });
   expect(noGoogle.reason).toMatch(/google/);
   expect(noGoogle).not.toHaveProperty('proposals');
-  const noHydrogen = council({ phase: 'research', catalogs: catalogs(['gemini-4-hydrogen']) });
-  expect(noHydrogen.action).toBe('held');
-  expect(noHydrogen.reason).toMatch(/proposal google/);
+  const noHelium = council({ phase: 'research', catalogs: catalogs(['gemini-helium']) });
+  expect(noHelium.action).toBe('held');
+  expect(noHelium.reason).toMatch(/proposal google/);
   const noJudge = council({ phase: 'scout', tokens: 10, catalogs: catalogs(['gpt-6.3-astra']) });
   expect(noJudge.action).toBe('held');
   expect(noJudge.reason).toMatch(/judge openai/);
@@ -108,6 +108,8 @@ test('scoped models are allowed only in their designated seats', () => {
     [t('gpt-6.1-terra', 'reasoningEffort'), ['proposal:budget-research']],
     [t('gemini-4-hydrogen', 'thought_level'), ['proposal:scout', 'proposal:research', 'proposal:budget-research',
       'race-author']],
+    [t('gemini-helium', 'thought_level'), ['proposal:scout', 'proposal:research', 'proposal:budget-research',
+      'race-author']],
     [t('claude-haiku-5-5', 'effort'), ['axstack-sweeper', 'proposal:scout', 'proposal:budget-research']],
   ];
   const scopes = ['axstack-owner', 'axstack-driver', 'axstack-author', 'axstack-reviewer', 'axstack-scout',
@@ -126,6 +128,8 @@ test('scoped models are allowed only in their designated seats', () => {
 test('new model IDs resolve to their lab and unknown Google IDs still fail closed', () => {
   expect(['gpt-6-luna', 'gpt-6.1-terra', 'claude-sonnet-5-5', 'gemini-4-hydrogen'].map(labOf))
     .toEqual(['openai', 'openai', 'claude', 'google']);
+  expect(labOf('gemini-helium')).toBe('google');
+  expect(() => labOf('gemini-helium-preview')).toThrow(/invalid lab/);
   expect(() => labOf('gemini-4-helium')).toThrow(/invalid lab/);
 });
 
