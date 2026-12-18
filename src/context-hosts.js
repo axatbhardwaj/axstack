@@ -93,3 +93,36 @@ export function withHosts(text, profile) {
   const index = fleet.length ? ['', '## Fleet hosts (declared)', ...fleet] : [];
   return [text, '## This host', ...warning, ...self, ...index, ''].join('\n');
 }
+
+// Local card status and hash for doctor that never throw, because a check that could not run must still report.
+export function hostCardState(files, hostname) {
+  let file;
+  try {
+    const names = listMarkdown(files, directory);
+    if (names === null) return { status: 'absent' };
+    if (!validHostname(hostname) || !names.includes(`${hostname}.md`)) return { status: 'missing' };
+    file = files.read(`${directory}/${hostname}.md`);
+    if (!file) return { status: 'missing' };
+  } catch {
+    // Could not check is not missing, because a hidden card must not read as absent.
+    return { status: 'unreadable' };
+  }
+  try {
+    const card = parseHostCard(`${hostname}.md`, profileText({ read: () => file }, `hosts/${hostname}`));
+    return { status: 'present', hash: card.hash };
+  } catch {
+    return { status: 'missing' };
+  }
+}
+
+export function hostCardReport(files, hostname) {
+  return hostCardState(files, hostname).status;
+}
+
+// The local card a render used, or null when it read no cards, because doctor compares it with its own reads.
+export function plannedHostCard(hosts, hostname) {
+  if (hosts === undefined) return null;
+  if (hosts === null) return { status: 'absent' };
+  const card = hosts.find(item => item.host === hostname);
+  return card ? { status: 'present', hash: card.hash } : { status: 'missing' };
+}

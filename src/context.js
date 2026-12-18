@@ -1,12 +1,53 @@
 import { indexedCore, readModules } from './context-modules.js';
 import { applyContext } from './context-apply.js';
-import { localHostname, validHostname, readHosts, withHosts } from './context-hosts.js';
+import {
+  hostCardState, localHostname, plannedHostCard, validHostname, readHosts, withHosts,
+} from './context-hosts.js';
 import { profileText, projectFile } from './context-block.js';
 import { FILES, GEMINI, contextFiles, requireSafe } from './context-files.js';
 import { LOCK, loadState, sameFile } from './context-state.js';
 export { projectContext } from './context-block.js';
 
+// Every doctor result leaves through withHostCard, because a dropped field would hide the card status.
+// Doctor calls afterWrite with hostCard and plan after each step, so that tests can inject a race.
 export function runContext(home, verb, apply, afterWrite = undefined, hostname = undefined) {
+  if (verb !== 'doctor') return planContext(home, verb, apply, afterWrite, hostname);
+  const local = hostname === undefined ? localHostname() : validHostname(hostname);
+  const before = localHostCard(home, local);
+  afterWrite?.('hostCard');
+  const seen = {};
+  const result = planContext(home, verb, apply, afterWrite, local, seen);
+  afterWrite?.('plan');
+  const planned = plannedHostCard(seen.hosts, local);
+  return withHostCard(result, [before, planned, localHostCard(home, local)]);
+}
+
+// An unsafe home reads as unreadable, because the card could not be checked.
+function localHostCard(home, hostname) {
+  try {
+    return hostCardState(contextFiles(home), hostname);
+  } catch {
+    return { status: 'unreadable' };
+  }
+}
+
+const cardKey = state => state && `${state.status}:${state.hash ?? ''}`;
+
+// Report the last read and hold on any change, because snapshots that differ describe no real state.
+// A missing or unreadable card is a gap, because doctor exits 0 only for present or absent.
+function withHostCard(result, [before, planned, after]) {
+  const changed = cardKey(before) !== cardKey(after) ||
+    (planned !== null && cardKey(planned) !== cardKey(after));
+  const hostCard = after.status;
+  const gaps = [
+    ...result.gaps,
+    ...(changed ? ['Host card changed during doctor'] : []),
+    ...(['missing', 'unreadable'].includes(hostCard) ? [`Host card ${hostCard}`] : []),
+  ];
+  return { ...result, action: gaps.length ? 'held' : result.action, gaps, hostCard };
+}
+
+function planContext(home, verb, apply, afterWrite, hostname, seen = {}) {
   const destinations = [];
   const gaps = [];
   const held = { action: 'held', destinations, gaps };
@@ -38,6 +79,7 @@ export function runContext(home, verb, apply, afterWrite = undefined, hostname =
     hosts: check('hosts', () => readHosts(files)),
     hostname: undefined,
   } : null;
+  seen.hosts = profile?.hosts;
   if (profile?.hosts) profile.hostname = hostname === undefined ? localHostname() : validHostname(hostname);
   for (const [index, pair] of FILES.entries()) {
     const [path, alias] = pair;
@@ -101,13 +143,19 @@ const HELP = `Usage: axstack context install|uninstall|restore [--apply] [--json
        axstack context doctor [--json]
 Install reads ~/.config/axstack/context/core.md and optional legacy.md, modules/*.md
 and hosts/*.md (This host from the kernel hostname). Doctor checks sources,
-ownership without writes. Mutators preview by default.
+ownership and the local host card without writes. Mutators preview by default.
 --apply updates Claude, Codex, OpenCode and Antigravity instructions and
 backups under ~/.local/state/axstack/context. It creates missing directories
 and uses an exclusive writer/ lock there. Alternate links must
 point directly to their primary. Uninstall strips owned context only.
 Restore recovers the last pre-apply files and modes if outputs still match.
 --json prints action, destinations, targets, bytes, doctor status and gaps.
+Doctor hostCard states, where missing and unreadable are gaps:
+absent without hosts/, because cards are optional.
+present for a valid local card, because routing can read it.
+missing without a valid card for this hostname, because routing cannot place it.
+unreadable when home, hosts/ or the card is unsafe, because unchecked is not missing.
+A card that changes during doctor holds, because differing reads describe no state.
 No services or approvals. For uncached Bun runs set BUN_RUNTIME_TRANSPILER_CACHE_PATH=0.
 Exit 0 for success, 2 for held, 1 for invalid arguments.`;
 
