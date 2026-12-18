@@ -20,24 +20,29 @@ const TMP = process.env.TMPDIR ?? '/tmp';
 const RAW = {
   hostname: 'io',
   'pgrep.rc': '0',
-  'ardia.cli.rc': '0',
+  'ardia.cli.f': '0',
+  'ardia.cli.x': '0',
   'sock.run.rc': '0',
   'sock.run.n': '1',
   'sock.x11.rc': 'absent',
   'sock.x11.n': '0',
+  'kvm.c': '0',
   'kvm.r': '0',
   'kvm.w': '0',
   'gpu.rc': '0',
   lid: 'state:      open',
   chassis: '10',
   cpus: '8',
+  'cpus.rc': '0',
   'mem.total.kib': '16000000',
   'mem.available.kib': '8000000',
+  'mem.rc': '0',
   'ps.ls': '0',
   ps: ['AC type ok Mains', 'AC online ok 1', 'AC scope absent'],
   'ps.end': 'ok',
 };
 
+// Renders records in RAW order; an array value repeats its key, undefined drops it.
 function raw(overrides = {}) {
   const lines = [];
   for (const [key, value] of Object.entries({ ...RAW, ...overrides })) {
@@ -57,6 +62,13 @@ function supply(name, type, online = 'absent', scope = 'absent') {
 }
 
 const acOf = (ps, extra = {}) => verdict(parse({ ps, ...extra }).facts.ac);
+
+// Puts the supply section in the exact order given, after every other record.
+function framed(sectionLines, extra = {}) {
+  const head = raw({ 'ps.ls': undefined, ps: undefined, 'ps.end': undefined, ...extra });
+  return verdict(parseObservation(`${head}\n${sectionLines.join('\n')}`, AT).facts.ac);
+}
+const asLines = (records) => records.map((record) => `ps=${record}`);
 
 // ---------- envelopes for classify ----------
 
@@ -123,49 +135,79 @@ describe('parseObservation', () => {
   });
 
   test('exit codes map 0 to true and 1 to false and anything else to unknown', () => {
-    const facts = (o) => parse(o).facts;
-    expect(verdict(facts({ 'pgrep.rc': '1' })['ardia.running'])).toBe(false);
-    expect(verdict(facts({ 'pgrep.rc': '2' })['ardia.running'])).toBe('unknown');
-    expect(verdict(facts({ 'ardia.cli.rc': '1' })['ardia.cli'])).toBe(false);
-    expect(verdict(facts({ 'ardia.cli.rc': '127' })['ardia.cli'])).toBe('unknown');
-    expect(verdict(facts({ 'gpu.rc': '1' }).gpu)).toBe(false);
-    expect(verdict(facts({ 'gpu.rc': undefined }).gpu)).toBe('unknown');
-    expect(verdict(facts({ 'kvm.r': '1' }).kvm)).toBe(false);
-    expect(verdict(facts({ 'kvm.w': '1' }).kvm)).toBe(false);
-    expect(verdict(facts({ 'kvm.w': '2' }).kvm)).toBe('unknown');
+    const fact = (o, name) => verdict(parse(o).facts[name]);
+    expect(fact({ 'pgrep.rc': '1' }, 'ardia.running')).toBe(false);
+    expect(fact({ 'pgrep.rc': '2' }, 'ardia.running')).toBe('unknown');
+    expect(fact({ 'pgrep.rc': '00' }, 'ardia.running')).toBe('unknown');
+    expect(fact({ 'gpu.rc': '1' }, 'gpu')).toBe(false);
+    expect(fact({ 'gpu.rc': undefined }, 'gpu')).toBe('unknown');
+    expect(fact({ 'gpu.rc': ' 0' }, 'gpu')).toBe('unknown');
   });
 
-  test('display needs a socket or clean discovery of every directory', () => {
+  test('the Ardia CLI must be a regular executable file', () => {
+    const cli = (o) => verdict(parse(o).facts['ardia.cli']);
+    expect(cli({ 'ardia.cli.f': '1' })).toBe(false);
+    expect(cli({ 'ardia.cli.x': '1' })).toBe(false);
+    expect(cli({ 'ardia.cli.f': '2' })).toBe('unknown');
+    expect(cli({ 'ardia.cli.x': undefined })).toBe('unknown');
+    expect(cli({ 'ardia.cli.f': ['0', '0'] })).toBe('unknown');
+  });
+
+  test('kvm must be a readable and writable character device', () => {
+    const kvm = (o) => verdict(parse(o).facts.kvm);
+    expect(kvm({ 'kvm.c': '1' })).toBe(false);
+    expect(kvm({ 'kvm.r': '1' })).toBe(false);
+    expect(kvm({ 'kvm.w': '1' })).toBe(false);
+    expect(kvm({ 'kvm.c': undefined })).toBe('unknown');
+    expect(kvm({ 'kvm.w': '2' })).toBe('unknown');
+  });
+
+  test('display rejects every contradictory or failed status and count pair', () => {
     const display = (o) => verdict(parse(o).facts.display);
-    expect(display({ 'sock.run.rc': '1', 'sock.run.n': '1' })).toBe(true);
+    expect(display({})).toBe(true);
     expect(display({ 'sock.run.n': '0' })).toBe(false);
     expect(display({ 'sock.run.rc': 'absent', 'sock.run.n': '0' })).toBe(false);
+    expect(display({ 'sock.x11.rc': '0', 'sock.x11.n': '2' })).toBe(true);
+    expect(display({ 'sock.run.rc': 'absent', 'sock.run.n': '1' })).toBe('unknown');
+    expect(display({ 'sock.run.rc': '1', 'sock.run.n': '1' })).toBe('unknown');
     expect(display({ 'sock.run.rc': '1', 'sock.run.n': '0' })).toBe('unknown');
-    expect(display({ 'sock.run.rc': '127', 'sock.run.n': '0' })).toBe('unknown');
+    expect(display({ 'sock.run.rc': 'uid', 'sock.run.n': '0' })).toBe('unknown');
+    expect(display({ 'sock.x11.rc': '127' })).toBe('unknown');
+    expect(display({ 'sock.run.rc': '00' })).toBe('unknown');
+    expect(display({ 'sock.run.n': '01' })).toBe('unknown');
     expect(display({ 'sock.x11.n': undefined })).toBe('unknown');
     expect(display({ 'sock.run.n': 'many' })).toBe('unknown');
   });
 
-  test('lid reads the ACPI state word and nothing else', () => {
+  test('lid reads the ACPI state word exactly', () => {
     expect(verdict(parse({ lid: 'state:      closed' }).facts.lid)).toBe('closed');
+    expect(verdict(parse({ lid: 'state:      open ' }).facts.lid)).toBe('unknown');
     expect(verdict(parse({ lid: 'absent' }).facts.lid)).toBe('unknown');
     expect(verdict(parse({ lid: 'err' }).facts.lid)).toBe('unknown');
     expect(verdict(parse({ lid: ['state: open', 'state: open'] }).facts.lid)).toBe('unknown');
   });
 
-  test('counts must be safe integers and cpus at least one', () => {
-    const facts = (o) => parse(o).facts;
-    expect(verdict(facts({ cpus: '9'.repeat(310) }).cpus)).toBe('unknown');
-    expect(verdict(facts({ 'mem.available.kib': '9007199254740993' })['mem.available.kib'])).toBe('unknown');
-    expect(verdict(facts({ cpus: '0' }).cpus)).toBe('unknown');
-    expect(verdict(facts({ cpus: '' }).cpus)).toBe('unknown');
-    expect(verdict(facts({ 'mem.available.kib': '0' })['mem.available.kib'])).toBe(0);
+  test('counts must be canonical safe integers from a source that exited 0', () => {
+    const fact = (o, name) => verdict(parse(o).facts[name]);
+    expect(fact({ cpus: '9'.repeat(310) }, 'cpus')).toBe('unknown');
+    expect(fact({ 'mem.available.kib': '9007199254740993' }, 'mem.available.kib')).toBe('unknown');
+    expect(fact({ cpus: '0' }, 'cpus')).toBe('unknown');
+    expect(fact({ cpus: '' }, 'cpus')).toBe('unknown');
+    expect(fact({ cpus: '08' }, 'cpus')).toBe('unknown');
+    expect(fact({ cpus: '8 ' }, 'cpus')).toBe('unknown');
+    expect(fact({ cpus: '?multiline' }, 'cpus')).toBe('unknown');
+    expect(fact({ 'cpus.rc': '1' }, 'cpus')).toBe('unknown');
+    expect(fact({ 'cpus.rc': undefined }, 'cpus')).toBe('unknown');
+    expect(fact({ 'mem.rc': '2' }, 'mem.available.kib')).toBe('unknown');
+    expect(fact({ 'mem.rc': '2' }, 'mem.total.kib')).toBe('unknown');
+    expect(fact({ 'mem.available.kib': '0' }, 'mem.available.kib')).toBe(0);
   });
 
   test('a duplicate key reads unknown even when the second line is malformed', () => {
     const obs = parseObservation(`${raw()}\ngpu.rc=1\rgarbage`, { receivedAtMs: AT });
     expect(verdict(obs.facts.gpu)).toBe('unknown');
     expect(parseObservation(`${raw()}\nhostname=io\rx`, { receivedAtMs: AT }).host).toBeNull();
+    expect(parse({ hostname: 'io ' }).host).toBeNull();
   });
 
   test('stray lines and old verdict keys never set a fact', () => {
@@ -175,10 +217,12 @@ describe('parseObservation', () => {
       'ardia.running=yes',
       ' pgrep.rc=0',
       'display=yes',
+      'ardia.cli.rc=0',
     ].join('\n');
     const obs = parseObservation(text, { receivedAtMs: AT });
     expect(verdict(obs.facts['ardia.running'])).toBe('unknown');
     expect(verdict(obs.facts.display)).toBe('unknown');
+    expect(verdict(obs.facts['ardia.cli'])).toBe('unknown');
   });
 });
 
@@ -189,44 +233,66 @@ describe('ac inventory (first matching row wins)', () => {
     ...supply('BAT0', 'Battery'),
     ...supply('hid-00:11:22:33:44:55-battery', 'Battery', '1', 'Device'),
   ];
+  const BATTERY = supply('BAT0', 'Battery');
+  const MAINS_ON = supply('AC', 'Mains', '1');
 
-  test('row 1: an incomplete frame or off-grammar supply record is unknown', () => {
-    expect(acOf(LAPTOP, { 'ps.end': undefined })).toBe('unknown');
+  test('row 1: the supply frame must open once, close once and hold every record', () => {
+    expect(framed(['ps.ls=0', ...asLines(BATTERY), 'ps.end=ok'], { chassis: '3' })).toBe(false);
+    expect(framed(['ps.ls=0', ...asLines(BATTERY), 'ps.end=ok', ...asLines(MAINS_ON)], { chassis: '3' })).toBe('unknown');
+    expect(framed([...asLines(MAINS_ON), 'ps.ls=0', ...asLines(BATTERY), 'ps.end=ok'], { chassis: '3' })).toBe('unknown');
+    expect(framed(['ps.end=ok', ...asLines(MAINS_ON), 'ps.ls=0'], { chassis: '3' })).toBe('unknown');
+    expect(framed(['ps.ls=0', 'ps.ls=0', ...asLines(MAINS_ON), 'ps.end=ok'])).toBe('unknown');
+    expect(framed(['ps.ls=0', ...asLines(MAINS_ON), 'ps.end=ok', 'ps.end=ok'])).toBe('unknown');
+    expect(framed(['ps.ls=0', ...asLines(MAINS_ON), 'ps.ls=0', 'ps.end=ok'])).toBe('unknown');
+    expect(framed(['ps.ls=0', ...asLines(MAINS_ON)])).toBe('unknown');
+    expect(framed([...asLines(MAINS_ON), 'ps.end=ok'])).toBe('unknown');
     expect(acOf(LAPTOP, { 'ps.ls': '2' })).toBe('unknown');
-    expect(acOf(LAPTOP, { 'ps.ls': undefined })).toBe('unknown');
-    expect(acOf(LAPTOP, { 'ps.ls': ['0', '0'] })).toBe('unknown');
-    expect(acOf(LAPTOP, { 'ps.end': ['ok', 'ok'] })).toBe('unknown');
+    expect(acOf(LAPTOP, { 'ps.end': 'done' })).toBe('unknown');
     expect(acOf([...LAPTOP, 'AC2 type ok Mains extra'])).toBe('unknown');
-    expect(acOf([...LAPTOP, 'bad name type ok Mains'])).toBe('unknown');
     expect(acOf([...LAPTOP, 'AC type ok Mains'])).toBe('unknown');
     expect(acOf(LAPTOP.filter((line) => line !== 'BAT0 scope absent'))).toBe('unknown');
     expect(acOf(LAPTOP, { 'ps.extra': 'x' })).toBe('unknown');
     expect(parseObservation(`${raw({ ps: LAPTOP })}\nps BAT1 type ok Battery`, AT).facts.ac.state).toBe('unknown');
   });
 
-  test('row 2: an unreadable or unlisted type or scope is unknown', () => {
+  test('row 1: names and values off the grammar are unknown, never dropped or trimmed', () => {
+    expect(acOf([...LAPTOP, ...supply(' ', 'Battery')], { chassis: '3' })).toBe('unknown');
+    expect(acOf([...supply('', 'Battery')], { chassis: '3' })).toBe('unknown');
+    expect(acOf([...LAPTOP, ...supply('BAT 1', 'Battery')])).toBe('unknown');
+    expect(acOf([...LAPTOP, ...supply('BAT1', 'Battery', 'absent', '?multiline')])).toBe('unknown');
+    for (const online of [' 1 ', '1 ', ' 1']) expect(acOf(supply('AC', 'Mains', online))).toBe('unknown');
+  });
+
+  test('row 2: an unreadable or unlisted type is unknown', () => {
     expect(acOf([...LAPTOP, ...supply('BAT1', 'err')])).toBe('unknown');
     expect(acOf([...LAPTOP, ...supply('BAT1', 'absent')])).toBe('unknown');
     expect(acOf([...LAPTOP, ...supply('BAT1', 'Batter')])).toBe('unknown');
-    expect(acOf([...LAPTOP, ...supply('BAT1', 'Battery', 'absent', 'err')])).toBe('unknown');
-    expect(acOf([...LAPTOP, ...supply('BAT1', 'Battery', 'absent', 'Nearby')])).toBe('unknown');
   });
 
-  test('row 3: a Mains online value other than 0 or 1 is unknown', () => {
-    expect(acOf([...supply('AC', 'Mains', '1'), ...supply('ADP1', 'Mains', '2')])).toBe('unknown');
-    expect(acOf([...supply('AC', 'Mains', '1'), ...supply('ADP1', 'Mains', 'err')])).toBe('unknown');
-    expect(acOf([...supply('AC', 'Mains', '1'), ...supply('ADP1', 'Mains', 'absent')])).toBe('unknown');
+  test('row 2: scope must be valid for every supply that is not USB', () => {
+    expect(acOf([...LAPTOP, ...supply('BAT1', 'Battery', 'absent', 'err')])).toBe('unknown');
+    expect(acOf([...LAPTOP, ...supply('BAT1', 'Battery', 'absent', 'Nearby')])).toBe('unknown');
+    expect(acOf([...supply('AC', 'Mains', '1', 'err')])).toBe('unknown');
+    expect(acOf(supply('ucsi-source-psy-USBC000:001', 'USB', 'err', 'err'), { chassis: '3' })).toBe(true);
+    expect(acOf(supply('usb0', 'USB_PD_DRP', '2', 'Bogus'), { chassis: '3' })).toBe(true);
+  });
+
+  test('row 3: a Mains online value other than exactly 0 or 1 is unknown', () => {
+    for (const online of ['2', '01', 'err', 'absent']) {
+      expect(acOf([...MAINS_ON, ...supply('ADP1', 'Mains', online)])).toBe('unknown');
+    }
   });
 
   test('row 4: an online Mains is yes on the real laptop shape', () => {
     expect(acOf(LAPTOP)).toBe(true);
-    expect(acOf([...supply('AC', 'Mains', '0'), ...supply('ADP1', 'Mains', '1'), ...supply('BAT0', 'Battery')])).toBe(true);
+    expect(acOf([...supply('AC', 'Mains', '0'), ...supply('ADP1', 'Mains', '1'), ...BATTERY])).toBe(true);
   });
 
   test('row 5: a system battery without online Mains is no', () => {
-    expect(acOf([...supply('AC', 'Mains', '0'), ...supply('BAT0', 'Battery')])).toBe(false);
+    expect(acOf([...supply('AC', 'Mains', '0'), ...BATTERY])).toBe(false);
     expect(acOf(supply('BAT0', 'Battery', 'absent', 'System'), { chassis: '3' })).toBe(false);
     expect(acOf(supply('BAT0', 'Battery', 'absent', 'Unknown'), { chassis: '3' })).toBe(false);
+    expect(acOf(supply('.hidden', 'Battery'), { chassis: '3' })).toBe(false);
   });
 
   test('row 6: no system supplies on a desktop or server chassis is yes', () => {
@@ -237,9 +303,7 @@ describe('ac inventory (first matching row wins)', () => {
   });
 
   test('row 7: anything else is unknown', () => {
-    expect(acOf([], { chassis: '1' })).toBe('unknown');
-    expect(acOf([], { chassis: 'err' })).toBe('unknown');
-    expect(acOf([], { chassis: undefined })).toBe('unknown');
+    for (const chassis of ['1', 'err', undefined, '03', '3 ']) expect(acOf([], { chassis })).toBe('unknown');
     expect(acOf(supply('AC', 'Mains', '0'), { chassis: '3' })).toBe('unknown');
     expect(acOf(supply('UPS0', 'UPS'), { chassis: '3' })).toBe('unknown');
   });
@@ -421,9 +485,12 @@ function materialize(c) {
 describe('generated R6 matrix', () => {
   test('classify matches the row-ordered R6 table for every label combination', () => {
     let checked = 0;
+    let expectedCount = 0;
     const mismatches = [];
     for (const task of TASK_CLASSES) {
       const observable = REQUIRED_FACTS[task].filter((name) => name !== 'container-access');
+      expectedCount +=
+        observable.reduce((product, name) => product * factStates(name).length, 1) * CARD_STATES.length * ENVELOPE_STATES.length;
       for (const facts of combos(observable)) {
         for (const cardState of CARD_STATES) {
           for (const envelopeState of ENVELOPE_STATES) {
@@ -436,15 +503,19 @@ describe('generated R6 matrix', () => {
       }
     }
     expect(mismatches.slice(0, 5)).toEqual([]);
-    expect(checked).toBeGreaterThan(5000);
+    // (125 + 25 + 5 + 16 + 5 + 5) fact combinations x 4 card states x 8 envelope states.
+    expect(expectedCount).toBe(5792);
+    expect(checked).toBe(5792);
   });
 });
 
 // ---------- the probe under real shells ----------
 
 const SHELLS = ['sh', 'bash', 'fish'].filter((shell) => Bun.which(shell));
-const PROBE_TOOLS = ['find', 'ls', 'nproc', 'pgrep'];
+const PROBE_TOOLS = ['find', 'id', 'ls', 'nproc', 'pgrep'];
 const SCRIPT_PREFIX = "/bin/sh -c '";
+const UID = String(process.getuid());
+const CLI = '.local/share/ardia-gpui/ProgramsV3/cli/current/bin/ardia';
 
 // Fixtures chmod entries to 000 to force read failures; restore them so cleanup works without root.
 function removeFixture(root) {
@@ -457,11 +528,13 @@ function removeFixture(root) {
       if (stat.isDirectory()) restore(path);
     }
   };
+  chmodSync(root, 0o700);
   restore(root);
   rmSync(root, { recursive: true, force: true });
 }
 
 // Runs PROBE with fixture paths swapped in and a PATH holding only the probe's tools.
+// setup(root, home) may build fixtures and returns path replacements.
 function runProbe({ shell = 'sh', hide = [], fakes = {}, setup } = {}) {
   const root = mkdtempSync(join(TMP, 'probe-fix-'));
   try {
@@ -474,10 +547,10 @@ function runProbe({ shell = 'sh', hide = [], fakes = {}, setup } = {}) {
       writeFileSync(join(bin, tool), `#!/bin/sh\n${script}\n`);
       chmodSync(join(bin, tool), 0o755);
     }
-    let command = PROBE;
-    for (const [from, to] of Object.entries(setup?.(root) ?? {})) command = command.replaceAll(from, to);
     const home = join(root, 'home');
     mkdirSync(home);
+    let command = PROBE;
+    for (const [from, to] of Object.entries(setup?.(root, home) ?? {})) command = command.replaceAll(from, to);
     const run = Bun.spawnSync([Bun.which(shell), '-c', command], {
       cwd: home,
       env: { PATH: bin, HOME: home, XDG_CONFIG_HOME: join(root, 'xdg'), XDG_DATA_HOME: join(root, 'xdg') },
@@ -492,6 +565,7 @@ const probeFact = (name, options) => verdict(parseObservation(runProbe(options),
 
 // Builds a power_supply tree. An entry is a record of attribute files, { link } for a
 // symlinked entry, or { loop: true } to add a subsystem link back to the class directory.
+// Attribute values are written verbatim, so a test controls every byte.
 function supplies(tree, { chassis = null, unreadable = [] } = {}) {
   return (root) => {
     const sysfs = join(root, 'power_supply');
@@ -505,7 +579,7 @@ function supplies(tree, { chassis = null, unreadable = [] } = {}) {
         mkdirSync(join(sysfs, name));
         for (const [attr, value] of Object.entries(entry)) {
           if (attr === 'loop') symlinkSync(sysfs, join(sysfs, name, 'subsystem'));
-          else writeFileSync(join(sysfs, name, attr), `${value}\n`);
+          else writeFileSync(join(sysfs, name, attr), typeof value === 'string' && value.endsWith('\n') ? value : `${value}\n`);
         }
       }
       for (const path of unreadable) chmodSync(join(sysfs, path), 0o000);
@@ -516,17 +590,19 @@ function supplies(tree, { chassis = null, unreadable = [] } = {}) {
   };
 }
 
-function displays({ unreadable = [], missing = false } = {}) {
+// Builds the probing user's runtime dir and the X11 dir; other users' dirs are never searched.
+function displays({ ownUnreadable = false, otherUnreadable = false, missing = false } = {}) {
   return (root) => {
     const runUser = join(root, 'run-user');
     const x11 = join(root, 'x11');
     if (!missing) {
-      mkdirSync(join(runUser, '1000'), { recursive: true });
+      mkdirSync(join(runUser, UID), { recursive: true });
       mkdirSync(x11);
-      for (const path of unreadable) {
-        mkdirSync(join(runUser, path));
-        chmodSync(join(runUser, path), 0o000);
+      if (otherUnreadable) {
+        mkdirSync(join(runUser, '4242'));
+        chmodSync(join(runUser, '4242'), 0o000);
       }
+      if (ownUnreadable) chmodSync(join(runUser, UID), 0o000);
     }
     return { '/run/user': runUser, '/tmp/.X11-unix': x11 };
   };
@@ -582,19 +658,23 @@ describe('PROBE', () => {
           [
             'hostname',
             'pgrep.rc',
-            'ardia.cli.rc',
+            'ardia.cli.f',
+            'ardia.cli.x',
             'sock.run.rc',
             'sock.run.n',
             'sock.x11.rc',
             'sock.x11.n',
+            'kvm.c',
             'kvm.r',
             'kvm.w',
             'gpu.rc',
             'lid',
             'chassis',
             'cpus',
+            'cpus.rc',
             'mem.total.kib',
             'mem.available.kib',
+            'mem.rc',
             'ps.ls',
             'ps.end',
           ].sort(),
@@ -603,6 +683,7 @@ describe('PROBE', () => {
         const obs = parseObservation(run.stdout.toString(), { receivedAtMs: AT });
         expect(obs.host).toBeTruthy();
         expect(obs.facts.cpus.state).toBe('observed');
+        expect(obs.facts['mem.available.kib'].state).toBe('observed');
         expect(obs.facts['ardia.cli']).toEqual({ value: false, state: 'observed', observedAt: AT });
       } finally {
         rmSync(dir, { recursive: true, force: true });
@@ -629,8 +710,27 @@ describe('PROBE', () => {
       expect(ac({ ...laptop, BAT1: { type: 'Batter' } }, { chassis: 3 })).toBe('unknown');
       expect(ac(laptop, { chassis: 3, unreadable: ['BAT0/type'] })).toBe('unknown');
       expect(ac(laptop, { chassis: 3, unreadable: ['BAT0'] })).toBe('unknown');
-      expect(ac({ AC: { type: 'Mains', online: '1\n0' } }, { chassis: 3 })).toBe('unknown');
+      expect(ac({ AC: { type: 'Mains', online: '1\n0\n' } }, { chassis: 3 })).toBe('unknown');
       expect(ac(null, { chassis: 3 })).toBe('unknown');
+    });
+
+    test(`ac never drops or trims odd supply names and values under ${shell}`, () => {
+      const ac = (tree, opts) => probeFact('ac', { shell, setup: supplies(tree, opts) });
+      expect(ac({ ' ': { type: 'Battery' } }, { chassis: 3 })).toBe('unknown');
+      expect(ac({ 'BAT 1': { type: 'Battery' } }, { chassis: 3 })).toBe('unknown');
+      expect(ac({ '.hidden': { type: 'Battery' } }, { chassis: 3 })).toBe(false);
+      for (const online of [' 1 \n', '1 \n', '01\n', ' 1\n']) {
+        expect(ac({ AC: { type: 'Mains', online } }, { chassis: 3 })).toBe('unknown');
+      }
+      expect(ac({ BAT0: { type: ' Battery\n' } }, { chassis: 3 })).toBe('unknown');
+    });
+
+    test(`USB scope never matters under ${shell}`, () => {
+      const ac = (tree, opts) => probeFact('ac', { shell, setup: supplies(tree, opts) });
+      const usb = { 'ucsi-source-psy-USBC000:001': { type: 'USB', online: 0, scope: 'Unknown' } };
+      expect(ac(usb, { chassis: 3, unreadable: ['ucsi-source-psy-USBC000:001/scope'] })).toBe(true);
+      const battery = { BAT0: { type: 'Battery', scope: 'System' } };
+      expect(ac(battery, { chassis: 3, unreadable: ['BAT0/scope'] })).toBe('unknown');
     });
 
     test(`ardia.running separates absence from pgrep failure under ${shell}`, () => {
@@ -641,12 +741,37 @@ describe('PROBE', () => {
       expect(running({}, ['pgrep'])).toBe('unknown');
     });
 
-    test(`display reads unknown when discovery fails under ${shell}`, () => {
+    test(`ardia.cli needs a regular executable file under ${shell}`, () => {
+      const cli = (make) => probeFact('ardia.cli', { shell, setup: (_root, home) => make(join(home, CLI)) });
+      expect(cli(() => {})).toBe(false);
+      expect(cli((path) => mkdirSync(path, { recursive: true }))).toBe(false);
+      const file = (mode) => (path) => {
+        mkdirSync(join(path, '..'), { recursive: true });
+        writeFileSync(path, '#!/bin/sh\n');
+        chmodSync(path, mode);
+      };
+      expect(cli(file(0o644))).toBe(false);
+      expect(cli(file(0o755))).toBe(true);
+    });
+
+    test(`cpus and memory need their sources to exit 0 under ${shell}`, () => {
+      const cpus = (fakes, hide) => probeFact('cpus', { shell, fakes, hide });
+      expect(cpus({ nproc: 'echo 8' })).toBe(8);
+      expect(cpus({ nproc: 'echo 8; exit 1' })).toBe('unknown');
+      expect(cpus({ nproc: 'echo 8; echo 9' })).toBe('unknown');
+      expect(cpus({}, ['nproc'])).toBe('unknown');
+      const setup = (root) => ({ '/proc/meminfo': join(root, 'missing-meminfo') });
+      expect(probeFact('mem.available.kib', { shell, setup })).toBe('unknown');
+    });
+
+    test(`display reads only the own runtime dir and fails closed under ${shell}`, () => {
       const display = (opts, hide) => probeFact('display', { shell, setup: displays(opts), hide });
       expect(display({})).toBe(false);
       expect(display({ missing: true })).toBe(false);
-      expect(display({ unreadable: ['120'] })).toBe('unknown');
+      expect(display({ otherUnreadable: true })).toBe(false);
+      expect(display({ ownUnreadable: true })).toBe('unknown');
       expect(display({}, ['find'])).toBe('unknown');
+      expect(display({}, ['id'])).toBe('unknown');
     });
 
     test(`a stale fact spliced into a fresh probe observation is unknown under ${shell}`, () => {
@@ -664,12 +789,12 @@ describe('PROBE', () => {
     });
   }
 
-  test.skipIf(!Bun.which('sh'))('display reads yes when a Wayland socket exists (skipped without sh)', () => {
+  test.skipIf(!Bun.which('sh'))('display reads yes when the own Wayland socket exists (skipped without sh)', () => {
     const root = mkdtempSync(join(TMP, 'probe-sock-'));
     try {
       const runUser = join(root, 'run-user');
-      mkdirSync(join(runUser, '1000'), { recursive: true });
-      const server = Bun.listen({ unix: join(runUser, '1000', 'wayland-0'), socket: { data() {} } });
+      mkdirSync(join(runUser, UID), { recursive: true });
+      const server = Bun.listen({ unix: join(runUser, UID, 'wayland-0'), socket: { data() {} } });
       try {
         const setup = () => ({ '/run/user': runUser, '/tmp/.X11-unix': join(root, 'none') });
         expect(probeFact('display', { setup })).toBe(true);
