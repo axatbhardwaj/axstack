@@ -71,7 +71,7 @@ export function inspectFrame(receipt, width, dark) {
     }
 
     for (const element of document.querySelectorAll('link[media],style[media],source[media]')) {
-      media(element.getAttribute('media'), `${element.localName}[media]`);
+      media(matchMedia(element.getAttribute('media')).media, `${element.localName}[media]`);
     }
     for (const sheet of [...document.styleSheets, ...document.adoptedStyleSheets]) {
       const owner = sheet.ownerNode;
@@ -81,20 +81,100 @@ export function inspectFrame(receipt, width, dark) {
     return { width: innerWidth, dark: matchMedia('(prefers-color-scheme: dark)').matches, elements, findings };
   }
 
-  const scheme = matchMedia('(prefers-color-scheme: dark)');
-  function sample() {
-    if (innerWidth !== width || scheme.matches !== dark) {
-      requestAnimationFrame(sample);
-      return;
+  function finishAnimations() {
+    const findings = [];
+    for (const animation of document.getAnimations()) {
+      const { effect } = animation;
+      const { endTime } = effect.getComputedTiming();
+      if (endTime === Infinity) {
+        const changesPaint = effect.getKeyframes().some((keyframe) =>
+          Object.keys(keyframe).some((property) => property === 'color' || property.startsWith('background')));
+        if (changesPaint) {
+          const target = effect.target ? describe(effect.target) + (effect.pseudoElement ?? '') : 'document';
+          findings.push({ rule: 'rest-state-unstable', target, detail: 'endless animation changes audited paint' });
+        }
+      } else if (Number.isFinite(endTime) && animation.playState !== 'finished') {
+        // finish() cannot seek a zero-rate animation to its end.
+        if (animation.playbackRate === 0) animation.currentTime = endTime;
+        else animation.finish();
+      }
     }
+    return findings;
+  }
+
+  async function waitFrames(count) {
+    for (let frame = 0; frame < count; frame++) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
+  }
+
+  function firstChange(previous, next) {
+    const index = previous.elements.findIndex((element, index) =>
+      JSON.stringify(element) !== JSON.stringify(next.elements[index]));
+    return next.elements[index]?.target ?? previous.elements[index]?.target
+      ?? next.elements[previous.elements.length]?.target ?? 'document';
+  }
+
+  async function settle() {
+    const deadline = performance.now() + 2500;
+    const painted = new Map();
+    const findings = new Map();
+    let endless = false;
+    function observe() {
+      const animations = finishAnimations();
+      endless ||= animations.length > 0;
+      const frame = snapshot();
+      for (const finding of [...frame.findings, ...animations]) findings.set(JSON.stringify(finding), finding);
+      for (const element of frame.elements) {
+        if ((element.shell || !element.mark) && (element.alpha > 0 || element.image !== 'none')) {
+          const { path, target, shell, alpha, image, background } = element;
+          const paint = { path, target, shell, alpha, image, background };
+          painted.set(JSON.stringify(paint), paint);
+        }
+      }
+      return frame;
+    }
+
+    let previous = observe();
+    let canonical = JSON.stringify(previous);
+    let changed = '';
+    while (!endless && performance.now() < deadline) {
+      let quiet = true;
+      // Unequal delays and frame counts keep recurring changes from lining up with every sample.
+      for (const [delay, frames] of [[60, 1], [90, 2]]) {
+        const remaining = deadline - performance.now();
+        if (remaining <= 0 || endless) break;
+        await new Promise((resolve) => setTimeout(resolve, Math.min(delay, remaining)));
+        await waitFrames(frames);
+        const current = observe();
+        const next = JSON.stringify(current);
+        if (next !== canonical) {
+          changed ||= firstChange(previous, current);
+          quiet = false;
+        }
+        previous = current;
+        canonical = next;
+      }
+      if (quiet && !endless && performance.now() < deadline) return previous;
+    }
+    if (!endless) {
+      findings.set('deadline', {
+        rule: 'rest-state-unstable', target: changed || 'document', detail: 'audited state did not settle within 2500ms',
+      });
+    }
+    return { ...previous, unstable: true, painted: [...painted.values()], findings: [...findings.values()] };
+  }
+
+  const scheme = matchMedia('(prefers-color-scheme: dark)');
+  addEventListener('load', async () => {
     try {
-      parent.postMessage({ receipt, ...snapshot() }, '*');
+      await waitFrames(2);
+      while (innerWidth !== width || scheme.matches !== dark) await waitFrames(1);
+      parent.postMessage({ receipt, ...await settle() }, '*');
     } catch (error) {
       parent.postMessage({ receipt, error: String(error) }, '*');
     }
-  }
-  // Let authored load handlers' first animation frame paint before sampling.
-  addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(sample)), { once: true });
+  }, { once: true });
 }
 
 export function inspectPage({ html, frames, base, tokens, palettes }, inspectFrame) {
@@ -103,8 +183,15 @@ export function inspectPage({ html, frames, base, tokens, palettes }, inspectFra
   const snapshots = new Map();
   const frameKey = (width, scheme, palette) => `${width}:${scheme}:${palette}`;
 
+  // Keep the host virtual clock paused while sandboxed frames settle in real time.
+  const hold = document.createElement('iframe');
+  hold.hidden = true;
+  document.body.append(hold);
+  hold.contentDocument.open();
+
   function publish(data) {
     for (const { iframe } of pending.values()) iframe.remove();
+    hold.remove();
     result.dataset.status = data.error ? 'error' : 'ok';
     result.textContent = encodeURIComponent(JSON.stringify(data));
   }
@@ -120,27 +207,37 @@ export function inspectPage({ html, frames, base, tokens, palettes }, inspectFra
       const current = snapshots.get(frameKey(entry.width, entry.scheme, entry.palette));
       const otherPalette = snapshots.get(frameKey(entry.width, entry.scheme, entry.palette === 'A' ? 'B' : 'A'));
       const otherScheme = snapshots.get(frameKey(entry.width, 'light', entry.palette));
+      const compareSchemes = entry.scheme === 'dark' && !current.unstable && !otherScheme?.unstable;
+      const transientPalette = current.unstable || otherPalette?.unstable;
+      const peerPaint = new Map();
+      if (transientPalette) {
+        for (const { path, background } of otherPalette?.painted ?? otherPalette?.elements.values() ?? []) {
+          if (!peerPaint.has(path)) peerPaint.set(path, new Set());
+          peerPaint.get(path).add(background);
+        }
+      }
       for (const finding of current.findings) add(finding.rule, finding.target, finding.detail);
-      for (const [path, element] of current.elements) {
-        const { target, shell, mark, alpha, image, background } = element;
+      for (const element of current.painted ?? current.elements.values()) {
+        const { path, target, shell, mark, alpha, image, background } = element;
         const transparent = alpha === 0 && image === 'none';
         if (shell && !transparent) {
           add('transparent-shell', target, 'computed shell background must be transparent');
         }
         if (!shell && !mark && !transparent) {
           const peer = otherPalette?.elements.get(path);
-          if (image !== 'none' || alpha > 0.34 || !peer || background === peer.background) {
+          const literal = transientPalette ? peerPaint.get(path)?.has(background) : !peer || background === peer.background;
+          if (image !== 'none' || alpha > 0.34 || literal) {
             add('glass-cards', target, 'computed background must be transparent or a theme tint at most 34%');
           }
         }
-        if (entry.scheme === 'dark') {
+        if (compareSchemes) {
           const peer = otherScheme?.elements.get(path);
           if (!peer || element.color !== peer.color || background !== peer.background || image !== peer.image) {
             add('no-palette-switch', target, 'computed color or background differs between light and dark');
           }
         }
       }
-      if (entry.scheme === 'dark' && current.elements.size !== otherScheme?.elements.size) {
+      if (compareSchemes && current.elements.size !== otherScheme?.elements.size) {
         add('no-palette-switch', 'document', 'element structure differs between light and dark');
       }
     }
@@ -157,18 +254,13 @@ export function inspectPage({ html, frames, base, tokens, palettes }, inspectFra
       return;
     }
     snapshots.set(frameKey(width, scheme, palette), {
+      unstable: observation.unstable,
+      painted: observation.painted,
       elements: new Map(observation.elements.map((element) => [element.path, element])),
       findings: observation.findings,
     });
     if (snapshots.size === frames.length) publish({ samples: [...snapshots.keys()], findings: findings() });
   });
-
-  // After load, yield to sandboxed renderers so the host virtual clock does
-  // not jump to its deadline while frames are still receiving viewport updates.
-  function yieldToFrames() {
-    if (!result.dataset.status) setTimeout(yieldToFrames, 1);
-  }
-  addEventListener('load', yieldToFrames, { once: true });
 
   for (const { width, scheme, palette } of frames) {
     const iframe = document.createElement('iframe');
