@@ -503,6 +503,11 @@ test('a path argument or an old file flag is invalid input and opens nothing', (
     '--merged FILE': ['list', '--merged', fifo],
     'bare --map': ['list', '--map'],
     'stdin dash': ['list', '-'],
+    // --help counts only alone, so that it never hides a path or an old flag.
+    'help before an old flag': ['list', '--help', '--map', fifo],
+    'help after a path': ['list', fifo, '--help'],
+    'help before list': ['--help', 'list'],
+    'help beside --json': ['list', '--json', '--help'],
   };
   const got = [];
   for (const [name, args] of Object.entries(cases)) {
@@ -535,4 +540,117 @@ test('the script imports nothing from node:fs and opens no file', () => {
   const src = readFileSync(script, 'utf8');
   expect(src).not.toMatch(/['"](?:node:)?fs(?:\/promises)?['"]/);
   expect(src).not.toMatch(/\brequire\s*\(|Bun\.file\s*\(|Bun\.write\s*\(|readStrictJson/);
+});
+
+// Freshness is judged when stdin ends: the default clock is read after the last byte, never before it.
+const { main } = await import(script);
+const capture = () => {
+  const io = { out: '', err: '' };
+  return [io, { stdout: (t) => { io.out += t; }, stderr: (t) => { io.err += t; } }];
+};
+// An async stream of chunks; onLast runs just before the last chunk is handed over.
+async function* chunks(parts, onLast = () => {}) {
+  for (const [i, part] of parts.entries()) {
+    if (i === parts.length - 1) onLast();
+    yield part;
+  }
+}
+
+test('the default clock is read after stdin ends', async () => {
+  // A 598 s old snapshot whose last byte arrives 3 s later is 601 s old when the input is complete.
+  const t0 = Date.now();
+  let t = t0;
+  const doc = input(AB, kids([child('B'), child('D')], new Date(t0 - 598000).toISOString()), merged(['A']));
+  const [io, sink] = capture();
+  const code = await main(['list'], sink, chunks([doc.subarray(0, -1), doc.subarray(-1)], () => { t = t0 + 3000; }), () => t);
+  expect([code, io.out]).toEqual([2, 'READY-IDLE unknown\n']);
+  // With no delay the same snapshot is fresh.
+  t = t0;
+  const [fresh, freshSink] = capture();
+  expect(await main(['list'], freshSink, chunks([doc]), () => t)).toBe(0);
+  expect(fresh.out).toBe('READY-IDLE none\n');
+  // An explicit --now is fixed and never moves with the stream.
+  const [fixed, fixedSink] = capture();
+  const at = new Date(t0).toISOString();
+  expect(await main(['list', '--now', at], fixedSink, chunks([doc.subarray(0, -1), doc.subarray(-1)], () => { t = t0 + 3000; }),
+    () => t)).toBe(0);
+  expect(fixed.out).toBe('READY-IDLE none\n');
+});
+
+test('a CLI run whose last byte arrives late is judged at stream end', async () => {
+  // 150 ms of freshness left at spawn; the last byte comes 400 ms later, so the snapshot is stale by then.
+  const doc = input(AB, kids([child('B'), child('D')], new Date(Date.now() - 600000 + 150).toISOString()), merged(['A']));
+  const proc = Bun.spawn([process.execPath, '--no-env-file', script, 'list'], { cwd: repo, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' });
+  proc.stdin.write(doc.subarray(0, -1));
+  await proc.stdin.flush();
+  await Bun.sleep(400);
+  proc.stdin.write(doc.subarray(-1));
+  await proc.stdin.end();
+  const [code, out] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
+  expect([code, out]).toEqual([2, 'READY-IDLE unknown\n']);
+});
+
+test('an invalid --now fails before stdin is read', async () => {
+  let pulled = 0;
+  async function* never() {
+    pulled++;
+    await new Promise(() => {});
+    yield new Uint8Array();
+  }
+  const [io, sink] = capture();
+  expect(await main(['list', '--now', '2026-02-30T10:00:00Z'], sink, never(), () => Date.now())).toBe(1);
+  expect([pulled, io.out]).toEqual([0, '']);
+});
+
+test('help prints only as ready-idle.js --help or list --help', () => {
+  for (const args of [['--help'], ['list', '--help']]) {
+    const r = Bun.spawnSync([process.execPath, '--no-env-file', script, ...args], { stdout: 'pipe', stderr: 'pipe', stdin: Buffer.alloc(0) });
+    expect([args.join(' '), r.exitCode, r.stdout.toString().startsWith('Usage:')]).toEqual([args.join(' '), 0, true]);
+  }
+});
+
+test('flag order never changes the result and a repeated or joined flag is invalid input', () => {
+  const doc = input(AB, kids([child('D')]), merged(['A']));
+  const orders = [['list', '--now', NOW, '--json'], ['list', '--json', '--now', NOW]];
+  const outs = orders.map((args) => cli(args, doc, true));
+  expect(outs.map((r) => [r.code, r.out])).toEqual([[2, outs[0].out], [2, outs[0].out]]);
+  expect(outs[0].json.readyIdle).toEqual(['B']);
+  const bad = {
+    'repeated --json': ['list', '--json', '--json', '--now', NOW],
+    'repeated --now': ['list', '--now', NOW, '--now', NOW],
+    'joined --now': ['list', `--now=${NOW}`],
+    'flag before list': ['--json', 'list', '--now', NOW],
+    '--now without a value': ['list', '--now'],
+    '--now followed by a flag': ['list', '--now', '--json'],
+  };
+  const got = Object.entries(bad).map(([name, args]) => [name, cli(args, doc).code]);
+  expect(got).toEqual(Object.keys(bad).map((name) => [name, 1]));
+});
+
+test('chunk boundaries and the stream end never change the result', async () => {
+  const words = 'Caf\u00e9 \u65e5\u672c \ud83d\ude80';
+  const doc = input({ tickets: AB.tickets.map((t) => ({ ...t, title: words })) }, kids([child('D')]), merged(['A']));
+  const results = [];
+  // One byte at a time splits every multi-byte character across chunks.
+  for (const parts of [[doc], [...doc].map((b) => Uint8Array.of(b))]) {
+    const [io, sink] = capture();
+    results.push([await main(['list', '--now', NOW], sink, chunks(parts), () => 0), io.out]);
+  }
+  expect(results).toEqual([[2, 'READY-IDLE B\n'], [2, 'READY-IDLE B\n']]);
+  // A second document, or any byte after the first, is invalid input.
+  const twice = Buffer.concat([doc, doc]);
+  expect(run({ stdin: twice }).code).toBe(1);
+  expect(run({ stdin: Buffer.concat([doc, Buffer.from(' x')]) }).code).toBe(1);
+  expect(run({ stdin: Buffer.concat([doc, Buffer.from(' \n\t')]) }).code).toBe(2);
+  // The cap holds across chunks and stops pulling at the first chunk past it.
+  let pulled = 0;
+  async function* big() {
+    for (let i = 0; i < 100; i++) {
+      pulled++;
+      yield new Uint8Array(1024 * 1024);
+    }
+  }
+  const [io, sink] = capture();
+  expect(await main(['list', '--now', NOW], sink, big(), () => 0)).toBe(1);
+  expect([pulled, io.out]).toEqual([4, '']);
 });
