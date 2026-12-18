@@ -42,6 +42,8 @@ export function frontMatter(text, keys) {
   for (const line of lines.slice(1, end)) {
     const match = pattern.exec(line);
     requireSafe(match && !fields.has(match[1]) && match[2].trim());
+    // Check the raw value before trimming, because trim() strips \v and \f that must still hold.
+    requireSafe(!/[^\P{Cc}\t]/u.test(match[2]));
     const value = match[2].trim();
     requireSafe(!/\p{Cc}/u.test(value));
     fields.set(match[1], value);
