@@ -22,7 +22,10 @@ Read one pull request read-only and name its first real merge blocker.
 --input FILE  Offline mode. Reads the saved responses of those calls (- for stdin):
               {pullRequest: <response 1>, repository: <response 2>,
                rules: <response 3>, recheck: <response 4>}
-              A failed REST call is saved as {"httpStatus": 403}.
+              A failed call is saved as {"httpStatus": 403}. A pull request read
+              denied by an HTTP status or a FORBIDDEN GraphQL error exits 2 with
+              every term unknown, prFile null and merge-method from settings and
+              rules. Other GraphQL errors are invalid input.
 --json        Emit compact JSON (default: indented JSON).
 --help        Show this help.
 
@@ -46,7 +49,9 @@ Terms, in this fixed order (state pass|fail|unknown|n/a):
   threads       No unresolved review thread.
   merge-method  A merge commit (gh pr merge --merge) is allowed by repository
                 settings, pull_request allowed_merge_methods, merge_queue
-                merge_method and the absence of required_linear_history.
+                merge_method and the absence of required_linear_history. Any
+                unread input makes it unknown; proven restrictions stay in
+                evidence.reasons.
   rulesets      Each required status check has a SUCCESS run from the rule's
                 integration_id when set. Skipped, neutral or absent fails; pending
                 or a check without app provenance is unknown, and so is every
@@ -227,8 +232,8 @@ function prFileOf(pr, lists, truncated, checks, rules, atHead) {
 }
 
 // Axstack merges with a merge commit, so any rule or setting that forbids one is the blocker.
-function mergeMethod(repository, rules) {
-  const reasons = new Set(), unknown = [];
+function mergeMethod(repository, rules, unread = []) {
+  const reasons = new Set(), unknown = [...unread];
   for (const rule of rules.rules ?? []) {
     const { allowed_merge_methods: allowed, merge_method: queued } = rule?.parameters ?? {};
     if (rule?.type === 'required_linear_history') reasons.add('required_linear_history');
@@ -241,8 +246,9 @@ function mergeMethod(repository, rules) {
   else if (repository?.allow_merge_commit !== true) {
     unknown.push(Number.isInteger(repository?.httpStatus) ? `settings: HTTP ${repository.httpStatus}` : 'settings: missing allow_merge_commit');
   }
+  // An unread input could hide more restrictions, so proven ones stay evidence of an unknown.
   const evidence = { method: 'merge', reasons: [...reasons], unknown };
-  return term('merge-method', reasons.size ? 'fail' : unknown.length ? 'unknown' : 'pass', evidence);
+  return term('merge-method', unknown.length ? 'unknown' : reasons.size ? 'fail' : 'pass', evidence);
 }
 
 // Rule types that either cannot block a merge or that another term evaluates.
@@ -296,8 +302,21 @@ function mergeQueueTerm(rules, pr) {
   return term('merge-queue', 'pass', evidence);
 }
 
+// A denied pull request read is an HTTP status or a FORBIDDEN GraphQL error, not invalid input.
+function denial(response) {
+  if (Number.isInteger(response?.httpStatus)) return `pullRequest: HTTP ${response.httpStatus}`;
+  return Array.isArray(response?.errors) && response.errors.some(error => error?.type === 'FORBIDDEN') ? 'pullRequest: FORBIDDEN' : null;
+}
+
 /** Evaluate saved forge responses into ordered terms, blockers and a pr-gate --pr-file object. */
 export function collect({ pullRequest, repository, rules, recheck }) {
+  const denied = denial(pullRequest);
+  if (denied) {
+    // Without the pull request its base branch is unread, so rules cannot be tied to it.
+    const terms = TERMS.map(name => (name === 'merge-method' ? mergeMethod(repository, ruleList(rules), [denied])
+      : term(name, 'unknown', { reason: denied })));
+    return { terms, blockers: blockersOf(terms), prFile: null };
+  }
   const pr = pullRequestOf(pullRequest);
   const lists = connections(pr);
   const truncated = Object.keys(lists).filter(name => !complete(lists[name]));
@@ -343,6 +362,11 @@ const RECHECK = `${VARIABLES} { repository(owner: $owner, name: $name) { pullReq
 function gh(args) {
   const result = Bun.spawnSync(['gh', 'api', ...args], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
   if (result.exitCode === 0 && !result.signalCode) return JSON.parse(result.stdout.toString());
+  try {
+    // gh prints a GraphQL error body on stdout, which keeps a FORBIDDEN denial structured.
+    const body = JSON.parse(result.stdout.toString());
+    if (Array.isArray(body?.errors)) return body;
+  } catch {}
   const stderr = result.stderr.toString().trim();
   const status = /HTTP (\d{3})/.exec(stderr)?.[1];
   if (status) return { httpStatus: Number(status) };
