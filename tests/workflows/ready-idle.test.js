@@ -230,3 +230,45 @@ test('an invalid --now is invalid input and exits 1', () => {
   const reversed = run({ m: AB, c: kids([child('B'), child('D')], '2026-03-02T10:00:00Z'), done: merged(['A']), now: '2026-02-30T10:00:00Z' });
   expect(reversed.code).toBe(1);
 });
+
+// Map contract, as ticket-check documents it: dependencies are unique map ids and acyclic.
+test('a map with a self, duplicate, unknown or cyclic dependency is invalid input', () => {
+  const cases = {
+    'self dependency': map([['A', ['A']]]),
+    'two-ticket cycle': map([['A', ['B']], ['B', ['A']]]),
+    'three-ticket cycle': map([['A', ['C']], ['B', ['A']], ['C', ['B']], ['D']]),
+    'duplicate dependency': map([['A'], ['B', ['A', 'A']]]),
+    'unknown dependency': map([['A', ['Q']]]),
+    'non-string dependency': { tickets: [{ id: 'A', dependencies: [] }, { id: 'B', dependencies: [1] }] },
+    'dependencies not an array': { tickets: [{ id: 'A', dependencies: 'B' }, { id: 'B', dependencies: [] }] },
+  };
+  for (const [name, m] of Object.entries(cases)) {
+    const r = run({ m, c: kids([]), done: merged([]) });
+    expect([name, r.code, r.out]).toEqual([name, 1, '']);
+  }
+});
+
+test('a valid multi-dependency map passes and lists only tickets whose every dependency merged', () => {
+  const m = map([['A'], ['B'], ['C', ['A', 'B']], ['D', ['A', 'B', 'C']], ['E', ['C']]]);
+  expect(run({ m, done: merged(['A']), c: kids([child('B')]) }).out).toBe('READY-IDLE none\n');
+  const both2 = run({ m, done: merged(['A', 'B']) });
+  expect([both2.out, both2.code]).toEqual(['READY-IDLE C\n', 2]);
+  expect(run({ m, done: merged(['A', 'B', 'C']) }).out).toBe('READY-IDLE D E\n');
+  expect(run({ m, done: merged(['A', 'B', 'C']), c: kids([child('D', 'reviewer'), child('E', 'council', 'queued')]) }).code).toBe(0);
+});
+
+// Ids follow ticket-check's token rule: no whitespace, Unicode control or format characters.
+const INVISIBLE = ['none\u200b', 'B\u200d', 'B\u0007', '\u2060unknown', 'B\u00a0', 'B\ufeff', ' B'];
+
+test('an invisible character in any id is invalid input, so no line can read as none', () => {
+  for (const bad of INVISIBLE) {
+    const asMap = run({ m: map([[bad]]), done: merged([]) });
+    expect([JSON.stringify(bad), 'map', asMap.code, asMap.out]).toEqual([JSON.stringify(bad), 'map', 1, '']);
+    const asDep = run({ m: { tickets: [{ id: 'A', dependencies: [bad] }] }, done: merged([]) });
+    expect([JSON.stringify(bad), 'dependency', asDep.code]).toEqual([JSON.stringify(bad), 'dependency', 1]);
+    const asChild = run({ m: AB, c: kids([child(bad), child('D')]), done: merged(['A']) });
+    expect([JSON.stringify(bad), 'child', asChild.code, asChild.out]).toEqual([JSON.stringify(bad), 'child', 1, '']);
+    const asMerged = run({ m: AB, c: kids([child('B'), child('D')]), done: merged(['A', bad]) });
+    expect([JSON.stringify(bad), 'merged', asMerged.code, asMerged.out]).toEqual([JSON.stringify(bad), 'merged', 1, '']);
+  }
+});
