@@ -1,10 +1,12 @@
 // Decision record in a dedicated private JSON file: record appends decisions under a lock; resume reads changes.
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readSync, readFileSync, renameSync, unlinkSync,
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readSync, renameSync, unlinkSync,
   writeSync } from 'node:fs';
 
 const help = `Usage:
   bun skills/axstack/scripts/decision-record.js record --file PATH --input FILE|- [--json]
   bun skills/axstack/scripts/decision-record.js resume --file PATH --previous FILE [--json]
+  bun skills/axstack/scripts/decision-record.js [record|resume] --help
+--help counts only alone or right after the mode; anywhere else, like any flag where a value belongs, it exits 1.
 
 The decision store is a dedicated JSON file that no other tool writes (for example <run-dir>/decisions.json):
   {schemaVersion:1, decisions:[decision, ...]}, written canonically (two-space JSON, fixed key order, final newline).
@@ -17,6 +19,8 @@ decision (strings; unknown keys are invalid):
   {id ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$, state settled|proposed|open, summary, source (pointer to the words that
    settled it; may be blank unless settled), scope, revision, supersedes? (the revision it replaces), quote? (the
    verbatim words for this record), grantsAuthority? (false only; stored as false on every record)}
+Strings: no string may hold U+FFFD, a lone surrogate or a control character, except line breaks and tabs inside quote.
+  summary, scope, revision and supersedes must contain a Unicode letter or digit.
 Files: --file and --previous must be named *.json. An existing one must be a regular, owner-only 0600 file of this uid
   (not a symlink); its parent directory must not be a symlink, must be owned by this uid and must not be group or world
   writable. This holds for record and resume alike. record creates new files 0600.
@@ -26,10 +30,11 @@ Terms, in order (state pass|fail|unknown|n/a), for both modes:
   file-safety     the file rules above, the lock and every filesystem step. A rule broken or a filesystem error
                   (permission denied, read-only directory, short write) fails; a held or stale lock is unknown;
                   resume of a missing --file is unknown.
-  file-structure  the store must be UTF-8 JSON of exactly {schemaVersion:1, decisions:[valid decisions]}, else unknown.
+  file-structure  the store must be UTF-8 JSON of exactly {schemaVersion:1, decisions:[valid decisions]} that
+                  byte-equals its canonical rendering (no duplicate or reordered keys, no stray bytes), else unknown.
                   record fails when the written file would exceed 1 MiB.
-  settled-source  every settled decision in the resulting record set (record) or the --file history (resume) has a
-                  non-blank source, else fail.
+  settled-source  every settled decision in the merged log (record) or either snapshot (resume) has a source that
+                  contains a Unicode letter or digit, else fail.
   heads           one replay walks the records in array order (the index is the sequence number) and judges each only
                   against earlier records: a new id has no supersedes; a later record of an id supersedes that id's
                   current head with a revision the id has not used. resume also needs --previous to equal --file record
@@ -43,7 +48,8 @@ resume view: only when every term passes, changed lists heads that differ from t
   --file as a diagnostic (empty on success).
 Output (--json): {schemaVersion:1, tool:"decision-record", mode, file, terms, grantsAuthority:false, ...};
   record adds written and added (ids); resume adds changed [{...head, previousState}], removed (ids) and pending.
-Limits: --input at most 1 MiB and 500 decisions; every decision string at most 1024 characters; --file and --previous
+Limits: --input, --file and --previous are read through one bounded reader that stops after 1 MiB, then decoded
+  as fatal UTF-8 and JSON. --input at most 1 MiB and 500 decisions; every decision string at most 1024 characters; --file and --previous
   at most 1 MiB, and a write whose result would exceed 1 MiB is refused.
 Write procedure (record): take PATH.lock (O_CREAT|O_EXCL, 0600; removed in finally; a lock older than 60 s is reported
   as stale and unknown, never removed), read and validate --file under the lock, render, write a 0600 temporary file in
@@ -77,16 +83,23 @@ const TERMS = ['file-safety', 'file-structure', 'settled-source', 'heads', 'sett
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const text = (v) => typeof v === 'string' && v.trim().length > 0;
 const term = (name, state, evidence) => ({ term: name, state, evidence });
-const short = (v) => typeof v === 'string' && v.length <= 1024;
 const passing = (terms) => terms.every((t) => t.state === 'pass' || t.state === 'n/a');
+
+// String rule: no U+FFFD, lone surrogate or control character (quote may hold line breaks and tabs).
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const CONTROL = /\p{Cc}/u;
+const QUOTE_CONTROL = /(?![\t\n\r])\p{Cc}/u;
+const clean = (v, controls = CONTROL) => typeof v === 'string' && v.length <= 1024 && !v.includes('\uFFFD')
+  && !LONE_SURROGATE.test(v) && !controls.test(v);
+const meaningful = (v) => /[\p{L}\p{N}]/u.test(v);
+const required = (v) => clean(v) && meaningful(v);
 
 // Returns the normalized record or null when invalid.
 function normalize(r) {
   if (!isObj(r) || Object.keys(r).some((k) => ![...KEYS, 'grantsAuthority'].includes(k))) return null;
   if (!(typeof r.id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(r.id)) || !STATES.includes(r.state)) return null;
-  if (![r.summary, r.scope, r.revision].every((v) => text(v) && short(v))) return null;
-  if (!(r.source === undefined || short(r.source)) || !(r.quote === undefined || short(r.quote))) return null;
-  if (!(r.supersedes === undefined || (text(r.supersedes) && short(r.supersedes)))) return null;
+  if (![r.summary, r.scope, r.revision].every(required) || !(r.supersedes === undefined || required(r.supersedes))) return null;
+  if (!(r.source === undefined || clean(r.source)) || !(r.quote === undefined || clean(r.quote, QUOTE_CONTROL))) return null;
   if (!(r.grantsAuthority === undefined || r.grantsAuthority === false)) return null;
   const out = { id: r.id, state: r.state, summary: r.summary, source: r.source ?? '', scope: r.scope, revision: r.revision };
   if (r.supersedes !== undefined) out.supersedes = r.supersedes;
@@ -94,6 +107,7 @@ function normalize(r) {
   return { ...out, grantsAuthority: false };
 }
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const render = (records) => `${JSON.stringify({ schemaVersion: 1, decisions: records }, null, 2)}\n`;
 // One key per source: a T3 link in angle brackets is the bare link, as in wait-record.js's threadLink rule.
 export const sourceKey = (source) => {
   const s = source.trim();
@@ -122,15 +136,32 @@ function checkParent(path) {
   if ((st.mode & 0o022) !== 0) throw new Held('file-safety', 'fail', 'parent directory is group or world writable');
   return true;
 }
-function parseStore(bytes, what) {
-  let data;
-  try { data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); } catch {
-    throw new Held('file-structure', 'unknown', `${what} is not UTF-8 JSON`);
+// Reads at most 1 MiB from fd; null when it holds more.
+function readBounded(fd) {
+  const buf = Buffer.alloc(MAX_BYTES + 1);
+  let size = 0;
+  while (size < buf.length) {
+    const got = readSync(fd, buf, size, buf.length - size, null);
+    if (!got) break;
+    size += got;
   }
+  return size > MAX_BYTES ? null : buf.subarray(0, size);
+}
+// The one decoder: fatal UTF-8, then JSON; undefined when either fails.
+function decode(bytes) {
+  try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); } catch { return undefined; }
+}
+function parseStore(bytes, what) {
+  const data = decode(bytes);
+  if (data === undefined) throw new Held('file-structure', 'unknown', `${what} is not UTF-8 JSON`);
   if (!isObj(data) || Object.keys(data).sort().join() !== 'decisions,schemaVersion' || data.schemaVersion !== 1
     || !Array.isArray(data.decisions)) throw new Held('file-structure', 'unknown', `${what} is not {schemaVersion:1, decisions:[...]}`);
   const records = data.decisions.map(normalize);
   if (records.includes(null)) throw new Held('file-structure', 'unknown', `${what} holds an invalid decision`);
+  // Duplicate keys, reordered keys or stray bytes would let two readers see different stores.
+  if (!Buffer.from(render(records), 'utf8').equals(bytes)) {
+    throw new Held('file-structure', 'unknown', `${what} is not in canonical form`);
+  }
   return records;
 }
 // Reads a store without following a symlink; null when absent.
@@ -147,14 +178,9 @@ function readStore(path, what) {
     if (st.uid !== process.getuid()) throw new Held('file-safety', 'fail', `${what} is not owned by this uid`);
     if ((st.mode & 0o777) !== 0o600) throw new Held('file-safety', 'fail', `${what} is not owner-only 0600`);
     if (st.size > MAX_BYTES) throw new Held('file-structure', 'unknown', `${what} is over 1 MiB`);
-    const bytes = Buffer.alloc(st.size);
-    let size = 0;
-    while (size < st.size) {
-      const got = readSync(fd, bytes, size, st.size - size, null);
-      if (!got) break;
-      size += got;
-    }
-    if (size !== st.size) throw new Held('file-safety', 'fail', `${what} changed while reading`);
+    const bytes = readBounded(fd);
+    if (!bytes) throw new Held('file-structure', 'unknown', `${what} is over 1 MiB`);
+    if (bytes.length !== st.size) throw new Held('file-safety', 'fail', `${what} changed while reading`);
     return { records: parseStore(bytes, what), ino: st.ino, dev: st.dev };
   } catch (error) {
     throw error instanceof Held ? error : fsHeld(error, what);
@@ -176,7 +202,6 @@ function acquireLock(path) {
       : `lock ${lock} is held by another writer`);
   }
 }
-const render = (records) => `${JSON.stringify({ schemaVersion: 1, decisions: records }, null, 2)}\n`;
 // Writes the full buffer to a temporary file, verifies it and renames it over path; the original survives any failure.
 function writeVerified(path, content, records, previous) {
   const buf = Buffer.from(content, 'utf8');
@@ -215,7 +240,7 @@ function writeVerified(path, content, records, previous) {
 
 // ---- rules --------------------------------------------------------------------------------------
 const quoteOf = (r) => (text(r.quote) ? r.quote.trim() : '');
-const settling = (source) => text(sourceKey(source));
+const settling = (source) => meaningful(sourceKey(source));
 // One forward pass: each record is judged only against the records before it; its array index is its sequence number.
 export function replay(records) {
   const heads = new Map();
@@ -278,10 +303,16 @@ const heldTerms = (error) => TERMS.map((name, i) => {
 // ---- modes --------------------------------------------------------------------------------------
 function readInput(path) {
   let raw;
-  try { raw = readFileSync(path === '-' ? 0 : path); } catch { throw new Usage('--input is unreadable'); }
-  if (raw.length > MAX_BYTES) throw new Usage('--input is over 1 MiB');
-  let data;
-  try { data = JSON.parse(raw.toString('utf8')); } catch { throw new Usage('--input is not JSON'); }
+  let fd;
+  try {
+    fd = path === '-' ? 0 : openSync(path, constants.O_RDONLY);
+    raw = readBounded(fd);
+  } catch { throw new Usage('--input is unreadable'); } finally {
+    if (fd) closeSync(fd);
+  }
+  if (!raw) throw new Usage('--input is over 1 MiB');
+  const data = decode(raw);
+  if (data === undefined) throw new Usage('--input is not UTF-8 JSON');
   if (!isObj(data) || !Array.isArray(data.decisions) || !data.decisions.length || data.decisions.length > MAX_DECISIONS) {
     throw new Usage(`--input must be {decisions: [1..${MAX_DECISIONS} decisions]}`);
   }
@@ -368,7 +399,7 @@ function resumeMode(o) {
 const FLAGS = { record: ['--file', '--input'], resume: ['--file', '--previous'] };
 function parseArgs(argv) {
   const [mode, ...rest] = argv;
-  if (!FLAGS[mode]) throw new Usage('pass record or resume; use --help');
+  if (!Object.hasOwn(FLAGS, mode)) throw new Usage('pass record or resume; use --help');
   const o = { mode, json: false };
   for (let i = 0; i < rest.length; i++) {
     const flag = rest[i];
@@ -398,7 +429,11 @@ function textOutput(out) {
 
 export function main(argv, io = { stdout: (t) => process.stdout.write(t), stderr: (t) => process.stderr.write(t) }) {
   try {
-    if (argv.includes('--help')) { io.stdout(help); return 0; }
+    // --help counts only alone or as <mode> --help; anywhere else it is a usage error.
+    if (argv.length === 1 ? argv[0] === '--help' : argv.length === 2 && Object.hasOwn(FLAGS, argv[0]) && argv[1] === '--help') {
+      io.stdout(help);
+      return 0;
+    }
     const o = parseArgs(argv);
     const { out, code } = o.mode === 'record' ? recordMode(o) : resumeMode(o);
     io.stdout(o.json ? `${JSON.stringify(out)}\n` : textOutput(out));
