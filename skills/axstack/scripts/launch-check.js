@@ -6,52 +6,55 @@ const help = `Usage:
   bun launch-check.js compare --request FILE --projection FILE [--writer-lab LAB ...] [--json]
   bun launch-check.js verify-cancel --projection FILE --task ID [--json]
 
-Compare the binding a parent requested for a delegated child with the binding
-the child's own T3 projection shows, and verify that a cancelled task stopped.
+Compare the binding a parent requested for a delegated child with the binding the
+child's own T3 reads show, and verify that a cancelled task stopped.
 
 --request FILE     Parent-side JSON: {taskId, childThreadId, parentWorktreePath|null,
                    environmentId, projectId, runtimeMode, delegateArgs: {role, isolation
                    worktree|shared, target: {providerInstanceId, model, options: {ID: value}}}}.
                    delegateArgs is the dispatch output used unchanged. taskId and childThreadId
                    come from the delegate_task result. An unreadable or malformed request exits 1.
---projection FILE  A saved t3_thread_read of the child: {thread: {threadId|id, environmentId,
-                   projectId, runtimeMode, worktreePath|null, latestRunId, taskId?, modelSelection:
-                   {instanceId, model, options: [{id, value}]}}, recentRuns: [{runId, status,
-                   executedModel, providerInstanceId?, taskId?}]}. MCP structuredContent or text
-                   content wrappers are accepted. An unreadable projection makes every term unknown.
+--projection FILE  The child's own reads saved by the parent after launch:
+                   {task: <task_status(taskId) result>, thread: <t3_thread_read(childThreadId) result>}.
+                   task: {taskId, childThreadId, link, status, latestTerminalStatus, executedModel,
+                   options: [{id, value}]}. thread: {thread: {threadId, projectId, link, runtimeMode,
+                   worktreePath|null}, recentRuns: [{ordinal, status, providerInstanceId, executedModel}]}.
+                   MCP structuredContent or text content wrappers are accepted for each read.
+                   An unreadable projection makes every term unknown.
 --writer-lab LAB   Repeatable writer lab (claude, openai, google, grok) or writer model ID.
                    Enables the reviewer-lab term for a review role; otherwise it is n/a.
 --task ID          verify-cancel: the exact delegate_task taskId that was cancelled.
 --json             Print the JSON report (default output is also JSON).
 --help             Show this help.
 
+The latest run is the recentRuns entry with the highest ordinal.
 compare terms, in order:
-  thread        projection names its own thread id equal to childThreadId and carries no
-                requested fields (delegateArgs, target); another thread fails, a missing id is unknown.
-                When thread does not pass every later term is unknown.
-  environment   thread.environmentId equals the requested environmentId.
+  thread        task.taskId equals the requested taskId, and task.childThreadId and
+                thread.threadId both equal the requested childThreadId. Requested fields
+                (delegateArgs, target) inside the projection fail as an echo. A different id
+                fails; a missing one is unknown. Unless thread passes every later term is unknown.
+  environment   the segment after t3-thread://v2/ in thread.link; task.link must agree.
   project       thread.projectId equals the requested projectId.
-  provider      run providerInstanceId, else thread.modelSelection.instanceId, equals the target.
-  model         the run's executedModel only: exact, or model-EFFORT (gemini-4-neon-high matches
-                gemini-4-neon). Thread modelSelection echoes the request and never counts here.
-  effort        the executedModel suffix, else the thread modelSelection effort option
-                (effort, reasoningEffort, thought_level), equals the requested option.
+  provider      the latest run's providerInstanceId equals the target.
+  model         the latest run's executedModel (else task.executedModel): exact, or MODEL-EFFORT
+                (gemini-4-neon-high matches gemini-4-neon). A null executedModel is unknown.
+  effort        task.options (effort, reasoningEffort, thought_level), never the request side,
+                equals the requested option; an executedModel effort suffix must agree.
   runtime-mode  thread.runtimeMode equals the requested runtimeMode.
   isolation     worktree needs a worktreePath that differs from parentWorktreePath;
                 shared needs no worktreePath or the parent's own path.
   reviewer-lab  review role with --writer-lab: the executed model family (model-binding.js)
                 must differ from every writer family.
-  The run is the recentRuns entry whose runId equals thread.latestRunId.
 
 verify-cancel terms, in order:
-  thread        the projection names its own thread id.
-  cancelled     the task's run is cancelled or interrupted. The task is linked by run.taskId,
-                thread.taskId or a thread id of delegated-task:<encoded taskId>; the run is the
-                one carrying taskId, else the latest run. No link is unknown; other states fail.
+  thread        task.childThreadId equals thread.threadId; a different id fails, a missing one is unknown.
+  cancelled     task.taskId equals --task, and task.status, task.latestTerminalStatus or the
+                latest run status (when thread passes) is cancelled or interrupted. Another
+                taskId or only other states fail; no task read is unknown.
 
-Freshness: read the projection after the child's first run starts (compare) or after
-task_cancel returns (verify-cancel). A projection read before that is not evidence.
-Missing or malformed projection fields are unknown, never pass.
+Freshness: read both after the child's first run starts (compare) or after task_cancel
+returns (verify-cancel). A read made before that is not evidence.
+Missing or malformed fields are unknown, never pass.
 Effects: reads the named files only. No writes, network, T3 calls or subprocesses.
 Output: {schemaVersion:1, tool, mode, terms:[{term, state, evidence}], cancel, grantsAuthority:false}.
 compare sets cancel to {taskId, threadId} when any term fails; the caller cancels that task
@@ -63,6 +66,7 @@ const LAB_FAMILY = { claude: 'claude', openai: 'codex', codex: 'codex', google: 
 const EFFORT_IDS = ['effort', 'reasoningEffort', 'thought_level'];
 const EFFORT_SUFFIX = /^(.+)-(low|medium|high|xhigh|max)$/;
 const CANCELLED = ['cancelled', 'interrupted'];
+const ECHO_KEYS = ['delegateArgs', 'target'];
 const present = (value) => typeof value === 'string' && value.length > 0;
 const record = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -101,44 +105,61 @@ function readRequest(path) {
   return req;
 }
 
-// Unwrap MCP packaging; any read or parse failure is missing evidence.
-function readProjection(path) {
+// Unwrap MCP packaging of one saved read; anything else is missing evidence.
+function unwrap(value) {
   try {
-    const value = JSON.parse(readFileSync(path, 'utf8'));
     if (record(value?.structuredContent)) return value.structuredContent;
     if (Array.isArray(value?.content)) return JSON.parse(value.content.find((item) => item?.type === 'text')?.text);
-    return record(value) ? value : null;
   } catch { return null; }
+  return record(value) ? value : null;
 }
 
-const threadId = (thread) => present(thread?.threadId) ? thread.threadId : present(thread?.id) ? thread.id : null;
-const runs = (projection) => Array.isArray(projection?.recentRuns) ? projection.recentRuns.filter(record) : [];
-const latestRun = (projection) => runs(projection).find((run) => present(run.runId) && run.runId === projection.thread?.latestRunId) ?? null;
+function readProjection(path) {
+  let value = null;
+  try { value = JSON.parse(readFileSync(path, 'utf8')); } catch { /* unreadable projection is unknown */ }
+  const task = unwrap(value?.task);
+  const read = unwrap(value?.thread);
+  const thread = record(read?.thread) ? read.thread : null;
+  const runs = Array.isArray(read?.recentRuns) ? read.recentRuns.filter((run) => record(run) && Number.isSafeInteger(run.ordinal)) : [];
+  const run = runs.reduce((best, item) => !best || item.ordinal > best.ordinal ? item : best, null);
+  const echoed = [value, task, read, thread].some((part) => record(part) && ECHO_KEYS.some((key) => Object.hasOwn(part, key)));
+  return { task, thread, run, echoed };
+}
+
+const environment = (link) => present(link) ? /t3-thread:\/\/v2\/([^/)\s]+)\//.exec(link)?.[1] ?? null : null;
 const optionValue = (options, ids) => {
   if (Array.isArray(options)) return options.find((option) => ids.includes(option?.id))?.value ?? null;
   return record(options) ? ids.map((id) => options[id]).find(present) ?? null : null;
 };
-
 // pass when equal, fail when both sides are known and differ, unknown when the actual side is missing.
 const same = (expected, actual) => !present(actual) ? 'unknown' : expected === actual ? 'pass' : 'fail';
+// Each pair is [expected, actual]: any known difference fails, any missing actual is unknown.
+const allSame = (pairs) => {
+  const states = pairs.map(([expected, actual]) => same(expected, actual));
+  return states.includes('fail') ? 'fail' : states.includes('unknown') ? 'unknown' : 'pass';
+};
 
-function compareTerms(req, projection, writerLabs) {
-  const thread = record(projection?.thread) ? projection.thread : null;
-  const ownId = threadId(thread);
-  const echoed = record(projection) && ['delegateArgs', 'target'].some((key) => Object.hasOwn(projection, key) ||
-    Object.hasOwn(thread ?? {}, key));
-  const threadState = echoed || ownId && ownId !== req.childThreadId ? 'fail' : ownId ? 'pass' : 'unknown';
+function compareTerms(req, { task, thread, run, echoed }, writerLabs) {
+  const ids = { taskId: task?.taskId ?? null, taskChildThreadId: task?.childThreadId ?? null, threadId: thread?.threadId ?? null };
+  const threadState = echoed ? 'fail' : allSame([[req.taskId, ids.taskId], [req.childThreadId, ids.taskChildThreadId],
+    [req.childThreadId, ids.threadId]]);
   /** @type {Array<{term: string, state: string, evidence: any}>} */
-  const terms = [{ term: 'thread', state: threadState,
-    evidence: { requested: req.childThreadId, actual: ownId, echoedRequestFields: echoed } }];
+  const terms = [{ term: 'thread', state: threadState, evidence: { requested: { taskId: req.taskId, childThreadId: req.childThreadId },
+    actual: ids, echoedRequestFields: echoed } }];
   const target = req.delegateArgs.target;
-  const run = latestRun(projection);
-  const executed = present(run?.executedModel) ? run.executedModel : null;
+  const executed = present(run?.executedModel) ? run.executedModel : present(task?.executedModel) ? task.executedModel : null;
   const suffix = executed && executed !== target.model ? EFFORT_SUFFIX.exec(executed) : null;
   const actualModel = suffix ? suffix[1] : executed;
   const wantEffort = optionValue(target.options, EFFORT_IDS);
-  const actualEffort = suffix ? suffix[2] : optionValue(thread?.modelSelection?.options, EFFORT_IDS);
-  const provider = present(run?.providerInstanceId) ? run.providerInstanceId : thread?.modelSelection?.instanceId;
+  const actualEffort = optionValue(task?.options, EFFORT_IDS);
+  const effort = () => {
+    if (wantEffort === null && actualEffort === null && !suffix) return 'n/a';
+    if (!present(wantEffort) || !present(actualEffort)) return 'unknown';
+    return actualEffort === wantEffort && (!suffix || suffix[2] === wantEffort) ? 'pass' : 'fail';
+  };
+  const threadEnv = environment(thread?.link);
+  const taskEnv = environment(task?.link);
+  const env = !threadEnv || !taskEnv ? 'unknown' : threadEnv !== taskEnv ? 'fail' : same(req.environmentId, threadEnv);
   const isolation = () => {
     const path = thread?.worktreePath;
     if (path !== null && path !== undefined && !present(path)) return 'unknown';
@@ -155,12 +176,12 @@ function compareTerms(req, projection, writerLabs) {
   };
   /** @type {Array<[string, string, any]>} */
   const rows = [
-    ['environment', same(req.environmentId, thread?.environmentId), { requested: req.environmentId, actual: thread?.environmentId ?? null }],
+    ['environment', env, { requested: req.environmentId, thread: threadEnv, task: taskEnv }],
     ['project', same(req.projectId, thread?.projectId), { requested: req.projectId, actual: thread?.projectId ?? null }],
-    ['provider', same(target.providerInstanceId, provider), { requested: target.providerInstanceId, actual: provider ?? null }],
-    ['model', same(target.model, actualModel), { requested: target.model, executedModel: executed, runId: run?.runId ?? null }],
-    ['effort', wantEffort === null && actualEffort === null ? 'n/a' : !present(wantEffort) ? 'unknown' : same(wantEffort, actualEffort),
-      { requested: wantEffort, actual: actualEffort }],
+    ['provider', same(target.providerInstanceId, run?.providerInstanceId), { requested: target.providerInstanceId,
+      actual: run?.providerInstanceId ?? null, runOrdinal: run?.ordinal ?? null }],
+    ['model', same(target.model, actualModel), { requested: target.model, executedModel: executed }],
+    ['effort', effort(), { requested: wantEffort, taskOption: actualEffort, executedSuffix: suffix?.[2] ?? null }],
     ['runtime-mode', same(req.runtimeMode, thread?.runtimeMode), { requested: req.runtimeMode, actual: thread?.runtimeMode ?? null }],
     ['isolation', isolation(), { requested: req.delegateArgs.isolation, worktreePath: thread?.worktreePath ?? null,
       parentWorktreePath: req.parentWorktreePath ?? null }],
@@ -172,17 +193,15 @@ function compareTerms(req, projection, writerLabs) {
   return terms;
 }
 
-function cancelTerms(task, projection) {
-  const thread = record(projection?.thread) ? projection.thread : null;
-  const ownId = threadId(thread);
-  const tagged = runs(projection).find((run) => run.taskId === task);
-  const linked = tagged || thread?.taskId === task || ownId === `delegated-task:${encodeURIComponent(task)}`;
-  const run = tagged ?? latestRun(projection);
-  const status = present(run?.status) ? run.status : null;
-  const cancelled = !ownId || !linked || !status ? 'unknown' : CANCELLED.includes(status) ? 'pass' : 'fail';
+function cancelTerms(taskId, { task, thread, run }) {
+  const child = task?.childThreadId ?? null, threadId = thread?.threadId ?? null;
+  const threadState = !present(child) || !present(threadId) ? 'unknown' : child === threadId ? 'pass' : 'fail';
+  const statuses = [task?.status, task?.latestTerminalStatus, threadState === 'pass' ? run?.status : null].filter(present);
+  const cancelled = !task || !present(task.taskId) ? 'unknown' : task.taskId !== taskId ? 'fail'
+    : statuses.some((status) => CANCELLED.includes(status)) ? 'pass' : statuses.length ? 'fail' : 'unknown';
   return [
-    { term: 'thread', state: ownId ? 'pass' : 'unknown', evidence: { threadId: ownId } },
-    { term: 'cancelled', state: cancelled, evidence: { taskId: task, linked: Boolean(linked), runId: run?.runId ?? null, status } },
+    { term: 'thread', state: threadState, evidence: { taskChildThreadId: child, threadId } },
+    { term: 'cancelled', state: cancelled, evidence: { requested: taskId, taskId: task?.taskId ?? null, statuses } },
   ];
 }
 
