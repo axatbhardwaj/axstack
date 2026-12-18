@@ -7,6 +7,7 @@ import { OWNER_HOLD_CODES, parseStatus } from './fleet.js';
 import { TERMS as HANDOFF_TERMS } from './handoff-check.js';
 import { decodeUtf8 } from './lib/strict-input.js';
 import { evaluate } from './status-screen.js';
+import { parseExpect } from './tracker-receipt.js';
 import { HOSTS, MAX_FILE, validId } from './wait-record.js';
 
 const help = `Usage:
@@ -51,8 +52,9 @@ Freshness: T3 lineage and the current run come from the caller.
   wait-record.js read binds the record to the child and run. A hold
   needs a matching snapshot for the current canonical record and
   decision references found in the validated append-only log.
-  Recheck uses current handoff-check.js rules. A tracker snapshot
-  contains only the expectation, so an unavailable receipt bounces.
+  Recheck uses current handoff-check.js rules. Snapshot tracker is
+  null or {expect}, validated by tracker-receipt.js. The recheck
+  bounces a tracker question without a receipt back to its child.
 
 Files and services: reads stdin and wait-record.js reads progress.md
   and coordinator streams.json under stateDir or the workspace's Git
@@ -254,12 +256,14 @@ function parseSnapshot(bytes, record) {
       || snapshot.runId !== record.runId
       || snapshot.recordSha256 !== digest(record)
       || !isObject(snapshot.step) || !Array.isArray(snapshot.grants)
-      || !decisionRefs(snapshot.decisions)
-      || (snapshot.tracker !== null
-        && !only(snapshot.tracker, [
-          'expect', 'maxAgeSeconds', 'accounts',
-        ]))) {
-    throw Error();
+      || !decisionRefs(snapshot.decisions)) throw Error();
+  const { tracker } = snapshot;
+  if (tracker !== null) {
+    if (!only(tracker, ['expect'])
+        || typeof tracker.expect !== 'string') {
+      throw Error();
+    }
+    parseExpect(tracker.expect);
   }
   return snapshot;
 }
@@ -319,7 +323,7 @@ function recheck(record, snapshot, decisions, childDir) {
       '--json',
     ], {
       hold: { record, step, grants }, decisions,
-      ...(tracker !== null && { tracker }),
+      ...(tracker !== null && { tracker: { expect: tracker.expect } }),
     });
     if (report?.schemaVersion !== 1 || report.tool !== 'handoff-check'
         || report.mode !== 'check' || report.grantsAuthority !== false
@@ -360,11 +364,11 @@ export function handoffRoute(terms) {
   if (state.record !== 'pass') {
     return { route: 'bounce', reason: 'record', holdCode };
   }
-  if (state.hold === 'pass') {
-    return { route: 'bounce', reason: 'reversible-step', holdCode };
-  }
   if (state.tracker === 'fail' || state.tracker === 'unknown') {
     return { route: 'bounce', reason: 'tracker', holdCode };
+  }
+  if (state.hold === 'pass') {
+    return { route: 'bounce', reason: 'reversible-step', holdCode };
   }
   if (state.hold === 'fail' && OWNER_HOLD_CODES.includes(holdCode)) {
     return { route: 'card', holdCode };
