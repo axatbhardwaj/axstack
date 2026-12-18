@@ -218,3 +218,24 @@ test('--help documents modes, flags, schema, freshness, effects and authority', 
     }
   }
 });
+
+for (const keys of [[''], ['', 'checkpontAt'], ['ower', 'grant']]) {
+  test(`unknown input keys ${JSON.stringify(keys)} exit 1 naming every key`, () => {
+    const value = input();
+    for (const key of keys) value[key] = 'x';
+    const result = render(value);
+    expect(result.code).toBe(1);
+    for (const key of keys) expect(result.err).toContain(JSON.stringify(key));
+  });
+}
+
+for (const [name, char] of [['U+2028', '\u2028'], ['U+2029', '\u2029'], ['ESC', '\u001b'], ['VT', '\u000b'], ['NUL', '\u0000']]) {
+  for (const field of ['work', 'host', 'link']) {
+    test(`${name} in ${field} exits 2`, () => {
+      const out = json(input({ [field]: `io${char}forged` }));
+      expect(out.code).toBe(2);
+      expect(state(out, field)).toBe('fail');
+      expect(out.screen).toBeNull();
+    });
+  }
+}
