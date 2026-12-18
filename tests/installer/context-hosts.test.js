@@ -173,3 +173,40 @@ test('a large fleet index still respects the Antigravity cap', () => {
   for (let index = 8; index < 32; index += 1) put(`${hosts}/h${index}.md`, card(`h${index}`));
   expect(run('install', 'h0').action).toBe('applied');
 });
+
+for (const fault of ['edit', 'add', 'create']) {
+  test(`a host card change during install rolls back (${fault})`, () => {
+    if (fault !== 'create') seedHosts(['io', 'vps']);
+    const result = runContext(home, 'install', true, path => {
+      if (path !== outputs[0]) return;
+      if (fault === 'edit') put(`${hosts}/io.md`, card('io', { accepts: 'gpu', denies: null }));
+      if (fault === 'add') put(`${hosts}/lab.md`, card('lab'));
+      if (fault === 'create') {
+        mkdirSync(`${home}/${hosts}`);
+        put(`${hosts}/io.md`, card('io'));
+      }
+    }, 'io');
+    expect(result.action).toBe('held');
+    expect(readdirSync(`${home}/.claude`)).not.toContain('CLAUDE.md');
+  });
+}
+
+test('an invalid hostname renders a generic unknown host and recovery still works', () => {
+  seedHosts(['io']);
+  const hostname = 'x<!-- axstack-context:end -->';
+  expect(run('install', hostname).action).toBe('applied');
+  for (const file of outputs) {
+    expect(read(file)).toContain('This host: unknown (hostname is not a valid card name).');
+    expect(read(file)).not.toContain(hostname);
+  }
+  expect(run('doctor', hostname).hostCard).toBe('missing');
+  expect(run('uninstall', hostname).action).toBe('applied');
+});
+
+test('card names allow at most 63 characters', () => {
+  const long = `a${'b'.repeat(62)}`;
+  expect(() => parseHostCard(`${long}.md`, card(long))).not.toThrow();
+  expect(() => parseHostCard(`${long}c.md`, card(`${long}c`))).toThrow();
+  seedHosts([`${long}c`]);
+  expect(run('install', 'io').action).toBe('held');
+});
