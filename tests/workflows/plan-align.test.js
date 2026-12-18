@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { ruleText } from './prose-contract.js';
+import { requires, ruleText } from './prose-contract.js';
 
 const skills = `${import.meta.dir}/../../skills`;
 const read = (path) => readFileSync(`${skills}/${path}.md`, 'utf8');
@@ -64,3 +64,28 @@ for (const [script, prose] of [
     for (const flag of cited) expect(advertised).toContain(flag);
   });
 }
+
+test('specs name integration boundaries and proof', () => {
+  const spec = plan.split('## Spec and tickets')[1];
+  expect(requires(spec, /name/i, /consumed and produced interfaces/i,
+    /parallel slices/i, /integration check/i)).toBe(true);
+});
+
+test('read-only workers report gaps without changing source', () => {
+  expect(requires(parallel, /read-only workers?/i, /report.*gaps to the driver/i,
+    /leave.*source alone/i)).toBe(true);
+});
+
+test('blocked dependencies leave unrelated work moving', () => {
+  expect(requires(parallel, /keep unrelated work moving/i, /blocked dependency|dependency is blocked/i)).toBe(true);
+});
+
+const brief = runtime.split('## Brief and return')[1].split('## Completion and restart')[0];
+
+test('workers stay within the brief', () => {
+  expect(requires(brief, /workers stay in scope/i)).toBe(true);
+});
+
+test('children return pending PR waits up the tree', () => {
+  expect(requires(brief, /children return/i, /pending PR waits/i, /parent/i, /wait=/)).toBe(true);
+});
