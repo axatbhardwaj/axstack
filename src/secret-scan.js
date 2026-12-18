@@ -1,6 +1,24 @@
 // Dependency-free credential scan for text that leaves the host.
 // Findings name the path, line and rule only, never the matched value.
-/** @type {[string, RegExp][]} */
+// A JWT is three dot-separated base64url segments, the first holding `eyJ`. Each maximal run of token and dot
+// characters is split once on dots and checked segment by segment, so that the check is linear with no
+// boundary before `eyJ` that a delimiter such as `-` could defeat.
+const TOKEN_RUN = /[A-Za-z0-9_.-]+/g;
+const jwt = {
+  test(line) {
+    if (!line.includes('eyJ')) return false;
+    for (const [run] of line.matchAll(TOKEN_RUN)) {
+      const parts = run.split('.');
+      for (let i = 0; i + 2 < parts.length; i++) {
+        const at = parts[i].indexOf('eyJ');
+        if (at >= 0 && parts[i].length - at - 3 >= 8 && parts[i + 1].length >= 8 && parts[i + 2].length >= 8) return true;
+      }
+    }
+    return false;
+  },
+};
+
+/** @type {[string, {test: (text: string) => boolean}][]} */
 const RULES = [
   ['github-token', /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/],
   ['anthropic-key', /\bsk-ant-[A-Za-z0-9_-]{20,}/],
@@ -10,8 +28,7 @@ const RULES = [
   ['slack-token', /\bxox[abpr]-[A-Za-z0-9-]{10,}/],
   ['npm-token', /\bnpm_[A-Za-z0-9]{36}\b/],
   ['private-key', /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/],
-  // A token never starts inside a run of token characters, so that each run is tried once.
-  ['jwt', /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/],
+  ['jwt', jwt],
   ['op-reference', /\bop:\/\/[^\s'"]+/],
   // A password in URL userinfo, as in scheme://user:password@host; every part is bounded.
   ['url-credentials', /\b[a-z][a-z0-9+.-]{0,31}:\/\/[^\s/:@'"]{0,256}:[^\s/@'"]{1,256}@/i],
