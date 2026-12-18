@@ -94,17 +94,25 @@ const validId = id => Number.isSafeInteger(id) && id > 0;
 const validRecord = r => r && validId(r.id) && validId(r.ownerId) && validName(r.fullName) &&
   Object.keys(r).length === 3;
 
-// The state directory must be a real directory owned by this user when it exists, because a link could
-// point approvals elsewhere.
+// Each existing directory from .local down to the state directory must be a real directory owned by this
+// user, and the state directory must not be group or world writable, because a link or a foreign or shared
+// directory could point approvals elsewhere.
 function stateDirHold(home) {
-  let stat;
-  try {
-    stat = lstatSync(`${home}/${STATE_DIR}`);
-  } catch (error) {
-    return error?.code === 'ENOENT' ? null : `${STATE_DIR} could not be read (${errorReason(error)})`;
+  const parts = STATE_DIR.split('/');
+  for (let depth = 1; depth <= parts.length; depth++) {
+    const dir = parts.slice(0, depth).join('/');
+    let stat;
+    try {
+      stat = lstatSync(`${home}/${dir}`);
+    } catch (error) {
+      if (error?.code === 'ENOENT') return null;
+      return `${dir} could not be read (${errorReason(error)})`;
+    }
+    if (stat.isSymbolicLink()) return `${dir} must not be a symlink (ELOOP)`;
+    if (!stat.isDirectory()) return `${dir} must be a directory (ENOTDIR)`;
+    if (stat.uid !== process.geteuid()) return `${dir} must be owned by this user`;
+    if (dir === STATE_DIR && stat.mode & 0o022) return `${dir} must not be group or world writable`;
   }
-  if (!stat.isDirectory()) return `${STATE_DIR} must be a directory (ENOTDIR)`;
-  if (stat.uid !== process.geteuid()) return `${STATE_DIR} must be owned by this user`;
   return null;
 }
 
@@ -138,7 +146,7 @@ export function readBindings(home) {
     return { hold: `${BINDING_PATH} cannot be read (${error?.code ?? 'error'})` };
   }
   const hold = { hold: `${BINDING_PATH} must be an owner-only regular file holding version 1 records` };
-  if (!stat.isFile() || stat.mode & 0o077 || stat.uid !== process.getuid()) return hold;
+  if (!stat.isFile() || stat.mode & 0o077 || stat.uid !== process.geteuid()) return hold;
   try {
     const { version, ...roles } = JSON.parse(text);
     if (version !== 1 || Object.entries(roles).some(([role, r]) => !ROLES.includes(role) || !validRecord(r))) return hold;
@@ -193,6 +201,9 @@ export function verifyBound(run, record) {
 // Serializes writers. An existing lock always holds and is never removed automatically, because a
 // lock left by a stopped bind cannot be told apart from a running one.
 function withLock(home, action) {
+  // Check the directories before creating anything, because mkdir would follow a linked ancestor.
+  const unsafe = stateDirHold(home);
+  if (unsafe) return { hold: unsafe };
   try {
     mkdirSync(`${home}/${LOCK_PATH.slice(0, LOCK_PATH.lastIndexOf('/'))}`, { recursive: true, mode: 0o700 });
     mkdirSync(`${home}/${LOCK_PATH}`, { mode: 0o700 });
@@ -214,7 +225,8 @@ function withLock(home, action) {
 
 function writeBindings(home, bindings) {
   const dir = `${home}/${BINDING_PATH.slice(0, BINDING_PATH.lastIndexOf('/'))}`;
-  const temp = `${dir}/.repos.json.${process.pid}`;
+  // A random suffix keeps another writer's leftover file out of this cleanup.
+  const temp = `${dir}/.repos.json.${process.pid}.${crypto.randomUUID()}`;
   try {
     writeFileSync(temp, `${JSON.stringify({ version: 1, ...bindings }, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
     renameSync(temp, `${home}/${BINDING_PATH}`);
