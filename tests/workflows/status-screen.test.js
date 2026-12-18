@@ -39,18 +39,18 @@ const json = (value) => {
 };
 const state = (out, name) => out.terms.find((t) => t.term === name)?.state;
 
-test('render prints exactly six labelled fields with the hold owner', () => {
+test('render prints only JSON: the six-field screen object with the hold owner', () => {
   const result = render(input());
   expect(result.code).toBe(0);
-  expect(result.out).toBe([
-    'work: Status screen fixture',
-    'host: io',
-    `wait: state waiting; hold consent:owner-a; pr ${pr}@abcdef123456 pass; wait ${pr}; kind human-approval`,
-    'owner: owner-a',
-    'next: merge after consent',
-    'link: t3-thread://env-1/thread-1',
-    '',
-  ].join('\n'));
+  expect(result.out).toBe(render(input(), '--json').out);
+  expect(JSON.parse(result.out).screen).toEqual({
+    work: 'Status screen fixture',
+    host: 'io',
+    wait: `state waiting; hold consent:owner-a; pr ${pr}@abcdef123456 pass; wait ${pr}; kind human-approval`,
+    owner: 'owner-a',
+    next: 'merge after consent',
+    link: 't3-thread://env-1/thread-1',
+  });
 });
 
 test('render JSON carries the fixed term order and never grants authority', () => {
@@ -93,9 +93,9 @@ for (const [name, label, over] of [
     expect(out.code).toBe(2);
     expect(state(out, name)).toBe('fail');
     expect(out.screen).toBeNull();
-    const text = render(value);
-    expect(text.code).toBe(2);
-    expect(text.out).toContain(`${name} fail`);
+    const plain = render(value);
+    expect(plain.code).toBe(2);
+    expect(plain.out).toBe(render(value, '--json').out);
   });
 }
 
@@ -194,10 +194,13 @@ test('changed on a refused screen exits 2 with no fingerprint or verdict', () =>
   expect(out).toMatchObject({ code: 2, changed: null, fingerprint: null, screen: null });
 });
 
-test('changed text output names the verdict and fingerprint', () => {
+test('changed prints the same JSON with or without --json', () => {
   const base = changed(input(), '-');
-  const result = run(['changed', '--input', '-', '--now', now, '--previous', base.fingerprint], input());
-  expect(result).toMatchObject({ code: 0, out: `changed false\nfingerprint ${base.fingerprint}\n` });
+  const args = ['changed', '--input', '-', '--now', now, '--previous', base.fingerprint];
+  const result = run(args, input());
+  expect(result.code).toBe(0);
+  expect(result.out).toBe(run([...args, '--json'], input()).out);
+  expect(JSON.parse(result.out)).toMatchObject({ changed: false, fingerprint: base.fingerprint });
 });
 
 for (const [why, args] of [
