@@ -195,7 +195,50 @@ test('--help exits 0 and documents flags, input, freshness, effects and authorit
 test('the helper is read-only and reuses consent-ref refname validation', () => {
   const source = readFileSync(script, 'utf8');
   const imports = [...source.matchAll(/^import .* from '([^']+)';$/gm)].map(m => m[1]);
-  expect(imports.sort()).toEqual(['./consent-ref.js', 'node:fs']);
+  expect(imports.sort()).toEqual(['./consent-ref.js', './forge-collect.js', 'node:fs']);
   expect(source).toMatch(/import \{[^}]*\bvalidRefname\b[^}]*\} from '\.\/consent-ref\.js'/);
   expect(source).not.toMatch(/Bun\.spawn|fetch\(|writeFile|child_process|\bgh\b/);
+});
+
+// ---- Review round 1: forge evidence must be forge-collect's complete term set ----
+const PR_TARGET = { repo: REPO, pr: 7 };
+const withTerms = (forge, terms) => ({ ...forge, terms, blockers: terms.filter(t => ['fail', 'unknown'].includes(t.state)).map(t => t.term) });
+const branchOf = forge => compare({ reference: reference(), target: PR_TARGET, forge });
+
+test('forge read: a removed malformed term or a duplicate head-base never passes', () => {
+  const malformed = forgeRead({ baseRefName: 'dev', reviewDecision: 5 });
+  expect(branchOf(malformed).states.branch).toBe('unknown');
+  const stripped = withTerms(malformed, malformed.terms.filter(t => t.term !== 'reviews'));
+  expect([branchOf(stripped).code, branchOf(stripped).states.branch]).toEqual([2, 'unknown']);
+  const genuine = FORGE.stable('main');
+  const forged = { ...genuine.terms[1], evidence: { ...genuine.terms[1].evidence, baseRefName: 'dev' } };
+  const prepended = withTerms(genuine, [forged, ...genuine.terms]);
+  expect([branchOf(prepended).code, branchOf(prepended).states.branch]).toEqual([2, 'unknown']);
+});
+
+test('forge read: missing, duplicate, reordered, extra or misshapen terms leave the branch unknown', () => {
+  const { terms } = FORGE.stable('dev');
+  expect(branchOf(withTerms(FORGE.stable('dev'), terms)).code).toBe(0);
+  const cases = {
+    missing: terms.slice(0, -1),
+    'missing head-base': terms.filter(t => t.term !== 'head-base'),
+    duplicate: [...terms, terms[2]],
+    'duplicate head-base last': [...terms, terms[1]],
+    reordered: [terms[1], terms[0], ...terms.slice(2)],
+    extra: [...terms, { term: 'extra', state: 'pass', evidence: {} }],
+    'bad state': terms.map((t, i) => (i === 3 ? { ...t, state: 'maybe' } : t)),
+    'extra key': terms.map((t, i) => (i === 3 ? { ...t, grantsAuthority: true } : t)),
+    'evidence not an object': terms.map((t, i) => (i === 3 ? { ...t, evidence: [] } : t)),
+    'term not an object': terms.map((t, i) => (i === 3 ? 'reviews' : t)),
+  };
+  for (const [name, list] of Object.entries(cases)) {
+    const result = branchOf(withTerms(FORGE.stable('dev'), list));
+    expect({ name, code: result.code, branch: result.states.branch }).toEqual({ name, code: 2, branch: 'unknown' });
+  }
+  // Blockers must agree with the terms, so a read cannot hide a failing term from its blocker list.
+  const hidden = { ...FORGE.conflicting('dev'), blockers: [] };
+  expect(branchOf(hidden).states.branch).toBe('unknown');
+  // Stable conflicting pull requests still verify their base.
+  expect(branchOf(FORGE.conflicting('dev')).code).toBe(0);
+  expect(run(['--help']).stdout).toContain('complete term set');
 });
