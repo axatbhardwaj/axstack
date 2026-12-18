@@ -1,9 +1,48 @@
 #!/usr/bin/env bun
-const USAGE = `Usage: bun ticket-check.js <draft.json>
+const USAGE = String.raw`Usage: bun ticket-check.js <draft.json> [--mermaid | --ticket ID --changed FILE]
+       bun ticket-check.js --spec FILE.md
        bun ticket-check.js --help
-Reads one local JSON ticket map and writes diagnostics or a summary.
-Exit 0 for valid drafts or help, 1 for validation errors, 2 for usage or unreadable JSON.
-Side effects: reads the supplied file. Makes no file writes or network calls.`;
+
+Draft JSON: acceptedRevision (token), requirements (nonempty unique tokens),
+glossary and proposedTerms (arrays of {term, definition} with nonempty text,
+unique normalized terms per array and consistent definitions across arrays),
+tickets (nonempty array), designDiagram (generated Mermaid string).
+Tokens exclude whitespace, control and format characters.
+Ticket: unique id token, revision equal to acceptedRevision, nonempty text
+outcome, owner, target and falseSuccess, text arrays exclusions, acceptanceChecks
+and evidence (only exclusions may be empty). requirementIds is a nonempty
+unique subset of requirements. Cover every requirement at this revision.
+dependencies is an array of unique ticket ids and must be acyclic.
+
+kind: concept or sync (optional for a single ticket). Both kinds require
+nonempty paths (unique relative POSIX Bun.Glob patterns without empty, . or ..
+segments) and nonempty testPaths matched by their own paths. Across tickets
+literal prefixes cannot be empty, equal or ancestors by / segment. Use the
+whole literal path or the directory before the first * ? [ { ( or !.
+Only concepts allow actions. Only syncs allow when, where and then.
+concept: empty dependencies and nonempty unique actions matching ^[A-Za-z][\w-]*$.
+sync: when (one Concept.action), where (nonempty text), then (nonempty array
+of Concept.action). Split at the last dot. Depend on exactly the referenced
+concepts with declared actions, plus any required syncs.
+
+Matrix rows link requirements to concepts directly and via sync then effects.
+Empty rows hold. One cell per row is uncoupled (ticket order). Otherwise
+remove the first singleton row's column repeatedly in declared row order.
+Success is decoupled (removal order), a stall is coupled (invalid).
+Append syncs in dependency order with ties broken by ticket order.
+Skip the matrix without concepts.
+
+--mermaid prints the diagram ignoring missing or stale designDiagram.
+Otherwise match it exactly after CRLF normalization and trimming the end.
+--ticket ID --changed FILE checks name-only or TAB-separated git diff
+--name-status -M paths, including both sides of renames and copies.
+Status columns must match ^[ACDMRTUXB]+\d*$.
+--spec checks the first Mermaid fence for an ELK flowchart and runs
+mermaid-check.js --overview on the document.
+Exit 0 for success or help, 1 for invalid input, 2 for usage, unreadable
+input or unavailable renderer.
+Side effects: reads supplied files and runs the local overview checker for
+--spec. Makes no file writes or network calls.`;
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isText = (value) => typeof value === 'string' && value.trim() !== '';
@@ -82,8 +121,145 @@ function checkCycles(graph, issues) {
   }
 }
 
+function repoPath(value) {
+  return isText(value) && !value.includes('\\') && !value.includes('\0')
+    && !value.split('/').some(part => !part || part === '..' || part === '.');
+}
+
+function prefix(pattern) {
+  const wildcard = pattern.search(/[*?[{(!]/);
+  if (wildcard < 0) return pattern;
+  return pattern.slice(0, Math.max(0, pattern.lastIndexOf('/', wildcard)));
+}
+
+function checkPaths(ticket, path, owners, issues) {
+  const patterns = new Set();
+  const globs = [];
+  for (const pattern of list(ticket.paths, `${path}.paths`, issues, true)) {
+    if (!repoPath(pattern)) {
+      issues.push(`${path}.paths requires repository-relative POSIX patterns`);
+      continue;
+    }
+    if (patterns.has(pattern)) issues.push(`${path}.paths duplicates ${quote(pattern)}`);
+    patterns.add(pattern);
+    const root = prefix(pattern);
+    for (const other of owners) {
+      if (other.path === path) continue;
+      if (!root || !other.root || root === other.root ||
+          root.startsWith(`${other.root}/`) || other.root.startsWith(`${root}/`)) {
+        issues.push(`${other.path} path ${quote(other.pattern)} nests with ${path} path ${quote(pattern)}`);
+      }
+    }
+    owners.push({ path, root, pattern });
+    globs.push(new Bun.Glob(pattern));
+  }
+  for (const test of list(ticket.testPaths, `${path}.testPaths`, issues, true)) {
+    if (!repoPath(test) || !globs.some(glob => glob.match(test))) {
+      issues.push(`${path}.testPaths must be covered by its paths: ${quote(test)}`);
+    }
+  }
+}
+
+function actionRef(ref) {
+  const dot = ref.lastIndexOf('.');
+  return { id: ref.slice(0, dot), action: ref.slice(dot + 1) };
+}
+
+function checkKinds(tickets, issues) {
+  const concepts = new Map();
+  const owners = [];
+  const syncs = [];
+  for (const [index, ticket] of tickets.entries()) {
+    if (!isObject(ticket) || (tickets.length === 1 && !('kind' in ticket))) continue;
+    const path = `tickets[${index}]`;
+    if (ticket.kind !== 'concept' && ticket.kind !== 'sync') {
+      issues.push(`${path}.kind must be concept or sync`);
+      continue;
+    }
+    checkPaths(ticket, path, owners, issues);
+    const forbidden = ticket.kind === 'sync' ? ['actions'] : ['when', 'where', 'then'];
+    for (const field of forbidden) {
+      if (field in ticket) issues.push(`${path}.${field} is not allowed on a ${ticket.kind}`);
+    }
+    if (ticket.kind === 'sync') {
+      syncs.push({ ticket, path });
+      continue;
+    }
+    const actions = references(ticket.actions, `${path}.actions`, issues);
+    for (const action of actions) {
+      if (!/^[A-Za-z][\w-]*$/.test(action)) issues.push(`${path}.actions has invalid action ${quote(action)}`);
+    }
+    concepts.set(ticket.id, actions);
+    if (ticket.dependencies?.length) issues.push(`concept ${quote(ticket.id)} must not depend on tickets`);
+  }
+
+  for (const { ticket, path } of syncs) {
+    if (!isText(ticket.where)) issues.push(`${path}.where must be nonempty text`);
+    const named = new Set();
+    const effects = list(ticket.then, `${path}.then`, issues, true);
+    for (const ref of [ticket.when, ...effects]) {
+      if (!isToken(ref) || !ref.includes('.')) {
+        issues.push(`${path}.when/then: undeclared action ${quote(ref)}`);
+        continue;
+      }
+      const { id, action } = actionRef(ref);
+      if (!concepts.get(id)?.has(action)) issues.push(`${path} undeclared action ${quote(ref)}`);
+      named.add(id);
+    }
+    if (!Array.isArray(ticket.dependencies)) continue;
+    const deps = new Set(ticket.dependencies);
+    for (const id of concepts.keys()) {
+      if (named.has(id) !== deps.has(id)) issues.push(`${path}.dependencies mismatch for concept ${quote(id)}`);
+    }
+  }
+}
+
+function designMatrix({ tickets, requirements }, issues) {
+  const concepts = tickets.filter(ticket => ticket.kind === 'concept').map(ticket => ticket.id);
+  if (!concepts.length) return { classification: 'n/a', rows: new Map(), order: [] };
+  const rows = new Map(requirements.map(ref => [ref, new Set()]));
+  const syncs = tickets.filter(ticket => ticket.kind === 'sync');
+  for (const ticket of tickets) {
+    const ids = ticket.kind === 'concept' ? [ticket.id] : ticket.then.map(ref => actionRef(ref).id);
+    for (const ref of ticket.requirementIds) {
+      for (const id of ids) rows.get(ref).add(id);
+    }
+  }
+
+  const remaining = new Map();
+  for (const [ref, cells] of rows) {
+    if (!cells.size) issues.push(`hold: requirement ${quote(ref)} maps to no concept`);
+    else remaining.set(ref, new Set(cells));
+  }
+  const uncoupled = [...remaining.values()].every(cells => cells.size === 1);
+  const order = uncoupled ? concepts : [];
+  while (!uncoupled && remaining.size) {
+    const singleton = [...remaining.values()].find(cells => cells.size === 1);
+    if (!singleton) {
+      const shared = concepts.filter(id => [...remaining.values()].some(cells => cells.has(id)));
+      issues.push(`design matrix is coupled: requirements ${[...remaining.keys()].join(', ')} share concepts ${shared.join(', ')}`);
+      return;
+    }
+    const [id] = singleton;
+    order.push(id);
+    for (const [ref, cells] of remaining) {
+      cells.delete(id);
+      if (!cells.size) remaining.delete(ref);
+    }
+  }
+
+  const merged = new Set(order);
+  while (syncs.length) {
+    const next = syncs.findIndex(ticket => ticket.dependencies.every(id => merged.has(id)));
+    const [ticket] = syncs.splice(next, 1);
+    order.push(ticket.id);
+    merged.add(ticket.id);
+  }
+  return { classification: uncoupled ? 'uncoupled' : 'decoupled', rows, order };
+}
+
 function validate(draft) {
-  if (!isObject(draft)) return ['draft must be a JSON object'];
+  if (!isObject(draft)) return { issues: ['draft must be a JSON object'] };
   const issues = [];
   const { acceptedRevision } = draft;
   if (!isToken(acceptedRevision)) issues.push('acceptedRevision must be a nonempty token');
@@ -125,16 +301,158 @@ function validate(draft) {
     else graph.set(id, dependencies);
   }
 
-  for (const ref of requirements) {
-    if (!covered.has(ref)) issues.push(`orphaned requirement ${quote(ref)} at acceptedRevision`);
-  }
   for (const [id, dependencies] of graph) {
     for (const dependency of dependencies) {
       if (!graph.has(dependency)) issues.push(`ticket ${quote(id)} has dangling dependency ${quote(dependency)}`);
     }
   }
   checkCycles(graph, issues);
-  return issues;
+  if (Array.isArray(draft.tickets)) checkKinds(draft.tickets, issues);
+  const matrix = issues.length ? undefined : designMatrix(draft, issues);
+  for (const ref of requirements) {
+    if (!covered.has(ref)) issues.push(`orphaned requirement ${quote(ref)} at acceptedRevision`);
+  }
+  return { issues, matrix };
+}
+
+function diagramSource({ acceptedRevision, tickets, requirements }, { classification, rows }) {
+  const lines = [`---
+config:
+  layout: elk
+  flowchart:
+    nodeSpacing: 90
+    rankSpacing: 110
+---
+flowchart TB
+  accTitle: Ticket map ${acceptedRevision}
+  accDescr: Concept tickets carry their requirement links. Sync tickets join the concept actions they name. Matrix ${classification}.`];
+  const nodes = new Map();
+  const used = new Set();
+  const syncs = new Set();
+  for (const [index, { id, kind }] of tickets.entries()) {
+    let name = `tkt_${id.replace(/[^A-Za-z0-9]/g, '_')}`;
+    while (used.has(name)) name += `_${index}`;
+    used.add(name);
+    nodes.set(id, name);
+    if (kind === 'sync') syncs.add(id);
+  }
+
+  const groups = new Map([['concept', 'Concepts'], ['sync', 'Syncs'], [undefined, 'Tickets']]);
+  for (const [kind, title] of groups) {
+    const group = tickets.filter(ticket => ticket.kind === kind);
+    if (!group.length) continue;
+    lines.push(`  subgraph ${title}`);
+    for (const { id, requirementIds } of group) {
+      const refs = requirements.filter(ref => kind === 'concept' ? rows.get(ref).has(id) : requirementIds.includes(ref));
+      const label = `${id}<br/>${refs.join(' ')}`
+        .replaceAll(';', '#59;').replaceAll('"', '#quot;').replaceAll('`', '#96;');
+      lines.push(`    ${nodes.get(id)}["${label}"]`);
+    }
+    lines.push('  end');
+  }
+  for (const ticket of tickets) {
+    if (ticket.kind !== 'sync') continue;
+    const trigger = actionRef(ticket.when);
+    const node = nodes.get(ticket.id);
+    lines.push(`  ${nodes.get(trigger.id)} -->|"${trigger.action}"| ${node}`);
+    for (const ref of ticket.then) {
+      const effect = actionRef(ref);
+      lines.push(`  ${node} -->|"${effect.action}"| ${nodes.get(effect.id)}`);
+    }
+  }
+  for (const ticket of tickets) {
+    for (const dep of ticket.dependencies) {
+      if (!ticket.kind || syncs.has(dep)) lines.push(`  ${nodes.get(dep)} --> ${nodes.get(ticket.id)}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+async function checkChanged(draft, id, file) {
+  const ticket = draft.tickets.find(entry => entry.id === id);
+  if (!ticket) {
+    console.error(`unknown ticket ${quote(id)}`);
+    return 1;
+  }
+  let text;
+  try {
+    text = await Bun.file(file).text();
+  } catch {
+    console.error('Could not read --changed file.');
+    return 2;
+  }
+  const globs = Array.isArray(ticket.paths) ? ticket.paths.filter(repoPath).map(p => new Bun.Glob(p)) : [];
+  let count = 0;
+  let outside = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (!line) continue;
+    const [status, ...names] = line.split('\t');
+    const paths = names.length ? names : [status];
+    if (names.length && (!/^[ACDMRTUXB]+\d*$/.test(status) ||
+        names.length !== (/^[RC]/.test(status) ? 2 : 1) || names.includes(''))) {
+      console.error('Invalid --changed record.');
+      return 1;
+    }
+    for (const path of paths) {
+      count++;
+      if (!repoPath(path) || !globs.some(glob => glob.match(path))) {
+        console.error(`changed path ${quote(path)} is outside ticket ${quote(id)}`);
+        outside = true;
+      }
+    }
+  }
+  if (!count) console.error('--changed lists no paths');
+  if (!count || outside) return 1;
+  console.log(`Ticket ${id} owns ${count} changed paths.`);
+  return 0;
+}
+
+function firstMermaid(markdown) {
+  let marker;
+  let source;
+  for (const line of markdown.split(/\r?\n/)) {
+    if (!marker) {
+      const open = line.match(/^\s*(?:(?:[-+*]|\d+[.)])\s+)?(\x60{3,}|~{3,})(.*)$/);
+      if (!open || (open[1][0] === '\x60' && open[2].includes('\x60'))) continue;
+      marker = open[1];
+      if (/^mermaid(?:\s|$)/i.test(open[2].trim())) source = [];
+    } else if (line.trim().startsWith(marker) && [...line.trim()].every(char => char === marker[0])) {
+      if (source) return source;
+      marker = undefined;
+    } else if (source) {
+      source.push(line.trim());
+    }
+  }
+  return [];
+}
+
+async function checkSpec(file) {
+  let lines;
+  try {
+    lines = firstMermaid(await Bun.file(file).text());
+  } catch {
+    console.error('Could not read --spec file.');
+    return 2;
+  }
+  const start = lines.findIndex(Boolean);
+  const end = lines.indexOf('---', start + 1);
+  const header = lines.slice(end + 1).find(line => line && !line.startsWith('%%'));
+  if (lines[start] !== '---' || end < 0 || !/^flowchart\b/.test(header ?? '') ||
+      !lines.slice(start + 1, end).some(line => /^layout:\s*(elk|"elk"|'elk')$/.test(line))) {
+    console.error('First Mermaid fence must be a flowchart with layout: elk in front matter.');
+    return 1;
+  }
+  const checker = `${import.meta.dir}/mermaid-check.js`;
+  if (!await Bun.file(checker).exists()) {
+    console.error('hold: renderer unavailable');
+    return 2;
+  }
+  const result = Bun.spawnSync([process.execPath, checker, '--overview', file]);
+  process.stderr.write(result.stderr);
+  if (result.exitCode === 3) console.error('hold: renderer unavailable');
+  if (result.exitCode !== 0) return result.exitCode === 1 ? 1 : 2;
+  console.log('Spec diagram ok.');
+  return 0;
 }
 
 async function main(args) {
@@ -142,7 +460,12 @@ async function main(args) {
     console.log(USAGE);
     return 0;
   }
-  if (args.length !== 1 || args[0].startsWith('-')) {
+  if (args.length === 2 && args[0] === '--spec' && !args[1].startsWith('-')) return checkSpec(args[1]);
+  const changed = args.length === 5 && args[1] === '--ticket' && args[3] === '--changed'
+    && isToken(args[2]) && !args[4].startsWith('-');
+  const mermaid = args.length === 2 && args.includes('--mermaid');
+  if (mermaid) args = args.filter(arg => arg !== '--mermaid');
+  if ((!changed && args.length !== 1) || args[0].startsWith('-')) {
     console.error(USAGE);
     return 2;
   }
@@ -153,16 +476,28 @@ async function main(args) {
     console.error('Could not read the draft as JSON.');
     return 2;
   }
-  const issues = validate(draft);
+  const { issues, matrix } = validate(draft);
   if (issues.length) {
     console.error(issues.join('\n'));
     return 1;
   }
+  const diagram = diagramSource(draft, matrix);
+  if (mermaid) {
+    console.log(diagram);
+    return 0;
+  }
+  if (typeof draft.designDiagram !== 'string' || draft.designDiagram.replaceAll('\r\n', '\n').trimEnd() !== diagram) {
+    console.error('designDiagram does not match the generated diagram; run ticket-check --mermaid <draft>');
+    return 1;
+  }
+  if (changed) return checkChanged(draft, args[2], args[4]);
   const tickets = draft.tickets.length;
   const requirements = draft.requirements.length;
   const ticketLabel = tickets === 1 ? 'ticket' : 'tickets';
   const requirementLabel = requirements === 1 ? 'requirement' : 'requirements';
-  console.log(`Checked ${tickets} ${ticketLabel}, ${requirements} accepted ${requirementLabel}.`);
+  const summary = matrix.order.length
+    ? ` Matrix ${matrix.classification}. Merge order: ${matrix.order.join(', ')}.` : '';
+  console.log(`Checked ${tickets} ${ticketLabel}, ${requirements} accepted ${requirementLabel}.${summary}`);
   return 0;
 }
 
