@@ -1,6 +1,6 @@
 import { beforeEach, expect, test } from 'bun:test';
 import {
-  linkSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync,
+  existsSync, linkSync, mkdirSync, rmSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { runContext } from '../../src/context.js';
 import { localHostname, parseHostCard, parseHostname } from '../../src/context-hosts.js';
@@ -230,4 +230,15 @@ test('an unknown hostname renders the generic line', () => {
   const text = read(outputs[0]);
   expect(text).toContain('This host: unknown (hostname is not a valid card name).');
   expect(text.split(confirm).length - 1).toBe(1);
+});
+
+test('control characters around card values hold install and doctor', () => {
+  for (const [field, value] of [['accepts', '\x0bgpu'], ['host', 'io\x0c']]) {
+    rmSync(`${home}/${hosts}`, { recursive: true, force: true });
+    seedHosts(['io']);
+    put(`${hosts}/io.md`, card('io', { [field]: value }));
+    expect(run('install', 'io').action).toBe('held');
+    expect(existsSync(`${home}/.claude/CLAUDE.md`)).toBe(false);
+    expect(run('doctor', 'io').action).toBe('held');
+  }
 });
