@@ -1,61 +1,81 @@
-// Decision record for a private run file: record writes one ## Decisions block; resume reads changes.
-import {
-  closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, readSync, renameSync, unlinkSync, writeSync,
-} from 'node:fs';
-import { parseMarkdown } from './wait-record.js';
+// Decision record in a dedicated private JSON file: record appends decisions under a lock; resume reads changes.
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readSync, readFileSync, renameSync, unlinkSync,
+  writeSync } from 'node:fs';
 
 const help = `Usage:
   bun skills/axstack/scripts/decision-record.js record --file PATH --input FILE|- [--json]
   bun skills/axstack/scripts/decision-record.js resume --file PATH --previous FILE [--json]
 
-record reads {decisions: [decision, ...]} from --input (- for stdin) and appends the new
-  records to the one fenced JSON block under the "## Decisions" heading of the private run file --file.
-  It creates the file, or appends the section, when missing. Identical records are skipped.
-resume compares the --file heads with a --previous snapshot (an earlier copy of the run file; a missing
-  snapshot counts as empty) and prints only changed heads plus one pending list (proposed and open).
+The decision store is a dedicated JSON file that no other tool writes (for example <run-dir>/decisions.json):
+  {schemaVersion:1, decisions:[decision, ...]}, written canonically (two-space JSON, fixed key order, final newline).
+record reads {decisions: [decision, ...]} from --input (- for stdin) and appends the new records to --file, creating
+  it when missing. Identical records are skipped.
+resume compares --file with a --previous snapshot (an earlier copy of the store; a missing snapshot counts as empty)
+  and prints only changed heads plus one pending list (proposed, open and unresolved items).
 decision (strings; unknown keys are invalid):
-  {id ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$, state settled|proposed|open, summary, source (pointer to the
-   words that settled it; may be blank unless settled), scope, revision, supersedes? (the revision it
-   replaces), quote? (the verbatim words for this record), grantsAuthority? (false only)}
-Stored block: {schemaVersion:1, grantsAuthority:false, decisions:[... each with grantsAuthority:false]}.
+  {id ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$, state settled|proposed|open, summary, source (pointer to the words that
+   settled it; may be blank unless settled), scope, revision, supersedes? (the revision it replaces), quote? (the
+   verbatim words for this record), grantsAuthority? (false only; stored as false on every record)}
+Files: --file and --previous must be named *.json. An existing one must be a regular, owner-only 0600 file of this uid
+  (not a symlink); its parent directory must not be a symlink, must be owned by this uid and must not be group or world
+  writable. This holds for record and resume alike. record creates new files 0600.
+Sources: before grouping, a T3 link in angle brackets (<t3-thread://...>) counts as the same source as the bare link
+  (the threadLink rule of wait-record.js); surrounding spaces are ignored.
 Terms, in order (state pass|fail|unknown|n/a), for both modes:
-  file-safety     --file (and --previous) must be a regular non-symlink file owned by this uid and not group or
-                  world writable; record also needs its parent directory owned by this uid and not group or world
-                  writable. resume of a missing --file is unknown.
-  file-structure  at most one visible "## Decisions" heading with at most one visible, closed json fence holding a
-                  valid block; fences inside HTML comments are ignored; an unterminated fence or comment anywhere,
-                  or anything else, is unknown. record re-parses the rendered file and fails unless the block
-                  round-trips and the result stays within 1 MiB; the original file is then kept unchanged.
-  settled-source  every settled decision in the resulting record set (record) or the whole --file history (resume)
-                  has a non-blank source, else fail.
+  file-safety     the file rules above, the lock and every filesystem step. A rule broken or a filesystem error
+                  (permission denied, read-only directory, short write) fails; a held or stale lock is unknown;
+                  resume of a missing --file is unknown.
+  file-structure  the store must be UTF-8 JSON of exactly {schemaVersion:1, decisions:[valid decisions]}, else unknown.
+                  record fails when the written file would exceed 1 MiB.
+  settled-source  every settled decision in the resulting record set (record) or the --file history (resume) has a
+                  non-blank source, else fail.
   heads           per id the revisions form one chain: unique revisions, one root, each supersedes names an earlier
-                  revision and none is superseded twice. Same id with different content and no chain fails. resume
-                  checks both snapshots and fails when a --previous record is missing or changed in --file
-                  (history is append-only; replace a revision only through supersedes).
+                  revision and none is superseded twice. resume checks both snapshots and fails when a --previous record
+                  is missing or changed in --file (history is append-only; replace a revision only through supersedes).
   settlement      across the whole record set, two or more settlements (a settled record that does not supersede a
-                  settled revision) from one source need a distinct non-blank quote each, so that a terse "go"
-                  cannot settle two items, in one write or across writes; otherwise unknown.
+                  settled revision) from one source need a distinct non-blank quote each, so that a terse "go" cannot
+                  settle two items, in one write or across writes; otherwise unknown.
+resume view: settled records without a source and settlements left unknown are rejected; an id's head is its last record
+  before the first rejected one, so a rejected settlement never shows as settled and its item stays pending. Ids with a
+  broken chain or rewritten history are listed as pending with state "unresolved" and never as changed.
 Output (--json): {schemaVersion:1, tool:"decision-record", mode, file, terms, grantsAuthority:false, ...};
   record adds written and added (ids); resume adds changed [{...head, previousState}], removed (ids) and pending.
-Limits: --input at most 1 MiB and 500 decisions; every decision string at most 1024 characters; --file and
-  --previous at most 1 MiB, and a write whose result would exceed 1 MiB is refused.
+Limits: --input at most 1 MiB and 500 decisions; every decision string at most 1024 characters; --file and --previous
+  at most 1 MiB, and a write whose result would exceed 1 MiB is refused.
+Write procedure (record): take PATH.lock (O_CREAT|O_EXCL, 0600; removed in finally; a lock older than 60 s is reported
+  as stale and unknown, never removed), read and validate --file under the lock, render, write a 0600 temporary file in
+  the same directory in a loop that checks every write's byte count, fsync, check its length and that it parses back to
+  the same decisions, check --file was not replaced, then rename it over --file. Every failure removes the temporary
+  file and leaves --file untouched.
 Freshness: none; records carry their own revisions and resume compares only the two snapshots given.
-Side effects: Only write: the --file run file, in record mode, and only when every term passes. It is written
-  atomically (0600 temporary file in the same directory, then rename) and keeps every other line byte for byte.
-  resume writes nothing. No network, Git, SSH or T3 calls.
+Side effects: Only writes: the --file JSON file (record, only when every term passes), its temporary file and PATH.lock,
+  both removed before exit. resume writes nothing. No network, Git, SSH or T3 calls.
 Output never grants authority: a recorded decision is evidence of what was said, not permission to act.
-Exit codes: 0 every term passes, 1 invalid input or usage, 2 any fail or unknown (nothing is written).
+Exit codes: 0 every term passes, 1 invalid input or usage (including a flag where a value belongs or a name not ending
+  in .json), 2 any fail or unknown (nothing is written).
 `;
 
 class Usage extends Error {}
+// An expected stop reported as a term rather than a crash.
+class Held extends Error {
+  constructor(name, state, message) {
+    super(message);
+    this.termName = name;
+    this.state = state;
+  }
+}
 const MAX_BYTES = 1024 * 1024;
+const MAX_DECISIONS = 500;
+const STALE_MS = 60 * 1000;
 const STATES = ['settled', 'proposed', 'open'];
 const PENDING = ['proposed', 'open'];
 const KEYS = ['id', 'state', 'summary', 'source', 'scope', 'revision', 'supersedes', 'quote'];
+const TERMS = ['file-safety', 'file-structure', 'settled-source', 'heads', 'settlement'];
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const text = (v) => typeof v === 'string' && v.trim().length > 0;
 const term = (name, state, evidence) => ({ term: name, state, evidence });
 const short = (v) => typeof v === 'string' && v.length <= 1024;
+const passing = (terms) => terms.every((t) => t.state === 'pass' || t.state === 'n/a');
 
 // Returns the normalized record or null when invalid.
 function normalize(r) {
@@ -71,28 +91,59 @@ function normalize(r) {
   return { ...out, grantsAuthority: false };
 }
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+// One key per source: a T3 link in angle brackets is the bare link, as in wait-record.js's threadLink rule.
+export const sourceKey = (source) => {
+  const s = source.trim();
+  return /^<t3-thread:\/\/[^<>\s]+>$/.test(s) ? s.slice(1, -1) : s;
+};
 
-// ---- file access -------------------------------------------------------------------------------
-// POSIX parent directory and file name, kept inline so that the script needs no node:path.
+// ---- files ----------------------------------------------------------------------------------------
 const parentOf = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) || '/' : '.');
 const nameOf = (p) => p.slice(p.lastIndexOf('/') + 1);
-class Unsafe extends Error {}
-const privateStat = (st, what) => {
-  if (st.uid !== process.getuid()) throw new Unsafe(`${what} is not owned by this uid`);
-  if ((st.mode & 0o022) !== 0) throw new Unsafe(`${what} is group or world writable`);
-};
-// Reads a run file without following a symlink; null when absent.
-function readPrivate(path, what) {
+const FS_CODES = new Set(['EACCES', 'EPERM', 'EROFS', 'ENOSPC', 'EDQUOT', 'EFBIG', 'EIO', 'ENOTDIR', 'EISDIR', 'ELOOP',
+  'EEXIST', 'ENOENT', 'EBUSY', 'EMFILE', 'ENFILE', 'ENAMETOOLONG', 'EXDEV']);
+const fsHeld = (error, what) => (FS_CODES.has(error?.code) ? new Held('file-safety', 'fail', `${what}: ${error.code}`) : error);
+function checkName(path, flag) {
+  if (!/^[^/]+\.json$/.test(nameOf(path)) || nameOf(path) === '.json') throw new Usage(`${flag} must name a .json file`);
+}
+// False when the parent is missing; throws Held when it is unsafe.
+function checkParent(path) {
+  let st;
+  try { st = lstatSync(parentOf(path)); } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw fsHeld(error, 'parent directory');
+  }
+  if (st.isSymbolicLink()) throw new Held('file-safety', 'fail', 'parent directory is a symlink');
+  if (!st.isDirectory()) throw new Held('file-safety', 'fail', 'parent is not a directory');
+  if (st.uid !== process.getuid()) throw new Held('file-safety', 'fail', 'parent directory is not owned by this uid');
+  if ((st.mode & 0o022) !== 0) throw new Held('file-safety', 'fail', 'parent directory is group or world writable');
+  return true;
+}
+function parseStore(bytes, what) {
+  let data;
+  try { data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); } catch {
+    throw new Held('file-structure', 'unknown', `${what} is not UTF-8 JSON`);
+  }
+  if (!isObj(data) || Object.keys(data).sort().join() !== 'decisions,schemaVersion' || data.schemaVersion !== 1
+    || !Array.isArray(data.decisions)) throw new Held('file-structure', 'unknown', `${what} is not {schemaVersion:1, decisions:[...]}`);
+  const records = data.decisions.map(normalize);
+  if (records.includes(null)) throw new Held('file-structure', 'unknown', `${what} holds an invalid decision`);
+  return records;
+}
+// Reads a store without following a symlink; null when absent.
+function readStore(path, what) {
   let fd;
   try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (error) {
     if (error.code === 'ENOENT') return null;
-    throw new Unsafe(`${what}: ${error.code === 'ELOOP' ? 'symlink' : error.code ?? 'open failed'}`);
+    if (error.code === 'ELOOP') throw new Held('file-safety', 'fail', `${what} is a symlink`);
+    throw fsHeld(error, what);
   }
   try {
     const st = fstatSync(fd);
-    if (!st.isFile()) throw new Unsafe(`${what} is not a regular file`);
-    privateStat(st, what);
-    if (st.size > MAX_BYTES) throw new Unsafe(`${what} is over 1 MiB`);
+    if (!st.isFile()) throw new Held('file-safety', 'fail', `${what} is not a regular file`);
+    if (st.uid !== process.getuid()) throw new Held('file-safety', 'fail', `${what} is not owned by this uid`);
+    if ((st.mode & 0o777) !== 0o600) throw new Held('file-safety', 'fail', `${what} is not owner-only 0600`);
+    if (st.size > MAX_BYTES) throw new Held('file-structure', 'unknown', `${what} is over 1 MiB`);
     const bytes = Buffer.alloc(st.size);
     let size = 0;
     while (size < st.size) {
@@ -100,151 +151,149 @@ function readPrivate(path, what) {
       if (!got) break;
       size += got;
     }
-    return { text: bytes.subarray(0, size).toString('utf8'), ino: st.ino, dev: st.dev };
+    if (size !== st.size) throw new Held('file-safety', 'fail', `${what} changed while reading`);
+    return { records: parseStore(bytes, what), ino: st.ino, dev: st.dev };
+  } catch (error) {
+    throw error instanceof Held ? error : fsHeld(error, what);
   } finally {
     closeSync(fd);
   }
 }
-function checkParent(path) {
-  let st;
-  try { st = lstatSync(parentOf(path)); } catch { throw new Unsafe('parent directory is missing'); }
-  if (!st.isDirectory()) throw new Unsafe('parent is not a directory');
-  privateStat(st, 'parent directory');
+function acquireLock(path) {
+  const lock = `${path}.lock`;
+  try {
+    closeSync(openSync(lock, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600));
+    return lock;
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw fsHeld(error, 'lock');
+    let age = 0;
+    try { age = Date.now() - lstatSync(lock).mtimeMs; } catch { age = 0; }
+    throw new Held('file-safety', 'unknown', age > STALE_MS
+      ? `stale lock ${lock} is older than 60 s; remove it only after checking that no writer runs`
+      : `lock ${lock} is held by another writer`);
+  }
 }
-function writeAtomic(path, content, previous) {
+const render = (records) => `${JSON.stringify({ schemaVersion: 1, decisions: records }, null, 2)}\n`;
+// Writes the full buffer to a temporary file, verifies it and renames it over path; the original survives any failure.
+function writeVerified(path, content, records, previous) {
+  const buf = Buffer.from(content, 'utf8');
   const tmp = `${parentOf(path)}/.${nameOf(path)}.${process.pid}.${Date.now()}.tmp`;
-  const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  let fd;
+  let created = false;
   try {
-    writeSync(fd, content);
+    fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    created = true;
+    for (let offset = 0; offset < buf.length;) {
+      const wrote = writeSync(fd, buf, offset, buf.length - offset);
+      if (!(wrote > 0)) throw new Held('file-safety', 'fail', 'short write to the temporary file');
+      offset += wrote;
+    }
     fsyncSync(fd);
-  } finally {
+    if (fstatSync(fd).size !== buf.length) throw new Held('file-safety', 'fail', 'temporary file length does not match');
     closeSync(fd);
-  }
-  try {
-    // Refuse a file swapped in (or a symlink planted) since it was read.
+    fd = undefined;
+    if (!same(readStore(tmp, 'temporary file')?.records, records)) {
+      throw new Held('file-safety', 'fail', 'temporary file does not parse back to the same decisions');
+    }
     let now = null;
     try { now = lstatSync(path); } catch (error) { if (error.code !== 'ENOENT') throw error; }
     if (now ? !previous || now.isSymbolicLink() || now.ino !== previous.ino || now.dev !== previous.dev : previous) {
-      throw new Unsafe('--file changed while recording');
+      throw new Held('file-safety', 'fail', '--file changed while recording');
     }
     renameSync(tmp, path);
+    created = false;
   } catch (error) {
-    unlinkSync(tmp);
-    throw error;
+    throw error instanceof Held ? error : fsHeld(error, 'write');
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+    if (created) try { unlinkSync(tmp); } catch { /* already gone */ }
   }
-}
-
-// ---- Markdown section ---------------------------------------------------------------------------
-const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const END_PROBE = 'AXSTACK-DECISIONS-END-OF-FILE-PROBE';
-// Locates the Decisions section and its visible json fence: {lines, heading, fence:{open, close}|null, records}.
-function locate(markdown) {
-  // An unterminated fence or HTML comment hides the rest of the file, so a probe line appended at the end stays hidden.
-  const probe = parseMarkdown(`${markdown}\n${END_PROBE}`);
-  if (probe.visible.at(-1)?.index !== probe.lines.length - 1) throw new Unsafe('unterminated fence or HTML comment');
-  const parsed = parseMarkdown(markdown);
-  const headings = parsed.visible.filter(({ line }) => /^## Decisions[ \t]*$/.test(line));
-  if (headings.length > 1) throw new Unsafe('more than one ## Decisions heading');
-  const lines = parsed.lines;
-  if (!headings.length) return { lines, heading: null, fence: null, records: [] };
-  const start = headings[0].index;
-  const end = parsed.visible.find(({ line, index }) => index > start && /^#{1,6} /.test(line))?.index ?? lines.length;
-  // Only fences the Markdown parser sees as visible; those inside HTML comments are ignored.
-  const fences = parsed.fences.filter((f) => f.index > start && f.index < end && /^(?:json)?$/.test(f.info));
-  if (fences.length > 1) throw new Unsafe('more than one json fence in ## Decisions');
-  if (!fences.length) return { lines, heading: start, fence: null, records: [] };
-  const open = fences[0].index;
-  const marker = lines[open].replace(/\r$/, '').match(FENCE)[1];
-  let close = open + 1;
-  for (; close < end; close++) {
-    const m = lines[close].replace(/\r$/, '').match(FENCE);
-    if (m && /^[ \t]*$/.test(m[2]) && m[1][0] === marker[0] && m[1].length >= marker.length) break;
-  }
-  if (close >= end) throw new Unsafe('unclosed fence in ## Decisions');
-  let block;
-  try { block = JSON.parse(lines.slice(open + 1, close).join('\n')); } catch { throw new Unsafe('Decisions block is not JSON'); }
-  if (!isObj(block) || block.schemaVersion !== 1 || !Array.isArray(block.decisions)
-    || !(block.grantsAuthority === undefined || block.grantsAuthority === false)) throw new Unsafe('Decisions block has the wrong shape');
-  const records = block.decisions.map(normalize);
-  if (records.some((r) => r === null)) throw new Unsafe('Decisions block holds an invalid decision');
-  return { lines, heading: start, fence: { open, close }, records };
-}
-function render(loc, records) {
-  const block = ['```json', JSON.stringify({ schemaVersion: 1, grantsAuthority: false, decisions: records }, null, 2), '```'];
-  const lines = [...loc.lines];
-  if (loc.fence) lines.splice(loc.fence.open, loc.fence.close - loc.fence.open + 1, ...block);
-  else if (loc.heading !== null) lines.splice(loc.heading + 1, 0, '', ...block);
-  else {
-    const body = lines.join('\n');
-    const lead = body === '' ? '' : body.endsWith('\n') ? '\n' : '\n\n';
-    return `${body}${lead}## Decisions\n\n${block.join('\n')}\n`;
-  }
-  return lines.join('\n');
 }
 
 // ---- rules --------------------------------------------------------------------------------------
-// Heads per id in first-seen order, or the list of conflicts.
-export function chainHeads(records) {
-  const ids = [...new Set(records.map((r) => r.id))];
+// Per id in first-seen order: the chain root..head and whether it is broken, plus every conflict.
+export function chains(records) {
+  const out = [];
   const conflicts = [];
-  const heads = [];
-  for (const id of ids) {
+  for (const id of [...new Set(records.map((r) => r.id))]) {
     const group = records.filter((r) => r.id === id);
+    const problems = [];
     const byRev = new Map();
     for (const r of group) {
-      if (byRev.has(r.revision)) conflicts.push(`${id}: revision ${r.revision} recorded twice with different content`);
+      if (byRev.has(r.revision)) problems.push(`${id}: revision ${r.revision} recorded twice with different content`);
       byRev.set(r.revision, r);
     }
-    const roots = group.filter((r) => r.supersedes === undefined);
     const next = new Map();
     for (const r of group.filter((x) => x.supersedes !== undefined)) {
-      if (!byRev.has(r.supersedes)) conflicts.push(`${id}: revision ${r.revision} supersedes unknown ${r.supersedes}`);
-      else if (next.has(r.supersedes)) conflicts.push(`${id}: revision ${r.supersedes} superseded twice`);
+      if (!byRev.has(r.supersedes)) problems.push(`${id}: revision ${r.revision} supersedes unknown ${r.supersedes}`);
+      else if (next.has(r.supersedes)) problems.push(`${id}: revision ${r.supersedes} superseded twice`);
       next.set(r.supersedes, r);
     }
-    if (roots.length !== 1) conflicts.push(`${id}: ${roots.length} heads without a supersedes chain`);
-    let head = roots[0];
-    let seen = head ? 1 : 0;
-    while (head && next.has(head.revision) && seen <= group.length) { head = next.get(head.revision); seen++; }
-    if (roots.length === 1 && seen !== group.length) conflicts.push(`${id}: revisions do not form one chain`);
-    if (head) heads.push(head);
+    const roots = group.filter((r) => r.supersedes === undefined);
+    if (roots.length !== 1) problems.push(`${id}: ${roots.length} heads without a supersedes chain`);
+    const chain = roots.length === 1 ? [roots[0]] : [];
+    while (chain.length && chain.length <= group.length && next.has(chain.at(-1).revision)) chain.push(next.get(chain.at(-1).revision));
+    if (roots.length === 1 && chain.length !== group.length) problems.push(`${id}: revisions do not form one chain`);
+    conflicts.push(...problems);
+    out.push({ id, chain, broken: problems.length > 0 });
   }
-  return { heads, conflicts };
+  return { chains: out, conflicts };
 }
-function settledSourceTerm(settled) {
-  const bad = settled.filter((r) => !text(r.source)).map((r) => r.id);
-  if (!settled.length) return term('settled-source', 'n/a', 'no settled decision to check');
-  return bad.length ? term('settled-source', 'fail', `settled without a source: ${bad.join(', ')}`)
-    : term('settled-source', 'pass', `${settled.length} settled with a source`);
-}
-// Settlements: settled records that do not supersede an already settled revision of the same id.
 const settlementsOf = (records) => records.filter((r) => r.state === 'settled'
   && records.find((x) => x.id === r.id && x.revision === r.supersedes)?.state !== 'settled');
-function settlementTerm(transitions) {
-  if (!transitions.length) return term('settlement', 'n/a', 'no pending decision settled');
-  const groups = Map.groupBy(transitions, (r) => r.source.trim());
-  const ambiguous = [...groups].filter(([, rs]) => {
+function settledSource(records) {
+  const settled = records.filter((r) => r.state === 'settled');
+  const bad = settled.filter((r) => !text(sourceKey(r.source)));
+  const t = !settled.length ? term('settled-source', 'n/a', 'no settled decision to check')
+    : bad.length ? term('settled-source', 'fail', `settled without a source: ${bad.map((r) => r.id).join(', ')}`)
+      : term('settled-source', 'pass', `${settled.length} settled with a source`);
+  return { term: t, rejected: bad };
+}
+function settlement(records) {
+  const all = settlementsOf(records);
+  if (!all.length) return { term: term('settlement', 'n/a', 'no settlement'), rejected: [] };
+  const ambiguous = [...Map.groupBy(all, (r) => sourceKey(r.source))].map(([, rs]) => rs).filter((rs) => {
     if (rs.length < 2) return false;
     const quotes = rs.map((r) => (text(r.quote) ? r.quote.trim() : null));
     return quotes.includes(null) || new Set(quotes).size !== quotes.length;
-  }).map(([, rs]) => rs.map((r) => r.id).join(', '));
-  return ambiguous.length ? term('settlement', 'unknown', `one source settles several items without a quote each: ${ambiguous.join('; ')}`)
-    : term('settlement', 'pass', `${transitions.length} settlement(s) each traceable to its own words`);
+  });
+  if (!ambiguous.length) return { term: term('settlement', 'pass', `${all.length} settlement(s) each traceable to its own words`), rejected: [] };
+  const names = ambiguous.map((rs) => rs.map((r) => r.id).join(', ')).join('; ');
+  return { term: term('settlement', 'unknown', `one source settles several items without a quote each: ${names}`), rejected: ambiguous.flat() };
 }
-const heldTerms = (safety, structure) => [safety, structure, ...['settled-source', 'heads', 'settlement']
-  .map((name) => term(name, 'unknown', 'file not read safely'))];
+// Accepted head per id: the last record before the first rejected one. Broken or fully rejected ids are unresolved.
+function view(records, extraUnresolved = new Set()) {
+  const rejected = new Set([...settledSource(records).rejected, ...settlement(records).rejected]);
+  const heads = [];
+  const unresolved = [];
+  for (const { id, chain, broken } of chains(records).chains) {
+    const kept = [];
+    for (const r of chain) {
+      if (rejected.has(r)) break;
+      kept.push(r);
+    }
+    const last = records.filter((r) => r.id === id).at(-1);
+    if (broken || extraUnresolved.has(id) || !kept.length) unresolved.push({ id, state: 'unresolved', summary: last.summary });
+    else heads.push(kept.at(-1));
+  }
+  return { heads, unresolved };
+}
+// Terms for an early stop: earlier terms passed, the stopping term carries the reason, later terms were not evaluated.
+const heldTerms = (error) => TERMS.map((name, i) => {
+  const at = TERMS.indexOf(error.termName);
+  return i === at ? term(name, error.state, error.message) : i < at ? term(name, 'pass', 'checked')
+    : term(name, 'unknown', 'not evaluated');
+});
 
 // ---- modes --------------------------------------------------------------------------------------
 function readInput(path) {
   let raw;
-  try { raw = readFileSync(path === '-' ? 0 : path); } catch {
-    throw new Usage('--input is unreadable');
-  }
+  try { raw = readFileSync(path === '-' ? 0 : path); } catch { throw new Usage('--input is unreadable'); }
   if (raw.length > MAX_BYTES) throw new Usage('--input is over 1 MiB');
   let data;
   try { data = JSON.parse(raw.toString('utf8')); } catch { throw new Usage('--input is not JSON'); }
-  if (!isObj(data) || !Array.isArray(data.decisions) || !data.decisions.length || data.decisions.length > 500) {
-    throw new Usage('--input must be {decisions: [1..500 decisions]}');
+  if (!isObj(data) || !Array.isArray(data.decisions) || !data.decisions.length || data.decisions.length > MAX_DECISIONS) {
+    throw new Usage(`--input must be {decisions: [1..${MAX_DECISIONS} decisions]}`);
   }
   const records = data.decisions.map(normalize);
   const bad = records.indexOf(null);
@@ -252,95 +301,80 @@ function readInput(path) {
   return records;
 }
 
-// The rendered file must stay within the read limit and parse back to exactly the merged records.
-function structureAfterWrite(content, merged, loc) {
-  const ok = term('file-structure', 'pass', loc.heading === null ? 'no ## Decisions yet' : 'one ## Decisions block');
-  if (content === null) return ok;
-  if (Buffer.byteLength(content) > MAX_BYTES) return term('file-structure', 'fail', 'the written file would exceed 1 MiB');
-  let back;
-  try { back = locate(content).records; } catch (error) {
-    if (!(error instanceof Unsafe)) throw error;
-    return term('file-structure', 'fail', `the written block would not parse back: ${error.message}`);
-  }
-  return same(back, merged) ? ok : term('file-structure', 'fail', 'the written block would not round-trip');
-}
-
 function recordMode(o) {
+  checkName(o.file, '--file');
   const incoming = readInput(o.input);
   const base = { schemaVersion: 1, tool: 'decision-record', mode: 'record', file: o.file, grantsAuthority: false };
   const held = (terms) => ({ out: { ...base, terms, written: false, added: [] }, code: 2 });
-  let current;
-  let loc;
+  let lock = null;
   try {
-    checkParent(o.file);
-    current = readPrivate(o.file, '--file');
-  } catch (error) {
-    if (!(error instanceof Unsafe)) throw error;
-    return held(heldTerms(term('file-safety', 'fail', error.message), term('file-structure', 'unknown', 'not read')));
-  }
-  const safety = term('file-safety', 'pass', current ? 'private regular file' : 'absent; will be created 0600');
-  try { loc = locate(current?.text ?? ''); } catch (error) {
-    if (!(error instanceof Unsafe)) throw error;
-    return held(heldTerms(safety, term('file-structure', 'unknown', error.message)));
-  }
-  const existing = loc.records;
-  const added = [];
-  for (const r of incoming) if (![...existing, ...added].some((x) => same(x, r))) added.push(r);
-  const merged = [...existing, ...added];
-  const { conflicts } = chainHeads(merged);
-  const content = added.length ? render(loc, merged) : null;
-  const terms = [safety, structureAfterWrite(content, merged, loc),
-    settledSourceTerm(merged.filter((r) => r.state === 'settled')),
-    conflicts.length ? term('heads', 'fail', conflicts.join('; ')) : term('heads', 'pass', 'one chain per id'),
-    settlementTerm(settlementsOf(merged))];
-  if (!terms.every((t) => t.state === 'pass' || t.state === 'n/a')) return held(terms);
-  if (content !== null) {
-    try { writeAtomic(o.file, content, current); } catch (error) {
-      if (!(error instanceof Unsafe)) throw error;
-      return held([term('file-safety', 'fail', error.message), ...terms.slice(1)]);
+    if (!checkParent(o.file)) throw new Held('file-safety', 'fail', 'parent directory is missing');
+    lock = acquireLock(o.file);
+    const current = readStore(o.file, '--file');
+    const existing = current?.records ?? [];
+    const added = [];
+    for (const r of incoming) if (![...existing, ...added].some((x) => same(x, r))) added.push(r);
+    const merged = [...existing, ...added];
+    const content = added.length ? render(merged) : null;
+    const { conflicts } = chains(merged);
+    const terms = [term('file-safety', 'pass', current ? 'owner-only regular file, locked' : 'absent; will be created 0600'),
+      content !== null && Buffer.byteLength(content) > MAX_BYTES ? term('file-structure', 'fail', 'the written file would exceed 1 MiB')
+        : term('file-structure', 'pass', current ? 'valid store' : 'new store'),
+      settledSource(merged).term,
+      conflicts.length ? term('heads', 'fail', conflicts.join('; ')) : term('heads', 'pass', 'one chain per id'),
+      settlement(merged).term];
+    if (!passing(terms)) return held(terms);
+    if (content !== null) {
+      try { writeVerified(o.file, content, merged, current); } catch (error) {
+        if (!(error instanceof Held)) throw error;
+        return held([term('file-safety', error.state, error.message), ...terms.slice(1)]);
+      }
     }
+    return { out: { ...base, terms, written: content !== null, added: added.map((r) => r.id) }, code: 0 };
+  } catch (error) {
+    if (!(error instanceof Held)) throw error;
+    return held(heldTerms(error));
+  } finally {
+    if (lock) try { unlinkSync(lock); } catch { /* already gone */ }
   }
-  return { out: { ...base, terms, written: added.length > 0, added: added.map((r) => r.id) }, code: 0 };
 }
 
 function resumeMode(o) {
+  checkName(o.file, '--file');
+  checkName(o.previous, '--previous');
   const base = { schemaVersion: 1, tool: 'decision-record', mode: 'resume', file: o.file, grantsAuthority: false };
   const held = (terms) => ({ out: { ...base, terms, changed: [], removed: [], pending: [] }, code: 2 });
-  let current;
-  let previous;
-  try {
-    current = readPrivate(o.file, '--file');
-    previous = readPrivate(o.previous, '--previous');
-  } catch (error) {
-    if (!(error instanceof Unsafe)) throw error;
-    return held(heldTerms(term('file-safety', 'fail', error.message), term('file-structure', 'unknown', 'not read')));
-  }
-  if (!current) return held(heldTerms(term('file-safety', 'unknown', '--file is missing'), term('file-structure', 'unknown', 'not read')));
-  const safety = term('file-safety', 'pass', previous ? 'both files private' : '--file private; no previous snapshot');
   let now;
   let before;
   try {
-    now = locate(current.text).records;
-    before = previous ? locate(previous.text).records : [];
+    const current = checkParent(o.file) ? readStore(o.file, '--file') : null;
+    if (!current) throw new Held('file-safety', 'unknown', '--file is missing');
+    const previous = checkParent(o.previous) ? readStore(o.previous, '--previous') : null;
+    now = current.records;
+    before = previous?.records ?? [];
   } catch (error) {
-    if (!(error instanceof Unsafe)) throw error;
-    return held(heldTerms(safety, term('file-structure', 'unknown', error.message)));
+    if (!(error instanceof Held)) throw error;
+    return held(heldTerms(error));
   }
-  const { heads, conflicts } = chainHeads(now);
-  const prior = chainHeads(before);
-  const old = prior.heads;
+  const prior = chains(before);
+  const { conflicts } = chains(now);
   // History is append-only: every --previous record must still be in --file unchanged.
-  const rewritten = before.filter((p) => !now.some((r) => same(p, r))).map((p) => `${p.id} revision ${p.revision} replaced or removed`);
-  const problems = [...conflicts, ...prior.conflicts.map((c) => `previous: ${c}`), ...rewritten];
-  const changed = heads.filter((h) => !old.some((p) => same(p, h)))
-    .map((h) => ({ ...h, previousState: old.find((p) => p.id === h.id)?.state ?? null }));
-  const terms = [safety, term('file-structure', 'pass', 'one ## Decisions block'),
-    settledSourceTerm(now.filter((r) => r.state === 'settled')),
+  const rewritten = before.filter((p) => !now.some((r) => same(p, r)));
+  const problems = [...conflicts, ...prior.conflicts.map((c) => `previous: ${c}`),
+    ...rewritten.map((p) => `${p.id} revision ${p.revision} replaced or removed`)];
+  const terms = [term('file-safety', 'pass', 'owner-only files'), term('file-structure', 'pass', 'valid store'),
+    settledSource(now).term,
     problems.length ? term('heads', 'fail', problems.join('; ')) : term('heads', 'pass', 'one chain per id; history append-only'),
-    settlementTerm(settlementsOf(now))];
-  const out = { ...base, terms, changed, removed: old.filter((p) => !heads.some((h) => h.id === p.id)).map((p) => p.id),
-    pending: heads.filter((h) => PENDING.includes(h.state)).map(({ id, state, summary }) => ({ id, state, summary })) };
-  return { out, code: terms.every((t) => t.state === 'pass' || t.state === 'n/a') ? 0 : 2 };
+    settlement(now).term];
+  const current = view(now, new Set(rewritten.map((p) => p.id)));
+  const old = view(before).heads;
+  const changed = current.heads.filter((h) => !old.some((p) => same(p, h)))
+    .map((h) => ({ ...h, previousState: old.find((p) => p.id === h.id)?.state ?? null }));
+  const order = [...new Set(now.map((r) => r.id))];
+  const pending = [...current.heads.filter((h) => PENDING.includes(h.state)).map(({ id, state, summary }) => ({ id, state, summary })),
+    ...current.unresolved].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+  const removed = [...new Set(before.map((r) => r.id))].filter((id) => !now.some((r) => r.id === id));
+  return { out: { ...base, terms, changed, removed, pending }, code: passing(terms) ? 0 : 2 };
 }
 
 const FLAGS = { record: ['--file', '--input'], resume: ['--file', '--previous'] };
@@ -352,8 +386,11 @@ function parseArgs(argv) {
     const flag = rest[i];
     if (flag === '--json') { o.json = true; continue; }
     const key = flag.slice(2);
-    if (!FLAGS[mode].includes(flag) || key in o || !text(rest[i + 1])) throw new Usage(`unexpected or repeated ${flag}; use --help`);
-    o[key] = rest[++i];
+    const value = rest[i + 1];
+    if (!FLAGS[mode].includes(flag) || key in o) throw new Usage(`unexpected or repeated ${flag}; use --help`);
+    if (!text(value) || value.startsWith('--')) throw new Usage(`${flag} needs a value, not ${value ?? 'nothing'}`);
+    o[key] = value;
+    i++;
   }
   for (const flag of FLAGS[mode]) if (!(flag.slice(2) in o)) throw new Usage(`${mode} needs ${flag}`);
   return o;
