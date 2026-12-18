@@ -18,8 +18,10 @@ git -C "$TMPDIR/gate-repo" -c user.name=Fixture -c user.email=fixture@example.in
 SANDBOX_BASE=$(git -C "$TMPDIR/gate-repo" rev-parse HEAD)
 mkdir -p "$TMPDIR/gate-repo/skills/axstack/sandbox"
 printf 'fixture\n' > "$TMPDIR/gate-repo/skills/axstack/sandbox/check.js"
-git -C "$TMPDIR/gate-repo" add skills/axstack/sandbox/check.js
-git -C "$TMPDIR/gate-repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'chore: touch sandbox path'
+mkdir -p "$TMPDIR/gate-repo/tests/workflows"
+printf '{}\n' > "$TMPDIR/gate-repo/tests/workflows/prose-budget.json"
+git -C "$TMPDIR/gate-repo" add skills/axstack/sandbox/check.js tests/workflows/prose-budget.json
+git -C "$TMPDIR/gate-repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'chore: touch sandbox and prose budget paths'
 STOP_STATUS=0
 (cd /; bun --no-env-file "$REPO/bin/axstack.js" pr facts --repo "$TMPDIR/gate-repo" --base "$SANDBOX_BASE" --head HEAD --stops "$REPO/.axstack/stops.json" --json) > "$EVIDENCE/pr-gate-stop.json" || STOP_STATUS=$?
 test "$STOP_STATUS" -eq 2
@@ -30,7 +32,8 @@ const st = await Bun.file(e + "/pr-gate-stop.json").json();
 const sh = await Bun.file(e + "/pr-shape-pass.json").json();
 const sb = await Bun.file(e + "/pr-shape-sandbox.json").json();
 if (ok.terms["stop-paths"].status !== "pass" || ok.terms["commit-hygiene"].status !== "pass") throw Error("clean PR gate failed");
-if (st.terms["stop-paths"].status !== "fail" || !st.terms["stop-paths"].evidence.matches.length) throw Error("stop path hold missing");
+const held = st.terms["stop-paths"].evidence.blockedPaths;
+if (st.terms["stop-paths"].status !== "fail" || held.join() !== "tests/workflows/prose-budget.json") throw Error("stop path hold missing");
 if (sh.totals.additions !== 1 || sh["sandbox-path"].status !== "pass") throw Error("pr-shape mismatch");
 if (sb["sandbox-path"].status !== "fail") throw Error("pr-shape sandbox hold missing");'
 ```
