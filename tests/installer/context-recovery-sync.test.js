@@ -5,8 +5,8 @@ import {
 } from 'node:fs';
 import * as context from '../../src/context.js';
 import { FILES, PROFILE, STATE, contextFiles, stagePath } from '../../src/context-files.js';
-import { LOCK, MANIFEST, PENDING, SOURCE, loadJournal } from '../../src/context-state.js';
-import { putSeed, runSyncTx, spawnDriver } from './context-sync-driver.js';
+import { LOCK, MANIFEST, PENDING, SOURCE, loadJournal, sameDir } from '../../src/context-state.js';
+import { SENTINEL, SENTINEL_TEXT, doctorSnap, observeState, putSeed, runMode, runSyncTx, spawnDriver } from './context-sync-driver.js';
 import { makeTempRoot } from './helpers.js';
 
 const cli = `${import.meta.dir}/../../bin/axstack.js`;
@@ -180,13 +180,29 @@ test('late concurrent edit after source.json triggers automatic rollback, preser
     .toMatchObject({ action: 'held', state: 'tampered', paths: [`${PROFILE}/core.md`] });
 });
 
-test('dir rollback restores 0755, setgid 2755 and sticky 1755 bits and checks full mode in allAfter', () => {
-  for (const specialMode of [0o755, 0o2755, 0o1755]) {
+test('special dir modes (2755, 1755) hold before any write; 0755 and 0700 round-trip exactly', () => {
+  for (const specialMode of [0o2755, 0o1755]) {
+    resetHome();
+    put(SENTINEL, SENTINEL_TEXT);
+    expect(runSyncTx(home, { remoteFiles: { 'core.md': 'Seed.\n', 'hosts/io.md': CARD_IO }, commit: C1 }).action).toBe('applied');
+    const hostsDir = `${home}/${PROFILE}/hosts`;
+    setMode(hostsDir, specialMode);
+    expect(lstatSync(hostsDir).mode & 0o7777).toBe(specialMode);
+    expect(sameDir(lstatSync(hostsDir), { mode: 0o755, gid: lstatSync(hostsDir).gid })).toBe(false);
+    const beforeState = observeState(home), beforeDoc = doctorSnap(runMode('doctor', home));
+    const res = spawnDriver('sync', home, { remoteFiles: { 'core.md': 'Next.\n' }, commit: C2 }, { AX_LOG_OPS: '1' });
+    expect(res.result).toMatchObject({ action: 'held' });
+    expect(res.result.gaps.join('\n')).toContain(`${PROFILE}/hosts: special directory mode not supported`);
+    expect(res.ops).toEqual([]);
+    expect(observeState(home)).toEqual(beforeState);
+    expect(doctorSnap(runMode('doctor', home))).toEqual(beforeDoc);
+  }
+
+  for (const okMode of [0o755, 0o700]) {
     resetHome();
     const seed = () => {
       expect(runSyncTx(home, { remoteFiles: { 'core.md': 'Seed.\n', 'hosts/io.md': CARD_IO }, commit: C1 }).action).toBe('applied');
-      setMode(`${home}/${PROFILE}/hosts`, specialMode);
-      expect(lstatSync(`${home}/${PROFILE}/hosts`).mode & 0o7777).toBe(specialMode);
+      chmodSync(`${home}/${PROFILE}/hosts`, okMode);
     };
     const expectedGid = (() => { seed(); return lstatSync(`${home}/${PROFILE}/hosts`).gid; })();
     const res = runSyncTx(home, {
@@ -194,23 +210,26 @@ test('dir rollback restores 0755, setgid 2755 and sticky 1755 bits and checks fu
       afterWrite(path) { if (path === MANIFEST) throw new Error('abort-before-source'); },
     });
     expect(res.action).toBe('held');
-    expect(lstatSync(`${home}/${PROFILE}/hosts`).mode & 0o7777).toBe(specialMode);
+    expect(lstatSync(`${home}/${PROFILE}/hosts`).mode & 0o7777).toBe(okMode);
     expect(lstatSync(`${home}/${PROFILE}/hosts`).gid).toBe(expectedGid);
     expect(existsSync(`${home}/${LOCK}`)).toBe(false);
 
     resetHome();
     killAtRename('sync', '/manifest.json', seed, { remoteFiles: { 'core.md': 'Next.\n' }, commit: C2 });
     expect(runCli(['recover', '--apply', '--json'], 0).json).toMatchObject({ action: 'applied', state: 'rollback' });
-    expect(lstatSync(`${home}/${PROFILE}/hosts`).mode & 0o7777).toBe(specialMode);
+    expect(lstatSync(`${home}/${PROFILE}/hosts`).mode & 0o7777).toBe(okMode);
     expect(lstatSync(`${home}/${PROFILE}/hosts`).gid).toBe(expectedGid);
     expect(existsSync(`${home}/${LOCK}`)).toBe(false);
   }
 
-  // Full mode check in allAfter: a 2755 created dir when journal expects 0700 must rollback, not commit.
+  // Live special-bit directory at allAfter holds before any write instead of falsely committing.
   resetHome();
   killAtRename('install', '/manifest.json', () => put(`${PROFILE}/core.md`, 'Special check.\n'));
   setMode(`${home}/.claude`, 0o2755);
-  expect(runCli(['recover', '--json'], 0).json).toMatchObject({ action: 'preview', state: 'rollback' });
-  expect(runCli(['recover', '--apply', '--json'], 0).json).toMatchObject({ action: 'applied', state: 'rollback' });
-  expect(existsSync(`${home}/.claude`)).toBe(false);
+  expect(runCli(['recover', '--json'], 2).json)
+    .toMatchObject({ action: 'held', state: 'held', paths: ['.claude'], gaps: ['.claude: special directory mode not supported'] });
+  const rec = spawnDriver('recover', home, {}, { AX_LOG_OPS: '1' });
+  expect(rec.result).toMatchObject({ action: 'held', state: 'held', paths: ['.claude'], gaps: ['.claude: special directory mode not supported'] });
+  expect(rec.ops).toEqual([]);
+  expect(lstatSync(`${home}/.claude`).mode & 0o7777).toBe(0o2755);
 });
