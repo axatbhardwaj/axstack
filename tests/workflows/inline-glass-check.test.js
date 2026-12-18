@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { findChromium } from '../../skills/axstack/scripts/mermaid-export.js';
 import { mermaidFigure } from '../../skills/axstack/scripts/mermaid-figure.js';
-import { bomShellPage, renderedCases } from './fixtures/inline-glass/rendered-cases.js';
+import { bomShellPage, colorTokenPage, colorTokens, renderedCases } from './fixtures/inline-glass/rendered-cases.js';
 
 const checker = `${import.meta.dir}/../../skills/axstack-explain/scripts/inline-glass-check.js`;
 const fixtures = `${import.meta.dir}/fixtures/inline-glass`;
@@ -18,7 +18,7 @@ function run(...args) {
 }
 
 function runBrowser(...args) {
-  const command = ['--browser', browser, ...args];
+  const command = args[0] === '--browser' ? args : ['--browser', browser, ...args];
   if (browserNoSandbox) return run('--browser-no-sandbox', ...command);
   const result = run(...command);
   // Match Mermaid's test-only retry for hosts with a browser and an unusable sandbox.
@@ -63,6 +63,43 @@ for (const { name, html, rule, target } of renderedCases) {
     if (target) expect(report.findings).toContainEqual({ rule, target, detail: expect.any(String) });
   }), timeout);
 }
+
+test.skipIf(!browser)('all T3 sentinel tokens are defined', () => withDocument(colorTokenPage, (file) => {
+  const report = inspect(file, 2, 'glass-cards');
+  const actual = report.findings.map(({ rule, target }) => `${rule}:${target}`).sort();
+  expect(actual).toEqual(colorTokens.map((token) => `glass-cards:div#${token}`).sort());
+}), timeout);
+
+test.skipIf(!browser)('slow frame readiness survives throttled host timers', () => withScratch((dir) => {
+  const file = `${dir}/page.html`;
+  writeFileSync(file, `<!doctype html><style>html{background:transparent}</style><main>Sample</main><script>
+    const grid = document.createElement('section');
+    grid.style.display = 'grid';
+    grid.innerHTML = '<div>Cell</div>'.repeat(2000);
+    document.body.append(grid);
+    for (let columns = 1; columns <= 24; columns++) {
+      grid.style.gridTemplateColumns = 'repeat(' + columns + ', 1fr)';
+      grid.getBoundingClientRect();
+    }
+    grid.remove();
+  </script>`);
+
+  // Hold host timer callbacks past the virtual budget while the real browser
+  // still dispatches frame loads and animation frames.
+  const wrapper = `${dir}/chromium`;
+  const throttle = '<script>const interval = setInterval; window.setInterval = (callback, delay, ...args) => interval(callback, Math.max(delay, 60000), ...args);</script>';
+  writeFileSync(wrapper, `#!/usr/bin/env bun
+const args = process.argv.slice(2);
+const harness = new URL(args.at(-1));
+const html = await Bun.file(harness).text();
+await Bun.write(harness, html.replace('<pre id="result">', ${JSON.stringify(throttle)} + '<pre id="result">'));
+const child = Bun.spawn([${JSON.stringify(browser)}, ...args], { stdout: 'inherit', stderr: 'inherit' });
+process.exit(await child.exited);
+`, { mode: 0o700 });
+  const result = runBrowser('--browser', wrapper, '--json', file);
+  expect(result.exitCode, result.stdout || result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout).findings).toEqual([]);
+}), timeout);
 
 for (const [file, ...rules] of [
   ['glass.html'],
@@ -128,6 +165,9 @@ test('help documents Chromium, flags, exits and effects', () => {
   expect(exitCode).toBe(0);
   for (const term of ['Chromium', '--browser', '--browser-no-sandbox', '--json', 'read-only', '3']) {
     expect(stdout).toContain(term);
+  }
+  for (const scope of ['background-color', 'background-image', 'light DOM', '::before', '::after', '::backdrop', 'html_preview']) {
+    expect(stdout).toContain(scope);
   }
   expect(run('--unknown').exitCode).toBe(1);
   expect(run().exitCode).toBe(1);
