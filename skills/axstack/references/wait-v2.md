@@ -1,4 +1,5 @@
 # Wait v2
 
-At a waiting stop pipe typed facts to `wait-record.js build --input -`, paste its output as the `## Wait` of `progress.md` and run `wait-record.js read`, because only v2 is checked.
-On exit 2 add the named fact or hold, because none printed.
+Paste `wait-record.js build --input -` output at `## Wait` in `progress.md` and run `wait-record.js read`.
+On exit 2 fix facts or hold, because none printed.
+Use one wait per GitHub PR or omit it, because the field cannot name multiple or non-GitHub PRs.
