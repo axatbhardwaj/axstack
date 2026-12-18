@@ -40,7 +40,9 @@ Input (one JSON object; unknown keys, including "", are invalid input and all ar
   work          single-line text naming the work
   host          single-line host name
   link          single-line link to the run or thread
-  Single-line text has no control characters and no U+2028 or U+2029.
+  Single-line text has no control characters (C0 or C1, including U+0085) and no U+2028 or U+2029.
+  Every screen field, including those built from status line tokens, must be single-line text,
+  because fleet.js parseStatus accepts such characters inside tokens.
   checkpointAt  optional zoned ISO, same rules as --now; overdue is true only when --now is strictly
                 after it (equal instants in any offset or with trailing zeros are not overdue)
 
@@ -54,7 +56,7 @@ Terms, in order (state pass|fail|unknown|n/a):
   status-line  fleet.js parseStatus accepts the line, else fail
   record       absent is n/a; a valid Wait v2 record passes; otherwise fail naming problem fields
   work, host   present single-line text, else fail
-  wait         pass when the status line parsed, else unknown
+  wait         single-line text built from the status line, else fail (unknown when the line is unparsed)
   owner, next  present single-line text from the sources above, else fail (unknown when the line is unparsed)
   link         present single-line text, else fail
 
@@ -213,7 +215,7 @@ export function evaluate(data, now) {
         : term('record', 'pass', 'valid Wait v2 record'),
     fieldTerm('work', fields.work, 'input'),
     fieldTerm('host', fields.host, 'input'),
-    status ? term('wait', 'pass', 'status line') : unparsed('wait'),
+    status ? fieldTerm('wait', fields.wait, 'status line') : unparsed('wait'),
     status ? fieldTerm('owner', fields.owner, holdOwner ? 'hold owner' : 'record owner') : unparsed('owner'),
     status ? fieldTerm('next', fields.next, status.next !== '-' ? 'status line' : 'record next action') : unparsed('next'),
     fieldTerm('link', fields.link, 'input'),
