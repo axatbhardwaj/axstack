@@ -2,6 +2,7 @@
 // parser that derives every fact. Pure with no I/O, because callers own SSH
 // and clocks. Placement lives in host-placement.js and is re-exported here so
 // callers have one entry point.
+import { validHostname } from './context-hosts.js';
 import { FACT_TYPES } from './host-placement.js';
 
 export { classify, FACT_TYPES, REQUIRED_FACTS, TASK_CLASSES } from './host-placement.js';
@@ -20,6 +21,10 @@ const ARDIA_CLI = '$HOME/.local/share/ardia-gpui/ProgramsV3/cli/current/bin/ardi
 //   NUL silently. `frame` then accepts exactly one non-empty newline-ended
 //   line without `?` and prints it, so bytes are kept and nothing is trimmed.
 //   `one` applies both to a file, and a failed read becomes `err`.
+// - Every source runs once and every stage appends its own exit status as a
+//   `=<rc>` line. `frame N` needs exactly N `=0` lines after the value, so a
+//   stage that prints valid bytes and then fails never counts. `run2` does
+//   this for a command and the `tr` behind it.
 // - The Ardia CLI is asked only for `methods`, a read-only listing, under a
 //   five second timeout, and only when the file checks pass.
 // - Only the probing user's runtime dir is searched for sockets, because other
@@ -27,8 +32,9 @@ const ARDIA_CLI = '$HOME/.local/share/ardia-gpui/ProgramsV3/cli/current/bin/ardi
 //   counts only its own family: `wayland-<digits>` in the runtime dir and
 //   `X<digits>` in the X11 dir, each confirmed as a socket.
 // - The lid and memory sections each print one record per item, with raw
-//   meminfo lines, so the parser can check their exact form. An unterminated
-//   memory record is printed with a marker so the grammar rejects it.
+//   meminfo lines, so the parser can check their exact form. `mem.rc` is the
+//   status of that same read, and an unterminated last line absorbs the
+//   status line so the grammar rejects it.
 // - Supplies are enumerated by glob, never by word splitting, and links are
 //   never followed. Only an unmatched glob pattern is skipped, so an entry
 //   that cannot be inspected is reported as `err` instead of vanishing.
@@ -39,13 +45,14 @@ const SCRIPT = [
   // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
   'NL=$(echo; echo x); NL=${NL%x}',
   'o() { case "$2" in *"$NL"*) printf "%s=%s" "$1" "?multiline";; *) printf "%s=%s" "$1" "$2";; esac; echo; }',
-  'frame() { IFS= read -r v && test -n "$v" && ! IFS= read -r x && test -z "$x" && case "$v" in *"?"*) false;; *) printf "%s" "$v";; esac; }',
-  'one() { tr -c "[:print:]$NL" "?" 2>/dev/null < "$1" | frame; }',
+  'frame() { IFS= read -r v && test -n "$v" && case "$v" in *"?"*) false;; esac && k=0 && while test "$k" -lt "$1"; do IFS= read -r x && test "$x" = "=0" || return 1; k=$((k+1)); done && ! IFS= read -r x && test -z "$x" && printf "%s" "$v"; }',
+  'one() { { tr -c "[:print:]$NL" "?" 2>/dev/null < "$1"; echo "=$?"; } | frame 1; }',
+  'run2() { { "$@" 2>/dev/null; echo "=$?"; } | { tr -c "[:print:]$NL" "?"; echo "=$?"; } | frame 2; }',
   'if v=$(one /proc/sys/kernel/hostname); then o hostname "$v"; fi',
   'pgrep -x ardia >/dev/null 2>&1; o pgrep.rc "$?"',
   `A="${ARDIA_CLI}"; test -f "$A"; o ardia.cli.f "$?"; test -x "$A"; o ardia.cli.x "$?"`,
   'if test -f "$A" && test -x "$A"; then timeout -k 1 5 "$A" methods </dev/null >/dev/null 2>&1; o ardia.ready.rc "$?"; else o ardia.ready.rc skip; fi',
-  'u=$(id -u 2>/dev/null | tr -c "[:print:]$NL" "?" | frame) || u=; case "$u" in ""|*[!0-9]*) u=;; esac',
+  'u=$(run2 id -u) || u=; case "$u" in ""|*[!0-9]*) u=;; esac',
   // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
   'sock() { n=0; if test -z "$2"; then r=uid; elif ! test -e "$2" && ! test -L "$2"; then r=absent; elif test -d "$2" && test -r "$2" && test -x "$2"; then r=0; set +f; for p in "$2/$3"*; do case "${p##*/}" in "$3"|"$3"*[!0-9]*) ;; *) if test -S "$p"; then n=$((n+1)); fi;; esac; done; set -f; else r=1; fi; o "sock.$1.rc" "$r"; o "sock.$1.n" "$n"; }',
   // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
@@ -55,11 +62,12 @@ const SCRIPT = [
   'test -r /dev/kvm; o kvm.r "$?"',
   'test -w /dev/kvm; o kvm.w "$?"',
   'test -c /dev/nvidiactl; o gpu.rc "$?"',
-  'c=0; lv=absent; set +f; for f in /proc/acpi/button/lid/*/state; do if test -e "$f"; then c=$((c+1)); if v=$(one "$f"); then lv="$v"; else lv=err; fi; fi; done; set -f; if test "$c" -gt 1; then lv=multiple; fi; o lid "$lv"',
+  'c=0; lv=absent; set +f; for f in /proc/acpi/button/lid/*/state; do if test -e "$f" || test -L "$f"; then c=$((c+1)); if v=$(one "$f"); then lv="$v"; else lv=err; fi; fi; done; set -f; if test "$c" -gt 1; then lv=multiple; fi; o lid "$lv"',
   'if v=$(one /sys/class/dmi/id/chassis_type); then o chassis "$v"; else o chassis err; fi',
-  'if v=$(nproc 2>/dev/null | tr -c "[:print:]$NL" "?" | frame); then o cpus "$v"; else o cpus err; fi; nproc >/dev/null 2>&1; o cpus.rc "$?"',
+  'if v=$(run2 nproc); then o cpus "$v"; else o cpus err; fi',
   'm() { case "$1" in MemTotal:*) o mem.total "$1";; MemAvailable:*) o mem.available "$1";; esac; }',
-  'test -r /proc/meminfo; r=$?; tr -c "[:print:]$NL" "?" 2>/dev/null < /proc/meminfo | { while IFS= read -r l; do m "$l"; done; if test -n "$l"; then m "$l ?unterminated"; fi; }; o mem.rc "$r"',
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
+  '{ tr -c "[:print:]$NL" "?" 2>/dev/null < /proc/meminfo; echo "=$?"; } | { while IFS= read -r l; do case "$l" in =*) o mem.rc "${l#=}";; *) m "$l";; esac; done; }',
   'P=/sys/class/power_supply',
   'test -d "$P" && ls -1A "$P" >/dev/null 2>&1 && test -x "$P"; o ps.ls "$?"',
   // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
@@ -98,7 +106,6 @@ const SCHEMA = Object.freeze([
   { key: 'lid', value: /^(?:state: +[a-z]+|absent|err|multiple)$/ },
   { key: 'chassis', value: exact(`${COUNT}|err`) },
   { key: 'cpus', value: exact(`${COUNT}|err`) },
-  { key: 'cpus.rc', value: exact(RC) },
   { key: 'mem.total', value: meminfo('MemTotal'), optional: true },
   { key: 'mem.available', value: meminfo('MemAvailable'), optional: true },
   { key: 'mem.rc', value: exact(RC) },
@@ -239,10 +246,11 @@ function deriveAc({ records, supplies }) {
   if (supplies.some((supply) => !SUPPLY_TYPES.has(okValue(supply.type)))) return undefined;
   const relevant = supplies.filter((supply) => !okValue(supply.type).startsWith('USB'));
   if (relevant.some((supply) => badScope(supply.scope))) return undefined;
-  const mains = relevant.filter((supply) => okValue(supply.type) === 'Mains');
+  // Device-scoped supplies power a peripheral, never the host, so they leave before Mains is read.
+  const system = relevant.filter((supply) => !isDeviceScoped(supply));
+  const mains = system.filter((supply) => okValue(supply.type) === 'Mains');
   if (mains.some((supply) => !['0', '1'].includes(okValue(supply.online)))) return undefined;
   if (mains.some((supply) => okValue(supply.online) === '1')) return true;
-  const system = relevant.filter((supply) => !isDeviceScoped(supply));
   if (system.some((supply) => okValue(supply.type) === 'Battery')) return false;
   if (system.length === 0 && MAINS_CHASSIS.has(toCount(records.get('chassis')))) return true;
   return undefined;
@@ -256,7 +264,7 @@ const DERIVE = Object.freeze({
   gpu: ({ records }) => exitFlag(records.get('gpu.rc')),
   lid: ({ records }) => deriveLid(records),
   ac: (parsed) => deriveAc(parsed),
-  cpus: ({ records }) => countFrom(records, 'cpus.rc', () => toCount(records.get('cpus'))),
+  cpus: ({ records }) => toCount(records.get('cpus')),
   'mem.total.kib': ({ records }) => countFrom(records, 'mem.rc', () => meminfoCount(records.get('mem.total'))),
   'mem.available.kib': ({ records }) => countFrom(records, 'mem.rc', () => meminfoCount(records.get('mem.available'))),
 });
@@ -281,5 +289,7 @@ export function parseObservation(text, options) {
     const value = parsed ? derive(parsed) : undefined;
     facts[name] = makeFact(FACT_TYPES[name](value) ? value : undefined, receivedAtMs);
   }
-  return { host: parsed?.records.get('hostname') ?? null, observedAt: receivedAtMs, facts };
+  // The host must also pass the card name grammar, so that only a name a card can carry is ever matched.
+  const host = validHostname(parsed?.records.get('hostname')) ?? null;
+  return { host, observedAt: receivedAtMs, facts };
 }
