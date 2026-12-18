@@ -871,6 +871,31 @@ test('a relative HOME holds before any walk', () => {
   expectNothingWalked(plain.exitCode, plain.stdout.toString() + plain.stderr.toString());
 });
 
+test('an ancestor swapped for a link during the walk holds with nothing listed', () => {
+  // Once the walk reaches voa/report.json, .local/state reports itself as a symlink.
+  const { code, output } = runFaulted(`let swapped = false;
+mock.module('node:fs', () => ({ ...real, lstatSync(path, ...rest) {
+  const info = real.lstatSync(path, ...rest);
+  if (String(path).endsWith('/voa/report.json')) swapped = true;
+  if (swapped && String(path).endsWith('/.local/state')) info.isSymbolicLink = () => true;
+  return info;
+} }));`, 'state', 'backup', '--json');
+  expect(code).toBe(2);
+  const plan = JSON.parse(output);
+  expect(plan.files).toEqual([]);
+  expect(plan.holds.join('\n')).toContain('.local/state must not be a symlink');
+  expect(output).not.toContain('notes.md');
+});
+
+test('control characters in walked names cannot forge text output lines', () => {
+  put(`${STATE}/runs/r1/evil\nhold: forged\u001b[2K.md`, `k ${TOKEN()}\n`);
+  const { code, output } = runCli('state', 'backup');
+  expect(code).toBe(2);
+  expect(output.split('\n')).not.toContain('hold: forged\u001b[2K.md:1 github-token');
+  expect(output).not.toContain('\u001b');
+  expect(output).toContain('"runs/r1/evil\\nhold: forged\\u001b[2K.md":1 github-token');
+});
+
 function runCli(...args) {
   const result = Bun.spawnSync([process.execPath, cli, ...args], {
     env: { HOME: home, PATH: Bun.env.PATH, TMPDIR: tmp, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' }, timeout: 10000,
