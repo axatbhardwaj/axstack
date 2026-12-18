@@ -42,6 +42,9 @@ Terms, in this fixed order: ${TERMS.join(', ')} (state pass|fail|unknown|n/a).
            unknown and evidence.missing names the read ("tracker read of <expect>").
   consent  consent-ref.js check when hold-check holds with holdCode consent, or holds and a consent reference is
            given; n/a otherwise. A missing reference on a consent hold is unknown ("consent reference read").
+           evidence.scope compares reference.repo with step.target.repo and every PR the wait names
+           (case-insensitive), and reference.target with a {repo, ref} step's ref, as match, mismatch,
+           "not in hold" or "not comparable". Any mismatch fails; a repo that is not a match is never a pass.
            A pass is evidence for the parent, never a grant: evidence.use says so.
   forge    forge-collect.js collect --repo --pr (live) for a PR or forge fact. A structured PR wait always
            applies: record.waitKind own-pr-ci-review, a PR watch URL as record.wake.id, or a step.target with pr.
@@ -147,11 +150,28 @@ function trackerTerm(tracker) {
   return fromHelper('tracker', spawn('tracker-receipt', args, tracker.receipt), { expect });
 }
 
-function consentTerm(consent, { decision, holdCode }) {
+// Compare the reference's repo and target branch with the hold's structured target and PR wait, as labels only.
+// The hold carries a branch only as a {repo, ref} step target.
+function consentScope(reference, hold, wait) {
+  const target = isObject(hold.step?.target) ? hold.step.target : {};
+  const repos = new Set(wait.named.map((key) => key.slice(0, key.indexOf('#'))));
+  if (typeof target.repo === 'string') repos.add(target.repo.toLowerCase());
+  const repo = typeof reference?.repo !== 'string' ? 'not comparable' : !repos.size ? 'not in hold'
+    : [...repos].every((r) => r === reference.repo.toLowerCase()) ? 'match' : 'mismatch';
+  const ref = typeof target.ref !== 'string' ? 'not in hold' : target.ref === reference?.target ? 'match' : 'mismatch';
+  return { repo, target: ref };
+}
+
+function consentTerm(consent, { decision, holdCode }, hold, wait) {
   const applies = decision === 'hold' && (holdCode === 'consent' || consent !== undefined);
   if (!applies) return term('consent', 'n/a', decision === 'hold' ? 'not a consent hold' : 'no hold needs consent');
   if (!consent) return term('consent', 'unknown', { missing: 'consent reference read', use: CONSENT_USE });
-  return fromHelper('consent', spawn('consent-ref', ['check', '--input', '-'], consent), { use: CONSENT_USE });
+  const scope = consentScope(consent.reference, hold, wait);
+  const t = fromHelper('consent', spawn('consent-ref', ['check', '--input', '-'], consent), { use: CONSENT_USE, scope });
+  // Consent for another repository or branch is no evidence for this hold; an uncompared repository proves nothing.
+  if (Object.values(scope).includes('mismatch')) t.state = 'fail';
+  else if (scope.repo !== 'match' && t.state === 'pass') t.state = 'unknown';
+  return t;
 }
 
 const prKey = (repo, pr) => `${repo.toLowerCase()}#${pr}`;
@@ -205,7 +225,7 @@ export function handoff(data, file) {
   const input = parseInput(data);
   const hold = holdTerm(input.hold);
   const wait = prWait(input.hold);
-  const terms = [hold.t, trackerTerm(input.tracker), consentTerm(input.consent, hold), forgeTerm(input.forge, wait),
+  const terms = [hold.t, trackerTerm(input.tracker), consentTerm(input.consent, hold, input.hold, wait), forgeTerm(input.forge, wait),
     recordTerm(input.decisions, file)];
   return { schemaVersion: 1, tool: 'handoff-check', mode: 'check', terms, grantsAuthority: false };
 }
