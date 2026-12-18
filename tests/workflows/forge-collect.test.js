@@ -330,14 +330,19 @@ test('help names the read-only gh endpoints, the input schema and no writes', ()
   const help = result.stdout.toString();
   expect(result.exitCode).toBe(0);
   for (const text of ['gh api graphql', 'gh api --method GET', 'actions/runs?event=pull_request', 'actions/jobs/<jobId>/logs',
-    '--input FILE', 'actions?:', 'baseTipOid', 'ciRuns', 'ciRunsTruncated', 'httpStatus', 'unavailable', 'No writes', 'never grants authority',
-    'unexplained', 'isMergeQueueEnabled', 'cause not read', 'startedAt', 'databaseId', 'workflow id', ...TERM_NAMES]) {
+    '--ci-runs', 'pr facts', '--input FILE', 'actions?:', 'baseTipOid', 'ciRuns', 'ciRunsTruncated', 'httpStatus', 'unavailable',
+    'No writes', 'never grants authority',
+    'unexplained', 'isMergeQueueEnabled', 'cause not read', 'startedAt', 'databaseId', 'app slug', 'workflow id',
+    'No REST call is made', ...TERM_NAMES]) {
     expect(help).toContain(text);
   }
   for (const text of ['rules/branches', 'repos/OWNER/NAME', 'merge-method', 'rulesets']) expect(help).not.toContain(text);
 });
 
-for (const args of [['--repo', 'example/repo'], ['--repo', 'not a repo', '--pr', '1'], ['--input', '-', '--pr', '1'], ['--bogus']]) {
+for (const args of [
+  ['--repo', 'example/repo'], ['--repo', 'not a repo', '--pr', '1'], ['--input', '-', '--pr', '1'],
+  ['--input', '-', '--ci-runs'], ['--bogus'],
+]) {
   test(`usage error exits 1: ${args.join(' ')}`, () => {
     const result = Bun.spawnSync([process.execPath, '--no-env-file', cli, 'collect', ...args], { cwd: owned, stdin: Buffer.from('{}') });
     expect([result.exitCode, result.stdout.toString()]).toEqual([1, '']);
@@ -570,7 +575,10 @@ exit "$code"
 const liveRead = (change = {}, nameWithOwner = 'example/repo') => ({ data: { repository: { nameWithOwner,
   pullRequest: pullRequest({ url: 'https://github.com/example/repo/pull/7', ...change }) } } });
 
-function live(calls = {}, request = ['--repo', 'example/repo', '--pr', '7']) {
+const liveRequest = ['--repo', 'example/repo', '--pr', '7'];
+const ciRequest = [...liveRequest, '--ci-runs'];
+
+function live(calls = {}, request = liveRequest) {
   const bin = `${owned}/bin`;
   if (!existsSync(bin)) {
     mkdirSync(bin);
@@ -679,14 +687,21 @@ const jobsCall = (id, attempt) => `api --method GET repos/example/repo/actions/r
 const logCall = id => `api --method GET repos/example/repo/actions/jobs/${id}/logs`;
 const jsonReply = value => ({ out: JSON.stringify(value) });
 
-test('transport: GraphQL selects the current base and a failed Actions listing stays unknown', () => {
-  const { code, data, calls, queries } = live({ runs: reset });
+test('transport: default live reads use only GraphQL and still select the current base', () => {
+  const read = jsonReply(liveRead({ baseRef: { target: { oid: BASE_TIP } } }));
+  const { code, data, calls, queries } = live({ pr: read, recheck: read });
+  expect([code, calls]).toEqual([0, ['api graphql', 'api graphql']]);
+  expect(queries.match(/baseRef \{ target \{ oid \} \}/g)?.length).toBe(2);
+  expect(data.prFile).toMatchObject({ baseTipOid: BASE_TIP, ciRuns: null, ciRunsTruncated: true });
+});
+
+test('transport: an opted-in Actions listing that fails stays unknown', () => {
+  const { code, data, calls } = live({ runs: reset }, ciRequest);
   expect([code, data.blockers, calls]).toEqual([0, [], ['api graphql', runsCall, 'api graphql']]);
-  expect(queries).toContain('baseRef { target { oid } }');
   expect(data.prFile).toMatchObject({ ciRuns: null, ciRunsTruncated: true });
 });
 
-test('transport: fetches one job log for the highest id per workflow using only validated GET paths', () => {
+test('transport: --ci-runs fetches one job log for the highest id per workflow using only validated GET paths', () => {
   const older = ciRun({ id: 111, run_attempt: 99 });
   const latest = ciRun({ id: 222, run_attempt: 1 });
   const other = ciRun({ name: 'lint', id: 333, run_attempt: 2 });
@@ -697,7 +712,7 @@ test('transport: fetches one job log for the highest id per workflow using only 
     'jobs-333': jsonReply({ jobs: [job] }),
     'log-66': { out: `\uFEFF2026-12-18T20:56:53.1912922Z ${mergeLine()}\r\n` },
     [`log-${job.id}`]: { out: mergeLine(HEAD, STALE_BASE) },
-  });
+  }, ciRequest);
   expect([code, calls]).toEqual([0, ['api graphql', runsCall, jobsCall(222, 1), logCall(66), jobsCall(333, 2),
     logCall(job.id), 'api graphql']]);
   expect(data.prFile).toMatchObject({ baseTipOid: BASE_TIP, ciRunsTruncated: false, ciRuns: [
@@ -710,19 +725,19 @@ test('transport: fetches one job log for the highest id per workflow using only 
 test('transport: invalid UTF-8 anywhere in the job log leaves checkout evidence unknown', () => {
   const { data } = live({ runs: jsonReply(runs(ciRun())), 'jobs-50378633557': jsonReply({ jobs: [job] }),
     [`log-${job.id}`]: { out: Buffer.concat([Buffer.from(`${mergeLine()}\n`), Buffer.from([0xff])]) },
-  });
+  }, ciRequest);
   expect(data.prFile).toMatchObject({ ciRunsTruncated: false, ciRuns: [{ testedBaseSha: null }] });
 });
 
 test('transport: malformed runs cannot generate job paths', () => {
-  const { data, calls } = live({ runs: jsonReply(runs(ciRun({ id: '1/logs?x=1' }), ciRun({ run_attempt: -1 }))) });
+  const { data, calls } = live({ runs: jsonReply(runs(ciRun({ id: '1/logs?x=1' }), ciRun({ run_attempt: -1 }))) }, ciRequest);
   expect(calls).toEqual(['api graphql', runsCall, 'api graphql']);
   expect(data.prFile).toMatchObject({ ciRunsTruncated: true, ciRuns: [] });
 });
 
 test('transport: an invalid REST head or failed first GraphQL read skips Actions calls', () => {
   for (const pr of [jsonReply(liveRead({ headRefOid: HEAD.toUpperCase() })), jsonReply(liveRead({ headRefOid: 'no' })), reset]) {
-    expect(live({ pr }).calls).toEqual(['api graphql', 'api graphql']);
+    expect(live({ pr }, ciRequest).calls).toEqual(['api graphql', 'api graphql']);
   }
 });
 
@@ -900,8 +915,8 @@ for (const request of [
   });
 }
 
-test('request: a valid request with no matching runs makes one GET between GraphQL reads', () => {
-  const { calls, data } = live({ runs: jsonReply(runs()) });
+test('request: an opted-in request with no matching runs makes one GET between GraphQL reads', () => {
+  const { calls, data } = live({ runs: jsonReply(runs()) }, ciRequest);
   expect(calls).toEqual(['api graphql', runsCall, 'api graphql']);
   expect(data.prFile).toMatchObject({ ciRunsTruncated: false, ciRuns: [] });
 });
