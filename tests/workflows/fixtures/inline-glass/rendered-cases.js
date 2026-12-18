@@ -43,6 +43,7 @@ export const renderedCases = [
   fail('card with transparent color and opaque image', page(`${reset} .card{background-image:linear-gradient(red,red)}`, card), 'glass-cards'),
   fail('viewport-only shell paint', page(`${reset} @media (min-width: 700px){body{background:red}}`), 'transparent-shell'),
   fail('computed over-limit modern alpha', page(`${reset} .card{background:color-mix(in oklab,var(--card) 34.1%,transparent)}`, card), 'glass-cards'),
+  pass('computed missing alpha paints transparent', page('html{background:oklch(.7 .1 30 / none)} .card{background:color(srgb 1 0 0 / none)}', card)),
   pass('percentage before theme token', page(`${reset} .card{background:color-mix(in oklch,20% var(--accent),transparent)}`, card)),
   pass('compound marks outside the shell', page(`${reset} .legend .mark.series-a{background:red}`, '<main class="legend"><i class="mark series-a"></i></main>')),
   fail('mark on the wrapper does not exempt it', page(`${reset} .mark.series-a{background:red}`, '<main class="mark series-a"></main>'), 'transparent-shell'),
