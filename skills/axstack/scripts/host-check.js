@@ -461,7 +461,7 @@ function parseSystemdTimerLine(line) {
 function checkTimers(env) {
   const systemctlBin = findOnPath('systemctl', env.PATH);
   if (!systemctlBin) return summarizeGroup([makeFact('systemd.timers', 'unknown', 'systemctl not found on PATH')]);
-  const res = runCmd([systemctlBin, '--user', 'list-timers', '--all', '--full', '--no-pager', '--no-legend'], env, { allow: SYSTEMCTL_ENV_ALLOW });
+  const res = runCmd([systemctlBin, '--user', 'list-timers', '--all', '--full', '--no-pager', '--no-legend'], env, { allow: SYSTEMCTL_ENV_ALLOW, fixed: { TZ: 'UTC' } });
   if (!res.ok || res.exitCode !== 0) {
     return summarizeGroup([makeFact('systemd.timers', 'unknown', `systemctl --user list-timers unavailable${res.ok ? ` (exit ${res.exitCode})` : ''}`)]);
   }
