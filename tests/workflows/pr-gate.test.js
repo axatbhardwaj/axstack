@@ -139,6 +139,24 @@ test('built-in and explicit repository stops report exact paths and globs, inclu
   expect(JSON.parse(readFileSync(repoStops, 'utf8')).stops).toContain('skills/axstack/sandbox');
 });
 
+test('only built-in auth patterns exempt bounded author words throughout a path', () => {
+  const exempt = ['author-isolation.js', 'docs/authors.md', 'authored/by_author.authorship'];
+  const sensitive = ['authorization.js', 'oauth/x.js', 'lib/authority.ts', 'auth.ts', 'src/auth/x',
+    'author/auth.js', 'coauthor.md', 'author+name.js', 'author-secret.js'];
+  git('checkout', '--detach', '-q', base);
+  for (const path of [...exempt, ...sensitive]) put(path);
+  const tip = commit('test: distinguish authors from auth');
+  git('checkout', '--detach', '-q', risk);
+  const policy = `${owned}/auth.json`;
+  const check = stops => {
+    writeFileSync(policy, JSON.stringify({ stops }));
+    return facts(tip, undefined, '--stops', policy).data.terms['stop-paths'].evidence;
+  };
+  expect(check([]).matches.map(m => m.path)).toEqual(sensitive.sort());
+  const explicit = check(['**/*auth*', '**/*auth*/**']);
+  for (const path of exempt) expect(explicit.blockedPaths).toContain(path);
+});
+
 test('automatically reads stops from the specified repo', () => {
   expect(facts(risk).data.terms['stop-paths'].evidence.matches).toContainEqual({ path: 'docs/readme.md', patterns: ['docs/**'] });
 });
