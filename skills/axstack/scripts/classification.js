@@ -10,10 +10,10 @@ export function completeFacts(packet) {
     new Set(rows.map(({ id }) => id)).size === rows.length;
 }
 
-export function classificationTarget({ pools, settings, catalogs }) {
+export function classificationTarget({ pools, settings, catalogs }, { recentReport = false } = {}) {
   const pool = pools.google;
-  if (!settings || !Array.isArray(catalogs) || !measuredPool(pool) || pool.stale || pool.partial || pool.degraded) return null;
-  const google = catalogs.filter((catalog) => catalog.driver === 'antigravity');
+  if (!settings || !Array.isArray(catalogs) || !measuredPool(pool) || (pool.stale && !recentReport) || pool.partial || pool.degraded) return null;
+  const google = catalogs.filter((catalog) => catalog.driver === 'antigravity' && catalog.enabled === true && catalog.status === 'ready');
   if (google.length !== 1) return null;
   for (const key of ['helium', 'neon']) {
     const matches = google[0].models?.filter((model) => model.slug === modelSpec(key).model) ?? [];
