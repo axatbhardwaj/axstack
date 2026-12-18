@@ -21,11 +21,15 @@ function runSuite(source) {
 }
 
 test('a run that leaves an entry in the suite TMPDIR exits non-zero and names it', () => {
+  // A real fixture under the cache's name must still count, so the fix never filters it out.
   const r = runSuite(`import { test } from 'bun:test';
-import { writeFileSync } from 'node:fs';
-test('leaks', () => writeFileSync(process.env.TMPDIR + '/leaked-fixture', 'x'));`);
+import { mkdirSync, writeFileSync } from 'node:fs';
+test('leaks', () => {
+  mkdirSync(process.env.TMPDIR + '/bun');
+  writeFileSync(process.env.TMPDIR + '/bun/fixture', 'x');
+});`);
   expect(r.out).toContain('1 leftover entries in suite TMPDIR');
-  expect(r.err).toContain('leaked-fixture');
+  expect(r.err).toMatch(/^bun$/m);
   expect(r.code).toBe(1);
 });
 
