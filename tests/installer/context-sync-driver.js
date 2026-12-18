@@ -1,5 +1,5 @@
 // Shared test driver for context journal/recovery tests: direct import, --preload child, and OS shard worker.
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { applyContext, recoverContext } from '../../src/context-apply.js';
 import { projectFile } from '../../src/context-block.js';
 import { FILES, PROFILE, STATE, contextFiles } from '../../src/context-files.js';
@@ -14,6 +14,18 @@ const SELF = import.meta.filename;
 export const SENTINEL = '.axstack-sentinel.txt';
 export const SENTINEL_TEXT = 'untouched sentinel bytes\n';
 export const DRIVER_REPO = { id: 101, ownerId: 9, fullName: 'alice/axstack-context' };
+
+export function copyTree(from, to) {
+  const st = lstatSync(from);
+  if (st.isDirectory()) {
+    mkdirSync(to, { recursive: true, mode: st.mode & 0o777 });
+    for (const name of readdirSync(from)) copyTree(`${from}/${name}`, `${to}/${name}`);
+    chmodSync(to, st.mode & 0o777);
+  } else {
+    writeFileSync(to, readFileSync(from), { mode: st.mode & 0o777 });
+    chmodSync(to, st.mode & 0o777);
+  }
+}
 
 export function putSeed(home, rel, text, mode = 0o600) {
   const full = `${home}/${rel}`;
@@ -194,7 +206,7 @@ function assertConverged(home, ctx, label, expectedState = null, logSecond = fal
 }
 
 function runShard({ name, mode, spec, dir, base, saved1, saved2, ctx, tasks }) {
-  const restore = (from, to) => { rmSync(to, { recursive: true, force: true }); cpSync(from, to, { recursive: true }); };
+  const restore = (from, to) => { rmSync(to, { recursive: true, force: true }); copyTree(from, to); };
   let totalStates = 0, recoverL1Runs = 0, recoverL2Runs = 0;
   function exhaust(tag, depth) {
     restore(dir, saved1);
