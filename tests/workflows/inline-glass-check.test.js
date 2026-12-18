@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { findChromium } from '../../skills/axstack/scripts/mermaid-export.js';
 import { mermaidFigure } from '../../skills/axstack/scripts/mermaid-figure.js';
-import { bomShellPage, colorTokenPage, colorTokens, loadPaintCases, renderedCases } from './fixtures/inline-glass/rendered-cases.js';
+import { bomShellPage, colorTokenPage, colorTokens, loadPaintCases, renderedCases, settleCases } from './fixtures/inline-glass/rendered-cases.js';
 
 const checker = `${import.meta.dir}/../../skills/axstack-explain/scripts/inline-glass-check.js`;
 const fixtures = `${import.meta.dir}/fixtures/inline-glass`;
@@ -64,16 +64,20 @@ for (const { name, html, rule, target } of renderedCases) {
   }), timeout);
 }
 
-for (const { name, html, rule, target } of loadPaintCases) {
+for (const { name, html, rule, target, observed = [], noComputedPaletteFinding } of [...loadPaintCases, ...settleCases]) {
   test.skipIf(!browser)(name, () => withDocument(html, (file) => {
     const observations = Array.from({ length: 10 }, (_, index) => {
       const { exitCode, stdout, stderr } = runBrowser('--json', file);
       const findings = exitCode === 0 || exitCode === 2 ? JSON.parse(stdout).findings : [];
-      const matches = rule ? findings.some((finding) => finding.rule === rule && finding.target === target) : !findings.length;
-      return exitCode === (rule ? 2 : 0) && matches ? null : { run: index + 1, exitCode, findings, stderr };
+      const required = rule ? [[rule, target], ...observed] : [];
+      const matches = rule ? required.every(([rule, target]) =>
+        findings.some((finding) => finding.rule === rule && finding.target === target)) : !findings.length;
+      const incidentalSwitch = noComputedPaletteFinding && findings.some(({ rule, target }) =>
+        rule === 'no-palette-switch' && target !== 'style');
+      return exitCode === (rule ? 2 : 0) && matches && !incidentalSwitch ? null : { run: index + 1, exitCode, findings, stderr };
     });
     expect(observations.filter(Boolean)).toEqual([]);
-  }), timeout);
+  }), 90_000);
 }
 
 test.skipIf(!browser)('all T3 sentinel tokens are defined', () => withDocument(colorTokenPage, (file) => {
