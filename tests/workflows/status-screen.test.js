@@ -419,3 +419,9 @@ test('unknown key names are escaped to ASCII on stderr', () => {
   expect(result.err).toMatch(/^[\x20-\x7e]*\n$/);
   expect(result.err).toContain('"x\\u2028y\\u001b"');
 });
+
+test('--help states the output escaping and the caller duty to escape values for display', () => {
+  const help = run(['--help'], '').out;
+  expect(help).toContain('\\uXXXX');
+  expect(help).toContain('Callers must escape every value before showing it to people');
+});
