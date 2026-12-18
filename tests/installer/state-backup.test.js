@@ -3,7 +3,7 @@ import {
   constants, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync,
   writeFileSync,
 } from 'node:fs';
-import { defaultRun, selectState, stateBackup } from '../../src/state-backup.js';
+import { carriesBinding, defaultRun, selectState, stateBackup } from '../../src/state-backup.js';
 import { makeTempRoot } from './helpers.js';
 import { outsideTree, runChild, spied as spiedAt, spyPrelude } from './state-fixture.js';
 
@@ -684,3 +684,12 @@ for (const [name, change] of Object.entries(BINDING_SWAPS)) {
     expect(plan.files.filter(f => f.path.startsWith('repos.json'))).toEqual([]);
   });
 }
+
+test('the selection carries the binding only with byte-identical repos.json contents', () => {
+  const validated = new TextEncoder().encode(BINDING);
+  const same = new TextEncoder().encode(BINDING);
+  const flipped = new TextEncoder().encode(BINDING.replace('alice', 'alicf'));
+  expect(carriesBinding(new Map([['repos.json', same]]), validated)).toBe(true);
+  expect(carriesBinding(new Map([['repos.json', flipped]]), validated)).toBe(false);
+  expect(carriesBinding(new Map(), validated)).toBe(false);
+});
