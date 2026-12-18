@@ -10,25 +10,29 @@ the decision and stop at the requested outcome.
 
 ## Intake
 
-1. Read the request, plan and open issues or PRs. Pin repo and revisions.
-   Trace a representative caller to its result. Identify the problem, users,
-   current behavior, desired outcome, constraints and exclusions.
+1. **Align** on the observed problem, scope, exclusions, decisions and
+   design rung, then stop before building, because plans grant no authority.
+   Check the request, plan and open work, pin revisions and trace a caller
+   to verify users' current and desired outcomes. For rung 0 (inside one
+   module's existing interface) use one ticket with no fan-out, because one
+   author suffices. For rungs 1–2 require a sketch and concept map in the spec,
+   so that dependencies are visible.
 2. Track **defi-com** work only in Linear via Executor. Access Notion only
    via Executor with the intended account. Before opening a stream, check
    lead, cycle, start date, status, assignee, scope and dependencies. Leave
    future or other-lead work pending explicit assignment, because visibility
    grants no ownership.
-3. Use GitHub for other repos' specs and issues. Reserve Linear for
-   **defi-com**. Ask before creating an artifact if its issue, PR or file is
-   unclear. Draft in chat until resolved.
+3. Use GitHub for other repos' specs and issues. Draft in chat until the
+   owner confirms any unclear issue, PR or file, because publication
+   needs a known target.
 4. Coordinate shared infrastructure and interfaces with their owners before
    opening a stream, because they need one compatible change order.
 
 ## Decide
 
-Read the project glossary during alignment. Test ambiguous terms with
-examples before updating the glossary, so that each change resolves a real
-distinction. Use an ADR for decisions that outlive the ticket.
+Read the glossary during alignment and test ambiguous terms with examples before
+edits, so that changes resolve real distinctions. Use an ADR for decisions
+that outlive the ticket.
 
 Proceed autonomously on reversible choices in scope, because the existing
 grant covers them.
@@ -51,25 +55,24 @@ questions open. Prototypes stay in scratch and grant no push or release authorit
 
 ## Spec and tickets
 
-Load relevant glossary terms for specs and tickets, so that drafts use the
-accepted meanings. Lead with the outcome, example and open decisions. Include
+Use glossary terms, so that meanings match. Lead with the outcome, example
+and open decisions. Include
 the chosen approach, rationale, alternatives, constraints, exclusions, risks
 and rollback. Detail capability inputs, outputs, dependencies, failures and
 observable acceptance. Address applicable data ownership, compatibility,
 security and rollout. Distinguish facts, proposals and estimates. Link sources.
 Update drafts in place and resolve conflicts before seeking approval.
 
-For substantial changes, read back the approved revision and map requirements
-to independently demonstrable slices. Each ticket needs accepted requirement
-IDs and revision, outcome, exclusions, owner, dependencies, target, acceptance
-checks, a plausible false success and evidence that rules it out. Name consumed
-and produced interfaces, parallel slices and the integration check. Run the
-[local checker](../axstack/scripts/ticket-check.js) before handoff, so that
-omissions and reference conflicts surface. Read slices for overlap and verify
-that planned proof rules out false success. Pin amendments separately and get
+Read back the approved revision and split multi-ticket maps into concepts
+and syncs, so that each slice is demonstrable. Set `designDiagram` from
+`--mermaid` and check the spec's first ELK diagram with `--spec`, so that
+[ticket-check](../axstack/scripts/ticket-check.js) catches drift. Run
+`ticket-check` until it passes, because invalid maps block handoff. Show the
+diagram inline whenever presenting a spec or map to the owner, so that they
+can inspect it. Verify proof rules out false success. Pin amendments and get
 acceptance before dependent work.
 
-One authorized publisher writes the selected tickets and verifies tracker
-links, scope, owners and dependency direction against the draft.
+One authorized publisher files tickets and checks links, scope, owners and
+dependency direction against the draft.
 Return full URLs. For delivery, give [Implement](../axstack-implement/SKILL.md)
 the accepted revision, glossary terms, checked map and open decisions.
