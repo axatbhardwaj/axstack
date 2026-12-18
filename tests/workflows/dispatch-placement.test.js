@@ -84,6 +84,22 @@ describe('dispatch --linked-capabilities', () => {
     expect(rest).toEqual(plain.json);
   });
 
+  test('a provider the driver lacks or cannot run is placed whole on the linked host', () => {
+    const missing = caps();
+    missing.providers = missing.providers.filter((p) => p.providerInstanceId !== 'codex');
+    const blocked = caps({ codexModels: ['gpt-6.2-sol'] });
+    blocked.providers[0].canRunChildTask = false;
+    for (const driver of [missing, blocked]) {
+      const fx = fixture([host('iobook')], driver);
+      expect(fx.without().exitCode).toBe(2);
+      const r = fx.withLinked();
+      expect(r.exitCode).toBe(0);
+      for (const seat of seats(r.json).filter((s) => s.lab === 'openai')) {
+        expect([seat.target.model, seat.placement.label]).toEqual([ASTRA, 'iobook']);
+      }
+    }
+  });
+
   test('two serving hosts place the seat on the first in file order', () => {
     const r = fixture([host('iobook'), host('iobox')]).withLinked();
     expect(r.exitCode).toBe(0);
