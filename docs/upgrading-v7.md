@@ -414,6 +414,7 @@ is blocked and no `prFile` is produced.
                           "__typename": "CheckRun",
                           "name": "ci",
                           "status": "COMPLETED",
+                          "startedAt": "2026-01-01T00:00:00Z",
                           "conclusion": "SUCCESS"
                         }
                       ]
@@ -738,6 +739,7 @@ from the Enterprise server and collect them with `--input`.
                           "__typename": "CheckRun",
                           "name": "ci",
                           "status": "COMPLETED",
+                          "startedAt": "2026-01-01T00:00:00Z",
                           "conclusion": "SUCCESS"
                         }
                       ]
@@ -827,6 +829,7 @@ from the Enterprise server and collect them with `--input`.
                           "__typename": "CheckRun",
                           "name": "ci",
                           "status": "COMPLETED",
+                          "startedAt": "2026-01-01T00:00:00Z",
                           "conclusion": "SUCCESS"
                         }
                       ]
@@ -933,6 +936,7 @@ which could not find it, and exited 2. 7.0.0 exits 1 before asking.
                           "__typename": "CheckRun",
                           "name": "ci",
                           "status": "COMPLETED",
+                          "startedAt": "2026-01-01T00:00:00Z",
                           "conclusion": "SUCCESS"
                         }
                       ]
@@ -1682,6 +1686,7 @@ check, so that another member of a class needs no new case.
                           "__typename": "CheckRun",
                           "name": "ci",
                           "status": "COMPLETED",
+                          "startedAt": "2026-01-01T00:00:00Z",
                           "conclusion": "SUCCESS"
                         }
                       ]
@@ -1907,6 +1912,7 @@ Wait records with `wait-record.js build`, so that each input keeps its shape.
                           "__typename": "CheckRun",
                           "name": "ci",
                           "status": "COMPLETED",
+                          "startedAt": "2026-01-01T00:00:00Z",
                           "conclusion": "SUCCESS"
                         }
                       ]
@@ -1996,6 +2002,7 @@ Wait records with `wait-record.js build`, so that each input keeps its shape.
                           "__typename": "CheckRun",
                           "name": "ci",
                           "status": "COMPLETED",
+                          "startedAt": "2026-01-01T00:00:00Z",
                           "conclusion": "SUCCESS"
                         }
                       ]
