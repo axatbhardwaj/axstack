@@ -63,13 +63,46 @@ const seedCore = (dir, text, mode) => { mkdirSync(dir, { recursive: true, mode: 
 const initSync = (dir, remoteFiles, commit) => { mkdirSync(dir, { recursive: true, mode: 0o700 }); putSeed(dir, SENTINEL, SENTINEL_TEXT); expect(runMode('sync', dir, { remoteFiles, commit }).action).toBe('applied'); };
 
 const SCENARIOS = [
-  { name: '0644-adoption', mode: 'sync', depth: 1, spec: { remoteFiles: { 'core.md': 'Adopt core.\n' }, commit: C1 }, seed: dir => seedCore(dir, 'Adopt core.\n', 0o644) },
-  { name: '0755-hosts-shrink', mode: 'sync', depth: 1, spec: { remoteFiles: { 'core.md': 'Shrunk.\n' }, commit: C2 }, seed: dir => { initSync(dir, { 'core.md': 'Seed.\n', 'hosts/io.md': CARD_IO }, C1); chmodSync(`${dir}/${PROFILE}/hosts`, 0o755); } },
-  { name: 'empty-preexisting-hosts', mode: 'sync', depth: 1, spec: { remoteFiles: { 'core.md': 'Core v2.\n' }, commit: C2 }, seed: dir => { initSync(dir, { 'core.md': 'Seed.\n' }, C1); mkdirSync(`${dir}/${PROFILE}/hosts`, { mode: 0o755 }); chmodSync(`${dir}/${PROFILE}/hosts`, 0o755); } },
-  { name: 'fresh-install', mode: 'install', depth: 1, spec: {}, seed: dir => seedCore(dir, 'Fresh local core.\n', 0o600) },
-  { name: 'dirs-only-sync', mode: 'sync', depth: 2, spec: { remoteFiles: { 'core.md': 'Dirs only.\n' }, commit: C1 }, seed: dir => { initSync(dir, { 'core.md': 'Dirs only.\n' }, C1); mkdirSync(`${dir}/${PROFILE}/hosts`, { mode: 0o755 }); chmodSync(`${dir}/${PROFILE}/hosts`, 0o755); } },
-  { name: 'final-entry-failure', mode: 'sync', depth: 1, spec: { remoteFiles: { 'core.md': 'After final fail.\n' }, commit: C2 }, seed: dir => initSync(dir, { 'core.md': 'Before final fail.\n' }, C1) },
+  { name: '0644-adoption', mode: 'sync', depth: 1, spec: { remoteFiles: { 'core.md': 'Adopt core.\n' }, commit: C1 }, seed: dir => seedCore(dir, 'Adopt core.\n', 0o644), min: { partial: 14, meta: 14, rename: 14, unlink: 10, mkdir: 10, rmdir: 6, recL1: 500, recL2: 0 } },
+  { name: '0755-hosts-shrink', mode: 'sync', depth: 1, spec: { remoteFiles: { 'core.md': 'Shrunk.\n' }, commit: C2 }, seed: dir => { initSync(dir, { 'core.md': 'Seed.\n', 'hosts/io.md': CARD_IO }, C1); chmodSync(`${dir}/${PROFILE}/hosts`, 0o755); }, min: { partial: 21, meta: 22, rename: 21, unlink: 5, mkdir: 2, rmdir: 3, recL1: 1000, recL2: 0 } },
+  { name: 'empty-preexisting-hosts', mode: 'sync', depth: 1, spec: { remoteFiles: { 'core.md': 'Core v2.\n' }, commit: C2 }, seed: dir => { initSync(dir, { 'core.md': 'Seed.\n' }, C1); mkdirSync(`${dir}/${PROFILE}/hosts`, { mode: 0o755 }); chmodSync(`${dir}/${PROFILE}/hosts`, 0o755); }, min: { partial: 20, meta: 21, rename: 20, unlink: 4, mkdir: 2, rmdir: 3, recL1: 1000, recL2: 0 } },
+  { name: 'fresh-install', mode: 'install', depth: 1, spec: {}, seed: dir => seedCore(dir, 'Fresh local core.\n', 0o600), min: { partial: 9, meta: 9, rename: 9, unlink: 9, mkdir: 10, rmdir: 6, recL1: 200, recL2: 0 } },
+  { name: 'dirs-only-sync', mode: 'sync', depth: 2, spec: { remoteFiles: { 'core.md': 'Dirs only.\n' }, commit: C1 }, seed: dir => { initSync(dir, { 'core.md': 'Dirs only.\n' }, C1); mkdirSync(`${dir}/${PROFILE}/hosts`, { mode: 0o755 }); chmodSync(`${dir}/${PROFILE}/hosts`, 0o755); }, min: { partial: 2, meta: 3, rename: 2, unlink: 4, mkdir: 2, rmdir: 3, recL1: 30, recL2: 10 } },
+  { name: 'final-entry-failure', mode: 'sync', depth: 1, spec: { remoteFiles: { 'core.md': 'After final fail.\n' }, commit: C2 }, seed: dir => initSync(dir, { 'core.md': 'Before final fail.\n' }, C1), min: { partial: 20, meta: 20, rename: 20, unlink: 4, mkdir: 1, rmdir: 2, recL1: 1000, recL2: 0 } },
 ];
+
+function countCategories(ops) {
+  const c = { partial: 0, meta: 0, rename: 0, unlink: 0, mkdir: 0, rmdir: 0 };
+  for (const line of ops) {
+    const op = line.split(':')[2];
+    if (op === 'write-partial') c.partial += 1;
+    else if (op === 'chmod' || op === 'fchmod' || op === 'chown' || op === 'fchown') c.meta += 1;
+    else if (op in c) c[op] += 1;
+  }
+  return c;
+}
+
+function verifyShardAccounting(shards, totals, plannedTotal) {
+  const seen = new Set();
+  for (let i = 0; i < shards.length; i += 1) {
+    const out = totals[i], expectedTags = shards[i].tags;
+    if (!out || out.tasksRun !== expectedTags.length || !out.perTask || typeof out.perTask !== 'object') {
+      throw new Error(`${shards[i].label}: shard ran ${out?.tasksRun ?? 'missing'} of ${expectedTags.length} tasks`);
+    }
+    let sum = 0;
+    for (const tag of expectedTags) {
+      const n = out.perTask[tag];
+      if (!Number.isInteger(n) || n < 1) throw new Error(`${shards[i].label}: missing or zero count for task ${tag}`);
+      sum += n;
+      seen.add(tag);
+    }
+    if (Object.keys(out.perTask).length !== expectedTags.length || out.totalStates !== sum) {
+      throw new Error(`${shards[i].label}: state count mismatch (${out.totalStates} vs ${sum})`);
+    }
+  }
+  if (seen.size !== plannedTotal) throw new Error(`planned ${plannedTotal} tasks, accounted for ${seen.size}`);
+  return seen.size;
+}
 
 async function exerciseScenario(sc) {
   const started = Date.now(), workBase = `${suiteRoot}/run-${sc.name}`, followUp = { mode: sc.mode, spec: sc.spec };
@@ -111,13 +144,15 @@ async function exerciseScenario(sc) {
       saved1: `${workBase}/saved1-${s}`, saved2: `${workBase}/saved2-${s}`,
       ctx: { allBeforeJson, allAfterJson, doctorBefore, doctorAfter, followUp }, tasks,
     }));
-    return { payloadPath, label: `${sc.name}:slot-${s}(${tasks[0].tag}..${tasks.at(-1).tag})` };
+    return { payloadPath, tags: tasks.map(t => t.tag), label: `${sc.name}:slot-${s}(${tasks[0].tag}..${tasks.at(-1).tag})` };
   });
 
   try {
     const totals = await Promise.all(shards.map(s => runShardProc(s.payloadPath, s.label)));
+    const tasksRun = verifyShardAccounting(shards, totals, allTasks.length);
+    const cats = countCategories([...forwardOps, ...rbProbe.postOps]);
     return {
-      scenario: sc.name, forwardOps: forwardOps.length, caughtRollbackOps,
+      scenario: sc.name, tasksRun, plannedTasks: allTasks.length, forwardOps: forwardOps.length, caughtRollbackOps, cats,
       recoverL1Runs: totals.reduce((a, b) => a + b.recoverL1Runs, 0), recoverL2Runs: totals.reduce((a, b) => a + b.recoverL2Runs, 0),
       totalStates: 1 + totals.reduce((a, b) => a + b.totalStates, 0), ms: Date.now() - started,
     };
@@ -125,6 +160,8 @@ async function exerciseScenario(sc) {
 }
 
 test('crash harness bounds hung children and shards with named timeouts and reaps them', async () => {
+  expect(() => verifyShardAccounting([{ label: 's0', tags: ['fwd-1'] }], [{ tasksRun: 0, perTask: {}, totalStates: 0 }], 1))
+    .toThrow('shard ran 0 of 1 tasks');
   const dir = `${suiteRoot}/hang`;
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   expect(() => spawnDriver('hang', dir, { ms: 5_000 }, {}, { driverPath: bundledDriver, timeoutMs: 150, label: 'hang-scenario:state-1' }))
@@ -142,8 +179,12 @@ test('crash harness bounds hung children and shards with named timeouts and reap
 for (const sc of SCENARIOS) {
   test(`crash harness (${sc.name}): forward, caught-rollback and nested recovery kills converge`, async () => {
     const row = await exerciseScenario(sc);
-    console.log(`CRASH_SUMMARY ${row.scenario}: fwd=${row.forwardOps} rb=${row.caughtRollbackOps} recL1=${row.recoverL1Runs} recL2=${row.recoverL2Runs} states=${row.totalStates} ms=${row.ms}`);
-    expect(row.forwardOps).toBeGreaterThan(0);
-    expect(row.totalStates).toBeGreaterThan(0);
+    const { partial, meta, rename, unlink, mkdir, rmdir } = row.cats;
+    console.log(`CRASH_SUMMARY ${row.scenario}: tasks=${row.tasksRun}/${row.plannedTasks} fwd=${row.forwardOps} rb=${row.caughtRollbackOps} partial=${partial} meta=${meta} rename=${rename} unlink=${unlink} mkdir=${mkdir} rmdir=${rmdir} recL1=${row.recoverL1Runs} recL2=${row.recoverL2Runs} states=${row.totalStates} ms=${row.ms}`);
+    expect(row.tasksRun).toBe(row.plannedTasks);
+    for (const [k, min] of Object.entries(sc.min)) {
+      const actual = k === 'recL1' ? row.recoverL1Runs : k === 'recL2' ? row.recoverL2Runs : row.cats[k];
+      expect(actual, `${sc.name}:${k}`).toBeGreaterThanOrEqual(min);
+    }
   }, 150_000);
 }
