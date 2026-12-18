@@ -156,6 +156,49 @@ for (const [name, line] of Object.entries(LONG_LINES)) {
   });
 }
 
+// One adversarial unit per rule, repeated to the target size. Quadratic growth is 16 times per 4 times the
+// input, so a generous 10 times ratio with a small floor separates it from noise, plus an absolute limit.
+const SCALING_UNITS = {
+  'github-token': `ghp_${'a'.repeat(19)} `,
+  'anthropic-key': `sk-ant-${'a'.repeat(19)} `,
+  'openai-key': `sk-${'a'.repeat(19)}!`,
+  'google-api-key': `AIza${'a'.repeat(34)} `,
+  'aws-access-key': `AKIA${'A'.repeat(15)} `,
+  'slack-token': 'xoxb-aaaaaaaa ',
+  'npm-token': `npm_${'a'.repeat(35)} `,
+  'private-key': '-----BEGIN A A ',
+  'jwt run': '-eyJaaaaaaaa',
+  'jwt dots': 'eyJaaaaaaaa.',
+  'op-reference': 'op:/',
+  'authorization-header': ' authorization: bearer',
+  'url-credentials': 'a://b:c',
+  'url userinfo run': 'a://b:c:d:e',
+  'field dotted': 'a.',
+  'field chain': 'a=',
+  'flag': '--a ',
+  'trailing key': 'a.b',
+  'escapes': '\\"',
+};
+const sized = (unit, size) => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
+const timed = line => {
+  let best = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < 3; i++) {
+    const started = performance.now();
+    scanText('big.txt', line);
+    best = Math.min(best, performance.now() - started);
+  }
+  return best;
+};
+for (const [name, unit] of Object.entries(SCALING_UNITS)) {
+  test(`scan time for ${name} lines grows linearly`, () => {
+    // A trailing separator also exercises the end-of-line key check.
+    const small = timed(`${sized(unit, 64 * 1024)}:`);
+    const large = timed(`${sized(unit, 256 * 1024)}:`);
+    expect(large).toBeLessThan(Math.max(10 * small, 25));
+    expect(large).toBeLessThan(250);
+  });
+}
+
 test('a credential key near the end of a long line still holds', () => {
   expect(scanText('big.txt', `${'x '.repeat(50_000)}password=1`).map(f => f.rule)).toEqual(['credential-field']);
 });
