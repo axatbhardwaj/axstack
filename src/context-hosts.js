@@ -33,10 +33,11 @@ export function parseHostCard(name, text) {
 // Cards sorted by host, or null without hosts/, because unseeded hosts have no cards yet.
 export function readHosts(files) {
   const names = listMarkdown(files, directory);
-  return names && names.map(name => {
+  const cards = names?.map(name => {
     requireSafe(/^[a-z0-9][a-z0-9-]*\.md$/.test(name));
     return parseHostCard(name, profileText(files, `hosts/${name.slice(0, -3)}`));
-  }).sort((left, right) => (left.host < right.host ? -1 : 1));
+  });
+  return cards?.sort((left, right) => (left.host < right.host ? -1 : 1)) ?? null;
 }
 
 // Kernel hostname without node:os, because src/ allows only the node:fs built-ins.
