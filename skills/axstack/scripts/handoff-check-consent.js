@@ -8,8 +8,27 @@ export const NOTE = 'evidence only, never a grant';
 const MAX_INPUT_BYTES = 4 * 1024 * 1024;
 const FLAGS = ['--input', '--json'];
 const INPUT_KEYS = ['reference', 'target', 'forge'];
-// consent-ref.js's repo grammar; it is not exported, so it is copied here.
-const REPO = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
+
+// ---- strict-input interface: a local copy until scripts/lib/strict-input.js merges, then one import ----
+// Same names and behaviour as the shared module: null means unknown, and nothing is trimmed or normalised.
+const SLUG_PART = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+function repoSlug(s) {
+  if (typeof s !== 'string') return null;
+  const parts = s.split('/');
+  if (parts.length !== 2 || !parts.every(part => SLUG_PART.test(part) && part !== '.' && part !== '..')) return null;
+  return { owner: parts[0], name: parts[1] };
+}
+const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
+function branchName(s) {
+  if (typeof s !== 'string' || !BRANCH.test(s)) return null;
+  if (s.includes('..') || s.includes('//') || s.includes('@{') || s.endsWith('/') || s.endsWith('.') || s.endsWith('.lock')) return null;
+  return s;
+}
+// ---- end strict-input interface ----
+
+// A branch must pass both the shared grammar and consent-ref's refname check.
+const branchOk = s => branchName(s) !== null && validRefname(s);
+const repoOk = s => repoSlug(s) !== null;
 
 export const HELP = `Usage:
   bun --no-env-file scripts/handoff-check-consent.js compare --input FILE [--json]
@@ -29,19 +48,27 @@ Input schema (closed top level; each key may be absent or null):
 A non-object input, an unexpected top-level key, bad JSON or an unknown flag is invalid (exit 1). A reference,
 target or forge read that is absent, malformed or incomparable never fails the input: its terms are unknown.
 
+Grammar, on the reference, the target and the forge base alike (an invalid value on any side is unknown):
+  repository  owner/name, each part [A-Za-z0-9][A-Za-z0-9._-]{0,99}, never . or ..
+  branch      [A-Za-z0-9][A-Za-z0-9._/-]{0,199} with no .., //, @{, trailing / or ., or .lock suffix, and also
+              consent-ref's refname check (no component starting with . or ending in .lock)
+  Values are never trimmed, case-folded, decoded or normalised before these checks, so look-alikes stay unknown.
+
 Where the verified scope comes from:
   repo     target.repo of a typed target (exactly two keys: repo and ref, pr, path or runId), compared
            case-insensitively with reference.repo. Any other key set is no typed target.
-  branch   only a target of exactly {repo, ref} or {repo, pr}, with no other key. A {repo, ref} target whose ref is a valid refname (consent-ref validRefname), compared exactly; and
-           for a {repo, ref} or {repo, pr} target, the forge read's baseRefName (from the head-base term evidence).
-           Freshness: the forge base counts only from a stable double read: tool forge-collect, mode collect,
-           schemaVersion 1; the complete term set (${FORGE_TERMS.join(', ')}), each exactly once in that order,
-           each exactly {term, state, evidence} with a known state and an evidence object; blockers equal to the
-           fail and unknown terms in order; reads.pullRequest and reads.recheck both null; no term evidence
-           carrying firstState or malformed; and a valid baseRefName. This holds even when head-base fails for another reason, such
-           as a conflicting pull request. The helper reads no clock: the caller owns the read's age.
+  branch   only a target of exactly {repo, ref} or {repo, pr}, with no other key. The ref of a {repo, ref}
+           target, compared exactly; and for either shape, the forge read's baseRefName (from the head-base
+           term evidence). Freshness: the forge base counts only from a stable double read: tool forge-collect,
+           mode collect, schemaVersion 1; the complete term set (${FORGE_TERMS.join(', ')}),
+           each exactly once in that order, each exactly {term, state, evidence} with a known state and an
+           evidence object; blockers equal to the fail and unknown terms in order; reads.pullRequest and
+           reads.recheck both null; no term evidence carrying firstState or malformed; and a valid baseRefName.
+           This holds even when head-base fails for another reason, such as a conflicting pull request.
+           The helper reads no clock: the caller owns the read's age.
            A path or run target, a null target, mixed or extra keys, a pr that is not a positive safe integer,
-           or a pull request target without a stable read names no verified branch. The pull request number is not compared: references carry none.
+           or a pull request target without a stable read names no verified branch. The pull request number
+           is not compared: references carry none.
 
 Terms, in this order: ${TERMS.join(', ')} ({term, state, evidence}; state pass|fail|unknown).
   Each axis fails when any verified source mismatches, is unknown when any source is absent, malformed or
@@ -74,10 +101,10 @@ function targetKind(target) {
 }
 
 function repoTerm(reference, target) {
-  const want = isObject(reference) && typeof reference.repo === 'string' && REPO.test(reference.repo) ? reference.repo : null;
+  const want = isObject(reference) && repoOk(reference.repo) ? reference.repo : null;
   if (!want) return axis('repo', [{ source: 'reference', state: 'unknown', issue: 'reference repo is absent or invalid' }]);
   if (!targetKind(target)) return axis('repo', [], 'no typed target');
-  const have = typeof target.repo === 'string' && REPO.test(target.repo) ? target.repo : null;
+  const have = repoOk(target.repo) ? target.repo : null;
   return axis('repo', [check('target-repo', have, have?.toLowerCase() === want.toLowerCase(), 'target repo is absent or invalid')]);
 }
 
@@ -103,11 +130,11 @@ function forgeBase(forge) {
   if (terms.some(t => 'firstState' in t.evidence)) return { issue: 'reads differ' };
   if (terms.some(t => 'malformed' in t.evidence)) return { issue: 'read is malformed' };
   const base = terms[FORGE_TERMS.indexOf('head-base')].evidence.baseRefName;
-  return validRefname(base) ? { base } : { issue: 'base is absent or not a valid refname' };
+  return branchOk(base) ? { base } : { issue: 'base is absent or not a valid branch name' };
 }
 
 function branchTerm(reference, target, forge) {
-  const want = isObject(reference) && validRefname(reference.target) ? reference.target : null;
+  const want = isObject(reference) && branchOk(reference.target) ? reference.target : null;
   if (!want) return axis('branch', [{ source: 'reference', state: 'unknown', issue: 'reference target is absent or invalid' }]);
   const kind = targetKind(target);
   if (!kind) return axis('branch', [], 'no typed target');
@@ -115,7 +142,7 @@ function branchTerm(reference, target, forge) {
   const hasRef = kind === 'ref';
   const hasPr = kind === 'pr';
   const sources = [];
-  if (hasRef) sources.push(check('typed-ref', validRefname(target.ref), target.ref === want, 'ref is null or invalid'));
+  if (hasRef) sources.push(check('typed-ref', branchOk(target.ref), target.ref === want, 'ref is null or invalid'));
   if (hasPr && !(Number.isSafeInteger(target.pr) && target.pr > 0)) {
     sources.push({ source: 'target-pr', state: 'unknown', issue: 'pr is not a positive integer' });
   }
