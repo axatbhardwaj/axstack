@@ -1,5 +1,6 @@
-import { describe, expect, test } from 'bun:test';
-import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { describe, expect, mock, test } from 'bun:test';
+import * as fs from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import * as strict from '../../skills/axstack/scripts/lib/strict-input.js';
 import { makeTempDir } from '../temp-dir.js';
 import { applyLookalike, LOOKALIKES } from './fixtures/strict-input-lookalikes.js';
@@ -115,6 +116,49 @@ describe('malformed UTF-8 is unknown with a fixed reason', () => {
   test('readStrictJson returns the parsed value of a strict file within maxBytes', () => {
     expect(readStrictJson(file(VALID_JSON), { maxBytes: VALID_JSON.length })).toEqual({ value: { id: 'a\u00e9' } });
     expect(readStrictJson(file(enc('[1,"\u200b"]')), { maxBytes: 64 })).toEqual({ value: [1, '\u200b'] });
+  });
+});
+
+describe('readStrictJson refuses a path swapped between lstat and open', () => {
+  // A one-shot hook runs right after the module's lstat so the swap lands before its open.
+  const realFs = { ...fs };
+  let afterLstat = null;
+  mock.module('node:fs', () => ({
+    ...realFs,
+    lstatSync: (...args) => {
+      const stat = realFs.lstatSync(...args);
+      const hook = afterLstat;
+      afterLstat = null;
+      hook?.(args[0]);
+      return stat;
+    },
+  }));
+  const swapIn = (make) => (path) => {
+    make(`${path}.swap`);
+    renameSync(`${path}.swap`, path);
+  };
+  const other = file(enc('{"id":"b\u00e9"}'));
+  const swaps = [
+    ['a symlink to a valid file', swapIn((p) => symlinkSync(other, p))],
+    ['a FIFO', swapIn((p) => expect(Bun.spawnSync(['mkfifo', p]).exitCode).toBe(0))],
+    ['another regular file', swapIn((p) => writeFileSync(p, VALID_JSON))],
+  ];
+
+  test.each(swaps)('after lstat, %s is not-regular', (_, swap) => {
+    let swapped = 0;
+    afterLstat = (path) => {
+      swap(path);
+      swapped++;
+    };
+    expect(readStrictJson(file(VALID_JSON), { maxBytes: 64 })).toEqual({ reason: 'not-regular' });
+    expect(swapped).toBe(1);
+  });
+
+  test('without a swap the hooked read returns the value', () => {
+    let calls = 0;
+    afterLstat = () => calls++;
+    expect(readStrictJson(file(VALID_JSON), { maxBytes: 64 })).toEqual({ value: { id: 'a\u00e9' } });
+    expect(calls).toBe(1);
   });
 });
 
