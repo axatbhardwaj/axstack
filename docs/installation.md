@@ -57,12 +57,54 @@ leading set of complete lines in each nonempty unmanaged file, because only
 that prefix can be replaced safely. Direct alternate links share one write.
 
 ```sh
+axstack context sync [--revision <sha>] [--apply] [--json]
+axstack context recover [--apply] [--json]
 axstack context install --json
 axstack context install --apply
-axstack context doctor --json
+axstack context doctor [--offline] --json
 axstack context uninstall
 axstack context restore
 ```
+
+`axstack context sync` verifies the `context` repository binding in
+`~/.local/state/axstack/repos.json` via `gh api` before every network read,
+resolves `main` or `--revision <sha>` to one commit, validates the allowlisted
+tree (`core.md`, optional `legacy.md`, `modules/*.md`, `hosts/*.md` with names
+matching `^[a-z0-9][a-z0-9-]{0,62}\.md$`) and renders all four outputs in memory
+before writing. With `--apply`, one `writer/pending.json` journal transaction
+under the exclusive `writer/` lock writes 0600 sources, the four harness
+outputs, `manifest.json` and `source.json` and journals created and removed
+directories (`dirs: [{ path, before, after }]`). A source-only apply refreshes
+the `manifest.json` restore boundary so current outputs become their own before
+images while a genuinely unchanged repeat apply writes nothing. Before commit,
+sync re-reads source directory membership under the writer lock; any unexpected
+entry is preserved as foreign, reported and held while the rest rolls back.
+Without `source.json`, adoption proceeds only when existing local sources are
+byte-identical to the requested revision and tightens modes to `0600`. Roll
+back to an earlier commit with `axstack context sync --apply --revision <commit>`.
+
+`axstack context recover` previews or applies crash recovery when the lock
+owner process is dead. For a crash between unlinking `owner.json` and removing
+the `writer/` lock directory, recovery uses no lock tombstone and clears an
+ownerless journal-free lock once it is older than 60 seconds. Recovery removes a
+committed journal only when every entry and journaled directory matches its
+after image; otherwise the shared rollback routine recreates removed directories
+with their before mode and gid, restores entries in reverse using the journal's
+transaction ID, prunes created directories, preserves any foreign or
+concurrently edited entry untouched and keeps the lock and journal as a hold
+while anything is foreign.
+
+Doctor reports `source` (first match wins; `--offline` skips the single remote
+resolve) alongside `hostCard`, exiting `0` only for `current`/`unmanaged` and
+`present`/`absent`:
+
+- `interrupted`: a `writer/` lock or `pending.json` journal exists.
+- `locally-modified`: managed sources differ from `source.json`.
+- `pending-render`: sources match `source.json` but an output is not current.
+- `unmanaged`: no `source.json` exists yet.
+- `unknown`: the canonical commit cannot be resolved (including `--offline`).
+- `behind`: the applied commit differs from canonical `main`.
+- `current`: applied commit, sources and outputs all match.
 
 Optional `hosts/<host>.md` cards declare `host` (the file stem), `role`,
 `summary` and optional `accepts` and `denies` lists drawn from
