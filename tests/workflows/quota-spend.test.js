@@ -45,7 +45,9 @@ test('--help documents the report, its input format, weights, side effects and e
   expect(code).toBe(0);
   for (const word of ['report', '--input', '--exclude', '--categories', '--json', 'axstack-spend-export/1',
     'rows:[{title, model, inp, cached, created, outp, tid}]', 'x1', 'x1.25', 'x0.1', 'x5', 'Building', 'claude', 'gpt',
-    'gemini-4-neon', 'gemini-4-hydrogen', 'Exit', '0', '1', '2', 'grantsAuthority', 'Writes nothing', 'network', '24 hours',
+    'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-helium',
+    'low', 'medium', 'high', 'xhigh', 'Exit', '0', '1', '2',
+    'grantsAuthority', 'Writes nothing', 'network', '24 hours',
     'case-insensitive', '1-3650', 'half to even', 'field paths', 'Work x lab', 'exact', 'row order', 'neighbouring tenth',
     'YYYY-MM-DDTHH:mm:ss.sssZ', 'not assessed', 'never echo',
   ]) expect(out).toContain(word);
@@ -150,6 +152,26 @@ test('lab mapping credits only pinned Google families and buckets unknown models
   const labs = cli('report', '--input', f, '--json').json().labs.map((x) => [x.name, x.weighted]);
   expect(labs).toEqual([['Google', 200], ['Other', 100]]);
 }));
+
+test('Google spend accepts only exact Helium IDs and T3 efforts',
+  () => withDir(({ cli, put }) => {
+    const google = [
+      'gemini-helium', 'gemini-helium-low', 'gemini-helium-medium',
+      'gemini-helium-high', 'gemini-helium-xhigh',
+    ];
+    const other = [
+      'gemini-4-helium', 'helium', 'gemini-helium-max',
+      'gemini-helium-high-extra', 'gemini-helium2', 'gemini-helium.',
+      'prefix-gemini-helium', 'gemini-helium-',
+    ];
+    const groups = [['Google', google], ['Other', other]];
+    for (const [lab, models] of groups) {
+      const rows = models.map((m) => row(m, m, 1, 0, 0, 0));
+      const file = put('models.json', exportDoc('io', rows));
+      const report = cli('report', '--input', file, '--json').json();
+      expect(pairs(report.labs)).toEqual([[lab, 100]]);
+    }
+  }));
 
 test('default categories are generic and route unmatched titles to Building', () => withDir(({ cli, put }) => {
   const f = put('e.json', exportDoc('io', [row('Code review round two', 'claude-x', 100, 0, 0, 0),
