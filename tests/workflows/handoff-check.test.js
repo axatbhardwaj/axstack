@@ -27,7 +27,7 @@ owner=; name=; number=
 for a in "$@"; do case "$a" in owner=*) owner=\${a#owner=};; name=*) name=\${a#name=};; number=*) number=\${a#number=};; esac; done
 echo "$1 $2 host=\${GH_HOST:-unset} repo=$owner/$name pr=$number enterprise=\${GH_ENTERPRISE_TOKEN:+set} ghrepo=\${GH_REPO:+set}" >> "$STUB_DIR/calls"
 if [ "$(grep -c . "$STUB_DIR/calls")" -ge 2 ] && [ -f "$STUB_DIR/out2" ]; then f=out2; else f=out; fi
-sed 's/"number":7,/"number":'"$number"',/' "$STUB_DIR/$f"
+sed -e "s#__REPO__#$owner/$name#g" -e "s#__NUM__#$number#g" "$STUB_DIR/$f"
 exit "$(cat "$STUB_DIR/code")"
 `;
 const call = (pr = 7, name = R) => `api graphql host=github.com repo=${name} pr=${pr} enterprise= ghrepo=`;
@@ -36,8 +36,9 @@ mkdirSync(bin);
 writeFileSync(join(bin, 'gh'), STUB, { mode: 0o700 });
 const HEAD = 'a'.repeat(40);
 const page = (nodes) => ({ pageInfo: { hasNextPage: false }, nodes });
+// forge-collect checks that each read returns the requested number, nameWithOwner and url, so the stub fills them in.
 const pullRequest = (change = {}) => ({
-  number: 7, headRefOid: HEAD, baseRefOid: 'b'.repeat(40), baseRefName: 'dev', body: 'Synthetic change.', state: 'OPEN',
+  number: '__NUM__', url: 'https://github.com/__REPO__/pull/__NUM__', headRefOid: HEAD, baseRefOid: 'b'.repeat(40), baseRefName: 'dev', body: 'Synthetic change.', state: 'OPEN',
   isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED',
   isMergeQueueEnabled: false, autoMergeRequest: null, mergeQueueEntry: null, reviewRequests: page([]),
   reviews: page([{ id: 'rv1', state: 'APPROVED', body: 'ok', submittedAt: '2026-12-18T09:00:00Z',
@@ -46,7 +47,8 @@ const pullRequest = (change = {}) => ({
   commits: { nodes: [{ commit: { oid: HEAD, statusCheckRollup: { contexts: page([
     { __typename: 'CheckRun', name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }]) } } }] }, ...change,
 });
-const gql = (change) => JSON.stringify({ data: { repository: { pullRequest: pullRequest(change) } } });
+const gql = (change) => JSON.stringify({ data: { repository: { nameWithOwner: '__REPO__', pullRequest: pullRequest(change) } } })
+  .replace('"number":"__NUM__"', '"number":__NUM__');
 function forgeStub(dir, { code = 0, pr = {}, out = gql(pr) } = {}) {
   const stub = join(dir, 'stub');
   mkdirSync(stub);
@@ -456,7 +458,8 @@ const SPELLINGS = [
   // a bare number, a v2 link whose thread is not a UUID, and an Actions run URL
   '8', `t3-thread://v2/${UUID_A}/pull-8`, `https://github.com/${R}/actions/runs/8`,
 ];
-// Sized for Bun 1.3.14 on io (the slowest supported runtime): about three times the measured sweep time.
+// Sized for Bun 1.3.14 on io (the slowest supported runtime): the slower sweep took 12 s there, so 60 s leaves
+// five times headroom for a loaded host. Per test only; no global timeout changes.
 const SWEEP_TIMEOUT_MS = 60_000;
 const PROSE = ['record.diagnosis', 'record.nextAction.action', 'record.wake.scope', 'record.lifetime.scope', 'record.dependency.kind'];
 function stringLeaves(value, path, out = []) {
