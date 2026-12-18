@@ -5,14 +5,25 @@ import { renderedCases } from './fixtures/inline-glass/rendered-cases.js';
 
 const checker = `${import.meta.dir}/../../skills/axstack-explain/scripts/inline-glass-check.js`;
 const fixtures = `${import.meta.dir}/fixtures/inline-glass`;
-const chromium = findChromium();
-const sandbox = process.getuid?.() === 0 ? ['--browser-no-sandbox'] : [];
-const browserTest = test.skipIf(!chromium);
+const browser = findChromium();
+if (!browser) test.skip('inline glass Chromium cases: chromium, google-chrome and T3 headless shell unavailable', () => {});
+let browserNoSandbox = process.getuid?.() === 0;
 const timeout = 40_000;
 
 function run(...args) {
   const { exitCode, stdout, stderr } = Bun.spawnSync([process.execPath, checker, ...args]);
   return { exitCode, stdout: stdout.toString(), stderr: stderr.toString() };
+}
+
+function runBrowser(...args) {
+  const command = ['--browser', browser, ...args];
+  if (browserNoSandbox) return run('--browser-no-sandbox', ...command);
+  const result = run(...command);
+  // Match Mermaid's test-only retry for hosts with a browser and an unusable sandbox.
+  if (result.exitCode !== 3 || !result.stderr.includes('Chromium sandbox startup failed')) return result;
+  expect(result.stderr).toContain('--browser-no-sandbox');
+  browserNoSandbox = true;
+  return run('--browser-no-sandbox', ...command);
 }
 
 function withScratch(check) {
@@ -33,7 +44,7 @@ function withDocument(html, check) {
 }
 
 function inspect(file, status, ...rules) {
-  const result = run('--json', ...sandbox, file);
+  const result = runBrowser('--json', file);
   expect(result.exitCode, result.stdout || result.stderr).toBe(status);
   const report = JSON.parse(result.stdout);
   expect(report.sha256).toMatch(/^[a-f0-9]{64}$/);
@@ -45,7 +56,7 @@ function inspect(file, status, ...rules) {
 }
 
 for (const { name, html, rule } of renderedCases) {
-  browserTest(name, () => withDocument(html, (file) => inspect(file, rule ? 2 : 0, ...rule ? [rule] : [])), timeout);
+  test.skipIf(!browser)(name, () => withDocument(html, (file) => inspect(file, rule ? 2 : 0, ...rule ? [rule] : [])), timeout);
 }
 
 for (const [file, ...rules] of [
@@ -57,16 +68,16 @@ for (const [file, ...rules] of [
   ['palette-switch.html', 'no-palette-switch'],
   ['opaque-chart.html', 'transparent-shell', 'no-palette-switch'],
 ]) {
-  browserTest(file, () => inspect(`${fixtures}/${file}`, rules.length ? 2 : 0, ...rules), timeout);
+  test.skipIf(!browser)(file, () => inspect(`${fixtures}/${file}`, rules.length ? 2 : 0, ...rules), timeout);
 }
 
-browserTest('viewer.html with the shipped stylesheet', async () => {
+test.skipIf(!browser)('viewer.html with the shipped stylesheet', async () => {
   const page = await Bun.file(`${fixtures}/viewer.html`).text();
   const css = await Bun.file(`${import.meta.dir}/../../skills/axstack-explain/assets/diagram-viewer.css`).text();
   withDocument(page.replace('<!-- VIEWER_CSS -->', `<style>${css}</style>`), (file) => inspect(file, 0));
 }, timeout);
 
-browserTest('the result digest binds to the original bytes', async () => {
+test.skipIf(!browser)('the result digest binds to the original bytes', async () => {
   const file = `${fixtures}/glass.html`;
   const bytes = await Bun.file(file).bytes();
   const actual = inspect(file, 0);
@@ -98,8 +109,8 @@ test('help documents Chromium, flags, exits and effects', () => {
   expect(run(`${fixtures}/absent.html`).exitCode).toBe(1);
 });
 
-browserTest('plain output gives one diagnostic line per finding', () => {
-  const result = run(...sandbox, `${fixtures}/palette-switch.html`);
+test.skipIf(!browser)('plain output gives one diagnostic line per finding', () => {
+  const result = runBrowser(`${fixtures}/palette-switch.html`);
   expect(result.exitCode).toBe(2);
   const parsed = inspect(`${fixtures}/palette-switch.html`, 2, 'no-palette-switch');
   expect(result.stdout.trim().split('\n')).toHaveLength(parsed.findings.length);
