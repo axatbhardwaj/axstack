@@ -352,6 +352,66 @@ for (const [name, change] of [
   expect(compare(change).code).toBe(1);
 });
 
+// ---- Round-3 findings.
+const titled = (title, env) => `[${title}](t3-thread://v2/${env}/${THREAD})`;
+test('a title mention of another environment cannot flip a correct link destination', () => {
+  const { code, report } = compare((_, p) => {
+    p.task.link = th(p).link = titled(`see t3-thread://v2/${OTHER_ENV}/${THREAD}`, ENV);
+  });
+  expect(state(report, 'environment')).toBe('pass');
+  expect(code).toBe(0);
+});
+for (const source of ['task', 'thread']) {
+  test(`a ${source} title mention of the requested environment cannot hide another destination`, () => {
+    const { code, report } = compare((_, p) => {
+      const spoof = titled(`see t3-thread://v2/${ENV}/${THREAD}`, OTHER_ENV);
+      if (source === 'task') p.task.link = spoof;
+      else th(p).link = spoof;
+    });
+    expect(code).toBe(2);
+    expect(state(report, 'environment')).toBe('fail');
+  });
+}
+for (const [name, value] of [
+  ['a destination naming another thread', `[Synthetic child](t3-thread://v2/${ENV}/thread:other-0001)`],
+  ['a trailing slash with no thread', `[Synthetic child](t3-thread://v2/${ENV}/)`],
+  ['text after the destination', `[Synthetic child](t3-thread://v2/${ENV}/${THREAD}) extra`],
+]) test(`a thread link with ${name} is unknown`, () => {
+  const { code, report } = compare((_, p) => { th(p).link = value; });
+  expect(code).toBe(2);
+  expect(state(report, 'environment')).toBe('unknown');
+});
+test('a bare t3-thread link is read as its own destination', () => {
+  const { code, report } = compare((_, p) => { p.task.link = `t3-thread://v2/${ENV}/${THREAD}`; });
+  expect(state(report, 'environment')).toBe('pass');
+  expect(code).toBe(0);
+});
+
+// A child whose latest run completed: the run, thread and task all show it.
+const done = (_, p) => {
+  Object.assign(latest(p), { status: 'completed', completedAt: '2026-12-18T02:30:00.000Z' });
+  Object.assign(th(p), { status: 'completed', activeRunId: null });
+  Object.assign(p.task, { status: 'completed', workState: 'result_available', latestTerminalStatus: 'completed' });
+};
+test('a completed child binding passes compare', () => {
+  expect(compare(done).code).toBe(0);
+});
+test('a completed child still waiting for its children tolerates an active task status', () => {
+  const { code } = compare((r, p) => { done(r, p); Object.assign(p.task, { workState: 'waiting_for_children', status: 'running' }); });
+  expect(code).toBe(0);
+});
+for (const [name, change] of [
+  ['a missing task status', (_, p) => { delete p.task.status; }],
+  ['a malformed task status', (_, p) => { p.task.status = 'nonsense'; }],
+  ['a terminal task status beside an active latest run', (_, p) => { p.task.status = 'completed'; }],
+  ['an active task status beside a result-available work state', (r, p) => { done(r, p); p.task.status = 'running'; }],
+]) test(`compare holds run terms unknown with ${name}`, () => {
+  const { code, report } = compare(change);
+  expect(code).toBe(2);
+  expect(state(report, 'provider')).toBe('unknown');
+  expect(state(report, 'model')).toBe('unknown');
+});
+
 // ---- Generic sweep: mutate every JSON path of the real-shaped baselines and judge each result by a declared domain table.
 // Roles: compared (any change must be detected), checked (an invalid value must not exit 0), ignored (stdout stays identical),
 // closed/open records (an undeclared key is invalid / ignored) and set lists (order is ignored; ids must stay unique).
@@ -390,11 +450,11 @@ const wrapperDomain = {
 const fieldsOf = (prefix, fields) => Object.fromEntries(Object.entries(fields).map(([key, entry]) => [`${prefix}.${key}`, entry]));
 const COMPARE_DOMAIN = {
   ...REQUEST_DOMAIN, ...wrapperDomain,
-  ...fieldsOf('projection.task', { taskId: C, childThreadId: C, link: C, title: I, status: I, workState: C, latestTerminalStatus: I,
+  ...fieldsOf('projection.task', { taskId: C, childThreadId: C, link: C, title: I, status: C, workState: C, latestTerminalStatus: I,
     providerInstanceId: C, model: C, executedModel: C, options: SET(optionList, ['id']), 'options[0]': OPEN, 'options[0].id': K(str),
     'options[0].value': C, 'options[1]': OPEN, 'options[1].id': K(str), 'options[1].value': K((v) => str(v) || typeof v === 'boolean') }),
   ...fieldsOf(`${SC}.thread`, { threadId: C, projectId: C, title: I, link: C, createdBy: I, status: C, latestRunId: C, activeRunId: C,
-    providerInstanceId: C, model: C, runtimeMode: C, interactionMode: I, branch: I, worktreePath: K(strOrNull), parentThreadId: I,
+    providerInstanceId: C, model: C, runtimeMode: C, interactionMode: I, branch: I, worktreePath: K(str), parentThreadId: I,
     runCount: C, settled: I }),
   ...fieldsOf(`${SC}.recentRuns[0]`, { runId: C, ordinal: C, status: C, providerInstanceId: C, model: C, executedModel: C,
     requestedAt: I, startedAt: I, completedAt: I }),
