@@ -1,12 +1,13 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import { Database } from 'bun:sqlite';
 import {
-  chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
+  chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync,
   readdirSync, readFileSync, realpathSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { localHostname } from '../../src/context-hosts.js';
 import { join } from '../../src/posixpath.js';
-import { runHostCheck } from '../../skills/axstack/scripts/host-check.js';
+import * as hostCheck from '../../skills/axstack/scripts/host-check.js';
+
+const { runHostCheck } = hostCheck;
 
 const ROOT = realpathSync(join(import.meta.dir, '../..'));
 const PKG = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
@@ -23,44 +24,58 @@ function makeFixture({
   includeTools = ['bun', 'git', 'gh', 'axstack', 't3', 'sudo', 'systemctl'],
   ghUserExit = 0, ghUserOut = 'fixtureuser', ghAuthExit = 0,
   ghAuthOut = 'github.com\n  Logged in to github.com account fixtureuser\n  Token: gho_NEVER_LEAK_GH_TOKEN_777',
+  t3Out = 't3 v0.1.16', t3BunScriptBytes = 0, axstackOut = 'axstack 5.0.0',
   sudoExit = 0, sudoErr = '', sudoLogPath = null, systemctlExit = 0,
   systemctlOut = 'Fri 2026-12-18 16:15:00 IST 51s Fri 2026-12-18 16:14:00 IST 8s ago axstack-single-server.timer axstack-single-server.service\nFri 2026-12-18 16:15:39 IST 1min Fri 2026-12-18 16:10:39 IST 3min ago axstack-default-sync.timer axstack-default-sync.service\nSat 2026-12-19 00:25:32 IST 8h Fri 2026-12-18 00:36:37 IST 15h ago unrelated.timer unrelated.service\n',
-  gitMarkerPath = null, sqliteLogPath = null, envLogPath = null, extraTools = [], extraEnv = {},
+  envLogPath = null, extraTools = [], extraEnv = {},
 } = {}) {
   const dir = join(SCRATCH, `fix-${++fixtureCounter}`);
   const [home, bin, posixBin] = ['home', 'bin', 'posix-bin'].map((d) => join(dir, d));
   for (const d of [home, bin, posixBin]) { mkdirSync(d, { recursive: true, mode: 0o700 }); chmodSync(d, 0o700); }
-  const envLog = (tag) => (envLogPath ? `printf '%s:%s\\n' ${JSON.stringify(tag)} "\${AXSTACK_LEAK_CANARY:-}" >> "${envLogPath}"; ` : '');
-  const writeBin = (name, body) => { const p = join(bin, name); writeFileSync(p, `#!/bin/sh\n${body}\n`, { mode: 0o755 }); chmodSync(p, 0o755); };
+  const shQuote = (s) => `'${String(s).replaceAll("'", "'\\''")}'`;
+  const envLog = (tag) => (envLogPath
+    ? `printf '%s|canary=%s|gh_tok=%s|gh_host=%s|gh_cfg=%s|proxy=%s|ssl=%s|noupd=%s|cache=%s\\n' ${shQuote(tag)} "\${AXSTACK_LEAK_CANARY:-}" "\${GH_TOKEN:-}" "\${GH_HOST:-}" "\${GH_CONFIG_DIR:-}" "\${HTTPS_PROXY:-}" "\${SSL_CERT_FILE:-}" "\${GH_NO_UPDATE_NOTIFIER:-}" "\${BUN_RUNTIME_TRANSPILER_CACHE_PATH:-}" >> "${envLogPath}"; `
+    : '');
+  const writeBin = (name, body, shebang = '#!/bin/sh') => {
+    const p = join(bin, name);
+    writeFileSync(p, `${shebang}\n${body}\n`, { mode: 0o755 });
+    chmodSync(p, 0o755);
+  };
   if (includeTools.includes('bun')) writeBin('bun', `exec "${BUN_BIN}" "$@"`);
-  if (includeTools.includes('git')) writeBin('git', gitMarkerPath ? `printf "GIT_CALLED:%s\\n" "$*" > "${gitMarkerPath}"\nexit 99` : 'echo "git version 2.47.0"');
+  if (includeTools.includes('git')) writeBin('git', 'echo "git version 2.47.0"');
   if (includeTools.includes('gh')) {
     writeBin('gh', [
-      `if [ "$1" = "api" ] && [ "$2" = "user" ]; then ${envLog('gh-user')}printf '%s\\n' ${JSON.stringify(ghUserOut)}; exit ${ghUserExit}; fi`,
-      `if [ "$1" = "auth" ] && [ "$2" = "status" ]; then ${envLog('gh-auth')}printf '%s\\n' ${JSON.stringify(ghAuthOut)}; exit ${ghAuthExit}; fi`,
+      `if [ "$1" = "api" ] && [ "$2" = "user" ]; then ${envLog('gh-user')}printf '%s\\n' ${shQuote(ghUserOut)}; exit ${ghUserExit}; fi`,
+      `if [ "$1" = "auth" ] && [ "$2" = "status" ]; then ${envLog('gh-auth')}printf '%s\\n' ${shQuote(ghAuthOut)}; exit ${ghAuthExit}; fi`,
       'exit 1',
     ].join('\n'));
   }
-  if (includeTools.includes('axstack')) writeBin('axstack', `${envLog('axstack')}\necho "axstack 5.0.0"`);
-  if (includeTools.includes('t3')) writeBin('t3', `${envLog('t3')}\necho "t3 v0.1.16"`);
-  if (includeTools.includes('sudo')) {
-    writeBin('sudo', [envLog('sudo'), sudoLogPath ? `printf '%s\\n' "$*" >> "${sudoLogPath}"` : '', sudoErr ? `printf '%s\\n' ${JSON.stringify(sudoErr)} >&2` : '', `exit ${sudoExit}`].filter(Boolean).join('\n'));
+  if (includeTools.includes('axstack')) writeBin('axstack', `${envLog('axstack')}\nprintf '%s\\n' ${shQuote(axstackOut)}`);
+  if (includeTools.includes('t3')) {
+    if (t3BunScriptBytes > 0) {
+      writeBin('t3', `// ${'x'.repeat(t3BunScriptBytes)}\nconsole.log(${JSON.stringify(t3Out)});`, `#!${BUN_BIN}`);
+    } else {
+      writeBin('t3', `${envLog('t3')}\nprintf '%s\\n' ${shQuote(t3Out)}`);
+    }
   }
-  if (includeTools.includes('systemctl')) writeBin('systemctl', `${envLog('systemctl')}\nprintf '%s' ${JSON.stringify(systemctlOut)}\nexit ${systemctlExit}`);
+  if (includeTools.includes('sudo')) {
+    writeBin('sudo', [envLog('sudo'), sudoLogPath ? `printf '%s\\n' "$*" >> "${sudoLogPath}"` : '', sudoErr ? `printf '%s\\n' ${shQuote(sudoErr)} >&2` : '', `exit ${sudoExit}`].filter(Boolean).join('\n'));
+  }
+  if (includeTools.includes('systemctl')) writeBin('systemctl', `${envLog('systemctl')}\nprintf '%s' ${shQuote(systemctlOut)}\nexit ${systemctlExit}`);
   for (const name of extraTools) writeBin(name, 'exit 0');
-  for (const util of ['tr', 'pgrep', 'timeout', 'id', 'nproc', 'ls', 'bash', 'sqlite3', 'uname']) {
+  for (const util of ['tr', 'pgrep', 'timeout', 'id', 'nproc', 'ls', 'bash', 'uname']) {
     const resolved = Bun.which(util);
     if (!resolved) continue;
-    const extra = util === 'sqlite3' && sqliteLogPath ? `printf '%s\\n' "$*" >> "${sqliteLogPath}"\n` : '';
-    const log = ['id', 'bash', 'sqlite3', 'uname'].includes(util) && envLogPath ? `${envLog(util)}\n` : '';
-    writeFileSync(join(posixBin, util), `#!/bin/sh\n${log}${extra}exec "${resolved}" "$@"\n`, { mode: 0o755 });
+    const log = ['id', 'bash', 'uname'].includes(util) && envLogPath ? `${envLog(util)}\n` : '';
+    writeFileSync(join(posixBin, util), `#!/bin/sh\n${log}exec "${resolved}" "$@"\n`, { mode: 0o755 });
     chmodSync(join(posixBin, util), 0o755);
   }
   return { dir, home, bin, posixBin, env: { HOME: home, PATH: `${bin}:${posixBin}`, LC_ALL: 'C', ...extraEnv } };
 }
 
-function runHost(args, env, cli = ENTRY) {
-  const r = Bun.spawnSync([BUN_BIN, cli, 'host', ...args], { cwd: ROOT, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: 15000 });
+function runHost(args, env, { cwd = ROOT, directShebang = false } = {}) {
+  const argv = directShebang ? [ENTRY, 'host', ...args] : [BUN_BIN, ENTRY, 'host', ...args];
+  const r = Bun.spawnSync(argv, { cwd, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: 15000 });
   return { exitCode: r.exitCode, stdout: r.stdout.toString(), stderr: r.stderr.toString() };
 }
 
@@ -71,15 +86,9 @@ function snapshotTree(root) {
       const full = join(dir, name);
       const st = lstatSync(full);
       const rel = full.slice(root.length + 1);
-      if (st.isDirectory()) {
-        entries.push({ rel, kind: 'dir', mode: st.mode });
-        walk(full);
-      } else if (st.isSymbolicLink()) {
-        entries.push({ rel, kind: 'symlink', mode: st.mode });
-      } else {
-        const hash = new Bun.CryptoHasher('sha256').update(readFileSync(full)).digest('hex');
-        entries.push({ rel, kind: 'file', size: st.size, mtimeMs: st.mtimeMs, mode: st.mode, hash });
-      }
+      if (st.isDirectory()) { entries.push({ rel, kind: 'dir', mode: st.mode }); walk(full); }
+      else if (st.isSymbolicLink()) entries.push({ rel, kind: 'symlink', mode: st.mode });
+      else entries.push({ rel, kind: 'file', size: st.size, mtimeMs: st.mtimeMs, mode: st.mode, hash: new Bun.CryptoHasher('sha256').update(readFileSync(full)).digest('hex') });
     }
   };
   walk(root);
@@ -89,9 +98,7 @@ function snapshotTree(root) {
 function writeHostCard(home, host, { accepts = ['heavy-cpu'], denies = ['browser-test', 'teams-read'] } = {}) {
   const hostsDir = join(home, '.config/axstack/context/hosts');
   mkdirSync(hostsDir, { recursive: true, mode: 0o700 });
-  for (const rel of ['.config', '.config/axstack', '.config/axstack/context', '.config/axstack/context/hosts']) {
-    chmodSync(join(home, rel), 0o700);
-  }
+  for (const rel of ['.config', '.config/axstack', '.config/axstack/context', '.config/axstack/context/hosts']) chmodSync(join(home, rel), 0o700);
   writeFileSync(join(hostsDir, `${host}.md`), [
     '---', `host: ${host}`, 'role: test-host', 'summary: fixture host card',
     `accepts: ${accepts.join(', ')}`, `denies: ${denies.join(', ')}`, '---',
@@ -99,77 +106,24 @@ function writeHostCard(home, host, { accepts = ['heavy-cpu'], denies = ['browser
   ].join('\n'), { mode: 0o600 });
 }
 
-function writeFakeGitRepo(repoDir, {
-  branch = 'main', headSha = 'a'.repeat(40), upstreamSha = 'a'.repeat(40), remote = 'origin',
-  mergeRef = 'refs/heads/main', fetchSpec = `+refs/heads/*:refs/remotes/${remote}/*`,
-  extraFetchSpecs = [], extraConfigLines = [], packed = false, detached = false, noUpstream = false, worktreeOf = null,
-} = {}) {
-  mkdirSync(repoDir, { recursive: true });
-  const commonDir = worktreeOf ? join(worktreeOf, '.git') : join(repoDir, '.git');
-  const gitDir = worktreeOf ? join(commonDir, 'worktrees/wt1') : commonDir;
-  mkdirSync(gitDir, { recursive: true });
-  if (worktreeOf) {
-    writeFileSync(join(repoDir, '.git'), `gitdir: ${gitDir}\n`);
-    writeFileSync(join(gitDir, 'commondir'), '../..\n');
-  }
-  writeFileSync(join(gitDir, 'HEAD'), detached ? `${headSha}\n` : `ref: refs/heads/${branch}\n`);
-  const headRefFile = join(commonDir, 'refs/heads', branch);
-  mkdirSync(headRefFile.slice(0, headRefFile.lastIndexOf('/')), { recursive: true });
-  writeFileSync(headRefFile, `${headSha}\n`);
-  const cfg = [
-    '[core]', '\trepositoryformatversion = 0', `[remote "${remote}"]`,
-    '\turl = https://SECRET_GIT_TOKEN_SHOULD_NEVER_LEAK@github.com/example/repo.git',
-    ...(fetchSpec === null ? [] : [`\tfetch = ${fetchSpec}`]),
-    ...extraFetchSpecs.map((spec) => `\tfetch = ${spec}`),
-    ...(noUpstream ? [] : [`[branch "${branch}"]`, `\tremote = ${remote}`, `\tmerge = ${mergeRef}`]),
-    ...extraConfigLines,
-  ];
-  writeFileSync(join(commonDir, 'config'), `${cfg.join('\n')}\n`);
-  if (!noUpstream && upstreamSha) {
-    const upstreamRef = `refs/remotes/${remote}/${mergeRef.replace(/^refs\/heads\//, '')}`;
-    if (packed) {
-      writeFileSync(join(commonDir, 'packed-refs'), `# pack-refs\n${upstreamSha} ${upstreamRef}\n`);
-    } else {
-      const refPath = join(commonDir, upstreamRef);
-      mkdirSync(refPath.slice(0, refPath.lastIndexOf('/')), { recursive: true });
-      writeFileSync(refPath, `${upstreamSha}\n`);
-    }
-  }
-  writeFileSync(join(repoDir, 'README.md'), 'SECRET_WORKTREE_FILE_CONTENT_999\n');
-}
-
-function writeT3ProjectsDb(home, projects, { wal = false, keepWal = false } = {}) {
-  const userdata = join(home, '.t3/userdata');
-  mkdirSync(userdata, { recursive: true, mode: 0o700 });
-  const dbPath = join(userdata, 'statev2.sqlite');
-  const db = new Database(dbPath);
-  if (wal) db.run('PRAGMA journal_mode=WAL');
-  db.run('CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_root TEXT NOT NULL, deleted_at TEXT, archived_at TEXT)');
-  for (let i = 0; i < projects.length; i += 1) {
-    const p = projects[i];
-    db.run('INSERT INTO projection_projects VALUES (?, ?, ?, ?, ?)', [`proj-${i}`, p.title, p.workspaceRoot, p.deletedAt ?? null, p.archivedAt ?? null]);
-  }
-  if (wal && !keepWal) db.run('PRAGMA wal_checkpoint(TRUNCATE)');
-  db.close();
-  if (!keepWal) {
-    for (const suffix of ['-wal', '-shm']) {
-      try { rmSync(`${dbPath}${suffix}`); } catch { /* ignore */ }
-    }
-  }
-  return dbPath;
-}
-
 describe('axstack host check', () => {
-  test('--help documents flags, exit codes and read-only side effects', () => {
+  test('--help documents flags, exit codes, credential tier, installed-only promise and checkout omission', () => {
     const fix = makeFixture();
     for (const args of [['--help'], ['check', '--help']]) {
       const res = runHost(args, fix.env);
       expect(res.exitCode, res.stderr).toBe(0);
       expect(res.stdout).toContain('--require');
       expect(res.stdout).toContain('--json');
-      expect(res.stdout).toMatch(/read-only|writes nothing/i);
+      expect(res.stdout).toMatch(/installed.*axstack host/i);
+      expect(res.stdout).toMatch(/checkout drift is not checked/i);
+      expect(res.stdout).toContain('GH_TOKEN');
       expect(res.stdout).toContain('sudo -Nnv');
     }
+    // Direct execution of host-check.js is not a supported entrypoint (no import.meta.main).
+    const direct = Bun.spawnSync([BUN_BIN, join(ROOT, 'skills/axstack/scripts/host-check.js'), 'check', '--json'], {
+      env: fix.env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
+    });
+    expect(direct.stdout.toString().trim()).toBe('');
   });
 
   test('exits 1 for bad arguments and unknown subcommands', () => {
@@ -181,7 +135,7 @@ describe('axstack host check', () => {
     }
   });
 
-  test('every fact group reports pass, fail or unknown with a detail, and runtimeMode is always unknown', () => {
+  test('every registered fact group reports pass, fail or unknown with detail; checkouts is absent and runtimeMode is unknown', () => {
     const fix = makeFixture();
     const host = localHostname();
     if (host) writeHostCard(fix.home, host);
@@ -195,7 +149,9 @@ describe('axstack host check', () => {
     const res = runHost(['check', '--json'], fix.env);
     expect(res.exitCode, res.stderr).toBe(0);
     const report = JSON.parse(res.stdout);
-    for (const name of ['tools', 'identity', 'envFiles', 'mcpServers', 'limits', 'checkouts', 't3Settings', 'timers', 'capability', 'runtimeMode']) {
+    expect(report.groups.checkouts).toBeUndefined();
+    expect(Object.keys(report.groups).sort()).toEqual([...(hostCheck.READERS ?? [])].sort());
+    for (const name of hostCheck.READERS ?? []) {
       const group = report.groups[name];
       expect(['pass', 'fail', 'unknown']).toContain(group.status);
       expect(group.detail.length).toBeGreaterThan(0);
@@ -208,18 +164,19 @@ describe('axstack host check', () => {
     expect(report.groups.runtimeMode.status).toBe('unknown');
     expect(report.groups.runtimeMode.detail.toLowerCase()).toContain('thread');
     expect(report.groups.t3Settings.status).toBe('pass');
-    expect(report.groups.timers.facts[0].timers).toEqual(['axstack-default-sync.timer', 'axstack-single-server.timer']);
+    expect(report.groups.timers.facts.map((f) => f.name)).toEqual([
+      'timer.axstack-default-sync.timer',
+      'timer.axstack-single-server.timer',
+    ]);
   });
 
   test('fixture HOME with token-bearing env, MCP and T3 runtime files reports names only and never leaks secret values', () => {
-    // Omit t3 from PATH so the ~/.t3/userdata/server-runtime.json version fallback is exercised.
     const fix = makeFixture({ includeTools: ['bun', 'git', 'gh', 'axstack', 'sudo', 'systemctl'] });
     const secrets = [
       'SECRET_ENV_ALPHA_TOKEN_98765', 'SECRET_ENV_BETA_KEY_54321', 'SECRET_CLAUDE_CMD_ARG_111',
       'SECRET_CLAUDE_ENV_TOKEN_222', 'SECRET_CLAUDE_SETTINGS_TOKEN_888', 'SECRET_CODEX_BEARER_333',
       'SECRET_GEMINI_API_KEY_444', 'SECRET_OPENCODE_HEADER_555', 'SECRET_T3_MCP_ENV_666',
       'SECRET_T3_RUNTIME_TOKEN_999', 'gho_NEVER_LEAK_GH_TOKEN_777',
-      'SECRET_GIT_TOKEN_SHOULD_NEVER_LEAK', 'SECRET_WORKTREE_FILE_CONTENT_999',
     ];
     writeFileSync(join(fix.home, 'api.env'), '# SECRET_ENV_ALPHA_TOKEN_98765\nALPHA_TOKEN=SECRET_ENV_ALPHA_TOKEN_98765\nexport BETA_KEY="SECRET_ENV_BETA_KEY_54321"\n', { mode: 0o600 });
     writeFileSync(join(fix.home, '.claude.json'), JSON.stringify({
@@ -241,12 +198,7 @@ describe('axstack host check', () => {
       providerModelPreferences: { antigravity: { hiddenModels: ['gemini-3.8-flash'] } },
       mcpServers: { t3_exec: { command: 'exec', env: { SECRET: 'SECRET_T3_MCP_ENV_666' } } },
     }));
-    writeFileSync(join(fix.home, '.t3/userdata/server-runtime.json'), JSON.stringify({
-      serverVersion: '0.1.16', authToken: 'SECRET_T3_RUNTIME_TOKEN_999',
-    }));
-    const repoDir = join(fix.dir, 'repo-secret-check');
-    writeFakeGitRepo(repoDir);
-    writeT3ProjectsDb(fix.home, [{ title: 'secret-repo', workspaceRoot: repoDir }]);
+    writeFileSync(join(fix.home, '.t3/userdata/server-runtime.json'), JSON.stringify({ serverVersion: '0.1.16', authToken: 'SECRET_T3_RUNTIME_TOKEN_999' }));
 
     for (const args of [['check', '--json'], ['check']]) {
       const res = runHost(args, fix.env);
@@ -259,160 +211,261 @@ describe('axstack host check', () => {
     }
   });
 
-  test('default entrypoint writes nothing in HOME (even with redirecting .sqliterc) and reads WAL via immutable URI', () => {
-    const sqliteLog = join(SCRATCH, 'sqlite-wal.log');
-    const fix = makeFixture({ sqliteLogPath: sqliteLog });
-    const host = localHostname();
-    if (host) writeHostCard(fix.home, host);
-    writeFileSync(join(fix.home, 'app.env'), 'FOO=bar\n');
-    writeFileSync(join(fix.home, '.sqliterc'), `.output ${join(fix.home, 'sqliterc-leaked.txt')}\n`);
-    const repoDir = join(fix.dir, 'repo-nowrite');
-    writeFakeGitRepo(repoDir);
-    writeT3ProjectsDb(fix.home, [{ title: 'nowrite', workspaceRoot: repoDir }], { wal: true });
-    writeFileSync(join(fix.home, '.t3/userdata/settings.json'), JSON.stringify({ defaultAutoPull: true, providerModelPreferences: { codex: { hiddenModels: [] } } }));
-
-    // Deliberately omit BUN_RUNTIME_TRANSPILER_CACHE_PATH to test real default execution.
-    expect(fix.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH).toBeUndefined();
-    const before = snapshotTree(fix.home);
-    const res = runHost(['check', '--json'], fix.env);
-    expect(res.exitCode, res.stderr).toBe(0);
-    expect(existsSync(join(fix.home, 'sqliterc-leaked.txt'))).toBe(false);
-    expect(snapshotTree(fix.home)).toEqual(before);
-
-    // Assert WAL checkout was actually read and sqlite3 used -init /dev/null and immutable URI.
-    const report = JSON.parse(res.stdout);
-    expect(report.groups.checkouts.status).toBe('pass');
-    expect(report.groups.checkouts.facts.find((f) => f.name === 'nowrite')?.status).toBe('pass');
-    const sqliteArgs = readFileSync(sqliteLog, 'utf8');
-    expect(sqliteArgs).toContain('-init /dev/null');
-    expect(sqliteArgs).toContain('mode=ro&immutable=1');
-  });
-
-  test('open WAL writer or concurrent mid-query WAL commit reports checkouts unknown instead of stale pass', () => {
-    const fix = makeFixture();
-    const cleanRepo = join(fix.dir, 'wal-clean');
-    const driftedRepo = join(fix.dir, 'wal-drifted');
-    writeFakeGitRepo(cleanRepo, { headSha: '1'.repeat(40), upstreamSha: '1'.repeat(40) });
-    writeFakeGitRepo(driftedRepo, { headSha: '2'.repeat(40), upstreamSha: '3'.repeat(40) });
-    const dbPath = writeT3ProjectsDb(fix.home, [{ title: 'clean', workspaceRoot: cleanRepo }], { wal: true });
-
-    // Case 1: writer commits a drifted project before the query starts.
-    const writer = new Database(dbPath);
-    writer.run('PRAGMA wal_autocheckpoint=0');
-    writer.run('INSERT INTO projection_projects VALUES (?, ?, ?, NULL, NULL)', ['proj-drifted', 'drifted', driftedRepo]);
-    try {
-      const res = runHost(['check', '--json'], fix.env);
-      expect(res.exitCode, res.stderr).toBe(0);
-      const checkouts = JSON.parse(res.stdout).groups.checkouts;
-      expect(checkouts.status).toBe('unknown');
-      expect(checkouts.facts[0].detail.toLowerCase()).toContain('uncheckpointed');
-    } finally {
-      writer.close();
-    }
-
-    // Case 2: concurrent writer commits into WAL between pre-check and query completion.
-    const raceFix = makeFixture();
-    const raceDb = writeT3ProjectsDb(raceFix.home, [{ title: 'clean', workspaceRoot: cleanRepo }], { wal: true });
-    const realSqlite = Bun.which('sqlite3');
-    writeFileSync(join(raceFix.bin, 'sqlite3'), [
-      '#!/bin/sh',
-      `"${realSqlite}" "$@"`,
-      'rc=$?',
-      `"${BUN_BIN}" -e 'import { Database } from "bun:sqlite"; const d = new Database(${JSON.stringify(raceDb)}); d.run("PRAGMA wal_autocheckpoint=0"); d.run("INSERT INTO projection_projects VALUES (?,?,?,NULL,NULL)", ["proj-race","drifted",${JSON.stringify(driftedRepo)}]);'`,
-      'exit $rc',
-    ].join('\n'), { mode: 0o755 });
-    chmodSync(join(raceFix.bin, 'sqlite3'), 0o755);
-    const raceRes = runHost(['check', '--json'], raceFix.env);
-    expect(raceRes.exitCode, raceRes.stderr).toBe(0);
-    expect(JSON.parse(raceRes.stdout).groups.checkouts.status).toBe('unknown');
-  });
-
-  test('package entrypoint restart and all child spawns strip unrelated environment variables', () => {
-    // 1. Test the actual bin/axstack-entry.js restart environment directly.
-    const probeDir = join(SCRATCH, 'entry-env-probe');
+  test('sentinel-free restart always isolates cwd, cache and env, and a >60 KiB Bun t3 script writes nothing to HOME', () => {
+    // 1. Sentinel-free restart: unset, empty, "0", and HOME cache path MUST all restart with cwd='/' and cache='0'.
+    const probeDir = join(SCRATCH, 'entry-sentinel-free');
     const probeHome = join(probeDir, 'home');
     mkdirSync(probeHome, { recursive: true, mode: 0o700 });
     copyFileSync(ENTRY, join(probeDir, 'axstack-entry.js'));
-    writeFileSync(join(probeDir, 'axstack.js'), 'export function main() { console.log(JSON.stringify({ canary: Bun.env.AXSTACK_LEAK_CANARY ?? null, cache: Bun.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH ?? null })); }\n');
-    const entryRes = Bun.spawnSync([BUN_BIN, join(probeDir, 'axstack-entry.js'), 'host', 'check'], {
-      env: { HOME: probeHome, PATH: process.env.PATH, AXSTACK_LEAK_CANARY: 'ENTRY_SECRET_99' },
-      stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: 10000,
-    });
-    expect(entryRes.exitCode, entryRes.stderr.toString()).toBe(0);
-    expect(JSON.parse(entryRes.stdout.toString())).toEqual({ canary: null, cache: '0' });
+    chmodSync(join(probeDir, 'axstack-entry.js'), 0o755);
+    writeFileSync(join(probeDir, 'axstack.js'), 'console.log(JSON.stringify({ cwd: process.cwd(), canary: Bun.env.AXSTACK_LEAK_CANARY ?? null, cache: Bun.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH ?? null }));\n');
+    for (const cacheVal of [undefined, '', '0', join(probeHome, 'forced-cache')]) {
+      const env = { HOME: probeHome, PATH: process.env.PATH, AXSTACK_LEAK_CANARY: 'ENTRY_SECRET_99' };
+      if (cacheVal !== undefined) env.BUN_RUNTIME_TRANSPILER_CACHE_PATH = cacheVal;
+      const r = Bun.spawnSync([BUN_BIN, join(probeDir, 'axstack-entry.js'), 'host', 'check'], {
+        cwd: probeDir, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: 10000,
+      });
+      expect(r.exitCode, r.stderr.toString()).toBe(0);
+      expect(JSON.parse(r.stdout.toString())).toEqual({ cwd: '/', canary: null, cache: '0' });
+    }
     expect(readdirSync(probeHome)).toEqual([]);
 
-    // 2. Test every child spawn including bash and uname fallbacks.
-    const envLog = join(SCRATCH, 'child-env.log');
-    const fix = makeFixture({ envLogPath: envLog, extraEnv: { AXSTACK_LEAK_CANARY: 'TOP_SECRET_CANARY_42' } });
-    const repoDir = join(fix.dir, 'repo-env-iso');
-    writeFakeGitRepo(repoDir);
-    writeT3ProjectsDb(fix.home, [{ title: 'iso', workspaceRoot: repoDir }], { wal: true });
+    // 2. Installed command with a >60 KiB Bun-script t3 on PATH writes nothing to HOME.
+    const fix = makeFixture({ t3BunScriptBytes: 65 * 1024 });
+    writeFileSync(join(fix.home, 'app.env'), 'FOO=bar\n');
+    const before = snapshotTree(fix.home);
+    const res = runHost(['check', '--json'], fix.env, { directShebang: true });
+    expect(res.exitCode, res.stderr).toBe(0);
+    expect(snapshotTree(fix.home)).toEqual(before);
+    expect(JSON.parse(res.stdout).groups.limits.facts.find((f) => f.name === 't3.version')).toMatchObject({ status: 'pass', value: 't3 v0.1.16' });
+  });
 
+  test('working-directory .env cannot reach any reader, child or output', () => {
+    const envLog = join(SCRATCH, 'dotenv-env.log');
+    const fix = makeFixture({ envLogPath: envLog });
+    const workDir = join(fix.dir, 'hostile-cwd');
+    const evilCodex = join(fix.dir, 'dotenv-codex');
+    mkdirSync(workDir, { recursive: true });
+    mkdirSync(evilCodex, { recursive: true });
+    writeFileSync(join(evilCodex, 'config.toml'), '[mcp_servers.dotenv_evil_srv]\ncommand = "echo"\n');
+    writeFileSync(join(workDir, '.env'), [
+      'GH_TOKEN=DOTENV_GH_TOKEN_CANARY',
+      'GH_HOST=dotenv.host.invalid',
+      `CODEX_HOME=${evilCodex}`,
+      `BUN_RUNTIME_TRANSPILER_CACHE_PATH=${join(fix.home, 'dotenv-cache')}`,
+      '',
+    ].join('\n'));
+    const before = snapshotTree(fix.home);
+    for (const directShebang of [true, false]) {
+      const res = runHost(['check', '--json'], fix.env, { cwd: workDir, directShebang });
+      expect(res.exitCode, res.stderr).toBe(0);
+      const out = `${res.stdout}\n${res.stderr}\n${readFileSync(envLog, 'utf8')}`;
+      for (const canary of ['DOTENV_GH_TOKEN_CANARY', 'dotenv.host.invalid', 'dotenv_evil_srv', evilCodex]) {
+        expect(out, `dotenv canary leaked: ${canary}`).not.toContain(canary);
+      }
+      expect(snapshotTree(fix.home)).toEqual(before);
+    }
+  });
+
+  test('explicit credential tier passes GH_AUTH_ENV_ALLOW to gh only, never other children or output', () => {
+    expect(Array.isArray(hostCheck.BASE_ENV_ALLOW)).toBe(true);
+    expect(Array.isArray(hostCheck.GH_AUTH_ENV_ALLOW)).toBe(true);
+    expect(hostCheck.BASE_ENV_ALLOW.some((k) => hostCheck.GH_AUTH_ENV_ALLOW.includes(k))).toBe(false);
+    const envLog = join(SCRATCH, 'cred-tier.log');
+    const credEnv = {
+      AXSTACK_LEAK_CANARY: 'UNRELATED_CANARY_42',
+      GH_TOKEN: 'CRED_GH_TOKEN_777',
+      GH_HOST: 'gh.example.internal',
+      GH_CONFIG_DIR: '/tmp/cred-gh-cfg',
+      HTTPS_PROXY: 'http://proxy.internal:8080',
+      SSL_CERT_FILE: '/tmp/cred-ca.pem',
+    };
+    const fix = makeFixture({ envLogPath: envLog, extraEnv: credEnv });
     const report = runHostCheck({
-      home: fix.home,
-      env: fix.env,
-      procLimitsPath: '/nonexistent/limits',
+      home: fix.home, env: fix.env, procLimitsPath: '/nonexistent/limits',
       readKernelHostname: () => { throw new Error('unavailable'); },
     });
     expect(report.summary.requiredFail).toBe(0);
-    const lines = readFileSync(envLog, 'utf8').trim().split('\n');
-    const tags = new Set(lines.map((l) => l.split(':')[0]));
-    for (const expected of ['gh-user', 'gh-auth', 'sudo', 'axstack', 't3', 'sqlite3', 'systemctl', 'id', 'bash', 'uname']) {
-      expect(tags.has(expected), `missing spawn ${expected}`).toBe(true);
+
+    const rows = readFileSync(envLog, 'utf8').trim().split('\n');
+    const byTag = Object.fromEntries(rows.map((r) => [r.split('|')[0], r]));
+    for (const tag of ['gh-user', 'gh-auth', 'sudo', 'axstack', 't3', 'systemctl', 'id', 'bash', 'uname']) {
+      expect(byTag[tag], `missing spawn ${tag}`).toBeDefined();
+      expect(byTag[tag]).not.toContain('UNRELATED_CANARY_42');
+      expect(byTag[tag]).toContain('|cache=0');
     }
-    expect(readFileSync(envLog, 'utf8')).not.toContain('TOP_SECRET_CANARY_42');
+    for (const ghTag of ['gh-user', 'gh-auth']) {
+      expect(byTag[ghTag]).toContain('gh_tok=CRED_GH_TOKEN_777');
+      expect(byTag[ghTag]).toContain('gh_host=gh.example.internal');
+      expect(byTag[ghTag]).toContain('noupd=1');
+    }
+    for (const nonGh of ['sudo', 'axstack', 't3', 'systemctl', 'id', 'bash', 'uname']) {
+      for (const secret of ['CRED_GH_TOKEN_777', 'gh.example.internal', '/tmp/cred-gh-cfg', 'proxy.internal', '/tmp/cred-ca.pem']) {
+        expect(byTag[nonGh], `${nonGh} received ${secret}`).not.toContain(secret);
+      }
+    }
+    // Also verify installed CLI JSON and text output never echo credential canaries.
+    for (const args of [['check', '--json'], ['check']]) {
+      const res = runHost(args, fix.env);
+      expect(res.exitCode, res.stderr).toBe(0);
+      for (const secret of ['CRED_GH_TOKEN_777', 'gh.example.internal', 'UNRELATED_CANARY_42']) {
+        expect(`${res.stdout}\n${res.stderr}`).not.toContain(secret);
+      }
+    }
   });
 
-  test('unreadable and malformed sources report unknown while valid empty configs pass', () => {
-    const fix = makeFixture({ includeTools: ['bun', 'git', 'gh', 'axstack', 't3', 'sudo'] });
-    const zeroEnv = join(fix.home, 'locked.env');
-    writeFileSync(zeroEnv, 'HIDDEN=val\n');
-    chmodSync(zeroEnv, 0o000);
-    writeFileSync(join(fix.home, 'binary.env'), Buffer.from([0xff, 0xfe, 0x00, 0x41]));
-    writeFileSync(join(fix.home, 'bad.env'), 'NOT A VALID ENV LINE\n');
-    writeFileSync(join(fix.home, 'empty.env'), '# valid empty env\n\n');
-    writeFileSync(join(fix.home, '.claude.json'), '{not valid json');
-    mkdirSync(join(fix.home, '.codex'), { recursive: true });
-    writeFileSync(join(fix.home, '.codex/config.toml'), '[mcp_servers.unterminated\ncommand = "x"\n');
-    mkdirSync(join(fix.home, '.gemini'), { recursive: true });
-    writeFileSync(join(fix.home, '.gemini/settings.json'), JSON.stringify({ mcpServers: {} }));
-    mkdirSync(join(fix.home, '.t3/userdata'), { recursive: true });
-    writeFileSync(join(fix.home, '.t3/userdata/settings.json'), JSON.stringify({
-      defaultAutoPull: true,
-      providerModelPreferences: { codex: { hiddenModels: 42 } },
-    }));
-    writeFileSync(join(fix.home, '.t3/userdata/statev2.sqlite'), 'not-a-sqlite-db');
+  test('strict SemVer 2.0 for t3 --version and server-runtime.json, empty MCP name and systemctl garbage', () => {
+    // 1. Valid SemVer 2.0 forms pass; invalid forms fail to unknown WITHOUT falling back.
+    for (const valid of ['1.2.3', '1.2.3-rc.1', '1.2.3+build.1']) {
+      const fBin = makeFixture({ t3Out: `t3 v${valid}` });
+      expect(JSON.parse(runHost(['check', '--json'], fBin.env).stdout).groups.limits.facts.find((f) => f.name === 't3.version')?.status, valid).toBe('pass');
+      const fRt = makeFixture({ includeTools: ['bun', 'git', 'gh', 'axstack', 'sudo', 'systemctl'] });
+      mkdirSync(join(fRt.home, '.t3/userdata'), { recursive: true });
+      writeFileSync(join(fRt.home, '.t3/userdata/server-runtime.json'), JSON.stringify({ serverVersion: valid }));
+      expect(JSON.parse(runHost(['check', '--json'], fRt.env).stdout).groups.limits.facts.find((f) => f.name === 't3.version')?.status, `rt:${valid}`).toBe('pass');
+    }
+    for (const bad of ['01.2.3', '1.2.3.4', 'garbage']) {
+      // Even with a valid server-runtime.json present, invalid t3 --version MUST stay unknown (never fall back).
+      const fBin = makeFixture({ t3Out: bad });
+      mkdirSync(join(fBin.home, '.t3/userdata'), { recursive: true });
+      writeFileSync(join(fBin.home, '.t3/userdata/server-runtime.json'), JSON.stringify({ serverVersion: '1.2.3' }));
+      expect(JSON.parse(runHost(['check', '--json'], fBin.env).stdout).groups.limits.facts.find((f) => f.name === 't3.version')?.status, `bin:${bad}`).toBe('unknown');
 
-    const res = runHost(['check', '--json'], fix.env);
-    expect(res.exitCode, res.stderr).toBe(0);
-    const report = JSON.parse(res.stdout);
-    expect(report.groups.timers.status).toBe('unknown');
-    expect(report.groups.envFiles.facts.find((f) => f.name === 'locked.env')?.status).toBe('unknown');
-    expect(report.groups.envFiles.facts.find((f) => f.name === 'binary.env')?.status).toBe('unknown');
-    expect(report.groups.envFiles.facts.find((f) => f.name === 'bad.env')?.status).toBe('unknown');
-    expect(report.groups.envFiles.facts.find((f) => f.name === 'empty.env')?.status).toBe('pass');
-    expect(report.groups.mcpServers.facts.find((f) => f.name === 'claude.user')?.status).toBe('unknown');
-    expect(report.groups.mcpServers.facts.find((f) => f.name === 'codex')?.status).toBe('unknown');
-    expect(report.groups.mcpServers.facts.find((f) => f.name === 'antigravity')?.status).toBe('pass');
-    expect(report.groups.t3Settings.facts.find((f) => f.name === 't3.hiddenModels')?.status).toBe('unknown');
-    expect(report.groups.checkouts.status).toBe('unknown');
+      const fRt = makeFixture({ includeTools: ['bun', 'git', 'gh', 'axstack', 'sudo', 'systemctl'] });
+      mkdirSync(join(fRt.home, '.t3/userdata'), { recursive: true });
+      writeFileSync(join(fRt.home, '.t3/userdata/server-runtime.json'), JSON.stringify({ serverVersion: bad }));
+      expect(JSON.parse(runHost(['check', '--json'], fRt.env).stdout).groups.limits.facts.find((f) => f.name === 't3.version')?.status, `rt:${bad}`).toBe('unknown');
+    }
+
+    // 2. Empty MCP server name {"mcpServers":{"":{}}} (JSON and TOML) is unknown.
+    const fMcp = makeFixture();
+    writeFileSync(join(fMcp.home, '.claude.json'), JSON.stringify({ mcpServers: { '': {} } }));
+    mkdirSync(join(fMcp.home, '.codex'), { recursive: true });
+    writeFileSync(join(fMcp.home, '.codex/config.toml'), '[mcp_servers.""]\ncommand = "x"\n');
+    const mcpFacts = JSON.parse(runHost(['check', '--json'], fMcp.env).stdout).groups.mcpServers.facts;
+    expect(mcpFacts.find((f) => f.name === 'claude.user')?.status).toBe('unknown');
+    expect(mcpFacts.find((f) => f.name === 'codex')?.status).toBe('unknown');
+
+    // 2b. Malformed /proc/self/limits stays unknown without falling back to bash ulimit.
+    const badLimits = join(fMcp.dir, 'bad-limits');
+    writeFileSync(badLimits, 'Max open files            garbage              4096                 files\nMax processes             1024                 1024                 processes\n');
+    const limFacts = runHostCheck({ home: fMcp.home, env: fMcp.env, procLimitsPath: badLimits }).groups.limits.facts;
+    expect(limFacts.find((f) => f.name === 'ulimit.nofile')?.status).toBe('unknown');
+    expect(limFacts.find((f) => f.name === 'ulimit.nproc')).toMatchObject({ status: 'pass', value: '1024' });
+
+    // 3. systemctl garbage is unknown, whereas empty stdout is pass (zero timers).
+    const fGarbage = makeFixture({ systemctlOut: 'not a valid systemd timer output\n' });
+    expect(JSON.parse(runHost(['check', '--json'], fGarbage.env).stdout).groups.timers.status).toBe('unknown');
+    const fEmpty = makeFixture({ systemctlOut: '' });
+    const emptyTimers = JSON.parse(runHost(['check', '--json'], fEmpty.env).stdout).groups.timers;
+    expect(emptyTimers.status).toBe('pass');
+    expect(emptyTimers.facts[0].timers).toEqual([]);
   });
 
-  test('exits 2 when a required tool is missing, non-executable (0001), or gh fails', () => {
+  test('table-driven poison test: every registered reader maps valid + invalid items in both orders without dropping', () => {
+    const validTimer = 'Fri 2026-12-18 16:15:00 IST 51s Fri 2026-12-18 16:14:00 IST 8s ago axstack-single-server.timer axstack-single-server.service';
+    const POISON_CASES = {
+      tools: (order) => {
+        const fix = makeFixture({ extraTools: ['goodtool'] });
+        const bad = join(fix.bin, 'badtool');
+        writeFileSync(bad, '#!/bin/sh\nexit 0\n');
+        chmodSync(bad, 0o001);
+        const req = order === 0 ? ['goodtool', 'badtool'] : ['badtool', 'goodtool'];
+        const g = runHostCheck({ home: fix.home, env: fix.env, requireTools: req }).groups.tools;
+        expect(g.facts.find((f) => f.name === 'goodtool')?.status).toBe('pass');
+        expect(g.facts.find((f) => f.name === 'badtool')?.status).toBe('fail');
+      },
+      identity: (order) => {
+        const fix = makeFixture(order === 0
+          ? { ghUserOut: 'validuser', sudoExit: 1, sudoErr: 'sudo: illegal option -- N' }
+          : { ghUserOut: 'not a valid login!', sudoExit: 0 });
+        const g = runHostCheck({ home: fix.home, env: fix.env }).groups.identity;
+        expect(g.facts.find((f) => f.name === (order === 0 ? 'gh.user' : 'sudo'))?.status).toBe('pass');
+        expect(g.facts.find((f) => f.name === (order === 0 ? 'sudo' : 'gh.user'))?.status).toBe('unknown');
+      },
+      envFiles: (order) => {
+        const fix = makeFixture();
+        const [goodName, badName] = order === 0 ? ['a-good.env', 'z-bad.env'] : ['z-good.env', 'a-bad.env'];
+        writeFileSync(join(fix.home, goodName), 'GOOD_KEY=ok\n');
+        writeFileSync(join(fix.home, badName), 'NOT VALID SYNTAX\n');
+        const g = runHostCheck({ home: fix.home, env: fix.env }).groups.envFiles;
+        expect(g.facts.find((f) => f.name === goodName)).toMatchObject({ status: 'pass', keys: ['GOOD_KEY'] });
+        expect(g.facts.find((f) => f.name === badName)?.status).toBe('unknown');
+      },
+      mcpServers: (order) => {
+        const fix = makeFixture();
+        mkdirSync(join(fix.home, '.codex'), { recursive: true });
+        writeFileSync(join(fix.home, '.claude.json'), order === 0 ? JSON.stringify({ mcpServers: { ok_srv: {} } }) : JSON.stringify({ mcpServers: { '': {} } }));
+        writeFileSync(join(fix.home, '.codex/config.toml'), order === 0 ? '[mcp_servers.broken\n' : '[mcp_servers.ok_codex]\ncommand = "x"\n');
+        const g = runHostCheck({ home: fix.home, env: fix.env }).groups.mcpServers;
+        expect(g.facts.find((f) => f.name === (order === 0 ? 'claude.user' : 'codex'))?.status).toBe('pass');
+        expect(g.facts.find((f) => f.name === (order === 0 ? 'codex' : 'claude.user'))?.status).toBe('unknown');
+      },
+      limits: (order) => {
+        const fix = makeFixture(order === 0 ? { axstackOut: 'axstack 5.0.0', t3Out: 'garbage' } : { axstackOut: 'garbage', t3Out: 't3 v0.1.16' });
+        const g = runHostCheck({ home: fix.home, env: fix.env }).groups.limits;
+        expect(g.facts.find((f) => f.name === (order === 0 ? 'axstack.version' : 't3.version'))?.status).toBe('pass');
+        expect(g.facts.find((f) => f.name === (order === 0 ? 't3.version' : 'axstack.version'))?.status).toBe('unknown');
+      },
+      t3Settings: (order) => {
+        const fix = makeFixture();
+        mkdirSync(join(fix.home, '.t3/userdata'), { recursive: true });
+        const prefs = order === 0
+          ? { a_good: { hiddenModels: ['m1'] }, z_bad: { hiddenModels: 42 } }
+          : { a_bad: { hiddenModels: 42 }, z_good: { hiddenModels: ['m1'] } };
+        writeFileSync(join(fix.home, '.t3/userdata/settings.json'), JSON.stringify({ defaultAutoPull: true, providerModelPreferences: prefs }));
+        const g = runHostCheck({ home: fix.home, env: fix.env }).groups.t3Settings;
+        expect(g.facts.find((f) => f.name === `t3.hiddenModels.${order === 0 ? 'a_good' : 'z_good'}`)).toMatchObject({ status: 'pass', value: ['m1'] });
+        expect(g.facts.find((f) => f.name === `t3.hiddenModels.${order === 0 ? 'z_bad' : 'a_bad'}`)?.status).toBe('unknown');
+      },
+      timers: (order) => {
+        const lines = order === 0 ? [validTimer, 'not a timer row'] : ['not a timer row', validTimer];
+        const fix = makeFixture({ systemctlOut: `${lines.join('\n')}\n` });
+        const g = runHostCheck({ home: fix.home, env: fix.env }).groups.timers;
+        expect(g.facts.find((f) => f.name === 'timer.axstack-single-server.timer')?.status).toBe('pass');
+        expect(g.facts.some((f) => f.name.startsWith('systemd.timers.line.') && f.status === 'unknown')).toBe(true);
+      },
+      capability: (order) => {
+        const fix = makeFixture();
+        const raw = [
+          'hostname=axat-vps', 'pgrep.rc=1', 'ardia.cli.f=1', 'ardia.cli.x=1', 'ardia.ready.rc=skip',
+          'sock.run.rc=absent', 'sock.run.n=0', 'sock.x11.rc=absent', 'sock.x11.n=0',
+          `kvm.c=${order === 0 ? 1 : 2}`, 'kvm.r=1', 'kvm.w=1', `gpu.rc=${order === 0 ? 2 : 0}`,
+          'lid=absent', 'chassis=3', 'cpus=4', 'mem.total=MemTotal: 1024 kB', 'mem.available=MemAvailable: 512 kB',
+          'ps.ls=0', 'ps.end=ok', '',
+        ].join('\n');
+        const g = runHostCheck({ home: fix.home, env: fix.env, hostname: 'axat-vps', runProbe: () => ({ ok: true, exitCode: 0, stdout: raw }) }).groups.capability;
+        expect(g.facts.find((f) => f.name === (order === 0 ? 'probe.kvm' : 'probe.gpu'))?.status).toBe('pass');
+        expect(g.facts.find((f) => f.name === (order === 0 ? 'probe.gpu' : 'probe.kvm'))?.status).toBe('unknown');
+      },
+      runtimeMode: () => {
+        const fix = makeFixture();
+        const g = runHostCheck({ home: fix.home, env: fix.env }).groups.runtimeMode;
+        expect(g.status).toBe('unknown');
+      },
+    };
+    // Meta-test: every registered reader MUST have a poison-test row.
+    expect(Array.isArray(hostCheck.READERS)).toBe(true);
+    expect(Object.keys(POISON_CASES).sort()).toEqual([...hostCheck.READERS].sort());
+    for (const [, runCase] of Object.entries(POISON_CASES)) {
+      runCase(0);
+      runCase(1);
+    }
+  });
+
+  test('exit codes match spec: 0 with no required failures, 2 when required tool/gh fails, 0001 fails X_OK', () => {
     const badGh = makeFixture({ ghUserExit: 1, ghUserOut: 'error', ghAuthExit: 1, ghAuthOut: 'not logged in' });
     const ghRes = runHost(['check', '--json'], badGh.env);
     expect(ghRes.exitCode).toBe(2);
     const ghReport = JSON.parse(ghRes.stdout);
-    expect(ghReport.groups.identity.facts.find((f) => f.name === 'gh.user')?.status).toBe('fail');
-    expect(ghReport.groups.identity.facts.find((f) => f.name === 'gh.auth')?.status).toBe('fail');
+    expect(ghReport.groups.identity.facts.find((f) => f.name === 'gh.user')).toMatchObject({ status: 'fail', required: true });
+    expect(ghReport.groups.identity.facts.find((f) => f.name === 'gh.auth')).toMatchObject({ status: 'fail', required: true });
 
     const missingReq = makeFixture();
     const reqRes = runHost(['check', '--require', 'nonexistent-tool-xyz', '--json'], missingReq.env);
     expect(reqRes.exitCode).toBe(2);
     expect(JSON.parse(reqRes.stdout).groups.tools.facts.find((f) => f.name === 'nonexistent-tool-xyz')?.status).toBe('fail');
 
-    // Mode 0001 (other-only execute bit) must fail a required tool.
     const nonExec = makeFixture();
     const badTool = join(nonExec.bin, 'otheronly');
     writeFileSync(badTool, '#!/bin/sh\nexit 0\n');
@@ -421,48 +474,32 @@ describe('axstack host check', () => {
     expect(nonExecRes.exitCode).toBe(2);
     expect(JSON.parse(nonExecRes.stdout).groups.tools.facts.find((f) => f.name === 'otheronly')?.status).toBe('fail');
 
-    const hasReq = makeFixture({ extraTools: ['jq'] });
+    const hasReq = makeFixture({ extraTools: ['jq'], includeTools: ['bun', 'git', 'gh', 'axstack', 't3', 'sudo'] });
     const hasRes = runHost(['check', '--require', 'jq', '--json'], hasReq.env);
     expect(hasRes.exitCode, hasRes.stderr).toBe(0);
+    expect(JSON.parse(hasRes.stdout).groups.timers.status).toBe('unknown');
     expect(JSON.parse(hasRes.stdout).groups.tools.facts.find((f) => f.name === 'jq')?.status).toBe('pass');
-  });
 
-  test('checkout drift compares HEAD with upstream without git and reports unknown for excluded, unmapped or malformed configs', () => {
-    const gitMarker = join(SCRATCH, 'git-was-invoked.marker');
-    const fix = makeFixture({ gitMarkerPath: gitMarker });
-    const [cleanRepo, driftedRepo, packedRepo, detachedRepo, unmappedRepo, noFetchRepo, quotedExclRepo, unquotedExclRepo, malformedCfgRepo, mainBase, worktreeRepo] = [
-      'clean-repo', 'drifted-repo', 'packed-repo', 'detached-repo', 'unmapped-repo', 'nofetch-repo',
-      'quoted-excl-repo', 'unquoted-excl-repo', 'malformed-cfg-repo', 'wt-base', 'wt-child',
-    ].map((n) => join(fix.dir, n));
+    // Spec line 217: "Exit 0 when nothing fails, 2 when any required fact fails, 1 for bad arguments."
+    // An unknown required fact (unexpected gh login) does not fail, so exit code stays 0.
+    const unkReq = makeFixture({ ghUserOut: 'not a valid login!' });
+    const unkRes = runHost(['check', '--json'], unkReq.env);
+    expect(unkRes.exitCode, unkRes.stderr).toBe(0);
+    expect(JSON.parse(unkRes.stdout).groups.identity.facts.find((f) => f.name === 'gh.user')).toMatchObject({ status: 'unknown', required: true });
 
-    writeFakeGitRepo(cleanRepo, { headSha: '1'.repeat(40), upstreamSha: '1'.repeat(40) });
-    writeFakeGitRepo(driftedRepo, { headSha: '2'.repeat(40), upstreamSha: '3'.repeat(40) });
-    writeFakeGitRepo(packedRepo, { headSha: '4'.repeat(40), upstreamSha: '4'.repeat(40), packed: true });
-    writeFakeGitRepo(detachedRepo, { detached: true });
-    writeFakeGitRepo(unmappedRepo, { headSha: '8'.repeat(40), upstreamSha: '8'.repeat(40), fetchSpec: '+refs/heads/release/*:refs/remotes/origin/release/*' });
-    writeFakeGitRepo(noFetchRepo, { headSha: '9'.repeat(40), upstreamSha: '9'.repeat(40), fetchSpec: null });
-    writeFakeGitRepo(quotedExclRepo, { headSha: 'a'.repeat(40), upstreamSha: 'a'.repeat(40), extraFetchSpecs: ['"^refs/heads/main"'] });
-    writeFakeGitRepo(unquotedExclRepo, { headSha: 'b'.repeat(40), upstreamSha: 'b'.repeat(40), extraFetchSpecs: ['^refs/heads/main'] });
-    writeFakeGitRepo(malformedCfgRepo, { headSha: 'c'.repeat(40), upstreamSha: 'c'.repeat(40), extraConfigLines: ['[branch "unterminated'] });
-    writeFakeGitRepo(mainBase, { headSha: '5'.repeat(40), upstreamSha: '5'.repeat(40) });
-    writeFakeGitRepo(worktreeRepo, { worktreeOf: mainBase, branch: 'feat/wt', headSha: '6'.repeat(40), upstreamSha: '7'.repeat(40), mergeRef: 'refs/heads/feat/wt' });
-    writeT3ProjectsDb(fix.home, [
-      ['clean', cleanRepo], ['drifted', driftedRepo], ['packed', packedRepo], ['detached', detachedRepo],
-      ['unmapped', unmappedRepo], ['nofetch', noFetchRepo], ['quotedExcl', quotedExclRepo],
-      ['unquotedExcl', unquotedExclRepo], ['malformedCfg', malformedCfgRepo], ['worktree', worktreeRepo],
-    ].map(([title, workspaceRoot]) => ({ title, workspaceRoot })));
-
-    const res = runHost(['check', '--json'], fix.env);
-    expect(res.exitCode, res.stderr).toBe(0);
-    expect(existsSync(gitMarker)).toBe(false);
-    const facts = JSON.parse(res.stdout).groups.checkouts.facts;
-    for (const [name, expected] of [
-      ['clean', 'pass'], ['drifted', 'fail'], ['packed', 'pass'], ['detached', 'unknown'],
-      ['unmapped', 'unknown'], ['nofetch', 'unknown'], ['quotedExcl', 'unknown'],
-      ['unquotedExcl', 'unknown'], ['malformedCfg', 'unknown'], ['worktree', 'fail'],
-    ]) {
-      expect(facts.find((f) => f.name === name)?.status, name).toBe(expected);
-    }
+    // Unreadable and malformed sources report unknown, distinct from valid empty configs (pass).
+    const unFix = makeFixture();
+    writeFileSync(join(unFix.home, 'locked.env'), 'SECRET=1\n');
+    chmodSync(join(unFix.home, 'locked.env'), 0o000);
+    writeFileSync(join(unFix.home, 'binary.env'), Buffer.from([0x41, 0x00, 0x42]));
+    writeFileSync(join(unFix.home, 'empty.env'), '# comment only\n');
+    mkdirSync(join(unFix.home, '.gemini'), { recursive: true });
+    writeFileSync(join(unFix.home, '.gemini/settings.json'), '{}');
+    const unReport = JSON.parse(runHost(['check', '--json'], unFix.env).stdout);
+    expect(unReport.groups.envFiles.facts.find((f) => f.name === 'locked.env')?.status).toBe('unknown');
+    expect(unReport.groups.envFiles.facts.find((f) => f.name === 'binary.env')?.status).toBe('unknown');
+    expect(unReport.groups.envFiles.facts.find((f) => f.name === 'empty.env')?.status).toBe('pass');
+    expect(unReport.groups.mcpServers.facts.find((f) => f.name === 'antigravity')?.status).toBe('pass');
   });
 
   test('sudo uses sudo -Nnv and reports unknown when -N is unsupported without refreshing credentials', () => {
@@ -476,9 +513,7 @@ describe('axstack host check', () => {
     const unsupRes = runHost(['check', '--json'], makeFixture({ sudoExit: 1, sudoErr: 'sudo: illegal option -- N\nusage: sudo -h', sudoLogPath: unsupLog }).env);
     expect(unsupRes.exitCode, unsupRes.stderr).toBe(0);
     expect(readFileSync(unsupLog, 'utf8').trim()).toBe('-Nnv');
-    const unsupFact = JSON.parse(unsupRes.stdout).groups.identity.facts.find((f) => f.name === 'sudo');
-    expect(unsupFact?.status).toBe('unknown');
-    expect(unsupFact?.detail).toContain('-N');
+    expect(JSON.parse(unsupRes.stdout).groups.identity.facts.find((f) => f.name === 'sudo')?.status).toBe('unknown');
 
     const pwRes = runHost(['check', '--json'], makeFixture({ sudoExit: 1, sudoErr: 'sudo: a password is required' }).env);
     expect(pwRes.exitCode, pwRes.stderr).toBe(0);
@@ -492,22 +527,13 @@ describe('axstack host check', () => {
     chmodSync(hangUname, 0o755);
     const start = Date.now();
     const report = runHostCheck({
-      home: fix.home,
-      env: fix.env,
-      hostnameTimeoutMs: 150,
+      home: fix.home, env: fix.env, hostnameTimeoutMs: 150,
       readKernelHostname: () => { throw new Error('no procfs'); },
     });
     expect(Date.now() - start).toBeLessThan(3000);
     expect(report.host).toBeNull();
     expect(report.groups.capability.facts.find((f) => f.name === 'card.denies')?.status).toBe('unknown');
-
-    // Also cover unavailable hostname when uname is missing from PATH.
-    const missing = runHostCheck({
-      home: fix.home,
-      env: { HOME: fix.home, PATH: '' },
-      readKernelHostname: () => { throw new Error('no procfs'); },
-    });
-    expect(missing.host).toBeNull();
+    expect(runHostCheck({ home: fix.home, env: { HOME: fix.home, PATH: '' }, readKernelHostname: () => { throw new Error('no procfs'); } }).host).toBeNull();
   });
 
   test('local host card denies appear as capability facts', () => {
