@@ -324,3 +324,339 @@ test('wake help documents flags and effects; bad wake arguments exit 1', () => {
   expect(flagRun(['wake', '--input']).status).toBe(1);
   expect(flagRun(['wake', '--bogus', 'x']).status).toBe(1);
 });
+
+// Generic evidence sweep. Every JSON path of real-shaped baselines is mutated; a declared per-path
+// domain table, independent of the implementation, is the oracle:
+//   invalid value -> wake (exit 2); valid change of a compared field -> wake;
+//   ignored field or equivalent representation -> byte-identical stdout; same valid mutation on both sides -> skip.
+const hex = (c) => c.repeat(40);
+const at = (minute) => `2026-12-18T07:${String(minute).padStart(2, '0')}:00Z`;
+const conn = (nodes) => ({ pageInfo: { hasNextPage: false }, nodes });
+function sweepPR42() {
+  return {
+    number: 42, headRefOid: hex('a'), baseRefOid: hex('b'), body: 'Synthetic body', isDraft: false, state: 'OPEN',
+    mergeable: 'MERGEABLE',
+    commits: conn([{ commit: { statusCheckRollup: { contexts: conn([
+      { id: 'CR_1', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', startedAt: at(1), completedAt: at(2),
+        checkSuite: { app: { slug: 'github-actions' }, workflowRun: { databaseId: 101, runNumber: 7, runAttempt: 1 } } },
+      { id: 'SC_1', context: 'ci/legacy', state: 'SUCCESS', createdAt: at(3) },
+    ]) } } }]),
+    reviews: conn([
+      { id: 'PRR_1', state: 'APPROVED', body: 'ok', updatedAt: at(4), submittedAt: at(4), author: { login: 'reviewer-one' } },
+      { id: 'PRR_2', state: 'COMMENTED', body: '', updatedAt: at(5), submittedAt: null, author: null },
+    ]),
+    reviewRequests: conn([{ requestedReviewer: { login: 'reviewer-two' } }, { requestedReviewer: { slug: 'team-one' } }]),
+    comments: conn([
+      { id: 'IC_1', body: 'ping', updatedAt: at(6), isMinimized: false },
+      { id: 'IC_2', body: 'pong', updatedAt: at(7), isMinimized: true },
+    ]),
+    reviewThreads: conn([
+      { id: 'PRRT_1', isResolved: false, isCollapsed: false,
+        comments: conn([{ id: 'PRRC_1', body: 'nit', updatedAt: at(8) }, { id: 'PRRC_2', body: 'done', updatedAt: at(9) }]) },
+      { id: 'PRRT_2', isResolved: true, isCollapsed: true, comments: conn([]) },
+    ]),
+    labels: conn([{ id: 'LA_1', name: 'ready' }, { id: 'LA_2', name: 'do-not-merge' }]),
+    mergeQueueEntry: { state: 'QUEUED', position: 2 },
+    autoMergeRequest: null,
+  };
+}
+function sweepPR43() {
+  const p = sweepPR42();
+  Object.assign(p, { number: 43, headRefOid: hex('c'), isDraft: true, mergeQueueEntry: null,
+    autoMergeRequest: { mergeMethod: 'SQUASH', enabledAt: at(11) } });
+  p.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = [
+    { id: 'CR_2', name: 'build', status: 'IN_PROGRESS', conclusion: null, startedAt: at(10), completedAt: null,
+      checkSuite: { app: null, workflowRun: null } },
+    { id: 'CR_3', name: 'lint', status: 'QUEUED', conclusion: null, startedAt: null, completedAt: null, checkSuite: null },
+  ];
+  p.reviewRequests.nodes = [{ requestedReviewer: null }, { requestedReviewer: {} }];
+  return p;
+}
+const sweepResponse = () => ({ data: { repository: { pr0: sweepPR42(), pr1: sweepPR43() } } });
+
+const OBJ = { t: 'object' };
+const TEXT = { t: 'string', fmt: 'text' };
+const ID = { ...TEXT, unique: true };
+const ENUM = { t: 'string', fmt: 'enum' };
+const TIME = { t: 'string', fmt: 'time' };
+const OID = { t: 'string', fmt: 'oid' };
+const BOOL = { t: 'boolean' };
+const orNull = (d) => ({ ...d, null: true });
+const opt = (d) => ({ ...d, optional: true });
+const connectionOf = (path, node) => ({ [path]: OBJ, [`${path}.pageInfo`]: OBJ,
+  [`${path}.pageInfo.hasNextPage`]: { t: 'false' }, [`${path}.nodes`]: { t: 'array' }, [`${path}.nodes[]`]: node });
+const P = 'data.repository.*';
+const CTX = `${P}.commits.nodes[].commit.statusCheckRollup.contexts`;
+const RUN_KEYS = ['name', 'status', 'conclusion', 'startedAt', 'completedAt', 'checkSuite'];
+const SUITE = `${CTX}.nodes[].checkSuite`;
+// Saved GitHub reads are open: undeclared keys are ignored. `errors` must be absent.
+const RESPONSE_DOMAIN = {
+  '': OBJ, errors: { absent: true }, data: OBJ, 'data.repository': { t: 'object', nonEmpty: true }, [P]: OBJ,
+  [`${P}.number`]: { t: 'int', min: 1, unique: true }, [`${P}.headRefOid`]: OID, [`${P}.baseRefOid`]: OID,
+  [`${P}.body`]: { t: 'string' }, [`${P}.isDraft`]: BOOL, [`${P}.state`]: ENUM, [`${P}.mergeable`]: ENUM,
+  ...connectionOf(`${P}.commits`, OBJ), [`${P}.commits.nodes`]: { t: 'array', length: 1 },
+  [`${P}.commits.nodes[].commit`]: OBJ, [`${P}.commits.nodes[].commit.statusCheckRollup`]: orNull(OBJ),
+  ...connectionOf(CTX, { t: 'object', union: [RUN_KEYS, ['context', 'state', 'createdAt']] }),
+  [`${CTX}.nodes[].id`]: ID, [`${CTX}.nodes[].name`]: opt(TEXT), [`${CTX}.nodes[].status`]: opt(ENUM),
+  [`${CTX}.nodes[].conclusion`]: opt(orNull(ENUM)), [`${CTX}.nodes[].startedAt`]: opt(orNull(TIME)),
+  [`${CTX}.nodes[].completedAt`]: opt(orNull(TIME)), [SUITE]: opt(orNull(OBJ)), [`${SUITE}.app`]: orNull(OBJ),
+  [`${SUITE}.app.slug`]: TEXT, [`${SUITE}.workflowRun`]: orNull(OBJ),
+  [`${SUITE}.workflowRun.databaseId`]: { t: 'int', min: 1 }, [`${SUITE}.workflowRun.runNumber`]: { t: 'int', min: 1 },
+  [`${SUITE}.workflowRun.runAttempt`]: { t: 'int', min: 1 },
+  [`${CTX}.nodes[].context`]: opt(TEXT), [`${CTX}.nodes[].state`]: opt(ENUM), [`${CTX}.nodes[].createdAt`]: opt(TIME),
+  ...connectionOf(`${P}.reviews`, OBJ), [`${P}.reviews.nodes[].id`]: ID, [`${P}.reviews.nodes[].state`]: ENUM,
+  [`${P}.reviews.nodes[].body`]: { t: 'string' }, [`${P}.reviews.nodes[].updatedAt`]: TIME,
+  [`${P}.reviews.nodes[].submittedAt`]: orNull(TIME), [`${P}.reviews.nodes[].author`]: orNull(OBJ),
+  [`${P}.reviews.nodes[].author.login`]: TEXT,
+  ...connectionOf(`${P}.reviewRequests`, OBJ),
+  [`${P}.reviewRequests.nodes[].requestedReviewer`]: orNull({ t: 'object', atMostOne: ['login', 'slug'] }),
+  [`${P}.reviewRequests.nodes[].requestedReviewer.login`]: opt(ID),
+  [`${P}.reviewRequests.nodes[].requestedReviewer.slug`]: opt(ID),
+  ...connectionOf(`${P}.comments`, OBJ), [`${P}.comments.nodes[].id`]: ID, [`${P}.comments.nodes[].body`]: { t: 'string' },
+  [`${P}.comments.nodes[].updatedAt`]: TIME, [`${P}.comments.nodes[].isMinimized`]: BOOL,
+  ...connectionOf(`${P}.reviewThreads`, OBJ), [`${P}.reviewThreads.nodes[].id`]: ID,
+  [`${P}.reviewThreads.nodes[].isResolved`]: BOOL, [`${P}.reviewThreads.nodes[].isCollapsed`]: BOOL,
+  ...connectionOf(`${P}.reviewThreads.nodes[].comments`, OBJ), [`${P}.reviewThreads.nodes[].comments.nodes[].id`]: ID,
+  [`${P}.reviewThreads.nodes[].comments.nodes[].body`]: { t: 'string' },
+  [`${P}.reviewThreads.nodes[].comments.nodes[].updatedAt`]: TIME,
+  ...connectionOf(`${P}.labels`, OBJ), [`${P}.labels.nodes[].id`]: ID, [`${P}.labels.nodes[].name`]: TEXT,
+  [`${P}.mergeQueueEntry`]: orNull(OBJ), [`${P}.mergeQueueEntry.state`]: ENUM,
+  [`${P}.mergeQueueEntry.position`]: { t: 'int', min: 0 },
+  [`${P}.autoMergeRequest`]: orNull(OBJ), [`${P}.autoMergeRequest.mergeMethod`]: ENUM,
+  [`${P}.autoMergeRequest.enabledAt`]: orNull(TIME),
+};
+// The printed watermark is Axstack's own output: closed key sets; null marks an unknown term.
+const DIGEST = orNull({ t: 'string', fmt: 'digest' });
+const WATERMARK_DOMAIN = {
+  '': { t: 'object', nonEmpty: true, keyed: true }, '*': OBJ,
+  '*.head': orNull(OID), '*.base': orNull(OID), '*.state': DIGEST, '*.checks': DIGEST, '*.reviews': DIGEST,
+  '*.threads': DIGEST, '*.labels': DIGEST,
+  '*.merge-queue': orNull({ t: 'object', discriminant: 'queued', cases: { false: [], true: ['position', 'state'] } }),
+  '*.merge-queue.queued': BOOL, '*.merge-queue.position': opt({ t: 'int', min: 0 }), '*.merge-queue.state': opt(ENUM),
+  '*.auto-merge': orNull({ t: 'object', discriminant: 'enabled', cases: { false: [], true: ['enabledAt', 'mergeMethod'] } }),
+  '*.auto-merge.enabled': BOOL, '*.auto-merge.enabledAt': opt(orNull(TIME)), '*.auto-merge.mergeMethod': opt(ENUM),
+};
+
+const isPlain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+function isZonedTime(v) {
+  const m = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?(?:Z|[+-](\d\d):(\d\d))$/.exec(v);
+  if (!m) return false;
+  const [year, month, day, hour, minute, second] = m.slice(1, 7).map(Number);
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  return month >= 1 && month <= 12 && day >= 1 && day <= DAYS[month - 1] + (month === 2 && leap ? 1 : 0) &&
+    hour <= 23 && minute <= 59 && second <= 59 && (m[7] === undefined || Number(m[7]) <= 23 && Number(m[8]) <= 59);
+}
+const FORMATS = { text: (v) => v.length > 0, enum: (v) => /^[_A-Za-z][_0-9A-Za-z]*$/.test(v),
+  oid: (v) => /^[0-9a-f]{40}$/.test(v), time: isZonedTime, digest: (v) => /^[0-9a-f]{64}$/.test(v) };
+function childrenOf(table) {
+  const map = {};
+  for (const pattern of Object.keys(table)) {
+    if (!pattern || pattern.endsWith('[]')) continue;
+    const cut = pattern.lastIndexOf('.');
+    (map[cut < 0 ? '' : pattern.slice(0, cut)] ??= []).push([pattern.slice(cut + 1), pattern]);
+  }
+  return map;
+}
+// True when the document satisfies every declared domain; `closed` rejects undeclared keys.
+function tableValid(table, doc, closed) {
+  const kids = childrenOf(table);
+  const uniques = (v, pattern) => !isPlain(v) ? [] : (kids[pattern] ?? []).flatMap(([key, child]) =>
+    !Object.hasOwn(v, key) || key === '*' ? [] : table[child].unique ? [[child, v[key]]]
+      : table[child].t === 'object' ? uniques(v[key], child) : []);
+  const distinct = (items, pattern) => {
+    const seen = new Set();
+    for (const item of items) for (const [p, value] of uniques(item, pattern)) {
+      const key = `${p} ${JSON.stringify(value)}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+    }
+    return true;
+  };
+  const walk = (v, pattern) => {
+    const d = table[pattern];
+    if (v === null) return Boolean(d.null);
+    if (d.t === 'array') return Array.isArray(v) && (d.length === undefined || v.length === d.length) &&
+      v.every((item) => walk(item, `${pattern}[]`)) && distinct(v, `${pattern}[]`);
+    if (d.t === 'string') return typeof v === 'string' && (!d.fmt || FORMATS[d.fmt](v));
+    if (d.t === 'int') return Number.isSafeInteger(v) && v >= d.min;
+    if (d.t === 'boolean') return typeof v === 'boolean';
+    if (d.t === 'false') return v === false;
+    if (!isPlain(v)) return false;
+    const entries = kids[pattern] ?? [];
+    if (entries[0]?.[0] === '*') {
+      const values = Object.values(v);
+      return (!d.nonEmpty || values.length > 0) && (!d.keyed || Object.keys(v).every((k) => /^[1-9]\d*$/.test(k))) &&
+        values.every((item) => walk(item, entries[0][1])) && distinct(values, entries[0][1]);
+    }
+    if (closed && Object.keys(v).some((key) => !entries.some(([name]) => name === key))) return false;
+    for (const [key, child] of entries) {
+      if (!Object.hasOwn(v, key)) { if (!table[child].optional && !table[child].absent) return false; continue; }
+      if (table[child].absent || !walk(v[key], child)) return false;
+    }
+    if (d.union) {
+      const present = d.union.filter((group) => group.some((key) => Object.hasOwn(v, key)));
+      if (present.length !== 1 || !present[0].every((key) => Object.hasOwn(v, key))) return false;
+    }
+    if (d.atMostOne && d.atMostOne.filter((key) => Object.hasOwn(v, key)).length > 1) return false;
+    if (d.cases) {
+      const keys = d.cases[String(v[d.discriminant])];
+      if (!keys || Object.keys(v).sort().join() !== [d.discriminant, ...keys].sort().join()) return false;
+    }
+    return true;
+  };
+  return walk(doc, '');
+}
+const canonical = (v) => Array.isArray(v) ? `[${v.map(canonical).join(',')}]`
+  : isPlain(v) ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}`
+    : JSON.stringify(v);
+// Declared fields only; set-like lists sorted; alias keys dropped unless the table keys by them.
+function project(table, v, pattern = '') {
+  const d = table[pattern];
+  if (v === null || d.t !== 'object' && d.t !== 'array') return v;
+  if (d.t === 'array') return v.map((item) => project(table, item, `${pattern}[]`)).sort((a, b) =>
+    canonical(a) < canonical(b) ? -1 : canonical(a) > canonical(b) ? 1 : 0);
+  const entries = childrenOf(table)[pattern] ?? [];
+  if (entries[0]?.[0] === '*') {
+    const items = Object.entries(v).map(([k, item]) => [k, project(table, item, entries[0][1])]);
+    return d.keyed ? Object.fromEntries(items) : items.map(([, item]) => item).sort((a, b) => a.number - b.number);
+  }
+  return Object.fromEntries(entries.filter(([key]) => Object.hasOwn(v, key))
+    .map(([key, child]) => [key, project(table, v[key], child)]));
+}
+
+const getAt = (doc, path) => path.reduce((v, key) => v[key], doc);
+const setAt = (doc, path, value) => {
+  if (!path.length) return value;
+  getAt(doc, path.slice(0, -1))[path.at(-1)] = value;
+  return doc;
+};
+// [path, value] for every scalar inside one list member, not descending into nested lists.
+const scalarsOf = (v, path = []) => !isPlain(v) ? [] : Object.entries(v).flatMap(([key, item]) =>
+  isPlain(item) ? scalarsOf(item, [...path, key]) : Array.isArray(item) ? [] : [[[...path, key], item]]);
+const kindOf = (v) => v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v;
+const WRONG = [['number', 7], ['string', 'wrong-type'], ['boolean', true], ['array', []], ['object', {}]];
+const ERRORS_FORMS = [null, {}, [], 'x', [{ message: 'm' }]];
+// Every mutation of every path: [label, edit(clone) -> doc]. Records patterns seen and undeclared paths.
+function mutationsOf(table, doc, seen, undeclared) {
+  const kids = childrenOf(table);
+  const out = [];
+  const visit = (v, path, pattern) => {
+    if (!table[pattern]) { undeclared.push(pattern); return; }
+    seen.add(pattern);
+    const label = (what) => `${what} at ${path.join('.') || '(root)'}`;
+    const edit = (what, fn) => out.push([label(what), fn]);
+    const put = (what, value) => edit(what, (d) => setAt(d, path, structuredClone(value)));
+    if (path.length) edit('delete', (d) => {
+      const parent = getAt(d, path.slice(0, -1));
+      Array.isArray(parent) ? parent.splice(path.at(-1), 1) : delete parent[path.at(-1)];
+      return d;
+    });
+    if (v !== null) put('null', null);
+    for (const [kind, sample] of WRONG) if (kindOf(v) !== kind) put(`wrong type ${kind}`, sample);
+    if (typeof v === 'string') {
+      for (const sample of ['', 'not a value!', 'ZZ_UNRECOGNISED']) if (v !== sample) put(`string ${JSON.stringify(sample)}`, sample);
+    }
+    if (typeof v === 'number') for (const sample of [0, -1, 1.5]) if (v !== sample) put(`number ${sample}`, sample);
+    if (typeof v === 'boolean') put('boolean flip', !v);
+    if (isPlain(v)) {
+      edit('undeclared key', (d) => { getAt(d, path).zzUndeclared = 'SENTINEL-UNDECLARED'; return d; });
+      if (Object.keys(v).length > 1) edit('shuffled keys', (d) => setAt(d, path,
+        Object.fromEntries(Object.entries(getAt(d, path)).reverse())));
+      for (const [key, child] of kids[pattern] ?? []) {
+        if (table[child].absent) for (const form of ERRORS_FORMS) edit(`${key} ${JSON.stringify(form)}`,
+          (d) => { getAt(d, path)[key] = structuredClone(form); return d; });
+      }
+      const wildcard = kids[pattern]?.[0]?.[0] === '*';
+      for (const [key, item] of Object.entries(v)) visit(item, [...path, key], wildcard ? `${pattern}.*`.replace(/^\./, '')
+        : pattern ? `${pattern}.${key}` : key);
+    }
+    if (Array.isArray(v)) {
+      if (v.length > 1) {
+        edit('reversed list', (d) => { getAt(d, path).reverse(); return d; });
+        for (const [inner, value] of scalarsOf(v[0])) {
+          const holder = inner.slice(0, -1);
+          const reach = (keys) => keys.reduce((x, key) => isPlain(x) ? x[key] : undefined, v[1]);
+          if (isPlain(reach(holder)) && reach(inner) !== value) {
+            edit(`copy ${inner.join('.')} from member 0 to 1`, (d) => setAt(d, [...path, 1, ...inner], value));
+          }
+        }
+      }
+      for (const member of [null, 7, {}, { zzUndeclared: 1 }]) edit(`added member ${JSON.stringify(member)}`,
+        (d) => { getAt(d, path).push(structuredClone(member)); return d; });
+      if (v.length) edit('duplicated member 0', (d) => { const list = getAt(d, path); list.push(structuredClone(list[0])); return d; });
+      v.forEach((item, i) => visit(item, [...path, i], `${pattern}[]`));
+    }
+  };
+  visit(doc, [], '');
+  return out;
+}
+
+async function sweepRun(dir, name, input, watermark) {
+  const inputPath = `${dir}/${name}-input.json`;
+  const watermarkPath = `${dir}/${name}-watermark.json`;
+  writeFileSync(inputPath, JSON.stringify(input));
+  writeFileSync(watermarkPath, JSON.stringify(watermark));
+  const child = Bun.spawn(['bun', script, 'wake', '--input', inputPath, '--watermark', watermarkPath, '--json'],
+    { stdout: 'pipe', stderr: 'pipe' });
+  const [output] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+  let decision = null;
+  try { decision = JSON.parse(output).decision; } catch { /* stays null */ }
+  return { status: child.exitCode, output, decision };
+}
+async function inPool(items, size, fn) {
+  const results = [];
+  let next = 0;
+  await Promise.all(Array.from({ length: size }, async () => {
+    while (next < items.length) { const i = next++; results[i] = await fn(items[i], i); }
+  }));
+  return results;
+}
+// Expectation for one case: 'wake', 'skip' or 'same' (exit 0 and stdout byte-identical to the baseline).
+function judge(result, expected, baseline) {
+  if (expected === 'wake') return result.status === 2 && result.decision === 'wake';
+  if (expected === 'skip') return result.status === 0 && result.decision === 'skip';
+  return result.status === 0 && result.output === baseline.output;
+}
+
+test('wake sweep: every mutated path wakes, is detected or is byte-identical', async () => {
+  const dir = makeTempDir(`${process.env.AXSTACK_TEST_TMP_ROOT ?? process.env.TMPDIR ?? '/tmp'}/axstack-pr-digest-sweep-`);
+  const base = sweepResponse();
+  expect(tableValid(RESPONSE_DOMAIN, base, false)).toBe(true);
+  const baseline = await sweepRun(dir, 'baseline', base, base);
+  expect([baseline.status, baseline.decision]).toEqual([0, 'skip']);
+  const printed = JSON.parse(baseline.output).watermark;
+  expect(tableValid(WATERMARK_DOMAIN, printed, true)).toBe(true);
+  const printedBaseline = await sweepRun(dir, 'printed', base, printed);
+  expect([printedBaseline.status, printedBaseline.decision]).toEqual([0, 'skip']);
+
+  const seen = new Set();
+  const undeclared = [];
+  const cases = [];
+  const changed = (table, doc, closed, original) => !tableValid(table, doc, closed) ? 'invalid'
+    : canonical(project(table, doc)) !== canonical(project(table, original)) ? 'changed' : 'equivalent';
+  for (const [label, edit] of mutationsOf(RESPONSE_DOMAIN, base, seen, undeclared)) {
+    const doc = edit(structuredClone(base));
+    const kind = changed(RESPONSE_DOMAIN, doc, false, base);
+    const expectOne = kind === 'equivalent' ? 'same' : 'wake';
+    cases.push([`input: ${label} (${kind})`, doc, base, expectOne, baseline]);
+    cases.push([`watermark: ${label} (${kind})`, base, doc, expectOne, baseline]);
+    cases.push([`both: ${label} (${kind})`, doc, structuredClone(doc), kind === 'invalid' ? 'wake' : 'skip', baseline]);
+  }
+  for (const [label, edit] of mutationsOf(WATERMARK_DOMAIN, printed, seen, undeclared)) {
+    const doc = edit(structuredClone(printed));
+    const kind = changed(WATERMARK_DOMAIN, doc, true, printed);
+    cases.push([`printed watermark: ${label} (${kind})`, base, doc, kind === 'equivalent' ? 'same' : 'wake', printedBaseline]);
+  }
+  expect(undeclared).toEqual([]);
+  const unused = [...Object.keys(RESPONSE_DOMAIN), ...Object.keys(WATERMARK_DOMAIN)]
+    .filter((pattern) => !seen.has(pattern) && !RESPONSE_DOMAIN[pattern]?.absent);
+  expect(unused).toEqual([]);
+
+  const results = await inPool(cases, 12, ([, input, watermark], i) => sweepRun(dir, `case-${i}`, input, watermark));
+  const violations = cases.flatMap(([label, , , expected, reference], i) => judge(results[i], expected, reference) ? []
+    : [`${label}: expected ${expected}, got exit ${results[i].status} ${results[i].decision}`]);
+  if (process.env.AXSTACK_SWEEP_REPORT) writeFileSync(process.env.AXSTACK_SWEEP_REPORT,
+    JSON.stringify({ cases: cases.length, violations }, null, 2));
+  expect(violations).toEqual([]);
+}, 300_000);
