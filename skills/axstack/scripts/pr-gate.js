@@ -415,7 +415,7 @@ function reviewedPatch(repo, { head, mergeBase }, oldBase) {
   try {
     if (git(repo, 'cat-file', '-t', oldBase).trim() !== 'commit') return null;
     const reviewed = packetScope(repo, oldBase, head);
-    if (!reviewed.digest) return null;
+    if (!('digest' in reviewed)) return null;
     const raw = from => git(repo, 'diff', '--raw', '--no-abbrev', '-z', '--no-renames',
       '--no-relative', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', from, head, '--');
     const identical = reviewed.mergeBase === mergeBase || raw(reviewed.mergeBase) === raw(mergeBase);
