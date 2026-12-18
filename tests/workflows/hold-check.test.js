@@ -543,6 +543,23 @@ test('round 4 finding 3: every prose leaf gets the restriction check for a mutat
   expect(classify(read).code).toBe(0);
 });
 
+test('read-only steps keep the authority scope and evidence restriction, except a bare read-only scope', () => {
+  const read = (mutate) => {
+    const i = built('read-only', { repo: R, pr: 41 }, { description: 'Read the PR diff' });
+    mutate(i.record);
+    return classify(i);
+  };
+  for (const scope of ['Read only', 'read-only', 'READ_ONLY', 'readOnly', 'readonly']) {
+    expect([scope, read((r) => { r.authority.scope = scope; }).code]).toEqual([scope, 0]);
+  }
+  for (const scope of ['do not read the secrets folder', 'docs only', 'read only docs', 'never', 'read only, except billing']) {
+    const res = read((r) => { r.authority.scope = scope; });
+    expect([scope, res.code, state(res, 'restriction')]).toEqual([scope, 2, 'fail']);
+  }
+  const evidence = read((r) => { r.authority.evidence = 't3-thread://env-1/do-not-read'; });
+  expect([evidence.code, state(evidence, 'restriction')]).toEqual([2, 'fail']);
+});
+
 test('round 4 finding 4: no hold or error echoes a raw input value', () => {
   const MARK = 'SECRETMARKER7f3a9c';
   const cases = [
