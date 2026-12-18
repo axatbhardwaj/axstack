@@ -63,7 +63,8 @@ Where the branch comes from: only a target of exactly {repo, ref} or {repo, pr}.
   {repo, ref}  its ref, compared exactly with the reference target. A forge read beside it is unknown.
   {repo, pr}   the base of the saved read pair, only when forge-collect's stableScope verifies two identical,
                well-formed reads of that same pull request number in that same repository, and the base
-               passes the branch rule. A merge conflict does not invalidate the base. Any other read is unknown.
+               passes the branch rule. A merge conflict does not invalidate the base. Any other read is unknown,
+               including one the collector throws on.
   A path or run target names no branch. The caller owns the reads and their freshness: no provenance is
   claimed, and the helper reads no clock.
 
@@ -97,6 +98,15 @@ function repoTerm(reference, target) {
   return axis('repo', [check('target-repo', have, have && slugKey(have) === slugKey(want), 'target repo is not a valid slug')]);
 }
 
+// A read the collector cannot even decode (it threw) is unavailable scope, so that hostile input stays unknown.
+function verifiedBase(forge, request) {
+  try {
+    return stableScope(forge, request)?.baseRefName;
+  } catch {
+    return undefined;
+  }
+}
+
 function branchTerm(reference, target, forge) {
   if (!branchOk(reference.target)) return axis('branch', [unknown('reference', 'reference target is not a valid branch')]);
   const hasForge = forge !== null && forge !== undefined;
@@ -108,7 +118,7 @@ function branchTerm(reference, target, forge) {
   if (Object.hasOwn(target, 'pr')) {
     if (!hasForge) return axis('branch', [unknown('forge-base', 'no forge read')]);
     // forge-collect owns the read: only a stable read of this pull request in this repository yields a base.
-    const base = stableScope(forge, { repo: target.repo, number: target.pr })?.baseRefName;
+    const base = verifiedBase(forge, { repo: target.repo, number: target.pr });
     const verified = base !== undefined && branchOk(base);
     return axis('branch', [check('forge-base', verified, base === reference.target, 'the collector does not verify this read')]);
   }
