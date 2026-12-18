@@ -386,7 +386,7 @@ function stage({ files, contents, git, blobs, limits }) {
   // Enforce the budget on the staged sizes as well as the selected sizes.
   const bytes = staged.reduce((sum, blob) => sum + blob.length, 0);
   if (bytes > limits.total) return { hold: `staged snapshot of ${bytes} bytes exceeds the ${limits.total} byte budget` };
-  return { staged };
+  return { staged, entries: ordered };
 }
 
 /** Stages the selection on top of the host branch, then commits and pushes once. */
@@ -433,6 +433,12 @@ function push({ home, record, host, files, contents, run, remoteUrl, tmpdir, now
     if (!staged.staged) return staged;
     const tree = objectId(git(['write-tree']));
     if (!tree) return { hold: 'git write-tree failed' };
+    // The tree to commit must list exactly the staged blobs, checked before the unchanged test and commit-tree.
+    const listed = git(['ls-tree', '-r', '-z', tree]);
+    const want = staged.entries.map(entry => `100644 blob ${entry.id}\t${entry.path}`).sort();
+    if (listed.code || listed.stdout.split('\0').filter(Boolean).sort().join('\0') !== want.join('\0')) {
+      return { hold: 'the tree to commit differs from the staged snapshot' };
+    }
     if (parent) {
       const parentTree = objectId(git(['rev-parse', '--verify', '-q', `${parent}^{tree}`]));
       if (!parentTree) return { hold: 'git rev-parse failed' };
