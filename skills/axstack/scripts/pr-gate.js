@@ -125,6 +125,38 @@ function checkRuns(pr) {
   return fact(successes ? 'pass' : 'fail', evidence);
 }
 
+const fullSha = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
+const positiveInt = value => Number.isSafeInteger(value) && value > 0;
+
+function validCiRun(run) {
+  return run && typeof run.workflow === 'string' && run.workflow.length > 0
+    && typeof run.event === 'string' && positiveInt(run.id) && positiveInt(run.attempt)
+    && fullSha(run.headSha) && (run.testedBaseSha == null || fullSha(run.testedBaseSha));
+}
+
+function ciFresh({ baseTipOid, ciRuns, ciRunsTruncated }, base, head) {
+  if (ciRunsTruncated === true || !Array.isArray(ciRuns)) return fact('unknown', { reason: 'incomplete CI run list' });
+  if (!ciRuns.every(validCiRun)) return fact('unknown', { reason: 'malformed CI run' });
+  if (!fullSha(baseTipOid)) return fact('unknown', { reason: 'missing or invalid baseTipOid' });
+  if (baseTipOid !== base) {
+    return fact('unknown', { baseTipOid, base, reason: 'resolved base differs from baseTipOid; fetch and rerun facts' });
+  }
+
+  const runs = ciRuns.filter(run => run.event === 'pull_request' && run.headSha === head);
+  if (!runs.length) return fact('unknown', { head, reason: 'no pull_request CI run for this head' });
+  const latestIds = new Map();
+  for (const { workflow, id } of runs) latestIds.set(workflow, Math.max(id, latestIds.get(workflow) ?? 0));
+  const latestRuns = runs.filter(({ workflow, id }) => latestIds.get(workflow) === id)
+    .map(({ workflow, id, attempt, testedBaseSha }) => ({ workflow, id, attempt, testedBaseSha }));
+  if (latestRuns.some(run => run.testedBaseSha == null)) {
+    return fact('unknown', { baseTipOid, latestRuns, reason: 'missing testedBaseSha for latest CI run' });
+  }
+  const staleRuns = latestRuns.filter(run => run.testedBaseSha !== baseTipOid);
+  if (staleRuns.length) return fact('fail', { baseTipOid, staleRuns,
+    hint: "close and reopen the PR to get a fresh event; a re-run reuses the old event's merge commit" });
+  return fact('pass', { baseTipOid, latestRuns });
+}
+
 export { parseMarkers } from './review-marker.js';
 
 function reviewLogin(entry) {
@@ -216,7 +248,7 @@ function crossLabReview(pr, head, budget) {
 }
 
 /** Evaluate one resolved Git comparison and its optional saved PR metadata. */
-export function evaluatePrGate({ paths, head, repo, scope, evidence, pr = null, stops = [], excludeStops = [], security = false,
+export function evaluatePrGate({ paths, base, head, repo, scope, evidence, pr = null, stops = [], excludeStops = [], security = false,
   afterCouncil = false, effect = undefined, comparisonError = '', hygiene = null }) {
   const unknownPaths = comparisonError ? fact('unknown', { reason: comparisonError }) : null;
   const ambiguous = scope && !scope.digest ? fact('unknown', { reason: 'no unique merge-base', bases: scope.bases }) : null;
@@ -234,6 +266,7 @@ export function evaluatePrGate({ paths, head, repo, scope, evidence, pr = null, 
     'scope-lock': pr ? (unknownPaths ?? scopeLock(paths, pr.body)) : noMetadata(),
     'head-match': pr ? headMatch(head, pr.headRefOid) : noMetadata(),
     checks: pr ? checkRuns(pr) : noMetadata(),
+    'ci-fresh': pr ? ciFresh(pr, base, head) : noMetadata(),
     'full-review': local ?? fullReview(pr, scope, oldBase => reviewedPatch(repo, scope, oldBase)),
     'entrypoint-evidence': local ?? ambiguous ?? unknownPaths ?? entrypointEvidence(repo, head, paths, evidence?.entrypoints),
     'author-isolation': local ?? authorIsolation({ repo, roster: evidence?.isolation }),
@@ -287,6 +320,16 @@ Collect complete, current, paginated evidence. Include these fields in a JSON ob
   and individual requests against authority. Never re-request on each push.
 - checks with name, status and conclusion, and unresolvedThreads as a
   count. Preserve truncation flags, because partial data cannot prove green.
+- baseTipOid is the current base branch tip from GraphQL
+  repository.ref(qualifiedName: "refs/heads/<baseRefName>").target.oid.
+  PR baseRefOid and REST run pull_requests[].base.sha reflect the PR's last
+  event. A run's pull_requests[] reflects current PR state and can change.
+- ciRuns lists required CI workflow runs as {workflow, event, id, attempt,
+  headSha, testedBaseSha}. Read the run's own head and the first parent of
+  the checked-out merge commit (the base in the checkout log's "Merge <head>
+  into <base>"). Set ciRunsTruncated to true if the list is incomplete.
+  ci-fresh requires the latest pull_request run per workflow at this exact
+  head to have tested baseTipOid. Run id orders events. Re-runs keep the id.
 - authorLabs from all actual writers, integrators who edited and repairers.
   Include comments and reviews with bodies and real review states. For
   bot classification retain author identity and type, commit SHA, submission
@@ -478,7 +521,7 @@ export function main(argv) {
     const pr = args['--pr-file'] ? readObject(args['--pr-file']) : null;
     const evidence = args['--evidence'] ? readObject(args['--evidence']) : undefined;
     const scope = pr || evidence ? packetScope(repo, base, head) : undefined;
-    const facts = evaluatePrGate({ ...comparison, repo, scope, evidence, head, stops, excludeStops, pr, comparisonError,
+    const facts = evaluatePrGate({ ...comparison, repo, scope, evidence, base, head, stops, excludeStops, pr, comparisonError,
       security: args['--security'], afterCouncil: args['--after-council'], effect: args['--effect'] });
     console.log(JSON.stringify({ base, head, mergeBase, ...facts }, null, args['--json'] ? 0 : 2));
     return facts.summary.fail || facts.summary.unknown ? 2 : 0;
