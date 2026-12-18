@@ -388,6 +388,10 @@ function gate(first, second) {
   return changed.length ? `pull request changed during collection: ${changed.join(', ')}` : null;
 }
 
+export function stableScope(_reads, _request) {
+  return undefined;
+}
+
 const blockersOf = terms => terms.filter(({ state }) => state === 'fail' || state === 'unknown').map(({ term }) => term);
 
 /**
