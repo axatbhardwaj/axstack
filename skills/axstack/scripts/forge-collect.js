@@ -83,9 +83,10 @@ Terms, in this fixed order (state pass|fail|unknown|n/a):
                 unrecognised value is unknown, with no queue or ruleset exception.
                 When it is the only non-pass term, evidence.unexplained is true:
                 GitHub blocks for a reason no local term models.
-Snapshot gate: the re-read must return the same tuple. A denied, missing or
-changed re-read makes head-base, reviews, rulesets and merge-state unknown,
-with the first read in evidence.stale. Local terms can only add blockers.
+Snapshot gate: both reads must carry every tuple field and the re-read must
+return the same values. A denied, missing or changed re-read, or a field
+omitted from either read (explicit null is a value), makes head-base, reviews,
+rulesets and merge-state unknown, with the first read in evidence.stale. Local terms can only add blockers.
 blockers lists every fail or unknown term in that order. The first is the real
 blocker, because an unproven term blocks a merge as much as a failed one.
 Freshness: facts describe one collection. Any hasNextPage true, a rules page of
@@ -188,14 +189,17 @@ function snapshot(pr, recheck) {
   const again = recheck?.data?.repository?.pullRequest;
   const denied = denial(recheck);
   if (denied || recheck?.errors?.length || !record(again)) {
-    return { stable: false, reason: denied ? `re-read denied: ${denied}` : 'missing re-read', moved: null, stale };
+    return { stable: false, reason: denied ? `re-read denied: ${denied}` : 'missing re-read', moved: null, omitted: null, stale };
   }
-  const moved = SNAPSHOT.filter(key => (again[key] ?? null) !== stale[key]);
-  return { stable: !moved.length, reason: moved.length ? 'pull request changed during collection' : null, moved, stale };
+  // An omitted field is not an explicit null, so presence is checked on both reads before comparing.
+  const omitted = SNAPSHOT.filter(key => !(key in pr) || !(key in again));
+  const moved = SNAPSHOT.filter(key => !omitted.includes(key) && again[key] !== pr[key]);
+  const reason = omitted.length ? 'snapshot field omitted' : moved.length ? 'pull request changed during collection' : null;
+  return { stable: !reason, reason, moved, omitted, stale };
 }
 
 // An unstable snapshot proves nothing about PR state, so the first read is kept only as evidence.
-const staleTerm = (name, { reason, moved, stale }) => term(name, 'unknown', { reason, moved, stale });
+const staleTerm = (name, { reason, moved, omitted, stale }) => term(name, 'unknown', { reason, moved, omitted, stale });
 
 function headBase(pr) {
   const { headRefOid, baseRefOid, baseRefName, mergeable = null, mergeStateStatus = null } = pr;
