@@ -27,6 +27,30 @@ test('shipped mixed preset contains exactly the 7 quota roles plus axstack-counc
   expect(assessRoleReadiness(payload.roles, 'mixed')).toEqual({ ready: true, gaps: [] });
 });
 
+test.each(['axstack-owner', 'axstack-driver'])('%s accepts routine Opus medium and keeps high bindings', (id) => {
+  const opus = role(id, 'claude-opus-5-5', { provider: 'claude', modelClass: 'opus' });
+  const astra = role(id, 'gpt-6.3-astra', { modelClass: 'astra' });
+  const neon = role(id, 'gemini-4-neon', { provider: 'antigravity', modeId: 'full-access' });
+  for (const binding of [opus, astra, neon]) {
+    expect(assessRoleReadiness([binding], 'mixed'), binding.model).toEqual({ ready: true, gaps: [] });
+  }
+  for (const binding of [astra, neon]) {
+    const result = assessRoleReadiness([{ ...binding, thinkingOptionId: 'medium' }], 'mixed');
+    expect(bindingGap(id)(result.gaps), binding.model).toBe(true);
+  }
+  const routineOpus = { ...opus, thinkingOptionId: 'medium' };
+  expect(assessRoleReadiness([routineOpus], 'mixed')).toEqual({ ready: true, gaps: [] });
+});
+
+test.each(['axstack-owner', 'axstack-driver'])('installed %s notes describe routine and security Opus effort', (id) => {
+  const { roles } = JSON.parse(readFileSync(`${root}/profiles/presets/mixed.json`, 'utf8'));
+  const installed = JSON.parse(installedRoleBytes('mixed', roles).toString());
+  const { notes } = installed.roles.find((entry) => entry.id === id);
+  expect(notes).toContain('Opus 5.5 medium');
+  expect(notes).toMatch(/--security[^.]*Opus high/);
+  if (id === 'axstack-owner') expect(notes).toMatch(/scheduled Dependabot owner[^.]*Opus high/);
+});
+
 test('single-provider presets are rejected by readiness assessment', () => {
   const rows = [role('axstack-driver')];
   for (const retired of ['codex-only', 'claude-only', 'unknown']) {

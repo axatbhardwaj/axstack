@@ -8,7 +8,7 @@
       "model": "gemini-4-neon",
       "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Human-facing interactive orchestrator and Dependabot owner role. Paced via axstack quota pick --role axstack-owner across Neon high, GPT-6.3 Astra high and Opus 5.5 high, each excluded below -20 headroom, with Opus first within 3 pts and 10-pt incumbent hysteresis. Takes no --purpose. Never binds Neon below high."
+      "notes": "Human-facing interactive orchestrator and Dependabot owner role. Paced via axstack quota pick --role axstack-owner across Neon high, GPT-6.3 Astra high and Opus 5.5 medium, each excluded below -20 headroom, with Opus first within 3 pts and 10-pt incumbent hysteresis. In quota pick and dispatch, --security keeps Opus high. The scheduled Dependabot owner uses Opus high when it selects Opus. Takes no --purpose. Never binds Neon below high."
     },
     {
       "id": "axstack-driver",
@@ -18,7 +18,7 @@
       "model": "gpt-6.3-astra",
       "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Use delegate_task for a child driver after checking host headroom with axstack load --json. Paced via axstack quota pick --role axstack-driver across GPT-6.3 Astra high, Opus 5.5 high, and Neon high (Astra tie-breaker within 3 pts; --purpose performance or investigation prefers Neon there). Runs axstack-implement and owns its PR stack. Verify actual merge effects and explicit repository limits, because branch names cannot prove safety."
+      "notes": "Use delegate_task for a child driver after checking host headroom with axstack load --json. Paced via axstack quota pick --role axstack-driver across GPT-6.3 Astra high, Opus 5.5 medium, and Neon high. Astra wins within 3 pts. --purpose performance or investigation prefers Neon within that margin. In quota pick and dispatch, --security keeps Opus high. Runs axstack-implement and owns its PR stack. Verify actual merge effects and explicit repository limits, because branch names cannot prove safety."
     },
     {
       "id": "axstack-author",

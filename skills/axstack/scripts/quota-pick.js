@@ -260,8 +260,8 @@ function pinned(ctx, cands, why = 'pin: required binding') {
   return usable(ctx, cands)[0] ?? null;
 }
 
-function ownerPick(ctx, current, prefer) {
-  const cands = usable(ctx, [candidate(ctx, 'neon', 'high'), candidate(ctx, 'astra', 'high'), candidate(ctx, 'opus', 'high')]);
+function ownerPick(ctx, current, prefer, opusEffort) {
+  const cands = usable(ctx, [candidate(ctx, 'neon', 'high'), candidate(ctx, 'astra', 'high'), candidate(ctx, 'opus', opusEffort)]);
   // One -20 floor for every lab, so that Opus is a normal owner rather than an overflow.
   const live = cands.filter((c) => {
     if (atLeast(c.pool.headroom, -20)) return true;
@@ -282,13 +282,16 @@ function ownerPick(ctx, current, prefer) {
 function choose(role, ctx, o) {
   const high = (keys) => keys.map((k) => candidate(ctx, k, 'high'));
   const prefer = preferredLab(role, o.purpose, ctx.banned);
+  // Routine Opus coordination uses medium, because security and scheduled execution retain their high binding.
+  const opusEffort = o.security || o.scheduled ? 'high' : 'medium';
   // A --lab pin never substitutes, so that its reason is the pin rather than pacing.
   const paced = (cands) => (o.lab ? pinned(ctx, cands, `pin: --lab ${o.lab}`) : best(ctx, usable(ctx, cands), prefer));
   switch (role) {
-    case 'axstack-owner': return ownerPick(ctx, o.current, prefer);
+    case 'axstack-owner': return ownerPick(ctx, o.current, prefer, opusEffort);
     case 'axstack-driver':
       // A --lab pin never substitutes; otherwise headroom paces and the role preference wins only inside the band.
-      return paced(high(o.lab ? [KEY_OF[o.lab]] : ['astra', 'opus', 'neon']));
+      return paced((o.lab ? [KEY_OF[o.lab]] : ['astra', 'opus', 'neon'])
+        .map((key) => candidate(ctx, key, key === 'opus' ? opusEffort : 'high')));
     case 'axstack-author': {
       // An explicit complex selection is one required binding, so that it holds rather than substitute.
       if (o.purpose === 'complex') return pinned(ctx, [candidate(ctx, 'astra', 'medium')]);
@@ -347,7 +350,8 @@ function council(ctx, key, base, tokens) {
 }
 
 /** @param {{ role: string, rebalance?: 'normal' | 'emergency', pools?: any, settings?: any, catalogs?: any[] | null, current?: string, lab?: string,
- *   authorLabs?: string[], exclude?: string[], tokens?: number, mode?: string, purpose?: string, phase?: string, budget?: boolean }} o */
+ *   authorLabs?: string[], exclude?: string[], tokens?: number, mode?: string, purpose?: string, phase?: string, budget?: boolean,
+ *   security?: boolean, scheduled?: boolean }} o */
 export function pick(o) {
   checkRequest(o);
   const gap = provenanceGap(o);

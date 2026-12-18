@@ -87,6 +87,23 @@ test('pick: reviewer multi-lab exclusion, exit 2 with none left, and council', (
   expect((await cli('pick', '--role', 'axstack-bogus', ...base)).code).toBe(1);
 }));
 
+test('pick uses Opus medium for routine coordination and high for explicit security', () => withHome(async ({ cli, put }) => {
+  const usage = put('usage.json', [hub([account('c', 'claudeAgent', [weekly(10)]), account('x', 'codex', [weekly(30)])]),
+    agy({ neonWeekly: 0.6 })]);
+  const base = ['--settings', put('settings.json', settings()), '--usage-file', usage, ...at(NOW), '--json'];
+  for (const role of ['axstack-owner', 'axstack-driver']) {
+    const args = ['pick', '--role', role, ...(role === 'axstack-driver' ? ['--lab', 'claude'] : []), ...base];
+    const secure = await cli(...args, '--security');
+    expect(secure.code, secure.err).toBe(0);
+    expect(secure.json().target.options).toEqual({ effort: 'high' });
+    const routine = await cli(...args);
+    expect(routine.code, routine.err).toBe(0);
+    expect(routine.json().target.options).toEqual({ effort: 'medium' });
+  }
+  expect((await cli('default', '--security', ...base)).code).toBe(1);
+  expect((await cli('pick', '--role', 'axstack-sweeper', '--security', ...base)).code).toBe(1);
+}));
+
 test('pick --purpose is validated per role, echoed, and planning points to --council', () => withHome(async ({ cli, put }) => {
   const base = ['--usage-file', put('u.json', [hub(liveIo()), agy({ neonWeekly: 0.8 })]), '--settings', put('s.json', settings()),
     ...at(NOW), '--json'];

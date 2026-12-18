@@ -39,7 +39,7 @@ function workflowInputs(snapshot, providers, role, cachePath) {
 export function workflowSeat(snapshot, providers, role, cachePath = defaultCachePath()) {
   const inputs = workflowInputs(snapshot, providers, role, cachePath);
   if (!inputs) return null;
-  const result = pick(inputs.request);
+  const result = pick({ ...inputs.request, scheduled: true });
   return result.action === 'pick' && 'target' in result ? bindingFor(result.target) : null;
 }
 

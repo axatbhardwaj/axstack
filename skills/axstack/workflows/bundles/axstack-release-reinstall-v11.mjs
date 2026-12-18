@@ -568,8 +568,8 @@ function pinned(ctx, cands, why = "pin: required binding") {
   ctx.why = why;
   return usable2(ctx, cands)[0] ?? null;
 }
-function ownerPick(ctx, current, prefer) {
-  const cands = usable2(ctx, [candidate(ctx, "neon", "high"), candidate(ctx, "astra", "high"), candidate(ctx, "opus", "high")]);
+function ownerPick(ctx, current, prefer, opusEffort) {
+  const cands = usable2(ctx, [candidate(ctx, "neon", "high"), candidate(ctx, "astra", "high"), candidate(ctx, "opus", opusEffort)]);
   const live = cands.filter((c) => {
     if (atLeast(c.pool.headroom, -20))
       return true;
@@ -587,12 +587,13 @@ function ownerPick(ctx, current, prefer) {
 function choose(role, ctx, o) {
   const high = (keys) => keys.map((k) => candidate(ctx, k, "high"));
   const prefer = preferredLab(role, o.purpose, ctx.banned);
+  const opusEffort = o.security || o.scheduled ? "high" : "medium";
   const paced = (cands) => o.lab ? pinned(ctx, cands, `pin: --lab ${o.lab}`) : best(ctx, usable2(ctx, cands), prefer);
   switch (role) {
     case "axstack-owner":
-      return ownerPick(ctx, o.current, prefer);
+      return ownerPick(ctx, o.current, prefer, opusEffort);
     case "axstack-driver":
-      return paced(high(o.lab ? [KEY_OF[o.lab]] : ["astra", "opus", "neon"]));
+      return paced((o.lab ? [KEY_OF[o.lab]] : ["astra", "opus", "neon"]).map((key) => candidate(ctx, key, key === "opus" ? opusEffort : "high")));
     case "axstack-author": {
       if (o.purpose === "complex")
         return pinned(ctx, [candidate(ctx, "astra", "medium")]);
@@ -715,7 +716,7 @@ function workflowSeat(snapshot, providers, role, cachePath = defaultCachePath())
   const inputs = workflowInputs(snapshot, providers, role, cachePath);
   if (!inputs)
     return null;
-  const result = pick(inputs.request);
+  const result = pick({ ...inputs.request, scheduled: true });
   return result.action === "pick" && "target" in result ? bindingFor(result.target) : null;
 }
 function bindingFor({ providerInstanceId, model, options }) {

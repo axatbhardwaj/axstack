@@ -71,10 +71,10 @@ for (const [name, google, openai, expected] of [
 ]) test(`owner Opus is a normal candidate: ${name}`, () => {
   const r = run('axstack-owner', pools({ google, openai }));
   expect(model(r)).toBe(expected);
-  expect(effort(r)).toBe('high');
+  expect(effort(r)).toBe('medium');
 });
 
-test('owner paces Opus high beside Neon and Astra under one -20 threshold', () => {
+test('owner paces Opus medium beside Neon and Astra under one -20 threshold', () => {
   const p = (claude, google, openai) => pools({ claude, google, openai });
   expect(model(run('axstack-owner', p(pool('claude', 'ok', 20), pool('google', 'ok', 5), pool('openai', 'ok', 4)))))
     .toBe('claude-opus-5-5');

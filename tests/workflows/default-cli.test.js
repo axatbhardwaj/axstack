@@ -14,7 +14,7 @@ test('--help keeps the timer-compatible flags and discloses writes', () => {
   for (const flag of ['--settings', '--dry-run', '--apply', '--usage-file', '--catalog-dir', '--cache-file', '--now',
     'defaultModelSelection']) expect(r.stdout.toString()).toContain(flag);
   // Opus is a normal owner candidate with the same -20 floor, so that help never promises overflow-only Opus.
-  expect(r.stdout.toString()).toContain('gemini-4-neon, gpt-6.3-astra and claude-opus-5-5 high above -20 headroom');
+  expect(r.stdout.toString()).toContain('gemini-4-neon high, gpt-6.3-astra high and claude-opus-5-5 medium at or above -20 headroom');
   expect(r.stdout.toString()).not.toContain('only when both are blocked');
   // The mixed owner prefers Opus inside the band, so that help names the actual near-tie winner.
   expect(r.stdout.toString()).toContain('Opus first inside 3 points');
@@ -49,6 +49,32 @@ test('real CLI: relative settings, dry-run writes nothing, apply preserves overr
   expect(apply.stdout.toString()).not.toContain('@example.test');
   expect(JSON.parse(invoke('--apply').stdout.toString()).action).toBe('unchanged');
   expect(fs.readdirSync(`${dir}/userdata`)).toEqual(['settings.json']);
+}));
+
+test('real CLI: apply migrates an eligible Opus high incumbent to medium in saved T3 settings', () => withDir((dir) => {
+  const selection = (value) => ({ instanceId: 'claudeAgent', model: 'claude-opus-5-5', options: [{ id: 'effort', value }] });
+  const initial = { ...settings(), defaultModelSelection: selection('high') };
+  const path = `${dir}/settings.json`;
+  const usage = `${dir}/usage.json`;
+  const catalogDir = `${dir}/caches`;
+  fs.mkdirSync(catalogDir);
+  for (const c of catalogs()) fs.writeFileSync(`${catalogDir}/${c.instanceId}.json`, JSON.stringify(c));
+  fs.writeFileSync(path, JSON.stringify(initial), { mode: 0o600 });
+  // Astra leads by under 10 points, so the owner keeps Opus and only migrates its effort.
+  const accounts = liveIo().filter((a) => a.id !== 'x2');
+  accounts.find((a) => a.id === 'x1').usageLimits.windows[0].usedPercent = 34;
+  fs.writeFileSync(usage, JSON.stringify([hub(accounts), agy()]));
+  const invoke = (...flags) => Bun.spawnSync([process.execPath, script, '--settings', path, '--usage-file', usage,
+    '--catalog-dir', catalogDir, '--now', new Date(NOW).toISOString(), ...flags], { stdout: 'pipe', stderr: 'pipe' });
+  const dry = invoke();
+  expect(dry.exitCode).toBe(0);
+  expect(JSON.parse(dry.stdout.toString())).toMatchObject({ action: 'update', selection: selection('medium') });
+  expect(JSON.parse(fs.readFileSync(path, 'utf8'))).toEqual(initial);
+  const applied = invoke('--apply');
+  expect(applied.exitCode).toBe(0);
+  expect(JSON.parse(applied.stdout.toString()).action).toBe('updated');
+  expect(JSON.parse(fs.readFileSync(path, 'utf8'))).toEqual({ ...initial, defaultModelSelection: selection('medium') });
+  expect(JSON.parse(invoke('--apply').stdout.toString()).action).toBe('unchanged');
 }));
 
 test('apply with every pool unknown exits 2 and leaves settings byte-identical', () => withDir((dir) => {

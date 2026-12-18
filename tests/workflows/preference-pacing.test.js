@@ -73,7 +73,7 @@ test('saved default paces Opus beside the incumbent with the 10-point guard and 
   withHome(({ put, quota }) => {
     const run = (usage, current = settings().defaultModelSelection) => quota('default', usage,
       '--settings', put('s.json', { ...settings(), defaultModelSelection: current }), '--dry-run');
-    const opus = { instanceId: 'claudeAgent', model: 'claude-opus-5-5', options: [{ id: 'effort', value: 'high' }] };
+    const opus = { instanceId: 'claudeAgent', model: 'claude-opus-5-5', options: [{ id: 'effort', value: 'medium' }] };
     expect(run(even({ claude: [weekly(20)] }))).toMatchObject({ action: 'update', lab: 'claude', selection: opus });
     expect(run(even({ claude: [weekly(21)] }))).toMatchObject({ action: 'unchanged', selection: { model: 'gemini-4-neon' } });
     // An earlier Codex reset gives Astra a 35.7-point lead over an Opus incumbent.
@@ -96,6 +96,6 @@ test('rebalance moves an idle owner to Opus only past the 20-point threshold', (
     '--settings', put('s.json', settings()));
   const moved = plan(even({ claude: [weekly(10)] }));
   expect(moved.switches).toHaveLength(1);
-  expect(moved.switches[0].to).toMatchObject({ lab: 'claude', target: { model: 'claude-opus-5-5', options: { effort: 'high' } } });
+  expect(moved.switches[0].to).toMatchObject({ lab: 'claude', target: { model: 'claude-opus-5-5', options: { effort: 'medium' } } });
   expect(plan(even({ claude: [weekly(11)] })).skipped[0].reason).toBe('insufficient-headroom');
 }));

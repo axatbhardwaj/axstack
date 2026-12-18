@@ -60,8 +60,8 @@ export const BINDINGS = Object.freeze({
 // The only installed binding and effort each role accepts, mirroring the quota-pick pools,
 // so that readiness and install hold any binding dispatch would never pick.
 export const ROLE_BINDINGS = Object.freeze({
-  'axstack-owner': Object.freeze(['neon high', 'astra high', 'opus high']),
-  'axstack-driver': Object.freeze(['astra high', 'opus high', 'neon high']),
+  'axstack-owner': Object.freeze(['neon high', 'astra high', 'opus high', 'opus medium']),
+  'axstack-driver': Object.freeze(['astra high', 'opus high', 'opus medium', 'neon high']),
   'axstack-author': Object.freeze(['sol high', 'astra high', 'opus high', 'neon high', 'astra medium']),
   'axstack-reviewer': Object.freeze(['neon high', 'astra high', 'opus high']),
   'axstack-scout': Object.freeze(['luna medium']),
