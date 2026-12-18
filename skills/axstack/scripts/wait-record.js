@@ -1,6 +1,6 @@
-// Read-only wait-record fact helper (read), hardened SSH readback plan helper (ssh-argv) and the Wait v2 writer (build).
-import { constants, closeSync, fchmodSync, fstatSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync,
-  realpathSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
+// Read-only wait-record fact helper (read), hardened SSH readback plan helper (ssh-argv) and Wait v2 printer (build).
+import { constants, closeSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync,
+  statSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { gitArgv, gitEnv } from './git-argv.js';
@@ -10,7 +10,7 @@ const help = `Usage:
       [--state-dir <abs-path>] [--host-for-test <host>]
   bun --no-env-file scripts/wait-record.js ssh-argv --host <host> --binding <abs-path> --thread <threadId> --run <runId>
       [--workspace <abs-path>]
-  bun --no-env-file scripts/wait-record.js build --input FILE|- [--out <progress.md>] [--json]
+  bun --no-env-file scripts/wait-record.js build --input FILE|- [--json]
   Run from cwd / so that no peer bunfig.toml or .env loads.
 
 read (fact) finds the one progress.md whose "## Wait" v2 record belongs to --thread and --run, and prints
@@ -66,26 +66,21 @@ ssh-argv (plan) reads waitReadback[--host] from the --binding JSON file (regular
   closing  outcome resolved|completed|cancelled|accepted-handoff, evidence[], cleanup[{id, scope,
            state absent|stopped|preserved-shared|unknown, receipt}]
 
-build (writer) turns typed facts into one "## Wait" v2 record, so that no agent hand-writes the JSON.
+build (printer) turns typed facts into one "## Wait" v2 section and prints it, so that no agent hand-writes the JSON.
+  It writes nothing.
   --input  one JSON object (- for stdin, at most 1 MiB, strict UTF-8 without BOM): every field of the record above
            except schemaVersion, which build supplies as 2. Keys are closed per recordType: an unknown key, a
-           schemaVersion, a legacy snoozeUntil or a key of the other recordType is a fact problem.
-  --out    absolute path of an existing progress.md: a regular file (not a symlink) owned by this uid, not group or
-           world writable, at most 1 MiB of strict UTF-8, in a directory with the same rules. build replaces its one
-           "## Wait" section (heading to the next # or ## heading) or appends one, and leaves every other byte as it
-           was. It writes a temporary file in that directory, then renames it over --out, and only after read's own
-           classifier finds the result as this owner's current record (one header binds owner.threadId, runId
-           matches, no second "## Wait", no unmodeled HTML, not Archived). Without --out build writes nothing.
-  --json   print {schemaVersion:1, tool:"wait-record", mode:"build", terms, grantsAuthority:false, record, section,
-           path, written} instead of the section text (or, on a hold, "term state evidence" lines).
-  Terms, in order: facts (validateWaitRecord plus the closed keys), target (n/a without --out) and write (n/a without
-  --out). A missing or invalid fact exits 2 naming the fact, never its value, and writes nothing.
-  The output never grants authority.
+           schemaVersion, a legacy snoozeUntil or a key of the other recordType is a fact problem. owner.threadId and
+           cleanupOwner.threadId follow the --thread pattern, so that read can find the record.
+  --json   print {schemaVersion:1, tool:"wait-record", mode:"build", ok, terms, grantsAuthority:false, record, section};
+           record and section are null unless ok. Without --json build prints the section, or on a hold one
+           "term state evidence" line.
+  Paste the section as the "## Wait" section of your progress.md, then run read to confirm it. The one term is facts
+  (validateWaitRecord plus the closed keys and thread ids). A missing or invalid fact exits 2 naming the fact, never
+  its value; input that is not one strict JSON object exits 1. The output never grants authority.
 
-Side effects: read and ssh-argv none: read-only; keep no state; read runs read-only git rev-parse for --workspace;
-  never uses SSH. build writes only --out (temporary file, then rename) and touches nothing else.
-Exit codes: 0 one match with all 7 terms pass (ssh-argv: valid plan; build: record built and any --out written),
-  1 usage or runtime error (build: input that is not one strict JSON object),
+Side effects: none. read-only; keeps no state; runs read-only git rev-parse for --workspace; never uses SSH.
+Exit codes: 0 one match with all 7 terms pass (ssh-argv: valid plan), 1 usage or runtime error,
   2 hold or incomplete (any non-pass term, 0 or >1 matches, indeterminate claim, scan cap, invalid input).
 `;
 
@@ -518,7 +513,7 @@ function sshArgvCommand(o, print) {
   return 0;
 }
 
-// ---- build: typed facts in, one Wait v2 record out -------------------------------------------------
+// ---- build: typed facts in, one Wait v2 record printed ------------------------------------------
 const COMMON_KEYS = ['recordType', 'runId', 'recordedAt', 'owner', 'conditionId', 'diagnosis', 'authority', 'nextAction', 'wake',
   'lifetime', 'cleanupOwner'];
 const RECORD_KEYS = {
@@ -529,6 +524,7 @@ const WHO_KEYS = ['host', 'environmentId', 'threadId', 'threadLink'];
 const NESTED_KEYS = { owner: WHO_KEYS, cleanupOwner: WHO_KEYS, authority: ['scope', 'evidence'], nextAction: ['action', 'mode', 'evidence'],
   wake: ['mechanism', 'id', 'scope'], lifetime: ['scope', 'expiresAt'], dependency: ['kind', 'id', 'evidence'],
   lastMeaningfulProgress: ['at', 'evidence'] };
+const CLEANUP_KEYS = ['id', 'scope', 'state', 'receipt'];
 const NAMED_KEYS = new Set([...RECORD_KEYS['waiting-turn'], ...RECORD_KEYS.closing, 'schemaVersion', 'snoozeUntil']);
 const strictText = (bytes) => {
   if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return null;
@@ -536,88 +532,28 @@ const strictText = (bytes) => {
 };
 // Problem names only: a known field name or a fixed phrase, never an input value or an unknown key's name.
 function factProblems(facts, record) {
-  const allowed = RECORD_KEYS[facts.recordType] ?? RECORD_KEYS['waiting-turn'];
-  const problems = Object.keys(facts).filter((k) => !allowed.includes(k))
-    .map((k) => (k === 'schemaVersion' ? 'schemaVersion (build supplies it)' : NAMED_KEYS.has(k) ? k : 'an unknown key'));
+  // A string own key only, so that constructor, __proto__ or an object never selects a key set.
+  const type = typeof facts.recordType === 'string' && Object.hasOwn(RECORD_KEYS, facts.recordType) ? facts.recordType : null;
+  const allowed = RECORD_KEYS[type ?? 'waiting-turn'];
+  const problems = type ? [] : ['recordType'];
+  for (const k of Object.keys(facts)) {
+    if (!allowed.includes(k)) problems.push(k === 'schemaVersion' ? 'schemaVersion (build supplies it)' : NAMED_KEYS.has(k) ? k : 'an unknown key');
+  }
   for (const [name, keys] of Object.entries(NESTED_KEYS)) {
     if (isObj(facts[name]) && Object.keys(facts[name]).some((k) => !keys.includes(k))) problems.push(`${name} has an unknown key`);
   }
-  const cleanupKeys = ['id', 'scope', 'state', 'receipt'];
-  if (Array.isArray(facts.cleanup) && facts.cleanup.some((c) => isObj(c) && Object.keys(c).some((k) => !cleanupKeys.includes(k)))) {
+  if (Array.isArray(facts.cleanup) && facts.cleanup.some((c) => isObj(c) && Object.keys(c).some((k) => !CLEANUP_KEYS.includes(k)))) {
     problems.push('cleanup has an unknown key');
   }
-  problems.push(...validateWaitRecord(record).map(String));
+  // read takes owner.threadId as --thread, so both thread ids follow its pattern.
+  for (const who of ['owner', 'cleanupOwner']) if (isObj(facts[who]) && !validId(facts[who].threadId)) problems.push(`${who}.threadId`);
+  for (const problem of validateWaitRecord(record).map(String)) {
+    if (problem !== 'string length') problems.push(problem);
+    else problems.push(...Object.keys(record).filter((k) => longString(record[k])).map((k) => `${k} (a string over 1024 characters)`));
+  }
   return [...new Set(problems)];
 }
 export const waitSectionText = (record) => `## Wait\n\n\`\`\`json\n${JSON.stringify(record, null, 2)}\n\`\`\`\n`;
-// Replaces the one "## Wait" section (heading to the next # or ## heading) or appends one; other bytes stay as they were.
-function withSection(text, section) {
-  const wait = waitSection(text);
-  if (wait.headings > 1) return null;
-  if (wait.headings === 0) return `${text}${text === '' || text.endsWith('\n') ? '' : '\n'}\n${section}`;
-  const lines = text.split('\n');
-  const prefix = lines.slice(0, wait.start).map((l) => `${l}\n`).join('');
-  return wait.end < lines.length ? `${prefix}${section}\n${lines.slice(wait.end).join('\n')}` : `${prefix}${section}`;
-}
-const privateNode = (st, kind) => st[kind]() && !st.isSymbolicLink() && st.uid === process.getuid() && (st.mode & 0o022) === 0;
-// Reads --out under the target rules and plans the new text; returns {fail} or {text, next, st}.
-function planTarget(path, record) {
-  if (!validAbs(path)) return { fail: '--out must be an absolute path with no .. segment' };
-  let dirSt;
-  let st;
-  try { dirSt = lstatSync(dirname(path)); st = lstatSync(path); } catch { return { fail: '--out or its directory is missing' }; }
-  if (!privateNode(dirSt, 'isDirectory')) return { fail: '--out directory must be a real directory of this uid, not group or world writable' };
-  if (!privateNode(st, 'isFile') || st.size > MAX_FILE) return { fail: '--out must be a regular file of this uid, not group or world writable, at most 1 MiB' };
-  let bytes;
-  let fd;
-  try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const opened = fstatSync(fd);
-    if (opened.ino !== st.ino || opened.dev !== st.dev) return { fail: '--out changed while it was read' };
-    bytes = readUpTo(fd, MAX_FILE + 1);
-  } catch {
-    return { fail: '--out could not be read' };
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-  }
-  const text = strictText(bytes);
-  if (text === null) return { fail: '--out is not strict UTF-8 without BOM' };
-  const next = withSection(text, waitSectionText(record));
-  if (next === null) return { fail: '--out has more than one ## Wait heading' };
-  if (Buffer.byteLength(next) > MAX_FILE) return { fail: '--out would exceed 1 MiB' };
-  const found = classify(next, record.owner.threadId, record.runId);
-  if (found?.kind !== 'candidate') {
-    return { fail: `read would not find this record: ${found ? found.why ?? found.kind : 'no header binds owner.threadId'}` };
-  }
-  // read's driver-binding term: exactly one Driver/Coordinator header, and it binds owner.threadId.
-  if (found.headers.length !== 1 || found.bound.length !== 1) {
-    return { fail: 'read would not find this record: --out needs exactly one header and it must bind owner.threadId' };
-  }
-  return { next, st };
-}
-// Temporary file in the same directory, fsync, identity recheck, then rename over --out.
-function writeAtomically(path, plan) {
-  const { next, st } = plan;
-  const tmpPath = join(dirname(path), `.${basename(path)}.build-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}.tmp`);
-  let fd;
-  try {
-    fd = openSync(tmpPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-    const data = Buffer.from(next);
-    for (let off = 0; off < data.length;) off += writeSync(fd, data, off, data.length - off);
-    fchmodSync(fd, st.mode & 0o755);
-    fsyncSync(fd);
-    closeSync(fd);
-    fd = undefined;
-    const now = lstatSync(path);
-    if (now.ino !== st.ino || now.dev !== st.dev || now.size !== st.size || now.mtimeMs !== st.mtimeMs) throw new Unsafe('--out changed while building');
-    renameSync(tmpPath, path);
-    return null;
-  } catch (error) {
-    if (fd !== undefined) closeSync(fd);
-    try { unlinkSync(tmpPath); } catch { /* the temporary file may not exist */ }
-    return error instanceof Unsafe ? error.message : 'the temporary file could not be written or renamed';
-  }
-}
 function readFacts(source) {
   let bytes;
   try { bytes = readFileSync(source === '-' ? 0 : source); } catch { throw new Usage('--input could not be read'); }
@@ -630,13 +566,13 @@ function readFacts(source) {
   return facts;
 }
 function buildCommand(args, io) {
-  /** @type {{json: boolean, input?: string, out?: string}} */
+  /** @type {{json: boolean, input?: string}} */
   const o = { json: false };
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--json' && !o.json) { o.json = true; continue; }
-    const key = { '--input': 'input', '--out': 'out' }[args[i]];
-    if (!key || key in o || args[i + 1] === undefined) throw new Usage(`unexpected, duplicate or valueless argument ${args[i]}; use --help`);
-    o[key] = args[++i];
+    // A fixed message, so that no argument text is echoed.
+    if (args[i] !== '--input' || o.input !== undefined || args[i + 1] === undefined) throw new Usage('build takes --input FILE|- once and --json; use --help');
+    o.input = args[++i];
   }
   if (o.input === undefined) throw new Usage('build needs --input');
   const facts = readFacts(o.input);
@@ -644,27 +580,14 @@ function buildCommand(args, io) {
   const record = { schemaVersion: 2, ...rest };
   const problems = factProblems(facts, record);
   if (!problems.length && Buffer.byteLength(JSON.stringify(record, null, 2)) > MAX_BLOCK) problems.push('record over 16 KiB');
-  const terms = [problems.length ? term('facts', 'fail', `missing or invalid: ${problems.join(', ')}`)
-    : term('facts', 'pass', 'validateWaitRecord accepts the record and every key is known')];
-  let written = false;
-  if (o.out === undefined) terms.push(term('target', 'n/a', 'no --out'), term('write', 'n/a', 'no --out'));
-  else if (problems.length) terms.push(term('target', 'unknown', 'not read: facts failed'), term('write', 'n/a', 'nothing written'));
-  else {
-    const plan = planTarget(o.out, record);
-    if (plan.fail) terms.push(term('target', 'fail', plan.fail), term('write', 'n/a', 'nothing written'));
-    else {
-      terms.push(term('target', 'pass', 'safe file; read would find this record'));
-      const failure = writeAtomically(o.out, plan);
-      written = !failure;
-      terms.push(failure ? term('write', 'fail', failure) : term('write', 'pass', 'temporary file renamed over --out'));
-    }
-  }
-  const ok = terms.every((t) => t.state === 'pass' || t.state === 'n/a');
-  const section = problems.length ? null : waitSectionText(record);
+  const ok = problems.length === 0;
+  const factsTerm = ok ? term('facts', 'pass', 'validateWaitRecord accepts the record and every key and thread id is valid')
+    : term('facts', 'fail', `missing or invalid: ${problems.join(', ')}`);
+  const section = ok ? waitSectionText(record) : null;
   if (o.json) {
-    io.stdout(`${JSON.stringify({ schemaVersion: 1, tool: 'wait-record', mode: 'build', terms, grantsAuthority: false,
-      record: problems.length ? null : record, section, path: o.out ?? null, written })}\n`);
-  } else io.stdout(ok ? section : `${terms.map((t) => `${t.term} ${t.state} ${JSON.stringify(t.evidence)}`).join('\n')}\n`);
+    io.stdout(`${JSON.stringify({ schemaVersion: 1, tool: 'wait-record', mode: 'build', ok, terms: [factsTerm], grantsAuthority: false,
+      record: ok ? record : null, section })}\n`);
+  } else io.stdout(ok ? section : `facts fail ${JSON.stringify(factsTerm.evidence)}\n`);
   return ok ? 0 : 2;
 }
 
