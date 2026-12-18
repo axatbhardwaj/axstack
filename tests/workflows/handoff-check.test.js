@@ -498,8 +498,8 @@ const SPELLINGS = [
   `node:delegated-task:command%3Amcp%3A${UUID_A.replace('-', '\u200b-')}%3Adelegate-task%3A${UUID_B}`,
   `node:delegated-task:command%3Amcp%3A${UUID_A}%3Adelegate-task%3A${UUID_B}%2Fpull%2F8`,
 ];
-// Sized for Bun 1.3.14 on io (the slowest supported runtime): the slower sweep took 12 s there, so 60 s leaves
-// five times headroom for a loaded host. Per test only; no global timeout changes.
+// Sized for Bun 1.3.14 on io (the slowest supported runtime): the slower sweep took 15.5 s there, so 60 s leaves
+// about four times headroom for a loaded host. Per test only; no global timeout changes.
 const SWEEP_TIMEOUT_MS = 60_000;
 const PROSE = ['record.diagnosis', 'record.nextAction.action', 'record.wake.scope', 'record.lifetime.scope', 'record.dependency.kind'];
 function stringLeaves(value, path, out = []) {
