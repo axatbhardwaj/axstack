@@ -162,6 +162,27 @@ test('a negated source message or a later-placed message fails closed', () => {
   expect(check(input({}, misdated)).states.revocation).toBe('unknown');
 });
 
+test('unordered or unattributed revocations stay unknown', () => {
+  const stop = (patch) => ({ id: 'm0', createdBy: 'user', type: 'user_message', text: 'Stop the merge.', ...patch });
+  const withList = list => check({ reference: reference(), thread: { threadId: 'thread-owner-1', messages: list } });
+  for (const list of [
+    [stop({ createdAt: undefined }), ...messages()],
+    [stop({ createdAt: '2026-12-17T09:00:00Z' }), ...messages()],
+    [stop({ createdAt: '2026-12-16T09:00:00Z' }), ...messages().map(m => m.id === 'm1' ? { ...m, createdAt: undefined } : m)],
+    [...messages(), stop({ id: 'm4', createdBy: undefined, createdAt: '2026-12-18T08:00:00Z' })],
+    [...messages(), stop({ id: 'm4', createdBy: 'owner', createdAt: '2026-12-18T08:00:00Z' })],
+  ]) {
+    const { code, states } = withList(list);
+    expect(code).toBe(2);
+    expect(states.revocation).toBe('unknown');
+  }
+  const flagged = withList([...messages(), stop({ id: 'm4', createdBy: undefined, createdAt: '2026-12-18T08:00:00Z' })]);
+  expect(flagged.out.terms[5].evidence.unattributed).toEqual(['m4']);
+  for (const createdBy of ['agent', 'system']) {
+    expect(withList([...messages(), stop({ id: 'm4', createdBy, createdAt: '2026-12-18T08:00:00Z' })]).code).toBe(0);
+  }
+});
+
 test('unknown provenance is unknown and a foreign thread fails', () => {
   const missingMessage = check(input({ source: { threadId: 'thread-owner-1', messageId: 'm9' } }));
   expect(missingMessage.code).toBe(2);
