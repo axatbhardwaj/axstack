@@ -40,10 +40,10 @@ to native agents or provider CLIs.
 
    Exit 1 signals error and 2 a hold. Read reasons and exclusions. Flag missing
    models without swaps.
-4. Preserve `delegateArgs` role, isolation, provider instance, model and
-   options. Add observed environment and project IDs to `target`, authorized
-   `runtimeMode`, short title and self-contained `task`. Verify destination
-   and binding on return. Plans neither launch nor authorize.
+4. Pass `delegateArgs`, environment and project IDs, authorized `runtimeMode`
+   and `task`; on return `launch-check.js compare` and on fail `task_cancel`,
+   `verify-cancel` and `decision-record.js record` open by task ID, because
+   bindings drift. Plans neither launch nor authorize.
 
 ## Roles
 
