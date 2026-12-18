@@ -66,13 +66,34 @@ test('readiness keeps scoped models in their designated roles', () => {
   }
   const sweeper = role('axstack-sweeper', 'claude-haiku-5-5', { provider: 'claude', modelClass: 'haiku' });
   expect(roles.assessRoleReadiness([sweeper], 'mixed')).toEqual({ ready: true, gaps: [] });
-  // Hydrogen has no Antigravity role pin, so that it serves only Council proposals.
-  expect(() => roles.assertBundleRoles([{ ...role('axstack-owner', 'gemini-4-hydrogen'), provider: 'antigravity',
-    modeId: 'full-access' }])).toThrow(/exact pin/);
+  for (const model of ['gemini-helium', 'gemini-4-hydrogen', 'gemini-4-helium']) {
+    for (const id of roles.QUOTA_ROLE_IDS) {
+      const pin = role(id, model, { provider: 'antigravity', modeId: 'full-access' });
+      expect(() => roles.assertBundleRoles([pin])).toThrow(/exact pin/);
+    }
+  }
 });
 
-test('Hydrogen, Luna and Terra resolve to their labs in both binding helpers', () => {
+test('new discovery proposals use Helium medium and retain exact Hydrogen pins', () => {
+  const council = byId('axstack-council');
+  for (const name of ['scout', 'research', 'budget-research']) {
+    const phase = council.council.phases[name];
+    expect(phase).toMatchObject({ effort: 'medium', models: { google: 'gemini-helium' } });
+    phase.models.google = 'gemini-4-helium';
+    expect(() => roles.assertBundleRoles([council])).toThrow(/phase table/);
+    phase.models.google = 'gemini-4-hydrogen';
+    expect(roles.assessRoleReadiness([council], 'mixed').ready).toBe(true);
+  }
+  council.council.phases.spec.models.google = 'gemini-4-hydrogen';
+  expect(() => roles.assertBundleRoles([council])).toThrow(/phase table/);
+});
+
+test('both binding helpers recognize scoped models and restrict Helium to medium', () => {
   for (const helper of [roles, packaged]) {
+    expect(helper.allowedEfforts('gemini-helium')).toEqual(['medium']);
+    expect(helper.modelFamily('gemini-helium')).toBe('google');
+    expect(helper.modelFamily('gemini-4-helium')).toBeNull();
+    expect(helper.allowedEfforts('gemini-4-helium')).toBeNull();
     expect(['gemini-4-hydrogen', 'gpt-6-luna', 'gpt-6.1-terra'].map(helper.modelFamily)).toEqual(['google', 'codex', 'codex']);
     expect(['luna', 'terra'].map((modelClass) => helper.roleFamily({ modelClass }))).toEqual(['codex', 'codex']);
   }
