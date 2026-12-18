@@ -286,6 +286,15 @@ test('push grammar: a refspec, other destination or broad push flag is not allow
   expect(ok.code).toBe(0);
 });
 
+test('push grammar: a dash-led or malformed branch name never counts as the target branch', () => {
+  for (const ref of ['--no-verify', '-u', '--set-upstream', 'feat/x..y', 'feat//x', 'feat/x.lock', '.hidden', 'feat/x/']) {
+    const target = `example/widgets:${ref}`;
+    const res = classify(input({ ...safeStep, action: `Push origin ${ref}`, target,
+      undo: `git push --force-with-lease origin 1a2b3c4d:${ref}` }, [`push ${target}`]));
+    expect([ref, res.code, state(res, 'operation')]).toEqual([ref, 2, 'unknown']);
+  }
+});
+
 test('grant negation: any prohibiting wording, curly apostrophes included, never covers a mutation', () => {
   for (const words of ['don\u2019t rebase', 'dont rebase', 'avoid rebasing', 'hold off on rebasing', 'refrain from rebasing',
     'must not rebase', 'no rebase of', 'rebase anything except', 'rebase everything other than', 'rebase only after review unless asked for',
