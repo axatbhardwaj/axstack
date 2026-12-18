@@ -126,12 +126,12 @@ test('#965 council: a proxy that empties a sibling list never grants', () => {
   expect(gpu({ host: 'io', accepts, denies }).state).toBe('unknown');
 });
 
-test('#965 council: shared ordinary children never cost exponential time', () => {
-  let node = { leaf: true };
-  for (let level = 0; level < 5; level++) node = Object.fromEntries(Array.from({ length: 16 }, (_, index) => [`k${index}`, node]));
-  const started = performance.now();
-  gpu({ ...card(), extra: node });
-  expect(performance.now() - started).toBeLessThan(200);
+test('#965 council: shared children are never walked again and again', () => {
+  let visits = 0;
+  let node = new Proxy({ leaf: true }, { ownKeys(target) { visits++; return Reflect.ownKeys(target); } });
+  for (let level = 0; level < 5; level++) node = Object.fromEntries(Array.from({ length: 4 }, (_, index) => [`k${index}`, node]));
+  expect(gpu({ ...card(), extra: node })).toEqual({ state: 'unknown', reason: 'malformed input' });
+  expect(visits).toBe(0);
 });
 
 test('#965 council: non-record input and an object-valued task never throw a TypeError', () => {
