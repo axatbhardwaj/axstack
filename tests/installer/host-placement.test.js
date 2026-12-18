@@ -261,3 +261,31 @@ describe('generated placement matrix', () => {
     expect(checked).toBe(5792);
   });
 });
+
+describe('malformed inputs', () => {
+  test('malformed card lists read unknown instead of throwing or granting', () => {
+    const obs = envelope();
+    for (const bad of [
+      { ...card('io'), denies: {} },
+      { ...card('io'), accepts: 'non-gpu' },
+      { ...card('io'), accepts: ['gpu', 1] },
+      { ...card('io'), denies: 'gpu' },
+    ]) {
+      const result = classify({ card: bad, observation: obs, task: 'gpu', nowMs: NOW });
+      expect(result.state).toBe('unknown');
+      expect(result.reason).toContain('host card');
+    }
+  });
+
+  test('missing, empty or non-string host identities read unknown without coercion', () => {
+    for (const [cardHost, obsHost] of [[undefined, undefined], ['', ''], ['io', { toString: () => 'io' }], [{ toString: 'bad' }, 'io']]) {
+      const result = classify({
+        card: { host: cardHost, accepts: TASK_CLASSES, denies: [] },
+        observation: { ...envelope(), host: obsHost },
+        task: 'heavy-cpu',
+        nowMs: NOW,
+      });
+      expect(result.state).toBe('unknown');
+    }
+  });
+});
