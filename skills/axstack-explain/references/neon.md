@@ -1,19 +1,16 @@
 # Neon design language
 
-Follow this reference for Explain inline HTML, non-anatomy standalone HTML and Publish
-articles under [design.md](design.md)'s precedence and hard rules. Anatomy keeps
-its own kit. Explicit user themes take precedence over Neon defaults.
+Use [Design](design.md) for scope, precedence and hard rules.
 
 ## Palette and roles
 
-Use neon green, purple and blue accents with assigned roles on a near-black ground.
-Green marks data, blue marks links and interactive cues, and purple marks
-comparison and emphasis.
+On near-black ground, neon green marks data, blue marks links and interaction,
+and purple marks comparison and emphasis.
 Non-anatomy standalone HTML and published articles are dark-only by default with `color-scheme: dark`.
-Without an explicit user theme, never add a light theme or a `prefers-color-scheme` switch to them.
-An explicit user theme replaces the dark default, including Publish captures.
-After any token adjustment, derivation or mix, every text accent keeps at least
-4.5:1 contrast on ground and surface, as in this example.
+Explicit user themes replace Neon defaults, including Publish captures.
+Never add a standalone `prefers-color-scheme` switch without an explicit user theme, so that the default stays dark.
+Never switch published palettes on `prefers-color-scheme`, so that the selected theme stays fixed.
+Keep text accents at 4.5:1 or higher on ground and surface after any adjustment, derivation or mix.
 For an explicit user theme, emit its requested tokens while preserving role meaning.
 
 ```css
@@ -33,13 +30,11 @@ a { color: var(--neon-link); }
 
 ## Art direction
 
-Typography, layout, composition and art direction are left to the author under
-[FRONTEND-DESIGN.md](frontend-design/FRONTEND-DESIGN.md).
+Follow [Design](design.md) for author-led art direction.
 
 ## Inline pages
 
-Inline pages map the Neon roles to live T3 theme variables, so they follow
-T3's light and dark themes under [design.md](design.md). Never copy Neon hex
+Map Neon roles to the [live T3 theme](design.md). Never copy Neon hex
 values into inline pages as a theme override. Bind only page-owned tokens, for example:
 
 ```css
@@ -52,8 +47,7 @@ values into inline pages as a theme override. Bind only page-owned tokens, for e
 }
 ```
 
-Verify these bindings against the live background in both T3 themes, mixing
-accents toward foreground if needed.
+Verify bindings against both live backgrounds. Mix accents toward foreground as needed.
 
 ## Evidence graphics
 
