@@ -95,6 +95,33 @@ test('record refuses unsafe paths: symlink, loose modes and unsafe parents', () 
   expect(existsSync(join(root, 'inside.json'))).toBe(false);
 });
 
+test('round 4 finding 2: --file and --previous must be normal paths, so a symlinked parent cannot hide', () => {
+  const root = dir();
+  const linkedDir = join(root, 'linked-dir');
+  symlinkSync(root, linkedDir);
+  mkdirSync(join(root, 'sub'), { mode: 0o700 });
+  // join() would normalise these, so they are spelled out.
+  const odd = (name) => [`${linkedDir}//${name}`, `${linkedDir}/./${name}`, `${linkedDir}/.//${name}`,
+    `${root}/sub/../${name}`, `${root}/./${name}`, `${root}//${name}`];
+  for (const f of odd('inside.json')) {
+    const res = record(f, [d('rebase-first')]);
+    expect([f, res.code, state(res, 'file-safety'), res.json?.written]).toEqual([f, 2, 'fail', false]);
+  }
+  expect(readdirSync(root).sort()).toEqual(['linked-dir', 'sub']);
+  const file = join(root, 'decisions.json');
+  writeStore(file, [d('rebase-first')]);
+  writeStore(join(root, 'previous.json'), []);
+  for (const f of odd('decisions.json')) {
+    const res = resume(f, join(root, 'previous.json'));
+    expect([f, res.code, state(res, 'file-safety'), res.json?.changed]).toEqual([f, 2, 'fail', []]);
+  }
+  for (const p of odd('previous.json')) {
+    const res = resume(file, p);
+    expect([p, res.code, state(res, 'file-safety'), res.json?.changed]).toEqual([p, 2, 'fail', []]);
+  }
+  expect(resume(file, join(root, 'previous.json')).code).toBe(0);
+});
+
 test('finding 9: a read-only directory gives exit 2 with JSON terms, not a crash', () => {
   const root = dir();
   const locked = join(root, 'locked');
