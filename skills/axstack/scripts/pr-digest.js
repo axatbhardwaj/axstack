@@ -174,146 +174,234 @@ const wakeFields = `${queryFields}
   mergeQueueEntry { state position }
   autoMergeRequest { mergeMethod enabledAt }
 `;
+
+// Wake mode decodes before it compares: a decoder returns a typed value or throws Malformed with
+// a field path, so nothing invalid is filtered out or defaulted. A disagreement carries state fail.
+class Malformed extends Error {
+  constructor(path, reason, state = 'unknown') {
+    super(`${path}: ${reason}`);
+    this.state = state;
+  }
+}
 const plain = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
-const has = (value, key) => plain(value) && Object.hasOwn(value, key);
-const text = (value) => typeof value === 'string' && value.length > 0;
-const maybeText = (value) => value === null || text(value);
-const int = (value) => Number.isSafeInteger(value);
-const fields = (node, checks) => Object.entries(checks).every(([key, valid]) => has(node, key) && valid(node[key]));
-const sha = (value) => value === null ? null : digest(JSON.stringify(value));
-
-// Documented fields of every node in a complete page, sorted; null when truncated or any node is incomplete.
-function nodesOf(connection, project) {
-  if (connection?.pageInfo?.hasNextPage !== false || !Array.isArray(connection.nodes)) return null;
-  const out = connection.nodes.map((node) => plain(node) ? project(node) : null);
-  return out.every((item) => item !== null) ? ordered(out) : null;
+const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+// Full zoned ISO time with real calendar and clock bounds; Date.parse alone rolls 2026-02-30 over.
+function isTime(value) {
+  const m = typeof value === 'string' &&
+    /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?(?:Z|[+-](\d\d):(\d\d))$/.exec(value);
+  if (!m) return false;
+  const [year, month, day, hour, minute, second] = m.slice(1, 7).map(Number);
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  return month >= 1 && month <= 12 && day >= 1 && day <= MONTH_DAYS[month - 1] + (month === 2 && leap ? 1 : 0) &&
+    hour <= 23 && minute <= 59 && second <= 59 && (m[7] === undefined || Number(m[7]) <= 23 && Number(m[8]) <= 59);
 }
-
-function checkSuite(suite) {
-  if (suite === null) return { app: null, workflowRun: null };
-  if (!has(suite, 'app') || !has(suite, 'workflowRun')) return null;
-  const { app, workflowRun: run } = suite;
-  if (!(app === null || has(app, 'slug') && text(app.slug))) return null;
-  if (!(run === null || fields(run, { databaseId: int, runNumber: int, runAttempt: int }))) return null;
-  return { app: app?.slug ?? null, workflowRun: run && { databaseId: run.databaseId, runNumber: run.runNumber, runAttempt: run.runAttempt } };
-}
-
-function checkNode(node) {
-  if (fields(node, { id: text, name: text, status: text, conclusion: maybeText, startedAt: maybeText, completedAt: maybeText }) &&
-      has(node, 'checkSuite')) {
-    const suite = checkSuite(node.checkSuite);
-    return suite && { kind: 'run', id: node.id, name: node.name, status: node.status, conclusion: node.conclusion,
-      startedAt: node.startedAt, completedAt: node.completedAt, ...suite };
-  }
-  if (fields(node, { id: text, context: text, state: text, createdAt: text })) {
-    return { kind: 'status', id: node.id, context: node.context, state: node.state, createdAt: node.createdAt };
-  }
-  return null;
-}
-
-const reviewNode = (node) => fields(node, { id: text, state: text, body: (v) => typeof v === 'string', updatedAt: text,
-  submittedAt: maybeText, author: (v) => v === null || has(v, 'login') && text(v.login) })
-  ? { id: node.id, state: node.state, bodyDigest: digest(node.body), updatedAt: node.updatedAt, submittedAt: node.submittedAt,
-    author: node.author?.login ?? null } : null;
-
-function requestNode(node) {
-  if (!has(node, 'requestedReviewer')) return null;
-  const who = node.requestedReviewer;
-  if (who === null) return { reviewer: null };
-  if (!plain(who)) return null;
-  if (has(who, 'login')) return text(who.login) ? { reviewer: `user:${who.login}` } : null;
-  if (has(who, 'slug')) return text(who.slug) ? { reviewer: `team:${who.slug}` } : null;
-  return { reviewer: 'other' };
-}
-
-const commentNode = (node) => fields(node, { id: text, body: (v) => typeof v === 'string', updatedAt: text, isMinimized: (v) => typeof v === 'boolean' })
-  ? { id: node.id, bodyDigest: digest(node.body), updatedAt: node.updatedAt, isMinimized: node.isMinimized } : null;
-const threadCommentNode = (node) => fields(node, { id: text, body: (v) => typeof v === 'string', updatedAt: text })
-  ? { id: node.id, bodyDigest: digest(node.body), updatedAt: node.updatedAt } : null;
-function threadNode(node) {
-  if (!fields(node, { id: text, isResolved: (v) => typeof v === 'boolean', isCollapsed: (v) => typeof v === 'boolean' })) return null;
-  const comments = nodesOf(node.comments, threadCommentNode);
-  return comments && { id: node.id, isResolved: node.isResolved, isCollapsed: node.isCollapsed, comments };
-}
-const labelNode = (node) => fields(node, { id: text, name: text }) ? { id: node.id, name: node.name } : null;
-
-function queue(pr) {
-  if (!has(pr, 'mergeQueueEntry')) return null;
-  const entry = pr.mergeQueueEntry;
-  if (entry === null) return { queued: false };
-  return fields(entry, { state: text, position: int }) ? { queued: true, state: entry.state, position: entry.position } : null;
-}
-
-function autoMerge(pr) {
-  if (!has(pr, 'autoMergeRequest')) return null;
-  const request = pr.autoMergeRequest;
-  if (request === null) return { enabled: false };
-  return fields(request, { mergeMethod: text, enabledAt: maybeText })
-    ? { enabled: true, mergeMethod: request.mergeMethod, enabledAt: request.enabledAt } : null;
-}
-
-function checksOf(pr) {
-  if (pr.commits?.pageInfo?.hasNextPage !== false || !Array.isArray(pr.commits.nodes) || pr.commits.nodes.length !== 1) return null;
-  const commit = pr.commits.nodes[0]?.commit;
-  if (!has(commit, 'statusCheckRollup')) return null;
-  const rollup = commit.statusCheckRollup;
-  return rollup === null ? [] : plain(rollup) ? nodesOf(rollup.contexts, checkNode) : null;
-}
-
-// Per-term facts for one PR from documented fields only; null marks an unknown fact.
-function wakeFacts(pr) {
-  const reviews = nodesOf(pr.reviews, reviewNode);
-  const requests = nodesOf(pr.reviewRequests, requestNode);
-  const threads = nodesOf(pr.reviewThreads, threadNode);
-  const comments = nodesOf(pr.comments, commentNode);
-  const state = fields(pr, { state: text, isDraft: (v) => typeof v === 'boolean', mergeable: text, body: (v) => typeof v === 'string' })
-    ? { state: pr.state, isDraft: pr.isDraft, mergeable: pr.mergeable, bodyDigest: digest(pr.body) } : null;
-  return {
-    head: text(pr.headRefOid) ? pr.headRefOid : null,
-    base: text(pr.baseRefOid) ? pr.baseRefOid : null,
-    state: sha(state),
-    checks: sha(checksOf(pr)),
-    reviews: sha(reviews && requests ? { reviews, requests } : null),
-    threads: sha(threads && comments ? { threads, comments } : null),
-    labels: sha(nodesOf(pr.labels, labelNode)),
-    'merge-queue': queue(pr),
-    'auto-merge': autoMerge(pr),
+/** @type {Record<string, [(value: any) => boolean, string]>} */
+const DOMAINS = {
+  text: [(v) => typeof v === 'string' && v.length > 0, 'a non-empty string'],
+  string: [(v) => typeof v === 'string', 'a string'],
+  bool: [(v) => typeof v === 'boolean', 'a boolean'],
+  enum: [(v) => typeof v === 'string' && /^[_A-Za-z][_0-9A-Za-z]*$/.test(v), 'a GraphQL enum name'],
+  oid: [(v) => typeof v === 'string' && /^[0-9a-f]{40}$/.test(v), 'a 40 lowercase hex OID'],
+  digest: [(v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v), 'a sha256 hex digest'],
+  time: [isTime, 'a zoned ISO time'],
+  count: [(v) => Number.isSafeInteger(v) && v >= 1, 'a positive integer'],
+  index: [(v) => Number.isSafeInteger(v) && v >= 0, 'a non-negative integer'],
+  object: [plain, 'an object'],
+  list: [Array.isArray, 'an array'],
+};
+// read(key, domain, nullable) for one object: the checked value, or Malformed naming the path.
+function reader(value, path) {
+  if (!plain(value)) throw new Malformed(path, 'expected an object');
+  return (key, domain, nullable = false) => {
+    const at = `${path}.${key}`;
+    if (!Object.hasOwn(value, key)) throw new Malformed(at, 'missing');
+    const [valid, what] = DOMAINS[domain];
+    if (nullable && value[key] === null || valid(value[key])) return value[key];
+    throw new Malformed(at, `expected ${what}${nullable ? ' or null' : ''}`);
   };
 }
+// One canonical form for digests, comparisons and printing: sorted keys at every level.
+const sortKeys = (v) => Array.isArray(v) ? v.map(sortKeys)
+  : plain(v) ? Object.fromEntries(Object.keys(v).sort().map((key) => [key, sortKeys(v[key])])) : v;
+const canonicalJson = (v) => JSON.stringify(sortKeys(v));
+const digestOf = (v) => digest(canonicalJson(v));
 
-// PR facts keyed by number, or null when the response is unusable.
-function wakeSnapshot(response) {
-  if (!plain(response) || response.errors?.length || !plain(response.data?.repository)) return null;
-  const prs = {};
-  for (const pr of Object.values(response.data.repository)) {
-    if (!plain(pr) || !Number.isSafeInteger(pr.number) || pr.number < 1 || prs[pr.number]) return null;
-    prs[pr.number] = wakeFacts(pr);
+// A complete page as a set: unique member identities, members sorted by canonical form.
+function page(value, path, decodeNode, identity = (node) => node.id) {
+  const read = reader(value, path);
+  if (reader(read('pageInfo', 'object'), `${path}.pageInfo`)('hasNextPage', 'bool')) {
+    throw new Malformed(`${path}.pageInfo.hasNextPage`, 'truncated page');
   }
-  return Object.keys(prs).length ? prs : null;
+  const nodes = read('nodes', 'list').map((node, i) => decodeNode(node, `${path}.nodes[${i}]`));
+  const ids = nodes.map(identity).filter((id) => id !== null);
+  if (new Set(ids).size !== ids.length) throw new Malformed(`${path}.nodes`, 'duplicate member identity');
+  return nodes.map((node) => [canonicalJson(node), node]).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+    .map(([, node]) => node);
 }
 
-// A printed watermark term is kept only in its documented shape; anything else is unknown.
-const WATERMARK_TERM = {
-  head: text, base: text,
-  ...Object.fromEntries(DIGEST_TERMS.map((term) => [term, (v) => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v)])),
-  'merge-queue': (v) => plain(v) && (v.queued === false && Object.keys(v).length === 1 ||
-    v.queued === true && Object.keys(v).length === 3 && fields(v, { state: text, position: int })),
-  'auto-merge': (v) => plain(v) && (v.enabled === false && Object.keys(v).length === 1 ||
-    v.enabled === true && Object.keys(v).length === 3 && fields(v, { mergeMethod: text, enabledAt: maybeText })),
+const RUN_KEYS = ['name', 'status', 'conclusion', 'startedAt', 'completedAt', 'checkSuite'];
+const STATUS_KEYS = ['context', 'state', 'createdAt'];
+function checkNode(node, path) {
+  const read = reader(node, path);
+  const run = RUN_KEYS.some((key) => Object.hasOwn(node, key));
+  if (run === STATUS_KEYS.some((key) => Object.hasOwn(node, key))) {
+    throw new Malformed(path, 'expected exactly one of CheckRun or StatusContext');
+  }
+  if (!run) {
+    return { kind: 'status', id: read('id', 'text'), context: read('context', 'text'), state: read('state', 'enum'),
+      createdAt: read('createdAt', 'time') };
+  }
+  const suite = read('checkSuite', 'object', true);
+  return { kind: 'run', id: read('id', 'text'), name: read('name', 'text'), status: read('status', 'enum'),
+    conclusion: read('conclusion', 'enum', true), startedAt: read('startedAt', 'time', true),
+    completedAt: read('completedAt', 'time', true), checkSuite: suite && checkSuite(suite, `${path}.checkSuite`) };
+}
+function checkSuite(suite, path) {
+  const read = reader(suite, path);
+  const app = read('app', 'object', true);
+  const run = read('workflowRun', 'object', true);
+  const readRun = run && reader(run, `${path}.workflowRun`);
+  return { app: app && reader(app, `${path}.app`)('slug', 'text'), workflowRun: readRun &&
+    { databaseId: readRun('databaseId', 'count'), runNumber: readRun('runNumber', 'count'), runAttempt: readRun('runAttempt', 'count') } };
+}
+function reviewNode(node, path) {
+  const read = reader(node, path);
+  const author = read('author', 'object', true);
+  return { id: read('id', 'text'), state: read('state', 'enum'), bodyDigest: digest(read('body', 'string')),
+    updatedAt: read('updatedAt', 'time'), submittedAt: read('submittedAt', 'time', true),
+    author: author && reader(author, `${path}.author`)('login', 'text') };
+}
+function requestNode(node, path) {
+  const who = reader(node, path)('requestedReviewer', 'object', true);
+  if (who === null) return { reviewer: null };
+  const read = reader(who, `${path}.requestedReviewer`);
+  const user = Object.hasOwn(who, 'login');
+  const team = Object.hasOwn(who, 'slug');
+  if (user && team) throw new Malformed(`${path}.requestedReviewer`, 'both login and slug');
+  return { reviewer: user ? `user:${read('login', 'text')}` : team ? `team:${read('slug', 'text')}` : 'other' };
+}
+const reviewerIdentity = (node) => node.reviewer === null || node.reviewer === 'other' ? null : node.reviewer;
+function commentNode(node, path) {
+  const read = reader(node, path);
+  return { id: read('id', 'text'), bodyDigest: digest(read('body', 'string')), updatedAt: read('updatedAt', 'time'),
+    isMinimized: read('isMinimized', 'bool') };
+}
+function threadCommentNode(node, path) {
+  const read = reader(node, path);
+  return { id: read('id', 'text'), bodyDigest: digest(read('body', 'string')), updatedAt: read('updatedAt', 'time') };
+}
+function threadNode(node, path) {
+  const read = reader(node, path);
+  return { id: read('id', 'text'), isResolved: read('isResolved', 'bool'), isCollapsed: read('isCollapsed', 'bool'),
+    comments: page(read('comments', 'object'), `${path}.comments`, threadCommentNode) };
+}
+const labelNode = (node, path) => {
+  const read = reader(node, path);
+  return { id: read('id', 'text'), name: read('name', 'text') };
 };
+// The rollup of the single last commit: null when GitHub reports none, else its sorted checks.
+function rollupOf(read, path) {
+  const commits = page(read('commits', 'object'), `${path}.commits`, (node, at) => {
+    const rollup = reader(reader(node, at)('commit', 'object'), `${at}.commit`)('statusCheckRollup', 'object', true);
+    const where = `${at}.commit.statusCheckRollup`;
+    return { rollup: rollup && page(reader(rollup, where)('contexts', 'object'), `${where}.contexts`, checkNode) };
+  }, () => null);
+  if (commits.length !== 1) throw new Malformed(`${path}.commits.nodes`, 'expected exactly one commit');
+  return commits[0].rollup;
+}
 
-function readWatermark(path) {
-  try {
-    const value = JSON.parse(readFileSync(path, 'utf8'));
-    if (plain(value?.data)) return wakeSnapshot(value);
-    if (!plain(value) || !Object.keys(value).length) return null;
-    const prs = {};
-    for (const [number, facts] of Object.entries(value)) {
-      if (!/^[1-9]\d*$/.test(number) || !plain(facts)) return null;
-      prs[number] = Object.fromEntries(WAKE_TERMS.map((term) => [term, WATERMARK_TERM[term](facts[term]) ? facts[term] : null]));
+// [number, facts] for one PR; each fact is {value} in printed form or {unknown: reason}.
+function decodePR(pr, path) {
+  const number = reader(pr, `${path}.pullRequest`)('number', 'count');
+  const at = `pr-${number}`;
+  const read = reader(pr, at);
+  const fact = (decode) => {
+    try { return { value: decode() }; }
+    catch (error) {
+      if (error instanceof Malformed) return { unknown: error.message };
+      throw error;
     }
-    return prs;
-  } catch { return null; }
+  };
+  return [number, {
+    head: fact(() => read('headRefOid', 'oid')),
+    base: fact(() => read('baseRefOid', 'oid')),
+    state: fact(() => digestOf({ state: read('state', 'enum'), isDraft: read('isDraft', 'bool'),
+      mergeable: read('mergeable', 'enum'), bodyDigest: digest(read('body', 'string')) })),
+    checks: fact(() => digestOf(rollupOf(read, at))),
+    reviews: fact(() => digestOf({ reviews: page(read('reviews', 'object'), `${at}.reviews`, reviewNode),
+      requests: page(read('reviewRequests', 'object'), `${at}.reviewRequests`, requestNode, reviewerIdentity) })),
+    threads: fact(() => digestOf({ threads: page(read('reviewThreads', 'object'), `${at}.reviewThreads`, threadNode),
+      comments: page(read('comments', 'object'), `${at}.comments`, commentNode) })),
+    labels: fact(() => digestOf(page(read('labels', 'object'), `${at}.labels`, labelNode))),
+    'merge-queue': fact(() => {
+      const entry = read('mergeQueueEntry', 'object', true);
+      if (entry === null) return { queued: false };
+      const queue = reader(entry, `${at}.mergeQueueEntry`);
+      return { position: queue('position', 'index'), queued: true, state: queue('state', 'enum') };
+    }),
+    'auto-merge': fact(() => {
+      const request = read('autoMergeRequest', 'object', true);
+      if (request === null) return { enabled: false };
+      const auto = reader(request, `${at}.autoMergeRequest`);
+      return { enabled: true, enabledAt: auto('enabledAt', 'time', true), mergeMethod: auto('mergeMethod', 'enum') };
+    }),
+  }];
+}
+
+// A saved wake-query response: errors in any form, or an unusable PR, makes the whole side unknown.
+function decodeResponse(raw, side) {
+  const read = reader(raw, side);
+  if (Object.hasOwn(raw, 'errors')) throw new Malformed(`${side}.errors`, 'GraphQL errors present');
+  const where = `${side}.data.repository`;
+  const repository = reader(read('data', 'object'), `${side}.data`)('repository', 'object');
+  const prs = new Map();
+  for (const pr of Object.values(repository)) {
+    const [number, facts] = decodePR(pr, where);
+    if (prs.has(number)) throw new Malformed(where, `duplicate pull request ${number}`);
+    prs.set(number, facts);
+  }
+  if (!prs.size) throw new Malformed(where, 'no pull requests');
+  return prs;
+}
+
+// A printed watermark is Axstack's own output, so every key set is exact; null marks an unknown term.
+const FLAG_KEYS = { 'merge-queue': ['queued', 'position,queued,state'], 'auto-merge': ['enabled', 'enabled,enabledAt,mergeMethod'] };
+function watermarkFact(term, value, at) {
+  if (value === null) return { unknown: `${at}: unknown in the watermark` };
+  const domain = term === 'head' || term === 'base' ? 'oid' : DIGEST_TERMS.includes(term) ? 'digest' : 'object';
+  const [valid, what] = DOMAINS[domain];
+  if (!valid(value)) throw new Malformed(at, `expected ${what} or null`);
+  if (domain !== 'object') return { value };
+  const [flag, onKeys] = FLAG_KEYS[term];
+  const field = reader(value, at);
+  const on = field(flag, 'bool');
+  if (Object.keys(value).sort().join() !== (on ? onKeys : flag)) throw new Malformed(at, 'expected the exact key set');
+  if (!on) return { value: { [flag]: false } };
+  return { value: term === 'merge-queue' ? { position: field('position', 'index'), queued: true, state: field('state', 'enum') }
+    : { enabled: true, enabledAt: field('enabledAt', 'time', true), mergeMethod: field('mergeMethod', 'enum') } };
+}
+function decodeWatermark(raw) {
+  if (plain(raw) && (Object.hasOwn(raw, 'data') || Object.hasOwn(raw, 'errors'))) return decodeResponse(raw, 'watermark');
+  if (!plain(raw) || !Object.keys(raw).length) throw new Malformed('watermark', 'expected a non-empty object');
+  const termKeys = [...WAKE_TERMS].sort().join();
+  const prs = new Map();
+  for (const [key, terms] of Object.entries(raw)) {
+    if (!/^[1-9]\d{0,15}$/.test(key) || !Number.isSafeInteger(Number(key))) {
+      throw new Malformed('watermark', 'expected pull request numbers as keys');
+    }
+    const at = `watermark.${key}`;
+    if (!plain(terms) || Object.keys(terms).sort().join() !== termKeys) throw new Malformed(at, 'expected the exact key set');
+    prs.set(Number(key), Object.fromEntries(WAKE_TERMS.map((term) => [term, watermarkFact(term, terms[term], `${at}.${term}`)])));
+  }
+  return prs;
+}
+
+// {state, prs} for one side; any failure to read or decode is that side's unknown or fail.
+function decodeSide(load, decode) {
+  try { return { state: 'pass', prs: decode(load()) }; }
+  catch (error) {
+    return error instanceof Malformed ? { state: error.state, reason: error.message } : { state: 'unknown', reason: 'unreadable' };
+  }
 }
 
 function wakeOptions(argv) {
@@ -338,6 +426,13 @@ function wakeOptions(argv) {
 }
 
 
+// Why a term is unknown: the missing or malformed fact on each side.
+function unknownReason(side, name, number, fact) {
+  if (fact && 'unknown' in fact) return fact.unknown;
+  if (!fact) return side.prs ? `${name}: pull request ${number} absent` : `${name}: ${side.state}`;
+  return null;
+}
+
 function wakeMain(argv) {
   if (argv.length === 1 && argv[0] === '--help') { console.log(WAKE_HELP); return 0; }
   let args;
@@ -346,25 +441,31 @@ function wakeMain(argv) {
     console.error(`pr-digest wake: ${error.message}`);
     return 1;
   }
-  let current = null;
-  try { current = wakeSnapshot(fetchCurrent(args, wakeFields)); } catch { /* unreadable input is unknown */ }
-  const previous = readWatermark(args['--watermark']);
+  const input = decodeSide(() => fetchCurrent(args, wakeFields), (raw) => decodeResponse(raw, 'input'));
+  const previous = decodeSide(() => JSON.parse(readFileSync(args['--watermark'], 'utf8')), decodeWatermark);
+  const sideTerm = (term, side) => ({ term, state: side.state,
+    evidence: side.prs ? { pullRequests: side.prs.size } : { pullRequests: null, reason: side.reason } });
   /** @type {Array<{term: string, state: string, evidence: any}>} */
-  const terms = [
-    { term: 'input', state: current ? 'pass' : 'unknown', evidence: { pullRequests: current ? Object.keys(current).length : null } },
-    { term: 'watermark', state: previous ? 'pass' : 'unknown', evidence: { pullRequests: previous ? Object.keys(previous).length : null } },
-  ];
-  const numbers = [...new Set([...Object.keys(current ?? {}), ...Object.keys(previous ?? {})])].sort((a, b) => Number(a) - Number(b));
+  const terms = [sideTerm('input', input), sideTerm('watermark', previous)];
+  const numbers = [...new Set([...input.prs?.keys() ?? [], ...previous.prs?.keys() ?? []])].sort((a, b) => a - b);
   for (const number of numbers) {
     for (const term of WAKE_TERMS) {
-      const before = previous?.[number]?.[term];
-      const after = current?.[number]?.[term];
-      const state = before == null || after == null ? 'unknown' : JSON.stringify(before) === JSON.stringify(after) ? 'pass' : 'fail';
-      terms.push({ term: `pr-${number}.${term}`, state, evidence: { before: before ?? null, after: after ?? null } });
+      const before = previous.prs?.get(number)?.[term];
+      const after = input.prs?.get(number)?.[term];
+      const known = before && 'value' in before && after && 'value' in after;
+      const state = !known ? 'unknown' : canonicalJson(before.value) === canonicalJson(after.value) ? 'pass' : 'fail';
+      const evidence = { before: sortKeys(before?.value ?? null), after: sortKeys(after?.value ?? null) };
+      if (!known) {
+        evidence.reasons = [unknownReason(previous, 'watermark', number, before), unknownReason(input, 'input', number, after)]
+          .filter(Boolean);
+      }
+      terms.push({ term: `pr-${number}.${term}`, state, evidence });
     }
   }
+  const watermark = input.prs ? Object.fromEntries([...input.prs].sort(([a], [b]) => a - b).map(([number, facts]) =>
+    [number, sortKeys(Object.fromEntries(WAKE_TERMS.map((term) => [term, facts[term].value ?? null])))])) : null;
   const decision = terms.every((row) => row.state === 'pass') ? 'skip' : 'wake';
-  console.log(JSON.stringify({ schemaVersion: 1, tool: 'pr-digest', mode: 'wake', decision, terms, watermark: current, grantsAuthority: false }, null, 2));
+  console.log(JSON.stringify({ schemaVersion: 1, tool: 'pr-digest', mode: 'wake', decision, terms, watermark, grantsAuthority: false }, null, 2));
   return decision === 'skip' ? 0 : 2;
 }
 
