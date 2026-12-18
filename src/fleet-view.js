@@ -36,9 +36,9 @@ function options(args) {
   const nowMs = values.now === undefined ? Date.now() : time(values.now);
   if (!Number.isFinite(nowMs) || nowMs < 0) throw Error('invalid --now');
   const tasks = values.task ? [values.task] : TASK_CLASSES;
-  // Validate even when no host matches, using the classifier's own diagnostic.
+  // Reject unknown tasks even when no host matches.
   if (values.task && !TASK_CLASSES.includes(values.task)) {
-    classify({ card: null, observation: null, task: values.task, nowMs, maxAgeMs });
+    throw Error('unknown task class');
   }
   return { ...values, tasks, nowMs, maxAgeMs };
 }
@@ -60,7 +60,7 @@ export function main(args) {
     for (const { card, observation } of hosts) {
       if (opts.host && card.host !== opts.host) continue;
       for (const task of opts.tasks) {
-        const { state, reason } = classify({ card, observation, task, nowMs, maxAgeMs });
+        const { state, reason } = classify(JSON.stringify({ card, observation, task, nowMs, maxAgeMs }));
         rows.push({ host: hostName(card), task, state, reason });
       }
     }
