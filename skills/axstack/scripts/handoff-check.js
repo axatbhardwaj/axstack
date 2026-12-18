@@ -1,14 +1,298 @@
-// Handoff check: an inert scaffold. Every check prints nothing and exits 0 until the composer lands.
-export const TERMS = ['hold', 'tracker', 'consent', 'forge', 'record'];
+// Handoff check: before a run stops with a hold or a question, run the real read-only helpers through their CLIs
+// and record the decisions. It composes hold-check, tracker-receipt, consent-ref, forge-collect and decision-record
+// and reimplements none of them. The Wait record's typed dependency.pr is the only forge selector. It never grants
+// authority.
+import { readFileSync } from 'node:fs';
+import { parseRequest } from './forge-collect.js';
+import { CLASSES } from './hold-check.js';
+import { decodeUtf8, githubPrUrl } from './lib/strict-input.js';
+import { parseExpect } from './tracker-receipt.js';
+import { validateWaitRecord } from './wait-record.js';
 
-/** Inert: the forge term is unknown until the typed scope lands. */
-export function forgeCheck() {
-  return { term: 'forge', state: 'unknown', evidence: { reason: 'not implemented' } };
+export const TERMS = ['hold', 'tracker', 'consent', 'forge', 'record'];
+const MAX_INPUT_BYTES = 6 * 1024 * 1024;
+const TIMEOUT_MS = 120_000;
+const INPUT_KEYS = ['hold', 'tracker', 'consent', 'decisions'];
+const TRACKER_KEYS = ['expect', 'receipt', 'maxAgeSeconds', 'accounts'];
+const CONSENT_USE = 'evidence for the parent, never a grant';
+const NOT_COMPARED = 'scope not compared here';
+
+const help = `Usage:
+  bun skills/axstack/scripts/handoff-check.js check --input FILE|- --decisions PATH [--json]
+  bun skills/axstack/scripts/handoff-check.js [check] --help
+
+Run before a run stops with a hold or a question, so that a source, a script or standing consent answers
+first. Spawns each helper CLI below with the same Bun and never reimplements one.
+  --input      one JSON object (- for stdin, at most 6 MiB, strict UTF-8 with no BOM)
+  --decisions  the decision store decision-record.js writes (*.json; see its --help for the file rules). A path that
+               is not *.json or has an empty, . or .. segment is invalid input (exit 1) before any check runs
+  --json       print {schemaVersion:1, tool:"handoff-check", mode:"check", terms, grantsAuthority:false}
+               instead of text lines "<term> <state> <evidence JSON>" and a final "grantsAuthority false"
+Every argument is parsed before any I/O: an unknown, repeated or valueless flag or a positional exits 1.
+
+Input schema (closed: an unknown key or a wrong type is invalid input, exit 1; errors name fields, never values):
+  {hold:      {record, step, grants}   hold-check.js classify input: the run's Wait v2 record and proposed step,
+   tracker?:  {expect, receipt?, maxAgeSeconds?, accounts?: {work?, personal?}}
+              present when the stop asks a tracker question; expect is tracker-receipt.js --expect
+   consent?:  consent-ref.js check input {reference, request, read}
+   decisions: [decision, ...]          decision-record.js record decisions for this stop}
+  The retired forge key is invalid input (exit 1): hold.record.dependency.pr selects the pull request.
+
+Terms, in this fixed order: ${TERMS.join(', ')} (state pass|fail|unknown|n/a).
+  hold     hold-check.js classify on hold. pass only for decision reversible-step; a hold fails and its
+           holdCode is in evidence. Always applicable.
+  tracker  tracker-receipt.js check --expect for a tracker question; n/a without one. A missing receipt is
+           unknown and evidence.missing names the read ("tracker read of <expect>").
+  consent  consent-ref.js check when hold-check holds with holdCode consent, or holds and a consent reference is
+           given; n/a otherwise. Always unknown ("scope not compared here"), never pass: consent-ref's result
+           (evidence.reference: pass, fail or unknown) is evidence for the parent, never a grant, as evidence.use
+           says. A missing reference is unknown ("consent reference read").
+  forge    forge-collect.js collect --repo --pr (live) on hold.record.dependency.pr, the only selector: null (no PR
+           dependency) or a closed {repo, number} that forge-collect.js parseRequest accepts. Unknown with zero gh
+           calls unless wait-record.js validateWaitRecord accepts a waiting-turn record, dependency.pr is present (a
+           record without it is legacy, never read as null), hold-check's shape and authority-source terms pass and
+           step.target is a hold-check read-only target shape (so an untyped target such as {pr: 8} holds). Veto,
+           also unknown with zero calls: a {repo, pr} step.target or githubPrUrl dependency.id naming another pull
+           request (owner/name ASCII case-folded, number exact; beside null any such PR). Otherwise null is n/a
+           and {repo, number} reads that pull request only; pass needs forge-collect's two complete matching reads
+           (evidence.blockers lists its fail or unknown terms). The tracker and untyped leaves never select or veto.
+           Trust boundary: a wrong dependency.pr is the producer's defect, and wait-record.js build rejects every
+           contradiction its owners can establish.
+  record   decision-record.js record --file <--decisions>. Runs last and runs whatever the other terms say, so
+           that decisions are recorded before any hold or question reaches a parent. An empty list is unknown
+           ("no decision to record") and writes nothing.
+A helper that cannot start, exits 1, times out (${TIMEOUT_MS / 1000} s) or prints no valid output is unknown; a
+helper's fail term makes the term fail, else its unknown term makes it unknown. Evidence carries exit codes, term
+names, hold codes and identities only: no message text, receipt or reference value is printed.
+
+Freshness: none of its own. tracker-receipt judges the read against the current time (default 900 s age),
+consent-ref reads the clock once and forge-collect reads the forge twice now.
+Files and services: reads --input; spawns hold-check.js, tracker-receipt.js and consent-ref.js (no writes, no
+network), forge-collect.js (two read-only gh api graphql queries, only for a typed dependency.pr, with GH_HOST
+pinned to github.com and GH_ENTERPRISE_TOKEN, GITHUB_ENTERPRISE_TOKEN and GH_REPO removed from its environment) and
+decision-record.js, whose write of --decisions (with its temporary file and PATH.lock) is the only write.
+No Git, SSH or T3 calls.
+Nothing grants, unblocks or persists consent: output never grants authority and always carries grantsAuthority:false.
+Exit codes: 0 every applicable term passes, 1 invalid input or usage, 2 any fail or unknown (a hold included).`;
+
+class Usage extends Error {}
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const term = (name, state, evidence) => ({ term: name, state, evidence });
+
+function closed(value, keys, field) {
+  if (!isObject(value)) throw new Usage(`${field} must be an object`);
+  if (Object.keys(value).some((k) => !keys.includes(k))) throw new Usage(`${field} has an unknown key`);
+}
+
+function parseInput(data) {
+  if (isObject(data) && Object.hasOwn(data, 'forge')) throw new Usage('forge is retired: hold.record.dependency.pr selects the PR');
+  closed(data, INPUT_KEYS, 'input');
+  if (!isObject(data.hold)) throw new Usage('hold must be an object');
+  if (!Array.isArray(data.decisions)) throw new Usage('decisions must be an array');
+  if (data.consent !== undefined && !isObject(data.consent)) throw new Usage('consent must be an object');
+  const { tracker } = data;
+  if (tracker !== undefined) {
+    closed(tracker, TRACKER_KEYS, 'tracker');
+    if (typeof tracker.expect !== 'string') throw new Usage('tracker.expect must be a string');
+    try { parseExpect(tracker.expect); } catch { throw new Usage('tracker.expect is not a tracker-receipt.js --expect identity'); }
+    if (tracker.receipt !== undefined && !isObject(tracker.receipt)) throw new Usage('tracker.receipt must be an object');
+    if (tracker.maxAgeSeconds !== undefined && !Number.isInteger(tracker.maxAgeSeconds)) throw new Usage('tracker.maxAgeSeconds must be an integer');
+    if (tracker.accounts !== undefined) {
+      closed(tracker.accounts, ['work', 'personal'], 'tracker.accounts');
+      if (Object.values(tracker.accounts).some((a) => typeof a !== 'string')) throw new Usage('tracker.accounts values must be strings');
+    }
+  }
+  return data;
+}
+
+// Spawn one helper CLI with the same Bun; its JSON output is trusted only when it names the tool and grants nothing.
+// A launch that throws (an argv over the kernel limit, a missing binary) is caught here, so that later terms still run.
+function spawn(tool, args, input, env = process.env) {
+  let r;
+  try {
+    r = Bun.spawnSync([process.execPath, '--no-env-file', `${import.meta.dir}/${tool}.js`, ...args, '--json'], {
+      stdin: input === undefined ? 'ignore' : Buffer.from(JSON.stringify(input)), stdout: 'pipe', stderr: 'pipe', timeout: TIMEOUT_MS,
+      env,
+    });
+  } catch {
+    return { exit: null, out: null, started: false };
+  }
+  let out = null;
+  try { out = JSON.parse(r.stdout.toString()); } catch { out = null; }
+  const valid = out?.tool === tool && Array.isArray(out.terms) && out.grantsAuthority === false;
+  return { exit: r.exitCode, out: valid ? out : null, started: true };
+}
+
+// Map a helper's exit and terms to one term: exit 0 with no failing term passes; a fail beats an unknown.
+function fromHelper(name, { exit, out, started }, extra = {}) {
+  if (!started) return term(name, 'unknown', { exit, reason: 'helper could not start', ...extra });
+  if (!out || (exit !== 0 && exit !== 2)) return term(name, 'unknown', { exit, reason: 'no valid helper output', ...extra });
+  const failed = out.terms.filter((t) => t.state === 'fail').map((t) => t.term);
+  const unknown = out.terms.filter((t) => !['pass', 'n/a', 'fail'].includes(t.state)).map((t) => t.term);
+  const state = exit === 0 && !failed.length && !unknown.length ? 'pass' : failed.length ? 'fail' : 'unknown';
+  return term(name, state, { exit, failed, unknown, ...extra });
+}
+
+function holdTerm(hold) {
+  const r = spawn('hold-check', ['classify', '--input', '-'], hold);
+  const extra = { decision: r.out?.decision ?? null, holdCode: r.out?.holdCode ?? null };
+  const t = fromHelper('hold', r, extra);
+  // A hold is the classifier's verdict, so it fails even when only an unknown term caused it.
+  if (t.state === 'unknown' && r.out?.decision === 'hold') t.state = 'fail';
+  return { t, out: r.out };
+}
+
+function trackerTerm(tracker) {
+  if (!tracker) return term('tracker', 'n/a', 'no tracker question');
+  const expect = tracker.expect;
+  if (!tracker.receipt) return term('tracker', 'unknown', { missing: `tracker read of ${expect}` });
+  const args = ['check', '--input', '-', '--expect', expect];
+  if (tracker.maxAgeSeconds !== undefined) args.push('--max-age-seconds', String(tracker.maxAgeSeconds));
+  for (const [scope, account] of Object.entries(tracker.accounts ?? {})) args.push('--account', `${scope}=${account}`);
+  return fromHelper('tracker', spawn('tracker-receipt', args, tracker.receipt), { expect });
+}
+
+// ---- forge: the typed dependency.pr is the only selector; a typed target and dependency.id can only veto ----
+// ASCII-only case fold over parsed slugs, so that no locale or Unicode mapping can make two names equal.
+const fold = (s) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+const samePr = (a, b) => fold(a.repo.owner) === fold(b.repo.owner) && fold(a.repo.name) === fold(b.repo.name) && a.pr === b.pr;
+const prName = (p) => `${p.repo.owner}/${p.repo.name}#${p.pr}`;
+const readTarget = CLASSES.get('read-only').target;
+const passed = (holdOut, name) => holdOut?.terms?.find((t) => t.term === name)?.state === 'pass';
+// A closed {repo, number} that forge-collect's own request grammar accepts, else null.
+const typedPr = (v) => (isObject(v) && Object.keys(v).length === 2 && Object.hasOwn(v, 'repo') && Object.hasOwn(v, 'number')
+  ? parseRequest(v) : null);
+
+// The pull request this stop may read: {pr} (null for n/a) or {reason} when a precondition or veto holds.
+function forgeScope(hold, holdOut) {
+  const record = hold.record, target = hold.step?.target;
+  if (validateWaitRecord(record).length || record.recordType !== 'waiting-turn') return { reason: 'no valid waiting-turn record' };
+  if (!passed(holdOut, 'shape') || !passed(holdOut, 'authority-source')) return { reason: 'hold-check shape or authority-source did not pass' };
+  if (!Object.hasOwn(record.dependency, 'pr')) return { reason: 'legacy record: no dependency.pr' };
+  if (!readTarget(target)) return { reason: 'step.target is not a typed read target' };
+  const pr = record.dependency.pr === null ? null : typedPr(record.dependency.pr);
+  if (record.dependency.pr !== null && !pr) return { reason: 'dependency.pr is not a closed {repo, number}' };
+  const vetoes = [Object.hasOwn(target, 'pr') && parseRequest({ repo: target.repo, number: target.pr }), githubPrUrl(record.dependency.id)];
+  if (vetoes.some((named) => named && !(pr && samePr(named, pr)))) return { reason: 'a typed field names another pull request' };
+  return { pr };
+}
+
+// The live forge read: forge-collect pinned to github.com. Tests inject a stub in its place.
+const readForge = (pr) => spawn('forge-collect', ['collect', '--repo', `${pr.repo.owner}/${pr.repo.name}`, '--pr', pr.pr], undefined,
+  githubEnv());
+
+/**
+ * The forge term for one parsed input and hold-check's classification, with the forge read injectable, so that
+ * sweeps run the same scope rules in process. handoff() calls it with the live read.
+ */
+export function forgeCheck(data, holdOut, read = readForge) {
+  const scope = forgeScope(parseInput(data).hold, holdOut);
+  if (scope.reason) return term('forge', 'unknown', { reason: scope.reason });
+  if (!scope.pr) return term('forge', 'n/a', 'dependency.pr is null');
+  const r = read(scope.pr);
+  return fromHelper('forge', r, { pr: prName(scope.pr), blockers: r.out?.blockers ?? null });
+}
+
+// The composer binds every PR identity to github.com, so the forge child reads github.com whatever the caller's gh
+// environment says: GH_HOST is pinned and the enterprise tokens and GH_REPO are dropped.
+function githubEnv() {
+  const env = { ...process.env, GH_HOST: 'github.com' };
+  for (const name of ['GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'GH_REPO']) delete env[name];
+  return env;
+}
+
+// consent-ref's result is evidence only: this helper does not compare the reference's scope with the hold, so the
+// term is unknown whatever consent-ref says. Scope comparison is the separate consent-scope concept.
+function consentTerm(consent, holdOut) {
+  const decision = holdOut?.decision ?? null;
+  const applies = decision !== 'reversible-step' && (holdOut?.holdCode === 'consent' || consent !== undefined);
+  if (!applies) return term('consent', 'n/a', decision === 'hold' ? 'not a consent hold' : 'no hold needs consent');
+  const note = { scope: NOT_COMPARED, use: CONSENT_USE };
+  if (!consent) return term('consent', 'unknown', { missing: 'consent reference read', ...note });
+  const ref = fromHelper('consent', spawn('consent-ref', ['check', '--input', '-'], consent));
+  return term('consent', 'unknown', { reference: ref.state, ...ref.evidence, ...note });
+}
+
+function recordTerm(decisions, file) {
+  if (!decisions.length) return term('record', 'unknown', { missing: 'no decision to record' });
+  const r = spawn('decision-record', ['record', '--file', file, '--input', '-'], { decisions });
+  return fromHelper('record', r, { written: r.out?.written ?? false, added: r.out?.added ?? [] });
+}
+
+/** Run every applicable check, report them in the fixed order and record the decisions last. */
+export function handoff(data, file) {
+  const input = parseInput(data);
+  const hold = holdTerm(input.hold);
+  const terms = [hold.t, trackerTerm(input.tracker), consentTerm(input.consent, hold.out), forgeCheck(input, hold.out),
+    recordTerm(input.decisions, file)];
+  return { schemaVersion: 1, tool: 'handoff-check', mode: 'check', terms, grantsAuthority: false };
+}
+
+// The whole argv is parsed with a switch before any I/O, so that an unknown, inherited (constructor, __proto__ and
+// every Object.prototype name), repeated or valueless flag, or a positional, exits 1 before anything is read, spawned,
+// fetched or written.
+function parseArgs(args) {
+  const [mode, ...rest] = args;
+  if (mode !== 'check') throw new Usage('pass the check mode; use --help');
+  /** @type {{json: boolean, input?: string, decisions?: string}} */
+  const o = { json: false };
+  const refuse = () => { throw new Usage('unknown, repeated or valueless argument; use --help'); };
+  for (let i = 0; i < rest.length; i++) {
+    switch (rest[i]) {
+      case '--json':
+        if (o.json) refuse();
+        o.json = true;
+        break;
+      case '--input':
+      case '--decisions': {
+        const key = rest[i] === '--input' ? 'input' : 'decisions';
+        const value = rest[i + 1];
+        if (o[key] !== undefined || value === undefined || value.startsWith('--')) refuse();
+        o[key] = value;
+        i++;
+        break;
+      }
+      default:
+        refuse();
+    }
+  }
+  if (o.input === undefined || o.decisions === undefined) throw new Usage('check needs --input and --decisions');
+  if (!decisionsPath(o.decisions)) throw new Usage('--decisions must be a *.json path with no empty, . or .. segment');
+  return o;
+}
+
+// decision-record.js refuses a store that is not *.json or has an empty, . or .. segment. Checking that shape before
+// any check runs keeps a bad path from spending forge reads on a run that cannot record.
+function decisionsPath(path) {
+  const parts = path.split('/').slice(path.startsWith('/') ? 1 : 0);
+  return parts.every((part) => part !== '' && part !== '.' && part !== '..') && /^.+\.json$/.test(parts.at(-1));
+}
+
+function readInput(path) {
+  let bytes;
+  try { bytes = readFileSync(path === '-' ? 0 : path); } catch { throw new Usage('--input could not be read'); }
+  if (bytes.length > MAX_INPUT_BYTES) throw new Usage('--input is over 6 MiB');
+  const text = decodeUtf8(bytes);
+  if (text === null) throw new Usage('--input is not strict UTF-8 (or starts with a BOM)');
+  try { return JSON.parse(text); } catch { throw new Usage('--input is not JSON'); }
 }
 
 export function main(args, io = { stdout: (t) => process.stdout.write(t), stderr: (t) => process.stderr.write(t) }) {
-  if (args.length === 1 && args[0] === '--help') io.stdout('Usage:\n  bun skills/axstack/scripts/handoff-check.js check --input FILE|- --decisions PATH [--json]\n');
-  return 0;
+  try {
+    if ((args.length === 1 && args[0] === '--help') || (args.length === 2 && args[0] === 'check' && args[1] === '--help')) {
+      io.stdout(`${help}\n`);
+      return 0;
+    }
+    const o = parseArgs(args);
+    const out = handoff(readInput(o.input), o.decisions);
+    io.stdout(o.json ? `${JSON.stringify(out)}\n`
+      : `${out.terms.map((t) => `${t.term} ${t.state} ${JSON.stringify(t.evidence)}`).join('\n')}\ngrantsAuthority false\n`);
+    return out.terms.every((t) => t.state === 'pass' || t.state === 'n/a') ? 0 : 2;
+  } catch (error) {
+    // Usage messages are fixed or name fields; any other error gets a fixed diagnostic, so that no input value echoes.
+    io.stderr(`handoff-check error: ${error instanceof Usage ? error.message : 'unexpected failure'}\n`);
+    return 1;
+  }
 }
 
 if (import.meta.main) process.exitCode = main(process.argv.slice(2));
