@@ -28,11 +28,18 @@ advice needs validation. Council never grants approval or resets rounds, because
    Pass each `proposals[].delegateArgs` to a separate read-only
    `delegate_task` in parallel with the identical brief. Never disclose other
    proposals, seats or interim results.
-4. Every phase is always judged. Strip names, models, run links and metadata.
-   Shuffle privately and label the substance A, B and C. Give the same packet
-   and `judgeRubric` to three fresh judges via `judges[].delegateArgs`. Require
-   a forced rank without ties, objections with evidence and the strongest idea
-   to keep. No numerical scores.
+4. Every phase is always judged. Strip names, model credits, run links and
+   metadata. Shuffle privately, label A, B and C, and freeze the packet.
+   In private JSON put the exact `packet`, SHA-256 `packetDigest`, and `proposals`
+   with the three completed `run` IDs verified in T3. From this skill directory
+   run `bun ../axstack/scripts/council-evidence.js preflight "$INPUT"` with the
+   absolute path to that JSON.
+   Require exit 0 and the matching digest before dispatching three fresh judges,
+   because attribution leaks bias judgment. On a leak redact, reshuffle, refreeze
+   with a new digest and recheck, because the verdict covers one frozen packet.
+   Give each judge the same checked packet and `judgeRubric` via
+   `judges[].delegateArgs`. Require a forced rank without ties, objections with
+   evidence and the strongest idea to keep. No numerical scores.
 5. Record both digests, labels and runs per `axstack dispatch --help`.
    Match models, effort, brief and packet to six completed T3 runs even
    after `evidenceCheck` exits 0, because records cannot prove execution.
