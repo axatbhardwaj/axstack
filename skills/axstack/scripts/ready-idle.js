@@ -2,6 +2,7 @@
 // or Council child, from saved inputs. Children match by exact ticket id only, never by title. It never grants
 // authority and makes no T3, network or Git call.
 import { readFileSync } from 'node:fs';
+import { time } from './fleet.js';
 
 export const ROLES = ['author', 'reviewer', 'council', 'sweeper', 'other'];
 export const BUSY_ROLES = ['author', 'reviewer', 'council'];
@@ -36,6 +37,8 @@ Flags:
 
 Running statuses: ${ACTIVE_STATUSES.join(' ')}. Stopped statuses: ${STOPPED_STATUSES.join(' ')}.
   A ticket is busy only while an author, reviewer or council child for its exact id has a running status.
+Times: capturedAt and --now are ISO times with Z or a +HH:MM offset, read by fleet.js time(); impossible dates
+  such as 2026-02-30 are not times. An invalid capturedAt is unknown; an invalid --now is invalid input.
 Freshness: capturedAt must be at most 10 minutes before --now and at most 1 minute after it, else snapshot is unknown.
 Terms, in order (state pass|fail|unknown):
   snapshot    capturedAt parses and is fresh.
@@ -91,9 +94,9 @@ export function listReadyIdle({ map, children, merged, now }) {
     throw new Usage('--merged must be axstack-merged/1 with a tickets array of strings');
   }
   const known = new Set(tickets.map((t) => t.id));
-  const captured = typeof children.capturedAt === 'string' ? Date.parse(children.capturedAt) : Number.NaN;
+  const captured = time(children.capturedAt);
   const age = now - captured;
-  const snapshot = Number.isNaN(captured) ? term('snapshot', 'unknown', 'capturedAt is missing or does not parse')
+  const snapshot = Number.isNaN(captured) ? term('snapshot', 'unknown', 'capturedAt is missing or not a valid ISO time')
     : age > FRESH_MS ? term('snapshot', 'unknown', `capturedAt is older than ${FRESH_MS / 60000} minutes`)
       : age < -SKEW_MS ? term('snapshot', 'unknown', 'capturedAt is in the future')
         : term('snapshot', 'pass', 'capturedAt is fresh');
@@ -138,7 +141,7 @@ function parseArgs(args) {
     } else throw new Usage('unexpected argument; use --help');
   }
   for (const flag of VALUE_FLAGS.slice(0, 3)) if (o[flag] === undefined) throw new Usage(`list needs ${flag} FILE`);
-  const now = o['--now'] === undefined ? Date.now() : Date.parse(o['--now']);
+  const now = o['--now'] === undefined ? Date.now() : time(o['--now']);
   if (Number.isNaN(now)) throw new Usage('--now must be an ISO time');
   return { ...o, now };
 }
