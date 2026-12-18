@@ -1,18 +1,16 @@
 # Parallel delivery
 
-## Ready work
+Start ready work before waiting. Check dependencies, review capacity, CPU,
+memory, disk and budget. Serialize conflicting writes, shared sessions,
+contended benchmarks and work on changing inputs.
 
-Start independent, useful work before waiting. Split by behavior and file
-ownership. Check dependencies, review capacity, CPU, memory, disk and budget
-before increasing concurrency. Serialize conflicting writes, shared sessions,
-contended benchmarks and work whose input is still changing.
+When `ticket-check` reports uncoupled, launch concept authors in parallel
+worktrees, or for decoupled maps follow merge order, because dependencies
+constrain concurrency. Test each concept alone from base and have one
+same-lab author write syncs after their concepts, so that integration follows
+independent proof. The driver writes nothing, so that an outside lab can review.
 
-Use [T3 children](t3-runtime.md) with one writer per candidate and a named
-owner of shared glue. Give each a pinned starting point, acceptance checks,
-allowed paths, exclusions and the expected return. Keep one author lab across
-a PR where practical, so that an independent review lab remains available.
-A read-only worker reports gaps to the driver and leaves source alone.
-
-Combine ready candidates in dependency order. Diagnose failures on the
-combined tree, return local repairs to their owner and recheck integration
-after changes. Keep unrelated work moving while a dependency is blocked.
+Check every author diff with `ticket-check MAP --ticket ID --changed FILE`,
+because paths can overlap. Give [T3 children](t3-runtime.md) exclusive paths,
+base, checks, exclusions and return format. Combine in dependency order,
+return failures to their owners and recheck integration after repairs.
