@@ -8,7 +8,7 @@ const cli = `${root}/skills/axstack/scripts/pr-gate.js`;
 const repoStops = `${root}/.axstack/stops.json`;
 const owned = mkdtempSync(`${process.env.TMPDIR || '/tmp'}/pr-gate-`);
 const repo = `${owned}/repo`;
-const sandbox = 'skills/axstack/sandbox/foo.js';
+const moved = 'tests/workflows/prose-budget.json';
 const deleted = 'tests/workflows/prose-size.test.js';
 const renamed = 'tmp/name\twith\nwhitespace.js';
 const env = { ...gitEnv(), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: `${owned}/gitconfig` };
@@ -38,24 +38,22 @@ const stopped = {
   'billing/one': '**/billing/**', 'api/payments/two': '**/payment*/**', 'wallets/key': '**/wallet*/**',
   'swap/a': '**/swap*/**', 'bridge/b': '**/bridge*/**', 'prod/main': '**/prod/**',
   'ops/production/file': '**/production/**', 'ops/tool.prod.yml': '**/*.prod.*', 'deploy/prod-us': '**/deploy/prod*',
-  [sandbox]: 'skills/axstack/sandbox/**', [deleted]: deleted,
-  'tests/workflows/sandbox-case.js': 'tests/workflows/sandbox-*',
-  'tests/workflows/prose-budget.json': 'tests/workflows/prose-budget.json',
+  [moved]: moved, [deleted]: deleted,
 };
 
 beforeAll(() => {
   mkdirSync(repo);
   git('init', '-q');
-  put(sandbox);
+  put(moved);
   put(deleted);
   put('.axstack/stops.json', JSON.stringify({ stops: ['docs/**'] }));
   base = commit('base');
   put('src/file.js');
   safe = commit('feat: add safe file');
   mkdirSync(`${repo}/tmp`);
-  renameSync(`${repo}/${sandbox}`, `${repo}/${renamed}`);
+  renameSync(`${repo}/${moved}`, `${repo}/${renamed}`);
   rmSync(`${repo}/${deleted}`);
-  for (const path of Object.keys(stopped).filter(path => path !== sandbox && path !== deleted)) put(path);
+  for (const path of Object.keys(stopped).filter(path => path !== moved && path !== deleted)) put(path);
   put('docs/readme.md');
   risk = commit('test: include all stop patterns');
   git('checkout', '--detach', '-q', base);
@@ -136,7 +134,6 @@ test('built-in and explicit repository stops report exact paths and globs, inclu
     expect(term.evidence.matches.find(match => match.path === path)?.patterns).toContain(pattern);
   }
   expect(term.evidence.matches).toHaveLength(Object.keys(stopped).length);
-  expect(JSON.parse(readFileSync(repoStops, 'utf8')).stops).toContain('skills/axstack/sandbox');
 });
 
 test('only built-in auth patterns exempt bounded author words throughout a path', () => {
@@ -166,7 +163,7 @@ test('scope checks both rename endpoints, deleted paths and multiline meta lists
     expect(facts(safe, { body }).data.terms['scope-lock'].status).toBe('pass');
   }
   expect(facts(safe, { body: 'ordinary text' }).data.terms['scope-lock'].status).toBe('n/a');
-  for (const [pattern, outside] of [['tmp/**', sandbox], ['skills/**', renamed], ['src/**', deleted]]) {
+  for (const [pattern, outside] of [['tmp/**', moved], ['skills/**', renamed], ['src/**', deleted]]) {
     const term = facts(risk, { body: `<!-- axstack-scope: ${pattern} -->` }).data.terms['scope-lock'];
     expect(term.status).toBe('fail');
     expect(term.evidence.outOfScope).toContain(outside);
@@ -326,12 +323,14 @@ test.each([
   expect(term.evidence.matches[0].patterns).toContain(pattern);
 });
 
-test('the repository stop covers files nested under a sandbox test directory', () => {
-  const path = 'tests/workflows/sandbox-suite/fixtures/example.js';
+test('repository stops leave sandbox paths to agents and keep the prose budget files', () => {
   const stops = JSON.parse(readFileSync(repoStops, 'utf8')).stops;
-  const term = evaluatePrGate({ paths: [path], head: safe, stops }).terms['stop-paths'];
-  expect(term.status).toBe('fail');
-  expect(term.evidence.matches[0].patterns).toContain('tests/workflows/sandbox-*/**');
+  expect(stops).toEqual(['tests/workflows/prose-budget.json', 'tests/workflows/prose-size.test.js']);
+  for (const path of ['skills/axstack/sandbox', 'skills/axstack/sandbox/run.js', 'tests/workflows/sandbox-suite/fixtures/example.js']) {
+    const term = evaluatePrGate({ paths: [path], head: safe, stops }).terms['stop-paths'];
+    expect(term.status).toBe('pass');
+    expect(term.evidence.matches).toEqual([]);
+  }
 });
 
 test('author provenance must come from a field or an author marker', () => {
