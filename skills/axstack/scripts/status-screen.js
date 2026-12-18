@@ -1,5 +1,5 @@
-// Read-only status screen: render one six-field screen from a status line and its Wait v2 record,
-// and tell whether its fingerprint (everything but VOLATILE_PATHS) changed.
+// Read-only status screen: emit one six-field screen object (JSON only) from a status line and its
+// Wait v2 record, and tell whether its fingerprint (everything but VOLATILE_PATHS) changed.
 import { readFileSync } from 'node:fs';
 import { parseStatus } from './fleet.js';
 import { validateWaitRecord } from './wait-record.js';
@@ -21,9 +21,12 @@ const help = `Usage:
   bun skills/axstack/scripts/status-screen.js render --input FILE|- --now ISO [--json]
   bun skills/axstack/scripts/status-screen.js changed --input FILE|- --now ISO --previous FINGERPRINT|- [--json]
 
-render prints one screen with exactly six labelled lines: work, host, wait, owner, next, link.
-changed prints "changed true|false" and "fingerprint <hex>": true when the fingerprint differs from
-  --previous, or when --previous is - (no earlier post).
+Output is JSON only, one object per run: {schemaVersion:1, tool, mode, terms, grantsAuthority:false,
+  screen, overdue, fingerprint}, plus {previous, changed} for changed. Rendering text for people
+  belongs to the caller.
+render emits screen, an object with exactly six fields: work, host, wait, owner, next, link.
+changed also emits changed: true when the fingerprint differs from --previous, or when --previous
+  is - (no earlier post).
 
 Flags:
   --input FILE|-       JSON input file, or - for stdin
@@ -31,8 +34,7 @@ Flags:
                        hour 00-23, minute and second 00-59, Z or an offset up to +-23:59, and any
                        number of fractional digits (all kept); anything else is invalid input
   --previous HEX|-     changed only: the last posted fingerprint (64 lowercase hex), or - for none
-  --json               print {schemaVersion:1, tool, mode, terms, grantsAuthority:false, screen, overdue,
-                       fingerprint} plus {previous, changed} for changed
+  --json               accepted for the shared helper CLI shape; output is always JSON
 
 Input (one JSON object; unknown keys, including "", are invalid input and all are named):
   statusLine    axstack-status/1 line, parsed with fleet.js parseStatus unchanged
@@ -241,10 +243,7 @@ function report(mode, opts) {
     out.previous = opts.previous === '-' ? null : opts.previous;
     out.changed = result.fingerprint ? result.fingerprint !== out.previous : null;
   }
-  if (opts.json) console.log(JSON.stringify(out));
-  else if (result.screen && mode === 'changed') console.log(`changed ${out.changed}\nfingerprint ${out.fingerprint}`);
-  else if (result.screen) for (const [key, value] of Object.entries(result.screen)) console.log(`${key}: ${value}`);
-  else for (const t of result.terms) if (t.state !== 'pass' && t.state !== 'n/a') console.log(`${t.term} ${t.state}: ${t.evidence}`);
+  console.log(JSON.stringify(out));
   return result.screen ? 0 : 2;
 }
 
