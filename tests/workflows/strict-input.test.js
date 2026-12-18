@@ -249,3 +249,136 @@ describe('grammars accept exact values and reject look-alikes', () => {
   });
 });
 
+describe('githubPrUrl accepts only the exact canonical form', () => {
+  test('rejects query, fragment, port, userinfo, percent-escape, trailing slash, other hosts and bad numbers', () => {
+    const p = '/octo/repo/pull/1';
+    const bad = [
+      `https://github.com${p}?x=1`,
+      `https://github.com${p}?`,
+      `https://github.com${p}#x`,
+      `https://github.com${p}#`,
+      `https://github.com:443${p}`,
+      `https://github.com:${p}`,
+      `https://user@github.com${p}`,
+      `https://u:p@github.com${p}`,
+      'https://github.com/oct%6f/repo/pull/1',
+      'https://github.com/octo/repo/pull/%31',
+      'https://github.com/octo/repo%2Fpull/1',
+      `https://github.com${p}/`,
+      `https://github.com${p}/files`,
+      `https://github.com${p}.diff`,
+      `https://www.github.com${p}`,
+      `https://github.com.evil.example${p}`,
+      `https://gist.github.com${p}`,
+      `https://github.com.${p}`,
+      `https://api.github.com/repos${p}`,
+      `http://github.com${p}`,
+      `HTTPS://github.com${p}`,
+      `https://GitHub.com${p}`,
+      `https://GITHUB.COM${p}`,
+      `//github.com${p}`,
+      `github.com${p}`,
+      `https:\\\\github.com${p}`,
+      `https:/github.com${p}`,
+      'https://github.com/octo/repo/pulls/1',
+      'https://github.com/octo/repo/issues/1',
+      'https://github.com/octo/repo/Pull/1',
+      'https://github.com/octo/pull/1',
+      'https://github.com/../repo/pull/1',
+      'https://github.com/octo/./pull/1',
+      'https://github.com/octo/repo/pull/0',
+      'https://github.com/octo/repo/pull/01',
+      'https://github.com/octo/repo/pull/',
+      'https://github.com/octo/repo/pull/1234567890123456',
+      'https://github.com/octo/repo/pull/9007199254740993',
+      'https://github.com/octo/repo/pull/1.0',
+      'https://github.com/octo/repo/pull/+1',
+      'https://github.com/octo/repo/pull/1e3',
+      'https://github.com/octo/repo/pull/0x1',
+      'https://github.com/octo/repo/pull/-1',
+      `https://github.com${p} `,
+    ];
+    expect(bad.filter((s) => githubPrUrl(s) !== null)).toEqual([]);
+  });
+
+  test('returns the repo and the PR digits as a string', () => {
+    expect(githubPrUrl('https://github.com/octo/repo/pull/42')).toEqual({
+      repo: { owner: 'octo', name: 'repo' },
+      pr: '42',
+    });
+    const max = githubPrUrl('https://github.com/a.b/c_d/pull/999999999999999');
+    expect(max).toEqual({ repo: { owner: 'a.b', name: 'c_d' }, pr: '999999999999999' });
+    expect(typeof max.pr).toBe('string');
+  });
+});
+
+const ESCAPED = /^(?:[\x21-\x5b\x5d-\x7e]|\\u[0-9a-f]{4})*$/;
+const unescapeUnits = (s) => s.replace(/\\u([0-9a-f]{4})/g, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)));
+
+describe('printable escapes everything outside 0x21-0x7E', () => {
+  test('escapes the backslash, space, controls, non-ASCII and lone surrogates as lowercase \\uXXXX', () => {
+    expect(printable('none')).toBe('none');
+    expect(printable('a\\b')).toBe('a\\u005cb');
+    expect(printable('\\u006eone')).toBe('\\u005cu006eone');
+    expect(printable('a b\n')).toBe('a\\u0020b\\u000a');
+    expect(printable('\u200bnone')).toBe('\\u200bnone');
+    expect(printable('\ud800x\u{1d41a}')).toBe('\\ud800x\\ud835\\udc1a');
+    expect(printable('')).toBe('');
+    for (const other of [null, undefined, 7, { toString: () => 'none' }]) expect(printable(other)).toBeNull();
+  });
+
+  test('an exhaustive BMP sweep around none and unknown prints only escaped ASCII and never the bare word', () => {
+    const wrong = [];
+    for (let u = 0; u <= 0xffff; u++) {
+      const c = String.fromCharCode(u);
+      for (const s of [`none${c}`, `${c}none`, `unknown${c}`, `${c}unknown`]) {
+        const out = printable(s);
+        if (!ESCAPED.test(out) || unescapeUnits(out) !== s || out === 'none' || out === 'unknown') wrong.push(u);
+      }
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  test('look-alikes of none and unknown never print as the bare word', () => {
+    for (const word of ['none', 'unknown']) {
+      for (const vector of LOOKALIKES) {
+        const out = printable(applyLookalike(vector, word));
+        expect(ESCAPED.test(out)).toBe(true);
+        expect(out).not.toBe(word);
+      }
+    }
+  });
+});
+
+const READ_ONLY_FS = new Set(['closeSync', 'constants', 'fstatSync', 'lstatSync', 'openSync', 'readSync']);
+function moduleViolations(text) {
+  // Whole-line comments document the interface, so only code lines are checked.
+  const source = text.replace(/^\s*\/\/.*$/gm, '');
+  const found = [];
+  for (const [, names, from] of source.matchAll(/\bimport\s*([^'"]*?)\s*(?:from\s*)?['"]([^'"]+)['"]/g)) {
+    if (from !== 'node:fs') found.push(`import ${from}`);
+    for (const name of names
+      .replace(/[{}]/g, ' ')
+      .split(/[\s,]+/)
+      .filter(Boolean)) {
+      if (from === 'node:fs' && !READ_ONLY_FS.has(name)) found.push(`node:fs ${name}`);
+    }
+  }
+  const banned =
+    /\bimport\s*\(|\brequire\s*\(|\bwrite|\bappend|\bfetch\b|process\.env|\bBun\b|XMLHttpRequest|WebSocket|\beval\b|\bFunction\s*\(/g;
+  for (const [match] of source.matchAll(banned)) found.push(match);
+  return found;
+}
+
+test('the module imports only read-only node:fs and performs no writes or network calls', () => {
+  expect(moduleViolations("import { writeFileSync } from 'node:fs';\nimport net from 'node:net';\nfetch(x);")).toEqual([
+    'node:fs writeFileSync',
+    'import node:net',
+    'write',
+    'fetch',
+  ]);
+  const source = readFileSync(modulePath, 'utf8');
+  expect(moduleViolations(source)).toEqual([]);
+  // readStrictJson reads its file through exactly one node:fs import.
+  expect(source.replace(/^\s*\/\/.*$/gm, '').match(/\bimport\b[^;]*;/g)).toHaveLength(1);
+});
