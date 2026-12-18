@@ -1,0 +1,201 @@
+import { afterAll, expect, test } from 'bun:test';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { collect } from '../../skills/axstack/scripts/forge-collect.js';
+
+const script = `${import.meta.dir}/../../skills/axstack/scripts/handoff-check-consent.js`;
+const TERMS = ['repo', 'branch'];
+const REPO = 'sample-dev/sample-repo';
+const dir = mkdtempSync(`${process.env.TMPDIR || '/tmp'}/handoff-consent-`);
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+function run(args, input) {
+  const child = Bun.spawnSync([process.execPath, '--no-env-file', script, ...args], {
+    cwd: dir, stdin: input === undefined ? 'ignore' : Buffer.from(typeof input === 'string' ? input : JSON.stringify(input)),
+  });
+  return { code: child.exitCode, stdout: child.stdout.toString(), stderr: child.stderr.toString() };
+}
+
+function compare(input) {
+  const result = run(['compare', '--input', '-', '--json'], input);
+  const out = result.code === 1 ? null : JSON.parse(result.stdout);
+  const states = out ? Object.fromEntries(out.terms.map(t => [t.term, t.state])) : null;
+  return { ...result, out, states };
+}
+
+const reference = (target = 'dev', repo = REPO) => ({
+  action: 'merge', repo, target, quote: `You may merge ${repo} into ${target} without asking again.`,
+  source: { threadId: 'thread-owner-1', messageId: 'msg-2' },
+});
+
+// Forge reads are real forge-collect output built from synthetic GraphQL snapshots.
+const HEAD = 'a'.repeat(40);
+const page = nodes => ({ pageInfo: { hasNextPage: false }, nodes });
+const pullRequest = (change = {}) => ({
+  number: 7, headRefOid: HEAD, baseRefOid: 'b'.repeat(40), baseRefName: 'dev', body: 'Synthetic change.',
+  state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED',
+  isMergeQueueEnabled: false, autoMergeRequest: null, mergeQueueEntry: null, reviewRequests: page([]), reviews: page([]),
+  comments: page([]), reviewThreads: page([]),
+  commits: { nodes: [{ commit: { oid: HEAD, statusCheckRollup: { contexts: page([
+    { __typename: 'CheckRun', name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }]) } } }] },
+  ...change,
+});
+const gql = pr => ({ data: { repository: { pullRequest: pr } } });
+function forgeRead(first = {}, second = first) {
+  const result = collect({ pullRequest: gql(pullRequest(first)), recheck: second && gql(pullRequest(second)) });
+  return { schemaVersion: 1, tool: 'forge-collect', mode: 'collect', ...result, grantsAuthority: false };
+}
+const CONFLICT = { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' };
+const FORGE = {
+  stable: base => forgeRead({ baseRefName: base }),
+  unstable: base => forgeRead({ baseRefName: base }, { baseRefName: base, mergeStateStatus: 'BLOCKED' }),
+  conflicting: base => forgeRead({ baseRefName: base, ...CONFLICT }),
+  absent: () => null,
+};
+
+// ---- Scope product table: repo x branch x forge. Only all-match rows pass. ----
+const REPO_AXIS = { same: REPO, 'other case': REPO.toUpperCase(), different: 'other-owner/other-repo', absent: undefined };
+const BRANCH_AXIS = { same: { ref: 'dev' }, different: { ref: 'main' }, absent: { pr: 7 }, null: { ref: null } };
+const target = (repoKey, branchKey) => {
+  const repo = REPO_AXIS[repoKey];
+  return { ...(repo === undefined ? {} : { repo }), ...BRANCH_AXIS[branchKey] };
+};
+// The rule: each axis fails on a mismatch, else is unknown when any source is unverified or none exists.
+const REPO_STATE = { same: 'pass', 'other case': 'pass', different: 'fail', absent: 'unknown' };
+const TYPED_STATE = { same: ['pass'], different: ['fail'], absent: [], null: ['unknown'] };
+const FORGE_STATE = { stable: ['pass'], conflicting: ['pass'], unstable: ['unknown'], absent: [] };
+const combine = states => (states.includes('fail') ? 'fail' : !states.length || states.includes('unknown') ? 'unknown' : 'pass');
+const ROWS = Object.keys(REPO_AXIS).flatMap(r => Object.keys(BRANCH_AXIS).flatMap(b => Object.keys(FORGE).map(f => [r, b, f])));
+
+test('scope product table: every row matches the rule and only all-match rows pass', () => {
+  const passing = [];
+  for (const [r, b, f] of ROWS) {
+    const { code, states } = compare({ reference: reference(), target: target(r, b), forge: FORGE[f]('dev') });
+    const expected = { repo: REPO_STATE[r], branch: combine([...TYPED_STATE[b], ...FORGE_STATE[f]]) };
+    expect({ row: [r, b, f], states }).toEqual({ row: [r, b, f], states: expected });
+    expect({ row: [r, b, f], code }).toEqual({ row: [r, b, f], code: combine(Object.values(expected)) === 'pass' ? 0 : 2 });
+    if (code === 0) passing.push([r, b, f].join(' | '));
+  }
+  expect(ROWS.length).toBe(64);
+  expect(passing.sort()).toEqual([
+    'other case | absent | conflicting', 'other case | absent | stable', 'other case | same | absent',
+    'other case | same | conflicting', 'other case | same | stable', 'same | absent | conflicting',
+    'same | absent | stable', 'same | same | absent', 'same | same | conflicting', 'same | same | stable',
+  ]);
+});
+
+// ---- One named test per acceptance check ----
+test('Consent for dev fails when the verified base is main, including on a conflicting PR', () => {
+  for (const forge of [FORGE.stable('main'), FORGE.conflicting('main')]) {
+    const result = compare({ reference: reference('dev'), target: { repo: REPO, pr: 7 }, forge });
+    expect(result.code).toBe(2);
+    expect(result.states).toEqual({ repo: 'pass', branch: 'fail' });
+    expect(result.out.terms[1].evidence.comparison).toBe('mismatch');
+  }
+  expect(compare({ reference: reference('dev'), target: { repo: REPO, ref: 'main' }, forge: null }).states.branch).toBe('fail');
+  // A typed ref and a forge base that disagree are a mismatch, never a pass.
+  const mixed = compare({ reference: reference('dev'), target: { repo: REPO, ref: 'dev' }, forge: FORGE.stable('main') });
+  expect([mixed.code, mixed.states.branch]).toEqual([2, 'fail']);
+});
+
+test('A null ref, a path-only target or an unverified forge read leaves consent unknown', () => {
+  const failedRecheck = { ...FORGE.stable('dev') };
+  const unread = forgeRead({ baseRefName: 'dev' }, null);
+  const malformed = forgeRead({ baseRefName: 'dev', reviewDecision: 5 });
+  const badBase = forgeRead({ baseRefName: 'dev..x' });
+  const cases = {
+    'null ref': [{ repo: REPO, ref: null }, null],
+    'invalid ref': [{ repo: REPO, ref: 'dev/' }, null],
+    'path-only target': [{ repo: REPO, path: 'README.md' }, FORGE.stable('dev')],
+    'run target': [{ repo: REPO, runId: 9 }, FORGE.stable('dev')],
+    'null target': [null, FORGE.stable('dev')],
+    'PR without a read': [{ repo: REPO, pr: 7 }, null],
+    'unstable read': [{ repo: REPO, pr: 7 }, FORGE.unstable('dev')],
+    'failed re-read': [{ repo: REPO, pr: 7 }, unread],
+    'failed first read': [{ repo: REPO, pr: 7 }, { ...failedRecheck, reads: { pullRequest: 'HTTP 502', recheck: null } }],
+    'malformed read': [{ repo: REPO, pr: 7 }, malformed],
+    'invalid base refname': [{ repo: REPO, pr: 7 }, badBase],
+    'not a forge read': [{ repo: REPO, pr: 7 }, { ...failedRecheck, tool: 'pr-gate' }],
+    'forge read is not an object': [{ repo: REPO, pr: 7 }, 'dev'],
+  };
+  for (const [name, [scope, forge]] of Object.entries(cases)) {
+    const result = compare({ reference: reference(), target: scope, forge });
+    expect({ name, code: result.code, branch: result.states?.branch }).toEqual({ name, code: 2, branch: 'unknown' });
+  }
+  // A malformed reference is incomparable, not a mismatch.
+  const noRef = compare({ reference: { ...reference(), target: null, repo: 'not a repo' }, target: { repo: REPO, ref: 'dev' }, forge: null });
+  expect([noRef.code, noRef.states]).toEqual([2, { repo: 'unknown', branch: 'unknown' }]);
+  expect(compare({ target: { repo: REPO, ref: 'dev' } }).states).toEqual({ repo: 'unknown', branch: 'unknown' });
+});
+
+test('Consent passes only when repository and branch both match a verified scope, and stays evidence only', () => {
+  for (const [scope, forge] of [[{ repo: REPO, ref: 'dev' }, null], [{ repo: REPO.toUpperCase(), pr: 7 }, FORGE.stable('dev')]]) {
+    const { code, out } = compare({ reference: reference(), target: scope, forge });
+    expect(code).toBe(0);
+    expect(out).toMatchObject({ schemaVersion: 1, tool: 'handoff-check-consent', mode: 'compare', grantsAuthority: false,
+      note: 'evidence only, never a grant' });
+    expect(out.terms.map(t => [t.term, t.state, t.evidence.comparison])).toEqual([['repo', 'pass', 'match'], ['branch', 'pass', 'match']]);
+  }
+  // Branch names compare exactly: git refs are case sensitive.
+  expect(compare({ reference: reference(), target: { repo: REPO, ref: 'Dev' } }).states.branch).toBe('fail');
+  const text = run(['compare', '--input', '-'], { reference: reference(), target: { repo: REPO, ref: 'dev' }, forge: null });
+  expect(text.code).toBe(0);
+  expect(text.stdout).toMatch(/^repo pass \{.*\}\nbranch pass \{.*\}\nevidence only, never a grant\ngrantsAuthority false\n$/);
+});
+
+test('false success: a matching repository never passes while the branch was never verified', () => {
+  for (const [scope, forge] of [[{ repo: REPO, pr: 7 }, null], [{ repo: REPO, pr: 7 }, FORGE.unstable('dev')],
+    [{ repo: REPO }, null], [{ repo: REPO, path: 'dev' }, FORGE.stable('dev')], [{ repo: REPO, ref: 'dev', pr: 7 }, FORGE.stable('dev')]]) {
+    const { code, states } = compare({ reference: reference(), target: scope, forge });
+    expect({ scope, code, states }).toEqual({ scope, code: 2, states: { repo: 'pass', branch: 'unknown' } });
+  }
+});
+
+// ---- Helper contract ----
+test('output never echoes compared values', () => {
+  const secret = { reference: reference('sentinel-branch-41', 'sentinel-owner/sentinel-repo'),
+    target: { repo: 'sentinel-owner/sentinel-other', ref: 'sentinel-branch-42' }, forge: forgeRead({ baseRefName: 'sentinel-base-43' }) };
+  for (const args of [['compare', '--input', '-', '--json'], ['compare', '--input', '-']]) {
+    const result = run(args, secret);
+    expect(result.code).toBe(2);
+    expect(`${result.stdout}${result.stderr}`).not.toContain('sentinel');
+  }
+});
+
+test('usage errors exit 1 with fixed messages that echo nothing', () => {
+  const good = JSON.stringify({ reference: reference(), target: { repo: REPO, ref: 'dev' } });
+  const path = `${dir}/good.json`;
+  writeFileSync(path, good);
+  expect(run(['compare', '--input', path, '--json']).code).toBe(0);
+  const bad = [
+    [[], good], [['check', '--input', '-'], good], [['compare'], good], [['compare', '--input'], good],
+    [['compare', '--input', '-', '--sentinel-flag'], good], [['compare', '--input', '-', '--json', '--json'], good],
+    [['compare', '--input', '-'], 'not json sentinel'], [['compare', '--input', '-'], '[1]'],
+    [['compare', '--input', '-'], JSON.stringify({ reference: reference(), sentinelKey: 1 })],
+    [['compare', '--input', '-'], 'x'.repeat(4 * 1024 * 1024 + 1)],
+  ];
+  for (const [args, input] of bad) {
+    const result = run(args, input);
+    expect({ args, code: result.code, stdout: result.stdout }).toEqual({ args, code: 1, stdout: '' });
+    expect(result.stderr).toStartWith('handoff-check-consent error: ');
+    expect(result.stderr).not.toContain('sentinel');
+  }
+});
+
+test('--help exits 0 and documents flags, input, freshness, effects and authority', () => {
+  for (const args of [['--help'], ['compare', '--help']]) {
+    const { code, stdout } = run(args);
+    expect(code).toBe(0);
+    for (const text of ['--input', '--json', 'reference', 'target', 'forge', 'stable', 'firstState', 'malformed',
+      'case-insensitive', 'no network', 'writes nothing', 'grantsAuthority:false', 'never grants authority', ...TERMS]) {
+      expect(stdout).toContain(text);
+    }
+  }
+});
+
+test('the helper is read-only and reuses consent-ref refname validation', () => {
+  const source = readFileSync(script, 'utf8');
+  const imports = [...source.matchAll(/^import .* from '([^']+)';$/gm)].map(m => m[1]);
+  expect(imports.sort()).toEqual(['./consent-ref.js', 'node:fs']);
+  expect(source).toMatch(/import \{[^}]*\bvalidRefname\b[^}]*\} from '\.\/consent-ref\.js'/);
+  expect(source).not.toMatch(/Bun\.spawn|fetch\(|writeFile|child_process|\bgh\b/);
+});
