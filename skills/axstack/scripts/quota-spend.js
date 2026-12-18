@@ -40,6 +40,9 @@ export  Opens the local T3 state database read-only and prints completed
         {format:"${FORMAT}", host, days, exportedAt,
          rows:[{title, model, inp, cached, created, outp, tid}],
          schemaVersion:1, tool, mode, terms, grantsAuthority:false}
+        Terms in order: database, complete. Export runs the report's
+        document checker on what it would print; a failing row exits 2 with
+        database pass, complete fail, field paths and no rows.
 report  Merges export files, one per host, and prints price-weighted shares.
         --input FILE       repeatable export file, one per distinct host
         --exclude REGEX    case-insensitive; drops rows whose title matches and
@@ -53,14 +56,20 @@ report  Merges export files, one per host, and prints price-weighted shares.
         Lab from the model prefix: claude, gpt, or the pinned Google
         families gemini-4-neon and gemini-4-hydrogen; anything else is Other.
         A title that matches no category is ${FALLBACK}.
-        Shares are percent of the kept weighted total at one decimal, rounded
-        half to even like Python round(x, 1); the dropped share is percent of
-        kept plus dropped. Output holds work, labs, hosts, a Work x lab matrix
-        (percent of total), turns, weighted total and the dropped summary.
-        Titles are never printed.
+        Shares are exact: weights sum as integer twentieths of a token (20
+        uncached, 25 cache write, 2 cache read, 100 output), so that no share
+        depends on row order or on how rows split across inputs. Each share
+        is percent of the kept total at one decimal, rounded half to even
+        once; the dropped share is percent of kept plus dropped. Rank ties
+        break by name. At an exact tie the float baseline script can print
+        the neighbouring tenth (6.3 where the exact 6.25 prints 6.2).
+        Output holds work, labs, hosts, a Work x lab matrix (percent of
+        total), turns, weighted total and the dropped summary. Titles are
+        never printed.
         Input schema: format, host (non-empty string), days (integer 1-3650),
-        exportedAt (ISO time) and rows of {title, model, tid: string or null;
-        inp, cached, created, outp: non-negative integers}.
+        exportedAt (UTC YYYY-MM-DDTHH:mm:ss.sssZ exactly as export writes
+        it) and rows of {title, model, tid: string or null; inp, cached,
+        created, outp: non-negative safe integers}.
         Terms in order: inputs (each file readable with a valid header and a
         distinct host), complete (every row matches the row schema), fresh
         (exportedAt within 24 hours and at most 5 minutes ahead). Evidence
@@ -162,12 +171,22 @@ function runExport(f) {
     const evidence = error instanceof SidecarError ? NO_SIDECARS : 'database unreadable';
     return { code: 2, out: { ...base, terms: [{ term: 'database', state: 'fail', evidence }] } };
   }
-  return { code: 0, out: { format: FORMAT, host: f['--host'] ?? defaultHost(), days: f['--days'],
-    exportedAt: new Date().toISOString(), rows, ...base,
-    terms: [{ term: 'database', state: 'pass', evidence: `${rows.length} turns read-only` }] } };
+  const doc = { format: FORMAT, host: f['--host'] ?? defaultHost(), days: f['--days'], exportedAt: new Date().toISOString(), rows };
+  const { header, rows: bad } = documentProblems(doc);
+  const paths = [...header, ...bad];
+  const database = { term: 'database', state: 'pass', evidence: `${rows.length} turns read-only` };
+  if (paths.length) {
+    return { code: 2, out: { ...base, terms: [database, { term: 'complete', state: 'fail', evidence: paths.join(', ') }] } };
+  }
+  return { code: 0, out: { ...doc, ...base,
+    terms: [database, { term: 'complete', state: 'pass', evidence: `${rows.length} rows match the schema` }] } };
 }
 
-export const weight = (r) => Math.max(r.inp - r.cached - r.created, 0) + 1.25 * r.created + 0.1 * r.cached + 5 * r.outp;
+// Weights in twentieths of a token, so that every price is an integer and sums are exact in any order.
+export function units(r) {
+  const uncached = BigInt(r.inp) - BigInt(r.cached) - BigInt(r.created);
+  return 20n * (uncached > 0n ? uncached : 0n) + 25n * BigInt(r.created) + 2n * BigInt(r.cached) + 100n * BigInt(r.outp);
+}
 // Only the pinned Google families count, so that a retired Google ID never reads as live lab spend.
 const GOOGLE = /^(gemini-4-neon|gemini-4-hydrogen)\b/;
 export function labOf(model) {
@@ -175,6 +194,15 @@ export function labOf(model) {
   return m.startsWith('claude') ? 'Claude' : m.startsWith('gpt') ? 'OpenAI' : GOOGLE.test(m) ? 'Google' : 'Other';
 }
 
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+// Valid only in the exact form export writes, so that no lenient parse admits or echoes appended text.
+export function isWriterTime(v) {
+  if (typeof v !== 'string' || !ISO.test(v)) return false;
+  const ms = Date.parse(v);
+  return Number.isFinite(ms) && new Date(ms).toISOString() === v;
+}
+
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const text0 = (v) => v === null || typeof v === 'string';
 const count = (v) => Number.isSafeInteger(v) && v >= 0;
 /** @type {[string, (v: any) => boolean][]} */
@@ -183,17 +211,23 @@ const ROW = [['title', text0], ['model', text0], ['inp', count], ['cached', coun
 /** @type {[string, (v: any) => boolean][]} */
 const HEADER = [['format', (v) => v === FORMAT], ['host', (v) => typeof v === 'string' && v !== ''],
   ['days', (v) => Number.isInteger(v) && v >= 1 && v <= DAYS_MAX],
-  ['exportedAt', (v) => typeof v === 'string' && Number.isFinite(Date.parse(v))], ['rows', Array.isArray]];
+  ['exportedAt', isWriterTime], ['rows', Array.isArray]];
 
 // The first bad field per row, so that evidence names paths and never echoes a value.
 function rowProblems(rows) {
   const paths = [];
   rows.forEach((r, i) => {
-    const obj = r !== null && typeof r === 'object' && !Array.isArray(r);
-    const field = obj ? ROW.find(([k, ok]) => !ok(r[k]))?.[0] : '';
+    const field = isObject(r) ? ROW.find(([k, ok]) => !ok(r[k]))?.[0] : '';
     if (field !== undefined) paths.push(field ? `rows[${i}].${field}` : `rows[${i}]`);
   });
   return paths.length > 3 ? [...paths.slice(0, 3), `+${paths.length - 3} more`] : paths;
+}
+
+// One checker for the document export prints and report reads, so that both doors accept the same rows.
+export function documentProblems(doc) {
+  if (!isObject(doc)) return { header: ['(root)'], rows: [] };
+  return { header: HEADER.filter(([k, ok]) => !ok(doc[k])).map(([k]) => k),
+    rows: Array.isArray(doc.rows) ? rowProblems(doc.rows) : [] };
 }
 
 // Loads every input and grades it, so that a bad file is reported as a term rather than a crash.
@@ -204,12 +238,10 @@ export function loadInputs(paths, now) {
   paths.forEach((path, i) => {
     let doc;
     try { doc = JSON.parse(fs.readFileSync(path, 'utf8')); } catch { bad.inputs.push(`input ${i + 1} unreadable`); return; }
-    const obj = doc !== null && typeof doc === 'object' && !Array.isArray(doc);
-    const header = obj ? HEADER.filter(([k, ok]) => !ok(doc[k])).map(([k]) => k) : ['(root)'];
+    const { header, rows } = documentProblems(doc);
     if (header.length) { bad.inputs.push(`input ${i + 1}: ${header.join(', ')}`); return; }
     if (hosts.has(doc.host)) { bad.inputs.push(`input ${i + 1}: host repeated`); return; }
     hosts.add(doc.host);
-    const rows = rowProblems(doc.rows);
     if (rows.length) bad.complete.push(`input ${i + 1}: ${rows.join(', ')}`);
     const at = Date.parse(doc.exportedAt);
     if (now - at > STALE_MS || at - now > SKEW_MS) bad.fresh.push(`input ${i + 1}: exportedAt stale`);
@@ -220,38 +252,46 @@ export function loadInputs(paths, now) {
   return { docs, terms };
 }
 
-// A one-decimal tie is exact only at a quarter, so that those round half to even and the rest as toFixed (Python round).
-export function round1(x) {
-  const q = x * 4;
-  if (!Number.isInteger(q) || q % 2 === 0) return Number(x.toFixed(1));
-  const n = Math.floor(x * 10);
-  return (n % 2 === 0 ? n : n + 1) / 10;
+// One rounding step on exact integers, so that a share never depends on summation order.
+export function share(part, total) {
+  if (total === 0n) return 0;
+  const q = (1000n * part) / total;
+  const twice = 2n * ((1000n * part) % total);
+  return Number(twice > total || (twice === total && q % 2n === 1n) ? q + 1n : q) / 10;
 }
-const pct = (v, total) => (total > 0 ? round1((100 * v) / total) : 0);
-const ranked = (m, total) => [...m].sort((a, b) => b[1] - a[1]).map(([name, w]) => ({ name, weighted: w, share: pct(w, total) }));
-const add = (m, k, v) => m.set(k, (m.get(k) ?? 0) + v);
+const add = (m, k, v) => m.set(k, (m.get(k) ?? 0n) + v);
+// BigInt leaves here as numbers, so that JSON.stringify never meets a BigInt.
+const shown = (u) => Number(u) / 20;
+const byUnits = ([a, x], [b, y]) => (x === y ? (a < b ? -1 : a > b ? 1 : 0) : x > y ? -1 : 1);
+const ranked = (m, total) => [...m].sort(byUnits).map(([name, u]) => ({ name, weighted: shown(u), share: share(u, total) }));
 
-export function report(docs, { exclude = null, categories = DEFAULT_CATEGORIES } = {}) {
+// Integer unit sums by work, lab, host and cell, so that callers can check conservation exactly.
+export function tally(docs, { exclude = null, categories = DEFAULT_CATEGORIES } = {}) {
   /** @type {[string, RegExp][]} */
   const cats = categories.map(([name, rx]) => [name, regex(rx, '--categories')]);
   const kind = (title) => cats.find(([, rx]) => rx.test(title))?.[0] ?? FALLBACK;
-  const work = new Map(); const labs = new Map(); const hosts = new Map(); const cells = new Map();
-  let weighted = 0; let turns = 0; let droppedW = 0; let droppedTurns = 0;
+  const t = { total: 0n, dropped: 0n, turns: 0, droppedTurns: 0, work: new Map(), labs: new Map(), hosts: new Map(), cells: new Map() };
   for (const doc of docs) {
     for (const r of doc.rows) {
       const title = r.title ?? '';
-      const w = weight(r);
-      if (exclude?.test(title)) { droppedW += w; droppedTurns++; continue; }
+      const u = units(r);
+      if (exclude?.test(title)) { t.dropped += u; t.droppedTurns++; continue; }
       const k = kind(title); const lab = labOf(r.model);
-      weighted += w; turns++;
-      add(work, k, w); add(labs, lab, w); add(hosts, doc.host, w);
-      if (!cells.has(k)) cells.set(k, new Map());
-      add(cells.get(k), lab, w);
+      t.total += u; t.turns++;
+      add(t.work, k, u); add(t.labs, lab, u); add(t.hosts, doc.host, u);
+      if (!t.cells.has(k)) t.cells.set(k, new Map());
+      add(t.cells.get(k), lab, u);
     }
   }
-  const matrix = Object.fromEntries([...cells].map(([k, m]) => [k, Object.fromEntries([...m].map(([l, w]) => [l, pct(w, weighted)]))]));
-  return { turns, weighted, work: ranked(work, weighted), labs: ranked(labs, weighted), hosts: ranked(hosts, weighted), matrix,
-    dropped: { turns: droppedTurns, weighted: droppedW, share: pct(droppedW, weighted + droppedW) } };
+  return t;
+}
+
+export function report(docs, options = {}) {
+  const t = tally(docs, options);
+  const matrix = Object.fromEntries([...t.cells].map(([k, m]) => [k, Object.fromEntries([...m].map(([l, u]) => [l, share(u, t.total)]))]));
+  return { turns: t.turns, weighted: shown(t.total), work: ranked(t.work, t.total), labs: ranked(t.labs, t.total),
+    hosts: ranked(t.hosts, t.total), matrix,
+    dropped: { turns: t.droppedTurns, weighted: shown(t.dropped), share: share(t.dropped, t.total + t.dropped) } };
 }
 
 function runReport(f) {
