@@ -400,17 +400,18 @@ test('a node id label slot is non-PR unless a segment has a free digit or breaks
   // Digit-free segments and the named step-N and aN slots read the forge beside matching coordinates, so
   // reviewer-primary and pull-request words without a number are non-PR (digits only in named slots).
   for (const task of ['sample-run%253Areviewer%253Astep-11%253Aa1', '20261101-sample-run-b%253Aaxstack-author%253Astep-5%253Aa1%253Astep-7',
-    'step-one', 'run%253Aaxstack-reviewer-primary%253Astep-1', 'merge-request-run', 'run%253Apull-request']) {
+    'step-one', 'run%253Aaxstack-reviewer-primary%253Astep-1', 'merge-request-run', 'run%253Apull-request', 'run-', 'run--a']) {
     for (const verb of ['delegate-task', 'thread-send']) {
       const hold = structuredClone(readHold);
       hold.record.dependency.evidence[1] = nodeId(verb, task);
-      const r = check({ hold, forge: { repo: R, pr: 7 }, decisions: [decision()] });
-      expect([task, verb, r.code, r.states.forge, r.calls.length]).toEqual([task, verb, 0, 'pass', 2]);
+      // Proven non-PR with no coordinates is n/a; coordinates alone never name a PR.
+      const r = check({ hold, decisions: [decision()] });
+      expect([task, verb, r.code, r.states.forge, r.calls.length]).toEqual([task, verb, 0, 'n/a', 0]);
     }
   }
   // A free digit run holds, and so does a label that breaks the grammar.
   for (const task of ['run%253Apr-8', 'run%253A8', `${UUID_B}x`, 'run%253Amr-8', 'upstream-pr8', 'Run%253Astep', 'run%253astep', 'run%25step', 'run%2Fstep', 'run%253A%253Astep',
-    'run%253A', '%253Arun', 'run_a', 'run-', '-run', 'run--a', 'run\u00e9', 'run%253A\uff18', 'run\u200b']) {
+    'run%253A', '%253Arun', 'run_a', '-run', 'run\u00e9', 'run%253A\uff18', 'run\u200b']) {
     const hold = structuredClone(readHold);
     hold.record.dependency.evidence[1] = nodeId('delegate-task', task);
     const r = check({ hold, forge: { repo: R, pr: 7 }, decisions: [decision()] });
@@ -427,10 +428,10 @@ test('run-relative paths and node ids hold unless they match their exact grammar
     `x${nodeId()}`, nodeId().replace('%3A', '%3a')]) {
     const hold = structuredClone(readHold);
     hold.record.dependency.evidence[1] = value;
-    const r = check({ hold, forge: { repo: R, pr: 7 }, decisions: [decision()] });
+    const r = check({ hold, forge: value === 'progress' ? undefined : { repo: R, pr: 7 }, decisions: [decision()] });
     // A plain token such as progress is already non-PR. Every other value holds with no read: on its own path, or
     // through an unresolved scope when wait-record.js rejects it (such as ../progress.md).
-    const want = value === 'progress' ? [0, 'pass', 2] : [2, 'unknown', 0];
+    const want = value === 'progress' ? [0, 'n/a', 0] : [2, 'unknown', 0];
     expect([value, r.code, r.states.forge, r.calls.length]).toEqual([value, ...want]);
     const paths = validateWaitRecord(hold.record).length ? undefined : ['record.dependency.evidence[1]'];
     if (value !== 'progress') expect([value, r.terms.forge.evidence.paths]).toEqual([value, paths]);
@@ -537,9 +538,16 @@ const SPELLINGS = [
 const mod = await import(script);
 const { forgeCheck } = mod;
 // Pinned measurements, filled in from the run that implements the decision.
-const FREE_DIGIT_EXCEPTIONS = -1;
-const FREE_DIGIT_EXCEPTIONS_BY_PATH = {};
-const NON_PR_FIXTURE_STATES = {};
+// The free-digit exceptions all sit in named slots: ordinal:N in the run ids, step-N and aN in the labels and node
+// ids, step-N in the evidence path and the Linear key in the link.
+const FREE_DIGIT_EXCEPTIONS = 26;
+const FREE_DIGIT_EXCEPTIONS_BY_PATH = { 'hold.record.conditionId': 2, 'hold.record.dependency.evidence[1]': 3,
+  'hold.record.dependency.evidence[2]': 2, 'hold.record.dependency.id': 6, 'hold.record.runId': 3, 'hold.record.wake.id': 4,
+  'tracker.receipt.links[0]': 6 };
+// 16 of the 17 non-PR waits are n/a; case-19 holds on the GitHub Actions run URL in its dependency evidence.
+const NON_PR_FIXTURE_STATES = { 'case-01': 'n/a', 'case-02': 'n/a', 'case-03': 'n/a', 'case-05': 'n/a', 'case-06': 'n/a',
+  'case-07': 'n/a', 'case-10': 'n/a', 'case-11': 'n/a', 'case-15': 'n/a', 'case-16': 'n/a', 'case-17': 'n/a',
+  'case-19': 'unknown', 'case-21': 'n/a', 'case-22': 'n/a', 'case-23': 'n/a', 'case-25': 'n/a', 'case-26': 'n/a' };
 const PASSING_READ = { exit: 0, started: true, out: { tool: 'forge-collect', terms: [], grantsAuthority: false, blockers: [] } };
 // tracker-receipt's pure checkReceipt decides verification in process, as its CLI does for the tracker term.
 function trackerVerified(tracker) {
@@ -760,8 +768,11 @@ test('council: PR 8 in step.class, step.undo, grants or a tracker leaf never rea
   for (const [label, { _tracker, ...hold }] of cases) {
     const extra = _tracker ? { tracker: _tracker } : {};
     expectHeld(label, hold, extra);
+    // Beside matching PR 8 a proven scope reads PR 8; an unverified tracker counts only its PR URL, so its other
+    // leaves stay unresolved and it never reads at all.
     const read = check({ hold, forge: { repo: R, pr: 8 }, decisions: [decision()], ...extra });
-    expect([label, read.states.forge, read.calls]).toEqual([label, 'pass', [call(8), call(8)]]);
+    const want = label.startsWith('unverified') ? ['unknown', []] : ['pass', [call(8), call(8)]];
+    expect([label, read.states.forge, read.calls]).toEqual([label, ...want]);
   }
   // An unverified notion:a*32 expect is not a PR, yet it is not proven non-PR either.
   expectHeld('unverified notion expect', readHold, { tracker: { expect: `notion:${'a'.repeat(32)}` } });
@@ -875,7 +886,8 @@ test('council: a free digit anywhere but a named slot makes forge unknown', () =
       cases++;
       const r = sweepCase(input);
       expect(r.calls).toBe(0);
-      if (r.state !== 'unknown') exceptions.push(`${path}@${i}:${r.state}`);
+      // invalid is the CLI's exit 1 (an expect tracker-receipt cannot parse): held, never read.
+      if (r.state !== 'unknown' && r.state !== 'invalid') exceptions.push(`${path}@${i}:${r.state}`);
     }
   }
   const byPath = {};
