@@ -144,9 +144,15 @@ const ENTRY_STATES = ['AWAITING_CHECKS', 'LOCKED', 'MERGEABLE', 'QUEUED', 'UNMER
 // A read failed when it carries an httpStatus other than an integer 2xx, an unavailable marker or GraphQL errors.
 function failure(response) {
   if (!record(response)) return response == null ? 'no response' : null;
-  if ('unavailable' in response) return `unavailable: ${String(response.unavailable)}`;
-  const status = response.httpStatus;
-  if ('httpStatus' in response && !(Number.isInteger(status) && status >= 200 && status < 300)) return `HTTP ${String(status)}`;
+  if ('unavailable' in response) {
+    const reason = response.unavailable;
+    return typeof reason === 'string' ? `unavailable: ${reason}` : 'unavailable: malformed value';
+  }
+  if ('httpStatus' in response) {
+    const status = response.httpStatus;
+    if (!Number.isInteger(status)) return 'HTTP malformed value';
+    if (status < 200 || status >= 300) return `HTTP ${status}`;
+  }
   if ('errors' in response && !(Array.isArray(response.errors) && !response.errors.length)) return 'GraphQL errors';
   return null;
 }
@@ -268,7 +274,7 @@ function decode(response, request) {
 
 // The last commit is the head; its rollup is null when no check has reported.
 function connections(pr) {
-  const rollup = pr.commits?.nodes?.at(-1)?.commit?.statusCheckRollup;
+  const rollup = nodes(pr.commits).at(-1)?.commit?.statusCheckRollup;
   const checks = rollup === null ? { pageInfo: { hasNextPage: false }, nodes: [] } : rollup?.contexts;
   const { reviewRequests, reviews, comments, reviewThreads } = pr;
   return { reviewRequests, reviews, comments, reviewThreads, checks };
@@ -292,7 +298,7 @@ function headBase(pr) {
 
 function checksTerm(pr, checks, truncated) {
   if (truncated) return term('checks', 'unknown', { reason: 'incomplete check list' });
-  const oid = pr.commits?.nodes?.at(-1)?.commit?.oid;
+  const oid = nodes(pr.commits).at(-1)?.commit?.oid;
   if (oid !== pr.headRefOid) return term('checks', 'unknown', { reason: 'check rollup is not at head', oid: oid ?? null });
   const pending = checks.filter(check => check.status !== 'COMPLETED' || !check.conclusion).map(check => check.name);
   const blocking = checks.filter(check => check.status === 'COMPLETED' && check.conclusion && !GREEN.includes(check.conclusion));
@@ -384,7 +390,8 @@ const canonical = value => JSON.stringify(value, (_key, inner) => (record(inner)
 
 function gate(first, second) {
   if (second.failed) return `re-read failed: ${second.failed}`;
-  const changed = Object.keys({ ...first.pr, ...second.pr }).filter(key => canonical(first.pr[key]) !== canonical(second.pr[key]));
+  const changed = Object.keys({ ...first.pr, ...second.pr }).filter(key =>
+    Object.hasOwn(first.pr, key) !== Object.hasOwn(second.pr, key) || canonical(first.pr[key]) !== canonical(second.pr[key]));
   return changed.length ? `pull request changed during collection: ${changed.join(', ')}` : null;
 }
 
@@ -409,23 +416,24 @@ const blockersOf = terms => terms.filter(({ state }) => state === 'fail' || stat
  * An optional request {repo, number} fails each read that returned another pull request. Only an absent
  * request (undefined or null) is offline; any other request that fails the grammar holds every term.
  */
-export function collect({ pullRequest, recheck }, request = null) {
+export function collect(reads, request = null) {
   const wanted = request == null ? null : parseRequest(request);
   if (request != null && !wanted) {
     const terms = TERMS.map(name => term(name, 'unknown', { reason: INVALID_REQUEST }));
     return { terms, blockers: blockersOf(terms), reads: { pullRequest: INVALID_REQUEST, recheck: INVALID_REQUEST }, prFile: null };
   }
+  const { pullRequest, recheck } = record(reads) ? reads : {};
   const first = decode(pullRequest, wanted), second = decode(recheck, wanted);
-  const reads = { pullRequest: first.failed, recheck: second.failed };
+  const readFailures = { pullRequest: first.failed, recheck: second.failed };
   if (first.failed) {
     const terms = TERMS.map(name => term(name, 'unknown', { reason: `pullRequest: ${first.failed}` }));
-    return { terms, blockers: blockersOf(terms), reads, prFile: null };
+    return { terms, blockers: blockersOf(terms), reads: readFailures, prFile: null };
   }
   const { pr, byTerm } = first;
   const lists = connections(pr);
   const truncated = Object.keys(lists).filter(name => !complete(lists[name]));
   const checks = nodes(lists.checks).map(toCheck);
-  const atHead = pr.commits?.nodes?.at(-1)?.commit?.oid === pr.headRefOid;
+  const atHead = nodes(pr.commits).at(-1)?.commit?.oid === pr.headRefOid;
   const prFile = prFileOf(pr, lists, truncated, checks, atHead);
   const terms = [
     term('pagination', truncated.length ? 'unknown' : 'pass', { truncated }),
@@ -452,7 +460,7 @@ export function collect({ pullRequest, recheck }, request = null) {
   if (unstable) {
     for (const entry of terms) Object.assign(entry, { state: 'unknown', evidence: { ...entry.evidence, firstState: entry.state, reason: unstable } });
   }
-  return { terms, blockers: blockersOf(terms), reads, prFile };
+  return { terms, blockers: blockersOf(terms), reads: readFailures, prFile };
 }
 
 const PAGE = 'pageInfo { hasNextPage }';
