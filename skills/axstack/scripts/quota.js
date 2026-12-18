@@ -17,6 +17,7 @@ Commands:
   default      Saved New-chat default via axstack-owner pacing; dry-run unless --apply
   hold         Treat --lab as exhausted until --until ISO
   clear-hold   Remove the manual hold for --lab
+  spend export|report  Read-only price-weighted turn spend by work, lab and host (spend --help)
 Flags:
   --settings FILE     T3 settings (default ~/.t3/userdata/settings.json)
   --usage-file FILE   Snapshot array (cliproxy accounts, antigravity buckets) instead of live hub and agy probes
@@ -261,6 +262,8 @@ async function run(f) {
 }
 
 export async function main(argv) {
+  // spend has its own flags and help, so that its --exclude never meets the reviewer lab parser.
+  if (argv[0] === 'spend') return (await import('./quota-spend.js')).main(argv.slice(1));
   if (argv.length === 0 || argv.includes('--help')) { console.log(help); return 0; }
   try { return await run(parseArgs(argv)); }
   catch (error) {
