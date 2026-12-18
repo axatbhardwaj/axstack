@@ -156,7 +156,10 @@ function git(repo, ...args) {
   return result.stdout.toString().trim();
 }
 
-test('prFile loads in pr-gate facts --pr-file with no schema error', () => {
+let fixture;
+// One synthetic base and head commit shared by every pr-gate run.
+function gateFixture() {
+  if (fixture) return fixture;
   const repo = `${owned}/repo`;
   mkdirSync(repo);
   git(repo, 'init', '-q');
@@ -167,18 +170,30 @@ test('prFile loads in pr-gate facts --pr-file with no schema error', () => {
     return git(repo, 'rev-parse', 'HEAD');
   };
   const base = commit('base.txt', 'chore: base');
-  const head = commit('feature.txt', 'feat: add feature');
-  const pr = { headRefOid: head, baseRefOid: base, reviews: page([]), commits: { nodes: [{ commit: { oid: head,
-    statusCheckRollup: { contexts: page([run('ci')]) } } }] } };
-  const { data } = collect(responses({ pr }));
+  fixture = { repo, base, head: commit('feature.txt', 'feat: add feature') };
+  return fixture;
+}
+
+function gate(prFileJson) {
+  const { repo, base, head } = gateFixture();
   const prFile = `${owned}/pr.json`;
-  writeFileSync(prFile, JSON.stringify(data.prFile));
-  const gate = Bun.spawnSync([process.execPath, '--no-env-file', `${root}/skills/axstack/scripts/pr-gate.js`, 'facts',
+  writeFileSync(prFile, JSON.stringify(prFileJson));
+  const result = Bun.spawnSync([process.execPath, '--no-env-file', `${root}/skills/axstack/scripts/pr-gate.js`, 'facts',
     '--repo', repo, '--base', base, '--head', head, '--pr-file', prFile, '--effect', 'below-staging', '--json'],
   { cwd: owned, env: { ...gitEnv(), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: `${owned}/gitconfig` } });
-  expect(gate.stderr.toString()).toBe('');
-  expect(gate.exitCode).toBe(2);
-  const { terms } = JSON.parse(gate.stdout.toString());
+  expect(result.stderr.toString()).toBe('');
+  expect(result.exitCode).toBe(2);
+  return JSON.parse(result.stdout.toString()).terms;
+}
+
+const atFixture = (nodes, oid) => {
+  const { base, head } = gateFixture();
+  return { headRefOid: head, baseRefOid: base, reviews: page([]),
+    commits: { nodes: [{ commit: { oid: oid ?? head, statusCheckRollup: { contexts: page(nodes) } } }] } };
+};
+
+test('prFile loads in pr-gate facts --pr-file with no schema error', () => {
+  const terms = gate(collect(responses({ pr: atFixture([run('ci')]) })).data.prFile);
   for (const term of ['head-match', 'checks', 'reviewers', 'merge-queue', 'pr-body']) expect(terms[term].status).toBe('pass');
   expect(terms['cross-lab-review'].evidence.reason).toBe('missing author labs');
 });
@@ -328,3 +343,20 @@ for (const [expected, rules, mergeStateStatus] of [
     expect(data.terms[6].evidence.mergeStateStatus).toBe(mergeStateStatus ?? null);
   });
 }
+
+for (const [name, rules] of [['a visible required check', [{ context: 'ci' }]], ['an unseen required check', [{ context: 'deploy' }]]]) {
+  test(`truncated checks leave ${name} unknown in rulesets and pr-gate`, () => {
+    const pr = atFixture([run('ci')]);
+    pr.commits.nodes[0].commit.statusCheckRollup.contexts.pageInfo.hasNextPage = true;
+    const { data, state } = collect(responses({ pr, rules: required(...rules) }));
+    expect([state.checks, state.rulesets]).toEqual(['unknown', 'unknown']);
+    expect(gate(data.prFile).checks.status).toBe('unknown');
+  });
+}
+
+test('a rollup from another commit proves no ruleset or pr-gate check', () => {
+  const { data, state } = collect(responses({ pr: atFixture([run('ci')], 'c'.repeat(40)), rules: required({ context: 'ci' }) }));
+  expect([state.checks, state.rulesets]).toEqual(['unknown', 'unknown']);
+  expect(data.prFile.checks).toBeNull();
+  expect(gate(data.prFile).checks.status).toBe('unknown');
+});
