@@ -254,7 +254,9 @@ const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> -
            entrypoint: {path, line}, tests: [{path, start, end}], command, result: {head, exitCode}}]}.
            Use positive 1-based inclusive lines in head files and a zero exit at that full SHA.
            Cover deletions and both rename sides. Exempt test/, tests/, __tests__/ at any depth
-           and filenames *.test.*, *.spec.*, *_test.*, test_*.* from changed path accounting.
+           and code filenames *.test.X, *.spec.X, *_test.X, test_*.X from changed path accounting,
+           where X is js, mjs, cjs, jsx, ts, mts, cts, tsx, py, rb, go, rs, java, kt, swift, php,
+           ex, exs, cs, dart, scala or lua (api.spec.yaml still needs proof).
            Reviewers verify the real call chain, because this checks completeness only.
            Either snapshot enables the snapshot terms. Missing proof holds.
 ${isolationHelp.replace(/^/gm, '           ')}
