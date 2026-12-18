@@ -32,8 +32,10 @@ const REAL = [
     says: 'returned pull request mismatch: repository, url repository' },
   { id: 'forge-enterprise', before: 0, exit: 2, command: `${F} --repo corp/app --pr 7 --json`,
     says: 'returned pull request mismatch: url' },
-  { id: 'forge-managed-user', before: 0, exit: 1, command: `${F} --repo alex_octo/app --pr 7 --json`,
-    says: 'expected --repo OWNER/NAME and --pr N' },
+  { id: 'forge-renamed-pending', before: 2, exit: 2, command: `${F} --repo old-owner/app --pr 8 --json`,
+    says: 'returned pull request mismatch: repository, url repository', saysBefore: '"blockers":["checks"]' },
+  { id: 'forge-enterprise-pending', before: 2, exit: 2, command: `${F} --repo corp/app --pr 8 --json`,
+    says: 'returned pull request mismatch: url', saysBefore: '"blockers":["checks"]' },
   { id: 'forge-owner-refused', before: 2, exit: 1, command: `${F} --repo my-org-/other --pr 7 --json`,
     says: 'expected --repo OWNER/NAME and --pr N' },
   { id: 'forge-number-refused', before: 2, exit: 1, command: `${F} --repo new-owner/app --pr 9999999999999999 --json`,
@@ -58,6 +60,8 @@ const REAL = [
   { id: 'host-short-help', before: 0, exit: 1, command: 'axstack host -h', says: 'host: expected check or --help' },
   { id: 'host-mixed-help', before: 0, exit: 1, command: 'axstack host --yes --help', says: 'host: expected check or --help' },
   { id: 'host-check-help', before: 1, exit: 0, command: 'axstack host check --help', says: 'axstack host check [--require <tool>]' },
+  { id: 'host-check-short-help', before: 1, exit: 1, command: 'axstack host check -h', says: 'host: unexpected argument: -h',
+    saysBefore: 'unknown argument: check' },
   { id: 'host-help-text', before: 0, exit: 0, command: 'axstack host --help', says: 'axstack host check [--require <tool>]',
     saysBefore: 'Axstack setup CLI' },
   { id: 'host-bare', before: 1, exit: 1, command: 'axstack host', says: 'host: expected check or --help',
@@ -79,7 +83,7 @@ const CLASSES = [
   { id: 'wait-record', before: 0, exit: 2, command: W, says: 'nesting depth' },
   { id: 'toml', probe: { before: { exit: () => (Bun.version.startsWith('1.3.') ? 0 : 2) }, after: { exit: 2, has: 'held' } } },
   { id: 'proc-environ', probe: { before: { exit: 0 }, after: { exit: 2, has: '/proc/self/environ unreadable' } } },
-  { id: 'cwd-bunfig', probe: { before: { preloadRan: true }, after: { preloadRan: false } } },
+  { id: 'cwd-bunfig', probe: { before: { exit: 0, preloadRan: true }, after: { exit: 0, preloadRan: false } } },
 ];
 
 // Each entrypoint allows only the flags its scenarios need, and every file argument is one plain fixture name.
@@ -112,7 +116,8 @@ const entrypoints = {
   // `axstack` runs the package's own npm bin through its shebang, as an installed command does, and may only print
   // help or the bare-host diagnostic, so that no line runs host checks against the real machine.
   'axstack host': { bin: true, prefix: ['host'], flags: { '--yes': null, '--help': null, '-h': null } },
-  'axstack host check': { bin: true, prefix: ['host', 'check'], flags: { '--help': null }, required: ['--help'] },
+  'axstack host check': { bin: true, prefix: ['host', 'check'], flags: { '--help': null, '-h': null },
+    requiredOneOf: ['--help', '-h'] },
 };
 
 // Headings and fences are read line by line, so that a `## Wait` inside a fixture never starts a scenario.
@@ -155,7 +160,7 @@ function command(line, helpers, state = '$STATE') {
   const prefix = Object.keys(entrypoints).filter(name => line === name || line.startsWith(`${name} `))
     .sort((a, b) => b.length - a.length)[0];
   if (!prefix) throw Error(`not an allowlisted command: ${line}`);
-  const { script, flags, required = [], bin, prefix: words } = entrypoints[prefix];
+  const { script, flags, required = [], requiredOneOf, bin, prefix: words } = entrypoints[prefix];
   const args = line.slice(prefix.length).trim().split(/\s+/).filter(Boolean);
   const seen = new Set();
   for (let i = 0; i < args.length; i++) {
@@ -167,6 +172,7 @@ function command(line, helpers, state = '$STATE') {
     i++;
   }
   for (const flag of required) if (!seen.has(flag)) throw Error(`missing ${flag}: ${line}`);
+  if (requiredOneOf && !requiredOneOf.some(flag => seen.has(flag))) throw Error(`missing one of ${requiredOneOf}: ${line}`);
   const filled = args.map(arg => arg.replaceAll('$STATE', state));
   if (bin) return [`${helpers}/${binOf(helpers)}`, ...words, ...filled];
   return [process.execPath, '--config=/dev/null', '--no-env-file', `${helpers}/${script[0]}`, ...script.slice(1), ...filled];
@@ -379,8 +385,8 @@ function procProbe(helpers, dir) {
 function bunfigProbe(helpers, dir) {
   writeFileSync(`${dir}/bunfig.toml`, 'preload = ["./canary.js"]\n');
   writeFileSync(`${dir}/canary.js`, `require('fs').writeFileSync(${JSON.stringify(`${dir}/ran`)}, '1');\n`);
-  Bun.spawnSync([`${helpers}/${binOf(helpers)}`, '--version'], { cwd: dir, env: isolatedEnv(dir) });
-  return { preloadRan: existsSync(`${dir}/ran`) };
+  const result = Bun.spawnSync([`${helpers}/${binOf(helpers)}`, '--version'], { cwd: dir, env: isolatedEnv(dir) });
+  return { exit: result.exitCode, preloadRan: existsSync(`${dir}/ran`) };
 }
 
 // Each probe runner, keyed by the case or class it shows. Controls show an unchanged input on both versions.
