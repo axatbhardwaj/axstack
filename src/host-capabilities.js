@@ -11,6 +11,8 @@ const ARDIA_CLI = '$HOME/.local/share/ardia-gpui/ProgramsV3/cli/current/bin/ardi
 // The probe script prints raw key=value records in a fixed order and decides
 // nothing, so that every verdict lives in parseObservation. It contains no
 // single quote or backslash, so fish, bash and sh hand /bin/sh identical bytes.
+// - The script runs in the C locale, because character classes, ranges and
+//   `tr [:print:]` would otherwise admit non-ASCII digits and bytes.
 // - `o` writes one record and marks a value that spans lines, so a value can
 //   never forge a second record.
 // - Every value that feeds a fact passes `tr` first, which turns NUL and any
@@ -32,6 +34,8 @@ const ARDIA_CLI = '$HOME/.local/share/ardia-gpui/ProgramsV3/cli/current/bin/ardi
 //   that cannot be inspected is reported as `err` instead of vanishing.
 const SCRIPT = [
   'set -f',
+  'LC_ALL=C',
+  'export LC_ALL',
   // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
   'NL=$(echo; echo x); NL=${NL%x}',
   'o() { case "$2" in *"$NL"*) printf "%s=%s" "$1" "?multiline";; *) printf "%s=%s" "$1" "$2";; esac; echo; }',
@@ -43,7 +47,7 @@ const SCRIPT = [
   'if test -f "$A" && test -x "$A"; then timeout -k 1 5 "$A" methods </dev/null >/dev/null 2>&1; o ardia.ready.rc "$?"; else o ardia.ready.rc skip; fi',
   'u=$(id -u 2>/dev/null | tr -c "[:print:]$NL" "?" | frame) || u=; case "$u" in ""|*[!0-9]*) u=;; esac',
   // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
-  'sock() { n=0; if test -z "$2"; then r=uid; elif ! test -e "$2" && ! test -L "$2"; then r=absent; elif test -d "$2" && test -r "$2" && test -x "$2"; then r=0; set +f; for p in "$2"/$3*; do case "${p##*/}" in "$3"|"$3"*[!0-9]*) ;; *) if test -S "$p"; then n=$((n+1)); fi;; esac; done; set -f; else r=1; fi; o "sock.$1.rc" "$r"; o "sock.$1.n" "$n"; }',
+  'sock() { n=0; if test -z "$2"; then r=uid; elif ! test -e "$2" && ! test -L "$2"; then r=absent; elif test -d "$2" && test -r "$2" && test -x "$2"; then r=0; set +f; for p in "$2/$3"*; do case "${p##*/}" in "$3"|"$3"*[!0-9]*) ;; *) if test -S "$p"; then n=$((n+1)); fi;; esac; done; set -f; else r=1; fi; o "sock.$1.rc" "$r"; o "sock.$1.n" "$n"; }',
   // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
   'sock run "${u:+/run/user/$u}" wayland-',
   'sock x11 /tmp/.X11-unix X',
@@ -57,7 +61,7 @@ const SCRIPT = [
   'm() { case "$1" in MemTotal:*) o mem.total "$1";; MemAvailable:*) o mem.available "$1";; esac; }',
   'test -r /proc/meminfo; r=$?; tr -c "[:print:]$NL" "?" 2>/dev/null < /proc/meminfo | { while IFS= read -r l; do m "$l"; done; if test -n "$l"; then m "$l ?unterminated"; fi; }; o mem.rc "$r"',
   'P=/sys/class/power_supply',
-  'ls -1A "$P" >/dev/null 2>&1 && test -x "$P"; o ps.ls "$?"',
+  'test -d "$P" && ls -1A "$P" >/dev/null 2>&1 && test -x "$P"; o ps.ls "$?"',
   // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
   'set +f; for e in "$P"/* "$P"/.[!.]* "$P"/..?*; do case "$e" in "$P/*"|"$P/.[!.]*"|"$P/..?*") if ! test -e "$e" && ! test -L "$e"; then continue; fi;; esac; n=${e##*/}; for a in type online scope; do f="$e/$a"; if v=$(one "$f"); then o ps "$n $a ok $v"; elif test -d "$e" && test -x "$e" && ! test -e "$f" && ! test -L "$f"; then o ps "$n $a absent"; else o ps "$n $a err"; fi; done; done; set -f',
   'o ps.end ok',
