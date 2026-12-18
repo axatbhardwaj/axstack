@@ -43,6 +43,29 @@ test('leaks', () => {
   expect(r.outerLeft).toEqual([]);
 });
 
+test('a lone cache-shaped bun tree in the suite TMPDIR is counted and named', () => {
+  // A sole leftover must count too, so the fix never special-cases a lone bun entry.
+  const r = runSuite(`import { test } from 'bun:test';
+import { mkdirSync, writeFileSync } from 'node:fs';
+test('leaks', () => {
+  mkdirSync(process.env.TMPDIR + '/bun/@t@', { recursive: true });
+  writeFileSync(process.env.TMPDIR + '/bun/@t@/469a80882d01b027.pile', 'x');
+});`);
+  expect(r.code).toBe(1);
+  expect(r.out).toMatch(/^Fixture leak check: 1 leftover entries in suite TMPDIR$/m);
+  expect(r.err.split('\n').filter(Boolean).at(-1)).toBe('bun');
+  expect(r.outerLeft).toEqual([]);
+});
+
+test('a failing test exits non-zero even with no leftover entries', () => {
+  // The runner must pass on the child status, so that a clean TMPDIR never hides a failure.
+  const r = runSuite(`import { expect, test } from 'bun:test';
+test('fails', () => expect(1).toBe(2));`);
+  expect(r.code).not.toBe(0);
+  expect(r.out).toMatch(/^Fixture leak check: 0 leftover entries in suite TMPDIR$/m);
+  expect(r.outerLeft).toEqual([]);
+});
+
 test('a clean run exits 0 with no leftover entries', () => {
   const r = runSuite(`import { expect, test } from 'bun:test';
 test('clean', () => expect(1).toBe(1));`);
