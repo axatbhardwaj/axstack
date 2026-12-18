@@ -25,6 +25,9 @@ function git(...args) {
   return result.stdout.trim();
 }
 
+// Flags for the fixture's own commits, which stand in for another writer.
+const FIXTURE_COMMIT = ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false'];
+
 function newBare(prefix) {
   const path = `${makeTempRoot(prefix)}/state.git`;
   git('init', '-q', '--bare', path);
@@ -286,6 +289,16 @@ test('user git config cannot redirect the push away from the verified repository
   expect(refs(decoy)).toBe('');
 });
 
+test('fixture commits start no background git maintenance that could change a snapshot', () => {
+  const repo = makeTempRoot('axstack-state-maintenance-');
+  git('init', '-q', repo);
+  writeFileSync(`${repo}/a.md`, 'a\n');
+  git('-C', repo, 'add', '-A');
+  const trace = `${repo}.trace`;
+  expect(defaultRun(['git', '-C', repo, ...FIXTURE_COMMIT, 'commit', '-qm', 'one'], { env: { GIT_TRACE: trace } }).code).toBe(0);
+  expect(readFileSync(trace, 'utf8')).not.toMatch(/maintenance run|gc --auto/);
+});
+
 test('a hostile process environment cannot redirect, hook, trace or touch another repository', () => {
   const decoy = newBare('axstack-state-decoy-');
   const lab = makeTempRoot('axstack-state-hostile-');
@@ -293,7 +306,7 @@ test('a hostile process environment cannot redirect, hook, trace or touch anothe
   git('init', '-q', outside);
   writeFileSync(`${outside}/kept.md`, 'kept\n');
   git('-C', outside, 'add', '-A');
-  git('-C', outside, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'base');
+  git('-C', outside, ...FIXTURE_COMMIT, 'commit', '-qm', 'base');
   const outsideBefore = tree(outside);
   const marker = `${lab}/markers`;
   mkdirSync(`${lab}/hooks`);
@@ -520,7 +533,7 @@ function otherHostCommit(branchExists) {
   else git('init', '-q', other);
   writeFileSync(`${other}/elsewhere.md`, 'x\n');
   git('-C', other, 'add', '-A');
-  git('-C', other, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'race');
+  git('-C', other, ...FIXTURE_COMMIT, 'commit', '-qm', 'race');
   git('-C', other, 'push', '-q', bare, 'HEAD:refs/heads/host/testhost');
   return git('-C', other, 'rev-parse', 'HEAD');
 }
