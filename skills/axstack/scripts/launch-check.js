@@ -16,7 +16,7 @@ child's own T3 reads show, and verify that a cancelled task stopped.
                    come from the delegate_task result. An unreadable or malformed request exits 1.
 --projection FILE  The child's own reads saved by the parent after launch:
                    {task: <task_status(taskId) result>, thread: <t3_thread_read(childThreadId) result>}.
-                   task: {taskId, childThreadId, link, status, latestTerminalStatus, executedModel,
+                   task: {taskId, childThreadId, link, status, latestTerminalStatus,
                    options: [{id, value}]}. thread: {thread: {threadId, projectId, link, runtimeMode,
                    worktreePath|null}, recentRuns: [{ordinal, status, providerInstanceId, executedModel}]}.
                    MCP structuredContent or text content wrappers are accepted for each read.
@@ -27,7 +27,8 @@ child's own T3 reads show, and verify that a cancelled task stopped.
 --json             Print the JSON report (default output is also JSON).
 --help             Show this help.
 
-The latest run is the recentRuns entry with the highest ordinal.
+The latest run is the recentRuns entry with the highest ordinal. When any run lacks an
+integer ordinal or two runs share one, the latest run is ambiguous and its terms are unknown.
 compare terms, in order:
   thread        task.taskId equals the requested taskId, and task.childThreadId and
                 thread.threadId both equal the requested childThreadId. Requested fields
@@ -36,13 +37,14 @@ compare terms, in order:
   environment   the segment after t3-thread://v2/ in thread.link; task.link must agree.
   project       thread.projectId equals the requested projectId.
   provider      the latest run's providerInstanceId equals the target.
-  model         the latest run's executedModel (else task.executedModel): exact, or MODEL-EFFORT
-                (gemini-4-neon-high matches gemini-4-neon). A null executedModel is unknown.
+  model         the latest run's own executedModel: exact, or MODEL-EFFORT (gemini-4-neon-high
+                matches gemini-4-neon). A null or omitted executedModel is unknown.
   effort        task.options (effort, reasoningEffort, thought_level), never the request side,
                 equals the requested option; an executedModel effort suffix must agree.
   runtime-mode  thread.runtimeMode equals the requested runtimeMode.
-  isolation     worktree needs a worktreePath that differs from parentWorktreePath;
-                shared needs no worktreePath or the parent's own path.
+  isolation     worktreePath and parentWorktreePath are nullable; an omitted one is unknown.
+                worktree needs a non-null worktreePath that differs from the parent's;
+                shared needs the parent's own path (null equals null).
   reviewer-lab  review role with --writer-lab: the executed model family (model-binding.js)
                 must differ from every writer family.
 
@@ -120,10 +122,16 @@ function readProjection(path) {
   const task = unwrap(value?.task);
   const read = unwrap(value?.thread);
   const thread = record(read?.thread) ? read.thread : null;
-  const runs = Array.isArray(read?.recentRuns) ? read.recentRuns.filter((run) => record(run) && Number.isSafeInteger(run.ordinal)) : [];
-  const run = runs.reduce((best, item) => !best || item.ordinal > best.ordinal ? item : best, null);
+  const run = latestRun(read?.recentRuns);
   const echoed = [value, task, read, thread].some((part) => record(part) && ECHO_KEYS.some((key) => Object.hasOwn(part, key)));
   return { task, thread, run, echoed };
+}
+
+// The latest run only when every run has a unique integer ordinal; otherwise it is ambiguous.
+function latestRun(runs) {
+  if (!Array.isArray(runs) || !runs.length || !runs.every((run) => record(run) && Number.isSafeInteger(run.ordinal))) return null;
+  if (new Set(runs.map((run) => run.ordinal)).size !== runs.length) return null;
+  return runs.reduce((best, item) => item.ordinal > best.ordinal ? item : best);
 }
 
 const environment = (link) => present(link) ? /t3-thread:\/\/v2\/([^/)\s]+)\//.exec(link)?.[1] ?? null : null;
@@ -147,7 +155,7 @@ function compareTerms(req, { task, thread, run, echoed }, writerLabs) {
   const terms = [{ term: 'thread', state: threadState, evidence: { requested: { taskId: req.taskId, childThreadId: req.childThreadId },
     actual: ids, echoedRequestFields: echoed } }];
   const target = req.delegateArgs.target;
-  const executed = present(run?.executedModel) ? run.executedModel : present(task?.executedModel) ? task.executedModel : null;
+  const executed = present(run?.executedModel) ? run.executedModel : null;
   const suffix = executed && executed !== target.model ? EFFORT_SUFFIX.exec(executed) : null;
   const actualModel = suffix ? suffix[1] : executed;
   const wantEffort = optionValue(target.options, EFFORT_IDS);
@@ -161,12 +169,12 @@ function compareTerms(req, { task, thread, run, echoed }, writerLabs) {
   const taskEnv = environment(task?.link);
   const env = !threadEnv || !taskEnv ? 'unknown' : threadEnv !== taskEnv ? 'fail' : same(req.environmentId, threadEnv);
   const isolation = () => {
+    // Both paths are nullable values; an omitted one is unknown.
     const path = thread?.worktreePath;
-    if (path !== null && path !== undefined && !present(path)) return 'unknown';
-    const parent = req.parentWorktreePath ?? null;
-    if (req.delegateArgs.isolation === 'shared') return !path || path === parent ? 'pass' : 'fail';
-    if (!path) return 'fail';
-    return parent === null ? 'unknown' : path !== parent ? 'pass' : 'fail';
+    const parent = req.parentWorktreePath;
+    if (!(path === null || present(path)) || !(parent === null || present(parent))) return 'unknown';
+    if (req.delegateArgs.isolation === 'shared') return path === parent ? 'pass' : 'fail';
+    return path !== null && path !== parent ? 'pass' : 'fail';
   };
   const reviewerLab = () => {
     if (req.delegateArgs.role !== 'review' || writerLabs.length === 0) return 'n/a';
@@ -183,8 +191,9 @@ function compareTerms(req, { task, thread, run, echoed }, writerLabs) {
     ['model', same(target.model, actualModel), { requested: target.model, executedModel: executed }],
     ['effort', effort(), { requested: wantEffort, taskOption: actualEffort, executedSuffix: suffix?.[2] ?? null }],
     ['runtime-mode', same(req.runtimeMode, thread?.runtimeMode), { requested: req.runtimeMode, actual: thread?.runtimeMode ?? null }],
-    ['isolation', isolation(), { requested: req.delegateArgs.isolation, worktreePath: thread?.worktreePath ?? null,
-      parentWorktreePath: req.parentWorktreePath ?? null }],
+    ['isolation', isolation(), { requested: req.delegateArgs.isolation,
+      worktreePath: thread?.worktreePath === undefined ? 'omitted' : thread.worktreePath,
+      parentWorktreePath: req.parentWorktreePath === undefined ? 'omitted' : req.parentWorktreePath }],
     ['reviewer-lab', reviewerLab(), { role: req.delegateArgs.role, reviewerFamily: modelFamily(actualModel), writerLabs }],
   ];
   // Facts from a wrong or unproven thread describe nothing; only the role-based n/a survives.
