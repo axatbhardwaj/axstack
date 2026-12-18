@@ -69,7 +69,7 @@ function liveCapabilities({
   google = true,
   codexModels = ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6-luna', 'gpt-6.1-terra'],
   claudeModels = ['claude-opus-5-5', 'claude-fable-5-2', 'claude-haiku-5-5', 'claude-sonnet-5-5'],
-  googleModels = ['gemini-4-neon', 'gemini-4-hydrogen'],
+  googleModels = ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-helium'],
   codexEfforts = ['low', 'medium', 'high', 'xhigh'],
   claudeEfforts = ['low', 'medium', 'high'],
   googleEfforts = ['low', 'medium', 'high'],
@@ -313,7 +313,7 @@ describe('dispatch.js CLI', () => {
     expect(scout.exitCode).toBe(0);
     expect(scout.json).toMatchObject({ role: 'axstack-scout', phase: 'scout', mode: 'judged' });
     expect(scout.json.proposals.map((s) => s.target.model).sort())
-      .toEqual(['claude-haiku-5-5', 'gemini-4-hydrogen', 'gpt-6-luna']);
+      .toEqual(['claude-haiku-5-5', 'gemini-helium', 'gpt-6-luna']);
     expect(scout.json.proposals.map((s) => s.delegateArgs.role)).toEqual(['research', 'research', 'research']);
     const big = runDispatch(['--role', 'axstack-scout', '--tokens', '80001', ...fx.baseArgs]);
     expect([big.exitCode, big.json.action, big.json.reason]).toEqual([2, 'held', 'Haiku proposal above 80k tokens']);
@@ -477,12 +477,12 @@ describe('dispatch.js CLI', () => {
     expect(judged.json.mode).toBe('judged');
 
     const research = runDispatch(['--council', '--phase', 'research', '--capabilities', fx.capsFile, ...fx.baseArgs]);
-    expect(research.json.proposals.map((s) => s.target.model)).toEqual(['claude-sonnet-5-5', 'gpt-6.2-sol', 'gemini-4-hydrogen']);
+    expect(research.json.proposals.map((s) => s.target.model)).toEqual(['claude-sonnet-5-5', 'gpt-6.2-sol', 'gemini-helium']);
     expect(research.json.proposals.map((s) => s.delegateArgs.role)).toEqual(['research', 'research', 'research']);
     const budget = runDispatch(['--council', '--phase', 'research', '--budget', '--tokens', '5000', '--capabilities',
       fx.capsFile, ...fx.baseArgs]);
     expect(budget.json).toMatchObject({ phase: 'research', budget: true });
-    expect(budget.json.proposals.map((s) => s.target.model)).toEqual(['claude-haiku-5-5', 'gpt-6.1-terra', 'gemini-4-hydrogen']);
+    expect(budget.json.proposals.map((s) => s.target.model)).toEqual(['claude-haiku-5-5', 'gpt-6.1-terra', 'gemini-helium']);
     expect(budget.json.evidenceCheck).toBe('axstack dispatch --council --phase research --budget --evidence FILE');
   });
 
