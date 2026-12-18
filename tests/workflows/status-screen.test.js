@@ -239,3 +239,37 @@ for (const [name, char] of [['U+2028', '\u2028'], ['U+2029', '\u2029'], ['ESC', 
     });
   }
 }
+
+const overdueAt = (at, checkpointAt) => {
+  const result = run(['render', '--input', '-', '--now', at, '--json'], input({ checkpointAt }));
+  expect(result.code).toBe(0);
+  return JSON.parse(result.out).overdue;
+};
+
+for (const [at, checkpoint, expected] of [
+  ['2026-12-18T13:00:00.0001Z', '2026-12-18T13:00:00Z', true],
+  ['2026-12-18T13:00:00.10000000000000000001Z', '2026-12-18T13:00:00.1Z', true],
+  ['2026-12-18T08:00:01-05:00', '2026-12-18T13:00:00Z', true],
+  ['2026-12-18T13:00:00Z', '2026-12-18T13:00:00Z', false],
+  ['2026-12-18T14:00:00+01:00', '2026-12-18T13:00:00Z', false],
+  ['2026-12-18T08:00:00-05:00', '2026-12-18T13:00:00Z', false],
+  ['2026-12-18T13:00:00.000Z', '2026-12-18T13:00:00Z', false],
+  ['2026-12-18T13:00:00.10Z', '2026-12-18T13:00:00.1Z', false],
+  ['2026-12-18T13:00:00.1Z', '2026-12-18T13:00:00.10000000000000000001Z', false],
+]) {
+  test(`now ${at} against checkpoint ${checkpoint} is overdue=${expected}`, () => {
+    expect(overdueAt(at, checkpoint)).toBe(expected);
+  });
+}
+
+for (const bad of ['2026-02-30T12:00:00Z', '2026-12-18T24:00:00Z', '2026-12-18T12:00:60Z', '2026-12-18T12:60:00Z',
+  '2026-12-18T12:00:00+24:00', '2026-12-18T12:00:00+05:60', '2026-00-10T12:00:00Z', '2026-12-18T12:00:00.Z']) {
+  test(`instant ${bad} exits 1 as --now and as checkpointAt`, () => {
+    expect(run(['render', '--input', '-', '--now', bad], input()).code).toBe(1);
+    expect(run(['render', '--input', '-', '--now', now], input({ checkpointAt: bad })).code).toBe(1);
+  });
+}
+
+test('instants are compared without Date.parse', () => {
+  expect(readFileSync(script, 'utf8')).not.toContain('Date.parse');
+});
