@@ -24,8 +24,8 @@ reviewer or council child for that exact ticket id.
 
 Flags:
   --map FILE       The ticket map ticket-check reads. Only tickets[].id and tickets[].dependencies are read:
-                   ids are unique non-blank strings without whitespace (not "none" or "unknown") and every
-                   dependency names a ticket in the map.
+                   ids are unique non-blank strings without whitespace (not "none" or "unknown"); dependencies
+                   are unique map ticket ids other than the ticket itself and must be acyclic.
   --children FILE  {format:"axstack-children/1", capturedAt:ISO, children:[{ticket, role, status, run}]}, which the
                    driver saves from its own task_status and t3_thread_list reads. ticket is an exact map id; role
                    is author|reviewer|council|sweeper|other; status is the T3 task status. run, titles and any
@@ -67,12 +67,29 @@ function parseMap(data) {
   });
   if (new Set(ids).size !== ids.length) throw new Usage('--map ticket ids must be unique');
   const known = new Set(ids);
-  return data.tickets.map((t, i) => {
-    if (!Array.isArray(t.dependencies) || !t.dependencies.every((d) => known.has(d))) {
-      throw new Usage(`--map ticket ${i + 1} dependencies must name map tickets`);
+  const tickets = data.tickets.map((t, i) => {
+    const deps = t.dependencies;
+    if (!Array.isArray(deps) || !deps.every((d) => known.has(d)) || new Set(deps).size !== deps.length || deps.includes(t.id)) {
+      throw new Usage(`--map ticket ${i + 1} dependencies must be unique map tickets other than itself`);
     }
-    return { id: t.id, dependencies: t.dependencies };
+    return { id: t.id, dependencies: deps };
   });
+  assertAcyclic(tickets);
+  return tickets;
+}
+
+// Depth-first walk over dependencies; a ticket met again while still on the path closes a cycle.
+function assertAcyclic(tickets) {
+  const deps = new Map(tickets.map((t) => [t.id, t.dependencies]));
+  const state = new Map();
+  const visit = (id) => {
+    if (state.get(id) === 'done') return;
+    if (state.get(id) === 'open') throw new Usage('--map dependencies must be acyclic');
+    state.set(id, 'open');
+    for (const dep of deps.get(id)) visit(dep);
+    state.set(id, 'done');
+  };
+  for (const t of tickets) visit(t.id);
 }
 
 function childProblem(c, known) {
