@@ -27,16 +27,19 @@ Read one pull request read-only and name its first real merge blocker.
 --help        Show this help.
 
 Output: {schemaVersion: 1, tool: "forge-collect", mode: "collect",
-  terms: [{term, state, evidence}], blockers: [term], prFile, grantsAuthority: false}
+  terms: [{term, state, evidence}], grantsAuthority: false, blockers: [term], prFile}
 prFile is the --pr-file JSON that pr-gate.js facts accepts, unchanged schema.
-Author labs are not forge facts, so prFile omits authorLabs.
+Author labs are not forge facts, so prFile omits authorLabs. Truncated lists
+keep their truncation flag, and unreadable rules set mergeQueueEnabled null,
+so pr-gate holds too.
 Terms, in this fixed order (state pass|fail|unknown|n/a):
   pagination    Every connection read reports hasNextPage false.
   head-base     The re-read head, base and base branch match the first read.
                 A moved head or base, or a missing re-read, is unknown.
   checks        Every check completed with success, neutral or skipped and at
                 least one succeeded. Pending is unknown.
-  reviews       reviewDecision is not CHANGES_REQUESTED or REVIEW_REQUIRED.
+  reviews       reviewDecision is not CHANGES_REQUESTED or REVIEW_REQUIRED and
+                no review requests changes, matching pr-gate.
   threads       No unresolved review thread.
   merge-method  A merge commit (gh pr merge --merge) is allowed by repository
                 settings, pull_request allowed_merge_methods, merge_queue
