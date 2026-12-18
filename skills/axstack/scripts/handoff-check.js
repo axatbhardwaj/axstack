@@ -277,10 +277,19 @@ const TARGET_FIELDS = {
 };
 const readTarget = CLASSES.get('read-only').target;
 
-function stringLeaves(value, path, out) {
-  if (typeof value === 'string') out.push([path, value]);
-  else if (Array.isArray(value)) for (const [i, v] of value.entries()) stringLeaves(v, `${path}[${i}]`, out);
-  else if (isObject(value)) for (const [k, v] of Object.entries(value)) stringLeaves(v, `${path}.${k}`, out);
+// An explicit stack, so that no input depth can overflow the call stack; children are pushed in reverse to keep
+// document order.
+function stringLeaves(root, rootPath) {
+  const out = [];
+  for (const stack = [[root, rootPath]]; stack.length;) {
+    const [value, path] = stack.pop();
+    if (typeof value === 'string') out.push([path, value]);
+    else if (Array.isArray(value)) for (let i = value.length - 1; i >= 0; i--) stack.push([value[i], `${path}[${i}]`]);
+    else if (isObject(value)) {
+      const entries = Object.entries(value);
+      for (let i = entries.length - 1; i >= 0; i--) stack.push([entries[i][1], `${path}.${entries[i][0]}`]);
+    }
+  }
   return out;
 }
 
@@ -295,6 +304,8 @@ export function deriveScope(input, holdOut, trackerVerified) {
   const state = (name) => (Array.isArray(holdOut?.terms) ? holdOut.terms.find((t) => t.term === name)?.state : undefined);
   const resolved = validateWaitRecord(hold.record).length === 0 && hold.record.recordType === 'waiting-turn'
     && state('shape') === 'pass' && state('authority-source') === 'pass';
+  // An unresolved scope is unknown whatever its leaves hold, so they are never walked.
+  if (!resolved) return { resolved, prs: [], unresolved: [], prWait: true };
   const prose = new Set(Array.isArray(holdOut?.prose) ? holdOut.prose : []);
   const prs = new Set();
   const unresolved = [];
@@ -304,7 +315,7 @@ export function deriveScope(input, holdOut, trackerVerified) {
     if (pointer.kind === 'pr') prs.add(pointer.key);
     else if (pointer.kind === 'unresolved') unresolved.push(path);
   };
-  for (const [path, value] of stringLeaves(hold.record, 'record', [])) if (!prose.has(path)) see(path, value);
+  for (const [path, value] of stringLeaves(hold.record, 'record')) if (!prose.has(path)) see(path, value);
   const step = isObject(hold.step) ? hold.step : {};
   see('step.class', step.class);
   for (const [i, value] of (Array.isArray(step.undo) ? step.undo : []).entries()) see(`step.undo[${i}]`, value);
