@@ -63,6 +63,17 @@ test('a quote from a relayed agent message exits 2', () => {
   expect(out.grantsAuthority).toBe(false);
 });
 
+test('a user-authored message of another type fails author', () => {
+  const typed = type => ({ reference: reference(), thread: { threadId: 'thread-owner-1',
+    messages: messages().map(m => m.id === 'm1' ? { ...m, type } : m) } });
+  for (const type of ['assistant_message', 'system_message', '']) {
+    const { code, states } = check(typed(type));
+    expect(code).toBe(2);
+    expect(states.author).toBe('fail');
+  }
+  expect(check(typed(undefined)).code).toBe(0);
+});
+
 test('a quote found only in an agent message fails against the user message', () => {
   const { code, states } = check(input({ quote: 'I will merge sample-dev/sample-repo into dev' }));
   expect(code).toBe(2);
