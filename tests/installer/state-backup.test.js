@@ -653,3 +653,12 @@ test('a root swapped right after the binding is opened changes neither the bindi
   expect(plan.repo).toBe(REPO);
   expect(plan.files.map(f => f.path)).toEqual(['repos.json', 'runs/r1/notes.md', 'voa/report.json']);
 });
+
+// Every validated artifact is read in full and arrives byte-identical at the next boundary.
+test('a binding larger than the file limit holds before any record is derived from its prefix', () => {
+  put(`${STATE}/repos.json`, `${BINDING}${' '.repeat(1 << 20)}garbage tail`);
+  const result = backup();
+  expect(result.action).toBe('hold');
+  expect(result.repo).toBeNull();
+  expect(result.holds).toContain('repos.json is larger than the 1048576 byte limit');
+});
