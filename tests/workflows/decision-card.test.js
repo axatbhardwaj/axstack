@@ -1,0 +1,142 @@
+import { expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+
+const script = `${import.meta.dir}/../../skills/axstack/scripts/decision-card.js`;
+const options = [
+  { label: 'Wait a day', recommended: false, downside: 'Delays the merge by a day' },
+  { label: 'Approve as drafted', recommended: true, downside: 'Ships without a second read' },
+];
+const hold = (over = {}) => ({
+  runId: 'run-1', threadLink: 't3-thread://env-1/thread-1', code: 'consent', owner: 'owner-a',
+  action: 'Post the release note', options, independentWorkOpen: false, ...over,
+});
+
+function run(args, stdin) {
+  const result = Bun.spawnSync([process.execPath, script, ...args], {
+    stdin: Buffer.from(typeof stdin === 'string' ? stdin : JSON.stringify(stdin)),
+  });
+  return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };
+}
+const batch = (holds, ...extra) => run(['batch', '--input', '-', ...extra], { holds });
+const json = (holds) => {
+  const result = batch(holds, '--json');
+  return { code: result.code, ...JSON.parse(result.out) };
+};
+const state = (out, name) => out.terms.find((t) => t.term === name)?.state;
+
+const mixed = [
+  hold(),
+  hold({ runId: 'run-2', code: 'credential', action: 'Rotate the deploy key' }),
+  hold({ runId: 'run-3', code: 'review', action: 'Rerun the flaky check' }),
+  hold({ runId: 'run-3', code: 'irreversible', action: 'Delete the old bucket' }),
+  hold({ runId: 'run-4', code: 'Consent', action: 'Rebase onto main' }),
+];
+
+test('three owner holds in give one card out; automatable codes never reach it', () => {
+  const out = json(mixed);
+  expect(out.code).toBe(2);
+  expect(out.cards).toHaveLength(1);
+  expect(out.cards[0].owner).toBe('owner-a');
+  expect(out.cards[0].items.map((i) => [i.number, i.code, i.action])).toEqual([
+    [1, 'consent', 'Post the release note'],
+    [2, 'credential', 'Rotate the deploy key'],
+    [3, 'irreversible', 'Delete the old bucket'],
+  ]);
+  expect(out.automatable.map((h) => [h.code, h.action])).toEqual([
+    ['review', 'Rerun the flaky check'],
+    ['Consent', 'Rebase onto main'],
+  ]);
+  const text = batch(mixed).out;
+  for (const action of ['Rerun the flaky check', 'Rebase onto main']) {
+    expect(text.slice(0, text.indexOf('automatable'))).not.toContain(action);
+  }
+});
+
+test('JSON carries the fixed term order and never grants authority', () => {
+  const out = json(mixed);
+  expect(out).toMatchObject({ schemaVersion: 1, tool: 'decision-card', mode: 'batch', grantsAuthority: false });
+  expect(out.terms.map((t) => t.term)).toEqual(['duplicates', 'options', 'automatable', 'owner']);
+  expect(out.terms.map((t) => t.state)).toEqual(['pass', 'pass', 'fail', 'fail']);
+  expect(out.terms.every((t) => typeof t.evidence === 'string')).toBe(true);
+});
+
+test('one card per owner, owners and items in input order', () => {
+  const out = json([hold({ owner: 'owner-b' }), hold({ runId: 'run-2' }), hold({ runId: 'run-3', owner: 'owner-b' })]);
+  expect(out.cards.map((c) => [c.owner, c.items.map((i) => i.runId)])).toEqual([
+    ['owner-b', ['run-1', 'run-3']],
+    ['owner-a', ['run-2']],
+  ]);
+});
+
+test('the card text is numbered with the Recommended option first and every downside', () => {
+  const extra = { label: 'Edit first', recommended: false, downside: 'Needs another draft' };
+  const result = batch([hold({ options: [...options, extra] })]);
+  expect(result.code).toBe(2);
+  expect(result.out).toBe([
+    'Decision card for owner-a',
+    '1. Post the release note [consent, run-1, t3-thread://env-1/thread-1]',
+    '   a. Approve as drafted (Recommended). Downside: Ships without a second read',
+    '   b. Wait a day. Downside: Delays the merge by a day',
+    '   c. Edit first. Downside: Needs another draft',
+    '',
+  ].join('\n'));
+});
+
+test('automatable holds are listed in text, not carded', () => {
+  const result = batch([hold({ code: 'review', options: [] })]);
+  expect(result).toMatchObject({ code: 2, out: 'automatable review:owner-a run-1: Post the release note\n' });
+});
+
+test('no holds pass with no card', () => {
+  const out = json([]);
+  expect(out).toMatchObject({ code: 0, cards: [], automatable: [], deferred: [] });
+  expect(out.terms.map((t) => t.state)).toEqual(['pass', 'n/a', 'pass', 'pass']);
+});
+
+test('owner hold codes are pinned to consent, credential and irreversible', async () => {
+  const { OWNER_HOLD_CODES } = await import(script);
+  expect(OWNER_HOLD_CODES).toEqual(['consent', 'credential', 'irreversible']);
+  expect(Object.isFrozen(OWNER_HOLD_CODES)).toBe(true);
+  // Same list as fleet.js's hold term until fleet exports it.
+  const fleet = readFileSync(`${import.meta.dir}/../../skills/axstack/scripts/fleet.js`, 'utf8');
+  expect(fleet).toContain('owner <code>:<owner> for consent, credential or irreversible');
+  for (const code of OWNER_HOLD_CODES) expect(json([hold({ code })]).cards).toHaveLength(1);
+  for (const code of ['Consent', 'CREDENTIAL', 'credentials', 'irreversible-ish', 'review', 'ci-retry']) {
+    const out = json([hold({ code })]);
+    expect(out.cards).toEqual([]);
+    expect(out.automatable).toHaveLength(1);
+  }
+});
+
+for (const [why, args, stdin] of [
+  ['non-JSON input', ['batch', '--input', '-'], 'not json'],
+  ['missing holds', ['batch', '--input', '-'], {}],
+  ['an unknown input key', ['batch', '--input', '-'], { holds: [], extra: 1 }],
+  ['an unknown hold key', ['batch', '--input', '-'], { holds: [hold({ grant: true })] }],
+  ['a hold without runId', ['batch', '--input', '-'], { holds: [hold({ runId: '' })] }],
+  ['a code with a space', ['batch', '--input', '-'], { holds: [hold({ code: 'consent ' })] }],
+  ['a multi-line action', ['batch', '--input', '-'], { holds: [hold({ action: 'a\nb' })] }],
+  ['a non-boolean independentWorkOpen', ['batch', '--input', '-'], { holds: [hold({ independentWorkOpen: 'no' })] }],
+  ['options that are not objects', ['batch', '--input', '-'], { holds: [hold({ options: ['yes'] })] }],
+  ['an unknown flag', ['batch', '--input', '-', '--grant'], { holds: [] }],
+  ['a missing --input', ['batch'], { holds: [] }],
+  ['an unknown mode', ['card', '--input', '-'], { holds: [] }],
+]) {
+  test(`${why} exits 1`, () => {
+    const result = run(args, stdin);
+    expect(result.code).toBe(1);
+    expect(result.err).toStartWith('decision-card: ');
+  });
+}
+
+test('--help documents the mode, flags, schema, freshness, effects and authority', () => {
+  for (const args of [['--help'], ['batch', '--help']]) {
+    const result = run(args, '');
+    expect(result.code).toBe(0);
+    for (const word of ['batch', '--input', '--json', 'runId', 'threadLink', 'independentWorkOpen', 'recommended',
+      'downside', 'consent', 'credential', 'irreversible', 'automatable', 'deferred', 'Freshness', 'Side effects',
+      'Exit codes', 'never grants authority']) {
+      expect(result.out).toContain(word);
+    }
+  }
+});
