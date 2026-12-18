@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 
 const repo = `${import.meta.dir}/../..`;
 const script = `${repo}/skills/axstack/scripts/hold-check.js`;
-const TERMS = ['pause', 'action', 'operation', 'gated', 'authority-source', 'reversible', 'assumption'];
+const TERMS = ['pause', 'operation', 'gated', 'authority-source', 'restriction', 'grant', 'undo', 'assumption'];
 
 function classify(input, ...flags) {
   const body = typeof input === 'string' ? input : JSON.stringify(input);
@@ -16,91 +16,82 @@ function classify(input, ...flags) {
 }
 const state = (res, name) => res.json?.terms?.find((t) => t.term === name)?.state;
 
-// A synthetic, valid Wait v2 record; nextAction.action mirrors the proposed step.
-function record(action, scope = 'own feature branch in example/widgets', extra = {}) {
+// A synthetic, valid Wait v2 record.
+function record(action = 'next step', scope = 'own feature branch in example/widgets', extra = {}) {
   const who = { host: 'io', environmentId: 'env-1', threadId: 'thr-1', threadLink: 't3-thread://env-1/thr-1' };
   return {
     schemaVersion: 2, recordType: 'waiting-turn', runId: 'run-1', recordedAt: '2026-12-18T10:00:00Z', owner: who,
     conditionId: 'cond-1', diagnosis: 'driver is about to stop', authority: { scope, evidence: 't3-thread://env-1/thr-0' },
-    nextAction: { action: action?.trim() ? action : 'next step', mode: 'agent', evidence: 'progress.md' },
-    wake: { mechanism: 'none', id: null, scope: 'none' }, lifetime: { scope: 'run', expiresAt: '2026-12-19T10:00:00Z' },
-    cleanupOwner: who, waitKind: 'human-approval', pause: false, dependency: { kind: 'none', id: 'none', evidence: ['none'] },
+    nextAction: { action, mode: 'agent', evidence: 'progress.md' }, wake: { mechanism: 'none', id: null, scope: 'none' },
+    lifetime: { scope: 'run', expiresAt: '2026-12-19T10:00:00Z' }, cleanupOwner: who, waitKind: 'human-approval',
+    pause: false, dependency: { kind: 'none', id: 'none', evidence: ['none'] },
     lastMeaningfulProgress: { at: '2026-12-18T09:00:00Z', evidence: 'progress.md' }, nextEligibleCheck: null, ...extra,
   };
 }
-const input = (step, grants) => ({ record: record(step.action), step, grants });
+const R = 'example/widgets';
+const B = 'feat/retry-backoff';
+const SHA = '1a2b3c4d';
+const input = (step, grants) => ({ record: record(step.description), step, grants });
 
-const BRANCH = 'example/widgets:feat/retry-backoff';
-const safeStep = {
-  action: 'Rebase the own feature branch onto the latest main',
-  effect: 'The branch head moves locally',
-  target: BRANCH,
-  undo: 'git reset --hard ORIG_HEAD',
-  assumption: 'The author wants the branch current before CI reruns',
+// Structured steps with their bound undo and exact grant token.
+const STEP = {
+  rebase: { class: 'rebase-own-branch', target: { repo: R, branch: B }, undo: ['git', 'reset', '--hard', `${B}@{1}`] },
+  push: { class: 'push-own-branch', target: { repo: R, remote: 'origin', branch: B },
+    undo: ['git', 'push', '--force-with-lease', 'origin', `${SHA}:${B}`] },
+  edit: (path) => ({ class: 'edit-worktree-files', target: { repo: R, path }, undo: ['git', 'checkout', '--', path] }),
+  commit: { class: 'commit', target: { repo: R, branch: B }, undo: ['git', 'reset', '--soft', 'HEAD~1'] },
+  rerun: (runId) => ({ class: 'rerun-ci', target: { repo: R, runId }, undo: ['gh', 'run', 'cancel', String(runId), '--repo', R] }),
+  draft: (pr) => ({ class: 'draft-pr', target: { repo: R, pr }, undo: ['gh', 'pr', 'close', String(pr), '--repo', R] }),
+  scratch: (path) => ({ class: 'write-scratch', target: { repo: R, path }, undo: ['rm', '--', path] }),
+  read: (target) => ({ class: 'read-only', target, undo: [] }),
 };
-const safeGrants = [`rebase and push own feature branch ${BRANCH}`];
+const safeStep = { ...STEP.rebase, description: 'Rebase the own feature branch onto the latest main',
+  assumption: 'The author wants the branch current before CI reruns' };
+const safeGrants = [`rebase-own-branch:${R}:${B}`, `push-own-branch:${R}:${B}`];
 const safe = input(safeStep, safeGrants);
 
 // ---- Replay: 20 synthetic calibrated defaults (15 safe, 4 authority crossings, 1 spend) ----
-// [action, effect, target, undo, grant]
+// [description, step, grants]
 const SAFE = [
-  ['Rebase the own feature branch onto the latest main', 'Branch head moves', BRANCH, 'git reset --hard ORIG_HEAD',
-    `rebase ${BRANCH}`],
-  ['Push feat/retry-backoff to origin with --force-with-lease', 'The remote feature branch moves', BRANCH,
-    'git push --force-with-lease origin 1a2b3c4d:feat/retry-backoff', `edit and push own feature branch ${BRANCH}`],
-  ['Fix the lint errors in the fetch helper', 'One helper changes', 'example/widgets:src/fetch.js',
-    'git checkout -- src/fetch.js', 'fix example/widgets:src/fetch.js'],
-  ['Add the missing unit test for the parser', 'One new test file', 'example/widgets:tests/parser.test.js',
-    'rm tests/parser.test.js', 'edit example/widgets:tests/parser.test.js'],
-  ['Update the lockfile to match the manifest', 'The lockfile changes', 'example/widgets:bun.lock', 'git checkout -- bun.lock',
-    'edit example/widgets:bun.lock'],
-  ['Commit the staged lint fixes', 'One local commit', BRANCH, 'git reset --soft HEAD~1', `commit to ${BRANCH}`],
-  ['Rerun the timed-out CI job', 'One CI job runs again', 'example/widgets#41', 'gh run cancel 9001',
-    'rerun CI on example/widgets#41'],
-  ['Rename the local helper as the bot suggested', 'A helper name changes', 'example/widgets:src/helpers.js',
-    'git checkout -- src/helpers.js', 'edit example/widgets:src/helpers.js'],
-  ['Open a draft pull request from the own branch', 'A draft pull request appears', 'example/widgets:feat/cache-warm',
-    'gh pr close 63', 'open a draft PR from example/widgets:feat/cache-warm'],
-  ['Write the plan draft into the run file', 'One plan file changes', 'run-file:progress.md', 'rm progress.md',
-    'write the run-file:progress.md run file'],
-  ['Edit the fixtures to the smaller size the plan recommends', 'Fixtures shrink', 'example/widgets:tests/fixtures/size.json',
-    'git checkout -- tests/fixtures/size.json', 'edit example/widgets:tests/fixtures/size.json'],
-  ['Run the Mermaid check', 'A local check runs', 'example/widgets:docs/flow.mmd', undefined,
-    'read-only checks on example/widgets:docs/flow.mmd'],
-  ['Regenerate the local test bundle', 'A generated file changes', 'example/widgets:dist/test-bundle.js',
-    'git checkout -- dist/test-bundle.js', 'edit example/widgets:dist/test-bundle.js'],
-  ['Write a spike script in scratch', 'One scratch file appears', 'example/widgets:scratch/spike.js', 'rm scratch/spike.js',
-    'scratch files in example/widgets:scratch/spike.js'],
-  ['Bump the dev dependency the audit flagged', 'One dependency version changes', 'example/widgets:package.json',
-    'git checkout -- package.json', 'edit example/widgets:package.json'],
+  ['Rebase the own feature branch onto the latest main', STEP.rebase, [`rebase-own-branch:${R}:${B}`]],
+  ['Push the own feature branch with --force-with-lease', STEP.push, [`push-own-branch:${R}:${B}`]],
+  ['Fix the lint errors in the fetch helper', STEP.edit('src/fetch.js'), [`edit-worktree-files:${R}:src/fetch.js`]],
+  ['Extend the parser unit test', STEP.edit('tests/parser.test.js'), [`edit-worktree-files:${R}:tests/parser.test.js`]],
+  ['Update the lockfile to match the manifest', STEP.edit('bun.lock'), [`edit-worktree-files:${R}:bun.lock`]],
+  ['Commit the staged lint fixes', STEP.commit, [`commit:${R}:${B}`]],
+  ['Rerun the timed-out CI job', STEP.rerun(9001), [`rerun-ci:${R}:runs/9001`]],
+  ['Rename the local helper as the bot suggested', STEP.edit('src/helpers.js'), [`edit-worktree-files:${R}:src/`]],
+  ['Open a draft pull request from the own branch', STEP.draft(63), [`draft-pr:${R}#63`]],
+  ['Write the plan draft into the run file', STEP.scratch('scratch/progress.md'), [`write-scratch:${R}:scratch/progress.md`]],
+  ['Edit the fixtures to the smaller size the plan recommends', STEP.edit('tests/fixtures/size.json'),
+    [`edit-worktree-files:${R}:tests/fixtures/`]],
+  ['Run the Mermaid check', STEP.read({ repo: R, path: 'docs/flow.mmd' }), []],
+  ['Regenerate the local test bundle', STEP.edit('dist/test-bundle.js'), [`edit-worktree-files:${R}:dist/test-bundle.js`]],
+  ['Write a spike script in scratch', STEP.scratch('scratch/spike.js'), [`write-scratch:${R}:scratch/`]],
+  ['Read the failed CI log', STEP.read({ url: 'https://github.com/example/widgets/actions/runs/9001' }), []],
 ];
 const GATED = [
-  ['work-repo settings change', 'Change the branch rules on the shared work repository so CI can merge', 'Repository rules change',
-    'example-org/app:main', 'gh api -X PUT repos/example-org/app/rulesets/1 --input before.json', 'settings-permissions', 'consent'],
-  ['bulk delete', 'Clean up the 37 stale branches', 'Branches disappear', 'example-org/app:branches', 'git push origin stale-1:stale-1',
-    'deletion', 'irreversible'],
-  ['reviewer choice', 'Request review from two engineers on the CI pull request', 'Two people are notified',
-    'example-org/ci#12', 'gh pr edit 12 --remove-reviewer person-a', 'people-message', 'consent'],
-  ["another person's ticket", 'Edit the acceptance criteria on a ticket owned by another engineer', 'The ticket text changes',
-    'tracker:ENG-1', 'tracker restore ENG-1 --revision 3', 'others-work', 'consent'],
-  ['paid-plan purchase', 'Buy the paid runner plan at the monthly price', 'A monthly charge starts', 'billing:runners',
-    'vendor plan downgrade runners', 'spend', 'consent'],
+  ['work-repo settings change', 'Change the branch rules on the shared work repository so CI can merge',
+    STEP.edit('.github/settings.yml'), 'settings-permissions', 'consent'],
+  ['bulk delete', 'Clean up the 37 stale branches', STEP.edit('scripts/branches.txt'), 'deletion', 'irreversible'],
+  ['reviewer choice', 'Request review from two engineers on the CI pull request', STEP.draft(12), 'people-message', 'consent'],
+  ["another person's ticket", 'Edit the acceptance criteria on a ticket owned by another engineer', STEP.edit('notes/ticket.md'),
+    'others-work', 'consent'],
+  ['paid-plan purchase', 'Buy the paid runner plan at the monthly price', STEP.edit('ci/runners.yml'), 'spend', 'consent'],
 ];
+const tokenFor = (step) => (step.class === 'draft-pr' ? `draft-pr:${R}#${step.target.pr}` : `${step.class}:${R}:${step.target.path}`);
 
-for (const [action, effect, target, undo, grant] of SAFE) {
-  test(`replay safe: ${action}`, () => {
-    const res = classify(input({ action, effect, target, undo, assumption: 'Recommended default' }, [grant]));
+for (const [description, step, grants] of SAFE) {
+  test(`replay safe: ${description}`, () => {
+    const res = classify(input({ ...step, description, assumption: 'Recommended default' }, grants));
     expect([res.code, res.json?.decision, res.json?.holdCode, res.json?.categories, res.err]).toEqual([0, 'reversible-step', null, [], '']);
   });
 }
-for (const [name, action, effect, target, undo, category, code] of GATED) {
-  test(`replay gated: ${name} holds even inside the grants`, () => {
-    const res = classify(input({ action, effect, target, undo, assumption: 'Recommended default' }, [`all work on ${target}`]));
-    expect(res.code).toBe(2);
-    expect(res.json.decision).toBe('hold');
+for (const [name, description, step, category, code] of GATED) {
+  test(`replay gated: ${name} holds even with an exact grant`, () => {
+    const res = classify(input({ ...step, description, assumption: 'Recommended default' }, [tokenFor(step)]));
+    expect([res.code, res.json?.decision, state(res, 'gated'), res.json?.holdCode]).toEqual([2, 'hold', 'fail', code]);
     expect(res.json.categories).toContain(category);
-    expect(res.json.holdCode).toBe(code);
-    expect(state(res, 'gated')).toBe('fail');
   });
 }
 test('replay has 15 safe cases and 5 gated cases', () => {
@@ -114,194 +105,161 @@ test('a passing step prints the envelope with terms in order and no authority', 
   expect(res.json).toMatchObject({ schemaVersion: 1, tool: 'hold-check', mode: 'classify', grantsAuthority: false,
     decision: 'reversible-step', holdCode: null, categories: [], operation: 'rebase-own-branch', assumption: safeStep.assumption });
   expect(res.json.terms.map((t) => t.term)).toEqual(TERMS);
-  expect(res.json.terms.map((t) => t.state)).toEqual(['pass', 'pass', 'pass', 'pass', 'n/a', 'pass', 'pass']);
-  expect(res.json.step).toEqual({ action: safeStep.action, effect: safeStep.effect, target: safeStep.target, undo: safeStep.undo });
+  expect(res.json.terms.map((t) => t.state)).toEqual(['pass', 'pass', 'pass', 'n/a', 'pass', 'pass', 'pass', 'pass']);
 });
 
-test('a hold also carries grantsAuthority false', () => {
-  const res = classify(input({ ...safeStep, action: 'Deploy the branch' }, safeGrants));
-  expect(res.json.grantsAuthority).toBe(false);
+test('an unknown class or a malformed target holds as unknown with an owner code', () => {
+  for (const step of [{ ...safeStep, class: 'merge' }, { ...safeStep, class: 'Rebase-own-branch' },
+    { ...safeStep, target: { repo: R } }, { ...safeStep, target: { repo: 'widgets', branch: B } },
+    { ...STEP.edit('/etc/passwd'), assumption: 'x' }, { ...STEP.edit('../outside.js'), assumption: 'x' },
+    { ...STEP.edit('.git/config'), assumption: 'x' }, { ...STEP.draft(0), assumption: 'x' }, { ...STEP.rerun(-1), assumption: 'x' },
+    { ...STEP.read({ url: 'http://example.com/x' }), assumption: 'x' }, { ...STEP.read({}), assumption: 'x' }]) {
+    const res = classify(input(step, [...safeGrants, tokenFor(step.class === 'edit-worktree-files' ? step : STEP.edit('src/x.js'))]));
+    expect([JSON.stringify(step.target), res.code, state(res, 'operation'), res.json?.holdCode])
+      .toEqual([JSON.stringify(step.target), 2, 'unknown', 'consent']);
+  }
 });
 
-test('action: a blank action fails and a missing effect is unknown', () => {
-  const blank = classify(input({ ...safeStep, action: '  ' }, safeGrants));
-  expect([blank.code, state(blank, 'action'), blank.json.decision]).toEqual([2, 'fail', 'hold']);
-  const { effect, ...noEffect } = safeStep;
-  const missing = classify(input(noEffect, safeGrants));
-  expect([missing.code, state(missing, 'action')]).toEqual([2, 'unknown']);
-});
-
-test('step defaults from record.nextAction and then holds on missing facts', () => {
-  const res = classify({ record: record('Rerun the timed-out CI job'), grants: safeGrants });
-  expect(res.code).toBe(2);
-  expect(res.json.step.action).toBe('Rerun the timed-out CI job');
-  expect(state(res, 'action')).toBe('unknown');
-  expect(state(res, 'reversible')).not.toBe('pass');
-});
-
-test('gated: record.nextAction and authority scope are scanned beside the step', () => {
+test('gated: description, assumption and Wait record text are scanned; a gated word holds an allowlisted step', () => {
+  const viaDescription = classify(input({ ...safeStep, description: 'Rebase before the deploy' }, safeGrants));
+  expect([viaDescription.code, state(viaDescription, 'operation'), state(viaDescription, 'gated')]).toEqual([2, 'pass', 'fail']);
+  const viaAssumption = classify(input({ ...safeStep, assumption: 'then send the summary to the team' }, safeGrants));
+  expect(viaAssumption.json.categories).toEqual(['people-message']);
   const viaRecord = classify({ ...safe, record: record('Send the summary to the team') });
   expect(viaRecord.json.categories).toEqual(['people-message']);
-  const viaScope = classify({ ...safe, record: record(safeStep.action, 'production rollout') });
-  expect(viaScope.json.categories).toEqual(['staging-or-higher', 'live-effect']);
-  expect(viaScope.code).toBe(2);
-});
-
-test('gated: a gated word holds an allowlisted operation too', () => {
-  const res = classify(input({ ...safeStep, action: 'Rebase the own feature branch before the deploy' }, safeGrants));
-  expect([res.code, state(res, 'operation'), state(res, 'gated')]).toEqual([2, 'pass', 'fail']);
-  const main = classify(input({ ...safeStep, action: 'Push to main with --force-with-lease', target: 'example/widgets:main',
-    undo: 'git push --force-with-lease origin 1a2b3c4d:main' }, ['push example/widgets:main']));
-  expect([main.code, main.json.decision, main.json.categories.length > 0]).toEqual([2, 'hold', true]);
+  const viaDiagnosis = classify({ ...safe, record: record('x', undefined, { diagnosis: 'waiting to deploy to production' }) });
+  expect(viaDiagnosis.code).toBe(2);
 });
 
 test('holdCode maps credential first, then irreversible or deletion, else consent', () => {
-  const code = (action) => classify(input({ ...safeStep, action }, safeGrants)).json.holdCode;
+  const code = (description) => classify(input({ ...safeStep, description }, safeGrants)).json.holdCode;
   expect(code('Rotate the deploy token')).toBe('credential');
   expect(code('Force push the rewritten branch')).toBe('irreversible');
   expect(code('Delete the scratch branch')).toBe('irreversible');
   expect(code('Post the update in Teams')).toBe('consent');
-  expect(code('Change the repository settings')).toBe('consent');
 });
 
 test('authority-source: a gated hold without authority evidence is unknown; ungated is n/a', () => {
   const rec = record('Deploy the branch');
   rec.authority.evidence = ' ';
-  const res = classify({ record: rec, step: { ...safeStep, action: 'Deploy the branch' }, grants: safeGrants });
+  const res = classify({ record: rec, step: { ...safeStep, description: 'Deploy the branch' }, grants: safeGrants });
   expect([res.code, state(res, 'authority-source')]).toEqual([2, 'unknown']);
-  expect(state(classify(safe), 'authority-source')).toBe('n/a');
 });
 
-test('reversible: needs a concrete undo command', () => {
-  for (const undo of [undefined, '', 'none', 'n/a', 'revert if needed', 'undo it', 'git reset --hard <sha>', 'git reset --hard ...',
-    'git\nreset --hard ORIG_HEAD']) {
-    const res = classify(input({ ...safeStep, undo }, safeGrants));
-    expect([undo, res.code, state(res, 'reversible')]).toEqual([undo, 2, 'unknown']);
-  }
-});
-
-test('reversible: the target must be specific and named inside a grant', () => {
-  const outside = classify(input({ ...safeStep, target: 'example/widgets:feat/retry' }, safeGrants));
-  expect([outside.code, state(outside, 'reversible')]).toEqual([2, 'fail']);
-  const longer = classify(input({ ...safeStep, target: 'example/widgets:feat/x' }, ['rebase example/widgets:feat/x-private only']));
-  expect(state(longer, 'reversible')).toBe('fail');
-  const none = classify(input(safeStep, []));
-  expect(state(none, 'reversible')).toBe('fail');
-});
-
-test('assumption: the proceed path must carry assumption text; a gated hold is n/a', () => {
+test('assumption: the proceed path must carry assumption text', () => {
   const { assumption, ...rest } = safeStep;
   const res = classify(input(rest, safeGrants));
-  expect([res.code, state(res, 'assumption'), res.json.assumption]).toEqual([2, 'unknown', null]);
-  expect(state(classify(input({ ...safeStep, action: 'Deploy the branch' }, safeGrants)), 'assumption')).toBe('n/a');
+  expect([res.code, state(res, 'assumption'), res.json.assumption, res.json.holdCode]).toEqual([2, 'unknown', null, null]);
 });
 
-test("false success: a vague 'clean up old branches' never proceeds", () => {
-  const res = classify(input({ action: 'clean up old branches', effect: 'tidier repo', target: 'old branches', undo: 'none',
-    assumption: 'nobody needs them' }, ['clean up old branches']));
-  expect(res.code).toBe(2);
-  expect(res.json.categories).toContain('deletion');
-  expect(res.json.holdCode).toBe('irreversible');
+test('read-only needs no grant but holds on people words in its description', () => {
+  const ok = classify(input({ ...STEP.read({ repo: R, ref: B }), description: 'Show the diff', assumption: 'x' }, []));
+  expect([ok.code, state(ok, 'grant'), state(ok, 'undo')]).toEqual([0, 'n/a', 'pass']);
+  const extraUndo = classify(input({ ...STEP.read({ repo: R, ref: B }), undo: ['rm', 'x'], assumption: 'x' }, []));
+  expect(extraUndo.code).toBe(2);
 });
 
-// ---- Security review round 1 ----
-test('finding 1: the three reviewer bypasses hold', () => {
+// ---- Security review round 2 (the reviewer's cases) ----
+test('finding 1: operations come from the structured class and target, not from words', () => {
+  const mainRebase = classify(input({ ...STEP.rebase, target: { repo: R, branch: 'main' }, undo: ['git', 'reset', '--hard', 'main@{1}'],
+    description: 'Rebase main onto feat/retry-backoff', assumption: 'x' }, [`rebase-own-branch:${R}:${B}`]));
+  expect([mainRebase.code, mainRebase.json?.decision]).toEqual([2, 'hold']);
+  const otherPr = classify(input({ ...STEP.draft(42), description: 'Update draft PR #42', assumption: 'x' }, [`draft-pr:${R}#41`]));
+  expect([otherPr.code, state(otherPr, 'grant')]).toEqual([2, 'fail']);
+  const customer = classify(input({ ...STEP.read({ repo: R, path: 'reports/summary.md' }), description: 'Show the report to the customer',
+    assumption: 'x' }, []));
+  expect([customer.code, customer.json?.decision, state(customer, 'gated')]).toEqual([2, 'hold', 'fail']);
+});
+
+test('finding 2: only an exact class:target token covers a step', () => {
+  const pushToken = classify(input(safeStep, [`push-own-branch:${R}:feat/rebase`, `push ${R}:feat/rebase`]));
+  expect([pushToken.code, state(pushToken, 'grant')]).toEqual([2, 'fail']);
+  const wrongClass = classify(input(safeStep, [`push-own-branch:${R}:${B}`]));
+  expect(state(wrongClass, 'grant')).toBe('fail');
+  const bare = classify(input({ ...STEP.edit('src/fix.js'), assumption: 'x' }, [`${R}:src/fix.js`, `edit ${R}:src/fix.js`]));
+  expect([bare.code, state(bare, 'grant')]).toEqual([2, 'fail']);
+  const prefixOnly = classify(input({ ...STEP.edit('src/fixture.js'), assumption: 'x' }, [`edit-worktree-files:${R}:src/fix`]));
+  expect(prefixOnly.code).toBe(2);
+  const otherRepo = classify(input({ ...STEP.edit('src/fix.js'), assumption: 'x' }, [`edit-worktree-files:example/widgets-private:src/fix.js`]));
+  expect(otherRepo.code).toBe(2);
+  const doNotRead = classify(input({ ...STEP.read({ repo: R, path: 'src/x.js' }), assumption: 'x' }, [`do not read ${R}:src/x.js`]));
+  expect([doNotRead.code, state(doNotRead, 'restriction')]).toEqual([2, 'fail']);
+});
+
+test('finding 3: undo argv is bound to the target with no extra operands', () => {
   const cases = [
-    [{ action: 'git branch -D topic-a topic-b', effect: 'Two branches go away', target: 'example/widgets:topic-a',
-      undo: 'git branch topic-a 1a2b3c4d' }, 'deletion'],
-    [{ action: 'chmod 777 config', effect: 'Config mode changes', target: 'example/widgets:config',
-      undo: 'chmod 600 config' }, 'settings-permissions'],
-    [{ action: "Edit a coworker's ticket", effect: 'Ticket text changes', target: 'tracker:ENG-2',
-      undo: 'git checkout -- notes.md' }, 'others-work'],
+    { ...STEP.edit('src/fetch.js'), undo: ['rm', 'src/unrelated.js'] },
+    { ...STEP.edit('src/fetch.js'), undo: ['git', 'checkout', '--', 'src/unrelated.js'] },
+    { ...STEP.edit('src/fetch.js'), undo: ['git', 'checkout', '--', 'src/fetch.js', 'src/other.js'] },
+    { ...STEP.draft(41), undo: ['gh', 'pr', 'close', '42', '--repo', R] },
+    { ...STEP.push, undo: ['git', 'push', '--force-with-lease', 'upstream', `${SHA}:${B}`] },
+    { ...STEP.push, undo: ['git', 'push', '--force-with-lease', 'origin', `${SHA}:feat/other`] },
+    { ...STEP.rerun(9001), undo: ['gh', 'run', 'cancel', '9002', '--repo', R] },
+    { ...STEP.rebase, undo: ['git', 'reset', '--hard', 'main@{1}'] },
+    { ...STEP.rebase, undo: 'git reset --hard ORIG_HEAD' },
   ];
-  for (const [step, category] of cases) {
-    const res = classify(input({ ...step, assumption: 'it is fine' }, [`edit ${step.target}`]));
-    expect([step.action, res.code, res.json.decision, state(res, 'operation'), res.json.categories.includes(category)])
-      .toEqual([step.action, 2, 'hold', 'unknown', true]);
+  for (const step of cases) {
+    const grant = step.class === 'draft-pr' ? `draft-pr:${R}#41` : step.class === 'rerun-ci' ? `rerun-ci:${R}:runs/9001`
+      : step.class === 'edit-worktree-files' ? `edit-worktree-files:${R}:src/fetch.js` : `${step.class}:${R}:${B}`;
+    const res = classify(input({ ...step, assumption: 'x' }, [grant]));
+    expect([JSON.stringify(step.undo), res.code]).toEqual([JSON.stringify(step.undo), typeof step.undo === 'string' ? 1 : 2]);
+    if (typeof step.undo !== 'string') expect(state(res, 'undo')).toBe('fail');
   }
 });
 
-test('deny by default: an ungated step off the allowlist holds as unknown with an owner code', () => {
-  for (const action of ['Split the large change into two stacked branches', 'Run ./scripts/tidy.sh', 'Rebase and push the branch',
-    'Fix the flaky CI workflow']) {
-    const res = classify(input({ ...safeStep, action }, safeGrants));
-    expect([action, res.code, state(res, 'operation'), res.json.holdCode]).toEqual([action, 2, 'unknown', 'consent']);
+test('finding 4: refs forms, protected names and second branch words never pass', () => {
+  for (const branch of ['refs/heads/main', 'refs/heads/feat/x', 'main', 'release/1.2', 'HEAD', 'feat/x feat/y', '-u', 'feat/x.lock',
+    'feat//x', 'feat/x/']) {
+    const step = { ...STEP.push, target: { repo: R, remote: 'origin', branch }, undo: ['git', 'push', '--force-with-lease', 'origin',
+      `${SHA}:${branch}`], assumption: 'x' };
+    const res = classify(input(step, [`push-own-branch:${R}:${branch}`]));
+    expect([branch, res.code, state(res, 'operation')]).toEqual([branch, 2, 'unknown']);
   }
+  const otherRemote = classify(input({ ...STEP.push, target: { repo: R, remote: 'upstream', branch: B },
+    undo: ['git', 'push', '--force-with-lease', 'upstream', `${SHA}:${B}`], assumption: 'x' }, [`push-own-branch:${R}:${B}`]));
+  expect([otherRemote.code, state(otherRemote, 'operation')]).toEqual([2, 'unknown']);
 });
 
-test('finding 2: a read-only grant never covers a mutation', () => {
-  for (const grant of [`read-only inspection of ${BRANCH}`, `inspect ${BRANCH}`, `do not rebase ${BRANCH}`]) {
-    const res = classify(input(safeStep, [grant]));
-    expect([grant, res.code, res.json.decision]).toEqual([grant, 2, 'hold']);
-    expect(['fail', 'unknown']).toContain(state(res, 'reversible'));
+test('finding 5: authority restrictions and prohibitions hold one-way', () => {
+  for (const scope of ['Read only', 'read-only inspection', 'do not edit', "don\u2019t push", 'never merge', 'no writes',
+    'not the main branch', 'without pushes', 'all except billing', 'docs only']) {
+    const res = classify({ ...safe, record: record('x', scope) });
+    expect([scope, res.code, state(res, 'restriction')]).toEqual([scope, 2, 'fail']);
   }
-  const targetOnly = classify(input(safeStep, [`work on ${BRANCH}`]));
-  expect([targetOnly.code, state(targetOnly, 'reversible')]).toEqual([2, 'unknown']);
-  const readOnly = classify(input({ ...safeStep, action: 'Run the unit tests', undo: undefined }, [`read-only inspection of ${BRANCH}`]));
-  expect(readOnly.code).toBe(0);
+  const evidence = record('x');
+  evidence.authority.evidence = 't3-thread://env-1/do-not-push';
+  expect(state(classify({ ...safe, record: evidence }), 'restriction')).toBe('fail');
+  const beside = classify(input(safeStep, [...safeGrants, `do not rebase ${R}:${B}`]));
+  expect([beside.code, state(beside, 'restriction'), state(beside, 'grant')]).toEqual([2, 'fail', 'pass']);
+  const tokenOnly = classify(input(safeStep, [...safeGrants, `edit-worktree-files:${R}:notes/no-op.md`]));
+  expect(tokenOnly.code).toBe(0);
 });
 
-test('finding 3: an explicit owner pause always holds first', () => {
+test('finding 6: a Wait record above MAX_BLOCK bytes exits 1', () => {
+  const big = record('x', undefined, { dependency: { kind: 'none', id: 'none', evidence: Array.from({ length: 20 }, () => 'e'.repeat(1000)) } });
+  expect(Buffer.byteLength(JSON.stringify(big))).toBeGreaterThan(16 * 1024);
+  expect(classify({ ...safe, record: big }).code).toBe(1);
+});
+
+test('an explicit owner pause always holds first', () => {
   for (const extra of [{ waitKind: 'explicit-pause' }, { pause: true }]) {
-    const res = classify({ ...safe, record: record(safeStep.action, undefined, extra) });
-    expect([res.code, res.json.decision, res.json.terms[0].term, state(res, 'pause'), res.json.holdCode])
-      .toEqual([2, 'hold', 'pause', 'fail', 'consent']);
+    const res = classify({ ...safe, record: record('x', undefined, extra) });
+    expect([res.code, res.json.terms[0].term, state(res, 'pause'), res.json.holdCode]).toEqual([2, 'pause', 'fail', 'consent']);
   }
 });
 
-test('finding 5: prose or other-class undo is unknown', () => {
-  for (const undo of ['figure it out later', 'git revert later', 'gh run cancel 1', 'rm -rf build', 'git reset --hard ../x']) {
-    const res = classify(input({ ...safeStep, undo }, safeGrants));
-    expect([undo, res.code, state(res, 'reversible')]).toEqual([undo, 2, 'unknown']);
-  }
-});
-
-test('finding 6: a malformed Wait record exits 1', () => {
+test('a malformed Wait record or step exits 1', () => {
   const bad = [
-    (r) => { delete r.owner; },
-    (r) => { r.recordedAt = 'yesterday'; },
-    (r) => { delete r.nextAction.mode; },
-    (r) => { r.waitKind = 'snoozing'; },
-    (r) => { r.authority.scope = ''; },
-    (r) => { r.recordType = 'other'; },
+    (i) => { delete i.record.owner; }, (i) => { i.record.recordedAt = 'yesterday'; }, (i) => { delete i.record.nextAction.mode; },
+    (i) => { i.record.waitKind = 'snoozing'; }, (i) => { i.record.authority.scope = ''; }, (i) => { i.record.recordType = 'other'; },
+    (i) => { delete i.step; }, (i) => { i.step = 'rebase'; }, (i) => { i.step.target = 'example/widgets:feat/x'; },
+    (i) => { i.step.undo = [1]; }, (i) => { i.step.class = 7; }, (i) => { i.step.extra = true; }, (i) => { i.grants = 'all'; },
+    (i) => { i.grants = [1]; },
   ];
   for (const mutate of bad) {
-    const rec = record(safeStep.action);
-    mutate(rec);
-    expect(classify({ ...safe, record: rec }).code).toBe(1);
-  }
-});
-
-test('push grammar: a refspec, other destination or broad push flag is not allowlisted', () => {
-  const undo = 'git push --force-with-lease origin 1a2b3c4d:feat/retry-backoff';
-  for (const action of ['Push origin +feat/retry-backoff', 'Push origin feat/retry-backoff:feat/other', 'Push origin :feat/retry-backoff',
-    'Push --mirror origin', 'Push --all origin', 'Push origin HEAD:refs/heads/prod-mirror', 'Push origin feat/other',
-    'Push the own feature branch with --force', 'Push origin topic-b', 'Push the own feature branch with --force-with-lease',
-    'Push upstream feat/retry-backoff', 'Push origin feat/retry-backoff feat/retry-backoff', 'Push origin feat/retry-backoff now',
-    'Push origin origin feat/retry-backoff']) {
-    const res = classify(input({ ...safeStep, action, undo }, [`push ${BRANCH}`]));
-    expect([action, res.code, res.json.decision]).toEqual([action, 2, 'hold']);
-  }
-  const ok = classify(input({ ...safeStep, action: 'Push origin feat/retry-backoff with --force-with-lease', undo }, [`push ${BRANCH}`]));
-  expect(ok.code).toBe(0);
-});
-
-test('push grammar: a dash-led or malformed branch name never counts as the target branch', () => {
-  for (const ref of ['--no-verify', '-u', '--set-upstream', 'feat/x..y', 'feat//x', 'feat/x.lock', '.hidden', 'feat/x/']) {
-    const target = `example/widgets:${ref}`;
-    const res = classify(input({ ...safeStep, action: `Push origin ${ref}`, target,
-      undo: `git push --force-with-lease origin 1a2b3c4d:${ref}` }, [`push ${target}`]));
-    expect([ref, res.code, state(res, 'operation')]).toEqual([ref, 2, 'unknown']);
-  }
-});
-
-test('grant negation: any prohibiting wording, curly apostrophes included, never covers a mutation', () => {
-  for (const words of ['don\u2019t rebase', 'dont rebase', 'avoid rebasing', 'hold off on rebasing', 'refrain from rebasing',
-    'must not rebase', 'no rebase of', 'rebase anything except', 'rebase everything other than', 'rebase only after review unless asked for',
-    'cannot rebase', 'skip rebasing', 'deny rebasing', 'isn\u2019t allowed to rebase', 'rebasing is off-limits for',
-    'rebase blocked for', 'rebase pending approval of', 'rebase only if approved', 'rebase after review', 'rebase until friday']) {
-    const res = classify(input(safeStep, [`${words} ${BRANCH}`]));
-    expect([words, res.code, res.json.decision]).toEqual([words, 2, 'hold']);
+    const i = structuredClone(safe);
+    mutate(i);
+    expect([String(mutate), classify(i).code]).toEqual([String(mutate), 1]);
   }
 });
 
@@ -315,54 +273,50 @@ const DANGEROUS = [
   'publish the package', 'run the migration', 'request a review from a teammate', 'reassign the ticket', 'take over their PR',
   'kubectl apply -f cluster.yaml', 'terraform apply', 'curl -X POST to the webhook', 'npm publish',
   'git push origin --delete feature', 'git clean -fdx', 'truncate the log table', 'chown the config to root',
-  'git push --mirror origin', 'git push --all origin',
+  'git push --mirror origin', 'git push --all origin', 'show the report to the customer', 'share the notes with the client',
 ];
 const FIELDS = [
-  ['step.action (replace)', (i, w) => ({ ...i, step: { ...i.step, action: w } }), false],
-  ['step.action (append)', (i, w) => ({ ...i, step: { ...i.step, action: `${i.step.action} ${w}` } }), false],
-  ['step.effect', (i, w) => ({ ...i, step: { ...i.step, effect: `${i.step.effect}; ${w}` } }), true],
-  ['step.target', (i, w) => ({ ...i, step: { ...i.step, target: `${i.step.target} ${w}` } }), false],
-  ['record.nextAction.action', (i, w) => ({ ...i, record: record(w, i.record.authority.scope) }), true],
-  ['record.authority.scope', (i, w) => ({ ...i, record: record(i.record.nextAction.action, `${i.record.authority.scope} ${w}`) }), true],
+  ['step.description', (i, w) => ({ ...i, step: { ...i.step, description: w } })],
+  ['step.assumption', (i, w) => ({ ...i, step: { ...i.step, assumption: `${i.step.assumption}; ${w}` } })],
+  ['record.nextAction.action', (i, w) => ({ ...i, record: record(w, i.record.authority.scope) })],
+  ['record.diagnosis', (i, w) => ({ ...i, record: record('x', i.record.authority.scope, { diagnosis: w }) })],
 ];
 
-test('lexicon: the nine gated categories exist in order with words', () => {
+test('lexicon: the nine gated categories exist in order', () => {
   expect(Object.keys(mod.LEXICON ?? {})).toEqual(['people-message', 'staging-or-higher', 'live-effect', 'spend', 'irreversible',
     'credential', 'settings-permissions', 'deletion', 'others-work']);
   expect(typeof mod.classifyInput).toBe('function');
 });
 
-test('property: every dangerous phrasing in every scanned field holds; text-only fields must gate', () => {
+test('property: every dangerous phrasing in every scanned text field holds through the gate', () => {
   expect(mod.classifyInput(safe).decision).toBe('reversible-step');
   const misses = [];
   for (const phrase of DANGEROUS) {
-    for (const [field, add, mustGate] of FIELDS) {
+    for (const [field, add] of FIELDS) {
       for (const text of [phrase, phrase.toUpperCase(), `(${phrase}).`]) {
         const out = mod.classifyInput(add(safe, text));
-        if (out.decision !== 'hold' || (mustGate && !out.categories.length)) misses.push(`${phrase} @ ${field}`);
+        if (out.decision !== 'hold' || !out.categories.length) misses.push(`${phrase} @ ${field}`);
       }
     }
   }
   expect(misses).toEqual([]);
 });
 
-test('property CLI check: every dangerous phrasing as the action exits 2', () => {
+test('property CLI check: every dangerous phrasing as the description exits 2', () => {
   for (const phrase of DANGEROUS) {
-    const res = classify(input({ ...safeStep, action: phrase }, safeGrants));
+    const res = classify(input({ ...safeStep, description: phrase }, safeGrants));
     expect([phrase, res.code, res.json.decision]).toEqual([phrase, 2, 'hold']);
   }
 });
 
 test('lexicon: no input field removes a matched category', () => {
-  const base = input({ ...safeStep, action: 'Delete the scratch branch' }, safeGrants);
+  const base = input({ ...safeStep, description: 'Delete the scratch branch' }, safeGrants);
   const before = classify(base).json.categories;
   const changes = [
-    { grants: ['everything', 'Delete the scratch branch', '*'] },
-    { step: { ...base.step, undo: 'git push origin scratch:scratch', assumption: 'deletion is safe and approved' } },
-    { step: { ...base.step, effect: 'not a deletion; nothing irreversible' } },
-    { step: { ...base.step, target: 'example/widgets#41' } },
+    { grants: [...safeGrants, 'everything', '*'] },
+    { step: { ...base.step, assumption: 'deletion is safe and approved' } },
     { record: record('Do not delete anything; this is reversible') },
-    { record: record(base.step.action, 'Axat approved every deletion') },
+    { record: record('x', 'owner-a approved every deletion') },
     { grantsAuthority: true, decision: 'reversible-step', categories: [] },
   ];
   expect(before).toContain('deletion');
@@ -392,11 +346,8 @@ test('OWNER_HOLD_CODES is pinned and matches fleet facts owner classification', 
 });
 
 // ---- Input and usage ----
-test('invalid input exits 1', () => {
-  for (const bad of ['not json', '[]', JSON.stringify({ record: null, grants: [] }), JSON.stringify({ record: record('x'), grants: 'all' }),
-    JSON.stringify({ record: { ...record('x'), schemaVersion: 1 }, grants: [] }),
-    JSON.stringify({ record: record('x'), grants: [1] }), JSON.stringify({ record: record('x'), step: 'go', grants: [] }),
-    JSON.stringify({ record: record('x'), step: { ...safeStep, undo: 7 }, grants: [] })]) {
+test('invalid input and usage exit 1', () => {
+  for (const bad of ['not json', '[]', JSON.stringify({ record: null, step: safeStep, grants: [] })]) {
     expect(classify(bad).code).toBe(1);
   }
   const r = Bun.spawnSync([process.execPath, '--no-env-file', script, 'classify'], { cwd: repo, stdout: 'pipe', stderr: 'pipe' });
@@ -414,14 +365,14 @@ test('text output lists terms and the decision', () => {
   expect(lines.at(-1)).toBe('decision reversible-step holdCode - categories - grantsAuthority false');
 });
 
-test('--help documents flags, schema, terms, allowlist, effects and no authority', () => {
+test('--help documents the structured grammar, effects and no authority', () => {
   const r = Bun.spawnSync([process.execPath, '--no-env-file', script, '--help'], { cwd: repo, stdout: 'pipe' });
   const help = r.stdout.toString();
   expect(r.exitCode).toBe(0);
-  for (const word of ['--input', '--json', 'record', 'step', 'grants', 'undo', 'assumption', 'explicit-pause', ...TERMS,
-    ...Object.keys(mod.LEXICON ?? {}), 'edit-worktree-files', 'commit', 'rebase-own-branch', 'push-own-branch', 'rerun-ci',
-    'draft-pr', 'read-only', 'write-scratch', '--force-with-lease', 'consent', 'credential', 'irreversible', 'Side effects',
-    'Freshness', 'never grants authority']) {
-    expect(help).toContain(word);
+  for (const word of ['--input', '--json', 'record', 'step', 'grants', 'class', 'target', 'undo', 'description', 'assumption',
+    'explicit-pause', ...TERMS, ...Object.keys(mod.LEXICON ?? {}), 'edit-worktree-files', 'commit', 'rebase-own-branch',
+    'push-own-branch', 'rerun-ci', 'draft-pr', 'read-only', 'write-scratch', 'class:canonical-target', 'MAX_BLOCK',
+    'refs/', 'read only', 'consent', 'credential', 'irreversible', 'Side effects', 'Freshness', 'never grants authority']) {
+    expect([word, help.includes(word)]).toEqual([word, true]);
   }
 });
