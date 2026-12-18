@@ -488,3 +488,13 @@ test('help identifies the overview threshold and where to find details', () => {
   const { out } = invoke('--help');
   for (const text of ['12px', '860px', 'merge order', 'summary']) expect(out).toContain(text);
 });
+
+test('missing measurement renderer holds without printing draft details', async () => {
+  const dir = mkdtempSync(`${scratch}/no-pele-`);
+  const copy = `${dir}/ticket-check.js`;
+  await Bun.write(copy, Bun.file(script));
+  writeFileSync(`${dir}/draft.json`, JSON.stringify(draft()));
+  const result = Bun.spawnSync([process.execPath, copy, `${dir}/draft.json`, '--mermaid']);
+  expect(result.exitCode).toBe(2);
+  expect(result.stderr.toString()).toBe('hold: renderer unavailable\n');
+});
