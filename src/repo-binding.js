@@ -40,18 +40,21 @@ Exit codes: 0 preview, applied or unchanged; 2 hold; 1 bad arguments only.`;
 // Variables passed through to git and gh. Everything else, including GIT_DIR, GIT_INDEX_FILE,
 // GIT_CONFIG_*, GIT_EXEC_PATH, GIT_SSH*, askpass, proxy and GH_HOST, is dropped, so that a
 // caller's environment cannot redirect a repository, run a hook or authenticate elsewhere.
-const PASS_ENV = ['PATH', 'HOME', 'TMPDIR', 'USER', 'XDG_CONFIG_HOME', 'XDG_RUNTIME_DIR',
-  'DBUS_SESSION_BUS_ADDRESS', 'GH_TOKEN', 'GITHUB_TOKEN', 'GH_CONFIG_DIR'];
+// GH_CONFIG_DIR and XDG_CONFIG_HOME stay out, because a chosen gh config could redirect its requests.
+const PASS_ENV = ['PATH', 'HOME', 'TMPDIR', 'USER', 'XDG_RUNTIME_DIR',
+  'DBUS_SESSION_BUS_ADDRESS', 'GH_TOKEN', 'GITHUB_TOKEN'];
+const PINNED = { LANG: 'C', LC_ALL: 'C', GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' };
 
 /** Builds a spawn environment from the allowlist, pinned to github.com, plus trusted extras. */
 export function spawnEnv(extra = {}) {
   /** @type {Record<string, string>} */
-  const env = { LANG: 'C', LC_ALL: 'C', GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' };
+  const env = {};
   for (const key of PASS_ENV) {
     const value = Bun.env[key];
     if (value !== undefined) env[key] = value;
   }
-  return { ...env, ...extra };
+  // Pinned values come last, because no extra may move gh off github.com.
+  return { ...env, ...extra, ...PINNED };
 }
 
 /** A short reason for an operational error: its code when it has one. */
@@ -81,13 +84,34 @@ export function defaultRun(cmd, { cwd, env, input } = {}) {
   };
 }
 
-const validName = name => typeof name === 'string' && NAME.test(name) && !name.split('/').includes('..');
+const validName = name => typeof name === 'string' && NAME.test(name) &&
+  !name.split('/').some(part => /^\.+$/.test(part));
+// HOME must be absolute, because a relative or missing one would read approvals from the working directory.
+const validHome = home => typeof home === 'string' && home.startsWith('/');
+const STATE_DIR = '.local/state/axstack';
 const validId = id => Number.isSafeInteger(id) && id > 0;
 const validRecord = r => r && validId(r.id) && validId(r.ownerId) && validName(r.fullName) &&
   Object.keys(r).length === 3;
 
+// The state directory must be a real directory owned by this user when it exists, because a link could
+// point approvals elsewhere.
+function stateDirHold(home) {
+  let stat;
+  try {
+    stat = lstatSync(`${home}/${STATE_DIR}`);
+  } catch (error) {
+    return error?.code === 'ENOENT' ? null : `${STATE_DIR} could not be read (${errorReason(error)})`;
+  }
+  if (!stat.isDirectory()) return `${STATE_DIR} must be a directory (ENOTDIR)`;
+  if (stat.uid !== process.geteuid()) return `${STATE_DIR} must be owned by this user`;
+  return null;
+}
+
 /** @returns {{bindings: Record<string, {id: number, ownerId: number, fullName: string}>} | {hold: string}} */
 export function readBindings(home) {
+  if (!validHome(home)) return { hold: 'HOME must be an absolute path' };
+  const dir = stateDirHold(home);
+  if (dir) return { hold: dir };
   const path = `${home}/${BINDING_PATH}`;
   let stat;
   let text;
@@ -154,6 +178,7 @@ const trusted = (meta, name) => meta?.full_name === name && meta.private === tru
  * @returns {{repo?: string, hold?: string}}
  */
 export function verifyBound(run, record) {
+  if (!validRecord(record)) return { hold: 'the binding record is incomplete or invalid' };
   const fetched = fetchRepo(run, record.fullName);
   if ('hold' in fetched) return fetched;
   const { meta } = fetched;
@@ -202,7 +227,10 @@ const same = (a, b) => a.id === b.id && a.ownerId === b.ownerId && a.fullName ==
 export function bindRepos({ home, repos, apply = false, run = defaultRun }) {
   const named = Object.entries(repos).filter(([, name]) => name !== undefined);
   const result = { action: apply ? 'applied' : 'preview', records: {}, holds: [] };
+  if (!validHome(home)) return { ...result, action: 'hold', holds: ['HOME must be an absolute path'] };
   if (!named.length) return { ...result, action: 'hold', holds: ['name --context or --state'] };
+  const unknown = named.filter(([role]) => !ROLES.includes(role));
+  if (unknown.length) return { ...result, action: 'hold', holds: unknown.map(([role]) => `unknown role ${role}`) };
   const bad = named.filter(([, name]) => !validName(name));
   if (bad.length) return { ...result, action: 'hold', holds: bad.map(([role]) => `--${role} must be owner/name`) };
   const read = readBindings(home);
