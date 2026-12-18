@@ -143,6 +143,8 @@ describe('parseObservation on valid samples', () => {
     expect(parse({ 'pgrep.rc': '2' }).host).toBe('io');
     expect(fact({ 'gpu.rc': '1' }, 'gpu')).toBe(false);
     expect(fact({ 'gpu.rc': '127' }, 'gpu')).toBe('unknown');
+    expect(fact({ 'gpu.rc': '255' }, 'gpu')).toBe('unknown');
+    expect(parse({ 'gpu.rc': '255' }).host).toBe('io');
   });
 
   test('the Ardia CLI must be a regular executable file that answers methods', () => {
@@ -184,7 +186,7 @@ describe('parseObservation on valid samples', () => {
   });
 
   test('counts come only from a source that exited 0', () => {
-    expect(fact({ cpus: '' }, 'cpus')).toBe('unknown');
+    expect(fact({ cpus: 'err' }, 'cpus')).toBe('unknown');
     expect(fact({ cpus: '0' }, 'cpus')).toBe('unknown');
     expect(fact({ 'cpus.rc': '1' }, 'cpus')).toBe('unknown');
     expect(fact({ 'mem.rc': '2' }, 'mem.available.kib')).toBe('unknown');
@@ -224,6 +226,15 @@ describe('the strict grammar rejects the whole observation', () => {
       { cpus: '08' },
       { cpus: '8 ' },
       { cpus: '?multiline' },
+      { cpus: '' },
+      { 'gpu.rc': '256' },
+      { 'pgrep.rc': '999' },
+      { 'cpus.rc': '300' },
+      { 'mem.rc': '256' },
+      { 'kvm.w': '260' },
+      { 'ardia.ready.rc': '256' },
+      { 'sock.run.rc': '256' },
+      { 'mem.available': 'MemAvailable: 3500 kB ?unterminated' },
       { 'cpus.rc': '' },
       { 'pgrep.rc': '00' },
       { 'pgrep.rc': ' 0' },
@@ -295,8 +306,16 @@ describe('the strict grammar rejects the whole observation', () => {
       ['ps.ls=0', ...asLines(supply('AC', 'Mains', '1 ')), 'ps.end=ok'],
       ['ps.ls=0', ...asLines(supply('BAT1', 'Battery', 'absent', '?multiline')), 'ps.end=ok'],
       ['ps.ls=0', `${MAINS_ON[0]} extra`, ...MAINS_ON.slice(1), 'ps.end=ok'],
+      ['ps.ls=0', ...asLines(supply('.', 'Battery')), 'ps.end=ok'],
+      ['ps.ls=0', ...asLines(supply('..', 'Battery')), 'ps.end=ok'],
+      ['ps.ls=0', ...asLines(supply('a'.repeat(256), 'Battery')), 'ps.end=ok'],
+      ['ps.ls=0', ...asLines(supply('a'.repeat(1_000_000), 'Battery')), 'ps.end=ok'],
     ];
-    for (const section of bad) expect([section, rejects(withSection(section))]).toEqual([section, true]);
+    for (const section of bad) {
+      const label = section.map((line) => line.slice(0, 40));
+      expect([label, rejects(withSection(section))]).toEqual([label, true]);
+    }
+    expect(rejects(withSection(['ps.ls=0', ...asLines(supply('a'.repeat(255), 'Battery')), 'ps.end=ok']))).toBe(false);
   });
 
   test('for every single-line mutation of a valid sample', () => {
@@ -315,9 +334,15 @@ describe('the strict grammar rejects the whole observation', () => {
     const swapped = [...valid];
     [swapped[open], swapped[close]] = [swapped[close], swapped[open]];
     mutants.push(['swap frame markers', swapped]);
+    const swapLine = (key, line) => valid.map((old) => (old.startsWith(`${key}=`) ? line : old));
+    mutants.push(['exit status 256', swapLine('gpu.rc', 'gpu.rc=256')]);
+    mutants.push(['exit status 999', swapLine('pgrep.rc', 'pgrep.rc=999')]);
+    for (const name of ['.', '..', 'a'.repeat(256), 'a'.repeat(1_000_000)]) {
+      mutants.push([`supply name of ${name.length} chars`, valid.map((line) => line.replace(/^ps=AC /, `ps=${name} `))]);
+    }
     const survivors = mutants.filter(([, lines]) => !rejects(`${lines.join('\n')}\n`)).map(([name]) => name);
     expect(survivors).toEqual([]);
-    expect(mutants.length).toBe(valid.length * 3 + 2 + 1);
+    expect(mutants.length).toBe(valid.length * 3 + 2 + 1 + 2 + 4);
   });
 });
 
@@ -393,7 +418,7 @@ describe('classify through the single entry point', () => {
 // ---------- the probe under real shells ----------
 
 const SHELLS = ['sh', 'bash', 'fish'].filter((shell) => Bun.which(shell));
-const PROBE_TOOLS = ['find', 'id', 'ls', 'nproc', 'pgrep', 'sleep', 'timeout'];
+const PROBE_TOOLS = ['id', 'ls', 'nproc', 'pgrep', 'sleep', 'timeout', 'tr'];
 const SCRIPT_PREFIX = "/bin/sh -c '";
 const UID = String(process.getuid());
 const CLI = '.local/share/ardia-gpui/ProgramsV3/cli/current/bin/ardia';
@@ -442,7 +467,14 @@ function runProbe({ shell = 'sh', hide = [], fakes = {}, setup, inspect } = {}) 
     for (const [from, to] of Object.entries(setup?.(root, home) ?? {})) command = command.replaceAll(from, to);
     const run = Bun.spawnSync([Bun.which(shell), '-c', command], {
       cwd: home,
-      env: { PATH: bin, HOME: home, XDG_CONFIG_HOME: join(root, 'xdg'), XDG_DATA_HOME: join(root, 'xdg') },
+      env: {
+        PATH: bin,
+        HOME: home,
+        XDG_CONFIG_HOME: join(root, 'xdg'),
+        XDG_DATA_HOME: join(root, 'xdg'),
+        XDG_STATE_HOME: join(root, 'xdg'),
+        XDG_CACHE_HOME: join(root, 'xdg'),
+      },
     });
     const text = run.stdout.toString();
     return inspect ? { text, inspected: inspect() } : text;
@@ -482,7 +514,7 @@ function supplies(tree, { chassis = null, unreadable = [], classMode = null } = 
 }
 
 // Builds the probing user's runtime dir and the X11 dir; other users' dirs are never searched.
-function displays({ ownUnreadable = false, otherUnreadable = false, missing = false } = {}) {
+function displays({ ownUnreadable = false, otherUnreadable = false, x11Unreadable = false, missing = false } = {}) {
   return (root) => {
     const runUser = join(root, 'run-user');
     const x11 = join(root, 'x11');
@@ -494,6 +526,7 @@ function displays({ ownUnreadable = false, otherUnreadable = false, missing = fa
         chmodSync(join(runUser, '4242'), 0o000);
       }
       if (ownUnreadable) chmodSync(join(runUser, UID), 0o000);
+      if (x11Unreadable) chmodSync(x11, 0o000);
     }
     return { '/run/user': runUser, '/tmp/.X11-unix': x11 };
   };
@@ -510,6 +543,27 @@ function lids(states) {
     });
     return { '/proc/acpi/button/lid': dir };
   };
+}
+
+// Probes display with real Unix sockets (and plain files) in the runtime and X11 dirs.
+function probeSockets(shell, { run = [], x11 = [], runFiles = [], x11Files = [] }) {
+  const root = mkdtempSync(join(TMP, 'probe-sock-'));
+  const servers = [];
+  try {
+    const runDir = join(root, 'run-user', UID);
+    const x11Dir = join(root, 'x11');
+    mkdirSync(runDir, { recursive: true });
+    mkdirSync(x11Dir);
+    for (const name of run) servers.push(Bun.listen({ unix: join(runDir, name), socket: { data() {} } }));
+    for (const name of x11) servers.push(Bun.listen({ unix: join(x11Dir, name), socket: { data() {} } }));
+    for (const name of runFiles) writeFileSync(join(runDir, name), '');
+    for (const name of x11Files) writeFileSync(join(x11Dir, name), '');
+    const setup = () => ({ '/run/user': join(root, 'run-user'), '/tmp/.X11-unix': x11Dir });
+    return probeFact('display', { shell, setup });
+  } finally {
+    for (const server of servers) server.stop(true);
+    removeFixture(root);
+  }
 }
 
 describe('PROBE', () => {
@@ -540,7 +594,8 @@ describe('PROBE', () => {
       const home = mkdtempSync(join(TMP, 'probe-echo-'));
       try {
         const echo = PROBE.replace('/bin/sh -c ', 'printf %s ');
-        const run = Bun.spawnSync([Bun.which(shell), '-c', echo], { env: { PATH: process.env.PATH, HOME: home } });
+        const env = { PATH: process.env.PATH, HOME: home, XDG_STATE_HOME: join(home, 'state') };
+        const run = Bun.spawnSync([Bun.which(shell), '-c', echo], { env });
         expect(run.stdout.toString()).toBe(PROBE.slice(SCRIPT_PREFIX.length, -1));
       } finally {
         rmSync(home, { recursive: true, force: true });
@@ -559,6 +614,7 @@ describe('PROBE', () => {
             XDG_CONFIG_HOME: join(shellState, 'config'),
             XDG_DATA_HOME: join(shellState, 'data'),
             XDG_CACHE_HOME: join(shellState, 'cache'),
+            XDG_STATE_HOME: join(shellState, 'state'),
           },
         });
         expect(run.exitCode).toBe(0);
@@ -712,14 +768,68 @@ describe('PROBE', () => {
       expect(probeFact('mem.available.kib', { shell, setup: good })).toBe(3500);
     });
 
+    test(`NUL bytes and broken framing turn values into err under ${shell}`, () => {
+      const ac = (tree) => probeFact('ac', { shell, setup: supplies(tree, { chassis: 3 }) });
+      expect(ac({ AC: { type: 'Mains', online: '1\0\n' } })).toBe('unknown');
+      expect(ac({ AC: { type: 'Mains\0\n', online: 1 } })).toBe('unknown');
+      expect(ac({ BAT0: { type: 'Battery', scope: 'Device\0\n' } })).toBe('unknown');
+      expect(ac({ AC: { type: 'Mains', online: '1\n\n' } })).toBe('unknown');
+      expect(ac({ AC: { type: 'Mains', online: '\n' } })).toBe('unknown');
+      expect(ac({ AC: { type: 'Mains', online: 1 } })).toBe(true);
+      const cpus = (script) => probeFact('cpus', { shell, fakes: { nproc: script } });
+      expect(cpus('printf "8\\000\\n"')).toBe('unknown');
+      expect(cpus('printf "8\\n\\n"')).toBe('unknown');
+      expect(cpus('printf "8"')).toBe('unknown');
+      expect(cpus('printf "8\\n"')).toBe(8);
+      const memory = (text) =>
+        probeFact('mem.available.kib', {
+          shell,
+          setup: (root) => {
+            writeFileSync(join(root, 'meminfo'), text);
+            return { '/proc/meminfo': join(root, 'meminfo') };
+          },
+        });
+      expect(memory('MemTotal:  16000000 kB\nMemAvailable:  3500 kB\n')).toBe(3500);
+      expect(memory('MemTotal:  16000000 kB\nMemAvailable:  35\u000000 kB\n')).toBe('unknown');
+      expect(memory('MemTotal:  16000000 kB\nMemAvailable:  3500 kB\nMemAvailable:  99')).toBe('unknown');
+      expect(memory('MemTotal:  16000000 kB\nMemAvailable:  3500 kB')).toBe('unknown');
+      const host = (text) =>
+        parseObservation(
+          runProbe({
+            shell,
+            setup: (root) => {
+              writeFileSync(join(root, 'hostname'), text);
+              return { '/proc/sys/kernel/hostname': join(root, 'hostname') };
+            },
+          }),
+          AT,
+        ).host;
+      expect(host('io\n')).toBe('io');
+      expect(host('io\0\n')).toBeNull();
+      expect(host('i\0o\n')).toBeNull();
+    });
+
+    test(`each socket dir counts only its own family under ${shell}`, () => {
+      expect(probeSockets(shell, { run: ['wayland-0'] })).toBe(true);
+      expect(probeSockets(shell, { x11: ['X0'] })).toBe(true);
+      expect(probeSockets(shell, { run: ['wayland-12'], x11: ['X12'] })).toBe(true);
+      expect(probeSockets(shell, { x11: ['X0-backup'] })).toBe(false);
+      expect(probeSockets(shell, { run: ['X12'] })).toBe(false);
+      expect(probeSockets(shell, { x11: ['wayland-7'] })).toBe(false);
+      expect(probeSockets(shell, { run: ['wayland-'] })).toBe(false);
+      expect(probeSockets(shell, { run: ['wayland-0x'] })).toBe(false);
+      expect(probeSockets(shell, { x11: ['X'] })).toBe(false);
+      expect(probeSockets(shell, { runFiles: ['wayland-0'], x11Files: ['X0'] })).toBe(false);
+    });
+
     test(`display reads only the own runtime dir and fails closed under ${shell}`, () => {
       const display = (opts, hide) => probeFact('display', { shell, setup: displays(opts), hide });
       expect(display({})).toBe(false);
       expect(display({ missing: true })).toBe(false);
       expect(display({ otherUnreadable: true })).toBe(false);
       expect(display({ ownUnreadable: true })).toBe('unknown');
-      expect(display({}, ['find'])).toBe('unknown');
       expect(display({}, ['id'])).toBe('unknown');
+      expect(display({ x11Unreadable: true })).toBe('unknown');
     });
 
     test(`a stale fact spliced into a fresh probe observation is unknown under ${shell}`, () => {
