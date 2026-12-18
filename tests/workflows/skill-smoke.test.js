@@ -154,8 +154,8 @@ const RETIRED_PATTERNS = {
   ],
   forbiddenHostRefs: ['/home/', '/Users/', 'C:\\', '~/.agents', 'matt-pocock', 'poteto', 'haoshoku'],
   readOnlySymlink: /\bread[-\s]+only\b[^.!?]{0,160}\bsymlink(?:s|ed|ing)?\b|\bsymlink(?:s|ed|ing)?\b[^.!?]{0,160}\bread[-\s]+only\b/i,
-  // Hydrogen is the scoped Council proposal pin beside Neon.
-  retiredGemini: /\bgemini\b(?!-4-(?:neon|hydrogen)\b)/i,
+  // Keep Hydrogen for existing pins alongside Helium and Neon.
+  retiredGemini: /\bgemini\b(?!(?:-helium|-4-(?:neon|hydrogen))\b)/i,
 };
 
 function normalizeSegs(segs) {
@@ -437,7 +437,7 @@ function checkSafetyGates(base) {
       geminiText = geminiText.replace('(Claude|GPT|ChatGPT|Gemini|Codex|OpenAI|Anthropic|Google)', 'vendor-names');
     }
     if (RETIRED_PATTERNS.retiredGemini.test(geminiText)) {
-      issues.push(`${repoRel}: retired non-gemini-4-neon reference`);
+      issues.push(`${repoRel}: unsupported Gemini model reference`);
     }
   }
   return issues;
@@ -614,6 +614,14 @@ test('fixture: safety gates catch retired runtime, predecessor, host paths, read
   });
   expect(checkSafetyGates(leakedSymlink).length).toBeGreaterThan(0);
 
+  const script = 'skills/axstack/scripts/quota-spend.js';
+  const scan = (text) => checkSafetyGates(makeRepo({ ...VALID_REPO, [script]: text }));
+  for (const id of ['gemini-helium', 'gemini-helium-high']) {
+    expect(scan(id)).toEqual([]);
+  }
+  for (const text of ['gemini-4-helium', "m.startsWith('gemini-')"]) {
+    expect(scan(text)).toEqual([`${script}: unsupported Gemini model reference`]);
+  }
   const leakedGemini = makeRepo({
     ...VALID_REPO,
     'skills/axstack/references/contracts.md': 'Dispatch gemini-4.1-neon.\n',
