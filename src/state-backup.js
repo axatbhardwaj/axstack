@@ -333,7 +333,8 @@ function push({ record, host, files, contents, run, remoteUrl, tmpdir, now, limi
     writeFileSync(env.GIT_CONFIG_GLOBAL, '', { mode: 0o600 });
     mkdirSync(work, { mode: 0o700 });
     mkdirSync(blobs, { mode: 0o700 });
-    if (git(['init', '-q', '-b', 'backup']).code) return { hold: 'git init failed' };
+    // An empty template keeps sample hooks and template config out of the temporary repository.
+    if (git(['init', '-q', '--template=', '-b', 'backup']).code) return { hold: 'git init failed' };
     const remote = git(['ls-remote', '--exit-code', url, branch]);
     let parent = null;
     if (remote.code === 0) {
