@@ -44,7 +44,7 @@ function fixture(linked, driver = caps({ codexModels: ['gpt-6.2-sol'] }), reread
   const usage = [hub([account('c1', 'claudeAgent', [weekly(30), scoped('Fable', 20)]),
     account('x1', 'codex', [weekly(20, 84, 'primary')])]), agy({ neonWeekly: 0.7 })];
   const base = ['--council', '--phase', 'recovery', '--capabilities', write('caps.json', driver),
-    '--settings', write('settings.json', settings()), '--usage-file', write('usage.json', usage), '--now', iso(now), '--json'];
+    '--settings', write('settings.json', settings()), '--usage-file', write('usage.json', usage), '--now', typeof now === 'string' ? now : iso(now), '--json'];
   if (catalogOmit) {
     mkdirSync(join(dir, 'caches'));
     for (const c of catalogs(catalogOmit)) write(join('caches', `${c.instanceId}.json`), c);
@@ -421,4 +421,225 @@ describe('characterisation: pick() and bare Council output', () => {
     const r = go();
     expect(sha(r.stdout), r.stdout).toBe(digest);
   });
+});
+
+// A real orchestrator_capabilities payload read on 18 Dec 2026, sanitized: thread IDs, feature flags and inherited model removed.
+const REAL = { inheritedProviderInstanceId: 'claudeAgent', providers: [
+  { providerInstanceId: 'codex', driverKind: 'codex', displayName: 'Codex Pool', canRunChildTask: true,
+    canRunCrossProviderChildTask: true, constraints: [], models: ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna']
+      .map((id) => ({ id, options: [{ id: 'reasoningEffort', values: ['low', 'medium', 'high', 'xhigh', 'max'], default: 'medium' },
+        { id: 'serviceTier', values: ['default', 'priority'], default: 'default' },
+        { id: 'cyberAccessProgram', values: ['standard'], default: 'standard' }] })) },
+  { providerInstanceId: 'claudeAgent', driverKind: 'claudeAgent', displayName: 'Claude Pool', canRunChildTask: true,
+    canRunCrossProviderChildTask: true, constraints: [], models: ['claude-opus-5-5', 'claude-fable-5-2', 'claude-sonnet-5-5',
+      'claude-haiku-5-5'].map((id) => ({ id, options: [{ id: 'effort', values: ['low', 'medium', 'high', 'xhigh', 'max'],
+      default: 'medium' }, { id: 'ultracode', values: [false, true] }] })) },
+  { providerInstanceId: 'cursor', driverKind: 'cursor', displayName: 'Grok Build', models: [], canRunChildTask: false,
+    canRunCrossProviderChildTask: false, constraints: ['Provider instance is disabled.'] },
+  { providerInstanceId: 'antigravity', driverKind: 'antigravity', displayName: 'Antigravity', canRunChildTask: true,
+    canRunCrossProviderChildTask: true, constraints: [], runtimeModes: ['approval-required', 'auto-accept-edits', 'auto', 'full-access'],
+    models: ['gemini-4-neon', 'gemini-4-hydrogen'].map((id) => ({ id, options: [{ id: 'thought_level',
+      values: ['low', 'medium', 'high', 'xhigh'], default: 'high' }] })) },
+  { providerInstanceId: 'kiro', driverKind: 'kiro', displayName: 'Kiro', models: [{ id: 'default', label: 'Kiro default' }],
+    runtimeModes: ['approval-required', 'full-access'], canRunChildTask: false, canRunCrossProviderChildTask: false,
+    constraints: ['Provider instance is disabled.'] },
+] };
+
+const DRIVER_OF = { claude: 'claudeAgent', openai: 'codex', google: 'antigravity' };
+const parented = (c, parent) => ({ ...c, inheritedProviderInstanceId: parent });
+const tweak = (c, id, patch) => ({ ...c, providers: c.providers.map((p) => (p.providerInstanceId === id ? { ...p, ...patch } : p)) });
+const LACKS_ASTRA = parented(caps({ codexModels: ['gpt-6.2-sol'] }), 'claudeAgent');
+
+describe('review round 2: one source per seat under the first read parent', () => {
+  const openaiSeats = (plan) => seats(plan).filter((s) => s.lab === 'openai');
+
+  test('a re-read or linked host that changes the parent never clears a target denial', () => {
+    const denied = tweak(parented(caps(), 'codex'), 'codex', { canRunCrossProviderChildTask: false });
+    const allowed = parented(caps(), 'codex');
+    const reread = fixture(undefined, LACKS_ASTRA, denied).today();
+    expect([reread.exitCode, reread.json.action]).toEqual([2, 'held']);
+    const control = fixture(undefined, LACKS_ASTRA, allowed).today();
+    for (const seat of openaiSeats(control.json)) expect(seat.reason).toBe('catalog re-read');
+    const linked = fixture([host('bad', { capabilities: denied }), host('good', { capabilities: allowed })], LACKS_ASTRA).withLinked();
+    for (const seat of openaiSeats(linked.json)) expect(seat.placement.label).toBe('good');
+    expect(fixture([host('bad', { capabilities: denied })], LACKS_ASTRA).withLinked().json.action).toBe('held');
+    // A genuine same-provider parent in the first read exempts the same host only, never a linked one.
+    const sameParent = parented(caps({ codexModels: ['gpt-6.2-sol'] }), 'codex');
+    const same = fixture(undefined, sameParent, denied).today();
+    for (const seat of openaiSeats(same.json)) expect(seat.reason).toBe('catalog re-read');
+    expect(fixture([host('bad', { capabilities: denied })], sameParent).withLinked().json.action).toBe('held');
+  });
+
+  test('one strict validator: booleans and models required, string or boolean values, null options, no duplicates', () => {
+    const fx = fixture([host('iobook')]);
+    const codex = caps().providers[0];
+    const bad = {
+      'missing cross boolean': tweak(caps(), 'codex', { canRunCrossProviderChildTask: undefined }),
+      'missing child boolean': tweak(caps(), 'codex', { canRunChildTask: undefined }),
+      'missing models': tweak(caps(), 'codex', { models: undefined }),
+      'numeric values': tweak(caps(), 'codex', { models: [{ id: ASTRA, options: [{ id: 'reasoningEffort', values: [1, 2] }] }] }),
+      'duplicate codex': { providers: [...caps().providers, { ...codex, canRunCrossProviderChildTask: false }] },
+    };
+    for (const [name, value] of Object.entries(bad)) {
+      const json = JSON.parse(JSON.stringify(value));
+      for (const args of [['--council', '--capabilities', fx.write('first.json', json), ...fx.base.slice(5)],
+        ['--role', 'axstack-author', '--capabilities', fx.write('first.json', json), ...fx.base.slice(5)],
+        [...fx.base, '--capabilities-reread', fx.write('again.json', json)]]) {
+        const r = run(args);
+        expect([r.exitCode, r.stdout], `${name}: ${args[0]}`).toEqual([1, '']);
+      }
+      const r = fixture([host('bad', { capabilities: json }), host('iobook')]).withLinked();
+      expect([r.exitCode, r.json.linkedHosts[0].state], name).toEqual([0, 'unknown']);
+      for (const seat of openaiSeats(r.json)) expect(seat.placement.label, name).toBe('iobook');
+    }
+    const nullOptions = { ...caps(), providers: [...caps().providers.slice(0, 2), { ...caps().providers[2],
+      models: [...caps().providers[2].models, { id: 'gemini-4-hydrogen', options: null }] }] };
+    expect(fixture(undefined, nullOptions).without().exitCode).toBe(0);
+    const placed = fixture([host('nulls', { capabilities: nullOptions })], LACKS_ASTRA).withLinked();
+    expect([placed.exitCode, placed.json.linkedHosts[0].state]).toEqual([0, 'pass']);
+  });
+
+  test('the real orchestrator_capabilities payload passes for every role and as a linked host', () => {
+    const fx = fixture([host('real', { capabilities: REAL })], REAL);
+    expect(fx.without().exitCode).toBe(0);
+    expect(run(['--role', 'axstack-author', ...fx.base.slice(3)]).exitCode).toBe(0);
+    const linked = fixture([host('real', { capabilities: REAL })], LACKS_ASTRA).withLinked();
+    expect([linked.exitCode, linked.json.linkedHosts[0].state]).toEqual([0, 'pass']);
+  });
+
+  test('a wrong-driver host never hides a later valid host', () => {
+    const noCodex = { providers: caps().providers.filter((p) => p.providerInstanceId !== 'codex') };
+    const wrong = tweak(caps(), 'codex', { driverKind: 'opencode' });
+    const r = fixture([host('wrong', { capabilities: wrong }), host('good')], noCodex).withLinked();
+    expect(r.exitCode).toBe(0);
+    for (const seat of openaiSeats(r.json)) expect(seat.placement.label).toBe('good');
+  });
+
+  test('an exhausted pool with a missing model holds and never asks for a re-read', () => {
+    const fx = fixture([host('iobook')]);
+    const cache = fx.write('cache.json', { version: 1, fetchedAt: iso(NOW), accounts: {}, holds: { openai: iso(NOW + 3600_000) } });
+    for (const r of [fx.without('--cache-file', cache), run([...fx.base, '--cache-file', cache,
+      '--capabilities-reread', fx.write('again.json', caps()), '--linked-capabilities', fx.linkedFile])]) {
+      expect([r.exitCode, r.json.action]).toEqual([2, 'held']);
+      expect(r.json).not.toHaveProperty('proposals');
+    }
+  });
+
+  test('readAt and --now compare as exact instants at both freshness bounds', () => {
+    const states = (now, readAts) => fixture(readAts.map((readAt, i) => host(`h${i}`, { readAt })), undefined, undefined, { now })
+      .withLinked().json.linkedHosts.map((h) => h.state);
+    expect(states(NOW, ['2026-12-12T12:00:00.0004Z', '2026-12-12T12:00:00.000Z', '2026-12-12T11:45:00Z',
+      '2026-12-12T11:44:59.9999Z'])).toEqual(['unknown', 'pass', 'pass', 'unknown']);
+    expect(states('2026-12-12T12:00:00.0004Z', ['2026-12-12T12:00:00.0004Z', '2026-12-12T12:00:00.0005Z',
+      '2026-12-12T11:45:00.0004Z', '2026-12-12T11:45:00.0003Z'])).toEqual(['pass', 'unknown', 'pass', 'unknown']);
+  });
+
+  test('a local Opus beats a linked Fable, also when only the re-read supplies Opus', () => {
+    const noClaude = caps({ claudeModels: [] });
+    const viaReread = fixture([host('iobook')], noClaude, caps({ claudeModels: ['claude-opus-5-5'] })).withLinked();
+    expect(viaReread.exitCode).toBe(0);
+    for (const seat of seats(viaReread.json).filter((s) => s.lab === 'claude')) {
+      expect([seat.target.model, seat.reason, seat.placement, seat.fallback?.from])
+        .toEqual(['claude-opus-5-5', 'catalog re-read', undefined, 'claude-fable-5-2']);
+    }
+    const viaHost = fixture([host('iobook')], noClaude).withLinked();
+    for (const seat of seats(viaHost.json).filter((s) => s.lab === 'claude')) {
+      expect([seat.target.model, seat.placement?.label, seat.fallback]).toEqual(['claude-fable-5-2', 'iobook', undefined]);
+    }
+  });
+});
+
+describe('generic: single-mutation matrix with a raw-JSON oracle', () => {
+  const effort = (t) => Object.values(t.options)[0];
+  // Independent of dispatch: does this raw read serve the exact target for this lab's driver?
+  const serves = (raw, t, lab) => {
+    const rows = raw.providers.filter((p) => p?.providerInstanceId === t.providerInstanceId);
+    const m = rows.length === 1 && rows[0].driverKind === DRIVER_OF[lab] && rows[0].canRunChildTask === true
+      ? rows[0].models.find((x) => x.id === t.model) : null;
+    return Boolean(m) && Object.entries(t.options).every(([k, v]) => (m.options ?? []).some((o) => o.id === k && o.values.includes(v)));
+  };
+  const crossOk = (raw, id) => raw.providers.find((p) => p.providerInstanceId === id)?.canRunCrossProviderChildTask === true;
+  const parentOk = (first, id) => !first.inheritedProviderInstanceId || first.inheritedProviderInstanceId === id
+    || crossOk(first, first.inheritedProviderInstanceId);
+  const sourceOf = (seat) => seat.placement ? `host:${seat.placement.label}` : seat.reason === 'catalog re-read' ? 'reread' : 'first';
+  function oracle(input, plan) {
+    for (const seat of seats(plan)) {
+      const t = seat.target;
+      const id = t.providerInstanceId;
+      expect(parentOk(input.first, id), seat.lab).toBe(true);
+      if (seat.placement) {
+        const h = input.hosts.find((x) => x.environmentId === seat.placement.environmentId);
+        expect(plan.linkedHosts.find((x) => x.environmentId === h.environmentId).state).toBe('pass');
+        expect([serves(h.capabilities, t, seat.lab), crossOk(h.capabilities, id)], seat.lab).toEqual([true, true]);
+        expect([t.environmentId, t.projectId]).toEqual([h.environmentId, h.projectId]);
+      } else {
+        const raw = seat.reason === 'catalog re-read' ? input.reread : input.first;
+        expect(serves(raw, t, seat.lab), seat.lab).toBe(true);
+        expect(input.first.inheritedProviderInstanceId === id || crossOk(raw, id), seat.lab).toBe(true);
+      }
+      expect(effort(t)).toBe('high');
+    }
+  }
+  const good = parented(caps(), 'claudeAgent');
+  const base = () => ({ first: LACKS_ASTRA, reread: LACKS_ASTRA, hosts: [host('a', { capabilities: good }),
+    host('b', { capabilities: good })], cache: false });
+  const deny = (c) => tweak(c, 'codex', { canRunCrossProviderChildTask: false });
+  const MUTATIONS = {
+    baseline: [(x) => x, 'host:a'],
+    'reread serves': [(x) => ({ ...x, reread: good }), 'reread'],
+    'reread reparents to a denied target': [(x) => ({ ...x, reread: deny(parented(caps(), 'codex')) }), 'host:a'],
+    'reread lacks the option': [(x) => ({ ...x, reread: caps({ codexEfforts: ['low', 'medium'] }) }), 'host:a'],
+    'host a wrong driver': [(x) => ({ ...x, hosts: [host('a', { capabilities: tweak(good, 'codex', { driverKind: 'opencode' }) }),
+      x.hosts[1]] }), 'host:b'],
+    'host a denies cross': [(x) => ({ ...x, hosts: [host('a', { capabilities: deny(good) }), x.hosts[1]] }), 'host:b'],
+    'host a reparents to a denied target': [(x) => ({ ...x, hosts: [host('a', { capabilities: deny(parented(caps(), 'codex')) }),
+      x.hosts[1]] }), 'host:b'],
+    'host a lacks the option': [(x) => ({ ...x, hosts: [host('a', { capabilities: caps({ codexEfforts: ['medium'] }) }),
+      x.hosts[1]] }), 'host:b'],
+    'host a stale': [(x) => ({ ...x, hosts: [host('a', { capabilities: good, readAt: '2026-12-12T11:44:59.9999Z' }), x.hosts[1]] }),
+      'host:b'],
+    'host a future by a fraction': [(x) => ({ ...x, hosts: [host('a', { capabilities: good,
+      readAt: '2026-12-12T12:00:00.0001Z' }), x.hosts[1]] }), 'host:b'],
+    'host a duplicate codex': [(x) => ({ ...x, hosts: [host('a', { capabilities: { ...good, providers: [...good.providers,
+      deny(good).providers[0]] } }), x.hosts[1]] }), 'host:b'],
+    'host a numeric value': [(x) => ({ ...x, hosts: [host('a', { capabilities: tweak(good, 'antigravity', { models: [{
+      id: 'gemini-4-neon', options: [{ id: 'thought_level', values: [3] }] }] }) }), x.hosts[1]] }), 'host:b'],
+    'host a null options elsewhere': [(x) => ({ ...x, hosts: [host('a', { capabilities: tweak(good, 'antigravity', { models: [
+      ...good.providers[2].models, { id: 'gemini-4-hydrogen', options: null }] }) }), x.hosts[1]] }), 'host:a'],
+    'first parent denies cross': [(x) => ({ ...x, first: tweak(LACKS_ASTRA, 'claudeAgent', { canRunCrossProviderChildTask: false }) }),
+      'held'],
+    'openai pool exhausted': [(x) => ({ ...x, cache: true }), 'held'],
+    'no hosts': [(x) => ({ ...x, hosts: [] }), 'held'],
+  };
+  const runInput = (input) => {
+    const fx = fixture(input.hosts, input.first, input.reread);
+    const extra = input.cache ? ['--cache-file', fx.write('cache.json', { version: 1, fetchedAt: iso(NOW), accounts: {},
+      holds: { openai: iso(NOW + 3600_000) } })] : [];
+    return run([...fx.base, ...extra, '--capabilities-reread', fx.write('reread.json', input.reread),
+      '--linked-capabilities', fx.linkedFile]);
+  };
+  test.each(Object.keys(MUTATIONS))('%s', (name) => {
+    const [mutate, expected] = MUTATIONS[name];
+    const input = mutate(base());
+    const r = runInput(input);
+    if (expected === 'held') {
+      expect([r.exitCode, r.json.action]).toEqual([2, 'held']);
+      expect(r.json).not.toHaveProperty('proposals');
+      return;
+    }
+    expect(r.exitCode, r.stdout).toBe(0);
+    oracle(input, r.json);
+    expect([...new Set(seats(r.json).filter((s) => s.lab === 'openai').map(sourceOf))]).toEqual([expected]);
+    for (const seat of seats(r.json).filter((s) => s.lab !== 'openai')) expect(sourceOf(seat)).toBe('first');
+    // Deleting a host no seat uses leaves every binding unchanged.
+    const used = new Set(seats(r.json).map((s) => s.placement?.environmentId).filter(Boolean));
+    const pruned = runInput({ ...input, hosts: input.hosts.filter((h) => used.has(h.environmentId)) });
+    expect(seats(pruned.json)).toEqual(seats(r.json));
+    // Removing every source that serves the gap holds without partial delegates.
+    const lacking = { ...input, reread: LACKS_ASTRA, hosts: input.hosts.filter((h) => !serves(h.capabilities,
+      openaiSeats(r.json)[0].target, 'openai')) };
+    const none = runInput(lacking);
+    expect([none.exitCode, none.json.action, none.json.proposals]).toEqual([2, 'held', undefined]);
+  });
+  const openaiSeats = (plan) => seats(plan).filter((s) => s.lab === 'openai');
 });
