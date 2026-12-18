@@ -11,12 +11,18 @@ export const TEMPLATES = [
 const MAX_INPUT_BYTES = 4 * 1024 * 1024;
 const IGNORED_AUTHORS = ['agent', 'system'];
 const FLAGS = ['--input', '--now', '--json'];
+const REQUEST_TYPES = { threadId: 'string', environmentId: 'string', view: 'string', afterPosition: 'integer',
+  beforePosition: 'integer', itemId: 'string', textOffset: 'integer', limit: 'integer', maxCharsPerItem: 'integer',
+  runLimit: 'integer' };
+// These arguments narrow a read to one item, a text suffix or an older window, so the read cannot prove coverage.
+const FILTERS = ['itemId', 'textOffset', 'beforePosition'];
 const REFERENCE_KEYS = ['action', 'repo', 'target', 'quote', 'source', 'expiresAt'];
 const REPO = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
 const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?(?:Z|([+-])(\d{2}):(\d{2}))$/;
 
 export const HELP = `Usage:
   bun --no-env-file scripts/consent-ref.js check --input FILE [--now TIME] [--json]
+  bun --no-env-file scripts/consent-ref.js [check] --help   (help only alone or right after check)
 
 check reads one JSON object from --input (- for stdin, at most 4 MiB) and checks a standing-consent
 reference against a saved T3 thread read. It reads only that file or stdin, writes nothing and uses no
@@ -26,9 +32,16 @@ network. It never creates, stores or widens consent: fleet brief --grant stays t
   --json   print {schemaVersion:1, tool, mode, now, terms, grantsAuthority:false}
            instead of text lines "<term> <state> <evidence JSON>"
 
-Input schema (reference is closed; read is the unreshaped t3_thread_read output, extra fields ignored):
+Input schema (reference and request are closed; read is the unreshaped t3_thread_read output, extra
+fields ignored):
   {reference: {action, repo, target, quote, source: {threadId, messageId}, expiresAt?},
-   read: {thread: {threadId}, items: [{position, messageId, createdBy, type, text, textTruncated}], hasMore}}
+   request: {threadId, view?, afterPosition?, beforePosition?, itemId?, textOffset?, limit?, maxCharsPerItem?,
+             runLimit?, environmentId?},
+   read: {thread: {threadId}, items: [{position, visibility, sourceThreadId?, messageId, createdBy, type, text,
+          textTruncated, nextTextOffset}], hasMore}}
+  request    the exact t3_thread_read arguments that produced read. A read's own fields cannot show that it
+             was filtered (an itemId read reports hasMore false; a textOffset read returns a suffix with
+             textTruncated false), so the caller states them and any filter makes the source unknown.
   action     one of ${ACTIONS.join(', ')}
   repo       owner/name (owner: letters, digits, -; name: letters, digits, ., _, -)
   target     a git refname in a safe subset: letters, digits, ., _, -, / only; no "..", "//", leading or
@@ -45,10 +58,13 @@ Supported templates (the owner message must equal one exactly, {Action} is the c
 ${TEMPLATES.map(t => `  ${t.id.padEnd(9)} ${t.text}`).join('\n')}
 
 Terms, in this order: ${TERMS.join(', ')} ({term, state, evidence}; state pass|fail|unknown|n/a).
-  source      read.thread.threadId equals reference.source.threadId (else fail). Unknown unless
-              hasMore is false, every item has a unique integer position, exactly one item has the
-              messageId and that item has textTruncated false and string text. Items are ordered by
-              position; id and createdAt are not used.
+  source      read.thread.threadId equals reference.source.threadId (else fail). Unknown unless all hold:
+              request is present, names the same thread and uses no itemId, textOffset or beforePosition;
+              afterPosition, when given, is before the source (without it the read is the newest window,
+              which ends at the latest item); hasMore is false; every item has a unique integer position;
+              exactly one item has the messageId; that item has visibility "local", a sourceThreadId (when
+              present) equal to the cited thread, textTruncated false, string text and no nextTextOffset.
+              Items are ordered by position; id and createdAt are not used.
   author      the source item has createdBy "user" and type "user_message"; otherwise unknown.
   quote       quote equals the source text exactly (no trim or normalisation), else fail.
   scope       the source text equals a supported template rebuilt from action, repo and target.
@@ -110,12 +126,29 @@ function validateReference(reference) {
   return reference;
 }
 
-function locate({ source }, read) {
-  const evidence = {};
+function validateRequest(request) {
+  if (request === undefined) return null;
+  if (!isObject(request)) throw new Usage('request must be an object');
+  if (Object.keys(request).some(key => !Object.hasOwn(REQUEST_TYPES, key))) throw new Usage('request has an unexpected key');
+  for (const [key, type] of Object.entries(REQUEST_TYPES)) {
+    const value = request[key];
+    if (value === undefined) continue;
+    const ok = type === 'integer' ? Number.isSafeInteger(value) : nonempty(value);
+    if (!ok) throw new Usage(`request.${key} is invalid`);
+  }
+  if (!nonempty(request.threadId)) throw new Usage('request.threadId is missing or invalid');
+  if (request.view !== undefined && !['messages', 'activity'].includes(request.view)) throw new Usage('request.view is invalid');
+  return request;
+}
+
+function locate({ source }, read, request) {
   const savedThreadId = read.thread?.threadId;
-  if (typeof savedThreadId !== 'string') return { source: term('source', 'unknown', { ...evidence, issue: 'read has no thread id' }) };
-  if (savedThreadId !== source.threadId) return { source: term('source', 'fail', { ...evidence, issue: 'thread mismatch' }) };
-  const unknown = issue => ({ source: term('source', 'unknown', { ...evidence, issue }) });
+  if (typeof savedThreadId !== 'string') return { source: term('source', 'unknown', { issue: 'read has no thread id' }) };
+  if (savedThreadId !== source.threadId) return { source: term('source', 'fail', { issue: 'thread mismatch' }) };
+  const unknown = issue => ({ source: term('source', 'unknown', { issue }) });
+  if (!request) return unknown('no request arguments show the read was unfiltered');
+  if (request.threadId !== source.threadId) return unknown('request names another thread');
+  if (FILTERS.some(key => request[key] !== undefined)) return unknown('read was filtered by itemId, textOffset or beforePosition');
   if (read.hasMore !== false) return unknown('read may be incomplete: hasMore is not false');
   const items = read.items;
   if (!Array.isArray(items) || !items.every(i => isObject(i) && Number.isSafeInteger(i.position))) {
@@ -126,10 +159,14 @@ function locate({ source }, read) {
   const matches = ordered.filter(i => i.messageId === source.messageId);
   if (matches.length !== 1) return unknown(`${matches.length} items carry the messageId`);
   const [message] = matches;
-  if (message.textTruncated !== false || typeof message.text !== 'string') {
+  if (request.afterPosition !== undefined && request.afterPosition >= message.position) return unknown('read starts after the source');
+  if (message.visibility !== 'local' || (message.sourceThreadId !== undefined && message.sourceThreadId !== source.threadId)) {
+    return unknown('source item is not local to the cited thread');
+  }
+  if (message.textTruncated !== false || typeof message.text !== 'string' || ![undefined, null].includes(message.nextTextOffset)) {
     return unknown('source text is truncated or not marked complete');
   }
-  return { source: term('source', 'pass', { ...evidence, position: message.position }), message, ordered };
+  return { source: term('source', 'pass', { position: message.position }), message, ordered };
 }
 
 function authorTerm(message) {
@@ -171,8 +208,9 @@ function revocationTerm(found) {
 export function checkReference(input, { now }) {
   if (!isObject(input)) throw new Usage('input must be one JSON object');
   const reference = validateReference(input.reference);
+  const request = validateRequest(input.request);
   if (!isObject(input.read)) throw new Usage('read must be the saved t3_thread_read object');
-  const found = locate(reference, input.read);
+  const found = locate(reference, input.read, request);
   return [
     found.source,
     authorTerm(found.message),
@@ -215,7 +253,8 @@ function readInput(path) {
 
 export function main(argv, io = { stdout: (t) => process.stdout.write(t), stderr: (t) => process.stderr.write(t) }) {
   try {
-    if (argv.includes('--help')) { io.stdout(`${HELP}\n`); return 0; }
+    const help = argv.length === 1 ? argv[0] === '--help' : argv.length === 2 && argv[0] === 'check' && argv[1] === '--help';
+    if (help) { io.stdout(`${HELP}\n`); return 0; }
     const options = parse(argv);
     const terms = checkReference(readInput(options.input), options);
     const out = { schemaVersion: 1, tool: 'consent-ref', mode: 'check', now: new Date(options.now).toISOString(),
