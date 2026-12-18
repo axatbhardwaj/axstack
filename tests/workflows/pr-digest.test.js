@@ -126,7 +126,16 @@ for (const [name, args, error] of [
 
 // Wake mode: skip only when every per-PR fact term passes.
 const WAKE_TERMS = ['head', 'base', 'state', 'checks', 'reviews', 'threads', 'labels', 'merge-queue', 'auto-merge'];
-const queued = () => ({ ...pr(), mergeQueueEntry: { state: 'QUEUED', position: 2 }, autoMergeRequest: null });
+// A complete wake-query PR: every queried field present, nullable ones explicit.
+const fullCheck = (id = 'check-1') => ({ ...check(id), completedAt: '2026-09-30T00:05:00Z',
+  checkSuite: { app: { slug: 'github-actions' }, workflowRun: { databaseId: 7, runNumber: 3, runAttempt: 1 } } });
+const queued = () => {
+  const p = pr();
+  p.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = [fullCheck()];
+  p.reviews.nodes[0] = { ...p.reviews.nodes[0], submittedAt: '2026-09-30T00:00:00Z', author: { login: 'reviewer-1' } };
+  p.reviewThreads.nodes[0].isCollapsed = false;
+  return { ...p, mergeQueueEntry: { state: 'QUEUED', position: 2 }, autoMergeRequest: null };
+};
 function wake(before, after, extra = {}) {
   const files = { 'input.json': response(after), ...extra };
   if (before !== undefined) files['watermark.json'] = before === null ? null : response(before);
@@ -163,10 +172,10 @@ for (const [term, change] of [
   ['head', (p) => { p.headRefOid = 'head-2'; }],
   ['base', (p) => { p.baseRefOid = 'base-2'; }],
   ['state', (p) => { p.state = 'MERGED'; }],
-  ['checks', (p) => { p.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[0] = check('check-2'); }],
+  ['checks', (p) => { p.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[0] = fullCheck('check-2'); }],
   ['reviews', (p) => { p.reviews.nodes[0].state = 'CHANGES_REQUESTED'; }],
   ['threads', (p) => { p.reviewThreads.nodes[0].isResolved = true; }],
-  ['threads', (p) => { p.comments.nodes.push({ id: 'comment-1', body: 'ping', updatedAt: '2026-09-30T02:00:00Z' }); }],
+  ['threads', (p) => { p.comments.nodes.push({ id: 'comment-1', body: 'ping', updatedAt: '2026-09-30T02:00:00Z', isMinimized: false }); }],
   ['labels', (p) => { p.labels.nodes = []; }],
   ['auto-merge', (p) => { p.autoMergeRequest = { mergeMethod: 'MERGE', enabledAt: '2026-09-30T03:00:00Z' }; }],
 ]) test(`a ${term} change wakes`, () => {
@@ -226,6 +235,76 @@ test('the printed watermark round-trips to a skip', () => {
   const { status, report } = wake(undefined, queued(), { 'watermark.json': first.report.watermark });
   expect(status).toBe(0);
   expect(report.decision).toBe('skip');
+});
+
+const INCOMPLETE = [
+  ['a missing statusCheckRollup field', 'checks', (p) => { delete p.commits.nodes[0].commit.statusCheckRollup; }],
+  ['zero commit nodes', 'checks', (p) => { p.commits.nodes = []; }],
+  ['a check run missing completedAt', 'checks', (p) => { delete p.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[0].completedAt; }],
+  ['a review missing its state', 'reviews', (p) => { delete p.reviews.nodes[0].state; }],
+  ['a review missing its author', 'reviews', (p) => { delete p.reviews.nodes[0].author; }],
+  ['a missing isDraft', 'state', (p) => { delete p.isDraft; }],
+  ['a thread missing isCollapsed', 'threads', (p) => { delete p.reviewThreads.nodes[0].isCollapsed; }],
+  ['a queue entry missing its position', 'merge-queue', (p) => { delete p.mergeQueueEntry.position; }],
+  ['an empty autoMergeRequest', 'auto-merge', (p) => { p.autoMergeRequest = {}; }],
+];
+for (const [name, term, change] of INCOMPLETE) {
+  test(`${name} is unknown against a complete watermark`, () => {
+    const after = queued();
+    change(after);
+    const { status, report } = wake(queued(), after);
+    expect(status).toBe(2);
+    expect(wakeState(report, `pr-42.${term}`)).toBe('unknown');
+  });
+  test(`${name} on both sides still wakes`, () => {
+    const before = queued();
+    const after = queued();
+    change(before);
+    change(after);
+    const { status, report } = wake(before, after);
+    expect(status).toBe(2);
+    expect(report.decision).toBe('wake');
+    expect(wakeState(report, `pr-42.${term}`)).toBe('unknown');
+  });
+}
+
+test('a printed watermark with a malformed term value is unknown', () => {
+  const first = wake(queued(), queued());
+  const watermark = structuredClone(first.report.watermark);
+  watermark['42'].checks = 'not-a-digest';
+  const { status, report } = wake(undefined, queued(), { 'watermark.json': watermark });
+  expect(status).toBe(2);
+  expect(wakeState(report, 'pr-42.checks')).toBe('unknown');
+});
+
+const withSentinels = () => {
+  const p = queued();
+  p.reviews.nodes[0].author.email = 'SENTINEL-EMAIL';
+  p.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[0].output = { text: 'SENTINEL-OUTPUT' };
+  p.labels.nodes[0].description = 'SENTINEL-LABEL';
+  p.secretField = 'SENTINEL-PR';
+  return p;
+};
+test('wake output never echoes unrequested or body input', () => {
+  const after = withSentinels();
+  after.body = 'SENTINEL-BODY';
+  const { output } = wake(queued(), after);
+  expect(output).not.toContain('SENTINEL');
+});
+test('unrequested input fields neither leak nor change the decision', () => {
+  const { status, output, report } = wake(queued(), withSentinels());
+  expect(output).not.toContain('SENTINEL');
+  expect(status).toBe(0);
+  expect(report.decision).toBe('skip');
+});
+
+test('wake help lists the required and nullable saved-input fields', () => {
+  const help = flagRun(['wake', '--help']).output;
+  for (const field of ['number', 'headRefOid', 'baseRefOid', 'body', 'isDraft', 'state', 'mergeable', 'commits(last: 1)',
+    'statusCheckRollup|null', 'conclusion|null', 'startedAt|null', 'completedAt|null', 'checkSuite|null', 'app|null',
+    'workflowRun|null', 'context', 'createdAt', 'submittedAt|null', 'author|null', 'requestedReviewer|null', 'isMinimized',
+    'isResolved', 'isCollapsed', 'labels', 'mergeQueueEntry|null', 'position', 'autoMergeRequest|null', 'mergeMethod',
+    'enabledAt|null', 'omitted field is unknown']) expect(help).toContain(field);
 });
 
 test('top-level help exits 0 and documents both modes', () => {
