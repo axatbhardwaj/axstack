@@ -9,7 +9,7 @@ import { parseRequest } from './forge-collect.js';
 import { CLASSES } from './hold-check.js';
 import { decodeUtf8 } from './lib/strict-input.js';
 import { parseExpect } from './tracker-receipt.js';
-import { validateWaitRecord } from './wait-record.js';
+import { MAX_BLOCK, validateWaitRecord } from './wait-record.js';
 
 export const TERMS = ['hold', 'tracker', 'consent', 'forge', 'record'];
 const MAX_INPUT_BYTES = 6 * 1024 * 1024;
@@ -66,8 +66,10 @@ Terms, in this fixed order: ${TERMS.join(', ')} (state pass|fail|unknown|n/a).
   record   decision-record.js record --file <--decisions>. Runs last
            to record decisions before a hold or question reaches a
            parent. An empty list is unknown ("no decision to record")
-           and writes nothing. With a valid waiting-turn record,
-           successful recording also writes the handoff snapshot.
+           and writes nothing. Successful recording writes a snapshot
+           only for a valid waiting-turn record with dependency.pr and
+           canonical JSON at most ${MAX_BLOCK} bytes, when hold-check
+           classifies the input. A classified hold still qualifies.
            If the snapshot write fails, this term fails. Decisions
            already recorded remain in the store.
 
@@ -76,8 +78,9 @@ Snapshot: replace the final .json in --decisions with .handoff.json.
    decisions:[{id, revision}, ...], grantsAuthority:false}
   recordSha256 hashes the Wait record as UTF-8 JSON with recursively
   sorted object keys, original array order and no whitespace. step
-  and grants come from hold, with grants defaulting to []. tracker
-  is null or {expect, maxAgeSeconds?, accounts?}. Decisions are the
+  and grants come from the classified hold input. An unrecognized
+  target becomes {}, so that rechecking it still holds. tracker is
+  null or {expect, maxAgeSeconds?, accounts?}. Decisions are the
   references from this successful batch, including identical retries.
   The snapshot excludes consent input and tracker receipt bodies.
 A helper that cannot start, exits 1, times out (${TIMEOUT_MS / 1000} s) or prints no valid output is unknown; a
@@ -161,7 +164,8 @@ function holdTerm(hold) {
   const t = fromHelper('hold', r, extra);
   // A hold is the classifier's verdict, so it fails even when only an unknown term caused it.
   if (t.state === 'unknown' && r.out?.decision === 'hold') t.state = 'fail';
-  return { t, out: r.out };
+  const accepted = r.out !== null && (r.exit === 0 || r.exit === 2);
+  return { t, out: r.out, accepted };
 }
 
 function trackerTerm(tracker) {
@@ -303,25 +307,44 @@ function writeSnapshot(file, data) {
   }
 }
 
-function recordTerm(input, file) {
+function replayStep(step) {
+  const { class: operation, target, undo, description,
+    assumption } = step;
+  const { repo, path, ref, pr, runId } = target;
+  // An unrecognized target must stay unrecognized on replay, because
+  // dropping just its extra keys could turn a hold into a valid read.
+  return { class: operation,
+    target: readTarget(target) ? { repo, path, ref, pr, runId } : {},
+    undo, description, assumption };
+}
+
+function recordTerm(input, file, hold) {
   const { decisions, hold: { record, step, grants }, tracker } = input;
   if (!decisions.length) return term('record', 'unknown', { missing: 'no decision to record' });
   const r = spawn('decision-record', ['record', '--file', file, '--input', '-'], { decisions });
   const result = fromHelper('record', r, {
     written: r.out?.written ?? false, added: r.out?.added ?? [],
   });
-  if (result.state !== 'pass' || !isWaitingRecord(record)) {
+  if (result.state !== 'pass' || !hold.accepted
+    || !isWaitingRecord(record)
+    || !Object.hasOwn(record.dependency, 'pr')) {
     return result;
   }
+  const canonical = canonicalJson(record);
+  if (Buffer.byteLength(canonical) > MAX_BLOCK) return result;
   try {
-    if (step === undefined) throw new Error('snapshot needs hold.step');
     const recordSha256 = new Bun.CryptoHasher('sha256')
-      .update(canonicalJson(record)).digest('hex');
+      .update(canonical).digest('hex');
     const { expect, maxAgeSeconds, accounts } = tracker ?? {};
+    const accountRefs = accounts ? {
+      work: accounts.work, personal: accounts.personal,
+    } : undefined;
     writeSnapshot(file, {
-      schemaVersion: 1, runId: record.runId, recordSha256, step,
+      schemaVersion: 1, runId: record.runId, recordSha256,
+      step: replayStep(step),
       grants: grants ?? [],
-      tracker: tracker ? { expect, maxAgeSeconds, accounts } : null,
+      tracker: tracker
+        ? { expect, maxAgeSeconds, accounts: accountRefs } : null,
       decisions: decisions.map(({ id, revision }) => ({
         id, revision,
       })),
@@ -339,7 +362,7 @@ export function handoff(data, file) {
   const input = parseInput(data);
   const hold = holdTerm(input.hold);
   const terms = [hold.t, trackerTerm(input.tracker), consentTerm(input.consent, hold.out), forgeCheck(input, hold.out),
-    recordTerm(input, file)];
+    recordTerm(input, file, hold)];
   return { schemaVersion: 1, tool: 'handoff-check', mode: 'check', terms, grantsAuthority: false };
 }
 
