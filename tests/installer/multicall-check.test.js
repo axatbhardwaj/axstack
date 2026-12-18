@@ -25,9 +25,10 @@ function fixture() {
   const old = join(home, '.local/share/axstack/releases/3.0.0/package');
   mkdirSync(old, { recursive: true });
   writeFileSync(join(old, 'package.json'), JSON.stringify({ name: 'axstack', version: '3.0.0' }));
-  writeFileSync(join(old, 'axstack'), `#!/bin/sh\ntouch '${sentinel}'\n`, { mode: 0o755 });
-  const check = (path = `${bin}:${tools}`, expectFail = true) => runCli(CLI, ['check'], {
-    expectFail, env: { HOME: home, PATH: path, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' },
+  // Shell builtin redirection, so that the sentinel fires even on a PATH without touch.
+  writeFileSync(join(old, 'axstack'), `#!/bin/sh\n: > '${sentinel}'\n`, { mode: 0o755 });
+  const check = (path = `${bin}:${tools}`, expectFail = true, cwd = undefined) => runCli(CLI, ['check'], {
+    expectFail, cwd, env: { HOME: home, PATH: path, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' },
   });
   return { home, bin, tools, old, sentinel, check };
 }
@@ -115,5 +116,57 @@ describe('the alias check is read-only and requires an executable declared bin',
   test('the check module never writes, renames, links, removes or spawns', () => {
     const source = readFileSync(join(ROOT, 'src/multicall-check.js'), 'utf8');
     expect(source).not.toMatch(/\b(write|append|rename|chmod|chown|symlink|link|unlink|rm|mkdir|copy|cp|truncate|open)\w*Sync\b|spawn|exec\(|Bun\.write/);
+  });
+});
+
+describe('round four: every PATH spelling is scanned and nothing aborts the scan', () => {
+  test('the sentinel fires when an alias really runs, so a silent check proves nothing ran', () => {
+    const f = fixture();
+    symlinkSync(join(f.old, 'axstack'), join(f.bin, 'axstack-pr'));
+    Bun.spawnSync([join(f.bin, 'axstack-pr')], { env: { PATH: f.tools } });
+    expect(existsSync(f.sentinel)).toBe(true);
+  });
+
+  test('a PATH entry that walks through a symlinked directory is resolved by the kernel, not lexically', () => {
+    const f = fixture();
+    const real = join(f.home, 'real');
+    mkdirSync(join(real, 'sub'), { recursive: true });
+    symlinkSync(join(real, 'sub'), join(f.home, 'link'));
+    symlinkSync(join(f.old, 'axstack'), join(real, 'axstack-pr'));
+    const result = f.check(`${f.bin}:${join(f.home, 'link')}/..:${f.tools}`);
+    expect(result.ok).toBe(false);
+    expect(result.out).toContain(`${join(f.home, 'link')}/../axstack-pr`);
+  });
+
+  test('an empty PATH means the current directory', () => {
+    const f = fixture();
+    const cwd = join(f.home, 'cwd');
+    mkdirSync(cwd);
+    symlinkSync(join(f.old, 'axstack'), join(cwd, 'axstack-pr'));
+    const result = f.check('', true, cwd);
+    expect(result.out).toContain('axstack-pr');
+    expect(gaps(result.out).join('\n')).toMatch(/hold/i);
+  });
+
+  test('a regular file listed in PATH is skipped and later aliases are still checked', () => {
+    const f = fixture();
+    const file = join(f.home, 'not-a-dir');
+    writeFileSync(file, 'plain\n');
+    symlinkSync(join(f.old, 'axstack'), join(f.bin, 'axstack-pr'));
+    const result = f.check(`${file}:${f.bin}:${f.tools}`);
+    expect(result.out).toContain('Capability check:');
+    expect(result.out).toContain(join(f.bin, 'axstack-pr'));
+  });
+
+  test('a declared bin that is a directory holds as not a regular file', async () => {
+    const { checkMulticallAliases } = await import('../../src/multicall-check.js');
+    const f = fixture();
+    const pkg = join(f.home, 'pkg');
+    mkdirSync(join(pkg, 'bin/quota-dir'), { recursive: true });
+    writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: 'axstack', version: VERSION, bin: { 'axstack-quota': 'bin/quota-dir' } }));
+    symlinkSync(join(pkg, 'bin/quota-dir'), join(f.bin, 'axstack-quota'));
+    const result = checkMulticallAliases({ pathEnv: f.bin, packageRoot: pkg });
+    expect(result.ok).toBe(false);
+    expect(result.entries[0].reason).toMatch(/not a regular file/);
   });
 });
