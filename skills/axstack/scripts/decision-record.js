@@ -21,10 +21,11 @@ decision (strings; unknown keys are invalid):
    verbatim words for this record), grantsAuthority? (false only; stored as false on every record)}
 Strings: no string may hold U+FFFD, a lone surrogate or a control character, except line breaks and tabs inside quote.
   summary, scope, revision and supersedes must contain a Unicode letter or digit.
-Files: --file and --previous must be named *.json and be normal paths: an empty (//), . or .. segment is a file-safety
-  fail, so that a symlinked parent cannot hide behind one. An existing one must be a regular, owner-only 0600 file of this uid
-  (not a symlink); its parent directory must not be a symlink, must be owned by this uid and must not be group or world
-  writable. This holds for record and resume alike. record creates new files 0600.
+Files: --file and --previous must be named *.json and be normal paths: an empty (//), . or .. segment is a
+  file-safety fail, so that a symlinked parent cannot hide behind one. An existing one must be a regular,
+  owner-only 0600 file of this uid (not a symlink); its parent directory must not be a symlink, must be owned by
+  this uid and must not be group or world writable. This holds for record and resume alike. record creates new
+  files 0600.
 Sources: before grouping, a T3 link in angle brackets (<t3-thread://...>) counts as the same source as the bare link
   (the threadLink rule of wait-record.js); surrounding spaces are ignored.
 Terms, in order (state pass|fail|unknown|n/a), for both modes:
@@ -51,8 +52,8 @@ resume view: only when every term passes, changed lists heads that differ from t
 Output (--json): {schemaVersion:1, tool:"decision-record", mode, file, terms, grantsAuthority:false, ...};
   record adds written and added (ids); resume adds changed [{...head, previousState}], removed (ids) and pending.
 Limits: --input, --file and --previous are read through one bounded reader that stops after 1 MiB, then decoded
-  as fatal UTF-8 and JSON. --input at most 1 MiB and 500 decisions; every decision string at most 1024 characters; --file and --previous
-  at most 1 MiB, and a write whose result would exceed 1 MiB is refused.
+  as fatal UTF-8 and JSON. --input at most 1 MiB and 500 decisions; every decision string at most 1024 characters;
+  --file and --previous at most 1 MiB, and a write whose result would exceed 1 MiB is refused.
 Write procedure (record): take PATH.lock (O_CREAT|O_EXCL, 0600; removed in finally; a lock older than 60 s is reported
   as stale and unknown, never removed), read and validate --file under the lock, render, write a 0600 temporary file in
   the same directory in a loop that checks every write's byte count, fsync, check its length and that it parses back to
