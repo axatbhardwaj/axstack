@@ -5,16 +5,21 @@ import {
 import { main as decisionRecord } from './decision-record.js';
 import { OWNER_HOLD_CODES, parseStatus } from './fleet.js';
 import { TERMS as HANDOFF_TERMS } from './handoff-check.js';
+import { classifyInput } from './hold-check.js';
 import { decodeUtf8 } from './lib/strict-input.js';
 import { evaluate } from './status-screen.js';
 import { parseExpect } from './tracker-receipt.js';
 import { HOSTS, MAX_FILE, validId } from './wait-record.js';
 
 const help = `Usage:
-  bun skills/axstack/scripts/relay-facts.js observe --input - [--json]
+  bun skills/axstack/scripts/relay-facts.js observe --input - \\
+    [--host-for-test HOST] [--json]
   bun skills/axstack/scripts/relay-facts.js [observe] --help
 
 --input -  One UTF-8 JSON object on stdin, at most 1 MiB, without BOM.
+--host-for-test HOST  Test-only wait-record host override (one of
+           ${HOSTS.join(', ')}). Tests use it to
+           verify host binding, and workflows never pass it.
 --json     Accepted for the helper CLI shape. Output is always JSON.
 --help     Print this help and exit 0.
 
@@ -54,7 +59,9 @@ Freshness: T3 lineage and the current run come from the caller.
   decision references found in the validated append-only log.
   Recheck uses current handoff-check.js rules. Snapshot tracker is
   null or {expect}, validated by tracker-receipt.js. The recheck
-  bounces a tracker question without a receipt back to its child.
+  bounces a tracker question when the receipt is explicitly missing.
+  A recheck needs valid hold evidence, a recorded decision and a
+  passing or inapplicable forge term. Other results wake the owner.
 
 Files and services: reads stdin and wait-record.js reads progress.md
   and coordinator streams.json under stateDir or the workspace's Git
@@ -176,6 +183,7 @@ function waitRecord(data, child) {
     '--state-dir', data.stateDir,
   ];
   if (child.workspace) args.push('--workspace', child.workspace);
+  if (data.hostForTest) args.push('--host-for-test', data.hostForTest);
   const { code, report } = helper('wait-record', args);
   if (code !== 0 || report?.schemaVersion !== 1
       || report.host !== child.host || report.runId !== child.runId
@@ -255,7 +263,6 @@ function parseSnapshot(bytes, record) {
       || record.recordType !== 'waiting-turn'
       || snapshot.runId !== record.runId
       || snapshot.recordSha256 !== digest(record)
-      || !isObject(snapshot.step) || !Array.isArray(snapshot.grants)
       || !decisionRefs(snapshot.decisions)) throw Error();
   const { tracker } = snapshot;
   if (tracker !== null) {
@@ -310,6 +317,9 @@ function readDecisions(dirFd, dir, refs) {
 }
 
 function recheck(record, snapshot, decisions, childDir) {
+  const { step, grants, tracker } = snapshot;
+  const hold = { record, step, grants };
+  const expected = classifyInput(hold);
   const base = realpathSync(process.env.TMPDIR || '/tmp');
   if (base === childDir || base.startsWith(`${childDir}/`)) {
     throw Error();
@@ -317,12 +327,11 @@ function recheck(record, snapshot, decisions, childDir) {
   const dir = mkdtempSync(`${base}/ax-relay-facts-`);
   try {
     chmodSync(dir, 0o700);
-    const { step, grants, tracker } = snapshot;
     const { report } = helper('handoff-check', [
       'check', '--input', '-', '--decisions', `${dir}/decisions.json`,
       '--json',
     ], {
-      hold: { record, step, grants }, decisions,
+      hold, decisions,
       ...(tracker !== null && { tracker: { expect: tracker.expect } }),
     });
     if (report?.schemaVersion !== 1 || report.tool !== 'handoff-check'
@@ -332,6 +341,13 @@ function recheck(record, snapshot, decisions, childDir) {
         || !report.terms.every((row, index) =>
           row?.term === HANDOFF_TERMS[index]
           && ['pass', 'fail', 'unknown', 'n/a'].includes(row.state))) {
+      throw Error();
+    }
+    const observed = report.terms[0];
+    const state = expected.decision === 'hold' ? 'fail' : 'pass';
+    if (observed.state !== state
+        || observed.evidence?.decision !== expected.decision
+        || observed.evidence?.holdCode !== expected.holdCode) {
       throw Error();
     }
     return report.terms;
@@ -355,25 +371,43 @@ const choices = {
     downside: 'It cannot be undone' },
 };
 
-export function handoffRoute(terms) {
-  const state = Object.fromEntries(terms.map(({ term, state }) =>
-    [term, state]));
-  const hold = terms.find((row) => row.term === 'hold');
+// A missing tracker receipt is the only routable unknown, because
+// the parent intentionally replays only the tracker expectation.
+const HANDOFF_ROUTES = new Map([
+  ['pass n/a pass n/a', 'reversible-step'],
+  ['pass n/a pass pass', 'reversible-step'],
+  ['pass unknown pass n/a', 'tracker'],
+  ['pass unknown pass pass', 'tracker'],
+  ['fail n/a pass n/a', 'card'],
+  ['fail n/a pass pass', 'card'],
+  ['fail unknown pass n/a', 'tracker'],
+  ['fail unknown pass pass', 'tracker'],
+]);
+
+export function handoffRoute(terms, declaredCode, trackerExpect) {
+  const rows = Object.fromEntries(terms.map((row) => [row.term, row]));
+  const { hold, tracker } = rows;
   const holdCode = hold?.evidence?.holdCode ?? null;
-  if (state.record === 'fail') return { route: 'gap', holdCode };
-  if (state.record !== 'pass') {
-    return { route: 'bounce', reason: 'record', holdCode };
+  if (hold?.state === 'fail' && holdCode !== declaredCode) {
+    return { route: 'gap', reason: 'status hold code disagrees' };
   }
-  if (state.tracker === 'fail' || state.tracker === 'unknown') {
-    return { route: 'bounce', reason: 'tracker', holdCode };
+
+  const key = ['hold', 'tracker', 'record', 'forge']
+    .map((name) => rows[name]?.state).join(' ');
+  const action = HANDOFF_ROUTES.get(key);
+  const hasTracker = trackerExpect !== null;
+  const trackerMatches = action === 'tracker'
+    ? hasTracker && tracker?.evidence?.missing
+      === `tracker read of ${trackerExpect}`
+    : !hasTracker;
+  const codeMatches = hold?.state === 'fail'
+    ? OWNER_HOLD_CODES.includes(holdCode) : holdCode === null;
+  if (!action || !codeMatches || !trackerMatches) {
+    return { route: 'gap', reason: 'unresolved handoff recheck' };
   }
-  if (state.hold === 'pass') {
-    return { route: 'bounce', reason: 'reversible-step', holdCode };
-  }
-  if (state.hold === 'fail' && OWNER_HOLD_CODES.includes(holdCode)) {
-    return { route: 'card', holdCode };
-  }
-  return { route: 'bounce', reason: 'hold-code', holdCode };
+
+  return action === 'card' ? { route: 'card', holdCode }
+    : { route: 'bounce', reason: action, holdCode };
 }
 
 const gap = (child, reason) =>
@@ -400,15 +434,15 @@ function observeHandoff(data, child, hit, observed, declared) {
         || !sameFile(decisions.bytes, fd, 'decisions.json')) {
       return miss('wait or handoff evidence changed during recheck');
     }
-    const { route, reason, holdCode } = handoffRoute(terms);
-    if (route === 'gap') return miss('relay decision store failed');
+    const declaredCode = declared.slice(0, declared.indexOf(':'));
+    const trackerExpect = snapshot.tracker?.expect ?? null;
+    const { route, reason, holdCode } =
+      handoffRoute(terms, declaredCode, trackerExpect);
+    if (route === 'gap') return miss(reason);
     if (route === 'bounce') {
       return { ...observed, bounce: {
         hold: digest(snapshot), decision: reason, holdCode,
       } };
-    }
-    if (declared.slice(0, declared.indexOf(':')) !== holdCode) {
-      return miss('status hold code disagrees with the recheck');
     }
     return {
       ...observed,
@@ -539,12 +573,13 @@ export function main(args) {
     return 0;
   }
   try {
+    const flags = rest.at(-1) === '--json' ? rest.slice(0, -1) : rest;
+    const [option, hostForTest] = flags;
+    const hostOverride = flags.length === 2
+      && option === '--host-for-test' && HOSTS.includes(hostForTest);
     if (mode !== 'observe' || input !== '--input' || stdin !== '-'
-        || rest.length > 1
-        || (rest.length === 1 && rest[0] !== '--json')) {
-      throw Error();
-    }
-    const out = relayFacts(parseInput());
+        || (flags.length > 0 && !hostOverride)) throw Error();
+    const out = relayFacts({ ...parseInput(), hostForTest });
     const unicode = /[^\x20-\x7e]/g;
     const escaped = JSON.stringify(out).replace(unicode, (char) =>
       `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
