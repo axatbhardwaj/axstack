@@ -4,17 +4,20 @@ import {
   rmSync, symlinkSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import * as context from '../../src/context.js';
-import { PROFILE, STATE, contextFiles, stagePath } from '../../src/context-files.js';
+import { FILES, PROFILE, STATE, contextFiles, stagePath } from '../../src/context-files.js';
 import { LOCK, MANIFEST, PENDING, SOURCE, loadJournal } from '../../src/context-state.js';
 import { putSeed, runSyncTx, spawnDriver } from './context-sync-driver.js';
 import { makeTempRoot } from './helpers.js';
 
 const cli = `${import.meta.dir}/../../bin/axstack.js`;
 const C1 = '1'.repeat(40), C2 = '2'.repeat(40);
+const CARD_IO = '---\nhost: io\nrole: worker\nsummary: io box\n---\n- Check io.\n';
 let root, home;
 
 const put = (rel, text, mode = 0o600) => putSeed(home, rel, text, mode);
+const setMode = (p, m) => { chmodSync(p, m); if ((lstatSync(p).mode & 0o7777) !== m) expect(Bun.spawnSync(['chmod', m.toString(8).padStart(4, '0'), p]).exitCode).toBe(0); };
 const resetHome = seed => { rmSync(home, { recursive: true, force: true }); mkdirSync(home, { recursive: true, mode: 0o700 }); seed?.(); };
+const pendingTx = () => JSON.parse(readFileSync(`${home}/${PENDING}`, 'utf8')).txId;
 function runCli(args, expectCode) {
   const res = Bun.spawnSync([process.execPath, cli, 'context', ...args], {
     env: { HOME: home, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' }, stdout: 'pipe', stderr: 'pipe',
@@ -22,33 +25,39 @@ function runCli(args, expectCode) {
   if (expectCode !== undefined) expect(res.exitCode).toBe(expectCode);
   return { code: res.exitCode, json: JSON.parse(res.stdout.toString()) };
 }
-const probeOps = (mode, spec = {}) => {
+function killAtRename(mode, suffix, seed, spec = {}) {
+  seed();
   const r = spawnDriver(mode, home, spec, { AX_LOG_OPS: '1' });
   expect(r.exitCode).toBe(0);
-  return r.ops;
-};
+  const op = r.ops.findLastIndex(l => l.includes(':rename:') && l.endsWith(suffix)) + 1;
+  expect(op).toBeGreaterThan(0);
+  resetHome(seed);
+  expect(spawnDriver(mode, home, spec, { AX_KILL_AT: String(op) }).exitCode).not.toBe(0);
+  return op;
+}
+function rehashPending(mutate) {
+  const p = `${home}/${PENDING}`, j = JSON.parse(readFileSync(p, 'utf8'));
+  delete j.checksum;
+  mutate(j);
+  j.checksum = new Bun.CryptoHasher('sha256').update(JSON.stringify(j)).digest('hex');
+  writeFileSync(p, JSON.stringify(j), { mode: 0o600 });
+}
 
 beforeEach(() => { root = makeTempRoot('axstack-rec-'); home = `${root}/home`; mkdirSync(home, { recursive: true, mode: 0o700 }); });
 afterEach(() => { if (existsSync(root)) rmSync(root, { recursive: true, force: true }); });
 
 test('recovery preserves user .axstack-tmp and non-txId files across rollback and commit', () => {
   const secret = 'my private user note\n', otherTxId = 'a'.repeat(32);
-  const userFile = `${home}/.claude/.CLAUDE.md.axstack-tmp`;
-  const otherFile = `${home}/.claude/.CLAUDE.md.axstack-tmp-${otherTxId}`;
+  const userFile = `${home}/.claude/.CLAUDE.md.axstack-tmp`, otherFile = `${home}/.claude/.CLAUDE.md.axstack-tmp-${otherTxId}`;
   const seed = () => {
     put(`${PROFILE}/core.md`, 'Core rules.\n');
     mkdirSync(`${home}/.claude`, { recursive: true, mode: 0o700 });
     writeFileSync(userFile, secret, { mode: 0o600 });
     writeFileSync(otherFile, 'other tx file\n', { mode: 0o600 });
   };
-  seed();
-  const ops = probeOps('install');
-  const pendingOp = ops.findIndex(l => l.includes(':rename:') && l.endsWith('/pending.json')) + 1;
-  const manifestOp = ops.findIndex(l => l.includes(':rename:') && l.endsWith('/manifest.json')) + 1;
-
-  for (const [op, state] of [[pendingOp, 'rollback'], [manifestOp, 'committed']]) {
-    resetHome(seed);
-    expect(spawnDriver('install', home, {}, { AX_KILL_AT: String(op) }).exitCode).not.toBe(0);
+  for (const [suffix, state] of [['/pending.json', 'rollback'], ['/manifest.json', 'committed']]) {
+    resetHome();
+    killAtRename('install', suffix, seed);
     expect(runCli(['recover', '--apply', '--json'], 0).json).toMatchObject({ action: 'applied', state });
     expect(readFileSync(userFile, 'utf8')).toBe(secret);
     expect(readFileSync(otherFile, 'utf8')).toBe('other tx file\n');
@@ -57,39 +66,28 @@ test('recovery preserves user .axstack-tmp and non-txId files across rollback an
 
 test('owned txId stage at allAfter cleans cleanly, while unsafe txId stage holds as tampered', () => {
   const seed = () => put(`${PROFILE}/core.md`, 'Stage rule.\n');
-  seed();
-  const manifestOp = probeOps('install').findIndex(l => l.includes(':rename:') && l.endsWith('/manifest.json')) + 1;
-
-  resetHome(seed);
-  expect(spawnDriver('install', home, {}, { AX_KILL_AT: String(manifestOp) }).exitCode).not.toBe(0);
-  const ownedStage = `${home}/${stagePath('.claude/CLAUDE.md', JSON.parse(readFileSync(`${home}/${PENDING}`, 'utf8')).txId)}`;
+  killAtRename('install', '/manifest.json', seed);
+  const ownedStage = `${home}/${stagePath('.claude/CLAUDE.md', pendingTx())}`;
   writeFileSync(ownedStage, 'before-image\n', { mode: 0o600 });
   expect(runCli(['recover', '--apply', '--json'], 0).json).toMatchObject({ action: 'applied', state: 'committed' });
   expect(existsSync(ownedStage)).toBe(false);
   expect(existsSync(`${home}/${LOCK}`)).toBe(false);
 
-  resetHome(seed);
-  expect(spawnDriver('install', home, {}, { AX_KILL_AT: String(manifestOp) }).exitCode).not.toBe(0);
-  const tx2 = JSON.parse(readFileSync(`${home}/${PENDING}`, 'utf8')).txId;
-  const hardStage = `${home}/${stagePath('.claude/CLAUDE.md', tx2)}`;
+  resetHome();
+  killAtRename('install', '/manifest.json', seed);
+  const tx2 = pendingTx(), hardStage = `${home}/${stagePath('.claude/CLAUDE.md', tx2)}`;
   put('.other-link-target', 'precious\n');
   linkSync(`${home}/.other-link-target`, hardStage);
-  expect(runCli(['recover', '--apply', '--json'], 2).json)
-    .toMatchObject({ action: 'held', state: 'tampered', paths: [stagePath('.claude/CLAUDE.md', tx2)] });
+  expect(runCli(['recover', '--apply', '--json'], 2).json).toMatchObject({ action: 'held', state: 'tampered', paths: [stagePath('.claude/CLAUDE.md', tx2)] });
   expect(existsSync(hardStage)).toBe(true);
   rmSync(hardStage);
   symlinkSync(`${home}/.other-link-target`, hardStage);
-  expect(runCli(['recover', '--apply', '--json'], 2).json)
-    .toMatchObject({ action: 'held', state: 'tampered', paths: [stagePath('.claude/CLAUDE.md', tx2)] });
+  expect(runCli(['recover', '--apply', '--json'], 2).json).toMatchObject({ action: 'held', state: 'tampered', paths: [stagePath('.claude/CLAUDE.md', tx2)] });
   expect(lstatSync(hardStage).isSymbolicLink()).toBe(true);
 });
 
 test('interrupted fresh install leaves no new directories behind after recover --apply', () => {
-  const seed = () => put(`${PROFILE}/core.md`, 'Local core.\n');
-  seed();
-  const claudeOp = probeOps('install').findIndex(l => l.includes(':rename:') && l.endsWith('/CLAUDE.md')) + 1;
-  resetHome(seed);
-  expect(spawnDriver('install', home, {}, { AX_KILL_AT: String(claudeOp) }).exitCode).not.toBe(0);
+  killAtRename('install', '/CLAUDE.md', () => put(`${PROFILE}/core.md`, 'Local core.\n'));
   expect(existsSync(`${home}/.claude/CLAUDE.md`)).toBe(true);
   expect(runCli(['recover', '--apply', '--json'], 0).json).toMatchObject({ action: 'applied', state: 'rollback' });
   expect(existsSync(`${home}/${LOCK}`)).toBe(false);
@@ -108,8 +106,7 @@ test('live staged owner holds past 60s and ownerless lock recovers after 60s via
   expect(existsSync(stage)).toBe(true);
   const fresh = new Date();
   utimesSync(lockDir, fresh, fresh);
-  expect(context.recoverContext(home, { apply: true, isAlive: () => false }))
-    .toMatchObject({ action: 'applied', state: 'no-journal' });
+  expect(context.recoverContext(home, { apply: true, isAlive: () => false })).toMatchObject({ action: 'applied', state: 'no-journal' });
   expect(existsSync(lockDir)).toBe(false);
 
   mkdirSync(lockDir, { recursive: true, mode: 0o700 });
@@ -121,19 +118,9 @@ test('live staged owner holds past 60s and ownerless lock recovers after 60s via
 });
 
 test('forged dirs are rejected at journal load (loadJournal and preview) before pruning', () => {
-  const seed = () => put(`${PROFILE}/core.md`, 'Core.\n');
-  seed();
-  const pendingOp = probeOps('install').findIndex(l => l.includes(':rename:') && l.endsWith('/pending.json')) + 1;
-  resetHome(seed);
-  expect(spawnDriver('install', home, {}, { AX_KILL_AT: String(pendingOp) }).exitCode).not.toBe(0);
+  killAtRename('install', '/pending.json', () => put(`${PROFILE}/core.md`, 'Core.\n'));
   mkdirSync(`${home}/unrelated-dir`, { mode: 0o700 });
-  const pendingPath = `${home}/${PENDING}`;
-  const forged = JSON.parse(readFileSync(pendingPath, 'utf8'));
-  delete forged.checksum;
-  forged.dirs = [{ path: 'unrelated-dir', before: null, after: { mode: 0o700, gid: process.getegid() } }];
-  forged.checksum = new Bun.CryptoHasher('sha256').update(JSON.stringify(forged)).digest('hex');
-  writeFileSync(pendingPath, JSON.stringify(forged), { mode: 0o600 });
-
+  rehashPending(j => { j.dirs = [{ path: 'unrelated-dir', before: null, after: { mode: 0o700, gid: process.getegid() } }]; });
   expect(() => loadJournal(contextFiles(home))).toThrow();
   expect(runCli(['recover', '--json'], 2).json)
     .toMatchObject({ action: 'held', state: 'held', paths: [PENDING], gaps: ['Journal or backup image is damaged'] });
@@ -141,42 +128,27 @@ test('forged dirs are rejected at journal load (loadJournal and preview) before 
 });
 
 test('tampered entry bytes, mode or gid makes recover hold and list the path', () => {
-  const seed = () => { put(`${PROFILE}/core.md`, 'Tamper test.\n'); put('.claude/CLAUDE.md', 'prior\n', 0o644); };
-  seed();
-  const claudeOp = probeOps('install').findIndex(l => l.includes(':rename:') && l.endsWith('/CLAUDE.md')) + 1;
-  resetHome(seed);
-  expect(spawnDriver('install', home, {}, { AX_KILL_AT: String(claudeOp) }).exitCode).not.toBe(0);
+  killAtRename('install', '/CLAUDE.md', () => { put(`${PROFILE}/core.md`, 'Tamper test.\n'); put('.claude/CLAUDE.md', 'prior\n', 0o644); });
   const expectHold = () => expect(runCli(['recover', '--apply', '--json'], 2).json)
     .toMatchObject({ action: 'held', state: 'tampered', paths: ['.claude/CLAUDE.md'] });
-
   chmodSync(`${home}/.claude/CLAUDE.md`, 0o640);
   expectHold();
   writeFileSync(`${home}/.claude/CLAUDE.md`, 'Tampered bytes.\n', { mode: 0o644 });
   chmodSync(`${home}/.claude/CLAUDE.md`, 0o644);
   expectHold();
-  const pendingPath = `${home}/${PENDING}`;
-  const journal = JSON.parse(readFileSync(pendingPath, 'utf8'));
+  const journal = JSON.parse(readFileSync(`${home}/${PENDING}`, 'utf8'));
   writeFileSync(`${home}/.claude/CLAUDE.md`, readFileSync(`${home}/${STATE}/backups/${journal.entries[0].after.hash}`, 'utf8'), { mode: 0o644 });
   chmodSync(`${home}/.claude/CLAUDE.md`, 0o644);
-  delete journal.checksum;
-  journal.entries[0].before.gid += 1;
-  journal.entries[0].after.gid += 1;
-  journal.checksum = new Bun.CryptoHasher('sha256').update(JSON.stringify(journal)).digest('hex');
-  writeFileSync(pendingPath, JSON.stringify(journal), { mode: 0o600 });
+  rehashPending(j => { j.entries[0].before.gid += 1; j.entries[0].after.gid += 1; });
   expectHold();
 });
 
 test('recover --apply honors the concurrent-edit contract: preserves foreign file, restores others, holds lock', () => {
-  const seed = () => {
+  killAtRename('install', '/AGENTS.md', () => {
     put(`${PROFILE}/core.md`, 'Core.\n');
     put('.claude/CLAUDE.md', 'before-claude\n', 0o640);
     put('.codex/AGENTS.md', 'before-codex\n', 0o600);
-  };
-  seed();
-  const agentsOps = probeOps('install').map((l, i) => (l.includes(':rename:') && l.endsWith('/AGENTS.md') ? i + 1 : 0)).filter(Boolean);
-  resetHome(seed);
-  expect(spawnDriver('install', home, {}, { AX_KILL_AT: String(agentsOps[1]) }).exitCode).not.toBe(0);
-
+  });
   writeFileSync(`${home}/.codex/AGENTS.md`, 'foreign-user-edit\n', { mode: 0o600 });
   expect(runCli(['recover', '--apply', '--json'], 2).json)
     .toMatchObject({ action: 'held', state: 'tampered', paths: ['.codex/AGENTS.md'] });
@@ -187,34 +159,58 @@ test('recover --apply honors the concurrent-edit contract: preserves foreign fil
   expect(existsSync(`${home}/${PENDING}`)).toBe(true);
 });
 
-test('final journal verification holds and keeps lock if a file mutates after last write', () => {
+test('late concurrent edit after source.json triggers automatic rollback, preserves foreign file and holds', () => {
+  expect(runSyncTx(home, { remoteFiles: { 'core.md': 'Rev A.\n' }, commit: C1 }).action).toBe('applied');
+  const beforeOutputs = Object.fromEntries(FILES.map(([p]) => [p, readFileSync(`${home}/${p}`, 'utf8')]));
+  const beforeManifest = readFileSync(`${home}/${MANIFEST}`, 'utf8');
+  const beforeSource = readFileSync(`${home}/${SOURCE}`, 'utf8');
+
   const res = runSyncTx(home, {
-    remoteFiles: { 'core.md': 'Final check.\n' }, commit: C1,
+    remoteFiles: { 'core.md': 'Rev B.\n' }, commit: C2,
     afterWrite(path) { if (path === SOURCE) writeFileSync(`${home}/${PROFILE}/core.md`, 'Mutated late.\n', { mode: 0o600 }); },
   });
   expect(res.action).toBe('held');
+  expect(res.gaps.join('\n')).toContain(`${PROFILE}/core.md`);
+  expect(readFileSync(`${home}/${PROFILE}/core.md`, 'utf8')).toBe('Mutated late.\n');
+  for (const [p] of FILES) expect(readFileSync(`${home}/${p}`, 'utf8')).toBe(beforeOutputs[p]);
+  expect(readFileSync(`${home}/${MANIFEST}`, 'utf8')).toBe(beforeManifest);
+  expect(readFileSync(`${home}/${SOURCE}`, 'utf8')).toBe(beforeSource);
   expect(existsSync(`${home}/${PENDING}`)).toBe(true);
   expect(context.recoverContext(home, { apply: true, isAlive: () => false }))
     .toMatchObject({ action: 'held', state: 'tampered', paths: [`${PROFILE}/core.md`] });
 });
 
-test('recreating a 0755 dir restores mode on rollback and converges after mkdir/chmod crash', () => {
-  expect(runSyncTx(home, { remoteFiles: { 'core.md': 'Seed.\n' }, commit: C1 }).action).toBe('applied');
-  mkdirSync(`${home}/${PROFILE}/hosts`, { mode: 0o755 });
-  chmodSync(`${home}/${PROFILE}/hosts`, 0o755);
-  const res = runSyncTx(home, {
-    remoteFiles: { 'core.md': 'Next.\n' }, commit: C2, removeDirs: [`${PROFILE}/hosts`],
-    afterWrite(path) { if (path === MANIFEST) throw new Error('abort-before-source'); },
-  });
-  expect(res.action).toBe('held');
-  expect(lstatSync(`${home}/${PROFILE}/hosts`).mode & 0o777).toBe(0o755);
+test('dir rollback restores 0755, setgid 2755 and sticky 1755 bits and checks full mode in allAfter', () => {
+  for (const specialMode of [0o755, 0o2755, 0o1755]) {
+    resetHome();
+    const seed = () => {
+      expect(runSyncTx(home, { remoteFiles: { 'core.md': 'Seed.\n', 'hosts/io.md': CARD_IO }, commit: C1 }).action).toBe('applied');
+      setMode(`${home}/${PROFILE}/hosts`, specialMode);
+      expect(lstatSync(`${home}/${PROFILE}/hosts`).mode & 0o7777).toBe(specialMode);
+    };
+    const expectedGid = (() => { seed(); return lstatSync(`${home}/${PROFILE}/hosts`).gid; })();
+    const res = runSyncTx(home, {
+      remoteFiles: { 'core.md': 'Next.\n' }, commit: C2,
+      afterWrite(path) { if (path === MANIFEST) throw new Error('abort-before-source'); },
+    });
+    expect(res.action).toBe('held');
+    expect(lstatSync(`${home}/${PROFILE}/hosts`).mode & 0o7777).toBe(specialMode);
+    expect(lstatSync(`${home}/${PROFILE}/hosts`).gid).toBe(expectedGid);
+    expect(existsSync(`${home}/${LOCK}`)).toBe(false);
 
-  const spec = { remoteFiles: { 'core.md': 'Seed.\n' }, commit: C1 };
-  const pendOp = probeOps('sync', spec).findIndex(l => l.includes(':rename:') && l.endsWith('/pending.json')) + 1;
-  mkdirSync(`${home}/${PROFILE}/hosts`, { mode: 0o755 });
-  chmodSync(`${home}/${PROFILE}/hosts`, 0o755);
-  expect(spawnDriver('sync', home, spec, { AX_KILL_AT: String(pendOp) }).exitCode).not.toBe(0);
-  chmodSync(`${home}/${PROFILE}/hosts`, 0o700);
+    resetHome();
+    killAtRename('sync', '/manifest.json', seed, { remoteFiles: { 'core.md': 'Next.\n' }, commit: C2 });
+    expect(runCli(['recover', '--apply', '--json'], 0).json).toMatchObject({ action: 'applied', state: 'rollback' });
+    expect(lstatSync(`${home}/${PROFILE}/hosts`).mode & 0o7777).toBe(specialMode);
+    expect(lstatSync(`${home}/${PROFILE}/hosts`).gid).toBe(expectedGid);
+    expect(existsSync(`${home}/${LOCK}`)).toBe(false);
+  }
+
+  // Full mode check in allAfter: a 2755 created dir when journal expects 0700 must rollback, not commit.
+  resetHome();
+  killAtRename('install', '/manifest.json', () => put(`${PROFILE}/core.md`, 'Special check.\n'));
+  setMode(`${home}/.claude`, 0o2755);
+  expect(runCli(['recover', '--json'], 0).json).toMatchObject({ action: 'preview', state: 'rollback' });
   expect(runCli(['recover', '--apply', '--json'], 0).json).toMatchObject({ action: 'applied', state: 'rollback' });
-  expect(lstatSync(`${home}/${PROFILE}/hosts`).mode & 0o777).toBe(0o755);
+  expect(existsSync(`${home}/.claude`)).toBe(false);
 });
