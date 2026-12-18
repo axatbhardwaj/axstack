@@ -39,9 +39,10 @@ Terms, in order (state pass|fail|unknown|n/a), for both modes:
                   against earlier records: a new id has no supersedes; a later record of an id supersedes that id's
                   current head with a revision the id has not used. resume also needs --previous to equal --file record
                   for record over its length (history is append-only; a missing --previous is the empty prefix).
-  settlement      across the replay, a settlement (a settled record whose superseded head is not settled) that reuses
-                  an earlier settlement's source needs a distinct non-blank quote on both, so that a terse "go" cannot
-                  settle two items, in one write or across writes; otherwise unknown.
+  settlement      every settled record is a settlement, except an exact carry-forward (it supersedes a settled head
+                  with the same source and quote). A settlement that reuses any earlier settlement's source needs a
+                  distinct non-blank quote on both, so that a terse "go" cannot settle two items or re-settle one, in
+                  one write or across writes; otherwise unknown.
 resume view: only when every term passes, changed lists heads that differ from the --previous heads and pending lists
   proposed and open heads. Any failing term fails the whole view closed: changed is empty and every id from either
   readable snapshot is pending as "unresolved" with its last known summary; removed lists --previous ids missing from
@@ -257,8 +258,9 @@ export function replay(records) {
     if (r.state === 'settled') {
       settled++;
       if (!settling(r.source)) problems['settled-source'].push(`${at} has no source`);
-      else if (head?.state !== 'settled') {
-        // A settlement reusing an earlier settlement's source needs a distinct quote on each.
+      else if (!(head?.state === 'settled' && sourceKey(head.source) === sourceKey(r.source) && quoteOf(head) === quoteOf(r))) {
+        // Every settled record settles anew unless it carries its settled head forward with the same source and quote,
+        // and a settlement reusing an earlier settlement's source needs a distinct quote on each.
         const key = sourceKey(r.source);
         const quote = quoteOf(r);
         const clash = settlements.filter((s) => s.key === key);
