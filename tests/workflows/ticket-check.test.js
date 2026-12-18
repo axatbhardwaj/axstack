@@ -1,4 +1,5 @@
 import { afterAll, expect, test } from 'bun:test';
+import { render } from '../../skills/axstack/vendor/pele/pele.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 
 const script = `${import.meta.dir}/../../skills/axstack/scripts/ticket-check.js`;
@@ -434,3 +435,201 @@ for (const pattern of ['!none', 'src/+(a|b)/**', 'src/@(b)/**']) {
     rejected({ ...plan, designDiagram: diagram }, `tickets[0] path "${pattern}" nests with tickets[1] path "src/b/**"`);
   });
 }
+
+function ticketMap(size, syncCount = 3) {
+  const plan = draft();
+  const [concept, sync] = plan.tickets;
+  const count = size - syncCount;
+  plan.requirements = Array.from({ length: size }, (_, i) => `F${i + 1}`);
+  plan.tickets = plan.requirements.map((ref, i) => {
+    const n = i - count + 1;
+    const id = n > 0 ? `sync-${n}` : `concept-${i + 1}`;
+    const fields = { id, paths: [id], testPaths: [id], requirementIds: [ref] };
+    if (n <= 0) return { ...concept, ...fields };
+    const from = `concept-${n}`;
+    const to = `concept-${n + 1}`;
+    return { ...sync, ...fields, dependencies: [from, to], when: from + '.read', [effectField]: [to + '.read'] };
+  });
+  return plan;
+}
+
+const labelSize = source => 16 * 860 / render(source).width;
+
+function overview(plan) {
+  const { exitCode, out } = check(plan, '--mermaid');
+  expect(exitCode).toBe(0);
+  expect(check(plan, '--mermaid').out).toBe(out);
+  const file = `${scratch}/map.md`;
+  writeFileSync(file, fenced(out));
+  const checker = script.replace('ticket-check.js', 'mermaid-check.js');
+  const rendered = Bun.spawnSync([process.execPath, checker, '--overview', file]);
+  expect(rendered.exitCode, rendered.stderr.toString()).toBe(0);
+  expect(out.match(/^flowchart TB$/gm)).toHaveLength(1);
+  const realEdges = out.match(/^ {2}tkt_\w+ -->/gm) ?? [];
+  if (realEdges.length <= 25) expect(labelSize(out)).toBeGreaterThanOrEqual(12);
+  expect(check({ ...plan, designDiagram: out }).exitCode).toBe(0);
+  return out;
+}
+
+for (const [size, syncs] of [[13, 3], [16, 6], [30, 3], [60, 3]]) {
+  test(`overview renders all ${size} tickets and ${syncs} syncs`, () => {
+    const plan = ticketMap(size, syncs);
+    const lines = overview(plan).split('\n').map(line => line.trim());
+    expect(lines.some(line => line.includes(' ~~~ '))).toBe(true);
+    for (const [i, ticket] of plan.tickets.entries()) {
+      const node = 'tkt_' + ticket.id.replace('-', '_');
+      const n = i + 1 - (size - syncs);
+      const extra = i > 0 && i <= syncs ? ` F${size - syncs + i}` : '';
+      expect(lines).toContain(`${node}["${ticket.id}<br/>F${i + 1}${extra}"]`);
+      if (ticket.kind === 'sync') {
+        expect(lines).toContain(`tkt_concept_${n} -->|"read"| ${node}`);
+        expect(lines).toContain(`${node} -->|"read"| tkt_concept_${n + 1}`);
+      }
+    }
+    expect(lines.join('\n')).not.toMatch(/(Concepts|Syncs) (\d+)-\2"/);
+  });
+}
+
+test('a legible 948px map retains every byte of the original source', () => {
+  expect(overview(ticketMap(8))).toBe(diagram.slice(0, diagram.indexOf('  subgraph')) + `  subgraph Concepts
+    tkt_concept_1["concept-1<br/>F1"]
+    tkt_concept_2["concept-2<br/>F2 F6"]
+    tkt_concept_3["concept-3<br/>F3 F7"]
+    tkt_concept_4["concept-4<br/>F4 F8"]
+    tkt_concept_5["concept-5<br/>F5"]
+  end
+  subgraph Syncs
+    tkt_sync_1["sync-1<br/>F6"]
+    tkt_sync_2["sync-2<br/>F7"]
+    tkt_sync_3["sync-3<br/>F8"]
+  end
+  tkt_concept_1 -->|"read"| tkt_sync_1
+  tkt_sync_1 -->|"read"| tkt_concept_2
+  tkt_concept_2 -->|"read"| tkt_sync_2
+  tkt_sync_2 -->|"read"| tkt_concept_3
+  tkt_concept_3 -->|"read"| tkt_sync_3
+  tkt_sync_3 -->|"read"| tkt_concept_4
+`);
+});
+
+test('1144px fits at 860px while 1153px needs tiers', () => {
+  const plan = ticketMap(9);
+  expect(overview(plan)).toContain('  subgraph Concepts\n');
+  plan.tickets[5].id += 'a';
+  expect(overview(plan)).toContain(' ~~~ ');
+});
+
+test('25 real edges still require legible tiers', () => {
+  const plan = ticketMap(30, 12);
+  const deps = plan.tickets.at(-1).dependencies;
+  deps.push('sync-1');
+  const tiered = overview(plan);
+  expect(tiered.match(/ -->/g)).toHaveLength(25);
+  expect(tiered).toContain('  tkt_sync_1 --> tkt_sync_12\n');
+  expect(tiered).toContain('subgraph concepts_1 ["Concepts 1-3"]');
+  expect(labelSize(tiered)).toBeCloseTo(12.43, 2);
+  deps.push('sync-2');
+  rejected({ ...plan, designDiagram: tiered }, 'designDiagram does not match');
+});
+
+test('26 real edges preserve the natural source byte for byte', () => {
+  const plan = ticketMap(30, 12);
+  plan.tickets.at(-1).dependencies.push('sync-1', 'sync-2');
+  const natural = overview(plan);
+  expect(natural.match(/ -->/g)).toHaveLength(26);
+  expect(natural).toContain('  subgraph Concepts\n');
+  expect(natural).not.toContain(' ~~~ ');
+  // Raw --mermaid stdout at 7e02f2f16, including the final newline.
+  expect(Bun.SHA256.hash(natural, 'hex')).toBe('a38a2e46d4d06503ae9f3577df7618b0acef06d923a5a360ea5ad4a34689a8cc');
+});
+
+test('help identifies the overview threshold and where to find details', () => {
+  const { out } = invoke('--help');
+  for (const text of ['12px', '860px', 'Above 25 real edges', 'tiers', 'merge order', 'summary']) expect(out).toContain(text);
+});
+
+test('missing measurement renderer holds without printing draft details', async () => {
+  const dir = mkdtempSync(`${scratch}/no-pele-`);
+  const copy = `${dir}/ticket-check.js`;
+  await Bun.write(copy, Bun.file(script));
+  writeFileSync(`${dir}/draft.json`, JSON.stringify(draft()));
+  const result = Bun.spawnSync([process.execPath, copy, `${dir}/draft.json`, '--mermaid']);
+  expect(result.exitCode).toBe(2);
+  expect(result.stderr.toString()).toBe('hold: renderer unavailable\n');
+});
+
+test('when no tier fits, retain requirement and sync details in source and summary', () => {
+  const plan = ticketMap(18, 8);
+  for (const ticket of plan.tickets.slice(10)) {
+    ticket.when = 'concept-1.read';
+    ticket.dependencies[0] = 'concept-1';
+  }
+  plan.tickets.at(-1).dependencies.push('sync-1');
+  const out = overview(plan);
+  const summary = check({ ...plan, designDiagram: out }).out;
+  expect(summary).toContain('Checked 18 tickets, 18 accepted requirements.');
+  for (const detail of [...plan.tickets.map(ticket => `${ticket.id}: ${ticket.requirementIds[0]}`),
+    'concept-1.read -> sync-8 -> concept-9.read', 'sync-1 -> sync-8']) {
+    expect(out).toContain(detail);
+    expect(summary).toContain(detail);
+  }
+});
+
+test('one sync gets a singular range label even in the compact fallback', () => {
+  const plan = ticketMap(9, 1);
+  const action = 'r'.repeat(120);
+  for (const ticket of plan.tickets.slice(0, 2)) ticket.actions = [action];
+  const sync = plan.tickets.at(-1);
+  sync.when = `concept-1.${action}`;
+  sync[effectField] = [`concept-2.${action}`];
+  expect(overview(plan)).toContain('syncs["Sync 9"]');
+});
+
+function connect(plan, endpoints, action = 'read') {
+  const concepts = plan.tickets.length - endpoints.length;
+  for (const [i, [from, to]] of endpoints.entries()) {
+    const sync = plan.tickets[concepts + i];
+    const trigger = plan.tickets[from - 1].id;
+    const effect = plan.tickets[to - 1].id;
+    sync.dependencies = [trigger, effect];
+    sync.when = `${trigger}.${action}`;
+    sync[effectField] = [`${effect}.${action}`];
+  }
+}
+
+test('51 concepts keep all nodes and visible edges in legible pairs', () => {
+  const plan = ticketMap(56, 5);
+  const ids = `c1xx c2 c3x c4x c5 c6xx c7xx c8xx c9xx c10x c11xx c12x c13 c14x c15xx c16x c17 c18
+    c19xx c20 c21 c22x c23xx c24 c25xx c26x c27xx c28x c29 c30xx c31x c32x c33x c34xx c35x c36
+    c37x c38xx c39 c40 c41 c42x c43 c44xx c45x c46x c47x c48 c49 c50xx c51 s1 s2yy s3yy s4yy s5`.split(/\s+/);
+  for (const [i, ticket] of plan.tickets.entries()) {
+    ticket.id = ids[i];
+    if (ticket.kind === 'concept') ticket.actions = ['run'];
+  }
+  connect(plan, [[28, 2], [46, 43], [26, 15], [8, 27], [32, 29]], 'run');
+  const out = overview(plan);
+  expect(out).toContain('subgraph concepts_1 ["Concepts 1-2"]');
+  expect(out.match(/^ {4}tkt_/gm)).toHaveLength(56);
+  expect(out.match(/^ {2}tkt_\w+ -->/gm)).toHaveLength(10);
+  expect(labelSize(out)).toBeCloseTo(12.86, 2);
+});
+
+test('60 tickets with 12 fan-out syncs retain every edge in compact comments and summary', () => {
+  const plan = ticketMap(60, 12);
+  connect(plan, Array.from({ length: 12 }, (_, i) => [1, i + 2]));
+  const out = overview(plan);
+  expect(out).toContain('  subgraph Merge order');
+  expect(out).not.toContain(' ~~~ ');
+  const summary = check({ ...plan, designDiagram: out }).out;
+  for (const sync of plan.tickets.slice(48)) {
+    const edge = `${sync.when} -> ${sync.id} -> ${sync[effectField][0]}`;
+    expect(out).toContain(`  %%   ${edge}\n`);
+    expect(summary).toContain(`  ${edge}\n`);
+  }
+});
+
+test('18 concepts and five syncs fall back to compact when even pairs with 21 total links fail', () => {
+  const plan = ticketMap(23, 5);
+  connect(plan, [[16, 2], [2, 18], [14, 7], [12, 10], [1, 8]]);
+  expect(overview(plan)).toContain('  subgraph Merge order');
+});

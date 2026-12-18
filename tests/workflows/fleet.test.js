@@ -70,8 +70,14 @@ for (const [expected, change] of [
   });
 }
 
+test('owner hold codes are exact and immutable', () => {
+  expect(fleet.OWNER_HOLD_CODES).toEqual(['consent', 'credential', 'irreversible']);
+  expect(Object.isFrozen(fleet.OWNER_HOLD_CODES)).toBe(true);
+  expect(() => fleet.OWNER_HOLD_CODES.push('review')).toThrow();
+});
+
 for (const [code, kind] of [
-  ['consent', 'owner'], ['credential', 'owner'], ['irreversible', 'owner'],
+  ...fleet.OWNER_HOLD_CODES.map(code => [code, 'owner']),
   ['review', 'automatable'], ['consent-extra', 'automatable'],
 ]) {
   test('hold class for ' + code, () => {
