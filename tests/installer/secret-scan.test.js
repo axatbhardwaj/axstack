@@ -264,6 +264,45 @@ test('a credential key whose value is on the next line holds on the key line', (
   }
 });
 
+// Every secret shape in every carrier must hold; there is no known-miss table.
+const MATRIX_SECRETS = {
+  'github token': `ghp_${fill(36, 'A')}`,
+  'github fine-grained token': `github_pat_${fill(22, 'F')}_${fill(59, 'g')}`,
+  'openai key': `sk-proj-${fill(48, 'h')}`,
+  'anthropic key': `sk-ant-api03-${fill(80, 'I')}`,
+  'google key': `AIza${fill(35, 'J')}`,
+  'aws key': `AKIA${fill(16, 'K')}`,
+  'slack token': `xoxb-${fill(12, '1')}-${fill(24, 'm')}`,
+  'npm token': `npm_${fill(36, 'O')}`,
+  jwt: `eyJ${fill(20, 'p')}.eyJ${fill(30, 'q')}.${fill(43, 'r')}`,
+  'plain password': 'hunter2Pass!',
+  'one character': 'x',
+  digits: '12345678',
+};
+const MATRIX_CARRIERS = {
+  json: v => JSON.stringify({ note: 'n', api_key: v }),
+  'escaped JSON': v => JSON.stringify({ body: JSON.stringify({ api_key: v }) }),
+  'twice escaped JSON': v => JSON.stringify({ log: JSON.stringify({ body: JSON.stringify({ api_key: v }) }) }),
+  yaml: v => `  api_key: ${v}`,
+  env: v => `API_KEY=${v}`,
+  'flag with a space': v => `cli --api-key ${v}`,
+  'flag with =': v => `cli --api-key=${v}`,
+  subscript: v => `os.environ["API_KEY"] = "${v}"`,
+  'URL userinfo': v => `https://deploy:${v}@example.test/x`,
+  'URL query': v => `https://example.test/cb?api_key=${v}&x=1`,
+  header: v => `Authorization: Bearer ${v}`,
+  CRLF: v => `ok\r\napi_key: ${v}\r\nnext: 1\r\n`,
+};
+for (const [secretName, secret] of Object.entries(MATRIX_SECRETS)) {
+  for (const [carrierName, carry] of Object.entries(MATRIX_CARRIERS)) {
+    test(`matrix: ${secretName} in ${carrierName} holds`, () => {
+      const findings = scanText('cell.txt', carry(secret));
+      expect(findings.length).toBeGreaterThan(0);
+      expect(JSON.stringify(findings)).not.toContain(secret.length > 1 ? secret : '"x"');
+    });
+  }
+}
+
 test('reports each rule once per line with its own line number', () => {
   const key = `AKIA${fill(16, 'Z')}`;
   expect(scanText('x.log', `ok\n${key} ${key}\nok\n${key}\n`)).toEqual([
