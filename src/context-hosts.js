@@ -69,9 +69,16 @@ export function localHostname(read = readKernel, spawn = runUname) {
   }
 }
 
-export function hostCardStatus({ hosts, hostname }) {
-  if (!hosts) return 'absent';
-  return hosts.some(card => card.host === hostname) ? 'present' : 'missing';
+// Judge the local card alone, because one invalid remote card must not hide this host's status.
+export function hostCardStatus(files, hostname) {
+  if (!files.inspect(directory)) return 'absent';
+  if (!hostname) return 'missing';
+  try {
+    parseHostCard(`${hostname}.md`, profileText(files, `hosts/${hostname}`));
+    return 'present';
+  } catch {
+    return 'missing';
+  }
 }
 
 // Append This host and the fleet index, leaving the text unchanged without hosts/.
