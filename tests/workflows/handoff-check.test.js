@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from '../../src/posixpath.js';
+import { collect } from '../../skills/axstack/scripts/forge-collect.js';
+import { classifyInput } from '../../skills/axstack/scripts/hold-check.js';
 import { makeTempDir } from '../temp-dir.js';
 
 // Integration fixture over the real helper CLIs; every value is synthetic, and a stub gh on PATH is the forge.
@@ -216,4 +218,136 @@ test('a deeply nested invalid record still records the decision and never reads'
   const body = JSON.stringify({ hold: prHold, decisions: [decision()] }).replace('"schemaVersion":2,', `"schemaVersion":2,"deep":${deep},`);
   const r = check(body);
   expect([r.code, r.states.forge, r.calls, r.persisted]).toEqual([2, 'unknown', [], ['merge-into-dev']]);
+});
+
+// ---- forge: dependency.pr is the only selector; preconditions and typed vetoes hold with zero reads ----
+const prName = (pr) => `${pr.repo.owner}/${pr.repo.name}#${pr.pr}`;
+// forge-collect's own collect() over two saved reads, in process: answer(pr) picks the [repo, number] the forge returns.
+const responseFor = (name, number) => JSON.parse(gql().replaceAll('__REPO__', name).replaceAll('__NUM__', String(number)));
+const collector = (answer) => (pr) => {
+  const [name, number] = answer(pr);
+  const out = collect({ pullRequest: responseFor(name, number), recheck: responseFor(name, number) },
+    { repo: `${pr.repo.owner}/${pr.repo.name}`, number: Number(pr.pr) });
+  return { exit: out.blockers.length ? 2 : 0, started: true, out: { tool: 'forge-collect', terms: out.terms, grantsAuthority: false,
+    blockers: out.blockers } };
+};
+const ECHO = collector((pr) => [`${pr.repo.owner}/${pr.repo.name}`, pr.pr]);
+const ONLY_PR8 = collector(() => [R, 8]);
+// The forge term in process with hold-check's pure classifier; a case the CLI rejects (exit 1) is invalid.
+function sweepCase(input, read = ECHO) {
+  const reads = [];
+  let holdOut = null;
+  try { holdOut = classifyInput(input.hold); } catch { holdOut = null; }
+  try {
+    return { state: mod.forgeCheck(input, holdOut, (pr) => { reads.push(prName(pr)); return read(pr); }).state, reads };
+  } catch { return { state: 'invalid', reads }; }
+}
+const HELD = { state: 'unknown', reads: [] };
+const READ7 = { state: 'pass', reads: [`${R}#7`] };
+const withPr = (pr, extra = {}) => ({ record: record('read-only', { dependency: { ...record().dependency, pr }, ...extra }), step, grants: [] });
+
+test('dependency.pr selects the one pull request the forge reads; null is n/a', () => {
+  const r = check({ hold: prHold, decisions: [decision()] });
+  expect([r.code, r.states, r.terms.forge.evidence.pr, r.terms.forge.evidence.blockers, r.calls]).toEqual([0,
+    { hold: 'pass', tracker: 'n/a', consent: 'n/a', forge: 'pass', record: 'pass' }, `${R}#7`, [], [call(), call()]]);
+  const none = check({ hold: readHold, tracker: { expect: LINEAR, receipt: linearReceipt() }, decisions: [decision()] });
+  expect([none.code, none.err, none.states, none.calls, none.persisted]).toEqual([0, '',
+    { hold: 'pass', tracker: 'pass', consent: 'n/a', forge: 'n/a', record: 'pass' }, [], ['merge-into-dev']]);
+  expect(none.json).toMatchObject({ schemaVersion: 1, tool: 'handoff-check', mode: 'check', grantsAuthority: false });
+  const folded = check({ hold: withPr({ repo: R.toUpperCase(), number: 7 }), decisions: [decision()] });
+  expect([folded.states.forge, folded.calls]).toEqual(['pass', [call(7, R.toUpperCase()), call(7, R.toUpperCase())]]);
+});
+
+test('integration: all four checks run through the real CLIs, a mutating hold keeps its typed PR and decisions record', () => {
+  const r = check({ hold: { record: prRecord('merge-into-dev'), step: prStep(), grants: [] }, tracker: { expect: LINEAR, receipt: linearReceipt() },
+    consent: consent(), decisions: [decision(), decision('rebase-first')] });
+  expect([r.code, r.states, r.calls, r.persisted]).toEqual([2,
+    { hold: 'fail', tracker: 'pass', consent: 'unknown', forge: 'pass', record: 'pass' }, [call(), call()], ['merge-into-dev', 'rebase-first']]);
+  const text = check({ hold: consentHold, consent: consent(), decisions: [decision()] }, { args: [] });
+  expect(text.code).toBe(2);
+  expect(text.out.trim().split('\n').map((l) => l.split(' ')[0])).toEqual([...TERMS, 'grantsAuthority']);
+  expect(text.out).toContain('consent unknown');
+  const merge = { ...prHold, step: { ...prStep(), class: 'merge-own-pr', description: 'Merge the PR' } };
+  const m = check({ hold: merge, decisions: [decision()] });
+  expect([m.code, m.states.hold, m.terms.hold.evidence.holdCode, m.states.forge, m.calls]).toEqual([2, 'fail', 'irreversible', 'pass',
+    [call(), call()]]);
+});
+
+test('forge reads are pinned to github.com, and a failed read or another PR\'s answer is never a pass', () => {
+  const env = { GH_HOST: 'git.example.org', GH_REPO: 'other-dev/other-repo', GH_ENTERPRISE_TOKEN: SECRET };
+  const r = check({ hold: prHold, decisions: [decision()] }, { env });
+  expect([r.code, r.states.forge, r.calls, r.persisted]).toEqual([0, 'pass', [call(), call()], ['merge-into-dev']]);
+  expect(r.out + r.err).not.toContain(SECRET);
+  const dir = runDir();
+  const down = check({ hold: prHold, decisions: [decision()] }, { dir, stub: forgeStub(dir, { code: 1, out: '' }) });
+  expect([down.code, down.states.forge, down.terms.forge.evidence.blockers.length > 0]).toEqual([2, 'unknown', true]);
+  const other = runDir();
+  const pr8 = check({ hold: prHold, decisions: [decision()] }, { dir: other, stub: forgeStub(other, { out: gql().replaceAll('__NUM__', '8') }) });
+  expect([pr8.code, pr8.states.forge, pr8.calls]).toEqual([2, 'unknown', [call(), call()]]);
+  expect([sweepCase({ hold: prHold, decisions: [] }), sweepCase({ hold: prHold, decisions: [] }, ONLY_PR8)])
+    .toEqual([READ7, { state: 'unknown', reads: [`${R}#7`] }]);
+});
+
+const legacy = (r = prRecord()) => { delete r.dependency.pr; return r; };
+const PRECONDITIONS = [
+  ['legacy record without dependency.pr', { ...prHold, record: legacy() }],
+  ['legacy wait with no PR in its id', { ...readHold, record: legacy(record()) }],
+  ['closing record', { ...prHold, record: { ...prRecord(), recordType: 'closing' } }],
+  ['invalid recordedAt', { ...prHold, record: { ...prRecord(), recordedAt: '2026-99-99T99:99:99Z' } }],
+  ['unknown record key', { ...prHold, record: { ...prRecord(), owner: { ...who, extra: 'x' } } }],
+  ['unknown hold key', { ...prHold, extra: 'x' }],
+  ...[{ scope: 'read-only' }, { scope: 'read-only', evidence: '' }, { scope: 'read-only', evidence: '   ' }]
+    .map((authority) => [`authority ${JSON.stringify(authority)}`, { ...prHold, record: { ...prRecord(), authority } }]),
+  ...[{ pr: 7 }, { pr: 8 }, { reviews: [{ pr: { id: 7 } }] }, { repo: R, pr: 7, extra: 1 }, { repo: R, pr: '7' }, { meta: { number: 7 } }]
+    .map((target) => [`untyped target ${JSON.stringify(target)}`, { ...prHold, step: { ...step, target } }]),
+  ...[{ repo: R, number: 7, extra: 1 }, { repo: R }, { number: 7 }, { repo: R, number: '7' }, { repo: R, number: 0 }, { repo: R, number: 1.5 },
+    { repo: R, number: 2 ** 53 }, { repo: 'not a slug', number: 7 }, { repo: `git.example.org/${R}`, number: 7 }, PR7, 7, [R, 7], {}]
+    .map((pr) => [`unsupported dependency.pr ${JSON.stringify(pr)}`, { ...prHold, record: prRecord('read-only', pr) }]),
+];
+// 2 ** 53 + 1 written as raw JSON digits, because a JavaScript number literal cannot hold it.
+const bigPr = (input) => JSON.stringify(input).replaceAll('"number":-1', '"number":9007199254740993').replaceAll('"pr":-1', '"pr":9007199254740993');
+test('a precondition that does not hold leaves forge unknown with zero reads', () => {
+  // Positive control first: the same base with every precondition met reads PR 7.
+  expect(sweepCase({ hold: prHold, decisions: [] })).toEqual(READ7);
+  for (const [label, hold] of PRECONDITIONS) expect([label, sweepCase({ hold, decisions: [] })]).toEqual([label, HELD]);
+  // Spawned controls: legacy, untyped target, unsupported field and a number past the safe range in either place.
+  for (const body of [{ hold: PRECONDITIONS[0][1], decisions: [decision()] }, { hold: { ...prHold, step: { ...step, target: { pr: 7 } } },
+    decisions: [decision()] }, { hold: { ...prHold, record: prRecord('read-only', PR7) }, decisions: [decision()] },
+  bigPr({ hold: { ...prHold, record: prRecord('read-only', { repo: R, number: -1 }) }, decisions: [decision()] }),
+  bigPr({ hold: { ...prHold, step: prStep(R, -1) }, decisions: [decision()] })]) {
+    const r = check(body);
+    expect([r.code, r.states.forge, r.calls, r.persisted]).toEqual([2, 'unknown', [], ['merge-into-dev']]);
+  }
+});
+
+test('a typed target or a githubPrUrl dependency.id only vetoes: another PR holds, never selects', () => {
+  const cases = [
+    ['target PR 8 beside dependency PR 7', { ...prHold, step: prStep(R, 8) }, HELD],
+    ['target in another repository', { ...prHold, step: prStep('other-dev/sample-repo', 7) }, HELD],
+    ['target PR 7 beside null', { ...readHold, step: prStep() }, HELD],
+    ['dependency.id PR 8 beside dependency PR 7', { ...prHold, record: prRecord('read-only', { repo: R, number: 7 }, PR8) }, HELD],
+    ['dependency.id PR 7 beside null', withPr(null, { dependency: { ...record().dependency, id: PR7 } }), HELD],
+    ['agreeing case-folded vetoes', { record: prRecord('read-only', { repo: R, number: 7 }, `https://github.com/${R.toUpperCase()}/pull/7`),
+      step: prStep(R.toUpperCase()), grants: [] }, READ7],
+    ['dependency.pr alone, no PR in target or id', withPr({ repo: R, number: 7 }), READ7],
+  ];
+  for (const [label, hold, want] of cases) expect([label, sweepCase({ hold, decisions: [] })]).toEqual([label, want]);
+  for (const hold of [cases[0][1], cases[2][1]]) {
+    const r = check({ hold, decisions: [decision()] });
+    expect([r.code, r.states.forge, r.calls, r.persisted]).toEqual([2, 'unknown', [], ['merge-into-dev']]);
+  }
+});
+
+test('the tracker never selects or vetoes forge scope', () => {
+  const tracker = { expect: `github:${R}#8`, receipt: { ...receipt(), item: { id: '8', url: PR8, updatedAt: ago(3600) }, links: [PR8] } };
+  for (const [label, hold, want] of [['PR 7 wait', prHold, READ7], ['null wait', readHold, { state: 'n/a', reads: [] }],
+    ['legacy wait', PRECONDITIONS[0][1], HELD]]) {
+    for (const t of [tracker, { expect: EXPECT, receipt: receipt() }, { expect: `github:${R}#8` }]) {
+      expect([label, t.expect, sweepCase({ hold, tracker: t, decisions: [] })]).toEqual([label, t.expect, want]);
+    }
+  }
+  const pr = check({ hold: prHold, tracker, decisions: [decision()] });
+  expect([pr.states.tracker, pr.states.forge, pr.calls]).toEqual(['pass', 'pass', [call(), call()]]);
+  const none = check({ hold: readHold, tracker, decisions: [decision()] });
+  expect([none.code, none.states.tracker, none.states.forge, none.calls]).toEqual([0, 'pass', 'n/a', []]);
 });
