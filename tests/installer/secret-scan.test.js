@@ -1,0 +1,139 @@
+import { expect, test } from 'bun:test';
+import { scanText } from '../../src/secret-scan.js';
+
+// Fixtures are assembled at runtime so this file never holds a literal secret shape.
+const fill = (n, c = 'a') => c.repeat(n);
+const SHAPES = [
+  ['github-token', `ghp_${fill(36, 'A')}`],
+  ['github-token', `gho_${fill(36, 'B')}`],
+  ['github-token', `ghu_${fill(36, 'C')}`],
+  ['github-token', `ghs_${fill(36, 'D')}`],
+  ['github-token', `ghr_${fill(36, 'E')}`],
+  ['github-token', `github_pat_${fill(22, 'F')}_${fill(59, 'g')}`],
+  ['openai-key', `sk-${fill(48, 'H')}`],
+  ['openai-key', `sk-proj-${fill(48, 'h')}`],
+  ['anthropic-key', `sk-ant-api03-${fill(80, 'I')}`],
+  ['google-api-key', `AIza${fill(35, 'J')}`],
+  ['aws-access-key', `AKIA${fill(16, 'K')}`],
+  ['aws-access-key', `ASIA${fill(16, 'L')}`],
+  ['slack-token', `xoxb-${fill(12, '1')}-${fill(24, 'm')}`],
+  ['slack-token', `xoxp-${fill(12, '2')}-${fill(24, 'n')}`],
+  ['npm-token', `npm_${fill(36, 'O')}`],
+  ['private-key', `-----BEGIN ${'OPENSSH'} PRIVATE KEY-----`],
+  ['private-key', `-----BEGIN ${'RSA'} PRIVATE KEY-----`],
+  ['jwt', `eyJ${fill(20, 'p')}.eyJ${fill(30, 'q')}.${fill(43, 'r')}`],
+  ['op-reference', `op://${'vault'}/item/field`],
+  ['authorization-header', `Authorization: Bearer ${fill(24, 'b')}`],
+  ['authorization-header', `curl -H 'authorization: token ${fill(20, 'c')}'`],
+  ['authorization-header', `curl -H "Authorization: Basic ${fill(16, 'd')}" https://x.test`],
+  ['authorization-header', `  authorization: digest ${fill(12, 'e')}`],
+];
+
+for (const [rule, secret] of SHAPES) {
+  test(`shape ${rule} matches ${secret.slice(0, 8)}…`, () => {
+    const findings = scanText('runs/a.md', `first line\nprefix ${secret} suffix\n`);
+    expect(findings).toContainEqual({ path: 'runs/a.md', line: 2, rule });
+    expect(JSON.stringify(findings)).not.toContain(secret);
+  });
+}
+
+// Tier 1: every closed credential noun, written as a final key segment.
+const STRICT_KEYS = [
+  'password', 'passwd', 'passphrase', 'secret', 'token', 'api_key', 'access_key', 'access_token', 'refresh_token',
+  'id_token', 'auth_token', 'bearer_token', 'session_token', 'private_key', 'client_secret', 'cookie',
+  'authorization', 'auth',
+];
+const camel = key => key.replace(/_(\w)/g, (_, c) => c.toUpperCase());
+const SYNTAXES = {
+  json: (key, value) => `{"note": "n", "${camel(key)}": ${typeof value === 'number' ? value : `"${value}"`}}`,
+  yaml: (key, value) => `  ${key}: ${value}`,
+  toml: (key, value) => `${key} = ${typeof value === 'number' ? value : `"${value}"`}`,
+  env: (key, value) => `export APP_${key.toUpperCase()}=${value}`,
+};
+for (const key of STRICT_KEYS) {
+  for (const [syntax, render] of Object.entries(SYNTAXES)) {
+    for (const value of ['Z', 7]) {
+      test(`strict key ${key} in ${syntax} holds on ${typeof value}`, () => {
+        const findings = scanText('notes.txt', `ok\n${render(key, value)}\n`);
+        expect(findings).toEqual([{ path: 'notes.txt', line: 2, rule: 'credential-field' }]);
+      });
+    }
+  }
+}
+
+const STRICT_EXTRAS = [
+  `password: x`, `run --password=x`, `f(api_key="x")`, `$TOKEN=x`, `"token": "unterminated`,
+  `x.access_token=y`, `user:password=w`, `see https://example.test/cb?code=1&token=abc`, `GITHUB_TOKEN: x`,
+  `"dbPassword": "x"`, `aws.secretAccessKey: x`, `{"user":"a","accessToken":"k"}`, `Cookie: a=b`,
+  `refresh-token = "x"`, `"privateKey": "x"`, `"coinmarketcap_api_key": "x"`, `client.secret=1`,
+];
+for (const line of STRICT_EXTRAS) {
+  test(`strict form holds: ${line.slice(0, 24)}`, () => {
+    expect(scanText('a.log', line).map(f => f.rule)).toContain('credential-field');
+  });
+}
+
+const OPAQUE = `${fill(10, 'a')}Z9_-/+${fill(6, 'b')}`;
+for (const key of ['session', 'credential', 'credentials', 'signing_key', 'secret_key', 'encryptionKey']) {
+  test(`heuristic key ${key} holds only on an opaque value of 16+ characters`, () => {
+    expect(scanText('a.json', `{"${key}": "${OPAQUE}"}`)).toEqual([{ path: 'a.json', line: 1, rule: 'credential-opaque' }]);
+    expect(scanText('a.env', `${key.toUpperCase()}=${OPAQUE}`).map(f => f.rule)).toEqual(['credential-opaque']);
+    expect(scanText('a.json', `{"${key}": "short-value"}`)).toEqual([]);
+    expect(scanText('a.yaml', `${key}: two words that are long enough`)).toEqual([]);
+  });
+}
+
+test('the benign corpus has no findings', () => {
+  const text = [
+    '# Run notes',
+    'author: Axat Bhardwaj',
+    '"authors": ["a", "b"], "authority": "driver", "authorizedBy": "axat", "authorized_by": "axat"',
+    '"axstackAuthor": "codex", "manualAuth": true, "authMode": "subscription", "auth_type": "oauth"',
+    '"sessionRemaining": 1234567890, "sessionId": "0f8b5f3e-6c1d-4d7a-9a51-1b2c3d4e5f60", "session_end": "2026-12-18"',
+    '"token_count": 123456789, "max_tokens": 8000, "input_tokens": 123456789, "tokens": 12, "tokenizer": "cl100k"',
+    'has_password: false',
+    '"password": null, "secret": "", "token": true, "passwd": ~',
+    '"secretsCount": 3, "secret_name": "gh", "token_type": "bearer", "token_path": "/run/x", "password_length": 16',
+    '"tokenExpiry": "2026-12-19", "token_expires": 3600, "api_key_id": "abc", "cookie_name": "sid"',
+    '"digest": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"',
+    'commit 4fa80c11b2c0f7c5e8d1a9b3c4d5e6f708192a3b',
+    'risk-assessment-for-the-big-task-list is fine',
+    'see https://github.com/owner/repo/pull/12',
+    'eyJ alone is not a token',
+    '"credential": "gh", "session": "short"',
+  ].join('\n');
+  expect(scanText('notes.md', text)).toEqual([]);
+});
+
+// Structured booleans and nulls under credential keys are metadata, at any depth and in any syntax.
+const NESTED_BENIGN = [
+  '{"run":{"permissions":{"authorization":false}}}',
+  '{"run": {"permissions": {"authorization": null, "token": true, "password": false}}}',
+  '{"a":{"b":{"c":{"auth":false,"secret":null,"cookie":true}}}}',
+  '[{"authorization":false},{"accessToken":null}]',
+  'authorization: false',
+  '  nested:\n    authorization: null\n    password: ~\n    token: true',
+  'authorization = false',
+  'AUTHORIZATION=false',
+  '"Authorization": null',
+  'permissions: { authorization: false, token: null }',
+];
+for (const text of NESTED_BENIGN) {
+  test(`nested boolean or null credential fields pass: ${text.slice(0, 32)}`, () => {
+    expect(scanText('meta.json', text)).toEqual([]);
+  });
+}
+
+test('authorization prose without a header scheme is not a header', () => {
+  expect(scanText('a.md', 'The authorization: step needs review before merge').map(f => f.rule))
+    .not.toContain('authorization-header');
+  expect(scanText('a.json', `{"authorization":"${fill(12, 'v')}"}`).map(f => f.rule)).toEqual(['credential-field']);
+});
+
+test('reports each rule once per line with its own line number', () => {
+  const key = `AKIA${fill(16, 'Z')}`;
+  expect(scanText('x.log', `ok\n${key} ${key}\nok\n${key}\n`)).toEqual([
+    { path: 'x.log', line: 2, rule: 'aws-access-key' },
+    { path: 'x.log', line: 4, rule: 'aws-access-key' },
+  ]);
+});
