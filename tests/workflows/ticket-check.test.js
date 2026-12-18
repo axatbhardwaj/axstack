@@ -51,10 +51,39 @@ function rejected(value, ...messages) {
   return err;
 }
 
+const draftWarnings = `warning: requirements[0] "R1" is opaque; name it by a short plain phrase
+warning: tickets[0].id "T1" is opaque; suggested: identify-path-read-harness
+warning: tickets[1].id "T2" is opaque; suggested: identify-file-updated-alias
+`;
+
+test('short codes warn once per declaration with readable naming advice', () => {
+  const plan = single();
+  plan.requirements = ['T1', 'R3', 'D2', 'F11', 'PR-B', 'r1', 'T-12'];
+  Object.assign(plan.tickets[0], {
+    id: 'PR-B', requirementIds: plan.requirements,
+    outcome: 'The ticket-check validates kinds, paths and other details.',
+  });
+  const result = withDiagram(plan);
+  expect(result.exitCode).toBe(0);
+  expect(result.out).toBe('Checked 1 ticket, 7 accepted requirements. Matrix uncoupled. Merge order: PR-B.\n');
+  expect(result.err.trimEnd().split('\n')).toEqual([
+    ...plan.requirements.map((id, index) =>
+      `warning: requirements[${index}] "${id}" is opaque; name it by a short plain phrase`),
+    'warning: tickets[0].id "PR-B" is opaque; suggested: ticket-check-validates-kinds-paths',
+  ]);
+});
+
+test('readable names stay quiet even with a version prefix', () => {
+  const plan = single();
+  plan.requirements = ['ticket-check', 'fleet', 'design-matrix-check', 'align-first', 'v2-migration'];
+  Object.assign(plan.tickets[0], { id: 'v2-migration', requirementIds: plan.requirements });
+  expect(withDiagram(plan)).toMatchObject({ exitCode: 0, err: '' });
+});
+
 test('one requirement can have two distinct tickets, including a root with no dependencies', () => {
   const { exitCode, out, err } = withDiagram(draft());
   expect(exitCode).toBe(0);
-  expect(err).toBe('');
+  expect(err).toBe(draftWarnings);
   expect(out).toContain('2 tickets, 1 accepted requirement');
 });
 
@@ -244,7 +273,7 @@ test('a stalled peel reports only remaining rows and columns', () => {
   plan.requirements.push('R2');
   plan.tickets.push(concept('B', 'R1'), concept('C', 'R1', 'R2'));
   const err = rejected(plan, 'design matrix is coupled: requirements', 'R1', 'share concepts', 'T1', 'B');
-  expect(err).not.toContain('R2');
+  expect(err.split('design matrix is coupled:')[1]).not.toContain('R2');
 });
 
 test('unmapped requirements hold even when orphan checks also fail', () => {
@@ -285,7 +314,7 @@ flowchart TB
 
 test('emit exact raw ELK source accepted by mermaid-check --overview', () => {
   const result = check(draft(), '--mermaid');
-  expect(result).toEqual({ exitCode: 0, out: diagram, err: '' });
+  expect(result).toEqual({ exitCode: 0, out: diagram, err: draftWarnings });
   const file = `${scratch}/map.mmd`;
   writeFileSync(file, result.out);
   const checker = script.replace('ticket-check.js', 'mermaid-check.js');
@@ -329,12 +358,12 @@ function changed(text, id = 'T1', plan = draft()) {
 
 test('count plain paths, status records and both sides of copies and renames', () => {
   expect(changed('T1/a b\nM\tT1/c\nC080\tT1/d\tT1/e\nR100\tT1/f\tT1/g\n'))
-    .toEqual({ exitCode: 0, out: 'Ticket T1 owns 6 changed paths.\n', err: '' });
+    .toEqual({ exitCode: 0, out: 'Ticket T1 owns 6 changed paths.\n', err: draftWarnings });
 });
 
 for (const line of ['R100\tother\tT1/new', 'C090\tT1/old\tother', 'other', 'D\tother']) {
   test(`reject outside path in ${line}`, () => {
-    expect(changed(line)).toEqual({ exitCode: 1, out: '', err: 'changed path "other" is outside ticket "T1"\n' });
+    expect(changed(line)).toEqual({ exitCode: 1, out: '', err: draftWarnings + 'changed path "other" is outside ticket "T1"\n' });
   });
 }
 
@@ -380,7 +409,7 @@ test('unavailable renderer holds with exit 2 and preserves stderr', async () => 
 
 test('help describes the complete schema and command forms', () => {
   const { out } = invoke('--help');
-  for (const word of ['--changed', '--ticket', '--spec', '--mermaid', 'actions', 'testPaths',
+  for (const word of ['opaque', 'stderr', '1 to 3 ASCII letters', '--changed', '--ticket', '--spec', '--mermaid', 'actions', 'testPaths',
     'designDiagram', 'dependencies', 'Concept.action', 'uncoupled', 'decoupled', 'coupled']) {
     expect(out).toContain(word);
   }
@@ -552,7 +581,10 @@ test('missing measurement renderer holds without printing draft details', async 
   const dir = mkdtempSync(`${scratch}/no-pele-`);
   const copy = `${dir}/ticket-check.js`;
   await Bun.write(copy, Bun.file(script));
-  writeFileSync(`${dir}/draft.json`, JSON.stringify(draft()));
+  const plan = single();
+  plan.requirements = ['read-path'];
+  Object.assign(plan.tickets[0], { id: 'identify-path', requirementIds: plan.requirements });
+  writeFileSync(`${dir}/draft.json`, JSON.stringify(plan));
   const result = Bun.spawnSync([process.execPath, copy, `${dir}/draft.json`, '--mermaid']);
   expect(result.exitCode).toBe(2);
   expect(result.stderr.toString()).toBe('hold: renderer unavailable\n');
