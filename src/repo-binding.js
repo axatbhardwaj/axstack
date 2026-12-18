@@ -88,7 +88,7 @@ export function defaultRun(cmd, { cwd, env, input } = {}) {
 const validName = name => typeof name === 'string' && NAME.test(name) &&
   !name.split('/').some(part => /^\.+$/.test(part));
 // HOME must be absolute, because a relative or missing one would read approvals from the working directory.
-const validHome = home => typeof home === 'string' && home.startsWith('/');
+export const validHome = home => typeof home === 'string' && home.startsWith('/');
 const STATE_DIR = '.local/state/axstack';
 const validId = id => Number.isSafeInteger(id) && id > 0;
 const validRecord = r => r && validId(r.id) && validId(r.ownerId) && validName(r.fullName) &&
@@ -97,7 +97,7 @@ const validRecord = r => r && validId(r.id) && validId(r.ownerId) && validName(r
 // Each existing directory from .local down to the state directory must be a real directory owned by this
 // user, and the state directory must not be group or world writable, because a link or a foreign or shared
 // directory could point approvals elsewhere.
-function stateDirHold(home) {
+export function stateDirHold(home) {
   const parts = STATE_DIR.split('/');
   for (let depth = 1; depth <= parts.length; depth++) {
     const dir = parts.slice(0, depth).join('/');
@@ -145,6 +145,14 @@ export function readBindings(home) {
     if (error?.code === 'ENOENT') return { bindings: {} };
     return { hold: `${BINDING_PATH} cannot be read (${error?.code ?? 'error'})` };
   }
+  return parseBindings(text, stat);
+}
+
+/**
+ * Validates one read of the binding file: its stat must be an owner-only regular file and its text version 1
+ * records. Every reader uses this, so that the record rules live in one place.
+ */
+export function parseBindings(text, stat) {
   const hold = { hold: `${BINDING_PATH} must be an owner-only regular file holding version 1 records` };
   if (!stat.isFile() || stat.mode & 0o077 || stat.uid !== process.geteuid()) return hold;
   try {
@@ -158,9 +166,13 @@ export function readBindings(home) {
 
 export function boundRepo(home, role) {
   const read = readBindings(home);
-  if ('hold' in read) return read;
+  return 'hold' in read ? read : boundRecord(read.bindings, role);
+}
+
+/** Looks up one role in parsed bindings. */
+export function boundRecord(bindings, role) {
   // Own properties of known roles only, because inherited names such as constructor are not bindings.
-  const record = ROLES.includes(role) && Object.hasOwn(read.bindings, role) ? read.bindings[role] : undefined;
+  const record = ROLES.includes(role) && Object.hasOwn(bindings, role) ? bindings[role] : undefined;
   return record ? { record } : { hold: `no ${role} repository is bound; run axstack bind --${role} <owner/name> --apply` };
 }
 
