@@ -693,3 +693,27 @@ test('the selection carries the binding only with byte-identical repos.json cont
   expect(carriesBinding(new Map([['repos.json', flipped]]), validated)).toBe(false);
   expect(carriesBinding(new Map(), validated)).toBe(false);
 });
+
+// Metadata is scanned before any return, so that no hold prints a credential from the hostname or repository.
+test('an early hold never prints a credential from the hostname', () => {
+  const host = 'xoxb-1234567890-abcdefghijkl';
+  const result = stateBackup({ home: 'relative-home', hostname: () => host });
+  expect(result).toMatchObject({ action: 'hold', branch: '<redacted branch>' });
+  expect(JSON.stringify(result)).not.toContain(host);
+});
+
+test('text output prints the branch through the same quoting as other names', () => {
+  const { output } = runChild({ home, tmp, args: ['state', 'backup'], prelude: `mock.module('node:fs', () => ({ ...real,
+  readFileSync(p, ...rest) { return String(p) === '/proc/sys/kernel/hostname' ? 'a\\nhold: forged\\n' : real.readFileSync(p, ...rest); },
+}));` });
+  expect(output.split('\n')).not.toContain('hold: forged');
+});
+
+test('a repository name holding a credential is redacted and holds', () => {
+  const token = `ghp_${'R'.repeat(36)}`;
+  put(`${STATE}/repos.json`, `${JSON.stringify({ version: 1, state: { id: 202, ownerId: 9, fullName: `alice/${token}` } })}\n`);
+  const result = backup();
+  expect(result).toMatchObject({ action: 'hold', repo: '<redacted repo>' });
+  expect(result.findings).toContainEqual({ path: '<repo>', line: 0, rule: 'github-token' });
+  expect(JSON.stringify(result)).not.toContain(token);
+});
