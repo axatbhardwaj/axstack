@@ -88,13 +88,18 @@ function readHostname() {
   return '';
 }
 
+// One file identity, compared across the walk's lstat and the descriptor's fstat before and after reading,
+// so that a file replaced, grown, shrunk or rewritten in place at any point holds instead of committing.
+const IDENTITY = ['dev', 'ino', 'size', 'mtimeMs', 'ctimeMs'];
+const sameFile = (a, b) => IDENTITY.every(key => a[key] === b[key]);
+
 // Opens without following a final link or blocking on a FIFO and requires the regular file lstat saw.
 // `changed` reports a different or non-regular file or one that changed while it was read.
 function readRegular(path, limit, seen) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const before = fstatSync(fd);
-    if (!before.isFile() || before.dev !== seen.dev || before.ino !== seen.ino) return { changed: true };
+    if (!before.isFile() || !sameFile(before, seen)) return { changed: true };
     const bytes = new Uint8Array(Math.min(before.size, limit));
     let read = 0;
     while (read < bytes.length) {
@@ -102,8 +107,7 @@ function readRegular(path, limit, seen) {
       if (!n) break;
       read += n;
     }
-    const after = fstatSync(fd);
-    const stable = read === bytes.length && after.size === before.size && after.mtimeMs === before.mtimeMs;
+    const stable = read === bytes.length && sameFile(fstatSync(fd), before);
     return stable ? { size: before.size, bytes } : { changed: true };
   } finally {
     closeSync(fd);
@@ -195,7 +199,8 @@ export function selectState(root, limits = STATE_LIMITS) {
     else if (item.excluded) return;
     else if (large) skippedLarge.push({ path: rel, bytes: item.size });
     else {
-      files.push({ path: rel, bytes: item.size, sha256: sha256(item.bytes) });
+      // Report the size of the bytes that will be staged, never a size from stat.
+      files.push({ path: rel, bytes: item.bytes.length, sha256: sha256(item.bytes) });
       contents.set(rel, item.bytes);
       findings.push(...scanText(rel, item.text));
     }
