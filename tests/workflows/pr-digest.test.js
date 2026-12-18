@@ -779,3 +779,9 @@ test('wake help documents the decoding rules', () => {
   for (const text of ['errors', 'every requested', '40 lowercase hex', 'GraphQL enum name', 'calendar', 'duplicate',
     'login and slug', 'sorted keys', 'exact key set']) expect(help).toContain(text);
 });
+
+test('live aliases answering for each other fail even when the set matches', () => {
+  const swapped = { pr0: sweepPR43(), pr1: sweepPR42() };
+  const { status, report } = liveWake('42,43', swapped, swapped);
+  expect([status, wakeState(report, 'input')]).toEqual([2, 'fail']);
+});
