@@ -512,3 +512,174 @@ describe('seeded property: build output never depends on sentinel keys or values
     expect(wrong).toEqual([]);
   }, 180000);
 });
+
+describe('sentinel property: every invalid mutation gets one fixed-vocabulary receipt', () => {
+  // Pinned literally rather than imported, so that a new phrase in wait-record.js fails here until it is reviewed.
+  const FIELDS = ['recordType', 'runId', 'recordedAt', 'owner', 'conditionId', 'diagnosis', 'authority', 'nextAction', 'wake', 'lifetime',
+    'cleanupOwner', 'waitKind', 'pause', 'dependency', 'lastMeaningfulProgress', 'nextEligibleCheck', 'outcome', 'evidence', 'cleanup',
+    'snoozeUntil', 'schemaVersion'];
+  const NESTED = ['owner', 'cleanupOwner', 'authority', 'nextAction', 'wake', 'lifetime', 'dependency', 'lastMeaningfulProgress', 'cleanup'];
+  const FACT_VOCAB = new Set([...FIELDS, ...FIELDS.map((f) => `${f} (a string over 1024 characters)`), ...NESTED.map((f) => `${f} has an unknown key`),
+    'an unknown key', 'owner.threadId', 'cleanupOwner.threadId', 'nesting depth', 'structure size', 'record over 16 KiB',
+    'schemaVersion (build supplies it)', 'snoozeUntil (legacy key; snooze is native T3 state)']);
+  const INPUT_VOCAB = new Set(['build takes --input FILE|- once and --json; use --help', 'build needs --input', '--input could not be read',
+    '--input is over 1 MiB', '--input is not strict UTF-8 without BOM', '--input is not JSON', '--input must be one JSON object']);
+  const FALLBACKS = ['an unnamed fact problem', 'build could not check the facts'];
+  const SEED = Number(process.env.WAIT_RECORD_SEED ?? 991);
+  // mulberry32: a small seeded generator, so that a failing seed replays exactly.
+  const rng = (seed) => () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const letters = (seed) => { const rand = rng(seed); return (n) => Array.from({ length: n }, () => String.fromCharCode(97 + Math.floor(rand() * 26))).join(''); };
+  // Every kind here is invalid at every value path: overlong, too deep, too large, or an object without the fields any
+  // schema position needs. s(n) draws an n-letter sentinel, so two sentinel streams give one shape and different bytes.
+  const INVALID = {
+    'long string': (s) => JSON.stringify(s(1025)),
+    'sentinel-keyed object': (s) => `{${JSON.stringify(s(12))}:${JSON.stringify(s(1025))}}`,
+    '__proto__ object': (s) => `{"__proto__":${JSON.stringify(s(12))}}`,
+  };
+  const BREACH = {
+    '50,000 nested arrays': (s) => nest(50000, JSON.stringify(s(12))),
+    'depth 17': (s) => nest(16, JSON.stringify(s(12))),
+    'wide array': (s) => `[${Array(17000).fill(JSON.stringify(s(3))).join(',')}]`,
+  };
+  const TEMPLATES = {
+    waiting: JSON.parse(json(facts())),
+    closing: { ...JSON.parse(json(closingFacts())), cleanup: [{ id: 'sched-1', scope: 'run', state: 'absent', receipt: 'r-1' }] },
+  };
+  const valuePaths = (value, prefix = []) => Object.entries(value).flatMap(([k, v]) => [[...prefix, k],
+    ...(v !== null && typeof v === 'object' ? valuePaths(v, [...prefix, k]) : [])]);
+  const objectLevels = (value, prefix = []) => [...(Array.isArray(value) ? [] : [prefix]),
+    ...Object.entries(value).flatMap(([k, v]) => (v !== null && typeof v === 'object' ? objectLevels(v, [...prefix, k]) : []))];
+  const setAt = (root, path, value) => { const copy = structuredClone(root); path.slice(0, -1).reduce((v, k) => v[k], copy)[path.at(-1)] = value; return copy; };
+  const name = (path) => path.join('.') || '(root)';
+  // Each case: make(s) gives the stdin text, code the one allowed exit, and words tokens that must appear.
+  const valueCase = (t, path, kind, gen) => ({ label: `${t} value ${name(path)} ${kind}`, code: 2,
+    words: kind === 'long string' ? [`${path[0]} (a string over 1024 characters)`] : [],
+    make: (s) => json(setAt(TEMPLATES[t], path, '@@HOLE@@')).replace('"@@HOLE@@"', gen(s)) });
+  const keyCase = (t, level, kind, gen) => ({ label: `${t} key ${name(level)} ${kind}`, code: 2,
+    words: [level.length ? `${level[0]} has an unknown key` : 'an unknown key'],
+    make: (s) => json(setAt(TEMPLATES[t], [...level, '@@KEY@@'], '@@HOLE@@')).replace('"@@KEY@@":"@@HOLE@@"', `${JSON.stringify(s(12))}:${gen(s)}`) });
+  const KEY_VALUES = { 'long string': (s) => JSON.stringify(s(1025)), 'short string': (s) => JSON.stringify(s(12)) };
+  const INPUT = [
+    ['bad UTF-8', (s) => `{"${s(12)}":"xy"}`, '--input is not strict UTF-8 without BOM', true],
+    ['malformed JSON', (s) => `{"${s(12)}":`, '--input is not JSON'],
+    ['a JSON array', (s) => `["${s(12)}"]`, '--input must be one JSON object'],
+    ['a JSON string', (s) => `"${s(12)}"`, '--input must be one JSON object'],
+    ['a byte order mark', (s) => `\ufeff{"${s(12)}":1}`, '--input is not strict UTF-8 without BOM'],
+    ['over 1 MiB', (s) => `{"${s(12)}":"${'x'.repeat(1024 * 1024)}"}`, '--input is over 1 MiB'],
+  ].map(([label, make, phrase, badBytes]) => ({ label: `input ${label}`, code: 1, words: [phrase], make, badBytes }));
+  function invalidCases() {
+    const out = [];
+    for (const [t, template] of Object.entries(TEMPLATES)) {
+      for (const path of valuePaths(template)) for (const [kind, gen] of Object.entries(INVALID)) out.push(valueCase(t, path, kind, gen));
+      for (const level of objectLevels(template)) for (const [kind, gen] of Object.entries(KEY_VALUES)) out.push(keyCase(t, level, kind, gen));
+    }
+    // Seeded extra coverage: shape breaches at seeded paths of both templates.
+    const rand = rng(SEED);
+    for (const [kind, gen] of Object.entries(BREACH)) {
+      for (const t of Object.keys(TEMPLATES)) {
+        const paths = valuePaths(TEMPLATES[t]);
+        out.push({ ...valueCase(t, paths[Math.floor(rand() * paths.length)], kind, gen), words: [kind === 'wide array' ? 'structure size' : 'nesting depth'] });
+      }
+    }
+    return [...out, ...INPUT];
+  }
+  // Valid mutations: an in-grammar sentinel at a free-text or pointer path must build and appear in the record.
+  const VALID = [['waiting', ['diagnosis']], ['waiting', ['conditionId']], ['waiting', ['runId']], ['waiting', ['authority', 'scope']],
+    ['waiting', ['authority', 'evidence']], ['waiting', ['nextAction', 'evidence']], ['waiting', ['wake', 'scope']],
+    ['waiting', ['dependency', 'kind']], ['waiting', ['dependency', 'evidence', '0']], ['waiting', ['lastMeaningfulProgress', 'evidence']],
+    ['waiting', ['owner', 'environmentId']], ['waiting', ['cleanupOwner', 'threadId']], ['closing', ['evidence', '0']],
+    ['closing', ['cleanup', '0', 'id']], ['closing', ['cleanup', '0', 'scope']], ['closing', ['cleanup', '0', 'receipt']]];
+  const spawnBuild = async (stdin, asJson) => {
+    const p = Bun.spawn([process.execPath, '--no-env-file', helper, 'build', '--input', '-', ...(asJson ? ['--json'] : [])],
+      { cwd: '/', env, stdin: typeof stdin === 'string' ? Buffer.from(stdin) : stdin, stdout: 'pipe', stderr: 'pipe', timeout: 20000 });
+    const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
+    await p.exited;
+    return { code: p.exitCode, signal: p.signalCode ?? null, out, err };
+  };
+  async function pool(items, width, fn) {
+    const results = new Array(items.length);
+    let next = 0;
+    await Promise.all(Array.from({ length: width }, async () => { while (next < items.length) { const i = next++; results[i] = await fn(items[i]); } }));
+    return results;
+  }
+  // Every check an invalid receipt must pass; returns the problems for one run.
+  function receiptProblems(r, asJson, c, used, tag) {
+    if (r.signal !== null || r.code !== c.code) return [`${tag}: exit ${r.code} signal ${r.signal}, want ${c.code}`];
+    const found = [];
+    if (r.err !== '') found.push(`${tag}: stderr`);
+    const lines = r.out.split('\n');
+    if (lines.length !== 2 || lines[1] !== '') found.push(`${tag}: ${lines.length - 1} receipt lines`);
+    const termName = c.code === 1 ? 'input' : 'facts';
+    let evidence = null;
+    if (asJson) {
+      const out = parsed(r);
+      const t = out?.terms?.length === 1 ? out.terms[0] : null;
+      if (out?.ok !== false || out.record !== null || out.section !== null || out.grantsAuthority !== false || t?.term !== termName || t.state !== 'fail') {
+        found.push(`${tag}: not one ${termName} failure receipt`);
+      }
+      evidence = t?.evidence ?? null;
+    } else {
+      const m = /^(\S+) fail (".*")$/.exec(lines[0]);
+      if (m?.[1] !== termName) found.push(`${tag}: not one ${termName} failure line`);
+      evidence = m ? JSON.parse(m[2]) : null;
+    }
+    const words = termName === 'facts' ? String(evidence).replace(/^missing or invalid: /, '').split(', ') : [evidence];
+    const vocab = termName === 'facts' ? FACT_VOCAB : INPUT_VOCAB;
+    for (const w of words) if (!vocab.has(w)) found.push(`${tag}: outside the vocabulary: ${String(w).slice(0, 60)}`);
+    for (const w of c.words) if (!words.includes(w)) found.push(`${tag}: missing ${w}`);
+    for (const f of FALLBACKS) if (`${r.out}${r.err}`.includes(f)) found.push(`${tag}: fallback phrase`);
+    for (const s of used) if (`${r.out}${r.err}`.includes(s)) found.push(`${tag}: sentinel bytes in the output`);
+    return found;
+  }
+
+  test(`every declared path and object level, both modes, two sentinel sets (seed ${SEED})`, async () => {
+    const cases = invalidCases();
+    const wrong = [];
+    await pool(cases, 8, async (c) => {
+      const runs = [];
+      for (const seed of [SEED * 2 + 1, SEED * 2 + 2]) {
+        const used = [];
+        const draw = letters(seed);
+        const text = c.make((n) => { const v = draw(n); if (n >= 12) used.push(v); return v; });
+        const stdin = c.badBytes ? Buffer.concat([Buffer.from(text.slice(0, -2)), Buffer.from([0xff]), Buffer.from(text.slice(-2))]) : text;
+        runs.push({ used, results: await Promise.all([spawnBuild(stdin, true), spawnBuild(stdin, false)]) });
+      }
+      for (const [m, asJson] of [[0, true], [1, false]]) {
+        const tag = `seed ${SEED} ${asJson ? 'json' : 'text'} ${c.label}`;
+        const [a, b] = runs.map((r) => r.results[m]);
+        wrong.push(...receiptProblems(a, asJson, c, runs[0].used, tag), ...receiptProblems(b, asJson, c, runs[1].used, tag));
+        if (a.code !== b.code || a.out !== b.out || a.err !== b.err) wrong.push(`${tag}: output depends on the sentinel`);
+      }
+    });
+    expect(wrong).toEqual([]);
+  }, 150000);
+
+  test('positive controls: an in-grammar sentinel at a free-text or pointer path builds that exact record', async () => {
+    const wrong = [];
+    await pool(VALID, 8, async ([t, path]) => {
+      const sentinel = letters(SEED)(12);
+      const input = setAt(TEMPLATES[t], path, sentinel);
+      const r = await spawnBuild(json(input), true);
+      const out = parsed(r);
+      if (r.code !== 0 || r.err !== '' || out?.ok !== true || !Bun.deepEquals(out.record, { schemaVersion: 2, ...input })
+        || out.section !== SECTION(out.record) || !out.section.includes(sentinel)) wrong.push(`seed ${SEED} ${t} ${name(path)}: exit ${r.code}`);
+    });
+    for (const [t, template] of Object.entries(TEMPLATES)) expect(build(template).code, t).toBe(0);
+    expect(wrong).toEqual([]);
+  }, 60000);
+
+  test('the enumeration covers every value path and object level of both templates, cleanup items included', () => {
+    const labels = new Set(invalidCases().map((c) => c.label));
+    for (const [t, template] of Object.entries(TEMPLATES)) {
+      for (const path of valuePaths(template)) for (const kind of Object.keys(INVALID)) expect(labels.has(`${t} value ${name(path)} ${kind}`)).toBe(true);
+      for (const level of objectLevels(template)) expect(labels.has(`${t} key ${name(level)} long string`)).toBe(true);
+    }
+    expect(valuePaths(TEMPLATES.closing).map(name)).toEqual(expect.arrayContaining(['cleanup.0', 'cleanup.0.id', 'cleanup.0.receipt']));
+    expect(objectLevels(TEMPLATES.closing).map(name)).toContain('cleanup.0');
+  });
+});
