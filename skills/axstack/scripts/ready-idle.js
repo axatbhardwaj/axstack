@@ -37,10 +37,12 @@ Example, with the driver's saved parts:
     '{format:"${INPUT_FORMAT}", map:$m[0], children:$c[0], merged:$d[0]}' \\
     | bun skills/axstack/scripts/ready-idle.js list
 
-Flags:
-  --now ISO        The clock for freshness (default: the current time).
+Flags (each at most once, in any order):
+  --now ISO        The clock for freshness. Without it the current time is read once, after stdin ends, so that a
+                   slow writer is judged when its input is complete.
   --json           Print the JSON report instead of the one text line.
-  --help           Show this help.
+  --help           Show this help; only as "ready-idle.js --help" or "ready-idle.js list --help", never beside other
+                   arguments.
 
 Ids: every id matches ^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$ exactly and is not "none" or "unknown" in any letter case.
   Nothing is trimmed or normalised and matching is case-sensitive. Any other id is invalid input (exit 1), except a
@@ -207,29 +209,39 @@ async function readInput(stream) {
   return doc;
 }
 
+// --help counts only as the whole command line (--help or list --help), so that it never hides another argument.
+const isHelp = (args) => (args.length === 1 && args[0] === '--help') || (args.length === 2 && args[0] === 'list' && args[1] === '--help');
+
+// Validates an explicit --now here; the default clock is read only after stdin ends.
 function parseArgs(args) {
   const [mode, ...rest] = args;
   if (mode !== 'list') throw new Usage('pass list; use --help');
   const o = { json: false, now: undefined };
   for (let i = 0; i < rest.length; i++) {
-    if (rest[i] === '--json') o.json = true;
+    if (rest[i] === '--json' && !o.json) o.json = true;
     else if (rest[i] === '--now' && o.now === undefined && rest[i + 1] !== undefined && !rest[i + 1].startsWith('--')) o.now = rest[++i];
-    // A path, an old file flag or anything else: list reads stdin only.
+    // A path, an old file flag, a repeated flag or anything else: list reads stdin only.
     else throw new Usage('unexpected argument; list reads stdin only; use --help');
   }
-  const now = o.now === undefined ? Date.now() : time(o.now);
+  const now = o.now === undefined ? undefined : time(o.now);
   if (Number.isNaN(now)) throw new Usage('--now must be an ISO time');
   return { json: o.json, now };
 }
 
-/** @param {string[]} args @param {AsyncIterable<Uint8Array>} [stdin] */
+/**
+ * @param {string[]} args
+ * @param {AsyncIterable<Uint8Array>} [stdin]
+ * @param {() => number} [clock] read once, after stdin ends, when --now is absent
+ */
 export async function main(args, io = { stdout: (t) => process.stdout.write(t), stderr: (t) => process.stderr.write(t) },
-  stdin = Bun.stdin.stream()) {
+  stdin = Bun.stdin.stream(), clock = Date.now) {
   try {
-    if (args.includes('--help')) { io.stdout(help); return 0; }
+    if (isHelp(args)) { io.stdout(help); return 0; }
     const o = parseArgs(args);
     const doc = await readInput(stdin);
-    const out = listReadyIdle({ map: doc.map, children: doc.children, merged: doc.merged, now: o.now });
+    // Freshness is judged when the input is complete, so that a slow writer cannot pass a stale snapshot.
+    const now = o.now ?? clock();
+    const out = listReadyIdle({ map: doc.map, children: doc.children, merged: doc.merged, now });
     const line = out.readyIdle === null ? 'unknown' : out.readyIdle.length ? out.readyIdle.join(' ') : 'none';
     io.stdout(o.json ? `${JSON.stringify(out)}\n` : `READY-IDLE ${line}\n`);
     return out.readyIdle?.length === 0 ? 0 : 2;
