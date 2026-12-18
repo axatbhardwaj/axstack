@@ -5,7 +5,7 @@ import { branchName, decodeUtf8, githubPrUrl, repoSlug } from './lib/strict-inpu
 export const TERMS = ['pagination', 'head-base', 'checks', 'reviews', 'threads', 'merge-queue', 'merge-state'];
 
 const help = `Usage:
-  bun skills/axstack/scripts/forge-collect.js collect --repo OWNER/NAME --pr N [--json]
+  bun skills/axstack/scripts/forge-collect.js collect --repo OWNER/NAME --pr N [--ci-runs] [--json]
   bun skills/axstack/scripts/forge-collect.js collect --input FILE [--json]
 
 Read one pull request snapshot twice, read-only, and name its first real merge blocker.
@@ -24,12 +24,8 @@ Live and offline reads use the same CheckRun fields.
               mergeQueueEntry, reviewRequests, reviews, comments, reviewThreads
               and the last commit's statusCheckRollup contexts (first 100 of
               each), including check run startedAt, databaseId, app slug and
-              workflow id. The second read is the re-read.
-              Between reads, gh api --method GET reads
-              repos/<owner>/<name>/actions/runs?event=pull_request&head_sha=<head>&per_page=100
-              for a valid head. For the highest run id per workflow name it also
-              reads actions/runs/<id>/attempts/<attempt>/jobs?per_page=100 and
-              actions/jobs/<jobId>/logs for one completed or in-progress job.
+              workflow id. The second read is the re-read. No REST call is made
+              unless --ci-runs is set.
               --repo must pass the shared strict-input repoSlug grammar and
               --pr must be a decimal safe positive integer whose canonical URL
               passes githubPrUrl (1-15 digits); otherwise exit 1 before any gh
@@ -46,6 +42,12 @@ Live and offline reads use the same CheckRun fields.
               mismatch fails that read as "returned pull request mismatch:
               <fields>", naming number, repository, url, url repository or url
               number and never the requested or returned values.
+--ci-runs     Live mode only. Include CI evidence required by pr facts.
+              Between GraphQL reads, gh api --method GET reads
+              repos/<owner>/<name>/actions/runs?event=pull_request&head_sha=<head>&per_page=100
+              for a valid head. For the highest run id per workflow name it also
+              reads actions/runs/<id>/attempts/<attempt>/jobs?per_page=100 and
+              actions/jobs/<jobId>/logs for one completed or in-progress job.
 --input FILE  Offline mode. Reads strict UTF-8 JSON without BOM (- for stdin):
               {pullRequest: <first read>, recheck: <re-read>, actions?: {
                 runs: <runs listing>, jobs: {"<runId>": <attempt jobs listing>},
@@ -64,12 +66,13 @@ reads names each failed read (null when it succeeded).
 prFile is the --pr-file JSON for pr-gate.js facts, built from the first read.
 It adds baseTipOid (the current base ref target or null), ciRuns (rows of
 {workflow, event, id, attempt, headSha, testedBaseSha}) and ciRunsTruncated
-(true if a complete valid runs listing was unavailable). Missing Actions input
-sets ciRuns to null. testedBaseSha comes from a matching checkout Merge line in
+(true if a complete valid runs listing was unavailable). Live mode without
+--ci-runs and offline mode without Actions input set ciRuns to null.
+testedBaseSha comes from a matching checkout Merge line in
 the latest attempt's job log and is null when that evidence is unavailable.
 Only stable reads checked against a request supply prFile.url, because offline
-input alone cannot verify the intended PR. Author labs are not forge facts, so prFile omits
-authorLabs. Truncated lists keep their truncation flag, checks from a commit
+input alone cannot verify the intended PR. Author labs are not forge facts, so
+prFile omits authorLabs. Truncated lists keep their truncation flag, checks from a commit
 other than the head become null, and incomplete queue evidence sets
 mergeQueueEnabled null, so pr-gate holds too.
 Terms, in this fixed order (state pass|fail|unknown|n/a):
@@ -120,8 +123,9 @@ blocker, because an unproven term blocks a merge as much as a failed one.
 Branch rules, repository merge settings and approval counts are not read;
 GitHub's CLEAN verdict covers them, and an unexplained block says its cause was
 not read.
-Effects: live mode runs the two gh api graphql queries and GET-only Actions REST
-reads above. No writes, no files, no state. Offline mode reads FILE only.
+Effects: live mode runs the two gh api graphql queries. --ci-runs adds the
+GET-only Actions REST reads above. No writes, no files, no state.
+Offline mode reads FILE only.
 Output never grants authority: exit 0 means no term failed on these facts.
 Exit 0: every term passes. Exit 1: invalid arguments or an unreadable input FILE.
 Exit 2: one or more fail or unknown terms, including any failed read.`;
@@ -132,7 +136,7 @@ function options([mode, ...argv]) {
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i];
     if (Object.hasOwn(args, key)) throw Error(`duplicate argument: ${key}`);
-    if (key === '--json') args[key] = true;
+    if (key === '--json' || key === '--ci-runs') args[key] = true;
     else if (['--repo', '--pr', '--input'].includes(key)) {
       const value = argv[++i];
       if (!value || (value.startsWith('-') && value !== '-')) throw Error(`missing value for ${key}`);
@@ -141,6 +145,7 @@ function options([mode, ...argv]) {
   }
   const live = '--repo' in args || '--pr' in args;
   if (live === '--input' in args) throw Error('use either --input or --repo with --pr');
+  if (!live && args['--ci-runs']) throw Error('--ci-runs requires live mode');
   if (live && !(/^[1-9][0-9]*$/.test(args['--pr'] ?? '') && parseRequest(requestOf(args)))) {
     throw Error('expected --repo OWNER/NAME and --pr N');
   }
@@ -656,13 +661,13 @@ function readActions(path, log = false) {
   }
 }
 
-function collectLive(wanted) {
+function collectLive(wanted, includeCiRuns) {
   const { repo: { owner, name }, pr } = wanted;
   const variables = ['-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${pr}`];
   const first = decode(read(variables), wanted);
   const head = first.pr?.headRefOid;
   let ci = NO_CI_RUNS;
-  if (githubSha(head)) {
+  if (includeCiRuns && githubSha(head)) {
     // Only the parsed repository and validated head, run and job values reach REST paths.
     const actions = `repos/${owner}/${name}/actions`;
     ci = ciEvidence(head, readActions(`${actions}/runs?event=pull_request&head_sha=${head}&per_page=${ACTIONS_PAGE_SIZE}`),
@@ -680,7 +685,8 @@ export function main(argv) {
     }
     const args = options(argv);
     const request = args['--input'] ? null : requestOf(args);
-    const { terms, blockers, reads, prFile } = request ? collectLive(parseRequest(request)) : collect(readInput(args['--input']));
+    const { terms, blockers, reads, prFile } = request
+      ? collectLive(parseRequest(request), args['--ci-runs'] === true) : collect(readInput(args['--input']));
     const output = { schemaVersion: 1, tool: 'forge-collect', mode: 'collect', terms, grantsAuthority: false, blockers, reads, prFile };
     console.log(JSON.stringify(output, null, args['--json'] ? 0 : 2));
     return blockers.length ? 2 : 0;
