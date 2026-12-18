@@ -3,7 +3,7 @@
 ## Placement and ownership
 
 This thread owns the request. Find drivers across projects and linked
-hosts via `t3_thread_list` and `t3_thread_read`. Reuse matching drivers
+hosts via `t3_thread_list` and `t3_thread_read`. Reuse matching drivers even from another project
 and coordinate shared contracts and infrastructure with owners first, because
 streams can compete.
 
