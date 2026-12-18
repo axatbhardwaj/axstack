@@ -83,6 +83,15 @@ function namedSync(text) {
   return steps;
 }
 
+// Step 4 must order compare, then task_cancel, then verify-cancel, and record an open decision
+// naming the task ID, so that a wrong launch never keeps running unnoticed.
+function cancelsAndNamesTask(text) {
+  const at = (needle) => text.indexOf(needle);
+  const order = ['`launch-check.js compare`', '`task_cancel`', '`verify-cancel`', '`decision-record.js record`'].map(at);
+  return order.every((i) => i >= 0) && order.every((i, k) => k === 0 || i > order[k - 1])
+    && /`decision-record\.js record`[^.]*open[^.]*task ID/.test(text);
+}
+
 // The parent's side of the sync, run through the real CLIs: compare, and on a fail
 // verify the cancellation the parent made and record an open decision naming the task.
 function launchSync(dir, launched, afterCancel) {
@@ -111,6 +120,15 @@ const tempDir = () => makeTempDir(`${process.env.AXSTACK_TEST_TMP_ROOT ?? proces
 test('t3-runtime.md step 4 names compare, verify-cancel and record in order', () => {
   expect(namedSync(stepFour())).toEqual(SYNC);
   expect(stepFour()).toMatch(/`decision-record\.js record`[^.]*open[^.]*,\s+because\s+[^,.]+\./);
+});
+
+test('step 4 cancels a failed launch and names the task ID in the open decision', () => {
+  const text = stepFour();
+  expect(cancelsAndNamesTask(text)).toBe(true);
+  // Regression evidence: each single deletion must make the check fail.
+  for (const cut of ['`task_cancel`', 'task ID', '`verify-cancel`', '`launch-check.js compare`']) {
+    expect([cut, cancelsAndNamesTask(text.replace(cut, ''))]).toEqual([cut, false]);
+  }
 });
 
 test('the sync adds no net prose to t3-runtime.md', () => {
