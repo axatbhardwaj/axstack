@@ -49,7 +49,6 @@ const RAW = {
   cpus: '8',
   'mem.total': 'MemTotal:       16000000 kB',
   'mem.available': 'MemAvailable:    8000000 kB',
-  'mem.rc': '0',
   'ps.ls': '0',
   ps: ['AC type ok Mains', 'AC online ok 1', 'AC scope absent'],
   'ps.end': 'ok',
@@ -100,7 +99,6 @@ const EXIT_KEYS = [
   'kvm.r',
   'kvm.w',
   'gpu.rc',
-  'mem.rc',
   'ps.ls',
 ];
 
@@ -204,10 +202,11 @@ describe('parseObservation on valid samples', () => {
     expect(fact({ cpus: 'err' }, 'cpus')).toBe('unknown');
     expect(fact({ cpus: '0' }, 'cpus')).toBe('unknown');
     expect(rejects(raw({ 'cpus.rc': '0' }))).toBe(true);
-    expect(fact({ 'mem.rc': '2' }, 'mem.available.kib')).toBe('unknown');
-    expect(fact({ 'mem.rc': '2' }, 'mem.total.kib')).toBe('unknown');
-    expect(fact({ 'mem.available': undefined }, 'mem.available.kib')).toBe('unknown');
-    expect(fact({ 'mem.available': undefined }, 'mem.total.kib')).toBe(16000000);
+    expect(fact({ 'mem.available': 'err' }, 'mem.available.kib')).toBe('unknown');
+    expect(fact({ 'mem.available': 'err' }, 'mem.total.kib')).toBe(16000000);
+    expect(fact({ 'mem.total': 'err', 'mem.available': 'err' }, 'mem.total.kib')).toBe('unknown');
+    expect(parse({ 'mem.total': 'err', 'mem.available': 'err' }).host).toBe('io');
+    expect(rejects(raw({ 'mem.rc': '0' }))).toBe(true);
     expect(fact({ 'mem.available': 'MemAvailable:          0 kB' }, 'mem.available.kib')).toBe(0);
     expect(fact({ 'mem.available': 'MemAvailable: 3500 kB' }, 'mem.available.kib')).toBe(3500);
   });
@@ -224,10 +223,16 @@ describe('parseObservation on valid samples', () => {
     expect(parse({ hostname: 'io-2' }).host).toBe('io-2');
   });
 
-  test('a missing hostname leaves the host unknown but keeps the other facts', () => {
-    const obs = parse({ hostname: undefined });
+  test('an unreadable hostname leaves the host unknown but keeps the other facts', () => {
+    const obs = parse({ hostname: 'err' });
     expect(obs.host).toBeNull();
     expect(verdict(obs.facts.cpus)).toBe(8);
+  });
+
+  test('hostname and both memory records are required', () => {
+    for (const key of ['hostname', 'mem.total', 'mem.available']) {
+      expect([key, rejects(raw({ [key]: undefined }))]).toEqual([key, true]);
+    }
   });
 });
 
@@ -256,7 +261,9 @@ describe('the strict grammar rejects the whole observation', () => {
       { cpus: '' },
       { 'gpu.rc': '256' },
       { 'pgrep.rc': '999' },
-      { 'mem.rc': '256' },
+      { 'mem.rc': '0' },
+      { 'mem.total': '' },
+      { hostname: '' },
       { 'kvm.w': '260' },
       { 'ardia.ready.rc': '256' },
       { 'sock.run.rc': '256' },
@@ -366,19 +373,16 @@ describe('the strict grammar rejects the whole observation', () => {
     for (const name of ['.', '..', 'a'.repeat(256), 'a'.repeat(1_000_000)]) {
       mutants.push([`supply name of ${name.length} chars`, valid.map((line) => line.replace(/^ps=AC /, `ps=${name} `))]);
     }
-    const OPTIONAL = new Set(['hostname', 'mem.total', 'mem.available']);
-    valid.forEach((line, i) => {
-      const key = line.slice(0, line.indexOf('='));
-      const without = [...valid.slice(0, i), ...valid.slice(i + 1)];
-      if (!OPTIONAL.has(key)) mutants.push([`delete required ${i}`, without]);
+    valid.forEach((_line, i) => {
+      mutants.push([`delete record ${i}`, [...valid.slice(0, i), ...valid.slice(i + 1)]]);
       mutants.push([`trailing CR ${i}`, valid.map((old, j) => (j === i ? `${old}\r` : old))]);
       mutants.push([`trailing space ${i}`, valid.map((old, j) => (j === i ? `${old} ` : old))]);
     });
     for (const key of EXIT_KEYS) mutants.push([`${key} 256`, swapLine(key, `${key}=256`)]);
     const survivors = mutants.filter(([, lines]) => !rejects(`${lines.join('\n')}\n`)).map(([name]) => name);
     expect(survivors).toEqual([]);
-    const required = valid.filter((line) => !/^(hostname|mem\.total|mem\.available)=/.test(line)).length;
-    expect(mutants.length).toBe(valid.length * 5 + 2 + 1 + 2 + 4 + required + EXIT_KEYS.length);
+    // Five per-line edits, every deletion, two unit drops, the frame swap, two codes and four names.
+    expect(mutants.length).toBe(valid.length * 6 + 2 + 1 + 2 + 4 + EXIT_KEYS.length);
   });
 });
 
@@ -963,6 +967,44 @@ describe('PROBE', () => {
       expect(probeFact('cpus', { shell, fakes: { nproc: 'printf "8\\n=0\\n=0\\n"' } })).toBe('unknown');
     });
 
+    test(`memory keeps the shared framing invariant under ${shell}`, () => {
+      const REAL_TR = Bun.which('tr');
+      // A tr that forges the memory read only, and behaves normally for every other source.
+      const memoryTr = (bytes, rc) => (root) =>
+        `if [ /dev/stdin -ef ${join(root, 'meminfo')} ]; then printf "${bytes}"; exit ${rc}; fi; exec ${REAL_TR} "$@"`;
+      const observe = (fakes, text = 'MemTotal: 16 kB\nMemAvailable: 8 kB\n') =>
+        parseObservation(
+          runProbe({
+            shell,
+            fakes,
+            setup: (root) => {
+              writeFileSync(join(root, 'meminfo'), text);
+              return { '/proc/meminfo': join(root, 'meminfo') };
+            },
+          }),
+          AT,
+        );
+      const memory = (obs) => [verdict(obs.facts['mem.total.kib']), verdict(obs.facts['mem.available.kib'])];
+      const heavy = (obs) => classify({ card: card(obs.host), observation: obs, task: 'heavy-cpu', nowMs: NOW }).state;
+      const forged = 'MemTotal: 16 kB\\nMemAvailable: 8 kB\\n=0\\npartial';
+      for (const [label, tr, text] of [
+        ['forged status then a failed read', memoryTr(forged, 1)],
+        ['forged status then a clean read', memoryTr(forged, 0)],
+        ['unterminated tail', memoryTr('MemTotal: 16 kB\\nMemAvailable: 8 kB', 0)],
+        ['embedded status line', memoryTr('MemTotal: 16 kB\\n=0\\nMemAvailable: 8 kB\\n', 0)],
+        ['embedded status in the file', null, 'MemTotal: 16 kB\n=0\nMemAvailable: 8 kB\n'],
+        ['unterminated file', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB'],
+        ['duplicate record in the file', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\nMemAvailable: 9 kB\n'],
+      ]) {
+        const obs = observe(tr ? { tr } : {}, text);
+        expect([label, memory(obs), heavy(obs)]).toEqual([label, ['unknown', 'unknown'], 'unknown']);
+        // A failed source blocks only the tasks that need it.
+        expect([label, obs.host !== null, obs.facts.cpus.state]).toEqual([label, true, 'observed']);
+      }
+      const healthy = observe({ tr: memoryTr('MemTotal: 16 kB\\nMemAvailable: 8 kB\\n', 0) });
+      expect([memory(healthy), heavy(healthy)]).toEqual([[16, 8], 'eligible']);
+    });
+
     test(`a broken lid state symlink still counts as a lid under ${shell}`, () => {
       const text = runProbe({ shell, setup: lids([{ link: '/nonexistent/state' }, 'open']) });
       expect(text).toContain('\nlid=multiple\n');
@@ -1008,15 +1050,32 @@ describe('PROBE', () => {
   }
 
   const BASH = Bun.which('bash');
-  const UTF8 = ['C.UTF-8', 'en_US.UTF-8'];
-  test.skipIf(!BASH)('non-ASCII digits never count as sockets in a UTF-8 bash posix shell (skipped without bash)', () => {
-    for (const locale of UTF8) {
-      const options = { binSh: `${BASH} --posix`, env: { LC_ALL: locale, LANG: locale } };
-      expect(probeSockets('sh', { run: ['wayland-\u0660'] }, options)).toBe(false);
-      expect(probeSockets('sh', { x11: ['X\uFF10'] }, options)).toBe(false);
-      expect(probeSockets('sh', { run: ['wayland-0'] }, options)).toBe(true);
-    }
-  });
+  // Bash with locale-aware ranges, so that [0-9] follows the locale's collation.
+  const LOCALE_BASH = `${BASH} --posix +O globasciiranges`;
+  // Locales where that bash matches a non-ASCII character such as `²` with [0-9].
+  // Only they can prove the probe forces the C locale, because elsewhere the range stays ASCII.
+  const DISCRIMINATING = !BASH
+    ? []
+    : ['en_US.UTF-8', 'de_DE.UTF-8', 'C.UTF-8'].filter((locale) => {
+        const check = 'case "X\u00B2" in X*[!0-9]*) echo ascii;; *) echo locale;; esac';
+        const run = Bun.spawnSync([BASH, '--posix', '+O', 'globasciiranges', '-c', check], { env: { LC_ALL: locale } });
+        return run.stdout.toString().trim() === 'locale';
+      });
+  test.skipIf(DISCRIMINATING.length === 0)(
+    'non-ASCII digits never count as sockets under locale-aware bash ranges (skipped without a discriminating locale)',
+    () => {
+      for (const locale of DISCRIMINATING) {
+        const options = { binSh: LOCALE_BASH, env: { LC_ALL: locale, LANG: locale } };
+        for (const name of ['wayland-\u00B2', 'wayland-\u00BD', 'wayland-\u0660']) {
+          expect([locale, name, probeSockets('sh', { run: [name] }, options)]).toEqual([locale, name, false]);
+        }
+        for (const name of ['X\u00B2', 'X\uFF10']) {
+          expect([locale, name, probeSockets('sh', { x11: [name] }, options)]).toEqual([locale, name, false]);
+        }
+        expect(probeSockets('sh', { run: ['wayland-0'] }, options)).toBe(true);
+      }
+    },
+  );
 
   test.skipIf(!Bun.which('sh'))('display reads yes when the own Wayland socket exists (skipped without sh)', () => {
     const root = mkdtempSync(join(TMP, 'probe-sock-'));
