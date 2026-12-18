@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { chmodSync, cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { SENTINEL, SENTINEL_TEXT, doctorSnap, observeState, putSeed, runMode, spawnDriver } from './context-sync-driver.js';
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { SENTINEL, SENTINEL_TEXT, copyTree, doctorSnap, observeState, putSeed, runMode, spawnDriver } from './context-sync-driver.js';
 import { makeTempRoot } from './helpers.js';
 
 const DRIVER = `${import.meta.dir}/context-sync-driver.js`;
@@ -65,7 +65,7 @@ async function exerciseScenario(sc) {
 
   const dir0 = `${workBase}/slot-0`, base0 = `${workBase}/base-0`;
   sc.seed(dir0);
-  cpSync(dir0, base0, { recursive: true });
+  copyTree(dir0, base0);
   const allBefore0 = observeState(dir0);
   const probe = spawnDriver(sc.mode, dir0, sc.spec, { AX_LOG_OPS: '1' });
   expect(probe.result?.action).toBe('applied');
@@ -74,7 +74,7 @@ async function exerciseScenario(sc) {
   const preCleanup = pendingUnlinkIdx > 0 ? forwardOps.slice(0, pendingUnlinkIdx) : forwardOps;
   const throwPoint = preCleanup.map((op, i) => (op.includes(':rename:') || op.includes(':rmdir:')) ? i + 1 : 0).filter(Boolean).at(-1);
   rmSync(dir0, { recursive: true, force: true });
-  cpSync(base0, dir0, { recursive: true });
+  copyTree(base0, dir0);
   const rbProbe = spawnDriver(sc.mode, dir0, sc.spec, { AX_LOG_OPS: '1', AX_THROW_AT: String(throwPoint) });
   expect(rbProbe.result?.action).toBe('held');
   expect(observeState(dir0)).toEqual(allBefore0);
@@ -90,8 +90,8 @@ async function exerciseScenario(sc) {
 
   const shardPayloads = buckets.map((tasks, s) => {
     const dir = `${workBase}/slot-${s}`, base = `${workBase}/base-${s}`;
-    if (s > 0) { sc.seed(dir); cpSync(dir, base, { recursive: true }); }
-    else { rmSync(dir, { recursive: true, force: true }); cpSync(base, dir, { recursive: true }); }
+    if (s > 0) { sc.seed(dir); copyTree(dir, base); }
+    else { rmSync(dir, { recursive: true, force: true }); copyTree(base, dir); }
     const allBeforeJson = JSON.stringify(observeState(dir));
     const doctorBefore = doctorSnap(runMode('doctor', dir));
     expect(runMode(sc.mode, dir, sc.spec).action).toBe('applied');
