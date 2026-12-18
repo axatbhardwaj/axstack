@@ -168,6 +168,18 @@ export function selectState(home, limits = STATE_LIMITS) {
   const findings = [];
   const holds = [];
   let binary = 0;
+  // A path is scanned like content before it is printed or staged. A path with a finding is reported only as
+  // a numbered placeholder, because printing it would leak the credential it holds.
+  const labels = new Map();
+  let redacted = 0;
+  const label = rel => {
+    if (labels.has(rel)) return labels.get(rel);
+    const rules = new Set(scanText('', rel).map(finding => finding.rule));
+    const shown = rules.size ? `<redacted path ${++redacted}>` : rel;
+    for (const rule of rules) findings.push({ path: shown, line: 0, rule });
+    labels.set(rel, shown);
+    return shown;
+  };
   const visit = (dirFd, prefix, name) => {
     const full = at(dirFd, name);
     const rel = `${prefix}${name}`;
@@ -177,7 +189,7 @@ export function selectState(home, limits = STATE_LIMITS) {
       const fd = openSync(full, DIR_OPEN);
       try {
         const now = fstatSync(fd);
-        if (now.dev !== stat.dev || now.ino !== stat.ino) holds.push(`${rel}/ changed while it was read`);
+        if (now.dev !== stat.dev || now.ino !== stat.ino) holds.push(`${label(`${rel}/`)} changed while it was read`);
         else if (!hasGit(fd)) walk(fd, `${rel}/`);
       } finally {
         closeSync(fd);
@@ -187,10 +199,11 @@ export function selectState(home, limits = STATE_LIMITS) {
     if (!stat.isFile() || excludedName(name)) return;
     const large = stat.size > limits.file;
     const item = eligibleText(full, name, large ? PREFIX : limits.file, stat);
-    if (item.changed) holds.push(`${rel} changed while it was read`);
+    if (item.changed) holds.push(`${label(rel)} changed while it was read`);
     else if (item.binary) binary += 1;
     else if (item.excluded) return;
-    else if (large) skippedLarge.push({ path: rel, bytes: item.size });
+    else if (large) skippedLarge.push({ path: label(rel), bytes: item.size });
+    else if (label(rel) !== rel) findings.push(...scanText(label(rel), item.text));
     else {
       // Report the size of the bytes that will be staged, never a size from stat.
       files.push({ path: rel, bytes: item.bytes.length, sha256: sha256(item.bytes) });
@@ -210,18 +223,19 @@ export function selectState(home, limits = STATE_LIMITS) {
   };
   // An unreadable entry holds the run, because a skipped file would silently leave the backup.
   const walk = (fd, prefix) => {
+    const where = prefix ? label(prefix) : './';
     let names;
     try {
       names = readdirSync(`/proc/self/fd/${fd}`).sort();
     } catch (error) {
-      holds.push(`${prefix || './'} cannot be read (${errorReason(error)})`);
+      holds.push(`${where} cannot be read (${errorReason(error)})`);
       return;
     }
     for (const name of names) {
       try {
         visit(fd, prefix, name);
       } catch (error) {
-        holds.push(`${prefix}${name} cannot be read (${errorReason(error)})`);
+        holds.push(`${label(`${prefix}${name}`)} cannot be read (${errorReason(error)})`);
       }
     }
   };
@@ -279,6 +293,10 @@ function stage({ files, contents, git, blobs, limits }) {
     const [mode, id, stage] = line.slice(0, tab).split(' ');
     return { mode, id, stage, path: line.slice(tab + 1) };
   });
+  // Every staged path string is scanned too, and one with a finding is reported only by its position.
+  const pathFindings = entries.flatMap((entry, i) => [...new Set(scanText('', entry.path).map(f => f.rule))]
+    .map(rule => ({ path: `<staged path ${i + 1}>`, line: 0, rule })));
+  if (pathFindings.length) return { findings: pathFindings };
   const differs = { hold: 'the staged snapshot differs from the selection' };
   const byPath = new Map(entries.map(entry => [entry.path, entry]));
   // Every selected path must sit once at stage 0 as a regular blob and nothing else may be staged.
