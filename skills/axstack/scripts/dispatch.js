@@ -62,8 +62,9 @@ Capabilities: every role checks --capabilities and the re-read with one strict v
   non-empty providerInstanceId, both canRunChildTask and canRunCrossProviderChildTask booleans, a
   models array (may be empty) with unique model ids, options absent, null or an array with unique
   option ids, and option values that are strings or booleans. An invalid --capabilities or
-  re-read exits 1. The --catalog-dir check reuses pick's catalog predicate (enabled, installed,
-  ready). --now takes RFC 3339 with Z, +HH:MM or +HHMM and a real calendar time; any other form
+  re-read exits 1 while parsing, before any hold or probe. The --catalog-dir check reuses pick's
+  catalog predicate (enabled, installed, ready); a target it excludes is no blink gap and asks for
+  no re-read. --now takes RFC 3339 with Z, +HH:MM or +HHMM and a real calendar time; any other form
   exits 1 while parsing, before any hold or probe. Results with the re-read, and every reread
   result, carry grantsAuthority: false. Dispatch only reads these files and calls no T3 or
   network service for them.
@@ -173,7 +174,19 @@ export function parseArgs(argv) {
     throw Error('--after-council requires --role axstack-reviewer and --round');
   }
   if (f['--mode'] && !['browser', 'device', 'video'].includes(f['--mode'])) throw Error('invalid --mode');
-  return { ...f, role };
+  return { ...f, role, reads: readCapabilities(f) };
+}
+
+// Supplied capabilities are read and validated last while parsing, so that no early hold hides a malformed read.
+// Flag-combination errors stay first, so that a bad combination never reads a file.
+function readCapabilities(f) {
+  const reads = {};
+  for (const flag of ['--capabilities', '--capabilities-reread']) {
+    if (f[flag] === undefined) continue;
+    reads[flag] = JSON.parse(fs.readFileSync(f[flag], 'utf8'));
+    validateCapabilities(reads[flag], flag);
+  }
+  return reads;
 }
 
 const given = (f, k) => (Array.isArray(f[k]) ? f[k].length > 0 : f[k] !== undefined);
@@ -190,7 +203,7 @@ function raceArgs(f) {
   if (f['--round'] !== undefined && !/^[1-9]\d*$/.test(f['--round'])) throw Error('--round must be a positive integer');
   if (f['--after-council'] && !f['--round']) throw Error('--after-council requires --round');
   if (f['--now'] && !Object.hasOwn(f, '--usage-file')) throw Error('--now requires --usage-file');
-  return { ...f, role: null };
+  return { ...f, role: null, reads: readCapabilities(f) };
 }
 
 function isCapabilitiesObject(capabilities) {
@@ -357,12 +370,11 @@ function annotateCapabilities(excluded, capabilities, settings, checkCrossProvid
 async function readInputs(f, checkCrossProvider) {
   // parseArgs already rejected a malformed --now, so that this only converts it.
   const now = f['--now'] ? msOf(instantOf(f['--now'])) : Date.now();
-  const hasCapabilities = Object.hasOwn(f, '--capabilities');
-  const capabilities = hasCapabilities ? JSON.parse(fs.readFileSync(f['--capabilities'], 'utf8')) : null;
-  if (hasCapabilities) validateCapabilities(capabilities);
-  const hasReread = Object.hasOwn(f, '--capabilities-reread');
-  const reread = hasReread ? JSON.parse(fs.readFileSync(f['--capabilities-reread'], 'utf8')) : null;
-  if (hasReread) validateCapabilities(reread, '--capabilities-reread');
+  // Callers that skip parseArgs still get the same validated reads, so that dispatch() never trusts an unchecked file.
+  const reads = f.reads ?? readCapabilities(f);
+  const hasCapabilities = Object.hasOwn(reads, '--capabilities');
+  const capabilities = reads['--capabilities'] ?? null;
+  const reread = reads['--capabilities-reread'] ?? null;
   let loaded = null;
   const agySettingsPath = f['--settings'] ?? `${process.env.HOME}/.t3/userdata/settings.json`;
   try { loaded = loadSettings(agySettingsPath); }
@@ -422,15 +434,24 @@ function rereadGap(reread, first, target, driver, dirCatalogs) {
   if (parentOf(first) !== id && providerOf(reread, id).canRunCrossProviderChildTask !== true) {
     return `re-read: capabilities ${id} canRunCrossProviderChildTask is not true`;
   }
+  return dirReason(dirCatalogs, target, driver);
+}
+
+// Why --catalog-dir excludes a target through pick's own catalogReason, or null when it serves it or is absent.
+function dirReason(dirCatalogs, target, driver) {
   const dir = dirCatalogs && Object.entries(target.options)
-    .map(([k, v]) => catalogReason(dirCatalogs, id, driver, target.model, k, v)).find(Boolean);
+    .map(([k, v]) => catalogReason(dirCatalogs, target.providerInstanceId, driver, target.model, k, v)).find(Boolean);
   return dir ? `--catalog-dir: ${dir}` : null;
 }
 
 // Missing seats whose eligible targets include a blink gap, or none when any missing seat is a permanent hold.
-function gapSeats(plan, first) {
+// A target --catalog-dir excludes is no blink, so that no re-read is asked for that cannot succeed.
+// Every eligible candidate stays on the gap, so that fallback evaluation still sees Fable.
+function gapSeats(plan, first, dirCatalogs) {
   const missing = plan.seats.filter((s) => !s.seat);
-  const gaps = missing.map((s) => ({ ...s, blink: s.candidates.filter((c) => blinkGap(first, c.target, DRIVERS[s.lab])) }));
+  const blinks = (s) => s.candidates.filter((c) => blinkGap(first, c.target, DRIVERS[s.lab])
+    && !dirReason(dirCatalogs, c.target, DRIVERS[s.lab]));
+  const gaps = missing.map((s) => ({ ...s, blink: blinks(s) }));
   return missing.length && gaps.every((g) => g.blink.length) ? gaps : [];
 }
 
@@ -520,7 +541,7 @@ export async function dispatch(f) {
   const excluded = annotateCapabilities(picked.excluded, capabilities, loaded?.settings, checkCrossProvider);
   const extras = reread ? { grantsAuthority: false } : {};
   if (picked.action !== 'pick') {
-    const gaps = role === 'axstack-council' && capabilities ? gapSeats(plan, capabilities) : [];
+    const gaps = role === 'axstack-council' && capabilities ? gapSeats(plan, capabilities, inputs.dirCatalogs) : [];
     if (gaps.length && !reread) return rereadResult(picked, excluded, gaps, extras);
     // Seats the first read serves stay frozen and each gap binds to the re-read alone, so that no other seat changes.
     const panel = gaps.length ? plan.seats.map((s) => s.seat ?? bindGap(gaps.find((g) => g.kind === s.kind && g.lab === s.lab),
