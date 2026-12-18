@@ -248,6 +248,7 @@ function walk(node, value, path, out) {
   } else if (node.kind === 'mode') out.mode = value;
 }
 const INPUT_KEYS = new Set(['record', 'step', 'grants']);
+const AUTHORITY_FIELDS = new Set(['record.authority.scope', 'record.authority.evidence']);
 const STEP_KEYS = new Set(['class', 'target', 'undo', 'description', 'assumption']);
 
 const help = `Usage:
@@ -296,7 +297,8 @@ Terms, in order (state pass|fail|unknown|n/a):
   restriction       fails when any grant string is not a token, or, for any class but read-only, when a prose field
                     (step.description, step.assumption or any Wait record prose leaf: diagnosis, authority.scope,
                     authority.evidence, nextAction.action, wake.scope, lifetime.scope, dependency.kind) contains a
-                    restriction phrase (${RESTRICTIONS.join(', ')}).
+                    restriction phrase (${RESTRICTIONS.join(', ')}). For read-only, the authority scope and evidence
+                    keep the check, except a scope whose only words are "read only" (any case or separator).
   grant             a token covers the class and canonical target, else fail; n/a for read-only.
   undo              step.undo equals the class template bound to the target, else fail. A previous SHA is 7 to 40 or 64
                     hex digits and never the all-zero null object id.
@@ -360,8 +362,10 @@ export function classifyInput(data) {
   const fields = [['step.description', step.description], ['step.assumption', step.assumption], ...leaves.prose,
     ...Object.values(step.target).map((v) => ['step.target', typeof v === 'string' ? v : String(v)])]
     .filter(([, v]) => typeof v === 'string');
-  // Every prose field gets the restriction check for a mutating step; a read-only step may run under a read-only record.
-  const restrictable = step.class !== 'read-only';
+  // Every prose field gets the restriction check for a mutating step. A read-only step keeps it on the authority scope
+  // and evidence, except a scope that says only "read only", so that a read may run under a read-only record.
+  const restrictable = (field, words) => (step.class !== 'read-only' ? field !== 'step.target'
+    : AUTHORITY_FIELDS.has(field) && !(words.join(' ') === 'read only' || words.join(' ') === 'readonly'));
   const hits = [];
   const restrictions = [];
   for (const [field, value] of fields) {
@@ -372,7 +376,7 @@ export function classifyInput(data) {
       const hit = entries.find((c) => entryMatches(c, words, raw));
       if (hit) hits.push({ category, field, word: hit.entry });
     }
-    if (restrictable && field !== 'step.target' && RESTRICTION_ENTRIES.some((c) => entryMatches(c, words, raw))) {
+    if (restrictable(field, words) && RESTRICTION_ENTRIES.some((c) => entryMatches(c, words, raw))) {
       restrictions.push(field);
     }
   }
