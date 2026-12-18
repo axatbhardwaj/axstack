@@ -281,3 +281,25 @@ for (const args of [['--repo', 'example/repo'], ['--repo', 'not a repo', '--pr',
     expect([result.exitCode, result.stdout.toString()]).toEqual([1, '']);
   });
 }
+
+const APP = 15368;
+const appRun = (name, appId, conclusion = 'SUCCESS') => ({ ...run(name, conclusion), checkSuite: { app: { databaseId: appId } } });
+const required = (...checks) => [rule('required_status_checks', { strict_required_status_checks_policy: false,
+  required_status_checks: checks })];
+
+for (const [name, nodes, checks, expected, field, value] of [
+  ['another integration', [appRun('ci', 999)], [{ context: 'ci', integration_id: APP }], 'fail', 'missing', ['ci']],
+  ['the required integration', [appRun('ci', 999), appRun('ci', APP)], [{ context: 'ci', integration_id: APP }], 'pass', 'missing', []],
+  ['a check run without provenance', [run('ci')], [{ context: 'ci', integration_id: APP }], 'unknown', 'unproven', ['ci']],
+  ['a status context', [{ __typename: 'StatusContext', context: 'ci', state: 'SUCCESS' }], [{ context: 'ci', integration_id: APP }],
+    'unknown', 'unproven', ['ci']],
+  ['a skipped required check', [run('build'), run('ci', 'SKIPPED')], [{ context: 'ci' }], 'fail', 'missing', ['ci']],
+  ['a neutral required check', [run('build'), run('ci', 'NEUTRAL')], [{ context: 'ci' }], 'fail', 'missing', ['ci']],
+  ['a pending required check', [run('build'), run('ci', null, 'IN_PROGRESS')], [{ context: 'ci' }], 'unknown', 'pending', ['ci']],
+]) {
+  test(`required checks are ${expected} for ${name}`, () => {
+    const { code, data, state } = collect(responses({ pr: contexts(...nodes), rules: required(...checks) }));
+    expect([state.rulesets, code]).toEqual([expected, expected === 'pass' ? 0 : 2]);
+    expect(data.terms[6].evidence[field]).toEqual(value);
+  });
+}
