@@ -24,14 +24,15 @@ and no GitHub CLI. It never creates, stores or widens consent.
 
 Input schema (closed top level; each key may be absent or null):
   {reference: <consent reference as consent-ref.js defines it; only repo and target are read>,
-   target: <hold step target: {repo, ref} | {repo, pr} | {repo, path} | {repo, runId} | null>,
+   target: <hold step target, exactly one of {repo, ref} | {repo, pr} | {repo, path} | {repo, runId}, or null>,
    forge: <forge-collect collect --json output | null>}
 A non-object input, an unexpected top-level key, bad JSON or an unknown flag is invalid (exit 1). A reference,
 target or forge read that is absent, malformed or incomparable never fails the input: its terms are unknown.
 
 Where the verified scope comes from:
-  repo     target.repo, compared case-insensitively with reference.repo.
-  branch   a typed {repo, ref} target whose ref is a valid refname (consent-ref validRefname), compared exactly; and
+  repo     target.repo of a typed target (exactly two keys: repo and ref, pr, path or runId), compared
+           case-insensitively with reference.repo. Any other key set is no typed target.
+  branch   only a target of exactly {repo, ref} or {repo, pr}, with no other key. A {repo, ref} target whose ref is a valid refname (consent-ref validRefname), compared exactly; and
            for a {repo, ref} or {repo, pr} target, the forge read's baseRefName (from the head-base term evidence).
            Freshness: the forge base counts only from a stable double read: tool forge-collect, mode collect,
            schemaVersion 1; the complete term set (${FORGE_TERMS.join(', ')}), each exactly once in that order,
@@ -39,8 +40,8 @@ Where the verified scope comes from:
            fail and unknown terms in order; reads.pullRequest and reads.recheck both null; no term evidence
            carrying firstState or malformed; and a valid baseRefName. This holds even when head-base fails for another reason, such
            as a conflicting pull request. The helper reads no clock: the caller owns the read's age.
-           A path or run target, a null target, a target with both ref and pr, or a pull request target without
-           a stable read names no verified branch. The pull request number is not compared: references carry none.
+           A path or run target, a null target, mixed or extra keys, a pr that is not a positive safe integer,
+           or a pull request target without a stable read names no verified branch. The pull request number is not compared: references carry none.
 
 Terms, in this order: ${TERMS.join(', ')} ({term, state, evidence}; state pass|fail|unknown).
   Each axis fails when any verified source mismatches, is unknown when any source is absent, malformed or
@@ -64,10 +65,18 @@ function axis(name, sources, emptyIssue) {
   return term(name, state, { comparison: COMPARISON[state], sources, ...(!sources.length && { issue: emptyIssue }) });
 }
 
+// A typed target is exactly {repo, <kind>} as hold-check defines it; any other key set is no scope.
+const TARGET_KINDS = ['ref', 'pr', 'path', 'runId'];
+function targetKind(target) {
+  if (!isObject(target)) return null;
+  const keys = Object.keys(target);
+  return keys.length === 2 && keys.includes('repo') ? (TARGET_KINDS.find(kind => keys.includes(kind)) ?? null) : null;
+}
+
 function repoTerm(reference, target) {
   const want = isObject(reference) && typeof reference.repo === 'string' && REPO.test(reference.repo) ? reference.repo : null;
   if (!want) return axis('repo', [{ source: 'reference', state: 'unknown', issue: 'reference repo is absent or invalid' }]);
-  if (!isObject(target)) return axis('repo', [], 'no typed target');
+  if (!targetKind(target)) return axis('repo', [], 'no typed target');
   const have = typeof target.repo === 'string' && REPO.test(target.repo) ? target.repo : null;
   return axis('repo', [check('target-repo', have, have?.toLowerCase() === want.toLowerCase(), 'target repo is absent or invalid')]);
 }
@@ -100,11 +109,11 @@ function forgeBase(forge) {
 function branchTerm(reference, target, forge) {
   const want = isObject(reference) && validRefname(reference.target) ? reference.target : null;
   if (!want) return axis('branch', [{ source: 'reference', state: 'unknown', issue: 'reference target is absent or invalid' }]);
-  if (!isObject(target)) return axis('branch', [], 'no typed target');
-  const hasRef = Object.hasOwn(target, 'ref');
-  const hasPr = Object.hasOwn(target, 'pr');
-  if (hasRef && hasPr) return axis('branch', [{ source: 'target', state: 'unknown', issue: 'target names both ref and pr' }]);
-  if (!hasRef && !hasPr) return axis('branch', [], 'target names no branch');
+  const kind = targetKind(target);
+  if (!kind) return axis('branch', [], 'no typed target');
+  if (kind !== 'ref' && kind !== 'pr') return axis('branch', [], 'target names no branch');
+  const hasRef = kind === 'ref';
+  const hasPr = kind === 'pr';
   const sources = [];
   if (hasRef) sources.push(check('typed-ref', validRefname(target.ref), target.ref === want, 'ref is null or invalid'));
   if (hasPr && !(Number.isSafeInteger(target.pr) && target.pr > 0)) {
