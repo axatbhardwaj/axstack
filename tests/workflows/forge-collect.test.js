@@ -472,3 +472,13 @@ for (const [name, call, read] of [
     expect(data.reads.recheck).toMatch(read);
   });
 }
+
+// A review state outside GitHub's enum proves nothing about approval.
+for (const state of ['changes_requested', 'INVENTED']) {
+  test(`review state ${state} makes reviews unknown`, () => {
+    const reviews = page([{ id: 'r1', state, body: 'x', submittedAt: '2026-01-01T00:00:00Z', author: user, commit: { oid: HEAD } }]);
+    const { code, data, state: terms } = collect(responses({ pr: { reviews } }));
+    expect([code, terms.reviews]).toEqual([2, 'unknown']);
+    expect(data.terms[3].evidence.malformed).toEqual(['reviews.nodes.0.state']);
+  });
+}
