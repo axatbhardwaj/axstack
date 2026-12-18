@@ -12,7 +12,7 @@ const cleanupOwner = { host: 'iobox', environmentId: 'env-2', threadId: 'thread-
 const record = (over = {}) => ({
   schemaVersion: 2, recordType: 'waiting-turn', runId: 'run-1', recordedAt: '2026-12-18T11:00:00Z',
   conditionId: 'cond-1', waitKind: 'human-approval', diagnosis: 'owner hold', pause: false,
-  dependency: { kind: 'consent', id: 'hold-1', evidence: ['hold-1'] }, owner,
+  dependency: { kind: 'consent', id: 'node:delegated-task:hold-1', evidence: ['hold-1'] }, owner,
   lastMeaningfulProgress: { at: '2026-12-18T10:00:00Z', evidence: 'commit-1' },
   authority: { scope: 'fixture', evidence: 'brief-1' },
   nextAction: { action: 'Merge after consent', mode: 'hold', evidence: 'brief-1' },
@@ -283,7 +283,7 @@ const ENUMS = {
 const schedule = { mechanism: 'named-external-check', id: 'sched-1', scope: 'schedule check' };
 const waitingFull = (over = {}) => record({
   wake: schedule, nextEligibleCheck: '2026-12-18T12:30:00Z',
-  dependency: { kind: 'consent', id: 'hold-1', evidence: ['hold-1', 'hold-2'] }, ...over,
+  dependency: { kind: 'consent', id: 'node:delegated-task:hold-1', evidence: ['hold-1', 'hold-2'] }, ...over,
 });
 const closingFull = () => {
   const value = record({ recordType: 'closing', outcome: 'completed', evidence: ['commit-2', 'commit-3'], wake: schedule,
@@ -372,8 +372,9 @@ test('every mutable leaf and status token changes the fingerprint; only volatile
 
 test('a masked blocker in the record changes the fingerprint with the same screen', () => {
   const base = changed(input({ record: waitingFull() }), '-');
-  const dependency = changed(input({ record: waitingFull({ dependency: { kind: 'consent', id: 'hold-9', evidence: ['hold-1', 'hold-2'] } }) }),
-    base.fingerprint);
+  const dependency = changed(input({ record: waitingFull({ dependency: {
+    kind: 'consent', id: 'node:delegated-task:hold-9', evidence: ['hold-1', 'hold-2'],
+  } }) }), base.fingerprint);
   expect(dependency).toMatchObject({ code: 0, changed: true, screen: base.screen });
   const action = changed(input({ record: waitingFull({ conditionId: 'cond-9',
     nextAction: { action: 'Ask for a credential', mode: 'hold', evidence: 'brief-1' } }) }), base.fingerprint);
