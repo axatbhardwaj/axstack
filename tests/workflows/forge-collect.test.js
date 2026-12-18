@@ -12,6 +12,13 @@ afterAll(() => rmSync(owned, { recursive: true, force: true }));
 const TERM_NAMES = ['pagination', 'head-base', 'checks', 'reviews', 'threads', 'merge-queue', 'merge-state'];
 const HEAD = 'a'.repeat(40);
 const BASE = 'b'.repeat(40);
+const BASE_TIP = '02718bbb12316a3338b21598c9919fb1cd53ef5d';
+const STALE_HEAD = '8a406e6b8523bf8467dcafee08945c88e198a1de';
+const STALE_BASE = '60b32b5bc6e9f263957d06028647fd8b686c164a';
+const job = { id: 155453730649, status: 'completed' };
+const ciRun = (change = {}) => ({ name: 'ci', event: 'pull_request', id: 50378633557, run_attempt: 3, head_sha: HEAD, ...change });
+const runs = (...workflow_runs) => ({ total_count: workflow_runs.length, workflow_runs });
+const mergeLine = (head = HEAD, base = BASE_TIP) => `HEAD is now at d48ffa8 Merge ${head} into ${base}`;
 const user = { login: 'reviewer-one', __typename: 'User' };
 const page = (nodes, hasNextPage = false) => ({ pageInfo: { hasNextPage }, nodes });
 const run = (name, conclusion = 'SUCCESS', status = 'COMPLETED') => ({
@@ -56,6 +63,67 @@ function collect(input, ...args) {
   }));
 }
 
+test('a stale CI re-run records its checkout base and the current base tip separately', () => {
+  const reads = responses({ pr: { headRefOid: STALE_HEAD, baseRefOid: STALE_BASE, baseRef: { target: { oid: BASE_TIP } } } });
+  const actions = {
+    runs: runs(ciRun({ head_sha: STALE_HEAD, pull_requests: [{ base: { sha: BASE_TIP } }] })),
+    jobs: { 50378633557: { jobs: [job] } },
+    logs: { [job.id]: `\uFEFF2026-12-18T20:56:53.1912922Z ${mergeLine(STALE_HEAD, STALE_BASE)}\r\n` },
+  };
+  const { code, data } = collect({ ...reads, actions });
+  expect(code).toBe(0);
+  expect({ baseTipOid: data.prFile.baseTipOid, ciRuns: data.prFile.ciRuns }).toEqual({ baseTipOid: BASE_TIP,
+    ciRuns: [{ workflow: 'ci', event: 'pull_request', id: 50378633557, attempt: 3, headSha: STALE_HEAD, testedBaseSha: STALE_BASE }] });
+});
+
+const withCi = (actions = {}, baseRef = { target: { oid: BASE_TIP } }) => ({
+  ...responses({ pr: { baseRef } }),
+  actions: { runs: runs(ciRun()), jobs: { 50378633557: { jobs: [job] } }, logs: { [job.id]: mergeLine() }, ...actions },
+});
+
+test('a fresh checkout matches the base tip with identical repeated log lines', () => {
+  const { prFile } = evaluate(withCi({ logs: { [job.id]: `${mergeLine()}\n2026-12-18T20:56:53Z ${mergeLine()}` } }));
+  expect(prFile).toMatchObject({ baseTipOid: BASE_TIP, ciRunsTruncated: false, ciRuns: [{ testedBaseSha: BASE_TIP }] });
+});
+
+for (const [label, log] of [
+  ['missing', undefined], ['unparsable', 'no checkout'], ['unanchored', `echo ${mergeLine()}`],
+  ['wrong head', mergeLine(STALE_HEAD)], ['mixed heads', `${mergeLine()}\n${mergeLine(STALE_HEAD)}`],
+  ['ambiguous', `${mergeLine()}\n${mergeLine(HEAD, STALE_BASE)}`],
+  ['malformed second Merge line', `${mergeLine()}\n${mergeLine(HEAD, 'bad-base')}`],
+]) {
+  test(`CI checkout evidence is null when its log is ${label}`, () => {
+    const { prFile } = evaluate(withCi({ logs: { [job.id]: log } }));
+    expect([prFile.ciRuns[0].testedBaseSha, prFile.ciRunsTruncated]).toEqual([null, false]);
+  });
+}
+
+for (const baseRef of [null, { target: null }, { target: { oid: 'deadbeef' } }, { target: { oid: BASE_TIP.toUpperCase() } }]) {
+  test(`baseTipOid is null for ${JSON.stringify(baseRef)}`, () => {
+    expect(evaluate(withCi({}, baseRef)).prFile.baseTipOid).toBeNull();
+  });
+}
+
+test('an offline snapshot without Actions input retains the current base tip', () => {
+  const { prFile } = evaluate(responses({ pr: { baseRef: { target: { oid: BASE_TIP } } } }));
+  expect(prFile).toMatchObject({ baseTipOid: BASE_TIP, ciRuns: null, ciRunsTruncated: true });
+});
+
+test('an incomplete listing is marked truncated even if a run has valid checkout evidence', () => {
+  const { prFile } = evaluate(withCi({ runs: { ...runs(ciRun()), total_count: 2 } }));
+  expect(prFile).toMatchObject({ ciRunsTruncated: true, ciRuns: [{ testedBaseSha: BASE_TIP }] });
+});
+
+test('malformed run entries cannot supply evidence and make the listing incomplete', () => {
+  const invalid = [null, ...[
+    { id: '50378633557' }, { id: 2 ** 53 }, { id: 0 }, { run_attempt: 1.5 }, { run_attempt: '3' },
+    { name: ' ' }, { name: [] }, { event: 'push' }, { head_sha: `${HEAD}\n` }, { head_sha: HEAD.toUpperCase() },
+    { head_sha: STALE_HEAD },
+  ].map(change => ciRun(change))];
+  const { prFile } = evaluate(withCi({ runs: runs(...invalid, ciRun()) }));
+  expect(prFile).toMatchObject({ ciRunsTruncated: true, ciRuns: [{ id: 50378633557, testedBaseSha: BASE_TIP }] });
+});
+
 const contexts = (...nodes) => ({ commits: { nodes: [{ commit: { oid: HEAD, statusCheckRollup: { contexts: page(nodes) } } }] } });
 const allUnknown = data => data?.terms.every(({ state }) => state === 'unknown');
 
@@ -71,6 +139,7 @@ test('prFile carries the pr-gate --pr-file fields from the forge', () => {
   const { data } = collect(responses());
   expect(data.prFile).toEqual({
     headRefOid: HEAD, baseRefOid: BASE, body: 'Synthetic change.',
+    baseTipOid: null, ciRuns: null, ciRunsTruncated: true,
     requestedReviewers: ['reviewer-two'], requestedTeams: [],
     checks: [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }], checksTruncated: false,
     unresolvedThreads: 0,
@@ -256,11 +325,12 @@ for (const [cause, change] of [
   });
 }
 
-test('help names the only gh endpoint, the input schema and no writes', () => {
+test('help names the read-only gh endpoints, the input schema and no writes', () => {
   const result = Bun.spawnSync([process.execPath, '--no-env-file', cli, '--help'], { cwd: owned });
   const help = result.stdout.toString();
   expect(result.exitCode).toBe(0);
-  for (const text of ['gh api graphql', '--input FILE', 'httpStatus', 'unavailable', 'No writes', 'never grants authority',
+  for (const text of ['gh api graphql', 'gh api --method GET', 'actions/runs?event=pull_request', 'actions/jobs/<jobId>/logs',
+    '--input FILE', 'actions?:', 'baseTipOid', 'ciRuns', 'ciRunsTruncated', 'httpStatus', 'unavailable', 'No writes', 'never grants authority',
     'unexplained', 'isMergeQueueEnabled', 'cause not read', 'startedAt', 'databaseId', 'workflow id', ...TERM_NAMES]) {
     expect(help).toContain(text);
   }
@@ -474,13 +544,21 @@ for (const path of readPaths(richInput().pullRequest).map(path => ['pullRequest'
 // Transport: a synthetic gh first on PATH replays one canned response per call, with no network.
 // The first graphql call is the read and the second the re-read; every call is logged.
 const STUB = `#!/bin/sh
-echo "$1 $2" >> "$STUB_DIR/calls"
-echo "$4" >> "$STUB_DIR/queries"
-n=$(grep -c . "$STUB_DIR/calls")
-case "$*" in
-  "api graphql"*) if [ "$n" -eq 1 ]; then kind=pr; else kind=recheck; fi ;;
-  *) kind=rest ;;
+case "$1 $2" in
+  "api graphql")
+    if [ -f "$STUB_DIR/queries" ]; then kind=recheck; else kind=pr; fi
+    printf '%s\\n' "$1 $2" >> "$STUB_DIR/calls"
+    printf '%s\\n' "$4" >> "$STUB_DIR/queries" ;;
+  *)
+    printf '%s\\n' "$*" >> "$STUB_DIR/calls"
+    case "$4" in
+      */actions/runs\\?*) kind=runs ;;
+      */actions/runs/*/attempts/*/jobs\\?*) kind=jobs-$(printf '%s' "$4" | cut -d/ -f6) ;;
+      */actions/jobs/*/logs) kind=log-$(printf '%s' "$4" | cut -d/ -f6) ;;
+      *) kind=rest ;;
+    esac ;;
 esac
+[ -f "$STUB_DIR/$kind.code" ] || exit 99
 cat "$STUB_DIR/$kind.out"
 cat "$STUB_DIR/$kind.err" >&2
 code=$(cat "$STUB_DIR/$kind.code")
@@ -500,7 +578,7 @@ function live(calls = {}, request = ['--repo', 'example/repo', '--pr', '7']) {
   }
   const dir = mkdtempSync(`${owned}/stub-`);
   const snapshot = { out: JSON.stringify(liveRead()) };
-  for (const [kind, { code = 0, out = '', err = '' }] of Object.entries({ pr: snapshot, recheck: snapshot, rest: {}, ...calls })) {
+  for (const [kind, { code = 0, out = '', err = '' }] of Object.entries({ pr: snapshot, recheck: snapshot, ...calls })) {
     writeFileSync(`${dir}/${kind}.out`, out);
     writeFileSync(`${dir}/${kind}.err`, err);
     writeFileSync(`${dir}/${kind}.code`, String(code));
@@ -509,7 +587,7 @@ function live(calls = {}, request = ['--repo', 'example/repo', '--pr', '7']) {
     { cwd: owned, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_DIR: dir } }));
   // No log means gh was never called, so the call list is empty.
   const log = existsSync(`${dir}/calls`) ? readFileSync(`${dir}/calls`, 'utf8').trim() : '';
-  const queries = log ? readFileSync(`${dir}/queries`, 'utf8') : '';
+  const queries = existsSync(`${dir}/queries`) ? readFileSync(`${dir}/queries`, 'utf8') : '';
   return { ...result, calls: log ? log.split('\n') : [], queries };
 }
 
@@ -540,7 +618,8 @@ const CLEAN_OUTPUT = {
   ],
   grantsAuthority: false, blockers: [], reads: { pullRequest: null, recheck: null },
   prFile: {
-    headRefOid: HEAD, baseRefOid: BASE, body: 'Synthetic change.', requestedReviewers: ['reviewer-two'], requestedTeams: [],
+    headRefOid: HEAD, baseRefOid: BASE, body: 'Synthetic change.',
+    baseTipOid: null, ciRuns: null, ciRunsTruncated: true, requestedReviewers: ['reviewer-two'], requestedTeams: [],
     checks: [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }], checksTruncated: false, unresolvedThreads: 0,
     reviews: [{ id: 'r1', state: 'APPROVED', body: 'ok', submittedAt: '2026-01-01T00:00:00Z', author: user, commit: { oid: HEAD } }],
     reviewsTruncated: false, comments: [{ body: 'note', author: user }], commentsTruncated: false,
@@ -595,9 +674,56 @@ const failed = status => ({ code: 1, out: notFound, err: `gh: request failed (HT
 const intact = status => ({ code: 1, out: JSON.stringify(gql(pullRequest())), err: `gh: request failed (HTTP ${status})` });
 const reset = { code: 1, err: 'gh: connection reset by peer' };
 
-test('transport: a clean live read makes exactly two GraphQL calls and no REST call', () => {
-  const { code, data, calls } = live();
-  expect([code, data.blockers, calls]).toEqual([0, [], ['api graphql', 'api graphql']]);
+const runsCall = `api --method GET repos/example/repo/actions/runs?event=pull_request&head_sha=${HEAD}&per_page=100`;
+const jobsCall = (id, attempt) => `api --method GET repos/example/repo/actions/runs/${id}/attempts/${attempt}/jobs?per_page=100`;
+const logCall = id => `api --method GET repos/example/repo/actions/jobs/${id}/logs`;
+const jsonReply = value => ({ out: JSON.stringify(value) });
+
+test('transport: GraphQL selects the current base and a failed Actions listing stays unknown', () => {
+  const { code, data, calls, queries } = live({ runs: reset });
+  expect([code, data.blockers, calls]).toEqual([0, [], ['api graphql', runsCall, 'api graphql']]);
+  expect(queries).toContain('baseRef { target { oid } }');
+  expect(data.prFile).toMatchObject({ ciRuns: null, ciRunsTruncated: true });
+});
+
+test('transport: fetches one job log for the highest id per workflow using only validated GET paths', () => {
+  const older = ciRun({ id: 111, run_attempt: 99 });
+  const latest = ciRun({ id: 222, run_attempt: 1 });
+  const other = ciRun({ name: 'lint', id: 333, run_attempt: 2 });
+  const read = jsonReply(liveRead({ baseRef: { target: { oid: BASE_TIP } } }));
+  const { code, data, calls } = live({ pr: read, recheck: read, runs: jsonReply(runs(latest, older, other)),
+    'jobs-222': jsonReply({ jobs: [{ id: 44, status: 'queued' }, { id: 'invalid?attempt=99', status: 'completed' },
+      { id: 55, status: 'completed', run_attempt: 8 }, { id: 66, status: 'in_progress' }, job] }),
+    'jobs-333': jsonReply({ jobs: [job] }),
+    'log-66': { out: `\uFEFF2026-12-18T20:56:53.1912922Z ${mergeLine()}\r\n` },
+    [`log-${job.id}`]: { out: mergeLine(HEAD, STALE_BASE) },
+  });
+  expect([code, calls]).toEqual([0, ['api graphql', runsCall, jobsCall(222, 1), logCall(66), jobsCall(333, 2),
+    logCall(job.id), 'api graphql']]);
+  expect(data.prFile).toMatchObject({ baseTipOid: BASE_TIP, ciRunsTruncated: false, ciRuns: [
+    { workflow: 'ci', id: 222, attempt: 1, testedBaseSha: BASE_TIP },
+    { workflow: 'ci', id: 111, attempt: 99, testedBaseSha: null },
+    { workflow: 'lint', id: 333, attempt: 2, testedBaseSha: STALE_BASE },
+  ] });
+});
+
+test('transport: invalid UTF-8 anywhere in the job log leaves checkout evidence unknown', () => {
+  const { data } = live({ runs: jsonReply(runs(ciRun())), 'jobs-50378633557': jsonReply({ jobs: [job] }),
+    [`log-${job.id}`]: { out: Buffer.concat([Buffer.from(`${mergeLine()}\n`), Buffer.from([0xff])]) },
+  });
+  expect(data.prFile).toMatchObject({ ciRunsTruncated: false, ciRuns: [{ testedBaseSha: null }] });
+});
+
+test('transport: malformed runs cannot generate job paths', () => {
+  const { data, calls } = live({ runs: jsonReply(runs(ciRun({ id: '1/logs?x=1' }), ciRun({ run_attempt: -1 }))) });
+  expect(calls).toEqual(['api graphql', runsCall, 'api graphql']);
+  expect(data.prFile).toMatchObject({ ciRunsTruncated: true, ciRuns: [] });
+});
+
+test('transport: an invalid REST head or failed first GraphQL read skips Actions calls', () => {
+  for (const pr of [jsonReply(liveRead({ headRefOid: HEAD.toUpperCase() })), jsonReply(liveRead({ headRefOid: 'no' })), reset]) {
+    expect(live({ pr }).calls).toEqual(['api graphql', 'api graphql']);
+  }
 });
 
 for (const [name, pr] of [
@@ -774,8 +900,10 @@ for (const request of [
   });
 }
 
-test('request: a valid request still makes exactly two GraphQL calls', () => {
-  expect(live().calls).toEqual(['api graphql', 'api graphql']);
+test('request: a valid request with no matching runs makes one GET between GraphQL reads', () => {
+  const { calls, data } = live({ runs: jsonReply(runs()) });
+  expect(calls).toEqual(['api graphql', runsCall, 'api graphql']);
+  expect(data.prFile).toMatchObject({ ciRunsTruncated: false, ciRuns: [] });
 });
 
 // Exported collect parses its request the same way: only an absent request is offline, and any other invalid
