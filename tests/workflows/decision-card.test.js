@@ -140,3 +140,72 @@ test('--help documents the mode, flags, schema, freshness, effects and authority
     }
   }
 });
+
+test('a hold whose run still lists open independent work is deferred, not carded', () => {
+  const out = json([
+    hold({ independentWorkOpen: true }),
+    hold({ action: 'Rotate the deploy key', code: 'credential' }),
+    hold({ runId: 'run-2', action: 'Delete the old bucket', code: 'irreversible' }),
+  ]);
+  expect(out.code).toBe(2);
+  expect(out.deferred.map((h) => [h.runId, h.action])).toEqual([
+    ['run-1', 'Post the release note'],
+    ['run-1', 'Rotate the deploy key'],
+  ]);
+  expect(out.cards.map((c) => c.items.map((i) => i.runId))).toEqual([['run-2']]);
+});
+
+test('only deferred holds post no card and pass', () => {
+  const out = json([hold({ independentWorkOpen: true, options: [] })]);
+  expect(out).toMatchObject({ code: 0, cards: [] });
+  expect(out.deferred).toHaveLength(1);
+  expect(out.terms.map((t) => t.state)).toEqual(['pass', 'n/a', 'pass', 'pass']);
+  expect(batch([hold({ independentWorkOpen: true })]).out).toBe('deferred consent:owner-a run-1: Post the release note\n');
+});
+
+test('duplicate holds by action and run collapse', () => {
+  const out = json([hold(), hold({ runId: 'run-2' }), hold(), hold({ independentWorkOpen: false })]);
+  expect(out.code).toBe(2);
+  expect(out.cards[0].items.map((i) => i.runId)).toEqual(['run-1', 'run-2']);
+  expect(out.terms[0]).toMatchObject({ term: 'duplicates', state: 'pass', evidence: '2 collapsed' });
+});
+
+test('a duplicate that reports open independent work still defers its run', () => {
+  const out = json([hold(), hold({ independentWorkOpen: true })]);
+  expect(out.cards).toEqual([]);
+  expect(out.deferred).toHaveLength(1);
+});
+
+test('conflicting duplicates are unknown and post no card', () => {
+  const out = json([hold(), hold({ owner: 'owner-b' }), hold({ runId: 'run-2' })]);
+  expect(out).toMatchObject({ code: 2, cards: null });
+  expect(state(out, 'duplicates')).toBe('unknown');
+  expect(out.terms[0].evidence).toContain('run-1');
+});
+
+const incomplete = (over) => ({ label: 'Approve', recommended: true, downside: 'Ships today', ...over });
+for (const [why, opts] of [
+  ['no options', []],
+  ['no recommended option', [incomplete({ recommended: false })]],
+  ['two recommended options', [incomplete(), incomplete({ label: 'Other' })]],
+  ['a recommended flag that is not boolean', [incomplete({ recommended: 'yes' })]],
+  ['a missing downside', [incomplete({ downside: undefined })]],
+  ['an empty downside', [incomplete({ downside: ' ' })]],
+  ['a downside on another option missing', [incomplete(), { label: 'Wait', recommended: false }]],
+  ['an empty label', [incomplete({ label: '' })]],
+  ['an unknown option key', [incomplete({ grant: true })]],
+]) {
+  test(`a carded hold with ${why} is unknown and posts no card`, () => {
+    const out = json([hold({ options: opts.map((o) => JSON.parse(JSON.stringify(o))) }), hold({ runId: 'run-2' })]);
+    expect(out).toMatchObject({ code: 2, cards: null });
+    expect(state(out, 'options')).toBe('unknown');
+    expect(out.terms[1].evidence).toBe('run-1 hold 1');
+    expect(batch([hold({ options: opts })]).out).toBe('options unknown: run-1 hold 1\n');
+  });
+}
+
+test('automatable and deferred holds need no complete options', () => {
+  const out = json([hold({ code: 'review', options: [] }), hold({ runId: 'run-2', independentWorkOpen: true, options: [] })]);
+  expect(state(out, 'options')).toBe('n/a');
+  expect(out.cards).toEqual([]);
+});
