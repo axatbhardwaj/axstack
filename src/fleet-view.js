@@ -43,6 +43,10 @@ function options(args) {
   return { ...values, tasks, nowMs, maxAgeMs };
 }
 
+function hostName(card) {
+  return typeof card.host === 'string' && card.host !== '' ? card.host : '_invalid';
+}
+
 export function main(args) {
   if (args.length === 1 && args[0] === '--help') {
     console.log(help);
@@ -57,7 +61,7 @@ export function main(args) {
       if (opts.host && card.host !== opts.host) continue;
       for (const task of opts.tasks) {
         const { state, reason } = classify({ card, observation, task, nowMs, maxAgeMs });
-        rows.push({ host: card.host ?? 'unknown', task, state, reason });
+        rows.push({ host: hostName(card), task, state, reason });
       }
     }
     if (opts.json) console.log(JSON.stringify({ rows }));
