@@ -6,7 +6,8 @@ export function parseMarkers(body) {
     if (review) {
       const [, round, sha, lab, base, scope, digest] = review;
       reviews.push({ round: Number(round), sha: sha.toLowerCase(), lab: lab.toLowerCase(),
-        ...(base && { base: base.toLowerCase() }), ...(scope && { scope }), ...(digest && { digest }) });
+        ...(base && { base: base.toLowerCase() }), ...(scope && { scope: scope.toLowerCase() }),
+        ...(digest && { digest: digest.toLowerCase() }) });
     }
     const author = /^axstack-author\s+labs=([\w.,\s-]+)$/i.exec(comment.trim());
     if (author) authorLabs.push(...author[1].toLowerCase().split(',').map(lab => lab.trim()).filter(Boolean));
@@ -43,7 +44,7 @@ export function reviewHistory(pr) {
   return { labs, reviews, highestRound };
 }
 
-export function fullReview(pr, scope) {
+export function fullReview(pr, scope, reviewedPatch) {
   if (!pr) return fact('unknown', { reason: 'missing PR snapshot' });
   if (!scope?.digest) return fact('unknown', { reason: 'no unique review scope', bases: scope?.bases });
   const { base, head, digest } = scope;
@@ -62,11 +63,13 @@ export function fullReview(pr, scope) {
     const reasons = [];
     if (!Number.isSafeInteger(marker.round) || marker.round < 1 || marker.round !== highestRound) reasons.push('round');
     if (marker.sha !== head) reasons.push('head');
-    if (marker.base !== base) reasons.push('base');
+    const reviewed = marker.base !== base && marker.sha === head && reviewedPatch?.(marker.base);
+    const patchEquivalent = reviewed?.identical && reviewed.digest === marker.digest;
+    if (marker.base !== base && !patchEquivalent) reasons.push('base');
     if (marker.scope !== 'full') reasons.push('scope');
-    if (marker.digest !== digest) reasons.push('digest');
+    if (marker.digest !== digest && !patchEquivalent) reasons.push('digest');
     if (labs.has(marker.lab)) reasons.push('author lab');
-    return { ...marker, reasons };
+    return { ...marker, reasons, ...(patchEquivalent && { patchEquivalent }) };
   });
   const pass = markers.some(marker => !marker.reasons.length);
   return fact(pass ? 'pass' : 'fail', { base, head, digest, highestRound, markers });

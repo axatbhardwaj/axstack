@@ -5,12 +5,16 @@ import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
 
 const owned = mkdtempSync(`${process.env.TMPDIR || '/tmp'}/author-isolation-`);
 const repo = `${owned}/repo`;
-const env = { ...gitEnv(), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: `${owned}/gitconfig` };
+const env = { ...gitEnv(), GIT_NO_LAZY_FETCH: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: `${owned}/gitconfig` };
 const p = ' old\tname\n';
 const q = 'new name\nwith\ttabs';
 let base, edit, revert, other, rename, oldPath, newPath, merge, clean;
 
 function git(...args) {
+  return gitWithEnv(env, ...args);
+}
+
+function gitWithEnv(env, ...args) {
   const run = Bun.spawnSync(gitArgv('-C', repo, ...args), { env });
   expect(run.exitCode, run.stderr.toString()).toBe(0);
   return run.stdout.toString().trim();
@@ -93,7 +97,7 @@ test('merges count only paths they change against every parent', () => {
 });
 
 // Trees hold x, z and y. S is the writers' start; D branches before it.
-function graph() {
+function graph(step = 1) {
   const blob = value => {
     const run = Bun.spawnSync(gitArgv('-C', repo, 'hash-object', '-w', '--stdin'), { env, stdin: Buffer.from(value) });
     return run.stdout.toString().trim();
@@ -103,13 +107,22 @@ function graph() {
     const run = Bun.spawnSync(gitArgv('-C', repo, 'mktree'), { env, stdin: Buffer.from(rows) });
     return run.stdout.toString().trim();
   };
-  const node = (t, ...parents) => git('commit-tree', t, ...parents.flatMap(p => ['-p', p]), '-m', 'graph');
+  let timestamp = 1700000000;
+  const node = (t, ...parents) => {
+    timestamp += step;
+    const date = `@${timestamp} +0000`;
+    return gitWithEnv({ ...env, GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date },
+      'commit-tree', t, ...parents.flatMap(p => ['-p', p]), '-m', 'graph');
+  };
   const R = node(tree('0', '0', '0'));
   const S = node(tree('1', '1', '0'), R);
   const D = node(tree('0', '0', '1'), R);
   const M = node(tree('0', '1', '1'), D, S);
   const edit = file => node(tree(...['x', 'z', 'y'].map((name, i) => name === file ? '2' : ['1', '1', '0'][i])), S);
-  return { R, S, D, M, T: node(tree('1', '1', '1'), S, M), ours: node(tree('0', '0', '0'), R, S),
+  const T = node(tree('1', '1', '1'), S, M);
+  // Both M and its child T enter the walk together, so date order can visit M first.
+  const U = node(tree('1', '1', '1'), T, M);
+  return { R, S, D, M, T, U, ours: node(tree('0', '0', '0'), R, S),
     caseB: node(tree('0', '1', '1'), S, D), clean: node(tree('1', '1', '1'), S, D), edit };
 }
 
@@ -128,6 +141,16 @@ test('merges that keep a pre-start version still count paths changed since start
   expect(pair(g.S, g.clean, g.edit('x')).status).toBe('pass');
   expect(pair(g.S, g.clean, g.edit('y')).status).toBe('fail');
 });
+
+for (const step of [1, -1]) {
+  test(`start-line merge evidence survives ${step > 0 ? 'forward' : 'backward'} clocks`, () => {
+    const g = graph(step);
+    const result = pair(g.S, g.U, g.edit('x'));
+    expect(result.status).toBe('fail');
+    expect(result.evidence.overlaps[0].writers[0].commits.sort()).toEqual([g.M, g.T, g.U].sort());
+    expect(pair(g.S, g.U, g.edit('z')).status).toBe('pass');
+  });
+}
 
 test('serial work passes explicitly', () => {
   expect(check()).toMatchObject({ status: 'pass', evidence: { reason: 'serial work only' } });
@@ -165,4 +188,19 @@ test('help identifies roster fields and outcomes in eight lines or fewer', () =>
     expect(HELP).toContain(word);
   }
   expect(HELP.split('\n').length).toBeLessThanOrEqual(8);
+});
+
+test('distinct non-UTF-8 paths hold without proving an overlap', () => {
+  const blob = git('rev-parse', base + ':x');
+  const original = Bun.spawnSync(gitArgv('-C', repo, 'ls-tree', '-z', base), { env });
+  expect(original.exitCode).toBe(0);
+  const tips = [0xfe, 0xff].map(byte => {
+    const stdin = Buffer.concat([original.stdout, Buffer.from(`100644 blob ${blob}\t`), Buffer.from([byte, 0])]);
+    const run = Bun.spawnSync(gitArgv('-C', repo, 'mktree', '-z'), { env, stdin });
+    expect(run.exitCode, run.stderr.toString()).toBe(0);
+    return git('commit-tree', run.stdout.toString().trim(), '-p', base, '-m', 'raw path');
+  });
+  expect(check(group(...tips))).toEqual({
+    status: 'unknown', evidence: { reason: 'incomplete roster', incomplete: [0] },
+  });
 });

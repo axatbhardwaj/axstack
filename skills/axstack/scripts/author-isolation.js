@@ -10,9 +10,10 @@ Missing or incomplete evidence is unknown unless an overlap proves failure.`;
 function git(repo, ...args) {
   const run = Bun.spawnSync(gitArgv('--no-replace-objects', '-C', repo, ...args), {
     env: { ...gitEnv(), GIT_NO_LAZY_FETCH: '1' },
+    stdin: 'ignore',
   });
   if (run.exitCode !== 0) throw new Error('Git history unavailable');
-  return run.stdout.toString();
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(run.stdout);
 }
 
 function writerPaths(repo, { start, tip }) {

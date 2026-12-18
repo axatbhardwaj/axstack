@@ -67,6 +67,53 @@ const snapshot = () => ({
 });
 const full = changes => facts({ ...snapshot(), ...changes }).terms['full-review'];
 
+test('full review accepts uppercase scope and digest', () => {
+  expect(full({ comments: [marker({ scope: 'FULL', digest: digest.toUpperCase() })] }).status).toBe('pass');
+});
+
+test('retargeting a child preserves review only for the same head and verified patch', () => {
+  const tree = prior + '^{tree}';
+  const merged = git('commit-tree', tree, '-m', 'merge parent', '-p', base, '-p', prior);
+  const squash = git('commit-tree', tree, '-m', 'squash parent', '-p', base);
+  const amended = git('commit-tree', head + '^{tree}', '-m', 'amend child', '-p', prior);
+  const reviewed = { base: prior, digest: packet(prior, head).digest };
+  function retarget(from, to = head, fields = {}) {
+    const pr = { ...snapshot(), baseRefOid: from, headRefOid: to, comments: [marker({ ...reviewed, ...fields })] };
+    return facts(pr, undefined, to, from).terms['full-review'];
+  }
+  expect(retarget(squash)).toMatchObject({ status: 'fail', evidence: { markers: [{ reasons: ['base', 'digest'] }] } });
+  expect(retarget(merged, amended).status).toBe('fail');
+  for (const fields of [
+    { digest: packet(merged, head).digest }, { base: prior.slice(0, 8) }, { base: 'f'.repeat(head.length) },
+    { base: git('rev-parse', tree) },
+  ]) expect(retarget(merged, head, fields).status).toBe('fail');
+  expect(retarget(merged)).toMatchObject({
+    status: 'pass', evidence: { markers: [{ patchEquivalent: true, reasons: [] }] },
+  });
+});
+
+test('an earlier base qualifies only when the new base contains it', () => {
+  const tree = sha => sha + '^{tree}';
+  let n = 0;
+  const commit = (from, ...parents) => git('commit-tree', tree(from), '-m', `graph ${n++}`,
+    ...parents.flatMap(p => ['-p', p]));
+  const review = (oldBase, sha, newBase) => {
+    const comment = marker({ sha, base: oldBase, digest: packet(oldBase, sha).digest });
+    const pr = { ...snapshot(), headRefOid: sha, baseRefOid: newBase, comments: [comment] };
+    return facts(pr, undefined, sha, newBase).terms['full-review'].status;
+  };
+  // Distinct but tree-identical merge-bases on an ancestor chain keep the review.
+  const prior2 = commit(prior, prior);
+  const child = commit(head, prior2);
+  expect(review(prior, child, commit(prior, base, prior2))).toBe('pass');
+  // An unmerged sibling, a newer descendant and the head itself never qualify.
+  const sibling = commit(base, base), main = commit(base, base), fork = commit(head, base);
+  expect(review(sibling, fork, main)).toBe('fail');
+  expect(review(commit(base, base), fork, base)).toBe('fail');
+  const empty = commit(base, base);
+  expect(review(empty, empty, base)).toBe('fail');
+});
+
 test('full review rejects deltas, copied markers, short SHAs and non-independent labs', () => {
   const delta = packet(prior, head);
   for (const comment of [
@@ -100,8 +147,11 @@ test('incomplete history, ineligible reviews and ambiguous ancestry hold', () =>
   const sibling = git('commit-tree', 'HEAD^{tree}', '-m', 'sibling', '-p', base);
   const merge = (a, b) => git('commit-tree', 'HEAD^{tree}', '-m', 'merge', '-p', a, '-p', b);
   const from = merge(head, sibling);
-  const result = facts({ ...snapshot(), baseRefOid: from }, undefined, merge(sibling, head), from);
+  const result = facts({ ...snapshot(), baseRefOid: from }, { entrypoints: [] }, merge(sibling, head), from);
   expect(result.terms['full-review'].status).toBe('unknown');
+  const entrypoint = result.terms['entrypoint-evidence'];
+  expect(entrypoint).toMatchObject({ status: 'unknown', evidence: { reason: 'no unique merge-base' } });
+  expect(entrypoint.evidence.bases.sort()).toEqual([head, sibling].sort());
 });
 
 const proof = () => ({
