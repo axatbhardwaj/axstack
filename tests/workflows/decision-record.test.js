@@ -277,6 +277,93 @@ test('finding 7: a recognised flag in a value position exits 1 and creates no fi
   expect(readdirSync(cwd)).toEqual([]);
 });
 
+test('round 3 finding 4 and every flag in every value position exit 1 and create no file', () => {
+  const cwd = dir();
+  const body = JSON.stringify({ decisions: [d('rebase-first')] });
+  const flags = ['--file', '--input', '--previous', '--json', '--help'];
+  const cases = [['record', '--file', '--help', '--input', '-'], ['--help', 'record'], ['record', '--file', 'x.json', '--help'],
+    ['--help', '--json'], ['resume', '--help', '--json']];
+  for (const f of flags) {
+    cases.push(['record', '--file', f, '--input', '-'], ['record', '--file', 'x.json', '--input', f],
+      ['record', '--input', '-', '--file', f, '--json'], ['resume', '--file', f, '--previous', 'p.json'],
+      ['resume', '--file', 'x.json', '--previous', f], ['resume', '--previous', 'p.json', '--file', f, '--json']);
+  }
+  for (const args of cases) {
+    const res = cli(args, body, cwd);
+    expect([args.join(' '), res.code, res.out.includes('Usage:')]).toEqual([args.join(' '), 1, false]);
+  }
+  expect(readdirSync(cwd)).toEqual([]);
+  for (const args of [['--help'], ['record', '--help'], ['resume', '--help']]) {
+    const res = cli(args, '', cwd);
+    expect([args.join(' '), res.code, res.out.includes('Usage:')]).toEqual([args.join(' '), 0, true]);
+  }
+});
+
+// ---- decoding and strings ----
+const rawRecord = (bytes) => run([process.execPath, '--no-env-file', script, 'record', '--file', join(dir(), 'decisions.json'),
+  '--input', '-', '--json'], { stdin: bytes });
+test('round 3 finding 3: an invalid UTF-8 byte in --input exits 1 and writes nothing', () => {
+  const [head, tail] = JSON.stringify({ decisions: [d('alpha', { state: 'settled', source: 'MARK' })] }).split('MARK');
+  const res = rawRecord(Buffer.concat([Buffer.from(head), Buffer.from([0xff]), Buffer.from(tail)]));
+  expect([res.code, res.json]).toEqual([1, null]);
+  expect(rawRecord(Buffer.from(`{"decisions":[${JSON.stringify(d('alpha'))}]}x`)).code).toBe(1);
+  expect(rawRecord(Buffer.from(`{"decisions":[${'x'.repeat(1024 * 1024)}]}`)).code).toBe(1);
+});
+
+test('sources: U+FFFD, lone surrogates and NUL are invalid; U+200B alone cannot settle', () => {
+  for (const source of ['\uFFFD', 'src\uD800', '\uDC00', 'src\u0000']) {
+    const file = join(dir(), 'decisions.json');
+    const res = record(file, [d('alpha', { state: 'settled', source })]);
+    expect([JSON.stringify(source), res.code, existsSync(file)]).toEqual([JSON.stringify(source), 1, false]);
+    writeStore(file, [d('alpha', { state: 'settled', source })]);
+    const back = resume(file, join(dir(), 'absent.json'));
+    expect([JSON.stringify(source), back.code, state(back, 'file-structure')]).toEqual([JSON.stringify(source), 2, 'unknown']);
+  }
+  for (const source of ['\u200B', ' \u200B\u2060 ', '<>', '#']) {
+    const file = join(dir(), 'decisions.json');
+    const res = record(file, [d('alpha', { state: 'settled', source })]);
+    expect([JSON.stringify(source), res.code, state(res, 'settled-source'), existsSync(file)])
+      .toEqual([JSON.stringify(source), 2, 'fail', false]);
+  }
+});
+
+test('required text needs a letter or digit and control characters are refused outside quote line breaks', () => {
+  const file = join(dir(), 'decisions.json');
+  for (const bad of [d('alpha', { summary: '...' }), d('alpha', { scope: '\u200B' }), d('alpha', { revision: '-' }),
+    d('alpha', { summary: 'line\nbreak' }), d('alpha', { scope: 'tab\there' }), d('alpha', { quote: 'bell\u0007' }),
+    d('alpha', { quote: 'nul\u0000' }), d('alpha', { summary: 'Decide \uFFFD' }), d('alpha', { quote: '\uD800' })]) {
+    const res = record(file, [bad]);
+    expect([JSON.stringify(bad), res.code]).toEqual([JSON.stringify(bad), 1]);
+  }
+  expect(existsSync(file)).toBe(false);
+  const quoted = settledBy('alpha', 'thr#m1', { quote: 'line one\r\nline two\tend' });
+  expect(record(file, [d('alpha'), quoted]).code).toBe(0);
+  expect(readFileSync(file, 'utf8')).toBe(canonical([d('alpha'), quoted]));
+});
+
+test('a store must byte-equal its canonical rendering', () => {
+  const good = canonical([d('alpha')]);
+  const variants = [good.replace('"state": "open",', '"state": "open",\n      "state": "open",'),
+    good.replace('"schemaVersion": 1,\n  "decisions"', '"decisions"').replace(/\n}\n$/, ',\n  "schemaVersion": 1\n}\n'),
+    good.replace('"id": "alpha",\n      "state": "open"', '"state": "open",\n      "id": "alpha"'),
+    `${good}\n`, good.trimEnd(), JSON.stringify(JSON.parse(good)), `\uFEFF${good}`];
+  for (const text of variants) {
+    expect(JSON.parse(text.replace(/^\uFEFF/, ''))).toEqual(JSON.parse(good));
+    const root = dir();
+    const file = join(root, 'decisions.json');
+    writeFileSync(file, text, { mode: 0o600 });
+    const rec = record(file, [d('beta')]);
+    expect([JSON.stringify(text), rec.code, state(rec, 'file-structure')]).toEqual([JSON.stringify(text), 2, 'unknown']);
+    expect(readFileSync(file, 'utf8')).toBe(text);
+    const prev = join(root, 'previous.json');
+    writeFileSync(prev, text, { mode: 0o600 });
+    writeStore(file, [d('alpha')]);
+    const res = resume(file, prev);
+    expect([JSON.stringify(text), res.code, state(res, 'file-structure'), res.json.pending])
+      .toEqual([JSON.stringify(text), 2, 'unknown', [{ id: 'alpha', state: 'unresolved', summary: 'Decide alpha' }]]);
+  }
+});
+
 // ---- resume ----
 test('resume prints only changed ids and one pending list', () => {
   const root = dir();
