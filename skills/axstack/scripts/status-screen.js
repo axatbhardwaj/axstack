@@ -23,8 +23,10 @@ const help = `Usage:
 
 Output is JSON only, one object per run: {schemaVersion:1, tool, mode, terms, grantsAuthority:false,
   screen, overdue, fingerprint}, plus {previous, changed} for changed. Every character outside
-  printable ASCII is written as \\uXXXX, so that any value is safe to print and parses back unchanged.
-  Rendering text for people belongs to the caller.
+  printable ASCII is written as \\uXXXX, so that the raw output is safe to print and parses back
+  unchanged. Values are not judged for display. Rendering text for people belongs to the caller.
+  Callers must escape every value before showing it to people (for example print it JSON-escaped),
+  because a parsed value may hold control, bidi or line separator characters.
 render emits screen, an object with exactly six fields: work, host, wait, owner, next, link.
 changed also emits changed: true when the fingerprint differs from --previous, or when --previous
   is - (no earlier post).
