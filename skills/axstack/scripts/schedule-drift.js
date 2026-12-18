@@ -384,11 +384,16 @@ each with terms HOST.export, HOST.schedules, HOST.triggers, HOST.runs.
   schedules  each declared schedule exists exactly once with its declared enabled state.
              No declaration is unknown; an empty declaration is n/a.
   triggers   loader problem is null, each declared workflow is registered once at its version
-             and triggers, no undeclared workflow is registered, and each registered workflow
-             with triggers has a journal trigger. Missing registry or incomplete journal is unknown.
-  runs       each active trigger (every journal trigger and every enabled task) has a receipt
-             within the run window. A registered trigger without one fails; an incomplete
-             receipt list is unknown; no active trigger is n/a.
+             and triggers, and no undeclared workflow is registered. Each registered trigger
+             "every N<s|m|h|d>" has exactly one journal entry NAME/every:<ms> whose nextAt is
+             after exportedAt and at most one interval later, and no other journal entry exists.
+             A missing registry, an incomplete or malformed journal, or a trigger in any other
+             form is unknown.
+  runs       each active trigger (every registered trigger, every journal trigger and every
+             enabled task) has its own receipt within the run window. A receipt carries exactly
+             one of triggerId or scheduledTaskId plus runId, status and a timezone-qualified at.
+             A registered trigger without one fails; an incomplete list or any malformed receipt
+             is unknown; no active trigger is n/a. Receipt status is recorded, not judged.
   When terms disagree, fail outranks unknown, which outranks pass.
 No writes, subprocesses, network, database access, schedule mutations or persistent state.
 Evidence prints counts, workflow names and hashed schedule IDs, never prompts or host values.
@@ -437,40 +442,80 @@ function auditSchedules(source) {
   return [worst(states), { declared: declared.length, missing, enabledMismatch: mismatched }];
 }
 
+const UNIT_MS = { s: 1000, m: 60000, h: 3600000, d: 86400000 };
+// A registry trigger "every 30m" has the journal identity NAME/every:1800000; other forms are unknown.
+const intervalMs = (trigger) => {
+  const match = typeof trigger === 'string' ? /^every ([1-9]\d*)([smhd])$/.exec(trigger) : null;
+  return match ? Number(match[1]) * UNIT_MS[match[2]] : null;
+};
+
+// Journal identities every registered trigger must have, or null when any registry row or trigger is malformed.
+function expectedTriggers(registry) {
+  const out = [];
+  for (const row of registry.workflows) {
+    if (!nonempty(row?.name) || !Array.isArray(row.triggers)) return null;
+    for (const trigger of row.triggers) {
+      const ms = intervalMs(trigger);
+      if (!ms) return null;
+      out.push({ id: `${row.name}/every:${ms}`, ms });
+    }
+  }
+  return out;
+}
+
+const validJournal = (journal) => journal?.complete === true && Array.isArray(journal.triggers) &&
+  journal.triggers.every((t) => nonempty(t?.triggerId) && Number.isFinite(time(t.nextAt)));
+
 function auditTriggers(source) {
   const declared = source.declared?.workflows, registry = source.registry, journal = source.journal;
   const validDeclared = Array.isArray(declared) && declared.every((w) => nonempty(w?.name) && Number.isSafeInteger(w.version) &&
     Array.isArray(w.triggers));
   if (!validDeclared || !object(registry?.definition) || !Object.hasOwn(registry.definition, 'problem') ||
-      !Array.isArray(registry.workflows) || journal?.complete !== true || !Array.isArray(journal.triggers)) {
-    return ['unknown', 'workflow declaration, registry or complete journal missing'];
+      !Array.isArray(registry.workflows) || !validJournal(journal)) {
+    return ['unknown', 'workflow declaration, registry or complete journal missing or malformed'];
   }
+  const expected = expectedTriggers(registry);
+  if (!expected) return ['unknown', 'a registered trigger is not an every-N interval or a registry row is malformed'];
   const names = declared.map((w) => w.name);
   const drift = declared.filter((want) => {
     const rows = registry.workflows.filter((row) => row?.name === want.name);
     return rows.length !== 1 || rows[0].version !== want.version || !equal(rows[0].triggers, want.triggers);
   }).map((w) => w.name);
-  const undeclared = registry.workflows.filter((row) => !names.includes(row?.name)).map((row) => String(row?.name));
-  const unscheduled = registry.workflows.filter((row) => Array.isArray(row?.triggers) && row.triggers.length &&
-    !journal.triggers.some((t) => t?.triggerId?.startsWith?.(`${row.name}/`))).map((row) => String(row.name));
+  const undeclared = registry.workflows.filter((row) => !names.includes(row.name)).map((row) => String(row.name));
+  const exportedAt = time(source.exportedAt);
+  const ids = expected.map((t) => t.id);
+  const unscheduled = [], offCadence = [];
+  for (const { id, ms } of expected) {
+    const rows = journal.triggers.filter((t) => t.triggerId === id);
+    const next = rows.length === 1 ? time(rows[0].nextAt) : NaN;
+    if (rows.length !== 1 || ids.filter((other) => other === id).length !== 1) unscheduled.push(id);
+    else if (!(next > exportedAt && next <= exportedAt + ms)) offCadence.push(id);
+  }
+  const unregistered = journal.triggers.filter((t) => !ids.includes(t.triggerId)).map((t) => t.triggerId);
   const problem = registry.definition.problem !== null;
-  if (!problem && !declared.length && !registry.workflows.length) return ['n/a', 'no declared or registered workflows'];
-  const state = problem || drift.length || undeclared.length || unscheduled.length ? 'fail' : 'pass';
-  return [state, { loaderProblem: problem, drift, undeclared, unscheduled }];
+  if (!problem && !declared.length && !registry.workflows.length && !journal.triggers.length) return ['n/a', 'no declared or registered workflows'];
+  const state = problem || drift.length || undeclared.length || unscheduled.length || offCadence.length || unregistered.length ? 'fail' : 'pass';
+  return [state, { loaderProblem: problem, drift, undeclared, unscheduled, offCadence, unregistered }];
 }
 
+// A receipt has exactly one identity, a runId, a status and a timezone-qualified time.
+const validReceipt = (r) => object(r) && nonempty(r.runId) && nonempty(r.status) && Number.isFinite(time(r.at)) &&
+  ['triggerId', 'scheduledTaskId'].filter((key) => Object.hasOwn(r, key)).length === 1 &&
+  (nonempty(r.triggerId) || nonempty(r.scheduledTaskId));
+
 function auditRuns(source, now, windowMs) {
-  const journal = source.journal;
-  if (journal?.complete !== true || !Array.isArray(journal.triggers)) return ['unknown', 'active trigger inventory unknown'];
+  const expected = Array.isArray(source.registry?.workflows) ? expectedTriggers(source.registry) : null;
+  if (!expected || !validJournal(source.journal)) return ['unknown', 'active trigger inventory unknown'];
+  const triggerIds = [...new Set([...expected.map((t) => t.id), ...source.journal.triggers.map((t) => t.triggerId)])];
   const active = [
-    ...journal.triggers.filter((t) => nonempty(t?.triggerId)).map((t) => ['triggerId', t.triggerId]),
+    ...triggerIds.map((id) => ['triggerId', id]),
     ...source.tasks.filter((task) => task?.enabled === true && nonempty(task.scheduledTaskId)).map((task) => ['scheduledTaskId', task.scheduledTaskId]),
   ];
   if (!active.length) return ['n/a', 'no active triggers'];
   const receipts = source.runs?.complete === true && Array.isArray(source.runs.receipts) ? source.runs.receipts : null;
-  if (!receipts) return ['unknown', { active: active.length, receipts: 'incomplete or missing' }];
-  const recent = (r) => time(r?.at) <= now && time(r?.at) >= now - windowMs;
-  const missing = active.filter(([key, id]) => !receipts.some((r) => r?.[key] === id && recent(r)))
+  if (!receipts?.every(validReceipt)) return ['unknown', { active: active.length, receipts: 'incomplete, missing or malformed' }];
+  const recent = (r) => time(r.at) <= now && time(r.at) >= now - windowMs;
+  const missing = active.filter(([key, id]) => !receipts.some((r) => r[key] === id && recent(r)))
     .map(([key, id]) => key === 'triggerId' ? id : `schedule:${idHash(id)}`);
   return [missing.length ? 'fail' : 'pass', { active: active.length, withoutRecentReceipt: missing, windowSeconds: windowMs / 1000 }];
 }
