@@ -104,18 +104,31 @@ function parseMap(data) {
   return tickets;
 }
 
-// Depth-first walk over dependencies; a ticket met again while still on the path closes a cycle.
+// Depth-first walk over dependencies with an explicit stack, as ticket-check's checkCycles does, so that a long
+// chain cannot overflow the call stack. A ticket met again while still on the path closes a cycle.
 function assertAcyclic(tickets) {
   const deps = new Map(tickets.map((t) => [t.id, t.dependencies]));
-  const state = new Map();
-  const visit = (id) => {
-    if (state.get(id) === 'done') return;
-    if (state.get(id) === 'open') throw new Usage('--map dependencies must be acyclic');
-    state.set(id, 'open');
-    for (const dep of deps.get(id)) visit(dep);
-    state.set(id, 'done');
-  };
-  for (const t of tickets) visit(t.id);
+  const visited = new Set();
+  const active = new Set();
+  for (const { id: root } of tickets) {
+    if (visited.has(root)) continue;
+    visited.add(root);
+    active.add(root);
+    const stack = [{ id: root, edges: deps.get(root).values() }];
+    while (stack.length) {
+      const top = stack[stack.length - 1];
+      const { value: next, done } = top.edges.next();
+      if (done) {
+        active.delete(top.id);
+        stack.pop();
+      } else if (active.has(next)) throw new Usage('--map dependencies must be acyclic');
+      else if (!visited.has(next)) {
+        visited.add(next);
+        active.add(next);
+        stack.push({ id: next, edges: deps.get(next).values() });
+      }
+    }
+  }
 }
 
 function childProblem(c, known) {
