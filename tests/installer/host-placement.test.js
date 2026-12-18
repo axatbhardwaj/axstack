@@ -395,10 +395,17 @@ describe('plain data read once', () => {
     }
   });
 
-  test('an unknown or unreadable task class still throws', () => {
+  test('an unknown or missing task class still throws', () => {
     expect(() => classify({ card: card('io'), observation: envelope(), task: 'mining', nowMs: NOW })).toThrow(/unknown task class/);
-    const getterTask = Object.defineProperty({ card: card('io'), observation: envelope(), nowMs: NOW }, 'task', flipping('gpu', 'gpu'));
-    expect(() => classify(getterTask)).toThrow(/unknown task class/);
     expect(() => classify(Object.create({ task: 'gpu' }))).toThrow(/unknown task class/);
+  });
+
+  test('an unreadable task reads unknown instead of throwing', () => {
+    for (const descriptor of [flipping('gpu', 'gpu'), throwing]) {
+      const input = Object.defineProperty({ card: card('io'), observation: envelope(), nowMs: NOW }, 'task', descriptor);
+      let result;
+      expect(() => { result = classify(input); }).not.toThrow();
+      expect(result).toEqual({ state: 'unknown', reason: 'malformed input' });
+    }
   });
 });
