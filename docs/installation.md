@@ -82,6 +82,10 @@ Doctor also reports `hostCard` for the card matching the kernel hostname:
 - `unreadable` means the home, `hosts/` or the card could not be read safely
   and adds a gap, because a check that could not run is not a missing card.
 
+Doctor reads the card before and after planning and compares both with the
+card the render used. Any difference holds with `Host card changed during doctor`
+and reports the later status, because reads that differ describe no real state.
+
 Doctor is read-only and reports missing, outdated, locally modified,
 conflicting or current context. Exit 2 indicates a hold, 1 invalid arguments
 and 0 success. All commands accept `--json`. Mutators preview unless given
