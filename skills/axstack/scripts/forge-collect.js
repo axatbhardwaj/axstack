@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { readFileSync } from 'node:fs';
+import { githubPrUrl } from './lib/strict-input.js';
 
 export const TERMS = ['pagination', 'head-base', 'checks', 'reviews', 'threads', 'merge-queue', 'merge-state'];
 
@@ -206,18 +207,6 @@ const AFFECTS = [
   { field: /^reviews\b/, terms: ['reviews'] }, { field: /^reviewThreads\b/, terms: ['threads'] },
   { field: /^commits\b/, terms: ['checks'] }, { field: /^/, terms: ['pagination'] },
 ];
-
-// --- githubPrUrl: the shared strict-input grammar, kept local until that module lands. ---
-const SLUG_PART = '[A-Za-z0-9][A-Za-z0-9._-]{0,99}';
-const PR_URL = new RegExp(`^https://github\\.com/(${SLUG_PART})/(${SLUG_PART})/pull/([1-9][0-9]{0,14})$`);
-
-/** Accept exactly https://github.com/<owner>/<name>/pull/<n>, else null. Never trims, decodes or folds case. */
-function githubPrUrl(s) {
-  const match = typeof s === 'string' ? PR_URL.exec(s) : null;
-  if (!match || !Number.isSafeInteger(Number(match[3]))) return null;
-  return { repo: { owner: match[1], name: match[2] }, pr: match[3] };
-}
-// --- end githubPrUrl ---
 
 const sameRepo = (value, repo) => typeof value === 'string' && value.toLowerCase() === repo.toLowerCase();
 
