@@ -16,7 +16,7 @@ const JOURNAL_KINDS = ['sync', 'install', 'uninstall', 'restore'];
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const validMode = (mode, privateOnly = false) => Number.isInteger(mode) && mode >= 0 && mode <= 0o777 &&
   !(mode & 0o022) && (!privateOnly || mode === 0o600);
-const validDirMode = mode => Number.isInteger(mode) && mode >= 0 && mode <= 0o7777 && !(mode & 0o022);
+const validDirMode = mode => Number.isInteger(mode) && mode >= 0 && mode <= 0o777 && !(mode & 0o022);
 const validGid = gid => Number.isSafeInteger(gid) && gid >= 0;
 
 export const isCommitSha = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
