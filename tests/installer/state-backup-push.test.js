@@ -779,7 +779,11 @@ writeFileSync(${JSON.stringify(out)}, JSON.stringify({ action: result.action, se
   expect([committer, committerEmail]).toEqual([name, email]);
   for (const pair of [['<hostname>', 'testhost'], ['<branch>', refs(bare)], ['<author name>', name], ['<author email>', email],
     ['<commit subject>', subject]]) expect(before).toContainEqual(pair);
-  expect(seen).toContainEqual(['<commit date>', '2026-12-18T00:00:00.000Z']);
+  // The author and committer dates in the commit are the date the gate scanned before git started.
+  const gated = before.filter(entry => entry[0] === '<commit date>').map(([, text]) => Date.parse(text));
+  expect(gated.length).toBe(1);
+  const dates = git('--git-dir', bare, 'log', '-1', '--format=%aI%n%cI', 'host/testhost').split('\n').map(Date.parse);
+  expect(dates).toEqual([gated[0], gated[0]]);
   remoteFiles().forEach((path, i) => {
     expect(before).toContainEqual([`<path ${i + 1}>`, path]);
     expect(before).toContainEqual([path, `${git('--git-dir', bare, 'cat-file', 'blob', `host/testhost:${path}`)}\n`]);
