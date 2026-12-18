@@ -93,3 +93,24 @@ export function withHosts(text, profile) {
   const index = fleet.length ? ['', '## Fleet hosts (declared)', ...fleet] : [];
   return [text, '## This host', ...warning, ...self, ...index, ''].join('\n');
 }
+
+// Local card status for doctor that never throws, because a check that could not run must still report.
+export function hostCardReport(files, hostname) {
+  let file;
+  try {
+    const names = listMarkdown(files, directory);
+    if (names === null) return 'absent';
+    if (!validHostname(hostname) || !names.includes(`${hostname}.md`)) return 'missing';
+    file = files.read(`${directory}/${hostname}.md`);
+    if (!file) return 'missing';
+  } catch {
+    // Could not check is not missing, because a hidden card must not read as absent.
+    return 'unreadable';
+  }
+  try {
+    parseHostCard(`${hostname}.md`, profileText({ read: () => file }, `hosts/${hostname}`));
+    return 'present';
+  } catch {
+    return 'missing';
+  }
+}
