@@ -2,6 +2,7 @@
 // Deterministic v2 dispatch CLI: wraps quota-pick.js with worktree isolation,
 // cross-lab review round caps, live capabilities validation, and judged Council phase panels.
 import * as fs from 'node:fs';
+import { classificationTarget, completeFacts } from './classification.js';
 import { checkEvidence, seatRules } from './council-evidence.js';
 import { RACE_FORMAT, RACE_MODES, raceCapHold, raceEvidence, racePlan } from './race-dispatch.js';
 import { reviewBudget, reviewOverrun } from './review-budget.js';
@@ -12,6 +13,7 @@ import { catalogReason, checkRequest, COUNCIL_PICK_REASON, councilPhase, labOf, 
 import { gather, loadCatalogs, loadSettings } from './quota-sources.js';
 
 export const help = `Usage:
+  axstack dispatch --classify FILE --capabilities FILE [--settings FILE] [--json]
   axstack dispatch --role <id> [--author-lab LAB]... [--lab LAB] [--exclude LAB]...
                    [--purpose P] [--tokens N] [--mode browser|device|video] [--round N] [--security] [--after-council]
                    [--capabilities FILE] [--settings FILE] [--usage-file FILE]
@@ -22,6 +24,9 @@ export const help = `Usage:
   axstack dispatch --race standard|budget [--round N] [--security] [--after-council]
                    (--capabilities FILE | --catalog-dir DIR) [...] [--json]
   axstack dispatch --race standard|budget --evidence FILE [--json]
+Classification: read a JSON file of already collected status, monitoring, triage or sweep facts:
+  {"kind":"status","coverage":"complete","ambiguous":false,"facts":[{"id":"ci","state":"pass"}]}
+  Use unique IDs and pass, fail or pending. A target grants no authority. Hold uncertain results for verification.
 Flags: --role (${ROLES.join('|')}), --council, --phase (${PHASES.join('|')}), --budget, --judge,
   --race (${RACE_MODES.join('|')}), --evidence, --author-lab, --lab, --exclude, --purpose, --tokens, --mode (browser|device|video),
   --round, --security, --capabilities, --capabilities-reread, --settings, --usage-file,
@@ -98,7 +103,7 @@ Read-only: reads settings, quota cache (90s fresh / 6h stale fallback and holds)
   and run agy usage --json in the T3 usage home (10s timeout). No cache writes.
 Exit codes: 0 ok, 1 error, 2 hold/blocked.`;
 
-const VALUE = ['--race', '--role', '--lab', '--purpose', '--tokens', '--mode', '--round', '--capabilities',
+const VALUE = ['--classify', '--race', '--role', '--lab', '--purpose', '--tokens', '--mode', '--round', '--capabilities',
   '--settings', '--usage-file', '--catalog-dir', '--cache-file', '--now', '--phase', '--evidence',
   '--capabilities-reread'];
 const MULTI = ['--author-lab', '--exclude'];
@@ -135,6 +140,13 @@ export function parseArgs(argv) {
   }
   // --now syntax is checked before any branch, so that no early hold or probe hides a malformed value.
   if (f['--now'] !== undefined && !instantOf(f['--now'])) throw Error('invalid --now: use RFC 3339 with Z, +HH:MM or +HHMM');
+  if (f['--classify']) {
+    const allowed = ['--classify', '--capabilities', '--settings', '--usage-file', '--catalog-dir', '--cache-file', '--now', '--json'];
+    const extra = Object.keys(f).find((key) => given(f, key) && !allowed.includes(key));
+    if (extra) throw Error(`--classify does not take ${extra}`);
+    if (f['--now'] && !f['--usage-file']) throw Error('--now requires --usage-file');
+    return { ...f, role: null, reads: readCapabilities(f) };
+  }
   if (f['--race'] !== undefined) return raceArgs(f);
   if (f['--lab'] && !LABS.includes(f['--lab'])) throw Error(`invalid lab ${f['--lab']}`);
   // Writer model IDs resolve by family, so that no alias evades a review exclusion.
@@ -509,7 +521,20 @@ async function race(f) {
     capabilityGap: (c) => capabilities && capabilityMismatch(capabilities, c.target, DRIVERS[c.lab]) });
 }
 
+async function classify(f) {
+  const held = { code: 2, result: { action: 'held', reason: 'classification requires verification', grantsAuthority: false } };
+  let packet;
+  try { packet = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(f['--classify']))); }
+  catch { return held; }
+  if (!completeFacts(packet) || !f['--capabilities']) return held;
+  const { loaded, g, catalogs } = await readInputs(f, true);
+  const target = classificationTarget({ pools: g.pools, settings: loaded?.settings, catalogs });
+  if (!target || g.warnings) return held;
+  return { code: 0, result: { action: 'pick', kind: packet.kind, target, grantsAuthority: false } };
+}
+
 export async function dispatch(f) {
+  if (f['--classify']) return classify(f);
   if (f['--race'] !== undefined) return race(f);
   const { role } = f;
   if (f['--evidence']) {

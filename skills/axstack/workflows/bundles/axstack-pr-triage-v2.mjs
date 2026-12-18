@@ -44,7 +44,7 @@ function bindingMatches(expected, actual) {
 
 // pr-triage.mjs
 var NAME = "axstack-pr-triage";
-var VERSION = 1;
+var VERSION = 2;
 var IDENTITY = `${NAME}@${VERSION}`;
 var DAILY_TIME = "02:00";
 var TRIGGER_KEY = `trigger:${NAME}/daily:${DAILY_TIME}:all:`;
@@ -65,11 +65,33 @@ function triageFacts(repos, report) {
     const row = matches[0];
     return matches.length === 1 && Array.isArray(row.prs) && ["pass", "unknown"].includes(row.coverage?.status) ? row : { repo, coverage: { status: "unknown", reason: "collector observation unavailable" }, prs: [] };
   });
-  const partial = repositories.some(({ coverage, prs }) => coverage.status === "unknown" || prs.some((pr) => Object.values(pr).includes("UNKNOWN")));
+  const partial = typeof report?.login !== "string" || !/^[A-Za-z0-9-]+$/.test(report.login) || report.login === "UNKNOWN" || rows.length !== repos.length || repositories.some(({ repo, coverage, prs }) => coverage.status !== "pass" || prs.some((pr) => !completePr(repo, pr)) || new Set(prs.map((pr) => pr.number)).size !== prs.length);
   return {
     decision: partial ? "partial" : repositories.some(({ prs }) => prs.length) ? "normal" : "quiet",
     facts: { login: report?.login ?? "UNKNOWN", repositories }
   };
+}
+function completePr(repo, pr) {
+  return Number.isSafeInteger(pr?.number) && pr.number > 0 && pr.url === `https://github.com/${repo}/pull/${pr.number}` && typeof pr.head === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(pr.head) && ["ERROR", "EXPECTED", "FAILURE", "PENDING", "SUCCESS", "NONE"].includes(pr.ci) && ["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED", "NO_DECISION"].includes(pr.reviews) && ["MERGEABLE", "CONFLICTING"].includes(pr.mergeable) && Number.isSafeInteger(pr.unresolvedThreads) && pr.unresolvedThreads >= 0 && typeof pr.updatedAt === "string" && Number.isFinite(Date.parse(pr.updatedAt)) && typeof pr.draft === "boolean" && typeof pr.stale === "boolean";
+}
+function completeReport(facts, text) {
+  let report;
+  try {
+    report = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  if (report?.status !== "complete" || Object.keys(report).length !== 2 || !Array.isArray(report.ranked))
+    return false;
+  const remaining = new Map(facts.repositories.flatMap(({ prs }) => prs.map((pr) => [pr.url, pr])));
+  const fields = ["ci", "reviews", "mergeable", "unresolvedThreads", "stale"];
+  for (const row of report.ranked) {
+    const pr = remaining.get(row?.url);
+    if (!pr || Object.keys(row).length !== fields.length + 2 || !fields.includes(row.reason) || !fields.every((field) => row[field] === pr[field]))
+      return false;
+    remaining.delete(row.url);
+  }
+  return remaining.size === 0;
 }
 function sameReportBinding(expected, observed) {
   const model = observed?.model;
@@ -134,7 +156,7 @@ function factCommand(bun, script, args, timeout, extraEnvironment = []) {
   });
 }
 function reportBinding({ bun, skillsDirectory, registryTokenFile }, threadId) {
-  return factCommand(bun, `${skillsDirectory}/scripts/pr-triage-binding.js`, [runtimeFile, registryTokenFile, `${skillsDirectory}/roles.json`, ...threadId ? [threadId] : []], 8000);
+  return factCommand(bun, `${skillsDirectory}/scripts/pr-triage-binding.js`, [runtimeFile, registryTokenFile, `${skillsDirectory}/roles.json`, ...threadId ? [threadId] : []], 8000, ["XDG_CACHE_HOME"]);
 }
 async function collect() {
   const binding = await readBinding();
@@ -144,10 +166,13 @@ async function collect() {
     throw new Hold("shared report instructions unavailable");
   const { bun, skillsDirectory, project, repositories } = binding;
   const observation = await factCommand(bun, `${skillsDirectory}/references/pr-triage-collect.js`, repositories, 1e5, forgeEnvironment);
+  const collected = triageFacts(repositories, observation);
+  if (collected.decision === "partial")
+    return collected;
   const seat = await reportBinding(binding);
   if (seat?.status !== "pass" || !seat.binding)
     throw new Hold(seat?.reason ?? "report agent binding helper is unavailable");
-  return { ...triageFacts(repositories, observation), project, seat: seat.binding };
+  return { ...collected, project, seat: seat.binding };
 }
 var axstack_pr_triage_default = T3.workflow(NAME, {
   version: VERSION,
@@ -173,6 +198,11 @@ var axstack_pr_triage_default = T3.workflow(NAME, {
   if (!runId)
     return yield* T3.stop("nightly slot unavailable, stale, or already claimed");
   const { decision, facts, project, seat } = yield* T3.step("collect-facts", { returns: decisionSchema }, holdOnFailure(collect));
+  if (decision === "partial") {
+    return yield* T3.step("verify-coverage", { returns: decisionSchema }, holdOnFailure(async () => {
+      throw new Hold(`Partial coverage requires verification. See collect-facts for ${facts.repositories.map(({ repo }) => repo).join(", ")}`);
+    }));
+  }
   const report = yield* T3.agent.try("write-report", {
     project,
     ...seat,
@@ -181,6 +211,8 @@ var axstack_pr_triage_default = T3.workflow(NAME, {
     brief: `AXSTACK-WAKE ${IDENTITY} run ${runId}
 
 Use only the provided facts and write the report as your final reply. Use no tools.
+Return only JSON {"status":"complete","ranked":[{"url":"...","ci":"...","reviews":"...","mergeable":"...","unresolvedThreads":0,"stale":false,"reason":"ci"}]}.
+Rank every PR once in priority order. The first three are the top choices. Copy each fact exactly and name the decisive field (ci, reviews, mergeable, unresolvedThreads or stale) as reason. Use [] for a quiet night. Return {"status":"uncertain"} for any ambiguity or missing coverage.
 
 ${guidance}
 
@@ -199,8 +231,10 @@ ${JSON.stringify(facts)}`
       throw new Hold(observed?.reason ?? "report agent binding helper is unavailable");
     if (!sameReportBinding(seat, observed.binding))
       throw new Hold("effective report agent binding mismatched");
-    if (report.outcome !== "done" || !report.value?.trim())
+    if (report.outcome !== "done" || typeof report.value !== "string" || !report.value.trim())
       throw new Hold("report agent did not return a report");
+    if (!completeReport(facts, report.value))
+      throw new Hold("report classification requires verification");
     return { decision, scheduledAt, threadId, binding: "pass" };
   }));
 }));

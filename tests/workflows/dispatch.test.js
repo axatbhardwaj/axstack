@@ -709,3 +709,55 @@ describe('dispatch.js CLI', () => {
     expect(r.json.judgeRubric).toBeUndefined();
   });
 });
+
+const collected = { kind: 'status', coverage: 'complete', ambiguous: false, facts: [{ id: 'build', state: 'pass' }] };
+
+function classify(packet, fixture = {}, extra = [], withCatalog = true) {
+  const { dir, baseArgs, capsFile, cacheFile } = makeFixture({ caps: liveCapabilities(), ...fixture });
+  if (cacheFile) baseArgs.push('--cache-file', cacheFile);
+  const path = join(dir, 'facts.json');
+  writeFileSync(path, JSON.stringify(packet));
+  return runDispatch(['--classify', path, ...baseArgs, ...(withCatalog ? ['--capabilities', capsFile] : []), ...extra]);
+}
+
+test.each(['status', 'monitoring', 'triage', 'sweep'])('dispatch classifies collected %s facts only', (kind) => {
+  const { exitCode, json } = classify({ ...collected, kind });
+  expect(exitCode).toBe(0);
+  expect(json).toMatchObject({ action: 'pick', kind, grantsAuthority: false,
+    target: { providerInstanceId: 'antigravity', model: 'gemini-helium', options: { thought_level: 'medium' } } });
+  expect(json.delegateArgs).toBeUndefined();
+});
+
+test('classification ignores a disabled secondary provider but holds two eligible instances', () => {
+  const caps = liveCapabilities();
+  const secondary = { ...caps.providers[2], providerInstanceId: 'secondary', canRunChildTask: false };
+  caps.providers.unshift(secondary);
+  expect(classify(collected, { caps }).json).toMatchObject({ action: 'pick', target: { providerInstanceId: 'antigravity' } });
+  secondary.canRunChildTask = true;
+  expect(classify(collected, { caps }).json.action).toBe('held');
+});
+
+test('classification fallback requires live Neon medium and the same measured Google pool', () => {
+  const caps = liveCapabilities({ googleModels: ['gemini-4-neon'] });
+  expect(classify(collected, { caps }).json).toMatchObject({ action: 'pick', grantsAuthority: false,
+    target: { model: 'gemini-4-neon', options: { thought_level: 'medium' } } });
+  for (const fixture of [{ caps, usage: [] }, { caps, usage: [agy({ neonWeekly: 0 })] },
+    { caps, cache: { version: 1, accounts: {}, holds: { google: iso(NOW + 60_000) } } },
+    { usage: [{ ...agy({ neonWeekly: 0.9 }), checkedAt: iso(NOW - 120_000) }] },
+    { caps: liveCapabilities({ google: false }) }, { caps: liveCapabilities({ googleEfforts: ['high'] }) }]) {
+    expect(classify(collected, fixture).json).toMatchObject({ action: 'held', grantsAuthority: false });
+  }
+  expect(classify(collected, {}, [], false).exitCode).toBe(2);
+  expect(classify(collected, {}, ['--role', 'axstack-sweeper']).exitCode).toBe(1);
+});
+
+test('uncertain, missing or out-of-scope classification inputs hold without a target', () => {
+  for (const change of [{ coverage: 'partial' }, { ambiguous: true }, { ambiguous: undefined }, { kind: 'merge' },
+    { facts: [] }, { facts: [{ id: 'ci', state: 'unknown' }] }, { facts: [...collected.facts, ...collected.facts] },
+    { execute: true }]) {
+    const { exitCode, json } = classify({ ...collected, ...change });
+    expect(exitCode).toBe(2);
+    expect(json).toMatchObject({ action: 'held', grantsAuthority: false, reason: expect.stringContaining('verification') });
+    expect(json.target).toBeUndefined();
+  }
+});

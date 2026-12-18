@@ -352,7 +352,7 @@ var SCOPES = {
   sonnet: ["proposal:research"],
   luna: ["proposal:scout"],
   terra: ["proposal:budget-research"],
-  helium: DISCOVERY_SCOPES,
+  helium: [...DISCOVERY_SCOPES, "classification"],
   hydrogen: DISCOVERY_SCOPES
 };
 var SCOPED_EFFORTS = {
@@ -480,6 +480,8 @@ function assertAllowed(target, scope = undefined) {
   const family = /^claude-sonnet-/.test(target?.model) ? "sonnet" : /^gpt-[\d.]+-sol$/.test(target?.model) ? "sol" : KEY_BY_MODEL[target?.model];
   if (/^gemini-/i.test(target?.model) && !family)
     throw Error("unknown Gemini model");
+  if (scope === "classification" && (!["helium", "neon"].includes(family) || entries[0]?.[0] !== "thought_level" || value !== "medium"))
+    throw Error("invalid classification binding");
   if (SCOPES[family] && !SCOPES[family].includes(scope)) {
     throw Error(`${target.model} targets are limited to ${SCOPES[family].join(", ")}`);
   }
@@ -685,7 +687,7 @@ function pick(o) {
 }
 
 // ../scripts/pr-triage-binding.js
-function workflowSeat(snapshot, providers, role, cachePath = defaultCachePath()) {
+function workflowInputs(snapshot, providers, role, cachePath) {
   if (!["axstack-owner", "axstack-sweeper"].includes(role) || snapshot?.version !== 1 || !Array.isArray(snapshot.roles) || !Array.isArray(providers))
     return null;
   const matches = snapshot.roles.filter((r) => r?.id === role);
@@ -707,10 +709,16 @@ function workflowSeat(snapshot, providers, role, cachePath = defaultCachePath())
   const cache = readCache(cachePath);
   const now = Date.now();
   const pools = pacePools(fromCache(cache, now), { now, holds: activeHolds(cache, now) });
-  const result = pick({ role, current: seat.model, pools, settings: { providerInstances }, catalogs });
-  if (result.action !== "pick" || !("target" in result))
+  return { cache, now, request: { role, current: seat.model, pools, settings: { providerInstances }, catalogs } };
+}
+function workflowSeat(snapshot, providers, role, cachePath = defaultCachePath()) {
+  const inputs = workflowInputs(snapshot, providers, role, cachePath);
+  if (!inputs)
     return null;
-  const { providerInstanceId, model, options } = result.target;
+  const result = pick(inputs.request);
+  return result.action === "pick" && "target" in result ? bindingFor(result.target) : null;
+}
+function bindingFor({ providerInstanceId, model, options }) {
   return { model: {
     instanceId: providerInstanceId,
     model,
@@ -966,7 +974,7 @@ if ready; then receipt 'done'; else receipt mismatch; fi
 
 // release-reinstall-runtime.mjs
 var NAME = "axstack-release-reinstall";
-var VERSION = 10;
+var VERSION = 11;
 var IDENTITY = NAME + "@" + VERSION;
 var routes = { io: "xzat@io", iobook: "iobook", iobox: "xzat@iobox", iosatellite: "xzat@iosatellite", "axat-vps": "local" };
 var hosts = Object.keys(routes);

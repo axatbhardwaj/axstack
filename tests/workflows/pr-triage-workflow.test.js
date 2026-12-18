@@ -3,10 +3,10 @@ import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { makeTempRoot } from '../installer/helpers.js';
 
 const skill = `${import.meta.dir}/../../skills/axstack`;
-const identity = 'axstack-pr-triage@1';
+const identity = 'axstack-pr-triage@2';
 const runId = '0'.repeat(32);
 const threadId = 'report-thread';
-const selection = { instanceId: 'antigravity', model: 'gemini-4-neon', options: [{ id: 'thought_level', value: 'medium' }] };
+const selection = { instanceId: 'antigravity', model: 'gemini-helium', options: [{ id: 'thought_level', value: 'medium' }] };
 
 async function evaluate(generator) {
   let next = generator.next();
@@ -17,8 +17,11 @@ async function evaluate(generator) {
 const effect = (run) => ({ *[Symbol.iterator]() { return yield run; }, run });
 
 async function fixture(repositories, {
-  options = ['medium'], effective = selection, age = 0, drift = false, repeat = false,
-  report = { outcome: 'done', value: 'Fixture report.', thread: { threadId } },
+  models = ['gemini-helium', 'gemini-4-neon'], quota = true, options = ['medium'], effective = selection, age = 0, drift = false, repeat = false,
+  quotaAge = 0, usedPercent = 10, weekly = {}, xdgHold = false, extraReading = null,
+  report = { outcome: 'done', value: JSON.stringify({ status: 'complete', ranked: repositories.includes('four-normal/project')
+    ? [{ url: 'https://github.com/four-normal/project/pull/16', ci: 'SUCCESS', reviews: 'APPROVED',
+      mergeable: 'MERGEABLE', unresolvedThreads: 0, stale: false, reason: 'ci' }] : [] }), thread: { threadId } },
 } = {}) {
   const root = makeTempRoot('axstack-triage-workflow-');
   const base = `${root}/base`;
@@ -26,17 +29,33 @@ async function fixture(repositories, {
   const skills = `${root}/skills`;
   for (const directory of [work, `${base}/userdata`, `${skills}/scripts`]) mkdirSync(directory, { recursive: true });
   copyFileSync(`${skill}/workflows/bundles/${identity.replace('@', '-v')}.mjs`, `${work}/triage.mjs`);
-  for (const script of ['quota-cache.js', 'quota-pick.js', 'quota-pace.js', 'pr-triage-binding.js', 't3-workflow-read.js']) {
+  for (const script of ['classification.js', 'quota-cache.js', 'quota-pick.js', 'quota-pace.js', 'pr-triage-binding.js', 't3-workflow-read.js']) {
     copyFileSync(`${skill}/scripts/${script}`, `${skills}/scripts/${script}`);
+  }
+  if (quota) {
+    mkdirSync(`${root}/.cache/axstack`, { recursive: true });
+    const checkedAt = new Date(Date.now() - quotaAge).toISOString();
+    const fixture = { driver: 'antigravity', checkedAt, usageLimits: { checkedAt, windows: [
+      { id: 'weekly', kind: 'weekly', usedPercent, windowDurationMins: 10080, ...weekly },
+      { id: 'session', kind: 'session', usedPercent, windowDurationMins: 300 },
+    ] } };
+    const accounts = extraReading ? { fixture, other: { ...fixture, ...extraReading } } : { fixture };
+    const cache = { version: 1, fetchedAt: new Date().toISOString(), holds: {}, accounts };
+    writeFileSync(`${root}/.cache/axstack/quota.json`, JSON.stringify(cache));
+    if (xdgHold) {
+      mkdirSync(`${root}/xdg/axstack`, { recursive: true });
+      const holds = { google: new Date(Date.now() + 60_000).toISOString() };
+      writeFileSync(`${root}/xdg/axstack/quota.json`, JSON.stringify({ ...cache, holds }));
+    }
   }
   mkdirSync(`${skills}/references`);
   copyFileSync(`${skill}/references/pr-triage-collect.js`, `${skills}/references/pr-triage-collect.js`);
   writeFileSync(`${skills}/roles.json`, JSON.stringify({ version: 1, roles: [{
-    id: 'axstack-sweeper', provider: 'antigravity', modeId: 'full-access', model: selection.model, thinkingOptionId: 'medium',
+    id: 'axstack-sweeper', provider: 'antigravity', modeId: 'full-access', model: 'gemini-4-neon', thinkingOptionId: 'medium',
   }] }));
   writeFileSync(`${root}/gh`, `#!/bin/sh\nexec '${process.execPath}' --no-env-file '${import.meta.dir}/pr-triage-forge-fixture.js' "$@"\n`, { mode: 0o700 });
   writeFileSync(`${root}/bun`, `#!/bin/sh
-printf '%s:%s\\n' "\${AXSTACK_TRIAGE_TEST_SECRET:+set}" "\${GH_TOKEN:+set}" >> '${root}/helper-env'
+printf '%s:%s:%s\\n' "\${AXSTACK_TRIAGE_TEST_SECRET:+set}" "\${GH_TOKEN:+set}" "\${XDG_CACHE_HOME:+set}" >> '${root}/helper-env'
 HOME='${root}' PATH='${root}':"$PATH" TRIAGE_TEST_TRACE='${root}/forge.jsonl' exec '${process.execPath}' "$@"
 `, { mode: 0o700 });
   writeFileSync(`${root}/registry-token`, 'fixture-read-token', { mode: 0o600 });
@@ -61,9 +80,9 @@ HOME='${root}' PATH='${root}':"$PATH" TRIAGE_TEST_TRACE='${root}/forge.jsonl' ex
         const { id, tag, payload } = JSON.parse(raw);
         rpcReads.push(tag);
         const value = tag === 'server.getConfig' ? { providers: [{
-          instanceId: 'antigravity', driver: 'antigravity', installed: true, enabled: true, status: 'ready', models: [{
-            slug: 'gemini-4-neon', capabilities: { optionDescriptors: [{ id: 'thought_level', options: options.map((id) => ({ id })) }] },
-          }],
+          instanceId: 'antigravity', driver: 'antigravity', installed: true, enabled: true, status: 'ready', models: models.map((slug) => ({
+            slug, capabilities: { optionDescriptors: [{ id: 'thought_level', options: options.map((id) => ({ id })) }] },
+          })),
         }] } : tag === 'orchestration.getThreadProjection' && payload.threadId === threadId ? {
           thread: { id: threadId, modelSelection: effective, runtimeMode: 'full-access' },
         } : null;
@@ -75,7 +94,7 @@ HOME='${root}' PATH='${root}':"$PATH" TRIAGE_TEST_TRACE='${root}/forge.jsonl' ex
 
   const calls = [];
   const previous = Object.fromEntries(['Effect', 'Option', 'Schema', 'T3'].map((name) => [name, globalThis[name]]));
-  const testEnv = { AXSTACK_TRIAGE_TEST_SECRET: 'fixture-secret', GH_TOKEN: 'fixture-forge-token' };
+  const testEnv = { XDG_CACHE_HOME: xdgHold ? `${root}/xdg` : `${root}/.cache`, AXSTACK_TRIAGE_TEST_SECRET: 'fixture-secret', GH_TOKEN: 'fixture-forge-token' };
   const savedEnv = Object.fromEntries(Object.keys(testEnv).map((name) => [name, process.env[name]]));
   Object.assign(process.env, testEnv);
   const scheduledAt = new Date(Date.now() - age).toISOString();
@@ -119,13 +138,6 @@ HOME='${root}' PATH='${root}':"$PATH" TRIAGE_TEST_TRACE='${root}/forge.jsonl' ex
 test.each([
   ['quiet', ['five/project'], [{ repo: 'five/project', coverage: { status: 'pass' }, prs: [] }]],
   ['normal', ['four-normal/project'], [{ repo: 'four-normal/project', coverage: { status: 'pass' }, prs: [{ number: 16 }] }]],
-  ['partial', ['four-normal/project', 'two/project'], [
-    { repo: 'four-normal/project', coverage: { status: 'pass' }, prs: [{ number: 16 }] },
-    { repo: 'two/project', coverage: { status: 'unknown' }, prs: [] },
-  ]],
-  ['partial', ['field-unknown/project'], [
-    { repo: 'field-unknown/project', coverage: { status: 'pass' }, prs: [{ number: 3, mergeable: 'UNKNOWN' }] },
-  ]],
 ])('scheduled %s night sends one report with reconciled forge facts', async (decision, repositories, expected) => {
   const { result, again, calls, rpcReads, scheduledAt } = await fixture(repositories, { repeat: true });
   expect(result).toEqual({ decision, scheduledAt, threadId, binding: 'pass' });
@@ -142,14 +154,14 @@ test.each([
 
 test('unavailable configured effort holds before starting the report agent', async () => {
   const { result, calls, rpcReads } = await fixture(['five/project'], { options: ['low'] });
-  expect(result).toEqual({ status: 'paused', detail: 'report model or effort is unavailable in the live catalog' });
+  expect(result).toEqual({ status: 'paused', detail: 'report catalog or Google quota requires verification' });
   expect(rpcReads).toEqual(['server.getConfig']);
   expect(calls).toEqual([]);
 });
 
-test('only the forge helper receives the forge token and neither helper inherits unrelated server secrets', async () => {
+test('only the binding helper receives XDG_CACHE_HOME and only the forge helper receives the token', async () => {
   const { helperEnv } = await fixture(['five/project']);
-  expect(helperEnv).toEqual([':set', ':', ':']);
+  expect(helperEnv).toEqual([':set:', '::set', '::set']);
 });
 
 test('host binding drift and stale slots hold before consulting the forge or provider', async () => {
@@ -179,4 +191,68 @@ test.each([
   const { result, calls } = await fixture(['five/project'], { report });
   expect(result).toEqual({ status: 'paused', detail });
   expect(calls).toHaveLength(1);
+});
+
+test.each(['two/project', 'field-unknown/project', 'four/project'])('partial coverage for %s stays visible without classification', async (repo) => {
+  const { result, calls, rpcReads } = await fixture([repo]);
+  expect(result.status).toBe('paused');
+  expect(result.detail).toContain('verification');
+  expect(result.detail).toContain(repo);
+  expect(calls).toEqual([]);
+  expect(rpcReads).toEqual([]);
+});
+
+test('nightly fallback checks the effective Neon binding and holds unknown quota', async () => {
+  const neon = { ...selection, model: 'gemini-4-neon' };
+  const { result, calls } = await fixture(['five/project'], { models: [neon.model], effective: neon });
+  expect(result.binding).toBe('pass');
+  expect(calls[0].model).toEqual(neon);
+  const blocked = await fixture(['five/project'], { quota: false, models: [neon.model] });
+  expect(blocked.result.status).toBe('paused');
+  expect(blocked.calls).toEqual([]);
+});
+
+test.each(['unsure', '{"status":"ambiguous","ranked":[]}', '{"status":"complete","ranked":[]}'])(
+  'unverified or incomplete report %s pauses after binding readback', async (value) => {
+    const { result, calls } = await fixture(['four-normal/project'], { models: ['gemini-4-neon'], effective: { ...selection, model: 'gemini-4-neon' },
+      report: { outcome: 'done', value, thread: { threadId } } });
+    expect(calls).toHaveLength(1);
+    expect(result.status).toBe('paused');
+    expect(result.detail).toContain('verification');
+  });
+
+test('ambiguous report catalog holds before starting an agent', async () => {
+  const { result, calls } = await fixture(['five/project'], { models: [selection.model, selection.model] });
+  expect(result.status).toBe('paused');
+  expect(calls).toEqual([]);
+});
+
+test('nightly report accepts a measured Google reading four minutes into the sync interval', async () => {
+  const { result } = await fixture(['five/project'], { quotaAge: 240_000 });
+  expect(result.binding).toBe('pass');
+});
+
+test('nightly report honors the XDG Google hold over a fresh unheld default cache', async () => {
+  const { result, calls } = await fixture(['five/project'], { xdgHold: true });
+  expect(result.status).toBe('paused');
+  expect(calls).toEqual([]);
+});
+
+test.each([
+  { quotaAge: 391_000 }, { quotaAge: 240_000, usedPercent: 100 }, { quotaAge: 240_000, usedPercent: 95 },
+  { extraReading: { checkedAt: 'invalid' } }, { extraReading: { checkedAt: undefined } },
+  { extraReading: { usageLimits: { windows: [] } } }, { quotaAge: -60_000 },
+])('nightly report holds invalid, stale or blocked Google quota despite recent fetch %j', async (options) => {
+  const { result, calls } = await fixture(['five/project'], options);
+  expect(result.status).toBe('paused');
+  expect(calls).toEqual([]);
+});
+
+test('nightly freshness allowance preserves the stale headroom penalty at reserve', async () => {
+  // At 95% elapsed and 93% used the five-point penalty turns +2 headroom into -3.
+  const weekly = { usedPercent: 93, resetsAt: new Date(Date.now() + 0.05 * 10080 * 60_000).toISOString() };
+  expect((await fixture(['five/project'], { weekly })).result.binding).toBe('pass');
+  const stale = await fixture(['five/project'], { weekly, quotaAge: 240_000 });
+  expect(stale.result.status).toBe('paused');
+  expect(stale.calls).toEqual([]);
 });

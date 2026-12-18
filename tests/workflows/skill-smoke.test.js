@@ -449,9 +449,9 @@ function checkSafetyGates(base) {
     }
     if ([
       'skills/axstack/scripts/quota-pick.js',
-      'skills/axstack/workflows/bundles/axstack-dependabot-merge-v9.mjs',
-      'skills/axstack/workflows/bundles/axstack-fleet-cleanup-v9.mjs',
-      'skills/axstack/workflows/bundles/axstack-release-reinstall-v10.mjs',
+      'skills/axstack/workflows/bundles/axstack-dependabot-merge-v10.mjs',
+      'skills/axstack/workflows/bundles/axstack-fleet-cleanup-v10.mjs',
+      'skills/axstack/workflows/bundles/axstack-release-reinstall-v11.mjs',
     ].includes(repoRel)) {
       geminiText = geminiText.replace(
         /if \(\/\^gemini-\/i\.test\(target\?\.model\) && !family\)\s+throw Error\((['"])unknown Gemini model\1\);/,
@@ -666,7 +666,7 @@ test('fixture: safety gates catch retired runtime, predecessor, host paths, read
 
 test('fixture: only quota sources may reject unknown Gemini models without flagging the guard', () => {
   const script = 'skills/axstack/scripts/quota-pick.js';
-  const bundle = 'skills/axstack/workflows/bundles/axstack-fleet-cleanup-v9.mjs';
+  const bundle = 'skills/axstack/workflows/bundles/axstack-fleet-cleanup-v10.mjs';
   const other = 'skills/axstack/workflows/bundles/other.mjs';
   const guard = "if (/^gemini-/i.test(target?.model) && !family) throw Error('unknown Gemini model');";
   const bundled = guard.replace(' throw', '\n    throw').replaceAll("'", '"');

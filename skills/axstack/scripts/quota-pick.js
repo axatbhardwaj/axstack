@@ -23,7 +23,7 @@ const SCOPES = {
   sonnet: ['proposal:research'],
   luna: ['proposal:scout'],
   terra: ['proposal:budget-research'],
-  helium: DISCOVERY_SCOPES,
+  helium: [...DISCOVERY_SCOPES, 'classification'],
   hydrogen: DISCOVERY_SCOPES,
 };
 // Efforts a model may hold per scope, so that a race-only or research-only effort never reaches another role.
@@ -157,6 +157,8 @@ export function assertAllowed(target, scope = undefined) {
   const family = /^claude-sonnet-/.test(target?.model) ? 'sonnet' : /^gpt-[\d.]+-sol$/.test(target?.model) ? 'sol'
     : KEY_BY_MODEL[target?.model];
   if (/^gemini-/i.test(target?.model) && !family) throw Error('unknown Gemini model');
+  if (scope === 'classification' && (!['helium', 'neon'].includes(family) ||
+      entries[0]?.[0] !== 'thought_level' || value !== 'medium')) throw Error('invalid classification binding');
   if (SCOPES[family] && !SCOPES[family].includes(scope)) {
     throw Error(`${target.model} targets are limited to ${SCOPES[family].join(', ')}`);
   }
