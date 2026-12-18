@@ -38,6 +38,9 @@ const ARDIA_CLI = '$HOME/.local/share/ardia-gpui/ProgramsV3/cli/current/bin/ardi
 // - Only the probing user's runtime dir is searched for sockets, because other
 //   users' dirs are unreadable by design and would fail every search.
 // - Every count source reports its exit status next to its value.
+// - The Ardia CLI is asked only for `methods`, a read-only listing, under a
+//   five second timeout, so a CLI still waiting for its one-time Allow click
+//   cannot hang the probe. It runs only when the file checks pass.
 const SCRIPT = [
   'set -f',
   // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
@@ -47,6 +50,7 @@ const SCRIPT = [
   'one /proc/sys/kernel/hostname && o hostname "$v"',
   'pgrep -x ardia >/dev/null 2>&1; o pgrep.rc "$?"',
   `A="${ARDIA_CLI}"; test -f "$A"; o ardia.cli.f "$?"; test -x "$A"; o ardia.cli.x "$?"`,
+  'if test -f "$A" && test -x "$A"; then timeout -k 1 5 "$A" methods </dev/null >/dev/null 2>&1; o ardia.ready.rc "$?"; else o ardia.ready.rc skip; fi',
   'u=$(id -u 2>/dev/null) || u=; case "$u" in ""|*[!0-9]*) u=;; esac',
   'sock() { n=0; if test -z "$2"; then r=uid; elif test -e "$2" || test -L "$2"; then s=$(find "$2" -mindepth 1 -maxdepth 1 -type s "(" -name "wayland-*" -o -name "X[0-9]*" ")" 2>/dev/null); r=$?; for p in $s; do n=$((n+1)); done; else r=absent; fi; o "sock.$1.rc" "$r"; o "sock.$1.n" "$n"; }',
   // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
@@ -228,9 +232,20 @@ function deriveAc(parsed) {
   return undefined;
 }
 
+// A regular executable file is true only once `methods` exited 0. A present
+// file that did not answer is unknown, because the one-time Allow click may
+// still be pending. A missing file is false. Any contradictory pair is unknown.
+function deriveArdiaCli(records) {
+  const file = allFlags(records, ['ardia.cli.f', 'ardia.cli.x']);
+  const ready = single(records, 'ardia.ready.rc');
+  if (file === undefined) return undefined;
+  if (!file) return ready === 'skip' ? false : undefined;
+  return ready === '0' ? true : undefined;
+}
+
 const DERIVE = Object.freeze({
   'ardia.running': ({ records }) => exitFlag(single(records, 'pgrep.rc')),
-  'ardia.cli': ({ records }) => allFlags(records, ['ardia.cli.f', 'ardia.cli.x']),
+  'ardia.cli': ({ records }) => deriveArdiaCli(records),
   display: ({ records }) => deriveDisplay(records),
   kvm: ({ records }) => allFlags(records, ['kvm.c', 'kvm.r', 'kvm.w']),
   gpu: ({ records }) => exitFlag(single(records, 'gpu.rc')),
