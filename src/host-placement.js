@@ -134,14 +134,17 @@ function unknownReason(name) {
   return `${name} is unknown`;
 }
 
-// Runs one reader and turns any malformed input into null.
-function attempt(read) {
+// Runs one reader and turns any malformed input into the fallback.
+function attempt(read, fallback = null) {
   try {
     return read();
   } catch {
-    return null;
+    return fallback;
   }
 }
+
+// Marks a task that could not be read, so that malformed input is told apart from an unknown class.
+const UNREADABLE = Symbol('unreadable task');
 
 /**
  * Places one task class on one host from plain data, such as parser output or
@@ -149,10 +152,11 @@ function attempt(read) {
  * values are checked, so getters and prototypes cannot change an answer.
  * Card rows run first, then the envelope and then each required fact. Invalid
  * inputs read unknown and never throw, so one bad host cannot abort a fleet
- * view. Only an unknown task class throws, because that is a programming error.
+ * view. Only a missing or unknown task class throws, because that is a programming error.
  */
 export function classify(input) {
-  const task = attempt(() => own(input, 'task'));
+  const task = attempt(() => own(input, 'task'), UNREADABLE);
+  if (task === UNREADABLE) return { state: 'unknown', reason: 'malformed input' };
   if (!TASK_CLASSES.includes(task)) throw new Error(`unknown task class: ${task}`);
   const fields = attempt(() => ({
     card: own(input, 'card'),
