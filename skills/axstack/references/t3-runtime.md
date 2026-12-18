@@ -7,7 +7,7 @@ hosts via `t3_thread_list` and `t3_thread_read`. Reuse matching drivers even fro
 and coordinate shared contracts and infrastructure with owners first, because
 streams can compete.
 
-Check `axnet-load --json`, `t3_environment_links`, project, tools, host policy,
+Check `axstack load --json`, `t3_environment_links`, project, tools, host policy,
 thermal limits and sustained CPU, RAM and I/O pressure before placement.
 Keep workers with their driver. Flag unavailable targets before host-bound work.
 
@@ -22,7 +22,7 @@ to native agents or provider CLIs.
 1. Call `orchestrator_capabilities` before first delegation and again only on
    error or user-named provider change. Save destination capabilities and
    providers privately.
-2. Run `axstack-quota status --json` once per batch and reuse the 90-second
+2. Run `axstack quota status --json` once per batch and reuse the 90-second
    cache, because pools throttle repeated calls.
 3. Run `axstack dispatch` with actual inputs and an absolute parent `CAPS` path:
 
