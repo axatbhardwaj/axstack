@@ -2,7 +2,8 @@
 
 From a trusted directory use installed `axstack pr facts --json` with actual
 repo path, base and head SHAs. Save the private forge snapshot separately.
-See `axstack pr facts --help` for local checks and snapshot flags.
+See [`axstack pr facts --help`](../../axstack/scripts/pr-gate.js) for local
+checks and snapshot flags.
 Exit 1 is error and 2 a failed or unknown term. Exit 0 covers only supplied
 terms. Inspect every result, because omitted data can be `n/a` and the CLI
 neither queries live state nor authorizes a merge.
