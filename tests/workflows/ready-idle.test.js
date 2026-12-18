@@ -18,6 +18,10 @@ const BUSY_ROLES = ['author', 'reviewer', 'council'];
 // Private-looking strings that must never reach the output.
 const SECRET = 'private thread text: rotate the vault key';
 
+// The shared ticketId grammar, spelled out here so that the CLI is checked against it, not against itself.
+const ID = '[A-Za-z0-9][A-Za-z0-9.-]{0,63}';
+const LINE = new RegExp(`^READY-IDLE (none|unknown|${ID}( ${ID})*)\\n$`);
+
 let seq = 0;
 const save = (value) => {
   const path = `${dir}/f${seq++}.json`;
@@ -38,6 +42,9 @@ function run({ m, c = kids([]), done = merged([]), now = NOW, json = false, extr
   const out = r.stdout.toString();
   let parsed = null;
   try { parsed = JSON.parse(out); } catch { parsed = null; }
+  // Output-shape invariant: invalid input prints nothing; any other text line is one READY-IDLE line of grammar ids.
+  if (r.exitCode === 1) expect(out).toBe('');
+  else if (!json) expect([out, LINE.test(out)]).toEqual([out, true]);
   return { code: r.exitCode, out, err: r.stderr.toString(), json: parsed };
 }
 const both = (opts) => [run(opts), run({ ...opts, json: true })];
@@ -341,4 +348,91 @@ test('valid multilingual metadata in ignored fields still passes', () => {
   const c = kids([child('B', 'author', 'running', { title: words }), child('D')]);
   const r = run({ m, c, done: { ...merged(['A']), note: words } });
   expect([r.code, r.out]).toEqual([0, 'READY-IDLE none\n']);
+});
+
+// Exact id grammar: ^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$, with none and unknown reserved in any case.
+const POSITIONS = {
+  map: (id) => ({ m: map([[id]]), done: merged([]) }),
+  dependency: (id) => ({ m: { tickets: [{ id: 'A', dependencies: [id] }] }, done: merged([]) }),
+  child: (id) => ({ m: AB, c: kids([child(id), child('D')]), done: merged(['A']) }),
+  merged: (id) => ({ m: AB, c: kids([child('B'), child('D')]), done: merged(['A', id]) }),
+};
+
+test('readable ids from real maps stay valid in every position', () => {
+  const m = map([['Accounts'], ['PR-B'], ['a.b'], ['alias-paths', ['Accounts']], ['v2-migration', ['a.b']], ['x'.repeat(64)]]);
+  const r = run({ m, c: kids([child('PR-B'), child('v2-migration', 'reviewer')]), done: merged(['Accounts', 'a.b']) });
+  expect([r.code, r.out]).toEqual([2, `READY-IDLE alias-paths ${'x'.repeat(64)}\n`]);
+  expect(run({ m, done: merged([]) }).out).toBe(`READY-IDLE Accounts PR-B a.b ${'x'.repeat(64)}\n`);
+});
+
+test('ids of 65 characters or with an underscore are invalid input in every position', () => {
+  for (const bad of ['a'.repeat(65), 'alias_paths', '_A', 'A_']) {
+    for (const [where, opts] of Object.entries(POSITIONS)) {
+      const r = run(opts(bad));
+      expect([bad.length, bad.slice(0, 12), where, r.code]).toEqual([bad.length, bad.slice(0, 12), where, 1]);
+    }
+  }
+});
+
+// Look-alikes across categories; every one is invalid input wherever an id appears.
+const LOOKALIKES = {
+  'variation selector on none': 'none\ufe0f',
+  'grapheme joiner on unknown': 'unknown\u034f',
+  'variation selector': 'A\ufe0f',
+  'combining acute': 'A\u0301',
+  'zero-width space': 'A\u200b',
+  'word joiner': '\u2060A',
+  'soft hyphen': 'A\u00ad',
+  'Hangul filler': 'A\u3164',
+  'Braille blank': 'A\u2800',
+  'Cyrillic o': 'n\u043ene',
+  'Cyrillic A': '\u0410',
+  'full-width none': '\uff4e\uff4f\uff4e\uff45',
+  'full-width A': '\uff21',
+  'astral tag': 'A\u{e0041}',
+  'lone high surrogate': 'A\ud800',
+  'lone low surrogate': '\udc00A',
+  'replacement character': 'A\ufffd',
+  'ANSI escape': '\u001b[31mA',
+  'no-break space': 'A\u00a0B',
+  space: 'A B',
+  'leading hyphen': '-A',
+  'leading dot': '.A',
+  backticks: '`A`',
+  slash: 'A/B',
+  empty: '',
+};
+
+test('look-alike ids are invalid input in every position', () => {
+  for (const [name, bad] of Object.entries(LOOKALIKES)) {
+    for (const [where, opts] of Object.entries(POSITIONS)) {
+      const r = run(opts(bad));
+      expect([name, where, r.code]).toEqual([name, where, 1]);
+    }
+  }
+});
+
+// The predicate the CLI uses, swept over every code point; the CLI matrix above covers each category end to end.
+const { ticketId } = await import(script);
+const ALNUM = new Set('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789');
+const TAIL = new Set([...ALNUM, '.', '-']);
+
+test('every code point as a prefix or suffix of none, unknown and A follows the exact grammar', () => {
+  let wrong = 0;
+  let accepted = 0;
+  let checked = 0;
+  for (let cp = 0; cp <= 0x10ffff; cp++) {
+    const ch = String.fromCodePoint(cp);
+    for (const base of ['none', 'unknown', 'A']) {
+      for (const [id, ok] of [[base + ch, TAIL.has(ch)], [ch + base, ALNUM.has(ch)]]) {
+        const got = ticketId(id);
+        checked++;
+        if (got !== null) accepted++;
+        if (got !== (ok ? id : null)) wrong++;
+      }
+    }
+  }
+  expect([checked, wrong, accepted]).toEqual([0x110000 * 6, 0, 3 * TAIL.size + 3 * ALNUM.size]);
+  for (const reserved of ['none', 'NONE', 'Unknown', 'uNkNoWn']) expect(ticketId(reserved)).toBeNull();
+  for (const notString of [7, null, undefined, ['A'], { id: 'A' }]) expect(ticketId(notString)).toBeNull();
 });
