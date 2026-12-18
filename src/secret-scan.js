@@ -10,7 +10,8 @@ const RULES = [
   ['slack-token', /\bxox[abpr]-[A-Za-z0-9-]{10,}/],
   ['npm-token', /\bnpm_[A-Za-z0-9]{36}\b/],
   ['private-key', /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/],
-  ['jwt', /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/],
+  // A token never starts inside a run of token characters, so that each run is tried once.
+  ['jwt', /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/],
   ['op-reference', /\bop:\/\/[^\s'"]+/],
   // A password in URL userinfo, as in scheme://user:password@host; every part is bounded.
   ['url-credentials', /\b[a-z][a-z0-9+.-]{0,31}:\/\/[^\s/:@'"]{0,256}:[^\s/@'"]{1,256}@/i],
