@@ -24,7 +24,7 @@ const RULES = [
 // yet starts after `].`, `).`, `$` or `--`. Each key run is tried once and every value part is capped far
 // above the length rules, so that a line scans in linear time. An unquoted value stops at `=` after
 // base64 padding.
-const FIELD = /(?=["']?[A-Za-z_])(?<!\w[.-]*)["']?([A-Za-z_][\w.-]*)["']?\s*[:=]\s*(?=("(?:[^"\\]|\\.){0,512}"|'[^']{0,512}'|["'].{0,128}|[^\s,;{}[\]"'&=]{1,128}={0,2})?)/g;
+const FIELD = /(?=["']?\w)(?<!\w[.-]*)["']?(\w[\w.-]*)["']?\]?\s*[:=]\s*(?=("(?:[^"\\]|\\.){0,512}"|'[^']{0,512}'|["'].{0,128}|[^\s,;{}[\]"'&=]{1,128}={0,2})?)/g;
 // Tier 1: closed credential nouns, matched against the final one or two key tokens.
 const STRICT = new Set(['password', 'passwd', 'passphrase', 'secret', 'token', 'cookie', 'authorization', 'auth',
   'apikey', 'accesskey', 'accesstoken', 'refreshtoken', 'idtoken', 'authtoken', 'bearertoken', 'sessiontoken',
@@ -58,12 +58,41 @@ function fieldRule(key, raw) {
   return null;
 }
 
+// A command-line flag with its value after a space. The value may not start with `-` or a shell operator,
+// so that `--token --verbose` and `--with-token < file` pass.
+const FLAG = /(?<![\w-])--([A-Za-z][\w-]*)[ \t]+(?=("(?:[^"\\]|\\.){0,512}"|'[^']{0,512}'|[^\s<>|&;'"-][^\s<>|&;]{0,127}))/g;
+// A key at the end of a line whose value starts the next line, as in multiline JSON or YAML.
+const TRAILING = /(?=["']?\w)(?<!\w[.-]*)["']?(\w[\w.-]*)["']?\]?\s*[:=]\s*$/;
+const KEY_START = /^["']?[\w.-]+["']?\]?\s*[:=]/;
+const FIRST_VALUE = /^(?:"(?:[^"\\]|\\.){0,512}"|'[^']{0,512}'|[^\s,}\]]{1,128})/;
+
+// The next line carries a value when it opens with a non-empty scalar, not a key, list item or bracket.
+function nextValue(next) {
+  const text = next?.trim() ?? '';
+  if (!text || /^[-{}[\]#]/.test(text) || KEY_START.test(text)) return false;
+  const raw = FIRST_VALUE.exec(text)?.[0] ?? '';
+  const quoted = /^["']/.test(raw);
+  const value = quoted ? raw.slice(1, -1) : raw;
+  return Boolean(value) && (quoted || !NOT_A_VALUE.test(value));
+}
+
 // One credential field is enough to hold a line, so scanning stops at the first hit.
-function fieldRules(line) {
-  if (!line.includes(':') && !line.includes('=')) return [];
-  for (const [, key, raw = ''] of line.matchAll(FIELD)) {
-    const rule = fieldRule(key, raw);
-    if (rule) return [rule];
+function fieldRules(line, next) {
+  if (line.includes(':') || line.includes('=')) {
+    for (const [, key, raw = ''] of line.matchAll(FIELD)) {
+      const rule = fieldRule(key, raw);
+      if (rule) return [rule];
+    }
+  }
+  if (line.includes('--')) {
+    for (const [, key, raw = ''] of line.matchAll(FLAG)) {
+      const rule = fieldRule(key, raw);
+      if (rule) return [rule];
+    }
+  }
+  if (next !== undefined && /[:=]\s*$/.test(line)) {
+    const key = TRAILING.exec(line)?.[1];
+    if (key && NOUN_HINT.test(key) && nounIn(STRICT, keyTokens(key)) && nextValue(next)) return ['credential-field'];
   }
   return [];
 }
@@ -91,13 +120,15 @@ function variants(line) {
 /** @returns {{path: string, line: number, rule: string}[]} */
 export function scanText(path, text) {
   const findings = [];
-  text.split('\n').forEach((content, index) => {
+  const lines = text.split('\n');
+  lines.forEach((content, index) => {
     const rules = new Set();
     for (const variant of variants(content)) {
-      for (const part of variant.split('\n')) {
+      const parts = variant.split('\n');
+      parts.forEach((part, at) => {
         for (const [rule, pattern] of RULES) if (pattern.test(part)) rules.add(rule);
-        for (const rule of fieldRules(part)) rules.add(rule);
-      }
+        for (const rule of fieldRules(part, parts[at + 1] ?? lines[index + 1])) rules.add(rule);
+      });
     }
     for (const rule of rules) findings.push({ path, line: index + 1, rule });
   });
