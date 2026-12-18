@@ -79,6 +79,8 @@ function options(command, args) {
   return values;
 }
 
+export const OWNER_HOLD_CODES = Object.freeze(['consent', 'credential', 'irreversible']);
+
 export function parseStatus(line) {
   if (!present(line)) return null;
   const match = /^axstack-status\/1 spec=([^@\s]+)@([^@\s]+) state=(\S+) prs=(\S+) wait=(\S+) hold=(-|[^\s:]+:\S+) next=(.+)$/.exec(line);
@@ -186,7 +188,7 @@ function admission({ host, projectPresent, author, reviewer }) {
 function holdTerm(hold) {
   if (!hold) return fail('status unavailable');
   if (hold === '-') return pass('clear');
-  const owner = ['consent', 'credential', 'irreversible'].includes(hold.split(':', 1)[0]);
+  const owner = OWNER_HOLD_CODES.includes(hold.split(':', 1)[0]);
   return fail((owner ? 'owner ' : 'automatable ') + hold);
 }
 
