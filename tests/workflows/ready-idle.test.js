@@ -21,7 +21,7 @@ const SECRET = 'private thread text: rotate the vault key';
 let seq = 0;
 const save = (value) => {
   const path = `${dir}/f${seq++}.json`;
-  writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value));
+  writeFileSync(path, typeof value === 'string' || value instanceof Uint8Array ? value : JSON.stringify(value));
   return path;
 };
 const map = (tickets) => ({ acceptedRevision: 'first', tickets: tickets.map(([id, dependencies = []]) => ({ id, dependencies })) });
@@ -290,4 +290,55 @@ test('reserved ids hold in any letter case', () => {
     const r = run({ m: map([[id]]), done: merged([]) });
     expect([id, r.code, r.out]).toEqual([id, 1, '']);
   }
+});
+
+// Strict decoding: raw bytes stand in for the token RAW in a JSON fixture.
+const RAW = 'RAWBYTES';
+const withBytes = (value, bytes) => {
+  const [head, tail] = JSON.stringify(value).split(RAW);
+  return Buffer.concat([Buffer.from(head), Buffer.from(bytes), Buffer.from(tail)]);
+};
+const BOM = [0xef, 0xbb, 0xbf];
+// A stray continuation byte, a lone lead byte, an overlong slash, a CESU surrogate and a truncated sequence.
+const BAD_BYTES = { stray: [0xff], lead: [0xc3], overlong: [0xc0, 0xaf], surrogate: [0xed, 0xa0, 0x80], truncated: [0xe2, 0x82] };
+
+test('a BOM-prefixed file exits 1 in every position', () => {
+  const good = { m: AB, c: kids([child('B'), child('D')]), done: merged(['A']) };
+  const bom = (v) => Buffer.concat([Buffer.from(BOM), Buffer.from(JSON.stringify(v))]);
+  for (const [name, opts] of Object.entries({ map: { ...good, m: bom(AB) }, children: { ...good, c: bom(good.c) },
+    merged: { ...good, done: bom(good.done) } })) {
+    const r = run(opts);
+    expect([name, r.code, r.out]).toEqual([name, 1, '']);
+  }
+});
+
+test('an invalid byte in an ignored field exits 1 in each file', () => {
+  for (const [name, bytes] of Object.entries(BAD_BYTES)) {
+    const m = withBytes({ tickets: [{ id: 'A', dependencies: [], title: `x${RAW}` }, { id: 'B', dependencies: ['A'] },
+      { id: 'C', dependencies: ['D'] }, { id: 'D', dependencies: [] }] }, bytes);
+    const c = withBytes(kids([child('B', 'author', 'running', { title: `x${RAW}` }), child('D')]), bytes);
+    const done = withBytes({ ...merged(['A']), note: `x${RAW}` }, bytes);
+    const good = { m: AB, c: kids([child('B'), child('D')]), done: merged(['A']) };
+    for (const [file, opts] of Object.entries({ map: { ...good, m }, children: { ...good, c }, merged: { ...good, done } })) {
+      const r = run(opts);
+      expect([name, file, r.code, r.out]).toEqual([name, file, 1, '']);
+    }
+  }
+});
+
+test('invalid bytes in ids never collapse into a match', () => {
+  // Round 2: map B<ff> and child B<fe> both decoded to B\ufffd, so the idle ticket looked busy.
+  const m = withBytes(map([['A'], [`B${RAW}`, ['A']]]), [0xff]);
+  const busy = run({ m, c: withBytes(kids([child(`B${RAW}`)]), [0xfe]), done: merged(['A']) });
+  expect([busy.code, busy.out]).toEqual([1, '']);
+  const done = run({ m: withBytes(map([[`A${RAW}`], ['B']]), [0xff]), c: kids([child('B')]), done: withBytes(merged([`A${RAW}`]), [0xfe]) });
+  expect([done.code, done.out]).toEqual([1, '']);
+});
+
+test('valid multilingual metadata in ignored fields still passes', () => {
+  const words = 'Caf\u00e9 \u65e5\u672c\u8a9e \u0928\u092e\u0938\u094d\u0924\u0947 \u0645\u0631\u062d\u0628\u0627 \ud83d\ude80';
+  const m = { tickets: AB.tickets.map((t) => ({ ...t, title: words })) };
+  const c = kids([child('B', 'author', 'running', { title: words }), child('D')]);
+  const r = run({ m, c, done: { ...merged(['A']), note: words } });
+  expect([r.code, r.out]).toEqual([0, 'READY-IDLE none\n']);
 });
