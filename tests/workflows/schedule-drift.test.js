@@ -497,7 +497,7 @@ function sweepMutations(base) {
     const pattern = patternOf(path), entry = DOMAIN[pattern];
     if (!entry) { undeclared.add(pattern); return; }
     used.add(pattern);
-    const name = pattern || '(root)', label = path.join('.') || '(root)';
+    const label = path.join('.') || '(root)';
     const outcome = (v) => {
       if (!entry.valid(v)) return 'invalid';
       if (isPlain(v) && !Object.keys(v).length && required(pattern)) return 'invalid';
