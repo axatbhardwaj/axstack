@@ -387,3 +387,12 @@ test('the gh subprocess receives only the allowlisted environment', () => {
     expect(seen[key]).toBeUndefined();
   }
 });
+
+test('boundRepo only answers for known roles held as own properties', () => {
+  expect(bind({ apply: true }).action).toBe('applied');
+  for (const role of ['constructor', '__proto__', 'toString', 'evil']) {
+    expect(boundRepo(home, role).hold).toBeDefined();
+    expect(boundRepo(home, role).record).toBeUndefined();
+  }
+  expect(boundRepo(home, 'state').record).toEqual(RECORDS.state);
+});
