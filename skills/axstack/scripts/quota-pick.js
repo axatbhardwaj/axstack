@@ -190,7 +190,8 @@ function instanceFor(settings, driver) {
   return { id: ids[0][0] };
 }
 
-function catalogReason(catalogs, id, driver, model, option, value) {
+/** The one catalog predicate (instance, driver, enabled, installed, ready, model, option), so that dispatch shares it. */
+export function catalogReason(catalogs, id, driver, model, option, value) {
   if (!Array.isArray(catalogs)) return null;
   const c = catalogs.find((x) => x?.instanceId === id);
   if (!c || c.driver !== driver) return `catalog missing for ${id}`;
