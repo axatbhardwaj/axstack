@@ -1,6 +1,8 @@
 // `axstack state backup`: on-demand backup of state text to a per-host branch; preview by default.
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync } from 'node:fs';
-import { boundRepo, defaultRun, errorReason, stateDirHold, validHome } from './repo-binding.js';
+import {
+  boundRecord, defaultRun, errorReason, parseBindings, stateDirHold, validHome,
+} from './repo-binding.js';
 import { scanText } from './secret-scan.js';
 
 export { defaultRun };
@@ -28,9 +30,9 @@ lists and reads only through held descriptors. It keeps UTF-8 text files with
 no NUL byte, read once; a change to device, inode, size, mtime or ctime holds.
 It skips archives, caches, .git trees, writer backups, instruction, settings
 and credential copies, and settings-export JSON. A file over 1 MiB is listed
-and skipped; over 100 MiB in total holds. A secret scan of contents and path
-names holds on any hit and prints path:line rule only; a path with a finding
-shows as <redacted path N>.
+and skipped; over 100 MiB in total holds. repos.json is read through the
+same held root. A secret scan of contents and path names holds on any hit and
+prints path:line rule only; a path with a finding shows as <redacted path N>.
 
 Flags:
   --json   Print the result as JSON.
@@ -135,6 +137,22 @@ function openStateRoot(home) {
   }
 }
 
+// Reads repos.json through the held state root, never by path, and validates those exact bytes with the shared
+// binding rules, so that the authorization record and the selection come from one directory instance.
+function readBinding(rootFd) {
+  try {
+    const path = at(rootFd, 'repos.json');
+    const seen = lstatSync(path);
+    const content = seen.isFile() ? readRegular(path, 1 << 20, seen) : null;
+    if (content?.changed) return { hold: 'repos.json changed while it was read' };
+    const parsed = parseBindings(content ? utf8.decode(content.bytes) : '', seen);
+    return 'hold' in parsed ? parsed : boundRecord(parsed.bindings, 'state');
+  } catch (error) {
+    if (error?.code === 'ENOENT') return boundRecord({}, 'state');
+    return { hold: `repos.json cannot be read (${errorReason(error)})` };
+  }
+}
+
 /** Reads one candidate once as text; null when it is not an eligible text file. */
 function eligibleText(full, name, limit, seen) {
   const content = readRegular(full, limit, seen);
@@ -225,15 +243,18 @@ export function selectState(home, limits = STATE_LIMITS) {
     }
   };
   const root = openStateRoot(home);
+  /** @type {{hold?: string, record?: {id: number, ownerId: number, fullName: string}}} */
+  let binding = { hold: root.hold };
   if (root.hold) holds.push(root.hold);
   else {
     try {
+      binding = readBinding(root.fd);
       walk(root.fd, '');
     } finally {
       closeSync(root.fd);
     }
   }
-  return { files, contents, skippedLarge, findings, binary, holds };
+  return { binding, files, contents, skippedLarge, findings, binary, holds };
 }
 
 /** @param {{home: string, hostname?: () => string, limits?: typeof STATE_LIMITS}} options */
@@ -246,10 +267,9 @@ export function stateBackup({ home, hostname = readHostname, limits = STATE_LIMI
   const unsafe = validHome(home) ? stateDirHold(home) : 'HOME must be an absolute path';
   if (unsafe) return nothing(unsafe);
   if (!HOST.test(host)) holds.push('hostname must match ^[a-z0-9][a-z0-9-]*$');
-  const binding = boundRepo(home, 'state');
-  const record = 'record' in binding ? binding.record : null;
-  if ('hold' in binding) holds.push(binding.hold);
-  const { contents, ...selection } = selectState(home, limits);
+  const { binding, contents, ...selection } = selectState(home, limits);
+  const record = binding.record ?? null;
+  if (binding.hold && !selection.holds.includes(binding.hold)) holds.push(binding.hold);
   const { files } = selection;
   holds.push(...selection.holds);
   const bytes = files.reduce((sum, file) => sum + file.bytes, 0);
