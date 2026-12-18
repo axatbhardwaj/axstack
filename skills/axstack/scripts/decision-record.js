@@ -9,7 +9,8 @@ const help = `Usage:
 The decision store is a dedicated JSON file that no other tool writes (for example <run-dir>/decisions.json):
   {schemaVersion:1, decisions:[decision, ...]}, written canonically (two-space JSON, fixed key order, final newline).
 record reads {decisions: [decision, ...]} from --input (- for stdin) and appends the new records to --file, creating
-  it when missing. Identical records are skipped.
+  it when missing. Records identical to a stored one are skipped, so that a retried batch stays exit 0; the merged
+  log is replayed and written only when every term passes.
 resume compares --file with a --previous snapshot (an earlier copy of the store; a missing snapshot counts as empty)
   and prints only changed heads plus one pending list (proposed, open and unresolved items).
 decision (strings; unknown keys are invalid):
@@ -29,15 +30,17 @@ Terms, in order (state pass|fail|unknown|n/a), for both modes:
                   record fails when the written file would exceed 1 MiB.
   settled-source  every settled decision in the resulting record set (record) or the --file history (resume) has a
                   non-blank source, else fail.
-  heads           per id the revisions form one chain: unique revisions, one root, each supersedes names an earlier
-                  revision and none is superseded twice. resume checks both snapshots and fails when a --previous record
-                  is missing or changed in --file (history is append-only; replace a revision only through supersedes).
-  settlement      across the whole record set, two or more settlements (a settled record that does not supersede a
-                  settled revision) from one source need a distinct non-blank quote each, so that a terse "go" cannot
+  heads           one replay walks the records in array order (the index is the sequence number) and judges each only
+                  against earlier records: a new id has no supersedes; a later record of an id supersedes that id's
+                  current head with a revision the id has not used. resume also needs --previous to equal --file record
+                  for record over its length (history is append-only; a missing --previous is the empty prefix).
+  settlement      across the replay, a settlement (a settled record whose superseded head is not settled) that reuses
+                  an earlier settlement's source needs a distinct non-blank quote on both, so that a terse "go" cannot
                   settle two items, in one write or across writes; otherwise unknown.
-resume view: settled records without a source and settlements left unknown are rejected; an id's head is its last record
-  before the first rejected one, so a rejected settlement never shows as settled and its item stays pending. Ids with a
-  broken chain or rewritten history are listed as pending with state "unresolved" and never as changed.
+resume view: only when every term passes, changed lists heads that differ from the --previous heads and pending lists
+  proposed and open heads. Any failing term fails the whole view closed: changed is empty and every id from either
+  readable snapshot is pending as "unresolved" with its last known summary; removed lists --previous ids missing from
+  --file as a diagnostic (empty on success).
 Output (--json): {schemaVersion:1, tool:"decision-record", mode, file, terms, grantsAuthority:false, ...};
   record adds written and added (ids); resume adds changed [{...head, previousState}], removed (ids) and pending.
 Limits: --input at most 1 MiB and 500 decisions; every decision string at most 1024 characters; --file and --previous
@@ -211,72 +214,59 @@ function writeVerified(path, content, records, previous) {
 }
 
 // ---- rules --------------------------------------------------------------------------------------
-// Per id in first-seen order: the chain root..head and whether it is broken, plus every conflict.
-export function chains(records) {
-  const out = [];
-  const conflicts = [];
-  for (const id of [...new Set(records.map((r) => r.id))]) {
-    const group = records.filter((r) => r.id === id);
-    const problems = [];
-    const byRev = new Map();
-    for (const r of group) {
-      if (byRev.has(r.revision)) problems.push(`${id}: revision ${r.revision} recorded twice with different content`);
-      byRev.set(r.revision, r);
+const quoteOf = (r) => (text(r.quote) ? r.quote.trim() : '');
+const settling = (source) => text(sourceKey(source));
+// One forward pass: each record is judged only against the records before it; its array index is its sequence number.
+export function replay(records) {
+  const heads = new Map();
+  const revisions = new Map();
+  const settlements = [];
+  const problems = { 'settled-source': [], heads: [], settlement: [] };
+  let settled = 0;
+  records.forEach((r, i) => {
+    const at = `#${i} ${r.id}@${r.revision}`;
+    const head = heads.get(r.id);
+    if (!head && r.supersedes !== undefined) problems.heads.push(`${at} supersedes ${r.supersedes} of a new id`);
+    if (head && r.supersedes !== head.revision) problems.heads.push(`${at} does not supersede its head ${head.revision}`);
+    if (head && revisions.get(r.id).has(r.revision)) problems.heads.push(`${at} reuses a revision`);
+    if (r.state === 'settled') {
+      settled++;
+      if (!settling(r.source)) problems['settled-source'].push(`${at} has no source`);
+      else if (head?.state !== 'settled') {
+        // A settlement reusing an earlier settlement's source needs a distinct quote on each.
+        const key = sourceKey(r.source);
+        const quote = quoteOf(r);
+        const clash = settlements.filter((s) => s.key === key);
+        if (clash.length && (!quote || clash.some((s) => !s.quote || s.quote === quote))) {
+          problems.settlement.push(`${at} shares a source with ${clash.map((s) => s.at).join(', ')}`);
+        }
+        settlements.push({ key, quote, at });
+      }
     }
-    const next = new Map();
-    for (const r of group.filter((x) => x.supersedes !== undefined)) {
-      if (!byRev.has(r.supersedes)) problems.push(`${id}: revision ${r.revision} supersedes unknown ${r.supersedes}`);
-      else if (next.has(r.supersedes)) problems.push(`${id}: revision ${r.supersedes} superseded twice`);
-      next.set(r.supersedes, r);
-    }
-    const roots = group.filter((r) => r.supersedes === undefined);
-    if (roots.length !== 1) problems.push(`${id}: ${roots.length} heads without a supersedes chain`);
-    const chain = roots.length === 1 ? [roots[0]] : [];
-    while (chain.length && chain.length <= group.length && next.has(chain.at(-1).revision)) chain.push(next.get(chain.at(-1).revision));
-    if (roots.length === 1 && chain.length !== group.length) problems.push(`${id}: revisions do not form one chain`);
-    conflicts.push(...problems);
-    out.push({ id, chain, broken: problems.length > 0 });
-  }
-  return { chains: out, conflicts };
-}
-const settlementsOf = (records) => records.filter((r) => r.state === 'settled'
-  && records.find((x) => x.id === r.id && x.revision === r.supersedes)?.state !== 'settled');
-function settledSource(records) {
-  const settled = records.filter((r) => r.state === 'settled');
-  const bad = settled.filter((r) => !text(sourceKey(r.source)));
-  const t = !settled.length ? term('settled-source', 'n/a', 'no settled decision to check')
-    : bad.length ? term('settled-source', 'fail', `settled without a source: ${bad.map((r) => r.id).join(', ')}`)
-      : term('settled-source', 'pass', `${settled.length} settled with a source`);
-  return { term: t, rejected: bad };
-}
-function settlement(records) {
-  const all = settlementsOf(records);
-  if (!all.length) return { term: term('settlement', 'n/a', 'no settlement'), rejected: [] };
-  const ambiguous = [...Map.groupBy(all, (r) => sourceKey(r.source))].map(([, rs]) => rs).filter((rs) => {
-    if (rs.length < 2) return false;
-    const quotes = rs.map((r) => (text(r.quote) ? r.quote.trim() : null));
-    return quotes.includes(null) || new Set(quotes).size !== quotes.length;
+    heads.set(r.id, r);
+    revisions.set(r.id, (revisions.get(r.id) ?? new Set()).add(r.revision));
   });
-  if (!ambiguous.length) return { term: term('settlement', 'pass', `${all.length} settlement(s) each traceable to its own words`), rejected: [] };
-  const names = ambiguous.map((rs) => rs.map((r) => r.id).join(', ')).join('; ');
-  return { term: term('settlement', 'unknown', `one source settles several items without a quote each: ${names}`), rejected: ambiguous.flat() };
+  return { heads: [...heads.values()], problems, settled, settlements: settlements.length };
 }
-// Accepted head per id: the last record before the first rejected one. Broken or fully rejected ids are unresolved.
-function view(records, extraUnresolved = new Set()) {
-  const rejected = new Set([...settledSource(records).rejected, ...settlement(records).rejected]);
-  const heads = [];
-  const unresolved = [];
-  for (const { id, chain, broken } of chains(records).chains) {
-    const kept = [];
-    for (const r of chain) {
-      if (rejected.has(r)) break;
-      kept.push(r);
-    }
-    const last = records.filter((r) => r.id === id).at(-1);
-    if (broken || extraUnresolved.has(id) || !kept.length) unresolved.push({ id, state: 'unresolved', summary: last.summary });
-    else heads.push(kept.at(-1));
-  }
-  return { heads, unresolved };
+// The settled-source, heads and settlement terms of replay runs (the first is the main log) plus history problems.
+function ruleTerms(runs, history = []) {
+  const list = (k) => runs.flatMap(({ label, run }) => run.problems[k].map((p) => `${label}${p}`));
+  const [{ run }] = runs;
+  const source = list('settled-source');
+  const heads = [...list('heads'), ...history];
+  const ambiguous = list('settlement');
+  return [source.length ? term('settled-source', 'fail', `settled without a source: ${source.join('; ')}`)
+    : run.settled ? term('settled-source', 'pass', `${run.settled} settled with a source`)
+      : term('settled-source', 'n/a', 'no settled decision to check'),
+  heads.length ? term('heads', 'fail', heads.join('; ')) : term('heads', 'pass', 'every record extends its id head'),
+  ambiguous.length ? term('settlement', 'unknown', `one source settles several items without a distinct quote each: ${ambiguous.join('; ')}`)
+    : run.settlements ? term('settlement', 'pass', `${run.settlements} settlement(s) each traceable to its own words`)
+      : term('settlement', 'n/a', 'no settlement')];
+}
+// History is append-only: --previous must equal --file record for record over its length.
+function prefixProblems(before, now) {
+  const at = before.findIndex((r, i) => i >= now.length || !same(r, now[i]));
+  return at < 0 ? [] : [`--previous record #${at} is not record #${at} of --file; history is append-only`];
 }
 // Terms for an early stop: earlier terms passed, the stopping term carries the reason, later terms were not evaluated.
 const heldTerms = (error) => TERMS.map((name, i) => {
@@ -312,17 +302,14 @@ function recordMode(o) {
     lock = acquireLock(o.file);
     const current = readStore(o.file, '--file');
     const existing = current?.records ?? [];
-    const added = [];
-    for (const r of incoming) if (![...existing, ...added].some((x) => same(x, r))) added.push(r);
+    // Skip records already stored so that a retried batch stays exit 0.
+    const added = incoming.filter((r, i) => ![...existing, ...incoming.slice(0, i)].some((x) => same(x, r)));
     const merged = [...existing, ...added];
     const content = added.length ? render(merged) : null;
-    const { conflicts } = chains(merged);
     const terms = [term('file-safety', 'pass', current ? 'owner-only regular file, locked' : 'absent; will be created 0600'),
       content !== null && Buffer.byteLength(content) > MAX_BYTES ? term('file-structure', 'fail', 'the written file would exceed 1 MiB')
         : term('file-structure', 'pass', current ? 'valid store' : 'new store'),
-      settledSource(merged).term,
-      conflicts.length ? term('heads', 'fail', conflicts.join('; ')) : term('heads', 'pass', 'one chain per id'),
-      settlement(merged).term];
+      ...ruleTerms([{ label: '', run: replay(merged) }])];
     if (!passing(terms)) return held(terms);
     if (content !== null) {
       try { writeVerified(o.file, content, merged, current); } catch (error) {
@@ -339,42 +326,43 @@ function recordMode(o) {
   }
 }
 
+// A store's records, null when absent, or the Held error that stopped the read.
+function readSnapshot(path, what) {
+  try {
+    return { records: checkParent(path) ? readStore(path, what)?.records ?? null : null };
+  } catch (error) {
+    if (!(error instanceof Held)) throw error;
+    return { error };
+  }
+}
 function resumeMode(o) {
   checkName(o.file, '--file');
   checkName(o.previous, '--previous');
   const base = { schemaVersion: 1, tool: 'decision-record', mode: 'resume', file: o.file, grantsAuthority: false };
-  const held = (terms) => ({ out: { ...base, terms, changed: [], removed: [], pending: [] }, code: 2 });
-  let now;
-  let before;
-  try {
-    const current = checkParent(o.file) ? readStore(o.file, '--file') : null;
-    if (!current) throw new Held('file-safety', 'unknown', '--file is missing');
-    const previous = checkParent(o.previous) ? readStore(o.previous, '--previous') : null;
-    now = current.records;
-    before = previous?.records ?? [];
-  } catch (error) {
-    if (!(error instanceof Held)) throw error;
-    return held(heldTerms(error));
-  }
-  const prior = chains(before);
-  const { conflicts } = chains(now);
-  // History is append-only: every --previous record must still be in --file unchanged.
-  const rewritten = before.filter((p) => !now.some((r) => same(p, r)));
-  const problems = [...conflicts, ...prior.conflicts.map((c) => `previous: ${c}`),
-    ...rewritten.map((p) => `${p.id} revision ${p.revision} replaced or removed`)];
+  const current = readSnapshot(o.file, '--file');
+  const previous = readSnapshot(o.previous, '--previous');
+  const now = current.records ?? null;
+  const before = previous.error ? null : previous.records ?? [];
+  // Fail closed as a whole: nothing changed, every readable id unresolved with its last summary.
+  const closed = (terms) => {
+    const ids = [...new Set([...(now ?? []), ...(before ?? [])].map((r) => r.id))];
+    const last = (id) => [...(before ?? []), ...(now ?? [])].findLast((r) => r.id === id).summary;
+    const removed = now && before ? ids.filter((id) => !now.some((r) => r.id === id)) : [];
+    return { out: { ...base, terms, changed: [], removed, pending: ids.map((id) => ({ id, state: 'unresolved', summary: last(id) })) },
+      code: 2 };
+  };
+  const error = current.error ?? (now ? previous.error : new Held('file-safety', 'unknown', '--file is missing'));
+  if (error) return closed(heldTerms(error));
+  const prior = replay(before);
+  const next = replay(now);
   const terms = [term('file-safety', 'pass', 'owner-only files'), term('file-structure', 'pass', 'valid store'),
-    settledSource(now).term,
-    problems.length ? term('heads', 'fail', problems.join('; ')) : term('heads', 'pass', 'one chain per id; history append-only'),
-    settlement(now).term];
-  const current = view(now, new Set(rewritten.map((p) => p.id)));
-  const old = view(before).heads;
-  const changed = current.heads.filter((h) => !old.some((p) => same(p, h)))
-    .map((h) => ({ ...h, previousState: old.find((p) => p.id === h.id)?.state ?? null }));
-  const order = [...new Set(now.map((r) => r.id))];
-  const pending = [...current.heads.filter((h) => PENDING.includes(h.state)).map(({ id, state, summary }) => ({ id, state, summary })),
-    ...current.unresolved].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
-  const removed = [...new Set(before.map((r) => r.id))].filter((id) => !now.some((r) => r.id === id));
-  return { out: { ...base, terms, changed, removed, pending }, code: passing(terms) ? 0 : 2 };
+    ...ruleTerms([{ label: '', run: next }, { label: 'previous ', run: prior }], prefixProblems(before, now))];
+  if (!passing(terms)) return closed(terms);
+  const old = new Map(prior.heads.map((h) => [h.id, h]));
+  const changed = next.heads.filter((h) => !(old.has(h.id) && same(old.get(h.id), h)))
+    .map((h) => ({ ...h, previousState: old.get(h.id)?.state ?? null }));
+  const pending = next.heads.filter((h) => PENDING.includes(h.state)).map(({ id, state, summary }) => ({ id, state, summary }));
+  return { out: { ...base, terms, changed, removed: [], pending }, code: 0 };
 }
 
 const FLAGS = { record: ['--file', '--input'], resume: ['--file', '--previous'] };
