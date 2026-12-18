@@ -566,7 +566,7 @@ const probeFact = (name, options) => verdict(parseObservation(runProbe(options),
 // Builds a power_supply tree. An entry is a record of attribute files, { link } for a
 // symlinked entry, or { loop: true } to add a subsystem link back to the class directory.
 // Attribute values are written verbatim, so a test controls every byte.
-function supplies(tree, { chassis = null, unreadable = [] } = {}) {
+function supplies(tree, { chassis = null, unreadable = [], classMode = null } = {}) {
   return (root) => {
     const sysfs = join(root, 'power_supply');
     if (tree) {
@@ -583,6 +583,7 @@ function supplies(tree, { chassis = null, unreadable = [] } = {}) {
         }
       }
       for (const path of unreadable) chmodSync(join(sysfs, path), 0o000);
+      if (classMode !== null) chmodSync(sysfs, classMode);
     }
     const chassisFile = join(root, 'chassis_type');
     if (chassis !== null) writeFileSync(chassisFile, `${chassis}\n`);
@@ -723,6 +724,9 @@ describe('PROBE', () => {
         expect(ac({ AC: { type: 'Mains', online } }, { chassis: 3 })).toBe('unknown');
       }
       expect(ac({ BAT0: { type: ' Battery\n' } }, { chassis: 3 })).toBe('unknown');
+      // A listable but unsearchable class dir must not turn its entries into an empty inventory.
+      expect(ac({ BAT0: { type: 'Battery' } }, { chassis: 3, classMode: 0o444 })).toBe('unknown');
+      expect(ac({ BAT0: { type: 'Battery' } }, { chassis: 3, classMode: 0o111 })).toBe('unknown');
     });
 
     test(`USB scope never matters under ${shell}`, () => {
@@ -742,7 +746,11 @@ describe('PROBE', () => {
     });
 
     test(`ardia.cli needs a regular executable file under ${shell}`, () => {
-      const cli = (make) => probeFact('ardia.cli', { shell, setup: (_root, home) => make(join(home, CLI)) });
+      const setupWith = (make) => (_root, home) => {
+        make(join(home, CLI));
+        return {};
+      };
+      const cli = (make) => probeFact('ardia.cli', { shell, setup: setupWith(make) });
       expect(cli(() => {})).toBe(false);
       expect(cli((path) => mkdirSync(path, { recursive: true }))).toBe(false);
       const file = (mode) => (path) => {
