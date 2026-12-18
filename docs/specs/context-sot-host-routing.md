@@ -21,7 +21,7 @@ config:
 ---
 flowchart TB
   accTitle: Context source, host routing and state backup overview
-  accDescr: A private context repository feeds context sync on each host. Sync writes the local profile and the Context writer renders harness files for agents. Host cards and a read-time probe feed the fleet view. State backup pushes scanned text artifacts to a separate private state repository.
+  accDescr: A private context repository feeds context sync on each host. Sync writes the local profile and the Context writer renders harness files for agents. Host cards and a read-time probe feed the fleet view. Host check reports local facts to agents before they act. State backup pushes scanned text artifacts to a separate private state repository.
   classDef planned stroke-dasharray:6 4
   subgraph Private[Private GitHub]
     R[Context repo]
@@ -33,6 +33,7 @@ flowchart TB
     W[Context writer]
     D[context doctor]
     B[state backup]
+    C[host check]
   end
   subgraph Routing
     O[Read-time probe]
@@ -49,6 +50,7 @@ flowchart TB
   D -.->|compare commit| R
   D -.->|digests| P
   B -->|scanned text, host branch| SR
+  C -->|pass, fail or unknown| A
   class F planned
 ```
 
@@ -131,6 +133,7 @@ The spec states invariants and contracts. Exact lists, crash points and truth ta
 | R9 | On-demand private backup of Axstack state text | Preview writes nothing. Apply pushes `host/<hostname>`. A repeat with no change makes no commit |
 | R10 | All text state except secrets, settings copies, binaries, bundles and caches | Each exclusion class is tested alone in an otherwise eligible directory. Topic and work origin are never filtered |
 | R11 | No credential is ever committed | The two-tier scan below runs on the exact staged bytes. Any hit holds the commit and prints path, line and rule only |
+| R13 | Agents answer host questions from a read-only preflight before asking Axat | `axstack host check --json` reports each fact as `pass`, `fail` or `unknown` with a detail and never a secret value. It writes nothing |
 | R12 | Network operations are bound to the approved repositories | The repository ID, owner ID, name, `private` and `fork: false` must all match the binding before every read and push. The active login only authenticates |
 
 **R6 rule.** The first matching row wins. Every task class has a fixed set of required facts.
@@ -211,6 +214,22 @@ The spec states invariants and contracts. Exact lists, crash points and truth ta
 
 **Placement contract** (`src/host-capabilities.js`, pure). `PROBE` prints `key=value` facts and runs unchanged under fish, bash and sh. `parseObservation` timestamps with the collector's clock. `classify` applies the R6 rule. Task order and load ranking belong to fleet view.
 
+**`axstack host check [--require <tool>]... [--json]` (T7, packaged at `skills/axstack/scripts/host-check.js` and routed as a subcommand).** A read-only local preflight, so that agents stop asking Axat what the host can answer. Every fact is `pass`, `fail` or `unknown`. Exit 0 when nothing fails, 2 when any required fact fails, 1 for bad arguments.
+
+| Fact group | Source | Never reported |
+|---|---|---|
+| Tools | `PATH` lookup for a baseline (`bun`, `git`, `gh`, `axstack`) plus each `--require` | — |
+| Identity and auth | `gh api user` login, `gh auth status`, `sudo -n true` | Tokens and passwords |
+| Env files | Key names in `~/*.env` | Values |
+| MCP servers | Server names in the harness config files | Commands, arguments and env values |
+| Limits and revision | `ulimit -n`, `ulimit -u`, installed `axstack --version` and the T3 version | — |
+| Checkouts | Whether each T3 project checkout's `HEAD` equals its upstream ref, read from ref files without running git | File contents |
+| T3 settings | `autoPull` and hidden models, read from T3 settings when readable, otherwise `unknown` | — |
+| Timers | `systemctl --user list-timers` entries named `axstack-*` | — |
+| Capability | The T3 `PROBE` facts (display, Ardia, kvm, gpu, ac) and the local card's `denies` | — |
+
+The agent's own runtime mode, such as full access, is a T3 thread property, so the check reports it as `unknown` and points to the thread settings. Each host card body carries one line that tells agents to run `axstack host check --json` before asking.
+
 **`axstack fleet view [--task <class>] [--host <h>] [--json]`.** Owned by the fan-out driver. It joins `fleet.json`, `fleet-routing.json` routes, the cards and one probe per host. Per host it returns `{declared, observed, context.commit, tasks[class]: {state, reason}}`. It dispatches nothing and grants nothing. Card `denies` overrides `fleet-routing.json` `taskOrders`.
 
 ## Verified facts (2026-12-18)
@@ -245,4 +264,5 @@ The spec states invariants and contracts. Exact lists, crash points and truth ta
 5. **D5**: drift checks run on demand only, with no timer.
 6. **T6 repo (driver decision)**: a separate private `axstack-state`, for the reasons in Decision.
 7. **Approved identities (R12)**: `axatbhardwaj/axstack-context` id `1501341371` and `axatbhardwaj/axstack-state` id `1501341426`, owner id `85934401`. Both were verified private and not forks via `gh api` on 2026-12-18.
+9. **Host preflight (orchestrator routing, Axat-authorised, 2026-12-18)**: research fix #8 becomes T7. Once the host cards land, `core.md` lines 8 to 10 ("tests on io only" and "Ardia CLI on io only") move into the host cards. That saves 288 bytes of always-loaded context. The lines are not deleted before the cards exist.
 8. **Council recovery (driver decision, 2026-12-18)**: after three security review rounds, a recovery Council chose one journal with rollback-only recovery, ID-pinned repositories and a two-tier scan. Detailed lists moved to the ticket tests.
