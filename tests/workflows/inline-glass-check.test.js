@@ -15,15 +15,24 @@ function findings(file) {
   return JSON.parse(result.stdout).findings.map(({ rule, target }) => [rule, target]);
 }
 
-function withPage(css, check, body = '<main><p>Sample</p></main>') {
+function withDocument(html, check) {
   const dir = mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/inline-glass-`);
   const file = `${dir}/page.html`;
   try {
-    writeFileSync(file, `<!doctype html><html><head><style>${css}</style></head><body>${body}</body></html>`);
+    writeFileSync(file, html);
     check(file);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+function withPage(css, check, body = '<main><p>Sample</p></main>') {
+  withDocument(`<!doctype html><html><head><style>${css}</style></head><body>${body}</body></html>`, check);
+}
+
+function expectPass(file) {
+  const result = run(file);
+  expect(result.exitCode, result.stdout || result.stderr).toBe(0);
 }
 
 test('the sanitized incident still fails shell and palette rules', () => {
@@ -114,6 +123,112 @@ test('does not let the solid mark class bypass the shell rule', () => {
   withPage('html { background: transparent; } .mark { background: red; }',
     (file) => expect(findings(file)).toEqual([['transparent-shell', '.mark']]),
     '<main class="mark"><p>Sample</p></main>');
+});
+
+test('accepts a pinned Mermaid ELK figure with SVG label backgrounds', () => {
+  expectPass(`${fixtures}/elk-figure.html`);
+});
+
+test('accepts markup inlining the current diagram viewer stylesheet', async () => {
+  const page = await Bun.file(`${fixtures}/viewer.html`).text();
+  const css = await Bun.file(`${import.meta.dir}/../../skills/axstack-explain/assets/diagram-viewer.css`).text();
+  withDocument(page.replace('<!-- VIEWER_CSS -->', `<style>${css}</style>`), expectPass);
+});
+
+test.each([
+  '.card:last-child', '.card:last-of-type', 'button:disabled', 'input:checked',
+  'p:empty', ':is(button, input)', ':where(.card, input)', '.card:has(p)',
+  'p + .card', 'p ~ .card',
+])('accepts glass on an inner subject selected by %s', (selector) => {
+  withPage(`html { background: transparent; } ${selector} {
+    background: color-mix(in srgb, var(--card) 34%, transparent);
+  }`, expectPass, '<main><p></p><section class="card"><p>Sample</p></section><button disabled>Open</button><input type="checkbox" checked></main>');
+});
+
+test('checks possible shell subjects and keeps unrelated selectors under the card rule', () => {
+  withPage(`
+    html { background: transparent; }
+    :where(section, main):has(p) { background: color-mix(in srgb, var(--card) 20%, transparent); }
+    body > script + main:last-of-type { background: red; }
+    section:future-state { background: red; }
+    main > section:empty { background: color-mix(in srgb, var(--card) 20%, transparent); }
+  `, (file) => expect(findings(file)).toEqual([
+    ['transparent-shell', ':where(section, main):has(p)'],
+    ['transparent-shell', 'body > script + main:last-of-type'],
+    ['glass-cards', 'section:future-state'],
+  ]), '<script></script><main><p>Sample</p><section></section></main>');
+});
+
+test('keeps shell and palette checks for styles inside SVG', () => {
+  withPage('html { background: transparent; }', (file) => expect(findings(file)).toEqual([
+    ['no-palette-switch', 'style'],
+    ['transparent-shell', 'body'],
+  ]), '<main><svg><style>body{background:red}@media(prefers-color-scheme:dark){}</style></svg></main>');
+});
+
+test.each([
+  '@layer base { html { background: transparent; } }',
+  '@layer outer { @layer base { html { background: transparent; } } }',
+  '@layer base { @media (max-width: 480px) { html { background: transparent !important; } } }',
+  '* { background: transparent; }',
+  ':where(html) { background: transparent; }',
+])('requires a reset that can beat the injected html background for %s', (css) => {
+  withPage(css, (file) => expect(findings(file)).toEqual([['transparent-shell', 'html']]));
+});
+
+test('accepts an unconditional important reset inside nested layers', () => {
+  withPage('@layer a { @layer b { html { background-color: transparent !important; } } }', expectPass);
+});
+
+test('a stray closing parenthesis cannot hide later backgrounds or palette queries', () => {
+  withPage(`
+    html { background: transparent; }
+    .foo { --x: ); }
+    body { background: red; }
+    @media (prefers-color-scheme: dark) { .foo { color: red; } }
+  `, (file) => expect(findings(file)).toEqual([
+    ['no-palette-switch', 'style'],
+    ['transparent-shell', 'body'],
+  ]));
+});
+
+test.each([
+  'color-mix(in srgb, transparent 80%, var(--card, #fff)) image-set(url("data:image/svg+xml,%3Csvg%3E%3C/svg%3E"))',
+  'color-mix(in srgb, transparent 80%, var(--card, #fff)) linear-gradient(white, white)',
+  'color-mix(in srgb, transparent 80%, var(--card, #fff) image-set(url("white.svg")))',
+  'color-mix(in srgb, var(--card) 20%, transparent), linear-gradient(white, white)',
+])('rejects a background with additional paint or an invalid color function: %s', (value) => {
+  withPage(`html { background: transparent; } .card { background: ${value}; }`,
+    (file) => expect(findings(file)).toEqual([['glass-cards', '.card']]));
+});
+
+test.each([
+  '<style>p { color: inherit; }</style>', '<script></script>', '<template><div></div></template>',
+  '<link rel="icon" href="data:,">', '<meta name="sample" content="example">', '<noscript>Sample</noscript>',
+])('checks the first block wrapper after metadata %s', (metadata) => {
+  withPage('html { background: transparent; }', (file) => expect(findings(file)).toEqual([
+    ['transparent-shell', 'main'],
+  ]), `${metadata}<main style="background: red"><p>Sample</p></main>`);
+});
+
+test('accepts theme and transparent color percentages before or after their colors', () => {
+  withPage(`
+    html { background: transparent; }
+    p { background: color-mix(in oklch, 20% var(--accent), transparent); }
+    p { background: color-mix(in srgb, 66% transparent, var(--card, #fff) 34%); }
+  `, expectPass);
+});
+
+test('accepts compound mark subjects and keeps the shell and descendants checked', () => {
+  withPage(`
+    html { background: transparent; }
+    .mark.series-a, .legend .mark { background: red; }
+    main.mark.shell { background: red; }
+    .mark p { background: red; }
+  `, (file) => expect(findings(file)).toEqual([
+    ['transparent-shell', 'main.mark.shell'],
+    ['glass-cards', '.mark p'],
+  ]), '<main class="mark shell"><div class="legend"><i class="mark series-a"></i><p>Sample</p></div></main>');
 });
 
 test('prints one diagnostic line per finding and distinguishes input errors', () => {
