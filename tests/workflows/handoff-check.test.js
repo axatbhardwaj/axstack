@@ -1,10 +1,14 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync,
   readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from '../../src/posixpath.js';
+import { main as recordDecisions } from
+  '../../skills/axstack/scripts/decision-record.js';
 import { collect, parseRequest } from '../../skills/axstack/scripts/forge-collect.js';
 import { CLASSES, classifyInput } from '../../skills/axstack/scripts/hold-check.js';
 import { githubPrUrl } from '../../skills/axstack/scripts/lib/strict-input.js';
+import { parseExpect } from
+  '../../skills/axstack/scripts/tracker-receipt.js';
 import { MAX_BLOCK } from '../../skills/axstack/scripts/wait-record.js';
 import { makeTempDir } from '../temp-dir.js';
 import { applyLookalike, LOOKALIKES } from './fixtures/strict-input-lookalikes.js';
@@ -196,8 +200,7 @@ test('snapshot keeps only private replay inputs and references', () => {
   expect(JSON.parse(bytes)).toEqual({
     schemaVersion: 1, runId: hold.record.runId,
     recordSha256: digest(hold.record), step: hold.step,
-    grants: hold.grants, tracker: { expect: EXPECT, maxAgeSeconds: 900,
-      accounts: tracker.accounts },
+    grants: hold.grants, tracker: { expect: EXPECT },
     decisions: [{ id: 'merge-into-dev', revision: '1' }],
     grantsAuthority: false,
   });
@@ -263,7 +266,7 @@ const oversizedRecord = record('read-only', {
     () => 'x'.repeat(1024)),
 });
 
-for (const [label, patch] of [
+const ownerRejected = [
   ['legacy Wait', { record: legacyRecord }],
   ['closing Wait', { record: closingRecord }],
   ['Wait v1', { record: record('read-only', { schemaVersion: 1 }) }],
@@ -278,7 +281,8 @@ for (const [label, patch] of [
   ['non-array grants', { grants: CONSENT_SENTINEL }],
   ['non-string grant', { grants: [{ consent: CONSENT_SENTINEL }] }],
   ['missing grants', { grants: undefined }],
-]) {
+];
+for (const [label, patch] of ownerRejected) {
   test(`snapshot skips owner-rejected input (${label})`, () => {
     const r = check({ hold: { ...readHold, ...patch },
       decisions: [decision()] });
@@ -306,10 +310,61 @@ for (const waitKind of classifiedHolds) {
   });
 }
 
+for (const [label, hold] of [
+  ['null PR', readHold],
+  ['typed PR', prHold],
+  ['unchanged decision with changed terms',
+    { ...readHold, grants: ['sample-grant'] }],
+]) {
+  test(`snapshot skips an extra hold key (${label})`, () => {
+    const r = check({ hold: { ...hold, consent: CONSENT_SENTINEL },
+      decisions: [decision()] });
+    const path = snapshot(r.dir);
+    const written = existsSync(path);
+    const bytes = written ? readFileSync(path, 'utf8') : '';
+    const leaked = [r.out, r.err, readFileSync(r.store, 'utf8'), bytes]
+      .some((value) => value.includes(CONSENT_SENTINEL));
+    expect([r.code, r.states.record, r.calls, written, leaked])
+      .toEqual([2, 'pass', [], false, false]);
+    expect(r.terms.hold.evidence).toMatchObject({
+      decision: 'hold', holdCode: 'consent',
+    });
+  });
+}
+
+for (const [label, fields] of [
+  ['zero age', { maxAgeSeconds: 0 }],
+  ['excessive age', { maxAgeSeconds: 86401 }],
+  ['negative age', { maxAgeSeconds: -5 }],
+  ['blank accounts', { accounts: { work: '', personal: '  ' } }],
+]) {
+  test(`snapshot omits tracker receipt options (${label})`, () => {
+    const r = check({ hold: readHold,
+      tracker: { expect: EXPECT, receipt: receipt(), ...fields },
+      decisions: [decision()] });
+    expect([r.code, r.states.record]).toEqual([2, 'pass']);
+    const saved = JSON.parse(readFileSync(snapshot(r.dir), 'utf8'));
+    expect(saved.tracker).toEqual({ expect: EXPECT });
+  });
+}
+
+test('snapshot rejects an invalid tracker expectation', () => {
+  const r = check({ hold: readHold, tracker: { expect: SECRET },
+    decisions: [decision()] });
+  expect([r.code, existsSync(snapshot(r.dir)), r.persisted])
+    .toEqual([1, false, []]);
+  expect(r.err).toBe('handoff-check error: tracker.expect is not a '
+    + 'tracker-receipt.js --expect identity\n');
+});
+
+function verdict({ decision, holdCode, terms }) {
+  return { decision, holdCode,
+    terms: terms.map(({ term, state }) => [term, state]) };
+}
+
 test('snapshot projects a classified hold onto replay fields', () => {
   const target = { ...step.target, quote: CONSENT_SENTINEL };
-  const hold = { ...readHold, consent: CONSENT_SENTINEL,
-    step: { ...step, target } };
+  const hold = { ...readHold, step: { ...step, target } };
   const decisions = [decision()];
   const r = check({ hold, decisions });
   expect([r.code, r.states.record, r.terms.hold.evidence.decision])
@@ -324,10 +379,10 @@ test('snapshot projects a classified hold onto replay fields', () => {
     decisions: [{ id: 'merge-into-dev', revision: '1' }],
     grantsAuthority: false,
   });
-  const replay = check({ hold: { ...readHold, step: saved.step },
-    decisions });
-  expect(replay.terms.hold.evidence.holdCode)
-    .toBe(r.terms.hold.evidence.holdCode);
+  const replay = { record: hold.record, step: saved.step,
+    grants: saved.grants };
+  expect(verdict(classifyInput(replay))).toEqual(
+    verdict(classifyInput(hold)));
 });
 
 test('snapshot rejects unsafe directories and symlinks', () => {
@@ -560,7 +615,7 @@ test('a precondition that does not hold leaves forge unknown with zero reads', (
   }
 });
 
-test('a typed target or a canonical dependency.id can only veto the typed PR scope', () => {
+function vetoCases() {
   const cases = [
     ['target PR 8 beside dependency PR 7', { ...prHold, step: prStep(R, 8) }, HELD],
     ['target in another repository', { ...prHold, step: prStep('other-dev/sample-repo', 7) }, HELD],
@@ -583,6 +638,11 @@ test('a typed target or a canonical dependency.id can only veto the typed PR sco
     cases.push([`unparsed dependency.id ${id} beside PR 7`, { ...prHold, record: prRecord('read-only', { repo: R, number: 7 }, id) }, HELD],
       [`unparsed dependency.id ${id} beside null`, withPr(null, { dependency: { ...record().dependency, id } }), HELD]);
   }
+  return cases;
+}
+
+test('typed targets and canonical dependency ids only veto', () => {
+  const cases = vetoCases();
   for (const [label, hold, want] of cases) expect([label, sweepCase({ hold, decisions: [] })]).toEqual([label, want]);
   for (const hold of [cases[0][1], cases[2][1], ...cases.slice(7, 11).map(([, h]) => h)]) {
     const r = check({ hold, decisions: [decision()] });
@@ -592,7 +652,7 @@ test('a typed target or a canonical dependency.id can only veto the typed PR sco
 });
 
 // The parser domain: every {repo, pr} target hold-check's read shape accepts but forge-collect's parseRequest rejects.
-test('a target hold-check accepts but parseRequest rejects holds with zero reads beside PR 7 and null', () => {
+function* unparsedTargetCases() {
   const owners = ['sample-dev', 'other_dev', 'other.dev', 'other--dev', '-x', 'a'.repeat(40), 'Other_Dev', 'OTHER.DEV', '_dev'];
   const names = ['sample-repo', 'n'.repeat(101), 'Sample-Repo', 'sample_repo', 'repo.git'];
   const numbers = [7, 8, 999999999999999, 1000000000000000, Number.MAX_SAFE_INTEGER];
@@ -602,18 +662,36 @@ test('a target hold-check accepts but parseRequest rejects holds with zero reads
   for (const target of targets) {
     for (const [dep, hold] of [['PR 7', prHold], ['null', readHold]]) {
       const label = `${JSON.stringify(target)} beside ${dep}`;
-      expect([label, sweepCase({ hold: { ...hold, step: { ...step, target } }, decisions: [] })]).toEqual([label, HELD]);
+      yield [label, { ...hold, step: { ...step, target } }];
     }
+  }
+}
+
+test('targets the forge parser rejects make zero reads', () => {
+  for (const [label, hold] of unparsedTargetCases()) {
+    expect([label, sweepCase({ hold, decisions: [] })])
+      .toEqual([label, HELD]);
   }
 });
 
-test('the tracker never selects or vetoes forge scope', () => {
-  const tracker = { expect: `github:${R}#8`, receipt: { ...receipt(), item: { id: '8', url: PR8, updatedAt: ago(3600) }, links: [PR8] } };
+const pr8Tracker = () => ({ expect: `github:${R}#8`, receipt: {
+  ...receipt(), item: { id: '8', url: PR8, updatedAt: ago(3600) },
+  links: [PR8],
+} });
+function* trackerScopeCases(tracker = pr8Tracker()) {
   for (const [label, hold, want] of [['PR 7 wait', prHold, READ7], ['null wait', readHold, { state: 'n/a', reads: [] }],
     ['legacy wait', PRECONDITIONS[0][1], HELD]]) {
     for (const t of [tracker, { expect: EXPECT, receipt: receipt() }, { expect: `github:${R}#8` }]) {
-      expect([label, t.expect, sweepCase({ hold, tracker: t, decisions: [] })]).toEqual([label, t.expect, want]);
+      yield [label, { hold, tracker: t, decisions: [] }, want];
     }
+  }
+}
+
+test('the tracker never selects or vetoes forge scope', () => {
+  const tracker = pr8Tracker();
+  for (const [label, input, want] of trackerScopeCases(tracker)) {
+    expect([label, input.tracker.expect, sweepCase(input)])
+      .toEqual([label, input.tracker.expect, want]);
   }
   const pr = check({ hold: prHold, tracker, decisions: [decision()] });
   expect([pr.states.tracker, pr.states.forge, pr.calls]).toEqual(['pass', 'pass', [call(), call()]]);
@@ -624,11 +702,13 @@ test('the tracker never selects or vetoes forge scope', () => {
 const idHold = (id, pr7) => (pr7 ? { ...prHold, record: prRecord('read-only', { repo: R, number: 7 }, id) }
   : withPr(null, { dependency: { ...record().dependency, id } }));
 const invalidRecordEvidence = { reason: 'no valid waiting-turn record' };
+const invalidIds = ['check-1', 'node:delegated-task:a%3ab',
+  `https://github.com/${R}/issues/8`];
+const encodedId = `https://github.com/${R}/%70ull/8`;
 
 test('round 2: a percent-encoded /%70ull/8 dependency.id holds beside PR 7 and null', () => {
-  const id = `https://github.com/${R}/%70ull/8`;
   for (const pr7 of [true, false]) {
-    const hold = idHold(id, pr7);
+    const hold = idHold(encodedId, pr7);
     expect(sweepCase({ hold, decisions: [] })).toEqual(HELD);
     const r = check({ hold, decisions: [decision()] });
     expect([pr7, r.code, r.states.forge, r.calls, r.persisted]).toEqual([pr7, 2, 'unknown', [], ['merge-into-dev']]);
@@ -638,7 +718,7 @@ test('round 2: a percent-encoded /%70ull/8 dependency.id holds beside PR 7 and n
 
 test('out-of-grammar dependency ids leave forge unknown with zero reads because the record is invalid', () => {
   expect(sweepCase({ hold: idHold('none', true), decisions: [] })).toEqual(READ7);
-  for (const id of ['check-1', 'node:delegated-task:a%3ab', `https://github.com/${R}/issues/8`]) {
+  for (const id of invalidIds) {
     for (const pr7 of [true, false]) {
       const input = { hold: idHold(id, pr7), decisions: [decision()] };
       expect(sweepCase(input), id).toEqual(HELD);
@@ -740,6 +820,122 @@ test('sweep: PR-8 payloads anywhere outside dependency.pr never make a PR-7 wait
   const r = check({ ...input, decisions: [decision()] }, { dir, stub: forgeStub(dir, { out: gql().replaceAll('__NUM__', '8') }) });
   expect([r.states.forge, r.calls, r.persisted]).toEqual(['unknown', [call(), call()], ['merge-into-dev']]);
 });
+
+function* replayCorpus() {
+  yield ['typed PR', base()];
+  yield ['null PR', base(readHold)];
+  yield ['no tracker', { hold: readHold }];
+  for (const [label, hold] of [...PRECONDITIONS, ...vetoCases()]) {
+    yield [label, base(hold)];
+  }
+  for (const [label, hold] of unparsedTargetCases()) {
+    yield [label, base(hold)];
+  }
+  for (const [label, input] of trackerScopeCases()) {
+    yield [label, input];
+  }
+  for (const id of ['none', encodedId, ...invalidIds]) {
+    for (const pr7 of [true, false]) yield [id, base(idHold(id, pr7))];
+  }
+  for (const [label, holdPatch] of ownerRejected) {
+    yield [label, base({ ...readHold, ...holdPatch })];
+  }
+  for (const waitKind of classifiedHolds) {
+    yield [waitKind, base({ ...readHold,
+      record: record('read-only', { waitKind }) })];
+  }
+  for (const unmigrated of [true, false]) {
+    for (const { case: label, input } of waits(unmigrated)) {
+      yield [`fixture ${label} legacy=${unmigrated}`,
+        base(fixtureHold(input))];
+    }
+  }
+  for (const [path, how, input] of mutations(base())) {
+    yield [`${how} ${path.join('.')}`, input];
+  }
+}
+
+test('snapshot sweep preserves owner verdicts', () => {
+  const dir = runDir();
+  const request = join(dir, 'handoff-input.json');
+  const payload = join(dir, 'decisions-input.json');
+  const store = join(dir, 'decisions.json');
+  const path = snapshot(dir);
+  // Keep the real classifier and decision writer. Replace subprocess
+  // transport so thousands of cases can run through the same writer.
+  const subprocess = spyOn(Bun, 'spawnSync').mockImplementation(
+    ([,, scriptPath, ...args], { stdin }) => {
+      const tool = scriptPath.split('/').at(-1).slice(0, -3);
+      if (tool === 'hold-check') {
+        try {
+          const out = classifyInput(JSON.parse(stdin.toString()));
+          return { exitCode: out.decision === 'hold' ? 2 : 0,
+            stdout: Buffer.from(JSON.stringify(out)) };
+        } catch {
+          return { exitCode: 1, stdout: Buffer.alloc(0) };
+        }
+      }
+      if (tool === 'decision-record') {
+        writeFileSync(payload, stdin);
+        let out = '';
+        const exitCode = recordDecisions(
+          args.map((arg) => arg === '-' ? payload : arg),
+          { stdout: (value) => { out = value; }, stderr: () => {} });
+        return { exitCode, stdout: Buffer.from(out) };
+      }
+      return { exitCode: 2, stdout: Buffer.alloc(0) };
+    });
+  let written = 0;
+  let skipped = 0;
+  let mismatches = 0;
+  const examples = new Set();
+  try {
+    for (const [label, sample] of replayCorpus()) {
+      const requestBytes = JSON.stringify({
+        ...sample, decisions: [decision()],
+      });
+      writeFileSync(request, requestBytes);
+      let err = '';
+      mod.main(['check', '--input', request, '--decisions', store,
+        '--json'], {
+        stdout: () => {}, stderr: (value) => { err = value; },
+      });
+      if (err.includes('unexpected failure')) throw new Error(label);
+      if (!existsSync(path)) {
+        skipped++;
+        continue;
+      }
+      written++;
+      const saved = JSON.parse(readFileSync(path, 'utf8'));
+      unlinkSync(path);
+      try {
+        const input = JSON.parse(requestBytes);
+        const { record } = input.hold;
+        const replay = { record, step: saved.step,
+          grants: saved.grants };
+        const original = verdict(classifyInput(input.hold));
+        expect(verdict(classifyInput(replay))).toEqual(original);
+        if (input.tracker) {
+          expect(saved.tracker).toEqual({
+            expect: input.tracker.expect,
+          });
+          expect(() => parseExpect(saved.tracker.expect)).not.toThrow();
+        } else {
+          expect(saved.tracker).toBeNull();
+        }
+      } catch {
+        mismatches++;
+        if (examples.size < 8) examples.add(label);
+      }
+    }
+  } finally {
+    subprocess.mockRestore();
+  }
+  console.log(`Snapshot sweep: ${written} written, ${skipped} skipped, `
+    + `${mismatches} mismatches`);
+  expect(Math.min(written, skipped)).toBeGreaterThan(0);
+  expect([mismatches, [...examples]]).toEqual([0, []]);
+}, 90_000);
 
 // Disabling the sync makes this fail: a Return step that stops naming the handoff check drops the call.
 const lifecycle = `${repo}/skills/axstack/references/lifecycle.md`;
