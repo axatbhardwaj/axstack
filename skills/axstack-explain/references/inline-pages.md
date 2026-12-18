@@ -41,7 +41,9 @@ Preserve the scroll frame and Fit checkbox without JavaScript.
 
 ## Check the exact bytes
 
-1. Save final UTF-8 bytes and SHA-256. Inspect loaded resource attributes
+1. Save final UTF-8 bytes and SHA-256. Run [inline-glass-check.js](../scripts/inline-glass-check.js)
+   with Bun on that file and block rendering on failure, because opaque backgrounds hide the T3 theme.
+   Inspect loaded resource attributes
    including srcset, CSS imports and URLs, requests, sockets and meta refresh.
    Reject external loads. Allow local SVG fragments such as `url(#id)`.
    The reviewer checks [image evidence](../../axstack/scripts/image-evidence.js) on the
