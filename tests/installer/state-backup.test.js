@@ -496,6 +496,49 @@ test('every git and gh spawn gets only the allowlisted environment', () => {
   }
 });
 
+const GIT_PREFIX = ['git', '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential',
+  '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
+
+test('every git spawn starts with the exact isolation prefix and init uses an empty template', () => {
+  backup({ apply: true });
+  put(`${STATE}/runs/r1/more.md`, 'more\n');
+  expect(backup({ apply: true }).action).toBe('applied');
+  expect(gitCalls().length).toBeGreaterThan(10);
+  for (const cmd of gitCalls()) expect(cmd.slice(0, GIT_PREFIX.length)).toEqual(GIT_PREFIX);
+  const inits = gitCalls().filter(cmd => cmd[GIT_PREFIX.length] === 'init');
+  expect(inits.length).toBe(2);
+  for (const cmd of inits) expect(cmd.slice(GIT_PREFIX.length)).toEqual(['init', '-q', '--template=', '-b', 'backup']);
+});
+
+test('hooks and fsmonitor planted in the temporary repository after init never run', () => {
+  const lab = makeTempRoot('axstack-state-planted-');
+  const marker = `${lab}/markers`;
+  mkdirSync(marker);
+  const hooks = ['pre-push', 'reference-transaction', 'post-index-change', 'pre-commit', 'post-commit',
+    'pre-auto-gc', 'post-checkout', 'fsmonitor-watchman'];
+  const plant = dir => {
+    mkdirSync(dir, { recursive: true });
+    for (const hook of hooks) writeFileSync(`${dir}/${hook}`, `#!/bin/sh\ntouch "${marker}/${hook}"\n`, { mode: 0o700 });
+  };
+  plant(`${lab}/hooks`);
+  const monitor = `${lab}/fsmonitor.sh`;
+  writeFileSync(monitor, `#!/bin/sh\ntouch "${marker}/fsmonitor"\n`, { mode: 0o700 });
+  const run = (cmd, opts) => {
+    calls.push(cmd);
+    if (cmd[0] === 'gh') return gh(cmd);
+    const result = defaultRun(cmd, opts);
+    if (cmd.includes('init') && result.code === 0) {
+      plant(`${opts.cwd}/.git/hooks`);
+      writeFileSync(`${opts.cwd}/.git/config`, `\n[core]\n\thooksPath = ${lab}/hooks\n\tfsmonitor = ${monitor}\n`, { flag: 'a' });
+    }
+    return result;
+  };
+  expect(backup({ apply: true, run }).action).toBe('applied');
+  put(`${STATE}/runs/r1/more.md`, 'more\n');
+  expect(backup({ apply: true, run }).action).toBe('applied');
+  expect(readdirSync(marker)).toEqual([]);
+});
+
 function raceOnPush(mutate) {
   return (cmd, opts) => {
     calls.push(cmd);
