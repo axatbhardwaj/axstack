@@ -29,6 +29,8 @@ Output:
   deferred     owner holds of a run where any hold reports independentWorkOpen true; they wait
                until that run's independent work ends
 Duplicates by (action, runId) collapse to their first occurrence; independentWorkOpen is combined per run.
+Conflicting duplicates are withheld from cards, automatable and deferred alike, because their code may
+be an owner code; automatable and owner are then unknown.
 
 Terms, in order (state pass|fail|unknown|n/a):
   duplicates   pass with "<n> collapsed" or "none"; unknown when duplicates differ in code, owner,
@@ -39,8 +41,10 @@ Terms, in order (state pass|fail|unknown|n/a):
                single-line text;
                otherwise unknown (evidence "<runId> hold <n>")
   Any unknown term leaves cards null, so no partial card is posted.
-  automatable  pass with none; fail when any hold is automatable (the caller returns it to its run)
-  owner        pass with no card; fail when a card waits for its owner
+  automatable  pass with none; fail when any hold is automatable (the caller returns it to its run);
+               unknown when a conflicting duplicate is withheld
+  owner        pass with no card; fail when a card waits for its owner; unknown when a conflicting
+               duplicate is withheld
 
 Freshness: no time window. The caller supplies a current snapshot; no times are compared.
 Side effects: none. Reads only --input (or stdin); writes stdout and stderr only; no network.
@@ -111,14 +115,19 @@ const ordered = (opts) => [...opts.filter((o) => o.recommended === true), ...opt
 export function batch(holds) {
   const unique = new Map();
   const conflicts = [];
+  const withheld = new Set();
   holds.forEach((h, i) => {
     const key = JSON.stringify([h.runId, h.action]);
     const first = unique.get(key);
     if (!first) unique.set(key, { ...h, index: i + 1 });
-    else if (sameHold(first) !== sameHold(h)) conflicts.push(where({ ...h, index: i + 1 }));
+    else if (sameHold(first) !== sameHold(h)) {
+      conflicts.push(where({ ...h, index: i + 1 }));
+      withheld.add(key);
+    }
   });
-  const kept = [...unique.values()];
-  const collapsed = holds.length - kept.length;
+  const collapsed = holds.length - unique.size;
+  const kept = [...unique].filter(([key]) => !withheld.has(key)).map(([, h]) => h);
+  const hidden = (name) => term(name, 'unknown', `${withheld.size} conflicting duplicate(s) withheld`);
   const openRuns = new Set(holds.filter((h) => h.independentWorkOpen).map((h) => h.runId));
   const automatable = kept.filter((h) => !OWNER_HOLD_CODES.includes(h.code));
   const owned = kept.filter((h) => OWNER_HOLD_CODES.includes(h.code));
@@ -140,12 +149,16 @@ export function batch(holds) {
       : incomplete.length
         ? term('options', 'unknown', incomplete.join(', '))
         : term('options', 'pass', `${ready.length} carded hold(s) complete`),
-    automatable.length
-      ? term('automatable', 'fail', `${automatable.length} automatable hold(s) return to their run`)
-      : term('automatable', 'pass', 'none'),
-    ready.length
-      ? term('owner', 'fail', `${ready.length} owner hold(s) for ${byOwner.size} owner(s)`)
-      : term('owner', 'pass', `no card; ${deferred.length} deferred`),
+    withheld.size
+      ? hidden('automatable')
+      : automatable.length
+        ? term('automatable', 'fail', `${automatable.length} automatable hold(s) return to their run`)
+        : term('automatable', 'pass', 'none'),
+    withheld.size
+      ? hidden('owner')
+      : ready.length
+        ? term('owner', 'fail', `${ready.length} owner hold(s) for ${byOwner.size} owner(s)`)
+        : term('owner', 'pass', `no card; ${deferred.length} deferred`),
   ];
   const known = terms.every((t) => t.state !== 'unknown');
   const cards = known ? [...byOwner].map(([owner, items]) => ({ owner, items })) : null;
