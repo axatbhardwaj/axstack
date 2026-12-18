@@ -2,7 +2,7 @@ import { gitArgv, gitEnv } from './git-argv.js';
 
 const text = value => typeof value === 'string' && value.trim().length > 0;
 const testPath = path => /(?:^|\/)(?:tests?|__tests__)\//.test(path)
-  || /(?:\.(?:test|spec)|_test)\.[^/]+$|(?:^|\/)test_[^/]*\.[^/]+$/.test(path);
+  || /(?:\.(?:test|spec)|_test|(?:^|\/)test_[^/]*)\.(?:js|mjs|cjs|jsx|ts|mts|cts|tsx|py|rb|go|rs|java|kt|swift|php|ex|exs|cs|dart|scala|lua)$/.test(path);
 
 function git(repo, ...args) {
   const result = Bun.spawnSync(gitArgv('-C', repo, ...args), {
