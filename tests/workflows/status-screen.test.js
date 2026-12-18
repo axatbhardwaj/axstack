@@ -402,3 +402,24 @@ test('recursively reversed keys give the same fingerprint', () => {
   expect(JSON.stringify(reversed(value))).not.toBe(JSON.stringify(value));
   expect(json(reversed(value)).fingerprint).toBe(json(value).fingerprint);
 });
+
+// Every derived screen field gets the same single-line check, so that no status line token can add or hide a line.
+for (const [label, token, bad, field] of [
+  ['NEL in state', 'state=waiting', 'state=a\u0085b', 'wait'],
+  ['ESC in state', 'state=waiting', 'state=a\u001b[2Jb', 'wait'],
+  ['NUL in state', 'state=waiting', 'state=a\u0000b', 'wait'],
+  ['ESC in PR checks', ':pass ', ':pa\u001bss ', 'wait'],
+  ['NUL in a wait URL', `wait=${pr}`, `wait=${pr}\u0000`, 'wait'],
+  ['NEL in the hold code', 'hold=consent:', 'hold=con\u0085sent:', 'wait'],
+  ['ESC in the hold owner', ':owner-a', ':owner\u001b-a', 'owner'],
+  ['NEL in next', 'next=merge', 'next=me\u0085rge', 'next'],
+]) {
+  test(`${label} is refused with exit 2`, () => {
+    const line = status().replace(token, bad);
+    expect(line).not.toBe(status());
+    expect(parseStatus(line)).not.toBeNull();
+    const out = json(input({ statusLine: line }));
+    expect([out.code, state(out, field), out.screen]).toEqual([2, 'fail', null]);
+    expect(render(input({ statusLine: line })).code).toBe(2);
+  });
+}
