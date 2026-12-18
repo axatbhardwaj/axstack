@@ -5,14 +5,15 @@ const help = `Usage: bun inline-glass-check.js [--json] FILE
   --json  Print {sha256, findings: [{rule, target, detail}]} instead of finding lines.
   --help  Show input, output and effects.
 The embed supplies an opaque html background. Reset it unconditionally in the
-page. Keep body and its first child transparent when that child is a block
-container such as main, div or section. Use explicit html and body tags.
+page with an unlayered rule or !important. Keep body and its first content
+child transparent when that child is a block container such as main, div or
+section. Use explicit html and body tags.
 Use transparent or color-mix() of a T3 theme token and transparent at up to 34%
-for inner backgrounds. Use .mark as a standalone selector or an inline element
-class for small solid data marks. SVG fill is outside the background check.
+for inner backgrounds. Use .mark on the selector subject or inline element for
+small solid data marks. SVG stylesheets are checked for shell paint and palette switches.
 Checks authored declarations conservatively, including conditional rules and
 overridden values. It cannot run scripts, load stylesheets or compute layout.
-Use simple background selectors. Unsupported selectors cannot prove shell fit.
+Shell checks use the selector subject and approximate dynamic states.
 Effects: reads only FILE and prints to stdout or stderr. No writes or network.
 Exit: 0 pass, 1 usage/read error, 2 findings.`;
 
@@ -22,7 +23,7 @@ const wrapperTags = new Set('article aside blockquote details dialog div fieldse
 const paletteQuery = /\(\s*prefers-color-scheme\b/i;
 const marker = `data-glass-${crypto.randomUUID()}`;
 const cssAtom = /\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\\(?:[\da-f]{1,6}[\t\n\f\r ]?|[\s\S])/gi;
-const selectorTokens = /\[\s*data-theme(?=[\s~|^$*=\]])(?:[^\]"']|"[^"]*"|'[^']*')*\]|::[\w-]+|:(?:root|hover|active|focus(?:-visible|-within)?|visited|target|before|after|first-line|first-letter)(?![\w-])/gi;
+const cssTokens = new RegExp(`${cssAtom.source}|[()\\[\\]{};,>+~:.\\s]`, 'gi');
 
 function cssText(source) {
   return source.replace(cssAtom, (token) => token.startsWith('/*') ? ' ' : token);
@@ -36,21 +37,30 @@ function cssName(source) {
   });
 }
 
-// Walk CSS punctuation outside strings, functions and attribute selectors.
-function* punctuation(css) {
-  let depth = 0;
-  const tokens = new RegExp(`${cssAtom.source}|[()\\[\\]{};,]`, 'gi');
-  for (const { 0: token, index } of css.matchAll(tokens)) {
-    if (token === '(' || token === '[') depth++;
-    else if (token === ')' || token === ']') depth--;
-    else if (depth === 0 && token.length === 1) yield { token, index };
+// Keep functions and attribute selectors whole. A stray closer cannot hide later tokens.
+function* cssUnits(css) {
+  const closers = [];
+  let start;
+  for (const { 0: token, index } of css.matchAll(cssTokens)) {
+    if (token === '(' || token === '[') {
+      if (!closers.length) start = index;
+      closers.push(token === '(' ? ')' : ']');
+    } else if (closers.length) {
+      if (token === closers.at(-1)) {
+        closers.pop();
+        if (!closers.length) yield { token: css.slice(start, index + 1), index: start };
+      }
+    } else {
+      yield { token, index };
+    }
   }
+  if (closers.length) yield { token: css.slice(start), index: start, unclosed: true };
 }
 
 function commaList(source) {
   let start = 0;
   const parts = [];
-  for (const { token, index } of punctuation(source)) {
+  for (const { token, index } of cssUnits(source)) {
     if (token !== ',') continue;
     parts.push(source.slice(start, index).trim());
     start = index + 1;
@@ -58,22 +68,26 @@ function commaList(source) {
   return [...parts, source.slice(start).trim()];
 }
 
-function declarations(css, onBackground, onPalette, inline = false) {
-  const scopes = [{ selectors: [], conditional: false }];
+function declarations(css, onBackground, onPalette, onUnclosed, inline = false) {
+  const scopes = [{ selectors: [], conditional: false, layered: false }];
   let start = 0;
   function declaration(text) {
-    const { selectors, conditional } = scopes.at(-1);
+    const { selectors, conditional, layered } = scopes.at(-1);
     if (!inline && !selectors.length) return;
     const colon = text.indexOf(':');
     if (colon < 0) return;
     const property = cssName(text.slice(0, colon).trim()).toLowerCase();
     if (!['background', 'background-color', 'background-image', 'all'].includes(property)) return;
-    const value = text.slice(colon + 1).replace(/!\s*important\s*$/i, '').trim();
+    const raw = text.slice(colon + 1);
+    const priority = /!\s*important\s*$/i;
+    const important = priority.test(raw);
+    const value = raw.replace(priority, '').trim();
     if (!value) return;
-    for (const target of inline ? [null] : selectors) onBackground({ target, conditional, property, value });
+    for (const target of inline ? [null] : selectors) onBackground({ target, conditional, layered, important, property, value });
   }
-  for (const { token, index } of punctuation(css)) {
-    if (token === ',') continue;
+  for (const { token, index, unclosed } of cssUnits(css)) {
+    if (unclosed) return onUnclosed();
+    if (token !== '{' && token !== '}' && token !== ';') continue;
     const text = css.slice(start, index).trim();
     start = index + 1;
     if (token === '{') {
@@ -81,13 +95,14 @@ function declarations(css, onBackground, onPalette, inline = false) {
       if (text.startsWith('@')) {
         const name = cssName(text).toLowerCase();
         if (/^@media\b/.test(name) && paletteQuery.test(name)) onPalette();
-        scopes.push({ ...parent, conditional: parent.conditional || !/^@layer\b/.test(name) });
+        const layer = /^@layer\b/.test(name);
+        scopes.push({ ...parent, conditional: parent.conditional || !layer, layered: parent.layered || layer });
       } else {
         const selectors = commaList(text);
         scopes.push({
           selectors: parent.selectors.length ? parent.selectors.flatMap((outer) =>
             selectors.map((inner) => inner.includes('&') ? inner.replaceAll('&', outer) : `${outer} ${inner}`)) : selectors,
-          conditional: parent.conditional,
+          conditional: parent.conditional, layered: parent.layered,
         });
       }
     } else {
@@ -107,20 +122,31 @@ function transparent({ property, value }) {
   return property === 'background' && /^(?:transparent(?:\s+none)?|none(?:\s+transparent)?)$/.test(color);
 }
 
+function functionBody(value, name) {
+  if (!value.toLowerCase().startsWith(`${name}(`)) return null;
+  const first = cssUnits(value).next();
+  if (first.done === true) return null;
+  const group = first.value;
+  return group.index === name.length && !group.unclosed && group.index + group.token.length === value.length
+    ? group.token.slice(1, -1) : null;
+}
+
 function tint(value) {
-  const mix = /^color-mix\(([\s\S]*)\)$/i.exec(value);
-  if (!mix) return false;
-  const [space, ...colors] = commaList(mix[1]);
+  const mix = functionBody(value, 'color-mix');
+  if (mix === null) return false;
+  const [space, ...colors] = commaList(mix);
   if (!/^in\s+[\w-]+(?:\s+(?:shorter|longer|increasing|decreasing)\s+hue)?$/i.test(space)
     || colors.length !== 2) return false;
   const parts = colors.map((color) => {
-    const weight = /\s+((?:\d*\.)?\d+)%$/.exec(color);
-    return { color: weight ? color.slice(0, weight.index) : color, weight: weight ? Number(weight[1]) : null };
+    const end = /\s+((?:\d*\.)?\d+)%$/.exec(color);
+    if (end) return { color: color.slice(0, end.index), weight: Number(end[1]) };
+    const start = /^((?:\d*\.)?\d+)%\s+/.exec(color);
+    return { color: start ? color.slice(start[0].length) : color, weight: start ? Number(start[1]) : null };
   });
   const clear = parts.find((part) => /^transparent$/i.test(part.color));
   const solid = parts.find((part) => part !== clear);
-  const variable = /^var\(\s*(--[\w-]+)\s*(?:,[\s\S]+)?\)$/i.exec(solid.color);
-  if (!clear || !variable || !themeToken.test(variable[1])) return false;
+  const variable = functionBody(solid.color, 'var');
+  if (!clear || variable === null || !themeToken.test(commaList(variable)[0])) return false;
   const opaque = solid.weight ?? (clear.weight === null ? 50 : 100 - clear.weight);
   const alphaZero = clear.weight ?? 100 - opaque;
   const total = opaque + alphaZero;
@@ -129,22 +155,124 @@ function tint(value) {
 }
 
 function solidMark({ property, value }) {
-  return property === 'background-color' || property === 'background'
-    && /^(?:#[\da-f]+|[\w-]+|(?:var|rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\([\s\S]*\))$/i.test(value);
+  if (property === 'background-color') return true;
+  if (property !== 'background') return false;
+  if (/^(?:#[\da-f]+|[\w-]+)$/i.test(value)) return true;
+  const name = /^(var|rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\(/i.exec(value)?.[1];
+  return !!name && functionBody(value, name.toLowerCase()) !== null;
 }
 
-function shellSubject(target) {
-  let stateful = false;
-  let pseudoElement = false;
-  const tokens = new RegExp(`${cssAtom.source}|${selectorTokens.source}`, 'gi');
-  const selector = target.replace(tokens, (token) => {
-    if (/^:root$/i.test(token)) return ':not(:not(html))';
-    if (/^::|^:(?:before|after|first-line|first-letter)$/i.test(token)) pseudoElement = true;
-    if (!/^[:\[]/.test(token)) return token;
-    stateful = true;
-    return '';
-  });
-  return { selector, stateful, pseudoElement };
+const noMatch = 0;
+const possibleMatch = 1;
+const definiteMatch = 2;
+const shellParents = { wrapper: 'body', body: 'html' };
+const pseudoElements = new Set(['before', 'after', 'first-line', 'first-letter']);
+const states = new Set((
+  'active any-link autofill blank defined dir empty first-child first-of-type focus focus-visible focus-within ' +
+  'fullscreen has hover indeterminate invalid lang last-child last-of-type link modal nth-child nth-last-child ' +
+  'nth-last-of-type nth-of-type only-child only-of-type open optional out-of-range placeholder-shown popover-open ' +
+  'read-only read-write required target user-invalid user-valid valid visited checked disabled enabled'
+).split(' '));
+const invalidSelector = { evaluate: () => noMatch, mark: false, weighted: false, valid: false };
+
+function selectorChain(selector) {
+  const parts = [];
+  let start = 0;
+  let relation;
+  for (const { token, index } of cssUnits(selector)) {
+    if (!/^[\s>+~]$/.test(token)) continue;
+    const compound = selector.slice(start, index);
+    if (compound) {
+      parts.push({ compound, relation });
+      relation = ' ';
+    }
+    if (token.trim()) relation = token;
+    start = index + 1;
+  }
+  const compound = selector.slice(start);
+  if (compound) parts.push({ compound, relation });
+  return parts;
+}
+
+function compileCompound(compound, match) {
+  const units = [...cssUnits(compound)];
+  const filters = [];
+  let basic = '';
+  let cursor = 0;
+  let mark = false;
+  let weighted = false;
+  for (const [position, { token, index, unclosed }] of units.entries()) {
+    if (unclosed) return invalidSelector;
+    if (index < cursor) continue;
+    if (token === '.' && /^\.mark(?![\w\\\u0080-\uffff-])/.test(compound.slice(index))) mark = true;
+    if (/^\[\s*data-theme(?:[\s~|^$*=]|\])/i.test(token)) {
+      basic += compound.slice(cursor, index);
+      cursor = index + token.length;
+      filters.push(() => possibleMatch);
+      weighted = true;
+    }
+    if (token !== ':') continue;
+    const pseudo = /^(:{1,2})([\w-]+)/.exec(compound.slice(index));
+    if (!pseudo) continue;
+    const name = pseudo[2].toLowerCase();
+    if (pseudo[1] === '::' || pseudoElements.has(name)) return { evaluate: () => noMatch, mark, weighted, pseudoElement: true };
+    basic += compound.slice(cursor, index);
+    cursor = index + pseudo[0].length;
+    const next = units[position + 1];
+    const args = next?.index === cursor && !next.unclosed && next.token.startsWith('(') ? next.token : null;
+    if (args) cursor += args.length;
+
+    if (name === 'root' || name === 'scope') {
+      filters.push((shell) => shell === 'html' ? definiteMatch : noMatch);
+      weighted = true;
+    } else if (args && ['is', 'where', 'not'].includes(name)) {
+      const parsed = commaList(args.slice(1, -1)).map((item) => compileSelector(item, match));
+      const branches = parsed.filter((branch) => branch.valid && !branch.pseudoElement);
+      if (!branches.length || (name === 'not' && branches.length !== parsed.length)) return invalidSelector;
+      filters.push((shell) => {
+        const result = Math.max(noMatch, ...branches.map((branch) => branch.evaluate(shell)));
+        return name === 'not' ? definiteMatch - result : result;
+      });
+      weighted ||= name !== 'where' && branches.some((branch) => branch.weighted);
+    } else if (states.has(name)) {
+      const eligible = name === 'checked' ? match('input, option')
+        : name === 'disabled' || name === 'enabled' ? match('button, input, select, textarea, optgroup, option, fieldset') : null;
+      filters.push((shell) => !eligible || eligible(shell) ? possibleMatch : noMatch);
+      weighted = true;
+    } else {
+      return invalidSelector;
+    }
+  }
+  basic += compound.slice(cursor);
+  const matches = match(basic || '*');
+  if (!matches) return invalidSelector;
+  return {
+    evaluate: (shell) => matches(shell) ? Math.min(definiteMatch, ...filters.map((filter) => filter(shell))) : noMatch,
+    mark,
+    weighted: weighted || !!basic.replaceAll('*', ''),
+    valid: true,
+  };
+}
+
+function compileSelector(selector, match) {
+  const parts = selectorChain(selector).map(({ compound, relation }) => ({ ...compileCompound(compound, match), relation }));
+  if (!parts.length || parts.some((part) => part.valid === false)) return invalidSelector;
+  function evaluate(shell, index = parts.length - 1) {
+    if (!shell || index < 0) return noMatch;
+    const part = parts[index];
+    const current = part.evaluate(shell);
+    if (current === noMatch || !part.relation) return current;
+    if (part.relation === '+' || part.relation === '~') return shell === 'html' ? noMatch : possibleMatch;
+    const parent = shellParents[shell];
+    const closest = evaluate(parent, index - 1);
+    const ancestor = part.relation === ' ' ? evaluate(shellParents[parent], index - 1) : noMatch;
+    return Math.min(current, Math.max(closest, ancestor));
+  }
+  return {
+    evaluate, mark: parts.at(-1).mark, valid: true,
+    weighted: parts.some((part) => part.weighted),
+    pseudoElement: parts.some((part) => part.pseudoElement),
+  };
 }
 
 function attr(element, name) {
@@ -168,6 +296,7 @@ async function inspect(bytes) {
   const sources = [];
   let hasHtml = false;
   let hasBody = false;
+  let firstContent = true;
   const html = await new HTMLRewriter()
     .on('html, body', { element(element) {
       const tag = element.tagName.toLowerCase();
@@ -175,7 +304,9 @@ async function inspect(bytes) {
       if (tag === 'body') hasBody = true;
       element.setAttribute(marker, tag);
     } })
-    .on('body > :first-child', { element(element) {
+    .on('body > :not(style, script, template, link, meta, noscript)', { element(element) {
+      if (!firstContent) return;
+      firstContent = false;
       if (wrapperTags.has(element.tagName.toLowerCase())) element.setAttribute(marker, 'wrapper');
     } })
     .on('*', { element(element) {
@@ -203,53 +334,57 @@ async function inspect(bytes) {
       text(chunk) { sources.at(-1).css += chunk.text; },
     })
     .on('template style', { element() { sources.at(-1).conditional = true; } })
+    .on('svg style', { element() { sources.at(-1).svg = true; } })
     .transform(new Response(bytes)).text();
 
   let rootReset = false;
   function check(rule) {
-    const { property, value, target, shell, mark } = rule;
+    const { property, value, target, shell, mark, svg } = rule;
     if (transparent(rule)) return;
     if (shell) add('transparent-shell', target, `${property} must be transparent`);
-    else if (!(mark && solidMark(rule)) && !(['background', 'background-color'].includes(property) && tint(value))) {
+    else if (!svg && !(mark && solidMark(rule)) && !(['background', 'background-color'].includes(property) && tint(value))) {
       add('glass-cards', target, `${property} must be transparent or a T3 tint at most ${maxTint}%`);
     }
   }
 
   const rules = [];
-  for (const { css, inline, conditional, palette, legacy } of sources) {
+  for (const { css, inline, conditional, palette, legacy, svg } of sources) {
     if (palette) add('no-palette-switch', palette, 'prefers-color-scheme bypasses the live T3 theme');
     else if (legacy) rules.push({ property: legacy, value: '', ...inline });
     else declarations(cssText(css), (rule) => {
-      rules.push(inline ? { ...rule, ...inline } : { ...rule, conditional: conditional || rule.conditional, mark: rule.target === '.mark' });
-    }, () => add('no-palette-switch', 'style', 'prefers-color-scheme bypasses the live T3 theme'), !!inline);
+      rules.push(inline ? { ...rule, ...inline } : { ...rule, conditional: conditional || rule.conditional, svg });
+    }, () => add('no-palette-switch', 'style', 'prefers-color-scheme bypasses the live T3 theme'),
+    () => add('invalid-css', inline?.target ?? 'style', 'unclosed CSS function or attribute selector'), !!inline);
   }
 
   const rewriter = new HTMLRewriter();
-  for (const rule of rules) {
-    const resetsBackground = rule.property !== 'background-image' && transparent(rule);
-    if (rule.tag) {
-      if (rule.tag === 'html' && resetsBackground) rootReset = true;
-      continue;
-    }
-    // Match the static subject of a state selector to catch shell paint in any state.
-    const { selector, stateful, pseudoElement } = shellSubject(rule.target);
-    if (pseudoElement) continue;
+  const cached = new Map();
+  function match(selector) {
+    if (cached.has(selector)) return cached.get(selector);
+    const shells = new Set();
     try {
-      rewriter.on(selector || '*', { element(element) {
-        rule.shell ||= element.hasAttribute(marker);
-        if (element.getAttribute(marker) === 'html' && !stateful
-          && !rule.conditional && resetsBackground) rootReset = true;
-      } });
+      rewriter.on(selector, { element(element) { shells.add(element.getAttribute(marker)); } });
     } catch {
-      rule.unmatched = true;
+      cached.set(selector, null);
+      return null;
     }
+    const includes = (shell) => shells.has(shell);
+    cached.set(selector, includes);
+    return includes;
   }
+  const selectors = rules.map((rule) => rule.tag ? null : compileSelector(rule.target, match));
   rewriter.transform(html);
-  for (const rule of rules) {
-    if (rule.unmatched && !transparent(rule) && /^[:\w.#*\[]/.test(rule.target)) {
-      add('transparent-shell', rule.target, 'unsupported selector cannot establish shell transparency');
-    } else {
+  for (const [index, rule] of rules.entries()) {
+    const resets = rule.property !== 'background-image' && transparent(rule);
+    if (rule.tag) {
+      if (rule.tag === 'html' && resets) rootReset = true;
       check(rule);
+    } else {
+      const { evaluate, mark, weighted } = selectors[index];
+      if (resets && !rule.conditional && (rule.important || (!rule.layered && weighted))
+        && evaluate('html') === definiteMatch) rootReset = true;
+      const shell = ['html', 'body', 'wrapper'].some((part) => evaluate(part) !== noMatch);
+      check({ ...rule, shell, mark });
     }
   }
   if (!rootReset || !hasHtml) findings.unshift({
