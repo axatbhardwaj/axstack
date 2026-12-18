@@ -88,7 +88,8 @@ names, hold codes and identities only: no message text, receipt or reference val
 Freshness: none of its own. tracker-receipt judges the read against the current time (default 900 s age);
 consent-ref reads the clock once; forge-collect reads the forge twice now.
 Files and services: reads --input; spawns hold-check.js, tracker-receipt.js and consent-ref.js (no writes, no
-network), forge-collect.js (two read-only gh api graphql queries, only for a matching forge object) and
+network), forge-collect.js (two read-only gh api graphql queries, only for a matching forge object, with GH_HOST
+pinned to github.com and GH_ENTERPRISE_TOKEN, GITHUB_ENTERPRISE_TOKEN and GH_REPO removed from its environment) and
 decision-record.js, whose write of --decisions (with its temporary file and PATH.lock) is the only write.
 No Git, SSH or T3 calls.
 Nothing grants, unblocks or persists consent: output never grants authority and always carries grantsAuthority:false.
@@ -133,11 +134,12 @@ function parseInput(data) {
 
 // Spawn one helper CLI with the same Bun; its JSON output is trusted only when it names the tool and grants nothing.
 // A launch that throws (an argv over the kernel limit, a missing binary) is caught here, so that later terms still run.
-function spawn(tool, args, input) {
+function spawn(tool, args, input, env = process.env) {
   let r;
   try {
     r = Bun.spawnSync([process.execPath, '--no-env-file', `${import.meta.dir}/${tool}.js`, ...args, '--json'], {
       stdin: input === undefined ? 'ignore' : Buffer.from(JSON.stringify(input)), stdout: 'pipe', stderr: 'pipe', timeout: TIMEOUT_MS,
+      env,
     });
   } catch {
     return { exit: null, out: null, started: false };
@@ -297,8 +299,16 @@ function forgeCheck(forge, scope) {
   const key = scope.prs[0] ?? (scope.prWait ? null : prKey(forge.repo, forge.pr));
   if (!key) return result(term('forge', 'unknown', { reason: 'the PR wait names no comparable pull request' }));
   if (prKey(forge.repo, forge.pr) !== key) return result(term('forge', 'unknown', { reason: 'forge coordinates do not match the PR wait' }));
-  const r = spawn('forge-collect', ['collect', '--repo', forge.repo, '--pr', String(forge.pr)]);
+  const r = spawn('forge-collect', ['collect', '--repo', forge.repo, '--pr', String(forge.pr)], undefined, githubEnv());
   return result(fromHelper('forge', r, { pr: key, blockers: r.out?.blockers ?? null }), key, verifiedBase(r.out));
+}
+
+// The composer binds every PR identity to github.com, so the forge child reads github.com whatever the caller's gh
+// environment says: GH_HOST is pinned and the enterprise tokens and GH_REPO are dropped.
+function githubEnv() {
+  const env = { ...process.env, GH_HOST: 'github.com' };
+  for (const name of ['GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'GH_REPO']) delete env[name];
+  return env;
 }
 
 // One axis: any known value that differs is a mismatch; a match needs a complete scope and at least one known value.
