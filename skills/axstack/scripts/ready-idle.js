@@ -1,11 +1,162 @@
-// Read-only ready-idle check. Scaffold only: list is not implemented yet.
-export function main(args, io = { stdout: (t) => process.stdout.write(t), stderr: (t) => process.stderr.write(t) }) {
-  if (args.includes('--help')) {
-    io.stdout('Usage:\n  bun skills/axstack/scripts/ready-idle.js list --map FILE --children FILE --merged FILE [--now ISO] [--json]\n');
-    return 0;
+// Read-only ready-idle check: lists tickets whose dependencies merged but which have no running author, reviewer
+// or Council child, from saved inputs. Children match by exact ticket id only, never by title. It never grants
+// authority and makes no T3, network or Git call.
+import { readFileSync } from 'node:fs';
+
+export const ROLES = ['author', 'reviewer', 'council', 'sweeper', 'other'];
+export const BUSY_ROLES = ['author', 'reviewer', 'council'];
+// T3 task statuses, as launch-check.js and the review-manager t3_thread_list filter use them.
+export const ACTIVE_STATUSES = ['preparing', 'queued', 'starting', 'running', 'waiting'];
+export const STOPPED_STATUSES = ['idle', 'completed', 'failed', 'cancelled', 'interrupted', 'rolled_back'];
+export const TERM_IDS = ['snapshot', 'children', 'merged', 'ready-idle'];
+export const FRESH_MS = 10 * 60 * 1000;
+const SKEW_MS = 60 * 1000;
+// Reserved so that a ticket id can never read as the none or unknown line.
+const RESERVED = new Set(['none', 'unknown']);
+const MAX_BYTES = 1024 * 1024;
+
+const help = `Usage:
+  bun skills/axstack/scripts/ready-idle.js list --map FILE --children FILE --merged FILE [--now ISO] [--json]
+
+list prints the tickets that are ready but idle: not merged, every dependency merged, and no running author,
+reviewer or council child for that exact ticket id.
+
+Flags:
+  --map FILE       The ticket map ticket-check reads. Only tickets[].id and tickets[].dependencies are read:
+                   ids are unique non-blank strings without whitespace (not "none" or "unknown") and every
+                   dependency names a ticket in the map.
+  --children FILE  {format:"axstack-children/1", capturedAt:ISO, children:[{ticket, role, status, run}]}, which the
+                   driver saves from its own task_status and t3_thread_list reads. ticket is an exact map id; role
+                   is author|reviewer|council|sweeper|other; status is the T3 task status. run, titles and any
+                   other field are not read and never printed. A child is never matched by title.
+  --merged FILE    {format:"axstack-merged/1", tickets:[id, ...]}.
+  --now ISO        The clock for freshness (default: the current time).
+  --json           Print the JSON report instead of the one text line.
+  --help           Show this help.
+
+Running statuses: ${ACTIVE_STATUSES.join(' ')}. Stopped statuses: ${STOPPED_STATUSES.join(' ')}.
+  A ticket is busy only while an author, reviewer or council child for its exact id has a running status.
+Freshness: capturedAt must be at most 10 minutes before --now and at most 1 minute after it, else snapshot is unknown.
+Terms, in order (state pass|fail|unknown):
+  snapshot    capturedAt parses and is fresh.
+  children    every child is an object with a map ticket id, a known role and a known status.
+  merged      every merged id is a map ticket.
+  ready-idle  pass when no ticket is ready and idle, fail when any is, unknown when an earlier term is unknown.
+Output: text prints exactly one line, "READY-IDLE <id> <id>..." in map order, "READY-IDLE none", or
+  "READY-IDLE unknown". --json prints {schemaVersion:1, tool:"ready-idle", mode:"list", terms, grantsAuthority:false,
+  readyIdle:[ids] | null when unknown}. Output never includes thread text, run ids or titles; evidence names child
+  positions and fields only.
+Side effects: none. Reads only the three files (at most 1 MiB each); writes nothing; no T3, network, Git or SSH call.
+Output never grants authority: every report carries grantsAuthority:false.
+Exit codes: 0 READY-IDLE none, 1 invalid input or usage, 2 any ready-idle ticket or any unknown term.
+`;
+
+class Usage extends Error {}
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isId = (v) => typeof v === 'string' && v.length > 0 && !/\s/u.test(v);
+const term = (name, state, evidence) => ({ term: name, state, evidence });
+
+function parseMap(data) {
+  if (!isObj(data) || !Array.isArray(data.tickets) || data.tickets.length === 0) throw new Usage('--map needs a non-empty tickets array');
+  const ids = data.tickets.map((t, i) => {
+    if (!isObj(t) || !isId(t.id) || RESERVED.has(t.id)) throw new Usage(`--map ticket ${i + 1} needs a usable id`);
+    return t.id;
+  });
+  if (new Set(ids).size !== ids.length) throw new Usage('--map ticket ids must be unique');
+  const known = new Set(ids);
+  return data.tickets.map((t, i) => {
+    if (!Array.isArray(t.dependencies) || !t.dependencies.every((d) => known.has(d))) {
+      throw new Usage(`--map ticket ${i + 1} dependencies must name map tickets`);
+    }
+    return { id: t.id, dependencies: t.dependencies };
+  });
+}
+
+function childProblem(c, known) {
+  if (!isObj(c)) return 'is not an object';
+  if (typeof c.ticket !== 'string' || !known.has(c.ticket)) return 'ticket is not a map id';
+  if (!ROLES.includes(c.role)) return 'role is unknown';
+  if (![...ACTIVE_STATUSES, ...STOPPED_STATUSES].includes(c.status)) return 'status is unknown';
+  return null;
+}
+
+// Pure check over parsed inputs; throws Usage on invalid input.
+export function listReadyIdle({ map, children, merged, now }) {
+  const tickets = parseMap(map);
+  if (!isObj(children) || children.format !== 'axstack-children/1' || !Array.isArray(children.children)) {
+    throw new Usage('--children must be axstack-children/1 with a children array');
   }
-  io.stderr('ready-idle error: list is not implemented\n');
-  return 1;
+  if (!isObj(merged) || merged.format !== 'axstack-merged/1' || !Array.isArray(merged.tickets)
+    || !merged.tickets.every((id) => typeof id === 'string')) {
+    throw new Usage('--merged must be axstack-merged/1 with a tickets array of strings');
+  }
+  const known = new Set(tickets.map((t) => t.id));
+  const captured = typeof children.capturedAt === 'string' ? Date.parse(children.capturedAt) : Number.NaN;
+  const age = now - captured;
+  const snapshot = Number.isNaN(captured) ? term('snapshot', 'unknown', 'capturedAt is missing or does not parse')
+    : age > FRESH_MS ? term('snapshot', 'unknown', `capturedAt is older than ${FRESH_MS / 60000} minutes`)
+      : age < -SKEW_MS ? term('snapshot', 'unknown', 'capturedAt is in the future')
+        : term('snapshot', 'pass', 'capturedAt is fresh');
+  const problems = children.children.map((c, i) => [i + 1, childProblem(c, known)]).filter(([, p]) => p !== null);
+  const kids = problems.length ? term('children', 'unknown', problems.map(([i, p]) => `child ${i} ${p}`).join('; '))
+    : term('children', 'pass', `${children.children.length} children readable`);
+  const strays = merged.tickets.filter((id) => !known.has(id)).length;
+  const done = strays ? term('merged', 'unknown', `${strays} merged ids are not map tickets`)
+    : term('merged', 'pass', `${merged.tickets.length} merged`);
+  const terms = [snapshot, kids, done];
+  let readyIdle = null;
+  if (terms.some((t) => t.state === 'unknown')) terms.push(term('ready-idle', 'unknown', 'an earlier term is unknown'));
+  else {
+    const isMerged = new Set(merged.tickets);
+    const busy = new Set(children.children.filter((c) => BUSY_ROLES.includes(c.role) && ACTIVE_STATUSES.includes(c.status))
+      .map((c) => c.ticket));
+    readyIdle = tickets.filter((t) => !isMerged.has(t.id) && t.dependencies.every((d) => isMerged.has(d)) && !busy.has(t.id))
+      .map((t) => t.id);
+    terms.push(readyIdle.length ? term('ready-idle', 'fail', `${readyIdle.length} ready tickets have no running child`)
+      : term('ready-idle', 'pass', 'every ready ticket has a running child'));
+  }
+  return { schemaVersion: 1, tool: 'ready-idle', mode: 'list', terms, grantsAuthority: false, readyIdle };
+}
+
+function readJson(path, flag) {
+  let bytes;
+  try { bytes = readFileSync(path); } catch { throw new Usage(`${flag} could not be read`); }
+  if (bytes.length > MAX_BYTES) throw new Usage(`${flag} is over 1 MiB`);
+  try { return JSON.parse(bytes.toString('utf8')); } catch { throw new Usage(`${flag} is not JSON`); }
+}
+
+const VALUE_FLAGS = ['--map', '--children', '--merged', '--now'];
+function parseArgs(args) {
+  const [mode, ...rest] = args;
+  if (mode !== 'list') throw new Usage('pass list; use --help');
+  const o = { json: false };
+  for (let i = 0; i < rest.length; i++) {
+    const flag = rest[i];
+    if (flag === '--json') o.json = true;
+    else if (VALUE_FLAGS.includes(flag) && o[flag] === undefined && rest[i + 1] !== undefined && !rest[i + 1].startsWith('--')) {
+      o[flag] = rest[++i];
+    } else throw new Usage('unexpected argument; use --help');
+  }
+  for (const flag of VALUE_FLAGS.slice(0, 3)) if (o[flag] === undefined) throw new Usage(`list needs ${flag} FILE`);
+  const now = o['--now'] === undefined ? Date.now() : Date.parse(o['--now']);
+  if (Number.isNaN(now)) throw new Usage('--now must be an ISO time');
+  return { ...o, now };
+}
+
+export function main(args, io = { stdout: (t) => process.stdout.write(t), stderr: (t) => process.stderr.write(t) }) {
+  try {
+    if (args.includes('--help')) { io.stdout(help); return 0; }
+    const o = parseArgs(args);
+    const out = listReadyIdle({ map: readJson(o['--map'], '--map'), children: readJson(o['--children'], '--children'),
+      merged: readJson(o['--merged'], '--merged'), now: o.now });
+    const line = out.readyIdle === null ? 'unknown' : out.readyIdle.length ? out.readyIdle.join(' ') : 'none';
+    io.stdout(o.json ? `${JSON.stringify(out)}\n` : `READY-IDLE ${line}\n`);
+    return out.readyIdle?.length === 0 ? 0 : 2;
+  } catch (error) {
+    // Usage messages are fixed or name flags and positions; anything else is fixed, so that no input value echoes.
+    io.stderr(`ready-idle error: ${error instanceof Usage ? error.message : 'unexpected failure'}\n`);
+    return 1;
+  }
 }
 
 if (import.meta.main) process.exitCode = main(process.argv.slice(2));
