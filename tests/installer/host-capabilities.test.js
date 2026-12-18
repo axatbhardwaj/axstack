@@ -215,9 +215,12 @@ describe('parseObservation on valid samples', () => {
   test('a hostname outside the card name grammar leaves the host unknown', () => {
     for (const hostname of ['IO', 'io.lan', 'Io', 'a'.repeat(64), '-io']) {
       const obs = parse({ hostname });
-      expect([hostname, obs.host, verdict(obs.facts.cpus)]).toEqual([hostname, null, 8]);
+      expect([hostname, obs.host]).toEqual([hostname, null]);
       expect(classify({ card: card('io'), observation: obs, task: 'heavy-cpu', nowMs: NOW }).state).toBe('unknown');
     }
+    // Names the record grammar accepts keep their other facts; the rest reject the whole sample.
+    for (const hostname of ['IO', 'io.lan', 'Io']) expect(verdict(parse({ hostname }).facts.cpus)).toBe(8);
+    for (const hostname of ['a'.repeat(64), '-io']) expect(rejects(raw({ hostname }))).toBe(true);
     expect(parse({ hostname: 'io-2' }).host).toBe('io-2');
   });
 
