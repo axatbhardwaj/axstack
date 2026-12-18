@@ -577,3 +577,79 @@ test('generic sweep: every mutated io export path is judged by the declared doma
   expect(mutations.length).toBeGreaterThan(500);
   expect(failures.sort()).toEqual([]);
 }, 300000);
+
+// Council recovery named reds: decode every export before inventory, then evaluate.
+for (const [name, extra] of [['an unparseable', '{'], ['a host-less', '{}'], ['an empty-host', '{"host":""}'], ['a non-object', 'null']]) {
+  test(`${name} extra export leaves every host export unknown`, () => {
+    const { code, report } = audit((e) => { e.extra = extra; });
+    expect(code).toBe(2);
+    for (const host of HOSTS) expect(auditState(report, `${host}.export`)).toBe('unknown');
+  });
+}
+for (const [name, change] of [
+  ['an enabled task row without an id', (e) => { e.io.tasks.push({ projectId: 'synthetic-project', enabled: true }); }],
+  ['a task row without a boolean enabled', (e) => { e.io.tasks[0].enabled = 'yes'; }],
+  ['two task rows with one id', (e) => { e.io.tasks.push({ ...e.io.tasks[0] }); }],
+  ['a null task row', (e) => { e.io.tasks.push(null); }],
+]) test(`${name} makes every io term unknown`, () => {
+  const { code, report } = audit(change);
+  expect(code).toBe(2);
+  for (const term of AUDIT_TERMS) expect(auditState(report, `io.${term}`)).toBe('unknown');
+});
+test('two owners sharing one runId make runs unknown', () => {
+  const { code, report } = audit((e) => { e.io.runs.receipts[1].runId = 'run-1'; });
+  expect(code).toBe(2);
+  expect(auditState(report, 'io.runs')).toBe('unknown');
+});
+test('started and completed receipts for one owner may share a runId', () => {
+  const { code, report } = audit((e) => {
+    e.io.runs.receipts.push({ ...e.io.runs.receipts[0], status: 'started', at: '2026-12-18T11:39:00Z' });
+  });
+  expect(code).toBe(0);
+  expect(auditState(report, 'io.runs')).toBe('pass');
+});
+for (const [name, change] of [
+  ['a future receipt', (e) => { e.io.runs.receipts.push({ ...e.io.runs.receipts[0], runId: 'run-9', at: '2026-12-18T12:00:01Z' }); }],
+  ['a receipt time that only parses by rolling over', (e) => {
+    e.io.runs.receipts.push({ ...e.io.runs.receipts[0], runId: 'run-9', at: '2026-12-17T24:00:00Z' });
+  }],
+  ['a receipt with an undeclared key', (e) => { e.io.runs.receipts[0].note = 'extra'; }],
+]) test(`${name} makes runs unknown`, () => {
+  const { code, report } = audit(change);
+  expect(code).toBe(2);
+  expect(auditState(report, 'io.runs')).toBe('unknown');
+});
+test('malformed receipts stay unknown on a host without active triggers', () => {
+  const { code, report } = audit((e) => {
+    e.io.tasks[0].enabled = e.io.declared.schedules[0].enabled = false;
+    e.io.declared.workflows = e.io.registry.workflows = e.io.journal.triggers = [];
+    e.io.runs.receipts = [{ runId: 'run-1' }];
+  });
+  expect(code).toBe(2);
+  expect(auditState(report, 'io.runs')).toBe('unknown');
+});
+test('an exportedAt that only parses by rolling over is unknown', () => {
+  const { code, report } = audit((e) => { e.io.exportedAt = '2026-12-17T24:00:00Z'; }, ['--max-age-seconds', '86400']);
+  expect(code).toBe(2);
+  expect(auditState(report, 'io.export')).toBe('unknown');
+});
+test('a --now that only parses by rolling over is invalid usage', () => {
+  expect(raw(['audit', '--export', '/nonexistent.json', '--now', '2026-12-17T24:00:00Z']).code).toBe(1);
+  const { code } = audit(() => {}, ['--now', '2026-12-18T24:00:00Z']);
+  expect(code).toBe(1);
+});
+test('declared and registered triggers compare as sets', () => {
+  const { code, report } = audit((e) => {
+    e.io.declared.workflows[0].triggers = ['every 30m', 'every 1h'];
+    e.io.registry.workflows[0].triggers = ['every 1h', 'every 30m'];
+    e.io.journal.triggers.push({ triggerId: HOURLY, nextAt: '2026-12-18T12:30:00Z' });
+    e.io.runs.receipts.push({ triggerId: HOURLY, runId: 'run-3', status: 'completed', at: '2026-12-18T11:30:00Z' });
+  });
+  expect(code).toBe(0);
+  expect(auditState(report, 'io.triggers')).toBe('pass');
+});
+test('audit help documents the decode rules', () => {
+  const help = raw(['audit', '--help']).out;
+  for (const text of ['unreadable or unaccounted export makes every host export unknown', 'unique non-empty scheduledTaskId',
+    'one owner per runId', 'future receipt', 'calendar', 'before n/a', 'compared as sets']) expect(help).toContain(text);
+});
