@@ -70,7 +70,8 @@ Read-only: reads settings, quota cache (90s fresh / 6h stale fallback and holds)
 Exit codes: 0 ok, 1 error, 2 hold/blocked.`;
 
 const VALUE = ['--race', '--role', '--lab', '--purpose', '--tokens', '--mode', '--round', '--capabilities',
-  '--settings', '--usage-file', '--catalog-dir', '--cache-file', '--now', '--phase', '--evidence'];
+  '--settings', '--usage-file', '--catalog-dir', '--cache-file', '--now', '--phase', '--evidence',
+  '--linked-capabilities'];
 const MULTI = ['--author-lab', '--exclude'];
 const BOOL = ['--council', '--judge', '--budget', '--security', '--after-council', '--json'];
 // Single-role flags that a Council panel rejects, so that no flag silently narrows or skips a seat.
