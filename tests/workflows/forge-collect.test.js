@@ -182,3 +182,102 @@ test('prFile loads in pr-gate facts --pr-file with no schema error', () => {
   for (const term of ['head-match', 'checks', 'reviewers', 'merge-queue', 'pr-body']) expect(terms[term].status).toBe('pass');
   expect(terms['cross-lab-review'].evidence.reason).toBe('missing author labs');
 });
+
+const rule = (type, parameters) => ({ type, ruleset_source_type: 'Repository', ruleset_source: 'example/repo',
+  ruleset_id: 1, ...(parameters && { parameters }) });
+const queue = (merge_method = 'MERGE') => rule('merge_queue', { merge_method, grouping_strategy: 'ALLGREEN' });
+
+test('a clean PR passes every term in order, exits 0 and grants nothing', () => {
+  const { code, data } = collect(responses({ rules: [rule('deletion'), rule('non_fast_forward')] }));
+  expect(code).toBe(0);
+  expect(data).toMatchObject({ schemaVersion: 1, tool: 'forge-collect', mode: 'collect', grantsAuthority: false, blockers: [] });
+  expect(data.terms.map(({ term, state }) => `${term} ${state}`)).toEqual(['pagination', 'head-base', 'checks', 'reviews',
+    'threads', 'merge-method', 'rulesets', 'merge-queue'].map(term => `${term} pass`));
+});
+
+test('a linear-history ruleset names merge-method as the real blocker', () => {
+  const { code, data, state } = collect(responses({ rules: [rule('required_linear_history')] }));
+  expect([code, data.blockers, state.rulesets]).toEqual([2, ['merge-method'], 'pass']);
+  expect(data.terms[5].evidence.reasons).toEqual(['required_linear_history']);
+});
+
+for (const [name, change, reason] of [
+  ['settings without merge commits', { repository: { ...settings, allow_merge_commit: false } }, 'allow_merge_commit'],
+  ['squash-only pull request rules', { rules: [rule('pull_request', { allowed_merge_methods: ['squash'] })] }, 'allowed_merge_methods'],
+  ['a squash merge queue', { rules: [queue('SQUASH')] }, 'merge_queue'],
+]) {
+  test(`merge-method fails for ${name}`, () => {
+    const { state, data } = collect(responses(change));
+    expect(state['merge-method']).toBe('fail');
+    expect(data.terms[5].evidence.reasons).toEqual([reason]);
+  });
+}
+
+for (const status of [403, 404]) {
+  test(`HTTP ${status} on settings makes merge-method unknown, never pass`, () => {
+    const { code, state } = collect(responses({ repository: { httpStatus: status } }));
+    expect([code, state['merge-method'], state.rulesets]).toEqual([2, 'unknown', 'pass']);
+  });
+
+  test(`HTTP ${status} on rulesets hides no restriction behind green checks`, () => {
+    const { code, data, state } = collect(responses({ rules: { httpStatus: status } }));
+    expect([code, state.checks, state['merge-method'], state.rulesets, state['merge-queue']])
+      .toEqual([2, 'pass', 'unknown', 'unknown', 'unknown']);
+    expect(data.blockers).toEqual(['merge-method', 'rulesets', 'merge-queue']);
+    expect(data.prFile.mergeQueueEnabled).toBeNull();
+  });
+}
+
+test('linear history still fails merge-method when settings are unreadable', () => {
+  const { state } = collect(responses({ repository: { httpStatus: 403 }, rules: [rule('required_linear_history')] }));
+  expect(state['merge-method']).toBe('fail');
+});
+
+test('a full page of rules may continue, so rulesets is unknown', () => {
+  const { state } = collect(responses({ rules: Array.from({ length: 100 }, () => rule('deletion')) }));
+  expect(state.rulesets).toBe('unknown');
+});
+
+for (const [expected, rules, field, value] of [
+  ['fail', [rule('required_status_checks', { required_status_checks: [{ context: 'ci' }, { context: 'deploy' }] })],
+    'missing', ['deploy']],
+  ['pass', [rule('required_status_checks', { required_status_checks: [{ context: 'ci' }] })], 'missing', []],
+  ['unknown', [rule('update')], 'unevaluated', ['update']],
+  ['unknown', [rule('required_signatures'), rule('future_rule')], 'unevaluated', ['required_signatures', 'future_rule']],
+]) {
+  test(`rulesets ${expected} for ${rules.map(({ type }) => type).join(', ')}`, () => {
+    const { state, data } = collect(responses({ rules }));
+    expect(state.rulesets).toBe(expected);
+    expect(data.terms[6].evidence[field]).toEqual(value);
+  });
+}
+
+for (const [expected, pr] of [
+  ['fail', { autoMergeRequest: { enabledAt: '2026-01-01T00:00:00Z' }, mergeQueueEntry: null }],
+  ['fail', { mergeQueueEntry: { state: 'UNMERGEABLE', position: 0 } }],
+  ['pass', { autoMergeRequest: { enabledAt: '2026-01-01T00:00:00Z' }, mergeQueueEntry: { state: 'QUEUED', position: 1 } }],
+  ['pass', {}],
+]) {
+  test(`merge-queue ${expected} for ${JSON.stringify(pr)}`, () => {
+    const { state, data } = collect(responses({ pr, rules: [queue()] }));
+    expect([state['merge-queue'], state['merge-method'], data.prFile.mergeQueueEnabled]).toEqual([expected, 'pass', true]);
+    expect(data.prFile.autoMergeEnabled).toBe(!!pr.autoMergeRequest);
+  });
+}
+
+test('help names every gh endpoint, the input schema and no writes', () => {
+  const result = Bun.spawnSync([process.execPath, '--no-env-file', cli, '--help'], { cwd: owned });
+  const help = result.stdout.toString();
+  expect(result.exitCode).toBe(0);
+  for (const text of ['gh api graphql', 'gh api repos/OWNER/NAME', 'rules/branches/BASE', '--input FILE', 'httpStatus',
+    'No writes', 'never grants authority', ...['pagination', 'head-base', 'merge-method', 'rulesets', 'merge-queue']]) {
+    expect(help).toContain(text);
+  }
+});
+
+for (const args of [['--repo', 'example/repo'], ['--repo', 'not a repo', '--pr', '1'], ['--input', '-', '--pr', '1'], ['--bogus']]) {
+  test(`usage error exits 1: ${args.join(' ')}`, () => {
+    const result = Bun.spawnSync([process.execPath, '--no-env-file', cli, 'collect', ...args], { cwd: owned, stdin: Buffer.from('{}') });
+    expect([result.exitCode, result.stdout.toString()]).toEqual([1, '']);
+  });
+}
