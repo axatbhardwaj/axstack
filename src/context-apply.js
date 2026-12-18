@@ -1,3 +1,4 @@
+import { dlopen, FFIType } from 'bun:ffi';
 import {
   closeSync, constants, fchmodSync, fchownSync, fstatSync, lstatSync,
   mkdirSync, openSync, rmdirSync, unlinkSync,
@@ -19,25 +20,29 @@ const BACKUP_STAGE_RE = txId => new RegExp(`^\\.[a-f0-9]{64}\\.axstack-tmp-${txI
 const byDepthDesc = (a, b) => (b.split('/').length - a.split('/').length) || (a < b ? -1 : 1);
 const byDepthAsc = (a, b) => (a.path.split('/').length - b.path.split('/').length) || (a.path < b.path ? -1 : 1);
 
-function ensureDirImage(files, dir, image) {
-  const parent = dir.slice(0, dir.lastIndexOf('/'));
-  if (dir.includes('/')) files.directory(parent);
-  let stat = files.inspect(dir);
-  if (!stat) {
-    mkdirSync(`${files.home}/${dir}`, { mode: 0o700 });
-    stat = files.inspect(dir, true);
+let libcFchmod;
+function applyDirMode(fd, mode) {
+  fchmodSync(fd, mode);
+  if ((fstatSync(fd).mode & 0o7777) === mode) return;
+  if (libcFchmod === undefined) {
+    const lib = process.platform === 'darwin' ? 'libSystem.B.dylib' : 'libc.so.6';
+    libcFchmod = dlopen(lib, { fchmod: { args: [FFIType.i32, FFIType.u32], returns: FFIType.i32 } }).symbols.fchmod;
   }
+  requireSafe(libcFchmod(fd, mode) === 0);
+}
+
+function ensureDirImage(files, dir, image) {
+  if (dir.includes('/')) files.directory(dir.slice(0, dir.lastIndexOf('/')));
+  let stat = files.inspect(dir);
+  if (!stat) { mkdirSync(`${files.home}/${dir}`, { mode: 0o700 }); stat = files.inspect(dir, true); }
   requireSafe(stat?.isDirectory());
-  const full = `${files.home}/${dir}`;
-  const fd = openSync(full, constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  const fd = openSync(`${files.home}/${dir}`, constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try {
     const opened = fstatSync(fd);
     requireSafe(opened.dev === stat.dev && opened.ino === stat.ino);
     if (opened.gid !== image.gid) fchownSync(fd, process.geteuid(), image.gid);
-    if ((opened.mode & 0o777) !== image.mode) fchmodSync(fd, image.mode);
-  } finally {
-    closeSync(fd);
-  }
+    if ((fstatSync(fd).mode & 0o7777) !== image.mode) applyDirMode(fd, image.mode);
+  } finally { closeSync(fd); }
   requireSafe(sameDir(files.inspect(dir, true), image));
 }
 
@@ -47,11 +52,7 @@ function pruneEmptyDirs(files, dirs, allowedDirs, requireEmpty = false) {
     const stat = files.inspect(dir);
     if (!stat) continue;
     requireSafe(stat.isDirectory());
-    const empty = listDirSafe(files, dir).length === 0;
-    if (!empty) {
-      if (requireEmpty) requireSafe(false);
-      continue;
-    }
+    if (listDirSafe(files, dir).length) { if (requireEmpty) requireSafe(false); continue; }
     rmdirSync(`${files.home}/${dir}`);
     files.inspect(dir, true);
   }
@@ -84,6 +85,15 @@ function listBackupStages(files, txId) {
   if (!txId || !files.inspect(BACKUPS)?.isDirectory()) return [];
   const pattern = BACKUP_STAGE_RE(txId);
   return listDirSafe(files, BACKUPS).filter(n => pattern.test(n)).map(n => `${BACKUPS}/${n}`);
+}
+
+function clearLockFiles(files, txId, lockStages, unlinkPending, unlinkOwner) {
+  for (const stage of [...lockStages, ...listBackupStages(files, txId)]) {
+    if (files.inspect(stage)) removeStageFile(files, stage);
+  }
+  if (unlinkPending && files.inspect(PENDING)) unlinkSync(`${files.home}/${PENDING}`);
+  if (unlinkOwner && files.inspect(OWNER)) unlinkSync(`${files.home}/${OWNER}`);
+  if (files.inspect(LOCK)) rmdirSync(`${files.home}/${LOCK}`);
 }
 
 function collectJournalDirs(files, entries, removeDirs = []) {
@@ -129,24 +139,14 @@ function rollbackJournal(files, journal, gaps) {
 
   for (const entry of journal.entries) {
     const stage = stagePath(entry.path, txId);
-    try {
-      if (files.inspect(stage)) removeStageFile(files, stage);
-    } catch {
-      foreign.push(stage);
-      gaps.push(`${stage} needs reconciliation`);
-    }
+    try { if (files.inspect(stage)) removeStageFile(files, stage); }
+    catch { foreign.push(stage); gaps.push(`${stage} needs reconciliation`); }
   }
 
   // 1. Recreate removed directories with their exact before mode and gid.
   for (const dir of journal.dirs.filter(d => d.before !== null && d.after === null).sort(byDepthAsc)) {
-    try {
-      checkJournal();
-      requireSafe(allowedDirs.has(dir.path));
-      ensureDirImage(files, dir.path, dir.before);
-    } catch {
-      foreign.push(dir.path);
-      gaps.push(`${dir.path} needs reconciliation`);
-    }
+    try { checkJournal(); requireSafe(allowedDirs.has(dir.path)); ensureDirImage(files, dir.path, dir.before); }
+    catch { foreign.push(dir.path); gaps.push(`${dir.path} needs reconciliation`); }
   }
 
   // 2. Restore entries in reverse order; preserve any foreign/concurrently edited entry.
@@ -156,11 +156,7 @@ function rollbackJournal(files, journal, gaps) {
       const current = files.read(entry.path);
       checkOutputAlias(files, entry, !!current);
       if (sameFile(current, entry.before)) continue;
-      if (!sameFile(current, entry.after)) {
-        foreign.push(entry.path);
-        gaps.push(`${entry.path} needs reconciliation`);
-        continue;
-      }
+      if (!sameFile(current, entry.after)) { foreign.push(entry.path); gaps.push(`${entry.path} needs reconciliation`); continue; }
       const stillOurs = () => {
         checkJournal();
         const live = files.read(entry.path);
@@ -171,30 +167,19 @@ function rollbackJournal(files, journal, gaps) {
       if (entry.before !== null) files.directory(entry.path.slice(0, entry.path.lastIndexOf('/')));
       files.replace(entry.path, entry.before, stillOurs, txId);
       files.inspect(entry.path, true);
-    } catch {
-      foreign.push(entry.path);
-      gaps.push(`${entry.path} needs reconciliation`);
-    }
+    } catch { foreign.push(entry.path); gaps.push(`${entry.path} needs reconciliation`); }
   }
 
   // 3. Prune directories created by the transaction (deepest first).
   const createdDirs = journal.dirs.filter(d => d.before === null && d.after !== null).map(d => d.path);
   if (createdDirs.length) {
-    try {
-      checkJournal();
-      pruneEmptyDirs(files, createdDirs, allowedDirs);
-    } catch {
-      gaps.push('Created directories need reconciliation');
-    }
+    try { checkJournal(); pruneEmptyDirs(files, createdDirs, allowedDirs); }
+    catch { gaps.push('Created directories need reconciliation'); }
   }
 
   if (!gaps.length) {
-    for (const entry of journal.entries) {
-      if (!sameFile(files.read(entry.path), entry.before)) gaps.push(`${entry.path} needs reconciliation`);
-    }
-    for (const dir of journal.dirs) {
-      if (!sameDir(files.inspect(dir.path), dir.before)) gaps.push(`${dir.path} needs reconciliation`);
-    }
+    for (const entry of journal.entries) if (!sameFile(files.read(entry.path), entry.before)) gaps.push(`${entry.path} needs reconciliation`);
+    for (const dir of journal.dirs) if (!sameDir(files.inspect(dir.path), dir.before)) gaps.push(`${dir.path} needs reconciliation`);
   }
   return foreign;
 }
@@ -234,9 +219,12 @@ export function applyContext(files, state, changes, profile, restore, afterWrite
   const ownerText = JSON.stringify(currentOwner(txId));
   const written = new Set();
   let prunedSources = false;
-  let finalHold = false;
+  let wroteJournal = false;
+  const expectedSources = () => new Set(planEntries
+    .filter(e => e.kind === 'source' && (written.has(e) ? e.after : e.before) !== null)
+    .map(e => e.path));
 
-  function verify() {
+  function verify(activeStage = null) {
     requireSafe(files.inspect(LOCK)?.isDirectory() && files.read(OWNER)?.text === ownerText);
     if (!isSync) {
       const manifestEntry = planEntries.find(e => e.kind === 'manifest');
@@ -260,6 +248,13 @@ export function applyContext(files, state, changes, profile, restore, afterWrite
         requireSafe(sameDir(files.inspect(dir.path), prunedSources ? null : dir.before));
       }
     }
+    if (options.checkSources) {
+      const extra = options.checkSources(files, expectedSources(), activeStage);
+      if (extra.length) {
+        for (const p of extra) gaps.push(`${p} needs reconciliation`);
+        requireSafe(false);
+      }
+    }
   }
 
   files.directory(BACKUPS);
@@ -275,11 +270,12 @@ export function applyContext(files, state, changes, profile, restore, afterWrite
       backup(files, entry.before, verify, txId);
       backup(files, entry.after, verify, txId);
     }
+    wroteJournal = true;
     files.replace(PENDING, { text: journalText, mode: 0o600 }, verify, txId);
     files.inspect(PENDING, true);
 
-    function ready() {
-      verify();
+    function ready(activeStage = null) {
+      verify(activeStage);
       requireSafe(files.read(PENDING)?.text === journalText);
       for (const entry of journalEntries) {
         for (const image of [entry.before, entry.after]) {
@@ -307,7 +303,8 @@ export function applyContext(files, state, changes, profile, restore, afterWrite
           else if (!files.inspect(current)) files.directory(current);
         }
       }
-      files.replace(entry.path, entry.after, ready, txId);
+      const stage = entry.after !== null ? stagePath(entry.path, txId) : null;
+      files.replace(entry.path, entry.after, () => ready(stage), txId);
       written.add(entry);
       files.inspect(entry.path, true);
       if (entry.kind === 'output' || isSync) afterWrite?.(entry.path);
@@ -318,47 +315,34 @@ export function applyContext(files, state, changes, profile, restore, afterWrite
       prunedSources = true;
     }
 
-    // Verify every journal entry and directory matches its after image before discarding lock/journal.
+    // Verify every journal entry, directory and source membership before discarding lock/journal.
+    let finalFailed = false;
     for (const entry of planEntries) {
       try {
         requireSafe(files.inspect(LOCK)?.isDirectory() && files.read(OWNER)?.text === ownerText &&
           files.read(PENDING)?.text === journalText && sameFile(files.read(entry.path), entry.after));
         if (entry.kind === 'output') requireSafe(files.targets(entry.pair, !!entry.after).length === entry.targets.length);
-      } catch {
-        gaps.push(`${entry.path} failed final image verification`);
-        finalHold = true;
-      }
+      } catch { gaps.push(`${entry.path} failed final image verification`); finalFailed = true; }
     }
     for (const dir of journalDirs) {
-      try {
-        requireSafe(sameDir(files.inspect(dir.path), dir.after));
-      } catch {
-        gaps.push(`${dir.path} failed final directory verification`);
-        finalHold = true;
-      }
+      try { requireSafe(sameDir(files.inspect(dir.path), dir.after)); }
+      catch { gaps.push(`${dir.path} failed final directory verification`); finalFailed = true; }
     }
-    if (finalHold) throw new Error('final journal verification failed');
+    if (options.checkSources) {
+      const extra = options.checkSources(files, expectedSources(), null);
+      for (const p of extra) { gaps.push(`${p} needs reconciliation`); finalFailed = true; }
+    }
+    if (finalFailed) throw new Error('final journal verification failed');
   } catch (error) {
-    if (!finalHold) {
-      try {
-        const fresh = contextFiles(home);
-        if (fresh.inspect(PENDING)) rollbackJournal(fresh, journal, gaps);
-      } catch {
-        gaps.push('Rollback stopped during transaction');
-      }
-    }
+    try { const fresh = contextFiles(home); if (fresh.inspect(PENDING)) rollbackJournal(fresh, journal, gaps); }
+    catch { gaps.push('Rollback stopped during transaction'); }
     throw error;
   } finally {
-    if (!gaps.length) {
+    if (!gaps.length || !wroteJournal) {
       const cleanup = contextFiles(home);
-      for (const stage of listBackupStages(cleanup, txId)) removeStageFile(cleanup, stage);
-      for (const base of [OWNER, PENDING]) {
-        const st = stagePath(base, txId);
-        if (cleanup.inspect(st)) removeStageFile(cleanup, st);
+      if (!gaps.length || !cleanup.inspect(PENDING)) {
+        clearLockFiles(cleanup, txId, [OWNER, PENDING].map(p => stagePath(p, txId)), true, true);
       }
-      if (cleanup.inspect(PENDING)) unlinkSync(`${home}/${PENDING}`);
-      if (cleanup.inspect(OWNER)) unlinkSync(`${home}/${OWNER}`);
-      if (cleanup.inspect(LOCK)) rmdirSync(`${home}/${LOCK}`);
     }
   }
 }
@@ -426,15 +410,9 @@ export function recoverContext(home, { apply = false, now = Date.now(), isAlive 
 
   const lockStages = [...pendingStages, ...ownerStages].map(s => s.path);
   let backupStages;
-  try { backupStages = listBackupStages(files, activeTxId); } catch {
-    return hold('held', [BACKUPS], 'Unsafe backups directory');
-  }
-  const clearLock = (fsHandle, txId) => {
-    for (const stage of [...lockStages, ...listBackupStages(fsHandle, txId)]) removeStageFile(fsHandle, stage);
-    if (hasJournal && fsHandle.inspect(PENDING)) unlinkSync(`${home}/${PENDING}`);
-    if (hasOwner && fsHandle.inspect(OWNER)) unlinkSync(`${home}/${OWNER}`);
-    if (fsHandle.inspect(LOCK)) rmdirSync(`${home}/${LOCK}`);
-  };
+  try { backupStages = listBackupStages(files, activeTxId); }
+  catch { return hold('held', [BACKUPS], 'Unsafe backups directory'); }
+  const clearLock = (fsHandle, txId) => clearLockFiles(fsHandle, txId, lockStages, hasJournal, hasOwner);
   if (!hasJournal) {
     const paths = [...lockStages, ...backupStages];
     if (!apply) return { action: 'preview', state: 'no-journal', paths, gaps: [] };
@@ -446,32 +424,17 @@ export function recoverContext(home, { apply = false, now = Date.now(), isAlive 
   }
 
   let journal;
-  try { journal = loadJournal(files); requireSafe(journal !== null); } catch {
-    return hold('held', [PENDING], 'Journal or backup image is damaged');
-  }
-  if (!activeTxId || journal.txId !== activeTxId) {
-    return hold('held', [PENDING], 'Journal transaction ID does not match writer owner');
-  }
-  const txId = journal.txId;
-  const foreign = [];
-  const unsafeStages = [];
-  const toRestore = [];
-  const dirsToRestore = [];
-  const entryStages = [];
+  try { journal = loadJournal(files); requireSafe(journal !== null); }
+  catch { return hold('held', [PENDING], 'Journal or backup image is damaged'); }
+  if (!activeTxId || journal.txId !== activeTxId) return hold('held', [PENDING], 'Journal transaction ID does not match writer owner');
+  const txId = journal.txId, foreign = [], unsafeStages = [], toRestore = [], dirsToRestore = [], entryStages = [];
   let allAfter = true;
 
   for (const entry of journal.entries) {
     let current;
-    try {
-      current = files.read(entry.path);
-      checkOutputAlias(files, entry, !!current);
-    } catch {
-      foreign.push(entry.path);
-      allAfter = false;
-      continue;
-    }
-    const atAfter = sameFile(current, entry.after);
-    const atBefore = sameFile(current, entry.before);
+    try { current = files.read(entry.path); checkOutputAlias(files, entry, !!current); }
+    catch { foreign.push(entry.path); allAfter = false; continue; }
+    const atAfter = sameFile(current, entry.after), atBefore = sameFile(current, entry.before);
     if (!atAfter) allAfter = false;
     if (!atAfter && !atBefore) foreign.push(entry.path);
     else if (!atBefore) toRestore.push(entry);
@@ -484,27 +447,16 @@ export function recoverContext(home, { apply = false, now = Date.now(), isAlive 
         requireSafe(stageStat.isFile() && stageStat.nlink === 1 && !(stageStat.mode & 0o7000));
         entryStages.push(stage);
       }
-    } catch {
-      unsafeStages.push(stage);
-      allAfter = false;
-    }
+    } catch { unsafeStages.push(stage); allAfter = false; }
   }
   for (const dir of journal.dirs) {
     let stat;
-    try {
-      stat = files.inspect(dir.path);
-      requireSafe(!stat || stat.isDirectory());
-    } catch {
-      foreign.push(dir.path);
-      allAfter = false;
-      continue;
-    }
+    try { stat = files.inspect(dir.path); requireSafe(!stat || stat.isDirectory()); }
+    catch { foreign.push(dir.path); allAfter = false; continue; }
     if (!sameDir(stat, dir.after)) allAfter = false;
     if (!sameDir(stat, dir.before)) dirsToRestore.push(dir.path);
   }
-  if (unsafeStages.length) {
-    return hold('tampered', unsafeStages, `Tampered or mismatched entries: ${unsafeStages.join(', ')}`);
-  }
+  if (unsafeStages.length) return hold('tampered', unsafeStages, `Tampered or mismatched entries: ${unsafeStages.join(', ')}`);
 
   if (!foreign.length && allAfter) {
     if (!apply) return { action: 'preview', state: 'committed', paths: entryStages, gaps: [] };
