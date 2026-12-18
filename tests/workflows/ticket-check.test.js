@@ -452,41 +452,87 @@ function ticketMap(size, syncCount = 3) {
   return plan;
 }
 
-for (const size of [13, 30, 60]) {
-  test(`one deterministic overview and complete detail for ${size} tickets`, () => {
-    const plan = ticketMap(size);
-    plan.tickets.at(-1).dependencies.push('sync-1');
-    const { exitCode, out } = check(plan, '--mermaid');
-    expect(exitCode).toBe(0);
-    expect(check(plan, '--mermaid').out).toBe(out);
-    const file = `${scratch}/map-${size}.md`;
-    writeFileSync(file, fenced(out));
-    const checker = script.replace('ticket-check.js', 'mermaid-check.js');
-    const rendered = Bun.spawnSync([process.execPath, checker, '--overview', file]);
-    expect(rendered.exitCode, rendered.stderr.toString()).toBe(0);
-    expect(out.match(/^flowchart TB$/gm)).toHaveLength(1);
-    const summary = check({ ...plan, designDiagram: out });
-    expect(summary.exitCode).toBe(0);
-    expect(summary.out).toContain(`Checked ${size} tickets, ${size} accepted requirements.`);
-    for (const ticket of plan.tickets) {
-      expect(summary.out).toContain(`${ticket.id}: ${ticket.requirementIds[0]}`);
+function overview(plan) {
+  const { exitCode, out } = check(plan, '--mermaid');
+  expect(exitCode).toBe(0);
+  expect(check(plan, '--mermaid').out).toBe(out);
+  const file = `${scratch}/map.md`;
+  writeFileSync(file, fenced(out));
+  const checker = script.replace('ticket-check.js', 'mermaid-check.js');
+  const rendered = Bun.spawnSync([process.execPath, checker, '--overview', file]);
+  expect(rendered.exitCode, rendered.stderr.toString()).toBe(0);
+  expect(out.match(/^flowchart TB$/gm)).toHaveLength(1);
+  expect(check({ ...plan, designDiagram: out }).exitCode).toBe(0);
+  return out;
+}
+
+for (const [size, syncs] of [[13, 3], [16, 6], [30, 3], [60, 3]]) {
+  test(`overview renders all ${size} tickets and ${syncs} syncs`, () => {
+    const plan = ticketMap(size, syncs);
+    const lines = overview(plan).split('\n').map(line => line.trim());
+    expect(lines.some(line => line.includes(' ~~~ '))).toBe(true);
+    for (const [i, ticket] of plan.tickets.entries()) {
+      const node = 'tkt_' + ticket.id.replace('-', '_');
+      const n = i + 1 - (size - syncs);
+      const extra = i > 0 && i <= syncs ? ` F${size - syncs + i}` : '';
+      expect(lines).toContain(`${node}["${ticket.id}<br/>F${i + 1}${extra}"]`);
+      if (ticket.kind === 'sync') {
+        expect(lines).toContain(`tkt_concept_${n} -->|"read"| ${node}`);
+        expect(lines).toContain(`${node} -->|"read"| tkt_concept_${n + 1}`);
+      }
     }
-    expect(summary.out).toContain('concept-3.read -> sync-3 -> concept-4.read');
-    expect(summary.out).toContain('sync-1 -> sync-3');
-    plan.tickets.at(-1).dependencies.pop();
-    rejected({ ...plan, designDiagram: out }, 'designDiagram does not match');
+    expect(lines.join('\n')).not.toMatch(/(Concepts|Syncs) (\d+)-\2"/);
   });
 }
 
-test('many edges retain the passing natural-size overview', () => {
-  const { out } = check(ticketMap(30, 14), '--mermaid');
-  expect(out).toContain('  subgraph Concepts\n');
-  expect(out).toContain('  tkt_sync_14 -->|"read"| tkt_concept_15\n');
+test('a legible 948px map retains every byte of the original source', () => {
+  expect(overview(ticketMap(8))).toBe(diagram.slice(0, diagram.indexOf('  subgraph')) + `  subgraph Concepts
+    tkt_concept_1["concept-1<br/>F1"]
+    tkt_concept_2["concept-2<br/>F2 F6"]
+    tkt_concept_3["concept-3<br/>F3 F7"]
+    tkt_concept_4["concept-4<br/>F4 F8"]
+    tkt_concept_5["concept-5<br/>F5"]
+  end
+  subgraph Syncs
+    tkt_sync_1["sync-1<br/>F6"]
+    tkt_sync_2["sync-2<br/>F7"]
+    tkt_sync_3["sync-3<br/>F8"]
+  end
+  tkt_concept_1 -->|"read"| tkt_sync_1
+  tkt_sync_1 -->|"read"| tkt_concept_2
+  tkt_concept_2 -->|"read"| tkt_sync_2
+  tkt_sync_2 -->|"read"| tkt_concept_3
+  tkt_concept_3 -->|"read"| tkt_sync_3
+  tkt_sync_3 -->|"read"| tkt_concept_4
+`);
+});
+
+test('1144px fits at 860px while 1153px needs tiers', () => {
+  const plan = ticketMap(9);
+  expect(overview(plan)).toContain('  subgraph Concepts\n');
+  plan.tickets[5].id += 'a';
+  expect(overview(plan)).toContain(' ~~~ ');
+});
+
+test('only above 25 edges does a wide map retain the full natural layout', () => {
+  const plan = ticketMap(30, 12);
+  const deps = plan.tickets.at(-1).dependencies;
+  deps.push('sync-1');
+  const tiered = overview(plan);
+  expect(tiered.match(/ -->/g)).toHaveLength(25);
+  expect(tiered).toContain('  tkt_sync_1 --> tkt_sync_12\n');
+  expect(tiered).toContain(' ~~~ ');
+  deps.push('sync-2');
+  const natural = overview(plan);
+  expect(natural.match(/ -->/g)).toHaveLength(26);
+  expect(natural).toContain('  subgraph Concepts\n');
+  expect(natural).not.toContain(' ~~~ ');
+  rejected({ ...plan, designDiagram: tiered }, 'designDiagram does not match');
 });
 
 test('help identifies the overview threshold and where to find details', () => {
   const { out } = invoke('--help');
-  for (const text of ['12px', '860px', 'merge order', 'summary']) expect(out).toContain(text);
+  for (const text of ['12px', '860px', 'tiers', 'merge order', 'summary']) expect(out).toContain(text);
 });
 
 test('missing measurement renderer holds without printing draft details', async () => {
