@@ -45,7 +45,7 @@ Terms, in this fixed order: ${TERMS.join(', ')} (state pass|fail|unknown|n/a).
   record   decision-record.js record --file <--decisions>. Runs last and runs whatever the other terms say, so
            that decisions are recorded before any hold or question reaches a parent. An empty list is unknown
            ("no decision to record") and writes nothing.
-A helper that exits 1, times out (${TIMEOUT_MS / 1000} s) or prints no valid output makes its term unknown; a
+A helper that cannot start, exits 1, times out (${TIMEOUT_MS / 1000} s) or prints no valid output is unknown; a
 helper's fail term makes the term fail, else its unknown term makes it unknown. Evidence carries exit codes, term
 names, hold codes and identities only: no message text, receipt or reference value is printed.
 
@@ -95,18 +95,25 @@ function parseInput(data) {
 }
 
 // Spawn one helper CLI with the same Bun; its JSON output is trusted only when it names the tool and grants nothing.
+// A launch that throws (an argv over the kernel limit, a missing binary) is caught here, so that later terms still run.
 function spawn(tool, args, input) {
-  const r = Bun.spawnSync([process.execPath, '--no-env-file', `${import.meta.dir}/${tool}.js`, ...args, '--json'], {
-    stdin: input === undefined ? 'ignore' : Buffer.from(JSON.stringify(input)), stdout: 'pipe', stderr: 'pipe', timeout: TIMEOUT_MS,
-  });
+  let r;
+  try {
+    r = Bun.spawnSync([process.execPath, '--no-env-file', `${import.meta.dir}/${tool}.js`, ...args, '--json'], {
+      stdin: input === undefined ? 'ignore' : Buffer.from(JSON.stringify(input)), stdout: 'pipe', stderr: 'pipe', timeout: TIMEOUT_MS,
+    });
+  } catch {
+    return { exit: null, out: null, started: false };
+  }
   let out = null;
   try { out = JSON.parse(r.stdout.toString()); } catch { out = null; }
   const valid = out?.tool === tool && Array.isArray(out.terms) && out.grantsAuthority === false;
-  return { exit: r.exitCode, out: valid ? out : null };
+  return { exit: r.exitCode, out: valid ? out : null, started: true };
 }
 
 // Map a helper's exit and terms to one term: exit 0 with no failing term passes; a fail beats an unknown.
-function fromHelper(name, { exit, out }, extra = {}) {
+function fromHelper(name, { exit, out, started }, extra = {}) {
+  if (!started) return term(name, 'unknown', { exit, reason: 'helper could not start', ...extra });
   if (!out || (exit !== 0 && exit !== 2)) return term(name, 'unknown', { exit, reason: 'no valid helper output', ...extra });
   const failed = out.terms.filter((t) => t.state === 'fail').map((t) => t.term);
   const unknown = out.terms.filter((t) => !['pass', 'n/a', 'fail'].includes(t.state)).map((t) => t.term);
