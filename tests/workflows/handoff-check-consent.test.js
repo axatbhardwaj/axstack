@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { checkReference, validRefname } from '../../skills/axstack/scripts/consent-ref.js';
+import * as forgeCollect from '../../skills/axstack/scripts/forge-collect.js';
 import { main as consentMain } from '../../skills/axstack/scripts/handoff-check-consent.js';
 import { CLASSES } from '../../skills/axstack/scripts/hold-check.js';
 import { branchName, repoSlug } from '../../skills/axstack/scripts/lib/strict-input.js';
@@ -89,6 +90,14 @@ test('Consent for dev fails when the verified base is main, including on a confl
   const typed = compare({ reference: reference('dev'), target: { repo: REPO, ref: 'main' }, forge: null });
   expect([typed.code, typed.states]).toEqual([2, { repo: 'pass', branch: 'fail' }]);
   expect(typed.out.terms[1].evidence.comparison).toBe('mismatch');
+  for (const forge of [FORGE.stable('main'), FORGE.conflicting('main')]) {
+    const result = compare({ reference: reference('dev'), target: PR_TARGET, forge });
+    expect([result.code, result.states]).toEqual([2, { repo: 'pass', branch: 'fail' }]);
+    expect(result.out.terms[1].evidence.comparison).toBe('mismatch');
+  }
+  // A forge read beside a typed ref is unknown even when its base differs: only a pull request target reads it.
+  const beside = compare({ reference: reference('dev'), target: REF_TARGET, forge: FORGE.stable('main') });
+  expect([beside.code, beside.states]).toEqual([2, { repo: 'pass', branch: 'unknown' }]);
 });
 
 test('A null ref, a path-only target or an unverified forge read leaves consent unknown', () => {
@@ -116,11 +125,14 @@ test('A null ref, a path-only target or an unverified forge read leaves consent 
 });
 
 test('Consent passes only when repository and branch both match a verified scope, and stays evidence only', () => {
-  const { code, out } = compare({ reference: reference(), target: { repo: REPO.toUpperCase(), ref: 'dev' }, forge: null });
-  expect(code).toBe(0);
-  expect(out).toMatchObject({ schemaVersion: 1, tool: 'handoff-check-consent', mode: 'compare', grantsAuthority: false,
-    note: 'evidence only, never a grant' });
-  expect(out.terms.map(t => [t.term, t.state, t.evidence.comparison])).toEqual([['repo', 'pass', 'match'], ['branch', 'pass', 'match']]);
+  for (const [scope, forge] of [[{ repo: REPO.toUpperCase(), ref: 'dev' }, null], [{ repo: REPO.toUpperCase(), pr: 7 }, FORGE.stable('dev')],
+    [PR_TARGET, FORGE.conflicting('dev')]]) {
+    const { code, out } = compare({ reference: reference(), target: scope, forge });
+    expect({ scope, code }).toEqual({ scope, code: 0 });
+    expect(out).toMatchObject({ schemaVersion: 1, tool: 'handoff-check-consent', mode: 'compare', grantsAuthority: false,
+      note: 'evidence only, never a grant' });
+    expect(out.terms.map(t => [t.term, t.state, t.evidence.comparison])).toEqual([['repo', 'pass', 'match'], ['branch', 'pass', 'match']]);
+  }
   // Branch names compare exactly: git refs are case sensitive.
   expect(compare({ reference: reference(), target: { repo: REPO, ref: 'Dev' } }).states.branch).toBe('fail');
   const text = run(['compare', '--input', '-'], { reference: reference(), target: REF_TARGET, forge: null });
@@ -345,7 +357,7 @@ test('--help exits 0 and documents flags, input, owners, effects and authority',
     expect(code).toBe(0);
     for (const text of ['--input', '--json', 'reference', 'target', 'forge', 'pullRequest', 'recheck', 'hold-check', 'consent-ref',
       'strict-input', 'case-insensitive', 'caller owns the reads', 'no network', 'writes nothing', 'strict UTF-8',
-      'grantsAuthority:false', 'never grants authority', 'exactly {repo, ref} or {repo, pr}', ...TERMS]) {
+      'grantsAuthority:false', 'never grants authority', 'exactly {repo, ref} or {repo, pr}', 'stableScope', ...TERMS]) {
       expect({ text, found: stdout.includes(text) }).toEqual({ text, found: true });
     }
   }
@@ -354,7 +366,8 @@ test('--help exits 0 and documents flags, input, owners, effects and authority',
 test('source pin: read-only owner imports, no collector summary fields and no regex literals', () => {
   const source = readFileSync(script, 'utf8');
   const imports = [...source.matchAll(/^import .* from '([^']+)';$/gm)].map(m => m[1]);
-  expect(imports.sort()).toEqual(['./consent-ref.js', './hold-check.js', './lib/strict-input.js', 'node:fs']);
+  expect(imports.sort()).toEqual(['./consent-ref.js', './forge-collect.js', './hold-check.js', './lib/strict-input.js', 'node:fs']);
+  expect(source).toMatch(/import \{ stableScope \} from '\.\/forge-collect\.js'/);
   expect(source).toMatch(/import \{[^}]*\bvalidRefname\b[^}]*\} from '\.\/consent-ref\.js'/);
   expect(source).not.toMatch(/Bun\.spawn|fetch\(|writeFile|child_process|\bgh\b/);
   expect(source).not.toMatch(/\.(?:terms|blockers|firstState|reads|prFile)\b/);
@@ -391,3 +404,120 @@ test('raw bytes: invalid UTF-8 or a byte order mark exits 1 with a fixed message
   const [head, tail] = JSON.stringify({ ...good, forge: { ...FORGE.stable('dev'), note: 'X' } }).split('"X"');
   expect(run(['compare', '--input', '-'], Buffer.concat([Buffer.from(`${head}"`), Buffer.from([0xff]), Buffer.from(`"${tail}`)])).code).toBe(1);
 });
+
+// ---- Part 2: the forge read is the saved pair, verified only by forge-collect's stableScope ----
+const REPO_AXIS = { same: REPO, 'other case': REPO.toUpperCase(), different: 'other-owner/other-repo', absent: undefined };
+const BRANCH_AXIS = { same: { ref: 'dev' }, different: { ref: 'main' }, absent: { pr: 7 }, null: { ref: null } };
+const tableTarget = (r, b) => ({ ...(REPO_AXIS[r] === undefined ? {} : { repo: REPO_AXIS[r] }), ...BRANCH_AXIS[b] });
+// The rule, row by row: owners first, a ref beside a read is unknown unless the verified base differs,
+// and a pull request target needs a stable read of that same pull request in that same repository.
+function tableExpect(r, b, f) {
+  if (r === 'absent' || b === 'null') return { repo: 'unknown', branch: 'unknown' };
+  const repo = r === 'different' ? 'fail' : 'pass';
+  const verified = ['stable', 'conflicting'].includes(f);
+  if (b === 'different') return { repo, branch: 'fail' };
+  if (b === 'same') return { repo, branch: f === 'absent' ? 'pass' : 'unknown' };
+  return { repo, branch: verified && r !== 'different' ? 'pass' : 'unknown' };
+}
+const ROWS = Object.keys(REPO_AXIS).flatMap(r => Object.keys(BRANCH_AXIS).flatMap(b => Object.keys(FORGE).map(f => [r, b, f])));
+
+test('scope product table: every row matches the rule and only all-match rows pass', () => {
+  const passing = [];
+  for (const [r, b, f] of ROWS) {
+    const { code, states } = fast({ reference: reference(), target: tableTarget(r, b), forge: FORGE[f]('dev') });
+    const expected = tableExpect(r, b, f);
+    expect({ row: [r, b, f], states }).toEqual({ row: [r, b, f], states: expected });
+    const all = Object.values(expected).every(state => state === 'pass');
+    expect({ row: [r, b, f], code }).toEqual({ row: [r, b, f], code: all ? 0 : 2 });
+    if (code === 0) passing.push([r, b, f].join(' | '));
+  }
+  expect(ROWS.length).toBe(64);
+  expect(passing.sort()).toEqual([
+    'other case | absent | conflicting', 'other case | absent | stable', 'other case | same | absent',
+    'same | absent | conflicting', 'same | absent | stable', 'same | same | absent',
+  ]);
+}, SWEEP_TIMEOUT_MS);
+
+test('A read of PR 5, or of another repository, never verifies target PR 7', () => {
+  expect(compare({ reference: reference(), target: PR_TARGET, forge: FORGE.stable('dev') }).code).toBe(0);
+  const other = 'other-owner/other-repo';
+  const cases = {
+    'PR 5': pair({ number: 5 }),
+    'PR 5 in the url only': pair({ url: `https://github.com/${REPO}/pull/5` }),
+    'another repository': pair({}, {}, other),
+    'another repository in the url only': pair({ url: `https://github.com/${other}/pull/7` }),
+    'first read of PR 5': { pullRequest: gqlRead({ number: 5 }), recheck: gqlRead() },
+    're-read of another repository': { pullRequest: gqlRead(), recheck: gqlRead({}, other) },
+  };
+  for (const [name, forge] of Object.entries(cases)) {
+    const result = compare({ reference: reference(), target: PR_TARGET, forge });
+    expect({ name, code: result.code, branch: result.states.branch }).toEqual({ name, code: 2, branch: 'unknown' });
+  }
+  // The read of PR 5 does verify PR 5, so the request decides, not the read.
+  expect(compare({ reference: reference(), target: { repo: REPO, pr: 5 }, forge: pair({ number: 5 }) }).code).toBe(0);
+});
+
+test('forge base: only a base every branch owner accepts verifies the pull request', () => {
+  const values = ['HEAD', 'FETCH_HEAD', 'refs/tags/v1', 'heads/dev', ...BAD_BRANCHES, ...LOOKALIKES.map(v => applyLookalike(v, 'dev'))];
+  for (const value of values) {
+    for (const [side, input] of Object.entries({
+      'every side': { reference: reference(value), target: PR_TARGET, forge: FORGE.stable(value) },
+      'forge base only': { reference: reference(), target: PR_TARGET, forge: FORGE.stable(value) },
+    })) {
+      const { code, states } = fast(input);
+      expect({ value, side, code, branch: states.branch }).toEqual({ value, side, code: 2, branch: 'unknown' });
+    }
+  }
+  expect(fast({ reference: reference('a'.repeat(200)), target: PR_TARGET, forge: FORGE.stable('a'.repeat(200)) }).code).toBe(0);
+}, SWEEP_TIMEOUT_MS);
+
+// Forge-path mutation sweep: a change to one read, or an identity or base change to both, never passes.
+// The same harmless change to both reads (head, mergeability or state) still verifies the base.
+const PR_PATHS = ['number', 'url', 'baseRefName', 'headRefOid', 'baseRefOid', 'body', 'state', 'mergeable', 'reviews', 'commits'];
+const FORGE_PATHS = ['', 'data', 'data.repository', 'data.repository.nameWithOwner', 'data.repository.pullRequest',
+  ...PR_PATHS.map(key => `data.repository.pullRequest.${key}`)];
+const OTHER_VALUES = { 'data.repository.nameWithOwner': 'other-owner/other-repo', 'data.repository.pullRequest.number': 5,
+  'data.repository.pullRequest.url': `https://github.com/${REPO}/pull/5`, 'data.repository.pullRequest.baseRefName': 'main',
+  'data.repository.pullRequest.headRefOid': 'c'.repeat(40), 'data.repository.pullRequest.mergeable': 'CONFLICTING',
+  'data.repository.pullRequest.state': 'CLOSED' };
+const HARMLESS_BOTH = ['data.repository.pullRequest.headRefOid', 'data.repository.pullRequest.mergeable', 'data.repository.pullRequest.state'];
+const IDENTITY_PATHS = ['data', 'data.repository', 'data.repository.nameWithOwner', 'data.repository.pullRequest',
+  'data.repository.pullRequest.number', 'data.repository.pullRequest.url', 'data.repository.pullRequest.baseRefName'];
+function mutateRead(read, path, value) {
+  if (path === '') return value;
+  return mutate({ read }, `read.${path}`, value).read;
+}
+
+test('forge mutation sweep: no read mutant is more permissive than the collector', () => {
+  const base = { reference: reference(), target: PR_TARGET, forge: FORGE.stable('dev') };
+  expect(fast(base).code).toBe(0);
+  let total = 0;
+  for (const path of FORGE_PATHS) {
+    const values = [...WRONG, ...(path in OTHER_VALUES ? [OTHER_VALUES[path]] : [])];
+    for (const value of values) {
+      for (const which of ['pullRequest', 'recheck', 'both']) {
+        const forge = structuredClone(base.forge);
+        for (const key of which === 'both' ? ['pullRequest', 'recheck'] : [which]) forge[key] = mutateRead(forge[key], path, value);
+        // A value equal to the original (such as number 7 on PR 7) is not a mutant.
+        if (JSON.stringify(forge) === JSON.stringify(base.forge)) continue;
+        const { code } = fast({ ...base, forge });
+        const pass = code === 0;
+        // The collector is the oracle: a mutant passes exactly when stableScope still verifies base dev.
+        const verified = forgeCollect.stableScope(forge, { repo: REPO, number: 7 })?.baseRefName === 'dev';
+        expect({ path, value, which, pass }).toEqual({ path, value, which, pass: verified });
+        // Independent of the oracle: one changed read, or an identity or base change, never verifies.
+        if (which !== 'both' || IDENTITY_PATHS.includes(path) || path === '') {
+          expect({ path, value, which, pass }).toEqual({ path, value, which, pass: false });
+        }
+        if (which === 'both' && HARMLESS_BOTH.includes(path) && value === OTHER_VALUES[path]) {
+          expect({ path, value, which, pass }).toEqual({ path, value, which, pass: true });
+        }
+        total++;
+      }
+    }
+  }
+  // Swapped reads of two different snapshots never verify.
+  const swapped = { pullRequest: gqlRead({ baseRefName: 'main' }), recheck: gqlRead({ baseRefName: 'dev' }) };
+  expect(fast({ ...base, forge: swapped }).states.branch).toBe('unknown');
+  expect(total).toBeGreaterThan(300);
+}, SWEEP_TIMEOUT_MS);
