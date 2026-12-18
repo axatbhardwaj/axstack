@@ -11,6 +11,9 @@ const INPUT_KEYS = ['hold', 'tracker', 'consent', 'forge', 'decisions'];
 const TRACKER_KEYS = ['expect', 'receipt', 'maxAgeSeconds', 'accounts'];
 // Only the owner/name shape is checked here, so that evidence never echoes a value; forge-collect judges the rest.
 const REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
+// A PR watch URL on any host, and the github.com form whose coordinates forge-collect can read.
+const PR_WATCH = /^https?:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/[0-9]+$/;
+const PR_URL = /^https:\/\/github\.com\/([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100})\/pull\/([1-9][0-9]{0,9})$/;
 const CONSENT_USE ='evidence for the parent, never a grant';
 
 const help = `Usage:
@@ -40,8 +43,12 @@ Terms, in this fixed order: ${TERMS.join(', ')} (state pass|fail|unknown|n/a).
   consent  consent-ref.js check when hold-check holds with holdCode consent, or holds and a consent reference is
            given; n/a otherwise. A missing reference on a consent hold is unknown ("consent reference read").
            A pass is evidence for the parent, never a grant: evidence.use says so.
-  forge    forge-collect.js collect --repo --pr (live) for a PR or forge fact; n/a without one. evidence.blockers
-           lists its fail or unknown terms.
+  forge    forge-collect.js collect --repo --pr (live) for a PR or forge fact. A structured PR wait always
+           applies: record.waitKind own-pr-ci-review, a PR watch URL as record.wake.id, or a step.target with pr.
+           Its forge coordinates must equal the one github.com PR it names (owner/name compared case-insensitively),
+           else it is unknown: missing ("forge read of <owner/name#n>"), more than one PR, a PR on another host or
+           an untyped target, or a mismatch. n/a only with no forge object and no PR wait. evidence.blockers lists
+           forge-collect's fail or unknown terms.
   record   decision-record.js record --file <--decisions>. Runs last and runs whatever the other terms say, so
            that decisions are recorded before any hold or question reaches a parent. An empty list is unknown
            ("no decision to record") and writes nothing.
@@ -147,8 +154,42 @@ function consentTerm(consent, { decision, holdCode }) {
   return fromHelper('consent', spawn('consent-ref', ['check', '--input', '-'], consent), { use: CONSENT_USE });
 }
 
-function forgeTerm(forge) {
-  if (!forge) return term('forge', 'n/a', 'no PR or forge fact');
+const prKey = (repo, pr) => `${repo.toLowerCase()}#${pr}`;
+
+// The structured PR wait: the wait kind, a PR watch URL as wake.id or a typed {repo, pr} step target. Each names
+// the pull requests it can, as lowercase owner/name#number keys; a PR it names in a form forge-collect cannot read
+// (another host, an untyped target) is uncomparable.
+export function prWait({ record, step }) {
+  const target = isObject(step?.target) ? step.target : {};
+  const wakeId = isObject(record?.wake) && typeof record.wake.id === 'string' ? record.wake.id : '';
+  const watch = PR_WATCH.test(wakeId);
+  const named = new Set();
+  let uncomparable = false;
+  if (watch) {
+    const m = PR_URL.exec(wakeId);
+    if (m) named.add(prKey(m[1], Number(m[2]))); else uncomparable = true;
+  }
+  if ('pr' in target) {
+    if (typeof target.repo === 'string' && REPO.test(target.repo) && Number.isInteger(target.pr) && target.pr > 0) {
+      named.add(prKey(target.repo, target.pr));
+    } else uncomparable = true;
+  }
+  return { applies: record?.waitKind === 'own-pr-ci-review' || watch || 'pr' in target, named: [...named], uncomparable };
+}
+
+function forgeTerm(forge, wait) {
+  if (!forge && !wait.applies) return term('forge', 'n/a', 'no PR or forge fact');
+  // A PR wait never skips the forge read, and only a read of the very PR it names counts.
+  if (wait.applies) {
+    if (wait.named.length > 1) return term('forge', 'unknown', { reason: 'the PR wait names more than one pull request' });
+    if (!forge) return term('forge', 'unknown', { missing: `forge read of ${wait.named[0] ?? 'the PR wait'}` });
+    if (wait.uncomparable || !wait.named.length) {
+      return term('forge', 'unknown', { reason: 'the PR wait names no comparable pull request' });
+    }
+    if (prKey(forge.repo, forge.pr) !== wait.named[0]) {
+      return term('forge', 'unknown', { reason: 'forge coordinates do not match the PR wait' });
+    }
+  }
   const r = spawn('forge-collect', ['collect', '--repo', forge.repo, '--pr', String(forge.pr)]);
   return fromHelper('forge', r, { pr: `${forge.repo}#${forge.pr}`, blockers: r.out?.blockers ?? null });
 }
@@ -163,7 +204,8 @@ function recordTerm(decisions, file) {
 export function handoff(data, file) {
   const input = parseInput(data);
   const hold = holdTerm(input.hold);
-  const terms = [hold.t, trackerTerm(input.tracker), consentTerm(input.consent, hold), forgeTerm(input.forge),
+  const wait = prWait(input.hold);
+  const terms = [hold.t, trackerTerm(input.tracker), consentTerm(input.consent, hold), forgeTerm(input.forge, wait),
     recordTerm(input.decisions, file)];
   return { schemaVersion: 1, tool: 'handoff-check', mode: 'check', terms, grantsAuthority: false };
 }
