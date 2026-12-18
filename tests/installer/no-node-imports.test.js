@@ -67,10 +67,14 @@ describe('bun-native import surface', () => {
   test('every bin/ entry is an executable Bun script that runs --help', () => {
     const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
     expect(pkg.bin['axstack-quota']).toBe('bin/axstack-quota.js');
+    const expectedShebangs = {
+      axstack: '#!/usr/bin/env -S bun --config=/dev/null',
+      'axstack-quota': '#!/usr/bin/env bun',
+    };
     for (const [name, rel] of Object.entries(pkg.bin)) {
       if (!rel.startsWith('bin/')) continue;
       const file = join(ROOT, rel);
-      expect(readFileSync(file, 'utf8').split('\n')[0], name).toBe('#!/usr/bin/env bun');
+      expect(readFileSync(file, 'utf8').split('\n')[0], name).toBe(expectedShebangs[name]);
       expect(statSync(file).mode & 0o111, name).not.toBe(0);
     }
     const help = Bun.spawnSync([process.execPath, join(ROOT, 'bin', 'axstack-quota.js'), '--help'], { stdout: 'pipe' });
