@@ -202,13 +202,24 @@ describe('parseObservation on valid samples', () => {
     expect(fact({ cpus: 'err' }, 'cpus')).toBe('unknown');
     expect(fact({ cpus: '0' }, 'cpus')).toBe('unknown');
     expect(rejects(raw({ 'cpus.rc': '0' }))).toBe(true);
-    expect(fact({ 'mem.available': 'err' }, 'mem.available.kib')).toBe('unknown');
-    expect(fact({ 'mem.available': 'err' }, 'mem.total.kib')).toBe(16000000);
     expect(fact({ 'mem.total': 'err', 'mem.available': 'err' }, 'mem.total.kib')).toBe('unknown');
     expect(parse({ 'mem.total': 'err', 'mem.available': 'err' }).host).toBe('io');
     expect(rejects(raw({ 'mem.rc': '0' }))).toBe(true);
     expect(fact({ 'mem.available': 'MemAvailable:          0 kB' }, 'mem.available.kib')).toBe(0);
     expect(fact({ 'mem.available': 'MemAvailable: 3500 kB' }, 'mem.available.kib')).toBe(3500);
+  });
+
+  test('a half memory read counts for neither memory fact', () => {
+    const good = { 'mem.total': 'MemTotal: 16 kB', 'mem.available': 'MemAvailable: 8 kB' };
+    for (const broken of ['mem.total', 'mem.available']) {
+      const obs = parse({ ...good, [broken]: 'err' });
+      const memory = [verdict(obs.facts['mem.total.kib']), verdict(obs.facts['mem.available.kib'])];
+      const heavy = classify(JSON.stringify({ card: card('io'), observation: obs, task: 'heavy-cpu', nowMs: NOW }));
+      expect([broken, memory, heavy]).toEqual([broken, ['unknown', 'unknown'], { state: 'unknown', reason: 'mem.available.kib is unknown' }]);
+      // Facts from other sources stay observed.
+      expect([broken, obs.host, verdict(obs.facts.cpus), verdict(obs.facts.ac)]).toEqual([broken, 'io', 8, true]);
+    }
+    expect([verdict(parse(good).facts['mem.total.kib']), verdict(parse(good).facts['mem.available.kib'])]).toEqual([16, 8]);
   });
 
   test('a hostname outside the card name grammar leaves the host unknown', () => {
@@ -1053,6 +1064,19 @@ describe('PROBE', () => {
         ['line with a trailing space', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\nCached: 4 kB \n'],
         ['line with a bad unit', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\nCached: 4 MB\n'],
         ['line with a bad name', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\nCa-ched: 4 kB\n'],
+        // The name must be non-empty and start with a letter.
+        ['empty name', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\n: 4 kB\n'],
+        ['name starting with a digit', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\n9Cached: 4 kB\n'],
+        ['name starting with an underscore', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\n_Cached: 4 kB\n'],
+        ['name starting with a parenthesis', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\n(anon): 4 kB\n'],
+        // Only a colon separates the name from the value.
+        ['equals delimiter', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\nCached= 4 kB\n'],
+        ['semicolon delimiter', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\nCached; 4 kB\n'],
+        ['space delimiter', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\nCached 4 kB\n'],
+        ['equals delimiter on a record', null, 'MemTotal: 16 kB\nMemAvailable= 8 kB\n'],
+        // The value must hold at least one digit.
+        ['empty numeric value', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\nCached: \n'],
+        ['empty numeric value with a unit', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\nCached:  kB\n'],
         ['tab instead of spaces', null, 'MemTotal: 16 kB\nMemAvailable:\t8 kB\n'],
         ['empty read', null, ''],
         // The two records also need their exact form, so they never reach the grammar damaged.
