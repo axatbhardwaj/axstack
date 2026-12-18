@@ -1,5 +1,6 @@
-// Stateless check of completed Council evidence: six calls, labs, runs, digests, attribution and rankings.
-// It reads only the supplied object, so that it never launches, stores or approves anything.
+// Offline checks for a frozen Council packet and completed six-run evidence.
+import { readFileSync } from 'node:fs';
+import { decodeUtf8 } from './lib/strict-input.js';
 import { LABS } from './quota-pace.js';
 import { COUNCIL_PHASES, councilPhase, JUDGES, MODEL_IDS } from './quota-pick.js';
 
@@ -7,6 +8,7 @@ export const EVIDENCE_FORMAT = 'axstack-council-evidence/1';
 export const seatRules = 'Ignore effort already spent on drafts and prefer one fixed rule over opt-in modes unless both modes serve distinct proven needs, because speculative switches multiply failure paths.';
 const LABELS = ['A', 'B', 'C'];
 const HEX = /^[0-9a-f]{64}$/;
+const T3_RUN = /^run:thread:(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+:ordinal:[1-9][0-9]*$/;
 const vendors = '(Claude|GPT|ChatGPT|Gemini|Codex|OpenAI|Anthropic|Google)';
 export const attributionNames = [
   ...vendors.slice(1, -1).split('|'), 'Opus', 'Sonnet', 'Haiku', 'Fable', 'Astra',
@@ -66,15 +68,19 @@ function checkSeats(kind, seats, expected, errors) {
   return seats;
 }
 
+function checkDigest(e, field, errors) {
+  const value = e[field];
+  const digest = e[`${field}Digest`];
+  if (typeof digest !== 'string' || !HEX.test(digest)) {
+    errors.push(`${field}Digest must be a lowercase SHA-256 hex digest`);
+  }
+  if (!text(value) || !value.includes(seatRules)) errors.push(`${field} must contain seatRules verbatim`);
+  if (text(value) && sha256(value) !== digest) errors.push(`${field} digest does not match the ${field}`);
+}
+
 function checkDigests(e, proposals, judges, errors) {
-  for (const field of ['briefDigest', 'packetDigest']) {
-    if (typeof e[field] !== 'string' || !HEX.test(e[field])) errors.push(`${field} must be a lowercase SHA-256 hex digest`);
-  }
-  for (const field of ['brief', 'packet']) {
-    const value = e[field];
-    if (!text(value) || !value.includes(seatRules)) errors.push(`${field} must contain seatRules verbatim`);
-    if (text(value) && sha256(value) !== e[field + 'Digest']) errors.push(`${field} digest does not match the ${field}`);
-  }
+  checkDigest(e, 'brief', errors);
+  checkDigest(e, 'packet', errors);
   for (const p of proposals) if (p?.briefDigest !== e.briefDigest) errors.push(`proposal ${p?.lab} brief digest differs`);
   for (const j of judges) if (j?.packetDigest !== e.packetDigest) errors.push(`judge ${j?.lab} packet digest differs`);
 }
@@ -139,3 +145,51 @@ export function checkEvidence(evidence, expected = {}) {
   if (errors.length) return { action: 'held', phase, budget, errors };
   return { action: 'valid', phase, budget, errors, outsideLabPoints: outsideLabPoints(proposals, judges) };
 }
+
+const HELP = `Usage: bun council-evidence.js preflight INPUT.json
+Reads one local UTF-8 JSON object with {packet, packetDigest, proposals: [{run}, {run}, {run}]}.
+Supply the exact frozen packet text with verbatim seatRules and its lowercase SHA-256.
+Copy the three distinct, completed proposal run IDs from T3 history.
+Exit 0 prints only the verified packet digest. Exit 1 holds and prints a diagnostic to stderr.
+Offline and read-only. This checks supplied data and grants no approval or proof of T3 execution.
+--help prints this help.`;
+
+function preflight(args) {
+  if (args.length === 1 && args[0] === '--help') {
+    console.log(HELP);
+    return 0;
+  }
+  if (args.length !== 2 || args[0] !== 'preflight') {
+    console.error('expected preflight INPUT.json (see --help)');
+    return 1;
+  }
+  let evidence;
+  try {
+    const source = decodeUtf8(readFileSync(args[1]));
+    evidence = source === null ? null : JSON.parse(source);
+  } catch {
+    // Keep file paths and private packet text out of diagnostics.
+  }
+  if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence)) {
+    console.error('preflight input must be a readable UTF-8 JSON object');
+    return 1;
+  }
+  const { packet, proposals } = evidence;
+  const runs = Array.isArray(proposals) ? proposals.map(seat => seat?.run) : [];
+  if (runs.length !== 3 || new Set(runs).size !== 3 || !runs.every(run => token(run) && T3_RUN.test(run))) {
+    console.error('preflight requires three distinct T3 proposal run IDs');
+    return 1;
+  }
+  const errors = [];
+  if (typeof packet === 'string' && !packet.isWellFormed()) errors.push('packet must be well-formed Unicode');
+  checkDigest(evidence, 'packet', errors);
+  checkAttribution(evidence, proposals, errors);
+  if (errors.length) {
+    console.error(errors.join('\n'));
+    return 1;
+  }
+  console.log(evidence.packetDigest);
+  return 0;
+}
+
+if (import.meta.main) process.exitCode = preflight(process.argv.slice(2));
