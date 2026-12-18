@@ -202,3 +202,31 @@ test('Ready work makes starting ready work and the READY-IDLE line mandatory', (
 test('parallel-first.md does not grow past its 1065 bytes on main', () => {
   expect(statSync(parallelPath).size).toBeLessThanOrEqual(1065);
 });
+
+// Timestamps parse with fleet.js time(): impossible dates, non-ISO text and offsets it rejects are not times.
+const BAD_TIMES = ['2026-02-30T10:00:00Z', '2026-12-18', 'yesterday', '2026-12-18T10:00:00+0530', '2026-12-18T10:00:00+05',
+  'Fri, 18 Dec 2026 10:00:00 GMT', '2026-13-01T10:00:00Z'];
+
+test('an invalid capturedAt is unknown and exits 2, even beside an impossible --now date pair', () => {
+  const busy = [child('B'), child('D')];
+  for (const at of BAD_TIMES) {
+    const r = run({ m: AB, c: kids(busy, at), done: merged(['A']), json: true });
+    expect([at, r.code, state(r, 'snapshot'), r.json?.readyIdle]).toEqual([at, 2, 'unknown', null]);
+  }
+  // The reviewer's trigger: Date.parse rolls 2026-02-30 to 2026-03-02.
+  const rolled = run({ m: AB, c: kids(busy, '2026-02-30T10:00:00Z'), done: merged(['A']), now: '2026-03-02T10:00:00Z' });
+  expect([rolled.code, rolled.out]).toEqual([2, 'READY-IDLE unknown\n']);
+  // An offset fleet.js accepts still parses.
+  expect(run({ m: AB, c: kids(busy, '2026-12-18T15:28:00+05:30'), done: merged(['A']) }).code).toBe(0);
+});
+
+test('an invalid --now is invalid input and exits 1', () => {
+  const busy = kids([child('B'), child('D')], '2026-03-02T10:00:00Z');
+  for (const now of BAD_TIMES) {
+    const r = run({ m: AB, c: busy, done: merged(['A']), now });
+    expect([now, r.code, r.out]).toEqual([now, 1, '']);
+  }
+  // The reversed trigger: an impossible --now beside a real capturedAt.
+  const reversed = run({ m: AB, c: kids([child('B'), child('D')], '2026-03-02T10:00:00Z'), done: merged(['A']), now: '2026-02-30T10:00:00Z' });
+  expect(reversed.code).toBe(1);
+});
