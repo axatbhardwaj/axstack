@@ -1,26 +1,23 @@
 ---
 name: axstack-teach
-description: When the user explicitly asks to be taught, tutored, quizzed, or drilled to mastery on a topic ("teach me", "tutor me", "quiz me", "drill me", "help me master"), use axstack-teach to run a Socratic tutoring loop with adversarial review and T3 inline visuals when possible.
+description: Use for explicit tutoring, quiz or mastery requests with Socratic questions, adversarial review and T3 inline visuals when possible.
 ---
 
 # Teach
 
-Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work). Workers keep their assigned
-scope and never dispatch.
-
-For every dispatch brief, name its private `<run dir>/evidence/<dispatch>/` folder.
-
-Before acting, load [Standing contracts](../axstack/references/contracts.md),
-then follow its required lifecycle and audit pointers. Ordinary work in the current chat needs no launch preflight;
-load the [T3 runtime boundary](../axstack/references/t3-runtime.md) only
-immediately before an actual profile dispatch.
+Before acting, load [contracts](../axstack/references/contracts.md) and follow
+their lifecycle and audit links. Use [parallel delivery](../axstack/references/parallel-first.md#ready-work)
+and [worker limits](../axstack/references/t3-runtime.md#brief-and-return).
+Name the private `<run dir>/evidence/<dispatch>/` folder in each dispatch brief.
+Load [T3 runtime](../axstack/references/t3-runtime.md) only immediately before
+actual profile dispatch.
 
 ## Default Socratic loop
 
-Read and follow the vendored [SOCRATIC-TUTOR.md](SOCRATIC-TUTOR.md) verbatim as the default tutoring protocol:
-diagnostic placement, a 0-5 skill map, one question at a time, spaced review, a final mixed assessment, and its user commands.
+Follow the vendored [Socratic tutoring protocol](SOCRATIC-TUTOR.md) verbatim by default.
 
-Never start a Socratic tutoring quiz for one-off explain questions ("explain X", "what is X", "how does X work"); route those to [Explain](../axstack-explain/SKILL.md).
+Route [one-off questions](SOCRATIC-TUTOR.md#guard-confirm-intent-before-starting)
+to [Explain](../axstack-explain/SKILL.md).
 
 ## Axstack layers on top
 
