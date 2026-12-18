@@ -2,147 +2,179 @@
 import { readFileSync } from 'node:fs';
 
 export const TERMS = ['source', 'author', 'quote', 'scope', 'expiry', 'revocation'];
+export const ACTIONS = ['merge'];
+// Helper-owned templates: a pass needs the whole owner message to equal one rebuilt from the fields.
+export const TEMPLATES = [
+  { id: 'standing', text: 'You may {action} {repo} into {target} without asking again.' },
+  { id: 'direct', text: '{Action} {repo} into {target}.' },
+];
 const MAX_INPUT_BYTES = 4 * 1024 * 1024;
-// One-way list: a match can only make revocation unknown and never clears a hold.
 const IGNORED_AUTHORS = ['agent', 'system'];
-const REVOKE = /\b(?:revok\w*|stop\w*|no longer|no more|never|halt\w*|paus\w*|hold off|withdr[ae]w\w*|cancel\w*|don'?t|do not)\b/i;
+const REFERENCE_KEYS = ['action', 'repo', 'target', 'quote', 'source', 'expiresAt'];
+const REPO = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
+const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(?:Z|([+-])(\d{2}):(\d{2}))$/;
 
 export const HELP = `Usage:
-  bun --no-env-file scripts/consent-ref.js check --input FILE [--now ISO] [--json]
+  bun --no-env-file scripts/consent-ref.js check --input FILE [--now TIME] [--json]
 
 check reads one JSON object from --input (- for stdin, at most 4 MiB) and checks a standing-consent
-reference against a saved T3 thread read (t3_thread_read items). It reads only that file or stdin,
-writes nothing and uses no network. It never creates, stores or widens consent: fleet brief --grant
-stays the only grant path.
+reference against a saved T3 thread read. It reads only that file or stdin, writes nothing and uses no
+network. It never creates, stores or widens consent: fleet brief --grant stays the only grant path.
   --input  input file path, or - for stdin (required)
-  --now    zoned ISO time to judge expiry against (default: the current time)
+  --now    RFC 3339 time to judge expiry against (default: the current time)
   --json   print {schemaVersion:1, tool, mode, now, terms, grantsAuthority:false}
            instead of text lines "<term> <state> <evidence JSON>"
 
-Input schema:
-  {reference: {action, repo, target, quote, expiresAt?, source: {threadId, messageId}},
-   thread: {threadId, messages: [{id, createdBy, type, text, createdAt}]}}
+Input schema (reference is closed; read is the unreshaped t3_thread_read output, extra fields ignored):
+  {reference: {action, repo, target, quote, source: {threadId, messageId}, expiresAt?},
+   read: {thread: {threadId}, items: [{position, messageId, createdBy, type, text, textTruncated}], hasMore}}
+  action     one of ${ACTIONS.join(', ')}
+  repo       owner/name (owner: letters, digits, -; name: letters, digits, ., _, -)
+  target     a git refname in a safe subset: letters, digits, ., _, -, / only; no "..", "//", leading or
+             trailing "/", trailing ".", component starting with "." or ending in ".lock"
+  quote      the WHOLE source message text, character for character
+  expiresAt  optional RFC 3339 time; it can only shorten the evidence lifetime
+A reference that breaks this schema is invalid input (exit 1); error messages name the field, never its value.
+
+Times are RFC 3339: YYYY-MM-DDTHH:MM:SS[.fraction] then Z or +HH:MM/-HH:MM, uppercase T and Z, years
+1970-9999, real calendar days (leap years included), seconds 00-59.
+
+Supported templates (the owner message must equal one exactly, {Action} is the capitalised action):
+${TEMPLATES.map(t => `  ${t.id.padEnd(9)} ${t.text}`).join('\n')}
 
 Terms, in this order: ${TERMS.join(', ')} ({term, state, evidence}; state pass|fail|unknown|n/a).
-  source      reference.source.threadId equals thread.threadId (else fail) and messageId is in the saved
-              read (else unknown: the read may be partial). Missing source fields are unknown.
-  author      the source message has createdBy "user" and, when type is present, type "user_message".
-              T3 relays from agents (type user_message with createdBy "agent"), any other author and
-              any other type fail. A missing author or message is unknown.
-  quote       reference.quote appears verbatim (case-sensitive) in the source message text as a whole
-              name run: it neither starts nor ends inside a longer token (see name boundaries below).
-  scope       action (case-insensitive), repo and target (case-sensitive) each appear as whole names
-              in the quote and in the source message text. Otherwise the reference is widened.
-  Name boundaries: a name is never preceded by a letter, digit, _, -, /, @, : or dot, and never
-  followed by a letter, digit, _, -, /, @, : or by a dot that continues the name (a dot then another
-  name character, including a second dot). Only a sentence-final dot ends a name.
-  expiry      expiresAt (zoned ISO) is after --now; absent is n/a; unparseable is unknown.
-  revocation  a message that names a stem of an action word (merge also matches merging) together with
-              a revoke, stop, no longer, no more, never, halt, pause, hold off, withdraw, cancel, don't
-              or do not word (curly apostrophes count) makes the term unknown, so a negated or later
-              withdrawn consent fails closed. Every message counts, the source included, except one placed
-              before the source whose createdAt and the source's both parse and are strictly earlier,
-              and except an explicit createdBy "agent" or "system". A missing or other createdBy counts
-              as possibly the owner and is listed in evidence.unattributed. Without the source message
-              or an action word it is unknown.
-Missing fields are unknown and present wrong values fail.
+  source      read.thread.threadId equals reference.source.threadId (else fail). Unknown unless
+              hasMore is false, every item has a unique integer position, exactly one item has the
+              messageId and that item has textTruncated false and string text. Items are ordered by
+              position; id and createdAt are not used.
+  author      the source item has createdBy "user" and type "user_message"; otherwise unknown.
+  quote       quote equals the source text exactly (no trim or normalisation), else fail.
+  scope       the source text equals a supported template rebuilt from action, repo and target.
+              Any other wording is unknown: no substring or word search ever decides a pass.
+  expiry      absent is n/a; at or before --now fails; later passes.
+  revocation  any item after the source by position that is not explicitly createdBy "agent" or
+              "system" makes the term unknown, whatever it says. Later owner words are never parsed.
 
 Exit 0 only when every applicable term passes, 1 for invalid input or usage, 2 for any fail or unknown.
 Output always carries grantsAuthority:false and never grants authority: exit 0 only means the reference
-matches the owner's saved words, which the caller cites as evidence.`;
+rebuilds the owner's whole saved message, which the caller cites as evidence.
+Evidence holds positions, labels and template ids only; message text and reference values are not printed.`;
 
 class Usage extends Error {}
 
-const nonblank = value => typeof value === 'string' && value.trim().length > 0;
-const missing = value => value === undefined || value === null;
 const term = (name, state, evidence) => ({ term: name, state, evidence });
-const literal = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const NAME = 'A-Za-z0-9_/@:.-';
-// A name ends only at a character that cannot continue it, so a longer name never matches a shorter one.
-const wholeWord = (needle, haystack, flags = '') =>
-  new RegExp(`(?<![${NAME}])${literal(needle.trim())}(?![A-Za-z0-9_/@:-])(?!\\.[${NAME}])`, flags).test(haystack);
-const stems = action => action.split(/[^A-Za-z]+/).filter(w => w.length >= 3)
-  .map(w => new RegExp(`(?<![A-Za-z0-9_])${w.length > 4 ? w.replace(/e$/i, '') : w}`, 'i'));
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const nonempty = value => typeof value === 'string' && value.length > 0;
+const label = (value, known) => (known.includes(value) ? value : value === undefined ? 'missing' : 'other');
 
-function parseTime(value) {
-  if (!nonblank(value) || !/(?:Z|[+-]\d\d:\d\d)$/.test(value)) return null;
-  const ms = Date.parse(value);
-  return Number.isFinite(ms) ? ms : null;
+export function parseTime(value) {
+  const m = typeof value === 'string' ? RFC3339.exec(value) : null;
+  if (!m) return null;
+  const [y, mo, d, h, mi, s] = m.slice(1, 7).map(Number);
+  const leap = y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (y < 1970 || mo < 1 || mo > 12 || d < 1 || d > days[mo - 1] || h > 23 || mi > 59 || s > 59) return null;
+  let offset = 0;
+  if (m[8]) {
+    const [oh, om] = [Number(m[9]), Number(m[10])];
+    if (oh > 23 || om > 59) return null;
+    offset = (m[8] === '+' ? 1 : -1) * (oh * 60 + om);
+  }
+  const ms = m[7] ? Number(m[7].slice(0, 3).padEnd(3, '0')) : 0;
+  return Date.UTC(y, mo - 1, d, h, mi, s, ms) - offset * 60000;
 }
 
-function locate(reference, thread) {
-  const { threadId, messageId } = reference?.source ?? {};
-  const evidence = { threadId, messageId, savedThreadId: thread?.threadId };
-  const list = Array.isArray(thread?.messages) ? thread.messages : null;
-  if (!nonblank(threadId) || !nonblank(messageId) || !nonblank(thread?.threadId) || !list) {
-    return { source: term('source', 'unknown', evidence) };
+export function validRefname(name) {
+  return typeof name === 'string' && name.length <= 255 && /^[A-Za-z0-9._/-]+$/.test(name) &&
+    !name.includes('..') && !name.includes('//') && !name.startsWith('/') && !name.endsWith('/') &&
+    !name.endsWith('.') && name.split('/').every(part => !part.startsWith('.') && !part.endsWith('.lock'));
+}
+
+function validateReference(reference) {
+  if (!isObject(reference)) throw new Usage('reference must be an object');
+  if (Object.keys(reference).some(key => !REFERENCE_KEYS.includes(key))) throw new Usage('reference has an unexpected key');
+  const { action, repo, target, quote, source, expiresAt } = reference;
+  const bad = field => { throw new Usage(`reference.${field} is missing or invalid`); };
+  if (!ACTIONS.includes(action)) bad('action');
+  if (typeof repo !== 'string' || !REPO.test(repo) || ['.', '..'].includes(repo.split('/')[1])) bad('repo');
+  if (!validRefname(target)) bad('target');
+  if (typeof quote !== 'string') bad('quote');
+  if (!isObject(source) || Object.keys(source).length !== 2 || !nonempty(source.threadId) || !nonempty(source.messageId)) {
+    bad('source');
   }
-  if (threadId !== thread.threadId) return { source: term('source', 'fail', evidence) };
-  const index = list.findIndex(m => m?.id === messageId);
-  if (index < 0) return { source: term('source', 'unknown', { ...evidence, issue: 'message not in saved read' }) };
-  return { source: term('source', 'pass', evidence), message: list[index], index, list };
+  if (expiresAt !== undefined && parseTime(expiresAt) === null) bad('expiresAt');
+  return reference;
+}
+
+function locate({ source }, read) {
+  const evidence = { messageId: source.messageId };
+  const savedThreadId = read.thread?.threadId;
+  if (typeof savedThreadId !== 'string') return { source: term('source', 'unknown', { ...evidence, issue: 'read has no thread id' }) };
+  if (savedThreadId !== source.threadId) return { source: term('source', 'fail', { ...evidence, issue: 'thread mismatch' }) };
+  const unknown = issue => ({ source: term('source', 'unknown', { ...evidence, issue }) });
+  if (read.hasMore !== false) return unknown('read may be incomplete: hasMore is not false');
+  const items = read.items;
+  if (!Array.isArray(items) || !items.every(i => isObject(i) && Number.isSafeInteger(i.position))) {
+    return unknown('items lack integer positions');
+  }
+  if (new Set(items.map(i => i.position)).size !== items.length) return unknown('duplicate positions');
+  const ordered = [...items].sort((a, b) => a.position - b.position);
+  const matches = ordered.filter(i => i.messageId === source.messageId);
+  if (matches.length !== 1) return unknown(`${matches.length} items carry the messageId`);
+  const [message] = matches;
+  if (message.textTruncated !== false || typeof message.text !== 'string') {
+    return unknown('source text is truncated or not marked complete');
+  }
+  return { source: term('source', 'pass', { ...evidence, position: message.position }), message, ordered };
 }
 
 function authorTerm(message) {
   if (!message) return term('author', 'unknown', { issue: 'no source message' });
-  const evidence = { createdBy: message.createdBy, type: message.type };
-  if (missing(message.createdBy)) return term('author', 'unknown', evidence);
-  const typed = missing(message.type) || message.type === 'user_message';
-  return term('author', message.createdBy === 'user' && typed ? 'pass' : 'fail', evidence);
+  const evidence = { createdBy: label(message.createdBy, ['user', ...IGNORED_AUTHORS]),
+    type: label(message.type, ['user_message', 'assistant_message']) };
+  return term('author', message.createdBy === 'user' && message.type === 'user_message' ? 'pass' : 'unknown', evidence);
 }
 
 function quoteTerm(message, quote) {
-  if (!message || typeof message.text !== 'string' || missing(quote)) return term('quote', 'unknown', { quote });
-  return term('quote', nonblank(quote) && wholeWord(quote, message.text) ? 'pass' : 'fail', { quote });
+  if (!message) return term('quote', 'unknown', { issue: 'no source message' });
+  return term('quote', quote === message.text ? 'pass' : 'fail', { quoteLength: quote.length, textLength: message.text.length });
 }
 
-function scopeTerm({ action, repo, target, quote }, message) {
-  const evidence = { action, repo, target };
-  const fields = [action, repo, target];
-  if (fields.some(missing) || missing(quote)) return term('scope', 'unknown', evidence);
-  const named = text => wholeWord(action, text, 'i') && wholeWord(repo, text) && wholeWord(target, text);
-  const text = typeof message?.text === 'string' ? message.text : null;
-  const ok = nonblank(quote) && fields.every(f => nonblank(f)) && named(quote) && (text === null || named(text));
-  return term('scope', ok ? 'pass' : 'fail', ok ? evidence : { ...evidence, issue: 'widened beyond the quoted words' });
+function fill(template, { action, repo, target }) {
+  const parts = { '{action}': action, '{Action}': action[0].toUpperCase() + action.slice(1), '{repo}': repo, '{target}': target };
+  return template.split(/(\{[A-Za-z]+\})/).map(part => parts[part] ?? part).join('');
+}
+
+function scopeTerm(message, reference) {
+  if (!message) return term('scope', 'unknown', { issue: 'no source message' });
+  const match = TEMPLATES.find(t => fill(t.text, reference) === message.text);
+  return match ? term('scope', 'pass', { template: match.id })
+    : term('scope', 'unknown', { template: null, issue: 'source text is not a supported template for these fields' });
 }
 
 function expiryTerm(expiresAt, now) {
-  if (missing(expiresAt)) return term('expiry', 'n/a', { expiresAt: null });
-  const at = parseTime(expiresAt);
-  const evidence = { expiresAt, now: new Date(now).toISOString() };
-  if (at === null) return term('expiry', 'unknown', evidence);
-  return term('expiry', at > now ? 'pass' : 'fail', evidence);
+  if (expiresAt === undefined) return term('expiry', 'n/a', { expiresAt: null });
+  return term('expiry', parseTime(expiresAt) > now ? 'pass' : 'fail', { expiresAt, now: new Date(now).toISOString() });
 }
 
-function revocationTerm(found, action) {
-  const words = nonblank(action) ? stems(action) : [];
-  if (!found.message || !words.length) return term('revocation', 'unknown', { issue: 'no source message or action word' });
-  const since = parseTime(found.message.createdAt);
-  // Only a provably earlier message is excluded, so an ambiguous order fails closed.
-  const earlier = (m, i) => {
-    const at = parseTime(m?.createdAt);
-    return i < found.index && since !== null && at !== null && at < since;
-  };
-  const revokes = text => {
-    const plain = text.replace(/[\u2018\u2019\u02BC]/g, "'");
-    return REVOKE.test(plain) && words.some(word => word.test(plain));
-  };
-  const hits = found.list.filter((m, i) => !earlier(m, i) && !IGNORED_AUTHORS.includes(m?.createdBy)
-    && typeof m?.text === 'string' && revokes(m.text));
-  const evidence = { revokedBy: hits.map(m => m.id), unattributed: hits.filter(m => m.createdBy !== 'user').map(m => m.id) };
-  return term('revocation', hits.length ? 'unknown' : 'pass', evidence);
+function revocationTerm(found) {
+  if (!found.message) return term('revocation', 'unknown', { issue: 'no source message' });
+  const later = found.ordered.filter(i => i.position > found.message.position && !IGNORED_AUTHORS.includes(i.createdBy));
+  return term('revocation', later.length ? 'unknown' : 'pass', { laterPossibleOwnerPositions: later.map(i => i.position) });
 }
 
 export function checkReference(input, { now }) {
-  const reference = input.reference && typeof input.reference === 'object' ? input.reference : {};
-  const found = locate(reference, input.thread);
+  if (!isObject(input)) throw new Usage('input must be one JSON object');
+  const reference = validateReference(input.reference);
+  if (!isObject(input.read)) throw new Usage('read must be the saved t3_thread_read object');
+  const found = locate(reference, input.read);
   return [
     found.source,
     authorTerm(found.message),
     quoteTerm(found.message, reference.quote),
-    scopeTerm(reference, found.message),
+    scopeTerm(found.message, reference),
     expiryTerm(reference.expiresAt, now),
-    revocationTerm(found, reference.action),
+    revocationTerm(found),
   ];
 }
 
@@ -158,8 +190,8 @@ function parse(argv) {
     if (flag === '--input') options.input = value;
     else if (flag === '--now') {
       options.now = parseTime(value);
-      if (options.now === null) throw new Usage('--now must be a zoned ISO time');
-    } else throw new Usage(`unknown flag ${flag}`);
+      if (options.now === null) throw new Usage('--now must be an RFC 3339 time');
+    } else throw new Usage('unknown flag; use --help');
   }
   if (!options.input) throw new Usage('--input is required');
   return options;
@@ -168,10 +200,7 @@ function parse(argv) {
 function readInput(path) {
   const bytes = readFileSync(path === '-' ? 0 : path);
   if (bytes.length > MAX_INPUT_BYTES) throw new Usage('input is larger than 4 MiB');
-  let value;
-  try { value = JSON.parse(bytes.toString('utf8')); } catch { throw new Usage('input is not valid JSON'); }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Usage('input must be one JSON object');
-  return value;
+  try { return JSON.parse(bytes.toString('utf8')); } catch { throw new Usage('input is not valid JSON'); }
 }
 
 export function main(argv, io = { stdout: (t) => process.stdout.write(t), stderr: (t) => process.stderr.write(t) }) {
@@ -185,7 +214,7 @@ export function main(argv, io = { stdout: (t) => process.stdout.write(t), stderr
       : `${terms.map(t => `${t.term} ${t.state} ${JSON.stringify(t.evidence)}`).join('\n')}\ngrantsAuthority false\n`);
     return terms.every(t => t.state === 'pass' || t.state === 'n/a') ? 0 : 2;
   } catch (error) {
-    io.stderr(`consent-ref error: ${error.message}\n`);
+    io.stderr(`consent-ref error: ${error instanceof Usage ? error.message : 'could not read input'}\n`);
     return 1;
   }
 }
