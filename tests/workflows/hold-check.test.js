@@ -60,8 +60,8 @@ const pushUndo = (t) => ['git', 'push', `--force-with-lease=${t.branch}:${t.push
 const BUILD = {
   'edit-worktree-files': (t) => [['git', 'checkout', '--', t.path], [`edit-worktree-files:${t.repo}:${t.path}`]],
   'write-scratch': (t) => [['rm', '--', t.path], [`write-scratch:${t.repo}:${t.path}`]],
-  commit: (t) => [['git', 'reset', '--soft', t.headBefore], [`commit:${t.repo}:${t.branch}`]],
-  'rebase-own-branch': (t) => [['git', 'reset', '--hard', t.tipBefore], [`rebase-own-branch:${t.repo}:${t.branch}`]],
+  commit: (t) => [['git', 'reset', '--soft', String(t.headBefore)], [`commit:${t.repo}:${t.branch}`]],
+  'rebase-own-branch': (t) => [['git', 'reset', '--hard', String(t.tipBefore)], [`rebase-own-branch:${t.repo}:${t.branch}`]],
   'push-own-branch': (t) => [pushUndo(t), [`push-own-branch:${t.repo}:${t.branch}`]],
   'rerun-ci': (t) => [['gh', 'run', 'cancel', String(t.runId), '--repo', t.repo], [`rerun-ci:${t.repo}:runs/${t.runId}`]],
   'draft-pr': (t) => [['gh', 'pr', 'close', String(t.pr), '--repo', t.repo], [`draft-pr:${t.repo}#${t.pr}`]],
@@ -153,7 +153,7 @@ test('a passing step prints the envelope with terms in order, prose as paths and
   const res = classify(safe);
   expect(res.code).toBe(0);
   expect(res.json).toMatchObject({ schemaVersion: 1, tool: 'hold-check', mode: 'classify', grantsAuthority: false,
-    decision: 'reversible-step', holdCode: null, operation: 'rebase-own-branch', targetShape: ['branch', 'repo'],
+    decision: 'reversible-step', holdCode: null, operation: 'rebase-own-branch', targetShape: ['branch', 'repo', 'tipBefore'],
     assumption: { field: 'step.assumption', present: true } });
   expect(res.out.includes(safeStep.assumption)).toBe(false);
   expect(res.json.terms.map((t) => t.term)).toEqual(TERMS);
