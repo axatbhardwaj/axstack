@@ -11,6 +11,9 @@ const states = ['active', 'parked', 'user-stopped', 'complete'];
 export const validId = (v) => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9:._%@+-]{0,255}$/.test(v) && !v.includes('..');
 export const safePath = (path) => typeof path === 'string' && /^\/(?:[A-Za-z0-9._:-]+\/)*[A-Za-z0-9._:-]+$/.test(path) &&
   !path.split('/').some((segment) => segment === '.' || segment === '..');
+// One-line copy of relay-facts.js path, pinned by a parity test, so that a worktree is never judged by a narrower
+// grammar than the helper that reads it.
+export const workspacePath = (v) => typeof v === 'string' && /^\/(?:[A-Za-z0-9._@+-]+\/)*[A-Za-z0-9._@+-]+$/.test(v) && !v.split('/').some((part) => part === '.' || part === '..');
 const MAX_CHILDREN = 8;
 
 // A private file is named by the sha256 of its id, so that every valid id maps to a short safe name.
@@ -71,16 +74,34 @@ export function verifiedChild(ownerId, childId, projection) {
     thread.archivedAt === null && thread.deletedAt === null && validId(thread.latestRunId ?? '');
 }
 
-// relay-facts input for one verified child: its current run, the final axstack-status/1 line of that run
-// (null when none), its T3 state and worktree. Every hold fact comes from relay-facts, never from here.
+// relay-facts input for one verified child: its current run, the final axstack-status/1 line of that run,
+// its T3 state and worktree. An unreadable status or state is an explicit null and a rejected worktree is a
+// gap, so that no field is silently dropped. Every hold fact comes from relay-facts, never from here.
 export function childInput(projection, view, host, environmentId) {
   const { id, latestRunId, worktreePath } = projection.thread;
+  if (worktreePath != null && !workspacePath(worktreePath)) return { gap: 'child worktree path is rejected' };
   const replies = Array.isArray(projection.messages) ? projection.messages.filter((message) =>
     message?.role === 'assistant' && message.runId === latestRunId && typeof message.text === 'string') : [];
   const statusLine = replies.at(-1)?.text.split('\n').findLast((line) => line.startsWith('axstack-status/1 ')) ?? null;
   return { threadId: id, runId: latestRunId, statusLine, host, link: `t3-thread://v2/${environmentId}/${id}`,
     state: view?.thread?.threadId === id && typeof view.thread.status === 'string' ? view.thread.status : null,
-    ...(safePath(worktreePath) && { workspace: worktreePath }) };
+    ...(worktreePath != null && { workspace: worktreePath }) };
+}
+
+// Acknowledge a delivered relay: store next, except bounces not confirmed delivered, which keep their prior
+// digest so that the next tick proposes them again. The step returns JSON, because T3 rejects undefined.
+export function acknowledge(entry, next, pending = []) {
+  return T3.store.transaction(Effect.gen(function* () {
+    const stored = yield* entry.get;
+    const prior = Option.isSome(stored) ? stored.value?.bounced ?? {} : {};
+    const bounced = { ...next.bounced };
+    for (const child of pending) {
+      if (Object.hasOwn(prior, child)) bounced[child] = prior[child];
+      else delete bounced[child];
+    }
+    yield* entry.set({ ...next, bounced });
+    return { acked: true, pending };
+  }));
 }
 
 export function ownerState(ownerId, binding, view, projection, ending = false) {
