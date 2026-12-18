@@ -7,7 +7,8 @@ import { RACE_FORMAT, RACE_MODES, raceCapHold, raceEvidence, racePlan } from './
 import { reviewBudget, reviewOverrun } from './review-budget.js';
 import { defaultCachePath } from './quota-cache.js';
 import { DRIVERS, LABS } from './quota-pace.js';
-import { checkRequest, councilPhase, labOf, PHASES, pick, provenanceGap, ROLES } from './quota-pick.js';
+import { checkRequest, COUNCIL_PHASES, councilPhase, JUDGES, labOf, MODEL_IDS, PHASES, pick, provenanceGap,
+  ROLES } from './quota-pick.js';
 import { gather, loadCatalogs, loadSettings } from './quota-sources.js';
 
 export const help = `Usage:
@@ -16,15 +17,15 @@ export const help = `Usage:
                    [--capabilities FILE] [--settings FILE] [--usage-file FILE]
                    [--catalog-dir DIR] [--cache-file FILE] [--now ISO] [--json]
   axstack dispatch --council [--phase P] [--budget] [--judge] [--tokens N] [--capabilities FILE]
-                   [--linked-capabilities FILE] [...] [--json]
+                   [--capabilities-reread FILE] [--linked-capabilities FILE] [...] [--json]
   axstack dispatch --council [--phase P] [--budget] --evidence FILE [--json]
   axstack dispatch --race standard|budget [--round N] [--security] [--after-council]
                    (--capabilities FILE | --catalog-dir DIR) [...] [--json]
   axstack dispatch --race standard|budget --evidence FILE [--json]
 Flags: --role (${ROLES.join('|')}), --council, --phase (${PHASES.join('|')}), --budget, --judge,
   --race (${RACE_MODES.join('|')}), --evidence, --author-lab, --lab, --exclude, --purpose, --tokens, --mode (browser|device|video),
-  --round, --security, --capabilities, --linked-capabilities, --settings, --usage-file, --catalog-dir,
-  --cache-file, --now, --json, --help.
+  --round, --security, --capabilities, --capabilities-reread, --linked-capabilities, --settings,
+  --usage-file, --catalog-dir, --cache-file, --now, --json, --help.
 Council: --phase defaults to spec. --budget selects budget research. Every phase is always judged:
   three proposals from distinct labs on identical inputs, then three fresh blind high judges
   (Fable or a disclosed Opus fallback, Astra, Neon). --judge is a compatible no-op alias.
@@ -40,6 +41,14 @@ Evidence JSON: { format: "axstack-council-evidence/1", phase, budget?, briefDige
   fallback is { from, reason } for Opus replacing Fable. Each run is one whitespace-free run
   reference. Include seatRules verbatim in both brief and packet. The packet must hold no run
   reference, metadata line or self-identification. Valid output adds outsideLabPoints.
+Re-read: --capabilities-reread FILE (Council only; needs --capabilities) is a second read of the
+  driver host in the same capabilities shape, taken at least 30 seconds after --capabilities,
+  because catalogs blink. A seat the first read lacks and the re-read serves exactly stays on the
+  driver host, unplaced, with reason "catalog re-read". Each seat the first read lacks tries the
+  re-read, then linked hosts in file order, then holds as before. With --linked-capabilities and
+  no re-read, such a seat exits 2 with action "reread", rereadAfterSeconds 30 and seats[]: { kind
+  proposal|judge, lab, model } instead of placing it; this is not the model-missing hold.
+  Without either flag the output is unchanged.
 Linked: --linked-capabilities FILE (Council only; needs --capabilities) places a seat the driver
   capabilities lack on a linked host serving the same providerInstanceId, model and options.
   FILE: { format: "axstack-linked-capabilities/1", hosts[]: { environmentId, label, projectId,
@@ -49,7 +58,8 @@ Linked: --linked-capabilities FILE (Council only; needs --capabilities) places a
   listed in linkedHosts as unknown with a reason. A placed seat's target gains environmentId and
   projectId and the seat gains placement { environmentId, label, projectId, reason }. A linked
   Fable is placed before the Opus fallback. No serving host holds as before. A model, provider or
-  option is never substituted. Dispatch only reads FILE and calls no T3 or network service for it.
+  option is never substituted. Dispatch only reads these files and calls no T3 or network service
+  for them.
   An unreadable or malformed FILE exits 1.
 Race: supply --capabilities FILE or --catalog-dir DIR and use enabled settings instances.
   Unknown quota holds the race. Standard binds Astra medium and Neon medium authors. Budget binds Sol high
@@ -77,7 +87,7 @@ Output: every pick names a sanitized reason (preference, pacing, pin or incumben
   --after-council requires --round and owner verification of three proposals and three judgments against T3 history.
   One extra window only (absolute 4 or 5). Recovery never grants approval.
 Read-only: reads settings, quota cache (90s fresh / 6h stale fallback and holds),
-  catalogs, capabilities and linked capabilities JSON. Without --usage-file, may query the cliproxy hub
+  catalogs, capabilities, re-read and linked capabilities JSON. Without --usage-file, may query the cliproxy hub
   and run agy usage --json in the T3 usage home (10s timeout). No cache writes.
 Exit codes: 0 ok, 1 error, 2 hold/blocked.`;
 
@@ -91,7 +101,10 @@ const NOT_PANEL = ['--round', '--security', '--after-council'];
 const EVIDENCE_ONLY = ['--council', '--phase', '--budget', '--judge', '--evidence', '--json'];
 // Flags a race plan never takes, so that no single-role or panel flag narrows or skips a race slot.
 const NOT_RACE = ['--role', '--council', '--phase', '--budget', '--judge', '--author-lab', '--exclude', '--lab', '--purpose',
-  '--tokens', '--mode', '--linked-capabilities'];
+  '--tokens', '--mode', '--linked-capabilities', '--capabilities-reread'];
+// Flags that only widen a Council plan beyond the first --capabilities read.
+const COUNCIL_CATALOG = ['--linked-capabilities', '--capabilities-reread'];
+const REREAD_AFTER_SECONDS = 30;
 const LINKED_FORMAT = 'axstack-linked-capabilities/1';
 const LINKED_FRESH_MS = 15 * 60_000;
 const RACE_EVIDENCE = ['--race', '--evidence', '--json'];
@@ -126,8 +139,8 @@ export function parseArgs(argv) {
   if (!role) throw Error('dispatch requires --role or --council');
   if (!ROLES.includes(role)) throw Error(`unknown role ${role}`);
   if (f['--judge'] && role !== 'axstack-council') throw Error('--judge requires --council');
-  if (f['--linked-capabilities'] !== undefined && role !== 'axstack-council') {
-    throw Error('--linked-capabilities applies only to --council');
+  for (const flag of COUNCIL_CATALOG) {
+    if (f[flag] !== undefined && role !== 'axstack-council') throw Error(`${flag} applies only to --council`);
   }
   if (f['--evidence']) {
     if (role !== 'axstack-council') throw Error('--evidence requires --council');
@@ -140,8 +153,8 @@ export function parseArgs(argv) {
       if (f[flag] !== undefined) throw Error(`${flag} does not apply to a Council panel`);
     }
   }
-  if (f['--linked-capabilities'] !== undefined && f['--capabilities'] === undefined) {
-    throw Error('--linked-capabilities requires --capabilities');
+  for (const flag of COUNCIL_CATALOG) {
+    if (f[flag] !== undefined && f['--capabilities'] === undefined) throw Error(`${flag} requires --capabilities`);
   }
   if (f['--now'] && !Object.hasOwn(f, '--usage-file')) throw Error('--now requires --usage-file');
   if (f['--tokens'] !== undefined && !/^\d+$/.test(f['--tokens'])) throw Error('--tokens must be a non-negative integer');
@@ -180,13 +193,13 @@ function isCapabilitiesObject(capabilities) {
     && Array.isArray(capabilities.providers);
 }
 
-function validateCapabilities(capabilities) {
+function validateCapabilities(capabilities, flag = '--capabilities') {
   if (!isCapabilitiesObject(capabilities)) {
-    throw Error('--capabilities must contain a JSON object with a providers array');
+    throw Error(`${flag} must contain a JSON object with a providers array`);
   }
   for (const p of capabilities.providers) {
     if (p === null || typeof p !== 'object' || Array.isArray(p)) {
-      throw Error('--capabilities providers entries must be JSON objects');
+      throw Error(`${flag} providers entries must be JSON objects`);
     }
   }
 }
@@ -346,6 +359,8 @@ async function readInputs(f, checkCrossProvider) {
   const hasCapabilities = Object.hasOwn(f, '--capabilities');
   const capabilities = hasCapabilities ? JSON.parse(fs.readFileSync(f['--capabilities'], 'utf8')) : null;
   if (hasCapabilities) validateCapabilities(capabilities);
+  const reread = f['--capabilities-reread'] ? JSON.parse(fs.readFileSync(f['--capabilities-reread'], 'utf8')) : null;
+  if (reread) validateCapabilities(reread, '--capabilities-reread');
   const linked = f['--linked-capabilities'] ? readLinked(f['--linked-capabilities'], now) : null;
   let loaded = null;
   const agySettingsPath = f['--settings'] ?? `${process.env.HOME}/.t3/userdata/settings.json`;
@@ -361,13 +376,16 @@ async function readInputs(f, checkCrossProvider) {
     cachePath, readOnly: true, now,
   });
   const dirCatalogs = f['--catalog-dir'] ? loadCatalogs(loaded?.settings, f['--catalog-dir']) : null;
-  const capCatalogs = hasCapabilities ? capabilitiesToCatalogs(capabilities, { checkCrossProvider }) : null;
-  const driverCatalogs = dirCatalogs && capCatalogs ? intersectCatalogs(dirCatalogs, capCatalogs) : (capCatalogs ?? dirCatalogs);
-  const catalogs = linked
-    ? linked.hosts.reduce((all, h) => unionCatalogs(all, capabilitiesToCatalogs(h.capabilities, { checkCrossProvider })),
-      driverCatalogs)
-    : driverCatalogs;
-  return { loaded, g, capabilities, linked, dirCatalogs, catalogs };
+  const driverView = (caps) => {
+    const capCatalogs = capabilitiesToCatalogs(caps, { checkCrossProvider });
+    return dirCatalogs ? intersectCatalogs(dirCatalogs, capCatalogs) : capCatalogs;
+  };
+  const driverCatalogs = hasCapabilities ? driverView(capabilities) : dirCatalogs;
+  // The re-read and linked hosts only widen the pick, so that councilResult still binds each seat to one read.
+  const wider = [...(reread ? [driverView(reread)] : []),
+    ...(linked?.hosts ?? []).map((h) => capabilitiesToCatalogs(h.capabilities, { checkCrossProvider }))];
+  const catalogs = wider.reduce(unionCatalogs, driverCatalogs);
+  return { loaded, g, capabilities, reread, linked, dirCatalogs, catalogs };
 }
 
 // Delegate roles per seat: discovery proposals research, decisions design and judges review.
@@ -375,22 +393,47 @@ function panelSeat(seat, delegateRole) {
   return { ...seat, delegateArgs: { role: delegateRole, isolation: 'shared', target: seat.target } };
 }
 
-// A seat the driver cannot serve goes to the first linked host serving its exact target, so that nothing is substituted.
-function placeSeat(seat, capabilities, linked, checkCrossProvider) {
-  const driver = DRIVERS[seat.lab];
-  const err = capabilities && capabilityMismatch(capabilities, seat.target, driver, { checkCrossProvider });
+// Linked placement without a re-read asks for one first, so that a catalog blink never moves a seat to another host.
+const rereadNeeded = (reads) => Boolean(reads.linked) && !reads.reread;
+
+// A seat the first read lacks tries the re-read and then linked hosts in file order, so that nothing is substituted.
+function placeSeat(seat, reads) {
+  const { capabilities, reread, linked, checkCrossProvider } = reads;
+  const mismatch = (caps) => capabilityMismatch(caps, seat.target, DRIVERS[seat.lab], { checkCrossProvider });
+  const err = capabilities && mismatch(capabilities);
   if (!err) return { seat };
-  const h = linked?.hosts.find((x) => !capabilityMismatch(x.capabilities, seat.target, driver, { checkCrossProvider }));
+  if (reread && !mismatch(reread)) return { seat: { ...seat, reason: 'catalog re-read' } };
+  if (rereadNeeded(reads)) return { ask: true };
+  const h = linked?.hosts.find((x) => !mismatch(x.capabilities));
   if (!h) return { err };
   const placement = { environmentId: h.environmentId, label: h.label, projectId: h.projectId,
     reason: `driver capability mismatch: ${err}` };
   return { seat: { ...seat, target: { ...seat.target, environmentId: h.environmentId, projectId: h.projectId }, placement } };
 }
 
-function councilResult(picked, excluded, capabilities, checkCrossProvider, linked) {
+function rereadResult(base, excluded, seats, hosts) {
+  const lacks = seats.map((s) => `${s.kind} ${s.lab} ${s.model}`).join(', ');
+  return { code: 2, result: { ...base, action: 'reread', rereadAfterSeconds: REREAD_AFTER_SECONDS,
+    reason: `catalog re-read needed: first read lacks ${lacks}`, seats, excluded, ...hosts } };
+}
+
+// Missing Council seats with a catalog gap, so that a blink asks for a re-read instead of holding.
+function heldCatalogSeats(picked) {
+  const missing = picked.reason?.match(/^incomplete council: missing (.+)$/)?.[1].split(', ') ?? [];
+  const gaps = new Set(picked.excluded.filter((e) => e.reason?.startsWith('catalog')).map((e) => e.lab));
+  const seats = COUNCIL_PHASES[picked.budget ? 'budget-research' : picked.phase]?.seats;
+  return missing.map((s) => s.split(' ')).filter(([, lab]) => gaps.has(lab))
+    .map(([kind, lab]) => ({ kind, lab, model: MODEL_IDS[(kind === 'judge' ? JUDGES : seats)[lab]] }));
+}
+
+function councilResult(picked, excluded, reads) {
   const { proposals, judges, ...base } = picked;
-  const hosts = linked ? { linkedHosts: linked.report } : {};
-  const placed = [...proposals, ...judges].map((seat) => placeSeat(seat, capabilities, linked, checkCrossProvider));
+  const hosts = reads.linked ? { linkedHosts: reads.linked.report } : {};
+  const all = [...proposals, ...judges];
+  const placed = all.map((seat) => placeSeat(seat, reads));
+  const ask = all.filter((_, i) => placed[i].ask)
+    .map((s) => ({ kind: proposals.includes(s) ? 'proposal' : 'judge', lab: s.lab, model: s.model }));
+  if (ask.length) return rereadResult(base, excluded, ask, hosts);
   const held = placed.find((p) => p.err);
   if (held) return { code: 2, result: { ...base, action: 'held', excluded, reason: `capability mismatch: ${held.err}`, ...hosts } };
   const proposalRole = ['scout', 'research'].includes(picked.phase) ? 'research' : 'design';
@@ -436,7 +479,8 @@ export async function dispatch(f) {
     if (overrun) return { code: 2, result: { action: 'held', role, ...review, ...overrun, excluded: [] } };
   }
   const checkCrossProvider = role !== 'axstack-owner';
-  const { loaded, g, capabilities, linked, catalogs } = await readInputs(f, checkCrossProvider);
+  const { loaded, g, capabilities, reread, linked, catalogs } = await readInputs(f, checkCrossProvider);
+  const reads = { capabilities, reread, linked, checkCrossProvider };
   /** @type {any} */
   const picked = pick({
     role, pools: g.pools, settings: loaded?.settings, catalogs, lab: f['--lab'], authorLabs: f['--author-lab'],
@@ -445,13 +489,14 @@ export async function dispatch(f) {
   });
   const excluded = annotateCapabilities(picked.excluded, capabilities, loaded?.settings, checkCrossProvider);
   if (picked.action !== 'pick') {
+    const hosts = linked ? { linkedHosts: linked.report } : {};
+    const ask = rereadNeeded(reads) ? heldCatalogSeats(picked) : [];
+    if (ask.length) return rereadResult(picked, excluded, ask, hosts);
     const capReasons = excluded.filter((e) => e.reason?.startsWith('capability mismatch:')).map((e) => e.reason);
     return { code: 2, result: { ...picked, excluded, reason: capReasons.length ? `${picked.reason} (${capReasons.join('; ')})` : picked.reason,
-      ...(linked ? { linkedHosts: linked.report } : {}) } };
+      ...hosts } };
   }
-  if (role === 'axstack-council' || role === 'axstack-scout') {
-    return councilResult(picked, excluded, capabilities, checkCrossProvider, linked);
-  }
+  if (role === 'axstack-council' || role === 'axstack-scout') return councilResult(picked, excluded, reads);
   if (capabilities) {
     const err = capabilityMismatch(capabilities, picked.target, DRIVERS[picked.lab], { checkCrossProvider });
     if (err) return { code: 2, result: { ...picked, action: 'held', excluded, reason: `capability mismatch: ${err}` } };
