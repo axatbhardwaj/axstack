@@ -60,12 +60,18 @@ class Usage extends Error {}
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 // ticket-check's token rule: non-blank, with no whitespace, Unicode control or format character.
 const isId = (v) => typeof v === 'string' && v.trim() !== '' && !/[\s\p{Cc}\p{Cf}]/u.test(v);
+
+// ---- Strict input seams, named as the shared strict-input interface names them ----------------------
+/** @param {Uint8Array} bytes @returns {string | null} */
+export const decodeUtf8 = (bytes) => Buffer.from(bytes).toString('utf8');
+/** @param {unknown} s @returns {string | null} */
+export const ticketId = (s) => (isId(s) && !RESERVED.has(/** @type {string} */ (s).toLowerCase()) ? /** @type {string} */ (s) : null);
 const term = (name, state, evidence) => ({ term: name, state, evidence });
 
 function parseMap(data) {
   if (!isObj(data) || !Array.isArray(data.tickets) || data.tickets.length === 0) throw new Usage('--map needs a non-empty tickets array');
   const ids = data.tickets.map((t, i) => {
-    if (!isObj(t) || !isId(t.id) || RESERVED.has(t.id.toLowerCase())) throw new Usage(`--map ticket ${i + 1} needs a usable id`);
+    if (!isObj(t) || ticketId(t.id) === null) throw new Usage(`--map ticket ${i + 1} needs a usable id`);
     return t.id;
   });
   if (new Set(ids).size !== ids.length) throw new Usage('--map ticket ids must be unique');
@@ -148,7 +154,7 @@ function readJson(path, flag) {
   let bytes;
   try { bytes = readFileSync(path); } catch { throw new Usage(`${flag} could not be read`); }
   if (bytes.length > MAX_BYTES) throw new Usage(`${flag} is over 1 MiB`);
-  try { return JSON.parse(bytes.toString('utf8')); } catch { throw new Usage(`${flag} is not JSON`); }
+  try { return JSON.parse(/** @type {string} */ (decodeUtf8(bytes))); } catch { throw new Usage(`${flag} is not JSON`); }
 }
 
 const VALUE_FLAGS = ['--map', '--children', '--merged', '--now'];
