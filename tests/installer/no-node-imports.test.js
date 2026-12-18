@@ -70,7 +70,7 @@ describe('bun-native import surface', () => {
     for (const [name, rel] of Object.entries(pkg.bin)) {
       if (!rel.startsWith('bin/')) continue;
       const file = join(ROOT, rel);
-      expect(readFileSync(file, 'utf8').split('\n')[0], name).toBe('#!/usr/bin/env bun');
+      expect(readFileSync(file, 'utf8').split('\n')[0], name).toMatch(/^#!\/usr\/bin\/env (?:-S )?bun(?: --no-env-file)?$/);
       expect(statSync(file).mode & 0o111, name).not.toBe(0);
     }
     const help = Bun.spawnSync([process.execPath, join(ROOT, 'bin', 'axstack-quota.js'), '--help'], { stdout: 'pipe' });
