@@ -33,7 +33,10 @@ Append syncs in dependency order with ties broken by ticket order.
 Skip the matrix without concepts.
 
 --mermaid prints the diagram ignoring missing or stale designDiagram.
-Otherwise match it exactly after CRLF normalization and trimming the end.
+When labels fall below 12px at 860px, show merge order ranges by kind.
+Source comments and the success summary list requirements and sync edges.
+Above 25 edges the overview uses natural size and retains the full diagram.
+Without --mermaid match designDiagram exactly after CRLF normalization and trimming the end.
 --ticket ID --changed FILE checks name-only or TAB-separated git diff
 --name-status -M paths, including both sides of renames and copies.
 Status columns must match ^[ACDMRTUXB]+\d*$.
@@ -41,8 +44,8 @@ Status columns must match ^[ACDMRTUXB]+\d*$.
 mermaid-check.js --overview on the document.
 Exit 0 for success or help, 1 for invalid input, 2 for usage, unreadable
 input or unavailable renderer.
-Side effects: reads supplied files and runs the local overview checker for
---spec. Makes no file writes or network calls.`;
+Side effects: reads supplied files, measures diagrams with local Pele and
+runs the local overview checker for --spec. Makes no file writes or network calls.`;
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isText = (value) => typeof value === 'string' && value.trim() !== '';
@@ -315,7 +318,33 @@ function validate(draft) {
   return { issues, matrix };
 }
 
-function diagramSource({ acceptedRevision, tickets, requirements }, { classification, rows }) {
+function compactMap(header, tickets, { order, classification }, links) {
+  const byId = new Map(tickets.map(ticket => [ticket.id, ticket]));
+  const details = [];
+  const lines = [header,
+    `  accDescr: Merge order by ticket kind. Matrix ${classification}. See comments for requirements and sync edges.`,
+    '  subgraph Merge order'];
+  const concepts = tickets.filter(ticket => ticket.kind === 'concept').length;
+  lines.push(`    concepts["Concepts 1-${concepts}"]`);
+  if (concepts < tickets.length) {
+    lines.push(`    syncs["Syncs ${concepts + 1}-${tickets.length}"]`, '    concepts --> syncs');
+  }
+  lines.push('  end');
+  for (const [index, id] of order.entries()) {
+    const ticket = byId.get(id);
+    details.push(`${index + 1}. ${id}: ${links.get(id)}`);
+    if (ticket.kind !== 'sync') continue;
+    for (const effect of ticket.then) details.push(`  ${ticket.when} -> ${id} -> ${effect}`);
+    for (const dep of ticket.dependencies) {
+      if (byId.get(dep).kind === 'sync') details.push(`  ${dep} -> ${id}`);
+    }
+  }
+  for (const detail of details) lines.push(`  %% ${detail}`);
+  return { source: lines.join('\n'), details };
+}
+
+async function diagramSource({ acceptedRevision, tickets, requirements }, matrix) {
+  const { classification, rows } = matrix;
   const lines = [`---
 config:
   layout: elk
@@ -324,8 +353,9 @@ config:
     rankSpacing: 110
 ---
 flowchart TB
-  accTitle: Ticket map ${acceptedRevision}
-  accDescr: Concept tickets carry their requirement links. Sync tickets join the concept actions they name. Matrix ${classification}.`];
+  accTitle: Ticket map ${acceptedRevision}`,
+    `  accDescr: Concept tickets carry their requirement links. Sync tickets join the concept actions they name. Matrix ${classification}.`];
+  const links = new Map();
   const nodes = new Map();
   const used = new Set();
   const syncs = new Set();
@@ -344,12 +374,14 @@ flowchart TB
     lines.push(`  subgraph ${title}`);
     for (const { id, requirementIds } of group) {
       const refs = requirements.filter(ref => kind === 'concept' ? rows.get(ref).has(id) : requirementIds.includes(ref));
-      const label = `${id}<br/>${refs.join(' ')}`
+      links.set(id, refs.join(' '));
+      const label = `${id}<br/>${links.get(id)}`
         .replaceAll(';', '#59;').replaceAll('"', '#quot;').replaceAll('`', '#96;');
       lines.push(`    ${nodes.get(id)}["${label}"]`);
     }
     lines.push('  end');
   }
+  const edgeStart = lines.length;
   for (const ticket of tickets) {
     if (ticket.kind !== 'sync') continue;
     const trigger = actionRef(ticket.when);
@@ -365,7 +397,16 @@ flowchart TB
       if (!ticket.kind || syncs.has(dep)) lines.push(`  ${nodes.get(dep)} --> ${nodes.get(ticket.id)}`);
     }
   }
-  return lines.join('\n');
+  const source = lines.join('\n');
+  // Match mermaid-check --overview: dense graphs retain natural-size labels.
+  if (lines.length - edgeStart <= 25 && matrix.order.length) {
+    const renderer = `${import.meta.dir}/../vendor/pele/pele.js`;
+    const pele = await import(renderer).catch(() => null);
+    if (!pele) return null;
+    const { width } = pele.render(source);
+    if (16 * 860 / width < 12) return compactMap(lines[0], tickets, matrix, links);
+  }
+  return { source, details: [] };
 }
 
 async function checkChanged(draft, id, file) {
@@ -481,7 +522,12 @@ async function main(args) {
     console.error(issues.join('\n'));
     return 1;
   }
-  const diagram = diagramSource(draft, matrix);
+  const generated = await diagramSource(draft, matrix);
+  if (!generated) {
+    console.error('hold: renderer unavailable');
+    return 2;
+  }
+  const { source: diagram, details } = generated;
   if (mermaid) {
     console.log(diagram);
     return 0;
@@ -498,6 +544,7 @@ async function main(args) {
   const summary = matrix.order.length
     ? ` Matrix ${matrix.classification}. Merge order: ${matrix.order.join(', ')}.` : '';
   console.log(`Checked ${tickets} ${ticketLabel}, ${requirements} accepted ${requirementLabel}.${summary}`);
+  if (details.length) console.log(details.join('\n'));
   return 0;
 }
 
