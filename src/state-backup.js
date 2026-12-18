@@ -41,6 +41,9 @@ and credential copies, and settings-export JSON. A file over 1 MiB is listed
 and skipped; over 100 MiB in total holds. repos.json is read through the
 same held root. A secret scan of contents and path names holds on any hit and
 prints path:line rule only; a path with a finding shows as <redacted path N>.
+One outbound gate scans every string handed to git (hostname, branch,
+author, subject, date, paths and contents) before any git call; a hit shows
+as a placeholder such as <hostname>.
 
 Flags:
   --apply  Verify the binding with \`gh api repos/<fullName>\` (id, owner.id,
@@ -306,6 +309,24 @@ export function selectState(home, limits = STATE_LIMITS) {
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const objectId = result => (result.code === 0 && OBJECT_ID.test(result.stdout.trim()) ? result.stdout.trim() : null);
 
+/**
+ * The one outbound scan. Every string handed to git passes here as [placeholder, text, content] before any
+ * git call; a finding names only the placeholder, so that the value is never printed. Content keeps its line
+ * numbers, and a whole string such as a path or the hostname reports line 0 like a path label.
+ */
+export function outboundGate(entries) {
+  return entries.flatMap(([placeholder, text, content = false]) => {
+    const found = scanText(placeholder, text);
+    return content ? found : [...new Set(found.map(finding => finding.rule))].map(rule => ({ path: placeholder, line: 0, rule }));
+  });
+}
+
+// The git strings that derive from the hostname, shared by the gate and the commit so that both see the same text.
+const commitStrings = host => ({ branch: `refs/heads/host/${host}`, name: `axstack state backup ${host}`,
+  email: 'axstack-state-backup@localhost', subject: `axstack state backup ${host}` });
+const METADATA = [['<hostname>', 'host'], ['<branch>', 'branch'], ['<author name>', 'name'], ['<author email>', 'email'],
+  ['<commit subject>', 'subject']];
+
 /** Parses `git cat-file --batch` output for `ids` in order; any framing fault returns null. */
 function batchBlobs(bytes, ids) {
   const blobs = [];
@@ -344,9 +365,8 @@ function stage({ files, contents, git, blobs, limits }) {
     const [mode, id, stage] = line.slice(0, tab).split(' ');
     return { mode, id, stage, path: line.slice(tab + 1) };
   });
-  // Every staged path string is scanned too, and one with a finding is reported only by its position.
-  const pathFindings = entries.flatMap((entry, i) => [...new Set(scanText('', entry.path).map(f => f.rule))]
-    .map(rule => ({ path: `<staged path ${i + 1}>`, line: 0, rule })));
+  // Every staged path string passes the gate too, and one with a finding is reported only by its position.
+  const pathFindings = outboundGate(entries.map((entry, i) => [`<staged path ${i + 1}>`, entry.path]));
   if (pathFindings.length) return { findings: pathFindings };
   const differs = { hold: 'the staged snapshot differs from the selection' };
   const byPath = new Map(entries.map(entry => [entry.path, entry]));
@@ -360,7 +380,7 @@ function stage({ files, contents, git, blobs, limits }) {
   const staged = read.code ? null : batchBlobs(read.bytes, ordered.map(entry => entry.id));
   if (!staged || staged.length !== snapshot.length) return differs;
   // Scan the exact staged blob bytes first, so that a credential that reached git is reported as such.
-  const findings = snapshot.flatMap(({ path }, i) => scanText(path, asText(staged[i]) ?? ''));
+  const findings = outboundGate(snapshot.map(({ path }, i) => [path, asText(staged[i]) ?? '', true]));
   if (findings.length) return { findings };
   if (snapshot.some(({ bytes }, i) => !equalBytes(bytes, staged[i]))) return differs;
   // Enforce the budget on the staged sizes as well as the selected sizes.
@@ -372,10 +392,13 @@ function stage({ files, contents, git, blobs, limits }) {
 /** Stages the selection on top of the host branch, then commits and pushes once. */
 function push({ home, record, host, files, contents, run, remoteUrl, tmpdir, now, limits }) {
   const repo = record.fullName;
-  const branch = `refs/heads/host/${host}`;
+  const strings = commitStrings(host);
+  const { branch } = strings;
   const url = remoteUrl(repo);
   // Everything that can throw runs before the temporary directory exists, so that a failure leaves nothing.
   const when = now().toISOString();
+  const dated = outboundGate([['<commit date>', when]]);
+  if (dated.length) return { findings: dated };
   const base = mkdtempSync(`${tmpdir}/axstack-state-`);
   const work = `${base}/repo`;
   const blobs = `${base}/blobs`;
@@ -384,8 +407,8 @@ function push({ home, record, host, files, contents, run, remoteUrl, tmpdir, now
   const env = {
     HOME: `${base}/home`, GH_CONFIG_DIR: `${home}/.config/gh`,
     GIT_CONFIG_GLOBAL: `${base}/gitconfig`, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0',
-    GIT_AUTHOR_NAME: `axstack state backup ${host}`, GIT_AUTHOR_EMAIL: 'axstack-state-backup@localhost',
-    GIT_COMMITTER_NAME: `axstack state backup ${host}`, GIT_COMMITTER_EMAIL: 'axstack-state-backup@localhost',
+    GIT_AUTHOR_NAME: strings.name, GIT_AUTHOR_EMAIL: strings.email,
+    GIT_COMMITTER_NAME: strings.name, GIT_COMMITTER_EMAIL: strings.email,
     GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when,
   };
   /** @param {string[]} args @param {string} [input] */
@@ -415,7 +438,7 @@ function push({ home, record, host, files, contents, run, remoteUrl, tmpdir, now
       if (!parentTree) return { hold: 'git rev-parse failed' };
       if (parentTree === tree) return { action: 'unchanged' };
     }
-    const commit = objectId(git(['commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', `axstack state backup ${host}`]));
+    const commit = objectId(git(['commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', strings.subject]));
     if (!commit) return { hold: 'git commit-tree failed' };
     const recheck = verifyBound(run, record);
     if (recheck.hold) return { hold: recheck.hold };
@@ -455,10 +478,16 @@ export function stateBackup({
   if (binding.hold && !selection.holds.includes(binding.hold)) holds.push(binding.hold);
   const { files } = selection;
   holds.push(...selection.holds);
+  // Every outbound string passes the gate before any git call; a hit in the metadata also hides the branch.
+  const strings = { host, ...commitStrings(host) };
+  const outbound = outboundGate([...METADATA.map(([placeholder, key]) => [placeholder, strings[key]]),
+    ...files.flatMap(({ path }, i) => [[`<path ${i + 1}>`, path], [path, asText(contents.get(path)) ?? '', true]])]);
+  const leaked = outbound.some(finding => METADATA.some(([placeholder]) => finding.path === placeholder));
+  selection.findings = [...new Map([...selection.findings, ...outbound].map(f => [JSON.stringify(f), f])).values()];
   const bytes = files.reduce((sum, file) => sum + file.bytes, 0);
   const result = {
-    action: 'preview', repo: repoRules.length ? '<redacted repo>' : record?.fullName ?? null, branch, ...selection, bytes,
-    holds, largest: [],
+    action: 'preview', repo: repoRules.length ? '<redacted repo>' : record?.fullName ?? null,
+    branch: leaked ? '<redacted branch>' : branch, ...selection, bytes, holds, largest: [],
   };
   if (bytes > limits.total) {
     holds.push(`snapshot of ${bytes} bytes exceeds the ${limits.total} byte budget`);
