@@ -63,11 +63,22 @@ for (const [expected, change] of [
   ['admission unknown', unspawned({ host: 'io' })],
   ...[{ host: null }, { projectPresent: false }, { author: 1 }, { reviewer: 2 }].map(fields =>
     ['admission fail', unspawned({ ...admission, ...fields })]),
-  ['hold fail review:me', status('hold=-', 'hold=review:me')],
 ]) {
   test('facts ' + expected, () => {
     const { code, out } = facts(change);
     expect({ code, out }).toMatchObject({ code: 2, out: expect.stringContaining('s ' + expected) });
+  });
+}
+
+for (const [code, kind] of [
+  ['consent', 'owner'], ['credential', 'owner'], ['irreversible', 'owner'],
+  ['review', 'automatable'], ['consent-extra', 'automatable'],
+]) {
+  test('hold class for ' + code, () => {
+    const hold = code + ':me';
+    const result = facts(status('hold=-', 'hold=' + hold), '--json');
+    expect(result.code).toBe(2);
+    expect(JSON.parse(result.out).rows[0].terms.hold).toEqual({ value: 'fail', detail: kind + ' ' + hold });
   });
 }
 
@@ -155,6 +166,7 @@ const expected = `axstack-brief/1 spec=s@1
 - none
 ## Return
 Final line of every turn: axstack-status/1 spec=s@1 state=<state> prs=<url>@<sha>:<checks>|- wait=<urls>|- hold=<code>:<owner>|- next=<text>
+Hold for the owner only with code consent, credential or irreversible. Resolve anything else from a source, a script or standing consent.
 `;
 
 test('exact brief hashes and verbatim multiline authority', () => fixture(args => {
@@ -171,6 +183,22 @@ test('child drops grants and retains exclusions first', () => fixture((args, fil
   expect(run([...args, '--parent-brief', file('parent', parent), '--exclude', 'post']).out)
     .toBe(expected.replace('- none', '- exclude: send\n- exclude: post'));
 }));
+
+test('child does not repeat an inherited exclusion', () => fixture((args, file) => {
+  const parent = expected.replace('- none', '- exclude: send');
+  const result = run([...args, '--parent-brief', file('parent', parent), '--exclude', 'send']);
+  expect(result.code).toBe(0);
+  expect(result.out.split('\n').filter(line => line === '- exclude: send')).toHaveLength(1);
+}));
+
+for (const [name, parent] of [
+  ['empty Grants', expected.replace('- grant: read\n', '')],
+  ['missing Return', expected.split('## Return')[0]],
+]) {
+  test('reject parent with ' + name, () => fixture((args, file) => {
+    expect(run([...args, '--parent-brief', file('parent', parent)]).code).toBe(1);
+  }));
+}
 
 for (const flag of ['spec', 'rev', 'spec-file', 'map', 'base', 'env', 'project', 'source', 'authority-file', 'grant']) {
   test('required --' + flag, () => fixture(args => {
@@ -229,16 +257,27 @@ test('empty source messages leave authority unknown', () => {
 });
 
 test('text facts keep row ids and details on one line while JSON preserves input', () => {
-  const id = 's\r\u2028\u2029';
+  const id = 's x\r\u2028\u2029';
   const threadId = 't\ns hold pass\t\u001b\u0085';
   const change = { rows: [{ ...row, id, threadId }] };
   const result = facts(change);
   expect(result.code).toBe(2);
-  expect(result.out).toContain('s\\r\\u2028\\u2029 thread unknown t\\ns hold pass\\t\\u001b\\u0085');
+  expect(result.out).toContain('s\\u0020x\\r\\u2028\\u2029 thread unknown t\\ns\\u0020hold\\u0020pass\\t\\u001b\\u0085');
   expect(result.out.trimEnd().split('\n')).toHaveLength(11);
   const [json] = JSON.parse(facts(change, '--json').out).rows;
   expect(json.id).toBe(id);
   expect(json.terms.thread.detail).toBe(threadId);
+});
+
+test('facts help documents hold classes', () => {
+  const { out } = run(['facts', '--help']);
+  for (const text of ['consent', 'credential', 'irreversible', 'owner <code>:<owner>', 'automatable <code>:<owner>']) {
+    expect(out).toContain(text);
+  }
+});
+
+test('facts help explains text escaping', () => {
+  expect(run(['facts', '--help']).out).toContain('Text fields are JSON-escaped. Tools should prefer --json.');
 });
 
 test('facts help describes the snapshot and term rules', () => {
