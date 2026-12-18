@@ -446,7 +446,8 @@ test('a hostile process environment cannot redirect, hook, trace or touch anothe
     GIT_CONFIG_GLOBAL: `${lab}/evil.gitconfig`, GIT_CONFIG_SYSTEM: `${lab}/evil.gitconfig`,
     GIT_EXEC_PATH: `${lab}/no-exec-path`, GIT_TRACE: `${lab}/trace`, GIT_TRACE_PACKET: `${lab}/trace-packet`,
     GIT_ASKPASS: script('askpass'), SSH_ASKPASS: script('ssh-askpass'), GIT_SSH_COMMAND: script('ssh'),
-    GIT_PROXY_COMMAND: script('proxy'), http_proxy: 'http://127.0.0.1:9', HTTPS_PROXY: 'http://127.0.0.1:9',
+    // Proxy variables are covered in a child process, because Bun keeps a proxy set in-process after it is deleted.
+    GIT_PROXY_COMMAND: script('proxy'),
     GIT_TERMINAL_PROMPT: '1', GH_HOST: 'evil.example',
   };
   writeFileSync(`${lab}/evil.gitconfig`, `[url "file://${decoy}"]\n\tinsteadOf = file://${bare}\n[core]\n\thooksPath = ${lab}/hooks\n`);
@@ -495,6 +496,21 @@ test('every git and gh spawn gets only the allowlisted environment', () => {
   for (const key of Object.keys(env)) {
     expect(key).toMatch(/^(?:PATH|HOME|TMPDIR|USER|LANG|LC_ALL|XDG_RUNTIME_DIR|DBUS_SESSION_BUS_ADDRESS|GH_TOKEN|GITHUB_TOKEN|GH_HOST|GH_PROMPT_DISABLED|GH_NO_UPDATE_NOTIFIER|EXTRA)$/);
   }
+});
+
+test('proxy variables in the process environment never reach git or gh', () => {
+  const probe = `import { spawnEnv } from ${JSON.stringify(`${import.meta.dir}/../../src/repo-binding.js`)};
+console.log(JSON.stringify(Object.keys(spawnEnv({}))));`;
+  const proxy = 'http://127.0.0.1:9';
+  const result = Bun.spawnSync([process.execPath, '-e', probe], {
+    env: { PATH: Bun.env.PATH, HOME: Bun.env.HOME, TMPDIR: Bun.env.TMPDIR, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0',
+      http_proxy: proxy, HTTP_PROXY: proxy, https_proxy: proxy, HTTPS_PROXY: proxy, ALL_PROXY: proxy, NO_PROXY: '*' },
+    timeout: 10000,
+  });
+  expect(result.exitCode).toBe(0);
+  const keys = JSON.parse(result.stdout.toString());
+  expect(keys).toContain('PATH');
+  expect(keys.filter(key => /proxy/i.test(key))).toEqual([]);
 });
 
 const GIT_PREFIX = ['git', '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential',
