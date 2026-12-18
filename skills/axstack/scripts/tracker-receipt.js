@@ -10,7 +10,8 @@ const SYSTEMS = ['linear', 'notion', 'github'];
 const SCOPES = ['work', 'personal'];
 // Work tracking lives in Linear or Notion through Executor; personal tracking lives in GitHub through gh.
 const ALLOWED = { work: [['linear', 'executor'], ['notion', 'executor']], personal: [['github', 'gh']] };
-const HOSTS = { linear: /^linear\.app$/, notion: /^(?:www\.)?notion\.so$|^[a-z0-9-]+\.notion\.site$/, github: /^github\.com$/ };
+const HOSTS = { linear: /^linear\.app$/, notion: /^(?:www\.)?notion\.so$|^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.notion\.site$/, github: /^github\.com$/ };
+const FLAGS = ['--input', '--expect', '--now', '--max-age-seconds', '--account', '--json'];
 const RECEIPT_TYPES = { system: 'string', via: 'string', account: 'string', scope: 'string', item: 'object',
   readAt: 'string', complete: 'boolean', links: 'array' };
 const ITEM_TYPES = { id: 'string', url: 'string', updatedAt: 'string' };
@@ -61,8 +62,12 @@ A missing field makes its term unknown.
 Times are RFC 3339: YYYY-MM-DDTHH:MM:SS[.fraction] then Z or +HH:MM/-HH:MM, uppercase T and Z, years
 1970-9999, real calendar days (leap years included), seconds 00-59. Other strings are unknown.
 
-URLs must be https with no userinfo, whitespace or control characters. Query and fragment are ignored
-and never printed. Evidence carries only the derived origin, the grammar-checked path and identities.
+URLs (item.url and every link) must already be canonical: the input string must equal
+https://<lowercase host><path> as the WHATWG URL parser rebuilds it, with no port, userinfo, query,
+fragment, dot segment, backslash or other rewritten character. Anything else fails and is never printed.
+Evidence carries only the derived origin, the grammar-checked path and identities.
+Flags form a closed list: an unknown argument or a repeated flag (other than one --account per scope)
+is refused with a fixed message that never echoes it.
 
 Terms, in this order: ${TERMS.join(', ')} ({term, state, evidence}; state pass|fail|unknown|n/a).
   system    scope work needs system linear or notion via executor; scope personal needs github via gh.
@@ -106,20 +111,22 @@ export function validateReceipt(receipt) {
   return receipt;
 }
 
+// Only the canonical form passes so that a port, dot segment, backslash, userinfo, query or fragment cannot hide.
 function safeUrl(value) {
-  const control = [...value].some(c => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f);
-  if (control || /\s/.test(value)) return { reason: 'whitespace or control characters' };
   let url;
   try { url = new URL(value); } catch { return { reason: 'not a URL' }; }
-  if (url.protocol !== 'https:') return { reason: 'not https' };
-  if (url.username || url.password) return { reason: 'userinfo' };
+  if (url.protocol !== 'https:' || url.port !== '' || value !== `${url.origin}${url.pathname}`) {
+    return { reason: 'not a canonical https URL' };
+  }
   return { origin: url.origin, hostname: url.hostname, path: url.pathname };
 }
 
 export function parseExpect(value) {
   const system = SYSTEMS.find(s => value.startsWith(`${s}:`));
   const m = system && EXPECT[system].exec(value);
-  if (!m) throw new Usage('--expect must be github:<owner>/<repo>#<number>, linear:<workspace>/<TEAM-123> or notion:<page id>');
+  if (!m || (system === 'github' && ['.', '..'].includes(m[2]))) {
+    throw new Usage('--expect must be github:<owner>/<repo>#<number>, linear:<workspace>/<TEAM-123> or notion:<page id>');
+  }
   return identity(system, m.slice(1));
 }
 
@@ -201,8 +208,13 @@ function parse(argv) {
   const [mode, ...rest] = argv;
   if (mode !== 'check') throw new Usage('pass the check mode; use --help');
   const options = { accounts: {}, expected: '', json: false, maxAgeSeconds: DEFAULT_MAX_AGE_SECONDS, now: Date.now() };
+  const seen = new Set();
   for (let i = 0; i < rest.length; i++) {
     const flag = rest[i];
+    // Check the closed flag list before reading a value so that no unknown argument is echoed.
+    if (!FLAGS.includes(flag)) throw new Usage('unknown argument; use --help');
+    if (flag !== '--account' && seen.has(flag)) throw new Usage(`${flag} given twice`);
+    seen.add(flag);
     if (flag === '--json') { options.json = true; continue; }
     const value = rest[++i];
     if (value === undefined) throw new Usage(`${flag} needs a value`);
@@ -216,7 +228,7 @@ function parse(argv) {
         throw new Usage(`--max-age-seconds must be an integer from 1 to ${MAX_AGE_LIMIT_SECONDS}`);
       }
       options.maxAgeSeconds = Number(value);
-    } else if (flag === '--account') {
+    } else {
       const at = value.indexOf('=');
       const scope = value.slice(0, at);
       const account = value.slice(at + 1).trim().toLowerCase();
@@ -224,7 +236,7 @@ function parse(argv) {
         throw new Usage('--account must be work=ACCOUNT or personal=ACCOUNT, once per scope');
       }
       options.accounts[scope] = account;
-    } else throw new Usage('unknown flag; use --help');
+    }
   }
   if (!options.input) throw new Usage('--input is required');
   if (!options.expected) throw new Usage('--expect is required');
