@@ -48,20 +48,27 @@ function reasonFor(path, expected) {
 }
 
 /**
- * Inspect every PATH directory for each multicall name, without deduplication.
- * POSIX PATH treats an empty component as the current directory.
+ * Inspect every PATH component for each multicall name, without deduplication
+ * and without lexical normalization, so that the kernel resolves each path
+ * exactly as a shell lookup would. An empty component, or an empty PATH,
+ * means the current directory. A component that is missing or not a
+ * directory is skipped; any other lookup error holds, so that one bad
+ * component never hides the aliases after it.
  */
 export function checkMulticallAliases({ pathEnv = Bun.env.PATH ?? '', packageRoot }) {
   const expected = declaredBins(packageRoot);
-  const raw = String(pathEnv ?? '');
-  const dirs = raw === '' ? [] : raw.split(':').map(dir => (dir === '' ? '.' : dir));
-  const seen = new Set();
+  const dirs = String(pathEnv ?? '').split(':').map(dir => (dir === '' ? '.' : dir));
   const entries = [];
   for (const dir of dirs) {
     for (const name of Object.keys(APPLET_ALIASES)) {
-      const path = join(dir, name);
-      if (seen.has(path) || !lstatSync(path, { throwIfNoEntry: false })) continue;
-      seen.add(path);
+      const path = dir.endsWith('/') ? `${dir}${name}` : `${dir}/${name}`;
+      try {
+        lstatSync(path);
+      } catch (error) {
+        const code = error?.code ?? 'error';
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') entries.push({ name, path, ok: false, reason: `cannot inspect (${code})` });
+        continue;
+      }
       const reason = reasonFor(path, expected[name]);
       entries.push({ name, path, ok: reason === null, reason });
     }
