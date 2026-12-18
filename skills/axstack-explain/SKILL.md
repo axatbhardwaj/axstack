@@ -36,8 +36,10 @@ articles use a reading-time line instead. Honor explicit format requests.
 - Use [Mermaid](references/mermaid.md) for diagrams unless another format is
   requested. For diagram-led chat, use checked fences. Use pre-rendered SVG
   in HTML. Apply [fidelity](references/fidelity.md) to all visuals.
-- Use [inline pages](references/inline-pages.md) for inline explanations.
-  Follow [Design](references/design.md) for HTML.
+- For an inline explanation use [inline pages](references/inline-pages.md).
+  For HTML read [design](references/design.md), [Neon](references/neon.md)
+  and [frontend-design](references/frontend-design/FRONTEND-DESIGN.md).
+  Use the latter for composition within the hard rules and palette.
 - Only explicit physical, isometric or anatomy requests use the
   [Anatomy kit](../axstack-anatomy/SKILL.md). Its craft and theme rules apply.
 - The driver can write ordinary chat and inline visuals. [Dispatch](../axstack/references/t3-runtime.md)
@@ -46,9 +48,10 @@ articles use a reading-time line instead. Honor explicit format requests.
 
 ## 3. Verify and deliver
 
+Use [visual QA](references/visual-qa.md) and [delivery](references/delivery.md).
 Use [independent review](references/delivery.md) for every final visual,
 complex or consequential claim, gap report, spec readback, safety claim and
-whiteboard defense. Follow [visual QA](references/visual-qa.md). For disposable
+whiteboard defense. For disposable
 prototypes use the [prototype rules](references/inline-pages.md#prototype-pages).
 
 Separate source, test, rendered and published proof. State missing checks.
