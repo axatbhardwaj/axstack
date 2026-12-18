@@ -141,12 +141,16 @@ const GREEN = ['SUCCESS', 'NEUTRAL', 'SKIPPED'];
 const DECISIONS = ['APPROVED', 'CHANGES_REQUESTED', 'REVIEW_REQUIRED', null];
 const ENTRY_STATES = ['AWAITING_CHECKS', 'LOCKED', 'MERGEABLE', 'QUEUED', 'UNMERGEABLE'];
 
+// Render only scalar failure details, because compound values can throw during string conversion.
+const failureDetail = value => (value == null || ['string', 'number', 'boolean'].includes(typeof value)
+  ? String(value) : 'malformed value');
+
 // A read failed when it carries an httpStatus other than an integer 2xx, an unavailable marker or GraphQL errors.
 function failure(response) {
   if (!record(response)) return response == null ? 'no response' : null;
-  if ('unavailable' in response) return `unavailable: ${String(response.unavailable)}`;
+  if ('unavailable' in response) return `unavailable: ${failureDetail(response.unavailable)}`;
   const status = response.httpStatus;
-  if ('httpStatus' in response && !(Number.isInteger(status) && status >= 200 && status < 300)) return `HTTP ${String(status)}`;
+  if ('httpStatus' in response && !(Number.isInteger(status) && status >= 200 && status < 300)) return `HTTP ${failureDetail(status)}`;
   if ('errors' in response && !(Array.isArray(response.errors) && !response.errors.length)) return 'GraphQL errors';
   return null;
 }
