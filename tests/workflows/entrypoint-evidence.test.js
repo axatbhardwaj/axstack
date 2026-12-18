@@ -10,7 +10,7 @@ let head;
 
 function git(...args) {
   const run = Bun.spawnSync(gitArgv('-C', repo, ...args), {
-    env: { ...gitEnv(), GIT_NO_LAZY_FETCH: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+    env: { ...gitEnv(), GIT_NO_LAZY_FETCH: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: `${repo}/gitconfig` },
     stdin: 'ignore',
   });
   expect(run.exitCode, run.stderr.toString()).toBe(0);
