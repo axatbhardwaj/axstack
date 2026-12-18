@@ -45,5 +45,5 @@ Unknown capabilities block previews. Unknown queue/history stays unknown.
 
 Cross-host `edges` need exact `from`/`to`, `c4Installed: true`,
 `writeVerified: true`, future `expiresAt` and `evidence` (no reverse edge or
-redirect). Follow [cleanup](recovery.md#cleanup-preview). Use saved files as
-transient evidence and re-read fresh native facts before acting.
+redirect). Follow [cleanup](recovery.md#cleanup-preview). Saved files are
+transient evidence, never a runtime DB. Re-read fresh native facts before acting.
