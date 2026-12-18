@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { collect as evaluate } from '../../skills/axstack/scripts/forge-collect.js';
 import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
 
 const root = `${import.meta.dir}/../..`;
@@ -629,3 +630,49 @@ test('returned URL: owner and name in the URL compare case-insensitively', () =>
   const read = withUrl('https://github.com/Example/REPO/pull/7');
   expect(live({ pr: read, recheck: read }).code).toBe(0);
 });
+
+// The request passes the shared grammar before any join: repoSlug on the raw --repo, a decimal --pr for a safe
+// positive integer, then the canonical URL through githubPrUrl. A bad coordinate is a usage error before any gh call.
+for (const request of [
+  ['--repo', '_x/y', '--pr', '7'], ['--repo', './..', '--pr', '7'], ['--repo', 'o', '--pr', 'pull/7'],
+  ['--repo', 'example/repo', '--pr', 'pull/7'], ['--repo', 'example/repo', '--pr', '1234567890123456'],
+  ['--repo', 'example/repo', '--pr', '07'], ['--repo', `example/${'r'.repeat(101)}`, '--pr', '7'],
+  ['--repo', 'ex.ample/repo', '--pr', '7'], ['--repo', 'example/\u212Ait', '--pr', '7'],
+]) {
+  test(`request: --repo ${request[1].slice(0, 24)} --pr ${request[3]} exits 1 with no gh call`, () => {
+    const { code, stdout, calls } = live({}, request);
+    expect([code, stdout, calls]).toEqual([1, '', []]);
+  });
+}
+
+test('request: a valid request still makes exactly two GraphQL calls', () => {
+  expect(live().calls).toEqual(['api graphql', 'api graphql']);
+});
+
+// Exported collect parses its request the same way: only an absent request is offline, and any other invalid
+// explicit request holds every term with one fixed reason that names no value.
+const cleanPair = () => ({ pullRequest: liveRead(), recheck: liveRead() });
+const INVALID = 'invalid request';
+for (const [name, request] of [
+  ['an array repo', { repo: ['example/repo'], number: 7 }], ['a number repo', { repo: 7, number: 7 }],
+  ['an invalid slug', { repo: '_x/y', number: 7 }], ['a Kelvin-sign slug', { repo: 'example/\u212Ait', number: 7 }],
+  ['a string number', { repo: 'example/repo', number: '7' }], ['zero', { repo: 'example/repo', number: 0 }],
+  ['a negative number', { repo: 'example/repo', number: -7 }], ['a fraction', { repo: 'example/repo', number: 7.5 }],
+  ['an unsafe number', { repo: 'example/repo', number: 2 ** 53 }],
+  ['a 16-digit number', { repo: 'example/repo', number: 1234567890123456 }],
+  ['a missing number', { repo: 'example/repo' }], ['an empty object', {}], ['a string request', 'example/repo'],
+  ['an array request', ['example/repo', 7]], ['false', false], ['zero as the request', 0],
+]) {
+  test(`request: exported collect with ${name} holds every term with a fixed reason`, () => {
+    const result = evaluate(cleanPair(), request);
+    expect([result.prFile, result.reads, result.blockers]).toEqual([null, { pullRequest: INVALID, recheck: INVALID }, TERM_NAMES]);
+    expect(result.terms).toEqual(TERM_NAMES.map(term => ({ term, state: 'unknown', evidence: { reason: INVALID } })));
+  });
+}
+
+for (const [name, request] of [['undefined', undefined], ['null', null], ['a valid request', { repo: 'example/repo', number: 7 }],
+  ['an upper-case valid request', { repo: 'EXAMPLE/Repo', number: 7 }]]) {
+  test(`request: exported collect with ${name} keeps the clean result`, () => {
+    expect(evaluate(cleanPair(), request)).toMatchObject({ blockers: [], reads: { pullRequest: null, recheck: null } });
+  });
+}
