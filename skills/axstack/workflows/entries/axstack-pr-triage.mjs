@@ -65,7 +65,7 @@ function factCommand(bun, script, args, timeout, extraEnvironment = []) {
 
 function reportBinding({ bun, skillsDirectory, registryTokenFile }, threadId) {
   return factCommand(bun, `${skillsDirectory}/scripts/pr-triage-binding.js`,
-    [runtimeFile, registryTokenFile, `${skillsDirectory}/roles.json`, ...(threadId ? [threadId] : [])], 8000);
+    [runtimeFile, registryTokenFile, `${skillsDirectory}/roles.json`, ...(threadId ? [threadId] : [])], 8000, ['XDG_CACHE_HOME']);
 }
 
 async function collect() {
