@@ -9,7 +9,10 @@ batch groups owner holds into one numbered card per owner, the Recommended optio
 downside. Only owner hold codes consent, credential and irreversible reach a card (fleet.js's
 exported OWNER_HOLD_CODES); every other code is listed as automatable and never carded.
 Output is JSON only, one object per run: {schemaVersion:1, tool, mode, terms, grantsAuthority:false,
-  cards, automatable, deferred}. Rendering text for people belongs to the caller.
+  cards, automatable, deferred}. Every character outside printable ASCII is written as \\uXXXX, so
+  that the raw output is safe to print and parses back unchanged. Values are not judged for display.
+  Callers must escape every value before showing it to people (for example print it JSON-escaped),
+  because a parsed value may hold control, bidi or line separator characters.
 
 Flags:
   --input FILE|-  JSON input file, or - for stdin
@@ -18,11 +21,10 @@ Flags:
 Input (one JSON object; unknown keys at any level are invalid input):
   holds: [{runId, threadLink, code, owner, action, options: [{label, recommended, downside}],
            independentWorkOpen}]
-  runId, threadLink, owner, action  single-line text
-  Single-line text has a visible character (not only spaces, zero-width, format or default-ignorable
-  characters such as variation selectors), no control characters (C0 or C1, including U+0085) and
-  no U+2028 or U+2029.
-  code                              single-line text and one token without spaces or colons
+  runId, threadLink, owner, action  text
+  Text is a string of 1 to 1024 UTF-16 code units with no lone surrogates (so it survives a UTF-8
+  round trip). Nothing else about its characters is judged, because the output is escaped JSON.
+  code                              text and one token without spaces or colons
                                     (as in hold=<code>:<owner>)
   options                           array of objects with no keys besides label, recommended and downside
                                     (their values are checked by the options term)
@@ -43,8 +45,7 @@ Terms, in order (state pass|fail|unknown|n/a):
                threadLink or options, options compared with sorted keys
                (evidence "<runId> hold <n>", n counted from 1 in input order)
   options      n/a with no owner hold to card; pass when each carded hold has exactly one option with
-               recommended true, every recommended is boolean, and every label and downside is
-               single-line text;
+               recommended true, every recommended is boolean, and every label and downside is text;
                otherwise unknown (evidence "<runId> hold <n>")
   Any unknown term leaves cards null, so no partial card is posted.
   automatable  pass with none; fail when any hold is automatable (the caller returns it to its run);
@@ -62,14 +63,12 @@ export { OWNER_HOLD_CODES };
 const HOLD_KEYS = ['runId', 'threadLink', 'code', 'owner', 'action', 'options', 'independentWorkOpen'];
 const OPTION_KEYS = ['label', 'recommended', 'downside'];
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-// Single-line visible text: at least one character that is not a space, separator, format or
-// default-ignorable character (variation selectors and fillers render as nothing),
-// no control characters (\p{Cc} covers CR, LF, ESC, NUL and U+0085) and no line or paragraph
-// separators, so that no card line can be blank, forged or hidden.
-const line = (v) =>
-  typeof v === 'string' &&
-  /[^\s\p{Z}\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(v) &&
-  !/[\p{Cc}\u2028\u2029]/u.test(v);
+// Text: 1-1024 UTF-16 code units and no lone surrogates. Nothing else about the characters is judged,
+// because every value leaves as escaped JSON and rendering belongs to the caller.
+const text = (v) => typeof v === 'string' && v.length >= 1 && v.length <= 1024 && v.isWellFormed();
+// JSON with every character outside printable ASCII as \uXXXX, so that output is safe to print.
+const asciiJson = (value) =>
+  JSON.stringify(value).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 const term = (name, state, evidence) => ({ term: name, state, evidence });
 
 function options(args) {
@@ -79,7 +78,7 @@ function options(args) {
     if (flag !== '--input' && flag !== '--json') throw Error(`unexpected ${flag}`);
     if (flag.slice(2) in values) throw Error(`duplicate ${flag}`);
     if (flag === '--json') values.json = true;
-    else if (line(args[i + 1]) && !args[i + 1].startsWith('--')) values.input = args[++i];
+    else if (text(args[i + 1]) && !args[i + 1].startsWith('--')) values.input = args[++i];
     else throw Error(`invalid ${flag}`);
   }
   if (!('input' in values)) throw Error('missing --input');
@@ -90,8 +89,7 @@ function validHold(h) {
   return (
     isObj(h) &&
     Object.keys(h).every((key) => HOLD_KEYS.includes(key)) &&
-    ['runId', 'threadLink', 'owner', 'action'].every((key) => line(h[key])) &&
-    line(h.code) &&
+    ['runId', 'threadLink', 'owner', 'action', 'code'].every((key) => text(h[key])) &&
     /^[^\s:]+$/.test(h.code) &&
     Array.isArray(h.options) &&
     h.options.every((o) => isObj(o) && Object.keys(o).every((key) => OPTION_KEYS.includes(key))) &&
@@ -117,7 +115,7 @@ function readInput(path) {
 const brief = ({ runId, threadLink, code, owner, action }) => ({ runId, threadLink, code, owner, action });
 const complete = (opts) =>
   opts.filter((o) => o.recommended === true).length === 1 &&
-  opts.every((o) => typeof o.recommended === 'boolean' && line(o.label) && line(o.downside));
+  opts.every((o) => typeof o.recommended === 'boolean' && text(o.label) && text(o.downside));
 // Options compare with sorted keys, so that key order in the input never reads as a conflict.
 const sorted = (o) => Object.fromEntries(Object.keys(o).sort().map((key) => [key, o[key]]));
 const sameHold = (h) => JSON.stringify([h.code, h.owner, h.threadLink, h.options.map(sorted)]);
@@ -190,7 +188,7 @@ export function main(argv) {
     const result = batch(readInput(opts.input));
     const out = { schemaVersion: 1, tool: 'decision-card', mode, terms: result.terms, grantsAuthority: false };
     Object.assign(out, { cards: result.cards, automatable: result.automatable, deferred: result.deferred });
-    console.log(JSON.stringify(out));
+    console.log(asciiJson(out));
     return result.terms.every((t) => t.state === 'pass' || t.state === 'n/a') ? 0 : 2;
   } catch (error) {
     console.error(`decision-card: ${error.message}`);
