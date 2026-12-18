@@ -22,9 +22,10 @@ const ARDIA_CLI = '$HOME/.local/share/ardia-gpui/ProgramsV3/cli/current/bin/ardi
 //   line without `?` and prints it, so bytes are kept and nothing is trimmed.
 //   `one` applies both to a file, and a failed read becomes `err`.
 // - Every source runs once and every stage appends its own exit status as a
-//   `=<rc>` line. `body N` is the one framing path for every source: the
-//   input must end with a newline, its final N lines are the only statuses
-//   and must each be `=0`, and no earlier line may look like a status. So a
+//   `=<rc>` line. `body N` is the one framing path for every source: its
+//   final N lines are the only statuses and must each be `=0`, and no earlier
+//   line may look like a status. An unterminated value fuses with the status
+//   line after it, so the final-status check also rejects it. So a
 //   stage that prints valid bytes and then fails, a forged status or an
 //   unterminated tail never counts. `frame N` adds a single-line value check,
 //   and `run2` runs a command and the `tr` behind it.
@@ -50,7 +51,7 @@ const SCRIPT = [
   'NL=$(echo; echo x); NL=${NL%x}',
   'o() { case "$2" in *"$NL"*) printf "%s=%s" "$1" "?multiline";; *) printf "%s=%s" "$1" "$2";; esac; echo; }',
   // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
-  'body() { b=; while IFS= read -r l; do b="$b$l$NL"; done; test -z "$l" || return 1; k=0; while test "$k" -lt "$1"; do b=${b%"$NL"}; case "$b" in *"$NL"*) s=${b##*"$NL"}; b=${b%"$NL"*}$NL;; *) s=$b; b=;; esac; test "$s" = "=0" || return 1; k=$((k+1)); done; case "$NL$b" in *"$NL="*) return 1;; esac; }',
+  'body() { b=; while IFS= read -r l; do b="$b$l$NL"; done; k=0; while test "$k" -lt "$1"; do b=${b%"$NL"}; case "$b" in *"$NL"*) s=${b##*"$NL"}; b=${b%"$NL"*}$NL;; *) s=$b; b=;; esac; test "$s" = "=0" || return 1; k=$((k+1)); done; case "$NL$b" in *"$NL="*) return 1;; esac; }',
   // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
   'frame() { body "$1" || return 1; v=${b%"$NL"}; case "$v" in ""|*"$NL"*|*"?"*) return 1;; esac; printf "%s" "$v"; }',
   'one() { { tr -c "[:print:]$NL" "?" 2>/dev/null < "$1"; echo "=$?"; } | frame 1; }',
