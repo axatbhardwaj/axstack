@@ -122,7 +122,8 @@ for (const [expected, pr] of [
 for (const [expected, change] of [
   ['fail', { reviewDecision: 'CHANGES_REQUESTED' }],
   ['fail', { reviewDecision: 'REVIEW_REQUIRED', reviews: page([]) }],
-  ['fail', { reviewDecision: null, reviews: page([{ id: 'r2', state: 'CHANGES_REQUESTED', body: 'no', author: user, commit: { oid: HEAD } }]) }],
+  ['fail', { reviewDecision: null, reviews: page([{ id: 'r2', state: 'CHANGES_REQUESTED', body: 'no',
+    submittedAt: '2026-01-01T00:00:00Z', author: user, commit: { oid: HEAD } }]) }],
   ['pass', { reviewDecision: null }],
   ['pass', { reviewDecision: 'APPROVED', reviews: page([]) }],
   ['unknown', { reviewDecision: 'MAYBE' }],
@@ -370,6 +371,15 @@ for (const path of readPaths(richInput().pullRequest).map(path => ['pullRequest'
       expect(collect(input).code).not.toBe(0);
     });
   }
+  // Every queried key is required, so deleting any object key from both reads is never clean.
+  if (Array.isArray(path.slice(0, -1).reduce((value, key) => value[key], richInput()))) continue;
+  test(`sweep: ${path.join('.')} deleted from both reads never exits 0`, () => {
+    const input = richInput();
+    for (const read of ['pullRequest', 'recheck']) {
+      Reflect.deleteProperty(path.slice(1, -1).reduce((parent, key) => parent[key], input[read]), path.at(-1));
+    }
+    expect(collect(input).code).not.toBe(0);
+  });
 }
 
 // Transport: a synthetic gh first on PATH replays one canned response per call, with no network.
