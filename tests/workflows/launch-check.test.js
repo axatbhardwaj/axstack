@@ -40,7 +40,7 @@ const latest = (p) => p.thread.recentRuns[0];
 const reviewer = (req, proj) => {
   req.delegateArgs = { role: 'review', isolation: 'shared',
     target: { providerInstanceId: 'claudeAgent', model: 'claude-opus-5-5', options: { effort: 'high' } } };
-  proj.thread.thread.worktreePath = null;
+  proj.thread.thread.worktreePath = '/fixture/parent';
   proj.task.options = [{ id: 'effort', value: 'high' }, { id: 'fastMode', value: false }];
   Object.assign(latest(proj), { providerInstanceId: 'claudeAgent', model: 'claude-opus-5-5', executedModel: 'claude-opus-5-5' });
 };
