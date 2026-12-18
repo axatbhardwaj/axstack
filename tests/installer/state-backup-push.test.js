@@ -789,3 +789,42 @@ writeFileSync(${JSON.stringify(out)}, JSON.stringify({ action: result.action, se
     expect(before).toContainEqual([path, `${git('--git-dir', bare, 'cat-file', 'blob', `host/testhost:${path}`)}\n`]);
   });
 });
+
+// Under --apply, an unvalidated binding or an early hold makes no gh or git call at all.
+test('an oversized binding or a credential in the hostname holds under --apply with no gh or git call', () => {
+  writeFileSync(`${home}/${STATE}/repos.json`, `${BINDING}${' '.repeat(1 << 20)}garbage tail`);
+  expect(backup({ apply: true }).action).toBe('hold');
+  expect(stateBackup({ home: 'relative-home', apply: true, hostname: () => SLACK_HOST, run: cmd => calls.push(cmd) }).branch)
+    .toBe('<redacted branch>');
+  expect(calls).toEqual([]);
+});
+
+for (const [name, change] of Object.entries({
+  removed: 'real.unlinkSync(rp);', 'a symlink': `real.unlinkSync(rp); real.symlinkSync('/etc/hostname', rp);`,
+  'a FIFO': `real.unlinkSync(rp); Bun.spawnSync(['mkfifo', rp]);`,
+  'a directory': `real.unlinkSync(rp); real.mkdirSync(rp); real.writeFileSync(rp + '/injected.txt', 'x\\n');`,
+})) {
+  test(`a validated repos.json that becomes ${name} before the walk holds under --apply with no gh or git call`, () => {
+    const { output } = runChild({ home, tmp, prelude: `let done = false;
+mock.module('node:fs', () => ({ ...real, readdirSync(p, ...rest) {
+  if (!done) { done = true; const rp = resolved(p) + '/repos.json'; ${change} }
+  return real.readdirSync(p, ...rest);
+} }));`, body: `const { stateBackup } = await import(${JSON.stringify(`${import.meta.dir}/../../src/state-backup.js`)});
+const calls = [];
+const result = stateBackup({ home: ${JSON.stringify(home)}, apply: true, hostname: () => 'testhost', run: cmd => { calls.push(cmd); return { code: 1 }; } });
+console.log(JSON.stringify({ action: result.action, calls }));` });
+    expect(JSON.parse(output)).toEqual({ action: 'hold', calls: [] });
+  });
+}
+
+test('a tree that drops a staged file before commit holds before commit-tree and push', () => {
+  const result = backup({ apply: true, run: (cmd, opts) => {
+    calls.push(cmd);
+    if (cmd[0] === 'gh') return gh(cmd);
+    if (cmd.includes('write-tree')) defaultRun([...cmd.slice(0, cmd.indexOf('write-tree')), 'update-index', '--force-remove', 'repos.json'], opts);
+    return defaultRun(cmd, opts);
+  } });
+  expect(result.action).toBe('hold');
+  expect(ran('commit-tree') || ran('push')).toBe(false);
+  expect(refs(bare)).toBe('');
+});
