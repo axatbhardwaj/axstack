@@ -1,7 +1,7 @@
 // Read-only ready-idle check: lists tickets whose dependencies merged but which have no running author, reviewer
 // or Council child, from saved inputs. Children match by exact ticket id only, never by title. It never grants
 // authority and makes no T3, network or Git call.
-import { readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
 import { time } from './fleet.js';
 
 export const ROLES = ['author', 'reviewer', 'council', 'sweeper', 'other'];
@@ -51,6 +51,9 @@ Output: text prints exactly one line, "READY-IDLE <id> <id>..." in map order, "R
   "READY-IDLE unknown". --json prints {schemaVersion:1, tool:"ready-idle", mode:"list", terms, grantsAuthority:false,
   readyIdle:[ids] | null when unknown}. Output never includes thread text, run ids or titles; evidence names child
   positions and fields only.
+Files: each of --map, --children and --merged must be a regular file (not a symlink, FIFO or device) of at most
+  1 MiB, checked with lstat before any read and opened without following links; the file read must be the one
+  checked (same dev, ino and size), else invalid input (exit 1).
 Decoding: each file must be strict UTF-8 with no BOM and valid JSON, else invalid input (exit 1), even when the bad
   bytes sit in a field list never reads.
 Side effects: none. Reads only the three files (at most 1 MiB each); writes nothing; no T3, network, Git or SSH call.
@@ -61,9 +64,9 @@ Exit codes: 0 READY-IDLE none, 1 invalid input or usage, 2 any ready-idle ticket
 class Usage extends Error {}
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
-// ---- Strict input: the shared strict-input interface (decodeUtf8, ticketId) ---------------------------
+// ---- Strict input: the shared strict-input interface (decodeUtf8, readStrictJson, ticketId) ----------
 // Kept as one block with the shared names and behaviour, so that one commit can swap it for
-// `import { decodeUtf8, ticketId } from './lib/strict-input.js'` and re-export both.
+// `import { decodeUtf8, readStrictJson, ticketId } from './lib/strict-input.js'` and re-export them.
 
 // Fatal UTF-8 with an explicit BOM rejection: ignoreBOM keeps a BOM in the text, so it is refused here, never stripped.
 /** @param {Uint8Array} bytes @returns {string | null} */
@@ -79,6 +82,39 @@ const RESERVED = new Set(['none', 'unknown']);
 /** @param {unknown} s @returns {string | null} */
 export function ticketId(s) {
   return typeof s === 'string' && TICKET_ID.test(s) && !RESERVED.has(s.toLowerCase()) ? s : null;
+}
+// Reads JSON only from what lstat showed to be a regular file of at most maxBytes. The file is opened without
+// following links or blocking, then fstat must show the same dev, ino and size, so that a swap between the
+// check and the read is refused. Returns {value} or {reason}, where reason is a fixed code and never input text.
+/** @param {string} path @param {{maxBytes: number}} opts @returns {{value: unknown} | {reason: string}} */
+export function readStrictJson(path, { maxBytes }) {
+  let fd;
+  try {
+    const checked = lstatSync(path);
+    if (!checked.isFile()) return { reason: 'not-regular-file' };
+    if (checked.size > maxBytes) return { reason: 'too-large' };
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.dev !== checked.dev || opened.ino !== checked.ino || opened.size !== checked.size) {
+      return { reason: 'changed' };
+    }
+    const bytes = Buffer.alloc(checked.size);
+    let read = 0;
+    while (read < bytes.length) {
+      const n = readSync(fd, bytes, read, bytes.length - read, read);
+      if (n === 0) return { reason: 'changed' };
+      read += n;
+    }
+    // A byte past the checked size means the file grew after the check.
+    if (readSync(fd, Buffer.alloc(1), 0, 1, read) !== 0) return { reason: 'changed' };
+    const text = decodeUtf8(bytes);
+    if (text === null) return { reason: 'not-utf8' };
+    try { return { value: JSON.parse(text) }; } catch { return { reason: 'not-json' }; }
+  } catch {
+    return { reason: 'unreadable' };
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 // ---- End of strict input ------------------------------------------------------------------------------
 
@@ -180,13 +216,18 @@ export function listReadyIdle({ map, children, merged, now }) {
   return { schemaVersion: 1, tool: 'ready-idle', mode: 'list', terms, grantsAuthority: false, readyIdle };
 }
 
+const READ_ERRORS = {
+  unreadable: 'could not be read',
+  'not-regular-file': 'is not a regular file (no symlink, FIFO or device)',
+  'too-large': 'is over 1 MiB',
+  changed: 'changed while it was read',
+  'not-utf8': 'is not strict UTF-8 without a BOM',
+  'not-json': 'is not JSON',
+};
 function readJson(path, flag) {
-  let bytes;
-  try { bytes = readFileSync(path); } catch { throw new Usage(`${flag} could not be read`); }
-  if (bytes.length > MAX_BYTES) throw new Usage(`${flag} is over 1 MiB`);
-  const text = decodeUtf8(bytes);
-  if (text === null) throw new Usage(`${flag} is not strict UTF-8 without a BOM`);
-  try { return JSON.parse(text); } catch { throw new Usage(`${flag} is not JSON`); }
+  const result = readStrictJson(path, { maxBytes: MAX_BYTES });
+  if ('reason' in result) throw new Usage(`${flag} ${READ_ERRORS[result.reason] ?? 'could not be read'}`);
+  return result.value;
 }
 
 const VALUE_FLAGS = ['--map', '--children', '--merged', '--now'];
