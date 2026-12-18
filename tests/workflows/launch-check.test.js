@@ -468,8 +468,9 @@ function expectation(domain, docs, mutated, judged, next, kind) {
   if (canonical(mutated) === canonical(docs)) return 'identical';
   const list = domain[label(judged.slice(0, -2))];
   if (kind.startsWith('copy ') && list?.ids?.includes(judged.at(-1))) return 'nonzero';
+  // A path at or below an ignored subtree never changes the output.
+  if (judged.some((_, i) => domain[label(judged.slice(0, i + 1))]?.role === 'ignored')) return 'identical';
   const entry = domain[label(judged)];
-  if (entry.role === 'ignored') return 'identical';
   if (kind === 'shuffle' || kind === 'reverse' && entry.role === 'set') return 'identical';
   if (kind === 'inject key') return entry.role === 'open' ? 'identical' : 'nonzero';
   if (kind === 'inject member' || entry.role === 'compared') return 'nonzero';
