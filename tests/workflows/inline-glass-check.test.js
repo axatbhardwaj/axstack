@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { findChromium } from '../../skills/axstack/scripts/mermaid-export.js';
 import { mermaidFigure } from '../../skills/axstack/scripts/mermaid-figure.js';
-import { bomShellPage, colorTokenPage, colorTokens, renderedCases } from './fixtures/inline-glass/rendered-cases.js';
+import { bomShellPage, colorTokenPage, colorTokens, loadPaintCases, renderedCases } from './fixtures/inline-glass/rendered-cases.js';
 
 const checker = `${import.meta.dir}/../../skills/axstack-explain/scripts/inline-glass-check.js`;
 const fixtures = `${import.meta.dir}/fixtures/inline-glass`;
@@ -61,6 +61,18 @@ for (const { name, html, rule, target } of renderedCases) {
   test.skipIf(!browser)(name, () => withDocument(html, (file) => {
     const report = inspect(file, rule ? 2 : 0, ...(rule ? [rule] : []));
     if (target) expect(report.findings).toContainEqual({ rule, target, detail: expect.any(String) });
+  }), timeout);
+}
+
+for (const { name, html, rule, target } of loadPaintCases) {
+  test.skipIf(!browser)(name, () => withDocument(html, (file) => {
+    const observations = Array.from({ length: 10 }, (_, index) => {
+      const { exitCode, stdout, stderr } = runBrowser('--json', file);
+      const findings = exitCode === 0 || exitCode === 2 ? JSON.parse(stdout).findings : [];
+      const matches = rule ? findings.some((finding) => finding.rule === rule && finding.target === target) : !findings.length;
+      return exitCode === (rule ? 2 : 0) && matches ? null : { run: index + 1, exitCode, findings, stderr };
+    });
+    expect(observations.filter(Boolean)).toEqual([]);
   }), timeout);
 }
 
