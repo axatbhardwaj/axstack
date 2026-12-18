@@ -74,10 +74,14 @@ matching `^[a-z0-9][a-z0-9-]{0,62}\.md$`) and renders all four outputs in memory
 before writing. With `--apply`, one `writer/pending.json` journal transaction
 under the exclusive `writer/` lock writes 0600 sources, the four harness
 outputs, `manifest.json` and `source.json` and journals created and removed
-directories (`dirs: [{ path, before, after }]`). Without `source.json`, adoption
-proceeds only when existing local sources are byte-identical to the requested
-revision and tightens modes to `0600`. Roll back to an earlier commit with
-`axstack context sync --apply --revision <commit>`.
+directories (`dirs: [{ path, before, after }]`). A source-only apply refreshes
+the `manifest.json` restore boundary so current outputs become their own before
+images while a genuinely unchanged repeat apply writes nothing. Before commit,
+sync re-reads source directory membership under the writer lock; any unexpected
+entry is preserved as foreign, reported and held while the rest rolls back.
+Without `source.json`, adoption proceeds only when existing local sources are
+byte-identical to the requested revision and tightens modes to `0600`. Roll
+back to an earlier commit with `axstack context sync --apply --revision <commit>`.
 
 `axstack context recover` previews or applies crash recovery when the lock
 owner process is dead. For a crash between unlinking `owner.json` and removing
