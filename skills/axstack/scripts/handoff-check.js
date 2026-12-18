@@ -64,7 +64,10 @@ Scope: derived once from the whole hold. The pointer leaves of hold.record are w
   changing holds): GitHub's autolinked references (#N, owner/repo#N, GH-N, issue and pull request URLs with or
   without a scheme), the letters pr, pull or mr, merge before request, !, a bare number, a character outside
   printable ASCII and space, or a URL scheme other than a leading t3-thread://. waitKind is exempt because
-  own-pr-ci-review already makes forge apply. Prose paths are the ones hold-check reports. The scope is
+  own-pr-ci-review already makes forge apply. Prose paths are the ones hold-check reports. A tracker question's
+  expect, item URL and item id are pointers too: a Linear or Notion item that tracker-receipt verified is typed (the
+  PR-like check runs on its id, URL path and identity), a verified GitHub item is decided by its URL (a githubPrUrl
+  is comparable, an issue URL holds) and an unverified item goes through the allow list. The scope is
   unresolved unless the record is a waiting-turn that wait-record.js validateWaitRecord accepts and hold-check's
   shape and authority-source terms both pass, so that a closing, invalid, unknown-key or evidence-less record
   (authority.evidence missing, empty or blank) makes forge unknown.
@@ -340,7 +343,7 @@ function stringLeaves(value, path, out) {
  * accepts and whose hold-check shape and authority-source terms pass, so that a closing, invalid, unknown-key or
  * evidence-less record never passes.
  */
-export function deriveScope(hold, holdOut) {
+export function deriveScope(hold, holdOut, tracked = { pointers: [], typed: [] }) {
   const target = isObject(hold.step) ? hold.step.target : undefined;
   const typed = typedTarget(target);
   const state = (name) => (Array.isArray(holdOut?.terms) ? holdOut.terms.find((t) => t.term === name)?.state : undefined);
@@ -348,7 +351,7 @@ export function deriveScope(hold, holdOut) {
     && state('shape') === 'pass' && state('authority-source') === 'pass';
   const prose = new Set(Array.isArray(holdOut?.prose) ? holdOut.prose : []);
   const walked = typed ? { pointers: [], held: [] } : untypedTarget(target, 'step.target', [], []);
-  const pointers = [...stringLeaves(hold.record, 'record', []), ...walked.pointers];
+  const pointers = [...stringLeaves(hold.record, 'record', []), ...walked.pointers, ...tracked.pointers];
   const prs = new Set();
   // A typed field outside its token grammar is unresolved, so that it never names a PR the forge check skips.
   const unresolved = typed ? Object.keys(TARGET_FIELDS).filter((field) => typeof typed[field] === 'string'
@@ -363,6 +366,7 @@ export function deriveScope(hold, holdOut) {
     if (pointer.kind === 'pr') prs.add(pointer.key);
     else if (pointer.kind === 'unresolved') unresolved.push(path);
   }
+  for (const [path, value] of tracked.typed) if (prLike(value)) unresolved.push(path);
   const prTarget = isObject(target) && 'pr' in target;
   if (typed?.pr !== undefined) prs.add(prKey(typed.repo, typed.pr));
   else if (prTarget) unresolved.push('step.target.pr');
@@ -414,12 +418,29 @@ function recordTerm(decisions, file) {
   return fromHelper('record', r, { written: r.out?.written ?? false, added: r.out?.added ?? [] });
 }
 
+// A tracker item feeds the PR scope like any other pointer. A Linear or Notion item that tracker-receipt verified
+// against --expect sits on that tracker's host, so it is typed and only the PR-like check runs on its id, URL path and
+// expected identity. A verified GitHub item is decided by its URL (a githubPrUrl is comparable, an issue URL holds).
+// Anything unverified goes through the allow list, so it holds unless it is a githubPrUrl.
+function trackerPointers(tracker, verified) {
+  if (!tracker) return { pointers: [], typed: [] };
+  const item = isObject(tracker.receipt?.item) ? tracker.receipt.item : {};
+  const fields = [['tracker.expect', tracker.expect], ['tracker.receipt.item.url', item.url], ['tracker.receipt.item.id', item.id]]
+    .filter(([, value]) => typeof value === 'string');
+  if (!verified) return { pointers: fields, typed: [] };
+  if (tracker.expect.startsWith('github:')) return { pointers: fields.filter(([path]) => path.endsWith('.url')), typed: [] };
+  const typedValue = ([path, value]) => [path, path.endsWith('.url') ? new URL(value).pathname
+    : path === 'tracker.expect' ? value.slice(value.indexOf(':') + 1) : value];
+  return { pointers: [], typed: fields.map(typedValue) };
+}
+
 /** Run every applicable check, report them in the fixed order and record the decisions last. */
 export function handoff(data, file) {
   const input = parseInput(data);
   const hold = holdTerm(input.hold);
-  const scope = deriveScope(input.hold, hold.out);
-  const terms = [hold.t, trackerTerm(input.tracker), consentTerm(input.consent, hold.out), forgeTerm(input.forge, scope),
+  const tracker = trackerTerm(input.tracker);
+  const scope = deriveScope(input.hold, hold.out, trackerPointers(input.tracker, tracker.state === 'pass'));
+  const terms = [hold.t, tracker, consentTerm(input.consent, hold.out), forgeTerm(input.forge, scope),
     recordTerm(input.decisions, file)];
   return { schemaVersion: 1, tool: 'handoff-check', mode: 'check', terms, grantsAuthority: false };
 }
