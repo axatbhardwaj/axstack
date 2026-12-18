@@ -121,7 +121,8 @@ function prepare(input, { dir = runDir(), stub, args = ['--json'], env: extraEnv
   const store = join(dir, 'decisions.json');
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_DIR: stub ?? forgeStub(dir), ...extraEnv };
   const argv = [process.execPath, '--no-env-file', script, 'check', '--input', '-', '--decisions', store, ...args];
-  const opts = { cwd: dir, env, stdin: Buffer.from(typeof input === 'string' ? input : JSON.stringify(input)), stdout: 'pipe', stderr: 'pipe' };
+  const bytes = Buffer.isBuffer(input) ? input : Buffer.from(typeof input === 'string' ? input : JSON.stringify(input));
+  const opts = { cwd: dir, env, stdin: bytes, stdout: 'pipe', stderr: 'pipe' };
   return { argv, opts, dir, store, stubDir: env.STUB_DIR };
 }
 function check(input, options) {
@@ -294,14 +295,48 @@ test('an invalid envelope exits 1, writes nothing and never echoes a value', () 
 
 // ---- the allow list ----
 const mod = await import(script);
-test('the copied PR URL grammar matches wait-record.js on shared vectors', () => {
-  const vectors = [PR7, `${PR7}/`, `${PR7}?x=1`, `${PR7}#top`, `https://github.com/${R}/pull/07`, `http://github.com/${R}/pull/7`,
+// The local strict-input section keeps the agreed lib/strict-input.js rows: githubPrUrl, repoSlug and branchName.
+test('githubPrUrl accepts exactly the github.com PR URL row and keeps the digits a string', () => {
+  const accepted = [[PR7, { repo: { owner: 'sample-dev', name: 'sample-repo' }, pr: '7' }],
+    ['https://github.com/Sample-Dev/repo.js/pull/123456789012345', { repo: { owner: 'Sample-Dev', name: 'repo.js' }, pr: '123456789012345' }]];
+  for (const [id, want] of accepted) {
+    expect([id, mod.githubPrUrl?.(id)]).toEqual([id, want]);
+    // Every comparable pointer is also a PR watch wait-record.js accepts.
+    expect(validateWaitRecord(record('read-only', { wake: { mechanism: 'native-event', id, scope: 'PR watch' } }))).toEqual([]);
+  }
+  for (const id of [`${PR7}/`, `${PR7}?x=1`, `${PR7}#top`, `https://github.com/${R}/pull/07`, `http://github.com/${R}/pull/7`,
     `https://GitHub.com/${R}/pull/7`, `https://github.com:443/${R}/pull/7`, `https://user@github.com/${R}/pull/7`,
     `https://git.example.org/${R}/pull/7`, `https://github.com/${R}/pulls/7`, `https://github.com/${R}/pull/0`,
-    `https://github.com/${R}/issues/7`, `https://10.0.0.1/${R}/pull/7`, `https://github.com/a/b/c/pull/7`, 'pr-7', `${R}#7`];
-  for (const id of vectors) {
-    const accepted = validateWaitRecord(record('read-only', { wake: { mechanism: 'native-event', id, scope: 'PR watch' } })).length === 0;
-    expect([id, mod.canonicalPrUrl?.(id)]).toEqual([id, accepted]);
+    `https://github.com/${R}/%70ull/7`, `https://github.com/-dev/sample-repo/pull/7`, `https://github.com/sample-dev/./pull/7`,
+    `https://github.com/${R}/pull/1234567890123456`, `https://github.com/a/b/c/pull/7`, `https://github.com/${R}/pull/7\u200b`,
+    'pr-7', `${R}#7`]) {
+    expect([id, mod.githubPrUrl?.(id)]).toEqual([id, null]);
+  }
+  expect([mod.repoSlug?.(R), mod.repoSlug?.('sample-dev/..'), mod.repoSlug?.('-dev/repo'), mod.repoSlug?.('a/b/c')])
+    .toEqual([{ owner: 'sample-dev', name: 'sample-repo' }, null, null, null]);
+  expect([mod.branchName?.('release/v1.2'), mod.branchName?.('a..b'), mod.branchName?.('x.lock'), mod.branchName?.('a@{1}'),
+    mod.branchName?.('/a'), mod.branchName?.('a/')]).toEqual(['release/v1.2', null, null, null, null, null]);
+  expect([mod.decodeUtf8?.(Buffer.from('ok')), mod.decodeUtf8?.(Buffer.from([0xff])), mod.decodeUtf8?.(Buffer.from('\ufeffok'))])
+    .toEqual(['ok', null, null]);
+});
+
+test('a PR URL outside the githubPrUrl row is unresolved even when coordinates match', () => {
+  const long = check({ hold: upstreamHold(`https://github.com/${R}/pull/1234567890123456`), forge: { repo: R, pr: 1234567890123456 },
+    decisions: [decision()] });
+  expect([long.code, long.states.forge, long.calls, long.persisted]).toEqual([2, 'unknown', [], ['merge-into-dev']]);
+});
+
+test('--input must be strict UTF-8 and forge.repo a repoSlug, else exit 1 with nothing written', () => {
+  const body = JSON.stringify({ hold: readHold, decisions: [decision()] });
+  const at = body.indexOf('Merge the reviewed');
+  for (const bytes of [Buffer.concat([Buffer.from(body.slice(0, at)), Buffer.from([0xff]), Buffer.from(body.slice(at))]),
+    Buffer.from(`\ufeff${body}`)]) {
+    const r = check(bytes);
+    expect([r.code, r.persisted, readdirSync(r.dir)]).toEqual([1, [], ['stub']]);
+  }
+  for (const name of ['sample-dev/..', '-dev/sample-repo', 'sample-dev/.']) {
+    const r = check({ hold: readHold, forge: { repo: name, pr: 7 }, decisions: [decision()] });
+    expect([name, r.code, r.calls, readdirSync(r.dir)]).toEqual([name, 1, [], ['stub']]);
   }
 });
 
@@ -316,6 +351,8 @@ const ALLOWED = [
   ['RFC 3339 instant with offset and fraction', 'record.recordedAt', '2026-12-11T10:00:00.5+05:30'],
   ['typed {repo, ref} target with token segments', 'step.target', { repo: R, ref: 'feat/flow-notes' }],
   ['typed {repo, path} target with token segments and extensions', 'step.target', { repo: R, path: 'docs/flow.notes.md' }],
+  ['repoSlug repo with case, digits and dots', 'step.target', { repo: 'Sample-Dev/sample.repo1', path: 'docs/flow.md' }],
+  ['branchName ref with digits and dots', 'step.target', { repo: R, ref: 'release/v1.2' }],
 ];
 function setLeaf(target, path, value) {
   const parts = path.match(/[^.[\]]+/g);
@@ -345,6 +382,9 @@ const SPELLINGS = [
   `https://gitlab.example.org/${R}/-/merge_requests/8`, `ssh://github.com/${R}/pull/8`, `https://github.com/${R}/pull/9007199254740993`,
   // round 4
   'pullRequestNumber=8', 'pullRequestId=8', 'prNumber=8', 'upstreamPR-8', 'pullRequestNumber%3D8',
+  // look-alikes: zero-width, non-breaking space, full-width digit, Cyrillic homoglyph, combining mark, 16 digits
+  `${PR8}\u200b`, 'pr\u00a08', `https://github.com/${R}/pull/\uff18`, `https://gith\u0443b.com/${R}/pull/8`, 'p\u0301r-8',
+  `https://github.com/${R}/pull/1234567890123456`,
 ];
 const PROSE = ['record.diagnosis', 'record.nextAction.action', 'record.wake.scope', 'record.lifetime.scope', 'record.dependency.kind'];
 function stringLeaves(value, path, out = []) {
