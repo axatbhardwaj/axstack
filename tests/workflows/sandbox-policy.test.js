@@ -5,15 +5,19 @@ import { checkRule, prohibits, requires } from './prose-contract.js';
 const root = new URL('../../', import.meta.url).pathname;
 const agents = await Bun.file(`${root}AGENTS.md`).text();
 const path = 'skills/axstack/sandbox/';
-const mergeConcepts = [/PR/i, /chang|modif|touch|edit/i, /any|every|all/i, /skills\/axstack\/sandbox\//, /tests\/workflows\/sandbox-\*/, /stops?|halts?|holds?/i, /merge-ready/i, /user/i];
-const sandboxRule = (text, directoryExists) => directoryExists && requires(text, ...mergeConcepts);
-const holdsSandbox = (text) => sandboxRule(text, existsSync(`${root}${path}`));
+const mergeConcepts = [/Agents merge/i, /PR/i, /skills\/axstack\/sandbox\//, /tests\/workflows\/sandbox-\*/, /after/i, /enhanced/i, /--security/, /independent review/i];
+const sandboxRule = (text) => requires(text, ...mergeConcepts);
 
-test('every sandbox path change stops at merge-ready for the user, and the directory must exist', () => {
-  checkRule(agents, holdsSandbox,
-    'Every PR editing any path under skills/axstack/sandbox/ or tests/workflows/sandbox-* halts at merge-ready for the user.',
-    [[/stops?|halts?|holds?/i, 'continues'], [/for the user/i, 'for automated merging']], mergeConcepts);
-  expect(sandboxRule(agents, false)).toBe(false);
+test('agents merge sandbox path changes after enhanced security review, and the directory must exist', () => {
+  expect(existsSync(`${root}${path}`)).toBe(true);
+  checkRule(agents, sandboxRule,
+    'Agents merge every PR editing any path under skills/axstack/sandbox/ or tests/workflows/sandbox-* after an enhanced --security independent review.',
+    [[/enhanced/i, 'ordinary'], [/after/i, 'without']], mergeConcepts);
+});
+
+test('no AGENTS.md rule stops sandbox path changes at merge-ready for the user', () => {
+  expect(requires(agents, /sandbox/i, /merge-ready/i)).toBe(false);
+  expect(requires('Any PR editing skills/axstack/sandbox/ stops at merge-ready for the user.', /sandbox/i, /merge-ready/i)).toBe(true);
 });
 
 test('Docker is scoped to sandbox review execution rather than general installation', () => {
