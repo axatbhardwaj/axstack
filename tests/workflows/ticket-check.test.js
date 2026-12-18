@@ -544,3 +544,30 @@ test('missing measurement renderer holds without printing draft details', async 
   expect(result.exitCode).toBe(2);
   expect(result.stderr.toString()).toBe('hold: renderer unavailable\n');
 });
+
+test('when no tier fits, retain requirement and sync details in source and summary', () => {
+  const plan = ticketMap(18, 8);
+  for (const ticket of plan.tickets.slice(10)) {
+    ticket.when = 'concept-1.read';
+    ticket.dependencies[0] = 'concept-1';
+  }
+  plan.tickets.at(-1).dependencies.push('sync-1');
+  const out = overview(plan);
+  const summary = check({ ...plan, designDiagram: out }).out;
+  expect(summary).toContain('Checked 18 tickets, 18 accepted requirements.');
+  for (const detail of [...plan.tickets.map(ticket => `${ticket.id}: ${ticket.requirementIds[0]}`),
+    'concept-1.read -> sync-8 -> concept-9.read', 'sync-1 -> sync-8']) {
+    expect(out).toContain(detail);
+    expect(summary).toContain(detail);
+  }
+});
+
+test('one sync gets a singular range label even in the compact fallback', () => {
+  const plan = ticketMap(9, 1);
+  const action = 'r'.repeat(120);
+  for (const ticket of plan.tickets.slice(0, 2)) ticket.actions = [action];
+  const sync = plan.tickets.at(-1);
+  sync.when = `concept-1.${action}`;
+  sync[effectField] = [`concept-2.${action}`];
+  expect(overview(plan)).toContain('syncs["Sync 9"]');
+});
