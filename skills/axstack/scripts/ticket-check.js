@@ -36,7 +36,7 @@ Skip the matrix without concepts.
 When labels fall below 12px at 860px, try linked tiers of 4, 3 then 2
 tickets per kind. If none fit, show merge order ranges with requirements
 and sync edges in source comments and the success summary.
-Above 25 edges including invisible links, the overview uses natural size.
+Above 25 real edges, the overview uses the original layout at natural size.
 Without --mermaid match designDiagram exactly after CRLF normalization and trimming the end.
 --ticket ID --changed FILE checks name-only or TAB-separated git diff
 --name-status -M paths, including both sides of renames and copies.
@@ -340,7 +340,7 @@ function layout(header, groups, edges, limit = Infinity) {
       lines.push(`  subgraph ${name}`, ...tier, '  end');
     }
   }
-  return { source: [...lines, ...edges, ...chain].join('\n'), dense: edges.length + chain.length > 25 };
+  return [...lines, ...edges, ...chain].join('\n');
 }
 
 function compactMap(header, tickets, { order, classification }, links) {
@@ -424,16 +424,16 @@ flowchart TB
     }
   }
   const natural = layout(header, groups, edges);
-  // Match mermaid-check --overview: dense graphs retain natural-size labels.
-  if (!matrix.order.length || natural.dense) return { source: natural.source, details: [] };
+  // Only real edges qualify the original layout for natural-size labels.
+  if (!matrix.order.length || edges.length > 25) return { source: natural, details: [] };
   const renderer = `${import.meta.dir}/../vendor/pele/pele.js`;
   const pele = await import(renderer).catch(() => null);
   if (!pele) return null;
-  const fits = ({ source }) => 16 * 860 / pele.render(source).width >= 12;
-  if (fits(natural)) return { source: natural.source, details: [] };
+  const fits = source => 16 * 860 / pele.render(source).width >= 12;
+  if (fits(natural)) return { source: natural, details: [] };
   for (const limit of [4, 3, 2]) {
     const tiered = layout(header, groups, edges, limit);
-    if (tiered.dense || fits(tiered)) return { source: tiered.source, details: [] };
+    if (fits(tiered)) return { source: tiered, details: [] };
   }
   return compactMap(header[0], tickets, matrix, links);
 }
