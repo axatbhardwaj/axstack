@@ -18,7 +18,8 @@ Input (one JSON object; unknown keys at any level are invalid input):
            independentWorkOpen}]
   runId, threadLink, owner, action  single-line text
   code                              one token without spaces or colons (as in hold=<code>:<owner>)
-  options                           array of objects
+  options                           array of objects with no keys besides label, recommended and downside
+                                    (their values are checked by the options term)
   independentWorkOpen               boolean
 
 Output:
@@ -33,8 +34,8 @@ Terms, in order (state pass|fail|unknown|n/a):
   duplicates   pass with "<n> collapsed" or "none"; unknown when duplicates differ in code, owner,
                threadLink or options (evidence "<runId> hold <n>", n counted from 1 in input order)
   options      n/a with no owner hold to card; pass when each carded hold has exactly one option with
-               recommended true, every recommended is boolean, every option has only label,
-               recommended and downside, and every label and downside is single-line text;
+               recommended true, every recommended is boolean, and every label and downside is
+               single-line text;
                otherwise unknown (evidence "<runId> hold <n>")
   Any unknown term leaves cards null, so no partial card is posted.
   automatable  pass with none; fail when any hold is automatable (the caller returns it to its run)
@@ -75,7 +76,7 @@ function validHold(h) {
     typeof h.code === 'string' &&
     /^[^\s:]+$/.test(h.code) &&
     Array.isArray(h.options) &&
-    h.options.every(isObj) &&
+    h.options.every((o) => isObj(o) && Object.keys(o).every((key) => OPTION_KEYS.includes(key))) &&
     typeof h.independentWorkOpen === 'boolean'
   );
 }
@@ -98,13 +99,7 @@ function readInput(path) {
 const brief = ({ runId, threadLink, code, owner, action }) => ({ runId, threadLink, code, owner, action });
 const complete = (opts) =>
   opts.filter((o) => o.recommended === true).length === 1 &&
-  opts.every(
-    (o) =>
-      Object.keys(o).every((key) => OPTION_KEYS.includes(key)) &&
-      typeof o.recommended === 'boolean' &&
-      line(o.label) &&
-      line(o.downside),
-  );
+  opts.every((o) => typeof o.recommended === 'boolean' && line(o.label) && line(o.downside));
 const sameHold = (h) => JSON.stringify([h.code, h.owner, h.threadLink, h.options]);
 const where = (h) => `${h.runId} hold ${h.index}`;
 const ordered = (opts) => [...opts.filter((o) => o.recommended === true), ...opts.filter((o) => o.recommended !== true)];
