@@ -7,16 +7,21 @@ that passed on 5.0.0 can now fail. No command or flag was removed, and the
 
 | Check | 5.0.0 input on 6.0.0 | Fix |
 |---|---|---|
-| `axstack dispatch --capabilities` | exit 1 | Give every provider both booleans and a `models` array |
-| `axstack dispatch --now` | exit 1 | Use RFC 3339 with `Z`, `+HH:MM` or `+HHMM` |
+| `axstack dispatch --capabilities` | exit 1 | Give every provider the full shape below |
+| `axstack dispatch --now` | exit 1 | Use RFC 3339 with seconds and `Z`, `+HH:MM` or `+HHMM` |
 | `axstack fleet facts` with `hosts` | exit 1 | Drop `hosts`, or give each host a `card` object |
-| `mermaid-check.js --overview` in LR | exit 1 | Draw the overview TB in labeled tiers |
-| Council packet with a model credit | exit 2 | Remove the credit line from the packet |
+| `mermaid-check.js --overview` and `ticket-check.js --spec` | exit 1 | Draw the overview TB in labeled tiers |
+| Council packet with a model credit | exit 2 | Remove the credit and judge the packet again |
 
-One output also changed. When a Council's first capabilities read lacks a
-seat, `axstack dispatch --council` still exits 2 but prints
-`action: "reread"` instead of `action: "held"`. Treat both as a hold, or
-rerun with `--capabilities-reread FILE` at least 30 seconds later.
+Two outputs also changed:
+- **Council reread:** when the first capabilities read lacks a seat's model,
+  option or child-task flag, `axstack dispatch --council` still exits 2.
+  It now prints `action: "reread"` where 5.0.0 printed `action: "held"`.
+  Rerun with `--capabilities-reread FILE` at least 30 seconds later. Routing,
+  driver and policy gaps still print `held`.
+- **Figure viewers:** `mermaid-check.js --figure-out` adds a zoom viewer
+  above 25 drawn edges or the available width. It no longer counts
+  invisible links.
 
 Each section shows a 5.0.0 input, what 6.0.0 reports, and the fix.
 `tests/workflows/upgrading-v6.test.js` writes every file on this page and runs
@@ -24,8 +29,9 @@ every command against the real helpers.
 
 ## Dispatch inputs
 
-`settings.json` and `usage.json` keep dispatch offline. The capabilities file
-lists a provider that T3 reported without its child-task booleans or models.
+`settings.json` and `usage.json` keep dispatch offline. Each capabilities file
+below lists a provider in a shape that 5.0.0 ignored because dispatch did not
+pick it.
 
 ```json settings.json
 {"providerInstances": {"codex": {"driver": "codex", "enabled": true}}}
@@ -47,19 +53,43 @@ lists a provider that T3 reported without its child-task booleans or models.
 ]}
 ```
 
+```json capabilities-parent.json
+{"inheritedProviderInstanceId": 7, "providers": [{"providerInstanceId": "codex", "driverKind": "codex", "canRunChildTask": true, "canRunCrossProviderChildTask": true, "models": [{"id": "gpt-6.3-astra", "options": [{"id": "reasoningEffort", "values": ["high"]}]}]}]}
+```
+
+```json capabilities-driver.json
+{"providers": [{"providerInstanceId": "codex", "driverKind": "codex", "canRunChildTask": true, "canRunCrossProviderChildTask": true, "models": [{"id": "gpt-6.3-astra", "options": [{"id": "reasoningEffort", "values": ["high"]}]}]}, {"providerInstanceId": "opencode", "canRunChildTask": false, "canRunCrossProviderChildTask": false, "driverKind": null, "models": []}]}
+```
+
+```json capabilities-model.json
+{"providers": [{"providerInstanceId": "codex", "driverKind": "codex", "canRunChildTask": true, "canRunCrossProviderChildTask": true, "models": [{"id": "gpt-6.3-astra", "options": [{"id": "reasoningEffort", "values": ["high"]}]}]}, {"providerInstanceId": "opencode", "canRunChildTask": false, "canRunCrossProviderChildTask": false, "driverKind": "opencode", "models": [{"id": " "}]}]}
+```
+
+```json capabilities-options.json
+{"providers": [{"providerInstanceId": "codex", "driverKind": "codex", "canRunChildTask": true, "canRunCrossProviderChildTask": true, "models": [{"id": "gpt-6.3-astra", "options": [{"id": "reasoningEffort", "values": ["high"]}]}]}, {"providerInstanceId": "opencode", "canRunChildTask": false, "canRunCrossProviderChildTask": false, "driverKind": "opencode", "models": [{"id": "big-pickle", "options": {"effort": "high"}}]}]}
+```
+
 ```sh exit=1 before=0
 axstack dispatch --role axstack-reviewer --author-lab claude --settings settings.json --usage-file usage.json --capabilities capabilities-before.json --now 2026-12-12T12:00:00Z --json
+axstack dispatch --role axstack-reviewer --author-lab claude --settings settings.json --usage-file usage.json --capabilities capabilities-parent.json --now 2026-12-12T12:00:00Z --json
+axstack dispatch --role axstack-reviewer --author-lab claude --settings settings.json --usage-file usage.json --capabilities capabilities-driver.json --now 2026-12-12T12:00:00Z --json
+axstack dispatch --role axstack-reviewer --author-lab claude --settings settings.json --usage-file usage.json --capabilities capabilities-model.json --now 2026-12-12T12:00:00Z --json
+axstack dispatch --role axstack-reviewer --author-lab claude --settings settings.json --usage-file usage.json --capabilities capabilities-options.json --now 2026-12-12T12:00:00Z --json
 ```
 
 ```text
---capabilities provider opencode needs a canRunChildTask boolean
+dispatch: --capabilities
 ```
 
-6.0.0 checks every provider entry, not only the one it picks, and exits 1
-before any hold or probe. Each provider needs a unique `providerInstanceId`,
-`canRunChildTask` and `canRunCrossProviderChildTask` booleans, and a `models`
-array, which may be empty. Model ids and option ids must be unique, and
-option values must be strings or booleans.
+6.0.0 checks the whole file, not only the provider it picks:
+- `inheritedProviderInstanceId`, when present, is a string or `null`.
+- Each provider has a unique non-empty `providerInstanceId`.
+- Each provider has `canRunChildTask` and `canRunCrossProviderChildTask`
+  booleans and a `models` array, which may be empty.
+- A `driverKind`, when present, is a non-empty string.
+- Model ids are unique non-empty strings.
+- A model's `options` is absent, `null` or an array of entries with a unique
+  id and string or boolean `values`.
 
 ```json capabilities.json
 {"providers": [
@@ -70,11 +100,23 @@ option values must be strings or booleans.
 ]}
 ```
 
-`--now` now takes only RFC 3339 times with a zone. A date alone, or a time
-without a zone, exits 1.
+`--now` takes only RFC 3339 times with seconds, a zone and a real calendar
+date. A date alone, or a time without a zone, exits 1.
 
 ```sh exit=1 before=0
 axstack dispatch --role axstack-reviewer --author-lab claude --settings settings.json --usage-file usage.json --capabilities capabilities.json --now 2026-12-12 --json
+```
+
+```text
+invalid --now: use RFC 3339 with Z, +HH:MM or +HHMM
+```
+
+6.0.0 checks every capabilities file and `--now` while parsing, before any
+hold or probe. So a request that 5.0.0 held with exit 2, such as a review
+round past the limit, now exits 1 when either input is malformed.
+
+```sh exit=1 before=2
+axstack dispatch --role axstack-reviewer --author-lab claude --settings settings.json --usage-file usage.json --capabilities capabilities.json --now 2026-12-12 --round 9 --json
 ```
 
 ```text
@@ -209,11 +251,17 @@ Drop `hosts` when you have no host cards to give `fleet view`.
 axstack fleet facts --snapshot fleet.json --now 2026-12-12T12:00:00Z
 ```
 
-## Dense overviews in LR
+## Overviews that were dense
 
-An overview may run LR only when it has more than 25 edges. 5.0.0 counted
-invisible `~~~` links toward that limit; 6.0.0 counts only drawn edges. This
-overview has 12 drawn edges and 14 invisible links.
+An overview with more than 25 edges is dense. A dense overview may run LR,
+may skip tiers and keeps natural-size labels. 5.0.0 counted invisible `~~~`
+links toward the 25, while 6.0.0 counts only drawn edges. An overview that was
+dense only through invisible links now meets the ordinary rules: TB, at least
+one labeled tier, and labels of at least 12px at 860px.
+`ticket-check.js --spec` runs the same overview check on a spec's first
+diagram.
+
+This LR overview has 12 drawn edges and 14 invisible links.
 
 ````markdown overview-before.md
 # Release path
@@ -260,14 +308,147 @@ flowchart LR
 
 ```sh exit=1 before=0
 bun skills/axstack/scripts/mermaid-check.js --overview overview-before.md
+bun skills/axstack/scripts/ticket-check.js --spec overview-before.md
 ```
 
 ```text
 overview block 1 must be a flowchart TB unless a dense overview uses LR
 ```
 
+The same overview in TB still has no tier.
+
+````markdown overview-flat.md
+# Release path
+
+```mermaid
+---
+config:
+  layout: elk
+  flowchart:
+    nodeSpacing: 90
+    rankSpacing: 110
+---
+flowchart TB
+  accTitle: Release path
+  accDescr: Each release step hands off to the next.
+  s0["Intake"] --> s1["Plan"]
+  s1["Plan"] --> s2["Draft"]
+  s2["Draft"] --> s3["Review"]
+  s3["Review"] --> s4["Repair"]
+  s4["Repair"] --> s5["Recheck"]
+  s5["Recheck"] --> s6["Merge"]
+  s6["Merge"] --> s7["Tag"]
+  s7["Tag"] --> s8["Publish"]
+  s8["Publish"] --> s9["Install"]
+  s9["Install"] --> s10["Verify"]
+  s10["Verify"] --> s11["Report"]
+  s11["Report"] --> s12["Close"]
+  s0 ~~~ s3
+  s1 ~~~ s4
+  s2 ~~~ s5
+  s3 ~~~ s6
+  s4 ~~~ s7
+  s5 ~~~ s8
+  s6 ~~~ s9
+  s7 ~~~ s10
+  s8 ~~~ s11
+  s9 ~~~ s12
+  s10 ~~~ s0
+  s11 ~~~ s1
+  s12 ~~~ s2
+  s13 ~~~ s3
+```
+````
+
+```sh exit=1 before=0
+bun skills/axstack/scripts/mermaid-check.js --overview overview-flat.md
+```
+
+```text
+overview block 1 must have at least one subgraph
+```
+
+This TB overview fans one node out to 20 checks, and it has six invisible
+links. Without the dense exemption its labels shrink below 12px.
+
+````markdown overview-wide.md
+# Release checks
+
+```mermaid
+---
+config:
+  layout: elk
+  flowchart:
+    nodeSpacing: 90
+    rankSpacing: 110
+---
+flowchart TB
+  accTitle: Release checks
+  accDescr: One release fans out to its checks.
+  subgraph Release
+    r["Release candidate"]
+  end
+  subgraph Checks
+    c0["Lint check"]
+    c1["Types check"]
+    c2["Unit check"]
+    c3["Install check"]
+    c4["Pack check"]
+    c5["Docs check"]
+    c6["Prose check"]
+    c7["Links check"]
+    c8["Diagrams check"]
+    c9["Bundles check"]
+    c10["Secrets check"]
+    c11["Licenses check"]
+    c12["Hosts check"]
+    c13["Timers check"]
+    c14["Skills check"]
+    c15["Context check"]
+    c16["Quota check"]
+    c17["Fleet check"]
+    c18["Council check"]
+    c19["Guides check"]
+  end
+  r --> c0
+  r --> c1
+  r --> c2
+  r --> c3
+  r --> c4
+  r --> c5
+  r --> c6
+  r --> c7
+  r --> c8
+  r --> c9
+  r --> c10
+  r --> c11
+  r --> c12
+  r --> c13
+  r --> c14
+  r --> c15
+  r --> c16
+  r --> c17
+  r --> c18
+  r --> c19
+  c0 ~~~ c1
+  c1 ~~~ c2
+  c2 ~~~ c3
+  c3 ~~~ c4
+  c4 ~~~ c5
+  c5 ~~~ c6
+```
+````
+
+```sh exit=1 before=0
+bun skills/axstack/scripts/mermaid-check.js --overview overview-wide.md
+```
+
+```text
+is below 12px at 860px; restructure the view
+```
+
 Draw the overview TB with labeled tiers of about five nodes each, and drop
-the invisible links that only spaced the LR layout.
+the invisible links that only spaced the old layout.
 
 ````markdown overview.md
 # Release path
@@ -319,15 +500,17 @@ flowchart TB
 
 ```sh exit=0
 bun skills/axstack/scripts/mermaid-check.js --overview overview.md
+bun skills/axstack/scripts/ticket-check.js --spec overview.md
 ```
 
 ## Council packet credits
 
-The anonymous judging packet must not credit a model. 5.0.0 caught "Generated
-by" and "Generated with" followed by a single space, but missed "Generated
-using" and wider spacing. 6.0.0 catches a credit to a model or lab name in
-any of these forms. It also stops flagging credits that name no model, such
-as "Generated by the build script".
+The anonymous judging packet must not credit a model. 5.0.0 caught
+"Generated by" and "Generated with" followed by one space. 6.0.0 catches
+"Generated by", "with" or "using" joined by spaces or punctuation, such as
+"Generated-by", when a model or lab name follows within three words. It no
+longer flags a credit that names no model, such as "Generated by the build
+script". A `Co-Authored-By:` trailer is still caught.
 
 ```json council-before.json
 {
@@ -433,8 +616,11 @@ axstack dispatch --council --phase recovery --evidence council-before.json --jso
 attribution leak in the anonymous packet
 ```
 
-Remove the credit from the packet, then record `packetDigest` again from the
-new packet text.
+Remove the credit from the packet. The judges ranked the old packet, so run
+three fresh judges on the corrected packet. Record their new runs and the new
+`packetDigest`. The proposals stand, because the brief did not change.
+Reusing the old judge runs passes this offline check, but it breaks the
+Council rule that judgments come from fresh T3 runs on the exact packet.
 
 ```json council.json
 {
@@ -475,7 +661,7 @@ new packet text.
       "lab": "claude",
       "model": "claude-fable-5-2",
       "effort": "high",
-      "run": "judge-run-1",
+      "run": "judge-run-4",
       "packetDigest": "2fdec15e645760a6d80247283bf320e6fd46eb030abd1815eef07a986cff1c31",
       "rank": [
         "B",
@@ -494,7 +680,7 @@ new packet text.
       "lab": "openai",
       "model": "gpt-6.3-astra",
       "effort": "high",
-      "run": "judge-run-2",
+      "run": "judge-run-5",
       "packetDigest": "2fdec15e645760a6d80247283bf320e6fd46eb030abd1815eef07a986cff1c31",
       "rank": [
         "A",
@@ -513,7 +699,7 @@ new packet text.
       "lab": "google",
       "model": "gemini-4-neon",
       "effort": "high",
-      "run": "judge-run-3",
+      "run": "judge-run-6",
       "packetDigest": "2fdec15e645760a6d80247283bf320e6fd46eb030abd1815eef07a986cff1c31",
       "rank": [
         "B",
