@@ -7,14 +7,13 @@ Bind all screenshots, actions and results to the exact final SHA-256. Use
 For Anatomy the reviewer also previews both themes independently.
 
 For standalone HTML and Publish, capture 360, 390, 728 and 1440px with
-Playwright MCP before review. Use dark Neon only unless the user requested
-another theme. Anatomy retains its own themes. Give the reviewer readable
+Playwright MCP before review. Follow the [Neon theme rules](neon.md#palette-and-roles).
+Anatomy retains its own themes. Give the reviewer readable
 PNGs, paths and hashes. Verify interactions and [diagram controls](inline-pages.md#check-the-exact-bytes)
 where present.
 
 Inspect typography, hierarchy, margins, line length, spacing, clipping and
 label fit at each width. Check keyboard focus, accessible names, reduced motion,
-and text accent contrast of at least 4.5:1 on ground and surface. For non-Anatomy
-HTML judge the composition against [frontend-design](frontend-design/FRONTEND-DESIGN.md),
-[design](design.md) and [Neon](neon.md). Check source fidelity independently.
+and text accent contrast of at least 4.5:1 on ground and surface. Judge non-Anatomy HTML
+against [Design](design.md). Check source fidelity independently.
 Unreadable or stale evidence stays unknown under [Delivery](delivery.md).
