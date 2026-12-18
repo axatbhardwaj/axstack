@@ -413,3 +413,38 @@ const REAL = { inheritedProviderInstanceId: 'claudeAgent', providers: [
     constraints: ['Provider instance is disabled.'] },
 ] };
 
+
+describe('review round 1 on the re-read PR', () => {
+  const installedOff = (c) => (c.instanceId === 'codex' ? { ...c, installed: false } : c);
+
+  test.each([['a missing model', { catalogOmit: [ASTRA] }], ['installed false', { catalogOmit: [], catalogPatch: installedOff }]])(
+    'a gap --catalog-dir also excludes holds with today\'s reason and asks for no re-read: %s', (_, opts) => {
+      const fx = fixture(LACKS_ASTRA, caps(), opts);
+      const bare = fx.bare();
+      expect([bare.exitCode, bare.json.action, bare.json.next]).toEqual([2, 'held', undefined]);
+      expect(bare.json.reason).toMatch(/^incomplete council: missing proposal openai, judge openai \(capability mismatch/);
+      held(fx.reread(), bare);
+    });
+
+  test('a gap --catalog-dir serves still asks for a re-read', () => {
+    const r = fixture(LACKS_ASTRA, caps(), { catalogOmit: [] }).bare();
+    expect([r.exitCode, r.json.action]).toEqual([2, 'reread']);
+  });
+
+  test('malformed or unreadable capabilities exit 1 while parsing, before any early hold and without probing', () => {
+    const fx = fixture();
+    const missing = ['--usage-file', '/nonexistent/usage.json', '--settings', '/nonexistent/settings.json', '--json'];
+    const good = fx.write('good.json', caps());
+    for (const bad of [fx.write('blank.json', { providers: [{}] }), '/nonexistent/caps.json']) {
+      for (const [args, flag] of [
+        [['--role', 'axstack-reviewer', '--author-lab', 'openai', '--round', '3', '--capabilities', bad], '--capabilities'],
+        [['--race', 'budget', '--round', '3', '--capabilities', bad], '--capabilities'],
+        [['--council', '--capabilities', good, '--capabilities-reread', bad], '--capabilities-reread'],
+      ]) {
+        const r = run([...args, ...missing]);
+        expect([r.exitCode, r.stdout], `${args[0]} ${bad}`).toEqual([1, '']);
+        if (!bad.startsWith('/nonexistent')) expect(r.stderr, args[0]).toContain(flag);
+      }
+    }
+  });
+});
