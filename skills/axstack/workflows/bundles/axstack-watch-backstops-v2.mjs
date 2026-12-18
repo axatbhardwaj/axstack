@@ -38,14 +38,22 @@ function validChildren(children, ownerId) {
 function validPrs(prs) {
   return prs === undefined || typeof prs?.repo === "string" && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(prs.repo) && Array.isArray(prs.numbers) && prs.numbers.length >= 1 && prs.numbers.length <= 20 && prs.numbers.every((number) => Number.isSafeInteger(number) && number > 0) && new Set(prs.numbers).size === prs.numbers.length && safePath(prs.watermark);
 }
+function currentRun(projection, threadId) {
+  const own = (Array.isArray(projection?.runs) ? projection.runs : []).filter((run) => run?.threadId === threadId && validId(run.id) && Number.isSafeInteger(run.ordinal));
+  return own.length ? own.reduce((latest, run) => run.ordinal > latest.ordinal ? run : latest).id : null;
+}
 function verifiedChild(ownerId, childId, projection) {
   const thread = projection?.thread;
-  return thread?.id === childId && thread.lineage?.parentThreadId === ownerId && thread.archivedAt === null && thread.deletedAt === null && validId(thread.latestRunId ?? "");
+  return thread?.id === childId && thread.lineage?.parentThreadId === ownerId && thread.archivedAt === null && thread.deletedAt === null && currentRun(projection, childId) !== null;
 }
 function childInput(projection, view, host, environmentId) {
-  const { id, latestRunId, worktreePath } = projection.thread;
+  const { id, worktreePath } = projection.thread;
+  const latestRunId = currentRun(projection, id);
   if (worktreePath != null && !workspacePath(worktreePath))
     return { gap: "child worktree path is rejected" };
+  if (view?.thread?.threadId === id && view.thread.latestRunId != null && view.thread.latestRunId !== latestRunId) {
+    return { gap: "child run disagrees between T3 views" };
+  }
   const replies = Array.isArray(projection.messages) ? projection.messages.filter((message) => message?.role === "assistant" && message.runId === latestRunId && typeof message.text === "string") : [];
   const statusLine = replies.at(-1)?.text.split(`
 `).findLast((line) => line.startsWith("axstack-status/1 ")) ?? null;
@@ -59,7 +67,7 @@ function childInput(projection, view, host, environmentId) {
     ...worktreePath != null && { workspace: worktreePath }
   };
 }
-function acknowledge(entry, next, pending = []) {
+function acknowledge(entry, next, pending = [], outbox = null) {
   return T3.store.transaction(Effect.gen(function* () {
     const stored = yield* entry.get;
     const prior = Option.isSome(stored) ? stored.value?.bounced ?? {} : {};
@@ -71,6 +79,8 @@ function acknowledge(entry, next, pending = []) {
         delete bounced[child];
     }
     yield* entry.set({ ...next, bounced });
+    if (outbox)
+      yield* outbox.set(null);
     return { acked: true, pending };
   }));
 }
@@ -347,9 +357,10 @@ cards wait for unknown children`);
   const post = Boolean(payload?.screens?.length || payload?.bounced?.length || payload?.cards?.length);
   return { gaps: [...observed.gaps, ...out.gaps], post, key: post ? key : null, payload, next, runs };
 }
-async function childEligible(base, config, ownerId, child, runId) {
-  const projection = await readProjection(base, config, child);
-  return verifiedChild(ownerId, child, projection) && projection.thread.latestRunId === runId;
+async function bounceCurrent(base, config, ownerId, bounce, runId, acked) {
+  const facts = await relayFacts(base, config, ownerId, [bounce.child], acked);
+  const now = facts.payload?.bounced?.find((entry) => entry.child === bounce.child);
+  return Boolean(now && !facts.gaps.length && facts.runs?.[bounce.child] === runId && now.hold === bounce.hold && now.decision === bounce.decision);
 }
 async function prFilter(config, prs) {
   const checked = await helper(config, "pr-digest.js", [
@@ -366,7 +377,7 @@ async function prFilter(config, prs) {
 }
 async function priorState(base, config, runId) {
   const { run: observed } = await command(base, config, ["workflow", "show"], [runId]) ?? {};
-  if (observed?.runId !== runId || observed.workflow !== NAME || observed.version !== VERSION)
+  if (observed?.runId !== runId || observed.workflow !== NAME || ![1, VERSION].includes(observed.version))
     return null;
   return observed.status;
 }
@@ -433,14 +444,27 @@ function claimWake(lease, runId, round) {
       yield* lease.set({ runId, round });
   }));
 }
-function planRelay(ownerId, config, receipt, relayEntry) {
+function planRelay(ownerId, config, receipt, relayEntry, outbox, shadow) {
   return Effect.gen(function* () {
+    const pending = yield* outbox.get;
+    if (!shadow && Option.isSome(pending) && pending.value) {
+      const box = pending.value;
+      return { ...box, post: true, gaps: [], summary: {
+        post: true,
+        screens: box.payload.screens.length,
+        bounced: box.payload.bounced.map(({ child }) => child),
+        cards: box.payload.cards.length
+      } };
+    }
     if (!receipt.children.length)
       return { post: false, gaps: [] };
     const stored = yield* relayEntry.get;
     const acked = Option.isSome(stored) ? stored.value : {};
     const facts = yield* Effect.promise(() => relayFacts(base, config, ownerId, receipt.children, acked));
     const payload = facts.payload ?? { screens: [], bounced: [], cards: [] };
+    if (!shadow && facts.post) {
+      yield* T3.store.transaction(outbox.set({ key: facts.key, payload, next: facts.next, runs: facts.runs }));
+    }
     return { ...facts, payload, summary: {
       post: facts.post,
       screens: payload.screens.length,
@@ -449,12 +473,14 @@ function planRelay(ownerId, config, receipt, relayEntry) {
     } };
   });
 }
-var marked = (texts, marker) => Array.isArray(texts) && texts.some((text) => text.split(`
-`).includes(marker));
 function delivered(ownerId, binding, threadId, marker) {
   return Effect.gen(function* () {
     const { config } = yield* readControl(ownerId, binding);
-    return marked(yield* Effect.promise(() => deliveredTo(base, config, threadId)), marker);
+    const texts = yield* Effect.promise(() => deliveredTo(base, config, threadId));
+    if (!Array.isArray(texts))
+      return yield* hold("delivery history is unknown");
+    return texts.some((text) => text.split(`
+`).includes(marker));
   });
 }
 var axstack_watch_backstops_default = T3.workflow(NAME, {
@@ -468,6 +494,7 @@ var axstack_watch_backstops_default = T3.workflow(NAME, {
   }
   const lease = T3.store.entry(NAME + ":" + (shadow ? "shadow:" : "live:") + ownerId, Schema.Json);
   const relayEntry = T3.store.entry(NAME + ":relay:" + ownerId, Schema.Json);
+  const outbox = T3.store.entry(NAME + ":outbox:" + ownerId, Schema.Json);
   const { binding, stop } = yield* step("owner-lease", acquire(ownerId, id, lease));
   if (stop)
     return { decision: stop };
@@ -492,7 +519,7 @@ var axstack_watch_backstops_default = T3.workflow(NAME, {
         return current;
       const owner = yield* readOwner(ownerId, config, binding);
       const signal = activity(owner.messages, ownerId, current.since, Date.now());
-      const planned = yield* planRelay(ownerId, config, receipt, relayEntry);
+      const planned = yield* planRelay(ownerId, config, receipt, relayEntry, outbox, shadow);
       const gaps = [signal.gap, ...owner.gaps, ...planned.gaps].filter(Boolean);
       let decision = gaps.length ? "wake" : signal.decision;
       let filtered = {};
@@ -562,7 +589,9 @@ Read it with t3 workflow show ${id} --json, step wake-slot-${tick}: child-author
         if (receipt.state !== "active")
           return { stop: receipt.state };
         yield* readOwner(ownerId, config, binding);
-        return { child: receipt.children.includes(bounce.child) && (yield* Effect.promise(() => childEligible(base, config, ownerId, bounce.child, relay.runs[bounce.child]))) };
+        const stored = yield* relayEntry.get;
+        const acked = Option.isSome(stored) ? stored.value : {};
+        return { child: receipt.children.includes(bounce.child) && (yield* Effect.promise(() => bounceCurrent(base, config, ownerId, bounce, relay.runs[bounce.child], acked))) };
       }));
       if (eligible.stop)
         return { decision: eligible.stop };
@@ -582,7 +611,7 @@ handoff-check ${bounce.decision} ${bounce.holdCode ?? "none"}` });
         return { delivery: "pass" };
       }));
     }
-    yield* step("relay-ack-" + tick, acknowledge(relayEntry, relay.next, undelivered));
+    yield* step("relay-ack-" + tick, acknowledge(relayEntry, relay.next, undelivered, outbox));
   }
 }));
 export {
