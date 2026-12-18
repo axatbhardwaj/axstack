@@ -1,0 +1,756 @@
+// Host capabilities: a raw-record probe and a strict parser. Every line of
+// probe output must match one global grammar, or the whole observation is
+// unknown. Placement itself is tested in host-placement.test.js.
+import { describe, expect, test } from 'bun:test';
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  classify,
+  FACT_TYPES,
+  PROBE,
+  parseObservation,
+  REQUIRED_FACTS,
+  TASK_CLASSES,
+} from '../../src/host-capabilities.js';
+import * as placement from '../../src/host-placement.js';
+import { join } from '../../src/posixpath.js';
+
+const NOW = 1_800_000_000_000;
+const AT = NOW - 1000;
+const TMP = process.env.TMPDIR ?? '/tmp';
+
+// ---------- raw probe text in the probe's own order ----------
+
+const RAW = {
+  hostname: 'io',
+  'pgrep.rc': '0',
+  'ardia.cli.f': '0',
+  'ardia.cli.x': '0',
+  'ardia.ready.rc': '0',
+  'sock.run.rc': '0',
+  'sock.run.n': '1',
+  'sock.x11.rc': 'absent',
+  'sock.x11.n': '0',
+  'kvm.c': '0',
+  'kvm.r': '0',
+  'kvm.w': '0',
+  'gpu.rc': '0',
+  lid: 'state:      open',
+  chassis: '10',
+  cpus: '8',
+  'cpus.rc': '0',
+  'mem.total': 'MemTotal:       16000000 kB',
+  'mem.available': 'MemAvailable:    8000000 kB',
+  'mem.rc': '0',
+  'ps.ls': '0',
+  ps: ['AC type ok Mains', 'AC online ok 1', 'AC scope absent'],
+  'ps.end': 'ok',
+};
+
+const GOOD = {
+  'ardia.running': true,
+  'ardia.cli': true,
+  display: true,
+  kvm: true,
+  gpu: true,
+  lid: 'open',
+  ac: true,
+  cpus: 8,
+  'mem.total.kib': 16000000,
+  'mem.available.kib': 8000000,
+};
+
+// Renders records in RAW order with the probe's trailing newline; an array
+// value repeats its key and undefined drops it.
+function rawLines(overrides = {}) {
+  const lines = [];
+  for (const [key, value] of Object.entries({ ...RAW, ...overrides })) {
+    if (value === undefined) continue;
+    for (const one of [].concat(value)) lines.push(`${key}=${one}`);
+  }
+  return lines;
+}
+const raw = (overrides) => `${rawLines(overrides).join('\n')}\n`;
+
+const parse = (overrides, at = AT) => parseObservation(raw(overrides), { receivedAtMs: at });
+const verdict = (fact) => (fact.state === 'observed' ? fact.value : 'unknown');
+const fact = (overrides, name) => verdict(parse(overrides).facts[name]);
+
+// True when the parser rejected the whole sample.
+const rejected = (obs) => obs.host === null && Object.values(obs.facts).every((f) => f.state === 'unknown');
+const rejects = (text) => rejected(parseObservation(text, AT));
+
+// One supply as three records; 'err' and 'absent' are statuses, anything else is an ok value.
+function supply(name, type, online = 'absent', scope = 'absent') {
+  const record = (attr, value) => `${name} ${attr} ${value === 'err' || value === 'absent' ? value : `ok ${value}`}`;
+  return [record('type', type), record('online', online), record('scope', scope)];
+}
+
+const acOf = (ps, extra = {}) => fact({ ps, ...extra }, 'ac');
+
+// Replaces the supply section with the given lines, verbatim and in order.
+function withSection(sectionLines, extra = {}) {
+  const head = rawLines({ 'ps.ls': undefined, ps: undefined, 'ps.end': undefined, ...extra });
+  return `${[...head, ...sectionLines].join('\n')}\n`;
+}
+const asLines = (records) => records.map((record) => `ps=${record}`);
+
+function card(host) {
+  return { host, accepts: [...placement.TASK_CLASSES], denies: [] };
+}
+
+describe('entry point', () => {
+  test('re-exports the placement rule so callers have one module', () => {
+    expect(TASK_CLASSES).toBe(placement.TASK_CLASSES);
+    expect(REQUIRED_FACTS).toBe(placement.REQUIRED_FACTS);
+    expect(FACT_TYPES).toBe(placement.FACT_TYPES);
+    expect(classify).toBe(placement.classify);
+  });
+});
+
+describe('parseObservation on valid samples', () => {
+  test('derives every fact with the collector receive time on the envelope and each fact', () => {
+    const obs = parse();
+    expect(obs.host).toBe('io');
+    expect(obs.observedAt).toBe(AT);
+    const values = Object.fromEntries(Object.entries(obs.facts).map(([name, f]) => [name, verdict(f)]));
+    expect(values).toEqual(GOOD);
+    for (const f of Object.values(obs.facts)) expect(f.observedAt).toBe(AT);
+    expect(parseObservation(raw(), AT).observedAt).toBe(AT);
+    expect(parseObservation(raw().slice(0, -1), AT).host).toBe('io');
+  });
+
+  test('builds a fresh object per fact so one fact cannot alias another', () => {
+    const obs = parseObservation('', { receivedAtMs: AT });
+    expect(obs.facts.kvm).toEqual({ value: null, state: 'unknown', observedAt: AT });
+    expect(obs.facts.kvm).not.toBe(obs.facts.gpu);
+    obs.facts.kvm.state = 'observed';
+    expect(parseObservation('', { receivedAtMs: AT }).facts.kvm.state).toBe('unknown');
+  });
+
+  test('exit codes map 0 to true and 1 to false and other codes to unknown', () => {
+    expect(fact({ 'pgrep.rc': '1' }, 'ardia.running')).toBe(false);
+    expect(fact({ 'pgrep.rc': '2' }, 'ardia.running')).toBe('unknown');
+    expect(parse({ 'pgrep.rc': '2' }).host).toBe('io');
+    expect(fact({ 'gpu.rc': '1' }, 'gpu')).toBe(false);
+    expect(fact({ 'gpu.rc': '127' }, 'gpu')).toBe('unknown');
+  });
+
+  test('the Ardia CLI must be a regular executable file that answers methods', () => {
+    const cli = (o) => fact(o, 'ardia.cli');
+    expect(cli({})).toBe(true);
+    expect(cli({ 'ardia.cli.f': '1', 'ardia.ready.rc': 'skip' })).toBe(false);
+    expect(cli({ 'ardia.cli.x': '1', 'ardia.ready.rc': 'skip' })).toBe(false);
+    expect(cli({ 'ardia.cli.f': '2', 'ardia.ready.rc': 'skip' })).toBe('unknown');
+    for (const rc of ['124', '127', '137', '1', 'skip']) expect(cli({ 'ardia.ready.rc': rc })).toBe('unknown');
+    expect(cli({ 'ardia.cli.f': '1', 'ardia.ready.rc': '0' })).toBe('unknown');
+    expect(cli({ 'ardia.cli.x': '1', 'ardia.ready.rc': '124' })).toBe('unknown');
+  });
+
+  test('kvm must be a readable and writable character device', () => {
+    expect(fact({ 'kvm.c': '1' }, 'kvm')).toBe(false);
+    expect(fact({ 'kvm.r': '1' }, 'kvm')).toBe(false);
+    expect(fact({ 'kvm.w': '1' }, 'kvm')).toBe(false);
+    expect(fact({ 'kvm.w': '2' }, 'kvm')).toBe('unknown');
+  });
+
+  test('display rejects every contradictory or failed status and count pair', () => {
+    const display = (o) => fact(o, 'display');
+    expect(display({ 'sock.run.n': '0' })).toBe(false);
+    expect(display({ 'sock.run.rc': 'absent', 'sock.run.n': '0' })).toBe(false);
+    expect(display({ 'sock.x11.rc': '0', 'sock.x11.n': '2' })).toBe(true);
+    expect(display({ 'sock.run.rc': 'absent', 'sock.run.n': '1' })).toBe('unknown');
+    expect(display({ 'sock.run.rc': '1', 'sock.run.n': '1' })).toBe('unknown');
+    expect(display({ 'sock.run.rc': '1', 'sock.run.n': '0' })).toBe('unknown');
+    expect(display({ 'sock.run.rc': 'uid', 'sock.run.n': '0' })).toBe('unknown');
+    expect(display({ 'sock.x11.rc': '127' })).toBe('unknown');
+  });
+
+  test('lid reads the ACPI state word', () => {
+    expect(fact({ lid: 'state:      closed' }, 'lid')).toBe('closed');
+    for (const lid of ['state: ajar', 'absent', 'err', 'multiple']) {
+      expect(fact({ lid }, 'lid')).toBe('unknown');
+      expect(parse({ lid }).host).toBe('io');
+    }
+  });
+
+  test('counts come only from a source that exited 0', () => {
+    expect(fact({ cpus: '' }, 'cpus')).toBe('unknown');
+    expect(fact({ cpus: '0' }, 'cpus')).toBe('unknown');
+    expect(fact({ 'cpus.rc': '1' }, 'cpus')).toBe('unknown');
+    expect(fact({ 'mem.rc': '2' }, 'mem.available.kib')).toBe('unknown');
+    expect(fact({ 'mem.rc': '2' }, 'mem.total.kib')).toBe('unknown');
+    expect(fact({ 'mem.available': undefined }, 'mem.available.kib')).toBe('unknown');
+    expect(fact({ 'mem.available': undefined }, 'mem.total.kib')).toBe(16000000);
+    expect(fact({ 'mem.available': 'MemAvailable:          0 kB' }, 'mem.available.kib')).toBe(0);
+    expect(fact({ 'mem.available': 'MemAvailable: 3500 kB' }, 'mem.available.kib')).toBe(3500);
+  });
+
+  test('a missing hostname leaves the host unknown but keeps the other facts', () => {
+    const obs = parse({ hostname: undefined });
+    expect(obs.host).toBeNull();
+    expect(verdict(obs.facts.cpus)).toBe(8);
+  });
+});
+
+describe('the strict grammar rejects the whole observation', () => {
+  test('for any memory record that is not exactly `<name>: <int> kB`', () => {
+    for (const value of [
+      'MemAvailable: 3500 garbage',
+      'MemAvailable: 3500',
+      'MemAvailable:3500 kB',
+      'MemAvailable: 3500 kB ',
+      'MemAvailable: 03500 kB',
+      'MemAvailable: 3500 KB',
+      'MemTotal: 3500 kB',
+      `MemAvailable: ${'9'.repeat(16)} kB`,
+    ]) {
+      expect(rejects(raw({ 'mem.available': value }))).toBe(true);
+    }
+  });
+
+  test('for counts, codes and markers outside their exact value grammar', () => {
+    const bad = [
+      { cpus: '9'.repeat(310) },
+      { cpus: '08' },
+      { cpus: '8 ' },
+      { cpus: '?multiline' },
+      { 'cpus.rc': '' },
+      { 'pgrep.rc': '00' },
+      { 'pgrep.rc': ' 0' },
+      { 'gpu.rc': '1000' },
+      { 'ardia.ready.rc': 'later' },
+      { 'sock.run.rc': '00' },
+      { 'sock.run.n': '01' },
+      { 'sock.run.n': 'many' },
+      { 'sock.x11.rc': 'uid' },
+      { lid: 'state:      open ' },
+      { lid: 'state: Open' },
+      { chassis: '03' },
+      { chassis: '3 ' },
+      { hostname: 'io ' },
+      { hostname: 'io_box' },
+      { 'ps.ls': 'x' },
+      { 'ps.end': 'done' },
+    ];
+    for (const overrides of bad) expect([overrides, rejects(raw(overrides))]).toEqual([overrides, true]);
+  });
+
+  test('for stray, blank, unknown, keyless, duplicate or reordered lines', () => {
+    const lines = rawLines();
+    const variants = [
+      '',
+      '\n',
+      `${raw()}\n`,
+      `\n${raw()}`,
+      `${raw()}stray\n`,
+      `${raw()}gpu.rc=1\n`,
+      raw().replace('gpu.rc=0\n', 'gpu.rc=0\nbash -c pgrep -f /x/ardia\n'),
+      raw().replace('gpu.rc=0\n', 'gpu.rc=0\nfuture.key=1\n'),
+      raw().replace('pgrep.rc=0\n', 'pgrep.rc=0\nardia.running=yes\n'),
+      raw().replace('pgrep.rc=0\n', 'pgrep.rc=0\r\n'),
+      raw().replace('gpu.rc=0\n', 'gpu.rc=0\ngpu.rc=1\rgarbage\n'),
+      `${[lines[1], lines[0], ...lines.slice(2)].join('\n')}\n`,
+      `${[lines[0], lines[2], lines[1], ...lines.slice(3)].join('\n')}\n`,
+      raw({ 'kvm.c': undefined }),
+      raw({ 'ps.ls': undefined }),
+    ];
+    for (const text of variants) expect([JSON.stringify(text.slice(0, 60)), rejects(text)]).toEqual([JSON.stringify(text.slice(0, 60)), true]);
+    expect(rejects(null)).toBe(true);
+    expect(rejects(42)).toBe(true);
+  });
+
+  test('for supply records outside one well-ordered frame or off the triple grammar', () => {
+    const BATTERY = asLines(supply('BAT0', 'Battery'));
+    const MAINS_ON = asLines(supply('AC', 'Mains', '1'));
+    expect(fact({ ps: supply('BAT0', 'Battery'), chassis: '3' }, 'ac')).toBe(false);
+    const bad = [
+      ['ps.ls=0', ...BATTERY, 'ps.end=ok', ...MAINS_ON],
+      [...MAINS_ON, 'ps.ls=0', ...BATTERY, 'ps.end=ok'],
+      ['ps.end=ok', ...MAINS_ON, 'ps.ls=0'],
+      ['ps.ls=0', 'ps.ls=0', ...MAINS_ON, 'ps.end=ok'],
+      ['ps.ls=0', ...MAINS_ON, 'ps.end=ok', 'ps.end=ok'],
+      ['ps.ls=0', ...MAINS_ON, 'ps.ls=0', 'ps.end=ok'],
+      ['ps.ls=0', ...MAINS_ON],
+      [...MAINS_ON, 'ps.end=ok'],
+      ['ps.ls=0', ...BATTERY.map((line) => ` ${line}`), 'ps.end=ok'],
+      ['ps.ls=0', ...MAINS_ON, ...MAINS_ON, 'ps.end=ok'],
+      ['ps.ls=0', ...MAINS_ON.slice(0, 2), 'ps.end=ok'],
+      ['ps.ls=0', MAINS_ON[1], MAINS_ON[0], MAINS_ON[2], 'ps.end=ok'],
+      ['ps.ls=0', 'ps=AC type ok Mains', 'ps=AD online ok 1', 'ps=AC scope absent', 'ps.end=ok'],
+      ['ps.ls=0', ...MAINS_ON, 'ps BAT1 type ok Battery', 'ps.end=ok'],
+      ['ps.ls=0', ...MAINS_ON, 'ps.extra=x', 'ps.end=ok'],
+      ['ps.ls=0', ...asLines(supply(' ', 'Battery')), 'ps.end=ok'],
+      ['ps.ls=0', ...asLines(supply('BAT 1', 'Battery')), 'ps.end=ok'],
+      ['ps.ls=0', ...asLines(supply('AC', 'Mains', ' 1 ')), 'ps.end=ok'],
+      ['ps.ls=0', ...asLines(supply('AC', 'Mains', '1 ')), 'ps.end=ok'],
+      ['ps.ls=0', ...asLines(supply('BAT1', 'Battery', 'absent', '?multiline')), 'ps.end=ok'],
+      ['ps.ls=0', `${MAINS_ON[0]} extra`, ...MAINS_ON.slice(1), 'ps.end=ok'],
+    ];
+    for (const section of bad) expect([section, rejects(withSection(section))]).toEqual([section, true]);
+  });
+
+  test('for every single-line mutation of a valid sample', () => {
+    const valid = rawLines();
+    expect(rejects(`${valid.join('\n')}\n`)).toBe(false);
+    const mutants = [];
+    valid.forEach((line, i) => {
+      const replace = (lines) => [...valid.slice(0, i), ...lines, ...valid.slice(i + 1)];
+      mutants.push([`prefix space ${i}`, replace([` ${line}`])]);
+      mutants.push([`append garbage ${i}`, replace([`${line} garbage`])]);
+      mutants.push([`duplicate ${i}`, replace([line, line])]);
+      if (line.endsWith(' kB')) mutants.push([`drop unit ${i}`, replace([line.slice(0, -3)])]);
+    });
+    const open = valid.indexOf('ps.ls=0');
+    const close = valid.indexOf('ps.end=ok');
+    const swapped = [...valid];
+    [swapped[open], swapped[close]] = [swapped[close], swapped[open]];
+    mutants.push(['swap frame markers', swapped]);
+    const survivors = mutants.filter(([, lines]) => !rejects(`${lines.join('\n')}\n`)).map(([name]) => name);
+    expect(survivors).toEqual([]);
+    expect(mutants.length).toBe(valid.length * 3 + 2 + 1);
+  });
+});
+
+describe('ac inventory on valid frames (first matching row wins)', () => {
+  const LAPTOP = [
+    ...supply('AC', 'Mains', '1'),
+    ...supply('ucsi-source-psy-USBC000:001', 'USB', '0'),
+    ...supply('BAT0', 'Battery'),
+    ...supply('hid-00:11:22:33:44:55-battery', 'Battery', '1', 'Device'),
+  ];
+  const BATTERY = supply('BAT0', 'Battery');
+  const MAINS_ON = supply('AC', 'Mains', '1');
+
+  test('row 1: a failed listing is unknown', () => {
+    expect(acOf(LAPTOP, { 'ps.ls': '2' })).toBe('unknown');
+    expect(parse({ ps: LAPTOP, 'ps.ls': '2' }).host).toBe('io');
+  });
+
+  test('row 2: an unreadable or unlisted type is unknown', () => {
+    expect(acOf([...LAPTOP, ...supply('BAT1', 'err')])).toBe('unknown');
+    expect(acOf([...LAPTOP, ...supply('BAT1', 'absent')])).toBe('unknown');
+    expect(acOf([...LAPTOP, ...supply('BAT1', 'Batter')])).toBe('unknown');
+  });
+
+  test('row 2: scope must be valid for every supply that is not USB', () => {
+    expect(acOf([...LAPTOP, ...supply('BAT1', 'Battery', 'absent', 'err')])).toBe('unknown');
+    expect(acOf([...LAPTOP, ...supply('BAT1', 'Battery', 'absent', 'Nearby')])).toBe('unknown');
+    expect(acOf(supply('AC', 'Mains', '1', 'err'))).toBe('unknown');
+    expect(acOf(supply('ucsi-source-psy-USBC000:001', 'USB', 'err', 'err'), { chassis: '3' })).toBe(true);
+    expect(acOf(supply('usb0', 'USB_PD_DRP', '2', 'Bogus'), { chassis: '3' })).toBe(true);
+  });
+
+  test('row 3: a Mains online value other than exactly 0 or 1 is unknown', () => {
+    for (const online of ['2', '01', 'err', 'absent']) {
+      expect(acOf([...MAINS_ON, ...supply('ADP1', 'Mains', online)])).toBe('unknown');
+    }
+  });
+
+  test('row 4: an online Mains is yes on the real laptop shape', () => {
+    expect(acOf(LAPTOP)).toBe(true);
+    expect(acOf([...supply('AC', 'Mains', '0'), ...supply('ADP1', 'Mains', '1'), ...BATTERY])).toBe(true);
+  });
+
+  test('row 5: a system battery without online Mains is no', () => {
+    expect(acOf([...supply('AC', 'Mains', '0'), ...BATTERY])).toBe(false);
+    expect(acOf(supply('BAT0', 'Battery', 'absent', 'System'), { chassis: '3' })).toBe(false);
+    expect(acOf(supply('BAT0', 'Battery', 'absent', 'Unknown'), { chassis: '3' })).toBe(false);
+    expect(acOf(supply('.hidden', 'Battery'), { chassis: '3' })).toBe(false);
+  });
+
+  test('row 6: no system supplies on a desktop or server chassis is yes', () => {
+    for (const chassis of ['3', '17', '23']) expect(acOf([], { chassis })).toBe(true);
+    const hid = supply('hid-00:11:22:33:44:55-battery', 'Battery', '1', 'Device');
+    expect(acOf(hid, { chassis: '3' })).toBe(true);
+    expect(acOf([...hid, ...supply('ucsi-source-psy-USBC000:001', 'USB_PD', '0')], { chassis: '3' })).toBe(true);
+  });
+
+  test('row 7: anything else is unknown', () => {
+    for (const chassis of ['1', 'err']) expect(acOf([], { chassis })).toBe('unknown');
+    expect(acOf(supply('AC', 'Mains', '0'), { chassis: '3' })).toBe('unknown');
+    expect(acOf(supply('UPS0', 'UPS'), { chassis: '3' })).toBe('unknown');
+  });
+});
+
+describe('classify through the single entry point', () => {
+  test('a parsed sample is eligible and a rejected one is unknown', () => {
+    expect(classify({ card: card('io'), observation: parse(), task: 'unattended', nowMs: NOW }).state).toBe('eligible');
+    const rejectedObs = parseObservation(raw({ 'mem.available': 'MemAvailable: 3500 garbage' }), AT);
+    expect(classify({ card: card('io'), observation: rejectedObs, task: 'heavy-cpu', nowMs: NOW }).state).toBe('unknown');
+  });
+});
+
+// ---------- the probe under real shells ----------
+
+const SHELLS = ['sh', 'bash', 'fish'].filter((shell) => Bun.which(shell));
+const PROBE_TOOLS = ['find', 'id', 'ls', 'nproc', 'pgrep', 'sleep', 'timeout'];
+const SCRIPT_PREFIX = "/bin/sh -c '";
+const UID = String(process.getuid());
+const CLI = '.local/share/ardia-gpui/ProgramsV3/cli/current/bin/ardia';
+
+// Fixtures chmod entries to 000 to force read failures; restore them so cleanup works without root.
+function removeFixture(root) {
+  const restore = (dir) => {
+    for (const name of readdirSync(dir)) {
+      const path = join(dir, name);
+      const stat = lstatSync(path);
+      if (stat.isSymbolicLink()) continue;
+      chmodSync(path, stat.isDirectory() ? 0o700 : 0o600);
+      if (stat.isDirectory()) restore(path);
+    }
+  };
+  chmodSync(root, 0o700);
+  restore(root);
+  rmSync(root, { recursive: true, force: true });
+}
+
+const readArgs = (path) => {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch {
+    return null;
+  }
+};
+
+// Runs PROBE with fixture paths swapped in and a PATH holding only the probe's tools.
+// setup(root, home) may build fixtures and returns path replacements.
+function runProbe({ shell = 'sh', hide = [], fakes = {}, setup, inspect } = {}) {
+  const root = mkdtempSync(join(TMP, 'probe-fix-'));
+  try {
+    const bin = join(root, 'bin');
+    mkdirSync(bin);
+    for (const tool of PROBE_TOOLS) {
+      if (!hide.includes(tool) && !fakes[tool]) symlinkSync(Bun.which(tool), join(bin, tool));
+    }
+    for (const [tool, script] of Object.entries(fakes)) {
+      writeFileSync(join(bin, tool), `#!/bin/sh\n${script}\n`);
+      chmodSync(join(bin, tool), 0o755);
+    }
+    const home = join(root, 'home');
+    mkdirSync(home);
+    let command = PROBE;
+    for (const [from, to] of Object.entries(setup?.(root, home) ?? {})) command = command.replaceAll(from, to);
+    const run = Bun.spawnSync([Bun.which(shell), '-c', command], {
+      cwd: home,
+      env: { PATH: bin, HOME: home, XDG_CONFIG_HOME: join(root, 'xdg'), XDG_DATA_HOME: join(root, 'xdg') },
+    });
+    const text = run.stdout.toString();
+    return inspect ? { text, inspected: inspect() } : text;
+  } finally {
+    removeFixture(root);
+  }
+}
+
+const probeFact = (name, options) => verdict(parseObservation(runProbe(options), { receivedAtMs: AT }).facts[name]);
+
+// Builds a power_supply tree. An entry is a record of attribute files, { link } for a
+// symlinked entry, or { loop: true } to add a subsystem link back to the class directory.
+// Attribute values are written verbatim, so a test controls every byte.
+function supplies(tree, { chassis = null, unreadable = [], classMode = null } = {}) {
+  return (root) => {
+    const sysfs = join(root, 'power_supply');
+    if (tree) {
+      mkdirSync(sysfs);
+      for (const [name, entry] of Object.entries(tree)) {
+        if (entry.link) {
+          symlinkSync(entry.link, join(sysfs, name));
+          continue;
+        }
+        mkdirSync(join(sysfs, name));
+        for (const [attr, value] of Object.entries(entry)) {
+          if (attr === 'loop') symlinkSync(sysfs, join(sysfs, name, 'subsystem'));
+          else writeFileSync(join(sysfs, name, attr), typeof value === 'string' && value.endsWith('\n') ? value : `${value}\n`);
+        }
+      }
+      for (const path of unreadable) chmodSync(join(sysfs, path), 0o000);
+      if (classMode !== null) chmodSync(sysfs, classMode);
+    }
+    const chassisFile = join(root, 'chassis_type');
+    if (chassis !== null) writeFileSync(chassisFile, `${chassis}\n`);
+    return { '/sys/class/power_supply': sysfs, '/sys/class/dmi/id/chassis_type': chassisFile };
+  };
+}
+
+// Builds the probing user's runtime dir and the X11 dir; other users' dirs are never searched.
+function displays({ ownUnreadable = false, otherUnreadable = false, missing = false } = {}) {
+  return (root) => {
+    const runUser = join(root, 'run-user');
+    const x11 = join(root, 'x11');
+    if (!missing) {
+      mkdirSync(join(runUser, UID), { recursive: true });
+      mkdirSync(x11);
+      if (otherUnreadable) {
+        mkdirSync(join(runUser, '4242'));
+        chmodSync(join(runUser, '4242'), 0o000);
+      }
+      if (ownUnreadable) chmodSync(join(runUser, UID), 0o000);
+    }
+    return { '/run/user': runUser, '/tmp/.X11-unix': x11 };
+  };
+}
+
+// Builds ACPI lid dirs with the given state file contents.
+function lids(states) {
+  return (root) => {
+    const dir = join(root, 'lid');
+    mkdirSync(dir);
+    states.forEach((state, i) => {
+      mkdirSync(join(dir, `LID${i}`));
+      writeFileSync(join(dir, `LID${i}`, 'state'), `state:      ${state}\n`);
+    });
+    return { '/proc/acpi/button/lid': dir };
+  };
+}
+
+describe('PROBE', () => {
+  test('is one /bin/sh script with no single quote, backslash, verdict or link-following find', () => {
+    expect(PROBE.startsWith(SCRIPT_PREFIX)).toBe(true);
+    expect(PROBE.endsWith("'")).toBe(true);
+    const script = PROBE.slice(SCRIPT_PREFIX.length, -1);
+    expect(script).not.toMatch(/['\\]/);
+    expect(script).toContain('pgrep -x ardia');
+    expect(script).not.toContain('pgrep -f');
+    expect(script).not.toContain('find -L');
+    expect(script).not.toMatch(/\b(awk|sed)\b/);
+    expect(script).not.toMatch(/=(yes|no|unknown)\b/);
+    expect(script).toContain('timeout -k 1 5 "$A" methods </dev/null >/dev/null 2>&1');
+    // The CLI path is only ever file-tested or asked for `methods`.
+    const otherUses = script
+      .replaceAll('test -f "$A"', '')
+      .replaceAll('test -x "$A"', '')
+      .replaceAll('timeout -k 1 5 "$A" methods', '');
+    expect(otherUses).not.toContain('"$A"');
+    // A redirect target ends at whitespace, `;`, `)` or a closing quote.
+    const writes = script.match(/>+\s*[^&\s;)"]+/g) ?? [];
+    expect(writes.every((w) => /^>\s*\/dev\/null$/.test(w))).toBe(true);
+  });
+
+  for (const shell of SHELLS) {
+    test(`${shell} hands /bin/sh the identical script bytes`, () => {
+      const home = mkdtempSync(join(TMP, 'probe-echo-'));
+      try {
+        const echo = PROBE.replace('/bin/sh -c ', 'printf %s ');
+        const run = Bun.spawnSync([Bun.which(shell), '-c', echo], { env: { PATH: process.env.PATH, HOME: home } });
+        expect(run.stdout.toString()).toBe(PROBE.slice(SCRIPT_PREFIX.length, -1));
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
+
+    test(`runs under ${shell}, passes the strict grammar on this host and writes nothing`, () => {
+      const dir = mkdtempSync(join(TMP, 'probe-'));
+      const shellState = mkdtempSync(join(TMP, 'probe-shell-'));
+      try {
+        const run = Bun.spawnSync([Bun.which(shell), '-c', PROBE], {
+          cwd: dir,
+          env: {
+            PATH: process.env.PATH,
+            HOME: dir,
+            XDG_CONFIG_HOME: join(shellState, 'config'),
+            XDG_DATA_HOME: join(shellState, 'data'),
+            XDG_CACHE_HOME: join(shellState, 'cache'),
+          },
+        });
+        expect(run.exitCode).toBe(0);
+        const text = run.stdout.toString();
+        const keys = text
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => line.slice(0, line.indexOf('=')))
+          .filter((key) => key !== 'ps');
+        expect(keys).toEqual(Object.keys(RAW).filter((key) => key !== 'ps'));
+        expect(readdirSync(dir)).toEqual([]);
+        const obs = parseObservation(text, { receivedAtMs: AT });
+        expect(obs.host).toBeTruthy();
+        expect(obs.facts.cpus.state).toBe('observed');
+        expect(obs.facts['mem.available.kib'].state).toBe('observed');
+        expect(obs.facts['ardia.cli']).toEqual({ value: false, state: 'observed', observedAt: AT });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+        rmSync(shellState, { recursive: true, force: true });
+      }
+    });
+
+    test(`ac fixtures read through the whole inventory under ${shell}`, () => {
+      const ac = (tree, opts) => probeFact('ac', { shell, setup: supplies(tree, opts) });
+      const laptop = {
+        AC: { type: 'Mains', online: 1 },
+        'ucsi-source-psy-USBC000:001': { type: 'USB', online: 0 },
+        BAT0: { type: 'Battery', status: 'Discharging' },
+        'hid-00:11:22:33:44:55-battery': { type: 'Battery', online: 1, scope: 'Device' },
+      };
+      expect(ac(laptop, { chassis: 10 })).toBe(true);
+      expect(ac({ AC: { type: 'Mains', online: 1, loop: true } }, { chassis: 10 })).toBe(true);
+      expect(ac({ 'hid-00:11:22:33:44:55-battery': { type: 'Battery', scope: 'Device' } }, { chassis: 3 })).toBe(true);
+      expect(ac({}, { chassis: 3 })).toBe(true);
+      expect(ac({}, { chassis: 1 })).toBe('unknown');
+      expect(ac({ AC: { type: 'Mains', online: 0 }, BAT0: { type: 'Battery' } }, { chassis: 10 })).toBe(false);
+      expect(ac({ ...laptop, BAT1: {} }, { chassis: 3 })).toBe('unknown');
+      expect(ac({ ...laptop, BAT9: { link: '/nonexistent/BAT9' } }, { chassis: 3 })).toBe('unknown');
+      expect(ac({ ...laptop, BAT1: { type: 'Batter' } }, { chassis: 3 })).toBe('unknown');
+      expect(ac(laptop, { chassis: 3, unreadable: ['BAT0/type'] })).toBe('unknown');
+      expect(ac(laptop, { chassis: 3, unreadable: ['BAT0'] })).toBe('unknown');
+      expect(ac({ AC: { type: 'Mains', online: '1\n0\n' } }, { chassis: 3 })).toBe('unknown');
+      expect(ac(null, { chassis: 3 })).toBe('unknown');
+    });
+
+    test(`ac never drops or trims odd supply names and values under ${shell}`, () => {
+      const ac = (tree, opts) => probeFact('ac', { shell, setup: supplies(tree, opts) });
+      expect(ac({ ' ': { type: 'Battery' } }, { chassis: 3 })).toBe('unknown');
+      expect(ac({ 'BAT 1': { type: 'Battery' } }, { chassis: 3 })).toBe('unknown');
+      expect(ac({ '.hidden': { type: 'Battery' } }, { chassis: 3 })).toBe(false);
+      for (const online of [' 1 \n', '1 \n', '01\n', ' 1\n']) {
+        expect(ac({ AC: { type: 'Mains', online } }, { chassis: 3 })).toBe('unknown');
+      }
+      expect(ac({ BAT0: { type: ' Battery\n' } }, { chassis: 3 })).toBe('unknown');
+      // A listable but unsearchable class dir must not turn its entries into an empty inventory.
+      expect(ac({ BAT0: { type: 'Battery' } }, { chassis: 3, classMode: 0o444 })).toBe('unknown');
+      expect(ac({ BAT0: { type: 'Battery' } }, { chassis: 3, classMode: 0o111 })).toBe('unknown');
+    });
+
+    test(`USB scope never matters under ${shell}`, () => {
+      const ac = (tree, opts) => probeFact('ac', { shell, setup: supplies(tree, opts) });
+      const usb = { 'ucsi-source-psy-USBC000:001': { type: 'USB', online: 0, scope: 'Unknown' } };
+      expect(ac(usb, { chassis: 3, unreadable: ['ucsi-source-psy-USBC000:001/scope'] })).toBe(true);
+      const battery = { BAT0: { type: 'Battery', scope: 'System' } };
+      expect(ac(battery, { chassis: 3, unreadable: ['BAT0/scope'] })).toBe('unknown');
+    });
+
+    test(`lid emits one record for zero, one or several lids under ${shell}`, () => {
+      const lid = (states) => {
+        const obs = parseObservation(runProbe({ shell, setup: lids(states) }), AT);
+        return { host: obs.host !== null, lid: verdict(obs.facts.lid) };
+      };
+      expect(lid([])).toEqual({ host: true, lid: 'unknown' });
+      expect(lid(['open'])).toEqual({ host: true, lid: 'open' });
+      expect(lid(['closed'])).toEqual({ host: true, lid: 'closed' });
+      expect(lid(['open', 'open'])).toEqual({ host: true, lid: 'unknown' });
+    });
+
+    test(`ardia.running separates absence from pgrep failure under ${shell}`, () => {
+      const running = (fakes, hide) => probeFact('ardia.running', { shell, fakes, hide });
+      expect(running({ pgrep: 'exit 1' })).toBe(false);
+      expect(running({ pgrep: 'exit 0' })).toBe(true);
+      expect(running({ pgrep: 'echo "pgrep: bad" >&2; exit 2' })).toBe('unknown');
+      expect(running({}, ['pgrep'])).toBe('unknown');
+    });
+
+    test(`ardia.cli needs a regular executable file under ${shell}`, () => {
+      const setupWith = (make) => (_root, home) => {
+        make(join(home, CLI));
+        return {};
+      };
+      const cli = (make) => probeFact('ardia.cli', { shell, setup: setupWith(make) });
+      expect(cli(() => {})).toBe(false);
+      expect(cli((path) => mkdirSync(path, { recursive: true }))).toBe(false);
+      const file = (mode) => (path) => {
+        mkdirSync(join(path, '..'), { recursive: true });
+        writeFileSync(path, '#!/bin/sh\n');
+        chmodSync(path, mode);
+      };
+      expect(cli(file(0o644))).toBe(false);
+      expect(cli(file(0o755))).toBe(true);
+    });
+
+    // A fake CLI that logs its arguments outside HOME and then runs `body`.
+    const readiness = (body, hide = []) => {
+      let args = null;
+      const setup = (root, home) => {
+        const path = join(home, CLI);
+        mkdirSync(join(path, '..'), { recursive: true });
+        args = join(root, 'cli-args');
+        writeFileSync(path, `#!/bin/sh\nprintf "%s|" "$@" >> ${args}\n${body}\n`);
+        chmodSync(path, 0o755);
+        return {};
+      };
+      const out = runProbe({ shell, setup, hide, inspect: () => readArgs(args) });
+      return { cli: verdict(parseObservation(out.text, AT).facts['ardia.cli']), args: out.inspected };
+    };
+
+    test(`ardia.cli needs methods to answer before it reads true under ${shell}`, () => {
+      expect(readiness('exit 0')).toEqual({ cli: true, args: 'methods|' });
+      expect(readiness('exit 1')).toEqual({ cli: 'unknown', args: 'methods|' });
+      expect(readiness('exit 0', ['timeout']).cli).toBe('unknown');
+      expect(probeFact('ardia.cli', { shell })).toBe(false);
+    });
+
+    test(
+      `a CLI that blocks on the pending Allow click times out to unknown under ${shell}`,
+      () => {
+        expect(readiness('exec sleep 30')).toEqual({ cli: 'unknown', args: 'methods|' });
+      },
+      30_000,
+    );
+
+    test(`cpus and memory need their sources to exit 0 under ${shell}`, () => {
+      const cpus = (fakes, hide) => probeFact('cpus', { shell, fakes, hide });
+      expect(cpus({ nproc: 'echo 8' })).toBe(8);
+      expect(cpus({ nproc: 'echo 8; exit 1' })).toBe('unknown');
+      expect(cpus({ nproc: 'echo 8; echo 9' })).toBe('unknown');
+      expect(cpus({}, ['nproc'])).toBe('unknown');
+      const missing = (root) => ({ '/proc/meminfo': join(root, 'missing-meminfo') });
+      expect(probeFact('mem.available.kib', { shell, setup: missing })).toBe('unknown');
+      const odd = (root) => {
+        writeFileSync(join(root, 'meminfo'), 'MemTotal:       16000000 kB\nMemAvailable:    3500 garbage\n');
+        return { '/proc/meminfo': join(root, 'meminfo') };
+      };
+      expect(probeFact('mem.available.kib', { shell, setup: odd })).toBe('unknown');
+      const good = (root) => {
+        writeFileSync(join(root, 'meminfo'), 'MemTotal:       16000000 kB\nMemFree: 1 kB\nMemAvailable:    3500 kB\n');
+        return { '/proc/meminfo': join(root, 'meminfo') };
+      };
+      expect(probeFact('mem.available.kib', { shell, setup: good })).toBe(3500);
+    });
+
+    test(`display reads only the own runtime dir and fails closed under ${shell}`, () => {
+      const display = (opts, hide) => probeFact('display', { shell, setup: displays(opts), hide });
+      expect(display({})).toBe(false);
+      expect(display({ missing: true })).toBe(false);
+      expect(display({ otherUnreadable: true })).toBe(false);
+      expect(display({ ownUnreadable: true })).toBe('unknown');
+      expect(display({}, ['find'])).toBe('unknown');
+      expect(display({}, ['id'])).toBe('unknown');
+    });
+
+    test(`a stale fact spliced into a fresh probe observation is unknown under ${shell}`, () => {
+      const options = { shell, setup: supplies({}, { chassis: 3 }) };
+      const fresh = parseObservation(runProbe(options), { receivedAtMs: AT });
+      const old = parseObservation(runProbe(options), { receivedAtMs: AT - 1 });
+      expect(classify({ card: card(fresh.host), observation: fresh, task: 'unattended', nowMs: NOW }).state).toBe(
+        'eligible',
+      );
+      const spliced = { ...fresh, facts: { ...fresh.facts, ac: old.facts.ac } };
+      expect(classify({ card: card(fresh.host), observation: spliced, task: 'unattended', nowMs: NOW })).toEqual({
+        state: 'unknown',
+        reason: 'ac is unknown',
+      });
+    });
+  }
+
+  test.skipIf(!Bun.which('sh'))('display reads yes when the own Wayland socket exists (skipped without sh)', () => {
+    const root = mkdtempSync(join(TMP, 'probe-sock-'));
+    try {
+      const runUser = join(root, 'run-user');
+      mkdirSync(join(runUser, UID), { recursive: true });
+      const server = Bun.listen({ unix: join(runUser, UID, 'wayland-0'), socket: { data() {} } });
+      try {
+        const setup = () => ({ '/run/user': runUser, '/tmp/.X11-unix': join(root, 'none') });
+        expect(probeFact('display', { setup })).toBe(true);
+      } finally {
+        server.stop(true);
+      }
+    } finally {
+      removeFixture(root);
+    }
+  });
+});
