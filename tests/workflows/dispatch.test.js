@@ -728,6 +728,15 @@ test.each(['status', 'monitoring', 'triage', 'sweep'])('dispatch classifies coll
   expect(json.delegateArgs).toBeUndefined();
 });
 
+test('classification ignores a disabled secondary provider but holds two eligible instances', () => {
+  const caps = liveCapabilities();
+  const secondary = { ...caps.providers[2], providerInstanceId: 'secondary', canRunChildTask: false };
+  caps.providers.unshift(secondary);
+  expect(classify(collected, { caps }).json).toMatchObject({ action: 'pick', target: { providerInstanceId: 'antigravity' } });
+  secondary.canRunChildTask = true;
+  expect(classify(collected, { caps }).json.action).toBe('held');
+});
+
 test('classification fallback requires live Neon medium and the same measured Google pool', () => {
   const caps = liveCapabilities({ googleModels: ['gemini-4-neon'] });
   expect(classify(collected, { caps }).json).toMatchObject({ action: 'pick', grantsAuthority: false,
