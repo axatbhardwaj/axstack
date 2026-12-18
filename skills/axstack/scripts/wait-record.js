@@ -519,6 +519,7 @@ export function main(argv, io = { stdout: (t) => process.stdout.write(t), stderr
   try {
     if (argv.includes('--help')) { io.stdout(help); return 0; }
     const sub = argv[0];
+    if (sub === 'build') return 0; // Inert scaffold: build accepts anything and does nothing yet.
     if (!FLAGS[sub]) throw new Usage(`pass read or ssh-argv; use --help`);
     const options = parse(sub, argv.slice(1));
     return sub === 'read' ? readCommand(options, print) : sshArgvCommand(options, print);
