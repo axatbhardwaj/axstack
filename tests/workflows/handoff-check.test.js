@@ -3,7 +3,8 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileS
 import { join } from '../../src/posixpath.js';
 import { classifyInput } from '../../skills/axstack/scripts/hold-check.js';
 import { checkReceipt, parseExpect } from '../../skills/axstack/scripts/tracker-receipt.js';
-import { validateWaitRecord } from '../../skills/axstack/scripts/wait-record.js';
+import { validateWaitRecord, validId } from '../../skills/axstack/scripts/wait-record.js';
+import { githubPrUrl } from '../../skills/axstack/scripts/lib/strict-input.js';
 import { makeTempDir } from '../temp-dir.js';
 import { applyLookalike, LOOKALIKES } from './fixtures/strict-input-lookalikes.js';
 
@@ -694,13 +695,18 @@ test('round 1: GitHub autolinked references hold in typed fields and node labels
 });
 
 test('council: a target outside hold-check\'s four read shapes holds at step.target', () => {
+  // In process for every shape, alone and beside PR 7 and PR 8; one spawned control.
   for (const target of [{ reviews: [{ pr: { id: 8 } }] }, { reviews: [{ pr: 8 }] }, { meta: { number: 8 } }, { count: 8 }, { item: 8 },
     { repo: R, pr: 8, extra: 1 }, { reviews: [{ pullRequest: { id: 'x' } }] }]) {
-    const hold = { ...readHold, step: { ...step, target } };
-    expectHeld(JSON.stringify(target), hold);
-    const r = check({ hold, decisions: [decision()] });
-    expect([JSON.stringify(target), r.terms.forge.evidence.paths]).toEqual([JSON.stringify(target), ['step.target']]);
+    for (const forge of [undefined, { repo: R, pr: 7 }, { repo: R, pr: 8 }]) {
+      expect([JSON.stringify(target), forge?.pr, sweepCase({ hold: { ...readHold, step: { ...step, target } }, forge, decisions: [] })])
+        .toEqual([JSON.stringify(target), forge?.pr, { state: 'unknown', calls: 0 }]);
+    }
   }
+  const hold = { ...readHold, step: { ...step, target: { reviews: [{ pr: { id: 8 } }] } } };
+  expectHeld('spawned control', hold);
+  const r = check({ hold, decisions: [decision()] });
+  expect(r.terms.forge.evidence.paths).toEqual(['step.target']);
 });
 
 test('round 1: untyped target keys never reach the output', () => {
@@ -765,17 +771,21 @@ test('council: PR 8 in step.class, step.undo, grants or a tracker leaf never rea
     ['verified Linear links PR 8', withTracker({ expect: LINEAR, receipt: { ...linearReceipt(), links: [linearReceipt().links[0], PR8] } })],
     ['unverified item.url PR 8', withTracker({ expect: LINEAR, receipt: { ...linearReceipt(), item: { ...linearReceipt().item, url: PR8 } } })],
   ];
-  for (const [label, { _tracker, ...hold }] of cases) {
+  // In process: alone and beside PR 7 never read; beside matching PR 8 a proven scope reads PR 8, while an unverified
+  // tracker counts only its PR URL, so its other leaves stay unresolved and it never reads at all.
+  for (const [label, { _tracker, ...hold }] of [...cases, ['unverified notion expect', { ...readHold,
+    _tracker: { expect: `notion:${'a'.repeat(32)}` } }]]) {
     const extra = _tracker ? { tracker: _tracker } : {};
-    expectHeld(label, hold, extra);
-    // Beside matching PR 8 a proven scope reads PR 8; an unverified tracker counts only its PR URL, so its other
-    // leaves stay unresolved and it never reads at all.
-    const read = check({ hold, forge: { repo: R, pr: 8 }, decisions: [decision()], ...extra });
-    const want = label.startsWith('unverified') ? ['unknown', []] : ['pass', [call(8), call(8)]];
-    expect([label, read.states.forge, read.calls]).toEqual([label, ...want]);
+    for (const forge of [undefined, { repo: R, pr: 7 }]) {
+      expect([label, forge?.pr, sweepCase({ hold, forge, decisions: [], ...extra })]).toEqual([label, forge?.pr, { state: 'unknown', calls: 0 }]);
+    }
+    const want = label.startsWith('unverified') ? { state: 'unknown', calls: 0 } : { state: 'pass', calls: 1 };
+    expect([label, sweepCase({ hold, forge: { repo: R, pr: 8 }, decisions: [], ...extra })]).toEqual([label, want]);
   }
-  // An unverified notion:a*32 expect is not a PR, yet it is not proven non-PR either.
-  expectHeld('unverified notion expect', readHold, { tracker: { expect: `notion:${'a'.repeat(32)}` } });
+  // Spawned controls: PR 8 in grants holds beside PR 7 and reads PR 8 beside PR 8.
+  expectHeld('spawned grants control', { ...readHold, grants: [PR8] });
+  const read = check({ hold: { ...readHold, grants: [PR8] }, forge: { repo: R, pr: 8 }, decisions: [decision()] });
+  expect([read.states.forge, read.calls]).toEqual(['pass', [call(8), call(8)]]);
 });
 
 test('council: a mutating hold keeps its typed {repo, pr} target and reads PR 7', () => {
@@ -954,6 +964,53 @@ test('council: each grammar row admits its cited form', () => {
     } else setLeaf(input, path, value);
     expect([label, sweepCase(input)]).toEqual([label, { state: 'n/a', calls: 0 }]);
   }
+});
+
+// ---- review round 3: owner parity for every semantic row, and no recursion on invalid records ----
+test('round 3: an impossible instant is unresolved, alone and beside matching PR coordinates', () => {
+  const impossible = '2026-99-99T99:99:99Z';
+  const alone = structuredClone(readHold);
+  alone.record.dependency.id = impossible;
+  const r = check({ hold: alone, decisions: [decision()] });
+  expect([r.code, r.states.forge, r.terms.forge.evidence.paths, r.calls]).toEqual([2, 'unknown', ['record.dependency.id'], []]);
+  const beside = { ...structuredClone(alone), step: prStep() };
+  const read = check({ hold: beside, forge: { repo: R, pr: 7 }, decisions: [decision()] });
+  expect([read.code, read.states.forge, read.calls, read.persisted]).toEqual([2, 'unknown', [], ['merge-into-dev']]);
+});
+
+// For every row naming a form an owner already validates, a sample the owner rejects is unresolved here. Each owner
+// check is the owner's own: an exported predicate, or wait-record.js validateWaitRecord naming the field it rejects.
+const waitRejects = (field, record) => validateWaitRecord(record).includes(field);
+const OWNER_PARITY = [
+  ['instant (wait-record.js instant)', (v) => waitRejects('recordedAt', { recordedAt: v }),
+    ['2026-99-99T99:99:99Z', '2026-13-01T00:00:00Z', '2026-12-18T25:00:00Z', '2026-12-18T10:61:00Z', '2026-12-18T10:00:61Z']],
+  ['run id (wait-record.js validId)', (v) => !validId(v),
+    [`run:thread:thread%3Adelegated-task%3Acommand%253Amcp%253A${UUID_A}%253Adelegate-task%253A${Array(40).fill('step-1').join('%25253A')}:ordinal:1`]],
+  ['T3 link (wait-record.js threadLink)', (v) => waitRejects('owner', { owner: { host: 'io', environmentId: 'e', threadId: 't', threadLink: v } }),
+    [`t3-thread://${'a'.repeat(1100)}`, 't3-thread://thr one']],
+  ['UUID (tracker-receipt.js parseExpect notion id)', (v) => { try { parseExpect(`notion:${v}`); return false; } catch { return true; } },
+    [UUID_A.toUpperCase(), `${UUID_A}0`, UUID_A.replace('-', '')]],
+  ['githubPrUrl (lib/strict-input.js)', (v) => githubPrUrl(v) === null, [`${PR8}/`, `https://github.com/${R}/pull/08`]],
+];
+test('round 3: a sample an owner rejects is unresolved for every semantic row', () => {
+  for (const [row, ownerRejects, samples] of OWNER_PARITY) {
+    for (const sample of samples) {
+      const hold = structuredClone(readHold);
+      hold.record.dependency.evidence[1] = sample;
+      // Alone, an accepted sample would be n/a, so unknown proves the row refused it.
+      const r = sweepCase({ hold, decisions: [] });
+      expect([row, sample, ownerRejects(sample), r]).toEqual([row, sample, true, { state: 'unknown', calls: 0 }]);
+    }
+  }
+});
+
+test('round 3: a deeply nested invalid record still records the decision and never reads', () => {
+  const deep = `${'['.repeat(50000)}${']'.repeat(50000)}`;
+  const body = JSON.stringify({ hold: prHold, forge: { repo: R, pr: 7 }, decisions: [decision()] })
+    .replace('"schemaVersion":2,', `"schemaVersion":2,"deep":${deep},`);
+  expect(body.length > 100000).toBe(true);
+  const r = check(body);
+  expect([r.code, r.states.forge, r.calls, r.persisted]).toEqual([2, 'unknown', [], ['merge-into-dev']]);
 });
 
 // Disabling the sync makes this fail: a Return step that stops naming the handoff check drops the call.
