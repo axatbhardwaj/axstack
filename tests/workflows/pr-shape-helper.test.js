@@ -108,6 +108,8 @@ test('help advertises every flag, a complete example, fixed buckets and read-onl
   for (const flag of ['--help', '--base', '--head', '--source', '--repo']) expect(shapeHelp).toContain(flag);
   expect(result.stdout).toMatch(/bun scripts\/pr-shape\.js --base main --head HEAD/);
   expect(result.stdout).toMatch(/read-only/i);
+  expect(result.stdout).toContain('sandbox-path: fail (enhanced --security review)');
+  expect(result.stdout).not.toMatch(/user.merge/i);
   expect(result.stdout).toContain('linguist-generated');
   for (const name of ['bun.lock', 'bun.lockb', 'package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock']) {
     expect(result.stdout).toContain(name);
@@ -305,6 +307,8 @@ test.each([
   expect(result.data?.['sandbox-path']).toMatchObject({ status, evidence: {
     prefix: 'skills/axstack/sandbox/', files: status === 'fail' ? 1 : 0,
   } });
+  expect(result.data['sandbox-path'].evidence.reason).toBe(status === 'fail'
+    ? 'sandbox paths touched; enhanced --security review required' : 'no sandbox paths touched');
   const [argv] = result.data['sandbox-path'].evidence.commands;
   expect(argv).toContain('--numstat');
   expect(Bun.spawnSync(argv, { cwd: repo }).exitCode).toBe(0);
