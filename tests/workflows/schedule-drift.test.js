@@ -339,3 +339,50 @@ test('audit help documents flags; invalid usage exits 1', () => {
   expect(audit((e) => { e.extra = hostExport('elsewhere'); }).code).toBe(1);
   expect(raw(['audit', '--export', '/nonexistent.json']).code).toBe(1);
 });
+
+// Every registered trigger needs its exact journal identity, cadence and own receipt.
+const HOURLY = 'axstack-backstop/every:3600000';
+const twoTriggers = (e) => { for (const key of ['declared', 'registry']) e.io[key].workflows[0].triggers = ['every 30m', 'every 1h']; };
+test('a second registered trigger without a journal entry or receipt fails triggers and runs', () => {
+  const { code, report } = audit(twoTriggers);
+  expect(code).toBe(2);
+  expect(auditState(report, 'io.triggers')).toBe('fail');
+  expect(auditState(report, 'io.runs')).toBe('fail');
+});
+test('a second registered trigger with its journal entry and receipt passes', () => {
+  const { code, report } = audit((e) => {
+    twoTriggers(e);
+    e.io.journal.triggers.push({ triggerId: HOURLY, nextAt: '2026-12-18T12:30:00Z' });
+    e.io.runs.receipts.push({ triggerId: HOURLY, runId: 'run-3', status: 'completed', at: '2026-12-18T11:30:00Z' });
+  });
+  expect(code).toBe(0);
+  expect(auditState(report, 'io.triggers')).toBe('pass');
+});
+for (const [name, change, expected] of [
+  ['a journal cadence that differs from the registered one', (e) => {
+    e.io.journal.triggers[0].triggerId = HOURLY;
+    e.io.runs.receipts[0].triggerId = HOURLY;
+  }, 'fail'],
+  ['a stale next due time', (e) => { e.io.journal.triggers[0].nextAt = '2026-12-18T11:00:00Z'; }, 'fail'],
+  ['a next due time beyond one interval', (e) => { e.io.journal.triggers[0].nextAt = '2026-12-18T13:00:00Z'; }, 'fail'],
+  ['a duplicate journal entry', (e) => { e.io.journal.triggers.push({ ...e.io.journal.triggers[0] }); }, 'fail'],
+  ['an unparseable trigger', (e) => { for (const key of ['declared', 'registry']) e.io[key].workflows[0].triggers = ['at 02:00']; }, 'unknown'],
+]) test(`audit reports ${name} as ${expected} triggers`, () => {
+  const { code, report } = audit(change);
+  expect(code).toBe(2);
+  expect(auditState(report, 'io.triggers')).toBe(expected);
+});
+
+for (const [name, change] of [
+  ['a receipt without runId', (e) => { delete e.io.runs.receipts[0].runId; }],
+  ['a receipt without status', (e) => { delete e.io.runs.receipts[0].status; }],
+  ['a receipt with a malformed time', (e) => { e.io.runs.receipts[0].at = 'yesterday'; }],
+  ['a receipt without an identity', (e) => { delete e.io.runs.receipts[0].triggerId; }],
+  ['one receipt claiming both identities', (e) => {
+    e.io.runs.receipts = [{ triggerId: TRIGGER, scheduledTaskId: 'synthetic-io-0', runId: 'run-1', status: 'completed', at: '2026-12-18T11:40:00Z' }];
+  }],
+]) test(`${name} makes runs unknown`, () => {
+  const { code, report } = audit(change);
+  expect(code).toBe(2);
+  expect(auditState(report, 'io.runs')).toBe('unknown');
+});
