@@ -135,3 +135,82 @@ for (const [why, args, stdin] of [
     expect(result.err).toStartWith('status-screen: ');
   });
 }
+
+const changed = (value, previous, at = now) => {
+  const result = run(['changed', '--input', '-', '--now', at, '--previous', previous, '--json'], value);
+  return { code: result.code, ...JSON.parse(result.out) };
+};
+const later = '2026-12-18T14:00:00Z';
+
+test('render JSON carries a sha256 fingerprint that ignores timestamps', () => {
+  const first = json(input());
+  expect(first.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+  const moved = record({ recordedAt: '2026-12-18T11:30:00Z', lastMeaningfulProgress: { at: '2026-12-18T11:20:00Z', evidence: 'commit-1' } });
+  expect(json(input({ record: moved, checkpointAt: '2026-12-18T12:30:00Z' })).fingerprint).toBe(first.fingerprint);
+});
+
+test('fixture sequence: same, changed blocker, overdue, restart', () => {
+  const first = changed(input(), '-');
+  expect(first).toMatchObject({ code: 0, mode: 'changed', changed: true, previous: null, grantsAuthority: false });
+  const same = changed(input(), first.fingerprint);
+  expect(same).toMatchObject({ code: 0, changed: false, fingerprint: first.fingerprint });
+  const blocker = changed(input({ statusLine: status({ hold: 'credential:owner-a' }) }), same.fingerprint);
+  expect(blocker).toMatchObject({ code: 0, changed: true });
+  const overdue = changed(input({ statusLine: status({ hold: 'credential:owner-a' }) }), blocker.fingerprint, later);
+  expect(overdue).toMatchObject({ code: 0, changed: true, overdue: true });
+  expect(overdue.screen.wait).toEndWith('; overdue');
+  const restart = changed(input({
+    statusLine: status({ hold: 'credential:owner-a' }), checkpointAt: '2026-12-18T13:30:00Z',
+    record: record({ runId: 'run-2', recordedAt: '2026-12-18T14:05:00Z' }),
+  }), overdue.fingerprint, '2026-12-18T15:00:00Z');
+  expect(restart).toMatchObject({ code: 0, changed: false, fingerprint: overdue.fingerprint });
+});
+
+for (const [what, over] of [
+  ['hold cleared', { statusLine: status({ hold: '-' }) }],
+  ['hold owner', { statusLine: status({ hold: 'consent:owner-b' }) }],
+  ['wait URL', { statusLine: status({ wait: 'https://github.com/o/r/pull/8' }) }],
+  ['next', { statusLine: status({ next: 'rebase first' }) }],
+  ['PR head beyond the shown prefix', { statusLine: status({ prs: `${pr}@${sha.slice(0, 39)}0:pass` }) }],
+  ['PR checks', { statusLine: status({ prs: `${pr}@${sha}:fail` }) }],
+  ['wait kind', { record: record({ waitKind: 'external-dependency' }) }],
+  ['work', { work: 'Other work' }],
+  ['link', { link: 't3-thread://env-1/thread-2' }],
+]) {
+  test(`a changed ${what} reports changed true`, () => {
+    const base = changed(input(), '-');
+    expect(changed(input(over), base.fingerprint)).toMatchObject({ code: 0, changed: true });
+  });
+}
+
+test('changed on a refused screen exits 2 with no fingerprint or verdict', () => {
+  const out = changed(input({ link: '' }), 'a'.repeat(64));
+  expect(out).toMatchObject({ code: 2, changed: null, fingerprint: null, screen: null });
+});
+
+test('changed text output names the verdict and fingerprint', () => {
+  const base = changed(input(), '-');
+  const result = run(['changed', '--input', '-', '--now', now, '--previous', base.fingerprint], input());
+  expect(result).toMatchObject({ code: 0, out: `changed false\nfingerprint ${base.fingerprint}\n` });
+});
+
+for (const [why, args] of [
+  ['changed without --previous', ['changed', '--input', '-', '--now', now]],
+  ['an invalid --previous', ['changed', '--input', '-', '--now', now, '--previous', 'abc']],
+  ['render with --previous', ['render', '--input', '-', '--now', now, '--previous', '-']],
+]) {
+  test(`${why} exits 1`, () => {
+    expect(run(args, input()).code).toBe(1);
+  });
+}
+
+test('--help documents modes, flags, schema, freshness, effects and authority', () => {
+  for (const args of [['--help'], ['render', '--help'], ['changed', '--help']]) {
+    const result = run(args, '');
+    expect(result.code).toBe(0);
+    for (const word of ['render', 'changed', '--input', '--now', '--previous', '--json', 'statusLine', 'record',
+      'checkpointAt', 'fingerprint', 'Freshness', 'Side effects', 'Exit codes', 'never grants authority']) {
+      expect(result.out).toContain(word);
+    }
+  }
+});
