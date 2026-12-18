@@ -8,7 +8,7 @@ import { checkRequest, labOf, PHASES, pick, provenanceGap, ROLES } from './quota
 import { planRebalance } from './quota-rebalance.js';
 import { gather, loadCatalogs, loadSettings } from './quota-sources.js';
 
-export const help = `Usage: axstack-quota <command> [flags]
+export const help = `Usage: axstack quota <command> [flags]
 Commands:
   status       Paced pool state for claude, openai and google
   pick         One role target (--role ID) or a judged Council panel (--role axstack-council | --council);
