@@ -50,7 +50,7 @@ test('help documents flags, closed schema, grammars, times, effects and no autho
   expect(code).toBe(0);
   for (const word of ['check', '--input', '--now', '--max-age-seconds', '900', '86400', '--account', '--expect',
     'github:<owner>/<repo>#<number>', 'linear:<workspace>/<TEAM-123>', 'notion:<page id>', '--json', 'RFC 3339',
-    'closed', 'userinfo', 'writes nothing', 'never grants authority']) {
+    'closed', 'userinfo', 'writes nothing', 'never grants authority', 'at most three fraction digits']) {
     expect(stdout).toContain(word);
   }
   expect(stdout).toContain(TERMS.join(', '));
@@ -279,6 +279,38 @@ test('round 3: sub-millisecond times never order a read falsely', () => {
   }
   expect(run(['check', '--input', '-', '--now', '2026-12-18T12:00:00.0001Z', '--expect', LINEAR], work()).code).toBe(1);
   expect(check(at('2026-12-18T11:55:00.123Z', '2026-12-18T11:55:00.122Z')).code).toBe(0);
+});
+
+test('split review: account evidence carries flags only, never account values', () => {
+  for (const [receipt, declared, state] of [
+    [work({ account: `acct-${SECRET}@example.test` }), `work=decl-${SECRET}@example.test`, 'fail'],
+    [work({ account: `acct-${SECRET}@example.test` }), `work=acct-${SECRET}@example.test`, 'pass'],
+    [work({ account: `acct-${SECRET}@example.test` }), `personal=decl-${SECRET}@example.test`, 'unknown'],
+  ]) {
+    for (const json of [true, false]) {
+      const args = ['check', '--input', '-', '--now', NOW, '--expect', LINEAR, '--account', declared, ...(json ? ['--json'] : [])];
+      const result = run(args, receipt);
+      expect((result.stdout + result.stderr).toLowerCase()).not.toContain(SECRET.toLowerCase());
+      if (json) expect(JSON.parse(result.stdout).terms[1].state).toBe(state);
+    }
+  }
+});
+
+test('split review: --help counts only alone or after check', () => {
+  expect(run(['--help']).code).toBe(0);
+  expect(run(['check', '--help']).code).toBe(0);
+  for (const args of [['check', '--input', '-', '--expect', '--help', '--json'], ['check', `--${SECRET}`, '--help'],
+    ['check', '--input', '-', '--help'], ['--help', 'check'], ['verify', '--help']]) {
+    const result = run(args, work());
+    expect(result.code).toBe(1);
+    expect(result.stdout + result.stderr).not.toContain(SECRET);
+  }
+});
+
+test('split review: a well-formed but different item.id fails only the item term', () => {
+  const { code, states } = check(withItem(personal(), { id: '8' }), GITHUB);
+  expect(code).toBe(2);
+  expect(states).toMatchObject({ system: 'pass', account: 'pass', item: 'fail', fresh: 'pass', complete: 'pass' });
 });
 
 test('a receipt file is read and text output lists every term', () => {
