@@ -39,8 +39,8 @@ function notLoadedRefusal(result) {
     result.stderr.toString().replace(/\n$/, '') === NOT_LOADED;
 }
 
-function runWorkflow(t3, base, verb, args, timeout) {
-  const result = Bun.spawnSync([t3, 'workflow', verb, '--base-dir', base, '--json', ...args], {
+function runWorkflow(t3, base, verb, args, timeout, spawn = Bun.spawnSync) {
+  const result = spawn([t3, 'workflow', verb, '--base-dir', base, '--json', ...args], {
     timeout, stdout: 'pipe', stderr: 'pipe',
   });
   if (result.exitCode !== 0) {
@@ -87,14 +87,14 @@ export async function requireRegistration(base, name, version, tokenPath) {
 
 // Retries only T3's not-loaded refusal within 5 s; every start and sleep fits the remaining budget.
 // The one key makes a start that landed but answered late the same run.
-async function startProbe(t3, base, name, { now, sleep }) {
+async function startProbe(t3, base, name, { now, sleep, spawn }) {
   const key = 'axstack-opt-in-' + crypto.randomUUID();
   const deadline = now() + PROBE_START_BUDGET_MS;
   let refusal;
   // Each start gets exactly the positive budget just checked, so a timeout is never zero or unbounded.
   for (let left = PROBE_START_BUDGET_MS; left > 0; left = deadline - now()) {
     try {
-      return runWorkflow(t3, base, 'start', [name, '--key', key, '--input', 'null'], left);
+      return runWorkflow(t3, base, 'start', [name, '--key', key, '--input', 'null'], left, spawn);
     } catch (error) {
       if (!error.notLoaded) throw error;
       refusal = error;
@@ -105,8 +105,9 @@ async function startProbe(t3, base, name, { now, sleep }) {
   throw refusal;
 }
 
-// `clock` lets tests drive the start retry with a virtual now and sleep.
-export async function requireProbe(t3, base, name, version, clock = { now: Date.now, sleep: Bun.sleep }) {
+// `clock` lets tests drive the start retry with a virtual now, sleep and process spawn.
+export async function requireProbe(t3, base, name, version,
+  clock = { now: Date.now, sleep: Bun.sleep, spawn: Bun.spawnSync }) {
   const identity = name + '@' + version;
   const { run } = await startProbe(t3, base, name, clock);
   if (run?.workflow !== name || run.version !== version || typeof run.runId !== 'string') {
