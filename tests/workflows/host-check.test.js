@@ -378,6 +378,13 @@ describe('axstack host check', () => {
     const emptyTimers = runHostCheck({ home: fMcp.home, env: makeFixture({ systemctlOut: '' }).env }).groups.timers;
     expect(emptyTimers.status).toBe('pass');
     expect(emptyTimers.facts[0].timers).toEqual([]);
+    // systemctl child must receive fixed TZ=UTC so digit-bearing local TZ abbreviations (e.g. GMT4) never hide timers.
+    const tzFix = makeFixture({ extraEnv: { TZ: '<GMT4>-4' } });
+    const tzLog = join(tzFix.dir, 'systemctl-tz.log');
+    writeTreeFile(tzFix.bin, 'systemctl', `#!/bin/sh\nprintf '%s\\n' "\${TZ:-}" > "${tzLog}"\nif [ "\${TZ:-}" = "UTC" ]; then\n  echo 'Fri 2026-12-18 15:53:33 UTC 3min 21s Fri 2026-12-18 15:48:33 UTC 1min 38s ago axstack-default-sync.timer axstack-default-sync.service'\nelse\n  echo 'Fri 2026-12-18 19:53:33 GMT4 3min 21s Fri 2026-12-18 19:48:33 GMT4 1min 38s ago axstack-default-sync.timer axstack-default-sync.service'\nfi\n`, 0o755);
+    const tzReport = JSON.parse(runHost(['check', '--json'], tzFix.env).stdout);
+    expect(readFileSync(tzLog, 'utf8').trim()).toBe('UTC');
+    expect(factOf(tzReport.groups.timers, 'timer.axstack-default-sync.timer')).toMatchObject({ status: 'pass', detail: 'listed timer axstack-default-sync.timer' });
   });
 
   test('table-driven poison test: every registered reader maps valid + invalid items in both orders without dropping', () => {
