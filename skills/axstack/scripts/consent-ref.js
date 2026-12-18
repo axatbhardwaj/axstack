@@ -26,8 +26,9 @@ Input schema:
 Terms, in this order: ${TERMS.join(', ')} ({term, state, evidence}; state pass|fail|unknown|n/a).
   source      reference.source.threadId equals thread.threadId (else fail) and messageId is in the saved
               read (else unknown: the read may be partial). Missing source fields are unknown.
-  author      the source message has createdBy "user". T3 relays from agents (type user_message with
-              createdBy "agent") and any other author fail. A missing author or message is unknown.
+  author      the source message has createdBy "user" and, when type is present, type "user_message".
+              T3 relays from agents (type user_message with createdBy "agent"), any other author and
+              any other type fail. A missing author or message is unknown.
   quote       reference.quote appears verbatim (case-sensitive) in the source message text as a whole
               name run: it neither starts nor ends inside a longer token (see name boundaries below).
   scope       action (case-insensitive), repo and target (case-sensitive) each appear as whole names
@@ -86,7 +87,8 @@ function authorTerm(message) {
   if (!message) return term('author', 'unknown', { issue: 'no source message' });
   const evidence = { createdBy: message.createdBy, type: message.type };
   if (missing(message.createdBy)) return term('author', 'unknown', evidence);
-  return term('author', message.createdBy === 'user' ? 'pass' : 'fail', evidence);
+  const typed = missing(message.type) || message.type === 'user_message';
+  return term('author', message.createdBy === 'user' && typed ? 'pass' : 'fail', evidence);
 }
 
 function quoteTerm(message, quote) {
