@@ -452,7 +452,7 @@ test('after HOME opens, every walk path goes through /proc/self/fd with O_NOFOLL
   const seen = spied();
   const { O_NOFOLLOW, O_DIRECTORY, O_NONBLOCK } = constants;
   expect(seen.filter(([n, , flags]) => n === 'openSync' && flags & O_DIRECTORY).length).toBe(6); // 3 chain + 3 walk
-  expect(seen.filter(([n, , flags]) => n === 'openSync' && flags & O_NONBLOCK).length).toBe(4); // repos.json, then three walk files
+  expect(seen.filter(([n, , flags]) => n === 'openSync' && flags & O_NONBLOCK).length).toBe(3); // each file once, repos.json included
   for (const [, path, flags] of seen) {
     expect(path).toStartWith('/proc/self/fd/');
     if (flags !== null) expect(flags & O_NOFOLLOW).toBe(O_NOFOLLOW);
@@ -580,6 +580,29 @@ test('cli prints findings as path:line rule only and exits 2', () => {
   expect(output).not.toContain(home);
 });
 
+test('this preview-only cli rejects --apply with exit 1', () => {
+  for (const args of [['--apply'], ['--apply', '--json']]) {
+    const { code, output } = runCli('state', 'backup', ...args);
+    expect(code).toBe(1);
+    expect(output).toContain('Usage: axstack state backup');
+  }
+});
+
+test('repos.json rewritten between the binding read and the walk holds', () => {
+  const { output } = runChild({ home, tmp, args: ['state', 'backup', '--json'], prelude: `let opened = false;
+mock.module('node:fs', () => ({ ...real, openSync(p, ...rest) {
+  const fd = real.openSync(p, ...rest);
+  if (!opened && String(p).endsWith('/repos.json')) {
+    opened = true;
+    real.writeFileSync(resolved(p), real.readFileSync(resolved(p), 'utf8').replace('alice', 'bobby'));
+  }
+  return fd;
+} }));` });
+  const plan = JSON.parse(output);
+  expect(plan.holds).toContain('repos.json changed while it was read');
+  expect(plan.files.map(f => f.path)).not.toContain('repos.json');
+});
+
 test('cli --json preview prints the plan', () => {
   const { code, output } = runCli('state', 'backup', '--json');
   const plan = JSON.parse(output);
@@ -595,8 +618,9 @@ test('a whole preview opens only HOME by path and reads repos.json only through 
   const trace = spiedAt(`${tmp}/trace.json`);
   const homeOpen = trace.findIndex(([n, path]) => n === 'openSync' && path === home);
   expect(homeOpen).toBeGreaterThanOrEqual(0);
+  // repos.json is opened once: the selection reuses the bytes the binding was read from.
   const bindingReads = trace.filter(([n, path]) => n === 'openSync' && path.endsWith('repos.json'));
-  expect(bindingReads.length).toBe(2);
+  expect(bindingReads.length).toBe(1);
   for (const [, path] of bindingReads) expect(path).toStartWith('/proc/self/fd/');
   for (const [, path] of trace.slice(homeOpen + 1)) expect(path).toMatch(/^(?:\/proc\/self\/fd\/|\d+$)/);
 });
