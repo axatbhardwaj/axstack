@@ -22,8 +22,9 @@ const help = `Usage:
   bun skills/axstack/scripts/status-screen.js changed --input FILE|- --now ISO --previous FINGERPRINT|- [--json]
 
 Output is JSON only, one object per run: {schemaVersion:1, tool, mode, terms, grantsAuthority:false,
-  screen, overdue, fingerprint}, plus {previous, changed} for changed. Rendering text for people
-  belongs to the caller.
+  screen, overdue, fingerprint}, plus {previous, changed} for changed. Every character outside
+  printable ASCII is written as \\uXXXX, so that any value is safe to print and parses back unchanged.
+  Rendering text for people belongs to the caller.
 render emits screen, an object with exactly six fields: work, host, wait, owner, next, link.
 changed also emits changed: true when the fingerprint differs from --previous, or when --previous
   is - (no earlier post).
@@ -39,14 +40,11 @@ Flags:
 Input (one JSON object; unknown keys, including "", are invalid input and all are named):
   statusLine    axstack-status/1 line, parsed with fleet.js parseStatus unchanged
   record        optional Wait v2 record (validated with wait-record.js validateWaitRecord)
-  work          single-line text naming the work
-  host          single-line host name
-  link          single-line link to the run or thread
-  Single-line text has a visible character (not only spaces, zero-width, format or default-ignorable
-  characters such as variation selectors), no control characters (C0 or C1, including U+0085) and
-  no U+2028 or U+2029.
-  Every screen field, including those built from status line tokens, must be single-line text,
-  because fleet.js parseStatus accepts such characters inside tokens.
+  work          text naming the work
+  host          text naming the host
+  link          text linking to the run or thread
+  Text is a string of 1 to 1024 UTF-16 code units with no lone surrogates (so it survives a UTF-8
+  round trip). Nothing else about its characters is judged, because the output is escaped JSON.
   checkpointAt  optional zoned ISO, same rules as --now; overdue is true only when --now is strictly
                 after it (equal instants in any offset or with trailing zeros are not overdue)
 
@@ -59,10 +57,10 @@ Screen fields:
 Terms, in order (state pass|fail|unknown|n/a):
   status-line  fleet.js parseStatus accepts the line, else fail
   record       absent is n/a; a valid Wait v2 record passes; otherwise fail naming problem fields
-  work, host   present single-line text, else fail
-  wait         single-line text built from the status line, else fail (unknown when the line is unparsed)
-  owner, next  present single-line text from the sources above, else fail (unknown when the line is unparsed)
-  link         present single-line text, else fail
+  work, host   text, else fail
+  wait         built from the status line; fail on a lone surrogate (unknown when the line is unparsed)
+  owner, next  text from the sources above, else fail (unknown when the line is unparsed)
+  link         text, else fail
 
 Fingerprint (by exclusion): one stable object holds the full parseStatus result, the whole valid
   Wait v2 record (or null), work, host, link and the overdue boolean. The paths below are removed,
@@ -81,14 +79,12 @@ Output never grants authority; grantsAuthority is always false.`;
 const HEX = /^[0-9a-f]{64}$/;
 const INPUT_KEYS = ['statusLine', 'record', 'work', 'host', 'link', 'checkpointAt'];
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-// Single-line visible text: at least one character that is not a space, separator, format or
-// default-ignorable character (variation selectors and fillers render as nothing),
-// no control characters (\p{Cc} covers CR, LF, ESC, VT, NUL and U+0085) and no line or paragraph
-// separators, so that no field can be blank, forge another screen line or hide one.
-const line = (v) =>
-  typeof v === 'string' &&
-  /[^\s\p{Z}\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(v) &&
-  !/[\p{Cc}\u2028\u2029]/u.test(v);
+// Text: 1-1024 UTF-16 code units and no lone surrogates. Nothing else about the characters is judged,
+// because every value leaves as escaped JSON and rendering belongs to the caller.
+const text = (v) => typeof v === 'string' && v.length >= 1 && v.length <= 1024 && v.isWellFormed();
+// JSON with every character outside printable ASCII as \uXXXX, so that output is safe to print.
+const asciiJson = (value) =>
+  JSON.stringify(value).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 const INSTANT = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)(?::(\d\d)(?:\.(\d+))?)?(?:Z|([+-])(\d\d):(\d\d))$/;
 
 // Zoned ISO to {seconds: whole UTC epoch seconds, fraction: every fractional digit}, or null. The
@@ -130,7 +126,7 @@ function options(mode, args) {
       continue;
     }
     const value = args[++i];
-    if (!line(value) || value.startsWith('--')) throw Error(`invalid ${flag}`);
+    if (!text(value) || value.startsWith('--')) throw Error(`invalid ${flag}`);
     values[key] = value;
   }
   for (const key of required) if (!(key in values)) throw Error(`missing --${key}`);
@@ -148,7 +144,7 @@ function readInput(path) {
   }
   if (!isObj(data)) throw Error('input must be a JSON object');
   const extra = Object.keys(data).filter((key) => !INPUT_KEYS.includes(key));
-  if (extra.length > 0) throw Error(`unknown input keys ${extra.map((key) => JSON.stringify(key)).join(', ')}`);
+  if (extra.length > 0) throw Error(`unknown input keys ${extra.map(asciiJson).join(', ')}`);
   if (data.checkpointAt !== undefined && !parseInstant(data.checkpointAt)) throw Error('invalid checkpointAt');
   return data;
 }
@@ -189,7 +185,7 @@ const canonical = (value) =>
       : JSON.stringify(value);
 
 const fieldTerm = (name, value, source) =>
-  line(value) ? term(name, 'pass', source) : term(name, 'fail', 'missing, empty, multi-line or control characters');
+  text(value) ? term(name, 'pass', source) : term(name, 'fail', 'missing, empty, over 1024 or lone surrogate');
 
 // Pure: returns {terms, screen, overdue, fingerprint}; screen and fingerprint are null unless every
 // term passes or is n/a. The screen and the fingerprint come from one stripped stable object.
@@ -224,7 +220,11 @@ export function evaluate(data, now) {
         : term('record', 'pass', 'valid Wait v2 record'),
     fieldTerm('work', fields.work, 'input'),
     fieldTerm('host', fields.host, 'input'),
-    status ? fieldTerm('wait', fields.wait, 'status line') : unparsed('wait'),
+    !status
+      ? unparsed('wait')
+      : fields.wait.isWellFormed()
+        ? term('wait', 'pass', 'status line')
+        : term('wait', 'fail', 'lone surrogate'),
     status ? fieldTerm('owner', fields.owner, holdOwner ? 'hold owner' : 'record owner') : unparsed('owner'),
     status ? fieldTerm('next', fields.next, status.next !== '-' ? 'status line' : 'record next action') : unparsed('next'),
     fieldTerm('link', fields.link, 'input'),
@@ -243,7 +243,7 @@ function report(mode, opts) {
     out.previous = opts.previous === '-' ? null : opts.previous;
     out.changed = result.fingerprint ? result.fingerprint !== out.previous : null;
   }
-  console.log(JSON.stringify(out));
+  console.log(asciiJson(out));
   return result.screen ? 0 : 2;
 }
 
