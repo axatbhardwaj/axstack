@@ -108,6 +108,18 @@ export function compareQuietPRs(previous, current, { optionalHeads = false } = {
     headScope: optionalHeads ? 'compare returned OIDs only; omitted OIDs remain unobserved' : 'all OIDs compared' } };
 }
 
+const FLAG_HELP = `Usage:
+  bun pr-digest.js --input FILE --watermark FILE
+  bun pr-digest.js --repo owner/name --prs 1,2 --watermark FILE
+  bun pr-digest.js wake --help
+
+Compare complete PR state with a watermark. --input reads a saved GraphQL response; --repo
+with --prs reads it live with gh api graphql. --watermark is a saved response or the last
+printed watermark; a missing one counts every field as changed.
+Exit 0 prints nothing for no change; exit 10 prints {changes, watermark} for a change;
+exit 2 for incomplete pages, GraphQL errors or invalid arguments. No writes. Output never grants authority.
+See wake --help for the skip-or-wake mode.
+`;
 const WAKE_HELP = `Usage:
   bun pr-digest.js wake --input FILE --watermark FILE [--json]
   bun pr-digest.js wake --repo owner/name --prs 1,2 --watermark FILE [--json]
@@ -263,7 +275,8 @@ function wakeMain(argv) {
   return decision === 'skip' ? 0 : 2;
 }
 
-if (import.meta.main && process.argv[2] === 'wake') process.exitCode = wakeMain(process.argv.slice(3));
+if (import.meta.main && process.argv.length === 3 && process.argv[2] === '--help') console.log(FLAG_HELP);
+else if (import.meta.main && process.argv[2] === 'wake') process.exitCode = wakeMain(process.argv.slice(3));
 else if (import.meta.main) try {
   const args = options(process.argv.slice(2));
   const current = snapshot(fetchCurrent(args));
