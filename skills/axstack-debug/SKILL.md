@@ -8,25 +8,25 @@ description: Use to reproduce a bug, failing test or regression, isolate its cau
 Follow [contracts](../axstack/references/contracts.md). Preserve original
 state and keep diagnosis separate from landing a fix.
 
-1. **Reproduce the exact symptom.** Pin the revision, local changes,
-   environment, inputs, expected outcome and observed failure. Prefer one
-   runnable command at the nearest caller boundary. Capture the actual red
-   output. For a flake freeze the seed, trial count, failure rate, elapsed
-   time and comparison criterion. For UI use [verification](../axstack-implement/references/verification.md).
-   For a slowdown freeze the [workload](../axstack-perf/SKILL.md) first.
-2. **Minimize.** Remove one step, input or dependency at a time. Keep both
-   the original and the smallest practical example. Check config, locks,
-   persistent state, caches and recent changes against a known-good version.
-   If a reliable loop is missing, report attempts and the smallest missing
-   input. A neighboring failure cannot prove this diagnosis.
-3. **Test explanations.** Rank plausible causes by the evidence. Predict
-   an observable difference for each. Change one variable per probe, using
-   traces, a debugger or a bounded bisect. Keep disposable probes isolated
-   from product changes. Separate shared ports and data or serialize with a
-   verified reset, because worktrees alone cannot isolate services.
+1. **Reproduce the exact symptom.** Pin revision, local changes, environment,
+   inputs, expected outcome and actual failure. Prefer one runnable command
+   at the nearest caller boundary. Capture actual red output. For flakes freeze
+   seed, trial count, failure rate, elapsed time and comparison criterion. Use
+   [verification](../axstack-implement/references/verification.md) for UI and
+   freeze the [workload](../axstack-perf/SKILL.md) first for slowdowns.
+2. **Minimize.** Remove one step, input or dependency per probe. Keep the
+   original and smallest practical repro. Compare config, locks, persistent
+   state, caches and recent changes to a known-good version. Without a reliable
+   loop report attempts and the smallest missing input. An adjacent failure
+   cannot establish the diagnosis.
+3. **Test explanations.** Rank plausible causes by evidence and predict an
+   observable difference for each. Vary one variable per probe. Use traces, a
+   debugger or a bounded bisect. Isolate disposable probes from product edits.
+   Separate shared ports and data or serialize with a verified reset, because
+   worktrees alone cannot isolate services.
 4. **Trace the origin.** Follow the bad value to the first broken invariant.
-   Identify the regression-test seam, inspect similar paths, and show why the
-   prediction explains the failure. Preserve redacted commands and results,
+   Find the regression-test seam, inspect similar paths and explain how the
+   prediction fits the failure. Preserve redacted commands and results,
    remove only your instrumentation and report unresolved causes as unknown.
 5. **Hand off.** Give [Implement](../axstack-implement/SKILL.md) the cause,
    affected sites, both repros, proposed test and scope of an authorized fix.
