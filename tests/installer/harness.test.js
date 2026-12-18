@@ -106,6 +106,12 @@ test('hold a truncated Codex table header before writing any settings', () => {
   held();
 });
 
+test('hold a truncated Codex table header after a value on the same line', () => {
+  seed();
+  put(config, '[tui]\ntheme = "dark" [mcp_servers.broken\n');
+  held();
+});
+
 test('reject ambiguous merges, extra template keys and custom assets before writing', () => {
   seed();
   for (const text of ['tui = {x=1}', '[[tui]]', '[tui]\nstatus_line=["custom"]',
