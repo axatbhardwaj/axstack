@@ -2,6 +2,7 @@
 // Each value is judged by the script that owns its rule; this file keeps no copy of another script's rule.
 import { readFileSync } from 'node:fs';
 import { checkReference, validRefname } from './consent-ref.js';
+import { stableScope } from './forge-collect.js';
 import { CLASSES } from './hold-check.js';
 import { branchName, decodeUtf8, repoSlug } from './lib/strict-input.js';
 
@@ -60,8 +61,9 @@ Owner rules, on every side (an invalid value on any side is unknown, never a pas
 
 Where the branch comes from: only a target of exactly {repo, ref} or {repo, pr}.
   {repo, ref}  its ref, compared exactly with the reference target. A forge read beside it is unknown.
-  {repo, pr}   the base of the saved read pair once the collector verifies it. This revision verifies no
-               read yet, so a pull request target stays unknown.
+  {repo, pr}   the base of the saved read pair, only when forge-collect's stableScope verifies two identical,
+               well-formed reads of that same pull request number in that same repository, and the base
+               passes the branch rule. A merge conflict does not invalidate the base. Any other read is unknown.
   A path or run target names no branch. The caller owns the reads and their freshness: no provenance is
   claimed, and the helper reads no clock.
 
@@ -104,7 +106,11 @@ function branchTerm(reference, target, forge) {
     return axis('branch', sources);
   }
   if (Object.hasOwn(target, 'pr')) {
-    return axis('branch', [unknown('forge-base', hasForge ? 'the read pair is not verified in this revision' : 'no forge read')]);
+    if (!hasForge) return axis('branch', [unknown('forge-base', 'no forge read')]);
+    // forge-collect owns the read: only a stable read of this pull request in this repository yields a base.
+    const base = stableScope(forge, { repo: target.repo, number: target.pr })?.baseRefName;
+    const verified = base !== undefined && branchOk(base);
+    return axis('branch', [check('forge-base', verified, base === reference.target, 'the collector does not verify this read')]);
   }
   return axis('branch', [], 'target names no branch');
 }
