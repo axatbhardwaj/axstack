@@ -42,17 +42,30 @@ export function readHosts(files) {
   return cards?.sort((left, right) => (left.host < right.host ? -1 : 1)) ?? null;
 }
 
-// Drop only the transport newline, because trimming would let ' io ' match the io card.
-export function parseHostname(raw) {
-  return raw.replace(/\n$/, '');
+// A hostname is used only when it is a valid card name, because anything else must never match or echo.
+export function validHostname(value) {
+  return typeof value === 'string' && HOST_NAME.test(value) ? value : null;
 }
 
-// Kernel hostname without node:os, because src/ allows only the node:fs built-ins.
-export function localHostname() {
+// Drop only the transport newline, because trimming would let ' io ' match the io card.
+export function parseHostname(raw) {
+  return validHostname(raw.replace(/\n$/, ''));
+}
+
+const readKernel = () => readFileSync('/proc/sys/kernel/hostname', 'utf8');
+const runUname = () => Bun.spawnSync(['uname', '-n']);
+
+// Kernel hostname without node:os, or null, because a failed lookup must fail closed.
+export function localHostname(read = readKernel, spawn = runUname) {
   try {
-    return parseHostname(readFileSync('/proc/sys/kernel/hostname', 'utf8'));
+    return parseHostname(read());
   } catch {
-    return parseHostname(Bun.spawnSync(['uname', '-n']).stdout.toString());
+    try {
+      const result = spawn();
+      return result.exitCode === 0 ? parseHostname(result.stdout.toString()) : null;
+    } catch {
+      return null;
+    }
   }
 }
 
@@ -67,6 +80,11 @@ export function withHosts(text, profile) {
   const { hosts, hostname } = profile;
   const list = values => (values.length ? values.join(', ') : 'none');
   const local = hosts.find(card => card.host === hostname);
+  // Warn before the first declared line, because truncation or a list must not hide it.
+  const warning = hosts.length ? [
+    'Declared only; confirm live state with `axstack fleet view --task <class> --json`' +
+      ' before routing, because declared facts can be stale.', '',
+  ] : [];
   const self = local ? [
     `${local.host} · ${local.role} · ${local.summary}`,
     `Accepts (declared): ${list(local.accepts)}`,
@@ -77,9 +95,6 @@ export function withHosts(text, profile) {
     : ['This host: unknown (hostname is not a valid card name).'];
   const fleet = hosts.map(card => `- ${card.host}: ${card.role}, ${card.summary}; ` +
     `accepts ${list(card.accepts)}; denies ${list(card.denies)}`);
-  // Warn once under any declared index, because agents must not route on declarations alone.
-  const index = fleet.length ? ['', '## Fleet hosts (declared)', ...fleet,
-    'Declared only; confirm live state with `axstack fleet view --task <class> --json`' +
-      ' before routing, because declared facts can be stale.'] : [];
-  return [text, '## This host', ...self, ...index, ''].join('\n');
+  const index = fleet.length ? ['', '## Fleet hosts (declared)', ...fleet] : [];
+  return [text, '## This host', ...warning, ...self, ...index, ''].join('\n');
 }
