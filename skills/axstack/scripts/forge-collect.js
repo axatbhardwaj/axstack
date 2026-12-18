@@ -1,0 +1,437 @@
+#!/usr/bin/env bun
+import { readFileSync } from 'node:fs';
+
+export const TERMS = ['pagination', 'head-base', 'checks', 'reviews', 'threads', 'merge-queue', 'merge-state'];
+
+const help = `Usage:
+  bun skills/axstack/scripts/forge-collect.js collect --repo OWNER/NAME --pr N [--json]
+  bun skills/axstack/scripts/forge-collect.js collect --input FILE [--json]
+
+Read one pull request snapshot twice, read-only, and name its first real merge blocker.
+--repo, --pr  Live mode. Runs the same read-only gh api graphql query twice:
+              repository.pullRequest(number) with number, head, base and base
+              branch, body, state, isDraft, mergeable, mergeStateStatus,
+              reviewDecision, isMergeQueueEnabled, autoMergeRequest,
+              mergeQueueEntry, reviewRequests, reviews, comments, reviewThreads
+              and the last commit's statusCheckRollup contexts (first 100 of
+              each). The second read is the re-read. No REST call is made.
+--input FILE  Offline mode. Reads the saved responses of both reads (- for stdin):
+              {pullRequest: <first read>, recheck: <re-read>}. Other keys are
+              ignored. A failed call is saved as its error body plus
+              {"httpStatus": N} from gh's stderr, and an unreachable one as
+              {"unavailable": "<reason>"}.
+--json        Emit compact JSON (default: indented JSON).
+--help        Show this help.
+
+Output: {schemaVersion: 1, tool: "forge-collect", mode: "collect",
+  terms: [{term, state, evidence}], grantsAuthority: false, blockers: [term],
+  reads: {pullRequest, recheck}, prFile}
+reads names each failed read (null when it succeeded).
+prFile is the --pr-file JSON that pr-gate.js facts accepts, unchanged schema,
+built from the first read. Author labs are not forge facts, so prFile omits
+authorLabs. Truncated lists keep their truncation flag, checks from a commit
+other than the head become null, and incomplete queue evidence sets
+mergeQueueEnabled null, so pr-gate holds too.
+Terms, in this fixed order (state pass|fail|unknown|n/a):
+  pagination    Every connection reports hasNextPage false, and every field
+                copied only into prFile is well typed.
+  head-base     mergeable is MERGEABLE. CONFLICTING or a DIRTY mergeStateStatus
+                fails. UNKNOWN or missing mergeable is unknown.
+  checks        Every check at head completed with success, neutral or skipped
+                and at least one succeeded. Pending is unknown.
+  reviews       From GitHub's reviewDecision only, never counted locally:
+                CHANGES_REQUESTED or REVIEW_REQUIRED fails, and so does any
+                review requesting changes (matching pr-gate). APPROVED or null
+                passes. Any other value is unknown.
+  threads       No unresolved review thread.
+  merge-queue   isMergeQueueEnabled is a boolean, no entry is UNMERGEABLE and an
+                enabled queue with auto-merge has an entry. An omitted or
+                malformed autoMergeRequest, mergeQueueEntry or entry state is
+                unknown. Explicit null means none.
+  merge-state   GitHub's verdict, a required second key: state OPEN, isDraft
+                false, mergeable MERGEABLE and mergeStateStatus CLEAN pass.
+                CLOSED, MERGED, a draft, CONFLICTING, BLOCKED, DRAFT, DIRTY or
+                BEHIND fails. UNKNOWN, HAS_HOOKS, UNSTABLE, null, missing or an
+                unrecognised value is unknown. evidence.cause names closed,
+                draft, conflict or behind from the snapshot; otherwise it is
+                "see earlier blockers", or "GitHub blocked, cause not read" with
+                evidence.unexplained true when no other term fails.
+Snapshot gate: exit 0 needs two identical, complete, successful reads. A failed,
+missing or different re-read makes every term unknown, with the first-read
+state in evidence.firstState and the first read kept in prFile.
+Decoding: both reads are classified and every field read is type-checked
+before any term reads it. A read failed when it carries any httpStatus other
+than an integer 2xx (numeric or string), an unavailable marker, GraphQL errors
+or no response. A failed or malformed first read (containers, head, base or
+base branch) makes every term unknown with prFile null. Any other present value
+of the wrong type, a blank name, login, id or enum, or a missing required field
+makes the terms that read it unknown, listed in evidence.malformed.
+blockers lists every fail or unknown term in that order. The first is the real
+blocker, because an unproven term blocks a merge as much as a failed one.
+Branch rules, repository merge settings and approval counts are not read;
+GitHub's CLEAN verdict covers them, and an unexplained block says its cause was
+not read.
+Effects: live mode runs only the two gh api graphql queries above. No writes,
+no files, no state. Offline mode reads FILE only.
+Output never grants authority: exit 0 means no term failed on these facts.
+Exit 0: every term passes. Exit 1: invalid arguments or an unreadable input FILE.
+Exit 2: one or more fail or unknown terms, including any failed read.`;
+
+function options([mode, ...argv]) {
+  if (mode !== 'collect') throw Error('expected collect; see --help');
+  const args = {};
+  for (let i = 0; i < argv.length; i++) {
+    const key = argv[i];
+    if (Object.hasOwn(args, key)) throw Error(`duplicate argument: ${key}`);
+    if (key === '--json') args[key] = true;
+    else if (['--repo', '--pr', '--input'].includes(key)) {
+      const value = argv[++i];
+      if (!value || (value.startsWith('-') && value !== '-')) throw Error(`missing value for ${key}`);
+      args[key] = value;
+    } else throw Error(`unexpected argument: ${key}`);
+  }
+  const live = '--repo' in args || '--pr' in args;
+  if (live === '--input' in args) throw Error('use either --input or --repo with --pr');
+  if (live && !(/^[\w.-]+\/[\w.-]+$/.test(args['--repo'] ?? '') && /^[1-9]\d*$/.test(args['--pr'] ?? ''))) {
+    throw Error('expected --repo OWNER/NAME and --pr N');
+  }
+  return args;
+}
+
+function readInput(file) {
+  const value = JSON.parse(readFileSync(file === '-' ? 0 : file, 'utf8'));
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw Error('expected a JSON object');
+  return value;
+}
+
+const hex = /^(?:[a-f\d]{40}|[a-f\d]{64})$/i;
+const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const term = (name, state, evidence) => ({ term: name, state, evidence });
+const complete = connection => connection?.pageInfo?.hasNextPage === false && Array.isArray(connection.nodes);
+const nodes = connection => (Array.isArray(connection?.nodes) ? connection.nodes : []);
+const GREEN = ['SUCCESS', 'NEUTRAL', 'SKIPPED'];
+const DECISIONS = ['APPROVED', 'CHANGES_REQUESTED', 'REVIEW_REQUIRED', null];
+const ENTRY_STATES = ['AWAITING_CHECKS', 'LOCKED', 'MERGEABLE', 'QUEUED', 'UNMERGEABLE'];
+
+// A read failed when it carries an httpStatus other than an integer 2xx, an unavailable marker or GraphQL errors.
+function failure(response) {
+  if (!record(response)) return response == null ? 'no response' : null;
+  if ('unavailable' in response) return `unavailable: ${String(response.unavailable)}`;
+  const status = response.httpStatus;
+  if ('httpStatus' in response && !(Number.isInteger(status) && status >= 200 && status < 300)) return `HTTP ${String(status)}`;
+  if ('errors' in response && !(Array.isArray(response.errors) && !response.errors.length)) return 'GraphQL errors';
+  return null;
+}
+
+const PREDICATES = {
+  string: value => typeof value === 'string' && value.trim() !== '',
+  text: value => typeof value === 'string',
+  boolean: value => typeof value === 'boolean',
+  integer: value => Number.isInteger(value),
+  hex: value => typeof value === 'string' && hex.test(value),
+  checkKind: value => value === 'CheckRun' || value === 'StatusContext',
+};
+
+// Return every path whose value does not match its shape. A shape is a predicate name ('?' allows null),
+// [shape] for an array, a function choosing a shape from the value, or a record of field shapes where
+// $required lists fields that must be present and $nullable allows null.
+function malformed(value, shape, path, out = []) {
+  if (typeof shape === 'function') return malformed(value, shape(value), path, out);
+  if (typeof shape === 'string') {
+    if (!(shape.endsWith('?') && value === null) && !PREDICATES[shape.replace('?', '')](value)) out.push(path);
+  } else if (Array.isArray(shape)) {
+    if (!Array.isArray(value)) out.push(path);
+    else for (const [index, item] of value.entries()) malformed(item, shape[0], `${path}.${index}`, out);
+  } else if (!(shape.$nullable && value === null)) {
+    if (!record(value)) out.push(path);
+    else {
+      for (const key of shape.$required ?? []) if (!(key in value)) out.push(`${path}.${key}`);
+      for (const [key, inner] of Object.entries(shape)) {
+        if (!key.startsWith('$') && key in value) malformed(value[key], inner, `${path}.${key}`, out);
+      }
+    }
+  }
+  return out;
+}
+
+const connection = node => ({ pageInfo: { hasNextPage: 'boolean' }, nodes: [node] });
+const AUTHOR = { $required: ['login'], login: 'string', __typename: 'string' };
+const REVIEWER = reviewer => (reviewer?.__typename === 'Team' ? { $required: ['slug'], __typename: 'string', slug: 'string' }
+  : { $required: ['__typename', 'login'], __typename: 'string', login: 'string' });
+const REVIEW = review => ({ $required: ['id', 'state', 'author'], id: 'string', state: 'string', body: 'text',
+  submittedAt: review?.state === 'PENDING' ? 'string?' : 'string', author: AUTHOR, commit: { $required: ['oid'], oid: 'hex' } });
+const CHECK = node => (node?.__typename === 'StatusContext'
+  ? { $required: ['context', 'state'], __typename: 'checkKind', context: 'string', state: 'string' }
+  : { $required: ['__typename', 'name', 'status'], __typename: 'checkKind', name: 'string', status: 'string', conclusion: 'string?' });
+const IDENTITY = ['headRefOid', 'baseRefOid', 'baseRefName'];
+const PULL_REQUEST = {
+  $required: IDENTITY, headRefOid: 'hex', baseRefOid: 'hex', baseRefName: 'string', number: 'integer', body: 'text',
+  state: 'string?', isDraft: 'boolean?', mergeable: 'string?', mergeStateStatus: 'string?', reviewDecision: 'string?',
+  isMergeQueueEnabled: 'boolean?',
+  autoMergeRequest: { $nullable: true, $required: ['enabledAt'], enabledAt: 'string' },
+  mergeQueueEntry: { $nullable: true, $required: ['state'], state: 'string', position: 'integer' },
+  reviewRequests: connection({ $required: ['requestedReviewer'], requestedReviewer: REVIEWER }),
+  reviews: connection(REVIEW), comments: connection({ $required: ['body', 'author'], body: 'text', author: AUTHOR }),
+  reviewThreads: connection({ $required: ['isResolved'], isResolved: 'boolean' }),
+  commits: { nodes: [{ $required: ['commit'], commit: { $required: ['oid'], oid: 'hex',
+    statusCheckRollup: { $nullable: true, contexts: connection(CHECK) } } }] },
+};
+
+// Which terms read each field; fields only copied into prFile count against pagination.
+const AFFECTS = [
+  { field: /^(state|isDraft)\b/, terms: ['merge-state'] }, { field: /^mergeable\b/, terms: ['head-base', 'merge-state'] },
+  { field: /^mergeStateStatus\b/, terms: ['head-base', 'merge-state'] }, { field: /^reviewDecision\b/, terms: ['reviews'] },
+  { field: /^(isMergeQueueEnabled|autoMergeRequest|mergeQueueEntry)\b/, terms: ['merge-queue'] },
+  { field: /^reviews\b/, terms: ['reviews'] }, { field: /^reviewThreads\b/, terms: ['threads'] },
+  { field: /^commits\b/, terms: ['checks'] }, { field: /^/, terms: ['pagination'] },
+];
+
+// Decode one read: why it failed, or the pull request with malformed paths grouped by the terms that read them.
+function decode(response) {
+  const failed = failure(response);
+  if (failed) return { failed };
+  const pr = response.data?.repository?.pullRequest;
+  if (!record(pr)) return { failed: 'malformed pullRequest' };
+  const problems = malformed(pr, PULL_REQUEST, '');
+  const broken = problems.filter(path => IDENTITY.includes(path.slice(1)));
+  if (broken.length) return { failed: `malformed ${broken.map(path => path.slice(1)).join(', ')}` };
+  const byTerm = {};
+  for (const path of problems) {
+    for (const name of AFFECTS.find(({ field }) => field.test(path.slice(1))).terms) {
+      byTerm[name] = [...(byTerm[name] ?? []), path.slice(1)];
+    }
+  }
+  return { failed: null, pr, byTerm };
+}
+
+// The last commit is the head; its rollup is null when no check has reported.
+function connections(pr) {
+  const rollup = pr.commits?.nodes?.at(-1)?.commit?.statusCheckRollup;
+  const checks = rollup === null ? { pageInfo: { hasNextPage: false }, nodes: [] } : rollup?.contexts;
+  const { reviewRequests, reviews, comments, reviewThreads } = pr;
+  return { reviewRequests, reviews, comments, reviewThreads, checks };
+}
+
+function toCheck(node) {
+  if (node?.__typename !== 'StatusContext') {
+    return { name: node?.name ?? null, status: node?.status ?? null, conclusion: node?.conclusion ?? null };
+  }
+  const done = ['SUCCESS', 'FAILURE', 'ERROR'].includes(node.state);
+  return { name: node.context ?? null, status: done ? 'COMPLETED' : (node.state ?? null), conclusion: done ? node.state : null };
+}
+
+function headBase(pr) {
+  const { headRefOid, baseRefOid, baseRefName, mergeable = null, mergeStateStatus = null } = pr;
+  const evidence = { headRefOid, baseRefOid, baseRefName, mergeable, mergeStateStatus };
+  if (mergeable === 'CONFLICTING' || mergeStateStatus === 'DIRTY') return term('head-base', 'fail', { ...evidence, reason: 'merge conflict' });
+  if (mergeable !== 'MERGEABLE') return term('head-base', 'unknown', { ...evidence, reason: 'mergeability not computed' });
+  return term('head-base', 'pass', evidence);
+}
+
+function checksTerm(pr, checks, truncated) {
+  if (truncated) return term('checks', 'unknown', { reason: 'incomplete check list' });
+  const oid = pr.commits?.nodes?.at(-1)?.commit?.oid;
+  if (oid !== pr.headRefOid) return term('checks', 'unknown', { reason: 'check rollup is not at head', oid: oid ?? null });
+  const pending = checks.filter(check => check.status !== 'COMPLETED' || !check.conclusion).map(check => check.name);
+  const blocking = checks.filter(check => check.status === 'COMPLETED' && check.conclusion && !GREEN.includes(check.conclusion));
+  const successes = checks.filter(check => check.status === 'COMPLETED' && check.conclusion === 'SUCCESS').length;
+  const evidence = { total: checks.length, successes, blocking, pending };
+  if (blocking.length) return term('checks', 'fail', evidence);
+  if (pending.length) return term('checks', 'unknown', evidence);
+  return term('checks', successes ? 'pass' : 'fail', successes ? evidence : { ...evidence, reason: 'no successful check' });
+}
+
+// Approval comes only from GitHub's reviewDecision; any change request blocks, matching pr-gate.
+function reviewsTerm(pr, truncated) {
+  if (truncated) return term('reviews', 'unknown', { reason: 'incomplete review list' });
+  if (!DECISIONS.includes(pr.reviewDecision)) return term('reviews', 'unknown', { reason: 'invalid reviewDecision' });
+  const changesRequested = nodes(pr.reviews).filter(review => review?.state === 'CHANGES_REQUESTED').map(review => review.id ?? null);
+  const blocked = changesRequested.length || ['CHANGES_REQUESTED', 'REVIEW_REQUIRED'].includes(pr.reviewDecision);
+  return term('reviews', blocked ? 'fail' : 'pass', { reviewDecision: pr.reviewDecision, changesRequested });
+}
+
+function threadsTerm(unresolvedThreads) {
+  if (unresolvedThreads === null) return term('threads', 'unknown', { reason: 'incomplete thread list' });
+  return term('threads', unresolvedThreads ? 'fail' : 'pass', { unresolvedThreads });
+}
+
+// Explicit null means none, while an omitted or malformed field proves nothing.
+function queueProblems(pr) {
+  const problems = [];
+  if (typeof pr.isMergeQueueEnabled !== 'boolean') problems.push('isMergeQueueEnabled unread');
+  if (!('autoMergeRequest' in pr)) problems.push('autoMergeRequest omitted');
+  else if (pr.autoMergeRequest !== null && !record(pr.autoMergeRequest)) problems.push('invalid autoMergeRequest');
+  if (!('mergeQueueEntry' in pr)) problems.push('mergeQueueEntry omitted');
+  else if (pr.mergeQueueEntry !== null && !ENTRY_STATES.includes(pr.mergeQueueEntry?.state)) problems.push('invalid mergeQueueEntry');
+  return problems;
+}
+
+function mergeQueueTerm(pr) {
+  const entry = pr.mergeQueueEntry ?? null, problems = queueProblems(pr), autoMergeEnabled = record(pr.autoMergeRequest);
+  const evidence = { mergeQueueEnabled: pr.isMergeQueueEnabled ?? null, autoMergeEnabled, entryState: entry?.state ?? null, problems };
+  if (entry?.state === 'UNMERGEABLE') return term('merge-queue', 'fail', evidence);
+  if (problems.length) return term('merge-queue', 'unknown', evidence);
+  if (pr.isMergeQueueEnabled && autoMergeEnabled && !entry) {
+    return term('merge-queue', 'fail', { ...evidence, reason: 'auto-merge armed without a queue entry' });
+  }
+  return term('merge-queue', 'pass', evidence);
+}
+
+// GitHub's own verdict: only OPEN, not draft, MERGEABLE and CLEAN passes; unrecognised values are unknown.
+function mergeState(pr) {
+  const { state = null, isDraft = null, mergeable = null, mergeStateStatus = null } = pr;
+  const verdicts = [
+    state === 'OPEN' ? 'pass' : ['CLOSED', 'MERGED'].includes(state) ? 'fail' : 'unknown',
+    isDraft === false ? 'pass' : isDraft === true ? 'fail' : 'unknown',
+    mergeable === 'MERGEABLE' ? 'pass' : mergeable === 'CONFLICTING' ? 'fail' : 'unknown',
+    mergeStateStatus === 'CLEAN' ? 'pass' : ['BLOCKED', 'DRAFT', 'DIRTY', 'BEHIND'].includes(mergeStateStatus) ? 'fail' : 'unknown',
+  ];
+  const verdict = verdicts.includes('fail') ? 'fail' : verdicts.includes('unknown') ? 'unknown' : 'pass';
+  const cause = ['CLOSED', 'MERGED'].includes(state) ? 'closed'
+    : isDraft === true || mergeStateStatus === 'DRAFT' ? 'draft'
+      : mergeable === 'CONFLICTING' || mergeStateStatus === 'DIRTY' ? 'conflict'
+        : mergeStateStatus === 'BEHIND' ? 'behind' : null;
+  return term('merge-state', verdict, { state, isDraft, mergeable, mergeStateStatus, ...(cause && { cause }) });
+}
+
+function prFileOf(pr, lists, truncated, checks, atHead) {
+  const cut = name => truncated.includes(name);
+  const requested = nodes(lists.reviewRequests).map(node => node?.requestedReviewer);
+  const teams = requested.filter(reviewer => reviewer?.__typename === 'Team');
+  const people = requested.filter(reviewer => reviewer?.__typename !== 'Team');
+  return {
+    headRefOid: pr.headRefOid, baseRefOid: pr.baseRefOid, body: pr.body,
+    requestedReviewers: cut('reviewRequests') ? null : people.map(reviewer => reviewer?.login ?? null),
+    requestedTeams: cut('reviewRequests') ? null : teams.map(team => team.slug ?? null),
+    // Checks from another commit are not this head's checks, so pr-gate sees none.
+    checks: atHead ? checks : null,
+    checksTruncated: cut('checks'),
+    unresolvedThreads: cut('reviewThreads') ? null : nodes(lists.reviewThreads).filter(thread => thread?.isResolved !== true).length,
+    reviews: nodes(lists.reviews), reviewsTruncated: cut('reviews'),
+    comments: nodes(lists.comments), commentsTruncated: cut('comments'),
+    // Null makes pr-gate hold when the queue evidence is incomplete.
+    mergeQueueEnabled: queueProblems(pr).length ? null : pr.isMergeQueueEnabled,
+    autoMergeEnabled: record(pr.autoMergeRequest), mergeQueueEntry: pr.mergeQueueEntry ?? null,
+  };
+}
+
+// Key-sorted JSON, so two reads compare by content rather than key order.
+const canonical = value => JSON.stringify(value, (_key, inner) => (record(inner)
+  ? Object.fromEntries(Object.entries(inner).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : inner));
+
+function gate(first, second) {
+  if (second.failed) return `re-read failed: ${second.failed}`;
+  const changed = Object.keys({ ...first.pr, ...second.pr }).filter(key => canonical(first.pr[key]) !== canonical(second.pr[key]));
+  return changed.length ? `pull request changed during collection: ${changed.join(', ')}` : null;
+}
+
+const blockersOf = terms => terms.filter(({ state }) => state === 'fail' || state === 'unknown').map(({ term }) => term);
+
+/** Evaluate two saved snapshot reads into ordered terms, blockers, failed reads and a pr-gate --pr-file object. */
+export function collect({ pullRequest, recheck }) {
+  const first = decode(pullRequest), second = decode(recheck);
+  const reads = { pullRequest: first.failed, recheck: second.failed };
+  if (first.failed) {
+    const terms = TERMS.map(name => term(name, 'unknown', { reason: `pullRequest: ${first.failed}` }));
+    return { terms, blockers: blockersOf(terms), reads, prFile: null };
+  }
+  const { pr, byTerm } = first;
+  const lists = connections(pr);
+  const truncated = Object.keys(lists).filter(name => !complete(lists[name]));
+  const checks = nodes(lists.checks).map(toCheck);
+  const atHead = pr.commits?.nodes?.at(-1)?.commit?.oid === pr.headRefOid;
+  const prFile = prFileOf(pr, lists, truncated, checks, atHead);
+  const terms = [
+    term('pagination', truncated.length ? 'unknown' : 'pass', { truncated }),
+    headBase(pr),
+    checksTerm(pr, checks, truncated.includes('checks')),
+    reviewsTerm(pr, truncated.includes('reviews')),
+    threadsTerm(prFile.unresolvedThreads),
+    mergeQueueTerm(pr),
+    mergeState(pr),
+  ];
+  // A term that read a malformed value proves nothing, so it only becomes unknown.
+  for (const entry of terms) {
+    if (byTerm[entry.term]) Object.assign(entry, { state: 'unknown', evidence: { ...entry.evidence, malformed: byTerm[entry.term] } });
+  }
+  // Local terms only subtract, so a GitHub block nothing local explains is flagged and never cleared.
+  const merge = terms.at(-1);
+  if (merge.state !== 'pass') {
+    const unexplained = terms.slice(0, -1).every(({ state }) => state === 'pass');
+    merge.evidence.cause ??= unexplained ? 'GitHub blocked, cause not read' : 'see earlier blockers';
+    if (unexplained) merge.evidence.unexplained = true;
+  }
+  // Exit 0 needs two identical complete reads, so a failed or changed re-read holds every term.
+  const unstable = gate(first, second);
+  if (unstable) {
+    for (const entry of terms) Object.assign(entry, { state: 'unknown', evidence: { ...entry.evidence, firstState: entry.state, reason: unstable } });
+  }
+  return { terms, blockers: blockersOf(terms), reads, prFile };
+}
+
+const PAGE = 'pageInfo { hasNextPage }';
+const ACTOR = 'author { login __typename }';
+const QUERY = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
+  pullRequest(number: $number) {
+  number headRefOid baseRefOid baseRefName body state isDraft reviewDecision mergeable mergeStateStatus
+  isMergeQueueEnabled autoMergeRequest { enabledAt mergeMethod } mergeQueueEntry { state position }
+  reviewRequests(first: 100) { ${PAGE} nodes { requestedReviewer { __typename
+    ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { slug } } } }
+  reviews(first: 100) { ${PAGE} nodes { id state body submittedAt ${ACTOR} commit { oid } } }
+  comments(first: 100) { ${PAGE} nodes { body ${ACTOR} } }
+  reviewThreads(first: 100) { ${PAGE} nodes { isResolved } }
+  commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { ${PAGE} nodes { __typename
+    ... on CheckRun { name status conclusion }
+    ... on StatusContext { context state } } } } } } }
+} } }`;
+
+/** Turn one gh api result into a response: the parsed body, with httpStatus from stderr whenever gh reported one. */
+export function normalize(exitCode, stdout, stderr) {
+  if (exitCode === 0) return JSON.parse(stdout);
+  let body = null;
+  try {
+    body = JSON.parse(stdout);
+  } catch {}
+  const status = Number(/HTTP (\d{3})/.exec(stderr)?.[1]);
+  if (status) return { ...(record(body) ? body : {}), httpStatus: status };
+  if (Array.isArray(body?.errors)) return body;
+  throw Error(`gh api failed: ${stderr.trim().split('\n')[0]}`);
+}
+
+// One GraphQL query, never a write. An unreachable or unparseable read is marked unavailable, never thrown.
+function read(variables) {
+  try {
+    const result = Bun.spawnSync(['gh', 'api', 'graphql', '-f', `query=${QUERY}`, ...variables],
+      { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+    return normalize(result.signalCode ? -1 : result.exitCode, result.stdout.toString(), result.stderr.toString());
+  } catch (error) {
+    return { unavailable: error.message.slice(0, 200) };
+  }
+}
+
+function fetchLive(repo, number) {
+  const [owner, name] = repo.split('/');
+  const variables = ['-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${number}`];
+  const pullRequest = read(variables);
+  return { pullRequest, recheck: read(variables) };
+}
+
+export function main(argv) {
+  try {
+    if (argv.join(' ') === '--help' || argv.join(' ') === 'collect --help') {
+      console.log(help);
+      return 0;
+    }
+    const args = options(argv);
+    const responses = args['--input'] ? readInput(args['--input']) : fetchLive(args['--repo'], args['--pr']);
+    const { terms, blockers, reads, prFile } = collect(responses);
+    const output = { schemaVersion: 1, tool: 'forge-collect', mode: 'collect', terms, grantsAuthority: false, blockers, reads, prFile };
+    console.log(JSON.stringify(output, null, args['--json'] ? 0 : 2));
+    return blockers.length ? 2 : 0;
+  } catch (error) {
+    console.error(`forge-collect: ${error.message}`);
+    return 1;
+  }
+}
+
+if (import.meta.main) process.exitCode = main(process.argv.slice(2));
