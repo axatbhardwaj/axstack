@@ -119,9 +119,16 @@ export const OPERATIONS = [
 ];
 const MUTATION_GRANT = new RegExp(OPERATIONS.filter((o) => o.id !== 'read-only').map((o) => o.grant.source).join('|'), 'i');
 // A grant that reads as read-only or as a prohibition covers only the read-only class.
-// Any negation, exception or condition counts, so that only a plainly permissive grant covers a mutation.
-const READ_ONLY_GRANT = /\b(?:read[- ]?only|readonly|inspect(?:ion)?|view[- ]only|no|not|never|without|don't|dont|avoid\w*|refrain\w*|hold off|except|excluding|exclude\w*|other than|unless|skip\w*|stop\w*|forbid\w*|prohibit\w*|disallow\w*|cannot|can't|cant|shouldn't|shouldnt|won't|wont|mustn't|mustnt)\b/i;
+// Fail closed: a grant covers a mutation only when every word is the target, an operation word or a filler, so that
+// any negation, exception or condition (whatever its wording) leaves the mutation uncovered.
+export const GRANT_VOCABULARY = new Set(['edit', 'edits', 'fix', 'fixes', 'implement', 'modify', 'change', 'changes', 'code',
+  'write', 'commit', 'commits', 'rebase', 'amend', 'push', 'rerun', 're-run', 'retry', 'ci', 'open', 'update', 'draft',
+  'pr', 'prs', 'pull', 'request', 'requests', 'scratch', 'run', 'file', 'files', 'run-file', 'progress', 'notes',
+  'a', 'an', 'the', 'and', 'to', 'on', 'in', 'of', 'from', 'for', 'own', 'feature', 'branch', 'branches']);
 const normalizeQuotes = (s) => s.replace(/[\u2018\u2019\u02BC\u2032\uFF07]/g, "'");
+const plainGrant = (grant, target) => normalizeQuotes(grant).split(/\s+/).filter(Boolean)
+  .map((w) => w.replace(/^[("'`[]+|[)"'`\],;]+$|[.:]$/g, ''))
+  .every((w) => w === target.trim() || GRANT_VOCABULARY.has(w.toLowerCase()));
 
 const help = `Usage:
   bun skills/axstack/scripts/hold-check.js classify --input FILE|- [--json]
@@ -143,11 +150,11 @@ Terms, in order (state pass|fail|unknown|n/a):
   reversible        pass only when step.undo parses as an undo command of the same operation class (one line, no
                     <placeholder>, "..." or ".." segment) AND one grant names both the operation class and the target.
                     The target must appear in the grant bounded by start, end, space, quote, bracket, comma,
-                    semicolon or a final . or :. No grant naming the target fails. A grant naming the target but not
-                    the operation is unknown. A grant with any read-only, negating, excepting or conditional word
-                    (read-only, inspect, view-only, no, not, never, without, don't, avoid, refrain, hold off, except,
-                    other than, unless, skip, stop, cannot, ...; curly apostrophes count) covers only the read-only
-                    class; for a mutation it fails.
+                    semicolon or a final . or :. No grant naming the target fails. Fail closed: for a mutation, the
+                    grant must name the class and consist only of the target and these words:
+                    ${[...GRANT_VOCABULARY].join(', ')}.
+                    Any other word (read-only, a negation, exception or condition) leaves it unknown. The read-only
+                    class is covered by any grant naming the target with a read or operation word.
   assumption        the proceed path must carry step.assumption text to record, else unknown; n/a when gated or paused.
 Allowlisted operation classes (anything else holds as unknown):
 ${OPERATIONS.map((o) => `  ${o.id.padEnd(20)}${o.help}.\n${' '.repeat(22)}verbs: ${o.verbs.join(', ')}; target ${o.targetHelp}\n${' '.repeat(22)}undo: ${o.undoHelp}`).join('\n')}
@@ -227,13 +234,10 @@ export function grantCovers(grant, target) {
 function coverage(op, grants, target) {
   const naming = grants.filter((g) => grantCovers(g, target));
   if (!naming.length) return ['fail', 'no grant names the target'];
-  const covers = (g) => {
-    if (READ_ONLY_GRANT.test(normalizeQuotes(g))) return op.id === 'read-only';
-    return op.id === 'read-only' ? op.grant.test(g) || MUTATION_GRANT.test(g) : op.grant.test(g);
-  };
+  const covers = (g) => (op.id === 'read-only' ? op.grant.test(g) || MUTATION_GRANT.test(g)
+    : op.grant.test(g) && plainGrant(g, target));
   if (naming.some(covers)) return ['pass', `a grant names ${op.id} and the target`];
-  if (op.id !== 'read-only' && naming.some((g) => READ_ONLY_GRANT.test(normalizeQuotes(g)))) return ['fail', `a read-only grant cannot cover ${op.id}`];
-  return ['unknown', `a grant names the target but not ${op.id}`];
+  return ['unknown', `no grant naming the target plainly grants ${op.id}`];
 }
 function reversibleTerm(parsed, step, grants) {
   if (!parsed.op) return term('reversible', 'unknown', `no allowlisted operation: ${parsed.why}`);
