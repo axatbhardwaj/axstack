@@ -220,7 +220,7 @@ test('oversized file or wait block holds', () => {
   expect([r.code, stateOf(r, 'scan-safety')]).toEqual([2, 'unknown']);
   const block = state();
   put(`${block}/runs`, 'b', progress({ wait: waiting({ diagnosis: 'x'.repeat(1000), authority: { scope: 'y'.repeat(1000), evidence: 'e' },
-    dependency: { kind: 'check', id: 'i', evidence: Array(20).fill('z'.repeat(1000)) } }) }));
+    dependency: { kind: 'check', id: 'none', evidence: Array(20).fill('z'.repeat(1000)) } }) }));
   expect(readState(block).code).toBe(2);
 });
 
@@ -630,6 +630,27 @@ test('wait-record.js and VOA records.js accept and reject the same v2 records', 
   for (const id of ['https://forge..example/o/r/pull/42', 'https://192.0.2.10/o/r/pull/42', 'https://forge.example/o/r/pull/42',
     'https://github.com/o/r/pull/0', 'https://github.com/o/r/pull/1?x=1', 'https://user@github.com/o/r/pull/1']) {
     corpus.push(waiting(wakeOf(id, 'PR watch')));
+  }
+  const typed = (id, pr) => waiting({ waitKind: 'external-dependency', dependency: { ...waiting().dependency, id, pr } });
+  const pr = { repo: 'O/R', number: 1 };
+  const nonPrIds = ['none', `mcp:launch:${'0a'.repeat(32)}`, '20261101-sample-run:step-1:a1',
+    'node:delegated-task:command', 'node:delegated-task:command:mcp%3Aa1%253Astep%25253Aend'];
+  const unsupported = ['None', 'check-1', 'GH-8', `mcp:launch:${'0A'.repeat(32)}`, `mcp:launch:${'a'.repeat(63)}`,
+    '20261101-sample-run', '20261101-sample-run:a/b', '20261101-sample-run:a.b', '20261101-sample-run::a',
+    'node:delegated-task:a/b', 'node:delegated-task:a.b', 'node:delegated-task:a%2Fb', 'node:delegated-task:a%252Fb',
+    'node:delegated-task:a%3ab', 'node:delegated-task:a%253ab', 'node:delegated-task:a%3A',
+    'https://github.com/o/r/%70ull/1', 'https://github.com/o/r/pull/1/', 'https://github.com/o/r/pull/01'];
+  const dependencyCases = [
+    [typed('https://github.com/o/r/pull/1', pr), true],
+    [typed('https://github.com/o/r/pull/1', null), false],
+    [typed('https://github.com/o/r/pull/2', pr), false],
+    ...[null, pr].flatMap((target) => [...nonPrIds.map((id) => [typed(id, target), true]),
+      ...unsupported.map((id) => [typed(id, target), false])]),
+    [waiting({ dependency: { ...waiting().dependency, id: 'check-1' } }), true],
+  ];
+  for (const [record, accepted] of dependencyCases) {
+    expect([validateWaitRecord(record).length === 0, validRecord(record)], JSON.stringify(record.dependency))
+      .toEqual([accepted, accepted]);
   }
   corpus.push(null, [], 'record', 7);
   let accepted = 0;

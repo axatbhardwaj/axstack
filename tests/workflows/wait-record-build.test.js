@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { githubPrUrl } from '../../skills/axstack/scripts/lib/strict-input.js';
-import { validateWaitRecord } from '../../skills/axstack/scripts/wait-record.js';
+import { main, validateWaitRecord } from '../../skills/axstack/scripts/wait-record.js';
 import { validRecord } from '../../skills/voa/scripts/records.js';
 import { makeTempDir } from '../temp-dir.js';
 
@@ -191,7 +191,7 @@ describe('dependency.pr parity across build, read and VOA', () => {
   const prFacts = (pr, dependencyOver = {}, over = {}) =>
     facts({ dependency: { ...v2().dependency, pr, ...dependencyOver }, ...over });
   const external = { waitKind: 'external-dependency' };
-  const opaque = { id: 'check-1' };
+  const opaque = { id: 'node:delegated-task:check-1' };
   const cases = [
     ['explicit non-PR wait', prFacts(null, opaque, external), true],
     ['case-folds ASCII repo and ignores wake scope', prFacts({ ...PR, repo: 'O/R' }, {}, {
@@ -202,7 +202,7 @@ describe('dependency.pr parity across build, read and VOA', () => {
     ['PR id cannot be null', prFacts(null, {}, external), false],
     ['mismatched PR number', prFacts({ ...PR, number: 2 }), false],
     ['mismatched PR repo', prFacts({ ...PR, repo: 'o/x' }), false],
-    ['noncanonical PR id does not constrain the typed field', prFacts(PR, { id: 'https://github.com/o/x/pull/2/' }), true],
+    ['rejects a noncanonical PR id', prFacts(PR, { id: 'https://github.com/o/x/pull/2/' }), false],
     ['unknown literal', prFacts('unknown', opaque), false],
     ['array', prFacts([PR], opaque), false],
     ['missing number', prFacts({ repo: PR.repo }, opaque), false],
@@ -237,6 +237,80 @@ describe('dependency.pr parity across build, read and VOA', () => {
       expect([validateWaitRecord(record), validRecord(record)]).toEqual([['dependency.pr'], false]);
     }
   });
+});
+
+// Keep wake.id canonical and fixed as the dependency id varies beside PR 7 or null.
+const prRepo = 'sample-dev/sample-repo';
+const dependencyIdFacts = (id, pr = null) => facts({ waitKind: pr ? 'own-pr-ci-review' : 'external-dependency',
+  dependency: { ...v2().dependency, id, pr } });
+// The sweeps use the same command dispatcher with a scratch input file to avoid thousands of processes.
+const buildInput = `${tmp}/id-sweep.json`;
+function buildInProcess(input) {
+  writeFileSync(buildInput, json(input), { mode: 0o600 });
+  let out = '';
+  const code = main(['build', '--input', buildInput, '--json'], { stdout: (line) => { out += line; }, stderr: () => {} });
+  return { code, out };
+}
+function expectBuildRefusesId(id, pr) {
+  const r = buildInProcess(dependencyIdFacts(id, pr));
+  const receipt = parsed(r);
+  expect([r.code, receipt?.ok, receipt?.record, receipt?.section, tokens(receipt).includes('dependency.pr')], JSON.stringify({ id, pr }))
+    .toEqual([2, false, null, null, true]);
+}
+
+const CANON8 = `https://github.com/${prRepo}/pull/8`;
+const pct = (c, depth, upper) => `%${'25'.repeat(depth - 1)}${c.charCodeAt(0).toString(16).padStart(2, '0')[upper ? 'toUpperCase' : 'toLowerCase']()}`;
+const flip = (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase());
+function prVariants() {
+  const out = new Set([CANON8, CANON8.toUpperCase(), encodeURIComponent(CANON8), encodeURIComponent(encodeURIComponent(CANON8)),
+    `https://github.com/${prRepo}/issues/8`, `${prRepo}#8`, `${CANON8}/`, `${CANON8}?x`, `${CANON8}#x`, '#8', 'GH-8', 'gh-8', 'pr-8', 'PR-8', '8',
+    'pull/8', 'DEF-123', 'hold-1', 'check-1']);
+  for (const [i, c] of [...CANON8].entries()) {
+    for (const depth of [1, 2, 3]) for (const upper of [true, false]) out.add(CANON8.slice(0, i) + pct(c, depth, upper) + CANON8.slice(i + 1));
+    out.add(CANON8.slice(0, i) + flip(c) + CANON8.slice(i + 1));
+  }
+  const at = CANON8.indexOf('/pull/') + 1;
+  for (const seg of ['pull', 'pulls']) {
+    for (let mask = 0; mask < 1 << seg.length; mask++) {
+      const pick = (fn) => [...seg].map((c, j) => ((mask >> j) & 1 ? fn(c) : c)).join('');
+      for (const s of [pick((c) => pct(c, 1, true)), pick((c) => pct(c, 1, false)), pick(flip)]) out.add(`${CANON8.slice(0, at)}${s}/8`);
+    }
+  }
+  return [...out];
+}
+test('build refuses 376 PR 8 spellings beside PR 7 and null', () => {
+  const variants = prVariants();
+  expect(variants).toHaveLength(376);
+  for (const id of variants) {
+    for (const pr of [{ repo: prRepo, number: 7 }, null]) expectBuildRefusesId(id, pr);
+  }
+});
+
+// Each named grammar admits its sample and refuses every ASCII character outside its set and every %XX but %3A.
+const ALNUM = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+const GRAMMARS = [
+  ['none', 'none', '', (s, x) => s + x],
+  ['launch id', `mcp:launch:${'0a'.repeat(32)}`, '0123456789abcdef', (s, x) => s.slice(0, -1) + x],
+  ['dated workflow task id', '20261101-sample-run-a:step-1:a1', `${ALNUM}-:`, (s, x) => s.slice(0, -1) + x],
+  ['delegated-task node id', 'node:delegated-task:command%3Amcp%3Aa1b2%3Adelegate-task%3A20261101-run%253Astep-1', `${ALNUM}-:`,
+    (s, x) => (x.startsWith('%') ? s.replace('%3A', x) : s.slice(0, -1) + x)],
+];
+test('build alphabet guard refuses characters and escapes outside each dependency id grammar', () => {
+  const hexes = Array.from({ length: 256 }, (_, n) => n.toString(16).padStart(2, '0').toUpperCase());
+  const escapes = new Set(hexes.flatMap((h) => [h, h.toLowerCase(), h[0] + h[1].toLowerCase(), h[0].toLowerCase() + h[1]]));
+  for (const [name, sample, set, put] of GRAMMARS) {
+    expect(build(dependencyIdFacts(sample), '--json').code, name).toBe(0);
+    for (let code = 0; code < 128; code++) {
+      const char = String.fromCharCode(code);
+      if (!set.includes(char)) expectBuildRefusesId(put(sample, char), null);
+    }
+    for (const xx of escapes) {
+      if (xx === '3A' && name === 'delegated-task node id') continue;
+      for (let depth = 0; depth <= 3; depth++) expectBuildRefusesId(put(sample, `%${'25'.repeat(depth)}${xx}`), null);
+    }
+  }
+  for (const id of ['20261101-sam/ple:step', '20261101-sam.ple:step', 'node:delegated-task:com/mand:step',
+    'node:delegated-task:com.mand:step']) expectBuildRefusesId(id, null);
 });
 
 describe('build turns typed facts into a Wait v2 record that read accepts', () => {
