@@ -142,7 +142,7 @@ test('built-in and explicit repository stops report exact paths and globs, inclu
 test('only built-in auth patterns exempt bounded author words throughout a path', () => {
   const exempt = ['author-isolation.js', 'docs/authors.md', 'authored/by_author.authorship'];
   const sensitive = ['authorization.js', 'oauth/x.js', 'lib/authority.ts', 'auth.ts', 'src/auth/x',
-    'author/auth.js', 'coauthor.md', 'author+name.js', 'author-secret.js'];
+    'author/auth.js', 'coauthor.md', 'author+name.js', 'author-secret.js', 'src/Auth/author.ts'];
   git('checkout', '--detach', '-q', base);
   for (const path of [...exempt, ...sensitive]) put(path);
   const tip = commit('test: distinguish authors from auth');
