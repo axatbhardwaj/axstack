@@ -462,6 +462,24 @@ test('characterization: a matching response keeps its exact stdout bytes and exi
   expect([online.code, online.stdout]).toEqual([0, expected]);
 });
 
+test('characterization: a stable conflict keeps its exact collect bytes and exit 2, live and offline', () => {
+  const conflict = { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' };
+  const terms = CLEAN_OUTPUT.terms.map(entry => {
+    if (entry.term === 'head-base') {
+      return { ...entry, state: 'fail', evidence: { ...entry.evidence, ...conflict, reason: 'merge conflict' } };
+    }
+    if (entry.term === 'merge-state') {
+      return { ...entry, state: 'fail', evidence: { ...entry.evidence, ...conflict, cause: 'conflict' } };
+    }
+    return entry;
+  });
+  const expected = `${JSON.stringify({ ...CLEAN_OUTPUT, terms, blockers: ['head-base', 'merge-state'] })}\n`;
+  const read = { out: JSON.stringify(liveRead(conflict)) };
+  for (const result of [collect(responses({ pr: conflict })), live({ pr: read, recheck: read })]) {
+    expect([result.code, result.stdout, result.stderr]).toEqual([2, expected, '']);
+  }
+});
+
 const notFound = JSON.stringify({ errors: [{ type: 'NOT_FOUND', message: 'Could not resolve' }] });
 const failed = status => ({ code: 1, out: notFound, err: `gh: request failed (HTTP ${status})` });
 const intact = status => ({ code: 1, out: JSON.stringify(gql(pullRequest())), err: `gh: request failed (HTTP ${status})` });
