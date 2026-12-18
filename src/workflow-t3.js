@@ -5,8 +5,9 @@ import { join } from './posixpath.js';
 
 export { CONFORMANCE_SUITE } from '../skills/axstack/workflows/workflow-contract.mjs';
 const TERMINAL = new Set(['completed', 'stopped', 'skipped', 'cancelled']);
-// T3 refuses starts with this text until its server has loaded a workflow file.
-const NOT_LOADED = 'This server defines no workflows yet.';
+// T3 0.1.16 refuses a start with exactly this stderr line and exit 1 until it has loaded a workflow file.
+const NOT_LOADED = 'This server defines no workflows yet. Add a file to the workflows folder of its T3 home.';
+const PROBE_START_BUDGET_MS = 5000;
 
 export function workflowT3Version(t3) {
   const check = Bun.spawnSync([t3, '--version'], { timeout: 10_000 });
@@ -29,12 +30,22 @@ export function requireRunningT3Version(base, version) {
 }
 
 export function workflowCommand(t3, base, verb, ...args) {
+  return runWorkflow(t3, base, verb, args, 10_000);
+}
+
+// Only the complete standalone refusal counts; any other output or exit status is a real failure.
+function notLoadedRefusal(result) {
+  return result.exitCode === 1 && result.stdout.length === 0 &&
+    result.stderr.toString().replace(/\n$/, '') === NOT_LOADED;
+}
+
+function runWorkflow(t3, base, verb, args, timeout) {
   const result = Bun.spawnSync([t3, 'workflow', verb, '--base-dir', base, '--json', ...args], {
-    timeout: 10_000, stderr: 'pipe',
+    timeout, stdout: 'pipe', stderr: 'pipe',
   });
   if (result.exitCode !== 0) {
     throw Object.assign(new Error(`T3 workflow ${verb} failed; check server availability and workflow registration`), {
-      notLoaded: result.stderr.toString().includes(NOT_LOADED),
+      notLoaded: notLoadedRefusal(result),
     });
   }
   try {
@@ -74,23 +85,30 @@ export async function requireRegistration(base, name, version, tokenPath) {
   throw new Error(`T3 registry did not confirm ${name}@${version} with the read-scoped token`);
 }
 
-// Retries only T3's not-loaded refusal for 5 s; the one key makes a late-landing start the same run.
-async function startProbe(t3, base, name) {
+// Retries only T3's not-loaded refusal within 5 s; every start and sleep fits the remaining budget.
+// The one key makes a start that landed but answered late the same run.
+async function startProbe(t3, base, name, { now, sleep }) {
   const key = 'axstack-opt-in-' + crypto.randomUUID();
-  const deadline = Date.now() + 5000;
-  for (;;) {
+  const deadline = now() + PROBE_START_BUDGET_MS;
+  let refusal;
+  // Each start gets exactly the positive budget just checked, so a timeout is never zero or unbounded.
+  for (let left = PROBE_START_BUDGET_MS; left > 0; left = deadline - now()) {
     try {
-      return workflowCommand(t3, base, 'start', name, '--key', key, '--input', 'null');
+      return runWorkflow(t3, base, 'start', [name, '--key', key, '--input', 'null'], left);
     } catch (error) {
-      if (!error.notLoaded || Date.now() >= deadline) throw error;
+      if (!error.notLoaded) throw error;
+      refusal = error;
     }
-    await Bun.sleep(150);
+    const pause = Math.min(150, deadline - now());
+    if (pause > 0) await sleep(pause);
   }
+  throw refusal;
 }
 
-export async function requireProbe(t3, base, name, version) {
+// `clock` lets tests drive the start retry with a virtual now and sleep.
+export async function requireProbe(t3, base, name, version, clock = { now: Date.now, sleep: Bun.sleep }) {
   const identity = name + '@' + version;
-  const { run } = await startProbe(t3, base, name);
+  const { run } = await startProbe(t3, base, name, clock);
   if (run?.workflow !== name || run.version !== version || typeof run.runId !== 'string') {
     throw new Error(`T3 registration differs from expected ${identity}`);
   }
