@@ -18,6 +18,7 @@ import { findLegacyRoutingLines } from '../src/instructions.js';
 import { harnessLocations } from '../src/locations.js';
 import { resolveMulticall, runMulticall } from '../src/multicall.js';
 import { checkPathShims } from '../src/path-shim.js';
+import { checkMulticallAliases } from '../src/multicall-check.js';
 import { workflowCli } from '../src/workflow-cli.js';
 import { providersCli } from '../src/provider-setup.js';
 import { desktopCli } from '../src/desktop-setup.js';
@@ -112,7 +113,9 @@ Usage:
 Commands:
   install    Validate a skill bundle, then copy owned skills and selected role
              data and record ownership hashes.
-  check      Probe Bun, Git, gh, and the T3 Code version floor.
+  check      Probe Bun, Git, gh, and the T3 Code version floor. Read-only, it
+             holds when an axstack-quota, axstack-pr, axstack-dispatch or
+             axnet-load on PATH is not this package's own executable bin.
              Driver preflight verifies MCP readiness inside a T3 thread.
   uninstall  Remove only unchanged Axstack-owned assets. User edits survive.
 
@@ -519,6 +522,12 @@ export async function main(buildRoot = null) {
         });
       }
       if (!pathShim.ok && pathShim.gap) report.gaps.push(pathShim.gap);
+      const packageRoot = resolveDefaultPackageRoot(buildRoot, { requirePresets: false });
+      const aliases = packageRoot
+        ? checkMulticallAliases({ packageRoot })
+        : { ok: false, entries: [], detail: 'package root unknown', gap: 'multicall alias hold: cannot locate this package root' };
+      report.checks.push({ name: 'axstack-multicall', label: 'multicall aliases', ok: aliases.ok, detail: aliases.detail });
+      if (!aliases.ok && aliases.gap) report.gaps.push(aliases.gap);
       let bundle = null;
       if (flags.bundle) {
         bundle = await validateBundle(resolve(flags.bundle), 'mixed');
