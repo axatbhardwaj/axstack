@@ -160,6 +160,11 @@ function readBinding(rootFd, limit) {
   }
 }
 
+const equalBytes = (a, b) => a.length === b.length && a.every((byte, i) => byte === b[i]);
+
+/** True when the selection carries exactly the validated binding bytes as repos.json. */
+export const carriesBinding = (contents, validated) => equalBytes(contents.get('repos.json') ?? new Uint8Array(), validated);
+
 /** Reads one candidate once as text; null when it is not an eligible text file. */
 function eligibleText(full, name, limit, seen, content = readRegular(full, limit, seen)) {
   if (content?.changed) return { changed: true };
@@ -193,6 +198,11 @@ export function selectState(home, limits = STATE_LIMITS) {
     const full = at(dirFd, name);
     const rel = `${prefix}${name}`;
     const stat = lstatSync(full);
+    // A validated binding must still be the same regular file here; a link, FIFO or directory in its place holds.
+    if (prefix === '' && name === 'repos.json' && binding.record && !(stat.isFile() && sameFile(stat, bindingRead.seen))) {
+      holds.push('repos.json changed while it was read');
+      return;
+    }
     if (stat.isDirectory()) {
       if (SKIP_DIRS.has(name) || name.startsWith('before-')) return;
       const fd = openSync(full, DIR_OPEN);
@@ -266,6 +276,10 @@ export function selectState(home, limits = STATE_LIMITS) {
       closeSync(root.fd);
     }
   }
+  // A selection carrying a record must carry the validated binding itself, byte for byte.
+  const hold = 'repos.json changed while it was read';
+  if (binding.record && !(files.some(f => f.path === 'repos.json') && carriesBinding(contents, bindingRead.content.bytes))
+    && !holds.includes(hold)) holds.push(hold);
   return { binding, files, contents, skippedLarge, findings, binary, holds };
 }
 
