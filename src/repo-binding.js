@@ -16,7 +16,8 @@ Record the approved private repositories for the context source (context)
 and \`axstack state backup\` (state). Each named repository is checked with
 \`gh api repos/<owner/name>\`: full_name must equal the name, private must be
 true and fork must be false. The binding stores {id, ownerId, fullName} per
-role in ~/.local/state/axstack/repos.json (0600, directory 0700).
+role in ~/.local/state/axstack/repos.json (file 0600; a missing directory is
+created 0700, and an existing one keeps its mode).
 
 Every later read or push re-runs \`gh api repos/<fullName>\` and holds unless
 id, owner.id and full_name equal the record, private is true and fork is
@@ -32,7 +33,7 @@ gh runs with an allowlisted environment pinned to github.com.
 
 bind refuses to replace a different binding, because a binding is an approval
 record; remove the role from repos.json by hand to rebind it.
-Operational failures such as a missing gh or git, an unreadable file or a
+Operational failures such as a missing gh, an unreadable file or a
 failed write hold with exit 2 and a reason, also under --json.
 Exit codes: 0 preview, applied or unchanged; 2 hold; 1 bad arguments only.`;
 
