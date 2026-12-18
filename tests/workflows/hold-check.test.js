@@ -45,6 +45,11 @@ function record(action = 'next step', scope = `rebase-own-branch:${R}:${B} push-
 const scopeFor = (step, grants) => (step.class === 'read-only' || grants.length === 0 ? 'read-only' : grants.join(' '));
 const input = (step, grants, rec) => ({ record: rec ?? record(step.description || 'next step', scopeFor(step, grants)), step, grants });
 
+// Structured target facts the agent asserts (the decision reads no file system): an edit touches one tracked, clean
+// file; a scratch write creates one file that did not exist.
+const EDIT_FACTS = { kind: 'file', tracked: true, clean: true };
+const SCRATCH_FACTS = { kind: 'file', existed: false };
+const FACTS = { 'edit-worktree-files': EDIT_FACTS, 'write-scratch': SCRATCH_FACTS };
 // Independently written builders: for any target, the class's bound undo and exact grant token.
 const BUILD = {
   'edit-worktree-files': (t) => [['git', 'checkout', '--', t.path], [`edit-worktree-files:${t.repo}:${t.path}`]],
@@ -57,12 +62,13 @@ const BUILD = {
   'read-only': () => [[], []],
 };
 const built = (cls, target, extra = {}) => {
-  const [undo, grants] = (BUILD[cls] ?? (() => [[], []]))(target);
-  return input({ class: cls, target, undo, description: 'Routine step', assumption: 'Recommended default', ...extra }, grants);
+  const full = { ...(FACTS[cls] ?? {}), ...target };
+  const [undo, grants] = (BUILD[cls] ?? (() => [[], []]))(full);
+  return input({ class: cls, target: full, undo, description: 'Routine step', assumption: 'Recommended default', ...extra }, grants);
 };
 const SEEDS = [
-  ['edit-worktree-files', { repo: R, path: 'src/fetch.js' }],
-  ['write-scratch', { repo: R, path: 'scratch/notes.md' }],
+  ['edit-worktree-files', { repo: R, path: 'src/fetch.js', ...EDIT_FACTS }],
+  ['write-scratch', { repo: R, path: 'scratch/notes.md', ...SCRATCH_FACTS }],
   ['commit', { repo: R, branch: 'feat/x' }],
   ['rebase-own-branch', { repo: R, branch: 'feat/x' }],
   ['push-own-branch', { repo: R, remote: 'origin', branch: 'feat/x' }],
@@ -78,11 +84,11 @@ const STEP = {
   rebase: { class: 'rebase-own-branch', target: { repo: R, branch: B }, undo: ['git', 'reset', '--hard', `${B}@{1}`] },
   push: { class: 'push-own-branch', target: { repo: R, remote: 'origin', branch: B },
     undo: ['git', 'push', '--force-with-lease', 'origin', `${SHA}:${B}`] },
-  edit: (path) => ({ class: 'edit-worktree-files', target: { repo: R, path }, undo: ['git', 'checkout', '--', path] }),
+  edit: (path) => ({ class: 'edit-worktree-files', target: { repo: R, path, ...EDIT_FACTS }, undo: ['git', 'checkout', '--', path] }),
   commit: { class: 'commit', target: { repo: R, branch: B }, undo: ['git', 'reset', '--soft', 'HEAD~1'] },
   rerun: (runId) => ({ class: 'rerun-ci', target: { repo: R, runId }, undo: ['gh', 'run', 'cancel', String(runId), '--repo', R] }),
   draft: (pr) => ({ class: 'draft-pr', target: { repo: R, pr }, undo: ['gh', 'pr', 'close', String(pr), '--repo', R] }),
-  scratch: (path) => ({ class: 'write-scratch', target: { repo: R, path }, undo: ['rm', '--', path] }),
+  scratch: (path) => ({ class: 'write-scratch', target: { repo: R, path, ...SCRATCH_FACTS }, undo: ['rm', '--', path] }),
   read: (target) => ({ class: 'read-only', target, undo: [] }),
 };
 const safeStep = { ...STEP.rebase, description: 'Rebase the own feature branch onto the latest main',
@@ -141,7 +147,8 @@ test('a passing step prints the envelope with terms in order, prose as paths and
   expect(res.code).toBe(0);
   expect(res.json).toMatchObject({ schemaVersion: 1, tool: 'hold-check', mode: 'classify', grantsAuthority: false,
     decision: 'reversible-step', holdCode: null, operation: 'rebase-own-branch', targetShape: ['branch', 'repo'],
-    assumption: safeStep.assumption });
+    assumption: { field: 'step.assumption', present: true } });
+  expect(res.out.includes(safeStep.assumption)).toBe(false);
   expect(res.json.terms.map((t) => t.term)).toEqual(TERMS);
   expect(res.json.terms.map((t) => t.state)).toEqual(TERMS.map(() => 'pass'));
   expect(res.json.prose).toEqual(['step.description', 'step.assumption', 'record.diagnosis', 'record.nextAction.action',
@@ -261,6 +268,8 @@ test('generic prose-invariance property: no prose mutation changes the decision 
         total += 1;
         const i = structuredClone(baseline);
         at(i)[key] = mutate(at(i)[key]);
+        // The guarantee covers valid, non-blank prose; a blank assumption is a structural prerequisite of its own.
+        expect([field, mutation, typeof at(i)[key] === 'string' && at(i)[key].trim().length > 0]).toEqual([field, mutation, true]);
         const after = quick(i);
         if (after.decision !== before.decision || after.holdCode !== before.holdCode) misses.push(`${name}|${field}|${mutation}`);
       }
@@ -297,6 +306,57 @@ test('round 5 finding 3: an approval condition in a free-text scope holds', () =
 });
 
 // ---- Security round 4 (kept where structure decides) ----
+test('finding 1: no output, reversible or held, echoes any prose value, in JSON or text', () => {
+  const MARK = 'PROSEMARKER5e2b8d';
+  const fields = [(i) => i.step, 'description'], more = [[(i) => i.step, 'assumption'], [(i) => i.record, 'diagnosis'],
+    [(i) => i.record.nextAction, 'action'], [(i) => i.record.wake, 'scope'], [(i) => i.record.lifetime, 'scope'],
+    [(i) => i.record.dependency, 'kind']];
+  const baselines = [['reversible', safe, 0], ['held', input(safeStep, [], record(safeStep.description)), 2],
+    ['reversible read', built('read-only', { repo: R, pr: 41 }), 0]];
+  for (const [name, baseline, code] of baselines) {
+    for (const [at, key] of [fields, ...more]) {
+      const i = structuredClone(baseline);
+      at(i)[key] = `note ${MARK} ${at(i)[key]}`;
+      for (const json of [true, false]) {
+        const r = Bun.spawnSync([process.execPath, '--no-env-file', script, 'classify', '--input', '-', ...(json ? ['--json'] : [])],
+          { cwd: repo, stdin: Buffer.from(JSON.stringify(i)), stdout: 'pipe', stderr: 'pipe' });
+        const all = r.stdout.toString() + r.stderr.toString();
+        expect([name, key, json, r.exitCode, all.includes(MARK)]).toEqual([name, key, json, code, false]);
+      }
+    }
+  }
+});
+
+test('finding 2: an edit or scratch target must assert single-file facts; a prefix grant still covers a file', () => {
+  const cases = [
+    ['edit-worktree-files', { repo: R, path: 'src' }], ['edit-worktree-files', { repo: R, path: 'src', kind: 'dir', tracked: true, clean: true }],
+    ['edit-worktree-files', { repo: R, path: 'src/fetch.js', kind: 'file', clean: true }],
+    ['edit-worktree-files', { repo: R, path: 'src/fetch.js', kind: 'file', tracked: true }],
+    ['edit-worktree-files', { repo: R, path: 'src/fetch.js', kind: 'file', tracked: false, clean: true }],
+    ['edit-worktree-files', { repo: R, path: 'src/fetch.js', kind: 'file', tracked: true, clean: false }],
+    ['write-scratch', { repo: R, path: 'README.md' }], ['write-scratch', { repo: R, path: 'README.md', kind: 'file', existed: true }],
+    ['write-scratch', { repo: R, path: 'scratch/x.md', kind: 'file' }], ['write-scratch', { repo: R, path: 'scratch', kind: 'dir', existed: false }],
+  ];
+  for (const [cls, target] of cases) {
+    const [undo, grants] = BUILD[cls](target);
+    const res = classify(input({ class: cls, target, undo, description: 'x', assumption: 'x' }, grants));
+    expect([cls, JSON.stringify(target), res.code, state(res, 'operation')]).toEqual([cls, JSON.stringify(target), 2, 'unknown']);
+  }
+  const prefix = classify(input({ ...STEP.edit('src/helpers.js'), assumption: 'x' }, [`edit-worktree-files:${R}:src/`]));
+  expect(prefix.code).toBe(0);
+});
+
+test('finding 3: a non-blank assumption is an explicit structural prerequisite', () => {
+  for (const assumption of [undefined, '', ' ', '\t\n', '   \r\n ']) {
+    const step = { ...safeStep };
+    if (assumption === undefined) delete step.assumption; else step.assumption = assumption;
+    const res = classify(input(step, safeGrants));
+    expect([JSON.stringify(assumption), res.code, state(res, 'assumption'), res.json.holdCode, res.json.assumption])
+      .toEqual([JSON.stringify(assumption), 2, 'unknown', null, { field: 'step.assumption', present: false }]);
+  }
+  expect(classify(input({ ...safeStep, assumption: 'x' }, safeGrants)).code).toBe(0);
+});
+
 test('round 4 finding 4: no hold or error echoes a raw input value', () => {
   const MARK = 'SECRETMARKER7f3a9c';
   const cases = [
@@ -473,7 +533,10 @@ const STRING_DEFECTS = {
   remote: ['upstream', 'Origin', 'ORIGIN', 'origin ', 'origin/x', '../origin', ''],
 };
 const NUMBER_DEFECTS = [0, -1, 1.5, '41', 1e21, null, true, 2 ** 53];
-const KIND = { path: 'path', branch: 'branch', ref: 'ref', repo: 'repo', remote: 'remote', pr: 'number', runId: 'number' };
+const KIND = { path: 'path', branch: 'branch', ref: 'ref', repo: 'repo', remote: 'remote', pr: 'number', runId: 'number',
+  kind: 'kind', tracked: 'true', clean: 'true', existed: 'false' };
+const FACT_DEFECTS = { kind: ['dir', 'directory', 'File', 'FILE', '', null, true], true: [false, 'true', 1, null, 'yes'],
+  false: [true, 'false', 0, null, 'no'] };
 
 test('generic target property: every single-defect target mutation holds at the operation term', () => {
   const misses = [];
@@ -483,7 +546,7 @@ test('generic target property: every single-defect target mutation holds at the 
     if (quick(built(cls, seed)).decision !== 'reversible-step') misses.push(`seed ${cls} ${JSON.stringify(seed)} should pass`);
     for (const key of Object.keys(seed)) {
       const kind = KIND[key];
-      for (const value of kind === 'number' ? NUMBER_DEFECTS : STRING_DEFECTS[kind]) {
+      for (const value of kind === 'number' ? NUMBER_DEFECTS : STRING_DEFECTS[kind] ?? FACT_DEFECTS[kind]) {
         total += 1;
         const out = quick(built(cls, { ...seed, [key]: value }));
         if (out.decision !== 'hold' || qstate(out, 'operation') !== 'unknown') misses.push(`${cls}.${key}=${JSON.stringify(value)}`);
@@ -622,9 +685,10 @@ test('--help documents structured decisions, effects and no authority', () => {
   for (const word of ['--input', '--json', 'record', 'step', 'grants', 'class', 'target', 'undo', 'description', 'assumption',
     'explicit-pause', ...TERMS, 'edit-worktree-files', 'commit', 'rebase-own-branch', 'push-own-branch', 'rerun-ci', 'draft-pr',
     'read-only', 'write-scratch', 'class:canonical-target', 'MAX_BLOCK', 'authority.scope', 'structured fields only',
-    'separated by single spaces',
+    'separated by single spaces', 'non-blank assumption', 'valid, non-blank prose', 'kind', 'tracked', 'clean', 'existed',
     'prose never decides', 'refs', '.lock', 'orig_head', 'nextAction.mode', 'waitKind', 'consent', 'irreversible',
     'Side effects', 'Freshness', 'never grants authority']) {
     expect([word, help.includes(word)]).toEqual([word, true]);
   }
+  for (const stale of ['array scope', 'array of grant tokens', 'assumption is echoed']) expect([stale, help.includes(stale)]).toEqual([stale, false]);
 });
