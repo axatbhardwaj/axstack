@@ -150,7 +150,8 @@
         "The benign corpus (author, authorized_by, token_count, max_tokens, has_password false, digests) passes",
         "Each exclusion class is tested alone in an eligible directory",
         "Empty remote creates the host branch and a concurrent creation holds",
-        "Files above 1 MiB are skipped and listed; a snapshot above 100 MiB holds"
+        "Files above 1 MiB are skipped and listed; a snapshot above 100 MiB holds",
+        "A symlink inside state is never followed or selected"
       ],
       "falseSuccess": "The scan misses a short credential, blocks on ordinary metadata, or the push follows the active login to another account.",
       "evidence": [
@@ -202,13 +203,14 @@
       "acceptanceChecks": [
         "Preview writes nothing",
         "Apply writes sources at 0600 and all outputs; a repeat writes nothing",
-        "Kill-at-k loop over every write including manifest and source.json publication converges under recover --apply to all-before or all-after with no lock",
         "A tampered entry makes recover hold",
         "Adoption proceeds only on byte-identical sources",
         "Doctor returns each source and hostCard state with its exit code",
         "Equal-behind hosts read behind",
         "Invalid name, symlink, incomplete tree and unmanaged extra file each hold with no write",
-        "The existing v1 manifest and context-recovery tests stay green"
+        "The existing v1 manifest and context-recovery tests stay green",
+        "Kill-at-k loop over every write including manifest and source.json converges under recover --apply to all-before or all-after with no lock, also from pending-render where source.json is unchanged",
+        "Rollback on a host without hosts/ leaves no empty hosts/ directory and doctor reports absent"
       ],
       "falseSuccess": "Recovery leaves a mixed state, or a crash before the journal is mistaken for an edit.",
       "evidence": [
