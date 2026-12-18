@@ -20,12 +20,11 @@ frame to the larger preview contentHeight capped at 2000.
 
 ## Page rules
 
-One self-contained document. Inline all styles and scripts. Use data URIs
-for images, system fonts and accessible SVG. No network resources, local paths,
-remote fonts, storage, cookies, modals or popups. Ordinary source links are
-allowed. Prefer semantic static content. Count the reply and page together
-under 700 words, including collapsed text and SVG labels. Use visible focus,
-sufficient contrast and reduced motion.
+Use one self-contained document with inline styles and scripts, data URI
+images, system fonts and accessible SVG. Follow [Design](design.md). Exclude
+local paths, storage, cookies, modals and popups. Ordinary source links are allowed.
+Prefer semantic static content. Count reply and page together under 700 words,
+including collapsed text and SVG labels.
 
 ### Embed Mermaid
 
