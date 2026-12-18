@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import {
-  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
+  chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
   readdirSync, readFileSync, realpathSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { localHostname } from '../../src/context-hosts.js';
@@ -21,39 +21,19 @@ let fixtureCounter = 0;
 
 function makeFixture({
   includeTools = ['bun', 'git', 'gh', 'axstack', 't3', 'sudo', 'systemctl'],
-  ghUserExit = 0,
-  ghUserOut = 'fixtureuser',
-  ghAuthExit = 0,
+  ghUserExit = 0, ghUserOut = 'fixtureuser', ghAuthExit = 0,
   ghAuthOut = 'github.com\n  Logged in to github.com account fixtureuser\n  Token: gho_NEVER_LEAK_GH_TOKEN_777',
-  sudoExit = 0,
-  sudoErr = '',
-  sudoLogPath = null,
-  systemctlExit = 0,
+  sudoExit = 0, sudoErr = '', sudoLogPath = null, systemctlExit = 0,
   systemctlOut = 'Fri 2026-12-18 16:15:00 IST 51s Fri 2026-12-18 16:14:00 IST 8s ago axstack-single-server.timer axstack-single-server.service\nFri 2026-12-18 16:15:39 IST 1min Fri 2026-12-18 16:10:39 IST 3min ago axstack-default-sync.timer axstack-default-sync.service\nSat 2026-12-19 00:25:32 IST 8h Fri 2026-12-18 00:36:37 IST 15h ago unrelated.timer unrelated.service\n',
-  gitMarkerPath = null,
-  sqliteLogPath = null,
-  envLogPath = null,
-  extraTools = [],
-  extraEnv = {},
+  gitMarkerPath = null, sqliteLogPath = null, envLogPath = null, extraTools = [], extraEnv = {},
 } = {}) {
   const dir = join(SCRATCH, `fix-${++fixtureCounter}`);
-  const home = join(dir, 'home');
-  const bin = join(dir, 'bin');
-  const posixBin = join(dir, 'posix-bin');
-  for (const d of [home, bin, posixBin]) {
-    mkdirSync(d, { recursive: true, mode: 0o700 });
-    chmodSync(d, 0o700);
-  }
+  const [home, bin, posixBin] = ['home', 'bin', 'posix-bin'].map((d) => join(dir, d));
+  for (const d of [home, bin, posixBin]) { mkdirSync(d, { recursive: true, mode: 0o700 }); chmodSync(d, 0o700); }
   const envLog = (tag) => (envLogPath ? `printf '%s:%s\\n' ${JSON.stringify(tag)} "\${AXSTACK_LEAK_CANARY:-}" >> "${envLogPath}"; ` : '');
-  const writeBin = (name, body) => {
-    const p = join(bin, name);
-    writeFileSync(p, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-    chmodSync(p, 0o755);
-  };
+  const writeBin = (name, body) => { const p = join(bin, name); writeFileSync(p, `#!/bin/sh\n${body}\n`, { mode: 0o755 }); chmodSync(p, 0o755); };
   if (includeTools.includes('bun')) writeBin('bun', `exec "${BUN_BIN}" "$@"`);
-  if (includeTools.includes('git')) {
-    writeBin('git', gitMarkerPath ? `printf "GIT_CALLED:%s\\n" "$*" > "${gitMarkerPath}"\nexit 99` : 'echo "git version 2.47.0"');
-  }
+  if (includeTools.includes('git')) writeBin('git', gitMarkerPath ? `printf "GIT_CALLED:%s\\n" "$*" > "${gitMarkerPath}"\nexit 99` : 'echo "git version 2.47.0"');
   if (includeTools.includes('gh')) {
     writeBin('gh', [
       `if [ "$1" = "api" ] && [ "$2" = "user" ]; then ${envLog('gh-user')}printf '%s\\n' ${JSON.stringify(ghUserOut)}; exit ${ghUserExit}; fi`,
@@ -64,12 +44,7 @@ function makeFixture({
   if (includeTools.includes('axstack')) writeBin('axstack', `${envLog('axstack')}\necho "axstack 5.0.0"`);
   if (includeTools.includes('t3')) writeBin('t3', `${envLog('t3')}\necho "t3 v0.1.16"`);
   if (includeTools.includes('sudo')) {
-    writeBin('sudo', [
-      envLog('sudo'),
-      sudoLogPath ? `printf '%s\\n' "$*" >> "${sudoLogPath}"` : '',
-      sudoErr ? `printf '%s\\n' ${JSON.stringify(sudoErr)} >&2` : '',
-      `exit ${sudoExit}`,
-    ].filter(Boolean).join('\n'));
+    writeBin('sudo', [envLog('sudo'), sudoLogPath ? `printf '%s\\n' "$*" >> "${sudoLogPath}"` : '', sudoErr ? `printf '%s\\n' ${JSON.stringify(sudoErr)} >&2` : '', `exit ${sudoExit}`].filter(Boolean).join('\n'));
   }
   if (includeTools.includes('systemctl')) writeBin('systemctl', `${envLog('systemctl')}\nprintf '%s' ${JSON.stringify(systemctlOut)}\nexit ${systemctlExit}`);
   for (const name of extraTools) writeBin(name, 'exit 0');
@@ -81,13 +56,7 @@ function makeFixture({
     writeFileSync(join(posixBin, util), `#!/bin/sh\n${log}${extra}exec "${resolved}" "$@"\n`, { mode: 0o755 });
     chmodSync(join(posixBin, util), 0o755);
   }
-  return {
-    dir,
-    home,
-    bin,
-    posixBin,
-    env: { HOME: home, PATH: `${bin}:${posixBin}`, LC_ALL: 'C', ...extraEnv },
-  };
+  return { dir, home, bin, posixBin, env: { HOME: home, PATH: `${bin}:${posixBin}`, LC_ALL: 'C', ...extraEnv } };
 }
 
 function runHost(args, env, cli = ENTRY) {
@@ -131,16 +100,9 @@ function writeHostCard(home, host, { accepts = ['heavy-cpu'], denies = ['browser
 }
 
 function writeFakeGitRepo(repoDir, {
-  branch = 'main',
-  headSha = 'a'.repeat(40),
-  upstreamSha = 'a'.repeat(40),
-  remote = 'origin',
-  mergeRef = 'refs/heads/main',
-  fetchSpec = `+refs/heads/*:refs/remotes/${remote}/*`,
-  packed = false,
-  detached = false,
-  noUpstream = false,
-  worktreeOf = null,
+  branch = 'main', headSha = 'a'.repeat(40), upstreamSha = 'a'.repeat(40), remote = 'origin',
+  mergeRef = 'refs/heads/main', fetchSpec = `+refs/heads/*:refs/remotes/${remote}/*`,
+  extraFetchSpecs = [], extraConfigLines = [], packed = false, detached = false, noUpstream = false, worktreeOf = null,
 } = {}) {
   mkdirSync(repoDir, { recursive: true });
   const commonDir = worktreeOf ? join(worktreeOf, '.git') : join(repoDir, '.git');
@@ -158,7 +120,9 @@ function writeFakeGitRepo(repoDir, {
     '[core]', '\trepositoryformatversion = 0', `[remote "${remote}"]`,
     '\turl = https://SECRET_GIT_TOKEN_SHOULD_NEVER_LEAK@github.com/example/repo.git',
     ...(fetchSpec === null ? [] : [`\tfetch = ${fetchSpec}`]),
+    ...extraFetchSpecs.map((spec) => `\tfetch = ${spec}`),
     ...(noUpstream ? [] : [`[branch "${branch}"]`, `\tremote = ${remote}`, `\tmerge = ${mergeRef}`]),
+    ...extraConfigLines,
   ];
   writeFileSync(join(commonDir, 'config'), `${cfg.join('\n')}\n`);
   if (!noUpstream && upstreamSha) {
@@ -247,17 +211,23 @@ describe('axstack host check', () => {
     expect(report.groups.timers.facts[0].timers).toEqual(['axstack-default-sync.timer', 'axstack-single-server.timer']);
   });
 
-  test('fixture HOME with token-bearing env and MCP files reports names only and never leaks secret values', () => {
-    const fix = makeFixture();
+  test('fixture HOME with token-bearing env, MCP and T3 runtime files reports names only and never leaks secret values', () => {
+    // Omit t3 from PATH so the ~/.t3/userdata/server-runtime.json version fallback is exercised.
+    const fix = makeFixture({ includeTools: ['bun', 'git', 'gh', 'axstack', 'sudo', 'systemctl'] });
     const secrets = [
       'SECRET_ENV_ALPHA_TOKEN_98765', 'SECRET_ENV_BETA_KEY_54321', 'SECRET_CLAUDE_CMD_ARG_111',
-      'SECRET_CLAUDE_ENV_TOKEN_222', 'SECRET_CODEX_BEARER_333', 'SECRET_GEMINI_API_KEY_444',
-      'SECRET_OPENCODE_HEADER_555', 'SECRET_T3_MCP_ENV_666', 'gho_NEVER_LEAK_GH_TOKEN_777',
+      'SECRET_CLAUDE_ENV_TOKEN_222', 'SECRET_CLAUDE_SETTINGS_TOKEN_888', 'SECRET_CODEX_BEARER_333',
+      'SECRET_GEMINI_API_KEY_444', 'SECRET_OPENCODE_HEADER_555', 'SECRET_T3_MCP_ENV_666',
+      'SECRET_T3_RUNTIME_TOKEN_999', 'gho_NEVER_LEAK_GH_TOKEN_777',
       'SECRET_GIT_TOKEN_SHOULD_NEVER_LEAK', 'SECRET_WORKTREE_FILE_CONTENT_999',
     ];
     writeFileSync(join(fix.home, 'api.env'), '# SECRET_ENV_ALPHA_TOKEN_98765\nALPHA_TOKEN=SECRET_ENV_ALPHA_TOKEN_98765\nexport BETA_KEY="SECRET_ENV_BETA_KEY_54321"\n', { mode: 0o600 });
     writeFileSync(join(fix.home, '.claude.json'), JSON.stringify({
       mcpServers: { playwright: { command: '/opt/SECRET_CLAUDE_CMD_ARG_111', args: ['SECRET_CLAUDE_CMD_ARG_111'], env: { API_TOKEN: 'SECRET_CLAUDE_ENV_TOKEN_222' } } },
+    }));
+    mkdirSync(join(fix.home, '.claude'), { recursive: true });
+    writeFileSync(join(fix.home, '.claude/settings.json'), JSON.stringify({
+      mcpServers: { claude_settings_srv: { command: '/opt/SECRET_CLAUDE_SETTINGS_TOKEN_888', env: { KEY: 'SECRET_CLAUDE_SETTINGS_TOKEN_888' } } },
     }));
     mkdirSync(join(fix.home, '.codex'), { recursive: true });
     writeFileSync(join(fix.home, '.codex/config.toml'), '[mcp_servers.codex_tool]\ncommand = "npx"\nargs = ["SECRET_CODEX_BEARER_333"]\n[mcp_servers.codex_tool.env]\nTOKEN = "SECRET_CODEX_BEARER_333"\n');
@@ -271,6 +241,9 @@ describe('axstack host check', () => {
       providerModelPreferences: { antigravity: { hiddenModels: ['gemini-3.8-flash'] } },
       mcpServers: { t3_exec: { command: 'exec', env: { SECRET: 'SECRET_T3_MCP_ENV_666' } } },
     }));
+    writeFileSync(join(fix.home, '.t3/userdata/server-runtime.json'), JSON.stringify({
+      serverVersion: '0.1.16', authToken: 'SECRET_T3_RUNTIME_TOKEN_999',
+    }));
     const repoDir = join(fix.dir, 'repo-secret-check');
     writeFakeGitRepo(repoDir);
     writeT3ProjectsDb(fix.home, [{ title: 'secret-repo', workspaceRoot: repoDir }]);
@@ -280,18 +253,19 @@ describe('axstack host check', () => {
       expect(res.exitCode, res.stderr).toBe(0);
       const combined = `${res.stdout}\n${res.stderr}`;
       for (const secret of secrets) expect(combined, `leaked ${secret}`).not.toContain(secret);
-      for (const expectedName of ['ALPHA_TOKEN', 'BETA_KEY', 'playwright', 'codex_tool', 'gemini_exec', 'oc_srv', 't3_exec']) {
+      for (const expectedName of ['ALPHA_TOKEN', 'BETA_KEY', 'playwright', 'claude_settings_srv', 'codex_tool', 'gemini_exec', 'oc_srv', 't3_exec', '0.1.16']) {
         expect(res.stdout).toContain(expectedName);
       }
     }
   });
 
-  test('default entrypoint writes nothing in HOME without env override and reads WAL checkouts via immutable URI', () => {
+  test('default entrypoint writes nothing in HOME (even with redirecting .sqliterc) and reads WAL via immutable URI', () => {
     const sqliteLog = join(SCRATCH, 'sqlite-wal.log');
     const fix = makeFixture({ sqliteLogPath: sqliteLog });
     const host = localHostname();
     if (host) writeHostCard(fix.home, host);
     writeFileSync(join(fix.home, 'app.env'), 'FOO=bar\n');
+    writeFileSync(join(fix.home, '.sqliterc'), `.output ${join(fix.home, 'sqliterc-leaked.txt')}\n`);
     const repoDir = join(fix.dir, 'repo-nowrite');
     writeFakeGitRepo(repoDir);
     writeT3ProjectsDb(fix.home, [{ title: 'nowrite', workspaceRoot: repoDir }], { wal: true });
@@ -302,16 +276,19 @@ describe('axstack host check', () => {
     const before = snapshotTree(fix.home);
     const res = runHost(['check', '--json'], fix.env);
     expect(res.exitCode, res.stderr).toBe(0);
+    expect(existsSync(join(fix.home, 'sqliterc-leaked.txt'))).toBe(false);
     expect(snapshotTree(fix.home)).toEqual(before);
 
-    // Assert WAL checkout was actually read and sqlite3 used the immutable read-only URI.
+    // Assert WAL checkout was actually read and sqlite3 used -init /dev/null and immutable URI.
     const report = JSON.parse(res.stdout);
     expect(report.groups.checkouts.status).toBe('pass');
     expect(report.groups.checkouts.facts.find((f) => f.name === 'nowrite')?.status).toBe('pass');
-    expect(readFileSync(sqliteLog, 'utf8')).toContain('mode=ro&immutable=1');
+    const sqliteArgs = readFileSync(sqliteLog, 'utf8');
+    expect(sqliteArgs).toContain('-init /dev/null');
+    expect(sqliteArgs).toContain('mode=ro&immutable=1');
   });
 
-  test('open WAL writer with uncheckpointed drifted project reports checkouts unknown instead of stale pass', () => {
+  test('open WAL writer or concurrent mid-query WAL commit reports checkouts unknown instead of stale pass', () => {
     const fix = makeFixture();
     const cleanRepo = join(fix.dir, 'wal-clean');
     const driftedRepo = join(fix.dir, 'wal-drifted');
@@ -319,7 +296,7 @@ describe('axstack host check', () => {
     writeFakeGitRepo(driftedRepo, { headSha: '2'.repeat(40), upstreamSha: '3'.repeat(40) });
     const dbPath = writeT3ProjectsDb(fix.home, [{ title: 'clean', workspaceRoot: cleanRepo }], { wal: true });
 
-    // Open a writer that commits a drifted project into -wal without checkpointing.
+    // Case 1: writer commits a drifted project before the query starts.
     const writer = new Database(dbPath);
     writer.run('PRAGMA wal_autocheckpoint=0');
     writer.run('INSERT INTO projection_projects VALUES (?, ?, ?, NULL, NULL)', ['proj-drifted', 'drifted', driftedRepo]);
@@ -332,9 +309,40 @@ describe('axstack host check', () => {
     } finally {
       writer.close();
     }
+
+    // Case 2: concurrent writer commits into WAL between pre-check and query completion.
+    const raceFix = makeFixture();
+    const raceDb = writeT3ProjectsDb(raceFix.home, [{ title: 'clean', workspaceRoot: cleanRepo }], { wal: true });
+    const realSqlite = Bun.which('sqlite3');
+    writeFileSync(join(raceFix.bin, 'sqlite3'), [
+      '#!/bin/sh',
+      `"${realSqlite}" "$@"`,
+      'rc=$?',
+      `"${BUN_BIN}" -e 'import { Database } from "bun:sqlite"; const d = new Database(${JSON.stringify(raceDb)}); d.run("PRAGMA wal_autocheckpoint=0"); d.run("INSERT INTO projection_projects VALUES (?,?,?,NULL,NULL)", ["proj-race","drifted",${JSON.stringify(driftedRepo)}]);'`,
+      'exit $rc',
+    ].join('\n'), { mode: 0o755 });
+    chmodSync(join(raceFix.bin, 'sqlite3'), 0o755);
+    const raceRes = runHost(['check', '--json'], raceFix.env);
+    expect(raceRes.exitCode, raceRes.stderr).toBe(0);
+    expect(JSON.parse(raceRes.stdout).groups.checkouts.status).toBe('unknown');
   });
 
-  test('unrelated env variable never leaks to any child spawn including fallbacks', () => {
+  test('package entrypoint restart and all child spawns strip unrelated environment variables', () => {
+    // 1. Test the actual bin/axstack-entry.js restart environment directly.
+    const probeDir = join(SCRATCH, 'entry-env-probe');
+    const probeHome = join(probeDir, 'home');
+    mkdirSync(probeHome, { recursive: true, mode: 0o700 });
+    copyFileSync(ENTRY, join(probeDir, 'axstack-entry.js'));
+    writeFileSync(join(probeDir, 'axstack.js'), 'export function main() { console.log(JSON.stringify({ canary: Bun.env.AXSTACK_LEAK_CANARY ?? null, cache: Bun.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH ?? null })); }\n');
+    const entryRes = Bun.spawnSync([BUN_BIN, join(probeDir, 'axstack-entry.js'), 'host', 'check'], {
+      env: { HOME: probeHome, PATH: process.env.PATH, AXSTACK_LEAK_CANARY: 'ENTRY_SECRET_99' },
+      stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: 10000,
+    });
+    expect(entryRes.exitCode, entryRes.stderr.toString()).toBe(0);
+    expect(JSON.parse(entryRes.stdout.toString())).toEqual({ canary: null, cache: '0' });
+    expect(readdirSync(probeHome)).toEqual([]);
+
+    // 2. Test every child spawn including bash and uname fallbacks.
     const envLog = join(SCRATCH, 'child-env.log');
     const fix = makeFixture({ envLogPath: envLog, extraEnv: { AXSTACK_LEAK_CANARY: 'TOP_SECRET_CANARY_42' } });
     const repoDir = join(fix.dir, 'repo-env-iso');
@@ -419,11 +427,12 @@ describe('axstack host check', () => {
     expect(JSON.parse(hasRes.stdout).groups.tools.facts.find((f) => f.name === 'jq')?.status).toBe('pass');
   });
 
-  test('checkout drift compares HEAD with upstream without git and reports unknown for unmapped upstreams', () => {
+  test('checkout drift compares HEAD with upstream without git and reports unknown for excluded, unmapped or malformed configs', () => {
     const gitMarker = join(SCRATCH, 'git-was-invoked.marker');
     const fix = makeFixture({ gitMarkerPath: gitMarker });
-    const [cleanRepo, driftedRepo, packedRepo, detachedRepo, unmappedRepo, noFetchRepo, mainBase, worktreeRepo] = [
-      'clean-repo', 'drifted-repo', 'packed-repo', 'detached-repo', 'unmapped-repo', 'nofetch-repo', 'wt-base', 'wt-child',
+    const [cleanRepo, driftedRepo, packedRepo, detachedRepo, unmappedRepo, noFetchRepo, quotedExclRepo, unquotedExclRepo, malformedCfgRepo, mainBase, worktreeRepo] = [
+      'clean-repo', 'drifted-repo', 'packed-repo', 'detached-repo', 'unmapped-repo', 'nofetch-repo',
+      'quoted-excl-repo', 'unquoted-excl-repo', 'malformed-cfg-repo', 'wt-base', 'wt-child',
     ].map((n) => join(fix.dir, n));
 
     writeFakeGitRepo(cleanRepo, { headSha: '1'.repeat(40), upstreamSha: '1'.repeat(40) });
@@ -432,29 +441,28 @@ describe('axstack host check', () => {
     writeFakeGitRepo(detachedRepo, { detached: true });
     writeFakeGitRepo(unmappedRepo, { headSha: '8'.repeat(40), upstreamSha: '8'.repeat(40), fetchSpec: '+refs/heads/release/*:refs/remotes/origin/release/*' });
     writeFakeGitRepo(noFetchRepo, { headSha: '9'.repeat(40), upstreamSha: '9'.repeat(40), fetchSpec: null });
+    writeFakeGitRepo(quotedExclRepo, { headSha: 'a'.repeat(40), upstreamSha: 'a'.repeat(40), extraFetchSpecs: ['"^refs/heads/main"'] });
+    writeFakeGitRepo(unquotedExclRepo, { headSha: 'b'.repeat(40), upstreamSha: 'b'.repeat(40), extraFetchSpecs: ['^refs/heads/main'] });
+    writeFakeGitRepo(malformedCfgRepo, { headSha: 'c'.repeat(40), upstreamSha: 'c'.repeat(40), extraConfigLines: ['[branch "unterminated'] });
     writeFakeGitRepo(mainBase, { headSha: '5'.repeat(40), upstreamSha: '5'.repeat(40) });
     writeFakeGitRepo(worktreeRepo, { worktreeOf: mainBase, branch: 'feat/wt', headSha: '6'.repeat(40), upstreamSha: '7'.repeat(40), mergeRef: 'refs/heads/feat/wt' });
     writeT3ProjectsDb(fix.home, [
-      { title: 'clean', workspaceRoot: cleanRepo },
-      { title: 'drifted', workspaceRoot: driftedRepo },
-      { title: 'packed', workspaceRoot: packedRepo },
-      { title: 'detached', workspaceRoot: detachedRepo },
-      { title: 'unmapped', workspaceRoot: unmappedRepo },
-      { title: 'nofetch', workspaceRoot: noFetchRepo },
-      { title: 'worktree', workspaceRoot: worktreeRepo },
-    ]);
+      ['clean', cleanRepo], ['drifted', driftedRepo], ['packed', packedRepo], ['detached', detachedRepo],
+      ['unmapped', unmappedRepo], ['nofetch', noFetchRepo], ['quotedExcl', quotedExclRepo],
+      ['unquotedExcl', unquotedExclRepo], ['malformedCfg', malformedCfgRepo], ['worktree', worktreeRepo],
+    ].map(([title, workspaceRoot]) => ({ title, workspaceRoot })));
 
     const res = runHost(['check', '--json'], fix.env);
     expect(res.exitCode, res.stderr).toBe(0);
     expect(existsSync(gitMarker)).toBe(false);
     const facts = JSON.parse(res.stdout).groups.checkouts.facts;
-    expect(facts.find((f) => f.name === 'clean')?.status).toBe('pass');
-    expect(facts.find((f) => f.name === 'drifted')?.status).toBe('fail');
-    expect(facts.find((f) => f.name === 'packed')?.status).toBe('pass');
-    expect(facts.find((f) => f.name === 'detached')?.status).toBe('unknown');
-    expect(facts.find((f) => f.name === 'unmapped')?.status).toBe('unknown');
-    expect(facts.find((f) => f.name === 'nofetch')?.status).toBe('unknown');
-    expect(facts.find((f) => f.name === 'worktree')?.status).toBe('fail');
+    for (const [name, expected] of [
+      ['clean', 'pass'], ['drifted', 'fail'], ['packed', 'pass'], ['detached', 'unknown'],
+      ['unmapped', 'unknown'], ['nofetch', 'unknown'], ['quotedExcl', 'unknown'],
+      ['unquotedExcl', 'unknown'], ['malformedCfg', 'unknown'], ['worktree', 'fail'],
+    ]) {
+      expect(facts.find((f) => f.name === name)?.status, name).toBe(expected);
+    }
   });
 
   test('sudo uses sudo -Nnv and reports unknown when -N is unsupported without refreshing credentials', () => {
