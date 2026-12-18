@@ -29,7 +29,8 @@ Flags:
   --apply                 Write repos.json. Without it only gh is called.
   --json                  Print the result as JSON.
 
-gh runs with an allowlisted environment pinned to github.com.
+gh runs with an allowlisted environment pinned to github.com. PATH and HOME are
+trusted, because they choose which gh runs and where its login lives.
 
 bind refuses to replace a different binding, because a binding is an approval
 record; remove the role from repos.json by hand to rebind it.
@@ -150,7 +151,8 @@ export function readBindings(home) {
 export function boundRepo(home, role) {
   const read = readBindings(home);
   if ('hold' in read) return read;
-  const record = read.bindings[role];
+  // Own properties of known roles only, because inherited names such as constructor are not bindings.
+  const record = ROLES.includes(role) && Object.hasOwn(read.bindings, role) ? read.bindings[role] : undefined;
   return record ? { record } : { hold: `no ${role} repository is bound; run axstack bind --${role} <owner/name> --apply` };
 }
 
