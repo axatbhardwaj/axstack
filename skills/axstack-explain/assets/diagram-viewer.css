@@ -42,6 +42,10 @@
   inline-size: 100%;
 }
 
+.diagram-viewer__fallback {
+  color: inherit;
+}
+
 .diagram-viewer__tools[hidden],
 .diagram-viewer[data-diagram-ready] > .diagram-viewer__fallback {
   display: none;
