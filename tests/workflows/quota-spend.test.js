@@ -73,6 +73,7 @@ test('--help documents modes, flags, formats, weights, side effects and exit cod
   for (const word of ['export', 'report', '--db', '--days', '--host', '--input', '--exclude', '--categories', '--json',
     'axstack-spend-export/1', 'statev2.sqlite', 'read-only', 'x1', 'x1.25', 'x0.1', 'x5', 'Building', 'claude', 'gpt',
     'gemini-4-neon', 'gemini-4-hydrogen', 'Exit', '0', '1', '2', 'grantsAuthority', 'Writes nothing', 'network', '24 hours', 'case-insensitive',
+    '1-3650', 'readonly_shm', 'half to even', 'field paths', '-wal', '-shm', 'Work x lab',
   ]) expect(out).toContain(word);
   const wired = Bun.spawnSync([process.execPath, quota, 'spend', '--help'], { env: { PATH: process.env.PATH, HOME: '/nonexistent' } });
   expect(wired.exitCode).toBe(0);
@@ -140,8 +141,10 @@ test('--exclude drops matching titles, reports count and share, and prints no ti
   for (const out of [r.out, text.out]) for (const t of titles) expect(out).not.toContain(t);
 }));
 
-function fixtureDb(path) {
+// Builds the two baseline tables; wal keeps the turns in the -wal file and open leaves the writer connected.
+function fixtureDb(path, { wal = false, open = false } = {}) {
   const db = new Database(path);
+  if (wal) { db.run('pragma journal_mode=wal'); db.run('pragma wal_autocheckpoint=0'); }
   db.run(`create table orchestration_v2_projection_provider_turns (provider_turn_id text primary key,
     thread_id text not null, completed_at text, payload_json text not null)`);
   db.run('create table orchestration_v2_projection_threads (thread_id text primary key, title text not null)');
@@ -153,9 +156,18 @@ function fixtureDb(path) {
   turn.run('p2', 'th2', new Date(now - 2 * 86400e3).toISOString(), JSON.stringify({ turnTokenUsage: { models: ['gpt-6'] } }));
   turn.run('p3', 'th1', new Date(now - 9 * 86400e3).toISOString(), usage(5, 0, 0, 1, 'claude-opus-5-5'));
   turn.run('p4', 'th1', new Date(now - 60e3).toISOString(), JSON.stringify({ other: 1 }));
-  db.prepare('insert into orchestration_v2_projection_threads values (?, ?)').run('th1', 'Synthetic thread');
-  db.close();
+  db.run('insert into orchestration_v2_projection_threads values (?, ?)', ['th1', 'Synthetic thread']);
+  // A pending statement keeps the connection alive past close, so that WAL sidecars would linger.
+  turn.finalize();
+  if (!open) { db.close(); return null; }
+  // A live T3 server reads after it writes, so that a read mark already covers the last commit.
+  db.query('select count(*) from orchestration_v2_projection_provider_turns').get();
+  return db;
 }
+
+// Every file in a directory with its bytes and mtime, so that any created or touched file shows.
+const snapshot = (dir) => fs.readdirSync(dir).sort().map((f) => [f, fs.statSync(`${dir}/${f}`).mtimeMs,
+  Bun.hash(fs.readFileSync(`${dir}/${f}`)).toString()]);
 
 test('export reads the database read-only, leaves bytes and mtime unchanged and feeds report', () => withDir(({ dir, cli }) => {
   // A separate directory, so that Bun's own HOME cache never masks a stray journal file.
@@ -177,6 +189,8 @@ test('export reads the database read-only, leaves bytes and mtime unchanged and 
   expect(doc.rows.map((x) => [x.title, x.model, x.inp, x.cached, x.created, x.outp, x.tid]).sort((a, b) => b[2] - a[2]))
     .toEqual([['Synthetic thread', 'claude-opus-5-5', 1000, 600, 100, 50, 'th1'], [null, 'gpt-6', 0, 0, 0, 0, null]]);
   expect(cli('export', '--db', db, '--host', 'iobox', '--days', '10', '--json').json().rows).toHaveLength(3);
+  expect(cli('export', '--db', db, '--days', '3650', '--json').json().rows).toHaveLength(3);
+  for (const days of ['3651', '999999999']) expect([days, cli('export', '--db', db, '--days', days).code]).toEqual([days, 1]);
 
   fs.writeFileSync(`${dir}/e.json`, r.out);
   const rep = cli('report', '--input', `${dir}/e.json`, '--json');
@@ -213,4 +227,77 @@ test('invalid input exits 1; unreadable database or export, partial or stale inp
   expect(check(put('partial.json', exportDoc('iobox', [{ title: 'a', model: 'gpt', inp: 1 }])))).toEqual([2, ['complete'], false]);
   expect(check(put('stale.json', exportDoc('iobox', [], '2020-01-01T00:00:00.000Z')))).toEqual([2, ['fresh'], false]);
   expect(check(put('dup.json', exportDoc('io', [])))).toEqual([2, ['inputs'], false]);
+}));
+
+test('export refuses a closed WAL database rather than create its -wal and -shm sidecars', () => withDir(({ dir, cli }) => {
+  fs.mkdirSync(`${dir}/db`);
+  const db = `${dir}/db/state.sqlite`;
+  fixtureDb(db, { wal: true });
+  const before = snapshot(`${dir}/db`);
+  expect(before.map(([f]) => f)).toEqual(['state.sqlite']);
+  const r = cli('export', '--db', db, '--json');
+  expect(r.code).toBe(2);
+  expect(r.json().terms).toEqual([{ term: 'database', state: 'fail',
+    evidence: 'WAL database without -wal and -shm sidecars; refusing to create them' }]);
+  expect(r.json().grantsAuthority).toBe(false);
+  expect(snapshot(`${dir}/db`)).toEqual(before);
+}));
+
+test('export reads committed WAL data from an in-use database and changes no file', () => withDir(({ dir, cli }) => {
+  fs.mkdirSync(`${dir}/db`);
+  const db = `${dir}/db/state.sqlite`;
+  const writer = fixtureDb(db, { wal: true, open: true });
+  try {
+    const before = snapshot(`${dir}/db`);
+    expect(before.map(([f]) => f)).toEqual(['state.sqlite', 'state.sqlite-shm', 'state.sqlite-wal']);
+    const r = cli('export', '--db', db, '--json');
+    expect(r.err).toBe('');
+    expect(r.code).toBe(0);
+    expect(r.json().rows.map((x) => x.inp).sort((a, b) => a - b)).toEqual([0, 1000]);
+    expect(snapshot(`${dir}/db`)).toEqual(before);
+  } finally { writer.close(); }
+}));
+
+test('shares round half to even like Python round(x, 1) for work, labs, matrix and dropped', () => withDir(({ cli, put }) => {
+  // Weights 1, 3, 5 and 7 of 16 are 6.25, 18.75, 31.25 and 43.75 percent; Python rounds them to 6.2, 18.8, 31.2, 43.8.
+  const f = put('e.json', exportDoc('io', [row('Status a', 'claude-x', 1, 0, 0, 0), row('Review b', 'gpt-6', 3, 0, 0, 0),
+    row('Plan c', 'gemini-4-neon-high', 5, 0, 0, 0), row('Other d', 'other-model', 7, 0, 0, 0)]));
+  const r = cli('report', '--input', f, '--json').json();
+  const pairs = (list) => list.map((x) => [x.name, x.share]);
+  expect(pairs(r.work)).toEqual([['Building', 43.8], ['Planning', 31.2], ['Reviews', 18.8], ['Status', 6.2]]);
+  expect(pairs(r.labs)).toEqual([['Other', 43.8], ['Google', 31.2], ['OpenAI', 18.8], ['Claude', 6.2]]);
+  expect(r.matrix).toEqual({ Status: { Claude: 6.2 }, Reviews: { OpenAI: 18.8 }, Planning: { Google: 31.2 },
+    Building: { Other: 43.8 } });
+  // One of 16 dropped is 6.25 percent of kept plus dropped.
+  expect(cli('report', '--input', f, '--exclude', '^Status', '--json').json().dropped.share).toBe(6.2);
+  const text = cli('report', '--input', f).out;
+  expect(text).toContain('Work x lab (percent of total)');
+  expect(text).toMatch(/\n {2}Status +Claude 6\.2%/);
+  expect(text).toMatch(/\n {2}Planning +Google 31\.2%/);
+  expect(text).toMatch(/\n {2}Building +Other 43\.8%/);
+}));
+
+test('report validates the full export schema and reports field paths without values', () => withDir(({ cli, put }) => {
+  const ok = put('ok.json', exportDoc('io', [row('a', 'claude-x', 1, 0, 0, 0)]));
+  const good = row('LEAKME title', 'gpt-6', 1, 0, 0, 0, 'LEAKME-tid');
+  const cases = [
+    ['countsOnly', exportDoc('iobox', [{ inp: 1, cached: 0, created: 0, outp: 0 }]), 'complete', 'rows[0].title'],
+    ['numericModel', exportDoc('iobox', [{ ...good, model: 42 }]), 'complete', 'rows[0].model'],
+    ['fraction', exportDoc('iobox', [good, { ...good, outp: 1.5 }]), 'complete', 'rows[1].outp'],
+    ['negative', exportDoc('iobox', [{ ...good, cached: -1 }]), 'complete', 'rows[0].cached'],
+    ['textCount', exportDoc('iobox', [{ ...good, inp: '7' }]), 'complete', 'rows[0].inp'],
+    ['numericTid', exportDoc('iobox', [{ ...good, tid: 7 }]), 'complete', 'rows[0].tid'],
+    ['objectDays', { ...exportDoc('iobox', [good]), days: { LEAKME: 'LEAKME' } }, 'inputs', 'days'],
+    ['bigDays', { ...exportDoc('iobox', [good]), days: 3651 }, 'inputs', 'days'],
+    ['badTime', exportDoc('iobox', [good], 'LEAKME'), 'inputs', 'exportedAt'],
+    ['noHost', exportDoc('', [good]), 'inputs', 'host'],
+    ['rowsObject', { ...exportDoc('iobox', []), rows: { LEAKME: 1 } }, 'inputs', 'rows'],
+  ];
+  for (const [name, doc, term, path] of cases) {
+    const r = cli('report', '--input', ok, '--input', put(`${name}.json`, doc), '--json');
+    const failed = r.json().terms.filter((t) => t.state !== 'pass');
+    expect([name, r.code, failed.map((t) => t.term)]).toEqual([name, 2, [term]]);
+    expect([name, failed[0].evidence]).toEqual([name, `input 2: ${path}`]);
+    expect([name, r.out.includes('LEAKME')]).toEqual([name, false]);
+  }
 }));
