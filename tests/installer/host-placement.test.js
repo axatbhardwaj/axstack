@@ -289,3 +289,23 @@ describe('malformed inputs', () => {
     }
   });
 });
+
+describe('hostile card arrays', () => {
+  test('sparse arrays and shadowed methods read unknown instead of granting or throwing', () => {
+    const obs = envelope();
+    const sparseDenies = new Array(1);
+    const sparseAccepts = ['gpu', 'gpu'];
+    delete sparseAccepts[0];
+    const shadowed = Object.assign(['gpu'], { includes: false, every: () => true });
+    for (const bad of [
+      { ...card('io'), denies: sparseDenies },
+      { ...card('io'), accepts: sparseAccepts },
+      { ...card('io'), denies: shadowed },
+      { ...card('io'), accepts: Object.assign(['gpu'], { includes: () => true }) },
+    ]) {
+      let result;
+      expect(() => { result = classify({ card: bad, observation: obs, task: 'gpu', nowMs: NOW }); }).not.toThrow();
+      expect(result.state).toBe('unknown');
+    }
+  });
+});
