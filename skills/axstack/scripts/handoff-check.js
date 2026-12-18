@@ -4,6 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { validRefname } from './consent-ref.js';
 import { parseExpect } from './tracker-receipt.js';
+import { validateWaitRecord } from './wait-record.js';
 
 export const TERMS = ['hold', 'tracker', 'consent', 'forge', 'record'];
 const MAX_INPUT_BYTES = 6 * 1024 * 1024;
@@ -63,9 +64,10 @@ Terms, in this fixed order: ${TERMS.join(', ')} (state pass|fail|unknown|n/a).
 Scope: one scope from the whole hold, derived once and shared by forge and consent.
   Every string leaf of hold.record and hold.step.target (array entries included) is a pointer, except the prose paths
   hold-check reports (diagnosis, nextAction.action, wake.scope, lifetime.scope, dependency.kind) and the closed enum
-  leaves recordType, waitKind, wake.mechanism and the two host fields. The scope is
-  unresolved unless hold-check classified a waiting-turn record with a passing shape term, so that a closing, invalid
-  or unknown-key record makes forge unknown and consent never pass. Each pointer is, in one closed list:
+  leaves recordType, waitKind, wake.mechanism and the two host fields. The scope is unresolved unless the record is
+  a waiting-turn that wait-record.js validateWaitRecord accepts and hold-check's shape and authority-source terms both
+  pass, so that a closing, invalid, unknown-key or evidence-less record (authority.evidence missing, empty or blank)
+  makes forge unknown and consent never pass. Each pointer is, in one closed list:
     comparable            exactly wait-record.js's canonicalPrUrl grammar on github.com (owner/name#n, case-folded)
     recognized non-forge  only when every rule holds: one percent-decoding succeeds and leaves no escape behind; any
                           scheme is http, https or t3-thread; an http(s) URL has no percent-escape; and neither the raw
@@ -245,14 +247,16 @@ const ENUM_PATHS = ['record.recordType', 'record.waitKind', 'record.wake.mechani
 
 /**
  * One scope from the whole hold: every string leaf of the record and the step target is a pointer except the prose
- * paths hold-check reports and the closed enum leaves. The scope is resolved only when hold-check classified a waiting-turn record with a
- * passing shape term, so that a closing, invalid or unknown-key record never passes.
+ * paths hold-check reports and the closed enum leaves. The scope is resolved only for a waiting-turn record that
+ * validateWaitRecord accepts and whose hold-check shape and authority-source terms pass, so that a closing, invalid,
+ * unknown-key or evidence-less record never passes.
  */
 export function deriveScope(hold, holdOut) {
   const target = isObject(hold.step) ? hold.step.target : undefined;
   const typed = typedTarget(target);
-  const shape = Array.isArray(holdOut?.terms) ? holdOut.terms.find((t) => t.term === 'shape')?.state : undefined;
-  const resolved = hold.record?.recordType === 'waiting-turn' && shape === 'pass';
+  const state = (name) => (Array.isArray(holdOut?.terms) ? holdOut.terms.find((t) => t.term === name)?.state : undefined);
+  const resolved = validateWaitRecord(hold.record).length === 0 && hold.record.recordType === 'waiting-turn'
+    && state('shape') === 'pass' && state('authority-source') === 'pass';
   const prose = new Set(Array.isArray(holdOut?.prose) ? holdOut.prose : []);
   const prs = new Set();
   const unresolved = [];
