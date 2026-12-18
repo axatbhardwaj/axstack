@@ -1,6 +1,7 @@
 // Read-only comparison of a consent reference's repository and branch with a verified scope. Evidence only, never a grant.
 import { readFileSync } from 'node:fs';
 import { validRefname } from './consent-ref.js';
+import { TERMS as FORGE_TERMS } from './forge-collect.js';
 
 export const TERMS = ['repo', 'branch'];
 export const NOTE = 'evidence only, never a grant';
@@ -33,8 +34,10 @@ Where the verified scope comes from:
   branch   a typed {repo, ref} target whose ref is a valid refname (consent-ref validRefname), compared exactly; and
            for a {repo, ref} or {repo, pr} target, the forge read's baseRefName (from the head-base term evidence).
            Freshness: the forge base counts only from a stable double read: tool forge-collect, mode collect,
-           schemaVersion 1, reads.pullRequest and reads.recheck both null, no term evidence carrying firstState
-           or malformed, and a valid baseRefName. This holds even when head-base fails for another reason, such
+           schemaVersion 1; the complete term set (${FORGE_TERMS.join(', ')}), each exactly once in that order,
+           each exactly {term, state, evidence} with a known state and an evidence object; blockers equal to the
+           fail and unknown terms in order; reads.pullRequest and reads.recheck both null; no term evidence
+           carrying firstState or malformed; and a valid baseRefName. This holds even when head-base fails for another reason, such
            as a conflicting pull request. The helper reads no clock: the caller owns the read's age.
            A path or run target, a null target, a target with both ref and pr, or a pull request target without
            a stable read names no verified branch. The pull request number is not compared: references carry none.
@@ -69,16 +72,28 @@ function repoTerm(reference, target) {
   return axis('repo', [check('target-repo', have, have?.toLowerCase() === want.toLowerCase(), 'target repo is absent or invalid')]);
 }
 
-// The base counts only from two identical successful reads that decoded cleanly.
+// A forge term has exactly term, state and evidence, with a known state and an evidence object.
+const FORGE_STATES = ['pass', 'fail', 'unknown', 'n/a'];
+const forgeTermOk = (t, i) => isObject(t) && Object.keys(t).length === 3 && t.term === FORGE_TERMS[i]
+  && FORGE_STATES.includes(t.state) && isObject(t.evidence);
+
+// The base counts only from forge-collect's complete term set, in order, from two identical successful reads.
 function forgeBase(forge) {
-  if (!isObject(forge) || forge.tool !== 'forge-collect' || forge.mode !== 'collect' || forge.schemaVersion !== 1
-    || !Array.isArray(forge.terms) || !forge.terms.every(t => isObject(t) && isObject(t.evidence))) {
+  if (!isObject(forge) || forge.tool !== 'forge-collect' || forge.mode !== 'collect' || forge.schemaVersion !== 1) {
     return { issue: 'not a forge-collect read' };
   }
+  const { terms, blockers } = forge;
+  if (!Array.isArray(terms) || terms.length !== FORGE_TERMS.length || !terms.every(forgeTermOk)) {
+    return { issue: 'not the complete term set in order' };
+  }
+  const expected = terms.filter(t => t.state === 'fail' || t.state === 'unknown').map(t => t.term);
+  if (!Array.isArray(blockers) || blockers.length !== expected.length || !blockers.every((b, i) => b === expected[i])) {
+    return { issue: 'blockers disagree with terms' };
+  }
   if (!isObject(forge.reads) || forge.reads.pullRequest !== null || forge.reads.recheck !== null) return { issue: 'a read failed' };
-  if (forge.terms.some(t => 'firstState' in t.evidence)) return { issue: 'reads differ' };
-  if (forge.terms.some(t => 'malformed' in t.evidence)) return { issue: 'read is malformed' };
-  const base = forge.terms.find(t => t.term === 'head-base')?.evidence.baseRefName;
+  if (terms.some(t => 'firstState' in t.evidence)) return { issue: 'reads differ' };
+  if (terms.some(t => 'malformed' in t.evidence)) return { issue: 'read is malformed' };
+  const base = terms[FORGE_TERMS.indexOf('head-base')].evidence.baseRefName;
   return validRefname(base) ? { base } : { issue: 'base is absent or not a valid refname' };
 }
 
