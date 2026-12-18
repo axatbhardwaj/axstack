@@ -158,7 +158,7 @@ test('replay counts: 5 safe steps pass; the draft-pr step, 9 git steps and 5 cro
 });
 
 // ---- The Council's fixed rule: no reversible class runs git in its undo ----
-test('structural pins: exactly four classes, no git undo, and every mutating undo names its exact target', () => {
+test('structural pins: exactly three classes, no git undo, and every mutating undo names its exact target', () => {
   expect([...mod.CLASSES.keys()].sort()).toEqual(['read-only', 'rerun-ci', 'write-scratch']);
   for (const [, c] of mod.CLASSES) expect([c.undoHelp, /^git\b/.test(c.undoHelp)]).toEqual([c.undoHelp, false]);
   for (const [cls, seed] of SEEDS) {
