@@ -14,6 +14,7 @@ where present.
 
 Inspect typography, hierarchy, margins, line length, spacing, clipping and
 label fit at each width. Check keyboard focus, accessible names, reduced motion,
-and text accent contrast of at least 4.5:1 on ground and surface. Judge non-Anatomy HTML
-against [Design](design.md). Check source fidelity independently.
+and text accent contrast of at least 4.5:1 on ground and surface. For non-Anatomy
+HTML judge the composition against [frontend-design](frontend-design/FRONTEND-DESIGN.md),
+[design](design.md) and [Neon](neon.md). Check source fidelity independently.
 Unreadable or stale evidence stays unknown under [Delivery](delivery.md).
