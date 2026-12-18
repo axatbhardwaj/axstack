@@ -310,6 +310,10 @@ export function runContextSync({
   const removeDirs = ['hosts', 'modules']
     .filter(dir => local.dirs.has(dir) && ![...remoteFiles.keys()].some(rel => rel.startsWith(`${dir}/`)))
     .map(dir => `${PROFILE}/${dir}`);
+  for (const dir of removeDirs) {
+    const stat = files.inspect(dir);
+    if (stat && (stat.mode & 0o7000)) return held(`${dir}: special directory mode not supported`, meta);
+  }
 
   const outputsChanged = outputChanges.some(c => !sameFile(c.before, c.after));
   const sourcesChanged = sourceChanges.some(c => !sameFile(c.before, c.after));
