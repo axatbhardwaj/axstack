@@ -47,11 +47,11 @@ export const FACT_TYPES = Object.freeze({
 const isName = (value) => typeof value === 'string' && value !== '';
 const isRecord = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
 
-// One own field of a copied record, or undefined. Own fields are the data, so
+// One own field of a parsed record, or undefined. Own fields are the data, so
 // inherited names such as constructor never read as fields.
 const field = (record, key) => (isRecord(record) && Object.hasOwn(record, key) ? record[key] : undefined);
 
-// A list of names, or null. Copied arrays are dense, so every element is checked.
+// A list of names, or null. Parsed arrays are dense, so every element is checked.
 const nameList = (value) => (Array.isArray(value) && value.every(isName) ? value : null);
 
 // A card must name its host in the card name grammar and list task classes as
@@ -104,65 +104,30 @@ function unknownReason(name) {
   return `${name} is unknown`;
 }
 
-// Raised when the input is not plain data, so that classify can answer unknown.
-class Malformed extends Error {}
-
-const PLAIN_DEPTH = 8;
-
-// Copies plain data once and refuses everything else, so the rule never touches
-// a live object. Plain data is null, booleans, strings, numbers, records whose
-// prototype is Object.prototype or null and dense arrays whose prototype is
-// Array.prototype, holding only own enumerable string-keyed data properties.
-// Accessors, symbols, hidden or inherited fields, holes, undefined elements,
-// functions and deeper nesting are malformed, so a getter is never called and
-// no field can answer differently on a later read. Undefined record fields
-// read as absent. A proxy cannot be detected within this runtime contract, so
-// its ownKeys and getOwnPropertyDescriptor traps run at most once per key and
-// only the copy they report is judged.
-function plain(value, depth = 0) {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number') return value;
-  if (typeof value !== 'object' || depth >= PLAIN_DEPTH) throw new Malformed();
-  const keys = Reflect.ownKeys(value);
-  const array = Array.isArray(value);
-  const proto = Reflect.getPrototypeOf(value);
-  if (array ? proto !== Array.prototype : proto !== Object.prototype && proto !== null) throw new Malformed();
-  const copy = array ? [] : {};
-  for (const key of keys) {
-    if (typeof key !== 'string') throw new Malformed();
-    const descriptor = Reflect.getOwnPropertyDescriptor(value, key);
-    if (!descriptor || !('value' in descriptor)) throw new Malformed();
-    if (array && key === 'length') continue;
-    if (!descriptor.enumerable) throw new Malformed();
-    if (descriptor.value === undefined) {
-      if (array) throw new Malformed();
-      continue;
-    }
-    Object.defineProperty(copy, key, { value: plain(descriptor.value, depth + 1), enumerable: true, writable: true, configurable: true });
-  }
-  if (array) {
-    const length = Reflect.getOwnPropertyDescriptor(value, 'length')?.value;
-    const indexes = keys.filter((key) => key !== 'length');
-    if (indexes.some((key, index) => key !== String(index)) || copy.length !== length) throw new Malformed();
-  }
-  return copy;
-}
+const MALFORMED_INPUT = Object.freeze({ state: 'unknown', reason: 'malformed input' });
 
 /**
- * Places one task class on one host. The input is copied once as plain data
- * (see plain), and the rule reads only that copy. Card rows run first, then the
- * envelope and then each required fact. Input that is not plain data reads
- * unknown and never throws, so one bad host cannot abort a fleet view. Only a
- * missing or unknown task class throws, because that is a programming error.
+ * Places one task class on one host from JSON text, such as
+ * `JSON.stringify({ card, observation, task, nowMs, maxAgeMs })`. Only a string
+ * crosses this boundary and it is parsed once, so no caller object, getter or
+ * proxy can run code or answer differently during placement. Text that is not
+ * a JSON record reads unknown and never throws, so one bad host cannot abort a
+ * fleet view. Card rows run first, then the envelope and then each required
+ * fact. Only a missing, unknown or non-string task class throws, because that
+ * is a programming error, and the message never echoes the value. Duplicate
+ * keys follow JSON.parse and keep the last value.
  */
-export function classify(input) {
+export function classify(text) {
+  if (typeof text !== 'string') return MALFORMED_INPUT;
   let data;
   try {
-    data = plain(input);
+    data = JSON.parse(text);
   } catch {
-    return { state: 'unknown', reason: 'malformed input' };
+    return MALFORMED_INPUT;
   }
+  if (!isRecord(data)) return MALFORMED_INPUT;
   const task = field(data, 'task');
-  if (!TASK_CLASSES.includes(task)) throw new Error(`unknown task class: ${task}`);
+  if (!TASK_CLASSES.includes(task)) throw new Error('unknown task class');
   const cardValue = field(data, 'card');
   if (cardValue === undefined || cardValue === null) return { state: 'unknown', reason: 'no host card' };
   const card = readCard(cardValue);
