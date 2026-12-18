@@ -1,6 +1,8 @@
 import { afterAll, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { collect as evaluate } from '../../skills/axstack/scripts/forge-collect.js';
 import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
+import { applyLookalike, LOOKALIKES } from './fixtures/strict-input-lookalikes.js';
 
 const root = `${import.meta.dir}/../..`;
 const cli = `${root}/skills/axstack/scripts/forge-collect.js`;
@@ -43,7 +45,7 @@ function parse(result) {
   const stdout = result.stdout.toString();
   const data = stdout.startsWith('{') ? JSON.parse(stdout) : null;
   const state = Object.fromEntries((data?.terms ?? []).map(({ term, state }) => [term, state]));
-  return { code: result.exitCode, stderr: result.stderr.toString(), data, state };
+  return { code: result.exitCode, stdout, stderr: result.stderr.toString(), data, state };
 }
 
 function collect(input, ...args) {
@@ -402,23 +404,63 @@ if [ "$code" = kill ]; then kill -KILL $$; fi
 exit "$code"
 `;
 
-function live(calls = {}) {
+// A live read also names its repository and URL, which the live query selects.
+const liveRead = (change = {}, nameWithOwner = 'example/repo') => ({ data: { repository: { nameWithOwner,
+  pullRequest: pullRequest({ url: 'https://github.com/example/repo/pull/7', ...change }) } } });
+
+function live(calls = {}, request = ['--repo', 'example/repo', '--pr', '7']) {
   const bin = `${owned}/bin`;
   if (!existsSync(bin)) {
     mkdirSync(bin);
     writeFileSync(`${bin}/gh`, STUB, { mode: 0o700 });
   }
   const dir = mkdtempSync(`${owned}/stub-`);
-  const snapshot = { out: JSON.stringify(gql(pullRequest())) };
+  const snapshot = { out: JSON.stringify(liveRead()) };
   for (const [kind, { code = 0, out = '', err = '' }] of Object.entries({ pr: snapshot, recheck: snapshot, rest: {}, ...calls })) {
     writeFileSync(`${dir}/${kind}.out`, out);
     writeFileSync(`${dir}/${kind}.err`, err);
     writeFileSync(`${dir}/${kind}.code`, String(code));
   }
-  const result = parse(Bun.spawnSync([process.execPath, '--no-env-file', cli, 'collect', '--repo', 'example/repo', '--pr', '7',
-    '--json'], { cwd: owned, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_DIR: dir } }));
-  return { ...result, calls: readFileSync(`${dir}/calls`, 'utf8').trim().split('\n') };
+  const result = parse(Bun.spawnSync([process.execPath, '--no-env-file', cli, 'collect', ...request, '--json'],
+    { cwd: owned, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_DIR: dir } }));
+  // No log means gh was never called, so the call list is empty.
+  const log = existsSync(`${dir}/calls`) ? readFileSync(`${dir}/calls`, 'utf8').trim() : '';
+  return { ...result, calls: log ? log.split('\n') : [] };
 }
+
+// Characterization: a matching response keeps the exact output and exit code, live and offline.
+const CLEAN_OUTPUT = {
+  schemaVersion: 1, tool: 'forge-collect', mode: 'collect',
+  terms: [
+    { term: 'pagination', state: 'pass', evidence: { truncated: [] } },
+    { term: 'head-base', state: 'pass', evidence: { headRefOid: HEAD, baseRefOid: BASE, baseRefName: 'main',
+      mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' } },
+    { term: 'checks', state: 'pass', evidence: { total: 1, successes: 1, blocking: [], pending: [] } },
+    { term: 'reviews', state: 'pass', evidence: { reviewDecision: 'APPROVED', changesRequested: [] } },
+    { term: 'threads', state: 'pass', evidence: { unresolvedThreads: 0 } },
+    { term: 'merge-queue', state: 'pass', evidence: { mergeQueueEnabled: false, autoMergeEnabled: false, entryState: null,
+      problems: [] } },
+    { term: 'merge-state', state: 'pass', evidence: { state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE',
+      mergeStateStatus: 'CLEAN' } },
+  ],
+  grantsAuthority: false, blockers: [], reads: { pullRequest: null, recheck: null },
+  prFile: {
+    headRefOid: HEAD, baseRefOid: BASE, body: 'Synthetic change.', requestedReviewers: ['reviewer-two'], requestedTeams: [],
+    checks: [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }], checksTruncated: false, unresolvedThreads: 0,
+    reviews: [{ id: 'r1', state: 'APPROVED', body: 'ok', submittedAt: '2026-01-01T00:00:00Z', author: user, commit: { oid: HEAD } }],
+    reviewsTruncated: false, comments: [{ body: 'note', author: user }], commentsTruncated: false,
+    mergeQueueEnabled: false, autoMergeEnabled: false, mergeQueueEntry: null,
+  },
+};
+
+// The actual stdout bytes, trailing newline included, because re-serialising parsed output hides formatting.
+test('characterization: a matching response keeps its exact stdout bytes and exit 0, live and offline', () => {
+  const expected = `${JSON.stringify(CLEAN_OUTPUT)}\n`;
+  const offline = collect(responses());
+  const online = live();
+  expect([offline.code, offline.stdout]).toEqual([0, expected]);
+  expect([online.code, online.stdout]).toEqual([0, expected]);
+});
 
 const notFound = JSON.stringify({ errors: [{ type: 'NOT_FOUND', message: 'Could not resolve' }] });
 const failed = status => ({ code: 1, out: notFound, err: `gh: request failed (HTTP ${status})` });
@@ -505,4 +547,273 @@ for (const [name, change] of [
     for (const term of ['head-match', 'checks', 'reviewers', 'merge-queue']) expect(terms[term].status).toBe('pass');
     if (name.includes('reviewer')) expect(data.prFile.requestedReviewers).toEqual(['reviewer-two']);
   });
+}
+
+// A read for another pull request, repository or host is not evidence for the requested one.
+// The blocker names the mismatched field and never the requested or returned value.
+const otherPr = { out: JSON.stringify(liveRead({ number: 9, url: 'https://github.com/example/repo/pull/9' })) };
+const otherRepo = { out: JSON.stringify(liveRead({}, 'other-owner/other-repo')) };
+const otherHost = { out: JSON.stringify(liveRead({ url: 'https://ghe.example.test/example/repo/pull/7' })) };
+const unnamed = { out: JSON.stringify({ data: { repository: { pullRequest: pullRequest() } } }) };
+for (const [name, read, request, field] of [
+  ['two stable responses for PR 9 when PR 8 was requested', otherPr, ['--repo', 'example/repo', '--pr', '8'],
+    'number, url number'],
+  ['two stable responses for another repository', otherRepo, undefined, 'repository'],
+  ['two stable responses from another URL host', otherHost, undefined, 'url'],
+  ['two stable responses without repository name or URL', unnamed, undefined, 'repository, url'],
+]) {
+  test(`returned PR: ${name} exit 2 with a blocker naming ${field}`, () => {
+    const { code, data } = live({ pr: read, recheck: read }, request);
+    const reason = `pullRequest: returned pull request mismatch: ${field}`;
+    expect([code, data?.prFile, allUnknown(data), data?.reads.pullRequest]).toEqual([2, null, true, reason.slice(13)]);
+    expect([data.blockers[0], data.terms[0].evidence.reason]).toEqual(['pagination', reason]);
+    for (const value of ['other-owner', 'ghe.example.test', '/pull/']) expect(JSON.stringify(data)).not.toContain(value);
+  });
+}
+
+test('returned PR: a re-read for PR 9 holds every term and keeps the first read', () => {
+  const { code, data } = live({ recheck: otherPr });
+  expect([code, allUnknown(data), data.prFile?.headRefOid]).toEqual([2, true, HEAD]);
+  expect(data.reads).toEqual({ pullRequest: null, recheck: 'returned pull request mismatch: number, url number' });
+});
+
+test('returned PR: repository case differences still match', () => {
+  const { code, stdout } = live({ pr: { out: JSON.stringify(liveRead({}, 'Example/Repo')) },
+    recheck: { out: JSON.stringify(liveRead({}, 'Example/Repo')) } }, ['--repo', 'EXAMPLE/repo', '--pr', '7']);
+  expect([code, stdout]).toEqual([0, `${JSON.stringify(CLEAN_OUTPUT)}\n`]);
+});
+
+// The returned URL must be exactly https://github.com/<owner>/<name>/pull/<n> and agree with number,
+// nameWithOwner and the request, so a contradictory or coerced URL fails that read and never exits 0 or 1.
+const ok = 'https://github.com/example/repo/pull/7';
+const withUrl = url => ({ out: JSON.stringify(liveRead({ url })) });
+const withoutUrl = { out: JSON.stringify({ data: { repository: { nameWithOwner: 'example/repo',
+  pullRequest: pullRequest() } } }) };
+const URL_CASES = [
+  ['a URL for PR 8', withUrl('https://github.com/example/repo/pull/8'), 'url number'],
+  ['a URL for another repository', withUrl('https://github.com/other/repo/pull/7'), 'url repository'],
+  ['an array holding the matching URL', withUrl([ok]), 'url'],
+  ['an object with a toString key', withUrl({ toString: 0 }), 'url'],
+  ['a number URL', withUrl(7), 'url'],
+  ['a null URL', withUrl(null), 'url'],
+  ['a missing URL', withoutUrl, 'url'],
+  ...[['a query', `${ok}?x=1`], ['a fragment', `${ok}#x`], ['a port', 'https://github.com:443/example/repo/pull/7'],
+    ['userinfo', 'https://u@github.com/example/repo/pull/7'], ['a percent-escape', 'https://github.com/example/rep%6F/pull/7'],
+    ['a trailing slash', `${ok}/`], ['a leading zero', 'https://github.com/example/repo/pull/07'],
+    ['sixteen digits', 'https://github.com/example/repo/pull/1234567890123456'], ['http', 'http://github.com/example/repo/pull/7'],
+    ['an upper-case host', 'https://GitHub.com/example/repo/pull/7'], ['a trailing newline', `${ok}\n`],
+    ['a full-width digit', 'https://github.com/example/repo/pull/\uFF17'], ['a zero-width space', `${ok}\u200B`],
+  ].map(([name, url]) => [`a URL with ${name}`, withUrl(url), 'url']),
+];
+for (const [name, read, field] of URL_CASES) {
+  const reason = `returned pull request mismatch: ${field}`;
+  test(`returned URL: ${name} on the first read fails that read and exits 2`, () => {
+    const { code, data } = live({ pr: read });
+    expect([code, data?.prFile, allUnknown(data), data?.reads.pullRequest]).toEqual([2, null, true, reason]);
+  });
+  test(`returned URL: ${name} on the re-read only fails the re-read and exits 2`, () => {
+    const { code, data } = live({ recheck: read });
+    expect([code, allUnknown(data), data?.prFile?.headRefOid, data?.reads]).toEqual([2, true, HEAD,
+      { pullRequest: null, recheck: reason }]);
+  });
+}
+
+// Stable on both reads is the reviewer's trigger: the snapshot gate cannot catch it.
+for (const [name, read, field] of URL_CASES) {
+  test(`returned URL: ${name} on both reads exits 2 naming ${field} and no value`, () => {
+    const { code, data } = live({ pr: read, recheck: read });
+    expect([code, data?.prFile, data?.reads.pullRequest]).toEqual([2, null, `returned pull request mismatch: ${field}`]);
+    for (const value of ['other', '/pull/']) expect(JSON.stringify(data)).not.toContain(value);
+  });
+}
+
+test('returned URL: owner and name in the URL compare case-insensitively', () => {
+  const read = withUrl('https://github.com/Example/REPO/pull/7');
+  expect(live({ pr: read, recheck: read }).code).toBe(0);
+});
+
+// The request passes the shared grammar before any join: repoSlug on the raw --repo, a decimal --pr for a safe
+// positive integer, then the canonical URL through githubPrUrl. A bad coordinate is a usage error before any gh call.
+for (const request of [
+  ['--repo', '_x/y', '--pr', '7'], ['--repo', './..', '--pr', '7'], ['--repo', 'o', '--pr', 'pull/7'],
+  ['--repo', 'example/repo', '--pr', 'pull/7'], ['--repo', 'example/repo', '--pr', '1234567890123456'],
+  ['--repo', 'example/repo', '--pr', '07'], ['--repo', `example/${'r'.repeat(101)}`, '--pr', '7'],
+  ['--repo', 'ex.ample/repo', '--pr', '7'], ['--repo', 'example/\u212Ait', '--pr', '7'],
+]) {
+  test(`request: --repo ${request[1].slice(0, 24)} --pr ${request[3]} exits 1 with no gh call`, () => {
+    const { code, stdout, calls } = live({}, request);
+    expect([code, stdout, calls]).toEqual([1, '', []]);
+  });
+}
+
+test('request: a valid request still makes exactly two GraphQL calls', () => {
+  expect(live().calls).toEqual(['api graphql', 'api graphql']);
+});
+
+// Exported collect parses its request the same way: only an absent request is offline, and any other invalid
+// explicit request holds every term with one fixed reason that names no value.
+const cleanPair = () => ({ pullRequest: liveRead(), recheck: liveRead() });
+const INVALID = 'invalid request';
+for (const [name, request] of [
+  ['an array repo', { repo: ['example/repo'], number: 7 }], ['a number repo', { repo: 7, number: 7 }],
+  ['an invalid slug', { repo: '_x/y', number: 7 }], ['a Kelvin-sign slug', { repo: 'example/\u212Ait', number: 7 }],
+  ['a string number', { repo: 'example/repo', number: '7' }], ['zero', { repo: 'example/repo', number: 0 }],
+  ['a negative number', { repo: 'example/repo', number: -7 }], ['a fraction', { repo: 'example/repo', number: 7.5 }],
+  ['an unsafe number', { repo: 'example/repo', number: 2 ** 53 }],
+  ['a 16-digit number', { repo: 'example/repo', number: 1234567890123456 }],
+  ['a missing number', { repo: 'example/repo' }], ['an empty object', {}], ['a string request', 'example/repo'],
+  ['an array request', ['example/repo', 7]], ['false', false], ['zero as the request', 0],
+]) {
+  test(`request: exported collect with ${name} holds every term with a fixed reason`, () => {
+    const result = evaluate(cleanPair(), request);
+    expect([result.prFile, result.reads, result.blockers]).toEqual([null, { pullRequest: INVALID, recheck: INVALID }, TERM_NAMES]);
+    expect(result.terms).toEqual(TERM_NAMES.map(term => ({ term, state: 'unknown', evidence: { reason: INVALID } })));
+  });
+}
+
+for (const [name, request] of [['undefined', undefined], ['null', null], ['a valid request', { repo: 'example/repo', number: 7 }],
+  ['an upper-case valid request', { repo: 'EXAMPLE/Repo', number: 7 }]]) {
+  test(`request: exported collect with ${name} keeps the clean result`, () => {
+    expect(evaluate(cleanPair(), request)).toMatchObject({ blockers: [], reads: { pullRequest: null, recheck: null } });
+  });
+}
+
+// Returned fields pass the shared grammar before any comparison, and owner/name fold ASCII A-Z only, so a
+// Unicode letter whose case mapping lands on ASCII (the Kelvin sign) never matches.
+const kelvin = { out: JSON.stringify(liveRead({ url: 'https://github.com/example/kit/pull/7' }, 'example/\u212Ait')) };
+const kitRequest = ['--repo', 'example/kit', '--pr', '7'];
+for (const [where, calls] of [['the first read', { pr: kelvin, recheck: { out: kelvin.out.replace('\u212A', 'k') } }],
+  ['the re-read', { pr: { out: kelvin.out.replace('\u212A', 'k') }, recheck: kelvin }], ['both reads', { pr: kelvin, recheck: kelvin }]]) {
+  test(`returned fields: a Kelvin-sign nameWithOwner on ${where} exits 2 naming repository`, () => {
+    const { code, data, stdout } = live(calls, kitRequest);
+    const failed = Object.values(data.reads).filter(Boolean);
+    expect([code, failed.length > 0, failed.every(read => read === 'returned pull request mismatch: repository')])
+      .toEqual([2, true, true]);
+    expect(stdout).not.toContain('\u212A');
+  });
+}
+
+// One read built from identity fields; the rest of the snapshot is the clean fixture.
+const identity = ({ nameWithOwner, url, number = 7 }) => ({ data: { repository: { nameWithOwner,
+  pullRequest: pullRequest({ number, url }) } } });
+const canonicalUrl = (owner, name, pr = '7') => `https://github.com/${owner}/${name}/pull/${pr}`;
+const PLACEMENTS = ['first read', 're-read', 'both reads'];
+const place = (where, bad, good) => ({ pullRequest: where === 're-read' ? good : bad, recheck: where === 'first read' ? good : bad });
+// Pass means the placed read(s) did not fail, and on both reads that nothing blocks.
+const passed = (result, where) => (where === 're-read' ? result.reads.recheck === null
+  : where === 'first read' ? result.reads.pullRequest === null : result.blockers.length === 0);
+
+for (const [name, number] of [['a string', '7'], ['a fraction', 7.5], ['zero', 0], ['a negative', -7],
+  ['sixteen digits', 1e15], ['null', null], ['an array', [7]]]) {
+  for (const where of PLACEMENTS) {
+    test(`returned fields: number as ${name} on ${where} fails that read naming number`, () => {
+      const good = identity({ nameWithOwner: 'example/repo', url: canonicalUrl('example', 'repo') });
+      const result = evaluate(place(where, identity({ nameWithOwner: 'example/repo', url: canonicalUrl('example', 'repo'), number }),
+        good), { repo: 'example/repo', number: 7 });
+      expect(passed(result, where)).toBe(false);
+      expect(Object.values(result.reads).filter(Boolean)[0]).toStartWith('returned pull request mismatch: number');
+    });
+  }
+}
+
+// Explicit per-test sweep timeouts, at least 3x the slowest time measured on io under Bun 1.3.14 (oracle 1.33 s,
+// look-alikes 3 ms), because CI also runs that slower Bun and the default per-test timeout is 5 s.
+const LOOKALIKE_TIMEOUT_MS = 15_000;
+const ORACLE_TIMEOUT_MS = 30_000;
+
+// Look-alike bases share k, s and i, so the shared vectors collide with them under lower- and upper-case folds.
+const BASES = [['kit', 'sit'], ['ink', 'oak']];
+const SLOTS = [
+  ['nameWithOwner owner', 'repository', (owner, name, bad) => ({ nameWithOwner: `${bad(owner)}/${name}`, url: canonicalUrl(owner, name) })],
+  ['nameWithOwner name', 'repository', (owner, name, bad) => ({ nameWithOwner: `${owner}/${bad(name)}`, url: canonicalUrl(owner, name) })],
+  ['url owner', 'url', (owner, name, bad) => ({ nameWithOwner: `${owner}/${name}`, url: canonicalUrl(bad(owner), name) })],
+  ['url name', 'url', (owner, name, bad) => ({ nameWithOwner: `${owner}/${name}`, url: canonicalUrl(owner, bad(name)) })],
+  ['url digits', 'url', (owner, name, bad) => ({ nameWithOwner: `${owner}/${name}`, url: canonicalUrl(owner, name, bad('7')) })],
+];
+for (const [owner, name] of BASES) {
+  const request = { repo: `${owner}/${name}`, number: 7 };
+  const good = identity({ nameWithOwner: `${owner}/${name}`, url: canonicalUrl(owner, name) });
+  for (const [slot, field, build] of SLOTS) {
+    for (const where of PLACEMENTS) {
+      test(`look-alikes: every shared vector in ${slot} of ${owner}/${name} on ${where} fails naming ${field} and no value`, () => {
+        const leaks = [];
+        for (const vector of LOOKALIKES) {
+          const read = identity(build(owner, name, value => applyLookalike(vector, value)));
+          const result = evaluate(place(where, read, good), request);
+          const reason = Object.values(result.reads).find(Boolean);
+          const shown = JSON.stringify(result);
+          if (passed(result, where) || reason !== `returned pull request mismatch: ${field}` || shown.includes(`${owner}/`)
+            || shown.includes(`/${name}`)) leaks.push(vector.name);
+        }
+        expect(leaks).toEqual([]);
+      }, LOOKALIKE_TIMEOUT_MS);
+    }
+  }
+  test(`look-alikes: ASCII case variants of ${owner}/${name} pass on both reads`, () => {
+    const upper = `${owner.toUpperCase()}/${name[0].toUpperCase()}${name.slice(1)}`;
+    const read = identity({ nameWithOwner: upper, url: canonicalUrl(`${owner[0].toUpperCase()}${owner.slice(1)}`, name.toUpperCase()) });
+    expect(evaluate({ pullRequest: read, recheck: read }, request).blockers).toEqual([]);
+    expect(evaluate({ pullRequest: good, recheck: good }, { repo: upper, number: 7 }).blockers).toEqual([]);
+  });
+}
+
+// Oracle sweep: every UTF-16 code unit at every owner and name position, in nameWithOwner and in the URL. A read
+// passes only when the value is ASCII-fold-equal to the request. The oracle folds by code and shares nothing with
+// the collector, so a lower-case, upper-case or NFKC comparator fails it.
+const asciiLower = unit => (unit >= 0x41 && unit <= 0x5a ? unit + 0x20 : unit);
+const SNAPSHOT = pullRequest();
+const fastRead = (nameWithOwner, url) => ({ data: { repository: { nameWithOwner, pullRequest: { ...SNAPSHOT, url } } } });
+// A read's verdict comes only from its own decode, so a partner read that fails at once yields the same verdict as
+// the valid one. Each test proves that on anchor cases with the valid partner, then sweeps with the failed partner
+// so the valid read is not decoded again for every case.
+const FAILED_PARTNER = { unavailable: 'partner read not evaluated' };
+const anchorUnits = original => [original, original - 0x20, 0x212a, 0x17f, 0x131, 0x130, 0x2f, 0x78];
+for (const [owner, name] of BASES) {
+  const slug = `${owner}/${name}`, request = { repo: slug, number: 7 }, good = fastRead(slug, canonicalUrl(owner, name));
+  for (const [field, build] of [['nameWithOwner', (o, n) => fastRead(`${o}/${n}`, canonicalUrl(owner, name))],
+    ['url', (o, n) => fastRead(slug, canonicalUrl(o, n))]]) {
+    for (const where of PLACEMENTS) {
+      test(`oracle: every code unit at every owner and name position of ${field} for ${slug} on ${where}`, () => {
+        const readAt = (position, unit) => {
+          const value = slug.slice(0, position) + String.fromCharCode(unit) + slug.slice(position + 1);
+          return build(value.slice(0, owner.length), value.slice(owner.length + 1));
+        };
+        const verdict = (read, partner) => passed(evaluate(place(where, read, partner), request), where);
+        const wrong = [], partnerDependent = [];
+        let cases = 0;
+        for (let position = 0; position < slug.length; position++) {
+          if (position === owner.length) continue;
+          const original = asciiLower(slug.charCodeAt(position));
+          for (const unit of anchorUnits(original)) {
+            if (verdict(readAt(position, unit), good) !== verdict(readAt(position, unit), FAILED_PARTNER)) partnerDependent.push(unit);
+          }
+          for (let unit = 0; unit <= 0xffff; unit++, cases++) {
+            if (verdict(readAt(position, unit), FAILED_PARTNER) !== (asciiLower(unit) === original)) {
+              wrong.push(`${position}:U+${unit.toString(16).padStart(4, '0')}`);
+            }
+          }
+        }
+        expect([cases, partnerDependent, wrong.length, wrong.slice(0, 8)]).toEqual([6 * 0x10000, [], 0, []]);
+      }, ORACLE_TIMEOUT_MS);
+    }
+  }
+}
+
+// gh stdout is decoded as strict UTF-8, so invalid bytes or a byte order mark fail that read with a fixed reason
+// instead of becoming U+FFFD that both reads agree on.
+const UTF8_REASON = 'unavailable: gh output is not valid UTF-8';
+const cleanJson = JSON.stringify(liveRead());
+const cut = cleanJson.indexOf('Synthetic');
+const withBytes = bytes => ({ out: Buffer.concat([Buffer.from(cleanJson.slice(0, cut)), Buffer.from(bytes),
+  Buffer.from(cleanJson.slice(cut))]) });
+for (const [name, bad] of [['an invalid byte', withBytes([0xff])], ['an overlong solidus', withBytes([0xc0, 0xaf])],
+  ['an encoded lone surrogate', withBytes([0xed, 0xa0, 0x80])], ['a truncated sequence', withBytes([0xe2, 0x82])],
+  ['a byte order mark', { out: Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(cleanJson)]) }]]) {
+  for (const [where, calls] of [['the first read', { pr: bad }], ['the re-read', { recheck: bad }], ['both reads', { pr: bad, recheck: bad }]]) {
+    test(`utf-8: ${name} in gh stdout on ${where} fails that read with a fixed reason`, () => {
+      const { code, data } = live(calls);
+      const expected = { pullRequest: 'pr' in calls ? UTF8_REASON : null, recheck: 'recheck' in calls ? UTF8_REASON : null };
+      expect([code, data?.reads, allUnknown(data)]).toEqual([2, expected, true]);
+    });
+  }
 }
