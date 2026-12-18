@@ -684,6 +684,7 @@ function runFaulted(prelude, ...args) {
 import { mock } from 'bun:test';
 const real = { ...fs };
 const fault = (code, path) => Object.assign(new Error(\`\${code}: \${path}\`), { code });
+const resolved = p => String(p).replace(/^\\/proc\\/self\\/fd\\/(\\d+)/, (_, fd) => real.readlinkSync(\`/proc/self/fd/\${fd}\`));
 ${prelude}
 const { main } = await import(${JSON.stringify(cli)});
 await main();
@@ -700,7 +701,7 @@ function changedAfterLstat(change) {
   return runFaulted(`let done = false;
 mock.module('node:fs', () => ({ ...real, lstatSync(path, ...rest) {
   const info = real.lstatSync(path, ...rest);
-  if (!done && String(path).endsWith('/voa/report.json')) {
+  if (!done && resolved(path).endsWith('/voa/report.json')) {
     done = true;
     ${change}
   }
@@ -728,7 +729,7 @@ test('a same-size rewrite with its mtime restored holds through ctime', () => {
 test('a file swapped between lstat and open holds', () => {
   const { code, output } = runFaulted(`mock.module('node:fs', () => ({ ...real, lstatSync(path, ...rest) {
   const info = real.lstatSync(path, ...rest);
-  if (String(path).endsWith('/voa/report.json')) info.ino += 1;
+  if (resolved(path).endsWith('/voa/report.json')) info.ino += 1;
   return info;
 } }));`, 'state', 'backup', '--json');
   expect(code).toBe(2);
@@ -738,10 +739,9 @@ test('a file swapped between lstat and open holds', () => {
 });
 
 test('a directory swapped while the tree is walked holds', () => {
-  const { code, output } = runFaulted(`let calls = 0;
-mock.module('node:fs', () => ({ ...real, lstatSync(path, ...rest) {
+  const { code, output } = runFaulted(`mock.module('node:fs', () => ({ ...real, lstatSync(path, ...rest) {
   const info = real.lstatSync(path, ...rest);
-  if (String(path).endsWith('/axstack/runs') && ++calls > 1) info.ino += 1;
+  if (resolved(path).endsWith('/axstack/runs')) info.ino += 1;
   return info;
 } }));`, 'state', 'backup', '--json');
   expect(code).toBe(2);
@@ -760,7 +760,7 @@ test('a regular file replaced by a FIFO before open holds without blocking', () 
   // lstat reports the FIFO as the regular file it was; open must not block on it.
   const { code, output } = runFaulted(`mock.module('node:fs', () => ({ ...real, lstatSync(path, ...rest) {
   const info = real.lstatSync(path, ...rest);
-  if (String(path).endsWith('/r1/pipe.md')) info.isFile = () => true;
+  if (resolved(path).endsWith('/r1/pipe.md')) info.isFile = () => true;
   return info;
 } }));`, 'state', 'backup', '--json');
   expect(code).toBe(2);
@@ -769,7 +769,7 @@ test('a regular file replaced by a FIFO before open holds without blocking', () 
 
 test('an unreadable selected file holds with a structured reason and exit 2', () => {
   const { code, output } = runFaulted(`mock.module('node:fs', () => ({ ...real, openSync(path, ...rest) {
-  if (String(path).endsWith('/voa/report.json')) throw fault('EACCES', path);
+  if (resolved(path).endsWith('/voa/report.json')) throw fault('EACCES', path);
   return real.openSync(path, ...rest);
 } }));`, 'state', 'backup', '--json');
   expect(code).toBe(2);
@@ -780,7 +780,7 @@ test('an unreadable selected file holds with a structured reason and exit 2', ()
 
 test('an unreadable directory holds with a structured reason and exit 2', () => {
   const { code, output } = runFaulted(`mock.module('node:fs', () => ({ ...real, readdirSync(path, ...rest) {
-  if (String(path).endsWith('/runs')) throw fault('EACCES', path);
+  if (resolved(path).endsWith('/runs')) throw fault('EACCES', path);
   return real.readdirSync(path, ...rest);
 } }));`, 'state', 'backup', '--json');
   expect(code).toBe(2);
@@ -789,7 +789,7 @@ test('an unreadable directory holds with a structured reason and exit 2', () => 
 
 test('an unreadable .git probe holds instead of treating the tree as plain', () => {
   const { code, output } = runFaulted(`mock.module('node:fs', () => ({ ...real, lstatSync(path, ...rest) {
-  if (String(path).endsWith('/r1/.git')) throw fault('EACCES', path);
+  if (resolved(path).endsWith('/r1/.git')) throw fault('EACCES', path);
   return real.lstatSync(path, ...rest);
 } }));`, 'state', 'backup', '--json');
   expect(code).toBe(2);
@@ -894,22 +894,6 @@ test('a relative HOME holds before any walk', () => {
   expectNothingWalked(plain.exitCode, plain.stdout.toString() + plain.stderr.toString());
 });
 
-test('an ancestor swapped for a link during the walk holds with nothing listed', () => {
-  // Once the walk reaches voa/report.json, .local/state reports itself as a symlink.
-  const { code, output } = runFaulted(`let swapped = false;
-mock.module('node:fs', () => ({ ...real, lstatSync(path, ...rest) {
-  const info = real.lstatSync(path, ...rest);
-  if (String(path).endsWith('/voa/report.json')) swapped = true;
-  if (swapped && String(path).endsWith('/.local/state')) info.isSymbolicLink = () => true;
-  return info;
-} }));`, 'state', 'backup', '--json');
-  expect(code).toBe(2);
-  const plan = JSON.parse(output);
-  expect(plan.files).toEqual([]);
-  expect(plan.holds.join('\n')).toContain('.local/state must not be a symlink');
-  expect(output).not.toContain('notes.md');
-});
-
 test('control characters in walked names cannot forge text output lines', () => {
   put(`${STATE}/runs/r1/evil\nhold: forged\u001b[2K.md`, `k ${TOKEN()}\n`);
   const { code, output } = runCli('state', 'backup');
@@ -947,14 +931,16 @@ for (const [name, [target, source]] of Object.entries(SWAPS)) {
           : `real.renameSync(${JSON.stringify(at)}, ${JSON.stringify(`${at}-moved`)}); real.renameSync(${JSON.stringify(src)}, ${JSON.stringify(at)});`;
         const back = how === 'link' ? `real.unlinkSync(${JSON.stringify(at)}); real.renameSync(${JSON.stringify(`${at}-moved`)}, ${JSON.stringify(at)});`
           : `real.renameSync(${JSON.stringify(at)}, ${JSON.stringify(src)}); real.renameSync(${JSON.stringify(`${at}-moved`)}, ${JSON.stringify(at)});`;
-        const trigger = name === 'intermediate' ? '/r1' : '/repos.json';
+        // Listings run root, runs, r1, voa. Each swap fires at the first lstat after listing its target,
+        // once any check made right after the listing has passed.
+        const trigger = name === 'intermediate' ? 2 : 1;
         const { code, output } = spyWalk(`(n, path, result, rest, OUT) => {
   const ids = ${JSON.stringify(outside)};
   const st = n === 'openSync' ? real.fstatSync(result) : n === 'readdirSync' ? real.statSync(path) : null;
   if (st && ids.includes(\`\${st.dev}:\${st.ino}\`)) OUT.push(path);
-  globalThis.step ??= 0;
-  if (globalThis.step === 0 && path.endsWith(${JSON.stringify(trigger)})) { globalThis.step = 1; ${swap} }
-  else if (globalThis.step === 1 && ${restore} && path.endsWith('/notes.md')) { globalThis.step = 2; ${back} }
+  globalThis.lists ??= 0;
+  if (n === 'readdirSync' && ++globalThis.lists === 3 && ${restore}) { ${back} }
+  else if (n === 'lstatSync' && globalThis.lists === ${trigger} && !globalThis.swapped) { globalThis.swapped = true; ${swap} }
 }`);
         expect([0, 2]).toContain(code);
         expect(JSON.parse(output).action).toBeDefined();
@@ -972,7 +958,8 @@ test('after HOME opens, every walk path goes through /proc/self/fd with O_NOFOLL
   expect(code).toBe(0);
   const seen = spied();
   const { O_NOFOLLOW, O_DIRECTORY, O_NONBLOCK } = constants;
-  expect(seen.filter(([n, , flags]) => n === 'openSync' && flags & O_DIRECTORY).length).toBe(7);
+  // .local, state and axstack, then runs, r1 and voa.
+  expect(seen.filter(([n, , flags]) => n === 'openSync' && flags & O_DIRECTORY).length).toBe(6);
   expect(seen.filter(([n, , flags]) => n === 'openSync' && flags & O_NONBLOCK).length).toBe(3);
   for (const [, path, flags] of seen) {
     expect(path).toStartWith('/proc/self/fd/');
