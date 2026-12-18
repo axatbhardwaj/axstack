@@ -267,3 +267,67 @@ test('target: mixed shapes, extra keys and invalid values leave the scope unknow
   }
   expect(run(['--help']).stdout).toContain('exactly {repo, ref} or {repo, pr}');
 });
+
+// ---- Review round 1: strict repository and branch grammar on every side ----
+const repoCase = (ref, tgt) => compare({ reference: reference('dev', ref), target: { repo: tgt, ref: 'dev' }, forge: null });
+const branchCases = value => ({
+  'every side, typed ref': compare({ reference: reference(value), target: { repo: REPO, ref: value }, forge: FORGE.stable(value) }),
+  'every side, pr': compare({ reference: reference(value), target: PR_TARGET, forge: FORGE.stable(value) }),
+  'reference only': compare({ reference: reference(value), target: { repo: REPO, ref: 'dev' }, forge: null }),
+  'typed ref only': compare({ reference: reference(), target: { repo: REPO, ref: value }, forge: null }),
+  'forge base only': compare({ reference: reference(), target: PR_TARGET, forge: FORGE.stable(value) }),
+});
+
+test('grammar: matching invalid repositories and branches on any side are unknown, never a pass', () => {
+  const badRepos = ['owner/.', 'owner/..', 'owner/_repo', '-owner/repo', '_owner/repo', `${'a'.repeat(101)}/repo`,
+    `owner/${'a'.repeat(101)}`, 'owner/repo/x', 'owner', '/repo', 'owner/', 'owner/.repo', 'owner/re po'];
+  for (const bad of badRepos) {
+    for (const [name, result] of Object.entries({ both: repoCase(bad, bad), reference: repoCase(bad, REPO), target: repoCase(REPO, bad) })) {
+      expect({ bad, name, code: result.code, repo: result.states.repo }).toEqual({ bad, name, code: 2, repo: 'unknown' });
+    }
+  }
+  const badBranches = ['-dev', '_dev', 'a'.repeat(201), 'dev/', '/dev', 'dev.', '.dev', 'a/.b', 'dev.lock', 'a/b.lock/c',
+    'a//b', 'a..b', 'a@{b', 'de v', 'dev~1', 'dev^', 'de:v', 'de\\v', 'dev*'];
+  for (const bad of badBranches) {
+    for (const [name, result] of Object.entries(branchCases(bad))) {
+      expect({ bad, name, code: result.code, branch: result.states.branch }).toEqual({ bad, name, code: 2, branch: 'unknown' });
+    }
+  }
+  // The grammar bounds are inclusive.
+  const longRepo = `${'a'.repeat(100)}/${'b'.repeat(100)}`;
+  expect(repoCase(longRepo, longRepo.toUpperCase()).code).toBe(0);
+  expect(repoCase('a.b_c/x-y.z', 'a.b_c/x-y.z').code).toBe(0);
+  for (const result of Object.values(branchCases('a'.repeat(200))).slice(0, 2)) expect(result.code).toBe(0);
+  expect(run(['--help']).stdout).toContain('never trimmed, case-folded, decoded or normalised');
+});
+
+// Look-alike vectors, kept local until the shared strict-input fixtures merge.
+const LOOKALIKES = [
+  { name: 'zero-width space', suffix: '\u200b' }, { name: 'zero-width joiner', suffix: '\u200d' },
+  { name: 'word joiner', suffix: '\u2060' }, { name: 'soft hyphen', suffix: '\u00ad' }, { name: 'right-to-left mark', suffix: '\u200f' },
+  { name: 'variation selector', suffix: '\ufe0f' }, { name: 'combining acute', suffix: '\u0301' },
+  { name: 'byte order mark', suffix: '\ufeff' }, { name: 'no-break space', suffix: '\u00a0' },
+  { name: 'full-width e', replace: ['e', '\uff45'] }, { name: 'Cyrillic e', replace: ['e', '\u0435'] },
+  { name: 'replacement character', suffix: '\ufffd' }, { name: 'lone surrogate', suffix: '\ud800' },
+  { name: 'percent-escape', replace: ['e', '%65'] }, { name: 'case', upper: true },
+];
+const apply = (value, v) => (v.upper ? value.toUpperCase() : v.replace ? value.replace(...v.replace) : `${value}${v.suffix}`);
+
+test('look-alike sweep: no repository or branch variant on any side passes', () => {
+  for (const vector of LOOKALIKES) {
+    const repo = apply(REPO, vector);
+    const repoResults = { both: repoCase(repo, repo), reference: repoCase(repo, REPO), target: repoCase(REPO, repo) };
+    for (const [side, result] of Object.entries(repoResults)) {
+      // Repositories compare case-insensitively by design, so only the case vector may match there.
+      const want = vector.upper ? 0 : 2;
+      expect({ vector: vector.name, side, code: result.code }).toEqual({ vector: vector.name, side, code: want });
+    }
+    for (const [side, result] of Object.entries(branchCases(apply('dev', vector)))) {
+      // An upper-case branch on every side is another valid branch, so the case vector is judged one side at a time.
+      if (vector.upper && side.startsWith('every side')) continue;
+      const want = vector.upper ? 'fail' : 'unknown';
+      expect({ vector: vector.name, side, code: result.code, branch: result.states.branch })
+        .toEqual({ vector: vector.name, side, code: 2, branch: want });
+    }
+  }
+});
