@@ -1,23 +1,23 @@
 ---
 name: axstack-teach
-description: Use for explicit tutoring, quiz or mastery requests with Socratic questions, adversarial review and T3 inline visuals when possible.
+description: When the user explicitly asks to be taught, tutored, quizzed, or drilled to mastery on a topic ("teach me", "tutor me", "quiz me", "drill me", "help me master"), use axstack-teach to run a Socratic tutoring loop with adversarial review and T3 inline visuals when possible.
 ---
 
 # Teach
 
 Before acting, load [contracts](../axstack/references/contracts.md) and follow
-their lifecycle and audit links. Use [parallel delivery](../axstack/references/parallel-first.md#ready-work)
-and [worker limits](../axstack/references/t3-runtime.md#brief-and-return).
+their lifecycle and audit links. Use [parallel delivery](../axstack/references/parallel-first.md#ready-work).
+Workers keep their assigned scope and never dispatch.
 Name the private `<run dir>/evidence/<dispatch>/` folder in each dispatch brief.
-Load [T3 runtime](../axstack/references/t3-runtime.md) only immediately before
-actual profile dispatch.
+Ordinary work in the current chat needs no launch preflight;
+load the [T3 runtime boundary](../axstack/references/t3-runtime.md) only
+immediately before an actual profile dispatch.
 
 ## Default Socratic loop
 
 Follow the vendored [Socratic tutoring protocol](SOCRATIC-TUTOR.md) verbatim by default.
 
-Route [one-off questions](SOCRATIC-TUTOR.md#guard-confirm-intent-before-starting)
-to [Explain](../axstack-explain/SKILL.md).
+Never start a Socratic tutoring quiz for one-off explain questions ("explain X", "what is X", "how does X work"); route those to [Explain](../axstack-explain/SKILL.md).
 
 ## Axstack layers on top
 
