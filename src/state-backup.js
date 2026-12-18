@@ -4,7 +4,7 @@ import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync,
   readdirSync, rmSync, writeFileSync,
 } from 'node:fs';
-import { boundRepo, defaultRun, errorReason, verifyBound } from './repo-binding.js';
+import { boundRepo, defaultRun, errorReason, stateDirHold, validHome, verifyBound } from './repo-binding.js';
 import { scanText } from './secret-scan.js';
 
 export { defaultRun };
@@ -375,6 +375,13 @@ export function stateBackup({
 }) {
   const holds = [];
   const host = hostname();
+  // Check HOME and every state ancestor before any walk, because a relative HOME or a linked ancestor would
+  // list and read files outside the state tree.
+  const unsafe = validHome(home) ? stateDirHold(home) : 'HOME must be an absolute path';
+  if (unsafe) {
+    return { action: 'hold', repo: null, branch: `host/${host}`, files: [], skippedLarge: [], findings: [], binary: 0,
+      bytes: 0, holds: [unsafe], largest: [] };
+  }
   if (!HOST.test(host)) holds.push('hostname must match ^[a-z0-9][a-z0-9-]*$');
   const binding = boundRepo(home, 'state');
   const record = 'record' in binding ? binding.record : null;
