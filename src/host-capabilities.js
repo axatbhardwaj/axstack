@@ -190,7 +190,14 @@ function allFlags(records, keys) {
 
 // Every count already matched the grammar, so Number() is exact.
 const toCount = (raw) => (raw === undefined || raw === 'err' ? undefined : Number(raw));
-const meminfoCount = (raw) => (raw === 'err' ? undefined : Number(/ (\d+) kB$/.exec(raw)[1]));
+const meminfoCount = (raw) => Number(/ (\d+) kB$/.exec(raw)[1]);
+// Both memory facts come from one read, so they count together or not at all.
+function memoryPair(records, key) {
+  const total = records.get('mem.total');
+  const available = records.get('mem.available');
+  if (total === 'err' || available === 'err') return undefined;
+  return meminfoCount(records.get(key));
+}
 
 // A regular executable file is true only once `methods` exited 0. A present
 // file that did not answer is unknown, because the one-time Allow click may
@@ -271,8 +278,8 @@ const DERIVE = Object.freeze({
   lid: ({ records }) => deriveLid(records),
   ac: (parsed) => deriveAc(parsed),
   cpus: ({ records }) => toCount(records.get('cpus')),
-  'mem.total.kib': ({ records }) => meminfoCount(records.get('mem.total')),
-  'mem.available.kib': ({ records }) => meminfoCount(records.get('mem.available')),
+  'mem.total.kib': ({ records }) => memoryPair(records, 'mem.total'),
+  'mem.available.kib': ({ records }) => memoryPair(records, 'mem.available'),
 });
 
 // A new object per fact, so that no two facts share state.
