@@ -155,8 +155,9 @@ function ciFresh({ baseTipOid, ciRuns, ciRunsTruncated }, base, head) {
   }
   const staleRuns = latestRuns.filter(run => run.testedBaseSha !== baseTipOid);
   if (staleRuns.length) return fact('fail', { baseTipOid, staleRuns,
-    // GitHub can fire a reopen before it recomputes the merge ref, so wait for the new first parent.
-    hint: "wait until the PR's merge_commit_sha has the current base tip as first parent, then close and reopen"
+    // Retarget a stalled merge ref, because even a clean PR can retain an outdated first parent.
+    hint: "wait until the PR's merge_commit_sha has the current base tip as first parent"
+      + " (if it does not within a few minutes, retarget the base away and back), then close and reopen"
       + " the PR to get a fresh event; a re-run reuses the old event's merge commit" });
   return fact('pass', { baseTipOid, latestRuns });
 }
