@@ -29,6 +29,9 @@ const GRID = {
   'bind-help': ['0>1'],
   'bind-bare': ['1>2'],
   'fleet-view-help': ['1>0'],
+  'state-help': ['0>1'],
+  'state-backup': ['1>2'],
+  'state-backup-help': ['1>0'],
 };
 // Export probes run outside the guide runner, so that its ban on --svg-out and --browser stays intact.
 // Chromium is always missing. The last two are controls, because figure export skips the label check
@@ -59,6 +62,9 @@ const entrypoints = {
   'axstack fleet view': { script: ['bin/axstack.js', 'fleet', 'view'], flags: { '--help': null } },
   // Bind may only print help or hold without naming a repository, so that it never reaches gh.
   'axstack bind': { script: ['bin/axstack.js', 'bind'], flags: { '--yes': null, '--help': null } },
+  // State backup only previews the fixture home, so that nothing outside it is read or written.
+  'axstack state': { script: ['bin/axstack.js', 'state'], flags: { '--yes': null, '--help': null } },
+  'axstack state backup': { script: ['bin/axstack.js', 'state', 'backup'], flags: { '--help': null } },
   'bun skills/axstack/scripts/mermaid-check.js': {
     script: ['skills/axstack/scripts/mermaid-check.js'], flags: { '--overview': null }, positional: FILE,
   },
@@ -84,7 +90,9 @@ const stated = ({ info }) => Object.fromEntries(info.split(/\s+/).map(pair => pa
 const safePath = (path) => FILE.test(path);
 
 function command(line, helpers) {
-  const prefix = Object.keys(entrypoints).find(name => line === name || line.startsWith(`${name} `));
+  // The longest matching name wins, so that `axstack state backup` never reads as `axstack state`.
+  const prefix = Object.keys(entrypoints).filter(name => line === name || line.startsWith(`${name} `))
+    .sort((a, b) => b.length - a.length)[0];
   if (!prefix) throw Error(`not an allowlisted command: ${line}`);
   const { script, flags, positional, offline } = entrypoints[prefix];
   const args = line.slice(prefix.length).trim().split(/\s+/).filter(Boolean);
@@ -177,6 +185,8 @@ test('the guide runner refuses flags, paths and live probes outside its scenario
     'bun skills/axstack/scripts/pr-digest.js --input digest.json',
     'axstack bind --context owner/repo',
     'axstack bind --apply',
+    'axstack state backup --json --yes',
+    'axstack state restore',
   ]) expect(() => command(line, root), line).toThrow();
 });
 
