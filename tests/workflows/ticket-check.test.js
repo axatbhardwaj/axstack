@@ -1,3 +1,4 @@
+import { audited } from './scope-audit-fixture.js';
 import { afterAll, expect, test } from 'bun:test';
 import { render } from '../../skills/axstack/vendor/pele/pele.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -16,7 +17,7 @@ const glossary = [
 function draft() {
   const ticket = (id, outcome, dependencies) => ({
     paths: [`${id}/**`], testPaths: [`${id}/test.js`],
-    id, revision, outcome, dependencies, requirementIds: ['R1'],
+    source: 'spec', id, revision, outcome, dependencies, requirementIds: ['R1'],
     exclusions: ['Live configuration'], owner: 'Example integration owner',
     target: 'Disposable harness fixture', acceptanceChecks: ['Observe the expected fixture path'],
     falseSuccess: 'The command exits zero without checking the fixture',
@@ -289,7 +290,7 @@ test('a kindless map keeps the original summary', () => {
 });
 
 function withDiagram(plan, ...args) {
-  return check({ ...plan, designDiagram: check(plan, '--mermaid').out }, ...args);
+  return check(audited({ ...plan, designDiagram: check(plan, '--mermaid').out }), ...args);
 }
 
 const diagram = `---
@@ -326,7 +327,7 @@ test('reject missing and stale diagrams, normalizing only CRLF and trailing whit
   const message = 'designDiagram does not match the generated diagram; run ticket-check --mermaid <draft>';
   rejected(draft(), message);
   rejected({ ...draft(), designDiagram: ` ${diagram}` }, message);
-  expect(check({ ...draft(), designDiagram: `${diagram.replaceAll('\n', '\r\n')} ` }).exitCode).toBe(0);
+  expect(check(audited({ ...draft(), designDiagram: `${diagram.replaceAll('\n', '\r\n')} ` })).exitCode).toBe(0);
   expect(check({ ...draft(), designDiagram: 'old' }, '--mermaid').out).toBe(diagram);
   expect(check(null, '--mermaid').exitCode).toBe(1);
 });
@@ -353,7 +354,7 @@ test('single kindless diagrams have a Tickets group and no matrix class', () => 
 function changed(text, id = 'T1', plan = draft()) {
   const file = `${scratch}/changes`;
   writeFileSync(file, text);
-  return check({ designDiagram: diagram, ...plan }, '--ticket', id, '--changed', file);
+  return check(audited({ designDiagram: diagram, ...plan }), '--ticket', id, '--changed', file);
 }
 
 test('count plain paths, status records and both sides of copies and renames', () => {
@@ -496,7 +497,7 @@ function overview(plan) {
   expect(out.match(/^flowchart TB$/gm)).toHaveLength(1);
   const realEdges = out.match(/^ {2}tkt_\w+ -->/gm) ?? [];
   if (realEdges.length <= 25) expect(labelSize(out)).toBeGreaterThanOrEqual(12);
-  expect(check({ ...plan, designDiagram: out }).exitCode).toBe(0);
+  expect(check(audited({ ...plan, designDiagram: out })).exitCode).toBe(0);
   return out;
 }
 
@@ -598,7 +599,7 @@ test('when no tier fits, retain requirement and sync details in source and summa
   }
   plan.tickets.at(-1).dependencies.push('sync-1');
   const out = overview(plan);
-  const summary = check({ ...plan, designDiagram: out }).out;
+  const summary = check(audited({ ...plan, designDiagram: out })).out;
   expect(summary).toContain('Checked 18 tickets, 18 accepted requirements.');
   for (const detail of [...plan.tickets.map(ticket => `${ticket.id}: ${ticket.requirementIds[0]}`),
     'concept-1.read -> sync-8 -> concept-9.read', 'sync-1 -> sync-8']) {
@@ -652,7 +653,7 @@ test('60 tickets with 12 fan-out syncs retain every edge in compact comments and
   const out = overview(plan);
   expect(out).toContain('  subgraph Merge order');
   expect(out).not.toContain(' ~~~ ');
-  const summary = check({ ...plan, designDiagram: out }).out;
+  const summary = check(audited({ ...plan, designDiagram: out })).out;
   for (const sync of plan.tickets.slice(48)) {
     const edge = `${sync.when} -> ${sync.id} -> ${sync[effectField][0]}`;
     expect(out).toContain(`  %%   ${edge}\n`);
@@ -665,3 +666,51 @@ test('18 concepts and five syncs fall back to compact when even pairs with 21 to
   connect(plan, [[16, 2], [2, 18], [14, 7], [12, 10], [1, 8]]);
   expect(overview(plan)).toContain('  subgraph Merge order');
 });
+
+test('unaudited tickets cannot admit work or claim a path', () => {
+  const plan = { ...draft(), designDiagram: diagram };
+  const file = `${scratch}/owned`;
+  writeFileSync(file, 'T1/a');
+  const results = [check(plan), check(plan, '--ticket', 'T1', '--changed', file)];
+  expect(results.map(result => result.exitCode)).toEqual([1, 1]);
+  for (const result of results) expect(result.err).toContain('scope audit');
+});
+
+test('blind input includes the full ticket and excludes earlier answers and map metadata', () => {
+  const map = audited(draft());
+  const before = check(map, '--audit-packet');
+  expect(before.exitCode).toBe(0);
+  const packet = JSON.parse(before.out);
+  expect(packet.proposals.map(item => item.ticket)).toEqual(map.tickets);
+  expect(packet.proposals[0].ticketDigest).toBe(map.scopeAudit.votes.T1[0].ticketDigest);
+  delete map.scopeAudit.votes;
+  expect(check({ ...map, decision: 'drop' }, '--audit-packet')).toEqual(before);
+  expect(check(map, '--mermaid').exitCode).toBe(0);
+  map.tickets[0].scopeAudit = { votes: [] };
+  expect(check(map, '--audit-packet').exitCode).toBe(1);
+  delete map.tickets[0].scopeAudit;
+  delete map.tickets[0].source;
+  expect(check(map, '--audit-packet').exitCode).toBe(1);
+});
+
+for (const state of ['edited acceptance', 'changed source', 'missing seat', 'drop', 'ask-axat']) {
+  test(`normal and path checks reject ${state} anywhere in the map`, () => {
+    const plan = audited({ ...draft(), designDiagram: diagram });
+    const votes = plan.scopeAudit.votes.T2;
+    if (state === 'edited acceptance') plan.tickets[1].acceptanceChecks[0] += ' and expand scope';
+    else if (state === 'changed source') plan.tickets[1].source = 'idea';
+    else if (state === 'missing seat') votes.pop();
+    else for (const vote of votes) {
+      vote.verdict = state;
+      vote.specLine = 'none';
+      vote.need = state === 'drop' ? 'none' : { kind: 'external', ref: 'logs/failure.txt' };
+    }
+    const file = `${scratch}/owned`;
+    writeFileSync(file, 'T1/a');
+    for (const result of [check(plan), check(plan, '--ticket', 'T1', '--changed', file)]) {
+      expect(result.exitCode).toBe(1);
+      expect(result.err).toContain('scope audit "T2"');
+      expect(result.out).toBe('');
+    }
+  });
+}
