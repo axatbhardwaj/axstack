@@ -148,5 +148,17 @@ describe('host check sync with host-capabilities, context-hosts and host-placeme
     expect(cap.facts.find((f) => f.name === 'card.denies')?.value).toEqual(['browser-test', 'teams-read']);
     expect(cap.placement['browser-test']).toEqual({ state: 'excluded', reason: 'denied by host card' });
     expect(cap.placement['teams-read']).toEqual({ state: 'excluded', reason: 'denied by host card' });
+
+    // When an executable ardia binary exists, host check skips `ardia methods` (never executes ardia) and reports probe.ardia.cli unknown.
+    const ardiaDir = join(home, '.local/share/ardia-gpui/ProgramsV3/cli/current/bin');
+    mkdirSync(ardiaDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(ardiaDir, 'ardia'), '#!/bin/sh\nprintf x > "$HOME/sync-ardia-ran"\nexit 0\n', { mode: 0o755 });
+    chmodSync(join(ardiaDir, 'ardia'), 0o755);
+    const withArdia = Bun.spawnSync([BUN_BIN, ENTRY, 'host', 'check', '--json'], {
+      cwd: ROOT, env: { HOME: home, PATH: `${bin}:${process.env.PATH}`, LC_ALL: 'C' }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: 15000,
+    });
+    expect(withArdia.exitCode, withArdia.stderr.toString()).toBe(0);
+    expect(JSON.parse(withArdia.stdout.toString()).groups.capability.facts.find((f) => f.name === 'probe.ardia.cli')).toMatchObject({ status: 'unknown', value: null });
+    expect(() => readFileSync(join(home, 'sync-ardia-ran'))).toThrow();
   });
 });
