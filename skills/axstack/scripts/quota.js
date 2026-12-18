@@ -14,7 +14,7 @@ Commands:
   pick         One role target (--role ID) or a judged Council panel (--role axstack-council | --council);
                each pick has target (delegate_task) and modelSelection (t3_thread_launch)
   rebalance    Plan idle thread changes for t3_thread_configure (never changes threads)
-  default      Saved New-chat default via axstack-owner pacing; dry-run unless --apply
+  default      Saved New-chat default via axstack-owner pacing (Opus medium); dry-run unless --apply
   hold         Treat --lab as exhausted until --until ISO
   clear-hold   Remove the manual hold for --lab
   spend report  Price-weighted turn spend by work, lab and host from export files (spend --help)
@@ -45,6 +45,7 @@ Flags:
                       author complex pins Astra medium and holds, sweeper maintenance pins Haiku medium with
                       --tokens up to 80000; planning uses --council
   --current MODEL     Owner hysteresis: keep any eligible incumbent unless a challenger leads by 10 headroom
+  --security          Owner or driver pick only: use Opus high instead of routine Opus medium
   --threads FILE      T3 thread reads annotated with role axstack-owner or axstack-driver
   --cooldown-mins N   Minimum minutes since last recorded switch (default 180)
   --threshold N       Minimum headroom lead in points (default 20); blocked pools override both guards
@@ -64,7 +65,7 @@ or secrets; refused when it names --settings, --threads or --usage-file) and, on
 const VALUE = ['--settings', '--usage-file', '--cache-file', '--now', '--catalog-dir', '--role', '--lab', '--tokens',
   '--mode', '--current', '--until', '--threads', '--threshold', '--cooldown-mins', '--purpose', '--phase'];
 const MULTI = ['--author-lab', '--exclude'];
-const BOOL = ['--no-cache', '--json', '--apply', '--dry-run', '--council', '--record', '--budget'];
+const BOOL = ['--no-cache', '--json', '--apply', '--dry-run', '--council', '--record', '--budget', '--security'];
 
 export function parseArgs(argv) {
   const [command, ...rest] = argv;
@@ -87,7 +88,9 @@ export function parseArgs(argv) {
   f['--author-lab'] = f['--author-lab'].map(labOf);
   f['--exclude'] = f['--exclude'].map(labOf);
   if (f['--apply'] && f['--dry-run']) throw Error('conflicting --apply and --dry-run');
-  for (const flag of ['--role', '--council', '--purpose', '--phase', '--budget']) if (f[flag] && command !== 'pick') throw Error(`${flag} requires pick`);
+  for (const flag of ['--role', '--council', '--purpose', '--phase', '--budget', '--security']) {
+    if (f[flag] && command !== 'pick') throw Error(`${flag} requires pick`);
+  }
   if (command === 'pick') {
     for (const flag of ['--apply', '--dry-run', '--until']) if (f[flag]) throw Error(`${flag} does not apply to pick`);
   }
@@ -225,9 +228,10 @@ async function run(f) {
       const role = f['--council'] ? 'axstack-council' : f['--role'];
       if (!role) throw Error('pick needs --role or --council');
       if (!ROLES.includes(role)) throw Error(`unknown role ${role}`);
+      if (f['--security'] && !['axstack-owner', 'axstack-driver'].includes(role)) throw Error('--security requires an owner or driver pick');
       const request = { role, current: f['--current'], lab: f['--lab'], authorLabs: f['--author-lab'], exclude: f['--exclude'],
         mode: f['--mode'], purpose: f['--purpose'], tokens: f['--tokens'] === undefined ? undefined : Number(f['--tokens']),
-        phase: f['--phase'], budget: f['--budget'] };
+        phase: f['--phase'], budget: f['--budget'], security: f['--security'] };
       checkRequest(request);
       // A reviewer without writer provenance holds before probing, so that no telemetry is read for it.
       const gap = provenanceGap(request);
