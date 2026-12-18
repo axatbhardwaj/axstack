@@ -87,8 +87,9 @@ Allow list: a pointer is non-PR only when it fully matches one of these closed g
   {repo, path}, where repo is a repoSlug and ref a branchName. A typed field counts as non-PR only when it also fully
   matches its token grammar (repo token/token, ref token segments joined by /, path token segments with dotted
   token extensions), because a slug or refname such as pull/8 or pull/8/head can carry a PR; otherwise it is
-  unresolved. Any other target shape is untyped and its string leaves are pointers; a pr key in it is unresolved.
-  Prose is never read.
+  unresolved. Any other target shape is untyped and its string leaves are pointers; a pr key in it is unresolved,
+  and so is a PR-like key. Untyped paths use schema names (repo, ref, path, pr, runId), [key N] for other keys and
+  [i] for array entries, so no key text reaches the output. Prose is never read.
 Strict input: lib/strict-input.js supplies these rows; none trims, case-folds, percent-decodes or normalizes.
     decodeUtf8   --input is decoded with a fatal UTF-8 decoder; invalid UTF-8 or a BOM is invalid input (exit 1)
     repoSlug     owner/name with GitHub's rules (owner 1-39 alphanumerics with single inner hyphens; name
@@ -304,6 +305,23 @@ function typedTarget(target) {
   return null;
 }
 
+// An untyped step target is walked with fixed path components: its schema names (repo, ref, path, pr, runId) or
+// [key N] for any other key and [i] for array entries, so that no key text from the input reaches the output.
+// String leaves are pointers, and a PR-like key holds by the typed-field check.
+const TARGET_KEYS = ['repo', 'ref', 'path', 'pr', 'runId'];
+function untypedTarget(value, path, pointers, held) {
+  if (Array.isArray(value)) {
+    for (const [i, v] of value.entries()) untypedTarget(v, `${path}[${i}]`, pointers, held);
+  } else if (isObject(value)) {
+    for (const [n, [key, v]] of Object.entries(value).entries()) {
+      const at = `${path}.${TARGET_KEYS.includes(key) ? key : `[key ${n}]`}`;
+      if (!TARGET_KEYS.includes(key) && prLike(key)) held.push(at);
+      untypedTarget(v, at, pointers, held);
+    }
+  } else if (typeof value === 'string') pointers.push([path, value]);
+  return { pointers, held };
+}
+
 function stringLeaves(value, path, out) {
   if (typeof value === 'string') out.push([path, value]);
   else if (Array.isArray(value)) for (const [i, v] of value.entries()) stringLeaves(v, `${path}[${i}]`, out);
@@ -324,11 +342,12 @@ export function deriveScope(hold, holdOut) {
   const resolved = validateWaitRecord(hold.record).length === 0 && hold.record.recordType === 'waiting-turn'
     && state('shape') === 'pass' && state('authority-source') === 'pass';
   const prose = new Set(Array.isArray(holdOut?.prose) ? holdOut.prose : []);
-  const pointers = [...stringLeaves(hold.record, 'record', []), ...(typed ? [] : stringLeaves(target, 'step.target', []))];
+  const walked = typed ? { pointers: [], held: [] } : untypedTarget(target, 'step.target', [], []);
+  const pointers = [...stringLeaves(hold.record, 'record', []), ...walked.pointers];
   const prs = new Set();
   // A typed field outside its token grammar is unresolved, so that it never names a PR the forge check skips.
   const unresolved = typed ? Object.keys(TARGET_FIELDS).filter((field) => typeof typed[field] === 'string'
-    && !TARGET_FIELDS[field].test(typed[field])).map((field) => `step.target.${field}`) : [];
+    && !TARGET_FIELDS[field].test(typed[field])).map((field) => `step.target.${field}`) : [...walked.held];
   for (const [path, value] of pointers) {
     if (prose.has(path)) continue;
     if (path.startsWith('record.') && !POINTER_PATH.test(path)) {
@@ -343,7 +362,7 @@ export function deriveScope(hold, holdOut) {
   if (typed?.pr !== undefined) prs.add(prKey(typed.repo, typed.pr));
   else if (prTarget) unresolved.push('step.target.pr');
   const prWait = hold.record?.waitKind === 'own-pr-ci-review' || prs.size > 0 || unresolved.length > 0 || prTarget;
-  return { resolved, prs: [...prs], unresolved, prWait };
+  return { resolved, prs: [...prs], unresolved: [...new Set(unresolved)], prWait };
 }
 
 // Identity: exactly one distinct PR, and the forge coordinates match it before any read. No read without forge input.
