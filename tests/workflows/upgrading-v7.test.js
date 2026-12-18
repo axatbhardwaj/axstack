@@ -21,30 +21,57 @@ const guide = readFileSync(`${root}/docs/upgrading-v7.md`, 'utf8');
 const before6 = process.env.UPGRADE_V7_BEFORE_ROOT;
 const F = 'bun skills/axstack/scripts/forge-collect.js collect';
 
-// Real input: each case once, with its exact command, both exits and the 7.0.0 output it must show.
+const W = 'bun skills/axstack/scripts/wait-record.js read --thread thr-1 --run run-B --state-dir $STATE --host-for-test io';
+const H = 'bun skills/axstack/scripts/hold-check.js classify';
+
+// Real input: each case once, with its exact command, both exits and the 7.0.0 output it must show. A probe case
+// instead binds what its runner observes on each version.
 const REAL = [
   { id: 'forge-renamed', before: 0, exit: 2, command: `${F} --repo old-owner/app --pr 7 --json`,
     says: 'returned pull request mismatch: repository, url repository' },
   { id: 'forge-enterprise', before: 0, exit: 2, command: `${F} --repo corp/app --pr 7 --json`,
     says: 'returned pull request mismatch: url' },
-  { id: 'forge-owner-refused', before: 2, exit: 1, command: `${F} --repo my_org/other --pr 7 --json`,
+  { id: 'forge-managed-user', before: 0, exit: 1, command: `${F} --repo alex_octo/app --pr 7 --json`,
+    says: 'expected --repo OWNER/NAME and --pr N' },
+  { id: 'forge-owner-refused', before: 2, exit: 1, command: `${F} --repo my-org-/other --pr 7 --json`,
     says: 'expected --repo OWNER/NAME and --pr N' },
   { id: 'forge-number-refused', before: 2, exit: 1, command: `${F} --repo new-owner/app --pr 9999999999999999 --json`,
     says: 'expected --repo OWNER/NAME and --pr N' },
-  { id: 'hold-pr-valid', before: 2, exit: 0, command: 'bun skills/axstack/scripts/hold-check.js classify --input hold-pr.json --json',
+  { id: 'forge-help', before: 0, exit: 0, command: 'bun skills/axstack/scripts/forge-collect.js --help',
+    says: 'repository nameWithOwner and repository.pullRequest(number)' },
+  { id: 'hold-pr-valid', before: 2, exit: 0, command: `${H} --input hold-pr.json --json`, says: '"decision":"reversible-step"' },
+  { id: 'hold-pr-null', before: 2, exit: 0, command: `${H} --input hold-pr-null.json --json`,
     says: '"decision":"reversible-step"' },
+  { id: 'hold-pr-paused', before: 2, exit: 2, command: `${H} --input hold-pr-paused.json --json`,
+    says: '"term":"shape","state":"pass"' },
+  { id: 'hold-help', before: 0, exit: 0, command: 'bun skills/axstack/scripts/hold-check.js --help',
+    says: 'dependency.pr may be absent on legacy records' },
+  { id: 'wait-help', before: 0, exit: 0, command: 'bun skills/axstack/scripts/wait-record.js --help',
+    says: '16 levels deep and 16,384 values' },
   { id: 'host-short-help', before: 0, exit: 1, command: 'axstack host -h', says: 'host: expected check or --help' },
   { id: 'host-mixed-help', before: 0, exit: 1, command: 'axstack host --yes --help', says: 'host: expected check or --help' },
   { id: 'host-check-help', before: 1, exit: 0, command: 'axstack host check --help', says: 'axstack host check [--require <tool>]' },
   { id: 'host-help-text', before: 0, exit: 0, command: 'axstack host --help', says: 'axstack host check [--require <tool>]' },
   { id: 'host-bare', before: 1, exit: 1, command: 'axstack host', says: 'host: expected check or --help' },
-  { id: 'workflow-late', before: 1, exit: 0, probe: true },
-  { id: 'workflow-clock-forward', before: 1, exit: 0, probe: true },
-  { id: 'workflow-clock-back', before: 0, exit: 1, probe: true },
-  { id: 'bin-old-env', before: 0, exit: 1, probe: true },
+  { id: 'workflow-late', probe: { before: { exit: 1, starts: 1 }, after: { exit: 0, starts: 3, cancelled: false } } },
+  { id: 'workflow-clock-forward', probe: { before: { exit: 1, starts: 1, cancelled: true },
+    after: { exit: 0, starts: 1, cancelled: false } } },
+  { id: 'workflow-clock-back', probe: { before: { exit: 0, starts: 1, cancelled: false },
+    after: { exit: 1, starts: 1, cancelled: true } } },
+  { id: 'bin-gnu-old-env', probe: { before: { exit: 0 }, after: { exit: 125, has: "env: invalid option -- 'S'" } } },
+  { id: 'bin-busybox-env', probe: { before: { exit: 0 }, after: { exit: 1, has: "env: invalid option -- 'S'" } } },
 ];
-// Hostile or malformed input: one class per input channel, each with exactly one probe.
-const CLASSES = ['github-answer', 'saved-read', 'wait-record', 'toml', 'proc-environ', 'cwd-bunfig'];
+// Hostile or malformed input: one class per input channel, each with exactly one probe bound like a case.
+const CLASSES = [
+  { id: 'github-answer', before: 0, exit: 2, command: `${F} --repo new-owner/app --pr 9 --json`,
+    says: 'returned pull request mismatch: number' },
+  { id: 'saved-read', before: 0, exit: 2, command: `${F} --input proto-once.json --json`,
+    says: 'pull request changed during collection: __proto__' },
+  { id: 'wait-record', before: 0, exit: 2, command: W, says: 'nesting depth' },
+  { id: 'toml', probe: { before: { exit: () => (Bun.version.startsWith('1.3.') ? 0 : 2) }, after: { exit: 2, has: 'held' } } },
+  { id: 'proc-environ', probe: { before: { exit: 0 }, after: { exit: 2, has: '/proc/self/environ unreadable' } } },
+  { id: 'cwd-bunfig', probe: { before: { preloadRan: true }, after: { preloadRan: false } } },
+];
 
 // Each entrypoint allows only the flags its scenarios need, and every file argument is one plain fixture name.
 const FILE = /^[\w-]+\.(json|md)$/;
@@ -62,6 +89,16 @@ const entrypoints = {
   },
   'bun skills/axstack/scripts/hold-check.js classify': {
     script: ['skills/axstack/scripts/hold-check.js', 'classify'], flags: { '--input': FILE, '--json': null },
+  },
+  // A script line without a verb may only print its help, so that no line runs it with other input.
+  'bun skills/axstack/scripts/forge-collect.js': {
+    script: ['skills/axstack/scripts/forge-collect.js'], flags: { '--help': null }, required: ['--help'],
+  },
+  'bun skills/axstack/scripts/hold-check.js': {
+    script: ['skills/axstack/scripts/hold-check.js'], flags: { '--help': null }, required: ['--help'],
+  },
+  'bun skills/axstack/scripts/wait-record.js': {
+    script: ['skills/axstack/scripts/wait-record.js'], flags: { '--help': null }, required: ['--help'],
   },
   // `axstack` runs the package's own npm bin through its shebang, as an installed command does, and may only print
   // help or the bare-host diagnostic, so that no line runs host checks against the real machine.
@@ -226,9 +263,11 @@ function play({ blocks }, helpers, last = blocks.length, before = false) {
 }
 
 // ---- Test-owned probes for inputs that cannot sit on the page --------------------------------------------
+// Each runner returns what it observed, so that the manifest binds the input and its result, not just an exit.
 
 // A fake t3 refuses `start` NOT_LOADED_STARTS times with T3's exact not-loaded message, then completes the run after
-// COMPLETE_MS; CLOCK_STEP_MS steps the wall clock after its first reading, as an NTP correction would.
+// COMPLETE_MS, and records its starts and any cancel; CLOCK_STEP_MS steps the wall clock after its first reading,
+// as an NTP correction would.
 const FAKE_T3 = `#!${process.execPath}
 const fs = require('fs');
 const dir = process.env.FAKE_T3_DIR, verb = process.argv[3];
@@ -245,7 +284,10 @@ if (verb === 'start') {
 } else if (verb === 'show') {
   const done = Date.now() - Number(fs.readFileSync(dir + '/started', 'utf8')) >= Number(process.env.COMPLETE_MS);
   console.log(JSON.stringify({ run: run(done ? 'completed' : 'running') }));
-} else console.log('{}');
+} else {
+  if (verb === 'cancel') fs.writeFileSync(dir + '/cancelled', '1');
+  console.log('{}');
+}
 `;
 const CLOCK = `const real = Date.now.bind(Date); let reads = 0; const step = Number(process.env.CLOCK_STEP_MS);
 Date.now = () => real() + (++reads > 1 ? step : 0);
@@ -258,33 +300,37 @@ function workflowProbe({ refusals = 0, step = 0, completeMs }) {
 try { await requireProbe(${JSON.stringify(`${dir}/t3`)}, '/nonexistent-base', 'axstack-probe', '1.0.0'); process.exit(0); }
 catch { process.exit(1); }
 `);
-    mkdirSync(`${dir}/t3-state`);
-    const env = isolatedEnv(dir, { FAKE_T3_DIR: `${dir}/t3-state`, NOT_LOADED_STARTS: String(refusals),
+    const state = `${dir}/t3-state`;
+    mkdirSync(state);
+    const env = isolatedEnv(dir, { FAKE_T3_DIR: state, NOT_LOADED_STARTS: String(refusals),
       CLOCK_STEP_MS: String(step), COMPLETE_MS: String(completeMs) });
-    return Bun.spawnSync([process.execPath, '--config=/dev/null', '--no-env-file', '--preload', `${dir}/clock.js`,
-      `${dir}/probe.js`], { cwd: dir, env }).exitCode;
+    const result = Bun.spawnSync([process.execPath, '--config=/dev/null', '--no-env-file', '--preload', `${dir}/clock.js`,
+      `${dir}/probe.js`], { cwd: dir, env });
+    return { exit: result.exitCode, starts: Number(readFileSync(`${state}/starts`, 'utf8')),
+      cancelled: existsSync(`${state}/cancelled`), out: `${result.stdout}${result.stderr}` };
   };
 }
 
-// The kernel passes a shebang's interpreter one argument holding the rest of the line. An env without -S (BusyBox,
-// coreutils before 8.30) takes "-S bun ..." as an unknown option, so that the npm bin fails before Bun starts.
-const OLD_ENV = `#!${process.execPath}
+// The kernel passes a shebang's interpreter one argument holding the rest of the line. An env without -S takes
+// "-S bun ..." as an unknown option: GNU coreutils before 8.30 exits 125 (EXIT_CANCELED), BusyBox exits 1.
+const OLD_ENV = (code) => `#!${process.execPath}
 const [first, ...rest] = process.argv.slice(2);
-if (first.startsWith('-')) { process.stderr.write("env: invalid option -- '" + first[1] + "'\\\\n"); process.exit(1); }
+if (first.startsWith('-')) { process.stderr.write("env: invalid option -- '" + first[1] + "'\\\\n"); process.exit(${code}); }
 process.exit(Bun.spawnSync([Bun.which(first), ...rest], { stdio: ['inherit', 'inherit', 'inherit'] }).exitCode);
 `;
-function shebangProbe(envKind) {
+function shebangProbe(oldCode) {
   return (helpers, dir) => {
     const bin = binOf(helpers);
     const [interpreter, ...arg] = readFileSync(`${helpers}/${bin}`, 'utf8').split('\n')[0].slice(2).trim().split(' ');
     expect(interpreter).toBe('/usr/bin/env');
     let env = interpreter;
-    if (envKind === 'old') {
+    if (oldCode !== undefined) {
       env = `${dir}/env`;
-      writeFileSync(env, OLD_ENV, { mode: 0o700 });
+      writeFileSync(env, OLD_ENV(oldCode), { mode: 0o700 });
     }
     const argv = [env, ...(arg.length ? [arg.join(' ')] : []), `${helpers}/${bin}`, '--version'];
-    return Bun.spawnSync(argv, { cwd: dir, env: isolatedEnv(dir) }).exitCode;
+    const result = Bun.spawnSync(argv, { cwd: dir, env: isolatedEnv(dir) });
+    return { exit: result.exitCode, out: `${result.stdout}${result.stderr}` };
   };
 }
 
@@ -295,8 +341,9 @@ function tomlProbe(config) {
     for (const sub of ['.config', '.config/axstack', '.config/axstack/harness', '.codex']) mkdirSync(`${dir}/${sub}`, { mode: 0o700 });
     writeFileSync(`${dir}/.config/axstack/harness/codex-status-line.toml`, '[tui]\nstatus_line = ["model"]\n', { mode: 0o600 });
     writeFileSync(`${dir}/.codex/config.toml`, config, { mode: 0o600 });
-    return Bun.spawnSync([process.execPath, '--config=/dev/null', '--no-env-file', `${helpers}/bin/axstack.js`, 'harness',
-      'doctor', '--json'], { cwd: dir, env: isolatedEnv(dir) }).exitCode;
+    const result = Bun.spawnSync([process.execPath, '--config=/dev/null', '--no-env-file', `${helpers}/bin/axstack.js`,
+      'harness', 'doctor', '--json'], { cwd: dir, env: isolatedEnv(dir) });
+    return { exit: result.exitCode, out: `${result.stdout}${result.stderr}` };
   };
 }
 
@@ -311,71 +358,83 @@ fs.readFileSync = function (path, ...rest) {
 function procProbe(helpers, dir) {
   writeFileSync(`${dir}/no-environ.js`, NO_ENVIRON);
   const env = isolatedEnv(dir, { BUN_OPTIONS: `--preload=${dir}/no-environ.js` });
-  return Bun.spawnSync([`${helpers}/${binOf(helpers)}`, 'host', '--help'], { cwd: dir, env }).exitCode;
+  const result = Bun.spawnSync([`${helpers}/${binOf(helpers)}`, 'host', '--help'], { cwd: dir, env });
+  return { exit: result.exitCode, out: `${result.stdout}${result.stderr}` };
 }
 
 // A bunfig.toml in the working directory preloads code into Bun. The probe runs the npm bin through its shebang
-// from such a directory and reports 0 when the preload ran and 1 when it did not.
+// from such a directory and reports whether the preload ran.
 function bunfigProbe(helpers, dir) {
   writeFileSync(`${dir}/bunfig.toml`, 'preload = ["./canary.js"]\n');
   writeFileSync(`${dir}/canary.js`, `require('fs').writeFileSync(${JSON.stringify(`${dir}/ran`)}, '1');\n`);
   Bun.spawnSync([`${helpers}/${binOf(helpers)}`, '--version'], { cwd: dir, env: isolatedEnv(dir) });
-  return existsSync(`${dir}/ran`) ? 0 : 1;
+  return { preloadRan: existsSync(`${dir}/ran`) };
 }
 
-const PROBES = [
-  { case: 'workflow-late', run: workflowProbe({ refusals: 2, completeMs: 300 }) },
-  { case: 'workflow-clock-forward', run: workflowProbe({ step: 20000, completeMs: 1000 }) },
-  { case: 'workflow-clock-back', run: workflowProbe({ step: -5000, completeMs: 15800 }) },
-  { case: 'bin-old-env', run: shebangProbe('old') },
-  { class: 'toml', before: () => (Bun.version.startsWith('1.3.') ? 0 : 2), exit: 2,
-    run: tomlProbe('[tui]\nstatus_line = ["model"]\n[a] x = 1\n') },
-  { class: 'proc-environ', before: 0, exit: 2, run: procProbe },
-  { class: 'cwd-bunfig', before: 0, exit: 1, run: bunfigProbe },
-  // Controls: an unchanged input keeps its result on both versions.
-  { control: 'workflow', before: 0, exit: 0, run: workflowProbe({ completeMs: 1000 }) },
-  { control: 'Codex config', before: 0, exit: 0, run: tomlProbe('[tui]\nstatus_line = ["model"]\n') },
-  { control: 'npm bin under GNU env', before: 0, exit: 0, run: shebangProbe('gnu') },
-];
-const probeExits = (probe) => {
-  const real = probe.case ? REAL.find(({ id }) => id === probe.case) : probe;
-  const old = typeof real.before === 'function' ? real.before() : real.before;
-  return { before: old, exit: real.exit };
+// Each probe runner, keyed by the case or class it shows. Controls show an unchanged input on both versions.
+const RUNNERS = {
+  'workflow-late': workflowProbe({ refusals: 2, completeMs: 300 }),
+  'workflow-clock-forward': workflowProbe({ step: 20000, completeMs: 1000 }),
+  'workflow-clock-back': workflowProbe({ step: -5000, completeMs: 15800 }),
+  'bin-gnu-old-env': shebangProbe(125),
+  'bin-busybox-env': shebangProbe(1),
+  toml: tomlProbe('[tui]\nstatus_line = ["model"]\n[a] x = 1\n'),
+  'proc-environ': procProbe,
+  'cwd-bunfig': bunfigProbe,
 };
+const CONTROLS = [
+  { name: 'workflow', run: workflowProbe({ completeMs: 1000 }), expect: { exit: 0, starts: 1, cancelled: false } },
+  { name: 'Codex config', run: tomlProbe('[tui]\nstatus_line = ["model"]\n'), expect: { exit: 0 } },
+  { name: 'npm bin under GNU env', run: shebangProbe(), expect: { exit: 0 } },
+];
+
+function observe(result, expected, label) {
+  for (const [key, value] of Object.entries(expected)) {
+    if (key === 'has') expect(result.out, label).toContain(value);
+    else expect(result[key], `${label} ${key}`).toBe(typeof value === 'function' ? value() : value);
+  }
+}
 
 // ---- Manifest checks ---------------------------------------------------------------------------------------
 
 const sorted = (values) => [...values].sort();
-const guideCases = () => allBlocks.filter(block => block.lang === 'sh' && stated(block).case !== undefined);
-const guideClasses = () => allBlocks.filter(block => block.lang === 'sh' && stated(block).class !== undefined);
+const taggedBlocks = (tag) => allBlocks.filter(block => block.lang === 'sh' && stated(block)[tag] !== undefined);
+
+// A guide block bound to a manifest entry must run exactly its command with its exits and show its output.
+function bound(block, entry, id) {
+  const { before, exit } = stated(block);
+  expect(entry.probe, id).toBeUndefined();
+  expect(lines(block), id).toEqual([entry.command]);
+  expect([before, exit].map(Number), id).toEqual([entry.before, entry.exit]);
+  const next = allBlocks[allBlocks.indexOf(block) + 1];
+  expect(next?.lang === 'text' ? next.body : '', id).toContain(entry.says);
+}
 
 test('every real case appears exactly once, bound to its command, exits and output', () => {
-  const seen = [...guideCases().map(block => stated(block).case), ...PROBES.filter(p => p.case).map(p => p.case)];
+  const blocks = taggedBlocks('case');
+  const seen = [...blocks.map(block => stated(block).case), ...REAL.filter(r => r.probe).map(r => r.id)];
   expect(sorted(seen)).toEqual(sorted(REAL.map(({ id }) => id)));
-  for (const block of guideCases()) {
-    const { case: id, before, exit } = stated(block);
-    const real = REAL.find(entry => entry.id === id);
-    expect(real.probe, id).toBeUndefined();
-    expect(lines(block), id).toEqual([real.command]);
-    expect([Number(before), Number(exit)], id).toEqual([real.before, real.exit]);
-    const next = allBlocks[allBlocks.indexOf(block) + 1];
-    expect(next?.lang === 'text' ? next.body : '', id).toContain(real.says);
-  }
+  for (const block of blocks) bound(block, REAL.find(entry => entry.id === stated(block).case), stated(block).case);
+  for (const id of REAL.filter(r => r.probe).map(r => r.id)) expect(Object.hasOwn(RUNNERS, id), id).toBe(true);
 });
 
-test('every hostile class has exactly one table row and exactly one probe', () => {
+test('every hostile class has exactly one table row and exactly one bound probe', () => {
   const table = sections.find(({ title }) => title === 'Malformed and hostile input');
   const rows = [...(table?.text ?? '').matchAll(/^\| `([\w-]+)` \|/gm)].map(([, id]) => id);
-  expect(sorted(rows)).toEqual(sorted(CLASSES));
-  const probes = [...guideClasses().map(block => stated(block).class), ...PROBES.filter(p => p.class).map(p => p.class)];
-  expect(sorted(probes)).toEqual(sorted(CLASSES));
-  for (const block of guideClasses()) expect(lines(block).length, stated(block).class).toBe(1);
+  const ids = CLASSES.map(({ id }) => id);
+  expect(sorted(rows)).toEqual(sorted(ids));
+  const blocks = taggedBlocks('class');
+  const probes = [...blocks.map(block => stated(block).class), ...CLASSES.filter(c => c.probe).map(c => c.id)];
+  expect(sorted(probes)).toEqual(sorted(ids));
+  for (const block of blocks) bound(block, CLASSES.find(entry => entry.id === stated(block).class), stated(block).class);
+  for (const id of CLASSES.filter(c => c.probe).map(c => c.id)) expect(Object.hasOwn(RUNNERS, id), id).toBe(true);
 });
 
-test('every guide block with a before= is a real case or a class probe', () => {
-  for (const block of allBlocks.filter(b => b.lang === 'sh' && stated(b).before !== undefined)) {
-    const { case: id, class: cls } = stated(block);
-    expect(Boolean(id) !== Boolean(cls), block.info).toBe(true);
+test('every guide block with a before= is exactly one real case or class probe, and every tag has a before=', () => {
+  for (const block of allBlocks.filter(b => b.lang === 'sh')) {
+    const { case: id, class: cls, before } = stated(block);
+    if (before !== undefined) expect(Boolean(id) !== Boolean(cls), block.info).toBe(true);
+    if (id || cls) expect(before, block.info).toBeDefined();
   }
 });
 
@@ -397,9 +456,11 @@ test('the guide runner refuses flags, paths and values outside its scenarios', (
     `${F} --repo --help --pr 7`,
     `${F} --repo o/r --repo p/q --pr 7`,
     'bun skills/axstack/scripts/forge-collect.js',
+    'bun skills/axstack/scripts/forge-collect.js --input reads.json',
     'bun skills/axstack/scripts/wait-record.js read --thread t --run r --state-dir /etc',
     'bun skills/axstack/scripts/wait-record.js build --input -',
     'bun skills/axstack/scripts/hold-check.js classify --input /etc/passwd',
+    'bun skills/axstack/scripts/hold-check.js',
     'bun skills/axstack/scripts/other.js',
     'axstack host check',
     'axstack host check --json',
@@ -422,14 +483,25 @@ test('a fixture heading inside a fence never starts a scenario', () => {
 
 // ---- Runs ----------------------------------------------------------------------------------------------------
 
-for (const probe of PROBES) {
-  const name = probe.case ?? probe.class ?? `control: ${probe.control}`;
-  test(`probe: ${name}`, () => {
-    const { before, exit } = probeExits(probe);
-    for (const [helpers, expected] of [[root, exit], [before6, before]].filter(([path]) => path)) {
+for (const entry of [...REAL, ...CLASSES].filter(e => e.probe)) {
+  test(`probe: ${entry.id}`, () => {
+    for (const [helpers, expected] of [[root, entry.probe.after], [before6, entry.probe.before]].filter(([path]) => path)) {
       const dir = tempDir('upgrading-v7-probe-');
       try {
-        expect(probe.run(helpers, dir), `${helpers} ${name}`).toBe(expected);
+        observe(RUNNERS[entry.id](helpers, dir), expected, `${helpers} ${entry.id}`);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  }, 60_000);
+}
+
+for (const control of CONTROLS) {
+  test(`control: ${control.name}`, () => {
+    for (const helpers of [root, before6].filter(Boolean)) {
+      const dir = tempDir('upgrading-v7-control-');
+      try {
+        observe(control.run(helpers, dir), control.expect, `${helpers} ${control.name}`);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
