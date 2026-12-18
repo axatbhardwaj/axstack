@@ -1,9 +1,10 @@
 // Read-only wait-record fact helper (read), hardened SSH readback plan helper (ssh-argv) and Wait v2 printer (build).
-import { constants, closeSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync,
+import { constants, closeSync, fstatSync, lstatSync, openSync, readdirSync, readlinkSync, readSync, realpathSync,
   statSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { gitArgv, gitEnv } from './git-argv.js';
+import { decodeUtf8 } from './lib/strict-input.js';
 
 const help = `Usage:
   bun --no-env-file scripts/wait-record.js read --thread <threadId> --run <nativeRunId> [--workspace <abs-path>]
@@ -50,7 +51,8 @@ ssh-argv (plan) reads waitReadback[--host] from the --binding JSON file (regular
              then -- <sshTarget> "cd / && /usr/bin/env -i PATH=/usr/bin:/bin '<bunPath>' --no-env-file
              '<installedAxstackDir>/scripts/wait-record.js' read --state-dir '<stateDir>' --thread ... --run ...".
 
-"## Wait" record (one fenced JSON block, schemaVersion 2, at most 16 KiB, every string at most 1024 chars):
+"## Wait" record (one fenced JSON block, schemaVersion 2, at most 16 KiB, 16 levels deep and 16,384 values, every string
+  at most 1024 chars):
   common   schemaVersion:2, recordType "waiting-turn"|"closing", runId (native activeRunId), recordedAt (zoned ISO),
            owner {host, environmentId, threadId, threadLink}, conditionId, diagnosis, authority {scope, evidence},
            nextAction {action, mode, evidence}, wake {mechanism native-event|named-external-check|user-reply|none,
@@ -72,12 +74,15 @@ build (printer) turns typed facts into one "## Wait" v2 section and prints it, s
            except schemaVersion, which build supplies as 2. Keys are closed per recordType: an unknown key, a
            schemaVersion, a legacy snoozeUntil or a key of the other recordType is a fact problem. owner.threadId and
            cleanupOwner.threadId follow the --thread pattern, so that read can find the record.
-  --json   print {schemaVersion:1, tool:"wait-record", mode:"build", ok, terms, grantsAuthority:false, record, section};
-           record and section are null unless ok. Without --json build prints the section, or on a hold one
-           "term state evidence" line.
+  --json   print one receipt {schemaVersion:1, tool:"wait-record", mode:"build", ok, terms, grantsAuthority:false, record,
+           section} for every exit; record and section are null unless ok. Without --json build prints the section,
+           or one "term state evidence" line.
   Paste the section as the "## Wait" section of your progress.md, then run read to confirm it. The one term is facts
-  (validateWaitRecord plus the closed keys and thread ids). A missing or invalid fact exits 2 naming the fact, never
-  its value; input that is not one strict JSON object exits 1. The output never grants authority.
+  (exit 0 pass, exit 2 fail), input (exit 1: a usage, read, size, UTF-8 or JSON problem) or facts unknown (exit 2,
+  "build could not check the facts"). Evidence comes only from a fixed vocabulary: schema field names, "<field> (a
+  string over 1024 characters)", "<field> has an unknown key", "an unknown key", "nesting depth" (over 16 levels),
+  "structure size" (over 16,384 values), "record over 16 KiB" and the fixed input phrases; never an input value or key
+  name. The output never grants authority.
 
 Side effects: none. read-only; keeps no state; runs read-only git rev-parse for --workspace; never uses SSH.
 Exit codes: 0 one match with all 7 terms pass (ssh-argv: valid plan), 1 usage or runtime error,
@@ -563,10 +568,12 @@ const NESTED_KEYS = { owner: WHO_KEYS, cleanupOwner: WHO_KEYS, authority: ['scop
   lastMeaningfulProgress: ['at', 'evidence'] };
 const CLEANUP_KEYS = ['id', 'scope', 'state', 'receipt'];
 const NAMED_KEYS = new Set([...RECORD_KEYS['waiting-turn'], ...RECORD_KEYS.closing, 'schemaVersion', 'snoozeUntil']);
-const strictText = (bytes) => {
-  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return null;
-  try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); } catch { return null; }
-};
+// Build's fixed diagnostic vocabulary: a raw problem outside it prints as UNNAMED and still fails.
+const BUILD_WORDS = new Set([...SCHEMA_FIELDS, ...[...SCHEMA_FIELDS].map((f) => `${f} (a string over 1024 characters)`),
+  ...[...Object.keys(NESTED_KEYS), 'cleanup'].map((f) => `${f} has an unknown key`), 'an unknown key', 'owner.threadId',
+  'cleanupOwner.threadId', 'nesting depth', 'structure size', 'record over 16 KiB', 'schemaVersion (build supplies it)',
+  'snoozeUntil (legacy key; snooze is native T3 state)']);
+const UNNAMED = 'an unnamed fact problem';
 // Problem names only: a known field name or a fixed phrase, never an input value or an unknown key's name.
 function factProblems(facts, record, shape) {
   // A string own key only, so that constructor, __proto__ or an object never selects a key set.
@@ -591,44 +598,68 @@ function factProblems(facts, record, shape) {
   return [...new Set(problems)];
 }
 export const waitSectionText = (record) => `## Wait\n\n\`\`\`json\n${JSON.stringify(record, null, 2)}\n\`\`\`\n`;
+// Reads at most MAX_FILE + 1 bytes from one descriptor, then decodes strictly; returns {facts} or a fixed {problem}.
 function readFacts(source) {
+  let fd;
   let bytes;
-  try { bytes = readFileSync(source === '-' ? 0 : source); } catch { throw new Usage('--input could not be read'); }
-  if (bytes.length > MAX_FILE) throw new Usage('--input is over 1 MiB');
-  const text = strictText(bytes);
-  if (text === null) throw new Usage('--input is not strict UTF-8 without BOM');
+  try {
+    fd = source === '-' ? 0 : openSync(source, constants.O_RDONLY | constants.O_NONBLOCK);
+    bytes = readUpTo(fd, MAX_FILE + 1);
+  } catch {
+    return { problem: '--input could not be read' };
+  } finally {
+    if (fd !== undefined && fd !== 0) closeSync(fd);
+  }
+  if (bytes.length > MAX_FILE) return { problem: '--input is over 1 MiB' };
+  const text = decodeUtf8(bytes);
+  if (text === null) return { problem: '--input is not strict UTF-8 without BOM' };
   let facts;
-  try { facts = JSON.parse(text); } catch { throw new Usage('--input is not JSON'); }
-  if (!isObj(facts)) throw new Usage('--input must be one JSON object');
-  return facts;
+  try { facts = JSON.parse(text); } catch { return { problem: '--input is not JSON' }; }
+  return isObj(facts) ? { facts } : { problem: '--input must be one JSON object' };
 }
-function buildCommand(args, io) {
-  /** @type {{json: boolean, input?: string}} */
-  const o = { json: false };
+function parseBuild(args) {
+  /** @type {{input?: string, problem?: string}} */
+  const o = {};
+  let json = false;
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === '--json' && !o.json) { o.json = true; continue; }
-    // A fixed message, so that no argument text is echoed.
-    if (args[i] !== '--input' || o.input !== undefined || args[i + 1] === undefined) throw new Usage('build takes --input FILE|- once and --json; use --help');
+    if (args[i] === '--json' && !json) { json = true; continue; }
+    if (args[i] !== '--input' || o.input !== undefined || args[i + 1] === undefined) return { problem: 'build takes --input FILE|- once and --json; use --help' };
     o.input = args[++i];
   }
-  if (o.input === undefined) throw new Usage('build needs --input');
-  const facts = readFacts(o.input);
-  // The one shape pass runs on the raw input before any copy, spread, validation or JSON.stringify.
-  const shape = inspectShape(facts);
-  const breach = shape.depth ? 'nesting depth' : shape.size ? 'structure size' : null;
-  const { schemaVersion: _supplied, ...rest } = breach ? {} : facts;
-  const record = { schemaVersion: 2, ...rest };
-  const problems = breach ? [breach] : factProblems(facts, record, shape);
-  if (!problems.length && Buffer.byteLength(JSON.stringify(record, null, 2)) > MAX_BLOCK) problems.push('record over 16 KiB');
-  const ok = problems.length === 0;
-  const factsTerm = ok ? term('facts', 'pass', 'validateWaitRecord accepts the record and every key and thread id is valid')
-    : term('facts', 'fail', `missing or invalid: ${problems.join(', ')}`);
+  return o.input === undefined ? { problem: 'build needs --input' } : o;
+}
+// The one writer for every build exit: one receipt, and never an error message or input text.
+function finish(io, json, code, factsTerm, record = null) {
+  const ok = code === 0;
   const section = ok ? waitSectionText(record) : null;
-  if (o.json) {
+  if (json) {
     io.stdout(`${JSON.stringify({ schemaVersion: 1, tool: 'wait-record', mode: 'build', ok, terms: [factsTerm], grantsAuthority: false,
       record: ok ? record : null, section })}\n`);
-  } else io.stdout(ok ? section : `facts fail ${JSON.stringify(factsTerm.evidence)}\n`);
-  return ok ? 0 : 2;
+  } else io.stdout(ok ? section : `${factsTerm.term} ${factsTerm.state} ${JSON.stringify(factsTerm.evidence)}\n`);
+  return code;
+}
+function buildCommand(args, io) {
+  const json = args.includes('--json');
+  try {
+    const o = parseBuild(args);
+    if (o.problem) return finish(io, json, 1, term('input', 'fail', o.problem));
+    const read = readFacts(o.input);
+    if (read.problem) return finish(io, json, 1, term('input', 'fail', read.problem));
+    const facts = read.facts;
+    // The one shape pass runs on the raw input before any copy, spread, validation or JSON.stringify.
+    const shape = inspectShape(facts);
+    const breach = shape.depth ? 'nesting depth' : shape.size ? 'structure size' : null;
+    const { schemaVersion: _supplied, ...rest } = breach ? {} : facts;
+    const record = { schemaVersion: 2, ...rest };
+    const raw = breach ? [breach] : factProblems(facts, record, shape);
+    if (!raw.length && Buffer.byteLength(JSON.stringify(record, null, 2)) > MAX_BLOCK) raw.push('record over 16 KiB');
+    // ok is decided from the raw findings before any wording.
+    if (!raw.length) return finish(io, json, 0, term('facts', 'pass', 'validateWaitRecord accepts the record and every key and thread id is valid'), record);
+    const words = [...new Set(raw.map((p) => (BUILD_WORDS.has(p) ? p : UNNAMED)))];
+    return finish(io, json, 2, term('facts', 'fail', `missing or invalid: ${words.join(', ')}`));
+  } catch {
+    return finish(io, json, 2, term('facts', 'unknown', 'build could not check the facts'));
+  }
 }
 
 const FLAGS = {
