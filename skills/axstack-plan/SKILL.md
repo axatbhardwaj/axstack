@@ -13,7 +13,7 @@ the decision and stop at the requested outcome.
 1. **Align** on the observed problem, scope, exclusions, decisions and
    design rung, then stop before building, because plans grant no authority.
    Check the request, plan and open work, pin revisions and trace a caller
-   to verify users' current and desired outcomes. For rung 0 (inside one
+   to its result. For rung 0 (inside one
    module's existing interface) use one ticket with no fan-out, because one
    author suffices. For rungs 1–2 require a sketch and concept map in the spec,
    so that dependencies show.
@@ -69,8 +69,8 @@ first ELK diagram with `--spec`, so that
 [ticket-check](../axstack/scripts/ticket-check.js) catches drift. Run
 `ticket-check` until it passes, because errors block handoff. Show the
 diagram inline with every spec or map shown to the owner, so that they
-can check it. Verify proof rules out false success. Pin amendments and get
-acceptance before dependent work.
+can check it. Verify proof rules out false success. Pin amendments separately
+and get acceptance before dependent work.
 
 One authorized publisher files tickets and checks links, scope, owners and
 dependency direction against the draft.
