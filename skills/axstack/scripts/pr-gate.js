@@ -4,6 +4,8 @@ import { reviewHistory, fullReview } from './review-marker.js';
 import { entrypointEvidence } from './entrypoint-evidence.js';
 import { authorIsolation, HELP as isolationHelp } from './author-isolation.js';
 import { logicalScope, HELP as scopeHelp, BRIEF as sweeperBrief } from './logical-scope.js';
+import { decodeUtf8 } from './lib/strict-input.js';
+import { prScopeAudit } from './pr-scope-audit.js';
 import { packetScope } from './review-packet.js';
 import { reviewBudget, reviewOverrun } from './review-budget.js';
 import { gitArgv, gitEnv } from './git-argv.js';
@@ -235,6 +237,7 @@ export function evaluatePrGate({ paths, head, repo, scope, evidence, pr = null, 
     'full-review': local ?? fullReview(pr, scope, oldBase => reviewedPatch(repo, scope, oldBase)),
     'entrypoint-evidence': local ?? ambiguous ?? unknownPaths ?? entrypointEvidence(repo, head, paths, evidence?.entrypoints),
     'author-isolation': local ?? authorIsolation({ repo, roster: evidence?.isolation }),
+    'scope-audit': local ?? ambiguous ?? unknownPaths ?? prScopeAudit(pr, scope, evidence?.scopeAudit),
     'logical-scope': local ?? logicalScope({ result: evidence?.logicalScope, digest: scope?.digest }),
     'cross-lab-review': pr ? (unknownRoundBudget ?? crossLabReview(pr, head, budget)) : noMetadata(),
   };
@@ -258,6 +261,9 @@ const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> -
            where X is js, mjs, cjs, jsx, ts, mts, cts, tsx, py, rb, go, rs, java, kt, swift, php,
            ex, exs, cs, dart, scala or lua (api.spec.yaml still needs proof).
            Reviewers verify the real call chain, because this checks completeness only.
+           scopeAudit: {url, digest, ticket, spec, approvalRef, votes}. Copy one complete
+           ticket and its three votes (array) from the approved map. Match the exact forge
+           URL and current review digest. Ticket paths must cover all packet paths.
            Either snapshot enables the snapshot terms. Missing proof holds.
 ${isolationHelp.replace(/^/gm, '           ')}
 ${scopeHelp.replace(/^/gm, '           ')}
@@ -277,7 +283,7 @@ ${sweeperBrief.replace(/^/gm, '             ')}
 
 Collect complete, current, paginated evidence. Include these fields in a JSON object.
 
-- headRefOid, baseRefOid, body, requestedReviewers, requestedTeams. Check team
+- url from verified forge reads, headRefOid, baseRefOid, body, requestedReviewers, requestedTeams. Check team
   and individual requests against authority. Never re-request on each push.
 - checks with name, status and conclusion, and unresolvedThreads as a
   count. Preserve truncation flags, because partial data cannot prove green.
@@ -437,7 +443,9 @@ function parseObject(bytes, file) {
 }
 
 function readObject(file) {
-  return parseObject(readFileSync(file, 'utf8'), file);
+  const input = decodeUtf8(readFileSync(file));
+  if (input === null) throw Error(`expected valid UTF-8 without BOM in ${file}`);
+  return parseObject(input, file);
 }
 
 function baseStops(repo, base) {

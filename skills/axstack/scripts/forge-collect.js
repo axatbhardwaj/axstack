@@ -33,7 +33,7 @@ Read one pull request snapshot twice, read-only, and name its first real merge b
               mismatch fails that read as "returned pull request mismatch:
               <fields>", naming number, repository, url, url repository or url
               number and never the requested or returned values.
---input FILE  Offline mode. Reads the saved responses of both reads (- for stdin):
+--input FILE  Offline mode. Reads strict UTF-8 JSON without BOM (- for stdin):
               {pullRequest: <first read>, recheck: <re-read>}. Other keys are
               ignored. A failed call is saved as its error body plus
               {"httpStatus": N} from gh's stderr, and an unreachable one as
@@ -46,8 +46,9 @@ Output: {schemaVersion: 1, tool: "forge-collect", mode: "collect",
   terms: [{term, state, evidence}], grantsAuthority: false, blockers: [term],
   reads: {pullRequest, recheck}, prFile}
 reads names each failed read (null when it succeeded).
-prFile is the --pr-file JSON that pr-gate.js facts accepts, unchanged schema,
-built from the first read. Author labs are not forge facts, so prFile omits
+prFile is the --pr-file JSON for pr-gate.js facts, built from the first read.
+Only stable reads checked against a request supply prFile.url, because offline
+input alone cannot verify the intended PR. Author labs are not forge facts, so prFile omits
 authorLabs. Truncated lists keep their truncation flag, checks from a commit
 other than the head become null, and incomplete queue evidence sets
 mergeQueueEnabled null, so pr-gate holds too.
@@ -127,7 +128,9 @@ function options([mode, ...argv]) {
 const requestOf = args => ({ repo: args['--repo'], number: Number(args['--pr']) });
 
 function readInput(file) {
-  const value = JSON.parse(readFileSync(file === '-' ? 0 : file, 'utf8'));
+  const input = decodeUtf8(readFileSync(file === '-' ? 0 : file));
+  if (input === null) throw Error('expected valid UTF-8 without BOM');
+  const value = JSON.parse(input);
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw Error('expected a JSON object');
   return value;
 }
@@ -460,6 +463,7 @@ export function collect(reads, request = null) {
   if (unstable) {
     for (const entry of terms) Object.assign(entry, { state: 'unknown', evidence: { ...entry.evidence, firstState: entry.state, reason: unstable } });
   }
+  if (wanted && !unstable) Object.assign(prFile, { url: pr.url });
   return { terms, blockers: blockersOf(terms), reads: readFailures, prFile };
 }
 

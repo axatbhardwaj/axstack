@@ -50,7 +50,7 @@ function parse(result) {
 
 function collect(input, ...args) {
   return parse(Bun.spawnSync([process.execPath, '--no-env-file', cli, 'collect', '--input', '-', '--json', ...args], {
-    cwd: owned, stdin: Buffer.from(typeof input === 'string' ? input : JSON.stringify(input)),
+    cwd: owned, stdin: Buffer.isBuffer(input) ? input : Buffer.from(typeof input === 'string' ? input : JSON.stringify(input)),
   }));
 }
 
@@ -453,13 +453,28 @@ const CLEAN_OUTPUT = {
   },
 };
 
+const onlineOutput = output => ({ ...output, prFile: { ...output.prFile, url: 'https://github.com/example/repo/pull/7' } });
+
+test('only two stable request-checked reads supply prFile.url', () => {
+  expect(collect(cleanPair()).data.prFile.url).toBeUndefined();
+  expect(live({ recheck: otherPr }).data.prFile.url).toBeUndefined();
+  expect(live({ recheck: { out: JSON.stringify(liveRead({ body: 'changed' })) } }).data.prFile.url).toBeUndefined();
+  expect(live().data.prFile.url).toBe(ok);
+});
+
+test('saved forge reads reject invalid UTF-8 before parsing JSON', () => {
+  const bytes = Buffer.from(JSON.stringify(cleanPair()));
+  bytes[bytes.indexOf('Synthetic')] = 0xff;
+  expect(collect(bytes).code).toBe(1);
+});
+
 // The actual stdout bytes, trailing newline included, because re-serialising parsed output hides formatting.
 test('characterization: a matching response keeps its exact stdout bytes and exit 0, live and offline', () => {
   const expected = `${JSON.stringify(CLEAN_OUTPUT)}\n`;
   const offline = collect(responses());
   const online = live();
   expect([offline.code, offline.stdout]).toEqual([0, expected]);
-  expect([online.code, online.stdout]).toEqual([0, expected]);
+  expect([online.code, online.stdout]).toEqual([0, `${JSON.stringify(onlineOutput(CLEAN_OUTPUT))}\n`]);
 });
 
 test('characterization: a stable conflict keeps its exact collect bytes and exit 2, live and offline', () => {
@@ -473,10 +488,10 @@ test('characterization: a stable conflict keeps its exact collect bytes and exit
     }
     return entry;
   });
-  const expected = `${JSON.stringify({ ...CLEAN_OUTPUT, terms, blockers: ['head-base', 'merge-state'] })}\n`;
+  const expected = { ...CLEAN_OUTPUT, terms, blockers: ['head-base', 'merge-state'] };
   const read = { out: JSON.stringify(liveRead(conflict)) };
-  for (const result of [collect(responses({ pr: conflict })), live({ pr: read, recheck: read })]) {
-    expect([result.code, result.stdout, result.stderr]).toEqual([2, expected, '']);
+  for (const [result, output] of [[collect(responses({ pr: conflict })), expected], [live({ pr: read, recheck: read }), onlineOutput(expected)]]) {
+    expect([result.code, result.stdout, result.stderr]).toEqual([2, `${JSON.stringify(output)}\n`, '']);
   }
 });
 
@@ -598,7 +613,7 @@ test('returned PR: a re-read for PR 9 holds every term and keeps the first read'
 test('returned PR: repository case differences still match', () => {
   const { code, stdout } = live({ pr: { out: JSON.stringify(liveRead({}, 'Example/Repo')) },
     recheck: { out: JSON.stringify(liveRead({}, 'Example/Repo')) } }, ['--repo', 'EXAMPLE/repo', '--pr', '7']);
-  expect([code, stdout]).toEqual([0, `${JSON.stringify(CLEAN_OUTPUT)}\n`]);
+  expect([code, stdout]).toEqual([0, `${JSON.stringify(onlineOutput(CLEAN_OUTPUT))}\n`]);
 });
 
 // The returned URL must be exactly https://github.com/<owner>/<name>/pull/<n> and agree with number,
