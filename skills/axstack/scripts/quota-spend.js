@@ -45,7 +45,8 @@ report  Merges export files, one per host, and prints price-weighted shares.
         --json             one JSON object instead of text
         Weights: uncached input x1, cache writes x1.25, cache reads x0.1,
         output x5; uncached input = input - cached - created, floored at 0.
-        Lab from the model prefix: claude, gpt or gemini, else Other.
+        Lab from the model prefix: claude, gpt, or the pinned Google
+        families gemini-4-neon and gemini-4-hydrogen; anything else is Other.
         A title that matches no category is ${FALLBACK}.
         Shares are percent of the kept weighted total, one decimal; the
         dropped share is percent of kept plus dropped. Output holds work,
@@ -142,9 +143,11 @@ function runExport(f) {
 }
 
 export const weight = (r) => Math.max(r.inp - r.cached - r.created, 0) + 1.25 * r.created + 0.1 * r.cached + 5 * r.outp;
+// Only the pinned Google families count, so that a retired Google ID never reads as live lab spend.
+const GOOGLE = /^(gemini-4-neon|gemini-4-hydrogen)\b/;
 export function labOf(model) {
   const m = model ?? '';
-  return m.startsWith('claude') ? 'Claude' : m.startsWith('gpt') ? 'OpenAI' : m.startsWith('gemini') ? 'Google' : 'Other';
+  return m.startsWith('claude') ? 'Claude' : m.startsWith('gpt') ? 'OpenAI' : GOOGLE.test(m) ? 'Google' : 'Other';
 }
 
 const counts = (r) => ['inp', 'cached', 'created', 'outp'].every((k) => typeof r?.[k] === 'number' && Number.isFinite(r[k]) && r[k] >= 0);
