@@ -31,7 +31,7 @@ Output: {schemaVersion: 1, tool: "forge-collect", mode: "collect",
 prFile is the --pr-file JSON that pr-gate.js facts accepts, unchanged schema.
 Author labs are not forge facts, so prFile omits authorLabs. Truncated lists
 keep their truncation flag, checks from a commit other than the head become
-null, and unreadable rules set mergeQueueEnabled null,
+null, and unreadable rules or incomplete queue evidence set mergeQueueEnabled null,
 so pr-gate holds too.
 Terms, in this fixed order (state pass|fail|unknown|n/a):
   pagination    Every connection read reports hasNextPage false.
@@ -56,8 +56,11 @@ Terms, in this fixed order (state pass|fail|unknown|n/a):
                 Under strict_required_status_checks_policy a BEHIND mergeStateStatus
                 fails and a state other than CLEAN, UNSTABLE or HAS_HOOKS is unknown.
                 BEHIND without a strict ruleset is unknown.
-  merge-queue   An enabled queue with auto-merge has a live entry that is not
-                UNMERGEABLE.
+  merge-queue   An enabled queue with auto-merge has a live entry, and no entry
+                is UNMERGEABLE. Under an active queue rule an omitted
+                autoMergeRequest or mergeQueueEntry, or an entry state outside
+                AWAITING_CHECKS, LOCKED, MERGEABLE, QUEUED and UNMERGEABLE, is
+                unknown. Explicit null means none.
 blockers lists every fail or unknown term in that order. The first is the real
 blocker, because an unproven term blocks a merge as much as a failed one.
 Freshness: facts describe one collection. Any hasNextPage true, a rules page of
@@ -189,6 +192,19 @@ function threadsTerm(unresolvedThreads) {
   return term('threads', unresolvedThreads ? 'fail' : 'pass', { unresolvedThreads });
 }
 
+const ENTRY_STATES = ['AWAITING_CHECKS', 'LOCKED', 'MERGEABLE', 'QUEUED', 'UNMERGEABLE'];
+const queueRule = rules => (rules.rules ? rules.rules.some(rule => rule?.type === 'merge_queue') : null);
+
+// Explicit null means none, while an omitted or malformed field proves nothing.
+function queueProblems(pr) {
+  const problems = [];
+  if (!('autoMergeRequest' in pr)) problems.push('autoMergeRequest omitted');
+  else if (pr.autoMergeRequest !== null && !record(pr.autoMergeRequest)) problems.push('invalid autoMergeRequest');
+  if (!('mergeQueueEntry' in pr)) problems.push('mergeQueueEntry omitted');
+  else if (pr.mergeQueueEntry !== null && !ENTRY_STATES.includes(pr.mergeQueueEntry?.state)) problems.push('invalid mergeQueueEntry');
+  return problems;
+}
+
 function prFileOf(pr, lists, truncated, checks, rules, atHead) {
   const cut = name => truncated.includes(name);
   const requested = nodes(lists.reviewRequests).map(node => node?.requestedReviewer);
@@ -204,7 +220,8 @@ function prFileOf(pr, lists, truncated, checks, rules, atHead) {
     unresolvedThreads: cut('reviewThreads') ? null : nodes(lists.reviewThreads).filter(thread => thread?.isResolved !== true).length,
     reviews: nodes(lists.reviews), reviewsTruncated: cut('reviews'),
     comments: nodes(lists.comments), commentsTruncated: cut('comments'),
-    mergeQueueEnabled: rules.rules ? rules.rules.some(rule => rule?.type === 'merge_queue') : null,
+    // Null makes pr-gate hold when the queue is unreadable or its evidence is incomplete.
+    mergeQueueEnabled: queueRule(rules) && queueProblems(pr).length ? null : queueRule(rules),
     autoMergeEnabled: record(pr.autoMergeRequest), mergeQueueEntry: pr.mergeQueueEntry ?? null,
   };
 }
@@ -266,13 +283,17 @@ function rulesetsTerm(rules, checks, mergeStateStatus) {
   return term('rulesets', found.missing.size || base.state === 'fail' ? 'fail' : unsure ? 'unknown' : 'pass', evidence);
 }
 
-function mergeQueueTerm(rules, { mergeQueueEnabled, autoMergeEnabled, mergeQueueEntry }) {
+function mergeQueueTerm(rules, pr) {
   if (!rules.rules) return term('merge-queue', 'unknown', { reason: rules.reason });
-  const evidence = { mergeQueueEnabled, autoMergeEnabled, entryState: mergeQueueEntry?.state ?? null };
-  if (mergeQueueEnabled && autoMergeEnabled && !mergeQueueEntry) {
+  const mergeQueueEnabled = queueRule(rules), autoMergeEnabled = record(pr.autoMergeRequest);
+  const entry = pr.mergeQueueEntry ?? null, problems = queueProblems(pr);
+  const evidence = { mergeQueueEnabled, autoMergeEnabled, entryState: entry?.state ?? null, problems };
+  if (entry?.state === 'UNMERGEABLE') return term('merge-queue', 'fail', evidence);
+  if (mergeQueueEnabled && problems.length) return term('merge-queue', 'unknown', evidence);
+  if (mergeQueueEnabled && autoMergeEnabled && !entry) {
     return term('merge-queue', 'fail', { ...evidence, reason: 'auto-merge armed without a queue entry' });
   }
-  return term('merge-queue', mergeQueueEntry?.state === 'UNMERGEABLE' ? 'fail' : 'pass', evidence);
+  return term('merge-queue', 'pass', evidence);
 }
 
 /** Evaluate saved forge responses into ordered terms, blockers and a pr-gate --pr-file object. */
@@ -293,7 +314,7 @@ export function collect({ pullRequest, repository, rules, recheck }) {
     threadsTerm(prFile.unresolvedThreads),
     mergeMethod(repository, ruleset),
     rulesetsTerm(ruleset, headChecks, pr.mergeStateStatus ?? null),
-    mergeQueueTerm(ruleset, prFile),
+    mergeQueueTerm(ruleset, pr),
   ];
   return { terms, blockers: blockersOf(terms), prFile };
 }
