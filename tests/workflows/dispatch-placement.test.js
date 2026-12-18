@@ -34,7 +34,7 @@ const host = (n, extra = {}) => ({ environmentId: `env-${n}`, label: n, projectI
 
 // The re-read defaults to the first read, so that a seat it lacks counts as missing from both reads.
 // catalogOmit adds a --catalog-dir without those models, so that the driver's effective view is the intersection.
-function fixture(linked, driver = caps({ codexModels: ['gpt-6.2-sol'] }), reread = driver, { now = NOW, catalogOmit } = {}) {
+function fixture(linked, driver = caps({ codexModels: ['gpt-6.2-sol'] }), reread = driver, { now = NOW, catalogOmit, catalogPatch = (c) => c } = {}) {
   const dir = makeTempDir(join(Bun.env.TMPDIR ?? '/tmp', 'axstack-placement-'));
   const write = (name, value) => {
     const file = join(dir, name);
@@ -47,7 +47,7 @@ function fixture(linked, driver = caps({ codexModels: ['gpt-6.2-sol'] }), reread
     '--settings', write('settings.json', settings()), '--usage-file', write('usage.json', usage), '--now', typeof now === 'string' ? now : iso(now), '--json'];
   if (catalogOmit) {
     mkdirSync(join(dir, 'caches'));
-    for (const c of catalogs(catalogOmit)) write(join('caches', `${c.instanceId}.json`), c);
+    for (const c of catalogs(catalogOmit)) write(join('caches', `${c.instanceId}.json`), catalogPatch(c));
     base.push('--catalog-dir', join(dir, 'caches'));
   }
   const linkedFile = linked === undefined ? null
@@ -554,9 +554,13 @@ describe('generic: single-mutation matrix with a raw-JSON oracle', () => {
   // Independent of dispatch: does this raw read serve the exact target for this lab's driver?
   const serves = (raw, t, lab) => {
     const rows = raw.providers.filter((p) => p?.providerInstanceId === t.providerInstanceId);
-    const m = rows.length === 1 && rows[0].driverKind === DRIVER_OF[lab] && rows[0].canRunChildTask === true
-      ? rows[0].models.find((x) => x.id === t.model) : null;
-    return Boolean(m) && Object.entries(t.options).every(([k, v]) => (m.options ?? []).some((o) => o.id === k && o.values.includes(v)));
+    const models = rows.length === 1 && rows[0].driverKind === DRIVER_OF[lab] && rows[0].canRunChildTask === true
+      ? rows[0].models.filter((x) => x.id === t.model) : [];
+    // Exactly one model and one option per id, so that a conflicting duplicate never counts as served.
+    return models.length === 1 && Object.entries(t.options).every(([k, v]) => {
+      const opts = (models[0].options ?? []).filter((o) => o.id === k);
+      return opts.length === 1 && opts[0].values.includes(v);
+    });
   };
   const crossOk = (raw, id) => raw.providers.find((p) => p.providerInstanceId === id)?.canRunCrossProviderChildTask === true;
   const parentOk = (first, id) => !first.inheritedProviderInstanceId || first.inheritedProviderInstanceId === id
@@ -602,6 +606,9 @@ describe('generic: single-mutation matrix with a raw-JSON oracle', () => {
       readAt: '2026-12-12T12:00:00.0001Z' }), x.hosts[1]] }), 'host:b'],
     'host a duplicate codex': [(x) => ({ ...x, hosts: [host('a', { capabilities: { ...good, providers: [...good.providers,
       deny(good).providers[0]] } }), x.hosts[1]] }), 'host:b'],
+    'host a duplicate option': [(x) => ({ ...x, hosts: [host('a', { capabilities: tweak(good, 'codex', { models: [{ id: ASTRA,
+      options: [{ id: 'reasoningEffort', values: ['low'] }, { id: 'reasoningEffort', values: ['high'] }] }] }) }), x.hosts[1]] }),
+    'host:b'],
     'host a numeric value': [(x) => ({ ...x, hosts: [host('a', { capabilities: tweak(good, 'antigravity', { models: [{
       id: 'gemini-4-neon', options: [{ id: 'thought_level', values: [3] }] }] }) }), x.hosts[1]] }), 'host:b'],
     'host a null options elsewhere': [(x) => ({ ...x, hosts: [host('a', { capabilities: tweak(good, 'antigravity', { models: [
@@ -642,4 +649,63 @@ describe('generic: single-mutation matrix with a raw-JSON oracle', () => {
     expect([none.exitCode, none.json.action, none.json.proposals]).toEqual([2, 'held', undefined]);
   });
   const openaiSeats = (plan) => seats(plan).filter((s) => s.lab === 'openai');
+});
+
+describe('review round 3', () => {
+  const openaiSeats = (plan) => seats(plan).filter((s) => s.lab === 'openai');
+
+  test.each(['enabled', 'installed'])('a --catalog-dir instance with %s false is never bound locally by a re-read', (flag) => {
+    const off = (c) => (c.instanceId === 'codex' ? { ...c, [flag]: false } : c);
+    const held = fixture(undefined, LACKS_ASTRA, caps(), { catalogOmit: [], catalogPatch: off }).today();
+    expect([held.exitCode, held.json.action]).toEqual([2, 'held']);
+    const remote = fixture([host('iobook')], LACKS_ASTRA, caps(), { catalogOmit: [], catalogPatch: off }).withLinked();
+    expect(remote.exitCode).toBe(0);
+    for (const seat of openaiSeats(remote.json)) expect([seat.placement?.label, seat.reason]).toEqual(['iobook', undefined]);
+  });
+
+  test('duplicate option or model ids are rejected on every read, including a frozen seat', () => {
+    const dupOption = tweak(caps(), 'codex', { models: [{ id: ASTRA, options: [{ id: 'reasoningEffort', values: ['low'] },
+      { id: 'reasoningEffort', values: ['high'] }] }, { id: 'gpt-6.2-sol', options: [] }] });
+    const dupModel = tweak(caps(), 'codex', { models: [{ id: ASTRA, options: [{ id: 'reasoningEffort', values: ['low'] }] },
+      ...caps().providers[0].models] });
+    const gapWithDup = tweak(caps(), 'codex', { models: [{ id: 'gpt-6.2-sol', options: [{ id: 'reasoningEffort', values: ['low'] },
+      { id: 'reasoningEffort', values: ['high'] }] }] });
+    const fx = fixture([host('iobook')]);
+    for (const [name, bad] of Object.entries({ dupOption, dupModel, gapWithDup })) {
+      for (const args of [['--council', '--capabilities', fx.write('first.json', bad), ...fx.base.slice(5)],
+        [...fx.base, '--capabilities-reread', fx.write('again.json', bad)]]) {
+        const r = run(args);
+        expect([r.exitCode, r.stdout], `${name} ${args[1]}`).toEqual([1, '']);
+        expect(r.stderr, name).toContain('duplicate');
+      }
+      const r = fixture([host('dup', { capabilities: bad }), host('iobook')]).withLinked();
+      expect([r.exitCode, r.json.linkedHosts[0].state], name).toEqual([0, 'unknown']);
+      for (const seat of openaiSeats(r.json)) expect(seat.placement.label, name).toBe('iobook');
+    }
+  });
+
+  test('compact and colon offsets compare exactly at both bounds and four-digit years stay literal', () => {
+    const states = (now, readAts) => {
+      const r = fixture(readAts.map((readAt, i) => host(`h${i}`, { readAt })), undefined, undefined, { now }).withLinked();
+      expect(r.stdout, r.stderr).not.toBe('');
+      return r.json.linkedHosts.map((h) => h.state);
+    };
+    expect(states('2026-12-12T17:30:00.0004+0530', ['2026-12-12T17:30:00.0004+05:30', '2026-12-12T12:00:00.0005Z',
+      '2026-12-12T17:15:00.0004+0530', '2026-12-12T11:45:00.0003Z'])).toEqual(['pass', 'unknown', 'pass', 'unknown']);
+    expect(states('2026-12-12T12:00:00.0004Z', ['2026-12-12T17:30:00.0004+0530', '2026-12-12T17:30:00.0005+0530']))
+      .toEqual(['pass', 'unknown']);
+    expect(states('1999-03-01T00:00:00Z', ['0099-03-01T00:00:00Z', '1999-02-28T23:50:00Z'])).toEqual(['unknown', 'pass']);
+    expect(states('0099-03-01T00:05:00Z', ['0099-03-01T00:00:00Z', '0099-02-29T00:00:00Z'])).toEqual(['pass', 'unknown']);
+  });
+
+  test('a --now form outside RFC 3339 with Z, +HH:MM or +HHMM exits 1', () => {
+    const fx = fixture(undefined, caps());
+    for (const now of ['Dec 12 2026 12:00:00 GMT', '2026-12-12 12:00:00Z', '2026-12-12T12:00:00', '2026-12-12T12:00:00+05']) {
+      const args = [...fx.base];
+      args[args.indexOf('--now') + 1] = now;
+      const r = run(args);
+      expect([r.exitCode, r.stdout], now).toEqual([1, '']);
+      expect(r.stderr, now).toContain('--now');
+    }
+  });
 });
