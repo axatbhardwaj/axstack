@@ -28,62 +28,34 @@ const utf8 = new TextDecoder('utf-8', { fatal: true });
 
 export const HELP = `Usage: axstack state backup [--apply] [--json]
 
-Back up Axstack state text from ~/.local/state/axstack to branch
-host/<hostname> of the state repository bound in
-~/.local/state/axstack/repos.json (see axstack bind --help). A missing binding
-holds. On demand only: no timer or daemon.
+Backs up Axstack state text from ~/.local/state/axstack to branch
+host/<hostname> of the repository bound in repos.json (see axstack bind).
+On demand only. A missing binding, unsafe HOME or linked ancestor holds.
 
-HOME must be absolute and .local, .local/state and the state directory must be
-real directories owned by this user; otherwise it holds before reading anything.
-Selection walks the state tree without following links and keeps every
-regular file that is valid UTF-8 text with no NUL byte; other files are
-counted as binary. Each file is opened once without following links or
-blocking and read into memory. Its device, inode, size, mtime and ctime must
-match across the walk's lstat and the descriptor before and after reading, so
-a file that changes at any point holds. The commit holds exactly those bytes,
-and the report lists each file's size and sha256 from them. It excludes
-archives and bundles by extension, cache trees (node_modules, .git or any tree
-holding .git, .cache, __pycache__, .venv, target, dist) and writer backups
-(backups/, context/, before-*/, orig/).
-Names are matched case-insensitively after stripping backup suffixes (.orig
-.bak .old .backup .save .prev .tmp ~ and numeric or dated suffixes): CLAUDE.md,
-AGENTS.md, GEMINI.md, config.toml, auth*.json, *.pem, *.key and anything
-containing settings, credential, secret, token, netrc, .env or .bak. JSON whose
-top-level object has two or more Claude or Codex settings keys is excluded.
-A text file above 1 MiB is skipped and listed. A snapshot above 100 MiB holds
-and lists the largest paths. A built-in secret scan holds the whole run on any
-hit and prints path:line rule only.
+The walk opens HOME, then each directory below it by one name through
+/proc/self/fd with O_NOFOLLOW, and lists and reads only through held
+descriptors. It keeps regular UTF-8 text files with no NUL byte, read once;
+a file whose device, inode, size, mtime or ctime changes holds. It skips
+archives, caches, .git trees, writer backups (backups/, context/, before-*/,
+orig/), instruction, settings and credential copies, and settings-export
+JSON. A text file over 1 MiB is skipped and listed; over 100 MiB in total
+holds. A built-in secret scan holds on any hit and prints path:line rule only.
 
 Flags:
-  --apply  Run \`gh api repos/<fullName>\` and hold unless id, owner.id and
-           full_name equal the binding, private is true and fork is
-           false. Then in an owned 0700 temporary directory under $TMPDIR
-           (or /tmp) run git with GIT_CONFIG_GLOBAL set to an empty file
-           there, GIT_CONFIG_NOSYSTEM=1, core.hooksPath=/dev/null,
-           core.fsmonitor=false, an empty init template and only the gh
-           credential helper: ls-remote --exit-code host/<hostname>
-           (absent starts a new history), verify the repository again and
-           fetch it at depth 1. The index is built from the exact selected
-           bytes with git hash-object --no-filters and update-index, so
-           attributes, filters and ignore files cannot change it. The
-           staged tree is read back at stage 0 and must equal the selection
-           byte for byte, its total must fit the 100 MiB budget, and the
-           scan runs on those staged blobs. Then it commits once, verifies
-           the repository again and pushes without force. An unchanged
-           snapshot makes no commit. The temporary directory is always
-           removed.
+  --apply  Verify the binding with \`gh api repos/<fullName>\` (id, owner.id,
+           full_name, private, not a fork) before ls-remote, fetch and push.
+           In an owned 0700 temporary directory, run git with
+           GIT_CONFIG_GLOBAL set to an empty file, GIT_CONFIG_NOSYSTEM=1, no
+           hooks or fsmonitor, an empty template and only the gh credential
+           helper. Stage the exact selected bytes
+           with hash-object --no-filters, verify the staged tree and blobs
+           against the selection, commit once and push without force.
   --json   Print the result as JSON.
 
-git and gh run with an allowlisted environment (PATH, HOME, TMPDIR, USER,
-XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS, GH_TOKEN and GITHUB_TOKEN) pinned to
-github.com. A caller's gh config directory, GIT_DIR, GIT_CONFIG_*, hooks,
-proxies and askpass are never passed.
-
-Without --apply it reads the state tree and binding only: no writes, no git,
-no gh, no network. It never writes to ~/.local/state/axstack and never
-prints tokens.
-Operational failures such as a missing gh or git, an unreadable file or a
-failed write hold with exit 2 and a reason, also under --json.
+git and gh get only PATH, HOME, TMPDIR, USER, XDG_RUNTIME_DIR,
+DBUS_SESSION_BUS_ADDRESS, GH_TOKEN and GITHUB_TOKEN, pinned to github.com.
+Without --apply nothing is written and no command runs. Operational
+failures hold with exit 2 and a reason, also under --json.
 Exit codes: 0 preview, applied or unchanged; 2 hold; 1 bad arguments only.`;
 
 function readHostname() {
@@ -95,13 +67,11 @@ function readHostname() {
   return '';
 }
 
-// One file identity, compared across the walk's lstat and the descriptor's fstat before and after reading,
-// so that a file replaced, grown, shrunk or rewritten in place at any point holds instead of committing.
+// One identity across lstat and fstat before and after reading, so that any change holds.
 const IDENTITY = ['dev', 'ino', 'size', 'mtimeMs', 'ctimeMs'];
 const sameFile = (a, b) => IDENTITY.every(key => a[key] === b[key]);
 
-// Opens without following a final link or blocking on a FIFO and requires the regular file lstat saw.
-// `changed` reports a different or non-regular file or one that changed while it was read.
+// Opens without following a link or blocking; `changed` means not the regular file lstat saw.
 function readRegular(path, limit, seen) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
@@ -157,15 +127,30 @@ function settingsExport(name, text) {
   }
 }
 
-function skipDir(dir, name) {
-  if (SKIP_DIRS.has(name) || name.startsWith('before-')) return true;
+// Each child is one name under a held directory descriptor, so that no swap can move a read outside.
+const at = (fd, name) => `/proc/self/fd/${fd}/${name}`;
+const DIR_OPEN = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+
+// Opens HOME, then .local, state and axstack one name at a time, each a directory owned by this user.
+function openStateRoot(home) {
+  let fd = openSync(home, constants.O_RDONLY | constants.O_DIRECTORY);
+  let dir = '';
   try {
-    lstatSync(`${dir}/${name}/.git`);
-    return true;
+    for (const part of STATE_DIR.split('/')) {
+      dir = dir ? `${dir}/${part}` : part;
+      const parent = fd;
+      fd = -1;
+      fd = openSync(at(parent, part), DIR_OPEN);
+      closeSync(parent);
+      const stat = fstatSync(fd);
+      if (stat.uid !== process.geteuid() || (dir === STATE_DIR && stat.mode & 0o022)) {
+        throw Object.assign(new Error(), { code: 'EPERM' });
+      }
+    }
+    return { fd };
   } catch (error) {
-    // Only absence means no repository here; any other failure is raised and holds.
-    if (error?.code === 'ENOENT') return false;
-    throw error;
+    if (fd >= 0) closeSync(fd);
+    return { hold: `${dir} cannot be opened (${errorReason(error)})` };
   }
 }
 
@@ -179,23 +164,28 @@ function eligibleText(full, name, limit, seen) {
   return { size: content.size, bytes: content.bytes, text };
 }
 
-/**
- * Walks the state tree without following links. Each selected file is read exactly once; `contents`
- * holds those bytes for staging and `files` reports their size and sha256.
- */
-export function selectState(root, limits = STATE_LIMITS) {
+/** Walks the state tree by descriptor; `contents` holds each selected file's bytes, read once. */
+export function selectState(home, limits = STATE_LIMITS) {
   const files = [];
   const contents = new Map();
   const skippedLarge = [];
   const findings = [];
   const holds = [];
   let binary = 0;
-  const visit = (dir, prefix, name) => {
-    const full = `${dir}/${name}`;
+  const visit = (dirFd, prefix, name) => {
+    const full = at(dirFd, name);
     const rel = `${prefix}${name}`;
     const stat = lstatSync(full);
     if (stat.isDirectory()) {
-      if (!skipDir(dir, name)) walk(full, `${rel}/`, stat);
+      if (SKIP_DIRS.has(name) || name.startsWith('before-')) return;
+      const fd = openSync(full, DIR_OPEN);
+      try {
+        const now = fstatSync(fd);
+        if (now.dev !== stat.dev || now.ino !== stat.ino) holds.push(`${rel}/ changed while it was read`);
+        else if (!hasGit(fd)) walk(fd, `${rel}/`);
+      } finally {
+        closeSync(fd);
+      }
       return;
     }
     if (!stat.isFile() || excludedName(name)) return;
@@ -212,59 +202,50 @@ export function selectState(root, limits = STATE_LIMITS) {
       findings.push(...scanText(rel, item.text));
     }
   };
-  // A directory replaced while it is walked, for example by a link out of the tree, holds the run.
-  const sameDir = (dir, seen) => {
-    const now = lstatSync(dir);
-    return now.isDirectory() && now.dev === seen.dev && now.ino === seen.ino;
+  // A tree holding .git is a repository copy; only absence of .git lets the walk continue.
+  const hasGit = fd => {
+    try {
+      lstatSync(at(fd, '.git'));
+      return true;
+    } catch (error) {
+      if (error?.code === 'ENOENT') return false;
+      throw error;
+    }
   };
   // An unreadable entry holds the run, because a skipped file would silently leave the backup.
-  const walk = (dir, prefix, seen) => {
-    const label = prefix || './';
+  const walk = (fd, prefix) => {
     let names;
     try {
-      names = readdirSync(dir).sort();
-      if (!sameDir(dir, seen)) {
-        holds.push(`${label} changed while it was read`);
-        return;
-      }
+      names = readdirSync(`/proc/self/fd/${fd}`).sort();
     } catch (error) {
-      holds.push(`${label} cannot be read (${errorReason(error)})`);
+      holds.push(`${prefix || './'} cannot be read (${errorReason(error)})`);
       return;
     }
     for (const name of names) {
       try {
-        visit(dir, prefix, name);
+        visit(fd, prefix, name);
       } catch (error) {
         holds.push(`${prefix}${name} cannot be read (${errorReason(error)})`);
       }
     }
-    try {
-      if (!sameDir(dir, seen)) holds.push(`${label} changed while it was read`);
-    } catch (error) {
-      holds.push(`${label} cannot be read (${errorReason(error)})`);
-    }
   };
-  walk(root, '', lstatSync(root));
-  return { files, contents, skippedLarge, findings, binary, holds };
-}
-
-function stateRoot(home) {
-  const root = `${home}/${STATE_DIR}`;
-  try {
-    return lstatSync(root).isDirectory() ? root : null;
-  } catch {
-    return null;
+  const root = openStateRoot(home);
+  if (root.hold) holds.push(root.hold);
+  else {
+    try {
+      walk(root.fd, '');
+    } finally {
+      closeSync(root.fd);
+    }
   }
+  return { files, contents, skippedLarge, findings, binary, holds };
 }
 
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const objectId = result => (result.code === 0 && OBJECT_ID.test(result.stdout.trim()) ? result.stdout.trim() : null);
 const equalBytes = (a, b) => a.length === b.length && a.every((byte, i) => byte === b[i]);
 
-/**
- * Parses `git cat-file --batch` output for the requested ids, in order. Each record must name its id and
- * `blob`, give a decimal size that fits the buffer and end with LF, and nothing may follow the last record.
- */
+/** Parses `git cat-file --batch` output for `ids` in order; any framing fault returns null. */
 function batchBlobs(bytes, ids) {
   const blobs = [];
   let at = 0;
@@ -281,10 +262,7 @@ function batchBlobs(bytes, ids) {
   return at === bytes.length ? blobs : null;
 }
 
-/**
- * Builds the index from the exact selected bytes with no working tree, filters or ignore rules, then reads
- * the staged tree back and requires it to equal the selection byte for byte.
- */
+/** Stages the exact selected bytes without filters and requires the staged tree to equal them. */
 function stage({ files, contents, git, blobs, limits }) {
   // Stage the bytes read once during selection; the source tree is never read again.
   const snapshot = files.map(({ path }) => ({ path, bytes: contents.get(path) }));
@@ -390,8 +368,7 @@ export function stateBackup({
 }) {
   const holds = [];
   const host = hostname();
-  // Check HOME and every state ancestor before any walk, because a relative HOME or a linked ancestor would
-  // list and read files outside the state tree.
+  // HOME and every state ancestor are checked before any walk, because a link could point it outside.
   const nothing = hold => ({ action: 'hold', repo: null, branch: `host/${host}`, files: [], skippedLarge: [],
     findings: [], binary: 0, bytes: 0, holds: [hold], largest: [] });
   const unsafe = validHome(home) ? stateDirHold(home) : 'HOME must be an absolute path';
@@ -400,13 +377,7 @@ export function stateBackup({
   const binding = boundRepo(home, 'state');
   const record = 'record' in binding ? binding.record : null;
   if ('hold' in binding) holds.push(binding.hold);
-  const root = stateRoot(home);
-  if (!root) holds.push(`${STATE_DIR} must be a directory`);
-  const { contents, ...selection } = root ? selectState(root, limits)
-    : { files: [], contents: new Map(), skippedLarge: [], findings: [], binary: 0, holds: [] };
-  // Ancestors are checked again after the walk, because a link swapped in during it could have listed outside files.
-  const swapped = stateDirHold(home);
-  if (swapped) return nothing(swapped);
+  const { contents, ...selection } = selectState(home, limits);
   const { files } = selection;
   holds.push(...selection.holds);
   const bytes = files.reduce((sum, file) => sum + file.bytes, 0);
