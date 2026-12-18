@@ -22,8 +22,23 @@ const PRESETS = 'profiles/presets/';
 // Native bundles are byte-verified builds of the picker, so that they inherit its code-level Sol scope.
 const BUNDLES = 'skills/axstack/workflows/bundles/';
 const SOL = /gpt-6\.2-sol|GPT-6\.2 Sol|\bSol (?:6\.2 )?(?:high|medium|delivery)\b|'sol', '(?:high|medium)'/;
-// A Sol binding outside authors and research proposals is an offender, so that Sol stays a writer and researcher.
-const solOffender = (line) => SOL.test(line) && !/\bauthors?\b|\bresearch\b/i.test(line);
+// Match only auditor declarations, because these files also describe other roles.
+const auditSol = new Map([
+  ['skills/axstack/scripts/scope-audit.js', "['codex', 'gpt-6.2-sol', 'reasoningEffort'],"],
+  ['skills/axstack/scripts/ticket-check.js', 'claudeAgent claude-sonnet-5-5 effort, codex gpt-6.2-sol reasoningEffort.'],
+  ['skills/axstack-plan/SKILL.md', '(effort) and codex/gpt-6.2-sol (reasoningEffort). Request one JSON vote per'],
+]);
+const auditGuides = new Set(['docs/guides.md', 'docs/upgrading-v4.md', 'docs/upgrading-v5.md']);
+const auditVote = '"provider":"codex","model":"gpt-6.2-sol","options":{"reasoningEffort":"medium"},"run":"run-codex"';
+
+function solOffender(line, path = '') {
+  if (line.trim() === auditSol.get(path)) return false;
+  if (auditGuides.has(path) && line.trimStart().startsWith('{"id":')
+    && line.includes('"ticketDigest":') && line.includes('"specDigest":') && line.includes('"verdict":')) {
+    line = line.replace(auditVote, '');
+  }
+  return SOL.test(line) && !/\bauthors?\b|\bresearch\b/i.test(line);
+}
 const solRoles = (roles) => roles.filter((r) => r.model === 'gpt-6.2-sol' || r.modelClass === 'sol').map((r) => r.id);
 
 test('the Sol matcher flags non-author bindings and admits author bindings', () => {
@@ -36,11 +51,24 @@ test('the Sol matcher flags non-author bindings and admits author bindings', () 
   }
 });
 
-test('active skills, docs and workflows bind Sol only for the author', () => {
+test('Sol audit exceptions reject other roles and incorrect vote options', () => {
+  for (const [path, seat] of auditSol) {
+    expect(solOffender(seat, path)).toBe(false);
+    expect(solOffender(seat, 'skills/axstack-review/SKILL.md')).toBe(true);
+    expect(solOffender(`reviewer: ${seat}`, path)).toBe(true);
+  }
+  const vote = `{"id":"ticket","ticketDigest":"a","specDigest":"b",${auditVote},"verdict":"proceed"}`;
+  expect(solOffender(vote, 'docs/guides.md')).toBe(false);
+  expect(solOffender(`reviewer: ${vote}`, 'docs/guides.md')).toBe(true);
+  expect(solOffender(vote.replace('medium', 'high'), 'docs/guides.md')).toBe(true);
+  expect(solOffender(`${vote} reviewer: gpt-6.2-sol`, 'docs/guides.md')).toBe(true);
+});
+
+test('active Sol bindings stay within author, research and scope audit roles', () => {
   const offenders = activePaths().filter((path) => !SOL_CODE.has(path) && !path.startsWith(PRESETS) && !path.startsWith(BUNDLES))
     .flatMap((path) => read(path).split('\n')
       .map((line, i) => [path, i + 1, line])
-      .filter(([, , line]) => solOffender(line))
+      .filter(([, , line]) => solOffender(line, path))
       .map(([p, n, line]) => `${p}:${n}: ${line.trim().slice(0, 120)}`));
   expect(offenders).toEqual([]);
 });
