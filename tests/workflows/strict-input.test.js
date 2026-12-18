@@ -371,9 +371,9 @@ function moduleViolations(text) {
 }
 
 test('the module imports only read-only node:fs and performs no writes or network calls', () => {
-  expect(moduleViolations("import { writeFileSync } from 'node:fs';\nimport net from 'node:net';\nfetch(x);")).toEqual([
+  expect(moduleViolations("import { writeFileSync } from 'node:fs';\nimport net from './net.js';\nfetch(x);")).toEqual([
     'node:fs writeFileSync',
-    'import node:net',
+    'import ./net.js',
     'write',
     'fetch',
   ]);
