@@ -78,11 +78,28 @@ test('an exact quote with a widened repo, target or action fails scope', () => {
     { target: 'main' },
     { target: 'de' },
     { action: 'release' },
+    { target: 'Dev' },
+    { repo: 'Sample-Dev/Sample-Repo' },
   ]) {
     const { code, states } = check(input(patch));
     expect(code).toBe(2);
     expect(states).toMatchObject({ quote: 'pass', scope: 'fail' });
   }
+});
+
+test('dots, colons and at signs extend a name instead of ending it', () => {
+  const extra = [message('m8', 'user', 'Merge sample-dev/sample-repo.v2 into dev:next or @dev now.', '2026-12-17T11:00:00Z')];
+  for (const patch of [
+    { quote: 'Merge sample-dev/sample-repo.v2 into dev:next', target: 'dev:next' },
+    { quote: 'Merge sample-dev/sample-repo.v2 into dev:next', repo: 'sample-dev/sample-repo.v2' },
+    { quote: 'sample-repo.v2 into dev:next or @dev', repo: 'sample-repo.v2', target: 'dev', action: 'next' },
+  ]) {
+    const { states } = check(input({ ...patch, source: { threadId: 'thread-owner-1', messageId: 'm8' } }, extra));
+    expect(states).toMatchObject({ quote: 'pass', scope: 'fail' });
+  }
+  const final = [message('m8', 'user', 'Merge sample-dev/sample-repo into dev.', '2026-12-17T11:00:00Z')];
+  const ok = check(input({ quote: 'Merge sample-dev/sample-repo into dev.', source: { threadId: 'thread-owner-1', messageId: 'm8' } }, final));
+  expect(ok.code).toBe(0);
 });
 
 test('expired references exit 2 and no expiry is not applicable', () => {
@@ -96,7 +113,8 @@ test('expired references exit 2 and no expiry is not applicable', () => {
 });
 
 test('a later user message that stops the action makes revocation unknown', () => {
-  for (const text of ['Stop the merge work for now.', 'Please revoke merge rights.', 'You no longer have my ok to merge.']) {
+  for (const text of ['Stop the merge work for now.', 'Please revoke merge rights.', 'You no longer have my ok to merge.',
+    'Stop merging for now.', 'Don\u2019t merge anything else.', 'Pause merges.', 'Never merged that, halt.']) {
     const { code, states } = check(input({}, [message('m4', 'user', text, '2026-12-18T08:00:00Z')]));
     expect(code).toBe(2);
     expect(states.revocation).toBe('unknown');
@@ -104,15 +122,25 @@ test('a later user message that stops the action makes revocation unknown', () =
 });
 
 test('agent, earlier or unrelated messages do not revoke', () => {
-  const extra = [
+  const list = [
     message('m0', 'user', 'Stop every merge until I say so.', '2026-12-16T09:00:00Z'),
+    ...messages(),
     message('m4', 'agent', 'Owner said stop the merge.', '2026-12-18T08:00:00Z'),
     message('m5', 'user', 'Stop the deploy for now.', '2026-12-18T09:00:00Z'),
-    message('m6', 'user', 'Stop. The merger docs can wait.', '2026-12-18T09:30:00Z'),
+    message('m6', 'user', 'Stop. The docs can wait.', '2026-12-18T09:30:00Z'),
   ];
-  const { code, states } = check(input({}, extra));
+  const { code, states } = check({ reference: reference(), thread: { threadId: 'thread-owner-1', messages: list } });
   expect(states.revocation).toBe('pass');
   expect(code).toBe(0);
+});
+
+test('a negated source message or a later-placed message fails closed', () => {
+  const negated = [message('m7', 'user', 'Do not merge sample-dev/sample-repo into dev yet.', '2026-12-17T11:00:00Z')];
+  const cherry = check(input({ source: { threadId: 'thread-owner-1', messageId: 'm7' } }, negated));
+  expect(cherry.code).toBe(2);
+  expect(cherry.states).toMatchObject({ quote: 'pass', scope: 'pass', revocation: 'unknown' });
+  const misdated = [message('m4', 'user', 'Stop the merge.', '2026-12-16T09:00:00Z')];
+  expect(check(input({}, misdated)).states.revocation).toBe('unknown');
 });
 
 test('unknown provenance is unknown and a foreign thread fails', () => {
