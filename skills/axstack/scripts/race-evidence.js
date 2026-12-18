@@ -1,7 +1,7 @@
 // Stateless R4 race evidence check: a ready race plan plus recorded runs -> facts and gaps.
 // It never selects, approves or stores anything, because only the owner decides from evidence.
 // Complete evidence is not a verdict, because the owner still weighs judgments and verification.
-import { planGaps, raceSlots } from './writer-race.js';
+import { planGaps } from './writer-race.js';
 
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const DIGEST = /^(?:sha256:)?[0-9a-f]{64}$/;
@@ -60,7 +60,8 @@ export function checkRaceEvidence(plan, e) {
   const add = (who, items) => { for (const g of keep(items)) gaps.push(`${who}: ${g}`); };
   // Records a role's gaps and reports whether it was clean, so that facts carry validated values only.
   const clean = (who, items) => { add(who, items); return keep(items).length === 0; };
-  const specs = raceSlots(plan.mode);
+  // Use the validated slots, because the current budget model can differ from a recorded pin.
+  const specs = plan.slots;
   const spec = Object.fromEntries(specs.map((s) => [s.slot, s]));
   const okBase = clean('evidence', [matches(COMMIT, e.base) ? null : 'base malformed']);
   const okBrief = clean('evidence', [matches(DIGEST, e.brief) ? null : 'brief malformed']);
