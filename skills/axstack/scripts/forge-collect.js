@@ -88,13 +88,14 @@ with the first read in evidence.stale. Local terms can only add blockers.
 blockers lists every fail or unknown term in that order. The first is the real
 blocker, because an unproven term blocks a merge as much as a failed one.
 Freshness: facts describe one collection. Any hasNextPage true, a rules page of
-100 entries, or HTTP 403/404 on settings or rules makes the affected term
-unknown, never pass. Classic branch protection is not read.
+100 entries, or any HTTP status on settings or rules makes the affected term
+unknown, never pass. Classic branch protection is not read; only merge-state's
+CLEAN requirement covers what it enforces.
 Effects: live mode calls only the gh api endpoints above with GET and GraphQL
 queries. No writes, no files, no state. Offline mode reads FILE only.
 Output never grants authority: exit 0 means no term failed on these facts.
 Exit 0: every term passes. Exit 1: invalid arguments or input.
-Exit 2: one or more fail or unknown terms.`;
+Exit 2: one or more fail or unknown terms, including a denied pull request read.`;
 
 function options([mode, ...argv]) {
   if (mode !== 'collect') throw Error('expected collect; see --help');
