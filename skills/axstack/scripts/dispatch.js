@@ -15,15 +15,16 @@ export const help = `Usage:
                    [--purpose P] [--tokens N] [--mode browser|device|video] [--round N] [--security] [--after-council]
                    [--capabilities FILE] [--settings FILE] [--usage-file FILE]
                    [--catalog-dir DIR] [--cache-file FILE] [--now ISO] [--json]
-  axstack dispatch --council [--phase P] [--budget] [--judge] [--tokens N] [--capabilities FILE] [...] [--json]
+  axstack dispatch --council [--phase P] [--budget] [--judge] [--tokens N] [--capabilities FILE]
+                   [--linked-capabilities FILE] [...] [--json]
   axstack dispatch --council [--phase P] [--budget] --evidence FILE [--json]
   axstack dispatch --race standard|budget [--round N] [--security] [--after-council]
                    (--capabilities FILE | --catalog-dir DIR) [...] [--json]
   axstack dispatch --race standard|budget --evidence FILE [--json]
 Flags: --role (${ROLES.join('|')}), --council, --phase (${PHASES.join('|')}), --budget, --judge,
   --race (${RACE_MODES.join('|')}), --evidence, --author-lab, --lab, --exclude, --purpose, --tokens, --mode (browser|device|video),
-  --round, --security, --capabilities, --settings, --usage-file, --catalog-dir, --cache-file,
-  --now, --json, --help.
+  --round, --security, --capabilities, --linked-capabilities, --settings, --usage-file, --catalog-dir,
+  --cache-file, --now, --json, --help.
 Council: --phase defaults to spec. --budget selects budget research. Every phase is always judged:
   three proposals from distinct labs on identical inputs, then three fresh blind high judges
   (Fable or a disclosed Opus fallback, Astra, Neon). --judge is a compatible no-op alias.
@@ -39,6 +40,17 @@ Evidence JSON: { format: "axstack-council-evidence/1", phase, budget?, briefDige
   fallback is { from, reason } for Opus replacing Fable. Each run is one whitespace-free run
   reference. Include seatRules verbatim in both brief and packet. The packet must hold no run
   reference, metadata line or self-identification. Valid output adds outsideLabPoints.
+Linked: --linked-capabilities FILE (Council only; needs --capabilities) places a seat the driver
+  capabilities lack on a linked host serving the same providerInstanceId, model and options.
+  FILE: { format: "axstack-linked-capabilities/1", hosts[]: { environmentId, label, projectId,
+  readAt (ISO), capabilities { providers[] } } }. Hosts are tried in file order. A host is fresh
+  when readAt is within 15 minutes of --now (or the clock) and not in the future. A stale,
+  future, malformed or projectless host, or one with invalid capabilities, is never used and is
+  listed in linkedHosts as unknown with a reason. A placed seat's target gains environmentId and
+  projectId and the seat gains placement { environmentId, label, projectId, reason }. A linked
+  Fable is placed before the Opus fallback. No serving host holds as before. A model, provider or
+  option is never substituted. Dispatch only reads FILE and calls no T3 or network service for it.
+  An unreadable or malformed FILE exits 1.
 Race: supply --capabilities FILE or --catalog-dir DIR and use enabled settings instances.
   Unknown quota holds the race. Standard binds Astra medium and Neon medium authors. Budget binds Sol high
   and Hydrogen medium. Both add fresh read-only high cross-challenges by the opposing writing lab,
@@ -65,7 +77,7 @@ Output: every pick names a sanitized reason (preference, pacing, pin or incumben
   --after-council requires --round and owner verification of three proposals and three judgments against T3 history.
   One extra window only (absolute 4 or 5). Recovery never grants approval.
 Read-only: reads settings, quota cache (90s fresh / 6h stale fallback and holds),
-  catalogs and capabilities JSON. Without --usage-file, may query the cliproxy hub
+  catalogs, capabilities and linked capabilities JSON. Without --usage-file, may query the cliproxy hub
   and run agy usage --json in the T3 usage home (10s timeout). No cache writes.
 Exit codes: 0 ok, 1 error, 2 hold/blocked.`;
 
@@ -79,7 +91,9 @@ const NOT_PANEL = ['--round', '--security', '--after-council'];
 const EVIDENCE_ONLY = ['--council', '--phase', '--budget', '--judge', '--evidence', '--json'];
 // Flags a race plan never takes, so that no single-role or panel flag narrows or skips a race slot.
 const NOT_RACE = ['--role', '--council', '--phase', '--budget', '--judge', '--author-lab', '--exclude', '--lab', '--purpose',
-  '--tokens', '--mode'];
+  '--tokens', '--mode', '--linked-capabilities'];
+const LINKED_FORMAT = 'axstack-linked-capabilities/1';
+const LINKED_FRESH_MS = 15 * 60_000;
 const RACE_EVIDENCE = ['--race', '--evidence', '--json'];
 const DELEGATE_ROLE = {
   'axstack-driver': 'general',
@@ -112,6 +126,9 @@ export function parseArgs(argv) {
   if (!role) throw Error('dispatch requires --role or --council');
   if (!ROLES.includes(role)) throw Error(`unknown role ${role}`);
   if (f['--judge'] && role !== 'axstack-council') throw Error('--judge requires --council');
+  if (f['--linked-capabilities'] !== undefined && role !== 'axstack-council') {
+    throw Error('--linked-capabilities applies only to --council');
+  }
   if (f['--evidence']) {
     if (role !== 'axstack-council') throw Error('--evidence requires --council');
     const extra = Object.keys(f).filter((k) => k.startsWith('--') && !EVIDENCE_ONLY.includes(k)
@@ -122,6 +139,9 @@ export function parseArgs(argv) {
     for (const flag of NOT_PANEL) {
       if (f[flag] !== undefined) throw Error(`${flag} does not apply to a Council panel`);
     }
+  }
+  if (f['--linked-capabilities'] !== undefined && f['--capabilities'] === undefined) {
+    throw Error('--linked-capabilities requires --capabilities');
   }
   if (f['--now'] && !Object.hasOwn(f, '--usage-file')) throw Error('--now requires --usage-file');
   if (f['--tokens'] !== undefined && !/^\d+$/.test(f['--tokens'])) throw Error('--tokens must be a non-negative integer');
@@ -247,6 +267,63 @@ function intersectCatalogs(a, b) {
   });
 }
 
+// Linked catalogs only widen the pick, so that councilResult binds each seat to one host that serves it exactly.
+function unionCatalogs(base, extra) {
+  const out = base.map((c) => ({ ...c, models: [...(c.models ?? [])] }));
+  for (const ready of extra.filter((c) => c.status === 'ready')) {
+    const cb = { ...ready, models: [...ready.models] };
+    const i = out.findIndex((c) => c.instanceId === cb.instanceId);
+    if (i < 0) out.push(cb);
+    else if (out[i].driver !== cb.driver) continue;
+    else if (out[i].status !== 'ready') out[i] = cb;
+    else {
+      for (const mb of cb.models) {
+        const j = out[i].models.findIndex((m) => m.slug === mb.slug);
+        if (j < 0) out[i].models.push(mb);
+        else out[i].models[j] = mergeModel(out[i].models[j], mb);
+      }
+    }
+  }
+  return out;
+}
+
+function mergeModel(a, b) {
+  const values = new Map();
+  for (const d of [...a.capabilities.optionDescriptors, ...b.capabilities.optionDescriptors]) {
+    values.set(d.id, new Set([...(values.get(d.id) ?? []), ...d.options.map((v) => v.id)]));
+  }
+  const optionDescriptors = [...values].map(([id, ids]) => ({ id, options: [...ids].map((v) => ({ id: v })) }));
+  return { slug: a.slug, capabilities: { optionDescriptors } };
+}
+
+const nonEmpty = (v) => typeof v === 'string' && v.trim() !== '';
+
+// A host is usable only when complete and fresh, so that no seat lands on a catalog nobody read recently.
+function linkedHostGap(h, now) {
+  if (h === null || typeof h !== 'object' || Array.isArray(h)) return 'malformed host entry';
+  for (const k of ['environmentId', 'label', 'projectId']) if (!nonEmpty(h[k])) return `missing ${k}`;
+  const at = typeof h.readAt === 'string' ? Date.parse(h.readAt) : Number.NaN;
+  if (!Number.isFinite(at)) return 'invalid readAt';
+  if (at > now) return 'future readAt';
+  if (now - at > LINKED_FRESH_MS) return 'stale readAt (over 15 minutes)';
+  try { validateCapabilities(h.capabilities); } catch { return 'invalid capabilities'; }
+  return null;
+}
+
+// Reads the linked catalogs file only, so that dispatch never calls T3 or the network for placement.
+function readLinked(file, now) {
+  const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (doc === null || typeof doc !== 'object' || doc.format !== LINKED_FORMAT || !Array.isArray(doc.hosts)) {
+    throw Error(`--linked-capabilities must hold a ${LINKED_FORMAT} object with a hosts array`);
+  }
+  const report = doc.hosts.map((h, index) => {
+    const gap = linkedHostGap(h, now);
+    const named = Object.fromEntries(['environmentId', 'label'].filter((k) => nonEmpty(h?.[k])).map((k) => [k, h[k]]));
+    return gap ? { index, ...named, state: 'unknown', reason: gap } : { index, ...named, state: 'pass' };
+  });
+  return { report, hosts: doc.hosts.filter((_, i) => report[i].state === 'pass') };
+}
+
 function annotateCapabilities(excluded, capabilities, settings, checkCrossProvider) {
   if (!capabilities) return excluded;
   return excluded.map((e) => {
@@ -269,6 +346,7 @@ async function readInputs(f, checkCrossProvider) {
   const hasCapabilities = Object.hasOwn(f, '--capabilities');
   const capabilities = hasCapabilities ? JSON.parse(fs.readFileSync(f['--capabilities'], 'utf8')) : null;
   if (hasCapabilities) validateCapabilities(capabilities);
+  const linked = f['--linked-capabilities'] ? readLinked(f['--linked-capabilities'], now) : null;
   let loaded = null;
   const agySettingsPath = f['--settings'] ?? `${process.env.HOME}/.t3/userdata/settings.json`;
   try { loaded = loadSettings(agySettingsPath); }
@@ -284,8 +362,12 @@ async function readInputs(f, checkCrossProvider) {
   });
   const dirCatalogs = f['--catalog-dir'] ? loadCatalogs(loaded?.settings, f['--catalog-dir']) : null;
   const capCatalogs = hasCapabilities ? capabilitiesToCatalogs(capabilities, { checkCrossProvider }) : null;
-  return { loaded, g, capabilities, dirCatalogs,
-    catalogs: dirCatalogs && capCatalogs ? intersectCatalogs(dirCatalogs, capCatalogs) : (capCatalogs ?? dirCatalogs) };
+  const driverCatalogs = dirCatalogs && capCatalogs ? intersectCatalogs(dirCatalogs, capCatalogs) : (capCatalogs ?? dirCatalogs);
+  const catalogs = linked
+    ? linked.hosts.reduce((all, h) => unionCatalogs(all, capabilitiesToCatalogs(h.capabilities, { checkCrossProvider })),
+      driverCatalogs)
+    : driverCatalogs;
+  return { loaded, g, capabilities, linked, dirCatalogs, catalogs };
 }
 
 // Delegate roles per seat: discovery proposals research, decisions design and judges review.
@@ -293,21 +375,33 @@ function panelSeat(seat, delegateRole) {
   return { ...seat, delegateArgs: { role: delegateRole, isolation: 'shared', target: seat.target } };
 }
 
-function councilResult(picked, excluded, capabilities, checkCrossProvider) {
+// A seat the driver cannot serve goes to the first linked host serving its exact target, so that nothing is substituted.
+function placeSeat(seat, capabilities, linked, checkCrossProvider) {
+  const driver = DRIVERS[seat.lab];
+  const err = capabilities && capabilityMismatch(capabilities, seat.target, driver, { checkCrossProvider });
+  if (!err) return { seat };
+  const h = linked?.hosts.find((x) => !capabilityMismatch(x.capabilities, seat.target, driver, { checkCrossProvider }));
+  if (!h) return { err };
+  const placement = { environmentId: h.environmentId, label: h.label, projectId: h.projectId,
+    reason: `driver capability mismatch: ${err}` };
+  return { seat: { ...seat, target: { ...seat.target, environmentId: h.environmentId, projectId: h.projectId }, placement } };
+}
+
+function councilResult(picked, excluded, capabilities, checkCrossProvider, linked) {
   const { proposals, judges, ...base } = picked;
-  for (const seat of [...proposals, ...judges]) {
-    const err = capabilities && capabilityMismatch(capabilities, seat.target, DRIVERS[seat.lab], { checkCrossProvider });
-    if (err) return { code: 2, result: { ...base, action: 'held', excluded, reason: `capability mismatch: ${err}` } };
-  }
+  const hosts = linked ? { linkedHosts: linked.report } : {};
+  const placed = [...proposals, ...judges].map((seat) => placeSeat(seat, capabilities, linked, checkCrossProvider));
+  const held = placed.find((p) => p.err);
+  if (held) return { code: 2, result: { ...base, action: 'held', excluded, reason: `capability mismatch: ${held.err}`, ...hosts } };
   const proposalRole = ['scout', 'research'].includes(picked.phase) ? 'research' : 'design';
   const evidenceCheck = `axstack dispatch --council --phase ${picked.phase}${picked.budget ? ' --budget' : ''} --evidence FILE`;
   return { code: 0, result: { ...base, excluded, mode: 'judged', requiredCalls: 6, seatRules,
-    proposals: proposals.map((seat) => panelSeat(seat, proposalRole)),
-    judges: judges.map((seat) => panelSeat(seat, 'review')),
+    proposals: placed.slice(0, proposals.length).map((p) => panelSeat(p.seat, proposalRole)),
+    judges: placed.slice(proposals.length).map((p) => panelSeat(p.seat, 'review')),
     blindLabels: ['A', 'B', 'C'],
     judgeRubric: { forcedRank: ['#1', '#2', '#3'],
       requiredSections: ['forced-rank', 'objections-with-evidence', 'strongest-idea'], bannedScoring: '1-10' },
-    evidenceCheck } };
+    evidenceCheck, ...hosts } };
 }
 
 // A race checks catalogs and capabilities separately, so that each hold names its fixed code.
@@ -342,7 +436,7 @@ export async function dispatch(f) {
     if (overrun) return { code: 2, result: { action: 'held', role, ...review, ...overrun, excluded: [] } };
   }
   const checkCrossProvider = role !== 'axstack-owner';
-  const { loaded, g, capabilities, catalogs } = await readInputs(f, checkCrossProvider);
+  const { loaded, g, capabilities, linked, catalogs } = await readInputs(f, checkCrossProvider);
   /** @type {any} */
   const picked = pick({
     role, pools: g.pools, settings: loaded?.settings, catalogs, lab: f['--lab'], authorLabs: f['--author-lab'],
@@ -352,9 +446,12 @@ export async function dispatch(f) {
   const excluded = annotateCapabilities(picked.excluded, capabilities, loaded?.settings, checkCrossProvider);
   if (picked.action !== 'pick') {
     const capReasons = excluded.filter((e) => e.reason?.startsWith('capability mismatch:')).map((e) => e.reason);
-    return { code: 2, result: { ...picked, excluded, reason: capReasons.length ? `${picked.reason} (${capReasons.join('; ')})` : picked.reason } };
+    return { code: 2, result: { ...picked, excluded, reason: capReasons.length ? `${picked.reason} (${capReasons.join('; ')})` : picked.reason,
+      ...(linked ? { linkedHosts: linked.report } : {}) } };
   }
-  if (role === 'axstack-council' || role === 'axstack-scout') return councilResult(picked, excluded, capabilities, checkCrossProvider);
+  if (role === 'axstack-council' || role === 'axstack-scout') {
+    return councilResult(picked, excluded, capabilities, checkCrossProvider, linked);
+  }
   if (capabilities) {
     const err = capabilityMismatch(capabilities, picked.target, DRIVERS[picked.lab], { checkCrossProvider });
     if (err) return { code: 2, result: { ...picked, action: 'held', excluded, reason: `capability mismatch: ${err}` } };
