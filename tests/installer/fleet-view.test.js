@@ -92,3 +92,35 @@ test('fleet advertises view and retains facts and brief routing', () => {
   expect(fleet(['facts', '--snapshot', '-'], JSON.stringify(snapshot)).out).toBe('rows n/a\n');
   expect(fleet(['brief']).err).toContain('missing --spec');
 });
+
+test('host filtering keeps every exact match in snapshot order', () => {
+  const hosts = [sample('a', false), sample('ab'), sample('a')];
+  const result = view(hosts, '--host', 'a', '--task', 'gpu', '--json');
+  expect(result.code).toBe(0);
+  expect(JSON.parse(result.out).rows).toEqual([
+    { host: 'a', task: 'gpu', state: 'excluded', reason: 'gpu is false' },
+    { host: 'a', task: 'gpu', state: 'eligible', reason: 'required facts observed' },
+  ]);
+});
+
+test('view defaults to a 60 second freshness window', () => {
+  const hosts = [sample('a')];
+  const input = JSON.stringify({ ...snapshot, hosts });
+  for (const [seconds, code, state] of [[60, 0, 'eligible'], [61, 2, 'unknown']]) {
+    const at = new Date(observedAt + seconds * 1000).toISOString();
+    const result = fleet(['view', '--snapshot', '-', '--now', at, '--task', 'gpu', '--json'], input);
+    expect(result.code).toBe(code);
+    expect(JSON.parse(result.out).rows[0].state).toBe(state);
+  }
+});
+
+test('view escapes the next line control character in host names', () => {
+  expect(view([sample('a\u0085b')], '--task', 'gpu').out).toStartWith('a\\u0085b gpu ');
+});
+
+test('view rejects impossible dates and times before the Unix epoch', () => {
+  for (const at of ['2026-02-30T00:00:00Z', '1969-12-31T23:59:59Z']) {
+    const result = fleet(['view', '--snapshot', '-', '--now', at], JSON.stringify(snapshot));
+    expect(result).toMatchObject({ code: 1, err: expect.stringContaining('invalid --now') });
+  }
+});
