@@ -14,9 +14,9 @@ export const SENTINEL = '.axstack-sentinel.txt', SENTINEL_TEXT = 'untouched sent
 export const DRIVER_REPO = { id: 101, ownerId: 9, fullName: 'alice/axstack-context' };
 
 export function copyTree(from, to) {
-  const mode = lstatSync(from).mode & 0o777;
-  if (lstatSync(from).isDirectory()) {
-    mkdirSync(to, { recursive: true, mode });
+  const st = lstatSync(from), isDir = st.isDirectory(), mode = st.mode & (isDir ? 0o7777 : 0o777);
+  if (isDir) {
+    mkdirSync(to, { recursive: true, mode: mode & 0o777 });
     for (const name of readdirSync(from)) copyTree(`${from}/${name}`, `${to}/${name}`);
   } else writeFileSync(to, readFileSync(from), { mode });
   chmodSync(to, mode);
@@ -30,7 +30,7 @@ export function putSeed(home, rel, text, mode = 0o600) {
 }
 
 export function runSyncTx(home, { remoteFiles, commit, removeDirs: explicitRemove, afterWrite } = {}) {
-  const files = contextFiles(home), state = loadState(files), source = loadSource(files);
+  const files = contextFiles(home), state = loadState(files), source = loadSource(files), egid = process.getegid();
   const localFiles = new Map(), localDirs = new Set();
   if (files.inspect(PROFILE)) {
     for (const name of readdirSync(`${home}/${PROFILE}`).sort()) {
@@ -42,48 +42,29 @@ export function runSyncTx(home, { remoteFiles, commit, removeDirs: explicitRemov
     }
   }
   const hostEntries = Object.entries(remoteFiles).filter(([k]) => k.startsWith('hosts/')).sort();
-  const hosts = hostEntries.length ? hostEntries.map(([k, v]) => parseHostCard(k.slice('hosts/'.length), v)) : null;
-  const profile = { core: remoteFiles['core.md'], modules: [], legacy: null, hosts, hostname: 'io' };
-  const egid = process.getegid();
+  const profile = { core: remoteFiles['core.md'], modules: [], legacy: null, hosts: hostEntries.length ? hostEntries.map(([k, v]) => parseHostCard(k.slice(6), v)) : null, hostname: 'io' };
   const outputChanges = FILES.map((pair, idx) => {
     const [p] = pair, before = files.read(p), owner = state.rows[idx]?.current.owner;
     const plan = projectFile(before, owner, 'install', withHosts(indexedCore(profile, p), profile), null);
-    return {
-      path: p, pair, targets: files.targets(pair, !!before), before,
-      after: { text: plan.text, mode: before?.mode ?? 0o600, gid: before?.gid ?? egid },
-      oldSeparator: owner?.separator ?? null, separator: plan.separator,
-    };
+    return { path: p, pair, targets: files.targets(pair, !!before), before, after: { text: plan.text, mode: before?.mode ?? 0o600, gid: before?.gid ?? egid }, oldSeparator: owner?.separator ?? null, separator: plan.separator };
   });
   const sourceChanges = [...new Set([...localFiles.keys(), ...Object.keys(remoteFiles)])].sort().map(rel => ({
     path: `${PROFILE}/${rel}`, before: localFiles.get(rel) ?? null,
     after: rel in remoteFiles ? { text: remoteFiles[rel], mode: 0o600, gid: egid } : null,
   }));
-  const removeDirs = explicitRemove ?? ['hosts', 'modules']
-    .filter(d => localDirs.has(d) && !Object.keys(remoteFiles).some(k => k.startsWith(`${d}/`)))
-    .map(d => `${PROFILE}/${d}`);
-  const outputsChanged = outputChanges.some(c => !sameFile(c.before, c.after));
-  const manifestBefore = files.read(MANIFEST);
+  const removeDirs = explicitRemove ?? ['hosts', 'modules'].filter(d => localDirs.has(d) && !Object.keys(remoteFiles).some(k => k.startsWith(`${d}/`))).map(d => `${PROFILE}/${d}`);
+  const outputsChanged = outputChanges.some(c => !sameFile(c.before, c.after)), manifestBefore = files.read(MANIFEST), sourceBefore = files.read(SOURCE);
   const manifestAfter = state.raw !== null && !outputsChanged ? manifestBefore : {
-    text: encode(home, outputChanges.map(c => ({ path: c.path, before: snapshot(c.before, c.oldSeparator), after: snapshot(c.after, c.separator) })), false),
-    mode: 0o600, gid: egid,
+    text: encode(home, outputChanges.map(c => ({ path: c.path, before: snapshot(c.before, c.oldSeparator), after: snapshot(c.after, c.separator) })), false), mode: 0o600, gid: egid,
   };
   const prev = source.data ? (source.data.commit === commit ? source.data.previousCommit : source.data.commit) : null;
-  const sourceBefore = files.read(SOURCE);
-  const sourceAfter = {
-    text: encodeSource(home, {
-      repo: DRIVER_REPO, commit, previousCommit: prev,
-      files: Object.fromEntries(Object.entries(remoteFiles).map(([k, v]) => [k, hashContent(v)])),
-    }),
-    mode: 0o600, gid: egid,
-  };
-  const changed = sourceChanges.some(c => !sameFile(c.before, c.after)) || outputsChanged ||
-    !sameFile(manifestBefore, manifestAfter) || !sameFile(sourceBefore, sourceAfter) || removeDirs.length > 0;
+  const sourceAfter = { text: encodeSource(home, { repo: DRIVER_REPO, commit, previousCommit: prev, files: Object.fromEntries(Object.entries(remoteFiles).map(([k, v]) => [k, hashContent(v)])) }), mode: 0o600, gid: egid };
+  const changed = sourceChanges.some(c => !sameFile(c.before, c.after)) || outputsChanged || !sameFile(manifestBefore, manifestAfter) || !sameFile(sourceBefore, sourceAfter) || removeDirs.length > 0;
   if (!changed) return { action: 'unchanged', gaps: [] };
   const gaps = [];
   try {
     applyContext(files, state, outputChanges, profile, false, afterWrite, gaps, {
-      kind: 'sync', sourceChanges, sourceState: { before: sourceBefore, after: sourceAfter },
-      manifestChange: { before: manifestBefore, after: manifestAfter }, removeDirs,
+      kind: 'sync', sourceChanges, sourceState: { before: sourceBefore, after: sourceAfter }, manifestChange: { before: manifestBefore, after: manifestAfter }, removeDirs,
     });
     return { action: 'applied', gaps: [] };
   } catch { return { action: 'held', gaps }; }
@@ -105,7 +86,7 @@ export function runMode(mode, home, spec = {}) {
 export function observeState(home) {
   const readOne = rel => {
     const st = lstatSync(`${home}/${rel}`, { throwIfNoEntry: false });
-    return !st ? null : st.isDirectory() ? { dir: true, mode: st.mode & 0o777, gid: st.gid }
+    return !st ? null : st.isDirectory() ? { dir: true, mode: st.mode & 0o7777, gid: st.gid }
       : { text: readFileSync(`${home}/${rel}`, 'utf8'), mode: st.mode & 0o777, gid: st.gid };
   };
   const debris = [];
@@ -120,13 +101,9 @@ export function observeState(home) {
       const sub = walk(child, collect && child !== '.local');
       if (collect && child !== '.local') entries[name] = sub;
     }
-    return collect ? { dir: true, mode: st.mode & 0o777, gid: st.gid, entries } : null;
+    return collect ? { dir: true, mode: st.mode & 0o7777, gid: st.gid, entries } : null;
   };
-  return {
-    tree: walk('', true), manifest: readOne(MANIFEST), source: readOne(SOURCE),
-    lockExists: existsSync(`${home}/${STATE}/writer`), debris: debris.sort(),
-    sentinel: readFileSync(`${home}/${SENTINEL}`, 'utf8'),
-  };
+  return { tree: walk('', true), manifest: readOne(MANIFEST), source: readOne(SOURCE), lockExists: existsSync(`${home}/${STATE}/writer`), debris: debris.sort(), sentinel: readFileSync(`${home}/${SENTINEL}`, 'utf8') };
 }
 
 export const doctorSnap = doc => ({
@@ -157,10 +134,9 @@ const assertEq = (a, b, msg) => { if (JSON.stringify(a) !== JSON.stringify(b)) t
 
 function recoverUntilClean(home, label) {
   for (let i = 0; i < 5; i += 1) {
-    let res = runMode('recover', home, {});
+    const res = runMode('recover', home, {});
     if (res.action === 'held' && res.gaps.some(g => g.includes('60 seconds'))) {
-      res = runMode('recover', home, { now: Date.now() + 65_000 });
-      if (res.action !== 'applied') throw new Error(`${label}: aged recover failed`);
+      if (runMode('recover', home, { now: Date.now() + 65_000 }).action !== 'applied') throw new Error(`${label}: aged recover failed`);
       return;
     }
     if (!['applied', 'unchanged'].includes(res.action)) throw new Error(`${label}: recover held: ${JSON.stringify(res)}`);
@@ -176,19 +152,15 @@ function assertConverged(home, ctx, label, expectedState = null, logSecond = fal
   assertEq(actual.sentinel, SENTINEL_TEXT, `${label}: sentinel changed`);
   const isBefore = JSON.stringify(actual) === ctx.allBeforeJson, isAfter = JSON.stringify(actual) === ctx.allAfterJson;
   if (!isBefore && !isAfter) throw new Error(`${label}: diverged`);
-  if (expectedState === 'committed' && !isAfter) throw new Error(`${label}: false committed`);
-  if (expectedState === 'rollback' && !isBefore) throw new Error(`${label}: false rollback`);
+  if ((expectedState === 'committed' && !isAfter) || (expectedState === 'rollback' && !isBefore)) throw new Error(`${label}: false ${expectedState}`);
   assertEq(doctorSnap(runMode('doctor', home)), isBefore ? ctx.doctorBefore : ctx.doctorAfter, `${label}: doctor mismatch`);
   if (logSecond) {
     const s2 = spawnDriver('recover', home, {}, { AX_LOG_OPS: '1' }, { driverPath, label: `${label}:second-recover` });
-    if (s2.result?.action !== 'unchanged' || s2.result?.state !== 'clean' || s2.ops.length !== 0) {
-      throw new Error(`${label}: second recover mutated (${s2.ops.length} ops)`);
-    }
+    if (s2.result?.action !== 'unchanged' || s2.result?.state !== 'clean' || s2.ops.length !== 0) throw new Error(`${label}: second recover mutated (${s2.ops.length} ops)`);
   } else {
-    const stBefore = lstatSync(`${home}/${STATE}`, { throwIfNoEntry: false, bigint: true })?.ctimeNs ?? null;
-    const s2 = runMode('recover', home);
-    if (s2.action !== 'unchanged' || s2.state !== 'clean') throw new Error(`${label}: second recover ${JSON.stringify(s2)}`);
-    if ((lstatSync(`${home}/${STATE}`, { throwIfNoEntry: false, bigint: true })?.ctimeNs ?? null) !== stBefore) throw new Error(`${label}: touched state`);
+    const ctime = () => lstatSync(`${home}/${STATE}`, { throwIfNoEntry: false, bigint: true })?.ctimeNs ?? null;
+    const stBefore = ctime(), s2 = runMode('recover', home);
+    if (s2.action !== 'unchanged' || s2.state !== 'clean' || ctime() !== stBefore) throw new Error(`${label}: second recover ${JSON.stringify(s2)}`);
     assertEq(observeState(home), actual, `${label}: second recover mutated`);
   }
   const next = runMode(ctx.followUp.mode, home, ctx.followUp.spec);
@@ -198,7 +170,9 @@ function assertConverged(home, ctx, label, expectedState = null, logSecond = fal
 function runShard({ name, mode, spec, dir, base, saved1, saved2, ctx, tasks, driverPath }) {
   const restore = (from, to) => { rmSync(to, { recursive: true, force: true }); copyTree(from, to); };
   let totalStates = 0, recoverL1Runs = 0, recoverL2Runs = 0;
+  const perTask = {};
   function exhaust(tag, depth) {
+    let states = 0;
     restore(dir, saved1);
     const recProbe = spawnDriver('recover', dir, {}, { AX_LOG_OPS: '1' }, { driverPath, label: `${name}:${tag}:recProbe` });
     if (recProbe.result?.action === 'held' && recProbe.result.gaps.some(g => g.includes('60 seconds'))) {
@@ -206,12 +180,11 @@ function runShard({ name, mode, spec, dir, base, saved1, saved2, ctx, tasks, dri
         throw new Error(`${name}:${tag}: aged failed`);
       }
       assertConverged(dir, ctx, `${name}:${tag}:aged`, null, true, driverPath);
-      totalStates += 1;
-      return;
+      return 1;
     }
     if (!['applied', 'unchanged'].includes(recProbe.result?.action)) throw new Error(`${name}:${tag}: ${JSON.stringify(recProbe.result)}`);
     assertConverged(dir, ctx, `${name}:${tag}`, recProbe.result.state, true, driverPath);
-    totalStates += 1;
+    states += 1;
     for (let rk = 1; rk <= recProbe.ops.length; rk += 1) {
       recoverL1Runs += 1;
       restore(saved1, dir);
@@ -226,23 +199,26 @@ function runShard({ name, mode, spec, dir, base, saved1, saved2, ctx, tasks, dri
           spawnDriver('recover', dir, {}, { AX_KILL_AT: String(r2k) }, { driverPath, label: `${name}:${tag}:rk${rk}:r2k${r2k}`, expectKill: true });
           recoverUntilClean(dir, `${name}:${tag}:rk${rk}:r2k${r2k}`);
           assertConverged(dir, ctx, `${name}:${tag}:rk${rk}:r2k${r2k}`, null, false, driverPath);
-          totalStates += 1;
+          states += 1;
         }
         restore(saved2, dir);
       }
       recoverUntilClean(dir, `${name}:${tag}:rk${rk}`);
       assertConverged(dir, ctx, `${name}:${tag}:rk${rk}`, null, false, driverPath);
-      totalStates += 1;
+      states += 1;
     }
+    return states;
   }
   for (const task of tasks) {
     if (task.mode === 'hang') { spawnDriver('hang', dir, task.spec, {}, { driverPath, timeoutMs: 30_000 }); continue; }
     restore(base, dir);
     spawnDriver(mode, dir, spec, task.env, { driverPath, label: `${name}:${task.tag}`, expectKill: true });
-    exhaust(task.tag, task.depth);
+    const count = exhaust(task.tag, task.depth);
+    perTask[task.tag] = count;
+    totalStates += count;
     process.stdout.write(`PROG:${task.tag}\n`);
   }
-  return { totalStates, recoverL1Runs, recoverL2Runs };
+  return { tasksRun: Object.keys(perTask).length, perTask, totalStates, recoverL1Runs, recoverL2Runs };
 }
 
 if (import.meta.main) {
