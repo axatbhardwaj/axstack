@@ -64,7 +64,7 @@ plugin({
   setup(build) {
     build.onLoad({ filter: /\/src\/context[^/]*\.js$/ }, ({ path }) => ({
       contents: realFs.readFileSync(path, 'utf8').replace(
-        /import\s*\{([\s\S]*?)\}\s*from\s*['"]node:fs['"]\s*;/g, 'const {$1} = globalThis.__AX_FS;',
+        /import\s*\{([^}]*)\}\s*from\s*['"]node:fs['"]\s*;/g, 'const {$1} = globalThis.__AX_FS;',
       ),
       loader: 'js',
     }));
