@@ -462,3 +462,51 @@ test('snapshot: a stable CONFLICTING verdict still fails head-base', () => {
   const { data, state } = collect(responses({ pr: { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' } }));
   expect([state['head-base'], state['merge-state'], data.blockers[0]]).toEqual(['fail', 'fail', 'head-base']);
 });
+
+// Approvals are a lower bound: GitHub's APPROVED is needed, and too few approvers fails.
+const approval = (id, login) => ({ id, state: 'APPROVED', body: 'ok', author: { login, __typename: 'User' }, commit: { oid: HEAD } });
+const reviewSets = {
+  'zero reviews': page([]),
+  'one author twice': page([approval('r1', 'reviewer-one'), approval('r2', 'reviewer-one')]),
+  'two distinct authors': page([approval('r1', 'reviewer-one'), approval('r2', 'reviewer-two')]),
+  'truncated reviews': page([approval('r1', 'reviewer-one')], true),
+};
+// [required][decision] -> reviews state per review set, in reviewSets order; rulesets per required.
+const approvalTable = {
+  0: { null: ['pass', 'pass', 'pass', 'unknown'], APPROVED: ['pass', 'pass', 'pass', 'unknown'],
+    REVIEW_REQUIRED: ['fail', 'fail', 'fail', 'unknown'], rulesets: ['pass', 'pass', 'pass', 'pass'] },
+  1: { null: ['fail', 'unknown', 'unknown', 'unknown'], APPROVED: ['fail', 'pass', 'pass', 'unknown'],
+    REVIEW_REQUIRED: ['fail', 'unknown', 'unknown', 'unknown'], rulesets: ['fail', 'pass', 'pass', 'unknown'] },
+  2: { null: ['fail', 'fail', 'unknown', 'unknown'], APPROVED: ['fail', 'fail', 'pass', 'unknown'],
+    REVIEW_REQUIRED: ['fail', 'fail', 'unknown', 'unknown'], rulesets: ['fail', 'fail', 'pass', 'unknown'] },
+};
+const approvalRule = count => [rule('pull_request', { required_approving_review_count: count, allowed_merge_methods: ['merge'] })];
+
+for (const [count, row] of Object.entries(approvalTable)) {
+  for (const decision of ['null', 'APPROVED', 'REVIEW_REQUIRED']) {
+    for (const [index, [set, reviews]] of Object.entries(reviewSets).entries()) {
+      const expected = row[decision][index], rulesets = row.rulesets[index];
+      test(`approvals: ${count} required, ${decision}, ${set} -> reviews ${expected}, rulesets ${rulesets}`, () => {
+        const pr = { reviewDecision: decision === 'null' ? null : decision, reviews };
+        const { code, data, state } = collect(responses({ pr, rules: approvalRule(Number(count)) }));
+        expect([state.reviews, state.rulesets]).toEqual([expected, rulesets]);
+        const clean = expected === 'pass' && rulesets === 'pass' && set !== 'truncated reviews';
+        expect(code).toBe(clean ? 0 : 2);
+        if (expected === 'fail') expect(data.blockers[0]).toBe('reviews');
+      });
+    }
+  }
+}
+
+test('approvals: CLEAN with two required and zero reviews fails reviews first', () => {
+  const { data, state } = collect(responses({ pr: { reviews: page([]) }, rules: approvalRule(2) }));
+  expect([state['merge-state'], state.reviews, state.rulesets, data.blockers[0]]).toEqual(['pass', 'fail', 'fail', 'reviews']);
+  expect(data.terms[6].evidence.approvals).toEqual({ required: 2, approvers: 0 });
+});
+
+for (const [decision, expected] of [[null, 'unknown'], ['REVIEW_REQUIRED', 'unknown'], ['APPROVED', 'pass']]) {
+  test(`approvals: unread rules with ${decision} leave reviews ${expected}`, () => {
+    const { state } = collect(responses({ pr: { reviewDecision: decision }, rules: { httpStatus: 403 } }));
+    expect(state.reviews).toBe(expected);
+  });
+}
