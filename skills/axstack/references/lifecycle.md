@@ -21,4 +21,7 @@
    for owned workers, scratch and refs.
 5. **Return.** Report the outcome, proof and remaining risks in T3. If blocked,
    name the exact dependency and continue independent work. Leave the owner
-   able to resume from native thread history, Git and the forge.
+   able to resume from native thread history, Git and the forge. Before a
+   waiting stop, build the Wait record ([wait-v2](wait-v2.md)). Run
+   `handoff-check.js` before a hold or question reaches a parent, because a
+   source may answer.
