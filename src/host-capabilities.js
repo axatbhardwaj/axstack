@@ -35,8 +35,9 @@ const ARDIA_CLI = '$HOME/.local/share/ardia-gpui/ProgramsV3/cli/current/bin/ardi
 //   users' dirs are unreadable by design and would fail every search. Each dir
 //   counts only its own family: `wayland-<digits>` in the runtime dir and
 //   `X<digits>` in the X11 dir, each confirmed as a socket.
-// - Every record is always printed, with `err` when its source failed, so a
-//   missing record always means a damaged sample.
+// - Every record is always printed, with `err` when its source failed (`-`
+//   for the hostname, because `err` is a valid host name), so a missing
+//   record always means a damaged sample.
 // - Memory is not read here, so heavy-cpu stays unknown until a memory
 //   source is added.
 // - Supplies are enumerated by glob, never by word splitting, and links are
@@ -55,7 +56,7 @@ const SCRIPT = [
   'frame() { body "$1" || return 1; v=${b%"$NL"}; case "$v" in ""|*"$NL"*|*"?"*) return 1;; esac; printf "%s" "$v"; }',
   'one() { { tr -c "[:print:]$NL" "?" 2>/dev/null < "$1"; echo "=$?"; } | frame 1; }',
   'run2() { { "$@" 2>/dev/null; echo "=$?"; } | { tr -c "[:print:]$NL" "?"; echo "=$?"; } | frame 2; }',
-  'if v=$(one /proc/sys/kernel/hostname); then o hostname "$v"; else o hostname err; fi',
+  'if v=$(one /proc/sys/kernel/hostname); then o hostname "$v"; else o hostname -; fi',
   'pgrep -x ardia >/dev/null 2>&1; o pgrep.rc "$?"',
   `A="${ARDIA_CLI}"; test -f "$A"; o ardia.cli.f "$?"; test -x "$A"; o ardia.cli.x "$?"`,
   'if test -f "$A" && test -x "$A"; then timeout -k 1 5 "$A" methods </dev/null >/dev/null 2>&1; o ardia.ready.rc "$?"; else o ardia.ready.rc skip; fi',
@@ -93,7 +94,8 @@ const exact = (source) => new RegExp(`^(?:${source})$`);
 // probe always prints it with `err` when its source failed. The supply frame
 // follows `ps.ls`.
 const SCHEMA = Object.freeze([
-  { key: 'hostname', value: /^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/ },
+  // `-` marks a failed read, because it lies outside the card hostname grammar and can never be a real host.
+  { key: 'hostname', value: /^(?:[A-Za-z0-9][A-Za-z0-9.-]{0,62}|-)$/ },
   { key: 'pgrep.rc', value: exact(RC) },
   { key: 'ardia.cli.f', value: exact(RC) },
   { key: 'ardia.cli.x', value: exact(RC) },
@@ -282,6 +284,6 @@ export function parseObservation(text, options) {
   }
   // The host must also pass the card name grammar, so that only a name a card can carry is ever matched.
   const hostname = parsed?.records.get('hostname');
-  const host = hostname === 'err' ? null : (validHostname(hostname) ?? null);
+  const host = validHostname(hostname) ?? null;
   return { host, observedAt: receivedAtMs, facts };
 }
