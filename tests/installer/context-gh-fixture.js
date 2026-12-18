@@ -125,7 +125,7 @@ if (ep.startsWith(p + 'git/blobs/')) {
   if (cfg.failBlob) process.exit(1);
   const sha = ep.slice((p + 'git/blobs/').length);
   const buf = Buffer.from(git('cat-file', 'blob', sha));
-  if (cfg.corruptBlob && buf.byteLength > 0) buf[0] ^= 0xff;
+  if (cfg.corruptBlob && buf.byteLength > 0) buf[0] = buf[0] === 0x58 ? 0x59 : 0x58;
   console.log(JSON.stringify({ sha, encoding: 'base64', content: buf.toString('base64'), size: buf.byteLength }));
   process.exit(0);
 }
