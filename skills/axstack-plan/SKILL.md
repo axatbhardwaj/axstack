@@ -10,7 +10,7 @@ the decision and stop at the requested outcome.
 
 ## Intake
 
-1. **Align** on the observed problem, scope, exclusions, decisions and
+1. **Align** on the observed problem, users, scope, exclusions, decisions and
    design rung, then stop before building, because plans grant no authority.
    Check the request, plan and open work, pin revisions and trace a caller
    to its result. For rung 0 (inside one
@@ -37,7 +37,7 @@ Proceed autonomously on reversible choices in scope, because grants cover them.
 Compare viable options including the simplest against checks, exclusions,
 trade-offs and evidence. [Research](../axstack-research/SKILL.md) missing
 facts. Default substantive scope, design, spec and ticket work to
-[Council](../axstack-council/SKILL.md), so that peers weigh options.
+[Council](../axstack-council/SKILL.md), so that independent peers weigh options.
 Never plan it alone. Group human decisions by owner with a recommendation
 and downside, so that consent stays specific.
 
