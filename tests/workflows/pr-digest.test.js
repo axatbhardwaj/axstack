@@ -455,7 +455,8 @@ function childrenOf(table) {
   for (const pattern of Object.keys(table)) {
     if (!pattern || pattern.endsWith('[]')) continue;
     const cut = pattern.lastIndexOf('.');
-    (map[cut < 0 ? '' : pattern.slice(0, cut)] ??= []).push([pattern.slice(cut + 1), pattern]);
+    const parent = cut < 0 ? '' : pattern.slice(0, cut);
+    map[parent] = [...map[parent] ?? [], [pattern.slice(cut + 1), pattern]];
   }
   return map;
 }
@@ -586,7 +587,7 @@ function mutationsOf(table, doc, seen, undeclared) {
       for (const member of [null, 7, {}, { zzUndeclared: 1 }]) edit(`added member ${JSON.stringify(member)}`,
         (d) => { getAt(d, path).push(structuredClone(member)); return d; });
       if (v.length) edit('duplicated member 0', (d) => { const list = getAt(d, path); list.push(structuredClone(list[0])); return d; });
-      v.forEach((item, i) => visit(item, [...path, i], `${pattern}[]`));
+      for (const [i, item] of v.entries()) visit(item, [...path, i], `${pattern}[]`);
     }
   };
   visit(doc, [], '');
