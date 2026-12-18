@@ -514,7 +514,8 @@ console.log(JSON.stringify(Object.keys(spawnEnv({}))));`;
 });
 
 const GIT_PREFIX = ['git', '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential',
-  '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
+  '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
+  '-c', 'http.followRedirects=false'];
 
 test('every git spawn starts with the exact isolation prefix and init uses an empty template', () => {
   backup({ apply: true });
@@ -1070,6 +1071,79 @@ test('a secret path that reaches the index holds through the staged path scan', 
   expect(result.findings).toEqual([{ path: expect.stringMatching(/^<staged path \d+>$/), line: 0, rule: 'github-token' }]);
   expect(leaks(JSON.stringify(result))).toBe(false);
   expect(ran('commit-tree') || ran('push')).toBe(false);
+});
+
+// A loopback HTTP server in its own process, because backup() blocks in spawnSync. It logs each request's
+// path and Authorization header. `redirect` sends /bound.git to /evil.git; everything else answers 401.
+function loopback(mode) {
+  const lab = makeTempRoot('axstack-state-http-');
+  writeFileSync(`${lab}/server.mjs`, `import { appendFileSync, writeFileSync } from 'node:fs';
+const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch(req) {
+  const url = new URL(req.url);
+  appendFileSync(${JSON.stringify(`${lab}/requests.log`)}, JSON.stringify({ path: url.pathname, auth: req.headers.get('authorization') }) + '\\n');
+  if (${JSON.stringify(mode)} === 'redirect' && url.pathname.startsWith('/bound.git')) {
+    return new Response('', { status: 302, headers: { location: url.pathname.replace('/bound.git', '/evil.git') + url.search } });
+  }
+  return new Response('auth required', { status: 401, headers: { 'www-authenticate': 'Basic realm="t"' } });
+} });
+writeFileSync(${JSON.stringify(`${lab}/port`)}, String(server.port));
+`);
+  const child = Bun.spawn([process.execPath, `${lab}/server.mjs`], { stdout: 'ignore', stderr: 'ignore' });
+  for (let i = 0; i < 500 && !existsSync(`${lab}/port`); i++) Bun.sleepSync(10);
+  const url = `http://127.0.0.1:${readFileSync(`${lab}/port`, 'utf8')}/bound.git`;
+  const requests = () => (existsSync(`${lab}/requests.log`) ? readFileSync(`${lab}/requests.log`, 'utf8') : '')
+    .split('\n').filter(Boolean).map(line => JSON.parse(line));
+  return { lab, url, requests, stop: () => child.kill() };
+}
+
+// Runs `action` with process variables replaced, then restores them.
+function withEnv(values, action) {
+  const saved = Object.fromEntries(Object.keys(values).map(key => [key, process.env[key]]));
+  try {
+    Object.assign(process.env, values);
+    return action();
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+test('git never follows an HTTP redirect away from the bound repository', () => {
+  const server = loopback('redirect');
+  try {
+    const result = backup({ apply: true, remoteUrl: () => server.url });
+    expect(result.action).toBe('hold');
+    expect(server.requests().length).toBeGreaterThan(0);
+    expect(server.requests().some(request => request.path.startsWith('/evil.git'))).toBe(false);
+  } finally {
+    server.stop();
+  }
+});
+
+test('git ignores .netrc yet still asks the gh credential helper with the real gh config', () => {
+  const server = loopback('auth');
+  const basic = (user, pass) => `Basic ${Buffer.from(`${user}:${pass}`).toString('base64')}`;
+  writeFileSync(`${home}/.netrc`, 'machine 127.0.0.1 login netrcuser password netrcpass\n', { mode: 0o600 });
+  const bin = `${server.lab}/bin`;
+  mkdirSync(bin);
+  writeFileSync(`${bin}/gh`, `#!/bin/sh
+printf '%s|%s\\n' "$*" "$GH_CONFIG_DIR" >> ${JSON.stringify(`${server.lab}/helper.log`)}
+if [ "$1 $2 $3" = "auth git-credential get" ]; then cat >/dev/null; printf 'username=helper\\npassword=helper-token\\n'; fi
+`, { mode: 0o700 });
+  try {
+    const result = withEnv({ HOME: home, PATH: `${bin}:${Bun.env.PATH}` },
+      () => backup({ apply: true, remoteUrl: () => server.url }));
+    expect(result.action).toBe('hold');
+    const auths = server.requests().map(request => request.auth).filter(Boolean);
+    expect(auths).not.toContain(basic('netrcuser', 'netrcpass'));
+    expect(auths).toContain(basic('helper', 'helper-token'));
+    const helper = readFileSync(`${server.lab}/helper.log`, 'utf8');
+    expect(helper).toContain(`auth git-credential get|${home}/.config/gh`);
+  } finally {
+    server.stop();
+  }
 });
 
 function runCli(...args) {
