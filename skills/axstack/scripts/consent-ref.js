@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 export const TERMS = ['source', 'author', 'quote', 'scope', 'expiry', 'revocation'];
 const MAX_INPUT_BYTES = 4 * 1024 * 1024;
 // One-way list: a match can only make revocation unknown and never clears a hold.
+const IGNORED_AUTHORS = ['agent', 'system'];
 const REVOKE = /\b(?:revok\w*|stop\w*|no longer|no more|never|halt\w*|paus\w*|hold off|withdr[ae]w\w*|cancel\w*|don'?t|do not)\b/i;
 
 export const HELP = `Usage:
@@ -35,11 +36,14 @@ Terms, in this order: ${TERMS.join(', ')} ({term, state, evidence}; state pass|f
   followed by a letter, digit, _, -, /, @, : or by a dot that continues the name (a dot then another
   name character, including a second dot). Only a sentence-final dot ends a name.
   expiry      expiresAt (zoned ISO) is after --now; absent is n/a; unparseable is unknown.
-  revocation  the source message itself, or a createdBy "user" message after it by position or by
-              createdAt, that names a stem of an action word (merge also matches merging) together with
+  revocation  a message that names a stem of an action word (merge also matches merging) together with
               a revoke, stop, no longer, no more, never, halt, pause, hold off, withdraw, cancel, don't
               or do not word (curly apostrophes count) makes the term unknown, so a negated or later
-              withdrawn consent fails closed. Without the source message or an action word it is unknown.
+              withdrawn consent fails closed. Every message counts, the source included, except one placed
+              before the source whose createdAt and the source's both parse and are strictly earlier,
+              and except an explicit createdBy "agent" or "system". A missing or other createdBy counts
+              as possibly the owner and is listed in evidence.unattributed. Without the source message
+              or an action word it is unknown.
 Missing fields are unknown and present wrong values fail.
 
 Exit 0 only when every applicable term passes, 1 for invalid input or usage, 2 for any fail or unknown.
@@ -112,15 +116,19 @@ function revocationTerm(found, action) {
   const words = nonblank(action) ? stems(action) : [];
   if (!found.message || !words.length) return term('revocation', 'unknown', { issue: 'no source message or action word' });
   const since = parseTime(found.message.createdAt);
-  // Position or time may place a message after the source; either counts, so an ambiguous order fails closed.
-  const after = (m, i) => i >= found.index || (since !== null && (parseTime(m?.createdAt) ?? -Infinity) > since);
+  // Only a provably earlier message is excluded, so an ambiguous order fails closed.
+  const earlier = (m, i) => {
+    const at = parseTime(m?.createdAt);
+    return i < found.index && since !== null && at !== null && at < since;
+  };
   const revokes = text => {
     const plain = text.replace(/[\u2018\u2019\u02BC]/g, "'");
     return REVOKE.test(plain) && words.some(word => word.test(plain));
   };
-  const hits = found.list.filter((m, i) => after(m, i) && m?.createdBy === 'user' && typeof m.text === 'string'
-    && revokes(m.text)).map(m => m.id);
-  return hits.length ? term('revocation', 'unknown', { revokedBy: hits }) : term('revocation', 'pass', { revokedBy: [] });
+  const hits = found.list.filter((m, i) => !earlier(m, i) && !IGNORED_AUTHORS.includes(m?.createdBy)
+    && typeof m?.text === 'string' && revokes(m.text));
+  const evidence = { revokedBy: hits.map(m => m.id), unattributed: hits.filter(m => m.createdBy !== 'user').map(m => m.id) };
+  return term('revocation', hits.length ? 'unknown' : 'pass', evidence);
 }
 
 export function checkReference(input, { now }) {
