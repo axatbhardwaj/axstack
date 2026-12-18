@@ -39,8 +39,10 @@ report  Merges export files, one per host, and prints price-weighted shares.
         --json             one JSON object instead of text
         Weights: uncached input x1, cache writes x1.25, cache reads x0.1,
         output x5; uncached input = input - cached - created, floored at 0.
-        Lab from the model prefix: claude, gpt, or the pinned Google
-        families gemini-4-neon and gemini-4-hydrogen; anything else is Other.
+        Lab from the model prefix: claude, gpt, gemini-4-neon or
+        gemini-4-hydrogen. Google also includes exact gemini-helium
+        with an optional -low, -medium, -high or -xhigh suffix.
+        Anything else is Other.
         A title that matches no category is ${FALLBACK}.
         Shares are exact: weights sum as integer twentieths of a token (20
         uncached, 25 cache write, 2 cache read, 100 output), so that no share
@@ -117,10 +119,13 @@ export function units(r) {
   return 20n * (uncached > 0n ? uncached : 0n) + 25n * BigInt(r.created) + 2n * BigInt(r.cached) + 100n * BigInt(r.outp);
 }
 // Only the pinned Google families count, so that a retired Google ID never reads as live lab spend.
-const GOOGLE = /^(gemini-4-neon|gemini-4-hydrogen)\b/;
+const LEGACY_GOOGLE = /^(gemini-4-neon|gemini-4-hydrogen)\b/;
+const HELIUM = /^gemini-helium(?:-(?:low|medium|high|xhigh))?$/;
 export function labOf(model) {
   const m = model ?? '';
-  return m.startsWith('claude') ? 'Claude' : m.startsWith('gpt') ? 'OpenAI' : GOOGLE.test(m) ? 'Google' : 'Other';
+  if (m.startsWith('claude')) return 'Claude';
+  if (m.startsWith('gpt')) return 'OpenAI';
+  return LEGACY_GOOGLE.test(m) || HELIUM.test(m) ? 'Google' : 'Other';
 }
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
