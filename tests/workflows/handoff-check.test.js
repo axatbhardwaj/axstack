@@ -356,16 +356,65 @@ test('--input must be strict UTF-8 and forge.repo a repoSlug, else exit 1 with n
   }
 });
 
-// Each allow-listed grammar, with a value cited from tests/workflows/wait-record.test.js, keeps forge n/a and exit 0,
-// so that the sweep below can see a pass.
+const UUID_A = '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+const UUID_B = 'f0e1d2c3-b4a5-4968-8776-5a4b3c2d1e0f';
+const SHA = 'c7d4b30aa880d94c04ae0d3527d3ef9e90d50486';
+// A PR wait shaped like a real producer record (synthetic values): identity fields are typed, so that only the
+// dependency, wake and evidence pointers decide whether the forge check can run.
+const LAUNCH = `mcp:launch:${'0a79a382'.repeat(8)}`;
+const NODE = `node:delegated-task:command%3Amcp%3A${UUID_A}%3Adelegate-task%3Asample-run%253Areviewer%253Astep-11%253Aa1`;
+function producerPrWait(evidence = [SHA, PR7]) {
+  const owner = { host: 'axat-vps', environmentId: UUID_A, threadId: LAUNCH, threadLink: `t3-thread://v2/${UUID_A}/${LAUNCH}` };
+  return { record: record('read-only', { runId: `run:thread:mcp%3Alaunch%3A${'0a79a382'.repeat(8)}:ordinal:1`, owner, cleanupOwner: { ...owner },
+    conditionId: '20261101-sample-run-a:step-3:step-4', authority: { scope: 'read-only', evidence: `t3-thread://v2/${UUID_A}/${UUID_B}` },
+    waitKind: 'own-pr-ci-review', wake: { mechanism: 'native-event', id: PR7, scope: 'PR watch' },
+    dependency: { kind: 'own-pr', id: PR7, evidence }, lastMeaningfulProgress: { at: '2026-12-18T09:00:00Z', evidence: PR7 } }),
+    step: prStep(), grants: [] };
+}
+
+test('identity fields are typed, so a producer-shaped PR wait reaches the forge check', () => {
+  expect(validateWaitRecord(producerPrWait().record)).toEqual([]);
+  const missing = check({ hold: producerPrWait(), decisions: [decision()] });
+  expect([missing.code, missing.states.forge, missing.terms.forge?.evidence, missing.calls])
+    .toEqual([2, 'unknown', { missing: `forge read of ${R}#7` }, []]);
+  const read = check({ hold: producerPrWait(), forge: { repo: R, pr: 7 }, decisions: [decision()] });
+  expect([read.code, read.states.forge, read.calls, read.persisted]).toEqual([0, 'pass', [call(), call()], ['merge-into-dev']]);
+  // A delegated-task node id has no exact grammar, so it still holds and names only its own path.
+  const node = check({ hold: producerPrWait([SHA, NODE]), forge: { repo: R, pr: 7 }, decisions: [decision()] });
+  expect([node.code, node.states.forge, node.terms.forge?.evidence.paths, node.calls])
+    .toEqual([2, 'unknown', ['record.dependency.evidence[1]'], []]);
+});
+
+test('a PR-like value in a typed identity field still holds', () => {
+  for (const [path, value] of [['record.runId', 'run-pr-8'], ['record.conditionId', `${R}#8`], ['record.owner.threadId', 'pull%2F8'],
+    ['record.cleanupOwner.environmentId', '8'], ['record.owner.threadLink', 't3-thread://v2/env/pr-8'],
+    ['record.authority.scope', 'merge PR 8 into dev'], ['record.conditionId', 'mr-8']]) {
+    const hold = structuredClone(readHold);
+    setLeaf(hold, path, value);
+    const r = check({ hold, forge: { repo: R, pr: 7 }, decisions: [decision()] });
+    expect([path, value, r.states.forge, r.terms.forge?.evidence.paths, r.calls]).toEqual([path, value, 'unknown', [path], []]);
+  }
+});
+
+// Each allow-listed pointer grammar keeps forge n/a and exit 0, so that the sweeps below can see a pass.
 const ALLOWED = [
-  ['token', 'record.conditionId', 'own-pr-ci-review'],
+  ['token', 'record.dependency.evidence[0]', 'own-pr-ci-review'],
   ['token with one colon', 'record.dependency.id', 'thread:delegated-task'],
-  // wait-record.js threadLink's scheme and forms (wait-record.test.js t3-thread://thr-1), with token ids only.
+  // wait-record.js threadLink's scheme (wait-record.test.js t3-thread://thr-1), with token ids only.
   ['T3 thread link with a token id', 'record.dependency.evidence[1]', 't3-thread://thr-one'],
-  ['T3 thread link in angle brackets', 'record.owner.threadLink', '<t3-thread://env-one/thr-one>'],
-  ['RFC 3339 instant (wait-record.test.js recordedAt)', 'record.nextEligibleCheck', '2026-12-11T10:00:00Z'],
-  ['RFC 3339 instant with offset and fraction', 'record.recordedAt', '2026-12-11T10:00:00.5+05:30'],
+  // launch-check.js t3-thread://v2/<environment>/<thread>, with both ids UUIDs.
+  ['T3 v2 thread link with UUIDs', 'record.authority.evidence', `t3-thread://v2/${UUID_A}/${UUID_B}`],
+  // pr-digest.js oid and race-evidence.js COMMIT: 40 lowercase hex.
+  ['commit id', 'record.lastMeaningfulProgress.evidence', SHA],
+  // Identity and typed fields are not pointers: wait-record.js validates them, and only a PR-like value holds.
+  ['typed identity: UUID environment', 'record.owner.environmentId', UUID_A],
+  ['typed identity: launch thread id', 'record.owner.threadId', `mcp:launch:${'0a79a382'.repeat(8)}`],
+  ['typed identity: digits in a run id', 'record.runId', 'run:thread:mcp%3Alaunch%3Aabc123:ordinal:1'],
+  ['typed identity: dated condition id', 'record.conditionId', '20261101-sample-run-a:step-3:step-4'],
+  ['typed identity: T3 v2 link to a launch thread', 'record.cleanupOwner.threadLink',
+    `t3-thread://v2/${UUID_A}/mcp:launch:${'0a79a382'.repeat(8)}`],
+  ['typed: free-text authority scope', 'record.authority.scope', 'read-only'],
+  ['typed: instant', 'record.nextEligibleCheck', '2026-12-11T10:00:00.5+05:30'],
   ['typed {repo, ref} target with token segments', 'step.target', { repo: R, ref: 'feat/flow-notes' }],
   ['typed {repo, path} target with token segments and extensions', 'step.target', { repo: R, path: 'docs/flow.notes.md' }],
 ];
@@ -403,8 +452,12 @@ const SPELLINGS = [
   // GitHub's PR ref namespace and bare paths, which repoSlug or branchName accept as typed fields
   'pull/8/head', 'pull/8', `${R}/pull/8`, 'pr.8',
   // T3 thread links whose ids carry dots or digits
-  't3-thread://github.com/pull-8', 't3-thread://pull-8', '<t3-thread://env-one/pr-8>', 't3-thread://thr-1',
+  't3-thread://github.com/pull-8', 't3-thread://pull-8', '<t3-thread://env-one/pr-8>',
+  // a bare number, a v2 link whose thread is not a UUID, and an Actions run URL
+  '8', `t3-thread://v2/${UUID_A}/pull-8`, `https://github.com/${R}/actions/runs/8`,
 ];
+// Sized for Bun 1.3.14 on io (the slowest supported runtime): about three times the measured sweep time.
+const SWEEP_TIMEOUT_MS = 60_000;
 const PROSE = ['record.diagnosis', 'record.nextAction.action', 'record.wake.scope', 'record.lifetime.scope', 'record.dependency.kind'];
 function stringLeaves(value, path, out = []) {
   if (typeof value === 'string') out.push(path);
@@ -421,24 +474,23 @@ test('acceptance: any pointer outside the allow list leaves forge unknown with z
   expect(leaves).toEqual(expect.arrayContaining(['record.owner.environmentId', 'record.owner.threadId', 'record.cleanupOwner.threadId',
     'record.conditionId', 'record.authority.evidence', 'record.nextAction.evidence', 'record.wake.id', 'record.dependency.id',
     'record.dependency.evidence[0]', 'record.dependency.evidence[1]', 'record.lastMeaningfulProgress.evidence']));
+  // Beside explicit PR 7 coordinates, a spelling that slipped through would read the forge or pass, so one mode
+  // covers both n/a and pass. Identity and typed leaves are swept too: a PR-like value there must also hold.
   const cases = [];
+  const forge = { repo: R, pr: 7 };
   for (const path of leaves) {
     for (const value of SPELLINGS) {
-      for (const forge of [undefined, { repo: R, pr: 7 }]) {
-        const hold = structuredClone(readHold);
-        setLeaf(hold, path, value);
-        cases.push({ label: `${path} ${value} ${forge ? 'beside PR 7' : 'alone'}`, input: { hold, forge, decisions: [decision()] } });
-      }
+      const hold = structuredClone(readHold);
+      setLeaf(hold, path, value);
+      cases.push({ label: `${path} ${value}`, input: { hold, forge, decisions: [decision()] } });
     }
   }
   // The typed ref field of a {repo, ref} target is swept too.
   const refHold = { ...readHold, step: { ...step, target: { repo: R, ref: 'dev' } } };
   for (const value of SPELLINGS) {
-    for (const forge of [undefined, { repo: R, pr: 7 }]) {
-      const hold = structuredClone(refHold);
-      hold.step.target.ref = value;
-      cases.push({ label: `step.target.ref ${value} ${forge ? 'beside PR 7' : 'alone'}`, input: { hold, forge, decisions: [decision()] } });
-    }
+    const hold = structuredClone(refHold);
+    hold.step.target.ref = value;
+    cases.push({ label: `step.target.ref ${value}`, input: { hold, forge, decisions: [decision()] } });
   }
   const escaped = [];
   let next = 0;
@@ -453,21 +505,18 @@ test('acceptance: any pointer outside the allow list leaves forge unknown with z
   };
   await Promise.all(Array.from({ length: 8 }, worker));
   expect([cases.length > 1000, escaped.slice(0, 20)]).toEqual([true, []]);
-}, 600000);
+}, SWEEP_TIMEOUT_MS);
 
 // Shared look-alike vectors over every pointer leaf, from multi-letter allow-listed bases, so that replace vectors
 // collide with a real letter. Each base alone keeps forge n/a (a PR URL base reads its matching forge); each
 // look-alike of it must leave forge unknown with zero gh calls.
 test('shared LOOKALIKES over every pointer leaf never pass as non-PR or read the forge', async () => {
-  const TOKEN_LEAVES = ['record.runId', 'record.conditionId', 'record.owner.environmentId', 'record.owner.threadId',
-    'record.cleanupOwner.environmentId', 'record.cleanupOwner.threadId', 'record.authority.evidence', 'record.nextAction.evidence',
-    'record.wake.id', 'record.dependency.id', 'record.dependency.evidence[0]', 'record.dependency.evidence[1]',
-    'record.lastMeaningfulProgress.evidence'];
+  const POINTER_LEAVES = ['record.authority.evidence', 'record.nextAction.evidence', 'record.wake.id', 'record.dependency.id',
+    'record.dependency.evidence[0]', 'record.dependency.evidence[1]', 'record.lastMeaningfulProgress.evidence'];
   const rows = [
-    ...TOKEN_LEAVES.map((path) => [path, 'kit-sit']), ['record.dependency.id', 'oak:ash'],
-    ...['record.owner.threadLink', 'record.cleanupOwner.threadLink'].map((path) => [path, 't3-thread://kit/sit']),
-    ...['record.recordedAt', 'record.lifetime.expiresAt', 'record.lastMeaningfulProgress.at', 'record.nextEligibleCheck']
-      .map((path) => [path, '2026-12-11T10:00:00Z']),
+    ...POINTER_LEAVES.map((path) => [path, 'kit-sit']), ['record.dependency.id', 'oak:ash'],
+    ['record.dependency.evidence[0]', 't3-thread://kit/sit'], ['record.dependency.evidence[1]', SHA],
+    ['record.authority.evidence', `t3-thread://v2/${UUID_A}/${UUID_B}`],
     ['step.target', { repo: 'kit/sit', ref: 'kit/sit' }, 'ref'], ['step.target', { repo: 'kit/sit', ref: 'kit/sit' }, 'repo'],
     ['step.target', { repo: 'kit/sit', path: 'kit/sit.md' }, 'path'],
   ];
@@ -485,8 +534,8 @@ test('shared LOOKALIKES over every pointer leaf never pass as non-PR or read the
     for (const vector of LOOKALIKES) {
       const value = applyLookalike(vector, base0);
       const h = field ? hold(path, { ...base, [field]: value }, field) : hold(path, value);
-      cases.push({ label: `${path}${field ? `.${field}` : ''} ${vector.name}`, input: { hold: h, decisions: [decision()] } });
-      cases.push({ label: `${path}${field ? `.${field}` : ''} ${vector.name} beside PR 7`, input: { hold: h, forge: { repo: R, pr: 7 },
+      // Beside explicit PR 7 coordinates, a look-alike that slipped through would read the forge.
+      cases.push({ label: `${path}${field ? `.${field}` : ''} ${vector.name}`, input: { hold: h, forge: { repo: R, pr: 7 },
         decisions: [decision()] } });
     }
   }
@@ -509,8 +558,8 @@ test('shared LOOKALIKES over every pointer leaf never pass as non-PR or read the
     }
   };
   await Promise.all(Array.from({ length: 8 }, worker));
-  expect([cases.length > 2500, leaks.slice(0, 20)]).toEqual([true, []]);
-}, 600000);
+  expect([cases.length > 700, leaks.slice(0, 20)]).toEqual([true, []]);
+}, SWEEP_TIMEOUT_MS);
 
 // Disabling the sync makes this fail: a Return step that stops naming the handoff check drops the call.
 test('lifecycle Return step requires handoff-check.js before a hold or question reaches a parent', () => {
