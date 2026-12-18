@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { makeTempDir } from '../temp-dir.js';
 import { reasonOf, requires } from './prose-contract.js';
 
@@ -471,3 +471,41 @@ test('a dependency chain near the 1 MiB limit is checked without recursion in ei
   }
   expect(got).toEqual(want);
 });
+
+// Each input is checked as a regular file of at most 1 MiB before any read, so that nothing blocks or reads past it.
+function runPaths(paths) {
+  const args = ['list', '--map', paths.m, '--children', paths.c, '--merged', paths.d, '--now', NOW];
+  const started = performance.now();
+  const r = Bun.spawnSync([process.execPath, '--no-env-file', script, ...args], { cwd: repo, stdout: 'pipe', stderr: 'pipe',
+    timeout: 5000, killSignal: 'SIGKILL' });
+  return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString(), ms: performance.now() - started };
+}
+
+test('a FIFO, a symlink, a device or a file over 1 MiB is invalid input before any read', () => {
+  const good = { m: save(AB), c: save(kids([child('B'), child('D')])), d: save(merged(['A'])) };
+  expect(runPaths(good).code).toBe(0);
+  const fifo = `${dir}/input-fifo`;
+  expect(Bun.spawnSync(['mkfifo', fifo]).exitCode).toBe(0);
+  // One symlink per flag, each to that flag's own valid file, so that only the link itself is wrong.
+  const links = Object.fromEntries(['m', 'c', 'd'].map((flag) => {
+    const link = `${dir}/input-link-${flag}.json`;
+    symlinkSync(good[flag], link);
+    return [flag, link];
+  }));
+  const over = save(`${JSON.stringify(AB)}${' '.repeat(1024 * 1024 + 1 - Buffer.byteLength(JSON.stringify(AB)))}`);
+  expect(statSync(over).size).toBe(1024 * 1024 + 1);
+  const atLimit = save(`${JSON.stringify(AB)}${' '.repeat(1024 * 1024 - Buffer.byteLength(JSON.stringify(AB)))}`);
+  expect(runPaths({ ...good, m: atLimit }).code).toBe(0);
+  const got = [];
+  const want = [];
+  for (const [name, pathFor] of Object.entries({ fifo: () => fifo, symlink: (flag) => links[flag], 'dev-zero': () => '/dev/zero',
+    'over-1-MiB': () => over })) {
+    for (const flag of ['m', 'c', 'd']) {
+      const path = pathFor(flag);
+      const r = runPaths({ ...good, [flag]: path });
+      got.push([name, flag, r.code, r.out, r.err.includes(path) || r.err.includes(dir), r.ms < 4000]);
+      want.push([name, flag, 1, '', false, true]);
+    }
+  }
+  expect(got).toEqual(want);
+}, 30000);
