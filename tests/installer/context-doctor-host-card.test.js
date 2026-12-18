@@ -79,6 +79,34 @@ for (const item of cases) {
   });
 }
 
+// Doctor calls the hook after its first card read and after planning, so a race can be injected.
+const races = [
+  { name: 'card removed after the first read', phase: 'hostCard', change: () =>
+    rmSync(`${home}/${hosts}/io.md`), hostCard: 'missing' },
+  { name: 'card removed and restored around planning', phase: 'hostCard', change: () =>
+    renameSync(`${home}/${hosts}/io.md`, `${home}/io-saved.md`),
+  restore: () => renameSync(`${home}/io-saved.md`, `${home}/${hosts}/io.md`), hostCard: 'present' },
+  { name: 'card replaced after the first read', phase: 'hostCard', change: () =>
+    put(`${hosts}/io.md`, card('io').replace('io box', 'io desk')), hostCard: 'present' },
+  { name: 'card removed after planning', phase: 'plan', change: () =>
+    rmSync(`${home}/${hosts}/io.md`), hostCard: 'missing' },
+];
+
+for (const race of races) {
+  test(`doctor holds when the host card changes during doctor: ${race.name}`, () => {
+    seed([]);
+    expect(runContext(home, 'install', true, undefined, 'io').action).toBe('applied');
+    put(`${hosts}/io.md`, card('io'));
+    const result = runContext(home, 'doctor', false, phase => {
+      if (phase === race.phase) race.change();
+      if (phase === 'plan') race.restore?.();
+    }, 'io');
+    expect(result).toMatchObject({ action: 'held', hostCard: race.hostCard });
+    expect(result.gaps).toContain('Host card changed during doctor');
+    expect(exit(result)).toBe(2);
+  });
+}
+
 test('install and uninstall never report hostCard', () => {
   seed(['io']);
   expect(runContext(home, 'install', false, undefined, 'io')).not.toHaveProperty('hostCard');
