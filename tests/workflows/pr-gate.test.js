@@ -196,6 +196,12 @@ test('CI freshness is unknown when evidence is truncated, missing, or for anothe
   expect(staleLocal.evidence.reason).toContain('fetch and rerun facts');
 });
 
+test('CI freshness tells callers how to collect a missing run list', () => {
+  const term = facts(safe, { baseTipOid: base, ciRuns: null, ciRunsTruncated: true }).data.terms['ci-fresh'];
+  expect(term.status).toBe('unknown');
+  expect(term.evidence.reason).toContain('forge-collect collect --ci-runs');
+});
+
 test('CI freshness rejects malformed runs before filtering by event or head', () => {
   for (const change of [
     { workflow: '' }, { workflow: false }, { event: 3 }, { id: '1' }, { id: 0 },
