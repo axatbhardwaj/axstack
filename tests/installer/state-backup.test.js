@@ -662,3 +662,25 @@ test('a binding larger than the file limit holds before any record is derived fr
   expect(result.repo).toBeNull();
   expect(result.holds).toContain('repos.json is larger than the 1048576 byte limit');
 });
+
+// Each case changes repos.json after the binding read completed, just before the walk lists the root.
+const BINDING_SWAPS = {
+  removed: 'real.unlinkSync(rp);',
+  'a symlink': `real.unlinkSync(rp); real.symlinkSync('/etc/hostname', rp);`,
+  'a FIFO': `real.unlinkSync(rp); Bun.spawnSync(['mkfifo', rp]);`,
+  'a directory': `real.unlinkSync(rp); real.mkdirSync(rp); real.writeFileSync(rp + '/injected.txt', 'x\\n');`,
+};
+const bindingSwapPrelude = change => `let done = false;
+mock.module('node:fs', () => ({ ...real, readdirSync(p, ...rest) {
+  if (!done) { done = true; const rp = resolved(p) + '/repos.json'; ${change} }
+  return real.readdirSync(p, ...rest);
+} }));`;
+for (const [name, change] of Object.entries(BINDING_SWAPS)) {
+  test(`a validated repos.json that becomes ${name} before the walk holds`, () => {
+    const { output } = runChild({ home, tmp, args: ['state', 'backup', '--json'], prelude: bindingSwapPrelude(change) });
+    const plan = JSON.parse(output);
+    expect(plan.action).toBe('hold');
+    expect(plan.holds).toContain('repos.json changed while it was read');
+    expect(plan.files.filter(f => f.path.startsWith('repos.json'))).toEqual([]);
+  });
+}
