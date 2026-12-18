@@ -224,3 +224,24 @@ test('duplicates whose option keys come in another order still collapse', () => 
   expect(out.terms[0]).toMatchObject({ term: 'duplicates', state: 'pass', evidence: '1 collapsed' });
   expect(out.cards.map((c) => c.items.length)).toEqual([1]);
 });
+
+for (const [why, pair] of [
+  ['automatable first', [hold({ code: 'review' }), hold({ code: 'irreversible' })]],
+  ['owner code first', [hold({ code: 'irreversible' }), hold({ code: 'review' })]],
+  ['in a deferred run', [hold({ independentWorkOpen: true }), hold({ code: 'review', independentWorkOpen: true })]],
+]) {
+  test(`a conflicting duplicate pair (${why}) is withheld from every list`, () => {
+    const other = hold({ runId: 'run-2', code: 'review', action: 'Rerun the flaky check' });
+    const out = json([...pair, other]);
+    expect(out).toMatchObject({ code: 2, cards: null, deferred: [] });
+    expect(out.automatable.map((h) => h.runId)).toEqual(['run-2']);
+    expect(out.terms.map((t) => t.state)).toEqual(['unknown', 'n/a', 'unknown', 'unknown']);
+    expect(out.terms[2].evidence).toBe('1 conflicting duplicate(s) withheld');
+    expect(batch(pair).out).toBe([
+      'duplicates unknown: run-1 hold 2',
+      'automatable unknown: 1 conflicting duplicate(s) withheld',
+      'owner unknown: 1 conflicting duplicate(s) withheld',
+      '',
+    ].join('\n'));
+  });
+}
