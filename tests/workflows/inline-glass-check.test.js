@@ -82,6 +82,23 @@ test('recognizes a root reset and ignores CSS comments, strings and script marku
   '<main><script>const text = \'<div style="background:red">\';</script><p>Sample</p></main>');
 });
 
+test('requires a root reset from an active stylesheet', () => {
+  withPage('', (file) => expect(findings(file)).toEqual([['transparent-shell', 'html']]), `
+    <main>
+      <template><style>html { background: transparent; }</style></template>
+      <style type="text/plain">html { background: transparent; }</style>
+    </main>
+  `);
+});
+
+test('matches shell selectors with pseudo-element text in an attribute value', () => {
+  withPage(`
+    html { background: transparent; }
+    main[data-label="::before"] { background: color-mix(in srgb, var(--card) 20%, transparent); }
+  `, (file) => expect(findings(file)).toEqual([['transparent-shell', 'main[data-label="::before"]']]),
+  '<main data-label="::before"><p>Sample</p></main>');
+});
+
 test('keeps shell and card checks for pseudo-class and nested selectors', () => {
   withPage(`
     html { background: transparent; }
