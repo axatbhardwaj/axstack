@@ -1,8 +1,8 @@
 import { expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from '../../src/posixpath.js';
-import { collect } from '../../skills/axstack/scripts/forge-collect.js';
-import { classifyInput } from '../../skills/axstack/scripts/hold-check.js';
+import { collect, parseRequest } from '../../skills/axstack/scripts/forge-collect.js';
+import { CLASSES, classifyInput } from '../../skills/axstack/scripts/hold-check.js';
 import { githubPrUrl } from '../../skills/axstack/scripts/lib/strict-input.js';
 import { makeTempDir } from '../temp-dir.js';
 import { applyLookalike, LOOKALIKES } from './fixtures/strict-input-lookalikes.js';
@@ -333,10 +333,39 @@ test('a typed target or a githubPrUrl dependency.id only vetoes: another PR hold
       step: prStep(R.toUpperCase()), grants: [] }, READ7],
     ['dependency.pr alone, no PR in target or id', withPr({ repo: R, number: 7 }), READ7],
   ];
+  // A veto source its owner cannot parse is never skipped: it holds beside PR 7 and beside null.
+  const unparsed = [{ repo: 'other_dev/sample-repo', pr: 8 }, { repo: R, pr: 1000000000000000 }];
+  const badIds = ['https://github.com/other_dev/sample-repo/pull/7', `${PR7}/`, `https://github.com/${R}/pull/07`, `github.com/${R}/pull/7`,
+    `https://github.com/${R}/pull/1000000000000000`, `https%3A%2F%2Fgithub.com%2F${R.replace('/', '%2F')}%2Fpull%2F7`];
+  for (const target of unparsed) {
+    cases.push([`unparsed target ${JSON.stringify(target)} beside PR 7`, { ...prHold, step: { ...step, target } }, HELD],
+      [`unparsed target ${JSON.stringify(target)} beside null`, { ...readHold, step: { ...step, target } }, HELD]);
+  }
+  for (const id of badIds) {
+    cases.push([`unparsed dependency.id ${id} beside PR 7`, { ...prHold, record: prRecord('read-only', { repo: R, number: 7 }, id) }, HELD],
+      [`unparsed dependency.id ${id} beside null`, withPr(null, { dependency: { ...record().dependency, id } }), HELD]);
+  }
   for (const [label, hold, want] of cases) expect([label, sweepCase({ hold, decisions: [] })]).toEqual([label, want]);
-  for (const hold of [cases[0][1], cases[2][1]]) {
+  for (const hold of [cases[0][1], cases[2][1], ...cases.slice(7, 11).map(([, h]) => h)]) {
     const r = check({ hold, decisions: [decision()] });
-    expect([r.code, r.states.forge, r.calls, r.persisted]).toEqual([2, 'unknown', [], ['merge-into-dev']]);
+    expect([JSON.stringify(hold.step.target), r.code, r.states.forge, r.calls, r.persisted])
+      .toEqual([JSON.stringify(hold.step.target), 2, 'unknown', [], ['merge-into-dev']]);
+  }
+});
+
+// The parser domain: every {repo, pr} target hold-check's read shape accepts but forge-collect's parseRequest rejects.
+test('a target hold-check accepts but parseRequest rejects holds with zero reads beside PR 7 and null', () => {
+  const owners = ['sample-dev', 'other_dev', 'other.dev', 'other--dev', '-x', 'a'.repeat(40), 'Other_Dev', 'OTHER.DEV', '_dev'];
+  const names = ['sample-repo', 'n'.repeat(101), 'Sample-Repo', 'sample_repo', 'repo.git'];
+  const numbers = [7, 8, 999999999999999, 1000000000000000, Number.MAX_SAFE_INTEGER];
+  const targets = owners.flatMap((o) => names.flatMap((n) => numbers.map((pr) => ({ repo: `${o}/${n}`, pr }))))
+    .filter((t) => CLASSES.get('read-only').target(t) && parseRequest({ repo: t.repo, number: t.pr }) === null);
+  expect(targets.length).toBeGreaterThan(60);
+  for (const target of targets) {
+    for (const [dep, hold] of [['PR 7', prHold], ['null', readHold]]) {
+      const label = `${JSON.stringify(target)} beside ${dep}`;
+      expect([label, sweepCase({ hold: { ...hold, step: { ...step, target } }, decisions: [] })]).toEqual([label, HELD]);
+    }
   }
 });
 
