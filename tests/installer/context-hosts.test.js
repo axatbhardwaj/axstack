@@ -181,7 +181,7 @@ for (const fault of ['edit', 'add', 'create']) {
       }
     }, 'io');
     expect(result.action).toBe('held');
-    expect(readdirSync(`${home}/.claude`)).not.toContain('CLAUDE.md');
+    expect(existsSync(`${home}/.claude`)).toBe(false);
   });
 }
 
