@@ -20,12 +20,13 @@ Flags:
   --json               print {schemaVersion:1, tool, mode, terms, grantsAuthority:false, screen, overdue,
                        fingerprint} plus {previous, changed} for changed
 
-Input (one JSON object; unknown keys are invalid input):
+Input (one JSON object; unknown keys, including "", are invalid input and all are named):
   statusLine    axstack-status/1 line, parsed with fleet.js parseStatus unchanged
   record        optional Wait v2 record (validated with wait-record.js validateWaitRecord)
   work          single-line text naming the work
   host          single-line host name
   link          single-line link to the run or thread
+  Single-line text has no control characters and no U+2028 or U+2029.
   checkpointAt  optional zoned ISO, same rules as --now; overdue is true when --now is after it
 
 Screen fields:
@@ -56,7 +57,9 @@ Output never grants authority; grantsAuthority is always false.`;
 const HEX = /^[0-9a-f]{64}$/;
 const INPUT_KEYS = ['statusLine', 'record', 'work', 'host', 'link', 'checkpointAt'];
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-const line = (v) => typeof v === 'string' && v.trim().length > 0 && !/[\r\n]/.test(v);
+// Single-line text: no control characters (\p{Cc} covers CR, LF, ESC, VT and NUL) and no line or
+// paragraph separators, so that no field can forge or hide another screen line.
+const line = (v) => typeof v === 'string' && v.trim().length > 0 && !/[\p{Cc}\u2028\u2029]/u.test(v);
 // Zoned ISO with hours 00-23 and a real calendar day, because Date.parse rolls 02-30 over to March.
 const instant = (v) =>
   typeof v === 'string' &&
@@ -95,8 +98,8 @@ function readInput(path) {
     throw Error('input is not readable JSON');
   }
   if (!isObj(data)) throw Error('input must be a JSON object');
-  const extra = Object.keys(data).find((key) => !INPUT_KEYS.includes(key));
-  if (extra) throw Error(`unknown input key ${JSON.stringify(extra)}`);
+  const extra = Object.keys(data).filter((key) => !INPUT_KEYS.includes(key));
+  if (extra.length > 0) throw Error(`unknown input keys ${extra.map((key) => JSON.stringify(key)).join(', ')}`);
   if (data.checkpointAt !== undefined && !instant(data.checkpointAt)) throw Error('invalid checkpointAt');
   return data;
 }
@@ -113,7 +116,7 @@ function waitText(status, record, overdue) {
 }
 
 const fieldTerm = (name, value, source) =>
-  line(value) ? term(name, 'pass', source) : term(name, 'fail', 'missing, empty or multi-line');
+  line(value) ? term(name, 'pass', source) : term(name, 'fail', 'missing, empty, multi-line or control characters');
 
 // Pure: returns {terms, screen, overdue, fingerprint}; screen and fingerprint are null unless every
 // term passes or is n/a.
