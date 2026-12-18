@@ -136,7 +136,7 @@ const PREDICATES = {
 
 // Return every path whose value does not match its shape. A shape is a predicate name ('?' allows null),
 // [shape] for an array, a function choosing a shape from the value, or a record of field shapes where
-// $required lists fields that must be present and $nullable allows null.
+// every field is required, because the query selects each one, and $nullable allows null.
 function malformed(value, shape, path, out = []) {
   if (typeof shape === 'function') return malformed(value, shape(value), path, out);
   if (typeof shape === 'string') {
@@ -147,9 +147,10 @@ function malformed(value, shape, path, out = []) {
   } else if (!(shape.$nullable && value === null)) {
     if (!record(value)) out.push(path);
     else {
-      for (const key of shape.$required ?? []) if (!(key in value)) out.push(`${path}.${key}`);
       for (const [key, inner] of Object.entries(shape)) {
-        if (!key.startsWith('$') && key in value) malformed(value[key], inner, `${path}.${key}`, out);
+        if (key.startsWith('$')) continue;
+        if (key in value) malformed(value[key], inner, `${path}.${key}`, out);
+        else out.push(`${path}.${key}`);
       }
     }
   }
@@ -157,25 +158,25 @@ function malformed(value, shape, path, out = []) {
 }
 
 const connection = node => ({ pageInfo: { hasNextPage: 'boolean' }, nodes: [node] });
-const AUTHOR = { $required: ['login'], login: 'string', __typename: 'string' };
-const REVIEWER = reviewer => (reviewer?.__typename === 'Team' ? { $required: ['slug'], __typename: 'string', slug: 'string' }
-  : { $required: ['__typename', 'login'], __typename: 'string', login: 'string' });
-const REVIEW = review => ({ $required: ['id', 'state', 'author'], id: 'string', state: 'string', body: 'text',
-  submittedAt: review?.state === 'PENDING' ? 'string?' : 'string', author: AUTHOR, commit: { $required: ['oid'], oid: 'hex' } });
+const AUTHOR = { login: 'string', __typename: 'string' };
+const REVIEWER = reviewer => (reviewer?.__typename === 'Team' ? { __typename: 'string', slug: 'string' }
+  : { __typename: 'string', login: 'string' });
+const REVIEW = review => ({ id: 'string', state: 'string', body: 'text',
+  submittedAt: review?.state === 'PENDING' ? 'string?' : 'string', author: AUTHOR, commit: { oid: 'hex' } });
 const CHECK = node => (node?.__typename === 'StatusContext'
-  ? { $required: ['context', 'state'], __typename: 'checkKind', context: 'string', state: 'string' }
-  : { $required: ['__typename', 'name', 'status'], __typename: 'checkKind', name: 'string', status: 'string', conclusion: 'string?' });
+  ? { __typename: 'checkKind', context: 'string', state: 'string' }
+  : { __typename: 'checkKind', name: 'string', status: 'string', conclusion: 'string?' });
 const IDENTITY = ['headRefOid', 'baseRefOid', 'baseRefName'];
 const PULL_REQUEST = {
-  $required: IDENTITY, headRefOid: 'hex', baseRefOid: 'hex', baseRefName: 'string', number: 'integer', body: 'text',
+  headRefOid: 'hex', baseRefOid: 'hex', baseRefName: 'string', number: 'integer', body: 'text',
   state: 'string?', isDraft: 'boolean?', mergeable: 'string?', mergeStateStatus: 'string?', reviewDecision: 'string?',
   isMergeQueueEnabled: 'boolean?',
-  autoMergeRequest: { $nullable: true, $required: ['enabledAt'], enabledAt: 'string' },
-  mergeQueueEntry: { $nullable: true, $required: ['state'], state: 'string', position: 'integer' },
-  reviewRequests: connection({ $required: ['requestedReviewer'], requestedReviewer: REVIEWER }),
-  reviews: connection(REVIEW), comments: connection({ $required: ['body', 'author'], body: 'text', author: AUTHOR }),
-  reviewThreads: connection({ $required: ['isResolved'], isResolved: 'boolean' }),
-  commits: { nodes: [{ $required: ['commit'], commit: { $required: ['oid'], oid: 'hex',
+  autoMergeRequest: { $nullable: true, enabledAt: 'string' },
+  mergeQueueEntry: { $nullable: true, state: 'string', position: 'integer' },
+  reviewRequests: connection({ requestedReviewer: REVIEWER }),
+  reviews: connection(REVIEW), comments: connection({ body: 'text', author: AUTHOR }),
+  reviewThreads: connection({ isResolved: 'boolean' }),
+  commits: { nodes: [{ commit: { oid: 'hex',
     statusCheckRollup: { $nullable: true, contexts: connection(CHECK) } } }] },
 };
 
