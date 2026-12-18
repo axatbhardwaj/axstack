@@ -9,8 +9,35 @@ export const TEMPLATES = [
   { id: 'direct', text: '{Action} {repo} into {target}.' },
 ];
 const MAX_INPUT_BYTES = 4 * 1024 * 1024;
-const IGNORED_AUTHORS = ['agent', 'system'];
-const FLAGS = ['--input', '--now', '--json'];
+const FLAGS = ['--input', '--json'];
+// Owner-typed creationSource values seen in live t3_thread_read captures (desktop and phone).
+export const OWNER_CREATION_SOURCES = ['web', 'mobile'];
+const nonemptyString = value => typeof value === 'string' && value.length > 0;
+// Every key a cited owner item may carry, taken from a live capture; any other key or value makes the source unknown.
+export const SOURCE_ITEM_TABLE = {
+  position: value => Number.isSafeInteger(value),
+  visibility: value => value === 'local',
+  sourceThreadId: (value, threadId) => value === threadId,
+  itemId: nonemptyString,
+  runId: nonemptyString,
+  messageId: nonemptyString,
+  createdBy: value => value === 'user',
+  creationSource: value => OWNER_CREATION_SOURCES.includes(value),
+  type: value => value === 'user_message',
+  status: value => value === 'completed',
+  title: value => value === null,
+  text: value => typeof value === 'string',
+  textTruncated: value => value === false,
+  nextTextOffset: value => value === null,
+  updatedAt: nonemptyString,
+};
+// T3 omits nextTextOffset when the text is whole, so it is the only key that may be absent.
+const OPTIONAL_SOURCE_KEYS = ['nextTextOffset'];
+// A later item is skipped only with positive proof that the owner did not write it.
+const NON_OWNER = [
+  item => ['agent', 'system'].includes(item.createdBy) && ['provider', 'mcp'].includes(item.creationSource),
+  item => [undefined, null].includes(item.createdBy) && [undefined, null].includes(item.creationSource),
+];
 const REQUEST_TYPES = { threadId: 'string', environmentId: 'string', view: 'string', afterPosition: 'integer',
   beforePosition: 'integer', itemId: 'string', textOffset: 'integer', limit: 'integer', maxCharsPerItem: 'integer',
   runLimit: 'integer' };
@@ -21,14 +48,13 @@ const REPO = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
 const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?(?:Z|([+-])(\d{2}):(\d{2}))$/;
 
 export const HELP = `Usage:
-  bun --no-env-file scripts/consent-ref.js check --input FILE [--now TIME] [--json]
+  bun --no-env-file scripts/consent-ref.js check --input FILE [--json]
   bun --no-env-file scripts/consent-ref.js [check] --help   (help only alone or right after check)
 
 check reads one JSON object from --input (- for stdin, at most 4 MiB) and checks a standing-consent
 reference against a saved T3 thread read. It reads only that file or stdin, writes nothing and uses no
 network. It never creates, stores or widens consent: fleet brief --grant stays the only grant path.
   --input  input file path, or - for stdin (required)
-  --now    RFC 3339 time to judge expiry against (default: the current time)
   --json   print {schemaVersion:1, tool, mode, now, terms, grantsAuthority:false}
            instead of text lines "<term> <state> <evidence JSON>"
 
@@ -37,8 +63,8 @@ fields ignored):
   {reference: {action, repo, target, quote, source: {threadId, messageId}, expiresAt?},
    request: {threadId, view?, afterPosition?, beforePosition?, itemId?, textOffset?, limit?, maxCharsPerItem?,
              runLimit?, environmentId?},
-   read: {thread: {threadId}, items: [{position, visibility, sourceThreadId?, messageId, createdBy, type, text,
-          textTruncated, nextTextOffset}], hasMore}}
+   read: {thread: {threadId}, items: [{position, visibility, sourceThreadId, itemId, runId, messageId, createdBy,
+          creationSource, type, status, title, text, textTruncated, nextTextOffset?, updatedAt}], hasMore}}
   request    the exact t3_thread_read arguments that produced read. A read's own fields cannot show that it
              was filtered (an itemId read reports hasMore false; a textOffset read returns a suffix with
              textTruncated false), so the caller states them and any filter makes the source unknown.
@@ -49,6 +75,9 @@ fields ignored):
   quote      the WHOLE source message text, character for character
   expiresAt  optional RFC 3339 time; it can only shorten the evidence lifetime
 A reference that breaks this schema is invalid input (exit 1); error messages name the field, never its value.
+
+One clock: the helper reads the system clock once, after the whole input is read and decoded, so that
+consent expiring while input arrives fails. There is no clock flag: any time flag is an unknown argument (exit 1).
 
 Times are RFC 3339: YYYY-MM-DDTHH:MM:SS[.fff] then Z or +HH:MM/-HH:MM, uppercase T and Z, years
 1970-9999, real calendar days (leap years included), seconds 00-59, at most three fraction digits so
@@ -62,16 +91,24 @@ Terms, in this order: ${TERMS.join(', ')} ({term, state, evidence}; state pass|f
               request is present, names the same thread and uses no itemId, textOffset or beforePosition;
               afterPosition, when given, is before the source (without it the read is the newest window,
               which ends at the latest item); hasMore is false; every item has a unique integer position;
-              exactly one item has the messageId; that item has visibility "local", a sourceThreadId (when
-              present) equal to the cited thread, textTruncated false, string text and no nextTextOffset.
+              exactly one item has the messageId; and that item fits the closed owner table below.
               Items are ordered by position; id and createdAt are not used.
+  Owner table (from a live capture; any other key, a missing key or another value is unknown):
+              visibility "local"; sourceThreadId equal to the cited thread; createdBy "user";
+              type "user_message"; status "completed"; creationSource ${OWNER_CREATION_SOURCES.map(v => `"${v}"`).join(' or ')}
+              (a "server" user item answers a dialog and is never a consent source); title null;
+              textTruncated false; nextTextOffset absent or null; position an integer; itemId, runId,
+              messageId and updatedAt non-empty strings; text a string.
   author      the source item has createdBy "user" and type "user_message"; otherwise unknown.
   quote       quote equals the source text exactly (no trim or normalisation), else fail.
   scope       the source text equals a supported template rebuilt from action, repo and target.
               Any other wording is unknown: no substring or word search ever decides a pass.
-  expiry      absent is n/a; at or before --now fails; later passes.
-  revocation  any item after the source by position that is not explicitly createdBy "agent" or
-              "system" makes the term unknown, whatever it says. Later owner words are never parsed.
+  expiry      absent is n/a; at or before the clock reading fails; later passes.
+  revocation  an item after the source by position is skipped only on positive proof that the owner
+              did not write it: createdBy "agent" or "system" with creationSource "provider" or "mcp",
+              or createdBy and creationSource both absent or null (activity tool items). Any other later
+              item, including a user item from "server", "web" or "mobile", makes the term unknown.
+              Later owner words are never parsed.
 
 Exit 0 only when every applicable term passes, 1 for invalid input or usage, 2 for any fail or unknown.
 Output always carries grantsAuthority:false and never grants authority: exit 0 only means the reference
@@ -160,18 +197,19 @@ function locate({ source }, read, request) {
   if (matches.length !== 1) return unknown(`${matches.length} items carry the messageId`);
   const [message] = matches;
   if (request.afterPosition !== undefined && request.afterPosition >= message.position) return unknown('read starts after the source');
-  if (message.visibility !== 'local' || (message.sourceThreadId !== undefined && message.sourceThreadId !== source.threadId)) {
-    return unknown('source item is not local to the cited thread');
-  }
-  if (message.textTruncated !== false || typeof message.text !== 'string' || ![undefined, null].includes(message.nextTextOffset)) {
-    return unknown('source text is truncated or not marked complete');
+  const keys = Object.keys(message);
+  const unexpectedKeys = keys.filter(key => !Object.hasOwn(SOURCE_ITEM_TABLE, key)).length;
+  const mismatchedKeys = Object.entries(SOURCE_ITEM_TABLE).filter(([key, fits]) => (Object.hasOwn(message, key)
+    ? !fits(message[key], source.threadId) : !OPTIONAL_SOURCE_KEYS.includes(key))).length;
+  if (unexpectedKeys || mismatchedKeys) {
+    return { source: term('source', 'unknown', { issue: 'source item does not fit the owner table', unexpectedKeys, mismatchedKeys }) };
   }
   return { source: term('source', 'pass', { position: message.position }), message, ordered };
 }
 
 function authorTerm(message) {
   if (!message) return term('author', 'unknown', { issue: 'no source message' });
-  const evidence = { createdBy: label(message.createdBy, ['user', ...IGNORED_AUTHORS]),
+  const evidence = { createdBy: label(message.createdBy, ['user', 'agent', 'system']),
     type: label(message.type, ['user_message', 'assistant_message']) };
   return term('author', message.createdBy === 'user' && message.type === 'user_message' ? 'pass' : 'unknown', evidence);
 }
@@ -201,7 +239,7 @@ function expiryTerm(expiresAt, now) {
 
 function revocationTerm(found) {
   if (!found.message) return term('revocation', 'unknown', { issue: 'no source message' });
-  const later = found.ordered.filter(i => i.position > found.message.position && !IGNORED_AUTHORS.includes(i.createdBy));
+  const later = found.ordered.filter(i => i.position > found.message.position && !NON_OWNER.some(proof => proof(i)));
   return term('revocation', later.length ? 'unknown' : 'pass', { laterPossibleOwnerPositions: later.map(i => i.position) });
 }
 
@@ -224,7 +262,7 @@ export function checkReference(input, { now }) {
 function parse(argv) {
   const [mode, ...rest] = argv;
   if (mode !== 'check') throw new Usage('pass the check mode; use --help');
-  const options = { json: false, now: Date.now() };
+  const options = { json: false };
   const seen = new Set();
   for (let i = 0; i < rest.length; i++) {
     const flag = rest[i];
@@ -235,11 +273,7 @@ function parse(argv) {
     if (flag === '--json') { options.json = true; continue; }
     const value = rest[++i];
     if (value === undefined) throw new Usage(`${flag} needs a value`);
-    if (flag === '--input') options.input = value;
-    else {
-      options.now = parseTime(value);
-      if (options.now === null) throw new Usage('--now must be an RFC 3339 time');
-    }
+    options.input = value;
   }
   if (!options.input) throw new Usage('--input is required');
   return options;
@@ -251,13 +285,16 @@ function readInput(path) {
   try { return JSON.parse(bytes.toString('utf8')); } catch { throw new Usage('input is not valid JSON'); }
 }
 
+// io.now replaces the system clock in tests; it is read exactly once, after the input decodes.
 export function main(argv, io = { stdout: (t) => process.stdout.write(t), stderr: (t) => process.stderr.write(t) }) {
   try {
     const help = argv.length === 1 ? argv[0] === '--help' : argv.length === 2 && argv[0] === 'check' && argv[1] === '--help';
     if (help) { io.stdout(`${HELP}\n`); return 0; }
     const options = parse(argv);
-    const terms = checkReference(readInput(options.input), options);
-    const out = { schemaVersion: 1, tool: 'consent-ref', mode: 'check', now: new Date(options.now).toISOString(),
+    const input = readInput(options.input);
+    const now = (io.now ?? Date.now)();
+    const terms = checkReference(input, { now });
+    const out = { schemaVersion: 1, tool: 'consent-ref', mode: 'check', now: new Date(now).toISOString(),
       terms, grantsAuthority: false };
     io.stdout(options.json ? `${JSON.stringify(out)}\n`
       : `${terms.map(t => `${t.term} ${t.state} ${JSON.stringify(t.evidence)}`).join('\n')}\ngrantsAuthority false\n`);
