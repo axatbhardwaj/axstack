@@ -67,19 +67,32 @@ function validPrs(prs) {
     new Set(prs.numbers).size === prs.numbers.length && safePath(prs.watermark));
 }
 
+// A thread's current run is the latest entry of its own validated run history, because the native
+// projection carries runs and no latestRunId.
+export function currentRun(projection, threadId) {
+  const own = (Array.isArray(projection?.runs) ? projection.runs : []).filter((run) =>
+    run?.threadId === threadId && validId(run.id) && Number.isSafeInteger(run.ordinal));
+  return own.length ? own.reduce((latest, run) => (run.ordinal > latest.ordinal ? run : latest)).id : null;
+}
+
 // A child is verified only by its own native projection naming the owner as its parent.
 export function verifiedChild(ownerId, childId, projection) {
   const thread = projection?.thread;
   return thread?.id === childId && thread.lineage?.parentThreadId === ownerId &&
-    thread.archivedAt === null && thread.deletedAt === null && validId(thread.latestRunId ?? '');
+    thread.archivedAt === null && thread.deletedAt === null && currentRun(projection, childId) !== null;
 }
 
 // relay-facts input for one verified child: its current run, the final axstack-status/1 line of that run,
 // its T3 state and worktree. An unreadable status or state is an explicit null and a rejected worktree is a
 // gap, so that no field is silently dropped. Every hold fact comes from relay-facts, never from here.
 export function childInput(projection, view, host, environmentId) {
-  const { id, latestRunId, worktreePath } = projection.thread;
+  const { id, worktreePath } = projection.thread;
+  const latestRunId = currentRun(projection, id);
   if (worktreePath != null && !workspacePath(worktreePath)) return { gap: 'child worktree path is rejected' };
+  // The CLI view names the latest run too; a disagreement is a gap, so that no stale run is relayed.
+  if (view?.thread?.threadId === id && view.thread.latestRunId != null && view.thread.latestRunId !== latestRunId) {
+    return { gap: 'child run disagrees between T3 views' };
+  }
   const replies = Array.isArray(projection.messages) ? projection.messages.filter((message) =>
     message?.role === 'assistant' && message.runId === latestRunId && typeof message.text === 'string') : [];
   const statusLine = replies.at(-1)?.text.split('\n').findLast((line) => line.startsWith('axstack-status/1 ')) ?? null;
@@ -88,9 +101,10 @@ export function childInput(projection, view, host, environmentId) {
     ...(worktreePath != null && { workspace: worktreePath }) };
 }
 
-// Acknowledge a delivered relay: store next, except bounces not confirmed delivered, which keep their prior
-// digest so that the next tick proposes them again. The step returns JSON, because T3 rejects undefined.
-export function acknowledge(entry, next, pending = []) {
+// Acknowledge a delivered relay and clear its outbox: store next, except bounces not confirmed delivered,
+// which keep their prior digest so that the next tick proposes them again. The step returns JSON, because
+// T3 rejects undefined.
+export function acknowledge(entry, next, pending = [], outbox = null) {
   return T3.store.transaction(Effect.gen(function* () {
     const stored = yield* entry.get;
     const prior = Option.isSome(stored) ? stored.value?.bounced ?? {} : {};
@@ -100,6 +114,7 @@ export function acknowledge(entry, next, pending = []) {
       else delete bounced[child];
     }
     yield* entry.set({ ...next, bounced });
+    if (outbox) yield* outbox.set(null);
     return { acked: true, pending };
   }));
 }
