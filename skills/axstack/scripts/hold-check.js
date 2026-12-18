@@ -53,13 +53,16 @@ const repoOk = (v) => typeof v === 'string' && /^[A-Za-z0-9_][A-Za-z0-9._-]*\/[A
 // A canonical own branch: Git refname rules, no refs/ prefix, no protected first segment or name.
 const REF_SEGMENT = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
 export const ownBranch = (v) => typeof v === 'string' && !v.startsWith('refs/') && v.split('/').every((s) => REF_SEGMENT.test(s)
-  && !s.endsWith('.lock')) && !v.includes('..') && !PROTECTED.has(v.toLowerCase()) && !PROTECTED.has(v.split('/')[0].toLowerCase());
+  && !s.endsWith('.lock') && !PROTECTED.has(s.toLowerCase())) && !v.includes('..');
 const refOk = (v) => typeof v === 'string' && v.split('/').every((s) => REF_SEGMENT.test(s) && !s.endsWith('.lock')) && !v.includes('..');
 // A relative path inside the repo: plain segments, no "." or "..", no .git, nothing dash-led.
 const pathOk = (v) => typeof v === 'string' && v.length <= 1024 && v.split('/').every((s) => /^[A-Za-z0-9_.@+][A-Za-z0-9._@+-]*$/.test(s)
   && s !== '.' && s !== '..' && s !== '.git');
 const idOk = (v) => Number.isSafeInteger(v) && v > 0;
-const urlOk = (v) => typeof v === 'string' && /^https:\/\/[A-Za-z0-9.-]+(?:\/[A-Za-z0-9._~%/-]*)?$/.test(v);
+// A read-only URL stays on the target repository: github.com/<repo>/... or api.github.com/repos/<repo>/...
+const urlOk = (v, repo) => typeof v === 'string' && repoOk(repo) && [`https://github.com/${repo}`, `https://api.github.com/repos/${repo}`]
+  .some((base) => v === base || (v.startsWith(`${base}/`) && /^[A-Za-z0-9._~%/-]*$/.test(v.slice(base.length + 1))
+    && !v.slice(base.length + 1).split('/').includes('..')));
 const exactKeys = (o, keys) => isObj(o) && Object.keys(o).sort().join() === [...keys].sort().join();
 const SHA = /^[0-9a-f]{7,40}$/;
 
@@ -99,9 +102,9 @@ export const CLASSES = {
     undoHelp: 'gh pr close <pr> --repo <repo>', targetHelp: '{repo, pr: positive integer}' },
   'read-only': {
     target: (t) => (exactKeys(t, ['repo', 'path']) && repoOk(t.repo) && pathOk(t.path))
-      || (exactKeys(t, ['repo', 'ref']) && repoOk(t.repo) && refOk(t.ref)) || (exactKeys(t, ['url']) && urlOk(t.url)),
+      || (exactKeys(t, ['repo', 'ref']) && repoOk(t.repo) && refOk(t.ref)) || (exactKeys(t, ['repo', 'url']) && urlOk(t.url, t.repo)),
     key: null, undo: (_t, u) => Array.isArray(u) && u.length === 0, undoHelp: '(empty argv: nothing to undo)',
-    targetHelp: '{repo, path} | {repo, ref} | {url: https URL}' },
+    targetHelp: '{repo, path} | {repo, ref} | {repo, url: https://github.com/<repo>/... or https://api.github.com/repos/<repo>/...}' },
 };
 function same(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
 
@@ -166,25 +169,25 @@ Classes, target objects and the one undo argv template each, shown space-separat
 argv array; operands must equal the target; nothing extra):
 ${Object.entries(CLASSES).map(([id, c]) => `  ${id.padEnd(20)}target ${c.targetHelp}\n${' '.repeat(22)}undo ${c.undoHelp}`).join('\n')}
   repo is owner/name; a path is relative with plain segments (no ".", "..", ".git" or leading "-"); a branch follows
-  Git refname rules, never starts with refs/ and is never protected (${[...PROTECTED].join(', ')}); the only remote is
+  Git refname rules, never starts with refs/ and no segment is protected (${[...PROTECTED].join(', ')}); the only remote is
   ${[...REMOTES].join(', ')}. An unknown class or a target off its shape holds as unknown.
 Grant tokens: class:canonical-target, matched by exact class equality and exact target equality:
   edit-worktree-files:<repo>:<path>   (or a directory prefix <repo>:<dir>/)
   write-scratch:<repo>:<path>         (or a directory prefix <repo>:<dir>/)
   commit:<repo>:<branch>   rebase-own-branch:<repo>:<branch>   push-own-branch:<repo>:<branch>
   rerun-ci:<repo>:runs/<runId>   draft-pr:<repo>#<pr>
-  read-only needs no grant. Any grant string that is not a token never covers anything.
+  read-only needs no grant. Any grant string that is not a token holds the step (restriction fails), whatever it says.
 Terms, in order (state pass|fail|unknown|n/a):
   pause             fails when record.waitKind is "explicit-pause" or record.pause is true; checked first.
   operation         step.class is one of the classes above and step.target has its shape; else unknown.
-  gated             fails when any gated category matches step.description, step.assumption or the Wait record text
-                    (diagnosis, authority.scope, nextAction.action, wake.scope, lifetime.scope, dependency.kind), even
-                    for an allowlisted class. The word list only adds holds.
+  gated             fails when any gated category matches step.description, step.assumption, any step.target value
+                    or the Wait record text (diagnosis, authority.scope, nextAction.action, wake.scope, lifetime.scope,
+                    dependency.kind), even for an allowlisted class. The word list only adds holds.
   authority-source  a gated hold must cite non-blank record.authority.evidence, else unknown; n/a when ungated.
-  restriction       fails when record.authority.scope, record.authority.evidence or any grant string that is not a
-                    token contains a restriction (read only, do not, don't, never, no, not, without, except, only,
-                    unless, avoid, refrain, forbid, prohibit, deny, cannot, hold off ...; curly apostrophes count). A
-                    prohibition beside a permission for the same class and target therefore holds.
+  restriction       fails when any grant string is not a token (fail closed, whatever its wording), or when
+                    record.authority.scope or record.authority.evidence contains a restriction (read only, do not,
+                    don't, never, no, not, without, except, only, unless, avoid, refrain, forbid, prohibit, deny,
+                    cannot, hold off ...; curly apostrophes count). A prohibition beside a permission therefore holds.
   grant             a token covers the class and canonical target, else fail; n/a for read-only.
   undo              step.undo equals the class template bound to the target, else fail.
   assumption        the proceed path must carry step.assumption text to record, else unknown; n/a when gated or paused.
@@ -240,12 +243,15 @@ export function classifyInput(data) {
   const hits = gatedMatches([['step.description', step.description], ['step.assumption', step.assumption],
     ['record.diagnosis', record.diagnosis], ['record.authority.scope', record.authority.scope],
     ['record.nextAction.action', record.nextAction.action], ['record.wake.scope', record.wake.scope],
-    ['record.lifetime.scope', record.lifetime.scope], ['record.dependency.kind', record.dependency?.kind]]);
+    ['record.lifetime.scope', record.lifetime.scope], ['record.dependency.kind', record.dependency?.kind],
+    ...Object.entries(step.target).map(([k, v]) => [`step.target.${k}`, typeof v === 'number' ? String(v) : v])]);
   const categories = Object.keys(LEXICON).filter((c) => hits.some((h) => h.category === c));
   const gated = categories.length > 0;
   const tokens = grants.map((g) => ({ g, t: parseToken(g) }));
   const restrictions = [['record.authority.scope', record.authority.scope], ['record.authority.evidence', record.authority.evidence],
-    ...tokens.filter(({ t }) => !t).map(({ g }, i) => [`grant ${i + 1}`, g])].filter(([, v]) => restricted(v)).map(([k]) => k);
+  ].filter(([, v]) => restricted(v)).map(([k]) => k);
+  // Fail closed: a grant that is not a token holds whatever its wording, so that no negation list has to be complete.
+  restrictions.push(...tokens.map(({ t }, i) => (t ? null : `non-token grant ${i + 1}`)).filter(Boolean));
   const key = known && cls.key ? cls.key(step.target) : null;
   const covered = key !== null && tokens.some(({ t }) => t && t.cls === step.class
     && (t.key === key || (t.prefix && key.startsWith(t.key))));
