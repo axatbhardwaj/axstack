@@ -1,0 +1,178 @@
+import { expect, test } from 'bun:test';
+import { writeFileSync } from 'node:fs';
+import { makeTempDir } from '../temp-dir.js';
+
+// Synthetic fixtures only, run through the real CLI.
+const repo = `${import.meta.dir}/../..`;
+const script = `${repo}/skills/axstack/scripts/ready-idle.js`;
+const dir = makeTempDir(`${process.env.TMPDIR ?? '/tmp'}/ready-idle-`);
+const NOW = '2026-12-18T10:00:00Z';
+const FRESH = '2026-12-18T09:58:00Z';
+const TERMS = ['snapshot', 'children', 'merged', 'ready-idle'];
+// The T3 task statuses that count as running, pinned here: launch-check.js ACTIVE and the
+// review-manager t3_thread_list status filter use the same set.
+const ACTIVE = ['preparing', 'queued', 'starting', 'running', 'waiting'];
+const STOPPED = ['idle', 'completed', 'failed', 'cancelled', 'interrupted', 'rolled_back'];
+const BUSY_ROLES = ['author', 'reviewer', 'council'];
+// Private-looking strings that must never reach the output.
+const SECRET = 'private thread text: rotate the vault key';
+
+let seq = 0;
+const save = (value) => {
+  const path = `${dir}/f${seq++}.json`;
+  writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value));
+  return path;
+};
+const map = (tickets) => ({ acceptedRevision: 'first', tickets: tickets.map(([id, dependencies = []]) => ({ id, dependencies })) });
+const child = (ticket, role = 'author', status = 'running', extra = {}) =>
+  ({ ticket, role, status, run: 'run-1', title: SECRET, ...extra });
+const kids = (children, capturedAt = FRESH) => ({ format: 'axstack-children/1', capturedAt, children });
+const merged = (tickets) => ({ format: 'axstack-merged/1', tickets });
+
+function run({ m, c = kids([]), done = merged([]), now = NOW, json = false, extra = [] }) {
+  const args = ['list', '--map', save(m), '--children', save(c), '--merged', save(done)];
+  if (now !== null) args.push('--now', now);
+  if (json) args.push('--json');
+  const r = Bun.spawnSync([process.execPath, '--no-env-file', script, ...args, ...extra], { cwd: repo, stdout: 'pipe', stderr: 'pipe' });
+  const out = r.stdout.toString();
+  let parsed = null;
+  try { parsed = JSON.parse(out); } catch { parsed = null; }
+  return { code: r.exitCode, out, err: r.stderr.toString(), json: parsed };
+}
+const both = (opts) => [run(opts), run({ ...opts, json: true })];
+const state = (res, name) => res.json?.terms?.find((t) => t.term === name)?.state;
+// A is merged; B depends on A; C depends on unmerged D.
+const AB = map([['A'], ['B', ['A']], ['C', ['D']], ['D']]);
+
+test('a ticket whose dependency merged and has no running child is listed', () => {
+  const [text, json] = both({ m: AB, done: merged(['A']) });
+  expect(text.out).toBe('READY-IDLE B D\n');
+  expect(text.code).toBe(2);
+  expect(json.code).toBe(2);
+  expect(json.json.readyIdle).toEqual(['B', 'D']);
+  expect(state(json, 'ready-idle')).toBe('fail');
+});
+
+test('busy, blocked and merged tickets are not listed', () => {
+  for (const role of BUSY_ROLES) {
+    for (const status of ACTIVE) {
+      const c = kids([child('B', role, status), child('D', role, status)]);
+      const [text, json] = both({ m: AB, c, done: merged(['A']) });
+      expect([text.out, text.code]).toEqual(['READY-IDLE none\n', 0]);
+      expect(json.json.readyIdle).toEqual([]);
+    }
+  }
+  // C waits on unmerged D, so it is not ready; A merged, so it is not listed.
+  const r = run({ m: AB, c: kids([child('D')]), done: merged(['A']) });
+  expect(r.out).toBe('READY-IDLE B\n');
+});
+
+test('only author, reviewer and council children that are running make a ticket busy', () => {
+  for (const role of ['sweeper', 'other']) {
+    expect(run({ m: AB, c: kids([child('B', role), child('D')]), done: merged(['A']) }).out).toBe('READY-IDLE B\n');
+  }
+  for (const status of STOPPED) {
+    const r = run({ m: AB, c: kids([child('B', 'author', status), child('D')]), done: merged(['A']) });
+    expect([r.out, r.code]).toEqual(['READY-IDLE B\n', 2]);
+  }
+});
+
+test('a running child for another ticket with a similar title never hides the idle ticket', () => {
+  const m = map([['retry-backoff'], ['retry-backoff-v2']]);
+  const lookalike = child('retry-backoff-v2', 'author', 'running', { title: 'retry-backoff', threadTitle: 'retry-backoff' });
+  const r = run({ m, c: kids([lookalike]) });
+  expect([r.out, r.code]).toEqual(['READY-IDLE retry-backoff\n', 2]);
+  // A child that names the ticket only in its title is unreadable, never a match.
+  const titled = { role: 'author', status: 'running', run: 'run-2', title: 'retry-backoff' };
+  const u = run({ m, c: kids([lookalike, titled]), json: true });
+  expect(u.code).toBe(2);
+  expect(state(u, 'children')).toBe('unknown');
+  expect(u.json.readyIdle).toBeNull();
+});
+
+test('an unreadable child or stale snapshot is unknown and never an empty READY-IDLE', () => {
+  const cases = {
+    'missing ticket': [kids([{ role: 'author', status: 'running', run: 'r' }]), 'children'],
+    'unknown ticket': [kids([child('Z')]), 'children'],
+    'non-string ticket': [kids([child(7)]), 'children'],
+    'unknown role': [kids([child('B', SECRET)]), 'children'],
+    'missing role': [kids([{ ticket: 'B', status: 'running', run: 'r' }]), 'children'],
+    'unknown status': [kids([child('B', 'author', SECRET)]), 'children'],
+    'child not an object': [kids(['B']), 'children'],
+    'stale snapshot': [kids([child('B'), child('D')], '2026-12-18T09:49:59Z'), 'snapshot'],
+    'future snapshot': [kids([child('B'), child('D')], '2026-12-18T10:01:01Z'), 'snapshot'],
+    'missing capturedAt': [{ format: 'axstack-children/1', children: [] }, 'snapshot'],
+    'unparseable capturedAt': [kids([], 'yesterday'), 'snapshot'],
+  };
+  for (const [name, [c, term]] of Object.entries(cases)) {
+    const [text, json] = both({ m: AB, c, done: merged(['A']) });
+    expect([name, text.code, text.out]).toEqual([name, 2, 'READY-IDLE unknown\n']);
+    expect([name, json.code, state(json, term), json.json.readyIdle]).toEqual([name, 2, 'unknown', null]);
+    expect([name, state(json, 'ready-idle')]).toEqual([name, 'unknown']);
+    expect(json.out).not.toContain(SECRET);
+  }
+  // Exactly at the ten-minute window is still fresh.
+  expect(run({ m: AB, c: kids([child('B'), child('D')], '2026-12-18T09:50:00Z'), done: merged(['A']) }).code).toBe(0);
+});
+
+test('a merged id the map does not know is unknown', () => {
+  const r = run({ m: AB, c: kids([child('B'), child('D')]), done: merged(['A', 'Q']), json: true });
+  expect([r.code, state(r, 'merged'), r.json.readyIdle]).toEqual([2, 'unknown', null]);
+});
+
+test('none prints one line, exits 0 and carries no authority or thread text', () => {
+  const c = kids([child('B', 'author', 'running', { thread: SECRET }), child('D', 'council', 'waiting')]);
+  const [text, json] = both({ m: AB, c, done: merged(['A']) });
+  expect(text.out).toBe('READY-IDLE none\n');
+  expect(text.code).toBe(0);
+  expect(json.code).toBe(0);
+  expect(json.json).toEqual({
+    schemaVersion: 1, tool: 'ready-idle', mode: 'list',
+    terms: TERMS.map((term) => ({ term, state: 'pass', evidence: expect.any(String) })),
+    grantsAuthority: false, readyIdle: [],
+  });
+  for (const r of [text, json]) {
+    expect(r.out).not.toContain(SECRET);
+    expect(r.out).not.toContain('run-1');
+  }
+  // Every term is present, in order, on every path.
+  const listed = run({ m: AB, done: merged(['A']), json: true });
+  expect(listed.json.terms.map((t) => t.term)).toEqual(TERMS);
+  expect(listed.json.grantsAuthority).toBe(false);
+});
+
+test('invalid input or usage exits 1 without echoing values', () => {
+  const good = { m: AB, c: kids([]), done: merged(['A']) };
+  const cases = {
+    'children format': { ...good, c: { ...kids([]), format: SECRET } },
+    'children not an array': { ...good, c: { format: 'axstack-children/1', capturedAt: FRESH, children: SECRET } },
+    'merged format': { ...good, done: { format: 'axstack-merged/2', tickets: [] } },
+    'merged entry': { ...good, done: merged([7]) },
+    'map without tickets': { ...good, m: { tickets: SECRET } },
+    'duplicate id': { ...good, m: map([['A'], ['A']]) },
+    'unknown dependency': { ...good, m: map([['A', ['Q']]]) },
+    'reserved id none': { ...good, m: map([['none']]), done: merged([]) },
+    'reserved id unknown': { ...good, m: map([['unknown']]), done: merged([]) },
+    'bad --now': { ...good, now: SECRET },
+    'unknown flag': { ...good, extra: ['--title'] },
+  };
+  for (const [name, opts] of Object.entries(cases)) {
+    const r = run(opts);
+    expect([name, r.code, r.out]).toEqual([name, 1, '']);
+    expect(r.err).not.toContain(SECRET);
+  }
+  const notJson = run({ ...good, c: `{"secret": "${SECRET}"` });
+  expect([notJson.code, notJson.err.includes(SECRET)]).toEqual([1, false]);
+  const missing = Bun.spawnSync([process.execPath, '--no-env-file', script, 'list', '--map', save(AB)], { stdout: 'pipe', stderr: 'pipe' });
+  expect(missing.exitCode).toBe(1);
+});
+
+test('--help exits 0 and documents flags, inputs, freshness, side effects and authority', () => {
+  const r = Bun.spawnSync([process.execPath, '--no-env-file', script, '--help'], { stdout: 'pipe', stderr: 'pipe' });
+  expect(r.exitCode).toBe(0);
+  const help = r.stdout.toString();
+  for (const needle of ['--map', '--children', '--merged', '--now', '--json', 'axstack-children/1', 'axstack-merged/1',
+    'author|reviewer|council|sweeper|other', ...ACTIVE, '10 minutes', 'Side effects', 'never grants authority', ...TERMS]) {
+    expect([needle, help.includes(needle)]).toEqual([needle, true]);
+  }
+});
