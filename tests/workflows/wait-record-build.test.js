@@ -53,22 +53,23 @@ const normalize = ({ code, out, err }) => `${code}\n${out}\n${err}`.replaceAll(t
   .replace(/"mtime":"[^"]*"/g, '"mtime":"<t>"').replace(/"hostReadAt":"[^"]*"/g, '"hostReadAt":"<t>"');
 const readArgs = (dir, ...extra) => ['read', '--thread', T, '--run', 'run-B', '--state-dir', dir, '--host-for-test', 'io', ...extra];
 
-// Each scenario's normalized exit code, stdout and stderr, pinned from origin/main before build existed.
+// Each scenario builds its fixture and returns its argv. Its normalized exit code, stdout and stderr are pinned from
+// origin/main before build existed.
 const SCENARIOS = {
-  'read finds a valid waiting-turn': () => run(readArgs(stateWith(v2()))),
-  'read finds an archived closing record': () => run(readArgs(stateWith(v2({ recordType: 'closing', outcome: 'completed',
-    evidence: ['commit-def'], cleanup: [], waitKind: undefined }), 'Archived'))),
-  'read holds on a v1 record': () => run(readArgs(stateWith({ ...v2(), schemaVersion: 1 }))),
-  'read holds on a schema-invalid v2 record': () => run(readArgs(stateWith(v2({ snoozeUntil: null })))),
-  'read holds when no record exists': () => run(readArgs(stateWith(null))),
-  'read rejects an invalid thread': () => run(['read', '--thread', '../x', '--run', 'run-B', '--state-dir', tmp]),
-  'read rejects an unknown flag': () => run(['read', '--thread', T, '--bogus', 'x']),
-  'read needs a value': () => run(['read', '--thread']),
-  'ssh-argv prints a plan': () => run(['ssh-argv', '--host', 'iosatellite', '--binding', bindingFile(), '--thread', T, '--run', 'run-B']),
-  'ssh-argv rejects a host': () => run(['ssh-argv', '--host', 'elsewhere', '--binding', bindingFile(), '--thread', T, '--run', 'run-B']),
+  'read finds a valid waiting-turn': () => readArgs(stateWith(v2())),
+  'read finds an archived closing record': () => readArgs(stateWith(v2({ recordType: 'closing', outcome: 'completed',
+    evidence: ['commit-def'], cleanup: [], waitKind: undefined }), 'Archived')),
+  'read holds on a v1 record': () => readArgs(stateWith({ ...v2(), schemaVersion: 1 })),
+  'read holds on a schema-invalid v2 record': () => readArgs(stateWith(v2({ snoozeUntil: null }))),
+  'read holds when no record exists': () => readArgs(stateWith(null)),
+  'read rejects an invalid thread': () => ['read', '--thread', '../x', '--run', 'run-B', '--state-dir', tmp],
+  'read rejects an unknown flag': () => ['read', '--thread', T, '--bogus', 'x'],
+  'read needs a value': () => ['read', '--thread'],
+  'ssh-argv prints a plan': () => ['ssh-argv', '--host', 'iosatellite', '--binding', bindingFile(), '--thread', T, '--run', 'run-B'],
+  'ssh-argv rejects a host': () => ['ssh-argv', '--host', 'elsewhere', '--binding', bindingFile(), '--thread', T, '--run', 'run-B'],
   'ssh-argv rejects a shared binding': () =>
-    run(['ssh-argv', '--host', 'iosatellite', '--binding', bindingFile(0o640), '--thread', T, '--run', 'run-B']),
-  'ssh-argv needs --binding': () => run(['ssh-argv', '--host', 'iosatellite', '--thread', T, '--run', 'run-B']),
+    ['ssh-argv', '--host', 'iosatellite', '--binding', bindingFile(0o640), '--thread', T, '--run', 'run-B'],
+  'ssh-argv needs --binding': () => ['ssh-argv', '--host', 'iosatellite', '--thread', T, '--run', 'run-B'],
 };
 const PINNED = {
   'read finds a valid waiting-turn':
@@ -99,10 +100,20 @@ const PINNED = {
 
 describe('read and ssh-argv stay byte-identical', () => {
   test('every scenario matches its pinned output digest', () => {
-    const got = Object.fromEntries(Object.entries(SCENARIOS).map(([name, scenario]) => [name, normalize(scenario())]));
+    const got = Object.fromEntries(Object.entries(SCENARIOS).map(([name, scenario]) => [name, normalize(run(scenario()))]));
     const digests = Object.fromEntries(Object.entries(got).map(([name, text]) => [name, sha(text)]));
     if (process.env.WAIT_RECORD_PRINT_PINS) console.log(JSON.stringify({ digests, got }, null, 1));
     expect(digests).toEqual(PINNED);
+  });
+
+  // read prints the short os.hostname() unless --host-for-test is given, so that value would differ per machine.
+  test('every read scenario that prints a host pins it with --host-for-test', () => {
+    const unpinned = Object.entries(SCENARIOS).filter(([, scenario]) => {
+      const argv = scenario();
+      const printsHost = /"host":/.test(run(argv).out);
+      return argv[0] === 'read' && printsHost && !argv.includes('--host-for-test');
+    }).map(([name]) => name);
+    expect(unpinned).toEqual([]);
   });
 });
 
