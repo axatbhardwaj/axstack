@@ -2,7 +2,7 @@
 // pass, fail or unknown with a detail, never printing secret values, never
 // writing to HOME via the installed `axstack host` command, and never
 // refreshing sudo credentials.
-import { accessSync, constants, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { accessSync, chmodSync, constants, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { contextFiles } from '../../../src/context-files.js';
 import { localHostname, readHosts } from '../../../src/context-hosts.js';
 import { parseObservation, PROBE } from '../../../src/host-capabilities.js';
@@ -21,9 +21,11 @@ const TOOL_NAME = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/;
 const GH_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const SEMVER_2 = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const SUDO_NO_N_RE = /(?:invalid|illegal|unrecognized|unknown)\s+option\b|usage:\s*sudo\b/i;
-const TIMER_UNIT_RE = /^[A-Za-z0-9_.@-]+\.timer$/;
-const ACTIVATES_RE = /^(?:-|n\/a|[A-Za-z0-9_.@-]+\.[a-z]+)$/;
-const TIMER_PREFIX_RE = /^(?:-|n\/a|ago|left|Mon|Tue|Wed|Thu|Fri|Sat|Sun|\d{4}-\d{2}-\d{2}|\d{2}:\d{2}:\d{2}|[A-Z]{2,5}|[+-]\d{2}:?\d{2}|\d+(?:y|year|years|month|months|w|week|weeks|d|day|days|h|hr|min|s|ms|us))$/;
+const TIMER_DATE = String.raw`(?:n/a|-|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+(?:[A-Z]{2,5}|[+-]\d{2}:?\d{2}))`;
+const TIMER_DUR_PART = String.raw`(?:\d+(?:y|yr|w|d|h|hr|min|s|ms|us)|\d+\s+(?:year|years|month|months|week|weeks|day|days))`;
+const TIMER_LEFT = String.raw`(?:n/a|-|${TIMER_DUR_PART}(?:\s+${TIMER_DUR_PART})*(?:\s+left)?)`;
+const TIMER_PASSED = String.raw`(?:n/a|-|${TIMER_DUR_PART}(?:\s+${TIMER_DUR_PART})*\s+ago)`;
+const TIMER_LINE_RE = new RegExp(`^\\s*${TIMER_DATE}\\s+${TIMER_LEFT}\\s+${TIMER_DATE}\\s+${TIMER_PASSED}\\s+([A-Za-z0-9_.@-]+\\.timer)\\s+([A-Za-z0-9_.@-]+\\.service)\\s*$`);
 
 // Non-secret base allowlist for every child command.
 export const BASE_ENV_ALLOW = Object.freeze(['PATH', 'HOME', 'LANG']);
@@ -49,9 +51,14 @@ Flags:
 
 Side effects & isolation:
   The installed \`axstack host\` command writes nothing to HOME (re-executes with
-  --no-env-file, cwd '/', and BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 for itself and
-  every child), performs no network mutations, never refreshes sudo credentials
-  (uses sudo -Nnv), and never runs git. Checkout drift is not checked yet.
+  --config=/dev/null, --no-env-file, cwd '/', and BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
+  for itself and every child), performs no network mutations, never refreshes sudo
+  credentials (uses sudo -Nnv), ignores relative PATH entries (reporting
+  path.relative as unknown), and never runs git. Checkout drift is not checked yet.
+  The caller's environment is trusted input (BUN_OPTIONS is excluded from the
+  restart allowlist). The capability probe isolates XDG data/state/cache under a
+  temporary 0700 directory in TMPDIR (preserving ARDIA_DATA_DIR and XDG_CONFIG_HOME)
+  and removes it afterwards.
   Credential exception: GH_TOKEN, GITHUB_TOKEN, GH_HOST, GH_CONFIG_DIR,
   XDG_CONFIG_HOME, proxy and SSL cert variables pass through the launcher to
   \`gh\` children only (with GH_NO_UPDATE_NOTIFIER=1), never to other children or output.
@@ -95,10 +102,17 @@ function summarizeGroup(facts, detailOverride) {
   return { status, detail, facts };
 }
 
+function sanitizePath(pathValue, droppedFlag = false) {
+  if (typeof pathValue !== 'string' || !pathValue) return { path: '', dropped: Boolean(droppedFlag) };
+  const parts = pathValue.split(':');
+  const abs = parts.filter((entry) => entry.startsWith('/'));
+  return { path: abs.join(':'), dropped: Boolean(droppedFlag) || abs.length !== parts.length };
+}
+
 function findOnPath(name, pathValue) {
   if (typeof pathValue !== 'string' || !pathValue) return null;
   for (const entry of pathValue.split(':')) {
-    if (!entry) continue;
+    if (!entry.startsWith('/')) continue;
     const candidate = join(entry, name);
     try {
       const st = statSync(candidate);
@@ -135,11 +149,13 @@ function readTextFile(filePath, { noFollow = false } = {}) {
   }
 }
 
-function checkTools(requireTools, env) {
-  return summarizeGroup([...new Set([...BASELINE_TOOLS, ...requireTools])].map((name) => {
+function checkTools(requireTools, env, droppedRelativePath = false) {
+  const facts = [...new Set([...BASELINE_TOOLS, ...requireTools])].map((name) => {
     const resolved = findOnPath(name, env.PATH);
     return resolved ? makeFact(name, 'pass', resolved, { required: true }) : makeFact(name, 'fail', 'not found on PATH', { required: true });
-  }));
+  });
+  if (droppedRelativePath) facts.push(makeFact('path.relative', 'unknown', 'relative PATH entries were ignored'));
+  return summarizeGroup(facts);
 }
 
 function checkIdentity(env) {
@@ -310,21 +326,25 @@ function parsePrefixedSemver(line, prefix) {
   return SEMVER_2.test(bare) ? trimmed : null;
 }
 
+function parseSingleLineSemver(stdout, prefix) {
+  const trimmed = stdout.replace(/\r?\n$/, '');
+  if (!trimmed || /[\r\n]/.test(trimmed)) return null;
+  return parsePrefixedSemver(trimmed, prefix);
+}
+
 function checkLimits(home, env, procLimitsPath) {
   const nofile = readUlimit('n', 'Max open files', env, procLimitsPath);
   const nproc = readUlimit('u', 'Max processes', env, procLimitsPath);
   const axstackBin = findOnPath('axstack', env.PATH);
   const axRes = axstackBin ? runCmd([axstackBin, '--version'], env) : null;
-  const axLine = axRes?.ok && axRes.exitCode === 0 ? axRes.stdout.trim().split('\n')[0] ?? '' : '';
-  const axVer = axLine ? parsePrefixedSemver(axLine, 'axstack') : null;
+  const axVer = axRes?.ok && axRes.exitCode === 0 ? parseSingleLineSemver(axRes.stdout, 'axstack') : null;
 
   const t3Bin = findOnPath('t3', env.PATH);
   let t3Fact;
   if (t3Bin) {
     // Do not fall back to server-runtime.json when an installed `t3` fails or emits invalid SemVer.
     const t3Res = runCmd([t3Bin, '--version'], env);
-    const t3Line = t3Res.ok && t3Res.exitCode === 0 ? t3Res.stdout.trim().split('\n')[0] ?? '' : '';
-    const t3Ver = t3Line ? parsePrefixedSemver(t3Line, 't3') : null;
+    const t3Ver = t3Res.ok && t3Res.exitCode === 0 ? parseSingleLineSemver(t3Res.stdout, 't3') : null;
     t3Fact = t3Ver
       ? makeFact('t3.version', 'pass', t3Ver, { value: t3Ver })
       : makeFact('t3.version', 'unknown', 't3 --version unreadable or invalid SemVer');
@@ -411,13 +431,8 @@ function checkT3Settings(home) {
 }
 
 function parseSystemdTimerLine(line) {
-  const tokens = line.trim().split(/\s+/);
-  if (tokens.length < 6) return null;
-  const activates = tokens.at(-1);
-  const unit = tokens.at(-2);
-  if (!TIMER_UNIT_RE.test(unit) || !ACTIVATES_RE.test(activates)) return null;
-  if (!tokens.slice(0, -2).every((tok) => TIMER_PREFIX_RE.test(tok))) return null;
-  return { unit, activates };
+  const match = TIMER_LINE_RE.exec(line);
+  return match ? { unit: match[1], activates: match[2] } : null;
 }
 
 function checkTimers(env) {
@@ -458,8 +473,33 @@ function loadLocalCard(home, host) {
   } catch { return { state: 'unreadable', card: null }; }
 }
 
+function safeTmpParent(env, home) {
+  const candidate = env?.TMPDIR;
+  if (typeof candidate === 'string' && candidate.startsWith('/')) {
+    const clean = resolve(candidate);
+    const homeClean = home?.startsWith('/') ? resolve(home) : null;
+    if (!homeClean || (clean !== homeClean && !clean.startsWith(`${homeClean}/`))) return clean;
+  }
+  return '/tmp';
+}
+
 function checkCapability({ home, env, host, runProbe, now }) {
-  const probeRes = runProbe ? runProbe() : runCmd(['/bin/sh', '-c', PROBE], env, { allow: PROBE_ENV_ALLOW, timeout: 10000 });
+  let probeRes;
+  if (runProbe) {
+    probeRes = runProbe();
+  } else {
+    const scratch = mkdtempSync(join(safeTmpParent(env, home), 'axstack-probe-'));
+    chmodSync(scratch, 0o700);
+    const [xdgData, xdgState, xdgCache] = ['data', 'state', 'cache'].map((d) => join(scratch, d));
+    for (const d of [xdgData, xdgState, xdgCache]) mkdirSync(d, { mode: 0o700 });
+    try {
+      const fixed = { XDG_DATA_HOME: xdgData, XDG_STATE_HOME: xdgState, XDG_CACHE_HOME: xdgCache };
+      if (home?.startsWith('/')) fixed.ARDIA_DATA_DIR = join(home, '.local/share/ardia-gpui');
+      probeRes = runCmd(['/bin/sh', '-c', PROBE], env, { allow: PROBE_ENV_ALLOW, fixed, timeout: 10000 });
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }
   const receivedAtMs = now();
   const observation = parseObservation(probeRes?.ok && probeRes.exitCode === 0 ? probeRes.stdout : '', { receivedAtMs });
   const localCard = loadLocalCard(home, host);
@@ -521,17 +561,19 @@ export function runHostCheck({
   readKernelHostname = undefined, hostnameTimeoutMs = 5000, procLimitsPath = '/proc/self/limits',
   runProbe = undefined, now = () => Date.now(),
 } = {}) {
-  const host = typeof hostname === 'function' ? hostname() : (hostname ?? resolveLocalHost(env, { readKernelHostname, hostnameTimeoutMs }));
+  const { path: safePath, dropped: droppedRelativePath } = sanitizePath(env.PATH, env.AXSTACK_RELATIVE_PATH_DROPPED === '1');
+  const cleanEnv = { ...env, PATH: safePath };
+  const host = typeof hostname === 'function' ? hostname() : (hostname ?? resolveLocalHost(cleanEnv, { readKernelHostname, hostnameTimeoutMs }));
   const observedAt = now();
   const groups = {
-    tools: checkTools(requireTools, env),
-    identity: checkIdentity(env),
+    tools: checkTools(requireTools, cleanEnv, droppedRelativePath),
+    identity: checkIdentity(cleanEnv),
     envFiles: checkEnvFiles(home),
-    mcpServers: checkMcpServers(home, env),
-    limits: checkLimits(home, env, procLimitsPath),
+    mcpServers: checkMcpServers(home, cleanEnv),
+    limits: checkLimits(home, cleanEnv, procLimitsPath),
     t3Settings: checkT3Settings(home),
-    timers: checkTimers(env),
-    capability: checkCapability({ home, env, host, runProbe, now }),
+    timers: checkTimers(cleanEnv),
+    capability: checkCapability({ home, env: cleanEnv, host, runProbe, now }),
     runtimeMode: checkRuntimeMode(),
   };
   const summary = { pass: 0, fail: 0, unknown: 0, requiredFail: 0 };
