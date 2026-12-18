@@ -22,8 +22,9 @@ SVG with at most one WebGL layer.
 For craft read vendored [Anatomy](ANATOMY.md), [Craft](references/craft.md) and
 [Kit](references/kit.md). This skill overrides upstream automatic activation, agent
 setup, execution gates and delivery. Explain through a physical object with a matching mechanism.
-Write the concept and parts list before geometry. Use the four-tone hierarchy,
-light the subject and follow [painter's order](references/craft.md#5-painters-order).
+Write the concept and parts list before geometry.
+Use the four-tone hierarchy with the subject as the lit part.
+Follow [painter's order](references/craft.md#5-painters-order).
 Require lines to resolve onto a stroke, dot, or outline.
 Verify truth, geometry, both themes and close-ups against inspected sources.
 
