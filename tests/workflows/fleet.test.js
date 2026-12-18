@@ -303,3 +303,10 @@ test('readSnapshot and facts reject the same malformed shape', () => fixture((_,
   expect(() => fleet.readSnapshot(path)).toThrow('invalid snapshot shape');
   expect(fleet.readSnapshot(file('good', JSON.stringify(snapshot)))).toEqual(snapshot);
 }));
+
+test('snapshot hosts must be an array of records with card objects when present', () => {
+  for (const hosts of [[], [{ card: {} }]]) expect(facts({ hosts }).code).toBe(0);
+  for (const hosts of [null, {}, 'io', [null], [[]], [{}], [{ card: null }], [{ card: [] }], [{ card: 'io' }]]) {
+    expect(facts({ hosts })).toMatchObject({ code: 1, err: expect.stringContaining('invalid snapshot shape') });
+  }
+});
