@@ -39,7 +39,7 @@ function oracle(docs, exclude) {
   for (const d of docs) {
     for (const r of d.rows) {
       const w = weight(r);
-      if (exclude && exclude.test(r.title ?? '')) { dropped += w; droppedTurns++; continue; }
+      if (exclude?.test(r.title ?? '')) { dropped += w; droppedTurns++; continue; }
       total += w; turns++;
       add(sums.work, kind(r.title), w); add(sums.labs, labOf(r.model), w); add(sums.hosts, d.host, w);
     }
@@ -149,7 +149,9 @@ function fixtureDb(path) {
 }
 
 test('export reads the database read-only, leaves bytes and mtime unchanged and feeds report', () => withDir(({ dir, cli }) => {
-  const db = `${dir}/state.sqlite`;
+  // A separate directory, so that Bun's own HOME cache never masks a stray journal file.
+  fs.mkdirSync(`${dir}/db`);
+  const db = `${dir}/db/state.sqlite`;
   fixtureDb(db);
   const before = fs.readFileSync(db);
   const mtime = fs.statSync(db).mtimeMs;
@@ -158,12 +160,13 @@ test('export reads the database read-only, leaves bytes and mtime unchanged and 
   expect(r.code).toBe(0);
   expect(Buffer.compare(fs.readFileSync(db), before)).toBe(0);
   expect(fs.statSync(db).mtimeMs).toBe(mtime);
-  expect(fs.readdirSync(dir).sort()).toEqual(['state.sqlite']);
+  expect(fs.readdirSync(`${dir}/db`)).toEqual(['state.sqlite']);
   const doc = r.json();
   expect(doc).toMatchObject({ format: 'axstack-spend-export/1', host: 'iobox', days: 7, grantsAuthority: false });
   expect(Number.isFinite(Date.parse(doc.exportedAt))).toBe(true);
-  expect(doc.rows.map((x) => [x.title, x.model, x.inp, x.cached, x.created, x.outp, x.tid]).sort())
-    .toEqual([['Synthetic thread', 'claude-opus-5-5', 1000, 600, 100, 50, 'th1'], [null, 'gpt-6', 0, 0, 0, 0, 'th2']]);
+  // Like the baseline query, tid comes from the thread table, so that an orphan turn has a null title and tid.
+  expect(doc.rows.map((x) => [x.title, x.model, x.inp, x.cached, x.created, x.outp, x.tid]).sort((a, b) => b[2] - a[2]))
+    .toEqual([['Synthetic thread', 'claude-opus-5-5', 1000, 600, 100, 50, 'th1'], [null, 'gpt-6', 0, 0, 0, 0, null]]);
   expect(cli('export', '--db', db, '--host', 'iobox', '--days', '10', '--json').json().rows).toHaveLength(3);
 
   fs.writeFileSync(`${dir}/e.json`, r.out);
