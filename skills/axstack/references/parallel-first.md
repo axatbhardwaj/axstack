@@ -1,5 +1,7 @@
 # Parallel delivery
 
+## Ready work
+
 Start ready work and keep unrelated work moving while a dependency is blocked,
 because only dependents must wait. Check dependencies, review capacity, CPU,
 memory, disk and budget. Serialize conflicting writes, shared sessions,
