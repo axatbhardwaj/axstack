@@ -52,7 +52,13 @@ const COMPOUND = /[;&|,]|\b(?:and|then|also|plus|afterwards)\b/i;
 const pathTarget = (t) => /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)?:[A-Za-z0-9._@+-][A-Za-z0-9._@+/-]*$/.test(t)
   && !t.split(':')[1].split('/').some((s) => s === '..' || s === '.git');
 // <owner>/<repo>:<branch> where the branch is not a shared or protected one.
-const branchOf = (t) => /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+:([A-Za-z0-9._/-]+)$/.exec(t)?.[1] ?? null;
+// Branch names follow Git refname rules: no segment starts with . or -, none ends with .lock, no "..", empty or trailing segment.
+const REF_SEGMENT = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
+const validRef = (ref) => ref.split('/').every((seg) => REF_SEGMENT.test(seg) && !seg.endsWith('.lock')) && !ref.includes('..');
+const branchOf = (t) => {
+  const ref = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+:([A-Za-z0-9._/-]+)$/.exec(t)?.[1];
+  return ref && validRef(ref) ? ref : null;
+};
 const ownBranch = (t) => {
   const ref = branchOf(t)?.toLowerCase();
   return !!ref && !PROTECTED.has(ref) && !PROTECTED.has(ref.split('/')[0]) && !ref.split('/').includes('..');
@@ -70,7 +76,7 @@ function pushGrammar(action, target) {
   const ok = words.every((w) => {
     if (PUSH_FILLERS.has(w.toLowerCase())) return true;
     if (w === 'origin') return ++seen.remote === 1;
-    if (/^--force-with-lease(?:=[A-Za-z0-9._/-]+)?$/.test(w)) return ++seen.lease === 1;
+    if (w.startsWith('-')) return /^--force-with-lease(?:=[A-Za-z0-9._/-]+)?$/.test(w) && ++seen.lease === 1;
     if (branch !== null && w === branch) return ++seen.branch === 1;
     return false;
   });
