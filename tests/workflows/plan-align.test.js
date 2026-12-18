@@ -116,3 +116,15 @@ test('local documents use a digest without a PR', () => {
 test('nested grants narrow against the parent brief', () => {
   expect(requires(brief, /narrow grants with `--parent-brief`/i)).toBe(true);
 });
+
+test('intake identifies users alongside the observed problem', () => {
+  expect(plan.split('## Intake')[1].split('## Decide')[0]).toContain('observed problem, users, scope');
+});
+
+test('matching drivers are reused across projects', () => {
+  expect(runtime).toContain('Reuse matching drivers even from another project');
+});
+
+test('planning decisions get independent scrutiny', () => {
+  expect(plan.split('## Decide')[1].split('## Prototype')[0]).toContain('independent peers weigh options');
+});
