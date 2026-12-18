@@ -160,6 +160,21 @@ test('a credential key near the end of a long line still holds', () => {
   expect(scanText('big.txt', `${'x '.repeat(50_000)}password=1`).map(f => f.rule)).toEqual(['credential-field']);
 });
 
+test('escaped JSON at any of three levels holds through fields and headers', () => {
+  const inner = { password: 'hunter2', api_key: 'live_9f8e7d6c5b4a3210', Authorization: 'Bearer opaque_token_999' };
+  const once = JSON.stringify({ body: JSON.stringify(inner) });
+  const rules = new Set(scanText('a.jsonl', once).map(f => f.rule));
+  expect(rules).toEqual(new Set(['credential-field', 'authorization-header']));
+  expect(scanText('a.jsonl', once).every(f => f.line === 1)).toBe(true);
+  const twice = JSON.stringify({ log: JSON.stringify({ body: JSON.stringify({ password: 'x' }) }) });
+  expect(scanText('a.jsonl', twice).map(f => f.rule)).toEqual(['credential-field']);
+  const thrice = JSON.stringify({ a: JSON.stringify({ b: JSON.stringify({ c: JSON.stringify({ token: 'x' }) }) }) });
+  expect(scanText('a.jsonl', thrice).map(f => f.rule)).toEqual(['credential-field']);
+  // An escaped newline separates fields, so a value cannot run into the next key.
+  expect(scanText('a.log', String.raw`msg="note: ok
+password: x"`).map(f => f.rule)).toEqual(['credential-field']);
+});
+
 test('reports each rule once per line with its own line number', () => {
   const key = `AKIA${fill(16, 'Z')}`;
   expect(scanText('x.log', `ok\n${key} ${key}\nok\n${key}\n`)).toEqual([
