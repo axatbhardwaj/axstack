@@ -1,9 +1,12 @@
 import { expect, test } from 'bun:test';
 import {
   chmodSync, existsSync, mkdirSync, readFileSync, readdirSync,
-  renameSync,
-  statSync, symlinkSync, unlinkSync, writeFileSync,
+  realpathSync, renameSync, statSync, symlinkSync, unlinkSync,
+  writeFileSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { handoffRoute } from
+  '../../skills/axstack/scripts/relay-facts.js';
 import { makeTempDir } from '../temp-dir.js';
 
 const scripts = `${import.meta.dir}/../../skills/axstack/scripts`;
@@ -14,6 +17,7 @@ const secret = 'fixture-quote-keep-private';
 const threadId = 'thread:delegated-task:command%3Amcp%3Afixture';
 const runId = `run:${threadId}:${'a'.repeat(132)}`;
 const ownerId = 'thread-owner';
+const fixtureHost = 'iobox';
 const readStep = {
   class: 'read-only', target: { repo, path: 'docs/flow.md' }, undo: [],
   assumption: 'Use the current flow',
@@ -29,9 +33,9 @@ const line = (hold = '-', next = 'Check flow') =>
   'prs=- wait=- ' +
   `hold=${hold} next=${next}`;
 
-function cli(tool, args, data, tmpdir, mask) {
+function cli(tool, args, data, tmpdir, mask, dir = scripts) {
   const cmd = [
-    process.execPath, '--no-env-file', `${scripts}/${tool}.js`, ...args,
+    process.execPath, '--no-env-file', `${dir}/${tool}.js`, ...args,
   ];
   const result = Bun.spawnSync({
     cmd: mask
@@ -48,8 +52,8 @@ function cli(tool, args, data, tmpdir, mask) {
   return { code: result.exitCode, out, stdout };
 }
 
-function fixture({ hold, git = false, thread = threadId } = {}) {
-  const root = makeTempDir(`${process.env.TMPDIR}/ax-relay-`);
+function fixture({ hold, git = false, thread = threadId, pr } = {}) {
+  const root = realpathSync(makeTempDir(`${tmpdir()}/ax-relay-`));
   const scratch = `${root}/scratch`;
   mkdirSync(scratch, { mode: 0o700 });
   const workspace = git ? `${root}/workspace` : undefined;
@@ -61,9 +65,17 @@ function fixture({ hold, git = false, thread = threadId } = {}) {
   const link = `t3-thread://env-sample/${thread}`;
   const run = thread === threadId ? runId : `run:${thread}`;
   const owner = {
-    host: 'io', environmentId: 'env-sample', threadId: thread,
+    host: fixtureHost, environmentId: 'env-sample', threadId: thread,
     threadLink: link,
   };
+  const prLink = `https://github.com/${repo}/pull/7`;
+  const dependency = pr ? {
+    kind: 'own-pr', id: prLink, evidence: ['run'],
+    pr: { repo, number: 7 },
+  } : { kind: 'none', id: 'none', evidence: ['run'], pr: null };
+  const wake = pr
+    ? { mechanism: 'native-event', id: prLink, scope: 'PR watch' }
+    : { mechanism: 'none', id: null, scope: 'none' };
   const { out: wait, code } = cli('wait-record',
     ['build', '--input', '-', '--json'], {
       recordType: 'waiting-turn', runId: run, owner,
@@ -74,12 +86,10 @@ function fixture({ hold, git = false, thread = threadId } = {}) {
       nextAction: {
         action: 'Check flow', mode: 'agent', evidence: 'run',
       },
-      wake: { mechanism: 'none', id: null, scope: 'none' },
+      wake,
       lifetime: { scope: 'run', expiresAt: '2026-12-20T10:00:00Z' },
-      waitKind: 'human-approval', pause: false, nextEligibleCheck: null,
-      dependency: {
-        kind: 'none', id: 'none', evidence: ['run'], pr: null,
-      },
+      waitKind: pr ? 'own-pr-ci-review' : 'human-approval',
+      pause: false, nextEligibleCheck: null, dependency,
       lastMeaningfulProgress: { at: now, evidence: 'run' },
     });
   expect(code).toBe(0);
@@ -91,7 +101,7 @@ function fixture({ hold, git = false, thread = threadId } = {}) {
     mode: 0o600,
   });
   const child = {
-    threadId: thread, runId: run, host: 'io', link,
+    threadId: thread, runId: run, host: fixtureHost, link,
     statusLine: line(hold),
     state: 'idle', ...(workspace && { workspace }),
   };
@@ -102,10 +112,14 @@ function fixture({ hold, git = false, thread = threadId } = {}) {
   };
 }
 
-function run(f, { acked, children = [f.child], mask } = {}) {
-  return cli('relay-facts', ['observe', '--input', '-', '--json'], {
+function run(f, options = {}) {
+  const { acked, children = [f.child], mask, scriptsDir } = options;
+  const host = options.host ?? fixtureHost;
+  const args = ['observe', '--input', '-', '--host-for-test', host,
+    '--json'];
+  return cli('relay-facts', args, {
     stateDir: f.root, ownerId, now, children, ...(acked && { acked }),
-  }, f.scratch, mask);
+  }, f.scratch, mask, scriptsDir);
 }
 
 function childHandoff(f, step = ownerStep, tracker) {
@@ -178,7 +192,7 @@ function routed(result, route, reason) {
   expect(screens[0]).toMatchObject({
     child: threadId,
     screen: {
-      work: 'sample-flow@first', host: 'io', next: 'Check flow',
+      work: 'sample-flow@first', host: fixtureHost, next: 'Check flow',
     },
   });
   expect(bounces).toHaveLength(bounced ? 1 : 0);
@@ -207,6 +221,7 @@ test('help names inputs, freshness, files, services and exit codes',
       '--input', '--json', 'stateDir', 'workspace', 'decisions.json',
       'decisions.handoff.json', 'wait-record.js', 'handoff-check.js',
       'GitHub', 'Freshness', 'Exit codes', 'grantsAuthority:false',
+      '--host-for-test', 'workflows never pass it',
     ]) expect(stdout).toContain(word);
   });
 
@@ -221,6 +236,119 @@ test('invalid CLI input exits 1 without leaking its contents', () => {
     expect(result.stdout).not.toContain(secret);
   }
 });
+
+test('the test host seam still verifies the recorded host', () => {
+  const f = fixture();
+  routed(run(f), 'screen');
+  gap(run(f, { host: 'io' }));
+  expect(run(f, { host: 'unknown-host' }).code).toBe(1);
+});
+
+const stateValues = ['pass', 'fail', 'unknown', 'n/a'];
+const expectedRoutes = new Map([
+  ['pass n/a pass n/a', 'reversible-step'],
+  ['pass n/a pass pass', 'reversible-step'],
+  ['pass unknown pass n/a', 'tracker'],
+  ['pass unknown pass pass', 'tracker'],
+  ['fail n/a pass n/a', 'card'],
+  ['fail n/a pass pass', 'card'],
+  ['fail unknown pass n/a', 'tracker'],
+  ['fail unknown pass pass', 'tracker'],
+]);
+
+for (const hold of stateValues) {
+  for (const tracker of stateValues) {
+    for (const record of stateValues) {
+      for (const forge of stateValues) {
+        const key = [hold, tracker, record, forge].join(' ');
+        const expected = expectedRoutes.get(key) ?? 'gap';
+        test(`recheck states ${key} route to ${expected}`, () => {
+          const holdCode = hold === 'pass' ? null : 'irreversible';
+          const terms = [
+            { term: 'hold', state: hold, evidence: { holdCode } },
+            { term: 'tracker', state: tracker, evidence: {
+              missing: `tracker read of ${expectTracker}`,
+            } },
+            { term: 'record', state: record },
+            { term: 'forge', state: forge },
+          ];
+          const trackerExpect = tracker === 'unknown'
+            ? expectTracker : null;
+          const result = handoffRoute(
+            terms, 'irreversible', trackerExpect);
+          const actual = result.route === 'bounce'
+            ? result.reason : result.route;
+          expect(actual).toBe(expected);
+        });
+      }
+    }
+  }
+}
+
+test('tracker unknown without matching missing-receipt evidence gaps',
+  () => {
+    const terms = [
+      { term: 'hold', state: 'fail',
+        evidence: { holdCode: 'irreversible' } },
+      { term: 'tracker', state: 'unknown',
+        evidence: { reason: 'helper could not start' } },
+      { term: 'record', state: 'pass' },
+      { term: 'forge', state: 'n/a' },
+    ];
+    expect(handoffRoute(terms, 'irreversible', expectTracker).route)
+      .toBe('gap');
+  });
+
+// The copied entry points inject a launch error or an actual short
+// subprocess timeout. The remaining helpers load the installed sources.
+function faultScripts(f, tool, fault) {
+  const dir = `${f.root}/scripts`;
+  mkdirSync(dir, { mode: 0o700 });
+  const inject = `
+const originalSpawn = Bun.spawnSync;
+Bun.spawnSync = (first, options) => {
+  const cmd = Array.isArray(first) ? first : first.cmd;
+  if (!cmd[2]?.endsWith('/${tool}.js')) {
+    return originalSpawn(first, options);
+  }
+  if (${JSON.stringify(fault)} === 'launch') throw Error('fixture');
+  return originalSpawn([process.execPath, '-e', 'Bun.sleepSync(1000)'],
+    { timeout: 25, stdout: 'pipe', stderr: 'pipe' });
+};
+`;
+  for (const name of readdirSync(scripts)) {
+    const source = `${scripts}/${name}`;
+    const dest = `${dir}/${name}`;
+    if (['relay-facts.js', 'handoff-check.js'].includes(name)) {
+      writeFileSync(dest, inject + readFileSync(source, 'utf8'));
+    } else symlinkSync(source, dest);
+  }
+  return dir;
+}
+
+for (const tool of ['wait-record', 'handoff-check', 'hold-check',
+  'decision-record', 'forge-collect', 'decision-card']) {
+  for (const fault of ['launch', 'timeout']) {
+    test(`${tool} ${fault} failure wakes the owner`, () => {
+      const pr = tool === 'forge-collect';
+      const f = fixture({ hold: 'irreversible:owner', pr });
+      const step = pr
+        ? { ...readStep, target: { repo, pr: 7 } } : ownerStep;
+      snapshotFixture(f, { step });
+      const scriptsDir = faultScripts(f, tool, fault);
+      const result = run(f, { scriptsDir });
+      if (tool !== 'decision-card') {
+        gap(result);
+        return;
+      }
+      expect(result).toMatchObject({
+        code: 2, out: { recoveryWake: true,
+          gaps: ['child decision card is unknown'],
+          payload: { cards: [], bounced: [] } },
+      });
+    });
+  }
+}
 
 for (const status of [false, true]) {
   for (const handoff of [false, true]) {
@@ -323,6 +451,20 @@ for (const [name, tamper] of [
   ['swapped run', (f, s) => writeSnapshot(f, { ...s, runId: 'wrong' })],
   ['missing step', (f, s) => {
     writeSnapshot(f, { ...s, step: undefined });
+  }],
+  ['rejected step', (f, s) => writeSnapshot(f, { ...s, step: {} })],
+  ['rejected grants', (f, s) => {
+    writeSnapshot(f, { ...s, grants: [123] });
+  }],
+  ['rejected step with tracker', (f, s) => writeSnapshot(f, {
+    ...s, step: {}, tracker: { expect: expectTracker },
+  })],
+  ['disagreeing hold code', (f) => {
+    f.child.statusLine = line('consent:owner');
+  }],
+  ['disagreeing hold code with tracker', (f, s) => {
+    f.child.statusLine = line('consent:owner');
+    writeSnapshot(f, { ...s, tracker: { expect: expectTracker } });
   }],
   ['removed decisions', (f) => unlinkSync(f.store)],
   ['future revision', (f, s) => writeSnapshot(f, {
