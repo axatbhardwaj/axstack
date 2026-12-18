@@ -155,6 +155,7 @@ absent without hosts/, because cards are optional.
 present for a valid local card, because routing can read it.
 missing without a valid card for this hostname, because routing cannot place it.
 unreadable when home, hosts/ or the card is unsafe, because unchecked is not missing.
+A card that changes during doctor holds, because differing reads describe no state.
 No services or approvals. For uncached Bun runs set BUN_RUNTIME_TRANSPILER_CACHE_PATH=0.
 Exit 0 for success, 2 for held, 1 for invalid arguments.`;
 
