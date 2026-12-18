@@ -92,10 +92,10 @@ test.skipIf(!t3)('packed axstack stays dormant until opt-in and the real T3 load
     const activate = (name) => cli('workflow', 'opt-in', '--name', name, '--binding', triageBinding,
       '--conformance', receipt, '--yes');
     expect(() => activate('not-in-the-catalog')).toThrow(/outside the shipped catalog/);
-    expect(activate(triage)).toContain('axstack-pr-triage@1 registered');
+    expect(activate(triage)).toContain('axstack-pr-triage@2 registered');
     expect(activate(triage)).toContain('unchanged');
     const scheduled = observe('--registry-token-file', registryToken);
-    expect(scheduled.registry.workflows).toContainEqual(expect.objectContaining({ name: triage, version: 1 }));
+    expect(scheduled.registry.workflows).toContainEqual(expect.objectContaining({ name: triage, version: 2 }));
     expect(scheduled.journal.triggers).toContainEqual(expect.objectContaining({ triggerId: `${triage}/daily:02:00:all` }));
     const triageRuns = () => server.command('workflow', 'list', '--json').filter(({ workflow }) => workflow === triage);
     expect(triageRuns()).toEqual([]);
@@ -125,7 +125,7 @@ test.skipIf(!t3)('packed axstack stays dormant until opt-in and the real T3 load
     const heldObservation = {
       at: new Date().toISOString(), hosts: [{
         host: 'fixture-node', ...observe('--registry-token-file', registryToken),
-        policies: { [triage + '@1']: { kind: 'scheduled', intervalMs: 86400000, firstDueAt: due, triggerId: `${triage}/daily:02:00:all` } },
+        policies: { [triage + '@2']: { kind: 'scheduled', intervalMs: 86400000, firstDueAt: due, triggerId: `${triage}/daily:02:00:all` } },
       }],
     };
     const heldHealth = health(heldObservation);
@@ -139,7 +139,7 @@ test.skipIf(!t3)('packed axstack stays dormant until opt-in and the real T3 load
       .toEqual(['claim-slot', 'collect-facts']);
     server.command('workflow', 'cancel', held.runId, '--json');
     await server.waitFor(held.runId, 'cancelled');
-    expect(cli('workflow', 'remove', '--name', triage, '--version', '1', '--yes')).toContain('removed');
+    expect(cli('workflow', 'remove', '--name', triage, '--version', '2', '--yes')).toContain('removed');
     const unloaded = observe('--registry-token-file', registryToken);
     expect(unloaded.registry.workflows.some(({ name }) => name === triage)).toBe(false);
     expect(unloaded.activeRuns).toEqual({ running: [], waiting: [], paused: [] });
