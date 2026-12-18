@@ -1,11 +1,159 @@
-// Inert scaffold: status-screen render and changed modes are not implemented yet.
-export function main(argv) {
-  if (argv.length === 1 && argv[0] === '--help') {
-    console.log('Usage: bun skills/axstack/scripts/status-screen.js <render|changed> [flags] [--json]');
-    return 0;
+// Read-only status screen: render one six-field screen from a status line and its Wait v2 record.
+import { readFileSync } from 'node:fs';
+import { parseStatus } from './fleet.js';
+import { validateWaitRecord } from './wait-record.js';
+
+const help = `Usage:
+  bun skills/axstack/scripts/status-screen.js render --input FILE|- --now ISO [--json]
+
+render prints one screen with exactly six labelled lines: work, host, wait, owner, next, link.
+
+Flags:
+  --input FILE|-  JSON input file, or - for stdin
+  --now ISO       current time, zoned ISO (for example 2026-12-18T12:00:00Z)
+  --json          print {schemaVersion:1, tool, mode, terms, grantsAuthority:false, screen, overdue}
+
+Input (one JSON object; unknown keys are invalid input):
+  statusLine    axstack-status/1 line, parsed with fleet.js parseStatus unchanged
+  record        optional Wait v2 record (validated with wait-record.js validateWaitRecord)
+  work          single-line text naming the work
+  host          single-line host name
+  link          single-line link to the run or thread
+  checkpointAt  optional zoned ISO; overdue is true when --now is after it
+
+Screen fields:
+  wait   state, hold, each PR as <url>@<sha12> <checks>, each wait URL, the record's waitKind
+         (or closed <outcome>), and "overdue" when overdue
+  owner  the hold's owner, else the valid record's owner.threadLink
+  next   the status line's next, else the valid record's nextAction.action when next is -
+
+Terms, in order (state pass|fail|unknown|n/a):
+  status-line  fleet.js parseStatus accepts the line, else fail
+  record       absent is n/a; a valid Wait v2 record passes; otherwise fail naming problem fields
+  work, host   present single-line text, else fail
+  wait         pass when the status line parsed, else unknown
+  owner, next  present single-line text from the sources above, else fail (unknown when the line is unparsed)
+  link         present single-line text, else fail
+
+Freshness: no time window. Only overdue compares --now with checkpointAt; record times are not compared.
+Side effects: none. Reads only --input (or stdin); writes stdout and stderr only; no network.
+Exit codes: 0 when every term passes or is n/a, 1 for invalid input or usage, 2 for any fail or unknown.
+Output never grants authority; grantsAuthority is always false.`;
+
+const INPUT_KEYS = ['statusLine', 'record', 'work', 'host', 'link', 'checkpointAt'];
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const line = (v) => typeof v === 'string' && v.trim().length > 0 && !/[\r\n]/.test(v);
+const instant = (v) =>
+  typeof v === 'string' &&
+  /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(v) &&
+  Number.isFinite(Date.parse(v));
+const term = (name, state, evidence) => ({ term: name, state, evidence });
+
+function options(args) {
+  const values = Object.create(null);
+  for (let i = 0; i < args.length; i++) {
+    const flag = args[i];
+    const key = flag.startsWith('--') ? flag.slice(2) : '';
+    if (!['input', 'now', 'json'].includes(key)) throw Error(`unexpected ${flag}`);
+    if (key in values) throw Error(`duplicate ${flag}`);
+    if (key === 'json') {
+      values.json = true;
+      continue;
+    }
+    const value = args[++i];
+    if (!line(value) || value.startsWith('--')) throw Error(`invalid ${flag}`);
+    values[key] = value;
   }
-  console.error('status-screen: not implemented');
-  return 1;
+  for (const key of ['input', 'now']) if (!(key in values)) throw Error(`missing --${key}`);
+  if (!instant(values.now)) throw Error('invalid --now');
+  return values;
+}
+
+function readInput(path) {
+  let data;
+  try {
+    data = JSON.parse(readFileSync(path === '-' ? 0 : path, 'utf8'));
+  } catch {
+    throw Error('input is not readable JSON');
+  }
+  if (!isObj(data)) throw Error('input must be a JSON object');
+  const extra = Object.keys(data).find((key) => !INPUT_KEYS.includes(key));
+  if (extra) throw Error(`unknown input key ${JSON.stringify(extra)}`);
+  if (data.checkpointAt !== undefined && !instant(data.checkpointAt)) throw Error('invalid checkpointAt');
+  return data;
+}
+
+function waitText(status, record, overdue) {
+  const parts = [`state ${status.state}`];
+  if (status.hold !== '-') parts.push(`hold ${status.hold}`);
+  for (const pr of status.prs) parts.push(`pr ${pr.url}@${pr.sha.slice(0, 12)} ${pr.checks}`);
+  for (const url of status.wait) parts.push(`wait ${url}`);
+  if (record?.recordType === 'waiting-turn') parts.push(`kind ${record.waitKind}`);
+  if (record?.recordType === 'closing') parts.push(`closed ${record.outcome}`);
+  if (overdue) parts.push('overdue');
+  return parts.join('; ');
+}
+
+const fieldTerm = (name, value, source) =>
+  line(value) ? term(name, 'pass', source) : term(name, 'fail', 'missing, empty or multi-line');
+
+// Pure: returns {terms, screen, overdue}; screen is null unless every term passes or is n/a.
+export function evaluate(data, now) {
+  const status = parseStatus(data.statusLine);
+  const problems = data.record === undefined ? null : validateWaitRecord(data.record);
+  const record = problems?.length === 0 ? data.record : null;
+  const overdue = data.checkpointAt !== undefined && Date.parse(now) > Date.parse(data.checkpointAt);
+  const holdOwner = status && status.hold !== '-' ? status.hold.slice(status.hold.indexOf(':') + 1) : null;
+  const fields = {
+    work: data.work,
+    host: data.host,
+    wait: status ? waitText(status, record, overdue) : null,
+    owner: holdOwner ?? record?.owner.threadLink,
+    next: status && status.next !== '-' ? status.next : record?.nextAction.action,
+    link: data.link,
+  };
+  const unparsed = (name) => term(name, 'unknown', 'status line unparsed');
+  const terms = [
+    status ? term('status-line', 'pass', 'parsed by fleet.js parseStatus') : term('status-line', 'fail', 'unparseable'),
+    problems === null
+      ? term('record', 'n/a', 'no record')
+      : problems.length
+        ? term('record', 'fail', `invalid: ${problems.join(', ')}`)
+        : term('record', 'pass', 'valid Wait v2 record'),
+    fieldTerm('work', fields.work, 'input'),
+    fieldTerm('host', fields.host, 'input'),
+    status ? term('wait', 'pass', 'status line') : unparsed('wait'),
+    status ? fieldTerm('owner', fields.owner, holdOwner ? 'hold owner' : 'record owner') : unparsed('owner'),
+    status ? fieldTerm('next', fields.next, status.next !== '-' ? 'status line' : 'record next action') : unparsed('next'),
+    fieldTerm('link', fields.link, 'input'),
+  ];
+  const ok = terms.every((t) => t.state === 'pass' || t.state === 'n/a');
+  return { terms, screen: ok ? fields : null, overdue };
+}
+
+function render(opts) {
+  const result = evaluate(readInput(opts.input), opts.now);
+  const out = { schemaVersion: 1, tool: 'status-screen', mode: 'render', terms: result.terms, grantsAuthority: false };
+  Object.assign(out, { screen: result.screen, overdue: result.overdue });
+  if (opts.json) console.log(JSON.stringify(out));
+  else if (result.screen) for (const [key, value] of Object.entries(result.screen)) console.log(`${key}: ${value}`);
+  else for (const t of result.terms) if (t.state !== 'pass' && t.state !== 'n/a') console.log(`${t.term} ${t.state}: ${t.evidence}`);
+  return result.screen ? 0 : 2;
+}
+
+export function main(argv) {
+  const [mode, ...args] = argv;
+  try {
+    if ((mode === '--help' && !args.length) || (mode === 'render' && args.length === 1 && args[0] === '--help')) {
+      console.log(help);
+      return 0;
+    }
+    if (mode === 'render') return render(options(args));
+    throw Error('expected render');
+  } catch (error) {
+    console.error(`status-screen: ${error.message}`);
+    return 1;
+  }
 }
 
 if (import.meta.main) process.exitCode = main(process.argv.slice(2));
