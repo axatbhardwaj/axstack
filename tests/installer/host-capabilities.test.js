@@ -653,7 +653,12 @@ describe('PROBE', () => {
     expect(script).not.toContain('pgrep -f');
     expect(script).not.toContain('find -L');
     expect(script).toContain('timeout -k 1 5 "$A" methods </dev/null >/dev/null 2>&1');
-    expect(script.match(/"\$A"/g)).toHaveLength(4);
+    // The CLI path is only ever file-tested or asked for `methods`.
+    const otherUses = script
+      .replaceAll('test -f "$A"', '')
+      .replaceAll('test -x "$A"', '')
+      .replaceAll('timeout -k 1 5 "$A" methods', '');
+    expect(otherUses).not.toContain('"$A"');
     expect(script).not.toMatch(/\b(awk|sed)\b/);
     expect(script).not.toMatch(/=(yes|no|unknown)\b/);
     // A redirect target ends at whitespace, `;`, `)` or a closing quote.
