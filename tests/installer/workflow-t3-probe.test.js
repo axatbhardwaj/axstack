@@ -63,3 +63,40 @@ test('a first-try probe start runs once with the documented arguments', async ()
   expect(keyOf(attempts[0])).toMatch(/^axstack-opt-in-[0-9a-f-]{36}$/);
   expect(Object.keys(runs)).toHaveLength(1);
 });
+
+test('io packed-test race: a start before T3 loads the workflow retries with one key', async () => {
+  const { t3, base, read } = fakeT3({ loadAfterMs: 700 });
+  await requireProbe(t3, base, workflow, 1);
+  const { attempts, runs } = read();
+  expect(attempts.length).toBeGreaterThan(1);
+  expect(new Set(attempts.map(keyOf)).size).toBe(1);
+  expect(Object.keys(runs)).toHaveLength(1);
+});
+
+test('two not-loaded answers then a start succeed with exactly one run and one key', async () => {
+  const { t3, base, read } = fakeT3({ notLoadedStarts: 2 });
+  await requireProbe(t3, base, workflow, 1);
+  const { attempts, runs } = read();
+  expect(attempts).toHaveLength(3);
+  expect(new Set(attempts.map(keyOf)).size).toBe(1);
+  expect(Object.keys(runs)).toHaveLength(1);
+});
+
+test('any other start error fails at once without a retry', async () => {
+  const { t3, base, read } = fakeT3({ error: 'workflow axstack-load-probe@1 is not registered' });
+  await expect(requireProbe(t3, base, workflow, 1)).rejects.toThrow(existingStartError);
+  expect(read().attempts).toHaveLength(1);
+});
+
+test('a server that never loads fails after the bounded deadline with the existing text', async () => {
+  const { t3, base, read } = fakeT3({ notLoadedStarts: 1e9 });
+  const started = Date.now();
+  await expect(requireProbe(t3, base, workflow, 1)).rejects.toThrow(existingStartError);
+  const elapsed = Date.now() - started;
+  const { attempts, runs } = read();
+  expect(elapsed).toBeGreaterThanOrEqual(5000);
+  expect(elapsed).toBeLessThan(8000);
+  expect(attempts.length).toBeGreaterThan(1);
+  expect(new Set(attempts.map(keyOf)).size).toBe(1);
+  expect(runs).toEqual({});
+}, 15_000);
