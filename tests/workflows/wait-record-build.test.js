@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { validateWaitRecord } from '../../skills/axstack/scripts/wait-record.js';
 import { makeTempDir } from '../temp-dir.js';
 
@@ -106,8 +106,7 @@ describe('read and ssh-argv stay byte-identical', () => {
   });
 });
 
-// ---- build: typed facts in, one Wait v2 record out ----------------------------------------------
-
+// ---- build: typed facts in, one Wait v2 record printed --------------------------------------------
 const fixtureDir = `${import.meta.dir}/fixtures/wait-v1-typed`;
 const CASES = readdirSync(fixtureDir).sort().flatMap((name) => JSON.parse(readFileSync(`${fixtureDir}/${name}`, 'utf8')));
 const facts = (over = {}) => { const { schemaVersion, ...rest } = v2(over); return rest; };
@@ -116,59 +115,77 @@ const closingFacts = () => ({ ...facts({ recordType: 'closing', outcome: 'comple
 const json = (value) => JSON.stringify(value, (_k, v) => (v === undefined ? undefined : v));
 const build = (input, ...extra) => run(['build', '--input', '-', ...extra], typeof input === 'string' ? input : json(input));
 const parsed = (r) => { try { return JSON.parse(r.out); } catch { return null; } };
+const SECTION = (record) => `## Wait\n\n\`\`\`json\n${JSON.stringify(record, null, 2)}\n\`\`\`\n`;
 let m = 0;
-function runDir(text) {
+// What an agent does with the printed section: paste it under its Driver header, then run read.
+function readBack(section, threadId, runId) {
   const dir = `${tmp}/b${++m}`;
   mkdirSync(`${dir}/runs/r1`, { recursive: true, mode: 0o700 });
   mkdirSync(`${dir}/coordinator-runs`, { mode: 0o700 });
   for (const d of [dir, `${dir}/runs`, `${dir}/runs/r1`]) chmodSync(d, 0o700);
-  const path = `${dir}/runs/r1/progress.md`;
-  if (text !== null) { writeFileSync(path, text); chmodSync(path, 0o600); }
-  return { dir, path };
+  writeFileSync(`${dir}/runs/r1/progress.md`, `# Run\n\nRun: x\nDriver: ${threadId} (sole writer)\nStatus: Active\n\n${section}`);
+  chmodSync(`${dir}/runs/r1/progress.md`, 0o600);
+  return run(['read', '--thread', threadId, '--run', runId, '--state-dir', dir, '--host-for-test', 'io']);
 }
-const header = (thread) => `# Run\n\nRun: x\nDriver: ${thread} (sole writer)\nStatus: Active\n`;
-const SECTION = (record) => `## Wait\n\n\`\`\`json\n${JSON.stringify(record, null, 2)}\n\`\`\`\n`;
+const schemaOf = (r) => parsed(r)?.terms?.find((t) => t.term === 'schema')?.state;
 
-describe('build turns typed facts into a valid Wait v2 record', () => {
+describe('build turns typed facts into a Wait v2 record that read accepts', () => {
   test('every converted real v1 case builds a record validateWaitRecord accepts and read finds', () => {
     expect(CASES).toHaveLength(27);
     const wrong = [];
     for (const c of CASES) {
-      const printed = build(c.input, '--json');
-      const out = parsed(printed);
+      const out = parsed(build(c.input, '--json'));
       const record = { schemaVersion: 2, ...c.input };
-      if (printed.code !== 0 || !Bun.deepEquals(out?.record, record) || validateWaitRecord(out?.record).length) {
-        wrong.push(`${c.case} print exit ${printed.code}`);
+      if (out?.ok !== true || !Bun.deepEquals(out.record, record) || validateWaitRecord(out.record).length) {
+        wrong.push(`${c.case} build`);
         continue;
       }
-      const { dir, path } = runDir(header(c.input.owner.threadId));
-      const written = build(c.input, '--out', path);
-      const back = run(['read', '--thread', c.input.owner.threadId, '--run', c.input.runId, '--state-dir', dir, '--host-for-test', 'io']);
-      if (written.code !== 0 || back.code !== 0 || !Bun.deepEquals(parsed(back)?.record, record)) {
-        wrong.push(`${c.case} write exit ${written.code} read exit ${back.code}`);
+      const back = readBack(out.section, c.input.owner.threadId, c.input.runId);
+      if (back.code !== 0 || schemaOf(back) !== 'pass' || !Bun.deepEquals(parsed(back)?.record, record)) wrong.push(`${c.case} read ${back.code}`);
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  test('every identity variant build accepts also passes read, and the rest exit 2 naming the field', () => {
+    const ids = ['t'.repeat(256), 't'.repeat(257), 'a..b', 'a/b', 'a#b', 'a?b', 'a=b', 'a&b', 'thread:x%3Ay', `mcp:launch:${'a'.repeat(64)}`,
+      '9abc', 'a@b+c'];
+    const wrong = [];
+    for (const id of ids) {
+      for (const [field, over] of [['owner', { owner: { ...OWNER, threadId: id } }], ['cleanupOwner', { cleanupOwner: { ...OWNER, threadId: id } }],
+        ['runId', { runId: id }]]) {
+        const input = facts(over);
+        const r = build(input, '--json');
+        const out = parsed(r);
+        if (out?.ok) {
+          const back = readBack(out.section, input.owner.threadId, input.runId);
+          if (back.code !== 0 || schemaOf(back) !== 'pass') wrong.push(`${field}=${id.slice(0, 20)}: build ok but read exit ${back.code}`);
+        } else if (r.code !== 2 || !JSON.stringify(out?.terms).includes(field)) wrong.push(`${field}=${id.slice(0, 20)}: exit ${r.code}`);
       }
     }
     expect(wrong).toEqual([]);
+    expect(build(facts({ owner: { ...OWNER, threadId: 't'.repeat(257) } })).code).toBe(2);
+    expect(build(facts({ cleanupOwner: { ...OWNER, threadId: 'a..b' } })).code).toBe(2);
   });
 
   test('text output is exactly the ## Wait section and JSON output never grants authority', () => {
     const text = build(facts());
     expect([text.code, text.out, text.err]).toEqual([0, SECTION(v2()), '']);
     const out = parsed(build(closingFacts(), '--json'));
-    expect(out).toMatchObject({ schemaVersion: 1, tool: 'wait-record', mode: 'build', grantsAuthority: false, written: false, path: null });
-    expect(out.terms.map((t) => [t.term, t.state])).toEqual([['facts', 'pass'], ['target', 'n/a'], ['write', 'n/a']]);
+    expect(out).toMatchObject({ schemaVersion: 1, tool: 'wait-record', mode: 'build', ok: true, grantsAuthority: false });
+    expect(out.terms.map((t) => [t.term, t.state])).toEqual([['facts', 'pass']]);
     expect(validateWaitRecord(out.record)).toEqual([]);
     expect(out.section).toBe(SECTION(out.record));
   });
 
-  test('--help documents build, its flags and its only write', () => {
+  test('--help documents build as print-only and --out is gone', () => {
     const help = run(['--help']).out;
-    for (const word of ['build --input FILE|- [--out <progress.md>] [--json]', '--out', 'temporary file', 'rename', 'writes nothing'])
-      expect(help).toContain(word);
+    for (const word of ['build --input FILE|- [--json]', 'prints', 'writes nothing']) expect(help).toContain(word);
+    expect(help).not.toContain('--out');
+    expect(run(['build', '--input', '-', '--out', `${tmp}/progress.md`], json(facts())).code).toBe(1);
   });
 });
 
-describe('a missing or invalid fact exits 2, names the fact and writes nothing', () => {
+describe('a missing or invalid fact exits 2, names the fact and echoes nothing', () => {
   const SECRET = 'sekrit-value-xyz';
   const drop = (o, path) => { const copy = structuredClone(o); const keys = path.split('.'); const last = keys.pop();
     delete keys.reduce((v, k) => v[k], copy)[last]; return copy; };
@@ -176,130 +193,79 @@ describe('a missing or invalid fact exits 2, names the fact and writes nothing',
     keys.reduce((v, k) => v[k], copy)[last] = value; return copy; };
   const waitingKeys = ['recordType', 'runId', 'recordedAt', 'owner', 'conditionId', 'diagnosis', 'authority', 'nextAction', 'wake',
     'lifetime', 'cleanupOwner', 'waitKind', 'pause', 'dependency', 'lastMeaningfulProgress', 'nextEligibleCheck'];
+  // Every case carries the sentinel somewhere in its facts, so that any echo of the input shows up.
+  const withSecret = (input) => ({ ...input, conditionId: `cond-${SECRET}` });
   const cases = [
-    ...waitingKeys.map((k) => [`missing ${k}`, drop(facts(), k), k === 'recordType' ? 'recordType' : k]),
-    ...['outcome', 'evidence', 'cleanup'].map((k) => [`missing closing ${k}`, drop(JSON.parse(json(closingFacts())), k), k]),
-    ['missing owner.threadLink', drop(facts(), 'owner.threadLink'), 'owner'],
-    ['missing dependency.evidence', drop(facts(), 'dependency.evidence'), 'dependency'],
+    ...waitingKeys.filter((k) => k !== 'conditionId').map((k) => [`missing ${k}`, withSecret(drop(facts(), k)), k]),
+    ['missing conditionId', { ...drop(facts(), 'conditionId'), diagnosis: SECRET }, 'conditionId'],
+    ...['outcome', 'evidence', 'cleanup'].map((k) => [`missing closing ${k}`, withSecret(drop(JSON.parse(json(closingFacts())), k)), k]),
+    ['missing owner.threadLink', withSecret(drop(facts(), 'owner.threadLink')), 'owner'],
+    ['missing dependency.evidence', withSecret(drop(facts(), 'dependency.evidence')), 'dependency'],
     ['invalid runId', set(facts(), 'runId', `../${SECRET}`), 'runId'],
     ['invalid recordedAt', set(facts(), 'recordedAt', SECRET), 'recordedAt'],
     ['invalid owner.host', set(facts(), 'owner.host', SECRET), 'owner'],
     ['prose in a pointer', set(facts(), 'authority.evidence', `user said ${SECRET}`), 'authority'],
-    ['blank diagnosis', set(facts(), 'diagnosis', '  '), 'diagnosis'],
+    ['blank diagnosis', withSecret(set(facts(), 'diagnosis', '  ')), 'diagnosis'],
     ['unknown waitKind', set(facts(), 'waitKind', SECRET), 'waitKind'],
-    ['shorthand PR wake id', set(facts(), 'wake.id', 'pr-8'), 'wake'],
+    ['shorthand PR wake id', withSecret(set(facts(), 'wake.id', 'pr-8')), 'wake'],
     ['legacy snoozeUntil', { ...facts(), snoozeUntil: SECRET }, 'snoozeUntil'],
-    ['caller-supplied schemaVersion', { ...facts(), schemaVersion: 2 }, 'schemaVersion'],
+    ['caller-supplied schemaVersion', withSecret({ ...facts(), schemaVersion: 2 }), 'schemaVersion'],
     ['unknown top-level key', { ...facts(), [SECRET]: 1 }, 'an unknown key'],
     ['unknown nested key', set(facts(), `owner.${SECRET}`, 'x'), 'owner has an unknown key'],
-    ['closing key on a waiting turn', { ...facts(), outcome: 'completed' }, 'outcome'],
-    ['waiting key on a closing record', { ...JSON.parse(json(closingFacts())), waitKind: 'unknown' }, 'waitKind'],
+    ['closing key on a waiting turn', withSecret({ ...facts(), outcome: 'completed' }), 'outcome'],
+    ['waiting key on a closing record', withSecret({ ...JSON.parse(json(closingFacts())), waitKind: 'unknown' }), 'waitKind'],
+    ['recordType constructor', withSecret({ ...facts(), recordType: 'constructor' }), 'recordType'],
+    ['recordType __proto__', withSecret({ ...facts(), recordType: '__proto__' }), 'recordType'],
+    ['recordType object', withSecret({ ...facts(), recordType: { toString: 'closing' } }), 'recordType'],
+    ['recordType array', withSecret({ ...facts(), recordType: ['closing'] }), 'recordType'],
+    ['1,025-character diagnosis', withSecret(set(facts(), 'diagnosis', `${SECRET}${'d'.repeat(1025)}`)), 'diagnosis'],
+    ['1,025-character dependency evidence', withSecret(set(facts(), 'dependency.evidence', [`${SECRET}${'e'.repeat(1025)}`])), 'dependency'],
+    ['owner.threadId over 256', withSecret(set(facts(), 'owner.threadId', `${SECRET}${'t'.repeat(256)}`)), 'owner'],
+    ['cleanupOwner.threadId with ..', set(facts(), 'cleanupOwner.threadId', `${SECRET}..x`), 'cleanupOwner'],
   ];
 
-  test('each case exits 2 naming the fact, never echoing the value, and leaves --out byte-identical', () => {
+  test('each case exits 2 with ok false, names the fact, and prints no record, section or sentinel', () => {
     const wrong = [];
     for (const [label, input, fact] of cases) {
-      const original = `${header(T)}\nNotes: keep\n`;
-      const { dir, path } = runDir(original);
-      const before = readdirSync(`${dir}/runs/r1`);
-      const r = build(input, '--out', path, '--json');
+      expect(JSON.stringify(input), label).toContain(SECRET);
+      const r = build(input, '--json');
       const out = parsed(r);
-      const evidence = JSON.stringify(out?.terms ?? r.out);
-      if (r.code !== 2 || !evidence.includes(fact) || `${r.out}${r.err}`.includes(SECRET) || out?.written !== false
-        || readFileSync(path, 'utf8') !== original || !Bun.deepEquals(readdirSync(`${dir}/runs/r1`), before)) {
-        wrong.push(`${label}: exit ${r.code} ${evidence.slice(0, 160)}`);
-      }
+      const evidence = JSON.stringify(out?.terms);
+      if (r.code !== 2 || out?.ok !== false || out.record !== null || out.section !== null || !evidence.includes(fact)
+        || `${r.out}${r.err}`.includes(SECRET)) wrong.push(`${label}: exit ${r.code} ${`${r.out}${r.err}`.slice(0, 160)}`);
+      const text = build(input);
+      if (text.code !== 2 || text.out.includes('## Wait') || `${text.out}${text.err}`.includes(SECRET)) wrong.push(`${label}: text exit ${text.code}`);
     }
     expect(wrong).toEqual([]);
   });
 
-  test('without --out a failing build prints no section', () => {
-    const r = build(drop(facts(), 'runId'));
-    expect(r.code).toBe(2);
-    expect(r.out).not.toContain('## Wait');
-    expect(r.out).toContain('runId');
-  });
-
-  test('input that is not one strict JSON object is usage (exit 1)', () => {
-    for (const input of ['', '{', '[]', 'null', '"x"', '\ufeff{}']) expect(build(input).code, JSON.stringify(input)).toBe(1);
-    expect(run(['build', '--input', '-', '--bogus', 'x'], '{}').code).toBe(1);
+  test('input that is not one strict JSON object is usage (exit 1) and never echoes the input or a flag', () => {
+    const inputs = ['', '{', '[]', 'null', '"x"', '\ufeff{}', `{"a":"${SECRET}"`, `["${SECRET}"]`, `"${SECRET}"`];
+    for (const input of inputs) {
+      const r = build(input, '--json');
+      expect([r.code, `${r.out}${r.err}`.includes(SECRET)], JSON.stringify(input)).toEqual([1, false]);
+    }
+    for (const args of [['--input', '-', `--${SECRET}`, 'x'], ['--input', '-', '--input', SECRET], [`--${SECRET}`], ['--input', `/nonexistent/${SECRET}`]]) {
+      const r = run(['build', ...args], json(facts()));
+      expect([r.code, `${r.out}${r.err}`.includes(SECRET)], args.join(' ')).toEqual([1, false]);
+    }
     expect(run(['build'], '{}').code).toBe(1);
-    expect(run(['build', '--input', `${tmp}/absent.json`]).code).toBe(1);
-  });
-});
-
-describe('--out replaces or inserts only the ## Wait section, atomically', () => {
-  const before = `${header(T)}\n## Plan\n\n- one\n- two\n`;
-  const after = '# Appendix\n\nkeep this \u00e9 byte for byte\n';
-
-  test('an existing ## Wait section is replaced and every other byte is unchanged', () => {
-    const old = '## Wait\n\n```json\n{"schemaVersion":1,"recordType":"waiting-turn"}\n```\n\nold prose\n\n';
-    const { path } = runDir(`${before}\n${old}${after}`);
-    const r = build(facts(), '--out', path, '--json');
-    expect(r.code, r.out).toBe(0);
-    expect(readFileSync(path, 'utf8')).toBe(`${before}\n${SECTION(v2())}\n${after}`);
-    expect(parsed(r)).toMatchObject({ written: true, path });
-    expect(lstatSync(path).mode & 0o777).toBe(0o600);
-  });
-
-  test('a file without ## Wait gets the section appended and keeps its bytes as a prefix', () => {
-    const { dir, path } = runDir(`${before}${after}`);
-    expect(build(facts(), '--out', path).code).toBe(0);
-    expect(readFileSync(path, 'utf8')).toBe(`${before}${after}\n${SECTION(v2())}`);
-    expect(readdirSync(`${dir}/runs/r1`)).toEqual(['progress.md']);
-    expect(run(readArgs(dir)).code).toBe(0);
-  });
-
-  test('a rebuilt record replaces the previous one in place', () => {
-    const { path } = runDir(`${before}${after}`);
-    expect(build(facts(), '--out', path).code).toBe(0);
-    expect(build(facts({ runId: 'run-C', conditionId: 'cond-2' }), '--out', path).code).toBe(0);
-    expect(readFileSync(path, 'utf8')).toBe(`${before}${after}\n${SECTION(v2({ runId: 'run-C', conditionId: 'cond-2' }))}`);
-  });
-
-  test('an unsafe or unreadable target, or one read would not find, exits 2 and is left unchanged', () => {
-    const wrong = [];
-    const check = (label, path, original) => {
-      const r = build(facts(), '--out', path, '--json');
-      const out = parsed(r);
-      const target = out?.terms?.find((t) => t.term === 'target');
-      const unchanged = original === null ? !existsSync(path) : readFileSync(path, 'utf8') === original;
-      if (r.code !== 2 || target?.state !== 'fail' || out?.written !== false || !unchanged) wrong.push(`${label}: exit ${r.code} ${JSON.stringify(target)}`);
-    };
-    const missing = runDir(null);
-    check('missing file', missing.path, null);
-    const real = runDir(`${before}${after}`);
-    const link = `${tmp}/link-progress.md`;
-    symlinkSync(real.path, link);
-    check('symlink', link, `${before}${after}`);
-    const shared = runDir(`${before}${after}`);
-    chmodSync(shared.path, 0o620);
-    check('group-writable file', shared.path, `${before}${after}`);
-    const otherOwner = runDir(`${header('thr-other')}\n`);
-    check('header binds another thread', otherOwner.path, `${header('thr-other')}\n`);
-    const twoWaits = `${before}\n## Wait\n\nx\n\n## Wait\n\ny\n`;
-    check('two ## Wait headings', runDir(twoWaits).path, twoWaits);
-    const html = `${before}\n<div>\n\n## Wait\n\n</div>\n`;
-    check('unmodeled HTML', runDir(html).path, html);
-    const notUtf8 = runDir('x');
-    writeFileSync(notUtf8.path, Buffer.from([0x44, 0x72, 0xff, 0x0a]));
-    check('invalid UTF-8', notUtf8.path, readFileSync(notUtf8.path, 'utf8'));
-    check('relative path', 'runs/r1/progress.md', null);
-    expect(wrong).toEqual([]);
   });
 });
 
 describe('skill prose tells a waiting run to build Wait v2 with the helper', () => {
   const doc = `${import.meta.dir}/../../skills/axstack/references/wait-v2.md`;
 
-  test('wait-v2.md names the build command exactly as --help documents it and fits the prose headroom', () => {
+  test('wait-v2.md names the print-only build command, the paste and the read check', () => {
     expect(existsSync(doc)).toBe(true);
     const text = readFileSync(doc, 'utf8');
     const command = /`(wait-record\.js build [^`]+)`/.exec(text)?.[1];
-    expect(command).toBe('wait-record.js build --input - --out <progress.md>');
-    expect(run(['--help']).out).toContain('build --input FILE|- [--out <progress.md>]');
+    expect(command).toBe('wait-record.js build --input -');
+    expect(run(['--help']).out).toContain('build --input FILE|- [--json]');
+    expect(text).toContain('## Wait');
+    expect(text).toMatch(/`wait-record\.js read`/);
     expect(text).toMatch(/exit 2/);
-    expect(text).not.toMatch(/```json|"schemaVersion"/);
-    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(343);
+    expect(text).not.toMatch(/--out|```json|"schemaVersion"/);
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(269);
   });
 });
