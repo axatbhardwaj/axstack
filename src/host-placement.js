@@ -41,13 +41,21 @@ export const FACT_TYPES = Object.freeze({
   'mem.available.kib': isCount(0),
 });
 
+const isName = (value) => typeof value === 'string' && value !== '';
+const isNameList = (value) => Array.isArray(value) && value.every(isName);
+
+// A card must name its host and list task classes as string arrays, because a
+// malformed list could throw or grant a task by accident.
+const cardMalformed = (card) => !isName(card.host) || !isNameList(card.accepts) || !isNameList(card.denies);
+
 function observationProblem(card, observation, nowMs, maxAgeMs) {
   if (!observation) return 'no observation';
   if (!isTime(nowMs)) return 'nowMs is not a safe non-negative integer';
   if (!isTime(maxAgeMs)) return 'maxAgeMs is not a safe non-negative integer';
   if (!isTime(observation.observedAt)) return 'observation observedAt is not a safe non-negative integer';
+  if (!isName(observation.host)) return 'observation host is unknown';
   if (observation.host !== card.host) {
-    return `observation host ${observation.host ?? 'unknown'} does not match card host ${card.host}`;
+    return `observation host ${observation.host} does not match card host ${card.host}`;
   }
   const age = nowMs - observation.observedAt;
   if (age >= 0 && age <= maxAgeMs) return null;
@@ -79,6 +87,7 @@ function unknownReason(name) {
 export function classify({ card, observation, task, nowMs, maxAgeMs = 60000 }) {
   if (!TASK_CLASSES.includes(task)) throw new Error(`unknown task class: ${task}`);
   if (!card) return { state: 'unknown', reason: 'no host card' };
+  if (cardMalformed(card)) return { state: 'unknown', reason: 'malformed host card' };
   if (card.denies?.includes(task)) return { state: 'excluded', reason: 'denied by host card' };
   if (!card.accepts?.includes(task)) return { state: 'excluded', reason: 'not accepted by host card' };
 
