@@ -614,6 +614,14 @@ test('fixture: safety gates catch retired runtime, predecessor, host paths, read
   });
   expect(checkSafetyGates(leakedSymlink).length).toBeGreaterThan(0);
 
+  const script = 'skills/axstack/scripts/quota-spend.js';
+  const scan = (text) => checkSafetyGates(makeRepo({ ...VALID_REPO, [script]: text }));
+  for (const id of ['gemini-helium', 'gemini-helium-high']) {
+    expect(scan(id)).toEqual([]);
+  }
+  for (const text of ['gemini-4-helium', "m.startsWith('gemini-')"]) {
+    expect(scan(text)).toEqual([`${script}: unsupported Gemini model reference`]);
+  }
   const leakedGemini = makeRepo({
     ...VALID_REPO,
     'skills/axstack/references/contracts.md': 'Dispatch gemini-4.1-neon.\n',
