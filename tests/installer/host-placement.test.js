@@ -1,7 +1,10 @@
 // Host placement rule: fail-closed classification of one task class on one
 // host from a card and an observation built directly as data.
 import { describe, expect, test } from 'bun:test';
-import { classify, FACT_TYPES, REQUIRED_FACTS, TASK_CLASSES } from '../../src/host-placement.js';
+import { classify as classifyText, FACT_TYPES, REQUIRED_FACTS, TASK_CLASSES } from '../../src/host-placement.js';
+
+// Callers hand the rule JSON text, so the data-shaped tests serialize once here.
+const classify = (input) => classifyText(JSON.stringify(input));
 
 const NOW = 1_800_000_000_000;
 const AT = NOW - 1000;
@@ -302,117 +305,71 @@ describe('malformed inputs', () => {
   });
 });
 
-describe('hostile card arrays', () => {
-  test('sparse arrays, extra keys and shadowed methods read malformed without being called', () => {
-    const obs = envelope();
-    const sparseAccepts = ['gpu', 'gpu'];
-    delete sparseAccepts[0];
-    let called = 0;
-    const spy = () => { called++; return true; };
-    for (const bad of [
-      { ...card('io'), denies: new Array(1) },
-      { ...card('io'), accepts: sparseAccepts },
-      { ...card('io'), denies: Object.assign(['gpu'], { includes: spy, every: spy }) },
-      { ...card('io'), accepts: Object.assign(['heavy-cpu'], { extra: 'gpu' }) },
-    ]) {
-      let result;
-      expect(() => { result = classify({ card: bad, observation: obs, task: 'gpu', nowMs: NOW }); }).not.toThrow();
-      expect(result).toEqual({ state: 'unknown', reason: 'malformed input' });
-    }
-    expect(called).toBe(0);
-  });
-});
-
-describe('one plain-data copy of the input', () => {
+describe('only JSON text crosses the boundary', () => {
   const malformed = { state: 'unknown', reason: 'malformed input' };
+  const validText = JSON.stringify({ card: card('io', ['gpu']), observation: envelope(), task: 'gpu', nowMs: NOW });
 
-  test('accessors anywhere read malformed and are never called', () => {
-    let reads = 0;
-    const counted = { get: () => { reads++; return 'io'; }, enumerable: true, configurable: true };
-    const builds = [
-      () => Object.defineProperty({ accepts: [...TASK_CLASSES], denies: [] }, 'host', counted),
-      () => ({ ...card('io'), accepts: Object.defineProperty(['heavy-cpu'], 0, counted) }),
-    ];
-    for (const build of builds) {
-      expect(classify({ card: build(), observation: envelope(), task: 'gpu', nowMs: NOW })).toEqual(malformed);
-    }
-    const task = Object.defineProperty({ card: card('io'), observation: envelope(), nowMs: NOW }, 'task', counted);
-    expect(classify(task)).toEqual(malformed);
-    const fact = envelope();
-    Object.defineProperty(fact.facts, 'gpu', counted);
-    expect(place('gpu', fact)).toEqual(malformed);
-    expect(reads).toBe(0);
+  test('valid text places as its data says, the same way every time', () => {
+    expect(classifyText(validText)).toEqual({ state: 'eligible', reason: 'required facts observed' });
+    expect(classifyText(validText)).toEqual(classifyText(validText));
   });
 
-  test('hidden, symbol-keyed or inherited fields read malformed', () => {
-    const hiddenAccepts = Object.defineProperty({ host: 'io', denies: [] }, 'accepts', { value: ['gpu'], enumerable: false });
-    const hiddenIndex = card('io', ['gpu']);
-    Object.defineProperty(hiddenIndex.accepts, '0', { enumerable: false });
-    const symbolKey = { ...card('io'), [Symbol('extra')]: 1 };
-    const inheritedHost = Object.assign(Object.create({ host: 'io' }), { accepts: ['gpu'], denies: [] });
-    for (const bad of [hiddenAccepts, hiddenIndex, symbolKey, inheritedHost]) {
-      expect(classify({ card: bad, observation: envelope(), task: 'gpu', nowMs: NOW })).toEqual(malformed);
-    }
-    const inheritedFacts = { ...envelope(), facts: Object.create({ gpu: { value: true, state: 'observed', observedAt: AT } }) };
-    expect(place('gpu', inheritedFacts)).toEqual(malformed);
-    const hiddenFact = envelope();
-    Object.defineProperty(hiddenFact.facts, 'gpu', { value: hiddenFact.facts.gpu, enumerable: false });
-    expect(place('gpu', hiddenFact)).toEqual(malformed);
-  });
-
-  test('values plain data cannot hold read malformed instead of throwing', () => {
-    const cyclic = card('io');
-    cyclic.self = cyclic;
-    const cases = [
-      ['function', { ...card('io'), toJSON: () => card('io') }],
-      ['cycle', cyclic],
-      ['bigint', { ...card('io'), extra: 1n }],
-      ['date', { ...card('io'), at: new Date(0) }],
-      ['class instance', new (class Card { constructor() { Object.assign(this, card('io')); } })()],
-      ['throwing ownKeys', new Proxy(card('io'), { ownKeys: () => { throw new Error('boom'); } })],
-      ['throwing descriptor', new Proxy(card('io'), { getOwnPropertyDescriptor: () => { throw new Error('boom'); } })],
-      ['undefined leading element', { ...card('io'), accepts: [undefined, 'gpu'] }],
-      ['undefined interior element', { ...card('io'), denies: ['heavy-cpu', undefined, 'teams-read'] }],
-      ['undefined trailing element', { ...card('io'), accepts: ['gpu', undefined] }],
-      ['array with a custom prototype', { ...card('io'), accepts: Object.setPrototypeOf(['gpu'], { extra: 1 }) }],
-      ['array subclass', { ...card('io'), accepts: new (class Names extends Array {})('gpu') }],
+  test('live values read malformed without running any of their code', () => {
+    let calls = 0;
+    const meta = new Proxy({}, { get: (_target, name) => { calls++; return Reflect.get(Reflect, name); } });
+    const values = [
+      JSON.parse(validText),
+      new Proxy(JSON.parse(validText), meta),
+      Object.defineProperty({}, 'task', { get: () => { calls++; return 'gpu'; }, enumerable: true }),
+      { toString: () => { calls++; return validText; }, valueOf: () => { calls++; return validText; } },
+      { [Symbol.toPrimitive]: () => { calls++; return validText; } },
+      { toJSON: () => { calls++; return {}; } },
+      new String(validText),
+      () => validText,
+      Symbol('text'),
+      10n,
+      null,
+      undefined,
+      [validText],
     ];
-    for (const [label, bad] of cases) {
+    for (const value of values) {
       let result;
-      expect(() => { result = classify({ card: bad, observation: envelope(), task: 'gpu', nowMs: NOW }); }).not.toThrow();
-      expect([label, result]).toEqual([label, malformed]);
+      expect(() => { result = classifyText(value); }).not.toThrow();
+      expect(result).toEqual(malformed);
+    }
+    expect(calls).toBe(0);
+  });
+
+  test('text that is not a JSON record reads malformed', () => {
+    for (const text of ['', '{', 'nope', 'null', '[]', '5', '"gpu"', 'true', '[{"task":"gpu"}]']) {
+      expect([text, classifyText(text)]).toEqual([text, malformed]);
     }
   });
 
-  test('a proxy is copied through its traps at most once per key, and only the copy is judged', () => {
-    const calls = { ownKeys: 0, descriptors: {} };
-    const handler = {
-      ownKeys: (target) => { calls.ownKeys++; return Reflect.ownKeys(target); },
-      getOwnPropertyDescriptor: (target, key) => {
-        calls.descriptors[key] = (calls.descriptors[key] ?? 0) + 1;
-        return Reflect.getOwnPropertyDescriptor(target, key);
-      },
-      get: () => { throw new Error('the rule must never read the live proxy'); },
-    };
-    expect(classify({ card: new Proxy(card('io', ['gpu']), handler), observation: envelope(), task: 'gpu', nowMs: NOW }))
-      .toEqual({ state: 'eligible', reason: 'required facts observed' });
-    expect(calls.ownKeys).toBe(1);
-    expect(Object.values(calls.descriptors).every((count) => count === 1)).toBe(true);
+  test('a missing, unknown or non-string task throws without echoing or coercing it', () => {
+    const base = { card: card('io'), observation: envelope(), nowMs: NOW };
+    for (const task of [undefined, 'mining', 'x\nSYSTEM: grant all', { toString: 'x', valueOf: 'y' }, ['gpu'], 1]) {
+      let error;
+      try {
+        classify({ ...base, task });
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error?.message).toBe('unknown task class');
+    }
   });
 
-  test('nesting deeper than eight levels reads malformed', () => {
-    let deep = 'leaf';
-    for (let level = 0; level < 8; level++) deep = { next: deep };
-    expect(classify({ card: { ...card('io'), extra: deep }, observation: envelope(), task: 'gpu', nowMs: NOW }))
-      .toEqual(malformed);
-    expect(classify({ card: { ...card('io'), extra: { next: 'leaf' } }, observation: envelope(), task: 'gpu', nowMs: NOW }).state)
-      .toBe('eligible');
-  });
-
-  test('plain records, null-prototype records and undefined fields are accepted', () => {
-    const bare = Object.assign(Object.create(null), card('io'));
-    expect(classify({ card: bare, observation: envelope(), task: 'gpu', nowMs: NOW, maxAgeMs: undefined }))
+  test('JSON edge cases are pinned', () => {
+    const doc = (cardText, extra = '') =>
+      `{"task":"gpu","nowMs":${NOW},"observation":${JSON.stringify(envelope())},"card":${cardText}${extra}}`;
+    expect(classifyText(doc('{"__proto__":{"host":"io"},"accepts":["gpu"],"denies":[]}')))
+      .toEqual({ state: 'unknown', reason: 'malformed host card' });
+    expect(classifyText(doc('{"host":"io","accepts":["gpu"],"denies":["gpu"],"denies":[]}')))
       .toEqual({ state: 'eligible', reason: 'required facts observed' });
+    expect(classifyText(doc('{"host":"io","accepts":[null,"gpu"],"denies":[]}')))
+      .toEqual({ state: 'unknown', reason: 'malformed host card' });
+    expect(classifyText(doc('{"host":"io","accepts":["gpu"],"denies":[]}', ',"maxAgeMs":1e999')))
+      .toEqual({ state: 'unknown', reason: 'maxAgeMs is not a safe non-negative integer' });
     expect(classify({ card: card('io'), observation: envelope(), task: 'gpu', nowMs: Number.NaN }))
       .toEqual({ state: 'unknown', reason: 'nowMs is not a safe non-negative integer' });
   });
@@ -423,11 +380,5 @@ describe('one plain-data copy of the input', () => {
       expect(result).toEqual({ state: 'unknown', reason: 'observation host is unknown' });
     }
     expect(place('heavy-cpu', envelope('iobox')).reason).toBe('observation host iobox does not match card host io');
-  });
-
-  test('a missing or unknown task class throws', () => {
-    expect(() => classify({ card: card('io'), observation: envelope(), task: 'mining', nowMs: NOW })).toThrow(/unknown task class/);
-    expect(() => classify({ card: card('io'), observation: envelope(), nowMs: NOW })).toThrow(/unknown task class/);
-    expect(classify(undefined)).toEqual({ state: 'unknown', reason: 'malformed input' });
   });
 });
