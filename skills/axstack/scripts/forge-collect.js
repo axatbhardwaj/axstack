@@ -9,6 +9,13 @@ const help = `Usage:
   bun skills/axstack/scripts/forge-collect.js collect --input FILE [--json]
 
 Read one pull request snapshot twice, read-only, and name its first real merge blocker.
+For check runs sharing an app slug, workflow id and job name, keep the run with
+the latest startedAt. For equal start times the larger numeric databaseId wins.
+Keep runs whose app or workflow is unknown, and keep ties when run ids do not
+prove an order.
+Missing or invalid startedAt makes checks unknown and sets prFile.checks to
+null, so axstack pr facts also reports unknown. Status contexts are unchanged.
+Live and offline reads use the same CheckRun fields.
 --repo, --pr  Live mode. Runs the same read-only gh api graphql query twice:
               repository nameWithOwner and repository.pullRequest(number) with
               number, url, head, base and base
@@ -16,7 +23,8 @@ Read one pull request snapshot twice, read-only, and name its first real merge b
               reviewDecision, isMergeQueueEnabled, autoMergeRequest,
               mergeQueueEntry, reviewRequests, reviews, comments, reviewThreads
               and the last commit's statusCheckRollup contexts (first 100 of
-              each). The second read is the re-read. No REST call is made.
+              each), including check run startedAt, databaseId, app slug and
+              workflow id. The second read is the re-read. No REST call is made.
               --repo must pass the shared strict-input repoSlug grammar and
               --pr must be a decimal safe positive integer whose canonical URL
               passes githubPrUrl (1-15 digits); otherwise exit 1 before any gh
@@ -57,8 +65,8 @@ Terms, in this fixed order (state pass|fail|unknown|n/a):
                 copied only into prFile is well typed.
   head-base     mergeable is MERGEABLE. CONFLICTING or a DIRTY mergeStateStatus
                 fails. UNKNOWN or missing mergeable is unknown.
-  checks        Every check at head completed with success, neutral or skipped
-                and at least one succeeded. Pending is unknown.
+  checks        Every retained check at head completed with success, neutral
+                or skipped and at least one succeeded. Pending is unknown.
   reviews       From GitHub's reviewDecision only, never counted locally:
                 CHANGES_REQUESTED or REVIEW_REQUIRED fails, and so does any
                 review requesting changes (matching pr-gate). APPROVED or null
@@ -90,6 +98,8 @@ base branch) makes every term unknown with prFile null. Any other present value
 of the wrong type, a blank name, login, id or enum, a review state outside
 APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED and PENDING, or a missing
 queried field makes the terms that read it unknown, listed in evidence.malformed.
+For run ids, app slugs and workflow ids, missing or malformed values follow
+the supersession rules above.
 GitHub-nullable fields stay valid when null: a ghost review or comment author, a
 review commit that no longer exists, autoMergeRequest.enabledAt, and a deleted
 requested reviewer, which prFile.requestedReviewers skips.
@@ -283,6 +293,47 @@ function connections(pr) {
   return { reviewRequests, reviews, comments, reviewThreads, checks };
 }
 
+function startTime(value) {
+  if (typeof value !== 'string') return NaN;
+  const iso = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,3}))?Z$/.exec(value);
+  if (!iso || iso[0] !== value) return NaN;
+  const canonicalTime = `${iso[1]}.${(iso[2] ?? '').padEnd(3, '0')}Z`;
+  const date = new Date(canonicalTime);
+  // Round trip the timestamp, because Date can normalize an invalid day.
+  return Number.isFinite(date.getTime()) && date.toISOString() === canonicalTime ? date.getTime() : NaN;
+}
+
+const compareRunOrder = (left, right) => left.time - right.time || left.id - right.id;
+
+function latestCheckRuns(checks) {
+  const latest = new Map(), unorderedRuns = [];
+  const entries = checks.map(node => {
+    if (node?.__typename !== 'CheckRun') return { node };
+    const time = startTime(node.startedAt);
+    if (!Number.isFinite(time)) {
+      unorderedRuns.push(PREDICATES.string(node.name) ? node.name : null);
+      return { node };
+    }
+    const app = node.checkSuite?.app?.slug;
+    const workflow = node.checkSuite?.workflowRun?.workflow?.id;
+    if (![app, workflow, node.name].every(PREDICATES.string)) return { node };
+    const key = JSON.stringify([app, workflow, node.name]);
+    const id = Number.isSafeInteger(node.databaseId) && node.databaseId > 0 ? node.databaseId : 0;
+    const entry = { node, key, time, id };
+    const best = latest.get(key);
+    if (!best || compareRunOrder(entry, best) > 0) latest.set(key, entry);
+    return entry;
+  });
+  const runs = entries.filter(entry => {
+    const best = latest.get(entry.key);
+    if (!best) return true;
+    // Keep an id-less run at the latest timestamp, because its tie is unresolved.
+    if (best.time === entry.time && entry.id === 0) return true;
+    return compareRunOrder(best, entry) <= 0;
+  }).map(({ node }) => node);
+  return { runs, unorderedRuns };
+}
+
 function toCheck(node) {
   if (node?.__typename !== 'StatusContext') {
     return { name: node?.name ?? null, status: node?.status ?? null, conclusion: node?.conclusion ?? null };
@@ -365,7 +416,7 @@ function mergeState(pr) {
   return term('merge-state', verdict, { state, isDraft, mergeable, mergeStateStatus, ...(cause && { cause }) });
 }
 
-function prFileOf(pr, lists, truncated, checks, atHead) {
+function prFileOf(pr, lists, truncated, checks) {
   const cut = name => truncated.includes(name);
   // A deleted requested reviewer is null and is not counted as a person.
   const requested = nodes(lists.reviewRequests).map(node => node?.requestedReviewer).filter(record);
@@ -375,8 +426,7 @@ function prFileOf(pr, lists, truncated, checks, atHead) {
     headRefOid: pr.headRefOid, baseRefOid: pr.baseRefOid, body: pr.body,
     requestedReviewers: cut('reviewRequests') ? null : people.map(reviewer => reviewer?.login ?? null),
     requestedTeams: cut('reviewRequests') ? null : teams.map(team => team.slug ?? null),
-    // Checks from another commit are not this head's checks, so pr-gate sees none.
-    checks: atHead ? checks : null,
+    checks,
     checksTruncated: cut('checks'),
     unresolvedThreads: cut('reviewThreads') ? null : nodes(lists.reviewThreads).filter(thread => thread?.isResolved !== true).length,
     reviews: nodes(lists.reviews), reviewsTruncated: cut('reviews'),
@@ -435,13 +485,19 @@ export function collect(reads, request = null) {
   const { pr, byTerm } = first;
   const lists = connections(pr);
   const truncated = Object.keys(lists).filter(name => !complete(lists[name]));
-  const checks = nodes(lists.checks).map(toCheck);
+  const { runs, unorderedRuns } = latestCheckRuns(nodes(lists.checks));
+  const checks = runs.map(toCheck);
   const atHead = nodes(pr.commits).at(-1)?.commit?.oid === pr.headRefOid;
-  const prFile = prFileOf(pr, lists, truncated, checks, atHead);
+  const unordered = unorderedRuns.length > 0;
+  // Only ordered, well-formed checks from this head can prove it is green.
+  const prFile = prFileOf(pr, lists, truncated, atHead && !unordered && !byTerm.checks ? checks : null);
+  const checkTerm = unordered
+    ? term('checks', 'unknown', { reason: 'missing or invalid check run startedAt', unorderedRuns })
+    : checksTerm(pr, checks, truncated.includes('checks'));
   const terms = [
     term('pagination', truncated.length ? 'unknown' : 'pass', { truncated }),
     headBase(pr),
-    checksTerm(pr, checks, truncated.includes('checks')),
+    checkTerm,
     reviewsTerm(pr, truncated.includes('reviews')),
     threadsTerm(prFile.unresolvedThreads),
     mergeQueueTerm(pr),
@@ -479,7 +535,8 @@ const QUERY = `query($owner: String!, $name: String!, $number: Int!) { repositor
   comments(first: 100) { ${PAGE} nodes { body ${ACTOR} } }
   reviewThreads(first: 100) { ${PAGE} nodes { isResolved } }
   commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { ${PAGE} nodes { __typename
-    ... on CheckRun { name status conclusion }
+    ... on CheckRun { name status conclusion startedAt databaseId
+      checkSuite { app { slug } workflowRun { workflow { id } } } }
     ... on StatusContext { context state } } } } } } }
 } } }`;
 
