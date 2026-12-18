@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { chmodSync, copyFileSync, existsSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join } from '../../src/posixpath.js';
 import { makeTempDir } from '../temp-dir.js';
 
 const repo = `${import.meta.dir}/../..`;
