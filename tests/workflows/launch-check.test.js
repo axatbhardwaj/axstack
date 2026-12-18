@@ -235,6 +235,124 @@ test('help documents flags and effects; invalid input exits 1', () => {
   expect(cli(COMPARE_ARGS, { request: '{', projection: projection() }).code).toBe(1);
 });
 
+// ---- Round-2 findings and the recovery design, each pinned at the CLI.
+test('verify-cancel fails with an interrupted older run and a newer active run', () => {
+  const { code, report } = cancel((p) => {
+    read(p).recentRuns[1].status = 'interrupted';
+    Object.assign(latest(p), { status: 'running', completedAt: null });
+    Object.assign(th(p), { status: 'running', activeRunId: RUN(2) });
+  });
+  expect(code).toBe(2);
+  expect(state(report, 'cancelled')).toBe('fail');
+});
+for (const [name, change] of [
+  ['the task status running', (p) => { p.task.status = 'running'; }],
+  ['no latest terminal status', (p) => { p.task.latestTerminalStatus = null; }],
+  ['the work state working', (p) => { p.task.workState = 'working'; }],
+  ['the work state waiting for children', (p) => { p.task.workState = 'waiting_for_children'; }],
+  ['an active run pointer', (p) => { th(p).activeRunId = RUN(2); }],
+  ['the latest run running', (p) => { latest(p).status = 'running'; }],
+  ['the thread status running', (p) => { th(p).status = 'running'; }],
+  ['an older run running', (p) => { read(p).recentRuns[1].status = 'running'; }],
+  ['a completed task', (p) => {
+    p.task.status = p.task.latestTerminalStatus = th(p).status = latest(p).status = 'completed';
+  }],
+]) test(`verify-cancel fails with ${name}`, () => {
+  const { code, report } = cancel(change);
+  expect(code).toBe(2);
+  expect(state(report, 'cancelled')).toBe('fail');
+});
+
+for (const [name, change] of [
+  ['the thread pointing at a run missing from the window', (_, p) => { th(p).latestRunId = th(p).activeRunId = RUN(3); th(p).runCount = 3; }],
+  ['a null active pointer beside a running latest run', (_, p) => { th(p).activeRunId = null; }],
+  ['an active pointer at an older run', (_, p) => { th(p).activeRunId = RUN(1); }],
+  ['a run count above the latest ordinal', (_, p) => { th(p).runCount = 3; }],
+  ['a thread status that disagrees with the latest run', (_, p) => { th(p).status = 'completed'; }],
+  ['a work state that disagrees with the latest run', (_, p) => { p.task.workState = 'result_available'; }],
+  ['an older run that is still running', (_, p) => { read(p).recentRuns[1].status = 'running'; }],
+]) test(`compare holds run terms unknown with ${name}`, () => {
+  const { code, report } = compare(change);
+  expect(code).toBe(2);
+  expect(state(report, 'provider')).toBe('unknown');
+  expect(state(report, 'model')).toBe('unknown');
+  expect(report.cancel).toBeNull();
+});
+
+test('two effort aliases in the task options are malformed', () => {
+  const { code, report } = compare((_, p) => { p.task.options.push({ id: 'reasoningEffort', value: 'medium' }); });
+  expect(code).toBe(2);
+  expect(state(report, 'effort')).toBe('unknown');
+});
+test('two effort aliases in the request options are malformed', () => {
+  const { code, report } = compare((r) => { r.delegateArgs.target.options.effort = 'high'; });
+  expect(code).toBe(2);
+  expect(state(report, 'effort')).toBe('unknown');
+});
+const noEffort = (r, p) => {
+  r.delegateArgs.target.options = {};
+  p.task.options = [{ id: 'fastMode', value: false }];
+  p.task.executedModel = 'gemini-4-neon';
+  for (const row of read(p).recentRuns) row.executedModel = 'gemini-4-neon';
+};
+test('no requested and no observed effort is n/a', () => {
+  const { code, report } = compare(noEffort);
+  expect(state(report, 'effort')).toBe('n/a');
+  expect(code).toBe(0);
+});
+test('an observed effort without a requested one cannot pass', () => {
+  const { code, report } = compare((r) => { r.delegateArgs.target.options = {}; });
+  expect(code).toBe(2);
+  expect(state(report, 'effort')).toBe('unknown');
+});
+test('a model suffix effort mismatch fails with the cancel instruction when the task option is missing', () => {
+  const { code, report } = compare((_, p) => {
+    p.task.options = [{ id: 'fastMode', value: false }];
+    p.task.executedModel = latest(p).executedModel = 'gemini-4-neon-medium';
+  });
+  expect(code).toBe(2);
+  expect(state(report, 'effort')).toBe('fail');
+  expect(report.cancel).toEqual({ taskId: TASK, threadId: THREAD });
+});
+
+test('an MCP error wrapper with matching content cannot pass', () => {
+  for (const run of [compare, cancel]) {
+    const { code, report } = run === compare
+      ? compare((_, p) => { p.thread.isError = true; p.thread.content = [{ type: 'text', text: JSON.stringify(read(p)) }]; })
+      : cancel((p) => { p.thread.isError = true; p.thread.content = [{ type: 'text', text: JSON.stringify(read(p)) }]; });
+    expect(code).toBe(2);
+    expect(report.terms.some((row) => row.state === 'pass' && row.term !== 'reviewer-lab')).toBe(false);
+  }
+});
+test('text content that disagrees with structuredContent is unknown', () => {
+  const { code, report } = compare((_, p) => {
+    const other = threadRead();
+    other.thread.projectId = 'project-0002';
+    p.thread.content = [{ type: 'text', text: JSON.stringify(other) }];
+  });
+  expect(code).toBe(2);
+  expect(state(report, 'thread')).toBe('unknown');
+});
+test('raw, structuredContent and text-content reads give identical output', () => {
+  const base = compare();
+  expect(base.code).toBe(0);
+  const variants = [
+    (_, p) => { p.thread = read(p); },
+    (_, p) => { p.thread = { content: [{ type: 'text', text: JSON.stringify(read(p)) }] }; },
+    (_, p) => { p.task = wrap(p.task); },
+    (_, p) => { p.thread.content = [{ type: 'text', text: JSON.stringify(read(p)) }]; },
+  ];
+  for (const change of variants) expect(compare(change).output).toBe(base.output);
+});
+
+for (const [name, change] of [
+  ['an undeclared key', (r) => { r.note = 'x'; }],
+  ['an omitted parent worktree path', (r) => { delete r.parentWorktreePath; }],
+  ['an undeclared delegateArgs key', (r) => { r.delegateArgs.title = 'x'; }],
+]) test(`a request with ${name} is invalid input`, () => {
+  expect(compare(change).code).toBe(1);
+});
+
 // ---- Generic sweep: mutate every JSON path of the real-shaped baselines and judge each result by a declared domain table.
 // Roles: compared (any change must be detected), checked (an invalid value must not exit 0), ignored (stdout stays identical),
 // closed/open records (an undeclared key is invalid / ignored) and set lists (order is ignored; ids must stay unique).
