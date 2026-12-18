@@ -5,5 +5,5 @@
   "axstack-pr-triage": { "version": 1, "registration": "registry" },
   "axstack-release-reinstall": { "version": 10, "registration": "registry" },
   "axstack-review-manager": { "version": 1, "registration": "registry" },
-  "axstack-watch-backstops": { "version": 1, "registration": "registry" }
+  "axstack-watch-backstops": { "version": 2, "registration": "registry" }
 }
