@@ -135,7 +135,9 @@ function validCiRun(run) {
 }
 
 function ciFresh({ baseTipOid, ciRuns, ciRunsTruncated }, base, head) {
-  if (ciRunsTruncated === true || !Array.isArray(ciRuns)) return fact('unknown', { reason: 'incomplete CI run list' });
+  if (ciRunsTruncated === true || !Array.isArray(ciRuns)) {
+    return fact('unknown', { reason: 'incomplete CI run list. Collect with forge-collect collect --ci-runs' });
+  }
   if (!ciRuns.every(validCiRun)) return fact('unknown', { reason: 'malformed CI run' });
   if (!fullSha(baseTipOid)) return fact('unknown', { reason: 'missing or invalid baseTipOid' });
   if (baseTipOid !== base) {
