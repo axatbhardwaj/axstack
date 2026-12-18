@@ -29,6 +29,7 @@ Compare both rename paths and the actual diff to the accepted scope.
 
 ## Forge snapshot
 
+Record `baseTipOid` and `ciRuns` for `ci-fresh`, because a re-run reuses the old event's merge commit.
 Collect complete paginated JSON per `axstack pr facts --help`, because
 partial evidence cannot prove green. Validate the marker against the T3
 review, exact base, head and lab before accepting it. The marker carries
