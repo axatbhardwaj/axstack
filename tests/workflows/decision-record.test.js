@@ -351,7 +351,8 @@ test('finding 4: rejected settlements stay out of changed and stay pending, with
     const res = resume(file, previous);
     expect([res.code, state(res, 'settlement')]).toEqual([2, 'unknown']);
     expect(res.json.changed.filter((c) => c.state === 'settled')).toEqual([]);
-    expect(res.json.pending.map((p) => [p.id, p.state])).toEqual([['rebase-first', 'open'], ['fixture-size', 'open']]);
+    // Whole-view fail closed: a failing term leaves every id unresolved, not partly open.
+    expect(res.json.pending.map((p) => [p.id, p.state])).toEqual([['rebase-first', 'unresolved'], ['fixture-size', 'unresolved']]);
   }
 });
 
@@ -378,6 +379,174 @@ test('resume checks the previous snapshot for conflicts and keeps history append
   expect(inPlace.json.changed.filter((c) => c.state === 'settled')).toEqual([]);
   writeStore(file, [d('rebase-first')]);
   expect(state(resume(file, previous), 'heads')).toBe('fail');
+});
+
+// ---- resume: one replay, one prefix proof, whole-view fail closed ----
+const same = (a, b) => JSON.stringify(stored(a)) === JSON.stringify(stored(b));
+const snapshots = (previous, current) => {
+  const root = dir();
+  const file = join(root, 'decisions.json');
+  const prev = join(root, 'previous.json');
+  writeStore(file, current);
+  if (previous) writeStore(prev, previous);
+  return { file, prev };
+};
+// Fail closed: nothing changed and every id from either snapshot pending as unresolved with its last summary.
+function unresolvedAll(previous, current) {
+  const order = [...new Set([...current, ...previous].map((r) => r.id))];
+  const last = (id) => (current.findLast((r) => r.id === id) ?? previous.findLast((r) => r.id === id)).summary;
+  return order.map((id) => ({ id, state: 'unresolved', summary: last(id) }));
+}
+
+// Independent test-side oracle: a log is legal when every record is a legal append step onto the records before it.
+const settles = (s) => /[\p{L}\p{N}]/u.test(s);
+const keyOf = (s) => (/^<t3-thread:\/\/[^<>\s]+>$/.test(s.trim()) ? s.trim().slice(1, -1) : s.trim());
+const quoteOf = (r) => (r.quote ?? '').trim();
+const headOf = (log, id) => log.findLast((x) => x.id === id);
+function legalStep(log, r) {
+  const head = headOf(log, r.id);
+  if (!head) { if (r.supersedes !== undefined) return false; }
+  else if (r.supersedes !== head.revision || log.some((x) => x.id === r.id && x.revision === r.revision)) return false;
+  if (r.state !== 'settled') return true;
+  if (!settles(keyOf(r.source ?? ''))) return false;
+  if (head?.state === 'settled') return true;
+  const earlier = log.filter((x, i) => x.state === 'settled' && headOf(log.slice(0, i), x.id)?.state !== 'settled'
+    && keyOf(x.source) === keyOf(r.source));
+  return !earlier.length || (quoteOf(r) !== '' && earlier.every((x) => quoteOf(x) !== '' && quoteOf(x) !== quoteOf(r)));
+}
+const legal = (log) => log.every((r, i) => legalStep(log.slice(0, i), r));
+function oracle(previous, current) {
+  const extends_ = previous.length <= current.length && previous.every((r, i) => same(r, current[i]));
+  if (!(legal(previous) && legal(current) && extends_)) {
+    return { code: 2, changed: [], pending: unresolvedAll(previous, current) };
+  }
+  const heads = [...new Set(current.map((r) => r.id))].map((id) => headOf(current, id));
+  const changed = heads.filter((h) => !(headOf(previous, h.id) && same(headOf(previous, h.id), h)))
+    .map((h) => ({ ...stored(h), previousState: headOf(previous, h.id)?.state ?? null }));
+  const pending = heads.filter((h) => h.state !== 'settled').map(({ id, state: s, summary }) => ({ id, state: s, summary }));
+  return { code: 0, changed, pending };
+}
+const perms = (xs) => (xs.length ? xs.flatMap((x, i) => perms([...xs.slice(0, i), ...xs.slice(i + 1)]).map((p) => [x, ...p])) : [[]]);
+const omit = (r, k) => Object.fromEntries(Object.entries(r).filter(([key]) => key !== k));
+const edits = (r) => [...['settled', 'proposed', 'open'].filter((s) => s !== r.state).map((s) => ({ ...r, state: s })),
+  { ...r, summary: 'Changed words' }, { ...r, source: r.source ? '' : 'thr#m9' }, { ...r, scope: 'other/scope' },
+  { ...r, revision: '9' }, r.supersedes ? omit(r, 'supersedes') : { ...r, supersedes: '1' },
+  { ...r, quote: r.quote === 'ship alpha' ? 'ship beta' : 'ship alpha' }];
+async function cliAsync(args) {
+  const p = Bun.spawn([process.execPath, '--no-env-file', script, ...args], { cwd: repo, stdout: 'pipe', stderr: 'pipe' });
+  const [out, code] = await Promise.all([new Response(p.stdout).text(), p.exited]);
+  try { return { code, json: JSON.parse(out) }; } catch { return { code, json: null }; }
+}
+async function pool(items, size, fn) {
+  const out = [];
+  let next = 0;
+  await Promise.all(Array.from({ length: size }, async () => {
+    while (next < items.length) { const i = next++; out[i] = await fn(items[i]); }
+  }));
+  return out;
+}
+
+test('history property: exit 0 exactly for legal extensions, matching an independent oracle', async () => {
+  const base = [d('alpha'), d('beta', { state: 'proposed' }), settledBy('alpha', 'thr#m1', { quote: 'ship alpha' }),
+    settledBy('beta', 'thr#m1', { quote: 'ship beta' })];
+  const candidates = [...perms(base), ...base.map((_, i) => base.toSpliced(i, 1)),
+    ...base.flatMap((r) => [0, 1, 2, 3, 4].map((j) => base.toSpliced(j, 0, r))),
+    ...base.flatMap((r, i) => edits(r).map((e) => base.toSpliced(i, 1, e)))];
+  const seen = new Set();
+  const pairs = [];
+  const add = (previous, current) => {
+    const key = JSON.stringify([previous.map(stored), current.map(stored)]);
+    if (!seen.has(key)) { seen.add(key); pairs.push([previous, current]); }
+  };
+  for (const c of candidates) {
+    for (let k = 0; k <= base.length; k++) add(base.slice(0, k), c);
+    for (let k = 0; k <= c.length; k++) add(c.slice(0, k), base);
+  }
+  const results = await pool(pairs, 16, async ([previous, current]) => {
+    const { file, prev } = snapshots(previous, current);
+    const res = await cliAsync(['resume', '--file', file, '--previous', prev, '--json']);
+    return { previous, current, res, want: oracle(previous, current) };
+  });
+  const counts = { pairs: pairs.length, legal: 0, exit0Illegal: 0, exit0NonPrefix: 0, settledShownOnFail: 0, exit2Legal: 0,
+    wrongView: 0 };
+  const wrong = [];
+  for (const { previous, current, res, want } of results) {
+    if (want.code === 0) counts.legal++;
+    const got = { code: res.code, changed: res.json?.changed, pending: res.json?.pending };
+    if (want.code === 2 && got.code === 0) {
+      counts.exit0Illegal++;
+      if (!previous.every((r, i) => current[i] && same(r, current[i]))) counts.exit0NonPrefix++;
+    }
+    if (want.code === 2 && got.changed?.some((c) => c.state === 'settled')) counts.settledShownOnFail++;
+    if (want.code === 0 && got.code !== 0) counts.exit2Legal++;
+    if (JSON.stringify(got) !== JSON.stringify(want)) {
+      counts.wrongView++;
+      wrong.push({ previous: previous.map((r) => `${r.id}@${r.revision}`), current: current.map((r) => `${r.id}@${r.revision}`) });
+    }
+  }
+  console.log(`history property counts ${JSON.stringify(counts)}`);
+  expect(counts.legal).toBeGreaterThan(10);
+  expect(wrong.slice(0, 5)).toEqual([]);
+}, 600_000);
+
+test('reordered ids: previous [open A, open B] vs current [open B, open A, settled A] exits 2', () => {
+  const previous = [d('alpha'), d('beta')];
+  const current = [d('beta'), d('alpha'), settledBy('alpha', 'thr#m1')];
+  const { file, prev } = snapshots(previous, current);
+  const res = resume(file, prev);
+  expect([res.code, state(res, 'heads'), res.json.changed, res.json.pending])
+    .toEqual([2, 'fail', [], unresolvedAll(previous, current)]);
+});
+
+test('round 3 finding 1: a broken previous chain shows nothing settled and keeps every id pending', () => {
+  const previous = [d('alpha'), d('beta'), settledBy('alpha', 'thr#m1'), d('alpha', { revision: '9', supersedes: '7' })];
+  const current = [d('alpha'), settledBy('alpha', 'thr#m1')];
+  const { file, prev } = snapshots(previous, current);
+  const res = resume(file, prev);
+  expect([res.code, state(res, 'heads'), res.json.changed, res.json.pending])
+    .toEqual([2, 'fail', [], unresolvedAll(previous, current)]);
+  expect(res.json.removed).toEqual(['beta']);
+});
+
+test('round 3 finding 2: a settlement recorded before the revision it supersedes exits 2', () => {
+  const previous = [d('alpha')];
+  const current = [settledBy('alpha', 'thr#m1'), d('alpha')];
+  const { file, prev } = snapshots(previous, current);
+  const res = resume(file, prev);
+  expect([res.code, state(res, 'heads'), res.json.changed, res.json.pending])
+    .toEqual([2, 'fail', [], unresolvedAll(previous, current)]);
+  expect(state(resume(file, join(dir(), 'absent.json')), 'heads')).toBe('fail');
+  const fresh = join(dir(), 'decisions.json');
+  const rec = record(fresh, current);
+  expect([rec.code, state(rec, 'heads'), existsSync(fresh)]).toEqual([2, 'fail', false]);
+});
+
+test('probed leak: a later unsourced settlement hides the earlier settled row on resume', () => {
+  const previous = [d('alpha')];
+  const current = [d('alpha'), settledBy('alpha', 'thr#m1'), d('alpha', { state: 'settled', revision: '3', supersedes: '2' })];
+  const { file, prev } = snapshots(previous, current);
+  const res = resume(file, prev);
+  expect([res.code, state(res, 'settled-source'), res.json.changed, res.json.pending])
+    .toEqual([2, 'fail', [], unresolvedAll(previous, current)]);
+});
+
+test('a batch retry of [open r1, settled r2] stays exit 0 and writes once', () => {
+  const file = join(dir(), 'decisions.json');
+  const batch = [d('alpha'), settledBy('alpha', 'thr#m1')];
+  const first = record(file, batch);
+  expect([first.code, first.json.written]).toEqual([0, true]);
+  const again = record(file, batch);
+  expect([again.code, again.json.written, again.json.added]).toEqual([0, false, []]);
+  expect(readFileSync(file, 'utf8')).toBe(canonical(batch));
+});
+
+test('a held resume keeps every readable id pending as unresolved', () => {
+  const previous = [d('alpha')];
+  const { file, prev } = snapshots(previous, []);
+  writeFileSync(file, 'not json', { mode: 0o600 });
+  const res = resume(file, prev);
+  expect([res.code, state(res, 'file-structure'), res.json.changed, res.json.removed, res.json.pending])
+    .toEqual([2, 'unknown', [], [], unresolvedAll(previous, [])]);
 });
 
 test('text output ends with a summary line', () => {
