@@ -34,8 +34,10 @@ keep their truncation flag, and unreadable rules set mergeQueueEnabled null,
 so pr-gate holds too.
 Terms, in this fixed order (state pass|fail|unknown|n/a):
   pagination    Every connection read reports hasNextPage false.
-  head-base     The re-read head, base and base branch match the first read.
-                A moved head or base, or a missing re-read, is unknown.
+  head-base     The re-read head, base and base branch match the first read and
+                mergeable is MERGEABLE. CONFLICTING or a DIRTY mergeStateStatus
+                fails. A moved head or base, a missing re-read or UNKNOWN or
+                missing mergeable is unknown.
   checks        Every check completed with success, neutral or skipped and at
                 least one succeeded. Pending is unknown.
   reviews       reviewDecision is not CHANGES_REQUESTED or REVIEW_REQUIRED and
@@ -48,6 +50,9 @@ Terms, in this fixed order (state pass|fail|unknown|n/a):
                 integration_id when set. Skipped, neutral or absent fails; pending
                 or a check without app provenance is unknown. Every active rule
                 type is one this collector evaluates; update and others are unknown.
+                Under strict_required_status_checks_policy a BEHIND mergeStateStatus
+                fails and a state other than CLEAN, UNSTABLE or HAS_HOOKS is unknown.
+                BEHIND without a strict ruleset is unknown.
   merge-queue   An enabled queue with auto-merge has a live entry that is not
                 UNMERGEABLE.
 blockers lists every fail or unknown term in that order. The first is the real
@@ -140,13 +145,18 @@ function ruleList(rules) {
   return { reason: 'missing rules response' };
 }
 
+// A conflict fails even when the re-read is missing, because it blocks every merge.
 function headBase(pr, recheck) {
   const again = recheck?.data?.repository?.pullRequest;
-  if (recheck?.errors?.length || !record(again)) return term('head-base', 'unknown', { reason: 'missing re-read' });
   const keys = ['headRefOid', 'baseRefOid', 'baseRefName'];
-  const moved = keys.filter(key => again[key] !== pr[key]);
-  const evidence = { ...Object.fromEntries(keys.map(key => [key, pr[key]])), moved };
-  return term('head-base', moved.length ? 'unknown' : 'pass', evidence);
+  const moved = recheck?.errors?.length || !record(again) ? null : keys.filter(key => again[key] !== pr[key]);
+  const { mergeable = null, mergeStateStatus = null } = pr;
+  const evidence = { ...Object.fromEntries(keys.map(key => [key, pr[key]])), moved, mergeable, mergeStateStatus };
+  if (mergeable === 'CONFLICTING' || mergeStateStatus === 'DIRTY') return term('head-base', 'fail', { ...evidence, reason: 'merge conflict' });
+  if (!moved) return term('head-base', 'unknown', { ...evidence, reason: 'missing re-read' });
+  if (moved.length) return term('head-base', 'unknown', { ...evidence, reason: 'head or base moved' });
+  if (mergeable !== 'MERGEABLE') return term('head-base', 'unknown', { ...evidence, reason: 'mergeability not computed' });
+  return term('head-base', 'pass', evidence);
 }
 
 function checksTerm(pr, checks, truncated) {
@@ -217,7 +227,19 @@ function mergeMethod(repository, rules) {
 const EVALUATED = ['required_linear_history', 'pull_request', 'merge_queue', 'required_status_checks',
   'creation', 'deletion', 'non_fast_forward'];
 
-function rulesetsTerm(rules, checks) {
+// States GitHub reports only when the head is not behind a required up-to-date base.
+const UP_TO_DATE = ['CLEAN', 'UNSTABLE', 'HAS_HOOKS'];
+
+function upToDate(rules, mergeStateStatus) {
+  const strict = rules.some(rule => rule?.type === 'required_status_checks'
+    && rule.parameters?.strict_required_status_checks_policy === true);
+  if (strict && mergeStateStatus === 'BEHIND') return { strict, state: 'fail', reason: 'head is behind a strict base' };
+  if (strict && !UP_TO_DATE.includes(mergeStateStatus)) return { strict, state: 'unknown', reason: 'cannot prove head is up to date' };
+  if (mergeStateStatus === 'BEHIND') return { strict, state: 'unknown', reason: 'behind under a rule outside rulesets' };
+  return { strict, state: 'pass' };
+}
+
+function rulesetsTerm(rules, checks, mergeStateStatus) {
   if (!rules.rules) return term('rulesets', 'unknown', { reason: rules.reason });
   const types = rules.rules.map(rule => rule?.type ?? null);
   const unevaluated = new Set(types.filter(type => !EVALUATED.includes(type)));
@@ -230,10 +252,11 @@ function rulesetsTerm(rules, checks) {
       if (state !== 'satisfied') found[state].add(check?.context ?? null);
     }
   }
+  const base = upToDate(rules.rules, mergeStateStatus);
   const evidence = { types, ...Object.fromEntries(Object.entries(found).map(([key, set]) => [key, [...set]])),
-    unevaluated: [...unevaluated] };
-  const unsure = found.pending.size || found.unproven.size || unevaluated.size;
-  return term('rulesets', found.missing.size ? 'fail' : unsure ? 'unknown' : 'pass', evidence);
+    unevaluated: [...unevaluated], mergeStateStatus, strict: base.strict, ...(base.reason && { reason: base.reason }) };
+  const unsure = found.pending.size || found.unproven.size || unevaluated.size || base.state === 'unknown';
+  return term('rulesets', found.missing.size || base.state === 'fail' ? 'fail' : unsure ? 'unknown' : 'pass', evidence);
 }
 
 function mergeQueueTerm(rules, { mergeQueueEnabled, autoMergeEnabled, mergeQueueEntry }) {
@@ -260,7 +283,7 @@ export function collect({ pullRequest, repository, rules, recheck }) {
     reviewsTerm(pr, truncated.includes('reviews')),
     threadsTerm(prFile.unresolvedThreads),
     mergeMethod(repository, ruleset),
-    rulesetsTerm(ruleset, checks),
+    rulesetsTerm(ruleset, checks, pr.mergeStateStatus ?? null),
     mergeQueueTerm(ruleset, prFile),
   ];
   return { terms, blockers: blockersOf(terms), prFile };
@@ -272,7 +295,7 @@ const PAGE = 'pageInfo { hasNextPage }';
 const ACTOR = 'author { login __typename }';
 const VARIABLES = 'query($owner: String!, $name: String!, $number: Int!)';
 const QUERY = `${VARIABLES} { repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-  number headRefOid baseRefOid baseRefName body reviewDecision
+  number headRefOid baseRefOid baseRefName body reviewDecision mergeable mergeStateStatus
   autoMergeRequest { enabledAt mergeMethod } mergeQueueEntry { state position }
   reviewRequests(first: 100) { ${PAGE} nodes { requestedReviewer { __typename
     ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { slug } } } }
