@@ -27,7 +27,8 @@ the repository bound in repos.json (see axstack bind). On demand only. A
 missing binding, unsafe HOME or linked ancestor holds. The walk opens HOME,
 then each directory by one name through /proc/self/fd with O_NOFOLLOW, and
 lists and reads only through held descriptors. It keeps UTF-8 text files with
-no NUL byte, read once; a change to device, inode, size, mtime or ctime holds.
+no NUL byte, each read once (repos.json too: the selection reuses the bytes the
+binding came from); a change to device, inode, size, mtime or ctime holds.
 It skips archives, caches, .git trees, writer backups, instruction, settings
 and credential copies, and settings-export JSON. A file over 1 MiB is listed
 and skipped; over 100 MiB in total holds. repos.json is read through the
@@ -139,23 +140,24 @@ function openStateRoot(home) {
 
 // Reads repos.json through the held state root, never by path, and validates those exact bytes with the shared
 // binding rules, so that the authorization record and the selection come from one directory instance.
-function readBinding(rootFd) {
+// `read` keeps the stat and bytes, so that the walk selects exactly the bytes the binding came from.
+function readBinding(rootFd, limit) {
+  let read;
   try {
     const path = at(rootFd, 'repos.json');
     const seen = lstatSync(path);
-    const content = seen.isFile() ? readRegular(path, 1 << 20, seen) : null;
-    if (content?.changed) return { hold: 'repos.json changed while it was read' };
-    const parsed = parseBindings(content ? utf8.decode(content.bytes) : '', seen);
-    return 'hold' in parsed ? parsed : boundRecord(parsed.bindings, 'state');
+    read = { seen, content: seen.isFile() ? readRegular(path, limit, seen) : null };
+    if (read.content?.changed) return { binding: { hold: 'repos.json changed while it was read' }, read };
+    const parsed = parseBindings(read.content ? utf8.decode(read.content.bytes) : '', seen);
+    return { binding: 'hold' in parsed ? parsed : boundRecord(parsed.bindings, 'state'), read };
   } catch (error) {
-    if (error?.code === 'ENOENT') return boundRecord({}, 'state');
-    return { hold: `repos.json cannot be read (${errorReason(error)})` };
+    if (error?.code === 'ENOENT') return { binding: boundRecord({}, 'state'), read };
+    return { binding: { hold: `repos.json cannot be read (${errorReason(error)})` }, read };
   }
 }
 
 /** Reads one candidate once as text; null when it is not an eligible text file. */
-function eligibleText(full, name, limit, seen) {
-  const content = readRegular(full, limit, seen);
+function eligibleText(full, name, limit, seen, content = readRegular(full, limit, seen)) {
   if (content?.changed) return { changed: true };
   const text = content && asText(content.bytes, content.size > limit);
   if (!content || text === null) return { binary: true };
@@ -201,7 +203,12 @@ export function selectState(home, limits = STATE_LIMITS) {
     }
     if (!stat.isFile() || excludedName(name)) return;
     const large = stat.size > limits.file;
-    const item = eligibleText(full, name, large ? PREFIX : limits.file, stat);
+    const limit = large ? PREFIX : limits.file;
+    // repos.json reuses the bytes the binding was read from; any change since then holds.
+    const reused = prefix === '' && name === 'repos.json' && bindingRead ? bindingRead : null;
+    const content = !reused ? undefined : reused.content && !reused.content.changed && sameFile(stat, reused.seen)
+      ? { size: reused.content.size, bytes: reused.content.bytes.subarray(0, limit) } : { changed: true };
+    const item = eligibleText(full, name, limit, stat, content);
     if (item.changed) holds.push(`${label(rel)} changed while it was read`);
     else if (item.binary) binary += 1;
     else if (item.excluded) return;
@@ -242,13 +249,14 @@ export function selectState(home, limits = STATE_LIMITS) {
       }
     }
   };
+  let bindingRead;
   const root = openStateRoot(home);
   /** @type {{hold?: string, record?: {id: number, ownerId: number, fullName: string}}} */
   let binding = { hold: root.hold };
   if (root.hold) holds.push(root.hold);
   else {
     try {
-      binding = readBinding(root.fd);
+      ({ binding, read: bindingRead } = readBinding(root.fd, limits.file));
       walk(root.fd, '');
     } finally {
       closeSync(root.fd);
