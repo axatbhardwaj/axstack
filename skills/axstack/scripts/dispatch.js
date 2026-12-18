@@ -95,7 +95,8 @@ Reviewer: supply every --author-lab as a lab or complete writer model ID; provid
   proxies exit 1. Without --author-lab it holds before probing, even with --exclude; only
   --purpose peer permits human work without a lab.
 Output: every pick names a sanitized reason (preference, pacing, pin or incumbent).
-  --round counts all attempts. Cap 2, or 3 for --security (including sensitive paths).
+  Owner and driver Opus targets use medium, including a driver pin. --security keeps these targets at high.
+  Reviewer --round counts all attempts. Cap 2, or 3 for --security (including sensitive paths).
   --after-council requires --round and owner verification of three proposals and three judgments against T3 history.
   One extra window only (absolute 4 or 5). Recovery never grants approval.
 Read-only: reads settings, quota cache (90s fresh / 6h stale fallback and holds),
@@ -557,7 +558,7 @@ export async function dispatch(f) {
   const request = {
     role, pools: g.pools, settings: loaded?.settings, lab: f['--lab'], authorLabs: f['--author-lab'],
     exclude: f['--exclude'], mode: f['--mode'], purpose: f['--purpose'], tokens: f['--tokens'] === undefined ? undefined : Number(f['--tokens']),
-    phase: f['--phase'], budget: f['--budget'],
+    phase: f['--phase'], budget: f['--budget'], security: f['--security'],
   };
   // The first read picks once and alone decides which seats are missing and why; no catalog is ever merged.
   const plan = role === 'axstack-council' || role === 'axstack-scout' ? planCouncil({ ...request, catalogs }) : null;
