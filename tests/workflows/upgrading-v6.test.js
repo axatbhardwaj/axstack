@@ -8,16 +8,42 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 // following `text` block lists output the line must contain. `before=M` marks
 // the 5.0.0 behavior of that line. Nothing is substituted and only the
 // entrypoints below run, so that the page cannot execute anything else.
+// `check=NAME` ties a changed line to one cell of the grid below.
 // Set UPGRADE_V6_BEFORE_ROOT to an extracted `git archive v5.0.0` to replay
 // each scenario on 5.0.0 through its last `before=` line.
 const root = `${import.meta.dir}/../..`;
 const guide = readFileSync(`${root}/docs/upgrading-v6.md`, 'utf8');
-const titles = ['Dispatch inputs', 'Fleet snapshots with hosts', 'Overviews that were dense', 'Council packet credits'];
+const titles = ['Dispatch inputs', 'Fleet snapshots with hosts', 'Overviews that were dense', 'Council packet credits',
+  'Relaxed inputs'];
+// Each changed check lists every 5.0.0 outcome it now changes, as `before>after`, so that a missing cell fails
+// here instead of in review. A cell with a flag runs as an export probe below.
+const GRID = {
+  'dispatch-capabilities': ['0>1', '2>1'],
+  'dispatch-now': ['0>1', '2>1'],
+  'fleet-hosts': ['0>1', '2>1'],
+  'overview-shape': ['0>1', '3>1 --svg-out', '3>1 --figure-out'],
+  'overview-labels': ['0>1', '3>1 --svg-out'],
+  'council-credit': ['0>2'],
+  'council-relaxed': ['2>0'],
+  'digest-help': ['2>0'],
+};
+// Export probes run outside the guide runner, so that its ban on --svg-out and --browser stays intact.
+// Chromium is always missing. The last two are controls, because figure export skips the label check
+// and a missing renderer still stops first.
+const EXPORTS = [
+  { check: 'overview-shape', file: 'overview-before.md', flag: '--svg-out', before: 3, exit: 1,
+    says: 'must be a flowchart TB' },
+  { check: 'overview-shape', file: 'overview-flat.md', flag: '--figure-out', before: 3, exit: 1,
+    says: 'at least one subgraph' },
+  { check: 'overview-labels', file: 'overview-wide.md', flag: '--svg-out', before: 3, exit: 1, says: 'is below 12px' },
+  { file: 'overview-wide.md', flag: '--figure-out', before: 3, exit: 3, says: 'Chromium unavailable' },
+  { file: 'overview-before.md', flag: '--pele', before: 3, exit: 3, says: 'renderer: missing' },
+];
 // Each entrypoint allows only the flags its scenarios need, and every file argument is one plain fixture
 // name, so that the page cannot reach other paths, export files, start a browser or probe live services.
 const FILE = /^[\w-]+\.(json|md)$/;
 const TIME = /^\d{4}-\d\d-\d\d(T\d\d:\d\d:\d\dZ)?$/;
-const WORD = /^[\w-]+$/;
+const WORD = /^[A-Za-z0-9][\w-]*$/;
 const entrypoints = {
   'axstack dispatch': {
     script: ['bin/axstack.js', 'dispatch'],
@@ -32,6 +58,9 @@ const entrypoints = {
   },
   'bun skills/axstack/scripts/ticket-check.js': {
     script: ['skills/axstack/scripts/ticket-check.js'], flags: { '--spec': FILE },
+  },
+  'bun skills/axstack/scripts/pr-digest.js': {
+    script: ['skills/axstack/scripts/pr-digest.js'], flags: { '--help': null },
   },
 };
 
@@ -102,14 +131,22 @@ function play({ blocks }, helpers, last = blocks.length, before = false) {
   return exits;
 }
 
-test('the upgrade guide has four scenarios with safe files, allowlisted commands and stated exits', () => {
+const changed = (block) => {
+  const { exit, before } = stated(block);
+  return block.lang === 'sh' && before !== undefined && before !== exit;
+};
+
+test('the upgrade guide has five scenarios with safe files, allowlisted commands and stated exits', () => {
   expect(scenarios.map(({ title }) => title)).toEqual(titles);
   for (const { title, blocks } of scenarios) {
-    expect(blocks.some(({ info }) => /\bbefore=0\b/.test(info)), title).toBe(true);
+    expect(blocks.some(changed), title).toBe(true);
     for (const block of blocks) {
       if (isFile(block)) expect(safePath(block.info), block.info).toBe(true);
       if (block.lang !== 'sh') continue;
-      for (const value of Object.values(stated(block))) expect([0, 1, 2], block.info).toContain(Number(value));
+      const { exit, before } = stated(block);
+      for (const value of [exit, before].filter(v => v !== undefined)) {
+        expect([0, 1, 2], block.info).toContain(Number(value));
+      }
       for (const line of block.body.split('\n').filter(Boolean)) expect(() => command(line, root)).not.toThrow();
     }
   }
@@ -127,7 +164,52 @@ test('the guide runner refuses flags, paths and live probes outside its scenario
     'bun skills/axstack/scripts/mermaid-check.js --overview overview.md other.md',
     'bun skills/axstack/scripts/ticket-check.js tickets.json',
     'bun skills/axstack/scripts/other.js',
+    'axstack dispatch --settings settings.json --usage-file usage.json --phase -h --json',
+    'axstack dispatch --settings settings.json --usage-file usage.json --role --help --json',
+    'bun skills/axstack/scripts/pr-digest.js --input digest.json',
   ]) expect(() => command(line, root), line).toThrow();
+});
+
+test('every changed exit is one declared grid cell, and every grid cell is covered', () => {
+  const found = [];
+  for (const block of scenarios.flatMap(({ blocks }) => blocks)) {
+    if (block.lang !== 'sh') continue;
+    const { exit, before, check } = stated(block);
+    if (!changed(block)) {
+      expect(check, block.info).toBeUndefined();
+      continue;
+    }
+    expect(Object.keys(GRID), block.info).toContain(check);
+    found.push(`${check} ${before}>${exit}`);
+  }
+  for (const { check, before, exit, flag } of EXPORTS) if (check) found.push(`${check} ${before}>${exit} ${flag}`);
+  const declared = Object.entries(GRID).flatMap(([check, cells]) => cells.map(cell => `${check} ${cell}`));
+  expect([...new Set(found)].sort()).toEqual(declared.sort());
+});
+
+test('export probes change only where the grid says, and the controls keep exit 3', () => {
+  const file = (name) => scenarios.flatMap(({ blocks }) => blocks).find(({ info }) => info === name).body;
+  const tmp = (process.env.TMPDIR || '/tmp').replace(/\/+$/, '');
+  const dir = realpathSync(mkdtempSync(`${tmp}/upgrading-v6-export-`));
+  const env = { HOME: dir, PATH: process.env.PATH, TMPDIR: dir, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' };
+  try {
+    for (const probe of EXPORTS) {
+      writeFileSync(`${dir}/${probe.file}`, file(probe.file), { mode: 0o600 });
+      const args = probe.flag === '--pele' ? ['--pele', `${dir}/missing-pele.js`]
+        : [probe.flag, `${dir}/out`, '--browser', `${dir}/missing-chromium`];
+      const roots = [[root, probe.exit], [process.env.UPGRADE_V6_BEFORE_ROOT, probe.before]].filter(([path]) => path);
+      for (const [helpers, exit] of roots) {
+        const script = `${helpers}/skills/axstack/scripts/mermaid-check.js`;
+        const argv = [process.execPath, '--no-env-file', script, '--overview', ...args, probe.file];
+        const result = Bun.spawnSync(argv, { cwd: dir, env });
+        const out = `${result.stdout}${result.stderr}`;
+        expect(result.exitCode, `${helpers} ${probe.flag} ${probe.file}\n${out}`).toBe(exit);
+        if (helpers === root) expect(out, probe.file).toContain(probe.says);
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // Changing the packet changes what the judges ranked, so that the fix must show three fresh judgments.
@@ -148,7 +230,6 @@ for (const title of titles) {
   test(`upgrade guide scenario: ${title}`, () => {
     const scenario = scenarios.find(item => item.title === title);
     const exits = play(scenario, root);
-    expect(exits.some(Boolean), title).toBe(true);
     expect(exits.at(-1), title).toBe(0);
     const before = process.env.UPGRADE_V6_BEFORE_ROOT;
     if (before) play(scenario, before, scenario.blocks.findLastIndex(({ info }) => /\bbefore=/.test(info)) + 1, true);
