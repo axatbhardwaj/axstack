@@ -1,6 +1,5 @@
 import { expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
 
 const root = `${import.meta.dir}/../..`;
 const guide = readFileSync(`${root}/docs/guides.md`, 'utf8');
@@ -11,7 +10,7 @@ const checker = 'bun skills/axstack/scripts/ticket-check.js';
 function run(dir, script) {
   const result = Bun.spawnSync(['/bin/bash', '-e', '-c', script], {
     cwd: dir, stdout: 'pipe', stderr: 'pipe',
-    env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: dir },
+    env: { PATH: `${process.execPath.slice(0, process.execPath.lastIndexOf('/'))}:/usr/bin:/bin`, HOME: dir },
   });
   return { code: result.exitCode, out: `${result.stdout}${result.stderr}` };
 }
