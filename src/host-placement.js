@@ -45,15 +45,36 @@ export const FACT_TYPES = Object.freeze({
 });
 
 const isName = (value) => typeof value === 'string' && value !== '';
-// Copies a list of names into a fresh array, or returns null. Every index must
-// be an own element and the array must carry no other own keys, because sparse
-// holes or shadowed methods must not grant or throw.
+const isObject = (value) => typeof value === 'object' && value !== null;
+
+// Raised when an input is not plain data, so the caller can answer unknown.
+class Malformed extends Error {}
+
+// Reads one own data property, refusing accessors, because a getter could
+// answer differently on each read or throw. Inherited properties read as
+// missing, because plain data carries its fields on the object itself.
+function own(object, key) {
+  if (!isObject(object)) throw new Malformed();
+  const descriptor = Reflect.getOwnPropertyDescriptor(object, key);
+  if (descriptor === undefined) return undefined;
+  if (!('value' in descriptor)) throw new Malformed();
+  return descriptor.value;
+}
+
+// Copies a list of names into a fresh array. Its own keys must be exactly the
+// indexes and `length`, because hidden methods, symbols or holes must not
+// grant or throw. Arrays list index keys first and `length` next, so the
+// count and the position of `length` prove there is nothing else.
 function nameList(value) {
-  if (!Array.isArray(value) || Object.keys(value).length !== value.length) return null;
+  if (!Array.isArray(value)) throw new Malformed();
+  const length = own(value, 'length');
+  const keys = Reflect.ownKeys(value);
+  if (keys.length !== length + 1 || keys[length] !== 'length') throw new Malformed();
   const names = [];
-  for (let index = 0; index < value.length; index++) {
-    if (!Object.hasOwn(value, index) || !isName(value[index])) return null;
-    names.push(value[index]);
+  for (let index = 0; index < length; index++) {
+    const name = own(value, index);
+    if (!isName(name)) throw new Malformed();
+    names.push(name);
   }
   return names;
 }
@@ -61,34 +82,49 @@ function nameList(value) {
 // A card must name its host in the card name grammar and list task classes as
 // string arrays, because a reserved name like _invalid must never pass as a
 // real host and a malformed list could throw or grant a task by accident.
-// A card's own fields copied into fresh arrays, or null when malformed.
 function readCard(card) {
-  const accepts = nameList(card.accepts);
-  const denies = nameList(card.denies);
-  return validHostname(card.host) !== null && accepts && denies ? { host: card.host, accepts, denies } : null;
+  const host = own(card, 'host');
+  const accepts = nameList(own(card, 'accepts'));
+  const denies = nameList(own(card, 'denies'));
+  if (validHostname(host) === null) throw new Malformed();
+  return { host, accepts, denies };
+}
+
+// A fact's value when it is an own observed fact, typed and from this exact
+// sample. Untyped facts such as container-access are never read.
+function readFact(facts, name, observedAt) {
+  const valid = FACT_TYPES[name];
+  if (!valid || facts === undefined) return undefined;
+  const fact = own(facts, name);
+  if (!isObject(fact)) return undefined;
+  const state = own(fact, 'state');
+  const value = own(fact, 'value');
+  const at = own(fact, 'observedAt');
+  return state === 'observed' && at === observedAt && valid(value) ? value : undefined;
+}
+
+// The observation's own fields and the required facts, each read once.
+function readObservation(observation, names) {
+  const host = own(observation, 'host');
+  const observedAt = own(observation, 'observedAt');
+  const facts = own(observation, 'facts');
+  if (facts !== undefined && !isObject(facts)) throw new Malformed();
+  const values = names.map((name) => [name, readFact(facts, name, observedAt)]);
+  return { host, observedAt, values };
 }
 
 function observationProblem(card, observation, nowMs, maxAgeMs) {
-  if (!observation) return 'no observation';
   if (!isTime(nowMs)) return 'nowMs is not a safe non-negative integer';
   if (!isTime(maxAgeMs)) return 'maxAgeMs is not a safe non-negative integer';
   if (!isTime(observation.observedAt)) return 'observation observedAt is not a safe non-negative integer';
-  if (!isName(observation.host)) return 'observation host is unknown';
+  // Only a host in the card grammar may reach a reason, because remote text must never be echoed.
+  if (validHostname(observation.host) === null) return 'observation host is unknown';
   if (observation.host !== card.host) {
     return `observation host ${observation.host} does not match card host ${card.host}`;
   }
   const age = nowMs - observation.observedAt;
   if (age >= 0 && age <= maxAgeMs) return null;
   return age < 0 ? 'observation is from the future' : `observation is older than ${maxAgeMs} ms`;
-}
-
-// A fact counts only when it is observed, typed and from this exact sample.
-// Untyped facts such as container-access never count.
-function observedValue(observation, name) {
-  const fact = observation.facts?.[name];
-  const valid = FACT_TYPES[name];
-  if (!valid || fact?.state !== 'observed' || fact.observedAt !== observation.observedAt) return undefined;
-  return valid(fact.value) ? fact.value : undefined;
 }
 
 function unknownReason(name) {
@@ -98,27 +134,49 @@ function unknownReason(name) {
   return `${name} is unknown`;
 }
 
-/**
- * Places one task class on one host. Card rows run first, then the envelope
- * and then each required fact. Invalid inputs read unknown and never throw,
- * so one bad host cannot abort a fleet view. Only an unknown task class
- * throws, because that is a programming error.
- */
-export function classify({ card, observation, task, nowMs, maxAgeMs = 60000 }) {
-  if (!TASK_CLASSES.includes(task)) throw new Error(`unknown task class: ${task}`);
-  if (!card) return { state: 'unknown', reason: 'no host card' };
-  const safe = readCard(card);
-  if (!safe) return { state: 'unknown', reason: 'malformed host card' };
-  if (safe.denies.includes(task)) return { state: 'excluded', reason: 'denied by host card' };
-  if (!safe.accepts.includes(task)) return { state: 'excluded', reason: 'not accepted by host card' };
+// Runs one reader and turns any malformed input into null.
+function attempt(read) {
+  try {
+    return read();
+  } catch {
+    return null;
+  }
+}
 
-  const problem = observationProblem(safe, observation, nowMs, maxAgeMs);
+/**
+ * Places one task class on one host from plain data, such as parser output or
+ * JSON. Every input property is read once into a local value and only those
+ * values are checked, so getters and prototypes cannot change an answer.
+ * Card rows run first, then the envelope and then each required fact. Invalid
+ * inputs read unknown and never throw, so one bad host cannot abort a fleet
+ * view. Only an unknown task class throws, because that is a programming error.
+ */
+export function classify(input) {
+  const task = attempt(() => own(input, 'task'));
+  if (!TASK_CLASSES.includes(task)) throw new Error(`unknown task class: ${task}`);
+  const fields = attempt(() => ({
+    card: own(input, 'card'),
+    observation: own(input, 'observation'),
+    nowMs: own(input, 'nowMs'),
+    maxAgeMs: own(input, 'maxAgeMs'),
+  }));
+  if (!fields) return { state: 'unknown', reason: 'malformed input' };
+  if (fields.card === undefined || fields.card === null) return { state: 'unknown', reason: 'no host card' };
+  const card = attempt(() => readCard(fields.card));
+  if (!card) return { state: 'unknown', reason: 'malformed host card' };
+  if (card.denies.includes(task)) return { state: 'excluded', reason: 'denied by host card' };
+  if (!card.accepts.includes(task)) return { state: 'excluded', reason: 'not accepted by host card' };
+
+  if (fields.observation === undefined || fields.observation === null) return { state: 'unknown', reason: 'no observation' };
+  const observation = attempt(() => readObservation(fields.observation, REQUIRED_FACTS[task]));
+  if (!observation) return { state: 'unknown', reason: 'malformed observation' };
+  const maxAgeMs = fields.maxAgeMs === undefined ? 60000 : fields.maxAgeMs;
+  const problem = observationProblem(card, observation, fields.nowMs, maxAgeMs);
   if (problem) return { state: 'unknown', reason: problem };
 
-  const required = REQUIRED_FACTS[task].map((name) => [name, observedValue(observation, name)]);
-  const falseFact = required.find(([, value]) => value === false);
+  const falseFact = observation.values.find(([, value]) => value === false);
   if (falseFact) return { state: 'excluded', reason: `${falseFact[0]} is false` };
-  const unknownFact = required.find(([, value]) => value === undefined);
+  const unknownFact = observation.values.find(([, value]) => value === undefined);
   if (unknownFact) return { state: 'unknown', reason: unknownReason(unknownFact[0]) };
   return { state: 'eligible', reason: 'required facts observed' };
 }
