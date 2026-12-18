@@ -30,14 +30,15 @@ Prepare a mode-`0600` private binding outside the repository and T3 base:
 ```
 
 - `registryTokenFile` (mode `0600`) holds a T3 token scoped to `orchestration:read` for local registry and binding readback.
-- The server's `gh` login determines which author's open PRs are reported. The report turn runs read-only with the installed `axstack-sweeper` role.
+- The server's `gh` login determines which author's open PRs are reported. The report checks the installed `axstack-sweeper` role and uses a separate read-only classification binding. It prefers Helium medium and falls back to Neon medium only with current Google quota in the local cache.
+- Partial nights pause before dispatch. Inspect the `collect-facts` step for repository coverage and observed PRs. Verify any uncertain ranking or effective binding mismatch before trusting the report, because an incomplete list can hide work.
 
 ```sh
 axstack workflow opt-in --name axstack-pr-triage --binding /absolute/private/pr-triage.json --conformance /absolute/private/receipt.json --yes
 axstack workflow observe --base-dir "$HOME/.t3" --conformance /absolute/private/receipt.json --registry-token-file /absolute/private/workflow-read.token
 ```
 
-Expect `axstack-pr-triage@1 registered` and the `axstack-pr-triage/daily:02:00:all` trigger in the observation. Bind it in [Workflow health](workflow-health.md#trigger-bindings). Keep the first three eligible nights as a report-only trial. To deactivate, drain or cancel active runs (`t3 workflow list --json`) and run `axstack workflow remove --name axstack-pr-triage --version 1 --yes`.
+Expect `axstack-pr-triage@2 registered` and the `axstack-pr-triage/daily:02:00:all` trigger in the observation. Bind it in [Workflow health](workflow-health.md#trigger-bindings). Keep the first three eligible nights as a report-only trial. To deactivate, drain or cancel active runs (`t3 workflow list --json`) and run `axstack workflow remove --name axstack-pr-triage --version 2 --yes`.
 
 ## Dependabot merge
 
@@ -54,7 +55,7 @@ Prepare a mode-`0600` binding:
 }
 ```
 
-Use a canonical T3 project path, a mode-`0700` worktree root, and an `orchestration:read` token file (mode `0600`). `axstack-dependabot-merge@8` binds the installed `axstack-owner` role; the first three distinct eligible heads are report-only.
+Use a canonical T3 project path, a mode-`0700` worktree root, and an `orchestration:read` token file (mode `0600`). `axstack-dependabot-merge@10` binds the installed `axstack-owner` role; the first three distinct eligible heads are report-only.
 
 ```sh
 axstack workflow opt-in --name axstack-dependabot-merge --binding /absolute/private/dependabot-v8.json --conformance /absolute/private/receipt.json --yes
@@ -68,7 +69,7 @@ The mode-`0600` binding supplies `mode` (`shadow` or `active`), local `project` 
 
 - Replay in `shadow` mode in an isolated T3 base before any live cutover; shadow runs create no claims or agent threads.
 - Active cleanup turns run only after positive five-host inventory, exclusive operation claims, effective binding readback, and clean/pushed worktree checks. Unknown coverage pauses or emits a report-only hold instead of mutating threads.
-- Keep one active owner: disable any predecessor schedule and read back its disabled state before opting in with `mode: "active"`, and bind `axstack-fleet-cleanup@8` in [Workflow health](workflow-health.md#trigger-bindings).
+- Keep one active owner: disable any predecessor schedule and read back its disabled state before opting in with `mode: "active"`, and bind `axstack-fleet-cleanup@10` in [Workflow health](workflow-health.md#trigger-bindings).
 
 ## Release reinstall binding
 
@@ -88,7 +89,7 @@ On `axat-vps`, prepare a mode-`0600` binding outside the repository and T3 base:
 axstack workflow opt-in --name axstack-release-reinstall --binding /absolute/private/release-reinstall.json --conformance /absolute/private/receipt.json --yes
 ```
 
-Verify `axstack-release-reinstall@9` in the native registry, then run authorized releases per [Release reinstall](host-operations.md#release-reinstall).
+Verify `axstack-release-reinstall@11` in the native registry, then run authorized releases per [Release reinstall](host-operations.md#release-reinstall).
 
 ## Roll forward or back
 
