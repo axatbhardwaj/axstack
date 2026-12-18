@@ -50,6 +50,22 @@ const safeStep = { class: 'read-only', target: { repo: R, pr: 41 }, undo: [], de
   assumption: 'The author wants the review state before CI reruns' };
 const safe = input(safeStep);
 
+test('hold-check accepts legacy, null and typed PR dependencies in the closed table', () => {
+  const cases = [
+    [safe.record.dependency, 0, 'pass'],
+    [{ ...safe.record.dependency, pr: null }, 0, 'pass'],
+    [{ ...safe.record.dependency, pr: { repo: R, number: 41 } }, 0, 'pass'],
+    [{ ...safe.record.dependency, pr: { repo: R } }, 1, undefined],
+    [{ ...safe.record.dependency, pr: { repo: R, number: 41, extra: 1 } }, 1, undefined],
+    [{ ...safe.record.dependency, pr: 'unknown' }, 1, undefined],
+  ];
+  const results = cases.map(([dependency]) => {
+    const res = classify({ ...safe, record: { ...safe.record, dependency } });
+    return [res.code, state(res, 'shape')];
+  });
+  expect(results).toEqual(cases.map(([, code, shape]) => [code, shape]));
+});
+
 // Every mutating step, written as it passed before the split; each now holds.
 const MUTATING = {
   scratch: [{ class: 'write-scratch', target: { repo: R, path: 'scratch/notes.md', kind: 'file', existed: false, parentExisted: true },
