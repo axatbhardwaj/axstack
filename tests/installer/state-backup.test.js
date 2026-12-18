@@ -989,6 +989,39 @@ test('without /proc/self/fd the walk holds with exit 2 and JSON', () => {
   expect(JSON.parse(output)).toMatchObject({ action: 'hold', files: [], holds: ['.local cannot be opened (ENOENT)'] });
 });
 
+test('a missing HOME at the walk holds instead of throwing', () => {
+  const missing = selectState(`${home}/gone`);
+  expect(missing.files).toEqual([]);
+  expect(missing.holds).toEqual(['HOME cannot be opened (ENOENT)']);
+});
+
+test('a state root that disappears before the walk makes the exported stateBackup hold, not throw', () => {
+  const entry = `${tmp}/vanish.mjs`;
+  writeFileSync(entry, `import fs from 'node:fs';
+import { mock } from 'bun:test';
+const real = { ...fs };
+mock.module('node:fs', () => ({ ...real, openSync(path, ...rest) {
+  // Only the walk sees HOME vanish; the earlier checks still find it.
+  if (path === ${JSON.stringify(home)} && new Error().stack.includes('selectState')) {
+    throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+  }
+  return real.openSync(path, ...rest);
+} }));
+const { stateBackup } = await import(${JSON.stringify(`${import.meta.dir}/../../src/state-backup.js`)});
+try {
+  console.log(JSON.stringify(stateBackup({ home: ${JSON.stringify(home)}, hostname: () => 'testhost' })));
+} catch (error) {
+  console.log(JSON.stringify({ threw: String(error) }));
+}
+`);
+  const result = Bun.spawnSync([process.execPath, entry], { env: { PATH: Bun.env.PATH, HOME: home, TMPDIR: tmp } });
+  const plan = JSON.parse(result.stdout.toString());
+  expect(plan.threw).toBeUndefined();
+  expect(plan.action).toBe('hold');
+  expect(plan.files).toEqual([]);
+  expect(plan.holds).toContain('HOME cannot be opened (ENOENT)');
+});
+
 function runCli(...args) {
   const result = Bun.spawnSync([process.execPath, cli, ...args], {
     env: { HOME: home, PATH: Bun.env.PATH, TMPDIR: tmp, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' }, timeout: 10000,
