@@ -133,11 +133,48 @@ function validWake(w) {
     && (PR_SCOPE.test(w.scope) || /^https?:\/\//i.test(w.id) || /^(?:pr|pull)[-#]\d+$/i.test(w.id));
   return !prWatch || canonicalPrUrl(w.id);
 }
-const longString = (v) => (typeof v === 'string' ? v.length > 1024 : Array.isArray(v) || isObj(v) ? Object.values(v).some(longString) : false);
+// ---- Shape pass: one bounded, iterative walk shared by read and build ------------------------------
+export const MAX_DEPTH = 16;
+export const MAX_NODES = 16384;
+const SCHEMA_FIELDS = new Set(['schemaVersion', 'recordType', 'runId', 'recordedAt', 'owner', 'conditionId', 'diagnosis', 'authority',
+  'nextAction', 'wake', 'lifetime', 'cleanupOwner', 'waitKind', 'pause', 'dependency', 'lastMeaningfulProgress', 'nextEligibleCheck',
+  'outcome', 'evidence', 'cleanup', 'snoozeUntil']);
+export const OTHER_FIELD = 'other';
+// Walks a parsed value with an explicit stack: the root is level 1 and counts as one node, and each container's
+// children are charged before any is enqueued, so that a wide array never builds a large worklist and a deep one never
+// recurses. It stops at the first breach. Findings carry schema-owned top-level field ids only: every other key maps to
+// OTHER_FIELD, so that no input key name reaches a diagnostic.
+export function inspectShape(root) {
+  const long = new Set();
+  const found = (breach) => ({ long: [...long], depth: breach === 'depth', size: breach === 'size' });
+  if (root === null || typeof root !== 'object') return found(null);
+  let nodes = 1;
+  for (const stack = [[root, 1, null]]; stack.length;) {
+    const [value, level, field] = stack.pop();
+    const keys = Array.isArray(value) ? null : Object.keys(value);
+    const count = keys ? keys.length : value.length;
+    nodes += count;
+    if (nodes > MAX_NODES) return found('size');
+    for (let i = 0; i < count; i++) {
+      const key = keys ? keys[i] : i;
+      const child = value[key];
+      const id = field ?? (typeof key === 'string' && SCHEMA_FIELDS.has(key) ? key : OTHER_FIELD);
+      if (typeof child === 'string') {
+        if (child.length > 1024) long.add(id);
+      } else if (child !== null && typeof child === 'object') {
+        if (level + 1 > MAX_DEPTH) return found('depth');
+        stack.push([child, level + 1, id]);
+      }
+    }
+  }
+  return found(null);
+}
 
-// Returns problem field names only, never field values.
-export function validateWaitRecord(r) {
+// Returns problem field names only, never field values. A shape breach stops validation, so that no later check walks
+// an unbounded value. shape lets build pass the one pass it already ran on the raw input.
+export function validateWaitRecord(r, shape = inspectShape(r)) {
   if (!isObj(r)) return ['record is not an object'];
+  if (shape.depth || shape.size) return [shape.depth ? 'nesting depth' : 'structure size'];
   const checks = [
     ['schemaVersion', r.schemaVersion === 2], ['recordType', ['waiting-turn', 'closing'].includes(r.recordType)],
     ['runId', validId(r.runId)], ['recordedAt', instant(r.recordedAt)], ['owner', identity(r.owner)],
@@ -146,7 +183,7 @@ export function validateWaitRecord(r) {
     ['nextAction', isObj(r.nextAction) && text(r.nextAction.action) && text(r.nextAction.mode) && pointer(r.nextAction.evidence)],
     ['wake', validWake(r.wake)],
     ['lifetime', isObj(r.lifetime) && text(r.lifetime.scope) && instant(r.lifetime.expiresAt)],
-    ['cleanupOwner', identity(r.cleanupOwner)], ['string length', !longString(r)],
+    ['cleanupOwner', identity(r.cleanupOwner)], ['string length', shape.long.length === 0],
   ];
   if (r.recordType === 'waiting-turn') {
     checks.push(['waitKind', WAIT_KINDS.includes(r.waitKind)], ['pause', typeof r.pause === 'boolean'],
@@ -531,7 +568,7 @@ const strictText = (bytes) => {
   try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); } catch { return null; }
 };
 // Problem names only: a known field name or a fixed phrase, never an input value or an unknown key's name.
-function factProblems(facts, record) {
+function factProblems(facts, record, shape) {
   // A string own key only, so that constructor, __proto__ or an object never selects a key set.
   const type = typeof facts.recordType === 'string' && Object.hasOwn(RECORD_KEYS, facts.recordType) ? facts.recordType : null;
   const allowed = RECORD_KEYS[type ?? 'waiting-turn'];
@@ -547,9 +584,9 @@ function factProblems(facts, record) {
   }
   // read takes owner.threadId as --thread, so both thread ids follow its pattern.
   for (const who of ['owner', 'cleanupOwner']) if (isObj(facts[who]) && !validId(facts[who].threadId)) problems.push(`${who}.threadId`);
-  for (const problem of validateWaitRecord(record).map(String)) {
+  for (const problem of validateWaitRecord(record, shape).map(String)) {
     if (problem !== 'string length') problems.push(problem);
-    else problems.push(...Object.keys(record).filter((k) => longString(record[k])).map((k) => `${k} (a string over 1024 characters)`));
+    else problems.push(...shape.long.map((id) => (id === OTHER_FIELD ? 'an unknown key' : `${id} (a string over 1024 characters)`)));
   }
   return [...new Set(problems)];
 }
@@ -576,9 +613,12 @@ function buildCommand(args, io) {
   }
   if (o.input === undefined) throw new Usage('build needs --input');
   const facts = readFacts(o.input);
-  const { schemaVersion: _supplied, ...rest } = facts;
+  // The one shape pass runs on the raw input before any copy, spread, validation or JSON.stringify.
+  const shape = inspectShape(facts);
+  const breach = shape.depth ? 'nesting depth' : shape.size ? 'structure size' : null;
+  const { schemaVersion: _supplied, ...rest } = breach ? {} : facts;
   const record = { schemaVersion: 2, ...rest };
-  const problems = factProblems(facts, record);
+  const problems = breach ? [breach] : factProblems(facts, record, shape);
   if (!problems.length && Buffer.byteLength(JSON.stringify(record, null, 2)) > MAX_BLOCK) problems.push('record over 16 KiB');
   const ok = problems.length === 0;
   const factsTerm = ok ? term('facts', 'pass', 'validateWaitRecord accepts the record and every key and thread id is valid')
