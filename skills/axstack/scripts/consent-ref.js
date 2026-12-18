@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 export const TERMS = ['source', 'author', 'quote', 'scope', 'expiry', 'revocation'];
 const MAX_INPUT_BYTES = 4 * 1024 * 1024;
 // One-way list: a match can only make revocation unknown and never clears a hold.
-const REVOKE = /\b(?:revok\w*|stop\w*|no longer|withdr[ae]w\w*|cancel\w*|don'?t|do not)\b/i;
+const REVOKE = /\b(?:revok\w*|stop\w*|no longer|no more|never|halt\w*|paus\w*|hold off|withdr[ae]w\w*|cancel\w*|don'?t|do not)\b/i;
 
 export const HELP = `Usage:
   bun --no-env-file scripts/consent-ref.js check --input FILE [--now ISO] [--json]
@@ -28,13 +28,15 @@ Terms, in this order: ${TERMS.join(', ')} ({term, state, evidence}; state pass|f
   author      the source message has createdBy "user". T3 relays from agents (type user_message with
               createdBy "agent") and any other author fail. A missing author or message is unknown.
   quote       reference.quote is a verbatim, case-sensitive substring of the source message text.
-  scope       action, repo and target each appear in the quote as whole words (case-insensitive,
-              not inside a longer name of letters, digits, _, - or /), else the reference is widened.
+  scope       action (case-insensitive), repo and target (case-sensitive) each appear in the quote as
+              whole names: not inside a longer name of letters, digits, _, -, /, @, : or a dot that
+              continues the name (a sentence-final dot ends it). Otherwise the reference is widened.
   expiry      expiresAt (zoned ISO) is after --now; absent is n/a; unparseable is unknown.
-  revocation  a createdBy "user" message after the source message (by createdAt, else by position) that
-              names the action as a whole word together with a revoke, stop, no longer, withdraw,
-              cancel, don't or do not word makes the term unknown. Without the source message it is
-              unknown.
+  revocation  the source message itself, or a createdBy "user" message after it by position or by
+              createdAt, that names a stem of an action word (merge also matches merging) together with
+              a revoke, stop, no longer, no more, never, halt, pause, hold off, withdraw, cancel, don't
+              or do not word (curly apostrophes count) makes the term unknown, so a negated or later
+              withdrawn consent fails closed. Without the source message or an action word it is unknown.
 Missing fields are unknown and present wrong values fail.
 
 Exit 0 only when every applicable term passes, 1 for invalid input or usage, 2 for any fail or unknown.
@@ -47,8 +49,11 @@ const nonblank = value => typeof value === 'string' && value.trim().length > 0;
 const missing = value => value === undefined || value === null;
 const term = (name, state, evidence) => ({ term: name, state, evidence });
 const literal = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const wholeWord = (needle, haystack) =>
-  new RegExp(`(?<![A-Za-z0-9_/-])${literal(needle.trim())}(?![A-Za-z0-9_/-])`, 'i').test(haystack);
+// A name ends only at a character that cannot continue it, so a longer name never matches a shorter one.
+const wholeWord = (needle, haystack, flags = '') =>
+  new RegExp(`(?<![A-Za-z0-9_/@:.-])${literal(needle.trim())}(?![A-Za-z0-9_/@:-])(?!\\.[A-Za-z0-9_])`, flags).test(haystack);
+const stems = action => action.split(/[^A-Za-z]+/).filter(w => w.length >= 3)
+  .map(w => new RegExp(`(?<![A-Za-z0-9_])${w.length > 4 ? w.replace(/e$/i, '') : w}`, 'i'));
 
 function parseTime(value) {
   if (!nonblank(value) || !/(?:Z|[+-]\d\d:\d\d)$/.test(value)) return null;
@@ -85,7 +90,8 @@ function scopeTerm({ action, repo, target, quote }) {
   const evidence = { action, repo, target };
   const fields = [action, repo, target];
   if (fields.some(missing) || missing(quote)) return term('scope', 'unknown', evidence);
-  const ok = nonblank(quote) && fields.every(f => nonblank(f) && wholeWord(f, quote));
+  const ok = nonblank(quote) && fields.every(f => nonblank(f)) &&
+    wholeWord(action, quote, 'i') && wholeWord(repo, quote) && wholeWord(target, quote);
   return term('scope', ok ? 'pass' : 'fail', ok ? evidence : { ...evidence, issue: 'widened beyond the quoted words' });
 }
 
@@ -98,14 +104,17 @@ function expiryTerm(expiresAt, now) {
 }
 
 function revocationTerm(found, action) {
-  if (!found.message || !nonblank(action)) return term('revocation', 'unknown', { issue: 'no source message or action' });
+  const words = nonblank(action) ? stems(action) : [];
+  if (!found.message || !words.length) return term('revocation', 'unknown', { issue: 'no source message or action word' });
   const since = parseTime(found.message.createdAt);
-  const later = (m, i) => {
-    const at = parseTime(m?.createdAt);
-    return since === null || at === null ? i > found.index : at > since || (at === since && i > found.index);
+  // Position or time may place a message after the source; either counts, so an ambiguous order fails closed.
+  const after = (m, i) => i >= found.index || (since !== null && (parseTime(m?.createdAt) ?? -Infinity) > since);
+  const revokes = text => {
+    const plain = text.replace(/[\u2018\u2019\u02BC]/g, "'");
+    return REVOKE.test(plain) && words.some(word => word.test(plain));
   };
-  const hits = found.list.filter((m, i) => later(m, i) && m?.createdBy === 'user' && typeof m.text === 'string'
-    && REVOKE.test(m.text) && wholeWord(action, m.text)).map(m => m.id);
+  const hits = found.list.filter((m, i) => after(m, i) && m?.createdBy === 'user' && typeof m.text === 'string'
+    && revokes(m.text)).map(m => m.id);
   return hits.length ? term('revocation', 'unknown', { revokedBy: hits }) : term('revocation', 'pass', { revokedBy: [] });
 }
 
