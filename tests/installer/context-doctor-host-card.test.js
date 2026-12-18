@@ -88,10 +88,9 @@ test('install and uninstall never report hostCard', () => {
 test('hostCardReport never throws and reads failure as unreadable', () => {
   expect(hostCardReport(null, 'io')).toBe('unreadable');
   expect(hostCardReport({ inspect: () => { throw new Error('boom'); } }, 'io')).toBe('unreadable');
-  const files = contextFiles(home);
-  expect(hostCardReport(files, 'io')).toBe('absent');
+  expect(hostCardReport(contextFiles(home), 'io')).toBe('absent');
   seed(['io']);
-  expect(hostCardReport(files, 'io')).toBe('present');
+  expect(hostCardReport(contextFiles(home), 'io')).toBe('present');
   expect(hostCardReport(contextFiles(home), undefined)).toBe('missing');
   writeFileSync(`${home}/${hosts}/io.md`, Buffer.from([0xff, 0xfe]));
   expect(hostCardReport(contextFiles(home), 'io')).toBe('unreadable');
