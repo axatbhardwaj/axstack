@@ -1,4 +1,6 @@
-import { activity, COALESCE_MS, IDENTITY, NAME, sameBinding, timerPlan, validId, VERSION } from '../watch-backstops.mjs';
+import {
+  acknowledge, activity, COALESCE_MS, IDENTITY, NAME, sameBinding, timerPlan, validId, VERSION,
+} from '../watch-backstops.mjs';
 import {
   childEligible, control, deliveredTo, observeOwner, prFilter, priorState, relayFacts,
 } from '../watch-backstops-runtime.mjs';
@@ -133,7 +135,7 @@ export default T3.workflow(NAME, {
       if (!shadow && deliver) yield* claimWake(lease, id, tick);
       return { ...current, ...signal, decision, deliver, ownerStatus: owner.status, ...filtered,
         ...(planned.summary && { relay: planned.summary }), ...(planned.post && { delivery: {
-          key: planned.key, payload: planned.payload, next: planned.next } }), ...(gaps.length && { gap: gaps.join(', ') }) };
+          key: planned.key, payload: planned.payload, next: planned.next, runs: planned.runs } }), ...(gaps.length && { gap: gaps.join(', ') }) };
     }));
     if (slot.stop) return { decision: slot.stop };
     if (!slot.due) continue;
@@ -163,19 +165,26 @@ export default T3.workflow(NAME, {
       return { delivery: 'pass', observedMessages: matches.length };
     }));
     if (!relay) continue;
-    // A bounced hold goes back to its child; the parent already sees it in the relay.
+    // A bounced hold goes back to its child; the parent already sees it in the relay. A bounce that is not
+    // confirmed delivered stays pending, so that the next tick proposes it again.
+    const undelivered = [];
     for (const [index, bounce] of relay.payload.bounced.entries()) {
       const name = tick + '-' + (index + 1);
       const childMarker = `Child ${bounce.child} hold ${bounce.hold}`;
-      // Recheck the owner and the child before each wake, so that no child is woken after the owner parks.
+      // Every planned fact must still hold before a wake: the owner is active, the refreshed receipt still
+      // lists the child, its lineage verifies and its current run is the planned run.
       const eligible = yield* step('recheck-eligible-' + name, Effect.gen(function* () {
         const { config, receipt } = yield* readControl(ownerId, binding);
         if (receipt.state !== 'active') return { stop: receipt.state };
         yield* readOwner(ownerId, config, binding);
-        return { child: yield* Effect.promise(() => childEligible(base, config, ownerId, bounce.child)) };
+        return { child: receipt.children.includes(bounce.child) &&
+          (yield* Effect.promise(() => childEligible(base, config, ownerId, bounce.child, relay.runs[bounce.child]))) };
       }));
       if (eligible.stop) return { decision: eligible.stop };
-      if (!eligible.child) continue;
+      if (!eligible.child) {
+        undelivered.push(bounce.child);
+        continue;
+      }
       if (!(yield* step('recheck-pending-' + name, delivered(ownerId, binding, bounce.child, childMarker)))) {
         yield* T3.agent.try('recheck-child-' + name, { thread: { threadId: bounce.child }, brief:
           `AXSTACK-RECHECK ${IDENTITY} run ${id}\n${childMarker}\nhandoff-check ${bounce.decision} ${bounce.holdCode ?? 'none'}` });
@@ -187,6 +196,6 @@ export default T3.workflow(NAME, {
         return { delivery: 'pass' };
       }));
     }
-    yield* step('relay-ack-' + tick, T3.store.transaction(relayEntry.set(relay.next)));
+    yield* step('relay-ack-' + tick, acknowledge(relayEntry, relay.next, undelivered));
   }
 }));
