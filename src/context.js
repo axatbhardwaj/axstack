@@ -17,6 +17,16 @@ export function runContext(home, verb, apply, afterWrite = undefined, hostname =
   let state;
   try {
     files = contextFiles(home);
+  } catch {
+    gaps.push('Unsafe home, busy writer or unavailable recovery state');
+    return held;
+  }
+  // Judge the local card before writer state, because a status must survive a corrupt manifest.
+  if (doctor) {
+    held.hostCard = hostCardStatus(files, hostname === undefined ? localHostname() : validHostname(hostname));
+    if (held.hostCard === 'missing') gaps.push('No host card for this host');
+  }
+  try {
     requireSafe(!files.inspect(LOCK));
     state = loadState(files);
     if (restore) requireSafe(state.raw);
@@ -82,11 +92,6 @@ export function runContext(home, verb, apply, afterWrite = undefined, hostname =
       if (path === GEMINI && item.bytes > 24000) gaps.push(`${path} exceeds 24000 bytes`);
       changes.push({ path, pair, targets, before, after, oldSeparator, separator });
     });
-  }
-  if (doctor) {
-    const name = hostname === undefined ? localHostname() : validHostname(hostname);
-    held.hostCard = check('hosts', () => hostCardStatus(files, name));
-    if (held.hostCard === 'missing') gaps.push('No host card for this host');
   }
   if (gaps.length) return held;
   const changed = changes.some(change => !sameFile(change.before, change.after));
