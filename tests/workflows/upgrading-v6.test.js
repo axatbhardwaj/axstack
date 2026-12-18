@@ -12,11 +12,27 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 // each scenario on 5.0.0 through its last `before=` line.
 const root = `${import.meta.dir}/../..`;
 const guide = readFileSync(`${root}/docs/upgrading-v6.md`, 'utf8');
-const titles = ['Dispatch inputs', 'Fleet snapshots with hosts', 'Dense overviews in LR', 'Council packet credits'];
+const titles = ['Dispatch inputs', 'Fleet snapshots with hosts', 'Overviews that were dense', 'Council packet credits'];
+// Each entrypoint allows only the flags its scenarios need, and every file argument is one plain fixture
+// name, so that the page cannot reach other paths, export files, start a browser or probe live services.
+const FILE = /^[\w-]+\.(json|md)$/;
+const TIME = /^\d{4}-\d\d-\d\d(T\d\d:\d\d:\d\dZ)?$/;
+const WORD = /^[\w-]+$/;
 const entrypoints = {
-  'axstack dispatch': ['bin/axstack.js', 'dispatch'],
-  'axstack fleet facts': ['bin/axstack.js', 'fleet', 'facts'],
-  'bun skills/axstack/scripts/mermaid-check.js': ['skills/axstack/scripts/mermaid-check.js'],
+  'axstack dispatch': {
+    script: ['bin/axstack.js', 'dispatch'],
+    flags: { '--role': WORD, '--author-lab': WORD, '--settings': FILE, '--usage-file': FILE, '--capabilities': FILE,
+      '--now': TIME, '--round': /^\d$/, '--phase': WORD, '--evidence': FILE, '--council': null, '--json': null },
+    // Usage and settings files, or an evidence-only check, keep dispatch from probing live quota.
+    offline: (seen) => seen.has('--evidence') || (seen.has('--settings') && seen.has('--usage-file')),
+  },
+  'axstack fleet facts': { script: ['bin/axstack.js', 'fleet', 'facts'], flags: { '--snapshot': FILE, '--now': TIME } },
+  'bun skills/axstack/scripts/mermaid-check.js': {
+    script: ['skills/axstack/scripts/mermaid-check.js'], flags: { '--overview': null }, positional: FILE,
+  },
+  'bun skills/axstack/scripts/ticket-check.js': {
+    script: ['skills/axstack/scripts/ticket-check.js'], flags: { '--spec': FILE },
+  },
 };
 
 const scenarios = guide.split(/^## /m).slice(1).map(section => ({
@@ -28,15 +44,26 @@ const scenarios = guide.split(/^## /m).slice(1).map(section => ({
 const isFile = ({ lang }) => lang === 'json' || lang === 'markdown';
 const stated = ({ info }) => Object.fromEntries(info.split(/\s+/).map(pair => pair.split('=')));
 // A file path is one plain relative name, so that no block writes outside its work directory.
-const safePath = (path) => /^[\w-]+\.(json|md)$/.test(path);
+const safePath = (path) => FILE.test(path);
 
 function command(line, helpers) {
   const prefix = Object.keys(entrypoints).find(name => line === name || line.startsWith(`${name} `));
   if (!prefix) throw Error(`not an allowlisted command: ${line}`);
+  const { script, flags, positional, offline } = entrypoints[prefix];
   const args = line.slice(prefix.length).trim().split(/\s+/).filter(Boolean);
-  for (const arg of args) if (!/^[\w./:=-]+$/.test(arg)) throw Error(`unsafe argument: ${line}`);
-  const [script, ...fixed] = entrypoints[prefix];
-  return [process.execPath, '--no-env-file', `${helpers}/${script}`, ...fixed, ...args];
+  const seen = new Set();
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (Object.hasOwn(flags, arg) && !seen.has(arg)) {
+      seen.add(arg);
+      if (flags[arg] === null) continue;
+      if (!flags[arg].test(args[i + 1] ?? '')) throw Error(`unsafe value for ${arg}: ${line}`);
+      i++;
+    } else if (positional && !seen.has('positional') && positional.test(arg)) seen.add('positional');
+    else throw Error(`unsafe argument ${arg}: ${line}`);
+  }
+  if (offline && !offline(seen)) throw Error(`not offline: ${line}`);
+  return [process.execPath, '--no-env-file', `${helpers}/${script[0]}`, ...script.slice(1), ...args];
 }
 
 // Play one scenario, stopping after `last` blocks, and return each line's exit.
@@ -85,6 +112,35 @@ test('the upgrade guide has four scenarios with safe files, allowlisted commands
       for (const value of Object.values(stated(block))) expect([0, 1, 2], block.info).toContain(Number(value));
       for (const line of block.body.split('\n').filter(Boolean)) expect(() => command(line, root)).not.toThrow();
     }
+  }
+});
+
+test('the guide runner refuses flags, paths and live probes outside its scenarios', () => {
+  for (const line of [
+    'axstack dispatch --role axstack-reviewer --json',
+    'axstack dispatch --settings settings.json --usage-file usage.json --catalog-dir caches --json',
+    'axstack dispatch --settings settings.json --usage-file usage.json --capabilities ../capabilities.json',
+    'axstack dispatch --settings settings.json --settings other.json --usage-file usage.json',
+    'axstack fleet facts --snapshot /etc/passwd',
+    'bun skills/axstack/scripts/mermaid-check.js --overview --svg-out out overview.md',
+    'bun skills/axstack/scripts/mermaid-check.js --overview --browser chromium overview.md',
+    'bun skills/axstack/scripts/mermaid-check.js --overview overview.md other.md',
+    'bun skills/axstack/scripts/ticket-check.js tickets.json',
+    'bun skills/axstack/scripts/other.js',
+  ]) expect(() => command(line, root), line).toThrow();
+});
+
+// Changing the packet changes what the judges ranked, so that the fix must show three fresh judgments.
+test('the council fix records fresh judges for the corrected packet', () => {
+  const council = scenarios.find(({ title }) => title === 'Council packet credits');
+  const file = (name) => JSON.parse(council.blocks.find(({ info }) => info === name).body);
+  const [before, after] = [file('council-before.json'), file('council.json')];
+  expect(after.packetDigest).not.toBe(before.packetDigest);
+  expect(after.briefDigest).toBe(before.briefDigest);
+  const oldRuns = new Set(before.judges.map(({ run }) => run));
+  for (const judge of after.judges) {
+    expect(oldRuns.has(judge.run), judge.run).toBe(false);
+    expect(judge.packetDigest).toBe(after.packetDigest);
   }
 });
 
