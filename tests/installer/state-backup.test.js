@@ -564,6 +564,13 @@ const MALFORMED_BATCH = {
   'a negative size': bytes => rewriteFirstHeader(bytes, ([id, type]) => [id, type, '-1']),
   'an exponent size': bytes => rewriteFirstHeader(bytes, ([id, type]) => [id, type, '1e1']),
   'trailing junk': bytes => new Uint8Array([...bytes, ...new TextEncoder().encode('junk')]),
+  'a record terminator replaced': bytes => {
+    const end = bytes.indexOf(10);
+    const size = Number(new TextDecoder().decode(bytes.subarray(0, end)).split(' ')[2]);
+    const copy = new Uint8Array(bytes);
+    copy[end + 1 + size] = 0x58;
+    return copy;
+  },
 };
 for (const [name, change] of Object.entries(MALFORMED_BATCH)) {
   test(`cat-file output with ${name} holds before any commit`, () => {
