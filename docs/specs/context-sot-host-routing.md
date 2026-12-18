@@ -1,7 +1,7 @@
 # Context single source of truth, host cards and state backup · r5
 
 Status: **approved r1 by Axat 2026-12-18 with all recommended decisions (D1 to D5)**. r2 adds T6 state backup at Axat's request; its repo choice is a driver decision recorded below. r3 and r4 apply review rounds 1 and 2. r5 applies the recovery Council after round 3: one journal, ID-pinned repositories, a two-tier scan and a slimmer spec.
-Base: `origin/main` 8d2574946. Ticket map: [context-sot-host-routing-tasks.md](../plans/context-sot-host-routing-tasks.md).
+Base: `origin/main` 7f422986b. Ticket map: [context-sot-host-routing-tasks.md](../plans/context-sot-host-routing-tasks.md).
 
 **Outcome.** Axat edits the Context once, in one private repository, and each host converges with one previewed command.
 Every host carries a declared **host card** for every host. Agents choose a host from live observations, never from assumptions.
@@ -114,7 +114,7 @@ Records stay in the driver thread.
 ],"evidence":"Sync delivers hosts/*.md (fixed layout) so it affects host routing. Placement consumes parsed cards and observations through data contracts. Sync and backup both call the binding verifier before network use. The binding reads only its own record and gh metadata. No cycle."}
 ```
 
-**Matrix check (manual; no shipped helper).** Edges: source-sync → host routing, host-card → placement, observation → placement, binding → canonical source, binding → state backup. Acyclic, so the design is **ordered** and the claim matches. T1, T3 and T6 can start against the fixed layout and contracts, and T2 follows T6 for the binding.
+**Matrix check.** `ticket-check.js` computes the ticket matrix from the concept and sync tickets in the map. The design matrix above is checked by hand. Edges: source-sync → host routing, host-card → placement, observation → placement, binding → canonical source, binding → state backup. Acyclic, so the design is **ordered** and the claim matches. T1, T3 and T6 can start against the fixed layout and contracts, and T2 follows T6 for the binding.
 
 ## Requirements
 
@@ -170,9 +170,9 @@ The spec states invariants and contracts. Exact lists, crash points and truth ta
 **`axstack context sync [--revision <sha>] [--apply] [--json]`.**
 - Sync resolves `main`, or `--revision`, to a commit. It fetches and validates the whole tree in memory, then renders all four outputs in memory before any write.
 - Apply runs one transaction through the existing writer:
-  - Under the lock it writes one journal, `writer/pending.json`, before the first mutation. The journal lists every managed source, every output and the source record, each with its before and after image in `backups/`.
-  - It then writes the sources and the outputs, then the v1 manifest, then `source.json`.
-  - `source.json` is the single commit point, because it is published last.
+  - Under the lock it writes one journal, `writer/pending.json`, before the first mutation. The journal lists every managed source, every output, the v1 manifest and `source.json`, each with its before and after image in `backups/`. An entry whose bytes do not change has equal images.
+  - It then writes the sources, the outputs, the v1 manifest and `source.json`, in that order.
+  - The transaction is committed only when every journal entry equals its after image, because a single file cannot prove that every other write landed. `install`, `uninstall` and `restore` use the same journal without source entries.
   - Verification during the write compares each entry with its journal image, so planned source changes do not abort the batch.
 - Adoption: with no `source.json`, apply proceeds only when every local source equals the requested revision byte for byte, because anything else is an unrecorded edit. Mode is set to 0600 even for identical bytes.
 - Rollback to an earlier commit is `sync --apply --revision <commit>`.
@@ -183,8 +183,8 @@ The spec states invariants and contracts. Exact lists, crash points and truth ta
 | State | Action |
 |---|---|
 | No journal | Nothing was mutated, or the commit finished. Remove the lock |
-| Journal present and `source.json` equals the journal's after image | Committed. Remove the journal, then the lock |
-| Journal present, every entry at its before or after image | Restore every before image in reverse, then remove the journal and the lock |
+| Journal present and every entry equals its after image | Committed. Remove the journal, then the lock |
+| Journal present and every entry at its before or after image | Restore every before image in reverse, and remove any directory the transaction created that is now empty, then remove the journal and the lock |
 | Anything else | Hold and list the paths |
 
 **`axstack context doctor`.** It reports `source` and `hostCard`, and the first matching row wins. `--offline` skips the single remote resolve. Exit is 0 only for `current`, `unmanaged`, `present` and `absent`.
@@ -206,7 +206,7 @@ The spec states invariants and contracts. Exact lists, crash points and truth ta
 | `present` | The local card exists and validates |
 
 **`axstack state backup [--apply] [--json]` (T6).**
-- Selection: every UTF-8 text file without NUL under `~/.local/state/axstack`. Excluded classes: binaries, archives and bundles, caches, writer backups, and settings, credential and instruction copies (by name after stripping backup suffixes, plus settings-export JSON). A file over 1 MiB is skipped and listed. A snapshot over 100 MiB holds.
+- Selection: every regular UTF-8 text file without NUL under `~/.local/state/axstack`, never following symlinks, because a link could pull in files from outside state. Excluded classes: binaries, archives and bundles, caches, writer backups, and settings, credential and instruction copies (by name after stripping backup suffixes, plus settings-export JSON). A file over 1 MiB is skipped and listed. A snapshot over 100 MiB holds.
 - Scan tier 1 (strict): known token shapes, PEM keys, JWTs, `op://`, `Authorization:` values, and explicit credential keys. Keys are tokenized on `_`, `-`, `.` and camelCase, and the final tokens must equal a closed credential noun such as `password`, `secret`, `token`, `api key`, `access token` or `refresh token`. Metadata suffixes such as `count`, `type` and `id` do not match. Any non-empty string or number value holds; booleans and null pass.
 - Scan tier 2 (key-scoped heuristic): ambiguous keys such as `session`, `credential` or `signing key` hold only on an opaque value of 16 or more token-like characters.
 - No substring or entropy rule applies, so `author` and digests in evidence files never match. Any hit in either tier holds the commit, because a committed secret cannot be recalled.
