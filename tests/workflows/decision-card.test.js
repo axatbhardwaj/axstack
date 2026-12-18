@@ -118,6 +118,15 @@ for (const [why, args, stdin] of [
   ['a multi-line action', ['batch', '--input', '-'], { holds: [hold({ action: 'a\nb' })] }],
   ['a non-boolean independentWorkOpen', ['batch', '--input', '-'], { holds: [hold({ independentWorkOpen: 'no' })] }],
   ['options that are not objects', ['batch', '--input', '-'], { holds: [hold({ options: ['yes'] })] }],
+  ...[
+    ['carded', {}],
+    ['deferred', { independentWorkOpen: true }],
+    ['automatable', { code: 'review' }],
+  ].map(([where, over]) => [
+    `an unknown option key on the ${where} hold`,
+    ['batch', '--input', '-'],
+    { holds: [hold({ ...over, options: [{ ...options[1], grant: true }] })] },
+  ]),
   ['an unknown flag', ['batch', '--input', '-', '--grant'], { holds: [] }],
   ['a missing --input', ['batch'], { holds: [] }],
   ['an unknown mode', ['card', '--input', '-'], { holds: [] }],
@@ -193,7 +202,6 @@ for (const [why, opts] of [
   ['an empty downside', [incomplete({ downside: ' ' })]],
   ['a downside on another option missing', [incomplete(), { label: 'Wait', recommended: false }]],
   ['an empty label', [incomplete({ label: '' })]],
-  ['an unknown option key', [incomplete({ grant: true })]],
 ]) {
   test(`a carded hold with ${why} is unknown and posts no card`, () => {
     const out = json([hold({ options: opts.map((o) => JSON.parse(JSON.stringify(o))) }), hold({ runId: 'run-2' })]);
