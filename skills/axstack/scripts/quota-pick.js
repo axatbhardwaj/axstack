@@ -361,3 +361,51 @@ export function pick(o) {
   if (!chosen) return { ...base, action: 'held', reason: ctx.reason ?? `no eligible target for ${o.role}` };
   return { ...base, action: 'pick', reason: ctx.why, lab: chosen.lab, target: chosen.target, modelSelection: chosen.modelSelection };
 }
+
+export const COUNCIL_PICK_REASON = 'pin: phase proposals and fresh judges';
+
+// Policy-eligible targets of one Council seat in try order, judged before any catalog, so that a gap never hides a hold.
+// The gate, instance and blocked pool decide first, so that dispatch never asks a re-read to fix a policy hold.
+function eligibility(ctx, key, value, scope) {
+  const gate = ctx.pools?.claude?.fable?.councilOk !== false;
+  const facts = (key === 'fable' ? ['fable', 'opus'] : [key]).map((k) => {
+    const [lab, driver, model, option] = MODELS[k];
+    const instance = instanceFor(ctx.settings, driver);
+    const pool = { state: 'unknown', headroom: 0, remaining: null, ...ctx.pools?.[lab], lab };
+    const unknownMove = ctx.rebalance && !BLOCKED.has(pool.state) && !measuredPool(ctx.pools?.[lab]);
+    const hold = k === 'fable' && !gate ? 'Fable council gate closed' : instance.reason
+      ?? (BLOCKED.has(pool.state) ? `pool ${pool.state}` : unknownMove ? 'pool unknown' : null);
+    return { key: k, lab, driver, model, option, instance, pool, hold };
+  });
+  const effort = key === 'fable' ? 'high' : value;
+  const candidates = facts.filter((x) => !x.hold).map((x) => {
+    const target = assertAllowed({ providerInstanceId: x.instance.id, model: x.model, options: { [x.option]: effort } }, scope);
+    return { key: x.key, lab: x.lab, model: x.model, pool: x.pool, target,
+      modelSelection: { provider: x.driver, instanceId: x.instance.id, model: x.model, options: { ...target.options } } };
+  });
+  return { policyKey: key, candidates, fableHold: key === 'fable' ? facts[0].hold : null };
+}
+
+/**
+ * The Council plan: pick()'s exact result plus each seat's outcome, its policy-eligible targets in try order and why
+ * Fable is held, so that dispatch binds gaps from structure and never parses a hold reason. It replays councilSeat
+ * in council() order on a fresh context, so that every seat and fallback reason equals pick()'s.
+ * @param {Parameters<typeof pick>[0]} o
+ */
+export function planCouncil(o) {
+  const result = pick(o);
+  const key = councilPhase(o);
+  if (!key) throw Error('planCouncil needs a Council or scout request');
+  const { effort, seats } = COUNCIL_PHASES[key];
+  if (Object.values(seats).includes('haiku') && o.tokens > MAINTENANCE_TOKENS) return { result, seats: [], effort };
+  const ctx = { role: o.role, rebalance: o.rebalance, pools: o.pools ?? {}, settings: o.settings, catalogs: o.catalogs ?? null,
+    excluded: [] };
+  const plan = (kind, table, value, scope) => LABS.map((lab) => {
+    const c = councilSeat(ctx, lab, table[lab], value, scope);
+    /** @type {any} */
+    const seat = c && { lab, model: c.model, target: c.target, modelSelection: c.modelSelection,
+      ...(c.fallback ? { fallback: c.fallback } : {}) };
+    return { kind, lab, seat, ...eligibility(ctx, table[lab], value, scope) };
+  });
+  return { result, effort, seats: [...plan('proposal', seats, effort, `proposal:${key}`), ...plan('judge', JUDGES, 'high', 'judge')] };
+}
