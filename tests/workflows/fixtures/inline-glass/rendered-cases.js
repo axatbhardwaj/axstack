@@ -5,6 +5,9 @@ const page = (css, body = shell, head = '') =>
   `<!doctype html><html><head><style>${css}</style>${head}</head><body>${body}</body></html>`;
 const fail = (name, html, rule) => ({ name, html, rule });
 const pass = (name, html) => ({ name, html });
+const mainTint = 'main{background:color-mix(in srgb,var(--card) 34%,transparent)}';
+
+export const bomShellPage = `\uFEFF${page(reset + mainTint, shell, '<title>Sample</title>')}`;
 
 export const renderedCases = [
   fail('unclosed string with no later quote', page(`${reset}
@@ -50,4 +53,24 @@ export const renderedCases = [
   fail('wrapper after non-content elements', page(reset, '<template></template><style></style><script></script><link><meta><noscript></noscript><main style="background:red"></main>'), 'transparent-shell'),
   pass('invalid declarations with no computed paint', page(`${reset} .card{background:red bogus}`, card)),
   pass('opaque fill within SVG', page(reset, '<main><svg><foreignObject><p style="background:red">Label</p></foreignObject></svg></main>')),
+  ...['accent-surface', 'accent-surface-foreground', 'destructive-surface', 'warning-surface', 'code-background', 'code-foreground']
+    .map((token) => fail(`opaque card using --${token}`, page(`${reset} .card{background:var(--${token})}`, card), 'glass-cards')),
+  fail('opaque root using --code-background', page('html{background:var(--code-background)}'), 'transparent-shell'),
+  pass('card tint using --code-background with a fallback', page(
+    `${reset} .card{background:color-mix(in srgb,var(--code-background,#222) 20%,transparent)}`, card)),
+  ...['radius', 'font-mono'].map((token) => pass(`sentinel defines --${token}`, page(reset,
+    `${shell}<script>if (!getComputedStyle(document.documentElement).getPropertyValue('--${token}').trim()) document.body.style.background='red';</script>`))),
+  ...['@media (min-width:1px)', '@supports (display:grid)', '@layer x'].map((group) =>
+    fail(`authored shell hover with declarations inside ${group}`, page(
+      `${reset} main:hover{${group}{background:red}}`), 'transparent-shell')),
+  fail('authored shell hover with declarations after a nested rule',
+    page(`${reset} main:hover{.x{} background:red}`), 'transparent-shell'),
+  ...[':scope', '&'].map((selector) => pass(`scoped inner card hover via ${selector}`, page(
+    `${reset} @scope (.card){${selector}:hover{background:color-mix(in srgb,var(--card) 20%,transparent)}}`, card))),
+  pass('inner scope excludes an outer shell hover selector', page(`${reset} @scope (.card){main:hover{background:red}}`, card)),
+  fail('scoped shell hover via the scope root', page(`${reset} @scope (main){&:hover{background:red}}`), 'transparent-shell'),
+  fail('UTF-8 BOM before a title and tinted wrapper', bomShellPage, 'transparent-shell'),
+  fail('title before a tinted wrapper', page(reset + mainTint, `<title>Sample</title>${shell}`), 'transparent-shell'),
+  fail('authored shell hover uses a same-rule custom property',
+    page(`${reset} main:hover{--bg:red;background:var(--bg)}`), 'transparent-shell'),
 ];
