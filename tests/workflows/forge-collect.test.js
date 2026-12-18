@@ -19,7 +19,7 @@ function pullRequest(change = {}) {
   const head = change.headRefOid ?? HEAD;
   return {
     number: 7, headRefOid: head, baseRefOid: BASE, baseRefName: 'main', body: 'Synthetic change.',
-    reviewDecision: 'APPROVED', autoMergeRequest: null, mergeQueueEntry: null,
+    reviewDecision: 'APPROVED', autoMergeRequest: null, mergeQueueEntry: null, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
     reviewRequests: page([{ requestedReviewer: { __typename: 'User', login: 'reviewer-two' } }]),
     reviews: page([{ id: 'r1', state: 'APPROVED', body: 'ok', submittedAt: '2026-01-01T00:00:00Z',
       author: user, commit: { oid: head } }]),
@@ -301,5 +301,30 @@ for (const [name, nodes, checks, expected, field, value] of [
     const { code, data, state } = collect(responses({ pr: contexts(...nodes), rules: required(...checks) }));
     expect([state.rulesets, code]).toEqual([expected, expected === 'pass' ? 0 : 2]);
     expect(data.terms[6].evidence[field]).toEqual(value);
+  });
+}
+
+for (const [expected, change] of [
+  ['fail', { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' }],
+  ['fail', { mergeable: 'MERGEABLE', mergeStateStatus: 'DIRTY' }],
+  ['unknown', { mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' }],
+  ['unknown', { mergeable: undefined }],
+]) {
+  test(`head-base is ${expected} for ${JSON.stringify(change)}`, () => {
+    const { code, data, state } = collect(responses({ pr: change }));
+    expect([code, state['head-base'], data.blockers[0]]).toEqual([2, expected, 'head-base']);
+  });
+}
+
+const strict = [rule('required_status_checks', { strict_required_status_checks_policy: true,
+  required_status_checks: [{ context: 'ci' }] })];
+for (const [expected, rules, mergeStateStatus] of [
+  ['fail', strict, 'BEHIND'], ['unknown', strict, 'BLOCKED'], ['unknown', strict, 'UNKNOWN'],
+  ['unknown', strict, undefined], ['pass', strict, 'CLEAN'], ['unknown', [], 'BEHIND'],
+]) {
+  test(`rulesets is ${expected} for ${mergeStateStatus} with ${rules.length ? 'a strict' : 'no'} rule`, () => {
+    const { code, data, state } = collect(responses({ pr: { mergeStateStatus }, rules }));
+    expect([state.rulesets, code]).toEqual([expected, expected === 'pass' ? 0 : 2]);
+    expect(data.terms[6].evidence.mergeStateStatus).toBe(mergeStateStatus ?? null);
   });
 }
