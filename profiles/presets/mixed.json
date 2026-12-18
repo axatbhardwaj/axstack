@@ -8,7 +8,7 @@
       "model": "gemini-4-neon",
       "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Human-facing interactive orchestrator and Dependabot owner role. Paced via axstack-quota pick --role axstack-owner across Neon high, GPT-6.3 Astra high and Opus 5.5 high, each excluded below -20 headroom, with Opus first within 3 pts and 10-pt incumbent hysteresis. Takes no --purpose. Never binds Neon below high."
+      "notes": "Human-facing interactive orchestrator and Dependabot owner role. Paced via axstack quota pick --role axstack-owner across Neon high, GPT-6.3 Astra high and Opus 5.5 high, each excluded below -20 headroom, with Opus first within 3 pts and 10-pt incumbent hysteresis. Takes no --purpose. Never binds Neon below high."
     },
     {
       "id": "axstack-driver",
@@ -18,7 +18,7 @@
       "model": "gpt-6.3-astra",
       "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Use delegate_task for a child driver after checking host headroom with axnet-load --json. Paced via axstack-quota pick --role axstack-driver across GPT-6.3 Astra high, Opus 5.5 high, and Neon high (Astra tie-breaker within 3 pts; --purpose performance or investigation prefers Neon there). Runs axstack-implement and owns its PR stack. Verify actual merge effects and explicit repository limits, because branch names cannot prove safety."
+      "notes": "Use delegate_task for a child driver after checking host headroom with axstack load --json. Paced via axstack quota pick --role axstack-driver across GPT-6.3 Astra high, Opus 5.5 high, and Neon high (Astra tie-breaker within 3 pts; --purpose performance or investigation prefers Neon there). Runs axstack-implement and owns its PR stack. Verify actual merge effects and explicit repository limits, because branch names cannot prove safety."
     },
     {
       "id": "axstack-author",
@@ -67,7 +67,7 @@
       "model": "gemini-4-neon",
       "modeId": "full-access",
       "thinkingOptionId": "medium",
-      "notes": "Scheduled periodic sweep role for VOA collectors, triage, and PR auto-merge sweeps. Paced via axstack-quota pick --role axstack-sweeper: first healthy of Neon medium, Opus 5.5 medium, then GPT-6.3 Astra medium. --purpose maintenance --tokens N pins Haiku 5.5 medium up to 80000 tokens and holds above it."
+      "notes": "Scheduled periodic sweep role for VOA collectors, triage, and PR auto-merge sweeps. Paced via axstack quota pick --role axstack-sweeper: first healthy of Neon medium, Opus 5.5 medium, then GPT-6.3 Astra medium. --purpose maintenance --tokens N pins Haiku 5.5 medium up to 80000 tokens and holds above it."
     },
     {
       "id": "axstack-council",
