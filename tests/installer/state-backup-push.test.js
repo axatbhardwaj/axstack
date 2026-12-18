@@ -25,8 +25,10 @@ function git(...args) {
   return result.stdout.trim();
 }
 
-// Flags for the fixture's own commits, which stand in for another writer.
-const FIXTURE_COMMIT = ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false'];
+// Flags for the fixture's own commits, which stand in for another writer. Automatic maintenance stays off,
+// because a detached `git maintenance` run creates and removes files while a test snapshots the tree.
+const FIXTURE_COMMIT = ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false',
+  '-c', 'maintenance.auto=false', '-c', 'gc.auto=0'];
 
 function newBare(prefix) {
   const path = `${makeTempRoot(prefix)}/state.git`;
