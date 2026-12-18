@@ -1,11 +1,12 @@
 import { indexedCore, readModules } from './context-modules.js';
 import { applyContext } from './context-apply.js';
+import { localHostname, validHostname, readHosts, withHosts } from './context-hosts.js';
 import { profileText, projectFile } from './context-block.js';
 import { FILES, GEMINI, contextFiles, requireSafe } from './context-files.js';
 import { LOCK, loadState, sameFile } from './context-state.js';
 export { projectContext } from './context-block.js';
 
-export function runContext(home, verb, apply, afterWrite = undefined) {
+export function runContext(home, verb, apply, afterWrite = undefined, hostname = undefined) {
   const destinations = [];
   const gaps = [];
   const held = { action: 'held', destinations, gaps };
@@ -34,7 +35,10 @@ export function runContext(home, verb, apply, afterWrite = undefined) {
     core: check('core.md', () => profileText(files, 'core')),
     modules: check('modules', () => readModules(files)),
     legacy: check('legacy.md', () => profileText(files, 'legacy')),
+    hosts: check('hosts', () => readHosts(files)),
+    hostname: undefined,
   } : null;
+  if (profile?.hosts) profile.hostname = hostname === undefined ? localHostname() : validHostname(hostname);
   for (const [index, pair] of FILES.entries()) {
     const [path, alias] = pair;
     const before = check(path, () => files.read(path));
@@ -42,7 +46,8 @@ export function runContext(home, verb, apply, afterWrite = undefined) {
     const item = { path, targets: targets ?? [path], bytes: Buffer.byteLength(before?.text ?? '') };
     if (doctor) destinations.push({ ...item, status: 'conflicting' });
     if (!targets || before === undefined) continue;
-    if (profile && (!profile.core || !profile.modules || profile.legacy === undefined)) continue;
+    if (profile && (!profile.core || !profile.modules || profile.legacy === undefined ||
+      profile.hosts === undefined)) continue;
     check(path, () => {
       const row = state.rows[index];
       const owner = row?.current.owner;
@@ -54,7 +59,8 @@ export function runContext(home, verb, apply, afterWrite = undefined) {
         after = row.previous.file;
         requireSafe(after || targets.length === 1);
       } else {
-        const plan = projectFile(before, owner, verb, indexedCore(profile, path), profile?.legacy);
+        const core = withHosts(indexedCore(profile, path), profile);
+        const plan = projectFile(before, owner, verb, core, profile?.legacy);
         // Both sides must fit, because restore must be able to write the original.
         if (path === GEMINI && item.bytes > 24000) {
           gaps.push(`${path} already exceeds 24000 bytes`);
@@ -93,8 +99,9 @@ export function runContext(home, verb, apply, afterWrite = undefined) {
 
 const HELP = `Usage: axstack context install|uninstall|restore [--apply] [--json]
        axstack context doctor [--json]
-Install reads ~/.config/axstack/context/core.md and optional legacy.md and modules/*.md.
-Doctor checks sources and ownership without writes. Mutators preview by default.
+Install reads ~/.config/axstack/context/core.md and optional legacy.md, modules/*.md
+and hosts/*.md (This host from the kernel hostname). Doctor checks sources,
+ownership without writes. Mutators preview by default.
 --apply updates Claude, Codex, OpenCode and Antigravity instructions and
 backups under ~/.local/state/axstack/context. It creates missing directories
 and uses an exclusive writer/ lock there. Alternate links must
