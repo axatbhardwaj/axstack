@@ -8,9 +8,10 @@ import { packetScope } from './review-packet.js';
 import { reviewBudget, reviewOverrun } from './review-budget.js';
 import { gitArgv, gitEnv } from './git-argv.js';
 
+const authStops = ['**/*auth*', '**/*auth*/**'];
 const builtinStops = [
   '**/migrations/**', '**/migration/**', '**/*migration*', '**/*migration*/**',
-  '**/*auth*', '**/*auth*/**', '**/*secret*', '**/*secret*/**', '**/*.env', '**/*.env.*',
+  ...authStops, '**/*secret*', '**/*secret*/**', '**/*.env', '**/*.env.*',
   '**/billing/**', '**/payment*/**', '**/wallet*/**', '**/swap*/**', '**/bridge*/**',
   '**/prod/**', '**/production/**', '**/*.prod.*', '**/deploy/prod*', '**/deploy/prod*/**',
   '.axstack/stops.json',
@@ -28,7 +29,9 @@ function stopPaths(paths, stops, excludeStops) {
   const patterns = [...new Set([...builtinStops, ...stops])];
   const matches = [], excluded = [], blockedPaths = [];
   for (const path of paths) {
-    const matched = patterns.filter(pattern => matchGlob(pattern, path));
+    const hasAuth = path.split(/[-./_]/).some(word => word.includes('auth') && !/^author(?:s|ed|ship)?$/.test(word));
+    const matched = patterns.filter(pattern => matchGlob(pattern, path)
+      && (hasAuth || !authStops.includes(pattern) || stops.includes(pattern)));
     if (!matched.length) continue;
     const exemptions = excludeStops.filter(pattern => matchGlob(pattern, path));
     const restricted = path === '.axstack/stops.json' || matched.some(pattern => stops.includes(pattern));
@@ -214,6 +217,7 @@ function crossLabReview(pr, head, budget) {
 export function evaluatePrGate({ paths, head, repo, scope, evidence, pr = null, stops = [], excludeStops = [], security = false,
   afterCouncil = false, effect = undefined, comparisonError = '', hygiene = null }) {
   const unknownPaths = comparisonError ? fact('unknown', { reason: comparisonError }) : null;
+  const ambiguous = scope && !scope.digest ? fact('unknown', { reason: 'no unique merge-base', bases: scope.bases }) : null;
   const stopped = unknownPaths ?? stopPaths(paths, stops, excludeStops);
   const budget = reviewBudget(security || !!stopped.evidence.matches?.length, afterCouncil);
   const unknownRoundBudget = security ? null : unknownPaths;
@@ -228,8 +232,8 @@ export function evaluatePrGate({ paths, head, repo, scope, evidence, pr = null, 
     'scope-lock': pr ? (unknownPaths ?? scopeLock(paths, pr.body)) : noMetadata(),
     'head-match': pr ? headMatch(head, pr.headRefOid) : noMetadata(),
     checks: pr ? checkRuns(pr) : noMetadata(),
-    'full-review': local ?? fullReview(pr, scope),
-    'entrypoint-evidence': local ?? unknownPaths ?? entrypointEvidence(repo, head, paths, evidence?.entrypoints),
+    'full-review': local ?? fullReview(pr, scope, oldBase => reviewedPatch(repo, scope, oldBase)),
+    'entrypoint-evidence': local ?? ambiguous ?? unknownPaths ?? entrypointEvidence(repo, head, paths, evidence?.entrypoints),
     'author-isolation': local ?? authorIsolation({ repo, roster: evidence?.isolation }),
     'logical-scope': local ?? logicalScope({ result: evidence?.logicalScope, digest: scope?.digest }),
     'cross-lab-review': pr ? (unknownRoundBudget ?? crossLabReview(pr, head, budget)) : noMetadata(),
@@ -286,6 +290,8 @@ A passing independent review is represented in comments or reviews by
 <!-- axstack-review r=N sha=FULLHEAD lab=L base=B scope=full digest=D -->
 Use the highest round N, independent lab L, full head and forge base SHAs
 and digest D from axstack pr review. Legacy and short markers count for history.
+An earlier base qualifies at the same head only with its own verified digest
+and identical raw changes from the two unique merge-bases.
 The driver verifies the actual T3 run, because markers can be copied.
 
 See axstack pr review --help for the review packet and receipt.
@@ -402,6 +408,22 @@ function compareHistory(repo, mergeBase, head, allowLarge) {
   }
   const hygiene = commitHygiene(repo, `${mergeBase}..${head}`, changedLines, allowLarge);
   return { paths: [...paths].sort(), hygiene };
+}
+
+function reviewedPatch(repo, { head, mergeBase }, oldBase) {
+  if (oldBase?.length !== head.length || !/^[a-f\d]+$/.test(oldBase)) return null;
+  try {
+    if (git(repo, 'cat-file', '-t', oldBase).trim() !== 'commit') return null;
+    const reviewed = packetScope(repo, oldBase, head);
+    if (!reviewed.digest) return null;
+    const raw = from => git(repo, 'diff', '--raw', '--no-abbrev', '-z', '--no-renames',
+      '--no-relative', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', from, head, '--');
+    const identical = reviewed.mergeBase === mergeBase || raw(reviewed.mergeBase) === raw(mergeBase);
+    return { digest: reviewed.digest, identical };
+  } catch {
+    // Missing historical objects cannot establish patch equivalence.
+    return null;
+  }
 }
 
 function parseObject(bytes, file) {
