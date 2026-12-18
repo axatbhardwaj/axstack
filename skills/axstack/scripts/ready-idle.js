@@ -51,6 +51,8 @@ Output: text prints exactly one line, "READY-IDLE <id> <id>..." in map order, "R
   "READY-IDLE unknown". --json prints {schemaVersion:1, tool:"ready-idle", mode:"list", terms, grantsAuthority:false,
   readyIdle:[ids] | null when unknown}. Output never includes thread text, run ids or titles; evidence names child
   positions and fields only.
+Decoding: each file must be strict UTF-8 with no BOM and valid JSON, else invalid input (exit 1), even when the bad
+  bytes sit in a field list never reads.
 Side effects: none. Reads only the three files (at most 1 MiB each); writes nothing; no T3, network, Git or SSH call.
 Output never grants authority: every report carries grantsAuthority:false.
 Exit codes: 0 READY-IDLE none, 1 invalid input or usage, 2 any ready-idle ticket or any unknown term.
@@ -62,8 +64,12 @@ const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isId = (v) => typeof v === 'string' && v.trim() !== '' && !/[\s\p{Cc}\p{Cf}]/u.test(v);
 
 // ---- Strict input seams, named as the shared strict-input interface names them ----------------------
+// Fatal UTF-8 with an explicit BOM rejection: ignoreBOM keeps a BOM in the text, so it is refused here, never stripped.
 /** @param {Uint8Array} bytes @returns {string | null} */
-export const decodeUtf8 = (bytes) => Buffer.from(bytes).toString('utf8');
+export function decodeUtf8(bytes) {
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return null;
+  try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); } catch { return null; }
+}
 /** @param {unknown} s @returns {string | null} */
 export const ticketId = (s) => (isId(s) && !RESERVED.has(/** @type {string} */ (s).toLowerCase()) ? /** @type {string} */ (s) : null);
 const term = (name, state, evidence) => ({ term: name, state, evidence });
@@ -154,7 +160,9 @@ function readJson(path, flag) {
   let bytes;
   try { bytes = readFileSync(path); } catch { throw new Usage(`${flag} could not be read`); }
   if (bytes.length > MAX_BYTES) throw new Usage(`${flag} is over 1 MiB`);
-  try { return JSON.parse(/** @type {string} */ (decodeUtf8(bytes))); } catch { throw new Usage(`${flag} is not JSON`); }
+  const text = decodeUtf8(bytes);
+  if (text === null) throw new Usage(`${flag} is not strict UTF-8 without a BOM`);
+  try { return JSON.parse(text); } catch { throw new Usage(`${flag} is not JSON`); }
 }
 
 const VALUE_FLAGS = ['--map', '--children', '--merged', '--now'];
