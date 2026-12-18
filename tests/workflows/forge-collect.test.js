@@ -598,3 +598,19 @@ for (const [name, nodes, expected, field] of [
     expect(data.terms[6].evidence[field]).toEqual(['ci']);
   });
 }
+
+// A failed settings read proves nothing, even when its body carries a merge setting.
+for (const allowed of [true, false]) {
+  test(`settings HTTP 403 with allow_merge_commit ${allowed} leaves merge-method unknown`, () => {
+    const repository = { ...settings, allow_merge_commit: allowed, httpStatus: 403 };
+    const { code, data, state } = collect(responses({ repository, rules: [rule('required_linear_history')] }));
+    expect([code, state['merge-method']]).toEqual([2, 'unknown']);
+    expect(data.terms[5].evidence).toMatchObject({ reasons: ['required_linear_history'], unknown: ['settings: HTTP 403'] });
+  });
+
+  test(`stub gh: a settings 403 whose body says allow_merge_commit ${allowed} is unknown`, () => {
+    const { code, state } = live({ repo: { code: 1, out: JSON.stringify({ ...settings, allow_merge_commit: allowed }),
+      err: 'gh: Forbidden (HTTP 403)' } });
+    expect([code, state['merge-method']]).toEqual([2, 'unknown']);
+  });
+}
