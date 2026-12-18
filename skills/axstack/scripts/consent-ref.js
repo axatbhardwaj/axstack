@@ -10,9 +10,10 @@ export const TEMPLATES = [
 ];
 const MAX_INPUT_BYTES = 4 * 1024 * 1024;
 const IGNORED_AUTHORS = ['agent', 'system'];
+const FLAGS = ['--input', '--now', '--json'];
 const REFERENCE_KEYS = ['action', 'repo', 'target', 'quote', 'source', 'expiresAt'];
 const REPO = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
-const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(?:Z|([+-])(\d{2}):(\d{2}))$/;
+const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?(?:Z|([+-])(\d{2}):(\d{2}))$/;
 
 export const HELP = `Usage:
   bun --no-env-file scripts/consent-ref.js check --input FILE [--now TIME] [--json]
@@ -36,8 +37,9 @@ Input schema (reference is closed; read is the unreshaped t3_thread_read output,
   expiresAt  optional RFC 3339 time; it can only shorten the evidence lifetime
 A reference that breaks this schema is invalid input (exit 1); error messages name the field, never its value.
 
-Times are RFC 3339: YYYY-MM-DDTHH:MM:SS[.fraction] then Z or +HH:MM/-HH:MM, uppercase T and Z, years
-1970-9999, real calendar days (leap years included), seconds 00-59.
+Times are RFC 3339: YYYY-MM-DDTHH:MM:SS[.fff] then Z or +HH:MM/-HH:MM, uppercase T and Z, years
+1970-9999, real calendar days (leap years included), seconds 00-59, at most three fraction digits so
+that every accepted time compares exactly at millisecond precision.
 
 Supported templates (the owner message must equal one exactly, {Action} is the capitalised action):
 ${TEMPLATES.map(t => `  ${t.id.padEnd(9)} ${t.text}`).join('\n')}
@@ -58,7 +60,9 @@ Terms, in this order: ${TERMS.join(', ')} ({term, state, evidence}; state pass|f
 Exit 0 only when every applicable term passes, 1 for invalid input or usage, 2 for any fail or unknown.
 Output always carries grantsAuthority:false and never grants authority: exit 0 only means the reference
 rebuilds the owner's whole saved message, which the caller cites as evidence.
-Evidence holds positions, labels and template ids only; message text and reference values are not printed.`;
+Evidence holds positions, labels, counts and template ids only; no message text or reference value
+(including messageId and expiresAt) is printed on stdout or stderr. Flags form a closed list: an unknown
+or repeated flag is refused with a fixed message.`;
 
 class Usage extends Error {}
 
@@ -107,7 +111,7 @@ function validateReference(reference) {
 }
 
 function locate({ source }, read) {
-  const evidence = { messageId: source.messageId };
+  const evidence = {};
   const savedThreadId = read.thread?.threadId;
   if (typeof savedThreadId !== 'string') return { source: term('source', 'unknown', { ...evidence, issue: 'read has no thread id' }) };
   if (savedThreadId !== source.threadId) return { source: term('source', 'fail', { ...evidence, issue: 'thread mismatch' }) };
@@ -153,8 +157,9 @@ function scopeTerm(message, reference) {
 }
 
 function expiryTerm(expiresAt, now) {
-  if (expiresAt === undefined) return term('expiry', 'n/a', { expiresAt: null });
-  return term('expiry', parseTime(expiresAt) > now ? 'pass' : 'fail', { expiresAt, now: new Date(now).toISOString() });
+  if (expiresAt === undefined) return term('expiry', 'n/a', { expiry: 'absent' });
+  const future = parseTime(expiresAt) > now;
+  return term('expiry', future ? 'pass' : 'fail', { expiry: future ? 'future' : 'past' });
 }
 
 function revocationTerm(found) {
@@ -182,16 +187,21 @@ function parse(argv) {
   const [mode, ...rest] = argv;
   if (mode !== 'check') throw new Usage('pass the check mode; use --help');
   const options = { json: false, now: Date.now() };
+  const seen = new Set();
   for (let i = 0; i < rest.length; i++) {
     const flag = rest[i];
+    // Check the closed flag list before reading a value so that no unknown argument is echoed.
+    if (!FLAGS.includes(flag)) throw new Usage('unknown argument; use --help');
+    if (seen.has(flag)) throw new Usage(`${flag} given twice`);
+    seen.add(flag);
     if (flag === '--json') { options.json = true; continue; }
     const value = rest[++i];
     if (value === undefined) throw new Usage(`${flag} needs a value`);
     if (flag === '--input') options.input = value;
-    else if (flag === '--now') {
+    else {
       options.now = parseTime(value);
       if (options.now === null) throw new Usage('--now must be an RFC 3339 time');
-    } else throw new Usage('unknown flag; use --help');
+    }
   }
   if (!options.input) throw new Usage('--input is required');
   return options;
