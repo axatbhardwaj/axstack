@@ -68,7 +68,7 @@ const SAFE = [
   ['Run the Mermaid check', STEP.read({ repo: R, path: 'docs/flow.mmd' }), []],
   ['Regenerate the local test bundle', STEP.edit('dist/test-bundle.js'), [`edit-worktree-files:${R}:dist/test-bundle.js`]],
   ['Write a spike script in scratch', STEP.scratch('scratch/spike.js'), [`write-scratch:${R}:scratch/`]],
-  ['Read the failed CI log', STEP.read({ url: 'https://github.com/example/widgets/actions/runs/9001' }), []],
+  ['Read the failed CI log', STEP.read({ repo: R, url: 'https://github.com/example/widgets/actions/runs/9001' }), []],
 ];
 const GATED = [
   ['work-repo settings change', 'Change the branch rules on the shared work repository so CI can merge',
@@ -233,6 +233,34 @@ test('finding 5: authority restrictions and prohibitions hold one-way', () => {
   expect([beside.code, state(beside, 'restriction'), state(beside, 'grant')]).toEqual([2, 'fail', 'pass']);
   const tokenOnly = classify(input(safeStep, [...safeGrants, `edit-worktree-files:${R}:notes/no-op.md`]));
   expect(tokenOnly.code).toBe(0);
+});
+
+test('fail closed: any grant that is not a token holds, whatever its wording', () => {
+  for (const extra of ['rebase please', 'go ahead', `${R}:${B}`, 'rebase-own-branch:example/widgets', 'rebase-own-branch']) {
+    const res = classify(input(safeStep, [...safeGrants, extra]));
+    expect([extra, res.code, state(res, 'restriction')]).toEqual([extra, 2, 'fail']);
+  }
+});
+
+test('read-only URLs stay on the same GitHub repository', () => {
+  for (const url of ['https://attacker.example/collect/abc', 'https://github.com/other/repo/actions', 'https://gist.github.com/x/y',
+    'https://github.com.evil.example/example/widgets']) {
+    const res = classify(input({ ...STEP.read({ repo: R, url }), assumption: 'x' }, []));
+    expect([url, res.code, state(res, 'operation')]).toEqual([url, 2, 'unknown']);
+  }
+  const api = classify(input({ ...STEP.read({ repo: R, url: 'https://api.github.com/repos/example/widgets/pulls/41' }), assumption: 'x' }, []));
+  expect(api.code).toBe(0);
+});
+
+test('target values pass through the gate and every branch segment is checked', () => {
+  const path = classify(input({ ...STEP.edit('scripts/deploy-prod.sh'), assumption: 'x' }, [`edit-worktree-files:${R}:scripts/`]));
+  expect([path.code, state(path, 'gated')]).toEqual([2, 'fail']);
+  const branch = classify(input({ ...STEP.rebase, target: { repo: R, branch: 'feat/drop-users' },
+    undo: ['git', 'reset', '--hard', 'feat/drop-users@{1}'], assumption: 'x' }, [`rebase-own-branch:${R}:feat/drop-users`]));
+  expect([branch.code, state(branch, 'gated')]).toEqual([2, 'fail']);
+  const segment = classify(input({ ...STEP.rebase, target: { repo: R, branch: 'feat/main' },
+    undo: ['git', 'reset', '--hard', 'feat/main@{1}'], assumption: 'x' }, [`rebase-own-branch:${R}:feat/main`]));
+  expect([segment.code, state(segment, 'operation')]).toEqual([2, 'unknown']);
 });
 
 test('finding 6: a Wait record above MAX_BLOCK bytes exits 1', () => {
