@@ -490,15 +490,20 @@ const settles = (s) => /[\p{L}\p{N}]/u.test(s);
 const keyOf = (s) => (/^<t3-thread:\/\/[^<>\s]+>$/.test(s.trim()) ? s.trim().slice(1, -1) : s.trim());
 const quoteOf = (r) => (r.quote ?? '').trim();
 const headOf = (log, id) => log.findLast((x) => x.id === id);
+// Every settled record settles anew unless it carries its settled head forward with the same source and quote.
+const carries = (log, r) => {
+  const head = headOf(log, r.id);
+  return head?.state === 'settled' && keyOf(head.source) === keyOf(r.source) && quoteOf(head) === quoteOf(r);
+};
+const isSettlement = (log, i) => log[i].state === 'settled' && !carries(log.slice(0, i), log[i]);
 function legalStep(log, r) {
   const head = headOf(log, r.id);
   if (!head) { if (r.supersedes !== undefined) return false; }
   else if (r.supersedes !== head.revision || log.some((x) => x.id === r.id && x.revision === r.revision)) return false;
   if (r.state !== 'settled') return true;
   if (!settles(keyOf(r.source ?? ''))) return false;
-  if (head?.state === 'settled') return true;
-  const earlier = log.filter((x, i) => x.state === 'settled' && headOf(log.slice(0, i), x.id)?.state !== 'settled'
-    && keyOf(x.source) === keyOf(r.source));
+  if (carries(log, r)) return true;
+  const earlier = log.filter((x, i) => isSettlement(log, i) && keyOf(x.source) === keyOf(r.source));
   return !earlier.length || (quoteOf(r) !== '' && earlier.every((x) => quoteOf(x) !== '' && quoteOf(x) !== quoteOf(r)));
 }
 const legal = (log) => log.every((r, i) => legalStep(log.slice(0, i), r));
@@ -518,7 +523,8 @@ const omit = (r, k) => Object.fromEntries(Object.entries(r).filter(([key]) => ke
 const edits = (r) => [...['settled', 'proposed', 'open'].filter((s) => s !== r.state).map((s) => ({ ...r, state: s })),
   { ...r, summary: 'Changed words' }, { ...r, source: r.source ? '' : 'thr#m9' }, { ...r, scope: 'other/scope' },
   { ...r, revision: '9' }, r.supersedes ? omit(r, 'supersedes') : { ...r, supersedes: '1' },
-  { ...r, quote: r.quote === 'ship alpha' ? 'ship beta' : 'ship alpha' }];
+  { ...r, quote: r.quote === 'ship alpha' ? 'ship beta' : 'ship alpha' },
+  ...(r.source ? [{ ...r, source: 'thr#m9' }] : []), ...(r.quote ? [omit(r, 'quote')] : [])];
 async function cliAsync(args) {
   const p = Bun.spawn([process.execPath, '--no-env-file', script, ...args], { cwd: repo, stdout: 'pipe', stderr: 'pipe' });
   const [out, code] = await Promise.all([new Response(p.stdout).text(), p.exited]);
@@ -534,10 +540,12 @@ async function pool(items, size, fn) {
 }
 
 test('history property: exit 0 exactly for legal extensions, matching an independent oracle', async () => {
+  // alpha has three records, so that edits generate settled -> settled revisions.
   const base = [d('alpha'), d('beta', { state: 'proposed' }), settledBy('alpha', 'thr#m1', { quote: 'ship alpha' }),
-    settledBy('beta', 'thr#m1', { quote: 'ship beta' })];
+    settledBy('beta', 'thr#m1', { quote: 'ship beta' }),
+    settledBy('alpha', 'thr#m1', { quote: 'ship alpha', revision: '3', supersedes: '2' })];
   const candidates = [...perms(base), ...base.map((_, i) => base.toSpliced(i, 1)),
-    ...base.flatMap((r) => [0, 1, 2, 3, 4].map((j) => base.toSpliced(j, 0, r))),
+    ...base.flatMap((r) => base.map((_, j) => base.toSpliced(j, 0, r)).concat([[...base, r]])),
     ...base.flatMap((r, i) => edits(r).map((e) => base.toSpliced(i, 1, e)))];
   const seen = new Set();
   const pairs = [];
@@ -575,6 +583,29 @@ test('history property: exit 0 exactly for legal extensions, matching an indepen
   expect(counts.legal).toBeGreaterThan(10);
   expect(wrong.slice(0, 5)).toEqual([]);
 }, 600_000);
+
+test('round 4 finding 1: a settled -> settled revision is a settlement unless it carries its head forward', () => {
+  const resettle = (source, extra = {}) => settledBy('alpha', source, { revision: '3', supersedes: '2', ...extra });
+  const scenarios = [
+    // One terse source re-settles one item and settles another.
+    [d('alpha'), d('beta'), settledBy('alpha', 'thr#m0'), resettle('thr#m1'), settledBy('beta', 'thr#m1')],
+    [d('alpha'), d('beta'), settledBy('alpha', 'thr#m0'), settledBy('beta', 'thr#m1'), resettle('thr#m1')],
+    // A re-settlement drops the quote that told two settlements from one source apart.
+    [d('alpha'), d('beta'), settledBy('alpha', 'thr#m1', { quote: 'ship alpha' }), settledBy('beta', 'thr#m1', { quote: 'ship beta' }),
+      resettle('thr#m1')]];
+  for (const log of scenarios) {
+    const file = join(dir(), 'decisions.json');
+    const rec = record(file, log);
+    expect([rec.code, state(rec, 'settlement'), existsSync(file)]).toEqual([2, 'unknown', false]);
+    writeStore(file, log);
+    const res = resume(file, join(dir(), 'absent.json'));
+    expect([res.code, state(res, 'settlement'), res.json.changed]).toEqual([2, 'unknown', []]);
+  }
+  // An exact carry-forward on the same id is no new settlement.
+  const carry = [d('alpha'), d('beta'), settledBy('alpha', 'thr#m1', { quote: 'ship alpha' }),
+    settledBy('beta', 'thr#m1', { quote: 'ship beta' }), resettle(' thr#m1 ', { quote: 'ship alpha', summary: 'Reworded' })];
+  expect(record(join(dir(), 'decisions.json'), carry).code).toBe(0);
+});
 
 test('reordered ids: previous [open A, open B] vs current [open B, open A, settled A] exits 2', () => {
   const previous = [d('alpha'), d('beta')];
