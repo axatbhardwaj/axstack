@@ -73,9 +73,9 @@ function planRelay(ownerId, config, receipt, relayEntry, outbox, shadow) {
   return Effect.gen(function* () {
     const pending = yield* outbox.get;
     if (!shadow && Option.isSome(pending) && pending.value) {
-      const { payload } = pending.value;
-      return { ...pending.value, post: true, gaps: [], summary: { post: true, screens: payload.screens.length,
-        bounced: payload.bounced.map(({ child }) => child), cards: payload.cards.length } };
+      const box = pending.value;
+      return { ...box, post: true, gaps: [], summary: { post: true, screens: box.payload.screens.length,
+        bounced: box.payload.bounced.map(({ child }) => child), cards: box.payload.cards.length } };
     }
     if (!receipt.children.length) return { post: false, gaps: [] };
     const stored = yield* relayEntry.get;
