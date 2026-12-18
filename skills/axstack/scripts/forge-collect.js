@@ -44,8 +44,10 @@ Terms, in this fixed order (state pass|fail|unknown|n/a):
   merge-method  A merge commit (gh pr merge --merge) is allowed by repository
                 settings, pull_request allowed_merge_methods, merge_queue
                 merge_method and the absence of required_linear_history.
-  rulesets      Required status checks succeeded and every active rule type is
-                one this collector evaluates. update and unknown types are unknown.
+  rulesets      Each required status check has a SUCCESS run from the rule's
+                integration_id when set. Skipped, neutral or absent fails; pending
+                or a check without app provenance is unknown. Every active rule
+                type is one this collector evaluates; update and others are unknown.
   merge-queue   An enabled queue with auto-merge has a live entry that is not
                 UNMERGEABLE.
 blockers lists every fail or unknown term in that order. The first is the real
@@ -111,12 +113,25 @@ function connections(pr) {
   return { reviewRequests, reviews, comments, reviewThreads, checks };
 }
 
+// appId is the check's GitHub App, or null when the forge does not prove one.
 function toCheck(node) {
   if (node?.__typename !== 'StatusContext') {
-    return { name: node?.name ?? null, status: node?.status ?? null, conclusion: node?.conclusion ?? null };
+    const appId = node?.checkSuite?.app?.databaseId;
+    return { name: node?.name ?? null, status: node?.status ?? null, conclusion: node?.conclusion ?? null,
+      appId: Number.isInteger(appId) ? appId : null };
   }
   const done = ['SUCCESS', 'FAILURE', 'ERROR'].includes(node.state);
-  return { name: node.context ?? null, status: done ? 'COMPLETED' : (node.state ?? null), conclusion: done ? node.state : null };
+  return { name: node.context ?? null, status: done ? 'COMPLETED' : (node.state ?? null), conclusion: done ? node.state : null,
+    appId: null };
+}
+
+// A required check needs SUCCESS from its rule's integration, because skipped or neutral proves nothing ran.
+function requiredCheck({ context, integration_id: app }, checks) {
+  const named = checks.filter(check => check.name === context);
+  const matching = Number.isInteger(app) ? named.filter(check => check.appId === app) : named;
+  if (matching.some(check => check.status === 'COMPLETED' && check.conclusion === 'SUCCESS')) return 'satisfied';
+  if (matching.some(check => check.status !== 'COMPLETED' || !check.conclusion)) return 'pending';
+  return named.some(check => check.appId === null) && Number.isInteger(app) ? 'unproven' : 'missing';
 }
 
 function ruleList(rules) {
@@ -170,7 +185,7 @@ function prFileOf(pr, lists, truncated, checks, rules) {
     headRefOid: pr.headRefOid, baseRefOid: pr.baseRefOid, body: pr.body,
     requestedReviewers: cut('reviewRequests') ? null : people.map(reviewer => reviewer?.login ?? null),
     requestedTeams: cut('reviewRequests') ? null : teams.map(team => team.slug ?? null),
-    checks, checksTruncated: cut('checks'),
+    checks: checks.map(({ name, status, conclusion }) => ({ name, status, conclusion })), checksTruncated: cut('checks'),
     unresolvedThreads: cut('reviewThreads') ? null : nodes(lists.reviewThreads).filter(thread => thread?.isResolved !== true).length,
     reviews: nodes(lists.reviews), reviewsTruncated: cut('reviews'),
     comments: nodes(lists.comments), commentsTruncated: cut('comments'),
@@ -206,15 +221,19 @@ function rulesetsTerm(rules, checks) {
   if (!rules.rules) return term('rulesets', 'unknown', { reason: rules.reason });
   const types = rules.rules.map(rule => rule?.type ?? null);
   const unevaluated = new Set(types.filter(type => !EVALUATED.includes(type)));
-  const passed = new Set(checks.filter(check => check.status === 'COMPLETED' && GREEN.includes(check.conclusion)).map(check => check.name));
-  const missing = new Set();
+  const found = { missing: new Set(), pending: new Set(), unproven: new Set() };
   for (const rule of rules.rules.filter(rule => rule?.type === 'required_status_checks')) {
     const required = rule.parameters?.required_status_checks;
     if (!Array.isArray(required)) unevaluated.add('required_status_checks');
-    for (const { context } of Array.isArray(required) ? required : []) if (!passed.has(context)) missing.add(context);
+    for (const check of Array.isArray(required) ? required : []) {
+      const state = requiredCheck(check ?? {}, checks);
+      if (state !== 'satisfied') found[state].add(check?.context ?? null);
+    }
   }
-  const evidence = { types, missing: [...missing], unevaluated: [...unevaluated] };
-  return term('rulesets', missing.size ? 'fail' : unevaluated.size ? 'unknown' : 'pass', evidence);
+  const evidence = { types, ...Object.fromEntries(Object.entries(found).map(([key, set]) => [key, [...set]])),
+    unevaluated: [...unevaluated] };
+  const unsure = found.pending.size || found.unproven.size || unevaluated.size;
+  return term('rulesets', found.missing.size ? 'fail' : unsure ? 'unknown' : 'pass', evidence);
 }
 
 function mergeQueueTerm(rules, { mergeQueueEnabled, autoMergeEnabled, mergeQueueEntry }) {
@@ -261,7 +280,8 @@ const QUERY = `${VARIABLES} { repository(owner: $owner, name: $name) { pullReque
   comments(first: 100) { ${PAGE} nodes { body ${ACTOR} } }
   reviewThreads(first: 100) { ${PAGE} nodes { isResolved } }
   commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { ${PAGE} nodes { __typename
-    ... on CheckRun { name status conclusion } ... on StatusContext { context state } } } } } } }
+    ... on CheckRun { name status conclusion checkSuite { app { databaseId } } }
+    ... on StatusContext { context state } } } } } } }
 } } }`;
 const RECHECK = `${VARIABLES} { repository(owner: $owner, name: $name) { pullRequest(number: $number) {
   headRefOid baseRefOid baseRefName } } }`;
