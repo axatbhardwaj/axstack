@@ -33,10 +33,10 @@ const pairs = (list) => list.map((x) => [x.name, x.share]);
 const shareKeys = (o) => ({ work: o.work, labs: o.labs, hosts: o.hosts, matrix: o.matrix });
 
 // Writes each input of a vector case as a fresh export, so that a case runs through the real CLI.
-function runVector(cli, put, c, { order = null, text = false } = {}) {
+function runVector(cli, put, c, { text = false } = {}) {
   const files = c.inputs.map((d, i) => put(`${c.name.replace(/\W+/g, '-')}-${i}.json`, exportDoc(d.host, d.rows)));
   const cats = put('vector-cats.json', vectors.categories);
-  const args = ['report', ...(order ?? files.map((_, i) => i)).flatMap((i) => ['--input', files[i]]), '--categories', cats];
+  const args = ['report', ...files.flatMap((f) => ['--input', f]), '--categories', cats];
   if (c.exclude) args.push('--exclude', c.exclude);
   return cli(...args, ...(text ? [] : ['--json']));
 }
@@ -181,7 +181,9 @@ function fixtureDb(path, { wal = false, open = false, usages = null } = {}) {
     cachedInputTokens: c, cacheCreationTokens: k, outputTokens: o } });
   const turn = db.prepare('insert into orchestration_v2_projection_provider_turns values (?, ?, ?, ?)');
   if (usages) {
-    usages.forEach((u, i) => turn.run(`u${i}`, 'th1', new Date(now - 60e3).toISOString(), JSON.stringify({ turnTokenUsage: u })));
+    for (const [i, u] of usages.entries()) {
+      turn.run(`u${i}`, 'th1', new Date(now - 60e3).toISOString(), JSON.stringify({ turnTokenUsage: u }));
+    }
     db.run('insert into orchestration_v2_projection_threads values (?, ?)', ['th1', 'LEAKME thread']);
   } else {
     turn.run('p1', 'th1', new Date(now - 3600e3).toISOString(), usage(1000, 600, 100, 50, 'claude-opus-5-5'));
