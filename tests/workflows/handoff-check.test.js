@@ -19,12 +19,17 @@ const root = makeTempDir(join(process.env.TMPDIR ?? '/tmp', 'axstack-handoff-che
 let seq = 0;
 const runDir = () => { const dir = join(root, `run-${++seq}`); mkdirSync(dir, { mode: 0o700 }); return dir; };
 
-// ---- forge stub: one canned graphql response per call (out2, when present, answers the re-read), every call logged ----
+// ---- forge stub: one canned graphql response per call (out2, when present, answers the re-read) for the requested
+// PR number. Every call is logged with its GitHub host, repository and number and whether enterprise variables leaked.
 const STUB = `#!/bin/sh
-echo "$1 $2" >> "$STUB_DIR/calls"
-if [ "$(grep -c . "$STUB_DIR/calls")" -ge 2 ] && [ -f "$STUB_DIR/out2" ]; then cat "$STUB_DIR/out2"; else cat "$STUB_DIR/out"; fi
+owner=; name=; number=
+for a in "$@"; do case "$a" in owner=*) owner=\${a#owner=};; name=*) name=\${a#name=};; number=*) number=\${a#number=};; esac; done
+echo "$1 $2 host=\${GH_HOST:-unset} repo=$owner/$name pr=$number enterprise=\${GH_ENTERPRISE_TOKEN:+set} ghrepo=\${GH_REPO:+set}" >> "$STUB_DIR/calls"
+if [ "$(grep -c . "$STUB_DIR/calls")" -ge 2 ] && [ -f "$STUB_DIR/out2" ]; then f=out2; else f=out; fi
+sed "s/\"number\":7,/\"number\":$number,/" "$STUB_DIR/$f"
 exit "$(cat "$STUB_DIR/code")"
 `;
+const call = (pr = 7, repo = R) => `api graphql host=github.com repo=${repo} pr=${pr} enterprise= ghrepo=`;
 const bin = join(root, 'bin');
 mkdirSync(bin);
 writeFileSync(join(bin, 'gh'), STUB, { mode: 0o700 });
@@ -102,9 +107,9 @@ const consent = () => ({
 const decision = (id = 'merge-into-dev') => ({ id, state: 'open', summary: 'Merge the reviewed PR into dev', source: '',
   scope: `${R} run`, revision: '1' });
 
-function check(input, { dir = runDir(), stub, args = ['--json'] } = {}) {
+function check(input, { dir = runDir(), stub, args = ['--json'], env: extraEnv = {} } = {}) {
   const store = join(dir, 'decisions.json');
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_DIR: stub ?? forgeStub(dir) };
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_DIR: stub ?? forgeStub(dir), ...extraEnv };
   const r = Bun.spawnSync([process.execPath, '--no-env-file', script, 'check', '--input', '-', '--decisions', store, ...args], {
     cwd: dir, env, stdin: Buffer.from(typeof input === 'string' ? input : JSON.stringify(input)), stdout: 'pipe', stderr: 'pipe',
   });
@@ -172,7 +177,7 @@ test('integration: all four checks run through the real CLIs and record the deci
     forge: { repo: R, pr: 7 }, decisions: [decision(), decision('rebase-first')] });
   expect(r.code).toBe(2);
   expect(r.states).toEqual({ hold: 'fail', tracker: 'pass', consent: 'pass', forge: 'pass', record: 'pass' });
-  expect(r.calls).toEqual(['api graphql', 'api graphql']);
+  expect(r.calls).toEqual([call(), call()]);
   expect(r.terms.forge.evidence.blockers).toEqual([]);
   expect(r.terms.record.evidence).toMatchObject({ written: true, added: ['merge-into-dev', 'rebase-first'] });
   const text = check({ hold: consentHold, consent: consent(), decisions: [decision()] }, { args: [] });
@@ -272,6 +277,10 @@ const mod = await import(script);
 const PR8 = `https://github.com/${R}/pull/8`;
 const FOREIGN8 = `https://git.example.org/${R}/pull/8`;
 const SHORT8 = `${R}#8`;
+// Review 3 spellings: a percent-encoded p in pull, shorthand after an underscore, and that shorthand percent-encoded.
+const PCT8 = `https://github.com/${R}/%70ull/8`;
+const UNDERSCORE8 = 'upstream_pr-8';
+const ENCODED_UNDERSCORE8 = 'upstream%5Fpr-8';
 
 test('decision: the copied PR URL grammar matches wait-record.js on shared vectors', () => {
   const vectors = [`https://github.com/${R}/pull/7`, `https://github.com/${R}/pull/07`, `https://github.com/${R}/pull/7/`,
@@ -315,7 +324,9 @@ test('decision: a PR in any non-prose leaf never exits 0, never leaves forge n/a
   const escaped = [];
   for (const path of leaves) {
     for (const [label, value, forge] of [['canonical', PR8], ['canonical beside PR 7', PR8, { repo: R, pr: 7 }],
-      ['foreign host', FOREIGN8], ['shorthand', SHORT8]]) {
+      ['foreign host', FOREIGN8], ['shorthand', SHORT8], ['percent-encoded beside PR 7', PCT8, { repo: R, pr: 7 }],
+      ['underscore shorthand beside PR 7', UNDERSCORE8, { repo: R, pr: 7 }],
+      ['encoded underscore shorthand beside PR 7', ENCODED_UNDERSCORE8, { repo: R, pr: 7 }]]) {
       const injected = sweepHold();
       setLeaf(injected, path, value);
       const r = check({ hold: injected, forge, decisions: [decision()] });
@@ -418,6 +429,60 @@ test('decision: an unknown extra key leaves the scope unresolved, so consent nev
   }
   const unresolved = check({ hold: extraRecord, consent: consent(), decisions: [decision()] });
   expect(unresolved.states.forge).toBe('unknown');
+});
+
+// ---- review 3 ----
+const upstreamHold = (id, scope = 'read-only', target = step.target) => ({ record: record(scope, { waitKind: 'external-dependency',
+  wake: { ...scheduled }, dependency: { kind: 'upstream-pr', id, evidence: ['none', 'progress.md'] } }),
+  step: { ...step, target }, grants: [] });
+
+test('review 3: percent-encoded and underscore PR spellings never escape classification', () => {
+  for (const id of [PCT8, UNDERSCORE8, ENCODED_UNDERSCORE8]) {
+    const missing = check({ hold: upstreamHold(id), decisions: [decision()] });
+    expect([id, missing.code, missing.states.forge, missing.calls.length, persisted(missing)])
+      .toEqual([id, 2, 'unknown', 0, ['merge-into-dev']]);
+    const beside = check({ hold: upstreamHold(id), forge: { repo: R, pr: 7 }, decisions: [decision()] });
+    expect([id, beside.code, beside.states.forge, beside.terms.forge.evidence.paths, beside.calls.length])
+      .toEqual([id, 2, 'unknown', ['record.dependency.id'], 0]);
+    const withConsent = check({ hold: upstreamHold(id, 'merge into dev', { repo: R, ref: 'dev' }), consent: consent(),
+      forge: { repo: R, pr: 7 }, decisions: [decision()] });
+    expect([id, withConsent.states.consent, withConsent.states.forge, withConsent.calls.length]).toEqual([id, 'unknown', 'unknown', 0]);
+  }
+  // The decoded canonical URL names PR 8, so coordinates for PR 7 still never read the forge.
+  const decoded = check({ hold: upstreamHold(PR8), forge: { repo: R, pr: 7 }, decisions: [decision()] });
+  expect([decoded.code, decoded.states.forge, decoded.terms.forge.evidence.reason, decoded.calls.length])
+    .toEqual([2, 'unknown', 'forge coordinates do not match the PR wait', 0]);
+});
+
+test('review 3: a missing, empty or blank authority.evidence leaves the scope unresolved', () => {
+  for (const evidence of [undefined, '', '   ']) {
+    const base = record('merge into dev', { waitKind: 'own-pr-ci-review', wake: prRecord().wake });
+    const authority = evidence === undefined ? { scope: 'merge into dev' } : { scope: 'merge into dev', evidence };
+    const hold = { record: { ...base, authority }, step: refStep(), grants: [] };
+    // The ref target and the PR wake both name sample-repo, and the stub's base is dev: everything else matches.
+    const r = check({ hold, consent: consent(),
+      forge: { repo: R, pr: 7 }, decisions: [decision()] });
+    expect([String(evidence), r.code, r.states.hold, r.states.consent, r.states.forge, r.calls.length, persisted(r)])
+      .toEqual([String(evidence), 2, 'fail', 'unknown', 'unknown', 0, ['merge-into-dev']]);
+  }
+});
+
+test('review 3: forge reads are pinned to github.com whatever the gh environment says', () => {
+  const env = { GH_HOST: 'git.example.org', GH_REPO: 'other-dev/other-repo', GH_ENTERPRISE_TOKEN: SECRET };
+  const r = check({ hold: prHold, forge: { repo: R, pr: 7 }, decisions: [decision()] }, { env });
+  expect([r.code, r.states.forge, r.calls, persisted(r)]).toEqual([0, 'pass', [call(), call()], ['merge-into-dev']]);
+  expect(r.out + r.err).not.toContain(SECRET);
+  const upstream = check({ hold: upstreamHold(PR8), forge: { repo: R, pr: 8 }, decisions: [decision()] }, { env });
+  expect([upstream.code, upstream.states.forge, upstream.calls]).toEqual([0, 'pass', [call(8), call(8)]]);
+});
+
+test('review 3: a PR number beyond the safe integer range is unresolved and never read', () => {
+  const big = `https://github.com/${R}/pull/9007199254740993`;
+  const pointer = check({ hold: upstreamHold(big), forge: { repo: R, pr: 9007199254740993 }, decisions: [decision()] });
+  expect([pointer.code, pointer.states.forge, pointer.calls.length, persisted(pointer)]).toEqual([2, 'unknown', 0, ['merge-into-dev']]);
+  const target = check({ hold: { ...readHold, step: { ...step, target: { repo: R, pr: 9007199254740993 } } },
+    forge: { repo: R, pr: 9007199254740993 }, decisions: [decision()] });
+  expect([target.code, target.states.forge, target.calls.length, persisted(target)]).toEqual([2, 'unknown', 0, ['merge-into-dev']]);
 });
 
 // Disabling the sync makes this fail: a Return step that stops naming the handoff check drops the call.
