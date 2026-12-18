@@ -124,3 +124,116 @@ for (const [name, args, error] of [
   expect(result.output).toBe('');
   expect(result.error).toBe(error);
 });
+
+// Wake mode: skip only when every per-PR fact term passes.
+const WAKE_TERMS = ['head', 'base', 'state', 'checks', 'reviews', 'threads', 'labels', 'merge-queue', 'auto-merge'];
+const queued = () => ({ ...pr(), mergeQueueEntry: { state: 'QUEUED', position: 2 }, autoMergeRequest: null });
+function wake(before, after, extra = {}) {
+  const files = { 'input.json': response(after), ...extra };
+  if (before !== undefined) files['watermark.json'] = before === null ? null : response(before);
+  const result = flagRun(['wake', '--input', '@input.json', '--watermark', '@watermark.json', '--json'], files);
+  let report = null;
+  try { report = JSON.parse(result.output); } catch { /* stays null */ }
+  return { ...result, report };
+}
+const wakeState = (report, term) => report.terms.find((row) => row.term === term)?.state;
+
+test('wake mode skips only when every term passes, in fixed order', () => {
+  const { status, report } = wake(queued(), queued());
+  expect(status).toBe(0);
+  expect(report).toMatchObject({ schemaVersion: 1, tool: 'pr-digest', mode: 'wake', decision: 'skip', grantsAuthority: false });
+  expect(report.terms.map((row) => row.term)).toEqual(['input', 'watermark', ...WAKE_TERMS.map((term) => `pr-42.${term}`)]);
+  expect(report.terms.every((row) => row.state === 'pass')).toBe(true);
+});
+
+for (const [name, change] of [
+  ['queue position', (p) => { p.mergeQueueEntry.position = 3; }],
+  ['queue eviction', (p) => { p.mergeQueueEntry = null; }],
+  ['queue state', (p) => { p.mergeQueueEntry.state = 'UNMERGEABLE'; }],
+]) test(`a ${name} change alone wakes on the same head`, () => {
+  const after = queued();
+  change(after);
+  const { status, report } = wake(queued(), after);
+  expect(status).toBe(2);
+  expect(report.decision).toBe('wake');
+  expect(wakeState(report, 'pr-42.merge-queue')).toBe('fail');
+  expect(wakeState(report, 'pr-42.head')).toBe('pass');
+});
+
+for (const [term, change] of [
+  ['head', (p) => { p.headRefOid = 'head-2'; }],
+  ['base', (p) => { p.baseRefOid = 'base-2'; }],
+  ['state', (p) => { p.state = 'MERGED'; }],
+  ['checks', (p) => { p.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[0] = check('check-2'); }],
+  ['reviews', (p) => { p.reviews.nodes[0].state = 'CHANGES_REQUESTED'; }],
+  ['threads', (p) => { p.reviewThreads.nodes[0].isResolved = true; }],
+  ['threads', (p) => { p.comments.nodes.push({ id: 'comment-1', body: 'ping', updatedAt: '2026-09-30T02:00:00Z' }); }],
+  ['labels', (p) => { p.labels.nodes = []; }],
+  ['auto-merge', (p) => { p.autoMergeRequest = { mergeMethod: 'MERGE', enabledAt: '2026-09-30T03:00:00Z' }; }],
+]) test(`a ${term} change wakes`, () => {
+  const after = queued();
+  change(after);
+  const { status, report } = wake(queued(), after);
+  expect(status).toBe(2);
+  expect(wakeState(report, `pr-42.${term}`)).toBe('fail');
+});
+
+test('a truncated page is unknown and wakes', () => {
+  const after = queued();
+  after.commits.nodes[0].commit.statusCheckRollup.contexts.pageInfo = { hasNextPage: true };
+  const { status, report } = wake(queued(), after);
+  expect(status).toBe(2);
+  expect(report.decision).toBe('wake');
+  expect(wakeState(report, 'pr-42.checks')).toBe('unknown');
+});
+
+test('a missing watermark is unknown and wakes', () => {
+  const { status, report } = wake(undefined, queued());
+  expect(status).toBe(2);
+  expect(report.decision).toBe('wake');
+  expect(wakeState(report, 'watermark')).toBe('unknown');
+  expect(report.terms.some((row) => row.state === 'pass' && row.term.startsWith('pr-'))).toBe(false);
+});
+
+test('a malformed watermark is unknown and wakes', () => {
+  const { status, report } = wake(null, queued());
+  expect(status).toBe(2);
+  expect(wakeState(report, 'watermark')).toBe('unknown');
+});
+
+test('input without merge-queue fields cannot skip', () => {
+  const { status, report } = wake(pr(), pr());
+  expect(status).toBe(2);
+  expect(wakeState(report, 'pr-42.merge-queue')).toBe('unknown');
+  expect(wakeState(report, 'pr-42.auto-merge')).toBe('unknown');
+});
+
+test('GraphQL errors are unknown and wake', () => {
+  const result = flagRun(['wake', '--input', '@input.json', '--watermark', '@watermark.json'],
+    { 'input.json': { errors: [{ message: 'rate limited' }] }, 'watermark.json': response(queued()) });
+  expect(result.status).toBe(2);
+  expect(JSON.parse(result.output).decision).toBe('wake');
+});
+
+test('a new pull request missing from the watermark wakes', () => {
+  const other = { ...queued(), number: 43 };
+  const { status, report } = wake(queued(), queued(), { 'input.json': { data: { repository: { pr0: queued(), pr1: other } } } });
+  expect(status).toBe(2);
+  expect(wakeState(report, 'pr-43.head')).toBe('unknown');
+});
+
+test('the printed watermark round-trips to a skip', () => {
+  const first = wake(queued(), queued());
+  const { status, report } = wake(undefined, queued(), { 'watermark.json': first.report.watermark });
+  expect(status).toBe(0);
+  expect(report.decision).toBe('skip');
+});
+
+test('wake help documents flags and effects; bad wake arguments exit 1', () => {
+  const help = flagRun(['wake', '--help']);
+  expect(help.status).toBe(0);
+  for (const text of ['--input', '--watermark', '--repo', '--prs', '--json', 'mergeQueueEntry', 'hasNextPage',
+    'No writes', 'never grants authority']) expect(help.output).toContain(text);
+  expect(flagRun(['wake', '--input']).status).toBe(1);
+  expect(flagRun(['wake', '--bogus', 'x']).status).toBe(1);
+});
