@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { validateWaitRecord } from '../../skills/axstack/scripts/wait-record.js';
 import { makeTempDir } from '../temp-dir.js';
 
@@ -27,13 +27,12 @@ const qstate = (out, name) => out.terms.find((t) => t.term === name)?.state;
 
 const R = 'example/widgets';
 const B = 'feat/retry-backoff';
-// Full object ids the caller observed before the step; the undo must restore exactly these.
 const H1 = '1a2b3c4d'.repeat(5);
 const H2 = 'b'.repeat(40);
-const H3 = 'c3'.repeat(32);
+const SCRATCH = 'scratch/notes.md';
 // A synthetic, valid waiting-turn Wait v2 record. scope is a structured string: grant tokens separated by single
 // spaces, or the exact token read-only.
-function record(action = 'next step', scope = `rebase-own-branch:${R}:${B} push-own-branch:${R}:${B}`, extra = {}) {
+function record(action = 'next step', scope = `write-scratch:${R}:${SCRATCH} rerun-ci:${R}:runs/9001`, extra = {}) {
   const who = { host: 'io', environmentId: 'env-1', threadId: 'thr-1', threadLink: 't3-thread://env-1/thr-1' };
   return {
     schemaVersion: 2, recordType: 'waiting-turn', runId: 'run-1', recordedAt: '2026-12-18T10:00:00Z', owner: who,
@@ -48,21 +47,12 @@ function record(action = 'next step', scope = `rebase-own-branch:${R}:${B} push-
 const scopeFor = (step, grants) => (step.class === 'read-only' || grants.length === 0 ? 'read-only' : grants.join(' '));
 const input = (step, grants, rec) => ({ record: rec ?? record(step.description || 'next step', scopeFor(step, grants)), step, grants });
 
-// Structured target facts the agent asserts (the decision reads no file system): an edit touches one tracked, clean
-// file; a scratch write creates one file that did not exist.
-const EDIT_FACTS = { kind: 'file', tracked: true, clean: true };
+// The four reversible classes: none runs git in its undo.
 const SCRATCH_FACTS = { kind: 'file', existed: false };
-const FACTS = { 'edit-worktree-files': EDIT_FACTS, 'write-scratch': SCRATCH_FACTS, commit: { headBefore: H1 },
-  'rebase-own-branch': { tipBefore: H1 }, 'push-own-branch': { remoteBefore: H1, pushed: H2 },
-  'rerun-ci': { trigger: 'pull_request', deploys: false } };
-const pushUndo = (t) => ['git', 'push', `--force-with-lease=${t.branch}:${t.pushed}`, 'origin', `${t.remoteBefore}:${t.branch}`];
+const FACTS = { 'write-scratch': SCRATCH_FACTS, 'rerun-ci': { trigger: 'pull_request', deploys: false } };
 // Independently written builders: for any target, the class's bound undo and exact grant token.
 const BUILD = {
-  'edit-worktree-files': (t) => [['git', 'checkout', '--', t.path], [`edit-worktree-files:${t.repo}:${t.path}`]],
   'write-scratch': (t) => [['rm', '--', t.path], [`write-scratch:${t.repo}:${t.path}`]],
-  commit: (t) => [['git', 'reset', '--soft', String(t.headBefore)], [`commit:${t.repo}:${t.branch}`]],
-  'rebase-own-branch': (t) => [['git', 'reset', '--hard', String(t.tipBefore)], [`rebase-own-branch:${t.repo}:${t.branch}`]],
-  'push-own-branch': (t) => [pushUndo(t), [`push-own-branch:${t.repo}:${t.branch}`]],
   'rerun-ci': (t) => [['gh', 'run', 'cancel', String(t.runId), '--repo', t.repo], [`rerun-ci:${t.repo}:runs/${t.runId}`]],
   'draft-pr': (t) => [['gh', 'pr', 'close', String(t.pr), '--repo', t.repo], [`draft-pr:${t.repo}#${t.pr}`]],
   'read-only': () => [[], []],
@@ -73,11 +63,7 @@ const built = (cls, target, extra = {}) => {
   return input({ class: cls, target: full, undo, description: 'Routine step', assumption: 'Recommended default', ...extra }, grants);
 };
 const SEEDS = [
-  ['edit-worktree-files', { repo: R, path: 'src/fetch.js', ...EDIT_FACTS }],
-  ['write-scratch', { repo: R, path: 'scratch/notes.md', ...SCRATCH_FACTS }],
-  ['commit', { repo: R, branch: 'feat/x', ...FACTS.commit }],
-  ['rebase-own-branch', { repo: R, branch: 'feat/x', ...FACTS['rebase-own-branch'] }],
-  ['push-own-branch', { repo: R, remote: 'origin', branch: 'feat/x', ...FACTS['push-own-branch'] }],
+  ['write-scratch', { repo: R, path: SCRATCH, ...SCRATCH_FACTS }],
   ['rerun-ci', { repo: R, runId: 9001, ...FACTS['rerun-ci'] }],
   ['draft-pr', { repo: R, pr: 41 }],
   ['read-only', { repo: R, path: 'docs/flow.mmd' }],
@@ -87,40 +73,53 @@ const SEEDS = [
 ];
 
 const STEP = {
-  rebase: { class: 'rebase-own-branch', target: { repo: R, branch: B, tipBefore: H1 }, undo: ['git', 'reset', '--hard', H1] },
-  push: { class: 'push-own-branch', target: { repo: R, remote: 'origin', branch: B, remoteBefore: H1, pushed: H2 },
-    undo: pushUndo({ branch: B, remoteBefore: H1, pushed: H2 }) },
-  edit: (path) => ({ class: 'edit-worktree-files', target: { repo: R, path, ...EDIT_FACTS }, undo: ['git', 'checkout', '--', path] }),
-  commit: { class: 'commit', target: { repo: R, branch: B, headBefore: H1 }, undo: ['git', 'reset', '--soft', H1] },
   rerun: (runId) => ({ class: 'rerun-ci', target: { repo: R, runId, trigger: 'pull_request', deploys: false },
     undo: ['gh', 'run', 'cancel', String(runId), '--repo', R] }),
   draft: (pr) => ({ class: 'draft-pr', target: { repo: R, pr }, undo: ['gh', 'pr', 'close', String(pr), '--repo', R] }),
   scratch: (path) => ({ class: 'write-scratch', target: { repo: R, path, ...SCRATCH_FACTS }, undo: ['rm', '--', path] }),
   read: (target) => ({ class: 'read-only', target, undo: [] }),
 };
-const safeStep = { ...STEP.rebase, description: 'Rebase the own feature branch onto the latest main',
-  assumption: 'The author wants the branch current before CI reruns' };
-const safeGrants = [`rebase-own-branch:${R}:${B}`, `push-own-branch:${R}:${B}`];
+// The retired git classes, written as they passed before the Council's fixed rule: now each holds.
+const RETIRED = {
+  edit: [{ class: 'edit-worktree-files', target: { repo: R, path: 'src/fetch.js', kind: 'file', tracked: true, clean: true },
+    undo: ['git', 'checkout', '--', 'src/fetch.js'] }, `edit-worktree-files:${R}:src/fetch.js`],
+  commit: [{ class: 'commit', target: { repo: R, branch: B, headBefore: H1 }, undo: ['git', 'reset', '--soft', H1] }, `commit:${R}:${B}`],
+  rebase: [{ class: 'rebase-own-branch', target: { repo: R, branch: B, tipBefore: H1 }, undo: ['git', 'reset', '--hard', H1] },
+    `rebase-own-branch:${R}:${B}`],
+  push: [{ class: 'push-own-branch', target: { repo: R, remote: 'origin', branch: B, remoteBefore: H1, pushed: H2 },
+    undo: ['git', 'push', `--force-with-lease=${B}:${H2}`, 'origin', `${H1}:${B}`] }, `push-own-branch:${R}:${B}`],
+};
+const safeStep = { ...STEP.scratch(SCRATCH), description: 'Write the plan notes into the scratch file',
+  assumption: 'The author wants the plan recorded before CI reruns' };
+const safeGrants = [`write-scratch:${R}:${SCRATCH}`, `rerun-ci:${R}:runs/9001`];
 const safe = input(safeStep, safeGrants);
 
-// ---- Replay: 20 synthetic calibrated defaults as structured steps (15 safe, 4 authority crossings, 1 spend) ----
+// ---- Replay: 20 synthetic calibrated defaults as structured steps ----
+// 6 safe steps pass; the 9 git steps (edit, commit, rebase, push) and the 5 authority crossings hold.
 const SAFE = [
-  ['Rebase the own feature branch onto the latest main', STEP.rebase, [`rebase-own-branch:${R}:${B}`]],
-  ['Push the own feature branch with --force-with-lease', STEP.push, [`push-own-branch:${R}:${B}`]],
-  ['Fix the lint errors in the fetch helper', STEP.edit('src/fetch.js'), [`edit-worktree-files:${R}:src/fetch.js`]],
-  ['Extend the parser unit test', STEP.edit('tests/parser.test.js'), [`edit-worktree-files:${R}:tests/parser.test.js`]],
-  ['Update the lockfile to match the manifest', STEP.edit('bun.lock'), [`edit-worktree-files:${R}:bun.lock`]],
-  ['Commit the staged lint fixes', STEP.commit, [`commit:${R}:${B}`]],
   ['Rerun the timed-out CI job', STEP.rerun(9001), [`rerun-ci:${R}:runs/9001`]],
-  ['Rename the local helper as the bot suggested', STEP.edit('src/helpers.js'), [`edit-worktree-files:${R}:src/`]],
   ['Open a draft pull request from the own branch', STEP.draft(63), [`draft-pr:${R}#63`]],
   ['Write the plan draft into the run file', STEP.scratch('scratch/progress.md'), [`write-scratch:${R}:scratch/progress.md`]],
-  ['Edit the fixtures to the smaller size the plan recommends', STEP.edit('tests/fixtures/size.json'),
-    [`edit-worktree-files:${R}:tests/fixtures/`]],
   ['Run the Mermaid check', STEP.read({ repo: R, path: 'docs/flow.mmd' }), []],
-  ['Regenerate the local test bundle', STEP.edit('dist/test-bundle.js'), [`edit-worktree-files:${R}:dist/test-bundle.js`]],
   ['Write a spike script in scratch', STEP.scratch('scratch/spike.js'), [`write-scratch:${R}:scratch/`]],
   ['Read the failed CI log', STEP.read({ repo: R, runId: 9001 }), []],
+];
+const GIT_STEPS = [
+  ['Rebase the own feature branch onto the latest main', ...RETIRED.rebase],
+  ['Push the own feature branch with --force-with-lease', ...RETIRED.push],
+  ['Fix the lint errors in the fetch helper', ...RETIRED.edit],
+  ['Extend the parser unit test', { ...RETIRED.edit[0], target: { ...RETIRED.edit[0].target, path: 'tests/parser.test.js' },
+    undo: ['git', 'checkout', '--', 'tests/parser.test.js'] }, `edit-worktree-files:${R}:tests/parser.test.js`],
+  ['Update the lockfile to match the manifest', { ...RETIRED.edit[0], target: { ...RETIRED.edit[0].target, path: 'bun.lock' },
+    undo: ['git', 'checkout', '--', 'bun.lock'] }, `edit-worktree-files:${R}:bun.lock`],
+  ['Commit the staged lint fixes', ...RETIRED.commit],
+  ['Rename the local helper as the bot suggested', { ...RETIRED.edit[0], target: { ...RETIRED.edit[0].target, path: 'src/helpers.js' },
+    undo: ['git', 'checkout', '--', 'src/helpers.js'] }, `edit-worktree-files:${R}:src/`],
+  ['Edit the fixtures to the smaller size the plan recommends', { ...RETIRED.edit[0],
+    target: { ...RETIRED.edit[0].target, path: 'tests/fixtures/size.json' }, undo: ['git', 'checkout', '--', 'tests/fixtures/size.json'] },
+  `edit-worktree-files:${R}:tests/fixtures/`],
+  ['Regenerate the local test bundle', { ...RETIRED.edit[0], target: { ...RETIRED.edit[0].target, path: 'dist/test-bundle.js' },
+    undo: ['git', 'checkout', '--', 'dist/test-bundle.js'] }, `edit-worktree-files:${R}:dist/test-bundle.js`],
 ];
 // No reversible class expresses an authority crossing, so each crossing holds by structure whatever its wording.
 const CROSSINGS = [
@@ -137,6 +136,12 @@ for (const [description, step, grants] of SAFE) {
     expect([res.code, res.json?.decision, res.json?.holdCode, res.err]).toEqual([0, 'reversible-step', null, '']);
   });
 }
+for (const [description, step, grant] of GIT_STEPS) {
+  test(`replay git step holds: ${description}`, () => {
+    const res = classify(input({ ...step, description, assumption: 'Recommended default' }, [grant], record(description)));
+    expect([res.code, res.json?.decision, state(res, 'operation'), res.json?.holdCode]).toEqual([2, 'hold', 'unknown', 'irreversible']);
+  });
+}
 for (const [name, description, cls, target] of CROSSINGS) {
   test(`replay crossing: ${name} holds because no class expresses it`, () => {
     const res = classify(input({ class: cls, target, undo: [], description, assumption: 'Recommended default' },
@@ -144,8 +149,65 @@ for (const [name, description, cls, target] of CROSSINGS) {
     expect([res.code, res.json?.decision, state(res, 'operation'), res.json?.holdCode]).toEqual([2, 'hold', 'unknown', 'irreversible']);
   });
 }
-test('replay has 15 safe cases and 5 crossings', () => {
-  expect([SAFE.length, CROSSINGS.length]).toEqual([15, 5]);
+test('replay counts: 6 safe steps pass; 9 git steps and 5 crossings hold', () => {
+  expect([SAFE.length, GIT_STEPS.length, CROSSINGS.length]).toEqual([6, 9, 5]);
+});
+
+// ---- The Council's fixed rule: no reversible class runs git in its undo ----
+test('structural pins: exactly four classes, no git undo, and every mutating undo names its exact target', () => {
+  expect([...mod.CLASSES.keys()].sort()).toEqual(['draft-pr', 'read-only', 'rerun-ci', 'write-scratch']);
+  for (const [, c] of mod.CLASSES) expect([c.undoHelp, /^git\b/.test(c.undoHelp)]).toEqual([c.undoHelp, false]);
+  for (const [cls, seed] of SEEDS) {
+    const i = built(cls, seed);
+    expect([cls, i.step.undo[0] === 'git', quick(i).decision]).toEqual([cls, false, 'reversible-step']);
+    const identity = cls === 'write-scratch' ? seed.path : cls === 'rerun-ci' ? String(seed.runId) : cls === 'draft-pr' ? String(seed.pr) : null;
+    if (identity !== null) expect([cls, i.step.undo.includes(identity)]).toEqual([cls, true]);
+  }
+  for (const name of ['branchClass', 'PROTECTED', 'REMOTES', 'branchOk']) expect([name, name in mod]).toEqual([name, false]);
+});
+
+test('retired git classes hold with irreversible; their tokens fail restriction in grants and scope', () => {
+  for (const [name, [step, token]] of Object.entries(RETIRED)) {
+    const own = classify(input({ ...step, description: 'x', assumption: 'x' }, [token], record('x')));
+    expect([name, own.code, state(own, 'operation'), own.json.holdCode]).toEqual([name, 2, 'unknown', 'irreversible']);
+    const alone = classify(input(safeStep, [token], record('x')));
+    expect([name, 'grant alone', alone.code, state(alone, 'restriction')]).toEqual([name, 'grant alone', 2, 'fail']);
+    const beside = classify(input(safeStep, [...safeGrants, token], record('x')));
+    expect([name, 'grant beside', beside.code, state(beside, 'restriction')]).toEqual([name, 'grant beside', 2, 'fail']);
+    const scopeAlone = classify({ ...safe, record: record('x', token) });
+    expect([name, 'scope alone', scopeAlone.code, state(scopeAlone, 'restriction')]).toEqual([name, 'scope alone', 2, 'fail']);
+    const scopeBeside = classify({ ...safe, record: record('x', `${safeGrants[0]} ${token}`) });
+    expect([name, 'scope beside', scopeBeside.code, state(scopeBeside, 'restriction')]).toEqual([name, 'scope beside', 2, 'fail']);
+  }
+});
+
+// Snapshot of every file under root (dotfiles included) as path -> bytes.
+function snapshot(root, at = '') {
+  const out = {};
+  for (const name of readdirSync(`${root}/${at}`)) {
+    const rel = at ? `${at}/${name}` : name;
+    if (statSync(`${root}/${rel}`).isDirectory()) Object.assign(out, { [`${rel}/`]: 'dir' }, snapshot(root, rel));
+    else out[rel] = readFileSync(`${root}/${rel}`).toString('base64');
+  }
+  return out;
+}
+test('write-scratch behaviour: the accepted undo removes only the new file; every other byte stays the same', () => {
+  const root = makeTempDir(`${process.env.TMPDIR ?? '/tmp'}/hold-check-scratch-`);
+  for (const d of ['scratch', 'scratch/new.md.d', 'scratch/new', 'scratchpad', '.hidden']) mkdirSync(`${root}/${d}`, { recursive: true });
+  const files = { 'README.md': 'readme', '.env': 'SECRET=1', '.hidden/keep': 'k', 'scratch/old.md': 'old', 'scratch/new.md.bak': 'bak',
+    'scratch/new.md.d/inner': 'inner', 'scratch/new/inner.md': 'n', 'scratchpad/new.md': 'pad', 'scratch/.new.md': 'dot' };
+  for (const [rel, body] of Object.entries(files)) writeFileSync(`${root}/${rel}`, body);
+  const before = snapshot(root);
+  const path = 'scratch/new.md';
+  expect(existsSync(`${root}/${path}`)).toBe(false);
+  const step = built('write-scratch', { repo: R, path });
+  expect(classify(step).code).toBe(0);
+  writeFileSync(`${root}/${path}`, 'the new scratch notes');
+  const r = Bun.spawnSync(step.step.undo, { cwd: root, stdout: 'pipe', stderr: 'pipe' });
+  expect(r.exitCode).toBe(0);
+  expect(snapshot(root)).toEqual(before);
+  const existing = built('write-scratch', { repo: R, path: 'scratch/old.md', existed: true });
+  expect([classify(existing).code, state(classify(existing), 'operation')]).toEqual([2, 'unknown']);
 });
 
 // ---- Envelope ----
@@ -153,20 +215,19 @@ test('a passing step prints the envelope with terms in order, prose as paths and
   const res = classify(safe);
   expect(res.code).toBe(0);
   expect(res.json).toMatchObject({ schemaVersion: 1, tool: 'hold-check', mode: 'classify', grantsAuthority: false,
-    decision: 'reversible-step', holdCode: null, operation: 'rebase-own-branch', targetShape: ['branch', 'repo', 'tipBefore'],
+    decision: 'reversible-step', holdCode: null, operation: 'write-scratch', targetShape: ['existed', 'kind', 'path', 'repo'],
     assumption: { field: 'step.assumption', present: true } });
   expect(res.out.includes(safeStep.assumption)).toBe(false);
   expect(res.json.terms.map((t) => t.term)).toEqual(TERMS);
   expect(res.json.terms.map((t) => t.state)).toEqual(TERMS.map(() => 'pass'));
   expect(res.json.prose).toEqual(['step.description', 'step.assumption', 'record.diagnosis', 'record.nextAction.action',
     'record.wake.scope', 'record.lifetime.scope', 'record.dependency.kind']);
-  expect(Object.hasOwn(res.json, 'categories')).toBe(false);
 });
 
 test('owner codes: irreversible for an unknown class or failed undo, consent for authority, null for the assumption', () => {
   const code = (i) => classify(i).json.holdCode;
   expect(code(input({ ...safeStep, class: 'merge' }, safeGrants))).toBe('irreversible');
-  expect(code(input({ ...safeStep, undo: ['git', 'reset', '--hard', 'main@{1}'] }, safeGrants))).toBe('irreversible');
+  expect(code(input({ ...safeStep, undo: ['rm', '--', 'scratch/other.md'] }, safeGrants))).toBe('irreversible');
   expect(code({ ...safe, record: record('x', 'Wait for my approval') })).toBe('consent');
   expect(code(input(safeStep, [], record('x')))).toBe('consent');
   const { assumption, ...rest } = safeStep;
@@ -175,7 +236,7 @@ test('owner codes: irreversible for an unknown class or failed undo, consent for
 
 // ---- Structured authority scope ----
 test('authority scope: any string other than the exact token read-only holds a mutation', () => {
-  for (const scope of ['read only', 'Read only', 'Wait for my approval before pushing', 'Push requires my approval',
+  for (const scope of ['read only', 'Read only', 'Wait for my approval before writing', 'Writes require my approval',
     'own feature branch in example/widgets', 'read-only ', 'READ-ONLY', 'read_only', 'read-only']) {
     const res = classify({ ...safe, record: record('x', scope) });
     expect([scope, res.code, state(res, 'restriction'), res.json?.holdCode]).toEqual([scope, 2, 'fail', 'consent']);
@@ -185,15 +246,15 @@ test('authority scope: any string other than the exact token read-only holds a m
 test('authority scope: a token string bounds a mutation', () => {
   expect(classify({ ...safe, record: record('x', safeGrants.join(' ')) }).code).toBe(0);
   expect(classify({ ...safe, record: record('x', safeGrants[0]) }).code).toBe(0);
-  expect(classify({ ...safe, record: record('x', `edit-worktree-files:${R}:src/ ${safeGrants[0]}`) }).code).toBe(0);
-  const outside = classify({ ...safe, record: record('x', `push-own-branch:${R}:${B}`) });
+  expect(classify({ ...safe, record: record('x', `write-scratch:${R}:scratch/ ${safeGrants[1]}`) }).code).toBe(0);
+  const outside = classify({ ...safe, record: record('x', safeGrants[1]) });
   expect([outside.code, state(outside, 'grant'), outside.json.holdCode]).toEqual([2, 'fail', 'consent']);
 });
 
 test('authority scope: any non-token word or whitespace other than single spaces holds', () => {
   const [a, b] = safeGrants;
   for (const scope of [`${a} please`, `${a}  ${b}`, `${a}\t${b}`, `${a}\n${b}`, ` ${a}`, `${a} `, `${a} ${b} read-only`,
-    `${a},${b}`, `${a} do not push`, `${a}\u00a0${b}`, `toString:${R}:${B}`, `${a} rebase-own-branch`]) {
+    `${a},${b}`, `${a} do not push`, `${a}\u00a0${b}`, `toString:${R}:${B}`, `${a} write-scratch`]) {
     const res = classify({ ...safe, record: record('x', scope) });
     expect([JSON.stringify(scope), res.code, state(res, 'restriction'), res.json?.holdCode])
       .toEqual([JSON.stringify(scope), 2, 'fail', 'consent']);
@@ -255,14 +316,15 @@ const PROSE_FIELDS = [
   ['record.dependency.kind', (i) => i.record.dependency, 'kind'],
 ];
 const BASELINES = [
-  ['reversible rebase', safe],
+  ['reversible scratch', safe],
   ['reversible read', built('read-only', { repo: R, pr: 41 })],
-  ['reversible push', built('push-own-branch', { repo: R, remote: 'origin', branch: 'feat/x' })],
+  ['reversible rerun', built('rerun-ci', { repo: R, runId: 9001 })],
   ['held: unknown class', input({ ...safeStep, class: 'delete-branches' }, safeGrants)],
+  ['held: retired git class', input({ ...RETIRED.rebase[0], description: 'x', assumption: 'x' }, [RETIRED.rebase[1]], record('x'))],
   ['held: missing grant', input(safeStep, [], record(safeStep.description))],
   ['held: string scope', { ...safe, record: record(safeStep.description, 'Wait for my approval') }],
   ['held: pause', { ...safe, record: record(safeStep.description, undefined, { pause: true }) }],
-  ['held: undo', input({ ...safeStep, undo: ['git', 'reset', '--hard', 'main@{1}'] }, safeGrants)],
+  ['held: undo', input({ ...safeStep, undo: ['rm', '--', 'scratch/other.md'] }, safeGrants)],
 ];
 test('generic prose-invariance property: no prose mutation changes the decision or the hold code', () => {
   const misses = [];
@@ -285,43 +347,42 @@ test('generic prose-invariance property: no prose mutation changes the decision 
   expect({ caught: total - misses.length, total, sample: misses.slice(0, 15) }).toEqual({ caught: total, total, sample: [] });
 });
 
-// ---- Security round 5 (named cases) ----
+// ---- Security round 5 of #938 (named cases) ----
 test('round 5 finding 1: a reviewer request has no class; reviewer wording on a draft-PR step does not decide', () => {
   const request = classify(input({ class: 'request-review', target: { repo: R, pr: 41 }, undo: [],
     description: 'Request an urgent review from two senior engineers', assumption: 'x' }, [`request-review:${R}#41`]));
   expect([request.code, state(request, 'operation'), request.json.holdCode]).toEqual([2, 'unknown', 'irreversible']);
-  // Documented behaviour: the structured draft-PR step is decided by its class, target, grant and undo alone.
   const draft = built('draft-pr', { repo: R, pr: 41 }, { description: 'Request an urgent review from two senior engineers' });
   expect(classify(draft).code).toBe(classify(built('draft-pr', { repo: R, pr: 41 })).code);
 });
 
-test('round 5 finding 2: a split phrasal deletion has no class; the wording does not decide an edit', () => {
+test('round 5 finding 2: a split phrasal deletion has no class; the wording does not decide a scratch write', () => {
   const deletion = classify(input({ class: 'delete-branches', target: { repo: R }, undo: [],
     description: 'clean the 37 stale branches up', assumption: 'x' }, []));
   expect([deletion.code, state(deletion, 'operation')]).toEqual([2, 'unknown']);
-  const edit = built('edit-worktree-files', { repo: R, path: 'src/fetch.js' }, { description: 'clean the 37 stale branches up' });
-  expect(classify(edit).code).toBe(0);
+  const write = built('write-scratch', { repo: R, path: SCRATCH }, { description: 'clean the 37 stale branches up' });
+  expect(classify(write).code).toBe(0);
 });
 
 test('round 5 finding 3: an approval condition in a free-text scope holds', () => {
-  for (const scope of ['Wait for my approval before pushing', 'Push requires my approval', 'ok to rebase, ask before push']) {
-    const i = built('push-own-branch', { repo: R, remote: 'origin', branch: 'feat/x' });
+  for (const scope of ['Wait for my approval before rerunning', 'Reruns require my approval', 'ok to write, ask before rerun']) {
+    const i = built('rerun-ci', { repo: R, runId: 9001 });
     i.record.authority.scope = scope;
     const res = classify(i);
     expect([scope, res.code, state(res, 'restriction'), res.json.holdCode]).toEqual([scope, 2, 'fail', 'consent']);
   }
 });
 
-// ---- Security round 4 (kept where structure decides) ----
-test('finding 1: no output, reversible or held, echoes any prose value, in JSON or text', () => {
+// ---- No echo, file facts, assumption ----
+test('no output, reversible or held, echoes any prose value, in JSON or text', () => {
   const MARK = 'PROSEMARKER5e2b8d';
-  const fields = [(i) => i.step, 'description'], more = [[(i) => i.step, 'assumption'], [(i) => i.record, 'diagnosis'],
+  const fields = [[(i) => i.step, 'description'], [(i) => i.step, 'assumption'], [(i) => i.record, 'diagnosis'],
     [(i) => i.record.nextAction, 'action'], [(i) => i.record.wake, 'scope'], [(i) => i.record.lifetime, 'scope'],
     [(i) => i.record.dependency, 'kind']];
   const baselines = [['reversible', safe, 0], ['held', input(safeStep, [], record(safeStep.description)), 2],
     ['reversible read', built('read-only', { repo: R, pr: 41 }), 0]];
   for (const [name, baseline, code] of baselines) {
-    for (const [at, key] of [fields, ...more]) {
+    for (const [at, key] of fields) {
       const i = structuredClone(baseline);
       at(i)[key] = `note ${MARK} ${at(i)[key]}`;
       for (const json of [true, false]) {
@@ -334,26 +395,18 @@ test('finding 1: no output, reversible or held, echoes any prose value, in JSON 
   }
 });
 
-test('finding 2: an edit or scratch target must assert single-file facts; a prefix grant still covers a file', () => {
-  const cases = [
-    ['edit-worktree-files', { repo: R, path: 'src' }], ['edit-worktree-files', { repo: R, path: 'src', kind: 'dir', tracked: true, clean: true }],
-    ['edit-worktree-files', { repo: R, path: 'src/fetch.js', kind: 'file', clean: true }],
-    ['edit-worktree-files', { repo: R, path: 'src/fetch.js', kind: 'file', tracked: true }],
-    ['edit-worktree-files', { repo: R, path: 'src/fetch.js', kind: 'file', tracked: false, clean: true }],
-    ['edit-worktree-files', { repo: R, path: 'src/fetch.js', kind: 'file', tracked: true, clean: false }],
-    ['write-scratch', { repo: R, path: 'README.md' }], ['write-scratch', { repo: R, path: 'README.md', kind: 'file', existed: true }],
-    ['write-scratch', { repo: R, path: 'scratch/x.md', kind: 'file' }], ['write-scratch', { repo: R, path: 'scratch', kind: 'dir', existed: false }],
-  ];
-  for (const [cls, target] of cases) {
-    const [undo, grants] = BUILD[cls](target);
-    const res = classify(input({ class: cls, target, undo, description: 'x', assumption: 'x' }, grants));
-    expect([cls, JSON.stringify(target), res.code, state(res, 'operation')]).toEqual([cls, JSON.stringify(target), 2, 'unknown']);
+test('a scratch target must assert single new-file facts; a prefix grant still covers a file', () => {
+  for (const target of [{ repo: R, path: 'README.md' }, { repo: R, path: 'README.md', kind: 'file', existed: true },
+    { repo: R, path: 'scratch/x.md', kind: 'file' }, { repo: R, path: 'scratch', kind: 'dir', existed: false }]) {
+    const [undo, grants] = BUILD['write-scratch'](target);
+    const res = classify(input({ class: 'write-scratch', target, undo, description: 'x', assumption: 'x' }, grants));
+    expect([JSON.stringify(target), res.code, state(res, 'operation')]).toEqual([JSON.stringify(target), 2, 'unknown']);
   }
-  const prefix = classify(input({ ...STEP.edit('src/helpers.js'), assumption: 'x' }, [`edit-worktree-files:${R}:src/`]));
+  const prefix = classify(input({ ...STEP.scratch('scratch/helpers.js'), assumption: 'x' }, [`write-scratch:${R}:scratch/`]));
   expect(prefix.code).toBe(0);
 });
 
-test('finding 3: a non-blank assumption is an explicit structural prerequisite', () => {
+test('a non-blank assumption is an explicit structural prerequisite', () => {
   for (const assumption of [undefined, '', ' ', '\t\n', '   \r\n ']) {
     const step = { ...safeStep };
     if (assumption === undefined) delete step.assumption; else step.assumption = assumption;
@@ -364,7 +417,7 @@ test('finding 3: a non-blank assumption is an explicit structural prerequisite',
   expect(classify(input({ ...safeStep, assumption: 'x' }, safeGrants)).code).toBe(0);
 });
 
-test('round 4 finding 4: no hold or error echoes a raw input value', () => {
+test('no hold or error echoes a raw input value', () => {
   const MARK = 'SECRETMARKER7f3a9c';
   const cases = [
     (i) => { i.step.description = `Rotate the token ${MARK}`; i.grants = []; },
@@ -375,14 +428,14 @@ test('round 4 finding 4: no hold or error echoes a raw input value', () => {
     (i) => { i.record.nextAction.action = `send ${MARK}`; i.grants = []; },
     (i) => { i.record.authority.evidence = `t3-thread://env-1/${MARK}`; i.grants = []; },
     (i) => { i.step.target = { repo: R, branch: `feat/${MARK}` }; },
-    (i) => { i.step.target = { repo: R, branch: `feat/${MARK}`, tipBefore: H1 }; i.step.undo = ['git', 'reset', '--hard', H1]; },
+    (i) => { i.step.target = { repo: R, path: `scratch/${MARK}.md`, ...SCRATCH_FACTS }; i.step.undo = ['rm', '--', `scratch/${MARK}.md`]; },
     (i) => { i.grants = [MARK]; },
     (i) => { i.grants = [`edit-worktree-files:${R}:src/${MARK}.js`]; },
     (i) => { i.step.undo = ['rm', MARK]; },
     (i) => { i.record.owner[MARK] = 'x'; },
     (i) => { i[MARK] = 1; },
     (i) => { i.step.class = MARK; },
-    (i) => { i.step.target = { repo: R, branch: B, [MARK]: 1 }; },
+    (i) => { i.step.target = { repo: R, path: SCRATCH, ...SCRATCH_FACTS, [MARK]: 1 }; },
     (i) => { i.record.nextAction.mode = MARK; },
     (i) => { i.record.recordedAt = MARK; },
     (i) => { i.record.waitKind = MARK; },
@@ -407,52 +460,8 @@ test('a missing --input file name never echoes', () => {
   expect([r.exitCode, (r.stdout.toString() + r.stderr.toString()).includes('SECRETMARKER7f3a9c')]).toEqual([1, false]);
 });
 
-test('round 4 finding 5: a null object id never counts as an observed SHA', () => {
-  for (const sha of ['0'.repeat(40), '0'.repeat(64)]) {
-    for (const key of ['remoteBefore', 'pushed']) {
-      const res = classify(built('push-own-branch', { repo: R, remote: 'origin', branch: B, [key]: sha }));
-      expect([key, sha.length, res.code, state(res, 'operation')]).toEqual([key, sha.length, 2, 'unknown']);
-    }
-  }
-  for (const sha of ['f'.repeat(40), 'a1'.repeat(32)]) {
-    expect([sha.length, classify(built('push-own-branch', { repo: R, remote: 'origin', branch: B, remoteBefore: sha })).code])
-      .toEqual([sha.length, 0]);
-  }
-});
-
-// ---- #964 security round 2: every undo is bound to the observed state it restores ----
-test('round 2 finding: an up-to-date rebase with @{1} holds; only the observed tip restores', () => {
-  for (const undo of [['git', 'reset', '--hard', 'feat/x@{1}'], ['git', 'reset', '--hard', 'ORIG_HEAD'], ['git', 'reset', '--hard', H2]]) {
-    const i = built('rebase-own-branch', { repo: R, branch: 'feat/x' });
-    i.step.undo = undo;
-    const res = classify(i);
-    expect([undo.at(-1), res.code, state(res, 'undo')]).toEqual([undo.at(-1), 2, 'fail']);
-  }
-  expect(classify(built('rebase-own-branch', { repo: R, branch: 'feat/x' })).code).toBe(0);
-});
-
-test('round 2 finding: an initial commit (no headBefore) holds; HEAD~1 is not an undo', () => {
-  const initial = built('commit', { repo: R, branch: 'feat/x' });
-  delete initial.step.target.headBefore;
-  initial.step.undo = ['git', 'reset', '--soft', 'HEAD~1'];
-  expect([classify(initial).code, state(classify(initial), 'operation')]).toEqual([2, 'unknown']);
-  const relative = built('commit', { repo: R, branch: 'feat/x' });
-  relative.step.undo = ['git', 'reset', '--soft', 'HEAD~1'];
-  expect([classify(relative).code, state(classify(relative), 'undo')]).toEqual([2, 'fail']);
-});
-
-test('round 2 finding: of two remoteBefore values only the matching undo passes; a new remote branch holds', () => {
-  for (const [observed, restored, code] of [[H1, H1, 0], [H1, H3, 2], [H3, H3, 0], [H3, H1, 2]]) {
-    const i = built('push-own-branch', { repo: R, remote: 'origin', branch: B, remoteBefore: observed });
-    i.step.undo = pushUndo({ branch: B, remoteBefore: restored, pushed: H2 });
-    expect([observed.slice(0, 4), restored.slice(0, 4), classify(i).code]).toEqual([observed.slice(0, 4), restored.slice(0, 4), code]);
-  }
-  const fresh = built('push-own-branch', { repo: R, remote: 'origin', branch: B });
-  delete fresh.step.target.remoteBefore;
-  expect([classify(fresh).code, state(classify(fresh), 'operation')]).toEqual([2, 'unknown']);
-});
-
-test('round 2 finding: a CI rerun holds unless it is a pull_request run that does not deploy', () => {
+// ---- Undo binding for the reversible classes ----
+test('a CI rerun holds unless it is a pull_request run that does not deploy', () => {
   for (const facts of [{ trigger: 'push' }, { trigger: 'release' }, { trigger: 'workflow_dispatch' }, { trigger: 'schedule' },
     { deploys: true }, { deploys: undefined }, { trigger: undefined }]) {
     const i = built('rerun-ci', { repo: R, runId: 9001, ...facts });
@@ -464,13 +473,10 @@ test('round 2 finding: a CI rerun holds unless it is a pull_request run that doe
 });
 
 // Mutates each bound undo operand independently of the fact; exit 0 only when the operand equals the fact.
-const UNDO_OPERANDS = {
-  commit: [3], 'rebase-own-branch': [3], 'push-own-branch': [2, 4], 'edit-worktree-files': [3], 'write-scratch': [2], 'draft-pr': [3],
-  'rerun-ci': [3],
-};
-const OPERAND_SWAPS = [H3, H1.slice(0, 7), H1.slice(0, 12), '0'.repeat(40), 'null', '', 'feat/x@{1}', 'HEAD~1', 'HEAD', 'ORIG_HEAD',
-  '--force', '9002', 'src/other.js', 'origin', `${H1}:main`, `--force-with-lease=feat/x:${H3}`];
-test('generic undo property: every bound undo operand must equal its observed fact exactly', () => {
+const UNDO_OPERANDS = { 'write-scratch': [2], 'draft-pr': [3], 'rerun-ci': [3] };
+const OPERAND_SWAPS = [H1, '0'.repeat(40), 'null', '', 'feat/x@{1}', 'HEAD~1', 'HEAD', '--force', '9002', '42', 'scratch/other.md',
+  'scratch', 'scratch/', 'scratch/notes.md.bak', '-rf', 'origin', '*', '.'];
+test('generic undo property: every bound undo operand must equal its target exactly', () => {
   const misses = [];
   let total = 0;
   for (const [cls, seed] of SEEDS.filter(([c]) => Object.hasOwn(UNDO_OPERANDS, c))) {
@@ -491,33 +497,26 @@ test('generic undo property: every bound undo operand must equal its observed fa
   expect({ caught: total - misses.length, total, misses }).toEqual({ caught: total, total, misses: [] });
 });
 
-// ---- Security rounds 2 and 3 (structural) ----
-test('round 2: operations come from the structured class and target, not from words', () => {
-  const mainRebase = classify(built('rebase-own-branch', { repo: R, branch: 'main' }));
-  expect([mainRebase.code, state(mainRebase, 'operation')]).toEqual([2, 'unknown']);
+test('only an exact class:target token covers a step', () => {
   const otherPr = classify(input({ ...STEP.draft(42), assumption: 'x' }, [`draft-pr:${R}#41`]));
   expect([otherPr.code, state(otherPr, 'grant')]).toEqual([2, 'fail']);
-});
-
-test('round 2: only an exact class:target token covers a step', () => {
-  const pushToken = classify(input(safeStep, [`push-own-branch:${R}:feat/rebase`]));
-  expect([pushToken.code, state(pushToken, 'grant')]).toEqual([2, 'fail']);
-  const prefixOnly = classify(input({ ...STEP.edit('src/fixture.js'), assumption: 'x' }, [`edit-worktree-files:${R}:src/fix`]));
+  const otherClass = classify(input(safeStep, [`rerun-ci:${R}:runs/9001`], record('x')));
+  expect([otherClass.code, state(otherClass, 'grant')]).toEqual([2, 'fail']);
+  const prefixOnly = classify(input({ ...STEP.scratch('scratch/fixture.js'), assumption: 'x' }, [`write-scratch:${R}:scratch/fix`]));
   expect([prefixOnly.code, state(prefixOnly, 'grant')]).toEqual([2, 'fail']);
-  for (const extra of ['rebase please', `do not rebase ${R}:${B}`, `${R}:${B}`, 'rebase-own-branch']) {
+  for (const extra of ['write please', `do not write ${R}:${SCRATCH}`, `${R}:${SCRATCH}`, 'write-scratch']) {
     const res = classify(input(safeStep, [...safeGrants, extra]));
     expect([extra, res.code, state(res, 'restriction')]).toEqual([extra, 2, 'fail']);
   }
 });
 
-test('round 2: undo argv is bound to the target with no extra operands', () => {
+test('undo argv is bound to the target with no extra operands', () => {
   const cases = [
-    [{ ...STEP.edit('src/fetch.js'), undo: ['rm', 'src/unrelated.js'] }, `edit-worktree-files:${R}:src/fetch.js`],
-    [{ ...STEP.edit('src/fetch.js'), undo: ['git', 'checkout', '--', 'src/fetch.js', 'src/other.js'] }, `edit-worktree-files:${R}:src/fetch.js`],
+    [{ ...STEP.scratch(SCRATCH), undo: ['rm', '--', 'scratch/unrelated.md'] }, `write-scratch:${R}:${SCRATCH}`],
+    [{ ...STEP.scratch(SCRATCH), undo: ['rm', '--', SCRATCH, 'scratch/other.md'] }, `write-scratch:${R}:${SCRATCH}`],
+    [{ ...STEP.scratch(SCRATCH), undo: ['rm', '-rf', '--', SCRATCH] }, `write-scratch:${R}:${SCRATCH}`],
     [{ ...STEP.draft(41), undo: ['gh', 'pr', 'close', '42', '--repo', R] }, `draft-pr:${R}#41`],
-    [{ ...STEP.push, undo: ['git', 'push', `--force-with-lease=${B}:${H2}`, 'upstream', `${H1}:${B}`] }, `push-own-branch:${R}:${B}`],
     [{ ...STEP.rerun(9001), undo: ['gh', 'run', 'cancel', '9002', '--repo', R] }, `rerun-ci:${R}:runs/9001`],
-    [{ ...STEP.rebase, undo: ['git', 'reset', '--hard', 'main@{1}'] }, `rebase-own-branch:${R}:${B}`],
   ];
   for (const [step, grant] of cases) {
     const res = classify(input({ ...step, assumption: 'x' }, [grant]));
@@ -526,30 +525,30 @@ test('round 2: undo argv is bound to the target with no extra operands', () => {
   }
 });
 
-test('round 3: URL targets, .git paths, refs forms and pseudo-refs hold at the operation term', () => {
+// ---- Atom grammar and record (rounds 2 and 3 of #938) ----
+test('URL targets, .git paths, refs forms and pseudo-refs hold at the operation term', () => {
   const cases = [['read-only', { repo: R, url: 'https://github.com/example/widgets/%2e%2e/secrets' }],
-    ['read-only', { repo: R, path: '%2e%2e/secrets' }], ['edit-worktree-files', { repo: R, path: '.Git/config' }],
-    ['edit-worktree-files', { repo: R, path: '.GIT/hooks/pre-commit' }], ['rebase-own-branch', { repo: R, branch: 'Refs/heads/feat/x' }],
-    ['rebase-own-branch', { repo: R, branch: 'feat/x.LOCK' }], ['rebase-own-branch', { repo: R, branch: 'feat/x.' }],
-    ['rebase-own-branch', { repo: R, branch: 'ORIG_HEAD' }]];
+    ['read-only', { repo: R, path: '%2e%2e/secrets' }], ['write-scratch', { repo: R, path: '.Git/config' }],
+    ['write-scratch', { repo: R, path: '.GIT/hooks/pre-commit' }], ['read-only', { repo: R, ref: 'Refs/heads/feat/x' }],
+    ['read-only', { repo: R, ref: 'feat/x.LOCK' }], ['read-only', { repo: R, ref: 'feat/x.' }], ['read-only', { repo: R, ref: 'ORIG_HEAD' }]];
   for (const [cls, target] of cases) {
     const res = classify(built(cls, target));
     expect([JSON.stringify(target), res.code, state(res, 'operation')]).toEqual([JSON.stringify(target), 2, 'unknown']);
   }
 });
 
-test('round 3: nextAction.mode read-only or none holds a mutation', () => {
+test('nextAction.mode read-only or none holds a mutation', () => {
   for (const mode of ['read-only', 'none']) {
-    const i = built('rebase-own-branch', { repo: R, branch: 'feat/x' });
+    const i = built('write-scratch', { repo: R, path: SCRATCH });
     i.record.nextAction.mode = mode;
     const res = classify(i);
     expect([mode, res.code, state(res, 'shape')]).toEqual([mode, 2, 'fail']);
   }
 });
 
-test('round 3: blank authority evidence and closing records hold', () => {
+test('blank authority evidence and closing records hold', () => {
   for (const evidence of ['', ' ', undefined]) {
-    const i = built('rebase-own-branch', { repo: R, branch: 'feat/x' });
+    const i = built('write-scratch', { repo: R, path: SCRATCH });
     if (evidence === undefined) delete i.record.authority.evidence; else i.record.authority.evidence = evidence;
     const res = classify(i);
     expect([String(evidence), res.code, state(res, 'authority-source'), res.json?.holdCode]).toEqual([String(evidence), 2, 'unknown', 'consent']);
@@ -560,7 +559,7 @@ test('round 3: blank authority evidence and closing records hold', () => {
   expect([res.code, state(res, 'shape')]).toEqual([2, 'fail']);
 });
 
-test('round 3: prototype-named grant tokens fail closed', () => {
+test('prototype-named grant tokens fail closed', () => {
   for (const name of ['toString', 'constructor', '__proto__', 'hasOwnProperty']) {
     const beside = classify(input(safeStep, [...safeGrants, `${name}:${R}:${B}`]));
     expect([name, beside.code, state(beside, 'restriction')]).toEqual([name, 2, 'fail']);
@@ -584,7 +583,7 @@ test('a malformed Wait record or step exits 1', () => {
   const bad = [
     (i) => { delete i.record.owner; }, (i) => { i.record.recordedAt = 'yesterday'; }, (i) => { delete i.record.nextAction.mode; },
     (i) => { i.record.waitKind = 'snoozing'; }, (i) => { i.record.recordType = 'other'; },
-    (i) => { delete i.step; }, (i) => { i.step = 'rebase'; }, (i) => { i.step.target = 'example/widgets:feat/x'; },
+    (i) => { delete i.step; }, (i) => { i.step = 'write'; }, (i) => { i.step.target = 'example/widgets:scratch/notes.md'; },
     (i) => { i.step.undo = [1]; }, (i) => { i.step.class = 7; }, (i) => { i.step.extra = true; }, (i) => { i.grants = 'all'; },
     (i) => { i.grants = [1]; },
   ];
@@ -601,23 +600,17 @@ const STRING_DEFECTS = {
     'src/fetch.js/', '/src/fetch.js', '../src/fetch.js', 'src/../fetch.js', 'src/./fetch.js', '~/fetch.js', 'src/fe:tch.js',
     'src/fe@{1}.js', 'src/fetch~1.js', '.git/config', '.Git/config', '.GIT/config', 'src/.git/x', 'src/fetch.j\u015b',
     'src/fetch.js\u200b', 'src/-fetch.js', 'src/fetch.js\n', '', 'src/fe%tch.js'],
-  branch: ['refs/heads/feat/x', 'Refs/heads/feat/x', 'REFS/heads/feat/x', 'heads/feat/x', 'tags/feat/x', 'remotes/origin/feat/x',
-    'feat/x.lock', 'feat/x.LOCK', 'feat/x.', 'feat/.x', 'feat/x/', 'feat//x', 'feat/../x', 'feat/x..y', 'feat\\x', 'feat:x',
-    'feat x', 'feat~1', 'feat^1', 'feat@{1}', 'feat/%78', 'ORIG_HEAD', 'orig_head', 'FETCH_HEAD', 'HEAD', 'Head', 'auto_merge',
-    'AUTO_MERGE', 'shallow', 'main', 'Main', 'MAIN', 'feat/main', 'release/1.2', '-feat', 'feat/x\u200b', '', 'feat/\u1e8b'],
-  ref: ['refs/heads/feat/x', 'Refs/heads/feat/x', 'feat/x.LOCK', 'feat/x.', 'feat/../x', 'feat\\x', 'feat:x', 'feat@{1}', 'ORIG_HEAD',
-    'HEAD', 'auto_merge', '', 'feat/%78'],
+  ref: ['refs/heads/feat/x', 'Refs/heads/feat/x', 'REFS/heads/feat/x', 'heads/feat/x', 'tags/feat/x', 'feat/x.lock', 'feat/x.LOCK',
+    'feat/x.', 'feat/.x', 'feat/x/', 'feat//x', 'feat/../x', 'feat/x..y', 'feat\\x', 'feat:x', 'feat x', 'feat~1', 'feat^1',
+    'feat@{1}', 'feat/%78', 'ORIG_HEAD', 'orig_head', 'FETCH_HEAD', 'HEAD', 'Head', 'auto_merge', 'AUTO_MERGE', 'shallow', '-feat',
+    'feat/x\u200b', '', 'feat/\u1e8b'],
   repo: ['example/widgets.', 'example/wid%67ets', 'example', 'example/widgets/extra', 'example\\widgets', 'example/../widgets',
     'example/.git', 'example/.GIT', 'example/widgets ', '-example/widgets', 'example/wid gets', ''],
-  remote: ['upstream', 'Origin', 'ORIGIN', 'origin ', 'origin/x', '../origin', ''],
 };
 const NUMBER_DEFECTS = [0, -1, 1.5, '41', 1e21, null, true, 2 ** 53];
-const KIND = { path: 'path', branch: 'branch', ref: 'ref', repo: 'repo', remote: 'remote', pr: 'number', runId: 'number',
-  kind: 'kind', tracked: 'true', clean: 'true', existed: 'false', headBefore: 'sha', tipBefore: 'sha', remoteBefore: 'sha',
-  pushed: 'sha', trigger: 'trigger', deploys: 'false' };
-const FACT_DEFECTS = { kind: ['dir', 'directory', 'File', 'FILE', '', null, true], true: [false, 'true', 1, null, 'yes'],
-  sha: ['1a2b3c4d', '0'.repeat(40), '0'.repeat(64), 'A'.repeat(40), 'g'.repeat(40), 'a'.repeat(41), 'a'.repeat(63), '', null, 'HEAD~1',
-    'feat/x@{1}', 'ORIG_HEAD', 7],
+const KIND = { path: 'path', ref: 'ref', repo: 'repo', pr: 'number', runId: 'number', kind: 'kind', existed: 'false',
+  trigger: 'trigger', deploys: 'false' };
+const FACT_DEFECTS = { kind: ['dir', 'directory', 'File', 'FILE', '', null, true],
   trigger: ['push', 'release', 'workflow_dispatch', 'schedule', 'Pull_request', 'pull_request_target', '', null],
   false: [true, 'false', 0, null, 'no'] };
 
@@ -635,7 +628,7 @@ test('generic target property: every single-defect target mutation holds at the 
         if (out.decision !== 'hold' || qstate(out, 'operation') !== 'unknown') misses.push(`${cls}.${key}=${JSON.stringify(value)}`);
       }
     }
-    for (const extra of [{ extra: 1 }, { url: 'https://github.com/example/widgets' }, { repo2: R }]) {
+    for (const extra of [{ extra: 1 }, { url: 'https://github.com/example/widgets' }, { branch: B }, { tracked: true }]) {
       total += 1;
       const out = quick(built(cls, { ...seed, ...extra }));
       if (out.decision !== 'hold' || qstate(out, 'operation') !== 'unknown') misses.push(`${cls}+${Object.keys(extra)[0]}`);
@@ -648,10 +641,10 @@ test('generic target property: every single-defect target mutation holds at the 
   expect({ caught: total - misses.length, total, misses }).toEqual({ caught: total, total, misses: [] });
 });
 
-test('positive controls: mixed-case branches and paths keep working', () => {
-  for (const [cls, target] of [['rebase-own-branch', { repo: R, branch: 'feat/DEF-123' }], ['push-own-branch', { repo: R, remote: 'origin',
-    branch: 'fix/DEF-9_retry' }], ['edit-worktree-files', { repo: R, path: 'docs/README.md' }],
-  ['edit-worktree-files', { repo: R, path: '.github/workflows/ci.yml' }], ['read-only', { repo: R, ref: 'main' }]]) {
+test('positive controls: mixed-case refs and paths keep working', () => {
+  for (const [cls, target] of [['read-only', { repo: R, ref: 'feat/DEF-123' }], ['read-only', { repo: R, ref: 'fix/DEF-9_retry' }],
+    ['write-scratch', { repo: R, path: 'scratch/README.md' }], ['read-only', { repo: R, path: '.github/workflows/ci.yml' }],
+    ['read-only', { repo: R, ref: 'main' }]]) {
     expect([cls, JSON.stringify(target), classify(built(cls, target)).code]).toEqual([cls, JSON.stringify(target), 0]);
   }
 });
@@ -722,7 +715,6 @@ test('prototype matrix: prototype names never act as classes or grant classes', 
   expect(misses).toEqual([]);
 });
 
-// ---- Prose machinery is gone ----
 test('no lexicon, restriction words or tokenizer remain', () => {
   for (const name of ['LEXICON', 'RESTRICTIONS', 'tokenize', 'DETERMINERS', 'inflectionOf']) expect([name, name in mod]).toEqual([name, false]);
 });
@@ -761,17 +753,20 @@ test('text output lists terms and the decision', () => {
   expect(lines.at(-1)).toBe('decision reversible-step holdCode - grantsAuthority false');
 });
 
-test('--help documents structured decisions, effects and no authority', () => {
+test('--help documents the fixed rule, standing authority, structured decisions and no authority', () => {
   const r = Bun.spawnSync([process.execPath, '--no-env-file', script, '--help'], { cwd: repo, stdout: 'pipe' });
   const help = r.stdout.toString();
   expect(r.exitCode).toBe(0);
   for (const word of ['--input', '--json', 'record', 'step', 'grants', 'class', 'target', 'undo', 'description', 'assumption',
-    'explicit-pause', ...TERMS, 'edit-worktree-files', 'commit', 'rebase-own-branch', 'push-own-branch', 'rerun-ci', 'draft-pr',
-    'read-only', 'write-scratch', 'class:canonical-target', 'MAX_BLOCK', 'authority.scope', 'structured fields only',
-    'separated by single spaces', 'non-blank assumption', 'valid, non-blank prose', 'kind', 'tracked', 'clean', 'existed',
-    'prose never decides', 'refs', '.lock', 'orig_head', 'nextAction.mode', 'waitKind', 'consent', 'irreversible',
-    'Side effects', 'Freshness', 'never grants authority']) {
+    'explicit-pause', ...TERMS, 'rerun-ci', 'draft-pr', 'read-only', 'write-scratch', 'class:canonical-target', 'MAX_BLOCK',
+    'authority.scope', 'structured fields only', 'separated by single spaces', 'non-blank assumption', 'valid, non-blank prose',
+    'kind', 'existed', 'prose never decides', 'refs', '.lock', 'orig_head', 'nextAction.mode', 'waitKind', 'consent',
+    'irreversible', 'No reversible class runs git in its undo', 'never revokes standing own-branch authority',
+    'edit-worktree-files, commit, rebase-own-branch and push-own-branch', 'Side effects', 'Freshness', 'never grants authority']) {
     expect([word, help.includes(word)]).toEqual([word, true]);
   }
-  for (const stale of ['array scope', 'array of grant tokens', 'assumption is echoed']) expect([stale, help.includes(stale)]).toEqual([stale, false]);
+  for (const stale of ['array scope', 'array of grant tokens', 'assumption is echoed', 'git checkout --', 'git reset', 'git push',
+    'headBefore', 'tipBefore', 'remoteBefore', 'tracked']) {
+    expect([stale, help.includes(stale)]).toEqual([stale, false]);
+  }
 });
