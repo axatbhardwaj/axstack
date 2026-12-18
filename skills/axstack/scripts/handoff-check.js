@@ -375,7 +375,10 @@ export function deriveScope(hold, holdOut, tracked = { pointers: [], typed: [] }
 }
 
 // Identity: exactly one distinct PR, and the forge coordinates match it before any read. No read without forge input.
-function forgeTerm(forge, scope) {
+// The live forge read: forge-collect pinned to github.com. Tests inject a stub in its place.
+const readForge = (forge) => spawn('forge-collect', ['collect', '--repo', forge.repo, '--pr', String(forge.pr)], undefined, githubEnv());
+
+function forgeTerm(forge, scope, read = readForge) {
   if (!(!scope.resolved || scope.prWait || forge !== undefined)) return term('forge', 'n/a', 'no PR or forge fact');
   if (!scope.resolved) return term('forge', 'unknown', { reason: 'scope unresolved: no valid classified waiting-turn record' });
   if (scope.unresolved.length) {
@@ -388,8 +391,18 @@ function forgeTerm(forge, scope) {
   const key = scope.prs[0] ?? (scope.prWait ? null : prKey(forge.repo, forge.pr));
   if (!key) return term('forge', 'unknown', { reason: 'the PR wait names no comparable pull request' });
   if (prKey(forge.repo, forge.pr) !== key) return term('forge', 'unknown', { reason: 'forge coordinates do not match the PR wait' });
-  const r = spawn('forge-collect', ['collect', '--repo', forge.repo, '--pr', String(forge.pr)], undefined, githubEnv());
+  const r = read(forge);
   return fromHelper('forge', r, { pr: key, blockers: r.out?.blockers ?? null });
+}
+
+/**
+ * The forge term for one parsed input from hold-check's classification and whether the tracker term passed, with
+ * the forge read injectable, so that sweeps run the same scope rules in process. handoff() calls it with the live
+ * read.
+ */
+export function forgeCheck(data, holdOut, trackerVerified, read = readForge) {
+  const input = parseInput(data);
+  return forgeTerm(input.forge, deriveScope(input.hold, holdOut, trackerPointers(input.tracker, trackerVerified)), read);
 }
 
 // The composer binds every PR identity to github.com, so the forge child reads github.com whatever the caller's gh
@@ -439,8 +452,7 @@ export function handoff(data, file) {
   const input = parseInput(data);
   const hold = holdTerm(input.hold);
   const tracker = trackerTerm(input.tracker);
-  const scope = deriveScope(input.hold, hold.out, trackerPointers(input.tracker, tracker.state === 'pass'));
-  const terms = [hold.t, tracker, consentTerm(input.consent, hold.out), forgeTerm(input.forge, scope),
+  const terms = [hold.t, tracker, consentTerm(input.consent, hold.out), forgeCheck(data, hold.out, tracker.state === 'pass'),
     recordTerm(input.decisions, file)];
   return { schemaVersion: 1, tool: 'handoff-check', mode: 'check', terms, grantsAuthority: false };
 }
