@@ -12,7 +12,7 @@ import {
   validHostName,
 } from './lib.js';
 
-const HELP = `Usage: axnet-load [options]
+const HELP = `Usage: axstack load [options]
 
 Samples every host in the fleet manifest in parallel and recommends the
 highest-priority routing-pool host with headroom for starting a new thread.
