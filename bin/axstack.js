@@ -22,6 +22,7 @@ import { workflowCli } from '../src/workflow-cli.js';
 import { providersCli } from '../src/provider-setup.js';
 import { desktopCli } from '../src/desktop-setup.js';
 import { contextCli } from '../src/context.js';
+import { stateCli } from '../src/state-backup.js';
 import { bindCli } from '../src/repo-binding.js';
 import { harnessCli } from '../src/harness.js';
 
@@ -104,6 +105,7 @@ Usage:
   axstack providers install|doctor  See providers --help.
   axstack desktop install|doctor  See desktop --help.
   axstack context install|doctor|uninstall|restore  See context --help.
+  axstack state backup [--apply] [--json]  See state --help.
   axstack bind [--context <owner/name>] [--state <owner/name>] [--apply]  See bind --help.
   axstack harness install|doctor  See harness --help.
   axstack quota --help | pr --help | dispatch --help | load --help | fleet --help
@@ -350,6 +352,10 @@ export async function main(buildRoot = null) {
     }
     if (Bun.argv[2] === 'bind') {
       process.exitCode = bindCli(Bun.argv.slice(3));
+      return;
+    }
+    if (Bun.argv[2] === 'state') {
+      process.exitCode = stateCli(Bun.argv.slice(3));
       return;
     }
     if (Bun.argv[2] === 'voa') {
