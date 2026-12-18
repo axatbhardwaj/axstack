@@ -7,6 +7,21 @@ const fail = (name, html, rule, target) => ({ name, html, rule, target });
 const pass = (name, html) => ({ name, html });
 const mainTint = 'main{background:color-mix(in srgb,var(--card) 34%,transparent)}';
 
+function paintOnLoad(action, body = shell) {
+  return page(reset, `${body}<script>
+    addEventListener('load', () => requestAnimationFrame(() => { ${action} }));
+  </script>`);
+}
+
+export const loadPaintCases = [
+  fail('opaque body painted in a load animation frame',
+    paintOnLoad("document.body.style.background = '#fff';"), 'transparent-shell', 'body'),
+  pass('DOM appended in a load animation frame',
+    paintOnLoad("document.querySelector('main').append(document.createElement('span'));")),
+  pass('theme tint applied in a load animation frame', paintOnLoad(
+    "document.querySelector('.card').style.background = 'color-mix(in srgb,var(--card) 20%,transparent)';", card)),
+];
+
 export const bomShellPage = `\uFEFF${page(reset + mainTint, shell, '<title>Sample</title>')}`;
 
 // Keep the expected token inventory independent of sentinel injection.
@@ -56,6 +71,9 @@ export const renderedCases = [
   fail('SVG stylesheet paints an HTML card', page(reset, '<main><svg><style>.card{background:red}</style></svg><section class="card">Sample</section></main>'), 'glass-cards'),
   fail('script paints the body', page(reset, `${shell}<script>document.body.style.background='red'</script>`), 'transparent-shell'),
   fail('computed light-dark text switch', page(`${reset} p{color:light-dark(red,blue)}`), 'no-palette-switch'),
+  fail('computed light-dark background image on a mark', page(
+    `${reset} .mark{background-image:linear-gradient(light-dark(red,blue),light-dark(red,blue))}`,
+    '<main><div class="mark">Sample</div></main>'), 'no-palette-switch', 'div.mark'),
   fail('literal translucent card', page(`${reset} .card{background:rgba(255,255,255,.2)}`, card), 'glass-cards'),
   fail('unimportant layered root reset', page(`@layer base{${reset}}`), 'transparent-shell'),
   pass('important layered root reset', page('@layer base{html{background:transparent!important}}')),
