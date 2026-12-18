@@ -22,6 +22,73 @@ export const loadPaintCases = [
     "document.querySelector('.card').style.background = 'color-mix(in srgb,var(--card) 20%,transparent)';", card)),
 ];
 
+const tint = 'color-mix(in srgb,var(--card) 20%,transparent)';
+const opaqueBody = "document.body.style.background = '#fff';";
+const appendSpan = "document.querySelector('main').append(document.createElement('span'));";
+const paintCard = `document.querySelector('.card').style.background = '${tint}';`;
+const scriptPage = (script, body = shell) => page(reset, `${body}<script>${script}</script>`);
+const afterFrames = (code, frames) => 'requestAnimationFrame(() => {'.repeat(frames) + code + '});'.repeat(frames);
+const afterLoad = (code) => `addEventListener('load', () => { ${code} });`;
+const animation = (selector, property, to, timing, body) => page(
+  `${reset} ${selector}{animation:paint ${timing}} @keyframes paint{to{${property}:${to}}}`, body);
+const observedPaint = (action) => afterLoad(afterFrames(`
+  const observer = new ResizeObserver(() => {
+    observer.disconnect();
+    requestAnimationFrame(() => { ${action} });
+  });
+  observer.observe(document.querySelector('main'));
+`, 2));
+const fontsPaint = (action) => afterLoad(afterFrames(`
+  document.fonts.ready.then(() => requestAnimationFrame(() => { ${action} }));
+`, 2));
+
+export const settleCases = [
+  ...[200, 3000].map((rows) => pass(`settling: static ${rows}-row table`, page(reset,
+    `<main><table>${'<tr><td>Sample</td></tr>'.repeat(rows)}</table></main>`))),
+  pass('settling: 100ms of synchronous load-frame work', paintOnLoad(
+    'const start = performance.now(); while (performance.now() - start < 100) {}')),
+  ...[2, 3].map((frames) => fail(`settling: opaque body after ${frames} animation frames`,
+    scriptPage(afterLoad(afterFrames(opaqueBody, frames))), 'transparent-shell', 'body')),
+  fail('settling: opaque body after a 50ms timer', scriptPage(afterLoad(`setTimeout(() => { ${opaqueBody} }, 50);`)),
+    'transparent-shell', 'body'),
+  fail('settling: opaque CSS fill with a 300ms delay', animation('body', 'background', '#111', '1ms 300ms forwards'),
+    'transparent-shell', 'body'),
+  fail('settling: 300ms CSS ramp to an 80% card', animation(
+    '.card', 'background', 'color-mix(in srgb,var(--card) 80%,transparent)', '300ms forwards', card),
+    'glass-cards', 'section.card'),
+  pass('settling: valid 200ms CSS fade to a 20% card', animation('.card', 'background', tint, '200ms forwards', card)),
+  pass('settling: span appended after two animation frames', scriptPage(afterLoad(afterFrames(appendSpan, 2)))),
+  fail('settling: delayed endless background pulse', animation('body', 'background', '#111', '700ms 500ms infinite'),
+    'rest-state-unstable', 'body'),
+  pass('settling: endless transform-only spinner', animation('main', 'transform', 'rotate(1turn)', '700ms infinite')),
+  pass('settling: five-second transform-only slide', animation('main', 'transform', 'translateX(10px)', '5s forwards')),
+  fail('settling: paused WAAPI animation paints its final background', scriptPage(`
+    const paint = document.body.animate({ backgroundColor: ['transparent', '#111'] }, { duration: 5000, fill: 'forwards' });
+    paint.pause();
+  `), 'transparent-shell', 'body'),
+  fail('settling: opaque body after ResizeObserver and an animation frame',
+    scriptPage(observedPaint(opaqueBody)), 'transparent-shell', 'body'),
+  pass('settling: valid card after ResizeObserver and an animation frame', scriptPage(observedPaint(paintCard), card)),
+  fail('settling: opaque body after fonts.ready and an animation frame',
+    scriptPage(fontsPaint(opaqueBody)), 'transparent-shell', 'body'),
+  pass('settling: valid card after fonts.ready and an animation frame', scriptPage(fontsPaint(paintCard), card)),
+  {
+    ...fail('settling: 100ms background flash preserves observed findings', page(
+      `${reset} @media (prefers-color-scheme: dark){}`, `${card}<script>
+        const card = document.querySelector('.card');
+        if (matchMedia('(prefers-color-scheme: dark)').matches) card.append(document.createElement('span'));
+        let painted = false;
+        setInterval(() => {
+          painted = !painted;
+          document.body.style.background = painted ? '#fff' : 'transparent';
+          card.style.background = painted ? 'rgba(255,255,255,.2)' : 'transparent';
+        }, 100);
+      </script>`), 'rest-state-unstable', 'body'),
+    observed: [['transparent-shell', 'body'], ['glass-cards', 'section.card'], ['no-palette-switch', 'style']],
+    noComputedPaletteFinding: true,
+  },
+];
+
 export const bomShellPage = `\uFEFF${page(reset + mainTint, shell, '<title>Sample</title>')}`;
 
 // Keep the expected token inventory independent of sentinel injection.
@@ -117,4 +184,9 @@ export const renderedCases = [
   pass('opaque backdrop on a closed dialog', backdropPage('dialog')),
   fail('palette query on a picture source', page(reset,
     '<main><picture><source media="(prefers-color-scheme: dark)"><img alt=""></picture></main>'), 'no-palette-switch', 'source[media]'),
+  fail('normalized picture source catches an escaped palette feature', page(reset,
+    String.raw`<main><picture><source media="(prefers-color-sch\65 me: dark)"><img alt=""></picture></main>`),
+  'no-palette-switch', 'source[media]'),
+  pass('normalized picture source ignores a palette feature in a comment', page(reset,
+    '<main><picture><source media="(width > 0px) /* prefers-color-scheme */"><img alt=""></picture></main>')),
 ];
