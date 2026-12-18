@@ -29,7 +29,7 @@ bun skills/axstack/scripts/ticket-check.js tickets.json
 ```json
 {
   "acceptedRevision": "spec-v1",
-  "requirements": ["R1"],
+  "requirements": ["aliases-resolve"],
   "glossary": [
     {"term": "Target", "definition": "A path a harness reads"},
     {"term": "Destination", "definition": "The underlying file to update"}
@@ -37,10 +37,10 @@ bun skills/axstack/scripts/ticket-check.js tickets.json
   "proposedTerms": [],
   "tickets": [
     {
-      "id": "T1",
+      "id": "alias-paths",
       "kind": "concept",
       "revision": "spec-v1",
-      "requirementIds": ["R1"],
+      "requirementIds": ["aliases-resolve"],
       "outcome": "List the paths the fixture harness reads",
       "exclusions": ["Live harness configuration"],
       "owner": "Fixture maintainer",
@@ -54,20 +54,20 @@ bun skills/axstack/scripts/ticket-check.js tickets.json
       "evidence": ["Command output showing both configured alias paths"]
     },
     {
-      "id": "T2",
+      "id": "shared-file",
       "kind": "sync",
       "revision": "spec-v1",
-      "requirementIds": ["R1"],
+      "requirementIds": ["aliases-resolve"],
       "outcome": "Trace the listed paths to the file they share",
       "exclusions": ["Changes to live files"],
       "owner": "Fixture maintainer",
-      "dependencies": ["T1"],
+      "dependencies": ["alias-paths"],
       "target": "Disposable fixture with two aliases to one file",
       "paths": ["fixtures/trace/**"],
       "testPaths": ["fixtures/trace/resolve.test.js"],
-      "when": "T1.list",
+      "when": "alias-paths.list",
       "where": "both aliases are listed",
-      "then": ["T1.resolve"],
+      "then": ["alias-paths.resolve"],
       "acceptanceChecks": ["Resolve both aliases to one underlying file"],
       "falseSuccess": "Both aliases exist but resolve to different files",
       "evidence": ["Command output showing the same resolved file for both"]
@@ -88,10 +88,11 @@ Use `{ "term": "...", "definition": "..." }` objects for both term lists.
 Term names ignore case and extra whitespace. When a proposal repeats an
 accepted term, its definition must match after collapsing whitespace.
 
-A dependency names a prerequisite ticket in this map. Try making `T1`
-depend on `T2` to see the cycle. Adding `R2` to `requirements` without
-linking it produces an orphan. Proposing the accepted definitions with
-`Target` and `Destination` swapped produces two conflicts.
+A dependency names a prerequisite ticket in this map. Try making
+`alias-paths` depend on `shared-file` to see the cycle. Adding
+`unlinked-need` to `requirements` without linking it produces an orphan.
+Proposing the accepted definitions with `Target` and `Destination` swapped
+produces two conflicts.
 
 Exit `0` means the draft is structurally valid, `1` identifies validation
 errors, and `2` indicates a usage or file error. Read back the source

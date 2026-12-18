@@ -32,14 +32,14 @@ This 3.0.2 draft has no `designDiagram`.
 ```json ticket-one-before.json
 {
   "acceptedRevision": "spec-v1",
-  "requirements": ["R1"],
+  "requirements": ["aliases-resolve"],
   "glossary": [],
   "proposedTerms": [],
   "tickets": [
     {
-      "id": "T1",
+      "id": "alias-paths",
       "revision": "spec-v1",
-      "requirementIds": ["R1"],
+      "requirementIds": ["aliases-resolve"],
       "outcome": "List the paths the fixture harness reads",
       "exclusions": [],
       "owner": "Fixture maintainer",
@@ -68,14 +68,14 @@ output as the `designDiagram` string.
 ```json ticket-one-after.json
 {
   "acceptedRevision": "spec-v1",
-  "requirements": ["R1"],
+  "requirements": ["aliases-resolve"],
   "glossary": [],
   "proposedTerms": [],
   "tickets": [
     {
-      "id": "T1",
+      "id": "alias-paths",
       "revision": "spec-v1",
-      "requirementIds": ["R1"],
+      "requirementIds": ["aliases-resolve"],
       "outcome": "List the paths the fixture harness reads",
       "exclusions": [],
       "owner": "Fixture maintainer",
@@ -86,7 +86,7 @@ output as the `designDiagram` string.
       "evidence": ["Command output showing both configured alias paths"]
     }
   ],
-  "designDiagram": "---\nconfig:\n  layout: elk\n  flowchart:\n    nodeSpacing: 90\n    rankSpacing: 110\n---\nflowchart TB\n  accTitle: Ticket map spec-v1\n  accDescr: Concept tickets carry their requirement links. Sync tickets join the concept actions they name. Matrix n/a.\n  subgraph Tickets\n    tkt_T1[\"T1<br/>R1\"]\n  end\n"
+  "designDiagram": "---\nconfig:\n  layout: elk\n  flowchart:\n    nodeSpacing: 90\n    rankSpacing: 110\n---\nflowchart TB\n  accTitle: Ticket map spec-v1\n  accDescr: Concept tickets carry their requirement links. Sync tickets join the concept actions they name. Matrix n/a.\n  subgraph Tickets\n    tkt_alias_paths[\"alias-paths<br/>aliases-resolve\"]\n  end\n"
 }
 ```
 
@@ -102,14 +102,14 @@ With two or more tickets, each ticket names its `kind`.
 ```json ticket-two-before.json
 {
   "acceptedRevision": "spec-v1",
-  "requirements": ["R1"],
+  "requirements": ["aliases-resolve"],
   "glossary": [],
   "proposedTerms": [],
   "tickets": [
     {
-      "id": "T1",
+      "id": "alias-paths",
       "revision": "spec-v1",
-      "requirementIds": ["R1"],
+      "requirementIds": ["aliases-resolve"],
       "outcome": "List the paths the fixture harness reads",
       "exclusions": [],
       "owner": "Fixture maintainer",
@@ -120,13 +120,13 @@ With two or more tickets, each ticket names its `kind`.
       "evidence": ["Command output showing both configured alias paths"]
     },
     {
-      "id": "T2",
+      "id": "shared-file",
       "revision": "spec-v1",
-      "requirementIds": ["R1"],
+      "requirementIds": ["aliases-resolve"],
       "outcome": "Trace the listed paths to the file they share",
       "exclusions": [],
       "owner": "Fixture maintainer",
-      "dependencies": ["T1"],
+      "dependencies": ["alias-paths"],
       "target": "Disposable fixture with two aliases to one file",
       "acceptanceChecks": ["Resolve both aliases to one underlying file"],
       "falseSuccess": "Both aliases exist but resolve to different files",
@@ -156,15 +156,15 @@ Run `ticket-check.js --help` for every field.
 ```json ticket-two-after.json
 {
   "acceptedRevision": "spec-v1",
-  "requirements": ["R1"],
+  "requirements": ["aliases-resolve"],
   "glossary": [],
   "proposedTerms": [],
   "tickets": [
     {
-      "id": "T1",
+      "id": "alias-paths",
       "kind": "concept",
       "revision": "spec-v1",
-      "requirementIds": ["R1"],
+      "requirementIds": ["aliases-resolve"],
       "outcome": "List the paths the fixture harness reads",
       "exclusions": [],
       "owner": "Fixture maintainer",
@@ -178,26 +178,26 @@ Run `ticket-check.js --help` for every field.
       "evidence": ["Command output showing both configured alias paths"]
     },
     {
-      "id": "T2",
+      "id": "shared-file",
       "kind": "sync",
       "revision": "spec-v1",
-      "requirementIds": ["R1"],
+      "requirementIds": ["aliases-resolve"],
       "outcome": "Trace the listed paths to the file they share",
       "exclusions": [],
       "owner": "Fixture maintainer",
-      "dependencies": ["T1"],
+      "dependencies": ["alias-paths"],
       "target": "Disposable fixture with two aliases to one file",
       "paths": ["fixtures/trace/**"],
       "testPaths": ["fixtures/trace/resolve.test.js"],
-      "when": "T1.list",
+      "when": "alias-paths.list",
       "where": "both aliases are listed",
-      "then": ["T1.resolve"],
+      "then": ["alias-paths.resolve"],
       "acceptanceChecks": ["Resolve both aliases to one underlying file"],
       "falseSuccess": "Both aliases exist but resolve to different files",
       "evidence": ["Command output showing the same resolved file for both"]
     }
   ],
-  "designDiagram": "---\nconfig:\n  layout: elk\n  flowchart:\n    nodeSpacing: 90\n    rankSpacing: 110\n---\nflowchart TB\n  accTitle: Ticket map spec-v1\n  accDescr: Concept tickets carry their requirement links. Sync tickets join the concept actions they name. Matrix uncoupled.\n  subgraph Concepts\n    tkt_T1[\"T1<br/>R1\"]\n  end\n  subgraph Syncs\n    tkt_T2[\"T2<br/>R1\"]\n  end\n  tkt_T1 -->|\"list\"| tkt_T2\n  tkt_T2 -->|\"resolve\"| tkt_T1\n"
+  "designDiagram": "---\nconfig:\n  layout: elk\n  flowchart:\n    nodeSpacing: 90\n    rankSpacing: 110\n---\nflowchart TB\n  accTitle: Ticket map spec-v1\n  accDescr: Concept tickets carry their requirement links. Sync tickets join the concept actions they name. Matrix uncoupled.\n  subgraph Concepts\n    tkt_alias_paths[\"alias-paths<br/>aliases-resolve\"]\n  end\n  subgraph Syncs\n    tkt_shared_file[\"shared-file<br/>aliases-resolve\"]\n  end\n  tkt_alias_paths -->|\"list\"| tkt_shared_file\n  tkt_shared_file -->|\"resolve\"| tkt_alias_paths\n"
 }
 ```
 
