@@ -364,7 +364,9 @@ const SHA = 'c7d4b30aa880d94c04ae0d3527d3ef9e90d50486';
 // A PR wait shaped like a real producer record (synthetic values): identity fields are typed, so that only the
 // dependency, wake and evidence pointers decide whether the forge check can run.
 const LAUNCH = `mcp:launch:${'0a79a382'.repeat(8)}`;
+// A node id whose task slot is a dated label, as in the scrubbed producer fixtures, and the exact UUID form.
 const NODE = `node:delegated-task:command%3Amcp%3A${UUID_A}%3Adelegate-task%3Asample-run%253Areviewer%253Astep-11%253Aa1`;
+const nodeId = (verb = 'delegate-task', task = UUID_B) => `node:delegated-task:command%3Amcp%3A${UUID_A}%3A${verb}%3A${task}`;
 function producerPrWait(evidence = [SHA, PR7]) {
   const owner = { host: 'axat-vps', environmentId: UUID_A, threadId: LAUNCH, threadLink: `t3-thread://v2/${UUID_A}/${LAUNCH}` };
   return { record: record('read-only', { runId: `run:thread:mcp%3Alaunch%3A${'0a79a382'.repeat(8)}:ordinal:1`, owner, cleanupOwner: { ...owner },
@@ -381,10 +383,33 @@ test('identity fields are typed, so a producer-shaped PR wait reaches the forge 
     .toEqual([2, 'unknown', { missing: `forge read of ${R}#7` }, []]);
   const read = check({ hold: producerPrWait(), forge: { repo: R, pr: 7 }, decisions: [decision()] });
   expect([read.code, read.states.forge, read.calls, read.persisted]).toEqual([0, 'pass', [call(), call()], ['merge-into-dev']]);
-  // A delegated-task node id has no exact grammar, so it still holds and names only its own path.
+  // A node id with a label in its task slot has no exact grammar, so it still holds and names only its own path.
   const node = check({ hold: producerPrWait([SHA, NODE]), forge: { repo: R, pr: 7 }, decisions: [decision()] });
   expect([node.code, node.states.forge, node.terms.forge?.evidence.paths, node.calls])
     .toEqual([2, 'unknown', ['record.dependency.evidence[1]'], []]);
+  // The exact UUID node ids and run-relative evidence paths are non-PR, so such a wait reads the forge.
+  const hold = producerPrWait([SHA, nodeId(), nodeId('thread-send'), 'evidence/stage-a/driver/record.md']);
+  hold.record.nextAction.evidence = 'progress.md#next';
+  const exact = check({ hold, forge: { repo: R, pr: 7 }, decisions: [decision()] });
+  expect([exact.code, exact.states.forge, exact.calls]).toEqual([0, 'pass', [call(), call()]]);
+});
+
+test('run-relative paths and node ids hold unless they match their exact grammar', () => {
+  for (const value of ['evidence/record-26.json', '../progress.md', 'evidence/../progress.md', 'progress.md#a1', 'progress.md#',
+    'Progress.md', 'progress', 'progress.md#next#more', '/progress.md', 'progress.md/', 'docs//progress.md', 'pull-8.md',
+    NODE, nodeId('delegate-task', UUID_B.toUpperCase()), nodeId('send-thread'), nodeId('delegate-task', `${UUID_B}x`),
+    `${nodeId()}%3Aa1`, nodeId('delegate-task', UUID_B.replace('f0', 'g0')), nodeId().replace('command%3Amcp', 'command%3Ampc'),
+    `x${nodeId()}`, nodeId().replace('%3A', '%3a')]) {
+    const hold = structuredClone(readHold);
+    hold.record.dependency.evidence[1] = value;
+    const r = check({ hold, forge: { repo: R, pr: 7 }, decisions: [decision()] });
+    // A plain token such as progress is already non-PR. Every other value holds with no read: on its own path, or
+    // through an unresolved scope when wait-record.js rejects it (such as ../progress.md).
+    const want = value === 'progress' ? [0, 'pass', 2] : [2, 'unknown', 0];
+    expect([value, r.code, r.states.forge, r.calls.length]).toEqual([value, ...want]);
+    const paths = validateWaitRecord(hold.record).length ? undefined : ['record.dependency.evidence[1]'];
+    if (value !== 'progress') expect([value, r.terms.forge.evidence.paths]).toEqual([value, paths]);
+  }
 });
 
 test('a PR-like value in a typed identity field still holds', () => {
@@ -408,6 +433,15 @@ const ALLOWED = [
   ['T3 v2 thread link with UUIDs', 'record.authority.evidence', `t3-thread://v2/${UUID_A}/${UUID_B}`],
   // pr-digest.js oid and race-evidence.js COMMIT: 40 lowercase hex.
   ['commit id', 'record.lastMeaningfulProgress.evidence', SHA],
+  // Run-relative evidence paths, as in the producer fixtures: token segments, a dotted extension, an optional anchor.
+  ['run-relative evidence path', 'record.nextAction.evidence', 'progress.md'],
+  ['run-relative evidence path with an anchor', 'record.nextAction.evidence', 'progress.md#next'],
+  ['nested run-relative evidence path', 'record.dependency.evidence[1]', 'evidence/stage-a/driver/record.md'],
+  ['run-relative brief', 'record.authority.evidence', 'brief.md'],
+  // Delegated-task node ids: launch-check.test.js delegated-task:command%3Amcp%3A<parent>%3Adelegate-task%3A<child>,
+  // with both ids lowercase UUIDs, for delegate-task and thread-send.
+  ['delegated-task node id', 'record.dependency.evidence[0]', nodeId()],
+  ['delegated-task node id for thread-send', 'record.wake.id', nodeId('thread-send')],
   // Identity and typed fields are not pointers: wait-record.js validates them, and only a PR-like value holds.
   ['typed identity: UUID environment', 'record.owner.environmentId', UUID_A],
   ['typed identity: launch thread id', 'record.owner.threadId', `mcp:launch:${'0a79a382'.repeat(8)}`],
@@ -457,6 +491,12 @@ const SPELLINGS = [
   't3-thread://github.com/pull-8', 't3-thread://pull-8', '<t3-thread://env-one/pr-8>',
   // a bare number, a v2 link whose thread is not a UUID, and an Actions run URL
   '8', `t3-thread://v2/${UUID_A}/pull-8`, `https://github.com/${R}/actions/runs/8`,
+  // PR-like, digit and non-ASCII variants inside run-relative path segments and node id UUID slots
+  'pull/8.md', 'docs/pr-8.md', 'progress.md#pr-8', 'progress.md#pr8', 'pr8.md', 'progress.md#\u0440r', 'progr\u0435ss.md',
+  'progress\uff0emd', 'progress.md\u200b', `node:delegated-task:command%3Amcp%3A${UUID_A}%3Adelegate-task%3Apull-8`,
+  `node:delegated-task:command%3Amcp%3A${UUID_A}%3Adelegate-task%3A${UUID_B.replace('0', '\uff10')}`,
+  `node:delegated-task:command%3Amcp%3A${UUID_A.replace('-', '\u200b-')}%3Adelegate-task%3A${UUID_B}`,
+  `node:delegated-task:command%3Amcp%3A${UUID_A}%3Adelegate-task%3A${UUID_B}%2Fpull%2F8`,
 ];
 // Sized for Bun 1.3.14 on io (the slowest supported runtime): the slower sweep took 12 s there, so 60 s leaves
 // five times headroom for a loaded host. Per test only; no global timeout changes.
@@ -520,6 +560,7 @@ test('shared LOOKALIKES over every pointer leaf never pass as non-PR or read the
     ...POINTER_LEAVES.map((path) => [path, 'kit-sit']), ['record.dependency.id', 'oak:ash'],
     ['record.dependency.evidence[0]', 't3-thread://kit/sit'], ['record.dependency.evidence[1]', SHA],
     ['record.authority.evidence', `t3-thread://v2/${UUID_A}/${UUID_B}`],
+    ['record.nextAction.evidence', 'kit/sit.md#next'], ['record.dependency.evidence[0]', nodeId()],
     ['step.target', { repo: 'kit/sit', ref: 'kit/sit' }, 'ref'], ['step.target', { repo: 'kit/sit', ref: 'kit/sit' }, 'repo'],
     ['step.target', { repo: 'kit/sit', path: 'kit/sit.md' }, 'path'],
   ];
