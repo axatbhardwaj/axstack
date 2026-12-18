@@ -465,7 +465,7 @@ function overview(plan) {
   const rendered = Bun.spawnSync([process.execPath, checker, '--overview', file]);
   expect(rendered.exitCode, rendered.stderr.toString()).toBe(0);
   expect(out.match(/^flowchart TB$/gm)).toHaveLength(1);
-  const realEdges = out.match(/^  tkt_\w+ -->/gm) ?? [];
+  const realEdges = out.match(/^ {2}tkt_\w+ -->/gm) ?? [];
   if (realEdges.length <= 25) expect(labelSize(out)).toBeGreaterThanOrEqual(12);
   expect(check({ ...plan, designDiagram: out }).exitCode).toBe(0);
   return out;
@@ -609,8 +609,8 @@ test('51 concepts keep all nodes and visible edges in legible pairs', () => {
   connect(plan, [[28, 2], [46, 43], [26, 15], [8, 27], [32, 29]], 'run');
   const out = overview(plan);
   expect(out).toContain('subgraph concepts_1 ["Concepts 1-2"]');
-  expect(out.match(/^    tkt_/gm)).toHaveLength(56);
-  expect(out.match(/^  tkt_\w+ -->/gm)).toHaveLength(10);
+  expect(out.match(/^ {4}tkt_/gm)).toHaveLength(56);
+  expect(out.match(/^ {2}tkt_\w+ -->/gm)).toHaveLength(10);
   expect(labelSize(out)).toBeCloseTo(12.86, 2);
 });
 
