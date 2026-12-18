@@ -313,6 +313,17 @@ test('githubPrUrl: only the exact github.com PR URL row reads the forge, with it
   }
 });
 
+test('forge.repo follows the GitHub owner and repository rules of lib/strict-input.js', () => {
+  // A dot-led repository name such as .github is a valid GitHub repository, so explicit coordinates read it.
+  const dotted = check({ hold: readHold, forge: { repo: 'octo/.github', pr: 7 }, decisions: [decision()] });
+  expect([dotted.code, dotted.states.forge, dotted.calls]).toEqual([0, 'pass', [call(7, 'octo/.github'), call(7, 'octo/.github')]]);
+  // A double hyphen, a trailing hyphen or a 40-character owner is not a GitHub owner.
+  for (const name of ['oc--to/repo', 'octo-/repo', `${'o'.repeat(40)}/repo`, 'octo/re/po']) {
+    const r = check({ hold: readHold, forge: { repo: name, pr: 7 }, decisions: [decision()] });
+    expect([name, r.code, r.calls, readdirSync(r.dir)]).toEqual([name, 1, [], ['stub']]);
+  }
+});
+
 test('repoSlug and branchName type a step target, but only token fields count as non-PR', () => {
   // A slug or refname with case, digits or dots is typed, yet could carry a PR (pull/8/head is GitHub's PR ref).
   for (const target of [{ repo: 'Sample-Dev/sample.repo1', path: 'docs/flow.md' }, { repo: R, ref: 'release/v1.2' },
