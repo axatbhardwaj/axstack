@@ -71,6 +71,10 @@ Allow list: a pointer is non-PR only when it fully matches one of these closed g
                    t3-thread://thr-1), each ID a token, so t3-thread://thr-1 itself is unresolved
     T3 v2 link     t3-thread://v2/UUID/UUID (launch-check.js t3-thread://v2/<environment>/<thread>), lowercase UUIDs
     commit id      40 lowercase hex (pr-digest.js oid, race-evidence.js COMMIT)
+    evidence path  token segments, a dotted token extension and an optional #token anchor (progress.md#next,
+                   brief.md, evidence/stage-a/driver/record.md, as in the Wait v2 producer fixtures)
+    node id        node:delegated-task:command%3Amcp%3A<uuid>%3A(delegate-task|thread-send)%3A<uuid>, lowercase
+                   UUIDs (launch-check.test.js delegated-task:command%3Amcp%3A<parent>%3Adelegate-task%3A<child>)
   The only comparable PR pointer is a githubPrUrl (owner/name#n, case-folded). Everything else is unresolved and
   never discarded because another pointer matched. A typed step target is one small shape check whose fields are
   its grammar, and then its leaves are not pointers: {repo, ref}, {repo, pr} with a safe positive integer pr, or
@@ -87,10 +91,11 @@ Strict input: lib/strict-input.js supplies these rows; none trims, case-folds, p
                  with . or ends with .lock
     githubPrUrl  exactly https://github.com/<owner>/<name>/pull/<n> with a repoSlug pair and n 1 to 15 digits with
                  no leading zero, kept a string
-Over-holding is accepted: run-relative evidence paths (progress.md, brief.md#next, evidence/.../record-26.json),
-  delegated-task node ids, scheduled task ids, Actions run URLs and bare run ids, slugs or refs with case, digits
-  or dots, and any URL other than a githubPrUrl are unresolved and hold forge unknown, because only an allow-listed
-  grammar can prove a pointer names no pull request.
+Over-holding is accepted: evidence paths with digits (evidence/driver/record-step-26.json), node ids whose task
+  slot is a label, dated label ids, run:thread: ids, scheduled task ids, launch thread ids in pointer leaves, Actions
+  run URLs (forge evidence) and bare run ids, slugs or refs with case, digits or dots, and any URL other than a
+  githubPrUrl are unresolved and hold forge unknown, because only an allow-listed grammar can prove a pointer names
+  no pull request.
 Open gap: a PR named only by an opaque token dependency.id (such as upstream-pr) beside a prose dependency.kind
   carries nothing comparable and is not seen; closing it needs a typed PR dependency in Wait v2.
 A helper that cannot start, exits 1, times out (${TIMEOUT_MS / 1000} s) or prints no valid output is unknown; a
@@ -208,6 +213,14 @@ const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const T3_V2_LINK = new RegExp(`^t3-thread://v2/${UUID}/${UUID}$`);
 // Commit id: pr-digest.js oid and race-evidence.js COMMIT, 40 lowercase hex; 40 characters exceed any PR number.
 const COMMIT = /^[0-9a-f]{40}$/;
+// Run-relative evidence path, as the Wait v2 producer fixtures cite (progress.md#next, brief.md,
+// evidence/stage-a/driver/record.md): token segments, a dotted token extension on the last one and an optional
+// #token anchor. No digit can appear and a token cannot be . or .., so the path cannot carry a PR or leave the run.
+const EVIDENCE_PATH = new RegExp(`^(?:${TOKEN}/)*${TOKEN}(?:\\.${TOKEN})+(?:#${TOKEN})?$`);
+// Delegated-task node id: the delegated-task:command%3Amcp%3A<parent>%3Adelegate-task%3A<child> form of
+// launch-check.test.js and launch-sync.test.js, as a node: pointer for delegate-task or thread-send, with both slots
+// lowercase UUIDs.
+const NODE_ID = new RegExp(`^node:delegated-task:command%3Amcp%3A${UUID}%3A(?:delegate-task|thread-send)%3A${UUID}$`);
 // Typed target fields: repoSlug and branchName type the target, but a field counts as non-PR only when it also
 // fully matches these token grammars, because a slug or refname such as pull/8/head (GitHub's PR ref) can carry a PR.
 const SEGMENT = `${TOKEN}(?:\\.${TOKEN})*`;
@@ -218,11 +231,11 @@ const TARGET_FIELDS = {
 };
 
 // comparable: only a githubPrUrl, its digits kept as a string. other: a full match of the token, T3 thread link,
-// T3 v2 thread link or commit grammar. Everything else is unresolved.
+// T3 v2 thread link, commit, run-relative evidence path or node id grammar. Everything else is unresolved.
 export function classifyPointer(value) {
   const pr = githubPrUrl(value);
   if (pr) return { kind: 'pr', key: prKey(`${pr.repo.owner}/${pr.repo.name}`, pr.pr) };
-  const allowed = [TOKEN_POINTER, T3_LINK, T3_V2_LINK, COMMIT].some((grammar) => grammar.test(value));
+  const allowed = [TOKEN_POINTER, T3_LINK, T3_V2_LINK, COMMIT, EVIDENCE_PATH, NODE_ID].some((grammar) => grammar.test(value));
   return { kind: allowed ? 'other' : 'unresolved' };
 }
 
@@ -235,6 +248,8 @@ const POINTER_PATH = /^record\.(?:wake\.id|dependency\.id|dependency\.evidence\[
 // after up to three percent-decodings, it holds a leftover escape, any character outside printable ASCII and space,
 // a URL scheme other than a leading t3-thread://, a # or !, the letters pr, pull or mr, merge before request, or is a
 // bare number. waitKind is exempt, because own-pr-ci-review is a closed value that already makes forge apply.
+// This deny list is deliberate: it only adds holds and never grants a pass, and full allow lists here would hold every
+// real record again.
 export function prLike(value) {
   let text = value;
   for (let round = 0; round < 3; round++) {
