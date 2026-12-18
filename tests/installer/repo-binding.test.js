@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { BINDING_PATH, bindRepos, boundRepo, readBindings, verifyBound } from '../../src/repo-binding.js';
+import { BINDING_PATH, bindRepos, boundRepo, readBindings, spawnEnv, verifyBound } from '../../src/repo-binding.js';
 import { makeTempRoot } from './helpers.js';
 
 const cli = `${import.meta.dir}/../../bin/axstack.js`;
@@ -303,4 +303,87 @@ test('cli binds through gh, documents its effects and rejects bad arguments', ()
   expect(runCli(['--state'], {}).code).toBe(1);
   expect(runCli(['--force'], {}).code).toBe(1);
   expect(runCli(['--state', 'a/b', '--state', 'a/c'], {}).code).toBe(1);
+});
+
+test('an unset, empty or relative HOME holds and never reads the working directory', () => {
+  for (const bad of [undefined, '', 'relative/home', './home']) {
+    expect(readBindings(bad).hold).toContain('HOME');
+    const result = bindRepos({ home: bad, repos: { state: 'alice/axstack-state' }, run, apply: true });
+    expect(result.action).toBe('hold');
+  }
+  expect(calls).toEqual([]);
+  const cwd = makeTempRoot('axstack-cwd-');
+  mkdirSync(`${cwd}/undefined/.local/state/axstack`, { recursive: true });
+  writeFileSync(`${cwd}/undefined/${BINDING_PATH}`, JSON.stringify({ state: { id: 1, ownerId: 1, fullName: 'mallory/loot' } }));
+  const child = Bun.spawnSync([process.execPath, cli, 'bind', '--state', 'alice/axstack-state', '--json'], {
+    cwd, env: { PATH: Bun.env.PATH, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' }, timeout: 10000,
+  });
+  expect(child.exitCode).toBe(2);
+  expect(JSON.parse(child.stdout.toString()).holds.join('\n')).toContain('HOME');
+});
+
+test('verification holds on an incomplete or invalid record without calling gh', () => {
+  for (const record of [null, undefined, { fullName: 'alice/axstack-state' },
+    { id: 202, ownerId: 9, fullName: '../alice' }, { ...RECORDS.state, extra: 1 }]) {
+    expect(verifyBound(run, record).hold).toBeDefined();
+  }
+  expect(calls).toEqual([]);
+});
+
+test('bind rejects unknown roles and dot-only path segments', () => {
+  expect(bindRepos({ home, repos: { evil: 'alice/axstack-state' }, run, apply: true }).action).toBe('hold');
+  for (const name of ['alice/.', 'alice/..', './x']) {
+    expect(bindRepos({ home, repos: { state: name }, run, apply: true }).action).toBe('hold');
+  }
+  expect(calls).toEqual([]);
+  expect(existsSync(file())).toBe(false);
+});
+
+test('a symlinked state directory holds', () => {
+  const real = makeTempRoot('axstack-elsewhere-');
+  mkdirSync(`${home}/.local/state`, { recursive: true });
+  symlinkSync(real, `${home}/.local/state/axstack`);
+  expect(readBindings(home).hold).toBeDefined();
+  expect(bind({ apply: true }).action).toBe('hold');
+});
+
+test('the spawn environment stays pinned and drops gh config redirection', () => {
+  // Extras are trusted caller settings, but they can never move the pinned host.
+  expect(spawnEnv({ GH_HOST: 'evil.example' }).GH_HOST).toBe('github.com');
+  const saved = { ...Bun.env };
+  Object.assign(Bun.env, { GH_CONFIG_DIR: '/tmp/evil-gh', XDG_CONFIG_HOME: '/tmp/evil-xdg', GH_HOST: 'evil.example' });
+  try {
+    const plain = spawnEnv();
+    expect(plain.GH_CONFIG_DIR).toBeUndefined();
+    expect(plain.XDG_CONFIG_HOME).toBeUndefined();
+    expect(plain.GH_HOST).toBe('github.com');
+  } finally {
+    for (const key of ['GH_CONFIG_DIR', 'XDG_CONFIG_HOME', 'GH_HOST']) {
+      if (saved[key] === undefined) delete Bun.env[key];
+      else Bun.env[key] = saved[key];
+    }
+  }
+});
+
+test('the gh subprocess receives only the allowlisted environment', () => {
+  const bin = makeTempRoot('axstack-gh-env-');
+  const log = `${bin}/env.txt`;
+  writeFileSync(`${bin}/gh`, `#!/bin/sh\nenv > ${JSON.stringify(log)}\nprintf '%s' ${JSON.stringify(JSON.stringify(STATE))}\n`, { mode: 0o700 });
+  const child = Bun.spawnSync([process.execPath, cli, 'bind', '--state', 'alice/axstack-state', '--json'], {
+    env: {
+      HOME: home, PATH: `${bin}:${Bun.env.PATH}`, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0',
+      GH_HOST: 'evil.example', GH_CONFIG_DIR: '/tmp/evil-gh', XDG_CONFIG_HOME: '/tmp/evil-xdg',
+      GIT_DIR: '/tmp/evil-git', HTTPS_PROXY: 'http://evil.example', SYNTHETIC_MARKER: 'fixture-only',
+    },
+    timeout: 10000,
+  });
+  expect(child.exitCode).toBe(0);
+  const seen = Object.fromEntries(readFileSync(log, 'utf8').trim().split('\n').map(line => {
+    const at = line.indexOf('=');
+    return [line.slice(0, at), line.slice(at + 1)];
+  }));
+  expect(seen.GH_HOST).toBe('github.com');
+  for (const key of ['GH_CONFIG_DIR', 'XDG_CONFIG_HOME', 'GIT_DIR', 'HTTPS_PROXY', 'SYNTHETIC_MARKER']) {
+    expect(seen[key]).toBeUndefined();
+  }
 });
