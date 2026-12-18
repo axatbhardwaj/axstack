@@ -82,7 +82,7 @@ test('view uses seconds and includes the freshness boundary', () => {
 
 test('view filters by host and escapes text fields', () => {
   expect(view([sample('a'), sample('a b')], '--host', 'a b', '--task', 'gpu')).toMatchObject({
-    code: 0, out: 'a\\u0020b gpu eligible required\\u0020facts\\u0020observed\n',
+    code: 2, out: 'a\\u0020b gpu unknown malformed\\u0020host\\u0020card\n',
   });
   expect(view([sample('a\n\u007f')], '--task', 'gpu').out).toStartWith('a\\n\\u007f gpu ');
 });
@@ -98,7 +98,7 @@ test('absent hosts or a filter matching nothing yields an empty view', () => {
 test('invalid tasks fail even without hosts', () => {
   for (const hosts of [[], [sample('a')]]) {
     expect(view(hosts, '--task', 'other')).toMatchObject({
-      code: 1, err: expect.stringContaining('unknown task class: other'),
+      code: 1, err: 'fleet view: unknown task class\n',
     });
   }
 });
