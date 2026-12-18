@@ -2,16 +2,14 @@
 
 ## Placement and ownership
 
-Keep the current thread responsible for the request. Before placing a stream,
-use `t3_thread_list` across projects and linked environments. Read matching
-drivers with `t3_thread_read`. Reuse the driver for the same work, even from another project,
-because a new thread can compete with work in progress. Coordinate
-shared contracts and infrastructure with their current owner first.
+The current thread owns the request. Find drivers across projects and linked
+environments with `t3_thread_list` and `t3_thread_read`. Reuse matching drivers
+and coordinate shared contracts and infrastructure with owners first, because
+streams can compete.
 
-For a new driver, check `axnet-load --json`, linked
-`t3_environment_links` destinations, project availability, required tools, host policy,
-thermal limits and sustained CPU, RAM and I/O pressure. Keep workers with
-their driver. Name an unavailable target before host-bound work.
+Check `axnet-load --json`, `t3_environment_links`, project, tools, host policy,
+thermal limits and sustained CPU, RAM and I/O pressure before placement.
+Keep workers with their driver. Flag unavailable targets before host-bound work.
 
 Use `delegate_task` for **every child**, including stream drivers. Only an
 explicit request for a separate top-level chat uses `t3_thread_launch` with
@@ -21,14 +19,12 @@ ambiguous response, or switch to native agents or a provider CLI.
 
 ## Preflight and binding
 
-1. Call `orchestrator_capabilities` once before the thread's first delegation
-   and after an error or user-named provider change. Save the
-   destination's capabilities object with its providers array privately.
-2. Run `axstack-quota status --json` **once per dispatch batch** to refresh
-   all pools. Let dispatch reuse the 90-second cache. Never force a per-seat
-   refresh, because repeated probes can throttle a pool.
-3. Run `axstack dispatch` with the actual role inputs and the parent's
-   absolute `CAPS` path:
+1. Call `orchestrator_capabilities` before first delegation and again only on
+   error or user-named provider change. Privately save destination capabilities
+   including providers.
+2. Run `axstack-quota status --json` once per batch and reuse the 90-second
+   cache, because per-seat refreshes can throttle pools.
+3. Run `axstack dispatch` with actual inputs and an absolute parent `CAPS` path:
 
    ```sh
    axstack dispatch --role axstack-author --purpose performance --capabilities "$CAPS" --json
@@ -42,13 +38,13 @@ ambiguous response, or switch to native agents or a provider CLI.
    A race (`--race standard|budget`) holds all slots on any gap, because a
    partial race is not independent. Rerun it before each launch.
 
-   Exit 1 is bad input or an error and exit 2 a hold. Read the reason and
-   exclusions. Report unavailable models without a swap.
-4. Use each returned `delegateArgs` unchanged in role, isolation, provider
-   instance, model and options. Add observed environment
+   Exit 1 signals error and 2 a hold. Read reasons and exclusions. Report
+   unavailable models without substitution.
+4. Preserve `delegateArgs` role, isolation, provider instance, model and
+   options. Add observed environment
    and project IDs to `target`, an authorized `runtimeMode`, a short title
    and a self-contained `task`. Check the destination and actual binding on
-   return. A plan never starts a thread or expands permissions.
+   return. Plans neither launch nor authorize.
 
 ## Roles
 
@@ -70,30 +66,36 @@ second panel cannot renew recovery.
 
 ## Brief and return
 
-Children start with only the task. Include the goal, base and candidate SHA
-or file digest, permitted paths, known evidence, test commands, limits, and
-a private output location. T3 worktrees start from the parent commit. Verify
-the required base is committed and available before dependent work. For local
-documents, provide an owned immutable copy and SHA-256 without inventing a PR.
-Never share credentials or private data through the prompt.
+Spawn drivers with `axstack fleet brief --spec ID` after ticket-check passes,
+so that grants are explicit.
+Each child verifies quoted authority at its source with `t3_thread_read`,
+because prompts can drift.
+Narrow grants with `--parent-brief`, because children inherit limits.
+Commit the required base before launch, because T3 clones the parent commit.
+Include scope, evidence, checks, limits and a private output path, because
+children see only the task. Supply owned immutable local documents with SHA-256.
+Keep secrets and private data out of tasks.
 
-Assigned workers do their own work, stay in scope and return proof, gaps and
-any commit SHA. They never dispatch, push, publish, merge or own PR watches.
-A delegated driver may coordinate its children and own forge actions only
-within an explicit driver brief. Respect runtime limits on child actions and return
-pending PR waits to the parent.
+Workers return proof, gaps and SHA without delegating, pushing, publishing
+or merging.
+Drivers coordinate children and forge actions only by explicit brief.
+Each driver's last line uses `axstack-status/1`, so that parents can read state.
+Hold for the owner only with `consent`, `credential` or `irreversible` and
+resolve all else from a source, a script or standing consent, because other
+holds are automatable.
 
 ## Completion and restart
 
-Follow each delegate's `next` and completion notification and never poll
-running delegates. Cancel unwanted tasks with `task_cancel`. Read the
-latest runs after a restart, because Antigravity's “background tasks stopped”
-notice does not kill server-side T3 children. Reconcile actual effects and
-ownership before retrying. For a configured stream backstop, refresh
-its bound `streams.json` from live T3 ownership, because frozen prompt lists
-miss new streams and orphan work.
+Orchestrators and drivers wake only on delegate completion, a relayed PR
+event, an owner message or the backstop timer, because polling wastes quota.
+On each wake take one snapshot of runs including grandchildren, heads, CI,
+quota and load for `axstack fleet facts --snapshot FILE`, because state drifts.
+Only the root watches PRs and relays events down each hop once per ID, so that
+children avoid duplicate wakes.
 
-Finish and inspect every awaited build, push and PR command before ending
-a driver turn. Standalone work without a callback uses
-`t3_thread_wait` and its instructions. For pending PR checks use the owning
-thread's native PR watch. Keep a wake path for unfinished work.
+Follow delegate `next` without polling. Cancel unwanted tasks with
+`task_cancel`. Reconcile runs, effects and ownership before retrying after
+restart, because Antigravity stop notices can leave T3 children running.
+Refresh backstop `streams.json` from live T3 ownership, because lists age.
+Inspect awaited builds, pushes and PR results before returning. Follow
+`t3_thread_wait` for standalone work without callbacks. Keep a wake path.
