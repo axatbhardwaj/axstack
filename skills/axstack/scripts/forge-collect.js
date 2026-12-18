@@ -25,10 +25,11 @@ Read one pull request read-only and name its first real merge blocker.
 --input FILE  Offline mode. Reads the saved responses of those calls (- for stdin):
               {pullRequest: <response 1>, repository: <response 2>,
                rules: <response 3>, recheck: <response 4>}
-              A failed call is saved as {"httpStatus": 403}. A pull request read
-              denied by an HTTP status or a FORBIDDEN GraphQL error exits 2 with
+              A failed call is saved as its error body plus {"httpStatus": N},
+              taken from gh's stderr. A pull request read denied by HTTP 401,
+              403, 404, 429 or 5xx, or a FORBIDDEN GraphQL error, exits 2 with
               every term unknown, prFile null and merge-method from settings and
-              rules. Other GraphQL errors are invalid input.
+              rules. Other GraphQL errors or statuses are invalid input (exit 1).
 --json        Emit compact JSON (default: indented JSON).
 --help        Show this help.
 
@@ -362,9 +363,11 @@ function mergeQueueTerm(rules, pr) {
   return term('merge-queue', 'pass', evidence);
 }
 
-// A denied read is an HTTP status or a FORBIDDEN GraphQL error, not invalid input.
+// A denied read is an access, rate or server failure or a FORBIDDEN GraphQL error, not invalid input.
+const DENIED = status => [401, 403, 404, 429].includes(status) || (status >= 500 && status <= 599);
+
 function denial(response) {
-  if (Number.isInteger(response?.httpStatus)) return `HTTP ${response.httpStatus}`;
+  if (DENIED(response?.httpStatus)) return `HTTP ${response.httpStatus}`;
   return Array.isArray(response?.errors) && response.errors.some(error => error?.type === 'FORBIDDEN') ? 'FORBIDDEN' : null;
 }
 
@@ -425,19 +428,23 @@ const QUERY = `${VARIABLES} { repository(owner: $owner, name: $name) { pullReque
 const RECHECK = `${VARIABLES} { repository(owner: $owner, name: $name) { pullRequest(number: $number) {
   headRefOid baseRefOid baseRefName state isDraft mergeable mergeStateStatus reviewDecision } } }`;
 
-// GET or GraphQL query only. A REST HTTP error becomes {httpStatus} so its term is unknown.
+/** Turn one gh api result into a response: the parsed body, with httpStatus from stderr whenever gh reported one. */
+export function normalize(exitCode, stdout, stderr) {
+  if (exitCode === 0) return JSON.parse(stdout);
+  let body = null;
+  try {
+    body = JSON.parse(stdout);
+  } catch {}
+  const status = Number(/HTTP (\d{3})/.exec(stderr)?.[1]);
+  if (status) return { ...(record(body) ? body : {}), httpStatus: status };
+  if (Array.isArray(body?.errors)) return body;
+  throw Error(`gh api failed: ${stderr.trim().split('\n')[0]}`);
+}
+
+// GET or GraphQL query only.
 function gh(args) {
   const result = Bun.spawnSync(['gh', 'api', ...args], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
-  if (result.exitCode === 0 && !result.signalCode) return JSON.parse(result.stdout.toString());
-  try {
-    // gh prints a GraphQL error body on stdout, which keeps a FORBIDDEN denial structured.
-    const body = JSON.parse(result.stdout.toString());
-    if (Array.isArray(body?.errors)) return body;
-  } catch {}
-  const stderr = result.stderr.toString().trim();
-  const status = /HTTP (\d{3})/.exec(stderr)?.[1];
-  if (status) return { httpStatus: Number(status) };
-  throw Error(`gh api ${args[0]} failed: ${stderr.split('\n')[0]}`);
+  return normalize(result.signalCode ? -1 : result.exitCode, result.stdout.toString(), result.stderr.toString());
 }
 
 function fetchLive(repo, number) {
