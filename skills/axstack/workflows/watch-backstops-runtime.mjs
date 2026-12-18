@@ -142,11 +142,13 @@ export async function relayFacts(base, config, ownerId, children, acked) {
   return { gaps: [...observed.gaps, ...out.gaps], post, key: post ? key : null, payload, next, runs };
 }
 
-// A child may be woken only while every planned fact still holds: its own projection names the owner and
-// its current run is the run the plan observed.
-export async function childEligible(base, config, ownerId, child, runId) {
-  const projection = await readProjection(base, config, child);
-  return verifiedChild(ownerId, child, projection) && projection.thread.latestRunId === runId;
+// A child may be woken only while its planned bounce is still current: relay-facts, rerun on that child
+// against the acknowledged state, proposes the same hold, decision and run with no gap.
+export async function bounceCurrent(base, config, ownerId, bounce, runId, acked) {
+  const facts = await relayFacts(base, config, ownerId, [bounce.child], acked);
+  const now = facts.payload?.bounced?.find((entry) => entry.child === bounce.child);
+  return Boolean(now && !facts.gaps.length && facts.runs?.[bounce.child] === runId &&
+    now.hold === bounce.hold && now.decision === bounce.decision);
 }
 
 // pr-digest wake: skip only when every fact term passes; anything else wakes.
@@ -158,6 +160,7 @@ export async function prFilter(config, prs) {
 
 export async function priorState(base, config, runId) {
   const { run: observed } = await command(base, config, ['workflow', 'show'], [runId]) ?? {};
-  if (observed?.runId !== runId || observed.workflow !== NAME || observed.version !== VERSION) return null;
+  // A v1 predecessor is still this backstop, so that an upgraded owner keeps its timers after v1 ends.
+  if (observed?.runId !== runId || observed.workflow !== NAME || ![1, VERSION].includes(observed.version)) return null;
   return observed.status;
 }
