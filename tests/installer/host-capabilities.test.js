@@ -995,6 +995,8 @@ describe('PROBE', () => {
         ['embedded status in the file', null, 'MemTotal: 16 kB\n=0\nMemAvailable: 8 kB\n'],
         ['unterminated file', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB'],
         ['duplicate record in the file', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\nMemAvailable: 9 kB\n'],
+        ['NUL inside a memory line', null, 'MemTotal: 16 kB\nMemAvailable: 8\u0000 kB\n'],
+        ['NUL in an unrelated line', null, 'Cached: \u0000\nMemTotal: 16 kB\nMemAvailable: 8 kB\n'],
       ]) {
         const obs = observe(tr ? { tr } : {}, text);
         expect([label, memory(obs), heavy(obs)]).toEqual([label, ['unknown', 'unknown'], 'unknown']);
@@ -1003,6 +1005,22 @@ describe('PROBE', () => {
       }
       const healthy = observe({ tr: memoryTr('MemTotal: 16 kB\\nMemAvailable: 8 kB\\n', 0) });
       expect([memory(healthy), heavy(healthy)]).toEqual([[16, 8], 'eligible']);
+    });
+
+    test(`an unreadable hostname fails only the host under ${shell}`, () => {
+      for (const text of ['io\u0000\n', '', 'io']) {
+        const obs = parseObservation(
+          runProbe({
+            shell,
+            setup: (root) => {
+              writeFileSync(join(root, 'hostname'), text);
+              return { '/proc/sys/kernel/hostname': join(root, 'hostname') };
+            },
+          }),
+          AT,
+        );
+        expect([JSON.stringify(text), obs.host, obs.facts.cpus.state]).toEqual([JSON.stringify(text), null, 'observed']);
+      }
     });
 
     test(`a broken lid state symlink still counts as a lid under ${shell}`, () => {
