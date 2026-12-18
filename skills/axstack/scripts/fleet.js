@@ -18,6 +18,9 @@ failed or unknown terms, or a grant wider than the parent's.
 
 axstack-status/1 spec=<id>@<rev> state=<token> prs=<url>@<sha>:<checks>[,…]|- wait=<url>[,…]|- hold=<code>:<owner>|- next=<rest of line>`;
 
+export const OWNER_HOLD_CODES = Object.freeze(['consent', 'credential', 'irreversible']);
+const ownerCodes = `${OWNER_HOLD_CODES.slice(0, -1).join(', ')} or ${OWNER_HOLD_CODES.at(-1)}`;
+
 const factsHelp = `Snapshot schema (one JSON object, [] denotes an array):
   observedAt: ISO timestamp
   rows: [{id, threadId|null, statusLine, authority: {sourceThreadId, quote},
@@ -43,7 +46,7 @@ Term rules (pass|fail|unknown|n/a). Inapplicable terms are n/a.
   admission | Unassigned rows need a host, projectPresent true and both exits zero.
             | Null host, false or nonzero fails. Missing evidence is unknown.
   hold      | Assigned rows pass only with hold=-. Other holds fail:
-            | owner <code>:<owner> for consent, credential or irreversible,
+            | owner <code>:<owner> for ${ownerCodes},
             | automatable <code>:<owner> for all other codes.
 Text fields are JSON-escaped. Tools should prefer --json.
 For multiple PRs, fail takes precedence over unknown and then pass.`;
@@ -78,8 +81,6 @@ function options(command, args) {
   for (const key of required) if (!(key in values)) throw Error('missing --' + key);
   return values;
 }
-
-export const OWNER_HOLD_CODES = Object.freeze(['consent', 'credential', 'irreversible']);
 
 export function parseStatus(line) {
   if (!present(line)) return null;
@@ -320,7 +321,7 @@ function brief(opts) {
     '## Return',
     'Final line of every turn: axstack-status/1 spec=' + spec +
       ' state=<state> prs=<url>@<sha>:<checks>|- wait=<urls>|- hold=<code>:<owner>|- next=<text>',
-    'Hold for the owner only with code consent, credential or irreversible. Resolve anything else from a source, a script or standing consent.',
+    `Hold for the owner only with code ${ownerCodes}. Resolve anything else from a source, a script or standing consent.`,
   ].join('\n'));
   return 0;
 }
