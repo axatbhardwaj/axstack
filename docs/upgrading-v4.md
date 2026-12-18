@@ -284,6 +284,8 @@ axstack pr review --repo $REPO --base $BASE --head $HEAD --json
   "url": "https://github.com/example/greeting/pull/1",
   "headRefOid": "$HEAD",
   "baseRefOid": "$BASE",
+  "baseTipOid": "$BASE",
+  "ciRuns": [{"workflow": "ci", "event": "pull_request", "id": 1, "attempt": 1, "headSha": "$HEAD", "testedBaseSha": "$BASE"}],
   "authorLabs": ["claude"],
   "unresolvedThreads": 0,
   "checks": [{"name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"}],
