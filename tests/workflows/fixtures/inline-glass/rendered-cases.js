@@ -49,8 +49,8 @@ export const settleCases = [
     'const start = performance.now(); while (performance.now() - start < 100) {}')),
   ...[2, 3].map((frames) => fail(`settling: opaque body after ${frames} animation frames`,
     scriptPage(afterLoad(afterFrames(opaqueBody, frames))), 'transparent-shell', 'body')),
-  fail('settling: opaque body after a 50ms timer', scriptPage(afterLoad(`setTimeout(() => { ${opaqueBody} }, 50);`)),
-    'transparent-shell', 'body'),
+  ...[50, 190].map((delay) => fail(`settling: opaque body after a ${delay}ms timer`,
+    scriptPage(afterLoad(`setTimeout(() => { ${opaqueBody} }, ${delay});`)), 'transparent-shell', 'body')),
   fail('settling: opaque CSS fill with a 300ms delay', animation('body', 'background', '#111', '1ms 300ms forwards'),
     'transparent-shell', 'body'),
   fail('settling: 300ms CSS ramp to an 80% card', animation(
@@ -72,8 +72,8 @@ export const settleCases = [
   fail('settling: opaque body after fonts.ready and an animation frame',
     scriptPage(fontsPaint(opaqueBody)), 'transparent-shell', 'body'),
   pass('settling: valid card after fonts.ready and an animation frame', scriptPage(fontsPaint(paintCard), card)),
-  {
-    ...fail('settling: 100ms background flash preserves observed findings', page(
+  ...[75, 85, 90, 100, 180].map((interval) => ({
+    ...fail(`settling: ${interval}ms background flash preserves observed findings`, page(
       `${reset} @media (prefers-color-scheme: dark){}`, `${card}<script>
         const card = document.querySelector('.card');
         if (matchMedia('(prefers-color-scheme: dark)').matches) card.append(document.createElement('span'));
@@ -82,11 +82,11 @@ export const settleCases = [
           painted = !painted;
           document.body.style.background = painted ? '#fff' : 'transparent';
           card.style.background = painted ? 'rgba(255,255,255,.2)' : 'transparent';
-        }, 100);
+        }, ${interval});
       </script>`), 'rest-state-unstable', 'body'),
     observed: [['transparent-shell', 'body'], ['glass-cards', 'section.card'], ['no-palette-switch', 'style']],
     noComputedPaletteFinding: true,
-  },
+  })),
 ];
 
 export const bomShellPage = `\uFEFF${page(reset + mainTint, shell, '<title>Sample</title>')}`;
