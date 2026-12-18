@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { requires, ruleText } from './prose-contract.js';
 
 const skills = `${import.meta.dir}/../../skills`;
@@ -88,4 +88,31 @@ test('workers stay within the brief', () => {
 
 test('children return pending PR waits up the tree', () => {
   expect(requires(brief, /children return/i, /pending PR waits/i, /parent/i, /wait=/)).toBe(true);
+});
+
+test('packaged links to parallel delivery resolve to headings', () => {
+  const anchors = new Set(Array.from(parallel.matchAll(/^#{1,6} +(.+)$/gm),
+    ([, heading]) => heading.trim().toLowerCase().replace(/ +/g, '-')));
+  const broken = [];
+  for (const path of readdirSync(skills, { recursive: true })) {
+    if (!path.endsWith('.md')) continue;
+    const markdown = readFileSync(`${skills}/${path}`, 'utf8');
+    for (const [, anchor] of markdown.matchAll(/parallel-first\.md#([^\s)>"']+)/g)) {
+      if (!anchors.has(anchor)) broken.push(`${path}: #${anchor}`);
+    }
+  }
+  expect(broken).toEqual([]);
+});
+
+test('amendments retain a separate record before dependent work', () => {
+  const spec = plan.split('## Spec and tickets')[1];
+  expect(requires(spec, /pin amendments separately/i, /get acceptance before dependent work/i)).toBe(true);
+});
+
+test('local documents use a digest without a PR', () => {
+  expect(ruleText(brief)).toContain('local documents with SHA-256, not a PR.');
+});
+
+test('nested grants narrow against the parent brief', () => {
+  expect(requires(brief, /narrow grants with `--parent-brief`/i)).toBe(true);
 });
