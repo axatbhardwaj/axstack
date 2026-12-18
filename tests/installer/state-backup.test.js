@@ -744,6 +744,63 @@ test('a runner that throws holds instead of raising', () => {
   expect(result.holds.join('\n')).toContain('spawn failed');
 });
 
+// Builds an outside tree that holds a state directory with a recognizable name.
+function outsideState(lab) {
+  const outside = `${lab}/outside/state/axstack`;
+  mkdirSync(`${outside}/runs`, { recursive: true, mode: 0o700 });
+  writeFileSync(`${outside}/runs/outside-secret-name.md`, 'outside\n', { mode: 0o600 });
+  writeFileSync(`${outside}/repos.json`, BINDING, { mode: 0o600 });
+  return `${lab}/outside`;
+}
+
+function expectNothingWalked(code, output) {
+  expect(code).toBe(2);
+  const plan = JSON.parse(output);
+  expect(plan.action).toBe('hold');
+  expect(plan.files).toEqual([]);
+  expect(plan.skippedLarge).toEqual([]);
+  expect(plan.findings).toEqual([]);
+  expect(output).not.toContain('outside-secret-name');
+  expect(output).not.toContain('notes.md');
+  return plan;
+}
+
+test('a symlinked .local/state holds before any walk', () => {
+  const outside = outsideState(makeTempRoot('axstack-state-link-'));
+  rmSync(`${home}/.local/state`, { recursive: true });
+  symlinkSync(`${outside}/state`, `${home}/.local/state`);
+  const { code, output } = runCli('state', 'backup', '--json');
+  expect(expectNothingWalked(code, output).holds.join('\n')).toContain('.local/state must not be a symlink');
+});
+
+test('a symlinked .local holds before any walk', () => {
+  const outside = outsideState(makeTempRoot('axstack-state-link-'));
+  rmSync(`${home}/.local`, { recursive: true });
+  symlinkSync(outside, `${home}/.local`);
+  const { code, output } = runCli('state', 'backup', '--json');
+  expect(expectNothingWalked(code, output).holds.join('\n')).toContain('.local must not be a symlink');
+});
+
+test('a relative HOME holds before any walk', () => {
+  const cwd = makeTempRoot('axstack-state-relative-');
+  const outside = outsideState(cwd);
+  mkdirSync(`${cwd}/rel/.local`, { recursive: true });
+  symlinkSync(`${outside}/state`, `${cwd}/rel/.local/state`);
+  const result = Bun.spawnSync([process.execPath, cli, 'state', 'backup', '--json'], {
+    cwd, env: { HOME: 'rel', PATH: Bun.env.PATH, TMPDIR: tmp, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' }, timeout: 10000,
+  });
+  const output = result.stdout.toString() + result.stderr.toString();
+  expect(expectNothingWalked(result.exitCode, output).holds).toContain('HOME must be an absolute path');
+  // A plain relative tree without links is refused the same way.
+  rmSync(`${cwd}/rel/.local/state`);
+  mkdirSync(`${cwd}/rel/.local/state/axstack`, { recursive: true, mode: 0o700 });
+  writeFileSync(`${cwd}/rel/.local/state/axstack/outside-secret-name.md`, 'x\n');
+  const plain = Bun.spawnSync([process.execPath, cli, 'state', 'backup', '--json'], {
+    cwd, env: { HOME: 'rel', PATH: Bun.env.PATH, TMPDIR: tmp, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' }, timeout: 10000,
+  });
+  expectNothingWalked(plain.exitCode, plain.stdout.toString() + plain.stderr.toString());
+});
+
 function runCli(...args) {
   const result = Bun.spawnSync([process.execPath, cli, ...args], {
     env: { HOME: home, PATH: Bun.env.PATH, TMPDIR: tmp, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' }, timeout: 10000,
