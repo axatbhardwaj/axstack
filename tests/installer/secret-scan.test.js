@@ -196,6 +196,31 @@ test('PGP private key blocks hold', () => {
   expect(scanText('k.asc', `-----BEGIN ${'PGP'} PUBLIC KEY BLOCK-----`)).toEqual([]);
 });
 
+for (const line of ['2fa_secret: abc123', '0auth_token=x', 'os.environ["API_KEY"] = "live_abc"', "env['TOKEN']='x'",
+  '$_ENV["DB_PASSWORD"]="x"', 'config["client_secret"]: x', 'run --password value', 'cli --api-key "quoted value"',
+  'cmd --token abc --verbose', "tool --client-secret 'x' -v"]) {
+  test(`key shape holds: ${line}`, () => {
+    expect(scanText('a.sh', line).map(f => f.rule)).toEqual(['credential-field']);
+  });
+}
+
+test('flags without a credential value pass', () => {
+  for (const line of ['gh auth login --with-token < token.txt', 'docker login --password-stdin', 'cli --token-file ./t',
+    'cli --token --verbose', 'cli --password', 'echo --token | cat', 'cli --secret-name gh', '2024-12-18T10:00:00']) {
+    expect(scanText('a.sh', line)).toEqual([]);
+  }
+});
+
+test('a credential key whose value is on the next line holds on the key line', () => {
+  expect(scanText('a.json', '{\n  "password":\n    "hunter2"\n}')).toEqual([{ path: 'a.json', line: 2, rule: 'credential-field' }]);
+  expect(scanText('a.yaml', 'db:\n  password:\n    hunter2\n')).toEqual([{ path: 'a.yaml', line: 2, rule: 'credential-field' }]);
+  expect(scanText('a.json', '{"token":\n 12345}')).toEqual([{ path: 'a.json', line: 1, rule: 'credential-field' }]);
+  for (const text of ['{\n  "password":\n    null\n}', 'auth:\n  user: x\n', 'password:\n', 'token:\n  - a\n',
+    'secret:\n  {"a": 1}', 'password:\n\n  false']) {
+    expect(scanText('a.yaml', text)).toEqual([]);
+  }
+});
+
 test('reports each rule once per line with its own line number', () => {
   const key = `AKIA${fill(16, 'Z')}`;
   expect(scanText('x.log', `ok\n${key} ${key}\nok\n${key}\n`)).toEqual([
