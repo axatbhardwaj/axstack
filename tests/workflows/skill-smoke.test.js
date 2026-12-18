@@ -155,7 +155,7 @@ const RETIRED_PATTERNS = {
   forbiddenHostRefs: ['/home/', '/Users/', 'C:\\', '~/.agents', 'matt-pocock', 'poteto', 'haoshoku'],
   readOnlySymlink: /\bread[-\s]+only\b[^.!?]{0,160}\bsymlink(?:s|ed|ing)?\b|\bsymlink(?:s|ed|ing)?\b[^.!?]{0,160}\bread[-\s]+only\b/i,
   // Keep Hydrogen for existing pins alongside Helium and Neon.
-  retiredGemini: /\bgemini\b(?!(?:-helium|-4-(?:neon|hydrogen))\b|-'\))/i,
+  retiredGemini: /\bgemini\b(?!(?:-helium|-4-(?:neon|hydrogen))\b)/i,
 };
 
 function normalizeSegs(segs) {
