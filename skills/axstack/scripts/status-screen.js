@@ -1,17 +1,23 @@
-// Read-only status screen: render one six-field screen from a status line and its Wait v2 record.
+// Read-only status screen: render one six-field screen from a status line and its Wait v2 record,
+// and tell whether its timestamp-free fingerprint changed.
 import { readFileSync } from 'node:fs';
 import { parseStatus } from './fleet.js';
 import { validateWaitRecord } from './wait-record.js';
 
 const help = `Usage:
   bun skills/axstack/scripts/status-screen.js render --input FILE|- --now ISO [--json]
+  bun skills/axstack/scripts/status-screen.js changed --input FILE|- --now ISO --previous FINGERPRINT|- [--json]
 
 render prints one screen with exactly six labelled lines: work, host, wait, owner, next, link.
+changed prints "changed true|false" and "fingerprint <hex>": true when the fingerprint differs from
+  --previous, or when --previous is - (no earlier post).
 
 Flags:
-  --input FILE|-  JSON input file, or - for stdin
-  --now ISO       current time, zoned ISO (for example 2026-12-18T12:00:00Z)
-  --json          print {schemaVersion:1, tool, mode, terms, grantsAuthority:false, screen, overdue}
+  --input FILE|-       JSON input file, or - for stdin
+  --now ISO            current time, zoned ISO (for example 2026-12-18T12:00:00Z)
+  --previous HEX|-     changed only: the last posted fingerprint (64 lowercase hex), or - for none
+  --json               print {schemaVersion:1, tool, mode, terms, grantsAuthority:false, screen, overdue,
+                       fingerprint} plus {previous, changed} for changed
 
 Input (one JSON object; unknown keys are invalid input):
   statusLine    axstack-status/1 line, parsed with fleet.js parseStatus unchanged
@@ -35,11 +41,18 @@ Terms, in order (state pass|fail|unknown|n/a):
   owner, next  present single-line text from the sources above, else fail (unknown when the line is unparsed)
   link         present single-line text, else fail
 
+Fingerprint: sha256 of canonical JSON of the six screen fields, the parsed status (spec id and
+  revision, state, every PR url, full head SHA and checks, wait URLs, hold, next) and the overdue
+  boolean. No timestamp enters it: recordedAt, progress times, --now and checkpointAt only matter
+  through overdue, so the first overdue tick changes it once and a restart with the same content does
+  not. A refused screen has fingerprint null and changed null.
+
 Freshness: no time window. Only overdue compares --now with checkpointAt; record times are not compared.
 Side effects: none. Reads only --input (or stdin); writes stdout and stderr only; no network.
 Exit codes: 0 when every term passes or is n/a, 1 for invalid input or usage, 2 for any fail or unknown.
 Output never grants authority; grantsAuthority is always false.`;
 
+const HEX = /^[0-9a-f]{64}$/;
 const INPUT_KEYS = ['statusLine', 'record', 'work', 'host', 'link', 'checkpointAt'];
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const line = (v) => typeof v === 'string' && v.trim().length > 0 && !/[\r\n]/.test(v);
@@ -49,12 +62,13 @@ const instant = (v) =>
   Number.isFinite(Date.parse(v));
 const term = (name, state, evidence) => ({ term: name, state, evidence });
 
-function options(args) {
+function options(mode, args) {
+  const required = mode === 'changed' ? ['input', 'now', 'previous'] : ['input', 'now'];
   const values = Object.create(null);
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
     const key = flag.startsWith('--') ? flag.slice(2) : '';
-    if (!['input', 'now', 'json'].includes(key)) throw Error(`unexpected ${flag}`);
+    if (![...required, 'json'].includes(key)) throw Error(`unexpected ${flag}`);
     if (key in values) throw Error(`duplicate ${flag}`);
     if (key === 'json') {
       values.json = true;
@@ -64,8 +78,9 @@ function options(args) {
     if (!line(value) || value.startsWith('--')) throw Error(`invalid ${flag}`);
     values[key] = value;
   }
-  for (const key of ['input', 'now']) if (!(key in values)) throw Error(`missing --${key}`);
+  for (const key of required) if (!(key in values)) throw Error(`missing --${key}`);
   if (!instant(values.now)) throw Error('invalid --now');
+  if (mode === 'changed' && values.previous !== '-' && !HEX.test(values.previous)) throw Error('invalid --previous');
   return values;
 }
 
@@ -97,7 +112,8 @@ function waitText(status, record, overdue) {
 const fieldTerm = (name, value, source) =>
   line(value) ? term(name, 'pass', source) : term(name, 'fail', 'missing, empty or multi-line');
 
-// Pure: returns {terms, screen, overdue}; screen is null unless every term passes or is n/a.
+// Pure: returns {terms, screen, overdue, fingerprint}; screen and fingerprint are null unless every
+// term passes or is n/a.
 export function evaluate(data, now) {
   const status = parseStatus(data.statusLine);
   const problems = data.record === undefined ? null : validateWaitRecord(data.record);
@@ -128,14 +144,23 @@ export function evaluate(data, now) {
     fieldTerm('link', fields.link, 'input'),
   ];
   const ok = terms.every((t) => t.state === 'pass' || t.state === 'n/a');
-  return { terms, screen: ok ? fields : null, overdue };
+  if (!ok) return { terms, screen: null, overdue, fingerprint: null };
+  const { id, rev, state, prs, wait, hold, next } = status;
+  const canonical = JSON.stringify({ screen: fields, status: { id, rev, state, prs, wait, hold, next }, overdue });
+  const fingerprint = new Bun.CryptoHasher('sha256').update(`status-screen/1\n${canonical}`).digest('hex');
+  return { terms, screen: fields, overdue, fingerprint };
 }
 
-function render(opts) {
+function report(mode, opts) {
   const result = evaluate(readInput(opts.input), opts.now);
-  const out = { schemaVersion: 1, tool: 'status-screen', mode: 'render', terms: result.terms, grantsAuthority: false };
-  Object.assign(out, { screen: result.screen, overdue: result.overdue });
+  const out = { schemaVersion: 1, tool: 'status-screen', mode, terms: result.terms, grantsAuthority: false };
+  Object.assign(out, { screen: result.screen, overdue: result.overdue, fingerprint: result.fingerprint });
+  if (mode === 'changed') {
+    out.previous = opts.previous === '-' ? null : opts.previous;
+    out.changed = result.fingerprint ? result.fingerprint !== out.previous : null;
+  }
   if (opts.json) console.log(JSON.stringify(out));
+  else if (result.screen && mode === 'changed') console.log(`changed ${out.changed}\nfingerprint ${out.fingerprint}`);
   else if (result.screen) for (const [key, value] of Object.entries(result.screen)) console.log(`${key}: ${value}`);
   else for (const t of result.terms) if (t.state !== 'pass' && t.state !== 'n/a') console.log(`${t.term} ${t.state}: ${t.evidence}`);
   return result.screen ? 0 : 2;
@@ -144,12 +169,13 @@ function render(opts) {
 export function main(argv) {
   const [mode, ...args] = argv;
   try {
-    if ((mode === '--help' && !args.length) || (mode === 'render' && args.length === 1 && args[0] === '--help')) {
+    const known = mode === 'render' || mode === 'changed';
+    if ((mode === '--help' && !args.length) || (known && args.length === 1 && args[0] === '--help')) {
       console.log(help);
       return 0;
     }
-    if (mode === 'render') return render(options(args));
-    throw Error('expected render');
+    if (known) return report(mode, options(mode, args));
+    throw Error('expected render or changed');
   } catch (error) {
     console.error(`status-screen: ${error.message}`);
     return 1;
