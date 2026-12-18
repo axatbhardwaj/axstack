@@ -143,7 +143,9 @@ afterAll(() => rmSync(temporary, { recursive: true }));
 test('held peer sandbox records a limitation without changing host clone or containers (fake runner)', async () => {
   const repo = `${temporary}/clone`; mkdirSync(repo);
   const git = (...args) => {
-    const result = Bun.spawnSync(['git', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: repo });
+    // Commits start detached auto-maintenance, which races the inventory with maintenance.lock.
+    const result = Bun.spawnSync(['git', '-c', 'core.hooksPath=/dev/null', '-c', 'maintenance.auto=false',
+      '-c', 'gc.auto=0', ...args], { cwd: repo });
     expect(result.exitCode, result.stderr.toString()).toBe(0);
   };
   git('init', '-q');
