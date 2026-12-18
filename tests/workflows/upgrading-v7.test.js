@@ -1,66 +1,56 @@
 import { expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { localHostname } from '../../src/context-hosts.js';
-import { HOSTS } from '../../skills/voa/scripts/observations.js';
 
-// Runs docs/upgrading-v7.md as written. Each heading starts a scenario with a
-// fresh home and work directory. A `json` or `markdown` block named by a path
-// becomes that file: a plain name in the work directory, or a progress file
-// under state/runs/<dir>/ with owner-only modes. Each `sh exit=N` line must exit
-// N, and a following `text` block lists output the line must contain.
-// `before=M` marks the 6.0.0 behavior of that line, and `check=NAME` ties it to
-// one cell of the grid below. A test-owned gh first on PATH answers reads from
-// github.json, so that no line reaches GitHub. Only $STATE (a private state
-// directory) and $HOSTNAME (this host's short name) are substituted, in command
-// lines and file bodies, and only the entrypoints below run, so that the page
-// cannot execute anything else.
+// Runs docs/upgrading-v7.md as written, under the owner's two-tier audit rule.
+// Real input (configs, records our tools write, normal CLI use, real hosts) gets
+// one runnable before/after case per changed exit or output: a guide block tagged
+// `case=ID`, or a test-owned probe when the input cannot sit on the page. Hostile
+// or malformed input is one closed class per input channel: one row in the
+// guide's class table and exactly one probe, a guide block tagged `class=ID` or a
+// test-owned probe. Both manifests below are compared as exact multisets, and
+// every case binds its command, exits and diagnostic, so that deleting,
+// duplicating or swapping a case fails here.
+// Each heading starts a scenario with a fresh home and work directory. A `json`
+// or `markdown` block named by a path becomes that file. A test-owned gh first
+// on PATH answers reads from github.json, so that no line reaches GitHub. Only
+// $STATE is substituted, and only the entrypoints below run.
 // Set UPGRADE_V7_BEFORE_ROOT to an extracted `git archive v6.0.0` to replay
-// each scenario and probe on 6.0.0 through its last `before=` line.
+// every `before=` line and probe on 6.0.0.
 const root = `${import.meta.dir}/../..`;
 const guide = readFileSync(`${root}/docs/upgrading-v7.md`, 'utf8');
 const before6 = process.env.UPGRADE_V7_BEFORE_ROOT;
-const HOST = localHostname();
-// VOA reads back only for its five fleet hosts, so that its scenario runs where VOA can and skips elsewhere, such as CI.
-const VOA_HOST = HOSTS.includes(HOST);
-const titles = ['Renamed repositories', 'GitHub Enterprise hosts', 'Returned pull request identity',
-  'Invalid UTF-8 from gh', 'Requests outside GitHub names', 'Malformed saved reads', 'Deeply nested wait records',
-  'Typed pull request dependencies', 'VOA readback of a nested record', 'The host subcommand', 'Workflow probe timing',
-  'Codex config headers on Bun 1.3.14', 'The npm bin entry'];
-// Sections whose inputs run only as probes below, because they need a T3 run, a Bun version or an old env.
-const PROBE_SECTIONS = ['Workflow probe timing', 'Codex config headers on Bun 1.3.14', 'The npm bin entry'];
-// Each changed check lists every 6.0.0 outcome it now changes, as `before>after`, so that a missing cell fails
-// here. A cell whose input cannot sit on the page (a generated size, a T3 run or a clock step) is a probe below.
-const GRID = {
-  'forge-renamed': ['0>2'],
-  'forge-host': ['0>2'],
-  'forge-identity': ['0>2'],
-  'forge-utf8': ['0>2'],
-  'forge-owner': ['0>1', '2>1'],
-  'forge-number': ['0>1', '2>1'],
-  'forge-nodes': ['1>2'],
-  'forge-markers': ['1>2'],
-  'forge-proto': ['0>2'],
-  'wait-depth': ['0>2'],
-  'status-depth': ['0>2'],
-  'status-size': ['0>2', '1>2'],
-  'hold-depth': ['2>1'],
-  'voa-depth': ['0>2'],
-  'wait-pr': ['0>2'],
-  'voa-pr': ['0>2'],
-  'hold-pr': ['2>0', '2>1'],
-  'host-help': ['0>1'],
-  'host-check-help': ['1>0'],
-  'toml-header': ['0>2'],
-  'bin-shebang': ['0>1'],
-  'workflow-late': ['1>0'],
-  'workflow-clock': ['0>1', '1>0'],
-};
+const F = 'bun skills/axstack/scripts/forge-collect.js collect';
+
+// Real input: each case once, with its exact command, both exits and the 7.0.0 output it must show.
+const REAL = [
+  { id: 'forge-renamed', before: 0, exit: 2, command: `${F} --repo old-owner/app --pr 7 --json`,
+    says: 'returned pull request mismatch: repository, url repository' },
+  { id: 'forge-enterprise', before: 0, exit: 2, command: `${F} --repo corp/app --pr 7 --json`,
+    says: 'returned pull request mismatch: url' },
+  { id: 'forge-owner-refused', before: 2, exit: 1, command: `${F} --repo my_org/other --pr 7 --json`,
+    says: 'expected --repo OWNER/NAME and --pr N' },
+  { id: 'forge-number-refused', before: 2, exit: 1, command: `${F} --repo new-owner/app --pr 9999999999999999 --json`,
+    says: 'expected --repo OWNER/NAME and --pr N' },
+  { id: 'hold-pr-valid', before: 2, exit: 0, command: 'bun skills/axstack/scripts/hold-check.js classify --input hold-pr.json --json',
+    says: '"decision":"reversible-step"' },
+  { id: 'host-short-help', before: 0, exit: 1, command: 'axstack host -h', says: 'host: expected check or --help' },
+  { id: 'host-mixed-help', before: 0, exit: 1, command: 'axstack host --yes --help', says: 'host: expected check or --help' },
+  { id: 'host-check-help', before: 1, exit: 0, command: 'axstack host check --help', says: 'axstack host check [--require <tool>]' },
+  { id: 'host-help-text', before: 0, exit: 0, command: 'axstack host --help', says: 'axstack host check [--require <tool>]' },
+  { id: 'host-bare', before: 1, exit: 1, command: 'axstack host', says: 'host: expected check or --help' },
+  { id: 'workflow-late', before: 1, exit: 0, probe: true },
+  { id: 'workflow-clock-forward', before: 1, exit: 0, probe: true },
+  { id: 'workflow-clock-back', before: 0, exit: 1, probe: true },
+  { id: 'bin-old-env', before: 0, exit: 1, probe: true },
+];
+// Hostile or malformed input: one class per input channel, each with exactly one probe.
+const CLASSES = ['github-answer', 'saved-read', 'wait-record', 'toml', 'proc-environ', 'cwd-bunfig'];
+
 // Each entrypoint allows only the flags its scenarios need, and every file argument is one plain fixture name.
 const FILE = /^[\w-]+\.(json|md)$/;
 const STATE_FILE = /^state\/runs\/[\w-]+\/progress\.md$/;
 const WORD = /^[A-Za-z0-9][\w.-]*$/;
 const SLUG = /^[A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.-]*$/;
-const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/;
 const entrypoints = {
   'bun skills/axstack/scripts/forge-collect.js collect': {
     script: ['skills/axstack/scripts/forge-collect.js', 'collect'],
@@ -70,23 +60,13 @@ const entrypoints = {
     script: ['skills/axstack/scripts/wait-record.js', 'read'],
     flags: { '--thread': WORD, '--run': WORD, '--state-dir': /^\$STATE$/, '--host-for-test': WORD },
   },
-  'bun skills/axstack/scripts/status-screen.js render': {
-    script: ['skills/axstack/scripts/status-screen.js', 'render'], flags: { '--input': FILE, '--now': TIME },
-  },
-  'bun skills/axstack/scripts/status-screen.js changed': {
-    script: ['skills/axstack/scripts/status-screen.js', 'changed'],
-    flags: { '--input': FILE, '--now': TIME, '--previous': /^-$/ },
-  },
   'bun skills/axstack/scripts/hold-check.js classify': {
     script: ['skills/axstack/scripts/hold-check.js', 'classify'], flags: { '--input': FILE, '--json': null },
   },
-  // VOA reads only through its local route here, because the input names `local: true` and a fixture stateDir.
-  // host may only print help here, so that no line runs host checks against the real machine.
-  'axstack host': { script: ['bin/axstack.js', 'host'], flags: { '--yes': null, '--help': null } },
-  'axstack host check': { script: ['bin/axstack.js', 'host', 'check'], flags: { '--help': null }, required: ['--help'] },
-  'bun skills/voa/scripts/voa.js': {
-    script: ['skills/voa/scripts/voa.js'], flags: { '--mode': /^readback$/, '--input': FILE },
-  },
+  // `axstack` runs the package's own npm bin through its shebang, as an installed command does, and may only print
+  // help or the bare-host diagnostic, so that no line runs host checks against the real machine.
+  'axstack host': { bin: true, prefix: ['host'], flags: { '--yes': null, '--help': null, '-h': null } },
+  'axstack host check': { bin: true, prefix: ['host', 'check'], flags: { '--help': null }, required: ['--help'] },
 };
 
 // Headings and fences are read line by line, so that a `## Wait` inside a fixture never starts a scenario.
@@ -96,7 +76,7 @@ function parse(text) {
   let block = null;
   for (const line of text.split('\n')) {
     if (!fence && line.startsWith('## ')) {
-      sections.push({ title: line.slice(3), blocks: [] });
+      sections.push({ title: line.slice(3), blocks: [], text: '' });
       continue;
     }
     const open = /^(`{3,})(\w+)(.*)$/.exec(line);
@@ -111,27 +91,25 @@ function parse(text) {
       continue;
     }
     if (fence) block.body += `${line}\n`;
+    else if (sections.length) sections.at(-1).text += `${line}\n`;
   }
   return sections;
 }
 const sections = parse(guide);
 const scenarios = sections.filter(({ blocks }) => blocks.some(({ lang }) => lang === 'sh'));
+const allBlocks = sections.flatMap(({ blocks }) => blocks);
 const lines = (block) => block.body.split('\n').filter(line => line.trim());
 const isFile = ({ lang }) => lang === 'json' || lang === 'markdown';
 const stated = ({ info }) => Object.fromEntries(info.split(/\s+/).filter(Boolean).map(pair => pair.split('=')));
 const safePath = (path) => FILE.test(path) || STATE_FILE.test(path);
-const changed = (block) => {
-  const { exit, before } = stated(block);
-  return block.lang === 'sh' && before !== undefined && before !== exit;
-};
-const fill = (text, state) => text.replaceAll('$STATE', state).replaceAll('$HOSTNAME', HOST ?? 'unknown-host');
+const binOf = (helpers) => JSON.parse(readFileSync(`${helpers}/package.json`, 'utf8')).bin.axstack;
 
 function command(line, helpers, state = '$STATE') {
   // The longest matching name wins, so that a shorter prefix never claims another entrypoint's flags.
   const prefix = Object.keys(entrypoints).filter(name => line === name || line.startsWith(`${name} `))
     .sort((a, b) => b.length - a.length)[0];
   if (!prefix) throw Error(`not an allowlisted command: ${line}`);
-  const { script, flags, required = [] } = entrypoints[prefix];
+  const { script, flags, required = [], bin, prefix: words } = entrypoints[prefix];
   const args = line.slice(prefix.length).trim().split(/\s+/).filter(Boolean);
   const seen = new Set();
   for (let i = 0; i < args.length; i++) {
@@ -143,12 +121,13 @@ function command(line, helpers, state = '$STATE') {
     i++;
   }
   for (const flag of required) if (!seen.has(flag)) throw Error(`missing ${flag}: ${line}`);
-  return [process.execPath, '--no-env-file', `${helpers}/${script[0]}`, ...script.slice(1), ...args.map(a => fill(a, state))];
+  const filled = args.map(arg => arg.replaceAll('$STATE', state));
+  if (bin) return [`${helpers}/${binOf(helpers)}`, ...words, ...filled];
+  return [process.execPath, '--config=/dev/null', '--no-env-file', `${helpers}/${script[0]}`, ...script.slice(1), ...filled];
 }
 
 // A test-owned gh answers each GraphQL read from github.json by owner/name#number, and anything else is GitHub's
-// not-found, so that every answer is fixed data and nothing reaches the network. An entry {rawBase64} is written as
-// raw bytes. Every query is logged, so that the test can check the release still selects the fields it compares.
+// not-found, so that every answer is fixed data and nothing reaches the network. Every query is logged.
 const FAKE_GH = `#!${process.execPath}
 const fs = require('fs');
 const args = process.argv.slice(2);
@@ -161,9 +140,28 @@ if (args[0] !== 'api' || args[1] !== 'graphql' || hit === null) {
   console.log(JSON.stringify({ errors: [{ type: 'NOT_FOUND', message: 'Could not resolve to a Repository' }] }));
   process.exit(1);
 }
-if (Object.hasOwn(hit, 'rawBase64')) process.stdout.write(Buffer.from(hit.rawBase64, 'base64'));
-else console.log(JSON.stringify(hit));
+console.log(JSON.stringify(hit));
 `;
+
+// The top-level fields of the selection set that follows `name(...)` or `name`, so that a field is told apart
+// from an argument of the same name and from a field of a nested selection.
+function selection(query, name) {
+  const at = new RegExp(`\\b${name}\\s*(\\([^)]*\\))?\\s*\\{`).exec(query);
+  if (!at) return [];
+  const fields = [];
+  let depth = 0;
+  for (let i = at.index + at[0].length - 1; i < query.length; i++) {
+    if (query[i] === '{') depth++;
+    else if (query[i] === '}' && --depth === 0) break;
+    else if (query[i] === '(') i = query.indexOf(')', i);
+    else if (depth === 1 && /[A-Za-z_]/.test(query[i])) {
+      const word = /^[A-Za-z_]\w*/.exec(query.slice(i))[0];
+      fields.push(word);
+      i += word.length - 1;
+    }
+  }
+  return fields;
+}
 
 function tempDir(prefix) {
   return realpathSync(mkdtempSync(`${(process.env.TMPDIR || '/tmp').replace(/\/+$/, '')}/${prefix}`));
@@ -176,8 +174,13 @@ function write(block, work, state) {
     const run = target.slice(0, target.lastIndexOf('/'));
     for (const dir of [state, `${state}/runs`, `${state}/coordinator-runs`, run]) mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
-  writeFileSync(target, fill(block.body, state), { mode: 0o600 });
+  writeFileSync(target, block.body.replaceAll('$STATE', state), { mode: 0o600 });
 }
+
+// Every spawn gets a fresh cwd, HOME and TMPDIR and only PATH from the caller, so that no caller config or
+// environment reaches the commands under test.
+const bunDir = process.execPath.slice(0, process.execPath.lastIndexOf('/'));
+const isolatedEnv = (dir, extra = {}) => ({ PATH: `${bunDir}:/usr/bin:/bin`, HOME: dir, TMPDIR: dir, ...extra });
 
 // Play one scenario, stopping after `last` blocks, and return each line's exit.
 function play({ blocks }, helpers, last = blocks.length, before = false) {
@@ -189,8 +192,8 @@ function play({ blocks }, helpers, last = blocks.length, before = false) {
   mkdirSync(work);
   mkdirSync(`${dir}/bin`);
   writeFileSync(`${dir}/bin/gh`, FAKE_GH, { mode: 0o700 });
-  const env = { HOME: home, PATH: `${dir}/bin:${process.env.PATH}`, TMPDIR: home, GITHUB_FIXTURE: `${work}/github.json`,
-    GH_LOG: `${dir}/gh.log`, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' };
+  const env = isolatedEnv(home, { PATH: `${dir}/bin:${bunDir}:/usr/bin:/bin`, GITHUB_FIXTURE: `${work}/github.json`,
+    GH_LOG: `${dir}/gh.log`, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' });
   const exits = [];
   try {
     for (const [index, block] of blocks.slice(0, last).entries()) {
@@ -209,11 +212,11 @@ function play({ blocks }, helpers, last = blocks.length, before = false) {
         exits.push(exit);
       }
     }
-    // The release must still ask GitHub for the identity it compares, so that the fake cannot hide a broken query.
+    // The release must still select the identity it compares, so that the fake cannot hide a broken query.
     if (!before && existsSync(env.GH_LOG)) {
       for (const query of readFileSync(env.GH_LOG, 'utf8').trim().split('\n').map(JSON.parse)) {
-        expect(query, 'live query').toMatch(/\bnameWithOwner\b/);
-        expect(query, 'live query').toMatch(/\burl\b/);
+        expect(selection(query, 'repository'), 'repository fields').toContain('nameWithOwner');
+        expect(selection(query, 'pullRequest'), 'pull request fields').toEqual(expect.arrayContaining(['number', 'url']));
       }
     }
   } finally {
@@ -222,21 +225,7 @@ function play({ blocks }, helpers, last = blocks.length, before = false) {
   return exits;
 }
 
-// Probes run inputs that cannot sit on the page. Each names its cell and both exits, and runs against each root.
-const page = (name) => sections.flatMap(({ blocks }) => blocks).find(({ info }) => info === name).body;
-const nest = (depth) => { let value = 0; for (let i = 0; i < depth; i++) value = [value]; return value; };
-
-function screenProbe(extra) {
-  return (helpers, dir) => {
-    const input = JSON.parse(page('status.json'));
-    input.record = { ...input.record, notes: extra() };
-    writeFileSync(`${dir}/input.json`, JSON.stringify(input));
-    const script = `${helpers}/skills/axstack/scripts/status-screen.js`;
-    return ['render', 'changed'].map(mode => Bun.spawnSync([process.execPath, '--no-env-file', script, mode,
-      '--input', `${dir}/input.json`, '--now', '2026-12-11T10:00:00Z', ...(mode === 'changed' ? ['--previous', '-'] : [])])
-      .exitCode);
-  };
-}
+// ---- Test-owned probes for inputs that cannot sit on the page --------------------------------------------
 
 // A fake t3 refuses `start` NOT_LOADED_STARTS times with T3's exact not-loaded message, then completes the run after
 // COMPLETE_MS; CLOCK_STEP_MS steps the wall clock after its first reading, as an NTP correction would.
@@ -270,23 +259,10 @@ try { await requireProbe(${JSON.stringify(`${dir}/t3`)}, '/nonexistent-base', 'a
 catch { process.exit(1); }
 `);
     mkdirSync(`${dir}/t3-state`);
-    const env = { PATH: process.env.PATH, HOME: dir, FAKE_T3_DIR: `${dir}/t3-state`, NOT_LOADED_STARTS: String(refusals),
-      CLOCK_STEP_MS: String(step), COMPLETE_MS: String(completeMs) };
-    return [Bun.spawnSync([process.execPath, '--no-env-file', '--preload', `${dir}/clock.js`, `${dir}/probe.js`],
-      { cwd: dir, env }).exitCode];
-  };
-}
-
-// The Codex status-line harness parses ~/.codex/config.toml. Bun 1.3.14 accepted some malformed headers that 7.0.0's
-// strict header check holds, while later Bun rejects them on both versions, so that the 6.0.0 exit depends on Bun.
-function tomlProbe(config) {
-  return (helpers, dir) => {
-    for (const sub of ['.config', '.config/axstack', '.config/axstack/harness', '.codex']) mkdirSync(`${dir}/${sub}`, { mode: 0o700 });
-    writeFileSync(`${dir}/.config/axstack/harness/codex-status-line.toml`, '[tui]\nstatus_line = ["model"]\n', { mode: 0o600 });
-    writeFileSync(`${dir}/.codex/config.toml`, config, { mode: 0o600 });
-    const env = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir };
-    return [Bun.spawnSync([process.execPath, '--no-env-file', `${helpers}/bin/axstack.js`, 'harness', 'doctor', '--json'],
-      { cwd: dir, env }).exitCode];
+    const env = isolatedEnv(dir, { FAKE_T3_DIR: `${dir}/t3-state`, NOT_LOADED_STARTS: String(refusals),
+      CLOCK_STEP_MS: String(step), COMPLETE_MS: String(completeMs) });
+    return Bun.spawnSync([process.execPath, '--config=/dev/null', '--no-env-file', '--preload', `${dir}/clock.js`,
+      `${dir}/probe.js`], { cwd: dir, env }).exitCode;
   };
 }
 
@@ -294,111 +270,149 @@ function tomlProbe(config) {
 // coreutils before 8.30) takes "-S bun ..." as an unknown option, so that the npm bin fails before Bun starts.
 const OLD_ENV = `#!${process.execPath}
 const [first, ...rest] = process.argv.slice(2);
-if (first.startsWith('-')) { process.stderr.write("env: invalid option -- '" + first[1] + "'\\n"); process.exit(1); }
+if (first.startsWith('-')) { process.stderr.write("env: invalid option -- '" + first[1] + "'\\\\n"); process.exit(1); }
 process.exit(Bun.spawnSync([Bun.which(first), ...rest], { stdio: ['inherit', 'inherit', 'inherit'] }).exitCode);
 `;
-function shebangProbe(envPath) {
+function shebangProbe(envKind) {
   return (helpers, dir) => {
-    const bin = JSON.parse(readFileSync(`${helpers}/package.json`, 'utf8')).bin.axstack;
-    const line = readFileSync(`${helpers}/${bin}`, 'utf8').split('\n')[0];
-    const [interpreter, ...arg] = line.slice(2).trim().split(' ');
+    const bin = binOf(helpers);
+    const [interpreter, ...arg] = readFileSync(`${helpers}/${bin}`, 'utf8').split('\n')[0].slice(2).trim().split(' ');
     expect(interpreter).toBe('/usr/bin/env');
     let env = interpreter;
-    if (envPath === 'old') {
+    if (envKind === 'old') {
       env = `${dir}/env`;
       writeFileSync(env, OLD_ENV, { mode: 0o700 });
     }
     const argv = [env, ...(arg.length ? [arg.join(' ')] : []), `${helpers}/${bin}`, '--version'];
-    return [Bun.spawnSync(argv, { cwd: dir, env: { PATH: process.env.PATH, HOME: dir, TMPDIR: dir } }).exitCode];
+    return Bun.spawnSync(argv, { cwd: dir, env: isolatedEnv(dir) }).exitCode;
   };
 }
 
-const PROBES = [
-  { check: 'status-size', before: 0, exit: 2, name: 'a record of 16,400 values', run: screenProbe(() => new Array(16400).fill(0)) },
-  { check: 'status-size', before: 1, exit: 2, name: '30,000 nested arrays', run: screenProbe(() => nest(30000)) },
-  { check: 'workflow-late', before: 1, exit: 0, name: 'two not-loaded refusals', run: workflowProbe({ refusals: 2, completeMs: 300 }) },
-  { check: 'workflow-clock', before: 1, exit: 0, name: 'wall clock steps 20 s forward',
-    run: workflowProbe({ step: 20000, completeMs: 1000 }) },
-  { check: 'workflow-clock', before: 0, exit: 1, name: 'wall clock steps 5 s back',
-    run: workflowProbe({ step: -5000, completeMs: 15800 }) },
-  { check: 'toml-header', before: 0, exit: 2, name: 'a header followed by a key on its line',
-    beforeHere: () => (Bun.version.startsWith('1.3.') ? 0 : 2), run: tomlProbe('[tui]\nstatus_line = ["model"]\n[a] x = 1\n') },
-  { check: 'bin-shebang', before: 0, exit: 1, name: 'the npm bin under an env without -S', run: shebangProbe('old') },
-  // Controls: an unchanged input keeps its exit on both versions.
-  { before: 0, exit: 0, name: 'workflow control', run: workflowProbe({ completeMs: 1000 }) },
-  { before: 0, exit: 0, name: 'Codex config control', run: tomlProbe('[tui]\nstatus_line = ["model"]\n') },
-  { before: 0, exit: 0, name: 'npm bin under GNU env', run: shebangProbe('gnu') },
-];
-
-// One cell per runnable command or probe, so that a changed block without a command covers nothing.
-function gridCells(list, probes = PROBES) {
-  const found = [];
-  for (const block of list.flatMap(({ blocks }) => blocks)) {
-    if (block.lang !== 'sh') continue;
-    const { exit, before, check } = stated(block);
-    if (!changed(block)) {
-      if (check !== undefined) throw Error(`check on an unchanged block: ${block.info}`);
-      continue;
-    }
-    if (!Object.hasOwn(GRID, check)) throw Error(`undeclared check: ${block.info}`);
-    if (!lines(block).length) throw Error(`changed block has no command: ${block.info}`);
-    for (const line of lines(block)) {
-      command(line, root);
-      found.push(`${check} ${before}>${exit}`);
-    }
-  }
-  for (const { check, before, exit } of probes) if (check) found.push(`${check} ${before}>${exit}`);
-  return [...new Set(found)].sort();
+// The Codex status-line harness parses ~/.codex/config.toml. Bun 1.3.14 accepted some malformed headers that the
+// strict header check holds, while later Bun rejects them on both versions, so that the 6.0.0 exit depends on Bun.
+function tomlProbe(config) {
+  return (helpers, dir) => {
+    for (const sub of ['.config', '.config/axstack', '.config/axstack/harness', '.codex']) mkdirSync(`${dir}/${sub}`, { mode: 0o700 });
+    writeFileSync(`${dir}/.config/axstack/harness/codex-status-line.toml`, '[tui]\nstatus_line = ["model"]\n', { mode: 0o600 });
+    writeFileSync(`${dir}/.codex/config.toml`, config, { mode: 0o600 });
+    return Bun.spawnSync([process.execPath, '--config=/dev/null', '--no-env-file', `${helpers}/bin/axstack.js`, 'harness',
+      'doctor', '--json'], { cwd: dir, env: isolatedEnv(dir) }).exitCode;
+  };
 }
 
-test('the upgrade guide has its scenarios with safe files, allowlisted commands and stated exits', () => {
-  expect(scenarios.map(({ title }) => title)).toEqual(titles.filter(title => !PROBE_SECTIONS.includes(title)));
-  for (const title of PROBE_SECTIONS) expect(sections.map(({ title: t }) => t)).toContain(title);
-  for (const { title, blocks } of scenarios) {
-    expect(blocks.some(changed), title).toBe(true);
-    for (const block of blocks) {
-      if (isFile(block)) expect(safePath(block.info), block.info).toBe(true);
-      if (block.lang !== 'sh') continue;
-      const { exit, before } = stated(block);
-      for (const value of [exit, before].filter(v => v !== undefined)) {
-        expect([0, 1, 2], block.info).toContain(Number(value));
-      }
-      for (const line of lines(block)) expect(() => command(line, root)).not.toThrow();
-    }
+// A locked-down host can refuse /proc/self/environ. BUN_OPTIONS reaches the npm bin's own process, so that a
+// preload there makes the read fail the way such a host would.
+const NO_ENVIRON = `const fs = require('fs'); const real = fs.readFileSync;
+fs.readFileSync = function (path, ...rest) {
+  if (String(path) === '/proc/self/environ') { const e = new Error('EACCES'); e.code = 'EACCES'; throw e; }
+  return real.call(this, path, ...rest);
+};
+`;
+function procProbe(helpers, dir) {
+  writeFileSync(`${dir}/no-environ.js`, NO_ENVIRON);
+  const env = isolatedEnv(dir, { BUN_OPTIONS: `--preload=${dir}/no-environ.js` });
+  return Bun.spawnSync([`${helpers}/${binOf(helpers)}`, 'host', '--help'], { cwd: dir, env }).exitCode;
+}
+
+// A bunfig.toml in the working directory preloads code into Bun. The probe runs the npm bin through its shebang
+// from such a directory and reports 0 when the preload ran and 1 when it did not.
+function bunfigProbe(helpers, dir) {
+  writeFileSync(`${dir}/bunfig.toml`, 'preload = ["./canary.js"]\n');
+  writeFileSync(`${dir}/canary.js`, `require('fs').writeFileSync(${JSON.stringify(`${dir}/ran`)}, '1');\n`);
+  Bun.spawnSync([`${helpers}/${binOf(helpers)}`, '--version'], { cwd: dir, env: isolatedEnv(dir) });
+  return existsSync(`${dir}/ran`) ? 0 : 1;
+}
+
+const PROBES = [
+  { case: 'workflow-late', run: workflowProbe({ refusals: 2, completeMs: 300 }) },
+  { case: 'workflow-clock-forward', run: workflowProbe({ step: 20000, completeMs: 1000 }) },
+  { case: 'workflow-clock-back', run: workflowProbe({ step: -5000, completeMs: 15800 }) },
+  { case: 'bin-old-env', run: shebangProbe('old') },
+  { class: 'toml', before: () => (Bun.version.startsWith('1.3.') ? 0 : 2), exit: 2,
+    run: tomlProbe('[tui]\nstatus_line = ["model"]\n[a] x = 1\n') },
+  { class: 'proc-environ', before: 0, exit: 2, run: procProbe },
+  { class: 'cwd-bunfig', before: 0, exit: 1, run: bunfigProbe },
+  // Controls: an unchanged input keeps its result on both versions.
+  { control: 'workflow', before: 0, exit: 0, run: workflowProbe({ completeMs: 1000 }) },
+  { control: 'Codex config', before: 0, exit: 0, run: tomlProbe('[tui]\nstatus_line = ["model"]\n') },
+  { control: 'npm bin under GNU env', before: 0, exit: 0, run: shebangProbe('gnu') },
+];
+const probeExits = (probe) => {
+  const real = probe.case ? REAL.find(({ id }) => id === probe.case) : probe;
+  const old = typeof real.before === 'function' ? real.before() : real.before;
+  return { before: old, exit: real.exit };
+};
+
+// ---- Manifest checks ---------------------------------------------------------------------------------------
+
+const sorted = (values) => [...values].sort();
+const guideCases = () => allBlocks.filter(block => block.lang === 'sh' && stated(block).case !== undefined);
+const guideClasses = () => allBlocks.filter(block => block.lang === 'sh' && stated(block).class !== undefined);
+
+test('every real case appears exactly once, bound to its command, exits and output', () => {
+  const seen = [...guideCases().map(block => stated(block).case), ...PROBES.filter(p => p.case).map(p => p.case)];
+  expect(sorted(seen)).toEqual(sorted(REAL.map(({ id }) => id)));
+  for (const block of guideCases()) {
+    const { case: id, before, exit } = stated(block);
+    const real = REAL.find(entry => entry.id === id);
+    expect(real.probe, id).toBeUndefined();
+    expect(lines(block), id).toEqual([real.command]);
+    expect([Number(before), Number(exit)], id).toEqual([real.before, real.exit]);
+    const next = allBlocks[allBlocks.indexOf(block) + 1];
+    expect(next?.lang === 'text' ? next.body : '', id).toContain(real.says);
+  }
+});
+
+test('every hostile class has exactly one table row and exactly one probe', () => {
+  const table = sections.find(({ title }) => title === 'Malformed and hostile input');
+  const rows = [...(table?.text ?? '').matchAll(/^\| `([\w-]+)` \|/gm)].map(([, id]) => id);
+  expect(sorted(rows)).toEqual(sorted(CLASSES));
+  const probes = [...guideClasses().map(block => stated(block).class), ...PROBES.filter(p => p.class).map(p => p.class)];
+  expect(sorted(probes)).toEqual(sorted(CLASSES));
+  for (const block of guideClasses()) expect(lines(block).length, stated(block).class).toBe(1);
+});
+
+test('every guide block with a before= is a real case or a class probe', () => {
+  for (const block of allBlocks.filter(b => b.lang === 'sh' && stated(b).before !== undefined)) {
+    const { case: id, class: cls } = stated(block);
+    expect(Boolean(id) !== Boolean(cls), block.info).toBe(true);
+  }
+});
+
+test('every scenario block uses safe files, allowlisted commands and stated exits', () => {
+  for (const block of allBlocks) {
+    if (isFile(block)) expect(safePath(block.info), block.info).toBe(true);
+    if (block.lang !== 'sh') continue;
+    const { exit, before } = stated(block);
+    for (const value of [exit, before].filter(v => v !== undefined)) expect([0, 1, 2], block.info).toContain(Number(value));
+    expect(lines(block).length, block.info).toBeGreaterThan(0);
+    for (const line of lines(block)) expect(() => command(line, root)).not.toThrow();
   }
 });
 
 test('the guide runner refuses flags, paths and values outside its scenarios', () => {
   for (const line of [
-    'bun skills/axstack/scripts/forge-collect.js collect --repo o/r --pr 7 --input ../reads.json',
-    'bun skills/axstack/scripts/forge-collect.js collect --repo o/r --pr -h',
-    'bun skills/axstack/scripts/forge-collect.js collect --repo --help --pr 7',
-    'bun skills/axstack/scripts/forge-collect.js collect --repo o/r --repo p/q --pr 7',
+    `${F} --repo o/r --pr 7 --input ../reads.json`,
+    `${F} --repo o/r --pr -h`,
+    `${F} --repo --help --pr 7`,
+    `${F} --repo o/r --repo p/q --pr 7`,
     'bun skills/axstack/scripts/forge-collect.js',
     'bun skills/axstack/scripts/wait-record.js read --thread t --run r --state-dir /etc',
-    'bun skills/axstack/scripts/wait-record.js read --thread t --run r --workspace /',
     'bun skills/axstack/scripts/wait-record.js build --input -',
-    'bun skills/axstack/scripts/wait-record.js ssh-argv --host io',
-    'bun skills/axstack/scripts/status-screen.js render --input - --now 2026-12-11T10:00:00Z',
-    'bun skills/axstack/scripts/status-screen.js changed --input s.json --now 2026 --previous -',
     'bun skills/axstack/scripts/hold-check.js classify --input /etc/passwd',
-    'bun skills/voa/scripts/voa.js --mode recovery --input voa.json',
-    'bun skills/voa/scripts/voa.js --mode -h --input voa.json',
     'bun skills/axstack/scripts/other.js',
     'axstack host check',
-    'axstack host --apply',
     'axstack host check --json',
+    'axstack host --apply',
+    'axstack install --yes',
   ]) expect(() => command(line, root), line).toThrow();
 });
 
-test('every changed exit is one declared grid cell, and every grid cell is covered', () => {
-  const declared = Object.entries(GRID).flatMap(([check, cells]) => cells.map(cell => `${check} ${cell}`));
-  expect(gridCells(scenarios)).toEqual(declared.sort());
-});
-
-test('a changed block without a runnable command covers no cell', () => {
-  const empty = '## Empty\n\n```sh exit=2 before=0 check=wait-depth\n\n```\n';
-  expect(() => gridCells(parse(empty), [])).toThrow('changed block has no command');
+test('the selection reader tells a field from an argument and from a nested field', () => {
+  const query = 'query { repository(owner: $o, name: $n) { nameWithOwner pullRequest(number: $number) { url '
+    + 'autoMergeRequest { number } } } }';
+  expect(selection(query, 'pullRequest')).toEqual(['url', 'autoMergeRequest']);
+  expect(selection(query, 'repository')).toEqual(['nameWithOwner', 'pullRequest']);
 });
 
 test('a fixture heading inside a fence never starts a scenario', () => {
@@ -406,13 +420,16 @@ test('a fixture heading inside a fence never starts a scenario', () => {
   expect(parse(text).map(({ title }) => title)).toEqual(['One']);
 });
 
+// ---- Runs ----------------------------------------------------------------------------------------------------
+
 for (const probe of PROBES) {
-  test(`probe: ${probe.name}`, () => {
-    const old = probe.beforeHere ? probe.beforeHere() : probe.before;
-    for (const [helpers, exit] of [[root, probe.exit], [before6, old]].filter(([path]) => path)) {
+  const name = probe.case ?? probe.class ?? `control: ${probe.control}`;
+  test(`probe: ${name}`, () => {
+    const { before, exit } = probeExits(probe);
+    for (const [helpers, expected] of [[root, exit], [before6, before]].filter(([path]) => path)) {
       const dir = tempDir('upgrading-v7-probe-');
       try {
-        for (const code of probe.run(helpers, dir)) expect(code, `${helpers} ${probe.name}`).toBe(exit);
+        expect(probe.run(helpers, dir), `${helpers} ${name}`).toBe(expected);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
@@ -420,11 +437,10 @@ for (const probe of PROBES) {
   }, 60_000);
 }
 
-for (const title of titles.filter(title => !PROBE_SECTIONS.includes(title))) {
-  test.skipIf(title === 'VOA readback of a nested record' && !VOA_HOST)(`upgrade guide scenario: ${title}`, () => {
-    const scenario = scenarios.find(item => item.title === title);
+for (const scenario of scenarios) {
+  test(`upgrade guide scenario: ${scenario.title}`, () => {
     const exits = play(scenario, root);
-    expect(exits.at(-1), title).toBe(0);
+    expect(exits.at(-1), scenario.title).toBe(0);
     if (before6) play(scenario, before6, scenario.blocks.findLastIndex(({ info }) => /\bbefore=/.test(info)) + 1, true);
   });
 }
