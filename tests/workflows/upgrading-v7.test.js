@@ -24,8 +24,9 @@ const F = 'bun skills/axstack/scripts/forge-collect.js collect';
 const W = 'bun skills/axstack/scripts/wait-record.js read --thread thr-1 --run run-B --state-dir $STATE --host-for-test io';
 const H = 'bun skills/axstack/scripts/hold-check.js classify';
 
-// Real input: each case once, with its exact command, both exits and the 7.0.0 output it must show. A probe case
-// instead binds what its runner observes on each version.
+// Real input: each case once, with its exact command, both exits and the 7.0.0 output it must show. An output-only
+// change also binds the 6.0.0 output (saysBefore, or lacksBefore for added text), so that the replay proves the
+// change. A probe case instead binds what its runner observes on each version.
 const REAL = [
   { id: 'forge-renamed', before: 0, exit: 2, command: `${F} --repo old-owner/app --pr 7 --json`,
     says: 'returned pull request mismatch: repository, url repository' },
@@ -38,21 +39,29 @@ const REAL = [
   { id: 'forge-number-refused', before: 2, exit: 1, command: `${F} --repo new-owner/app --pr 9999999999999999 --json`,
     says: 'expected --repo OWNER/NAME and --pr N' },
   { id: 'forge-help', before: 0, exit: 0, command: 'bun skills/axstack/scripts/forge-collect.js --help',
-    says: 'repository nameWithOwner and repository.pullRequest(number)' },
+    says: 'repository nameWithOwner and repository.pullRequest(number)',
+    saysBefore: 'repository.pullRequest(number) with number, head, base' },
   { id: 'hold-pr-valid', before: 2, exit: 0, command: `${H} --input hold-pr.json --json`, says: '"decision":"reversible-step"' },
   { id: 'hold-pr-null', before: 2, exit: 0, command: `${H} --input hold-pr-null.json --json`,
     says: '"decision":"reversible-step"' },
   { id: 'hold-pr-paused', before: 2, exit: 2, command: `${H} --input hold-pr-paused.json --json`,
-    says: '"term":"shape","state":"pass"' },
+    says: '"term":"shape","state":"pass"', saysBefore: '"evidence":"an unknown key under record.dependency"' },
+  { id: 'hold-pr-explicit-pause', before: 2, exit: 2, command: `${H} --input hold-pr-explicit-pause.json --json`,
+    says: '"evidence":"record.waitKind is outside its closed set"}',
+    saysBefore: 'record.waitKind is outside its closed set; an unknown key under record.dependency' },
+  { id: 'hold-pr-no-assumption', before: 2, exit: 2, command: `${H} --input hold-pr-no-assumption.json --json`,
+    says: '"holdCode":null', saysBefore: '"holdCode":"consent"' },
   { id: 'hold-help', before: 0, exit: 0, command: 'bun skills/axstack/scripts/hold-check.js --help',
-    says: 'dependency.pr may be absent on legacy records' },
+    says: 'dependency.pr may be absent on legacy records', lacksBefore: 'dependency.pr may be absent' },
   { id: 'wait-help', before: 0, exit: 0, command: 'bun skills/axstack/scripts/wait-record.js --help',
-    says: '16 levels deep and 16,384 values' },
+    says: '16 levels deep and 16,384 values', saysBefore: 'at most 16 KiB, every string at most 1024 chars' },
   { id: 'host-short-help', before: 0, exit: 1, command: 'axstack host -h', says: 'host: expected check or --help' },
   { id: 'host-mixed-help', before: 0, exit: 1, command: 'axstack host --yes --help', says: 'host: expected check or --help' },
   { id: 'host-check-help', before: 1, exit: 0, command: 'axstack host check --help', says: 'axstack host check [--require <tool>]' },
-  { id: 'host-help-text', before: 0, exit: 0, command: 'axstack host --help', says: 'axstack host check [--require <tool>]' },
-  { id: 'host-bare', before: 1, exit: 1, command: 'axstack host', says: 'host: expected check or --help' },
+  { id: 'host-help-text', before: 0, exit: 0, command: 'axstack host --help', says: 'axstack host check [--require <tool>]',
+    saysBefore: 'Axstack setup CLI' },
+  { id: 'host-bare', before: 1, exit: 1, command: 'axstack host', says: 'host: expected check or --help',
+    saysBefore: 'unknown command: host' },
   { id: 'workflow-late', probe: { before: { exit: 1, starts: 1 }, after: { exit: 0, starts: 3, cancelled: false } } },
   { id: 'workflow-clock-forward', probe: { before: { exit: 1, starts: 1, cancelled: true },
     after: { exit: 0, starts: 1, cancelled: false } } },
@@ -241,11 +250,14 @@ function play({ blocks }, helpers, last = blocks.length, before = false) {
       const next = blocks[index + 1];
       const diagnostics = !before && next?.lang === 'text' ? lines(next) : [];
       if (!before && exit) expect(diagnostics.length, block.body).toBeGreaterThan(0);
+      const real = before ? REAL.find(({ id }) => id === stated(block).case) : undefined;
       for (const line of lines(block)) {
         const result = Bun.spawnSync(command(line, helpers, state), { cwd: work, env });
         const out = `${result.stdout}${result.stderr}`;
         expect(result.exitCode, `${line}\n${out}`).toBe(exit);
         for (const diagnostic of diagnostics) expect(out, line).toContain(diagnostic);
+        if (real?.saysBefore) expect(out, `6.0.0 ${line}`).toContain(real.saysBefore);
+        if (real?.lacksBefore) expect(out, `6.0.0 ${line}`).not.toContain(real.lacksBefore);
         exits.push(exit);
       }
     }
@@ -410,6 +422,12 @@ function bound(block, entry, id) {
   expect(next?.lang === 'text' ? next.body : '', id).toContain(entry.says);
 }
 
+test('every output-only real case binds its 6.0.0 output', () => {
+  for (const entry of REAL.filter(r => !r.probe && r.before === r.exit)) {
+    expect(Boolean(entry.saysBefore || entry.lacksBefore), entry.id).toBe(true);
+  }
+});
+
 test('every real case appears exactly once, bound to its command, exits and output', () => {
   const blocks = taggedBlocks('case');
   const seen = [...blocks.map(block => stated(block).case), ...REAL.filter(r => r.probe).map(r => r.id)];
@@ -420,9 +438,11 @@ test('every real case appears exactly once, bound to its command, exits and outp
 
 test('every hostile class has exactly one table row and exactly one bound probe', () => {
   const table = sections.find(({ title }) => title === 'Malformed and hostile input');
-  const rows = [...(table?.text ?? '').matchAll(/^\| `([\w-]+)` \|/gm)].map(([, id]) => id);
+  const rows = [...(table?.text ?? '').matchAll(/^\| `([\w-]+)` \|.*\| ([^|]+) \|$/gm)];
   const ids = CLASSES.map(({ id }) => id);
-  expect(sorted(rows)).toEqual(sorted(ids));
+  expect(sorted(rows.map(([, id]) => id))).toEqual(sorted(ids));
+  // Each row's probe cell names its own class, so that swapping two rows' labels fails.
+  for (const [, id, probe] of rows) expect(probe, id).toMatch(new RegExp(`(class=|probe \`)${id}(?![\\w-])`));
   const blocks = taggedBlocks('class');
   const probes = [...blocks.map(block => stated(block).class), ...CLASSES.filter(c => c.probe).map(c => c.id)];
   expect(sorted(probes)).toEqual(sorted(ids));
