@@ -1,6 +1,6 @@
 # Upgrading to Axstack 6.0.0
 
-Axstack 6.0.0 is a major release because five commands check their input
+Axstack 6.0.0 is a major release because six commands check their input
 more strictly. Inputs that passed on 5.0.0 can now fail. No command or flag
 was removed, and the [v5 upgrade guide](upgrading-v5.md) still applies. Every
 other change since 5.0.0 adds a command, flag, mode or output field, or
@@ -14,6 +14,7 @@ accepts input that 5.0.0 rejected.
 | `mermaid-check.js --overview` and `ticket-check.js --spec` | exit 1 | Draw the overview TB in labeled tiers |
 | Council packet with a model credit | exit 2 | Remove the credit and judge the packet again |
 | `axstack bind` with other flags and `--help` | exit 1 | Run `axstack bind --help` alone |
+| `axstack state` with other flags and `--help` | exit 1 | Run `axstack state --help` alone |
 
 Each stricter check runs before the step that decided the 5.0.0 result, so
 that its exit also replaces a 5.0.0 hold (exit 2) or a missing Chromium
@@ -813,10 +814,10 @@ axstack dispatch --council --phase recovery --evidence council.json --json
 
 ## New subcommands
 
-`axstack bind` was an unknown command on 5.0.0. Its arguments then went to the
-setup parser, which printed the general help for install flags such as
-`--yes` together with `--help`. 6.0.0 routes `bind` to its own parser, which
-takes `--help` only on its own.
+`axstack bind` and `axstack state` were unknown commands on 5.0.0. Their
+arguments then went to the setup parser, which printed the general help for
+install flags such as `--yes` together with `--help`. 6.0.0 routes each to
+its own parser, which takes `--help` only on its own.
 
 ```sh exit=1 before=0 check=bind-help
 axstack bind --yes --help
@@ -845,8 +846,35 @@ hold: name --context or --state
 axstack fleet view --help
 ```
 
+```sh exit=1 before=0 check=state-help
+axstack state --yes --help
+```
+
+```text
+Usage: axstack state backup
+```
+
+`axstack state backup` exited 1 as an unknown command. It now previews the
+host's state snapshot and holds with exit 2 until a state repository is
+bound.
+
+```sh exit=2 before=1 check=state-backup
+axstack state backup
+```
+
+```text
+State backup hold
+```
+
+`axstack state backup --help` now prints the backup help instead of failing.
+
+```sh exit=0 before=1 check=state-backup-help
+axstack state backup --help
+```
+
 ```sh exit=0
 axstack bind --help
+axstack state --help
 ```
 
 ## Relaxed inputs
