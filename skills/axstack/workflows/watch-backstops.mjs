@@ -1,12 +1,23 @@
 export const NAME = 'axstack-watch-backstops';
-export const VERSION = 1;
+export const VERSION = 2;
 export const IDENTITY = NAME + '@' + VERSION;
 export const COALESCE_MS = 5000;
 export const CHECK_MS = 300_000;
 
 const intervals = { watch: 3_600_000, writer: CHECK_MS, recovery: CHECK_MS, autopilot: 3_600_000 };
 const states = ['active', 'parked', 'user-stopped', 'complete'];
-export const validId = (value) => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_:-]{0,159}$/.test(value);
+// One-line copy of wait-record.js validId, pinned by a parity test, so that the bundle inlines only workflow
+// files and native ids (%3A, %253A, run ids past 160 characters) pass.
+export const validId = (v) => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9:._%@+-]{0,255}$/.test(v) && !v.includes('..');
+export const safePath = (path) => typeof path === 'string' && /^\/(?:[A-Za-z0-9._:-]+\/)*[A-Za-z0-9._:-]+$/.test(path) &&
+  !path.split('/').some((segment) => segment === '.' || segment === '..');
+const MAX_CHILDREN = 8;
+
+// A private file is named by the sha256 of its id, so that every valid id maps to a short safe name.
+export async function fileName(id) {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(id));
+  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
 const label = (value) => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/.test(value);
 const timestamp = (value) => typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(value)
   ? Date.parse(value) : NaN;
@@ -30,12 +41,46 @@ export function ownerReceipt(input, ownerId, now) {
       !Number.isFinite(timestamp(input.capturedAt)) || timestamp(input.capturedAt) > now ||
       !label(input.binding?.projectId) || !label(input.binding.runtimeMode) || !validModel(input.binding.model) ||
       !input.timers || !Object.keys(intervals).every((timer) =>
-        input.timers[timer] === null || Number.isFinite(timestamp(input.timers[timer])))) return null;
+        input.timers[timer] === null || Number.isFinite(timestamp(input.timers[timer]))) ||
+      !validChildren(input.children, ownerId) || !validPrs(input.prs)) return null;
   const dueAt = {};
   for (const timer of Object.keys(intervals)) {
     if (input.timers[timer] !== null) dueAt[timer] = timestamp(input.timers[timer]);
   }
-  return { state: input.state, binding: input.binding, dueAt };
+  return { state: input.state, binding: input.binding, dueAt, children: input.children ?? [], prs: input.prs ?? null };
+}
+
+// The owner names the children it delegated; native lineage verifies each one.
+function validChildren(children, ownerId) {
+  return children === undefined || (Array.isArray(children) && children.length <= MAX_CHILDREN &&
+    children.every((id) => validId(id) && id !== ownerId) && new Set(children).size === children.length);
+}
+
+// PRs the hourly backstop may skip when pr-digest wake passes every fact term.
+function validPrs(prs) {
+  return prs === undefined || (typeof prs?.repo === 'string' && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(prs.repo) &&
+    Array.isArray(prs.numbers) && prs.numbers.length >= 1 && prs.numbers.length <= 20 &&
+    prs.numbers.every((number) => Number.isSafeInteger(number) && number > 0) &&
+    new Set(prs.numbers).size === prs.numbers.length && safePath(prs.watermark));
+}
+
+// A child is verified only by its own native projection naming the owner as its parent.
+export function verifiedChild(ownerId, childId, projection) {
+  const thread = projection?.thread;
+  return thread?.id === childId && thread.lineage?.parentThreadId === ownerId &&
+    thread.archivedAt === null && thread.deletedAt === null && validId(thread.latestRunId ?? '');
+}
+
+// relay-facts input for one verified child: its current run, the final axstack-status/1 line of that run
+// (null when none), its T3 state and worktree. Every hold fact comes from relay-facts, never from here.
+export function childInput(projection, view, host, environmentId) {
+  const { id, latestRunId, worktreePath } = projection.thread;
+  const replies = Array.isArray(projection.messages) ? projection.messages.filter((message) =>
+    message?.role === 'assistant' && message.runId === latestRunId && typeof message.text === 'string') : [];
+  const statusLine = replies.at(-1)?.text.split('\n').findLast((line) => line.startsWith('axstack-status/1 ')) ?? null;
+  return { threadId: id, runId: latestRunId, statusLine, host, link: `t3-thread://v2/${environmentId}/${id}`,
+    state: view?.thread?.threadId === id && typeof view.thread.status === 'string' ? view.thread.status : null,
+    ...(safePath(worktreePath) && { workspace: worktreePath }) };
 }
 
 export function ownerState(ownerId, binding, view, projection, ending = false) {
