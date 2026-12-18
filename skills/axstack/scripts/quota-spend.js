@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // axstack quota spend: read-only, price-weighted T3 turn spend by work type, lab and host.
-import { Database } from 'bun:sqlite';
+import { constants, Database } from 'bun:sqlite';
 import * as fs from 'node:fs';
 
 export const FORMAT = 'axstack-spend-export/1';
@@ -8,6 +8,8 @@ const TOOL = 'axstack-quota-spend';
 const FALLBACK = 'Building';
 const STALE_MS = 24 * 3600e3;
 const SKEW_MS = 5 * 60e3;
+const DAYS_MAX = 3650;
+export const NO_SIDECARS = 'WAL database without -wal and -shm sidecars; refusing to create them';
 
 // Generic phrases only, so that no private name or work identifier ships in the default list.
 export const DEFAULT_CATEGORIES = Object.freeze([
@@ -24,12 +26,15 @@ export const help = `Usage:
   axstack quota spend report --input FILE [--input FILE ...] [--exclude REGEX]
     [--categories FILE] [--json]
 
-export  Opens the local T3 state database read-only (bun:sqlite readonly) and
-        prints completed provider turns from the last N days that carry
-        turnTokenUsage: title, first model, input, cached input, cache-creation
-        and output tokens, and thread id.
+export  Opens the local T3 state database read-only and prints completed
+        provider turns from the last N days that carry turnTokenUsage: title,
+        first model, input, cached input, cache-creation and output tokens,
+        and thread id. It opens a file: URI with readonly_shm=1, so that
+        SQLite writes neither the database nor its -wal and -shm sidecars and
+        still sees committed -wal data. A WAL database whose -wal or -shm is
+        absent exits 2 rather than have SQLite create them.
         --db PATH     default ~/.t3/userdata/statev2.sqlite
-        --days N      positive integer window, default 7
+        --days N      integer window 1-3650, default 7
         --host LABEL  host label stored in the export, default /etc/hostname
         Prints one JSON document (indented; --json prints it on one line):
         {format:"${FORMAT}", host, days, exportedAt,
@@ -48,13 +53,18 @@ report  Merges export files, one per host, and prints price-weighted shares.
         Lab from the model prefix: claude, gpt, or the pinned Google
         families gemini-4-neon and gemini-4-hydrogen; anything else is Other.
         A title that matches no category is ${FALLBACK}.
-        Shares are percent of the kept weighted total, one decimal; the
-        dropped share is percent of kept plus dropped. Output holds work,
-        labs, hosts, a work x lab matrix (percent of total), turns, weighted
-        total and the dropped summary. Titles are never printed.
-        Terms in order: inputs (each file readable, ${FORMAT}, distinct
-        host), complete (every row has numeric inp, cached, created, outp),
-        fresh (exportedAt within 24 hours and at most 5 minutes ahead).
+        Shares are percent of the kept weighted total at one decimal, rounded
+        half to even like Python round(x, 1); the dropped share is percent of
+        kept plus dropped. Output holds work, labs, hosts, a Work x lab matrix
+        (percent of total), turns, weighted total and the dropped summary.
+        Titles are never printed.
+        Input schema: format, host (non-empty string), days (integer 1-3650),
+        exportedAt (ISO time) and rows of {title, model, tid: string or null;
+        inp, cached, created, outp: non-negative integers}.
+        Terms in order: inputs (each file readable with a valid header and a
+        distinct host), complete (every row matches the row schema), fresh
+        (exportedAt within 24 hours and at most 5 minutes ahead). Evidence
+        names field paths only, never values.
 Exit: 0 every term passes, 1 invalid input or usage, 2 unreadable database
 or export, or a partial or stale input (terms still printed).
 Side effects: Writes nothing. Reads only the database or the named input and
@@ -83,7 +93,7 @@ export function parseArgs(argv) {
   }
   if (mode === 'export') {
     const days = f['--days'] ?? '7';
-    if (!/^[1-9]\d*$/.test(days) || !Number.isSafeInteger(Number(days))) throw Error('--days must be a positive integer');
+    if (!/^[1-9]\d{0,3}$/.test(days) || Number(days) > DAYS_MAX) throw Error(`--days must be an integer from 1 to ${DAYS_MAX}`);
     f['--days'] = Number(days);
   } else {
     if (f['--input'].length === 0) throw Error('report needs --input');
@@ -124,8 +134,22 @@ function defaultHost() {
   try { return fs.readFileSync('/etc/hostname', 'utf8').trim() || 'local'; } catch { return 'local'; }
 }
 
+// Header bytes 18 and 19 hold 2 in WAL mode, so that a missing sidecar is caught before SQLite would create it.
+function walWithoutSidecars(path) {
+  const header = Buffer.alloc(20);
+  const fd = fs.openSync(path, 'r');
+  try { fs.readSync(fd, header, 0, 20, 0); } finally { fs.closeSync(fd); }
+  const wal = header[18] === 2 || header[19] === 2;
+  return wal && !(fs.existsSync(`${path}-wal`) && fs.existsSync(`${path}-shm`));
+}
+
+export class SidecarError extends Error {}
+
+// readonly_shm keeps SQLite from rebuilding the shared -shm index, so that an in-use database changes no byte.
 export function exportRows(path, days) {
-  const db = new Database(path, { readonly: true });
+  if (walWithoutSidecars(path)) throw new SidecarError(NO_SIDECARS);
+  const uri = `file:${path.replace(/[%?#]/g, (c) => `%${c.charCodeAt(0).toString(16)}`)}?readonly_shm=1`;
+  const db = new Database(uri, constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI);
   try { return db.query(QUERY).all(`-${days} days`); } finally { db.close(); }
 }
 
@@ -134,8 +158,9 @@ function runExport(f) {
   const path = f['--db'] ?? `${process.env.HOME}/.t3/userdata/statev2.sqlite`;
   let rows;
   try { rows = exportRows(path, f['--days']); }
-  catch {
-    return { code: 2, out: { ...base, terms: [{ term: 'database', state: 'fail', evidence: 'database unreadable' }] } };
+  catch (error) {
+    const evidence = error instanceof SidecarError ? NO_SIDECARS : 'database unreadable';
+    return { code: 2, out: { ...base, terms: [{ term: 'database', state: 'fail', evidence }] } };
   }
   return { code: 0, out: { format: FORMAT, host: f['--host'] ?? defaultHost(), days: f['--days'],
     exportedAt: new Date().toISOString(), rows, ...base,
@@ -150,7 +175,26 @@ export function labOf(model) {
   return m.startsWith('claude') ? 'Claude' : m.startsWith('gpt') ? 'OpenAI' : GOOGLE.test(m) ? 'Google' : 'Other';
 }
 
-const counts = (r) => ['inp', 'cached', 'created', 'outp'].every((k) => typeof r?.[k] === 'number' && Number.isFinite(r[k]) && r[k] >= 0);
+const text0 = (v) => v === null || typeof v === 'string';
+const count = (v) => Number.isSafeInteger(v) && v >= 0;
+/** @type {[string, (v: any) => boolean][]} */
+const ROW = [['title', text0], ['model', text0], ['inp', count], ['cached', count], ['created', count], ['outp', count],
+  ['tid', text0]];
+/** @type {[string, (v: any) => boolean][]} */
+const HEADER = [['format', (v) => v === FORMAT], ['host', (v) => typeof v === 'string' && v !== ''],
+  ['days', (v) => Number.isInteger(v) && v >= 1 && v <= DAYS_MAX],
+  ['exportedAt', (v) => typeof v === 'string' && Number.isFinite(Date.parse(v))], ['rows', Array.isArray]];
+
+// The first bad field per row, so that evidence names paths and never echoes a value.
+function rowProblems(rows) {
+  const paths = [];
+  rows.forEach((r, i) => {
+    const obj = r !== null && typeof r === 'object' && !Array.isArray(r);
+    const field = obj ? ROW.find(([k, ok]) => !ok(r[k]))?.[0] : '';
+    if (field !== undefined) paths.push(field ? `rows[${i}].${field}` : `rows[${i}]`);
+  });
+  return paths.length > 3 ? [...paths.slice(0, 3), `+${paths.length - 3} more`] : paths;
+}
 
 // Loads every input and grades it, so that a bad file is reported as a term rather than a crash.
 export function loadInputs(paths, now) {
@@ -160,15 +204,15 @@ export function loadInputs(paths, now) {
   paths.forEach((path, i) => {
     let doc;
     try { doc = JSON.parse(fs.readFileSync(path, 'utf8')); } catch { bad.inputs.push(`input ${i + 1} unreadable`); return; }
-    if (doc?.format !== FORMAT || typeof doc.host !== 'string' || !doc.host || !Array.isArray(doc.rows)) {
-      bad.inputs.push(`input ${i + 1} is not ${FORMAT}`);
-      return;
-    }
-    if (hosts.has(doc.host)) { bad.inputs.push(`input ${i + 1} repeats a host`); return; }
+    const obj = doc !== null && typeof doc === 'object' && !Array.isArray(doc);
+    const header = obj ? HEADER.filter(([k, ok]) => !ok(doc[k])).map(([k]) => k) : ['(root)'];
+    if (header.length) { bad.inputs.push(`input ${i + 1}: ${header.join(', ')}`); return; }
+    if (hosts.has(doc.host)) { bad.inputs.push(`input ${i + 1}: host repeated`); return; }
     hosts.add(doc.host);
-    if (!doc.rows.every(counts)) bad.complete.push(`input ${i + 1} has rows without token counts`);
+    const rows = rowProblems(doc.rows);
+    if (rows.length) bad.complete.push(`input ${i + 1}: ${rows.join(', ')}`);
     const at = Date.parse(doc.exportedAt);
-    if (!Number.isFinite(at) || now - at > STALE_MS || at - now > SKEW_MS) bad.fresh.push(`input ${i + 1} exportedAt stale or invalid`);
+    if (now - at > STALE_MS || at - now > SKEW_MS) bad.fresh.push(`input ${i + 1}: exportedAt stale`);
     docs.push(doc);
   });
   const terms = ['inputs', 'complete', 'fresh'].map((term) => ({ term, state: bad[term].length ? 'fail' : 'pass',
@@ -176,7 +220,14 @@ export function loadInputs(paths, now) {
   return { docs, terms };
 }
 
-const pct = (v, total) => (total > 0 ? Number(((100 * v) / total).toFixed(1)) : 0);
+// A one-decimal tie is exact only at a quarter, so that those round half to even and the rest as toFixed (Python round).
+export function round1(x) {
+  const q = x * 4;
+  if (!Number.isInteger(q) || q % 2 === 0) return Number(x.toFixed(1));
+  const n = Math.floor(x * 10);
+  return (n % 2 === 0 ? n : n + 1) / 10;
+}
+const pct = (v, total) => (total > 0 ? round1((100 * v) / total) : 0);
 const ranked = (m, total) => [...m].sort((a, b) => b[1] - a[1]).map(([name, w]) => ({ name, weighted: w, share: pct(w, total) }));
 const add = (m, k, v) => m.set(k, (m.get(k) ?? 0) + v);
 
@@ -216,9 +267,12 @@ export function text(out) {
   const terms = out.terms.map((t) => `${t.term} ${t.state}: ${t.evidence}`).join('\n');
   if (out.mode !== 'report' || out.work === undefined) return `${terms}\ngrantsAuthority: false`;
   const d = out.dropped;
+  const cells = (work) => out.labs.filter((l) => out.matrix[work]?.[l.name] !== undefined)
+    .map((l) => `${l.name} ${out.matrix[work][l.name].toFixed(1)}%`).join('  ');
+  const matrix = `Work x lab (percent of total)\n${out.work.map((w) => `  ${w.name.padEnd(12)} ${cells(w.name)}`).join('\n')}`;
   return [`Spend report: ${out.turns} turns, weighted ${(out.weighted / 1e6).toFixed(1)}M`,
     `dropped ${d.turns} turns, ${d.share}% of weighted spend (--exclude)`,
-    line('Work', out.work), line('Labs', out.labs), line('Hosts', out.hosts), terms, 'grantsAuthority: false'].join('\n');
+    line('Work', out.work), line('Labs', out.labs), line('Hosts', out.hosts), matrix, terms, 'grantsAuthority: false'].join('\n');
 }
 
 export async function main(argv) {
