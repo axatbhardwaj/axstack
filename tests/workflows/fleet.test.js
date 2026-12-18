@@ -77,7 +77,7 @@ test('owner hold codes are exact and immutable', () => {
 });
 
 for (const [code, kind] of [
-  ...(fleet.OWNER_HOLD_CODES ?? []).map(code => [code, 'owner']),
+  ...fleet.OWNER_HOLD_CODES.map(code => [code, 'owner']),
   ['review', 'automatable'], ['consent-extra', 'automatable'],
 ]) {
   test('hold class for ' + code, () => {
