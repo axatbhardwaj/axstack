@@ -583,3 +583,18 @@ for (const [name, pr] of [
     expect(stderr).toStartWith('forge-collect: ');
   });
 }
+
+// A CheckRun and a StatusContext can share a required name; each must succeed on its own.
+const status = (context, state) => ({ __typename: 'StatusContext', context, state });
+for (const [name, nodes, expected, field] of [
+  ['a skipped check run beside a successful status', [run('build'), run('ci', 'SKIPPED'), status('ci', 'SUCCESS')], 'fail', 'missing'],
+  ['a neutral check run beside a successful status', [run('build'), run('ci', 'NEUTRAL'), status('ci', 'SUCCESS')], 'fail', 'missing'],
+  ['a pending status beside a successful check run', [run('ci'), status('ci', 'PENDING')], 'unknown', 'pending'],
+  ['a failing status beside a successful check run', [run('build'), run('ci'), status('ci', 'FAILURE')], 'fail', 'missing'],
+]) {
+  test(`same-name collision: ${name} does not satisfy a required ci`, () => {
+    const { code, data, state } = collect(responses({ pr: contexts(...nodes), rules: required({ context: 'ci' }) }));
+    expect([state.rulesets, code]).toEqual([expected, 2]);
+    expect(data.terms[6].evidence[field]).toEqual(['ci']);
+  });
+}
