@@ -24,7 +24,7 @@ reviewer or council child for that exact ticket id.
 
 Flags:
   --map FILE       The ticket map ticket-check reads. Only tickets[].id and tickets[].dependencies are read:
-                   ids are unique tokens (not "none" or "unknown"); dependencies
+                   ids are unique tokens (not "none" or "unknown" in any case); dependencies
                    are unique map ticket ids other than the ticket itself and must be acyclic.
   --children FILE  {format:"axstack-children/1", capturedAt:ISO, children:[{ticket, role, status, run}]}, which the
                    driver saves from its own task_status and t3_thread_list reads. ticket is an exact map id; role
@@ -65,7 +65,7 @@ const term = (name, state, evidence) => ({ term: name, state, evidence });
 function parseMap(data) {
   if (!isObj(data) || !Array.isArray(data.tickets) || data.tickets.length === 0) throw new Usage('--map needs a non-empty tickets array');
   const ids = data.tickets.map((t, i) => {
-    if (!isObj(t) || !isId(t.id) || RESERVED.has(t.id)) throw new Usage(`--map ticket ${i + 1} needs a usable id`);
+    if (!isObj(t) || !isId(t.id) || RESERVED.has(t.id.toLowerCase())) throw new Usage(`--map ticket ${i + 1} needs a usable id`);
     return t.id;
   });
   if (new Set(ids).size !== ids.length) throw new Usage('--map ticket ids must be unique');
