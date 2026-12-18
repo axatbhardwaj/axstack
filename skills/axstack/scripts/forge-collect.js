@@ -66,8 +66,9 @@ GraphQL errors or no response. A non-zero gh exit is never success: it keeps
 its body only beside a non-2xx status from stderr or non-empty GraphQL errors,
 and is otherwise unavailable. A failed or malformed first read (containers, head, base or
 base branch) makes every term unknown with prFile null. Any other present value
-of the wrong type, a blank name, login, id or enum, or a missing required field
-makes the terms that read it unknown, listed in evidence.malformed.
+of the wrong type, a blank name, login, id or enum, a review state outside
+APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED and PENDING, or a missing
+queried field makes the terms that read it unknown, listed in evidence.malformed.
 blockers lists every fail or unknown term in that order. The first is the real
 blocker, because an unproven term blocks a merge as much as a failed one.
 Branch rules, repository merge settings and approval counts are not read;
@@ -132,6 +133,7 @@ const PREDICATES = {
   integer: value => Number.isInteger(value),
   hex: value => typeof value === 'string' && hex.test(value),
   checkKind: value => value === 'CheckRun' || value === 'StatusContext',
+  reviewState: value => ['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED', 'PENDING'].includes(value),
 };
 
 // Return every path whose value does not match its shape. A shape is a predicate name ('?' allows null),
@@ -161,7 +163,7 @@ const connection = node => ({ pageInfo: { hasNextPage: 'boolean' }, nodes: [node
 const AUTHOR = { login: 'string', __typename: 'string' };
 const REVIEWER = reviewer => (reviewer?.__typename === 'Team' ? { __typename: 'string', slug: 'string' }
   : { __typename: 'string', login: 'string' });
-const REVIEW = review => ({ id: 'string', state: 'string', body: 'text',
+const REVIEW = review => ({ id: 'string', state: 'reviewState', body: 'text',
   submittedAt: review?.state === 'PENDING' ? 'string?' : 'string', author: AUTHOR, commit: { oid: 'hex' } });
 const CHECK = node => (node?.__typename === 'StatusContext'
   ? { __typename: 'checkKind', context: 'string', state: 'string' }
