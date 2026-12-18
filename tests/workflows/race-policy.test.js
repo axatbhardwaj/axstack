@@ -9,7 +9,7 @@ const no = (target, scope, re = /limited to/) => expect(() => assertAllowed(targ
 const pools = (over = {}) => ({ claude: { lab: 'claude', state: 'ok' }, openai: { lab: 'openai', state: 'ok' },
   google: { lab: 'google', state: 'ok' }, ...over });
 
-test('only a race author binds Hydrogen or Neon at medium', () => {
+test('legacy Hydrogen and Neon race bindings keep their effort restrictions', () => {
   ok(t('gemini-4-hydrogen', 'thought_level', 'medium'), 'race-author');
   no(t('gemini-4-hydrogen', 'thought_level', 'medium'), 'axstack-author');
   no(t('gemini-4-hydrogen', 'thought_level', 'high'), 'race-author', /effort/);
@@ -63,4 +63,16 @@ test('bindPinned binds the exact key and effort or holds with a fixed code', () 
   expect(held({ key: 'opus', effort: 'high', scope: 'axstack-reviewer',
     pools: pools({ claude: { lab: 'claude', state: 'reserve' } }) })).toMatchObject({ model: 'claude-opus-5-5',
     pool: { state: 'reserve' } });
+});
+
+test('Helium requires medium thought level in every allowed seat', () => {
+  for (const scope of ['proposal:scout', 'proposal:research', 'proposal:budget-research', 'race-author']) {
+    ok(t('gemini-helium', 'thought_level', 'medium'), scope);
+    no(t('gemini-helium', 'thought_level', 'high'), scope, /effort/);
+    no(t('gemini-helium', 'effort', 'medium'), scope, /thought_level/);
+    no(t('gemini-4-helium', 'thought_level', 'medium'), scope, /model/);
+    const pin = { key: 'hydrogen', effort: 'medium', scope, pools: pools(), settings: settings() };
+    expect(bindPinned({ ...pin, catalogs: catalogs() }).model).toBe('gemini-4-hydrogen');
+    expect(bindPinned({ ...pin, catalogs: catalogs(['gemini-4-hydrogen']) }).reason).toBe('catalog');
+  }
 });
