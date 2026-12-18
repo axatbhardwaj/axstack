@@ -1,4 +1,3 @@
-import { dlopen, FFIType } from 'bun:ffi';
 import {
   closeSync, constants, fchmodSync, fchownSync, fstatSync, lstatSync,
   mkdirSync, openSync, rmdirSync, unlinkSync,
@@ -20,18 +19,8 @@ const BACKUP_STAGE_RE = txId => new RegExp(`^\\.[a-f0-9]{64}\\.axstack-tmp-${txI
 const byDepthDesc = (a, b) => (b.split('/').length - a.split('/').length) || (a < b ? -1 : 1);
 const byDepthAsc = (a, b) => (a.path.split('/').length - b.path.split('/').length) || (a.path < b.path ? -1 : 1);
 
-let libcFchmod;
-function applyDirMode(fd, mode) {
-  fchmodSync(fd, mode);
-  if ((fstatSync(fd).mode & 0o7777) === mode) return;
-  if (libcFchmod === undefined) {
-    const lib = process.platform === 'darwin' ? 'libSystem.B.dylib' : 'libc.so.6';
-    libcFchmod = dlopen(lib, { fchmod: { args: [FFIType.i32, FFIType.u32], returns: FFIType.i32 } }).symbols.fchmod;
-  }
-  requireSafe(libcFchmod(fd, mode) === 0);
-}
-
 function ensureDirImage(files, dir, image) {
+  requireSafe(!(image.mode & 0o7000));
   if (dir.includes('/')) files.directory(dir.slice(0, dir.lastIndexOf('/')));
   let stat = files.inspect(dir);
   if (!stat) { mkdirSync(`${files.home}/${dir}`, { mode: 0o700 }); stat = files.inspect(dir, true); }
@@ -39,9 +28,9 @@ function ensureDirImage(files, dir, image) {
   const fd = openSync(`${files.home}/${dir}`, constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try {
     const opened = fstatSync(fd);
-    requireSafe(opened.dev === stat.dev && opened.ino === stat.ino);
+    requireSafe(opened.dev === stat.dev && opened.ino === stat.ino && !(opened.mode & 0o7000));
     if (opened.gid !== image.gid) fchownSync(fd, process.geteuid(), image.gid);
-    if ((fstatSync(fd).mode & 0o7777) !== image.mode) applyDirMode(fd, image.mode);
+    if ((fstatSync(fd).mode & 0o7777) !== image.mode) fchmodSync(fd, image.mode);
   } finally { closeSync(fd); }
   requireSafe(sameDir(files.inspect(dir, true), image));
 }
@@ -209,6 +198,12 @@ export function applyContext(files, state, changes, profile, restore, afterWrite
   const journalDirs = collectJournalDirs(files, planEntries, options.removeDirs ?? []);
   const allowedDirs = permittedJournalDirs(planEntries, kind);
   requireSafe(journalDirs.every(d => allowedDirs.has(d.path)));
+  for (const dir of journalDirs) {
+    if (((dir.before?.mode ?? 0) & 0o7000) || ((dir.after?.mode ?? 0) & 0o7000)) {
+      gaps.push(`${dir.path}: special directory mode not supported`);
+      throw new Error('special directory mode not supported');
+    }
+  }
   const createdDirMap = new Map(journalDirs.filter(d => d.after !== null).map(d => [d.path, d.after]));
   const removedDirPaths = journalDirs.filter(d => d.after === null).map(d => d.path);
   const journalEntries = planEntries.map(e => ({
@@ -453,6 +448,7 @@ export function recoverContext(home, { apply = false, now = Date.now(), isAlive 
     let stat;
     try { stat = files.inspect(dir.path); requireSafe(!stat || stat.isDirectory()); }
     catch { foreign.push(dir.path); allAfter = false; continue; }
+    if (stat && (stat.mode & 0o7000)) return hold('held', [dir.path], `${dir.path}: special directory mode not supported`);
     if (!sameDir(stat, dir.after)) allAfter = false;
     if (!sameDir(stat, dir.before)) dirsToRestore.push(dir.path);
   }
