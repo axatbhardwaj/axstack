@@ -434,3 +434,57 @@ for (const pattern of ['!none', 'src/+(a|b)/**', 'src/@(b)/**']) {
     rejected({ ...plan, designDiagram: diagram }, `tickets[0] path "${pattern}" nests with tickets[1] path "src/b/**"`);
   });
 }
+
+function ticketMap(size, syncCount = 3) {
+  const plan = draft();
+  const [concept, sync] = plan.tickets;
+  const count = size - syncCount;
+  plan.requirements = Array.from({ length: size }, (_, i) => `F${i + 1}`);
+  plan.tickets = plan.requirements.map((ref, i) => {
+    const n = i - count + 1;
+    const id = n > 0 ? `sync-${n}` : `concept-${i + 1}`;
+    const fields = { id, paths: [id], testPaths: [id], requirementIds: [ref] };
+    if (n <= 0) return { ...concept, ...fields };
+    const from = `concept-${n}`;
+    const to = `concept-${n + 1}`;
+    return { ...sync, ...fields, dependencies: [from, to], when: from + '.read', [effectField]: [to + '.read'] };
+  });
+  return plan;
+}
+
+for (const size of [13, 30, 60]) {
+  test(`one deterministic overview and complete detail for ${size} tickets`, () => {
+    const plan = ticketMap(size);
+    plan.tickets.at(-1).dependencies.push('sync-1');
+    const { exitCode, out } = check(plan, '--mermaid');
+    expect(exitCode).toBe(0);
+    expect(check(plan, '--mermaid').out).toBe(out);
+    const file = `${scratch}/map-${size}.md`;
+    writeFileSync(file, fenced(out));
+    const checker = script.replace('ticket-check.js', 'mermaid-check.js');
+    const rendered = Bun.spawnSync([process.execPath, checker, '--overview', file]);
+    expect(rendered.exitCode, rendered.stderr.toString()).toBe(0);
+    expect(out.match(/^flowchart TB$/gm)).toHaveLength(1);
+    const summary = check({ ...plan, designDiagram: out });
+    expect(summary.exitCode).toBe(0);
+    expect(summary.out).toContain(`Checked ${size} tickets, ${size} accepted requirements.`);
+    for (const ticket of plan.tickets) {
+      expect(summary.out).toContain(`${ticket.id}: ${ticket.requirementIds[0]}`);
+    }
+    expect(summary.out).toContain('concept-3.read -> sync-3 -> concept-4.read');
+    expect(summary.out).toContain('sync-1 -> sync-3');
+    plan.tickets.at(-1).dependencies.pop();
+    rejected({ ...plan, designDiagram: out }, 'designDiagram does not match');
+  });
+}
+
+test('many edges retain the passing natural-size overview', () => {
+  const { out } = check(ticketMap(30, 14), '--mermaid');
+  expect(out).toContain('  subgraph Concepts\n');
+  expect(out).toContain('  tkt_sync_14 -->|"read"| tkt_concept_15\n');
+});
+
+test('help identifies the overview threshold and where to find details', () => {
+  const { out } = invoke('--help');
+  for (const text of ['12px', '860px', 'merge order', 'summary']) expect(out).toContain(text);
+});
