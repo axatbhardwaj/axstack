@@ -17,8 +17,10 @@ const RULES = [
 ];
 
 // One key and its scalar value in JSON, YAML, TOML, env, flag or query syntax. The value sits in a
-// lookahead so a value that itself holds `key=value` is matched again as its own field.
-const FIELD = /(?<!\w)["']?([A-Za-z_][\w.-]*)["']?\s*[:=]\s*(?=("(?:[^"\\]|\\.)*"|'[^']*'|["'].*|[^\s,;{}[\]"'&]+)?)/g;
+// lookahead so a value that itself holds `key=value` is matched again as its own field. A key never
+// restarts inside a dotted or dashed key, an unquoted value stops at `=` after base64 padding and every
+// part is capped far above the length rules, so that each attempt is bounded and a line scans in linear time.
+const FIELD = /(?<![\w.]|[\w.]-)["']?([A-Za-z_][\w.-]{0,254})["']?\s*[:=]\s*(?=("(?:[^"\\]|\\.){0,512}"|'[^']{0,512}'|["'].{0,128}|[^\s,;{}[\]"'&=]{1,128}={0,2})?)/g;
 // Tier 1: closed credential nouns, matched against the final one or two key tokens.
 const STRICT = new Set(['password', 'passwd', 'passphrase', 'secret', 'token', 'cookie', 'authorization', 'auth',
   'apikey', 'accesskey', 'accesstoken', 'refreshtoken', 'idtoken', 'authtoken', 'bearertoken', 'sessiontoken',
@@ -38,7 +40,11 @@ function nounIn(set, tokens) {
 }
 
 /** @returns {string | null} the credential rule a key and value pair breaks */
+// Skips keys that cannot hold a credential noun before tokenizing; the decision itself stays token based.
+const NOUN_HINT = /pass|secret|token|cookie|auth|key|session|cred/i;
+
 function fieldRule(key, raw) {
+  if (!NOUN_HINT.test(key)) return null;
   const quoted = /^["']/.test(raw);
   const value = !quoted ? raw : raw.length > 1 && raw.endsWith(raw[0]) ? raw.slice(1, -1) : raw.slice(1);
   if (!value || (!quoted && NOT_A_VALUE.test(value))) return null;
@@ -48,13 +54,14 @@ function fieldRule(key, raw) {
   return null;
 }
 
+// One credential field is enough to hold a line, so scanning stops at the first hit.
 function fieldRules(line) {
-  const rules = new Set();
+  if (!line.includes(':') && !line.includes('=')) return [];
   for (const [, key, raw = ''] of line.matchAll(FIELD)) {
     const rule = fieldRule(key, raw);
-    if (rule) rules.add(rule);
+    if (rule) return [rule];
   }
-  return rules;
+  return [];
 }
 
 /** @returns {{path: string, line: number, rule: string}[]} */
