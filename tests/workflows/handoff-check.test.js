@@ -688,7 +688,9 @@ test('round 1: untyped target keys never reach the output', () => {
     expect([r.code, r.calls, r.out.includes(SECRET), r.err.includes(SECRET)]).toEqual([2, [], false, false]);
   }
   const r = check({ hold: { ...readHold, step: { ...step, target } }, decisions: [decision()] });
-  expect(r.terms.forge.evidence.paths).toEqual(['step.target.[key 1]', 'step.target.nested.[key 0]']);
+  // Known keys keep their schema name (repo holds as an untyped slug); other keys are [key N], whatever their text.
+  // The URL key holds by itself; nested is not a schema name, so it is [key 2] too.
+  expect(r.terms.forge.evidence.paths).toEqual(['step.target.[key 1]', 'step.target.repo', 'step.target.[key 2].[key 0]']);
 });
 
 test('round 1: an invalid --decisions path exits 1 before any check, read or write', () => {
