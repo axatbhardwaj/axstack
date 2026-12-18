@@ -383,7 +383,9 @@ case "$*" in
 esac
 cat "$STUB_DIR/$kind.out"
 cat "$STUB_DIR/$kind.err" >&2
-exit "$(cat "$STUB_DIR/$kind.code")"
+code=$(cat "$STUB_DIR/$kind.code")
+if [ "$code" = kill ]; then kill -KILL $$; fi
+exit "$code"
 `;
 
 function live(calls = {}) {
@@ -436,5 +438,27 @@ for (const [name, calls, keepsPrFile] of [
     const { code, data } = live(calls);
     expect([code, allUnknown(data), data.prFile !== null]).toEqual([2, true, keepsPrFile]);
     expect(data.reads.recheck).toMatch(/^(HTTP 422|unavailable: )/);
+  });
+}
+
+// A non-zero gh exit is never success, whatever its body or stderr says.
+const clean = JSON.stringify(gql(pullRequest()));
+const emptyErrors = JSON.stringify({ ...gql(pullRequest()), errors: [] });
+for (const [name, call, read] of [
+  ['an HTTP 200 on stderr', { code: 1, out: clean, err: 'gh: odd failure (HTTP 200)' }, /^unavailable: /],
+  ['an empty errors array', { code: 1, out: emptyErrors, err: 'gh: odd failure' }, /^unavailable: /],
+  ['HTTP 200 before HTTP 403 on stderr', { code: 1, out: clean, err: 'gh: HTTP 200 then (HTTP 403)' }, /^HTTP 403$/],
+  ['a signal after a clean body', { code: 'kill', out: clean }, /^unavailable: /],
+]) {
+  test(`non-zero exit: ${name} on the first read is not success`, () => {
+    const { code, data } = live({ pr: call });
+    expect([code, data?.prFile, allUnknown(data)]).toEqual([2, null, true]);
+    expect(data.reads.pullRequest).toMatch(read);
+  });
+
+  test(`non-zero exit: ${name} on the re-read is not success`, () => {
+    const { code, data } = live({ recheck: call });
+    expect([code, allUnknown(data), data.prFile?.headRefOid]).toEqual([2, true, HEAD]);
+    expect(data.reads.recheck).toMatch(read);
   });
 }
