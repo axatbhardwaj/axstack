@@ -114,7 +114,6 @@ test('flag mode treats a missing watermark as an exit 10 full change', () => {
 });
 
 for (const [name, args, error] of [
-  ['help flag', ['--help'], 'PR digest incomplete: invalid argument: --help\n'],
   ['missing watermark flag', ['--input', '@input.json'],
     'PR digest incomplete: expected --watermark path and either --input path or --repo owner/name --prs 1,2\n'],
   ['unknown flag', ['--bogus', 'x'], 'PR digest incomplete: invalid argument: --bogus\n'],
@@ -227,6 +226,15 @@ test('the printed watermark round-trips to a skip', () => {
   const { status, report } = wake(undefined, queued(), { 'watermark.json': first.report.watermark });
   expect(status).toBe(0);
   expect(report.decision).toBe('skip');
+});
+
+test('top-level help exits 0 and documents both modes', () => {
+  const help = flagRun(['--help']);
+  expect(help.status).toBe(0);
+  expect(help.error).toBe('');
+  for (const text of ['--input', '--watermark', '--repo', '--prs', 'exit 10', 'wake --help', 'never grants authority']) {
+    expect(help.output).toContain(text);
+  }
 });
 
 test('wake help documents flags and effects; bad wake arguments exit 1', () => {
