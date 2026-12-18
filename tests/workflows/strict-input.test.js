@@ -1,22 +1,11 @@
-import { describe, expect, mock, test } from 'bun:test';
-import * as fs from 'node:fs';
-import { chmodSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import * as strict from '../../skills/axstack/scripts/lib/strict-input.js';
-import { makeTempDir } from '../temp-dir.js';
 import { applyLookalike, LOOKALIKES } from './fixtures/strict-input-lookalikes.js';
 
-const { decodeUtf8, readStrictJson, ticketId, repoSlug, branchName, githubPrUrl, printable } = strict;
+const { decodeUtf8, ticketId, repoSlug, branchName, githubPrUrl, printable } = strict;
 const modulePath = `${import.meta.dir}/../../skills/axstack/scripts/lib/strict-input.js`;
-const root = makeTempDir(`${process.env.TMPDIR ?? '/tmp'}/strict-input-`);
-chmodSync(root, 0o700);
-const REASONS = ['bad-path', 'bad-limit', 'missing', 'not-regular', 'unreadable', 'too-large', 'bom', 'utf8', 'json'];
 const enc = (s) => new TextEncoder().encode(s);
-let fileCount = 0;
-function file(bytes) {
-  const path = `${root}/f${fileCount++}.json`;
-  writeFileSync(path, bytes);
-  return path;
-}
 
 // Valid bases per grammar, with the value each returns.
 const GRAMMARS = {
@@ -59,7 +48,7 @@ function malformedVariants() {
   return out;
 }
 
-describe('malformed UTF-8 is unknown with a fixed reason', () => {
+describe('decodeUtf8 accepts only strict UTF-8', () => {
   test('decodeUtf8 returns null for malformed bytes at every position, a BOM or non-bytes', () => {
     const accepted = malformedVariants().filter((bytes) => decodeUtf8(bytes) !== null);
     expect(accepted).toEqual([]);
@@ -72,96 +61,6 @@ describe('malformed UTF-8 is unknown with a fixed reason', () => {
     expect(decodeUtf8(VALID_JSON)).toBe('{"id":"a\u00e9"}');
     expect(decodeUtf8(enc('a\ufeff\u{1d41a}'))).toBe('a\ufeff\u{1d41a}');
     expect(decodeUtf8(new Uint8Array())).toBe('');
-  });
-
-  test('readStrictJson gives the utf8 reason for malformed bytes at every position and never input text', () => {
-    const results = malformedVariants().map((bytes) => readStrictJson(file(bytes), { maxBytes: 64 }));
-    expect(results.filter((r) => JSON.stringify(r) !== '{"reason":"utf8"}')).toEqual([]);
-  });
-
-  test('readStrictJson rejects a BOM, bad JSON, size, kind and arguments with fixed codes', () => {
-    const ok = file(VALID_JSON);
-    const link = `${root}/link.json`;
-    symlinkSync(ok, link);
-    const dir = `${root}/dir.json`;
-    mkdirSync(dir);
-    const fifo = `${root}/fifo.json`;
-    expect(Bun.spawnSync(['mkfifo', fifo]).exitCode).toBe(0);
-    const locked = file(VALID_JSON);
-    chmodSync(locked, 0o000);
-    const cases = [
-      [file(Uint8Array.from([0xef, 0xbb, 0xbf, ...VALID_JSON])), { maxBytes: 64 }, 'bom'],
-      [file(Uint8Array.from([...VALID_JSON, 0xff])), { maxBytes: 64 }, 'utf8'],
-      [file(enc('{"none":')), { maxBytes: 64 }, 'json'],
-      [file(enc('')), { maxBytes: 64 }, 'json'],
-      [ok, { maxBytes: VALID_JSON.length - 1 }, 'too-large'],
-      [file(Uint8Array.from([...VALID_JSON, 0xff])), { maxBytes: VALID_JSON.length }, 'too-large'],
-      [link, { maxBytes: 64 }, 'not-regular'],
-      [dir, { maxBytes: 64 }, 'not-regular'],
-      [fifo, { maxBytes: 64 }, 'not-regular'],
-      [locked, { maxBytes: 64 }, 'unreadable'],
-      [`${root}/absent.json`, { maxBytes: 64 }, 'missing'],
-      ['', { maxBytes: 64 }, 'bad-path'],
-      [`${root}/a\u0000.json`, { maxBytes: 64 }, 'bad-path'],
-      [42, { maxBytes: 64 }, 'bad-path'],
-      [ok, undefined, 'bad-limit'],
-      [ok, { maxBytes: 0 }, 'bad-limit'],
-      [ok, { maxBytes: 1.5 }, 'bad-limit'],
-      [ok, { maxBytes: '64' }, 'bad-limit'],
-    ];
-    expect(cases.map(([path, options]) => readStrictJson(path, options))).toEqual(
-      cases.map(([, , reason]) => ({ reason })),
-    );
-    expect([...new Set(cases.map(([, , reason]) => reason))].sort()).toEqual([...REASONS].sort());
-    expect(strict.STRICT_JSON_REASONS).toEqual(REASONS);
-  });
-
-  test('readStrictJson returns the parsed value of a strict file within maxBytes', () => {
-    expect(readStrictJson(file(VALID_JSON), { maxBytes: VALID_JSON.length })).toEqual({ value: { id: 'a\u00e9' } });
-    expect(readStrictJson(file(enc('[1,"\u200b"]')), { maxBytes: 64 })).toEqual({ value: [1, '\u200b'] });
-  });
-});
-
-describe('readStrictJson refuses a path swapped between lstat and open', () => {
-  // A one-shot hook runs right after the module's lstat so the swap lands before its open.
-  const realFs = { ...fs };
-  let afterLstat = null;
-  mock.module('node:fs', () => ({
-    ...realFs,
-    lstatSync: (...args) => {
-      const stat = realFs.lstatSync(...args);
-      const hook = afterLstat;
-      afterLstat = null;
-      hook?.(args[0]);
-      return stat;
-    },
-  }));
-  const swapIn = (make) => (path) => {
-    make(`${path}.swap`);
-    renameSync(`${path}.swap`, path);
-  };
-  const other = file(enc('{"id":"b\u00e9"}'));
-  const swaps = [
-    ['a symlink to a valid file', swapIn((p) => symlinkSync(other, p))],
-    ['a FIFO', swapIn((p) => expect(Bun.spawnSync(['mkfifo', p]).exitCode).toBe(0))],
-    ['another regular file', swapIn((p) => writeFileSync(p, VALID_JSON))],
-  ];
-
-  test.each(swaps)('after lstat, %s is not-regular', (_, swap) => {
-    let swapped = 0;
-    afterLstat = (path) => {
-      swap(path);
-      swapped++;
-    };
-    expect(readStrictJson(file(VALID_JSON), { maxBytes: 64 })).toEqual({ reason: 'not-regular' });
-    expect(swapped).toBe(1);
-  });
-
-  test('without a swap the hooked read returns the value', () => {
-    let calls = 0;
-    afterLstat = () => calls++;
-    expect(readStrictJson(file(VALID_JSON), { maxBytes: 64 })).toEqual({ value: { id: 'a\u00e9' } });
-    expect(calls).toBe(1);
   });
 });
 
@@ -458,35 +357,30 @@ describe('printable escapes everything outside 0x21-0x7E', () => {
   });
 });
 
-const READ_ONLY_FS = new Set(['closeSync', 'constants', 'fstatSync', 'lstatSync', 'openSync', 'readSync']);
 function moduleViolations(text) {
   // Whole-line comments document the interface, so only code lines are checked.
   const source = text.replace(/^\s*\/\/.*$/gm, '');
-  const found = [];
-  for (const [, names, from] of source.matchAll(/\bimport\s*([^'"]*?)\s*(?:from\s*)?['"]([^'"]+)['"]/g)) {
-    if (from !== 'node:fs') found.push(`import ${from}`);
-    for (const name of names
-      .replace(/[{}]/g, ' ')
-      .split(/[\s,]+/)
-      .filter(Boolean)) {
-      if (from === 'node:fs' && !READ_ONLY_FS.has(name)) found.push(`node:fs ${name}`);
-    }
-  }
   const banned =
-    /\bimport\s*\(|\brequire\s*\(|\bwrite|\bappend|\bfetch\b|process\.env|\bBun\b|XMLHttpRequest|WebSocket|\beval\b|\bFunction\s*\(/g;
-  for (const [match] of source.matchAll(banned)) found.push(match);
-  return found;
+    /\bimport\b|\brequire\s*\(|\bwrite|\bappend|\bfetch\b|process\.env|\bBun\b|XMLHttpRequest|WebSocket|\beval\b|\bFunction\s*\(/g;
+  return [...source.matchAll(banned)].map(([match]) => match);
 }
 
-test('the module imports only read-only node:fs and performs no writes or network calls', () => {
-  expect(moduleViolations("import { writeFileSync } from 'node:fs';\nimport net from './net.js';\nfetch(x);")).toEqual([
-    'node:fs writeFileSync',
-    'import ./net.js',
-    'write',
+test('the module is pure: no imports, writes, network or environment reads', () => {
+  expect(moduleViolations("import { x } from './x.js';\nconst y = import('./y.js');\nfetch(x);")).toEqual([
+    'import',
+    'import',
     'fetch',
   ]);
-  const source = readFileSync(modulePath, 'utf8');
-  expect(moduleViolations(source)).toEqual([]);
-  // readStrictJson reads its file through exactly one node:fs import.
-  expect(source.replace(/^\s*\/\/.*$/gm, '').match(/\bimport\b[^;]*;/g)).toHaveLength(1);
+  expect(moduleViolations(readFileSync(modulePath, 'utf8'))).toEqual([]);
+});
+
+test('the module exports exactly the six pure checks', () => {
+  expect(Object.keys(strict).sort()).toEqual([
+    'branchName',
+    'decodeUtf8',
+    'githubPrUrl',
+    'printable',
+    'repoSlug',
+    'ticketId',
+  ]);
 });
