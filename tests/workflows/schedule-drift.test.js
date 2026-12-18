@@ -653,3 +653,36 @@ test('audit help documents the decode rules', () => {
   for (const text of ['unreadable or unaccounted export makes every host export unknown', 'unique non-empty scheduledTaskId',
     'one owner per runId', 'future receipt', 'calendar', 'before n/a', 'compared as sets']) expect(help).toContain(text);
 });
+
+// Round 3: within a term a confirmed failure outranks an unknown witness, which stays in evidence.
+for (const [name, change, term] of [
+  ['a loader problem', (e) => { e.io.registry.definition.problem = 'parse error'; }, 'triggers'],
+  ['declared and registered version drift', (e) => { e.io.registry.workflows[0].version = 2; }, 'triggers'],
+  ['an enabled task without a receipt', (e) => { e.io.runs.receipts.pop(); }, 'runs'],
+]) test(`${name} beside an incomplete journal fails ${term}`, () => {
+  const { code, report } = audit((e) => { change(e); e.io.journal.complete = false; });
+  expect(code).toBe(2);
+  const row = report.terms.find((t) => t.term === `io.${term}`);
+  expect(row.state).toBe('fail');
+  expect(row.evidence.unknown.length).toBeGreaterThan(0);
+});
+test('an incomplete journal alone stays unknown on triggers and runs', () => {
+  const { report } = audit((e) => { e.io.journal.complete = false; });
+  expect(auditState(report, 'io.triggers')).toBe('unknown');
+  expect(auditState(report, 'io.runs')).toBe('unknown');
+});
+for (const trigger of [`every ${'9'.repeat(400)}d`, 'every 9007199254740992s']) {
+  test(`an interval that overflows a safe integer is unknown: ${trigger.slice(0, 24)}`, () => {
+    const { report } = audit((e) => {
+      for (const key of ['declared', 'registry']) e.io[key].workflows[0].triggers = [trigger];
+      const ms = Number(trigger.slice(6, -1)) * (trigger.endsWith('d') ? 86400000 : 1000);
+      const id = `axstack-backstop/every:${ms}`;
+      e.io.journal.triggers = [{ triggerId: id, nextAt: '2099-12-18T12:10:00Z' }];
+      e.io.runs.receipts[0].triggerId = id;
+    });
+    expect(auditState(report, 'io.triggers')).toBe('unknown');
+  });
+}
+test('audit help ranks states within a term', () => {
+  expect(raw(['audit', '--help']).out).toContain('Within a term, fail outranks unknown, which outranks pass.');
+});
