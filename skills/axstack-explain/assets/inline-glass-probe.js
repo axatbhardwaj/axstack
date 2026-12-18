@@ -1,5 +1,5 @@
 // These functions are serialized into the offline probe. Each runs in its own document.
-export function inspectFrame(receipt) {
+export function inspectFrame(receipt, width, dark) {
   document.currentScript.remove();
 
   // Chromium has already resolved the authored CSS. Read only the alpha in its
@@ -33,11 +33,14 @@ export function inspectFrame(receipt) {
       outlines.set(element, path);
       const target = describe(element);
       const surface = { shell: shell.includes(element), mark: !!element.closest('svg, .mark') };
-      for (const pseudo of ['', '::before', '::after']) {
+      const pseudos = ['', '::before', '::after'];
+      if (element.matches(':modal, :popover-open')) pseudos.push('::backdrop');
+      for (const pseudo of pseudos) {
         const style = getComputedStyle(element, pseudo);
-        if (pseudo && style.content === 'none') continue;
+        const backdrop = pseudo === '::backdrop';
+        if (pseudo && !backdrop && style.content === 'none') continue;
         elements.push({
-          path: path + pseudo, target: target + pseudo, ...surface,
+          path: path + pseudo, target: target + pseudo, ...surface, shell: surface.shell || backdrop,
           color: style.color, background: style.backgroundColor, image: style.backgroundImage,
           alpha: alpha(style.backgroundColor),
         });
@@ -67,7 +70,7 @@ export function inspectFrame(receipt) {
       }
     }
 
-    for (const element of document.querySelectorAll('link[media],style[media]')) {
+    for (const element of document.querySelectorAll('link[media],style[media],source[media]')) {
       media(element.getAttribute('media'), `${element.localName}[media]`);
     }
     for (const sheet of [...document.styleSheets, ...document.adoptedStyleSheets]) {
@@ -78,19 +81,19 @@ export function inspectFrame(receipt) {
     return { width: innerWidth, dark: matchMedia('(prefers-color-scheme: dark)').matches, elements, findings };
   }
 
-  let answered = false;
-  addEventListener('message', (event) => {
-    const request = event.data;
-    if (answered || event.source !== parent || request?.type !== 'inline-glass-sample'
-      || document.readyState !== 'complete' || innerWidth !== request.width
-      || matchMedia('(prefers-color-scheme: dark)').matches !== request.dark) return;
-    answered = true;
+  const scheme = matchMedia('(prefers-color-scheme: dark)');
+  function sample() {
+    if (innerWidth !== width || scheme.matches !== dark) {
+      requestAnimationFrame(sample);
+      return;
+    }
     try {
       parent.postMessage({ receipt, ...snapshot() }, '*');
     } catch (error) {
       parent.postMessage({ receipt, error: String(error) }, '*');
     }
-  });
+  }
+  addEventListener('load', () => requestAnimationFrame(sample), { once: true });
 }
 
 export function inspectPage({ html, frames, base, tokens, palettes }, inspectFrame) {
@@ -100,7 +103,6 @@ export function inspectPage({ html, frames, base, tokens, palettes }, inspectFra
   const frameKey = (width, scheme, palette) => `${width}:${scheme}:${palette}`;
 
   function publish(data) {
-    clearInterval(poll);
     for (const { iframe } of pending.values()) iframe.remove();
     result.dataset.status = data.error ? 'error' : 'ok';
     result.textContent = encodeURIComponent(JSON.stringify(data));
@@ -160,15 +162,12 @@ export function inspectPage({ html, frames, base, tokens, palettes }, inspectFra
     if (snapshots.size === frames.length) publish({ samples: [...snapshots.keys()], findings: findings() });
   });
 
-  // The headless virtual clock can advance before an opaque iframe has its
-  // final viewport. Request samples until every frame reports its conditions.
-  const poll = setInterval(() => {
-    for (const [view, slot] of pending) {
-      if (!snapshots.has(frameKey(slot.width, slot.scheme, slot.palette))) {
-        view.postMessage({ type: 'inline-glass-sample', width: slot.width, dark: slot.scheme === 'dark' }, '*');
-      }
-    }
-  }, 20);
+  // After load, yield to sandboxed renderers so the host virtual clock does
+  // not jump to its deadline while frames are still receiving viewport updates.
+  function yieldToFrames() {
+    if (!result.dataset.status) setTimeout(yieldToFrames, 1);
+  }
+  addEventListener('load', yieldToFrames, { once: true });
 
   for (const { width, scheme, palette } of frames) {
     const iframe = document.createElement('iframe');
@@ -182,7 +181,7 @@ export function inspectPage({ html, frames, base, tokens, palettes }, inspectFra
     iframe.style.inset = '0';
     iframe.srcdoc = '<!doctype html><meta charset="utf-8">'
       + `<style>${base}:root{color-scheme:${scheme};--font-sans:system-ui;--font-mono:ui-monospace,monospace;--radius:0.5rem;${theme}}</style>`
-      + `<script>(${inspectFrame})(${JSON.stringify(receipt)})</` + 'script>' + html;
+      + `<script>(${inspectFrame})(${JSON.stringify(receipt)},${width},${scheme === 'dark'})</` + 'script>' + html;
     document.body.append(iframe);
     pending.set(iframe.contentWindow, { iframe, receipt, width, scheme, palette });
   }
