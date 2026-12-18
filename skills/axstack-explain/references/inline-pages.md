@@ -15,8 +15,8 @@ for sequence or shared axes for comparison. Follow the live [theme](design.md).
 Override the embed background. Keep html, body and outer wrapper transparent,
 fluid, without horizontal padding, borders or banner. Give colored inner panels
 16px padding and theme corners. Use 34% card tint by default with opaque
-text and marks. Let content set height, avoiding viewport units. Set the
-frame to the larger preview contentHeight capped at 2000.
+text and data marks (class `.mark`). Let content set height without viewport units.
+Set the frame to the larger preview contentHeight capped at 2000.
 
 ## Page rules
 
