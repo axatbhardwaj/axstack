@@ -695,7 +695,11 @@ describe('dispatch.js CLI', () => {
     const twoLabCaps = liveCapabilities();
     twoLabCaps.providers = twoLabCaps.providers.filter((p) => p.driverKind !== 'codex');
     const fx = makeFixture({ caps: twoLabCaps, usage: [] });
-    const r = runDispatch(['--council', ...(judge ? ['--judge'] : []), '--capabilities', fx.capsFile, ...fx.baseArgs]);
+    const args = ['--council', ...(judge ? ['--judge'] : []), '--capabilities', fx.capsFile, ...fx.baseArgs];
+    // A capability gap asks for a re-read first and holds once the re-read also lacks the lab.
+    const first = runDispatch(args);
+    expect([first.exitCode, first.json.action]).toEqual([2, 'reread']);
+    const r = runDispatch([...args, '--capabilities-reread', fx.capsFile]);
     expect(r.exitCode).toBe(2);
     expect(r.json.action).toBe('held');
     expect(r.json.reason).toMatch(/incomplete council: missing proposal openai/);
