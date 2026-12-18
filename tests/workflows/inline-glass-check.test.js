@@ -185,6 +185,7 @@ test('help documents Chromium, flags, exits and effects', () => {
   for (const scope of ['background-color', 'background-image', 'light DOM', '::before', '::after', '::backdrop', 'html_preview']) {
     expect(stdout).toContain(scope);
   }
+  expect(stdout).toContain('@property');
   expect(run('--unknown').exitCode).toBe(1);
   expect(run().exitCode).toBe(1);
   expect(run(`${fixtures}/absent.html`).exitCode).toBe(1);
