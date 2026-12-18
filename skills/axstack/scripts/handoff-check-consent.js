@@ -1,7 +1,8 @@
 // Read-only comparison of a consent reference's repository and branch with a verified scope. Evidence only, never a grant.
+// Each value is judged by the script that owns its rule; this file keeps no copy of another script's rule.
 import { readFileSync } from 'node:fs';
-import { validRefname } from './consent-ref.js';
-import { TERMS as FORGE_TERMS } from './forge-collect.js';
+import { checkReference, validRefname } from './consent-ref.js';
+import { CLASSES } from './hold-check.js';
 import { branchName, decodeUtf8, repoSlug } from './lib/strict-input.js';
 
 export const TERMS = ['repo', 'branch'];
@@ -9,10 +10,24 @@ export const NOTE = 'evidence only, never a grant';
 const MAX_INPUT_BYTES = 4 * 1024 * 1024;
 const FLAGS = ['--input', '--json'];
 const INPUT_KEYS = ['reference', 'target', 'forge'];
+// A fixed valid repository, so that hold-check judges a branch candidate on its ref alone.
+const SAMPLE_REPO = 'sample-owner/sample-repo';
 
-// A branch must pass both the shared grammar and consent-ref's refname check.
-const branchOk = s => branchName(s) !== null && validRefname(s);
-const repoOk = s => repoSlug(s) !== null;
+const holdTarget = CLASSES.get('read-only').target;
+// A value is a verified branch only when every owner accepts it.
+const branchOk = s => branchName(s) !== null && validRefname(s) && holdTarget({ repo: SAMPLE_REPO, ref: s });
+// consent-ref owns the reference schema: a reference it refuses is not comparable.
+function referenceOk(reference) {
+  try {
+    checkReference({ reference, read: {} }, { now: 0 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+// ASCII-only case fold over a parsed slug, so that no locale or Unicode mapping can make two names equal.
+const asciiLower = s => Array.from(s, c => (c >= 'A' && c <= 'Z' ? String.fromCharCode(c.charCodeAt(0) + 32) : c)).join('');
+const slugKey = slug => `${asciiLower(slug.owner)}/${asciiLower(slug.name)}`;
 
 export const HELP = `Usage:
   bun --no-env-file scripts/handoff-check-consent.js compare --input FILE [--json]
@@ -27,34 +42,28 @@ and no GitHub CLI. It never creates, stores or widens consent.
            instead of text lines "<term> <state> <evidence JSON>"
 
 Input schema (closed top level; each key may be absent or null):
-  {reference: <consent reference as consent-ref.js defines it; only repo and target are read>,
-   target: <hold step target, exactly one of {repo, ref} | {repo, pr} | {repo, path} | {repo, runId}, or null>,
-   forge: <forge-collect collect --json output | null>}
+  {reference: <consent reference that consent-ref.js check accepts>,
+   target: <hold step target that hold-check accepts: {repo, ref} | {repo, pr} | {repo, path} | {repo, runId}>,
+   forge: <the saved forge-collect --input pair {pullRequest, recheck} | null>}
 A non-object input, an unexpected top-level key, bad JSON or an unknown flag is invalid (exit 1). A reference,
 target or forge read that is absent, malformed or incomparable never fails the input: its terms are unknown.
 
-Grammar, on the reference, the target and the forge base alike (an invalid value on any side is unknown):
-  repository  strict-input repoSlug: GitHub's owner/name rules (owner 1-39 alphanumerics with single inner
-              hyphens; name 1-100 of letters, digits, ., _ and -, never . or ..)
-  branch      strict-input branchName ([A-Za-z0-9][A-Za-z0-9._/-]{0,199} with no .., //, @{, trailing / or .,
-              or segment starting with . or ending in .lock) and also consent-ref's refname check
+Owners decide first. If consent-ref refuses the reference, or hold-check's read-only target validator refuses
+the target, both terms are unknown before anything else is read.
+
+Owner rules, on every side (an invalid value on any side is unknown, never a pass):
+  repository  strict-input repoSlug (GitHub owner and name rules) on the reference and the target, plus
+              hold-check acceptance of the target. Compared case-insensitively by an ASCII-only fold.
+  branch      accepted by strict-input branchName, consent-ref validRefname and hold-check (as the ref of a
+              target in a fixed sample repository), so HEAD, FETCH_HEAD and refs/tags/v1 never pass.
   Values are never trimmed, case-folded, decoded or normalised before these checks, so look-alikes stay unknown.
 
-Where the verified scope comes from:
-  repo     target.repo of a typed target (exactly two keys: repo and ref, pr, path or runId), compared
-           case-insensitively with reference.repo. Any other key set is no typed target.
-  branch   only a target of exactly {repo, ref} or {repo, pr}, with no other key. The ref of a {repo, ref}
-           target, compared exactly; and for either shape, the forge read's baseRefName (from the head-base
-           term evidence). Freshness: the forge base counts only from a stable double read: tool forge-collect,
-           mode collect, schemaVersion 1; the complete term set (${FORGE_TERMS.join(', ')}),
-           each exactly once in that order, each exactly {term, state, evidence} with a known state and an
-           evidence object; blockers equal to the fail and unknown terms in order; reads.pullRequest and
-           reads.recheck both null; no term evidence carrying firstState or malformed; and a valid baseRefName.
-           This holds even when head-base fails for another reason, such as a conflicting pull request.
-           The helper reads no clock: the caller owns the read's age.
-           A path or run target, a null target, mixed or extra keys, a pr that is not a positive safe integer,
-           or a pull request target without a stable read names no verified branch. The pull request number
-           is not compared: references carry none.
+Where the branch comes from: only a target of exactly {repo, ref} or {repo, pr}.
+  {repo, ref}  its ref, compared exactly with the reference target. A forge read beside it is unknown.
+  {repo, pr}   the base of the saved read pair once the collector verifies it. This revision verifies no
+               read yet, so a pull request target stays unknown.
+  A path or run target names no branch. The caller owns the reads and their freshness: no provenance is
+  claimed, and the helper reads no clock.
 
 Terms, in this order: ${TERMS.join(', ')} ({term, state, evidence}; state pass|fail|unknown).
   Each axis fails when any verified source mismatches, is unknown when any source is absent, malformed or
@@ -69,7 +78,8 @@ class Usage extends Error {}
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const term = (name, state, evidence) => ({ term: name, state, evidence });
 const COMPARISON = { pass: 'match', fail: 'mismatch', unknown: 'unknown' };
-const check = (source, ok, same, issue) => ({ source, state: !ok ? 'unknown' : same ? 'pass' : 'fail', ...(!ok && { issue }) });
+const unknown = (source, issue) => ({ source, state: 'unknown', issue });
+const check = (source, ok, same, issue) => (ok ? { source, state: same ? 'pass' : 'fail' } : unknown(source, issue));
 
 // Any mismatch fails; otherwise any unverified source or no source at all leaves the axis unknown.
 function axis(name, sources, emptyIssue) {
@@ -78,73 +88,35 @@ function axis(name, sources, emptyIssue) {
   return term(name, state, { comparison: COMPARISON[state], sources, ...(!sources.length && { issue: emptyIssue }) });
 }
 
-// A typed target is exactly {repo, <kind>} as hold-check defines it; any other key set is no scope.
-const TARGET_KINDS = ['ref', 'pr', 'path', 'runId'];
-function targetKind(target) {
-  if (!isObject(target)) return null;
-  const keys = Object.keys(target);
-  return keys.length === 2 && keys.includes('repo') ? (TARGET_KINDS.find(kind => keys.includes(kind)) ?? null) : null;
-}
-
 function repoTerm(reference, target) {
-  const want = isObject(reference) && repoOk(reference.repo) ? reference.repo : null;
-  if (!want) return axis('repo', [{ source: 'reference', state: 'unknown', issue: 'reference repo is absent or invalid' }]);
-  if (!targetKind(target)) return axis('repo', [], 'no typed target');
-  const have = repoOk(target.repo) ? target.repo : null;
-  return axis('repo', [check('target-repo', have, have?.toLowerCase() === want.toLowerCase(), 'target repo is absent or invalid')]);
-}
-
-// A forge term has exactly term, state and evidence, with a known state and an evidence object.
-const FORGE_STATES = ['pass', 'fail', 'unknown', 'n/a'];
-const forgeTermOk = (t, i) => isObject(t) && Object.keys(t).length === 3 && t.term === FORGE_TERMS[i]
-  && FORGE_STATES.includes(t.state) && isObject(t.evidence);
-
-// The base counts only from forge-collect's complete term set, in order, from two identical successful reads.
-function forgeBase(forge) {
-  if (!isObject(forge) || forge.tool !== 'forge-collect' || forge.mode !== 'collect' || forge.schemaVersion !== 1) {
-    return { issue: 'not a forge-collect read' };
-  }
-  const { terms, blockers } = forge;
-  if (!Array.isArray(terms) || terms.length !== FORGE_TERMS.length || !terms.every(forgeTermOk)) {
-    return { issue: 'not the complete term set in order' };
-  }
-  const expected = terms.filter(t => t.state === 'fail' || t.state === 'unknown').map(t => t.term);
-  if (!Array.isArray(blockers) || blockers.length !== expected.length || !blockers.every((b, i) => b === expected[i])) {
-    return { issue: 'blockers disagree with terms' };
-  }
-  if (!isObject(forge.reads) || forge.reads.pullRequest !== null || forge.reads.recheck !== null) return { issue: 'a read failed' };
-  if (terms.some(t => 'firstState' in t.evidence)) return { issue: 'reads differ' };
-  if (terms.some(t => 'malformed' in t.evidence)) return { issue: 'read is malformed' };
-  const base = terms[FORGE_TERMS.indexOf('head-base')].evidence.baseRefName;
-  return branchOk(base) ? { base } : { issue: 'base is absent or not a valid branch name' };
+  const want = repoSlug(reference.repo);
+  const have = repoSlug(target.repo);
+  if (!want) return axis('repo', [unknown('reference', 'reference repo is not a valid slug')]);
+  return axis('repo', [check('target-repo', have, have && slugKey(have) === slugKey(want), 'target repo is not a valid slug')]);
 }
 
 function branchTerm(reference, target, forge) {
-  const want = isObject(reference) && branchOk(reference.target) ? reference.target : null;
-  if (!want) return axis('branch', [{ source: 'reference', state: 'unknown', issue: 'reference target is absent or invalid' }]);
-  const kind = targetKind(target);
-  if (!kind) return axis('branch', [], 'no typed target');
-  if (kind !== 'ref' && kind !== 'pr') return axis('branch', [], 'target names no branch');
-  const hasRef = kind === 'ref';
-  const hasPr = kind === 'pr';
-  const sources = [];
-  if (hasRef) sources.push(check('typed-ref', branchOk(target.ref), target.ref === want, 'ref is null or invalid'));
-  if (hasPr && !(Number.isSafeInteger(target.pr) && target.pr > 0)) {
-    sources.push({ source: 'target-pr', state: 'unknown', issue: 'pr is not a positive integer' });
+  if (!branchOk(reference.target)) return axis('branch', [unknown('reference', 'reference target is not a valid branch')]);
+  const hasForge = forge !== null && forge !== undefined;
+  if (Object.hasOwn(target, 'ref')) {
+    const sources = [check('typed-ref', branchOk(target.ref), target.ref === reference.target, 'ref is not a valid branch')];
+    if (hasForge) sources.push(unknown('forge-base', 'a forge read verifies only a pull request target'));
+    return axis('branch', sources);
   }
-  if (forge !== null && forge !== undefined) {
-    const { base, issue } = forgeBase(forge);
-    sources.push(check('forge-base', base, base === want, issue));
-  } else if (hasPr) {
-    sources.push({ source: 'forge-base', state: 'unknown', issue: 'no verified forge read' });
+  if (Object.hasOwn(target, 'pr')) {
+    return axis('branch', [unknown('forge-base', hasForge ? 'the read pair is not verified in this revision' : 'no forge read')]);
   }
-  return axis('branch', sources);
+  return axis('branch', [], 'target names no branch');
 }
 
 export function compare(input) {
   if (!isObject(input)) throw new Usage('input must be one JSON object');
   if (Object.keys(input).some(key => !INPUT_KEYS.includes(key))) throw new Usage('input has an unexpected key');
   const { reference, target, forge } = input;
+  // Owners first: an input an owner refuses is incomparable, whatever else it carries.
+  const refused = !referenceOk(reference) ? unknown('reference', 'consent-ref refuses the reference')
+    : !holdTarget(target) ? unknown('target', 'hold-check refuses the target') : null;
+  if (refused) return [axis('repo', [refused]), axis('branch', [refused])];
   return [repoTerm(reference, target), branchTerm(reference, target, forge)];
 }
 
