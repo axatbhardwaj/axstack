@@ -247,6 +247,37 @@ describe('grammars accept exact values and reject look-alikes', () => {
     expect(branchName('a'.repeat(200))).toBe('a'.repeat(200));
     expect(branchName('a.locks')).toBe('a.locks');
   });
+
+  test('branchName rejects path segments that start with a dot or end with .lock', () => {
+    for (const s of ['a/.b', 'a.lock/b', '.a', 'feat/.hidden/x', 'a/b.lock/c', 'a/.lock', 'a/b/.c']) {
+      expect(branchName(s)).toBeNull();
+    }
+    for (const s of ['a/b.c', 'a.b/c', 'a/lock/b', 'a/b.locks/c', 'lock/a', 'a/b-.c']) expect(branchName(s)).toBe(s);
+  });
+
+  test('every accepted branchName is a valid git ref name', () => {
+    const candidates = new Set([
+      'a.lock/b',
+      'a/b.lock',
+      'a/b.lock/c',
+      'lock/a',
+      'a/lock',
+      'a.locka',
+      'a/.lock',
+      'a/-b',
+    ]);
+    let level = [''];
+    for (let length = 1; length <= 5; length++) {
+      level = level.flatMap((prefix) => ['a', '.', '/', '-'].map((c) => prefix + c));
+      for (const s of level) candidates.add(s);
+    }
+    const accepted = [...candidates].filter((s) => branchName(s) !== null);
+    const refused = accepted.filter(
+      (s) => Bun.spawnSync(['git', 'check-ref-format', `refs/heads/${s}`]).exitCode !== 0,
+    );
+    expect(refused).toEqual([]);
+    expect(accepted.length).toBeGreaterThan(100);
+  });
 });
 
 describe('githubPrUrl accepts only the exact canonical form', () => {
