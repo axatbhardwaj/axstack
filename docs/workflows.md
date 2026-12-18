@@ -4,7 +4,7 @@ T3 Code is the only active runtime. It owns threads, runs, worktrees, delegated 
 
 ## Seven roles plus Council
 
-Every role is subject to a code-enforced `high` effort ceiling. `low`, `xhigh`, `max` and `Ultrafast` targets are banned in `quota-pick.js` and `dispatch.js`. Scoped models serve only their designated seats, because a narrower model must not take a general role: `Sol 6.2` for authors and research proposals, `Sonnet 5.5` for research proposals, `Haiku 5.5` for maintenance sweeps and scout or budget research proposals (up to `80000` tokens), `Luna 6` for scout proposals, `Terra 6.1` for budget research proposals and `Helium` for discovery proposals and budget race authors.
+Every role is subject to a code-enforced `high` effort ceiling. `low`, `xhigh`, `max` and `Ultrafast` targets are banned in `quota-pick.js` and `dispatch.js`. Scoped models serve only their designated seats, because a narrower model must not take a general role: `Sol 6.2` for authors and research proposals, `Sonnet 5.5` for research proposals, `Haiku 5.5` for maintenance sweeps and scout or budget research proposals (up to `80000` tokens), `Luna 6` for scout proposals, `Terra 6.1` for budget research proposals and `Helium` for discovery proposals, budget race authors and read-only classification of collected facts.
 
 | Role ID | Default / Paced Binding | Pacing Rule (`axstack quota pick`) | Guardrails |
 | --- | --- | --- | --- |
@@ -63,6 +63,18 @@ axstack dispatch --race standard|budget --evidence FILE [--json]
 ```
 
 `axstack dispatch` is read-only (no cache writes). It validates the picked target against saved T3 `orchestrator_capabilities` and provider catalogs, enforces `isolation:"worktree"` on writers, blocks same-lab review, checks the shared review budget, and exits `2` on any hold.
+
+#### Read-only classification
+
+Run `axstack dispatch --classify facts.json --capabilities caps.json --json` with current T3 capabilities and a normalized observation file.
+
+```json
+{"kind":"status","coverage":"complete","ambiguous":false,"facts":[{"id":"build","state":"pass"}]}
+```
+
+Use `status`, `monitoring`, `triage` or ordinary `sweep` after collection. Supply one row per observation with a unique ID and state `pass`, `fail` or `pending`. Keep gaps explicit and hold any uncertain result for verification, because missing coverage can hide work.
+
+The command returns a target only. Native Helium medium takes priority over Neon medium. Both require the same fresh measured Google quota and available medium effort. Missing evidence or a blocked pool exits 2. Classification grants no action authority. VOA collection, PR auto-merge and scheduled sweeper fallback order stay unchanged.
 
 #### Competing writers (`--race`)
 
