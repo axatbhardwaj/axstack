@@ -136,7 +136,7 @@ Exit codes: `0` every term is `pass` or `n/a`; `2` hold or incomplete (`fail` or
 
 ## Protected stop paths
 
-Built-in sensitive globs in `pr-gate.js` trigger enhanced review for migrations (`**/migrations/**`, `**/*migration*`), auth (`**/*auth*`), secrets (`**/*secret*`, `**/*.env*`), money paths (`**/billing/**`, `**/payment*/**`, `**/wallet*/**`, `**/swap*/**`, `**/bridge*/**`), prod config (`**/prod/**`, `**/production/**`, `**/*.prod.*`, `**/deploy/prod*`). The base policy file `.axstack/stops.json` remains protected.
+Built-in sensitive globs in `pr-gate.js` trigger enhanced review for migrations (`**/migrations/**`, `**/*migration*`), auth (`**/*auth*`), secrets (`**/*secret*`, `**/*.env*`), money paths (`**/billing/**`, `**/payment*/**`, `**/wallet*/**`, `**/swap*/**`, `**/bridge*/**`), prod config (`**/prod/**`, `**/production/**`, `**/*.prod.*`, `**/deploy/prod*`). The built-in auth globs ignore a path when every `auth` occurs in `author`, `authors`, `authored` or `authorship` bounded by path edges, hyphens, dots, slashes or underscores, because these words describe authorship. Repository stops still apply. The base policy file `.axstack/stops.json` remains protected.
 
 This repository's `.axstack/stops.json` also protects:
 
