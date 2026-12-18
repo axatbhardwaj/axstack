@@ -17,8 +17,9 @@ DOM and nested frames. Palette-dependent nested mixes can contain literal colors
 Shell must be transparent. Other backgrounds outside svg and class .mark (solid
 data marks) must be transparent or at most a 34% tint of T3 theme colors.
 Finishes finite animations and samples across a roughly 200ms quiet window.
-Endless paint animations or paint unsettled after 2500ms are findings. Check
-later work (such as a 500ms timer) in html_preview and with the verifier.
+Endless paint animations or paint changing across ten sampling windows are
+findings. Check later work (such as a 500ms timer) in html_preview and with the
+verifier.
 This includes delayed endless animations that paint through a registered
 custom property (@property).
 Effects: read-only for the input. Creates and removes a private temporary
