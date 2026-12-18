@@ -956,6 +956,13 @@ describe('PROBE', () => {
       expect([verdict(healthy.facts.ac), healthy.facts.cpus.state]).toEqual([true, 'observed']);
     });
 
+    test(`a forged status line inside a value never passes the frame under ${shell}`, () => {
+      const ac = probeFact('ac', { shell, setup: supplies({ AC: { type: 'Mains', online: '1\n=0\n' } }, { chassis: 3 }) });
+      expect(ac).toBe('unknown');
+      expect(probeFact('cpus', { shell, fakes: { nproc: 'printf "8\\n=0\\n"' } })).toBe('unknown');
+      expect(probeFact('cpus', { shell, fakes: { nproc: 'printf "8\\n=0\\n=0\\n"' } })).toBe('unknown');
+    });
+
     test(`a broken lid state symlink still counts as a lid under ${shell}`, () => {
       const text = runProbe({ shell, setup: lids([{ link: '/nonexistent/state' }, 'open']) });
       expect(text).toContain('\nlid=multiple\n');
