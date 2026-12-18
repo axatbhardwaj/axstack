@@ -294,30 +294,34 @@ test('an invalid envelope exits 1, writes nothing and never echoes a value', () 
 });
 
 // ---- the allow list ----
-const mod = await import(script);
-// The local strict-input section keeps the agreed lib/strict-input.js rows: githubPrUrl, repoSlug and branchName.
-test('githubPrUrl accepts exactly the github.com PR URL row and keeps the digits a string', () => {
-  const accepted = [[PR7, { repo: { owner: 'sample-dev', name: 'sample-repo' }, pr: '7' }],
-    ['https://github.com/Sample-Dev/repo.js/pull/123456789012345', { repo: { owner: 'Sample-Dev', name: 'repo.js' }, pr: '123456789012345' }]];
-  for (const [id, want] of accepted) {
-    expect([id, mod.githubPrUrl?.(id)]).toEqual([id, want]);
+// The local strict-input section keeps the agreed lib/strict-input.js rows; each row is tested through the CLI only.
+test('githubPrUrl: only the exact github.com PR URL row reads the forge, with its digits kept as given', () => {
+  for (const [id, forge] of [[PR7, { repo: R, pr: 7 }],
+    ['https://github.com/Sample-Dev/repo.js/pull/123456789012345', { repo: 'Sample-Dev/repo.js', pr: 123456789012345 }]]) {
     // Every comparable pointer is also a PR watch wait-record.js accepts.
     expect(validateWaitRecord(record('read-only', { wake: { mechanism: 'native-event', id, scope: 'PR watch' } }))).toEqual([]);
+    const r = check({ hold: upstreamHold(id), forge, decisions: [decision()] });
+    expect([id, r.code, r.states.forge, r.calls]).toEqual([id, 0, 'pass', [call(forge.pr, forge.repo), call(forge.pr, forge.repo)]]);
   }
+  // With coordinates for PR 7, any looser reading of these would read the forge.
   for (const id of [`${PR7}/`, `${PR7}?x=1`, `${PR7}#top`, `https://github.com/${R}/pull/07`, `http://github.com/${R}/pull/7`,
     `https://GitHub.com/${R}/pull/7`, `https://github.com:443/${R}/pull/7`, `https://user@github.com/${R}/pull/7`,
-    `https://git.example.org/${R}/pull/7`, `https://github.com/${R}/pulls/7`, `https://github.com/${R}/pull/0`,
-    `https://github.com/${R}/%70ull/7`, `https://github.com/-dev/sample-repo/pull/7`, `https://github.com/sample-dev/./pull/7`,
-    `https://github.com/${R}/pull/1234567890123456`, `https://github.com/a/b/c/pull/7`, `https://github.com/${R}/pull/7\u200b`,
-    'pr-7', `${R}#7`]) {
-    expect([id, mod.githubPrUrl?.(id)]).toEqual([id, null]);
+    `https://git.example.org/${R}/pull/7`, `https://github.com/${R}/pulls/7`, `https://github.com/${R}/%70ull/7`,
+    `https://github.com/${R}/pull/%37`, `https://github.com/a/b/c/pull/7`, `https://github.com/${R}/pull/7\u200b`, 'pr-7', `${R}#7`]) {
+    const r = check({ hold: upstreamHold(id), forge: { repo: R, pr: 7 }, decisions: [decision()] });
+    expect([id, r.code, r.states.forge, r.calls, r.persisted]).toEqual([id, 2, 'unknown', [], ['merge-into-dev']]);
   }
-  expect([mod.repoSlug?.(R), mod.repoSlug?.('sample-dev/..'), mod.repoSlug?.('-dev/repo'), mod.repoSlug?.('a/b/c')])
-    .toEqual([{ owner: 'sample-dev', name: 'sample-repo' }, null, null, null]);
-  expect([mod.branchName?.('release/v1.2'), mod.branchName?.('a..b'), mod.branchName?.('x.lock'), mod.branchName?.('a@{1}'),
-    mod.branchName?.('/a'), mod.branchName?.('a/')]).toEqual(['release/v1.2', null, null, null, null, null]);
-  expect([mod.decodeUtf8?.(Buffer.from('ok')), mod.decodeUtf8?.(Buffer.from([0xff])), mod.decodeUtf8?.(Buffer.from('\ufeffok'))])
-    .toEqual(['ok', null, null]);
+});
+
+test('repoSlug and branchName type a step target, but only token fields count as non-PR', () => {
+  // A slug or refname with case, digits or dots is typed, yet could carry a PR (pull/8/head is GitHub's PR ref).
+  for (const target of [{ repo: 'Sample-Dev/sample.repo1', path: 'docs/flow.md' }, { repo: R, ref: 'release/v1.2' },
+    { repo: R, ref: 'pull/8/head' }, { repo: 'pull/8', path: 'docs/flow.md' }, { repo: R, path: 'docs/pr-8.md' },{ repo: '-dev/sample-repo', path: 'docs/flow.md' }, { repo: 'sample-dev/..', path: 'docs/flow.md' },
+    { repo: 'a/b/c', path: 'docs/flow.md' }, { repo: R, ref: 'a..b' }, { repo: R, ref: 'flow.lock' }, { repo: R, ref: 'release/' },
+    { repo: R, ref: 'release.' }]) {
+    const r = check({ hold: { ...readHold, step: { ...step, target } }, decisions: [decision()] });
+    expect([JSON.stringify(target), r.code, r.states.forge, r.calls]).toEqual([JSON.stringify(target), 2, 'unknown', []]);
+  }
 });
 
 test('a PR URL outside the githubPrUrl row is unresolved even when coordinates match', () => {
@@ -352,8 +356,6 @@ const ALLOWED = [
   ['RFC 3339 instant with offset and fraction', 'record.recordedAt', '2026-12-11T10:00:00.5+05:30'],
   ['typed {repo, ref} target with token segments', 'step.target', { repo: R, ref: 'feat/flow-notes' }],
   ['typed {repo, path} target with token segments and extensions', 'step.target', { repo: R, path: 'docs/flow.notes.md' }],
-  ['repoSlug repo with case, digits and dots', 'step.target', { repo: 'Sample-Dev/sample.repo1', path: 'docs/flow.md' }],
-  ['branchName ref with digits and dots', 'step.target', { repo: R, ref: 'release/v1.2' }],
 ];
 function setLeaf(target, path, value) {
   const parts = path.match(/[^.[\]]+/g);
@@ -386,6 +388,8 @@ const SPELLINGS = [
   // look-alikes: zero-width, non-breaking space, full-width digit, Cyrillic homoglyph, combining mark, 16 digits
   `${PR8}\u200b`, 'pr\u00a08', `https://github.com/${R}/pull/\uff18`, `https://gith\u0443b.com/${R}/pull/8`, 'p\u0301r-8',
   `https://github.com/${R}/pull/1234567890123456`,
+  // GitHub's PR ref namespace and bare paths, which repoSlug or branchName accept as typed fields
+  'pull/8/head', 'pull/8', `${R}/pull/8`, 'pr.8',
   // T3 thread links whose ids carry dots or digits
   't3-thread://github.com/pull-8', 't3-thread://pull-8', '<t3-thread://env-one/pr-8>', 't3-thread://thr-1',
 ];
@@ -413,6 +417,15 @@ test('acceptance: any pointer outside the allow list leaves forge unknown with z
         setLeaf(hold, path, value);
         cases.push({ label: `${path} ${value} ${forge ? 'beside PR 7' : 'alone'}`, input: { hold, forge, decisions: [decision()] } });
       }
+    }
+  }
+  // The typed ref field of a {repo, ref} target is swept too.
+  const refHold = { ...readHold, step: { ...step, target: { repo: R, ref: 'dev' } } };
+  for (const value of SPELLINGS) {
+    for (const forge of [undefined, { repo: R, pr: 7 }]) {
+      const hold = structuredClone(refHold);
+      hold.step.target.ref = value;
+      cases.push({ label: `step.target.ref ${value} ${forge ? 'beside PR 7' : 'alone'}`, input: { hold, forge, decisions: [decision()] } });
     }
   }
   const escaped = [];
