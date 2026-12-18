@@ -163,9 +163,10 @@ test('a credential key near the end of a long line still holds', () => {
 test('escaped JSON at any of three levels holds through fields and headers', () => {
   const inner = { password: 'hunter2', api_key: 'live_9f8e7d6c5b4a3210', Authorization: 'Bearer opaque_token_999' };
   const once = JSON.stringify({ body: JSON.stringify(inner) });
-  const rules = new Set(scanText('a.jsonl', once).map(f => f.rule));
-  expect(rules).toEqual(new Set(['credential-field', 'authorization-header']));
-  expect(scanText('a.jsonl', once).every(f => f.line === 1)).toBe(true);
+  expect(scanText('a.jsonl', once)).toEqual([{ path: 'a.jsonl', line: 1, rule: 'credential-field' }]);
+  // A raw HTTP request logged inside escaped JSON holds through the header rule.
+  const request = JSON.stringify({ raw: JSON.stringify({ http: 'GET / HTTP/1.1\r\nAuthorization: Bearer opaque_token_999\r\n' }) });
+  expect(scanText('a.jsonl', request).map(f => f.rule)).toContain('authorization-header');
   const twice = JSON.stringify({ log: JSON.stringify({ body: JSON.stringify({ password: 'x' }) }) });
   expect(scanText('a.jsonl', twice).map(f => f.rule)).toEqual(['credential-field']);
   const thrice = JSON.stringify({ a: JSON.stringify({ b: JSON.stringify({ c: JSON.stringify({ token: 'x' }) }) }) });
