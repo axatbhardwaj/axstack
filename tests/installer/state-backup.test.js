@@ -1053,7 +1053,7 @@ test('skipped, content and hold paths with a secret name are printed only as pla
     .toEqual([expect.stringMatching(/^<redacted path \d+>$/)]);
   expect(leaks(JSON.stringify(result).replace(TOKEN(), ''))).toBe(false);
   const { output } = runFaulted(`mock.module('node:fs', () => ({ ...real, openSync(path, ...rest) {
-  if (String(path).endsWith('/notes.md') && String(path).includes('ghp_')) throw fault('EACCES', 'x');
+  if (resolved(path).endsWith('/notes.md') && resolved(path).includes('ghp_')) throw fault('EACCES', 'x');
   return real.openSync(path, ...rest);
 } }));`, 'state', 'backup', '--json');
   expect(JSON.parse(output).holds).toContainEqual(expect.stringMatching(/^<redacted path \d+> cannot be read \(EACCES\)$/));
