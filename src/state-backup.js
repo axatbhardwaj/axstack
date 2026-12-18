@@ -52,8 +52,9 @@ Flags:
            push without force.
   --json   Print the result as JSON.
 
-git and gh get only PATH, HOME, TMPDIR, USER, XDG_RUNTIME_DIR,
-DBUS_SESSION_BUS_ADDRESS, GH_TOKEN and GITHUB_TOKEN, pinned to github.com.
+git and gh get an allowlisted environment (PATH, HOME, TMPDIR, USER,
+XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS, GH_TOKEN and GITHUB_TOKEN) pinned to
+github.com. A caller's gh config directory is never passed.
 Without --apply nothing is written and no command runs. Operational
 failures hold with exit 2 and a reason, also under --json.
 Exit codes: 0 preview, applied or unchanged; 2 hold; 1 bad arguments only.`;
