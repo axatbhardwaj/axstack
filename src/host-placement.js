@@ -45,72 +45,42 @@ export const FACT_TYPES = Object.freeze({
 });
 
 const isName = (value) => typeof value === 'string' && value !== '';
-const isObject = (value) => typeof value === 'object' && value !== null;
+const isRecord = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
 
-// Raised when an input is not plain data, so the caller can answer unknown.
-class Malformed extends Error {}
+// One own field of a copied record, or undefined. Own fields are the data, so
+// inherited names such as constructor never read as fields.
+const field = (record, key) => (isRecord(record) && Object.hasOwn(record, key) ? record[key] : undefined);
 
-// Reads one own data property, refusing accessors, because a getter could
-// answer differently on each read or throw. Inherited properties read as
-// missing, because plain data carries its fields on the object itself.
-function own(object, key) {
-  if (!isObject(object)) throw new Malformed();
-  const descriptor = Reflect.getOwnPropertyDescriptor(object, key);
-  if (descriptor === undefined) return undefined;
-  if (!('value' in descriptor)) throw new Malformed();
-  return descriptor.value;
-}
-
-// Copies a list of names into a fresh array. Its own keys must be exactly the
-// indexes and `length`, because hidden methods, symbols or holes must not
-// grant or throw. Arrays list index keys first and `length` next, so the
-// count and the position of `length` prove there is nothing else.
-function nameList(value) {
-  if (!Array.isArray(value)) throw new Malformed();
-  const length = own(value, 'length');
-  const keys = Reflect.ownKeys(value);
-  if (keys.length !== length + 1 || keys[length] !== 'length') throw new Malformed();
-  const names = [];
-  for (let index = 0; index < length; index++) {
-    const name = own(value, index);
-    if (!isName(name)) throw new Malformed();
-    names.push(name);
-  }
-  return names;
-}
+// A list of names, or null. Copied arrays are dense, so every element is checked.
+const nameList = (value) => (Array.isArray(value) && value.every(isName) ? value : null);
 
 // A card must name its host in the card name grammar and list task classes as
 // string arrays, because a reserved name like _invalid must never pass as a
-// real host and a malformed list could throw or grant a task by accident.
+// real host and a malformed list could grant a task by accident.
 function readCard(card) {
-  const host = own(card, 'host');
-  const accepts = nameList(own(card, 'accepts'));
-  const denies = nameList(own(card, 'denies'));
-  if (validHostname(host) === null) throw new Malformed();
-  return { host, accepts, denies };
+  const host = field(card, 'host');
+  const accepts = nameList(field(card, 'accepts'));
+  const denies = nameList(field(card, 'denies'));
+  return validHostname(host) !== null && accepts && denies ? { host, accepts, denies } : null;
 }
 
-// A fact's value when it is an own observed fact, typed and from this exact
+// A fact's value when it is an observed fact, typed and from this exact
 // sample. Untyped facts such as container-access are never read.
 function readFact(facts, name, observedAt) {
   const valid = FACT_TYPES[name];
-  if (!valid || facts === undefined) return undefined;
-  const fact = own(facts, name);
-  if (!isObject(fact)) return undefined;
-  const state = own(fact, 'state');
-  const value = own(fact, 'value');
-  const at = own(fact, 'observedAt');
-  return state === 'observed' && at === observedAt && valid(value) ? value : undefined;
+  const fact = field(facts, name);
+  if (!valid || !isRecord(fact)) return undefined;
+  const value = field(fact, 'value');
+  return field(fact, 'state') === 'observed' && field(fact, 'observedAt') === observedAt && valid(value) ? value : undefined;
 }
 
-// The observation's own fields and the required facts, each read once.
+// The observation's fields and the required facts, or null when malformed.
 function readObservation(observation, names) {
-  const host = own(observation, 'host');
-  const observedAt = own(observation, 'observedAt');
-  const facts = own(observation, 'facts');
-  if (facts !== undefined && !isObject(facts)) throw new Malformed();
+  const facts = field(observation, 'facts');
+  if (!isRecord(observation) || (facts !== undefined && !isRecord(facts))) return null;
+  const observedAt = field(observation, 'observedAt');
   const values = names.map((name) => [name, readFact(facts, name, observedAt)]);
-  return { host, observedAt, values };
+  return { host: field(observation, 'host'), observedAt, values };
 }
 
 function observationProblem(card, observation, nowMs, maxAgeMs) {
@@ -134,48 +104,75 @@ function unknownReason(name) {
   return `${name} is unknown`;
 }
 
-// Runs one reader and turns any malformed input into the fallback.
-function attempt(read, fallback = null) {
-  try {
-    return read();
-  } catch {
-    return fallback;
+// Raised when the input is not plain data, so that classify can answer unknown.
+class Malformed extends Error {}
+
+const PLAIN_DEPTH = 8;
+
+// Copies plain data once and refuses everything else, so the rule never touches
+// a live object. Plain data is null, booleans, strings, numbers, records whose
+// prototype is Object.prototype or null and dense arrays, holding only own
+// enumerable string-keyed data properties. Accessors, symbols, hidden or
+// inherited fields, holes, functions and deeper nesting are malformed, so a
+// getter is never called and no field can answer differently on a later read.
+// Undefined values read as absent.
+function plain(value, depth = 0) {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number') return value;
+  if (typeof value !== 'object' || depth >= PLAIN_DEPTH) throw new Malformed();
+  const keys = Reflect.ownKeys(value);
+  const array = Array.isArray(value);
+  if (!array) {
+    const proto = Reflect.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) throw new Malformed();
   }
+  const copy = array ? [] : {};
+  for (const key of keys) {
+    if (typeof key !== 'string') throw new Malformed();
+    const descriptor = Reflect.getOwnPropertyDescriptor(value, key);
+    if (!descriptor || !('value' in descriptor)) throw new Malformed();
+    if (array && key === 'length') continue;
+    if (!descriptor.enumerable) throw new Malformed();
+    if (descriptor.value === undefined) continue;
+    Object.defineProperty(copy, key, { value: plain(descriptor.value, depth + 1), enumerable: true, writable: true, configurable: true });
+  }
+  if (array) {
+    const length = Reflect.getOwnPropertyDescriptor(value, 'length')?.value;
+    const indexes = keys.filter((key) => key !== 'length');
+    if (indexes.length !== length || indexes.some((key, index) => key !== String(index)) || copy.length !== length) throw new Malformed();
+  }
+  return copy;
 }
 
-// Marks a task that could not be read, so that malformed input is told apart from an unknown class.
-const UNREADABLE = Symbol('unreadable task');
-
 /**
- * Places one task class on one host from plain data, such as parser output or
- * JSON. Every input property is read once into a local value and only those
- * values are checked, so getters and prototypes cannot change an answer.
- * Card rows run first, then the envelope and then each required fact. Invalid
- * inputs read unknown and never throw, so one bad host cannot abort a fleet
- * view. Only a missing or unknown task class throws, because that is a programming error.
+ * Places one task class on one host. The input is copied once as plain data
+ * (see plain), and the rule reads only that copy. Card rows run first, then the
+ * envelope and then each required fact. Input that is not plain data reads
+ * unknown and never throws, so one bad host cannot abort a fleet view. Only a
+ * missing or unknown task class throws, because that is a programming error.
  */
 export function classify(input) {
-  const task = attempt(() => own(input, 'task'), UNREADABLE);
-  if (task === UNREADABLE) return { state: 'unknown', reason: 'malformed input' };
+  let data;
+  try {
+    data = plain(input);
+  } catch {
+    return { state: 'unknown', reason: 'malformed input' };
+  }
+  const task = field(data, 'task');
   if (!TASK_CLASSES.includes(task)) throw new Error(`unknown task class: ${task}`);
-  const fields = attempt(() => ({
-    card: own(input, 'card'),
-    observation: own(input, 'observation'),
-    nowMs: own(input, 'nowMs'),
-    maxAgeMs: own(input, 'maxAgeMs'),
-  }));
-  if (!fields) return { state: 'unknown', reason: 'malformed input' };
-  if (fields.card === undefined || fields.card === null) return { state: 'unknown', reason: 'no host card' };
-  const card = attempt(() => readCard(fields.card));
+  const cardValue = field(data, 'card');
+  if (cardValue === undefined || cardValue === null) return { state: 'unknown', reason: 'no host card' };
+  const card = readCard(cardValue);
   if (!card) return { state: 'unknown', reason: 'malformed host card' };
   if (card.denies.includes(task)) return { state: 'excluded', reason: 'denied by host card' };
   if (!card.accepts.includes(task)) return { state: 'excluded', reason: 'not accepted by host card' };
 
-  if (fields.observation === undefined || fields.observation === null) return { state: 'unknown', reason: 'no observation' };
-  const observation = attempt(() => readObservation(fields.observation, REQUIRED_FACTS[task]));
+  const observationValue = field(data, 'observation');
+  if (observationValue === undefined || observationValue === null) return { state: 'unknown', reason: 'no observation' };
+  const observation = readObservation(observationValue, REQUIRED_FACTS[task]);
   if (!observation) return { state: 'unknown', reason: 'malformed observation' };
-  const maxAgeMs = fields.maxAgeMs === undefined ? 60000 : fields.maxAgeMs;
-  const problem = observationProblem(card, observation, fields.nowMs, maxAgeMs);
+  // Only an absent maxAgeMs takes the default, because null, NaN or Infinity must not widen it.
+  const maxAgeMs = Object.hasOwn(data, 'maxAgeMs') ? data.maxAgeMs : 60000;
+  const problem = observationProblem(card, observation, field(data, 'nowMs'), maxAgeMs);
   if (problem) return { state: 'unknown', reason: problem };
 
   const falseFact = observation.values.find(([, value]) => value === false);
