@@ -17,10 +17,10 @@ const withoutEffort = (slug, value) => catalogs().map((c) => ({ ...c, models: c.
   : { ...m, capabilities: { optionDescriptors: m.capabilities.optionDescriptors.map((o) => ({
     ...o, options: o.options.filter((v) => v.id !== value) })) } })) }));
 
-test('owner prefers Opus high inside the 3-point band only', () => {
+test('owner prefers Opus medium inside the 3-point band only', () => {
   // Opus trails by 2 with the least remaining, so that only the Opus preference can pick it.
   const band = pools({ claude: pool('claude', 'ok', 10, 10), openai: pool('openai', 'ok', 12, 90), google: pool('google', 'ok', 11, 90) });
-  expect(bind(run('axstack-owner', band))).toEqual(['claude-opus-5-5', 'high']);
+  expect(bind(run('axstack-owner', band))).toEqual(['claude-opus-5-5', 'medium']);
   const outside = pools({ claude: pool('claude', 'ok', 8, 90), openai: pool('openai', 'ok', 12, 10), google: pool('google', 'ok', 11, 90) });
   expect(model(run('axstack-owner', outside))).not.toBe('claude-opus-5-5');
   // A stale Opus reading earns no preference over fresh measured data.
