@@ -60,9 +60,11 @@ Snapshot gate: exit 0 needs two identical, complete, successful reads. A failed,
 missing or different re-read makes every term unknown, with the first-read
 state in evidence.firstState and the first read kept in prFile.
 Decoding: both reads are classified and every field read is type-checked
-before any term reads it. A read failed when it carries any httpStatus other
-than an integer 2xx (numeric or string), an unavailable marker, GraphQL errors
-or no response. A failed or malformed first read (containers, head, base or
+before any term reads it. A read failed when it carries any httpStatus that is
+not an integer from 200 to 299 (so a string "200" fails), an unavailable marker,
+GraphQL errors or no response. A non-zero gh exit is never success: it keeps
+its body only beside a non-2xx status from stderr or non-empty GraphQL errors,
+and is otherwise unavailable. A failed or malformed first read (containers, head, base or
 base branch) makes every term unknown with prFile null. Any other present value
 of the wrong type, a blank name, login, id or enum, or a missing required field
 makes the terms that read it unknown, listed in evidence.malformed.
@@ -385,17 +387,20 @@ const QUERY = `query($owner: String!, $name: String!, $number: Int!) { repositor
     ... on StatusContext { context state } } } } } } }
 } } }`;
 
-/** Turn one gh api result into a response: the parsed body, with httpStatus from stderr whenever gh reported one. */
+/**
+ * Turn one gh api result into a response. A non-zero exit is never success: its body is kept only
+ * beside a non-2xx httpStatus from stderr or a non-empty GraphQL errors array, else the read is unavailable.
+ */
 export function normalize(exitCode, stdout, stderr) {
   if (exitCode === 0) return JSON.parse(stdout);
   let body = null;
   try {
     body = JSON.parse(stdout);
   } catch {}
-  const status = Number(/HTTP (\d{3})/.exec(stderr)?.[1]);
+  const status = [...stderr.matchAll(/HTTP (\d{3})/g)].map(match => Number(match[1])).find(code => code < 200 || code > 299);
   if (status) return { ...(record(body) ? body : {}), httpStatus: status };
-  if (Array.isArray(body?.errors)) return body;
-  throw Error(`gh api failed: ${stderr.trim().split('\n')[0]}`);
+  if (Array.isArray(body?.errors) && body.errors.length) return body;
+  throw Error(`gh api exited ${exitCode}: ${stderr.trim().split('\n')[0]}`);
 }
 
 // One GraphQL query, never a write. An unreachable or unparseable read is marked unavailable, never thrown.
