@@ -30,7 +30,7 @@ export function capabilities({ ready = {}, models = {}, efforts = {} } = {}) {
   return { providers: [
     row('codex', 'reasoningEffort', ['gpt-6.3-astra', 'gpt-6.2-sol']),
     row('claudeAgent', 'effort', ['claude-opus-5-5', 'claude-fable-5-2']),
-    row('antigravity', 'thought_level', ['gemini-4-neon', 'gemini-4-hydrogen']),
+    row('antigravity', 'thought_level', ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-helium']),
   ] };
 }
 
