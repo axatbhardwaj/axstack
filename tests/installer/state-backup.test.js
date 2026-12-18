@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import {
-  existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
+  existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, utimesSync,
+  writeFileSync,
 } from 'node:fs';
 import { spawnEnv } from '../../src/repo-binding.js';
 import { defaultRun, stateBackup } from '../../src/state-backup.js';
@@ -580,8 +581,10 @@ test('a file that grows past the limit between lstat and open holds instead of c
 });
 
 test('a same-size rewrite with its mtime restored holds through ctime', () => {
+  // A whole-second mtime restores exactly, so that only ctime tells the rewrite apart.
+  utimesSync(`${home}/${STATE}/voa/report.json`, 1_000_000_000, 1_000_000_000);
   const { code, output } = changedAfterLstat(`real.writeFileSync(path, '{"no":true}\\n');
-    real.utimesSync(path, info.atime, info.mtime);`);
+    real.utimesSync(path, 1000000000, 1000000000);`);
   expect(code).toBe(2);
   expect(JSON.parse(output).holds).toContain('voa/report.json changed while it was read');
 });
