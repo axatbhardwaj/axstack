@@ -5,7 +5,7 @@ import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
 
 const owned = mkdtempSync(`${process.env.TMPDIR || '/tmp'}/author-isolation-`);
 const repo = `${owned}/repo`;
-const env = { ...gitEnv(), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: `${owned}/gitconfig` };
+const env = { ...gitEnv(), GIT_NO_LAZY_FETCH: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: `${owned}/gitconfig` };
 const p = ' old\tname\n';
 const q = 'new name\nwith\ttabs';
 let base, edit, revert, other, rename, oldPath, newPath, merge, clean;
@@ -165,4 +165,19 @@ test('help identifies roster fields and outcomes in eight lines or fewer', () =>
     expect(HELP).toContain(word);
   }
   expect(HELP.split('\n').length).toBeLessThanOrEqual(8);
+});
+
+test('distinct non-UTF-8 paths hold without proving an overlap', () => {
+  const blob = git('rev-parse', base + ':x');
+  const original = Bun.spawnSync(gitArgv('-C', repo, 'ls-tree', '-z', base), { env });
+  expect(original.exitCode).toBe(0);
+  const tips = [0xfe, 0xff].map(byte => {
+    const stdin = Buffer.concat([original.stdout, Buffer.from(`100644 blob ${blob}\t`), Buffer.from([byte, 0])]);
+    const run = Bun.spawnSync(gitArgv('-C', repo, 'mktree', '-z'), { env, stdin });
+    expect(run.exitCode, run.stderr.toString()).toBe(0);
+    return git('commit-tree', run.stdout.toString().trim(), '-p', base, '-m', 'raw path');
+  });
+  expect(check(group(...tips))).toEqual({
+    status: 'unknown', evidence: { reason: 'incomplete roster', incomplete: [0] },
+  });
 });
