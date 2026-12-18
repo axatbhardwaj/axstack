@@ -8,7 +8,7 @@ On near-black ground, neon green marks data, blue marks links and interaction,
 and purple marks comparison and emphasis.
 Non-anatomy standalone HTML and published articles are dark-only by default with `color-scheme: dark`.
 Explicit user themes replace Neon defaults, including Publish captures.
-Never add a standalone `prefers-color-scheme` switch without an explicit user theme, so that the default stays dark.
+Never add a light theme or standalone `prefers-color-scheme` switch without an explicit user theme, so that the default stays dark.
 Never switch published palettes on `prefers-color-scheme`, so that the selected theme stays fixed.
 Keep text accents at 4.5:1 or higher on ground and surface after any adjustment, derivation or mix.
 For an explicit user theme, emit its requested tokens while preserving role meaning.
