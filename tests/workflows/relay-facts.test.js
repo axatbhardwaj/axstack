@@ -578,3 +578,29 @@ for (const [name, step, tracker, route, reason] of [
     expect(readdirSync(f.scratch)).toEqual([]);
   });
 }
+
+// A sibling in the same state directory, so that its status and work state can change between ticks.
+function sibling(f, next, state) {
+  const thread = 'thread-sibling';
+  const link = `t3-thread://env-sample/${thread}`;
+  const owner = { host: 'io', environmentId: 'env-sample', threadId: thread, threadLink: link };
+  const { out: wait } = cli('wait-record', ['build', '--input', '-', '--json'], {
+    ...f.record, schemaVersion: undefined, runId: `run:${thread}`, owner, cleanupOwner: owner,
+  });
+  const dir = `${f.root}/runs/sibling`;
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(`${dir}/progress.md`, `Driver: ${thread}\n\n${wait.section}`, { mode: 0o600 });
+  return { threadId: thread, runId: `run:${thread}`, host: 'io', link, statusLine: line('-', next), state };
+}
+
+test('a deferred card keeps its delivered digest, so settle, busy, settle delivers it once', () => {
+  const f = fixture({ hold: 'irreversible:owner' });
+  expect(childHandoff(f).code).toBe(2);
+  const first = run(f, { children: [f.child, sibling(f, 'Step one', 'idle')] });
+  expect(first.out.payload.cards).toHaveLength(1);
+  const busy = run(f, { acked: first.out.next, children: [f.child, sibling(f, 'Step two', 'running')] });
+  expect(busy.out.payload.cards).toEqual([]);
+  expect(busy.out.next.cards).toBe(first.out.next.cards);
+  const settled = run(f, { acked: busy.out.next, children: [f.child, sibling(f, 'Step two', 'idle')] });
+  expect(settled.out.payload.cards).toEqual([]);
+});
