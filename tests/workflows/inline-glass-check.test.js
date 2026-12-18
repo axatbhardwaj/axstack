@@ -192,6 +192,16 @@ test('a stray closing parenthesis cannot hide later backgrounds or palette queri
   ]));
 });
 
+test('reports an unclosed function that prevents inspection of later rules', () => {
+  withPage('html { background: transparent; } .foo { --x: f(; } body { background: red; }',
+    (file) => expect(findings(file)).toEqual([['invalid-css', 'style']]));
+});
+
+test('an unknown pseudo-class alone cannot turn a card finding into a shell finding', () => {
+  withPage('html { background: transparent; } :future-state { background: red; }',
+    (file) => expect(findings(file)).toEqual([['glass-cards', ':future-state']]));
+});
+
 test.each([
   'color-mix(in srgb, transparent 80%, var(--card, #fff)) image-set(url("data:image/svg+xml,%3Csvg%3E%3C/svg%3E"))',
   'color-mix(in srgb, transparent 80%, var(--card, #fff)) linear-gradient(white, white)',
