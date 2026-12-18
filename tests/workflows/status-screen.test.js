@@ -273,3 +273,122 @@ for (const bad of ['2026-02-30T12:00:00Z', '2026-12-18T24:00:00Z', '2026-12-18T1
 test('instants are compared without Date.parse', () => {
   expect(readFileSync(script, 'utf8')).not.toContain('Date.parse');
 });
+
+// Fingerprint by exclusion. This list is the test's own; it must equal the exported VOLATILE_PATHS.
+const VOLATILE = ['record.runId', 'record.recordedAt', 'record.lastMeaningfulProgress.at', 'record.lifetime.expiresAt',
+  'record.wake.id', 'record.nextEligibleCheck', 'checkpointAt', '--now'];
+const INVARIANT = ['record.schemaVersion', 'record.recordType'];
+const ENUMS = {
+  'record.waitKind': 'external-dependency', 'record.wake.mechanism': 'user-reply', 'record.outcome': 'resolved',
+  'record.cleanup.0.state': 'absent', 'record.owner.host': 'iobook', 'record.cleanupOwner.host': 'iobook',
+};
+const schedule = { mechanism: 'named-external-check', id: 'sched-1', scope: 'schedule check' };
+const waitingFull = (over = {}) => record({
+  wake: schedule, nextEligibleCheck: '2026-12-18T12:30:00Z',
+  dependency: { kind: 'consent', id: 'hold-1', evidence: ['hold-1', 'hold-2'] }, ...over,
+});
+const closingFull = () => {
+  const value = record({ recordType: 'closing', outcome: 'completed', evidence: ['commit-2', 'commit-3'], wake: schedule,
+    cleanup: [{ id: 'wt-1', scope: 'worktree', state: 'stopped', receipt: 'rm-1' }] });
+  for (const key of ['waitKind', 'pause', 'dependency', 'lastMeaningfulProgress', 'nextEligibleCheck']) delete value[key];
+  return value;
+};
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+function* leaves(value, path = []) {
+  if (Array.isArray(value)) for (const [i, v] of value.entries()) yield* leaves(v, [...path, i]);
+  else if (isObject(value)) for (const [k, v] of Object.entries(value)) yield* leaves(v, [...path, k]);
+  else yield path;
+}
+function* objects(value, path = []) {
+  if (isObject(value)) yield path;
+  if (Array.isArray(value) || isObject(value)) for (const [k, v] of Object.entries(value)) yield* objects(v, [...path, k]);
+}
+const at = (value, path) => path.reduce((o, k) => o[k], value);
+const setAt = (value, path, next) => {
+  const copy = structuredClone(value);
+  at(copy, path.slice(0, -1))[path.at(-1)] = next;
+  return copy;
+};
+const isInstant = (v) => typeof v === 'string' && /^\d{4}-\d\d-\d\dT/.test(v);
+const shifted = (v) => new Date(new Date(v).getTime() + 30 * 60e3).toISOString().replace('.000Z', 'Z');
+const alternate = (name, value) =>
+  ENUMS[name] ?? (typeof value === 'boolean' ? !value : isInstant(value) ? shifted(value) : `${value}x`);
+const tokens = { id: 'waits', rev: 'first', state: 'waiting', url: pr, sha, checks: 'pass',
+  wait: 'https://github.com/o/r/pull/9', code: 'consent', owner: 'owner-a', next: 'merge after consent' };
+const lineOf = (t) => `axstack-status/1 spec=${t.id}@${t.rev} state=${t.state} prs=${t.url}@${t.sha}:${t.checks} ` +
+  `wait=${t.wait} hold=${t.code}:${t.owner} next=${t.next}`;
+
+test('VOLATILE_PATHS is the frozen exclusion list and --help gives each a reason', async () => {
+  const { VOLATILE_PATHS } = await import(script);
+  expect(VOLATILE_PATHS).toEqual(VOLATILE);
+  expect(Object.isFrozen(VOLATILE_PATHS)).toBe(true);
+  const help = run(['--help'], '').out;
+  for (const path of VOLATILE) expect(help).toMatch(new RegExp(`\\n {2,}${path.replace(/[.-]/g, '\\$&')} {2,}\\S`));
+});
+
+test('every mutable leaf and status token changes the fingerprint; only volatile paths do not', () => {
+  const exercised = new Set();
+  for (const fixture of [waitingFull(), closingFull()]) {
+    const base = input({ statusLine: lineOf(tokens), record: fixture });
+    const first = changed(base, '-');
+    expect(first.code).toBe(0);
+    for (const path of leaves(base)) {
+      const name = path.join('.');
+      if (name === 'statusLine') continue;
+      const out = changed(setAt(base, path, INVARIANT.includes(name) ? 'x' : alternate(name, at(base, path))),
+        first.fingerprint);
+      if (INVARIANT.includes(name)) {
+        expect([name, out.changed]).not.toEqual([name, false]);
+      } else if (VOLATILE.includes(name)) {
+        exercised.add(name);
+        expect([name, out.code, out.changed]).toEqual([name, 0, false]);
+      } else {
+        expect([name, out.code, out.changed]).toEqual([name, 0, true]);
+      }
+    }
+    for (const key of Object.keys(tokens)) {
+      const value = key === 'sha' ? `${sha.slice(0, -1)}3` : `${tokens[key]}x`;
+      const out = changed(input({ statusLine: lineOf({ ...tokens, [key]: value }), record: fixture }), first.fingerprint);
+      expect([key, out.code, out.changed]).toEqual([key, 0, true]);
+    }
+    const out = changed(base, first.fingerprint, '2026-12-18T12:30:00Z');
+    expect(['--now', out.code, out.changed]).toEqual(['--now', 0, false]);
+    exercised.add('--now');
+    for (const path of objects(fixture)) {
+      const value = structuredClone(fixture);
+      at(value, path).zz = 'x';
+      const inserted = changed(input({ statusLine: lineOf(tokens), record: value }), first.fingerprint);
+      expect([['record', ...path].join('.'), inserted.changed]).not.toEqual([['record', ...path].join('.'), false]);
+    }
+  }
+  expect([...exercised].sort()).toEqual([...VOLATILE].sort());
+});
+
+test('a masked blocker in the record changes the fingerprint with the same screen', () => {
+  const base = changed(input({ record: waitingFull() }), '-');
+  const dependency = changed(input({ record: waitingFull({ dependency: { kind: 'consent', id: 'hold-9', evidence: ['hold-1', 'hold-2'] } }) }),
+    base.fingerprint);
+  expect(dependency).toMatchObject({ code: 0, changed: true, screen: base.screen });
+  const action = changed(input({ record: waitingFull({ conditionId: 'cond-9',
+    nextAction: { action: 'Ask for a credential', mode: 'hold', evidence: 'brief-1' } }) }), base.fingerprint);
+  expect(action).toMatchObject({ code: 0, changed: true, screen: base.screen });
+});
+
+test('a restart rotates volatile fields without a change; nextEligibleCheck counts only null versus set', () => {
+  const base = changed(input({ record: waitingFull() }), '-');
+  const restart = waitingFull({ runId: 'run-2', recordedAt: '2026-12-18T11:45:00Z',
+    lifetime: { scope: 'run', expiresAt: '2026-12-20T10:00:00Z' }, wake: { ...schedule, id: 'sched-2' } });
+  expect(changed(input({ record: restart }), base.fingerprint)).toMatchObject({ code: 0, changed: false });
+  const unset = changed(input({ record: waitingFull({ nextEligibleCheck: null }) }), '-');
+  expect(changed(input({ record: waitingFull() }), unset.fingerprint)).toMatchObject({ code: 0, changed: true });
+  expect(changed(input({ record: waitingFull({ nextEligibleCheck: '2026-12-18T12:45:00Z' }) }), base.fingerprint))
+    .toMatchObject({ code: 0, changed: false });
+});
+
+test('recursively reversed keys give the same fingerprint', () => {
+  const reversed = (v) => Array.isArray(v) ? v.map(reversed)
+    : isObject(v) ? Object.fromEntries(Object.entries(v).reverse().map(([k, x]) => [k, reversed(x)])) : v;
+  const value = input({ record: waitingFull() });
+  expect(JSON.stringify(reversed(value))).not.toBe(JSON.stringify(value));
+  expect(json(reversed(value)).fingerprint).toBe(json(value).fingerprint);
+});
