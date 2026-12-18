@@ -8,17 +8,18 @@
 2. **Work.** Agree on observable success and the smallest useful scope. Follow
    [parallel delivery](parallel-first.md#ready-work). The driver integrates
    results and checks evidence. An assigned worker returns only its part.
-3. **Reconcile.** On resume read affected T3 threads before taking new action.
+3. **Reconcile.** On resume read affected T3 threads before acting.
    Match the project, host, checkout, task, actual model and revision against
-   Git and the forge. Inspect outstanding commands and existing side effects
+   Git and the forge. Inspect pending commands and side effects
    before retrying. Unknown ownership holds replacement. A stale test or review
    needs new evidence for the changed input.
 4. **Finish.** Verify the requested effect and read back mutations. For an own
    PR follow [delivery](../../axstack-implement/SKILL.md) through its authorized
-   endpoint. A queued PR still needs observation. A merged PR still needs any
-   agreed acceptance, tracker and release checks. Keep release and host changes
+   endpoint. Queued PRs still need observation, merged PRs any agreed
+   acceptance, tracker and release checks. Keep release and host changes
    within their own authorization. Follow [cleanup](../../axstack-cleanup/SKILL.md)
    for owned workers, scratch and refs.
-5. **Return.** Report outcome, proof and risks. Run `handoff-check.js`
-   before a hold or question reaches a parent, because a source may answer
-   it. Keep independent work going, resumable in T3, Git and the forge.
+5. **Return.** Report outcome, proof and risks. Before a waiting stop, build
+   the Wait record ([wait-v2](wait-v2.md)). Run `handoff-check.js` before a
+   hold or question reaches a parent, because a source may answer it. Keep
+   independent work going.
