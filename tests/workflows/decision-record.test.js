@@ -685,6 +685,14 @@ test('a batch retry of [open r1, settled r2] stays exit 0 and writes once', () =
   expect(readFileSync(file, 'utf8')).toBe(canonical(batch));
 });
 
+test('round 4 finding 3: a batch repeating an earlier revision after a newer head fails heads', () => {
+  const file = join(dir(), 'decisions.json');
+  const res = record(file, [d('alpha'), settledBy('alpha', 'thr#m1'), d('alpha')]);
+  expect([res.code, state(res, 'heads'), res.json.written, existsSync(file)]).toEqual([2, 'fail', false, false]);
+  expect(record(file, [d('alpha'), d('alpha')]).code).toBe(2);
+  expect(existsSync(file)).toBe(false);
+});
+
 test('a held resume keeps every readable id pending as unresolved', () => {
   const previous = [d('alpha')];
   const { file, prev } = snapshots(previous, []);
