@@ -356,10 +356,14 @@ test('sweep: the rich clean snapshot is a positive control', () => {
   expect(collect(richInput())).toMatchObject({ code: 0, data: { blockers: [] } });
 });
 
+// GitHub's schema makes these nullable and null is a clean state, so their own tests below cover null.
+const NULLABLE = /\.(author|requestedReviewer|enabledAt)$|\.reviews\.nodes\.\d+\.commit$/;
+
 for (const path of readPaths(richInput().pullRequest).map(path => ['pullRequest', ...path])) {
   const original = path.reduce((value, key) => value[key], richInput());
   for (const [label, probe] of PROBES) {
     const value = probe === 'wrap' ? [original] : probe;
+    if (value === null && NULLABLE.test(path.join('.'))) continue;
     // A same-typed probe can be a valid value, so only type changes and blanks are probed.
     const sameType = typeof value === typeof original && (typeof value === 'number' || (typeof value === 'string' && value));
     if (sameType || JSON.stringify(value) === JSON.stringify(original)) continue;
@@ -480,5 +484,25 @@ for (const state of ['changes_requested', 'INVENTED']) {
     const { code, data, state: terms } = collect(responses({ pr: { reviews } }));
     expect([code, terms.reviews]).toEqual([2, 'unknown']);
     expect(data.terms[3].evidence.malformed).toEqual(['reviews.nodes.0.state']);
+  });
+}
+
+// GitHub-nullable fields: a ghost author, a garbage-collected review commit, an auto-merge without a
+// timestamp and a deleted requested reviewer are clean, and a null reviewer is not counted as a person.
+const ghost = { id: 'r1', state: 'APPROVED', body: 'ok', submittedAt: '2026-01-01T00:00:00Z', author: null, commit: null };
+for (const [name, change] of [
+  ['a ghost review and comment author with a garbage-collected review commit',
+    { reviews: page([ghost]), comments: page([{ body: 'note', author: null }]) }],
+  ['auto-merge with a null enabledAt in an active queue',
+    { isMergeQueueEnabled: true, ...armed, autoMergeRequest: { enabledAt: null } }],
+  ['a deleted requested reviewer', { reviewRequests: page([{ requestedReviewer: null },
+    { requestedReviewer: { __typename: 'User', login: 'reviewer-two' } }]) }],
+]) {
+  test(`GitHub-nullable: ${name} still passes the collector and loads in pr-gate`, () => {
+    const { code, data } = collect(responses({ pr: { ...atFixture([run('ci')]), ...change } }));
+    expect([code, data.blockers]).toEqual([0, []]);
+    const terms = gate(data.prFile);
+    for (const term of ['head-match', 'checks', 'reviewers', 'merge-queue']) expect(terms[term].status).toBe('pass');
+    if (name.includes('reviewer')) expect(data.prFile.requestedReviewers).toEqual(['reviewer-two']);
   });
 }
