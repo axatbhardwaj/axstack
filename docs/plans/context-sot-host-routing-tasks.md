@@ -65,17 +65,18 @@ flowchart TB
 | T1 | It renders on the dev host only because the hostname happens to match | Fixtures inject the hostname, including a mismatch and a missing card |
 | T1 | The index omits a card | The index line count equals the card count, offline |
 | T2 | All hosts equally behind read `current` | Fixture with a bare remote one commit ahead; doctor must say `behind` |
-| T2 | A crash leaves a state recovery cannot classify | Kill-at-k loop: a child process is killed after every write, including the manifest and `source.json` publications. `recover --apply` must reach all-before or all-after and remove the lock. A tampered entry holds |
+| T2 | A crash leaves a state recovery cannot classify | Kill-at-k loop: a child process is killed after every write, including the manifest and `source.json` publications. `recover --apply` must reach all-before or all-after and remove the lock. A tampered entry holds. The loop also runs from `pending-render`, where `source.json` does not change, and from a host without `hosts/` |
 | T2 | A bad tree is partly applied | Invalid name, symlink, incomplete tree and an unmanaged extra local file each hold with no write |
 | T2 | Rollback silently reinstates the bad outputs | An end-to-end good → bad → `--revision good` run ends with good sources and good outputs on all four harnesses |
 | T2 | First adoption never converges | Adopting the byte-identical seed succeeds and fixes 0644 modes; a later apply reaches the policy commit |
 | T3 | `pgrep -f` matches the probe's own shell | Parser fixture with a probing shell line must read Ardia `false` |
 | T3 | axat-vps is eligible once Ardia is observed | Fixture with Ardia true on axat-vps must return `excluded` |
-| T3 | A class passes without its evidence | `gpu` without `/dev/nvidiactl` is excluded; `unattended` on battery is excluded; `teams-read` with display false is excluded and otherwise `unknown`; an unknown task throws; an absent card or another host's observation is `unknown` |
+| T3 | A class passes without its evidence | `gpu` without `/dev/nvidiactl` is excluded; `unattended` on battery is excluded; `teams-read` when denied or with `display` or `ardia.cli` false is excluded, and otherwise `unknown`; an unknown task throws; an absent card or another host's observation is `unknown` |
 | T5 | Policy text ships without Axat's wording approval | Wording follows approved D3 and D4 verbatim, and the diff is shown in the T5 report |
 | T5 | `core.md` still says browser tests run on io only | All four rendered harness files are checked for the new browser rule, io for other tests, the VOA sweep on io and the axat-vps exclusion |
 | T6 | The scan passes because it read files before staging, not the staged bytes | Fixture writes a token after selection; the commit must hold |
 | T6 | Push goes to a public repo | Visibility fixture `public` and `unknown` both hold before any git command |
+| T6 | A symlink pulls in a file from outside state | A symlink to `~/.config/axstack/context/core.md` inside state is never selected |
 | T6 | Settings copies slip in through `.md` extensions | Each exclusion is tested on its own inside an otherwise eligible `runs/x/` directory |
 | T6 | A short or quoted credential passes, or ordinary metadata blocks | Each strict key in four syntaxes with a one-character string and a number holds. A benign corpus passes: `author`, `authorized_by`, `token_count`, `max_tokens`, `has_password: false`, SHA-256 digests |
 | T6 | A settings copy passes under a backup suffix | `settings.json.orig`, `CLAUDE.md.bak` and a renamed settings export (`export.json` with `permissions` and `hooks`) are each excluded |
