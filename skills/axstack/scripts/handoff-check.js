@@ -11,8 +11,6 @@ const MAX_INPUT_BYTES = 6 * 1024 * 1024;
 const TIMEOUT_MS = 120_000;
 const INPUT_KEYS = ['hold', 'tracker', 'consent', 'forge', 'decisions'];
 const TRACKER_KEYS = ['expect', 'receipt', 'maxAgeSeconds', 'accounts'];
-// Only the owner/name shape is checked here, so that evidence never echoes a value; forge-collect judges the rest.
-const REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 const CONSENT_USE = 'evidence for the parent, never a grant';
 const NOT_COMPARED = 'scope not compared here';
 
@@ -22,7 +20,7 @@ const help = `Usage:
 
 Run before a run stops with a hold or a question, so that a source, a script or standing consent answers
 first. Spawns each helper CLI below with the same Bun and never reimplements one.
-  --input      one JSON object (- for stdin, at most 6 MiB)
+  --input      one JSON object (- for stdin, at most 6 MiB, strict UTF-8 with no BOM)
   --decisions  the decision store decision-record.js writes (*.json; see its --help for the file rules)
   --json       print {schemaVersion:1, tool:"handoff-check", mode:"check", terms, grantsAuthority:false}
                instead of text lines "<term> <state> <evidence JSON>" and a final "grantsAuthority false"
@@ -32,7 +30,7 @@ Input schema (closed: an unknown key or a wrong type is invalid input, exit 1; e
    tracker?:  {expect, receipt?, maxAgeSeconds?, accounts?: {work?, personal?}}
               present when the stop asks a tracker question; expect is tracker-receipt.js --expect
    consent?:  consent-ref.js check input {reference, request, read}
-   forge?:    {repo: "owner/name", pr: positive integer}  present when the stop rests on a PR or forge fact
+   forge?:    {repo: repoSlug, pr: positive integer}  present when the stop rests on a PR or forge fact
    decisions: [decision, ...]          decision-record.js record decisions for this stop}
 
 Terms, in this fixed order: ${TERMS.join(', ')} (state pass|fail|unknown|n/a).
@@ -66,12 +64,19 @@ Allow list: a pointer is non-PR only when it fully matches one of these closed g
     T3 thread link t3-thread://ID or t3-thread://ID/ID, bare or in angle brackets, each ID wait-record.js validId
                    ([A-Za-z0-9][A-Za-z0-9:._%@+-]{0,255}, no ".."), as in wait-record.test.js t3-thread://thr-1
     instant        wait-record.js RFC 3339 instant, as in wait-record.test.js 2026-12-11T10:00:00Z
-  The only comparable PR pointer is wait-record.js's canonicalPrUrl grammar on github.com with a safe-integer
-  number (owner/name#n, case-folded). Everything else is unresolved and never discarded because another pointer
-  matched. A typed step target is one small shape check whose fields are its grammar, and then its leaves are not
-  pointers: {repo, ref}, {repo, pr} with a safe positive integer pr, or {repo, path}, where repo is token/token, ref
-  is token segments joined by / and path is token segments with dotted token extensions. Any other target shape is
-  untyped and its string leaves are pointers; a pr key in it is unresolved. Prose is never read.
+  The only comparable PR pointer is a githubPrUrl (owner/name#n, case-folded). Everything else is unresolved and
+  never discarded because another pointer matched. A typed step target is one small shape check whose fields are
+  its grammar, and then its leaves are not pointers: {repo, ref}, {repo, pr} with a safe positive integer pr, or
+  {repo, path}, where repo is a repoSlug, ref a branchName and path token segments with dotted token extensions.
+  Any other target shape is untyped and its string leaves are pointers; a pr key in it is unresolved. Prose is
+  never read.
+Strict input: a local section keeps the agreed lib/strict-input.js rows under the same names until that module
+  merges. None trims, case-folds, percent-decodes or normalizes.
+    decodeUtf8   --input is decoded with a fatal UTF-8 decoder; invalid UTF-8 or a BOM is invalid input (exit 1)
+    repoSlug     owner/name, each [A-Za-z0-9][A-Za-z0-9._-]{0,99} and neither . nor ..; also forge.repo
+    branchName   ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ with no .., //, @{, trailing / or ., or .lock suffix
+    githubPrUrl  exactly https://github.com/<owner>/<name>/pull/<n>, n 1 to 15 digits with no leading zero, kept
+                 a string; no query, fragment, port, userinfo, percent-escape or trailing slash
 Over-holding is accepted: ids with digits (run-1, a UUID or a commit SHA), file names such as progress.md, any URL
   other than a canonical PR URL, uppercase repositories and free-text scopes are unresolved and hold forge unknown,
   because only an allow-listed grammar can prove a pointer names no pull request.
@@ -121,8 +126,8 @@ function parseInput(data) {
   }
   if (forge !== undefined) {
     closed(forge, ['repo', 'pr'], 'forge');
-    if (typeof forge.repo !== 'string' || !REPO.test(forge.repo) || !Number.isInteger(forge.pr) || forge.pr < 1) {
-      throw new Usage('forge needs repo as a string and pr as a positive integer');
+    if (!repoSlug(forge.repo) || !Number.isInteger(forge.pr) || forge.pr < 1) {
+      throw new Usage('forge needs repo as an owner/name slug and pr as a positive integer');
     }
   }
   return data;
@@ -177,16 +182,39 @@ function trackerTerm(tracker) {
 
 const prKey = (repo, pr) => `${repo.toLowerCase()}#${pr}`;
 
-// Copied from wait-record.js canonicalPrUrl, which is not exported, and pinned to it by a parity test on shared
-// vectors: the exact https://<host>/<owner>/<repo>/pull/<n> form that URL parsing leaves unchanged.
-export function canonicalPrUrl(id) {
-  let u;
-  try { u = new URL(id); } catch { return false; }
-  return u.protocol === 'https:' && u.href === id && !u.username && !u.password && !u.port
-    && !u.search && !u.hash && u.hostname.length <= 253
-    && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(u.hostname)
-    && !/^\d+$/.test(u.hostname.split('.').at(-1))
-    && /^\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/pull\/[1-9]\d*$/.test(u.pathname);
+// ---- strict input: the agreed rows of lib/strict-input.js (draft strict-input.md), kept local until it merges ----
+// Same names and results, so that a follow-up can swap in the import. None trims, case-folds, percent-decodes or
+// normalizes, so that the value a caller sees is the value that was checked. Each returns null for unknown.
+const SLUG_PART = '[A-Za-z0-9][A-Za-z0-9._-]{0,99}';
+const SLUG = new RegExp(`^(${SLUG_PART})/(${SLUG_PART})$`);
+const PR_URL = new RegExp(`^https://github\\.com/(${SLUG_PART}/${SLUG_PART})/pull/([1-9][0-9]{0,14})$`);
+
+/** Valid UTF-8 with no BOM, decoded fatally; else null. */
+export function decodeUtf8(bytes) {
+  let text;
+  try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); } catch { return null; }
+  return text.startsWith('\ufeff') ? null : text;
+}
+
+/** owner/name, each part [A-Za-z0-9][A-Za-z0-9._-]{0,99} and neither . nor ..; else null. */
+export function repoSlug(s) {
+  const m = typeof s === 'string' ? SLUG.exec(s) : null;
+  if (!m || [m[1], m[2]].some((part) => part === '.' || part === '..')) return null;
+  return { owner: m[1], name: m[2] };
+}
+
+/** An ASCII git refname subset with no .., //, @{, leading or trailing / or ., or .lock suffix; else null. */
+export function branchName(s) {
+  if (typeof s !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/.test(s)) return null;
+  if (['..', '//', '@{'].some((bad) => s.includes(bad)) || /[/.]$/.test(s) || s.endsWith('.lock')) return null;
+  return s;
+}
+
+/** Exactly https://github.com/<owner>/<name>/pull/<n>, n 1 to 15 digits with no leading zero; digits stay a string. */
+export function githubPrUrl(s) {
+  const m = typeof s === 'string' ? PR_URL.exec(s) : null;
+  const repo = m && repoSlug(m[1]);
+  return repo && Number.isSafeInteger(Number(m[2])) ? { repo, pr: m[2] } : null;
 }
 
 // ---- The allow list: a pointer is non-PR only when it fully matches one of these closed grammars ----
@@ -200,22 +228,15 @@ const T3_ID = '[A-Za-z0-9][A-Za-z0-9:._%@+-]{0,255}';
 const T3_LINK = new RegExp(`^(?:t3-thread://${T3_ID}(?:/${T3_ID})?|<t3-thread://${T3_ID}(?:/${T3_ID})?>)$`);
 // RFC 3339 instant: wait-record.js instant, as in wait-record.test.js recordedAt '2026-12-11T10:00:00Z'.
 const INSTANT = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/;
-// Typed step target fields (hold-check's read targets, narrowed to tokens): repo owner/name, ref token segments,
-// path token segments with dotted token extensions.
-const TARGET_REPO = new RegExp(`^${TOKEN}/${TOKEN}$`);
-const TARGET_REF = new RegExp(`^${TOKEN}(?:/${TOKEN})*$`);
+// Typed {repo, path} target: token segments with dotted token extensions. repo and ref use repoSlug and branchName.
 const SEGMENT = `${TOKEN}(?:\\.${TOKEN})*`;
 const TARGET_PATH = new RegExp(`^${SEGMENT}(?:/${SEGMENT})*$`);
 
-// comparable: only the canonical github.com PR URL with a safe-integer number (its digits kept as a string).
-// other: a full match of the token, T3 thread link or instant grammar. Everything else is unresolved.
+// comparable: only a githubPrUrl, its digits kept as a string. other: a full match of the token, T3 thread link or
+// instant grammar. Everything else is unresolved.
 export function classifyPointer(value) {
-  if (canonicalPrUrl(value)) {
-    const u = new URL(value);
-    const [, owner, name, , digits] = u.pathname.split('/');
-    if (u.hostname !== 'github.com' || !Number.isSafeInteger(Number(digits))) return { kind: 'unresolved' };
-    return { kind: 'pr', key: prKey(`${owner}/${name}`, digits) };
-  }
+  const pr = githubPrUrl(value);
+  if (pr) return { kind: 'pr', key: prKey(`${pr.repo.owner}/${pr.repo.name}`, pr.pr) };
   const allowed = TOKEN_POINTER.test(value) || INSTANT.test(value) || (T3_LINK.test(value) && !value.includes('..'));
   return { kind: allowed ? 'other' : 'unresolved' };
 }
@@ -223,9 +244,9 @@ export function classifyPointer(value) {
 // The one small shape check for a typed step target: {repo, ref}, {repo, pr} with a safe positive integer or
 // {repo, path}, each field in its allow-listed grammar. An untyped target's leaves are classified as pointers.
 function typedTarget(target) {
-  if (!isObject(target) || typeof target.repo !== 'string' || !TARGET_REPO.test(target.repo)) return null;
+  if (!isObject(target) || !repoSlug(target.repo)) return null;
   const keys = Object.keys(target).sort().join(',');
-  if (keys === 'ref,repo' && typeof target.ref === 'string' && TARGET_REF.test(target.ref)) return { repo: target.repo, ref: target.ref };
+  if (keys === 'ref,repo' && branchName(target.ref)) return { repo: target.repo, ref: target.ref };
   if (keys === 'pr,repo' && Number.isSafeInteger(target.pr) && target.pr > 0) return { repo: target.repo, pr: target.pr };
   if (keys === 'path,repo' && typeof target.path === 'string' && TARGET_PATH.test(target.path)) return { repo: target.repo, path: target.path };
   return null;
@@ -343,7 +364,9 @@ function readInput(path) {
   let bytes;
   try { bytes = readFileSync(path === '-' ? 0 : path); } catch { throw new Usage('--input could not be read'); }
   if (bytes.length > MAX_INPUT_BYTES) throw new Usage('--input is over 6 MiB');
-  try { return JSON.parse(bytes.toString('utf8')); } catch { throw new Usage('--input is not JSON'); }
+  const text = decodeUtf8(bytes);
+  if (text === null) throw new Usage('--input is not strict UTF-8 (or starts with a BOM)');
+  try { return JSON.parse(text); } catch { throw new Usage('--input is not JSON'); }
 }
 
 export function main(args, io = { stdout: (t) => process.stdout.write(t), stderr: (t) => process.stderr.write(t) }) {
