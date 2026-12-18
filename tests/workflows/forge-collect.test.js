@@ -636,3 +636,32 @@ for (const key of SNAPSHOT) {
     });
   }
 }
+
+// Malformed modelled parameters are unknown, never a silently dropped restriction.
+for (const [name, rules, expected] of [
+  ['required_approving_review_count "2"', [rule('pull_request', { required_approving_review_count: '2' })],
+    { reviews: 'unknown', rulesets: 'unknown' }],
+  ['required_approving_review_count -1', [rule('pull_request', { required_approving_review_count: -1 })],
+    { reviews: 'unknown', rulesets: 'unknown' }],
+  ['integration_id "42"', required({ context: 'ci', integration_id: '42' }), { rulesets: 'unknown' }],
+  ['a required check context 7', required({ context: 7 }), { rulesets: 'unknown' }],
+  ['strict_required_status_checks_policy "true"', [rule('required_status_checks', {
+    strict_required_status_checks_policy: 'true', required_status_checks: [{ context: 'ci' }] })], { rulesets: 'unknown' }],
+  ['allowed_merge_methods "squash"', [rule('pull_request', { allowed_merge_methods: 'squash' })], { 'merge-method': 'unknown' }],
+  ['allowed_merge_methods with "fast-forward"', [rule('pull_request', { allowed_merge_methods: ['merge', 'fast-forward'] })],
+    { 'merge-method': 'unknown' }],
+  ['merge_queue merge_method "FAST"', [rule('merge_queue', { merge_method: 'FAST' })], { 'merge-method': 'unknown' }],
+]) {
+  test(`malformed rule parameter: ${name} makes the affected terms unknown`, () => {
+    const { code, state } = collect(responses({ pr: { reviews: page([]) }, rules }));
+    expect(code).toBe(2);
+    expect(Object.fromEntries(Object.keys(expected).map(key => [key, state[key]]))).toEqual(expected);
+  });
+}
+
+test('well-typed modelled parameters with extra fields stay a clean positive control', () => {
+  const rules = [rule('pull_request', { required_approving_review_count: 1, allowed_merge_methods: ['merge', 'squash'],
+    dismiss_stale_reviews_on_push: true }), rule('required_status_checks', { strict_required_status_checks_policy: false,
+    required_status_checks: [{ context: 'ci', integration_id: APP }] }), queue()];
+  expect(collect(responses({ pr: contexts(appRun('ci', APP)), rules }))).toMatchObject({ code: 0, data: { blockers: [] } });
+});
