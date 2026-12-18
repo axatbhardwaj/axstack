@@ -1,7 +1,17 @@
 // Capability contract: a raw-record probe, a pure parser that derives every
 // fact, and fail-closed R6 placement.
 import { describe, expect, test } from 'bun:test';
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from '../../src/posixpath.js';
 import {
   classify,
@@ -22,6 +32,7 @@ const RAW = {
   'pgrep.rc': '0',
   'ardia.cli.f': '0',
   'ardia.cli.x': '0',
+  'ardia.ready.rc': '0',
   'sock.run.rc': '0',
   'sock.run.n': '1',
   'sock.x11.rc': 'absent',
@@ -144,13 +155,27 @@ describe('parseObservation', () => {
     expect(fact({ 'gpu.rc': ' 0' }, 'gpu')).toBe('unknown');
   });
 
-  test('the Ardia CLI must be a regular executable file', () => {
+  test('the Ardia CLI must be a regular executable file that answers methods', () => {
     const cli = (o) => verdict(parse(o).facts['ardia.cli']);
-    expect(cli({ 'ardia.cli.f': '1' })).toBe(false);
-    expect(cli({ 'ardia.cli.x': '1' })).toBe(false);
-    expect(cli({ 'ardia.cli.f': '2' })).toBe('unknown');
+    expect(cli({})).toBe(true);
+    expect(cli({ 'ardia.cli.f': '1', 'ardia.ready.rc': 'skip' })).toBe(false);
+    expect(cli({ 'ardia.cli.x': '1', 'ardia.ready.rc': 'skip' })).toBe(false);
+    expect(cli({ 'ardia.cli.f': '2', 'ardia.ready.rc': 'skip' })).toBe('unknown');
     expect(cli({ 'ardia.cli.x': undefined })).toBe('unknown');
     expect(cli({ 'ardia.cli.f': ['0', '0'] })).toBe('unknown');
+  });
+
+  test('a present CLI that has not answered methods is unknown, never false', () => {
+    const cli = (o) => verdict(parse(o).facts['ardia.cli']);
+    for (const rc of ['124', '127', '137', '1', '00', ' 0', 'skip', '']) {
+      expect(cli({ 'ardia.ready.rc': rc })).toBe('unknown');
+    }
+    expect(cli({ 'ardia.ready.rc': undefined })).toBe('unknown');
+    expect(cli({ 'ardia.ready.rc': ['0', '0'] })).toBe('unknown');
+    // Contradictory pairs: a failed file check with a readiness result.
+    expect(cli({ 'ardia.cli.f': '1', 'ardia.ready.rc': '0' })).toBe('unknown');
+    expect(cli({ 'ardia.cli.x': '1', 'ardia.ready.rc': '124' })).toBe('unknown');
+    expect(cli({ 'ardia.cli.f': '1' })).toBe('unknown');
   });
 
   test('kvm must be a readable and writable character device', () => {
@@ -512,7 +537,7 @@ describe('generated R6 matrix', () => {
 // ---------- the probe under real shells ----------
 
 const SHELLS = ['sh', 'bash', 'fish'].filter((shell) => Bun.which(shell));
-const PROBE_TOOLS = ['find', 'id', 'ls', 'nproc', 'pgrep'];
+const PROBE_TOOLS = ['find', 'id', 'ls', 'nproc', 'pgrep', 'sleep', 'timeout'];
 const SCRIPT_PREFIX = "/bin/sh -c '";
 const UID = String(process.getuid());
 const CLI = '.local/share/ardia-gpui/ProgramsV3/cli/current/bin/ardia';
@@ -535,7 +560,7 @@ function removeFixture(root) {
 
 // Runs PROBE with fixture paths swapped in and a PATH holding only the probe's tools.
 // setup(root, home) may build fixtures and returns path replacements.
-function runProbe({ shell = 'sh', hide = [], fakes = {}, setup } = {}) {
+function runProbe({ shell = 'sh', hide = [], fakes = {}, setup, inspect } = {}) {
   const root = mkdtempSync(join(TMP, 'probe-fix-'));
   try {
     const bin = join(root, 'bin');
@@ -555,11 +580,20 @@ function runProbe({ shell = 'sh', hide = [], fakes = {}, setup } = {}) {
       cwd: home,
       env: { PATH: bin, HOME: home, XDG_CONFIG_HOME: join(root, 'xdg'), XDG_DATA_HOME: join(root, 'xdg') },
     });
-    return run.stdout.toString();
+    const text = run.stdout.toString();
+    return inspect ? { text, inspected: inspect() } : text;
   } finally {
     removeFixture(root);
   }
 }
+
+const readArgs = (path) => {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch {
+    return null;
+  }
+};
 
 const probeFact = (name, options) => verdict(parseObservation(runProbe(options), { receivedAtMs: AT }).facts[name]);
 
@@ -618,6 +652,8 @@ describe('PROBE', () => {
     expect(script).toContain('pgrep -x ardia');
     expect(script).not.toContain('pgrep -f');
     expect(script).not.toContain('find -L');
+    expect(script).toContain('timeout -k 1 5 "$A" methods </dev/null >/dev/null 2>&1');
+    expect(script.match(/"\$A"/g)).toHaveLength(4);
     expect(script).not.toMatch(/\b(awk|sed)\b/);
     expect(script).not.toMatch(/=(yes|no|unknown)\b/);
     // A redirect target ends at whitespace, `;`, `)` or a closing quote.
@@ -661,6 +697,7 @@ describe('PROBE', () => {
             'pgrep.rc',
             'ardia.cli.f',
             'ardia.cli.x',
+            'ardia.ready.rc',
             'sock.run.rc',
             'sock.run.n',
             'sock.x11.rc',
@@ -761,6 +798,40 @@ describe('PROBE', () => {
       expect(cli(file(0o644))).toBe(false);
       expect(cli(file(0o755))).toBe(true);
     });
+
+    // A fake CLI that logs its arguments outside HOME and then runs `body`.
+    const fakeCli = (body) => (root, home) => {
+      const path = join(home, CLI);
+      mkdirSync(join(path, '..'), { recursive: true });
+      writeFileSync(path, `#!/bin/sh\nprintf "%s|" "$@" >> ${join(root, 'cli-args')}\n${body}\n`);
+      chmodSync(path, 0o755);
+      return {};
+    };
+    const readiness = (body, hide = []) => {
+      let args = null;
+      const setup = (root, home) => {
+        const result = fakeCli(body)(root, home);
+        args = join(root, 'cli-args');
+        return result;
+      };
+      const out = runProbe({ shell, setup, hide, inspect: () => readArgs(args) });
+      return { cli: verdict(parseObservation(out.text, AT).facts['ardia.cli']), args: out.inspected };
+    };
+
+    test(`ardia.cli needs methods to answer before it reads true under ${shell}`, () => {
+      expect(readiness('exit 0')).toEqual({ cli: true, args: 'methods|' });
+      expect(readiness('exit 1')).toEqual({ cli: 'unknown', args: 'methods|' });
+      expect(readiness('exit 0', ['timeout']).cli).toBe('unknown');
+      expect(probeFact('ardia.cli', { shell })).toBe(false);
+    });
+
+    test(
+      `a CLI that blocks on the pending Allow click times out to unknown under ${shell}`,
+      () => {
+        expect(readiness('exec sleep 30')).toEqual({ cli: 'unknown', args: 'methods|' });
+      },
+      30_000,
+    );
 
     test(`cpus and memory need their sources to exit 0 under ${shell}`, () => {
       const cpus = (fakes, hide) => probeFact('cpus', { shell, fakes, hide });
