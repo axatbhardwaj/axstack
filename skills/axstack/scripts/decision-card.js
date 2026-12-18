@@ -32,7 +32,8 @@ Duplicates by (action, runId) collapse to their first occurrence; independentWor
 
 Terms, in order (state pass|fail|unknown|n/a):
   duplicates   pass with "<n> collapsed" or "none"; unknown when duplicates differ in code, owner,
-               threadLink or options (evidence "<runId> hold <n>", n counted from 1 in input order)
+               threadLink or options, options compared with sorted keys
+               (evidence "<runId> hold <n>", n counted from 1 in input order)
   options      n/a with no owner hold to card; pass when each carded hold has exactly one option with
                recommended true, every recommended is boolean, and every label and downside is
                single-line text;
@@ -100,7 +101,9 @@ const brief = ({ runId, threadLink, code, owner, action }) => ({ runId, threadLi
 const complete = (opts) =>
   opts.filter((o) => o.recommended === true).length === 1 &&
   opts.every((o) => typeof o.recommended === 'boolean' && line(o.label) && line(o.downside));
-const sameHold = (h) => JSON.stringify([h.code, h.owner, h.threadLink, h.options]);
+// Options compare with sorted keys, so that key order in the input never reads as a conflict.
+const sorted = (o) => Object.fromEntries(Object.keys(o).sort().map((key) => [key, o[key]]));
+const sameHold = (h) => JSON.stringify([h.code, h.owner, h.threadLink, h.options.map(sorted)]);
 const where = (h) => `${h.runId} hold ${h.index}`;
 const ordered = (opts) => [...opts.filter((o) => o.recommended === true), ...opts.filter((o) => o.recommended !== true)];
 
