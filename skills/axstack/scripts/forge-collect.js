@@ -30,7 +30,8 @@ Output: {schemaVersion: 1, tool: "forge-collect", mode: "collect",
   terms: [{term, state, evidence}], grantsAuthority: false, blockers: [term], prFile}
 prFile is the --pr-file JSON that pr-gate.js facts accepts, unchanged schema.
 Author labs are not forge facts, so prFile omits authorLabs. Truncated lists
-keep their truncation flag, and unreadable rules set mergeQueueEnabled null,
+keep their truncation flag, checks from a commit other than the head become
+null, and unreadable rules set mergeQueueEnabled null,
 so pr-gate holds too.
 Terms, in this fixed order (state pass|fail|unknown|n/a):
   pagination    Every connection read reports hasNextPage false.
@@ -48,7 +49,9 @@ Terms, in this fixed order (state pass|fail|unknown|n/a):
                 merge_method and the absence of required_linear_history.
   rulesets      Each required status check has a SUCCESS run from the rule's
                 integration_id when set. Skipped, neutral or absent fails; pending
-                or a check without app provenance is unknown. Every active rule
+                or a check without app provenance is unknown, and so is every
+                required check while the check list is incomplete or not at
+                head (evidence.unread). Every active rule
                 type is one this collector evaluates; update and others are unknown.
                 Under strict_required_status_checks_policy a BEHIND mergeStateStatus
                 fails and a state other than CLEAN, UNSTABLE or HAS_HOOKS is unknown.
@@ -186,7 +189,7 @@ function threadsTerm(unresolvedThreads) {
   return term('threads', unresolvedThreads ? 'fail' : 'pass', { unresolvedThreads });
 }
 
-function prFileOf(pr, lists, truncated, checks, rules) {
+function prFileOf(pr, lists, truncated, checks, rules, atHead) {
   const cut = name => truncated.includes(name);
   const requested = nodes(lists.reviewRequests).map(node => node?.requestedReviewer);
   const teams = requested.filter(reviewer => reviewer?.__typename === 'Team');
@@ -195,7 +198,9 @@ function prFileOf(pr, lists, truncated, checks, rules) {
     headRefOid: pr.headRefOid, baseRefOid: pr.baseRefOid, body: pr.body,
     requestedReviewers: cut('reviewRequests') ? null : people.map(reviewer => reviewer?.login ?? null),
     requestedTeams: cut('reviewRequests') ? null : teams.map(team => team.slug ?? null),
-    checks: checks.map(({ name, status, conclusion }) => ({ name, status, conclusion })), checksTruncated: cut('checks'),
+    // Checks from another commit are not this head's checks, so pr-gate sees none.
+    checks: atHead ? checks.map(({ name, status, conclusion }) => ({ name, status, conclusion })) : null,
+    checksTruncated: cut('checks'),
     unresolvedThreads: cut('reviewThreads') ? null : nodes(lists.reviewThreads).filter(thread => thread?.isResolved !== true).length,
     reviews: nodes(lists.reviews), reviewsTruncated: cut('reviews'),
     comments: nodes(lists.comments), commentsTruncated: cut('comments'),
@@ -239,23 +244,25 @@ function upToDate(rules, mergeStateStatus) {
   return { strict, state: 'pass' };
 }
 
+// checks is null when the list is incomplete or not at head, so no required check can be judged.
 function rulesetsTerm(rules, checks, mergeStateStatus) {
   if (!rules.rules) return term('rulesets', 'unknown', { reason: rules.reason });
   const types = rules.rules.map(rule => rule?.type ?? null);
   const unevaluated = new Set(types.filter(type => !EVALUATED.includes(type)));
-  const found = { missing: new Set(), pending: new Set(), unproven: new Set() };
+  const found = { missing: new Set(), pending: new Set(), unproven: new Set(), unread: new Set() };
   for (const rule of rules.rules.filter(rule => rule?.type === 'required_status_checks')) {
     const required = rule.parameters?.required_status_checks;
     if (!Array.isArray(required)) unevaluated.add('required_status_checks');
     for (const check of Array.isArray(required) ? required : []) {
-      const state = requiredCheck(check ?? {}, checks);
+      const state = checks ? requiredCheck(check ?? {}, checks) : 'unread';
       if (state !== 'satisfied') found[state].add(check?.context ?? null);
     }
   }
   const base = upToDate(rules.rules, mergeStateStatus);
   const evidence = { types, ...Object.fromEntries(Object.entries(found).map(([key, set]) => [key, [...set]])),
     unevaluated: [...unevaluated], mergeStateStatus, strict: base.strict, ...(base.reason && { reason: base.reason }) };
-  const unsure = found.pending.size || found.unproven.size || unevaluated.size || base.state === 'unknown';
+  const unsure = found.pending.size || found.unproven.size || found.unread.size || unevaluated.size
+    || base.state === 'unknown';
   return term('rulesets', found.missing.size || base.state === 'fail' ? 'fail' : unsure ? 'unknown' : 'pass', evidence);
 }
 
@@ -275,7 +282,9 @@ export function collect({ pullRequest, repository, rules, recheck }) {
   const truncated = Object.keys(lists).filter(name => !complete(lists[name]));
   const checks = nodes(lists.checks).map(toCheck);
   const ruleset = ruleList(rules);
-  const prFile = prFileOf(pr, lists, truncated, checks, ruleset);
+  const atHead = pr.commits?.nodes?.at(-1)?.commit?.oid === pr.headRefOid;
+  const headChecks = atHead && !truncated.includes('checks') ? checks : null;
+  const prFile = prFileOf(pr, lists, truncated, checks, ruleset, atHead);
   const terms = [
     term('pagination', truncated.length ? 'unknown' : 'pass', { truncated }),
     headBase(pr, recheck),
@@ -283,7 +292,7 @@ export function collect({ pullRequest, repository, rules, recheck }) {
     reviewsTerm(pr, truncated.includes('reviews')),
     threadsTerm(prFile.unresolvedThreads),
     mergeMethod(repository, ruleset),
-    rulesetsTerm(ruleset, checks, pr.mergeStateStatus ?? null),
+    rulesetsTerm(ruleset, headChecks, pr.mergeStateStatus ?? null),
     mergeQueueTerm(ruleset, prFile),
   ];
   return { terms, blockers: blockersOf(terms), prFile };
