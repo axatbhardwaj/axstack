@@ -3,7 +3,7 @@ import {
   linkSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { runContext } from '../../src/context.js';
-import { parseHostCard, parseHostname } from '../../src/context-hosts.js';
+import { localHostname, parseHostCard, parseHostname } from '../../src/context-hosts.js';
 import { makeTempRoot } from './helpers.js';
 
 const profile = '.config/axstack/context';
@@ -70,11 +70,11 @@ test('local card renders This host and the fleet index in host order', () => {
     'accepts browser-test, android-emulator; denies teams-read, heavy-cpu');
   const expected = [
     `${core}\n${index}\n`,
-    '## This host', 'io · worker · io box, 8 CPU',
+    '## This host', confirm, '', 'io · worker · io box, 8 CPU',
     'Accepts (declared): browser-test, android-emulator',
     'Denies (declared): teams-read, heavy-cpu',
     '- Verify io before unattended use.', '',
-    '## Fleet hosts (declared)', ...fleet, confirm, '',
+    '## Fleet hosts (declared)', ...fleet, '',
   ].join('\n');
   for (const file of outputs) {
     expect(read(file)).toBe(`<!-- axstack-context:begin v1 -->\n${expected}<!-- axstack-context:end -->\n`);
@@ -88,7 +88,7 @@ test('missing local card renders unknown and doctor holds with a gap', () => {
   seedHosts(['io', 'vps']);
   expect(run('install', 'ghost').action).toBe('applied');
   const text = read('.codex/AGENTS.md');
-  expect(text).toContain('## This host\nThis host: unknown (no hosts/ghost.md).\n');
+  expect(text).toContain(`## This host\n${confirm}\n\nThis host: unknown (no hosts/ghost.md).\n`);
   expect(text).toContain('## Fleet hosts (declared)\n- io: ');
   expect(text.split(confirm).length - 1).toBe(1);
   const result = run('doctor', 'ghost');
@@ -213,12 +213,30 @@ test('card names allow at most 63 characters', () => {
 
 test('hostnames keep surrounding whitespace so they never match a card', () => {
   expect(parseHostname('io\n')).toBe('io');
-  expect(parseHostname(' io \n')).toBe(' io ');
-  expect(parseHostname('io\t\n')).toBe('io\t');
+  expect(parseHostname(' io \n')).toBe(null);
+  expect(parseHostname('io\t\n')).toBe(null);
   seedHosts(['io']);
   for (const hostname of [' io ', 'io\t']) {
     expect(run('install', hostname).action).not.toBe('held');
     expect(read(outputs[0])).toContain('This host: unknown (hostname is not a valid card name).');
     expect(run('doctor', hostname).hostCard).toBe('missing');
   }
+});
+
+test('hostname acquisition never throws and rejects failed or malformed output', () => {
+  const failing = () => { throw new Error('ENOENT'); };
+  expect(localHostname(failing, () => { throw new Error('ENOENT'); })).toBe(null);
+  expect(localHostname(failing, () => ({ exitCode: 1, stdout: Buffer.from('io\n') }))).toBe(null);
+  expect(localHostname(failing, () => ({ exitCode: 0, stdout: Buffer.from('io\n') }))).toBe('io');
+  expect(localHostname(() => ' io \n', failing)).toBe(null);
+  for (const raw of ['io\n\n', 'io\r\n', '']) expect(parseHostname(raw)).not.toBe('io');
+});
+
+test('an unknown hostname renders the generic line and doctor reports missing', () => {
+  seedHosts(['io']);
+  expect(runContext(home, 'install', true, undefined, null).action).not.toBe('held');
+  const text = read(outputs[0]);
+  expect(text).toContain('This host: unknown (hostname is not a valid card name).');
+  expect(text.split(confirm).length - 1).toBe(1);
+  expect(runContext(home, 'doctor', false, undefined, null).hostCard).toBe('missing');
 });
