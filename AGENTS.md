@@ -73,6 +73,8 @@
   workflow tests under `tests/workflows/`.
 - Use `bun run test <paths>` for targeted checks and `bun run test:all` for the full suite, with `TMPDIR` set to an owned 0700 directory outside
   `$HOME`; installer fixtures refuse home paths.
+- Run targeted tests under Bun 1.3.14 and the current Bun on io before push,
+  because CI runs both and the older one catches timing and parser differences.
 - Never edit live home configuration during development. Use temporary homes
   and fixtures.
 - Keep coherent commits around 200 lines when practical and use semantic
