@@ -29,7 +29,7 @@ function stopPaths(paths, stops, excludeStops) {
   const patterns = [...new Set([...builtinStops, ...stops])];
   const matches = [], excluded = [], blockedPaths = [];
   for (const path of paths) {
-    const hasAuth = path.split(/[-./_]/).some(word => word.includes('auth') && !/^author(?:s|ed|ship)?$/.test(word));
+    const hasAuth = path.toLowerCase().split(/[-./_]/).some(word => word.includes('auth') && !/^author(?:s|ed|ship)?$/.test(word));
     const matched = patterns.filter(pattern => matchGlob(pattern, path)
       && (hasAuth || !authStops.includes(pattern) || stops.includes(pattern)));
     if (!matched.length) continue;
@@ -292,8 +292,8 @@ A passing independent review is represented in comments or reviews by
 <!-- axstack-review r=N sha=FULLHEAD lab=L base=B scope=full digest=D -->
 Use the highest round N, independent lab L, full head and forge base SHAs
 and digest D from axstack pr review. Legacy and short markers count for history.
-An earlier base qualifies at the same head only with its own verified digest
-and identical raw changes from the two unique merge-bases.
+An earlier base qualifies at the same head only when the new base contains it,
+with its own verified digest and identical raw changes from both merge-bases.
 The driver verifies the actual T3 run, because markers can be copied.
 
 See axstack pr review --help for the review packet and receipt.
@@ -412,10 +412,12 @@ function compareHistory(repo, mergeBase, head, allowLarge) {
   return { paths: [...paths].sort(), hygiene };
 }
 
-function reviewedPatch(repo, { head, mergeBase }, oldBase) {
+function reviewedPatch(repo, { base, head, mergeBase }, oldBase) {
   if (oldBase?.length !== head.length || !/^[a-f\d]+$/.test(oldBase)) return null;
   try {
     if (git(repo, 'cat-file', '-t', oldBase).trim() !== 'commit') return null;
+    // Only a base the new base contains (a merged parent) can carry its review forward.
+    if (oldBase === base || runGit(repo, 'merge-base', '--is-ancestor', oldBase, base).exitCode !== 0) return null;
     const reviewed = packetScope(repo, oldBase, head);
     if (!('digest' in reviewed)) return null;
     const raw = from => git(repo, 'diff', '--raw', '--no-abbrev', '-z', '--no-renames',
