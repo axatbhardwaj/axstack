@@ -423,3 +423,17 @@ for (const [label, token, bad, field] of [
     expect(render(input({ statusLine: line })).code).toBe(2);
   });
 }
+
+// Text with no visible character (only zero-width or format characters and spaces) is as empty as "".
+for (const [label, over, field] of [
+  ['zero-width work', { work: '\u200b' }, 'work'],
+  ['zero-width host', { host: '\u2060 \u200b' }, 'host'],
+  ['zero-width link', { link: '\ufeff' }, 'link'],
+  ['a zero-width next', { statusLine: status({ next: '\u200b' }) }, 'next'],
+  ['a zero-width hold owner', { statusLine: status({ hold: 'consent:\u200b' }) }, 'owner'],
+]) {
+  test(`${label} exits 2`, () => {
+    const out = json(input(over));
+    expect([out.code, state(out, field), out.screen]).toEqual([2, 'fail', null]);
+  });
+}
