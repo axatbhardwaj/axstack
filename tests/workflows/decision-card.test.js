@@ -116,6 +116,19 @@ for (const [why, args, stdin] of [
   ['a hold without runId', ['batch', '--input', '-'], { holds: [hold({ runId: '' })] }],
   ['a code with a space', ['batch', '--input', '-'], { holds: [hold({ code: 'consent ' })] }],
   ['a multi-line action', ['batch', '--input', '-'], { holds: [hold({ action: 'a\nb' })] }],
+  ...[
+    ['action', 'U+2028', 'Post\u2028forged'],
+    ['action', 'U+2029', 'Post\u2029forged'],
+    ['action', 'NEL', 'Post\u0085forged'],
+    ['action', 'ESC', 'Post\u001b[2J'],
+    ['action', 'zero-width only', '\u200b'],
+    ['owner', 'NUL', 'owner\u0000-a'],
+    ['runId', 'ESC', 'run\u001b-1'],
+    ['threadLink', 'zero-width only', '\u2060'],
+    ['code', 'ESC', 'review\u001b[2J'],
+    ['code', 'NEL', 'con\u0085sent'],
+    ['code', 'zero-width only', '\u200b'],
+  ].map(([key, what, value]) => [`${what} in ${key}`, ['batch', '--input', '-'], { holds: [hold({ [key]: value })] }]),
   ['a non-boolean independentWorkOpen', ['batch', '--input', '-'], { holds: [hold({ independentWorkOpen: 'no' })] }],
   ['options that are not objects', ['batch', '--input', '-'], { holds: [hold({ options: ['yes'] })] }],
   ...[
@@ -202,6 +215,12 @@ for (const [why, opts] of [
   ['an empty downside', [incomplete({ downside: ' ' })]],
   ['a downside on another option missing', [incomplete(), { label: 'Wait', recommended: false }]],
   ['an empty label', [incomplete({ label: '' })]],
+  ['an invisible NUL downside', [incomplete({ downside: '\u0000' })]],
+  ['a zero-width downside', [incomplete({ downside: '\u200b' })]],
+  ['a NEL in a downside', [incomplete({ downside: 'Ships\u0085today' })]],
+  ['a zero-width label', [incomplete({ label: '\u200b \u2060' })]],
+  ['a U+2028 in a label', [incomplete({ label: 'Approve\u2028forged' })]],
+  ['an ESC in a label', [incomplete({ label: 'Approve\u001b[2J' })]],
 ]) {
   test(`a carded hold with ${why} is unknown and posts no card`, () => {
     const out = json([hold({ options: opts.map((o) => JSON.parse(JSON.stringify(o))) }), hold({ runId: 'run-2' })]);
