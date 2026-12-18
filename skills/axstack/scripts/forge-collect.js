@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { readFileSync } from 'node:fs';
-import { githubPrUrl } from './lib/strict-input.js';
+import { decodeUtf8, githubPrUrl, repoSlug } from './lib/strict-input.js';
 
 export const TERMS = ['pagination', 'head-base', 'checks', 'reviews', 'threads', 'merge-queue', 'merge-state'];
 
@@ -17,15 +17,22 @@ Read one pull request snapshot twice, read-only, and name its first real merge b
               mergeQueueEntry, reviewRequests, reviews, comments, reviewThreads
               and the last commit's statusCheckRollup contexts (first 100 of
               each). The second read is the re-read. No REST call is made.
-              Each read must return the requested number and repository
-              (nameWithOwner), and a url string exactly
+              --repo must pass the shared strict-input repoSlug grammar and
+              --pr must be a decimal safe positive integer whose canonical URL
+              passes githubPrUrl (1-15 digits); otherwise exit 1 before any gh
+              call. gh stdout must be strict UTF-8 without a byte order mark,
+              or that read fails as unavailable with a fixed reason.
+              Each read must return a number that is a safe positive integer of
+              at most 15 digits, a nameWithOwner passing repoSlug and a url
+              passing githubPrUrl: exactly
               https://github.com/<owner>/<name>/pull/<n> with no query,
               fragment, port, userinfo, percent-escape or trailing slash, where
-              n has 1-15 digits and no leading zero, naming the same repository
-              and number. Owner/name compare case-insensitively. A mismatch
-              fails that read as "returned pull request mismatch: <fields>",
-              naming number, repository, url, url repository or url number and
-              never the requested or returned values.
+              n has 1-15 digits and no leading zero. All of them must name the
+              requested repository and number. Owner/name compare with an
+              ASCII-only case fold (A-Z to a-z), never a Unicode one. A
+              mismatch fails that read as "returned pull request mismatch:
+              <fields>", naming number, repository, url, url repository or url
+              number and never the requested or returned values.
 --input FILE  Offline mode. Reads the saved responses of both reads (- for stdin):
               {pullRequest: <first read>, recheck: <re-read>}. Other keys are
               ignored. A failed call is saved as its error body plus
@@ -111,11 +118,13 @@ function options([mode, ...argv]) {
   }
   const live = '--repo' in args || '--pr' in args;
   if (live === '--input' in args) throw Error('use either --input or --repo with --pr');
-  if (live && !(/^[\w.-]+\/[\w.-]+$/.test(args['--repo'] ?? '') && /^[1-9]\d*$/.test(args['--pr'] ?? ''))) {
+  if (live && !(/^[1-9][0-9]*$/.test(args['--pr'] ?? '') && parseRequest(requestOf(args)))) {
     throw Error('expected --repo OWNER/NAME and --pr N');
   }
   return args;
 }
+
+const requestOf = args => ({ repo: args['--repo'], number: Number(args['--pr']) });
 
 function readInput(file) {
   const value = JSON.parse(readFileSync(file === '-' ? 0 : file, 'utf8'));
@@ -208,18 +217,31 @@ const AFFECTS = [
   { field: /^commits\b/, terms: ['checks'] }, { field: /^/, terms: ['pagination'] },
 ];
 
-const sameRepo = (value, repo) => typeof value === 'string' && value.toLowerCase() === repo.toLowerCase();
+// Fold ASCII A-Z only, because a Unicode case mapping lands look-alikes such as the Kelvin sign on ASCII.
+const asciiFold = text => text.replace(/[A-Z]/g, letter => String.fromCharCode(letter.charCodeAt(0) + 32));
+const sameSlug = (a, b) => asciiFold(a.owner) === asciiFold(b.owner) && asciiFold(a.name) === asciiFold(b.name);
+const prNumber = value => Number.isSafeInteger(value) && value > 0 && value < 1e15;
+const INVALID_REQUEST = 'invalid request';
 
-// Name the request fields a read does not match, never their values. A missing or malformed field mismatches.
-// The URL must parse exactly and agree with the request, so it cannot contradict number or nameWithOwner.
-function mismatches(response, { repo, number }) {
-  const repository = response.data?.repository, url = githubPrUrl(repository?.pullRequest?.url);
+// Validate before any join: repoSlug on the raw repo and a safe positive number, then the canonical URL through
+// githubPrUrl. Returns {repo: {owner, name}, pr: '<digits>'} or null.
+function parseRequest(request) {
+  const slug = repoSlug(request?.repo), number = request?.number;
+  if (!slug || !Number.isSafeInteger(number) || number < 1) return null;
+  return githubPrUrl(`https://github.com/${slug.owner}/${slug.name}/pull/${number}`);
+}
+
+// Name the request fields a read does not match, never their values. Each field passes its grammar before any
+// comparison, so only parsed values are compared; a missing or malformed field mismatches.
+function mismatches(response, { repo, pr }) {
+  const repository = response.data?.repository, number = repository?.pullRequest?.number;
+  const slug = repoSlug(repository?.nameWithOwner), url = githubPrUrl(repository?.pullRequest?.url);
   return [
-    repository?.pullRequest?.number !== number && 'number',
-    !sameRepo(repository?.nameWithOwner, repo) && 'repository',
+    !(prNumber(number) && String(number) === pr) && 'number',
+    !(slug && sameSlug(slug, repo)) && 'repository',
     !url && 'url',
-    url && !sameRepo(`${url.repo.owner}/${url.repo.name}`, repo) && 'url repository',
-    url && url.pr !== String(number) && 'url number',
+    url && !sameSlug(url.repo, repo) && 'url repository',
+    url && url.pr !== pr && 'url number',
   ].filter(Boolean);
 }
 
@@ -370,10 +392,16 @@ const blockersOf = terms => terms.filter(({ state }) => state === 'fail' || stat
 
 /**
  * Evaluate two saved snapshot reads into ordered terms, blockers, failed reads and a pr-gate --pr-file object.
- * An optional request {repo, number} fails each read that returned another pull request.
+ * An optional request {repo, number} fails each read that returned another pull request. Only an absent
+ * request (undefined or null) is offline; any other request that fails the grammar holds every term.
  */
 export function collect({ pullRequest, recheck }, request = null) {
-  const first = decode(pullRequest, request), second = decode(recheck, request);
+  const wanted = request == null ? null : parseRequest(request);
+  if (request != null && !wanted) {
+    const terms = TERMS.map(name => term(name, 'unknown', { reason: INVALID_REQUEST }));
+    return { terms, blockers: blockersOf(terms), reads: { pullRequest: INVALID_REQUEST, recheck: INVALID_REQUEST }, prFile: null };
+  }
+  const first = decode(pullRequest, wanted), second = decode(recheck, wanted);
   const reads = { pullRequest: first.failed, recheck: second.failed };
   if (first.failed) {
     const terms = TERMS.map(name => term(name, 'unknown', { reason: `pullRequest: ${first.failed}` }));
@@ -450,15 +478,18 @@ function read(variables) {
   try {
     const result = Bun.spawnSync(['gh', 'api', 'graphql', '-f', `query=${QUERY}`, ...variables],
       { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
-    return normalize(result.signalCode ? -1 : result.exitCode, result.stdout.toString(), result.stderr.toString());
+    // Strict UTF-8, so invalid bytes never become U+FFFD that both reads agree on.
+    const stdout = decodeUtf8(result.stdout);
+    if (stdout === null) return { unavailable: 'gh output is not valid UTF-8' };
+    return normalize(result.signalCode ? -1 : result.exitCode, stdout, result.stderr.toString());
   } catch (error) {
     return { unavailable: error.message.slice(0, 200) };
   }
 }
 
-function fetchLive(repo, number) {
-  const [owner, name] = repo.split('/');
-  const variables = ['-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${number}`];
+// Only a parsed request reaches gh, so every variable passed the shared grammar.
+function fetchLive({ repo: { owner, name }, pr }) {
+  const variables = ['-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${pr}`];
   const pullRequest = read(variables);
   return { pullRequest, recheck: read(variables) };
 }
@@ -470,8 +501,8 @@ export function main(argv) {
       return 0;
     }
     const args = options(argv);
-    const responses = args['--input'] ? readInput(args['--input']) : fetchLive(args['--repo'], args['--pr']);
-    const request = args['--input'] ? null : { repo: args['--repo'], number: Number(args['--pr']) };
+    const request = args['--input'] ? null : requestOf(args);
+    const responses = request ? fetchLive(parseRequest(request)) : readInput(args['--input']);
     const { terms, blockers, reads, prFile } = collect(responses, request);
     const output = { schemaVersion: 1, tool: 'forge-collect', mode: 'collect', terms, grantsAuthority: false, blockers, reads, prFile };
     console.log(JSON.stringify(output, null, args['--json'] ? 0 : 2));
