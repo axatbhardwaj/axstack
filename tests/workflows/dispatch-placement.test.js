@@ -1,0 +1,188 @@
+import { describe, expect, test } from 'bun:test';
+import { writeFileSync } from 'node:fs';
+import { join } from '../../src/posixpath.js';
+import { makeTempDir } from '../temp-dir.js';
+import { account, agy, hub, iso, NOW, scoped, settings, weekly } from './quota-fixtures.js';
+
+const SCRIPT = join(import.meta.dir, '../../skills/axstack/scripts/dispatch.js');
+const ASTRA = 'gpt-6.3-astra';
+const MINUTE = 60_000;
+
+function run(args) {
+  const r = Bun.spawnSync([process.execPath, SCRIPT, ...args], { stdout: 'pipe', stderr: 'pipe', timeout: 15000 });
+  const stdout = r.stdout.toString();
+  let json = null;
+  try { json = JSON.parse(stdout); } catch { /* usage errors print nothing */ }
+  return { exitCode: r.exitCode, stdout, stderr: r.stderr.toString(), json };
+}
+
+// Driver-host style capabilities; each provider offers every listed model with the listed efforts.
+function caps({ codexModels = [ASTRA, 'gpt-6.2-sol'], claudeModels = ['claude-opus-5-5', 'claude-fable-5-2'],
+  codexEfforts = ['low', 'medium', 'high'] } = {}) {
+  const provider = (id, option, models, efforts) => ({ providerInstanceId: id, driverKind: id, canRunChildTask: true,
+    canRunCrossProviderChildTask: true, models: models.map((m) => ({ id: m, options: [{ id: option, values: efforts }] })) });
+  return { providers: [provider('codex', 'reasoningEffort', codexModels, codexEfforts),
+    provider('claudeAgent', 'effort', claudeModels, ['low', 'medium', 'high']),
+    provider('antigravity', 'thought_level', ['gemini-4-neon'], ['low', 'medium', 'high'])] };
+}
+
+const host = (n, extra = {}) => ({ environmentId: `env-${n}`, label: n, projectId: `proj-${n}`,
+  readAt: iso(NOW - MINUTE), capabilities: caps(), ...extra });
+
+function fixture(linked, driver = caps({ codexModels: ['gpt-6.2-sol'] })) {
+  const dir = makeTempDir(join(Bun.env.TMPDIR ?? '/tmp', 'axstack-placement-'));
+  const write = (name, value) => {
+    const file = join(dir, name);
+    writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value));
+    return file;
+  };
+  const usage = [hub([account('c1', 'claudeAgent', [weekly(30), scoped('Fable', 20)]),
+    account('x1', 'codex', [weekly(20, 84, 'primary')])]), agy({ neonWeekly: 0.7 })];
+  const base = ['--council', '--phase', 'recovery', '--capabilities', write('caps.json', driver),
+    '--settings', write('settings.json', settings()), '--usage-file', write('usage.json', usage), '--now', iso(NOW), '--json'];
+  const linkedFile = linked === undefined ? null
+    : write('linked.json', Array.isArray(linked) ? { format: 'axstack-linked-capabilities/1', hosts: linked } : linked);
+  return { dir, write, base, linkedFile, withLinked: () => run([...base, '--linked-capabilities', linkedFile]),
+    without: () => run(base) };
+}
+
+const seats = (plan) => [...plan.proposals, ...plan.judges];
+
+describe('dispatch --linked-capabilities', () => {
+  test('places a seat the driver lacks on the one fresh linked host that serves it exactly', () => {
+    const fx = fixture([host('iobook')]);
+    const today = fx.without();
+    expect([today.exitCode, today.json.reason]).toEqual([2, expect.stringContaining(`lacks model ${ASTRA}`)]);
+    const r = fx.withLinked();
+    expect(r.exitCode).toBe(0);
+    const openai = seats(r.json).filter((s) => s.lab === 'openai');
+    expect(openai).toHaveLength(2);
+    for (const seat of openai) {
+      expect(seat.target).toEqual({ providerInstanceId: 'codex', model: ASTRA, options: { reasoningEffort: 'high' },
+        environmentId: 'env-iobook', projectId: 'proj-iobook' });
+      expect(seat.delegateArgs.target).toEqual(seat.target);
+      expect(seat.placement).toEqual({ environmentId: 'env-iobook', label: 'iobook', projectId: 'proj-iobook',
+        reason: expect.stringContaining(`lacks model ${ASTRA}`) });
+    }
+    expect(r.json.linkedHosts).toEqual([{ index: 0, environmentId: 'env-iobook', label: 'iobook', state: 'pass' }]);
+  });
+
+  test('seats the driver serves stay unplaced and keep their model, provider and options', () => {
+    const r = fixture([host('iobook')]).withLinked();
+    for (const seat of seats(r.json).filter((s) => s.lab !== 'openai')) {
+      expect(seat).not.toHaveProperty('placement');
+      expect(Object.keys(seat.target).sort()).toEqual(['model', 'options', 'providerInstanceId']);
+    }
+    expect(seats(r.json).map((s) => s.target.model)).toEqual(['claude-fable-5-2', ASTRA, 'gemini-4-neon',
+      'claude-fable-5-2', ASTRA, 'gemini-4-neon']);
+    const full = fixture([host('iobook')], caps());
+    const served = full.withLinked();
+    const plain = full.without();
+    expect(served.exitCode).toBe(0);
+    const { linkedHosts, ...rest } = served.json;
+    expect(linkedHosts).toHaveLength(1);
+    expect(rest).toEqual(plain.json);
+  });
+
+  test('two serving hosts place the seat on the first in file order', () => {
+    const r = fixture([host('iobook'), host('iobox')]).withLinked();
+    expect(r.exitCode).toBe(0);
+    for (const seat of seats(r.json).filter((s) => s.lab === 'openai')) expect(seat.placement.label).toBe('iobook');
+    expect(r.json.linkedHosts.map((h) => h.state)).toEqual(['pass', 'pass']);
+  });
+
+  test('absent everywhere or an option the host lacks holds with today\'s reason', () => {
+    for (const linked of [[host('iobook', { capabilities: caps({ codexModels: ['gpt-6.2-sol'] }) })],
+      [host('iobook', { capabilities: caps({ codexEfforts: ['low', 'medium'] }) })]]) {
+      const fx = fixture(linked);
+      const today = fx.without();
+      const r = fx.withLinked();
+      expect(r.exitCode).toBe(2);
+      expect(r.json.action).toBe('held');
+      expect(r.json.reason).toBe(today.json.reason);
+      expect(r.json.proposals).toBeUndefined();
+    }
+  });
+
+  test('stale, future, malformed and projectless hosts are reported unknown and never used', () => {
+    const bad = [host('stale', { readAt: iso(NOW - 15 * MINUTE - 1000) }), host('future', { readAt: iso(NOW + 1000) }),
+      host('caps', { capabilities: { providers: 'none' } }), host('noproject', { projectId: undefined }),
+      host('when', { readAt: 'not a date' }), 'not a host'];
+    const fx = fixture(bad);
+    const r = fx.withLinked();
+    expect(r.exitCode).toBe(2);
+    expect(r.json.reason).toBe(fx.without().json.reason);
+    expect(r.json.linkedHosts.map((h) => [h.index, h.state])).toEqual(bad.map((_, i) => [i, 'unknown']));
+    expect(r.json.linkedHosts.map((h) => h.reason)).toEqual([expect.stringMatching(/stale/), expect.stringMatching(/future/),
+      expect.stringMatching(/capabilities/), expect.stringMatching(/projectId/), expect.stringMatching(/readAt/),
+      expect.stringMatching(/host/)]);
+    const edge = fixture([...bad, host('iobox', { readAt: iso(NOW - 15 * MINUTE) })]).withLinked();
+    expect(edge.exitCode).toBe(0);
+    for (const seat of seats(edge.json).filter((s) => s.lab === 'openai')) expect(seat.placement.label).toBe('iobox');
+    expect(edge.json.linkedHosts.at(-1)).toEqual({ index: 6, environmentId: 'env-iobox', label: 'iobox', state: 'pass' });
+  });
+
+  test('a Fable seat the driver lacks is placed rather than replaced by the Opus fallback', () => {
+    const fx = fixture([host('iobook')], caps({ claudeModels: ['claude-opus-5-5'] }));
+    expect(fx.without().json.proposals[0].fallback.from).toBe('claude-fable-5-2');
+    const r = fx.withLinked();
+    expect(r.exitCode).toBe(0);
+    for (const seat of seats(r.json).filter((s) => s.lab === 'claude')) {
+      expect([seat.target.model, seat.placement.label, seat.fallback]).toEqual(['claude-fable-5-2', 'iobook', undefined]);
+    }
+  });
+
+  test('an unreadable or malformed file exits 1', () => {
+    const fx = fixture([host('iobook')]);
+    for (const content of ['not json', '[]', { format: 'other', hosts: [] }, { format: 'axstack-linked-capabilities/1' }]) {
+      const file = fx.write('bad.json', typeof content === 'string' ? content : JSON.stringify(content));
+      const r = run([...fx.base, '--linked-capabilities', file]);
+      expect([r.exitCode, r.stdout], String(content)).toEqual([1, '']);
+    }
+    const missing = run([...fx.base, '--linked-capabilities', join(fx.dir, 'absent.json')]);
+    expect([missing.exitCode, missing.stdout]).toEqual([1, '']);
+  });
+
+  test('the flag is council only and needs --capabilities', () => {
+    const fx = fixture([host('iobook')]);
+    const flag = ['--linked-capabilities', fx.linkedFile];
+    const tail = fx.base.slice(5);
+    for (const [args, message] of [
+      [['--role', 'axstack-author', ...flag, ...fx.base.slice(3)], '--linked-capabilities applies only to --council'],
+      [['--race', 'standard', ...flag, ...fx.base.slice(3)], '--race does not take --linked-capabilities'],
+      [['--council', ...flag, ...tail], '--linked-capabilities requires --capabilities'],
+      [['--council', '--evidence', fx.linkedFile, ...flag], '--evidence takes only'],
+    ]) {
+      const r = run(args);
+      expect([r.exitCode, r.stdout], args.join(' ')).toEqual([1, '']);
+      expect(r.stderr, args.join(' ')).toContain(message);
+    }
+  });
+
+  test('Council evidence built from a placed plan passes --evidence unchanged', () => {
+    const fx = fixture([host('iobook')]);
+    const plan = fx.withLinked().json;
+    const sha = (text) => new Bun.CryptoHasher('sha256').update(text).digest('hex');
+    const brief = `${plan.seatRules} Frozen brief`;
+    const packet = `${plan.seatRules}\n## A\none\n## B\ntwo\n## C\nthree`;
+    const seat = (s, run, extra) => ({ lab: s.lab, model: s.target.model, effort: Object.values(s.target.options)[0], run,
+      ...extra });
+    const ranks = [['B', 'C', 'A'], ['A', 'C', 'B'], ['B', 'A', 'C']];
+    const evidence = { format: 'axstack-council-evidence/1', phase: 'recovery', briefDigest: sha(brief), packetDigest: sha(packet),
+      brief, packet,
+      proposals: plan.proposals.map((s, i) => seat(s, `p${i}`, { label: plan.blindLabels[i], briefDigest: sha(brief) })),
+      judges: plan.judges.map((s, i) => seat(s, `j${i}`, { packetDigest: sha(packet), rank: ranks[i],
+        objections: [{ label: ranks[i][2], evidence: 'The proposal omits a rollback check.' }], strongestIdea: 'keep it' })) };
+    const r = run(['--council', '--phase', 'recovery', '--evidence', fx.write('evidence.json', evidence), '--json']);
+    expect([r.exitCode, r.json.action]).toEqual([0, 'valid']);
+  });
+
+  test('--help documents the flag, its file shape, freshness, order and read-only use', () => {
+    const r = run(['--help']);
+    expect(r.exitCode).toBe(0);
+    for (const token of ['--linked-capabilities FILE', 'axstack-linked-capabilities/1', 'environmentId', 'projectId',
+      'readAt', '15 minutes', 'file order', 'linkedHosts', 'placement', 'only reads']) {
+      expect(r.stdout).toContain(token);
+    }
+  });
+});
