@@ -27,10 +27,13 @@ Terms, in this order: ${TERMS.join(', ')} ({term, state, evidence}; state pass|f
               read (else unknown: the read may be partial). Missing source fields are unknown.
   author      the source message has createdBy "user". T3 relays from agents (type user_message with
               createdBy "agent") and any other author fail. A missing author or message is unknown.
-  quote       reference.quote is a verbatim, case-sensitive substring of the source message text.
-  scope       action (case-insensitive), repo and target (case-sensitive) each appear in the quote as
-              whole names: not inside a longer name of letters, digits, _, -, /, @, : or a dot that
-              continues the name (a sentence-final dot ends it). Otherwise the reference is widened.
+  quote       reference.quote appears verbatim (case-sensitive) in the source message text as a whole
+              name run: it neither starts nor ends inside a longer token (see name boundaries below).
+  scope       action (case-insensitive), repo and target (case-sensitive) each appear as whole names
+              in the quote and in the source message text. Otherwise the reference is widened.
+  Name boundaries: a name is never preceded by a letter, digit, _, -, /, @, : or dot, and never
+  followed by a letter, digit, _, -, /, @, : or by a dot that continues the name (a dot then another
+  name character, including a second dot). Only a sentence-final dot ends a name.
   expiry      expiresAt (zoned ISO) is after --now; absent is n/a; unparseable is unknown.
   revocation  the source message itself, or a createdBy "user" message after it by position or by
               createdAt, that names a stem of an action word (merge also matches merging) together with
@@ -49,9 +52,10 @@ const nonblank = value => typeof value === 'string' && value.trim().length > 0;
 const missing = value => value === undefined || value === null;
 const term = (name, state, evidence) => ({ term: name, state, evidence });
 const literal = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const NAME = 'A-Za-z0-9_/@:.-';
 // A name ends only at a character that cannot continue it, so a longer name never matches a shorter one.
 const wholeWord = (needle, haystack, flags = '') =>
-  new RegExp(`(?<![A-Za-z0-9_/@:.-])${literal(needle.trim())}(?![A-Za-z0-9_/@:-])(?!\\.[A-Za-z0-9_])`, flags).test(haystack);
+  new RegExp(`(?<![${NAME}])${literal(needle.trim())}(?![A-Za-z0-9_/@:-])(?!\\.[${NAME}])`, flags).test(haystack);
 const stems = action => action.split(/[^A-Za-z]+/).filter(w => w.length >= 3)
   .map(w => new RegExp(`(?<![A-Za-z0-9_])${w.length > 4 ? w.replace(/e$/i, '') : w}`, 'i'));
 
@@ -83,15 +87,16 @@ function authorTerm(message) {
 
 function quoteTerm(message, quote) {
   if (!message || typeof message.text !== 'string' || missing(quote)) return term('quote', 'unknown', { quote });
-  return term('quote', nonblank(quote) && message.text.includes(quote) ? 'pass' : 'fail', { quote });
+  return term('quote', nonblank(quote) && wholeWord(quote, message.text) ? 'pass' : 'fail', { quote });
 }
 
-function scopeTerm({ action, repo, target, quote }) {
+function scopeTerm({ action, repo, target, quote }, message) {
   const evidence = { action, repo, target };
   const fields = [action, repo, target];
   if (fields.some(missing) || missing(quote)) return term('scope', 'unknown', evidence);
-  const ok = nonblank(quote) && fields.every(f => nonblank(f)) &&
-    wholeWord(action, quote, 'i') && wholeWord(repo, quote) && wholeWord(target, quote);
+  const named = text => wholeWord(action, text, 'i') && wholeWord(repo, text) && wholeWord(target, text);
+  const text = typeof message?.text === 'string' ? message.text : null;
+  const ok = nonblank(quote) && fields.every(f => nonblank(f)) && named(quote) && (text === null || named(text));
   return term('scope', ok ? 'pass' : 'fail', ok ? evidence : { ...evidence, issue: 'widened beyond the quoted words' });
 }
 
@@ -125,7 +130,7 @@ export function checkReference(input, { now }) {
     found.source,
     authorTerm(found.message),
     quoteTerm(found.message, reference.quote),
-    scopeTerm(reference),
+    scopeTerm(reference, found.message),
     expiryTerm(reference.expiresAt, now),
     revocationTerm(found, reference.action),
   ];
