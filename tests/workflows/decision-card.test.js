@@ -46,9 +46,8 @@ test('three owner holds in give one card out; automatable codes never reach it',
     ['review', 'Rerun the flaky check'],
     ['Consent', 'Rebase onto main'],
   ]);
-  const text = batch(mixed).out;
   for (const action of ['Rerun the flaky check', 'Rebase onto main']) {
-    expect(text.slice(0, text.indexOf('automatable'))).not.toContain(action);
+    expect(JSON.stringify(out.cards)).not.toContain(action);
   }
 });
 
@@ -68,23 +67,24 @@ test('one card per owner, owners and items in input order', () => {
   ]);
 });
 
-test('the card text is numbered with the Recommended option first and every downside', () => {
+test('batch prints only JSON: a numbered card, the Recommended option first, every downside', () => {
   const extra = { label: 'Edit first', recommended: false, downside: 'Needs another draft' };
-  const result = batch([hold({ options: [...options, extra] })]);
+  const holds = [hold({ options: [...options, extra] })];
+  const result = batch(holds);
   expect(result.code).toBe(2);
-  expect(result.out).toBe([
-    'Decision card for owner-a',
-    '1. Post the release note [consent, run-1, t3-thread://env-1/thread-1]',
-    '   a. Approve as drafted (Recommended). Downside: Ships without a second read',
-    '   b. Wait a day. Downside: Delays the merge by a day',
-    '   c. Edit first. Downside: Needs another draft',
-    '',
-  ].join('\n'));
+  expect(result.out).toBe(batch(holds, '--json').out);
+  expect(JSON.parse(result.out).cards).toEqual([{ owner: 'owner-a', items: [{
+    number: 1, runId: 'run-1', threadLink: 't3-thread://env-1/thread-1', code: 'consent', owner: 'owner-a',
+    action: 'Post the release note', options: [options[1], options[0], extra],
+  }] }]);
 });
 
-test('automatable holds are listed in text, not carded', () => {
-  const result = batch([hold({ code: 'review', options: [] })]);
-  expect(result).toMatchObject({ code: 2, out: 'automatable review:owner-a run-1: Post the release note\n' });
+test('automatable holds are listed in the JSON, not carded', () => {
+  const holds = [hold({ code: 'review', options: [] })];
+  const result = batch(holds);
+  expect(result.code).toBe(2);
+  expect(result.out).toBe(batch(holds, '--json').out);
+  expect(JSON.parse(result.out)).toMatchObject({ cards: [], automatable: [{ code: 'review', runId: 'run-1' }] });
 });
 
 test('no holds pass with no card', () => {
@@ -186,7 +186,8 @@ test('only deferred holds post no card and pass', () => {
   expect(out).toMatchObject({ code: 0, cards: [] });
   expect(out.deferred).toHaveLength(1);
   expect(out.terms.map((t) => t.state)).toEqual(['pass', 'n/a', 'pass', 'pass']);
-  expect(batch([hold({ independentWorkOpen: true })]).out).toBe('deferred consent:owner-a run-1: Post the release note\n');
+  const holds = [hold({ independentWorkOpen: true })];
+  expect(batch(holds).out).toBe(batch(holds, '--json').out);
 });
 
 test('duplicate holds by action and run collapse', () => {
@@ -235,7 +236,7 @@ for (const [why, opts] of [
     expect(out).toMatchObject({ code: 2, cards: null });
     expect(state(out, 'options')).toBe('unknown');
     expect(out.terms[1].evidence).toBe('run-1 hold 1');
-    expect(batch([hold({ options: opts })]).out).toBe('options unknown: run-1 hold 1\n');
+    expect(batch([hold({ options: opts })]).out).toBe(batch([hold({ options: opts })], '--json').out);
   });
 }
 
@@ -264,12 +265,7 @@ for (const [why, pair] of [
     expect(out.automatable.map((h) => h.runId)).toEqual(['run-2']);
     expect(out.terms.map((t) => t.state)).toEqual(['unknown', 'n/a', 'unknown', 'unknown']);
     expect(out.terms[2].evidence).toBe('1 conflicting duplicate(s) withheld');
-    expect(batch(pair).out).toBe([
-      'duplicates unknown: run-1 hold 2',
-      'automatable unknown: 1 conflicting duplicate(s) withheld',
-      'owner unknown: 1 conflicting duplicate(s) withheld',
-      '',
-    ].join('\n'));
+    expect(batch(pair).out).toBe(batch(pair, '--json').out);
   });
 }
 
