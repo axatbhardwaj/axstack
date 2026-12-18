@@ -551,10 +551,11 @@ const otherRepo = { out: JSON.stringify(liveRead({}, 'other-owner/other-repo')) 
 const otherHost = { out: JSON.stringify(liveRead({ url: 'https://ghe.example.test/example/repo/pull/7' })) };
 const unnamed = { out: JSON.stringify({ data: { repository: { pullRequest: pullRequest() } } }) };
 for (const [name, read, request, field] of [
-  ['two stable responses for PR 9 when PR 8 was requested', otherPr, ['--repo', 'example/repo', '--pr', '8'], 'number'],
+  ['two stable responses for PR 9 when PR 8 was requested', otherPr, ['--repo', 'example/repo', '--pr', '8'],
+    'number, url number'],
   ['two stable responses for another repository', otherRepo, undefined, 'repository'],
-  ['two stable responses from another URL host', otherHost, undefined, 'host'],
-  ['two stable responses without repository name or URL', unnamed, undefined, 'repository, host'],
+  ['two stable responses from another URL host', otherHost, undefined, 'url'],
+  ['two stable responses without repository name or URL', unnamed, undefined, 'repository, url'],
 ]) {
   test(`returned PR: ${name} exit 2 with a blocker naming ${field}`, () => {
     const { code, data } = live({ pr: read, recheck: read }, request);
@@ -568,11 +569,59 @@ for (const [name, read, request, field] of [
 test('returned PR: a re-read for PR 9 holds every term and keeps the first read', () => {
   const { code, data } = live({ recheck: otherPr });
   expect([code, allUnknown(data), data.prFile?.headRefOid]).toEqual([2, true, HEAD]);
-  expect(data.reads).toEqual({ pullRequest: null, recheck: 'returned pull request mismatch: number' });
+  expect(data.reads).toEqual({ pullRequest: null, recheck: 'returned pull request mismatch: number, url number' });
 });
 
 test('returned PR: repository case differences still match', () => {
   const { code, data } = live({ pr: { out: JSON.stringify(liveRead({}, 'Example/Repo')) },
     recheck: { out: JSON.stringify(liveRead({}, 'Example/Repo')) } }, ['--repo', 'EXAMPLE/repo', '--pr', '7']);
   expect([code, JSON.stringify(data)]).toEqual([0, JSON.stringify(CLEAN_OUTPUT)]);
+});
+
+// The returned URL must be exactly https://github.com/<owner>/<name>/pull/<n> and agree with number,
+// nameWithOwner and the request, so a contradictory or coerced URL fails that read and never exits 0 or 1.
+const ok = 'https://github.com/example/repo/pull/7';
+const withUrl = url => ({ out: JSON.stringify(liveRead({ url })) });
+const withoutUrl = { out: JSON.stringify({ data: { repository: { nameWithOwner: 'example/repo',
+  pullRequest: pullRequest() } } }) };
+const URL_CASES = [
+  ['a URL for PR 8', withUrl('https://github.com/example/repo/pull/8'), 'url number'],
+  ['a URL for another repository', withUrl('https://github.com/other/repo/pull/7'), 'url repository'],
+  ['an array holding the matching URL', withUrl([ok]), 'url'],
+  ['an object with a toString key', withUrl({ toString: 0 }), 'url'],
+  ['a number URL', withUrl(7), 'url'],
+  ['a null URL', withUrl(null), 'url'],
+  ['a missing URL', withoutUrl, 'url'],
+  ...[['a query', `${ok}?x=1`], ['a fragment', `${ok}#x`], ['a port', 'https://github.com:443/example/repo/pull/7'],
+    ['userinfo', 'https://u@github.com/example/repo/pull/7'], ['a percent-escape', 'https://github.com/example/rep%6F/pull/7'],
+    ['a trailing slash', `${ok}/`], ['a leading zero', 'https://github.com/example/repo/pull/07'],
+    ['sixteen digits', 'https://github.com/example/repo/pull/1234567890123456'], ['http', 'http://github.com/example/repo/pull/7'],
+    ['an upper-case host', 'https://GitHub.com/example/repo/pull/7'], ['a trailing newline', `${ok}\n`],
+    ['a full-width digit', 'https://github.com/example/repo/pull/\uFF17'], ['a zero-width space', `${ok}\u200B`],
+  ].map(([name, url]) => [`a URL with ${name}`, withUrl(url), 'url']),
+];
+for (const [name, read, field] of URL_CASES) {
+  const reason = `returned pull request mismatch: ${field}`;
+  test(`returned URL: ${name} on the first read fails that read and exits 2`, () => {
+    const { code, data } = live({ pr: read });
+    expect([code, data?.prFile, allUnknown(data), data?.reads.pullRequest]).toEqual([2, null, true, reason]);
+  });
+  test(`returned URL: ${name} on the re-read only fails the re-read and exits 2`, () => {
+    const { code, data } = live({ recheck: read });
+    expect([code, allUnknown(data), data?.prFile?.headRefOid, data?.reads]).toEqual([2, true, HEAD,
+      { pullRequest: null, recheck: reason }]);
+  });
+}
+
+for (const [name, read, field] of URL_CASES.slice(0, 2)) {
+  test(`returned URL: ${name} on both reads exits 2 naming ${field} and no value`, () => {
+    const { code, data } = live({ pr: read, recheck: read });
+    expect([code, data?.prFile, data?.reads.pullRequest]).toEqual([2, null, `returned pull request mismatch: ${field}`]);
+    for (const value of ['other', '/pull/']) expect(JSON.stringify(data)).not.toContain(value);
+  });
+}
+
+test('returned URL: owner and name in the URL compare case-insensitively', () => {
+  const read = withUrl('https://github.com/Example/REPO/pull/7');
+  expect(live({ pr: read, recheck: read }).code).toBe(0);
 });
