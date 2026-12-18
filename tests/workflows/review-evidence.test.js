@@ -67,6 +67,31 @@ const snapshot = () => ({
 });
 const full = changes => facts({ ...snapshot(), ...changes }).terms['full-review'];
 
+test('full review accepts uppercase scope and digest', () => {
+  expect(full({ comments: [marker({ scope: 'FULL', digest: digest.toUpperCase() })] }).status).toBe('pass');
+});
+
+test('retargeting a child preserves review only for the same head and verified patch', () => {
+  const tree = prior + '^{tree}';
+  const merged = git('commit-tree', tree, '-m', 'merge parent', '-p', base, '-p', prior);
+  const squash = git('commit-tree', tree, '-m', 'squash parent', '-p', base);
+  const amended = git('commit-tree', head + '^{tree}', '-m', 'amend child', '-p', prior);
+  const reviewed = { base: prior, digest: packet(prior, head).digest };
+  function retarget(from, to = head, fields = {}) {
+    const pr = { ...snapshot(), baseRefOid: from, headRefOid: to, comments: [marker({ ...reviewed, ...fields })] };
+    return facts(pr, undefined, to, from).terms['full-review'];
+  }
+  expect(retarget(squash)).toMatchObject({ status: 'fail', evidence: { markers: [{ reasons: ['base', 'digest'] }] } });
+  expect(retarget(merged, amended).status).toBe('fail');
+  for (const fields of [
+    { digest: packet(merged, head).digest }, { base: prior.slice(0, 8) }, { base: 'f'.repeat(head.length) },
+    { base: git('rev-parse', tree) },
+  ]) expect(retarget(merged, head, fields).status).toBe('fail');
+  expect(retarget(merged)).toMatchObject({
+    status: 'pass', evidence: { markers: [{ patchEquivalent: true, reasons: [] }] },
+  });
+});
+
 test('full review rejects deltas, copied markers, short SHAs and non-independent labs', () => {
   const delta = packet(prior, head);
   for (const comment of [
@@ -102,6 +127,9 @@ test('incomplete history, ineligible reviews and ambiguous ancestry hold', () =>
   const from = merge(head, sibling);
   const result = facts({ ...snapshot(), baseRefOid: from }, undefined, merge(sibling, head), from);
   expect(result.terms['full-review'].status).toBe('unknown');
+  const entrypoint = result.terms['entrypoint-evidence'];
+  expect(entrypoint).toMatchObject({ status: 'unknown', evidence: { reason: 'no unique merge-base' } });
+  expect(entrypoint.evidence.bases.sort()).toEqual([head, sibling].sort());
 });
 
 const proof = () => ({
