@@ -27,9 +27,9 @@ send authority.
    iobook, iobox, iosatellite and axat-vps** in `functions.exec` or native
    fallback. Report unsettled-thread coverage per host, unknown activity and
    exact IDs/links. Never infer unseen owners idle. Prefer native inventory to
-   snapshots. Avoid SQLite and provider CLIs. Use native wait state. Optional
+   snapshots. Avoid SQLite and provider CLIs. Use native T3 wait state. Optional
    readback checks local receipts against the latest run. Missing evidence
-   stays unknown. SSH is only for step 5 workflow health or fixed
+   is unknown. SSH is only for step 5 workflow health or fixed
    `wait-record.js ssh-argv` in explicit recovery/send-check. Read flagged
    owners with `t3_thread_read`, queue with `t3_queue` (`list`, bounded
    `cursor`, incomplete pages unknown), questions with `t3_pending_request`
@@ -51,8 +51,8 @@ send authority.
    `axstack-load-probe` may start under the binding's slot key. Never change
    runs, clear holds or edit host config.
 
-For offline status read [observations](references/observations.md) and
-[voa.js](scripts/voa.js) `--help`. See [verification](references/verification.md).
+Read [observations](references/observations.md) before offline status. See
+[voa.js](scripts/voa.js) `--help` and [verification](references/verification.md).
 
 ## Join
 
@@ -72,8 +72,8 @@ For offline status read [observations](references/observations.md) and
 
 Lead with time (IST), counts and coverage on one screen. For periodic dashboards
 use T3 `html_preview` then `html_render` inline (transparent page/wrapper,
-34% theme-card tint, opaque text/marks, no private observations). Include links
-and gaps on partial returns.
+34% theme-card tint, opaque text/marks, no private observations). Include action
+links and gaps on partial returns.
 
 1. **Needs you:** exact action and full PR/ticket/native thread link, oldest first.
 2. **Blocked on others:** who, what, since when and links.
