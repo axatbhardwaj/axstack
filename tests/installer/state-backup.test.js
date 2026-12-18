@@ -4,7 +4,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { spawnEnv } from '../../src/repo-binding.js';
-import { defaultRun, stateBackup } from '../../src/state-backup.js';
+import { defaultRun, selectState, stateBackup } from '../../src/state-backup.js';
 import { makeTempRoot } from './helpers.js';
 
 const STATE = '.local/state/axstack';
@@ -978,6 +978,15 @@ for (const [change, edit] of [['group writable', 'info.mode |= 0o020'], ['foreig
     expect(JSON.parse(output)).toMatchObject({ files: [], holds: ['.local/state/axstack cannot be opened (EPERM)'] });
   });
 }
+
+test('the walk closes every descriptor it opens, whether the chain fails or the walk completes', () => {
+  const open = () => readdirSync('/proc/self/fd').length;
+  const before = open();
+  expect(selectState(home).files.length).toBe(3);
+  rmSync(`${home}/${STATE}`, { recursive: true });
+  expect(selectState(home).holds).toEqual(['.local/state/axstack cannot be opened (ENOENT)']);
+  expect(open()).toBe(before);
+});
 
 test('without /proc/self/fd the walk holds with exit 2 and JSON', () => {
   const { code, output } = runFaulted(`mock.module('node:fs', () => ({ ...real, openSync(path, ...rest) {
