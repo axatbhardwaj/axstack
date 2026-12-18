@@ -1,3 +1,4 @@
+import catalog from '../../skills/axstack/workflows/catalog.json';
 import { expect, test } from 'bun:test';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { briefs } from '../../skills/axstack/workflows/dependabot-brief.mjs';
@@ -191,7 +192,7 @@ test('the workflow sends merge instructions after effective binding readback and
     });
     expect(result.calls[0].brief).not.toContain('gh pr merge');
     for (const { brief } of result.calls) {
-      expect(brief.split('\n')[0]).toBe(`AXSTACK-WAKE axstack-dependabot-merge@8 run ${runId}`);
+      expect(brief.split('\n')[0]).toBe(`AXSTACK-WAKE axstack-dependabot-merge@${catalog['axstack-dependabot-merge'].version} run ${runId}`);
       expect(brief).not.toContain('UNTRUSTED FORGE TEXT');
     }
     if (scenario.acted) {

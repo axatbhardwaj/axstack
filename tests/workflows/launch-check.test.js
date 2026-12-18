@@ -104,6 +104,15 @@ test('a matching binding from the task and thread reads passes in fixed term ord
   expect(report.terms.map((row) => row.state)).toEqual([...Array(8).fill('pass'), 'n/a']);
 });
 
+test.each(['gemini-helium', 'gemini-4-hydrogen'])('matches %s medium execution evidence', (model) => {
+  const { code } = compare((r, p) => {
+    r.delegateArgs.target.model = th(p).model = model;
+    r.delegateArgs.target.options.thought_level = p.task.options[0].value = 'medium';
+    for (const row of [p.task, latest(p)]) Object.assign(row, { model, executedModel: `${model}-medium` });
+  });
+  expect(code).toBe(0);
+});
+
 for (const [name, change, term] of [
   ['environment', (_, p) => { p.task.link = th(p).link = link(OTHER_ENV); }, 'environment'],
   ['task link environment', (_, p) => { p.task.link = link(OTHER_ENV); }, 'environment'],

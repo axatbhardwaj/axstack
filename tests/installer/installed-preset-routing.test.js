@@ -10,7 +10,7 @@ function liveCapabilities({
   codexModels = ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6-luna'],
   codexEfforts = ['medium', 'high'],
   claudeModels = ['claude-opus-5-5', 'claude-fable-5-2', 'claude-haiku-5-5'],
-  googleModels = ['gemini-4-neon', 'gemini-4-hydrogen'],
+  googleModels = ['gemini-4-neon', 'gemini-helium'],
 } = {}) {
   return {
     providers: [
@@ -81,6 +81,9 @@ test('installed mixed v2 roles align with installed dispatch.js authority and ho
   // The installed scout role is the scouting panel's OpenAI seat.
   const scout = JSON.parse(runCli(dispatchScript, ['--role', 'axstack-scout', '--tokens', '1000', ...baseArgs], options).out);
   expect(scout).toMatchObject({ action: 'pick', role: 'axstack-scout', phase: 'scout' });
+  expect(scout.proposals.find((s) => s.lab === 'google').target).toEqual({
+    providerInstanceId: 'antigravity', model: 'gemini-helium', options: { thought_level: 'medium' },
+  });
   const openaiSeat = scout.proposals.find((s) => s.lab === 'openai').target;
   expect([openaiSeat.model, openaiSeat.options.reasoningEffort])
     .toEqual([installed['axstack-scout'].model, installed['axstack-scout'].thinkingOptionId]);

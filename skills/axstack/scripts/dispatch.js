@@ -70,7 +70,7 @@ Capabilities: every role checks --capabilities and the re-read with one strict v
   network service for them.
 Race: supply --capabilities FILE or --catalog-dir DIR and use enabled settings instances.
   Unknown quota holds the race. Standard binds Astra medium and Neon medium authors. Budget binds Sol high
-  and Hydrogen medium. Both add fresh read-only high cross-challenges by the opposing writing lab,
+  and Helium medium. Both add fresh read-only high cross-challenges by the opposing writing lab,
   an Astra medium verifier and an Opus high formal review outside both writing labs. Any blocked
   model, effort, provider, capability, instance, quota or review cap holds every slot with fixed
   codes. Only the two authors get worktree delegateArgs. Rerun before each delegate_task. A plan

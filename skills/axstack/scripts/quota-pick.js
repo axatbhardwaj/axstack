@@ -12,16 +12,19 @@ const MODELS = {
   sonnet: ['claude', 'claudeAgent', 'claude-sonnet-5-5', 'effort'],
   luna: ['openai', 'codex', 'gpt-6-luna', 'reasoningEffort'],
   terra: ['openai', 'codex', 'gpt-6.1-terra', 'reasoningEffort'],
+  helium: ['google', 'antigravity', 'gemini-helium', 'thought_level'],
   hydrogen: ['google', 'antigravity', 'gemini-4-hydrogen', 'thought_level'],
 };
 // Scoped models serve only these roles or seats, so that a cheaper or narrower model never takes another role.
+const DISCOVERY_SCOPES = ['proposal:scout', 'proposal:research', 'proposal:budget-research', 'race-author'];
 const SCOPES = {
   sol: ['axstack-author', 'proposal:research'],
   haiku: ['axstack-sweeper', 'proposal:scout', 'proposal:budget-research'],
   sonnet: ['proposal:research'],
   luna: ['proposal:scout'],
   terra: ['proposal:budget-research'],
-  hydrogen: ['proposal:scout', 'proposal:research', 'proposal:budget-research', 'race-author'],
+  helium: DISCOVERY_SCOPES,
+  hydrogen: DISCOVERY_SCOPES,
 };
 // Efforts a model may hold per scope, so that a race-only or research-only effort never reaches another role.
 const SCOPED_EFFORTS = {
@@ -32,9 +35,9 @@ const SCOPED_EFFORTS = {
 export const MAINTENANCE_TOKENS = 80000;
 // Proposal models per Council phase. Discovery proposes at medium while decisions and recovery use high.
 export const COUNCIL_PHASES = {
-  scout: { effort: 'medium', seats: { claude: 'haiku', openai: 'luna', google: 'hydrogen' } },
-  research: { effort: 'medium', seats: { claude: 'sonnet', openai: 'sol', google: 'hydrogen' } },
-  'budget-research': { effort: 'medium', seats: { claude: 'haiku', openai: 'terra', google: 'hydrogen' } },
+  scout: { effort: 'medium', seats: { claude: 'haiku', openai: 'luna', google: 'helium' } },
+  research: { effort: 'medium', seats: { claude: 'sonnet', openai: 'sol', google: 'helium' } },
+  'budget-research': { effort: 'medium', seats: { claude: 'haiku', openai: 'terra', google: 'helium' } },
   alignment: { effort: 'high', seats: { claude: 'opus', openai: 'astra', google: 'neon' } },
   spec: { effort: 'high', seats: { claude: 'fable', openai: 'astra', google: 'neon' } },
   tickets: { effort: 'high', seats: { claude: 'opus', openai: 'astra', google: 'neon' } },
@@ -88,7 +91,7 @@ const LAB_PATTERNS = [
   ['openai', /^gpt-\d+(\.\d+)*-(astra|sol|luna|terra)$/],
   ['claude', /^claude-(fable|opus|sonnet|haiku)-\d+(-\d+)*$/],
   // Google has pinned models only, so that any other Google ID fails closed.
-  ['google', new RegExp(`^(${MODELS.neon[2]}|${MODELS.hydrogen[2]})$`)],
+  ['google', new RegExp(`^(${MODELS.neon[2]}|${MODELS.helium[2]}|${MODELS.hydrogen[2]})$`)],
 ];
 
 // A lab by exact name or by complete model ID, so that a provider, proxy or alias never stands in for a lab.
@@ -153,10 +156,12 @@ export function assertAllowed(target, scope = undefined) {
   const value = entries[0]?.[1];
   const family = /^claude-sonnet-/.test(target?.model) ? 'sonnet' : /^gpt-[\d.]+-sol$/.test(target?.model) ? 'sol'
     : KEY_BY_MODEL[target?.model];
+  if (/^gemini-/i.test(target?.model) && !family) throw Error('unknown Gemini model');
   if (SCOPES[family] && !SCOPES[family].includes(scope)) {
     throw Error(`${target.model} targets are limited to ${SCOPES[family].join(', ')}`);
   }
-  const allowed = /^claude-haiku-/.test(target?.model) ? ['medium'] : ['medium', 'high'];
+  if (family === 'helium' && entries[0]?.[0] !== 'thought_level') throw Error('Helium requires thought_level');
+  const allowed = family === 'helium' || /^claude-haiku-/.test(target?.model) ? ['medium'] : ['medium', 'high'];
   if (entries.length !== 1 || !allowed.includes(value)) throw Error(`banned effort ${value} for ${target?.model}`);
   const scoped = SCOPED_EFFORTS[family]?.[scope];
   if (scoped && !scoped.includes(value)) throw Error(`${target.model} effort in ${scope} is limited to ${scoped.join(', ')}`);

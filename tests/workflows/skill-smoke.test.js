@@ -432,6 +432,24 @@ function checkSafetyGates(base) {
     if (repoRel === 'skills/axstack/scripts/quota-pace.js') {
       geminiText = geminiText.replaceAll('/^(gemini-|neon)/i', 'neon-bucket-re');
     }
+    // Mask only the rejection guard, because it identifies unsupported model names.
+    if (repoRel === 'skills/axstack/scripts/model-binding.js') {
+      geminiText = geminiText.replace(
+        "if (typeof model === 'string' && model.startsWith('gemini-') && !modelFamily(model)) return null;",
+        'reject-unknown-model',
+      );
+    }
+    if ([
+      'skills/axstack/scripts/quota-pick.js',
+      'skills/axstack/workflows/bundles/axstack-dependabot-merge-v9.mjs',
+      'skills/axstack/workflows/bundles/axstack-fleet-cleanup-v9.mjs',
+      'skills/axstack/workflows/bundles/axstack-release-reinstall-v10.mjs',
+    ].includes(repoRel)) {
+      geminiText = geminiText.replace(
+        /if \(\/\^gemini-\/i\.test\(target\?\.model\) && !family\)\s+throw Error\((['"])unknown Gemini model\1\);/,
+        'reject-unknown-model',
+      );
+    }
     // The attribution check names vendors to detect self-identification, not to bind a model.
     if (repoRel === 'skills/axstack/scripts/council-evidence.js') {
       geminiText = geminiText.replace('(Claude|GPT|ChatGPT|Gemini|Codex|OpenAI|Anthropic|Google)', 'vendor-names');
@@ -627,6 +645,28 @@ test('fixture: safety gates catch retired runtime, predecessor, host paths, read
     'skills/axstack/references/contracts.md': 'Dispatch gemini-4.1-neon.\n',
   });
   expect(checkSafetyGates(leakedGemini).length).toBeGreaterThan(0);
+});
+
+test('fixture: only quota sources may reject unknown Gemini models without flagging the guard', () => {
+  const script = 'skills/axstack/scripts/quota-pick.js';
+  const bundle = 'skills/axstack/workflows/bundles/axstack-fleet-cleanup-v9.mjs';
+  const other = 'skills/axstack/workflows/bundles/other.mjs';
+  const guard = "if (/^gemini-/i.test(target?.model) && !family) throw Error('unknown Gemini model');";
+  const bundled = guard.replace(' throw', '\n    throw').replaceAll("'", '"');
+  const scan = (path, text) => checkSafetyGates(makeRepo({ ...VALID_REPO, [path]: text }));
+  const binding = 'skills/axstack/scripts/model-binding.js';
+  const reject = "if (typeof model === 'string' && model.startsWith('gemini-') && !modelFamily(model)) return null;";
+  expect(scan(binding, reject)).toEqual([]);
+  expect(scan(other, reject)).toHaveLength(1);
+  expect(scan(binding, "model.startsWith('gemini-')")).toHaveLength(1);
+  expect(scan(script, '/^gemini-/i.test(target?.model)')).toHaveLength(1);
+  for (const [path, text] of [[script, guard], [bundle, bundled]]) {
+    expect(scan(path, text)).toEqual([]);
+    for (const id of ['gemini-4-helium', 'gemini-4.1-neon']) {
+      expect(scan(path, `${text}\nconst model = '${id}';`)).toEqual([`${path}: unsupported Gemini model reference`]);
+    }
+  }
+  expect(scan(other, bundled)).toEqual([`${other}: unsupported Gemini model reference`]);
 });
 
 test('repository: skill frontmatter is valid across all shipped skills', () => {

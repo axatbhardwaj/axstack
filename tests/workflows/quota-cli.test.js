@@ -69,7 +69,7 @@ test('pick: reviewer multi-lab exclusion, exit 2 with none left, and council', (
   expect(named.role).toBe('axstack-council');
   const budget = await cli('pick', '--council', '--phase', 'research', '--budget', '--tokens', '100', ...base);
   expect(budget.code).toBe(0);
-  expect(budget.json().proposals.map((x) => x.target.model)).toEqual(['claude-haiku-5-5', 'gpt-6.1-terra', 'gemini-4-hydrogen']);
+  expect(budget.json().proposals.map((x) => x.target.model)).toEqual(['claude-haiku-5-5', 'gpt-6.1-terra', 'gemini-helium']);
   expect((await cli('pick', '--council', '--phase', 'planning', ...base)).code).toBe(1);
   expect((await cli('pick', '--role', 'axstack-driver', '--phase', 'spec', ...base)).code).toBe(1);
   const driver = (await cli('pick', '--role', 'axstack-driver', ...base)).json();
@@ -81,7 +81,7 @@ test('pick: reviewer multi-lab exclusion, exit 2 with none left, and council', (
   expect((await cli('pick', '--role', 'axstack-driver', '--kind', 'concrete', ...base)).code).toBe(1);
   const scout = (await cli('pick', '--role', 'axstack-scout', '--tokens', '80000', ...base)).json();
   expect(scout).toMatchObject({ phase: 'scout', action: 'pick' });
-  expect(scout.proposals.map((x) => x.target.model)).toEqual(['claude-haiku-5-5', 'gpt-6-luna', 'gemini-4-hydrogen']);
+  expect(scout.proposals.map((x) => x.target.model)).toEqual(['claude-haiku-5-5', 'gpt-6-luna', 'gemini-helium']);
   const bigScout = await cli('pick', '--role', 'axstack-scout', '--tokens', '120000', ...base);
   expect([bigScout.code, bigScout.json().reason]).toEqual([2, 'Haiku proposal above 80k tokens']);
   expect((await cli('pick', '--role', 'axstack-bogus', ...base)).code).toBe(1);

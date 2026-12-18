@@ -1,7 +1,9 @@
+import workflowCatalog from '../../skills/axstack/workflows/catalog.json';
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { makeTempRoot } from '../installer/helpers.js';
 
 export const workflow = 'axstack-fleet-cleanup';
+export const workflowVersion = workflowCatalog[workflow].version;
 export const runId = 'a'.repeat(32);
 export const projectId = '71710000-0000-4000-8000-000000000001';
 export const threadId = 'mcp:f15e0000-0000-4000-8000-000000000001';
@@ -100,7 +102,7 @@ export async function replay(scenario = {}) {
     const binding = JSON.stringify(config);
     const record = { binding: dir + '/binding.json', bindingDigest: new Bun.CryptoHasher('sha256').update(binding).digest('hex') };
     writeFileSync(dir + '/binding.json', scenario.bindingGap ? binding + ' ' : binding, { mode: 0o600 });
-    writeFileSync(dir + '/.axstack-workflows.json', JSON.stringify({ workflows: { [workflow + '@8']: record } }), { mode: 0o600 });
+    writeFileSync(dir + '/.axstack-workflows.json', JSON.stringify({ workflows: { [`${workflow}@${workflowVersion}`]: record } }), { mode: 0o600 });
     writeFileSync(dir + '/receipt', JSON.stringify(receipt), { mode: 0o600 });
     writeFileSync(dir + '/token', 'fixture-only', { mode: 0o600 });
     writeFileSync(dir + '/calls', '');

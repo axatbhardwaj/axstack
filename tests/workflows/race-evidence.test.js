@@ -3,7 +3,7 @@ import { checkRaceEvidence } from '../../skills/axstack/scripts/race-evidence.js
 import { MODEL_IDS } from '../../skills/axstack/scripts/quota-pick.js';
 import { planRace } from '../../skills/axstack/scripts/writer-race.js';
 
-const LAB = { astra: 'openai', sol: 'openai', neon: 'google', hydrogen: 'google', opus: 'claude' };
+const LAB = { astra: 'openai', sol: 'openai', neon: 'google', helium: 'google', hydrogen: 'google', opus: 'claude' };
 const DRIVER = { openai: 'codex', google: 'antigravity', claude: 'claudeAgent' };
 const OPTION = { openai: 'reasoningEffort', google: 'thought_level', claude: 'effort' };
 const resolve = ({ key, effort }) => {
@@ -61,14 +61,23 @@ test('complete evidence reports facts and no gaps but never a verdict or selecti
   }
 });
 
-test('a budget plan with the pinned Hydrogen author checks clean', () => {
+test('budget evidence matches the original Helium or Hydrogen binding', () => {
   const plan = planRace({ mode: 'budget', resolve });
+  const google = plan.slots.find((s) => s.slot === 'author-google');
+  expect(google.model).toBe('gemini-helium');
   const e = evidence();
   for (const rec of [...e.candidates, ...e.challenges, e.verification]) {
     const s = plan.slots.find((x) => x.slot === rec.slot);
     Object.assign(rec, { model: s.model, effort: s.effort });
   }
   expect(checkRaceEvidence(plan, e).gaps).toEqual([]);
+  google.key = 'hydrogen';
+  google.model = google.target.model = google.modelSelection.model = 'gemini-4-hydrogen';
+  expect(checkRaceEvidence(plan, e).gaps.length).toBeGreaterThan(0);
+  e.candidates[1].model = google.model;
+  expect(checkRaceEvidence(plan, e).gaps).toEqual([]);
+  google.target.model = 'gemini-helium';
+  expect(checkRaceEvidence(plan, e).gaps.length).toBeGreaterThan(0);
 });
 
 test('a held, forged or partial plan fails closed', () => {

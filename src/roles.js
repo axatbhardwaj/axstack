@@ -18,9 +18,9 @@ export const COUNCIL_MODES = Object.freeze(['judged']);
 // Mirrors quota-pick.js COUNCIL_PHASES: proposal models per lab and effort for each phase.
 const phase = (effort, claude, openai, google) => Object.freeze({ effort, models: Object.freeze({ claude, openai, google }) });
 export const COUNCIL_PHASE_MODELS = Object.freeze({
-  scout: phase('medium', 'claude-haiku-5-5', 'gpt-6-luna', 'gemini-4-hydrogen'),
-  research: phase('medium', 'claude-sonnet-5-5', 'gpt-6.2-sol', 'gemini-4-hydrogen'),
-  'budget-research': phase('medium', 'claude-haiku-5-5', 'gpt-6.1-terra', 'gemini-4-hydrogen'),
+  scout: phase('medium', 'claude-haiku-5-5', 'gpt-6-luna', 'gemini-helium'),
+  research: phase('medium', 'claude-sonnet-5-5', 'gpt-6.2-sol', 'gemini-helium'),
+  'budget-research': phase('medium', 'claude-haiku-5-5', 'gpt-6.1-terra', 'gemini-helium'),
   alignment: phase('high', 'claude-opus-5-5', 'gpt-6.3-astra', 'gemini-4-neon'),
   spec: phase('high', 'claude-fable-5-2', 'gpt-6.3-astra', 'gemini-4-neon'),
   tickets: phase('high', 'claude-opus-5-5', 'gpt-6.3-astra', 'gemini-4-neon'),
@@ -31,7 +31,8 @@ export const V2_ROLE_IDS = Object.freeze([...QUOTA_ROLE_IDS, COUNCIL_ROLE_ID]);
 const V2_ROLE_SET = new Set(V2_ROLE_IDS);
 
 export const ALLOWED_EFFORTS = Object.freeze(['medium', 'high']);
-export const HAIKU_EFFORTS = Object.freeze(['medium']);
+const MEDIUM_ONLY = Object.freeze(['medium']);
+export const HAIKU_EFFORTS = MEDIUM_ONLY;
 
 export const ANTIGRAVITY_BINDINGS = Object.freeze({
   'gemini-4-neon': Object.freeze(['medium', 'high']),
@@ -107,13 +108,15 @@ function describeBindings(entries) {
 export function allowedEfforts(model, modelClass = null) {
   if ((typeof model === 'string' && /^claude-sonnet-/.test(model)) || modelClass === 'sonnet') return null;
   if ((typeof model === 'string' && /^claude-haiku-/.test(model)) || modelClass === 'haiku') return HAIKU_EFFORTS;
+  if (typeof model === 'string' && model.startsWith('gemini-') && !modelFamily(model)) return null;
+  if (model === 'gemini-helium') return MEDIUM_ONLY;
   return ALLOWED_EFFORTS;
 }
 
 /** Model family by model ID, independent of the provider that serves it. */
 export function modelFamily(model) {
   if (typeof model !== 'string') return null;
-  if (model === 'gemini-4-neon' || model === 'gemini-4-hydrogen') return 'google';
+  if (model === 'gemini-4-neon' || model === 'gemini-helium' || model === 'gemini-4-hydrogen') return 'google';
   if (model.startsWith('claude-')) return 'claude';
   if (model.startsWith('gpt-')) return 'codex';
   if (model.startsWith('grok-')) return 'grok';
@@ -134,9 +137,15 @@ export function deriveModelClass(model) {
     ?? null;
 }
 
+function antigravityPinError(id) {
+  const pins = Object.keys(ANTIGRAVITY_BINDINGS).join(', ');
+  return new Error(`invalid bundle roles: ${id} Antigravity requires an exact pin: ${pins}`);
+}
+
 function assertEffortCeiling(id, model, modelClass, effort) {
   const allowed = allowedEfforts(model, modelClass);
   if (allowed === null) {
+    if (typeof model === 'string' && model.startsWith('gemini-')) throw antigravityPinError(id);
     throw new Error(`invalid bundle roles: ${id} Sonnet models are banned in v2`);
   }
   if (effort !== undefined && !allowed.includes(effort)) {
@@ -152,11 +161,7 @@ function assertAntigravityRole(role, hasClass) {
     throw new Error(`invalid bundle roles: ${role.id} Antigravity requires modeId full-access`);
   }
   const efforts = Object.hasOwn(ANTIGRAVITY_BINDINGS, role.model) ? ANTIGRAVITY_BINDINGS[role.model] : null;
-  if (!efforts) {
-    throw new Error(
-      `invalid bundle roles: ${role.id} Antigravity requires an exact pin: ${Object.keys(ANTIGRAVITY_BINDINGS).join(', ')}`,
-    );
-  }
+  if (!efforts) throw antigravityPinError(role.id);
   if (!efforts.includes(role.thinkingOptionId)) {
     throw new Error(
       `invalid bundle roles: ${role.id} Antigravity ${role.model} requires thought_level ${efforts.join(' or ')}`,
@@ -184,7 +189,14 @@ function assertCouncilConfig(role) {
   if (JSON.stringify(cfg.modes) !== JSON.stringify(COUNCIL_MODES)) {
     throw new Error(`invalid bundle roles: ${role.id} council modes must be exactly ${COUNCIL_MODES.join(', ')}`);
   }
-  if (!Bun.deepEquals(cfg.phases, COUNCIL_PHASE_MODELS, true)) {
+  // Accept existing Hydrogen pins for discovery, because validation must preserve installed choices.
+  const expected = { ...COUNCIL_PHASE_MODELS };
+  for (const [name, phase] of Object.entries(COUNCIL_PHASE_MODELS)) {
+    if (phase.models.google === 'gemini-helium' && cfg.phases?.[name]?.models?.google === 'gemini-4-hydrogen') {
+      expected[name] = { ...phase, models: { ...phase.models, google: 'gemini-4-hydrogen' } };
+    }
+  }
+  if (!Bun.deepEquals(cfg.phases, expected, true)) {
     throw new Error(`invalid bundle roles: ${role.id} council phases must match the judged phase table`);
   }
   if (Object.hasOwn(cfg, 'seats') || !Array.isArray(cfg.judges) || cfg.judges.length !== 3) {

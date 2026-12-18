@@ -53,7 +53,7 @@ Flags:
   --apply | --dry-run Default only; dry-run is the default
   --until ISO         Hold expiry
 Labs: ${LABS.join('|')}. Effort ceiling high; low and Ultrafast are banned. Sol, Sonnet, Haiku, Luna, Terra and
-Hydrogen serve only their scoped roles or Council proposal seats.
+Helium serve only their scoped roles or Council proposal seats. Hydrogen remains valid for existing pins.
 Exit: 0 ok, 1 error, 2 hold (no eligible target, or default kept).
 Reads: settings, provider catalogs, usage and thread files, quota cache, configured agy usage --json
 (T3 usage home, 10s timeout, CLI manages its own login) and the configured cliproxy hub

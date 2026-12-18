@@ -3,7 +3,7 @@ import { MODEL_IDS } from '../../skills/axstack/scripts/quota-pick.js';
 import * as race from '../../skills/axstack/scripts/writer-race.js';
 
 const { planGaps, planRace, raceSlots } = race;
-const LAB = { astra: 'openai', sol: 'openai', neon: 'google', hydrogen: 'google', opus: 'claude' };
+const LAB = { astra: 'openai', sol: 'openai', neon: 'google', helium: 'google', opus: 'claude' };
 const DRIVER = { openai: 'codex', google: 'antigravity', claude: 'claudeAgent' };
 const OPTION = { openai: 'reasoningEffort', google: 'thought_level', claude: 'effort' };
 const MODEL = MODEL_IDS;
@@ -32,10 +32,10 @@ test('standard race binds Astra and Neon medium authors in worktrees', () => {
   expect(s['author-google']).toMatchObject({ key: 'neon', effort: 'medium', lab: 'google', isolation: 'worktree' });
 });
 
-test('budget race binds Sol high and the pinned Hydrogen medium authors', () => {
+test('budget race binds Sol high and the pinned Helium medium authors', () => {
   const s = bySlot(plan('budget'));
   expect(s['author-openai']).toMatchObject({ key: 'sol', effort: 'high', model: 'gpt-6.2-sol', isolation: 'worktree' });
-  expect(s['author-google']).toMatchObject({ key: 'hydrogen', effort: 'medium', model: 'gemini-4-hydrogen' });
+  expect(s['author-google']).toMatchObject({ key: 'helium', effort: 'medium', model: 'gemini-helium' });
 });
 
 test('slots bind the shared quota-pick model IDs without a shadow table', () => {

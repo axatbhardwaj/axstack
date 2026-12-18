@@ -93,8 +93,6 @@ async function runtimeRpc(binding, origin, method, threadId) {
     ...threadId ? [threadId] : []
   ]));
 }
-var identifier = /^[A-Za-z0-9_-]+$/;
-var validId = (value) => typeof value === "string" && identifier.test(value);
 async function driverReadback(base, binding, expected, worktree, threadId, { exclusive = false } = {}) {
   if (typeof threadId !== "string" || !/^[A-Za-z0-9:_-]{1,160}$/.test(threadId))
     return null;
@@ -342,15 +340,18 @@ var MODELS = {
   sonnet: ["claude", "claudeAgent", "claude-sonnet-5-5", "effort"],
   luna: ["openai", "codex", "gpt-6-luna", "reasoningEffort"],
   terra: ["openai", "codex", "gpt-6.1-terra", "reasoningEffort"],
+  helium: ["google", "antigravity", "gemini-helium", "thought_level"],
   hydrogen: ["google", "antigravity", "gemini-4-hydrogen", "thought_level"]
 };
+var DISCOVERY_SCOPES = ["proposal:scout", "proposal:research", "proposal:budget-research", "race-author"];
 var SCOPES = {
   sol: ["axstack-author", "proposal:research"],
   haiku: ["axstack-sweeper", "proposal:scout", "proposal:budget-research"],
   sonnet: ["proposal:research"],
   luna: ["proposal:scout"],
   terra: ["proposal:budget-research"],
-  hydrogen: ["proposal:scout", "proposal:research", "proposal:budget-research", "race-author"]
+  helium: DISCOVERY_SCOPES,
+  hydrogen: DISCOVERY_SCOPES
 };
 var SCOPED_EFFORTS = {
   sol: { "axstack-author": ["high"], "proposal:research": ["medium"] },
@@ -359,9 +360,9 @@ var SCOPED_EFFORTS = {
 };
 var MAINTENANCE_TOKENS = 80000;
 var COUNCIL_PHASES = {
-  scout: { effort: "medium", seats: { claude: "haiku", openai: "luna", google: "hydrogen" } },
-  research: { effort: "medium", seats: { claude: "sonnet", openai: "sol", google: "hydrogen" } },
-  "budget-research": { effort: "medium", seats: { claude: "haiku", openai: "terra", google: "hydrogen" } },
+  scout: { effort: "medium", seats: { claude: "haiku", openai: "luna", google: "helium" } },
+  research: { effort: "medium", seats: { claude: "sonnet", openai: "sol", google: "helium" } },
+  "budget-research": { effort: "medium", seats: { claude: "haiku", openai: "terra", google: "helium" } },
   alignment: { effort: "high", seats: { claude: "opus", openai: "astra", google: "neon" } },
   spec: { effort: "high", seats: { claude: "fable", openai: "astra", google: "neon" } },
   tickets: { effort: "high", seats: { claude: "opus", openai: "astra", google: "neon" } },
@@ -408,7 +409,7 @@ function preferredLab(role, purpose, banned = new Set) {
 var LAB_PATTERNS = [
   ["openai", /^gpt-\d+(\.\d+)*-(astra|sol|luna|terra)$/],
   ["claude", /^claude-(fable|opus|sonnet|haiku)-\d+(-\d+)*$/],
-  ["google", new RegExp(`^(${MODELS.neon[2]}|${MODELS.hydrogen[2]})$`)]
+  ["google", new RegExp(`^(${MODELS.neon[2]}|${MODELS.helium[2]}|${MODELS.hydrogen[2]})$`)]
 ];
 function labOf(value) {
   if (LABS.includes(value))
@@ -475,10 +476,14 @@ function assertAllowed(target, scope = undefined) {
   const entries = options && typeof options === "object" && !Array.isArray(options) ? Object.entries(options) : [];
   const value = entries[0]?.[1];
   const family = /^claude-sonnet-/.test(target?.model) ? "sonnet" : /^gpt-[\d.]+-sol$/.test(target?.model) ? "sol" : KEY_BY_MODEL[target?.model];
+  if (/^gemini-/i.test(target?.model) && !family)
+    throw Error("unknown Gemini model");
   if (SCOPES[family] && !SCOPES[family].includes(scope)) {
     throw Error(`${target.model} targets are limited to ${SCOPES[family].join(", ")}`);
   }
-  const allowed = /^claude-haiku-/.test(target?.model) ? ["medium"] : ["medium", "high"];
+  if (family === "helium" && entries[0]?.[0] !== "thought_level")
+    throw Error("Helium requires thought_level");
+  const allowed = family === "helium" || /^claude-haiku-/.test(target?.model) ? ["medium"] : ["medium", "high"];
   if (entries.length !== 1 || !allowed.includes(value))
     throw Error(`banned effort ${value} for ${target?.model}`);
   const scoped = SCOPED_EFFORTS[family]?.[scope];
@@ -730,577 +735,407 @@ async function workflowBinding(base, binding, role, cachePath = undefined) {
   }
 }
 
-// release-reinstall-claims.mjs
-var records = (host, release) => [
-  T3.store.entry("release-reinstall:host:" + host, Schema.Json),
-  T3.store.entry("release-reinstall:release:" + release + ":" + host, Schema.Json)
-];
-var matches = (entry, runId, release) => entry?.run === runId && entry.release === release;
-function acquire(host, release, runId) {
-  const [lease, operation] = records(host, release);
-  return T3.store.transaction(Effect.gen(function* () {
-    const owner = Option.getOrElse(yield* lease.get, () => null);
-    const prior = Option.getOrElse(yield* operation.get, () => null);
-    if (owner !== null) {
-      if (!matches(owner, runId, release))
-        return "claimed";
-      if (!matches(prior, runId, release) || prior.phase !== owner.phase || !["reading", "writing"].includes(owner.phase))
-        return "claim-unknown";
-      return owner.phase;
-    }
-    if (matches(prior, runId, release) && prior.phase === "failed")
-      return "failed";
-    if (prior !== null && !["done", "failed"].includes(prior.phase))
-      return "claim-unknown";
-    const record = { release, run: runId, phase: "reading" };
-    yield* operation.set(record);
-    yield* lease.set(record);
-    return record.phase;
-  }));
+// fleet-cleanup.mjs
+var workflow = "axstack-fleet-cleanup";
+var version = 9;
+var identity2 = workflow + "@" + version;
+var hosts = ["io", "iobook", "iobox", "iosatellite", "axat-vps"];
+var localHost = "axat-vps";
+var id = (value) => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9:_-]{0,159}$/.test(value);
+var head = (value) => typeof value === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
+var guards = ["accepted", "descendantsClear", "ownership", "preserved", "protectionClear"];
+var flags = ["archived", "pinned", "snoozed", "blockedOnThreadWait", "settled"];
+var itemId = (host, thread) => [host, thread.projectId, thread.threadId, thread.latestRunId].join("/");
+function threadInventory(value, project) {
+  if (value?.complete !== true || value.includesDescendants !== true || value.nextCursor !== null || !Array.isArray(value.threads))
+    return null;
+  const seen = new Set;
+  for (const row of value.threads) {
+    if (row?.projectId !== project || !id(row.threadId) || seen.has(row.threadId) || !(row.latestRunId === null || id(row.latestRunId)) || !(row.activeRunId === null || id(row.activeRunId)) || !flags.every((flag) => typeof row[flag] === "boolean") || !Number.isSafeInteger(row.pendingRequestCount) || row.pendingRequestCount < 0 || !Array.isArray(row.pendingBackgroundTasks) || !["user", "agent", "system"].includes(row.createdBy) || typeof row.status !== "string" || !Number.isFinite(Date.parse(row.updatedAt)) || !(row.worktreePath === null || typeof row.worktreePath === "string"))
+      return null;
+    seen.add(row.threadId);
+  }
+  return value.threads;
 }
-function finish(host, release, runId, from, phase) {
-  const [lease, operation] = records(host, release);
-  return T3.store.transaction(Effect.gen(function* () {
-    const owner = Option.getOrElse(yield* lease.get, () => null);
-    const prior = Option.getOrElse(yield* operation.get, () => null);
-    if (!matches(owner, runId, release) || !matches(prior, runId, release) || prior.phase !== from || owner.phase !== from)
-      return false;
-    const record = { release, run: runId, phase };
-    yield* lease.set(phase === "writing" ? record : null);
-    yield* operation.set(phase === "clear" ? null : record);
-    return true;
-  }));
+function worktreeInventory(output) {
+  if (typeof output !== "string" || !output.endsWith("\x00\x00"))
+    return null;
+  const worktrees = new Map;
+  for (const record of output.slice(0, -2).split("\x00\x00")) {
+    const [path, oid, ...fields] = record.split("\x00");
+    if (!path.startsWith("worktree /") || !oid?.startsWith("HEAD ") || !head(oid.slice(5)) || worktrees.has(path.slice(9)))
+      return null;
+    worktrees.set(path.slice(9), {
+      head: oid.slice(5),
+      blocked: fields.some((field) => /^(locked|prunable)( |$)/.test(field))
+    });
+  }
+  return worktrees;
 }
-function firstPause(runId, round) {
-  const seen = T3.store.entry("release-reinstall:pause:" + runId + ":" + round, Schema.Boolean);
-  return T3.store.transaction(Effect.gen(function* () {
-    if (Option.isSome(yield* seen.get))
-      return false;
-    yield* seen.set(true);
-    return true;
-  }));
+function receiptDecisions(receipt, scheduledAt) {
+  const slot = Date.parse(scheduledAt);
+  const captured = Date.parse(receipt?.capturedAt);
+  if (receipt?.version !== 1 || !Number.isFinite(slot) || !Number.isFinite(captured) || captured < slot - 1800000 || captured > slot || !Array.isArray(receipt.decisions) || !Array.isArray(receipt.outstandingCleanupOwnedSnoozes))
+    return null;
+  const decisions = new Map;
+  for (const row of receipt.decisions) {
+    if (!hosts.includes(row?.host) || ![row.projectId, row.threadId, row.runId].every(id) || !Number.isFinite(Date.parse(row.updatedAt)) || !["settle", "archive", "retain"].includes(row.action))
+      return null;
+    const key = itemId(row.host, { ...row, latestRunId: row.runId });
+    if (decisions.has(key))
+      return null;
+    decisions.set(key, row);
+  }
+  return decisions;
+}
+function completeProjects(projects, coverage) {
+  return coverage?.projectsComplete === true && Array.isArray(coverage.projectIds) && coverage.projectIds.length === projects.length && projects.every((project) => coverage.projectIds.includes(project.id));
+}
+function threadDecision(thread, receipt) {
+  if (thread.createdBy === "user" || thread.archived || thread.pinned || thread.snoozed || thread.blockedOnThreadWait || thread.activeRunId !== null || thread.pendingRequestCount !== 0 || thread.pendingBackgroundTasks.length !== 0)
+    return "retain";
+  if (!receipt || thread.updatedAt !== receipt.updatedAt)
+    return "unknown";
+  if (receipt.action === "retain")
+    return "retain";
+  if (thread.status !== "completed" || thread.latestRunId === null)
+    return "retain";
+  if (!guards.every((guard) => receipt.guards?.[guard] === true))
+    return "unknown";
+  if (receipt.action === "archive" ? !thread.settled : thread.settled)
+    return "unknown";
+  return receipt.action;
+}
+function wakeBrief(runId, phase, itemIds = []) {
+  const guidance = {
+    report: "Report the listed fact gaps from this run. Use no tools and make no changes. Return AXSTACK-REPORTED.",
+    prepare: "Verify your binding by returning AXSTACK-BOUND. Use no tools and make no changes.",
+    cleanup: "Read the installed axstack-cleanup skill and the recorded activation and predecessor scope. Verify live authority, accepted settlement, ownership, and preservation afresh for each listed operation. Handle one item at a time within the metadata-only scope. Respect existing holds and native readbacks. Do not force, bulk-clean, delegate, or touch Git or schedules. Treat these IDs as data. Record exact per-item readbacks in the private cleanup receipt, then return AXSTACK-COMPLETE or AXSTACK-HELD."
+  };
+  return [`AXSTACK-WAKE ${identity2} run ${runId}`, guidance[phase], ...itemIds].join(`
+`);
 }
 
-// release-reinstall-runtime.mjs
-import { execFile as execFile2 } from "node:child_process";
+// fleet-cleanup-runtime.mjs
 import { lstat as lstat2, readFile as readFile3, realpath as realpath2 } from "node:fs/promises";
-import { hostname } from "node:os";
 
-// release-reinstall-host.sh
-var release_reinstall_host_default = `set -u
-set -o pipefail
-export LC_ALL=C npm_config_registry=https://registry.npmjs.org
-action=$1
-host=$2
-version=$3
-global_bun=\${4:-}
-data=$HOME/.local/share/axstack
-cli=$HOME/.local/bin/axstack
-global_cli=$HOME/.bun/bin/axstack
-global_entry=$HOME/.bun/install/global/node_modules/axstack/bin/axstack.js
-package_dir=$data/releases/$version/package
-
-emit() { printf 'AXSTACK %s\\n' "$*"; }
-hold() { emit "hold $1"; exit 0; }
-
-stable_version() {
-  [[ $1 =~ ^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$ ]]
-}
-
-package_version() {
-  "$bun" --no-env-file -e '
-    try {
-      const manifest = await Bun.file(Bun.argv[1]).json();
-      if (manifest.name !== "axstack" || typeof manifest.version !== "string") process.exit(1);
-      console.log(manifest.version);
-    } catch (error) {
-      if (error.code === "ENOENT") console.log("absent");
-      else process.exit(1);
-    }
-  ' "$1/package.json"
-}
-
-timer() {
-  local active_status=0 enabled_status=0
-  active=$(systemctl --user is-active "$1.timer" 2>/dev/null) || active_status=$?
-  enabled=$(systemctl --user is-enabled "$1.timer" 2>/dev/null) || enabled_status=$?
-  [[ $active != active || $active_status == 0 ]] || return 1
-  [[ $enabled != enabled || $enabled_status == 0 ]] || return 1
-  case "$active" in active|inactive|failed|activating|deactivating) ;; *) return 1 ;; esac
-  case "$enabled" in enabled|disabled|enabled-runtime|static|masked|masked-runtime|indirect|linked|linked-runtime|not-found) ;; *) return 1 ;; esac
-  printf '%s %s' "$active" "$enabled"
-}
-
-skills() {
-  local marker skill harness
-  [[ -r $package_dir/bin/axstack.js && -s $package_dir/skills/axstack-implement/SKILL.md ]] || return 1
-  local -a markers=(axstack/references/t3-runtime.md)
-  for skill in "$package_dir"/skills/axstack-* "$package_dir"/skills/voa; do
-    markers+=("\${skill##*/}/SKILL.md")
-  done
-  local -a roots=("$HOME/.agents/skills" "$HOME/.claude/skills")
-  if [[ $host == io || $host == axat-vps ]]; then roots+=("$HOME/.config/opencode/skills"); fi
-  for marker in "\${markers[@]}"; do
-    [[ -s $package_dir/skills/$marker ]] || return 1
-    for harness in "\${roots[@]}"; do
-      cmp -s "$package_dir/skills/$marker" "$harness/$marker" || return 1
-    done
-  done
-}
-
-observe() {
-  installed=absent
-  if [[ $host == axat-vps && -L $cli ]]; then
-    [[ $cli -ef $global_entry && $global_cli -ef $global_entry ]] || return 1
-  fi
-  if [[ -e $cli || -L $cli ]]; then
-    installed=$("$cli" --version 2>/dev/null) || return 1
-    [[ $installed == 'axstack '* ]] || return 1
-    installed=\${installed#axstack }
-    stable_version "$installed" || return 1
-    current=$(package_version "$data/releases/$installed/package") || return 1
-    [[ $current == "$installed" ]] || return 1
-  fi
-  packaged=$(package_version "$package_dir") || return 1
-  [[ $packaged == absent || $packaged == "$version" ]] || return 1
-  default_sync=$(timer axstack-default-sync) || return 1
-  single_server=$(timer axstack-single-server) || return 1
-  drop_in=unknown
-  if paths=$(systemctl --user show --property=DropInPaths --value axstack-default-sync.service 2>/dev/null); then
-    drop_in=absent
-    [[ -z $paths ]] || drop_in=present
-  fi
-  package_skills=absent
-  if skills; then package_skills=present; fi
-  global=n/a
-  if [[ $host == axat-vps ]]; then
-    global=$(package_version "$HOME/.bun/install/global/node_modules/axstack") || return 1
-    [[ $global == absent ]] || stable_version "$global" || return 1
-  fi
-}
-
-ready() {
-  [[ $installed == "$version" && $packaged == "$version" && $package_skills == present &&
-     $default_sync == 'active enabled' && $single_server == 'active enabled' &&
-     ( $global == n/a || ( $global == "$version" && $cli -ef $global_entry && $global_cli -ef $global_entry ) ) ]]
-}
-
-receipt() {
-  emit "$1 $installed $packaged $package_skills $default_sync $single_server $drop_in $global"
-}
-
-stage_vps() (
-  local release_dir=\${package_dir%/package} want got
-  rm -rf -- "$release_dir" && mkdir -p -- "$release_dir" && cd -- "$release_dir" || return 1
-  npm pack -q "axstack@$version" || return $?
-  want=$(npm view "axstack@$version" dist.integrity) || return $?
-  got=$(openssl dgst -sha512 -binary "axstack-$version.tgz" | base64 -w0) || return $?
-  [[ $want == "sha512-$got" ]] || return 1
-  tar -xzf "axstack-$version.tgz" || return $?
-)
-
-install_release() {
-  if [[ $host == axat-vps ]]; then
-    stage_vps || return $?
-    # The shadow Claude settings are symlinked on this host.
-    env -u CLAUDE_CONFIG_DIR "$global_bun" "$package_dir/bin/axstack.js" install --preset mixed --harness claude --yes || return $?
-    env -u CLAUDE_CONFIG_DIR "$global_bun" "$package_dir/bin/axstack.js" install --preset mixed --harness codex --yes || return $?
-    env -u CLAUDE_CONFIG_DIR "$global_bun" "$package_dir/bin/axstack.js" install --preset mixed --harness opencode --no-claude-settings --yes || return $?
-    "$global_bun" add -g "axstack@$version" || return $?
-    # Both PATH entries must resolve to the one package-managed binary.
-    [[ -x $global_cli && $global_cli -ef $global_entry ]] || return 1
-    ln -sfnT -- "$global_cli" "$cli"
-  else
-    printf '%s\\n' "$reinstall" | bash -s -- "$version" || return $?
-    if [[ $host == io ]]; then
-      bash -lc '"$HOME/.local/bin/axstack" install --preset mixed --harness opencode --no-claude-settings --yes'
-    fi
-  fi
-}
-
-# Lock the existing state directory across the final read, the write and
-# the receipt. A disconnected SSH client does not release this host lock
-# while its remote installer is still running.
-bun=$global_bun
-if [[ $host != axat-vps ]]; then
-  bun=/usr/bin/bun
-  [[ -x $bun ]] || bun=$(command -v bun) || hold unknown
-fi
-[[ -x $bun ]] || hold unknown
-[[ -d $data && ! -L $data && -d $HOME/.local/bin && -x $HOME/.local/bin ]] || hold unknown
-exec 9<"$data" || hold unknown
-flock -n -E 75 9
-case $? in 0) ;; 75) hold busy ;; *) hold unknown ;; esac
-observe || hold unknown
-for existing in "$installed" "$global"; do
-  if stable_version "$existing" && [[ $existing != "$version" &&
-      $(printf '%s\\n%s\\n' "$version" "$existing" | sort -V | tail -n 1) == "$existing" ]]; then
-    hold newer
-  fi
-done
-if [[ $action == refresh ]]; then
-  ready || hold unknown
-  [[ -n \${fixture_binding:-} && -n \${receipt_path:-} ]] || hold unknown
-  "$cli" workflow refresh-conformance --binding "$fixture_binding" --out "$receipt_path" >/dev/null 2>&1 || hold conformance
-  emit refreshed
-  exit 0
-fi
-if ready; then receipt 'done'; exit 0; fi
-[[ $default_sync == 'active enabled' && $single_server == 'active enabled' ]] || hold timer
-if [[ $action == probe ]]; then emit pending; exit 0; fi
-[[ $action == apply && -n \${reinstall:-} && -w $data && -w $HOME/.local/bin &&
-   ( ! -L $cli || $host == axat-vps ) && ! -L $data/releases && ! -L $data/releases/$version ]] || hold unknown
-status=0
-install_release >/dev/null 2>&1 || status=$?
-observe || hold readback
-if ((status != 0)); then emit "failure install $status"; exit 0; fi
-if ready; then receipt 'done'; else receipt mismatch; fi
-`;
-
-// release-reinstall-runtime.mjs
-var NAME = "axstack-release-reinstall";
-var VERSION = 9;
-var IDENTITY = NAME + "@" + VERSION;
-var routes = { io: "xzat@io", iobook: "iobook", iobox: "xzat@iobox", iosatellite: "xzat@iosatellite", "axat-vps": "local" };
-var hosts = Object.keys(routes);
-var privatePaths = ["reinstallScript", "globalBun", "project", "bun", "t3", "roles", "registryTokenFile"];
-var abs = (path) => typeof path === "string" && path.startsWith("/");
-var versionPattern = "v(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})";
-var stable = new RegExp("^" + versionPattern + "$");
-var validVersion = (value) => typeof value === "string" && stable.test(value);
-var tarballOrigin = "https://registry.npmjs.org";
-var names = ["PATH", "HOME", "TMPDIR", "SSH_AUTH_SOCK", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"];
-async function bytes(path, privateFile) {
-  const info = await lstat2(path);
-  const mask = privateFile ? 63 : 18;
-  if (!info.isFile() || info.mode & mask || info.uid !== process.getuid() || info.size > 65536 || path !== await realpath2(path))
-    throw new Error("unavailable binding data");
-  return readFile3(path);
-}
-async function matches2(want, data) {
-  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
-  return bindingMatches(want, Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join(""));
-}
-var json2 = (input) => {
-  try {
-    return JSON.parse(input);
-  } catch {
-    return null;
+// ../git-status-filters.js
+function gitStatusFilterOverrides(keys) {
+  const drivers = new Set;
+  for (const key of keys.split("\x00")) {
+    if (key.includes("="))
+      return null;
+    if (!key.startsWith("filter."))
+      continue;
+    const driver = /^filter\.([A-Za-z0-9_.-]+)\.(?:clean|process|smudge|required)$/.exec(key)?.[1];
+    if (!driver)
+      return null;
+    drivers.add(driver);
   }
-};
-function validConformance(map) {
-  return map === undefined || map && typeof map === "object" && !Array.isArray(map) && Object.entries(map).every(([host, value]) => hosts.includes(host) && abs(value?.binding) && abs(value.out) && value.binding !== value.out);
-}
-async function readBinding(base) {
-  try {
-    const record = json2(await bytes(base + "/.axstack-workflows.json", true))?.workflows?.[IDENTITY];
-    if (!abs(record?.binding))
-      return null;
-    const data = await bytes(record.binding, true);
-    if (!await matches2(record.bindingDigest, data))
-      return null;
-    const binding = json2(data);
-    if (!binding || !validConformance(binding.conformance) || privatePaths.some((key) => !abs(binding[key])) || !/^\/[a-zA-Z0-9._/-]+$/.test(binding.globalBun) || !binding.hosts || Object.keys(binding.hosts).length !== hosts.length || hosts.some((id) => binding.hosts[id] !== routes[id]) || typeof binding.localHostname !== "string" || !/^[a-zA-Z0-9-]+$/.test(binding.localHostname) || !Number.isInteger(binding.pollSeconds) || binding.pollSeconds < 0 || binding.pollSeconds > 60)
-      return null;
-    if (binding.localHostname !== hostname().split(".")[0])
-      return { wrongHost: true };
-    const script = await bytes(binding.reinstallScript, false);
-    if (!script.length || !await matches2(binding.reinstallDigest, script))
-      return null;
-    return { ...binding, script: script.toString("utf8") };
-  } catch {
-    return null;
-  }
-}
-function command(program, args, { input, timeout = 15000 } = {}) {
-  const env = Object.fromEntries(names.filter((key) => process.env[key] !== undefined).map((key) => [key, process.env[key]]));
-  return new Promise((finishCommand) => {
-    const child = execFile2(program, args, { env, cwd: "/", timeout, killSignal: "SIGKILL", maxBuffer: 256 * 1024 }, (error, stdout) => finishCommand(error ? { code: error.code } : { code: 0, stdout }));
-    child.stdin?.on("error", () => {});
-    child.stdin?.end(input);
-  });
-}
-async function npmView(spec, field) {
-  const { stdout } = await command("npm", ["view", spec, field, "--json", "--prefer-online", "--registry", tarballOrigin]);
-  return json2(stdout);
-}
-async function latest(version) {
-  const found = await npmView("axstack@latest", "version");
-  if (typeof found !== "string" || !validVersion("v" + found))
-    return "registry latest is unknown";
-  const toNumber = (v) => v.slice(1).split(".").map(Number);
-  const a = toNumber("v" + found);
-  const b = toNumber(version);
-  const diff = a.map((part, index) => part - b[index]).find((part) => part !== 0);
-  if (diff > 0)
-    return "release is older than npm latest";
-  if (diff < 0)
-    return "release is ahead of npm latest";
-  return null;
-}
-async function tarball(version) {
-  const release = version.slice(1);
-  const expected = tarballOrigin + "/axstack/-/axstack-" + release + ".tgz";
-  const dist = await npmView("axstack@" + release, "dist");
-  if (dist?.tarball !== expected || typeof dist.integrity !== "string" || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(dist.integrity))
-    return { error: "npm tarball metadata is unknown" };
-  const { code, stdout } = await command("curl", [
-    "--disable",
-    "--silent",
-    "--fail",
-    "--proto",
-    "=https",
-    "--max-time",
-    "10",
-    "--range",
-    "0-0",
-    "--output",
-    "/dev/null",
-    "--write-out",
-    "%{http_code}",
-    expected
+  return [...drivers].flatMap((driver) => [
+    "-c",
+    `filter.${driver}.clean=`,
+    "-c",
+    `filter.${driver}.process=`,
+    "-c",
+    `filter.${driver}.required=false`
   ]);
-  return { available: code === 0 && ["200", "206"].includes(stdout.trim()) };
 }
-var quoted = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
-var sshOptions = [
+
+// ../scripts/git-argv.js
+function gitArgv(...args) {
+  return ["git", "--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", ...args];
+}
+
+// fleet-cleanup-runtime.mjs
+var path = (value) => typeof value === "string" && /^\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+$/.test(value) && !value.split("/").some((part) => part === ".." || part === ".");
+async function privateBytes(file) {
+  const info = await lstat2(file);
+  if (!info.isFile() || info.uid !== process.getuid() || info.mode & 63 || info.size > 8 * 1024 * 1024 || await realpath2(file) !== file)
+    throw new Error;
+  return readFile3(file);
+}
+async function cleanupBinding(base) {
+  try {
+    const manifest = json(await privateBytes(base + "/.axstack-workflows.json"));
+    const record = manifest?.workflows?.[identity2];
+    if (!path(record?.binding))
+      return null;
+    const bytes = await privateBytes(record.binding);
+    const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    if (!bindingMatches(record.bindingDigest, digest))
+      return null;
+    const config = json(bytes);
+    if (!config || !["shadow", "active"].includes(config.mode) || !id(config.projectId) || !["project", "roles", "registryTokenFile", "bun", "t3", "ssh", "git", "receipt"].every((key) => path(config[key])) || Object.keys(config.hosts ?? {}).length !== hosts.length || config.hosts?.[localHost]?.base !== base)
+      return null;
+    for (const host of hosts) {
+      const binding = config.hosts[host];
+      if (!path(binding?.base) || !path(binding.t3) || !Array.isArray(binding.projects) || new Set(binding.projects.map((project) => project?.id)).size !== binding.projects.length || !binding.projects.every((project) => id(project?.id) && path(project.path) && path(project.repository)))
+        return null;
+    }
+    if (!config.hosts[localHost].projects.some((project) => project.id === config.projectId && project.path === config.project))
+      return null;
+    return config;
+  } catch {
+    return null;
+  }
+}
+var sshFlags = [
+  "-T",
   "-o",
   "BatchMode=yes",
   "-o",
-  "ConnectTimeout=10",
-  "-o",
-  "StrictHostKeyChecking=yes",
+  "ConnectTimeout=5",
   "-o",
   "ClearAllForwardings=yes",
-  "-T"
+  "-o",
+  "PermitLocalCommand=no",
+  "-o",
+  "RemoteCommand=none",
+  "-o",
+  "SendEnv=-*",
+  "--"
 ];
-function result(stdout, release, host, action) {
-  const fields = stdout.trim().split(" ");
-  const [prefix, kind, ...data] = fields;
-  if (prefix !== "AXSTACK" || /[\n\r]/.test(stdout.trim()))
-    return null;
-  if (action === "refresh" && kind === "refreshed" && !data.length)
-    return { state: "refreshed" };
-  if (kind === "hold" && data.length === 1 && ["unknown", "busy", "newer", "readback", "timer"].includes(data[0])) {
-    return { state: data[0] };
-  }
-  if (kind === "pending" && !data.length && action === "probe")
-    return { state: "pending" };
-  if (kind === "failure" && data.length === 2 && data[0] === "install" && /^[1-9][0-9]{0,2}$/.test(data[1]) && action === "apply")
-    return { state: "install-failed", exitCode: Number(data[1]) };
-  if (kind === "mismatch" && data.length === 9 && action === "apply")
-    return { state: "verify-mismatch" };
-  if (kind !== "done" || data.length !== 9)
-    return null;
-  const [installed, packaged, packageSkills, defaultActive, defaultEnabled, singleActive, singleEnabled, dropIn, global] = data;
-  const version = "v" + installed;
-  const packageVersion = "v" + packaged;
-  if (version !== release || packageVersion !== release || packageSkills !== "present" || defaultActive !== "active" || defaultEnabled !== "enabled" || singleActive !== "active" || singleEnabled !== "enabled" || !["present", "absent", "unknown"].includes(dropIn) || global !== (host === "axat-vps" ? installed : "n/a"))
-    return null;
-  return { state: "done", receipt: {
-    version,
-    packageVersion,
-    packageSkills,
-    dropIn,
-    defaultSync: { active: defaultActive, enabled: defaultEnabled },
-    singleServer: { active: singleActive, enabled: singleEnabled },
-    ...host === "axat-vps" ? { bunGlobal: "v" + global } : {}
-  } };
+function readHost(config, host, program, args) {
+  if (host === localHost)
+    return run(config[program], args, { cwd: "/" });
+  const binary = program === "git" ? "/usr/bin/git" : config.hosts[host].t3;
+  const quote = (word) => "'" + word.replaceAll("'", "'\\''") + "'";
+  const command = [binary, ...args].map(quote).join(" ");
+  return run(config.ssh, [...sshFlags, "xzat@" + host, '/usr/bin/env -i HOME="$HOME" PATH=/usr/bin:/bin ' + command], { cwd: "/" });
 }
-async function hostRead(config, host, version, action) {
-  const route = config.hosts[host];
-  const local = route === "local";
-  const args = ["-s", "--", action, host, version.slice(1), ...local ? [config.globalBun] : []];
-  const fixtures = config.conformance?.[host];
-  const input = action === "apply" ? "reinstall=" + quoted(config.script) + `
-` + release_reinstall_host_default : action === "refresh" ? `fixture_binding=${quoted(fixtures.binding)}
-receipt_path=${quoted(fixtures.out)}
-${release_reinstall_host_default}` : release_reinstall_host_default;
-  const { code, stdout } = local ? await command("bash", args, { input, timeout: 300000 }) : await command("ssh", [...sshOptions, route, "bash " + args.join(" ")], { input, timeout: 300000 });
-  if (code !== 0)
-    return { state: code === 255 ? "unreachable" : "unknown-transport" };
-  return result(stdout, version, host, action) ?? { state: "unknown-transport" };
+var git = (config, host, dir, args) => readHost(config, host, "git", gitArgv("-C", dir, ...args).slice(1));
+async function latestReceipt(file) {
+  try {
+    const bytes = await privateBytes(file);
+    if (!file.endsWith("/latest.md"))
+      return json(bytes);
+    const name = /^Detailed receipt: (receipt-\d{8}T\d{6}Z\.json)$/m.exec(bytes.toString())?.[1];
+    return name ? json(await privateBytes(file.slice(0, -"latest.md".length) + name)) : null;
+  } catch {
+    return null;
+  }
+}
+async function checkoutFact(config, host, project, thread, worktrees, receipt) {
+  const dir = thread.worktreePath;
+  if (dir === null)
+    return "pass";
+  if (!path(dir) || dir === project.repository || dir === project.path)
+    return "retain";
+  const worktree = worktrees.get(dir);
+  if (!worktree)
+    return "worktree-identity";
+  if (worktree.blocked)
+    return "retain";
+  const currentHead = await git(config, host, dir, ["rev-parse", "--verify", "HEAD"]);
+  if (currentHead?.trim() !== worktree.head)
+    return "worktree-identity";
+  const [keys, index] = await Promise.all([
+    git(config, host, dir, ["config", "--null", "--name-only", "--list"]),
+    git(config, host, dir, ["ls-files", "--stage", "-z"])
+  ]);
+  if (keys === null || index === null || index.split("\x00").some((entry) => entry.startsWith("160000 "))) {
+    return "worktree-status";
+  }
+  const overrides = gitStatusFilterOverrides(keys);
+  if (!overrides)
+    return "worktree-status";
+  const dirt = await git(config, host, dir, [...overrides, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored"]);
+  if (dirt === null)
+    return "worktree-status";
+  if (dirt !== "")
+    return "retain";
+  const ahead = await git(config, host, dir, ["rev-list", "--count", worktree.head, "--not", "--remotes"]);
+  if (!/^\d+\n?$/.test(ahead ?? ""))
+    return "publication";
+  if (Number(ahead) > 0)
+    return "retain";
+  if (!head(receipt.publishedHead) || receipt.publishedHead !== worktree.head)
+    return "publication";
+  return "pass";
+}
+async function inspectHost(config, host, receipt, decisions) {
+  const { base, projects } = config.hosts[host];
+  const gaps = new Set;
+  const items = [];
+  const seen = new Set;
+  const note = (fact) => gaps.add(host + "/" + fact);
+  if (!completeProjects(projects, receipt?.coverage?.[host]))
+    note("project-coverage");
+  for (const project of projects) {
+    const [rawThreads, rawWorktrees] = await Promise.all([
+      readHost(config, host, "t3", ["thread", "list", "--base-dir", base, "--project", project.id, "--json"]),
+      git(config, host, project.repository, ["worktree", "list", "--porcelain", "-z"])
+    ]);
+    if (rawThreads === null && rawWorktrees === null && host !== localHost)
+      note("host-unreachable");
+    const threads = threadInventory(json(rawThreads), project.id);
+    const worktrees = worktreeInventory(rawWorktrees);
+    if (!threads)
+      note("thread-coverage");
+    if (!worktrees)
+      note("worktrees");
+    if (!threads || !worktrees || !decisions)
+      continue;
+    for (const thread of threads) {
+      const key = itemId(host, thread);
+      seen.add(key);
+      const decision = decisions.get(key);
+      const action = threadDecision(thread, decision);
+      if (action === "retain")
+        continue;
+      if (action === "unknown") {
+        note("decision");
+        continue;
+      }
+      const checkout = await checkoutFact(config, host, project, thread, worktrees, decision);
+      if (checkout === "pass")
+        items.push(key + "/" + action);
+      else if (checkout !== "retain")
+        note(checkout);
+    }
+  }
+  return { items, gaps: [...gaps], seen };
+}
+async function cleanupObservation(config, scheduledAt) {
+  const receipt = await latestReceipt(config.receipt);
+  const decisions = receiptDecisions(receipt, scheduledAt);
+  const reports = await Promise.all(hosts.map((host) => inspectHost(config, host, receipt, decisions)));
+  const gaps = reports.flatMap((report) => report.gaps);
+  if (!decisions)
+    gaps.push("fleet/receipt");
+  if (receipt?.outstandingCleanupOwnedSnoozes?.length || receipt?.continuation?.length)
+    gaps.push("fleet/continuity");
+  if (decisions && [...decisions.keys()].some((key) => !reports.some((report) => report.seen.has(key)))) {
+    gaps.push("fleet/decision-coverage");
+  }
+  const items = gaps.length ? [] : reports.flatMap((report) => report.items).sort();
+  return { decision: gaps.length ? "unknown" : items.length ? "eligible" : "quiet", items, gaps: gaps.sort() };
+}
+async function cleanupReadback(config, items) {
+  const inventory = new Map;
+  for (const item of items) {
+    const [host, project, threadId, runId, action] = item.split("/");
+    const key = host + "/" + project;
+    if (!inventory.has(key)) {
+      const { base } = config.hosts[host];
+      const raw = await readHost(config, host, "t3", ["thread", "list", "--base-dir", base, "--project", project, "--json"]);
+      inventory.set(key, threadInventory(json(raw), project));
+    }
+    const thread = inventory.get(key)?.find((row) => row.threadId === threadId);
+    if (!thread || thread.latestRunId !== runId || (action === "settle" ? !thread.settled : !thread.archived))
+      return false;
+  }
+  return true;
 }
 
-// entries/axstack-release-reinstall.mjs
-var { agent, sleep, step, workflow } = T3;
+// entries/axstack-fleet-cleanup.mjs
+var { agent, every, step, store } = T3;
 var base = decodeURIComponent(new URL("../", import.meta.url).pathname).replace(/\/$/, "");
-var hold = (reason) => Effect.fail(new Error(reason));
-var observe = (name, effect) => step(name, { returns: Schema.Json }, effect);
-var reason = {
-  unknown: "host evidence unknown",
-  "unknown-transport": "host evidence unknown",
-  unreachable: "host unreachable",
-  busy: "host installer is busy",
-  timer: "required timer inactive or disabled",
-  newer: "installed release is newer",
-  claimed: "host already claimed",
-  "claim-unknown": "host claim evidence is unknown",
-  "install-failed": "install exited nonzero",
-  "verify-mismatch": "verification mismatch",
-  readback: "prior write needs readback",
-  binding: "private binding is missing, invalid, or changed"
-};
-function installHost(host, version, runId, round) {
-  return observe("host-" + host + "-" + round, Effect.gen(function* () {
-    const config = yield* Effect.promise(() => readBinding(base));
-    if (!config || config.wrongHost)
-      return { state: "binding" };
-    let phase = yield* acquire(host, version, runId);
-    if (phase === "claimed" || phase === "claim-unknown")
-      return { state: phase };
-    const close = (status, outcome) => Effect.gen(function* () {
-      return (yield* finish(host, version, runId, phase, status)) ? outcome : { state: "claim-unknown" };
-    });
-    const before = yield* Effect.promise(() => hostRead(config, host, version, "probe"));
-    if (phase === "failed")
-      return before.state === "done" ? before : { state: "readback" };
-    if (before.state === "done")
-      return yield* close("done", before);
-    if (phase === "writing")
-      return { state: "readback" };
-    if (before.state !== "pending")
-      return yield* close("clear", before);
-    const stale = yield* Effect.promise(() => latest(version));
-    if (stale)
-      return yield* close("clear", { state: "registry", detail: stale });
-    const current = yield* Effect.promise(() => readBinding(base));
-    if (!current || current.wrongHost)
-      return yield* close("clear", { state: "binding" });
-    if (!(yield* finish(host, version, runId, "reading", "writing")))
-      return { state: "claim-unknown" };
-    phase = "writing";
-    const applied = yield* Effect.promise(() => hostRead(current, host, version, "apply"));
-    if (applied.state === "done")
-      return yield* close("done", applied);
-    if (["install-failed", "verify-mismatch"].includes(applied.state))
-      return yield* close("failed", applied);
-    if (["busy", "newer", "unknown", "timer"].includes(applied.state))
-      return yield* close("clear", applied);
-    const after = yield* Effect.promise(() => hostRead(current, host, version, "probe"));
-    return after.state === "done" ? yield* close("done", after) : { state: "readback" };
+
+class Hold extends Error {
+}
+var readStep = (name, work) => step(name, { returns: Schema.Json }, Effect.tryPromise({
+  try: work,
+  catch: (error) => error instanceof Hold ? error : new Error("cleanup evidence is unavailable")
+}));
+async function requireBinding() {
+  const config = await cleanupBinding(base);
+  if (!config)
+    throw new Hold("private binding is missing, invalid, or changed");
+  return config;
+}
+function reserve(runId, items) {
+  return store.transaction(Effect.gen(function* () {
+    const claims = items.map((item) => store.entry(workflow + "@1:operation:" + item, Schema.String));
+    for (const claim of claims) {
+      const prior = yield* claim.get;
+      if (Option.isSome(prior) && prior.value !== runId)
+        return { duplicate: true, owner: id(prior.value) ? prior.value : null };
+    }
+    for (const claim of claims)
+      yield* claim.set(runId);
+    return { duplicate: false };
   }));
 }
-function preflight(version, round) {
-  return Effect.gen(function* () {
-    const seconds = yield* observe("preflight-" + round, Effect.gen(function* () {
-      const config = yield* Effect.promise(() => readBinding(base));
-      if (!config)
-        return yield* hold(reason.binding);
-      if (config.wrongHost)
-        return yield* hold("local execution host does not match the private binding");
-      const stale = yield* Effect.promise(() => latest(version));
-      if (stale)
-        return yield* hold(stale);
-      return config.pollSeconds;
-    }));
-    for (let attempt = 1;attempt <= 6; attempt++) {
-      const available = yield* observe("tarball-" + round + "-" + attempt, Effect.gen(function* () {
-        const found = yield* Effect.promise(() => tarball(version));
-        if (found.error)
-          return yield* hold(found.error);
-        if (!found.available && attempt === 6)
-          return yield* hold("npm tarball not fetchable");
-        return found.available;
-      }));
-      if (available)
-        return;
-      if (seconds)
-        yield* sleep("tarball-wait-" + round + "-" + attempt, seconds + " seconds");
-    }
-  });
+async function verifyOwner(seat, result, replies, marker) {
+  const threadId = result.thread?.threadId;
+  if (!id(threadId) || result.outcome !== "done" || result.value?.trim() !== marker) {
+    throw new Hold("cleanup owner did not return " + marker);
+  }
+  const config = await requireBinding();
+  if (marker === "AXSTACK-BOUND") {
+    const current = await workflowBinding(base, config, "axstack-sweeper");
+    if (JSON.stringify(current) !== JSON.stringify(seat))
+      throw new Hold("effective owner binding changed");
+  }
+  const view = await driverReadback(base, config, seat, null, threadId);
+  const messages = view?.messages;
+  const input = Array.isArray(messages) && messages.filter((message) => message.role === "system");
+  if (view?.thread?.projectId !== config.projectId || !input || messages.length >= 12 || messages.some((message) => message.role === "user") || input.length !== replies.length || input.some((message, index) => message.text !== replies[index]))
+    throw new Hold("effective owner binding or transcript mismatched");
+  return true;
 }
-function reportFailure(runId, round) {
-  return Effect.gen(function* () {
-    const expected = yield* observe("failure-agent-seat-" + round, Effect.promise(async () => {
-      const config = await readBinding(base);
-      if (!config || config.wrongHost)
-        return null;
-      const seat = await workflowBinding(base, config, "axstack-sweeper");
-      return seat && { project: config.project, ...seat };
-    }));
-    if (!expected)
-      return "failure agent binding unknown";
-    const brief = `AXSTACK-WAKE ${IDENTITY} run ${runId}
-
-Read this T3 workflow run and report the release reinstall failure in this thread. The release driver owns recovery and hold clearance.`;
-    const reported = yield* agent.try("report-failure-" + round, {
-      ...expected,
-      title: "Axstack release reinstall failure",
-      brief,
-      timeout: "10 minutes"
-    });
-    return yield* observe("failure-agent-readback-" + round, Effect.promise(async () => {
-      const config = await readBinding(base);
-      const thread = reported.thread?.threadId;
-      if (!config || config.wrongHost || reported.outcome !== "done" || !thread)
-        return "failure agent evidence unknown";
-      const view = await driverReadback(base, config, expected, null, thread);
-      if (!view?.messages?.some((message) => message.role === "system" && message.text === brief)) {
-        return "failure agent binding or transcript mismatched";
-      }
-      return null;
-    }));
-  });
-}
-var axstack_release_reinstall_default = workflow(NAME, {
-  version: VERSION,
-  payload: Schema.Struct({ version: Schema.String }),
+var axstack_fleet_cleanup_default = T3.workflow(workflow, {
+  version,
+  payload: T3.Tick,
   returns: Schema.Json,
+  triggers: [every("30 minutes")],
   resumeAfter: []
-}, ({ version }, { id }) => Effect.gen(function* () {
-  if (!validVersion(version) || !validId(id)) {
-    return yield* observe("invalid-release", hold("invalid release payload or run ID"));
+}, ({ scheduledAt }, { id: runId }) => Effect.gen(function* () {
+  const active = yield* step("read-active-runs", { returns: Schema.Boolean }, Effect.gen(function* () {
+    const runs = yield* T3.runs({ workflow });
+    return runs.some((other) => other.id !== runId && ["running", "waiting"].includes(other.status));
+  }));
+  yield* readStep("check-slot", async () => {
+    if (!id(runId))
+      throw new Hold("invalid cleanup run ID");
+    if (active)
+      throw new Hold("an earlier cleanup run is active");
+    return true;
+  });
+  const { mode, observation } = yield* readStep("inventory", async () => {
+    const config = await requireBinding();
+    return { mode: config.mode, observation: await cleanupObservation(config, scheduledAt) };
+  });
+  if (observation.decision === "quiet" || mode === "shadow")
+    return observation;
+  const { project, seat } = yield* readStep("resolve-owner", async () => {
+    const config = await requireBinding();
+    const resolvedSeat = await workflowBinding(base, config, "axstack-sweeper");
+    if (!resolvedSeat)
+      throw new Hold("cleanup owner binding could not be resolved");
+    return { project: config.project, seat: resolvedSeat };
+  });
+  if (observation.decision === "unknown") {
+    const reportBrief = wakeBrief(runId, "report", observation.gaps);
+    const report = yield* agent.try("report-gap", { project, ...seat, title: "Fleet cleanup fact gaps", brief: reportBrief });
+    yield* readStep("verify-report-binding", () => verifyOwner(seat, report, [reportBrief], "AXSTACK-REPORTED"));
+    return observation;
   }
-  const receipts = {};
-  for (let round = 1;; round++) {
-    yield* preflight(version, round);
-    const outstanding = {};
-    let failure = false;
-    for (const host of hosts) {
-      if (receipts[host])
-        continue;
-      const observation = yield* installHost(host, version, id, round);
-      if (observation.state === "done") {
-        receipts[host] = observation.receipt;
-      } else {
-        outstanding[host] = observation.detail ?? reason[observation.state];
-        if (["install-failed", "verify-mismatch"].includes(observation.state))
-          failure = true;
-      }
+  const claim = yield* step("claim-operations", { returns: Schema.Json }, reserve(runId, observation.items));
+  yield* readStep("check-claims", async () => {
+    if (claim.duplicate)
+      throw new Hold("prior cleanup claim" + (claim.owner ? " from run " + claim.owner : " has an unknown owner"));
+    return true;
+  });
+  const prepare = wakeBrief(runId, "prepare");
+  const owner = yield* agent.try("prepare-owner", { project, ...seat, title: "Fleet cleanup", brief: prepare });
+  yield* readStep("verify-owner-binding", () => verifyOwner(seat, owner, [prepare], "AXSTACK-BOUND"));
+  const brief = wakeBrief(runId, "cleanup", observation.items);
+  const result = yield* agent.try("cleanup-owner", { thread: owner.thread, brief });
+  yield* readStep("verify-cleanup-result", async () => {
+    if (owner.thread?.threadId !== result.thread?.threadId || result.value?.trim() === "AXSTACK-HELD") {
+      throw new Hold("cleanup owner held or returned an ambiguous result");
     }
-    const pending = Object.keys(outstanding);
-    if (!pending.length) {
-      for (const host of hosts) {
-        yield* observe("refresh-" + host, Effect.gen(function* () {
-          const config = yield* Effect.promise(() => readBinding(base));
-          if (!config || config.wrongHost)
-            return yield* hold(reason.binding);
-          if (!config.conformance?.[host])
-            return "not requested";
-          const observation = yield* Effect.promise(() => hostRead(config, host, version, "refresh"));
-          if (observation.state !== "refreshed")
-            return yield* hold(host + "=conformance refresh failed or unverified");
-          return "refreshed";
-        }));
-      }
-      return yield* observe("complete-" + round, Effect.gen(function* () {
-        const stale = yield* Effect.promise(() => latest(version));
-        if (stale)
-          return yield* hold(stale);
-        return { version, hosts: receipts };
-      }));
-    }
-    const agentIssue = failure ? yield* reportFailure(id, round) : null;
-    yield* observe("outstanding-" + round, Effect.gen(function* () {
-      if (yield* firstPause(id, round)) {
-        const details = pending.map((host) => host + "=" + outstanding[host]).join(", ");
-        return yield* hold("outstanding hosts: " + pending.join(", ") + " (" + details + ")" + (agentIssue ? ". " + agentIssue : ""));
-      }
-      return true;
-    }));
-  }
+    await verifyOwner(seat, result, [prepare, brief], "AXSTACK-COMPLETE");
+    const config = await requireBinding();
+    if (!await cleanupReadback(config, observation.items))
+      throw new Hold("native cleanup readback could not be verified");
+    return true;
+  });
+  return { ...observation, decision: "complete", threadId: owner.thread.threadId };
 }));
 export {
-  axstack_release_reinstall_default as default
+  axstack_fleet_cleanup_default as default
 };

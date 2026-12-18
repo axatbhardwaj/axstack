@@ -48,7 +48,7 @@
       "model": "gpt-6-luna",
       "modeId": "full-access",
       "thinkingOptionId": "medium",
-      "notes": "Read-only codebase scouting panel. axstack dispatch --role axstack-scout --tokens N returns the Council scout phase: GPT-6 Luna, Haiku 5.5 and Gemini 4 Hydrogen medium proposals on one brief, then three blind high judges. Haiku needs --tokens up to 80000. Holds on any missing seat. Zero writes, zero ship verdicts."
+      "notes": "Read-only codebase scouting panel. axstack dispatch --role axstack-scout --tokens N returns the Council scout phase: GPT-6 Luna, Haiku 5.5 and Gemini Helium medium proposals on one brief, then three blind high judges. Haiku needs --tokens up to 80000. Holds on any missing seat. Zero writes, zero ship verdicts."
     },
     {
       "id": "axstack-verifier",
@@ -87,7 +87,7 @@
             "models": {
               "claude": "claude-haiku-5-5",
               "openai": "gpt-6-luna",
-              "google": "gemini-4-hydrogen"
+              "google": "gemini-helium"
             }
           },
           "research": {
@@ -95,7 +95,7 @@
             "models": {
               "claude": "claude-sonnet-5-5",
               "openai": "gpt-6.2-sol",
-              "google": "gemini-4-hydrogen"
+              "google": "gemini-helium"
             }
           },
           "budget-research": {
@@ -103,7 +103,7 @@
             "models": {
               "claude": "claude-haiku-5-5",
               "openai": "gpt-6.1-terra",
-              "google": "gemini-4-hydrogen"
+              "google": "gemini-helium"
             }
           },
           "alignment": {
