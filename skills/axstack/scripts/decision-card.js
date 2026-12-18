@@ -25,12 +25,18 @@ Output:
   cards        [{owner, items: [{number, runId, threadLink, code, action, options}]}], owners and items
                in input order, each item's options with the Recommended option first
   automatable  holds whose code is not an owner code, in input order
-  deferred     owner holds not yet carded
+  deferred     owner holds of a run where any hold reports independentWorkOpen true; they wait
+               until that run's independent work ends
+Duplicates by (action, runId) collapse to their first occurrence; independentWorkOpen is combined per run.
 
 Terms, in order (state pass|fail|unknown|n/a):
-  duplicates   pass
-  options      n/a with no owner hold to card; pass when each carded hold has exactly one
-               recommended option and every option has a single-line label and a downside
+  duplicates   pass with "<n> collapsed" or "none"; unknown when duplicates differ in code, owner,
+               threadLink or options (evidence "<runId> hold <n>", n counted from 1 in input order)
+  options      n/a with no owner hold to card; pass when each carded hold has exactly one option with
+               recommended true, every recommended is boolean, every option has only label,
+               recommended and downside, and every label and downside is single-line text;
+               otherwise unknown (evidence "<runId> hold <n>")
+  Any unknown term leaves cards null, so no partial card is posted.
   automatable  pass with none; fail when any hold is automatable (the caller returns it to its run)
   owner        pass with no card; fail when a card waits for its owner
 
@@ -42,6 +48,7 @@ Output never grants authority; grantsAuthority is always false.`;
 
 export const OWNER_HOLD_CODES = Object.freeze(['consent', 'credential', 'irreversible']);
 const HOLD_KEYS = ['runId', 'threadLink', 'code', 'owner', 'action', 'options', 'independentWorkOpen'];
+const OPTION_KEYS = ['label', 'recommended', 'downside'];
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const line = (v) => typeof v === 'string' && v.trim().length > 0 && !/[\r\n]/.test(v);
 const term = (name, state, evidence) => ({ term: name, state, evidence });
@@ -89,30 +96,62 @@ function readInput(path) {
 }
 
 const brief = ({ runId, threadLink, code, owner, action }) => ({ runId, threadLink, code, owner, action });
+const complete = (opts) =>
+  opts.filter((o) => o.recommended === true).length === 1 &&
+  opts.every(
+    (o) =>
+      Object.keys(o).every((key) => OPTION_KEYS.includes(key)) &&
+      typeof o.recommended === 'boolean' &&
+      line(o.label) &&
+      line(o.downside),
+  );
+const sameHold = (h) => JSON.stringify([h.code, h.owner, h.threadLink, h.options]);
+const where = (h) => `${h.runId} hold ${h.index}`;
 const ordered = (opts) => [...opts.filter((o) => o.recommended === true), ...opts.filter((o) => o.recommended !== true)];
 
-// Pure: returns {terms, cards, automatable, deferred}.
+// Pure: returns {terms, cards, automatable, deferred}; cards is null when any term is unknown.
 export function batch(holds) {
-  const automatable = holds.filter((h) => !OWNER_HOLD_CODES.includes(h.code));
-  const ready = holds.filter((h) => OWNER_HOLD_CODES.includes(h.code));
+  const unique = new Map();
+  const conflicts = [];
+  holds.forEach((h, i) => {
+    const key = JSON.stringify([h.runId, h.action]);
+    const first = unique.get(key);
+    if (!first) unique.set(key, { ...h, index: i + 1 });
+    else if (sameHold(first) !== sameHold(h)) conflicts.push(where({ ...h, index: i + 1 }));
+  });
+  const kept = [...unique.values()];
+  const collapsed = holds.length - kept.length;
+  const openRuns = new Set(holds.filter((h) => h.independentWorkOpen).map((h) => h.runId));
+  const automatable = kept.filter((h) => !OWNER_HOLD_CODES.includes(h.code));
+  const owned = kept.filter((h) => OWNER_HOLD_CODES.includes(h.code));
+  const deferred = owned.filter((h) => openRuns.has(h.runId));
+  const ready = owned.filter((h) => !openRuns.has(h.runId));
+  const incomplete = ready.filter((h) => !complete(h.options)).map(where);
   const byOwner = new Map();
   for (const h of ready) {
     const items = byOwner.get(h.owner) ?? [];
     items.push({ number: items.length + 1, ...brief(h), options: ordered(h.options) });
     byOwner.set(h.owner, items);
   }
-  const cards = [...byOwner].map(([owner, items]) => ({ owner, items }));
   const terms = [
-    term('duplicates', 'pass', 'none'),
-    ready.length ? term('options', 'pass', `${ready.length} carded hold(s) complete`) : term('options', 'n/a', 'none'),
+    conflicts.length
+      ? term('duplicates', 'unknown', conflicts.join(', '))
+      : term('duplicates', 'pass', collapsed ? `${collapsed} collapsed` : 'none'),
+    !ready.length
+      ? term('options', 'n/a', 'none')
+      : incomplete.length
+        ? term('options', 'unknown', incomplete.join(', '))
+        : term('options', 'pass', `${ready.length} carded hold(s) complete`),
     automatable.length
       ? term('automatable', 'fail', `${automatable.length} automatable hold(s) return to their run`)
       : term('automatable', 'pass', 'none'),
-    cards.length
-      ? term('owner', 'fail', `${ready.length} owner hold(s) on ${cards.length} card(s)`)
-      : term('owner', 'pass', 'no card'),
+    ready.length
+      ? term('owner', 'fail', `${ready.length} owner hold(s) for ${byOwner.size} owner(s)`)
+      : term('owner', 'pass', `no card; ${deferred.length} deferred`),
   ];
-  return { terms, cards, automatable: automatable.map(brief), deferred: [] };
+  const known = terms.every((t) => t.state !== 'unknown');
+  const cards = known ? [...byOwner].map(([owner, items]) => ({ owner, items })) : null;
+  return { terms, cards, automatable: automatable.map(brief), deferred: deferred.map(brief) };
 }
 
 function text(result) {
