@@ -100,6 +100,12 @@ test('existing settings retain comments, tables, modes and unrelated bytes', () 
   expect(snapshot()).toEqual(before);
 });
 
+test('hold a truncated Codex table header before writing any settings', () => {
+  seed();
+  put(config, '[tui]\ntheme = "dark"\n[mcp_servers.broken\n');
+  held();
+});
+
 test('reject ambiguous merges, extra template keys and custom assets before writing', () => {
   seed();
   for (const text of ['tui = {x=1}', '[[tui]]', '[tui]\nstatus_line=["custom"]',
