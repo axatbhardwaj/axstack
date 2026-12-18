@@ -33,9 +33,10 @@ Append syncs in dependency order with ties broken by ticket order.
 Skip the matrix without concepts.
 
 --mermaid prints the diagram ignoring missing or stale designDiagram.
-When labels fall below 12px at 860px, show merge order ranges by kind.
-Source comments and the success summary list requirements and sync edges.
-Above 25 edges the overview uses natural size and retains the full diagram.
+When labels fall below 12px at 860px, try linked tiers of 4, 3 then 2
+tickets per kind. If none fit, show merge order ranges with requirements
+and sync edges in source comments and the success summary.
+Above 25 edges including invisible links, the overview uses natural size.
 Without --mermaid match designDiagram exactly after CRLF normalization and trimming the end.
 --ticket ID --changed FILE checks name-only or TAB-separated git diff
 --name-status -M paths, including both sides of renames and copies.
@@ -318,6 +319,30 @@ function validate(draft) {
   return { issues, matrix };
 }
 
+function rangeLabel(title, first, last) {
+  return first === last ? `${title.slice(0, -1)} ${first}` : `${title} ${first}-${last}`;
+}
+
+function layout(header, groups, edges, limit = Infinity) {
+  const lines = [...header];
+  const chain = [];
+  let previous;
+  for (const [title, nodes] of groups) {
+    for (let start = 0; start < nodes.length; start += limit) {
+      const tier = nodes.slice(start, start + limit);
+      let name = title;
+      if (limit !== Infinity) {
+        const id = `${title.toLowerCase()}_${start / limit + 1}`;
+        name = `${id} ["${rangeLabel(title, start + 1, start + tier.length)}"]`;
+        if (previous) chain.push(`  ${previous} ~~~ ${id}`);
+        previous = id;
+      }
+      lines.push(`  subgraph ${name}`, ...tier, '  end');
+    }
+  }
+  return { source: [...lines, ...edges, ...chain].join('\n'), dense: edges.length + chain.length > 25 };
+}
+
 function compactMap(header, tickets, { order, classification }, links) {
   const byId = new Map(tickets.map(ticket => [ticket.id, ticket]));
   const details = [];
@@ -325,9 +350,9 @@ function compactMap(header, tickets, { order, classification }, links) {
     `  accDescr: Merge order by ticket kind. Matrix ${classification}. See comments for requirements and sync edges.`,
     '  subgraph Merge order'];
   const concepts = tickets.filter(ticket => ticket.kind === 'concept').length;
-  lines.push(`    concepts["Concepts 1-${concepts}"]`);
+  lines.push(`    concepts["${rangeLabel('Concepts', 1, concepts)}"]`);
   if (concepts < tickets.length) {
-    lines.push(`    syncs["Syncs ${concepts + 1}-${tickets.length}"]`, '    concepts --> syncs');
+    lines.push(`    syncs["${rangeLabel('Syncs', concepts + 1, tickets.length)}"]`, '    concepts --> syncs');
   }
   lines.push('  end');
   for (const [index, id] of order.entries()) {
@@ -345,7 +370,7 @@ function compactMap(header, tickets, { order, classification }, links) {
 
 async function diagramSource({ acceptedRevision, tickets, requirements }, matrix) {
   const { classification, rows } = matrix;
-  const lines = [`---
+  const header = [`---
 config:
   layout: elk
   flowchart:
@@ -367,46 +392,50 @@ flowchart TB
     if (kind === 'sync') syncs.add(id);
   }
 
-  const groups = new Map([['concept', 'Concepts'], ['sync', 'Syncs'], [undefined, 'Tickets']]);
-  for (const [kind, title] of groups) {
+  const groups = new Map();
+  const titles = new Map([['concept', 'Concepts'], ['sync', 'Syncs'], [undefined, 'Tickets']]);
+  for (const [kind, title] of titles) {
     const group = tickets.filter(ticket => ticket.kind === kind);
     if (!group.length) continue;
-    lines.push(`  subgraph ${title}`);
+    const labels = [];
     for (const { id, requirementIds } of group) {
       const refs = requirements.filter(ref => kind === 'concept' ? rows.get(ref).has(id) : requirementIds.includes(ref));
       links.set(id, refs.join(' '));
       const label = `${id}<br/>${links.get(id)}`
         .replaceAll(';', '#59;').replaceAll('"', '#quot;').replaceAll('`', '#96;');
-      lines.push(`    ${nodes.get(id)}["${label}"]`);
+      labels.push(`    ${nodes.get(id)}["${label}"]`);
     }
-    lines.push('  end');
+    groups.set(title, labels);
   }
-  const edgeStart = lines.length;
+  const edges = [];
   for (const ticket of tickets) {
     if (ticket.kind !== 'sync') continue;
     const trigger = actionRef(ticket.when);
     const node = nodes.get(ticket.id);
-    lines.push(`  ${nodes.get(trigger.id)} -->|"${trigger.action}"| ${node}`);
+    edges.push(`  ${nodes.get(trigger.id)} -->|"${trigger.action}"| ${node}`);
     for (const ref of ticket.then) {
       const effect = actionRef(ref);
-      lines.push(`  ${node} -->|"${effect.action}"| ${nodes.get(effect.id)}`);
+      edges.push(`  ${node} -->|"${effect.action}"| ${nodes.get(effect.id)}`);
     }
   }
   for (const ticket of tickets) {
     for (const dep of ticket.dependencies) {
-      if (!ticket.kind || syncs.has(dep)) lines.push(`  ${nodes.get(dep)} --> ${nodes.get(ticket.id)}`);
+      if (!ticket.kind || syncs.has(dep)) edges.push(`  ${nodes.get(dep)} --> ${nodes.get(ticket.id)}`);
     }
   }
-  const source = lines.join('\n');
+  const natural = layout(header, groups, edges);
   // Match mermaid-check --overview: dense graphs retain natural-size labels.
-  if (lines.length - edgeStart <= 25 && matrix.order.length) {
-    const renderer = `${import.meta.dir}/../vendor/pele/pele.js`;
-    const pele = await import(renderer).catch(() => null);
-    if (!pele) return null;
-    const { width } = pele.render(source);
-    if (16 * 860 / width < 12) return compactMap(lines[0], tickets, matrix, links);
+  if (!matrix.order.length || natural.dense) return { source: natural.source, details: [] };
+  const renderer = `${import.meta.dir}/../vendor/pele/pele.js`;
+  const pele = await import(renderer).catch(() => null);
+  if (!pele) return null;
+  const fits = ({ source }) => 16 * 860 / pele.render(source).width >= 12;
+  if (fits(natural)) return { source: natural.source, details: [] };
+  for (const limit of [4, 3, 2]) {
+    const tiered = layout(header, groups, edges, limit);
+    if (tiered.dense || fits(tiered)) return { source: tiered.source, details: [] };
   }
-  return { source, details: [] };
+  return compactMap(header[0], tickets, matrix, links);
 }
 
 async function checkChanged(draft, id, file) {
