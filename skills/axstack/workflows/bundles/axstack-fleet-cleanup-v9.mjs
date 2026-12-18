@@ -340,15 +340,18 @@ var MODELS = {
   sonnet: ["claude", "claudeAgent", "claude-sonnet-5-5", "effort"],
   luna: ["openai", "codex", "gpt-6-luna", "reasoningEffort"],
   terra: ["openai", "codex", "gpt-6.1-terra", "reasoningEffort"],
+  helium: ["google", "antigravity", "gemini-helium", "thought_level"],
   hydrogen: ["google", "antigravity", "gemini-4-hydrogen", "thought_level"]
 };
+var DISCOVERY_SCOPES = ["proposal:scout", "proposal:research", "proposal:budget-research", "race-author"];
 var SCOPES = {
   sol: ["axstack-author", "proposal:research"],
   haiku: ["axstack-sweeper", "proposal:scout", "proposal:budget-research"],
   sonnet: ["proposal:research"],
   luna: ["proposal:scout"],
   terra: ["proposal:budget-research"],
-  hydrogen: ["proposal:scout", "proposal:research", "proposal:budget-research", "race-author"]
+  helium: DISCOVERY_SCOPES,
+  hydrogen: DISCOVERY_SCOPES
 };
 var SCOPED_EFFORTS = {
   sol: { "axstack-author": ["high"], "proposal:research": ["medium"] },
@@ -357,9 +360,9 @@ var SCOPED_EFFORTS = {
 };
 var MAINTENANCE_TOKENS = 80000;
 var COUNCIL_PHASES = {
-  scout: { effort: "medium", seats: { claude: "haiku", openai: "luna", google: "hydrogen" } },
-  research: { effort: "medium", seats: { claude: "sonnet", openai: "sol", google: "hydrogen" } },
-  "budget-research": { effort: "medium", seats: { claude: "haiku", openai: "terra", google: "hydrogen" } },
+  scout: { effort: "medium", seats: { claude: "haiku", openai: "luna", google: "helium" } },
+  research: { effort: "medium", seats: { claude: "sonnet", openai: "sol", google: "helium" } },
+  "budget-research": { effort: "medium", seats: { claude: "haiku", openai: "terra", google: "helium" } },
   alignment: { effort: "high", seats: { claude: "opus", openai: "astra", google: "neon" } },
   spec: { effort: "high", seats: { claude: "fable", openai: "astra", google: "neon" } },
   tickets: { effort: "high", seats: { claude: "opus", openai: "astra", google: "neon" } },
@@ -406,7 +409,7 @@ function preferredLab(role, purpose, banned = new Set) {
 var LAB_PATTERNS = [
   ["openai", /^gpt-\d+(\.\d+)*-(astra|sol|luna|terra)$/],
   ["claude", /^claude-(fable|opus|sonnet|haiku)-\d+(-\d+)*$/],
-  ["google", new RegExp(`^(${MODELS.neon[2]}|${MODELS.hydrogen[2]})$`)]
+  ["google", new RegExp(`^(${MODELS.neon[2]}|${MODELS.helium[2]}|${MODELS.hydrogen[2]})$`)]
 ];
 function labOf(value) {
   if (LABS.includes(value))
@@ -473,10 +476,14 @@ function assertAllowed(target, scope = undefined) {
   const entries = options && typeof options === "object" && !Array.isArray(options) ? Object.entries(options) : [];
   const value = entries[0]?.[1];
   const family = /^claude-sonnet-/.test(target?.model) ? "sonnet" : /^gpt-[\d.]+-sol$/.test(target?.model) ? "sol" : KEY_BY_MODEL[target?.model];
+  if (/^gemini-/i.test(target?.model) && !family)
+    throw Error("unknown Gemini model");
   if (SCOPES[family] && !SCOPES[family].includes(scope)) {
     throw Error(`${target.model} targets are limited to ${SCOPES[family].join(", ")}`);
   }
-  const allowed = /^claude-haiku-/.test(target?.model) ? ["medium"] : ["medium", "high"];
+  if (family === "helium" && entries[0]?.[0] !== "thought_level")
+    throw Error("Helium requires thought_level");
+  const allowed = family === "helium" || /^claude-haiku-/.test(target?.model) ? ["medium"] : ["medium", "high"];
   if (entries.length !== 1 || !allowed.includes(value))
     throw Error(`banned effort ${value} for ${target?.model}`);
   const scoped = SCOPED_EFFORTS[family]?.[scope];
@@ -730,7 +737,7 @@ async function workflowBinding(base, binding, role, cachePath = undefined) {
 
 // fleet-cleanup.mjs
 var workflow = "axstack-fleet-cleanup";
-var version = 8;
+var version = 9;
 var identity2 = workflow + "@" + version;
 var hosts = ["io", "iobook", "iobox", "iosatellite", "axat-vps"];
 var localHost = "axat-vps";
