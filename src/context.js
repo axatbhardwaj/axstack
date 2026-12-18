@@ -83,8 +83,9 @@ export function runContext(home, verb, apply, afterWrite = undefined, hostname =
       changes.push({ path, pair, targets, before, after, oldSeparator, separator });
     });
   }
-  if (doctor && profile.hosts !== undefined) {
-    held.hostCard = hostCardStatus(profile);
+  if (doctor) {
+    const name = hostname === undefined ? localHostname() : validHostname(hostname);
+    held.hostCard = check('hosts', () => hostCardStatus(files, name));
     if (held.hostCard === 'missing') gaps.push('No host card for this host');
   }
   if (gaps.length) return held;
