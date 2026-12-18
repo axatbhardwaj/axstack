@@ -13,14 +13,20 @@ const ARDIA_CLI = '$HOME/.local/share/ardia-gpui/ProgramsV3/cli/current/bin/ardi
 // single quote or backslash, so fish, bash and sh hand /bin/sh identical bytes.
 // - `o` writes one record and marks a value that spans lines, so a value can
 //   never forge a second record.
-// - `one` reads a file with `IFS= read -r` and accepts exactly one line, so
-//   bytes are kept and nothing is trimmed.
+// - Every value that feeds a fact passes `tr` first, which turns NUL and any
+//   other non-printable byte into `?`, because `read` and `$(...)` would drop
+//   NUL silently. `frame` then accepts exactly one non-empty newline-ended
+//   line without `?` and prints it, so bytes are kept and nothing is trimmed.
+//   `one` applies both to a file, and a failed read becomes `err`.
 // - The Ardia CLI is asked only for `methods`, a read-only listing, under a
 //   five second timeout, and only when the file checks pass.
 // - Only the probing user's runtime dir is searched for sockets, because other
-//   users' dirs are unreadable by design and would fail every search.
+//   users' dirs are unreadable by design and would fail every search. Each dir
+//   counts only its own family: `wayland-<digits>` in the runtime dir and
+//   `X<digits>` in the X11 dir, each confirmed as a socket.
 // - The lid and memory sections each print one record per item, with raw
-//   meminfo lines, so the parser can check their exact form.
+//   meminfo lines, so the parser can check their exact form. An unterminated
+//   memory record is printed with a marker so the grammar rejects it.
 // - Supplies are enumerated by glob, never by word splitting, and links are
 //   never followed. Only an unmatched glob pattern is skipped, so an entry
 //   that cannot be inspected is reported as `err` instead of vanishing.
@@ -29,28 +35,31 @@ const SCRIPT = [
   // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
   'NL=$(echo; echo x); NL=${NL%x}',
   'o() { case "$2" in *"$NL"*) printf "%s=%s" "$1" "?multiline";; *) printf "%s=%s" "$1" "$2";; esac; echo; }',
-  'one() { v=; x=; { IFS= read -r v && ! IFS= read -r x && test -z "$x"; } 2>/dev/null < "$1"; }',
-  'one /proc/sys/kernel/hostname && o hostname "$v"',
+  'frame() { IFS= read -r v && test -n "$v" && ! IFS= read -r x && test -z "$x" && case "$v" in *"?"*) false;; *) printf "%s" "$v";; esac; }',
+  'one() { tr -c "[:print:]$NL" "?" 2>/dev/null < "$1" | frame; }',
+  'if v=$(one /proc/sys/kernel/hostname); then o hostname "$v"; fi',
   'pgrep -x ardia >/dev/null 2>&1; o pgrep.rc "$?"',
   `A="${ARDIA_CLI}"; test -f "$A"; o ardia.cli.f "$?"; test -x "$A"; o ardia.cli.x "$?"`,
   'if test -f "$A" && test -x "$A"; then timeout -k 1 5 "$A" methods </dev/null >/dev/null 2>&1; o ardia.ready.rc "$?"; else o ardia.ready.rc skip; fi',
-  'u=$(id -u 2>/dev/null) || u=; case "$u" in ""|*[!0-9]*) u=;; esac',
-  'sock() { n=0; if test -z "$2"; then r=uid; elif test -e "$2" || test -L "$2"; then s=$(find "$2" -mindepth 1 -maxdepth 1 -type s "(" -name "wayland-*" -o -name "X[0-9]*" ")" 2>/dev/null); r=$?; for p in $s; do n=$((n+1)); done; else r=absent; fi; o "sock.$1.rc" "$r"; o "sock.$1.n" "$n"; }',
+  'u=$(id -u 2>/dev/null | tr -c "[:print:]$NL" "?" | frame) || u=; case "$u" in ""|*[!0-9]*) u=;; esac',
   // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
-  'sock run "${u:+/run/user/$u}"',
-  'sock x11 /tmp/.X11-unix',
+  'sock() { n=0; if test -z "$2"; then r=uid; elif ! test -e "$2" && ! test -L "$2"; then r=absent; elif test -d "$2" && test -r "$2" && test -x "$2"; then r=0; set +f; for p in "$2"/$3*; do case "${p##*/}" in "$3"|"$3"*[!0-9]*) ;; *) if test -S "$p"; then n=$((n+1)); fi;; esac; done; set -f; else r=1; fi; o "sock.$1.rc" "$r"; o "sock.$1.n" "$n"; }',
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
+  'sock run "${u:+/run/user/$u}" wayland-',
+  'sock x11 /tmp/.X11-unix X',
   'test -c /dev/kvm; o kvm.c "$?"',
   'test -r /dev/kvm; o kvm.r "$?"',
   'test -w /dev/kvm; o kvm.w "$?"',
   'test -c /dev/nvidiactl; o gpu.rc "$?"',
-  'c=0; lv=absent; set +f; for f in /proc/acpi/button/lid/*/state; do if test -e "$f"; then c=$((c+1)); if one "$f"; then lv="$v"; else lv=err; fi; fi; done; set -f; if test "$c" -gt 1; then lv=multiple; fi; o lid "$lv"',
-  'if one /sys/class/dmi/id/chassis_type; then o chassis "$v"; else o chassis err; fi',
-  'n=$(nproc 2>/dev/null); r=$?; o cpus "$n"; o cpus.rc "$r"',
-  '(while IFS= read -r l; do case "$l" in MemTotal:*) o mem.total "$l";; MemAvailable:*) o mem.available "$l";; esac; done < /proc/meminfo); o mem.rc "$?"',
+  'c=0; lv=absent; set +f; for f in /proc/acpi/button/lid/*/state; do if test -e "$f"; then c=$((c+1)); if v=$(one "$f"); then lv="$v"; else lv=err; fi; fi; done; set -f; if test "$c" -gt 1; then lv=multiple; fi; o lid "$lv"',
+  'if v=$(one /sys/class/dmi/id/chassis_type); then o chassis "$v"; else o chassis err; fi',
+  'if v=$(nproc 2>/dev/null | tr -c "[:print:]$NL" "?" | frame); then o cpus "$v"; else o cpus err; fi; nproc >/dev/null 2>&1; o cpus.rc "$?"',
+  'm() { case "$1" in MemTotal:*) o mem.total "$1";; MemAvailable:*) o mem.available "$1";; esac; }',
+  'test -r /proc/meminfo; r=$?; tr -c "[:print:]$NL" "?" 2>/dev/null < /proc/meminfo | { while IFS= read -r l; do m "$l"; done; if test -n "$l"; then m "$l ?unterminated"; fi; }; o mem.rc "$r"',
   'P=/sys/class/power_supply',
   'ls -1A "$P" >/dev/null 2>&1 && test -x "$P"; o ps.ls "$?"',
   // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
-  'set +f; for e in "$P"/* "$P"/.[!.]* "$P"/..?*; do case "$e" in "$P/*"|"$P/.[!.]*"|"$P/..?*") if ! test -e "$e" && ! test -L "$e"; then continue; fi;; esac; n=${e##*/}; for a in type online scope; do f="$e/$a"; if one "$f"; then o ps "$n $a ok $v"; elif test -d "$e" && test -x "$e" && ! test -e "$f" && ! test -L "$f"; then o ps "$n $a absent"; else o ps "$n $a err"; fi; done; done; set -f',
+  'set +f; for e in "$P"/* "$P"/.[!.]* "$P"/..?*; do case "$e" in "$P/*"|"$P/.[!.]*"|"$P/..?*") if ! test -e "$e" && ! test -L "$e"; then continue; fi;; esac; n=${e##*/}; for a in type online scope; do f="$e/$a"; if v=$(one "$f"); then o ps "$n $a ok $v"; elif test -d "$e" && test -x "$e" && ! test -e "$f" && ! test -L "$f"; then o ps "$n $a absent"; else o ps "$n $a err"; fi; done; done; set -f',
   'o ps.end ok',
 ].join('; ');
 
@@ -58,7 +67,8 @@ export const PROBE = `/bin/sh -c '${SCRIPT}'`;
 
 // ---------- the global grammar ----------
 
-const RC = '0|[1-9][0-9]{0,2}';
+// Exit statuses run from 0 to 255.
+const RC = '[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5]';
 // At most 15 digits, so every count that passes is a safe integer.
 const COUNT = '0|[1-9][0-9]{0,14}';
 const exact = (source) => new RegExp(`^(?:${source})$`);
@@ -83,7 +93,7 @@ const SCHEMA = Object.freeze([
   { key: 'gpu.rc', value: exact(RC) },
   { key: 'lid', value: /^(?:state: +[a-z]+|absent|err|multiple)$/ },
   { key: 'chassis', value: exact(`${COUNT}|err`) },
-  { key: 'cpus', value: exact(`${COUNT}|`) },
+  { key: 'cpus', value: exact(`${COUNT}|err`) },
   { key: 'cpus.rc', value: exact(RC) },
   { key: 'mem.total', value: meminfo('MemTotal'), optional: true },
   { key: 'mem.available', value: meminfo('MemAvailable'), optional: true },
@@ -92,7 +102,9 @@ const SCHEMA = Object.freeze([
 ]);
 
 const SUPPLY_ATTRS = ['type', 'online', 'scope'];
-const SUPPLY_LINE = /^ps=([A-Za-z0-9_.:-]+) (type|online|scope) (?:ok ([A-Za-z0-9_.-]+)|(err|absent))$/;
+// A supply name is one directory component of at most 255 bytes, never `.` or `..`.
+const SUPPLY_LINE = /^ps=([A-Za-z0-9_.:-]{1,255}) (type|online|scope) (?:ok ([A-Za-z0-9_.-]+)|(err|absent))$/;
+const DOT_NAMES = new Set(['.', '..']);
 const FRAME_END = 'ps.end=ok';
 
 // Splits a line into key and value only when the key is exactly `key`.
@@ -105,7 +117,8 @@ function readSupply(lines, start) {
   const supply = {};
   for (const [offset, attr] of SUPPLY_ATTRS.entries()) {
     const match = SUPPLY_LINE.exec(lines[start + offset] ?? '');
-    if (!match || match[2] !== attr || (offset > 0 && match[1] !== supply.name)) return undefined;
+    if (!match || DOT_NAMES.has(match[1]) || match[2] !== attr) return undefined;
+    if (offset > 0 && match[1] !== supply.name) return undefined;
     supply.name = match[1];
     supply[attr] = match[3] === undefined ? { status: match[4] } : { status: 'ok', value: match[3] };
   }
@@ -157,7 +170,7 @@ function allFlags(records, keys) {
 }
 
 // Every count already matched the grammar, so Number() is exact.
-const toCount = (raw) => (raw === undefined || raw === '' ? undefined : Number(raw));
+const toCount = (raw) => (raw === undefined || raw === 'err' ? undefined : Number(raw));
 const meminfoCount = (raw) => (raw === undefined ? undefined : Number(/ (\d+) kB$/.exec(raw)[1]));
 
 // A regular executable file is true only once `methods` exited 0. A present
