@@ -1,4 +1,4 @@
-import { activeHolds, defaultCachePath, fromCache, readCache } from './quota-cache.js';
+import { FRESH_TTL, activeHolds, defaultCachePath, fromCache, readCache } from './quota-cache.js';
 import { pacePools } from './quota-pace.js';
 import { pick } from './quota-pick.js';
 import { classificationTarget } from './classification.js';
@@ -33,19 +33,29 @@ function workflowInputs(snapshot, providers, role, cachePath) {
   const cache = readCache(cachePath);
   const now = Date.now();
   const pools = pacePools(fromCache(cache, now), { now, holds: activeHolds(cache, now) });
-  return { role, current: seat.model, pools, settings: { providerInstances }, catalogs };
+  return { cache, now, request: { role, current: seat.model, pools, settings: { providerInstances }, catalogs } };
 }
 
 export function workflowSeat(snapshot, providers, role, cachePath = defaultCachePath()) {
   const inputs = workflowInputs(snapshot, providers, role, cachePath);
   if (!inputs) return null;
-  const result = pick(inputs);
+  const result = pick(inputs.request);
   return result.action === 'pick' && 'target' in result ? bindingFor(result.target) : null;
 }
 
 function bindingFor({ providerInstanceId, model, options }) {
   return { model: { instanceId: providerInstanceId, model,
     options: Object.entries(options).map(([id, value]) => ({ id, value })) }, runtimeMode: 'full-access' };
+}
+
+// Check even entries dropped by fromCache, because one fresh account can hide a broken reading.
+function recentGoogleQuota(cache, now) {
+  const google = Object.values(cache.accounts).filter((entry) => entry.driver === 'antigravity');
+  return google.length > 0 && google.every(({ checkedAt, usageLimits }) => {
+    const time = Date.parse(checkedAt);
+    return Number.isFinite(time) && new Date(time).toISOString() === checkedAt &&
+      usageLimits?.checkedAt === checkedAt && time <= now && now - time <= 300_000 + FRESH_TTL;
+  });
 }
 
 async function readBinding(runtimeFile, registryTokenFile, rolesFile, threadId = undefined) {
@@ -68,7 +78,7 @@ async function readBinding(runtimeFile, registryTokenFile, rolesFile, threadId =
   ]);
   if (!roles) return unknown('installed role snapshot is unreadable');
   const inputs = workflowInputs(roles, config?.providers, 'axstack-sweeper', defaultCachePath());
-  const target = inputs && classificationTarget(inputs);
+  const target = inputs && recentGoogleQuota(inputs.cache, inputs.now) && classificationTarget(inputs.request, { recentReport: true });
   const seat = target && bindingFor(target);
   return seat ? observed(seat) : unknown('report catalog or Google quota requires verification');
 }
