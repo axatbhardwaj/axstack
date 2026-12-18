@@ -33,7 +33,7 @@ A dispatch plan is never completed calls. Validate the finished panel with `axst
 
 ## Quota pacing and dispatch
 
-### `axstack quota` (`axstack-quota`)
+### `axstack quota`
 
 ```sh
 axstack quota status [--json]
@@ -81,7 +81,7 @@ Load [t3-runtime.md](../skills/axstack/references/t3-runtime.md) before dispatch
 - **Workflow steps:** A packaged workflow's `agent()` step may start a thread on its own host with an explicit model binding; workflows never launch threads across hosts.
 - **Driver completion and worktrees:** Never end a driver turn while an awaited build, push, or PR command is still running in the background. Use real-disk scratch worktrees (`~/.cache/axstack-worktrees/`) instead of `/tmp` tmpfs for heavy builds.
 - **Questions and restarts:** Check delegated child questions via `t3_pending_request_list(childThreadId)` and never answer trust or permission prompts for a worker. Antigravity's `"background tasks stopped"` server-restart notice does not kill server-side T3 `delegate_task` children—read child state before retrying.
-- **Fleet placement:** Run `axstack load --json` (`axnet-load`) before placing any new driver, including a `delegate_task` child driver. Keep workers on that host.
+- **Fleet placement:** Run `axstack load --json` before placing any new driver, including a `delegate_task` child driver. Keep workers on that host.
 
 ## Skills and phases
 
@@ -164,7 +164,7 @@ When a change edits shipped skills or `src/`, cut a release under recorded relea
 
 1. Bump the version with `chore(release): vX.Y.Z` and apply the same merge checks to the release PR. Confirm existing human authority covers publication, because releases have live effects.
 2. Push the signed `vX.Y.Z` tag to trigger `.github/workflows/publish.yml`. Never run `npm publish` locally.
-3. Reinstall and verify on all five fleet hosts (`xzat@io`, `xzat@iobook`, `xzat@iobox`, `xzat@iosatellite`, `root@axat-vps`): verify PATH shims, `axstack check`, `axstack-quota status`, `sync-default --dry-run`, both systemd timers + pool drop-in, native workflow conformance, and separate `iosatellite` provisioning and closed-lid status. See [Release reinstall](host-operations.md#release-reinstall).
+3. Reinstall and verify on all five fleet hosts (`xzat@io`, `xzat@iobook`, `xzat@iobox`, `xzat@iosatellite`, `root@axat-vps`): verify PATH shims, `axstack check`, `axstack quota status`, `sync-default --dry-run`, both systemd timers + pool drop-in, native workflow conformance, and separate `iosatellite` provisioning and closed-lid status. See [Release reinstall](host-operations.md#release-reinstall).
 
 ## Runtime
 
