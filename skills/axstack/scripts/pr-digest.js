@@ -349,13 +349,27 @@ function decodePR(pr, path) {
 }
 
 // A saved wake-query response: errors in any form, or an unusable PR, makes the whole side unknown.
-function decodeResponse(raw, side) {
+// With `requested` (live reads), alias prN must answer for the Nth requested number; other keys are ignored.
+function decodeResponse(raw, side, requested = null) {
   const read = reader(raw, side);
   if (Object.hasOwn(raw, 'errors')) throw new Malformed(`${side}.errors`, 'GraphQL errors present');
   const where = `${side}.data.repository`;
   const repository = reader(read('data', 'object'), `${side}.data`)('repository', 'object');
+  if (requested) {
+    // Unanimous witnesses: alias prN asked for the Nth number, so an answer naming another number fails.
+    const numberOf = (pr) => { try { return reader(pr, where)('number', 'count'); } catch { return null; } };
+    const aliases = requested.map((number, i) => [number, `pr${i}`]);
+    const wrong = aliases.filter(([number, alias]) => Object.hasOwn(repository, alias) &&
+      ![null, number].includes(numberOf(repository[alias])));
+    if (wrong.length) {
+      throw new Malformed(where, `answers for ${wrong.map(([number]) => number).join(',')} name other pull requests`, 'fail');
+    }
+    const missing = aliases.filter(([, alias]) => !Object.hasOwn(repository, alias));
+    if (missing.length) throw new Malformed(where, `requested pull requests ${missing.map(([number]) => number).join(',')} missing`);
+  }
+  const answers = requested ? requested.map((_, i) => repository[`pr${i}`]) : Object.values(repository);
   const prs = new Map();
-  for (const pr of Object.values(repository)) {
+  for (const pr of answers) {
     const [number, facts] = decodePR(pr, where);
     if (prs.has(number)) throw new Malformed(where, `duplicate pull request ${number}`);
     prs.set(number, facts);
@@ -422,6 +436,10 @@ function wakeOptions(argv) {
   if (live && (!/^[\w.-]+\/[\w.-]+$/.test(result['--repo']) || !/^[1-9]\d*(,[1-9]\d*)*$/.test(result['--prs']))) {
     throw new Error('expected valid --repo owner/name and --prs 1,2');
   }
+  const numbers = live ? result['--prs'].split(',').map(Number) : [];
+  if (numbers.some((number) => !Number.isSafeInteger(number)) || new Set(numbers).size !== numbers.length) {
+    throw new Error('expected distinct safe-integer --prs');
+  }
   return result;
 }
 
@@ -441,13 +459,15 @@ function wakeMain(argv) {
     console.error(`pr-digest wake: ${error.message}`);
     return 1;
   }
-  const input = decodeSide(() => fetchCurrent(args, wakeFields), (raw) => decodeResponse(raw, 'input'));
+  const requested = args['--prs'] ? args['--prs'].split(',').map(Number) : null;
+  const input = decodeSide(() => fetchCurrent(args, wakeFields), (raw) => decodeResponse(raw, 'input', requested));
   const previous = decodeSide(() => JSON.parse(readFileSync(args['--watermark'], 'utf8')), decodeWatermark);
   const sideTerm = (term, side) => ({ term, state: side.state,
     evidence: side.prs ? { pullRequests: side.prs.size } : { pullRequests: null, reason: side.reason } });
   /** @type {Array<{term: string, state: string, evidence: any}>} */
   const terms = [sideTerm('input', input), sideTerm('watermark', previous)];
-  const numbers = [...new Set([...input.prs?.keys() ?? [], ...previous.prs?.keys() ?? []])].sort((a, b) => a - b);
+  const numbers = [...new Set([...requested ?? [], ...input.prs?.keys() ?? [], ...previous.prs?.keys() ?? []])]
+    .sort((a, b) => a - b);
   for (const number of numbers) {
     for (const term of WAKE_TERMS) {
       const before = previous.prs?.get(number)?.[term];
