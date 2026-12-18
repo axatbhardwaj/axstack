@@ -25,13 +25,10 @@ const state = JSON.parse(readFileSync(${JSON.stringify(state)}, 'utf8'));
 const args = Bun.argv.slice(2);
 const save = () => writeFileSync(${JSON.stringify(state)}, JSON.stringify(state));
 const done = (run) => console.log(JSON.stringify({ run }));
-const costs = control.startCostsMs ?? [0];
-const spent = (n) => Array.from({ length: n }, (_, i) => costs[Math.min(i, costs.length - 1)]).reduce((a, b) => a + b, 0);
 if (args[1] === 'start') {
   const key = args[args.indexOf('--key') + 1];
   state.firstStartAt ??= Date.now();
-  const slept = control.clockFile ? Number(readFileSync(control.clockFile, 'utf8')) : 0;
-  state.attempts.push({ args, at: Date.now(), virtualAt: slept + spent(state.attempts.length) });
+  state.attempts.push({ args, at: Date.now() });
   save();
   const step = control.script?.[state.attempts.length - 1];
   if (step) {
@@ -62,21 +59,29 @@ if (args[1] === 'start') {
   return { t3, base, read, scratch };
 }
 
-// A virtual clock: time passes only in injected sleeps and in each start's scripted cost.
-function virtualClock(control) {
+// A virtual clock: time passes only in injected sleeps and in each start's scripted answer time.
+// A start that has not answered by its process timeout is killed at that timeout, as Bun.spawnSync does.
+function virtualClock(control, answerMs) {
   const fake = fakeT3(control);
-  writeFileSync(control.clockFile, '0');
-  const costs = control.startCostsMs;
-  const spent = (n) => Array.from({ length: n }, (_, i) => costs[Math.min(i, costs.length - 1)]).reduce((a, b) => a + b, 0);
-  let slept = 0;
+  let time = 0;
+  const starts = [];
   const sleeps = [];
-  const now = () => slept + spent(fake.read().attempts.length);
-  const sleep = async (ms) => {
-    sleeps.push(ms);
-    slept += ms;
-    writeFileSync(control.clockFile, String(slept));
+  const spawn = (command, options) => {
+    const answer = answerMs[Math.min(starts.length, answerMs.length - 1)];
+    starts.push({ at: time, timeout: options.timeout });
+    if (answer >= options.timeout) {
+      time += options.timeout;
+      return { exitCode: null, signalCode: 'SIGTERM', stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+    }
+    const result = Bun.spawnSync(command, { ...options, timeout: 10_000 });
+    time += answer;
+    return result;
   };
-  return { ...fake, now, sleep, sleeps };
+  const sleep = async (ms) => {
+    sleeps.push({ at: time, ms });
+    time += ms;
+  };
+  return { ...fake, starts, sleeps, clock: { now: () => time, sleep, spawn } };
 }
 
 const keyOf = (attempt) => attempt.args[attempt.args.indexOf('--key') + 1];
@@ -130,31 +135,44 @@ test('a server that never loads fails after the bounded deadline with the existi
   expect(runs).toEqual({});
 }, 15_000);
 
-const clockControl = (startCostsMs) => ({
-  notLoadedStarts: 1e9, startCostsMs, clockFile: join(makeTempRoot('axstack-probe-clock-'), 'slept'),
+test('first start: an answer at 7 s succeeds with the existing 10 s timeout', async () => {
+  const { t3, base, read, starts, clock } = virtualClock({}, [7000]);
+  await requireProbe(t3, base, workflow, 1, clock);
+  expect(starts).toEqual([{ at: 0, timeout: 10_000 }]);
+  expect(Object.keys(read().runs)).toHaveLength(1);
 });
 
-test('deadline: a refusal at 4950 ms starts no retry at or after the 5 s deadline', async () => {
-  const clock = virtualClock(clockControl([4950]));
-  await expect(requireProbe(clock.t3, clock.base, workflow, 1, { now: clock.now, sleep: clock.sleep }))
-    .rejects.toThrow(existingStartError);
-  const { attempts, runs } = clock.read();
-  expect(attempts.map((attempt) => attempt.virtualAt)).toEqual([0]);
-  expect(clock.sleeps.every((ms) => ms <= 150)).toBe(true);
-  expect(clock.now()).toBeLessThanOrEqual(5000);
-  expect(runs).toEqual({});
-}, 15_000);
+test('first start: a hang times out at 10 s without a retry', async () => {
+  const { t3, base, read, starts, clock } = virtualClock({}, [Infinity]);
+  await expect(requireProbe(t3, base, workflow, 1, clock)).rejects.toThrow(existingStartError);
+  expect(starts).toEqual([{ at: 0, timeout: 10_000 }]);
+  expect(clock.now()).toBe(10_000);
+  expect(read().attempts).toHaveLength(0);
+});
 
-test('deadline: steady refusals stop before the 5 s deadline with one key', async () => {
-  const clock = virtualClock(clockControl([100]));
-  await expect(requireProbe(clock.t3, clock.base, workflow, 1, { now: clock.now, sleep: clock.sleep }))
-    .rejects.toThrow(existingStartError);
-  const { attempts } = clock.read();
-  expect(attempts).toHaveLength(20);
-  expect(attempts.every((attempt) => attempt.virtualAt < 5000)).toBe(true);
-  expect(new Set(attempts.map(keyOf)).size).toBe(1);
-  expect(clock.now()).toBeLessThanOrEqual(5000);
-}, 15_000);
+// The first start refuses at 100 ms, so the retry budget ends at 5100 ms.
+const budgetEnd = 100 + 5000;
+
+test('retries: steady refusals stop before 5 s after the first refusal', async () => {
+  const { t3, base, read, starts, sleeps, clock } = virtualClock({ notLoadedStarts: 1e9 }, [100]);
+  await expect(requireProbe(t3, base, workflow, 1, clock)).rejects.toThrow(existingStartError);
+  const [first, ...retries] = starts;
+  expect(first).toEqual({ at: 0, timeout: 10_000 });
+  expect(retries.length).toBeGreaterThan(10);
+  expect(retries.every((start) => start.at < budgetEnd && start.at + start.timeout <= budgetEnd)).toBe(true);
+  expect(sleeps.every((pause) => pause.ms <= 150 && pause.at + pause.ms <= budgetEnd)).toBe(true);
+  expect(clock.now()).toBeLessThanOrEqual(budgetEnd);
+  expect(new Set(read().attempts.map(keyOf)).size).toBe(1);
+  expect(read().runs).toEqual({});
+});
+
+test('retries: a refusal 4.95 s after the first refusal starts no retry', async () => {
+  const { t3, base, read, starts, clock } = virtualClock({ notLoadedStarts: 1e9 }, [100, 4800]);
+  await expect(requireProbe(t3, base, workflow, 1, clock)).rejects.toThrow(existingStartError);
+  expect(starts).toEqual([{ at: 0, timeout: 10_000 }, { at: 250, timeout: 4850 }]);
+  expect(clock.now()).toBeLessThanOrEqual(budgetEnd);
+  expect(read().runs).toEqual({});
+});
 
 const margin = 750;
 
@@ -164,14 +182,6 @@ test('deadline: a start that hangs after a refusal is stopped by the 5 s budget'
   await expect(requireProbe(t3, base, workflow, 1)).rejects.toThrow(existingStartError);
   expect(Date.now() - started).toBeLessThan(5000 + margin);
   expect(read().attempts).toHaveLength(2);
-}, 25_000);
-
-test('deadline: a first start that hangs times out within the budget without a retry', async () => {
-  const { t3, base, read } = fakeT3({ script: [{ hangMs: 20_000 }] });
-  const started = Date.now();
-  await expect(requireProbe(t3, base, workflow, 1)).rejects.toThrow(existingStartError);
-  expect(Date.now() - started).toBeLessThan(5000 + margin);
-  expect(read().attempts).toHaveLength(1);
 }, 25_000);
 
 test.each([
