@@ -9,17 +9,24 @@ const help = `Usage:
 
 Read one pull request snapshot twice, read-only, and name its first real merge blocker.
 --repo, --pr  Live mode. Runs the same read-only gh api graphql query twice:
-              repository.pullRequest(number) with number, head, base and base
+              repository nameWithOwner and repository.pullRequest(number) with
+              number, url, head, base and base
               branch, body, state, isDraft, mergeable, mergeStateStatus,
               reviewDecision, isMergeQueueEnabled, autoMergeRequest,
               mergeQueueEntry, reviewRequests, reviews, comments, reviewThreads
               and the last commit's statusCheckRollup contexts (first 100 of
               each). The second read is the re-read. No REST call is made.
+              Each read must return the requested number, the requested
+              repository (owner/name compared case-insensitively) and a url on
+              host github.com. A mismatch fails that read as "returned pull
+              request mismatch: <fields>", naming number, repository or host and
+              never the requested or returned values.
 --input FILE  Offline mode. Reads the saved responses of both reads (- for stdin):
               {pullRequest: <first read>, recheck: <re-read>}. Other keys are
               ignored. A failed call is saved as its error body plus
               {"httpStatus": N} from gh's stderr, and an unreachable one as
-              {"unavailable": "<reason>"}.
+              {"unavailable": "<reason>"}. Offline mode has no request, so it
+              does not check the returned number, repository or host.
 --json        Emit compact JSON (default: indented JSON).
 --help        Show this help.
 
@@ -196,10 +203,24 @@ const AFFECTS = [
   { field: /^commits\b/, terms: ['checks'] }, { field: /^/, terms: ['pagination'] },
 ];
 
+// Name the request fields a read does not match, never their values. A missing or malformed field mismatches.
+function mismatches(response, { repo, number, host }) {
+  const repository = response.data?.repository;
+  const name = repository?.nameWithOwner, url = URL.parse(String(repository?.pullRequest?.url));
+  return [
+    repository?.pullRequest?.number !== number && 'number',
+    !(typeof name === 'string' && name.toLowerCase() === repo.toLowerCase()) && 'repository',
+    url?.host !== host && 'host',
+  ].filter(Boolean);
+}
+
 // Decode one read: why it failed, or the pull request with malformed paths grouped by the terms that read them.
-function decode(response) {
+// With a request, a read for another pull request, repository or host fails, because it is not this PR's evidence.
+function decode(response, request) {
   const failed = failure(response);
   if (failed) return { failed };
+  const fields = request ? mismatches(response, request) : [];
+  if (fields.length) return { failed: `returned pull request mismatch: ${fields.join(', ')}` };
   const pr = response.data?.repository?.pullRequest;
   if (!record(pr)) return { failed: 'malformed pullRequest' };
   const problems = malformed(pr, PULL_REQUEST, '');
@@ -338,9 +359,12 @@ function gate(first, second) {
 
 const blockersOf = terms => terms.filter(({ state }) => state === 'fail' || state === 'unknown').map(({ term }) => term);
 
-/** Evaluate two saved snapshot reads into ordered terms, blockers, failed reads and a pr-gate --pr-file object. */
-export function collect({ pullRequest, recheck }) {
-  const first = decode(pullRequest), second = decode(recheck);
+/**
+ * Evaluate two saved snapshot reads into ordered terms, blockers, failed reads and a pr-gate --pr-file object.
+ * An optional request {repo, number, host} fails each read that returned another pull request.
+ */
+export function collect({ pullRequest, recheck }, request = null) {
+  const first = decode(pullRequest, request), second = decode(recheck, request);
   const reads = { pullRequest: first.failed, recheck: second.failed };
   if (first.failed) {
     const terms = TERMS.map(name => term(name, 'unknown', { reason: `pullRequest: ${first.failed}` }));
@@ -383,8 +407,8 @@ export function collect({ pullRequest, recheck }) {
 const PAGE = 'pageInfo { hasNextPage }';
 const ACTOR = 'author { login __typename }';
 const QUERY = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
-  pullRequest(number: $number) {
-  number headRefOid baseRefOid baseRefName body state isDraft reviewDecision mergeable mergeStateStatus
+  nameWithOwner pullRequest(number: $number) {
+  number url headRefOid baseRefOid baseRefName body state isDraft reviewDecision mergeable mergeStateStatus
   isMergeQueueEnabled autoMergeRequest { enabledAt } mergeQueueEntry { state position }
   reviewRequests(first: 100) { ${PAGE} nodes { requestedReviewer { __typename
     ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { slug } } } }
@@ -438,7 +462,8 @@ export function main(argv) {
     }
     const args = options(argv);
     const responses = args['--input'] ? readInput(args['--input']) : fetchLive(args['--repo'], args['--pr']);
-    const { terms, blockers, reads, prFile } = collect(responses);
+    const request = args['--input'] ? null : { repo: args['--repo'], number: Number(args['--pr']), host: 'github.com' };
+    const { terms, blockers, reads, prFile } = collect(responses, request);
     const output = { schemaVersion: 1, tool: 'forge-collect', mode: 'collect', terms, grantsAuthority: false, blockers, reads, prFile };
     console.log(JSON.stringify(output, null, args['--json'] ? 0 : 2));
     return blockers.length ? 2 : 0;
