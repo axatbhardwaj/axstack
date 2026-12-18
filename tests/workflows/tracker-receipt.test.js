@@ -74,7 +74,7 @@ test('valid GitHub, Linear and Notion routes pass', () => {
     [`https://www.notion.so/example/Sample-Page-${NOTION_ID}`, dashed, `notion:${NOTION_ID}`],
     [`https://example-space.notion.site/Sample-Page-${NOTION_ID}`, NOTION_ID, `notion:${dashed}`],
     [`https://www.notion.so/${dashed}`, NOTION_ID, `notion:${NOTION_ID}`],
-    [`https://www.notion.so/${NOTION_ID}?pvs=4`, NOTION_ID, `notion:${NOTION_ID}`],
+    [`https://www.notion.so/${NOTION_ID}/`, NOTION_ID, `notion:${NOTION_ID}`],
   ]) expect(check(notion(url, id), expectId).code).toBe(0);
 });
 
@@ -222,6 +222,63 @@ test('round 2: non-ISO and impossible dates are rejected', () => {
     expect(run(['check', '--input', '-', '--now', now, '--expect', LINEAR], work()).code).toBe(1);
   }
   expect(run(['check', '--input', '-', '--now', '2026-12-18T17:30:00+05:30', '--expect', LINEAR], work()).code).toBe(0);
+});
+
+test('round 3: only canonical item and link URLs pass', () => {
+  const rows = [
+    'https://github.com:8443/sample-dev/sample-repo/issues/7',
+    'https://github.com:443/sample-dev/sample-repo/issues/7',
+    'https://github.com/sample-dev/sample-repo/issues/8/../7',
+    'https://github.com/other/../../sample-dev/sample-repo/issues/7',
+    'https://github.com/sample-dev/sample-repo/issues/./7',
+    'https://github.com/sample-dev\\sample-repo/issues/7',
+    'https:\\\\github.com\\sample-dev\\sample-repo\\issues\\7',
+    'https://@github.com/sample-dev/sample-repo/issues/7',
+    'https://:@github.com/sample-dev/sample-repo/issues/7',
+    'https://GitHub.com/sample-dev/sample-repo/issues/7',
+    'HTTPS://github.com/sample-dev/sample-repo/issues/7',
+    'https://github.com/sample-dev/sample-repo/issues/7?',
+    'https://github.com/sample-dev/sample-repo/issues/7#',
+    'https://github.com/sample-dev/sample-repo/issues/7?x=1',
+    'https://github.com/sample-dev/sample-repo/issues/7#top',
+  ];
+  for (const url of rows) {
+    const item = check(withItem(personal(), { url }), GITHUB);
+    expectNoPass(item);
+    expect(item.states.item).toBe('fail');
+    const link = check(personal({ links: [personal().links[0], url] }), GITHUB);
+    expectNoPass(link);
+    expect(link.states.complete).toBe('fail');
+  }
+  for (const url of [`https://www.notion.so/${NOTION_ID}?pvs=4`, `https://-space.notion.site/Page-${NOTION_ID}`,
+    `https://space-.notion.site/Page-${NOTION_ID}`]) {
+    expect(check(notion(url), `notion:${NOTION_ID}`).states.item).toBe('fail');
+  }
+});
+
+test('round 3: unknown, valueless or repeated flags are refused without echo', () => {
+  const base = ['check', '--input', '-', '--now', NOW, '--expect', GITHUB];
+  for (const extra of [[`--${SECRET}`], [`--${SECRET}`, 'x'], [SECRET], ['--now', NOW], ['--expect', GITHUB],
+    ['--input', '-'], ['--max-age-seconds', '60', '--max-age-seconds', '60']]) {
+    const result = run([...base, ...extra], personal());
+    expect(result.code).toBe(1);
+    expect(result.stdout + result.stderr).not.toContain(SECRET);
+  }
+  expect(run(['check', '--input', '-', '--now', NOW, '--expect', 'github:sample-dev/..#7'], personal()).code).toBe(1);
+});
+
+test('round 3: sub-millisecond times never order a read falsely', () => {
+  const at = (readAt, updatedAt) => withItem(work({ readAt }), { updatedAt });
+  for (const [receipt, now] of [
+    [at('2026-12-18T11:55:00.0001Z', '2026-12-18T11:55:00.0005Z'), NOW],
+    [at('2026-12-18T12:00:00.0009Z', '2026-12-18T11:00:00Z'), '2026-12-18T12:00:00.000Z'],
+  ]) {
+    const result = run(['check', '--input', '-', '--now', now, '--expect', LINEAR, '--json'], receipt);
+    expect(result.code).toBe(2);
+    expect(JSON.parse(result.stdout).terms[3].state).not.toBe('pass');
+  }
+  expect(run(['check', '--input', '-', '--now', '2026-12-18T12:00:00.0001Z', '--expect', LINEAR], work()).code).toBe(1);
+  expect(check(at('2026-12-18T11:55:00.123Z', '2026-12-18T11:55:00.122Z')).code).toBe(0);
 });
 
 test('a receipt file is read and text output lists every term', () => {
