@@ -231,7 +231,7 @@ const INVALID_REQUEST = 'invalid request';
 
 // Validate before any join: repoSlug on the raw repo and a safe positive number, then the canonical URL through
 // githubPrUrl. Returns {repo: {owner, name}, pr: '<digits>'} or null.
-function parseRequest(request) {
+export function parseRequest(request) {
   const slug = repoSlug(request?.repo), number = request?.number;
   if (!slug || !Number.isSafeInteger(number) || number < 1) return null;
   return githubPrUrl(`https://github.com/${slug.owner}/${slug.name}/pull/${number}`);
