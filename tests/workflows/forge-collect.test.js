@@ -353,7 +353,9 @@ for (const [expected, rules, mergeStateStatus] of [
   test(`rulesets is ${expected} for ${mergeStateStatus} with ${rules.length ? 'a strict' : 'no'} rule`, () => {
     const { code, data, state } = collect(responses({ pr: { mergeStateStatus }, rules }));
     expect([state.rulesets, code]).toEqual([expected, expected === 'pass' ? 0 : 2]);
-    expect(data.terms[6].evidence.mergeStateStatus).toBe(mergeStateStatus ?? null);
+    // An omitted field fails the snapshot gate, so its first-read value moves to evidence.stale.
+    const { evidence } = data.terms[6];
+    expect(evidence.mergeStateStatus ?? evidence.stale?.mergeStateStatus).toBe(mergeStateStatus ?? null);
   });
 }
 
@@ -613,4 +615,24 @@ for (const allowed of [true, false]) {
       err: 'gh: Forbidden (HTTP 403)' } });
     expect([code, state['merge-method']]).toEqual([2, 'unknown']);
   });
+}
+
+// Presence matters: an omitted verdict field is not the same as an explicit null.
+test('snapshot: explicit null reviewDecision on both reads stays a clean positive control', () => {
+  expect(collect(responses({ pr: { reviewDecision: null } }))).toMatchObject({ code: 0, data: { blockers: [] } });
+});
+
+for (const key of SNAPSHOT) {
+  for (const side of ['re-read', 'first read']) {
+    test(`snapshot: ${key} omitted from the ${side} makes every PR-state term unknown`, () => {
+      const input = responses({ pr: { reviewDecision: null } });
+      const target = side === 're-read' ? input.recheck : input.pullRequest;
+      delete target.data.repository.pullRequest[key];
+      const { code, data, state } = collect(input);
+      if (code === 1) return expect(['headRefOid', 'baseRefOid', 'baseRefName']).toContain(key);
+      expect([code, state['head-base'], state.reviews, state.rulesets, state['merge-state']])
+        .toEqual([2, 'unknown', 'unknown', 'unknown', 'unknown']);
+      if (!['headRefOid', 'baseRefOid', 'baseRefName'].includes(key)) expect(data.terms[1].evidence.omitted).toEqual([key]);
+    });
+  }
 }
