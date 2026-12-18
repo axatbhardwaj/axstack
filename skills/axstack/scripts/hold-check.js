@@ -60,17 +60,21 @@ const ownBranch = (t) => {
 const prTarget = (t) => /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+#[1-9]\d*$/.test(t);
 const EDIT_OBJECT_EXCLUDED = /\b(?:pull requests?|prs?|tickets?|issues?|branch(?:es)?|remotes?|ci|jobs?|workflows?|releases?|tags?|settings|scratch|run file)\b/i;
 
-// push [--force-with-lease[=...]] [<remote>] [<the target branch>] in prose: no refspec (":" or a leading "+"), no other
-// flag, no protected ref and no branch-like word other than the target's own branch.
+// Strict positional push grammar: after the verb, every word is a filler, the one remote "origin" at most once,
+// --force-with-lease at most once, and the target's own branch exactly once. Anything else is not allowlisted.
+const PUSH_FILLERS = new Set(['the', 'own', 'feature', 'branch', 'to', 'with', 'of']);
 function pushGrammar(action, target) {
   const branch = branchOf(target ?? '');
-  return action.split(/\s+/).every((raw) => {
-    const w = raw.replace(/^[("'`]+|[)"'`.]+$/g, '');
-    if (w.startsWith('+') || w.includes(':')) return false;
-    if (w.startsWith('-')) return /^--force-with-lease(?:=[A-Za-z0-9._/-]+)?$/.test(w);
-    if (w.toLowerCase().split(/[^a-z0-9-]+/).some((x) => PROTECTED.has(x))) return false;
-    return !w.includes('/') || w === branch;
+  const seen = { remote: 0, lease: 0, branch: 0 };
+  const words = action.split(/\s+/).slice(1).map((raw) => raw.replace(/^[("'`]+|[)"'`.]+$/g, ''));
+  const ok = words.every((w) => {
+    if (PUSH_FILLERS.has(w.toLowerCase())) return true;
+    if (w === 'origin') return ++seen.remote === 1;
+    if (/^--force-with-lease(?:=[A-Za-z0-9._/-]+)?$/.test(w)) return ++seen.lease === 1;
+    if (branch !== null && w === branch) return ++seen.branch === 1;
+    return false;
   });
+  return ok && seen.branch === 1;
 }
 
 export const OPERATIONS = [
@@ -148,9 +152,9 @@ Terms, in order (state pass|fail|unknown|n/a):
 Allowlisted operation classes (anything else holds as unknown):
 ${OPERATIONS.map((o) => `  ${o.id.padEnd(20)}${o.help}.\n${' '.repeat(22)}verbs: ${o.verbs.join(', ')}; target ${o.targetHelp}\n${' '.repeat(22)}undo: ${o.undoHelp}`).join('\n')}
   Protected refs never count as own branches: ${[...PROTECTED].join(', ')}.
-  push grammar: push [--force-with-lease[=<ref>]] [<remote>] [<target branch>] in prose; a refspec (":" or a leading
-  "+"), any other flag (--force, --mirror, --all, --tags, --prune, --delete, ...), a protected ref or another branch
-  is not allowlisted.
+  push grammar: after "push", only the target's own branch (exactly once), "origin" (at most once),
+  --force-with-lease[=<ref>] (at most once) and the fillers ${[...PUSH_FILLERS].join(', ')}. Any refspec, other remote,
+  other flag (--force, --mirror, --all, --tags, --prune, --delete, ...), other branch or extra word is not allowlisted.
 Gated categories (one-way; words only add a hold, nothing removes one):
   ${Object.keys(LEXICON).join(', ')}
   Word lists are exported as LEXICON; operation classes as OPERATIONS.
