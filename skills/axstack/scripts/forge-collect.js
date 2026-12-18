@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 import { readFileSync } from 'node:fs';
 
-export const TERMS = ['pagination', 'head-base', 'checks', 'reviews', 'threads', 'merge-method', 'rulesets', 'merge-queue'];
+export const TERMS = ['pagination', 'head-base', 'checks', 'reviews', 'threads', 'merge-method', 'rulesets', 'merge-queue',
+  'merge-state'];
 
 const help = `Usage:
   bun skills/axstack/scripts/forge-collect.js collect --repo OWNER/NAME --pr N [--json]
@@ -10,15 +11,17 @@ const help = `Usage:
 Read one pull request read-only and name its first real merge blocker.
 --repo, --pr  Live mode. Runs read-only gh api calls in this order:
               1. gh api graphql: repository.pullRequest(number) with head, base,
-                 body, reviewDecision, autoMergeRequest, mergeQueueEntry,
+                 body, state, isDraft, reviewDecision, mergeable,
+                 mergeStateStatus, autoMergeRequest, mergeQueueEntry,
                  reviewRequests, reviews, comments, reviewThreads and the last
                  commit's statusCheckRollup contexts (first 100 of each).
               2. gh api repos/OWNER/NAME (allow_merge_commit, allow_squash_merge,
                  allow_rebase_merge).
               3. gh api repos/OWNER/NAME/rules/branches/BASE?per_page=100
                  (rulesets active on the base branch).
-              4. gh api graphql again for headRefOid, baseRefOid and baseRefName
-                 after collection.
+              4. gh api graphql again after collection for the snapshot tuple:
+                 headRefOid, baseRefOid, baseRefName, state, isDraft, mergeable,
+                 mergeStateStatus and reviewDecision.
 --input FILE  Offline mode. Reads the saved responses of those calls (- for stdin):
               {pullRequest: <response 1>, repository: <response 2>,
                rules: <response 3>, recheck: <response 4>}
@@ -38,10 +41,8 @@ null, and unreadable rules or incomplete queue evidence set mergeQueueEnabled nu
 so pr-gate holds too.
 Terms, in this fixed order (state pass|fail|unknown|n/a):
   pagination    Every connection read reports hasNextPage false.
-  head-base     The re-read head, base and base branch match the first read and
-                mergeable is MERGEABLE. CONFLICTING or a DIRTY mergeStateStatus
-                fails. A moved head or base, a missing re-read or UNKNOWN or
-                missing mergeable is unknown.
+  head-base     mergeable is MERGEABLE. CONFLICTING or a DIRTY mergeStateStatus
+                fails. UNKNOWN or missing mergeable is unknown.
   checks        Every check completed with success, neutral or skipped and at
                 least one succeeded. Pending is unknown.
   reviews       reviewDecision is not CHANGES_REQUESTED or REVIEW_REQUIRED and
@@ -66,6 +67,16 @@ Terms, in this fixed order (state pass|fail|unknown|n/a):
                 autoMergeRequest or mergeQueueEntry, or an entry state outside
                 AWAITING_CHECKS, LOCKED, MERGEABLE, QUEUED and UNMERGEABLE, is
                 unknown. Explicit null means none.
+  merge-state   GitHub's verdict, a required second key: state OPEN, isDraft
+                false, mergeable MERGEABLE and mergeStateStatus CLEAN pass.
+                CLOSED, MERGED, a draft, CONFLICTING, BLOCKED, DRAFT, DIRTY or
+                BEHIND fails. UNKNOWN, HAS_HOOKS, UNSTABLE, null, missing or an
+                unrecognised value is unknown, with no queue or ruleset exception.
+                When it is the only non-pass term, evidence.unexplained is true:
+                GitHub blocks for a reason no local term models.
+Snapshot gate: the re-read must return the same tuple. A denied, missing or
+changed re-read makes head-base, reviews, rulesets and merge-state unknown,
+with the first read in evidence.stale. Local terms can only add blockers.
 blockers lists every fail or unknown term in that order. The first is the real
 blocker, because an unproven term blocks a merge as much as a failed one.
 Freshness: facts describe one collection. Any hasNextPage true, a rules page of
@@ -156,18 +167,42 @@ function ruleList(rules) {
   return { reason: 'missing rules response' };
 }
 
-// A conflict fails even when the re-read is missing, because it blocks every merge.
-function headBase(pr, recheck) {
+// Identity and verdict fields that must read the same before and after collection.
+const SNAPSHOT = ['headRefOid', 'baseRefOid', 'baseRefName', 'state', 'isDraft', 'mergeable', 'mergeStateStatus', 'reviewDecision'];
+
+function snapshot(pr, recheck) {
+  const stale = Object.fromEntries(SNAPSHOT.map(key => [key, pr[key] ?? null]));
   const again = recheck?.data?.repository?.pullRequest;
-  const keys = ['headRefOid', 'baseRefOid', 'baseRefName'];
-  const moved = recheck?.errors?.length || !record(again) ? null : keys.filter(key => again[key] !== pr[key]);
-  const { mergeable = null, mergeStateStatus = null } = pr;
-  const evidence = { ...Object.fromEntries(keys.map(key => [key, pr[key]])), moved, mergeable, mergeStateStatus };
+  const denied = denial(recheck);
+  if (denied || recheck?.errors?.length || !record(again)) {
+    return { stable: false, reason: denied ? `re-read denied: ${denied}` : 'missing re-read', moved: null, stale };
+  }
+  const moved = SNAPSHOT.filter(key => (again[key] ?? null) !== stale[key]);
+  return moved.length ? { stable: false, reason: 'pull request changed during collection', moved, stale } : { stable: true };
+}
+
+// An unstable snapshot proves nothing about PR state, so the first read is kept only as evidence.
+const staleTerm = (name, { reason, moved, stale }) => term(name, 'unknown', { reason, moved, stale });
+
+function headBase(pr) {
+  const { headRefOid, baseRefOid, baseRefName, mergeable = null, mergeStateStatus = null } = pr;
+  const evidence = { headRefOid, baseRefOid, baseRefName, mergeable, mergeStateStatus };
   if (mergeable === 'CONFLICTING' || mergeStateStatus === 'DIRTY') return term('head-base', 'fail', { ...evidence, reason: 'merge conflict' });
-  if (!moved) return term('head-base', 'unknown', { ...evidence, reason: 'missing re-read' });
-  if (moved.length) return term('head-base', 'unknown', { ...evidence, reason: 'head or base moved' });
   if (mergeable !== 'MERGEABLE') return term('head-base', 'unknown', { ...evidence, reason: 'mergeability not computed' });
   return term('head-base', 'pass', evidence);
+}
+
+// GitHub's own verdict: only OPEN, not draft, MERGEABLE and CLEAN passes; unrecognised values are unknown.
+function mergeState(pr) {
+  const { state = null, isDraft = null, mergeable = null, mergeStateStatus = null } = pr;
+  const verdicts = [
+    state === 'OPEN' ? 'pass' : ['CLOSED', 'MERGED'].includes(state) ? 'fail' : 'unknown',
+    isDraft === false ? 'pass' : isDraft === true ? 'fail' : 'unknown',
+    mergeable === 'MERGEABLE' ? 'pass' : mergeable === 'CONFLICTING' ? 'fail' : 'unknown',
+    mergeStateStatus === 'CLEAN' ? 'pass' : ['BLOCKED', 'DRAFT', 'DIRTY', 'BEHIND'].includes(mergeStateStatus) ? 'fail' : 'unknown',
+  ];
+  const verdict = verdicts.includes('fail') ? 'fail' : verdicts.includes('unknown') ? 'unknown' : 'pass';
+  return term('merge-state', verdict, { state, isDraft, mergeable, mergeStateStatus });
 }
 
 function checksTerm(pr, checks, truncated) {
@@ -302,15 +337,15 @@ function mergeQueueTerm(rules, pr) {
   return term('merge-queue', 'pass', evidence);
 }
 
-// A denied pull request read is an HTTP status or a FORBIDDEN GraphQL error, not invalid input.
+// A denied read is an HTTP status or a FORBIDDEN GraphQL error, not invalid input.
 function denial(response) {
-  if (Number.isInteger(response?.httpStatus)) return `pullRequest: HTTP ${response.httpStatus}`;
-  return Array.isArray(response?.errors) && response.errors.some(error => error?.type === 'FORBIDDEN') ? 'pullRequest: FORBIDDEN' : null;
+  if (Number.isInteger(response?.httpStatus)) return `HTTP ${response.httpStatus}`;
+  return Array.isArray(response?.errors) && response.errors.some(error => error?.type === 'FORBIDDEN') ? 'FORBIDDEN' : null;
 }
 
 /** Evaluate saved forge responses into ordered terms, blockers and a pr-gate --pr-file object. */
 export function collect({ pullRequest, repository, rules, recheck }) {
-  const denied = denial(pullRequest);
+  const denied = denial(pullRequest) && `pullRequest: ${denial(pullRequest)}`;
   if (denied) {
     // Without the pull request its base branch is unread, so rules cannot be tied to it.
     const terms = TERMS.map(name => (name === 'merge-method' ? mergeMethod(repository, ruleList(rules), [denied])
@@ -325,16 +360,22 @@ export function collect({ pullRequest, repository, rules, recheck }) {
   const atHead = pr.commits?.nodes?.at(-1)?.commit?.oid === pr.headRefOid;
   const headChecks = atHead && !truncated.includes('checks') ? checks : null;
   const prFile = prFileOf(pr, lists, truncated, checks, ruleset, atHead);
+  const snap = snapshot(pr, recheck);
+  const fresh = (name, evaluate) => (snap.stable ? evaluate() : staleTerm(name, snap));
   const terms = [
     term('pagination', truncated.length ? 'unknown' : 'pass', { truncated }),
-    headBase(pr, recheck),
+    fresh('head-base', () => headBase(pr)),
     checksTerm(pr, checks, truncated.includes('checks')),
-    reviewsTerm(pr, truncated.includes('reviews')),
+    fresh('reviews', () => reviewsTerm(pr, truncated.includes('reviews'))),
     threadsTerm(prFile.unresolvedThreads),
     mergeMethod(repository, ruleset),
-    rulesetsTerm(ruleset, headChecks, pr.mergeStateStatus ?? null),
+    fresh('rulesets', () => rulesetsTerm(ruleset, headChecks, pr.mergeStateStatus ?? null)),
     mergeQueueTerm(ruleset, pr),
+    fresh('merge-state', () => mergeState(pr)),
   ];
+  // Local terms only subtract, so a GitHub block nothing local explains is flagged, never cleared.
+  const merge = terms.at(-1);
+  if (merge.state !== 'pass' && terms.slice(0, -1).every(({ state }) => state === 'pass')) merge.evidence.unexplained = true;
   return { terms, blockers: blockersOf(terms), prFile };
 }
 
@@ -344,7 +385,7 @@ const PAGE = 'pageInfo { hasNextPage }';
 const ACTOR = 'author { login __typename }';
 const VARIABLES = 'query($owner: String!, $name: String!, $number: Int!)';
 const QUERY = `${VARIABLES} { repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-  number headRefOid baseRefOid baseRefName body reviewDecision mergeable mergeStateStatus
+  number headRefOid baseRefOid baseRefName body state isDraft reviewDecision mergeable mergeStateStatus
   autoMergeRequest { enabledAt mergeMethod } mergeQueueEntry { state position }
   reviewRequests(first: 100) { ${PAGE} nodes { requestedReviewer { __typename
     ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { slug } } } }
@@ -356,7 +397,7 @@ const QUERY = `${VARIABLES} { repository(owner: $owner, name: $name) { pullReque
     ... on StatusContext { context state } } } } } } }
 } } }`;
 const RECHECK = `${VARIABLES} { repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-  headRefOid baseRefOid baseRefName } } }`;
+  headRefOid baseRefOid baseRefName state isDraft mergeable mergeStateStatus reviewDecision } } }`;
 
 // GET or GraphQL query only. A REST HTTP error becomes {httpStatus} so its term is unknown.
 function gh(args) {
