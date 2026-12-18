@@ -492,7 +492,9 @@ function last(map, id) {
   return Object.hasOwn(map, id) ? map[id] : null;
 }
 
-export function relayPlan(ownerId, prior, known, cards, evidence) {
+// deferred marks owner holds that are held back for open sibling work; they keep the delivered card digest,
+// so that the same card is not delivered again once the work settles.
+export function relayPlan(ownerId, prior, known, cards, evidence, deferred = false) {
   const screens = known.flatMap(({ child, screen, fingerprint }) => {
     const previous = last(prior.screens, child);
     return previous === fingerprint
@@ -513,7 +515,7 @@ export function relayPlan(ownerId, prior, known, cards, evidence) {
       screens.map(({ child, fingerprint }) => [child, fingerprint])) },
     bounced: { ...prior.bounced, ...Object.fromEntries(
       bounced.map(({ child, hold }) => [child, hold])) },
-    cards: cardsDigest,
+    cards: cardsDigest ?? (deferred ? prior.cards : null),
     generation: prior.generation + 1,
   };
   const key = post ? digest({ ownerId, prior, payload }) : null;
@@ -560,7 +562,7 @@ function relayFacts(data) {
   return {
     schemaVersion: 1, tool: 'relay-facts', mode: 'observe', terms,
     grantsAuthority: false, gaps, recoveryWake,
-    ...relayPlan(data.ownerId, data.acked, known, cards, evidence),
+    ...relayPlan(data.ownerId, data.acked, known, cards, evidence, held.length > 0 && !cards.length),
   };
 }
 
