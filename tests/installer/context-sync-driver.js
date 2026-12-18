@@ -9,22 +9,17 @@ import { MANIFEST, SOURCE, encode, encodeSource, loadSource, loadState, sameFile
 import { runContext } from '../../src/context.js';
 import { hashContent } from '../../src/manifest.js';
 
-const PRELOAD = `${import.meta.dir}/context-fs-preload.js`;
-const SELF = import.meta.filename;
-export const SENTINEL = '.axstack-sentinel.txt';
-export const SENTINEL_TEXT = 'untouched sentinel bytes\n';
+const PRELOAD = `${import.meta.dir}/context-fs-preload.js`, SELF = import.meta.filename, CHILD_TIMEOUT_MS = 15_000;
+export const SENTINEL = '.axstack-sentinel.txt', SENTINEL_TEXT = 'untouched sentinel bytes\n';
 export const DRIVER_REPO = { id: 101, ownerId: 9, fullName: 'alice/axstack-context' };
 
 export function copyTree(from, to) {
-  const st = lstatSync(from);
-  if (st.isDirectory()) {
-    mkdirSync(to, { recursive: true, mode: st.mode & 0o777 });
+  const mode = lstatSync(from).mode & 0o777;
+  if (lstatSync(from).isDirectory()) {
+    mkdirSync(to, { recursive: true, mode });
     for (const name of readdirSync(from)) copyTree(`${from}/${name}`, `${to}/${name}`);
-    chmodSync(to, st.mode & 0o777);
-  } else {
-    writeFileSync(to, readFileSync(from), { mode: st.mode & 0o777 });
-    chmodSync(to, st.mode & 0o777);
-  }
+  } else writeFileSync(to, readFileSync(from), { mode });
+  chmodSync(to, mode);
 }
 
 export function putSeed(home, rel, text, mode = 0o600) {
@@ -99,46 +94,36 @@ export function runMode(mode, home, spec = {}) {
   if (mode === 'install') return runContext(home, 'install', true, undefined, 'io');
   if (mode === 'recover') return recoverContext(home, { apply: true, now: spec.now ?? Date.now() });
   if (mode === 'doctor') return runContext(home, 'doctor', false, undefined, 'io', { offline: true });
+  if (mode === 'hang') {
+    if (spec.pidFile) writeFileSync(spec.pidFile, String(process.pid));
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(spec.ms ?? 60_000));
+    return { action: 'hung' };
+  }
   throw new Error(`unknown driver mode: ${mode}`);
 }
 
 export function observeState(home) {
   const readOne = rel => {
     const st = lstatSync(`${home}/${rel}`, { throwIfNoEntry: false });
-    if (!st) return null;
-    return st.isDirectory() ? { dir: true, mode: st.mode & 0o777, gid: st.gid }
+    return !st ? null : st.isDirectory() ? { dir: true, mode: st.mode & 0o777, gid: st.gid }
       : { text: readFileSync(`${home}/${rel}`, 'utf8'), mode: st.mode & 0o777, gid: st.gid };
   };
   const debris = [];
-  const readTree = rel => {
-    const full = rel ? `${home}/${rel}` : home;
-    const st = lstatSync(full, { throwIfNoEntry: false });
+  const walk = (rel, collect) => {
+    const full = rel ? `${home}/${rel}` : home, st = lstatSync(full, { throwIfNoEntry: false });
     if (!st) return null;
-    if (st.isDirectory()) {
-      const entries = {};
-      for (const name of readdirSync(full).sort()) {
-        const child = rel ? `${rel}/${name}` : name;
-        if (name.includes('axstack-tmp')) debris.push(child);
-        if (child === '.local') { scanDebris(child); continue; }
-        entries[name] = readTree(child);
-      }
-      return { dir: true, mode: st.mode & 0o777, gid: st.gid, entries };
-    }
-    return { text: readFileSync(full, 'utf8'), mode: st.mode & 0o777, gid: st.gid };
-  };
-  const scanDebris = rel => {
-    const full = `${home}/${rel}`;
-    const st = lstatSync(full, { throwIfNoEntry: false });
-    if (!st?.isDirectory()) return;
-    for (const name of readdirSync(full)) {
-      const child = `${rel}/${name}`;
+    if (!st.isDirectory()) return collect ? { text: readFileSync(full, 'utf8'), mode: st.mode & 0o777, gid: st.gid } : null;
+    const entries = {};
+    for (const name of readdirSync(full).sort()) {
+      const child = rel ? `${rel}/${name}` : name;
       if (name.includes('axstack-tmp')) debris.push(child);
-      scanDebris(child);
+      const sub = walk(child, collect && child !== '.local');
+      if (collect && child !== '.local') entries[name] = sub;
     }
+    return collect ? { dir: true, mode: st.mode & 0o777, gid: st.gid, entries } : null;
   };
-  const tree = readTree('');
   return {
-    tree, manifest: readOne(MANIFEST), source: readOne(SOURCE),
+    tree: walk('', true), manifest: readOne(MANIFEST), source: readOne(SOURCE),
     lockExists: existsSync(`${home}/${STATE}/writer`), debris: debris.sort(),
     sentinel: readFileSync(`${home}/${SENTINEL}`, 'utf8'),
   };
@@ -148,15 +133,21 @@ export const doctorSnap = doc => ({
   action: doc.action, source: doc.source, hostCard: doc.hostCard, statuses: doc.destinations.map(d => d.status),
 });
 
-export function spawnDriver(mode, home, spec = {}, envExtra = {}) {
-  const r = Bun.spawnSync([process.execPath, '--preload', PRELOAD, SELF, mode, home, JSON.stringify(spec)], {
+export function spawnDriver(mode, home, spec = {}, envExtra = {}, opts = {}) {
+  const timeoutMs = opts.timeoutMs ?? CHILD_TIMEOUT_MS;
+  const r = Bun.spawnSync([process.execPath, '--preload', PRELOAD, opts.driverPath ?? SELF, mode, home, JSON.stringify(spec)], {
     env: { ...Bun.env, HOME: home, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0', ...envExtra },
-    stdout: 'pipe', stderr: 'pipe',
+    stdout: 'pipe', stderr: 'pipe', timeout: timeoutMs, killSignal: 'SIGTERM',
   });
-  const lines = r.stdout.toString().split('\n');
-  const resLine = lines.find(l => l.startsWith('RESULT:'));
+  const timedOut = r.signalCode === 'SIGTERM', stderr = r.stderr.toString();
+  if (opts.label) {
+    if (timedOut) throw new Error(`${opts.label}: child timed out after ${timeoutMs}ms`);
+    if (opts.expectKill && r.signalCode !== 'SIGKILL') throw new Error(`${opts.label}: expected SIGKILL, got exit=${r.exitCode} signal=${r.signalCode}`);
+    if (!opts.expectKill && r.exitCode !== 0) throw new Error(`${opts.label}: child failed (exit=${r.exitCode} signal=${r.signalCode}): ${stderr}`);
+  }
+  const lines = r.stdout.toString().split('\n'), resLine = lines.find(l => l.startsWith('RESULT:'));
   return {
-    exitCode: r.exitCode, stderr: r.stderr.toString(),
+    exitCode: r.exitCode, signalCode: r.signalCode, timedOut, stderr,
     ops: lines.filter(l => l.startsWith('OP:')), postOps: lines.filter(l => l.startsWith('POST:')),
     result: resLine ? JSON.parse(resLine.slice('RESULT:'.length)) : null,
   };
@@ -178,19 +169,18 @@ function recoverUntilClean(home, label) {
   throw new Error(`${label}: recover did not converge`);
 }
 
-function assertConverged(home, ctx, label, expectedState = null, logSecond = false) {
+function assertConverged(home, ctx, label, expectedState = null, logSecond = false, driverPath = SELF) {
   const actual = observeState(home);
   assertEq(actual.lockExists, false, `${label}: lock remains`);
   assertEq(actual.debris, [], `${label}: debris remains`);
   assertEq(actual.sentinel, SENTINEL_TEXT, `${label}: sentinel changed`);
-  const isBefore = JSON.stringify(actual) === ctx.allBeforeJson;
-  const isAfter = JSON.stringify(actual) === ctx.allAfterJson;
+  const isBefore = JSON.stringify(actual) === ctx.allBeforeJson, isAfter = JSON.stringify(actual) === ctx.allAfterJson;
   if (!isBefore && !isAfter) throw new Error(`${label}: diverged`);
   if (expectedState === 'committed' && !isAfter) throw new Error(`${label}: false committed`);
   if (expectedState === 'rollback' && !isBefore) throw new Error(`${label}: false rollback`);
   assertEq(doctorSnap(runMode('doctor', home)), isBefore ? ctx.doctorBefore : ctx.doctorAfter, `${label}: doctor mismatch`);
   if (logSecond) {
-    const s2 = spawnDriver('recover', home, {}, { AX_LOG_OPS: '1' });
+    const s2 = spawnDriver('recover', home, {}, { AX_LOG_OPS: '1' }, { driverPath, label: `${label}:second-recover` });
     if (s2.result?.action !== 'unchanged' || s2.result?.state !== 'clean' || s2.ops.length !== 0) {
       throw new Error(`${label}: second recover mutated (${s2.ops.length} ops)`);
     }
@@ -205,51 +195,52 @@ function assertConverged(home, ctx, label, expectedState = null, logSecond = fal
   if (!['applied', 'unchanged'].includes(next.action)) throw new Error(`${label}: follow-up held: ${JSON.stringify(next)}`);
 }
 
-function runShard({ name, mode, spec, dir, base, saved1, saved2, ctx, tasks }) {
+function runShard({ name, mode, spec, dir, base, saved1, saved2, ctx, tasks, driverPath }) {
   const restore = (from, to) => { rmSync(to, { recursive: true, force: true }); copyTree(from, to); };
   let totalStates = 0, recoverL1Runs = 0, recoverL2Runs = 0;
   function exhaust(tag, depth) {
     restore(dir, saved1);
-    const recProbe = spawnDriver('recover', dir, {}, { AX_LOG_OPS: '1' });
-    if (!recProbe.result) throw new Error(`${name}:${tag}: recProbe no result: ${recProbe.stderr}`);
-    if (recProbe.result.action === 'held' && recProbe.result.gaps.some(g => g.includes('60 seconds'))) {
-      if (spawnDriver('recover', dir, { now: Date.now() + 65_000 }, { AX_LOG_OPS: '1' }).result?.action !== 'applied') {
+    const recProbe = spawnDriver('recover', dir, {}, { AX_LOG_OPS: '1' }, { driverPath, label: `${name}:${tag}:recProbe` });
+    if (recProbe.result?.action === 'held' && recProbe.result.gaps.some(g => g.includes('60 seconds'))) {
+      if (spawnDriver('recover', dir, { now: Date.now() + 65_000 }, { AX_LOG_OPS: '1' }, { driverPath, label: `${name}:${tag}:aged` }).result?.action !== 'applied') {
         throw new Error(`${name}:${tag}: aged failed`);
       }
-      assertConverged(dir, ctx, `${name}:${tag}:aged`, null, true);
+      assertConverged(dir, ctx, `${name}:${tag}:aged`, null, true, driverPath);
       totalStates += 1;
       return;
     }
-    if (!['applied', 'unchanged'].includes(recProbe.result.action)) throw new Error(`${name}:${tag}: ${JSON.stringify(recProbe.result)}`);
-    assertConverged(dir, ctx, `${name}:${tag}`, recProbe.result.state, true);
+    if (!['applied', 'unchanged'].includes(recProbe.result?.action)) throw new Error(`${name}:${tag}: ${JSON.stringify(recProbe.result)}`);
+    assertConverged(dir, ctx, `${name}:${tag}`, recProbe.result.state, true, driverPath);
     totalStates += 1;
     for (let rk = 1; rk <= recProbe.ops.length; rk += 1) {
       recoverL1Runs += 1;
       restore(saved1, dir);
-      if (spawnDriver('recover', dir, {}, { AX_KILL_AT: String(rk) }).exitCode === 0) throw new Error(`${name}:${tag}:rk${rk} alive`);
+      spawnDriver('recover', dir, {}, { AX_KILL_AT: String(rk) }, { driverPath, label: `${name}:${tag}:rk${rk}`, expectKill: true });
       if (depth >= 2) {
         restore(dir, saved2);
-        const p2 = spawnDriver('recover', dir, {}, { AX_LOG_OPS: '1' });
+        const p2 = spawnDriver('recover', dir, {}, { AX_LOG_OPS: '1' }, { driverPath, label: `${name}:${tag}:rk${rk}:p2` });
         const p2Ops = p2.result?.action === 'held' ? 0 : p2.ops.length;
         for (let r2k = 1; r2k <= p2Ops; r2k += 1) {
           recoverL2Runs += 1;
           restore(saved2, dir);
-          if (spawnDriver('recover', dir, {}, { AX_KILL_AT: String(r2k) }).exitCode === 0) throw new Error(`${name}:${tag}:r2k${r2k} alive`);
+          spawnDriver('recover', dir, {}, { AX_KILL_AT: String(r2k) }, { driverPath, label: `${name}:${tag}:rk${rk}:r2k${r2k}`, expectKill: true });
           recoverUntilClean(dir, `${name}:${tag}:rk${rk}:r2k${r2k}`);
-          assertConverged(dir, ctx, `${name}:${tag}:rk${rk}:r2k${r2k}`);
+          assertConverged(dir, ctx, `${name}:${tag}:rk${rk}:r2k${r2k}`, null, false, driverPath);
           totalStates += 1;
         }
         restore(saved2, dir);
       }
       recoverUntilClean(dir, `${name}:${tag}:rk${rk}`);
-      assertConverged(dir, ctx, `${name}:${tag}:rk${rk}`);
+      assertConverged(dir, ctx, `${name}:${tag}:rk${rk}`, null, false, driverPath);
       totalStates += 1;
     }
   }
   for (const task of tasks) {
+    if (task.mode === 'hang') { spawnDriver('hang', dir, task.spec, {}, { driverPath, timeoutMs: 30_000 }); continue; }
     restore(base, dir);
-    if (spawnDriver(mode, dir, spec, task.env).exitCode === 0) throw new Error(`${name}:${task.tag}: expected SIGKILL`);
+    spawnDriver(mode, dir, spec, task.env, { driverPath, label: `${name}:${task.tag}`, expectKill: true });
     exhaust(task.tag, task.depth);
+    process.stdout.write(`PROG:${task.tag}\n`);
   }
   return { totalStates, recoverL1Runs, recoverL2Runs };
 }
