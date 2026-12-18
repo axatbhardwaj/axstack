@@ -17,9 +17,12 @@ that outlive the ticket in an ADR.
 
 Save this example as `tickets.json` and run the local checker from a source
 checkout. With installed skills, use `axstack/scripts/ticket-check.js` under
-your skills directory.
+your skills directory. The checker generates the design diagram; store it in
+`designDiagram` and check the draft again.
 
 ```sh
+bun skills/axstack/scripts/ticket-check.js tickets.json --mermaid > diagram.mmd
+bun -e 'const d = await Bun.file("tickets.json").json(); d.designDiagram = await Bun.file("diagram.mmd").text(); await Bun.write("tickets.json", JSON.stringify(d, null, 2));'
 bun skills/axstack/scripts/ticket-check.js tickets.json
 ```
 
@@ -35,6 +38,7 @@ bun skills/axstack/scripts/ticket-check.js tickets.json
   "tickets": [
     {
       "id": "T1",
+      "kind": "concept",
       "revision": "spec-v1",
       "requirementIds": ["R1"],
       "outcome": "List the paths the fixture harness reads",
@@ -42,12 +46,16 @@ bun skills/axstack/scripts/ticket-check.js tickets.json
       "owner": "Fixture maintainer",
       "dependencies": [],
       "target": "Disposable harness fixture",
+      "paths": ["fixtures/aliases/**"],
+      "testPaths": ["fixtures/aliases/list.test.js"],
+      "actions": ["list", "resolve"],
       "acceptanceChecks": ["List both configured alias paths"],
       "falseSuccess": "A single path is shown after resolving both aliases",
       "evidence": ["Command output showing both configured alias paths"]
     },
     {
       "id": "T2",
+      "kind": "sync",
       "revision": "spec-v1",
       "requirementIds": ["R1"],
       "outcome": "Trace the listed paths to the file they share",
@@ -55,6 +63,11 @@ bun skills/axstack/scripts/ticket-check.js tickets.json
       "owner": "Fixture maintainer",
       "dependencies": ["T1"],
       "target": "Disposable fixture with two aliases to one file",
+      "paths": ["fixtures/trace/**"],
+      "testPaths": ["fixtures/trace/resolve.test.js"],
+      "when": "T1.list",
+      "where": "both aliases are listed",
+      "then": ["T1.resolve"],
       "acceptanceChecks": ["Resolve both aliases to one underlying file"],
       "falseSuccess": "Both aliases exist but resolve to different files",
       "evidence": ["Command output showing the same resolved file for both"]
@@ -65,6 +78,10 @@ bun skills/axstack/scripts/ticket-check.js tickets.json
 
 The checker reports two tickets covering one accepted requirement. Each
 ticket needs at least one requirement, acceptance check and evidence item.
+With more than one ticket, each names its `kind`. A `concept` owns `actions`
+and depends on no ticket. A `sync` runs `then` actions `when` a concept
+action happens and depends on each concept it names. Both kinds need `paths`
+and `testPaths` inside them. Run `ticket-check.js --help` for every field.
 Use empty arrays for no dependencies, exclusions, glossary entries or
 proposed terms. IDs and revisions are case-sensitive tokens without spaces.
 Use `{ "term": "...", "definition": "..." }` objects for both term lists.
