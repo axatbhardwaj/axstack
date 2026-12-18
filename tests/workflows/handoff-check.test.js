@@ -345,8 +345,9 @@ test('--input must be strict UTF-8 and forge.repo a repoSlug, else exit 1 with n
 const ALLOWED = [
   ['token', 'record.conditionId', 'own-pr-ci-review'],
   ['token with one colon', 'record.dependency.id', 'thread:delegated-task'],
-  ['T3 thread link (wait-record.test.js OWNER.threadLink)', 'record.dependency.evidence[1]', 't3-thread://thr-1'],
-  ['T3 thread link in angle brackets', 'record.owner.threadLink', '<t3-thread://env-1/thr-1>'],
+  // wait-record.js threadLink's scheme and forms (wait-record.test.js t3-thread://thr-1), with token ids only.
+  ['T3 thread link with a token id', 'record.dependency.evidence[1]', 't3-thread://thr-one'],
+  ['T3 thread link in angle brackets', 'record.owner.threadLink', '<t3-thread://env-one/thr-one>'],
   ['RFC 3339 instant (wait-record.test.js recordedAt)', 'record.nextEligibleCheck', '2026-12-11T10:00:00Z'],
   ['RFC 3339 instant with offset and fraction', 'record.recordedAt', '2026-12-11T10:00:00.5+05:30'],
   ['typed {repo, ref} target with token segments', 'step.target', { repo: R, ref: 'feat/flow-notes' }],
@@ -385,6 +386,8 @@ const SPELLINGS = [
   // look-alikes: zero-width, non-breaking space, full-width digit, Cyrillic homoglyph, combining mark, 16 digits
   `${PR8}\u200b`, 'pr\u00a08', `https://github.com/${R}/pull/\uff18`, `https://gith\u0443b.com/${R}/pull/8`, 'p\u0301r-8',
   `https://github.com/${R}/pull/1234567890123456`,
+  // T3 thread links whose ids carry dots or digits
+  't3-thread://github.com/pull-8', 't3-thread://pull-8', '<t3-thread://env-one/pr-8>', 't3-thread://thr-1',
 ];
 const PROSE = ['record.diagnosis', 'record.nextAction.action', 'record.wake.scope', 'record.lifetime.scope', 'record.dependency.kind'];
 function stringLeaves(value, path, out = []) {
