@@ -2,6 +2,7 @@
 // and record the decisions. It composes hold-check, tracker-receipt, consent-ref, forge-collect and decision-record
 // and reimplements none of them. A passing consent reference is evidence for the parent. It never grants authority.
 import { readFileSync } from 'node:fs';
+import { validRefname } from './consent-ref.js';
 import { parseExpect } from './tracker-receipt.js';
 
 export const TERMS = ['hold', 'tracker', 'consent', 'forge', 'record'];
@@ -11,9 +12,6 @@ const INPUT_KEYS = ['hold', 'tracker', 'consent', 'forge', 'decisions'];
 const TRACKER_KEYS = ['expect', 'receipt', 'maxAgeSeconds', 'accounts'];
 // Only the owner/name shape is checked here, so that evidence never echoes a value; forge-collect judges the rest.
 const REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
-// A PR watch URL on any host, and the github.com form whose coordinates forge-collect can read.
-const PR_WATCH = /^https?:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/[0-9]+$/;
-const PR_URL = /^https:\/\/github\.com\/([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100})\/pull\/([1-9][0-9]{0,9})$/;
 const CONSENT_USE ='evidence for the parent, never a grant';
 
 const help = `Usage:
@@ -42,19 +40,40 @@ Terms, in this fixed order: ${TERMS.join(', ')} (state pass|fail|unknown|n/a).
            unknown and evidence.missing names the read ("tracker read of <expect>").
   consent  consent-ref.js check when hold-check holds with holdCode consent, or holds and a consent reference is
            given; n/a otherwise. A missing reference on a consent hold is unknown ("consent reference read").
-           evidence.scope compares reference.repo with step.target.repo and every PR the wait names
-           (case-insensitive), and reference.target with a {repo, ref} step's ref, as match, mismatch,
-           "not in hold" or "not comparable". Any mismatch fails; a repo that is not a match is never a pass.
-           A pass is evidence for the parent, never a grant: evidence.use says so.
-  forge    forge-collect.js collect --repo --pr (live) for a PR or forge fact. A structured PR wait always
-           applies: record.waitKind own-pr-ci-review, a PR watch URL as record.wake.id, or a step.target with pr.
-           Its forge coordinates must equal the one github.com PR it names (owner/name compared case-insensitively),
-           else it is unknown: missing ("forge read of <owner/name#n>"), more than one PR, a PR on another host or
-           an untyped target, or a mismatch. n/a only with no forge object and no PR wait. evidence.blockers lists
-           forge-collect's fail or unknown terms.
+           Runs after forge. evidence.scope compares two axes, because consent-ref has no PR field:
+           repo    reference.repo with the typed target's repo and every PR repo in the scope (case-insensitive)
+           branch  reference.target with a {repo, ref} target's ref and, when forge applies, the verified base
+           Each axis is match, mismatch or unknown. Any known mismatch fails. An absent, malformed or incomparable
+           axis is unknown: an unresolved scope, an untyped target (ref null included), an unresolved pointer, no
+           branch at all (a path-only target without a PR) or forge applying without a verified base. consent
+           passes only when both axes match. A pass is evidence for the parent, never a grant: evidence.use says so.
+  forge    forge-collect.js collect --repo --pr (live). It applies on record.waitKind own-pr-ci-review, any
+           comparable or unresolved PR pointer, a step.target with pr or an explicit forge object; n/a otherwise.
+           Identity: exactly one distinct PR, and the forge coordinates must equal it (owner/name compared
+           case-insensitively) before any read. With no PR named and no PR wait kind the forge object is the one PR.
+           Otherwise unknown with zero gh calls: an unresolved scope, an unresolved pointer (evidence.paths lists
+           field paths), more than one PR, a missing forge object ("forge read of <owner/name#n>"), a PR wait kind
+           naming no comparable PR, or a mismatch. There is no read without a forge object. The verified base is
+           head-base's baseRefName only from a stable double read (reads.pullRequest and reads.recheck null, no
+           firstState or malformed marker, a validRefname name), even when head-base fails for a conflict.
+           evidence.blockers lists forge-collect's fail or unknown terms.
   record   decision-record.js record --file <--decisions>. Runs last and runs whatever the other terms say, so
            that decisions are recorded before any hold or question reaches a parent. An empty list is unknown
            ("no decision to record") and writes nothing.
+Scope: one scope from the whole hold, derived once and shared by forge and consent.
+  Every string leaf of hold.record and hold.step.target (array entries included) is a pointer, except the prose paths
+  hold-check reports (diagnosis, nextAction.action, wake.scope, lifetime.scope, dependency.kind). The scope is
+  unresolved unless hold-check classified a waiting-turn record with a passing shape term, so that a closing, invalid
+  or unknown-key record makes forge unknown and consent never pass. Each pointer is, in one closed list:
+    comparable            exactly wait-record.js's canonicalPrUrl grammar on github.com (owner/name#n, case-folded)
+    recognized non-forge  a t3-thread:// link; an http(s) URL with no pull, pulls or merge_requests path segment;
+                          a plain token or path with no PR or merge-request shorthand (#8, !8, pr-8, PR 8, pull/8)
+    unresolved            anything else, such as another host's PR URL, a non-canonical PR URL, owner/name#8, pr-8
+                          or another URL scheme; never discarded because another pointer matched
+  The typed step target is one small shape check: {repo, ref} with a validRefname ref, {repo, pr} or {repo, path}.
+  A pr key in any other target shape is unresolved. Prose never decides: no word list reads a prose leaf.
+Open gap: a PR named only by an opaque dependency.id (such as sched-1) beside a prose dependency.kind such as
+  upstream-pr carries nothing comparable and is not seen; closing it needs a typed PR dependency in Wait v2.
 A helper that cannot start, exits 1, times out (${TIMEOUT_MS / 1000} s) or prints no valid output is unknown; a
 helper's fail term makes the term fail, else its unknown term makes it unknown. Evidence carries exit codes, term
 names, hold codes and identities only: no message text, receipt or reference value is printed.
@@ -62,8 +81,8 @@ names, hold codes and identities only: no message text, receipt or reference val
 Freshness: none of its own. tracker-receipt judges the read against the current time (default 900 s age);
 consent-ref reads the clock once; forge-collect reads the forge twice now.
 Files and services: reads --input; spawns hold-check.js, tracker-receipt.js and consent-ref.js (no writes, no
-network), forge-collect.js (two read-only gh api graphql queries, only when forge is given) and decision-record.js,
-whose write of --decisions (with its temporary file and PATH.lock) is the only write. No Git, SSH or T3 calls.
+network), forge-collect.js (two read-only gh api graphql queries, only for a matching forge object) and
+decision-record.js, whose write of --decisions (with its temporary file and PATH.lock) is the only write. No Git, SSH or T3 calls.
 Nothing grants, unblocks or persists consent: output never grants authority and always carries grantsAuthority:false.
 Exit codes: 0 every applicable term passes, 1 invalid input or usage, 2 any fail or unknown (a hold included).`;
 
@@ -137,7 +156,7 @@ function holdTerm(hold) {
   const t = fromHelper('hold', r, extra);
   // A hold is the classifier's verdict, so it fails even when only an unknown term caused it.
   if (t.state === 'unknown' && r.out?.decision === 'hold') t.state = 'fail';
-  return { t, decision: r.out?.decision ?? null, holdCode: r.out?.holdCode ?? null };
+  return { t, out: r.out };
 }
 
 function trackerTerm(tracker) {
@@ -150,68 +169,148 @@ function trackerTerm(tracker) {
   return fromHelper('tracker', spawn('tracker-receipt', args, tracker.receipt), { expect });
 }
 
-// Compare the reference's repo and target branch with the hold's structured target and PR wait, as labels only.
-// The hold carries a branch only as a {repo, ref} step target.
-function consentScope(reference, hold, wait) {
-  const target = isObject(hold.step?.target) ? hold.step.target : {};
-  const repos = new Set(wait.named.map((key) => key.slice(0, key.indexOf('#'))));
-  if (typeof target.repo === 'string') repos.add(target.repo.toLowerCase());
-  const repo = typeof reference?.repo !== 'string' ? 'not comparable' : !repos.size ? 'not in hold'
-    : [...repos].every((r) => r === reference.repo.toLowerCase()) ? 'match' : 'mismatch';
-  const ref = typeof target.ref !== 'string' ? 'not in hold' : target.ref === reference?.target ? 'match' : 'mismatch';
-  return { repo, target: ref };
-}
-
-function consentTerm(consent, { decision, holdCode }, hold, wait) {
-  const applies = decision === 'hold' && (holdCode === 'consent' || consent !== undefined);
-  if (!applies) return term('consent', 'n/a', decision === 'hold' ? 'not a consent hold' : 'no hold needs consent');
-  if (!consent) return term('consent', 'unknown', { missing: 'consent reference read', use: CONSENT_USE });
-  const scope = consentScope(consent.reference, hold, wait);
-  const t = fromHelper('consent', spawn('consent-ref', ['check', '--input', '-'], consent), { use: CONSENT_USE, scope });
-  // Consent for another repository or branch is no evidence for this hold; an uncompared repository proves nothing.
-  if (Object.values(scope).includes('mismatch')) t.state = 'fail';
-  else if (scope.repo !== 'match' && t.state === 'pass') t.state = 'unknown';
-  return t;
-}
-
 const prKey = (repo, pr) => `${repo.toLowerCase()}#${pr}`;
 
-// The structured PR wait: the wait kind, a PR watch URL as wake.id or a typed {repo, pr} step target. Each names
-// the pull requests it can, as lowercase owner/name#number keys; a PR it names in a form forge-collect cannot read
-// (another host, an untyped target) is uncomparable.
-export function prWait({ record, step }) {
-  const target = isObject(step?.target) ? step.target : {};
-  const wakeId = isObject(record?.wake) && typeof record.wake.id === 'string' ? record.wake.id : '';
-  const watch = PR_WATCH.test(wakeId);
-  const named = new Set();
-  let uncomparable = false;
-  if (watch) {
-    const m = PR_URL.exec(wakeId);
-    if (m) named.add(prKey(m[1], Number(m[2]))); else uncomparable = true;
-  }
-  if ('pr' in target) {
-    if (typeof target.repo === 'string' && REPO.test(target.repo) && Number.isInteger(target.pr) && target.pr > 0) {
-      named.add(prKey(target.repo, target.pr));
-    } else uncomparable = true;
-  }
-  return { applies: record?.waitKind === 'own-pr-ci-review' || watch || 'pr' in target, named: [...named], uncomparable };
+// Copied from wait-record.js canonicalPrUrl, which is not exported, and pinned to it by a parity test on shared
+// vectors: the exact https://<host>/<owner>/<repo>/pull/<n> form that URL parsing leaves unchanged.
+export function canonicalPrUrl(id) {
+  let u;
+  try { u = new URL(id); } catch { return false; }
+  return u.protocol === 'https:' && u.href === id && !u.username && !u.password && !u.port
+    && !u.search && !u.hash && u.hostname.length <= 253
+    && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(u.hostname)
+    && !/^\d+$/.test(u.hostname.split('.').at(-1))
+    && /^\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/pull\/[1-9]\d*$/.test(u.pathname);
 }
 
-function forgeTerm(forge, wait) {
-  if (!forge && !wait.applies) return term('forge', 'n/a', 'no PR or forge fact');
-  // A PR wait never skips the forge read, and only a read of the very PR it names counts.
-  if (wait.applies) {
-    if (wait.named.length > 1) return term('forge', 'unknown', { reason: 'the PR wait names more than one pull request' });
-    if (!forge) return term('forge', 'unknown', { missing: `forge read of ${wait.named[0] ?? 'the PR wait'}` });
-    if (wait.uncomparable || !wait.named.length) {
-      return term('forge', 'unknown', { reason: 'the PR wait names no comparable pull request' });
-    }
-    if (prKey(forge.repo, forge.pr) !== wait.named[0]) {
-      return term('forge', 'unknown', { reason: 'forge coordinates do not match the PR wait' });
-    }
+// PR or merge-request shorthand in a plain token: #8, !8, pr-8, PR 8, pull/8, pulls/8, mr!8, merge_requests/8.
+const SHORTHAND = /[#!]\d|\b(?:pr|pulls?|mr|pull[-_ ]?requests?|merge[-_ ]?requests?)[-_#/!: ]*\d/i;
+const PR_SEGMENTS = ['pull', 'pulls', 'merge_requests'];
+
+// The one closed pointer grammar: comparable (the canonical github.com PR URL), other (recognized non-forge: a T3
+// thread link, an http(s) URL with no pull, pulls or merge_requests path segment, a plain token or path without PR
+// shorthand) or unresolved (anything else, such as another host's PR URL, a non-canonical PR URL or shorthand).
+export function classifyPointer(value) {
+  if (canonicalPrUrl(value)) {
+    const u = new URL(value);
+    if (u.hostname !== 'github.com') return { kind: 'unresolved' };
+    const [, owner, name, , number] = u.pathname.split('/');
+    return { kind: 'pr', key: prKey(`${owner}/${name}`, Number(number)) };
   }
+  if (/^<?t3-thread:\/\//.test(value)) return { kind: 'other' };
+  if (/^https?:\/\//i.test(value)) {
+    let u;
+    try { u = new URL(value); } catch { return { kind: 'unresolved' }; }
+    const pr = u.pathname.split('/').some((s) => PR_SEGMENTS.includes(s.toLowerCase()));
+    return { kind: pr ? 'unresolved' : 'other' };
+  }
+  if (value.includes('://') || SHORTHAND.test(value)) return { kind: 'unresolved' };
+  return { kind: 'other' };
+}
+
+// The one small shape check for a typed step target: {repo, ref} with a valid ref, {repo, pr} or {repo, path}.
+function typedTarget(target) {
+  if (!isObject(target) || typeof target.repo !== 'string' || !REPO.test(target.repo)) return null;
+  const keys = Object.keys(target).sort().join(',');
+  if (keys === 'ref,repo' && validRefname(target.ref)) return { repo: target.repo, ref: target.ref };
+  if (keys === 'pr,repo' && Number.isInteger(target.pr) && target.pr > 0) return { repo: target.repo, pr: target.pr };
+  if (keys === 'path,repo' && typeof target.path === 'string' && target.path) return { repo: target.repo, path: target.path };
+  return null;
+}
+
+function stringLeaves(value, path, out) {
+  if (typeof value === 'string') out.push([path, value]);
+  else if (Array.isArray(value)) for (const [i, v] of value.entries()) stringLeaves(v, `${path}[${i}]`, out);
+  else if (isObject(value)) for (const [k, v] of Object.entries(value)) stringLeaves(v, `${path}.${k}`, out);
+  return out;
+}
+
+/**
+ * One scope from the whole hold: every string leaf of the record and the step target is a pointer except the prose
+ * paths hold-check reports. The scope is resolved only when hold-check classified a waiting-turn record with a
+ * passing shape term, so that a closing, invalid or unknown-key record never passes.
+ */
+export function deriveScope(hold, holdOut) {
+  const target = isObject(hold.step) ? hold.step.target : undefined;
+  const typed = typedTarget(target);
+  const shape = Array.isArray(holdOut?.terms) ? holdOut.terms.find((t) => t.term === 'shape')?.state : undefined;
+  const resolved = hold.record?.recordType === 'waiting-turn' && shape === 'pass';
+  const prose = new Set(Array.isArray(holdOut?.prose) ? holdOut.prose : []);
+  const prs = new Set();
+  const unresolved = [];
+  for (const [path, value] of [...stringLeaves(hold.record, 'record', []), ...stringLeaves(target, 'step.target', [])]) {
+    if (prose.has(path)) continue;
+    const pointer = classifyPointer(value);
+    if (pointer.kind === 'pr') prs.add(pointer.key);
+    else if (pointer.kind === 'unresolved') unresolved.push(path);
+  }
+  const prTarget = isObject(target) && 'pr' in target;
+  if (typed?.pr !== undefined) prs.add(prKey(typed.repo, typed.pr));
+  else if (prTarget) unresolved.push('step.target.pr');
+  const prWait = hold.record?.waitKind === 'own-pr-ci-review' || prs.size > 0 || unresolved.length > 0 || prTarget;
+  return { resolved, typed, prs: [...prs], unresolved, prWait };
+}
+
+// The base branch only from forge-collect's stable double read: both reads succeeded, head-base carries no firstState
+// or malformed marker, and the name is a valid refname. A failing head-base (a conflict) still verifies the base.
+function verifiedBase(out) {
+  if (!isObject(out?.reads) || out.reads.pullRequest !== null || out.reads.recheck !== null) return null;
+  const evidence = out.terms.find((t) => t.term === 'head-base')?.evidence;
+  if (!isObject(evidence) || 'firstState' in evidence || 'malformed' in evidence) return null;
+  return validRefname(evidence.baseRefName) ? evidence.baseRefName : null;
+}
+
+// Forge runs before consent. Identity: exactly one distinct PR, and the forge coordinates match it before any read.
+function forgeCheck(forge, scope) {
+  const applies = !scope.resolved || scope.prWait || forge !== undefined;
+  const result = (t, key = null, base = null) => ({ t, applies, key, base });
+  if (!applies) return result(term('forge', 'n/a', 'no PR or forge fact'));
+  if (!scope.resolved) return result(term('forge', 'unknown', { reason: 'scope unresolved: no classified waiting-turn record' }));
+  if (scope.unresolved.length) {
+    return result(term('forge', 'unknown', { reason: 'a pull request pointer forge-collect cannot read', paths: scope.unresolved }));
+  }
+  if (scope.prs.length > 1) return result(term('forge', 'unknown', { reason: 'the PR wait names more than one pull request' }));
+  if (!forge) return result(term('forge', 'unknown', { missing: `forge read of ${scope.prs[0] ?? 'the PR wait'}` }));
+  // With no PR named and no PR wait kind, the explicit forge coordinates are the one PR.
+  const key = scope.prs[0] ?? (scope.prWait ? null : prKey(forge.repo, forge.pr));
+  if (!key) return result(term('forge', 'unknown', { reason: 'the PR wait names no comparable pull request' }));
+  if (prKey(forge.repo, forge.pr) !== key) return result(term('forge', 'unknown', { reason: 'forge coordinates do not match the PR wait' }));
   const r = spawn('forge-collect', ['collect', '--repo', forge.repo, '--pr', String(forge.pr)]);
-  return fromHelper('forge', r, { pr: `${forge.repo}#${forge.pr}`, blockers: r.out?.blockers ?? null });
+  return result(fromHelper('forge', r, { pr: key, blockers: r.out?.blockers ?? null }), key, verifiedBase(r.out));
+}
+
+// One axis: any known value that differs is a mismatch; a match needs a complete scope and at least one known value.
+function axis(known, complete, want) {
+  if (typeof want !== 'string') return 'unknown';
+  if (known.some((value) => value !== want)) return 'mismatch';
+  return complete && known.length ? 'match' : 'unknown';
+}
+
+// Repository and target branch only, because consent-ref has no PR field. Repos compare case-insensitively.
+function consentScope(reference, scope, forge) {
+  if (!scope.resolved) return { repo: 'unknown', branch: 'unknown' };
+  const clean = scope.typed !== null && scope.unresolved.length === 0;
+  const repos = [...(scope.typed ? [scope.typed.repo] : []), ...scope.prs.map((key) => key.slice(0, key.indexOf('#'))),
+    ...(forge.key ? [forge.key.slice(0, forge.key.indexOf('#'))] : [])].map((r) => r.toLowerCase());
+  const branches = [...(scope.typed?.ref ? [scope.typed.ref] : []), ...(forge.base ? [forge.base] : [])];
+  const want = typeof reference?.repo === 'string' ? reference.repo.toLowerCase() : undefined;
+  return {
+    repo: axis(repos, clean, want),
+    branch: axis(branches, clean && (!forge.applies || forge.base !== null), reference?.target),
+  };
+}
+
+function consentTerm(consent, holdOut, scope, forge) {
+  const decision = holdOut?.decision ?? null;
+  const applies = decision !== 'reversible-step' && (holdOut?.holdCode === 'consent' || consent !== undefined);
+  if (!applies) return term('consent', 'n/a', decision === 'hold' ? 'not a consent hold' : 'no hold needs consent');
+  if (!consent) return term('consent', 'unknown', { missing: 'consent reference read', use: CONSENT_USE });
+  const axes = consentScope(consent.reference, scope, forge);
+  const t = fromHelper('consent', spawn('consent-ref', ['check', '--input', '-'], consent), { use: CONSENT_USE, scope: axes });
+  // Any mismatch fails; consent passes only when repository and branch are both verified and match.
+  if (Object.values(axes).includes('mismatch')) t.state = 'fail';
+  else if (t.state === 'pass' && !(axes.repo === 'match' && axes.branch === 'match')) t.state = 'unknown';
+  return t;
 }
 
 function recordTerm(decisions, file) {
@@ -220,13 +319,15 @@ function recordTerm(decisions, file) {
   return fromHelper('record', r, { written: r.out?.written ?? false, added: r.out?.added ?? [] });
 }
 
-/** Run every applicable check in the fixed order and record the decisions last. */
+/** Run every applicable check, forge before consent, report them in the fixed order and record the decisions last. */
 export function handoff(data, file) {
   const input = parseInput(data);
   const hold = holdTerm(input.hold);
-  const wait = prWait(input.hold);
-  const terms = [hold.t, trackerTerm(input.tracker), consentTerm(input.consent, hold, input.hold, wait), forgeTerm(input.forge, wait),
-    recordTerm(input.decisions, file)];
+  const scope = deriveScope(input.hold, hold.out);
+  const tracker = trackerTerm(input.tracker);
+  const forge = forgeCheck(input.forge, scope);
+  const consent = consentTerm(input.consent, hold.out, scope, forge);
+  const terms = [hold.t, tracker, consent, forge.t, recordTerm(input.decisions, file)];
   return { schemaVersion: 1, tool: 'handoff-check', mode: 'check', terms, grantsAuthority: false };
 }
 
