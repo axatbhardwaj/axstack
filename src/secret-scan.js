@@ -17,10 +17,12 @@ const RULES = [
 ];
 
 // One key and its scalar value in JSON, YAML, TOML, env, flag or query syntax. The value sits in a
-// lookahead so a value that itself holds `key=value` is matched again as its own field. A key never
-// restarts inside a dotted or dashed key, an unquoted value stops at `=` after base64 padding and every
-// part is capped far above the length rules, so that each attempt is bounded and a line scans in linear time.
-const FIELD = /(?<![\w.]|[\w.]-)["']?([A-Za-z_][\w.-]{0,254})["']?\s*[:=]\s*(?=("(?:[^"\\]|\\.){0,512}"|'[^']{0,512}'|["'].{0,128}|[^\s,;{}[\]"'&=]{1,128}={0,2})?)/g;
+// lookahead so a value that itself holds `key=value` is matched again as its own field. A key starts only
+// where no word character and `.` or `-` run precedes it, so it never restarts inside a dotted or dashed key
+// yet starts after `].`, `).`, `$` or `--`. Each key run is tried once and every value part is capped far
+// above the length rules, so that a line scans in linear time. An unquoted value stops at `=` after
+// base64 padding.
+const FIELD = /(?=["']?[A-Za-z_])(?<!\w[.-]*)["']?([A-Za-z_][\w.-]*)["']?\s*[:=]\s*(?=("(?:[^"\\]|\\.){0,512}"|'[^']{0,512}'|["'].{0,128}|[^\s,;{}[\]"'&=]{1,128}={0,2})?)/g;
 // Tier 1: closed credential nouns, matched against the final one or two key tokens.
 const STRICT = new Set(['password', 'passwd', 'passphrase', 'secret', 'token', 'cookie', 'authorization', 'auth',
   'apikey', 'accesskey', 'accesstoken', 'refreshtoken', 'idtoken', 'authtoken', 'bearertoken', 'sessiontoken',
