@@ -170,3 +170,36 @@ describe('round four: every PATH spelling is scanned and nothing aborts the scan
     expect(result.entries[0].reason).toMatch(/not a regular file/);
   });
 });
+
+describe('round five: identity follows the kernel, not lexical path text', () => {
+  // real/sub is reached through link, so link/.. is real to the kernel but home to a lexical normalizer.
+  async function declared() {
+    const { checkMulticallAliases } = await import('../../src/multicall-check.js');
+    const f = fixture();
+    const pkg = join(f.home, 'pkg');
+    mkdirSync(join(pkg, 'bin'), { recursive: true });
+    writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: 'axstack', version: VERSION, bin: { 'axstack-quota': 'bin/quota.js' } }));
+    writeFileSync(join(pkg, 'bin/quota.js'), '// fixture\n', { mode: 0o755 });
+    const real = join(f.home, 'real');
+    mkdirSync(join(real, 'sub'), { recursive: true });
+    symlinkSync(join(real, 'sub'), join(f.home, 'link'));
+    return { checkMulticallAliases, f, pkg, real, dir: `${join(f.home, 'link')}/..` };
+  }
+
+  test('a stale declared alias behind link/.. holds even when the lexical twin is valid', async () => {
+    const { checkMulticallAliases, f, pkg, real, dir } = await declared();
+    symlinkSync(join(f.old, 'axstack'), join(real, 'axstack-quota'));
+    symlinkSync(join(pkg, 'bin/quota.js'), join(f.home, 'axstack-quota'));
+    const result = checkMulticallAliases({ pathEnv: dir, packageRoot: pkg });
+    expect(result.ok).toBe(false);
+    expect(result.entries).toHaveLength(1);
+  });
+
+  test('a valid declared alias behind link/.. passes even when the lexical twin is absent', async () => {
+    const { checkMulticallAliases, pkg, real, dir } = await declared();
+    symlinkSync(join(pkg, 'bin/quota.js'), join(real, 'axstack-quota'));
+    const result = checkMulticallAliases({ pathEnv: dir, packageRoot: pkg });
+    expect(result.ok, result.gap).toBe(true);
+  });
+
+});
