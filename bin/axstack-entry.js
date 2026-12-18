@@ -6,7 +6,7 @@
 import { readFileSync } from 'node:fs';
 
 const BASE_ENV_ALLOW = [
-  'PATH', 'HOME', 'LANG', 'LC_ALL', 'USER', 'LOGNAME', 'TMPDIR', 'XDG_DATA_HOME', 'ARDIA_DATA_DIR',
+  'PATH', 'HOME', 'LANG', 'LC_ALL', 'USER', 'LOGNAME', 'XDG_DATA_HOME', 'ARDIA_DATA_DIR',
   'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS',
 ];
 // Credential tier carried solely to pass on to `gh` inside host-check.js.
