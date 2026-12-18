@@ -392,11 +392,10 @@ export function stateBackup({
   const host = hostname();
   // Check HOME and every state ancestor before any walk, because a relative HOME or a linked ancestor would
   // list and read files outside the state tree.
+  const nothing = hold => ({ action: 'hold', repo: null, branch: `host/${host}`, files: [], skippedLarge: [],
+    findings: [], binary: 0, bytes: 0, holds: [hold], largest: [] });
   const unsafe = validHome(home) ? stateDirHold(home) : 'HOME must be an absolute path';
-  if (unsafe) {
-    return { action: 'hold', repo: null, branch: `host/${host}`, files: [], skippedLarge: [], findings: [], binary: 0,
-      bytes: 0, holds: [unsafe], largest: [] };
-  }
+  if (unsafe) return nothing(unsafe);
   if (!HOST.test(host)) holds.push('hostname must match ^[a-z0-9][a-z0-9-]*$');
   const binding = boundRepo(home, 'state');
   const record = 'record' in binding ? binding.record : null;
@@ -405,6 +404,9 @@ export function stateBackup({
   if (!root) holds.push(`${STATE_DIR} must be a directory`);
   const { contents, ...selection } = root ? selectState(root, limits)
     : { files: [], contents: new Map(), skippedLarge: [], findings: [], binary: 0, holds: [] };
+  // Ancestors are checked again after the walk, because a link swapped in during it could have listed outside files.
+  const swapped = stateDirHold(home);
+  if (swapped) return nothing(swapped);
   const { files } = selection;
   holds.push(...selection.holds);
   const bytes = files.reduce((sum, file) => sum + file.bytes, 0);
@@ -434,14 +436,17 @@ export function stateBackup({
   return { ...result, ...outcome };
 }
 
+// Walked names may hold newlines or escape sequences, so text output quotes them to keep one record per line.
+const shown = text => (/\p{Cc}/u.test(text) ? JSON.stringify(text) : text);
+
 function print(result) {
   console.log(`State backup ${result.action}: ${result.files.length} files, ${result.bytes} bytes, ` +
     `${result.binary} binary excluded -> ${result.repo ?? 'unbound'} ${result.branch}`);
   if (result.commit) console.log(`commit ${result.commit}`);
-  for (const file of result.skippedLarge) console.log(`skipped (over 1 MiB): ${file.path} ${file.bytes} bytes`);
-  for (const file of result.largest) console.log(`large: ${file.path} ${file.bytes} bytes`);
-  for (const finding of result.findings) console.log(`${finding.path}:${finding.line} ${finding.rule}`);
-  for (const hold of result.holds) console.log(`hold: ${hold}`);
+  for (const file of result.skippedLarge) console.log(`skipped (over 1 MiB): ${shown(file.path)} ${file.bytes} bytes`);
+  for (const file of result.largest) console.log(`large: ${shown(file.path)} ${file.bytes} bytes`);
+  for (const finding of result.findings) console.log(`${shown(finding.path)}:${finding.line} ${finding.rule}`);
+  for (const hold of result.holds) console.log(`hold: ${shown(hold)}`);
 }
 
 export function stateCli(argv) {
