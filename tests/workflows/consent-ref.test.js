@@ -236,6 +236,41 @@ test('a malformed reference is invalid input and never echoes its values', () =>
   expect(secretText.stdout + secretText.stderr).not.toContain(SECRET);
 });
 
+test('round 3: evidence never echoes reference values', () => {
+  const secretId = `msg-${SECRET}`;
+  const list = items().map(i => i.position === 2 ? { ...i, messageId: secretId } : i);
+  const source = { threadId: 'thread-owner-1', messageId: secretId };
+  for (const json of [true, false]) {
+    const args = ['check', '--input', '-', '--now', NOW, ...(json ? ['--json'] : [])];
+    for (const [payload, code] of [
+      [input({ source }, list), 0],
+      [input({ source }, items()), 2],
+      [input({ source }, list, { hasMore: true }), 2],
+      [input({ source: { threadId: 'thread-other-2', messageId: secretId } }, list), 2],
+    ]) {
+      const result = run(args, payload);
+      expect(result.code).toBe(code);
+      expect(result.stdout + result.stderr).not.toContain(SECRET);
+      expect(result.stdout).not.toContain('2026-12-31T00:00:00Z');
+    }
+  }
+});
+
+test('round 3: unknown, valueless or repeated flags are refused without echo', () => {
+  const base = ['check', '--input', '-', '--now', NOW];
+  for (const extra of [[`--${SECRET}`], [`--${SECRET}`, 'x'], [SECRET], ['--now', NOW], ['--input', '-']]) {
+    const result = run([...base, ...extra], input());
+    expect(result.code).toBe(1);
+    expect(result.stdout + result.stderr).not.toContain(SECRET);
+  }
+});
+
+test('round 3: times with more than millisecond precision are invalid input', () => {
+  expect(check(input({ expiresAt: '2026-12-31T00:00:00.0001Z' })).code).toBe(1);
+  expect(run(['check', '--input', '-', '--now', '2026-12-18T12:00:00.0001Z'], input()).code).toBe(1);
+  expect(check(input({ expiresAt: '2026-12-18T12:00:00.001Z' })).code).toBe(0);
+});
+
 test('the check writes nothing and leaves its input untouched', () => {
   const work = mkdtempSync(`${dir}/cwd-`);
   const path = `${work}/input.json`;
