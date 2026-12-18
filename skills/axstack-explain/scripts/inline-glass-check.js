@@ -59,7 +59,9 @@ async function findingsFor(chromium, html, browserNoSandbox) {
 <pre id="result">pending</pre><script>${script}</script>`);
     // Sandboxed renderers can receive their viewport after host load. Shorter
     // budgets expired before their animation-frame samples reached the host.
-    const dom = await dumpChromiumPage(chromium, page, { browserNoSandbox, scratch, virtualBudgetMs: 60_000 });
+    const dom = await dumpChromiumPage(chromium, page, {
+      browserNoSandbox, scratch, virtualBudgetMs: 60_000, wallTimeoutMs: 30_000,
+    });
     const output = /<pre id="result" data-status="(?:ok|error)">([^<]+)<\/pre>/.exec(dom);
     if (!output) throw new Error('Chromium did not return a probe result');
     const result = JSON.parse(decodeURIComponent(output[1]));
