@@ -7,7 +7,7 @@ import { RACE_FORMAT, RACE_MODES, raceCapHold, raceEvidence, racePlan } from './
 import { reviewBudget, reviewOverrun } from './review-budget.js';
 import { defaultCachePath } from './quota-cache.js';
 import { DRIVERS, LABS } from './quota-pace.js';
-import { checkRequest, COUNCIL_PHASES, councilPhase, JUDGES, labOf, modelSpec, PHASES, pick, provenanceGap,
+import { checkRequest, COUNCIL_PICK_REASON, councilPhase, labOf, modelSpec, PHASES, pick, planCouncil, provenanceGap,
   ROLES } from './quota-pick.js';
 import { gather, loadCatalogs, loadSettings } from './quota-sources.js';
 
@@ -43,30 +43,37 @@ Evidence JSON: { format: "axstack-council-evidence/1", phase, budget?, briefDige
   reference, metadata line or self-identification. Valid output adds outsideLabPoints.
 Re-read: --capabilities-reread FILE (Council only; needs --capabilities) is a second read of the
   driver host in the same capabilities shape, taken at least 30 seconds after --capabilities,
-  because catalogs blink. The first read, intersected with --catalog-dir when given, picks first
-  and alone decides which seats are missing and why. Only a seat it lacks for a blink gap
-  (provider, model or option absent, or canRunChildTask not true) may be filled; quota, routing
-  (canRunCrossProviderChildTask, judged from the first read only), lab exclusion, catalog-dir
-  and every other gap hold as before whatever else is passed. A served Opus fallback is no gap.
-  Without a re-read, any blink gap exits 2 with action "reread", rereadAfterSeconds 30, seats[]:
-  { kind proposal|judge, lab, model } naming every such seat and a fixed next naming the retry,
+  because catalogs blink. The first read, intersected with --catalog-dir when given, plans once
+  and alone decides which seats are missing and why. Policy comes first: a missing instance, a
+  blocked pool, the closed Fable gate or the Haiku 80k ceiling holds and never asks for a
+  re-read. Seats it serves, including a disclosed Opus fallback, are frozen. Only a seat whose
+  eligible target is absent (provider, model or option, or canRunChildTask not true) may be
+  filled; a routing or driver gap and every other gap hold as before whatever else is passed.
+  Without a re-read, such gaps exit 2 with action "reread", rereadAfterSeconds 30, seats[]:
+  { kind proposal|judge, lab, model } naming every gap seat and a fixed next naming the retry,
   with or without --linked-capabilities. Exit 2 stays a hold for callers that do not know the
-  action. With a re-read, each gap seat stays on the driver host, unplaced, with reason
-  "catalog re-read" when the re-read (also intersected with --catalog-dir) serves it exactly,
-  else goes to a linked host, else the plan holds as before. Other seats never change.
+  action. With a re-read, each gap seat binds to one complete source, never a merged catalog:
+  the re-read intersected with --catalog-dir, then linked hosts in file order, trying Fable
+  before Opus within each source, so a local Opus beats a linked Fable. A re-read seat stays on
+  the driver host, unplaced, with reason "catalog re-read". Routing always uses the first read's
+  parent (inheritedProviderInstanceId). If any gap finds no source the plan holds as before.
 Linked: --linked-capabilities FILE (Council only; needs --capabilities) places a gap seat on a
-  linked host serving the same providerInstanceId, model and options. Linked hosts only add
-  remote placements and never widen the driver host. FILE: { format:
+  linked host serving the same providerInstanceId, driver, model and options, whose provider sets
+  canRunCrossProviderChildTask true (no same-provider exemption across hosts). FILE: { format:
   "axstack-linked-capabilities/1", hosts[]: { environmentId, label, projectId, readAt (RFC 3339
   with Z or an offset), capabilities { providers[] } } }. Hosts are tried in file order. A host
   is fresh when readAt is a real calendar time within 15 minutes of --now (or the clock) and not
-  in the future; leap seconds are rejected. A stale, future, malformed or projectless host, or
-  one with invalid capabilities, is never used and is listed in linkedHosts as unknown with a
-  reason. A placed seat's target gains environmentId and projectId and the seat gains placement
-  { environmentId, label, projectId, reason }. A model, provider or option is never substituted.
-  Council validates every provider, model and option in --capabilities, the re-read and each
-  linked host; an invalid --capabilities or re-read, or an unreadable or malformed FILE, exits 1.
-  Results with either flag, and every reread result, carry grantsAuthority: false.
+  in the future, compared as exact instants with every fractional digit of readAt and --now;
+  leap seconds are rejected. A stale, future, malformed or projectless host, or one with invalid
+  capabilities, is never used and is listed in linkedHosts as unknown with a reason. A placed
+  seat's target gains environmentId and projectId and the seat gains placement { environmentId,
+  label, projectId, reason }. A model, provider or option is never substituted.
+Capabilities: every role checks --capabilities, the re-read and each linked host with one strict
+  validator: unique non-empty providerInstanceId, both canRunChildTask and
+  canRunCrossProviderChildTask booleans, a models array (may be empty), model and option ids,
+  options absent, null or an array, and option values that are strings or booleans. An invalid
+  --capabilities or re-read, or an unreadable or malformed FILE, exits 1; an invalid linked host
+  is unknown. Results with either flag, and every reread result, carry grantsAuthority: false.
   Dispatch only reads these files and calls no T3 or network service for them.
 Race: supply --capabilities FILE or --catalog-dir DIR and use enabled settings instances.
   Unknown quota holds the race. Standard binds Astra medium and Neon medium authors. Budget binds Sol high
@@ -115,7 +122,7 @@ const REREAD_AFTER_SECONDS = 30;
 const REREAD_NEXT = 'Re-read the same host\'s capabilities at least 30 s later and rerun with --capabilities-reread FILE;'
   + ' optionally add --linked-capabilities FILE built from linked hosts\' orchestrator_capabilities.';
 const LINKED_FORMAT = 'axstack-linked-capabilities/1';
-const LINKED_FRESH_MS = 15 * 60_000;
+const LINKED_FRESH_SECONDS = 15 * 60;
 const RACE_EVIDENCE = ['--race', '--evidence', '--json'];
 const DELEGATE_ROLE = {
   'axstack-driver': 'general',
@@ -204,40 +211,39 @@ function isCapabilitiesObject(capabilities) {
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const nonEmpty = (v) => typeof v === 'string' && v.trim() !== '';
-const PRIMITIVES = new Set(['string', 'number', 'boolean']);
+const optionValue = (v) => typeof v === 'string' || typeof v === 'boolean';
 
-// Checks every provider model and option, so that no partial or null entry is trusted or aborts a plan.
-// Other modes keep the shallow check, so that their existing holds and exit codes stay unchanged.
-function capabilitiesShapeError(caps, full = true) {
+// One strict check of the T3 capabilities shape for every role and input, so that no partial provider or option is used.
+// A missing driverKind matches no driver and holds, so that it stays a capability mismatch rather than malformed input.
+function capabilitiesShapeError(caps) {
   if (!isCapabilitiesObject(caps)) return 'must contain a JSON object with a providers array';
-  if (!full) return caps.providers.every(isObject) ? null : 'providers entries must be JSON objects';
-  const inherited = caps.inheritedProviderInstanceId;
-  if (inherited !== undefined && inherited !== null && typeof inherited !== 'string') {
-    return 'inheritedProviderInstanceId must be a string or null';
-  }
+  const parent = caps.inheritedProviderInstanceId;
+  if (parent !== undefined && parent !== null && typeof parent !== 'string') return 'inheritedProviderInstanceId must be a string or null';
+  const seen = new Set();
   for (const p of caps.providers) {
     if (!isObject(p)) return 'providers entries must be JSON objects';
-    if (!nonEmpty(p.providerInstanceId) || !nonEmpty(p.driverKind)) {
-      return 'providers entries need providerInstanceId and driverKind strings';
-    }
     const id = p.providerInstanceId;
+    if (!nonEmpty(id)) return 'providers entries need a providerInstanceId string';
+    if (seen.has(id)) return `duplicate providerInstanceId ${id}`;
+    seen.add(id);
+    if (p.driverKind !== undefined && !nonEmpty(p.driverKind)) return `provider ${id} driverKind must be a string`;
     for (const k of ['canRunChildTask', 'canRunCrossProviderChildTask']) {
-      if (p[k] !== undefined && typeof p[k] !== 'boolean') return `provider ${id} ${k} must be a boolean`;
+      if (typeof p[k] !== 'boolean') return `provider ${id} needs a ${k} boolean`;
     }
-    if (p.models !== undefined && !Array.isArray(p.models)) return `provider ${id} models must be an array`;
-    for (const m of p.models ?? []) {
+    if (!Array.isArray(p.models)) return `provider ${id} needs a models array`;
+    for (const m of p.models) {
       if (!isObject(m) || !nonEmpty(m.id)) return `provider ${id} models entries need an id string`;
-      if (m.options !== undefined && !Array.isArray(m.options)) return `model ${id}/${m.id} options must be an array`;
+      if (m.options != null && !Array.isArray(m.options)) return `model ${id}/${m.id} options must be an array or null`;
       const bad = (m.options ?? []).some((o) => !isObject(o) || !nonEmpty(o.id) || !Array.isArray(o.values)
-        || !o.values.every((v) => PRIMITIVES.has(typeof v)));
-      if (bad) return `model ${id}/${m.id} options need an id and a values array of primitives`;
+        || !o.values.every(optionValue));
+      if (bad) return `model ${id}/${m.id} options need an id and string or boolean values`;
     }
   }
   return null;
 }
 
-function validateCapabilities(capabilities, flag = '--capabilities', full = false) {
-  const err = capabilitiesShapeError(capabilities, full);
+function validateCapabilities(capabilities, flag = '--capabilities') {
+  const err = capabilitiesShapeError(capabilities);
   if (err) throw Error(`${flag} ${err}`);
 }
 
@@ -317,59 +323,39 @@ function intersectCatalogs(a, b) {
   });
 }
 
-// Linked catalogs only widen the pick, so that councilResult binds each seat to one host that serves it exactly.
-function unionCatalogs(base, extra) {
-  const out = base.map((c) => ({ ...c, models: [...(c.models ?? [])] }));
-  for (const ready of extra.filter((c) => c.status === 'ready')) {
-    const cb = { ...ready, models: [...ready.models] };
-    const i = out.findIndex((c) => c.instanceId === cb.instanceId);
-    if (i < 0) out.push(cb);
-    else if (out[i].driver !== cb.driver) continue;
-    else if (out[i].status !== 'ready') out[i] = cb;
-    else {
-      for (const mb of cb.models) {
-        const j = out[i].models.findIndex((m) => m.slug === mb.slug);
-        if (j < 0) out[i].models.push(mb);
-        else out[i].models[j] = mergeModel(out[i].models[j], mb);
-      }
-    }
-  }
-  return out;
-}
+const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/;
 
-function mergeModel(a, b) {
-  const values = new Map();
-  for (const d of [...a.capabilities.optionDescriptors, ...b.capabilities.optionDescriptors]) {
-    values.set(d.id, new Set([...(values.get(d.id) ?? []), ...d.options.map((v) => v.id)]));
-  }
-  const optionDescriptors = [...values].map(([id, ids]) => ({ id, options: [...ids].map((v) => ({ id: v })) }));
-  return { slug: a.slug, capabilities: { optionDescriptors } };
-}
-
-const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(\.\d+)?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/;
-
-// Parses RFC 3339 with calendar checks and no Date normalisation, so that an impossible readAt is never fresh.
-// Leap seconds are rejected, so that every accepted time maps to one instant.
-function rfc3339Ms(text) {
+// An exact UTC instant as whole seconds and fraction digits, so that no rounding moves a freshness bound.
+// It checks the calendar without Date normalisation and rejects leap seconds, so that each text maps to one instant.
+function instantOf(text) {
   const m = typeof text === 'string' ? text.match(RFC3339) : null;
-  if (!m) return Number.NaN;
+  if (!m) return null;
   const [y, mo, d, h, mi, sec] = m.slice(1, 7).map(Number);
   const leap = y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
   const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo - 1];
   const [oh, om] = [Number(m[9] ?? 0), Number(m[10] ?? 0)];
-  if (!days || d < 1 || d > days || h > 23 || mi > 59 || sec > 59 || oh > 23 || om > 59) return Number.NaN;
-  const offset = (m[8] === '-' ? -1 : 1) * (oh * 60 + om) * 60_000;
-  return Date.UTC(y, mo - 1, d, h, mi, sec) + Math.floor(Number(`0${m[7] ?? ''}`) * 1000) - offset;
+  if (!days || d < 1 || d > days || h > 23 || mi > 59 || sec > 59 || oh > 23 || om > 59) return null;
+  const offset = (m[8] === '-' ? -1 : 1) * (oh * 60 + om) * 60;
+  return { s: Date.UTC(y, mo - 1, d, h, mi, sec) / 1000 - offset, f: m[7] ?? '' };
+}
+
+const instantFromMs = (ms) => ({ s: Math.floor(ms / 1000), f: String(ms % 1000).padStart(3, '0') });
+
+function compareInstants(a, b) {
+  if (a.s !== b.s) return a.s < b.s ? -1 : 1;
+  const n = Math.max(a.f.length, b.f.length);
+  const [x, y] = [a.f.padEnd(n, '0'), b.f.padEnd(n, '0')];
+  return x === y ? 0 : x < y ? -1 : 1;
 }
 
 // A host is usable only when complete and fresh, so that no seat lands on a catalog nobody read recently.
 function linkedHostGap(h, now) {
-  if (h === null || typeof h !== 'object' || Array.isArray(h)) return 'malformed host entry';
+  if (!isObject(h)) return 'malformed host entry';
   for (const k of ['environmentId', 'label', 'projectId']) if (!nonEmpty(h[k])) return `missing ${k}`;
-  const at = rfc3339Ms(h.readAt);
-  if (!Number.isFinite(at)) return 'invalid readAt (RFC 3339 required)';
-  if (at > now) return 'future readAt';
-  if (now - at > LINKED_FRESH_MS) return 'stale readAt (over 15 minutes)';
+  const at = instantOf(h.readAt);
+  if (!at) return 'invalid readAt (RFC 3339 required)';
+  if (compareInstants(at, now) > 0) return 'future readAt';
+  if (compareInstants(at, { s: now.s - LINKED_FRESH_SECONDS, f: now.f }) < 0) return 'stale readAt (over 15 minutes)';
   const shape = capabilitiesShapeError(h.capabilities);
   return shape ? `invalid capabilities: ${shape}` : null;
 }
@@ -377,7 +363,7 @@ function linkedHostGap(h, now) {
 // Reads the linked catalogs file only, so that dispatch never calls T3 or the network for placement.
 function readLinked(file, now) {
   const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
-  if (doc === null || typeof doc !== 'object' || doc.format !== LINKED_FORMAT || !Array.isArray(doc.hosts)) {
+  if (!isObject(doc) || doc.format !== LINKED_FORMAT || !Array.isArray(doc.hosts)) {
     throw Error(`--linked-capabilities must hold a ${LINKED_FORMAT} object with a hosts array`);
   }
   const report = doc.hosts.map((h, index) => {
@@ -407,13 +393,15 @@ function annotateCapabilities(excluded, capabilities, settings, checkCrossProvid
 async function readInputs(f, checkCrossProvider) {
   const now = f['--now'] ? Date.parse(f['--now']) : Date.now();
   if (!Number.isFinite(now)) throw Error('invalid --now');
+  // Freshness keeps every --now digit, so that a fractional instant never rounds across a bound.
+  const exactNow = (f['--now'] && instantOf(f['--now'])) || instantFromMs(now);
   const hasCapabilities = Object.hasOwn(f, '--capabilities');
   const capabilities = hasCapabilities ? JSON.parse(fs.readFileSync(f['--capabilities'], 'utf8')) : null;
-  if (hasCapabilities) validateCapabilities(capabilities, '--capabilities', f.role === 'axstack-council');
+  if (hasCapabilities) validateCapabilities(capabilities);
   const hasReread = Object.hasOwn(f, '--capabilities-reread');
   const reread = hasReread ? JSON.parse(fs.readFileSync(f['--capabilities-reread'], 'utf8')) : null;
-  if (hasReread) validateCapabilities(reread, '--capabilities-reread', true);
-  const linked = f['--linked-capabilities'] ? readLinked(f['--linked-capabilities'], now) : null;
+  if (hasReread) validateCapabilities(reread, '--capabilities-reread');
+  const linked = f['--linked-capabilities'] ? readLinked(f['--linked-capabilities'], exactNow) : null;
   let loaded = null;
   const agySettingsPath = f['--settings'] ?? `${process.env.HOME}/.t3/userdata/settings.json`;
   try { loaded = loadSettings(agySettingsPath); }
@@ -428,15 +416,9 @@ async function readInputs(f, checkCrossProvider) {
     cachePath, readOnly: true, now,
   });
   const dirCatalogs = f['--catalog-dir'] ? loadCatalogs(loaded?.settings, f['--catalog-dir']) : null;
-  const driverView = (caps) => {
-    const capCatalogs = capabilitiesToCatalogs(caps, { checkCrossProvider });
-    return dirCatalogs ? intersectCatalogs(dirCatalogs, capCatalogs) : capCatalogs;
-  };
-  // The re-read shares the driver's catalog-dir view and linked hosts stay separate, so that no read widens the driver.
+  const capCatalogs = hasCapabilities ? capabilitiesToCatalogs(capabilities, { checkCrossProvider }) : null;
   return { loaded, g, capabilities, reread, linked, dirCatalogs,
-    catalogs: hasCapabilities ? driverView(capabilities) : dirCatalogs,
-    rereadCatalogs: reread ? driverView(reread) : null,
-    linkedCatalogs: (linked?.hosts ?? []).map((h) => capabilitiesToCatalogs(h.capabilities, { checkCrossProvider })) };
+    catalogs: dirCatalogs && capCatalogs ? intersectCatalogs(dirCatalogs, capCatalogs) : (capCatalogs ?? dirCatalogs) };
 }
 
 // Delegate roles per seat: discovery proposals research, decisions design and judges review.
@@ -444,83 +426,78 @@ function panelSeat(seat, delegateRole) {
   return { ...seat, delegateArgs: { role: delegateRole, isolation: 'shared', target: seat.target } };
 }
 
-// Routing comes from the first read only, so that no re-read or linked host clears a denial.
-// A provider absent from the first read leaves its own flag to the read that serves it.
-function routingDenial(first, target, checkCrossProvider) {
-  if (!checkCrossProvider) return null;
-  const p = first.providers.find((x) => x.providerInstanceId === target.providerInstanceId);
-  return crossProviderError(first, p ?? { providerInstanceId: target.providerInstanceId, canRunCrossProviderChildTask: true }, true);
+const parentOf = (first) => (nonEmpty(first.inheritedProviderInstanceId) ? first.inheritedProviderInstanceId : null);
+const providerOf = (caps, id) => caps.providers.find((p) => p.providerInstanceId === id);
+
+// The first read's parent must allow a child on another provider, so that no later catalog changes who launches it.
+function parentDenies(first, id) {
+  const parent = parentOf(first);
+  return Boolean(parent) && parent !== id && providerOf(first, parent)?.canRunCrossProviderChildTask !== true;
 }
 
-// Only an absent provider model or option or an unready provider can blink, so that routing and config gaps hold.
-function blinkGap(first, target, driver, checkCrossProvider) {
-  if (routingDenial(first, target, checkCrossProvider)) return false;
-  const p = first.providers.find((x) => x.providerInstanceId === target.providerInstanceId);
+function offers(p, target) {
+  const m = p.models.find((x) => x.id === target.model);
+  return Boolean(m) && Object.entries(target.options).every(([k, v]) => (m.options ?? []).some((o) => o.id === k && o.values.includes(v)));
+}
+
+// Only an absent provider model or option or an unready provider in the first read can blink.
+// Routing and driver mismatches are permanent, so that no other source can clear them.
+function blinkGap(first, target, driver) {
+  const id = target.providerInstanceId;
+  if (parentDenies(first, id)) return false;
+  const p = providerOf(first, id);
   if (!p) return true;
-  if (p.driverKind !== driver) return false;
-  return p.canRunChildTask !== true || Boolean(capabilityMismatch(first, target, driver, { checkCrossProvider }));
-}
-
-function instanceIdFor(settings, lab) {
-  if (!settings) return DRIVERS[lab];
-  const ids = Object.entries(settings.providerInstances ?? {}).filter(([, p]) => p?.enabled === true && p.driver === DRIVERS[lab]);
-  return ids.length === 1 ? ids[0][0] : null;
-}
-
-// Seats the original view lacks for a blink gap, or none when any missing seat has another cause.
-// pick has no structured missing list, so that this parses its reason and a test pins the wording.
-function blinkSeats(picked, reads, settings) {
-  const missing = picked.reason?.match(/^incomplete council: missing (.+)$/)?.[1].split(', ');
-  const phase = COUNCIL_PHASES[picked.budget ? 'budget-research' : picked.phase];
-  if (!missing || !phase) return [];
-  const seats = missing.map((entry) => {
-    const [kind, lab] = entry.split(' ');
-    const key = (kind === 'judge' ? JUDGES : phase.seats)[lab];
-    const id = instanceIdFor(settings, lab);
-    if (!key || !id) return null;
-    const effort = kind === 'judge' || key === 'fable' ? 'high' : phase.effort;
-    const models = (key === 'fable' ? ['fable', 'opus'] : [key]).map(modelSpec).filter((m) => blinkGap(reads.capabilities,
-      { providerInstanceId: id, model: m.model, options: { [m.option]: effort } }, DRIVERS[lab], reads.checkCrossProvider))
-      .map((m) => m.model);
-    return models.length ? { kind, lab, model: models[0], models } : null;
-  });
-  return seats.every(Boolean) ? seats : [];
+  if (p.driverKind !== driver || (parentOf(first) !== id && p.canRunCrossProviderChildTask !== true)) return false;
+  return p.canRunChildTask !== true || !offers(p, target);
 }
 
 function servedBy(catalogs, target, driver) {
-  const c = catalogs?.find((x) => x?.instanceId === target.providerInstanceId);
-  const m = c?.driver === driver && c.status === 'ready' ? c.models.find((x) => x.slug === target.model) : null;
-  return Boolean(m) && Object.entries(target.options ?? {}).every(([k, v]) => m.capabilities.optionDescriptors
-    .some((o) => o.id === k && o.options.some((x) => x.id === v)));
+  const c = catalogs.find((x) => x?.instanceId === target.providerInstanceId);
+  const m = c?.driver === driver && c.status === 'ready' ? c.models?.find((x) => x?.slug === target.model) : null;
+  return Boolean(m) && Object.entries(target.options).every(([k, v]) => (m.capabilities?.optionDescriptors ?? [])
+    .some((o) => o?.id === k && o.options?.some((x) => x?.id === v)));
 }
 
-const onlyModels = (catalogs, slugs) => catalogs.map((c) => ({ ...c, models: c.models.filter((m) => slugs.includes(m.slug)) }));
+// One source serves one target exactly under the first read parent, so that no fact mixes across reads or hosts.
+// A linked host always needs its own cross-provider permission, so that no same-provider exemption crosses hosts.
+function sourceServes(source, target, driver, first, dirCatalogs) {
+  const id = target.providerInstanceId;
+  const p = providerOf(source.caps, id);
+  if (!p || p.driverKind !== driver || p.canRunChildTask !== true || !offers(p, target) || parentDenies(first, id)) return false;
+  if (source.host) return p.canRunCrossProviderChildTask === true;
+  return (parentOf(first) === id || p.canRunCrossProviderChildTask === true) && (!dirCatalogs || servedBy(dirCatalogs, target, driver));
+}
 
-// Non-gap seats must match the original view and gap seats bind to the re-read or one linked host, else null.
-function bindSeats(widened, gaps, reads, views) {
-  const { capabilities, reread, linked, checkCrossProvider } = reads;
-  const bind = (seat, kind) => {
-    const driver = DRIVERS[seat.lab];
-    const fits = (caps) => !capabilityMismatch(caps, seat.target, driver, { checkCrossProvider });
-    if (!gaps.some((g) => g.kind === kind && g.lab === seat.lab)) {
-      return servedBy(views.driver, seat.target, driver) && fits(capabilities) ? seat : null;
-    }
-    if (routingDenial(capabilities, seat.target, checkCrossProvider)) return null;
-    if (servedBy(views.reread, seat.target, driver) && fits(reread)) return { ...seat, reason: 'catalog re-read' };
-    const h = linked?.hosts.find((x) => fits(x.capabilities));
-    if (!h) return null;
-    const err = capabilityMismatch(capabilities, seat.target, driver, { checkCrossProvider });
-    const placement = { environmentId: h.environmentId, label: h.label, projectId: h.projectId,
-      reason: `driver capability mismatch: ${err}` };
-    return { ...seat, target: { ...seat.target, environmentId: h.environmentId, projectId: h.projectId }, placement };
-  };
-  const proposals = widened.proposals.map((s) => bind(s, 'proposal'));
-  const judges = widened.judges.map((s) => bind(s, 'judge'));
-  return [...proposals, ...judges].every(Boolean) ? { ...widened, proposals, judges } : null;
+// Missing seats whose eligible targets include a blink gap, or none when any missing seat is a permanent hold.
+function gapSeats(plan, first) {
+  const missing = plan.seats.filter((s) => !s.seat);
+  const gaps = missing.map((s) => ({ ...s, blink: s.candidates.filter((c) => blinkGap(first, c.target, DRIVERS[s.lab])) }));
+  return missing.length && gaps.every((g) => g.blink.length) ? gaps : [];
+}
+
+// Sources in order, then Fable before Opus within each source, so that a local Opus beats a linked Fable.
+function bindGap(gap, reads, dirCatalogs) {
+  const driver = DRIVERS[gap.lab];
+  const sources = [...(reads.reread ? [{ caps: reads.reread, name: 're-read' }] : []),
+    ...(reads.linked?.hosts ?? []).map((h) => ({ caps: h.capabilities, host: h, name: h.label }))];
+  for (const source of sources) {
+    const c = gap.blink.find((x) => sourceServes(source, x.target, driver, reads.capabilities, dirCatalogs));
+    if (!c) continue;
+    const fable = modelSpec('fable').model;
+    const fallback = gap.policyKey === 'fable' && c.key === 'opus'
+      ? { fallback: { from: fable, reason: gap.fableHold ?? `${source.name} lacks ${fable}` } } : {};
+    const seat = { lab: gap.lab, model: c.model, target: c.target, modelSelection: c.modelSelection, ...fallback };
+    if (!source.host) return { ...seat, reason: 'catalog re-read' };
+    const h = source.host;
+    const err = capabilityMismatch(reads.capabilities, c.target, driver);
+    return { ...seat, target: { ...c.target, environmentId: h.environmentId, projectId: h.projectId },
+      placement: { environmentId: h.environmentId, label: h.label, projectId: h.projectId, reason: `driver capability mismatch: ${err}` } };
+  }
+  return null;
 }
 
 function rereadResult(base, excluded, gaps, extras) {
-  const seats = gaps.map(({ kind, lab, model }) => ({ kind, lab, model }));
+  const seats = gaps.map((g) => ({ kind: g.kind, lab: g.lab, model: g.blink[0].model }));
   const lacks = seats.map((s) => `${s.kind} ${s.lab} ${s.model}`).join(', ');
   return { code: 2, result: { ...base, action: 'reread', rereadAfterSeconds: REREAD_AFTER_SECONDS,
     reason: `catalog re-read needed: first read lacks ${lacks}`, next: REREAD_NEXT, seats, excluded, ...extras,
@@ -583,24 +560,21 @@ export async function dispatch(f) {
     exclude: f['--exclude'], mode: f['--mode'], purpose: f['--purpose'], tokens: f['--tokens'] === undefined ? undefined : Number(f['--tokens']),
     phase: f['--phase'], budget: f['--budget'],
   };
-  // The original driver view picks first, so that it alone decides which seats are missing and why.
+  // The first read picks once and alone decides which seats are missing and why; no catalog is ever merged.
+  const plan = role === 'axstack-council' || role === 'axstack-scout' ? planCouncil({ ...request, catalogs }) : null;
   /** @type {any} */
-  const picked = pick({ ...request, catalogs });
+  const picked = plan ? plan.result : pick({ ...request, catalogs });
   const excluded = annotateCapabilities(picked.excluded, capabilities, loaded?.settings, checkCrossProvider);
   const extras = { ...(linked ? { linkedHosts: linked.report } : {}), ...(reread || linked ? { grantsAuthority: false } : {}) };
   if (picked.action !== 'pick') {
-    const reads = { capabilities, reread, linked, checkCrossProvider };
-    const gaps = role === 'axstack-council' && capabilities ? blinkSeats(picked, reads, loaded?.settings) : [];
+    const gaps = role === 'axstack-council' && capabilities ? gapSeats(plan, capabilities) : [];
     if (gaps.length && !reread) return rereadResult(picked, excluded, gaps, extras);
-    if (gaps.length) {
-      // Only gap models from the re-read and linked hosts join the pick, so that no other seat changes.
-      const slugs = gaps.flatMap((s) => s.models);
-      const wider = [inputs.rereadCatalogs, ...inputs.linkedCatalogs].map((c) => onlyModels(c, slugs));
-      /** @type {any} */
-      const widened = pick({ ...request, catalogs: wider.reduce(unionCatalogs, catalogs) });
-      const bound = widened.action === 'pick' && bindSeats(widened, gaps, reads,
-        { driver: catalogs, reread: inputs.rereadCatalogs });
-      if (bound) return councilResult(bound, excluded, null, checkCrossProvider, extras);
+    // Seats the first read serves stay frozen and each gap binds to one source, so that no other seat changes.
+    const panel = gaps.length ? plan.seats.map((s) => s.seat ?? bindGap(gaps.find((g) => g.kind === s.kind && g.lab === s.lab),
+      { capabilities, reread, linked }, inputs.dirCatalogs)) : [];
+    if (panel.length && panel.every(Boolean)) {
+      return councilResult({ ...picked, action: 'pick', reason: COUNCIL_PICK_REASON, effort: plan.effort,
+        proposals: panel.slice(0, 3), judges: panel.slice(3) }, excluded, null, checkCrossProvider, extras);
     }
     const capReasons = excluded.filter((e) => e.reason?.startsWith('capability mismatch:')).map((e) => e.reason);
     return { code: 2, result: { ...picked, excluded, reason: capReasons.length ? `${picked.reason} (${capReasons.join('; ')})` : picked.reason,
