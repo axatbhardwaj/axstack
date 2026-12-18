@@ -12,15 +12,18 @@
 //                              | a positive safe integer or the reason is bad-limit|
 // ticketId(s)                  | ^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$, not none or     | s or null
 //                              | unknown in any case                               |
-// repoSlug(s)                  | owner/name, each ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$| {owner, name} or null
-//                              | and not . or ..                                   |
+// repoSlug(s)                  | owner/name with GitHub's rules: owner 1-39 ASCII  | {owner, name} or null
+//                              | alphanumerics and single inner hyphens            |
+//                              | (^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$  |
+//                              | and no --); name ^[A-Za-z0-9._-]{1,100}$ but not  |
+//                              | . or .. (so .github and _private are accepted)    |
 // branchName(s)                | ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ without ..    | s or null
 //                              | // @{ a trailing / or . or a path segment that    |
 //                              | starts with . or ends with .lock, so that every   |
 //                              | accepted value passes git check-ref-format        |
 // githubPrUrl(s)               | exactly https://github.com/<owner>/<name>/pull/<n>| {repo: {owner, name},
-//                              | with a repoSlug pair and n of 1-15 digits with no |  pr: '<digits>'} or null
-//                              | leading zero                                      |
+//                              | with a repoSlug pair (owner and name rules above) |  pr: '<digits>'} or null
+//                              | and n of 1-15 digits with no leading zero         |
 // printable(s)                 | any string                                        | s with every code unit
 //                              |                                                   | outside 0x21-0x7E and the
 //                              |                                                   | backslash as \uXXXX
@@ -115,12 +118,15 @@ const TICKET = /^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$/;
 const RESERVED_TICKETS = /^(?:none|unknown)$/i; // ASCII-only reject test; s itself is returned as given.
 export const ticketId = (s) => (match(TICKET, s) && !RESERVED_TICKETS.test(s) ? s : null);
 
-const SLUG_PART = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
-const slugPart = (part) => match(SLUG_PART, part) && part !== '.' && part !== '..';
+// GitHub owners: 1-39 alphanumerics with single inner hyphens. Names: 1-100 of [A-Za-z0-9._-] except . and ..
+const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
+const NAME = /^[A-Za-z0-9._-]{1,100}$/;
+const isOwner = (part) => match(OWNER, part) && !part.includes('--');
+const isName = (part) => match(NAME, part) && part !== '.' && part !== '..';
 export function repoSlug(s) {
   if (typeof s !== 'string') return null;
   const parts = s.split('/');
-  return parts.length === 2 && parts.every(slugPart) ? { owner: parts[0], name: parts[1] } : null;
+  return parts.length === 2 && isOwner(parts[0]) && isName(parts[1]) ? { owner: parts[0], name: parts[1] } : null;
 }
 
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
