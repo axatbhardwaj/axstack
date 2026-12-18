@@ -1,5 +1,4 @@
 # Wait v2
 
-Before a turn ends waiting or closes a wait, run `wait-record.js build --input - --out <progress.md>` with typed facts, because the handoff check reads only v2.
-On exit 2 supply the named fact or hold, because nothing was written.
-`--help` lists every fact.
+At a waiting stop pipe typed facts to `wait-record.js build --input -`, paste its output as the `## Wait` of `progress.md` and run `wait-record.js read`, because only v2 is checked.
+On exit 2 add the named fact or hold, because none printed.
