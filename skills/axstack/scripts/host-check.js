@@ -3,7 +3,7 @@
 // pass, fail or unknown with a detail, never printing secret values, never
 // writing to HOME, never refreshing sudo credentials and never running git.
 import { Database } from 'bun:sqlite';
-import { closeSync, lstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
+import { accessSync, closeSync, constants, lstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
 import { contextFiles } from '../../../src/context-files.js';
 import { localHostname, readHosts } from '../../../src/context-hosts.js';
 import { parseObservation, PROBE } from '../../../src/host-capabilities.js';
@@ -13,13 +13,21 @@ import { basename, join, resolve } from '../../../src/posixpath.js';
 
 export const BASELINE_TOOLS = Object.freeze(['bun', 'git', 'gh', 'axstack']);
 const PROBE_FACT_ORDER = Object.freeze([
-  'display', 'ardia.running', 'ardia.cli', 'kvm', 'gpu', 'ac',
-  'lid', 'cpus', 'mem.total.kib', 'mem.available.kib',
+  'display', 'ardia.running', 'ardia.cli', 'kvm', 'gpu', 'ac', 'lid', 'cpus', 'mem.total.kib', 'mem.available.kib',
 ]);
 const TOOL_NAME = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/;
 const GH_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const OID_RE = /^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?$/;
 const SUDO_NO_N_RE = /(?:invalid|illegal|unrecognized|unknown)\s+option\b|usage:\s*sudo\b/i;
+
+const BASE_ENV_ALLOW = Object.freeze(['PATH', 'HOME', 'LANG']);
+const GH_ENV_ALLOW = Object.freeze([
+  'GH_TOKEN', 'GITHUB_TOKEN', 'GH_HOST', 'GH_CONFIG_DIR', 'XDG_CONFIG_HOME',
+  'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+]);
+const SUDO_ENV_ALLOW = Object.freeze(['USER', 'LOGNAME']);
+const SYSTEMCTL_ENV_ALLOW = Object.freeze(['XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'USER']);
+const PROBE_ENV_ALLOW = Object.freeze(['XDG_RUNTIME_DIR']);
 
 export const HELP = `Usage:
   axstack host check [--require <tool>]... [--json]
@@ -34,14 +42,16 @@ Flags:
 
 Side effects:
   Read-only: writes nothing to HOME or disk, performs no network mutations,
-  never refreshes sudo credentials (uses sudo -Nnv), and never runs git.
+  never refreshes sudo credentials (uses sudo -Nnv), never runs git, and runs
+  every child command with an explicit minimal environment allowlist.
   Reads PATH entries, ~/*.env (key names only), harness MCP configs (server
   names only), /proc/self/limits, ~/.t3/userdata/settings.json,
   ~/.t3/userdata/server-runtime.json, ~/.t3/userdata/statev2.sqlite (immutable
-  read-only), checkout .git ref/config files, and ~/.config/axstack/context/hosts/*.md.
+  read-only; uncheckpointed -wal reads unknown), checkout .git ref/config files,
+  and ~/.config/axstack/context/hosts/*.md.
   Runs read-only probes: gh api user, gh auth status, sudo -Nnv,
   axstack --version, t3 --version, systemctl --user list-timers, and the shared
-  capability PROBE. For uncached Bun runs set BUN_RUNTIME_TRANSPILER_CACHE_PATH=0.
+  capability PROBE.
 
 Exit codes:
   0  No required fact failed (unknowns and optional findings still exit 0).
@@ -50,6 +60,16 @@ Exit codes:
 
 const isRecord = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
 const makeFact = (name, status, detail, extra = {}) => ({ name, status, required: Boolean(extra.required), detail, ...extra });
+
+/** @param {Record<string, string | undefined>} rawEnv @param {readonly string[]} [allow] @param {Record<string, string>} [fixed] */
+function childEnv(rawEnv, allow = [], fixed = {}) {
+  const out = {};
+  for (const key of [...BASE_ENV_ALLOW, ...allow]) {
+    if (typeof rawEnv?.[key] === 'string') out[key] = rawEnv[key];
+  }
+  out.LC_ALL = 'C';
+  return Object.assign(out, fixed);
+}
 
 function summarizeGroup(facts, detailOverride) {
   let pass = 0;
@@ -61,27 +81,32 @@ function summarizeGroup(facts, detailOverride) {
     else pass += 1;
   }
   const status = fail > 0 ? 'fail' : unknown > 0 ? 'unknown' : 'pass';
-  const detail = detailOverride ?? ([pass && `${pass} passed`, fail && `${fail} failed`, unknown && `${unknown} unknown`]
-    .filter(Boolean).join(', ') || 'no facts');
+  const detail = detailOverride ?? ([pass && `${pass} passed`, fail && `${fail} failed`, unknown && `${unknown} unknown`].filter(Boolean).join(', ') || 'no facts');
   return { status, detail, facts };
 }
 
 function findOnPath(name, pathValue) {
   if (typeof pathValue !== 'string' || !pathValue) return null;
+  const euid = typeof process.geteuid === 'function' ? process.geteuid() : -1;
   for (const entry of pathValue.split(':')) {
     if (!entry) continue;
     const candidate = join(entry, name);
     try {
       const st = statSync(candidate);
-      if (st.isFile() && (st.mode & 0o111) !== 0) return candidate;
-    } catch { /* ignore unsearchable PATH entries */ }
+      if (!st.isFile() || (st.mode & 0o111) === 0) continue;
+      // Reject owner-non-executable files (e.g. 0001) even when running as root.
+      if (st.uid === euid && (st.mode & 0o100) === 0) continue;
+      accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch { /* ignore inaccessible or non-executable entries */ }
   }
   return null;
 }
 
-function runCmd(argv, env, timeout = 5000) {
+/** @param {string[]} argv @param {Record<string, string | undefined>} rawEnv @param {{ allow?: readonly string[], fixed?: Record<string, string>, timeout?: number }} [opts] */
+function runCmd(argv, rawEnv, { allow = [], fixed = {}, timeout = 5000 } = {}) {
   try {
-    const r = Bun.spawnSync(argv, { env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout });
+    const r = Bun.spawnSync(argv, { env: childEnv(rawEnv, allow, fixed), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout });
     if (r.signalCode || r.exitCode === null) return { ok: false, exitCode: null, stdout: '', stderr: '' };
     return { ok: true, exitCode: r.exitCode, stdout: r.stdout.toString(), stderr: r.stderr.toString() };
   } catch {
@@ -91,15 +116,11 @@ function runCmd(argv, env, timeout = 5000) {
 
 function readTextFile(filePath, { noFollow = false } = {}) {
   let st;
-  try {
-    st = noFollow ? lstatSync(filePath) : statSync(filePath);
-  } catch (err) {
+  try { st = noFollow ? lstatSync(filePath) : statSync(filePath); } catch (err) {
     return { ok: false, absent: err?.code === 'ENOENT' };
   }
   // Treat mode 0000 as unreadable even under root, so unreadable fixtures stay unknown.
-  if ((noFollow && st.isSymbolicLink()) || !st.isFile() || (st.mode & 0o444) === 0) {
-    return { ok: false, absent: false };
-  }
+  if ((noFollow && st.isSymbolicLink()) || !st.isFile() || (st.mode & 0o444) === 0) return { ok: false, absent: false };
   try {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(filePath));
     return text.includes('\0') ? { ok: false, absent: false } : { ok: true, text };
@@ -109,25 +130,20 @@ function readTextFile(filePath, { noFollow = false } = {}) {
 }
 
 function checkTools(requireTools, env) {
-  const names = [...new Set([...BASELINE_TOOLS, ...requireTools])];
-  return summarizeGroup(names.map((name) => {
+  return summarizeGroup([...new Set([...BASELINE_TOOLS, ...requireTools])].map((name) => {
     const resolved = findOnPath(name, env.PATH);
-    return resolved
-      ? makeFact(name, 'pass', resolved, { required: true })
-      : makeFact(name, 'fail', 'not found on PATH', { required: true });
+    return resolved ? makeFact(name, 'pass', resolved, { required: true }) : makeFact(name, 'fail', 'not found on PATH', { required: true });
   }));
 }
 
 function checkIdentity(env) {
   const facts = [];
   const ghBin = findOnPath('gh', env.PATH);
-  const ghEnv = { ...env, GH_PROMPT_DISABLED: '1' };
-
+  const ghOpts = { allow: GH_ENV_ALLOW, fixed: { GH_PROMPT_DISABLED: '1' } };
   if (!ghBin) {
-    facts.push(makeFact('gh.user', 'unknown', 'gh not found on PATH'));
-    facts.push(makeFact('gh.auth', 'unknown', 'gh not found on PATH'));
+    facts.push(makeFact('gh.user', 'unknown', 'gh not found on PATH'), makeFact('gh.auth', 'unknown', 'gh not found on PATH'));
   } else {
-    const userRes = runCmd([ghBin, 'api', 'user', '--jq', '.login'], ghEnv);
+    const userRes = runCmd([ghBin, 'api', 'user', '--jq', '.login'], env, ghOpts);
     const login = userRes.stdout.trim();
     facts.push(!userRes.ok
       ? makeFact('gh.user', 'unknown', 'gh api user could not complete')
@@ -136,8 +152,7 @@ function checkIdentity(env) {
         : GH_LOGIN.test(login)
           ? makeFact('gh.user', 'pass', `login ${login}`, { required: true, value: login })
           : makeFact('gh.user', 'unknown', 'unexpected gh api user response'));
-
-    const authRes = runCmd([ghBin, 'auth', 'status'], ghEnv);
+    const authRes = runCmd([ghBin, 'auth', 'status'], env, ghOpts);
     const account = /\baccount\s+([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\b/.exec(`${authRes.stdout}\n${authRes.stderr}`)?.[1];
     facts.push(!authRes.ok
       ? makeFact('gh.auth', 'unknown', 'gh auth status could not complete')
@@ -151,7 +166,7 @@ function checkIdentity(env) {
     facts.push(makeFact('sudo', 'unknown', 'sudo not found on PATH'));
   } else {
     // Use sudo -Nnv so cached credentials are never refreshed.
-    const sudoRes = runCmd([sudoBin, '-Nnv'], env);
+    const sudoRes = runCmd([sudoBin, '-Nnv'], env, { allow: SUDO_ENV_ALLOW });
     facts.push(!sudoRes.ok
       ? makeFact('sudo', 'unknown', 'sudo -Nnv could not complete')
       : sudoRes.exitCode === 0
@@ -168,18 +183,20 @@ export function parseEnvKeys(text) {
   for (const line of text.split(/\r?\n/)) {
     if (!line.trim() || /^\s*#/.test(line)) continue;
     const match = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(line);
-    if (match) keys.add(match[1]);
+    if (!match) return { ok: false };
+    const rest = line.slice(match[0].length).trim();
+    if (rest.startsWith('"') && !/^"(?:\\.|[^"\\])*"(?:\s+#.*)?$/.test(rest)) return { ok: false };
+    if (rest.startsWith("'") && !/^'[^']*'(?:\s+#.*)?$/.test(rest)) return { ok: false };
+    keys.add(match[1]);
   }
-  return [...keys].sort();
+  return { ok: true, keys: [...keys].sort() };
 }
 
 function checkEnvFiles(home) {
   if (!home?.startsWith('/')) return summarizeGroup([makeFact('env.files', 'unknown', 'HOME is unset or relative')]);
   let entries;
   try {
-    entries = readdirSync(home, { withFileTypes: true })
-      .filter((e) => e.name.endsWith('.env'))
-      .sort((a, b) => (a.name < b.name ? -1 : 1));
+    entries = readdirSync(home, { withFileTypes: true }).filter((e) => e.name.endsWith('.env')).sort((a, b) => (a.name < b.name ? -1 : 1));
   } catch {
     return summarizeGroup([makeFact('env.files', 'unknown', 'HOME directory unreadable')]);
   }
@@ -187,8 +204,9 @@ function checkEnvFiles(home) {
   return summarizeGroup(entries.map((entry) => {
     const read = readTextFile(join(home, entry.name), { noFollow: true });
     if (!read.ok) return makeFact(entry.name, 'unknown', 'unreadable env file');
-    const keys = parseEnvKeys(read.text);
-    return makeFact(entry.name, 'pass', keys.length ? `keys: ${keys.join(', ')}` : 'no env keys', { keys });
+    const parsed = parseEnvKeys(read.text);
+    if (!parsed.ok) return makeFact(entry.name, 'unknown', 'malformed env file');
+    return makeFact(entry.name, 'pass', parsed.keys.length ? `keys: ${parsed.keys.join(', ')}` : 'no env keys', { keys: parsed.keys });
   }));
 }
 
@@ -198,7 +216,9 @@ export function parseJsonMcpServers(text, { allowMcpKey = false } = {}) {
   if (!isRecord(data)) return { ok: false };
   const raw = allowMcpKey && Object.hasOwn(data, 'mcp') ? data.mcp : data.mcpServers;
   if (raw === undefined) return { ok: true, servers: [] };
-  if (isRecord(raw)) return { ok: true, servers: Object.keys(raw).sort() };
+  if (isRecord(raw)) {
+    return Object.values(raw).some((entry) => !isRecord(entry)) ? { ok: false } : { ok: true, servers: Object.keys(raw).sort() };
+  }
   if (Array.isArray(raw)) {
     const names = [];
     for (const item of raw) {
@@ -212,22 +232,12 @@ export function parseJsonMcpServers(text, { allowMcpKey = false } = {}) {
 }
 
 export function parseTomlMcpServers(text) {
-  const names = new Set();
-  let inBareSection = false;
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith('#')) continue;
-    if (line.startsWith('[')) {
-      inBareSection = /^\[\s*mcp_servers\s*\]/.test(line);
-      const header = /^\[\s*mcp_servers\.(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([A-Za-z0-9_-]+))(?:\s*\.|\s*\])/.exec(line);
-      if (header) names.add(header[1] ?? header[2] ?? header[3]);
-      continue;
-    }
-    const match = /^mcp_servers\.(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([A-Za-z0-9_-]+))\s*=/.exec(line)
-      ?? (inBareSection ? /^(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([A-Za-z0-9_-]+))\s*=/.exec(line) : null);
-    if (match) names.add(match[1] ?? match[2] ?? match[3]);
-  }
-  return [...names].sort();
+  let data;
+  try { data = Bun.TOML.parse(text); } catch { return { ok: false }; }
+  if (!isRecord(data)) return { ok: false };
+  const raw = data.mcp_servers;
+  if (raw === undefined) return { ok: true, servers: [] };
+  return !isRecord(raw) || Object.values(raw).some((entry) => !isRecord(entry)) ? { ok: false } : { ok: true, servers: Object.keys(raw).sort() };
 }
 
 function antigravityConfigDir(home) {
@@ -256,9 +266,7 @@ function checkMcpServers(home, env) {
       if (!read.absent) facts.push(makeFact(src.name, 'unknown', 'config unreadable'));
       continue;
     }
-    const parsed = src.format === 'toml'
-      ? { ok: true, servers: parseTomlMcpServers(read.text) }
-      : parseJsonMcpServers(read.text, { allowMcpKey: src.format === 'opencode' });
+    const parsed = src.format === 'toml' ? parseTomlMcpServers(read.text) : parseJsonMcpServers(read.text, { allowMcpKey: src.format === 'opencode' });
     facts.push(!parsed.ok
       ? makeFact(src.name, 'unknown', 'malformed MCP config')
       : makeFact(src.name, 'pass', parsed.servers.length ? `servers: ${parsed.servers.join(', ')}` : 'no MCP servers configured', { servers: parsed.servers }));
@@ -267,8 +275,8 @@ function checkMcpServers(home, env) {
   return summarizeGroup(facts);
 }
 
-function readUlimit(flag, procLabel, env) {
-  const proc = readTextFile('/proc/self/limits');
+function readUlimit(flag, procLabel, env, procLimitsPath) {
+  const proc = readTextFile(procLimitsPath);
   if (proc.ok) {
     for (const line of proc.text.split('\n')) {
       if (!line.startsWith(procLabel)) continue;
@@ -283,13 +291,12 @@ function readUlimit(flag, procLabel, env) {
   return /^\d+$/.test(val) || val === 'unlimited' ? val : null;
 }
 
-function checkLimits(home, env) {
-  const nofile = readUlimit('n', 'Max open files', env);
-  const nproc = readUlimit('u', 'Max processes', env);
+function checkLimits(home, env, procLimitsPath) {
+  const nofile = readUlimit('n', 'Max open files', env, procLimitsPath);
+  const nproc = readUlimit('u', 'Max processes', env, procLimitsPath);
   const axstackBin = findOnPath('axstack', env.PATH);
-  const axRes = axstackBin ? runCmd([axstackBin, '--version'], { ...env, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' }) : null;
+  const axRes = axstackBin ? runCmd([axstackBin, '--version'], env, { fixed: { BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' } }) : null;
   const axVer = axRes?.ok && axRes.exitCode === 0 ? axRes.stdout.trim().split('\n')[0]?.trim() : '';
-
   const t3Bin = findOnPath('t3', env.PATH);
   const t3Res = t3Bin ? runCmd([t3Bin, '--version'], env) : null;
   let t3Ver = t3Res?.ok && t3Res.exitCode === 0 ? t3Res.stdout.trim().split('\n')[0]?.trim() || null : null;
@@ -302,16 +309,11 @@ function checkLimits(home, env) {
       } catch { /* ignore malformed runtime json */ }
     }
   }
-
   return summarizeGroup([
-    nofile ? makeFact('ulimit.nofile', 'pass', `ulimit -n: ${nofile}`, { value: nofile })
-      : makeFact('ulimit.nofile', 'unknown', 'ulimit -n unreadable'),
-    nproc ? makeFact('ulimit.nproc', 'pass', `ulimit -u: ${nproc}`, { value: nproc })
-      : makeFact('ulimit.nproc', 'unknown', 'ulimit -u unreadable'),
-    axVer ? makeFact('axstack.version', 'pass', axVer, { value: axVer })
-      : makeFact('axstack.version', 'unknown', axstackBin ? 'axstack --version unreadable' : 'axstack not found on PATH'),
-    t3Ver ? makeFact('t3.version', 'pass', t3Ver, { value: t3Ver })
-      : makeFact('t3.version', 'unknown', 't3 version unavailable'),
+    nofile ? makeFact('ulimit.nofile', 'pass', `ulimit -n: ${nofile}`, { value: nofile }) : makeFact('ulimit.nofile', 'unknown', 'ulimit -n unreadable'),
+    nproc ? makeFact('ulimit.nproc', 'pass', `ulimit -u: ${nproc}`, { value: nproc }) : makeFact('ulimit.nproc', 'unknown', 'ulimit -u unreadable'),
+    axVer ? makeFact('axstack.version', 'pass', axVer, { value: axVer }) : makeFact('axstack.version', 'unknown', axstackBin ? 'axstack --version unreadable' : 'axstack not found on PATH'),
+    t3Ver ? makeFact('t3.version', 'pass', t3Ver, { value: t3Ver }) : makeFact('t3.version', 'unknown', 't3 version unavailable'),
   ]);
 }
 
@@ -341,6 +343,16 @@ function resolveRefOid(gitDir, commonDir, refName, depth = 0) {
   return null;
 }
 
+function matchRefspecPattern(pattern, ref) {
+  const star = pattern.indexOf('*');
+  if (star === -1) return pattern === ref ? '' : null;
+  if (pattern.indexOf('*', star + 1) !== -1) return null;
+  const [pre, post] = [pattern.slice(0, star), pattern.slice(star + 1)];
+  return ref.startsWith(pre) && ref.endsWith(post) && ref.length >= pre.length + post.length
+    ? ref.slice(pre.length, ref.length - post.length)
+    : null;
+}
+
 function parseGitTrackingConfig(configText, branch) {
   let sectionType = '';
   let sectionName = '';
@@ -368,26 +380,34 @@ function parseGitTrackingConfig(configText, branch) {
     }
   }
   if (!remote || !merge) return null;
-  if (remote === '.') return merge;
-  for (const spec of fetches.get(remote) ?? []) {
+  const fullMerge = merge.startsWith('refs/') ? merge : `refs/heads/${merge}`;
+  if (remote === '.') return fullMerge;
+  const specs = fetches.get(remote);
+  if (!specs?.length) return null;
+  // Negative refspecs exclude matching refs even if a positive refspec matches.
+  for (const spec of specs) {
+    if (spec.startsWith('^') && matchRefspecPattern(spec.slice(1), fullMerge) !== null) return null;
+  }
+  for (const spec of specs) {
+    if (spec.startsWith('^')) continue;
     const cleaned = spec.replace(/^\+/, '');
     const colon = cleaned.indexOf(':');
     if (colon <= 0) continue;
     const [src, dst] = [cleaned.slice(0, colon), cleaned.slice(colon + 1)];
-    if (src.endsWith('/*') && dst.endsWith('/*') && merge.startsWith(src.slice(0, -1))) {
-      return `${dst.slice(0, -1)}${merge.slice(src.length - 1)}`;
-    }
-    if (src === merge) return dst;
+    const captured = matchRefspecPattern(src, fullMerge);
+    if (captured === null) continue;
+    if (!src.includes('*')) return dst.includes('*') ? null : dst;
+    const dstStar = dst.indexOf('*');
+    if (dstStar === -1 || dst.indexOf('*', dstStar + 1) !== -1) continue;
+    return `${dst.slice(0, dstStar)}${captured}${dst.slice(dstStar + 1)}`;
   }
-  return merge.startsWith('refs/heads/') ? `refs/remotes/${remote}/${merge.slice('refs/heads/'.length)}` : null;
+  return null;
 }
 
 export function checkCheckoutDrift(workspaceRoot, label = basename(workspaceRoot)) {
   const dotGit = join(workspaceRoot, '.git');
   let st;
-  try {
-    st = lstatSync(dotGit);
-  } catch (err) {
+  try { st = lstatSync(dotGit); } catch (err) {
     return makeFact(label, 'unknown', err?.code === 'ENOENT' ? 'not a git checkout' : 'unreadable .git', { path: workspaceRoot });
   }
   let gitDir = dotGit;
@@ -399,9 +419,7 @@ export function checkCheckoutDrift(workspaceRoot, label = basename(workspaceRoot
     gitDir = resolve(workspaceRoot, match[1].trim());
     const common = readTextFile(join(gitDir, 'commondir'));
     commonDir = common.ok && common.text.trim() ? resolve(gitDir, common.text.trim()) : gitDir;
-  } else if (!st.isDirectory()) {
-    return makeFact(label, 'unknown', 'unsupported .git entry', { path: workspaceRoot });
-  }
+  } else if (!st.isDirectory()) return makeFact(label, 'unknown', 'unsupported .git entry', { path: workspaceRoot });
 
   const head = readTextFile(join(gitDir, 'HEAD'));
   if (!head.ok) return makeFact(label, 'unknown', 'unreadable HEAD', { path: workspaceRoot });
@@ -409,9 +427,7 @@ export function checkCheckoutDrift(workspaceRoot, label = basename(workspaceRoot
   if (OID_RE.test(headText)) return makeFact(label, 'unknown', 'detached HEAD (no upstream ref)', { path: workspaceRoot });
   if (!headText.startsWith('ref:')) return makeFact(label, 'unknown', 'malformed HEAD', { path: workspaceRoot });
   const headRef = headText.slice(4).trim();
-  if (!headRef.startsWith('refs/heads/') || !isSafeRef(headRef)) {
-    return makeFact(label, 'unknown', 'HEAD is not on a local branch', { path: workspaceRoot });
-  }
+  if (!headRef.startsWith('refs/heads/') || !isSafeRef(headRef)) return makeFact(label, 'unknown', 'HEAD is not on a local branch', { path: workspaceRoot });
   const branch = headRef.slice('refs/heads/'.length);
   const headOid = resolveRefOid(gitDir, commonDir, headRef);
   if (!headOid) return makeFact(label, 'unknown', `HEAD ref ${branch} unreadable or unborn`, { path: workspaceRoot });
@@ -419,9 +435,7 @@ export function checkCheckoutDrift(workspaceRoot, label = basename(workspaceRoot
   const cfg = readTextFile(join(commonDir, 'config'));
   if (!cfg.ok) return makeFact(label, 'unknown', 'git config unreadable', { path: workspaceRoot });
   const upstreamRef = parseGitTrackingConfig(cfg.text, branch);
-  if (!upstreamRef || !isSafeRef(upstreamRef)) {
-    return makeFact(label, 'unknown', `branch ${branch} has no upstream configured`, { path: workspaceRoot });
-  }
+  if (!upstreamRef || !isSafeRef(upstreamRef)) return makeFact(label, 'unknown', `branch ${branch} has no mapped upstream`, { path: workspaceRoot });
   const upstreamOid = resolveRefOid(gitDir, commonDir, upstreamRef);
   if (!upstreamOid) return makeFact(label, 'unknown', `upstream ref ${upstreamRef} missing or unreadable`, { path: workspaceRoot });
   const shortUpstream = upstreamRef.replace(/^refs\/(?:remotes|heads)\//, '');
@@ -442,9 +456,19 @@ function readSqliteHeaderMode(dbPath) {
   } catch (err) {
     return { ok: false, absent: err?.code === 'ENOENT' };
   } finally {
-    if (fd !== undefined) {
-      try { closeSync(fd); } catch { /* ignore */ }
-    }
+    if (fd !== undefined) { try { closeSync(fd); } catch { /* ignore */ } }
+  }
+}
+
+function checkWalFreshness(dbPath) {
+  try {
+    const walStat = lstatSync(`${dbPath}-wal`, { throwIfNoEntry: false });
+    if (!walStat) return { ok: true };
+    return !walStat.isFile() || walStat.size > 0
+      ? { ok: false, detail: 'T3 project database has uncheckpointed writes (-wal); freshness cannot be established' }
+      : { ok: true };
+  } catch {
+    return { ok: false, detail: 'T3 project database WAL state unreadable' };
   }
 }
 
@@ -452,6 +476,8 @@ function readT3Projects(home, env) {
   const dbPath = join(home, '.t3/userdata/statev2.sqlite');
   const header = readSqliteHeaderMode(dbPath);
   if (!header.ok) return { ok: false, detail: header.absent ? 'T3 project database not found' : 'T3 project database unreadable or invalid' };
+  const walState = checkWalFreshness(dbPath);
+  if (!walState.ok) return walState;
 
   const sql = 'SELECT title, workspace_root FROM projection_projects WHERE deleted_at IS NULL AND archived_at IS NULL ORDER BY workspace_root';
   if (header.wal) {
@@ -465,11 +491,8 @@ function readT3Projects(home, env) {
     try {
       const rows = JSON.parse(res.stdout);
       return Array.isArray(rows) ? { ok: true, projects: rows } : { ok: false, detail: 'T3 project query malformed' };
-    } catch {
-      return { ok: false, detail: 'T3 project query malformed' };
-    }
+    } catch { return { ok: false, detail: 'T3 project query malformed' }; }
   }
-
   let db;
   try {
     db = new Database(dbPath, { readonly: true });
@@ -490,11 +513,34 @@ function checkCheckouts(home, env) {
   return summarizeGroup(projects.map((row) => checkCheckoutDrift(row.workspace_root, row.title || basename(row.workspace_root))));
 }
 
+function parseHiddenModels(settings) {
+  const hasPrefs = Object.hasOwn(settings, 'providerModelPreferences');
+  const hasTop = Object.hasOwn(settings, 'hiddenModels');
+  if (hasTop && (!Array.isArray(settings.hiddenModels) || !settings.hiddenModels.every((m) => typeof m === 'string'))) {
+    return makeFact('t3.hiddenModels', 'unknown', 'malformed hiddenModels in T3 settings');
+  }
+  if (hasPrefs) {
+    if (!isRecord(settings.providerModelPreferences)) return makeFact('t3.hiddenModels', 'unknown', 'malformed providerModelPreferences in T3 settings');
+    const hiddenByProvider = {};
+    let total = 0;
+    for (const [provider, pref] of Object.entries(settings.providerModelPreferences)) {
+      if (!isRecord(pref)) return makeFact('t3.hiddenModels', 'unknown', 'malformed providerModelPreferences entry');
+      if (!Object.hasOwn(pref, 'hiddenModels') || pref.hiddenModels === undefined) continue;
+      if (!Array.isArray(pref.hiddenModels) || !pref.hiddenModels.every((m) => typeof m === 'string')) {
+        return makeFact('t3.hiddenModels', 'unknown', 'malformed hiddenModels in T3 settings');
+      }
+      hiddenByProvider[provider] = [...pref.hiddenModels];
+      total += pref.hiddenModels.length;
+    }
+    return makeFact('t3.hiddenModels', 'pass', `${total} hidden model(s) across ${Object.keys(hiddenByProvider).length} provider(s)`, { value: hiddenByProvider });
+  }
+  return hasTop
+    ? makeFact('t3.hiddenModels', 'pass', `${settings.hiddenModels.length} hidden model(s)`, { value: [...settings.hiddenModels] })
+    : makeFact('t3.hiddenModels', 'unknown', 'hidden models not configured in T3 settings');
+}
+
 function checkT3Settings(home) {
-  const unknownPair = (detail) => summarizeGroup([
-    makeFact('t3.autoPull', 'unknown', detail),
-    makeFact('t3.hiddenModels', 'unknown', detail),
-  ]);
+  const unknownPair = (detail) => summarizeGroup([makeFact('t3.autoPull', 'unknown', detail), makeFact('t3.hiddenModels', 'unknown', detail)]);
   if (!home?.startsWith('/')) return unknownPair('HOME is unset or relative');
   const read = readTextFile(join(home, '.t3/userdata/settings.json'));
   if (!read.ok) return unknownPair(read.absent ? 'T3 settings absent' : 'T3 settings unreadable');
@@ -502,35 +548,19 @@ function checkT3Settings(home) {
   try { settings = JSON.parse(read.text); } catch { return unknownPair('T3 settings malformed JSON'); }
   if (!isRecord(settings)) return unknownPair('T3 settings root is not an object');
 
-  const autoPull = typeof settings.defaultAutoPull === 'boolean'
-    ? makeFact('t3.autoPull', 'pass', `defaultAutoPull=${settings.defaultAutoPull}`, { value: settings.defaultAutoPull })
-    : typeof settings.autoPull === 'boolean'
-      ? makeFact('t3.autoPull', 'pass', `autoPull=${settings.autoPull}`, { value: settings.autoPull })
-      : makeFact('t3.autoPull', 'unknown', 'autoPull not configured in T3 settings');
-
-  let hiddenFact;
-  if (isRecord(settings.providerModelPreferences)) {
-    const hiddenByProvider = {};
-    let total = 0;
-    for (const [provider, pref] of Object.entries(settings.providerModelPreferences)) {
-      if (isRecord(pref) && Array.isArray(pref.hiddenModels) && pref.hiddenModels.every((m) => typeof m === 'string')) {
-        hiddenByProvider[provider] = [...pref.hiddenModels];
-        total += pref.hiddenModels.length;
-      }
-    }
-    hiddenFact = makeFact('t3.hiddenModels', 'pass', `${total} hidden model(s) across ${Object.keys(hiddenByProvider).length} provider(s)`, { value: hiddenByProvider });
-  } else if (Array.isArray(settings.hiddenModels) && settings.hiddenModels.every((m) => typeof m === 'string')) {
-    hiddenFact = makeFact('t3.hiddenModels', 'pass', `${settings.hiddenModels.length} hidden model(s)`, { value: [...settings.hiddenModels] });
-  } else {
-    hiddenFact = makeFact('t3.hiddenModels', 'unknown', 'hidden models not configured in T3 settings');
-  }
-  return summarizeGroup([autoPull, hiddenFact]);
+  const autoKey = Object.hasOwn(settings, 'defaultAutoPull') ? 'defaultAutoPull' : Object.hasOwn(settings, 'autoPull') ? 'autoPull' : null;
+  const autoPull = !autoKey
+    ? makeFact('t3.autoPull', 'unknown', 'autoPull not configured in T3 settings')
+    : typeof settings[autoKey] === 'boolean'
+      ? makeFact('t3.autoPull', 'pass', `${autoKey}=${settings[autoKey]}`, { value: settings[autoKey] })
+      : makeFact('t3.autoPull', 'unknown', `malformed ${autoKey} in T3 settings`);
+  return summarizeGroup([autoPull, parseHiddenModels(settings)]);
 }
 
 function checkTimers(env) {
   const systemctlBin = findOnPath('systemctl', env.PATH);
   if (!systemctlBin) return summarizeGroup([makeFact('systemd.timers', 'unknown', 'systemctl not found on PATH')]);
-  const res = runCmd([systemctlBin, '--user', 'list-timers', '--all', '--full', '--no-pager', '--no-legend'], env);
+  const res = runCmd([systemctlBin, '--user', 'list-timers', '--all', '--full', '--no-pager', '--no-legend'], env, { allow: SYSTEMCTL_ENV_ALLOW });
   if (!res.ok || res.exitCode !== 0) {
     return summarizeGroup([makeFact('systemd.timers', 'unknown', `systemctl --user list-timers unavailable${res.ok ? ` (exit ${res.exitCode})` : ''}`)]);
   }
@@ -551,41 +581,34 @@ function loadLocalCard(home, host) {
     if (cards === null) return { state: 'absent', card: null };
     const card = host ? cards.find((item) => item.host === host) ?? null : null;
     return card ? { state: 'present', card } : { state: 'missing', card: null };
-  } catch {
-    return { state: 'unreadable', card: null };
-  }
+  } catch { return { state: 'unreadable', card: null }; }
 }
 
 function checkCapability({ home, env, host, runProbe, now }) {
-  const probeRes = runProbe ? runProbe() : runCmd(['/bin/sh', '-c', PROBE], env, 10000);
+  const probeRes = runProbe ? runProbe() : runCmd(['/bin/sh', '-c', PROBE], env, { allow: PROBE_ENV_ALLOW, timeout: 10000 });
   const receivedAtMs = now();
   const observation = parseObservation(probeRes?.ok && probeRes.exitCode === 0 ? probeRes.stdout : '', { receivedAtMs });
   const localCard = loadLocalCard(home, host);
-
   const facts = PROBE_FACT_ORDER.map((name) => {
     const fact = observation.facts[name];
     return fact?.state === 'observed'
       ? makeFact(`probe.${name}`, 'pass', `${name}=${String(fact.value)}`, { value: fact.value })
       : makeFact(`probe.${name}`, 'unknown', `${name} is unknown`, { value: null });
   });
-
   if (localCard.card) {
     const denies = [...localCard.card.denies];
     facts.push(makeFact('card.denies', 'pass', denies.length ? `denies: ${denies.join(', ')}` : 'denies: none', { value: denies }));
   } else {
-    const detail = localCard.state === 'absent'
-      ? 'no host cards directory'
+    const detail = localCard.state === 'absent' ? 'no host cards directory'
       : localCard.state === 'missing' ? `no local host card for ${host ?? 'unknown host'}` : 'local host card unreadable';
     facts.push(makeFact('card.denies', 'unknown', detail, { value: null }));
   }
-
   const placement = {};
   for (const task of TASK_CLASSES) {
     const verdict = classify(JSON.stringify({ card: localCard.card, observation, task, nowMs: receivedAtMs }));
     placement[task] = verdict;
     facts.push(makeFact(`placement.${task}`, verdict.state === 'unknown' ? 'unknown' : 'pass', `${verdict.state}: ${verdict.reason}`, { value: verdict.state }));
   }
-
   return {
     ...summarizeGroup(facts),
     card: localCard.card
@@ -601,32 +624,37 @@ function checkRuntimeMode() {
   return summarizeGroup([makeFact('runtimeMode', 'unknown', detail)], detail);
 }
 
+function resolveLocalHost(env, { readKernelHostname, hostnameTimeoutMs }) {
+  const boundedUname = () => {
+    const unameBin = findOnPath('uname', env.PATH);
+    if (!unameBin) throw new Error('uname not found');
+    return Bun.spawnSync([unameBin, '-n'], { env: childEnv(env), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: hostnameTimeoutMs });
+  };
+  return localHostname(readKernelHostname, boundedUname);
+}
+
 /**
  * @param {{
- *   requireTools?: string[],
- *   env?: Record<string, string | undefined>,
- *   home?: string,
- *   hostname?: string | (() => string | null),
+ *   requireTools?: string[], env?: Record<string, string | undefined>, home?: string,
+ *   hostname?: string | (() => string | null), readKernelHostname?: () => string,
+ *   hostnameTimeoutMs?: number, procLimitsPath?: string,
  *   runProbe?: () => { ok: boolean, exitCode: number | null, stdout: string, stderr?: string },
  *   now?: () => number,
  * }} [options]
  */
 export function runHostCheck({
-  requireTools = [],
-  env = process.env,
-  home = env.HOME,
-  hostname = undefined,
-  runProbe = undefined,
-  now = () => Date.now(),
+  requireTools = [], env = process.env, home = env.HOME, hostname = undefined,
+  readKernelHostname = undefined, hostnameTimeoutMs = 5000, procLimitsPath = '/proc/self/limits',
+  runProbe = undefined, now = () => Date.now(),
 } = {}) {
-  const host = typeof hostname === 'function' ? hostname() : (hostname ?? localHostname());
+  const host = typeof hostname === 'function' ? hostname() : (hostname ?? resolveLocalHost(env, { readKernelHostname, hostnameTimeoutMs }));
   const observedAt = now();
   const groups = {
     tools: checkTools(requireTools, env),
     identity: checkIdentity(env),
     envFiles: checkEnvFiles(home),
     mcpServers: checkMcpServers(home, env),
-    limits: checkLimits(home, env),
+    limits: checkLimits(home, env, procLimitsPath),
     checkouts: checkCheckouts(home, env),
     t3Settings: checkT3Settings(home),
     timers: checkTimers(env),
@@ -643,14 +671,12 @@ export function runHostCheck({
       else summary.pass += 1;
     }
   }
-  const status = summary.requiredFail > 0 ? 'fail' : summary.unknown > 0 ? 'unknown' : 'pass';
-  return { host: host ?? null, observedAt, status, summary, groups };
+  return { host: host ?? null, observedAt, status: summary.requiredFail > 0 ? 'fail' : summary.unknown > 0 ? 'unknown' : 'pass', summary, groups };
 }
 
 export function parseArgs(argv) {
   const [command, ...rest] = argv;
-  if (command === '--help' && rest.length === 0) return { help: true };
-  if (command === 'check' && rest.length === 1 && rest[0] === '--help') return { help: true };
+  if ((command === '--help' && rest.length === 0) || (command === 'check' && rest.length === 1 && rest[0] === '--help')) return { help: true };
   if (command !== 'check') throw new Error('expected check or --help');
   const requireTools = [];
   let json = false;
@@ -663,9 +689,7 @@ export function parseArgs(argv) {
       const tool = rest[++i];
       if (!tool || !TOOL_NAME.test(tool)) throw new Error('invalid --require tool name');
       if (!requireTools.includes(tool)) requireTools.push(tool);
-    } else {
-      throw new Error(`unexpected argument: ${token}`);
-    }
+    } else throw new Error(`unexpected argument: ${token}`);
   }
   return { help: false, json, requireTools };
 }
