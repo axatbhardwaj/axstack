@@ -68,9 +68,11 @@ Allow list: a pointer is non-PR only when it fully matches one of these closed g
   The only comparable PR pointer is a githubPrUrl (owner/name#n, case-folded). Everything else is unresolved and
   never discarded because another pointer matched. A typed step target is one small shape check whose fields are
   its grammar, and then its leaves are not pointers: {repo, ref}, {repo, pr} with a safe positive integer pr, or
-  {repo, path}, where repo is a repoSlug, ref a branchName and path token segments with dotted token extensions.
-  Any other target shape is untyped and its string leaves are pointers; a pr key in it is unresolved. Prose is
-  never read.
+  {repo, path}, where repo is a repoSlug and ref a branchName. A typed field counts as non-PR only when it also fully
+  matches its token grammar (repo token/token, ref token segments joined by /, path token segments with dotted
+  token extensions), because a slug or refname such as pull/8 or pull/8/head can carry a PR; otherwise it is
+  unresolved. Any other target shape is untyped and its string leaves are pointers; a pr key in it is unresolved.
+  Prose is never read.
 Strict input: a local section keeps the agreed lib/strict-input.js rows under the same names until that module
   merges. None trims, case-folds, percent-decodes or normalizes.
     decodeUtf8   --input is decoded with a fatal UTF-8 decoder; invalid UTF-8 or a BOM is invalid input (exit 1)
@@ -79,7 +81,7 @@ Strict input: a local section keeps the agreed lib/strict-input.js rows under th
     githubPrUrl  exactly https://github.com/<owner>/<name>/pull/<n>, n 1 to 15 digits with no leading zero, kept
                  a string; no query, fragment, port, userinfo, percent-escape or trailing slash
 Over-holding is accepted: ids with digits (run-1, a UUID, a commit SHA or a T3 link to one), file names such as
-  progress.md, owner/name slugs outside a typed target, any URL other than a githubPrUrl and free-text scopes are
+  progress.md, slugs or refs with case, digits or dots, any URL other than a githubPrUrl and free-text scopes are
   unresolved and hold forge unknown, because only an allow-listed grammar can prove a pointer names no pull request.
 Open gap: a PR named only by an opaque token dependency.id (such as upstream-pr) beside a prose dependency.kind
   carries nothing comparable and is not seen; closing it needs a typed PR dependency in Wait v2.
@@ -230,9 +232,14 @@ const T3_ID = `${TOKEN}(?::${TOKEN})?`;
 const T3_LINK = new RegExp(`^(?:t3-thread://${T3_ID}(?:/${T3_ID})?|<t3-thread://${T3_ID}(?:/${T3_ID})?>)$`);
 // RFC 3339 instant: wait-record.js instant, as in wait-record.test.js recordedAt '2026-12-11T10:00:00Z'.
 const INSTANT = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/;
-// Typed {repo, path} target: token segments with dotted token extensions. repo and ref use repoSlug and branchName.
+// Typed target fields: repoSlug and branchName type the target, but a field counts as non-PR only when it also
+// fully matches these token grammars, because a slug or refname such as pull/8/head (GitHub's PR ref) can carry a PR.
 const SEGMENT = `${TOKEN}(?:\\.${TOKEN})*`;
-const TARGET_PATH = new RegExp(`^${SEGMENT}(?:/${SEGMENT})*$`);
+const TARGET_FIELDS = {
+  repo: new RegExp(`^${TOKEN}/${TOKEN}$`),
+  ref: new RegExp(`^${TOKEN}(?:/${TOKEN})*$`),
+  path: new RegExp(`^${SEGMENT}(?:/${SEGMENT})*$`),
+};
 
 // comparable: only a githubPrUrl, its digits kept as a string. other: a full match of the token, T3 thread link or
 // instant grammar. Everything else is unresolved.
@@ -243,14 +250,14 @@ export function classifyPointer(value) {
   return { kind: allowed ? 'other' : 'unresolved' };
 }
 
-// The one small shape check for a typed step target: {repo, ref}, {repo, pr} with a safe positive integer or
-// {repo, path}, each field in its allow-listed grammar. An untyped target's leaves are classified as pointers.
+// The one small shape check for a typed step target: {repo, ref} with a branchName ref, {repo, pr} with a safe
+// positive integer or {repo, path}, each with a repoSlug repo. An untyped target's leaves are classified as pointers.
 function typedTarget(target) {
   if (!isObject(target) || !repoSlug(target.repo)) return null;
   const keys = Object.keys(target).sort().join(',');
   if (keys === 'ref,repo' && branchName(target.ref)) return { repo: target.repo, ref: target.ref };
   if (keys === 'pr,repo' && Number.isSafeInteger(target.pr) && target.pr > 0) return { repo: target.repo, pr: target.pr };
-  if (keys === 'path,repo' && typeof target.path === 'string' && TARGET_PATH.test(target.path)) return { repo: target.repo, path: target.path };
+  if (keys === 'path,repo' && typeof target.path === 'string' && target.path) return { repo: target.repo, path: target.path };
   return null;
 }
 
@@ -276,7 +283,9 @@ export function deriveScope(hold, holdOut) {
   const prose = new Set(Array.isArray(holdOut?.prose) ? holdOut.prose : []);
   const pointers = [...stringLeaves(hold.record, 'record', []), ...(typed ? [] : stringLeaves(target, 'step.target', []))];
   const prs = new Set();
-  const unresolved = [];
+  // A typed field outside its token grammar is unresolved, so that it never names a PR the forge check skips.
+  const unresolved = typed ? Object.keys(TARGET_FIELDS).filter((field) => typeof typed[field] === 'string'
+    && !TARGET_FIELDS[field].test(typed[field])).map((field) => `step.target.${field}`) : [];
   for (const [path, value] of pointers) {
     if (prose.has(path)) continue;
     const pointer = classifyPointer(value);
