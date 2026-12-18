@@ -3,7 +3,9 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileS
 import { join } from '../../src/posixpath.js';
 import { collect } from '../../skills/axstack/scripts/forge-collect.js';
 import { classifyInput } from '../../skills/axstack/scripts/hold-check.js';
+import { githubPrUrl } from '../../skills/axstack/scripts/lib/strict-input.js';
 import { makeTempDir } from '../temp-dir.js';
+import { applyLookalike, LOOKALIKES } from './fixtures/strict-input-lookalikes.js';
 
 // Integration fixture over the real helper CLIs; every value is synthetic, and a stub gh on PATH is the forge.
 const repo = `${import.meta.dir}/../..`;
@@ -350,4 +352,94 @@ test('the tracker never selects or vetoes forge scope', () => {
   expect([pr.states.tracker, pr.states.forge, pr.calls]).toEqual(['pass', 'pass', [call(), call()]]);
   const none = check({ hold: readHold, tracker, decisions: [decision()] });
   expect([none.code, none.states.tracker, none.states.forge, none.calls]).toEqual([0, 'pass', 'n/a', []]);
+});
+
+// ---- council decision: the migrated producer fixtures, and a generic non-interference sweep ----
+const FIXTURES = `${repo}/tests/workflows/fixtures/wait-v1-typed`;
+// PR 1's migrated fixtures (*.json) and their unmigrated originals (*.legacy.json), waiting turns only.
+const waits = (legacy) => readdirSync(FIXTURES).filter((f) => f.endsWith('.legacy.json') === legacy).sort()
+  .flatMap((f) => JSON.parse(readFileSync(join(FIXTURES, f), 'utf8'))).filter((c) => c.input.recordType === 'waiting-turn');
+// The decided migration: a PR wait states the PR its dependency.id names, every other wait states null.
+function migrate(c) {
+  const named = githubPrUrl(c.input.dependency.id);
+  const pr = c.prWait ? { repo: `${named.repo.owner}/${named.repo.name}`, number: Number(named.pr) } : null;
+  return { ...c.input, dependency: { ...c.input.dependency, pr } };
+}
+const fixtureHold = (input) => ({ record: { schemaVersion: 2, ...input }, step, grants: [] });
+test('measurement: 7/7 migrated PR waits read their PR, 17/17 others are n/a, 24 unmigrated are unknown', () => {
+  const legacy = waits(true);
+  const rows = waits(false).map((c, i) => [c, legacy[i], sweepCase({ hold: fixtureHold(c.input), decisions: [] }),
+    sweepCase({ hold: fixtureHold(legacy[i].input), decisions: [] })]);
+  expect([rows.length, legacy.length, rows.filter(([c]) => c.prWait).length]).toEqual([24, 24, 7]);
+  for (const [c, original, migrated, unmigrated] of rows) {
+    const named = githubPrUrl(c.input.dependency.id);
+    const want = c.prWait ? { state: 'pass', reads: [prName(named)] } : { state: 'n/a', reads: [] };
+    // Each migrated case is its original under the decided rule, and the original has no dependency.pr.
+    expect([c.case, original.case, c.input, Object.hasOwn(original.input.dependency, 'pr')]).toEqual([c.case, c.case, migrate(original), false]);
+    expect([c.case, migrated, unmigrated]).toEqual([c.case, want, HELD]);
+  }
+  // Spawned control: the first migrated PR wait reads its own PR twice through the real CLI.
+  const [c] = rows.find(([w]) => w.prWait);
+  const r = check({ hold: fixtureHold(c.input), decisions: [decision()] });
+  const named = githubPrUrl(c.input.dependency.id);
+  expect([c.case, r.states.forge, r.calls]).toEqual([c.case, 'pass', [call(named.pr, `${named.repo.owner}/${named.repo.name}`),
+    call(named.pr, `${named.repo.owner}/${named.repo.name}`)]]);
+});
+
+// A PR-7 wait with every surface the decision names: record, typed step.target, step, grants and a verified tracker.
+const base = (hold = prHold) => ({ hold: structuredClone(hold), tracker: { expect: LINEAR, receipt: linearReceipt() }, decisions: [] });
+// Every [path] under the input, containers included, outside hold.record.dependency.pr.
+function positions(value, path = [], out = []) {
+  if (path.join('.') === 'hold.record.dependency.pr') return out;
+  if (path.length) out.push(path);
+  if (value !== null && typeof value === 'object') for (const k of Object.keys(value)) positions(value[k], [...path, k], out);
+  return out;
+}
+const enc = encodeURIComponent;
+const PAYLOADS = [8, '8', '#8', 'GH-8', 'pull/8', `${R}#8`, PR8, `${PR8}/`, `https://github.com/${R}/issues/8`, enc(PR8), enc(enc(PR8)),
+  'pull%2F8', { pr: { id: 8 } }, { repo: R, number: 8 }, { repo: R, pr: 8 }, [PR8]];
+const LOOKS = LOOKALIKES.map((v) => applyLookalike(v, PR8));
+// Each mutation rewrites one position in a fresh copy: replace, wrap, delete, add a sibling or add a child.
+function* mutations(input) {
+  for (const path of positions(input)) {
+    const key = path.at(-1);
+    const value = path.reduce((o, k) => o[k], input);
+    const edit = (fn) => { const copy = structuredClone(input); const parent = path.slice(0, -1).reduce((o, k) => o[k], copy); fn(parent, parent[key]); return copy; };
+    const add = (container, payload) => (Array.isArray(container) ? container.push(payload) : Object.assign(container, { pr: payload, number: payload }));
+    for (const p of [...PAYLOADS, ...LOOKS]) yield [path, 'replace', edit((o) => { o[key] = p; })];
+    for (const p of PAYLOADS) {
+      yield [path, 'wrap', edit((o, v) => { o[key] = [v, p]; })];
+      yield [path, 'wrap', edit((o, v) => { o[key] = { value: v, pr: p }; })];
+      yield [path, 'add sibling', edit((o) => add(o, p))];
+      if (value !== null && typeof value === 'object') yield [path, 'add child', edit((_o, v) => add(v, p))];
+    }
+    yield [path, 'delete', edit((o) => (Array.isArray(o) ? o.splice(Number(key), 1) : delete o[key]))];
+  }
+}
+test('sweep: PR-8 payloads anywhere outside dependency.pr never make a PR-7 wait n/a, read another PR or pass', () => {
+  // Positive and zero-read controls first, so that the sweep below compares against a working selector.
+  expect([sweepCase(base()), sweepCase(base(), ONLY_PR8), sweepCase(base(readHold))])
+    .toEqual([READ7, { state: 'unknown', reads: [`${R}#7`] }, { state: 'n/a', reads: [] }]);
+  const missing = base();
+  delete missing.hold.record.dependency.pr;
+  for (const control of [missing, base({ ...prHold, step: prStep(R, 8) }), base({ ...prHold, record: prRecord('read-only', PR7) }),
+    base({ ...prHold, record: prRecord('read-only', { repo: R, number: 7, extra: 1 }) })]) expect(sweepCase(control)).toEqual(HELD);
+  let count = 0;
+  const states = new Set();
+  for (const [path, how, input] of mutations(base())) {
+    const { state, reads } = sweepCase(input, ONLY_PR8);
+    count++;
+    states.add(state);
+    if (state === 'n/a' || state === 'pass' || reads.some((r) => r !== `${R}#7`)) {
+      expect([path.join('.'), how, JSON.stringify(input).length, state, reads]).toEqual([path.join('.'), how, 0, 'unknown', []]);
+    }
+  }
+  expect([count > 5000, [...states].sort()]).toEqual([true, ['invalid', 'unknown']]);
+  // Spawned control: PR 8 in grants and the tracker beside a PR-7 wait reads only PR 7, and a PR-8 answer fails it.
+  const dir = runDir();
+  const input = base();
+  input.hold.grants.push(PR8);
+  input.tracker.receipt.links.push(PR8);
+  const r = check({ ...input, decisions: [decision()] }, { dir, stub: forgeStub(dir, { out: gql().replaceAll('__NUM__', '8') }) });
+  expect([r.states.forge, r.calls, r.persisted]).toEqual(['unknown', [call(), call()], ['merge-into-dev']]);
 });
