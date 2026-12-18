@@ -4,6 +4,7 @@ import { join } from '../../src/posixpath.js';
 import { collect, parseRequest } from '../../skills/axstack/scripts/forge-collect.js';
 import { CLASSES, classifyInput } from '../../skills/axstack/scripts/hold-check.js';
 import { githubPrUrl } from '../../skills/axstack/scripts/lib/strict-input.js';
+import { validateWaitRecord } from '../../skills/axstack/scripts/wait-record.js';
 import { makeTempDir } from '../temp-dir.js';
 import { applyLookalike, LOOKALIKES } from './fixtures/strict-input-lookalikes.js';
 
@@ -67,8 +68,9 @@ const consentHold = { record: record('merge-into-dev'), step: { ...step, target:
 const PR7 = `https://github.com/${R}/pull/7`;
 const PR8 = `https://github.com/${R}/pull/8`;
 const prStep = (name = R, pr = 7) => ({ ...step, target: { repo: name, pr }, description: 'Read the PR state' });
+// wake.id stays the canonical PR 7 URL, so that validateWaitRecord's PR-watch rule never masks a dependency.id case.
 const prRecord = (scope = 'read-only', pr = { repo: R, number: 7 }, id = PR7) => record(scope, { waitKind: 'own-pr-ci-review',
-  wake: { mechanism: 'native-event', id, scope: 'PR watch' }, dependency: { kind: 'own-pr', id, evidence: ['none', 'progress'], pr } });
+  wake: { mechanism: 'native-event', id: PR7, scope: 'PR watch' }, dependency: { kind: 'own-pr', id, evidence: ['none', 'progress'], pr } });
 const prHold = { record: prRecord(), step: prStep(), grants: [] };
 
 // ---- tracker-receipt: a fresh complete personal GitHub read ----
@@ -383,6 +385,77 @@ test('the tracker never selects or vetoes forge scope', () => {
   expect([none.code, none.states.tracker, none.states.forge, none.calls]).toEqual([0, 'pass', 'n/a', []]);
 });
 
+// ---- council recovery for #1007 round 2: dependency.id is a canonical PR URL or a named non-PR id, else it holds ----
+const idHold = (id, pr7) => (pr7 ? { ...prHold, record: prRecord('read-only', { repo: R, number: 7 }, id) }
+  : withPr(null, { dependency: { ...record().dependency, id } }));
+// One dependency.id beside PR 7 or null; masked says validateWaitRecord refused the record before the id veto.
+const idCase = (id, pr7) => ({ ...sweepCase({ hold: idHold(id, pr7), decisions: [] }), masked: validateWaitRecord(idHold(id, pr7).record).length > 0 });
+const CANON8 = `https://github.com/${R}/pull/8`;
+const pct = (c, depth, upper) => `%${'25'.repeat(depth - 1)}${c.charCodeAt(0).toString(16).padStart(2, '0')[upper ? 'toUpperCase' : 'toLowerCase']()}`;
+const flip = (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase());
+function prVariants() {
+  const out = new Set([CANON8, CANON8.toUpperCase(), encodeURIComponent(CANON8), encodeURIComponent(encodeURIComponent(CANON8)),
+    `https://github.com/${R}/issues/8`, `${R}#8`, `${CANON8}/`, `${CANON8}?x`, `${CANON8}#x`, '#8', 'GH-8', 'gh-8', 'pr-8', 'PR-8', '8',
+    'pull/8', 'DEF-123', 'hold-1', 'check-1']);
+  for (const [i, c] of [...CANON8].entries()) {
+    for (const depth of [1, 2, 3]) for (const upper of [true, false]) out.add(CANON8.slice(0, i) + pct(c, depth, upper) + CANON8.slice(i + 1));
+    out.add(CANON8.slice(0, i) + flip(c) + CANON8.slice(i + 1));
+  }
+  const at = CANON8.indexOf('/pull/') + 1;
+  for (const seg of ['pull', 'pulls']) {
+    for (let mask = 0; mask < 1 << seg.length; mask++) {
+      const pick = (fn) => [...seg].map((c, j) => ((mask >> j) & 1 ? fn(c) : c)).join('');
+      for (const s of [pick((c) => pct(c, 1, true)), pick((c) => pct(c, 1, false)), pick(flip)]) out.add(`${CANON8.slice(0, at)}${s}/8`);
+    }
+  }
+  return [...out];
+}
+test('round 2: a percent-encoded /%70ull/8 dependency.id holds beside PR 7 and null', () => {
+  const id = `https://github.com/${R}/%70ull/8`;
+  for (const pr7 of [true, false]) {
+    expect([pr7, idCase(id, pr7)]).toEqual([pr7, { ...HELD, masked: false }]);
+    const r = check({ hold: idHold(id, pr7), decisions: [decision()] });
+    expect([pr7, r.code, r.states.forge, r.calls, r.persisted]).toEqual([pr7, 2, 'unknown', [], ['merge-into-dev']]);
+  }
+});
+
+test('property: every encoding, case and shape of PR 8 in dependency.id holds beside PR 7 and null', () => {
+  const variants = prVariants();
+  let unmasked = 0;
+  for (const id of variants) {
+    for (const pr7 of [true, false]) {
+      const { masked, ...c } = idCase(id, pr7);
+      if (!masked) unmasked++;
+      expect([id, pr7, c]).toEqual([id, pr7, HELD]);
+    }
+  }
+  // 376 variants; 704 of the 752 cases reach the id rule itself rather than an earlier validateWaitRecord refusal.
+  expect([variants.length, unmasked]).toEqual([376, 704]);
+});
+
+// Each named grammar admits its sample and refuses every ASCII character outside its set and every %XX but %3A.
+const ALNUM = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+const GRAMMARS = [
+  ['none', 'none', '', (s, x) => s + x],
+  ['launch id', `mcp:launch:${'0a'.repeat(32)}`, '0123456789abcdef', (s, x) => s.slice(0, -1) + x],
+  ['dated workflow task id', '20261101-sample-run-a:step-1:a1', `${ALNUM}-:`, (s, x) => s.slice(0, -1) + x],
+  ['delegated-task node id', 'node:delegated-task:command%3Amcp%3Aa1b2%3Adelegate-task%3A20261101-run%253Astep-1', `${ALNUM}-:`,
+    (s, x) => (x.startsWith('%') ? s.replace('%3A', x) : s.slice(0, -1) + x)],
+];
+test('alphabet guard: each named non-PR grammar refuses every character and escape outside its set', () => {
+  const hexes = Array.from({ length: 256 }, (_, n) => n.toString(16).padStart(2, '0').toUpperCase());
+  for (const [name, sample, set, put] of GRAMMARS) {
+    expect([name, idCase(sample, false)]).toEqual([name, { state: 'n/a', reads: [], masked: false }]);
+    const bad = [];
+    for (let code = 0; code < 128; code++) if (!set.includes(String.fromCharCode(code))) bad.push(put(sample, String.fromCharCode(code)));
+    for (const xx of new Set([...hexes, ...hexes.map((h) => h.toLowerCase()), ...hexes.map((h) => h[0] + h[1].toLowerCase())])) {
+      if (xx === '3A' && name === 'delegated-task node id') continue;
+      for (let depth = 0; depth <= 3; depth++) bad.push(put(sample, `%${'25'.repeat(depth)}${xx}`));
+    }
+    for (const id of bad) expect([name, id, sweepCase({ hold: idHold(id, false), decisions: [] })]).toEqual([name, id, HELD]);
+  }
+});
+
 // ---- council decision: the migrated producer fixtures, and a generic non-interference sweep ----
 const FIXTURES = `${repo}/tests/workflows/fixtures/wait-v1-typed`;
 // PR 1's migrated fixtures (*.json) and their unmigrated originals (*.legacy.json), waiting turns only.
@@ -456,7 +529,10 @@ test('sweep: PR-8 payloads anywhere outside dependency.pr never make a PR-7 wait
   let count = 0;
   const states = new Set();
   for (const [path, how, input] of mutations(base())) {
-    const { state, reads } = sweepCase(input, ONLY_PR8);
+    // dependency.id mutations run under ECHO, because a PR-8-only collector cannot show a skipped id veto.
+    const idPath = path.join('.').startsWith('hold.record.dependency.id');
+    const { state, reads } = sweepCase(input, idPath ? ECHO : ONLY_PR8);
+    if (idPath) expect([path.join('.'), how, { state, reads }]).toEqual([path.join('.'), how, HELD]);
     count++;
     states.add(state);
     if (state === 'n/a' || state === 'pass' || reads.some((r) => r !== `${R}#7`)) {
