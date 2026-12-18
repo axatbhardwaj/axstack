@@ -149,6 +149,7 @@ test('content exclusions: settings exports, binaries, invalid UTF-8, a tree hold
   const result = backup();
   expect(result.files.map(f => f.path)).toEqual(['repos.json', 'runs/r1/notes.md', 'runs/x/keep.md', 'voa/report.json']);
   expect(result.binary).toBe(3);
+  expect(result.holds).toEqual([]);
 });
 
 test('a file above 1 MiB is skipped and listed', () => {
@@ -492,7 +493,7 @@ test('every git and gh spawn gets only the allowlisted environment', () => {
   expect(env.GH_HOST).toBe('github.com');
   expect(env.LC_ALL).toBe('C');
   for (const key of Object.keys(env)) {
-    expect(key).toMatch(/^(?:PATH|HOME|TMPDIR|USER|LANG|LC_ALL|XDG_CONFIG_HOME|XDG_RUNTIME_DIR|DBUS_SESSION_BUS_ADDRESS|GH_TOKEN|GITHUB_TOKEN|GH_CONFIG_DIR|GH_HOST|GH_PROMPT_DISABLED|GH_NO_UPDATE_NOTIFIER|EXTRA)$/);
+    expect(key).toMatch(/^(?:PATH|HOME|TMPDIR|USER|LANG|LC_ALL|XDG_RUNTIME_DIR|DBUS_SESSION_BUS_ADDRESS|GH_TOKEN|GITHUB_TOKEN|GH_HOST|GH_PROMPT_DISABLED|GH_NO_UPDATE_NOTIFIER|EXTRA)$/);
   }
 });
 
@@ -537,6 +538,75 @@ test('hooks and fsmonitor planted in the temporary repository after init never r
   put(`${STATE}/runs/r1/more.md`, 'more\n');
   expect(backup({ apply: true, run }).action).toBe('applied');
   expect(readdirSync(marker)).toEqual([]);
+});
+
+// Runs real git but rewrites what one subcommand returns or receives.
+function tamper(verb, change) {
+  return (cmd, opts) => {
+    calls.push(cmd);
+    if (cmd[0] === 'gh') return gh(cmd);
+    if (!cmd.includes(verb)) return defaultRun(cmd, opts);
+    return change(cmd, opts);
+  };
+}
+
+function rewriteFirstHeader(bytes, edit) {
+  const end = bytes.indexOf(10);
+  const header = edit(new TextDecoder().decode(bytes.subarray(0, end)).split(' ')).join(' ');
+  return new Uint8Array([...new TextEncoder().encode(header), ...bytes.subarray(end)]);
+}
+
+const MALFORMED_BATCH = {
+  'a missing trailing LF': bytes => bytes.subarray(0, bytes.length - 1),
+  'a wrong object id': bytes => rewriteFirstHeader(bytes, ([, type, size]) => ['0'.repeat(40), type, size]),
+  'an oversized size': bytes => rewriteFirstHeader(bytes, ([id, type]) => [id, type, '99999999']),
+  'a fractional size': bytes => rewriteFirstHeader(bytes, ([id, type]) => [id, type, '1.5']),
+  'a negative size': bytes => rewriteFirstHeader(bytes, ([id, type]) => [id, type, '-1']),
+  'an exponent size': bytes => rewriteFirstHeader(bytes, ([id, type]) => [id, type, '1e1']),
+  'trailing junk': bytes => new Uint8Array([...bytes, ...new TextEncoder().encode('junk')]),
+};
+for (const [name, change] of Object.entries(MALFORMED_BATCH)) {
+  test(`cat-file output with ${name} holds before any commit`, () => {
+    const result = backup({ apply: true, run: tamper('cat-file', (cmd, opts) => {
+      const real = defaultRun(cmd, opts);
+      const bytes = change(real.bytes);
+      return { ...real, bytes, stdout: new TextDecoder().decode(bytes) };
+    }) });
+    expect(result.action).toBe('hold');
+    expect(result.holds).toEqual(['the staged snapshot differs from the selection']);
+    expect(ran('commit-tree') || ran('push')).toBe(false);
+  });
+}
+
+test('an unexpected extra index entry holds before any commit', () => {
+  const result = backup({ apply: true, run: tamper('update-index', (cmd, opts) => {
+    const [first] = opts.input.split('\0');
+    const id = first.split(' ')[1].split('\t')[0];
+    return defaultRun(cmd, { ...opts, input: `${opts.input}100644 ${id}\textra.md\0` });
+  }) });
+  expect(result.action).toBe('hold');
+  expect(result.holds).toEqual(['the staged snapshot differs from the selection']);
+  expect(ran('commit-tree') || ran('push')).toBe(false);
+});
+
+test('a conflicted index entry holds as a staged difference before write-tree', () => {
+  const result = backup({ apply: true, run: tamper('update-index', (cmd, opts) => {
+    // Restage every entry at conflict stage 1 instead of stage 0.
+    const input = opts.input.replace(/^(\d+ [0-9a-f]+)\t/gm, '$1 1\t').replace(/\0(\d+ [0-9a-f]+)\t/g, '\0$1 1\t');
+    return defaultRun(cmd, { ...opts, input });
+  }) });
+  expect(result.action).toBe('hold');
+  expect(result.holds).toEqual(['the staged snapshot differs from the selection']);
+  expect(ran('write-tree')).toBe(false);
+});
+
+test('a failing clock holds and leaves no temporary directory', () => {
+  const result = backup({ apply: true, now: () => {
+    throw new Error('clock failed');
+  } });
+  expect(result.action).toBe('hold');
+  expect(result.holds.join('\n')).toContain('clock failed');
+  expect(readdirSync(tmp)).toEqual([]);
 });
 
 function raceOnPush(mutate) {
@@ -828,6 +898,15 @@ test('cli help documents flags and effects, and bad arguments exit 1', () => {
     expect(help.output).toContain(word);
   }
   expect(runCli('state', '--help').code).toBe(0);
+  const short = runCli('state', 'backup', '-h');
+  expect(short.code).toBe(0);
+  expect(short.output).toBe(help.output);
+  for (const name of ['XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'GH_TOKEN', 'GITHUB_TOKEN']) {
+    expect(help.output.replace(/\s+/g, ' ')).toContain(name);
+  }
+  for (const name of ['XDG config', 'XDG_CONFIG_HOME', 'GH_CONFIG_DIR']) {
+    expect(help.output.replace(/\s+/g, ' ')).not.toContain(name);
+  }
   expect(runCli('state', 'backup', '--force').code).toBe(1);
   expect(runCli('state', 'restore').code).toBe(1);
   expect(runCli('state', 'backup', '--apply', '--apply').code).toBe(1);
