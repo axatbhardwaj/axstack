@@ -1022,6 +1022,56 @@ try {
   expect(plan.holds).toContain('HOME cannot be opened (ENOENT)');
 });
 
+// Path names are scanned like content. A path with a finding is never printed; a placeholder stands in.
+const SECRET_DIR = () => `runs/ghp_${'P'.repeat(36)}`;
+const SECRET_NAME = () => `sk-ant-${'Q'.repeat(32)}.md`;
+const leaks = text => text.includes('ghp_') || text.includes('sk-ant-');
+
+test('a secret in a path name holds and the path is never printed', () => {
+  put(`${STATE}/${SECRET_DIR()}/${SECRET_NAME()}`, 'plain notes\n');
+  const result = backup();
+  expect(result.action).toBe('hold');
+  expect(new Set(result.findings.map(f => f.rule))).toEqual(new Set(['github-token', 'anthropic-key']));
+  for (const finding of result.findings) expect(finding.path).toMatch(/^<redacted path \d+>$/);
+  expect(leaks(JSON.stringify(result))).toBe(false);
+  const json = runCli('state', 'backup', '--json');
+  expect(json.code).toBe(2);
+  expect(leaks(json.output)).toBe(false);
+  const text = runCli('state', 'backup');
+  expect(text.code).toBe(2);
+  expect(leaks(text.output)).toBe(false);
+  expect(text.output).toContain('<redacted path 1>:0 github-token');
+});
+
+test('skipped, content and hold paths with a secret name are printed only as placeholders', () => {
+  put(`${STATE}/${SECRET_DIR()}/big.json`, 'x'.repeat(2 << 20));
+  put(`${STATE}/${SECRET_DIR()}/notes.md`, `key ${TOKEN()}\n`);
+  const result = backup();
+  expect(result.action).toBe('hold');
+  expect(result.skippedLarge.map(f => f.path)).toEqual([expect.stringMatching(/^<redacted path \d+>$/)]);
+  expect(result.findings.filter(f => f.line === 1).map(f => f.path))
+    .toEqual([expect.stringMatching(/^<redacted path \d+>$/)]);
+  expect(leaks(JSON.stringify(result).replace(TOKEN(), ''))).toBe(false);
+  const { output } = runFaulted(`mock.module('node:fs', () => ({ ...real, openSync(path, ...rest) {
+  if (String(path).endsWith('/notes.md') && String(path).includes('ghp_')) throw fault('EACCES', 'x');
+  return real.openSync(path, ...rest);
+} }));`, 'state', 'backup', '--json');
+  expect(JSON.parse(output).holds).toContainEqual(expect.stringMatching(/^<redacted path \d+> cannot be read \(EACCES\)$/));
+  expect(leaks(output)).toBe(false);
+});
+
+test('a secret path that reaches the index holds through the staged path scan', () => {
+  const result = backup({ apply: true, run: tamper('update-index', (cmd, opts) => {
+    const [first] = opts.input.split('\0');
+    const id = first.split(' ')[1].split('\t')[0];
+    return defaultRun(cmd, { ...opts, input: `${opts.input}100644 ${id}\t${SECRET_DIR()}/x.md\0` });
+  }) });
+  expect(result.action).toBe('hold');
+  expect(result.findings).toEqual([{ path: expect.stringMatching(/^<staged path \d+>$/), line: 0, rule: 'github-token' }]);
+  expect(leaks(JSON.stringify(result))).toBe(false);
+  expect(ran('commit-tree') || ran('push')).toBe(false);
+});
+
 function runCli(...args) {
   const result = Bun.spawnSync([process.execPath, cli, ...args], {
     env: { HOME: home, PATH: Bun.env.PATH, TMPDIR: tmp, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' }, timeout: 10000,
