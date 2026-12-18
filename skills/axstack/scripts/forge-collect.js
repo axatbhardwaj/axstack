@@ -45,8 +45,13 @@ Terms, in this fixed order (state pass|fail|unknown|n/a):
                 fails. UNKNOWN or missing mergeable is unknown.
   checks        Every check completed with success, neutral or skipped and at
                 least one succeeded. Pending is unknown.
-  reviews       reviewDecision is not CHANGES_REQUESTED or REVIEW_REQUIRED and
-                no review requests changes, matching pr-gate.
+  reviews       No review requests changes, matching pr-gate, and reviewDecision
+                is not CHANGES_REQUESTED. required is the largest
+                required_approving_review_count among pull_request rules. With
+                required 0, REVIEW_REQUIRED fails. With required above 0, fewer
+                distinct approving authors in a complete list fails, APPROVED
+                passes, and null or REVIEW_REQUIRED is unknown; so is any decision
+                but APPROVED while rules are unread.
   threads       No unresolved review thread.
   merge-method  A merge commit (gh pr merge --merge) is allowed by repository
                 settings, pull_request allowed_merge_methods, merge_queue
@@ -61,7 +66,9 @@ Terms, in this fixed order (state pass|fail|unknown|n/a):
                 type is one this collector evaluates; update and others are unknown.
                 Under strict_required_status_checks_policy a BEHIND mergeStateStatus
                 fails and a state other than CLEAN, UNSTABLE or HAS_HOOKS is unknown.
-                BEHIND without a strict ruleset is unknown.
+                BEHIND without a strict ruleset is unknown. Too few distinct
+                approvers fails here too; a truncated review list under a
+                required count is unknown (evidence.approvals).
   merge-queue   An enabled queue with auto-merge has a live entry, and no entry
                 is UNMERGEABLE. Under an active queue rule an omitted
                 autoMergeRequest or mergeQueueEntry, or an entry state outside
@@ -218,13 +225,28 @@ function checksTerm(pr, checks, truncated) {
   return term('checks', successes ? 'pass' : 'fail', successes ? evidence : { ...evidence, reason: 'no successful check' });
 }
 
+// The approval lower bound: the largest required count among the base branch's pull_request rules.
+// required is null when rules are unread; approvers is null when the review list is incomplete.
+function approvals(rules, pr, truncated) {
+  const counts = (rules.rules ?? []).filter(rule => rule?.type === 'pull_request')
+    .map(rule => rule.parameters?.required_approving_review_count).filter(Number.isInteger);
+  const required = rules.rules ? Math.max(0, ...counts) : null;
+  const authors = nodes(pr.reviews).filter(review => review?.state === 'APPROVED').map(review => review.author?.login);
+  const approvers = truncated ? null : new Set(authors.filter(Boolean)).size;
+  return { required, approvers, short: required > 0 && approvers !== null && approvers < required };
+}
+
 // Any change request blocks, matching pr-gate, because GitHub keeps one until it is dismissed.
-function reviewsTerm(pr, truncated) {
+// Under a required count only GitHub's APPROVED passes, because this never synthesises approval.
+function reviewsTerm(pr, truncated, need) {
   if (truncated) return term('reviews', 'unknown', { reason: 'incomplete review list' });
   if (!DECISIONS.includes(pr.reviewDecision)) return term('reviews', 'unknown', { reason: 'invalid reviewDecision' });
   const changesRequested = nodes(pr.reviews).filter(review => review?.state === 'CHANGES_REQUESTED').map(review => review.id ?? null);
-  const blocked = changesRequested.length || ['CHANGES_REQUESTED', 'REVIEW_REQUIRED'].includes(pr.reviewDecision);
-  return term('reviews', blocked ? 'fail' : 'pass', { reviewDecision: pr.reviewDecision, changesRequested });
+  const evidence = { reviewDecision: pr.reviewDecision, changesRequested, required: need.required, approvers: need.approvers };
+  if (changesRequested.length || pr.reviewDecision === 'CHANGES_REQUESTED' || need.short) return term('reviews', 'fail', evidence);
+  if (need.required === 0) return term('reviews', pr.reviewDecision === 'REVIEW_REQUIRED' ? 'fail' : 'pass', evidence);
+  if (pr.reviewDecision === 'APPROVED') return term('reviews', 'pass', evidence);
+  return term('reviews', 'unknown', { ...evidence, reason: 'GitHub has not approved' });
 }
 
 function threadsTerm(unresolvedThreads) {
@@ -303,7 +325,7 @@ function upToDate(rules, mergeStateStatus) {
 }
 
 // checks is null when the list is incomplete or not at head, so no required check can be judged.
-function rulesetsTerm(rules, checks, mergeStateStatus) {
+function rulesetsTerm(rules, checks, mergeStateStatus, need) {
   if (!rules.rules) return term('rulesets', 'unknown', { reason: rules.reason });
   const types = rules.rules.map(rule => rule?.type ?? null);
   const unevaluated = new Set(types.filter(type => !EVALUATED.includes(type)));
@@ -317,11 +339,14 @@ function rulesetsTerm(rules, checks, mergeStateStatus) {
     }
   }
   const base = upToDate(rules.rules, mergeStateStatus);
+  const approvalsUnread = need.required > 0 && need.approvers === null;
   const evidence = { types, ...Object.fromEntries(Object.entries(found).map(([key, set]) => [key, [...set]])),
-    unevaluated: [...unevaluated], mergeStateStatus, strict: base.strict, ...(base.reason && { reason: base.reason }) };
+    unevaluated: [...unevaluated], mergeStateStatus, strict: base.strict, ...(base.reason && { reason: base.reason }),
+    approvals: { required: need.required, approvers: need.approvers } };
   const unsure = found.pending.size || found.unproven.size || found.unread.size || unevaluated.size
-    || base.state === 'unknown';
-  return term('rulesets', found.missing.size || base.state === 'fail' ? 'fail' : unsure ? 'unknown' : 'pass', evidence);
+    || base.state === 'unknown' || approvalsUnread;
+  const failed = found.missing.size || base.state === 'fail' || need.short;
+  return term('rulesets', failed ? 'fail' : unsure ? 'unknown' : 'pass', evidence);
 }
 
 function mergeQueueTerm(rules, pr) {
@@ -361,15 +386,16 @@ export function collect({ pullRequest, repository, rules, recheck }) {
   const headChecks = atHead && !truncated.includes('checks') ? checks : null;
   const prFile = prFileOf(pr, lists, truncated, checks, ruleset, atHead);
   const snap = snapshot(pr, recheck);
+  const need = approvals(ruleset, pr, truncated.includes('reviews'));
   const fresh = (name, evaluate) => (snap.stable ? evaluate() : staleTerm(name, snap));
   const terms = [
     term('pagination', truncated.length ? 'unknown' : 'pass', { truncated }),
     fresh('head-base', () => headBase(pr)),
     checksTerm(pr, checks, truncated.includes('checks')),
-    fresh('reviews', () => reviewsTerm(pr, truncated.includes('reviews'))),
+    fresh('reviews', () => reviewsTerm(pr, truncated.includes('reviews'), need)),
     threadsTerm(prFile.unresolvedThreads),
     mergeMethod(repository, ruleset),
-    fresh('rulesets', () => rulesetsTerm(ruleset, headChecks, pr.mergeStateStatus ?? null)),
+    fresh('rulesets', () => rulesetsTerm(ruleset, headChecks, pr.mergeStateStatus ?? null, need)),
     mergeQueueTerm(ruleset, pr),
     fresh('merge-state', () => mergeState(pr)),
   ];
