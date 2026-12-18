@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
 
 const root = `${import.meta.dir}/../..`;
@@ -508,5 +508,78 @@ for (const [decision, expected] of [[null, 'unknown'], ['REVIEW_REQUIRED', 'unkn
   test(`approvals: unread rules with ${decision} leave reviews ${expected}`, () => {
     const { state } = collect(responses({ pr: { reviewDecision: decision }, rules: { httpStatus: 403 } }));
     expect(state.reviews).toBe(expected);
+  });
+}
+
+// Transport: a synthetic gh first on PATH replays one canned response per call kind, with no network.
+const STUB = `#!/bin/sh
+case "$*" in
+  *reviewRequests*) kind=pr ;;
+  "api graphql"*) kind=recheck ;;
+  *rules/branches*) kind=rules ;;
+  *) kind=repo ;;
+esac
+cat "$STUB_DIR/$kind.out"
+cat "$STUB_DIR/$kind.err" >&2
+exit "$(cat "$STUB_DIR/$kind.code")"
+`;
+
+function live(calls = {}) {
+  const bin = `${owned}/bin`;
+  if (!existsSync(bin)) {
+    mkdirSync(bin);
+    writeFileSync(`${bin}/gh`, STUB, { mode: 0o700 });
+  }
+  const dir = mkdtempSync(`${owned}/stub-`);
+  const first = pullRequest();
+  const defaults = { pr: { out: JSON.stringify(gql(first)) }, recheck: { out: JSON.stringify(gql(reread(first))) },
+    repo: { out: JSON.stringify(settings) }, rules: { out: '[]' } };
+  for (const [kind, { code = 0, out = '', err = '' }] of Object.entries({ ...defaults, ...calls })) {
+    writeFileSync(`${dir}/${kind}.out`, out);
+    writeFileSync(`${dir}/${kind}.err`, err);
+    writeFileSync(`${dir}/${kind}.code`, String(code));
+  }
+  const result = Bun.spawnSync([process.execPath, '--no-env-file', cli, 'collect', '--repo', 'example/repo', '--pr', '7', '--json'], {
+    cwd: owned, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_DIR: dir },
+  });
+  const stdout = result.stdout.toString();
+  const data = stdout.startsWith('{') ? JSON.parse(stdout) : null;
+  const state = Object.fromEntries((data?.terms ?? []).map(({ term, state }) => [term, state]));
+  return { code: result.exitCode, stderr: result.stderr.toString(), data, state };
+}
+
+const notFound = JSON.stringify({ errors: [{ type: 'NOT_FOUND', message: 'Could not resolve' }] });
+const failed = status => ({ code: 1, out: notFound, err: `gh: request failed (HTTP ${status})` });
+
+test('transport: a clean live read through the stub exits 0', () => {
+  expect(live()).toMatchObject({ code: 0, data: { blockers: [] } });
+});
+
+for (const status of [401, 403, 404, 429, 502]) {
+  test(`transport: HTTP ${status} with an error body on the PR read exits 2 with every term unknown`, () => {
+    const { code, data } = live({ pr: failed(status) });
+    expect([code, data?.prFile, data?.terms.every(({ state }) => state === 'unknown')]).toEqual([2, null, true]);
+    expect(data.terms[0].evidence.reason).toBe(`pullRequest: HTTP ${status}`);
+  });
+}
+
+test('transport: HTTP 403 with an error body on the re-read makes PR-state terms unknown', () => {
+  const { code, data, state } = live({ recheck: failed(403) });
+  expect([code, state['head-base'], state.reviews, state.rulesets, state['merge-state']])
+    .toEqual([2, 'unknown', 'unknown', 'unknown', 'unknown']);
+  expect(data.terms[1].evidence.reason).toBe('re-read denied: HTTP 403');
+  expect(data.prFile.headRefOid).toBe(HEAD);
+});
+
+for (const [name, pr] of [
+  ['a GraphQL error without HTTP status', { code: 1, out: notFound, err: 'gh: Could not resolve' }],
+  ['HTTP 422 with an error body', failed(422)],
+  ['non-JSON output on success', { code: 0, out: 'not json' }],
+  ['a failure with no body and no status', { code: 1, err: 'gh: connection reset' }],
+]) {
+  test(`transport: ${name} on the PR read is invalid input`, () => {
+    const { code, data, stderr } = live({ pr });
+    expect([code, data]).toEqual([1, null]);
+    expect(stderr).toStartWith('forge-collect: ');
   });
 }
