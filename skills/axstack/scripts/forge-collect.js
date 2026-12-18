@@ -83,10 +83,116 @@ function readInput(file) {
   return value;
 }
 
+const hex = /^(?:[a-f\d]{40}|[a-f\d]{64})$/i;
+const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const term = (name, state, evidence) => ({ term: name, state, evidence });
+const complete = connection => connection?.pageInfo?.hasNextPage === false && Array.isArray(connection.nodes);
+const nodes = connection => (Array.isArray(connection?.nodes) ? connection.nodes : []);
+const GREEN = ['SUCCESS', 'NEUTRAL', 'SKIPPED'];
+const DECISIONS = ['APPROVED', 'CHANGES_REQUESTED', 'REVIEW_REQUIRED', null];
+
+function pullRequestOf(response) {
+  const pr = response?.data?.repository?.pullRequest;
+  if (response?.errors?.length || !record(pr)) throw Error('invalid pullRequest response');
+  if (!hex.test(pr.headRefOid ?? '') || !hex.test(pr.baseRefOid ?? '') || typeof pr.baseRefName !== 'string') {
+    throw Error('invalid pullRequest head or base');
+  }
+  return pr;
+}
+
+// The last commit is the head; its rollup is null when no check has reported.
+function connections(pr) {
+  const rollup = pr.commits?.nodes?.at(-1)?.commit?.statusCheckRollup;
+  const checks = rollup === null ? { pageInfo: { hasNextPage: false }, nodes: [] } : rollup?.contexts;
+  const { reviewRequests, reviews, comments, reviewThreads } = pr;
+  return { reviewRequests, reviews, comments, reviewThreads, checks };
+}
+
+function toCheck(node) {
+  if (node?.__typename !== 'StatusContext') {
+    return { name: node?.name ?? null, status: node?.status ?? null, conclusion: node?.conclusion ?? null };
+  }
+  const done = ['SUCCESS', 'FAILURE', 'ERROR'].includes(node.state);
+  return { name: node.context ?? null, status: done ? 'COMPLETED' : (node.state ?? null), conclusion: done ? node.state : null };
+}
+
+function ruleList(rules) {
+  if (Array.isArray(rules)) return rules.length >= 100 ? { reason: 'rules page may continue', count: rules.length } : { rules };
+  if (record(rules) && Number.isInteger(rules.httpStatus)) return { reason: `HTTP ${rules.httpStatus}` };
+  return { reason: 'missing rules response' };
+}
+
+function headBase(pr, recheck) {
+  const again = recheck?.data?.repository?.pullRequest;
+  if (recheck?.errors?.length || !record(again)) return term('head-base', 'unknown', { reason: 'missing re-read' });
+  const keys = ['headRefOid', 'baseRefOid', 'baseRefName'];
+  const moved = keys.filter(key => again[key] !== pr[key]);
+  const evidence = { ...Object.fromEntries(keys.map(key => [key, pr[key]])), moved };
+  return term('head-base', moved.length ? 'unknown' : 'pass', evidence);
+}
+
+function checksTerm(pr, checks, truncated) {
+  if (truncated) return term('checks', 'unknown', { reason: 'incomplete check list' });
+  const oid = pr.commits?.nodes?.at(-1)?.commit?.oid;
+  if (oid !== pr.headRefOid) return term('checks', 'unknown', { reason: 'check rollup is not at head', oid: oid ?? null });
+  const pending = checks.filter(check => check.status !== 'COMPLETED' || !check.conclusion).map(check => check.name);
+  const blocking = checks.filter(check => check.status === 'COMPLETED' && check.conclusion && !GREEN.includes(check.conclusion));
+  const successes = checks.filter(check => check.status === 'COMPLETED' && check.conclusion === 'SUCCESS').length;
+  const evidence = { total: checks.length, successes, blocking, pending };
+  if (blocking.length) return term('checks', 'fail', evidence);
+  if (pending.length) return term('checks', 'unknown', evidence);
+  return term('checks', successes ? 'pass' : 'fail', successes ? evidence : { ...evidence, reason: 'no successful check' });
+}
+
+// Any change request blocks, matching pr-gate, because GitHub keeps one until it is dismissed.
+function reviewsTerm(pr, truncated) {
+  if (truncated) return term('reviews', 'unknown', { reason: 'incomplete review list' });
+  if (!DECISIONS.includes(pr.reviewDecision)) return term('reviews', 'unknown', { reason: 'invalid reviewDecision' });
+  const changesRequested = nodes(pr.reviews).filter(review => review?.state === 'CHANGES_REQUESTED').map(review => review.id ?? null);
+  const blocked = changesRequested.length || ['CHANGES_REQUESTED', 'REVIEW_REQUIRED'].includes(pr.reviewDecision);
+  return term('reviews', blocked ? 'fail' : 'pass', { reviewDecision: pr.reviewDecision, changesRequested });
+}
+
+function threadsTerm(unresolvedThreads) {
+  if (unresolvedThreads === null) return term('threads', 'unknown', { reason: 'incomplete thread list' });
+  return term('threads', unresolvedThreads ? 'fail' : 'pass', { unresolvedThreads });
+}
+
+function prFileOf(pr, lists, truncated, checks, rules) {
+  const cut = name => truncated.includes(name);
+  const requested = nodes(lists.reviewRequests).map(node => node?.requestedReviewer);
+  const teams = requested.filter(reviewer => reviewer?.__typename === 'Team');
+  const people = requested.filter(reviewer => reviewer?.__typename !== 'Team');
+  return {
+    headRefOid: pr.headRefOid, baseRefOid: pr.baseRefOid, body: pr.body,
+    requestedReviewers: cut('reviewRequests') ? null : people.map(reviewer => reviewer?.login ?? null),
+    requestedTeams: cut('reviewRequests') ? null : teams.map(team => team.slug ?? null),
+    checks, checksTruncated: cut('checks'),
+    unresolvedThreads: cut('reviewThreads') ? null : nodes(lists.reviewThreads).filter(thread => thread?.isResolved !== true).length,
+    reviews: nodes(lists.reviews), reviewsTruncated: cut('reviews'),
+    comments: nodes(lists.comments), commentsTruncated: cut('comments'),
+    mergeQueueEnabled: rules.rules ? rules.rules.some(rule => rule?.type === 'merge_queue') : null,
+    autoMergeEnabled: record(pr.autoMergeRequest), mergeQueueEntry: pr.mergeQueueEntry ?? null,
+  };
+}
+
 /** Evaluate saved forge responses into ordered terms, blockers and a pr-gate --pr-file object. */
-export function collect(_responses) {
-  const terms = TERMS.map(term => ({ term, state: 'unknown', evidence: { reason: 'not collected' } }));
-  return { terms, blockers: blockersOf(terms), prFile: {} };
+export function collect({ pullRequest, recheck, rules }) {
+  const pr = pullRequestOf(pullRequest);
+  const lists = connections(pr);
+  const truncated = Object.keys(lists).filter(name => !complete(lists[name]));
+  const checks = nodes(lists.checks).map(toCheck);
+  const prFile = prFileOf(pr, lists, truncated, checks, ruleList(rules));
+  const pending = name => term(name, 'unknown', { reason: 'not collected' });
+  const terms = [
+    term('pagination', truncated.length ? 'unknown' : 'pass', { truncated }),
+    headBase(pr, recheck),
+    checksTerm(pr, checks, truncated.includes('checks')),
+    reviewsTerm(pr, truncated.includes('reviews')),
+    threadsTerm(prFile.unresolvedThreads),
+    pending('merge-method'), pending('rulesets'), pending('merge-queue'),
+  ];
+  return { terms, blockers: blockersOf(terms), prFile };
 }
 
 const blockersOf = terms => terms.filter(({ state }) => state === 'fail' || state === 'unknown').map(({ term }) => term);
