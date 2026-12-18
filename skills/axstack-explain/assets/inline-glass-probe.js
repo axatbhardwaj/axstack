@@ -140,8 +140,8 @@ export function inspectFrame(receipt, width, dark) {
     let changed = '';
     while (!endless && performance.now() < deadline) {
       let quiet = true;
-      // Unequal delays and frame counts keep recurring changes from lining up with every sample.
-      for (const [delay, frames] of [[60, 1], [90, 2]]) {
+      // Short, unequal steps expose recurring paint within the quiet window.
+      for (const [delay, frames] of [[29, 1], [37, 1], [41, 1], [47, 1], [31, 1]]) {
         const remaining = deadline - performance.now();
         if (remaining <= 0 || endless) break;
         await new Promise((resolve) => setTimeout(resolve, Math.min(delay, remaining)));
