@@ -483,18 +483,26 @@ function safeTmpParent(env, home) {
   return '/tmp';
 }
 
+function deriveArdiaDataDir(env, home) {
+  if (typeof env?.ARDIA_DATA_DIR === 'string' && env.ARDIA_DATA_DIR) return env.ARDIA_DATA_DIR;
+  const dataHome = typeof env?.XDG_DATA_HOME === 'string' && env.XDG_DATA_HOME.startsWith('/')
+    ? env.XDG_DATA_HOME : home?.startsWith('/') ? join(home, '.local/share') : null;
+  return dataHome ? join(dataHome, 'ardia-gpui') : null;
+}
+
 function checkCapability({ home, env, host, runProbe, now }) {
   let probeRes;
   if (runProbe) {
     probeRes = runProbe();
   } else {
+    const ardiaDataDir = deriveArdiaDataDir(env, home);
     const scratch = mkdtempSync(join(safeTmpParent(env, home), 'axstack-probe-'));
     chmodSync(scratch, 0o700);
     const [xdgData, xdgState, xdgCache] = ['data', 'state', 'cache'].map((d) => join(scratch, d));
     for (const d of [xdgData, xdgState, xdgCache]) mkdirSync(d, { mode: 0o700 });
     try {
       const fixed = { XDG_DATA_HOME: xdgData, XDG_STATE_HOME: xdgState, XDG_CACHE_HOME: xdgCache };
-      if (home?.startsWith('/')) fixed.ARDIA_DATA_DIR = join(home, '.local/share/ardia-gpui');
+      if (ardiaDataDir) fixed.ARDIA_DATA_DIR = ardiaDataDir;
       probeRes = runCmd(['/bin/sh', '-c', PROBE], env, { allow: PROBE_ENV_ALLOW, fixed, timeout: 10000 });
     } finally {
       rmSync(scratch, { recursive: true, force: true });
