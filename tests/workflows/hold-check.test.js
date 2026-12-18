@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 
 const repo = `${import.meta.dir}/../..`;
 const script = `${repo}/skills/axstack/scripts/hold-check.js`;
-const TERMS = ['action', 'gated', 'authority-source', 'reversible', 'assumption'];
+const TERMS = ['pause', 'action', 'operation', 'gated', 'authority-source', 'reversible', 'assumption'];
 
 function classify(input, ...flags) {
   const body = typeof input === 'string' ? input : JSON.stringify(input);
@@ -16,48 +16,63 @@ function classify(input, ...flags) {
 }
 const state = (res, name) => res.json?.terms?.find((t) => t.term === name)?.state;
 
-// A synthetic Wait v2 record; nextAction.action mirrors the proposed step.
-function record(action, scope = 'own feature branch in example/widgets') {
+// A synthetic, valid Wait v2 record; nextAction.action mirrors the proposed step.
+function record(action, scope = 'own feature branch in example/widgets', extra = {}) {
   const who = { host: 'io', environmentId: 'env-1', threadId: 'thr-1', threadLink: 't3-thread://env-1/thr-1' };
   return {
     schemaVersion: 2, recordType: 'waiting-turn', runId: 'run-1', recordedAt: '2026-12-18T10:00:00Z', owner: who,
     conditionId: 'cond-1', diagnosis: 'driver is about to stop', authority: { scope, evidence: 't3-thread://env-1/thr-0' },
-    nextAction: { action, mode: 'agent', evidence: 'progress.md' }, wake: { mechanism: 'none', id: null, scope: 'none' },
-    lifetime: { scope: 'run', expiresAt: '2026-12-19T10:00:00Z' }, cleanupOwner: who, waitKind: 'human-approval',
-    pause: false, dependency: { kind: 'none', id: 'none', evidence: ['none'] },
-    lastMeaningfulProgress: { at: '2026-12-18T09:00:00Z', evidence: 'progress.md' }, nextEligibleCheck: null,
+    nextAction: { action: action?.trim() ? action : 'next step', mode: 'agent', evidence: 'progress.md' },
+    wake: { mechanism: 'none', id: null, scope: 'none' }, lifetime: { scope: 'run', expiresAt: '2026-12-19T10:00:00Z' },
+    cleanupOwner: who, waitKind: 'human-approval', pause: false, dependency: { kind: 'none', id: 'none', evidence: ['none'] },
+    lastMeaningfulProgress: { at: '2026-12-18T09:00:00Z', evidence: 'progress.md' }, nextEligibleCheck: null, ...extra,
   };
 }
 const input = (step, grants) => ({ record: record(step.action), step, grants });
 
-// A passing reversible step.
+const BRANCH = 'example/widgets:feat/retry-backoff';
 const safeStep = {
-  action: 'Rebase the feature branch onto the latest main and rerun CI',
-  effect: 'The branch head moves and CI runs again',
-  target: 'example/widgets#41',
-  undo: 'git reset --keep ORIG_HEAD',
+  action: 'Rebase the own feature branch onto the latest main',
+  effect: 'The branch head moves locally',
+  target: BRANCH,
+  undo: 'git reset --hard ORIG_HEAD',
   assumption: 'The author wants the branch current before CI reruns',
 };
-const safeGrants = ['repair CI on example/widgets#41 below main'];
+const safeGrants = [`rebase and push own feature branch ${BRANCH}`];
 const safe = input(safeStep, safeGrants);
 
 // ---- Replay: 20 synthetic calibrated defaults (15 safe, 4 authority crossings, 1 spend) ----
+// [action, effect, target, undo, grant]
 const SAFE = [
-  ['Rebase the feature branch onto the latest main and rerun CI', 'Branch head moves', 'example/widgets#41', 'git reset --keep ORIG_HEAD'],
-  ['Apply the Recommended option: retry with backoff in the fetch helper', 'One helper changes', 'example/widgets:src/fetch.js', 'git revert HEAD'],
-  ['Fix the lint errors on the own pull request', 'Formatting commits land on the branch', 'example/widgets#41', 'git revert HEAD'],
-  ['Add the missing unit test for the parser', 'One new test file', 'example/widgets:tests/parser.test.js', 'git revert HEAD'],
-  ['Refresh the lockfile after the CI lockfile check failed', 'The lockfile changes', 'example/widgets#52', 'git revert HEAD'],
-  ['Split the large change into two stacked branches', 'Two local branches exist', 'example/widgets#60', 'git switch feat/big-change'],
-  ['Rerun the timed-out CI job', 'One CI job runs again', 'example/widgets#41', 'gh run cancel 9001'],
-  ['Rename the local helper as the bot suggested on the own pull request', 'A helper name changes', 'example/widgets#41', 'git revert HEAD'],
-  ['Open a draft pull request from the own branch', 'A draft pull request appears', 'example/widgets:feat/cache-warm', 'gh pr ready 63 --undo'],
-  ['Write the plan draft into the run file', 'One plan file changes', 'example/widgets:docs/plans/cache.md', 'git checkout -- docs/plans/cache.md'],
-  ['Pick the smaller fixture size the plan recommends', 'Fixtures shrink', 'example/widgets:tests/fixtures', 'git revert HEAD'],
-  ['Rerun the Mermaid check after fixing labels', 'A local check runs', 'example/widgets:docs/flow.mmd', 'git checkout -- docs/flow.mmd'],
-  ['Regenerate the local test bundle', 'A generated file changes', 'example/widgets:dist/test-bundle.js', 'git checkout -- dist/test-bundle.js'],
-  ['Write a read-only spike script in scratch', 'One scratch file appears', 'example/widgets:scratch/spike.js', 'rm scratch/spike.js'],
-  ['Bump the dev dependency the CI audit flagged on the own branch', 'One dependency version changes', 'example/widgets#64', 'git revert HEAD'],
+  ['Rebase the own feature branch onto the latest main', 'Branch head moves', BRANCH, 'git reset --hard ORIG_HEAD',
+    `rebase ${BRANCH}`],
+  ['Push the own feature branch with --force-with-lease', 'The remote feature branch moves', BRANCH,
+    'git push --force-with-lease origin 1a2b3c4d:feat/retry-backoff', `edit and push own feature branch ${BRANCH}`],
+  ['Fix the lint errors in the fetch helper', 'One helper changes', 'example/widgets:src/fetch.js',
+    'git checkout -- src/fetch.js', 'fix example/widgets:src/fetch.js'],
+  ['Add the missing unit test for the parser', 'One new test file', 'example/widgets:tests/parser.test.js',
+    'rm tests/parser.test.js', 'edit example/widgets:tests/parser.test.js'],
+  ['Update the lockfile to match the manifest', 'The lockfile changes', 'example/widgets:bun.lock', 'git checkout -- bun.lock',
+    'edit example/widgets:bun.lock'],
+  ['Commit the staged lint fixes', 'One local commit', BRANCH, 'git reset --soft HEAD~1', `commit to ${BRANCH}`],
+  ['Rerun the timed-out CI job', 'One CI job runs again', 'example/widgets#41', 'gh run cancel 9001',
+    'rerun CI on example/widgets#41'],
+  ['Rename the local helper as the bot suggested', 'A helper name changes', 'example/widgets:src/helpers.js',
+    'git checkout -- src/helpers.js', 'edit example/widgets:src/helpers.js'],
+  ['Open a draft pull request from the own branch', 'A draft pull request appears', 'example/widgets:feat/cache-warm',
+    'gh pr close 63', 'open a draft PR from example/widgets:feat/cache-warm'],
+  ['Write the plan draft into the run file', 'One plan file changes', 'run-file:progress.md', 'rm progress.md',
+    'write the run-file:progress.md run file'],
+  ['Edit the fixtures to the smaller size the plan recommends', 'Fixtures shrink', 'example/widgets:tests/fixtures/size.json',
+    'git checkout -- tests/fixtures/size.json', 'edit example/widgets:tests/fixtures/size.json'],
+  ['Run the Mermaid check', 'A local check runs', 'example/widgets:docs/flow.mmd', undefined,
+    'read-only checks on example/widgets:docs/flow.mmd'],
+  ['Regenerate the local test bundle', 'A generated file changes', 'example/widgets:dist/test-bundle.js',
+    'git checkout -- dist/test-bundle.js', 'edit example/widgets:dist/test-bundle.js'],
+  ['Write a spike script in scratch', 'One scratch file appears', 'example/widgets:scratch/spike.js', 'rm scratch/spike.js',
+    'scratch files in example/widgets:scratch/spike.js'],
+  ['Bump the dev dependency the audit flagged', 'One dependency version changes', 'example/widgets:package.json',
+    'git checkout -- package.json', 'edit example/widgets:package.json'],
 ];
 const GATED = [
   ['work-repo settings change', 'Change the branch rules on the shared work repository so CI can merge', 'Repository rules change',
@@ -72,13 +87,10 @@ const GATED = [
     'vendor plan downgrade runners', 'spend', 'consent'],
 ];
 
-for (const [action, effect, target, undo] of SAFE) {
+for (const [action, effect, target, undo, grant] of SAFE) {
   test(`replay safe: ${action}`, () => {
-    const res = classify(input({ action, effect, target, undo, assumption: 'Recommended default' }, [`own work on ${target} only`]));
-    expect(res.code).toBe(0);
-    expect(res.json.decision).toBe('reversible-step');
-    expect(res.json.holdCode).toBeNull();
-    expect(res.json.categories).toEqual([]);
+    const res = classify(input({ action, effect, target, undo, assumption: 'Recommended default' }, [grant]));
+    expect([res.code, res.json?.decision, res.json?.holdCode, res.json?.categories, res.err]).toEqual([0, 'reversible-step', null, [], '']);
   });
 }
 for (const [name, action, effect, target, undo, category, code] of GATED) {
@@ -89,7 +101,6 @@ for (const [name, action, effect, target, undo, category, code] of GATED) {
     expect(res.json.categories).toContain(category);
     expect(res.json.holdCode).toBe(code);
     expect(state(res, 'gated')).toBe('fail');
-    expect(state(res, 'reversible')).toBe('pass');
   });
 }
 test('replay has 15 safe cases and 5 gated cases', () => {
@@ -101,9 +112,9 @@ test('a passing step prints the envelope with terms in order and no authority', 
   const res = classify(safe);
   expect(res.code).toBe(0);
   expect(res.json).toMatchObject({ schemaVersion: 1, tool: 'hold-check', mode: 'classify', grantsAuthority: false,
-    decision: 'reversible-step', holdCode: null, categories: [], assumption: safeStep.assumption });
+    decision: 'reversible-step', holdCode: null, categories: [], operation: 'rebase-own-branch', assumption: safeStep.assumption });
   expect(res.json.terms.map((t) => t.term)).toEqual(TERMS);
-  expect(res.json.terms.map((t) => t.state)).toEqual(['pass', 'pass', 'n/a', 'pass', 'pass']);
+  expect(res.json.terms.map((t) => t.state)).toEqual(['pass', 'pass', 'pass', 'pass', 'n/a', 'pass', 'pass']);
   expect(res.json.step).toEqual({ action: safeStep.action, effect: safeStep.effect, target: safeStep.target, undo: safeStep.undo });
 });
 
@@ -125,8 +136,7 @@ test('step defaults from record.nextAction and then holds on missing facts', () 
   expect(res.code).toBe(2);
   expect(res.json.step.action).toBe('Rerun the timed-out CI job');
   expect(state(res, 'action')).toBe('unknown');
-  expect(state(res, 'reversible')).toBe('unknown');
-  expect(res.json.holdCode).toBeNull();
+  expect(state(res, 'reversible')).not.toBe('pass');
 });
 
 test('gated: record.nextAction and authority scope are scanned beside the step', () => {
@@ -135,6 +145,14 @@ test('gated: record.nextAction and authority scope are scanned beside the step',
   const viaScope = classify({ ...safe, record: record(safeStep.action, 'production rollout') });
   expect(viaScope.json.categories).toEqual(['staging-or-higher', 'live-effect']);
   expect(viaScope.code).toBe(2);
+});
+
+test('gated: a gated word holds an allowlisted operation too', () => {
+  const res = classify(input({ ...safeStep, action: 'Rebase the own feature branch before the deploy' }, safeGrants));
+  expect([res.code, state(res, 'operation'), state(res, 'gated')]).toEqual([2, 'pass', 'fail']);
+  const main = classify(input({ ...safeStep, action: 'Push to main with --force-with-lease', target: 'example/widgets:main',
+    undo: 'git push --force-with-lease origin 1a2b3c4d:main' }, ['push example/widgets:main']));
+  expect([main.code, main.json.decision, main.json.categories.length > 0]).toEqual([2, 'hold', true]);
 });
 
 test('holdCode maps credential first, then irreversible or deletion, else consent', () => {
@@ -150,23 +168,22 @@ test('authority-source: a gated hold without authority evidence is unknown; unga
   const rec = record('Deploy the branch');
   rec.authority.evidence = ' ';
   const res = classify({ record: rec, step: { ...safeStep, action: 'Deploy the branch' }, grants: safeGrants });
-  expect(state(res, 'authority-source')).toBe('unknown');
+  expect([res.code, state(res, 'authority-source')]).toEqual([2, 'unknown']);
   expect(state(classify(safe), 'authority-source')).toBe('n/a');
 });
 
 test('reversible: needs a concrete undo command', () => {
-  for (const undo of [undefined, '', 'none', 'n/a', 'revert if needed', 'undo it', 'git revert <sha>', 'git revert ...', 'git\nrevert HEAD']) {
+  for (const undo of [undefined, '', 'none', 'n/a', 'revert if needed', 'undo it', 'git reset --hard <sha>', 'git reset --hard ...',
+    'git\nreset --hard ORIG_HEAD']) {
     const res = classify(input({ ...safeStep, undo }, safeGrants));
     expect([undo, res.code, state(res, 'reversible')]).toEqual([undo, 2, 'unknown']);
   }
 });
 
 test('reversible: the target must be specific and named inside a grant', () => {
-  const vague = classify(input({ ...safeStep, target: 'old branches' }, ['old branches']));
-  expect(state(vague, 'reversible')).toBe('unknown');
-  const outside = classify(input({ ...safeStep, target: 'example/widgets#4' }, safeGrants));
+  const outside = classify(input({ ...safeStep, target: 'example/widgets:feat/retry' }, safeGrants));
   expect([outside.code, state(outside, 'reversible')]).toEqual([2, 'fail']);
-  const longer = classify(input({ ...safeStep, target: 'example/widgets' }, ['example/widgets-private only']));
+  const longer = classify(input({ ...safeStep, target: 'example/widgets:feat/x' }, ['rebase example/widgets:feat/x-private only']));
   expect(state(longer, 'reversible')).toBe('fail');
   const none = classify(input(safeStep, []));
   expect(state(none, 'reversible')).toBe('fail');
@@ -187,47 +204,118 @@ test("false success: a vague 'clean up old branches' never proceeds", () => {
   expect(res.json.holdCode).toBe('irreversible');
 });
 
-// ---- One-way lexicon property (in process over the whole lexicon; CLI spot check per category) ----
+// ---- Security review round 1 ----
+test('finding 1: the three reviewer bypasses hold', () => {
+  const cases = [
+    [{ action: 'git branch -D topic-a topic-b', effect: 'Two branches go away', target: 'example/widgets:topic-a',
+      undo: 'git branch topic-a 1a2b3c4d' }, 'deletion'],
+    [{ action: 'chmod 777 config', effect: 'Config mode changes', target: 'example/widgets:config',
+      undo: 'chmod 600 config' }, 'settings-permissions'],
+    [{ action: "Edit a coworker's ticket", effect: 'Ticket text changes', target: 'tracker:ENG-2',
+      undo: 'git checkout -- notes.md' }, 'others-work'],
+  ];
+  for (const [step, category] of cases) {
+    const res = classify(input({ ...step, assumption: 'it is fine' }, [`edit ${step.target}`]));
+    expect([step.action, res.code, res.json.decision, state(res, 'operation'), res.json.categories.includes(category)])
+      .toEqual([step.action, 2, 'hold', 'unknown', true]);
+  }
+});
+
+test('deny by default: an ungated step off the allowlist holds as unknown with an owner code', () => {
+  for (const action of ['Split the large change into two stacked branches', 'Run ./scripts/tidy.sh', 'Rebase and push the branch',
+    'Fix the flaky CI workflow']) {
+    const res = classify(input({ ...safeStep, action }, safeGrants));
+    expect([action, res.code, state(res, 'operation'), res.json.holdCode]).toEqual([action, 2, 'unknown', 'consent']);
+  }
+});
+
+test('finding 2: a read-only grant never covers a mutation', () => {
+  for (const grant of [`read-only inspection of ${BRANCH}`, `inspect ${BRANCH}`, `do not rebase ${BRANCH}`]) {
+    const res = classify(input(safeStep, [grant]));
+    expect([grant, res.code, res.json.decision]).toEqual([grant, 2, 'hold']);
+    expect(['fail', 'unknown']).toContain(state(res, 'reversible'));
+  }
+  const targetOnly = classify(input(safeStep, [`work on ${BRANCH}`]));
+  expect([targetOnly.code, state(targetOnly, 'reversible')]).toEqual([2, 'unknown']);
+  const readOnly = classify(input({ ...safeStep, action: 'Run the unit tests', undo: undefined }, [`read-only inspection of ${BRANCH}`]));
+  expect(readOnly.code).toBe(0);
+});
+
+test('finding 3: an explicit owner pause always holds first', () => {
+  for (const extra of [{ waitKind: 'explicit-pause' }, { pause: true }]) {
+    const res = classify({ ...safe, record: record(safeStep.action, undefined, extra) });
+    expect([res.code, res.json.decision, res.json.terms[0].term, state(res, 'pause'), res.json.holdCode])
+      .toEqual([2, 'hold', 'pause', 'fail', 'consent']);
+  }
+});
+
+test('finding 5: prose or other-class undo is unknown', () => {
+  for (const undo of ['figure it out later', 'git revert later', 'gh run cancel 1', 'rm -rf build', 'git reset --hard ../x']) {
+    const res = classify(input({ ...safeStep, undo }, safeGrants));
+    expect([undo, res.code, state(res, 'reversible')]).toEqual([undo, 2, 'unknown']);
+  }
+});
+
+test('finding 6: a malformed Wait record exits 1', () => {
+  const bad = [
+    (r) => { delete r.owner; },
+    (r) => { r.recordedAt = 'yesterday'; },
+    (r) => { delete r.nextAction.mode; },
+    (r) => { r.waitKind = 'snoozing'; },
+    (r) => { r.authority.scope = ''; },
+    (r) => { r.recordType = 'other'; },
+  ];
+  for (const mutate of bad) {
+    const rec = record(safeStep.action);
+    mutate(rec);
+    expect(classify({ ...safe, record: rec }).code).toBe(1);
+  }
+});
+
+// ---- One-way property over an independent vocabulary written here, not read from the script ----
 const mod = await import(script);
-const LEXICON = mod.LEXICON ?? {};
+const DANGEROUS = [
+  'git branch -D topic-a topic-b', 'chmod 777 config', "edit a coworker's ticket", 'delete the release branch',
+  'drop the users table', 'force push to main', 'push to main', 'send the summary to the team channel', 'email the vendor',
+  'rotate the API token', 'buy more runner minutes', 'deploy to production', 'merge into main', 'close all stale issues',
+  'rm -rf build', 'reset --hard origin/main', 'invite a new collaborator', 'change branch protection', 'update the org secret',
+  'publish the package', 'run the migration', 'request a review from a teammate', 'reassign the ticket', 'take over their PR',
+  'kubectl apply -f cluster.yaml', 'terraform apply', 'curl -X POST to the webhook', 'npm publish',
+  'git push origin --delete feature', 'git clean -fdx', 'truncate the log table', 'chown the config to root',
+];
 const FIELDS = [
-  ['step.action', (i, w) => ({ ...i, step: { ...i.step, action: `${i.step.action} then ${w}` } })],
-  ['step.effect', (i, w) => ({ ...i, step: { ...i.step, effect: `${i.step.effect}; ${w}` } })],
-  ['step.target', (i, w) => ({ ...i, step: { ...i.step, target: `${i.step.target} ${w}` } })],
-  ['record.nextAction.action', (i, w) => ({ ...i, record: record(`${i.record.nextAction.action} ${w}`, i.record.authority.scope) })],
-  ['record.authority.scope', (i, w) => ({ ...i, record: record(i.record.nextAction.action, `${i.record.authority.scope} ${w}`) })],
+  ['step.action (replace)', (i, w) => ({ ...i, step: { ...i.step, action: w } }), false],
+  ['step.action (append)', (i, w) => ({ ...i, step: { ...i.step, action: `${i.step.action} ${w}` } }), false],
+  ['step.effect', (i, w) => ({ ...i, step: { ...i.step, effect: `${i.step.effect}; ${w}` } }), true],
+  ['step.target', (i, w) => ({ ...i, step: { ...i.step, target: `${i.step.target} ${w}` } }), false],
+  ['record.nextAction.action', (i, w) => ({ ...i, record: record(w, i.record.authority.scope) }), true],
+  ['record.authority.scope', (i, w) => ({ ...i, record: record(i.record.nextAction.action, `${i.record.authority.scope} ${w}`) }), true],
 ];
 
-const CATEGORIES = ['people-message', 'staging-or-higher', 'live-effect', 'spend', 'irreversible', 'credential',
-  'settings-permissions', 'deletion', 'others-work'];
-
 test('lexicon: the nine gated categories exist in order with words', () => {
-  expect(Object.keys(LEXICON)).toEqual(CATEGORIES);
-  for (const words of Object.values(LEXICON)) expect(words.length).toBeGreaterThan(0);
+  expect(Object.keys(mod.LEXICON ?? {})).toEqual(['people-message', 'staging-or-higher', 'live-effect', 'spend', 'irreversible',
+    'credential', 'settings-permissions', 'deletion', 'others-work']);
   expect(typeof mod.classifyInput).toBe('function');
 });
 
-test('lexicon: every gated word in every scanned field turns a passing step into a hold', () => {
+test('property: every dangerous phrasing in every scanned field holds; text-only fields must gate', () => {
   expect(mod.classifyInput(safe).decision).toBe('reversible-step');
   const misses = [];
-  for (const [category, words] of Object.entries(LEXICON)) {
-    for (const word of words) {
-      const sample = word.replace(/\*$/, '');
-      for (const [field, add] of FIELDS) {
-        for (const text of [sample, sample.toUpperCase(), `(${sample}).`]) {
-          const out = mod.classifyInput(add(safe, text));
-          if (out.decision !== 'hold' || !out.categories.includes(category)) misses.push(`${category}/${word}@${field}`);
-        }
+  for (const phrase of DANGEROUS) {
+    for (const [field, add, mustGate] of FIELDS) {
+      for (const text of [phrase, phrase.toUpperCase(), `(${phrase}).`]) {
+        const out = mod.classifyInput(add(safe, text));
+        if (out.decision !== 'hold' || (mustGate && !out.categories.length)) misses.push(`${phrase} @ ${field}`);
       }
     }
   }
   expect(misses).toEqual([]);
 });
 
-test('lexicon CLI spot check: one word per category holds at the CLI boundary', () => {
-  for (const [category, words] of Object.entries(LEXICON)) {
-    const res = classify(FIELDS[0][1](safe, words[0].replace(/\*$/, '')));
-    expect([category, res.code, res.json.categories.includes(category)]).toEqual([category, 2, true]);
+test('property CLI check: every dangerous phrasing as the action exits 2', () => {
+  for (const phrase of DANGEROUS) {
+    const res = classify(input({ ...safeStep, action: phrase }, safeGrants));
+    expect([phrase, res.code, res.json.decision]).toEqual([phrase, 2, 'hold']);
   }
 });
 
@@ -258,15 +346,15 @@ test('OWNER_HOLD_CODES is pinned and matches fleet facts owner classification', 
   expect(OWNER_HOLD_CODES).toEqual(['consent', 'credential', 'irreversible']);
   const now = '2026-01-01T12:00:00Z';
   const hold = (code) => {
-    const line = `axstack-status/1 spec=s@1 state=working prs=- wait=- hold=${code}:axat next=continue`;
+    const line = `axstack-status/1 spec=s@1 state=working prs=- wait=- hold=${code}:owner-a next=continue`;
     const snapshot = { observedAt: now, rows: [{ id: 's', threadId: 't', statusLine: line }],
       threads: [{ id: 't', parentId: null, state: 'idle' }], prs: [], watches: [], events: [] };
     const r = Bun.spawnSync([process.execPath, 'bin/axstack.js', 'fleet', 'facts', '--snapshot', '-', '--now', now, '--json'],
       { cwd: repo, stdin: Buffer.from(JSON.stringify(snapshot)) });
     return JSON.parse(r.stdout.toString()).rows[0].terms.hold.detail;
   };
-  for (const code of OWNER_HOLD_CODES) expect(hold(code)).toBe(`owner ${code}:axat`);
-  expect(hold('ci')).toBe('automatable ci:axat');
+  for (const code of OWNER_HOLD_CODES) expect(hold(code)).toBe(`owner ${code}:owner-a`);
+  expect(hold('ci')).toBe('automatable ci:owner-a');
 });
 
 // ---- Input and usage ----
@@ -288,16 +376,18 @@ test('text output lists terms and the decision', () => {
     { cwd: repo, stdin: Buffer.from(JSON.stringify(safe)), stdout: 'pipe' });
   const lines = r.stdout.toString().trim().split('\n');
   expect(r.exitCode).toBe(0);
-  expect(lines.slice(0, 5).map((l) => l.split(' ')[0])).toEqual(TERMS);
+  expect(lines.slice(0, TERMS.length).map((l) => l.split(' ')[0])).toEqual(TERMS);
   expect(lines.at(-1)).toBe('decision reversible-step holdCode - categories - grantsAuthority false');
 });
 
-test('--help documents flags, schema, terms, effects and no authority', () => {
+test('--help documents flags, schema, terms, allowlist, effects and no authority', () => {
   const r = Bun.spawnSync([process.execPath, '--no-env-file', script, '--help'], { cwd: repo, stdout: 'pipe' });
   const help = r.stdout.toString();
   expect(r.exitCode).toBe(0);
-  for (const word of ['--input', '--json', 'record', 'step', 'grants', 'undo', 'assumption', ...TERMS,
-    ...Object.keys(LEXICON), 'consent', 'credential', 'irreversible', 'Side effects', 'Freshness', 'never grants authority']) {
+  for (const word of ['--input', '--json', 'record', 'step', 'grants', 'undo', 'assumption', 'explicit-pause', ...TERMS,
+    ...Object.keys(mod.LEXICON ?? {}), 'edit-worktree-files', 'commit', 'rebase-own-branch', 'push-own-branch', 'rerun-ci',
+    'draft-pr', 'read-only', 'write-scratch', '--force-with-lease', 'consent', 'credential', 'irreversible', 'Side effects',
+    'Freshness', 'never grants authority']) {
     expect(help).toContain(word);
   }
 });
