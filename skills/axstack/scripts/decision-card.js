@@ -1,4 +1,4 @@
-// Read-only decision card: batch owner holds into one numbered card per owner.
+// Read-only decision card: batch owner holds into one numbered card per owner, emitted as JSON only.
 import { readFileSync } from 'node:fs';
 import { OWNER_HOLD_CODES } from './fleet.js';
 
@@ -8,10 +8,12 @@ const help = `Usage:
 batch groups owner holds into one numbered card per owner, the Recommended option first with its
 downside. Only owner hold codes consent, credential and irreversible reach a card (fleet.js's
 exported OWNER_HOLD_CODES); every other code is listed as automatable and never carded.
+Output is JSON only, one object per run: {schemaVersion:1, tool, mode, terms, grantsAuthority:false,
+  cards, automatable, deferred}. Rendering text for people belongs to the caller.
 
 Flags:
   --input FILE|-  JSON input file, or - for stdin
-  --json          print {schemaVersion:1, tool, mode, terms, grantsAuthority:false, cards, automatable, deferred}
+  --json          accepted for the shared helper CLI shape; output is always JSON
 
 Input (one JSON object; unknown keys at any level are invalid input):
   holds: [{runId, threadLink, code, owner, action, options: [{label, recommended, downside}],
@@ -176,24 +178,6 @@ export function batch(holds) {
   return { terms, cards, automatable: automatable.map(brief), deferred: deferred.map(brief) };
 }
 
-function text(result) {
-  const lines = [];
-  for (const card of result.cards ?? []) {
-    lines.push(`Decision card for ${card.owner}`);
-    for (const item of card.items) {
-      lines.push(`${item.number}. ${item.action} [${item.code}, ${item.runId}, ${item.threadLink}]`);
-      item.options.forEach((o, i) => {
-        const mark = o.recommended === true ? ' (Recommended)' : '';
-        lines.push(`   ${String.fromCharCode(97 + i)}. ${o.label}${mark}. Downside: ${o.downside}`);
-      });
-    }
-  }
-  for (const h of result.automatable) lines.push(`automatable ${h.code}:${h.owner} ${h.runId}: ${h.action}`);
-  for (const h of result.deferred) lines.push(`deferred ${h.code}:${h.owner} ${h.runId}: ${h.action}`);
-  for (const t of result.terms) if (t.state === 'unknown') lines.push(`${t.term} unknown: ${t.evidence}`);
-  return lines.join('\n');
-}
-
 export function main(argv) {
   const [mode, ...args] = argv;
   try {
@@ -206,8 +190,7 @@ export function main(argv) {
     const result = batch(readInput(opts.input));
     const out = { schemaVersion: 1, tool: 'decision-card', mode, terms: result.terms, grantsAuthority: false };
     Object.assign(out, { cards: result.cards, automatable: result.automatable, deferred: result.deferred });
-    const body = opts.json ? JSON.stringify(out) : text(result);
-    if (body) console.log(body);
+    console.log(JSON.stringify(out));
     return result.terms.every((t) => t.state === 'pass' || t.state === 'n/a') ? 0 : 2;
   } catch (error) {
     console.error(`decision-card: ${error.message}`);
