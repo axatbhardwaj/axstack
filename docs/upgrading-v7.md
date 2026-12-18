@@ -1075,7 +1075,7 @@ is the only reason for the hold.
     "pause": true,
     "dependency": {
       "kind": "delegated-tasks",
-      "id": "task-1",
+      "id": "node:delegated-task:task-1",
       "evidence": [
         "record.md"
       ],
@@ -1154,7 +1154,7 @@ for its wait kind and no longer for the key.
     "pause": false,
     "dependency": {
       "kind": "delegated-tasks",
-      "id": "task-1",
+      "id": "node:delegated-task:task-1",
       "evidence": [
         "record.md"
       ],
@@ -1234,7 +1234,7 @@ because only the missing assumption keeps it from proceeding.
     "pause": false,
     "dependency": {
       "kind": "delegated-tasks",
-      "id": "task-1",
+      "id": "node:delegated-task:task-1",
       "evidence": [
         "record.md"
       ],
@@ -1312,7 +1312,7 @@ request. 6.0.0 held that record too, and 7.0.0 classifies it.
     "pause": false,
     "dependency": {
       "kind": "delegated-tasks",
-      "id": "task-1",
+      "id": "node:delegated-task:task-1",
       "evidence": [
         "record.md"
       ],
