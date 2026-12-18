@@ -690,15 +690,15 @@ function probeScopes(cases) {
   return JSON.parse(result.stdout.toString()).map(({ scope }) => scope);
 }
 
-function* snapshotLeaves(value, path = []) {
-  if (value === null || typeof value !== 'object') {
-    yield [path, value];
-    return;
+function* snapshotPaths(value, path = []) {
+  yield [path, value];
+  if (value !== null && typeof value === 'object') {
+    for (const [key, child] of Object.entries(value)) yield* snapshotPaths(child, [...path, key]);
   }
-  for (const [key, child] of Object.entries(value)) yield* snapshotLeaves(child, [...path, key]);
 }
 
-function replaceLeaf(read, path, replacement) {
+function replaceAtPath(read, path, replacement) {
+  if (!path.length) return replacement;
   const updated = structuredClone(read);
   const parent = path.slice(0, -1).reduce((node, key) => node[key], updated);
   parent[path.at(-1)] = replacement;
@@ -713,7 +713,7 @@ function changedLeaf(read, path, value) {
   };
   const replacement = alternatives[path.at(-1)] ?? (typeof value === 'boolean' ? !value
     : typeof value === 'number' ? value + 1 : `${value}-changed`);
-  return replaceLeaf(read, path, replacement);
+  return replaceAtPath(read, path, replacement);
 }
 
 const fullSnapshot = () => liveRead({ ...armed, ...contexts(run('ci'), status('legacy', 'SUCCESS')),
@@ -722,7 +722,7 @@ const fullSnapshot = () => liveRead({ ...armed, ...contexts(run('ci'), status('l
 
 test('stable scope rejects every queried leaf change in the re-read', () => {
   const read = fullSnapshot();
-  const leaves = [...snapshotLeaves(read)];
+  const leaves = [...snapshotPaths(read)].filter(([, value]) => value === null || typeof value !== 'object');
   const cases = leaves.map(([path, value]) => ({ reads: savedPair(read, changedLeaf(read, path, value)), request: SCOPE_REQUEST }));
   const [control, ...scopes] = probeScopes([{ reads: savedPair(read), request: SCOPE_REQUEST }, ...cases]);
   const changes = leaves.flatMap(([path], index) => scopes[index] === null ? [] : [[path.join('.'), scopes[index]]]);
@@ -752,17 +752,56 @@ for (const readKey of ['pullRequest', 'recheck']) {
     }
   }
 
-  test(`hostile scalar leaf sweep: ${readKey} holds both collector entry points`, () => {
+  test(`hostile path sweep: ${readKey} holds on scalar and container replacements`, () => {
     const read = { ...fullSnapshot(), httpStatus: 200 };
-    for (const [path] of snapshotLeaves(read)) {
+    for (const [path] of snapshotPaths(read)) {
       for (const [label, value] of HOSTILE_VALUES) {
-        const reads = { ...savedPair(read), [readKey]: replaceLeaf(read, path, value) };
-        const result = evaluate(reads, SCOPE_REQUEST);
+        const reads = { ...savedPair(read), [readKey]: replaceAtPath(read, path, value) };
+        const { code, data, stderr } = live({ pr: { out: JSON.stringify(reads.pullRequest) },
+          recheck: { out: JSON.stringify(reads.recheck) } });
         const scope = stableScope(reads, SCOPE_REQUEST);
-        expect([path.join('.'), label, scope, result.blockers, allUnknown(result)])
-          .toEqual([path.join('.'), label, null, TERM_NAMES, true]);
+        const location = path.join('.') || 'read root';
+        expect([location, label, scope, code, data?.terms.map(({ term }) => term), allUnknown(data), stderr])
+          .toEqual([location, label, null, 2, TERM_NAMES, true, '']);
       }
     }
+  }, 30_000);
+}
+
+for (const value of [{}, { toString: 0 }, { at: 0 }, 7, true]) {
+  test(`malformed commits.nodes ${JSON.stringify(value)} exits 2 with JSON terms`, () => {
+    const { code, data, stderr } = collect(responses({ pr: { commits: { nodes: value } } }));
+    expect([code, data?.terms.map(({ term }) => term), data?.blockers.includes('checks'), stderr])
+      .toEqual([2, TERM_NAMES, true, '']);
+    expect(data.terms.find(({ term }) => term === 'checks').state).toBe('unknown');
+  });
+}
+
+for (const [field, raw] of [
+  ['httpStatus', '"200"'], ['httpStatus', 'true'], ['httpStatus', 'null'], ['httpStatus', '1e309'],
+  ['unavailable', '123'], ['unavailable', 'null'], ['unavailable', 'false'],
+]) {
+  test(`malformed scalar ${field} ${raw} uses fixed failure text`, () => {
+    // Keep an overflowing number on the wire, because JSON.stringify would turn Infinity into null.
+    const input = `{"pullRequest":{${JSON.stringify(field)}:${raw}},"recheck":${JSON.stringify(liveRead())}}`;
+    const { code, data, stderr } = collect(input);
+    const reason = field === 'httpStatus' ? 'HTTP malformed value' : 'unavailable: malformed value';
+    expect([code, data?.reads.pullRequest, allUnknown(data), stderr]).toEqual([2, reason, true, '']);
+  });
+}
+
+for (const value of [null, undefined]) {
+  test(`missing saved pair ${value} holds like an empty pair`, () => {
+    expect(evaluate(value)).toEqual(evaluate({}));
+  });
+}
+
+for (const readKey of ['pullRequest', 'recheck']) {
+  test(`snapshot own __proto__ field on ${readKey} differs from an absent field`, () => {
+    const reads = { ...cleanPair(), [readKey]: liveRead({ ['__proto__']: {} }) };
+    const { code, data, stderr } = collect(reads);
+    expect([code, allUnknown(data), data?.terms[0].evidence.reason, stableScope(reads, SCOPE_REQUEST), stderr])
+      .toEqual([2, true, 'pull request changed during collection: __proto__', null, '']);
   });
 }
 
