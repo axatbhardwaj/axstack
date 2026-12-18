@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 // axstack quota spend: read-only, price-weighted T3 turn spend by work type, lab and host.
+import { dlopen, FFIType, ptr } from 'bun:ffi';
 import { constants, Database } from 'bun:sqlite';
 import * as fs from 'node:fs';
 
@@ -10,6 +11,9 @@ const STALE_MS = 24 * 3600e3;
 const SKEW_MS = 5 * 60e3;
 const DAYS_MAX = 3650;
 export const NO_SIDECARS = 'WAL database without -wal and -shm sidecars; refusing to create them';
+export const LOCK_BUSY = 'database is locked by a writer; shared lock not taken';
+export const NO_LOCK = 'open file description locks unavailable on this platform; refusing to read';
+const TERMS = ['inputs', 'complete', 'fresh'];
 
 // Generic phrases only, so that no private name or work identifier ships in the default list.
 export const DEFAULT_CATEGORIES = Object.freeze([
@@ -29,10 +33,15 @@ export const help = `Usage:
 export  Opens the local T3 state database read-only and prints completed
         provider turns from the last N days that carry turnTokenUsage: title,
         first model, input, cached input, cache-creation and output tokens,
-        and thread id. It opens a file: URI with readonly_shm=1, so that
+        and thread id. Before it checks the sidecars it takes a Linux open
+        file description read lock (fcntl F_OFD_SETLK via bun:ffi and
+        libc.so.6) on SQLite's shared byte range and holds it until the read
+        ends, so that a closing writer cannot delete its -wal or -shm before
+        SQLite opens them. It opens a file: URI with readonly_shm=1, so that
         SQLite writes neither the database nor its -wal and -shm sidecars and
         still sees committed -wal data. A WAL database whose -wal or -shm is
-        absent exits 2 rather than have SQLite create them.
+        absent, a writer holding the database exclusively, or a platform
+        without these locks exits 2 before SQLite opens anything.
         --db PATH     default ~/.t3/userdata/statev2.sqlite
         --days N      integer window 1-3650, default 7
         --host LABEL  host label stored in the export, default /etc/hostname
@@ -72,12 +81,15 @@ report  Merges export files, one per host, and prints price-weighted shares.
         created, outp: non-negative safe integers}.
         Terms in order: inputs (each file readable with a valid header and a
         distinct host), complete (every row matches the row schema), fresh
-        (exportedAt within 24 hours and at most 5 minutes ahead). Evidence
+        (exportedAt within 24 hours and at most 5 minutes ahead). A term an
+        input could not be assessed for (unreadable file, invalid rows or
+        exportedAt) reads unknown; any failure found stays fail. Evidence
         names field paths only, never values.
 Exit: 0 every term passes, 1 invalid input or usage, 2 unreadable database
 or export, or a partial or stale input (terms still printed).
 Side effects: Writes nothing. Reads only the database or the named input and
-category files. No network calls, no SSH. Output never grants authority
+category files. Export holds an advisory read lock on the database file while
+it reads. No network calls, no SSH. Output never grants authority
 (grantsAuthority: false).`;
 
 const MODES = { export: ['--db', '--days', '--host', '--json'], report: ['--input', '--exclude', '--categories', '--json'] };
@@ -143,23 +155,49 @@ function defaultHost() {
   try { return fs.readFileSync('/etc/hostname', 'utf8').trim() || 'local'; } catch { return 'local'; }
 }
 
-// Header bytes 18 and 19 hold 2 in WAL mode, so that a missing sidecar is caught before SQLite would create it.
-function walWithoutSidecars(path) {
-  const header = Buffer.alloc(20);
-  const fd = fs.openSync(path, 'r');
-  try { fs.readSync(fd, header, 0, 20, 0); } finally { fs.closeSync(fd); }
-  const wal = header[18] === 2 || header[19] === 2;
-  return wal && !(fs.existsSync(`${path}-wal`) && fs.existsSync(`${path}-shm`));
+// SQLite's unix SHARED byte range, so that a closing writer cannot take EXCLUSIVE and delete its sidecars.
+const SHARED_FIRST = 0x40000002n;
+const SHARED_SIZE = 510n;
+const F_OFD_SETLK = 37;
+let fcntl = null;
+
+// An open file description lock survives SQLite closing its own descriptors, unlike a POSIX lock.
+function sharedLock(fd) {
+  if (process.platform !== 'linux' || !['x64', 'arm64'].includes(process.arch)) return NO_LOCK;
+  try {
+    fcntl ??= dlopen('libc.so.6', { fcntl: { args: [FFIType.i32, FFIType.i32, FFIType.ptr], returns: FFIType.i32 } }).symbols.fcntl;
+  } catch { return NO_LOCK; }
+  // struct flock: l_type F_RDLCK (0) and l_whence SEEK_SET (0) as i16, l_start and l_len as i64, l_pid 0.
+  const lock = Buffer.alloc(32);
+  lock.writeBigInt64LE(SHARED_FIRST, 8);
+  lock.writeBigInt64LE(SHARED_SIZE, 16);
+  return fcntl(fd, F_OFD_SETLK, ptr(lock)) === 0 ? null : LOCK_BUSY;
 }
 
-export class SidecarError extends Error {}
+export class HoldError extends Error {}
 
-// readonly_shm keeps SQLite from rebuilding the shared -shm index, so that an in-use database changes no byte.
-export function exportRows(path, days) {
-  if (walWithoutSidecars(path)) throw new SidecarError(NO_SIDECARS);
-  const uri = `file:${path.replace(/[%?#]/g, (c) => `%${c.charCodeAt(0).toString(16)}`)}?readonly_shm=1`;
-  const db = new Database(uri, constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI);
-  try { return db.query(QUERY).all(`-${days} days`); } finally { db.close(); }
+// Lock, then check, then open, so that no writer can delete a sidecar between the check and SQLite's open.
+// afterCheck runs between the check and the open, so that a test can close the last writer there.
+export function exportRows(path, days, { afterCheck = null } = {}) {
+  const fd = fs.openSync(path, 'r');
+  let db = null;
+  try {
+    const refused = sharedLock(fd);
+    if (refused) throw new HoldError(refused);
+    // Header bytes 18 and 19 hold 2 in WAL mode.
+    const header = Buffer.alloc(20);
+    fs.readSync(fd, header, 0, 20, 0);
+    const wal = header[18] === 2 || header[19] === 2;
+    if (wal && !(fs.existsSync(`${path}-wal`) && fs.existsSync(`${path}-shm`))) throw new HoldError(NO_SIDECARS);
+    afterCheck?.();
+    const uri = `file:${path.replace(/[%?#]/g, (c) => `%${c.charCodeAt(0).toString(16)}`)}?readonly_shm=1`;
+    db = new Database(uri, constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI);
+    return db.query(QUERY).all(`-${days} days`);
+  } finally {
+    db?.close();
+    // Closing a descriptor drops this process's POSIX locks on the file, so that ours closes after SQLite's.
+    fs.closeSync(fd);
+  }
 }
 
 function runExport(f) {
@@ -168,7 +206,7 @@ function runExport(f) {
   let rows;
   try { rows = exportRows(path, f['--days']); }
   catch (error) {
-    const evidence = error instanceof SidecarError ? NO_SIDECARS : 'database unreadable';
+    const evidence = error instanceof HoldError ? error.message : 'database unreadable';
     return { code: 2, out: { ...base, terms: [{ term: 'database', state: 'fail', evidence }] } };
   }
   const doc = { format: FORMAT, host: f['--host'] ?? defaultHost(), days: f['--days'], exportedAt: new Date().toISOString(), rows };
@@ -233,22 +271,31 @@ export function documentProblems(doc) {
 // Loads every input and grades it, so that a bad file is reported as a term rather than a crash.
 export function loadInputs(paths, now) {
   const docs = [];
-  const bad = { inputs: [], complete: [], fresh: [] };
+  const found = { inputs: [], complete: [], fresh: [] };
+  const skipped = { inputs: [], complete: [], fresh: [] };
   const hosts = new Set();
   paths.forEach((path, i) => {
+    const at = `input ${i + 1}`;
     let doc;
-    try { doc = JSON.parse(fs.readFileSync(path, 'utf8')); } catch { bad.inputs.push(`input ${i + 1} unreadable`); return; }
+    try { doc = JSON.parse(fs.readFileSync(path, 'utf8')); }
+    catch { found.inputs.push(`${at}: unreadable`); skipped.complete.push(at); skipped.fresh.push(at); return; }
     const { header, rows } = documentProblems(doc);
-    if (header.length) { bad.inputs.push(`input ${i + 1}: ${header.join(', ')}`); return; }
-    if (hosts.has(doc.host)) { bad.inputs.push(`input ${i + 1}: host repeated`); return; }
-    hosts.add(doc.host);
-    if (rows.length) bad.complete.push(`input ${i + 1}: ${rows.join(', ')}`);
-    const at = Date.parse(doc.exportedAt);
-    if (now - at > STALE_MS || at - now > SKEW_MS) bad.fresh.push(`input ${i + 1}: exportedAt stale`);
-    docs.push(doc);
+    const repeated = !header.length && hosts.has(doc.host);
+    if (header.length) found.inputs.push(`${at}: ${header.join(', ')}`);
+    else if (repeated) found.inputs.push(`${at}: host repeated`);
+    else hosts.add(doc.host);
+    // Each term is judged on what this input can show, so that an early failure never reads as pass elsewhere.
+    if (rows.length) found.complete.push(`${at}: ${rows.join(', ')}`);
+    else if (!Array.isArray(doc?.rows)) skipped.complete.push(at);
+    if (isObject(doc) && isWriterTime(doc.exportedAt)) {
+      const ms = Date.parse(doc.exportedAt);
+      if (now - ms > STALE_MS || ms - now > SKEW_MS) found.fresh.push(`${at}: exportedAt stale`);
+    } else skipped.fresh.push(at);
+    if (!header.length && !repeated) docs.push(doc);
   });
-  const terms = ['inputs', 'complete', 'fresh'].map((term) => ({ term, state: bad[term].length ? 'fail' : 'pass',
-    evidence: bad[term].length ? bad[term].join('; ') : `${paths.length} inputs` }));
+  const terms = TERMS.map((term) => ({ term,
+    state: found[term].length ? 'fail' : skipped[term].length ? 'unknown' : 'pass',
+    evidence: [...found[term], ...skipped[term].map((at) => `${at}: not assessed`)].join('; ') || `${paths.length} inputs` }));
   return { docs, terms };
 }
 
