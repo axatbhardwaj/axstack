@@ -12,9 +12,10 @@ const runtimes = new Map([
 ]);
 const all = [...runtimes.values()];
 
-function names(files) {
+// List Markdown names in a profile directory, or null when it is absent.
+export function listMarkdown(files, directory) {
   const stat = files.inspect(directory);
-  if (!stat) return [];
+  if (!stat) return null;
   requireSafe(stat.isDirectory());
   const path = `${files.home}/${directory}`;
   const fd = openSync(path, constants.O_DIRECTORY | constants.O_NOFOLLOW);
@@ -30,18 +31,26 @@ function names(files) {
   }
 }
 
-function parse(name, text) {
+// Parse a closed front matter set, because unknown keys cannot be routed safely.
+export function frontMatter(text, keys) {
   const lines = text.split(/\r?\n/);
   const end = lines.indexOf('---', 1);
-  requireSafe(lines[0] === '---' && end > 1 && lines.slice(end + 1).join('\n').trim());
+  const body = lines.slice(end + 1).join('\n');
+  requireSafe(lines[0] === '---' && end > 1 && body.trim());
+  const pattern = new RegExp(`^(${keys.join('|')}):[ \\t]+(.+)$`);
   const fields = new Map();
   for (const line of lines.slice(1, end)) {
-    const match = /^(when|inline|runtimes):[ \t]+(.+)$/.exec(line);
+    const match = pattern.exec(line);
     requireSafe(match && !fields.has(match[1]) && match[2].trim());
     const value = match[2].trim();
     requireSafe(!/\p{Cc}/u.test(value));
     fields.set(match[1], value);
   }
+  return { fields, body };
+}
+
+function parse(name, text) {
+  const { fields } = frontMatter(text, ['when', 'inline', 'runtimes']);
   const when = fields.get('when');
   const inline = fields.get('inline');
   const targets = fields.get('runtimes')?.split(',').map(value => value.trim()) ?? all;
@@ -52,7 +61,7 @@ function parse(name, text) {
 }
 
 export function readModules(files) {
-  return names(files).map(name => {
+  return (listMarkdown(files, directory) ?? []).map(name => {
     requireSafe(/^[a-z0-9][a-z0-9_-]*\.md$/.test(name));
     return parse(name, profileText(files, `modules/${name.slice(0, -3)}`));
   });
