@@ -2,6 +2,9 @@
 // and a read-time observation. Pure with no I/O, because callers own probes
 // and clocks. Every answer is `eligible`, `unknown` or `excluded` with a reason.
 
+// Card hosts share one name grammar with host card files, so that the two cannot drift.
+import { validHostname } from './context-hosts.js';
+
 // Task classes a host card can accept or deny.
 export const TASK_CLASSES = Object.freeze([
   'browser-test',
@@ -55,13 +58,14 @@ function nameList(value) {
   return names;
 }
 
-// A card must name its host and list task classes as string arrays, because a
-// malformed list could throw or grant a task by accident.
+// A card must name its host in the card name grammar and list task classes as
+// string arrays, because a reserved name like _invalid must never pass as a
+// real host and a malformed list could throw or grant a task by accident.
 // A card's own fields copied into fresh arrays, or null when malformed.
 function readCard(card) {
   const accepts = nameList(card.accepts);
   const denies = nameList(card.denies);
-  return isName(card.host) && accepts && denies ? { host: card.host, accepts, denies } : null;
+  return validHostname(card.host) !== null && accepts && denies ? { host: card.host, accepts, denies } : null;
 }
 
 function observationProblem(card, observation, nowMs, maxAgeMs) {
