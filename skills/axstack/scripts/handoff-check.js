@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { CLASSES } from './hold-check.js';
 import { decodeUtf8, githubPrUrl, repoSlug } from './lib/strict-input.js';
 import { parseExpect } from './tracker-receipt.js';
-import { validateWaitRecord } from './wait-record.js';
+import { validateWaitRecord, validId } from './wait-record.js';
 
 export const TERMS = ['hold', 'tracker', 'consent', 'forge', 'record'];
 const MAX_INPUT_BYTES = 6 * 1024 * 1024;
@@ -72,8 +72,9 @@ Allow list: digits only in named slots. A digit run appears only in a fixed slot
     launch id      mcp:launch:<64 hex> (producer fixtures)
     T3 link        t3-thread://<token>[/<token>] (wait-record.js threadLink) or t3-thread://v2/<uuid>/<uuid or
                    launch id> (launch-check.js)
-    instant        RFC 3339 (wait-record.js instant)
-    run id         run:thread:<uuid | mcp%3Alaunch%3A<64 hex> | encoded delegated-task thread>:ordinal:N (fixtures)
+    instant        exactly what wait-record.js's instant predicate accepts (RFC 3339 with a finite date)
+    run id         run:thread:<uuid | mcp%3Alaunch%3A<64 hex> | encoded delegated-task thread>:ordinal:N that is also
+                   a wait-record.js validId (fixtures)
     label          step request labels: YYYYMMDD-<token>, <token>, step-N and aN segments joined by : (fixtures)
     node id        node:delegated-task:command%3Amcp%3A<uuid>%3A(delegate-task|thread-send)%3A<uuid or label
                    joined by %253A> (launch-check.test.js delegated-task:command%3Amcp%3A<parent>%3A...<child>)
@@ -232,9 +233,6 @@ const ROWS = [
   UUID,
   LAUNCH,
   `t3-thread://(?:v2/${UUID}/(?:${UUID}|${LAUNCH})|${TOKEN}(?::${TOKEN})?(?:/${TOKEN}(?::${TOKEN})?)?)`,
-  '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})',
-  `run:thread:(?:${UUID}|mcp%3Alaunch%3A[0-9a-f]{64}|thread%3Adelegated-task%3Acommand%253Amcp%253A${UUID}%253A${VERB}%253A`
-    + `(?:${UUID}|${label('%25253A')})):ordinal:[0-9]+`,
   label(':'),
   `node:delegated-task:command%3Amcp%3A${UUID}%3A${VERB}%3A(?:${UUID}|${label('%253A')})`,
   `scheduled-task:command:mcp:${UUID}:schedule-task:${label('%3A')}`,
@@ -242,12 +240,20 @@ const ROWS = [
   '[0-9a-f]{40}',
 ];
 const NON_PR = new RegExp(`^(?:${ROWS.join('|')})$`);
+// Rows naming a form an owner already validates also pass the owner's own check, so that this helper never accepts
+// a value its owner rejects: an instant is exactly what wait-record.js's instant predicate accepts (validateWaitRecord
+// names recordedAt precisely when it rejects the value), and a run id must also be a wait-record.js validId.
+const ownerInstant = (value) => !validateWaitRecord({ recordedAt: value }).includes('recordedAt');
+const RUN_ID = new RegExp(`^run:thread:(?:${UUID}|mcp%3Alaunch%3A[0-9a-f]{64}|thread%3Adelegated-task%3Acommand%253Amcp%253A`
+  + `${UUID}%253A${VERB}%253A(?:${UUID}|${label('%25253A')})):ordinal:[0-9]+$`);
 
 // comparable: only a githubPrUrl, its digits kept as a string. other: a full match of one row. Else unresolved.
 export function classifyPointer(value) {
   const pr = githubPrUrl(value);
   if (pr) return { kind: 'pr', key: prKey(`${pr.repo.owner}/${pr.repo.name}`, pr.pr) };
-  return { kind: NON_PR.test(value) ? 'other' : 'unresolved' };
+  // The year prefilter only narrows: the owner's predicate alone decides which instants pass.
+  const other = NON_PR.test(value) || (/^[0-9]{4}-/.test(value) && ownerInstant(value)) || (RUN_ID.test(value) && validId(value));
+  return { kind: other ? 'other' : 'unresolved' };
 }
 
 // Tracker rows, used only on a receipt tracker-receipt verified against --expect, so that a Linear or Notion item is
