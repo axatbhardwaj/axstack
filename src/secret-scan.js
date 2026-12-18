@@ -9,9 +9,11 @@ const RULES = [
   ['aws-access-key', /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/],
   ['slack-token', /\bxox[abpr]-[A-Za-z0-9-]{10,}/],
   ['npm-token', /\bnpm_[A-Za-z0-9]{36}\b/],
-  ['private-key', /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/],
+  ['private-key', /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/],
   ['jwt', /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/],
   ['op-reference', /\bop:\/\/[^\s'"]+/],
+  // A password in URL userinfo, as in scheme://user:password@host; every part is bounded.
+  ['url-credentials', /\b[a-z][a-z0-9+.-]{0,31}:\/\/[^\s/:@'"]{0,256}:[^\s/@'"]{1,256}@/i],
   // HTTP header syntax only: the colon follows the name directly and a scheme precedes the value.
   ['authorization-header', /(?:^|[\s'"])authorization:[ \t]*(?:bearer|basic|token|digest)[ \t]+[^\s'"]+/i],
 ];
