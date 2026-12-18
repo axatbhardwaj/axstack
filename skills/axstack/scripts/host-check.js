@@ -9,6 +9,7 @@ import { parseObservation, PROBE } from '../../../src/host-capabilities.js';
 import { classify, TASK_CLASSES } from '../../../src/host-placement.js';
 import { harnessLocations } from '../../../src/locations.js';
 import { join, resolve } from '../../../src/posixpath.js';
+import { parseTomlStrict } from './toml-strict.js';
 
 export const BASELINE_TOOLS = Object.freeze(['bun', 'git', 'gh', 'axstack']);
 export const READERS = Object.freeze([
@@ -256,7 +257,7 @@ export function parseJsonMcpServers(text, { allowMcpKey = false } = {}) {
 
 export function parseTomlMcpServers(text) {
   let data;
-  try { data = Bun.TOML.parse(text); } catch { return { ok: false }; }
+  try { data = parseTomlStrict(text); } catch { return { ok: false }; }
   if (!isRecord(data)) return { ok: false };
   const raw = data.mcp_servers;
   if (raw === undefined) return { ok: true, servers: [] };
