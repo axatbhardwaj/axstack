@@ -6,11 +6,11 @@ import { assertAllowed, BLOCKED, modelSpec } from './quota-pick.js';
 // Author bindings per mode as [model key, effort]. Every other slot is fixed across modes.
 const AUTHORS = Object.freeze({
   standard: { openai: ['astra', 'medium'], google: ['neon', 'medium'] },
-  budget: { openai: ['sol', 'high'], google: ['hydrogen', 'medium'] }, // Sol binds authors only
+  budget: { openai: ['sol', 'high'], google: ['helium', 'medium'] }, // Sol binds authors only
 });
 const REVIEW_LAB = 'claude';
 // Google race authors bind under a scope that no other role can claim, so that their medium binding stays race-only.
-const RACE_SCOPED = new Set(['neon', 'hydrogen']);
+const RACE_SCOPED = new Set(['neon', 'helium']);
 // Fixed hold codes, so that resolver text such as account names or paths never reaches a gap.
 const HOLD_CODES = new Set(['catalog', 'capability', 'instance', 'policy', 'unavailable']);
 // Pool states a slot may bind on. Blocked states hold by name and anything else is invalid.
@@ -136,6 +136,11 @@ export function planGaps(plan) {
     const recs = plan.slots.filter((s) => s?.slot === spec.slot);
     if (recs.length !== 1) { gaps.push(`${spec.slot}: ${recs.length ? 'duplicate' : 'missing'}`); continue; }
     const rec = recs[0];
+    // Validate old budget plans against their original pin, because in-flight runs predate Helium.
+    if (plan.mode === 'budget' && spec.slot === 'author-google' && rec.key === 'hydrogen') {
+      spec.key = 'hydrogen';
+      spec.model = modelSpec('hydrogen').model;
+    }
     const keys = [...new Set([...Object.keys(spec), ...Object.keys(rec)])].filter((k) => !BINDING.includes(k));
     const field = keys.find((k) => !same(rec[k], spec[k]));
     const gap = rec.effort !== spec.effort ? `effort is not ${spec.effort}`
