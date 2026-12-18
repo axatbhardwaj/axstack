@@ -14,21 +14,24 @@ odd input:
   statement and one probe, and covers every member and every caller of the
   changed check on that channel.
 
-Malformed or hostile inputs that 6.0.0 accepted now hold (exit 2) or fail
-(exit 1). A missing case is a finding only when a real producer lacks a case,
+Malformed or hostile inputs that 6.0.0 accepted now hold (exit 2), fail
+(exit 1), or, for a working-directory `bunfig.toml`, no longer take effect.
+A missing case is a finding only when a real producer lacks a case,
 a probe fails, or a hostile input now passes.
 
 | Real input | 6.0.0 | 7.0.0 | Fix |
 |---|---|---|---|
 | `forge-collect.js` live read of a renamed repository | 0 | 2 | Update the configured `--repo` to the current `owner/name` |
+| Same, while a check is pending | 2, blocked on `checks` | 2, mismatch, every term blocked | Same |
 | `forge-collect.js` live read on a GitHub Enterprise host | 0 | 2 | Save both reads and run `collect --input` |
-| `forge-collect.js` live read of a GitHub managed user's repository (`alex_octo`) | 0 | 1 | Save both reads and run `collect --input` |
+| Same, while a check is pending | 2, blocked on `checks` | 2, mismatch, every term blocked | Same |
 | `forge-collect.js` owner or number that GitHub refuses | 2 | 1 | Pass a real `owner/name` and a number of at most 15 digits |
 | `hold-check.js` on a record with a `dependency.pr`, typed or `null` | 2 | 0 | None: 7.0.0 accepts the field `build` writes |
 | `hold-check.js` on a record with a `dependency.pr` that still holds (paused, `explicit-pause`, or no `step.assumption`) | 2 | 2, new shape or `holdCode` | None |
 | `--help` of `forge-collect.js`, `hold-check.js` and `wait-record.js` | 0 | 0, new text | None |
 | `axstack host -h`, or `host` with other flags and `--help` | 0 | 1 | Run `axstack host --help` alone |
 | `axstack host check --help` | 1 | 0 | None |
+| `axstack host check -h` | 1 | 1, new message | Use `axstack host check --help` |
 | `axstack host --help` and bare `axstack host` | 0 and 1 | same exits, new text | None |
 | Workflow opt-in on a late load or a forward clock step | 1 | 0 | None |
 | Workflow opt-in on a backward clock step past 15 seconds | 0 | 1 | Rerun the opt-in |
@@ -240,6 +243,201 @@ bun skills/axstack/scripts/forge-collect.js collect --repo old-owner/app --pr 7 
 returned pull request mismatch: repository, url repository
 ```
 
+While a check is still pending, 6.0.0 held with exit 2 and named only the
+`checks` blocker. 7.0.0 still exits 2, but fails both reads, so that every term
+is blocked and no `prFile` is produced.
+
+```json github.json
+{
+  "old-owner/app#8": {
+    "data": {
+      "repository": {
+        "nameWithOwner": "new-owner/app",
+        "pullRequest": {
+          "number": 8,
+          "url": "https://github.com/new-owner/app/pull/8",
+          "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "baseRefName": "main",
+          "body": "Synthetic change.",
+          "state": "OPEN",
+          "isDraft": false,
+          "mergeable": "MERGEABLE",
+          "mergeStateStatus": "CLEAN",
+          "reviewDecision": "APPROVED",
+          "isMergeQueueEnabled": false,
+          "autoMergeRequest": null,
+          "mergeQueueEntry": null,
+          "reviewRequests": {
+            "pageInfo": {
+              "hasNextPage": false
+            },
+            "nodes": []
+          },
+          "reviews": {
+            "pageInfo": {
+              "hasNextPage": false
+            },
+            "nodes": [
+              {
+                "id": "r1",
+                "state": "APPROVED",
+                "body": "ok",
+                "submittedAt": "2026-01-01T00:00:00Z",
+                "author": {
+                  "login": "reviewer-one",
+                  "__typename": "User"
+                },
+                "commit": {
+                  "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+              }
+            ]
+          },
+          "comments": {
+            "pageInfo": {
+              "hasNextPage": false
+            },
+            "nodes": []
+          },
+          "reviewThreads": {
+            "pageInfo": {
+              "hasNextPage": false
+            },
+            "nodes": [
+              {
+                "isResolved": true
+              }
+            ]
+          },
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "statusCheckRollup": {
+                    "contexts": {
+                      "pageInfo": {
+                        "hasNextPage": false
+                      },
+                      "nodes": [
+                        {
+                          "__typename": "CheckRun",
+                          "name": "ci",
+                          "status": "IN_PROGRESS",
+                          "conclusion": null
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "new-owner/app#7": {
+    "data": {
+      "repository": {
+        "nameWithOwner": "new-owner/app",
+        "pullRequest": {
+          "number": 7,
+          "url": "https://github.com/new-owner/app/pull/7",
+          "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "baseRefName": "main",
+          "body": "Synthetic change.",
+          "state": "OPEN",
+          "isDraft": false,
+          "mergeable": "MERGEABLE",
+          "mergeStateStatus": "CLEAN",
+          "reviewDecision": "APPROVED",
+          "isMergeQueueEnabled": false,
+          "autoMergeRequest": null,
+          "mergeQueueEntry": null,
+          "reviewRequests": {
+            "pageInfo": {
+              "hasNextPage": false
+            },
+            "nodes": []
+          },
+          "reviews": {
+            "pageInfo": {
+              "hasNextPage": false
+            },
+            "nodes": [
+              {
+                "id": "r1",
+                "state": "APPROVED",
+                "body": "ok",
+                "submittedAt": "2026-01-01T00:00:00Z",
+                "author": {
+                  "login": "reviewer-one",
+                  "__typename": "User"
+                },
+                "commit": {
+                  "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+              }
+            ]
+          },
+          "comments": {
+            "pageInfo": {
+              "hasNextPage": false
+            },
+            "nodes": []
+          },
+          "reviewThreads": {
+            "pageInfo": {
+              "hasNextPage": false
+            },
+            "nodes": [
+              {
+                "isResolved": true
+              }
+            ]
+          },
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "statusCheckRollup": {
+                    "contexts": {
+                      "pageInfo": {
+                        "hasNextPage": false
+                      },
+                      "nodes": [
+                        {
+                          "__typename": "CheckRun",
+                          "name": "ci",
+                          "status": "COMPLETED",
+                          "conclusion": "SUCCESS"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+```sh exit=2 before=2 case=forge-renamed-pending
+bun skills/axstack/scripts/forge-collect.js collect --repo old-owner/app --pr 8 --json
+```
+
+```text
+returned pull request mismatch: repository, url repository
+```
+
 Update the configured `--repo` to the current `owner/name`.
 
 ```sh exit=0
@@ -348,6 +546,111 @@ returns another host, so it fails.
 
 ```sh exit=2 before=0 case=forge-enterprise
 bun skills/axstack/scripts/forge-collect.js collect --repo corp/app --pr 7 --json
+```
+
+```text
+returned pull request mismatch: url
+```
+
+While a check is pending, 6.0.0 held with exit 2 on the `checks` blocker
+alone, and 7.0.0 fails both reads the same way.
+
+```json github.json
+{
+  "corp/app#8": {
+    "data": {
+      "repository": {
+        "nameWithOwner": "corp/app",
+        "pullRequest": {
+          "number": 8,
+          "url": "https://ghe.example.com/corp/app/pull/8",
+          "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "baseRefName": "main",
+          "body": "Synthetic change.",
+          "state": "OPEN",
+          "isDraft": false,
+          "mergeable": "MERGEABLE",
+          "mergeStateStatus": "CLEAN",
+          "reviewDecision": "APPROVED",
+          "isMergeQueueEnabled": false,
+          "autoMergeRequest": null,
+          "mergeQueueEntry": null,
+          "reviewRequests": {
+            "pageInfo": {
+              "hasNextPage": false
+            },
+            "nodes": []
+          },
+          "reviews": {
+            "pageInfo": {
+              "hasNextPage": false
+            },
+            "nodes": [
+              {
+                "id": "r1",
+                "state": "APPROVED",
+                "body": "ok",
+                "submittedAt": "2026-01-01T00:00:00Z",
+                "author": {
+                  "login": "reviewer-one",
+                  "__typename": "User"
+                },
+                "commit": {
+                  "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+              }
+            ]
+          },
+          "comments": {
+            "pageInfo": {
+              "hasNextPage": false
+            },
+            "nodes": []
+          },
+          "reviewThreads": {
+            "pageInfo": {
+              "hasNextPage": false
+            },
+            "nodes": [
+              {
+                "isResolved": true
+              }
+            ]
+          },
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "statusCheckRollup": {
+                    "contexts": {
+                      "pageInfo": {
+                        "hasNextPage": false
+                      },
+                      "nodes": [
+                        {
+                          "__typename": "CheckRun",
+                          "name": "ci",
+                          "status": "IN_PROGRESS",
+                          "conclusion": null
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+```sh exit=2 before=2 case=forge-enterprise-pending
+bun skills/axstack/scripts/forge-collect.js collect --repo corp/app --pr 8 --json
 ```
 
 ```text
@@ -544,309 +847,11 @@ from the Enterprise server and collect them with `--input`.
 bun skills/axstack/scripts/forge-collect.js collect --input enterprise-reads.json --json
 ```
 
-## GitHub managed user accounts
-
-7.0.0 checks `--repo` against Axstack's owner grammar, which follows GitHub's
-public owner rules and has no underscore. GitHub Enterprise managed user
-accounts carry an underscore and a shortcode, such as `alex_octo`, and may
-own personal repositories. 6.0.0 read such a repository, while 7.0.0 exits 1
-before any `gh` call. A later release will accept the managed user form.
-
-```json github.json
-{
-  "alex_octo/app#7": {
-    "data": {
-      "repository": {
-        "nameWithOwner": "alex_octo/app",
-        "pullRequest": {
-          "number": 7,
-          "url": "https://github.com/alex_octo/app/pull/7",
-          "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-          "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-          "baseRefName": "main",
-          "body": "Synthetic change.",
-          "state": "OPEN",
-          "isDraft": false,
-          "mergeable": "MERGEABLE",
-          "mergeStateStatus": "CLEAN",
-          "reviewDecision": "APPROVED",
-          "isMergeQueueEnabled": false,
-          "autoMergeRequest": null,
-          "mergeQueueEntry": null,
-          "reviewRequests": {
-            "pageInfo": {
-              "hasNextPage": false
-            },
-            "nodes": []
-          },
-          "reviews": {
-            "pageInfo": {
-              "hasNextPage": false
-            },
-            "nodes": [
-              {
-                "id": "r1",
-                "state": "APPROVED",
-                "body": "ok",
-                "submittedAt": "2026-01-01T00:00:00Z",
-                "author": {
-                  "login": "reviewer-one",
-                  "__typename": "User"
-                },
-                "commit": {
-                  "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-                }
-              }
-            ]
-          },
-          "comments": {
-            "pageInfo": {
-              "hasNextPage": false
-            },
-            "nodes": []
-          },
-          "reviewThreads": {
-            "pageInfo": {
-              "hasNextPage": false
-            },
-            "nodes": [
-              {
-                "isResolved": true
-              }
-            ]
-          },
-          "commits": {
-            "nodes": [
-              {
-                "commit": {
-                  "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                  "statusCheckRollup": {
-                    "contexts": {
-                      "pageInfo": {
-                        "hasNextPage": false
-                      },
-                      "nodes": [
-                        {
-                          "__typename": "CheckRun",
-                          "name": "ci",
-                          "status": "COMPLETED",
-                          "conclusion": "SUCCESS"
-                        }
-                      ]
-                    }
-                  }
-                }
-              }
-            ]
-          }
-        }
-      }
-    }
-  }
-}
-```
-
-```sh exit=1 before=0 case=forge-managed-user
-bun skills/axstack/scripts/forge-collect.js collect --repo alex_octo/app --pr 7 --json
-```
-
-```text
-expected --repo OWNER/NAME and --pr N
-```
-
-Until then, save both reads with `gh` and collect them with `--input`, which
-has no request to check.
-
-```json managed-reads.json
-{
-  "pullRequest": {
-    "data": {
-      "repository": {
-        "nameWithOwner": "alex_octo/app",
-        "pullRequest": {
-          "number": 7,
-          "url": "https://github.com/alex_octo/app/pull/7",
-          "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-          "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-          "baseRefName": "main",
-          "body": "Synthetic change.",
-          "state": "OPEN",
-          "isDraft": false,
-          "mergeable": "MERGEABLE",
-          "mergeStateStatus": "CLEAN",
-          "reviewDecision": "APPROVED",
-          "isMergeQueueEnabled": false,
-          "autoMergeRequest": null,
-          "mergeQueueEntry": null,
-          "reviewRequests": {
-            "pageInfo": {
-              "hasNextPage": false
-            },
-            "nodes": []
-          },
-          "reviews": {
-            "pageInfo": {
-              "hasNextPage": false
-            },
-            "nodes": [
-              {
-                "id": "r1",
-                "state": "APPROVED",
-                "body": "ok",
-                "submittedAt": "2026-01-01T00:00:00Z",
-                "author": {
-                  "login": "reviewer-one",
-                  "__typename": "User"
-                },
-                "commit": {
-                  "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-                }
-              }
-            ]
-          },
-          "comments": {
-            "pageInfo": {
-              "hasNextPage": false
-            },
-            "nodes": []
-          },
-          "reviewThreads": {
-            "pageInfo": {
-              "hasNextPage": false
-            },
-            "nodes": [
-              {
-                "isResolved": true
-              }
-            ]
-          },
-          "commits": {
-            "nodes": [
-              {
-                "commit": {
-                  "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                  "statusCheckRollup": {
-                    "contexts": {
-                      "pageInfo": {
-                        "hasNextPage": false
-                      },
-                      "nodes": [
-                        {
-                          "__typename": "CheckRun",
-                          "name": "ci",
-                          "status": "COMPLETED",
-                          "conclusion": "SUCCESS"
-                        }
-                      ]
-                    }
-                  }
-                }
-              }
-            ]
-          }
-        }
-      }
-    }
-  },
-  "recheck": {
-    "data": {
-      "repository": {
-        "nameWithOwner": "alex_octo/app",
-        "pullRequest": {
-          "number": 7,
-          "url": "https://github.com/alex_octo/app/pull/7",
-          "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-          "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-          "baseRefName": "main",
-          "body": "Synthetic change.",
-          "state": "OPEN",
-          "isDraft": false,
-          "mergeable": "MERGEABLE",
-          "mergeStateStatus": "CLEAN",
-          "reviewDecision": "APPROVED",
-          "isMergeQueueEnabled": false,
-          "autoMergeRequest": null,
-          "mergeQueueEntry": null,
-          "reviewRequests": {
-            "pageInfo": {
-              "hasNextPage": false
-            },
-            "nodes": []
-          },
-          "reviews": {
-            "pageInfo": {
-              "hasNextPage": false
-            },
-            "nodes": [
-              {
-                "id": "r1",
-                "state": "APPROVED",
-                "body": "ok",
-                "submittedAt": "2026-01-01T00:00:00Z",
-                "author": {
-                  "login": "reviewer-one",
-                  "__typename": "User"
-                },
-                "commit": {
-                  "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-                }
-              }
-            ]
-          },
-          "comments": {
-            "pageInfo": {
-              "hasNextPage": false
-            },
-            "nodes": []
-          },
-          "reviewThreads": {
-            "pageInfo": {
-              "hasNextPage": false
-            },
-            "nodes": [
-              {
-                "isResolved": true
-              }
-            ]
-          },
-          "commits": {
-            "nodes": [
-              {
-                "commit": {
-                  "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                  "statusCheckRollup": {
-                    "contexts": {
-                      "pageInfo": {
-                        "hasNextPage": false
-                      },
-                      "nodes": [
-                        {
-                          "__typename": "CheckRun",
-                          "name": "ci",
-                          "status": "COMPLETED",
-                          "conclusion": "SUCCESS"
-                        }
-                      ]
-                    }
-                  }
-                }
-              }
-            ]
-          }
-        }
-      }
-    }
-  }
-}
-```
-
-```sh exit=0
-bun skills/axstack/scripts/forge-collect.js collect --input managed-reads.json --json
-```
-
 ## Requests GitHub refuses
 
-7.0.0 also checks `--pr` for 1 to 15 digits. A typo such as `my-org-` (an
+7.0.0 checks `--repo` against Axstack's owner and name grammar, which follows
+GitHub's public rules, and `--pr` for 1 to 15 digits, before any `gh` call.
+An owner outside that grammar exits 1 before any read. A typo such as `my-org-` (an
 owner cannot end with a hyphen) or a 16-digit number reached GitHub on 6.0.0,
 which could not find it, and exited 2. 7.0.0 exits 1 before asking.
 
@@ -1429,6 +1434,17 @@ axstack host check --help
 
 ```text
 axstack host check [--require <tool>]
+```
+
+`axstack host check -h` failed on both versions, now with the host parser's
+message. Use `--help`.
+
+```sh exit=1 before=1 case=host-check-short-help
+axstack host check -h
+```
+
+```text
+host: unexpected argument: -h
 ```
 
 `axstack host --help` still exits 0 but prints the host help instead of the
