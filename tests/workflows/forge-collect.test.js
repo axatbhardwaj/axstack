@@ -613,7 +613,8 @@ for (const [name, read, field] of URL_CASES) {
   });
 }
 
-for (const [name, read, field] of URL_CASES.slice(0, 2)) {
+// Stable on both reads is the reviewer's trigger: the snapshot gate cannot catch it.
+for (const [name, read, field] of URL_CASES) {
   test(`returned URL: ${name} on both reads exits 2 naming ${field} and no value`, () => {
     const { code, data } = live({ pr: read, recheck: read });
     expect([code, data?.prFile, data?.reads.pullRequest]).toEqual([2, null, `returned pull request mismatch: ${field}`]);
