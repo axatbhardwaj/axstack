@@ -31,7 +31,7 @@ const CATS = [['Status', /status|monitor/i], ['Reviews', /review/i], ['Planning'
 function oracle(docs, exclude) {
   const weight = (r) => Math.max(r.inp - r.cached - r.created, 0) + 1.25 * r.created + 0.1 * r.cached + 5 * r.outp;
   const labOf = (m) => (/^claude/.test(m ?? '') ? 'Claude' : /^gpt/.test(m ?? '') ? 'OpenAI'
-    : /^gemini/.test(m ?? '') ? 'Google' : 'Other');
+    : /^gemini-4-(neon|hydrogen)\b/.test(m ?? '') ? 'Google' : 'Other');
   const kind = (t) => CATS.find(([, rx]) => rx.test(t ?? ''))?.[0] ?? 'Building';
   const sums = { work: new Map(), labs: new Map(), hosts: new Map() };
   const add = (m, k, v) => m.set(k, (m.get(k) ?? 0) + v);
@@ -62,6 +62,7 @@ const docsA = () => [
     row('Second review pass', 'gpt-6.1-terra', 600000, 590000, 0, 2000),
     row('Kitchen recipe chat', 'claude-opus-5-5', 800000, 100000, 0, 40000),
     row('Planning notes', 'other-model', 70000, 0, 0, 1000),
+    row('Hydrogen pass', 'gemini-4-hydrogen-medium', 90000, 10000, 0, 500),
   ]),
 ];
 const categories = JSON.stringify(CATS.map(([name, rx]) => [name, rx.source]));
@@ -71,7 +72,7 @@ test('--help documents modes, flags, formats, weights, side effects and exit cod
   expect(code).toBe(0);
   for (const word of ['export', 'report', '--db', '--days', '--host', '--input', '--exclude', '--categories', '--json',
     'axstack-spend-export/1', 'statev2.sqlite', 'read-only', 'x1', 'x1.25', 'x0.1', 'x5', 'Building', 'claude', 'gpt',
-    'gemini', 'Exit', '0', '1', '2', 'grantsAuthority', 'Writes nothing', 'network', '24 hours', 'case-insensitive',
+    'gemini-4-neon', 'gemini-4-hydrogen', 'Exit', '0', '1', '2', 'grantsAuthority', 'Writes nothing', 'network', '24 hours', 'case-insensitive',
   ]) expect(out).toContain(word);
   const wired = Bun.spawnSync([process.execPath, quota, 'spend', '--help'], { env: { PATH: process.env.PATH, HOME: '/nonexistent' } });
   expect(wired.exitCode).toBe(0);
@@ -105,6 +106,14 @@ test('report matches the independent oracle exactly and pins the weight formula'
   expect(text.code).toBe(0);
   expect(text.out).toContain('grantsAuthority: false');
   expect(text.out).toMatch(/Reviews\s+\d+\.\d%/);
+}));
+
+// Only the pinned Google families count as Google, so that a retired Google ID is never credited to a live lab.
+test('lab mapping credits only pinned Google families and buckets unknown models as Other', () => withDir(({ cli, put }) => {
+  const f = put('e.json', exportDoc('io', [row('a', 'gemini-4-neon-high', 100, 0, 0, 0),
+    row('b', 'gemini-4-hydrogen-medium', 100, 0, 0, 0), row('c', 'gemini-9-retired', 100, 0, 0, 0)]));
+  const labs = cli('report', '--input', f, '--json').json().labs.map((x) => [x.name, x.weighted]);
+  expect(labs).toEqual([['Google', 200], ['Other', 100]]);
 }));
 
 test('default categories are generic and route unmatched titles to Building', () => withDir(({ cli, put }) => {
