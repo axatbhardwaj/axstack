@@ -1,7 +1,7 @@
 # Delivery
 
 Keep the requested format. [Dispatch](../../axstack/references/t3-runtime.md)
-one independent `axstack-reviewer` outside every writing lab with exact bytes
+one fresh independent `axstack-reviewer` outside every writing lab with exact bytes
 and SHA-256, all sources and their map, limitations, observations and fresh
 [QA evidence](visual-qa.md).
 For articles use [Publish briefs](../../axstack-publish/references/review-briefs.md).
