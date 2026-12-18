@@ -1,8 +1,8 @@
 import { expect, test } from 'bun:test';
-import { operation, replay, runId, secondOperation, workflow } from './fleet-cleanup-fixture.js';
+import { operation, replay, runId, secondOperation, workflow, workflowVersion } from './fleet-cleanup-fixture.js';
 
 const claim = workflow + '@1:operation:' + operation;
-const marker = `AXSTACK-WAKE ${workflow}@8 run ${runId}`;
+const marker = `AXSTACK-WAKE ${workflow}@${workflowVersion} run ${runId}`;
 
 test('quiet inventories the five hosts and wakes no agent', async () => {
   const { result, agents, commands, triggers } = await replay();
