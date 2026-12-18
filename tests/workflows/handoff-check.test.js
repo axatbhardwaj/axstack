@@ -26,7 +26,7 @@ owner=; name=; number=
 for a in "$@"; do case "$a" in owner=*) owner=\${a#owner=};; name=*) name=\${a#name=};; number=*) number=\${a#number=};; esac; done
 echo "$1 $2 host=\${GH_HOST:-unset} repo=$owner/$name pr=$number enterprise=\${GH_ENTERPRISE_TOKEN:+set} ghrepo=\${GH_REPO:+set}" >> "$STUB_DIR/calls"
 if [ "$(grep -c . "$STUB_DIR/calls")" -ge 2 ] && [ -f "$STUB_DIR/out2" ]; then f=out2; else f=out; fi
-sed "s/\"number\":7,/\"number\":$number,/" "$STUB_DIR/$f"
+sed 's/"number":7,/"number":'"$number"',/' "$STUB_DIR/$f"
 exit "$(cat "$STUB_DIR/code")"
 `;
 const call = (pr = 7, repo = R) => `api graphql host=github.com repo=${repo} pr=${pr} enterprise= ghrepo=`;
@@ -474,14 +474,23 @@ test('review 3: forge reads are pinned to github.com whatever the gh environment
   expect(r.out + r.err).not.toContain(SECRET);
   const upstream = check({ hold: upstreamHold(PR8), forge: { repo: R, pr: 8 }, decisions: [decision()] }, { env });
   expect([upstream.code, upstream.states.forge, upstream.calls]).toEqual([0, 'pass', [call(8), call(8)]]);
+  // The stub answers with the PR it was asked for, not always PR 7.
+  const dir = runDir();
+  const stub = forgeStub(dir);
+  const answer = Bun.spawnSync([join(bin, 'gh'), 'api', 'graphql', '-f', `owner=${R.split('/')[0]}`, '-f', 'name=sample-repo',
+    '-F', 'number=8'], { env: { ...process.env, STUB_DIR: stub } });
+  expect(JSON.parse(answer.stdout.toString()).data.repository.pullRequest.number).toBe(8);
 });
+
+// 2 ** 53 + 1 written as raw JSON digits, because a JavaScript number literal cannot hold it.
+const bigPr = (input) => JSON.stringify(input).replaceAll('"pr":-1', '"pr":9007199254740993');
 
 test('review 3: a PR number beyond the safe integer range is unresolved and never read', () => {
   const big = `https://github.com/${R}/pull/9007199254740993`;
-  const pointer = check({ hold: upstreamHold(big), forge: { repo: R, pr: 9007199254740993 }, decisions: [decision()] });
+  const pointer = check(bigPr({ hold: upstreamHold(big), forge: { repo: R, pr: -1 }, decisions: [decision()] }));
   expect([pointer.code, pointer.states.forge, pointer.calls.length, persisted(pointer)]).toEqual([2, 'unknown', 0, ['merge-into-dev']]);
-  const target = check({ hold: { ...readHold, step: { ...step, target: { repo: R, pr: 9007199254740993 } } },
-    forge: { repo: R, pr: 9007199254740993 }, decisions: [decision()] });
+  const target = check(bigPr({ hold: { ...readHold, step: { ...step, target: { repo: R, pr: -1 } } },
+    forge: { repo: R, pr: -1 }, decisions: [decision()] }));
   expect([target.code, target.states.forge, target.calls.length, persisted(target)]).toEqual([2, 'unknown', 0, ['merge-into-dev']]);
 });
 
