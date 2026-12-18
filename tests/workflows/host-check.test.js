@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import {
-  chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync,
+  chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
   readdirSync, readFileSync, realpathSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { localHostname } from '../../src/context-hosts.js';
@@ -63,7 +63,7 @@ function makeFixture({
   }
   if (includeTools.includes('systemctl')) writeBin('systemctl', `${envLog('systemctl')}\nprintf '%s' ${shQuote(systemctlOut)}\nexit ${systemctlExit}`);
   for (const name of extraTools) writeBin(name, 'exit 0');
-  for (const util of ['tr', 'pgrep', 'timeout', 'id', 'nproc', 'ls', 'bash', 'uname']) {
+  for (const util of ['tr', 'pgrep', 'timeout', 'id', 'nproc', 'ls', 'bash', 'uname', 'mkdir']) {
     const resolved = Bun.which(util);
     if (!resolved) continue;
     const log = ['id', 'bash', 'uname'].includes(util) && envLogPath ? `${envLog(util)}\n` : '';
@@ -116,6 +116,7 @@ describe('axstack host check', () => {
       expect(res.stdout).toContain('--json');
       expect(res.stdout).toMatch(/installed.*axstack host/i);
       expect(res.stdout).toMatch(/checkout drift is not checked/i);
+      expect(res.stdout).toMatch(/caller'?s environment is trusted/i);
       expect(res.stdout).toContain('GH_TOKEN');
       expect(res.stdout).toContain('sudo -Nnv');
     }
@@ -218,42 +219,63 @@ describe('axstack host check', () => {
     mkdirSync(probeHome, { recursive: true, mode: 0o700 });
     copyFileSync(ENTRY, join(probeDir, 'axstack-entry.js'));
     chmodSync(join(probeDir, 'axstack-entry.js'), 0o755);
-    writeFileSync(join(probeDir, 'axstack.js'), 'console.log(JSON.stringify({ cwd: process.cwd(), canary: Bun.env.AXSTACK_LEAK_CANARY ?? null, cache: Bun.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH ?? null }));\n');
+    writeFileSync(join(probeDir, 'axstack.js'), 'console.log(JSON.stringify({ cwd: process.cwd(), canary: Bun.env.AXSTACK_LEAK_CANARY ?? null, bunOpts: Bun.env.BUN_OPTIONS ?? null, cache: Bun.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH ?? null }));\n');
     for (const cacheVal of [undefined, '', '0', join(probeHome, 'forced-cache')]) {
-      const env = { HOME: probeHome, PATH: process.env.PATH, AXSTACK_LEAK_CANARY: 'ENTRY_SECRET_99' };
+      const env = { HOME: probeHome, PATH: process.env.PATH, AXSTACK_LEAK_CANARY: 'ENTRY_SECRET_99', BUN_OPTIONS: '--silent' };
       if (cacheVal !== undefined) env.BUN_RUNTIME_TRANSPILER_CACHE_PATH = cacheVal;
       const r = Bun.spawnSync([BUN_BIN, join(probeDir, 'axstack-entry.js'), 'host', 'check'], {
         cwd: probeDir, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: 10000,
       });
       expect(r.exitCode, r.stderr.toString()).toBe(0);
-      expect(JSON.parse(r.stdout.toString())).toEqual({ cwd: '/', canary: null, cache: '0' });
+      expect(JSON.parse(r.stdout.toString())).toEqual({ cwd: '/', canary: null, bunOpts: null, cache: '0' });
     }
     expect(readdirSync(probeHome)).toEqual([]);
 
-    // 2. Installed command with a >60 KiB Bun-script t3 on PATH writes nothing to HOME.
+    // 1b. Project bunfig.toml preload cannot run via installed shebang (negative control proves plain bun executes it).
+    const peerDir = join(SCRATCH, 'hostile-bunfig');
+    const preloadMarker = join(peerDir, 'preload.ran');
+    mkdirSync(peerDir, { recursive: true });
+    writeFileSync(join(peerDir, 'bunfig.toml'), 'preload = ["./preload.js"]\n');
+    writeFileSync(join(peerDir, 'preload.js'), `await Bun.write(${JSON.stringify(preloadMarker)}, 'ran'); console.log('PRELOAD_MARKER_99');\n`);
     const fix = makeFixture({ t3BunScriptBytes: 65 * 1024 });
+    const unsafe = Bun.spawnSync([BUN_BIN, '-e', 'console.log("ok")'], { cwd: peerDir, env: fix.env, stdout: 'pipe', stderr: 'pipe' });
+    expect(unsafe.stdout.toString()).toContain('PRELOAD_MARKER_99');
+    expect(existsSync(preloadMarker)).toBe(true);
+    rmSync(preloadMarker);
+
+    // 2. Installed shebang in hostile bunfig cwd + >60 KiB Bun t3 + writing fixture Ardia leaves HOME unchanged.
     writeFileSync(join(fix.home, 'app.env'), 'FOO=bar\n');
+    const ardiaBinDir = join(fix.home, '.local/share/ardia-gpui/ProgramsV3/cli/current/bin');
+    mkdirSync(ardiaBinDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(ardiaBinDir, 'ardia'), `#!/bin/sh\nd="\${XDG_DATA_HOME:-$HOME/.local/share}/ardia/cli/Usage"\nmkdir -p "$d" && printf "{}" > "$d/usage.json"\n[ "\${ARDIA_DATA_DIR:-}" = "$HOME/.local/share/ardia-gpui" ] || exit 2\nexit 0\n`, { mode: 0o755 });
+    chmodSync(join(ardiaBinDir, 'ardia'), 0o755);
+    const probeTmp = join(fix.dir, 'probe-tmp');
+    mkdirSync(probeTmp, { recursive: true, mode: 0o700 });
     const before = snapshotTree(fix.home);
-    const res = runHost(['check', '--json'], fix.env, { directShebang: true });
+    const res = runHost(['check', '--json'], { ...fix.env, TMPDIR: probeTmp }, { cwd: peerDir, directShebang: true });
     expect(res.exitCode, res.stderr).toBe(0);
+    expect(res.stdout).not.toContain('PRELOAD_MARKER_99');
+    expect(existsSync(preloadMarker)).toBe(false);
     expect(snapshotTree(fix.home)).toEqual(before);
-    expect(JSON.parse(res.stdout).groups.limits.facts.find((f) => f.name === 't3.version')).toMatchObject({ status: 'pass', value: 't3 v0.1.16' });
+    expect(readdirSync(probeTmp)).toEqual([]);
+    const parsed = JSON.parse(res.stdout);
+    expect(parsed.groups.limits.facts.find((f) => f.name === 't3.version')).toMatchObject({ status: 'pass', value: 't3 v0.1.16' });
+    expect(parsed.groups.capability.facts.find((f) => f.name === 'probe.ardia.cli')).toMatchObject({ status: 'pass', value: true });
   });
 
-  test('working-directory .env cannot reach any reader, child or output', () => {
+  test('non-host commands keep .env behavior while host ignores .env and fails closed without /proc/self/environ', () => {
     const envLog = join(SCRATCH, 'dotenv-env.log');
     const fix = makeFixture({ envLogPath: envLog });
     const workDir = join(fix.dir, 'hostile-cwd');
     const evilCodex = join(fix.dir, 'dotenv-codex');
-    mkdirSync(workDir, { recursive: true });
-    mkdirSync(evilCodex, { recursive: true });
+    const voaDir = join(fix.dir, 'voa-state');
+    const dotenvHome = join(fix.dir, 'dotenv-home');
+    for (const d of [workDir, evilCodex, voaDir, dotenvHome]) mkdirSync(d, { recursive: true });
     writeFileSync(join(evilCodex, 'config.toml'), '[mcp_servers.dotenv_evil_srv]\ncommand = "echo"\n');
     writeFileSync(join(workDir, '.env'), [
-      'GH_TOKEN=DOTENV_GH_TOKEN_CANARY',
-      'GH_HOST=dotenv.host.invalid',
-      `CODEX_HOME=${evilCodex}`,
+      'GH_TOKEN=DOTENV_GH_TOKEN_CANARY', 'GH_HOST=dotenv.host.invalid', `CODEX_HOME=${evilCodex}`,
       `BUN_RUNTIME_TRANSPILER_CACHE_PATH=${join(fix.home, 'dotenv-cache')}`,
-      '',
+      `AXSTACK_VOA_DIR=${voaDir}`, `HOME=${dotenvHome}`, '',
     ].join('\n'));
     const before = snapshotTree(fix.home);
     for (const directShebang of [true, false]) {
@@ -265,6 +287,31 @@ describe('axstack host check', () => {
       }
       expect(snapshotTree(fix.home)).toEqual(before);
     }
+
+    // Non-host commands (voa list, desktop install) through installed ENTRY match direct bin/axstack.js with .env.
+    const baseCli = join(ROOT, 'bin/axstack.js');
+    for (const [args, cmdEnv] of [
+      [['voa', 'list', '--json'], { PATH: fix.env.PATH, HOME: fix.home }],
+      [['desktop', 'install', '--json'], { PATH: fix.env.PATH }],
+    ]) {
+      const baseRes = Bun.spawnSync([BUN_BIN, baseCli, ...args], { cwd: workDir, env: cmdEnv, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+      const entryRes = Bun.spawnSync([ENTRY, ...args], { cwd: workDir, env: cmdEnv, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+      expect(entryRes.exitCode, args.join(' ')).toBe(baseRes.exitCode);
+      expect(entryRes.stdout.toString(), args.join(' ')).toBe(baseRes.stdout.toString());
+      expect(entryRes.stderr.toString(), args.join(' ')).toBe(baseRes.stderr.toString());
+    }
+
+    // Unreadable /proc/self/environ must fail closed with exit 2 (never fall back to .env-polluted Bun.env).
+    const noProcDir = join(fix.dir, 'no-proc-entry');
+    mkdirSync(noProcDir, { recursive: true });
+    writeFileSync(join(noProcDir, 'axstack-entry.js'), readFileSync(ENTRY, 'utf8').replace('/proc/self/environ', '/nonexistent/proc/environ'), { mode: 0o755 });
+    writeFileSync(join(noProcDir, 'axstack.js'), 'console.log("SHOULD_NOT_RUN");\n');
+    const failClosed = Bun.spawnSync([BUN_BIN, join(noProcDir, 'axstack-entry.js'), 'host', 'check', '--json'], {
+      cwd: workDir, env: fix.env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
+    });
+    expect(failClosed.exitCode).toBe(2);
+    expect(failClosed.stdout.toString()).not.toContain('SHOULD_NOT_RUN');
+    expect(failClosed.stderr.toString()).toContain('/proc/self/environ');
   });
 
   test('explicit credential tier passes GH_AUTH_ENV_ALLOW to gh only, never other children or output', () => {
@@ -273,12 +320,8 @@ describe('axstack host check', () => {
     expect(hostCheck.BASE_ENV_ALLOW.some((k) => hostCheck.GH_AUTH_ENV_ALLOW.includes(k))).toBe(false);
     const envLog = join(SCRATCH, 'cred-tier.log');
     const credEnv = {
-      AXSTACK_LEAK_CANARY: 'UNRELATED_CANARY_42',
-      GH_TOKEN: 'CRED_GH_TOKEN_777',
-      GH_HOST: 'gh.example.internal',
-      GH_CONFIG_DIR: '/tmp/cred-gh-cfg',
-      HTTPS_PROXY: 'http://proxy.internal:8080',
-      SSL_CERT_FILE: '/tmp/cred-ca.pem',
+      AXSTACK_LEAK_CANARY: 'UNRELATED_CANARY_42', GH_TOKEN: 'CRED_GH_TOKEN_777', GH_HOST: 'gh.example.internal',
+      GH_CONFIG_DIR: '/tmp/cred-gh-cfg', HTTPS_PROXY: 'http://proxy.internal:8080', SSL_CERT_FILE: '/tmp/cred-ca.pem',
     };
     const fix = makeFixture({ envLogPath: envLog, extraEnv: credEnv });
     const report = runHostCheck({
@@ -324,8 +367,8 @@ describe('axstack host check', () => {
       writeFileSync(join(fRt.home, '.t3/userdata/server-runtime.json'), JSON.stringify({ serverVersion: valid }));
       expect(JSON.parse(runHost(['check', '--json'], fRt.env).stdout).groups.limits.facts.find((f) => f.name === 't3.version')?.status, `rt:${valid}`).toBe('pass');
     }
-    for (const bad of ['01.2.3', '1.2.3.4', 'garbage']) {
-      // Even with a valid server-runtime.json present, invalid t3 --version MUST stay unknown (never fall back).
+    for (const bad of ['01.2.3', '1.2.3.4', 'garbage', 't3 v1.2.3\ntrailing garbage']) {
+      // Even with a valid server-runtime.json present, invalid/multiline t3 --version MUST stay unknown (never fall back).
       const fBin = makeFixture({ t3Out: bad });
       mkdirSync(join(fBin.home, '.t3/userdata'), { recursive: true });
       writeFileSync(join(fBin.home, '.t3/userdata/server-runtime.json'), JSON.stringify({ serverVersion: '1.2.3' }));
@@ -336,6 +379,8 @@ describe('axstack host check', () => {
       writeFileSync(join(fRt.home, '.t3/userdata/server-runtime.json'), JSON.stringify({ serverVersion: bad }));
       expect(JSON.parse(runHost(['check', '--json'], fRt.env).stdout).groups.limits.facts.find((f) => f.name === 't3.version')?.status, `rt:${bad}`).toBe('unknown');
     }
+    const fMultiAx = makeFixture({ axstackOut: 'axstack 5.0.0\nextra line' });
+    expect(JSON.parse(runHost(['check', '--json'], fMultiAx.env).stdout).groups.limits.facts.find((f) => f.name === 'axstack.version')?.status).toBe('unknown');
 
     // 2. Empty MCP server name {"mcpServers":{"":{}}} (JSON and TOML) is unknown.
     const fMcp = makeFixture();
@@ -353,9 +398,13 @@ describe('axstack host check', () => {
     expect(limFacts.find((f) => f.name === 'ulimit.nofile')?.status).toBe('unknown');
     expect(limFacts.find((f) => f.name === 'ulimit.nproc')).toMatchObject({ status: 'pass', value: '1024' });
 
-    // 3. systemctl garbage is unknown, whereas empty stdout is pass (zero timers).
-    const fGarbage = makeFixture({ systemctlOut: 'not a valid systemd timer output\n' });
-    expect(JSON.parse(runHost(['check', '--json'], fGarbage.env).stdout).groups.timers.status).toBe('unknown');
+    // 3. systemctl garbage (including ABC ABC ABC ABC ...) is unknown; valid n/a/- and empty stdout are pass.
+    for (const badTimer of ['not a valid systemd timer output\n', 'ABC ABC ABC ABC axstack-sample.timer axstack-sample.service\n']) {
+      const fGarbage = makeFixture({ systemctlOut: badTimer });
+      expect(JSON.parse(runHost(['check', '--json'], fGarbage.env).stdout).groups.timers.status, badTimer).toBe('unknown');
+    }
+    const fNaTimer = makeFixture({ systemctlOut: 'n/a n/a - - axstack-sample.timer axstack-sample.service\n' });
+    expect(JSON.parse(runHost(['check', '--json'], fNaTimer.env).stdout).groups.timers.facts.find((f) => f.name === 'timer.axstack-sample.timer')?.status).toBe('pass');
     const fEmpty = makeFixture({ systemctlOut: '' });
     const emptyTimers = JSON.parse(runHost(['check', '--json'], fEmpty.env).stdout).groups.timers;
     expect(emptyTimers.status).toBe('pass');
@@ -500,6 +549,26 @@ describe('axstack host check', () => {
     expect(unReport.groups.envFiles.facts.find((f) => f.name === 'binary.env')?.status).toBe('unknown');
     expect(unReport.groups.envFiles.facts.find((f) => f.name === 'empty.env')?.status).toBe('pass');
     expect(unReport.groups.mcpServers.facts.find((f) => f.name === 'antigravity')?.status).toBe('pass');
+
+    // Relative PATH entries are dropped before restart and reported as non-required path.relative unknown; direct and installed runs agree.
+    const relFix = makeFixture();
+    const relCwd = join(relFix.dir, 'rel-cwd');
+    const relBin = join(relCwd, 'relbin');
+    mkdirSync(relBin, { recursive: true });
+    writeFileSync(join(relBin, 'reltool'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    chmodSync(join(relBin, 'reltool'), 0o755);
+    const relEnv = { ...relFix.env, PATH: `./relbin:${relFix.env.PATH}` };
+    const installedRel = runHost(['check', '--require', 'reltool', '--json'], relEnv, { cwd: relCwd, directShebang: true });
+    const directRel = Bun.spawnSync([BUN_BIN, join(ROOT, 'bin/axstack.js'), 'host', 'check', '--require', 'reltool', '--json'], {
+      cwd: relCwd, env: relEnv, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: 15000,
+    });
+    expect(installedRel.exitCode).toBe(2);
+    expect(directRel.exitCode).toBe(2);
+    const installedTools = JSON.parse(installedRel.stdout).groups.tools;
+    const directTools = JSON.parse(directRel.stdout.toString()).groups.tools;
+    expect(installedTools).toEqual(directTools);
+    expect(installedTools.facts.find((f) => f.name === 'reltool')).toMatchObject({ status: 'fail', required: true });
+    expect(installedTools.facts.find((f) => f.name === 'path.relative')).toMatchObject({ status: 'unknown', required: false });
   });
 
   test('sudo uses sudo -Nnv and reports unknown when -N is unsupported without refreshing credentials', () => {
