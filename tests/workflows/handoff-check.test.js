@@ -5,6 +5,7 @@ import { join } from '../../src/posixpath.js';
 import { collect, parseRequest } from '../../skills/axstack/scripts/forge-collect.js';
 import { CLASSES, classifyInput } from '../../skills/axstack/scripts/hold-check.js';
 import { githubPrUrl } from '../../skills/axstack/scripts/lib/strict-input.js';
+import { MAX_BLOCK } from '../../skills/axstack/scripts/wait-record.js';
 import { makeTempDir } from '../temp-dir.js';
 import { applyLookalike, LOOKALIKES } from './fixtures/strict-input-lookalikes.js';
 
@@ -216,7 +217,7 @@ test('snapshot digest ignores key order and detects edits', () => {
   const original = record('read-only', {
     notes: [{ 2: 'two', 10: 'ten', b: 'second', a: 'first' }],
   });
-  const input = { hold: { record: original, step },
+  const input = { hold: { ...readHold, record: original },
     decisions: [decision()] };
   const r = check(input);
   expect(existsSync(snapshot(r.dir))).toBe(true);
@@ -228,7 +229,8 @@ test('snapshot digest ignores key order and detects edits', () => {
     Object.entries(original).reverse());
   reordered.owner = Object.fromEntries(
     Object.entries(original.owner).reverse());
-  const second = check({ ...input, hold: { record: reordered, step } });
+  const second = check({ ...input,
+    hold: { ...input.hold, record: reordered } });
   const rebound = JSON.parse(
     readFileSync(snapshot(second.dir), 'utf8'));
   expect(rebound.recordSha256).toBe(saved.recordSha256);
@@ -246,6 +248,86 @@ test('snapshot needs decisions and a valid waiting record', () => {
     const r = check(input);
     expect([r.code, existsSync(snapshot(r.dir))]).toEqual([2, false]);
   }
+});
+
+const CONSENT_SENTINEL = 'SECRET-CONSENT-FIXTURE';
+const legacyRecord = record();
+delete legacyRecord.dependency.pr;
+const closingRecord = record('read-only', {
+  recordType: 'closing', outcome: 'completed', evidence: ['progress'],
+  cleanup: [],
+});
+delete closingRecord.dependency;
+const oversizedRecord = record('read-only', {
+  notes: Array.from({ length: 1 + MAX_BLOCK / 1024 },
+    () => 'x'.repeat(1024)),
+});
+
+for (const [label, patch] of [
+  ['legacy Wait', { record: legacyRecord }],
+  ['closing Wait', { record: closingRecord }],
+  ['Wait v1', { record: record('read-only', { schemaVersion: 1 }) }],
+  ['snoozed Wait', {
+    record: record('read-only', { snoozeUntil: null }),
+  }],
+  ['oversized Wait', { record: oversizedRecord }],
+  ['extra step key', { step: { ...step, consent: CONSENT_SENTINEL } }],
+  ['null step', { step: null }],
+  ['missing step', { step: undefined }],
+  ['malformed description', { step: { ...step, description: 42 } }],
+  ['non-array grants', { grants: CONSENT_SENTINEL }],
+  ['non-string grant', { grants: [{ consent: CONSENT_SENTINEL }] }],
+  ['missing grants', { grants: undefined }],
+]) {
+  test(`snapshot skips owner-rejected input (${label})`, () => {
+    const r = check({ hold: { ...readHold, ...patch },
+      decisions: [decision()] });
+    const path = snapshot(r.dir);
+    const written = existsSync(path);
+    const bytes = written ? readFileSync(path, 'utf8') : '';
+    const leaked = [r.out, r.err, readFileSync(r.store, 'utf8'), bytes]
+      .some((value) => value.includes(CONSENT_SENTINEL));
+    expect([r.code, r.states.record, written, leaked])
+      .toEqual([2, 'pass', false, false]);
+    expect(r.persisted).toEqual(['merge-into-dev']);
+  });
+}
+
+const classifiedHolds = [
+  'explicit-pause', 'failed-interrupted', 'unknown',
+];
+for (const waitKind of classifiedHolds) {
+  test(`snapshot accepts a classified ${waitKind} hold`, () => {
+    const r = check({ hold: { ...readHold,
+      record: record('read-only', { waitKind }) },
+      decisions: [decision()] });
+    expect([r.code, r.states.hold, r.states.record,
+      existsSync(snapshot(r.dir))]).toEqual([2, 'fail', 'pass', true]);
+  });
+}
+
+test('snapshot projects a classified hold onto replay fields', () => {
+  const target = { ...step.target, quote: CONSENT_SENTINEL };
+  const hold = { ...readHold, consent: CONSENT_SENTINEL,
+    step: { ...step, target } };
+  const decisions = [decision()];
+  const r = check({ hold, decisions });
+  expect([r.code, r.states.record, r.terms.hold.evidence.decision])
+    .toEqual([2, 'pass', 'hold']);
+  const bytes = readFileSync(snapshot(r.dir), 'utf8');
+  expect(bytes.includes(CONSENT_SENTINEL)).toBe(false);
+  const saved = JSON.parse(bytes);
+  expect(saved).toEqual({
+    schemaVersion: 1, runId: hold.record.runId,
+    recordSha256: digest(hold.record), step: { ...step, target: {} },
+    grants: [], tracker: null,
+    decisions: [{ id: 'merge-into-dev', revision: '1' }],
+    grantsAuthority: false,
+  });
+  const replay = check({ hold: { ...readHold, step: saved.step },
+    decisions });
+  expect(replay.terms.hold.evidence.holdCode)
+    .toBe(r.terms.hold.evidence.holdCode);
 });
 
 test('snapshot rejects unsafe directories and symlinks', () => {
