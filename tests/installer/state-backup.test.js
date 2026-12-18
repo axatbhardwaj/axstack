@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import {
-  existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, utimesSync,
+  constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { spawnEnv } from '../../src/repo-binding.js';
@@ -917,6 +917,76 @@ test('control characters in walked names cannot forge text output lines', () => 
   expect(output.split('\n')).not.toContain('hold: forged\u001b[2K.md:1 github-token');
   expect(output).not.toContain('\u001b');
   expect(output).toContain('"runs/r1/evil\\nhold: forged\\u001b[2K.md":1 github-token');
+});
+
+// Runs the CLI preview with node:fs wrapped: `spy(name, path, result, args)` sees every call after it returns.
+function spyWalk(spy) {
+  return runFaulted(`const OUT = [];
+const { O_DIRECTORY } = real.constants;
+const wrap = name => (path, ...rest) => { const result = real[name](path, ...rest); (${spy})(name, String(path), result, rest, OUT); return result; };
+mock.module('node:fs', () => ({ ...real, ...Object.fromEntries(['openSync', 'readdirSync', 'lstatSync', 'statSync', 'readFileSync'].map(n => [n, wrap(n)])) }));
+process.on('exit', () => real.writeFileSync(${JSON.stringify(`${tmp}/spy.json`)}, JSON.stringify(OUT)));`, 'state', 'backup', '--json');
+}
+const spied = () => JSON.parse(readFileSync(`${tmp}/spy.json`, 'utf8'));
+
+// Each swap replaces the parent, the root or an intermediate directory with a link to, or a move of, an
+// outside copy once the walk is inside; `restore` puts it back at the next file. No outside inode is read.
+const SWAPS = { parent: ['.local/state', 'state'], root: [STATE, 'state/axstack'], intermediate: [`${STATE}/runs`, 'state/axstack/runs'] };
+for (const [name, [target, source]] of Object.entries(SWAPS)) {
+  for (const how of ['link', 'dir']) {
+    for (const restore of [false, true]) {
+      test(`no outside read when the ${name} is swapped for a ${how}${restore ? ' then restored' : ''}`, () => {
+        const lab = makeTempRoot('axstack-state-outside-');
+        for (const path of ['state/axstack/runs/r1/notes.md', 'state/axstack/voa/report.json', 'state/axstack/repos.json']) {
+          mkdirSync(`${lab}/${path.slice(0, path.lastIndexOf('/'))}`, { recursive: true, mode: 0o700 });
+          writeFileSync(`${lab}/${path}`, 'OUTSIDE\n', { mode: 0o600 });
+        }
+        const outside = defaultRun(['find', `${lab}/state`, '-printf', '%D:%i\n']).stdout.split('\n').filter(Boolean);
+        const [at, src] = [`${home}/${target}`, `${lab}/${source}`];
+        const swap = how === 'link' ? `real.renameSync(${JSON.stringify(at)}, ${JSON.stringify(`${at}-moved`)}); real.symlinkSync(${JSON.stringify(src)}, ${JSON.stringify(at)});`
+          : `real.renameSync(${JSON.stringify(at)}, ${JSON.stringify(`${at}-moved`)}); real.renameSync(${JSON.stringify(src)}, ${JSON.stringify(at)});`;
+        const back = how === 'link' ? `real.unlinkSync(${JSON.stringify(at)}); real.renameSync(${JSON.stringify(`${at}-moved`)}, ${JSON.stringify(at)});`
+          : `real.renameSync(${JSON.stringify(at)}, ${JSON.stringify(src)}); real.renameSync(${JSON.stringify(`${at}-moved`)}, ${JSON.stringify(at)});`;
+        const trigger = name === 'intermediate' ? '/r1' : '/repos.json';
+        const { code, output } = spyWalk(`(n, path, result, rest, OUT) => {
+  const ids = ${JSON.stringify(outside)};
+  const st = n === 'openSync' ? real.fstatSync(result) : n === 'readdirSync' ? real.statSync(path) : null;
+  if (st && ids.includes(\`\${st.dev}:\${st.ino}\`)) OUT.push(path);
+  globalThis.step ??= 0;
+  if (globalThis.step === 0 && path.endsWith(${JSON.stringify(trigger)})) { globalThis.step = 1; ${swap} }
+  else if (globalThis.step === 1 && ${restore} && path.endsWith('/notes.md')) { globalThis.step = 2; ${back} }
+}`);
+        expect([0, 2]).toContain(code);
+        expect(JSON.parse(output).action).toBeDefined();
+        expect(spied()).toEqual([]);
+      });
+    }
+  }
+}
+
+test('after HOME opens, every walk path goes through /proc/self/fd with O_NOFOLLOW on each open', () => {
+  const { code } = spyWalk(`(n, path, result, rest, OUT) => {
+  if (n === 'openSync' && path === ${JSON.stringify(home)}) globalThis.open = true;
+  else if (globalThis.open) OUT.push([n, path, n === 'openSync' ? rest[0] : null]);
+}`);
+  expect(code).toBe(0);
+  const seen = spied();
+  const { O_NOFOLLOW, O_DIRECTORY, O_NONBLOCK } = constants;
+  expect(seen.filter(([n, , flags]) => n === 'openSync' && flags & O_DIRECTORY).length).toBe(7);
+  expect(seen.filter(([n, , flags]) => n === 'openSync' && flags & O_NONBLOCK).length).toBe(3);
+  for (const [, path, flags] of seen) {
+    expect(path).toStartWith('/proc/self/fd/');
+    if (flags !== null) expect(flags & O_NOFOLLOW).toBe(O_NOFOLLOW);
+  }
+});
+
+test('without /proc/self/fd the walk holds with exit 2 and JSON', () => {
+  const { code, output } = runFaulted(`mock.module('node:fs', () => ({ ...real, openSync(path, ...rest) {
+  if (String(path).startsWith('/proc/self/fd/')) throw fault('ENOENT', path);
+  return real.openSync(path, ...rest);
+} }));`, 'state', 'backup', '--json');
+  expect(code).toBe(2);
+  expect(JSON.parse(output)).toMatchObject({ action: 'hold', files: [], holds: ['.local cannot be opened (ENOENT)'] });
 });
 
 function runCli(...args) {
