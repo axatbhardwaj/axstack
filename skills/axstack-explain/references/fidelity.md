@@ -14,5 +14,5 @@ Use Mermaid density warnings as an advisory to split and legibility as a gate.
 Limit each flowchart to one accent hue.
 Keep labels short and name each relationship's direction and meaning.
 Provide a text alternative that describes nodes and edges.
-Never load network assets in the HTML.
+Follow the [HTML resource rules](design.md).
 Write diagrams into repo docs only when the user asks.
