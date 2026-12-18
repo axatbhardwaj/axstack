@@ -395,7 +395,8 @@ each with terms HOST.export, HOST.schedules, HOST.triggers, HOST.runs.
              compared as sets. Each registered trigger "every N<s|m|h|d>" has exactly one journal entry
              NAME/every:<ms> whose nextAt is after exportedAt and at most one interval later, and
              no other journal entry exists. A missing or malformed declaration or registry, an
-             incomplete or malformed journal, or a trigger in any other form is unknown.
+             incomplete or malformed journal, a trigger in any other form or an interval that is
+             not a safe integer of milliseconds is unknown.
   runs       each active trigger (every registered trigger, every journal trigger and every
              enabled task) has its own receipt within the run window. A receipt carries exactly
              one of triggerId or scheduledTaskId plus runId, status and at. Receipts keep
@@ -404,7 +405,9 @@ each with terms HOST.export, HOST.schedules, HOST.triggers, HOST.runs.
              incomplete list, a runId with two owners or a future receipt is unknown. A
              registered trigger without a recent receipt fails; no active trigger is n/a.
              Receipt status is recorded, not judged.
-  When terms disagree, fail outranks unknown, which outranks pass.
+  Within a term, fail outranks unknown, which outranks pass. Every decodable witness is
+  evaluated: a confirmed failure fails even beside an unknown witness, and evidence.unknown
+  lists each unknown witness of the triggers and runs terms.
 No writes, subprocesses, network, database access, schedule mutations or persistent state.
 Evidence prints counts, workflow names, hashed schedule IDs and malformed JSON paths, never
 prompts or host values.
@@ -476,7 +479,8 @@ function decodeWorkflows(rows, path) {
     }), `${at}.triggers`));
     const name = text(row.name, `${at}.name`);
     const ids = triggers.map((trigger) => {
-      const ms = Number(trigger.slice(6, -1)) * UNIT_MS[trigger.at(-1)];
+      const count = Number(trigger.slice(6, -1)), ms = count * UNIT_MS[trigger.at(-1)];
+      need(Number.isSafeInteger(count) && Number.isSafeInteger(ms) && ms > 0, `${at}.triggers`, 'interval is not a safe integer of milliseconds');
       return { id: `${name}/every:${ms}`, ms };
     });
     distinct(ids.map((t) => t.id), `${at}.triggers`);
@@ -486,21 +490,22 @@ function decodeWorkflows(rows, path) {
   return decoded;
 }
 
-function decodeRegistry(registry) {
-  plain(registry, 'registry');
-  const definition = plain(registry.definition, 'registry.definition');
+// The loader problem and the registered workflows are separate witnesses.
+function decodeProblem(registry) {
+  const definition = plain(plain(registry, 'registry').definition, 'registry.definition');
   need(Object.hasOwn(definition, 'problem') && (definition.problem === null || nonempty(definition.problem)),
     'registry.definition.problem', 'expected null or a non-empty string');
-  return { problem: definition.problem, workflows: decodeWorkflows(registry.workflows, 'registry.workflows') };
+  return definition.problem;
 }
+const decodeRegistered = (registry) => decodeWorkflows(plain(registry, 'registry').workflows, 'registry.workflows');
 
 function decodeJournal(journal) {
   plain(journal, 'journal');
-  need(journal.complete === true, 'journal.complete', 'expected a complete journal');
-  return list(journal.triggers, 'journal.triggers').map((row, i) => {
+  // Entries of an incomplete journal still witness what they show; only absence needs completeness.
+  return { complete: flag(journal.complete, 'journal.complete'), entries: list(journal.triggers, 'journal.triggers').map((row, i) => {
     plain(row, `journal.triggers[${i}]`);
     return { id: text(row.triggerId, `journal.triggers[${i}].triggerId`), nextAt: instant(row.nextAt, `journal.triggers[${i}].nextAt`) };
-  });
+  }) };
 }
 
 const RECEIPT_KEYS = ['at', 'runId', 'status'];
@@ -560,37 +565,55 @@ function auditSchedules(header, declared) {
     { declared: declared.value.size, missing: sorted(missing), enabledMismatch: sorted(mismatched) }];
 }
 
-function auditTriggers(header, declared, registry, journal) {
-  if ([declared, registry, journal].some((result) => 'unknown' in result)) return ['unknown', unknownEvidence(declared, registry, journal)];
-  const { problem, workflows } = registry.value, wanted = declared.value, entries = journal.value;
-  if (problem === null && !wanted.length && !workflows.length && !entries.length) return ['n/a', 'no declared or registered workflows'];
-  const drift = wanted.filter((want) => {
-    const row = workflows.find((w) => w.name === want.name);
-    return !row || row.version !== want.version || !equal(row.triggers, want.triggers);
-  }).map((w) => w.name);
-  const undeclared = workflows.filter((row) => !wanted.some((w) => w.name === row.name)).map((row) => row.name);
-  const expected = workflows.flatMap((row) => row.ids), ids = expected.map((t) => t.id);
-  const unscheduled = [], offCadence = [];
-  for (const { id, ms } of expected) {
-    const rows = entries.filter((t) => t.id === id);
-    if (rows.length !== 1) unscheduled.push(id);
-    else if (!(rows[0].nextAt > header.exportedAt && rows[0].nextAt <= header.exportedAt + ms)) offCadence.push(id);
-  }
-  const unregistered = entries.filter((t) => !ids.includes(t.id)).map((t) => t.id);
-  const loaderProblem = problem !== null;
-  const state = loaderProblem || drift.length || undeclared.length || unscheduled.length || offCadence.length || unregistered.length ? 'fail' : 'pass';
-  return [state, { loaderProblem, drift: sorted(drift), undeclared: sorted(undeclared), unscheduled: sorted(unscheduled),
-    offCadence: sorted(offCadence), unregistered: sorted(new Set(unregistered)) }];
+const known = (result) => 'value' in result;
+// Unknown witnesses of a term; an incomplete journal is unknown only for facts about absence.
+function gaps(results, journal) {
+  const out = results.filter((result) => !known(result)).map((result) => ({ malformed: result.unknown, reason: result.reason }));
+  if (known(journal) && !journal.value.complete) out.push({ malformed: 'journal.complete', reason: 'incomplete journal' });
+  return out;
 }
 
-function auditRuns(header, registry, journal, runs, now, windowMs) {
-  if ([registry, journal, runs].some((result) => 'unknown' in result)) return ['unknown', unknownEvidence(registry, journal, runs)];
-  const triggers = new Set([...registry.value.workflows.flatMap((row) => row.ids.map((t) => t.id)), ...journal.value.map((t) => t.id)]);
+// Every decodable witness is evaluated: a confirmed failure fails, else any unknown witness is unknown.
+function auditTriggers(header, declared, problem, registered, journal) {
+  const unknown = gaps([declared, problem, registered, journal], journal);
+  const facts = { loaderProblem: known(problem) ? problem.value !== null : null,
+    drift: null, undeclared: null, unscheduled: null, offCadence: null, unregistered: null };
+  if (known(declared) && known(registered)) {
+    const wanted = declared.value, workflows = registered.value;
+    facts.drift = sorted(wanted.filter((want) => {
+      const row = workflows.find((w) => w.name === want.name);
+      return !row || row.version !== want.version || !equal(row.triggers, want.triggers);
+    }).map((w) => w.name));
+    facts.undeclared = sorted(workflows.filter((row) => !wanted.some((w) => w.name === row.name)).map((row) => row.name));
+  }
+  if (known(registered) && known(journal)) {
+    const { complete, entries } = journal.value, expected = registered.value.flatMap((row) => row.ids), ids = expected.map((t) => t.id);
+    const unscheduled = [], offCadence = [];
+    for (const { id, ms } of expected) {
+      const rows = entries.filter((t) => t.id === id);
+      if (rows.length > 1 || !rows.length && complete) unscheduled.push(id);
+      else if (rows.length === 1 && !(rows[0].nextAt > header.exportedAt && rows[0].nextAt <= header.exportedAt + ms)) offCadence.push(id);
+    }
+    Object.assign(facts, { unscheduled: sorted(unscheduled), offCadence: sorted(offCadence),
+      unregistered: sorted(new Set(entries.filter((t) => !ids.includes(t.id)).map((t) => t.id))) });
+  }
+  const evidence = { ...facts, unknown };
+  if (facts.loaderProblem || Object.values(facts).some((value) => Array.isArray(value) && value.length)) return ['fail', evidence];
+  if (unknown.length) return ['unknown', evidence];
+  const empty = !declared.value.length && !registered.value.length && !journal.value.entries.length;
+  return [empty ? 'n/a' : 'pass', evidence];
+}
+
+function auditRuns(header, registered, journal, runs, now, windowMs) {
+  const unknown = gaps([registered, journal, runs], journal);
+  const triggers = new Set([...known(registered) ? registered.value.flatMap((row) => row.ids.map((t) => t.id)) : [],
+    ...known(journal) ? journal.value.entries.map((t) => t.id) : []]);
   const active = [...[...triggers].map((id) => [`triggerId:${id}`, id]),
     ...[...header.tasks].filter(([, enabled]) => enabled).map(([id]) => [`scheduledTaskId:${id}`, `schedule:${idHash(id)}`])];
-  if (!active.length) return ['n/a', 'no active triggers'];
-  const missing = active.filter(([owner]) => !runs.value.some((r) => r.owner === owner && r.at >= now - windowMs)).map(([, shown]) => shown);
-  return [missing.length ? 'fail' : 'pass', { active: active.length, withoutRecentReceipt: sorted(missing), windowSeconds: windowMs / 1000 }];
+  const missing = known(runs)
+    ? sorted(active.filter(([owner]) => !runs.value.some((r) => r.owner === owner && r.at >= now - windowMs)).map(([, shown]) => shown)) : null;
+  const evidence = { active: active.length, withoutRecentReceipt: missing, windowSeconds: windowMs / 1000, unknown };
+  return [missing?.length ? 'fail' : unknown.length ? 'unknown' : active.length ? 'pass' : 'n/a', evidence];
 }
 
 function auditHosts(args) {
@@ -616,9 +639,10 @@ function auditHosts(args) {
       const declared = decode((d) => plain(d, 'declared'), source.declared);
       const schedules = 'value' in declared ? decode(decodeSwitches, declared.value.schedules, 'declared.schedules') : declared;
       const workflows = 'value' in declared ? decode(decodeWorkflows, declared.value.workflows, 'declared.workflows') : declared;
-      const registry = decode(decodeRegistry, source.registry), journal = decode(decodeJournal, source.journal);
-      facts = [auditSchedules(header.value, schedules), auditTriggers(header.value, workflows, registry, journal),
-        auditRuns(header.value, registry, journal, decode(decodeRuns, source.runs, now), now, windowMs)];
+      const problem = decode(decodeProblem, source.registry), registered = decode(decodeRegistered, source.registry);
+      const journal = decode(decodeJournal, source.journal);
+      facts = [auditSchedules(header.value, schedules), auditTriggers(header.value, workflows, problem, registered, journal),
+        auditRuns(header.value, registered, journal, decode(decodeRuns, source.runs, now), now, windowMs)];
     }
     for (const [i, name] of ['schedules', 'triggers', 'runs'].entries()) {
       terms.push({ term: `${host}.${name}`, state: facts[i][0], evidence: facts[i][1] });
