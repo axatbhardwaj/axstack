@@ -111,6 +111,42 @@ test('the URL id must match the item id as a whole path segment on the system ho
   }
 });
 
+test('item ids match only the system URL shape', () => {
+  const gh = (id, url) => check(personal({ item: { ...personal().item, id, url } }));
+  const lin = (id, url) => check(work({ item: { ...work().item, id, url } }));
+  for (const result of [
+    gh('7', 'https://github.com/sample-dev/sample-repo-7/issues/8'),
+    gh('7', 'https://github.com/sample-dev/sample-repo/commit/7'),
+    gh('7', 'https://github.com/sample-dev/7'),
+    gh('#', 'https://github.com/sample-dev/sample-repo/issues/'),
+    lin('ABC-12', 'https://linear.app/example/issue/ABC-13/followup-to-abc-12'),
+    lin('ABC-12', 'https://linear.app/example/project/ABC-12'),
+    lin('#', 'https://linear.app/example/issue/ABC-12/sample-'),
+  ]) {
+    expect(result.code).toBe(2);
+    expect(result.states.item).toBe('fail');
+  }
+  for (const url of ['https://github.com/sample-dev/sample-repo/pull/7', 'https://github.com/sample-dev/sample-repo/discussions/7/']) {
+    expect(gh('#7', url).code).toBe(0);
+  }
+});
+
+test('a missing system leaves the item unknown', () => {
+  const { code, states } = check(work({ system: undefined }));
+  expect(code).toBe(2);
+  expect(states).toMatchObject({ system: 'unknown', item: 'unknown' });
+});
+
+test('an undeclared scope, a duplicate --account and a notion.site page are handled', () => {
+  const other = check(personal(), ['--account', 'work=work-bot@example.test']);
+  expect(other.code).toBe(2);
+  expect(other.states.account).toBe('unknown');
+  expect(run(['check', '--input', '-', '--account', 'work=a@example.test', '--account', 'work=b@example.test'], work()).code).toBe(1);
+  const url = 'https://example-space.notion.site/Sample-Page-0123abcd0123456789ab0123456789ab';
+  const id = '0123abcd0123456789ab0123456789ab';
+  expect(check(work({ system: 'notion', item: { id, url, updatedAt: '2026-12-18T11:00:00Z' } })).code).toBe(0);
+});
+
 test('stale, future or pre-update reads fail freshness', () => {
   const early = { ...work().item, updatedAt: '2026-12-18T11:00:00Z' };
   for (const patch of [
