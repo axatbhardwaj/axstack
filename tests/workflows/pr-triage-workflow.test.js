@@ -18,6 +18,7 @@ const effect = (run) => ({ *[Symbol.iterator]() { return yield run; }, run });
 
 async function fixture(repositories, {
   models = ['gemini-helium', 'gemini-4-neon'], quota = true, options = ['medium'], effective = selection, age = 0, drift = false, repeat = false,
+  quotaAge = 0, usedPercent = 10, weekly = {}, xdgHold = false, extraReading = null,
   report = { outcome: 'done', value: JSON.stringify({ status: 'complete', ranked: repositories.includes('four-normal/project')
     ? [{ url: 'https://github.com/four-normal/project/pull/16', ci: 'SUCCESS', reviews: 'APPROVED',
       mergeable: 'MERGEABLE', unresolvedThreads: 0, stale: false, reason: 'ci' }] : [] }), thread: { threadId } },
@@ -33,13 +34,19 @@ async function fixture(repositories, {
   }
   if (quota) {
     mkdirSync(`${root}/.cache/axstack`, { recursive: true });
-    const checkedAt = new Date().toISOString();
-    writeFileSync(`${root}/.cache/axstack/quota.json`, JSON.stringify({ version: 1, holds: {}, accounts: {
-      fixture: { driver: 'antigravity', checkedAt, usageLimits: { checkedAt, windows: [
-        { id: 'weekly', kind: 'weekly', usedPercent: 10, windowDurationMins: 10080 },
-        { id: 'session', kind: 'session', usedPercent: 10, windowDurationMins: 300 },
-      ] } },
-    } }));
+    const checkedAt = new Date(Date.now() - quotaAge).toISOString();
+    const fixture = { driver: 'antigravity', checkedAt, usageLimits: { checkedAt, windows: [
+      { id: 'weekly', kind: 'weekly', usedPercent, windowDurationMins: 10080, ...weekly },
+      { id: 'session', kind: 'session', usedPercent, windowDurationMins: 300 },
+    ] } };
+    const accounts = extraReading ? { fixture, other: { ...fixture, ...extraReading } } : { fixture };
+    const cache = { version: 1, fetchedAt: new Date().toISOString(), holds: {}, accounts };
+    writeFileSync(`${root}/.cache/axstack/quota.json`, JSON.stringify(cache));
+    if (xdgHold) {
+      mkdirSync(`${root}/xdg/axstack`, { recursive: true });
+      const holds = { google: new Date(Date.now() + 60_000).toISOString() };
+      writeFileSync(`${root}/xdg/axstack/quota.json`, JSON.stringify({ ...cache, holds }));
+    }
   }
   mkdirSync(`${skills}/references`);
   copyFileSync(`${skill}/references/pr-triage-collect.js`, `${skills}/references/pr-triage-collect.js`);
@@ -48,7 +55,7 @@ async function fixture(repositories, {
   }] }));
   writeFileSync(`${root}/gh`, `#!/bin/sh\nexec '${process.execPath}' --no-env-file '${import.meta.dir}/pr-triage-forge-fixture.js' "$@"\n`, { mode: 0o700 });
   writeFileSync(`${root}/bun`, `#!/bin/sh
-printf '%s:%s\\n' "\${AXSTACK_TRIAGE_TEST_SECRET:+set}" "\${GH_TOKEN:+set}" >> '${root}/helper-env'
+printf '%s:%s:%s\\n' "\${AXSTACK_TRIAGE_TEST_SECRET:+set}" "\${GH_TOKEN:+set}" "\${XDG_CACHE_HOME:+set}" >> '${root}/helper-env'
 HOME='${root}' PATH='${root}':"$PATH" TRIAGE_TEST_TRACE='${root}/forge.jsonl' exec '${process.execPath}' "$@"
 `, { mode: 0o700 });
   writeFileSync(`${root}/registry-token`, 'fixture-read-token', { mode: 0o600 });
@@ -87,7 +94,7 @@ HOME='${root}' PATH='${root}':"$PATH" TRIAGE_TEST_TRACE='${root}/forge.jsonl' ex
 
   const calls = [];
   const previous = Object.fromEntries(['Effect', 'Option', 'Schema', 'T3'].map((name) => [name, globalThis[name]]));
-  const testEnv = { AXSTACK_TRIAGE_TEST_SECRET: 'fixture-secret', GH_TOKEN: 'fixture-forge-token' };
+  const testEnv = { XDG_CACHE_HOME: xdgHold ? `${root}/xdg` : `${root}/.cache`, AXSTACK_TRIAGE_TEST_SECRET: 'fixture-secret', GH_TOKEN: 'fixture-forge-token' };
   const savedEnv = Object.fromEntries(Object.keys(testEnv).map((name) => [name, process.env[name]]));
   Object.assign(process.env, testEnv);
   const scheduledAt = new Date(Date.now() - age).toISOString();
@@ -152,9 +159,9 @@ test('unavailable configured effort holds before starting the report agent', asy
   expect(calls).toEqual([]);
 });
 
-test('only the forge helper receives the forge token and neither helper inherits unrelated server secrets', async () => {
+test('only the binding helper receives XDG_CACHE_HOME and only the forge helper receives the token', async () => {
   const { helperEnv } = await fixture(['five/project']);
-  expect(helperEnv).toEqual([':set', ':', ':']);
+  expect(helperEnv).toEqual([':set:', '::set', '::set']);
 });
 
 test('host binding drift and stale slots hold before consulting the forge or provider', async () => {
@@ -218,4 +225,34 @@ test('ambiguous report catalog holds before starting an agent', async () => {
   const { result, calls } = await fixture(['five/project'], { models: [selection.model, selection.model] });
   expect(result.status).toBe('paused');
   expect(calls).toEqual([]);
+});
+
+test('nightly report accepts a measured Google reading four minutes into the sync interval', async () => {
+  const { result } = await fixture(['five/project'], { quotaAge: 240_000 });
+  expect(result.binding).toBe('pass');
+});
+
+test('nightly report honors the XDG Google hold over a fresh unheld default cache', async () => {
+  const { result, calls } = await fixture(['five/project'], { xdgHold: true });
+  expect(result.status).toBe('paused');
+  expect(calls).toEqual([]);
+});
+
+test.each([
+  { quotaAge: 391_000 }, { quotaAge: 240_000, usedPercent: 100 }, { quotaAge: 240_000, usedPercent: 95 },
+  { extraReading: { checkedAt: 'invalid' } }, { extraReading: { checkedAt: undefined } },
+  { extraReading: { usageLimits: { windows: [] } } }, { quotaAge: -60_000 },
+])('nightly report holds invalid, stale or blocked Google quota despite recent fetch %j', async (options) => {
+  const { result, calls } = await fixture(['five/project'], options);
+  expect(result.status).toBe('paused');
+  expect(calls).toEqual([]);
+});
+
+test('nightly freshness allowance preserves the stale headroom penalty at reserve', async () => {
+  // At 95% elapsed and 93% used the five-point penalty turns +2 headroom into -3.
+  const weekly = { usedPercent: 93, resetsAt: new Date(Date.now() + 0.05 * 10080 * 60_000).toISOString() };
+  expect((await fixture(['five/project'], { weekly })).result.binding).toBe('pass');
+  const stale = await fixture(['five/project'], { weekly, quotaAge: 240_000 });
+  expect(stale.result.status).toBe('paused');
+  expect(stale.calls).toEqual([]);
 });
