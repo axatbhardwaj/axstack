@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { OWNER_HOLD_CODES as FLEET_OWNER_HOLD_CODES } from '../../skills/axstack/scripts/fleet.js';
 
 const script = `${import.meta.dir}/../../skills/axstack/scripts/decision-card.js`;
 const options = [
@@ -97,9 +97,9 @@ test('owner hold codes are pinned to consent, credential and irreversible', asyn
   const { OWNER_HOLD_CODES } = await import(script);
   expect(OWNER_HOLD_CODES).toEqual(['consent', 'credential', 'irreversible']);
   expect(Object.isFrozen(OWNER_HOLD_CODES)).toBe(true);
-  // Same list as fleet.js's hold term until fleet exports it.
-  const fleet = readFileSync(`${import.meta.dir}/../../skills/axstack/scripts/fleet.js`, 'utf8');
-  expect(fleet).toContain('owner <code>:<owner> for consent, credential or irreversible');
+  // The same constant fleet.js exports, so that the two lists cannot drift.
+  expect(OWNER_HOLD_CODES).toEqual(FLEET_OWNER_HOLD_CODES);
+  expect(OWNER_HOLD_CODES).toBe(FLEET_OWNER_HOLD_CODES);
   for (const code of OWNER_HOLD_CODES) expect(json([hold({ code })]).cards).toHaveLength(1);
   for (const code of ['Consent', 'CREDENTIAL', 'credentials', 'irreversible-ish', 'review', 'ci-retry']) {
     const out = json([hold({ code })]);
