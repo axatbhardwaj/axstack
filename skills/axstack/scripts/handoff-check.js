@@ -3,7 +3,8 @@
 // and reimplements none of them. A consent reference is evidence for the parent with its scope not compared here.
 // It never grants authority.
 import { readFileSync } from 'node:fs';
-import { branchName, decodeUtf8, githubPrUrl, repoSlug } from './lib/strict-input.js';
+import { CLASSES } from './hold-check.js';
+import { decodeUtf8, githubPrUrl, repoSlug } from './lib/strict-input.js';
 import { parseExpect } from './tracker-receipt.js';
 import { validateWaitRecord } from './wait-record.js';
 
@@ -45,68 +46,61 @@ Terms, in this fixed order: ${TERMS.join(', ')} (state pass|fail|unknown|n/a).
            result is evidence for the parent (evidence.reference is its pass, fail or unknown), never a grant, and
            this helper does not compare the reference's repository or branch with the hold. A missing reference is
            unknown ("consent reference read"). evidence.use says it is evidence, never a grant.
-  forge    forge-collect.js collect --repo --pr (live). It applies on record.waitKind own-pr-ci-review, any
-           comparable or unresolved pointer, a step.target with pr or an explicit forge object; n/a otherwise.
-           Identity: exactly one distinct PR, and the forge coordinates must equal it (owner/name compared
-           case-insensitively) before any read. With no PR named and no PR wait kind the forge object is the one PR.
-           Otherwise unknown with zero gh calls: an unresolved scope, a pointer outside the allow list
-           (evidence.paths lists field paths), forge.pr past the safe integer range, more than one PR, a missing
-           forge object ("forge read of <owner/name#n>"), a PR wait kind naming no comparable PR, or a mismatch.
-           There is no read without a forge object. evidence.blockers lists forge-collect's fail or unknown terms.
+  forge    forge-collect.js collect --repo --pr (live). Identity: forge reads only when no leaf is unresolved, at
+           most one distinct comparable PR is named across the record, step and tracker, and the explicit forge
+           coordinates equal it (owner/name compared case-insensitively). n/a only when every leaf is proven
+           non-PR, nothing names a PR, the wait kind is not own-pr-ci-review and no coordinates are given.
+           Otherwise unknown with zero gh calls: an unresolved scope, a leaf outside the closed rows
+           (evidence.paths lists schema paths), forge.pr past the safe integer range, more than one PR, a missing
+           forge object ("forge read of <owner/name#n>"), coordinates with no comparable PR, or a mismatch.
+           evidence.blockers lists forge-collect's fail or unknown terms.
   record   decision-record.js record --file <--decisions>. Runs last and runs whatever the other terms say, so
            that decisions are recorded before any hold or question reaches a parent. An empty list is unknown
            ("no decision to record") and writes nothing.
-Scope: derived once from the whole hold. The pointer leaves of hold.record are wake.id, dependency.id,
-  dependency.evidence[*], authority.evidence, nextAction.evidence and lastMeaningfulProgress.evidence. The other
-  non-prose leaves (runId, recordedAt, owner.*, cleanupOwner.*, conditionId, authority.scope and the closed enums) are
-  typed fields that validateWaitRecord checks, so they are not classified; but a typed field that is PR-like is
-  unresolved. PR-like is checked after percent-decoding to a fixed point (a decode error or 16 rounds still
-  changing holds): GitHub's autolinked references (#N, owner/repo#N, GH-N, issue and pull request URLs with or
-  without a scheme), the letters pr, pull or mr, merge before request, !, a bare number, a character outside
-  printable ASCII and space, or a URL scheme other than a leading t3-thread://. waitKind is exempt because
-  own-pr-ci-review already makes forge apply. Prose paths are the ones hold-check reports. A tracker question's
-  expect, item URL and item id are pointers too: a Linear or Notion item that tracker-receipt verified is typed (the
-  PR-like check runs on its id, URL path and identity), a verified GitHub item is decided by its URL (a githubPrUrl
-  is comparable, an issue URL holds) and an unverified item goes through the allow list. The scope is
-  unresolved unless the record is a waiting-turn that wait-record.js validateWaitRecord accepts and hold-check's
-  shape and authority-source terms both pass, so that a closing, invalid, unknown-key or evidence-less record
-  (authority.evidence missing, empty or blank) makes forge unknown.
-Allow list: a pointer is non-PR only when it fully matches one of these closed grammars; there is no deny list.
-    token          [a-z][a-z-]* with one optional ":" and the same again (no digit, case, =, #, !, /, %, _)
-    T3 thread link t3-thread://ID or t3-thread://ID/ID (wait-record.js threadLink, as in wait-record.test.js
-                   t3-thread://thr-1), each ID a token, so t3-thread://thr-1 itself is unresolved
-    T3 v2 link     t3-thread://v2/UUID/UUID (launch-check.js t3-thread://v2/<environment>/<thread>), lowercase UUIDs
+Scope: derived once from the whole surface: every non-prose string leaf of hold.record (prose paths are the ones
+  hold-check reports), hold.step.class, hold.step.undo[*], hold.grants[*] and the tracker's expect, item id and URL
+  and links[*]. Each is non-PR only when it fully matches one closed row below; a non-string where a string belongs
+  is unresolved. The scope is unresolved unless the record is a waiting-turn that wait-record.js validateWaitRecord
+  accepts and hold-check's shape and authority-source terms both pass, so that a closing, invalid, unknown-key or
+  evidence-less record (authority.evidence missing, empty or blank) makes forge unknown.
+Allow list: digits only in named slots. A digit run appears only in a fixed slot (fixed-length hex, a UUID, an ISO
+  instant, a YYYYMMDD- date, step-N, aN, ordinal:N or a tracker key); every other character of every row is
+  digit-free, so a free digit run, which any PR number needs, holds. There is no deny list and no decoding.
+    token          [a-z][a-z-]* with one optional ":" and the same again (wait-record.js closed enums)
+    phrase         [a-z][a-z -]* digit-free free text such as authority.scope (Wait v2 producer fixtures)
+    uuid           lowercase UUID (launch-check.js t3-thread://v2/<environment>/<thread>)
+    launch id      mcp:launch:<64 hex> (producer fixtures)
+    T3 link        t3-thread://<token>[/<token>] (wait-record.js threadLink) or t3-thread://v2/<uuid>/<uuid or
+                   launch id> (launch-check.js)
+    instant        RFC 3339 (wait-record.js instant)
+    run id         run:thread:<uuid | mcp%3Alaunch%3A<64 hex> | encoded delegated-task thread>:ordinal:N (fixtures)
+    label          step request labels: YYYYMMDD-<token>, <token>, step-N and aN segments joined by : (fixtures)
+    node id        node:delegated-task:command%3Amcp%3A<uuid>%3A(delegate-task|thread-send)%3A<uuid or label
+                   joined by %253A> (launch-check.test.js delegated-task:command%3Amcp%3A<parent>%3A...<child>)
+    scheduled id   scheduled-task:command:mcp:<uuid>:schedule-task:<label joined by %3A> (fixtures)
+    evidence path  <token> or <token>-step-N segments, a dotted token extension and an optional #token anchor
+                   (progress.md#next, evidence/driver/record-step-35.json in the fixtures)
     commit id      40 lowercase hex (pr-digest.js oid, race-evidence.js COMMIT)
-    evidence path  token segments, a dotted token extension and an optional #token anchor (progress.md#next,
-                   brief.md, evidence/stage-a/driver/record.md, as in the Wait v2 producer fixtures)
-    node id        node:delegated-task:command%3Amcp%3A<uuid>%3A(delegate-task|thread-send)%3A<slot>
-                   (launch-check.test.js delegated-task:command%3Amcp%3A<parent>%3Adelegate-task%3A<child>), with
-                   a lowercase UUID parent; slot is a lowercase UUID or a step request label of
-                   [a-z0-9]+(-[a-z0-9]+)* segments joined by %253A, held when the typed-field PR-like check hits any
-                   segment or the joined label (so axstack-reviewer-primary holds on its bare pr)
-  The only comparable PR pointer is a githubPrUrl (owner/name#n, case-folded). Everything else is unresolved and
-  never discarded because another pointer matched. A typed step target is one small shape check whose fields are
-  its grammar, and then its leaves are not pointers: {repo, ref}, {repo, pr} with a safe positive integer pr, or
-  {repo, path}, where repo is a repoSlug and ref a branchName. A typed field counts as non-PR only when it also fully
-  matches its token grammar (repo token/token, ref token segments joined by /, path token segments with dotted
-  token extensions), because a slug or refname such as pull/8 or pull/8/head can carry a PR; otherwise it is
-  unresolved. Any other target shape is untyped and its string leaves are pointers; a pr key in it is unresolved,
-  and so is a PR-like key or a number under pr, number or a PR-like key at any depth. Untyped paths use schema
-  names (repo, ref, path, pr, runId), [key N] for other keys and [i] for array entries, so no key text reaches the
-  output. Prose is never read.
+  The only comparable PR leaf is a githubPrUrl (owner/name#n, case-folded). step.target is typed only by hold-check's
+  four read shapes (CLASSES read-only target), whatever the operation term, so a mutating hold keeps its target:
+  {repo, pr} is a comparable PR; {repo, runId} keeps its number in the run id slot; {repo, ref} and {repo, path} are
+  non-PR when repo is token/token, ref token segments and path token segments with dotted token extensions,
+  because a slug or refname such as pull/8/head can carry a PR. Any other target is unresolved at step.target.
+  Tracker: a githubPrUrl item or link is a comparable PR. On a verified Linear or Notion receipt the expect, item
+  and links are non-PR only on that tracker's canonical rows (linear:<token>/<KEY>, https://linear.app/<token>/issue/
+  <KEY>[/<token>], notion:<page id>, notion.so or <token>.notion.site page URLs; KEY and page id as in
+  tracker-receipt.js). On a verified GitHub receipt tracker-receipt binds the expect and id to the item URL, which
+  decides. On an unverified tracker every leaf but a githubPrUrl is unresolved.
 Strict input: lib/strict-input.js supplies these rows; none trims, case-folds, percent-decodes or normalizes.
     decodeUtf8   --input is decoded with a fatal UTF-8 decoder; invalid UTF-8 or a BOM is invalid input (exit 1)
     repoSlug     owner/name with GitHub's rules (owner 1-39 alphanumerics with single inner hyphens; name
-                 [A-Za-z0-9._-]{1,100} but not . or ..); also forge.repo
-    branchName   ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ with no .., //, @{, trailing / or ., or a segment that starts
-                 with . or ends with .lock
+                 [A-Za-z0-9._-]{1,100} but not . or ..); forge.repo
     githubPrUrl  exactly https://github.com/<owner>/<name>/pull/<n> with a repoSlug pair and n 1 to 15 digits with
                  no leading zero, kept a string
-Over-holding is accepted: evidence paths with digits (evidence/driver/record-step-26.json), node id labels with
-  a PR-like segment (reviewer-primary), dated label ids, run:thread: ids, scheduled task ids, launch thread ids in
-  pointer leaves, Actions run URLs (forge evidence) and bare run ids, slugs or refs with case, digits or dots, and
-  any URL other than a githubPrUrl are unresolved and hold forge unknown, because only an allow-listed grammar can
-  prove a pointer names no pull request.
+Over-holding is accepted: a free digit run anywhere but a named slot (a GitHub Actions run URL, an issue number, a
+  bare number, a percent-encoded value), any URL other than a githubPrUrl or a verified tracker's canonical URL,
+  slugs or refs with case, digits or dots, a mutating step whose undo argv holds a flag, and every tracker leaf of
+  an unverified tracker hold forge unknown, because only a closed row can prove a leaf names no pull request.
 Open gap: a PR named only by an opaque token dependency.id (such as upstream-pr) beside a prose dependency.kind
   carries nothing comparable and is not seen; closing it needs a typed PR dependency in Wait v2.
 A helper that cannot start, exits 1, times out (${TIMEOUT_MS / 1000} s) or prints no valid output is unknown; a
@@ -209,126 +203,73 @@ function trackerTerm(tracker) {
 
 const prKey = (repo, pr) => `${repo.toLowerCase()}#${pr}`;
 
-// ---- The allow list: a pointer is non-PR only when it fully matches one of these closed grammars ----
-// token: lowercase letters and dashes, with one optional colon and the same again. No digit, case, =, #, !, /, %
-// or _ can appear, so that no token can carry a PR number.
+// ---- Closed grammars: a leaf is non-PR only when it fully matches one row. A digit run appears only in a named slot:
+// fixed-length hex, a UUID, an ISO instant, a YYYYMMDD- date, step-N, aN, ordinal:N or a tracker key. Everything else
+// in every row is digit-free, so a free digit run, which any PR number needs, always holds. Rows and sources:
+//   token          enums and plain ids (wait-record.js closed enums; the brief's token grammar)
+//   phrase         digit-free free text such as authority.scope (Wait v2 producer fixtures)
+//   uuid           environment and thread ids (launch-check.js t3-thread://v2/<environment>/<thread>)
+//   launch id      mcp:launch:<64 hex> (producer fixtures)
+//   T3 link        wait-record.js threadLink with token ids, or launch-check.js v2 with UUID or launch ids
+//   instant        wait-record.js instant
+//   run id         run:thread:<uuid | launch | delegated-task thread>:ordinal:N (producer fixtures)
+//   label          step request labels: dated run, token, step-N and aN segments joined by : (producer fixtures)
+//   node id        node:delegated-task:command%3Amcp%3A<uuid>%3A<verb>%3A<uuid | label> (launch-check.test.js,
+//                  producer fixtures)
+//   scheduled id   scheduled-task:command:mcp:<uuid>:schedule-task:<label> (producer fixtures)
+//   evidence path  token or <token>-step-N segments, a dotted token extension, an optional #token anchor (fixtures)
+//   commit id      40 lowercase hex (pr-digest.js oid, race-evidence.js COMMIT)
 const TOKEN = '[a-z][a-z-]*';
-const TOKEN_POINTER = new RegExp(`^${TOKEN}(?::${TOKEN})?$`);
-// T3 thread link: wait-record.js threadLink's scheme (wait-record.test.js 't3-thread://thr-1') with one or two
-// token ids, because an id with digits or dots, such as t3-thread://github.com/pull-8, could carry a PR.
-const T3_ID = `${TOKEN}(?::${TOKEN})?`;
-const T3_LINK = new RegExp(`^t3-thread://${T3_ID}(?:/${T3_ID})?$`);
-// T3 v2 thread link: launch-check.js t3-thread://v2/<environment>/<thread> with both ids lowercase UUIDs, which hold
-// only hex digits and dashes.
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
-const T3_V2_LINK = new RegExp(`^t3-thread://v2/${UUID}/${UUID}$`);
-// Commit id: pr-digest.js oid and race-evidence.js COMMIT, 40 lowercase hex; 40 characters exceed any PR number.
-const COMMIT = /^[0-9a-f]{40}$/;
-// Run-relative evidence path, as the Wait v2 producer fixtures cite (progress.md#next, brief.md,
-// evidence/stage-a/driver/record.md): token segments, a dotted token extension on the last one and an optional
-// #token anchor. No digit can appear and a token cannot be . or .., so the path cannot carry a PR or leave the run.
-const EVIDENCE_PATH = new RegExp(`^(?:${TOKEN}/)*${TOKEN}(?:\\.${TOKEN})+(?:#${TOKEN})?$`);
-// Delegated-task node id: the delegated-task:command%3Amcp%3A<parent>%3Adelegate-task%3A<child> form of
-// launch-check.test.js and launch-sync.test.js, as a node: pointer for delegate-task or thread-send. The parent is a
-// lowercase UUID. The task slot is a lowercase UUID or a T3 workflow step request label (<run>:<step label>:step-N:aN,
-// as in the Wait v2 producer fixtures): [a-z0-9]+(-[a-z0-9]+)* segments joined by %253A, ASCII only.
-const SLOT_SEGMENT = '[a-z0-9]+(?:-[a-z0-9]+)*';
-const NODE_ID = new RegExp(`^node:delegated-task:command%3Amcp%3A${UUID}%3A(?:delegate-task|thread-send)%3A`
-  + `(${UUID}|${SLOT_SEGMENT}(?:%253A${SLOT_SEGMENT})*)$`);
-const UUID_ONLY = new RegExp(`^${UUID}$`);
+const LAUNCH = 'mcp:launch:[0-9a-f]{64}';
+const SEG = `(?:[0-9]{8}-${TOKEN}|${TOKEN}|step-[0-9]+|a[0-9]+)`;
+const label = (sep) => `${SEG}(?:${sep}${SEG})*`;
+const VERB = '(?:delegate-task|thread-send)';
+const PATH_SEG = `(?:(?:${TOKEN}-)?step-[0-9]+|${TOKEN})`;
+const ROWS = [
+  `${TOKEN}(?::${TOKEN})?`,
+  '[a-z][a-z -]*',
+  UUID,
+  LAUNCH,
+  `t3-thread://(?:v2/${UUID}/(?:${UUID}|${LAUNCH})|${TOKEN}(?::${TOKEN})?(?:/${TOKEN}(?::${TOKEN})?)?)`,
+  '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})',
+  `run:thread:(?:${UUID}|mcp%3Alaunch%3A[0-9a-f]{64}|thread%3Adelegated-task%3Acommand%253Amcp%253A${UUID}%253A${VERB}%253A`
+    + `(?:${UUID}|${label('%25253A')})):ordinal:[0-9]+`,
+  label(':'),
+  `node:delegated-task:command%3Amcp%3A${UUID}%3A${VERB}%3A(?:${UUID}|${label('%253A')})`,
+  `scheduled-task:command:mcp:${UUID}:schedule-task:${label('%3A')}`,
+  `(?:${PATH_SEG}/)*${PATH_SEG}(?:\\.${TOKEN})+(?:#${TOKEN})?`,
+  '[0-9a-f]{40}',
+];
+const NON_PR = new RegExp(`^(?:${ROWS.join('|')})$`);
 
-// A label is free text like a typed identity field, so the same prLike check runs on each segment and on the joined
-// label; a hit holds the pointer.
-function nodeIdPointer(value) {
-  const slot = NODE_ID.exec(value)?.[1];
-  if (slot === undefined) return false;
-  if (UUID_ONLY.test(slot)) return true;
-  const segments = slot.split('%253A');
-  return ![...segments, segments.join(':')].some(prLike);
-}
-// Typed target fields: repoSlug and branchName type the target, but a field counts as non-PR only when it also
-// fully matches these token grammars, because a slug or refname such as pull/8/head (GitHub's PR ref) can carry a PR.
-const SEGMENT = `${TOKEN}(?:\\.${TOKEN})*`;
-const TARGET_FIELDS = {
-  repo: new RegExp(`^${TOKEN}/${TOKEN}$`),
-  ref: new RegExp(`^${TOKEN}(?:/${TOKEN})*$`),
-  path: new RegExp(`^${SEGMENT}(?:/${SEGMENT})*$`),
-};
-
-// comparable: only a githubPrUrl, its digits kept as a string. other: a full match of the token, T3 thread link,
-// T3 v2 thread link, commit, run-relative evidence path or node id grammar. Everything else is unresolved.
+// comparable: only a githubPrUrl, its digits kept as a string. other: a full match of one row. Else unresolved.
 export function classifyPointer(value) {
   const pr = githubPrUrl(value);
   if (pr) return { kind: 'pr', key: prKey(`${pr.repo.owner}/${pr.repo.name}`, pr.pr) };
-  const allowed = [TOKEN_POINTER, T3_LINK, T3_V2_LINK, COMMIT, EVIDENCE_PATH].some((grammar) => grammar.test(value))
-    || nodeIdPointer(value);
-  return { kind: allowed ? 'other' : 'unresolved' };
+  return { kind: NON_PR.test(value) ? 'other' : 'unresolved' };
 }
 
-// The pointer leaves of a Wait v2 record: the dependency, the wake and the evidence pointers. Every other non-prose
-// leaf (runId, recordedAt, owner, cleanupOwner, conditionId, authority.scope and the closed enums) is a typed field
-// that validateWaitRecord, required for a resolved scope, already checks.
-const POINTER_PATH = /^record\.(?:wake\.id|dependency\.id|dependency\.evidence\[\d+\]|authority\.evidence|nextAction\.evidence|lastMeaningfulProgress\.evidence)$/;
+// Tracker rows, used only on a receipt tracker-receipt verified against --expect, so that a Linear or Notion item is
+// non-PR only on its canonical host. The key and page id slots follow tracker-receipt.js's grammars.
+const LINEAR_KEY = '[A-Z][A-Z0-9]{0,9}-[1-9][0-9]{0,9}';
+const NOTION_ID = `(?:${UUID}|[0-9a-f]{32})`;
+const NOTION_SLUG = '[A-Za-z][A-Za-z-]*';
+const NOTION_URL = `https://(?:(?:www\\.)?notion\\.so|${TOKEN}\\.notion\\.site)/(?:${NOTION_SLUG}/)?(?:${NOTION_SLUG}-)?${NOTION_ID}/?`;
+const TRACKER_ROWS = {
+  linear: { expect: new RegExp(`^linear:${TOKEN}/${LINEAR_KEY}$`), id: new RegExp(`^${LINEAR_KEY}$`),
+    url: new RegExp(`^https://linear\\.app/${TOKEN}/issue/${LINEAR_KEY}(?:/${TOKEN})?/?$`) },
+  notion: { expect: new RegExp(`^notion:${NOTION_ID}$`), id: new RegExp(`^${NOTION_ID}$`), url: new RegExp(`^${NOTION_URL}$`) },
+};
 
-// A typed field must still never hide a PR, so that skipping its classification grants nothing. The value is
-// percent-decoded to a fixed point first; a decode error or a value still changing after 16 rounds holds.
-// PR-like forms, in one set:
-//   GitHub's autolinked references (https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-
-//   formatting/autolinked-references-and-urls): #N and owner/repo#N, GH-N, and issue and pull request URLs, with or
-//   without a scheme (/issues/N, /pull/N, /pulls/N);
-//   the pr, pull and mr letter runs, merge before request, a ! shorthand and a bare number;
-//   any character outside printable ASCII and space, and any URL scheme other than a leading t3-thread://.
-// waitKind is exempt, because own-pr-ci-review is a closed value that already makes forge apply.
-// This deny list is deliberate: it only adds holds and never grants a pass, and full allow lists here would hold every
-// real record again.
-const MAX_DECODE_ROUNDS = 16;
-const GITHUB_AUTOLINK = /#\d|(?:^|[^a-z0-9])gh-\d|\/(?:issues|pull|pulls)\/\d/;
-const PR_SPELLING = /[#!]|pr|pull|mr|merge[^a-z]*req|^[0-9]+$/;
-export function prLike(value) {
-  let text = value;
-  for (let round = 0; ; round++) {
-    let decoded;
-    try { decoded = decodeURIComponent(text); } catch { return true; }
-    if (decoded === text) break;
-    if (round === MAX_DECODE_ROUNDS) return true;
-    text = decoded;
-  }
-  const lower = text.toLowerCase();
-  if (/[^\x20-\x7e]/.test(lower) || lower.replace(/^t3-thread:\/\//, '').includes('://')) return true;
-  return GITHUB_AUTOLINK.test(lower) || PR_SPELLING.test(lower);
-}
-
-// The one small shape check for a typed step target: {repo, ref} with a branchName ref, {repo, pr} with a safe
-// positive integer or {repo, path}, each with a repoSlug repo. An untyped target's leaves are classified as pointers.
-function typedTarget(target) {
-  if (!isObject(target) || !repoSlug(target.repo)) return null;
-  const keys = Object.keys(target).sort().join(',');
-  if (keys === 'ref,repo' && branchName(target.ref)) return { repo: target.repo, ref: target.ref };
-  if (keys === 'pr,repo' && Number.isSafeInteger(target.pr) && target.pr > 0) return { repo: target.repo, pr: target.pr };
-  if (keys === 'path,repo' && typeof target.path === 'string' && target.path) return { repo: target.repo, path: target.path };
-  return null;
-}
-
-// An untyped step target is walked with fixed path components: its schema names (repo, ref, path, pr, runId) or
-// [key N] for any other key and [i] for array entries, so that no key text from the input reaches the output.
-// String leaves are pointers, and a PR-like key holds by the typed-field check. A number under pr, number or another
-// PR-like key (array entries keep their key) names a pull request, so it holds too; a numeric string is already a
-// pointer outside the allow list.
-const TARGET_KEYS = ['repo', 'ref', 'path', 'pr', 'runId'];
-const prKeyName = (key) => key === 'pr' || key === 'number' || prLike(key);
-function untypedTarget(value, path, pointers, held, key = null) {
-  if (Array.isArray(value)) {
-    for (const [i, v] of value.entries()) untypedTarget(v, `${path}[${i}]`, pointers, held, key);
-  } else if (isObject(value)) {
-    for (const [n, [name, v]] of Object.entries(value).entries()) {
-      const at = `${path}.${TARGET_KEYS.includes(name) ? name : `[key ${n}]`}`;
-      if (!TARGET_KEYS.includes(name) && prLike(name)) held.push(at);
-      untypedTarget(v, at, pointers, held, name);
-    }
-  } else if (typeof value === 'string') pointers.push([path, value]);
-  else if (typeof value === 'number' && key !== null && prKeyName(key)) held.push(path);
-  return { pointers, held };
-}
+// Typed {repo, path} and {repo, ref} fields stay digit-free, because a slug or refname such as pull/8/head can carry a
+// PR; {repo, runId} keeps its number in the run id slot and {repo, pr} is the comparable PR.
+const TARGET_FIELDS = {
+  repo: new RegExp(`^${TOKEN}/${TOKEN}$`),
+  ref: new RegExp(`^${TOKEN}(?:/${TOKEN})*$`),
+  path: new RegExp(`^${TOKEN}(?:\\.${TOKEN})*(?:/${TOKEN}(?:\\.${TOKEN})*)*$`),
+};
+const readTarget = CLASSES.get('read-only').target;
 
 function stringLeaves(value, path, out) {
   if (typeof value === 'string') out.push([path, value]);
@@ -338,43 +279,64 @@ function stringLeaves(value, path, out) {
 }
 
 /**
- * One scope from the whole hold: every string leaf of the record, except the prose paths hold-check reports, and of
- * an untyped step target is a pointer. The scope resolves only for a waiting-turn record that validateWaitRecord
- * accepts and whose hold-check shape and authority-source terms pass, so that a closing, invalid, unknown-key or
- * evidence-less record never passes.
+ * One scope from the whole surface: every non-prose string leaf of the record, step.class, step.undo, grants and the
+ * tracker's expect, item and links is classified by the closed rows; step.target only by hold-check's four read
+ * shapes, whatever the operation. The scope resolves only for a waiting-turn record that validateWaitRecord accepts
+ * and whose hold-check shape and authority-source terms pass. Paths are schema names and indexes only.
  */
-export function deriveScope(hold, holdOut, tracked = { pointers: [], typed: [] }) {
-  const target = isObject(hold.step) ? hold.step.target : undefined;
-  const typed = typedTarget(target);
+export function deriveScope(input, holdOut, trackerVerified) {
+  const { hold } = input;
   const state = (name) => (Array.isArray(holdOut?.terms) ? holdOut.terms.find((t) => t.term === name)?.state : undefined);
   const resolved = validateWaitRecord(hold.record).length === 0 && hold.record.recordType === 'waiting-turn'
     && state('shape') === 'pass' && state('authority-source') === 'pass';
   const prose = new Set(Array.isArray(holdOut?.prose) ? holdOut.prose : []);
-  const walked = typed ? { pointers: [], held: [] } : untypedTarget(target, 'step.target', [], []);
-  const pointers = [...stringLeaves(hold.record, 'record', []), ...walked.pointers, ...tracked.pointers];
   const prs = new Set();
-  // A typed field outside its token grammar is unresolved, so that it never names a PR the forge check skips.
-  const unresolved = typed ? Object.keys(TARGET_FIELDS).filter((field) => typeof typed[field] === 'string'
-    && !TARGET_FIELDS[field].test(typed[field])).map((field) => `step.target.${field}`) : [...walked.held];
-  for (const [path, value] of pointers) {
-    if (prose.has(path)) continue;
-    if (path.startsWith('record.') && !POINTER_PATH.test(path)) {
-      if (path !== 'record.waitKind' && prLike(value)) unresolved.push(path);
-      continue;
-    }
+  const unresolved = [];
+  const see = (path, value) => {
+    if (typeof value !== 'string') return unresolved.push(path);
     const pointer = classifyPointer(value);
     if (pointer.kind === 'pr') prs.add(pointer.key);
     else if (pointer.kind === 'unresolved') unresolved.push(path);
+  };
+  for (const [path, value] of stringLeaves(hold.record, 'record', [])) if (!prose.has(path)) see(path, value);
+  const step = isObject(hold.step) ? hold.step : {};
+  see('step.class', step.class);
+  for (const [i, value] of (Array.isArray(step.undo) ? step.undo : []).entries()) see(`step.undo[${i}]`, value);
+  for (const [i, value] of (Array.isArray(hold.grants) ? hold.grants : []).entries()) see(`grants[${i}]`, value);
+  const target = step.target;
+  if (!readTarget(target)) unresolved.push('step.target');
+  else if ('pr' in target) prs.add(prKey(target.repo, target.pr));
+  else for (const field of ['repo', 'ref', 'path']) {
+    if (field in target && !TARGET_FIELDS[field].test(target[field])) unresolved.push(`step.target.${field}`);
   }
-  for (const [path, value] of tracked.typed) if (prLike(value)) unresolved.push(path);
-  const prTarget = isObject(target) && 'pr' in target;
-  if (typed?.pr !== undefined) prs.add(prKey(typed.repo, typed.pr));
-  else if (prTarget) unresolved.push('step.target.pr');
-  const prWait = hold.record?.waitKind === 'own-pr-ci-review' || prs.size > 0 || unresolved.length > 0 || prTarget;
+  trackerScope(input.tracker, trackerVerified, see, unresolved);
+  const prWait = hold.record?.waitKind === 'own-pr-ci-review' || prs.size > 0 || unresolved.length > 0;
   return { resolved, prs: [...prs], unresolved: [...new Set(unresolved)], prWait };
 }
 
-// Identity: exactly one distinct PR, and the forge coordinates match it before any read. No read without forge input.
+// A githubPrUrl item or link is a comparable PR. On a verified Linear or Notion receipt, the expect, item and links are
+// non-PR only when they match that tracker's canonical rows; on a verified GitHub receipt tracker-receipt binds the
+// expect and id to the item URL, which decides. An unverified tracker counts only githubPrUrl leaves.
+function trackerScope(tracker, verified, see, unresolved) {
+  if (!tracker) return;
+  const receipt = isObject(tracker.receipt) ? tracker.receipt : undefined;
+  const leaves = [['tracker.expect', tracker.expect, 'expect']];
+  if (receipt) {
+    const item = isObject(receipt.item) ? receipt.item : {};
+    leaves.push(['tracker.receipt.item.id', item.id, 'id'], ['tracker.receipt.item.url', item.url, 'url']);
+    if (Array.isArray(receipt.links)) for (const [i, link] of receipt.links.entries()) leaves.push([`tracker.receipt.links[${i}]`, link, 'url']);
+    else unresolved.push('tracker.receipt.links');
+  }
+  const system = typeof tracker.expect === 'string' ? tracker.expect.slice(0, tracker.expect.indexOf(':')) : '';
+  for (const [path, value, field] of leaves) {
+    if (typeof value === 'string' && githubPrUrl(value)) see(path, value);
+    else if (verified && system === 'github' && field !== 'url') continue;
+    else if (!(verified && typeof value === 'string' && TRACKER_ROWS[system]?.[field].test(value))) unresolved.push(path);
+  }
+}
+
+// Identity: forge reads only when no leaf is unresolved, at most one distinct comparable PR is named and the explicit
+// coordinates equal it. n/a only when every leaf is proven non-PR, nothing names a PR and no coordinates are given.
 // The live forge read: forge-collect pinned to github.com. Tests inject a stub in its place.
 const readForge = (forge) => spawn('forge-collect', ['collect', '--repo', forge.repo, '--pr', String(forge.pr)], undefined, githubEnv());
 
@@ -387,8 +349,7 @@ function forgeTerm(forge, scope, read = readForge) {
   if (forge && !Number.isSafeInteger(forge.pr)) return term('forge', 'unknown', { reason: 'forge coordinates are not a safe integer' });
   if (scope.prs.length > 1) return term('forge', 'unknown', { reason: 'the PR wait names more than one pull request' });
   if (!forge) return term('forge', 'unknown', { missing: `forge read of ${scope.prs[0] ?? 'the PR wait'}` });
-  // With no PR named and no PR wait kind, the explicit forge coordinates are the one PR.
-  const key = scope.prs[0] ?? (scope.prWait ? null : prKey(forge.repo, forge.pr));
+  const key = scope.prs[0];
   if (!key) return term('forge', 'unknown', { reason: 'the PR wait names no comparable pull request' });
   if (prKey(forge.repo, forge.pr) !== key) return term('forge', 'unknown', { reason: 'forge coordinates do not match the PR wait' });
   const r = read(forge);
@@ -402,7 +363,7 @@ function forgeTerm(forge, scope, read = readForge) {
  */
 export function forgeCheck(data, holdOut, trackerVerified, read = readForge) {
   const input = parseInput(data);
-  return forgeTerm(input.forge, deriveScope(input.hold, holdOut, trackerPointers(input.tracker, trackerVerified)), read);
+  return forgeTerm(input.forge, deriveScope(input, holdOut, trackerVerified), read);
 }
 
 // The composer binds every PR identity to github.com, so the forge child reads github.com whatever the caller's gh
@@ -429,22 +390,6 @@ function recordTerm(decisions, file) {
   if (!decisions.length) return term('record', 'unknown', { missing: 'no decision to record' });
   const r = spawn('decision-record', ['record', '--file', file, '--input', '-'], { decisions });
   return fromHelper('record', r, { written: r.out?.written ?? false, added: r.out?.added ?? [] });
-}
-
-// A tracker item feeds the PR scope like any other pointer. A Linear or Notion item that tracker-receipt verified
-// against --expect sits on that tracker's host, so it is typed and only the PR-like check runs on its id, URL path and
-// expected identity. A verified GitHub item is decided by its URL (a githubPrUrl is comparable, an issue URL holds).
-// Anything unverified goes through the allow list, so it holds unless it is a githubPrUrl.
-function trackerPointers(tracker, verified) {
-  if (!tracker) return { pointers: [], typed: [] };
-  const item = isObject(tracker.receipt?.item) ? tracker.receipt.item : {};
-  const fields = [['tracker.expect', tracker.expect], ['tracker.receipt.item.url', item.url], ['tracker.receipt.item.id', item.id]]
-    .filter(([, value]) => typeof value === 'string');
-  if (!verified) return { pointers: fields, typed: [] };
-  if (tracker.expect.startsWith('github:')) return { pointers: fields.filter(([path]) => path.endsWith('.url')), typed: [] };
-  const typedValue = ([path, value]) => [path, path.endsWith('.url') ? new URL(value).pathname
-    : path === 'tracker.expect' ? value.slice(value.indexOf(':') + 1) : value];
-  return { pointers: [], typed: fields.map(typedValue) };
 }
 
 /** Run every applicable check, report them in the fixed order and record the decisions last. */
