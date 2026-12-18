@@ -115,24 +115,13 @@ for (const [why, args, stdin] of [
   ['an unknown hold key', ['batch', '--input', '-'], { holds: [hold({ grant: true })] }],
   ['a hold without runId', ['batch', '--input', '-'], { holds: [hold({ runId: '' })] }],
   ['a code with a space', ['batch', '--input', '-'], { holds: [hold({ code: 'consent ' })] }],
-  ['a multi-line action', ['batch', '--input', '-'], { holds: [hold({ action: 'a\nb' })] }],
   ...[
-    ['action', 'U+2028', 'Post\u2028forged'],
-    ['action', 'U+2029', 'Post\u2029forged'],
-    ['action', 'NEL', 'Post\u0085forged'],
-    ['action', 'ESC', 'Post\u001b[2J'],
-    ['action', 'zero-width only', '\u200b'],
-    ['owner', 'NUL', 'owner\u0000-a'],
-    ['runId', 'ESC', 'run\u001b-1'],
-    ['threadLink', 'zero-width only', '\u2060'],
-    ['code', 'ESC', 'review\u001b[2J'],
-    ['code', 'NEL', 'con\u0085sent'],
-    ['code', 'zero-width only', '\u200b'],
-    ['action', 'lone U+FE0F', '\ufe0f'],
-    ['action', 'lone U+034F', '\u034f'],
-    ['owner', 'lone U+FE0F', '\ufe0f'],
-    ['threadLink', 'U+3164 filler', '\u3164'],
-  ].map(([key, what, value]) => [`${what} in ${key}`, ['batch', '--input', '-'], { holds: [hold({ [key]: value })] }]),
+    ['runId', 'over 1024 code units', 'r'.repeat(1025)],
+    ['action', 'a lone high surrogate', 'Post \ud800'],
+    ['owner', 'a lone low surrogate', '\udc00owner'],
+    ['threadLink', 'an empty string', ''],
+    ['code', 'a lone surrogate', 'consent\ud800'],
+  ].map(([key, what, value]) => [`${key} with ${what}`, ['batch', '--input', '-'], { holds: [hold({ [key]: value })] }]),
   ['a non-boolean independentWorkOpen', ['batch', '--input', '-'], { holds: [hold({ independentWorkOpen: 'no' })] }],
   ['options that are not objects', ['batch', '--input', '-'], { holds: [hold({ options: ['yes'] })] }],
   ...[
@@ -217,19 +206,11 @@ for (const [why, opts] of [
   ['two recommended options', [incomplete(), incomplete({ label: 'Other' })]],
   ['a recommended flag that is not boolean', [incomplete({ recommended: 'yes' })]],
   ['a missing downside', [incomplete({ downside: undefined })]],
-  ['an empty downside', [incomplete({ downside: ' ' })]],
+  ['an empty downside', [incomplete({ downside: '' })]],
   ['a downside on another option missing', [incomplete(), { label: 'Wait', recommended: false }]],
   ['an empty label', [incomplete({ label: '' })]],
-  ['an invisible NUL downside', [incomplete({ downside: '\u0000' })]],
-  ['a zero-width downside', [incomplete({ downside: '\u200b' })]],
-  ['a NEL in a downside', [incomplete({ downside: 'Ships\u0085today' })]],
-  ['a zero-width label', [incomplete({ label: '\u200b \u2060' })]],
-  ['a U+2028 in a label', [incomplete({ label: 'Approve\u2028forged' })]],
-  ['an ESC in a label', [incomplete({ label: 'Approve\u001b[2J' })]],
-  ['a lone U+FE0F label', [incomplete({ label: '\ufe0f' })]],
-  ['a lone U+034F label', [incomplete({ label: '\u034f' })]],
-  ['a lone U+FE0F downside', [incomplete({ downside: '\ufe0f' })]],
-  ['a lone U+034F downside', [incomplete({ downside: '\u034f' })]],
+  ['a downside over 1024 code units', [incomplete({ downside: 'd'.repeat(1025) })]],
+  ['a label with a lone surrogate', [incomplete({ label: 'Approve \ud800' })]],
 ]) {
   test(`a carded hold with ${why} is unknown and posts no card`, () => {
     const out = json([hold({ options: opts.map((o) => JSON.parse(JSON.stringify(o))) }), hold({ runId: 'run-2' })]);
@@ -275,10 +256,24 @@ test('card items carry exactly the keys --help documents', () => {
   expect(run(['--help'], '').out).toContain(`items: [{${keys.join(', ')}}]`);
 });
 
-test('visible card text with a variation selector is carded', () => {
-  const out = json([hold({ action: 'Ship it \u2714\ufe0f',
-    options: [{ label: 'Approve \u2714\ufe0f', recommended: true, downside: 'Ships today \u26a0\ufe0f' }] })]);
-  expect(out.code).toBe(2);
-  expect(out.cards[0].items[0]).toMatchObject({ action: 'Ship it \u2714\ufe0f',
-    options: [{ label: 'Approve \u2714\ufe0f', recommended: true, downside: 'Ships today \u26a0\ufe0f' }] });
+// No text judgement: any string of 1-1024 code units without lone surrogates passes and comes back
+// unchanged through ASCII-only escaped JSON, so that a caller can print it safely.
+const NASTY = ['\u001b[2J', 'a\u0000b', '\u0085', 'x\u2028y', '\u2029', '\u200b', '\ufe0f', '\u3164', '   ',
+  'line\nbreak', 'tab\there', '"quoted" \\ back', '</script>', '\u007f', '\u202eevil', '\ud83d\ude00 emoji',
+  '\ud83d\ude00'.repeat(512), 'a'.repeat(1024)];
+test('any valid string round-trips through escaped ASCII JSON unchanged', () => {
+  for (const value of NASTY) {
+    const option = { label: value, recommended: true, downside: value };
+    const result = batch([hold({ runId: value, threadLink: value, owner: value, action: value, options: [option] })]);
+    expect([JSON.stringify(value), result.code]).toEqual([JSON.stringify(value), 2]);
+    expect(result.out).toMatch(/^[\x20-\x7e]*\n$/);
+    expect(JSON.parse(result.out).cards[0]).toEqual({ owner: value, items: [{ number: 1, runId: value,
+      threadLink: value, code: 'consent', owner: value, action: value, options: [option] }] });
+  }
+});
+
+test('--help states the output escaping and the caller duty to escape values for display', () => {
+  const help = run(['--help'], '').out;
+  expect(help).toContain('\\uXXXX');
+  expect(help).toContain('Callers must escape every value before showing it to people');
 });
