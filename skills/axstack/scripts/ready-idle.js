@@ -24,13 +24,15 @@ reviewer or council child for that exact ticket id.
 
 Flags:
   --map FILE       The ticket map ticket-check reads. Only tickets[].id and tickets[].dependencies are read:
-                   ids are unique non-blank strings without whitespace (not "none" or "unknown"); dependencies
+                   ids are unique tokens (not "none" or "unknown"); dependencies
                    are unique map ticket ids other than the ticket itself and must be acyclic.
   --children FILE  {format:"axstack-children/1", capturedAt:ISO, children:[{ticket, role, status, run}]}, which the
                    driver saves from its own task_status and t3_thread_list reads. ticket is an exact map id; role
                    is author|reviewer|council|sweeper|other; status is the T3 task status. run, titles and any
                    other field are not read and never printed. A child is never matched by title.
   --merged FILE    {format:"axstack-merged/1", tickets:[id, ...]}.
+  Ids:             every id in all three files is a token, as ticket-check defines it: non-blank, with no
+                   whitespace, Unicode control or format character. A non-token id is invalid input (exit 1).
   --now ISO        The clock for freshness (default: the current time).
   --json           Print the JSON report instead of the one text line.
   --help           Show this help.
@@ -56,7 +58,8 @@ Exit codes: 0 READY-IDLE none, 1 invalid input or usage, 2 any ready-idle ticket
 
 class Usage extends Error {}
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-const isId = (v) => typeof v === 'string' && v.length > 0 && !/\s/u.test(v);
+// ticket-check's token rule: non-blank, with no whitespace, Unicode control or format character.
+const isId = (v) => typeof v === 'string' && v.trim() !== '' && !/[\s\p{Cc}\p{Cf}]/u.test(v);
 const term = (name, state, evidence) => ({ term: name, state, evidence });
 
 function parseMap(data) {
@@ -69,7 +72,7 @@ function parseMap(data) {
   const known = new Set(ids);
   const tickets = data.tickets.map((t, i) => {
     const deps = t.dependencies;
-    if (!Array.isArray(deps) || !deps.every((d) => known.has(d)) || new Set(deps).size !== deps.length || deps.includes(t.id)) {
+    if (!Array.isArray(deps) || !deps.every((d) => isId(d) && known.has(d)) || new Set(deps).size !== deps.length || deps.includes(t.id)) {
       throw new Usage(`--map ticket ${i + 1} dependencies must be unique map tickets other than itself`);
     }
     return { id: t.id, dependencies: deps };
@@ -106,9 +109,12 @@ export function listReadyIdle({ map, children, merged, now }) {
   if (!isObj(children) || children.format !== 'axstack-children/1' || !Array.isArray(children.children)) {
     throw new Usage('--children must be axstack-children/1 with a children array');
   }
-  if (!isObj(merged) || merged.format !== 'axstack-merged/1' || !Array.isArray(merged.tickets)
-    || !merged.tickets.every((id) => typeof id === 'string')) {
-    throw new Usage('--merged must be axstack-merged/1 with a tickets array of strings');
+  if (!isObj(merged) || merged.format !== 'axstack-merged/1' || !Array.isArray(merged.tickets) || !merged.tickets.every(isId)) {
+    throw new Usage('--merged must be axstack-merged/1 with a tickets array of ids');
+  }
+  // A string ticket that breaks the token rule is malformed input, not an unreadable child.
+  if (children.children.some((c) => isObj(c) && typeof c.ticket === 'string' && !isId(c.ticket))) {
+    throw new Usage('--children ticket ids must be tokens');
   }
   const known = new Set(tickets.map((t) => t.id));
   const captured = time(children.capturedAt);
