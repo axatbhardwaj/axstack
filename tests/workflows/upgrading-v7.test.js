@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { hostname } from 'node:os';
+import { localHostname } from '../../src/context-hosts.js';
+import { HOSTS } from '../../skills/voa/scripts/observations.js';
 
 // Runs docs/upgrading-v7.md as written. Each heading starts a scenario with a
 // fresh home and work directory. A `json` or `markdown` block named by a path
@@ -18,7 +19,9 @@ import { hostname } from 'node:os';
 const root = `${import.meta.dir}/../..`;
 const guide = readFileSync(`${root}/docs/upgrading-v7.md`, 'utf8');
 const before6 = process.env.UPGRADE_V7_BEFORE_ROOT;
-const HOST = hostname().split('.')[0];
+const HOST = localHostname();
+// VOA reads back only for its five fleet hosts, so that its scenario runs where VOA can and skips elsewhere, such as CI.
+const VOA_HOST = HOSTS.includes(HOST);
 const titles = ['Renamed repositories', 'GitHub Enterprise hosts', 'Returned pull request identity',
   'Invalid UTF-8 from gh', 'Requests outside GitHub names', 'Malformed saved reads', 'Deeply nested wait records',
   'Typed pull request dependencies', 'VOA readback of a nested record', 'The host subcommand', 'Workflow probe timing',
@@ -121,7 +124,7 @@ const changed = (block) => {
   const { exit, before } = stated(block);
   return block.lang === 'sh' && before !== undefined && before !== exit;
 };
-const fill = (text, state) => text.replaceAll('$STATE', state).replaceAll('$HOSTNAME', HOST);
+const fill = (text, state) => text.replaceAll('$STATE', state).replaceAll('$HOSTNAME', HOST ?? 'unknown-host');
 
 function command(line, helpers, state = '$STATE') {
   // The longest matching name wins, so that a shorter prefix never claims another entrypoint's flags.
@@ -418,7 +421,7 @@ for (const probe of PROBES) {
 }
 
 for (const title of titles.filter(title => !PROBE_SECTIONS.includes(title))) {
-  test(`upgrade guide scenario: ${title}`, () => {
+  test.skipIf(title === 'VOA readback of a nested record' && !VOA_HOST)(`upgrade guide scenario: ${title}`, () => {
     const scenario = scenarios.find(item => item.title === title);
     const exits = play(scenario, root);
     expect(exits.at(-1), title).toBe(0);
