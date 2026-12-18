@@ -437,3 +437,24 @@ for (const [label, over, field] of [
     expect([out.code, state(out, field), out.screen]).toEqual([2, 'fail', null]);
   });
 }
+
+// Default-ignorable characters such as variation selectors render as nothing, so they never make text visible.
+for (const [label, over, field] of [
+  ['a lone U+FE0F work', { work: '\ufe0f' }, 'work'],
+  ['a lone U+034F host', { host: '\u034f' }, 'host'],
+  ['a lone U+FE0F link', { link: '\ufe0f' }, 'link'],
+  ['a lone U+034F next', { statusLine: status({ next: '\u034f' }) }, 'next'],
+  ['a lone U+FE0F hold owner', { statusLine: status({ hold: 'consent:\ufe0f' }) }, 'owner'],
+  ['a U+3164 filler host', { host: '\u3164' }, 'host'],
+]) {
+  test(`${label} exits 2`, () => {
+    const out = json(input(over));
+    expect([out.code, state(out, field), out.screen]).toEqual([2, 'fail', null]);
+  });
+}
+
+test('visible text with a variation selector still renders', () => {
+  const out = json(input({ work: 'Ship it \u2714\ufe0f', statusLine: status({ next: 'merge \u2714\ufe0f' }) }));
+  expect(out.code).toBe(0);
+  expect(out.screen).toMatchObject({ work: 'Ship it \u2714\ufe0f', next: 'merge \u2714\ufe0f' });
+});
