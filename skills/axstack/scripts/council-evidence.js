@@ -7,13 +7,16 @@ export const EVIDENCE_FORMAT = 'axstack-council-evidence/1';
 export const seatRules = 'Ignore effort already spent on drafts and prefer one fixed rule over opt-in modes unless both modes serve distinct proven needs, because speculative switches multiply failure paths.';
 const LABELS = ['A', 'B', 'C'];
 const HEX = /^[0-9a-f]{64}$/;
+const vendors = '(Claude|GPT|ChatGPT|Gemini|Codex|OpenAI|Anthropic|Google)';
 // Metadata lines, self-identification and signatures reveal a seat even after names are removed.
 const LEAKS = [
   /^[-*># \t]*(model|provider|lab|author|seat)\**\s*[:=]/im,
   /^\s*#*\s*proposal [ABC] by\s+/im,
   /t3-thread:\/\//i,
-  /\b(as|I am|I'm)\s+(an?\s+)?(Claude|GPT|ChatGPT|Gemini|Codex|OpenAI|Anthropic|Google)\b/i,
-  /\b(Co-Authored-By|Generated (by|with))\b/i,
+  new RegExp(String.raw`\b(as|I am|I'm)\s+(an?\s+)?${vendors}\b`, 'i'),
+  /\bCo-Authored-By[ \t]*:/i,
+  new RegExp(String.raw`\bGenerated\s+(by|with)\s+((the|an?)\s+)?((v(ersion)?\s*)?\d+(\.\d+)*\s+)?` +
+    '[`*_]*' + String.raw`(${vendors}|Opus|Sonnet|Haiku|Fable|Astra)\b`, 'i'),
 ];
 
 const sha256 = (text) => new Bun.CryptoHasher('sha256').update(text).digest('hex');
