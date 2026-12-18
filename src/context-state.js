@@ -16,6 +16,7 @@ const JOURNAL_KINDS = ['sync', 'install', 'uninstall', 'restore'];
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const validMode = (mode, privateOnly = false) => Number.isInteger(mode) && mode >= 0 && mode <= 0o777 &&
   !(mode & 0o022) && (!privateOnly || mode === 0o600);
+const validDirMode = mode => Number.isInteger(mode) && mode >= 0 && mode <= 0o7777 && !(mode & 0o022);
 const validGid = gid => Number.isSafeInteger(gid) && gid >= 0;
 
 export const isCommitSha = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
@@ -56,7 +57,7 @@ export function imageOf(file) {
 }
 
 export function dirImageOf(stat) {
-  return stat ? { mode: stat.mode & 0o777, gid: stat.gid } : null;
+  return stat ? { mode: stat.mode & 0o7777, gid: stat.gid } : null;
 }
 
 export function sameFile(a, b) {
@@ -66,7 +67,7 @@ export function sameFile(a, b) {
 
 export function sameDir(stat, expected) {
   if (!expected) return !stat;
-  return Boolean(stat?.isDirectory() && (stat.mode & 0o777) === expected.mode && stat.gid === expected.gid);
+  return Boolean(stat?.isDirectory() && (stat.mode & 0o7777) === expected.mode && stat.gid === expected.gid);
 }
 
 function unpack(files, record) {
@@ -147,7 +148,7 @@ const validJournalDir = dir => typeof dir === 'string' && dir.length > 0 && !dir
 
 const validDirImage = image => image === null || Boolean(
   image && typeof image === 'object' && Object.keys(image).length === 2 &&
-  validMode(image.mode) && validGid(image.gid));
+  validDirMode(image.mode) && validGid(image.gid));
 
 export function permittedJournalDirs(entries, kind = null) {
   const allowed = new Set();
