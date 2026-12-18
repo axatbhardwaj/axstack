@@ -79,9 +79,8 @@ test('overlapping binds for different roles keep both records', () => {
   };
   const first = bindRepos({ home, repos: { context: 'alice/axstack-context' }, run: overlapping, apply: true });
   expect(nested.action).toBe('applied');
-  const bindings = readBindings(home).bindings ?? {};
-  if (first.action === 'hold') expect(bindings).toEqual({ state: RECORDS.state });
-  else expect(bindings).toEqual(RECORDS);
+  expect(first.action).toBe('applied');
+  expect(readBindings(home).bindings).toEqual(RECORDS);
 });
 
 test('a held bind lock holds without writing', () => {
@@ -227,6 +226,11 @@ for (const [name, value] of [
   ['fork', { ...STATE, fork: true }],
   ['public', { ...STATE, private: false }],
   ['unknown visibility', { ...STATE, private: null }],
+  ['string private', { ...STATE, private: 'false' }],
+  ['numeric private', { ...STATE, private: 1 }],
+  ['null fork', { ...STATE, fork: null }],
+  ['missing fork', { ...STATE, fork: undefined }],
+  ['numeric fork', { ...STATE, fork: 0 }],
   ['unreachable', undefined],
 ]) {
   test(`verification holds on a ${name} repository`, () => {
@@ -395,4 +399,74 @@ test('boundRepo only answers for known roles held as own properties', () => {
     expect(boundRepo(home, role).record).toBeUndefined();
   }
   expect(boundRepo(home, 'state').record).toEqual(RECORDS.state);
+});
+
+test('bind holds on non-boolean private or fork values', () => {
+  for (const value of [{ private: 'false' }, { private: 1 }, { fork: null }, { fork: undefined }, { fork: 0 }]) {
+    world['alice/axstack-state'] = { ...STATE, ...value };
+    expect(bindRepos({ home, repos: { state: 'alice/axstack-state' }, run, apply: true }).action).toBe('hold');
+  }
+  expect(existsSync(file())).toBe(false);
+});
+
+// Foreign ownership cannot be produced as root without another user, so a child reports a different uid.
+function readWithForeignUid(suffix) {
+  const entry = `${home}/foreign-${suffix.replace(/\W/g, '')}.mjs`;
+  writeFileSync(entry, `import fs from 'node:fs';
+import { mock } from 'bun:test';
+const real = { ...fs };
+const shift = info => Object.assign(info, { uid: info.uid + 1 });
+mock.module('node:fs', () => ({ ...real,
+  lstatSync(path, ...rest) { const info = real.lstatSync(path, ...rest); return String(path).endsWith(${JSON.stringify(suffix)}) ? shift(info) : info; },
+  fstatSync(fd, ...rest) { const info = real.fstatSync(fd, ...rest); return ${JSON.stringify(suffix)} === '/repos.json' && info.isFile() ? shift(info) : info; },
+}));
+const { readBindings } = await import(${JSON.stringify(`${import.meta.dir}/../../src/repo-binding.js`)});
+console.log(JSON.stringify(readBindings(${JSON.stringify(home)})));
+`);
+  const result = Bun.spawnSync([process.execPath, entry], { env: { PATH: Bun.env.PATH, HOME: home } });
+  return JSON.parse(result.stdout.toString());
+}
+
+test('a foreign-owned state directory, ancestor or binding file holds', () => {
+  writeBinding(JSON.stringify({ version: 1, ...RECORDS }));
+  expect(readWithForeignUid('/.local/state/axstack').hold).toContain('owned by this user');
+  expect(readWithForeignUid('/.local/state').hold).toContain('owned by this user');
+  expect(readWithForeignUid('/repos.json').hold).toBeDefined();
+});
+
+test('symlinked ancestors and a group-writable state directory hold before any write', () => {
+  const real = makeTempRoot('axstack-real-local-');
+  symlinkSync(real, `${home}/.local`);
+  expect(readBindings(home).hold).toBeDefined();
+  expect(bind({ apply: true }).action).toBe('hold');
+  expect(existsSync(`${real}/state`)).toBe(false);
+  rmSync(`${home}/.local`);
+  mkdirSync(`${home}/.local/state/axstack`, { recursive: true });
+  chmodSync(`${home}/.local/state/axstack`, 0o775);
+  expect(readBindings(home).hold).toContain('writable');
+  expect(bind({ apply: true }).action).toBe('hold');
+});
+
+test('overlapping binds of the same role to different repositories never both win', () => {
+  world['alice/other-state'] = repo('alice/other-state', 404, 9);
+  let nested = null;
+  const overlapping = cmd => {
+    if (!nested && cmd[2] === 'repos/alice/axstack-state') {
+      nested = bindRepos({ home, repos: { state: 'alice/other-state' }, run, apply: true });
+    }
+    return run(cmd);
+  };
+  const first = bindRepos({ home, repos: { state: 'alice/axstack-state' }, run: overlapping, apply: true });
+  expect(nested.action).toBe('applied');
+  expect(first.action).toBe('hold');
+  expect(readBindings(home).bindings.state.fullName).toBe('alice/other-state');
+  expect(existsSync(`${home}/.local/state/axstack/.repos.lock`)).toBe(false);
+});
+
+test('a leftover temporary file from another writer is never deleted', () => {
+  mkdirSync(`${home}/.local/state/axstack`, { recursive: true, mode: 0o700 });
+  const stray = `${home}/.local/state/axstack/.repos.json.${process.pid}`;
+  writeFileSync(stray, 'other writer', { mode: 0o600 });
+  expect(bind({ apply: true }).action).toBe('applied');
+  expect(readFileSync(stray, 'utf8')).toBe('other writer');
 });
