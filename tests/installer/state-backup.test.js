@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import {
-  constants, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync,
+  constants, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { carriesBinding, defaultRun, selectState, stateBackup } from '../../src/state-backup.js';
@@ -472,12 +472,19 @@ for (const [change, edit] of [['group writable', 'info.mode |= 0o020'], ['foreig
 }
 
 test('the walk closes every descriptor it opens, whether the chain fails or the walk completes', () => {
-  const open = () => readdirSync('/proc/self/fd').length;
-  const before = open();
+  // Only descriptors into this HOME count, because other tests may close their own descriptors meanwhile.
+  const intoHome = () => readdirSync('/proc/self/fd').filter(fd => {
+    try {
+      return readlinkSync(`/proc/self/fd/${fd}`).startsWith(home);
+    } catch {
+      return false;
+    }
+  });
   expect(selectState(home).files.length).toBe(3);
+  expect(intoHome()).toEqual([]);
   rmSync(`${home}/${STATE}`, { recursive: true });
   expect(selectState(home).holds).toEqual(['.local/state/axstack cannot be opened (ENOENT)']);
-  expect(open()).toBe(before);
+  expect(intoHome()).toEqual([]);
 });
 
 test('without /proc/self/fd the walk holds with exit 2 and JSON', () => {
