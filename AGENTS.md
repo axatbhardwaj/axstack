@@ -2,7 +2,9 @@
 
 ## Operating rules
 
-- Any PR editing `skills/axstack/sandbox/` or tests/workflows/sandbox-* stops at merge-ready for the user.
+- Agents merge a PR editing `skills/axstack/sandbox/` or `tests/workflows/sandbox-*`
+  after an enhanced `--security` independent review, because the sandbox keeps
+  untrusted PR code off the hosts.
 
 - In this repository, a PR that changes `tests/workflows/prose-budget.json` or `tests/workflows/prose-size.test.js` stops at merge-ready for the user.
 - Use T3 Code as the only active runtime.
