@@ -128,6 +128,10 @@ for (const [why, args, stdin] of [
     ['code', 'ESC', 'review\u001b[2J'],
     ['code', 'NEL', 'con\u0085sent'],
     ['code', 'zero-width only', '\u200b'],
+    ['action', 'lone U+FE0F', '\ufe0f'],
+    ['action', 'lone U+034F', '\u034f'],
+    ['owner', 'lone U+FE0F', '\ufe0f'],
+    ['threadLink', 'U+3164 filler', '\u3164'],
   ].map(([key, what, value]) => [`${what} in ${key}`, ['batch', '--input', '-'], { holds: [hold({ [key]: value })] }]),
   ['a non-boolean independentWorkOpen', ['batch', '--input', '-'], { holds: [hold({ independentWorkOpen: 'no' })] }],
   ['options that are not objects', ['batch', '--input', '-'], { holds: [hold({ options: ['yes'] })] }],
@@ -221,6 +225,10 @@ for (const [why, opts] of [
   ['a zero-width label', [incomplete({ label: '\u200b \u2060' })]],
   ['a U+2028 in a label', [incomplete({ label: 'Approve\u2028forged' })]],
   ['an ESC in a label', [incomplete({ label: 'Approve\u001b[2J' })]],
+  ['a lone U+FE0F label', [incomplete({ label: '\ufe0f' })]],
+  ['a lone U+034F label', [incomplete({ label: '\u034f' })]],
+  ['a lone U+FE0F downside', [incomplete({ downside: '\ufe0f' })]],
+  ['a lone U+034F downside', [incomplete({ downside: '\u034f' })]],
 ]) {
   test(`a carded hold with ${why} is unknown and posts no card`, () => {
     const out = json([hold({ options: opts.map((o) => JSON.parse(JSON.stringify(o))) }), hold({ runId: 'run-2' })]);
@@ -269,4 +277,12 @@ test('card items carry exactly the keys --help documents', () => {
   const keys = ['number', 'runId', 'threadLink', 'code', 'owner', 'action', 'options'];
   expect(Object.keys(json([hold()]).cards[0].items[0])).toEqual(keys);
   expect(run(['--help'], '').out).toContain(`items: [{${keys.join(', ')}}]`);
+});
+
+test('visible card text with a variation selector is carded', () => {
+  const out = json([hold({ action: 'Ship it \u2714\ufe0f',
+    options: [{ label: 'Approve \u2714\ufe0f', recommended: true, downside: 'Ships today \u26a0\ufe0f' }] })]);
+  expect(out.code).toBe(2);
+  expect(out.cards[0].items[0]).toMatchObject({ action: 'Ship it \u2714\ufe0f',
+    options: [{ label: 'Approve \u2714\ufe0f', recommended: true, downside: 'Ships today \u26a0\ufe0f' }] });
 });
