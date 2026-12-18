@@ -289,7 +289,8 @@ test('push grammar: a refspec, other destination or broad push flag is not allow
 test('grant negation: any prohibiting wording, curly apostrophes included, never covers a mutation', () => {
   for (const words of ['don\u2019t rebase', 'dont rebase', 'avoid rebasing', 'hold off on rebasing', 'refrain from rebasing',
     'must not rebase', 'no rebase of', 'rebase anything except', 'rebase everything other than', 'rebase only after review unless asked for',
-    'cannot rebase', 'skip rebasing']) {
+    'cannot rebase', 'skip rebasing', 'deny rebasing', 'isn\u2019t allowed to rebase', 'rebasing is off-limits for',
+    'rebase blocked for', 'rebase pending approval of', 'rebase only if approved', 'rebase after review', 'rebase until friday']) {
     const res = classify(input(safeStep, [`${words} ${BRANCH}`]));
     expect([words, res.code, res.json.decision]).toEqual([words, 2, 'hold']);
   }
