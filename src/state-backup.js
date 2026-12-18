@@ -1,5 +1,4 @@
-// `axstack state backup`: on-demand backup of Axstack state text to one
-// per-host branch of a private GitHub repository. Preview is the default.
+// `axstack state backup`: on-demand backup of state text to a per-host branch; preview by default.
 import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync,
   readdirSync, rmSync, writeFileSync,
@@ -12,8 +11,7 @@ export { defaultRun };
 export const STATE_LIMITS = { file: 1 << 20, total: 100 << 20 };
 const STATE_DIR = '.local/state/axstack';
 const HOST = /^[a-z0-9][a-z0-9-]*$/;
-// Every git command ignores user and system config and uses only the gh credential helper.
-// GIT_CONFIG_GLOBAL names an empty owned file because git may lock and replace that path.
+// git ignores user and system config (an owned empty GIT_CONFIG_GLOBAL) and uses only the gh helper.
 const GIT = ['git', '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential',
   '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
 const SKIP_DIRS = new Set(['backups', 'context', 'orig', 'node_modules', '.git', '.cache', '__pycache__',
@@ -28,18 +26,16 @@ const utf8 = new TextDecoder('utf-8', { fatal: true });
 
 export const HELP = `Usage: axstack state backup [--apply] [--json]
 
-Backs up Axstack state text from ~/.local/state/axstack to branch
-host/<hostname> of the repository bound in repos.json (see axstack bind).
-On demand only. A missing binding, unsafe HOME or linked ancestor holds.
-
-The walk opens HOME, then each directory below it by one name through
-/proc/self/fd with O_NOFOLLOW, and lists and reads only through held
-descriptors. It keeps regular UTF-8 text files with no NUL byte, read once;
-a file whose device, inode, size, mtime or ctime changes holds. It skips
-archives, caches, .git trees, writer backups (backups/, context/, before-*/,
-orig/), instruction, settings and credential copies, and settings-export
-JSON. A text file over 1 MiB is skipped and listed; over 100 MiB in total
-holds. A built-in secret scan holds on any hit and prints path:line rule only.
+Backs up state text from ~/.local/state/axstack to branch host/<hostname> of
+the repository bound in repos.json (see axstack bind). On demand only. A
+missing binding, unsafe HOME or linked ancestor holds. The walk opens HOME,
+then each directory by one name through /proc/self/fd with O_NOFOLLOW, and
+lists and reads only through held descriptors. It keeps UTF-8 text files with
+no NUL byte, read once; a change to device, inode, size, mtime or ctime holds.
+It skips archives, caches, .git trees, writer backups, instruction, settings
+and credential copies, and settings-export JSON. A file over 1 MiB is listed
+and skipped; over 100 MiB in total holds. A secret scan holds on any hit and
+prints path:line rule only.
 
 Flags:
   --apply  Verify the binding with \`gh api repos/<fullName>\` (id, owner.id,
@@ -47,9 +43,9 @@ Flags:
            In an owned 0700 temporary directory, run git with
            GIT_CONFIG_GLOBAL set to an empty file, GIT_CONFIG_NOSYSTEM=1, no
            hooks or fsmonitor, an empty template and only the gh credential
-           helper. Stage the exact selected bytes
-           with hash-object --no-filters, verify the staged tree and blobs
-           against the selection, commit once and push without force.
+           helper. Stage the exact selected bytes with hash-object
+           --no-filters, check the staged tree and blobs, commit once and
+           push without force.
   --json   Print the result as JSON.
 
 git and gh get only PATH, HOME, TMPDIR, USER, XDG_RUNTIME_DIR,
@@ -140,11 +136,7 @@ function openStateRoot(home) {
       dir = dir ? `${dir}/${part}` : part;
       const parent = fd;
       fd = -1;
-      try {
-        fd = openSync(at(parent, part), DIR_OPEN);
-      } finally {
-        closeSync(parent);
-      }
+      try { fd = openSync(at(parent, part), DIR_OPEN); } finally { closeSync(parent); }
       const stat = fstatSync(fd);
       if (stat.uid !== process.geteuid() || (dir === STATE_DIR && stat.mode & 0o022)) {
         throw Object.assign(new Error(), { code: 'EPERM' });
