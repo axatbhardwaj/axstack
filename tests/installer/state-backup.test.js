@@ -967,6 +967,18 @@ test('after HOME opens, every walk path goes through /proc/self/fd with O_NOFOLL
   }
 });
 
+for (const [change, edit] of [['group writable', 'info.mode |= 0o020'], ['foreign', 'info.uid += 1']]) {
+  test(`a state root found ${change} at open, after the path checks, holds`, () => {
+    const { code, output } = runFaulted(`mock.module('node:fs', () => ({ ...real, fstatSync(fd, ...rest) {
+  const info = real.fstatSync(fd, ...rest);
+  if (real.readlinkSync(\`/proc/self/fd/\${fd}\`).endsWith('/.local/state/axstack')) ${edit};
+  return info;
+} }));`, 'state', 'backup', '--json');
+    expect(code).toBe(2);
+    expect(JSON.parse(output)).toMatchObject({ files: [], holds: ['.local/state/axstack cannot be opened (EPERM)'] });
+  });
+}
+
 test('without /proc/self/fd the walk holds with exit 2 and JSON', () => {
   const { code, output } = runFaulted(`mock.module('node:fs', () => ({ ...real, openSync(path, ...rest) {
   if (String(path).startsWith('/proc/self/fd/')) throw fault('ENOENT', path);
