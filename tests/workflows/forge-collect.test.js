@@ -543,3 +543,36 @@ for (const [name, change] of [
     if (name.includes('reviewer')) expect(data.prFile.requestedReviewers).toEqual(['reviewer-two']);
   });
 }
+
+// A read for another pull request, repository or host is not evidence for the requested one.
+// The blocker names the mismatched field and never the requested or returned value.
+const otherPr = { out: JSON.stringify(liveRead({ number: 9, url: 'https://github.com/example/repo/pull/9' })) };
+const otherRepo = { out: JSON.stringify(liveRead({}, 'other-owner/other-repo')) };
+const otherHost = { out: JSON.stringify(liveRead({ url: 'https://ghe.example.test/example/repo/pull/7' })) };
+const unnamed = { out: JSON.stringify({ data: { repository: { pullRequest: pullRequest() } } }) };
+for (const [name, read, request, field] of [
+  ['two stable responses for PR 9 when PR 8 was requested', otherPr, ['--repo', 'example/repo', '--pr', '8'], 'number'],
+  ['two stable responses for another repository', otherRepo, undefined, 'repository'],
+  ['two stable responses from another URL host', otherHost, undefined, 'host'],
+  ['two stable responses without repository name or URL', unnamed, undefined, 'repository, host'],
+]) {
+  test(`returned PR: ${name} exit 2 with a blocker naming ${field}`, () => {
+    const { code, data } = live({ pr: read, recheck: read }, request);
+    const reason = `pullRequest: returned pull request mismatch: ${field}`;
+    expect([code, data?.prFile, allUnknown(data), data?.reads.pullRequest]).toEqual([2, null, true, reason.slice(13)]);
+    expect([data.blockers[0], data.terms[0].evidence.reason]).toEqual(['pagination', reason]);
+    for (const value of ['other-owner', 'ghe.example.test', '/pull/']) expect(JSON.stringify(data)).not.toContain(value);
+  });
+}
+
+test('returned PR: a re-read for PR 9 holds every term and keeps the first read', () => {
+  const { code, data } = live({ recheck: otherPr });
+  expect([code, allUnknown(data), data.prFile?.headRefOid]).toEqual([2, true, HEAD]);
+  expect(data.reads).toEqual({ pullRequest: null, recheck: 'returned pull request mismatch: number' });
+});
+
+test('returned PR: repository case differences still match', () => {
+  const { code, data } = live({ pr: { out: JSON.stringify(liveRead({}, 'Example/Repo')) },
+    recheck: { out: JSON.stringify(liveRead({}, 'Example/Repo')) } }, ['--repo', 'EXAMPLE/repo', '--pr', '7']);
+  expect([code, JSON.stringify(data)]).toEqual([0, JSON.stringify(CLEAN_OUTPUT)]);
+});
