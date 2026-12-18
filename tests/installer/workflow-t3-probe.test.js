@@ -351,3 +351,115 @@ test('kill: a retry that ignores SIGTERM is killed at its timeout', async () => 
   expect(read().attempts).toHaveLength(2);
   expect(durations[1]).toBeLessThan(1000);
 }, 10_000);
+
+// A small seeded generator, so every trace replays the same way.
+function seeded(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const KINDS = ['monotonic', 'frozen', 'regress', 'nonfinite'];
+
+// One trace: true simulated time runs independently of the readings the code sees.
+// Monotonic readings are true time plus a fractional offset and forward jumps. Frozen readings
+// sometimes repeat. Regress and nonfinite traces emit one bad reading at a random point.
+async function runTrace(seed) {
+  const random = seeded(seed);
+  const kind = KINDS[seed % KINDS.length];
+  const badAt = 1 + Math.floor(random() * 12);
+  let time = 0;
+  let jump = 0;
+  let reads = 0;
+  let previous;
+  let badEmitted = false;
+  const offset = random() * 1e6;
+  const events = [];
+  const now = () => {
+    reads += 1;
+    if (random() < 0.1) jump += random() * 300;
+    let reading = offset + time + jump;
+    if (kind === 'frozen' && previous !== undefined && random() < 0.4) reading = previous;
+    if (kind === 'regress' && reads === badAt && previous !== undefined) reading = previous - 0.001 - random() * 60_000;
+    if (kind === 'nonfinite' && reads === badAt) reading = [NaN, Infinity, -Infinity][Math.floor(random() * 3)];
+    if (reads === badAt && (kind === 'nonfinite' || (kind === 'regress' && previous !== undefined))) badEmitted = true;
+    events.push({ type: 'read', time, reading, bad: reads === badAt && badEmitted });
+    if (Number.isFinite(reading)) previous = Math.max(previous ?? -Infinity, reading);
+    return reading;
+  };
+  const sleep = async (ms) => {
+    events.push({ type: 'sleep', time, ms });
+    const roll = random();
+    time += roll < 0.3 ? ms * (1 + random() * 0.2) : roll < 0.5 ? ms * (0.9 + random() * 0.1) : ms;
+  };
+  const spawn = (_command, options) => {
+    const number = events.filter((event) => event.type === 'start').length + 1;
+    events.push({ type: 'start', time, timeout: options.timeout, killSignal: options.killSignal });
+    if (number > 40) return failed();
+    const size = random();
+    const latency = size < 0.6 ? random() * 50 : size < 0.9 ? 50 + random() * 450 : 500 + random() * 5500;
+    if (number > 1 && latency >= options.timeout) {
+      time += options.timeout;
+      return killed(options.killSignal);
+    }
+    time += latency;
+    if (number === 1) return refused();
+    const outcome = random();
+    return outcome < 0.9 ? refused() : outcome < 0.95 ? succeeded() : failed();
+  };
+  let error;
+  try {
+    await requireProbe('t3', '/base', workflow, 1, { now, sleep, spawn });
+  } catch (caught) {
+    error = caught;
+  }
+  return { kind, events, error, badEmitted };
+}
+
+test('property: 200 seeded traces keep every retry inside the budget, the cap and the timeout contract', async () => {
+  const violations = [];
+  for (let seed = 1; seed <= 200; seed += 1) {
+    const { kind, events, error, badEmitted } = await runTrace(seed);
+    const fail = (rule) => violations.push(`seed ${seed} (${kind}): ${rule}`);
+    if (error && error.message !== existingStartError) fail(`unexpected error ${error.message}`);
+    const starts = events.filter((event) => event.type === 'start');
+    const [first, ...retries] = starts;
+    if (first?.timeout !== 10_000 || first.killSignal !== undefined) fail('first start lost its 10 s timeout');
+    if (retries.length > 33) fail(`${retries.length} retries`);
+    // The first reading after the first start anchors the budget in both clocks.
+    const anchor = events.find((event) => event.type === 'read');
+    let lastRead = anchor;
+    let retryNumber = 0;
+    let badSeen = false;
+    for (const event of events.slice(events.indexOf(anchor) + 1)) {
+      if (event.type === 'read') {
+        if (badSeen) fail('read after a bad reading');
+        if (event.bad) badSeen = true;
+        lastRead = event;
+        continue;
+      }
+      if (badSeen) fail(`${event.type} after a bad reading`);
+      const remaining = 5000 - (lastRead.reading - anchor.reading);
+      if (event.type === 'sleep') {
+        if (event.ms > 150 || Math.floor(remaining) <= 150) fail(`dead sleep of ${event.ms} ms with ${remaining} ms left`);
+        continue;
+      }
+      retryNumber += 1;
+      const { timeout } = event;
+      if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 5000) fail(`timeout ${timeout} breaks the contract`);
+      if (event.killSignal !== 'SIGKILL') fail('retry without SIGKILL');
+      if (timeout > remaining || timeout > 5000 - 150 * retryNumber) fail(`timeout ${timeout} exceeds its window`);
+      if (kind === 'monotonic') {
+        const elapsed = event.time - anchor.time;
+        if (elapsed >= 5000 || elapsed + timeout > 5000) fail(`retry at ${elapsed} ms for ${timeout} ms passes the deadline`);
+      }
+    }
+    if (badEmitted && !error) fail('a bad reading did not fail closed');
+  }
+  expect(violations).toEqual([]);
+});
