@@ -69,8 +69,12 @@ ssh-argv (plan) reads waitReadback[--host] from the --binding JSON file (regular
   closing  outcome resolved|completed|cancelled|accepted-handoff, evidence[], cleanup[{id, scope,
            state absent|stopped|preserved-shared|unknown, receipt}]
   dependency.pr is only for waiting-turn. It is null for no PR or exactly {repo, number} with a GitHub owner/name
-  and positive integer of 1-15 digits. own-pr-ci-review requires a PR. If dependency.id is a canonical GitHub PR URL,
-  the owner/name must match ignoring ASCII case and the number must match exactly. Legacy reads keep the key absent.
+  and positive integer of 1-15 digits. own-pr-ci-review requires a PR. When dependency.pr is present, dependency.id
+  must be a canonical https://github.com/<owner>/<repo>/pull/<n> URL, none, mcp:launch:<64 lowercase hex>,
+  <8 digits>-<c>(:<c>)+ or node:delegated-task:<c>((:|%3A|%253A|...)<c>)* with each <c> [A-Za-z0-9-]+.
+  The raw id is checked without decoding or case folding. A PR URL must match dependency.pr by owner/name
+  ignoring ASCII case and by exact number. An invalid or conflicting id is reported under dependency.pr.
+  Legacy reads without dependency.pr keep the key absent and accept the legacy id grammar.
 
 build (printer) turns typed facts into one "## Wait" v2 section and prints it, so that no agent hand-writes the JSON.
   It writes nothing.
@@ -146,10 +150,29 @@ function validWake(w) {
 }
 
 const hasDependencyPr = (dependency) => dependency != null && Object.hasOwn(dependency, 'pr');
+
+/** @type {[string, RegExp][]} */
+const NON_PR_DEPENDENCY_IDS = [
+  ['none', /^none$/],
+  ['launch', /^mcp:launch:[0-9a-f]{64}$/],
+  ['workflow-task', /^[0-9]{8}-[A-Za-z0-9-]+(?::[A-Za-z0-9-]+)+$/],
+  ['delegated-task', /^node:delegated-task:[A-Za-z0-9-]+(?:(?::|%(?:25)*3A)[A-Za-z0-9-]+)*$/],
+];
+
+export function classifyDependencyId(id) {
+  if (typeof id !== 'string') return null;
+  const pr = githubPrUrl(id);
+  if (pr) return { form: 'github-pr', pr };
+  const form = NON_PR_DEPENDENCY_IDS.find(([, pattern]) => pattern.test(id))?.[0];
+  return form ? { form, pr: null } : null;
+}
+
 function validDependencyPr(r) {
   if (r.recordType !== 'waiting-turn') return false;
   const { pr, id } = r.dependency;
-  const linked = githubPrUrl(id);
+  const classified = classifyDependencyId(id);
+  if (!classified) return false;
+  const linked = classified.pr;
   if (pr === null) return r.waitKind !== 'own-pr-ci-review' && linked === null;
   if (!isObj(pr) || Reflect.ownKeys(pr).length !== 2 || !Object.hasOwn(pr, 'repo') || !Object.hasOwn(pr, 'number')) return false;
   const request = parseRequest(pr);
