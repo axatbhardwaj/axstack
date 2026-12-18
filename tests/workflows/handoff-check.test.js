@@ -48,7 +48,7 @@ function forgeStub(dir, { code = 0, out = JSON.stringify({ data: { repository: {
 }
 
 // ---- hold-check: a synthetic waiting-turn Wait v2 record ----
-function record(scope = 'read-only') {
+function record(scope = 'read-only', extra = {}) {
   const who = { host: 'io', environmentId: 'env-1', threadId: 'thr-1', threadLink: 't3-thread://env-1/thr-1' };
   return {
     schemaVersion: 2, recordType: 'waiting-turn', runId: 'run-1', recordedAt: '2026-12-18T10:00:00Z', owner: who,
@@ -56,14 +56,19 @@ function record(scope = 'read-only') {
     nextAction: { action: 'next step', mode: 'agent', evidence: 'progress.md' }, wake: { mechanism: 'none', id: null, scope: 'none' },
     lifetime: { scope: 'run', expiresAt: '2026-12-19T10:00:00Z' }, cleanupOwner: { ...who }, waitKind: 'human-approval',
     pause: false, dependency: { kind: 'none', id: 'none', evidence: ['none'] },
-    lastMeaningfulProgress: { at: '2026-12-18T09:00:00Z', evidence: 'progress.md' }, nextEligibleCheck: null,
+    lastMeaningfulProgress: { at: '2026-12-18T09:00:00Z', evidence: 'progress.md' }, nextEligibleCheck: null, ...extra,
   };
 }
-const step = { class: 'read-only', target: { repo: R, pr: 7 }, undo: [], description: 'Read the PR state',
+const step = { class: 'read-only', target: { repo: R, path: 'docs/flow.md' }, undo: [], description: 'Read the flow notes',
   assumption: 'The recommended default holds' };
 const readHold = { record: record(), step, grants: [] };
 // A read under a non-read-only scope holds with holdCode consent: the run needs the owner's consent.
 const consentHold = { record: record('merge into dev'), step, grants: [] };
+// A structured PR wait: the wait kind, the PR watch URL and the typed PR target all name one pull request.
+const prStep = (repo = R, pr = 7) => ({ ...step, target: { repo, pr }, description: 'Read the PR state' });
+const prRecord = (scope = 'read-only', url = `https://github.com/${R}/pull/7`) => record(scope, { waitKind: 'own-pr-ci-review',
+  wake: { mechanism: 'native-event', id: url, scope: 'PR watch' } });
+const prHold = { record: prRecord(), step: prStep(), grants: [] };
 
 // ---- tracker-receipt: a fresh complete personal GitHub read ----
 const EXPECT = `github:${R}#7`;
@@ -155,7 +160,7 @@ test('acceptance: a consent hold with a passing consent-ref reports evidence for
 });
 
 test('integration: all four checks run through the real CLIs and record the decision', () => {
-  const r = check({ hold: consentHold, tracker: { expect: EXPECT, receipt: receipt() }, consent: consent(),
+  const r = check({ hold: { record: prRecord('merge into dev'), step: prStep(), grants: [] }, tracker: { expect: EXPECT, receipt: receipt() }, consent: consent(),
     forge: { repo: R, pr: 7 }, decisions: [decision(), decision('rebase-first')] });
   expect(r.code).toBe(2);
   expect(r.states).toEqual({ hold: 'fail', tracker: 'pass', consent: 'pass', forge: 'pass', record: 'pass' });
@@ -203,6 +208,57 @@ test('an invalid envelope exits 1, writes nothing and never echoes a value', () 
     expect(r.out + r.err).not.toContain(SECRET);
     expect(readdirSync(r.dir)).toEqual(['stub']);
   }
+});
+
+test('review 1: an explicit PR wait never skips the forge check', () => {
+  const missing = check({ hold: prHold, decisions: [decision()] });
+  expect([missing.code, missing.states.forge]).toEqual([2, 'unknown']);
+  expect(missing.terms.forge.evidence.missing).toBe(`forge read of ${R}#7`);
+  expect(missing.calls).toEqual([]);
+  const mismatched = check({ hold: prHold, forge: { repo: R, pr: 8 }, decisions: [decision()] });
+  expect([mismatched.code, mismatched.states.forge]).toEqual([2, 'unknown']);
+  expect(mismatched.terms.forge.evidence.reason).toBe('forge coordinates do not match the PR wait');
+  expect(mismatched.calls).toEqual([]);
+  // Each structured source alone makes the forge check applicable.
+  const targetOnly = check({ hold: { ...readHold, step: prStep() }, decisions: [decision()] });
+  expect([targetOnly.code, targetOnly.states.forge]).toEqual([2, 'unknown']);
+  const urlOnly = check({ hold: { ...readHold, record: record('read-only', { wake: prRecord().wake }) }, decisions: [decision()] });
+  expect([urlOnly.code, urlOnly.states.forge]).toEqual([2, 'unknown']);
+  const kindOnly = check({ hold: { ...readHold, record: record('read-only', { waitKind: 'own-pr-ci-review' }) },
+    forge: { repo: R, pr: 7 }, decisions: [decision()] });
+  expect([kindOnly.code, kindOnly.states.forge, kindOnly.terms.forge.evidence.reason])
+    .toEqual([2, 'unknown', 'the PR wait names no comparable pull request']);
+  const conflicting = check({ hold: { ...prHold, step: prStep(R, 9) }, forge: { repo: R, pr: 7 }, decisions: [decision()] });
+  expect([conflicting.code, conflicting.states.forge, conflicting.terms.forge.evidence.reason])
+    .toEqual([2, 'unknown', 'the PR wait names more than one pull request']);
+  const matched = check({ hold: prHold, forge: { repo: R.toUpperCase(), pr: 7 }, decisions: [decision()] });
+  expect([matched.code, matched.states.forge, matched.calls.length]).toEqual([0, 'pass', 2]);
+});
+
+test('review 1: consent for another repository fails and never passes as evidence', () => {
+  const other = { ...consentHold, step: { ...step, target: { repo: 'other-dev/other-repo', path: 'docs/flow.md' } } };
+  const r = check({ hold: other, consent: consent(), decisions: [decision()] });
+  expect([r.code, r.states.consent]).toEqual([2, 'fail']);
+  expect(r.terms.consent.evidence.scope).toEqual({ repo: 'mismatch', target: 'not in hold' });
+  expect(r.out).not.toContain('other-dev');
+  const wrongRef = check({ hold: { ...consentHold, step: { ...step, target: { repo: R, ref: 'main' } } }, consent: consent(),
+    decisions: [decision()] });
+  expect([wrongRef.states.consent, wrongRef.terms.consent.evidence.scope]).toEqual(['fail', { repo: 'match', target: 'mismatch' }]);
+  const same = check({ hold: { ...consentHold, step: { ...step, target: { repo: R, ref: 'dev' } } }, consent: consent(),
+    decisions: [decision()] });
+  expect([same.states.consent, same.terms.consent.evidence.scope]).toEqual(['pass', { repo: 'match', target: 'match' }]);
+  const unshaped = check({ hold: { ...consentHold, step: { ...step, target: {} } }, consent: consent(), decisions: [decision()] });
+  expect([unshaped.states.consent, unshaped.terms.consent.evidence.scope.repo]).toEqual(['unknown', 'not in hold']);
+});
+
+test('review 1: a helper that cannot start is unknown and the decisions are still recorded', () => {
+  // One argv string over the kernel limit makes the tracker-receipt launch itself fail.
+  const r = check({ hold: readHold, tracker: { expect: EXPECT, receipt: receipt(), accounts: { personal: 'a'.repeat(150000) } },
+    decisions: [decision()] });
+  expect([r.code, r.states.tracker, r.terms.tracker?.evidence.reason]).toEqual([2, 'unknown', 'helper could not start']);
+  expect(r.states.record).toBe('pass');
+  expect(JSON.parse(readFileSync(r.store, 'utf8')).decisions.map((d) => d.id)).toEqual(['merge-into-dev']);
+  expect(r.out).not.toContain('a'.repeat(100));
 });
 
 // Disabling the sync makes this fail: a Return step that stops naming the handoff check drops the call.
