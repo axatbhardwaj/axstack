@@ -52,9 +52,9 @@ const hasKeys = (o, keys) => o !== null && typeof o === 'object' && !Array.isArr
 // anything, so that the Git hardening boundary in git-argv.js stays the only place that builds a Git command to run.
 const argv = (program, ...args) => [program, ...args];
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-// A previous commit id: 7 to 40 hex (SHA-1) or 64 hex (SHA-256), never the all-zero null object id.
-const SHA = /^(?:[0-9a-f]{7,40}|[0-9a-f]{64})$/;
-const shaOk = (v) => SHA.test(v) && !/^0+$/.test(v);
+// An observed object id: a full 40 (SHA-1) or 64 (SHA-256) lowercase hex id, never the all-zero null object id.
+const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const shaOk = (v) => typeof v === 'string' && FULL_SHA.test(v) && !/^0+$/.test(v);
 // Each class: target shapes, canonical key (for grants), token parser (the same validators) and undo template.
 // Path classes carry structured facts the agent asserts about the one file the step touches, so that the undo can
 // never exceed the grant while the decision still reads no file system.
@@ -69,26 +69,33 @@ const pathClass = (facts, undo, undoHelp) => ({
   },
   targetHelp: `{repo, path, ${Object.entries(facts).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join(', ')}}`, undo, undoHelp,
 });
-const branchClass = (keys, undo, undoHelp) => ({
-  target: (t) => hasKeys(t, keys) && repoOk(t.repo) && branchOk(t.branch) && (!keys.includes('remote') || REMOTES.has(t.remote)),
+// Every mutating class carries the observed fact its undo restores, and the undo operand must equal it exactly, so
+// that no undo is accepted without being bound to the state it restores. Facts are the caller's structured claim.
+const branchClass = (keys, shas, undo, undoHelp) => ({
+  target: (t) => hasKeys(t, [...keys, ...shas]) && repoOk(t.repo) && branchOk(t.branch)
+    && (!keys.includes('remote') || REMOTES.has(t.remote)) && shas.every((k) => shaOk(t[k])),
   key: (t) => `${t.repo}:${t.branch}`, token: (repo, tail) => (repoOk(repo) && branchOk(tail) ? { prefix: false } : null),
-  targetHelp: `{${keys.join(', ')}}`, undo, undoHelp,
+  targetHelp: `{${[...keys, ...shas].join(', ')}}`, undo, undoHelp,
 });
 export const CLASSES = new Map([
   ['edit-worktree-files', pathClass({ kind: 'file', tracked: true, clean: true },
     (t, u) => same(u, argv('git', 'checkout', '--', t.path)), 'git checkout -- <path>')],
   ['write-scratch', pathClass({ kind: 'file', existed: false }, (t, u) => same(u, argv('rm', '--', t.path)), 'rm -- <path>')],
-  ['commit', branchClass(['repo', 'branch'], (_t, u) => same(u, argv('git', 'reset', '--soft', 'HEAD~1')),
-    'git reset --soft HEAD~1')],
-  ['rebase-own-branch', branchClass(['repo', 'branch'], (t, u) => same(u, argv('git', 'reset', '--hard', `${t.branch}@{1}`)),
-    'git reset --hard <branch>@{1}')],
-  ['push-own-branch', branchClass(['repo', 'remote', 'branch'], (t, u) => Array.isArray(u) && u.length === 5
-    && same(u.slice(0, 4), argv('git', 'push', '--force-with-lease', t.remote)) && shaOk(u[4].split(':')[0])
-    && u[4] === `${u[4].split(':')[0]}:${t.branch}`, 'git push --force-with-lease origin <previous sha>:<branch>')],
+  ['commit', branchClass(['repo', 'branch'], ['headBefore'], (t, u) => same(u, argv('git', 'reset', '--soft', t.headBefore)),
+    'git reset --soft <headBefore>')],
+  ['rebase-own-branch', branchClass(['repo', 'branch'], ['tipBefore'], (t, u) => same(u, argv('git', 'reset', '--hard', t.tipBefore)),
+    'git reset --hard <tipBefore>')],
+  ['push-own-branch', branchClass(['repo', 'remote', 'branch'], ['remoteBefore', 'pushed'], (t, u) => same(u,
+    argv('git', 'push', `--force-with-lease=${t.branch}:${t.pushed}`, t.remote, `${t.remoteBefore}:${t.branch}`)),
+  'git push --force-with-lease=<branch>:<pushed> origin <remoteBefore>:<branch>')],
   ['rerun-ci', {
-    target: (t) => hasKeys(t, ['repo', 'runId']) && repoOk(t.repo) && idOk(t.runId), key: (t) => `${t.repo}:runs/${t.runId}`,
+    // Cancelling cannot undo a publish or deploy, so only a non-deploying pull_request run is reversible.
+    target: (t) => hasKeys(t, ['repo', 'runId', 'trigger', 'deploys']) && repoOk(t.repo) && idOk(t.runId)
+      && t.trigger === 'pull_request' && t.deploys === false,
+    key: (t) => `${t.repo}:runs/${t.runId}`,
     token: (repo, tail) => (repoOk(repo) && /^runs\/[1-9][0-9]*$/.test(tail) && idOk(Number(tail.slice(5))) ? { prefix: false } : null),
-    targetHelp: '{repo, runId}', undo: (t, u) => same(u, argv('gh', 'run', 'cancel', String(t.runId), '--repo', t.repo)),
+    targetHelp: '{repo, runId, trigger: "pull_request", deploys: false}',
+    undo: (t, u) => same(u, argv('gh', 'run', 'cancel', String(t.runId), '--repo', t.repo)),
     undoHelp: 'gh run cancel <runId> --repo <repo>' }],
   ['draft-pr', {
     target: (t) => hasKeys(t, ['repo', 'pr']) && repoOk(t.repo) && idOk(t.pr), key: (t) => `${t.repo}#${t.pr}`, token: null,
@@ -194,7 +201,11 @@ ${[...CLASSES].map(([id, c]) => `  ${id.padEnd(20)}target ${c.targetHelp}\n${' '
   edit; existed false for a scratch write); a missing or other value is unknown. A directory-prefix grant may still
   cover the file. The decision reads no file system; the facts are the agent's structured claim.
   Settings, bulk deletion, reviewer or people requests, others' work, spend and credentials have no class, so they
-  always hold. A previous SHA is 7 to 40 or 64 hex digits and never the all-zero null object id.
+  always hold. Every mutating class carries the observed fact its undo restores, and the undo operand must equal it
+  exactly: commit headBefore, rebase-own-branch tipBefore, push-own-branch remoteBefore and pushed (each a full 40 or
+  64 lowercase hex id, never the all-zero null id), rerun-ci trigger "pull_request" with deploys false, and the file
+  facts above. A missing or malformed fact makes operation unknown, so an initial commit, a branch new on the remote
+  and a push, release or dispatch run always hold. Facts are caller claims; hold-check reads no Git or network.
 Atom grammar (one parser for step.target, grant tokens and scope tokens): repo is owner/name; paths, branches and refs
   are ASCII segments that start and end alphanumeric (a path segment may lead with a dot) with no %, \\, ~, :, @{,
   space, empty segment or "..". Nothing is decoded and the target must rebuild byte for byte. Deny checks run
