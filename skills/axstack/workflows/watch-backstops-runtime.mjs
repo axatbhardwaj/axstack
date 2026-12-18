@@ -97,21 +97,26 @@ function helper(config, script, args, input, forge = false) {
 }
 
 // A child's metadata comes from T3 only: its own projection proves the owner is its parent, and thread
-// show gives its work state. Unverified children are gaps, so that they wake the owner.
+// show gives its work state. An unreadable child is a gap, never dropped, so that it wakes the owner.
 async function observeChildren(base, config, ownerId, children) {
   const environmentId = (await readFile(base + '/userdata/environment-id', 'utf8').catch(() => '')).trim();
-  const observed = { children: [], gaps: [] };
+  const observed = { children: [], gaps: [], unknown: 0 };
   for (const child of children) {
     const projection = await readProjection(base, config, child);
-    if (!verifiedChild(ownerId, child, projection) || !environmentId) {
-      observed.gaps.push('child lineage is unknown or not the owner');
-      continue;
-    }
-    const view = await command(base, config, ['thread', 'show'], [child, '--messages', '1']);
-    observed.children.push(childInput(projection, view, config.host, environmentId));
+    const input = !environmentId ? { gap: 'child link is unknown without the T3 environment id' }
+      : !verifiedChild(ownerId, child, projection) ? { gap: 'child lineage is unknown or not the owner' }
+        : childInput(projection, await command(base, config, ['thread', 'show'], [child, '--messages', '1']),
+          config.host, environmentId);
+    if (input.gap) {
+      observed.gaps.push(input.gap);
+      observed.unknown += 1;
+    } else observed.children.push(input);
   }
   return observed;
 }
+
+const sha256 = async (text) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
+  new TextEncoder().encode(text))), (byte) => byte.toString(16).padStart(2, '0')).join('');
 
 // Every child fact comes from the installed relay-facts.js: the child's Wait v2 record, its handoff
 // snapshot, a recheck with current handoff-check rules, the route, the card and the delivery key.
@@ -124,12 +129,24 @@ export async function relayFacts(base, config, ownerId, children, acked) {
   }), true);
   const out = checked?.report;
   if (out?.tool !== 'relay-facts' || !Array.isArray(out.gaps)) return { gaps: [...observed.gaps, 'relay facts are unknown'], post: false };
-  return { gaps: [...observed.gaps, ...out.gaps], post: out.post === true, key: out.key, payload: out.payload, next: out.next };
+  const runs = Object.fromEntries(observed.children.map(({ threadId, runId }) => [threadId, runId]));
+  let { payload, next, key } = out;
+  // An unknown child may still be working, so that its siblings' cards wait: they stay unacknowledged and
+  // the delivery key changes, so that the full card is proposed again once every child is known.
+  if (observed.unknown && payload?.cards?.length) {
+    payload = { ...payload, cards: [], evidence: [] };
+    next = { ...next, cards: acked?.cards ?? null };
+    key = await sha256(key + '\ncards wait for unknown children');
+  }
+  const post = Boolean(payload?.screens?.length || payload?.bounced?.length || payload?.cards?.length);
+  return { gaps: [...observed.gaps, ...out.gaps], post, key: post ? key : null, payload, next, runs };
 }
 
-// A child may be woken only while its own projection still names the owner as parent.
-export async function childEligible(base, config, ownerId, child) {
-  return verifiedChild(ownerId, child, await readProjection(base, config, child));
+// A child may be woken only while every planned fact still holds: its own projection names the owner and
+// its current run is the run the plan observed.
+export async function childEligible(base, config, ownerId, child, runId) {
+  const projection = await readProjection(base, config, child);
+  return verifiedChild(ownerId, child, projection) && projection.thread.latestRunId === runId;
 }
 
 // pr-digest wake: skip only when every fact term passes; anything else wakes.
