@@ -22,19 +22,23 @@ const ARDIA_CLI = '$HOME/.local/share/ardia-gpui/ProgramsV3/cli/current/bin/ardi
 //   line without `?` and prints it, so bytes are kept and nothing is trimmed.
 //   `one` applies both to a file, and a failed read becomes `err`.
 // - Every source runs once and every stage appends its own exit status as a
-//   `=<rc>` line. `frame N` needs exactly N `=0` lines after the value, so a
-//   stage that prints valid bytes and then fails never counts. `run2` does
-//   this for a command and the `tr` behind it.
+//   `=<rc>` line. `body N` is the one framing path for every source: the
+//   input must end with a newline, its final N lines are the only statuses
+//   and must each be `=0`, and no earlier line may look like a status. So a
+//   stage that prints valid bytes and then fails, a forged status or an
+//   unterminated tail never counts. `frame N` adds a single-line value check,
+//   and `run2` runs a command and the `tr` behind it.
 // - The Ardia CLI is asked only for `methods`, a read-only listing, under a
 //   five second timeout, and only when the file checks pass.
 // - Only the probing user's runtime dir is searched for sockets, because other
 //   users' dirs are unreadable by design and would fail every search. Each dir
 //   counts only its own family: `wayland-<digits>` in the runtime dir and
 //   `X<digits>` in the X11 dir, each confirmed as a socket.
-// - The lid and memory sections each print one record per item, with raw
-//   meminfo lines, so the parser can check their exact form. `mem.rc` is the
-//   status of that same read, and an unterminated last line absorbs the
-//   status line so the grammar rejects it.
+// - Every record is always printed, with `err` when its source failed, so a
+//   missing record always means a damaged sample. Memory prints the raw
+//   MemTotal and MemAvailable lines from one framed read, or `err` for both
+//   when the read failed or either line is missing, repeated or unprintable,
+//   because a source that fails anywhere vouches for nothing.
 // - Supplies are enumerated by glob, never by word splitting, and links are
 //   never followed. Only an unmatched glob pattern is skipped, so an entry
 //   that cannot be inspected is reported as `err` instead of vanishing.
@@ -45,10 +49,13 @@ const SCRIPT = [
   // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
   'NL=$(echo; echo x); NL=${NL%x}',
   'o() { case "$2" in *"$NL"*) printf "%s=%s" "$1" "?multiline";; *) printf "%s=%s" "$1" "$2";; esac; echo; }',
-  'frame() { IFS= read -r v && test -n "$v" && case "$v" in *"?"*) false;; esac && k=0 && while test "$k" -lt "$1"; do IFS= read -r x && test "$x" = "=0" || return 1; k=$((k+1)); done && ! IFS= read -r x && test -z "$x" && printf "%s" "$v"; }',
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
+  'body() { b=; while IFS= read -r l; do b="$b$l$NL"; done; test -z "$l" || return 1; k=0; while test "$k" -lt "$1"; do b=${b%"$NL"}; case "$b" in *"$NL"*) s=${b##*"$NL"}; b=${b%"$NL"*}$NL;; *) s=$b; b=;; esac; test "$s" = "=0" || return 1; k=$((k+1)); done; case "$NL$b" in *"$NL="*) return 1;; esac; }',
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
+  'frame() { body "$1" || return 1; v=${b%"$NL"}; case "$v" in ""|*"$NL"*|*"?"*) return 1;; esac; printf "%s" "$v"; }',
   'one() { { tr -c "[:print:]$NL" "?" 2>/dev/null < "$1"; echo "=$?"; } | frame 1; }',
   'run2() { { "$@" 2>/dev/null; echo "=$?"; } | { tr -c "[:print:]$NL" "?"; echo "=$?"; } | frame 2; }',
-  'if v=$(one /proc/sys/kernel/hostname); then o hostname "$v"; fi',
+  'if v=$(one /proc/sys/kernel/hostname); then o hostname "$v"; else o hostname err; fi',
   'pgrep -x ardia >/dev/null 2>&1; o pgrep.rc "$?"',
   `A="${ARDIA_CLI}"; test -f "$A"; o ardia.cli.f "$?"; test -x "$A"; o ardia.cli.x "$?"`,
   'if test -f "$A" && test -x "$A"; then timeout -k 1 5 "$A" methods </dev/null >/dev/null 2>&1; o ardia.ready.rc "$?"; else o ardia.ready.rc skip; fi',
@@ -65,9 +72,9 @@ const SCRIPT = [
   'c=0; lv=absent; set +f; for f in /proc/acpi/button/lid/*/state; do if test -e "$f" || test -L "$f"; then c=$((c+1)); if v=$(one "$f"); then lv="$v"; else lv=err; fi; fi; done; set -f; if test "$c" -gt 1; then lv=multiple; fi; o lid "$lv"',
   'if v=$(one /sys/class/dmi/id/chassis_type); then o chassis "$v"; else o chassis err; fi',
   'if v=$(run2 nproc); then o cpus "$v"; else o cpus err; fi',
-  'm() { case "$1" in MemTotal:*) o mem.total "$1";; MemAvailable:*) o mem.available "$1";; esac; }',
   // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
-  '{ tr -c "[:print:]$NL" "?" 2>/dev/null < /proc/meminfo; echo "=$?"; } | { while IFS= read -r l; do case "$l" in =*) o mem.rc "${l#=}";; *) m "$l";; esac; done; }',
+  'meminfo() { t=err; a=err; body 1 || return 0; case "$b" in *"?"*) return 0;; esac; nt=0; na=0; r=$b; while test -n "$r"; do l=${r%%"$NL"*}; r=${r#*"$NL"}; case "$l" in MemTotal:*) t=$l; nt=$((nt+1));; MemAvailable:*) a=$l; na=$((na+1));; esac; done; if test "$nt" != 1 || test "$na" != 1; then t=err; a=err; fi; }',
+  '{ tr -c "[:print:]$NL" "?" 2>/dev/null < /proc/meminfo; echo "=$?"; } | { meminfo; o mem.total "$t"; o mem.available "$a"; }',
   'P=/sys/class/power_supply',
   'test -d "$P" && ls -1A "$P" >/dev/null 2>&1 && test -x "$P"; o ps.ls "$?"',
   // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
@@ -84,13 +91,13 @@ const RC = '[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5]';
 // At most 15 digits, so every count that passes is a safe integer.
 const COUNT = '0|[1-9][0-9]{0,14}';
 const exact = (source) => new RegExp(`^(?:${source})$`);
-const meminfo = (name) => new RegExp(`^${name}: +(?:${COUNT}) kB$`);
+const meminfo = (name) => new RegExp(`^(?:${name}: +(?:${COUNT}) kB|err)$`);
 
-// Every record the probe prints, in its order. An optional record may be
-// missing because the probe prints it only after a successful read; it is
-// never allowed anywhere else. The supply frame follows `ps.ls`.
+// Every record the probe prints, in its order. Each is required, because the
+// probe always prints it with `err` when its source failed. The supply frame
+// follows `ps.ls`.
 const SCHEMA = Object.freeze([
-  { key: 'hostname', value: /^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/, optional: true },
+  { key: 'hostname', value: /^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/ },
   { key: 'pgrep.rc', value: exact(RC) },
   { key: 'ardia.cli.f', value: exact(RC) },
   { key: 'ardia.cli.x', value: exact(RC) },
@@ -106,9 +113,8 @@ const SCHEMA = Object.freeze([
   { key: 'lid', value: /^(?:state: +[a-z]+|absent|err|multiple)$/ },
   { key: 'chassis', value: exact(`${COUNT}|err`) },
   { key: 'cpus', value: exact(`${COUNT}|err`) },
-  { key: 'mem.total', value: meminfo('MemTotal'), optional: true },
-  { key: 'mem.available', value: meminfo('MemAvailable'), optional: true },
-  { key: 'mem.rc', value: exact(RC) },
+  { key: 'mem.total', value: meminfo('MemTotal') },
+  { key: 'mem.available', value: meminfo('MemAvailable') },
   { key: 'ps.ls', value: exact(RC) },
 ]);
 
@@ -147,13 +153,9 @@ function readStrict(text) {
   const lines = (text.endsWith('\n') ? text.slice(0, -1) : text).split('\n');
   const records = new Map();
   let at = 0;
-  for (const { key, value, optional } of SCHEMA) {
+  for (const { key, value } of SCHEMA) {
     const raw = valueFor(lines[at], key);
-    if (raw === undefined) {
-      if (optional) continue;
-      return undefined;
-    }
-    if (!value.test(raw)) return undefined;
+    if (raw === undefined || !value.test(raw)) return undefined;
     records.set(key, raw);
     at += 1;
   }
@@ -182,7 +184,7 @@ function allFlags(records, keys) {
 
 // Every count already matched the grammar, so Number() is exact.
 const toCount = (raw) => (raw === undefined || raw === 'err' ? undefined : Number(raw));
-const meminfoCount = (raw) => (raw === undefined ? undefined : Number(/ (\d+) kB$/.exec(raw)[1]));
+const meminfoCount = (raw) => (raw === 'err' ? undefined : Number(/ (\d+) kB$/.exec(raw)[1]));
 
 // A regular executable file is true only once `methods` exited 0. A present
 // file that did not answer is unknown, because the one-time Allow click may
@@ -211,8 +213,6 @@ function deriveDisplay(records) {
 
 const deriveLid = (records) => /^state: +(open|closed)$/.exec(records.get('lid'))?.[1];
 
-// A count only counts when its source reported exit status 0.
-const countFrom = (records, rcKey, read) => (records.get(rcKey) === '0' ? read() : undefined);
 
 // The kernel's closed power_supply type list.
 const SUPPLY_TYPES = new Set([
@@ -265,8 +265,8 @@ const DERIVE = Object.freeze({
   lid: ({ records }) => deriveLid(records),
   ac: (parsed) => deriveAc(parsed),
   cpus: ({ records }) => toCount(records.get('cpus')),
-  'mem.total.kib': ({ records }) => countFrom(records, 'mem.rc', () => meminfoCount(records.get('mem.total'))),
-  'mem.available.kib': ({ records }) => countFrom(records, 'mem.rc', () => meminfoCount(records.get('mem.available'))),
+  'mem.total.kib': ({ records }) => meminfoCount(records.get('mem.total')),
+  'mem.available.kib': ({ records }) => meminfoCount(records.get('mem.available')),
 });
 
 // A new object per fact, so that no two facts share state.
@@ -290,6 +290,7 @@ export function parseObservation(text, options) {
     facts[name] = makeFact(FACT_TYPES[name](value) ? value : undefined, receivedAtMs);
   }
   // The host must also pass the card name grammar, so that only a name a card can carry is ever matched.
-  const host = validHostname(parsed?.records.get('hostname')) ?? null;
+  const hostname = parsed?.records.get('hostname');
+  const host = hostname === 'err' ? null : (validHostname(hostname) ?? null);
   return { host, observedAt: receivedAtMs, facts };
 }
