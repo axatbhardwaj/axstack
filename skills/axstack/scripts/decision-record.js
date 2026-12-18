@@ -2,7 +2,6 @@
 import {
   closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, readSync, renameSync, unlinkSync, writeSync,
 } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
 import { parseMarkdown } from './wait-record.js';
 
 const help = `Usage:
@@ -66,6 +65,9 @@ function normalize(r) {
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 // ---- file access -------------------------------------------------------------------------------
+// POSIX parent directory and file name, kept inline so that the script needs no node:path.
+const parentOf = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) || '/' : '.');
+const nameOf = (p) => p.slice(p.lastIndexOf('/') + 1);
 class Unsafe extends Error {}
 const privateStat = (st, what) => {
   if (st.uid !== process.getuid()) throw new Unsafe(`${what} is not owned by this uid`);
@@ -97,12 +99,12 @@ function readPrivate(path, what) {
 }
 function checkParent(path) {
   let st;
-  try { st = lstatSync(dirname(path)); } catch { throw new Unsafe('parent directory is missing'); }
+  try { st = lstatSync(parentOf(path)); } catch { throw new Unsafe('parent directory is missing'); }
   if (!st.isDirectory()) throw new Unsafe('parent is not a directory');
   privateStat(st, 'parent directory');
 }
 function writeAtomic(path, content, previous) {
-  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.${Date.now()}.tmp`);
+  const tmp = `${parentOf(path)}/.${nameOf(path)}.${process.pid}.${Date.now()}.tmp`;
   const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try {
     writeSync(fd, content);
