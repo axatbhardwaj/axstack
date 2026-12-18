@@ -134,7 +134,8 @@ const queued = () => {
   p.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = [fullCheck()];
   p.reviews.nodes[0] = { ...p.reviews.nodes[0], submittedAt: '2026-09-30T00:00:00Z', author: { login: 'reviewer-1' } };
   p.reviewThreads.nodes[0].isCollapsed = false;
-  return { ...p, mergeQueueEntry: { state: 'QUEUED', position: 2 }, autoMergeRequest: null };
+  return { ...p, headRefOid: 'a'.repeat(40), baseRefOid: 'b'.repeat(40), mergeQueueEntry: { state: 'QUEUED', position: 2 },
+    autoMergeRequest: null };
 };
 function wake(before, after, extra = {}) {
   const files = { 'input.json': response(after), ...extra };
@@ -169,8 +170,8 @@ for (const [name, change] of [
 });
 
 for (const [term, change] of [
-  ['head', (p) => { p.headRefOid = 'head-2'; }],
-  ['base', (p) => { p.baseRefOid = 'base-2'; }],
+  ['head', (p) => { p.headRefOid = 'c'.repeat(40); }],
+  ['base', (p) => { p.baseRefOid = 'd'.repeat(40); }],
   ['state', (p) => { p.state = 'MERGED'; }],
   ['checks', (p) => { p.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[0] = fullCheck('check-2'); }],
   ['reviews', (p) => { p.reviews.nodes[0].state = 'CHANGES_REQUESTED'; }],
@@ -660,3 +661,120 @@ test('wake sweep: every mutated path wakes, is detected or is byte-identical', a
     JSON.stringify({ cases: cases.length, violations }, null, 2));
   expect(violations).toEqual([]);
 }, 300_000);
+
+// Named regressions for the round-2 wake findings and the Council wake design.
+function wakePair(input, watermark) {
+  const result = flagRun(['wake', '--input', '@input.json', '--watermark', '@watermark.json'],
+    { 'input.json': input, 'watermark.json': watermark });
+  return { ...result, report: JSON.parse(result.output) };
+}
+const both = (edit) => { const doc = sweepResponse(); edit(doc.data.repository); return [doc, structuredClone(doc)]; };
+
+for (const form of [null, {}, [], 'rate limited', [{ message: 'rate limited' }]]) {
+  test(`GraphQL errors ${JSON.stringify(form)} beside data are unknown on either side`, () => {
+    const withErrors = { ...sweepResponse(), errors: form };
+    for (const [input, watermark, term] of [[withErrors, sweepResponse(), 'input'], [sweepResponse(), withErrors, 'watermark'],
+      [withErrors, structuredClone(withErrors), 'input']]) {
+      const { status, report } = wakePair(input, watermark);
+      expect([status, report.decision, wakeState(report, term)]).toEqual([2, 'wake', 'unknown']);
+    }
+  });
+}
+
+for (const bad of ['2026-02-30T00:00:00Z', '2026-12-18', '2026-12-18T24:00:00Z', '2026-12-18T07:00:00', 'not a time']) {
+  test(`identical malformed time ${bad} on both sides is unknown and wakes`, () => {
+    const { status, report } = wakePair(...both((repo) => {
+      repo.pr1.autoMergeRequest.enabledAt = bad;
+      repo.pr0.reviews.nodes[0].updatedAt = bad;
+    }));
+    expect([status, wakeState(report, 'pr-43.auto-merge'), wakeState(report, 'pr-42.reviews')]).toEqual([2, 'unknown', 'unknown']);
+  });
+}
+
+test('a valid zoned time with fractions and an offset skips when unchanged', () => {
+  const { status } = wakePair(...both((repo) => { repo.pr1.autoMergeRequest.enabledAt = '2028-02-29T23:59:59.123+05:30'; }));
+  expect(status).toBe(0);
+});
+
+test('the printed watermark is canonical and key order never wakes', () => {
+  const first = wakePair(sweepResponse(), sweepResponse());
+  const printed = first.report.watermark;
+  expect(JSON.stringify(printed)).toBe(canonical(printed));
+  const reorder = (v) => isPlain(v) ? Object.fromEntries(Object.entries(v).reverse().map(([k, x]) => [k, reorder(x)])) : v;
+  const plainRun = wakePair(sweepResponse(), printed);
+  const shuffled = wakePair(sweepResponse(), reorder(printed));
+  expect([plainRun.status, shuffled.status]).toEqual([0, 0]);
+  expect(shuffled.output).toBe(plainRun.output);
+});
+
+test('a printed watermark with an undeclared key or term is unknown', () => {
+  const printed = wakePair(sweepResponse(), sweepResponse()).report.watermark;
+  for (const edit of [(w) => { w['42'].extra = null; }, (w) => { w['43']['merge-queue'] = { queued: false, position: 1 }; }]) {
+    const watermark = structuredClone(printed);
+    edit(watermark);
+    const { status, report } = wakePair(sweepResponse(), watermark);
+    expect([status, wakeState(report, 'watermark')]).toEqual([2, 'unknown']);
+  }
+});
+
+test('a reviewer with both login and slug is malformed', () => {
+  const { status, report } = wakePair(...both((repo) => { repo.pr0.reviewRequests.nodes[0].requestedReviewer.slug = 'team-two'; }));
+  expect([status, wakeState(report, 'pr-42.reviews')]).toEqual([2, 'unknown']);
+});
+
+test('unrecognised enum names compare as strings; malformed ones are unknown', () => {
+  expect(wakePair(...both((repo) => { repo.pr0.state = 'ZZ_NEW_STATE'; })).status).toBe(0);
+  const changed = sweepResponse();
+  changed.data.repository.pr0.mergeQueueEntry.state = 'ZZ_NEW_STATE';
+  const moved = wakePair(changed, sweepResponse());
+  expect([moved.status, wakeState(moved.report, 'pr-42.merge-queue')]).toEqual([2, 'fail']);
+  const { status, report } = wakePair(...both((repo) => { repo.pr0.mergeable = 'not an enum!'; }));
+  expect([status, wakeState(report, 'pr-42.state')]).toEqual([2, 'unknown']);
+});
+
+test('a non-hex OID and a duplicate node id are unknown even when identical', () => {
+  const { status, report } = wakePair(...both((repo) => {
+    repo.pr0.headRefOid = 'head-1';
+    repo.pr0.labels.nodes[1].id = repo.pr0.labels.nodes[0].id;
+  }));
+  expect([status, wakeState(report, 'pr-42.head'), wakeState(report, 'pr-42.labels')]).toEqual([2, 'unknown', 'unknown']);
+});
+
+// Live reads use a stub gh on PATH that prints a saved response.
+function liveWake(prs, repository, watermark) {
+  const dir = makeTempDir(`${process.env.AXSTACK_TEST_TMP_ROOT ?? process.env.TMPDIR ?? '/tmp'}/axstack-pr-digest-gh-`);
+  writeFileSync(`${dir}/response.json`, JSON.stringify({ data: { repository } }));
+  writeFileSync(`${dir}/gh`, '#!/bin/sh\ncat "$(dirname "$0")/response.json"\n', { mode: 0o755 });
+  writeFileSync(`${dir}/watermark.json`, JSON.stringify({ data: { repository: watermark } }));
+  const result = Bun.spawnSync(['bun', script, 'wake', '--repo', 'example/repo', '--prs', prs, '--watermark',
+    `${dir}/watermark.json`], { stdout: 'pipe', stderr: 'pipe', env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
+  let report = null;
+  try { report = JSON.parse(result.stdout.toString()); } catch { /* stays null */ }
+  return { status: result.exitCode, report };
+}
+
+test('a live read with every requested pull request skips', () => {
+  const both42 = { pr0: sweepPR42(), pr1: sweepPR43() };
+  expect(liveWake('42,43', both42, both42).status).toBe(0);
+});
+
+test('a requested pull request missing from a live read wakes', () => {
+  const { status, report } = liveWake('42,43', { pr0: sweepPR42() }, { pr0: sweepPR42() });
+  expect([status, report.decision, wakeState(report, 'input'), wakeState(report, 'pr-43.head')])
+    .toEqual([2, 'wake', 'unknown', 'unknown']);
+});
+
+test('a live read answering with another pull request number fails', () => {
+  const { status, report } = liveWake('42', { pr0: sweepPR43() }, { pr0: sweepPR43() });
+  expect([status, wakeState(report, 'input'), wakeState(report, 'pr-42.head')]).toEqual([2, 'fail', 'unknown']);
+});
+
+test('duplicate requested pull requests are invalid usage', () => {
+  expect(flagRun(['wake', '--repo', 'example/repo', '--prs', '42,42', '--watermark', '@w.json']).status).toBe(1);
+});
+
+test('wake help documents the decoding rules', () => {
+  const help = flagRun(['wake', '--help']).output;
+  for (const text of ['errors', 'every requested', '40 lowercase hex', 'GraphQL enum name', 'calendar', 'duplicate',
+    'login and slug', 'sorted keys', 'exact key set']) expect(help).toContain(text);
+});
