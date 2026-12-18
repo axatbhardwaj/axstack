@@ -12,8 +12,6 @@ export const STOPPED_STATUSES = ['idle', 'completed', 'failed', 'cancelled', 'in
 export const TERM_IDS = ['snapshot', 'children', 'merged', 'ready-idle'];
 export const FRESH_MS = 10 * 60 * 1000;
 const SKEW_MS = 60 * 1000;
-// Reserved so that a ticket id can never read as the none or unknown line.
-const RESERVED = new Set(['none', 'unknown']);
 const MAX_BYTES = 1024 * 1024;
 
 const help = `Usage:
@@ -24,15 +22,17 @@ reviewer or council child for that exact ticket id.
 
 Flags:
   --map FILE       The ticket map ticket-check reads. Only tickets[].id and tickets[].dependencies are read:
-                   ids are unique tokens (not "none" or "unknown" in any case); dependencies
+                   ids are unique grammar ids (see Ids); dependencies
                    are unique map ticket ids other than the ticket itself and must be acyclic.
   --children FILE  {format:"axstack-children/1", capturedAt:ISO, children:[{ticket, role, status, run}]}, which the
                    driver saves from its own task_status and t3_thread_list reads. ticket is an exact map id; role
                    is author|reviewer|council|sweeper|other; status is the T3 task status. run, titles and any
                    other field are not read and never printed. A child is never matched by title.
   --merged FILE    {format:"axstack-merged/1", tickets:[id, ...]}.
-  Ids:             every id in all three files is a token, as ticket-check defines it: non-blank, with no
-                   whitespace, Unicode control or format character. A non-token id is invalid input (exit 1).
+  Ids:             every id in all three files matches ^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$ exactly and is not
+                   "none" or "unknown" in any letter case. Nothing is trimmed or normalised and matching is
+                   case-sensitive. Any other id is invalid input (exit 1), except a child with a missing or
+                   non-string ticket, which is unknown.
   --now ISO        The clock for freshness (default: the current time).
   --json           Print the JSON report instead of the one text line.
   --help           Show this help.
@@ -60,24 +60,35 @@ Exit codes: 0 READY-IDLE none, 1 invalid input or usage, 2 any ready-idle ticket
 
 class Usage extends Error {}
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-// ticket-check's token rule: non-blank, with no whitespace, Unicode control or format character.
-const isId = (v) => typeof v === 'string' && v.trim() !== '' && !/[\s\p{Cc}\p{Cf}]/u.test(v);
 
-// ---- Strict input seams, named as the shared strict-input interface names them ----------------------
+// ---- Strict input: the shared strict-input interface (decodeUtf8, ticketId) ---------------------------
+// Kept as one block with the shared names and behaviour, so that one commit can swap it for
+// `import { decodeUtf8, ticketId } from './lib/strict-input.js'` and re-export both.
+
 // Fatal UTF-8 with an explicit BOM rejection: ignoreBOM keeps a BOM in the text, so it is refused here, never stripped.
 /** @param {Uint8Array} bytes @returns {string | null} */
 export function decodeUtf8(bytes) {
   if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return null;
   try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); } catch { return null; }
 }
+
+// An exact ASCII allow-list, with none and unknown reserved in any case so that no id reads as a reserved line.
+// Nothing is trimmed or normalised, and matching stays exact and case-sensitive.
+const TICKET_ID = /^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$/;
+const RESERVED = new Set(['none', 'unknown']);
 /** @param {unknown} s @returns {string | null} */
-export const ticketId = (s) => (isId(s) && !RESERVED.has(/** @type {string} */ (s).toLowerCase()) ? /** @type {string} */ (s) : null);
+export function ticketId(s) {
+  return typeof s === 'string' && TICKET_ID.test(s) && !RESERVED.has(s.toLowerCase()) ? s : null;
+}
+// ---- End of strict input ------------------------------------------------------------------------------
+
+const isId = (v) => ticketId(v) !== null;
 const term = (name, state, evidence) => ({ term: name, state, evidence });
 
 function parseMap(data) {
   if (!isObj(data) || !Array.isArray(data.tickets) || data.tickets.length === 0) throw new Usage('--map needs a non-empty tickets array');
   const ids = data.tickets.map((t, i) => {
-    if (!isObj(t) || ticketId(t.id) === null) throw new Usage(`--map ticket ${i + 1} needs a usable id`);
+    if (!isObj(t) || !isId(t.id)) throw new Usage(`--map ticket ${i + 1} needs a usable id`);
     return t.id;
   });
   if (new Set(ids).size !== ids.length) throw new Usage('--map ticket ids must be unique');
@@ -124,9 +135,9 @@ export function listReadyIdle({ map, children, merged, now }) {
   if (!isObj(merged) || merged.format !== 'axstack-merged/1' || !Array.isArray(merged.tickets) || !merged.tickets.every(isId)) {
     throw new Usage('--merged must be axstack-merged/1 with a tickets array of ids');
   }
-  // A string ticket that breaks the token rule is malformed input, not an unreadable child.
+  // A string ticket that breaks the id grammar is malformed input, not an unreadable child.
   if (children.children.some((c) => isObj(c) && typeof c.ticket === 'string' && !isId(c.ticket))) {
-    throw new Usage('--children ticket ids must be tokens');
+    throw new Usage('--children ticket ids must follow the id grammar');
   }
   const known = new Set(tickets.map((t) => t.id));
   const captured = time(children.capturedAt);
