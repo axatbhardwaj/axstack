@@ -342,6 +342,14 @@ for (const [name, tamper] of [
     ...s,
     tracker: { expect: expectTracker, receipt: { quote: secret } },
   })],
+  ['injected tracker age', (f, s) => writeSnapshot(f, {
+    ...s, tracker: { expect: expectTracker, maxAgeSeconds: 900 },
+  })],
+  ['injected tracker account', (f, s) => writeSnapshot(f, {
+    ...s, tracker: {
+      expect: expectTracker, accounts: { personal: 'sample-owner' },
+    },
+  })],
   ['duplicate snapshot key', (f) => {
     const old = readFileSync(f.snapshot, 'utf8');
     writeFileSync(f.snapshot, `{"step":null,${old.slice(1)}`);
@@ -395,11 +403,14 @@ const expiredReceipt = () => ({
 
 for (const [name, step, tracker, route, reason] of [
   ['typed read', readStep, null, 'bounce', 'reversible-step'],
+  ['typed read with tracker', readStep, { expect: expectTracker },
+    'bounce', 'tracker'],
   ['missing tracker', ownerStep, { expect: expectTracker },
     'bounce', 'tracker'],
   ['owner hold', ownerStep, null, 'card'],
   ['expired tracker', ownerStep, {
     expect: expectTracker, receipt: expiredReceipt(),
+    maxAgeSeconds: 900, accounts: { personal: 'sample-owner' },
   }, 'bounce', 'tracker'],
 ]) {
   test(`real producers: ${name} reaches the parent route`, () => {
@@ -414,6 +425,10 @@ for (const [name, step, tracker, route, reason] of [
     }
     expect(existsSync(f.snapshot)).toBe(true);
     const saved = [readFileSync(f.store), readFileSync(f.snapshot)];
+    if (tracker) {
+      expect(JSON.parse(saved[1].toString()).tracker)
+        .toEqual({ expect: expectTracker });
+    }
     routed(run(f), route, reason);
     const after = [readFileSync(f.store), readFileSync(f.snapshot)];
     expect(after).toEqual(saved);
