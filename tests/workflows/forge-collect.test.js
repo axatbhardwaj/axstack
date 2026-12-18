@@ -716,6 +716,11 @@ for (const [name, number] of [['a string', '7'], ['a fraction', 7.5], ['zero', 0
   }
 }
 
+// Explicit per-test sweep timeouts, at least 3x the slowest time measured on io under Bun 1.3.14 (oracle 1.33 s,
+// look-alikes 3 ms), because CI also runs that slower Bun and the default per-test timeout is 5 s.
+const LOOKALIKE_TIMEOUT_MS = 15_000;
+const ORACLE_TIMEOUT_MS = 30_000;
+
 // Look-alike bases share k, s and i, so the shared vectors collide with them under lower- and upper-case folds.
 const BASES = [['kit', 'sit'], ['ink', 'oak']];
 const SLOTS = [
@@ -741,7 +746,7 @@ for (const [owner, name] of BASES) {
             || shown.includes(`/${name}`)) leaks.push(vector.name);
         }
         expect(leaks).toEqual([]);
-      });
+      }, LOOKALIKE_TIMEOUT_MS);
     }
   }
   test(`look-alikes: ASCII case variants of ${owner}/${name} pass on both reads`, () => {
@@ -758,26 +763,38 @@ for (const [owner, name] of BASES) {
 const asciiLower = unit => (unit >= 0x41 && unit <= 0x5a ? unit + 0x20 : unit);
 const SNAPSHOT = pullRequest();
 const fastRead = (nameWithOwner, url) => ({ data: { repository: { nameWithOwner, pullRequest: { ...SNAPSHOT, url } } } });
+// A read's verdict comes only from its own decode, so a partner read that fails at once yields the same verdict as
+// the valid one. Each test proves that on anchor cases with the valid partner, then sweeps with the failed partner
+// so the valid read is not decoded again for every case.
+const FAILED_PARTNER = { unavailable: 'partner read not evaluated' };
+const anchorUnits = original => [original, original - 0x20, 0x212a, 0x17f, 0x131, 0x130, 0x2f, 0x78];
 for (const [owner, name] of BASES) {
   const slug = `${owner}/${name}`, request = { repo: slug, number: 7 }, good = fastRead(slug, canonicalUrl(owner, name));
   for (const [field, build] of [['nameWithOwner', (o, n) => fastRead(`${o}/${n}`, canonicalUrl(owner, name))],
     ['url', (o, n) => fastRead(slug, canonicalUrl(o, n))]]) {
     for (const where of PLACEMENTS) {
       test(`oracle: every code unit at every owner and name position of ${field} for ${slug} on ${where}`, () => {
-        const wrong = [];
+        const readAt = (position, unit) => {
+          const value = slug.slice(0, position) + String.fromCharCode(unit) + slug.slice(position + 1);
+          return build(value.slice(0, owner.length), value.slice(owner.length + 1));
+        };
+        const verdict = (read, partner) => passed(evaluate(place(where, read, partner), request), where);
+        const wrong = [], partnerDependent = [];
+        let cases = 0;
         for (let position = 0; position < slug.length; position++) {
           if (position === owner.length) continue;
           const original = asciiLower(slug.charCodeAt(position));
-          for (let unit = 0; unit <= 0xffff; unit++) {
-            const value = slug.slice(0, position) + String.fromCharCode(unit) + slug.slice(position + 1);
-            const read = build(value.slice(0, owner.length), value.slice(owner.length + 1));
-            if (passed(evaluate(place(where, read, good), request), where) !== (asciiLower(unit) === original)) {
+          for (const unit of anchorUnits(original)) {
+            if (verdict(readAt(position, unit), good) !== verdict(readAt(position, unit), FAILED_PARTNER)) partnerDependent.push(unit);
+          }
+          for (let unit = 0; unit <= 0xffff; unit++, cases++) {
+            if (verdict(readAt(position, unit), FAILED_PARTNER) !== (asciiLower(unit) === original)) {
               wrong.push(`${position}:U+${unit.toString(16).padStart(4, '0')}`);
             }
           }
         }
-        expect([wrong.length, wrong.slice(0, 8)]).toEqual([0, []]);
-      }, 120_000);
+        expect([cases, partnerDependent, wrong.length, wrong.slice(0, 8)]).toEqual([6 * 0x10000, [], 0, []]);
+      }, ORACLE_TIMEOUT_MS);
     }
   }
 }
