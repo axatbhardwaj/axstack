@@ -12,7 +12,6 @@ const ENV = '00000000-0000-4000-8000-000000000001';
 const OTHER_ENV = '00000000-0000-4000-8000-000000000002';
 const RUN = (n) => `run:thread:${encodeURIComponent(THREAD)}:ordinal:${n}`;
 const link = (env = ENV) => `[Synthetic child](t3-thread://v2/${env}/${THREAD})`;
-const ACTIVE = ['preparing', 'queued', 'starting', 'running', 'waiting'];
 const TERMINAL = ['completed', 'failed', 'cancelled', 'interrupted', 'rolled_back'];
 const STOPPED = ['cancelled', 'interrupted'];
 
