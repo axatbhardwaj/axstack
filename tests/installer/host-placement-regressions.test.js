@@ -88,3 +88,55 @@ test('round 4: non-enumerable card data never grants', () => {
   const hiddenField = Object.defineProperty({ host: 'io', denies: [] }, 'accepts', { value: ['gpu'], enumerable: false });
   expect(gpu(hiddenField).state).toBe('unknown');
 });
+
+// Findings raised against the replacement (#965) before it moved to a JSON text boundary.
+test('#965 round 1: undefined elements and nonstandard arrays never grant', () => {
+  expect(gpu({ ...card(), accepts: [undefined, 'gpu'] }).state).toBe('unknown');
+  expect(gpu({ ...card(['heavy-cpu']), denies: ['heavy-cpu', undefined] }).state).toBe('unknown');
+  expect(gpu({ ...card(), accepts: Object.setPrototypeOf(['gpu'], { extra: 1 }) }).state).toBe('unknown');
+  expect(gpu({ ...card(), accepts: new (class Names extends Array {})('gpu') }).state).toBe('unknown');
+});
+
+test('#965 round 2: a proxied length or a shared proxy never grants', () => {
+  const holed = ['gpu'];
+  holed.length = 2;
+  let lengthReads = 0;
+  const flipping = new Proxy(holed, {
+    getOwnPropertyDescriptor(target, key) {
+      const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
+      if (key === 'length' && ++lengthReads === 2) descriptor.value = 1;
+      return descriptor;
+    },
+  });
+  expect(gpu({ ...card(), accepts: flipping }).state).toBe('unknown');
+  let indexReads = 0;
+  const shared = new Proxy(['gpu'], {
+    getOwnPropertyDescriptor(target, key) {
+      const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
+      if (key === '0' && ++indexReads === 2) descriptor.value = 'heavy-cpu';
+      return descriptor;
+    },
+  });
+  expect(gpu({ host: 'io', accepts: shared, denies: shared }).state).toBe('unknown');
+});
+
+test('#965 council: a proxy that empties a sibling list never grants', () => {
+  const denies = ['gpu'];
+  const accepts = new Proxy(['gpu'], { ownKeys(target) { denies.length = 0; return Reflect.ownKeys(target); } });
+  expect(gpu({ host: 'io', accepts, denies }).state).toBe('unknown');
+});
+
+test('#965 council: shared ordinary children never cost exponential time', () => {
+  let node = { leaf: true };
+  for (let level = 0; level < 5; level++) node = Object.fromEntries(Array.from({ length: 16 }, (_, index) => [`k${index}`, node]));
+  const started = performance.now();
+  gpu({ ...card(), extra: node });
+  expect(performance.now() - started).toBeLessThan(200);
+});
+
+test('#965 council: non-record input and an object-valued task never throw a TypeError', () => {
+  for (const input of [null, [], 'gpu', 42, true]) expect(placeSafely(input).state).toBe('unknown');
+  const result = placeSafely({ card: card(), observation: observation(), task: { toString: 'x', valueOf: 'y' }, nowMs: NOW });
+  expect(String(result.threw ?? '')).not.toContain('TypeError');
+  expect(String(result.threw ?? '')).not.toContain('No default value');
+});
