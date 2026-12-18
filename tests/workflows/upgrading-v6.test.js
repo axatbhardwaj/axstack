@@ -14,7 +14,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 const root = `${import.meta.dir}/../..`;
 const guide = readFileSync(`${root}/docs/upgrading-v6.md`, 'utf8');
 const titles = ['Dispatch inputs', 'Fleet snapshots with hosts', 'Overviews that were dense', 'Council packet credits',
-  'Relaxed inputs'];
+  'New subcommands', 'Relaxed inputs'];
 // Each changed check lists every 5.0.0 outcome it now changes, as `before>after`, so that a missing cell fails
 // here instead of in review. A cell with a flag runs as an export probe below.
 const GRID = {
@@ -26,6 +26,9 @@ const GRID = {
   'council-credit': ['0>2'],
   'council-relaxed': ['2>0'],
   'digest-help': ['2>0'],
+  'bind-help': ['0>1'],
+  'bind-bare': ['1>2'],
+  'fleet-view-help': ['1>0'],
 };
 // Export probes run outside the guide runner, so that its ban on --svg-out and --browser stays intact.
 // Chromium is always missing. The last two are controls, because figure export skips the label check
@@ -53,6 +56,9 @@ const entrypoints = {
     offline: (seen) => seen.has('--evidence') || (seen.has('--settings') && seen.has('--usage-file')),
   },
   'axstack fleet facts': { script: ['bin/axstack.js', 'fleet', 'facts'], flags: { '--snapshot': FILE, '--now': TIME } },
+  'axstack fleet view': { script: ['bin/axstack.js', 'fleet', 'view'], flags: { '--help': null } },
+  // Bind may only print help or hold without naming a repository, so that it never reaches gh.
+  'axstack bind': { script: ['bin/axstack.js', 'bind'], flags: { '--yes': null, '--help': null } },
   'bun skills/axstack/scripts/mermaid-check.js': {
     script: ['skills/axstack/scripts/mermaid-check.js'], flags: { '--overview': null }, positional: FILE,
   },
@@ -64,11 +70,13 @@ const entrypoints = {
   },
 };
 
-const scenarios = guide.split(/^## /m).slice(1).map(section => ({
+const parse = (text) => text.split(/^## /m).slice(1).map(section => ({
   title: section.split('\n')[0],
   blocks: [...section.matchAll(/^(`{3,})(\w+)([^\n]*)\n([\s\S]*?)^\1$/gm)]
     .map(([, , lang, info, body]) => ({ lang, info: info.trim(), body })),
 })).filter(({ blocks }) => blocks.some(({ lang }) => lang === 'sh'));
+const scenarios = parse(guide);
+const lines = (block) => block.body.split('\n').filter(line => line.trim());
 
 const isFile = ({ lang }) => lang === 'json' || lang === 'markdown';
 const stated = ({ info }) => Object.fromEntries(info.split(/\s+/).map(pair => pair.split('=')));
@@ -116,7 +124,7 @@ function play({ blocks }, helpers, last = blocks.length, before = false) {
       const next = blocks[index + 1];
       const diagnostics = !before && next?.lang === 'text' ? next.body.split('\n').filter(Boolean) : [];
       if (!before && exit) expect(diagnostics.length, block.body).toBeGreaterThan(0);
-      for (const line of block.body.split('\n').filter(Boolean)) {
+      for (const line of lines(block)) {
         const result = Bun.spawnSync(command(line, helpers), { cwd: work, env });
         const out = `${result.stdout}${result.stderr}`;
         expect(result.exitCode, `${line}\n${out}`).toBe(exit);
@@ -136,7 +144,7 @@ const changed = (block) => {
   return block.lang === 'sh' && before !== undefined && before !== exit;
 };
 
-test('the upgrade guide has five scenarios with safe files, allowlisted commands and stated exits', () => {
+test('the upgrade guide has six scenarios with safe files, allowlisted commands and stated exits', () => {
   expect(scenarios.map(({ title }) => title)).toEqual(titles);
   for (const { title, blocks } of scenarios) {
     expect(blocks.some(changed), title).toBe(true);
@@ -147,7 +155,7 @@ test('the upgrade guide has five scenarios with safe files, allowlisted commands
       for (const value of [exit, before].filter(v => v !== undefined)) {
         expect([0, 1, 2], block.info).toContain(Number(value));
       }
-      for (const line of block.body.split('\n').filter(Boolean)) expect(() => command(line, root)).not.toThrow();
+      for (const line of lines(block)) expect(() => command(line, root)).not.toThrow();
     }
   }
 });
@@ -167,24 +175,40 @@ test('the guide runner refuses flags, paths and live probes outside its scenario
     'axstack dispatch --settings settings.json --usage-file usage.json --phase -h --json',
     'axstack dispatch --settings settings.json --usage-file usage.json --role --help --json',
     'bun skills/axstack/scripts/pr-digest.js --input digest.json',
+    'axstack bind --context owner/repo',
+    'axstack bind --apply',
   ]) expect(() => command(line, root), line).toThrow();
 });
 
-test('every changed exit is one declared grid cell, and every grid cell is covered', () => {
+// One cell per runnable command, so that a changed block without a command covers nothing.
+function gridCells(list) {
   const found = [];
-  for (const block of scenarios.flatMap(({ blocks }) => blocks)) {
+  for (const block of list.flatMap(({ blocks }) => blocks)) {
     if (block.lang !== 'sh') continue;
     const { exit, before, check } = stated(block);
     if (!changed(block)) {
-      expect(check, block.info).toBeUndefined();
+      if (check !== undefined) throw Error(`check on an unchanged block: ${block.info}`);
       continue;
     }
-    expect(Object.keys(GRID), block.info).toContain(check);
-    found.push(`${check} ${before}>${exit}`);
+    if (!Object.hasOwn(GRID, check)) throw Error(`undeclared check: ${block.info}`);
+    if (!lines(block).length) throw Error(`changed block has no command: ${block.info}`);
+    for (const line of lines(block)) {
+      command(line, root);
+      found.push(`${check} ${before}>${exit}`);
+    }
   }
   for (const { check, before, exit, flag } of EXPORTS) if (check) found.push(`${check} ${before}>${exit} ${flag}`);
+  return [...new Set(found)].sort();
+}
+
+test('every changed exit is one declared grid cell, and every grid cell is covered', () => {
   const declared = Object.entries(GRID).flatMap(([check, cells]) => cells.map(cell => `${check} ${cell}`));
-  expect([...new Set(found)].sort()).toEqual(declared.sort());
+  expect(gridCells(scenarios)).toEqual(declared.sort());
+});
+
+test('a changed block without a runnable command covers no cell', () => {
+  const empty = '## Empty\n\n```sh exit=1 before=0 check=fleet-hosts\n\n```\n';
+  expect(() => gridCells(parse(empty))).toThrow('changed block has no command');
 });
 
 test('export probes change only where the grid says, and the controls keep exit 3', () => {
