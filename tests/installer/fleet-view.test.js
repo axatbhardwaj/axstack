@@ -12,11 +12,37 @@ function sample(host, gpu = true, denies = []) {
   };
 }
 
+function checkViewOutput(args, { code, out }) {
+  if (args[1] === '--help') return;
+  if (code === 1) {
+    expect(out).toBe('');
+    return;
+  }
+  if (args.includes('--json')) {
+    const { rows } = JSON.parse(out);
+    expect(Array.isArray(rows)).toBe(true);
+    for (const row of rows) {
+      expect(Object.keys(row).sort()).toEqual(['host', 'reason', 'state', 'task']);
+      for (const value of Object.values(row)) {
+        expect(typeof value).toBe('string');
+        expect(value).not.toBe('');
+      }
+    }
+  } else if (out) {
+    expect(out).toEndWith('\n');
+    for (const line of out.slice(0, -1).split('\n')) {
+      expect(line).toMatch(/^[^ \t\r\n]+(?: [^ \t\r\n]+){3}$/);
+    }
+  }
+}
+
 function fleet(args, input = '') {
   const result = Bun.spawnSync([process.execPath, 'bin/axstack.js', 'fleet', ...args], {
     cwd: import.meta.dir + '/../..', stdin: Buffer.from(input),
   });
-  return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };
+  const output = { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };
+  if (args[0] === 'view') checkViewOutput(args, output);
+  return output;
 }
 
 function view(hosts, ...args) {
@@ -139,4 +165,27 @@ test('view preserves the host name when accepts is malformed', () => {
   expect(JSON.parse(result.out).rows).toEqual([
     { host: 'io', task: 'gpu', state: 'unknown', reason: 'malformed host card' },
   ]);
+});
+
+for (const host of [true, 12, '', {}, ['x'], null, undefined]) {
+  const name = JSON.stringify(host) ?? 'missing';
+  test('view labels an invalid host in text: ' + name, () => {
+    expect(view([sample(host)], '--task', 'gpu')).toMatchObject({
+      code: 2, out: '_invalid gpu unknown malformed\\u0020host\\u0020card\n',
+    });
+  });
+
+  test('view labels an invalid host in JSON: ' + name, () => {
+    const result = view([sample(host)], '--task', 'gpu', '--json');
+    expect(result.code).toBe(2);
+    expect(JSON.parse(result.out).rows).toEqual([
+      { host: '_invalid', task: 'gpu', state: 'unknown', reason: 'malformed host card' },
+    ]);
+  });
+}
+
+test('view distinguishes a real host named unknown from a missing host name', () => {
+  const result = view([sample('unknown'), sample(undefined)], '--task', 'gpu', '--json');
+  expect(result.code).toBe(2);
+  expect(JSON.parse(result.out).rows.map(row => row.host)).toEqual(['unknown', '_invalid']);
 });
