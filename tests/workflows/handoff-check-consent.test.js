@@ -70,7 +70,9 @@ test('scope product table: every row matches the rule and only all-match rows pa
   const passing = [];
   for (const [r, b, f] of ROWS) {
     const { code, states } = compare({ reference: reference(), target: target(r, b), forge: FORGE[f]('dev') });
-    const expected = { repo: REPO_STATE[r], branch: combine([...TYPED_STATE[b], ...FORGE_STATE[f]]) };
+    // A target without its repo is not a typed scope, so neither axis reads it.
+    const branch = r === 'absent' ? 'unknown' : combine([...TYPED_STATE[b], ...FORGE_STATE[f]]);
+    const expected = { repo: REPO_STATE[r], branch };
     expect({ row: [r, b, f], states }).toEqual({ row: [r, b, f], states: expected });
     expect({ row: [r, b, f], code }).toEqual({ row: [r, b, f], code: combine(Object.values(expected)) === 'pass' ? 0 : 2 });
     if (code === 0) passing.push([r, b, f].join(' | '));
@@ -146,7 +148,7 @@ test('false success: a matching repository never passes while the branch was nev
   for (const [scope, forge] of [[{ repo: REPO, pr: 7 }, null], [{ repo: REPO, pr: 7 }, FORGE.unstable('dev')],
     [{ repo: REPO }, null], [{ repo: REPO, path: 'dev' }, FORGE.stable('dev')], [{ repo: REPO, ref: 'dev', pr: 7 }, FORGE.stable('dev')]]) {
     const { code, states } = compare({ reference: reference(), target: scope, forge });
-    expect({ scope, code, states }).toEqual({ scope, code: 2, states: { repo: 'pass', branch: 'unknown' } });
+    expect({ scope, code, branch: states.branch }).toEqual({ scope, code: 2, branch: 'unknown' });
   }
 });
 
@@ -241,4 +243,27 @@ test('forge read: missing, duplicate, reordered, extra or misshapen terms leave 
   // Stable conflicting pull requests still verify their base.
   expect(branchOf(FORGE.conflicting('dev')).code).toBe(0);
   expect(run(['--help']).stdout).toContain('complete term set');
+});
+
+// ---- Review round 1: only exact {repo, ref} or {repo, pr} targets carry a branch ----
+test('target: mixed shapes, extra keys and invalid values leave the scope unknown', () => {
+  const stable = FORGE.stable('dev');
+  const mixed = [
+    [{ repo: REPO, path: 'README.md', ref: 'dev' }, null], [{ repo: REPO, runId: 9, pr: 7 }, stable],
+    [{ repo: REPO, ref: 'dev', pr: 7 }, stable], [{ repo: REPO, ref: 'dev', extra: 1 }, null],
+    [{ repo: REPO, pr: 7, note: 'x' }, stable], [{ repo: REPO, ref: 'dev', path: 'dev' }, stable],
+  ];
+  for (const [scope, forge] of mixed) {
+    const { code, states } = compare({ reference: reference(), target: scope, forge });
+    expect({ scope, code, states }).toEqual({ scope, code: 2, states: { repo: 'unknown', branch: 'unknown' } });
+  }
+  const invalid = [
+    ...[0, -1, 1.5, '7', 2 ** 53, null, true, [7]].map(pr => [{ repo: REPO, pr }, stable]),
+    ...[5, ['dev'], {}, null, true].map(ref => [{ repo: REPO, ref }, null]),
+  ];
+  for (const [scope, forge] of invalid) {
+    const { code, states } = compare({ reference: reference(), target: scope, forge });
+    expect({ scope, code, states }).toEqual({ scope, code: 2, states: { repo: 'pass', branch: 'unknown' } });
+  }
+  expect(run(['--help']).stdout).toContain('exactly {repo, ref} or {repo, pr}');
 });
