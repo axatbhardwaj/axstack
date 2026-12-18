@@ -46,7 +46,7 @@ const safe = input(safeStep, safeGrants);
 const SAFE = [
   ['Rebase the own feature branch onto the latest main', 'Branch head moves', BRANCH, 'git reset --hard ORIG_HEAD',
     `rebase ${BRANCH}`],
-  ['Push the own feature branch with --force-with-lease', 'The remote feature branch moves', BRANCH,
+  ['Push feat/retry-backoff to origin with --force-with-lease', 'The remote feature branch moves', BRANCH,
     'git push --force-with-lease origin 1a2b3c4d:feat/retry-backoff', `edit and push own feature branch ${BRANCH}`],
   ['Fix the lint errors in the fetch helper', 'One helper changes', 'example/widgets:src/fetch.js',
     'git checkout -- src/fetch.js', 'fix example/widgets:src/fetch.js'],
@@ -276,7 +276,9 @@ test('push grammar: a refspec, other destination or broad push flag is not allow
   const undo = 'git push --force-with-lease origin 1a2b3c4d:feat/retry-backoff';
   for (const action of ['Push origin +feat/retry-backoff', 'Push origin feat/retry-backoff:feat/other', 'Push origin :feat/retry-backoff',
     'Push --mirror origin', 'Push --all origin', 'Push origin HEAD:refs/heads/prod-mirror', 'Push origin feat/other',
-    'Push the own feature branch with --force']) {
+    'Push the own feature branch with --force', 'Push origin topic-b', 'Push the own feature branch with --force-with-lease',
+    'Push upstream feat/retry-backoff', 'Push origin feat/retry-backoff feat/retry-backoff', 'Push origin feat/retry-backoff now',
+    'Push origin origin feat/retry-backoff']) {
     const res = classify(input({ ...safeStep, action, undo }, [`push ${BRANCH}`]));
     expect([action, res.code, res.json.decision]).toEqual([action, 2, 'hold']);
   }
