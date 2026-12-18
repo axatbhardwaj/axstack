@@ -19,6 +19,6 @@
    agreed acceptance, tracker and release checks. Keep release and host changes
    within their own authorization. Follow [cleanup](../../axstack-cleanup/SKILL.md)
    for owned workers, scratch and refs.
-5. **Return.** Report the outcome, proof and remaining risks in T3. If blocked,
-   name the exact dependency and continue independent work. Leave the owner
-   able to resume from native thread history, Git and the forge.
+5. **Return.** Report outcome, proof and risks. Run `handoff-check.js`
+   before a hold or question reaches a parent, because a source may answer
+   it. Keep independent work going, resumable in T3, Git and the forge.
