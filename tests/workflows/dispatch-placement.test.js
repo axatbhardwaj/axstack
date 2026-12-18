@@ -29,7 +29,8 @@ function caps({ codexModels = [ASTRA, 'gpt-6.2-sol'], claudeModels = ['claude-op
 const host = (n, extra = {}) => ({ environmentId: `env-${n}`, label: n, projectId: `proj-${n}`,
   readAt: iso(NOW - MINUTE), capabilities: caps(), ...extra });
 
-function fixture(linked, driver = caps({ codexModels: ['gpt-6.2-sol'] })) {
+// The re-read defaults to the first read, so that a seat it lacks counts as missing from both reads.
+function fixture(linked, driver = caps({ codexModels: ['gpt-6.2-sol'] }), reread = driver) {
   const dir = makeTempDir(join(Bun.env.TMPDIR ?? '/tmp', 'axstack-placement-'));
   const write = (name, value) => {
     const file = join(dir, name);
@@ -42,11 +43,80 @@ function fixture(linked, driver = caps({ codexModels: ['gpt-6.2-sol'] })) {
     '--settings', write('settings.json', settings()), '--usage-file', write('usage.json', usage), '--now', iso(NOW), '--json'];
   const linkedFile = linked === undefined ? null
     : write('linked.json', Array.isArray(linked) ? { format: 'axstack-linked-capabilities/1', hosts: linked } : linked);
-  return { dir, write, base, linkedFile, withLinked: () => run([...base, '--linked-capabilities', linkedFile]),
-    without: () => run(base) };
+  const rereadArgs = ['--capabilities-reread', write('reread.json', reread)];
+  const linkedArgs = linked === undefined ? [] : ['--linked-capabilities', linkedFile];
+  return { dir, write, base, linkedFile, withLinked: () => run([...base, ...rereadArgs, ...linkedArgs]),
+    noReread: () => run([...base, ...linkedArgs]), without: () => run(base) };
 }
 
 const seats = (plan) => [...plan.proposals, ...plan.judges];
+
+describe('dispatch --capabilities-reread', () => {
+  const openai = (plan) => seats(plan).filter((s) => s.lab === 'openai');
+
+  test('a seat the first read lacks and the re-read serves stays on the driver host', () => {
+    for (const linked of [undefined, [host('iobook')]]) {
+      const r = fixture(linked, caps({ codexModels: ['gpt-6.2-sol'] }), caps()).withLinked();
+      expect(r.exitCode).toBe(0);
+      expect(openai(r.json)).toHaveLength(2);
+      for (const seat of openai(r.json)) {
+        expect(seat.target).toEqual({ providerInstanceId: 'codex', model: ASTRA, options: { reasoningEffort: 'high' } });
+        expect(seat.delegateArgs.target).toEqual(seat.target);
+        expect(seat.reason).toBe('catalog re-read');
+        expect(seat).not.toHaveProperty('placement');
+      }
+      for (const seat of seats(r.json).filter((s) => s.lab !== 'openai')) expect(seat).not.toHaveProperty('reason');
+    }
+  });
+
+  test('without a re-read a seat missing from the first read asks for one instead of placing it', () => {
+    for (const linked of [[host('iobook')], [host('iobook', { capabilities: caps({ codexModels: ['gpt-6.2-sol'] }) })]]) {
+      const r = fixture(linked).noReread();
+      expect(r.exitCode).toBe(2);
+      expect(r.json).toMatchObject({ action: 'reread', rereadAfterSeconds: 30 });
+      expect(r.json.seats).toEqual(expect.arrayContaining([{ kind: 'proposal', lab: 'openai', model: ASTRA },
+        { kind: 'judge', lab: 'openai', model: ASTRA }]));
+      expect(r.json.seats.every((s) => s.lab === 'openai')).toBe(true);
+      expect(r.json.proposals).toBeUndefined();
+      expect(r.json.linkedHosts).toHaveLength(1);
+    }
+  });
+
+  test('a re-read that lacks the option is not served and falls through to linked hosts or the hold', () => {
+    const noHigh = caps({ codexEfforts: ['low', 'medium'] });
+    const held = fixture(undefined, caps({ codexModels: ['gpt-6.2-sol'] }), noHigh);
+    const r = held.withLinked();
+    expect([r.exitCode, r.json.action, r.json.reason]).toEqual([2, 'held', held.without().json.reason]);
+    const placed = fixture([host('iobook')], caps({ codexModels: ['gpt-6.2-sol'] }), noHigh).withLinked();
+    expect(placed.exitCode).toBe(0);
+    for (const seat of openai(placed.json)) expect([seat.placement.label, seat.reason]).toEqual(['iobook', undefined]);
+  });
+
+  test('without either new flag the hold is unchanged', () => {
+    const r = fixture(undefined).without();
+    expect([r.exitCode, r.json.action]).toEqual([2, 'held']);
+    expect(r.json.reason).toMatch(/^incomplete council: missing proposal openai, judge openai \(capability mismatch/);
+    expect(r.json).not.toHaveProperty('seats');
+  });
+
+  test('the re-read flag is council only, needs --capabilities and must be valid JSON capabilities', () => {
+    const fx = fixture([host('iobook')]);
+    const flag = ['--capabilities-reread', fx.write('again.json', caps())];
+    for (const [args, message] of [
+      [['--role', 'axstack-author', ...flag, ...fx.base.slice(3)], '--capabilities-reread applies only to --council'],
+      [['--race', 'standard', ...flag, ...fx.base.slice(3)], '--race does not take --capabilities-reread'],
+      [['--council', ...flag, ...fx.base.slice(5)], '--capabilities-reread requires --capabilities'],
+    ]) {
+      const r = run(args);
+      expect([r.exitCode, r.stdout], args.join(' ')).toEqual([1, '']);
+      expect(r.stderr, args.join(' ')).toContain(message);
+    }
+    for (const bad of ['not json', '{}']) {
+      const r = run([...fx.base, '--capabilities-reread', fx.write('bad.json', bad)]);
+      expect([r.exitCode, r.stdout], bad).toEqual([1, '']);
+    }
+  });
+});
 
 describe('dispatch --linked-capabilities', () => {
   test('places a seat the driver lacks on the one fresh linked host that serves it exactly', () => {
@@ -197,7 +267,8 @@ describe('dispatch --linked-capabilities', () => {
     const r = run(['--help']);
     expect(r.exitCode).toBe(0);
     for (const token of ['--linked-capabilities FILE', 'axstack-linked-capabilities/1', 'environmentId', 'projectId',
-      'readAt', '15 minutes', 'file order', 'linkedHosts', 'placement', 'only reads']) {
+      'readAt', '15 minutes', 'file order', 'linkedHosts', 'placement', 'only reads',
+      '--capabilities-reread FILE', 'action "reread"', 'rereadAfterSeconds 30', 'catalog re-read']) {
       expect(r.stdout).toContain(token);
     }
   });
