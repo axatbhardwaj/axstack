@@ -176,6 +176,26 @@ test('escaped JSON at any of three levels holds through fields and headers', () 
 password: x"`).map(f => f.rule)).toEqual(['credential-field']);
 });
 
+for (const url of ['postgres://admin:superSecretPass99@db.internal:5432/app', 'https://user:pass@host',
+  'redis://:p4ss@cache:6379', 'mongodb+srv://svc:s3cr3t@cluster0.example.net/db', 'git clone https://x-access-token:abc@github.com/o/r']) {
+  test(`URL userinfo holds: ${url.slice(0, 28)}`, () => {
+    expect(scanText('a.log', url).map(f => f.rule)).toContain('url-credentials');
+  });
+}
+
+test('URLs without a password in userinfo pass', () => {
+  for (const url of ['https://github.com/owner/repo/pull/12', 'http://localhost:3000/api', 'ssh://git@github.com/o/r.git',
+    'git@github.com:owner/repo.git', 'mailto:someone@example.com', 'https://host:8080/path@v2', 'http://[::1]:8080/x']) {
+    expect(scanText('a.log', url)).toEqual([]);
+  }
+});
+
+test('PGP private key blocks hold', () => {
+  expect(scanText('k.asc', `x\n-----BEGIN ${'PGP'} PRIVATE KEY BLOCK-----\n`))
+    .toEqual([{ path: 'k.asc', line: 2, rule: 'private-key' }]);
+  expect(scanText('k.asc', `-----BEGIN ${'PGP'} PUBLIC KEY BLOCK-----`)).toEqual([]);
+});
+
 test('reports each rule once per line with its own line number', () => {
   const key = `AKIA${fill(16, 'Z')}`;
   expect(scanText('x.log', `ok\n${key} ${key}\nok\n${key}\n`)).toEqual([
