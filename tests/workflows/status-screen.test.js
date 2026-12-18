@@ -7,6 +7,8 @@ const now = '2026-12-18T12:00:00Z';
 const sha = 'abcdef1234567890abcdef1234567890abcdef12';
 const pr = 'https://github.com/o/r/pull/7';
 const owner = { host: 'io', environmentId: 'env-1', threadId: 'thread-1', threadLink: 't3-thread://env-1/thread-1' };
+// A distinct object with distinct values, so that no leaf mutation can reach owner through an alias.
+const cleanupOwner = { host: 'iobox', environmentId: 'env-2', threadId: 'thread-2', threadLink: 't3-thread://env-2/thread-2' };
 const record = (over = {}) => ({
   schemaVersion: 2, recordType: 'waiting-turn', runId: 'run-1', recordedAt: '2026-12-18T11:00:00Z',
   conditionId: 'cond-1', waitKind: 'human-approval', diagnosis: 'owner hold', pause: false,
@@ -15,7 +17,7 @@ const record = (over = {}) => ({
   authority: { scope: 'fixture', evidence: 'brief-1' },
   nextAction: { action: 'Merge after consent', mode: 'hold', evidence: 'brief-1' },
   wake: { mechanism: 'user-reply', id: null, scope: 'owner reply' }, nextEligibleCheck: null,
-  lifetime: { scope: 'run', expiresAt: '2026-12-19T10:00:00Z' }, cleanupOwner: owner, ...over,
+  lifetime: { scope: 'run', expiresAt: '2026-12-19T10:00:00Z' }, cleanupOwner, ...over,
 });
 const status = ({ hold = 'consent:owner-a', next = 'merge after consent', wait = pr, prs = `${pr}@${sha}:pass` } = {}) =>
   `axstack-status/1 spec=waits@first state=waiting prs=${prs} wait=${wait} hold=${hold} next=${next}`;
@@ -304,6 +306,13 @@ function* objects(value, path = []) {
   if (Array.isArray(value) || isObject(value)) for (const [k, v] of Object.entries(value)) yield* objects(v, [...path, k]);
 }
 const at = (value, path) => path.reduce((o, k) => o[k], value);
+// Paths whose leaf value differs between two inputs (missing on either side counts as different).
+const differing = (a, b) => {
+  const values = (v) => new Map([...leaves(v)].map((path) => [path.join('.'), JSON.stringify(at(v, path))]));
+  const left = values(a);
+  const right = values(b);
+  return [...new Set([...left.keys(), ...right.keys()])].filter((key) => left.get(key) !== right.get(key));
+};
 const setAt = (value, path, next) => {
   const copy = structuredClone(value);
   at(copy, path.slice(0, -1))[path.at(-1)] = next;
@@ -335,8 +344,9 @@ test('every mutable leaf and status token changes the fingerprint; only volatile
     for (const path of leaves(base)) {
       const name = path.join('.');
       if (name === 'statusLine') continue;
-      const out = changed(setAt(base, path, INVARIANT.includes(name) ? 'x' : alternate(name, at(base, path))),
-        first.fingerprint);
+      const mutated = setAt(base, path, INVARIANT.includes(name) ? 'x' : alternate(name, at(base, path)));
+      expect(differing(base, mutated)).toEqual([name]);
+      const out = changed(mutated, first.fingerprint);
       if (INVARIANT.includes(name)) {
         expect([name, out.changed]).not.toEqual([name, false]);
       } else if (VOLATILE.includes(name)) {
