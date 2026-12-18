@@ -5,6 +5,8 @@ import { frontMatter, listMarkdown } from './context-modules.js';
 import { hashContent } from './manifest.js';
 
 const directory = `${PROFILE}/hosts`;
+// One host name grammar for files and hostnames, because the spec caps a name at 63 characters.
+const HOST_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
 export const TASK_CLASSES = [
   'browser-test', 'teams-read', 'android-emulator', 'heavy-cpu', 'gpu', 'unattended',
 ];
@@ -12,7 +14,7 @@ export const TASK_CLASSES = [
 // Pure parser shared with placement, so that routing reads the same declared facts.
 export function parseHostCard(name, text) {
   const stem = name.replace(/\.md$/, '');
-  requireSafe(/^[a-z0-9][a-z0-9-]*$/.test(stem));
+  requireSafe(HOST_NAME.test(stem));
   const { fields, body } = frontMatter(text, ['host', 'role', 'summary', 'accepts', 'denies']);
   // Keep the rendered body free of control bytes, because it reaches every agent prompt.
   requireSafe(!/[^\P{Cc}\t\n\r]/u.test(body));
@@ -34,7 +36,7 @@ export function parseHostCard(name, text) {
 export function readHosts(files) {
   const names = listMarkdown(files, directory);
   const cards = names?.map(name => {
-    requireSafe(/^[a-z0-9][a-z0-9-]*\.md$/.test(name));
+    requireSafe(name.endsWith('.md') && HOST_NAME.test(name.slice(0, -3)));
     return parseHostCard(name, profileText(files, `hosts/${name.slice(0, -3)}`));
   });
   return cards?.sort((left, right) => (left.host < right.host ? -1 : 1)) ?? null;
@@ -67,7 +69,9 @@ export function withHosts(text, profile) {
     local.body.trim(),
     'Declared only; confirm live state with `axstack fleet view --task <class> --json`' +
       ' before routing, because declared facts can be stale.',
-  ] : [`This host: unknown (no hosts/${hostname}.md).`];
+  ] : HOST_NAME.test(hostname ?? '') ? [`This host: unknown (no hosts/${hostname}.md).`]
+    // Never echo an invalid hostname, because it could carry an Axstack delimiter into the block.
+    : ['This host: unknown (hostname is not a valid card name).'];
   const fleet = hosts.map(card => `- ${card.host}: ${card.role}, ${card.summary}; ` +
     `accepts ${list(card.accepts)}; denies ${list(card.denies)}`);
   const index = fleet.length ? ['', '## Fleet hosts (declared)', ...fleet] : [];
