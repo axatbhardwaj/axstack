@@ -217,3 +217,10 @@ test('automatable and deferred holds need no complete options', () => {
   expect(state(out, 'options')).toBe('n/a');
   expect(out.cards).toEqual([]);
 });
+
+test('duplicates whose option keys come in another order still collapse', () => {
+  const reordered = options.map(({ label, recommended, downside }) => ({ downside, recommended, label }));
+  const out = json([hold(), hold({ options: reordered })]);
+  expect(out.terms[0]).toMatchObject({ term: 'duplicates', state: 'pass', evidence: '1 collapsed' });
+  expect(out.cards.map((c) => c.items.length)).toEqual([1]);
+});
