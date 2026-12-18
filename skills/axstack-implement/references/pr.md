@@ -1,17 +1,12 @@
 # PR facts and merge checks
 
-Use the installed CLI from a trusted directory. Pass the actual repository
-path, base and candidate commit IDs. Save the private forge snapshot separately.
-
-```sh
-axstack pr facts --repo "$REPO" --base "$BASE" --head "$HEAD" --json
-axstack pr facts --repo "$REPO" --base "$BASE" --head "$HEAD" --pr-file "$PR" --evidence "$PROOF" --effect "$EFFECT" --json
-```
-
-The first command checks local history and paths. The second adds saved PR
-facts. Exit 1 means an error, 2 means a failed or unknown term. Exit 0 covers
-only supplied terms. Inspect every result, because omitted data can be
-`n/a` and the CLI neither queries live state nor authorizes a merge.
+From a trusted directory use installed `axstack pr facts --json` with actual
+repo path, base and head SHAs. Save the private forge snapshot separately.
+See [`axstack pr facts --help`](../../axstack/scripts/pr-gate.js) for local
+checks and snapshot flags.
+Exit 1 is error and 2 a failed or unknown term. Exit 0 covers only supplied
+terms. Inspect every result, because omitted data can be `n/a` and the CLI
+neither queries live state nor authorizes a merge.
 
 ## Before push
 
@@ -26,11 +21,10 @@ config, because built-ins signal enhanced review only. Honor base
 `.axstack/stops.json` stops and protect the file itself, because
 `excludeStops` only narrows built-ins.
 
-Keep the PR body within 80 lines. Replace stale text on updates while preserving
-user content. Start with the problem and fix, then proof, limitations and a
-realistic revert path. Include redacted UI evidence when relevant. Keep round
-chatter out. An optional scope restriction looks like
-`<!-- axstack-scope: src/cart/**, tests/cart/** -->`.
+Keep the PR body within 80 lines. Replace stale text and preserve user content.
+Start with problem and fix, then proof, limits and a feasible revert. Include
+relevant redacted UI evidence. Omit round chatter. Use
+`<!-- axstack-scope: src/cart/**, tests/cart/** -->` for optional scope limits.
 Compare both rename paths and the actual diff to the accepted scope.
 
 ## Forge snapshot
@@ -47,10 +41,10 @@ Use `--security` on both CLIs for security work, because only facts infer
 it from matched paths. Follow [T3](../../axstack/references/t3-runtime.md)
 for `--after-council`.
 
-All open change requests block. A stale bot request needs a later clean
-review from the same bot at this head. Stale classification alone clears
-nothing. Use only separately authorized resolution with an explanation
-and read back the result. Never dismiss a human decision by inference.
+All open change requests block. A stale bot request still needs a later clean
+review from that bot at this head. Stale classification alone clears nothing.
+Use only separately authorized resolution with an explanation and read back
+the result. Never dismiss a human decision by inference.
 
 ## Merge checks
 
@@ -70,13 +64,13 @@ CI at head, resolved feedback, repository approvals and protections with
 zero holds or vetoes, because facts cannot waive protections. Missing,
 skipped required or stale checks block.
 
-- **Direct merge.** Verify the expected head atomically using the supported
-  merge operation and the repository's required merge method. Confirm target ancestry.
+- **Direct merge.** Verify the expected head atomically with the supported
+  operation and required merge method. Confirm target ancestry.
 - **Merge queue.** Use the supported queue operation without
   `--match-head-commit`, `--delete-branch` or `-d`. Verify
   `mergeQueueEntry` is present after enqueue. Auto-merge enabled with no
-  entry needs diagnosis. Never push to a queued branch. Check for eviction
-  and confirm the final merged SHA before settlement.
+  entry needs diagnosis. See [push and queue rules](../SKILL.md#3-publish-and-review).
+  Check for eviction and confirm the final merged SHA before settlement.
 - **Chains.** Merge bottom-up. Never merge a child into an open parent.
   Confirm the reviewed parent is reachable from the integration branch, then
   retarget only direct children and verify unchanged heads and the new base.
