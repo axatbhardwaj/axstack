@@ -14,6 +14,11 @@ and evidence (only exclusions may be empty). requirementIds is a nonempty
 unique subset of requirements. Cover every requirement at this revision.
 dependencies is an array of unique ticket ids and must be acyclic.
 
+Prefer readable ticket and requirement ids, because opaque codes hide intent.
+A whole id of 1 to 3 ASCII letters (either case) followed by 1 to 3 digits with
+an optional separating hyphen or by a hyphen and one ASCII letter triggers
+a warning on stderr only. Validation and exit codes are unchanged.
+
 kind: concept or sync (optional for a single ticket). Both kinds require
 nonempty paths (unique relative POSIX Bun.Glob patterns without empty, . or ..
 segments) and nonempty testPaths matched by their own paths. Across tickets
@@ -53,6 +58,30 @@ const isText = (value) => typeof value === 'string' && value.trim() !== '';
 const isToken = (value) => isText(value) && !/[\s\p{Cc}\p{Cf}]/u.test(value);
 const compact = (value) => value.trim().replace(/\s+/gu, ' ');
 const quote = (value) => JSON.stringify(value);
+
+const opaqueId = id => isToken(id) && /^[A-Za-z]{1,3}(?:-?[0-9]{1,3}|-[A-Za-z])$/.test(id);
+
+function namingAdvice(outcome) {
+  const words = isText(outcome) ? outcome.toLowerCase().match(/[\p{L}\p{N}]+/gu) : null;
+  const slug = words?.filter(word => !/^(a|an|the|and|of|to|for|by|in|on|with|through)$/.test(word))
+    .slice(0, 5).join('-');
+  return slug ? `suggested: ${slug}` : 'name it by a short plain phrase';
+}
+
+function warnOpaqueIds(draft) {
+  if (Array.isArray(draft?.requirements)) {
+    for (const [index, id] of draft.requirements.entries()) {
+      if (opaqueId(id)) console.error(`warning: requirements[${index}] ${quote(id)} is opaque; ${namingAdvice()}`);
+    }
+  }
+  if (Array.isArray(draft?.tickets)) {
+    for (const [index, ticket] of draft.tickets.entries()) {
+      if (opaqueId(ticket?.id)) {
+        console.error(`warning: tickets[${index}].id ${quote(ticket.id)} is opaque; ${namingAdvice(ticket.outcome)}`);
+      }
+    }
+  }
+}
 
 function list(value, path, issues, required = false) {
   if (Array.isArray(value) && (!required || value.length)) return value;
@@ -546,6 +575,7 @@ async function main(args) {
     console.error('Could not read the draft as JSON.');
     return 2;
   }
+  warnOpaqueIds(draft);
   const { issues, matrix } = validate(draft);
   if (issues.length) {
     console.error(issues.join('\n'));
