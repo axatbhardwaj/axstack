@@ -570,3 +570,12 @@ test('lifecycle Return step requires handoff-check.js before a hold or question 
   expect(ret).toMatch(/hold or question/);
   expect(Buffer.byteLength(text)).toBeLessThanOrEqual(LIFECYCLE_BYTES_ON_MAIN);
 });
+
+// The Return step points at building the Wait record before a waiting stop, because handoff-check reads that record.
+// wait-v2.md ships with the Wait v2 producer; the link resolves once that change merges.
+test('lifecycle Return step points to building the Wait record before a waiting stop', () => {
+  const text = readFileSync(lifecycle, 'utf8');
+  const ret = text.slice(text.indexOf('5. **Return.**'));
+  expect(ret).toMatch(/Before a waiting stop, build\s+the Wait record \(\[wait-v2\]\(wait-v2\.md\)\)\./);
+  expect(ret.indexOf('wait-v2.md')).toBeLessThan(ret.indexOf('handoff-check.js'));
+});
