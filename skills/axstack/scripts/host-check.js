@@ -2,7 +2,7 @@
 // pass, fail or unknown with a detail, never printing secret values, never
 // writing to HOME via the installed `axstack host` command, and never
 // refreshing sudo credentials.
-import { accessSync, chmodSync, constants, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { accessSync, constants, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { contextFiles } from '../../../src/context-files.js';
 import { localHostname, readHosts } from '../../../src/context-hosts.js';
 import { parseObservation, PROBE } from '../../../src/host-capabilities.js';
@@ -23,10 +23,12 @@ const GH_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const SEMVER_2 = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const SUDO_NO_N_RE = /(?:invalid|illegal|unrecognized|unknown)\s+option\b|usage:\s*sudo\b/i;
 const TIMER_DATE = String.raw`(?:n/a|-|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+(?:[A-Z]{2,5}|[+-]\d{2}:?\d{2}))`;
+const TIMER_DATE_PARTS = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})\s+(?:[A-Z]{2,5}|[+-](\d{2}):?(\d{2}))$/;
 const TIMER_DUR_PART = String.raw`(?:\d+(?:y|yr|w|d|h|hr|min|s|ms|us)|\d+\s+(?:year|years|month|months|week|weeks|day|days))`;
 const TIMER_LEFT = String.raw`(?:n/a|-|${TIMER_DUR_PART}(?:\s+${TIMER_DUR_PART})*(?:\s+left)?)`;
 const TIMER_PASSED = String.raw`(?:n/a|-|${TIMER_DUR_PART}(?:\s+${TIMER_DUR_PART})*\s+ago)`;
-const TIMER_LINE_RE = new RegExp(`^\\s*${TIMER_DATE}\\s+${TIMER_LEFT}\\s+${TIMER_DATE}\\s+${TIMER_PASSED}\\s+([A-Za-z0-9_.@-]+\\.timer)\\s+([A-Za-z0-9_.@-]+\\.service)\\s*$`);
+const TIMER_LINE_RE = new RegExp(`^\\s*(${TIMER_DATE})\\s+${TIMER_LEFT}\\s+(${TIMER_DATE})\\s+${TIMER_PASSED}\\s+([A-Za-z0-9_.@-]+\\.timer)\\s+([A-Za-z0-9_.@-]+\\.service)\\s*$`);
+const ARDIA_METHODS_CMD = 'timeout -k 1 5 "$A" methods </dev/null >/dev/null 2>&1; o ardia.ready.rc "$?"';
 
 // Non-secret base allowlist for every child command.
 export const BASE_ENV_ALLOW = Object.freeze(['PATH', 'HOME', 'LANG']);
@@ -57,9 +59,9 @@ Side effects & isolation:
   credentials (uses sudo -Nnv), ignores relative PATH entries (reporting
   path.relative as unknown), and never runs git. Checkout drift is not checked yet.
   The caller's environment is trusted input (BUN_OPTIONS is excluded from the
-  restart allowlist). The capability probe isolates XDG data/state/cache under a
-  temporary 0700 directory in TMPDIR (preserving ARDIA_DATA_DIR and XDG_CONFIG_HOME)
-  and removes it afterwards.
+  restart allowlist). Never executes the Ardia CLI (reports ardia.cli as unknown
+  when installed using non-mutating control-socket lstat only), creates no
+  temporary files, and reports relative CODEX_HOME/CLAUDE_CONFIG_DIR as unknown.
   Credential exception: GH_TOKEN, GITHUB_TOKEN, GH_HOST, GH_CONFIG_DIR,
   XDG_CONFIG_HOME, proxy and SSL cert variables pass through the launcher to
   \`gh\` children only (with GH_NO_UPDATE_NOTIFIER=1), never to other children or output.
@@ -275,19 +277,25 @@ function antigravityConfigDir(home) {
 
 function checkMcpServers(home, env) {
   if (!home?.startsWith('/')) return summarizeGroup([makeFact('mcp.configs', 'unknown', 'HOME is unset or relative')]);
-  const claudeDir = env.CLAUDE_CONFIG_DIR ? resolve(env.CLAUDE_CONFIG_DIR) : join(home, '.claude');
-  const codexDir = env.CODEX_HOME ? resolve(env.CODEX_HOME) : join(home, '.codex');
+  const relClaude = typeof env.CLAUDE_CONFIG_DIR === 'string' && env.CLAUDE_CONFIG_DIR.length > 0 && !env.CLAUDE_CONFIG_DIR.startsWith('/');
+  const relCodex = typeof env.CODEX_HOME === 'string' && env.CODEX_HOME.length > 0 && !env.CODEX_HOME.startsWith('/');
+  const claudeDir = !relClaude && env.CLAUDE_CONFIG_DIR ? resolve(env.CLAUDE_CONFIG_DIR) : join(home, '.claude');
+  const codexDir = !relCodex && env.CODEX_HOME ? resolve(env.CODEX_HOME) : join(home, '.codex');
   const agyDir = antigravityConfigDir(home);
   const sources = [
     { name: 't3', path: join(home, '.t3/userdata/settings.json'), format: 'json' },
     { name: 'claude.user', path: join(home, '.claude.json'), format: 'json' },
-    { name: 'claude.settings', path: join(claudeDir, 'settings.json'), format: 'json' },
-    { name: 'codex', path: join(codexDir, 'config.toml'), format: 'toml' },
+    { name: 'claude.settings', path: join(claudeDir, 'settings.json'), format: 'json', relVar: relClaude ? 'CLAUDE_CONFIG_DIR' : null },
+    { name: 'codex', path: join(codexDir, 'config.toml'), format: 'toml', relVar: relCodex ? 'CODEX_HOME' : null },
     ...(agyDir ? [{ name: 'antigravity', path: join(agyDir, 'settings.json'), format: 'json' }] : []),
     { name: 'opencode', path: join(home, '.config/opencode/opencode.json'), format: 'opencode' },
   ];
   const facts = [];
   for (const src of sources) {
+    if (src.relVar) {
+      facts.push(makeFact(src.name, 'unknown', `${src.relVar} is relative and was ignored`));
+      continue;
+    }
     const read = readTextFile(src.path);
     if (!read.ok) {
       if (!read.absent) facts.push(makeFact(src.name, 'unknown', 'config unreadable'));
@@ -431,9 +439,21 @@ function checkT3Settings(home) {
   return summarizeGroup([autoPull, ...mapHiddenModels(settings)]);
 }
 
+function validTimerDate(field) {
+  if (field === '-' || field === 'n/a') return true;
+  const m = TIMER_DATE_PARTS.exec(field);
+  if (!m) return false;
+  const [y, mo, d, h, mi, s, oh, om] = m.slice(1).map((v) => (v === undefined ? 0 : Number(v)));
+  if (mo < 1 || mo > 12 || d < 1 || h > 23 || mi > 59 || s > 59 || oh > 23 || om > 59) return false;
+  const dt = new Date(0);
+  dt.setUTCFullYear(y, mo - 1, d);
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+
 function parseSystemdTimerLine(line) {
   const match = TIMER_LINE_RE.exec(line);
-  return match ? { unit: match[1], activates: match[2] } : null;
+  if (!match || !validTimerDate(match[1]) || !validTimerDate(match[2])) return null;
+  return { unit: match[3], activates: match[4] };
 }
 
 function checkTimers(env) {
@@ -474,46 +494,49 @@ function loadLocalCard(home, host) {
   } catch { return { state: 'unreadable', card: null }; }
 }
 
-function safeTmpParent(env, home) {
-  const candidate = env?.TMPDIR;
-  if (typeof candidate === 'string' && candidate.startsWith('/')) {
-    const clean = resolve(candidate);
-    const homeClean = home?.startsWith('/') ? resolve(home) : null;
-    if (!homeClean || (clean !== homeClean && !clean.startsWith(`${homeClean}/`))) return clean;
-  }
-  return '/tmp';
+function buildReadOnlyProbe() {
+  if (!PROBE.includes(ARDIA_METHODS_CMD)) return null;
+  const safe = PROBE.replaceAll(ARDIA_METHODS_CMD, 'o ardia.ready.rc 2');
+  return safe.includes('"$A" methods') ? null : safe;
 }
 
 function deriveArdiaDataDir(env, home) {
-  if (typeof env?.ARDIA_DATA_DIR === 'string' && env.ARDIA_DATA_DIR) return env.ARDIA_DATA_DIR;
+  if (typeof env?.ARDIA_DATA_DIR === 'string' && env.ARDIA_DATA_DIR) {
+    return env.ARDIA_DATA_DIR.startsWith('/') ? env.ARDIA_DATA_DIR : null;
+  }
   const dataHome = typeof env?.XDG_DATA_HOME === 'string' && env.XDG_DATA_HOME.startsWith('/')
     ? env.XDG_DATA_HOME : home?.startsWith('/') ? join(home, '.local/share') : null;
   return dataHome ? join(dataHome, 'ardia-gpui') : null;
 }
 
-function checkCapability({ home, env, host, runProbe, now }) {
-  let probeRes;
-  if (runProbe) {
-    probeRes = runProbe();
-  } else {
-    const ardiaDataDir = deriveArdiaDataDir(env, home);
-    const scratch = mkdtempSync(join(safeTmpParent(env, home), 'axstack-probe-'));
-    chmodSync(scratch, 0o700);
-    const [xdgData, xdgState, xdgCache] = ['data', 'state', 'cache'].map((d) => join(scratch, d));
-    for (const d of [xdgData, xdgState, xdgCache]) mkdirSync(d, { mode: 0o700 });
-    try {
-      const fixed = { XDG_DATA_HOME: xdgData, XDG_STATE_HOME: xdgState, XDG_CACHE_HOME: xdgCache };
-      if (ardiaDataDir) fixed.ARDIA_DATA_DIR = ardiaDataDir;
-      probeRes = runCmd(['/bin/sh', '-c', PROBE], env, { allow: PROBE_ENV_ALLOW, fixed, timeout: 10000 });
-    } finally {
-      rmSync(scratch, { recursive: true, force: true });
-    }
+function probeArdiaSocket(env, home) {
+  const dir = deriveArdiaDataDir(env, home);
+  if (!dir) return 'unknown';
+  try {
+    const st = lstatSync(join(dir, 'ArdiaControl.sock'));
+    const uid = process.getuid?.();
+    return st.isSocket() && (uid === undefined || st.uid === uid) ? 'present' : 'absent';
+  } catch (err) {
+    return err?.code === 'ENOENT' ? 'absent' : 'unknown';
   }
+}
+
+function checkCapability({ home, env, host, runProbe, now }) {
+  const safeProbe = runProbe ? null : buildReadOnlyProbe();
+  const probeRes = runProbe
+    ? runProbe()
+    : safeProbe
+      ? runCmd(['/bin/sh', '-c', safeProbe], env, { allow: PROBE_ENV_ALLOW, timeout: 10000 })
+      : { ok: false, exitCode: null, stdout: '', stderr: '' };
   const receivedAtMs = now();
   const observation = parseObservation(probeRes?.ok && probeRes.exitCode === 0 ? probeRes.stdout : '', { receivedAtMs });
   const localCard = loadLocalCard(home, host);
   const facts = PROBE_FACT_ORDER.map((name) => {
     const fact = observation.facts[name];
+    if (name === 'ardia.cli' && !runProbe && fact?.state !== 'observed') {
+      const sock = probeArdiaSocket(env, home);
+      return makeFact('probe.ardia.cli', 'unknown', `ardia.cli is unknown (read-only check skips ardia methods; control socket ${sock})`, { value: null });
+    }
     return fact?.state === 'observed'
       ? makeFact(`probe.${name}`, 'pass', `${name}=${String(fact.value)}`, { value: fact.value })
       : makeFact(`probe.${name}`, 'unknown', `${name} is unknown`, { value: null });
