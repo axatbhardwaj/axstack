@@ -54,8 +54,9 @@ Terms, in this fixed order (state pass|fail|unknown|n/a):
                 BEHIND fails. UNKNOWN, HAS_HOOKS, UNSTABLE, null, missing or an
                 unrecognised value is unknown. evidence.cause names closed,
                 draft, conflict or behind from the snapshot; otherwise it is
-                "see earlier blockers", or "GitHub blocked, cause not read" with
-                evidence.unexplained true when no other term fails.
+                "see earlier blockers", or "GitHub blocked, cause not read" when
+                every other term passes. evidence.unexplained is true whenever
+                merge-state is the only non-pass term, even beside a named cause.
 Snapshot gate: exit 0 needs two identical, complete, successful reads. A failed,
 missing or different re-read makes every term unknown, with the first-read
 state in evidence.firstState and the first read kept in prFile.
@@ -69,6 +70,9 @@ base branch) makes every term unknown with prFile null. Any other present value
 of the wrong type, a blank name, login, id or enum, a review state outside
 APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED and PENDING, or a missing
 queried field makes the terms that read it unknown, listed in evidence.malformed.
+GitHub-nullable fields stay valid when null: a ghost review or comment author, a
+review commit that no longer exists, autoMergeRequest.enabledAt, and a deleted
+requested reviewer, which prFile.requestedReviewers skips.
 blockers lists every fail or unknown term in that order. The first is the real
 blocker, because an unproven term blocks a merge as much as a failed one.
 Branch rules, repository merge settings and approval counts are not read;
@@ -160,11 +164,12 @@ function malformed(value, shape, path, out = []) {
 }
 
 const connection = node => ({ pageInfo: { hasNextPage: 'boolean' }, nodes: [node] });
-const AUTHOR = { login: 'string', __typename: 'string' };
-const REVIEWER = reviewer => (reviewer?.__typename === 'Team' ? { __typename: 'string', slug: 'string' }
-  : { __typename: 'string', login: 'string' });
+// GitHub returns null for a deleted (ghost) author or requested reviewer, so both are nullable.
+const AUTHOR = { $nullable: true, login: 'string', __typename: 'string' };
+const REVIEWER = reviewer => (reviewer?.__typename === 'Team' ? { $nullable: true, __typename: 'string', slug: 'string' }
+  : { $nullable: true, __typename: 'string', login: 'string' });
 const REVIEW = review => ({ id: 'string', state: 'reviewState', body: 'text',
-  submittedAt: review?.state === 'PENDING' ? 'string?' : 'string', author: AUTHOR, commit: { oid: 'hex' } });
+  submittedAt: review?.state === 'PENDING' ? 'string?' : 'string', author: AUTHOR, commit: { $nullable: true, oid: 'hex' } });
 const CHECK = node => (node?.__typename === 'StatusContext'
   ? { __typename: 'checkKind', context: 'string', state: 'string' }
   : { __typename: 'checkKind', name: 'string', status: 'string', conclusion: 'string?' });
@@ -173,7 +178,7 @@ const PULL_REQUEST = {
   headRefOid: 'hex', baseRefOid: 'hex', baseRefName: 'string', number: 'integer', body: 'text',
   state: 'string?', isDraft: 'boolean?', mergeable: 'string?', mergeStateStatus: 'string?', reviewDecision: 'string?',
   isMergeQueueEnabled: 'boolean?',
-  autoMergeRequest: { $nullable: true, enabledAt: 'string' },
+  autoMergeRequest: { $nullable: true, enabledAt: 'string?' },
   mergeQueueEntry: { $nullable: true, state: 'string', position: 'integer' },
   reviewRequests: connection({ requestedReviewer: REVIEWER }),
   reviews: connection(REVIEW), comments: connection({ body: 'text', author: AUTHOR }),
@@ -301,7 +306,8 @@ function mergeState(pr) {
 
 function prFileOf(pr, lists, truncated, checks, atHead) {
   const cut = name => truncated.includes(name);
-  const requested = nodes(lists.reviewRequests).map(node => node?.requestedReviewer);
+  // A deleted requested reviewer is null and is not counted as a person.
+  const requested = nodes(lists.reviewRequests).map(node => node?.requestedReviewer).filter(record);
   const teams = requested.filter(reviewer => reviewer?.__typename === 'Team');
   const people = requested.filter(reviewer => reviewer?.__typename !== 'Team');
   return {
@@ -379,7 +385,7 @@ const ACTOR = 'author { login __typename }';
 const QUERY = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
   pullRequest(number: $number) {
   number headRefOid baseRefOid baseRefName body state isDraft reviewDecision mergeable mergeStateStatus
-  isMergeQueueEnabled autoMergeRequest { enabledAt mergeMethod } mergeQueueEntry { state position }
+  isMergeQueueEnabled autoMergeRequest { enabledAt } mergeQueueEntry { state position }
   reviewRequests(first: 100) { ${PAGE} nodes { requestedReviewer { __typename
     ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { slug } } } }
   reviews(first: 100) { ${PAGE} nodes { id state body submittedAt ${ACTOR} commit { oid } } }
