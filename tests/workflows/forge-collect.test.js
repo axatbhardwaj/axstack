@@ -243,10 +243,18 @@ for (const status of [403, 404]) {
   });
 }
 
-test('linear history still fails merge-method when settings are unreadable', () => {
-  const { state } = collect(responses({ repository: { httpStatus: 403 }, rules: [rule('required_linear_history')] }));
-  expect(state['merge-method']).toBe('fail');
-});
+for (const [name, change, reason] of [
+  ['settings 403 beside linear history', { repository: { httpStatus: 403 }, rules: [rule('required_linear_history')] },
+    'required_linear_history'],
+  ['rules 403 beside settings without merge commits', { repository: { ...settings, allow_merge_commit: false },
+    rules: { httpStatus: 403 } }, 'allow_merge_commit'],
+]) {
+  test(`${name} leaves merge-method unknown and keeps the proven restriction`, () => {
+    const { code, data, state } = collect(responses(change));
+    expect([code, state['merge-method']]).toEqual([2, 'unknown']);
+    expect(data.terms[5].evidence.reasons).toEqual([reason]);
+  });
+}
 
 test('a full page of rules may continue, so rulesets is unknown', () => {
   const { state } = collect(responses({ rules: Array.from({ length: 100 }, () => rule('deletion')) }));
@@ -379,3 +387,16 @@ test('without a queue rule omitted queue fields do not block', () => {
   const { code, state } = collect(responses({ pr: { autoMergeRequest: undefined, mergeQueueEntry: undefined } }));
   expect([code, state['merge-queue']]).toEqual([0, 'pass']);
 });
+
+for (const [name, denial] of [['HTTP 403', { httpStatus: 403 }],
+  ['a FORBIDDEN GraphQL error', { data: { repository: null }, errors: [{ type: 'FORBIDDEN', message: 'denied' }] }]]) {
+  test(`a pull request read denied by ${name} exits 2 with every term unknown`, () => {
+    const input = { ...responses({ repository: { ...settings, allow_merge_commit: false } }), pullRequest: denial };
+    const { code, stderr, data } = collect(input);
+    expect([code, stderr, data.prFile, data.grantsAuthority]).toEqual([2, '', null, false]);
+    expect(data.terms.map(({ term, state }) => `${term} ${state}`)).toEqual(['pagination', 'head-base', 'checks', 'reviews',
+      'threads', 'merge-method', 'rulesets', 'merge-queue'].map(term => `${term} unknown`));
+    expect(data.blockers).toHaveLength(8);
+    expect(data.terms[5].evidence.reasons).toEqual(['allow_merge_commit']);
+  });
+}
