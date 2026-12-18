@@ -20,6 +20,7 @@ function pullRequest(change = {}) {
   return {
     number: 7, headRefOid: head, baseRefOid: BASE, baseRefName: 'main', body: 'Synthetic change.',
     reviewDecision: 'APPROVED', autoMergeRequest: null, mergeQueueEntry: null, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
+    state: 'OPEN', isDraft: false,
     reviewRequests: page([{ requestedReviewer: { __typename: 'User', login: 'reviewer-two' } }]),
     reviews: page([{ id: 'r1', state: 'APPROVED', body: 'ok', submittedAt: '2026-01-01T00:00:00Z',
       author: user, commit: { oid: head } }]),
@@ -30,10 +31,13 @@ function pullRequest(change = {}) {
   };
 }
 
+// The re-read echoes the identity and verdict fields the first read carried.
+const SNAPSHOT = ['headRefOid', 'baseRefOid', 'baseRefName', 'state', 'isDraft', 'mergeable', 'mergeStateStatus', 'reviewDecision'];
+const reread = pr => Object.fromEntries(SNAPSHOT.filter(key => key in pr).map(key => [key, pr[key]]));
+
 function responses({ pr = {}, repository = settings, rules = [], recheck } = {}) {
   const first = pullRequest(pr);
-  const { headRefOid, baseRefOid, baseRefName } = first;
-  return { pullRequest: gql(first), repository, rules, recheck: recheck ?? gql({ headRefOid, baseRefOid, baseRefName }) };
+  return { pullRequest: gql(first), repository, rules, recheck: recheck ?? gql(reread(first)) };
 }
 
 function collect(input, ...args) {
@@ -207,7 +211,7 @@ test('a clean PR passes every term in order, exits 0 and grants nothing', () => 
   expect(code).toBe(0);
   expect(data).toMatchObject({ schemaVersion: 1, tool: 'forge-collect', mode: 'collect', grantsAuthority: false, blockers: [] });
   expect(data.terms.map(({ term, state }) => `${term} ${state}`)).toEqual(['pagination', 'head-base', 'checks', 'reviews',
-    'threads', 'merge-method', 'rulesets', 'merge-queue'].map(term => `${term} pass`));
+    'threads', 'merge-method', 'rulesets', 'merge-queue', 'merge-state'].map(term => `${term} pass`));
 });
 
 test('a linear-history ruleset names merge-method as the real blocker', () => {
@@ -293,7 +297,8 @@ test('help names every gh endpoint, the input schema and no writes', () => {
   const help = result.stdout.toString();
   expect(result.exitCode).toBe(0);
   for (const text of ['gh api graphql', 'gh api repos/OWNER/NAME', 'rules/branches/BASE', '--input FILE', 'httpStatus',
-    'No writes', 'never grants authority', ...['pagination', 'head-base', 'merge-method', 'rulesets', 'merge-queue']]) {
+    'No writes', 'never grants authority', 'unexplained', 'isDraft',
+    ...['pagination', 'head-base', 'merge-method', 'rulesets', 'merge-queue', 'merge-state']]) {
     expect(help).toContain(text);
   }
 });
@@ -395,8 +400,65 @@ for (const [name, denial] of [['HTTP 403', { httpStatus: 403 }],
     const { code, stderr, data } = collect(input);
     expect([code, stderr, data.prFile, data.grantsAuthority]).toEqual([2, '', null, false]);
     expect(data.terms.map(({ term, state }) => `${term} ${state}`)).toEqual(['pagination', 'head-base', 'checks', 'reviews',
-      'threads', 'merge-method', 'rulesets', 'merge-queue'].map(term => `${term} unknown`));
-    expect(data.blockers).toHaveLength(8);
+      'threads', 'merge-method', 'rulesets', 'merge-queue', 'merge-state'].map(term => `${term} unknown`));
+    expect(data.blockers).toHaveLength(9);
     expect(data.terms[5].evidence.reasons).toEqual(['allow_merge_commit']);
   });
 }
+
+// GitHub's verdict is the second key: only the clean tuple may exit 0.
+const MISSING = undefined;
+const sweep = {
+  mergeStateStatus: [['BEHIND', 'fail'], ['BLOCKED', 'fail'], ['CLEAN', 'pass'], ['DIRTY', 'fail'], ['DRAFT', 'fail'],
+    ['HAS_HOOKS', 'unknown'], ['UNKNOWN', 'unknown'], ['UNSTABLE', 'unknown']],
+  mergeable: [['CONFLICTING', 'fail'], ['MERGEABLE', 'pass'], ['UNKNOWN', 'unknown']],
+  isDraft: [[true, 'fail'], [false, 'pass']],
+  state: [['OPEN', 'pass'], ['CLOSED', 'fail'], ['MERGED', 'fail']],
+};
+for (const values of Object.values(sweep)) values.push([null, 'unknown'], [MISSING, 'unknown'], ['INVENTED', 'unknown']);
+const armed = { autoMergeRequest: { enabledAt: '2026-01-01T00:00:00Z' }, mergeQueueEntry: { state: 'QUEUED', position: 1 } };
+
+for (const [baseline, pr, rules] of [['no rules', {}, []], ['a non-strict check', {}, required({ context: 'ci' })],
+  ['a strict check', {}, strict], ['an active queue', armed, [queue()]]]) {
+  test(`clean oracle: ${baseline} positive control exits 0`, () => {
+    const { code, data } = collect(responses({ pr, rules }));
+    expect([code, data.blockers, data.terms.at(-1).term]).toEqual([0, [], 'merge-state']);
+  });
+  for (const [field, values] of Object.entries(sweep)) {
+    for (const [value, expected] of values) {
+      const label = value === MISSING ? 'missing' : JSON.stringify(value);
+      test(`clean oracle: ${baseline} with ${field} ${label} makes merge-state ${expected}`, () => {
+        const { code, data, state } = collect(responses({ pr: { ...pr, [field]: value }, rules }));
+        expect([state['merge-state'], code]).toEqual([expected, expected === 'pass' ? 0 : 2]);
+        const only = data.blockers.length === 1 && data.blockers[0] === 'merge-state';
+        expect(data.terms.at(-1).evidence.unexplained === true).toBe(only);
+        if (data.blockers.length > 1) expect(data.blockers[0]).not.toBe('merge-state');
+      });
+    }
+  }
+}
+
+for (const [initial, change] of [['CONFLICTING', { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' }], ['CLEAN', {}]]) {
+  for (const [name, recheck] of [
+    ['a moved head', again => gql({ ...again, headRefOid: 'c'.repeat(40) })],
+    ['a moved base', again => gql({ ...again, baseRefOid: 'c'.repeat(40) })],
+    ['a retargeted base', again => gql({ ...again, baseRefName: 'next' })],
+    ['a missing re-read', () => null],
+    ['a 403 re-read', () => ({ httpStatus: 403 })],
+    ['a changed verdict at the same SHAs', again => gql({ ...again, mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED' })],
+  ]) {
+    test(`snapshot: initial ${initial} with ${name} makes every PR-state term unknown`, () => {
+      const input = responses({ pr: change });
+      input.recheck = recheck(input.recheck.data.repository.pullRequest);
+      const { code, data, state } = collect(input);
+      expect([code, state['head-base'], state.reviews, state.rulesets, state['merge-state']])
+        .toEqual([2, 'unknown', 'unknown', 'unknown', 'unknown']);
+      expect(data.terms[1].evidence.stale).toMatchObject({ headRefOid: HEAD, mergeStateStatus: change.mergeStateStatus ?? 'CLEAN' });
+    });
+  }
+}
+
+test('snapshot: a stable CONFLICTING verdict still fails head-base', () => {
+  const { data, state } = collect(responses({ pr: { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' } }));
+  expect([state['head-base'], state['merge-state'], data.blockers[0]]).toEqual(['fail', 'fail', 'head-base']);
+});
