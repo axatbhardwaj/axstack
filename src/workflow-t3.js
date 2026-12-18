@@ -7,7 +7,8 @@ export { CONFORMANCE_SUITE } from '../skills/axstack/workflows/workflow-contract
 const TERMINAL = new Set(['completed', 'stopped', 'skipped', 'cancelled']);
 // T3 0.1.16 refuses a start with exactly this stderr line and exit 1 until it has loaded a workflow file.
 const NOT_LOADED = 'This server defines no workflows yet. Add a file to the workflows folder of its T3 home.';
-const PROBE_START_BUDGET_MS = 5000;
+const COMMAND_TIMEOUT_MS = 10_000;
+const PROBE_RETRY_BUDGET_MS = 5000;
 
 export function workflowT3Version(t3) {
   const check = Bun.spawnSync([t3, '--version'], { timeout: 10_000 });
@@ -30,7 +31,7 @@ export function requireRunningT3Version(base, version) {
 }
 
 export function workflowCommand(t3, base, verb, ...args) {
-  return runWorkflow(t3, base, verb, args, 10_000);
+  return runWorkflow(t3, base, verb, args, COMMAND_TIMEOUT_MS);
 }
 
 // Only the complete standalone refusal counts; any other output or exit status is a real failure.
@@ -85,24 +86,32 @@ export async function requireRegistration(base, name, version, tokenPath) {
   throw new Error(`T3 registry did not confirm ${name}@${version} with the read-scoped token`);
 }
 
-// Retries only T3's not-loaded refusal within 5 s; every start and sleep fits the remaining budget.
-// The one key makes a start that landed but answered late the same run.
+// The first start keeps the usual command timeout. After a not-loaded refusal it retries only that
+// refusal for 5 s and every retry and pause fits what is left. The one key makes a late start the same run.
 async function startProbe(t3, base, name, { now, sleep, spawn }) {
   const key = 'axstack-opt-in-' + crypto.randomUUID();
-  const deadline = now() + PROBE_START_BUDGET_MS;
+  const start = (timeout) => runWorkflow(t3, base, 'start', [name, '--key', key, '--input', 'null'], timeout, spawn);
   let refusal;
-  // Each start gets exactly the positive budget just checked, so a timeout is never zero or unbounded.
-  for (let left = PROBE_START_BUDGET_MS; left > 0; left = deadline - now()) {
+  try {
+    return start(COMMAND_TIMEOUT_MS);
+  } catch (error) {
+    if (!error.notLoaded) throw error;
+    refusal = error;
+  }
+  const deadline = now() + PROBE_RETRY_BUDGET_MS;
+  for (;;) {
+    const pause = Math.min(150, deadline - now());
+    if (pause > 0) await sleep(pause);
+    // Each retry gets exactly the positive budget just checked so its timeout is never zero or unbounded.
+    const left = deadline - now();
+    if (left <= 0) throw refusal;
     try {
-      return runWorkflow(t3, base, 'start', [name, '--key', key, '--input', 'null'], left, spawn);
+      return start(left);
     } catch (error) {
       if (!error.notLoaded) throw error;
       refusal = error;
     }
-    const pause = Math.min(150, deadline - now());
-    if (pause > 0) await sleep(pause);
   }
-  throw refusal;
 }
 
 // `clock` lets tests drive the start retry with a virtual now, sleep and process spawn.
