@@ -22,7 +22,7 @@ Check Mermaid source with pinned Pele ${PELE_VERSION}.
   --overview           Require an overview flowchart as block 1 (tiered TB by default)
   --svg-out <dir>      Write checked SVGs and print source and SVG SHA-256 digests
                        ELK-capable views spawn Chromium offline and clean up its temporary profile
-  --figure-out <dir>   Write embeddable HTML figures with a viewer above 25 edges or the available width
+  --figure-out <dir>   Write embeddable HTML figures with a viewer above 25 real edges or the available width
   --browser <path>    Specify Chromium for SVG export (otherwise auto-detected)
   --browser-no-sandbox
                        Explicitly disable Chromium's process sandbox for trusted local input
@@ -484,7 +484,8 @@ function checkModel(type, model, overview, dense) {
 }
 
 function edgeCount(model) {
-  return model.edges?.length ?? model.relations?.length ?? model.relationships?.length
+  return model.edges?.filter((edge) => edge.stroke !== 'invisible').length
+    ?? model.relations?.length ?? model.relationships?.length
     ?? model.messages?.filter(({ from, to, placement }) => from && to && placement === undefined).length ?? 0;
 }
 
