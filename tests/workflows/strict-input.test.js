@@ -21,7 +21,10 @@ function file(bytes) {
 // Valid bases per grammar, with the value each returns.
 const GRAMMARS = {
   ticketId: { check: ticketId, valid: ['ABC-123', 'abc-123', 'a.b', 'Accounts', 'alias-paths', 'none1', 'Unknowns'] },
-  repoSlug: { check: repoSlug, valid: ['octo/repo', 'Accounts/alias-paths', 'a.b/c_d-e'] },
+  repoSlug: {
+    check: repoSlug,
+    valid: ['octo/repo', 'Accounts/alias-paths', 'a-b/c_d-e', 'octo/.github', 'octo/_private', 'octo/-dash'],
+  },
   branchName: { check: branchName, valid: ['feat/waits-strict-input', 'alias-paths', 'a.b', 'release/v1.2', 'A'] },
   githubPrUrl: {
     check: githubPrUrl,
@@ -209,7 +212,7 @@ describe('grammars accept exact values and reject look-alikes', () => {
       ['ticketId', ticketId, (c) => `A${c}`, /^[A-Za-z0-9.-]$/],
       ['repoSlug', repoSlug, (c) => `o/n${c}x`, /^[A-Za-z0-9._-]$/],
       ['branchName', branchName, (c) => `a${c}b`, /^[A-Za-z0-9._/-]$/],
-      ['githubPrUrl', githubPrUrl, (c) => `https://github.com/o${c}x/r/pull/1`, /^[A-Za-z0-9._-]$/],
+      ['githubPrUrl', githubPrUrl, (c) => `https://github.com/o${c}x/r/pull/1`, /^[A-Za-z0-9-]$/],
     ];
     const wrong = [];
     for (let u = 0; u <= 0xffff; u++) {
@@ -251,16 +254,46 @@ describe('grammars accept exact values and reject look-alikes', () => {
       '../a',
       'a/..',
       '-a/b',
-      'a/_b',
       'a//b',
       `${'o'.repeat(101)}/n`,
       `o/${'n'.repeat(101)}`,
     ];
     for (const s of bad) expect(repoSlug(s)).toBeNull();
-    expect(repoSlug(`${'o'.repeat(100)}/${'n'.repeat(100)}`)).toEqual({
-      owner: 'o'.repeat(100),
+    expect(repoSlug(`${'o'.repeat(39)}/${'n'.repeat(100)}`)).toEqual({
+      owner: 'o'.repeat(39),
       name: 'n'.repeat(100),
     });
+  });
+
+  test('repoSlug follows GitHub owner and repository name rules', () => {
+    for (const [owner, name] of [
+      ['octo', '.github'],
+      ['octo', '_private'],
+      ['octo', '-dash'],
+      ['a', 'b'],
+      ['a-b-c', 'x'],
+    ]) {
+      expect(repoSlug(`${owner}/${name}`)).toEqual({ owner, name });
+    }
+    const bad = [
+      '-octo/x',
+      'octo-/x',
+      'oc--to/x',
+      '_octo/x',
+      'oc.to/x',
+      'oc_to/x',
+      'octo/.',
+      'octo/..',
+      'octo/',
+      `${'o'.repeat(40)}/x`,
+      `octo/${'n'.repeat(101)}`,
+    ];
+    expect(bad.filter((s) => repoSlug(s) !== null)).toEqual([]);
+    expect(githubPrUrl('https://github.com/octo/.github/pull/3')).toEqual({
+      repo: { owner: 'octo', name: '.github' },
+      pr: '3',
+    });
+    expect(githubPrUrl('https://github.com/oc.to/repo/pull/3')).toBeNull();
   });
 
   test('branchName follows its grammar', () => {
@@ -381,8 +414,8 @@ describe('githubPrUrl accepts only the exact canonical form', () => {
       repo: { owner: 'octo', name: 'repo' },
       pr: '42',
     });
-    const max = githubPrUrl('https://github.com/a.b/c_d/pull/999999999999999');
-    expect(max).toEqual({ repo: { owner: 'a.b', name: 'c_d' }, pr: '999999999999999' });
+    const max = githubPrUrl('https://github.com/a-b/c_d/pull/999999999999999');
+    expect(max).toEqual({ repo: { owner: 'a-b', name: 'c_d' }, pr: '999999999999999' });
     expect(typeof max.pr).toBe('string');
   });
 });
