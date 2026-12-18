@@ -272,3 +272,10 @@ test('an invisible character in any id is invalid input, so no line can read as 
     expect([JSON.stringify(bad), 'merged', asMerged.code, asMerged.out]).toEqual([JSON.stringify(bad), 'merged', 1, '']);
   }
 });
+
+test('reserved ids hold in any letter case', () => {
+  for (const id of ['NONE', 'None', 'UNKNOWN', 'Unknown']) {
+    const r = run({ m: map([[id]]), done: merged([]) });
+    expect([id, r.code, r.out]).toEqual([id, 1, '']);
+  }
+});
