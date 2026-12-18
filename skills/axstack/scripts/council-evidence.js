@@ -7,13 +7,23 @@ export const EVIDENCE_FORMAT = 'axstack-council-evidence/1';
 export const seatRules = 'Ignore effort already spent on drafts and prefer one fixed rule over opt-in modes unless both modes serve distinct proven needs, because speculative switches multiply failure paths.';
 const LABELS = ['A', 'B', 'C'];
 const HEX = /^[0-9a-f]{64}$/;
+const vendors = '(Claude|GPT|ChatGPT|Gemini|Codex|OpenAI|Anthropic|Google)';
+export const attributionNames = [
+  ...vendors.slice(1, -1).split('|'), 'Opus', 'Sonnet', 'Haiku', 'Fable', 'Astra',
+  'Neon', 'Sol', 'Luna', 'Terra', 'Hydrogen', 'Antigravity',
+];
+const attributionName = `(?:${attributionNames.join('|')})(?![a-z])`;
+// Keep a credit within one sentence or line, because the next one may mention an unrelated model.
+const separator = String.raw`(?:[^\w.!?\r\n\u2028\u2029]|_)`;
+const filler = String.raw`(?:(?:[a-z]+|v?\d+(?:\.\d+)*)${separator}+){0,3}`;
 // Metadata lines, self-identification and signatures reveal a seat even after names are removed.
 const LEAKS = [
   /^[-*># \t]*(model|provider|lab|author|seat)\**\s*[:=]/im,
   /^\s*#*\s*proposal [ABC] by\s+/im,
   /t3-thread:\/\//i,
-  /\b(as|I am|I'm)\s+(an?\s+)?(Claude|GPT|ChatGPT|Gemini|Codex|OpenAI|Anthropic|Google)\b/i,
-  /\b(Co-Authored-By|Generated (by|with))\b/i,
+  new RegExp(String.raw`\b(as|I am|I'm)\s+(an?\s+)?${vendors}\b`, 'i'),
+  new RegExp(String.raw`\bCo-Authored-By(?:[ \t]*:|[ \t]+${attributionName})`, 'i'),
+  new RegExp(String.raw`\bGenerated${separator}+(by|with|using)\b${separator}*${filler}${attributionName}`, 'i'),
 ];
 
 const sha256 = (text) => new Bun.CryptoHasher('sha256').update(text).digest('hex');
