@@ -129,11 +129,12 @@ const DIR_OPEN = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLL
 
 // Opens HOME, then .local, state and axstack one name at a time, each a directory owned by this user.
 function openStateRoot(home) {
-  let fd = openSync(home, constants.O_RDONLY | constants.O_DIRECTORY);
-  let dir = '';
+  let fd = -1;
+  let dir = 'HOME';
   try {
+    fd = openSync(home, constants.O_RDONLY | constants.O_DIRECTORY);
     for (const part of STATE_DIR.split('/')) {
-      dir = dir ? `${dir}/${part}` : part;
+      dir = dir === 'HOME' ? part : `${dir}/${part}`;
       const parent = fd;
       fd = -1;
       try { fd = openSync(at(parent, part), DIR_OPEN); } finally { closeSync(parent); }
