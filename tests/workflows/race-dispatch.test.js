@@ -61,21 +61,22 @@ test('a standard race plans six slots with per-slot delegate args and fixed reas
   noLeak(r);
 });
 
-test('a budget race binds Sol high and Hydrogen medium authors', () => {
+test('a budget race binds Sol high and Helium medium authors', () => {
   const s = bySlot(race('budget'));
   expect(bind(s['author-openai'])).toEqual(['gpt-6.2-sol', 'high']);
-  expect(bind(s['author-google'])).toEqual(['gemini-4-hydrogen', 'medium']);
+  expect(bind(s['author-google'])).toEqual(['gemini-helium', 'medium']);
   expect(bind(s['formal-review'])).toEqual(['claude-opus-5-5', 'high']);
 });
 
 test('any blocked model, effort, provider, capability, instance or quota holds every slot', () => {
-  held(race('budget', [], fixture({ caps: capabilities({ models: { antigravity: ['gemini-4-neon'] } }) })),
+  const models = { antigravity: ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-helium'] };
+  held(race('budget', [], fixture({ caps: capabilities({ models }) })),
     'author-google: held: capability');
   held(race('standard', [], fixture({ caps: capabilities({ efforts: { antigravity: ['high'] } }) })),
     'author-google: held: capability');
   held(race('standard', [], fixture({ caps: capabilities({ ready: { claudeAgent: false } }) })),
     'formal-review: held: capability');
-  held(race('budget', [], fixture({ omit: ['gemini-4-hydrogen'] })), 'author-google: held: catalog');
+  held(race('budget', [], fixture({ omit: ['gemini-helium'] })), 'author-google: held: catalog');
   const twoCodex = settings();
   twoCodex.providerInstances.codex_seat1 = { driver: 'codex', enabled: true };
   held(race('standard', [], fixture({ customSettings: twoCodex })), 'author-openai: held: instance');
@@ -100,7 +101,7 @@ test('review caps hold before probing and --after-council opens one window only'
 test('help documents race modes, slots, evidence format, gates and privacy', () => {
   const r = runDispatch(['--help']);
   expect(r.exitCode).toBe(0);
-  for (const token of ['--race standard|budget', 'Astra medium and Neon medium', 'Sol high', 'Hydrogen medium',
+  for (const token of ['--race standard|budget', 'Astra medium and Neon medium', 'Sol high', 'Helium medium',
     'cross-challenges', 'Opus high formal review outside both writing labs', 'holds every slot',
     'before each delegate_task', 'axstack-race-evidence/1', 'links[]', 'limits[] (may be empty)',
     'formal review is still required before merge', 'canonical absolute', 'visible ASCII',
