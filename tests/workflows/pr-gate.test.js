@@ -134,7 +134,8 @@ test('a stale CI re-run holds otherwise green PR facts', () => {
   expect({ code: result.code, status: result.data?.terms['ci-fresh']?.status,
     hint: result.data?.terms['ci-fresh']?.evidence.hint }).toEqual({
     code: 2, status: 'fail',
-    hint: "close and reopen the PR to get a fresh event; a re-run reuses the old event's merge commit",
+    hint: "wait until the PR's merge_commit_sha has the current base tip as first parent, then close and reopen"
+      + " the PR to get a fresh event; a re-run reuses the old event's merge commit",
   });
   expect(result.data.terms['ci-fresh'].evidence).toMatchObject({ baseTipOid: base, staleRuns: [{
     workflow: run.workflow, id: run.id, attempt: run.attempt, testedBaseSha: run.testedBaseSha,
