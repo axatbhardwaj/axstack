@@ -443,3 +443,28 @@ test('sweep: PR-8 payloads anywhere outside dependency.pr never make a PR-7 wait
   const r = check({ ...input, decisions: [decision()] }, { dir, stub: forgeStub(dir, { out: gql().replaceAll('__NUM__', '8') }) });
   expect([r.states.forge, r.calls, r.persisted]).toEqual(['unknown', [call(), call()], ['merge-into-dev']]);
 });
+
+// Disabling the sync makes this fail: a Return step that stops naming the handoff check drops the call.
+const lifecycle = `${repo}/skills/axstack/references/lifecycle.md`;
+const returnStep = () => { const text = readFileSync(lifecycle, 'utf8'); return text.slice(text.indexOf('5. **Return.**')); };
+test('lifecycle Return step requires handoff-check.js before a hold or question reaches a parent', () => {
+  const ret = returnStep();
+  expect(ret.startsWith('5. **Return.**')).toBe(true);
+  expect(ret).toContain('handoff-check.js');
+  expect(ret).toMatch(/hold or question/);
+});
+
+// The Return step points at building the Wait record (wait-v2.md), because handoff-check reads its dependency.pr.
+test('lifecycle Return step points to building the Wait record before a waiting stop', () => {
+  const ret = returnStep().replace(/\s+/g, ' ');
+  expect(ret).toContain('Before a waiting stop, build the Wait record ([wait-v2](wait-v2.md)).');
+  expect(ret.indexOf('wait-v2.md')).toBeLessThan(ret.indexOf('handoff-check.js'));
+});
+
+// The Return step's standing rules stay verbatim, so that a byte trim cannot silently drop one.
+test('lifecycle Return step keeps its standing rules verbatim', () => {
+  const ret = returnStep().replace(/\s+/g, ' ');
+  for (const rule of ['Report the outcome, proof and remaining risks in T3.',
+    'If blocked, name the exact dependency and continue independent work.',
+    'Leave the owner able to resume from native thread history, Git and the forge.']) expect(ret).toContain(rule);
+});
