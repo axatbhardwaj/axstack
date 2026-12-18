@@ -1,6 +1,7 @@
 import { activeHolds, defaultCachePath, fromCache, readCache } from './quota-cache.js';
 import { pacePools } from './quota-pace.js';
 import { pick } from './quota-pick.js';
+import { classificationTarget } from './classification.js';
 
 const ID = /^[A-Za-z0-9:_-]{1,160}$/;
 const observed = (binding) => ({ status: 'pass', binding });
@@ -8,7 +9,7 @@ const unknown = (reason) => ({ status: 'unknown', reason });
 
 // Workflow hosts use the quota cache read-only. Never start a provider probe or
 // write quota state from a scheduled workflow.
-export function workflowSeat(snapshot, providers, role, cachePath = defaultCachePath()) {
+function workflowInputs(snapshot, providers, role, cachePath) {
   if (!['axstack-owner', 'axstack-sweeper'].includes(role) || snapshot?.version !== 1 ||
       !Array.isArray(snapshot.roles) || !Array.isArray(providers)) return null;
   const matches = snapshot.roles.filter((r) => r?.id === role);
@@ -32,9 +33,17 @@ export function workflowSeat(snapshot, providers, role, cachePath = defaultCache
   const cache = readCache(cachePath);
   const now = Date.now();
   const pools = pacePools(fromCache(cache, now), { now, holds: activeHolds(cache, now) });
-  const result = pick({ role, current: seat.model, pools, settings: { providerInstances }, catalogs });
-  if (result.action !== 'pick' || !('target' in result)) return null;
-  const { providerInstanceId, model, options } = result.target;
+  return { role, current: seat.model, pools, settings: { providerInstances }, catalogs };
+}
+
+export function workflowSeat(snapshot, providers, role, cachePath = defaultCachePath()) {
+  const inputs = workflowInputs(snapshot, providers, role, cachePath);
+  if (!inputs) return null;
+  const result = pick(inputs);
+  return result.action === 'pick' && 'target' in result ? bindingFor(result.target) : null;
+}
+
+function bindingFor({ providerInstanceId, model, options }) {
   return { model: { instanceId: providerInstanceId, model,
     options: Object.entries(options).map(([id, value]) => ({ id, value })) }, runtimeMode: 'full-access' };
 }
@@ -58,8 +67,10 @@ async function readBinding(runtimeFile, registryTokenFile, rolesFile, threadId =
     Bun.file(rolesFile).json().catch(() => null), readWorkflowRpc(origin, registryTokenFile, 'server.getConfig', {}),
   ]);
   if (!roles) return unknown('installed role snapshot is unreadable');
-  const seat = workflowSeat(roles, config?.providers, 'axstack-sweeper');
-  return seat ? observed(seat) : unknown('report model or effort is unavailable in the live catalog');
+  const inputs = workflowInputs(roles, config?.providers, 'axstack-sweeper', defaultCachePath());
+  const target = inputs && classificationTarget(inputs);
+  const seat = target && bindingFor(target);
+  return seat ? observed(seat) : unknown('report catalog or Google quota requires verification');
 }
 
 if (import.meta.main) {
