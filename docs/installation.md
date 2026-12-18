@@ -75,8 +75,8 @@ cannot be routed. Without `hosts/`, the render is unchanged.
 
 Doctor also reports `hostCard` for the card matching the kernel hostname:
 
-- `absent` means no `hosts/` directory and exits 0, because cards are optional.
-- `present` means the local card validates and exits 0, because routing can read it.
+- `absent` means no `hosts/` directory and adds no gap, because cards are optional.
+- `present` means the local card validates and adds no gap, because routing can read it.
 - `missing` means `hosts/` is readable without a valid card for this hostname
   or the hostname is invalid and adds a gap, because routing cannot place this host.
 - `unreadable` means the home, `hosts/` or the card could not be read safely
