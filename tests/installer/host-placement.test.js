@@ -369,14 +369,35 @@ describe('one plain-data copy of the input', () => {
       ['bigint', { ...card('io'), extra: 1n }],
       ['date', { ...card('io'), at: new Date(0) }],
       ['class instance', new (class Card { constructor() { Object.assign(this, card('io')); } })()],
-      ['proxy', new Proxy(card('io'), { get: () => { throw new Error('boom'); } })],
       ['throwing ownKeys', new Proxy(card('io'), { ownKeys: () => { throw new Error('boom'); } })],
+      ['throwing descriptor', new Proxy(card('io'), { getOwnPropertyDescriptor: () => { throw new Error('boom'); } })],
+      ['undefined leading element', { ...card('io'), accepts: [undefined, 'gpu'] }],
+      ['undefined interior element', { ...card('io'), denies: ['heavy-cpu', undefined, 'teams-read'] }],
+      ['undefined trailing element', { ...card('io'), accepts: ['gpu', undefined] }],
+      ['array with a custom prototype', { ...card('io'), accepts: Object.setPrototypeOf(['gpu'], { extra: 1 }) }],
+      ['array subclass', { ...card('io'), accepts: new (class Names extends Array {})('gpu') }],
     ];
     for (const [label, bad] of cases) {
       let result;
       expect(() => { result = classify({ card: bad, observation: envelope(), task: 'gpu', nowMs: NOW }); }).not.toThrow();
-      expect([label, result]).toEqual([label, label === 'proxy' ? result : malformed]);
+      expect([label, result]).toEqual([label, malformed]);
     }
+  });
+
+  test('a proxy is copied through its traps at most once per key, and only the copy is judged', () => {
+    const calls = { ownKeys: 0, descriptors: {} };
+    const handler = {
+      ownKeys: (target) => { calls.ownKeys++; return Reflect.ownKeys(target); },
+      getOwnPropertyDescriptor: (target, key) => {
+        calls.descriptors[key] = (calls.descriptors[key] ?? 0) + 1;
+        return Reflect.getOwnPropertyDescriptor(target, key);
+      },
+      get: () => { throw new Error('the rule must never read the live proxy'); },
+    };
+    expect(classify({ card: new Proxy(card('io', ['gpu']), handler), observation: envelope(), task: 'gpu', nowMs: NOW }))
+      .toEqual({ state: 'eligible', reason: 'required facts observed' });
+    expect(calls.ownKeys).toBe(1);
+    expect(Object.values(calls.descriptors).every((count) => count === 1)).toBe(true);
   });
 
   test('nesting deeper than eight levels reads malformed', () => {
