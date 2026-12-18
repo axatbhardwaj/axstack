@@ -62,16 +62,21 @@ Terms, in this fixed order: ${TERMS.join(', ')} (state pass|fail|unknown|n/a).
            ("no decision to record") and writes nothing.
 Scope: one scope from the whole hold, derived once and shared by forge and consent.
   Every string leaf of hold.record and hold.step.target (array entries included) is a pointer, except the prose paths
-  hold-check reports (diagnosis, nextAction.action, wake.scope, lifetime.scope, dependency.kind). The scope is
+  hold-check reports (diagnosis, nextAction.action, wake.scope, lifetime.scope, dependency.kind) and the closed enum
+  leaves recordType, waitKind, wake.mechanism and the two host fields. The scope is
   unresolved unless hold-check classified a waiting-turn record with a passing shape term, so that a closing, invalid
   or unknown-key record makes forge unknown and consent never pass. Each pointer is, in one closed list:
     comparable            exactly wait-record.js's canonicalPrUrl grammar on github.com (owner/name#n, case-folded)
-    recognized non-forge  a t3-thread:// link; an http(s) URL with no pull, pulls or merge_requests path segment;
-                          a plain token or path with no PR or merge-request shorthand (#8, !8, pr-8, PR 8, pull/8)
-    unresolved            anything else, such as another host's PR URL, a non-canonical PR URL, owner/name#8, pr-8
-                          or another URL scheme; never discarded because another pointer matched
+    recognized non-forge  only when every rule holds: one percent-decoding succeeds and leaves no escape behind; any
+                          scheme is http, https or t3-thread; an http(s) URL has no percent-escape; and neither the raw
+                          nor the decoded text holds a PR word (pull, pulls, pr, prs, mr, mrs, pullrequest(s),
+                          mergerequest(s), merge then request(s)) as a whole letter run, case-folded, or # or ! before
+                          a digit. So pr-8, PR_8, pr8, upstream_pr-8, #8, owner/name#8, !8, /pulls/8,
+                          /merge_requests/8 and %70ull are never other.
+    unresolved            anything else, such as another host's PR URL or a non-canonical PR URL; never discarded
+                          because another pointer matched
   The typed step target is one small shape check: {repo, ref} with a validRefname ref, {repo, pr} or {repo, path}.
-  A pr key in any other target shape is unresolved. Prose never decides: no word list reads a prose leaf.
+  A pr key in any other target shape is unresolved. Prose never decides: the PR word list never reads a prose leaf.
 Open gap: a PR named only by an opaque dependency.id (such as sched-1) beside a prose dependency.kind such as
   upstream-pr carries nothing comparable and is not seen; closing it needs a typed PR dependency in Wait v2.
 A helper that cannot start, exits 1, times out (${TIMEOUT_MS / 1000} s) or prints no valid output is unknown; a
@@ -82,7 +87,8 @@ Freshness: none of its own. tracker-receipt judges the read against the current 
 consent-ref reads the clock once; forge-collect reads the forge twice now.
 Files and services: reads --input; spawns hold-check.js, tracker-receipt.js and consent-ref.js (no writes, no
 network), forge-collect.js (two read-only gh api graphql queries, only for a matching forge object) and
-decision-record.js, whose write of --decisions (with its temporary file and PATH.lock) is the only write. No Git, SSH or T3 calls.
+decision-record.js, whose write of --decisions (with its temporary file and PATH.lock) is the only write.
+No Git, SSH or T3 calls.
 Nothing grants, unblocks or persists consent: output never grants authority and always carries grantsAuthority:false.
 Exit codes: 0 every applicable term passes, 1 invalid input or usage, 2 any fail or unknown (a hold included).`;
 
@@ -183,29 +189,37 @@ export function canonicalPrUrl(id) {
     && /^\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/pull\/[1-9]\d*$/.test(u.pathname);
 }
 
-// PR or merge-request shorthand in a plain token: #8, !8, pr-8, PR 8, pull/8, pulls/8, mr!8, merge_requests/8.
-const SHORTHAND = /[#!]\d|\b(?:pr|pulls?|mr|pull[-_ ]?requests?|merge[-_ ]?requests?)[-_#/!: ]*\d/i;
-const PR_SEGMENTS = ['pull', 'pulls', 'merge_requests'];
+// A PR word is a whole letter run after percent-decoding and case folding, so that any delimiter, underscore or
+// digit is a boundary: pull, pulls, pr, prs, mr, mrs, pullrequest(s), mergerequest(s) or merge then request(s).
+// A # or ! before a digit is PR shorthand too.
+const PR_WORDS = new Set(['pull', 'pulls', 'pr', 'prs', 'mr', 'mrs', 'pullrequest', 'pullrequests', 'mergerequest',
+  'mergerequests']);
+function prSpelling(text) {
+  const words = text.toLowerCase().match(/[a-z]+/g) ?? [];
+  return /[#!]\d/.test(text) || words.some((w, i) => PR_WORDS.has(w) || (w === 'merge' && /^requests?$/.test(words[i + 1] ?? '')));
+}
+const SCHEMES = ['http', 'https', 't3-thread'];
+const unresolvedPointer = { kind: 'unresolved' };
 
-// The one closed pointer grammar: comparable (the canonical github.com PR URL), other (recognized non-forge: a T3
-// thread link, an http(s) URL with no pull, pulls or merge_requests path segment, a plain token or path without PR
-// shorthand) or unresolved (anything else, such as another host's PR URL, a non-canonical PR URL or shorthand).
+// The one closed pointer grammar. comparable: the canonical github.com PR URL. other (recognized non-forge) only
+// when every rule below holds; anything else is unresolved:
+//   one percent-decoding succeeds and leaves no percent-escape behind;
+//   any scheme is http, https or t3-thread, and an http(s) URL carries no percent-escape at all;
+//   neither the raw nor the decoded text holds a PR word or #/! shorthand.
 export function classifyPointer(value) {
   if (canonicalPrUrl(value)) {
     const u = new URL(value);
-    if (u.hostname !== 'github.com') return { kind: 'unresolved' };
+    if (u.hostname !== 'github.com') return unresolvedPointer;
     const [, owner, name, , number] = u.pathname.split('/');
     return { kind: 'pr', key: prKey(`${owner}/${name}`, Number(number)) };
   }
-  if (/^<?t3-thread:\/\//.test(value)) return { kind: 'other' };
-  if (/^https?:\/\//i.test(value)) {
-    let u;
-    try { u = new URL(value); } catch { return { kind: 'unresolved' }; }
-    const pr = u.pathname.split('/').some((s) => PR_SEGMENTS.includes(s.toLowerCase()));
-    return { kind: pr ? 'unresolved' : 'other' };
-  }
-  if (value.includes('://') || SHORTHAND.test(value)) return { kind: 'unresolved' };
-  return { kind: 'other' };
+  let decoded;
+  try { decoded = decodeURIComponent(value); } catch { return unresolvedPointer; }
+  if (/%[0-9a-f]{2}/i.test(decoded)) return unresolvedPointer;
+  const scheme = /^<?([a-z][a-z0-9+.-]*):\/\//i.exec(decoded)?.[1].toLowerCase();
+  if (decoded.includes('://') && !SCHEMES.includes(scheme)) return unresolvedPointer;
+  if (scheme?.startsWith('http') && /%[0-9a-f]{2}/i.test(value)) return unresolvedPointer;
+  return prSpelling(value) || prSpelling(decoded) ? unresolvedPointer : { kind: 'other' };
 }
 
 // The one small shape check for a typed step target: {repo, ref} with a valid ref, {repo, pr} or {repo, path}.
@@ -225,9 +239,13 @@ function stringLeaves(value, path, out) {
   return out;
 }
 
+// Closed Wait v2 enum leaves are not pointers: a resolved scope needs a valid record, which holds them to their
+// closed sets, and the one PR value among them (waitKind own-pr-ci-review) already makes forge apply.
+const ENUM_PATHS = ['record.recordType', 'record.waitKind', 'record.wake.mechanism', 'record.owner.host', 'record.cleanupOwner.host'];
+
 /**
  * One scope from the whole hold: every string leaf of the record and the step target is a pointer except the prose
- * paths hold-check reports. The scope is resolved only when hold-check classified a waiting-turn record with a
+ * paths hold-check reports and the closed enum leaves. The scope is resolved only when hold-check classified a waiting-turn record with a
  * passing shape term, so that a closing, invalid or unknown-key record never passes.
  */
 export function deriveScope(hold, holdOut) {
@@ -239,7 +257,7 @@ export function deriveScope(hold, holdOut) {
   const prs = new Set();
   const unresolved = [];
   for (const [path, value] of [...stringLeaves(hold.record, 'record', []), ...stringLeaves(target, 'step.target', [])]) {
-    if (prose.has(path)) continue;
+    if (prose.has(path) || ENUM_PATHS.includes(path)) continue;
     const pointer = classifyPointer(value);
     if (pointer.kind === 'pr') prs.add(pointer.key);
     else if (pointer.kind === 'unresolved') unresolved.push(path);
