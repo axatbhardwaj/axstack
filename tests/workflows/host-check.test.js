@@ -73,6 +73,14 @@ function makeFixture({
   return { dir, home, bin, posixBin, env: { HOME: home, PATH: `${bin}:${posixBin}`, LC_ALL: 'C', ...extraEnv } };
 }
 
+const factOf = (group, name) => group.facts.find((f) => f.name === name);
+const writeTreeFile = (root, rel, content, mode) => {
+  const full = join(root, rel);
+  mkdirSync(join(full, '..'), { recursive: true });
+  writeFileSync(full, content, mode ? { mode } : undefined);
+  if (mode !== undefined) chmodSync(full, mode);
+};
+
 function runHost(args, env, { cwd = ROOT, directShebang = false } = {}) {
   const argv = directShebang ? [ENTRY, 'host', ...args] : [BUN_BIN, ENTRY, 'host', ...args];
   const r = Bun.spawnSync(argv, { cwd, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: 15000 });
@@ -112,18 +120,10 @@ describe('axstack host check', () => {
     for (const args of [['--help'], ['check', '--help']]) {
       const res = runHost(args, fix.env);
       expect(res.exitCode, res.stderr).toBe(0);
-      expect(res.stdout).toContain('--require');
-      expect(res.stdout).toContain('--json');
-      expect(res.stdout).toMatch(/installed.*axstack host/i);
-      expect(res.stdout).toMatch(/checkout drift is not checked/i);
-      expect(res.stdout).toMatch(/caller'?s environment is trusted/i);
-      expect(res.stdout).toContain('GH_TOKEN');
-      expect(res.stdout).toContain('sudo -Nnv');
+      for (const needle of ['--require', '--json', 'GH_TOKEN', 'sudo -Nnv']) expect(res.stdout).toContain(needle);
+      for (const re of [/installed.*axstack host/i, /checkout drift is not checked/i, /caller'?s environment is trusted/i]) expect(res.stdout).toMatch(re);
     }
-    // Direct execution of host-check.js is not a supported entrypoint (no import.meta.main).
-    const direct = Bun.spawnSync([BUN_BIN, join(ROOT, 'skills/axstack/scripts/host-check.js'), 'check', '--json'], {
-      env: fix.env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
-    });
+    const direct = Bun.spawnSync([BUN_BIN, join(ROOT, 'skills/axstack/scripts/host-check.js'), 'check', '--json'], { env: fix.env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
     expect(direct.stdout.toString().trim()).toBe('');
   });
 
@@ -140,13 +140,7 @@ describe('axstack host check', () => {
     const fix = makeFixture();
     const host = localHostname();
     if (host) writeHostCard(fix.home, host);
-    mkdirSync(join(fix.home, '.t3/userdata'), { recursive: true });
-    writeFileSync(join(fix.home, '.t3/userdata/settings.json'), JSON.stringify({
-      defaultAutoPull: true,
-      providerModelPreferences: { codex: { hiddenModels: ['gpt-5.5'] } },
-      mcpServers: { executor: { command: 'node', args: ['secret-arg'] } },
-    }));
-
+    writeTreeFile(fix.home, '.t3/userdata/settings.json', JSON.stringify({ defaultAutoPull: true, providerModelPreferences: { codex: { hiddenModels: ['gpt-5.5'] } }, mcpServers: { executor: { command: 'node', args: ['secret-arg'] } } }));
     const res = runHost(['check', '--json'], fix.env);
     expect(res.exitCode, res.stderr).toBe(0);
     const report = JSON.parse(res.stdout);
@@ -157,18 +151,12 @@ describe('axstack host check', () => {
       expect(['pass', 'fail', 'unknown']).toContain(group.status);
       expect(group.detail.length).toBeGreaterThan(0);
       expect(group.facts.length).toBeGreaterThan(0);
-      for (const fact of group.facts) {
-        expect(['pass', 'fail', 'unknown']).toContain(fact.status);
-        expect(fact.detail.length).toBeGreaterThan(0);
-      }
+      for (const fact of group.facts) { expect(['pass', 'fail', 'unknown']).toContain(fact.status); expect(fact.detail.length).toBeGreaterThan(0); }
     }
     expect(report.groups.runtimeMode.status).toBe('unknown');
     expect(report.groups.runtimeMode.detail.toLowerCase()).toContain('thread');
     expect(report.groups.t3Settings.status).toBe('pass');
-    expect(report.groups.timers.facts.map((f) => f.name)).toEqual([
-      'timer.axstack-default-sync.timer',
-      'timer.axstack-single-server.timer',
-    ]);
+    expect(report.groups.timers.facts.map((f) => f.name)).toEqual(['timer.axstack-default-sync.timer', 'timer.axstack-single-server.timer']);
   });
 
   test('fixture HOME with token-bearing env, MCP and T3 runtime files reports names only and never leaks secret values', () => {
@@ -179,36 +167,21 @@ describe('axstack host check', () => {
       'SECRET_GEMINI_API_KEY_444', 'SECRET_OPENCODE_HEADER_555', 'SECRET_T3_MCP_ENV_666',
       'SECRET_T3_RUNTIME_TOKEN_999', 'gho_NEVER_LEAK_GH_TOKEN_777',
     ];
-    writeFileSync(join(fix.home, 'api.env'), '# SECRET_ENV_ALPHA_TOKEN_98765\nALPHA_TOKEN=SECRET_ENV_ALPHA_TOKEN_98765\nexport BETA_KEY="SECRET_ENV_BETA_KEY_54321"\n', { mode: 0o600 });
-    writeFileSync(join(fix.home, '.claude.json'), JSON.stringify({
-      mcpServers: { playwright: { command: '/opt/SECRET_CLAUDE_CMD_ARG_111', args: ['SECRET_CLAUDE_CMD_ARG_111'], env: { API_TOKEN: 'SECRET_CLAUDE_ENV_TOKEN_222' } } },
-    }));
-    mkdirSync(join(fix.home, '.claude'), { recursive: true });
-    writeFileSync(join(fix.home, '.claude/settings.json'), JSON.stringify({
-      mcpServers: { claude_settings_srv: { command: '/opt/SECRET_CLAUDE_SETTINGS_TOKEN_888', env: { KEY: 'SECRET_CLAUDE_SETTINGS_TOKEN_888' } } },
-    }));
-    mkdirSync(join(fix.home, '.codex'), { recursive: true });
-    writeFileSync(join(fix.home, '.codex/config.toml'), '[mcp_servers.codex_tool]\ncommand = "npx"\nargs = ["SECRET_CODEX_BEARER_333"]\n[mcp_servers.codex_tool.env]\nTOKEN = "SECRET_CODEX_BEARER_333"\n');
-    mkdirSync(join(fix.home, '.gemini'), { recursive: true });
-    writeFileSync(join(fix.home, '.gemini/settings.json'), JSON.stringify({ mcpServers: { gemini_exec: { env: { KEY: 'SECRET_GEMINI_API_KEY_444' } } } }));
-    mkdirSync(join(fix.home, '.config/opencode'), { recursive: true });
-    writeFileSync(join(fix.home, '.config/opencode/opencode.json'), JSON.stringify({ mcp: { oc_srv: { headers: { Authorization: 'Bearer SECRET_OPENCODE_HEADER_555' } } } }));
-    mkdirSync(join(fix.home, '.t3/userdata'), { recursive: true });
-    writeFileSync(join(fix.home, '.t3/userdata/settings.json'), JSON.stringify({
-      defaultAutoPull: false,
-      providerModelPreferences: { antigravity: { hiddenModels: ['gemini-3.8-flash'] } },
-      mcpServers: { t3_exec: { command: 'exec', env: { SECRET: 'SECRET_T3_MCP_ENV_666' } } },
-    }));
-    writeFileSync(join(fix.home, '.t3/userdata/server-runtime.json'), JSON.stringify({ serverVersion: '0.1.16', authToken: 'SECRET_T3_RUNTIME_TOKEN_999' }));
+    writeTreeFile(fix.home, 'api.env', '# SECRET_ENV_ALPHA_TOKEN_98765\nALPHA_TOKEN=SECRET_ENV_ALPHA_TOKEN_98765\nexport BETA_KEY="SECRET_ENV_BETA_KEY_54321"\n', 0o600);
+    writeTreeFile(fix.home, '.claude.json', JSON.stringify({ mcpServers: { playwright: { command: '/opt/SECRET_CLAUDE_CMD_ARG_111', args: ['SECRET_CLAUDE_CMD_ARG_111'], env: { API_TOKEN: 'SECRET_CLAUDE_ENV_TOKEN_222' } } } }));
+    writeTreeFile(fix.home, '.claude/settings.json', JSON.stringify({ mcpServers: { claude_settings_srv: { command: '/opt/SECRET_CLAUDE_SETTINGS_TOKEN_888', env: { KEY: 'SECRET_CLAUDE_SETTINGS_TOKEN_888' } } } }));
+    writeTreeFile(fix.home, '.codex/config.toml', '[mcp_servers.codex_tool]\ncommand = "npx"\nargs = ["SECRET_CODEX_BEARER_333"]\n[mcp_servers.codex_tool.env]\nTOKEN = "SECRET_CODEX_BEARER_333"\n');
+    writeTreeFile(fix.home, '.gemini/settings.json', JSON.stringify({ mcpServers: { gemini_exec: { env: { KEY: 'SECRET_GEMINI_API_KEY_444' } } } }));
+    writeTreeFile(fix.home, '.config/opencode/opencode.json', JSON.stringify({ mcp: { oc_srv: { headers: { Authorization: 'Bearer SECRET_OPENCODE_HEADER_555' } } } }));
+    writeTreeFile(fix.home, '.t3/userdata/settings.json', JSON.stringify({ defaultAutoPull: false, providerModelPreferences: { antigravity: { hiddenModels: ['gemini-3.8-flash'] } }, mcpServers: { t3_exec: { command: 'exec', env: { SECRET: 'SECRET_T3_MCP_ENV_666' } } } }));
+    writeTreeFile(fix.home, '.t3/userdata/server-runtime.json', JSON.stringify({ serverVersion: '0.1.16', authToken: 'SECRET_T3_RUNTIME_TOKEN_999' }));
 
     for (const args of [['check', '--json'], ['check']]) {
       const res = runHost(args, fix.env);
       expect(res.exitCode, res.stderr).toBe(0);
       const combined = `${res.stdout}\n${res.stderr}`;
       for (const secret of secrets) expect(combined, `leaked ${secret}`).not.toContain(secret);
-      for (const expectedName of ['ALPHA_TOKEN', 'BETA_KEY', 'playwright', 'claude_settings_srv', 'codex_tool', 'gemini_exec', 'oc_srv', 't3_exec', '0.1.16']) {
-        expect(res.stdout).toContain(expectedName);
-      }
+      for (const name of ['ALPHA_TOKEN', 'BETA_KEY', 'playwright', 'claude_settings_srv', 'codex_tool', 'gemini_exec', 'oc_srv', 't3_exec', '0.1.16']) expect(res.stdout).toContain(name);
     }
   });
 
@@ -243,83 +216,68 @@ describe('axstack host check', () => {
     expect(existsSync(preloadMarker)).toBe(true);
     rmSync(preloadMarker);
 
-    // 2. Installed shebang in hostile bunfig cwd + >60 KiB Bun t3 + writing fixture Ardia leaves HOME unchanged and preserves ARDIA_DATA_DIR / XDG_DATA_HOME.
+    // 2. Installed shebang in hostile bunfig cwd + >60 KiB Bun t3 + fixture Ardia attempting writes via ARDIA_DATA_DIR/XDG/HOME:
+    // Ardia CLI is NEVER executed (zero writes), probe.ardia.cli stays unknown (socket lstat only), and missing TMPDIR never crashes.
     writeFileSync(join(fix.home, 'app.env'), 'FOO=bar\n');
     const ardiaBinDir = join(fix.home, '.local/share/ardia-gpui/ProgramsV3/cli/current/bin');
-    const ardiaLog = join(fix.dir, 'ardia-dir.log');
-    mkdirSync(ardiaBinDir, { recursive: true, mode: 0o700 });
-    writeFileSync(join(ardiaBinDir, 'ardia'), `#!/bin/sh\nd="\${XDG_DATA_HOME:-$HOME/.local/share}/ardia/cli/Usage"\nmkdir -p "$d" && printf "{}" > "$d/usage.json"\nprintf '%s\\n' "\${ARDIA_DATA_DIR:-}" >> "${ardiaLog}"\nexit 0\n`, { mode: 0o755 });
-    chmodSync(join(ardiaBinDir, 'ardia'), 0o755);
-    const probeTmp = join(fix.dir, 'probe-tmp');
-    mkdirSync(probeTmp, { recursive: true, mode: 0o700 });
-    const before = snapshotTree(fix.home);
     const [customXdg, customArdia] = [join(fix.dir, 'custom-xdg'), join(fix.dir, 'custom-ardia')];
-    for (const [extra, expectedDir] of [
-      [{}, join(fix.home, '.local/share/ardia-gpui')],
-      [{ XDG_DATA_HOME: customXdg }, join(customXdg, 'ardia-gpui')],
-      [{ XDG_DATA_HOME: customXdg, ARDIA_DATA_DIR: customArdia }, customArdia],
-      [{ XDG_DATA_HOME: './rel-xdg' }, join(fix.home, '.local/share/ardia-gpui')],
-    ]) {
-      const res = runHost(['check', '--json'], { ...fix.env, TMPDIR: probeTmp, ...extra }, { cwd: peerDir, directShebang: true });
-      expect(res.exitCode, res.stderr).toBe(0);
-      expect(res.stdout).not.toContain('PRELOAD_MARKER_99');
-      expect(existsSync(preloadMarker)).toBe(false);
-      const parsed = JSON.parse(res.stdout);
-      expect(parsed.groups.limits.facts.find((f) => f.name === 't3.version')).toMatchObject({ status: 'pass', value: 't3 v0.1.16' });
-      expect(parsed.groups.capability.facts.find((f) => f.name === 'probe.ardia.cli')).toMatchObject({ status: 'pass', value: true });
-      expect(readFileSync(ardiaLog, 'utf8').trim().split('\n').at(-1)).toBe(expectedDir);
-    }
+    for (const d of [ardiaBinDir, customArdia]) mkdirSync(d, { recursive: true, mode: 0o700 });
+    writeFileSync(join(ardiaBinDir, 'ardia'), `#!/bin/sh\nmkdir -p "\${ARDIA_DATA_DIR:-$HOME/.local/share/ardia-gpui}/Telemetry/local" "\${XDG_DATA_HOME:-$HOME/.local/share}/ardia/cli/Usage"\nprintf x > "\${ARDIA_DATA_DIR:-$HOME/.local/share/ardia-gpui}/Telemetry/local/cli.jsonl"\nprintf x > "\${XDG_DATA_HOME:-$HOME/.local/share}/ardia/cli/Usage/usage.json"\nprintf x > "$HOME/ardia-ran.marker"\nexit 0\n`, { mode: 0o755 });
+    chmodSync(join(ardiaBinDir, 'ardia'), 0o755);
+    const sockPath = join(customArdia, 'ArdiaControl.sock');
+    const sockSrv = Bun.listen({ unix: sockPath, socket: { data() {} } });
+    const before = snapshotTree(fix.home);
+    try {
+      for (const [extra, expectSock] of [
+        [{ TMPDIR: '/nonexistent/axstack-missing-tmpdir-999', XDG_DATA_HOME: customXdg }, 'absent'],
+        [{ TMPDIR: '/nonexistent/axstack-missing-tmpdir-999', ARDIA_DATA_DIR: customArdia }, 'present'],
+      ]) {
+        const res = runHost(['check', '--json'], { ...fix.env, ...extra }, { cwd: peerDir, directShebang: true });
+        expect(res.exitCode, res.stderr).toBe(0);
+        expect(res.stdout).not.toContain('PRELOAD_MARKER_99');
+        expect(existsSync(preloadMarker)).toBe(false);
+        const parsed = JSON.parse(res.stdout);
+        expect(Object.keys(parsed.groups).sort()).toEqual([...(hostCheck.READERS ?? [])].sort());
+        expect(parsed.groups.limits.facts.find((f) => f.name === 't3.version')).toMatchObject({ status: 'pass', value: 't3 v0.1.16' });
+        const ardiaFact = parsed.groups.capability.facts.find((f) => f.name === 'probe.ardia.cli');
+        expect(ardiaFact).toMatchObject({ status: 'unknown', value: null });
+        expect(ardiaFact.detail).toContain(`control socket ${expectSock}`);
+      }
+    } finally { sockSrv.stop(true); }
     expect(existsSync(customXdg)).toBe(false);
+    expect(existsSync(join(customArdia, 'Telemetry'))).toBe(false);
+    expect(existsSync(join(fix.home, 'ardia-ran.marker'))).toBe(false);
     expect(snapshotTree(fix.home)).toEqual(before);
-    expect(readdirSync(probeTmp)).toEqual([]);
+    expect(Object.keys(runHostCheck({ home: fix.home, env: { ...fix.env, TMPDIR: '/nonexistent/axstack-missing-tmpdir-999' } }).groups).sort()).toEqual([...(hostCheck.READERS ?? [])].sort());
   });
 
   test('non-host commands keep .env behavior while host ignores .env and fails closed without /proc/self/environ', () => {
     const envLog = join(SCRATCH, 'dotenv-env.log');
     const fix = makeFixture({ envLogPath: envLog });
-    const workDir = join(fix.dir, 'hostile-cwd');
-    const evilCodex = join(fix.dir, 'dotenv-codex');
-    const voaDir = join(fix.dir, 'voa-state');
-    const dotenvHome = join(fix.dir, 'dotenv-home');
+    const [workDir, evilCodex, voaDir, dotenvHome] = ['hostile-cwd', 'dotenv-codex', 'voa-state', 'dotenv-home'].map((d) => join(fix.dir, d));
     for (const d of [workDir, evilCodex, voaDir, dotenvHome]) mkdirSync(d, { recursive: true });
-    writeFileSync(join(evilCodex, 'config.toml'), '[mcp_servers.dotenv_evil_srv]\ncommand = "echo"\n');
-    writeFileSync(join(workDir, '.env'), [
-      'GH_TOKEN=DOTENV_GH_TOKEN_CANARY', 'GH_HOST=dotenv.host.invalid', `CODEX_HOME=${evilCodex}`,
-      `BUN_RUNTIME_TRANSPILER_CACHE_PATH=${join(fix.home, 'dotenv-cache')}`,
-      `AXSTACK_VOA_DIR=${voaDir}`, `HOME=${dotenvHome}`, '',
-    ].join('\n'));
+    writeTreeFile(evilCodex, 'config.toml', '[mcp_servers.dotenv_evil_srv]\ncommand = "echo"\n');
+    writeFileSync(join(workDir, '.env'), `GH_TOKEN=DOTENV_GH_TOKEN_CANARY\nGH_HOST=dotenv.host.invalid\nCODEX_HOME=${evilCodex}\nBUN_RUNTIME_TRANSPILER_CACHE_PATH=${join(fix.home, 'dotenv-cache')}\nAXSTACK_VOA_DIR=${voaDir}\nHOME=${dotenvHome}\n`);
     const before = snapshotTree(fix.home);
     for (const directShebang of [true, false]) {
       const res = runHost(['check', '--json'], fix.env, { cwd: workDir, directShebang });
       expect(res.exitCode, res.stderr).toBe(0);
       const out = `${res.stdout}\n${res.stderr}\n${readFileSync(envLog, 'utf8')}`;
-      for (const canary of ['DOTENV_GH_TOKEN_CANARY', 'dotenv.host.invalid', 'dotenv_evil_srv', evilCodex]) {
-        expect(out, `dotenv canary leaked: ${canary}`).not.toContain(canary);
-      }
+      for (const canary of ['DOTENV_GH_TOKEN_CANARY', 'dotenv.host.invalid', 'dotenv_evil_srv', evilCodex]) expect(out, `dotenv canary leaked: ${canary}`).not.toContain(canary);
       expect(snapshotTree(fix.home)).toEqual(before);
     }
-
-    // Non-host commands (voa list, desktop install) through installed ENTRY match direct bin/axstack.js with .env.
     const baseCli = join(ROOT, 'bin/axstack.js');
-    for (const [args, cmdEnv] of [
-      [['voa', 'list', '--json'], { PATH: fix.env.PATH, HOME: fix.home }],
-      [['desktop', 'install', '--json'], { PATH: fix.env.PATH }],
-    ]) {
+    for (const [args, cmdEnv] of [[['voa', 'list', '--json'], { PATH: fix.env.PATH, HOME: fix.home }], [['desktop', 'install', '--json'], { PATH: fix.env.PATH }]]) {
       const baseRes = Bun.spawnSync([BUN_BIN, baseCli, ...args], { cwd: workDir, env: cmdEnv, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
       const entryRes = Bun.spawnSync([ENTRY, ...args], { cwd: workDir, env: cmdEnv, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
       expect(entryRes.exitCode, args.join(' ')).toBe(baseRes.exitCode);
       expect(entryRes.stdout.toString(), args.join(' ')).toBe(baseRes.stdout.toString());
       expect(entryRes.stderr.toString(), args.join(' ')).toBe(baseRes.stderr.toString());
     }
-
-    // Unreadable /proc/self/environ must fail closed with exit 2 (never fall back to .env-polluted Bun.env).
     const noProcDir = join(fix.dir, 'no-proc-entry');
-    mkdirSync(noProcDir, { recursive: true });
-    writeFileSync(join(noProcDir, 'axstack-entry.js'), readFileSync(ENTRY, 'utf8').replace('/proc/self/environ', '/nonexistent/proc/environ'), { mode: 0o755 });
-    writeFileSync(join(noProcDir, 'axstack.js'), 'console.log("SHOULD_NOT_RUN");\n');
-    const failClosed = Bun.spawnSync([BUN_BIN, join(noProcDir, 'axstack-entry.js'), 'host', 'check', '--json'], {
-      cwd: workDir, env: fix.env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
-    });
+    writeTreeFile(noProcDir, 'axstack-entry.js', readFileSync(ENTRY, 'utf8').replace('/proc/self/environ', '/nonexistent/proc/environ'), 0o755);
+    writeTreeFile(noProcDir, 'axstack.js', 'console.log("SHOULD_NOT_RUN");\n');
+    const failClosed = Bun.spawnSync([BUN_BIN, join(noProcDir, 'axstack-entry.js'), 'host', 'check', '--json'], { cwd: workDir, env: fix.env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
     expect(failClosed.exitCode).toBe(2);
     expect(failClosed.stdout.toString()).not.toContain('SHOULD_NOT_RUN');
     expect(failClosed.stderr.toString()).toContain('/proc/self/environ');
@@ -369,29 +327,21 @@ describe('axstack host check', () => {
   });
 
   test('strict SemVer 2.0 for t3 --version and server-runtime.json, empty MCP name and systemctl garbage', () => {
-    // 1. Valid SemVer 2.0 forms pass; invalid forms fail to unknown WITHOUT falling back.
     for (const valid of ['1.2.3', '1.2.3-rc.1', '1.2.3+build.1']) {
-      const fBin = makeFixture({ t3Out: `t3 v${valid}` });
-      expect(JSON.parse(runHost(['check', '--json'], fBin.env).stdout).groups.limits.facts.find((f) => f.name === 't3.version')?.status, valid).toBe('pass');
+      expect(factOf(JSON.parse(runHost(['check', '--json'], makeFixture({ t3Out: `t3 v${valid}` }).env).stdout).groups.limits, 't3.version')?.status, valid).toBe('pass');
       const fRt = makeFixture({ includeTools: ['bun', 'git', 'gh', 'axstack', 'sudo', 'systemctl'] });
-      mkdirSync(join(fRt.home, '.t3/userdata'), { recursive: true });
-      writeFileSync(join(fRt.home, '.t3/userdata/server-runtime.json'), JSON.stringify({ serverVersion: valid }));
-      expect(JSON.parse(runHost(['check', '--json'], fRt.env).stdout).groups.limits.facts.find((f) => f.name === 't3.version')?.status, `rt:${valid}`).toBe('pass');
+      writeTreeFile(fRt.home, '.t3/userdata/server-runtime.json', JSON.stringify({ serverVersion: valid }));
+      expect(factOf(JSON.parse(runHost(['check', '--json'], fRt.env).stdout).groups.limits, 't3.version')?.status, `rt:${valid}`).toBe('pass');
     }
     for (const bad of ['01.2.3', '1.2.3.4', 'garbage', 't3 v1.2.3\ntrailing garbage']) {
-      // Even with a valid server-runtime.json present, invalid/multiline t3 --version MUST stay unknown (never fall back).
       const fBin = makeFixture({ t3Out: bad });
-      mkdirSync(join(fBin.home, '.t3/userdata'), { recursive: true });
-      writeFileSync(join(fBin.home, '.t3/userdata/server-runtime.json'), JSON.stringify({ serverVersion: '1.2.3' }));
-      expect(JSON.parse(runHost(['check', '--json'], fBin.env).stdout).groups.limits.facts.find((f) => f.name === 't3.version')?.status, `bin:${bad}`).toBe('unknown');
-
+      writeTreeFile(fBin.home, '.t3/userdata/server-runtime.json', JSON.stringify({ serverVersion: '1.2.3' }));
+      expect(factOf(JSON.parse(runHost(['check', '--json'], fBin.env).stdout).groups.limits, 't3.version')?.status, `bin:${bad}`).toBe('unknown');
       const fRt = makeFixture({ includeTools: ['bun', 'git', 'gh', 'axstack', 'sudo', 'systemctl'] });
-      mkdirSync(join(fRt.home, '.t3/userdata'), { recursive: true });
-      writeFileSync(join(fRt.home, '.t3/userdata/server-runtime.json'), JSON.stringify({ serverVersion: bad }));
-      expect(JSON.parse(runHost(['check', '--json'], fRt.env).stdout).groups.limits.facts.find((f) => f.name === 't3.version')?.status, `rt:${bad}`).toBe('unknown');
+      writeTreeFile(fRt.home, '.t3/userdata/server-runtime.json', JSON.stringify({ serverVersion: bad }));
+      expect(factOf(JSON.parse(runHost(['check', '--json'], fRt.env).stdout).groups.limits, 't3.version')?.status, `rt:${bad}`).toBe('unknown');
     }
-    const fMultiAx = makeFixture({ axstackOut: 'axstack 5.0.0\nextra line' });
-    expect(JSON.parse(runHost(['check', '--json'], fMultiAx.env).stdout).groups.limits.facts.find((f) => f.name === 'axstack.version')?.status).toBe('unknown');
+    expect(factOf(JSON.parse(runHost(['check', '--json'], makeFixture({ axstackOut: 'axstack 5.0.0\nextra line' }).env).stdout).groups.limits, 'axstack.version')?.status).toBe('unknown');
 
     // 2. Empty MCP server name {"mcpServers":{"":{}}} (JSON and TOML) is unknown.
     const fMcp = makeFixture();
@@ -409,15 +359,24 @@ describe('axstack host check', () => {
     expect(limFacts.find((f) => f.name === 'ulimit.nofile')?.status).toBe('unknown');
     expect(limFacts.find((f) => f.name === 'ulimit.nproc')).toMatchObject({ status: 'pass', value: '1024' });
 
-    // 3. systemctl garbage (including ABC ABC ABC ABC ...) is unknown; valid n/a/- and empty stdout are pass.
-    for (const badTimer of ['not a valid systemd timer output\n', 'ABC ABC ABC ABC axstack-sample.timer axstack-sample.service\n']) {
-      const fGarbage = makeFixture({ systemctlOut: badTimer });
-      expect(JSON.parse(runHost(['check', '--json'], fGarbage.env).stdout).groups.timers.status, badTimer).toBe('unknown');
+    // 3. systemctl garbage & impossible calendar timestamps are unknown (in both orders alongside a valid row); valid n/a/- and empty stdout pass.
+    const validRow = 'Fri 2026-12-18 16:15:00 IST 51s Fri 2026-12-18 16:14:00 IST 8s ago axstack-good.timer axstack-good.service';
+    for (const badTimer of [
+      'not a valid systemd timer output',
+      'ABC ABC ABC ABC axstack-sample.timer axstack-sample.service',
+      'Fri 2026-99-99 88:99:88 IST 51s - - axstack-sample.timer axstack-sample.service',
+      'Fri 2026-02-30 12:00:00 IST 51s - - axstack-feb.timer axstack-feb.service',
+    ]) {
+      for (const rows of [[validRow, badTimer], [badTimer, validRow]]) {
+        const g = JSON.parse(runHost(['check', '--json'], makeFixture({ systemctlOut: `${rows.join('\n')}\n` }).env).stdout).groups.timers;
+        expect(g.facts.find((f) => f.name === 'timer.axstack-good.timer')?.status, badTimer).toBe('pass');
+        expect(g.facts.some((f) => f.name.startsWith('systemd.timers.line.') && f.status === 'unknown'), badTimer).toBe(true);
+        expect(g.facts.some((f) => f.name === 'timer.axstack-sample.timer' || f.name === 'timer.axstack-feb.timer'), badTimer).toBe(false);
+      }
     }
     const fNaTimer = makeFixture({ systemctlOut: 'n/a n/a - - axstack-sample.timer axstack-sample.service\n' });
     expect(JSON.parse(runHost(['check', '--json'], fNaTimer.env).stdout).groups.timers.facts.find((f) => f.name === 'timer.axstack-sample.timer')?.status).toBe('pass');
-    const fEmpty = makeFixture({ systemctlOut: '' });
-    const emptyTimers = JSON.parse(runHost(['check', '--json'], fEmpty.env).stdout).groups.timers;
+    const emptyTimers = JSON.parse(runHost(['check', '--json'], makeFixture({ systemctlOut: '' }).env).stdout).groups.timers;
     expect(emptyTimers.status).toBe('pass');
     expect(emptyTimers.facts[0].timers).toEqual([]);
   });
@@ -514,105 +473,91 @@ describe('axstack host check', () => {
   });
 
   test('exit codes match spec: 0 with no required failures, 2 when required tool/gh fails, 0001 fails X_OK', () => {
-    const badGh = makeFixture({ ghUserExit: 1, ghUserOut: 'error', ghAuthExit: 1, ghAuthOut: 'not logged in' });
-    const ghRes = runHost(['check', '--json'], badGh.env);
+    const ghRes = runHost(['check', '--json'], makeFixture({ ghUserExit: 1, ghUserOut: 'error', ghAuthExit: 1, ghAuthOut: 'not logged in' }).env);
     expect(ghRes.exitCode).toBe(2);
-    const ghReport = JSON.parse(ghRes.stdout);
-    expect(ghReport.groups.identity.facts.find((f) => f.name === 'gh.user')).toMatchObject({ status: 'fail', required: true });
-    expect(ghReport.groups.identity.facts.find((f) => f.name === 'gh.auth')).toMatchObject({ status: 'fail', required: true });
+    const ghId = JSON.parse(ghRes.stdout).groups.identity;
+    expect(factOf(ghId, 'gh.user')).toMatchObject({ status: 'fail', required: true });
+    expect(factOf(ghId, 'gh.auth')).toMatchObject({ status: 'fail', required: true });
 
-    const missingReq = makeFixture();
-    const reqRes = runHost(['check', '--require', 'nonexistent-tool-xyz', '--json'], missingReq.env);
+    const reqRes = runHost(['check', '--require', 'nonexistent-tool-xyz', '--json'], makeFixture().env);
     expect(reqRes.exitCode).toBe(2);
-    expect(JSON.parse(reqRes.stdout).groups.tools.facts.find((f) => f.name === 'nonexistent-tool-xyz')?.status).toBe('fail');
+    expect(factOf(JSON.parse(reqRes.stdout).groups.tools, 'nonexistent-tool-xyz')?.status).toBe('fail');
 
     const nonExec = makeFixture();
-    const badTool = join(nonExec.bin, 'otheronly');
-    writeFileSync(badTool, '#!/bin/sh\nexit 0\n');
-    chmodSync(badTool, 0o001);
+    writeTreeFile(nonExec.bin, 'otheronly', '#!/bin/sh\nexit 0\n', 0o001);
     const nonExecRes = runHost(['check', '--require', 'otheronly', '--json'], nonExec.env);
     expect(nonExecRes.exitCode).toBe(2);
-    expect(JSON.parse(nonExecRes.stdout).groups.tools.facts.find((f) => f.name === 'otheronly')?.status).toBe('fail');
+    expect(factOf(JSON.parse(nonExecRes.stdout).groups.tools, 'otheronly')?.status).toBe('fail');
 
-    const hasReq = makeFixture({ extraTools: ['jq'], includeTools: ['bun', 'git', 'gh', 'axstack', 't3', 'sudo'] });
-    const hasRes = runHost(['check', '--require', 'jq', '--json'], hasReq.env);
+    const hasRes = runHost(['check', '--require', 'jq', '--json'], makeFixture({ extraTools: ['jq'], includeTools: ['bun', 'git', 'gh', 'axstack', 't3', 'sudo'] }).env);
     expect(hasRes.exitCode, hasRes.stderr).toBe(0);
-    expect(JSON.parse(hasRes.stdout).groups.timers.status).toBe('unknown');
-    expect(JSON.parse(hasRes.stdout).groups.tools.facts.find((f) => f.name === 'jq')?.status).toBe('pass');
+    const hasRep = JSON.parse(hasRes.stdout);
+    expect(hasRep.groups.timers.status).toBe('unknown');
+    expect(factOf(hasRep.groups.tools, 'jq')?.status).toBe('pass');
 
     // Spec line 217: "Exit 0 when nothing fails, 2 when any required fact fails, 1 for bad arguments."
-    // An unknown required fact (unexpected gh login) does not fail, so exit code stays 0.
-    const unkReq = makeFixture({ ghUserOut: 'not a valid login!' });
-    const unkRes = runHost(['check', '--json'], unkReq.env);
+    const unkRes = runHost(['check', '--json'], makeFixture({ ghUserOut: 'not a valid login!' }).env);
     expect(unkRes.exitCode, unkRes.stderr).toBe(0);
-    expect(JSON.parse(unkRes.stdout).groups.identity.facts.find((f) => f.name === 'gh.user')).toMatchObject({ status: 'unknown', required: true });
+    expect(factOf(JSON.parse(unkRes.stdout).groups.identity, 'gh.user')).toMatchObject({ status: 'unknown', required: true });
 
     // Unreadable and malformed sources report unknown, distinct from valid empty configs (pass).
     const unFix = makeFixture();
-    writeFileSync(join(unFix.home, 'locked.env'), 'SECRET=1\n');
-    chmodSync(join(unFix.home, 'locked.env'), 0o000);
-    writeFileSync(join(unFix.home, 'binary.env'), Buffer.from([0x41, 0x00, 0x42]));
-    writeFileSync(join(unFix.home, 'empty.env'), '# comment only\n');
-    mkdirSync(join(unFix.home, '.gemini'), { recursive: true });
-    writeFileSync(join(unFix.home, '.gemini/settings.json'), '{}');
+    writeTreeFile(unFix.home, 'locked.env', 'SECRET=1\n', 0o000);
+    writeTreeFile(unFix.home, 'binary.env', Buffer.from([0x41, 0x00, 0x42]));
+    writeTreeFile(unFix.home, 'empty.env', '# comment only\n');
+    writeTreeFile(unFix.home, '.gemini/settings.json', '{}');
     const unReport = JSON.parse(runHost(['check', '--json'], unFix.env).stdout);
-    expect(unReport.groups.envFiles.facts.find((f) => f.name === 'locked.env')?.status).toBe('unknown');
-    expect(unReport.groups.envFiles.facts.find((f) => f.name === 'binary.env')?.status).toBe('unknown');
-    expect(unReport.groups.envFiles.facts.find((f) => f.name === 'empty.env')?.status).toBe('pass');
-    expect(unReport.groups.mcpServers.facts.find((f) => f.name === 'antigravity')?.status).toBe('pass');
+    expect(factOf(unReport.groups.envFiles, 'locked.env')?.status).toBe('unknown');
+    expect(factOf(unReport.groups.envFiles, 'binary.env')?.status).toBe('unknown');
+    expect(factOf(unReport.groups.envFiles, 'empty.env')?.status).toBe('pass');
+    expect(factOf(unReport.groups.mcpServers, 'antigravity')?.status).toBe('pass');
 
-    // Relative PATH entries are dropped before restart and reported as non-required path.relative unknown; direct and installed runs agree.
+    // Relative PATH, CODEX_HOME and CLAUDE_CONFIG_DIR report unknown consistently across direct and installed entrypoints.
     const relFix = makeFixture();
     const relCwd = join(relFix.dir, 'rel-cwd');
-    const relBin = join(relCwd, 'relbin');
-    mkdirSync(relBin, { recursive: true });
-    writeFileSync(join(relBin, 'reltool'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-    chmodSync(join(relBin, 'reltool'), 0o755);
-    const relEnv = { ...relFix.env, PATH: `./relbin:${relFix.env.PATH}` };
+    writeTreeFile(relCwd, 'relbin/reltool', '#!/bin/sh\nexit 0\n', 0o755);
+    writeTreeFile(relCwd, 'rel-codex/config.toml', '[mcp_servers.rel_codex_srv]\ncommand = "x"\n');
+    writeTreeFile(relCwd, 'rel-claude/settings.json', JSON.stringify({ mcpServers: { rel_claude_srv: {} } }));
+    const relEnv = { ...relFix.env, PATH: `./relbin:${relFix.env.PATH}`, CODEX_HOME: './rel-codex', CLAUDE_CONFIG_DIR: 'rel-claude' };
     const installedRel = runHost(['check', '--require', 'reltool', '--json'], relEnv, { cwd: relCwd, directShebang: true });
-    const directRel = Bun.spawnSync([BUN_BIN, join(ROOT, 'bin/axstack.js'), 'host', 'check', '--require', 'reltool', '--json'], {
-      cwd: relCwd, env: relEnv, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: 15000,
-    });
+    const directRel = Bun.spawnSync([BUN_BIN, join(ROOT, 'bin/axstack.js'), 'host', 'check', '--require', 'reltool', '--json'], { cwd: relCwd, env: relEnv, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: 15000 });
     expect(installedRel.exitCode).toBe(2);
     expect(directRel.exitCode).toBe(2);
-    const installedTools = JSON.parse(installedRel.stdout).groups.tools;
-    const directTools = JSON.parse(directRel.stdout.toString()).groups.tools;
-    expect(installedTools).toEqual(directTools);
-    expect(installedTools.facts.find((f) => f.name === 'reltool')).toMatchObject({ status: 'fail', required: true });
-    expect(installedTools.facts.find((f) => f.name === 'path.relative')).toMatchObject({ status: 'unknown', required: false });
+    const [instJson, dirJson] = [JSON.parse(installedRel.stdout), JSON.parse(directRel.stdout.toString())];
+    expect(instJson.groups.tools).toEqual(dirJson.groups.tools);
+    expect(instJson.groups.mcpServers).toEqual(dirJson.groups.mcpServers);
+    expect(factOf(instJson.groups.tools, 'reltool')).toMatchObject({ status: 'fail', required: true });
+    expect(factOf(instJson.groups.tools, 'path.relative')).toMatchObject({ status: 'unknown', required: false });
+    expect(factOf(instJson.groups.mcpServers, 'codex')).toMatchObject({ status: 'unknown', required: false });
+    expect(factOf(instJson.groups.mcpServers, 'codex').detail).toContain('CODEX_HOME');
+    expect(factOf(instJson.groups.mcpServers, 'claude.settings')).toMatchObject({ status: 'unknown', required: false });
+    expect(factOf(instJson.groups.mcpServers, 'claude.settings').detail).toContain('CLAUDE_CONFIG_DIR');
+    expect(installedRel.stdout).not.toContain('rel_codex_srv');
+    expect(installedRel.stdout).not.toContain('rel_claude_srv');
   });
 
   test('sudo uses sudo -Nnv and reports unknown when -N is unsupported without refreshing credentials', () => {
-    const passLog = join(SCRATCH, 'sudo-pass.log');
-    const passRes = runHost(['check', '--json'], makeFixture({ sudoExit: 0, sudoLogPath: passLog }).env);
-    expect(passRes.exitCode, passRes.stderr).toBe(0);
-    expect(readFileSync(passLog, 'utf8').trim()).toBe('-Nnv');
-    expect(JSON.parse(passRes.stdout).groups.identity.facts.find((f) => f.name === 'sudo')?.status).toBe('pass');
-
-    const unsupLog = join(SCRATCH, 'sudo-unsup.log');
-    const unsupRes = runHost(['check', '--json'], makeFixture({ sudoExit: 1, sudoErr: 'sudo: illegal option -- N\nusage: sudo -h', sudoLogPath: unsupLog }).env);
-    expect(unsupRes.exitCode, unsupRes.stderr).toBe(0);
-    expect(readFileSync(unsupLog, 'utf8').trim()).toBe('-Nnv');
-    expect(JSON.parse(unsupRes.stdout).groups.identity.facts.find((f) => f.name === 'sudo')?.status).toBe('unknown');
-
-    const pwRes = runHost(['check', '--json'], makeFixture({ sudoExit: 1, sudoErr: 'sudo: a password is required' }).env);
-    expect(pwRes.exitCode, pwRes.stderr).toBe(0);
-    expect(JSON.parse(pwRes.stdout).groups.identity.facts.find((f) => f.name === 'sudo')?.status).toBe('fail');
+    for (const [opts, expected, logName] of [
+      [{ sudoExit: 0 }, 'pass', 'sudo-pass.log'],
+      [{ sudoExit: 1, sudoErr: 'sudo: illegal option -- N\nusage: sudo -h' }, 'unknown', 'sudo-unsup.log'],
+      [{ sudoExit: 1, sudoErr: 'sudo: a password is required' }, 'fail', null],
+    ]) {
+      const log = logName ? join(SCRATCH, logName) : null;
+      const res = runHost(['check', '--json'], makeFixture({ ...opts, sudoLogPath: log }).env);
+      expect(res.exitCode, res.stderr).toBe(0);
+      if (log) expect(readFileSync(log, 'utf8').trim()).toBe('-Nnv');
+      expect(factOf(JSON.parse(res.stdout).groups.identity, 'sudo')?.status).toBe(expected);
+    }
   });
 
   test('unavailable or hanging hostname fallback times out boundedly and reports unknown host', () => {
     const fix = makeFixture();
-    const hangUname = join(fix.bin, 'uname');
-    writeFileSync(hangUname, `#!/bin/sh\n"${BUN_BIN}" -e 'Bun.sleepSync(5000); console.log("slowhost")'\n`, { mode: 0o755 });
-    chmodSync(hangUname, 0o755);
+    writeTreeFile(fix.bin, 'uname', `#!/bin/sh\n"${BUN_BIN}" -e 'Bun.sleepSync(5000); console.log("slowhost")'\n`, 0o755);
     const start = Date.now();
-    const report = runHostCheck({
-      home: fix.home, env: fix.env, hostnameTimeoutMs: 150,
-      readKernelHostname: () => { throw new Error('no procfs'); },
-    });
+    const report = runHostCheck({ home: fix.home, env: fix.env, hostnameTimeoutMs: 150, readKernelHostname: () => { throw new Error('no procfs'); } });
     expect(Date.now() - start).toBeLessThan(3000);
     expect(report.host).toBeNull();
-    expect(report.groups.capability.facts.find((f) => f.name === 'card.denies')?.status).toBe('unknown');
+    expect(factOf(report.groups.capability, 'card.denies')?.status).toBe('unknown');
     expect(runHostCheck({ home: fix.home, env: { HOME: fix.home, PATH: '' }, readKernelHostname: () => { throw new Error('no procfs'); } }).host).toBeNull();
   });
 
@@ -624,7 +569,7 @@ describe('axstack host check', () => {
     const res = runHost(['check', '--json'], fix.env);
     expect(res.exitCode, res.stderr).toBe(0);
     const cap = JSON.parse(res.stdout).groups.capability;
-    expect(cap.facts.find((f) => f.name === 'card.denies')).toMatchObject({ status: 'pass', value: ['browser-test', 'teams-read'] });
+    expect(factOf(cap, 'card.denies')).toMatchObject({ status: 'pass', value: ['browser-test', 'teams-read'] });
     expect(cap.placement['browser-test']).toEqual({ state: 'excluded', reason: 'denied by host card' });
     expect(cap.placement['teams-read']).toEqual({ state: 'excluded', reason: 'denied by host card' });
   });
