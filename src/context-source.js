@@ -40,6 +40,40 @@ export function readLocalSources(files) {
   return { exists: true, files: found, dirs };
 }
 
+function unexpectedSourceEntries(files, expectedFiles, activeStage, initialDirs) {
+  const extra = [];
+  let rootStat;
+  try { rootStat = files.inspect(PROFILE); } catch { return [PROFILE]; }
+  if (!rootStat) return extra;
+  if (!rootStat.isDirectory()) return [PROFILE];
+  let rootNames;
+  try { rootNames = listDirSafe(files, PROFILE); } catch { return [PROFILE]; }
+  for (const name of rootNames) {
+    const rel = `${PROFILE}/${name}`;
+    if (rel === activeStage) continue;
+    if (name === 'modules' || name === 'hosts') {
+      let subStat;
+      try { subStat = files.inspect(rel); } catch { extra.push(rel); continue; }
+      if (!subStat?.isDirectory()) { extra.push(rel); continue; }
+      let children;
+      try { children = listDirSafe(files, rel); } catch { extra.push(rel); continue; }
+      for (const child of children) {
+        const childRel = `${rel}/${child}`;
+        if (childRel === activeStage || expectedFiles.has(childRel)) continue;
+        extra.push(childRel);
+      }
+      if (!children.length && !initialDirs.has(name) &&
+        ![...expectedFiles].some(p => p.startsWith(`${rel}/`)) &&
+        !activeStage?.startsWith(`${rel}/`)) {
+        extra.push(rel);
+      }
+      continue;
+    }
+    if (!expectedFiles.has(rel)) extra.push(rel);
+  }
+  return extra;
+}
+
 function ghJson(run, endpoint) {
   let reply;
   try { reply = run(['gh', 'api', endpoint]); } catch { return { hold: `gh api ${endpoint} failed` }; }
@@ -278,13 +312,7 @@ export function runContextSync({
     .map(dir => `${PROFILE}/${dir}`);
 
   const outputsChanged = outputChanges.some(c => !sameFile(c.before, c.after));
-  const manifestBefore = files.read(MANIFEST);
-  const manifestAfter = state.raw !== null && !outputsChanged ? manifestBefore : {
-    text: encode(home, outputChanges.map(c => ({
-      path: c.path, before: snapshot(c.before, c.oldSeparator), after: snapshot(c.after, c.separator),
-    })), false),
-    mode: 0o600, gid: egid,
-  };
+  const sourcesChanged = sourceChanges.some(c => !sameFile(c.before, c.after));
   const previousCommit = source.data ? (source.data.commit === commit ? source.data.previousCommit : source.data.commit) : null;
   const sourceStateBefore = files.read(SOURCE);
   const sourceStateAfter = {
@@ -294,12 +322,20 @@ export function runContextSync({
     }),
     mode: 0o600, gid: egid,
   };
+  const nonManifestChanged = sourcesChanged || outputsChanged ||
+    !sameFile(sourceStateBefore, sourceStateAfter) || removeDirs.length > 0;
+  const manifestBefore = files.read(MANIFEST);
+  const manifestAfter = state.raw !== null && !nonManifestChanged ? manifestBefore : {
+    text: encode(home, outputChanges.map(c => ({
+      path: c.path, before: snapshot(c.before, c.oldSeparator), after: snapshot(c.after, c.separator),
+    })), false),
+    mode: 0o600, gid: egid,
+  };
   const sources = sourceChanges.map(c => ({
     path: c.path,
     status: !c.before ? 'add' : !c.after ? 'delete' : sameFile(c.before, c.after) ? 'unchanged' : 'update',
   }));
-  const anyChanged = sourceChanges.some(c => !sameFile(c.before, c.after)) || outputsChanged ||
-    !sameFile(manifestBefore, manifestAfter) || !sameFile(sourceStateBefore, sourceStateAfter) || removeDirs.length > 0;
+  const anyChanged = nonManifestChanged || !sameFile(manifestBefore, manifestAfter);
   const summary = { commit, previousCommit, repo: record.fullName, sources, destinations };
   if (!anyChanged) return { action: 'unchanged', ...summary, gaps: [] };
   if (!apply) return { action: 'preview', ...summary, gaps: [] };
@@ -309,6 +345,8 @@ export function runContextSync({
       sourceState: { before: sourceStateBefore, after: sourceStateAfter },
       manifestChange: { before: manifestBefore, after: manifestAfter },
       removeDirs,
+      checkSources: (fs, expectedFiles, activeStage) =>
+        unexpectedSourceEntries(fs, expectedFiles, activeStage, local.dirs),
     });
   } catch {
     gaps.push('Context sync transaction stopped');
