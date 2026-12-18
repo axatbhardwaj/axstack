@@ -240,3 +240,16 @@ test('an unknown hostname renders the generic line and doctor reports missing', 
   expect(text.split(confirm).length - 1).toBe(1);
   expect(runContext(home, 'doctor', false, undefined, null).hostCard).toBe('missing');
 });
+
+test('doctor reports the local card even when another card is invalid', () => {
+  seedHosts(['io', 'vps']);
+  expect(run('install', 'io').action).toBe('applied');
+  put(`${hosts}/vps.md`, card('vps', { accepts: 'flying' }));
+  const valid = run('doctor', 'io');
+  expect(valid.action).toBe('held');
+  expect(valid.hostCard).toBe('present');
+  put(`${hosts}/io.md`, card('other'));
+  const mismatched = run('doctor', 'io');
+  expect(mismatched.action).toBe('held');
+  expect(mismatched.hostCard).toBe('missing');
+});
