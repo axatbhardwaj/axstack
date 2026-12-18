@@ -36,10 +36,9 @@ const ARDIA_CLI = '$HOME/.local/share/ardia-gpui/ProgramsV3/cli/current/bin/ardi
 //   counts only its own family: `wayland-<digits>` in the runtime dir and
 //   `X<digits>` in the X11 dir, each confirmed as a socket.
 // - Every record is always printed, with `err` when its source failed, so a
-//   missing record always means a damaged sample. Memory prints the raw
-//   MemTotal and MemAvailable lines from one framed read, or `err` for both
-//   when the read failed or either line is missing, repeated or unprintable,
-//   because a source that fails anywhere vouches for nothing.
+//   missing record always means a damaged sample.
+// - Memory is not read here, so heavy-cpu stays unknown until a memory
+//   source is added.
 // - Supplies are enumerated by glob, never by word splitting, and links are
 //   never followed. Only an unmatched glob pattern is skipped, so an entry
 //   that cannot be inspected is reported as `err` instead of vanishing.
@@ -73,9 +72,6 @@ const SCRIPT = [
   'c=0; lv=absent; set +f; for f in /proc/acpi/button/lid/*/state; do if test -e "$f" || test -L "$f"; then c=$((c+1)); if v=$(one "$f"); then lv="$v"; else lv=err; fi; fi; done; set -f; if test "$c" -gt 1; then lv=multiple; fi; o lid "$lv"',
   'if v=$(one /sys/class/dmi/id/chassis_type); then o chassis "$v"; else o chassis err; fi',
   'if v=$(run2 nproc); then o cpus "$v"; else o cpus err; fi',
-  // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
-  'meminfo() { t=err; a=err; body 1 || return 0; case "$b" in *"?"*) return 0;; esac; nt=0; na=0; r=$b; while test -n "$r"; do l=${r%%"$NL"*}; r=${r#*"$NL"}; case "$l" in MemTotal:*) t=$l; nt=$((nt+1));; MemAvailable:*) a=$l; na=$((na+1));; esac; done; if test "$nt" != 1 || test "$na" != 1; then t=err; a=err; fi; }',
-  '{ tr -c "[:print:]$NL" "?" 2>/dev/null < /proc/meminfo; echo "=$?"; } | { meminfo; o mem.total "$t"; o mem.available "$a"; }',
   'P=/sys/class/power_supply',
   'test -d "$P" && ls -1A "$P" >/dev/null 2>&1 && test -x "$P"; o ps.ls "$?"',
   // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
@@ -92,7 +88,6 @@ const RC = '[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5]';
 // At most 15 digits, so every count that passes is a safe integer.
 const COUNT = '0|[1-9][0-9]{0,14}';
 const exact = (source) => new RegExp(`^(?:${source})$`);
-const meminfo = (name) => new RegExp(`^(?:${name}: +(?:${COUNT}) kB|err)$`);
 
 // Every record the probe prints, in its order. Each is required, because the
 // probe always prints it with `err` when its source failed. The supply frame
@@ -114,8 +109,6 @@ const SCHEMA = Object.freeze([
   { key: 'lid', value: /^(?:state: +[a-z]+|absent|err|multiple)$/ },
   { key: 'chassis', value: exact(`${COUNT}|err`) },
   { key: 'cpus', value: exact(`${COUNT}|err`) },
-  { key: 'mem.total', value: meminfo('MemTotal') },
-  { key: 'mem.available', value: meminfo('MemAvailable') },
   { key: 'ps.ls', value: exact(RC) },
 ]);
 
@@ -185,7 +178,6 @@ function allFlags(records, keys) {
 
 // Every count already matched the grammar, so Number() is exact.
 const toCount = (raw) => (raw === undefined || raw === 'err' ? undefined : Number(raw));
-const meminfoCount = (raw) => (raw === 'err' ? undefined : Number(/ (\d+) kB$/.exec(raw)[1]));
 
 // A regular executable file is true only once `methods` exited 0. A present
 // file that did not answer is unknown, because the one-time Allow click may
@@ -266,8 +258,6 @@ const DERIVE = Object.freeze({
   lid: ({ records }) => deriveLid(records),
   ac: (parsed) => deriveAc(parsed),
   cpus: ({ records }) => toCount(records.get('cpus')),
-  'mem.total.kib': ({ records }) => meminfoCount(records.get('mem.total')),
-  'mem.available.kib': ({ records }) => meminfoCount(records.get('mem.available')),
 });
 
 // A new object per fact, so that no two facts share state.
