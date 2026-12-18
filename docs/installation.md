@@ -73,6 +73,15 @@ An invalid card holds, because routing must not read a malformed host fact.
 A missing local card renders `This host: unknown`, because an unknown host
 cannot be routed. Without `hosts/`, the render is unchanged.
 
+Doctor also reports `hostCard` for the card matching the kernel hostname:
+
+- `absent` means no `hosts/` directory and exits 0, because cards are optional.
+- `present` means the local card validates and exits 0, because routing can read it.
+- `missing` means `hosts/` is readable without a valid card for this hostname
+  or the hostname is invalid and adds a gap, because routing cannot place this host.
+- `unreadable` means the home, `hosts/` or the card could not be read safely
+  and adds a gap, because a check that could not run is not a missing card.
+
 Doctor is read-only and reports missing, outdated, locally modified,
 conflicting or current context. Exit 2 indicates a hold, 1 invalid arguments
 and 0 success. All commands accept `--json`. Mutators preview unless given
