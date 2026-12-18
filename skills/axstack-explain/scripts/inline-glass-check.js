@@ -10,9 +10,10 @@ const help = `Usage: bun inline-glass-check.js [--json] [--browser PATH] [--brow
   --browser-no-sandbox Explicitly disable the Chromium process sandbox for trusted local pages.
   --help               Show usage and effects.
 Requires Chromium, Chrome or T3 headless shell. Renders at 360px and 728px in
-light and dark with two sentinel T3 palettes. Samples rest-state styles at load,
-including generated ::before and ::after. A palette-dependent nested mix can
-still contain a literal color.
+light and dark with two sentinel T3 palettes. Paint checks cover computed
+background-color and background-image in the light DOM, including ::before,
+::after and active ::backdrop. Use html_preview to assess other paint, shadow
+DOM and nested frames. Palette-dependent nested mixes can contain literal colors.
 Effects: read-only for the input. Creates and removes a private temporary
 browser profile and renders offline. Authored scripts run in sandboxed frames.
 Exit: 0 pass, 1 usage/read error, 2 findings, 3 Chromium or probe unavailable.`;
@@ -56,7 +57,9 @@ async function findingsFor(chromium, html, browserNoSandbox) {
     const script = `(${inspectPage})(${config},${inspectFrame})`.replaceAll('</script>', '<\\/script>');
     await Bun.write(page, `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}">
 <pre id="result">pending</pre><script>${script}</script>`);
-    const dom = await dumpChromiumPage(chromium, page, { browserNoSandbox, scratch, virtualBudgetMs: 10_000 });
+    // Sandboxed renderers can receive their viewport after host load. Shorter
+    // budgets expired before their animation-frame samples reached the host.
+    const dom = await dumpChromiumPage(chromium, page, { browserNoSandbox, scratch, virtualBudgetMs: 60_000 });
     const output = /<pre id="result" data-status="(?:ok|error)">([^<]+)<\/pre>/.exec(dom);
     if (!output) throw new Error('Chromium did not return a probe result');
     const result = JSON.parse(decodeURIComponent(output[1]));
