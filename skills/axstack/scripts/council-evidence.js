@@ -10,7 +10,7 @@ const HEX = /^[0-9a-f]{64}$/;
 const vendors = '(Claude|GPT|ChatGPT|Gemini|Codex|OpenAI|Anthropic|Google)';
 export const attributionNames = [
   ...vendors.slice(1, -1).split('|'), 'Opus', 'Sonnet', 'Haiku', 'Fable', 'Astra',
-  'Neon', 'Sol', 'Luna', 'Terra', 'Hydrogen', 'Antigravity',
+  'Neon', 'Sol', 'Luna', 'Terra', 'Hydrogen', 'Helium', 'Antigravity',
 ];
 const attributionName = `(?:${attributionNames.join('|')})(?![a-z])`;
 // Keep a credit within one sentence or line, because the next one may mention an unrelated model.
@@ -55,7 +55,8 @@ function checkSeats(kind, seats, expected, errors) {
     const want = MODEL_IDS[expected.models[lab]];
     // Fable may yield to Opus high only with a disclosed fallback.
     const fallback = want === MODEL_IDS.fable && seat.model === MODEL_IDS.opus;
-    if (seat.model !== want && !fallback) errors.push(`${kind} ${lab} must use ${want}, got ${seat.model}`);
+    const legacy = kind === 'proposal' && want === MODEL_IDS.helium && seat.model === MODEL_IDS.hydrogen;
+    if (seat.model !== want && !fallback && !legacy) errors.push(`${kind} ${lab} must use ${want}, got ${seat.model}`);
     if (fallback && !(seat.fallback?.from === want && text(seat.fallback?.reason))) {
       errors.push(`${kind} ${lab} uses Opus without a disclosed Fable fallback`);
     }
