@@ -1,15 +1,15 @@
 {
   "acceptedRevision": "r6",
   "requirements": [
+    "R3",
+    "R9",
     "R1",
     "R2",
-    "R3",
     "R4",
     "R5",
     "R6",
     "R7",
     "R8",
-    "R9",
     "R10",
     "R11",
     "R12",
@@ -210,7 +210,8 @@
         "Invalid name, symlink, incomplete tree and unmanaged extra file each hold with no write",
         "The existing v1 manifest and context-recovery tests stay green",
         "Kill-at-k loop over every write including manifest and source.json converges under recover --apply to all-before or all-after with no lock, also from pending-render where source.json is unchanged",
-        "Rollback on a host without hosts/ leaves no empty hosts/ directory and doctor reports absent"
+        "Rollback on a host without hosts/ leaves no empty hosts/ directory and doctor reports absent",
+        "Journal images compare existence, bytes, mode and gid, and the adoption crash loop asserts modes"
       ],
       "falseSuccess": "Recovery leaves a mixed state, or a crash before the journal is mistaken for an edit.",
       "evidence": [
@@ -258,7 +259,8 @@
         "The check writes nothing in a temporary HOME",
         "Exit 0 with no failures, 2 when a required fact fails, 1 for bad arguments",
         "The local card denies appear as capability facts",
-        "Checkout drift compares HEAD with its upstream ref from ref files without running git"
+        "Checkout drift compares HEAD with its upstream ref from ref files without running git",
+        "Sudo availability uses sudo -Nnv and reports unknown where -N is unsupported, never refreshing credentials"
       ],
       "falseSuccess": "An unreadable source reports pass, or a secret value reaches the output.",
       "evidence": [
