@@ -1,6 +1,6 @@
 import { beforeEach, expect, test } from 'bun:test';
 import {
-  linkSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync,
+  chmodSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { runContext } from '../../src/context.js';
 import { localHostname, parseHostCard, parseHostname } from '../../src/context-hosts.js';
@@ -252,4 +252,18 @@ test('doctor reports the local card even when another card is invalid', () => {
   const mismatched = run('doctor', 'io');
   expect(mismatched.action).toBe('held');
   expect(mismatched.hostCard).toBe('missing');
+});
+
+test('doctor reports hostCard when hosts/ is unsafe or the manifest is corrupt', () => {
+  seedHosts(['io']);
+  expect(run('install', 'io').action).toBe('applied');
+  writeFileSync(`${home}/.local/state/axstack/context/manifest.json`, '{"corrupt":');
+  const corrupt = run('doctor', 'io');
+  expect(corrupt.action).toBe('held');
+  expect(corrupt.hostCard).toBe('present');
+  rmSync(`${home}/.local/state/axstack/context/manifest.json`);
+  chmodSync(`${home}/${hosts}`, 0o775);
+  const unsafe = run('doctor', 'io');
+  expect(unsafe.action).toBe('held');
+  expect(unsafe.hostCard).toBe('missing');
 });
