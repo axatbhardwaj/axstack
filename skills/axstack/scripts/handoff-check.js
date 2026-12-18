@@ -2,7 +2,9 @@
 // and record the decisions. It composes hold-check, tracker-receipt, consent-ref, forge-collect and decision-record
 // and reimplements none of them. The Wait record's typed dependency.pr is the only forge selector. It never grants
 // authority.
-import { readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync,
+  openSync, readFileSync, renameSync, unlinkSync,
+  writeFileSync } from 'node:fs';
 import { parseRequest } from './forge-collect.js';
 import { CLASSES } from './hold-check.js';
 import { decodeUtf8 } from './lib/strict-input.js';
@@ -24,8 +26,10 @@ const help = `Usage:
 Run before a run stops with a hold or a question, so that a source, a script or standing consent answers
 first. Spawns each helper CLI below with the same Bun and never reimplements one.
   --input      one JSON object (- for stdin, at most 6 MiB, strict UTF-8 with no BOM)
-  --decisions  the decision store decision-record.js writes (*.json; see its --help for the file rules). A path that
-               is not *.json or has an empty, . or .. segment is invalid input (exit 1) before any check runs
+  --decisions  decision-record.js store (see its --help for file rules)
+               Use <run-dir>/decisions.json beside progress.md.
+               A non-*.json path or an empty, . or .. segment is
+               invalid input (exit 1) before any check runs.
   --json       print {schemaVersion:1, tool:"handoff-check", mode:"check", terms, grantsAuthority:false}
                instead of text lines "<term> <state> <evidence JSON>" and a final "grantsAuthority false"
 Every argument is parsed before any I/O: an unknown, repeated or valueless flag or a positional exits 1.
@@ -59,9 +63,23 @@ Terms, in this fixed order: ${TERMS.join(', ')} (state pass|fail|unknown|n/a).
            The tracker and untyped leaves never select or veto.
            Trust boundary: a wrong dependency.pr is the producer's defect, and wait-record.js build rejects every
            contradiction its owners can establish.
-  record   decision-record.js record --file <--decisions>. Runs last and runs whatever the other terms say, so
-           that decisions are recorded before any hold or question reaches a parent. An empty list is unknown
-           ("no decision to record") and writes nothing.
+  record   decision-record.js record --file <--decisions>. Runs last
+           to record decisions before a hold or question reaches a
+           parent. An empty list is unknown ("no decision to record")
+           and writes nothing. With a valid waiting-turn record,
+           successful recording also writes the handoff snapshot.
+           If the snapshot write fails, this term fails. Decisions
+           already recorded remain in the store.
+
+Snapshot: replace the final .json in --decisions with .handoff.json.
+  {schemaVersion:1, runId, recordSha256, step, grants, tracker,
+   decisions:[{id, revision}, ...], grantsAuthority:false}
+  recordSha256 hashes the Wait record as UTF-8 JSON with recursively
+  sorted object keys, original array order and no whitespace. step
+  and grants come from hold, with grants defaulting to []. tracker
+  is null or {expect, maxAgeSeconds?, accounts?}. Decisions are the
+  references from this successful batch, including identical retries.
+  The snapshot excludes consent input and tracker receipt bodies.
 A helper that cannot start, exits 1, times out (${TIMEOUT_MS / 1000} s) or prints no valid output is unknown; a
 helper's fail term makes the term fail, else its unknown term makes it unknown. Evidence carries exit codes, term
 names, hold codes and identities only: no message text, receipt or reference value is printed.
@@ -71,7 +89,10 @@ consent-ref reads the clock once and forge-collect reads the forge twice now.
 Files and services: reads --input; spawns hold-check.js, tracker-receipt.js and consent-ref.js (no writes, no
 network), forge-collect.js (two read-only gh api graphql queries, only for a typed dependency.pr, with GH_HOST
 pinned to github.com and GH_ENTERPRISE_TOKEN, GITHUB_ENTERPRISE_TOKEN and GH_REPO removed from its environment) and
-decision-record.js, whose write of --decisions (with its temporary file and PATH.lock) is the only write.
+decision-record.js, which writes --decisions with a temp file and
+PATH.lock. The snapshot uses the same ownership, 0600 regular file
+and parent directory rules. It rejects symlinks and uses a private
+temp file and atomic rename into place.
 No Git, SSH or T3 calls.
 Nothing grants, unblocks or persists consent: output never grants authority and always carries grantsAuthority:false.
 Exit codes: 0 every applicable term passes, 1 invalid input or usage, 2 any fail or unknown (a hold included).`;
@@ -158,6 +179,9 @@ function trackerTerm(tracker) {
 const fold = (s) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
 const samePr = (a, b) => fold(a.repo.owner) === fold(b.repo.owner) && fold(a.repo.name) === fold(b.repo.name) && a.pr === b.pr;
 const prName = (p) => `${p.repo.owner}/${p.repo.name}#${p.pr}`;
+const isWaitingRecord = (record) =>
+  record?.recordType === 'waiting-turn'
+  && validateWaitRecord(record).length === 0;
 const readTarget = CLASSES.get('read-only').target;
 const passed = (holdOut, name) => holdOut?.terms?.find((t) => t.term === name)?.state === 'pass';
 // A closed {repo, number} that forge-collect's own request grammar accepts, else null.
@@ -167,7 +191,9 @@ const typedPr = (v) => (isObject(v) && Object.keys(v).length === 2 && Object.has
 // The pull request this stop may read: {pr} (null for n/a) or {reason} when a precondition or veto holds.
 function forgeScope(hold, holdOut) {
   const record = hold.record, target = hold.step?.target;
-  if (validateWaitRecord(record).length || record.recordType !== 'waiting-turn') return { reason: 'no valid waiting-turn record' };
+  if (!isWaitingRecord(record)) {
+    return { reason: 'no valid waiting-turn record' };
+  }
   if (!passed(holdOut, 'shape') || !passed(holdOut, 'authority-source')) return { reason: 'hold-check shape or authority-source did not pass' };
   if (!Object.hasOwn(record.dependency, 'pr')) return { reason: 'legacy record: no dependency.pr' };
   if (!readTarget(target)) return { reason: 'step.target is not a typed read target' };
@@ -216,18 +242,104 @@ function consentTerm(consent, holdOut) {
   return term('consent', 'unknown', { reference: ref.state, ...ref.evidence, ...note });
 }
 
-function recordTerm(decisions, file) {
-  if (!decisions.length) return term('record', 'unknown', { missing: 'no decision to record' });
-  const r = spawn('decision-record', ['record', '--file', file, '--input', '-'], { decisions });
-  return fromHelper('record', r, { written: r.out?.written ?? false, added: r.out?.added ?? [] });
+function canonicalJson(value) {
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(',')}]`;
+  }
+  if (!isObject(value)) return JSON.stringify(value);
+  const fields = Object.keys(value).sort().map((key) =>
+    `${JSON.stringify(key)}:${canonicalJson(value[key])}`);
+  return `{${fields.join(',')}}`;
 }
 
-/** Run every applicable check, report them in the fixed order and record the decisions last. */
+function snapshotParent(path) {
+  const st = lstatSync(path);
+  if (!st.isDirectory() || st.uid !== process.getuid()
+    || (st.mode & 0o022) !== 0) {
+    throw new Error('unsafe snapshot parent');
+  }
+  return st;
+}
+
+function snapshotFile(path) {
+  const st = lstatSync(path, { throwIfNoEntry: false });
+  if (st && (!st.isFile() || st.uid !== process.getuid()
+    || (st.mode & 0o777) !== 0o600)) throw new Error('unsafe snapshot');
+  return st;
+}
+
+const sameEntry = (a, b) => a?.ino === b?.ino && a?.dev === b?.dev;
+
+function writeSnapshot(file, data) {
+  const path = `${file.slice(0, -5)}.handoff.json`;
+  const parent = path.includes('/')
+    ? path.slice(0, path.lastIndexOf('/')) || '/' : '.';
+  const dir = snapshotParent(parent);
+  const previous = snapshotFile(path);
+  const temp = `${parent}/.handoff-${crypto.randomUUID()}.tmp`;
+  const bytes = Buffer.from(`${JSON.stringify(data)}\n`);
+  const flags = constants.O_WRONLY | constants.O_CREAT
+    | constants.O_EXCL | constants.O_NOFOLLOW;
+  const fd = openSync(temp, flags, 0o600);
+  try {
+    let written;
+    try {
+      writeFileSync(fd, bytes);
+      fsyncSync(fd);
+      written = fstatSync(fd);
+      if (written.size !== bytes.length) throw new Error('short write');
+    } finally {
+      closeSync(fd);
+    }
+    if (!sameEntry(dir, snapshotParent(parent))
+      || !sameEntry(written, snapshotFile(temp))
+      || !sameEntry(previous, snapshotFile(path))) {
+      throw new Error('snapshot path changed while writing');
+    }
+    renameSync(temp, path);
+  } catch (error) {
+    unlinkSync(temp);
+    throw error;
+  }
+}
+
+function recordTerm(input, file) {
+  const { decisions, hold: { record, step, grants }, tracker } = input;
+  if (!decisions.length) return term('record', 'unknown', { missing: 'no decision to record' });
+  const r = spawn('decision-record', ['record', '--file', file, '--input', '-'], { decisions });
+  const result = fromHelper('record', r, {
+    written: r.out?.written ?? false, added: r.out?.added ?? [],
+  });
+  if (result.state !== 'pass' || !isWaitingRecord(record)) {
+    return result;
+  }
+  try {
+    if (step === undefined) throw new Error('snapshot needs hold.step');
+    const recordSha256 = new Bun.CryptoHasher('sha256')
+      .update(canonicalJson(record)).digest('hex');
+    const { expect, maxAgeSeconds, accounts } = tracker ?? {};
+    writeSnapshot(file, {
+      schemaVersion: 1, runId: record.runId, recordSha256, step,
+      grants: grants ?? [],
+      tracker: tracker ? { expect, maxAgeSeconds, accounts } : null,
+      decisions: decisions.map(({ id, revision }) => ({
+        id, revision,
+      })),
+      grantsAuthority: false,
+    });
+  } catch {
+    return term('record', 'fail', { ...result.evidence,
+      reason: 'handoff snapshot could not be written' });
+  }
+  return result;
+}
+
+/** Run every check in order, then record decisions and the snapshot. */
 export function handoff(data, file) {
   const input = parseInput(data);
   const hold = holdTerm(input.hold);
   const terms = [hold.t, trackerTerm(input.tracker), consentTerm(input.consent, hold.out), forgeCheck(input, hold.out),
-    recordTerm(input.decisions, file)];
+    recordTerm(input, file)];
   return { schemaVersion: 1, tool: 'handoff-check', mode: 'check', terms, grantsAuthority: false };
 }
 
