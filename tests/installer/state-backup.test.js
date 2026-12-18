@@ -1179,9 +1179,12 @@ test('cli help documents flags and effects, and bad arguments exit 1', () => {
   for (const name of ['XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'GH_TOKEN', 'GITHUB_TOKEN']) {
     expect(help.output.replace(/\s+/g, ' ')).toContain(name);
   }
-  for (const name of ['XDG config', 'XDG_CONFIG_HOME', 'GH_CONFIG_DIR']) {
-    expect(help.output.replace(/\s+/g, ' ')).not.toContain(name);
-  }
+  // The allowlist names no caller config directory; the gh config directory is pinned from the real HOME.
+  const flat = help.output.replace(/\s+/g, ' ');
+  expect(flat).toContain('(PATH, HOME, TMPDIR, USER, XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS, GH_TOKEN and GITHUB_TOKEN)');
+  expect(flat).toContain("A caller's gh config directory");
+  expect(flat).toContain('GH_CONFIG_DIR=~/.config/gh from the real HOME');
+  for (const name of ['XDG config', 'XDG_CONFIG_HOME']) expect(flat).not.toContain(name);
   expect(runCli('state', 'backup', '--force').code).toBe(1);
   expect(runCli('state', 'restore').code).toBe(1);
   expect(runCli('state', 'backup', '--apply', '--apply').code).toBe(1);
