@@ -88,8 +88,9 @@ Allow list: a pointer is non-PR only when it fully matches one of these closed g
   matches its token grammar (repo token/token, ref token segments joined by /, path token segments with dotted
   token extensions), because a slug or refname such as pull/8 or pull/8/head can carry a PR; otherwise it is
   unresolved. Any other target shape is untyped and its string leaves are pointers; a pr key in it is unresolved,
-  and so is a PR-like key. Untyped paths use schema names (repo, ref, path, pr, runId), [key N] for other keys and
-  [i] for array entries, so no key text reaches the output. Prose is never read.
+  and so is a PR-like key or a number under pr, number or a PR-like key at any depth. Untyped paths use schema
+  names (repo, ref, path, pr, runId), [key N] for other keys and [i] for array entries, so no key text reaches the
+  output. Prose is never read.
 Strict input: lib/strict-input.js supplies these rows; none trims, case-folds, percent-decodes or normalizes.
     decodeUtf8   --input is decoded with a fatal UTF-8 decoder; invalid UTF-8 or a BOM is invalid input (exit 1)
     repoSlug     owner/name with GitHub's rules (owner 1-39 alphanumerics with single inner hyphens; name
@@ -307,18 +308,22 @@ function typedTarget(target) {
 
 // An untyped step target is walked with fixed path components: its schema names (repo, ref, path, pr, runId) or
 // [key N] for any other key and [i] for array entries, so that no key text from the input reaches the output.
-// String leaves are pointers, and a PR-like key holds by the typed-field check.
+// String leaves are pointers, and a PR-like key holds by the typed-field check. A number under pr, number or another
+// PR-like key (array entries keep their key) names a pull request, so it holds too; a numeric string is already a
+// pointer outside the allow list.
 const TARGET_KEYS = ['repo', 'ref', 'path', 'pr', 'runId'];
-function untypedTarget(value, path, pointers, held) {
+const prKeyName = (key) => key === 'pr' || key === 'number' || prLike(key);
+function untypedTarget(value, path, pointers, held, key = null) {
   if (Array.isArray(value)) {
-    for (const [i, v] of value.entries()) untypedTarget(v, `${path}[${i}]`, pointers, held);
+    for (const [i, v] of value.entries()) untypedTarget(v, `${path}[${i}]`, pointers, held, key);
   } else if (isObject(value)) {
-    for (const [n, [key, v]] of Object.entries(value).entries()) {
-      const at = `${path}.${TARGET_KEYS.includes(key) ? key : `[key ${n}]`}`;
-      if (!TARGET_KEYS.includes(key) && prLike(key)) held.push(at);
-      untypedTarget(v, at, pointers, held);
+    for (const [n, [name, v]] of Object.entries(value).entries()) {
+      const at = `${path}.${TARGET_KEYS.includes(name) ? name : `[key ${n}]`}`;
+      if (!TARGET_KEYS.includes(name) && prLike(name)) held.push(at);
+      untypedTarget(v, at, pointers, held, name);
     }
   } else if (typeof value === 'string') pointers.push([path, value]);
+  else if (typeof value === 'number' && key !== null && prKeyName(key)) held.push(path);
   return { pointers, held };
 }
 
