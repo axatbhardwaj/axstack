@@ -676,8 +676,7 @@ test('an unreadable remote holds instead of starting a new history', () => {
   expect(ran('commit-tree')).toBe(false);
 });
 
-// Runs the real CLI in a child whose node:fs is wrapped by `prelude`, so faults that root cannot
-// produce with permission bits (EACCES) or races (a swapped inode) are deterministic.
+// Runs the CLI in a child whose node:fs `prelude` wraps, so root-proof faults and races are deterministic.
 function runFaulted(prelude, ...args) {
   const entry = `${tmp}/entry-${calls.length}-${Math.random().toString(36).slice(2)}.mjs`;
   writeFileSync(entry, `import fs from 'node:fs';
@@ -906,15 +905,13 @@ test('control characters in walked names cannot forge text output lines', () => 
 // Runs the CLI preview with node:fs wrapped: `spy(name, path, result, args)` sees every call after it returns.
 function spyWalk(spy) {
   return runFaulted(`const OUT = [];
-const { O_DIRECTORY } = real.constants;
 const wrap = name => (path, ...rest) => { const result = real[name](path, ...rest); (${spy})(name, String(path), result, rest, OUT); return result; };
 mock.module('node:fs', () => ({ ...real, ...Object.fromEntries(['openSync', 'readdirSync', 'lstatSync', 'statSync', 'readFileSync'].map(n => [n, wrap(n)])) }));
 process.on('exit', () => real.writeFileSync(${JSON.stringify(`${tmp}/spy.json`)}, JSON.stringify(OUT)));`, 'state', 'backup', '--json');
 }
 const spied = () => JSON.parse(readFileSync(`${tmp}/spy.json`, 'utf8'));
 
-// Each swap replaces the parent, the root or an intermediate directory with a link to, or a move of, an
-// outside copy once the walk is inside; `restore` puts it back at the next file. No outside inode is read.
+// Each swap links or moves an outside copy over the parent, root or `runs` mid-walk; no outside inode is read.
 const SWAPS = { parent: ['.local/state', 'state'], root: [STATE, 'state/axstack'], intermediate: [`${STATE}/runs`, 'state/axstack/runs'] };
 for (const [name, [target, source]] of Object.entries(SWAPS)) {
   for (const how of ['link', 'dir']) {
@@ -926,21 +923,17 @@ for (const [name, [target, source]] of Object.entries(SWAPS)) {
           writeFileSync(`${lab}/${path}`, 'OUTSIDE\n', { mode: 0o600 });
         }
         const outside = defaultRun(['find', `${lab}/state`, '-printf', '%D:%i\n']).stdout.split('\n').filter(Boolean);
-        const [at, src] = [`${home}/${target}`, `${lab}/${source}`];
-        const swap = how === 'link' ? `real.renameSync(${JSON.stringify(at)}, ${JSON.stringify(`${at}-moved`)}); real.symlinkSync(${JSON.stringify(src)}, ${JSON.stringify(at)});`
-          : `real.renameSync(${JSON.stringify(at)}, ${JSON.stringify(`${at}-moved`)}); real.renameSync(${JSON.stringify(src)}, ${JSON.stringify(at)});`;
-        const back = how === 'link' ? `real.unlinkSync(${JSON.stringify(at)}); real.renameSync(${JSON.stringify(`${at}-moved`)}, ${JSON.stringify(at)});`
-          : `real.renameSync(${JSON.stringify(at)}, ${JSON.stringify(src)}); real.renameSync(${JSON.stringify(`${at}-moved`)}, ${JSON.stringify(at)});`;
-        // Listings run root, runs, r1, voa. Each swap fires at the first lstat after listing its target,
-        // once any check made right after the listing has passed.
-        const trigger = name === 'intermediate' ? 2 : 1;
+        const [q, at, src] = [JSON.stringify, `${home}/${target}`, `${lab}/${source}`];
+        const swap = `real.renameSync(${q(at)}, ${q(`${at}-moved`)}); real.${how === 'link' ? 'symlinkSync' : 'renameSync'}(${q(src)}, ${q(at)});`;
+        const back = `${how === 'link' ? `real.unlinkSync(${q(at)})` : `real.renameSync(${q(at)}, ${q(src)})`}; real.renameSync(${q(`${at}-moved`)}, ${q(at)});`;
+        // Fire at the first lstat after listing the target (root, then runs), past any listing check.
         const { code, output } = spyWalk(`(n, path, result, rest, OUT) => {
   const ids = ${JSON.stringify(outside)};
   const st = n === 'openSync' ? real.fstatSync(result) : n === 'readdirSync' ? real.statSync(path) : null;
   if (st && ids.includes(\`\${st.dev}:\${st.ino}\`)) OUT.push(path);
   globalThis.lists ??= 0;
   if (n === 'readdirSync' && ++globalThis.lists === 3 && ${restore}) { ${back} }
-  else if (n === 'lstatSync' && globalThis.lists === ${trigger} && !globalThis.swapped) { globalThis.swapped = true; ${swap} }
+  else if (n === 'lstatSync' && globalThis.lists === ${name === 'intermediate' ? 2 : 1} && !globalThis.swapped) { globalThis.swapped = true; ${swap} }
 }`);
         expect([0, 2]).toContain(code);
         expect(JSON.parse(output).action).toBeDefined();
@@ -958,8 +951,7 @@ test('after HOME opens, every walk path goes through /proc/self/fd with O_NOFOLL
   expect(code).toBe(0);
   const seen = spied();
   const { O_NOFOLLOW, O_DIRECTORY, O_NONBLOCK } = constants;
-  // .local, state and axstack, then runs, r1 and voa.
-  expect(seen.filter(([n, , flags]) => n === 'openSync' && flags & O_DIRECTORY).length).toBe(6);
+  expect(seen.filter(([n, , flags]) => n === 'openSync' && flags & O_DIRECTORY).length).toBe(6); // 3 chain + 3 walk
   expect(seen.filter(([n, , flags]) => n === 'openSync' && flags & O_NONBLOCK).length).toBe(3);
   for (const [, path, flags] of seen) {
     expect(path).toStartWith('/proc/self/fd/');
