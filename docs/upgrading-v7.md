@@ -25,7 +25,7 @@ a probe fails, or a hostile input now passes.
 | `forge-collect.js` live read of a GitHub managed user's repository (`alex_octo`) | 0 | 1 | Save both reads and run `collect --input` |
 | `forge-collect.js` owner or number that GitHub refuses | 2 | 1 | Pass a real `owner/name` and a number of at most 15 digits |
 | `hold-check.js` on a record with a `dependency.pr`, typed or `null` | 2 | 0 | None: 7.0.0 accepts the field `build` writes |
-| `hold-check.js` on a paused record with a `dependency.pr` | 2 | 2, shape now passes | None |
+| `hold-check.js` on a record with a `dependency.pr` that still holds (paused, `explicit-pause`, or no `step.assumption`) | 2 | 2, new shape or `holdCode` | None |
 | `--help` of `forge-collect.js`, `hold-check.js` and `wait-record.js` | 0 | 0, new text | None |
 | `axstack host -h`, or `host` with other flags and `--help` | 0 | 1 | Run `axstack host --help` alone |
 | `axstack host check --help` | 1 | 0 | None |
@@ -1052,8 +1052,10 @@ bun skills/axstack/scripts/hold-check.js classify --input hold-pr.json --json
 "decision":"reversible-step"
 ```
 
-A paused record still holds with exit 2, but its shape now passes, so that
-the pause is the only reason for the hold.
+Three records that carry such a `dependency.pr` still hold with exit 2, but
+their output changed, because 7.0.0 no longer counts the key as unknown. A
+record paused with `pause: true` now passes the shape check, so that the pause
+is the only reason for the hold.
 
 ```json hold-pr-paused.json
 {
@@ -1129,6 +1131,164 @@ bun skills/axstack/scripts/hold-check.js classify --input hold-pr-paused.json --
 
 ```text
 "term":"shape","state":"pass"
+```
+
+A record with `waitKind: "explicit-pause"` still fails the shape check, now only
+for its wait kind and no longer for the key.
+
+```json hold-pr-explicit-pause.json
+{
+  "record": {
+    "schemaVersion": 2,
+    "recordType": "waiting-turn",
+    "runId": "run-B",
+    "recordedAt": "2026-12-11T10:00:00Z",
+    "conditionId": "cond-1",
+    "waitKind": "explicit-pause",
+    "diagnosis": "none",
+    "pause": false,
+    "dependency": {
+      "kind": "delegated-tasks",
+      "id": "task-1",
+      "evidence": [
+        "record.md"
+      ],
+      "pr": null
+    },
+    "owner": {
+      "host": "io",
+      "environmentId": "env-1",
+      "threadId": "thr-1",
+      "threadLink": "t3-thread://thr-1"
+    },
+    "lastMeaningfulProgress": {
+      "at": "2026-12-11T09:00:00Z",
+      "evidence": "commit-abc"
+    },
+    "authority": {
+      "scope": "read-only",
+      "evidence": "issue-864"
+    },
+    "nextAction": {
+      "action": "Revalidate checks",
+      "mode": "read-only",
+      "evidence": "issue-864"
+    },
+    "wake": {
+      "mechanism": "native-event",
+      "id": null,
+      "scope": "delegated task completion"
+    },
+    "nextEligibleCheck": null,
+    "lifetime": {
+      "scope": "run",
+      "expiresAt": "2026-12-12T10:00:00Z"
+    },
+    "cleanupOwner": {
+      "host": "io",
+      "environmentId": "env-1",
+      "threadId": "thr-1",
+      "threadLink": "t3-thread://thr-1"
+    }
+  },
+  "step": {
+    "class": "read-only",
+    "target": {
+      "repo": "o/r",
+      "path": "README.md"
+    },
+    "undo": [],
+    "assumption": "the file exists"
+  },
+  "grants": []
+}
+```
+
+```sh exit=2 before=2 case=hold-pr-explicit-pause
+bun skills/axstack/scripts/hold-check.js classify --input hold-pr-explicit-pause.json --json
+```
+
+```text
+"evidence":"record.waitKind is outside its closed set"}
+```
+
+A step without the optional `assumption` held on 6.0.0 with `holdCode`
+`"consent"`, from the failed shape. 7.0.0 holds it with `holdCode` `null`,
+because only the missing assumption keeps it from proceeding.
+
+```json hold-pr-no-assumption.json
+{
+  "record": {
+    "schemaVersion": 2,
+    "recordType": "waiting-turn",
+    "runId": "run-B",
+    "recordedAt": "2026-12-11T10:00:00Z",
+    "conditionId": "cond-1",
+    "waitKind": "active-worker",
+    "diagnosis": "none",
+    "pause": false,
+    "dependency": {
+      "kind": "delegated-tasks",
+      "id": "task-1",
+      "evidence": [
+        "record.md"
+      ],
+      "pr": null
+    },
+    "owner": {
+      "host": "io",
+      "environmentId": "env-1",
+      "threadId": "thr-1",
+      "threadLink": "t3-thread://thr-1"
+    },
+    "lastMeaningfulProgress": {
+      "at": "2026-12-11T09:00:00Z",
+      "evidence": "commit-abc"
+    },
+    "authority": {
+      "scope": "read-only",
+      "evidence": "issue-864"
+    },
+    "nextAction": {
+      "action": "Revalidate checks",
+      "mode": "read-only",
+      "evidence": "issue-864"
+    },
+    "wake": {
+      "mechanism": "native-event",
+      "id": null,
+      "scope": "delegated task completion"
+    },
+    "nextEligibleCheck": null,
+    "lifetime": {
+      "scope": "run",
+      "expiresAt": "2026-12-12T10:00:00Z"
+    },
+    "cleanupOwner": {
+      "host": "io",
+      "environmentId": "env-1",
+      "threadId": "thr-1",
+      "threadLink": "t3-thread://thr-1"
+    }
+  },
+  "step": {
+    "class": "read-only",
+    "target": {
+      "repo": "o/r",
+      "path": "README.md"
+    },
+    "undo": []
+  },
+  "grants": []
+}
+```
+
+```sh exit=2 before=2 case=hold-pr-no-assumption
+bun skills/axstack/scripts/hold-check.js classify --input hold-pr-no-assumption.json --json
+```
+
+```text
+"holdCode":null
 ```
 
 `build` writes `dependency.pr: null` for a wait on something other than a pull
@@ -1318,14 +1478,17 @@ The npm `axstack` bin is now `bin/axstack-entry.js`, whose shebang is
 such as GNU coreutils before 8.30 (Ubuntu 18.04, CentOS 7) or BusyBox (Alpine
 without coreutils), rejects that line before Bun starts. GNU exits 125 and
 BusyBox exits 1. The probes `bin-gnu-old-env` and `bin-busybox-env` run both
-versions' shebang under each, and a control runs it under current GNU `env`. Install GNU coreutils 8.30 or
+versions' shebang line under a simulated `env` that rejects `-S` with that
+exit code, matching real GNU coreutils 8.29 and BusyBox 1.37.0, and a control
+runs it under the host's GNU `env`. Install GNU coreutils 8.30 or
 later, or run `bun <package>/bin/axstack.js` directly.
 
 ## Malformed and hostile input
 
-Malformed or hostile inputs that 6.0.0 accepted now hold (exit 2) or fail
-(exit 1). Each class covers every input on its channel and every caller of the
-changed check, so that another member of a class needs no new case.
+Malformed or hostile inputs that 6.0.0 accepted now hold (exit 2), fail
+(exit 1), or, for a working-directory `bunfig.toml`, no longer take effect.
+Each class covers every input on its channel and every caller of the changed
+check, so that another member of a class needs no new case.
 
 | Class | Channel | What 7.0.0 does | Probe |
 |---|---|---|---|
