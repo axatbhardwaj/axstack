@@ -13,7 +13,8 @@ const STATE_DIR = '.local/state/axstack';
 const HOST = /^[a-z0-9][a-z0-9-]*$/;
 // git ignores user and system config (an owned empty GIT_CONFIG_GLOBAL) and uses only the gh helper.
 const GIT = ['git', '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential',
-  '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
+  '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
+  '-c', 'http.followRedirects=false'];
 const SKIP_DIRS = new Set(['backups', 'context', 'orig', 'node_modules', '.git', '.cache', '__pycache__',
   '.venv', 'target', 'dist']);
 const BACKUP_SUFFIX = /(?:\.(?:orig|bak|old|backup|save|prev|tmp)|~|[.-]\d[\d.:tz-]*)$/;
@@ -34,16 +35,19 @@ lists and reads only through held descriptors. It keeps UTF-8 text files with
 no NUL byte, read once; a change to device, inode, size, mtime or ctime holds.
 It skips archives, caches, .git trees, writer backups, instruction, settings
 and credential copies, and settings-export JSON. A file over 1 MiB is listed
-and skipped; over 100 MiB in total holds. A secret scan holds on any hit and
-prints path:line rule only.
+and skipped; over 100 MiB in total holds. A secret scan of contents and path
+names holds on any hit and prints path:line rule only; a path with a finding
+shows as <redacted path N>.
 
 Flags:
   --apply  Verify the binding with \`gh api repos/<fullName>\` (id, owner.id,
            full_name, private, not a fork) before ls-remote, fetch and push.
            In an owned 0700 temporary directory, run git with
            GIT_CONFIG_GLOBAL set to an empty file, GIT_CONFIG_NOSYSTEM=1, no
-           hooks or fsmonitor, an empty template and only the gh credential
-           helper. Stage the exact selected bytes with hash-object
+           hooks or fsmonitor, http.followRedirects=false, an empty template,
+           an empty HOME so that .netrc is never read, and only the gh
+           credential helper with GH_CONFIG_DIR=~/.config/gh from the real
+           HOME. Stage the exact selected bytes with hash-object
            --no-filters, check the staged tree and blobs, commit once and
            push without force.
   --json   Print the result as JSON.
@@ -319,7 +323,7 @@ function stage({ files, contents, git, blobs, limits }) {
 }
 
 /** Stages the selection on top of the host branch, then commits and pushes once. */
-function push({ record, host, files, contents, run, remoteUrl, tmpdir, now, limits }) {
+function push({ home, record, host, files, contents, run, remoteUrl, tmpdir, now, limits }) {
   const repo = record.fullName;
   const branch = `refs/heads/host/${host}`;
   const url = remoteUrl(repo);
@@ -328,7 +332,10 @@ function push({ record, host, files, contents, run, remoteUrl, tmpdir, now, limi
   const base = mkdtempSync(`${tmpdir}/axstack-state-`);
   const work = `${base}/repo`;
   const blobs = `${base}/blobs`;
+  // git gets an empty private HOME, so that it never reads .netrc or other files there. The gh credential
+  // helper still finds the real gh config through GH_CONFIG_DIR built from the validated HOME.
   const env = {
+    HOME: `${base}/home`, GH_CONFIG_DIR: `${home}/.config/gh`,
     GIT_CONFIG_GLOBAL: `${base}/gitconfig`, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0',
     GIT_AUTHOR_NAME: `axstack state backup ${host}`, GIT_AUTHOR_EMAIL: 'axstack-state-backup@localhost',
     GIT_COMMITTER_NAME: `axstack state backup ${host}`, GIT_COMMITTER_EMAIL: 'axstack-state-backup@localhost',
@@ -338,6 +345,7 @@ function push({ record, host, files, contents, run, remoteUrl, tmpdir, now, limi
   const git = (args, input) => run([...GIT, ...args], { cwd: work, env, ...(input === undefined ? {} : { input }) });
   try {
     writeFileSync(env.GIT_CONFIG_GLOBAL, '', { mode: 0o600 });
+    mkdirSync(env.HOME, { mode: 0o700 });
     mkdirSync(work, { mode: 0o700 });
     mkdirSync(blobs, { mode: 0o700 });
     // An empty template keeps sample hooks and template config out of the temporary repository.
@@ -410,7 +418,7 @@ export function stateBackup({
   if (verified.hold) return { ...result, action: 'hold', holds: [verified.hold] };
   let outcome;
   try {
-    outcome = push({ record, host, files, contents, run, remoteUrl, tmpdir, now, limits });
+    outcome = push({ home, record, host, files, contents, run, remoteUrl, tmpdir, now, limits });
   } catch (error) {
     outcome = { hold: `state backup failed (${errorReason(error)})` };
   }
