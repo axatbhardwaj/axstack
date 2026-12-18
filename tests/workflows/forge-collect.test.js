@@ -2,6 +2,7 @@ import { afterAll, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { collect as evaluate } from '../../skills/axstack/scripts/forge-collect.js';
 import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
+import { applyLookalike, LOOKALIKES } from './fixtures/strict-input-lookalikes.js';
 
 const root = `${import.meta.dir}/../..`;
 const cli = `${root}/skills/axstack/scripts/forge-collect.js`;
@@ -675,4 +676,127 @@ for (const [name, request] of [['undefined', undefined], ['null', null], ['a val
   test(`request: exported collect with ${name} keeps the clean result`, () => {
     expect(evaluate(cleanPair(), request)).toMatchObject({ blockers: [], reads: { pullRequest: null, recheck: null } });
   });
+}
+
+// Returned fields pass the shared grammar before any comparison, and owner/name fold ASCII A-Z only, so a
+// Unicode letter whose case mapping lands on ASCII (the Kelvin sign) never matches.
+const kelvin = { out: JSON.stringify(liveRead({ url: 'https://github.com/example/kit/pull/7' }, 'example/\u212Ait')) };
+const kitRequest = ['--repo', 'example/kit', '--pr', '7'];
+for (const [where, calls] of [['the first read', { pr: kelvin, recheck: { out: kelvin.out.replace('\u212A', 'k') } }],
+  ['the re-read', { pr: { out: kelvin.out.replace('\u212A', 'k') }, recheck: kelvin }], ['both reads', { pr: kelvin, recheck: kelvin }]]) {
+  test(`returned fields: a Kelvin-sign nameWithOwner on ${where} exits 2 naming repository`, () => {
+    const { code, data, stdout } = live(calls, kitRequest);
+    const failed = Object.values(data.reads).filter(Boolean);
+    expect([code, failed.length > 0, failed.every(read => read === 'returned pull request mismatch: repository')])
+      .toEqual([2, true, true]);
+    expect(stdout).not.toContain('\u212A');
+  });
+}
+
+// One read built from identity fields; the rest of the snapshot is the clean fixture.
+const identity = ({ nameWithOwner, url, number = 7 }) => ({ data: { repository: { nameWithOwner,
+  pullRequest: pullRequest({ number, url }) } } });
+const canonicalUrl = (owner, name, pr = '7') => `https://github.com/${owner}/${name}/pull/${pr}`;
+const PLACEMENTS = ['first read', 're-read', 'both reads'];
+const place = (where, bad, good) => ({ pullRequest: where === 're-read' ? good : bad, recheck: where === 'first read' ? good : bad });
+// Pass means the placed read(s) did not fail, and on both reads that nothing blocks.
+const passed = (result, where) => (where === 're-read' ? result.reads.recheck === null
+  : where === 'first read' ? result.reads.pullRequest === null : result.blockers.length === 0);
+
+for (const [name, number] of [['a string', '7'], ['a fraction', 7.5], ['zero', 0], ['a negative', -7],
+  ['sixteen digits', 1e15], ['null', null], ['an array', [7]]]) {
+  for (const where of PLACEMENTS) {
+    test(`returned fields: number as ${name} on ${where} fails that read naming number`, () => {
+      const good = identity({ nameWithOwner: 'example/repo', url: canonicalUrl('example', 'repo') });
+      const result = evaluate(place(where, identity({ nameWithOwner: 'example/repo', url: canonicalUrl('example', 'repo'), number }),
+        good), { repo: 'example/repo', number: 7 });
+      expect(passed(result, where)).toBe(false);
+      expect(Object.values(result.reads).filter(Boolean)[0]).toStartWith('returned pull request mismatch: number');
+    });
+  }
+}
+
+// Look-alike bases share k, s and i, so the shared vectors collide with them under lower- and upper-case folds.
+const BASES = [['kit', 'sit'], ['ink', 'oak']];
+const SLOTS = [
+  ['nameWithOwner owner', 'repository', (owner, name, bad) => ({ nameWithOwner: `${bad(owner)}/${name}`, url: canonicalUrl(owner, name) })],
+  ['nameWithOwner name', 'repository', (owner, name, bad) => ({ nameWithOwner: `${owner}/${bad(name)}`, url: canonicalUrl(owner, name) })],
+  ['url owner', 'url', (owner, name, bad) => ({ nameWithOwner: `${owner}/${name}`, url: canonicalUrl(bad(owner), name) })],
+  ['url name', 'url', (owner, name, bad) => ({ nameWithOwner: `${owner}/${name}`, url: canonicalUrl(owner, bad(name)) })],
+  ['url digits', 'url', (owner, name, bad) => ({ nameWithOwner: `${owner}/${name}`, url: canonicalUrl(owner, name, bad('7')) })],
+];
+for (const [owner, name] of BASES) {
+  const request = { repo: `${owner}/${name}`, number: 7 };
+  const good = identity({ nameWithOwner: `${owner}/${name}`, url: canonicalUrl(owner, name) });
+  for (const [slot, field, build] of SLOTS) {
+    for (const where of PLACEMENTS) {
+      test(`look-alikes: every shared vector in ${slot} of ${owner}/${name} on ${where} fails naming ${field} and no value`, () => {
+        const leaks = [];
+        for (const vector of LOOKALIKES) {
+          const read = identity(build(owner, name, value => applyLookalike(vector, value)));
+          const result = evaluate(place(where, read, good), request);
+          const reason = Object.values(result.reads).find(Boolean);
+          const shown = JSON.stringify(result);
+          if (passed(result, where) || reason !== `returned pull request mismatch: ${field}` || shown.includes(`${owner}/`)
+            || shown.includes(`/${name}`)) leaks.push(vector.name);
+        }
+        expect(leaks).toEqual([]);
+      });
+    }
+  }
+  test(`look-alikes: ASCII case variants of ${owner}/${name} pass on both reads`, () => {
+    const upper = `${owner.toUpperCase()}/${name[0].toUpperCase()}${name.slice(1)}`;
+    const read = identity({ nameWithOwner: upper, url: canonicalUrl(`${owner[0].toUpperCase()}${owner.slice(1)}`, name.toUpperCase()) });
+    expect(evaluate({ pullRequest: read, recheck: read }, request).blockers).toEqual([]);
+    expect(evaluate({ pullRequest: good, recheck: good }, { repo: upper, number: 7 }).blockers).toEqual([]);
+  });
+}
+
+// Oracle sweep: every UTF-16 code unit at every owner and name position, in nameWithOwner and in the URL. A read
+// passes only when the value is ASCII-fold-equal to the request. The oracle folds by code and shares nothing with
+// the collector, so a lower-case, upper-case or NFKC comparator fails it.
+const asciiLower = unit => (unit >= 0x41 && unit <= 0x5a ? unit + 0x20 : unit);
+const SNAPSHOT = pullRequest();
+const fastRead = (nameWithOwner, url) => ({ data: { repository: { nameWithOwner, pullRequest: { ...SNAPSHOT, url } } } });
+for (const [owner, name] of BASES) {
+  const slug = `${owner}/${name}`, request = { repo: slug, number: 7 }, good = fastRead(slug, canonicalUrl(owner, name));
+  for (const [field, build] of [['nameWithOwner', (o, n) => fastRead(`${o}/${n}`, canonicalUrl(owner, name))],
+    ['url', (o, n) => fastRead(slug, canonicalUrl(o, n))]]) {
+    for (const where of PLACEMENTS) {
+      test(`oracle: every code unit at every owner and name position of ${field} for ${slug} on ${where}`, () => {
+        const wrong = [];
+        for (let position = 0; position < slug.length; position++) {
+          if (position === owner.length) continue;
+          const original = asciiLower(slug.charCodeAt(position));
+          for (let unit = 0; unit <= 0xffff; unit++) {
+            const value = slug.slice(0, position) + String.fromCharCode(unit) + slug.slice(position + 1);
+            const read = build(value.slice(0, owner.length), value.slice(owner.length + 1));
+            if (passed(evaluate(place(where, read, good), request), where) !== (asciiLower(unit) === original)) {
+              wrong.push(`${position}:U+${unit.toString(16).padStart(4, '0')}`);
+            }
+          }
+        }
+        expect([wrong.length, wrong.slice(0, 8)]).toEqual([0, []]);
+      }, 120_000);
+    }
+  }
+}
+
+// gh stdout is decoded as strict UTF-8, so invalid bytes or a byte order mark fail that read with a fixed reason
+// instead of becoming U+FFFD that both reads agree on.
+const UTF8_REASON = 'unavailable: gh output is not valid UTF-8';
+const cleanJson = JSON.stringify(liveRead());
+const cut = cleanJson.indexOf('Synthetic');
+const withBytes = bytes => ({ out: Buffer.concat([Buffer.from(cleanJson.slice(0, cut)), Buffer.from(bytes),
+  Buffer.from(cleanJson.slice(cut))]) });
+for (const [name, bad] of [['an invalid byte', withBytes([0xff])], ['an overlong solidus', withBytes([0xc0, 0xaf])],
+  ['an encoded lone surrogate', withBytes([0xed, 0xa0, 0x80])], ['a truncated sequence', withBytes([0xe2, 0x82])],
+  ['a byte order mark', { out: Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(cleanJson)]) }]]) {
+  for (const [where, calls] of [['the first read', { pr: bad }], ['the re-read', { recheck: bad }], ['both reads', { pr: bad, recheck: bad }]]) {
+    test(`utf-8: ${name} in gh stdout on ${where} fails that read with a fixed reason`, () => {
+      const { code, data } = live(calls);
+      const expected = { pullRequest: 'pr' in calls ? UTF8_REASON : null, recheck: 'recheck' in calls ? UTF8_REASON : null };
+      expect([code, data?.reads, allUnknown(data)]).toEqual([2, expected, true]);
+    });
+  }
 }
