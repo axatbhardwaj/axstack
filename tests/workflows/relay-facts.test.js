@@ -4,7 +4,6 @@ import {
   realpathSync, renameSync, statSync, symlinkSync, unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { handoffRoute } from
   '../../skills/axstack/scripts/relay-facts.js';
 import { makeTempDir } from '../temp-dir.js';
@@ -53,7 +52,9 @@ function cli(tool, args, data, tmpdir, mask, dir = scripts) {
 }
 
 function fixture({ hold, git = false, thread = threadId, pr } = {}) {
-  const root = realpathSync(makeTempDir(`${tmpdir()}/ax-relay-`));
+  const { TMPDIR, TMP, TEMP } = Bun.env;
+  const temp = TMPDIR || TMP || TEMP || '/tmp';
+  const root = realpathSync(makeTempDir(`${temp}/ax-relay-`));
   const scratch = `${root}/scratch`;
   mkdirSync(scratch, { mode: 0o700 });
   const workspace = git ? `${root}/workspace` : undefined;
