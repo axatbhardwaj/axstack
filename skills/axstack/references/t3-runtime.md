@@ -72,7 +72,7 @@ because prompts can drift.
 Narrow grants with `--parent-brief`, because children inherit limits.
 Commit the required base before launch, because T3 clones the parent commit.
 Include scope, evidence, checks, limits and a private output path, because
-children see only the task. Supply owned immutable local documents with SHA-256.
+children see only the task. Supply owned immutable local documents with SHA-256, not a PR.
 Keep secrets and private data out of tasks.
 
 Workers stay in scope and return proof, gaps and SHA without delegating,
