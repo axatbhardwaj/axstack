@@ -163,6 +163,7 @@ axstack check [--bundle <dir>] [--instructions <file>] [--skills-dir <dir>|--har
 | `gh` | `gh --version` succeeds. |
 | `t3` | `t3 --version` reports stable `>=0.1.0` (nightly/prerelease fails). |
 | `axstack-path` | Included when `axstack` is on `PATH`; scans `PATH` deduplicated by realpath and fails on shadowing binaries (e.g. a stale `~/.local/bin/axstack` ahead of `~/.bun/bin/axstack`). |
+| `axstack-multicall` | Holds any `axstack-quota`, `axstack-pr`, `axstack-dispatch` or `axnet-load` on `PATH` that is not this package's own executable bin. |
 
 With `--bundle`, `check` validates the bundle structure. With `--harness` or `--instructions`, it verifies the owned routing marker block and flags hand-written legacy routing outside the block without modifying it.
 
@@ -178,19 +179,19 @@ Removes only unchanged manifest-owned files (use `--force` to also remove edited
 
 ### Multicall subcommands
 
-`bin/axstack.js` routes v2 CLIs as subcommands (and compiled AOT `argv[0]` aliases):
+`bin/axstack.js` routes v2 CLIs as subcommands. Agents and docs call these subcommands:
 
-| Subcommand | Alias / Bin | Purpose |
-| --- | --- | --- |
-| `axstack quota` | `axstack-quota` | Pool status, role/council picks, idle rebalance plans, saved New-chat default, manual lab holds. |
-| `axstack dispatch` | `axstack-dispatch` | Capabilities-checked dispatch targets for the 7 roles, judged `--council --phase` panels and stateless `--evidence` checks. |
-| `axstack pr` | `axstack-pr` | Read-only PR gate facts (`axstack pr facts`): driver-supplied effects, sensitive paths, repository stops, commit hygiene, Merge Queue safety, reviews, scope lock. |
-| `axstack load` | `axnet-load` | Parallel fleet host CPU/load, disk IOPS (spike-dampened), IO PSI, and RAM sampler. |
-| `axstack workflow` | — | Native T3 workflow `conformance` (alias `refresh-conformance`), `opt-in`, `remove`, `observe`, and `health`. |
+| Subcommand | Purpose |
+| --- | --- |
+| `axstack quota` | Pool status, role/council picks, idle rebalance plans, saved New-chat default, manual lab holds. |
+| `axstack dispatch` | Capabilities-checked dispatch targets for the 7 roles, judged `--council --phase` panels and stateless `--evidence` checks. |
+| `axstack pr` | Read-only PR gate facts (`axstack pr facts`): driver-supplied effects, sensitive paths, repository stops, commit hygiene, Merge Queue safety, reviews, scope lock. |
+| `axstack load` | Parallel fleet host CPU/load, disk IOPS (spike-dampened), IO PSI, and RAM sampler. |
+| `axstack workflow` | Native T3 workflow `conformance` (alias `refresh-conformance`), `opt-in`, `remove`, `observe`, and `health`. |
 
-The npm package exposes `axstack`, `axstack-quota` and `axnet-load`. Use the subcommands for dispatch and PR checks.
+The npm package also declares `axstack-quota` and `axnet-load` bins, so that npm and Bun global installs link them. Install never writes multicall names.
 
-For all four aliases, run `bun run build:aot` from a source checkout or extracted tarball outside `node_modules`. The build entry `bin/axstack-aot.js` uses a Bun macro to remember the source directory. Keep `dist/axstack` with its parent package assets and point each alias at that executable. Plain JavaScript symlinks lose the alias name when Bun resolves the script path.
+`axstack check` reads every `PATH` directory, without deduplication, and holds any `axstack-quota`, `axstack-pr`, `axstack-dispatch` or `axnet-load` that is not an executable regular file resolving to this package's own declared bin. It prints each path and reason. Links to a compiled `dist/axstack` from `bun run build:aot` are not supported, because a link keeps the old release after the next upgrade. To repair, inspect each reported path with `ls -l`, remove it with `rm`, and rerun `axstack check`.
 
 ## Packaged scripts and timers
 
