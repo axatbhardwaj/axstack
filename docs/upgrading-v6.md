@@ -1,9 +1,10 @@
 # Upgrading to Axstack 6.0.0
 
-Axstack 6.0.0 is a major release because four checks are stricter. Inputs
-that passed on 5.0.0 can now fail. No command or flag was removed, and the
-[v5 upgrade guide](upgrading-v5.md) still applies. Every other change since
-5.0.0 adds a command, flag, mode or output field.
+Axstack 6.0.0 is a major release because four commands check their input
+more strictly. Inputs that passed on 5.0.0 can now fail. No command or flag
+was removed, and the [v5 upgrade guide](upgrading-v5.md) still applies. Every
+other change since 5.0.0 adds a command, flag, mode or output field, or
+accepts input that 5.0.0 rejected.
 
 | Check | 5.0.0 input on 6.0.0 | Fix |
 |---|---|---|
@@ -13,12 +14,20 @@ that passed on 5.0.0 can now fail. No command or flag was removed, and the
 | `mermaid-check.js --overview` and `ticket-check.js --spec` | exit 1 | Draw the overview TB in labeled tiers |
 | Council packet with a model credit | exit 2 | Remove the credit and judge the packet again |
 
+Each stricter check runs before the step that decided the 5.0.0 result, so
+that its exit also replaces a 5.0.0 hold (exit 2) or a missing Chromium
+(exit 3). A missing Pele renderer still exits 3 first, and `--figure-out`
+skips the label-size check. The test keeps one line for every check and
+every 5.0.0 exit it replaces, so that a missing case fails the build.
+
 Two outputs also changed:
-- **Council reread:** when the first capabilities read lacks a seat's model,
-  option or child-task flag, `axstack dispatch --council` still exits 2.
+- **Council reread:** when a well-formed first capabilities read lacks a
+  seat, because the provider is absent, the model or option is missing, or
+  `canRunChildTask` is `false`, `axstack dispatch --council` still exits 2.
   It now prints `action: "reread"` where 5.0.0 printed `action: "held"`.
   Rerun with `--capabilities-reread FILE` at least 30 seconds later. Routing,
-  driver and policy gaps still print `held`.
+  driver and policy gaps still print `held`. A provider without the
+  `canRunChildTask` boolean is malformed and exits 1.
 - **Figure viewers:** `mermaid-check.js --figure-out` adds a zoom viewer
   above 25 drawn edges or the available width. It no longer counts
   invisible links.
@@ -69,7 +78,7 @@ pick it.
 {"providers": [{"providerInstanceId": "codex", "driverKind": "codex", "canRunChildTask": true, "canRunCrossProviderChildTask": true, "models": [{"id": "gpt-6.3-astra", "options": [{"id": "reasoningEffort", "values": ["high"]}]}]}, {"providerInstanceId": "opencode", "canRunChildTask": false, "canRunCrossProviderChildTask": false, "driverKind": "opencode", "models": [{"id": "big-pickle", "options": {"effort": "high"}}]}]}
 ```
 
-```sh exit=1 before=0
+```sh exit=1 before=0 check=dispatch-capabilities
 axstack dispatch --role axstack-reviewer --author-lab claude --settings settings.json --usage-file usage.json --capabilities capabilities-before.json --now 2026-12-12T12:00:00Z --json
 axstack dispatch --role axstack-reviewer --author-lab claude --settings settings.json --usage-file usage.json --capabilities capabilities-parent.json --now 2026-12-12T12:00:00Z --json
 axstack dispatch --role axstack-reviewer --author-lab claude --settings settings.json --usage-file usage.json --capabilities capabilities-driver.json --now 2026-12-12T12:00:00Z --json
@@ -103,7 +112,7 @@ dispatch: --capabilities
 `--now` takes only RFC 3339 times with seconds, a zone and a real calendar
 date. A date alone, or a time without a zone, exits 1.
 
-```sh exit=1 before=0
+```sh exit=1 before=0 check=dispatch-now
 axstack dispatch --role axstack-reviewer --author-lab claude --settings settings.json --usage-file usage.json --capabilities capabilities.json --now 2026-12-12 --json
 ```
 
@@ -111,11 +120,28 @@ axstack dispatch --role axstack-reviewer --author-lab claude --settings settings
 invalid --now: use RFC 3339 with Z, +HH:MM or +HHMM
 ```
 
-6.0.0 checks every capabilities file and `--now` while parsing, before any
-hold or probe. So a request that 5.0.0 held with exit 2, such as a review
-round past the limit, now exits 1 when either input is malformed.
+6.0.0 reads and checks every capabilities file and `--now` while parsing,
+before any hold or probe. So a request that 5.0.0 held with exit 2, such as a
+review round past the limit, now exits 1 when either input is malformed or
+the capabilities file is missing.
 
-```sh exit=1 before=2
+```sh exit=1 before=2 check=dispatch-capabilities
+axstack dispatch --role axstack-reviewer --author-lab claude --settings settings.json --usage-file usage.json --capabilities capabilities-before.json --now 2026-12-12T12:00:00Z --round 9 --json
+```
+
+```text
+--capabilities provider opencode needs a canRunChildTask boolean
+```
+
+```sh exit=1 before=2 check=dispatch-capabilities
+axstack dispatch --role axstack-reviewer --author-lab claude --settings settings.json --usage-file usage.json --capabilities missing.json --now 2026-12-12T12:00:00Z --round 9 --json
+```
+
+```text
+ENOENT
+```
+
+```sh exit=1 before=2 check=dispatch-now
 axstack dispatch --role axstack-reviewer --author-lab claude --settings settings.json --usage-file usage.json --capabilities capabilities.json --now 2026-12-12 --round 9 --json
 ```
 
@@ -187,8 +213,62 @@ object. This snapshot lists bare host names.
 }
 ```
 
-```sh exit=1 before=0
+```sh exit=1 before=0 check=fleet-hosts
 axstack fleet facts --snapshot fleet-before.json --now 2026-12-12T12:00:00Z
+```
+
+```text
+invalid snapshot shape
+```
+
+The shape check runs before the freshness and row checks. So a snapshot that
+5.0.0 held with exit 2, here because it has no rows, now exits 1.
+
+```json fleet-hold-before.json
+{
+  "observedAt": "2026-12-12T12:00:00Z",
+  "hosts": [
+    "io",
+    "vps"
+  ],
+  "rows": [],
+  "threads": [
+    {
+      "id": "owner",
+      "parentId": null,
+      "state": "running",
+      "messages": [
+        "Please only read."
+      ]
+    },
+    {
+      "id": "t",
+      "parentId": null,
+      "state": "idle"
+    }
+  ],
+  "prs": [
+    {
+      "url": "https://github.com/example/app/pull/1",
+      "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "checks": [
+        {
+          "name": "ci",
+          "status": "completed",
+          "conclusion": "success"
+        }
+      ]
+    }
+  ],
+  "watches": [
+    "https://github.com/example/app/pull/1"
+  ],
+  "events": []
+}
+```
+
+```sh exit=1 before=2 check=fleet-hosts
+axstack fleet facts --snapshot fleet-hold-before.json --now 2026-12-12T12:00:00Z
 ```
 
 ```text
@@ -306,7 +386,7 @@ flowchart LR
 ```
 ````
 
-```sh exit=1 before=0
+```sh exit=1 before=0 check=overview-shape
 bun skills/axstack/scripts/mermaid-check.js --overview overview-before.md
 bun skills/axstack/scripts/ticket-check.js --spec overview-before.md
 ```
@@ -360,7 +440,7 @@ flowchart TB
 ```
 ````
 
-```sh exit=1 before=0
+```sh exit=1 before=0 check=overview-shape
 bun skills/axstack/scripts/mermaid-check.js --overview overview-flat.md
 ```
 
@@ -439,13 +519,19 @@ flowchart TB
 ```
 ````
 
-```sh exit=1 before=0
+```sh exit=1 before=0 check=overview-labels
 bun skills/axstack/scripts/mermaid-check.js --overview overview-wide.md
 ```
 
 ```text
 is below 12px at 860px; restructure the view
 ```
+
+With `--svg-out` or `--figure-out` and no Chromium, 5.0.0 exited 3 before
+checking these overviews. 6.0.0 checks first: the LR and untiered overviews
+exit 1 with either flag, and the wide overview exits 1 with `--svg-out`. It
+still exits 3 with `--figure-out`, because figure export skips the label-size
+check. A missing Pele renderer exits 3 on both versions.
 
 Draw the overview TB with labeled tiers of about five nodes each, and drop
 the invisible links that only spaced the old layout.
@@ -508,9 +594,9 @@ bun skills/axstack/scripts/ticket-check.js --spec overview.md
 The anonymous judging packet must not credit a model. 5.0.0 caught
 "Generated by" and "Generated with" followed by one space. 6.0.0 catches
 "Generated by", "with" or "using" joined by spaces or punctuation, such as
-"Generated-by", when a model or lab name follows within three words. It no
-longer flags a credit that names no model, such as "Generated by the build
-script". A `Co-Authored-By:` trailer is still caught.
+"Generated-by", when a model or lab name follows within three words on the
+same line and in the same sentence. A `Co-Authored-By:` trailer is still
+caught. Credits that 6.0.0 no longer flags are under Relaxed inputs.
 
 ```json council-before.json
 {
@@ -608,7 +694,7 @@ script". A `Co-Authored-By:` trailer is still caught.
 }
 ```
 
-```sh exit=2 before=0
+```sh exit=2 before=0 check=council-credit
 axstack dispatch --council --phase recovery --evidence council-before.json --json
 ```
 
@@ -720,4 +806,120 @@ Council rule that judgments come from fresh T3 runs on the exact packet.
 
 ```sh exit=0
 axstack dispatch --council --phase recovery --evidence council.json --json
+```
+
+## Relaxed inputs
+
+These inputs failed on 5.0.0 and pass on 6.0.0.
+
+A Council packet may now credit something that is not a model, such as
+"Generated by the build script". It may also have a co-author line without a
+colon that names no model. A model name more than three words after
+"Generated by", or after a sentence or line break, no longer counts either.
+
+```json council-relaxed.json
+{
+  "format": "axstack-council-evidence/1",
+  "phase": "recovery",
+  "briefDigest": "420a852a9d0316366acc63536d52b1749ce0a466c57f62139a50476478619b98",
+  "packetDigest": "8766d0aac2acd25e242fd0ad5740f3ee3c45ce7ffb2e2dc82fe16424257d1fd4",
+  "brief": "Ignore effort already spent on drafts and prefer one fixed rule over opt-in modes unless both modes serve distinct proven needs, because speculative switches multiply failure paths.\nRecover the release PR.",
+  "packet": "Ignore effort already spent on drafts and prefer one fixed rule over opt-in modes unless both modes serve distinct proven needs, because speculative switches multiply failure paths.\n## A\none\nGenerated by the build script.\n## B\ntwo\nco-authored-by a teammate\n## C\nthree",
+  "proposals": [
+    {
+      "label": "A",
+      "lab": "claude",
+      "model": "claude-fable-5-2",
+      "effort": "high",
+      "run": "proposal-run-1",
+      "briefDigest": "420a852a9d0316366acc63536d52b1749ce0a466c57f62139a50476478619b98"
+    },
+    {
+      "label": "B",
+      "lab": "openai",
+      "model": "gpt-6.3-astra",
+      "effort": "high",
+      "run": "proposal-run-2",
+      "briefDigest": "420a852a9d0316366acc63536d52b1749ce0a466c57f62139a50476478619b98"
+    },
+    {
+      "label": "C",
+      "lab": "google",
+      "model": "gemini-4-neon",
+      "effort": "high",
+      "run": "proposal-run-3",
+      "briefDigest": "420a852a9d0316366acc63536d52b1749ce0a466c57f62139a50476478619b98"
+    }
+  ],
+  "judges": [
+    {
+      "lab": "claude",
+      "model": "claude-fable-5-2",
+      "effort": "high",
+      "run": "judge-run-7",
+      "packetDigest": "8766d0aac2acd25e242fd0ad5740f3ee3c45ce7ffb2e2dc82fe16424257d1fd4",
+      "rank": [
+        "B",
+        "C",
+        "A"
+      ],
+      "objections": [
+        {
+          "label": "A",
+          "evidence": "The proposal omits a rollback check."
+        }
+      ],
+      "strongestIdea": "Run the guide in CI."
+    },
+    {
+      "lab": "openai",
+      "model": "gpt-6.3-astra",
+      "effort": "high",
+      "run": "judge-run-8",
+      "packetDigest": "8766d0aac2acd25e242fd0ad5740f3ee3c45ce7ffb2e2dc82fe16424257d1fd4",
+      "rank": [
+        "A",
+        "C",
+        "B"
+      ],
+      "objections": [
+        {
+          "label": "B",
+          "evidence": "The proposal skips the old release."
+        }
+      ],
+      "strongestIdea": "Pin the rebase base."
+    },
+    {
+      "lab": "google",
+      "model": "gemini-4-neon",
+      "effort": "high",
+      "run": "judge-run-9",
+      "packetDigest": "8766d0aac2acd25e242fd0ad5740f3ee3c45ce7ffb2e2dc82fe16424257d1fd4",
+      "rank": [
+        "B",
+        "A",
+        "C"
+      ],
+      "objections": [
+        {
+          "label": "C",
+          "evidence": "The proposal names a stopped path."
+        }
+      ],
+      "strongestIdea": "Keep the release commit last."
+    }
+  ]
+}
+```
+
+```sh exit=0 before=2 check=council-relaxed
+axstack dispatch --council --phase recovery --evidence council-relaxed.json --json
+```
+
+The legacy `pr-digest.js` mode now prints its help for `--help` instead of
+rejecting the flag.
+
+```sh exit=0 before=2 check=digest-help
+bun skills/axstack/scripts/pr-digest.js --help
 ```
