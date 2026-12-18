@@ -1,5 +1,5 @@
 export const workflow = 'axstack-fleet-cleanup';
-export const version = 8;
+export const version = 9;
 export const identity = workflow + '@' + version;
 export const hosts = ['io', 'iobook', 'iobox', 'iosatellite', 'axat-vps'];
 export const localHost = 'axat-vps';
