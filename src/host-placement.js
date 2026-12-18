@@ -138,7 +138,7 @@ function plain(value, depth = 0) {
   if (array) {
     const length = Reflect.getOwnPropertyDescriptor(value, 'length')?.value;
     const indexes = keys.filter((key) => key !== 'length');
-    if (indexes.length !== length || indexes.some((key, index) => key !== String(index)) || copy.length !== length) throw new Malformed();
+    if (indexes.some((key, index) => key !== String(index)) || copy.length !== length) throw new Malformed();
   }
   return copy;
 }
