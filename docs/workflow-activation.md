@@ -70,6 +70,15 @@ The mode-`0600` binding supplies `mode` (`shadow` or `active`), local `project` 
 - Active cleanup turns run only after positive five-host inventory, exclusive operation claims, effective binding readback, and clean/pushed worktree checks. Unknown coverage pauses or emits a report-only hold instead of mutating threads.
 - Keep one active owner: disable any predecessor schedule and read back its disabled state before opting in with `mode: "active"`, and bind `axstack-fleet-cleanup@8` in [Workflow health](workflow-health.md#trigger-bindings).
 
+## Watch backstops
+
+`axstack-watch-backstops@2` runs on `io`, `iobook`, `iobox`, `iosatellite` or `axat-vps`; any other host holds. Its mode-`0600` binding names `host`, absolute `bun`, `t3`, `registryTokenFile`, `ownersDirectory`, `skillsDirectory` (installed `skills/axstack`) and `stateDir` (the local Axstack state directory).
+
+- The owner receipt is `<ownersDirectory>/<sha256(ownerId)>.json`, so that native ids with `%3A` fit. It may list delegated `children` and `prs` (`repo`, `numbers`, `watermark`). A child counts only when its own T3 projection names the owner as parent.
+- On a due tick the workflow hands each verified child's run, final `axstack-status/1` line, T3 state and worktree to installed `relay-facts.js`. relay-facts reads the child's Wait v2 record, `decisions.json` and `decisions.handoff.json`, reruns `handoff-check.js` privately and returns changed status, bounced holds and one card per owner, which waits while sibling work is open. Missing or stale facts are owner gaps that wake the owner.
+- The owner wake carries only a `Relay <key>` line; read the payload with `t3 workflow show <run> --json` in step `wake-slot-<n>`, as data. A bounced hold wakes its child while the owner stays active. pr-digest skips the hourly PR wake only when every term passes; native `watch_pull_request` wakes are untouched.
+- Start each owner with `shadow: true`, which posts nothing. The workflow writes no child file. Nothing grants, unblocks or persists consent.
+
 ## Release reinstall binding
 
 On `axat-vps`, prepare a mode-`0600` binding outside the repository and T3 base:
