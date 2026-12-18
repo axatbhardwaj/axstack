@@ -305,10 +305,10 @@ function mergeMethod(repository, rules, unread = []) {
     else if (rule?.type === 'merge_queue' && queued !== 'MERGE') reasons.add('merge_queue');
   }
   if (!rules.rules) unknown.push(`rules: ${rules.reason}`);
-  if (repository?.allow_merge_commit === false) reasons.add('allow_merge_commit');
-  else if (repository?.allow_merge_commit !== true) {
-    unknown.push(Number.isInteger(repository?.httpStatus) ? `settings: HTTP ${repository.httpStatus}` : 'settings: missing allow_merge_commit');
-  }
+  // A failed read proves nothing, so its body never counts as a setting.
+  if (Number.isInteger(repository?.httpStatus)) unknown.push(`settings: HTTP ${repository.httpStatus}`);
+  else if (repository?.allow_merge_commit === false) reasons.add('allow_merge_commit');
+  else if (repository?.allow_merge_commit !== true) unknown.push('settings: missing allow_merge_commit');
   // An unread input could hide more restrictions, so proven ones stay evidence of an unknown.
   const evidence = { method: 'merge', reasons: [...reasons], unknown };
   return term('merge-method', unknown.length ? 'unknown' : reasons.size ? 'fail' : 'pass', evidence);
