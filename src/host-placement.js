@@ -111,20 +111,21 @@ const PLAIN_DEPTH = 8;
 
 // Copies plain data once and refuses everything else, so the rule never touches
 // a live object. Plain data is null, booleans, strings, numbers, records whose
-// prototype is Object.prototype or null and dense arrays, holding only own
-// enumerable string-keyed data properties. Accessors, symbols, hidden or
-// inherited fields, holes, functions and deeper nesting are malformed, so a
-// getter is never called and no field can answer differently on a later read.
-// Undefined values read as absent.
+// prototype is Object.prototype or null and dense arrays whose prototype is
+// Array.prototype, holding only own enumerable string-keyed data properties.
+// Accessors, symbols, hidden or inherited fields, holes, undefined elements,
+// functions and deeper nesting are malformed, so a getter is never called and
+// no field can answer differently on a later read. Undefined record fields
+// read as absent. A proxy cannot be detected within this runtime contract, so
+// its ownKeys and getOwnPropertyDescriptor traps run at most once per key and
+// only the copy they report is judged.
 function plain(value, depth = 0) {
   if (value === null || typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number') return value;
   if (typeof value !== 'object' || depth >= PLAIN_DEPTH) throw new Malformed();
   const keys = Reflect.ownKeys(value);
   const array = Array.isArray(value);
-  if (!array) {
-    const proto = Reflect.getPrototypeOf(value);
-    if (proto !== Object.prototype && proto !== null) throw new Malformed();
-  }
+  const proto = Reflect.getPrototypeOf(value);
+  if (array ? proto !== Array.prototype : proto !== Object.prototype && proto !== null) throw new Malformed();
   const copy = array ? [] : {};
   for (const key of keys) {
     if (typeof key !== 'string') throw new Malformed();
@@ -132,7 +133,10 @@ function plain(value, depth = 0) {
     if (!descriptor || !('value' in descriptor)) throw new Malformed();
     if (array && key === 'length') continue;
     if (!descriptor.enumerable) throw new Malformed();
-    if (descriptor.value === undefined) continue;
+    if (descriptor.value === undefined) {
+      if (array) throw new Malformed();
+      continue;
+    }
     Object.defineProperty(copy, key, { value: plain(descriptor.value, depth + 1), enumerable: true, writable: true, configurable: true });
   }
   if (array) {
