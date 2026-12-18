@@ -4,7 +4,8 @@ Pin the user journey, exact build or artifact digest and observable result.
 Read the repo recipe at a trusted revision and report stale or missing recipes.
 Before driving confirm launch, readiness, instance ownership, test identity
 and cleanup.
-Maximize isolated verification. Test production only within explicit authority.
+Verify as much as possible on an isolated instance. Test production only
+within explicit authority.
 
 ## Consent and limits
 
@@ -16,8 +17,8 @@ Maximize isolated verification. Test production only within explicit authority.
   permission for new accounts, signatures, spending, transactions, grants,
   recovery, reset or irreversible effects from access. Stop before any
   uncovered action. Unattended production money paths remain read-only.
-- Use a suitable host and one emulator per host. Respect thermal limits and
-  desktop safety. Avoid taking focus on a user's machine. Report unverified
+- Reserve one emulator per host. Respect thermal limits and desktop safety.
+  Use a suitable host and avoid taking focus on a user's machine. Report unverified
   coverage when the requested host or surface is unavailable.
 
 ## Browser and device
