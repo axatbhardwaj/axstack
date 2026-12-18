@@ -176,21 +176,70 @@ function prFileOf(pr, lists, truncated, checks, rules) {
   };
 }
 
+// Axstack merges with a merge commit, so any rule or setting that forbids one is the blocker.
+function mergeMethod(repository, rules) {
+  const reasons = new Set(), unknown = [];
+  for (const rule of rules.rules ?? []) {
+    const { allowed_merge_methods: allowed, merge_method: queued } = rule?.parameters ?? {};
+    if (rule?.type === 'required_linear_history') reasons.add('required_linear_history');
+    if (rule?.type === 'pull_request' && Array.isArray(allowed) && !allowed.includes('merge')) reasons.add('allowed_merge_methods');
+    if (rule?.type === 'merge_queue' && typeof queued !== 'string') unknown.push('merge_queue: missing merge_method');
+    else if (rule?.type === 'merge_queue' && queued !== 'MERGE') reasons.add('merge_queue');
+  }
+  if (!rules.rules) unknown.push(`rules: ${rules.reason}`);
+  if (repository?.allow_merge_commit === false) reasons.add('allow_merge_commit');
+  else if (repository?.allow_merge_commit !== true) {
+    unknown.push(Number.isInteger(repository?.httpStatus) ? `settings: HTTP ${repository.httpStatus}` : 'settings: missing allow_merge_commit');
+  }
+  const evidence = { method: 'merge', reasons: [...reasons], unknown };
+  return term('merge-method', reasons.size ? 'fail' : unknown.length ? 'unknown' : 'pass', evidence);
+}
+
+// Rule types that either cannot block a merge or that another term evaluates.
+const EVALUATED = ['required_linear_history', 'pull_request', 'merge_queue', 'required_status_checks',
+  'creation', 'deletion', 'non_fast_forward'];
+
+function rulesetsTerm(rules, checks) {
+  if (!rules.rules) return term('rulesets', 'unknown', { reason: rules.reason });
+  const types = rules.rules.map(rule => rule?.type ?? null);
+  const unevaluated = new Set(types.filter(type => !EVALUATED.includes(type)));
+  const passed = new Set(checks.filter(check => check.status === 'COMPLETED' && GREEN.includes(check.conclusion)).map(check => check.name));
+  const missing = new Set();
+  for (const rule of rules.rules.filter(rule => rule?.type === 'required_status_checks')) {
+    const required = rule.parameters?.required_status_checks;
+    if (!Array.isArray(required)) unevaluated.add('required_status_checks');
+    for (const { context } of Array.isArray(required) ? required : []) if (!passed.has(context)) missing.add(context);
+  }
+  const evidence = { types, missing: [...missing], unevaluated: [...unevaluated] };
+  return term('rulesets', missing.size ? 'fail' : unevaluated.size ? 'unknown' : 'pass', evidence);
+}
+
+function mergeQueueTerm(rules, { mergeQueueEnabled, autoMergeEnabled, mergeQueueEntry }) {
+  if (!rules.rules) return term('merge-queue', 'unknown', { reason: rules.reason });
+  const evidence = { mergeQueueEnabled, autoMergeEnabled, entryState: mergeQueueEntry?.state ?? null };
+  if (mergeQueueEnabled && autoMergeEnabled && !mergeQueueEntry) {
+    return term('merge-queue', 'fail', { ...evidence, reason: 'auto-merge armed without a queue entry' });
+  }
+  return term('merge-queue', mergeQueueEntry?.state === 'UNMERGEABLE' ? 'fail' : 'pass', evidence);
+}
+
 /** Evaluate saved forge responses into ordered terms, blockers and a pr-gate --pr-file object. */
-export function collect({ pullRequest, recheck, rules }) {
+export function collect({ pullRequest, repository, rules, recheck }) {
   const pr = pullRequestOf(pullRequest);
   const lists = connections(pr);
   const truncated = Object.keys(lists).filter(name => !complete(lists[name]));
   const checks = nodes(lists.checks).map(toCheck);
-  const prFile = prFileOf(pr, lists, truncated, checks, ruleList(rules));
-  const pending = name => term(name, 'unknown', { reason: 'not collected' });
+  const ruleset = ruleList(rules);
+  const prFile = prFileOf(pr, lists, truncated, checks, ruleset);
   const terms = [
     term('pagination', truncated.length ? 'unknown' : 'pass', { truncated }),
     headBase(pr, recheck),
     checksTerm(pr, checks, truncated.includes('checks')),
     reviewsTerm(pr, truncated.includes('reviews')),
     threadsTerm(prFile.unresolvedThreads),
-    pending('merge-method'), pending('rulesets'), pending('merge-queue'),
+    mergeMethod(repository, ruleset),
+    rulesetsTerm(ruleset, checks),
+    mergeQueueTerm(ruleset, prFile),
   ];
   return { terms, blockers: blockersOf(terms), prFile };
 }
