@@ -1,13 +1,13 @@
 // Read-only decision card: batch owner holds into one numbered card per owner.
 import { readFileSync } from 'node:fs';
+import { OWNER_HOLD_CODES } from './fleet.js';
 
 const help = `Usage:
   bun skills/axstack/scripts/decision-card.js batch --input FILE|- [--json]
 
 batch groups owner holds into one numbered card per owner, the Recommended option first with its
-downside. Only owner hold codes consent, credential and irreversible reach a card (pinned locally to
-fleet.js's hold term until fleet exports them); every other code is listed as automatable and never
-carded.
+downside. Only owner hold codes consent, credential and irreversible reach a card (fleet.js's
+exported OWNER_HOLD_CODES); every other code is listed as automatable and never carded.
 
 Flags:
   --input FILE|-  JSON input file, or - for stdin
@@ -55,7 +55,7 @@ Exit codes: 0 when every term passes or is n/a, 1 for invalid input or usage, 2 
   (a card or an automatable hold needs an agent).
 Output never grants authority; grantsAuthority is always false.`;
 
-export const OWNER_HOLD_CODES = Object.freeze(['consent', 'credential', 'irreversible']);
+export { OWNER_HOLD_CODES };
 const HOLD_KEYS = ['runId', 'threadLink', 'code', 'owner', 'action', 'options', 'independentWorkOpen'];
 const OPTION_KEYS = ['label', 'recommended', 'downside'];
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
