@@ -299,6 +299,30 @@ test('source added during sync is preserved as foreign, reported, held and rolle
   expect(existsSync(`${fx.home}/${STATE}/writer/pending.json`)).toBe(true);
 });
 
+test('sync preview and apply hold on 2755 and 1755 hosts/ with zero writes and doctor unchanged', () => {
+  const setSpecial = (p, m) => {
+    chmodSync(p, m);
+    if ((lstatSync(p).mode & 0o7777) !== m) expect(Bun.spawnSync(['chmod', m.toString(8).padStart(4, '0'), p]).exitCode).toBe(0);
+  };
+  const { commit: c1 } = fx.commitTree({ 'core.md': 'Seed.\n', 'hosts/io.md': card('io') });
+  expect(fx.runCli(['sync', '--revision', c1, '--apply', '--json'])).toMatchObject({ code: 0, json: { action: 'applied' } });
+  const { commit: c2 } = fx.commitTree({ 'core.md': 'Next.\n' });
+  const hostsDir = `${fx.home}/${PROFILE}/hosts`;
+  for (const specialMode of [0o2755, 0o1755]) {
+    setSpecial(hostsDir, specialMode);
+    const snap = treeSnapshot(fx.home);
+    const docBefore = fx.runCli(['doctor', '--json']);
+    for (const args of [['sync', '--revision', c2, '--json'], ['sync', '--revision', c2, '--apply', '--json']]) {
+      const res = fx.runCli(args);
+      expect(res.code).toBe(2);
+      expect(res.json.action).toBe('held');
+      expect(res.json.gaps.join('\n')).toContain(`${PROFILE}/hosts: special directory mode not supported`);
+    }
+    expect(treeSnapshot(fx.home)).toEqual(snap);
+    expect(fx.runCli(['doctor', '--json'])).toEqual(docBefore);
+  }
+});
+
 test('help documents sync, recover, doctor flags and side effects and rejects bad args', () => {
   const help = fx.runCli(['--help']).out;
   for (const token of ['sync', 'recover', '--revision', '--offline', 'source.json', 'repos.json', '60s']) {
