@@ -92,6 +92,14 @@ test('retargeting a child preserves review only for the same head and verified p
   });
 });
 
+test('distinct merge-bases can produce identical raw child diffs', () => {
+  const twin = git('commit-tree', prior + '^{tree}', '-m', 'twin', '-p', base);
+  const child = git('commit-tree', head + '^{tree}', '-m', 'child', '-p', prior, '-p', twin);
+  const comment = marker({ sha: child, base: prior, digest: packet(prior, child).digest });
+  const pr = { ...snapshot(), headRefOid: child, baseRefOid: twin, comments: [comment] };
+  expect(facts(pr, undefined, child, twin).terms['full-review'].status).toBe('pass');
+});
+
 test('full review rejects deltas, copied markers, short SHAs and non-independent labs', () => {
   const delta = packet(prior, head);
   for (const comment of [
@@ -125,7 +133,7 @@ test('incomplete history, ineligible reviews and ambiguous ancestry hold', () =>
   const sibling = git('commit-tree', 'HEAD^{tree}', '-m', 'sibling', '-p', base);
   const merge = (a, b) => git('commit-tree', 'HEAD^{tree}', '-m', 'merge', '-p', a, '-p', b);
   const from = merge(head, sibling);
-  const result = facts({ ...snapshot(), baseRefOid: from }, undefined, merge(sibling, head), from);
+  const result = facts({ ...snapshot(), baseRefOid: from }, { entrypoints: [] }, merge(sibling, head), from);
   expect(result.terms['full-review'].status).toBe('unknown');
   const entrypoint = result.terms['entrypoint-evidence'];
   expect(entrypoint).toMatchObject({ status: 'unknown', evidence: { reason: 'no unique merge-base' } });
