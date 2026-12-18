@@ -1,10 +1,8 @@
 # Article review and repair briefs
 
-Use these templates for source-fidelity review and repair of Explain/Publish
-articles. Fill the placeholders from the exact artifact and research record.
-Keep the existing design, verification and delivery rules alongside this brief.
-Design review follows design.md, neon.md and lead FRONTEND-DESIGN.md; review the
-dark Neon theme at all four widths, or the explicit user theme when one is supplied.
+Fill from the exact Explain or Publish artifact and research record. Apply
+[design](../../axstack-explain/references/design.md),
+[QA](../../axstack-explain/references/visual-qa.md) and [delivery](../../axstack-explain/references/delivery.md).
 
 ## Review brief template
 
@@ -16,7 +14,7 @@ Return: <finding ID, severity, claim ID, research label, exact location,
          quoted text, source evidence, proposed correction; or no findings>
 ```
 
-Carry this severity rubric and these wording rules in every review brief.
+Include this rubric and wording rules in every review and repair brief.
 
 - High means making a reader believe something false, a privacy leak, or a broken page.
 - Medium means a specific overstated label, misquote, or wrong number.
@@ -42,5 +40,4 @@ Author receipt: <finding ID, claim ID, research label, location, before→after 
 Output: <new artifact path, byte count, SHA-256>
 ```
 
-Repeat the finding block for each accepted finding. Carry the wording rules
-above into repairs, and return changed bytes for the existing exact-byte checks.
+Repeat the block for every accepted finding. Return changed bytes for exact-byte checks.

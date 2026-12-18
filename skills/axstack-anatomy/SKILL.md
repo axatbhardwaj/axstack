@@ -5,12 +5,10 @@ description: When the user explicitly asks for an isometric, physical-object, or
 
 # Anatomy
 
-Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work). Workers keep their assigned
-scope and never dispatch.
-
-For every dispatch brief, name its private `<run dir>/evidence/<dispatch>/` folder.
-Before acting, load [Standing contracts](../axstack/references/contracts.md),
-then follow its required lifecycle and audit pointers.
+Before acting, load [contracts](../axstack/references/contracts.md) and follow
+their lifecycle and audit links. Use [parallel delivery](../axstack/references/parallel-first.md#ready-work)
+and [worker limits](../axstack/references/t3-runtime.md#brief-and-return).
+Name the private `<run dir>/evidence/<dispatch>/` folder in each dispatch brief.
 
 Direct `/axstack-anatomy` use follows [Explain](../axstack-explain/SKILL.md)
 dispatch, review, preview and delivery. The driver thread never builds the figure.
@@ -21,13 +19,12 @@ The author returns size class and time estimate first, and the driver asks the
 user before building above Figure. Figure is one mechanism, 40–80 parts,
 SVG with at most one WebGL layer.
 
-Read the vendored [Anatomy guidance](ANATOMY.md), [Craft](references/craft.md)
-and [Kit](references/kit.md) for craft; this front door overrides upstream
-automatic activation, agent setup, execution gates and delivery instructions.
-Choose a physical object whose mechanism maps to the concept: the object is
-the explanation. Write the concept and parts list before geometry.
+For craft read vendored [Anatomy](ANATOMY.md), [Craft](references/craft.md) and
+[Kit](references/kit.md). This skill overrides upstream automatic activation, agent
+setup, execution gates and delivery. Explain through a physical object with a matching mechanism.
+Write the concept and parts list before geometry.
 Use the four-tone hierarchy with the subject as the lit part.
-Paint back to front, bottom to top in painter's order.
+Follow [painter's order](references/craft.md#5-painters-order).
 Require lines to resolve onto a stroke, dot, or outline.
 Verify truth, geometry, both themes and close-ups against inspected sources.
 

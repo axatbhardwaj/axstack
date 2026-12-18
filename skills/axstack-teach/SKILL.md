@@ -5,20 +5,17 @@ description: When the user explicitly asks to be taught, tutored, quizzed, or dr
 
 # Teach
 
-Drivers follow [Parallel-first ready work](../axstack/references/parallel-first.md#ready-work). Workers keep their assigned
-scope and never dispatch.
-
-For every dispatch brief, name its private `<run dir>/evidence/<dispatch>/` folder.
-
-Before acting, load [Standing contracts](../axstack/references/contracts.md),
-then follow its required lifecycle and audit pointers. Ordinary work in the current chat needs no launch preflight;
+Before acting, load [contracts](../axstack/references/contracts.md) and follow
+their lifecycle and audit links. Use [parallel delivery](../axstack/references/parallel-first.md#ready-work).
+Workers keep their assigned scope and never dispatch.
+Name the private `<run dir>/evidence/<dispatch>/` folder in each dispatch brief.
+Ordinary work in the current chat needs no launch preflight;
 load the [T3 runtime boundary](../axstack/references/t3-runtime.md) only
 immediately before an actual profile dispatch.
 
 ## Default Socratic loop
 
-Read and follow the vendored [SOCRATIC-TUTOR.md](SOCRATIC-TUTOR.md) verbatim as the default tutoring protocol:
-diagnostic placement, a 0-5 skill map, one question at a time, spaced review, a final mixed assessment, and its user commands.
+Follow the vendored [Socratic tutoring protocol](SOCRATIC-TUTOR.md) verbatim by default.
 
 Never start a Socratic tutoring quiz for one-off explain questions ("explain X", "what is X", "how does X work"); route those to [Explain](../axstack-explain/SKILL.md).
 
