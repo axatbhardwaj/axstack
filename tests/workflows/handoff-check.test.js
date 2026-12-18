@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync,
+  readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from '../../src/posixpath.js';
 import { collect, parseRequest } from '../../skills/axstack/scripts/forge-collect.js';
 import { CLASSES, classifyInput } from '../../skills/axstack/scripts/hold-check.js';
@@ -96,10 +97,13 @@ const decision = (id = 'merge-into-dev') => ({ id, state: 'open', summary: 'Merg
   scope: `${R} run`, revision: '1' });
 
 // Run the CLI once and read back its terms, the logged gh calls and the persisted decision ids.
-function check(input, { dir = runDir(), stub, args = ['--json'], env = {}, store = join(dir, 'decisions.json') } = {}) {
+function check(input, { dir = runDir(), stub, args = ['--json'],
+  env = {}, store = join(dir, 'decisions.json'), prefix = [] } = {}) {
   const stubDir = stub ?? forgeStub(dir);
   const bytes = Buffer.isBuffer(input) ? input : Buffer.from(typeof input === 'string' ? input : JSON.stringify(input));
-  const r = Bun.spawnSync([process.execPath, '--no-env-file', script, 'check', '--input', '-', '--decisions', store, ...args], {
+  const command = [process.execPath, '--no-env-file', script, 'check',
+    '--input', '-', '--decisions', store, ...args];
+  const r = Bun.spawnSync([...prefix, ...command], {
     cwd: dir, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_DIR: stubDir, ...env }, stdin: bytes, stdout: 'pipe', stderr: 'pipe' });
   const out = r.stdout.toString();
   let json = null;
@@ -120,6 +124,157 @@ test('help documents the flags, input schema, term order, typed scope, files and
     'scope not compared here', 'dependency.pr', 'dependency.id', 'parseRequest', 'legacy', 'The retired forge key', 'Trust boundary', TERMS.join(', ')]) {
     expect(text).toContain(s);
   }
+});
+
+test('check keeps its text and JSON output for a read', () => {
+  const input = { hold: readHold, decisions: [decision()] };
+  const terms = [
+    { term: 'hold', state: 'pass', evidence: { exit: 0, failed: [],
+      unknown: [], decision: 'reversible-step', holdCode: null } },
+    { term: 'tracker', state: 'n/a', evidence: 'no tracker question' },
+    { term: 'consent', state: 'n/a',
+      evidence: 'no hold needs consent' },
+    { term: 'forge', state: 'n/a', evidence: 'dependency.pr is null' },
+    { term: 'record', state: 'pass', evidence: { exit: 0, failed: [],
+      unknown: [], written: true, added: ['merge-into-dev'] } },
+  ];
+  const json = check(input);
+  expect(json.code).toBe(0);
+  expect(json.out).toBe(JSON.stringify({ schemaVersion: 1,
+    tool: 'handoff-check', mode: 'check', terms,
+    grantsAuthority: false }) + '\n');
+  const text = check(input, { args: [] });
+  expect(text.code).toBe(0);
+  expect(text.out).toBe(terms.map(({ term, state, evidence }) =>
+    `${term} ${state} ${JSON.stringify(evidence)}\n`).join('')
+    + 'grantsAuthority false\n');
+});
+
+const snapshot = (dir) => join(dir, 'decisions.handoff.json');
+
+// Use a sorted JSON property allow-list as an independent hash oracle.
+function digest(value) {
+  const keys = new Set();
+  JSON.stringify(value, (_, entry) => {
+    if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+      for (const key of Object.keys(entry)) keys.add(key);
+    }
+    return entry;
+  });
+  const json = JSON.stringify(value, [...keys].sort());
+  return new Bun.CryptoHasher('sha256').update(json).digest('hex');
+}
+
+test('snapshot help covers the path, fields and failure', () => {
+  const r = Bun.spawnSync([process.execPath, script, '--help']);
+  const help = r.stdout.toString();
+  expect(r.exitCode).toBe(0);
+  for (const field of ['<run-dir>/decisions.json', 'progress.md',
+    '.handoff.json', 'recordSha256', '0600', 'snapshot write fails']) {
+    expect(help).toContain(field);
+  }
+});
+
+test('snapshot keeps only private replay inputs and references', () => {
+  const hold = { ...consentHold, grants: ['sample-grant'] };
+  const tracker = { expect: EXPECT, maxAgeSeconds: 900,
+    accounts: { personal: 'sample-dev' }, receipt: receipt() };
+  const dir = runDir();
+  const store = join(dir, 'run-decisions.json');
+  const path = join(dir, 'run-decisions.handoff.json');
+  const stub = forgeStub(dir);
+  const input = { hold, tracker, consent: consent(),
+    decisions: [decision()] };
+  const first = check(input, { dir, store, stub });
+  expect([first.code, first.states.record, existsSync(path)])
+    .toEqual([2, 'pass', true]);
+  const st = lstatSync(path);
+  expect([st.isFile(), st.mode & 0o777, st.uid])
+    .toEqual([true, 0o600, process.getuid()]);
+  const bytes = readFileSync(path, 'utf8');
+  expect(JSON.parse(bytes)).toEqual({
+    schemaVersion: 1, runId: hold.record.runId,
+    recordSha256: digest(hold.record), step: hold.step,
+    grants: hold.grants, tracker: { expect: EXPECT, maxAgeSeconds: 900,
+      accounts: tracker.accounts },
+    decisions: [{ id: 'merge-into-dev', revision: '1' }],
+    grantsAuthority: false,
+  });
+  for (const privateValue of [QUOTE, tracker.receipt.readAt,
+    tracker.receipt.item.url, input.decisions[0].summary]) {
+    expect(bytes).not.toContain(privateValue);
+  }
+  unlinkSync(path);
+  const retry = check(input, { dir, store, stub });
+  expect(retry.terms.record.evidence).toMatchObject({
+    written: false, added: [],
+  });
+  expect(readFileSync(path, 'utf8')).toBe(bytes);
+});
+
+test('snapshot digest ignores key order and detects edits', () => {
+  const original = record('read-only', {
+    notes: [{ 2: 'two', 10: 'ten', b: 'second', a: 'first' }],
+  });
+  const input = { hold: { record: original, step },
+    decisions: [decision()] };
+  const r = check(input);
+  expect(existsSync(snapshot(r.dir))).toBe(true);
+  const saved = JSON.parse(readFileSync(snapshot(r.dir), 'utf8'));
+  expect(saved).toMatchObject({
+    recordSha256: digest(original), grants: [], tracker: null,
+  });
+  const reordered = Object.fromEntries(
+    Object.entries(original).reverse());
+  reordered.owner = Object.fromEntries(
+    Object.entries(original.owner).reverse());
+  const second = check({ ...input, hold: { record: reordered, step } });
+  const rebound = JSON.parse(
+    readFileSync(snapshot(second.dir), 'utf8'));
+  expect(rebound.recordSha256).toBe(saved.recordSha256);
+  expect(saved.recordSha256).not.toBe(digest({
+    ...original, diagnosis: 'wait record changed since handoff',
+  }));
+});
+
+test('snapshot needs decisions and a valid waiting record', () => {
+  for (const input of [
+    { hold: readHold, decisions: [] },
+    { hold: { ...readHold, record: { ...record(), runId: '' } },
+      decisions: [decision()] },
+  ]) {
+    const r = check(input);
+    expect([r.code, existsSync(snapshot(r.dir))]).toEqual([2, false]);
+  }
+});
+
+test('snapshot rejects unsafe directories and symlinks', () => {
+  const input = { hold: readHold, decisions: [decision()] };
+  const open = runDir();
+  chmodSync(open, 0o777);
+  const unsafe = check(input, { dir: open });
+  expect([unsafe.code, unsafe.states.record, readdirSync(open)])
+    .toEqual([2, 'fail', ['stub']]);
+  const dir = runDir();
+  const target = join(dir, 'other.json');
+  writeFileSync(target, '{}', { mode: 0o600 });
+  symlinkSync(target, snapshot(dir));
+  const linked = check(input, { dir });
+  expect([linked.code, linked.states.record]).toEqual([2, 'fail']);
+  expect(lstatSync(snapshot(dir)).isSymbolicLink()).toBe(true);
+  expect(readFileSync(target, 'utf8')).toBe('{}');
+});
+
+test('snapshot I/O failure leaves no partial file', () => {
+  const input = { hold: { ...readHold, step: { ...step,
+    description: 'x'.repeat(4096) } }, decisions: [decision()] };
+  // The decisions fit under the file-size limit; the snapshot does not.
+  const prefix = ['sh', '-c', 'trap "" XFSZ; ulimit -f 2; exec "$@"',
+    'sh'];
+  const r = check(input, { prefix });
+  expect([r.code, r.states.record]).toEqual([2, 'fail']);
+  expect(r.persisted).toEqual(['merge-into-dev']);
+  expect(readdirSync(r.dir).sort()).toEqual(['decisions.json', 'stub']);
 });
 
 test('acceptance: a tracker question without a passing receipt exits 2 and names the missing read', () => {
