@@ -42,7 +42,9 @@ Preserve the scroll frame and Fit checkbox without JavaScript.
 ## Check the exact bytes
 
 1. Save final UTF-8 bytes and SHA-256. Run [inline-glass-check.js](../scripts/inline-glass-check.js)
-   with Bun on that file and block rendering on failure, because opaque backgrounds hide the T3 theme.
+   with Bun and Chromium on that file. Block rendering on exit 2 or 3, because
+   the glass check must pass before delivery. A palette-dependent nested tint
+   can still contain a literal color.
    Inspect loaded resource attributes
    including srcset, CSS imports and URLs, requests, sockets and meta refresh.
    Reject external loads. Allow local SVG fragments such as `url(#id)`.
