@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 
 const help = `Usage:
+  axstack fleet view --snapshot FILE [--task CLASS] [--host NAME] [--now ISO] [--max-age SECONDS] [--json]
   axstack fleet facts --snapshot FILE [--now ISO] [--stale-after SECONDS] [--json]
   axstack fleet brief --spec ID --rev REV --spec-file PATH --map FILE --base SHA
     --env ID --project ID --source URL --authority-file FILE --grant TEXT ...
@@ -102,6 +103,7 @@ function validate(data) {
   const named = item => record(item) && present(item.id);
   const optional = (value, valid) => value == null || valid(value);
   if (!record(data) ||
+      ('hosts' in data && !list(data.hosts, h => record(h) && record(h.card))) ||
       !list(data.rows, r => named(r) && optional(r.threadId, present) &&
         optional(r.statusLine, v => typeof v === 'string') && optional(r.authority, record) &&
         optional(r.admission, record) && optional(r.relayedEventIds, ids => list(ids, present))) ||
