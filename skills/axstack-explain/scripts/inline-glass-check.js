@@ -18,8 +18,9 @@ Exit: 0 pass, 1 usage/read error, 2 findings, 3 Chromium or probe unavailable.`;
 
 const base = 'html{box-sizing:border-box;padding:8px;background:var(--background);color:var(--foreground);font-family:var(--font-sans);font-size:14px;line-height:1.5}body{margin:0}';
 const tokens = ('background foreground ring border input card card-foreground popover popover-foreground primary primary-foreground '
-  + 'secondary secondary-foreground muted muted-foreground accent accent-foreground destructive destructive-foreground success success-foreground '
-  + 'warning warning-foreground info info-foreground chart-1 chart-2 chart-3 chart-4 chart-5 chart-6 sidebar sidebar-foreground sidebar-primary '
+  + 'secondary secondary-foreground muted muted-foreground accent accent-foreground accent-surface accent-surface-foreground '
+  + 'destructive destructive-foreground destructive-surface success success-foreground warning warning-foreground warning-surface '
+  + 'info info-foreground code-background code-foreground chart-1 chart-2 chart-3 chart-4 chart-5 chart-6 sidebar sidebar-foreground sidebar-primary '
   + 'sidebar-primary-foreground sidebar-accent sidebar-accent-foreground sidebar-border sidebar-ring').split(' ');
 const palettes = {
   A: ['#f8e6bf', '#ffecfa', '#f4ffa5', '#d2f6d8', '#e4e6f8'],
@@ -76,7 +77,7 @@ try {
   else {
     const { file, json, browser, browserNoSandbox } = argumentsFor(args);
     const bytes = await Bun.file(file).bytes();
-    const html = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    const html = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     const sha256 = new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
     errorStatus = 3;
     const chromium = findChromium(browser);
