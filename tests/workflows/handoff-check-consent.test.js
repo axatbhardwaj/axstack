@@ -2,7 +2,7 @@ import { afterAll, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { checkReference, validRefname } from '../../skills/axstack/scripts/consent-ref.js';
 import * as forgeCollect from '../../skills/axstack/scripts/forge-collect.js';
-import { main as consentMain } from '../../skills/axstack/scripts/handoff-check-consent.js';
+import { compare as compareScope, main as consentMain } from '../../skills/axstack/scripts/handoff-check-consent.js';
 import { CLASSES } from '../../skills/axstack/scripts/hold-check.js';
 import { branchName, repoSlug } from '../../skills/axstack/scripts/lib/strict-input.js';
 import { applyLookalike, LOOKALIKES } from './fixtures/strict-input-lookalikes.js';
@@ -521,3 +521,31 @@ test('forge mutation sweep: no read mutant is more permissive than the collector
   expect(fast({ ...base, forge: swapped }).states.branch).toBe('unknown');
   expect(total).toBeGreaterThan(300);
 }, SWEEP_TIMEOUT_MS);
+
+// ---- Review round 3: hostile failure markers stay unknown instead of throwing ----
+// JSON can carry objects whose string conversion throws; JSON cannot carry real symbols, so these are the shapes.
+const HOSTILE = [{ toString: 0 }, { valueOf: 0 }, { toString: 0, valueOf: 0 }, { toString: null, valueOf: null },
+  { toString: {} }, { 'Symbol(Symbol.toPrimitive)': 0, toString: 0 }, { '@@toPrimitive': 0, toString: [] }];
+const hostileForges = () => ['pullRequest', 'recheck'].flatMap(which => ['unavailable', 'httpStatus'].flatMap(field =>
+  HOSTILE.map(value => {
+    const forge = { pullRequest: gqlRead(), recheck: gqlRead() };
+    forge[which] = field === 'unavailable' ? { unavailable: value } : { ...gqlRead(), httpStatus: value };
+    return { name: `${which}.${field} = ${JSON.stringify(value)}`, forge };
+  })));
+
+test('hostile forge markers: the CLI exits 2 with full terms and the branch unknown', () => {
+  const trigger = { pullRequest: { unavailable: { toString: 0 } }, recheck: null };
+  for (const { name, forge } of [{ name: 'review trigger', forge: trigger }, ...hostileForges()]) {
+    const result = compare({ reference: reference(), target: PR_TARGET, forge });
+    expect({ name, code: result.code, states: result.states, stderr: result.stderr })
+      .toEqual({ name, code: 2, states: { repo: 'pass', branch: 'unknown' }, stderr: '' });
+  }
+});
+
+test('hostile forge markers: the exported compare returns unknown instead of throwing', () => {
+  for (const { name, forge } of hostileForges()) {
+    let terms;
+    expect(() => { terms = compareScope({ reference: reference(), target: PR_TARGET, forge }); }).not.toThrow();
+    expect({ name, states: terms.map(t => [t.term, t.state]) }).toEqual({ name, states: [['repo', 'pass'], ['branch', 'unknown']] });
+  }
+});
