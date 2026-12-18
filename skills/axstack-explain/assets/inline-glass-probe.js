@@ -6,8 +6,9 @@ export function inspectFrame(receipt) {
   // computed serialization, including the slash form used for modern colors.
   function alpha(color) {
     if (color === 'transparent') return 0;
-    const match = /\/\s*([\d.e+-]+)(%)?\s*\)$/i.exec(color)
+    const match = /\/\s*(none|[\d.e+-]+)(%)?\s*\)$/i.exec(color)
       ?? /^rgba\([^)]*,\s*([\d.e+-]+)(%)?\s*\)$/i.exec(color);
+    if (match?.[1] === 'none') return 0;
     return match ? Number(match[1]) / (match[2] ? 100 : 1) : 1;
   }
 
