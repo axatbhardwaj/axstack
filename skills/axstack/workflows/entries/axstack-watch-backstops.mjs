@@ -2,7 +2,7 @@ import {
   acknowledge, activity, COALESCE_MS, IDENTITY, NAME, sameBinding, timerPlan, validId, VERSION,
 } from '../watch-backstops.mjs';
 import {
-  childEligible, control, deliveredTo, observeOwner, prFilter, priorState, relayFacts,
+  bounceCurrent, control, deliveredTo, observeOwner, prFilter, priorState, relayFacts,
 } from '../watch-backstops-runtime.mjs';
 
 const base = decodeURIComponent(new URL('../', import.meta.url).pathname).replace(/\/$/, '');
@@ -67,26 +67,38 @@ function claimWake(lease, runId, round) {
 
 // Plan the relay for one tick from relay-facts: changed screens, bounced holds and one card per owner.
 // The acknowledged state carries the generation, so that a repeated transition gets a new key.
-function planRelay(ownerId, config, receipt, relayEntry) {
+// A delivery persisted in the outbox is reconciled before anything new is planned, so that a retry never
+// proposes a fresh relay over one that may already be visible. Shadow writes no outbox.
+function planRelay(ownerId, config, receipt, relayEntry, outbox, shadow) {
   return Effect.gen(function* () {
+    const pending = yield* outbox.get;
+    if (!shadow && Option.isSome(pending) && pending.value) {
+      const { payload } = pending.value;
+      return { ...pending.value, post: true, gaps: [], summary: { post: true, screens: payload.screens.length,
+        bounced: payload.bounced.map(({ child }) => child), cards: payload.cards.length } };
+    }
     if (!receipt.children.length) return { post: false, gaps: [] };
     const stored = yield* relayEntry.get;
     const acked = Option.isSome(stored) ? stored.value : {};
     const facts = yield* Effect.promise(() => relayFacts(base, config, ownerId, receipt.children, acked));
     const payload = facts.payload ?? { screens: [], bounced: [], cards: [] };
+    if (!shadow && facts.post) {
+      yield* T3.store.transaction(outbox.set({ key: facts.key, payload, next: facts.next, runs: facts.runs }));
+    }
     return { ...facts, payload, summary: { post: facts.post, screens: payload.screens.length,
       bounced: payload.bounced.map(({ child }) => child), cards: payload.cards.length } };
   });
 }
 
-// A marker line already delivered to the thread means the brief was delivered, so that a rerun
-// after delivery and before acknowledgement never posts it again.
-const marked = (texts, marker) => Array.isArray(texts) && texts.some((text) => text.split('\n').includes(marker));
-
+// A marker line already delivered to the thread means the brief was delivered, so that a rerun after
+// delivery and before acknowledgement never posts it again. Unreadable history is unknown, never absence,
+// so that it holds instead of sending twice.
 function delivered(ownerId, binding, threadId, marker) {
   return Effect.gen(function* () {
     const { config } = yield* readControl(ownerId, binding);
-    return marked(yield* Effect.promise(() => deliveredTo(base, config, threadId)), marker);
+    const texts = yield* Effect.promise(() => deliveredTo(base, config, threadId));
+    if (!Array.isArray(texts)) return yield* hold('delivery history is unknown');
+    return texts.some((text) => text.split('\n').includes(marker));
   });
 }
 
@@ -99,6 +111,7 @@ export default T3.workflow(NAME, {
   }
   const lease = T3.store.entry(NAME + ':' + (shadow ? 'shadow:' : 'live:') + ownerId, Schema.Json);
   const relayEntry = T3.store.entry(NAME + ':relay:' + ownerId, Schema.Json);
+  const outbox = T3.store.entry(NAME + ':outbox:' + ownerId, Schema.Json);
   const { binding, stop } = yield* step('owner-lease', acquire(ownerId, id, lease));
   if (stop) return { decision: stop };
   let consumed = {};
@@ -121,7 +134,7 @@ export default T3.workflow(NAME, {
       if (!current.due) return current;
       const owner = yield* readOwner(ownerId, config, binding);
       const signal = activity(owner.messages, ownerId, current.since, Date.now());
-      const planned = yield* planRelay(ownerId, config, receipt, relayEntry);
+      const planned = yield* planRelay(ownerId, config, receipt, relayEntry, outbox, shadow);
       const gaps = [signal.gap, ...owner.gaps, ...planned.gaps].filter(Boolean);
       let decision = gaps.length ? 'wake' : signal.decision;
       let filtered = {};
@@ -172,13 +185,15 @@ export default T3.workflow(NAME, {
       const name = tick + '-' + (index + 1);
       const childMarker = `Child ${bounce.child} hold ${bounce.hold}`;
       // Every planned fact must still hold before a wake: the owner is active, the refreshed receipt still
-      // lists the child, its lineage verifies and its current run is the planned run.
+      // lists the child and relay-facts still proposes the same hold, decision and run.
       const eligible = yield* step('recheck-eligible-' + name, Effect.gen(function* () {
         const { config, receipt } = yield* readControl(ownerId, binding);
         if (receipt.state !== 'active') return { stop: receipt.state };
         yield* readOwner(ownerId, config, binding);
-        return { child: receipt.children.includes(bounce.child) &&
-          (yield* Effect.promise(() => childEligible(base, config, ownerId, bounce.child, relay.runs[bounce.child]))) };
+        const stored = yield* relayEntry.get;
+        const acked = Option.isSome(stored) ? stored.value : {};
+        return { child: receipt.children.includes(bounce.child) && (yield* Effect.promise(() =>
+          bounceCurrent(base, config, ownerId, bounce, relay.runs[bounce.child], acked))) };
       }));
       if (eligible.stop) return { decision: eligible.stop };
       if (!eligible.child) {
@@ -196,6 +211,6 @@ export default T3.workflow(NAME, {
         return { delivery: 'pass' };
       }));
     }
-    yield* step('relay-ack-' + tick, acknowledge(relayEntry, relay.next, undelivered));
+    yield* step('relay-ack-' + tick, acknowledge(relayEntry, relay.next, undelivered, outbox));
   }
 }));
