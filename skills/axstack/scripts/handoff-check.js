@@ -6,7 +6,7 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync,
   openSync, readFileSync, renameSync, unlinkSync,
   writeFileSync } from 'node:fs';
 import { parseRequest } from './forge-collect.js';
-import { CLASSES } from './hold-check.js';
+import { CLASSES, classifyInput } from './hold-check.js';
 import { decodeUtf8 } from './lib/strict-input.js';
 import { parseExpect } from './tracker-receipt.js';
 import { MAX_BLOCK, validateWaitRecord } from './wait-record.js';
@@ -68,8 +68,8 @@ Terms, in this fixed order: ${TERMS.join(', ')} (state pass|fail|unknown|n/a).
            parent. An empty list is unknown ("no decision to record")
            and writes nothing. Successful recording writes a snapshot
            only for a valid waiting-turn record with dependency.pr and
-           canonical JSON at most ${MAX_BLOCK} bytes, when hold-check
-           classifies the input. A classified hold still qualifies.
+           canonical JSON at most ${MAX_BLOCK} bytes, when replay
+           preserves the hold decision, hold code and every term state.
            If the snapshot write fails, this term fails. Decisions
            already recorded remain in the store.
 
@@ -79,9 +79,10 @@ Snapshot: replace the final .json in --decisions with .handoff.json.
   recordSha256 hashes the Wait record as UTF-8 JSON with recursively
   sorted object keys, original array order and no whitespace. step
   and grants come from the classified hold input. An unrecognized
-  target becomes {}, so that rechecking it still holds. tracker is
-  null or {expect, maxAgeSeconds?, accounts?}. Decisions are the
-  references from this successful batch, including identical retries.
+  target becomes {} when that preserves the verdict. tracker is null
+  or {expect}, validated by tracker-receipt.js. Receipt options apply
+  to the current check only. Decisions are the references from this
+  successful batch, including identical retries.
   The snapshot excludes consent input and tracker receipt bodies.
 A helper that cannot start, exits 1, times out (${TIMEOUT_MS / 1000} s) or prints no valid output is unknown; a
 helper's fail term makes the term fail, else its unknown term makes it unknown. Evidence carries exit codes, term
@@ -318,8 +319,26 @@ function replayStep(step) {
     undo, description, assumption };
 }
 
+function verdictKey({ decision, holdCode, terms }) {
+  return JSON.stringify([decision, holdCode,
+    terms.map(({ term, state }) => [term, state])]);
+}
+
+function replayProjection({ record, step, grants }, original) {
+  try {
+    // Compare the wire value, including omission of optional keys.
+    const projected = JSON.parse(JSON.stringify({
+      record, step: replayStep(step), grants: grants ?? [],
+    }));
+    return verdictKey(classifyInput(projected)) === verdictKey(original)
+      ? projected : null;
+  } catch {
+    return null;
+  }
+}
+
 function recordTerm(input, file, hold) {
-  const { decisions, hold: { record, step, grants }, tracker } = input;
+  const { decisions, hold: { record }, tracker } = input;
   if (!decisions.length) return term('record', 'unknown', { missing: 'no decision to record' });
   const r = spawn('decision-record', ['record', '--file', file, '--input', '-'], { decisions });
   const result = fromHelper('record', r, {
@@ -332,19 +351,16 @@ function recordTerm(input, file, hold) {
   }
   const canonical = canonicalJson(record);
   if (Buffer.byteLength(canonical) > MAX_BLOCK) return result;
+  const projected = replayProjection(input.hold, hold.out);
+  if (!projected) return result;
   try {
     const recordSha256 = new Bun.CryptoHasher('sha256')
       .update(canonical).digest('hex');
-    const { expect, maxAgeSeconds, accounts } = tracker ?? {};
-    const accountRefs = accounts ? {
-      work: accounts.work, personal: accounts.personal,
-    } : undefined;
     writeSnapshot(file, {
       schemaVersion: 1, runId: record.runId, recordSha256,
-      step: replayStep(step),
-      grants: grants ?? [],
-      tracker: tracker
-        ? { expect, maxAgeSeconds, accounts: accountRefs } : null,
+      step: projected.step, grants: projected.grants,
+      // parseInput already validated expect with the owner parser.
+      tracker: tracker ? { expect: tracker.expect } : null,
       decisions: decisions.map(({ id, revision }) => ({
         id, revision,
       })),
