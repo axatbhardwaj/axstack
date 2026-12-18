@@ -263,7 +263,108 @@ test('--help names the only file it writes and documents the contract', () => {
   expect(r.code).toBe(0);
   for (const word of ['record --file PATH --input FILE|-', 'resume --file PATH --previous FILE', '--json', 'settled', 'proposed',
     'open', 'supersedes', 'quote', ...RECORD_TERMS, 'Only write: the --file run file', '0600', 'symlink', 'Freshness',
-    'never grants authority']) {
+    'never grants authority', '500 decisions', '1024 characters', '1 MiB']) {
     expect(r.out).toContain(word);
   }
+});
+
+// ---- Security review round 1 ----
+// Replaces the visible Decisions block with exactly these records (a hand edit or a foreign writer).
+const writeBlock = (file, decisions) => {
+  const block = JSON.stringify({ schemaVersion: 1, grantsAuthority: false, decisions });
+  writeFileSync(file, `## Decisions\n\n\`\`\`json\n${block}\n\`\`\`\n`, { mode: 0o600 });
+};
+const snapshot = (from, to) => { copyFileSync(from, to); chmodSync(to, 0o600); return to; };
+const stored2 = (r) => ({ ...r, source: r.source ?? '', grantsAuthority: false });
+
+test('finding 4: one terse source cannot settle two items across separate writes', () => {
+  const file = join(dir(), 'progress.md');
+  expect(record(file, [d('rebase-first'), d('fixture-size')]).code).toBe(0);
+  const go = 't3-thread://env-1/thr-0#go';
+  expect(record(file, [settledBy('rebase-first', go)]).code).toBe(0);
+  const before = readFileSync(file, 'utf8');
+  const second = record(file, [settledBy('fixture-size', go)]);
+  expect([second.code, state(second, 'settlement'), second.json.written]).toEqual([2, 'unknown', false]);
+  expect(readFileSync(file, 'utf8')).toBe(before);
+});
+
+test('finding 4: resume applies the settlement rule to the whole history', () => {
+  const root = dir();
+  const file = join(root, 'progress.md');
+  const open = [d('rebase-first'), d('fixture-size')].map(stored2);
+  const first = stored2(settledBy('rebase-first', 'src#go'));
+  const both = [...open, first, stored2(settledBy('fixture-size', 'src#go'))];
+  writeBlock(file, [...open, first]);
+  const middle = snapshot(file, join(root, 'middle.md'));
+  writeBlock(file, both);
+  const viaMiddle = resume(file, middle);
+  expect([viaMiddle.code, state(viaMiddle, 'settlement')]).toEqual([2, 'unknown']);
+  const fresh = resume(file, join(root, 'absent.md'));
+  expect([fresh.code, state(fresh, 'settlement')]).toEqual([2, 'unknown']);
+});
+
+test('finding 7: resume checks the previous snapshot for conflicting heads', () => {
+  const root = dir();
+  const file = join(root, 'progress.md');
+  writeBlock(file, [d('rebase-first'), d('rebase-first', { revision: '2', summary: 'Other words' })].map(stored2));
+  const previous = snapshot(file, join(root, 'previous.md'));
+  writeBlock(file, [stored2(d('rebase-first', { revision: '2', summary: 'Other words' }))]);
+  const res = resume(file, previous);
+  expect([res.code, state(res, 'heads')]).toEqual([2, 'fail']);
+});
+
+test('finding 7: resume refuses history replaced in place or removed', () => {
+  const root = dir();
+  const file = join(root, 'progress.md');
+  writeBlock(file, [d('rebase-first'), d('fixture-size')].map(stored2));
+  const previous = snapshot(file, join(root, 'previous.md'));
+  writeBlock(file, [stored2(d('rebase-first', { state: 'settled', source: 'src#m1' })), stored2(d('fixture-size'))]);
+  const inPlace = resume(file, previous);
+  expect([inPlace.code, state(inPlace, 'heads')]).toEqual([2, 'fail']);
+  writeBlock(file, [stored2(d('rebase-first'))]);
+  const removed = resume(file, previous);
+  expect([removed.code, state(removed, 'heads')]).toEqual([2, 'fail']);
+});
+
+test('finding 8: record writes only a visible block, never into an HTML comment', async () => {
+  const { parseMarkdown } = await import('../../skills/axstack/scripts/wait-record.js');
+  const file = join(dir(), 'progress.md');
+  const hidden = '```json\n{"schemaVersion":1,"grantsAuthority":false,"decisions":[]}\n```';
+  writeFileSync(file, `## Decisions\n\n<!--\n${hidden}\n-->\n`, { mode: 0o600 });
+  expect(record(file, [d('rebase-first')]).code).toBe(0);
+  const visible = parseMarkdown(readFileSync(file, 'utf8')).fences.filter((f) => f.body !== null)
+    .map((f) => JSON.parse(f.body).decisions.map((r) => r.id));
+  expect(visible).toEqual([['rebase-first']]);
+  expect(readFileSync(file, 'utf8')).toContain(`<!--\n${hidden}\n-->`);
+  const res = resume(file, join(dir(), 'absent.md'));
+  expect(res.json.changed.map((c) => c.id)).toEqual(['rebase-first']);
+});
+
+test('finding 8: an unterminated comment or fence after the heading refuses to write', () => {
+  const file = join(dir(), 'progress.md');
+  for (const text of ['## Decisions\n\n<!--\n```json\n{"schemaVersion":1,"decisions":[]}\n```\n',
+    '## Decisions\n\n````json\n{"schemaVersion":1,"decisions":[]}\n```\n']) {
+    writeFileSync(file, text, { mode: 0o600 });
+    const res = record(file, [d('rebase-first')]);
+    expect([res.code, res.json.written]).toEqual([2, false]);
+    expect(readFileSync(file, 'utf8')).toBe(text);
+  }
+});
+
+test('finding 9: a write that would exceed the 1 MiB read limit is refused', () => {
+  const file = join(dir(), 'progress.md');
+  const prose = `# Run notes\n\n${'x'.repeat(1024 * 1024 - 200)}\n`;
+  writeFileSync(file, prose, { mode: 0o600 });
+  const res = record(file, [d('rebase-first'), d('fixture-size'), d('lint-rule')]);
+  expect([res.code, state(res, 'file-structure'), res.json.written]).toEqual([2, 'fail', false]);
+  expect(readFileSync(file, 'utf8')).toBe(prose);
+});
+
+test('finding 10: an unsupported settlement already in the file blocks the next write', () => {
+  const file = join(dir(), 'progress.md');
+  writeBlock(file, [stored2(d('rebase-first', { state: 'settled', source: '' }))]);
+  const before = readFileSync(file, 'utf8');
+  const res = record(file, [d('fixture-size')]);
+  expect([res.code, state(res, 'settled-source'), res.json.written]).toEqual([2, 'fail', false]);
+  expect(readFileSync(file, 'utf8')).toBe(before);
 });
