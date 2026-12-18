@@ -1053,6 +1053,7 @@ describe('PROBE', () => {
         ['embedded status in the file', null, 'MemTotal: 16 kB\n=0\nMemAvailable: 8 kB\n'],
         ['unterminated file', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB'],
         ['duplicate record in the file', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\nMemAvailable: 9 kB\n'],
+        ['duplicate MemTotal in the file', null, 'MemTotal: 16 kB\nMemTotal: 32 kB\nMemAvailable: 8 kB\n'],
         ['NUL inside a memory line', null, 'MemTotal: 16 kB\nMemAvailable: 8\u0000 kB\n'],
         ['NUL in an unrelated line', null, 'Cached: \u0000\nMemTotal: 16 kB\nMemAvailable: 8 kB\n'],
         // Every line must match the kernel meminfo grammar, not just the two lines read.
@@ -1073,6 +1074,7 @@ describe('PROBE', () => {
         ['equals delimiter', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\nCached= 4 kB\n'],
         ['semicolon delimiter', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\nCached; 4 kB\n'],
         ['space delimiter', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\nCached 4 kB\n'],
+        ['space delimiter with padding', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\nCached  4 kB\n'],
         ['equals delimiter on a record', null, 'MemTotal: 16 kB\nMemAvailable= 8 kB\n'],
         // The value must hold at least one digit.
         ['empty numeric value', null, 'MemTotal: 16 kB\nMemAvailable: 8 kB\nCached: \n'],
@@ -1084,6 +1086,7 @@ describe('PROBE', () => {
         ['record with a leading zero', null, 'MemTotal: 16 kB\nMemAvailable: 08 kB\n'],
         ['record past fifteen digits', null, `MemTotal: 16 kB\nMemAvailable: ${'9'.repeat(16)} kB\n`],
         ['missing MemTotal', null, 'MemAvailable: 8 kB\n'],
+        ['missing MemAvailable', null, 'MemTotal: 16 kB\n'],
       ]) {
         const obs = observe(tr ? { tr } : {}, text);
         expect([label, memory(obs), heavy(obs)]).toEqual([label, ['unknown', 'unknown'], 'unknown']);
