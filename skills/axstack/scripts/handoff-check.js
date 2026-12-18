@@ -55,17 +55,22 @@ Terms, in this fixed order: ${TERMS.join(', ')} (state pass|fail|unknown|n/a).
   record   decision-record.js record --file <--decisions>. Runs last and runs whatever the other terms say, so
            that decisions are recorded before any hold or question reaches a parent. An empty list is unknown
            ("no decision to record") and writes nothing.
-Scope: derived once from the whole hold. Every string leaf of hold.record (array entries included) is a pointer,
-  except the prose paths hold-check reports (diagnosis, nextAction.action, wake.scope, lifetime.scope,
-  dependency.kind). The scope is unresolved unless the record is a waiting-turn that wait-record.js
+Scope: derived once from the whole hold. The pointer leaves of hold.record are wake.id, dependency.id,
+  dependency.evidence[*], authority.evidence, nextAction.evidence and lastMeaningfulProgress.evidence. The other
+  non-prose leaves (runId, recordedAt, owner.*, cleanupOwner.*, conditionId, authority.scope and the closed enums) are
+  typed fields that validateWaitRecord checks, so they are not classified; but a typed field that is PR-like (after
+  up to three percent-decodings: a leftover escape, a character outside printable ASCII and space, a URL scheme
+  other than a leading t3-thread://, # or !, the letters pr, pull or mr, merge before request, or a bare number) is
+  unresolved; waitKind is exempt because own-pr-ci-review already makes forge apply. Prose paths are the ones
+  hold-check reports. The scope is unresolved unless the record is a waiting-turn that wait-record.js
   validateWaitRecord accepts and hold-check's shape and authority-source terms both pass, so that a closing,
   invalid, unknown-key or evidence-less record (authority.evidence missing, empty or blank) makes forge unknown.
 Allow list: a pointer is non-PR only when it fully matches one of these closed grammars; there is no deny list.
     token          [a-z][a-z-]* with one optional ":" and the same again (no digit, case, =, #, !, /, %, _)
-    T3 thread link t3-thread://ID or t3-thread://ID/ID, bare or in angle brackets (wait-record.js threadLink, as
-                   in wait-record.test.js t3-thread://thr-1), each ID a token, so t3-thread://thr-1 itself and
-                   t3-thread://github.com/pull-8 are unresolved
-    instant        wait-record.js RFC 3339 instant, as in wait-record.test.js 2026-12-11T10:00:00Z
+    T3 thread link t3-thread://ID or t3-thread://ID/ID (wait-record.js threadLink, as in wait-record.test.js
+                   t3-thread://thr-1), each ID a token, so t3-thread://thr-1 itself is unresolved
+    T3 v2 link     t3-thread://v2/UUID/UUID (launch-check.js t3-thread://v2/<environment>/<thread>), lowercase UUIDs
+    commit id      40 lowercase hex (pr-digest.js oid, race-evidence.js COMMIT)
   The only comparable PR pointer is a githubPrUrl (owner/name#n, case-folded). Everything else is unresolved and
   never discarded because another pointer matched. A typed step target is one small shape check whose fields are
   its grammar, and then its leaves are not pointers: {repo, ref}, {repo, pr} with a safe positive integer pr, or
@@ -82,9 +87,10 @@ Strict input: lib/strict-input.js supplies these rows; none trims, case-folds, p
                  with . or ends with .lock
     githubPrUrl  exactly https://github.com/<owner>/<name>/pull/<n> with a repoSlug pair and n 1 to 15 digits with
                  no leading zero, kept a string
-Over-holding is accepted: ids with digits (run-1, a UUID, a commit SHA or a T3 link to one), file names such as
-  progress.md, slugs or refs with case, digits or dots, any URL other than a githubPrUrl and free-text scopes are
-  unresolved and hold forge unknown, because only an allow-listed grammar can prove a pointer names no pull request.
+Over-holding is accepted: run-relative evidence paths (progress.md, brief.md#next, evidence/.../record-26.json),
+  delegated-task node ids, scheduled task ids, Actions run URLs and bare run ids, slugs or refs with case, digits
+  or dots, and any URL other than a githubPrUrl are unresolved and hold forge unknown, because only an allow-listed
+  grammar can prove a pointer names no pull request.
 Open gap: a PR named only by an opaque token dependency.id (such as upstream-pr) beside a prose dependency.kind
   carries nothing comparable and is not seen; closing it needs a typed PR dependency in Wait v2.
 A helper that cannot start, exits 1, times out (${TIMEOUT_MS / 1000} s) or prints no valid output is unknown; a
@@ -192,13 +198,16 @@ const prKey = (repo, pr) => `${repo.toLowerCase()}#${pr}`;
 // or _ can appear, so that no token can carry a PR number.
 const TOKEN = '[a-z][a-z-]*';
 const TOKEN_POINTER = new RegExp(`^${TOKEN}(?::${TOKEN})?$`);
-// T3 thread link: wait-record.js threadLink's scheme and forms (t3-thread://, bare or in angle brackets, as in
-// wait-record.test.js 't3-thread://thr-1') with one or two token ids, because an id with digits or dots, such as
-// t3-thread://github.com/pull-8, could carry a PR.
+// T3 thread link: wait-record.js threadLink's scheme (wait-record.test.js 't3-thread://thr-1') with one or two
+// token ids, because an id with digits or dots, such as t3-thread://github.com/pull-8, could carry a PR.
 const T3_ID = `${TOKEN}(?::${TOKEN})?`;
-const T3_LINK = new RegExp(`^(?:t3-thread://${T3_ID}(?:/${T3_ID})?|<t3-thread://${T3_ID}(?:/${T3_ID})?>)$`);
-// RFC 3339 instant: wait-record.js instant, as in wait-record.test.js recordedAt '2026-12-11T10:00:00Z'.
-const INSTANT = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/;
+const T3_LINK = new RegExp(`^t3-thread://${T3_ID}(?:/${T3_ID})?$`);
+// T3 v2 thread link: launch-check.js t3-thread://v2/<environment>/<thread> with both ids lowercase UUIDs, which hold
+// only hex digits and dashes.
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const T3_V2_LINK = new RegExp(`^t3-thread://v2/${UUID}/${UUID}$`);
+// Commit id: pr-digest.js oid and race-evidence.js COMMIT, 40 lowercase hex; 40 characters exceed any PR number.
+const COMMIT = /^[0-9a-f]{40}$/;
 // Typed target fields: repoSlug and branchName type the target, but a field counts as non-PR only when it also
 // fully matches these token grammars, because a slug or refname such as pull/8/head (GitHub's PR ref) can carry a PR.
 const SEGMENT = `${TOKEN}(?:\\.${TOKEN})*`;
@@ -208,13 +217,35 @@ const TARGET_FIELDS = {
   path: new RegExp(`^${SEGMENT}(?:/${SEGMENT})*$`),
 };
 
-// comparable: only a githubPrUrl, its digits kept as a string. other: a full match of the token, T3 thread link or
-// instant grammar. Everything else is unresolved.
+// comparable: only a githubPrUrl, its digits kept as a string. other: a full match of the token, T3 thread link,
+// T3 v2 thread link or commit grammar. Everything else is unresolved.
 export function classifyPointer(value) {
   const pr = githubPrUrl(value);
   if (pr) return { kind: 'pr', key: prKey(`${pr.repo.owner}/${pr.repo.name}`, pr.pr) };
-  const allowed = TOKEN_POINTER.test(value) || INSTANT.test(value) || T3_LINK.test(value);
+  const allowed = [TOKEN_POINTER, T3_LINK, T3_V2_LINK, COMMIT].some((grammar) => grammar.test(value));
   return { kind: allowed ? 'other' : 'unresolved' };
+}
+
+// The pointer leaves of a Wait v2 record: the dependency, the wake and the evidence pointers. Every other non-prose
+// leaf (runId, recordedAt, owner, cleanupOwner, conditionId, authority.scope and the closed enums) is a typed field
+// that validateWaitRecord, required for a resolved scope, already checks.
+const POINTER_PATH = /^record\.(?:wake\.id|dependency\.id|dependency\.evidence\[\d+\]|authority\.evidence|nextAction\.evidence|lastMeaningfulProgress\.evidence)$/;
+
+// A typed field must still never hide a PR, so that skipping its classification grants nothing. It is PR-like when,
+// after up to three percent-decodings, it holds a leftover escape, any character outside printable ASCII and space,
+// a URL scheme other than a leading t3-thread://, a # or !, the letters pr, pull or mr, merge before request, or is a
+// bare number. waitKind is exempt, because own-pr-ci-review is a closed value that already makes forge apply.
+export function prLike(value) {
+  let text = value;
+  for (let round = 0; round < 3; round++) {
+    let decoded;
+    try { decoded = decodeURIComponent(text); } catch { return true; }
+    if (decoded === text) break;
+    text = decoded;
+  }
+  const lower = text.toLowerCase();
+  if (/%[0-9a-f]{2}|[^\x20-\x7e]/.test(lower) || lower.replace(/^t3-thread:\/\//, '').includes('://')) return true;
+  return /[#!]|pr|pull|mr|merge[^a-z]*req|^[0-9]+$/.test(lower);
 }
 
 // The one small shape check for a typed step target: {repo, ref} with a branchName ref, {repo, pr} with a safe
@@ -255,6 +286,10 @@ export function deriveScope(hold, holdOut) {
     && !TARGET_FIELDS[field].test(typed[field])).map((field) => `step.target.${field}`) : [];
   for (const [path, value] of pointers) {
     if (prose.has(path)) continue;
+    if (path.startsWith('record.') && !POINTER_PATH.test(path)) {
+      if (path !== 'record.waitKind' && prLike(value)) unresolved.push(path);
+      continue;
+    }
     const pointer = classifyPointer(value);
     if (pointer.kind === 'pr') prs.add(pointer.key);
     else if (pointer.kind === 'unresolved') unresolved.push(path);
