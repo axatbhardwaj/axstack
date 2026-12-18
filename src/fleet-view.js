@@ -1,4 +1,4 @@
-import { readSnapshot } from '../skills/axstack/scripts/fleet.js';
+import { readSnapshot, textField, time } from '../skills/axstack/scripts/fleet.js';
 import { classify, TASK_CLASSES } from './host-placement.js';
 
 const help = `Usage:
@@ -11,15 +11,6 @@ No writes, no network, no SSH, no dispatch, no grants.
 --json prints { rows: [{ host, task, state, reason }] } instead of escaped text.
 --help prints this help.
 Exit 0 for eligible or excluded rows, 1 for invalid input, 2 for any unknown or no rows.`;
-
-function parseTime(iso) {
-  if (iso === undefined) return Date.now();
-  const timestamp = Date.parse(iso);
-  const day = iso.slice(0, 10);
-  if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)$/.test(iso) ||
-      !(timestamp >= 0) || !new Date(day).toISOString().startsWith(day)) throw Error('invalid --now');
-  return timestamp;
-}
 
 function options(args) {
   const values = Object.create(null);
@@ -42,18 +33,14 @@ function options(args) {
   const seconds = values['max-age'] ?? '60';
   const maxAgeMs = Number(seconds) * 1000;
   if (!/^\d+$/.test(seconds) || !Number.isSafeInteger(maxAgeMs)) throw Error('invalid --max-age');
-  const nowMs = parseTime(values.now);
+  const nowMs = values.now === undefined ? Date.now() : time(values.now);
+  if (!Number.isFinite(nowMs) || nowMs < 0) throw Error('invalid --now');
   const tasks = values.task ? [values.task] : TASK_CLASSES;
   // Validate even when no host matches, using the classifier's own diagnostic.
   if (values.task && !TASK_CLASSES.includes(values.task)) {
     classify({ card: null, observation: null, task: values.task, nowMs, maxAgeMs });
   }
   return { ...values, tasks, nowMs, maxAgeMs };
-}
-
-function textField(value) {
-  return JSON.stringify(value).slice(1, -1).replace(/[\u0020\u007f-\u009f\u2028\u2029]/g,
-    char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
 }
 
 export function main(args) {
