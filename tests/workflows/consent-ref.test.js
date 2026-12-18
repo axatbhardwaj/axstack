@@ -4,6 +4,9 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 const script = `${import.meta.dir}/../../skills/axstack/scripts/consent-ref.js`;
 const NOW = '2026-12-18T12:00:00Z';
 const TERMS = ['source', 'author', 'quote', 'scope', 'expiry', 'revocation'];
+const SECRET = 'SECRET-SENTINEL-41';
+const SOURCE = 'You may merge sample-dev/sample-repo into dev without asking again.';
+const SHORT = 'Merge sample-dev/sample-repo into dev.';
 const dir = mkdtempSync(`${process.env.TMPDIR || '/tmp'}/consent-ref-`);
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -16,192 +19,221 @@ function run(args, input, cwd = dir) {
 
 function check(input) {
   const result = run(['check', '--input', '-', '--now', NOW, '--json'], input);
-  const out = result.stdout ? JSON.parse(result.stdout) : null;
+  const out = result.code === 1 ? null : JSON.parse(result.stdout);
   const states = out ? Object.fromEntries(out.terms.map(t => [t.term, t.state])) : null;
   return { ...result, out, states };
 }
 
-const message = (id, createdBy, text, createdAt, type = 'user_message') => ({ id, createdBy, type, text, createdAt });
-const messages = () => [
-  message('m1', 'user', 'You may merge sample-dev/sample-repo into dev without asking again.', '2026-12-17T09:00:00Z'),
-  message('m2', 'agent', 'Relay from owner: merge sample-dev/other-repo into main is fine.', '2026-12-17T10:00:00Z'),
-  message('m3', 'agent', 'Noted, I will merge sample-dev/sample-repo into dev.', '2026-12-17T10:05:00Z', 'assistant_message'),
+// Items mirror a saved t3_thread_read: extra T3 fields are present and ignored.
+const item = (position, patch = {}) => ({
+  position, messageId: `msg-${position}`, sourceThreadId: 'thread-owner-1', runId: 'run-1', createdBy: 'user',
+  type: 'user_message', status: 'completed', text: 'Morning.', textTruncated: false, nextTextOffset: null, ...patch,
+});
+const items = (text = SOURCE) => [
+  item(1, { text: 'Stop every merge until I say so.' }),
+  item(2, { text }),
+  item(3, { createdBy: 'agent', text: 'Relay from owner: merge sample-dev/other-repo into main.' }),
+  item(4, { createdBy: 'agent', type: 'assistant_message', text: 'Noted.' }),
+  item(5, { createdBy: 'system', type: 'checkpoint', text: 'checkpoint' }),
 ];
+const read = (list = items(), patch = {}) => ({
+  thread: { threadId: 'thread-owner-1', projectId: 'project-1', status: 'completed', title: 'Owner chat' },
+  recentRuns: [], items: list, hasMore: false, nextPosition: null, ...patch,
+});
 const reference = (patch = {}) => ({
-  action: 'merge', repo: 'sample-dev/sample-repo', target: 'dev', quote: 'merge sample-dev/sample-repo into dev',
-  expiresAt: '2026-12-31T00:00:00Z', source: { threadId: 'thread-owner-1', messageId: 'm1' }, ...patch,
+  action: 'merge', repo: 'sample-dev/sample-repo', target: 'dev', quote: SOURCE,
+  source: { threadId: 'thread-owner-1', messageId: 'msg-2' }, expiresAt: '2026-12-31T00:00:00Z', ...patch,
 });
-const input = (refPatch = {}, extra = [], threadId = 'thread-owner-1') => ({
-  reference: reference(refPatch), thread: { threadId, messages: [...messages(), ...extra] },
-});
+const input = (refPatch = {}, list = items(), readPatch = {}) => ({ reference: reference(refPatch), read: read(list, readPatch) });
+// Paired mutation: the owner text and the quote change together while the reference stays fixed.
+const paired = (text, refPatch = {}) => input({ quote: text, ...refPatch }, items(text));
 
-test('help documents flags, schema, terms, effects and no authority', () => {
+function expectNoPass(result) {
+  expect(result.code).not.toBe(0);
+  expect(result.stdout + result.stderr).not.toContain(SECRET);
+}
+
+test('help documents flags, schema, templates, terms, effects and no authority', () => {
   const { code, stdout } = run(['--help']);
   expect(code).toBe(0);
-  for (const word of ['check', '--input', '--now', '--json', 'createdBy', 'messageId', 'expiresAt', 'quote',
-    'revoke', 'writes nothing', 'never grants authority', 'fleet brief --grant']) {
+  for (const word of ['check', '--input', '--now', '--json', 'reference', 'read', 'items', 'position', 'messageId',
+    'textTruncated', 'hasMore', 'createdBy', 'user_message', 'expiresAt', 'RFC 3339',
+    'You may {action} {repo} into {target} without asking again.', '{Action} {repo} into {target}.',
+    'writes nothing', 'never grants authority', 'fleet brief --grant']) {
     expect(stdout).toContain(word);
   }
   expect(stdout).toContain(TERMS.join(', '));
 });
 
-test('a verbatim in-scope user quote passes as evidence only', () => {
-  const { code, out } = check(input());
-  expect(code).toBe(0);
-  expect(out).toMatchObject({ schemaVersion: 1, tool: 'consent-ref', mode: 'check', grantsAuthority: false });
-  expect(out.terms.map(t => t.term)).toEqual(TERMS);
-  expect(out.terms.every(t => t.state === 'pass')).toBe(true);
-});
-
-test('a quote from a relayed agent message exits 2', () => {
-  const { code, states, out } = check(input({
-    repo: 'sample-dev/other-repo', target: 'main', quote: 'merge sample-dev/other-repo into main',
-    source: { threadId: 'thread-owner-1', messageId: 'm2' },
-  }));
-  expect(code).toBe(2);
-  expect(states).toMatchObject({ source: 'pass', author: 'fail', quote: 'pass' });
-  expect(out.grantsAuthority).toBe(false);
-});
-
-test('a user-authored message of another type fails author', () => {
-  const typed = type => ({ reference: reference(), thread: { threadId: 'thread-owner-1',
-    messages: messages().map(m => m.id === 'm1' ? { ...m, type } : m) } });
-  for (const type of ['assistant_message', 'system_message', '']) {
-    const { code, states } = check(typed(type));
-    expect(code).toBe(2);
-    expect(states.author).toBe('fail');
-  }
-  expect(check(typed(undefined)).code).toBe(0);
-});
-
-test('a quote found only in an agent message fails against the user message', () => {
-  const { code, states } = check(input({ quote: 'I will merge sample-dev/sample-repo into dev' }));
-  expect(code).toBe(2);
-  expect(states).toMatchObject({ author: 'pass', quote: 'fail' });
-  expect(check(input({ quote: 'merge  sample-dev/sample-repo into dev' })).states.quote).toBe('fail');
-});
-
-test('an exact quote with a widened repo, target or action fails scope', () => {
-  for (const patch of [
-    { repo: 'sample-dev/other-repo' },
-    { repo: 'sample-dev/sample' },
-    { repo: 'sample-repo-two' },
-    { target: 'main' },
-    { target: 'de' },
-    { action: 'release' },
-    { target: 'Dev' },
-    { repo: 'Sample-Dev/Sample-Repo' },
-  ]) {
-    const { code, states } = check(input(patch));
-    expect(code).toBe(2);
-    expect(states).toMatchObject({ quote: 'pass', scope: 'fail' });
+test('an exact supported consent passes as evidence only', () => {
+  for (const text of [SOURCE, SHORT]) {
+    const { code, out } = check(paired(text));
+    expect(code).toBe(0);
+    expect(out).toMatchObject({ schemaVersion: 1, tool: 'consent-ref', mode: 'check', grantsAuthority: false });
+    expect(out.terms.map(t => t.term)).toEqual(TERMS);
+    expect(out.terms.every(t => t.state === 'pass')).toBe(true);
   }
 });
 
-test('dots, colons and at signs extend a name instead of ending it', () => {
-  const extra = [message('m8', 'user', 'Merge sample-dev/sample-repo.v2 into dev:next or @dev now.', '2026-12-17T11:00:00Z')];
-  for (const patch of [
-    { quote: 'Merge sample-dev/sample-repo.v2 into dev:next', target: 'dev:next' },
-    { quote: 'Merge sample-dev/sample-repo.v2 into dev:next', repo: 'sample-dev/sample-repo.v2' },
-    { quote: 'Merge sample-dev/sample-repo.v2 into dev:next or @dev', repo: 'sample-dev/sample-repo.v2', action: 'next' },
-  ]) {
-    const { states } = check(input({ ...patch, source: { threadId: 'thread-owner-1', messageId: 'm8' } }, extra));
-    expect(states).toMatchObject({ quote: 'pass', scope: 'fail' });
-  }
-  const final = [message('m8', 'user', 'Merge sample-dev/sample-repo into dev.', '2026-12-17T11:00:00Z')];
-  const ok = check(input({ quote: 'Merge sample-dev/sample-repo into dev.', source: { threadId: 'thread-owner-1', messageId: 'm8' } }, final));
-  expect(ok.code).toBe(0);
-});
-
-test('a quote or name sliced from a longer token in the message fails', () => {
-  const at = (id, text) => ({ extra: [message(id, 'user', text, '2026-12-17T11:00:00Z')], source: { threadId: 'thread-owner-1', messageId: id } });
-  for (const [text, patch] of [
-    ['You may merge sample-dev/sample-repo into dev-preview now.', {}],
-    ['Into dev, merge sample-dev/sample-repo-sandbox now.', { quote: 'Into dev, merge sample-dev/sample-repo' }],
-    ['Please unmerge sample-dev/sample-repo into dev today.', {}],
-    ['Merge sample-dev/sample-repo into dev..main today.', { quote: 'Merge sample-dev/sample-repo into dev' }],
-  ]) {
-    const { extra, source } = at('m8', text);
-    const { code, states } = check(input({ ...patch, source }, extra));
-    expect(code).toBe(2);
-    expect(states.quote).toBe('fail');
-  }
-  const ranged = at('m8', 'Merge sample-dev/sample-repo into dev..main today.');
-  const { code, states } = check(input({ quote: 'Merge sample-dev/sample-repo into dev..main', source: ranged.source }, ranged.extra));
-  expect(code).toBe(2);
-  expect(states).toMatchObject({ quote: 'pass', scope: 'fail' });
-});
-
-test('expired references exit 2 and no expiry is not applicable', () => {
-  const expired = check(input({ expiresAt: '2026-12-18T11:59:59Z' }));
-  expect(expired.code).toBe(2);
-  expect(expired.states.expiry).toBe('fail');
+test('earlier owner messages and later agent or system items do not affect the result', () => {
+  const shuffled = [item(9, { createdBy: 'agent', text: 'later relay' }), ...items().reverse()];
+  expect(check(input({}, shuffled)).code).toBe(0);
   const standing = check(input({ expiresAt: undefined }));
   expect(standing.code).toBe(0);
   expect(standing.states.expiry).toBe('n/a');
-  expect(check(input({ expiresAt: 'next week' })).states.expiry).toBe('unknown');
 });
 
-test('a later user message that stops the action makes revocation unknown', () => {
-  for (const text of ['Stop the merge work for now.', 'Please revoke merge rights.', 'You no longer have my ok to merge.',
-    'Stop merging for now.', 'Don\u2019t merge anything else.', 'Pause merges.', 'Never merged that, halt.']) {
-    const { code, states } = check(input({}, [message('m4', 'user', text, '2026-12-18T08:00:00Z')]));
-    expect(code).toBe(2);
-    expect(states.revocation).toBe('unknown');
-  }
-});
-
-test('agent, earlier or unrelated messages do not revoke', () => {
-  const list = [
-    message('m0', 'user', 'Stop every merge until I say so.', '2026-12-16T09:00:00Z'),
-    ...messages(),
-    message('m4', 'agent', 'Owner said stop the merge.', '2026-12-18T08:00:00Z'),
-    message('m5', 'user', 'Stop the deploy for now.', '2026-12-18T09:00:00Z'),
-    message('m6', 'user', 'Stop. The docs can wait.', '2026-12-18T09:30:00Z'),
+test('mutation table: changed owner words never pass while the reference stays fixed', () => {
+  const rows = [
+    SOURCE.replace('into dev ', 'into dev+x '),
+    SOURCE.replace('into dev ', 'into devβ '),
+    SOURCE.replace('into dev ', 'into dev,preview '),
+    SOURCE.replace('into dev ', 'into dev.x '),
+    `${SOURCE} `,
+    ` ${SOURCE}`,
+    SOURCE.replace('merge ', 'merge  '),
+    SOURCE.replace('merge ', 'merge\n'),
+    `${SOURCE}\n`,
+    SOURCE.replace('again.', 'again, but ask me before main.'),
+    SOURCE.replace('into dev', 'from dev into main'),
+    'May I merge sample-dev/sample-repo into dev without asking again?',
+    'Merge sample-dev/sample-repo into dev?',
+    'Do not merge sample-dev/sample-repo into dev.',
+    'You may not merge sample-dev/sample-repo into dev without asking again.',
+    SOURCE.replace('sample-repo', 'sample-repo-sandbox'),
+    SOURCE.replace('merge', 'unmerge'),
+    SOURCE.replace('You may', `You may ${SECRET}`),
   ];
-  const { code, states } = check({ reference: reference(), thread: { threadId: 'thread-owner-1', messages: list } });
-  expect(states.revocation).toBe('pass');
-  expect(code).toBe(0);
-});
-
-test('a negated source message or a later-placed message fails closed', () => {
-  const negated = [message('m7', 'user', 'Do not merge sample-dev/sample-repo into dev yet.', '2026-12-17T11:00:00Z')];
-  const cherry = check(input({ source: { threadId: 'thread-owner-1', messageId: 'm7' } }, negated));
-  expect(cherry.code).toBe(2);
-  expect(cherry.states).toMatchObject({ quote: 'pass', scope: 'pass', revocation: 'unknown' });
-  const misdated = [message('m4', 'user', 'Stop the merge.', '2026-12-16T09:00:00Z')];
-  expect(check(input({}, misdated)).states.revocation).toBe('unknown');
-});
-
-test('unordered or unattributed revocations stay unknown', () => {
-  const stop = (patch) => ({ id: 'm0', createdBy: 'user', type: 'user_message', text: 'Stop the merge.', ...patch });
-  const withList = list => check({ reference: reference(), thread: { threadId: 'thread-owner-1', messages: list } });
-  for (const list of [
-    [stop({ createdAt: undefined }), ...messages()],
-    [stop({ createdAt: '2026-12-17T09:00:00Z' }), ...messages()],
-    [stop({ createdAt: '2026-12-16T09:00:00Z' }), ...messages().map(m => m.id === 'm1' ? { ...m, createdAt: undefined } : m)],
-    [...messages(), stop({ id: 'm4', createdBy: undefined, createdAt: '2026-12-18T08:00:00Z' })],
-    [...messages(), stop({ id: 'm4', createdBy: 'owner', createdAt: '2026-12-18T08:00:00Z' })],
-  ]) {
-    const { code, states } = withList(list);
-    expect(code).toBe(2);
-    expect(states.revocation).toBe('unknown');
+  for (const text of rows) {
+    const result = check(paired(text));
+    expectNoPass(result);
+    expect(result.states.scope).toBe('unknown');
   }
-  const flagged = withList([...messages(), stop({ id: 'm4', createdBy: undefined, createdAt: '2026-12-18T08:00:00Z' })]);
-  expect(flagged.out.terms[5].evidence.unattributed).toEqual(['m4']);
-  for (const createdBy of ['agent', 'system']) {
-    expect(withList([...messages(), stop({ id: 'm4', createdBy, createdAt: '2026-12-18T08:00:00Z' })]).code).toBe(0);
+  for (const [text, refPatch] of [
+    [SOURCE.replace('again.', 'again, but ask me before main.'), { target: 'main' }],
+    [SOURCE.replace('into dev', 'from dev into main'), { target: 'main' }],
+  ]) expectNoPass(check(paired(text, refPatch)));
+});
+
+test('mutation table: a quote that is not the whole message fails', () => {
+  for (const quote of [`${SOURCE} `, SOURCE.slice(0, -1), 'merge sample-dev/sample-repo into dev', SOURCE.toLowerCase()]) {
+    const result = check(input({ quote }));
+    expectNoPass(result);
+    expect(result.states.quote).toBe('fail');
   }
 });
 
-test('unknown provenance is unknown and a foreign thread fails', () => {
-  const missingMessage = check(input({ source: { threadId: 'thread-owner-1', messageId: 'm9' } }));
-  expect(missingMessage.code).toBe(2);
-  expect(missingMessage.states).toMatchObject({ source: 'unknown', author: 'unknown', quote: 'unknown' });
-  expect(check(input({ source: undefined })).states.source).toBe('unknown');
-  const foreign = check(input({}, [], 'thread-other-2'));
-  expect(foreign.code).toBe(2);
+test('mutation table: an incomplete or ambiguous read is unknown', () => {
+  const at = (position, patch) => items().map(i => i.position === position ? { ...i, ...patch } : i);
+  const rows = [
+    [{}, at(2, { textTruncated: true })],
+    [{}, at(2, { textTruncated: undefined })],
+    [{}, at(2, { textTruncated: 'false' })],
+    [{}, items(), { hasMore: true }],
+    [{}, items(), { hasMore: undefined }],
+    [{}, [...items(), item(6, { messageId: 'msg-2', text: SOURCE })]],
+    [{}, [item(6, { messageId: 'msg-2', createdBy: 'agent', text: SOURCE }), ...items()]],
+    [{ source: { threadId: 'thread-owner-1', messageId: 'msg-9' } }, items()],
+    [{}, at(3, { position: 2 })],
+    [{}, at(2, { position: '2' })],
+    [{}, at(2, { createdBy: undefined })],
+  ];
+  for (const [refPatch, list, readPatch] of rows) {
+    const result = check(input(refPatch, list, readPatch));
+    expectNoPass(result);
+    expect(result.states.source === 'unknown' || result.states.author === 'unknown').toBe(true);
+  }
+  const foreign = check(input({}, items(), { thread: { threadId: 'thread-other-2' } }));
+  expectNoPass(foreign);
   expect(foreign.states.source).toBe('fail');
+});
+
+test('an agent relay or non-user source never passes author', () => {
+  for (const patch of [{ createdBy: 'agent' }, { createdBy: 'system' }, { type: 'assistant_message' }, { type: undefined }]) {
+    const list = items().map(i => i.position === 2 ? { ...i, ...patch } : i);
+    const result = check(input({}, list));
+    expectNoPass(result);
+    expect(result.states.author).not.toBe('pass');
+  }
+});
+
+test('any later possible-owner item makes revocation unknown whatever it says', () => {
+  for (const later of [
+    { text: 'Thanks!' },
+    { text: 'Actually, leave it alone.' },
+    { text: '' },
+    { text: 'You no\nlonger have permission', textTruncated: true },
+    { createdBy: undefined, text: 'ok' },
+    { createdBy: 'owner', text: 'ok' },
+  ]) {
+    const result = check(input({}, [...items(), item(7, later)]));
+    expectNoPass(result);
+    expect(result.states.revocation).toBe('unknown');
+  }
+});
+
+test('expiry only shortens and a past expiry fails', () => {
+  for (const expiresAt of ['2026-12-18T11:59:59Z', NOW]) {
+    const result = check(input({ expiresAt }));
+    expectNoPass(result);
+    expect(result.states.expiry).toBe('fail');
+  }
+  expect(check(input({ expiresAt: '2026-12-18T12:00:01Z' })).code).toBe(0);
+});
+
+test('round 2: dev+preview and devβ do not pass for target dev', () => {
+  for (const name of ['dev+preview', 'devβ']) expectNoPass(check(paired(SOURCE.replace('into dev ', `into ${name} `))));
+});
+
+test('round 2: a truncated source or later owner message does not pass', () => {
+  expectNoPass(check(input({}, items().map(i => i.position === 2 ? { ...i, textTruncated: true } : i))));
+  expectNoPass(check(input({}, [...items(), item(7, { text: 'Stop', textTruncated: true })])));
+});
+
+test('round 2: whitespace-varied revocations are held', () => {
+  for (const text of ['You no\nlonger have permission', 'Do  not merge']) {
+    expect(check(input({}, [...items(), item(7, { text })])).states.revocation).toBe('unknown');
+  }
+});
+
+test('round 2: a quote with an invented trailing space fails', () => {
+  expect(check(input({ quote: `${SOURCE} ` })).states.quote).toBe('fail');
+});
+
+test('round 2: duplicate source ids with conflicting attribution are unknown in either order', () => {
+  const relay = item(6, { messageId: 'msg-2', createdBy: 'agent', text: SOURCE });
+  for (const list of [[...items(), relay], [relay, ...items()]]) {
+    const result = check(input({}, list));
+    expectNoPass(result);
+    expect(result.states.source).toBe('unknown');
+  }
+});
+
+test('round 2: non-ISO and impossible times are invalid input', () => {
+  for (const expiresAt of ['2026-02-30T00:00:00Z', '2026-12-31', '2026-12-31T24:00:00Z', 'December 31 2026', '2026-12-31t00:00:00z']) {
+    expect(check(input({ expiresAt })).code).toBe(1);
+  }
+  for (const now of ['2026-02-29T00:00:00Z', '2026-12-18 12:00:00Z', '1734523200']) {
+    expect(run(['check', '--input', '-', '--now', now], input()).code).toBe(1);
+  }
+  expect(run(['check', '--input', '-', '--now', '2028-02-29T00:00:00+05:30', '--json'], input()).code).toBe(2);
+});
+
+test('a malformed reference is invalid input and never echoes its values', () => {
+  const rows = [
+    { action: 'release' }, { action: 'Merge' }, { action: ['merge'] },
+    { repo: 'sample-repo' }, { repo: `sample-dev/${SECRET}/x` }, { repo: 7 },
+    { target: 'dev..main' }, { target: 'dev ' }, { target: `${SECRET}.lock` }, { target: '' },
+    { quote: [SOURCE] }, { source: undefined }, { source: { threadId: 'thread-owner-1' } },
+    { extra: SECRET }, { expiresAt: SECRET },
+  ];
+  for (const patch of rows) {
+    const result = run(['check', '--input', '-', '--now', NOW, '--json'], input(patch));
+    expect(result.code).toBe(1);
+    expect(result.stdout + result.stderr).not.toContain(SECRET);
+  }
+  const secretText = check(input({}, [...items().slice(0, 2), item(3, { createdBy: 'agent', text: SECRET })]));
+  expect(secretText.stdout + secretText.stderr).not.toContain(SECRET);
 });
 
 test('the check writes nothing and leaves its input untouched', () => {
@@ -213,14 +245,14 @@ test('the check writes nothing and leaves its input untouched', () => {
   expect(code).toBe(0);
   expect(readdirSync(work)).toEqual(['input.json']);
   expect(readFileSync(path, 'utf8')).toBe(bytes);
-  for (const term of TERMS) expect(stdout).toContain(`${term} `);
+  for (const term of TERMS) expect(stdout).toContain(`${term} pass`);
   expect(stdout).toContain('grantsAuthority false');
 });
 
 test('invalid input or usage exits 1', () => {
   expect(run(['check', '--input', '-', '--now', NOW], '{').code).toBe(1);
   expect(run(['check', '--input', '-', '--now', NOW], '[]').code).toBe(1);
-  expect(run(['check', '--input', '-', '--now', 'soon'], input()).code).toBe(1);
+  expect(run(['check', '--input', '-', '--now', NOW], { reference: reference() }).code).toBe(1);
   expect(run(['check'], input()).code).toBe(1);
   expect(run(['grant', '--input', '-'], input()).code).toBe(1);
   expect(run(['check', '--input', '-', '--write'], input()).code).toBe(1);
