@@ -43,7 +43,7 @@ function parse(result) {
   const stdout = result.stdout.toString();
   const data = stdout.startsWith('{') ? JSON.parse(stdout) : null;
   const state = Object.fromEntries((data?.terms ?? []).map(({ term, state }) => [term, state]));
-  return { code: result.exitCode, stderr: result.stderr.toString(), data, state };
+  return { code: result.exitCode, stdout, stderr: result.stderr.toString(), data, state };
 }
 
 function collect(input, ...args) {
@@ -421,7 +421,9 @@ function live(calls = {}, request = ['--repo', 'example/repo', '--pr', '7']) {
   }
   const result = parse(Bun.spawnSync([process.execPath, '--no-env-file', cli, 'collect', ...request, '--json'],
     { cwd: owned, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_DIR: dir } }));
-  return { ...result, calls: readFileSync(`${dir}/calls`, 'utf8').trim().split('\n') };
+  // No log means gh was never called, so the call list is empty.
+  const log = existsSync(`${dir}/calls`) ? readFileSync(`${dir}/calls`, 'utf8').trim() : '';
+  return { ...result, calls: log ? log.split('\n') : [] };
 }
 
 // Characterization: a matching response keeps the exact output and exit code, live and offline.
@@ -449,12 +451,13 @@ const CLEAN_OUTPUT = {
   },
 };
 
-test('characterization: a matching response keeps its exact output and exit 0, live and offline', () => {
-  const expected = JSON.stringify(CLEAN_OUTPUT);
+// The actual stdout bytes, trailing newline included, because re-serialising parsed output hides formatting.
+test('characterization: a matching response keeps its exact stdout bytes and exit 0, live and offline', () => {
+  const expected = `${JSON.stringify(CLEAN_OUTPUT)}\n`;
   const offline = collect(responses());
   const online = live();
-  expect([offline.code, JSON.stringify(offline.data)]).toEqual([0, expected]);
-  expect([online.code, JSON.stringify(online.data)]).toEqual([0, expected]);
+  expect([offline.code, offline.stdout]).toEqual([0, expected]);
+  expect([online.code, online.stdout]).toEqual([0, expected]);
 });
 
 const notFound = JSON.stringify({ errors: [{ type: 'NOT_FOUND', message: 'Could not resolve' }] });
@@ -573,9 +576,9 @@ test('returned PR: a re-read for PR 9 holds every term and keeps the first read'
 });
 
 test('returned PR: repository case differences still match', () => {
-  const { code, data } = live({ pr: { out: JSON.stringify(liveRead({}, 'Example/Repo')) },
+  const { code, stdout } = live({ pr: { out: JSON.stringify(liveRead({}, 'Example/Repo')) },
     recheck: { out: JSON.stringify(liveRead({}, 'Example/Repo')) } }, ['--repo', 'EXAMPLE/repo', '--pr', '7']);
-  expect([code, JSON.stringify(data)]).toEqual([0, JSON.stringify(CLEAN_OUTPUT)]);
+  expect([code, stdout]).toEqual([0, `${JSON.stringify(CLEAN_OUTPUT)}\n`]);
 });
 
 // The returned URL must be exactly https://github.com/<owner>/<name>/pull/<n> and agree with number,
