@@ -1,6 +1,6 @@
-// Read-only, deny-by-default hold classifier for a proposed stop. It only adds holds and never grants authority.
+// Read-only, deny-by-default hold classifier over structured steps and exact grant tokens; it never grants authority.
 import { readFileSync } from 'node:fs';
-import { validateWaitRecord } from './wait-record.js';
+import { MAX_BLOCK, validateWaitRecord } from './wait-record.js';
 
 // One-way gate words, matched case-insensitively at word edges. A trailing * matches any word ending; a trailing !
 // also refuses a following hyphen (so that --force does not match --force-with-lease). Words only add a hold.
@@ -8,7 +8,8 @@ export const LEXICON = {
   'people-message': ['messag*', 'dm', 'dms', 'email*', 'e-mail*', 'mail', 'post', 'posts', 'posted', 'posting', 'reply',
     'replies', 'replied', 'replying', 'comment*', 'notif*', 'ping*', 'send*', 'sent', 'slack', 'teams', 'telegram',
     'whatsapp', 'chat', 'announc*', 'invit*', 'request review*', 'review request*', 'reviewer*', 'assign*', 'mention*',
-    'ask', 'asks', 'asked', 'asking', 'call', 'meeting*'],
+    'ask', 'asks', 'asked', 'asking', 'call', 'meeting*', 'customer*', 'client*', 'stakeholder*', 'vendor*', 'people',
+    'person', 'persons', 'share', 'shares', 'shared', 'sharing', 'forward*'],
   'staging-or-higher': ['staging', 'stg', 'production', 'prod', 'preprod', 'pre-prod', 'uat', 'mainnet', 'release*',
     'promot*'],
   'live-effect': ['deploy*', 'rollout*', 'roll out', 'rolling out', 'publish*', 'go live', 'live', 'terraform', 'kubectl',
@@ -39,156 +40,93 @@ export const LEXICON = {
 };
 // Owner hold codes, copied from fleet.js's hold classification (holdTerm) until fleet exports them.
 export const OWNER_HOLD_CODES = ['consent', 'credential', 'irreversible'];
-export const TERM_IDS = ['pause', 'action', 'operation', 'gated', 'authority-source', 'reversible', 'assumption'];
+export const TERM_IDS = ['pause', 'operation', 'gated', 'authority-source', 'restriction', 'grant', 'undo', 'assumption'];
 
-// ---- Allowlist of reversible operation classes (deny by default) ---------------------------------
-const SEG = '[A-Za-z0-9._@+][A-Za-z0-9._@+-]*';
-const PATHS = `${SEG}(?:/${SEG})*(?: ${SEG}(?:/${SEG})*)*`;
-const REV = '(?:[0-9a-f]{7,40}|HEAD(?:~\\d+|\\^)?|ORIG_HEAD|HEAD@\\{\\d+\\})';
+// ---- Structured targets ------------------------------------------------------------------------
 const PROTECTED = new Set(['main', 'master', 'trunk', 'dev', 'develop', 'development', 'staging', 'stage', 'production',
   'prod', 'live', 'release', 'releases', 'hotfix', 'gh-pages', 'default', 'head']);
-const COMPOUND = /[;&|,]|\b(?:and|then|also|plus|afterwards)\b/i;
-// <repo>:<relative path> inside the run's own worktree or run directory.
-const pathTarget = (t) => /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)?:[A-Za-z0-9._@+-][A-Za-z0-9._@+/-]*$/.test(t)
-  && !t.split(':')[1].split('/').some((s) => s === '..' || s === '.git');
-// <owner>/<repo>:<branch> where the branch is not a shared or protected one.
-// Branch names follow Git refname rules: no segment starts with . or -, none ends with .lock, no "..", empty or trailing segment.
-const REF_SEGMENT = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
-const validRef = (ref) => ref.split('/').every((seg) => REF_SEGMENT.test(seg) && !seg.endsWith('.lock')) && !ref.includes('..');
-const branchOf = (t) => {
-  const ref = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+:([A-Za-z0-9._/-]+)$/.exec(t)?.[1];
-  return ref && validRef(ref) ? ref : null;
-};
-const ownBranch = (t) => {
-  const ref = branchOf(t)?.toLowerCase();
-  return !!ref && !PROTECTED.has(ref) && !PROTECTED.has(ref.split('/')[0]) && !ref.split('/').includes('..');
-};
-const prTarget = (t) => /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+#[1-9]\d*$/.test(t);
-const EDIT_OBJECT_EXCLUDED = /\b(?:pull requests?|prs?|tickets?|issues?|branch(?:es)?|remotes?|ci|jobs?|workflows?|releases?|tags?|settings|scratch|run file)\b/i;
-
-// Strict positional push grammar: after the verb, every word is a filler, the one remote "origin" at most once,
-// --force-with-lease at most once, and the target's own branch exactly once. Anything else is not allowlisted.
-const PUSH_FILLERS = new Set(['the', 'own', 'feature', 'branch', 'to', 'with', 'of']);
-function pushGrammar(action, target) {
-  const branch = branchOf(target ?? '');
-  const seen = { remote: 0, lease: 0, branch: 0 };
-  const words = action.split(/\s+/).slice(1).map((raw) => raw.replace(/^[("'`]+|[)"'`.]+$/g, ''));
-  const ok = words.every((w) => {
-    if (PUSH_FILLERS.has(w.toLowerCase())) return true;
-    if (w === 'origin') return ++seen.remote === 1;
-    if (w.startsWith('-')) return /^--force-with-lease(?:=[A-Za-z0-9._/-]+)?$/.test(w) && ++seen.lease === 1;
-    if (branch !== null && w === branch) return ++seen.branch === 1;
-    return false;
-  });
-  return ok && seen.branch === 1;
-}
-
-export const OPERATIONS = [
-  { id: 'edit-worktree-files', help: 'edit, fix, update, add, rename, refactor, format, regenerate, bump, change or write files',
-    verbs: ['edit', 'fix', 'update', 'add', 'rename', 'refactor', 'format', 'regenerate', 'bump', 'change', 'write'],
-    object: (a) => !EDIT_OBJECT_EXCLUDED.test(a), target: pathTarget, targetHelp: '<repo>:<relative path>',
-    undo: new RegExp(`^(?:git (?:checkout -- ${PATHS}|restore (?:--staged )?${PATHS}|revert (?:--no-edit )?${REV}|reset --(?:hard|keep) ${REV})|(?:git )?rm (?:-f )?${PATHS})$`),
-    undoHelp: 'git checkout -- <paths> | git restore <paths> | git revert <rev> | git reset --hard|--keep <rev> | rm <paths>',
-    grant: /\b(?:edit|edits|editing|fix|fixes|fixing|implement|modify|change files|code changes|write code)\b/i },
-  { id: 'commit', help: 'commit local work on an own feature branch', verbs: ['commit'], object: () => true,
-    target: ownBranch, targetHelp: '<owner>/<repo>:<own branch>',
-    undo: new RegExp(`^git (?:reset --(?:soft|keep|hard) ${REV}|revert (?:--no-edit )?${REV})$`),
-    undoHelp: 'git reset --soft|--keep|--hard <rev> | git revert <rev>', grant: /\bcommit(?:s|ting)?\b/i },
-  { id: 'rebase-own-branch', help: 'rebase or amend an own feature branch', verbs: ['rebase', 'amend'], object: () => true,
-    target: ownBranch, targetHelp: '<owner>/<repo>:<own branch>',
-    undo: new RegExp(`^git (?:reset --(?:hard|keep) ${REV}|rebase --abort)$`),
-    undoHelp: 'git reset --hard|--keep <rev> | git rebase --abort', grant: /\b(?:rebase|rebasing|amend|amending)\b/i },
-  { id: 'push-own-branch', help: 'push an own feature branch, forced only with --force-with-lease', verbs: ['push'],
-    object: pushGrammar, target: ownBranch,
-    targetHelp: '<owner>/<repo>:<own branch>',
-    undo: new RegExp(`^git push --force-with-lease(?:=\\S+)? ${SEG} [0-9a-f]{7,40}:(?:refs/heads/)?([A-Za-z0-9._/-]+)$`),
-    undoHelp: 'git push --force-with-lease <remote> <sha>:<same branch>', grant: /\bpush(?:es|ing)?\b/i },
-  { id: 'rerun-ci', help: 'rerun or retry a CI job, check or workflow run', verbs: ['rerun', 're-run', 'retry'],
-    object: (a) => /\b(?:ci|jobs?|workflows?|checks?)\b/i.test(a), target: prTarget, targetHelp: '<owner>/<repo>#<pr>',
-    undo: /^gh run cancel \d+$/, undoHelp: 'gh run cancel <run id>', grant: /\b(?:rerun|re-run|retry|retrying)\b/i },
-  { id: 'draft-pr', help: 'open or update a draft pull request on an own branch', verbs: ['open', 'create', 'update'],
-    object: (a) => /\bdraft (?:pull requests?|prs?)\b/i.test(a), target: (t) => prTarget(t) || ownBranch(t),
-    targetHelp: '<owner>/<repo>#<pr> | <owner>/<repo>:<own branch>',
-    undo: /^gh pr (?:close \d+|ready \d+ --undo|edit \d+ --(?:title|body-file) \S+)$/,
-    undoHelp: 'gh pr close <n> | gh pr ready <n> --undo | gh pr edit <n> --title|--body-file <value>',
-    grant: /\bdraft (?:pull requests?|prs?)\b/i },
-  { id: 'read-only', help: 'run tests, lint, typecheck or a named check; read, inspect, view, list, show or diff',
-    verbs: ['run', 'read', 'inspect', 'view', 'list', 'show', 'diff'],
-    object: (a) => !/^run\b/i.test(a) || /^run (?:the )?(?:[a-z0-9-]+ )?(?:tests?|test suite|lint|linter|typecheck|[a-z0-9-]+ check)(?: locally)?$/i.test(a),
-    target: (t) => /[/#:]/.test(t), targetHelp: 'any path, ref or URL', undo: null, undoHelp: 'none (blank, absent or "none")',
-    grant: /\b(?:read|reads|reading|read-only|inspect|inspection|view|tests?|checks?|lint)\b/i },
-  { id: 'write-scratch', help: 'write a private scratch or run file', verbs: ['write', 'save', 'record'],
-    object: (a) => /\b(?:scratch|run file|progress file|notes)\b/i.test(a), target: pathTarget,
-    targetHelp: '<repo or run>:<relative path>', undo: new RegExp(`^(?:rm|git checkout --|git restore) ${PATHS}$`),
-    undoHelp: 'rm <paths> | git checkout -- <paths> | git restore <paths>',
-    grant: /\b(?:scratch|run file|run-file|progress file|notes)\b/i },
-];
-const MUTATION_GRANT = new RegExp(OPERATIONS.filter((o) => o.id !== 'read-only').map((o) => o.grant.source).join('|'), 'i');
-// A grant that reads as read-only or as a prohibition covers only the read-only class.
-// Fail closed: a grant covers a mutation only when every word is the target, an operation word or a filler, so that
-// any negation, exception or condition (whatever its wording) leaves the mutation uncovered.
-export const GRANT_VOCABULARY = new Set(['edit', 'edits', 'fix', 'fixes', 'implement', 'modify', 'change', 'changes', 'code',
-  'write', 'commit', 'commits', 'rebase', 'amend', 'push', 'rerun', 're-run', 'retry', 'ci', 'open', 'update', 'draft',
-  'pr', 'prs', 'pull', 'request', 'requests', 'scratch', 'run', 'file', 'files', 'run-file', 'progress', 'notes',
-  'a', 'an', 'the', 'and', 'to', 'on', 'in', 'of', 'from', 'for', 'own', 'feature', 'branch', 'branches']);
-const normalizeQuotes = (s) => s.replace(/[\u2018\u2019\u02BC\u2032\uFF07]/g, "'");
-const plainGrant = (grant, target) => normalizeQuotes(grant).split(/\s+/).filter(Boolean)
-  .map((w) => w.replace(/^[("'`[]+|[)"'`\],;]+$|[.:]$/g, ''))
-  .every((w) => w === target.trim() || GRANT_VOCABULARY.has(w.toLowerCase()));
-
-const help = `Usage:
-  bun skills/axstack/scripts/hold-check.js classify --input FILE|- [--json]
-
-classify reads one JSON object from --input (- for stdin, at most 1 MiB) and decides, deny by default, whether a
-proposed stop is a hold or an allowlisted reversible step the agent takes instead of asking:
-  {record: <Wait v2 record as in wait-record.js --help; malformed records exit 1, except a blank or missing
-            authority.evidence, which the authority-source term reports>,
-   step?: {action, effect, target, undo, assumption?}   (strings; defaults to {action: record.nextAction.action}),
-   grants: [string, ...]}                               (the brief's grant entries)
-Terms, in order (state pass|fail|unknown|n/a):
-  pause             fails when record.waitKind is "explicit-pause" or record.pause is true; checked first.
-  action            step.action non-blank (blank fails) and step.effect named (missing is unknown).
-  operation         step.action must parse as one allowlisted operation (verb + object, one operation per step:
-                    no comma, semicolon, &, |, and, then, also, plus) with a target of the class's form; else unknown.
-  gated             fails when any gated category matches step.action, step.effect, step.target,
-                    record.nextAction.action or record.authority.scope, even for an allowlisted operation.
-  authority-source  a gated hold must cite non-blank record.authority.evidence, else unknown; n/a when ungated.
-  reversible        pass only when step.undo parses as an undo command of the same operation class (one line, no
-                    <placeholder>, "..." or ".." segment) AND one grant names both the operation class and the target.
-                    The target must appear in the grant bounded by start, end, space, quote, bracket, comma,
-                    semicolon or a final . or :. No grant naming the target fails. Fail closed: for a mutation, the
-                    grant must name the class and consist only of the target and these words:
-                    ${[...GRANT_VOCABULARY].join(', ')}.
-                    Any other word (read-only, a negation, exception or condition) leaves it unknown. The read-only
-                    class is covered by any grant naming the target with a read or operation word.
-  assumption        the proceed path must carry step.assumption text to record, else unknown; n/a when gated or paused.
-Allowlisted operation classes (anything else holds as unknown):
-${OPERATIONS.map((o) => `  ${o.id.padEnd(20)}${o.help}.\n${' '.repeat(22)}verbs: ${o.verbs.join(', ')}; target ${o.targetHelp}\n${' '.repeat(22)}undo: ${o.undoHelp}`).join('\n')}
-  Protected refs never count as own branches: ${[...PROTECTED].join(', ')}.
-  push grammar: after "push", only the target's own branch (exactly once), "origin" (at most once),
-  --force-with-lease[=<ref>] (at most once) and the fillers ${[...PUSH_FILLERS].join(', ')}. Any refspec, other remote,
-  other flag (--force, --mirror, --all, --tags, --prune, --delete, ...), other branch or extra word is not allowlisted.
-Gated categories (one-way; words only add a hold, nothing removes one):
-  ${Object.keys(LEXICON).join(', ')}
-  Word lists are exported as LEXICON; operation classes as OPERATIONS.
-Output (--json): {schemaVersion:1, tool:"hold-check", mode:"classify", terms, decision:"hold"|"reversible-step",
-  holdCode, operation, categories, step, assumption, grantsAuthority:false}. Text output prints one
-  "term state evidence" line per term and a final decision line.
-holdCode: credential when credential matches; else irreversible when irreversible or deletion matches; else consent
-  for any other gated category, an owner pause or an operation off the allowlist; null only for an allowlisted
-  operation that lacks facts the agent supplies itself (effect, undo, grant, assumption).
-  Owner codes are ${OWNER_HOLD_CODES.join(', ')}.
-Freshness: none; classify judges only the supplied facts and reads no clock.
-Side effects: none. Reads only --input; writes nothing; no network, Git, SSH or T3 calls.
-Output never grants authority: exit 0 means an allowlisted operation with no gated term on the supplied facts. The
-  standing proceed-on-reversible instruction is the authority, and every output carries grantsAuthority:false.
-Exit codes: 0 every applicable term passes (reversible-step), 1 invalid input or usage, 2 any fail or unknown (hold).
-`;
-
-class Usage extends Error {}
+const REMOTES = new Set(['origin']);
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const text = (v) => typeof v === 'string' && v.trim().length > 0;
-const term = (name, state, evidence) => ({ term: name, state, evidence });
+const repoOk = (v) => typeof v === 'string' && /^[A-Za-z0-9_][A-Za-z0-9._-]*\/[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(v)
+  && !v.split('/').some((s) => s === '.' || s === '..');
+// A canonical own branch: Git refname rules, no refs/ prefix, no protected first segment or name.
+const REF_SEGMENT = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
+export const ownBranch = (v) => typeof v === 'string' && !v.startsWith('refs/') && v.split('/').every((s) => REF_SEGMENT.test(s)
+  && !s.endsWith('.lock')) && !v.includes('..') && !PROTECTED.has(v.toLowerCase()) && !PROTECTED.has(v.split('/')[0].toLowerCase());
+const refOk = (v) => typeof v === 'string' && v.split('/').every((s) => REF_SEGMENT.test(s) && !s.endsWith('.lock')) && !v.includes('..');
+// A relative path inside the repo: plain segments, no "." or "..", no .git, nothing dash-led.
+const pathOk = (v) => typeof v === 'string' && v.length <= 1024 && v.split('/').every((s) => /^[A-Za-z0-9_.@+][A-Za-z0-9._@+-]*$/.test(s)
+  && s !== '.' && s !== '..' && s !== '.git');
+const idOk = (v) => Number.isSafeInteger(v) && v > 0;
+const urlOk = (v) => typeof v === 'string' && /^https:\/\/[A-Za-z0-9.-]+(?:\/[A-Za-z0-9._~%/-]*)?$/.test(v);
+const exactKeys = (o, keys) => isObj(o) && Object.keys(o).sort().join() === [...keys].sort().join();
+const SHA = /^[0-9a-f]{7,40}$/;
+
+// Each class: target shape, canonical target string for grant tokens, and the one undo argv template bound to the target.
+export const CLASSES = {
+  'edit-worktree-files': {
+    target: (t) => exactKeys(t, ['repo', 'path']) && repoOk(t.repo) && pathOk(t.path), key: (t) => `${t.repo}:${t.path}`, prefix: true,
+    undo: (t, u) => same(u, ['git', 'checkout', '--', t.path]), undoHelp: '["git","checkout","--",<path>]',
+    targetHelp: '{repo:"owner/name", path:"relative/path"}' },
+  'write-scratch': {
+    target: (t) => exactKeys(t, ['repo', 'path']) && repoOk(t.repo) && pathOk(t.path), key: (t) => `${t.repo}:${t.path}`, prefix: true,
+    undo: (t, u) => same(u, ['rm', '--', t.path]), undoHelp: '["rm","--",<path>]', targetHelp: '{repo, path}' },
+  commit: {
+    target: (t) => exactKeys(t, ['repo', 'branch']) && repoOk(t.repo) && ownBranch(t.branch), key: (t) => `${t.repo}:${t.branch}`,
+    undo: (_t, u) => same(u, ['git', 'reset', '--soft', 'HEAD~1']), undoHelp: '["git","reset","--soft","HEAD~1"]',
+    targetHelp: '{repo, branch}' },
+  'rebase-own-branch': {
+    target: (t) => exactKeys(t, ['repo', 'branch']) && repoOk(t.repo) && ownBranch(t.branch), key: (t) => `${t.repo}:${t.branch}`,
+    undo: (t, u) => same(u, ['git', 'reset', '--hard', `${t.branch}@{1}`]), undoHelp: '["git","reset","--hard","<branch>@{1}"]',
+    targetHelp: '{repo, branch}' },
+  'push-own-branch': {
+    target: (t) => exactKeys(t, ['repo', 'remote', 'branch']) && repoOk(t.repo) && REMOTES.has(t.remote) && ownBranch(t.branch),
+    key: (t) => `${t.repo}:${t.branch}`,
+    undo: (t, u) => Array.isArray(u) && u.length === 5 && same(u.slice(0, 4), ['git', 'push', '--force-with-lease', t.remote])
+      && typeof u[4] === 'string' && u[4].includes(':') && SHA.test(u[4].split(':')[0]) && u[4].slice(u[4].indexOf(':') + 1) === t.branch,
+    undoHelp: '["git","push","--force-with-lease",<remote>,"<previous sha>:<branch>"]', targetHelp: '{repo, remote:"origin", branch}' },
+  'rerun-ci': {
+    target: (t) => exactKeys(t, ['repo', 'runId']) && repoOk(t.repo) && idOk(t.runId), key: (t) => `${t.repo}:runs/${t.runId}`,
+    undo: (t, u) => same(u, ['gh', 'run', 'cancel', String(t.runId), '--repo', t.repo]),
+    undoHelp: '["gh","run","cancel",<runId>,"--repo",<repo>]', targetHelp: '{repo, runId: positive integer}' },
+  'draft-pr': {
+    target: (t) => exactKeys(t, ['repo', 'pr']) && repoOk(t.repo) && idOk(t.pr), key: (t) => `${t.repo}#${t.pr}`,
+    undo: (t, u) => same(u, ['gh', 'pr', 'close', String(t.pr), '--repo', t.repo]),
+    undoHelp: '["gh","pr","close",<pr>,"--repo",<repo>]', targetHelp: '{repo, pr: positive integer}' },
+  'read-only': {
+    target: (t) => (exactKeys(t, ['repo', 'path']) && repoOk(t.repo) && pathOk(t.path))
+      || (exactKeys(t, ['repo', 'ref']) && repoOk(t.repo) && refOk(t.ref)) || (exactKeys(t, ['url']) && urlOk(t.url)),
+    key: null, undo: (_t, u) => Array.isArray(u) && u.length === 0, undoHelp: '[] (nothing to undo)',
+    targetHelp: '{repo, path} | {repo, ref} | {url: https URL}' },
+};
+function same(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+
+// ---- Grant tokens and restrictions -------------------------------------------------------------
+// A grant token is <class>:<canonical target>; edit and write-scratch also accept a directory prefix ending in "/".
+export function parseToken(grant) {
+  const at = grant.indexOf(':');
+  const cls = grant.slice(0, at);
+  if (at < 0 || !CLASSES[cls] || CLASSES[cls].key === null) return null;
+  const rest = grant.slice(at + 1);
+  const m = /^([^:#]+)(?::(.+)|#(\d+))$/.exec(rest);
+  if (!m || !repoOk(m[1])) return null;
+  if (cls === 'draft-pr') return m[3] && idOk(Number(m[3])) && String(Number(m[3])) === m[3] ? { cls, key: rest } : null;
+  if (m[3] !== undefined) return null;
+  const tail = m[2];
+  if (cls === 'rerun-ci') return /^runs\/[1-9]\d*$/.test(tail) ? { cls, key: rest } : null;
+  if (CLASSES[cls].prefix) {
+    if (tail.endsWith('/') && pathOk(tail.slice(0, -1))) return { cls, key: rest, prefix: true };
+    return pathOk(tail) ? { cls, key: rest } : null;
+  }
+  return ownBranch(tail) ? { cls, key: rest } : null;
+}
+// Restriction words hold one-way wherever they appear outside a grant token, so that no prose can widen a grant.
+const RESTRICTION = /\b(?:read[- ]?only|readonly|do not|don't|dont|never|no|not|without|except|only|unless|avoid\w*|refrain\w*|forbid\w*|prohibit\w*|deny\w*|cannot|can't|cant|mustn't|shouldn't|won't|hold off)\b/i;
+const normalizeQuotes = (s) => s.replace(/[\u2018\u2019\u02BC\u2032\uFF07]/g, "'");
+const restricted = (s) => typeof s === 'string' && RESTRICTION.test(normalizeQuotes(s));
+
+// ---- Lexicon matching ----------------------------------------------------------------------------
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const compile = (word) => {
   const strict = word.endsWith('!');
@@ -199,8 +137,6 @@ const compile = (word) => {
 const MATCHERS = Object.entries(LEXICON).map(([category, words]) => ({
   category, words: words.map((word) => ({ word, re: compile(word) })),
 }));
-
-// Every matched (category, field, word); a category stays matched while any one field still names it.
 function gatedMatches(fields) {
   const hits = [];
   for (const { category, words } of MATCHERS) {
@@ -212,63 +148,80 @@ function gatedMatches(fields) {
   return hits;
 }
 
-// The one allowlisted class step.action and step.target parse as, or a reason it does not.
-export function parseOperation(step) {
-  if (!text(step.action)) return { why: 'no action' };
-  const action = step.action.trim().replace(/\.$/, '');
-  if (COMPOUND.test(action)) return { why: 'compound action; classify one operation per step' };
-  const verb = action.split(/\s+/)[0].toLowerCase();
-  const matches = OPERATIONS.filter((o) => o.verbs.includes(verb) && o.object(action, step.target));
-  if (matches.length !== 1) return { why: matches.length ? 'ambiguous operation' : `"${verb}" is not an allowlisted operation` };
-  const [op] = matches;
-  if (!text(step.target) || !op.target(step.target.trim())) return { why: `${op.id} needs a target of the form ${op.targetHelp}` };
-  return { op };
-}
+const help = `Usage:
+  bun skills/axstack/scripts/hold-check.js classify --input FILE|- [--json]
 
-function undoMatches(op, step) {
-  if (op.undo === null) return !text(step.undo) || step.undo.trim().toLowerCase() === 'none';
-  const undo = step.undo;
-  if (!text(undo) || /[\r\n]/.test(undo) || /<[^>]*>|\.\.\.|…/.test(undo) || /(?:^|[\s/:])\.\.(?:$|[\s/])/.test(undo)) return false;
-  const m = op.undo.exec(undo.trim());
-  if (!m) return false;
-  return op.id !== 'push-own-branch' || m[1] === branchOf(step.target.trim());
-}
-export function grantCovers(grant, target) {
-  const re = new RegExp(`(?:^|[\\s"'\`(\\[])${escapeRe(target.trim())}(?=$|[\\s"'\`)\\],;]|[.:](?:$|\\s))`);
-  return typeof grant === 'string' && re.test(grant);
-}
-function coverage(op, grants, target) {
-  const naming = grants.filter((g) => grantCovers(g, target));
-  if (!naming.length) return ['fail', 'no grant names the target'];
-  const covers = (g) => (op.id === 'read-only' ? op.grant.test(g) || MUTATION_GRANT.test(g)
-    : op.grant.test(g) && plainGrant(g, target));
-  if (naming.some(covers)) return ['pass', `a grant names ${op.id} and the target`];
-  return ['unknown', `no grant naming the target plainly grants ${op.id}`];
-}
-function reversibleTerm(parsed, step, grants) {
-  if (!parsed.op) return term('reversible', 'unknown', `no allowlisted operation: ${parsed.why}`);
-  const { op } = parsed;
-  const [cover, why] = coverage(op, grants, step.target);
-  const undoOk = undoMatches(op, step);
-  if (cover === 'fail') return term('reversible', 'fail', undoOk ? why : `${why}; undo is not a ${op.id} command`);
-  if (!undoOk) return term('reversible', 'unknown', `undo is not a ${op.id} command`);
-  if (cover === 'unknown') return term('reversible', 'unknown', why);
-  return term('reversible', 'pass', `${op.id} undo; ${why}`);
-}
+classify reads one JSON object from --input (- for stdin, at most 1 MiB) and decides, deny by default, whether a
+proposed stop is a hold or an allowlisted reversible step the agent takes instead of asking. Permission never comes
+from English text; it comes only from the structured step and exact grant tokens:
+  {record: <Wait v2 record as in wait-record.js --help; at most MAX_BLOCK (${MAX_BLOCK} bytes) serialized; malformed
+            records exit 1, except a blank or missing authority.evidence, which the authority-source term reports>,
+   step: {class, target, undo, description?, assumption?}   (exactly these keys; class a string, target an object,
+          undo an array of strings, description and assumption strings),
+   grants: [string, ...]}
+Classes, target objects and the one undo argv template each (operands must equal the target; nothing extra):
+${Object.entries(CLASSES).map(([id, c]) => `  ${id.padEnd(20)}target ${c.targetHelp}\n${' '.repeat(22)}undo ${c.undoHelp}`).join('\n')}
+  repo is owner/name; a path is relative with plain segments (no ".", "..", ".git" or leading "-"); a branch follows
+  Git refname rules, never starts with refs/ and is never protected (${[...PROTECTED].join(', ')}); the only remote is
+  ${[...REMOTES].join(', ')}. An unknown class or a target off its shape holds as unknown.
+Grant tokens: class:canonical-target, matched by exact class equality and exact target equality:
+  edit-worktree-files:<repo>:<path>   (or a directory prefix <repo>:<dir>/)
+  write-scratch:<repo>:<path>         (or a directory prefix <repo>:<dir>/)
+  commit:<repo>:<branch>   rebase-own-branch:<repo>:<branch>   push-own-branch:<repo>:<branch>
+  rerun-ci:<repo>:runs/<runId>   draft-pr:<repo>#<pr>
+  read-only needs no grant. Any grant string that is not a token never covers anything.
+Terms, in order (state pass|fail|unknown|n/a):
+  pause             fails when record.waitKind is "explicit-pause" or record.pause is true; checked first.
+  operation         step.class is one of the classes above and step.target has its shape; else unknown.
+  gated             fails when any gated category matches step.description, step.assumption or the Wait record text
+                    (diagnosis, authority.scope, nextAction.action, wake.scope, lifetime.scope, dependency.kind), even
+                    for an allowlisted class. The word list only adds holds.
+  authority-source  a gated hold must cite non-blank record.authority.evidence, else unknown; n/a when ungated.
+  restriction       fails when record.authority.scope, record.authority.evidence or any grant string that is not a
+                    token contains a restriction (read only, do not, don't, never, no, not, without, except, only,
+                    unless, avoid, refrain, forbid, prohibit, deny, cannot, hold off ...; curly apostrophes count). A
+                    prohibition beside a permission for the same class and target therefore holds.
+  grant             a token covers the class and canonical target, else fail; n/a for read-only.
+  undo              step.undo equals the class template bound to the target, else fail.
+  assumption        the proceed path must carry step.assumption text to record, else unknown; n/a when gated or paused.
+Gated categories (one-way; words only add a hold, nothing removes one):
+  ${Object.keys(LEXICON).join(', ')}
+  Word lists are exported as LEXICON; classes as CLASSES.
+Output (--json): {schemaVersion:1, tool:"hold-check", mode:"classify", terms, decision:"hold"|"reversible-step",
+  holdCode, operation, categories, step, assumption, grantsAuthority:false}. Text output prints one
+  "term state evidence" line per term and a final decision line.
+holdCode: credential when credential matches; else irreversible when irreversible or deletion matches; else consent
+  for any other gated category, an owner pause, an unknown operation, a restriction or a missing grant; null only for
+  an allowlisted, granted step that lacks facts the agent supplies itself (undo, assumption).
+  Owner codes are ${OWNER_HOLD_CODES.join(', ')}.
+Freshness: none; classify judges only the supplied facts and reads no clock.
+Side effects: none. Reads only --input; writes nothing; no network, Git, SSH or T3 calls.
+Output never grants authority: exit 0 means an allowlisted, exactly granted, undoable step with no gated term or
+  restriction on the supplied facts. The standing proceed-on-reversible instruction is the authority, and every
+  output carries grantsAuthority:false.
+Exit codes: 0 every applicable term passes (reversible-step), 1 invalid input or usage, 2 any fail or unknown (hold).
+`;
+
+class Usage extends Error {}
+const term = (name, state, evidence) => ({ term: name, state, evidence });
+const STEP_KEYS = ['class', 'target', 'undo', 'description', 'assumption'];
 
 function parseInput(data) {
   if (!isObj(data)) throw new Usage('input must be a JSON object');
-  const { record, grants } = data;
+  const { record, grants, step } = data;
   if (!isObj(record) || record.schemaVersion !== 2) throw new Usage('record must be a Wait v2 record (schemaVersion 2)');
+  if (Buffer.byteLength(JSON.stringify(record)) > MAX_BLOCK) throw new Usage(`record is over MAX_BLOCK (${MAX_BLOCK} bytes)`);
   // A blank or missing authority.evidence is the one shape gap allowed through, so that authority-source reports it.
-  const evidence = isObj(record.authority) && (record.authority.evidence === undefined || (typeof record.authority.evidence === 'string'
-    && !text(record.authority.evidence))) ? { ...record, authority: { ...record.authority, evidence: 'checked-separately' } } : record;
-  const problems = validateWaitRecord(evidence);
+  const blankEvidence = isObj(record.authority) && (record.authority.evidence === undefined
+    || (typeof record.authority.evidence === 'string' && !text(record.authority.evidence)));
+  const problems = validateWaitRecord(blankEvidence ? { ...record, authority: { ...record.authority, evidence: 'checked-separately' } } : record);
   if (problems.length) throw new Usage(`record is not a valid Wait v2 record: ${problems.join(', ')}`);
   if (!Array.isArray(grants) || !grants.every((g) => typeof g === 'string')) throw new Usage('grants must be an array of strings');
-  if ('step' in data && !isObj(data.step)) throw new Usage('step must be an object');
-  const step = data.step ?? { action: record.nextAction.action };
-  for (const key of ['action', 'effect', 'target', 'undo', 'assumption']) {
+  if (!isObj(step) || Object.keys(step).some((k) => !STEP_KEYS.includes(k))) throw new Usage(`step must be an object with keys ${STEP_KEYS.join(', ')}`);
+  if (typeof step.class !== 'string' || !isObj(step.target) || !Array.isArray(step.undo) || !step.undo.every((a) => typeof a === 'string')) {
+    throw new Usage('step needs class (string), target (object) and undo (array of strings)');
+  }
+  for (const key of ['description', 'assumption']) {
     if (step[key] !== undefined && typeof step[key] !== 'string') throw new Usage(`step.${key} must be a string`);
   }
   return { record, grants, step };
@@ -278,33 +231,44 @@ function parseInput(data) {
 export function classifyInput(data) {
   const { record, grants, step } = parseInput(data);
   const paused = record.waitKind === 'explicit-pause' || record.pause === true;
-  const parsed = parseOperation(step);
-  const hits = gatedMatches([['step.action', step.action], ['step.effect', step.effect], ['step.target', step.target],
-    ['record.nextAction.action', record.nextAction.action], ['record.authority.scope', record.authority.scope]]);
+  const cls = Object.hasOwn(CLASSES, step.class) ? CLASSES[step.class] : null;
+  const known = cls?.target(step.target) === true;
+  const hits = gatedMatches([['step.description', step.description], ['step.assumption', step.assumption],
+    ['record.diagnosis', record.diagnosis], ['record.authority.scope', record.authority.scope],
+    ['record.nextAction.action', record.nextAction.action], ['record.wake.scope', record.wake.scope],
+    ['record.lifetime.scope', record.lifetime.scope], ['record.dependency.kind', record.dependency?.kind]]);
   const categories = Object.keys(LEXICON).filter((c) => hits.some((h) => h.category === c));
   const gated = categories.length > 0;
+  const tokens = grants.map((g) => ({ g, t: parseToken(g) }));
+  const restrictions = [['record.authority.scope', record.authority.scope], ['record.authority.evidence', record.authority.evidence],
+    ...tokens.filter(({ t }) => !t).map(({ g }, i) => [`grant ${i + 1}`, g])].filter(([, v]) => restricted(v)).map(([k]) => k);
+  const key = known && cls.key ? cls.key(step.target) : null;
+  const covered = key !== null && tokens.some(({ t }) => t && t.cls === step.class
+    && (t.key === key || (t.prefix && key.startsWith(t.key))));
   const terms = [
     paused ? term('pause', 'fail', 'the owner paused this run') : term('pause', 'pass', 'no owner pause'),
-    !text(step.action) ? term('action', 'fail', 'step.action is blank')
-      : !text(step.effect) ? term('action', 'unknown', 'step.effect is not named') : term('action', 'pass', 'action and effect named'),
-    parsed.op ? term('operation', 'pass', parsed.op.id) : term('operation', 'unknown', parsed.why),
+    known ? term('operation', 'pass', step.class)
+      : term('operation', 'unknown', cls ? `target does not have the ${step.class} shape ${cls.targetHelp}` : `class "${step.class}" is not allowlisted`),
     gated ? term('gated', 'fail', hits.map((h) => `${h.category} (${h.field}: ${h.word})`).join('; '))
       : term('gated', 'pass', 'no gated category matched'),
     !gated ? term('authority-source', 'n/a', 'not gated')
       : text(record.authority.evidence) ? term('authority-source', 'pass', 'record.authority.evidence cited')
         : term('authority-source', 'unknown', 'gated hold without record.authority.evidence'),
-    reversibleTerm(parsed, step, grants),
+    restrictions.length ? term('restriction', 'fail', `restriction in ${restrictions.join(', ')}`) : term('restriction', 'pass', 'no restriction'),
+    !known ? term('grant', 'unknown', 'no allowlisted operation') : cls.key === null ? term('grant', 'n/a', 'read-only needs no grant')
+      : covered ? term('grant', 'pass', `a token covers ${step.class}:${key}`) : term('grant', 'fail', `no token ${step.class}:${key}`),
+    !known ? term('undo', 'unknown', 'no allowlisted operation')
+      : cls.undo(step.target, step.undo) ? term('undo', 'pass', `matches ${cls.undoHelp}`) : term('undo', 'fail', `expected ${cls.undoHelp}`),
     gated || paused ? term('assumption', 'n/a', 'gated or paused; no proceed path')
       : text(step.assumption) ? term('assumption', 'pass', 'assumption text present')
         : term('assumption', 'unknown', 'proceed path lacks step.assumption'),
   ];
   const proceed = terms.every((t) => t.state === 'pass' || t.state === 'n/a');
-  const holdCode = categories.includes('credential') ? 'credential'
-    : categories.includes('irreversible') || categories.includes('deletion') ? 'irreversible'
-      : gated || paused || !parsed.op ? 'consent' : null;
+  const owner = gated || paused || !known || restrictions.length > 0 || terms[5].state === 'fail';
+  const holdCode = proceed ? null : categories.includes('credential') ? 'credential'
+    : categories.includes('irreversible') || categories.includes('deletion') ? 'irreversible' : owner ? 'consent' : null;
   return { schemaVersion: 1, tool: 'hold-check', mode: 'classify', terms, decision: proceed ? 'reversible-step' : 'hold',
-    holdCode: proceed ? null : holdCode, operation: parsed.op?.id ?? null, categories,
-    step: { action: step.action, effect: step.effect, target: step.target, undo: step.undo },
+    holdCode, operation: known ? step.class : null, categories, step,
     assumption: !gated && !paused && text(step.assumption) ? step.assumption : null, grantsAuthority: false };
 }
 
@@ -319,7 +283,7 @@ function parseArgs(argv) {
   const o = { json: false };
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === '--json') o.json = true;
-    else if (rest[i] === '--input' && o.input === undefined && rest[i + 1] !== undefined) o.input = rest[++i];
+    else if (rest[i] === '--input' && o.input === undefined && rest[i + 1] !== undefined && !rest[i + 1].startsWith('--')) o.input = rest[++i];
     else throw new Usage(`unexpected argument ${rest[i]}; use --help`);
   }
   if (o.input === undefined) throw new Usage('classify needs --input FILE|-');
