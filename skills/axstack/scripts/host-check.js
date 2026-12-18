@@ -1,27 +1,34 @@
-#!/usr/bin/env bun
 // Local read-only host preflight (`axstack host check`). Reports host facts as
 // pass, fail or unknown with a detail, never printing secret values, never
-// writing to HOME, never refreshing sudo credentials and never running git.
-import { Database } from 'bun:sqlite';
-import { accessSync, closeSync, constants, lstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
+// writing to HOME via the installed `axstack host` command, and never
+// refreshing sudo credentials.
+import { accessSync, constants, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { contextFiles } from '../../../src/context-files.js';
 import { localHostname, readHosts } from '../../../src/context-hosts.js';
 import { parseObservation, PROBE } from '../../../src/host-capabilities.js';
 import { classify, TASK_CLASSES } from '../../../src/host-placement.js';
 import { harnessLocations } from '../../../src/locations.js';
-import { basename, join, resolve } from '../../../src/posixpath.js';
+import { join, resolve } from '../../../src/posixpath.js';
 
 export const BASELINE_TOOLS = Object.freeze(['bun', 'git', 'gh', 'axstack']);
+export const READERS = Object.freeze([
+  'tools', 'identity', 'envFiles', 'mcpServers', 'limits', 't3Settings', 'timers', 'capability', 'runtimeMode',
+]);
 const PROBE_FACT_ORDER = Object.freeze([
   'display', 'ardia.running', 'ardia.cli', 'kvm', 'gpu', 'ac', 'lid', 'cpus', 'mem.total.kib', 'mem.available.kib',
 ]);
 const TOOL_NAME = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/;
 const GH_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
-const OID_RE = /^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?$/;
+const SEMVER_2 = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const SUDO_NO_N_RE = /(?:invalid|illegal|unrecognized|unknown)\s+option\b|usage:\s*sudo\b/i;
+const TIMER_UNIT_RE = /^[A-Za-z0-9_.@-]+\.timer$/;
+const ACTIVATES_RE = /^(?:-|n\/a|[A-Za-z0-9_.@-]+\.[a-z]+)$/;
+const TIMER_PREFIX_RE = /^(?:-|n\/a|ago|left|Mon|Tue|Wed|Thu|Fri|Sat|Sun|\d{4}-\d{2}-\d{2}|\d{2}:\d{2}:\d{2}|[A-Z]{2,5}|[+-]\d{2}:?\d{2}|\d+(?:y|year|years|month|months|w|week|weeks|d|day|days|h|hr|min|s|ms|us))$/;
 
-const BASE_ENV_ALLOW = Object.freeze(['PATH', 'HOME', 'LANG']);
-const GH_ENV_ALLOW = Object.freeze([
+// Non-secret base allowlist for every child command.
+export const BASE_ENV_ALLOW = Object.freeze(['PATH', 'HOME', 'LANG']);
+// Explicit credential/network tier forwarded to `gh` children only.
+export const GH_AUTH_ENV_ALLOW = Object.freeze([
   'GH_TOKEN', 'GITHUB_TOKEN', 'GH_HOST', 'GH_CONFIG_DIR', 'XDG_CONFIG_HOME',
   'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
 ]);
@@ -40,22 +47,24 @@ Flags:
   --json            Print structured JSON instead of plain text.
   --help            Print this help and exit 0.
 
-Side effects:
-  Read-only: writes nothing to HOME or disk, performs no network mutations,
-  never refreshes sudo credentials (uses sudo -Nnv), never runs git, and runs
-  every child command with an explicit minimal environment allowlist.
+Side effects & isolation:
+  The installed \`axstack host\` command writes nothing to HOME (re-executes with
+  --no-env-file, cwd '/', and BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 for itself and
+  every child), performs no network mutations, never refreshes sudo credentials
+  (uses sudo -Nnv), and never runs git. Checkout drift is not checked yet.
+  Credential exception: GH_TOKEN, GITHUB_TOKEN, GH_HOST, GH_CONFIG_DIR,
+  XDG_CONFIG_HOME, proxy and SSL cert variables pass through the launcher to
+  \`gh\` children only (with GH_NO_UPDATE_NOTIFIER=1), never to other children or output.
   Reads PATH entries, ~/*.env (key names only), harness MCP configs (server
   names only), /proc/self/limits, ~/.t3/userdata/settings.json,
-  ~/.t3/userdata/server-runtime.json, ~/.t3/userdata/statev2.sqlite (immutable
-  read-only; uncheckpointed -wal reads unknown), checkout .git ref/config files,
-  and ~/.config/axstack/context/hosts/*.md.
+  ~/.t3/userdata/server-runtime.json, and ~/.config/axstack/context/hosts/*.md.
   Runs read-only probes: gh api user, gh auth status, sudo -Nnv,
   axstack --version, t3 --version, systemctl --user list-timers, and the shared
   capability PROBE.
 
 Exit codes:
-  0  No required fact failed (unknowns and optional findings still exit 0).
-  2  One or more required facts failed (missing baseline/--require tool or gh).
+  0  Nothing required fails (unknowns and optional findings exit 0).
+  2  Any required fact fails (missing baseline/--require tool or failing gh).
   1  Bad arguments or unknown subcommand.`;
 
 const isRecord = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -68,6 +77,7 @@ function childEnv(rawEnv, allow = [], fixed = {}) {
     if (typeof rawEnv?.[key] === 'string') out[key] = rawEnv[key];
   }
   out.LC_ALL = 'C';
+  out.BUN_RUNTIME_TRANSPILER_CACHE_PATH = '0';
   return Object.assign(out, fixed);
 }
 
@@ -116,7 +126,6 @@ function readTextFile(filePath, { noFollow = false } = {}) {
   try { st = noFollow ? lstatSync(filePath) : statSync(filePath); } catch (err) {
     return { ok: false, absent: err?.code === 'ENOENT' };
   }
-  // Treat mode 0000 as unreadable even under root, so unreadable fixtures stay unknown.
   if ((noFollow && st.isSymbolicLink()) || !st.isFile() || (st.mode & 0o444) === 0) return { ok: false, absent: false };
   try {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(filePath));
@@ -136,23 +145,23 @@ function checkTools(requireTools, env) {
 function checkIdentity(env) {
   const facts = [];
   const ghBin = findOnPath('gh', env.PATH);
-  const ghOpts = { allow: GH_ENV_ALLOW, fixed: { GH_PROMPT_DISABLED: '1' } };
+  const ghOpts = { allow: GH_AUTH_ENV_ALLOW, fixed: { GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' } };
   if (!ghBin) {
-    facts.push(makeFact('gh.user', 'unknown', 'gh not found on PATH'), makeFact('gh.auth', 'unknown', 'gh not found on PATH'));
+    facts.push(makeFact('gh.user', 'unknown', 'gh not found on PATH', { required: true }), makeFact('gh.auth', 'unknown', 'gh not found on PATH', { required: true }));
   } else {
     const userRes = runCmd([ghBin, 'api', 'user', '--jq', '.login'], env, ghOpts);
     const login = userRes.stdout.trim();
     facts.push(!userRes.ok
-      ? makeFact('gh.user', 'unknown', 'gh api user could not complete')
+      ? makeFact('gh.user', 'unknown', 'gh api user could not complete', { required: true })
       : userRes.exitCode !== 0
         ? makeFact('gh.user', 'fail', `gh api user failed (exit ${userRes.exitCode})`, { required: true })
         : GH_LOGIN.test(login)
           ? makeFact('gh.user', 'pass', `login ${login}`, { required: true, value: login })
-          : makeFact('gh.user', 'unknown', 'unexpected gh api user response'));
+          : makeFact('gh.user', 'unknown', 'unexpected gh api user response', { required: true }));
     const authRes = runCmd([ghBin, 'auth', 'status'], env, ghOpts);
     const account = /\baccount\s+([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\b/.exec(`${authRes.stdout}\n${authRes.stderr}`)?.[1];
     facts.push(!authRes.ok
-      ? makeFact('gh.auth', 'unknown', 'gh auth status could not complete')
+      ? makeFact('gh.auth', 'unknown', 'gh auth status could not complete', { required: true })
       : authRes.exitCode !== 0
         ? makeFact('gh.auth', 'fail', `gh auth status failed (exit ${authRes.exitCode})`, { required: true })
         : makeFact('gh.auth', 'pass', account ? `authenticated as ${account}` : 'authenticated', { required: true }));
@@ -162,7 +171,6 @@ function checkIdentity(env) {
   if (!sudoBin) {
     facts.push(makeFact('sudo', 'unknown', 'sudo not found on PATH'));
   } else {
-    // Use sudo -Nnv so cached credentials are never refreshed.
     const sudoRes = runCmd([sudoBin, '-Nnv'], env, { allow: SUDO_ENV_ALLOW });
     facts.push(!sudoRes.ok
       ? makeFact('sudo', 'unknown', 'sudo -Nnv could not complete')
@@ -214,7 +222,9 @@ export function parseJsonMcpServers(text, { allowMcpKey = false } = {}) {
   const raw = allowMcpKey && Object.hasOwn(data, 'mcp') ? data.mcp : data.mcpServers;
   if (raw === undefined) return { ok: true, servers: [] };
   if (isRecord(raw)) {
-    return Object.values(raw).some((entry) => !isRecord(entry)) ? { ok: false } : { ok: true, servers: Object.keys(raw).sort() };
+    const names = Object.keys(raw);
+    if (names.some((name) => !name.trim()) || Object.values(raw).some((entry) => !isRecord(entry))) return { ok: false };
+    return { ok: true, servers: names.sort() };
   }
   if (Array.isArray(raw)) {
     const names = [];
@@ -234,7 +244,10 @@ export function parseTomlMcpServers(text) {
   if (!isRecord(data)) return { ok: false };
   const raw = data.mcp_servers;
   if (raw === undefined) return { ok: true, servers: [] };
-  return !isRecord(raw) || Object.values(raw).some((entry) => !isRecord(entry)) ? { ok: false } : { ok: true, servers: Object.keys(raw).sort() };
+  if (!isRecord(raw)) return { ok: false };
+  const names = Object.keys(raw);
+  if (names.some((name) => !name.trim()) || Object.values(raw).some((entry) => !isRecord(entry))) return { ok: false };
+  return { ok: true, servers: names.sort() };
 }
 
 function antigravityConfigDir(home) {
@@ -278,9 +291,11 @@ function readUlimit(flag, procLabel, env, procLimitsPath) {
     for (const line of proc.text.split('\n')) {
       if (!line.startsWith(procLabel)) continue;
       const soft = line.slice(procLabel.length).trim().split(/\s+/)[0];
-      if (soft && (/^\d+$/.test(soft) || soft === 'unlimited')) return soft;
+      return soft && (/^\d+$/.test(soft) || soft === 'unlimited') ? soft : null;
     }
+    return null;
   }
+  if (!proc.absent) return null;
   const bashBin = findOnPath('bash', env.PATH);
   if (!bashBin) return null;
   const res = runCmd([bashBin, '-c', `ulimit -${flag}`], env);
@@ -288,293 +303,93 @@ function readUlimit(flag, procLabel, env, procLimitsPath) {
   return /^\d+$/.test(val) || val === 'unlimited' ? val : null;
 }
 
+function parsePrefixedSemver(line, prefix) {
+  const trimmed = line.trim();
+  const stripped = prefix && trimmed.startsWith(`${prefix} `) ? trimmed.slice(prefix.length).trim() : trimmed;
+  const bare = stripped.startsWith('v') ? stripped.slice(1) : stripped;
+  return SEMVER_2.test(bare) ? trimmed : null;
+}
+
 function checkLimits(home, env, procLimitsPath) {
   const nofile = readUlimit('n', 'Max open files', env, procLimitsPath);
   const nproc = readUlimit('u', 'Max processes', env, procLimitsPath);
   const axstackBin = findOnPath('axstack', env.PATH);
-  const axRes = axstackBin ? runCmd([axstackBin, '--version'], env, { fixed: { BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' } }) : null;
-  const axVer = axRes?.ok && axRes.exitCode === 0 ? axRes.stdout.trim().split('\n')[0]?.trim() : '';
+  const axRes = axstackBin ? runCmd([axstackBin, '--version'], env) : null;
+  const axLine = axRes?.ok && axRes.exitCode === 0 ? axRes.stdout.trim().split('\n')[0] ?? '' : '';
+  const axVer = axLine ? parsePrefixedSemver(axLine, 'axstack') : null;
+
   const t3Bin = findOnPath('t3', env.PATH);
-  const t3Res = t3Bin ? runCmd([t3Bin, '--version'], env) : null;
-  let t3Ver = t3Res?.ok && t3Res.exitCode === 0 ? t3Res.stdout.trim().split('\n')[0]?.trim() || null : null;
-  if (!t3Ver && home?.startsWith('/')) {
+  let t3Fact;
+  if (t3Bin) {
+    // Do not fall back to server-runtime.json when an installed `t3` fails or emits invalid SemVer.
+    const t3Res = runCmd([t3Bin, '--version'], env);
+    const t3Line = t3Res.ok && t3Res.exitCode === 0 ? t3Res.stdout.trim().split('\n')[0] ?? '' : '';
+    const t3Ver = t3Line ? parsePrefixedSemver(t3Line, 't3') : null;
+    t3Fact = t3Ver
+      ? makeFact('t3.version', 'pass', t3Ver, { value: t3Ver })
+      : makeFact('t3.version', 'unknown', 't3 --version unreadable or invalid SemVer');
+  } else if (home?.startsWith('/')) {
     const rt = readTextFile(join(home, '.t3/userdata/server-runtime.json'));
+    let rtVer = null;
     if (rt.ok) {
       try {
         const ver = JSON.parse(rt.text)?.serverVersion;
-        if (typeof ver === 'string' && /^v?\d+\.\d+\.\d+(?:[.-][A-Za-z0-9.+-]{1,32})?$/.test(ver.trim())) t3Ver = ver.trim();
-      } catch { /* ignore malformed runtime json */ }
+        if (typeof ver === 'string' && SEMVER_2.test(ver)) rtVer = ver;
+      } catch { /* malformed runtime json -> unknown */ }
     }
+    t3Fact = rtVer
+      ? makeFact('t3.version', 'pass', rtVer, { value: rtVer })
+      : makeFact('t3.version', 'unknown', 't3 version unavailable or invalid SemVer');
+  } else {
+    t3Fact = makeFact('t3.version', 'unknown', 't3 version unavailable');
   }
+
   return summarizeGroup([
     nofile ? makeFact('ulimit.nofile', 'pass', `ulimit -n: ${nofile}`, { value: nofile }) : makeFact('ulimit.nofile', 'unknown', 'ulimit -n unreadable'),
     nproc ? makeFact('ulimit.nproc', 'pass', `ulimit -u: ${nproc}`, { value: nproc }) : makeFact('ulimit.nproc', 'unknown', 'ulimit -u unreadable'),
-    axVer ? makeFact('axstack.version', 'pass', axVer, { value: axVer }) : makeFact('axstack.version', 'unknown', axstackBin ? 'axstack --version unreadable' : 'axstack not found on PATH'),
-    t3Ver ? makeFact('t3.version', 'pass', t3Ver, { value: t3Ver }) : makeFact('t3.version', 'unknown', 't3 version unavailable'),
+    axVer ? makeFact('axstack.version', 'pass', axVer, { value: axVer }) : makeFact('axstack.version', 'unknown', axstackBin ? 'axstack --version unreadable or invalid SemVer' : 'axstack not found on PATH'),
+    t3Fact,
   ]);
 }
 
-// ---------- checkout drift without running git ----------
-
-const isSafeRef = (ref) => typeof ref === 'string' && ref.startsWith('refs/')
-  && !ref.includes('\0') && !ref.split('/').some((part) => !part || part === '.' || part === '..');
-
-function resolveRefOid(gitDir, commonDir, refName, depth = 0) {
-  if (depth > 5 || !isSafeRef(refName)) return null;
-  for (const base of gitDir === commonDir ? [gitDir] : [gitDir, commonDir]) {
-    const loose = readTextFile(join(base, refName));
-    if (loose.ok) {
-      const line = loose.text.trim();
-      if (line.startsWith('ref:')) return resolveRefOid(gitDir, commonDir, line.slice(4).trim(), depth + 1);
-      return OID_RE.test(line) ? line.toLowerCase() : null;
-    }
-    if (!loose.absent) return null;
-  }
-  const packed = readTextFile(join(commonDir, 'packed-refs'));
-  if (!packed.ok) return null;
-  for (const line of packed.text.split(/\r?\n/)) {
-    if (!line || line.startsWith('#') || line.startsWith('^')) continue;
-    const m = /^([0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?)\s+(\S+)$/.exec(line);
-    if (m && m[2] === refName) return m[1].toLowerCase();
-  }
-  return null;
-}
-
-function matchRefspecPattern(pattern, ref) {
-  const star = pattern.indexOf('*');
-  if (star === -1) return pattern === ref ? '' : null;
-  if (pattern.indexOf('*', star + 1) !== -1) return null;
-  const [pre, post] = [pattern.slice(0, star), pattern.slice(star + 1)];
-  return ref.startsWith(pre) && ref.endsWith(post) && ref.length >= pre.length + post.length
-    ? ref.slice(pre.length, ref.length - post.length)
-    : null;
-}
-
-function parseGitConfigValue(raw) {
-  let out = '';
-  let inQuote = false;
-  let unquotedTrail = 0;
-  for (let i = 0; i < raw.length; i += 1) {
-    const ch = raw[i];
-    if (!inQuote && (ch === '#' || ch === ';')) break;
-    if (ch === '"') {
-      inQuote = !inQuote;
-      unquotedTrail = 0;
-      continue;
-    }
-    if (ch === '\\') {
-      if (i + 1 >= raw.length) return null; // line continuation unsupported
-      const esc = raw[++i];
-      const mapped = esc === '\\' ? '\\' : esc === '"' ? '"' : esc === 'n' ? '\n' : esc === 't' ? '\t' : esc === 'b' ? '\b' : null;
-      if (mapped === null) return null;
-      out += mapped;
-      unquotedTrail = 0;
-      continue;
-    }
-    out += ch;
-    unquotedTrail = !inQuote && (ch === ' ' || ch === '\t') ? unquotedTrail + 1 : 0;
-  }
-  if (inQuote) return null;
-  return unquotedTrail > 0 ? out.slice(0, -unquotedTrail) : out;
-}
-
-function parseGitTrackingConfig(configText, branch) {
-  let sectionType = '';
-  let sectionName = '';
-  let remote = null;
-  let merge = null;
-  const fetches = new Map();
-  for (const rawLine of configText.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith('#') || line.startsWith(';')) continue;
-    if (line.startsWith('[')) {
-      const sec = /^\[\s*([A-Za-z][A-Za-z0-9-]*)(?:\s+"((?:\\.|[^"\\])*)"|\s*\.\s*([A-Za-z0-9.-]+))?\s*\](?:\s*[#;].*)?$/.exec(line);
-      if (!sec) return null;
-      sectionType = sec[1].toLowerCase();
-      if (sectionType === 'include' || sectionType === 'includeif') return null;
-      sectionName = sec[2] !== undefined ? sec[2].replace(/\\(.)/g, '$1') : (sec[3] ?? '');
-      continue;
-    }
-    if (!sectionType) return null;
-    const eq = line.indexOf('=');
-    const rawKey = (eq === -1 ? line.replace(/\s*[#;].*$/, '') : line.slice(0, eq)).trim();
-    if (!/^[A-Za-z][A-Za-z0-9-]*$/.test(rawKey)) return null;
-    const val = eq === -1 ? 'true' : parseGitConfigValue(line.slice(eq + 1).trimStart());
-    if (val === null) return null;
-    const key = rawKey.toLowerCase();
-    if (sectionType === 'branch' && sectionName === branch) {
-      if (key === 'remote') remote = val;
-      else if (key === 'merge') merge = val;
-    } else if (sectionType === 'remote' && key === 'fetch') {
-      fetches.set(sectionName, [...(fetches.get(sectionName) ?? []), val]);
-    }
-  }
-  if (!remote || !merge) return null;
-  const fullMerge = merge.startsWith('refs/') ? merge : `refs/heads/${merge}`;
-  if (remote === '.') return fullMerge;
-  const specs = fetches.get(remote);
-  if (!specs?.length) return null;
-  for (const spec of specs) {
-    if (spec.startsWith('^') && matchRefspecPattern(spec.slice(1), fullMerge) !== null) return null;
-  }
-  for (const spec of specs) {
-    if (spec.startsWith('^')) continue;
-    const cleaned = spec.replace(/^\+/, '');
-    const colon = cleaned.indexOf(':');
-    if (colon <= 0) return null;
-    const [src, dst] = [cleaned.slice(0, colon), cleaned.slice(colon + 1)];
-    const captured = matchRefspecPattern(src, fullMerge);
-    if (captured === null) continue;
-    if (!src.includes('*')) return dst.includes('*') ? null : dst;
-    const dstStar = dst.indexOf('*');
-    if (dstStar === -1 || dst.indexOf('*', dstStar + 1) !== -1) return null;
-    return `${dst.slice(0, dstStar)}${captured}${dst.slice(dstStar + 1)}`;
-  }
-  return null;
-}
-
-export function checkCheckoutDrift(workspaceRoot, label = basename(workspaceRoot)) {
-  const dotGit = join(workspaceRoot, '.git');
-  let st;
-  try { st = lstatSync(dotGit); } catch (err) {
-    return makeFact(label, 'unknown', err?.code === 'ENOENT' ? 'not a git checkout' : 'unreadable .git', { path: workspaceRoot });
-  }
-  let gitDir = dotGit;
-  let commonDir = dotGit;
-  if (st.isFile()) {
-    const ptr = readTextFile(dotGit);
-    const match = ptr.ok ? /^gitdir:\s*(.+)$/.exec(ptr.text.trim()) : null;
-    if (!match) return makeFact(label, 'unknown', 'unreadable .git pointer', { path: workspaceRoot });
-    gitDir = resolve(workspaceRoot, match[1].trim());
-    const common = readTextFile(join(gitDir, 'commondir'));
-    commonDir = common.ok && common.text.trim() ? resolve(gitDir, common.text.trim()) : gitDir;
-  } else if (!st.isDirectory()) return makeFact(label, 'unknown', 'unsupported .git entry', { path: workspaceRoot });
-
-  const head = readTextFile(join(gitDir, 'HEAD'));
-  if (!head.ok) return makeFact(label, 'unknown', 'unreadable HEAD', { path: workspaceRoot });
-  const headText = head.text.trim();
-  if (OID_RE.test(headText)) return makeFact(label, 'unknown', 'detached HEAD (no upstream ref)', { path: workspaceRoot });
-  if (!headText.startsWith('ref:')) return makeFact(label, 'unknown', 'malformed HEAD', { path: workspaceRoot });
-  const headRef = headText.slice(4).trim();
-  if (!headRef.startsWith('refs/heads/') || !isSafeRef(headRef)) return makeFact(label, 'unknown', 'HEAD is not on a local branch', { path: workspaceRoot });
-  const branch = headRef.slice('refs/heads/'.length);
-  const headOid = resolveRefOid(gitDir, commonDir, headRef);
-  if (!headOid) return makeFact(label, 'unknown', `HEAD ref ${branch} unreadable or unborn`, { path: workspaceRoot });
-
-  const cfg = readTextFile(join(commonDir, 'config'));
-  if (!cfg.ok) return makeFact(label, 'unknown', 'git config unreadable', { path: workspaceRoot });
-  const upstreamRef = parseGitTrackingConfig(cfg.text, branch);
-  if (!upstreamRef || !isSafeRef(upstreamRef)) return makeFact(label, 'unknown', `branch ${branch} has no mapped upstream`, { path: workspaceRoot });
-  const upstreamOid = resolveRefOid(gitDir, commonDir, upstreamRef);
-  if (!upstreamOid) return makeFact(label, 'unknown', `upstream ref ${upstreamRef} missing or unreadable`, { path: workspaceRoot });
-  const shortUpstream = upstreamRef.replace(/^refs\/(?:remotes|heads)\//, '');
-  return headOid === upstreamOid
-    ? makeFact(label, 'pass', `${branch} matches ${shortUpstream} (${headOid.slice(0, 8)})`, { path: workspaceRoot })
-    : makeFact(label, 'fail', `${branch} (${headOid.slice(0, 8)}) differs from ${shortUpstream} (${upstreamOid.slice(0, 8)})`, { path: workspaceRoot });
-}
-
-function readSqliteHeaderMode(dbPath) {
-  let fd;
-  try {
-    const st = statSync(dbPath);
-    if (!st.isFile() || (st.mode & 0o444) === 0 || st.size < 20) return { ok: false };
-    fd = openSync(dbPath, 'r');
-    const buf = Buffer.alloc(20);
-    if (readSync(fd, buf, 0, 20, 0) < 20 || buf.subarray(0, 16).toString('utf8') !== 'SQLite format 3\0') return { ok: false };
-    return { ok: true, wal: buf[18] === 2 || buf[19] === 2 };
-  } catch (err) {
-    return { ok: false, absent: err?.code === 'ENOENT' };
-  } finally {
-    if (fd !== undefined) { try { closeSync(fd); } catch { /* ignore */ } }
-  }
-}
-
-function snapshotDbState(dbPath) {
-  try {
-    const st = statSync(dbPath);
-    if (!st.isFile()) return { ok: false, detail: 'T3 project database unreadable or invalid' };
-    const walStat = lstatSync(`${dbPath}-wal`, { throwIfNoEntry: false });
-    if (walStat && (!walStat.isFile() || walStat.size > 0)) {
-      return { ok: false, detail: 'T3 project database has uncheckpointed writes (-wal); freshness cannot be established' };
-    }
-    return { ok: true, id: `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}` };
-  } catch {
-    return { ok: false, detail: 'T3 project database WAL state unreadable' };
-  }
-}
-
-function readT3Projects(home, env) {
-  const dbPath = join(home, '.t3/userdata/statev2.sqlite');
-  const header = readSqliteHeaderMode(dbPath);
-  if (!header.ok) return { ok: false, detail: header.absent ? 'T3 project database not found' : 'T3 project database unreadable or invalid' };
-  const before = snapshotDbState(dbPath);
-  if (!before.ok) return before;
-
-  const sql = 'SELECT title, workspace_root FROM projection_projects WHERE deleted_at IS NULL AND archived_at IS NULL ORDER BY workspace_root';
-  let result;
-  if (header.wal) {
-    // WAL DBs opened normally create -shm/-wal; use -init /dev/null and immutable URI so HOME stays untouched.
-    const sqliteBin = findOnPath('sqlite3', env.PATH);
-    if (!sqliteBin) return { ok: false, detail: 'WAL T3 project database requires sqlite3 for zero-write read' };
-    const uri = `file:${dbPath.replace(/%/g, '%25').replace(/\?/g, '%3f').replace(/#/g, '%23')}?mode=ro&immutable=1`;
-    const res = runCmd([sqliteBin, '-init', '/dev/null', '-json', uri, sql], env);
-    if (!res.ok || res.exitCode !== 0) return { ok: false, detail: 'T3 project database unreadable' };
-    if (!res.stdout.trim()) result = { ok: true, projects: [] };
-    else {
-      try {
-        const rows = JSON.parse(res.stdout);
-        result = Array.isArray(rows) ? { ok: true, projects: rows } : { ok: false, detail: 'T3 project query malformed' };
-      } catch { result = { ok: false, detail: 'T3 project query malformed' }; }
-    }
-  } else {
-    let db;
-    try {
-      db = new Database(dbPath, { readonly: true });
-      result = { ok: true, projects: db.query(sql).all() };
-    } catch { result = { ok: false, detail: 'T3 project database unreadable' }; }
-    finally { try { db?.close(); } catch { /* ignore */ } }
-  }
-  if (!result.ok) return result;
-  const after = snapshotDbState(dbPath);
-  if (!after.ok || after.id !== before.id) {
-    return { ok: false, detail: 'T3 project database changed during read; freshness cannot be established' };
-  }
-  return result;
-}
-
-function checkCheckouts(home, env) {
-  if (!home?.startsWith('/')) return summarizeGroup([makeFact('checkouts', 'unknown', 'HOME is unset or relative')]);
-  const query = readT3Projects(home, env);
-  if (!query.ok) return summarizeGroup([makeFact('checkouts', 'unknown', query.detail)]);
-  const projects = query.projects.filter((row) => typeof row?.workspace_root === 'string' && row.workspace_root.startsWith('/'));
-  if (!projects.length) return summarizeGroup([makeFact('checkouts', 'unknown', 'no active T3 project checkouts found')]);
-  return summarizeGroup(projects.map((row) => checkCheckoutDrift(row.workspace_root, row.title || basename(row.workspace_root))));
-}
-
-function parseHiddenModels(settings) {
+function mapHiddenModels(settings) {
   const hasPrefs = Object.hasOwn(settings, 'providerModelPreferences');
   const hasTop = Object.hasOwn(settings, 'hiddenModels');
-  if (hasTop && (!Array.isArray(settings.hiddenModels) || !settings.hiddenModels.every((m) => typeof m === 'string'))) {
-    return makeFact('t3.hiddenModels', 'unknown', 'malformed hiddenModels in T3 settings');
-  }
+  const facts = [];
   if (hasPrefs) {
-    if (!isRecord(settings.providerModelPreferences)) return makeFact('t3.hiddenModels', 'unknown', 'malformed providerModelPreferences in T3 settings');
-    const hiddenByProvider = {};
-    let total = 0;
-    for (const [provider, pref] of Object.entries(settings.providerModelPreferences)) {
-      if (!isRecord(pref)) return makeFact('t3.hiddenModels', 'unknown', 'malformed providerModelPreferences entry');
-      if (!Object.hasOwn(pref, 'hiddenModels') || pref.hiddenModels === undefined) continue;
-      if (!Array.isArray(pref.hiddenModels) || !pref.hiddenModels.every((m) => typeof m === 'string')) {
-        return makeFact('t3.hiddenModels', 'unknown', 'malformed hiddenModels in T3 settings');
+    if (!isRecord(settings.providerModelPreferences)) {
+      facts.push(makeFact('t3.hiddenModels', 'unknown', 'malformed providerModelPreferences in T3 settings'));
+    } else {
+      const providers = Object.keys(settings.providerModelPreferences).sort();
+      if (!providers.length) {
+        facts.push(makeFact('t3.hiddenModels', 'pass', '0 hidden model(s)', { value: {} }));
+      } else {
+        for (const provider of providers) {
+          const pref = settings.providerModelPreferences[provider];
+          if (!isRecord(pref)) {
+            facts.push(makeFact(`t3.hiddenModels.${provider}`, 'unknown', `malformed providerModelPreferences.${provider}`));
+            continue;
+          }
+          if (!Object.hasOwn(pref, 'hiddenModels') || pref.hiddenModels === undefined) {
+            facts.push(makeFact(`t3.hiddenModels.${provider}`, 'pass', '0 hidden model(s)', { value: [] }));
+            continue;
+          }
+          if (!Array.isArray(pref.hiddenModels) || !pref.hiddenModels.every((m) => typeof m === 'string')) {
+            facts.push(makeFact(`t3.hiddenModels.${provider}`, 'unknown', `malformed hiddenModels for ${provider}`));
+            continue;
+          }
+          facts.push(makeFact(`t3.hiddenModels.${provider}`, 'pass', `${pref.hiddenModels.length} hidden model(s)`, { value: [...pref.hiddenModels] }));
+        }
       }
-      hiddenByProvider[provider] = [...pref.hiddenModels];
-      total += pref.hiddenModels.length;
     }
-    return makeFact('t3.hiddenModels', 'pass', `${total} hidden model(s) across ${Object.keys(hiddenByProvider).length} provider(s)`, { value: hiddenByProvider });
   }
-  return hasTop
-    ? makeFact('t3.hiddenModels', 'pass', `${settings.hiddenModels.length} hidden model(s)`, { value: [...settings.hiddenModels] })
-    : makeFact('t3.hiddenModels', 'unknown', 'hidden models not configured in T3 settings');
+  if (hasTop) {
+    facts.push(Array.isArray(settings.hiddenModels) && settings.hiddenModels.every((m) => typeof m === 'string')
+      ? makeFact('t3.hiddenModels', 'pass', `${settings.hiddenModels.length} hidden model(s)`, { value: [...settings.hiddenModels] })
+      : makeFact('t3.hiddenModels', 'unknown', 'malformed hiddenModels in T3 settings'));
+  }
+  if (!facts.length) facts.push(makeFact('t3.hiddenModels', 'unknown', 'hidden models not configured in T3 settings'));
+  return facts;
 }
 
 function checkT3Settings(home) {
@@ -592,7 +407,17 @@ function checkT3Settings(home) {
     : typeof settings[autoKey] === 'boolean'
       ? makeFact('t3.autoPull', 'pass', `${autoKey}=${settings[autoKey]}`, { value: settings[autoKey] })
       : makeFact('t3.autoPull', 'unknown', `malformed ${autoKey} in T3 settings`);
-  return summarizeGroup([autoPull, parseHiddenModels(settings)]);
+  return summarizeGroup([autoPull, ...mapHiddenModels(settings)]);
+}
+
+function parseSystemdTimerLine(line) {
+  const tokens = line.trim().split(/\s+/);
+  if (tokens.length < 6) return null;
+  const activates = tokens.at(-1);
+  const unit = tokens.at(-2);
+  if (!TIMER_UNIT_RE.test(unit) || !ACTIVATES_RE.test(activates)) return null;
+  if (!tokens.slice(0, -2).every((tok) => TIMER_PREFIX_RE.test(tok))) return null;
+  return { unit, activates };
 }
 
 function checkTimers(env) {
@@ -602,14 +427,25 @@ function checkTimers(env) {
   if (!res.ok || res.exitCode !== 0) {
     return summarizeGroup([makeFact('systemd.timers', 'unknown', `systemctl --user list-timers unavailable${res.ok ? ` (exit ${res.exitCode})` : ''}`)]);
   }
-  const timers = new Set();
-  for (const line of res.stdout.split(/\r?\n/)) {
-    for (const token of line.trim().split(/\s+/)) {
-      if (/^axstack-[A-Za-z0-9_.@-]+\.timer$/.test(token)) timers.add(token);
+  const rawLines = res.stdout.split(/\r?\n/).filter((line) => line.trim().length > 0);
+  if (!rawLines.length) {
+    return summarizeGroup([makeFact('systemd.timers', 'pass', 'no axstack-* user timers', { timers: [] })]);
+  }
+  const axstackTimers = new Set();
+  const invalidFacts = [];
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const parsed = parseSystemdTimerLine(rawLines[i]);
+    if (!parsed) {
+      invalidFacts.push(makeFact(`systemd.timers.line.${i + 1}`, 'unknown', 'unparseable systemctl timer line'));
+    } else if (parsed.unit.startsWith('axstack-')) {
+      axstackTimers.add(parsed.unit);
     }
   }
-  const sorted = [...timers].sort();
-  return summarizeGroup([makeFact('systemd.timers', 'pass', sorted.length ? `timers: ${sorted.join(', ')}` : 'no axstack-* user timers', { timers: sorted })]);
+  const validFacts = [...axstackTimers].sort().map((unit) => makeFact(`timer.${unit}`, 'pass', `active timer ${unit}`, { unit }));
+  if (!validFacts.length && !invalidFacts.length) {
+    return summarizeGroup([makeFact('systemd.timers', 'pass', 'no axstack-* user timers', { timers: [] })]);
+  }
+  return summarizeGroup([...validFacts, ...invalidFacts]);
 }
 
 function loadLocalCard(home, host) {
@@ -693,7 +529,6 @@ export function runHostCheck({
     envFiles: checkEnvFiles(home),
     mcpServers: checkMcpServers(home, env),
     limits: checkLimits(home, env, procLimitsPath),
-    checkouts: checkCheckouts(home, env),
     t3Settings: checkT3Settings(home),
     timers: checkTimers(env),
     capability: checkCapability({ home, env, host, runProbe, now }),
@@ -755,5 +590,3 @@ export function main(argv) {
   console.log(opts.json ? JSON.stringify(report, null, 2) : formatText(report));
   return report.summary.requiredFail > 0 ? 2 : 0;
 }
-
-if (import.meta.main) process.exitCode = main(Bun.argv.slice(2));
