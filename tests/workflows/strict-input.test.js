@@ -1,0 +1,120 @@
+import { describe, expect, test } from 'bun:test';
+import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import * as strict from '../../skills/axstack/scripts/lib/strict-input.js';
+import { makeTempDir } from '../temp-dir.js';
+import { applyLookalike, LOOKALIKES } from './fixtures/strict-input-lookalikes.js';
+
+const { decodeUtf8, readStrictJson, ticketId, repoSlug, branchName, githubPrUrl, printable } = strict;
+const modulePath = `${import.meta.dir}/../../skills/axstack/scripts/lib/strict-input.js`;
+const root = makeTempDir(`${process.env.TMPDIR ?? '/tmp'}/strict-input-`);
+chmodSync(root, 0o700);
+const REASONS = ['bad-path', 'bad-limit', 'missing', 'not-regular', 'unreadable', 'too-large', 'bom', 'utf8', 'json'];
+const enc = (s) => new TextEncoder().encode(s);
+let fileCount = 0;
+function file(bytes) {
+  const path = `${root}/f${fileCount++}.json`;
+  writeFileSync(path, bytes);
+  return path;
+}
+
+// Valid bases per grammar, with the value each returns.
+const GRAMMARS = {
+  ticketId: { check: ticketId, valid: ['ABC-123', 'abc-123', 'a.b', 'Accounts', 'alias-paths', 'none1', 'Unknowns'] },
+  repoSlug: { check: repoSlug, valid: ['octo/repo', 'Accounts/alias-paths', 'a.b/c_d-e'] },
+  branchName: { check: branchName, valid: ['feat/waits-strict-input', 'alias-paths', 'a.b', 'release/v1.2', 'A'] },
+  githubPrUrl: {
+    check: githubPrUrl,
+    valid: ['https://github.com/octo/repo/pull/7', 'https://github.com/Accounts/alias-paths/pull/999999999999999'],
+  },
+};
+const accepted = (name, s) => {
+  if (name === 'repoSlug') return { owner: s.split('/')[0], name: s.split('/')[1] };
+  if (name === 'githubPrUrl') {
+    const [, , , owner, repo, , pr] = s.split('/');
+    return { repo: { owner, name: repo }, pr };
+  }
+  return s;
+};
+
+const BAD_UTF8 = [
+  [0xff],
+  [0x80],
+  [0xc3],
+  [0xc0, 0xaf],
+  [0xed, 0xa0, 0x80],
+  [0xf4, 0x90, 0x80, 0x80],
+  [0xf8, 0x88, 0x80, 0x80, 0x80],
+];
+const VALID_JSON = enc('{"id":"a\u00e9"}');
+function malformedVariants() {
+  const out = [];
+  for (let i = 0; i <= VALID_JSON.length; i++) {
+    for (const bad of BAD_UTF8) out.push(Uint8Array.from([...VALID_JSON.slice(0, i), ...bad, ...VALID_JSON.slice(i)]));
+    if (i < VALID_JSON.length) out.push(Uint8Array.from(VALID_JSON, (b, j) => (j === i ? 0xff : b)));
+  }
+  return out;
+}
+
+describe('malformed UTF-8 is unknown with a fixed reason', () => {
+  test('decodeUtf8 returns null for malformed bytes at every position, a BOM or non-bytes', () => {
+    const accepted = malformedVariants().filter((bytes) => decodeUtf8(bytes) !== null);
+    expect(accepted).toEqual([]);
+    expect(decodeUtf8(Uint8Array.from([0xef, 0xbb, 0xbf, ...VALID_JSON]))).toBeNull();
+    for (const notBytes of ['{}', null, undefined, [123, 125], VALID_JSON.buffer])
+      expect(decodeUtf8(notBytes)).toBeNull();
+  });
+
+  test('decodeUtf8 returns valid UTF-8 exactly, including a non-leading U+FEFF', () => {
+    expect(decodeUtf8(VALID_JSON)).toBe('{"id":"a\u00e9"}');
+    expect(decodeUtf8(enc('a\ufeff\u{1d41a}'))).toBe('a\ufeff\u{1d41a}');
+    expect(decodeUtf8(new Uint8Array())).toBe('');
+  });
+
+  test('readStrictJson gives the utf8 reason for malformed bytes at every position and never input text', () => {
+    const results = malformedVariants().map((bytes) => readStrictJson(file(bytes), { maxBytes: 64 }));
+    expect(results.filter((r) => JSON.stringify(r) !== '{"reason":"utf8"}')).toEqual([]);
+  });
+
+  test('readStrictJson rejects a BOM, bad JSON, size, kind and arguments with fixed codes', () => {
+    const ok = file(VALID_JSON);
+    const link = `${root}/link.json`;
+    symlinkSync(ok, link);
+    const dir = `${root}/dir.json`;
+    mkdirSync(dir);
+    const fifo = `${root}/fifo.json`;
+    expect(Bun.spawnSync(['mkfifo', fifo]).exitCode).toBe(0);
+    const locked = file(VALID_JSON);
+    chmodSync(locked, 0o000);
+    const cases = [
+      [file(Uint8Array.from([0xef, 0xbb, 0xbf, ...VALID_JSON])), { maxBytes: 64 }, 'bom'],
+      [file(Uint8Array.from([...VALID_JSON, 0xff])), { maxBytes: 64 }, 'utf8'],
+      [file(enc('{"none":')), { maxBytes: 64 }, 'json'],
+      [file(enc('')), { maxBytes: 64 }, 'json'],
+      [ok, { maxBytes: VALID_JSON.length - 1 }, 'too-large'],
+      [file(Uint8Array.from([...VALID_JSON, 0xff])), { maxBytes: VALID_JSON.length }, 'too-large'],
+      [link, { maxBytes: 64 }, 'not-regular'],
+      [dir, { maxBytes: 64 }, 'not-regular'],
+      [fifo, { maxBytes: 64 }, 'not-regular'],
+      [locked, { maxBytes: 64 }, 'unreadable'],
+      [`${root}/absent.json`, { maxBytes: 64 }, 'missing'],
+      ['', { maxBytes: 64 }, 'bad-path'],
+      [`${root}/a\u0000.json`, { maxBytes: 64 }, 'bad-path'],
+      [42, { maxBytes: 64 }, 'bad-path'],
+      [ok, undefined, 'bad-limit'],
+      [ok, { maxBytes: 0 }, 'bad-limit'],
+      [ok, { maxBytes: 1.5 }, 'bad-limit'],
+      [ok, { maxBytes: '64' }, 'bad-limit'],
+    ];
+    expect(cases.map(([path, options]) => readStrictJson(path, options))).toEqual(
+      cases.map(([, , reason]) => ({ reason })),
+    );
+    expect([...new Set(cases.map(([, , reason]) => reason))].sort()).toEqual([...REASONS].sort());
+    expect(strict.STRICT_JSON_REASONS).toEqual(REASONS);
+  });
+
+  test('readStrictJson returns the parsed value of a strict file within maxBytes', () => {
+    expect(readStrictJson(file(VALID_JSON), { maxBytes: VALID_JSON.length })).toEqual({ value: { id: 'a\u00e9' } });
+    expect(readStrictJson(file(enc('[1,"\u200b"]')), { maxBytes: 64 })).toEqual({ value: [1, '\u200b'] });
+  });
+});
+
