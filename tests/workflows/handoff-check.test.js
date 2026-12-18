@@ -1,0 +1,219 @@
+import { expect, test } from 'bun:test';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from '../../src/posixpath.js';
+import { makeTempDir } from '../temp-dir.js';
+
+// Integration fixture over the real helper CLIs; every value is synthetic, and a stub gh on PATH is the forge.
+const repo = `${import.meta.dir}/../..`;
+const script = `${repo}/skills/axstack/scripts/handoff-check.js`;
+const TERMS = ['hold', 'tracker', 'consent', 'forge', 'record'];
+const R = 'sample-dev/sample-repo';
+const SECRET = 'SECRET-SENTINEL-93';
+const mod = await import(script);
+
+const root = makeTempDir(join(process.env.TMPDIR ?? '/tmp', 'axstack-handoff-check-'));
+let seq = 0;
+const runDir = () => { const dir = join(root, `run-${++seq}`); mkdirSync(dir, { mode: 0o700 }); return dir; };
+
+// ---- forge stub: answers the requested PR and logs each call's host, repo, number and leaked enterprise vars.
+const STUB = `#!/bin/sh
+owner=; name=; number=
+for a in "$@"; do case "$a" in owner=*) owner=\${a#owner=};; name=*) name=\${a#name=};; number=*) number=\${a#number=};; esac; done
+echo "$1 $2 host=\${GH_HOST:-unset} repo=$owner/$name pr=$number enterprise=\${GH_ENTERPRISE_TOKEN:+set} ghrepo=\${GH_REPO:+set}" >> "$STUB_DIR/calls"
+sed -e "s#__REPO__#$owner/$name#g" -e "s#__NUM__#$number#g" "$STUB_DIR/out"
+exit "$(cat "$STUB_DIR/code")"
+`;
+const call = (pr = 7, name = R) => `api graphql host=github.com repo=${name} pr=${pr} enterprise= ghrepo=`;
+const bin = join(root, 'bin');
+mkdirSync(bin);
+writeFileSync(join(bin, 'gh'), STUB, { mode: 0o700 });
+const HEAD = 'a'.repeat(40);
+const page = (nodes) => ({ pageInfo: { hasNextPage: false }, nodes });
+// forge-collect checks that each read returns the requested number, nameWithOwner and url, so the stub fills them in.
+const pullRequest = () => ({ number: '__NUM__', url: 'https://github.com/__REPO__/pull/__NUM__', headRefOid: HEAD, baseRefOid: 'b'.repeat(40),
+  baseRefName: 'dev', body: 'Synthetic change.', state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
+  reviewDecision: 'APPROVED', isMergeQueueEnabled: false, autoMergeRequest: null, mergeQueueEntry: null, reviewRequests: page([]),
+  reviews: page([{ id: 'rv1', state: 'APPROVED', body: 'ok', submittedAt: '2026-12-18T09:00:00Z', author: { login: 'reviewer-one', __typename: 'User' },
+    commit: { oid: HEAD } }]), comments: page([]), reviewThreads: page([{ isResolved: true }]), commits: { nodes: [{ commit: { oid: HEAD,
+    statusCheckRollup: { contexts: page([{ __typename: 'CheckRun', name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }]) } } }] } });
+const gql = () => JSON.stringify({ data: { repository: { nameWithOwner: '__REPO__', pullRequest: pullRequest() } } })
+  .replace('"number":"__NUM__"', '"number":__NUM__');
+function forgeStub(dir, { code = 0, out = gql() } = {}) {
+  const stub = join(dir, 'stub');
+  mkdirSync(stub);
+  for (const [name, text] of [['out', out], ['code', String(code)]]) writeFileSync(join(stub, name), text);
+  return stub;
+}
+
+// ---- hold-check: a synthetic waiting-turn Wait v2 record with no PR dependency ----
+const who = { host: 'io', environmentId: 'env-alpha', threadId: 'thr-alpha', threadLink: 't3-thread://env-alpha/thr-alpha' };
+const record = (scope = 'read-only', extra = {}) => ({
+  schemaVersion: 2, recordType: 'waiting-turn', runId: 'run-alpha', recordedAt: '2026-12-18T10:00:00Z', owner: { ...who },
+  conditionId: 'cond-alpha', diagnosis: 'driver is about to stop', authority: { scope, evidence: 't3-thread://env-alpha/thr-zero' },
+  nextAction: { action: 'next step', mode: 'agent', evidence: 'progress' }, wake: { mechanism: 'named-external-check', id: 'sched-alpha',
+    scope: 'nightly check' }, lifetime: { scope: 'run', expiresAt: '2026-12-19T10:00:00Z' }, cleanupOwner: { ...who }, waitKind: 'human-approval',
+  pause: false, dependency: { kind: 'none', id: 'none', evidence: ['none', 'progress'], pr: null },
+  lastMeaningfulProgress: { at: '2026-12-18T09:00:00Z', evidence: 'progress' }, nextEligibleCheck: null, ...extra });
+const step = { class: 'read-only', target: { repo: R, path: 'docs/flow.md' }, undo: [], description: 'Read the flow notes',
+  assumption: 'The recommended default holds' };
+const readHold = { record: record(), step, grants: [] };
+// A read under a non-read-only scope holds with holdCode consent: the run needs the owner's consent.
+const consentHold = { record: record('merge-into-dev'), step: { ...step, target: { repo: R, ref: 'dev' } }, grants: [] };
+// A typed PR wait: dependency.pr names PR 7, and its id and the step target agree.
+const PR7 = `https://github.com/${R}/pull/7`;
+const PR8 = `https://github.com/${R}/pull/8`;
+const prStep = (name = R, pr = 7) => ({ ...step, target: { repo: name, pr }, description: 'Read the PR state' });
+const prRecord = (scope = 'read-only', pr = { repo: R, number: 7 }, id = PR7) => record(scope, { waitKind: 'own-pr-ci-review',
+  wake: { mechanism: 'native-event', id, scope: 'PR watch' }, dependency: { kind: 'own-pr', id, evidence: ['none', 'progress'], pr } });
+const prHold = { record: prRecord(), step: prStep(), grants: [] };
+
+// ---- tracker-receipt: a fresh complete personal GitHub read ----
+const EXPECT = `github:${R}#7`;
+const ago = (seconds) => new Date(Date.now() - seconds * 1000).toISOString();
+const receipt = () => ({ system: 'github', via: 'gh', account: 'sample-dev', scope: 'personal',
+  item: { id: '7', url: `https://github.com/${R}/issues/7`, updatedAt: ago(3600) }, readAt: ago(60), complete: true,
+  links: [`https://github.com/${R}/issues/7`] });
+const LINEAR = 'linear:example/ABC-12';
+const LINEAR_URL = 'https://linear.app/example/issue/ABC-12/sample-task';
+const linearReceipt = () => ({ system: 'linear', via: 'executor', account: 'work-bot@example.test', scope: 'work',
+  item: { id: 'ABC-12', url: LINEAR_URL, updatedAt: ago(3600) }, readAt: ago(60), complete: true, links: [LINEAR_URL] });
+
+// ---- consent-ref: the owner's whole saved message from a captured thread read ----
+const QUOTE = `You may merge ${R} into dev without asking again.`;
+const consent = (quote = QUOTE) => ({ reference: { action: 'merge', repo: R, target: 'dev', quote,
+  source: { threadId: 'thread-owner-1', messageId: 'msg-1' }, expiresAt: '2999-12-31T00:00:00Z' },
+  request: { threadId: 'thread-owner-1', view: 'messages', afterPosition: -1 }, read: { thread: { threadId: 'thread-owner-1' }, hasMore: false,
+    items: [{ position: 1, visibility: 'local', sourceThreadId: 'thread-owner-1', itemId: 'item-1', runId: 'run-0', messageId: 'msg-1',
+      createdBy: 'user', creationSource: 'web', type: 'user_message', status: 'completed', title: null, text: QUOTE, textTruncated: false,
+      nextTextOffset: null, updatedAt: '2026-12-17T09:00:00Z' }] } });
+
+const decision = (id = 'merge-into-dev') => ({ id, state: 'open', summary: 'Merge the reviewed PR into dev', source: '',
+  scope: `${R} run`, revision: '1' });
+
+// Run the CLI once and read back its terms, the logged gh calls and the persisted decision ids.
+function check(input, { dir = runDir(), stub, args = ['--json'], env = {}, store = join(dir, 'decisions.json') } = {}) {
+  const stubDir = stub ?? forgeStub(dir);
+  const bytes = Buffer.isBuffer(input) ? input : Buffer.from(typeof input === 'string' ? input : JSON.stringify(input));
+  const r = Bun.spawnSync([process.execPath, '--no-env-file', script, 'check', '--input', '-', '--decisions', store, ...args], {
+    cwd: dir, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_DIR: stubDir, ...env }, stdin: bytes, stdout: 'pipe', stderr: 'pipe' });
+  const out = r.stdout.toString();
+  let json = null;
+  try { json = JSON.parse(out); } catch { json = null; }
+  const terms = Object.fromEntries((json?.terms ?? []).map((t) => [t.term, t]));
+  const states = Object.fromEntries(Object.entries(terms).map(([k, t]) => [k, t.state]));
+  const calls = existsSync(join(stubDir, 'calls')) ? readFileSync(join(stubDir, 'calls'), 'utf8').trim().split('\n') : [];
+  const persisted = existsSync(store) ? JSON.parse(readFileSync(store, 'utf8')).decisions.map((d) => d.id) : [];
+  return { code: r.exitCode, out, err: r.stderr.toString(), json, terms, states, store, dir, calls, persisted };
+}
+
+test('help documents the flags, input schema, term order, typed scope, files and services touched, and no authority', () => {
+  const r = Bun.spawnSync([process.execPath, '--no-env-file', script, '--help']);
+  const text = r.stdout.toString();
+  expect(r.exitCode).toBe(0);
+  for (const s of ['--input', '--decisions', '--json', 'hold-check.js', 'tracker-receipt.js', 'consent-ref.js', 'forge-collect.js',
+    'decision-record.js', 'gh api graphql', 'GH_HOST', 'Freshness', 'never a grant', 'never grants authority', 'Exit codes',
+    'scope not compared here', 'dependency.pr', 'parseRequest', 'legacy', 'The retired forge key', 'Trust boundary', TERMS.join(', ')]) {
+    expect(text).toContain(s);
+  }
+});
+
+test('acceptance: a tracker question without a passing receipt exits 2 and names the missing read', () => {
+  const r = check({ hold: readHold, tracker: { expect: EXPECT }, decisions: [decision()] });
+  expect([r.code, r.json?.terms.map((t) => t.term), r.states.tracker, r.terms.tracker?.evidence.missing, r.states.record, r.persisted])
+    .toEqual([2, TERMS, 'unknown', `tracker read of ${EXPECT}`, 'pass', ['merge-into-dev']]);
+  // A stale receipt fails and is never a pass.
+  const stale = check({ hold: readHold, tracker: { expect: EXPECT, receipt: { ...receipt(), readAt: ago(7200) } }, decisions: [decision()] });
+  expect([stale.code, stale.states.tracker, stale.terms.tracker?.evidence.failed]).toEqual([2, 'fail', ['fresh']]);
+});
+
+test('acceptance: a consent hold with a passing consent-ref is evidence, never a grant, and stays unknown', () => {
+  const r = check({ hold: consentHold, consent: consent(), decisions: [decision()] });
+  expect([r.code, r.states.hold, r.states.consent, r.states.record, r.calls, r.persisted])
+    .toEqual([2, 'fail', 'unknown', 'pass', [], ['merge-into-dev']]);
+  expect(r.terms.hold.evidence).toMatchObject({ decision: 'hold', holdCode: 'consent' });
+  expect(r.terms.consent.evidence).toMatchObject({ reference: 'pass', scope: 'scope not compared here',
+    use: 'evidence for the parent, never a grant' });
+  expect(r.json.grantsAuthority).toBe(false);
+  expect(r.out + readFileSync(r.store, 'utf8')).not.toContain(QUOTE);
+  // A failing reference is reported as such and the term still never passes.
+  const bad = check({ hold: consentHold, consent: consent(`${QUOTE} `), decisions: [decision()] });
+  expect([bad.code, bad.states.consent, bad.terms.consent?.evidence.reference]).toEqual([2, 'unknown', 'fail']);
+  const missing = check({ hold: consentHold, decisions: [decision()] });
+  expect([missing.states.consent, missing.terms.consent?.evidence.missing]).toEqual(['unknown', 'consent reference read']);
+});
+
+test('a missing or failing input is unknown or fail, never a pass', () => {
+  const none = check({ hold: readHold, decisions: [] });
+  expect([none.code, none.states.record, none.terms.record.evidence.missing, existsSync(none.store)])
+    .toEqual([2, 'unknown', 'no decision to record', false]);
+  const open = runDir();
+  chmodSync(open, 0o777);
+  const unsafe = check({ hold: readHold, decisions: [decision()] }, { dir: open });
+  expect([unsafe.code, unsafe.states.record, existsSync(unsafe.store)]).toEqual([2, 'fail', false]);
+  const badRecord = check({ hold: { ...readHold, record: { ...record(), recordType: 7 } }, decisions: [decision()] });
+  expect([badRecord.code, badRecord.states.hold, badRecord.states.forge, badRecord.persisted]).toEqual([2, 'unknown', 'unknown', ['merge-into-dev']]);
+  // One argv string over the kernel limit makes the tracker-receipt launch itself fail; recording still runs.
+  const launch = check({ hold: readHold, tracker: { expect: EXPECT, receipt: receipt(), accounts: { personal: 'a'.repeat(150000) } },
+    decisions: [decision()] });
+  expect([launch.code, launch.states.tracker, launch.terms.tracker?.evidence.reason, launch.states.record, launch.persisted])
+    .toEqual([2, 'unknown', 'helper could not start', 'pass', ['merge-into-dev']]);
+  expect(launch.out).not.toContain('a'.repeat(100));
+});
+
+test('an invalid envelope or the retired forge key exits 1, reads nothing, writes nothing and never echoes a value', () => {
+  for (const input of ['not json', [], {}, { hold: readHold }, { hold: readHold, decisions: [], extra: SECRET },
+    { hold: readHold, decisions: [], tracker: { expect: SECRET } }, { hold: readHold, decisions: [], tracker: { expect: EXPECT, x: 1 } },
+    { hold: SECRET, decisions: [] }, { hold: prHold, decisions: [decision()], forge: { repo: R, pr: 7 } },
+    { hold: readHold, decisions: [decision()], forge: SECRET }, Buffer.from([0xef, 0xbb, 0xbf, 0x7b, 0x7d]), Buffer.from([0x7b, 0xff, 0x7d])]) {
+    const r = check(input);
+    const label = Buffer.isBuffer(input) ? input.toString('hex') : JSON.stringify(input).slice(0, 40);
+    expect([label, r.code, r.calls]).toEqual([label, 1, []]);
+    expect(r.out + r.err).not.toContain(SECRET);
+    expect(readdirSync(r.dir)).toEqual(['stub']);
+  }
+});
+
+test('an invalid --decisions path exits 1 before any check, read or write', () => {
+  for (const name of ['decisions.txt', '', 'a//decisions.json', 'a/../decisions.json', './decisions.json', 'decisions.json/', '.json']) {
+    const dir = runDir();
+    // A raw string path: join() would normalize the // . and .. segments this test needs.
+    const r = check({ hold: prHold, decisions: [decision()] }, { dir, store: name && `${dir}/${name}` });
+    expect([name, r.code, r.calls, readdirSync(dir).sort()]).toEqual([name, 1, [], ['stub']]);
+  }
+});
+
+test('every Object.prototype name, an unknown flag or a positional exits 1 before any I/O', () => {
+  // In process for every name: a valid input that would write its decisions if the arguments were accepted.
+  const dir = runDir();
+  const input = join(dir, 'input.json');
+  writeFileSync(input, JSON.stringify({ hold: readHold, decisions: [decision()] }));
+  const extras = [...Object.getOwnPropertyNames(Object.prototype).flatMap((name) => [[name], [name, 'foo'], [`--${name}`, 'foo']]),
+    ['--unknown', 'foo'], ['positional'], ['--json', '--json'], ['--input']];
+  for (const extra of extras) {
+    let err = '';
+    const code = mod.main(['check', '--input', input, '--decisions', join(dir, 'decisions.json'), ...extra], { stdout: () => {}, stderr: (t) => { err += t; } });
+    expect([extra.join(' '), code, readdirSync(dir)]).toEqual([extra.join(' '), 1, ['input.json']]);
+    expect(err).not.toContain('foo');
+  }
+  // Spawned controls: no forge read and no decision file.
+  for (const extra of [['constructor'], ['__proto__', 'x'], ['positional']]) {
+    const d = runDir();
+    const r = check({ hold: prHold, decisions: [decision()] }, { dir: d, args: ['--json', ...extra] });
+    expect([extra.join(' '), r.code, r.calls, readdirSync(d)]).toEqual([extra.join(' '), 1, [], ['stub']]);
+  }
+});
+
+test('untyped target keys never reach the output', () => {
+  const target = { repo: R, [`https://example.org/${SECRET}`]: 'x', nested: { [`k-${SECRET}`]: 'https://example.org/value' } };
+  for (const args of [['--json'], []]) {
+    const r = check({ hold: { ...prHold, step: { ...step, target } }, decisions: [decision()] }, { args });
+    expect([r.code, r.states.forge, r.calls, r.out.includes(SECRET), r.err.includes(SECRET)]).toEqual([2, args.length ? 'unknown' : undefined, [], false, false]);
+  }
+});
+
+test('a deeply nested invalid record still records the decision and never reads', () => {
+  const deep = `${'['.repeat(50000)}${']'.repeat(50000)}`;
+  const body = JSON.stringify({ hold: prHold, decisions: [decision()] }).replace('"schemaVersion":2,', `"schemaVersion":2,"deep":${deep},`);
+  const r = check(body);
+  expect([r.code, r.states.forge, r.calls, r.persisted]).toEqual([2, 'unknown', [], ['merge-into-dev']]);
+});
