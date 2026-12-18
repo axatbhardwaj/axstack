@@ -39,3 +39,13 @@ test('packaged peer review clause prohibits host execution and preserves held-sa
   expect(requires(clause, /held|failed|unavailable/i, /sandbox/i, /limitation/i, /unknown/i, /code reading/i, /CI/i)).toBe(true);
   expect(requires(clause, /authored/i, /local checks/i)).toBe(true);
 });
+
+test('the shipped workflow guide lists exactly the repository stops and sends sandbox PRs to security review', async () => {
+  const guide = await Bun.file(`${root}docs/workflows.md`).text();
+  const section = guide.split('## Protected stop paths')[1].split('\n## ')[0];
+  const listed = [...section.matchAll(/`([^`]+)`/g)].map(([, glob]) => glob)
+    .filter(glob => glob.startsWith('tests/') || glob.startsWith('skills/'));
+  const stops = (await Bun.file(`${root}.axstack/stops.json`).json()).stops;
+  expect(listed).toEqual(stops);
+  expect(requires(section, /sandbox/i, /enhanced/i, /--security/, /independent review/i)).toBe(true);
+});
