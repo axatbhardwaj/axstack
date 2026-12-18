@@ -42,11 +42,27 @@ export const FACT_TYPES = Object.freeze({
 });
 
 const isName = (value) => typeof value === 'string' && value !== '';
-const isNameList = (value) => Array.isArray(value) && value.every(isName);
+// Copies a list of names into a fresh array, or returns null. Every index must
+// be an own element and the array must carry no other own keys, because sparse
+// holes or shadowed methods must not grant or throw.
+function nameList(value) {
+  if (!Array.isArray(value) || Object.keys(value).length !== value.length) return null;
+  const names = [];
+  for (let index = 0; index < value.length; index++) {
+    if (!Object.hasOwn(value, index) || !isName(value[index])) return null;
+    names.push(value[index]);
+  }
+  return names;
+}
 
 // A card must name its host and list task classes as string arrays, because a
 // malformed list could throw or grant a task by accident.
-const cardMalformed = (card) => !isName(card.host) || !isNameList(card.accepts) || !isNameList(card.denies);
+// A card's own fields copied into fresh arrays, or null when malformed.
+function readCard(card) {
+  const accepts = nameList(card.accepts);
+  const denies = nameList(card.denies);
+  return isName(card.host) && accepts && denies ? { host: card.host, accepts, denies } : null;
+}
 
 function observationProblem(card, observation, nowMs, maxAgeMs) {
   if (!observation) return 'no observation';
@@ -87,11 +103,12 @@ function unknownReason(name) {
 export function classify({ card, observation, task, nowMs, maxAgeMs = 60000 }) {
   if (!TASK_CLASSES.includes(task)) throw new Error(`unknown task class: ${task}`);
   if (!card) return { state: 'unknown', reason: 'no host card' };
-  if (cardMalformed(card)) return { state: 'unknown', reason: 'malformed host card' };
-  if (card.denies?.includes(task)) return { state: 'excluded', reason: 'denied by host card' };
-  if (!card.accepts?.includes(task)) return { state: 'excluded', reason: 'not accepted by host card' };
+  const safe = readCard(card);
+  if (!safe) return { state: 'unknown', reason: 'malformed host card' };
+  if (safe.denies.includes(task)) return { state: 'excluded', reason: 'denied by host card' };
+  if (!safe.accepts.includes(task)) return { state: 'excluded', reason: 'not accepted by host card' };
 
-  const problem = observationProblem(card, observation, nowMs, maxAgeMs);
+  const problem = observationProblem(safe, observation, nowMs, maxAgeMs);
   if (problem) return { state: 'unknown', reason: problem };
 
   const required = REQUIRED_FACTS[task].map((name) => [name, observedValue(observation, name)]);
