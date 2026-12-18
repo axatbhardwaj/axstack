@@ -457,19 +457,33 @@ export function handoff(data, file) {
   return { schemaVersion: 1, tool: 'handoff-check', mode: 'check', terms, grantsAuthority: false };
 }
 
+// The whole argv is parsed with a switch before any I/O, so that an unknown, inherited (constructor, __proto__ and
+// every Object.prototype name), repeated or valueless flag, or a positional, exits 1 before anything is read, spawned,
+// fetched or written.
 function parseArgs(args) {
   const [mode, ...rest] = args;
   if (mode !== 'check') throw new Usage('pass the check mode; use --help');
   /** @type {{json: boolean, input?: string, decisions?: string}} */
   const o = { json: false };
+  const refuse = () => { throw new Usage('unknown, repeated or valueless argument; use --help'); };
   for (let i = 0; i < rest.length; i++) {
-    const flag = rest[i];
-    if (flag === '--json' && !o.json) { o.json = true; continue; }
-    const key = { '--input': 'input', '--decisions': 'decisions' }[flag];
-    if (!key || o[key] !== undefined || rest[i + 1] === undefined || rest[i + 1].startsWith('--')) {
-      throw new Usage('unknown, repeated or valueless argument; use --help');
+    switch (rest[i]) {
+      case '--json':
+        if (o.json) refuse();
+        o.json = true;
+        break;
+      case '--input':
+      case '--decisions': {
+        const key = rest[i] === '--input' ? 'input' : 'decisions';
+        const value = rest[i + 1];
+        if (o[key] !== undefined || value === undefined || value.startsWith('--')) refuse();
+        o[key] = value;
+        i++;
+        break;
+      }
+      default:
+        refuse();
     }
-    o[key] = rest[++i];
   }
   if (o.input === undefined || o.decisions === undefined) throw new Usage('check needs --input and --decisions');
   if (!decisionsPath(o.decisions)) throw new Usage('--decisions must be a *.json path with no empty, . or .. segment');
