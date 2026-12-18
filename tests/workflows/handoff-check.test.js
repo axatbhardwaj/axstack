@@ -1,0 +1,398 @@
+import { expect, test } from 'bun:test';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from '../../src/posixpath.js';
+import { validateWaitRecord } from '../../skills/axstack/scripts/wait-record.js';
+import { makeTempDir } from '../temp-dir.js';
+
+// Integration fixture: handoff-check spawns the real hold-check, tracker-receipt, consent-ref, forge-collect and
+// decision-record CLIs. Every value is synthetic, and a stub gh first on PATH stands in for the forge.
+const repo = `${import.meta.dir}/../..`;
+const script = `${repo}/skills/axstack/scripts/handoff-check.js`;
+const lifecycle = `${repo}/skills/axstack/references/lifecycle.md`;
+const TERMS = ['hold', 'tracker', 'consent', 'forge', 'record'];
+// lifecycle.md's size on main before this change: the Return step is replaced, never extended.
+const LIFECYCLE_BYTES_ON_MAIN = 1663;
+const R = 'sample-dev/sample-repo';
+const SECRET = 'SECRET-SENTINEL-93';
+
+const root = makeTempDir(join(process.env.TMPDIR ?? '/tmp', 'axstack-handoff-check-'));
+let seq = 0;
+const runDir = () => { const dir = join(root, `run-${++seq}`); mkdirSync(dir, { mode: 0o700 }); return dir; };
+
+// ---- forge stub: one canned graphql response per call (out2, when present, answers the re-read) for the requested
+// PR number. Every call is logged with its GitHub host, repository and number and whether enterprise variables leaked.
+const STUB = `#!/bin/sh
+owner=; name=; number=
+for a in "$@"; do case "$a" in owner=*) owner=\${a#owner=};; name=*) name=\${a#name=};; number=*) number=\${a#number=};; esac; done
+echo "$1 $2 host=\${GH_HOST:-unset} repo=$owner/$name pr=$number enterprise=\${GH_ENTERPRISE_TOKEN:+set} ghrepo=\${GH_REPO:+set}" >> "$STUB_DIR/calls"
+if [ "$(grep -c . "$STUB_DIR/calls")" -ge 2 ] && [ -f "$STUB_DIR/out2" ]; then f=out2; else f=out; fi
+sed 's/"number":7,/"number":'"$number"',/' "$STUB_DIR/$f"
+exit "$(cat "$STUB_DIR/code")"
+`;
+const call = (pr = 7, name = R) => `api graphql host=github.com repo=${name} pr=${pr} enterprise= ghrepo=`;
+const bin = join(root, 'bin');
+mkdirSync(bin);
+writeFileSync(join(bin, 'gh'), STUB, { mode: 0o700 });
+const HEAD = 'a'.repeat(40);
+const page = (nodes) => ({ pageInfo: { hasNextPage: false }, nodes });
+const pullRequest = (change = {}) => ({
+  number: 7, headRefOid: HEAD, baseRefOid: 'b'.repeat(40), baseRefName: 'dev', body: 'Synthetic change.', state: 'OPEN',
+  isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED',
+  isMergeQueueEnabled: false, autoMergeRequest: null, mergeQueueEntry: null, reviewRequests: page([]),
+  reviews: page([{ id: 'rv1', state: 'APPROVED', body: 'ok', submittedAt: '2026-12-18T09:00:00Z',
+    author: { login: 'reviewer-one', __typename: 'User' }, commit: { oid: HEAD } }]),
+  comments: page([]), reviewThreads: page([{ isResolved: true }]),
+  commits: { nodes: [{ commit: { oid: HEAD, statusCheckRollup: { contexts: page([
+    { __typename: 'CheckRun', name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }]) } } }] }, ...change,
+});
+const gql = (change) => JSON.stringify({ data: { repository: { pullRequest: pullRequest(change) } } });
+function forgeStub(dir, { code = 0, pr = {}, out = gql(pr) } = {}) {
+  const stub = join(dir, 'stub');
+  mkdirSync(stub);
+  writeFileSync(join(stub, 'out'), out);
+  writeFileSync(join(stub, 'code'), String(code));
+  return stub;
+}
+
+// ---- hold-check: a synthetic waiting-turn Wait v2 record whose pointer leaves all fit the allow list ----
+const who = { host: 'io', environmentId: 'env-alpha', threadId: 'thr-alpha', threadLink: 't3-thread://env-alpha/thr-alpha' };
+function record(scope = 'read-only', extra = {}) {
+  return {
+    schemaVersion: 2, recordType: 'waiting-turn', runId: 'run-alpha', recordedAt: '2026-12-18T10:00:00Z', owner: { ...who },
+    conditionId: 'cond-alpha', diagnosis: 'driver is about to stop', authority: { scope, evidence: 't3-thread://env-alpha/thr-zero' },
+    nextAction: { action: 'next step', mode: 'agent', evidence: 'progress' },
+    wake: { mechanism: 'named-external-check', id: 'sched-alpha', scope: 'nightly check' },
+    lifetime: { scope: 'run', expiresAt: '2026-12-19T10:00:00Z' }, cleanupOwner: { ...who }, waitKind: 'human-approval',
+    pause: false, dependency: { kind: 'none', id: 'none', evidence: ['none', 'progress'] },
+    lastMeaningfulProgress: { at: '2026-12-18T09:00:00Z', evidence: 'progress' }, nextEligibleCheck: null, ...extra,
+  };
+}
+const step = { class: 'read-only', target: { repo: R, path: 'docs/flow.md' }, undo: [], description: 'Read the flow notes',
+  assumption: 'The recommended default holds' };
+const readHold = { record: record(), step, grants: [] };
+// A read under a non-read-only scope holds with holdCode consent: the run needs the owner's consent.
+const consentHold = { record: record('merge-into-dev'), step: { ...step, target: { repo: R, ref: 'dev' } }, grants: [] };
+// A structured PR wait: the wait kind, the PR watch URL and the typed PR target all name one pull request.
+const PR7 = `https://github.com/${R}/pull/7`;
+const PR8 = `https://github.com/${R}/pull/8`;
+const prStep = (name = R, pr = 7) => ({ ...step, target: { repo: name, pr }, description: 'Read the PR state' });
+const prRecord = (scope = 'read-only', url = PR7) => record(scope, { waitKind: 'own-pr-ci-review',
+  wake: { mechanism: 'native-event', id: url, scope: 'PR watch' } });
+const prHold = { record: prRecord(), step: prStep(), grants: [] };
+const upstreamHold = (id) => ({ record: record('read-only', { waitKind: 'external-dependency',
+  dependency: { kind: 'upstream-pr', id, evidence: ['none', 'progress'] } }), step, grants: [] });
+
+// ---- tracker-receipt: a fresh complete personal GitHub read ----
+const EXPECT = `github:${R}#7`;
+const ago = (seconds) => new Date(Date.now() - seconds * 1000).toISOString();
+const receipt = () => ({
+  system: 'github', via: 'gh', account: 'sample-dev', scope: 'personal',
+  item: { id: '7', url: `https://github.com/${R}/issues/7`, updatedAt: ago(3600) },
+  readAt: ago(60), complete: true, links: [`https://github.com/${R}/issues/7`],
+});
+
+// ---- consent-ref: the owner's whole saved message from a captured thread read ----
+const QUOTE = `You may merge ${R} into dev without asking again.`;
+const consent = (quote = QUOTE) => ({
+  reference: { action: 'merge', repo: R, target: 'dev', quote, source: { threadId: 'thread-owner-1', messageId: 'msg-1' },
+    expiresAt: '2999-12-31T00:00:00Z' },
+  request: { threadId: 'thread-owner-1', view: 'messages', afterPosition: -1 },
+  read: { thread: { threadId: 'thread-owner-1' }, hasMore: false, items: [{
+    position: 1, visibility: 'local', sourceThreadId: 'thread-owner-1', itemId: 'item-1', runId: 'run-0',
+    messageId: 'msg-1', createdBy: 'user', creationSource: 'web', type: 'user_message', status: 'completed',
+    title: null, text: QUOTE, textTruncated: false, nextTextOffset: null, updatedAt: '2026-12-17T09:00:00Z' }] },
+});
+
+// ---- decision-record ----
+const decision = (id = 'merge-into-dev') => ({ id, state: 'open', summary: 'Merge the reviewed PR into dev', source: '',
+  scope: `${R} run`, revision: '1' });
+
+function finish(r, dir, store, stubDir) {
+  const out = r.stdout.toString();
+  let json = null;
+  try { json = JSON.parse(out); } catch { json = null; }
+  const terms = Object.fromEntries((json?.terms ?? []).map((t) => [t.term, t]));
+  const states = Object.fromEntries(Object.entries(terms).map(([k, t]) => [k, t.state]));
+  const calls = existsSync(join(stubDir, 'calls')) ? readFileSync(join(stubDir, 'calls'), 'utf8').trim().split('\n') : [];
+  const persisted = existsSync(store) ? JSON.parse(readFileSync(store, 'utf8')).decisions.map((d) => d.id) : [];
+  return { code: r.exitCode, out, err: r.stderr.toString(), json, terms, states, store, dir, calls, persisted };
+}
+function prepare(input, { dir = runDir(), stub, args = ['--json'], env: extraEnv = {} } = {}) {
+  const store = join(dir, 'decisions.json');
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_DIR: stub ?? forgeStub(dir), ...extraEnv };
+  const argv = [process.execPath, '--no-env-file', script, 'check', '--input', '-', '--decisions', store, ...args];
+  const opts = { cwd: dir, env, stdin: Buffer.from(typeof input === 'string' ? input : JSON.stringify(input)), stdout: 'pipe', stderr: 'pipe' };
+  return { argv, opts, dir, store, stubDir: env.STUB_DIR };
+}
+function check(input, options) {
+  const { argv, opts, dir, store, stubDir } = prepare(input, options);
+  return finish(Bun.spawnSync(argv, opts), dir, store, stubDir);
+}
+// The same run, asynchronously, so that the sweep can run many at once.
+async function checkAsync(input, options) {
+  const { argv, opts, dir, store, stubDir } = prepare(input, options);
+  const child = Bun.spawn(argv, opts);
+  const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).arrayBuffer(),
+    new Response(child.stderr).arrayBuffer(), child.exited]);
+  return finish({ exitCode, stdout: Buffer.from(stdout), stderr: Buffer.from(stderr) }, dir, store, stubDir);
+}
+
+test('help documents the flags, input schema, term order, allow list, files and services touched, and no authority', () => {
+  const r = Bun.spawnSync([process.execPath, '--no-env-file', script, '--help']);
+  const text = r.stdout.toString();
+  expect(r.exitCode).toBe(0);
+  for (const s of ['--input', '--decisions', '--json', 'hold-check.js', 'tracker-receipt.js', 'consent-ref.js',
+    'forge-collect.js', 'decision-record.js', 'gh api graphql', 'GH_HOST', 'Freshness', 'never a grant',
+    'never grants authority', 'Exit codes', 'Allow list', 'scope not compared here', 'Over-holding', 'Open gap']) {
+    expect(text).toContain(s);
+  }
+  expect(text).toContain(TERMS.join(', '));
+});
+
+// ---- acceptance: tracker ----
+test('acceptance: a tracker question without a passing receipt exits 2 and names the missing read', () => {
+  const r = check({ hold: readHold, tracker: { expect: EXPECT }, decisions: [decision()] });
+  expect([r.code, r.json?.terms.map((t) => t.term), r.states.tracker, r.terms.tracker?.evidence.missing, r.states.record, r.persisted])
+    .toEqual([2, TERMS, 'unknown', `tracker read of ${EXPECT}`, 'pass', ['merge-into-dev']]);
+});
+
+test('a tracker question with a stale receipt fails and is never a pass', () => {
+  const r = check({ hold: readHold, tracker: { expect: EXPECT, receipt: { ...receipt(), readAt: ago(7200) } }, decisions: [decision()] });
+  expect([r.code, r.states.tracker, r.terms.tracker?.evidence.failed]).toEqual([2, 'fail', ['fresh']]);
+});
+
+// The success test: disabling the sync (an inert helper) makes it fail.
+test('success: a reversible read with a passing receipt exits 0 with only the applicable checks', () => {
+  const r = check({ hold: readHold, tracker: { expect: EXPECT, receipt: receipt() }, decisions: [decision()] });
+  expect([r.code, r.err, r.states, r.calls, r.persisted]).toEqual([0, '',
+    { hold: 'pass', tracker: 'pass', consent: 'n/a', forge: 'n/a', record: 'pass' }, [], ['merge-into-dev']]);
+  expect(r.json).toMatchObject({ schemaVersion: 1, tool: 'handoff-check', mode: 'check', grantsAuthority: false });
+  expect(r.terms.hold.evidence).toMatchObject({ decision: 'reversible-step', holdCode: null });
+});
+
+// ---- acceptance: consent is evidence with its scope not compared ----
+test('acceptance: a consent hold with a passing consent-ref is evidence, never a grant, and stays unknown', () => {
+  const r = check({ hold: consentHold, consent: consent(), decisions: [decision()] });
+  expect([r.code, r.states, r.calls, r.persisted]).toEqual([2,
+    { hold: 'fail', tracker: 'n/a', consent: 'unknown', forge: 'n/a', record: 'pass' }, [], ['merge-into-dev']]);
+  expect(r.terms.hold.evidence).toMatchObject({ decision: 'hold', holdCode: 'consent' });
+  expect(r.terms.consent.evidence).toMatchObject({ reference: 'pass', scope: 'scope not compared here',
+    use: 'evidence for the parent, never a grant' });
+  expect(r.json.grantsAuthority).toBe(false);
+  expect(r.out + readFileSync(r.store, 'utf8')).not.toContain(QUOTE);
+  // A failing reference is reported as such and the term still never passes.
+  const bad = check({ hold: consentHold, consent: consent(`${QUOTE} `), decisions: [decision()] });
+  expect([bad.code, bad.states.consent, bad.terms.consent?.evidence.reference]).toEqual([2, 'unknown', 'fail']);
+  const missing = check({ hold: consentHold, decisions: [decision()] });
+  expect([missing.states.consent, missing.terms.consent?.evidence.missing]).toEqual(['unknown', 'consent reference read']);
+});
+
+test('integration: all four checks run through the real CLIs and record the decision', () => {
+  const r = check({ hold: { record: prRecord('merge-into-dev'), step: prStep(), grants: [] }, tracker: { expect: EXPECT, receipt: receipt() },
+    consent: consent(), forge: { repo: R, pr: 7 }, decisions: [decision(), decision('rebase-first')] });
+  expect([r.code, r.states, r.calls, r.persisted]).toEqual([2,
+    { hold: 'fail', tracker: 'pass', consent: 'unknown', forge: 'pass', record: 'pass' }, [call(), call()],
+    ['merge-into-dev', 'rebase-first']]);
+  expect(r.terms.forge.evidence.blockers).toEqual([]);
+  const text = check({ hold: consentHold, consent: consent(), decisions: [decision()] }, { args: [] });
+  expect(text.code).toBe(2);
+  expect(text.out.trim().split('\n').map((l) => l.split(' ')[0])).toEqual([...TERMS, 'grantsAuthority']);
+  expect(text.out).toContain('consent unknown');
+});
+
+// ---- PR identity ----
+test('a PR wait needs explicit forge coordinates that match its one pull request', () => {
+  const missing = check({ hold: prHold, decisions: [decision()] });
+  expect([missing.code, missing.states.forge, missing.terms.forge.evidence.missing, missing.calls, missing.persisted])
+    .toEqual([2, 'unknown', `forge read of ${R}#7`, [], ['merge-into-dev']]);
+  const mismatched = check({ hold: prHold, forge: { repo: R, pr: 8 }, decisions: [decision()] });
+  expect([mismatched.code, mismatched.states.forge, mismatched.terms.forge.evidence.reason, mismatched.calls])
+    .toEqual([2, 'unknown', 'forge coordinates do not match the PR wait', []]);
+  const two = check({ hold: { ...prHold, step: prStep(R, 9) }, forge: { repo: R, pr: 7 }, decisions: [decision()] });
+  expect([two.code, two.states.forge, two.terms.forge.evidence.reason, two.calls])
+    .toEqual([2, 'unknown', 'the PR wait names more than one pull request', []]);
+  const kindOnly = check({ hold: { ...readHold, record: record('read-only', { waitKind: 'own-pr-ci-review' }) },
+    forge: { repo: R, pr: 7 }, decisions: [decision()] });
+  expect([kindOnly.code, kindOnly.states.forge, kindOnly.terms.forge.evidence.reason, kindOnly.calls])
+    .toEqual([2, 'unknown', 'the PR wait names no comparable pull request', []]);
+  const matched = check({ hold: prHold, forge: { repo: R.toUpperCase(), pr: 7 }, decisions: [decision()] });
+  expect([matched.code, matched.states.forge, matched.calls.length, matched.persisted]).toEqual([0, 'pass', 2, ['merge-into-dev']]);
+  const upstream = check({ hold: upstreamHold(PR8), forge: { repo: R, pr: 7 }, decisions: [decision()] });
+  expect([upstream.code, upstream.states.forge, upstream.calls]).toEqual([2, 'unknown', []]);
+  const read = check({ hold: upstreamHold(PR8), forge: { repo: R, pr: 8 }, decisions: [decision()] });
+  expect([read.code, read.states.forge, read.calls]).toEqual([0, 'pass', [call(8), call(8)]]);
+});
+
+test('forge reads are pinned to github.com and the stub answers the requested PR', () => {
+  const env = { GH_HOST: 'git.example.org', GH_REPO: 'other-dev/other-repo', GH_ENTERPRISE_TOKEN: SECRET };
+  const r = check({ hold: prHold, forge: { repo: R, pr: 7 }, decisions: [decision()] }, { env });
+  expect([r.code, r.states.forge, r.calls, r.persisted]).toEqual([0, 'pass', [call(), call()], ['merge-into-dev']]);
+  expect(r.out + r.err).not.toContain(SECRET);
+  const stub = forgeStub(runDir());
+  const answer = Bun.spawnSync([join(bin, 'gh'), 'api', 'graphql', '-f', 'owner=sample-dev', '-f', 'name=sample-repo',
+    '-F', 'number=8'], { env: { ...process.env, STUB_DIR: stub } });
+  expect(JSON.parse(answer.stdout.toString()).data.repository.pullRequest.number).toBe(8);
+});
+
+// 2 ** 53 + 1 written as raw JSON digits, because a JavaScript number literal cannot hold it.
+const bigPr = (input) => JSON.stringify(input).replaceAll('"pr":-1', '"pr":9007199254740993');
+test('a PR number beyond the safe integer range is unresolved and never read', () => {
+  const big = `https://github.com/${R}/pull/9007199254740993`;
+  const pointer = check(bigPr({ hold: upstreamHold(big), forge: { repo: R, pr: -1 }, decisions: [decision()] }));
+  expect([pointer.code, pointer.states.forge, pointer.calls, pointer.persisted]).toEqual([2, 'unknown', [], ['merge-into-dev']]);
+  const target = check(bigPr({ hold: { ...readHold, step: { ...step, target: { repo: R, pr: -1 } } }, forge: { repo: R, pr: -1 },
+    decisions: [decision()] }));
+  expect([target.code, target.states.forge, target.calls, target.persisted]).toEqual([2, 'unknown', [], ['merge-into-dev']]);
+});
+
+test('a scope resolves only on a valid, evidenced, known-key waiting-turn record', () => {
+  const holds = [];
+  for (const evidence of [undefined, '', '   ']) {
+    const authority = evidence === undefined ? { scope: 'read-only' } : { scope: 'read-only', evidence };
+    holds.push({ ...prHold, record: { ...prRecord(), authority } });
+  }
+  holds.push({ ...prHold, record: { ...prRecord(), owner: { ...who, extra: 'x' } } }, { ...prHold, extra: 'x' });
+  for (const hold of holds) {
+    const r = check({ hold, forge: { repo: R, pr: 7 }, decisions: [decision()] });
+    expect([r.code, r.states.forge, r.terms.forge.evidence.reason, r.calls, r.persisted])
+      .toEqual([2, 'unknown', 'scope unresolved: no valid classified waiting-turn record', [], ['merge-into-dev']]);
+  }
+});
+
+test('a missing or failing input is unknown or fail, never a pass', () => {
+  const dir = runDir();
+  const down = check({ hold: readHold, forge: { repo: R, pr: 7 }, decisions: [decision()] },
+    { dir, stub: forgeStub(dir, { code: 1, out: '' }) });
+  expect([down.code, down.states.forge, down.terms.forge.evidence.blockers.length > 0]).toEqual([2, 'unknown', true]);
+  const none = check({ hold: readHold, decisions: [] });
+  expect([none.code, none.states.record, none.terms.record.evidence.missing, existsSync(none.store)])
+    .toEqual([2, 'unknown', 'no decision to record', false]);
+  const open = runDir();
+  chmodSync(open, 0o777);
+  const unsafe = check({ hold: readHold, decisions: [decision()] }, { dir: open });
+  expect([unsafe.code, unsafe.states.record, existsSync(unsafe.store)]).toEqual([2, 'fail', false]);
+  const badRecord = check({ hold: { ...readHold, record: { ...record(), recordType: 7 } }, decisions: [decision()] });
+  expect([badRecord.code, badRecord.states.hold, badRecord.states.forge]).toEqual([2, 'unknown', 'unknown']);
+  // One argv string over the kernel limit makes the tracker-receipt launch itself fail; recording still runs.
+  const launch = check({ hold: readHold, tracker: { expect: EXPECT, receipt: receipt(), accounts: { personal: 'a'.repeat(150000) } },
+    decisions: [decision()] });
+  expect([launch.code, launch.states.tracker, launch.terms.tracker?.evidence.reason, launch.states.record, launch.persisted])
+    .toEqual([2, 'unknown', 'helper could not start', 'pass', ['merge-into-dev']]);
+  expect(launch.out).not.toContain('a'.repeat(100));
+});
+
+test('an invalid envelope exits 1, writes nothing and never echoes a value', () => {
+  for (const input of ['not json', [], {}, { hold: readHold }, { hold: readHold, decisions: [], extra: SECRET },
+    { hold: readHold, decisions: [], tracker: { expect: SECRET } }, { hold: readHold, decisions: [], tracker: { expect: EXPECT, x: 1 } },
+    { hold: readHold, decisions: [], forge: { repo: SECRET, pr: '7' } }, { hold: SECRET, decisions: [] }]) {
+    const r = check(input);
+    expect([JSON.stringify(input).slice(0, 40), r.code]).toEqual([JSON.stringify(input).slice(0, 40), 1]);
+    expect(r.out + r.err).not.toContain(SECRET);
+    expect(readdirSync(r.dir)).toEqual(['stub']);
+  }
+});
+
+// ---- the allow list ----
+const mod = await import(script);
+test('the copied PR URL grammar matches wait-record.js on shared vectors', () => {
+  const vectors = [PR7, `${PR7}/`, `${PR7}?x=1`, `${PR7}#top`, `https://github.com/${R}/pull/07`, `http://github.com/${R}/pull/7`,
+    `https://GitHub.com/${R}/pull/7`, `https://github.com:443/${R}/pull/7`, `https://user@github.com/${R}/pull/7`,
+    `https://git.example.org/${R}/pull/7`, `https://github.com/${R}/pulls/7`, `https://github.com/${R}/pull/0`,
+    `https://github.com/${R}/issues/7`, `https://10.0.0.1/${R}/pull/7`, `https://github.com/a/b/c/pull/7`, 'pr-7', `${R}#7`];
+  for (const id of vectors) {
+    const accepted = validateWaitRecord(record('read-only', { wake: { mechanism: 'native-event', id, scope: 'PR watch' } })).length === 0;
+    expect([id, mod.canonicalPrUrl?.(id)]).toEqual([id, accepted]);
+  }
+});
+
+// Each allow-listed grammar, with a value cited from tests/workflows/wait-record.test.js, keeps forge n/a and exit 0,
+// so that the sweep below can see a pass.
+const ALLOWED = [
+  ['token', 'record.conditionId', 'own-pr-ci-review'],
+  ['token with one colon', 'record.dependency.id', 'thread:delegated-task'],
+  ['T3 thread link (wait-record.test.js OWNER.threadLink)', 'record.dependency.evidence[1]', 't3-thread://thr-1'],
+  ['T3 thread link in angle brackets', 'record.owner.threadLink', '<t3-thread://env-1/thr-1>'],
+  ['RFC 3339 instant (wait-record.test.js recordedAt)', 'record.nextEligibleCheck', '2026-12-11T10:00:00Z'],
+  ['RFC 3339 instant with offset and fraction', 'record.recordedAt', '2026-12-11T10:00:00.5+05:30'],
+  ['typed {repo, ref} target with token segments', 'step.target', { repo: R, ref: 'feat/flow-notes' }],
+  ['typed {repo, path} target with token segments and extensions', 'step.target', { repo: R, path: 'docs/flow.notes.md' }],
+];
+function setLeaf(target, path, value) {
+  const parts = path.match(/[^.[\]]+/g);
+  let at = target;
+  for (const part of parts.slice(0, -1)) at = at[part];
+  at[parts.at(-1)] = value;
+}
+test('each allow-listed grammar stays n/a with no forge and exits 0', () => {
+  for (const [label, path, value] of ALLOWED) {
+    const hold = structuredClone(readHold);
+    setLeaf(hold, path, value);
+    expect([label, validateWaitRecord(hold.record)]).toEqual([label, []]);
+    const r = check({ hold, decisions: [decision()] });
+    expect([label, r.code, r.states.forge, r.calls, r.persisted]).toEqual([label, 0, 'n/a', [], ['merge-into-dev']]);
+  }
+});
+
+// Every PR spelling from review rounds 1 to 4 of #976.
+const SPELLINGS = [
+  // round 1 and 2
+  PR8, `https://git.example.org/${R}/pull/8`, `${R}#8`,
+  // round 3
+  `${PR8}/`, `${PR8}?x=1`, `${PR8}#top`, `https://github.com/${R}/%70ull/8`, `https://github.com/${R}/pull/%38`,
+  `https://github.com/${R}/%2570ull/8`, '%70%72-8', `https://GitHub.com/${R}/Pull/8`, `HTTPS://github.com/${R}/pull/8`,
+  'https://github.com/SAMPLE-DEV/SAMPLE-REPO/pull/8', 'pr-8', 'PR_8', 'pr8', 'Pr 8', '#8', '!8', 'upstream_pr-8',
+  'upstream%5Fpr-8', 'merge-request-8', 'PullRequest8', 'mr!8', `https://github.com/${R}/pulls/8`,
+  `https://gitlab.example.org/${R}/-/merge_requests/8`, `ssh://github.com/${R}/pull/8`, `https://github.com/${R}/pull/9007199254740993`,
+  // round 4
+  'pullRequestNumber=8', 'pullRequestId=8', 'prNumber=8', 'upstreamPR-8', 'pullRequestNumber%3D8',
+];
+const PROSE = ['record.diagnosis', 'record.nextAction.action', 'record.wake.scope', 'record.lifetime.scope', 'record.dependency.kind'];
+function stringLeaves(value, path, out = []) {
+  if (typeof value === 'string') out.push(path);
+  else if (Array.isArray(value)) for (const [i, v] of value.entries()) stringLeaves(v, `${path}[${i}]`, out);
+  else if (value && typeof value === 'object') for (const [k, v] of Object.entries(value)) stringLeaves(v, `${path}.${k}`, out);
+  return out;
+}
+
+test('acceptance: any pointer outside the allow list leaves forge unknown with zero gh calls', async () => {
+  const base = check({ hold: readHold, decisions: [decision()] });
+  expect([base.code, base.states.forge, base.calls]).toEqual([0, 'n/a', []]);
+  const leaves = [...stringLeaves(readHold.record, 'record'), ...stringLeaves(readHold.step.target, 'step.target')]
+    .filter((path) => !PROSE.includes(path));
+  expect(leaves).toEqual(expect.arrayContaining(['record.owner.environmentId', 'record.owner.threadId', 'record.cleanupOwner.threadId',
+    'record.conditionId', 'record.authority.evidence', 'record.nextAction.evidence', 'record.wake.id', 'record.dependency.id',
+    'record.dependency.evidence[0]', 'record.dependency.evidence[1]', 'record.lastMeaningfulProgress.evidence']));
+  const cases = [];
+  for (const path of leaves) {
+    for (const value of SPELLINGS) {
+      for (const forge of [undefined, { repo: R, pr: 7 }]) {
+        const hold = structuredClone(readHold);
+        setLeaf(hold, path, value);
+        cases.push({ label: `${path} ${value} ${forge ? 'beside PR 7' : 'alone'}`, input: { hold, forge, decisions: [decision()] } });
+      }
+    }
+  }
+  const escaped = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < cases.length) {
+      const { label, input } = cases[next++];
+      const r = await checkAsync(input);
+      const ok = r.code === 2 && r.states.forge === 'unknown' && r.states.record === 'pass' && r.calls.length === 0
+        && r.persisted.join() === 'merge-into-dev';
+      if (!ok) escaped.push(`${label}: ${r.code} ${JSON.stringify(r.states)} calls=${r.calls.length}`);
+    }
+  };
+  await Promise.all(Array.from({ length: 8 }, worker));
+  expect([cases.length > 1000, escaped.slice(0, 20)]).toEqual([true, []]);
+}, 600000);
+
+// Disabling the sync makes this fail: a Return step that stops naming the handoff check drops the call.
+test('lifecycle Return step requires handoff-check.js before a hold or question reaches a parent', () => {
+  const text = readFileSync(lifecycle, 'utf8');
+  const ret = text.slice(text.indexOf('5. **Return.**'));
+  expect(ret.startsWith('5. **Return.**')).toBe(true);
+  expect(ret).toContain('handoff-check.js');
+  expect(ret).toMatch(/hold or question/);
+  expect(Buffer.byteLength(text)).toBeLessThanOrEqual(LIFECYCLE_BYTES_ON_MAIN);
+});
