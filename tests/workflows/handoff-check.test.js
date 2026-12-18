@@ -364,9 +364,11 @@ const SHA = 'c7d4b30aa880d94c04ae0d3527d3ef9e90d50486';
 // A PR wait shaped like a real producer record (synthetic values): identity fields are typed, so that only the
 // dependency, wake and evidence pointers decide whether the forge check can run.
 const LAUNCH = `mcp:launch:${'0a79a382'.repeat(8)}`;
-// A node id whose task slot is a dated label, as in the scrubbed producer fixtures, and the exact UUID form.
-const NODE = `node:delegated-task:command%3Amcp%3A${UUID_A}%3Adelegate-task%3Asample-run%253Areviewer%253Astep-11%253Aa1`;
+// Node ids: the task slot is a lowercase UUID or a T3 workflow step request label (<run>:<step label>:step-N:aN,
+// its colons encoded as %253A), as in the scrubbed producer fixtures. A label holds when a segment is PR-like.
 const nodeId = (verb = 'delegate-task', task = UUID_B) => `node:delegated-task:command%3Amcp%3A${UUID_A}%3A${verb}%3A${task}`;
+const NODE = nodeId('delegate-task', 'sample-run%253Areviewer%253Astep-11%253Aa1');
+const NODE_PR = nodeId('delegate-task', 'sample-run%253Apr-8%253Astep-11%253Aa1');
 function producerPrWait(evidence = [SHA, PR7]) {
   const owner = { host: 'axat-vps', environmentId: UUID_A, threadId: LAUNCH, threadLink: `t3-thread://v2/${UUID_A}/${LAUNCH}` };
   return { record: record('read-only', { runId: `run:thread:mcp%3Alaunch%3A${'0a79a382'.repeat(8)}:ordinal:1`, owner, cleanupOwner: { ...owner },
@@ -383,22 +385,46 @@ test('identity fields are typed, so a producer-shaped PR wait reaches the forge 
     .toEqual([2, 'unknown', { missing: `forge read of ${R}#7` }, []]);
   const read = check({ hold: producerPrWait(), forge: { repo: R, pr: 7 }, decisions: [decision()] });
   expect([read.code, read.states.forge, read.calls, read.persisted]).toEqual([0, 'pass', [call(), call()], ['merge-into-dev']]);
-  // A node id with a label in its task slot has no exact grammar, so it still holds and names only its own path.
-  const node = check({ hold: producerPrWait([SHA, NODE]), forge: { repo: R, pr: 7 }, decisions: [decision()] });
+  // A node id whose label has a PR-like segment holds and names only its own path.
+  const node = check({ hold: producerPrWait([SHA, NODE_PR]), forge: { repo: R, pr: 7 }, decisions: [decision()] });
   expect([node.code, node.states.forge, node.terms.forge?.evidence.paths, node.calls])
     .toEqual([2, 'unknown', ['record.dependency.evidence[1]'], []]);
-  // The exact UUID node ids and run-relative evidence paths are non-PR, so such a wait reads the forge.
-  const hold = producerPrWait([SHA, nodeId(), nodeId('thread-send'), 'evidence/stage-a/driver/record.md']);
+  // UUID and non-PR label node ids and run-relative evidence paths are non-PR, so such a wait reads the forge.
+  const hold = producerPrWait([SHA, nodeId(), nodeId('thread-send'), NODE, 'evidence/stage-a/driver/record.md']);
   hold.record.nextAction.evidence = 'progress.md#next';
   const exact = check({ hold, forge: { repo: R, pr: 7 }, decisions: [decision()] });
   expect([exact.code, exact.states.forge, exact.calls]).toEqual([0, 'pass', [call(), call()]]);
 });
 
+test('a node id label slot is non-PR unless a segment is PR-like or the label breaks its grammar', () => {
+  // Non-PR labels, including a UUID-like label, read the forge beside matching coordinates.
+  for (const task of ['sample-run%253Areviewer%253Astep-11%253Aa1', '20261101-sample-run-b%253Aaxstack-author%253Astep-5%253Aa1%253Astep-7',
+    'step-one', `${UUID_B}x`]) {
+    for (const verb of ['delegate-task', 'thread-send']) {
+      const hold = structuredClone(readHold);
+      hold.record.dependency.evidence[1] = nodeId(verb, task);
+      const r = check({ hold, forge: { repo: R, pr: 7 }, decisions: [decision()] });
+      expect([task, verb, r.code, r.states.forge, r.calls.length]).toEqual([task, verb, 0, 'pass', 2]);
+    }
+  }
+  // A PR-like segment holds through the same predicate as typed identity fields; reviewer-primary is a measured
+  // over-hold from its bare pr. A label that breaks the grammar holds too.
+  for (const task of ['run%253Apr-8', 'run%253Aaxstack-reviewer-primary%253Astep-1', 'run%253A8', 'run%253Apull-request',
+    'merge-request-run', 'run%253Amr-8', 'upstream-pr8', 'Run%253Astep', 'run%253astep', 'run%25step', 'run%2Fstep', 'run%253A%253Astep',
+    'run%253A', '%253Arun', 'run_a', 'run-', '-run', 'run--a', 'run\u00e9', 'run%253A\uff18', 'run\u200b']) {
+    const hold = structuredClone(readHold);
+    hold.record.dependency.evidence[1] = nodeId('delegate-task', task);
+    const r = check({ hold, forge: { repo: R, pr: 7 }, decisions: [decision()] });
+    const paths = validateWaitRecord(hold.record).length ? undefined : ['record.dependency.evidence[1]'];
+    expect([task, r.code, r.states.forge, r.calls.length, r.terms.forge?.evidence.paths]).toEqual([task, 2, 'unknown', 0, paths]);
+  }
+});
+
 test('run-relative paths and node ids hold unless they match their exact grammar', () => {
   for (const value of ['evidence/record-26.json', '../progress.md', 'evidence/../progress.md', 'progress.md#a1', 'progress.md#',
     'Progress.md', 'progress', 'progress.md#next#more', '/progress.md', 'progress.md/', 'docs//progress.md', 'pull-8.md',
-    NODE, nodeId('delegate-task', UUID_B.toUpperCase()), nodeId('send-thread'), nodeId('delegate-task', `${UUID_B}x`),
-    `${nodeId()}%3Aa1`, nodeId('delegate-task', UUID_B.replace('f0', 'g0')), nodeId().replace('command%3Amcp', 'command%3Ampc'),
+    NODE_PR, nodeId('delegate-task', UUID_B.toUpperCase()), nodeId('send-thread'),
+    `${nodeId()}%3Aa1`, nodeId().replace('command%3Amcp', 'command%3Ampc'),
     `x${nodeId()}`, nodeId().replace('%3A', '%3a')]) {
     const hold = structuredClone(readHold);
     hold.record.dependency.evidence[1] = value;
@@ -442,6 +468,7 @@ const ALLOWED = [
   // with both ids lowercase UUIDs, for delegate-task and thread-send.
   ['delegated-task node id', 'record.dependency.evidence[0]', nodeId()],
   ['delegated-task node id for thread-send', 'record.wake.id', nodeId('thread-send')],
+  ['delegated-task node id with a step request label', 'record.dependency.evidence[1]', NODE],
   // Identity and typed fields are not pointers: wait-record.js validates them, and only a PR-like value holds.
   ['typed identity: UUID environment', 'record.owner.environmentId', UUID_A],
   ['typed identity: launch thread id', 'record.owner.threadId', `mcp:launch:${'0a79a382'.repeat(8)}`],
@@ -497,6 +524,10 @@ const SPELLINGS = [
   `node:delegated-task:command%3Amcp%3A${UUID_A}%3Adelegate-task%3A${UUID_B.replace('0', '\uff10')}`,
   `node:delegated-task:command%3Amcp%3A${UUID_A.replace('-', '\u200b-')}%3Adelegate-task%3A${UUID_B}`,
   `node:delegated-task:command%3Amcp%3A${UUID_A}%3Adelegate-task%3A${UUID_B}%2Fpull%2F8`,
+  // PR-like and malformed segments inside node id label slots
+  nodeId('delegate-task', 'run%253Apr-8'), nodeId('delegate-task', 'upstream-pr8'), nodeId('thread-send', 'run%253A8'),
+  nodeId('delegate-task', 'run%253Apull%253A8'), nodeId('delegate-task', 'run%253Amr-8%253Aa1'), nodeId('delegate-task', 'run%253A\uff18'),
+  nodeId('delegate-task', 'run\u200b%253Astep-1'), nodeId('delegate-task', 'run%253Apull%252F8'),
 ];
 // Sized for Bun 1.3.14 on io (the slowest supported runtime): the slower sweep took 15.5 s there, so 60 s leaves
 // about four times headroom for a loaded host. Per test only; no global timeout changes.
@@ -521,8 +552,13 @@ test('acceptance: any pointer outside the allow list leaves forge unknown with z
   // covers both n/a and pass. Identity and typed leaves are swept too: a PR-like value there must also hold.
   const cases = [];
   const forge = { repo: R, pr: 7 };
+  // A typed identity field is judged as a whole value, so a node id whose label has a bare-number segment is not
+  // PR-like there (real run ids end in :ordinal:1). In pointer leaves its label segments are checked one by one.
+  const typedLeaf = (path) => path.startsWith('record.') && !/^record\.(?:wake\.id|dependency\.|authority\.evidence|nextAction\.evidence|lastMeaningfulProgress\.evidence)/.test(path);
+  const numberSegment = nodeId('thread-send', 'run%253A8');
   for (const path of leaves) {
     for (const value of SPELLINGS) {
+      if (typedLeaf(path) && value === numberSegment) continue;
       const hold = structuredClone(readHold);
       setLeaf(hold, path, value);
       cases.push({ label: `${path} ${value}`, input: { hold, forge, decisions: [decision()] } });
@@ -561,6 +597,7 @@ test('shared LOOKALIKES over every pointer leaf never pass as non-PR or read the
     ['record.dependency.evidence[0]', 't3-thread://kit/sit'], ['record.dependency.evidence[1]', SHA],
     ['record.authority.evidence', `t3-thread://v2/${UUID_A}/${UUID_B}`],
     ['record.nextAction.evidence', 'kit/sit.md#next'], ['record.dependency.evidence[0]', nodeId()],
+    ['record.dependency.evidence[1]', nodeId('delegate-task', 'kit-sit%253Akit')],
     ['step.target', { repo: 'kit/sit', ref: 'kit/sit' }, 'ref'], ['step.target', { repo: 'kit/sit', ref: 'kit/sit' }, 'repo'],
     ['step.target', { repo: 'kit/sit', path: 'kit/sit.md' }, 'path'],
   ];
