@@ -27,7 +27,10 @@ const qstate = (out, name) => out.terms.find((t) => t.term === name)?.state;
 
 const R = 'example/widgets';
 const B = 'feat/retry-backoff';
-const SHA = '1a2b3c4d';
+// Full object ids the caller observed before the step; the undo must restore exactly these.
+const H1 = '1a2b3c4d'.repeat(5);
+const H2 = 'b'.repeat(40);
+const H3 = 'c3'.repeat(32);
 // A synthetic, valid waiting-turn Wait v2 record. scope is a structured string: grant tokens separated by single
 // spaces, or the exact token read-only.
 function record(action = 'next step', scope = `rebase-own-branch:${R}:${B} push-own-branch:${R}:${B}`, extra = {}) {
@@ -49,14 +52,17 @@ const input = (step, grants, rec) => ({ record: rec ?? record(step.description |
 // file; a scratch write creates one file that did not exist.
 const EDIT_FACTS = { kind: 'file', tracked: true, clean: true };
 const SCRATCH_FACTS = { kind: 'file', existed: false };
-const FACTS = { 'edit-worktree-files': EDIT_FACTS, 'write-scratch': SCRATCH_FACTS };
+const FACTS = { 'edit-worktree-files': EDIT_FACTS, 'write-scratch': SCRATCH_FACTS, commit: { headBefore: H1 },
+  'rebase-own-branch': { tipBefore: H1 }, 'push-own-branch': { remoteBefore: H1, pushed: H2 },
+  'rerun-ci': { trigger: 'pull_request', deploys: false } };
+const pushUndo = (t) => ['git', 'push', `--force-with-lease=${t.branch}:${t.pushed}`, 'origin', `${t.remoteBefore}:${t.branch}`];
 // Independently written builders: for any target, the class's bound undo and exact grant token.
 const BUILD = {
   'edit-worktree-files': (t) => [['git', 'checkout', '--', t.path], [`edit-worktree-files:${t.repo}:${t.path}`]],
   'write-scratch': (t) => [['rm', '--', t.path], [`write-scratch:${t.repo}:${t.path}`]],
-  commit: (t) => [['git', 'reset', '--soft', 'HEAD~1'], [`commit:${t.repo}:${t.branch}`]],
-  'rebase-own-branch': (t) => [['git', 'reset', '--hard', `${t.branch}@{1}`], [`rebase-own-branch:${t.repo}:${t.branch}`]],
-  'push-own-branch': (t) => [['git', 'push', '--force-with-lease', t.remote, `${SHA}:${t.branch}`], [`push-own-branch:${t.repo}:${t.branch}`]],
+  commit: (t) => [['git', 'reset', '--soft', t.headBefore], [`commit:${t.repo}:${t.branch}`]],
+  'rebase-own-branch': (t) => [['git', 'reset', '--hard', t.tipBefore], [`rebase-own-branch:${t.repo}:${t.branch}`]],
+  'push-own-branch': (t) => [pushUndo(t), [`push-own-branch:${t.repo}:${t.branch}`]],
   'rerun-ci': (t) => [['gh', 'run', 'cancel', String(t.runId), '--repo', t.repo], [`rerun-ci:${t.repo}:runs/${t.runId}`]],
   'draft-pr': (t) => [['gh', 'pr', 'close', String(t.pr), '--repo', t.repo], [`draft-pr:${t.repo}#${t.pr}`]],
   'read-only': () => [[], []],
@@ -69,10 +75,10 @@ const built = (cls, target, extra = {}) => {
 const SEEDS = [
   ['edit-worktree-files', { repo: R, path: 'src/fetch.js', ...EDIT_FACTS }],
   ['write-scratch', { repo: R, path: 'scratch/notes.md', ...SCRATCH_FACTS }],
-  ['commit', { repo: R, branch: 'feat/x' }],
-  ['rebase-own-branch', { repo: R, branch: 'feat/x' }],
-  ['push-own-branch', { repo: R, remote: 'origin', branch: 'feat/x' }],
-  ['rerun-ci', { repo: R, runId: 9001 }],
+  ['commit', { repo: R, branch: 'feat/x', ...FACTS.commit }],
+  ['rebase-own-branch', { repo: R, branch: 'feat/x', ...FACTS['rebase-own-branch'] }],
+  ['push-own-branch', { repo: R, remote: 'origin', branch: 'feat/x', ...FACTS['push-own-branch'] }],
+  ['rerun-ci', { repo: R, runId: 9001, ...FACTS['rerun-ci'] }],
   ['draft-pr', { repo: R, pr: 41 }],
   ['read-only', { repo: R, path: 'docs/flow.mmd' }],
   ['read-only', { repo: R, ref: 'feat/x' }],
@@ -81,12 +87,13 @@ const SEEDS = [
 ];
 
 const STEP = {
-  rebase: { class: 'rebase-own-branch', target: { repo: R, branch: B }, undo: ['git', 'reset', '--hard', `${B}@{1}`] },
-  push: { class: 'push-own-branch', target: { repo: R, remote: 'origin', branch: B },
-    undo: ['git', 'push', '--force-with-lease', 'origin', `${SHA}:${B}`] },
+  rebase: { class: 'rebase-own-branch', target: { repo: R, branch: B, tipBefore: H1 }, undo: ['git', 'reset', '--hard', H1] },
+  push: { class: 'push-own-branch', target: { repo: R, remote: 'origin', branch: B, remoteBefore: H1, pushed: H2 },
+    undo: pushUndo({ branch: B, remoteBefore: H1, pushed: H2 }) },
   edit: (path) => ({ class: 'edit-worktree-files', target: { repo: R, path, ...EDIT_FACTS }, undo: ['git', 'checkout', '--', path] }),
-  commit: { class: 'commit', target: { repo: R, branch: B }, undo: ['git', 'reset', '--soft', 'HEAD~1'] },
-  rerun: (runId) => ({ class: 'rerun-ci', target: { repo: R, runId }, undo: ['gh', 'run', 'cancel', String(runId), '--repo', R] }),
+  commit: { class: 'commit', target: { repo: R, branch: B, headBefore: H1 }, undo: ['git', 'reset', '--soft', H1] },
+  rerun: (runId) => ({ class: 'rerun-ci', target: { repo: R, runId, trigger: 'pull_request', deploys: false },
+    undo: ['gh', 'run', 'cancel', String(runId), '--repo', R] }),
   draft: (pr) => ({ class: 'draft-pr', target: { repo: R, pr }, undo: ['gh', 'pr', 'close', String(pr), '--repo', R] }),
   scratch: (path) => ({ class: 'write-scratch', target: { repo: R, path, ...SCRATCH_FACTS }, undo: ['rm', '--', path] }),
   read: (target) => ({ class: 'read-only', target, undo: [] }),
@@ -368,7 +375,7 @@ test('round 4 finding 4: no hold or error echoes a raw input value', () => {
     (i) => { i.record.nextAction.action = `send ${MARK}`; i.grants = []; },
     (i) => { i.record.authority.evidence = `t3-thread://env-1/${MARK}`; i.grants = []; },
     (i) => { i.step.target = { repo: R, branch: `feat/${MARK}` }; },
-    (i) => { i.step.target = { repo: R, branch: `feat/${MARK}` }; i.step.undo = ['git', 'reset', '--hard', `feat/${MARK}@{1}`]; },
+    (i) => { i.step.target = { repo: R, branch: `feat/${MARK}`, tipBefore: H1 }; i.step.undo = ['git', 'reset', '--hard', H1]; },
     (i) => { i.grants = [MARK]; },
     (i) => { i.grants = [`edit-worktree-files:${R}:src/${MARK}.js`]; },
     (i) => { i.step.undo = ['rm', MARK]; },
@@ -400,16 +407,88 @@ test('a missing --input file name never echoes', () => {
   expect([r.exitCode, (r.stdout.toString() + r.stderr.toString()).includes('SECRETMARKER7f3a9c')]).toEqual([1, false]);
 });
 
-test('round 4 finding 5: a null object id never counts as the previous SHA', () => {
-  for (const sha of ['0'.repeat(40), '0'.repeat(64), '0000000']) {
-    const step = { ...STEP.push, undo: ['git', 'push', '--force-with-lease', 'origin', `${sha}:${B}`], assumption: 'x' };
-    const res = classify(input(step, [`push-own-branch:${R}:${B}`]));
-    expect([sha.length, res.code, state(res, 'undo')]).toEqual([sha.length, 2, 'fail']);
+test('round 4 finding 5: a null object id never counts as an observed SHA', () => {
+  for (const sha of ['0'.repeat(40), '0'.repeat(64)]) {
+    for (const key of ['remoteBefore', 'pushed']) {
+      const res = classify(built('push-own-branch', { repo: R, remote: 'origin', branch: B, [key]: sha }));
+      expect([key, sha.length, res.code, state(res, 'operation')]).toEqual([key, sha.length, 2, 'unknown']);
+    }
   }
-  for (const sha of [SHA, 'f'.repeat(40), 'a1'.repeat(32)]) {
-    const step = { ...STEP.push, undo: ['git', 'push', '--force-with-lease', 'origin', `${sha}:${B}`], assumption: 'x' };
-    expect([sha.length, classify(input(step, [`push-own-branch:${R}:${B}`])).code]).toEqual([sha.length, 0]);
+  for (const sha of ['f'.repeat(40), 'a1'.repeat(32)]) {
+    expect([sha.length, classify(built('push-own-branch', { repo: R, remote: 'origin', branch: B, remoteBefore: sha })).code])
+      .toEqual([sha.length, 0]);
   }
+});
+
+// ---- #964 security round 2: every undo is bound to the observed state it restores ----
+test('round 2 finding: an up-to-date rebase with @{1} holds; only the observed tip restores', () => {
+  for (const undo of [['git', 'reset', '--hard', 'feat/x@{1}'], ['git', 'reset', '--hard', 'ORIG_HEAD'], ['git', 'reset', '--hard', H2]]) {
+    const i = built('rebase-own-branch', { repo: R, branch: 'feat/x' });
+    i.step.undo = undo;
+    const res = classify(i);
+    expect([undo.at(-1), res.code, state(res, 'undo')]).toEqual([undo.at(-1), 2, 'fail']);
+  }
+  expect(classify(built('rebase-own-branch', { repo: R, branch: 'feat/x' })).code).toBe(0);
+});
+
+test('round 2 finding: an initial commit (no headBefore) holds; HEAD~1 is not an undo', () => {
+  const initial = built('commit', { repo: R, branch: 'feat/x' });
+  delete initial.step.target.headBefore;
+  initial.step.undo = ['git', 'reset', '--soft', 'HEAD~1'];
+  expect([classify(initial).code, state(classify(initial), 'operation')]).toEqual([2, 'unknown']);
+  const relative = built('commit', { repo: R, branch: 'feat/x' });
+  relative.step.undo = ['git', 'reset', '--soft', 'HEAD~1'];
+  expect([classify(relative).code, state(classify(relative), 'undo')]).toEqual([2, 'fail']);
+});
+
+test('round 2 finding: of two remoteBefore values only the matching undo passes; a new remote branch holds', () => {
+  for (const [observed, restored, code] of [[H1, H1, 0], [H1, H3, 2], [H3, H3, 0], [H3, H1, 2]]) {
+    const i = built('push-own-branch', { repo: R, remote: 'origin', branch: B, remoteBefore: observed });
+    i.step.undo = pushUndo({ branch: B, remoteBefore: restored, pushed: H2 });
+    expect([observed.slice(0, 4), restored.slice(0, 4), classify(i).code]).toEqual([observed.slice(0, 4), restored.slice(0, 4), code]);
+  }
+  const fresh = built('push-own-branch', { repo: R, remote: 'origin', branch: B });
+  delete fresh.step.target.remoteBefore;
+  expect([classify(fresh).code, state(classify(fresh), 'operation')]).toEqual([2, 'unknown']);
+});
+
+test('round 2 finding: a CI rerun holds unless it is a pull_request run that does not deploy', () => {
+  for (const facts of [{ trigger: 'push' }, { trigger: 'release' }, { trigger: 'workflow_dispatch' }, { trigger: 'schedule' },
+    { deploys: true }, { deploys: undefined }, { trigger: undefined }]) {
+    const i = built('rerun-ci', { repo: R, runId: 9001, ...facts });
+    for (const [k, v] of Object.entries(facts)) if (v === undefined) delete i.step.target[k];
+    const res = classify(i);
+    expect([JSON.stringify(facts), res.code, state(res, 'operation')]).toEqual([JSON.stringify(facts), 2, 'unknown']);
+  }
+  expect(classify(built('rerun-ci', { repo: R, runId: 9001 })).code).toBe(0);
+});
+
+// Mutates each bound undo operand independently of the fact; exit 0 only when the operand equals the fact.
+const UNDO_OPERANDS = {
+  commit: [3], 'rebase-own-branch': [3], 'push-own-branch': [2, 4], 'edit-worktree-files': [3], 'write-scratch': [2], 'draft-pr': [3],
+  'rerun-ci': [3],
+};
+const OPERAND_SWAPS = [H3, H1.slice(0, 7), H1.slice(0, 12), '0'.repeat(40), 'null', '', 'feat/x@{1}', 'HEAD~1', 'HEAD', 'ORIG_HEAD',
+  '--force', '9002', 'src/other.js', 'origin', `${H1}:main`, `--force-with-lease=feat/x:${H3}`];
+test('generic undo property: every bound undo operand must equal its observed fact exactly', () => {
+  const misses = [];
+  let total = 0;
+  for (const [cls, seed] of SEEDS.filter(([c]) => Object.hasOwn(UNDO_OPERANDS, c))) {
+    const base = built(cls, seed);
+    total += 1;
+    if (quick(base).decision !== 'reversible-step') misses.push(`seed ${cls}`);
+    for (const index of UNDO_OPERANDS[cls]) {
+      for (const swap of OPERAND_SWAPS) {
+        if (swap === base.step.undo[index]) continue;
+        total += 1;
+        const i = structuredClone(base);
+        i.step.undo[index] = swap;
+        const out = quick(i);
+        if (out.decision !== 'hold' || qstate(out, 'undo') !== 'fail') misses.push(`${cls}[${index}]=${swap}`);
+      }
+    }
+  }
+  expect({ caught: total - misses.length, total, misses }).toEqual({ caught: total, total, misses: [] });
 });
 
 // ---- Security rounds 2 and 3 (structural) ----
@@ -436,7 +515,7 @@ test('round 2: undo argv is bound to the target with no extra operands', () => {
     [{ ...STEP.edit('src/fetch.js'), undo: ['rm', 'src/unrelated.js'] }, `edit-worktree-files:${R}:src/fetch.js`],
     [{ ...STEP.edit('src/fetch.js'), undo: ['git', 'checkout', '--', 'src/fetch.js', 'src/other.js'] }, `edit-worktree-files:${R}:src/fetch.js`],
     [{ ...STEP.draft(41), undo: ['gh', 'pr', 'close', '42', '--repo', R] }, `draft-pr:${R}#41`],
-    [{ ...STEP.push, undo: ['git', 'push', '--force-with-lease', 'upstream', `${SHA}:${B}`] }, `push-own-branch:${R}:${B}`],
+    [{ ...STEP.push, undo: ['git', 'push', `--force-with-lease=${B}:${H2}`, 'upstream', `${H1}:${B}`] }, `push-own-branch:${R}:${B}`],
     [{ ...STEP.rerun(9001), undo: ['gh', 'run', 'cancel', '9002', '--repo', R] }, `rerun-ci:${R}:runs/9001`],
     [{ ...STEP.rebase, undo: ['git', 'reset', '--hard', 'main@{1}'] }, `rebase-own-branch:${R}:${B}`],
   ];
@@ -534,8 +613,12 @@ const STRING_DEFECTS = {
 };
 const NUMBER_DEFECTS = [0, -1, 1.5, '41', 1e21, null, true, 2 ** 53];
 const KIND = { path: 'path', branch: 'branch', ref: 'ref', repo: 'repo', remote: 'remote', pr: 'number', runId: 'number',
-  kind: 'kind', tracked: 'true', clean: 'true', existed: 'false' };
+  kind: 'kind', tracked: 'true', clean: 'true', existed: 'false', headBefore: 'sha', tipBefore: 'sha', remoteBefore: 'sha',
+  pushed: 'sha', trigger: 'trigger', deploys: 'false' };
 const FACT_DEFECTS = { kind: ['dir', 'directory', 'File', 'FILE', '', null, true], true: [false, 'true', 1, null, 'yes'],
+  sha: ['1a2b3c4d', '0'.repeat(40), '0'.repeat(64), 'A'.repeat(40), 'g'.repeat(40), 'a'.repeat(41), 'a'.repeat(63), '', null, 'HEAD~1',
+    'feat/x@{1}', 'ORIG_HEAD', 7],
+  trigger: ['push', 'release', 'workflow_dispatch', 'schedule', 'Pull_request', 'pull_request_target', '', null],
   false: [true, 'false', 0, null, 'no'] };
 
 test('generic target property: every single-defect target mutation holds at the operation term', () => {
