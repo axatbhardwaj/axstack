@@ -26,7 +26,7 @@ describe('multicall bin/axstack.js subcommands', () => {
   test('routes quota, pr, dispatch, fleet, and load subcommands through bin/axstack.js', () => {
     const quota = run(BUN_BIN, [CLI, 'quota', '--help']);
     expect(quota.exitCode).toBe(0);
-    expect(quota.stdout).toContain('Usage: axstack-quota');
+    expect(quota.stdout).toContain('Usage: axstack quota');
 
     const pr = run(BUN_BIN, [CLI, 'pr', '--help']);
     expect(pr.exitCode).toBe(0);
@@ -43,7 +43,7 @@ describe('multicall bin/axstack.js subcommands', () => {
 
     const load = run(BUN_BIN, [CLI, 'load', '--help']);
     expect(load.exitCode).toBe(0);
-    expect(load.stdout).toContain('Usage: axnet-load');
+    expect(load.stdout).toContain('Usage: axstack load');
   });
 
   test('axstack pr facts delegates to canonical pr-gate with commit hygiene, --allow-large, excludeStops, and error parity', () => {
@@ -139,11 +139,11 @@ describe('multicall bin/axstack.js subcommands', () => {
     expect(version.stdout).toBe(`axstack ${PKG.version}\n`);
 
     for (const [sub, expected] of [
-      ['quota', 'Usage: axstack-quota'],
+      ['quota', 'Usage: axstack quota'],
       ['pr', 'pr-gate'],
       ['dispatch', 'axstack dispatch'],
       ['fleet', 'axstack fleet facts'],
-      ['load', 'Usage: axnet-load'],
+      ['load', 'Usage: axstack load'],
     ]) {
       const r = run(out, [sub, '--help'], { cwd: dir });
       expect(r.exitCode, `${sub}: ${r.stderr}`).toBe(0);
@@ -153,10 +153,10 @@ describe('multicall bin/axstack.js subcommands', () => {
     const binDir = join(dir, 'links');
     mkdirSync(binDir, { recursive: true });
     for (const [alias, expected] of [
-      ['axstack-quota', 'Usage: axstack-quota'],
+      ['axstack-quota', 'Usage: axstack quota'],
       ['axstack-pr', 'pr-gate'],
       ['axstack-dispatch', 'axstack dispatch'],
-      ['axnet-load', 'Usage: axnet-load'],
+      ['axnet-load', 'Usage: axstack load'],
     ]) {
       const link = join(binDir, alias);
       symlinkSync(out, link);
