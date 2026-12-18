@@ -204,7 +204,7 @@ describe('parseObservation on valid samples', () => {
     for (const hostname of ['IO', 'io.lan', 'Io', 'a'.repeat(64), '-io']) {
       const obs = parse({ hostname });
       expect([hostname, obs.host]).toEqual([hostname, null]);
-      expect(classify({ card: card('io'), observation: obs, task: 'heavy-cpu', nowMs: NOW }).state).toBe('unknown');
+      expect(classify(JSON.stringify({ card: card('io'), observation: obs, task: 'heavy-cpu', nowMs: NOW })).state).toBe('unknown');
     }
     // Names the record grammar accepts keep their other facts; the rest reject the whole sample.
     for (const hostname of ['IO', 'io.lan', 'Io']) expect(verdict(parse({ hostname }).facts.cpus)).toBe(8);
@@ -473,7 +473,7 @@ describe('memory is outside this probe', () => {
     expect(obs.host).toBe('io');
     expect(Object.keys(obs.facts)).not.toContain('mem.available.kib');
     expect(Object.keys(obs.facts)).not.toContain('mem.total.kib');
-    expect(classify({ card: card('io'), observation: obs, task: 'heavy-cpu', nowMs: NOW })).toEqual({
+    expect(classify(JSON.stringify({ card: card('io'), observation: obs, task: 'heavy-cpu', nowMs: NOW }))).toEqual({
       state: 'unknown',
       reason: 'mem.available.kib is unknown',
     });
@@ -490,9 +490,9 @@ describe('memory is outside this probe', () => {
 
 describe('classify through the single entry point', () => {
   test('a parsed sample is eligible and a rejected one is unknown', () => {
-    expect(classify({ card: card('io'), observation: parse(), task: 'unattended', nowMs: NOW }).state).toBe('eligible');
+    expect(classify(JSON.stringify({ card: card('io'), observation: parse(), task: 'unattended', nowMs: NOW })).state).toBe('eligible');
     const rejectedObs = parseObservation(raw({ cpus: '08' }), AT);
-    expect(classify({ card: card('io'), observation: rejectedObs, task: 'heavy-cpu', nowMs: NOW }).state).toBe('unknown');
+    expect(classify(JSON.stringify({ card: card('io'), observation: rejectedObs, task: 'heavy-cpu', nowMs: NOW })).state).toBe('unknown');
   });
 });
 
@@ -979,11 +979,11 @@ describe('PROBE', () => {
       const options = { shell, setup: supplies({}, { chassis: 3 }) };
       const fresh = parseObservation(runProbe(options), { receivedAtMs: AT });
       const old = parseObservation(runProbe(options), { receivedAtMs: AT - 1 });
-      expect(classify({ card: card(fresh.host), observation: fresh, task: 'unattended', nowMs: NOW }).state).toBe(
+      expect(classify(JSON.stringify({ card: card(fresh.host), observation: fresh, task: 'unattended', nowMs: NOW })).state).toBe(
         'eligible',
       );
       const spliced = { ...fresh, facts: { ...fresh.facts, ac: old.facts.ac } };
-      expect(classify({ card: card(fresh.host), observation: spliced, task: 'unattended', nowMs: NOW })).toEqual({
+      expect(classify(JSON.stringify({ card: card(fresh.host), observation: spliced, task: 'unattended', nowMs: NOW }))).toEqual({
         state: 'unknown',
         reason: 'ac is unknown',
       });
