@@ -1,9 +1,9 @@
-// Timer entry for the saved New-chat default: a thin wrapper over `axstack-quota default --json`.
+// Timer entry for the saved New-chat default: a thin wrapper over `axstack quota default --json`.
 import { main } from './quota.js';
 
 const help = `Usage: bun sync-default.js [--settings FILE] [--dry-run | --apply] [--usage-file FILE]
   [--catalog-dir DIR] [--cache-file FILE] [--no-cache] [--now ISO]
-Runs axstack-quota default, pacing axstack-owner across
+Runs axstack quota default, pacing axstack-owner across
 gemini-4-neon, gpt-6.3-astra and claude-opus-5-5 high above -20 headroom, Opus first inside 3 points.
 Any eligible incumbent stays until another leads by 10.
   --settings FILE    T3 settings (default ~/.t3/userdata/settings.json)
