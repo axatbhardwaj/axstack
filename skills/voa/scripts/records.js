@@ -29,12 +29,31 @@ const longString = (value) => (typeof value === 'string' ? value.length > 1024
   : Array.isArray(value) || isObj(value) ? Object.values(value).some(longString) : false);
 const owned = (value) => isObj(value) && identity(value);
 
+// Match forge-collect's request grammar locally, so that the VOA skill runs on its own.
+const GITHUB_REPO = /^([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)\/([A-Za-z0-9._-]{1,100})$/;
+const GITHUB_PR_URL = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/([1-9][0-9]{0,14})$/;
+function validGithubRepo(repo) {
+  const parts = typeof repo === 'string' ? GITHUB_REPO.exec(repo) : null;
+  return parts !== null && !parts[1].includes('--') && parts[2] !== '.' && parts[2] !== '..';
+}
+function validDependencyPr(r) {
+  if (r.dependency == null || !Object.hasOwn(r.dependency, 'pr')) return true;
+  if (r.recordType !== 'waiting-turn') return false;
+  const { pr, id } = r.dependency;
+  const url = typeof id === 'string' ? GITHUB_PR_URL.exec(id) : null;
+  const linked = url && validGithubRepo(url[1]) ? url : null;
+  if (pr === null) return r.waitKind !== 'own-pr-ci-review' && linked === null;
+  return isObj(pr) && Reflect.ownKeys(pr).length === 2 && Object.hasOwn(pr, 'repo') && Object.hasOwn(pr, 'number')
+    && validGithubRepo(pr.repo) && Number.isSafeInteger(pr.number) && pr.number >= 1 && pr.number <= 999999999999999
+    && (linked === null || pr.number === Number(linked[2]) && pr.repo.toLowerCase() === linked[1].toLowerCase());
+}
+
 export function validRecord(r) {
   if (!isObj(r) || r.schemaVersion !== 2 || !validId(r.runId) || !instant(r.recordedAt) || !owned(r.owner)
     || !pointer(r.conditionId) || !text(r.diagnosis) || !isObj(r.authority) || !text(r.authority.scope)
     || !pointer(r.authority.evidence) || !isObj(r.nextAction) || !text(r.nextAction.action) || !text(r.nextAction.mode)
     || !pointer(r.nextAction.evidence) || !validWake(r.wake) || !isObj(r.lifetime) || !text(r.lifetime.scope)
-    || !instant(r.lifetime.expiresAt) || !owned(r.cleanupOwner) || longString(r)) return false;
+    || !instant(r.lifetime.expiresAt) || !owned(r.cleanupOwner) || longString(r) || !validDependencyPr(r)) return false;
   if (r.recordType === 'closing') {
     return ['resolved', 'completed', 'cancelled', 'accepted-handoff'].includes(r.outcome) && referenceList(r.evidence)
       && Array.isArray(r.cleanup) && r.cleanup.every((c) => isObj(c) && pointer(c.id) && text(c.scope)
