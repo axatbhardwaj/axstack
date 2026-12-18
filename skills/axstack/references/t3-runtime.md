@@ -40,10 +40,10 @@ to native agents or provider CLIs.
 
    Exit 1 signals error and 2 a hold. Read reasons and exclusions. Flag missing
    models without swaps.
-4. Pass `delegateArgs`, observed environment and project IDs, authorized
-   `runtimeMode`, title and `task`. On return run `launch-check.js compare`;
-   cancel a fail, `verify-cancel` and `decision-record.js record` it open,
-   because bindings drift. Plans neither launch nor authorize.
+4. Pass `delegateArgs`, environment and project IDs, authorized `runtimeMode`
+   and `task`; on return `launch-check.js compare` and on fail `task_cancel`,
+   `verify-cancel` and `decision-record.js record` open by task ID, because
+   bindings drift. Plans neither launch nor authorize.
 
 ## Roles
 
