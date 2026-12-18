@@ -80,6 +80,19 @@ for (const { name, html, rule, target, observed = [], noComputedPaletteFinding }
   }), 90_000);
 }
 
+test.skipIf(!browser)('static glass paint survives a slow style sample', () => withDocument(
+  `<!doctype html><style>html{background:transparent}</style><main>Sample</main><script>
+    const readStyle = getComputedStyle.bind(window);
+    window.getComputedStyle = (...args) => {
+      window.getComputedStyle = readStyle;
+      if (innerWidth === 360 && !matchMedia('(prefers-color-scheme: dark)').matches) {
+        const until = performance.now() + 2700;
+        while (performance.now() < until) {}
+      }
+      return readStyle(...args);
+    };
+  </script>`, (file) => inspect(file, 0)), timeout);
+
 test.skipIf(!browser)('all T3 sentinel tokens are defined', () => withDocument(colorTokenPage, (file) => {
   const report = inspect(file, 2, 'glass-cards');
   const actual = report.findings.map(({ rule, target }) => `${rule}:${target}`).sort();
