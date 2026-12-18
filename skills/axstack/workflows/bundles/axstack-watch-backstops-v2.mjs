@@ -8,6 +8,7 @@ var intervals = { watch: 3600000, writer: CHECK_MS, recovery: CHECK_MS, autopilo
 var states = ["active", "parked", "user-stopped", "complete"];
 var validId = (v) => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9:._%@+-]{0,255}$/.test(v) && !v.includes("..");
 var safePath = (path) => typeof path === "string" && /^\/(?:[A-Za-z0-9._:-]+\/)*[A-Za-z0-9._:-]+$/.test(path) && !path.split("/").some((segment) => segment === "." || segment === "..");
+var workspacePath = (v) => typeof v === "string" && /^\/(?:[A-Za-z0-9._@+-]+\/)*[A-Za-z0-9._@+-]+$/.test(v) && !v.split("/").some((part) => part === "." || part === "..");
 var MAX_CHILDREN = 8;
 async function fileName(id) {
   const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(id));
@@ -43,6 +44,8 @@ function verifiedChild(ownerId, childId, projection) {
 }
 function childInput(projection, view, host, environmentId) {
   const { id, latestRunId, worktreePath } = projection.thread;
+  if (worktreePath != null && !workspacePath(worktreePath))
+    return { gap: "child worktree path is rejected" };
   const replies = Array.isArray(projection.messages) ? projection.messages.filter((message) => message?.role === "assistant" && message.runId === latestRunId && typeof message.text === "string") : [];
   const statusLine = replies.at(-1)?.text.split(`
 `).findLast((line) => line.startsWith("axstack-status/1 ")) ?? null;
@@ -53,8 +56,23 @@ function childInput(projection, view, host, environmentId) {
     host,
     link: `t3-thread://v2/${environmentId}/${id}`,
     state: view?.thread?.threadId === id && typeof view.thread.status === "string" ? view.thread.status : null,
-    ...safePath(worktreePath) && { workspace: worktreePath }
+    ...worktreePath != null && { workspace: worktreePath }
   };
+}
+function acknowledge(entry, next, pending = []) {
+  return T3.store.transaction(Effect.gen(function* () {
+    const stored = yield* entry.get;
+    const prior = Option.isSome(stored) ? stored.value?.bounced ?? {} : {};
+    const bounced = { ...next.bounced };
+    for (const child of pending) {
+      if (Object.hasOwn(prior, child))
+        bounced[child] = prior[child];
+      else
+        delete bounced[child];
+    }
+    yield* entry.set({ ...next, bounced });
+    return { acked: true, pending };
+  }));
 }
 function ownerState(ownerId, binding, view, projection, ending = false) {
   const thread = view?.thread;
@@ -291,18 +309,19 @@ function helper(config, script, args, input, forge = false) {
 }
 async function observeChildren(base, config, ownerId, children) {
   const environmentId = (await readFile(base + "/userdata/environment-id", "utf8").catch(() => "")).trim();
-  const observed = { children: [], gaps: [] };
+  const observed = { children: [], gaps: [], unknown: 0 };
   for (const child of children) {
     const projection = await readProjection(base, config, child);
-    if (!verifiedChild(ownerId, child, projection) || !environmentId) {
-      observed.gaps.push("child lineage is unknown or not the owner");
-      continue;
-    }
-    const view = await command(base, config, ["thread", "show"], [child, "--messages", "1"]);
-    observed.children.push(childInput(projection, view, config.host, environmentId));
+    const input = !environmentId ? { gap: "child link is unknown without the T3 environment id" } : !verifiedChild(ownerId, child, projection) ? { gap: "child lineage is unknown or not the owner" } : childInput(projection, await command(base, config, ["thread", "show"], [child, "--messages", "1"]), config.host, environmentId);
+    if (input.gap) {
+      observed.gaps.push(input.gap);
+      observed.unknown += 1;
+    } else
+      observed.children.push(input);
   }
   return observed;
 }
+var sha256 = async (text) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))), (byte) => byte.toString(16).padStart(2, "0")).join("");
 async function relayFacts(base, config, ownerId, children, acked) {
   const observed = await observeChildren(base, config, ownerId, children);
   if (!observed.children.length)
@@ -317,10 +336,20 @@ async function relayFacts(base, config, ownerId, children, acked) {
   const out = checked?.report;
   if (out?.tool !== "relay-facts" || !Array.isArray(out.gaps))
     return { gaps: [...observed.gaps, "relay facts are unknown"], post: false };
-  return { gaps: [...observed.gaps, ...out.gaps], post: out.post === true, key: out.key, payload: out.payload, next: out.next };
+  const runs = Object.fromEntries(observed.children.map(({ threadId, runId }) => [threadId, runId]));
+  let { payload, next, key } = out;
+  if (observed.unknown && payload?.cards?.length) {
+    payload = { ...payload, cards: [], evidence: [] };
+    next = { ...next, cards: acked?.cards ?? null };
+    key = await sha256(key + `
+cards wait for unknown children`);
+  }
+  const post = Boolean(payload?.screens?.length || payload?.bounced?.length || payload?.cards?.length);
+  return { gaps: [...observed.gaps, ...out.gaps], post, key: post ? key : null, payload, next, runs };
 }
-async function childEligible(base, config, ownerId, child) {
-  return verifiedChild(ownerId, child, await readProjection(base, config, child));
+async function childEligible(base, config, ownerId, child, runId) {
+  const projection = await readProjection(base, config, child);
+  return verifiedChild(ownerId, child, projection) && projection.thread.latestRunId === runId;
 }
 async function prFilter(config, prs) {
   const checked = await helper(config, "pr-digest.js", [
@@ -487,7 +516,8 @@ var axstack_watch_backstops_default = T3.workflow(NAME, {
         ...planned.post && { delivery: {
           key: planned.key,
           payload: planned.payload,
-          next: planned.next
+          next: planned.next,
+          runs: planned.runs
         } },
         ...gaps.length && { gap: gaps.join(", ") }
       };
@@ -523,6 +553,7 @@ Read it with t3 workflow show ${id} --json, step wake-slot-${tick}: child-author
     }));
     if (!relay)
       continue;
+    const undelivered = [];
     for (const [index, bounce] of relay.payload.bounced.entries()) {
       const name = tick + "-" + (index + 1);
       const childMarker = `Child ${bounce.child} hold ${bounce.hold}`;
@@ -531,12 +562,14 @@ Read it with t3 workflow show ${id} --json, step wake-slot-${tick}: child-author
         if (receipt.state !== "active")
           return { stop: receipt.state };
         yield* readOwner(ownerId, config, binding);
-        return { child: yield* Effect.promise(() => childEligible(base, config, ownerId, bounce.child)) };
+        return { child: receipt.children.includes(bounce.child) && (yield* Effect.promise(() => childEligible(base, config, ownerId, bounce.child, relay.runs[bounce.child]))) };
       }));
       if (eligible.stop)
         return { decision: eligible.stop };
-      if (!eligible.child)
+      if (!eligible.child) {
+        undelivered.push(bounce.child);
         continue;
+      }
       if (!(yield* step("recheck-pending-" + name, delivered(ownerId, binding, bounce.child, childMarker)))) {
         yield* T3.agent.try("recheck-child-" + name, { thread: { threadId: bounce.child }, brief: `AXSTACK-RECHECK ${IDENTITY} run ${id}
 ${childMarker}
@@ -549,7 +582,7 @@ handoff-check ${bounce.decision} ${bounce.holdCode ?? "none"}` });
         return { delivery: "pass" };
       }));
     }
-    yield* step("relay-ack-" + tick, T3.store.transaction(relayEntry.set(relay.next)));
+    yield* step("relay-ack-" + tick, acknowledge(relayEntry, relay.next, undelivered));
   }
 }));
 export {
