@@ -17,8 +17,9 @@ Input (one JSON object; unknown keys at any level are invalid input):
   holds: [{runId, threadLink, code, owner, action, options: [{label, recommended, downside}],
            independentWorkOpen}]
   runId, threadLink, owner, action  single-line text
-  Single-line text has a visible character (not only spaces or zero-width and format characters), no
-  control characters (C0 or C1, including U+0085) and no U+2028 or U+2029.
+  Single-line text has a visible character (not only spaces, zero-width, format or default-ignorable
+  characters such as variation selectors), no control characters (C0 or C1, including U+0085) and
+  no U+2028 or U+2029.
   code                              single-line text and one token without spaces or colons
                                     (as in hold=<code>:<owner>)
   options                           array of objects with no keys besides label, recommended and downside
@@ -59,11 +60,14 @@ export { OWNER_HOLD_CODES };
 const HOLD_KEYS = ['runId', 'threadLink', 'code', 'owner', 'action', 'options', 'independentWorkOpen'];
 const OPTION_KEYS = ['label', 'recommended', 'downside'];
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-// Single-line visible text: at least one character that is not a space, separator or format character,
+// Single-line visible text: at least one character that is not a space, separator, format or
+// default-ignorable character (variation selectors and fillers render as nothing),
 // no control characters (\p{Cc} covers CR, LF, ESC, NUL and U+0085) and no line or paragraph
 // separators, so that no card line can be blank, forged or hidden.
 const line = (v) =>
-  typeof v === 'string' && /[^\s\p{Z}\p{Cf}]/u.test(v) && !/[\p{Cc}\u2028\u2029]/u.test(v);
+  typeof v === 'string' &&
+  /[^\s\p{Z}\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(v) &&
+  !/[\p{Cc}\u2028\u2029]/u.test(v);
 const term = (name, state, evidence) => ({ term: name, state, evidence });
 
 function options(args) {
