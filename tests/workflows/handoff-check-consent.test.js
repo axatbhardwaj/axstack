@@ -198,7 +198,7 @@ test('--help exits 0 and documents flags, input, freshness, effects and authorit
 test('the helper is read-only and reuses consent-ref refname validation', () => {
   const source = readFileSync(script, 'utf8');
   const imports = [...source.matchAll(/^import .* from '([^']+)';$/gm)].map(m => m[1]);
-  expect(imports.sort()).toEqual(['./consent-ref.js', './forge-collect.js', 'node:fs']);
+  expect(imports.sort()).toEqual(['./consent-ref.js', './forge-collect.js', './lib/strict-input.js', 'node:fs']);
   expect(source).toMatch(/import \{[^}]*\bvalidRefname\b[^}]*\} from '\.\/consent-ref\.js'/);
   expect(source).not.toMatch(/Bun\.spawn|fetch\(|writeFile|child_process|\bgh\b/);
 });
@@ -280,8 +280,9 @@ const branchCases = value => ({
 });
 
 test('grammar: matching invalid repositories and branches on any side are unknown, never a pass', () => {
-  const badRepos = ['owner/.', 'owner/..', 'owner/_repo', '-owner/repo', '_owner/repo', `${'a'.repeat(101)}/repo`,
-    `owner/${'a'.repeat(101)}`, 'owner/repo/x', 'owner', '/repo', 'owner/', 'owner/.repo', 'owner/re po'];
+  // strict-input's repoSlug follows GitHub: owners are 1-39 alphanumerics with single inner hyphens.
+  const badRepos = ['owner/.', 'owner/..', '-owner/repo', '_owner/repo', 'owner-/repo', 'own--er/repo', 'a_b/repo',
+    'a.b/repo', `${'a'.repeat(40)}/repo`, `owner/${'a'.repeat(101)}`, 'owner/repo/x', 'owner', '/repo', 'owner/', 'owner/re po'];
   for (const bad of badRepos) {
     for (const [name, result] of Object.entries({ both: repoCase(bad, bad), reference: repoCase(bad, REPO), target: repoCase(REPO, bad) })) {
       expect({ bad, name, code: result.code, repo: result.states.repo }).toEqual({ bad, name, code: 2, repo: 'unknown' });
@@ -295,9 +296,11 @@ test('grammar: matching invalid repositories and branches on any side are unknow
     }
   }
   // The grammar bounds are inclusive.
-  const longRepo = `${'a'.repeat(100)}/${'b'.repeat(100)}`;
+  const longRepo = `${'a'.repeat(39)}/${'b'.repeat(100)}`;
   expect(repoCase(longRepo, longRepo.toUpperCase()).code).toBe(0);
-  expect(repoCase('a.b_c/x-y.z', 'a.b_c/x-y.z').code).toBe(0);
+  expect(repoCase('a-b-c/x-y.z', 'a-b-c/x-y.z').code).toBe(0);
+  // Dot-led and underscore-led names are valid GitHub names, so they compare as values rather than staying unknown.
+  for (const valid of ['octo/.github', 'owner/_private']) expect(repoCase(valid, REPO).states.repo).toBe('fail');
   for (const result of Object.values(branchCases('a'.repeat(200))).slice(0, 2)) expect(result.code).toBe(0);
   expect(run(['--help']).stdout).toContain('never trimmed, case-folded, decoded or normalised');
 });
