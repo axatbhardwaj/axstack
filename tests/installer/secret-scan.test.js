@@ -130,6 +130,31 @@ test('authorization prose without a header scheme is not a header', () => {
   expect(scanText('a.json', `{"authorization":"${fill(12, 'v')}"}`).map(f => f.rule)).toEqual(['credential-field']);
 });
 
+// Long adversarial lines must scan in linear time, because state files may hold minified or generated text.
+const LONG_LINES = {
+  'dotted keys without a separator': `${'a.'.repeat(100_000)}a`,
+  'dotted keys before a separator': `${'a.'.repeat(100_000)}a=1`,
+  'dashed keys without a separator': `${'a-'.repeat(100_000)}a`,
+  'quoted dotted keys': `"${'a.'.repeat(100_000)}"`,
+  'repeated jwt prefixes': `${'eyJ.'.repeat(50_000)}`,
+  'repeated token prefixes': `${'sk-'.repeat(66_000)}`,
+  'key=value chains': `${'a='.repeat(100_000)}`,
+  'key: quote chains': `${'a:"'.repeat(66_000)}`,
+  'repeated credential fields': `${'token='.repeat(33_000)}`,
+  'repeated password keys': `${'password:'.repeat(22_000)}`,
+};
+for (const [name, line] of Object.entries(LONG_LINES)) {
+  test(`a 200 KB line of ${name} scans in under 100 ms`, () => {
+    const started = performance.now();
+    scanText('big.txt', line);
+    expect(performance.now() - started).toBeLessThan(100);
+  });
+}
+
+test('a credential key near the end of a long line still holds', () => {
+  expect(scanText('big.txt', `${'x '.repeat(50_000)}password=1`).map(f => f.rule)).toEqual(['credential-field']);
+});
+
 test('reports each rule once per line with its own line number', () => {
   const key = `AKIA${fill(16, 'Z')}`;
   expect(scanText('x.log', `ok\n${key} ${key}\nok\n${key}\n`)).toEqual([
