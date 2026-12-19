@@ -75,7 +75,7 @@ Repeat `tests/workflows/native-bundle.test.js` on the minimum supported Bun (`1.
 
 ## Direct release publication and prose budget
 
-Protected paths (`.axstack/stops.json`): `tests/workflows/prose-budget.json` and `tests/workflows/prose-size.test.js`.
+Prose-budget changes use the usual merge checks, because CI enforces the limits. The [PR gate recipe](reports.md#pr-gate-facts-and-pr-shape) checks that the prose-budget path passes and the policy file requires an opt-in from the trusted base.
 
 ```bash
 doctor > "$EVIDENCE/release-doctor.log" 2>&1
