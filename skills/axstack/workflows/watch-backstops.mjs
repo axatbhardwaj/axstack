@@ -76,16 +76,16 @@ export function childInput(ownerId, childId, projection, view, host, environment
   if (!own.length || own.some(({ id, ordinal }) => !validId(id) ||
       !Number.isSafeInteger(ordinal) || ordinal < 1) ||
       new Set(own.map(({ ordinal }) => ordinal)).size !== own.length) return null;
-  const run = own.reduce((latest, item) => item.ordinal > latest.ordinal ? item : latest);
-  if (view?.thread?.threadId !== childId || view.thread.latestRunId !== run.id ||
+  const latestRun = own.reduce((latest, item) => item.ordinal > latest.ordinal ? item : latest);
+  if (view?.thread?.threadId !== childId || view.thread.latestRunId !== latestRun.id ||
       !Array.isArray(projection.messages)) return null;
   const workspace = thread.worktreePath;
   if (workspace != null && !workspacePath(workspace)) return null;
   const reply = projection.messages.findLast((message) => message?.threadId === childId &&
-    message.role === 'assistant' && message.runId === run.id);
+    message.role === 'assistant' && message.runId === latestRun.id);
   const statusLine = typeof reply?.text === 'string' ?
     reply.text.split('\n').findLast((line) => line.startsWith('axstack-status/1 ')) ?? null : null;
-  return { threadId: childId, runId: run.id, statusLine, host,
+  return { threadId: childId, runId: latestRun.id, statusLine, host,
     link: `t3-thread://v2/${environmentId}/${childId}`,
     state: nativeStates.includes(view.thread.status) ? view.thread.status : null,
     ...(workspace != null && { workspace }) };
