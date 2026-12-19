@@ -8,7 +8,8 @@ contracts and infrastructure with owners first, because streams can compete.
 
 Check `axstack load --json`, `t3_environment_links`, project availability,
 tools, host policy, thermal limits and sustained CPU, RAM and I/O pressure before placing.
-Keep workers on their driver's host pending rollout. Flag unavailable targets before host work.
+Keep workers on their driver's host pending rollout, because routes need proof.
+Flag unavailable targets first.
 
 Use `delegate_task` for **every child**, including stream drivers. Reserve
 `t3_thread_launch` with destination and `modelSelection` for explicitly
