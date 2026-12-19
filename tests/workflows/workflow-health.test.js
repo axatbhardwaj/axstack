@@ -19,8 +19,6 @@ const host = (extra = {}) => ({
   evidence: 'capture-fixture',
   catalog: { [tick]: 1, [task]: 1 },
   manifest: { version: 1, workflows: { [`${tick}@1`]: record, [`${task}@1`]: record } },
-  t3: { serverVersion: '0.1.12', cliVersion: '0.1.12', environment: 'fixture-env' },
-  conformance: { version: '0.1.12', environment: 'fixture-env', suite: 1, status: 'pass' },
   registry: { workflows: [{ name: tick, version: 1 }, { name: task, version: 1 }], definition: { problem: null } },
   runs: [],
   policies: {
@@ -148,9 +146,7 @@ test('isolates unreachable, malformed list, and malformed ownership observations
   expect(code).toBe(2);
   expect(report.hosts[0].checks.inventory).toEqual(term('unknown'));
   expect(report.hosts[0].checks.ownership).toEqual(term('unknown'));
-  expect(report.hosts[0].checks.conformance).toEqual(term('unknown'));
   expect(report.hosts[0].checks.loader).toEqual(term('unknown'));
-  expect(report.hosts[0].holds).toEqual(['new-activations']);
   expect(byWorkflow(report, tick).dueSlot).toEqual(term('unknown'));
   expect(byWorkflow(report, task).definitionLoaded).toEqual(term('unknown'));
   expect(report.hosts[1].workflows[0].checks.pausedRuns).toEqual(term('unknown'));
@@ -158,23 +154,14 @@ test('isolates unreachable, malformed list, and malformed ownership observations
   expect(report.hosts[3].checks.inventory).toEqual(term('pass'));
 });
 
-test('holds new activations on version, CLI, environment, suite or receipt mismatch and preserves missing evidence', () => {
-  const baseline = host();
-  const incomplete = evaluate(host({ conformance: null }));
-  expect(incomplete.code).toBe(2);
-  expect(incomplete.report.hosts[0].checks.conformance).toEqual(term('unknown'));
-  expect(incomplete.report.hosts[0].holds).toEqual(['new-activations']);
-  const healthy = evaluate(baseline);
-  expect(healthy.report.hosts[0].checks.conformance).toEqual(term('pass'));
-  expect(healthy.report.hosts[0].holds).toEqual([]);
-  for (const change of [{ version: '0.1.11' }, { status: 'fail' }, { environment: 'other' }, { suite: 2 }]) {
-    const { code, report } = evaluate(host({ conformance: { ...baseline.conformance, ...change } }));
-    expect(code).toBe(2);
-    expect(report.hosts[0].checks.conformance).toEqual(term('fail'));
-    expect(report.hosts[0].holds).toEqual(['new-activations']);
-  }
-  const mismatch = evaluate(host({ t3: { ...baseline.t3, cliVersion: '0.2.0' } }));
-  expect(mismatch.report.hosts[0].checks.conformance).toEqual(term('fail'));
+test('reports complete health from ownership, inventory and loader evidence alone', () => {
+  const { code, report } = evaluate(host());
+  expect(code).toBe(0);
+  expect(report.hosts[0].checks).toEqual({
+    ownership: term('pass'),
+    inventory: term('pass'),
+    loader: term('pass'),
+  });
 });
 
 test('uses status-filtered native lists and keeps a capped inventory incomplete', () => {
