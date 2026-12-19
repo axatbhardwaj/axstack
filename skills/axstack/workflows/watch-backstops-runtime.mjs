@@ -128,8 +128,9 @@ export async function relayFacts(base, config, ownerId, ids, acked) {
   const runs = Object.fromEntries(children.map(({ threadId, runId }) => [threadId, runId]));
   return { gaps, acked, card, payload: { screens, cards: card ? cards : [],
     evidence: card ? evidence : [], bounced: bounced.flatMap((bounce) => {
-      const run = runs[bounce.child];
-      return acked.bounced[bounce.child] === `${run} ${bounce.hold}` ? [] : [{ ...bounce, run }];
+      const observedRun = runs[bounce.child];
+      return acked.bounced[bounce.child] === `${observedRun} ${bounce.hold}` ? [] :
+        [{ ...bounce, run: observedRun }];
     }) } };
 }
 
