@@ -21,9 +21,10 @@ excludes svg and .mark subtrees. Palette checks still cover these subtrees.
 Links inherit text color by default. Other browser defaults, including
 control colors and solid backgrounds, can trigger findings.
 Finishes finite animations and checks for quiet over at least 200ms and
-nine animation frames. Persistent observed changes fail. This bounded check
-can miss delayed work, CSSOM changes between frames and indirect animation
-through @property. Sentinel colors cannot prove CSS provenance.
+nine animation frames. Changes across ten sampling windows fail. Endless
+custom property animations (including @property) can trigger a conservative
+finding even without visible paint. This bounded check can miss delayed work
+and CSSOM changes between frames. Sentinel colors cannot prove CSS provenance.
 The 30s wall deadline includes startup. Use only trusted page scripts.
 Use html_preview and the verifier for late changes and interaction states.
 Effects: read-only for the input. Creates and removes a private temporary
