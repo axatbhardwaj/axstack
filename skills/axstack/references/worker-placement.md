@@ -29,12 +29,13 @@ below. It returns reservations, slot and pool counts, ranker
 `evidence` or a `hold`, and always `grantsAuthority: false`.
 
 - Scan unfiltered T3 activity from `afterPosition: -1`. Pair each
-  `afterPosition` with raw `read` in `history.pages`. Pin `position`,
-  `itemId` and `observedAt` in `history.boundary` (empty uses `-1`
-  and null ID). Require contiguous positions and unique IDs through
-  the pin. Counts can grow. Stop on the page containing the pin
-  even with later items or `hasMore`. Bound the prefix at 100,000
-  items and 2,048 pages of at most 100 items. Retrieve full relevant
+  `afterPosition` with raw `read` in `history.pages`. Pin the fresh
+  last item (`position = itemCount - 1`), its `itemId` and
+  `observedAt` in `history.boundary` (empty uses `-1` and null ID).
+  Require contiguous positions and unique IDs. Follow growth to
+  the reported end with `hasMore` false. Hold unseen pages and
+  repin after relevant growth. Bound the prefix at 100,000 items
+  and 2,048 pages of at most 100 items. Retrieve full relevant
   text and hold if a bound prevents proof.
 - Preserve original `environmentId`, `threadId` and `runId` in
   `verifiedRuns` and item IDs across wakes. Use completed untruncated
@@ -97,8 +98,11 @@ checker's catalog `evidence`. Its clock is current and trusted.
 Release requires matched nonlaunch or an original stopped or
 terminal run with fresh settled-effects proof and no queued or
 pending work. Trusted `verifyNonlaunch` excludes in-flight, queued,
-delayed and later starts. Empty search, missing receipt, parent-only
-cancel, release claims and request keys supply no release proof.
+delayed and later starts. Keep earlier linked observations. Live,
+completed or ambiguous calls and returned task IDs contradict
+nonlaunch across cut-offs. An explicit taskless rejection still
+needs independent final proof. Empty search, missing receipt,
+parent-only cancel, release claims and keys supply no proof.
 
 Retry only after proven nonlaunch or settled stop with fresh gates,
 reservation, attempt, marker and key. Verify original execution,
