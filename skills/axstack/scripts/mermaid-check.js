@@ -94,6 +94,28 @@ function hasProse(markdown) {
     .replace(/<[^>]*>/g, ''));
 }
 
+function visibleLine(line, comment) {
+  // Skip paired backtick runs so literal comment markers stay inside code spans.
+  const tokens = /(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|<!--/g;
+  let visible = '';
+  let start = 0;
+  while (true) {
+    if (comment) {
+      const end = line.indexOf('-->', start);
+      if (end < 0) return { visible: visible + '\n', comment: true };
+      start = end + 3;
+      comment = false;
+    }
+    tokens.lastIndex = start;
+    let token = tokens.exec(line);
+    while (token?.[1]) token = tokens.exec(line);
+    if (!token) return { visible: visible + line.slice(start), comment: false };
+    visible += line.slice(start, token.index);
+    start = tokens.lastIndex;
+    comment = true;
+  }
+}
+
 function markdownBlocks(markdown, spec) {
   const blocks = [];
   const lines = markdown.split(/(?<=\n)/);
@@ -114,16 +136,14 @@ function markdownBlocks(markdown, spec) {
       }
       continue;
     }
-    if (spec && /^(?: {4}| {0,3}\t)/.test(text)) continue;
-    if (spec && (comment || text.trimStart().startsWith('<!--'))) {
-      comment = !text.includes('-->');
-      continue;
-    }
-    const opening = text.match(/^([ \t]*(?:(?:[-+*]|\d+[.)])[ \t]+)?)(`{3,}|~{3,})(.*)$/);
+    if (spec && !comment && /^(?: {4}| {0,3}\t)/.test(text)) continue;
+    const opening = !comment && text.match(/^([ \t]*(?:(?:[-+*]|\d+[.)])[ \t]+)?)(`{3,}|~{3,})(.*)$/);
     if (!opening || (opening[2][0] === '`' && opening[3].includes('`'))) {
       if (!spec) continue;
-      if (/^ {0,3}#{1,6}\s+\S/.test(text)) section = { text: '' };
-      else if (section) section.text += line;
+      const result = visibleLine(line, comment);
+      comment = result.comment;
+      if (/^ {0,3}#{1,6}\s+\S/.test(result.visible)) section = { text: '' };
+      else if (section) section.text += result.visible;
       continue;
     }
     fence = {
