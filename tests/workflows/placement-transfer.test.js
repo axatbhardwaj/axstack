@@ -287,7 +287,7 @@ test('pull pins SSH and rejects invalid frames', async () => {
     return Buffer.concat([Buffer.from(`${header}\n`), data]);
   };
   const frame = framed(bundle);
-  const pull = (data, exitCode = 0) =>
+  const pull = (data, exitCode = 0, stderr = '') =>
     pullPlacement(input, 'export', (argv, options) => {
       expect(argv[0]).toBe('/usr/bin/ssh');
       expect(argv).toContain('ForwardAgent=no');
@@ -301,16 +301,14 @@ test('pull pins SSH and rejects invalid frames', async () => {
       expect(JSON.parse(decoder.decode(options.stdin))).toEqual(input);
       return {
         stdout: new Blob([data]).stream(),
-        stderr: new Blob([]).stream(),
+        stderr: new Blob([stderr]).stream(),
         exited: Promise.resolve(exitCode),
         kill() {},
       };
     });
-  expect(await pull(frame)).toMatchObject({
-    status: 'verified',
-    head: input.tip,
-    bundle,
-  });
+  const pulled = await pull(frame);
+  expect(pulled).toMatchObject({ status: 'verified', head: input.tip });
+  expect(Buffer.from(pulled.bundle).equals(bundle)).toBe(true);
   const wrong = Buffer.from(frame);
   const pos = wrong.indexOf(input.tip);
   wrong[pos] = wrong[pos] === 97 ? 98 : 97;
@@ -323,7 +321,18 @@ test('pull pins SSH and rejects invalid frames', async () => {
   ]) {
     expect(await pull(data)).toMatchObject({ status: 'hold' });
   }
-  expect(await pull(frame, 255)).toMatchObject({ status: 'hold' });
+  expect(await pull(frame, 255)).toMatchObject({
+    status: 'hold', code: 'GIT_UNSETTLED',
+  });
+  const gitGroup = {
+    id: 120, bootId: '01234567-89ab-cdef-0123-456789abcdef',
+  };
+  const interrupted = JSON.stringify({
+    status: 'hold', code: 'GIT_UNSETTLED', gitGroup,
+  });
+  expect(await pull('', 2, interrupted)).toMatchObject({
+    status: 'hold', code: 'GIT_UNSETTLED', gitGroup,
+  });
   let spawned = false;
   expect(
     await pullPlacement(
@@ -340,12 +349,140 @@ test('pull pins SSH and rejects invalid frames', async () => {
   expect(spawned).toBe(false);
 });
 
-test('runner constrains quarantine argv', async () => {
-  const { input, repo, root, git } = await fixture();
+async function bareFixture() {
+  const context = await fixture();
+  const { repo, root, git } = context;
   const gitDir = `${root}/isolated`;
   await mkdir(gitDir, { mode: 0o700 });
   git(repo, 'clone', '--bare', '--no-local', repo, gitDir);
   git(gitDir, 'config', '--remove-section', 'remote.origin');
+  return { ...context, gitDir };
+}
+
+function childResult({ data = '', exitCode = 0, signalCode = null }) {
+  return {
+    pid: 2147483647, signalCode, exited: Promise.resolve(exitCode),
+    stdout: new Blob([data]).stream(), stderr: new Blob([]).stream(),
+  };
+}
+
+test('trusted Git spawns with the fixed limits and private session',
+  async () => {
+    const { input, gitDir } = await bareFixture();
+    const spawn = Bun.spawn;
+    const spy = spyOn(Bun, 'spawn');
+    spy.mockImplementation((argv, options) => {
+      expect(argv.slice(0, 9)).toEqual([
+        '/usr/bin/timeout', '--signal=KILL', '30s', '/usr/bin/prlimit',
+        '--as=536870912:536870912', '--cpu=15:15', '--fsize=536870912',
+        '--nofile=256', '--',
+      ]);
+      expect(argv[9]).toBe('/usr/bin/git');
+      expect(options).toMatchObject({ cwd: gitDir, detached: true });
+      expect(options.env).toEqual({
+        PATH: '/usr/bin:/bin', LC_ALL: 'C', HOME: gitDir,
+        XDG_CONFIG_HOME: gitDir, GIT_CONFIG_NOSYSTEM: '1',
+        GIT_ATTR_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: '',
+        GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0',
+      });
+      return spawn(argv, options);
+    });
+    try {
+      const args = ['cat-file', '-t', input.tip];
+      const result = await runTrustedGit({
+        gitDir, args, maxBytes: 8192, limits,
+      });
+      expect(result.limitsApplied).toBe(true);
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+test('runner rejects unconfirmed launcher exits', async () => {
+  const { input, gitDir } = await bareFixture();
+  const args = ['cat-file', '-t', input.tip];
+  const spy = spyOn(Bun, 'spawn');
+  try {
+    for (const exitCode of [1, 125, 126, 127]) {
+      spy.mockReturnValue(childResult({ exitCode }));
+      const request = { gitDir, args, maxBytes: 8192, limits };
+      await expect(runTrustedGit(request)).rejects
+        .toThrow(/unconfirmed/);
+    }
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test('unsettled Git keeps the active attempt reserved', async () => {
+  const { input, scratch } = await fixture();
+  const spy = spyOn(Bun, 'spawn').mockReturnValue(childResult({
+    exitCode: 137, signalCode: 'SIGKILL',
+  }));
+  try {
+    const result = await exportBundle(input);
+    expect(await readdir(scratch)).toEqual([input.attempt]);
+    expect(result).toMatchObject({
+      status: 'hold', code: 'GIT_UNSETTLED',
+      reason: expect.stringMatching(/reconcile/),
+      gitGroup: { id: 2147483647, bootId: expect.any(String) },
+    });
+    expect(await exportBundle(input)).toMatchObject({
+      status: 'hold', code: 'GIT_UNSETTLED',
+      reason: expect.stringMatching(/attempt scratch exists/),
+    });
+    expect(spy).toHaveBeenCalledTimes(1);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test('a remaining Git group holds without signaling', async () => {
+  const { input, gitDir } = await bareFixture();
+  const child = childResult({ data: 'commit\n' });
+  const spawn = spyOn(Bun, 'spawn').mockReturnValue(child);
+  const probe = spyOn(process, 'kill').mockImplementation(() => true);
+  try {
+    const args = ['cat-file', '-t', input.tip];
+    const request = { gitDir, args, maxBytes: 8192, limits };
+    await expect(runTrustedGit(request))
+      .rejects.toMatchObject({ code: 'GIT_UNSETTLED' });
+    expect(probe.mock.calls).toEqual([[-child.pid, 0]]);
+  } finally {
+    probe.mockRestore();
+    spawn.mockRestore();
+  }
+});
+
+test('export rejects a pack count that differs from its inventory',
+  async () => {
+    const { input, scratch } = await fixture();
+    const result = await exportBundle(input);
+    expect(result.status).toBe('verified');
+    const data = Buffer.from(result.bundle);
+    const pack = data.subarray(data.indexOf('\n\n') + 2);
+    pack.writeUInt32BE(pack.readUInt32BE(8) + 1, 8);
+    const hash = new Bun.CryptoHasher('sha1')
+      .update(pack.subarray(0, -20)).digest();
+    Buffer.from(hash).copy(pack, pack.length - 20);
+    const spawn = Bun.spawn;
+    const spy = spyOn(Bun, 'spawn');
+    spy.mockImplementation((argv, options) =>
+      argv.includes('pack-objects') ? childResult({ data: pack }) :
+        spawn(argv, options));
+    try {
+      expect(await exportBundle(input)).toMatchObject({
+        status: 'hold', reason: expect.stringMatching(/object count/),
+      });
+      expect(await readdir(scratch)).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+test('runner constrains quarantine argv', async () => {
+  const { input, gitDir } = await bareFixture();
   const args = ['cat-file', '-t', input.tip];
   await expect(runTrustedGit({ gitDir, args, maxBytes: 8192 }))
     .rejects.toThrow(/limits/);
@@ -366,16 +503,6 @@ test('runner constrains quarantine argv', async () => {
   const missing = await call(['cat-file', '-t', 'e'.repeat(40)]);
   expect(missing.exitCode).not.toBe(0);
   expect(missing.limitsApplied).toBe(true);
-  const spawn = spyOn(Bun, 'spawn').mockReturnValue({
-    stdout: new Blob([]).stream(), stderr: new Blob([]).stream(),
-    exited: Promise.resolve(137), signalCode: 'SIGKILL',
-  });
-  try {
-    await expect(call(args)).rejects
-      .toMatchObject({ code: 'GIT_UNSETTLED' });
-  } finally {
-    spawn.mockRestore();
-  }
   const walk = ['rev-list', '--objects', '--no-object-names',
     input.tip, `^${input.base}`];
   const objects = decoder.decode((await call(walk)).stdout);
