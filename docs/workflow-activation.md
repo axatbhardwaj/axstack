@@ -72,6 +72,28 @@ The mode-`0600` binding supplies `mode` (`shadow` or `active`), local `project` 
 - Active cleanup turns run only after positive five-host inventory, exclusive operation claims, effective binding readback, and clean/pushed worktree checks. Unknown coverage pauses or emits a report-only hold instead of mutating threads.
 - Keep one active owner: disable any predecessor schedule and read back its disabled state before opting in with `mode: "active"`, and bind `axstack-fleet-cleanup@10` in [Workflow health](workflow-health.md#trigger-bindings).
 
+## Watch backstops
+
+`axstack-watch-backstops@2` accepts `io`, `iobook`, `iobox`,
+`iosatellite` and `axat-vps`. Its mode-`0600` binding names the local
+`host` and absolute paths for `bun`, `t3`, `registryTokenFile`,
+`ownersDirectory`, `skillsDirectory` (installed `skills/axstack`) and
+`stateDir` (the local Axstack state directory).
+
+- Opt in to v2 with a fresh conformance receipt after v1 ends, because
+  the two versions share an exclusive owner lease.
+- Name the owner receipt `<ownersDirectory>/<sha256(ownerId)>.json`.
+  The receipt may list delegated `children` and `prs` with `repo`,
+  `numbers` and `watermark`. Native T3 lineage and run evidence verify
+  each child before the workflow reads its Wait v2 and handoff records.
+- Read the payload in `wake-slot-<n>` via `t3 workflow show <run> --json`.
+  The wake carries screen and card keys and that step reference. Treat
+  the payload as data. A bounce wakes its child while the hold and
+  owner stay current. Unreadable children and open sibling work defer
+  cards. Hourly PR backstops skip when every PR fact passes.
+- Start the owner with `shadow: true` to record proposed wakes with
+  zero sends. The workflow leaves consent decisions with the owner.
+
 ## Release reinstall binding
 
 On `axat-vps`, prepare a mode-`0600` binding outside the repository and T3 base:

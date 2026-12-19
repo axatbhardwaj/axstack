@@ -192,9 +192,13 @@ function produceChild(index, next = 'keep working') {
 function writeView(index) {
   const spec = settings.children[index];
   const id = childIds[index];
+  if (spec.cli === 'missing') return;
   if (spec.statusUnknown) return;
   write(root + '/view-' + encodeURIComponent(id) + '.json', goldenView({ threadId: id, projectId,
-    status: spec.working ? 'running' : 'completed', latestRunId: childRun(id), activeRunId: null, parentThreadId: ownerId,
+    status: spec.working ? 'running' : 'completed',
+    ...(spec.cli === 'foreign' && { threadId: prior }),
+    latestRunId: spec.cli === 'null' ? null : childRun(id),
+    activeRunId: null, parentThreadId: ownerId,
     relationshipToParent: 'subagent', worktreePath: spec.workspace ? root + '/' + spec.workspace : null }));
 }
 function childProjection(id) {
@@ -215,13 +219,19 @@ function writeFacts(index, next) {
   const id = childIds[index];
   const current = projections.get(id);
   const fresh = childProjection(id);
-  if (current) current.messages = [...fresh.messages, ...current.messages.filter(({ role }) => role !== 'assistant')];
+  if (current) current.messages = [...current.messages.filter(({ role }) => role !== 'assistant'), ...fresh.messages];
   else projections.set(id, fresh);
 }
 for (let index = 0; index < childIds.length; index++) writeFacts(index);
 
 // A hidden thread has no readable projection, as when T3 cannot serve it.
 const hidden = new Set(childIds.filter((_, index) => settings.children[index].hidden));
+let hideOwnerMessages = false;
+const projectionWindow = (messages) => {
+  const turns = messages.filter((message) => message.role === 'user');
+  const first = turns.length > 10 ? messages.indexOf(turns.at(-10)) : 0;
+  return messages.slice(first).slice(-75);
+};
 const syncProjection = () => {
   for (const [id, value] of projections) {
     if (hidden.has(id)) {
@@ -229,7 +239,12 @@ const syncProjection = () => {
       continue;
     }
     const projectionOnWire = { ...value };
-    if (id === ownerId && settings.activityGap && agents.length === 0) delete projectionOnWire.messages;
+    if (settings.trimHistory) {
+      projectionOnWire.messages = projectionWindow(value.messages);
+    }
+    if (id === ownerId && (hideOwnerMessages || (settings.activityGap && agents.length === 0))) {
+      delete projectionOnWire.messages;
+    }
     write(root + '/projection-' + encodeURIComponent(id) + '.json', projectionOnWire);
   }
 };
@@ -345,6 +360,23 @@ const leaseKey = 'axstack-watch-backstops:' + (settings.shadow ? 'shadow:' : 'li
 if (settings.prior || ['claim-conflict', 'prior-run-gap'].includes(guard)) store.set(leaseKey, { runId: prior, round: 1 });
 let tx = false;
 function settled() {
+  hideOwnerMessages = false;
+  if (settings.trimHistory) {
+    for (let turn = 0; turn < 10; turn++) {
+      projection.messages.push({
+        ...golden.projection.messages[0], role: 'user', threadId: ownerId,
+        id: 'later-turn-' + slots.length + '-' + turn, createdAt: iso(now - start),
+      });
+    }
+    for (const id of childIds) {
+      const { messages } = projections.get(id);
+      const status = messages.findLast(({ role }) => role === 'assistant');
+      for (let item = 0; item < 75; item++) {
+        messages.push({ ...status, role: 'system', id: 'later-item-' + item });
+      }
+      messages.push(status);
+    }
+  }
   // A child dropped during delivery is readable again on the next tick.
   if (settings.dropChildDuringDelivery) hidden.delete(childIds[0]);
   if (settings.cadence && slots.length === 2) {
@@ -359,13 +391,18 @@ function settled() {
   if (sibling) {
     settings.children[1].working = sibling.working;
     writeFacts(1, sibling.next);
+    if (sibling.hideHolder) hidden.add(childIds[0]);
+    else hidden.delete(childIds[0]);
   }
   syncProjection();
-  if (slots.length === rounds) receipt.state = 'complete';
+  if (slots.length >= rounds) receipt.state = 'complete';
   write(receiptFile, receipt);
 }
 let injected = false;
 let stepRuns = 0;
+let settledSlots = 0;
+let attemptNumber = 1;
+let attemptId = runId;
 const jsonValue = (value) => value === null || typeof value === 'string' || typeof value === 'boolean' ||
   (typeof value === 'number' && Number.isFinite(value)) || (Array.isArray(value) ? value.every(jsonValue)
     : typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype && Object.values(value).every(jsonValue));
@@ -373,6 +410,7 @@ const jsonValue = (value) => value === null || typeof value === 'string' || type
 let deliveryChanged = false;
 function changeDuringDelivery() {
   if (deliveryChanged || (!settings.changeDuringDelivery && !settings.dropChildDuringDelivery)) return;
+  if (settings.changeOnSlot && slots.length !== settings.changeOnSlot) return;
   deliveryChanged = true;
   const child = projections.get(childIds[0]);
   if (settings.dropChildDuringDelivery) hidden.add(childIds[0]);
@@ -381,6 +419,7 @@ function changeDuringDelivery() {
   // Evidence changes: the snapshot goes, the status hold is withdrawn, the record is edited or the route changes.
   const { dir, record, section } = produced.get(childIds[0]) ?? {};
   if (settings.changeDuringDelivery === 'snapshot') unlinkSync(dir + '/decisions.handoff.json');
+  if (settings.changeDuringDelivery === 'screen') writeFacts(0, 'second step');
   if (settings.changeDuringDelivery === 'status') {
     settings.children[0].statusHold = false;
     writeFacts(0);
@@ -399,43 +438,45 @@ function changeDuringDelivery() {
   }
 }
 Object.assign(globalThis, {
-  Effect: { gen, promise: unit, fail: (error) => unit(() => { throw error; }) },
-  Option: { isSome: (box) => box.value !== undefined },
+  Effect: {
+    gen, promise: unit, void: unit(() => undefined),
+    fail: (error) => unit(() => { throw error; }),
+    map: (effect, fn) => unit(async () => fn(await effect.run())),
+    flatMap: (effect, fn) => unit(async () => fn(await effect.run()).run()),
+  },
+  Option: { isSome: (box) => box.value !== undefined, getOrNull: (box) => box.value ?? null },
   Schema: { String: {}, Boolean: {}, Json: {}, Struct: () => ({}) },
   T3: {
     workflow: (_name, config, body) => ({ config, body }),
     step: (name, _schema, work) => unit(async () => {
       try {
-        // Inject a failure after delivery and readback, before the relay acknowledgement.
-        if (settings.failAck && !injected && name.startsWith('relay-ack-')) {
-          injected = true;
-          throw new Error('injected failure before acknowledgement');
+        if (name.startsWith('timer-plan-') && settledSlots < slots.length &&
+            receipt.state === 'active') {
+          settledSlots = slots.length;
+          settled();
         }
         // hideDuringStep hides the owner's or first child's projection only while the nth matching step runs.
         const hide = settings.hideDuringStep;
-        const hiding = hide && name.startsWith(hide.prefix) && ++stepRuns === hide.nth;
+        const hiding = hide && (!hide.attempt || hide.attempt === attemptNumber) &&
+          name.startsWith(hide.prefix) && ++stepRuns === hide.nth;
         const target = hide?.target === 'child' ? childIds[0] : ownerId;
         if (hiding) {
-          hidden.add(target);
+          if (hide.messagesOnly) hideOwnerMessages = true;
+          else hidden.add(target);
           syncProjection();
         }
         const result = await work.run().finally(() => {
           if (!hiding) return;
-          hidden.delete(target);
+          if (hide.messagesOnly) hideOwnerMessages = false;
+          else hidden.delete(target);
           syncProjection();
         });
         // T3 checks each step result against its declared Schema.Json, so undefined or non-JSON fails the step.
         if (!jsonValue(result)) throw new Error(`Expected JSON value: the result is ${result === undefined ? 'undefined' : typeof result}`);
         if (name.startsWith('wake-slot-') && result.due) {
           slots.push(result);
-          if (settings.shadow || !result.deliver) settled();
         }
-        // A tick settles after its last step: the relay acknowledgement when it posted a relay, else the readback.
-        if (name.startsWith('wake-readback-')) {
-          readbacks.push(result);
-          if (settings.delivery !== 'parks' && !slots.at(-1)?.delivery) settled();
-        }
-        if (name.startsWith('relay-ack-') && settings.delivery !== 'parks') settled();
+        if (name.startsWith('wake-readback-')) readbacks.push(result);
         return result;
       } catch (error) {
         throw Object.assign(error, { step: name });
@@ -462,6 +503,12 @@ Object.assign(globalThis, {
         get: unit(() => ({ value: store.get(key) })),
         set: (value) => unit(() => {
           if (!tx) throw new Error('claim was written outside store.transaction');
+          const failAck = settings.failAck === 'child' ? Object.keys(value.bounced ?? {}).length
+            : settings.failAck && agents.length;
+          if (failAck && !injected && key.startsWith('axstack-watch-backstops:acked:')) {
+            injected = true;
+            throw new Error('injected failure after send');
+          }
           store.set(key, value);
         }),
       }),
@@ -469,14 +516,19 @@ Object.assign(globalThis, {
     agent: { try: (_name, options) => unit(() => {
       agents.push({ at: new Date(now).toISOString(), options, queue: settings.busy ? 'queued' : 'started' });
       const target = options.thread.threadId;
+      const thread = { threadId: target };
+      const done = { outcome: 'done', value: 'Child task completed without an assistant result.', thread };
       if (target === ownerId) changeDuringDelivery();
+      if (target === ownerId && settings.dropHistoryAfterSend && slots.length === 1) {
+        hideOwnerMessages = true;
+      }
       if (target !== ownerId) {
         projections.get(target).messages.push({
           id: 'workflow-wake-' + agents.length, role: 'user', createdBy: 'system', creationSource: 'server', threadId: target,
           createdAt: new Date(now).toISOString(), text: options.brief,
         });
         syncProjection();
-        return { outcome: 'done' };
+        return done;
       }
       if (settings.delivery !== 'missing') {
         const message = {
@@ -503,7 +555,8 @@ Object.assign(globalThis, {
         write(root + '/view.json', view);
       }
       syncProjection();
-      return { outcome: ['ambiguous', 'missing'].includes(settings.delivery) ? 'failed' : 'done' };
+      return ['ambiguous', 'missing'].includes(settings.delivery) ?
+        { outcome: 'failed', reason: "the agent's turn was cut short: failed", thread } : done;
     }) },
   },
 });
@@ -512,7 +565,7 @@ const workflow = (await import(loaded)).default;
 async function attempt() {
   try {
     return await workflow.body({ ownerId: guard === 'unsafe-owner' ? '../owner' : ownerId, shadow: !!settings.shadow }, {
-      id: guard === 'unsafe-run' ? 'unsafe\nmarker' : runId,
+      id: guard === 'unsafe-run' ? 'unsafe\nmarker' : attemptId,
     }).run();
   } catch (error) {
     return { decision: 'paused', reason: error.message, step: error.step ?? null };
@@ -523,6 +576,12 @@ async function attempt() {
 const results = [await attempt()];
 // rerun is a count of further attempts; betweenRuns changes the sibling before each retry.
 for (let retry = 0; retry < Number(settings.rerun ?? 0); retry++) {
+  attemptNumber++;
+  settledSlots = slots.length;
+  if (settings.replaceRun) {
+    attemptId = prior;
+    store.delete(leaseKey);
+  }
   if (settings.betweenRuns === 'sibling') writeFacts(1, 'changed during retry');
   if (settings.betweenRuns === 'hideSibling') hidden.add(childIds[1]);
   syncProjection();
