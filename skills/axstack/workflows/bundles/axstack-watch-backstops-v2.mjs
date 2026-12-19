@@ -598,7 +598,7 @@ var axstack_watch_backstops_default = T3.workflow(NAME, {
     return yield* step("identity", hold("invalid owner or run identity"));
   }
   const lease = T3.store.entry(NAME + ":" + (shadow ? "shadow:" : "live:") + ownerId, Schema.Json);
-  const acked = T3.store.entry(NAME + ":" + ownerId + ":acked", Schema.Json);
+  const acked = T3.store.entry(NAME + ":acked:" + ownerId, Schema.Json);
   const { binding, stop } = yield* step("owner-lease", acquire(ownerId, id, lease));
   if (stop)
     return { decision: stop };
