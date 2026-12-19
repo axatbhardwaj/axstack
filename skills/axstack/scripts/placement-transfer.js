@@ -5,6 +5,7 @@ import {
   mkdir,
   open,
   opendir,
+  readFile,
   readlink,
   realpath,
   rm,
@@ -22,6 +23,9 @@ const maxExportObjects = 4096;
 const maxFrame = 8192;
 const maxRequest = 32_768;
 const env = { PATH: '/usr/bin:/bin', LC_ALL: 'C' };
+const gitTimeout = '/usr/bin/timeout';
+const unsettledCode = 'GIT_UNSETTLED';
+const bootIdPattern = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const gitLimits = {
   addressSpaceBytes: 536870912, cpuSeconds: 15, wallMs: 30000,
 };
@@ -40,7 +44,14 @@ const batchCheck =
   '--batch-check=%(objectname) %(objecttype) %(objectsize)';
 
 class Hold extends Error {}
-class Unsettled extends Hold { code = 'GIT_UNSETTLED'; }
+class Unsettled extends Hold {
+  code = unsettledCode;
+  /** @param {{id: number, bootId: string}=} gitGroup */
+  constructor(reason, gitGroup) {
+    super(reason);
+    this.gitGroup = gitGroup;
+  }
+}
 
 function requireFact(condition, reason) {
   if (!condition) throw new Hold(reason);
@@ -261,8 +272,37 @@ async function readStream(stream, state) {
   return Buffer.concat(chunks);
 }
 
+function validGroupId(id) {
+  return id > 1 && bounded(id, 2147483647);
+}
+
+function groupGone(id) {
+  try {
+    process.kill(-id, 0);
+    return false;
+  } catch (error) {
+    return error.code === 'ESRCH';
+  }
+}
+
+let gitBootId;
+async function verifiedSupervisorBoot() {
+  if (gitBootId) return gitBootId;
+  const tool = Bun.spawnSync([gitTimeout, '--version'], {
+    env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: 1000,
+  });
+  requireFact(tool.exitCode === 0 &&
+    utf8.decode(tool.stdout).startsWith('timeout (GNU coreutils) '),
+  'trusted Git supervisor unavailable');
+  const id = (await readFile('/proc/sys/kernel/random/boot_id', 'utf8'))
+    .trim();
+  requireFact(exact(bootIdPattern, id), 'Git boot ID unavailable');
+  gitBootId = id;
+  return id;
+}
+
 /** @param {ReturnType<typeof Bun.spawn>} child */
-async function collect(child, maxBytes, timeoutMs) {
+async function collect(child, maxBytes, timeoutMs, gitGroup) {
   const state = { remaining: maxBytes };
   let timer;
   try {
@@ -273,7 +313,8 @@ async function collect(child, maxBytes, timeoutMs) {
     ]);
     const deadline = new Promise((_, reject) => {
       timer = setTimeout(() => {
-        reject(new Unsettled('timeout, reconcile before cleanup'));
+        reject(new Unsettled('timeout, reconcile before cleanup',
+          gitGroup));
       }, timeoutMs);
     });
     let result;
@@ -282,20 +323,25 @@ async function collect(child, maxBytes, timeoutMs) {
         await Promise.race([streams, deadline])
       );
     } catch (error) {
-      try {
-        child.kill('SIGKILL');
-        await Promise.race([child.exited, Bun.sleep(2000)]);
-      } catch {
-        // Scratch remains reserved if process exit cannot be confirmed.
+      // GNU timeout owns all deadline signals for the Git group.
+      if (!gitGroup) {
+        try {
+          child.kill('SIGKILL');
+          await Promise.race([child.exited, Bun.sleep(2000)]);
+        } catch {
+          // State remains uncertain if exit cannot be confirmed.
+        }
       }
       if (error instanceof Unsettled) throw error;
       throw new Unsettled(
-        'process state unknown, reconcile before cleanup',
+        'process state unknown, reconcile before cleanup', gitGroup,
       );
     }
     const [stdout, stderr, exitCode] = result;
-    if (child.signalCode) {
-      throw new Unsettled('interrupted, reconcile before cleanup');
+    if (child.signalCode || gitGroup &&
+        ([124, 137].includes(exitCode) || !groupGone(gitGroup.id))) {
+      throw new Unsettled('interrupted, reconcile before cleanup',
+        gitGroup);
     }
     requireFact(state.remaining >= 0, 'process exceeded output bound');
     return { exitCode, stdout, stderr };
@@ -338,8 +384,10 @@ export async function runTrustedGit(input) {
   requireFact(permittedArgs(gitDir, args, data),
     'unsafe Git arguments');
   await checkBare(gitDir);
+  const bootId = await verifiedSupervisorBoot();
   const child = Bun.spawn(
     [
+      gitTimeout, '--signal=KILL', `${wallMs / 1000}s`,
       '/usr/bin/prlimit', `--as=${mem}:${mem}`, `--cpu=${cpu}:${cpu}`,
       '--fsize=536870912', '--nofile=256', '--', '/usr/bin/git',
       `--git-dir=${gitDir}`, '--bare', '--no-optional-locks',
@@ -350,6 +398,7 @@ export async function runTrustedGit(input) {
     ],
     {
       cwd: gitDir,
+      detached: true,
       stdin: data ?? 'ignore',
       stdout: 'pipe',
       stderr: 'pipe',
@@ -364,10 +413,15 @@ export async function runTrustedGit(input) {
       },
     },
   );
-  const result = await collect(child, maxBytes, wallMs);
+  if (!validGroupId(child.pid)) {
+    throw new Unsettled('group unavailable, reconcile before cleanup');
+  }
+  const result = await collect(child, maxBytes, wallMs + 2000, {
+    id: child.pid, bootId,
+  });
   const { exitCode } = result;
-  // prlimit exits 1 if setup or exec fails.
-  requireFact(Number.isInteger(exitCode) && exitCode !== 1,
+  requireFact(Number.isInteger(exitCode) &&
+    ![1, 125, 126, 127].includes(exitCode),
     'trusted Git execution unconfirmed');
   return { ...result, limitsApplied: true };
 }
@@ -728,13 +782,15 @@ function identity(input) {
 }
 
 function held(error) {
-  return {
+  const result = {
     status: 'hold',
     reason:
       error instanceof Hold
         ? error.message
         : 'transfer facts unavailable',
   };
+  return error instanceof Unsettled ?
+    { ...result, code: error.code, gitGroup: error.gitGroup } : result;
 }
 
 function bundleHeader(input) {
@@ -793,6 +849,9 @@ async function makeBundle(input, gitDir) {
     objects,
   );
   const bundle = Buffer.concat([header, pack]);
+  requireFact(pack.length >= 12 &&
+    bundle.readUInt32BE(header.length + 8) === objects.length / 41,
+  'pack object count differs from the inventory');
   requireFact(bundleBody(input, bundle),
     'invalid or incomplete bundle');
   return bundle;
@@ -817,7 +876,7 @@ async function inScratch(input, action) {
       await mkdir(path, { mode: 0o700 });
     } catch (error) {
       if (error.code === 'EEXIST') {
-        throw new Hold(
+        throw new Unsettled(
           'attempt scratch exists, reconcile before cleanup',
         );
       }
@@ -905,6 +964,25 @@ function parseFrame(input, action, bytes) {
   return action === 'inspect' ? expected : { ...expected, bundle };
 }
 
+function peerUnsettled(result) {
+  if (result.exitCode === 255) {
+    return new Unsettled('SSH failed, reconcile remote activity');
+  }
+  if (result.exitCode !== 2 || result.stderr.length > maxFrame) return;
+  try {
+    const report = JSON.parse(utf8.decode(result.stderr));
+    if (report?.status !== 'hold' ||
+        report.code !== unsettledCode) return;
+    const { id, bootId } = report.gitGroup ?? {};
+    const group = validGroupId(id) && exact(bootIdPattern, bootId) ?
+      { id, bootId } : undefined;
+    return new Unsettled('peer unsettled, reconcile remote activity',
+      group);
+  } catch {
+    // Unstructured stderr supplies no remote runner proof.
+  }
+}
+
 /**
  * Pull a result over the pinned route. Fixtures supply the test spawn.
  * @param {'inspect'|'export'} action
@@ -938,7 +1016,9 @@ export async function pullPlacement(input, action, spawn = Bun.spawn) {
       },
     );
     const maxOutput = input.maxBytes + maxFrame;
-    const result = await collect(child, maxOutput, 60_000);
+    const result = await collect(child, maxOutput, 60_000, undefined);
+    const unsettled = peerUnsettled(result);
+    if (unsettled) throw unsettled;
     requireFact(result.exitCode === 0 && !result.stderr.length,
       'peer pull failed, reconcile remote activity before cleanup');
     return parseFrame(input, action, result.stdout);
@@ -961,7 +1041,8 @@ attempt, base, tip, headRef (null for detached HEAD), maxBytes (up to
 host, tailnet IPv4 address, user, script, origin, worktree, gitDir,
 commonDir and scratchRoot. In the route isolation object set inspector,
 exporter, config, scratch and snapshot to true. Use facts from the
-driver's separate route/version proof. Linux prlimit bounds Git.
+driver's separate route/version proof. Linux GNU timeout and prlimit
+bound Git.
 
 Exit 0 writes the observed identity and bundle length in a JSON header,
 followed by that many raw bytes. Exit 2 holds the result.
