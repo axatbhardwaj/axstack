@@ -1,0 +1,54 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Activity by group</title>
+<style>
+:root{color-scheme:light;--s1:#257de0;--s2:#f47230;--s3:#00b894;--gap:var(--background,#fff)}
+@media (prefers-color-scheme:dark){:root:where(:not([data-theme="light"])){color-scheme:dark;--s1:#338ced;--s2:#e76624;--s3:#00a888;--gap:var(--background,#191919)}}
+:root[data-theme="dark"]{color-scheme:dark;--s1:#338ced;--s2:#e76624;--s3:#00a888;--gap:var(--background,#191919)}
+body{margin:0;font:14px/1.4 var(--font-sans,system-ui,sans-serif)}
+h1{font-size:17px;margin:0 0 4px}
+.sub,.legend,.val,details{color:var(--muted-foreground,#888)}
+.sub{font-size:12.5px;margin:0 0 12px}
+.legend{display:flex;flex-wrap:wrap;gap:14px;font-size:12.5px;margin-bottom:8px}
+.sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.row{display:grid;grid-template-columns:150px 1fr;gap:8px;align-items:center;padding:7px 0;border-top:1px solid var(--border,#ddd)}
+.cat{font-size:13px}
+.b{display:flex;align-items:center;height:16px}
+.stack{display:flex;height:16px;gap:2px}
+.seg{height:16px;min-width:2px}
+.seg:last-child{border-radius:0 4px 4px 0}
+.seg:hover{filter:brightness(1.15)}
+.val{font-size:11.5px;margin-left:6px;white-space:nowrap}
+details{margin-top:14px;font-size:12.5px}
+.tw{overflow-x:auto}
+table{border-collapse:collapse;width:100%;margin-top:6px}td,th{text-align:left;padding:3px 6px;border-bottom:1px solid var(--border,#ddd);white-space:nowrap}
+@media (max-width:480px){.row{grid-template-columns:110px 1fr}.cat{font-size:12px}}
+</style></head><body>
+<h1>Activity during the sample period</h1>
+<p class="sub">Synthetic shares of activity across three example groups</p>
+<div class="legend"><span><i class="sw" style="background:var(--s1)"></i>Group A 36%</span><span><i class="sw" style="background:var(--s2)"></i>Group B 26%</span><span><i class="sw" style="background:var(--s3)"></i>Group C 38%</span></div>
+<div id="chart"></div>
+<details><summary>Sample breakdown</summary>
+<div class="tw"><table id="tbl"><tr><th>Category</th><th>Total</th><th>Group A</th><th>Group B</th><th>Group C</th></tr></table></div>
+<p>The table gives the sample share for each category and group.</p>
+</details>
+<script>
+// Category, group shares of the total and shares within each group
+const D=[
+["Category A",12,5,7,[33,19,18]],
+["Category B",9,6,8,[25,23,21]],
+["Category C",6,4,9,[17,15,24]],
+["Category D",4,5,7,[11,19,18]],
+["Category E",3,4,4,[8,15,11]],
+["Category F",2,2,3,[6,8,8]]];
+const L=["Group A","Group B","Group C"],S=["--s1","--s2","--s3"],max=24,c=document.getElementById('chart'),t=document.getElementById('tbl');
+for(const [k,a,b,g,own] of D){
+ const tot=+(a+b+g).toFixed(1),r=document.createElement('div');r.className='row';
+ const segs=[a,b,g].map((v,i)=>`<div class="seg" title="${k} · ${L[i]}: ${v}% of the total (${own[i]}% within ${L[i]})" style="width:${v/max*100*0.82}%;background:var(${S[i]})"></div>`).join('');
+ r.innerHTML=`<div class="cat">${k}</div><div class="b"><div class="stack" style="flex:0 0 auto;width:100%"><div style="display:flex;gap:2px;width:${tot/max*82}%">${segs.replace(/width:[\d.]+%/g,(m,_,__)=>m)}</div><span class="val">${tot}%</span></div></div>`;
+ c.appendChild(r);
+ t.insertAdjacentHTML('beforeend',`<tr><td>${k}</td><td>${tot}%</td><td>${a}% · ${own[0]}%</td><td>${b}% · ${own[1]}%</td><td>${g}% · ${own[2]}%</td></tr>`);
+}
+// Size each mark within its group.
+document.querySelectorAll('.stack > div').forEach((d,i)=>{const [_,a,b,g]=D[i],T=a+b+g;[...d.children].forEach((s,j)=>s.style.width=([a,b,g][j]/T*100)+'%')});
+</script></body></html>

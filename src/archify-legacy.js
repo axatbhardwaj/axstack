@@ -6,7 +6,8 @@ function archifyGit(path, ...args) {
   try {
     const result = Bun.spawnSync(['git', ...(path ? ['-C', path] : []), ...args], {
       stdout: 'pipe', stderr: 'pipe', timeout: 60000,
-      env: { ...Bun.env, GIT_TERMINAL_PROMPT: '0' },
+      // Check the recorded copy with Git's normal home config and no inherited Git overrides.
+      env: { PATH: Bun.env.PATH, HOME: Bun.env.HOME, GIT_TERMINAL_PROMPT: '0' },
     });
     if (result.exitCode !== 0) throw new Error(result.stderr.toString().trim() || `git exit ${result.exitCode}`);
     return result.stdout.toString().trim();
