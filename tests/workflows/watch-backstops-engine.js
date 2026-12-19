@@ -226,6 +226,7 @@ for (let index = 0; index < childIds.length; index++) writeFacts(index);
 
 // A hidden thread has no readable projection, as when T3 cannot serve it.
 const hidden = new Set(childIds.filter((_, index) => settings.children[index].hidden));
+let hideOwnerMessages = false;
 const projectionWindow = (messages) => {
   const turns = messages.filter((message) => message.role === 'user');
   const first = turns.length > 10 ? messages.indexOf(turns.at(-10)) : 0;
@@ -241,7 +242,9 @@ const syncProjection = () => {
     if (settings.trimHistory) {
       projectionOnWire.messages = projectionWindow(value.messages);
     }
-    if (id === ownerId && settings.activityGap && agents.length === 0) delete projectionOnWire.messages;
+    if (id === ownerId && (hideOwnerMessages || (settings.activityGap && agents.length === 0))) {
+      delete projectionOnWire.messages;
+    }
     write(root + '/projection-' + encodeURIComponent(id) + '.json', projectionOnWire);
   }
 };
@@ -357,6 +360,7 @@ const leaseKey = 'axstack-watch-backstops:' + (settings.shadow ? 'shadow:' : 'li
 if (settings.prior || ['claim-conflict', 'prior-run-gap'].includes(guard)) store.set(leaseKey, { runId: prior, round: 1 });
 let tx = false;
 function settled() {
+  hideOwnerMessages = false;
   if (settings.trimHistory) {
     for (let turn = 0; turn < 10; turn++) {
       projection.messages.push({
@@ -391,12 +395,14 @@ function settled() {
     else hidden.delete(childIds[0]);
   }
   syncProjection();
-  if (slots.length === rounds) receipt.state = 'complete';
+  if (slots.length >= rounds) receipt.state = 'complete';
   write(receiptFile, receipt);
 }
 let injected = false;
 let stepRuns = 0;
 let settledSlots = 0;
+let attemptNumber = 1;
+let attemptId = runId;
 const jsonValue = (value) => value === null || typeof value === 'string' || typeof value === 'boolean' ||
   (typeof value === 'number' && Number.isFinite(value)) || (Array.isArray(value) ? value.every(jsonValue)
     : typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype && Object.values(value).every(jsonValue));
@@ -444,15 +450,18 @@ Object.assign(globalThis, {
         }
         // hideDuringStep hides the owner's or first child's projection only while the nth matching step runs.
         const hide = settings.hideDuringStep;
-        const hiding = hide && name.startsWith(hide.prefix) && ++stepRuns === hide.nth;
+        const hiding = hide && (!hide.attempt || hide.attempt === attemptNumber) &&
+          name.startsWith(hide.prefix) && ++stepRuns === hide.nth;
         const target = hide?.target === 'child' ? childIds[0] : ownerId;
         if (hiding) {
-          hidden.add(target);
+          if (hide.messagesOnly) hideOwnerMessages = true;
+          else hidden.add(target);
           syncProjection();
         }
         const result = await work.run().finally(() => {
           if (!hiding) return;
-          hidden.delete(target);
+          if (hide.messagesOnly) hideOwnerMessages = false;
+          else hidden.delete(target);
           syncProjection();
         });
         // T3 checks each step result against its declared Schema.Json, so undefined or non-JSON fails the step.
@@ -501,6 +510,9 @@ Object.assign(globalThis, {
       agents.push({ at: new Date(now).toISOString(), options, queue: settings.busy ? 'queued' : 'started' });
       const target = options.thread.threadId;
       if (target === ownerId) changeDuringDelivery();
+      if (target === ownerId && settings.dropHistoryAfterSend && slots.length === 1) {
+        hideOwnerMessages = true;
+      }
       if (target !== ownerId) {
         projections.get(target).messages.push({
           id: 'workflow-wake-' + agents.length, role: 'user', createdBy: 'system', creationSource: 'server', threadId: target,
@@ -543,7 +555,7 @@ const workflow = (await import(loaded)).default;
 async function attempt() {
   try {
     return await workflow.body({ ownerId: guard === 'unsafe-owner' ? '../owner' : ownerId, shadow: !!settings.shadow }, {
-      id: guard === 'unsafe-run' ? 'unsafe\nmarker' : runId,
+      id: guard === 'unsafe-run' ? 'unsafe\nmarker' : attemptId,
     }).run();
   } catch (error) {
     return { decision: 'paused', reason: error.message, step: error.step ?? null };
@@ -554,6 +566,12 @@ async function attempt() {
 const results = [await attempt()];
 // rerun is a count of further attempts; betweenRuns changes the sibling before each retry.
 for (let retry = 0; retry < Number(settings.rerun ?? 0); retry++) {
+  attemptNumber++;
+  settledSlots = slots.length;
+  if (settings.replaceRun) {
+    attemptId = prior;
+    store.delete(leaseKey);
+  }
   if (settings.betweenRuns === 'sibling') writeFacts(1, 'changed during retry');
   if (settings.betweenRuns === 'hideSibling') hidden.add(childIds[1]);
   syncProjection();
