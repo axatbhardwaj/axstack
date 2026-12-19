@@ -385,6 +385,31 @@ test('cleans added pack files when indexing throws after a write',
     expect(q.hasObject(tip)).toBe(false);
   });
 
+test('preserves the pack while Git is unsettled', async () => {
+  const f = fixture();
+  const tip = edited(f);
+  const q = f.quarantine(tip, f.bundle(tip));
+  let written;
+  const result = await q.runVerified({}, async (request) => {
+    const run = await q.runTrustedGit(request);
+    if (request.args[0] === 'index-pack') {
+      written = q.files();
+      expect(q.hasObject(tip)).toBe(true);
+      throw Object.assign(new Error('Git exit is unconfirmed'), {
+        code: 'GIT_UNSETTLED',
+      });
+    }
+    return run;
+  });
+  expect({ result, files: q.files() }).toEqual({
+    result: { status: 'rejected', reason: 'git-unsettled' },
+    files: written,
+  });
+  expect(q.hasObject(tip)).toBe(true);
+  expect(q.calls).toHaveLength(2);
+  expect(q.refs()).toBe(0);
+});
+
 test('rejects an out-of-scope empty tree alongside an allowed edit',
   async () => {
     const f = fixture();
