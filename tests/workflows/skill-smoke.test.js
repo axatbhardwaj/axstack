@@ -451,7 +451,7 @@ function checkSafetyGates(base) {
       'skills/axstack/scripts/quota-pick.js',
       'skills/axstack/workflows/bundles/axstack-dependabot-merge-v10.mjs',
       'skills/axstack/workflows/bundles/axstack-fleet-cleanup-v10.mjs',
-      'skills/axstack/workflows/bundles/axstack-release-reinstall-v11.mjs',
+      'skills/axstack/workflows/bundles/axstack-release-reinstall-v12.mjs',
     ].includes(repoRel)) {
       geminiText = geminiText.replace(
         /if \(\/\^gemini-\/i\.test\(target\?\.model\) && !family\)\s+throw Error\((['"])unknown Gemini model\1\);/,
