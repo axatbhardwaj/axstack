@@ -96,7 +96,7 @@ Load [t3-runtime.md](../skills/axstack/references/t3-runtime.md) before dispatch
 - **Workflow steps:** A packaged workflow's `agent()` step may start a thread on its own host with an explicit model binding; workflows never launch threads across hosts.
 - **Driver completion and worktrees:** Never end a driver turn while an awaited build, push, or PR command is still running in the background. Use real-disk scratch worktrees (`~/.cache/axstack-worktrees/`) instead of `/tmp` tmpfs for heavy builds.
 - **Questions and restarts:** Check delegated child questions via `t3_pending_request_list(childThreadId)` and never answer trust or permission prompts for a worker. Antigravity's `"background tasks stopped"` server-restart notice does not kill server-side T3 `delegate_task` children—read child state before retrying.
-- **Fleet placement:** Run `axstack load --json` and verify project availability before placing any new driver, including a `delegate_task` child driver. Keep workers on their driver's host pending rollout.
+- **Fleet placement:** Run `axstack load --json` and verify project availability before placing any new driver, including a `delegate_task` child driver. Keep workers on their driver's host pending rollout, because routes need proof.
 
 ### Draft writer return procedure
 
