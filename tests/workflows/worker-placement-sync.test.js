@@ -448,9 +448,11 @@ function driverRun(
   return { reserve, save, submit };
 }
 
-function observe(store, reservationId, evidence) {
+function observe(
+  store, reservationId, evidence, observedAt = NOW + 100,
+) {
   store.reconciliations.push({
-    reservationId, observedAt: NOW + 100,
+    reservationId, observedAt,
     throughItemId: store.items.at(-1)?.itemId,
     evidence,
   });
@@ -963,7 +965,14 @@ test('self-read growth preserves the complete pinned prefix', () => {
     toolName: 't3-code.t3_thread_read',
     input: { threadId: driver.threadId },
   }), { status: 'running' });
-  const history = grownHistory(store, boundary, 4);
+  const history = activity(store, NOW + 100);
+  history.boundary = {
+    position: boundary.position, itemId: boundary.itemId,
+    observedAt: NOW + 100,
+  };
+  history.pages[0].read.thread = {
+    ...history.pages[0].read.thread, itemCount: 3,
+  };
   const sibling = evidenceFor(['src/sibling']);
   const facts = derive(store, sibling, { history });
   expect(facts.hold).toBeNull();
@@ -972,9 +981,11 @@ test('self-read growth preserves the complete pinned prefix', () => {
   }]);
   expect(rank(facts.evidence, NOW + 100)?.host).toBe(HOST);
   expect(history.pages.at(-1).read.nextPosition).toBe(3);
-  const sameCount = structuredClone(history);
-  sameCount.pages[1].read.thread.itemCount = 4;
-  expect(derive(store, sibling, { history: sameCount }).hold).toBeNull();
+  const unverified = structuredClone(history);
+  unverified.pages[1].read.hasMore = true;
+  const pending = derive(store, sibling, { history: unverified });
+  expect(pending.hold).toMatch(/tail unverified/);
+  expect(pending.reservations[0].charged).toBe(true);
   expect(wire.calls).toEqual([]);
 
   for (const change of ['gap', 'duplicate', 'truncated page',
@@ -1048,26 +1059,57 @@ test('ordinary schema prose leaves disjoint placement eligible', () => {
   expect(wire.calls).toEqual([]);
 });
 
-test('an observed call past the cut-off requires a reread', () => {
-  const store = emptyStore();
-  const wire = transport();
-  const evidence = evidenceFor(['src/first']);
-  const run = driverRun(RUN, store, wire);
-  run.reserve(evidence, 'first');
-  const attempt = run.save(evidence, 'first', 'first');
-  const boundary = store.items.at(-1);
-  recordCall(store, attempt, 'first', RUN, NOW + 7);
-  const history = grownHistory(store, boundary, 4);
-  const prior = derive(store, evidence, {
-    history, forReservation: 'first',
-  });
-  expect(prior.reservations[0].submissionCount).toBe(0);
-  expect(prior.hold).toBeTruthy();
-  const fresh = derive(store, evidence);
-  expect(fresh.reservations[0].submissionCount).toBe(1);
-  expect(run.submit(evidence, 'first', NOW + 12, false)).toBe(false);
-  expect(wire.calls).toEqual([]);
-});
+test.each([1, 2, 100])(
+  'a call beyond the cut-off cannot hide at page size %i', (size) => {
+    const store = emptyStore();
+    const wire = transport();
+    const evidence = evidenceFor(['src/first']);
+    const run = driverRun(RUN, store, wire);
+    run.reserve(evidence, 'first');
+    const attempt = run.save(evidence, 'first', 'first');
+    const boundary = store.items.at(-1);
+    recordCall(store, attempt, 'first', RUN, NOW + 7);
+    const history = grownHistory(store, boundary, 4, size);
+    const prior = derive(store, evidence, {
+      history, forReservation: 'first',
+    });
+    expect(prior.reservations[0].submissionCount).toBe(0);
+    expect(prior.hold).toBeTruthy();
+    const old = activity(store, NOW + 100, size);
+    old.boundary = history.boundary;
+    expect(derive(store, evidence, {
+      history: old, forReservation: 'first',
+    }).hold).toBeTruthy();
+    const fresh = derive(store, evidence, {
+      history: activity(store, NOW + 100, size),
+    });
+    expect(fresh.reservations[0].submissionCount).toBe(1);
+    expect(run.submit(evidence, 'first', NOW + 12, false)).toBe(false);
+    expect(wire.calls).toEqual([]);
+  },
+);
+
+test('harmless self-read growth after a fresh pin permits a recheck',
+  () => {
+    const store = emptyStore();
+    const wire = transport();
+    const evidence = evidenceFor(['src/first']);
+    const observations = {};
+    const run = driverRun(RUN, store, wire, NOW, observations);
+    run.reserve(evidence, 'first');
+    run.save(evidence, 'first', 'first');
+    const pin = activity(store, NOW + 9).boundary;
+    note(store, 'dynamic_tool', JSON.stringify({
+      toolName: 't3-code.t3_thread_read',
+      input: { threadId: driver.threadId },
+    }), { status: 'running' });
+    const history = activity(store, NOW + 10, 1);
+    history.boundary = pin;
+    observations.history = history;
+    expect(run.submit(evidence, 'first', NOW + 10, false)).toBe(true);
+    expect(wire.calls).toEqual(['attempt-first']);
+  },
+);
 
 test.each([
   ['environmentId', 'other-env'], ['projectId', 'other-project'],
@@ -1097,8 +1139,8 @@ test.each([
     .toBe(affectsCapacity ? null : HOST);
 });
 
-function writerEvidence(paths) {
-  const evidence = evidenceFor(paths, NOW, BASE, BASE);
+function writerEvidence(paths, now = NOW) {
+  const evidence = evidenceFor(paths, now, BASE, BASE);
   evidence.work.target.role = 'axstack-author';
   for (const route of evidence.routes) {
     route.binding.role = 'axstack-author';
@@ -1109,7 +1151,7 @@ function writerEvidence(paths) {
       const versions = { exporterVersion: '1', quarantineVersion: '1' };
       route.installedTransfer = versions;
       route.transfer = {
-        clock: 'peer', observedAt: NOW - 100, expiresAt: NOW + 59_900,
+        clock: 'peer', observedAt: now - 100, expiresAt: now + 59_900,
         ...versions, host: route.host,
         environmentId: route.environmentId,
         projectId: route.projectId, originHost: evidence.local.host,
@@ -1200,5 +1242,164 @@ test('writer and reader reservations bind their own isolation and role',
     expect(attempt.target.role).toBe('implementation');
     expect(derive(store, writer).reservations)
       .toMatchObject([{ charged: true, conflict: true }]);
+  },
+);
+
+test('contradictory nonlaunch cannot release an overlapping writer',
+  () => {
+    const store = emptyStore();
+    const wire = transport();
+    const evidence = writerEvidence(['src/first']);
+    const attempt = start(evidence, store, wire);
+    const recorded = store.items.at(-1);
+    const tool = JSON.parse(recorded.text);
+    tool.output = { taskId: 'original-task', status: 'running' };
+    recorded.text = JSON.stringify(tool);
+
+    const searches = search(attempt);
+    searches.nonlaunchEvidence = 'trusted-final-proof';
+    const verifyNonlaunch = () => nonlaunch(attempt);
+    observe(store, 'first', searches);
+    const wake = driverRun(RUN, store, wire, NOW + 110,
+      { verifyNonlaunch });
+    const reserved = wake.reserve(evidence, 'overlapping-retry');
+    if (reserved && wake.save(evidence, 'overlapping-retry', 'retry')) {
+      wake.submit(evidence, 'overlapping-retry', NOW + 120, false);
+    }
+    expect(wire.calls).toEqual(['attempt-first']);
+    expect(reserved).toBeNull();
+    expect(wake.submit(evidence, 'first', NOW + 111, false))
+      .toBe(false);
+
+    for (const size of [1, 2, 100]) {
+      const replay = structuredClone(store);
+      observe(replay, 'first', structuredClone(searches), NOW + 120);
+      const facts = derive(replay, evidence, {
+        history: activity(replay, NOW + 120, size),
+        verifyNonlaunch, now: NOW + 120,
+      });
+      expect(facts.hold).toMatch(/overlap/);
+      expect(facts.reservations).toMatchObject([{
+        charged: true, conflict: true, submissionCount: 1,
+      }]);
+      expect(facts.pools[0].held).toBe(1);
+    }
+
+    const sibling = writerEvidence(['src/sibling']);
+    expect(wake.reserve(sibling, 'sibling')).toBeTruthy();
+    expect(wake.save(sibling, 'sibling', 'sibling')).toBeTruthy();
+    expect(wake.submit(sibling, 'sibling', NOW + 120, false))
+      .toBe(true);
+    expect(wire.calls).toEqual(['attempt-first', 'attempt-sibling']);
+  },
+);
+
+test.each([
+  ['running', null, false],
+  ['completed', null, false],
+  ['failed', null, false],
+  ['failed', { isError: true, result: { taskId: 'original' } }, false],
+  ['failed', { isError: true, content: [{ type: 'text',
+    text: '{"taskId":"original"}' }] }, false],
+  ['failed', { isError: true, content: [{ type: 'text',
+    text: 'Returned taskId: original' }] }, false],
+  ['failed', { isError: true, content: [{ type: 'text',
+    text: 'Request rejected' }] }, true],
+])('nonlaunch combines call status %s with independently fenced proof',
+  (status, output, released) => {
+    const store = emptyStore();
+    const wire = transport();
+    const evidence = writerEvidence(['src/first']);
+    const attempt = start(evidence, store, wire, 'before');
+    const item = recordCall(store, attempt, 'first', RUN, NOW + 10);
+    item.status = status;
+    const tool = JSON.parse(item.text);
+    tool.output = output;
+    item.text = JSON.stringify(tool);
+    const searches = search(attempt);
+    searches.nonlaunchEvidence = 'trusted-final-proof';
+    observe(store, 'first', searches);
+    expect(derive(store, evidence).reservations[0].charged).toBe(true);
+    const verifyNonlaunch = () => nonlaunch(attempt);
+    const result = derive(store, evidence, { verifyNonlaunch });
+    expect(result.reservations[0]).toMatchObject({
+      charged: !released, conflict: !released, submissionCount: 1,
+    });
+    expect(wire.calls).toEqual([]);
+  },
+);
+
+test.each(['parent receipt', 'original peer'])(
+  'an earlier %s conflicts after its capture ages', (source) => {
+    const store = emptyStore();
+    const wire = transport();
+    const attempt = start(writerEvidence(['src/first']), store, wire,
+      'before');
+    const original = peer(attempt);
+    const archived = search(attempt,
+      source === 'original peer' ? original : undefined);
+    if (source === 'parent receipt') {
+      const found = received(attempt, original).receipt;
+      archived.parentHistory.pages[0].records.push({
+        ...found, task: found.result,
+      });
+    }
+    observe(store, 'first', archived);
+
+    const now = NOW + 61_000;
+    const proof = nonlaunch(attempt, iso(now));
+    const later = search(attempt, undefined, now);
+    later.nonlaunchEvidence = 'new-final-proof';
+    observe(store, 'first', later, now);
+
+    const replay = structuredClone(store);
+    const evidence = writerEvidence(['src/first'], now);
+    const result = derive(replay, evidence, {
+      now, verifyNonlaunch: () => proof,
+    });
+    expect(result.reservations[0]).toMatchObject({
+      charged: true, conflict: true, submissionCount: 0,
+    });
+    expect(result.hold).toMatch(/overlap/);
+    expect(wire.calls).toEqual([]);
+  },
+);
+
+test.each([{ verifiedRuns: null }, { coverage: {} }])(
+  'missing input %j holds placement', (missing) => {
+    const evidence = evidenceFor(['src/first']);
+    const facts = derive(emptyStore(), evidence, missing);
+    expect(facts.hold).toBeTruthy();
+    expect(facts.evidence).toBeNull();
+    expect(facts.grantsAuthority).toBe(false);
+  },
+);
+
+test('a linked receipt in observed growth conflicts with nonlaunch',
+  () => {
+    const store = emptyStore();
+    const evidence = writerEvidence(['src/first']);
+    const attempt = start(evidence, store, transport(), 'before');
+    const proofAt = NOW + 8;
+    const searches = search(attempt, undefined, proofAt);
+    searches.nonlaunchEvidence = 'trusted-final-proof';
+    observe(store, 'first', searches, proofAt);
+    const pin = activity(store, proofAt).boundary;
+    const call = recordCall(store, attempt, 'first', RUN, NOW + 10);
+    const tool = JSON.parse(call.text);
+    tool.output = { taskId: 'original-task' };
+    call.text = JSON.stringify(tool);
+
+    const now = NOW + 12;
+    const history = activity(store, now, 1);
+    history.boundary = pin;
+    const result = derive(store, evidence, {
+      history, now,
+      verifyNonlaunch: () => nonlaunch(attempt, iso(proofAt)),
+    });
+    expect(result.hold).toMatch(/advanced beyond cutoff/);
+    expect(result.reservations[0]).toMatchObject({
+      charged: true, conflict: true, submissionCount: 0,
+    });
   },
 );
