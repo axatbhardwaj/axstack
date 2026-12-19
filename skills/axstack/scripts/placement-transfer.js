@@ -23,7 +23,7 @@ const maxExportObjects = 4096;
 const maxFrame = 8192;
 const maxRequest = 32_768;
 const env = { PATH: '/usr/bin:/bin', LC_ALL: 'C' };
-const gitTimeout = '/usr/bin/timeout';
+const gitTimeoutPaths = ['/usr/bin/timeout', '/usr/bin/gnutimeout'];
 const unsettledCode = 'GIT_UNSETTLED';
 const bootIdPattern = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const gitLimits = {
@@ -285,20 +285,29 @@ function groupGone(id) {
   }
 }
 
-let gitBootId;
-async function verifiedSupervisorBoot() {
-  if (gitBootId) return gitBootId;
-  const tool = Bun.spawnSync([gitTimeout, '--version'], {
-    env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: 1000,
-  });
-  requireFact(tool.exitCode === 0 &&
-    utf8.decode(tool.stdout).startsWith('timeout (GNU coreutils) '),
-  'trusted Git supervisor unavailable');
-  const id = (await readFile('/proc/sys/kernel/random/boot_id', 'utf8'))
-    .trim();
-  requireFact(exact(bootIdPattern, id), 'Git boot ID unavailable');
-  gitBootId = id;
-  return id;
+function hasGnuTimeout(path) {
+  try {
+    const tool = Bun.spawnSync([path, '--version'], {
+      env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
+      timeout: 1000,
+    });
+    return tool.exitCode === 0 &&
+      utf8.decode(tool.stdout).startsWith('timeout (GNU coreutils) ');
+  } catch {
+    return false;
+  }
+}
+
+let gitSupervisor;
+async function verifiedSupervisor() {
+  if (gitSupervisor) return gitSupervisor;
+  const executable = gitTimeoutPaths.find(hasGnuTimeout);
+  requireFact(executable, 'trusted Git supervisor unavailable');
+  const bootFile = '/proc/sys/kernel/random/boot_id';
+  const bootId = (await readFile(bootFile, 'utf8')).trim();
+  requireFact(exact(bootIdPattern, bootId), 'Git boot ID unavailable');
+  gitSupervisor = { executable, bootId };
+  return gitSupervisor;
 }
 
 /** @param {ReturnType<typeof Bun.spawn>} child */
@@ -384,10 +393,10 @@ export async function runTrustedGit(input) {
   requireFact(permittedArgs(gitDir, args, data),
     'unsafe Git arguments');
   await checkBare(gitDir);
-  const bootId = await verifiedSupervisorBoot();
+  const { executable, bootId } = await verifiedSupervisor();
   const child = Bun.spawn(
     [
-      gitTimeout, '--signal=KILL', `${wallMs / 1000}s`,
+      executable, '--signal=KILL', `${wallMs / 1000}s`,
       '/usr/bin/prlimit', `--as=${mem}:${mem}`, `--cpu=${cpu}:${cpu}`,
       '--fsize=536870912', '--nofile=256', '--', '/usr/bin/git',
       `--git-dir=${gitDir}`, '--bare', '--no-optional-locks',
@@ -1042,7 +1051,7 @@ host, tailnet IPv4 address, user, script, origin, worktree, gitDir,
 commonDir and scratchRoot. In the route isolation object set inspector,
 exporter, config, scratch and snapshot to true. Use facts from the
 driver's separate route/version proof. Linux GNU timeout and prlimit
-bound Git.
+bound Git. The runner probes /usr/bin/timeout and /usr/bin/gnutimeout.
 
 Exit 0 writes the observed identity and bundle length in a JSON header,
 followed by that many raw bytes. Exit 2 holds the result.
