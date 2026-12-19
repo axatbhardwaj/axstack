@@ -454,7 +454,7 @@ test('Bun runs the published CLI and subcommands from a global node_modules inst
   for (const [args, marker] of [
     [['--version'], 'axstack ' + JSON.parse(readFileSync(join(pkg, 'package.json'), 'utf8')).version],
     [['dispatch', '--help'], 'axstack dispatch'],
-    [['workflow', '--help'], 'refresh-conformance'],
+    [['workflow', '--help'], 'workflow opt-in'],
   ]) {
     const result = run(BUN_BIN, [cli, ...args], { cwd: home, env: { ...Bun.env, HOME: home } });
     expect(result.exitCode, result.out).toBe(0);
