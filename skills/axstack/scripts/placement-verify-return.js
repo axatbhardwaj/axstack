@@ -23,6 +23,8 @@ Request and projection are limited to 1 MiB and 8 MiB respectively.
   saved worktree implementation attempt from launch-check.js, and the
   original placement-transfer.js request with tip equal to base. The
   driver independently validates the authority, reservation and route.
+  Supply exact writer file paths in attempt.inputs.paths, including
+  both endpoints of a move. Quarantine matches each path literally.
   Supply proof {originEnvironmentId, environmentId, projectId,
   repository (host/owner/name), defaultTip, exporter, quarantine, host,
   observedAt, expiresAt, isolatedAccess:true, commitCount:1}. Route
@@ -33,8 +35,11 @@ Request and projection are limited to 1 MiB and 8 MiB respectively.
   Each digest is the lowercase SHA-256 hex of the file's raw bytes.
   JSON.stringify uses no indentation or trailing newline. Pin the same
   quarantine version in the route and proof. Use current UTC ISO
-  timestamps, with a window of at most 60 seconds. At return renew
-  expired evidence for the same binding.
+  timestamps, with a window of at most 60 seconds. At check-start the
+  observed published defaultTip must equal the assigned base. Renew
+  expired proof at verify with the current defaultTip and timestamps,
+  even if the default branch advanced. Keep the original assigned
+  base and recompute transfer.route.proof from the full renewed proof.
 --projection: independently collected initial or final launch-check.js
   projection for the original task and run. The driver owns provenance.
 --frame: complete stdout of a successful trusted inspect or export/pull.
@@ -139,7 +144,7 @@ function repositoryMatches(repository, origin, slug) {
       .some((url) => origin === url || origin === `${url}.git`);
 }
 
-async function pinRequest(input, now) {
+async function pinRequest(input, now, starting) {
   const { schemaVersion, attempt, proof, transfer } = input ?? {};
   requireFact(schemaVersion === 1 && isSavedAttempt(attempt)
     && attempt.target.role === 'implementation'
@@ -164,7 +169,8 @@ async function pinRequest(input, now) {
     && proof.originEnvironmentId === attempt.parent.environmentId
     && proof.environmentId === attempt.target.environmentId
     && proof.projectId === attempt.target.projectId
-    && proof.defaultTip === base && proof.isolatedAccess === true
+    && isOid(proof.defaultTip) && (!starting || proof.defaultTip === base)
+    && proof.isolatedAccess === true
     && proof.commitCount === 1
     && repositoryMatches(proof.repository, route.origin, repository)
     && attemptKey(proof.host) && proof.host === route.host
@@ -183,8 +189,12 @@ async function pinRequest(input, now) {
     && sha(JSON.stringify(quarantine)) === proof.quarantine,
   'installed-version-mismatch');
   const { proof: _renewed, ...routeBinding } = route;
+  // The full proof digest above covers the currently observed tip.
+  // The start receipt still binds the tip observed at launch.
   const binding = sha(JSON.stringify({
-    attempt, proof: proofBinding, transfer: { ...transfer, route: routeBinding },
+    attempt,
+    proof: { ...proofBinding, defaultTip: base },
+    transfer: { ...transfer, route: routeBinding },
   }));
   return { attempt, transfer, binding, expiry };
 }
@@ -342,10 +352,10 @@ async function main(args) {
     return 1;
   }
   const { mode, files } = parsed;
+  const starting = mode === 'check-start';
   try {
     const input = await readJson(files.get('--request'), 1024 * 1024);
-    const pin = await pinRequest(input, Date.now());
-    const starting = mode === 'check-start';
+    const pin = await pinRequest(input, Date.now(), starting);
     const [projection, data] = await Promise.all([
       readJson(files.get('--projection')),
       readPrivate(files.get('--frame'), frameHeaderLimit
