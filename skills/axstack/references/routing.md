@@ -19,6 +19,6 @@ acceptance checks and exclusions. For substantial or cross-project changes
 check the approved spec and ticket map. Use Plan for gaps. Before taking a PR,
 distinguish read-only observation, review and authorized maintenance.
 
-Use a read-only scout for mapping and a verifier for render checks via
-[T3](t3-runtime.md), within the current phase. End reports and designs at
-delivery unless implementation was requested.
+Use a read-only scout to search and map project files and a verifier for
+render checks via [T3](t3-runtime.md), within the current phase.
+End reports and designs at delivery unless implementation was requested.
