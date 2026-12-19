@@ -130,7 +130,7 @@ Exit codes: `0` every term is `pass` or `n/a`; `2` hold or incomplete (`fail` or
 | Gate | Rule enforced in `pr-gate.js` |
 | --- | --- |
 | Effect | Driver input `--effect below-staging` passes. `staging-or-higher` and `live` fail. Missing with `--pr-file` or explicit `unknown` holds. Omitted on local comparisons is `n/a`. |
-| Stop paths | Both rename endpoints contribute to `matches`. Only repository restrictions and the policy file appear in `blockedPaths`. `excludeStops` only narrows built-ins. |
+| Stop paths | Both rename endpoints are checked. Explicit stops and the default policy-file hold appear in `blockedPaths`. `excludeStops` narrows built-ins except the policy file. |
 | Commit hygiene | **1 file per commit**, Conventional Commits header and body/footer lines `<=72` chars, soft limits of 40 non-merge commits and 1,500 non-lockfile lines (split into stacked PRs) (`--allow-large` waives size counts only). |
 | PR body & scope | PR body `<=80` lines (replace on update, never append round chatter); optional `<!-- axstack-scope: ... -->` or `<!-- axstack-meta -->` scope lock. |
 | Reviewers | `requested_teams == []` and `requested_reviewers.length <= 1` (never bulk-request teams or re-request on pushes; never use GraphQL `gh pr edit`). |
@@ -151,15 +151,15 @@ Exit codes: `0` every term is `pass` or `n/a`; `2` hold or incomplete (`fail` or
 
 ## Protected stop paths
 
-Built-in sensitive globs in `pr-gate.js` trigger enhanced review for migrations (`**/migrations/**`, `**/*migration*`), auth (`**/*auth*`), secrets (`**/*secret*`, `**/*.env*`), money paths (`**/billing/**`, `**/payment*/**`, `**/wallet*/**`, `**/swap*/**`, `**/bridge*/**`), prod config (`**/prod/**`, `**/production/**`, `**/*.prod.*`, `**/deploy/prod*`). The built-in auth globs ignore a path when every `auth` occurs in `author`, `authors`, `authored` or `authorship` bounded by path edges, hyphens, dots, slashes or underscores, because these words describe authorship. Repository stops still apply. The base policy file `.axstack/stops.json` remains protected.
+Built-in sensitive globs in `pr-gate.js` trigger enhanced review for migrations (`**/migrations/**`, `**/*migration*`), auth (`**/*auth*`), secrets (`**/*secret*`, `**/*.env*`), money paths (`**/billing/**`, `**/payment*/**`, `**/wallet*/**`, `**/swap*/**`, `**/bridge*/**`), prod config (`**/prod/**`, `**/production/**`, `**/*.prod.*`, `**/deploy/prod*`). The built-in auth globs ignore a path when every `auth` occurs in `author`, `authors`, `authored` or `authorship` bounded by path edges, hyphens, dots, slashes or underscores, because these words describe authorship. Repository stops still apply.
 
-This repository's `.axstack/stops.json` also protects:
+Policy edits are held by default. To lift the hold, the trusted base commit must set `"allowPolicyMerge": true` in `.axstack/stops.json`, because a candidate cannot grant its own merge authority. Only the JSON boolean `true` opts in. Checks using `--stops` retain the policy-file hold.
 
-- `tests/workflows/prose-budget.json` and `tests/workflows/prose-size.test.js`
+Axstack opts in with an empty `stops` list, so that prose-budget PRs use the usual merge checks. Require enhanced `--security` independent review for `.axstack/stops.json` even with `excludeStops`, because the policy sets path restrictions.
 
 Agents merge a PR touching the sandbox after an enhanced `--security` independent review, because the sandbox keeps untrusted PR code off the hosts.
 
-Repository restrictions apply even below staging. An exception cannot override a repository user-merge rule.
+Explicit stops apply even below staging and take precedence over the policy opt-in and exclusions.
 
 ## Visuals and Explain delivery
 
