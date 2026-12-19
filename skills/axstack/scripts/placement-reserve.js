@@ -1,9 +1,14 @@
+import { modelFamily } from './model-binding.js';
 import { isSavedAttempt, reconcileLaunch } from './remote-reconcile.js';
 
 const SCHEMA = 'axstack-placement/1';
 const MAX_AGE = 60_000;
-const LIMIT = 4096;
+const MAX_HISTORY_ITEMS = 100_000;
+const MAX_HISTORY_PAGES = 2_048;
+const MAX_PAGE_ITEMS = 100;
+const MAX_DELEGATE_TEXT = 256 * 1024;
 const ROLES = {
+  'axstack-author': ['implementation'],
   'axstack-reviewer': ['review'], 'axstack-scout': ['research'],
   'axstack-verifier': ['test'], 'axstack-sweeper': ['general'],
   'axstack-council': ['research', 'design', 'review'],
@@ -35,63 +40,78 @@ const timestamp = (v) => typeof v === 'string'
 function historyItems(history, driver, now) {
   const { boundary, pages } = history ?? {};
   const items = [];
-  if (!count(boundary?.position + 1) || !count(boundary?.observedAt)
-    || boundary.observedAt > now || boundary.position >= LIMIT
-    || !Array.isArray(pages) || !pages.length || pages.length > 128) {
-    return { items, complete: false };
-  }
+  const tail = [];
+  const incomplete = () => ({ items, tail, complete: false });
+  const position = boundary?.position;
+  if ((position !== -1 && !count(position))
+    || !count(boundary?.observedAt) || boundary.observedAt > now
+    || position >= MAX_HISTORY_ITEMS
+    || !Array.isArray(pages) || !pages.length
+    || pages.length > MAX_HISTORY_PAGES) return incomplete();
+
   const seen = new Set();
+  let next = 0;
+  let previousCount = position + 1;
   for (const [index, page] of pages.entries()) {
     const read = page?.read;
-    const more = index < pages.length - 1;
-    if (page?.afterPosition !== items.length - 1
+    const itemCount = read?.thread?.itemCount;
+    if (page?.afterPosition !== next - 1
       || read?.thread?.threadId !== driver.threadId
-      || read.thread.itemCount !== boundary.position + 1
+      || !count(itemCount) || itemCount < previousCount
       || !Array.isArray(read.items)
-      || (more && !read.items.length)
-      || items.length + read.items.length > boundary.position + 1
+      || read.items.length > MAX_PAGE_ITEMS
+      || next + read.items.length > itemCount
+      || typeof read.hasMore !== 'boolean'
       || read.nextPosition !== (read.items.at(-1)?.position ?? null)) {
-      return { items, complete: false };
+      return incomplete();
     }
+    previousCount = itemCount;
     for (const item of read.items) {
       if (!id(item?.itemId) || seen.has(item.itemId)
-        || item.position !== items.length) {
-        return { items, complete: false };
-      }
+        || item.position !== next) return incomplete();
       seen.add(item.itemId);
-      items.push(item);
+      next++;
+      if (item.position <= position) items.push(item);
+      else tail.push(item);
     }
-    if (read.hasMore !== more) return { items, complete: false };
+    if (read.hasMore && next === itemCount) return incomplete();
+    if (next > position) {
+      const pinned = (items.at(-1)?.itemId ?? null) === boundary.itemId;
+      const complete = pinned && index === pages.length - 1;
+      return { items, tail, complete };
+    }
+    if (!read.hasMore || read.items.length === 0) return incomplete();
   }
-  const last = items.at(-1);
-  return { items, complete: (last?.position ?? -1) === boundary.position
-    && (last?.itemId ?? null) === boundary.itemId };
+  return incomplete();
 }
 
-function transition(item, driver, runs, through) {
-  if (['dynamic_tool', 'command_execution'].includes(item.type)) {
-    return null;
-  }
-  const text = typeof item.text === 'string' ? item.text : '';
-  const truncated = item.textTruncated === true
-    && item.type === 'assistant_message'
-    && item.sourceThreadId === driver.threadId;
-  let record;
-  if (typeof text === 'string' && text.length <= 65_536
-    && text.trimStart().startsWith('{')) {
-    try { record = JSON.parse(text); } catch { /* Apparent record. */ }
-  }
-  if (!truncated && record?.schema !== SCHEMA
-    && !text.includes('axstack-placement')) return null;
-  const at = timestamp(item.updatedAt);
-  const authentic = item.type === 'assistant_message'
+function placementRecord(item, driver) {
+  if (!['assistant_message', 'user_message', 'subagent']
+    .includes(item.type)) return null;
+  const fromDriver = item.type === 'assistant_message'
     && item.visibility === 'local' && item.createdBy === 'agent'
     && item.creationSource === 'provider' && item.senderThreadId == null
-    && item.sourceThreadId === driver.threadId
-    && item.status === 'completed' && item.textTruncated === false
-    && runs.has(item.runId) && at <= through
-    && text === JSON.stringify(record);
-  return { item, record, at, authentic };
+    && item.sourceThreadId === driver.threadId;
+  const text = typeof item.text === 'string' ? item.text : '';
+  const prefix = text.trimStart();
+  const structured = prefix.startsWith('{');
+  let record;
+  if (structured && text.length <= 65_536) {
+    try { record = JSON.parse(text); } catch { /* Apparent record. */ }
+  }
+  const tagged = object(record)
+    ? typeof record.schema === 'string'
+      && /^axstack-placement(?:\/|$)/.test(record.schema)
+    : structured && /"schema"\s*:\s*"axstack-placement(?:\/|")/
+      .test(prefix);
+  const uncertain = fromDriver && item.textTruncated === true
+    && (structured || prefix === '');
+  if (!tagged && !uncertain) return null;
+
+  // A cut-off object can still identify one known reservation.
+  const key = record?.reservationId ?? (tagged
+    ? prefix.match(/"reservationId"\s*:\s*"([^"]+)"/)?.[1] : null);
+  return { fromDriver, text, record, key };
 }
 
 function validReservation(record, driver) {
@@ -125,8 +145,9 @@ function validReservation(record, driver) {
     && [binding.environmentId, binding.projectId, binding.lab,
       binding.quotaPoolId, binding.model, binding.providerInstanceId,
       binding.runtimeMode].every(id)
-    && object(binding.options) && binding.isolation === 'shared'
-    && Object.hasOwn(ROLES, binding.role);
+    && object(binding.options) && Object.hasOwn(ROLES, binding.role)
+    && binding.isolation === (binding.role === 'axstack-author'
+      ? 'worktree' : 'shared');
 }
 
 function matchesAttempt(row, entry, driver) {
@@ -170,16 +191,20 @@ function collectTransitions(items, driver, verifiedRuns, through) {
   const identities = new Map();
   let unmatched = false;
   for (const item of items) {
-    const entry = transition(item, driver, runs, through);
-    if (!entry) continue;
-    const { record, at, authentic } = entry;
-    const key = record?.reservationId;
+    const candidate = placementRecord(item, driver);
+    if (!candidate) continue;
+    const { record, key, fromDriver, text } = candidate;
+    const at = timestamp(item.updatedAt);
+    const authentic = fromDriver && item.status === 'completed'
+      && item.textTruncated === false && runs.has(item.runId)
+      && at <= through && text === JSON.stringify(record);
     const row = rows.get(key);
     if (!authentic || record?.schema !== SCHEMA || !id(key)) {
-      if (row && record?.kind !== 'reserve') row.conflict = true;
-      else unmatched = true;
+      if (row) row.conflict = true;
+      else if (fromDriver) unmatched = true;
       continue;
     }
+    const entry = { item, record, at, authentic };
     if (record.kind === 'reserve') {
       if (!validReservation(record, driver) || row) {
         if (row) row.conflict = true;
@@ -215,28 +240,34 @@ function collectTransitions(items, driver, verifiedRuns, through) {
         const value = record.attempt?.[field];
         if (!id(value)) continue;
         const identity = `${field}:${value}`;
-        const earlier = identities.get(identity);
+        const matched = identities.get(identity) ?? new Set();
+        const earlier = matched.values().next().value;
         if (earlier) earlier.conflict = row.conflict = true;
-        identities.set(identity, row);
+        matched.add(row);
+        identities.set(identity, matched);
       }
     } else {
       row.conflict = true;
     }
   }
-  return { rows, unmatched };
+  return { rows, unmatched, identities };
 }
 
 function rawCall(item) {
   if (item.type !== 'dynamic_tool') return null;
   const text = typeof item.text === 'string' ? item.text : '';
+  const delegateName = /(^|[._])delegate_task$/;
+  const prefix = text.match(/^\s*\{\s*"toolName"\s*:\s*"([^"]+)"/)?.[1];
+  if (prefix && !delegateName.test(prefix)) return null;
+  if (text.length > MAX_DELEGATE_TEXT) return { unknown: true };
   let tool;
   try { tool = JSON.parse(text); } catch { /* Incomplete tool item. */ }
-  const name = tool?.toolName ??
-    text.match(/^\s*\{\s*"toolName"\s*:\s*"([^"]+)"/)?.[1];
+  const name = tool?.toolName ?? prefix;
   if (!name || typeof name !== 'string') return { unknown: true };
-  if (!/(^|[._])delegate_task$/.test(name)) return null;
-  if (item.textTruncated !== false || !object(tool?.input)
-    || typeof tool.input.task !== 'string') return { unknown: true };
+  if (!delegateName.test(name)) return null;
+  if (!object(tool?.input) || typeof tool.input.task !== 'string') {
+    return { unknown: true };
+  }
   const lines = tool.input.task.split(/\r?\n/);
   const markerLines = lines.filter((line) =>
     line.startsWith('Placement-Original: '));
@@ -245,45 +276,92 @@ function rawCall(item) {
   const marker = markerLines[0]?.slice('Placement-Original: '.length);
   const reservationId =
     reservationLines[0]?.slice('Placement-Reservation: '.length);
+  const { clientRequestId } = tool.input;
   return {
-    marker, reservationId, clientRequestId: tool.input.clientRequestId,
-    unknown: markerLines.length > 1 || reservationLines.length > 1
+    marker, reservationId,
+    clientRequestId: id(clientRequestId) ? clientRequestId : null,
+    input: tool.input,
+    unknown: item.textTruncated !== false || markerLines.length > 1
+      || reservationLines.length > 1
       || (marker != null && !id(marker))
       || (reservationId != null && !id(reservationId)),
   };
 }
 
-function attachCalls(items, rows, driver) {
+function matchesCall(input, attempt) {
+  const {
+    role, isolation, runtimeMode, environmentId, projectId,
+    providerInstanceId, model, options,
+  } = attempt.target;
+  return input.role === role && input.isolation === isolation
+    && input.runtimeMode === runtimeMode
+    && equal(input.target, {
+      environmentId, projectId, providerInstanceId, model, options,
+    });
+}
+
+function attachCalls(items, rows, identities, driver) {
   let complete = true;
+  const uncertainTargets = [];
   for (const item of items) {
     const call = rawCall(item);
     if (!call) continue;
-    if (call.unknown || item.sourceThreadId !== driver.threadId
-      || item.visibility !== 'local') {
-      complete = false;
+    const byMarker = identities.get(`marker:${call.marker}`) ?? [];
+    const byKey =
+      identities.get(`clientRequestId:${call.clientRequestId}`) ?? [];
+    const matches = new Set([...byMarker, ...byKey]);
+    const reserved = rows.get(call.reservationId);
+    if (reserved) matches.add(reserved);
+    if (!matches.size) {
+      if (call.unknown || call.marker != null
+        || call.reservationId != null) complete = false;
       continue;
     }
-    const matches = [...rows.values()].filter((row) =>
-      call.reservationId === row.reservation.reservationId
-      || row.saves.some(({ record: { attempt } }) =>
-        (id(call.marker) && attempt?.marker === call.marker)
-        || (id(call.clientRequestId)
-          && attempt?.clientRequestId === call.clientRequestId)));
-    if (!matches.length && (call.marker != null
-      || call.reservationId != null)) complete = false;
+    const local = item.sourceThreadId === driver.threadId
+      && item.visibility === 'local';
     for (const row of matches) {
       const saved = row.saves[0];
-      row.calls.push(item);
-      if (matches.length !== 1 || row.calls.length > 1 || !saved
-        || saved.record.attempt?.marker !== call.marker
-        || saved.record.attempt?.clientRequestId
-          !== call.clientRequestId
+      const attempt = saved?.record.attempt;
+      if (local) row.calls.push(item);
+      if (call.unknown || !local || matches.size !== 1
+        || row.calls.length > 1 || !isSavedAttempt(attempt)
+        || attempt.marker !== call.marker
+        || attempt.clientRequestId !== call.clientRequestId
         || call.reservationId !== row.reservation.reservationId
         || item.position <= saved.item.position
-        || item.runId !== saved.item.runId) row.conflict = true;
+        || item.runId !== saved.item.runId
+        || !matchesCall(call.input, attempt)) row.conflict = true;
+
+      if (local) {
+        const actual = call.input?.target;
+        const expected = row.reservation.binding;
+        if (actual?.environmentId !== expected.environmentId
+          || actual?.providerInstanceId !== expected.providerInstanceId
+          || actual?.model !== expected.model) {
+          uncertainTargets.push(actual);
+        }
+      }
     }
   }
-  return complete;
+  return { complete, uncertainTargets };
+}
+
+function routeMatches(route, reservation) {
+  return route.host === reservation.host
+    && route.environmentId === reservation.binding.environmentId
+    && route.projectId === reservation.binding.projectId
+    && equal(route.binding, reservation.binding)
+    && route.fleet?.inputs?.checkoutPath === reservation.projectPath;
+}
+
+function uncertainCapacity(route, targets) {
+  return targets.some((target) => {
+    const family = modelFamily(target?.model);
+    const lab = family === 'codex' ? 'openai' : family;
+    return !id(target?.environmentId) || !id(target.providerInstanceId)
+      || !lab || target.environmentId === route.environmentId
+      || lab === route.binding?.lab;
+  });
 }
 
 function closure(row, proofs, items) {
@@ -426,10 +504,11 @@ export function derivePlacement({
   const cutoff = history?.boundary?.observedAt;
   const fresh = count(cutoff) && now - cutoff < MAX_AGE;
   const items = new Map(view.items.map((item) => [item.itemId, item]));
-  const { rows, unmatched } = collectTransitions(view.items, driver,
-    verifiedRuns, cutoff);
-  const complete = attachCalls(view.items, rows, driver)
-    && view.complete && !unmatched;
+  const { rows, unmatched, identities } = collectTransitions(
+    view.items, driver, verifiedRuns, cutoff,
+  );
+  const calls = attachCalls(view.items, rows, identities, driver);
+  const complete = calls.complete && view.complete && !unmatched;
   const reservations = [...rows].map(([id, row]) => {
     const closed = closure(row, closures, items);
     const receipt = complete && fresh
@@ -449,20 +528,19 @@ export function derivePlacement({
     };
   });
 
+  const availableRoutes = evidence.routes.filter((route) =>
+    !uncertainCapacity(route, calls.uncertainTargets));
   const credit = reservations.find((row) =>
     row.id === forReservation && row.charged
     && !row.closed && !row.conflict
     && equal(row.reservation.scope, evidence.work.scope)
     && equal(row.reservation.writerLabs, evidence.work.writerLabs)
-    && evidence.routes.some((route) =>
-      route.host === row.reservation.host
-      && equal(route.binding, row.reservation.binding)
-      && route.fleet?.inputs?.checkoutPath
-        === row.reservation.projectPath));
-  const candidate = credit ? {
-    ...evidence, routes: evidence.routes.filter(({ host }) =>
-      host === credit.reservation.host),
-  } : evidence;
+    && availableRoutes.some((route) =>
+      routeMatches(route, row.reservation)));
+  const candidate = {
+    ...evidence, routes: credit ? availableRoutes.filter((route) =>
+      routeMatches(route, credit.reservation)) : availableRoutes,
+  };
   const capacity = accountCapacity(candidate, coverage, reservations,
     credit, now);
   const knownCapacity = candidate.routes.some(({ host, binding }) =>
@@ -477,8 +555,12 @@ export function derivePlacement({
       scope.paths.some((b) => overlap(a, b))));
   const scoped = driver.environmentId === evidence.local.environmentId
     && driver.threadId === scope.parentThreadId;
+  const newlyObserved = forReservation != null
+    && view.tail.some((item) =>
+      placementRecord(item, driver) || rawCall(item));
   const hold = !complete ? 'placement history incomplete or unmatched'
     : !fresh ? 'placement history stale'
+    : newlyObserved ? 'placement activity advanced beyond cutoff'
     : !scoped ? 'placement driver mismatch'
     : forReservation != null && !credit ? 'reservation unavailable'
     : overlapping ? 'assignment overlaps a charged reservation'
