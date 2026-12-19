@@ -1,11 +1,16 @@
 import { expect, test } from 'bun:test';
 import { writeFileSync } from 'node:fs';
-import {
-  compareFinal, compareInitial, reconcileLaunch, verifyRemoteCancel,
-} from '../../skills/axstack/scripts/remote-reconcile.js';
+import * as receipts
+  from '../../skills/axstack/scripts/remote-reconcile.js';
 import { makeTempDir } from '../temp-dir.js';
 
 const now = '2026-12-19T12:00:10.000Z';
+const compareInitial = (a, p) => receipts.compareInitial(a, p, now);
+const compareFinal = (a, p) => receipts.compareFinal(a, p, now);
+const verifyRemoteCancel = (a, p) =>
+  receipts.verifyRemoteCancel(a, p, now);
+const reconcileLaunch = (a, p, verify) =>
+  receipts.reconcileLaunch(a, p, now, verify);
 const observedAt = '2026-12-19T12:00:09.000Z';
 const savedAt = '2026-12-19T12:00:00.000Z';
 const startedAt = '2026-12-19T12:00:01.000Z';
@@ -82,7 +87,7 @@ const peer = (status = 'running') => ({
         runtimeMode: 'full-access', worktreePath, latestRunId: runId,
         activeRunId: status === 'running' ? runId : null,
         pendingRequestCount: 0, pendingBackgroundTasks: [],
-        runCount: 1, itemCount: 1, settled: status !== 'running',
+        runCount: 1, itemCount: 1, settled: false,
       },
       recentRuns: [{
         runId, ordinal: 1, status, providerInstanceId: 'antigravity',
@@ -115,7 +120,7 @@ const receipt = () => ({
   marker: 'placement-marker-one', result: taskStatus(),
 });
 const projection = (status = 'running') => ({
-  now, receipt: receipt(), task: taskStatus(status), peer: peer(status),
+  receipt: receipt(), task: taskStatus(status), peer: peer(status),
   witnesses: { inputs: inputs() },
 });
 const search = (scope, records = []) => ({
@@ -123,7 +128,7 @@ const search = (scope, records = []) => ({
   pages: [{ cursor: null, nextCursor: null, records }],
 });
 const histories = () => ({
-  now, parentHistory: search(parent),
+  parentHistory: search(parent),
   peerHistory: search({ environmentId: env, projectId, label }),
 });
 const unresolved = {
@@ -237,6 +242,22 @@ test('drift identifies only the original task', () => {
   expect(compareInitial(attempt(), p).cancel).toBeNull();
 });
 
+test('repair: a wrong peer read cannot identify a cancel task', () => {
+  const p = projection();
+  const { thread } = details(p);
+  thread.threadId = 'different-thread';
+  thread.link = link(env, thread.threadId);
+  thread.delegatedFrom.threadId = 'different-parent';
+  expect(compareInitial(attempt(), p)).toMatchObject({
+    ...unresolved, cancel: null,
+  });
+  thread.threadId = threadId;
+  thread.link = link(env, threadId);
+  expect(compareInitial(attempt(), p).cancel).toEqual({
+    taskId, threadId, environmentId: env,
+  });
+});
+
 function review() {
   const a = attempt();
   a.target.role = 'review';
@@ -340,6 +361,28 @@ test('unsuffixed execution can use observed effort', () => {
   expect(compareFinal(attempt(), p).ok).toBe(false);
 });
 
+for (const [name, override] of [
+  ['stale', { observedAt: '2026-12-19T11:58:00.000Z' }],
+  ['unbound', { runId: 'other-run' }],
+]) {
+  test(`repair: ${name} execution evidence is unknown`, () => {
+    const execution = {
+      ...evidenceId, source: 'provider-turn', model: 'gemini-4-neon',
+      effort: 'high', providerInstanceId: 'antigravity', ...override,
+    };
+    const initial = projection();
+    initial.witnesses.execution = execution;
+    const final = finalProjection();
+    final.witnesses.execution = execution;
+    const liveCheck = compareInitial(attempt(), initial);
+    const finalCheck = compareFinal(attempt(), final);
+    expect(termState(liveCheck, 'execution')).toBe('unknown');
+    expect(liveCheck.cancel).toBeNull();
+    expect(termState(finalCheck, 'execution')).toBe('unknown');
+    expect(finalCheck.ok).toBe(false);
+  });
+}
+
 function stoppedProjection() {
   const p = projection('cancelled');
   p.cancellation = {
@@ -359,6 +402,16 @@ test('fresh peer stop and settled effects verify cancellation', () => {
     ok: true, state: 'stopped', settledEffects: true,
     release: false, retry: false, grantsAuthority: false,
   });
+});
+
+test('repair: stopped effects are independent of sidebar state', () => {
+  const p = stoppedProjection();
+  expect(verifyRemoteCancel(attempt(), p)).toMatchObject({
+    ok: true, state: 'stopped', settledEffects: true,
+  });
+  details(p).thread.settled = true;
+  delete p.witnesses.effects;
+  expect(verifyRemoteCancel(attempt(), p)).toMatchObject(unresolved);
 });
 
 for (const [name, change] of [
@@ -510,7 +563,7 @@ test('affirmative nonlaunch needs an independent final verifier',
       .toMatchObject(unresolved);
   });
 
-test('remote CLI reads files and distinguishes exits', () => {
+function diskCLI() {
   const script = new URL(
     '../../skills/axstack/scripts/launch-check.js', import.meta.url,
   ).pathname;
@@ -518,24 +571,61 @@ test('remote CLI reads files and distinguishes exits', () => {
   const dir = makeTempDir(`${tmp}/receipts-cli-`);
   const request = `${dir}/attempt.json`;
   const projected = `${dir}/projection.json`;
-  const cli = (mode, p) => {
-    writeFileSync(projected, JSON.stringify(p));
+  const cli = (mode, p, a = attempt(), encode = JSON.stringify) => {
+    writeFileSync(request, a instanceof Uint8Array ? a : encode(a));
+    writeFileSync(projected, encode(p));
     return Bun.spawnSync([process.execPath, script, mode,
       '--request', request, '--projection', projected, '--json']);
   };
-  writeFileSync(request, JSON.stringify(attempt()));
+  return cli;
+}
+
+for (const [mode, p] of [
+  ['compare-final', finalProjection()],
+  ['verify-remote-cancel', stoppedProjection()],
+]) {
+  test(`repair: the CLI rejects old ${mode} evidence`, () => {
+    const result = diskCLI()(mode, { ...p, now });
+    expect(result.exitCode, mode).toBe(2);
+    const report = JSON.parse(result.stdout.toString());
+    expect(report).toMatchObject(unresolved);
+  });
+}
+
+test('repair: only the caller clock dates captured evidence', () => {
+  const later = '2026-12-19T13:00:10.000Z';
+  const complete = { ...finalProjection(), now };
+  const stopped = { ...stoppedProjection(), now };
+  expect(receipts.compareFinal(attempt(), complete, now).ok).toBe(true);
+  expect(receipts.compareFinal(attempt(), complete, later))
+    .toMatchObject(unresolved);
+  expect(receipts.verifyRemoteCancel(attempt(), stopped, later))
+    .toMatchObject(unresolved);
+  const catalog = { ...lateSearch(discovered()), now };
+  expect(receipts.reconcileLaunch(attempt(), catalog, later))
+    .toMatchObject(unresolved);
+});
+
+test('remote CLI reads files and distinguishes exits', () => {
+  const cli = diskCLI();
+  const shift = Date.now() - Date.parse(now);
+  const encode = (value) => JSON.stringify(value, (_key, field) =>
+    typeof field === 'string' && field.startsWith('2026-12-19T')
+      ? new Date(Date.parse(field) + shift).toISOString() : field);
   for (const [mode, p, state] of [
     ['compare-initial', projection(), 'live'],
     ['compare-final', finalProjection(), 'terminal'],
     ['verify-remote-cancel', stoppedProjection(), 'stopped'],
   ]) {
-    const result = cli(mode, p);
+    const result = cli(mode, { ...p, now: '1970-01-01T00:00:00.000Z' },
+      attempt(), encode);
     expect(result.exitCode).toBe(0);
     expect(JSON.parse(result.stdout.toString())).toMatchObject({
       mode, state, grantsAuthority: false,
     });
   }
   expect(cli('compare-final', projection()).exitCode).toBe(2);
-  writeFileSync(request, Uint8Array.of(0xff));
-  expect(cli('compare-initial', projection()).exitCode).toBe(1);
+  const invalid = Uint8Array.of(0xff);
+  const result = cli('compare-initial', projection(), invalid);
+  expect(result.exitCode).toBe(1);
 });
