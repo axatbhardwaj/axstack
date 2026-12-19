@@ -47,6 +47,22 @@ function hostName(card) {
   return typeof card.host === 'string' && card.host !== '' ? card.host : '_invalid';
 }
 
+function hostRows(card, observation, { tasks, nowMs, maxAgeMs }) {
+  const host = hostName(card);
+  const rows = [];
+  for (const task of tasks) {
+    let input;
+    try {
+      input = JSON.stringify({ card, observation, task, nowMs, maxAgeMs });
+    } catch {
+      return tasks.map(task => ({ host, task, state: 'unknown', reason: 'malformed input' }));
+    }
+    const { state, reason } = classify(input);
+    rows.push({ host, task, state, reason });
+  }
+  return rows;
+}
+
 export function main(args) {
   if (args.length === 1 && args[0] === '--help') {
     console.log(help);
@@ -54,15 +70,11 @@ export function main(args) {
   }
   try {
     const opts = options(args);
-    const { nowMs, maxAgeMs } = opts;
     const { hosts = [] } = readSnapshot(opts.snapshot);
     const rows = [];
     for (const { card, observation } of hosts) {
       if (opts.host && card.host !== opts.host) continue;
-      for (const task of opts.tasks) {
-        const { state, reason } = classify(JSON.stringify({ card, observation, task, nowMs, maxAgeMs }));
-        rows.push({ host: hostName(card), task, state, reason });
-      }
+      rows.push(...hostRows(card, observation, opts));
     }
     if (opts.json) console.log(JSON.stringify({ rows }));
     else for (const { host, task, state, reason } of rows) {

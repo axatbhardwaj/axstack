@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { planArchifyRelease } from '../../src/archify-legacy.js';
 import { writeAtomic } from '../../src/installer.js';
@@ -59,6 +59,42 @@ for (const change of ['tracked', 'untracked', 'ignored', 'head']) {
     expect(f.logs.at(-1)).toContain('kept');
   });
 }
+
+test('legacy release checks the dirty copy with an allowlisted Git environment', async () => {
+  const f = seeded();
+  const changed = `${f.copy}/archify/LICENSE`;
+  writeFileSync(changed, 'edited');
+  const overrides = {
+    GIT_DIR: `${f.repo}/.git`,
+    GIT_WORK_TREE: f.repo,
+    GIT_CONFIG_GLOBAL: `${f.root}/gitconfig`,
+    AXSTACK_TEST_CHILD_ENV: 'fixture-only',
+  };
+  const before = Object.keys(overrides).map((key) => [key, Bun.env[key]]);
+  const spawnSync = Bun.spawnSync;
+  const forwarded = [];
+  const spy = spyOn(Bun, 'spawnSync').mockImplementation((args, options) => {
+    const leaked = Object.keys(overrides).filter((key) => key in (options?.env ?? Bun.env));
+    if (leaked.length) {
+      forwarded.push(...leaked);
+      throw new Error('test blocked inherited Git child environment');
+    }
+    return spawnSync(args, options);
+  });
+  try {
+    Object.assign(Bun.env, overrides);
+    await (await f.release()).finish();
+  } finally {
+    spy.mockRestore();
+    for (const [key, value] of before) {
+      if (value === undefined) delete Bun.env[key];
+      else Bun.env[key] = value;
+    }
+  }
+  expect(forwarded).toEqual([]);
+  expect(readFileSync(changed, 'utf8')).toBe('edited');
+  expect(f.logs.at(-1)).toContain('copy has tracked, untracked, or ignored changes');
+});
 
 for (const gap of ['copy', 'owners', 'git']) {
   test(`legacy release reports missing ${gap} safely`, async () => {
