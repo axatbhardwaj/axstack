@@ -1,6 +1,4 @@
 {
-  "stops": [
-    "tests/workflows/prose-budget.json",
-    "tests/workflows/prose-size.test.js"
-  ]
+  "stops": [],
+  "allowPolicyMerge": true
 }

@@ -11,12 +11,13 @@ import { reviewBudget, reviewOverrun } from './review-budget.js';
 import { gitArgv, gitEnv } from './git-argv.js';
 
 const authStops = ['**/*auth*', '**/*auth*/**'];
+const policyPath = '.axstack/stops.json';
 const builtinStops = [
   '**/migrations/**', '**/migration/**', '**/*migration*', '**/*migration*/**',
   ...authStops, '**/*secret*', '**/*secret*/**', '**/*.env', '**/*.env.*',
   '**/billing/**', '**/payment*/**', '**/wallet*/**', '**/swap*/**', '**/bridge*/**',
   '**/prod/**', '**/production/**', '**/*.prod.*', '**/deploy/prod*', '**/deploy/prod*/**',
-  '.axstack/stops.json',
+  policyPath,
 ];
 
 export const matchGlob = (pattern, path) => new Bun.Glob(pattern).match(path);
@@ -27,7 +28,7 @@ const list = value => value.split(',').map(item => item.trim()).filter(Boolean);
 const MAX_COMMITS = 40;
 const MAX_CHANGED_LINES = 1500;
 
-function stopPaths(paths, stops, excludeStops) {
+function stopPaths(paths, stops, excludeStops, allowPolicyMerge) {
   const patterns = [...new Set([...builtinStops, ...stops])];
   const matches = [], excluded = [], blockedPaths = [];
   for (const path of paths) {
@@ -35,8 +36,9 @@ function stopPaths(paths, stops, excludeStops) {
     const matched = patterns.filter(pattern => matchGlob(pattern, path)
       && (hasAuth || !authStops.includes(pattern) || stops.includes(pattern)));
     if (!matched.length) continue;
-    const exemptions = excludeStops.filter(pattern => matchGlob(pattern, path));
-    const restricted = path === '.axstack/stops.json' || matched.some(pattern => stops.includes(pattern));
+    const policyEdit = path === policyPath;
+    const exemptions = policyEdit ? [] : excludeStops.filter(pattern => matchGlob(pattern, path));
+    const restricted = (policyEdit && !allowPolicyMerge) || matched.some(pattern => stops.includes(pattern));
     if (restricted) blockedPaths.push(path);
     if (exemptions.length && !restricted) excluded.push({ path, patterns: exemptions });
     else matches.push({ path, patterns: matched });
@@ -254,10 +256,10 @@ function crossLabReview(pr, head, budget) {
 
 /** Evaluate one resolved Git comparison and its optional saved PR metadata. */
 export function evaluatePrGate({ paths, base, head, repo, scope, evidence, pr = null, stops = [], excludeStops = [], security = false,
-  afterCouncil = false, effect = undefined, comparisonError = '', hygiene = null }) {
+  allowPolicyMerge = false, afterCouncil = false, effect = undefined, comparisonError = '', hygiene = null }) {
   const unknownPaths = comparisonError ? fact('unknown', { reason: comparisonError }) : null;
   const ambiguous = scope && !scope.digest ? fact('unknown', { reason: 'no unique merge-base', bases: scope.bases }) : null;
-  const stopped = unknownPaths ?? stopPaths(paths, stops, excludeStops);
+  const stopped = unknownPaths ?? stopPaths(paths, stops, excludeStops, allowPolicyMerge === true);
   const budget = reviewBudget(security || !!stopped.evidence.matches?.length, afterCouncil);
   const unknownRoundBudget = security ? null : unknownPaths;
   const local = !pr && !evidence ? fact('n/a', { reason: 'no --pr-file or --evidence supplied' }) : null;
@@ -308,7 +310,9 @@ ${scopeHelp.replace(/^/gm, '           ')}
            Sweeper brief (axstack dispatch --role axstack-sweeper --purpose maintenance --tokens N, N <= 80000):
 ${sweeperBrief.replace(/^/gm, '             ')}
 --stops    Read {"stops":[...],"excludeStops":[...]} (default: .axstack/stops.json in the resolved base commit).
-           Optional exclusions apply only to built-ins, never explicit stops or .axstack/stops.json.
+           Exclusions apply only to built-ins other than the policy file. Explicit stops always win.
+           Policy edits require enhanced review. Only the resolved base policy can opt in to agent
+           merges with "allowPolicyMerge": true. With --stops, the policy-file hold stays in force.
 --effect   Trusted driver assessment: below-staging | staging-or-higher | live | unknown.
            With --pr-file, missing or unknown holds. Include releases on any branch under live.
 --security Review cap 3 instead of 2. Sensitive paths imply this even without a repository hold.
@@ -500,9 +504,8 @@ function readObject(file) {
 }
 
 function baseStops(repo, base) {
-  const path = '.axstack/stops.json';
-  if (!git(repo, 'ls-tree', '-z', '--name-only', base, '--', path)) return { stops: [] };
-  const blob = `${base}:${path}`;
+  if (!git(repo, 'ls-tree', '-z', '--name-only', base, '--', policyPath)) return { stops: [] };
+  const blob = `${base}:${policyPath}`;
   return parseObject(git(repo, 'show', blob), blob);
 }
 
@@ -520,7 +523,8 @@ export function main(argv) {
     const mergeBase = merge.exitCode === 0 && !merge.signalCode ? merge.stdout.toString().trim() : null;
     const comparisonError = mergeBase ? '' : merge.stderr.toString().trim() || 'no common ancestor';
     const comparison = mergeBase ? compareHistory(repo, mergeBase, head, !!args['--allow-large']) : { paths: [] };
-    const { stops, excludeStops = [] } = args['--stops'] ? readObject(args['--stops']) : baseStops(repo, base);
+    const override = args['--stops'];
+    const { stops, excludeStops = [], allowPolicyMerge } = override ? readObject(override) : baseStops(repo, base);
     for (const [name, patterns] of Object.entries({ stops, excludeStops })) {
       if (!Array.isArray(patterns) || !patterns.every(pattern => typeof pattern === 'string' && pattern.trim())) {
         throw Error(`${name} must be an array of non-empty glob strings`);
@@ -530,6 +534,7 @@ export function main(argv) {
     const evidence = args['--evidence'] ? readObject(args['--evidence']) : undefined;
     const scope = pr || evidence ? packetScope(repo, base, head) : undefined;
     const facts = evaluatePrGate({ ...comparison, repo, scope, evidence, base, head, stops, excludeStops, pr, comparisonError,
+      allowPolicyMerge: !override && allowPolicyMerge,
       security: args['--security'], afterCouncil: args['--after-council'], effect: args['--effect'] });
     console.log(JSON.stringify({ base, head, mergeBase, ...facts }, null, args['--json'] ? 0 : 2));
     return facts.summary.fail || facts.summary.unknown ? 2 : 0;

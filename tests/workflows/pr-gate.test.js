@@ -6,7 +6,8 @@ import { audited } from './scope-audit-fixture.js';
 
 const root = `${import.meta.dir}/../..`;
 const cli = `${root}/skills/axstack/scripts/pr-gate.js`;
-const repoStops = `${root}/.axstack/stops.json`;
+const policyPath = '.axstack/stops.json';
+const repoStops = `${root}/${policyPath}`;
 const owned = mkdtempSync(`${process.env.TMPDIR || '/tmp'}/pr-gate-`);
 const repo = `${owned}/repo`;
 const moved = 'tests/workflows/prose-budget.json';
@@ -232,7 +233,9 @@ test('CI freshness rejects malformed runs before filtering by event or head', ()
 });
 
 test('built-in and explicit repository stops report exact paths and globs, including moved and deleted files', () => {
-  const result = facts('HEAD', undefined, '--stops', repoStops);
+  const policy = `${owned}/rename-stops.json`;
+  writeFileSync(policy, JSON.stringify({ stops: [moved, deleted] }));
+  const result = facts('HEAD', undefined, '--stops', policy);
   expect(result.code, result.stderr).toBe(2);
   const term = result.data.terms['stop-paths'];
   expect(term.status).toBe('fail');
@@ -432,10 +435,10 @@ test.each([
   expect(term.evidence.matches[0].patterns).toContain(pattern);
 });
 
-test('repository stops leave sandbox paths to agents and keep the prose budget files', () => {
+test('Axstack leaves sandbox and prose budget paths eligible for agent merges', () => {
   const stops = JSON.parse(readFileSync(repoStops, 'utf8')).stops;
-  expect(stops).toEqual(['tests/workflows/prose-budget.json', 'tests/workflows/prose-size.test.js']);
-  for (const path of ['skills/axstack/sandbox', 'skills/axstack/sandbox/run.js', 'tests/workflows/sandbox-suite/fixtures/example.js']) {
+  expect(stops).toEqual([]);
+  for (const path of [moved, deleted, 'skills/axstack/sandbox/run.js', 'tests/workflows/sandbox-suite/fixtures/example.js']) {
     const term = evaluatePrGate({ paths: [path], head: safe, stops }).terms['stop-paths'];
     expect(term.status).toBe('pass');
     expect(term.evidence.matches).toEqual([]);
@@ -518,7 +521,7 @@ test('unrelated histories give unknown path evidence and exit 2', () => {
   expect(result.data.terms['stop-paths'].evidence.reason).toMatch(/ancestor|merge.base/i);
 });
 
-test('base and explicit exclusions apply only to built-ins, never explicit stops or policy itself', () => {
+test('exclusions preserve explicit stops and the default policy hold', () => {
   const policy = { stops: ['auth.ts'], excludeStops: ['**/*auth*', 'billing/**', '.axstack/**'] };
   const path = '.axstack/stops.json';
   git('checkout', '--detach', '-q', base);
@@ -535,6 +538,64 @@ test('base and explicit exclusions apply only to built-ins, never explicit stops
   }
   writeFileSync(override, JSON.stringify({ stops: [], excludeStops: [''] }));
   expect(facts(safe, undefined, '--stops', override).code).toBe(1);
+});
+
+test('trusted base policy permits edits while preserving enhanced independent review and fresh CI', () => {
+  git('checkout', '--detach', '-q', base);
+  put(policyPath, JSON.stringify({ stops: [], excludeStops: ['**'], allowPolicyMerge: true }));
+  const trusted = commit('chore: configure policy merge');
+  put(policyPath, JSON.stringify({ stops: [policyPath], allowPolicyMerge: false }));
+  const changed = commit('chore: edit policy');
+  git('checkout', '--detach', '-q', risk);
+
+  const file = `${owned}/policy-pr.json`;
+  const proof = complete(trusted, changed, 3, 'google');
+  const checkPolicy = pr => {
+    writeFileSync(file, JSON.stringify(pr));
+    return compare(trusted, changed, repo, '--pr-file', file, ...proof.flags, ...below);
+  };
+  const result = checkPolicy(proof.pr);
+  expect(result.data.terms['stop-paths']).toMatchObject({ status: 'pass', evidence: {
+    matches: [{ path: policyPath }], excluded: [], blockedPaths: [],
+  } });
+  expect(result.data.terms['cross-lab-review'].evidence.maxRounds).toBe(3);
+  expect(result.code, result.stderr).toBe(0);
+
+  const override = compare(trusted, changed, repo, '--stops', repoStops);
+  expect(override.code).toBe(2);
+  expect(override.data.terms['stop-paths'].evidence.blockedPaths).toEqual([policyPath]);
+
+  const selfReview = checkPolicy({ ...proof.pr, authorLabs: ['google'] });
+  expect(selfReview.code).toBe(2);
+  expect(selfReview.data.terms['cross-lab-review'].status).toBe('fail');
+  const staleCI = checkPolicy({ ...proof.pr, ciRuns: [ciRun(changed, base)] });
+  expect(staleCI.code).toBe(2);
+  expect(staleCI.data.terms['ci-fresh'].status).toBe('fail');
+});
+
+test('only boolean true in base can lift the policy hold and explicit stops take precedence', () => {
+  git('checkout', '--detach', '-q', base);
+  const permissive = { stops: [], excludeStops: ['**'], allowPolicyMerge: true };
+  const override = `${owned}/permissive-stops.json`;
+  writeFileSync(override, JSON.stringify(permissive));
+  put(policyPath, JSON.stringify(permissive));
+  const head = commit('chore: opt in from head');
+  const held = result => {
+    expect(result.code, result.stderr).toBe(2);
+    expect(result.data.terms['stop-paths']).toMatchObject({ status: 'fail', evidence: {
+      matches: [{ path: policyPath }], excluded: [], blockedPaths: [policyPath],
+    } });
+  };
+  held(compare(base, head));
+  held(compare(base, head, repo, '--stops', override));
+  git('checkout', '--detach', '-q', base);
+  for (const allowPolicyMerge of [undefined, false, null, 1, 'true', [], {}]) {
+    put(policyPath, JSON.stringify({ ...permissive, allowPolicyMerge }));
+    held(compare(commit('chore: configure non-opt-in policy'), head));
+  }
+  put(policyPath, JSON.stringify({ ...permissive, stops: ['.axstack/**'] }));
+  held(compare(commit('chore: stop policy changes explicitly'), head));
+  git('checkout', '--detach', '-q', risk);
 });
 
 test('PR description, reviewers and queue enforce their independent limits only when supplied', () => {
