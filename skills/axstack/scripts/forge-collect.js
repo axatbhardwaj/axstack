@@ -47,7 +47,9 @@ Live and offline reads use the same CheckRun fields.
               repos/<owner>/<name>/actions/runs?event=pull_request&head_sha=<head>&per_page=100
               for a valid head. For the highest run id per workflow name it also
               reads actions/runs/<id>/attempts/<attempt>/jobs?per_page=100 and
-              actions/jobs/<jobId>/logs for one completed or in-progress job.
+              actions/jobs/<jobId>/logs for completed non-skipped jobs.
+              It reads at most three logs per workflow, because each log
+              costs a separate API request.
 --input FILE  Offline mode. Reads strict UTF-8 JSON without BOM (- for stdin):
               {pullRequest: <first read>, recheck: <re-read>, actions?: {
                 runs: <runs listing>, jobs: {"<runId>": <attempt jobs listing>},
@@ -68,8 +70,8 @@ It adds baseTipOid (the current base ref target or null), ciRuns (rows of
 {workflow, event, id, attempt, headSha, testedBaseSha}) and ciRunsTruncated
 (true if a complete valid runs listing was unavailable). Live mode without
 --ci-runs and offline mode without Actions input set ciRuns to null.
-testedBaseSha comes from a matching checkout Merge line in
-the latest attempt's job log and is null when that evidence is unavailable.
+testedBaseSha comes from matching checkout Merge lines in the latest attempt's
+sampled job logs. It is null if no log proves the base or the logs disagree.
 Only stable reads checked against a request supply prFile.url, because offline
 input alone cannot verify the intended PR. Author labs are not forge facts, so
 prFile omits authorLabs. Truncated lists keep their truncation flag, checks from a commit
@@ -436,9 +438,11 @@ function mergeState(pr) {
 }
 
 const NO_CI_RUNS = { ciRuns: null, ciRunsTruncated: true };
+const MAX_JOB_LOGS = 3;
 
 function testedBaseFromLog(log, headSha) {
-  if (typeof log !== 'string') return null;
+  // Undefined means no evidence. Null means conflicting checkout lines.
+  if (typeof log !== 'string') return undefined;
   const checkout = /^(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z )?HEAD is now at (\S+ Merge\b.*)$/;
   let mergeLine;
   for (const line of log.replace(/^\uFEFF/, '').split(/\r?\n/)) {
@@ -448,16 +452,23 @@ function testedBaseFromLog(log, headSha) {
     mergeLine = candidate;
   }
   const merge = /^[a-f0-9]{4,40} Merge ([a-f0-9]{40}) into ([a-f0-9]{40})$/.exec(mergeLine ?? '');
-  return merge?.[1] === headSha ? merge[2] : null;
+  return merge?.[1] === headSha ? merge[2] : undefined;
 }
 
-function jobIdForRun(response, run) {
+function testedBaseForRun(response, run, logFor) {
   if (failure(response) || !Array.isArray(response?.jobs)) return null;
-  const job = response.jobs.find(job => record(job) && positiveInteger(job.id)
-    && ['completed', 'in_progress'].includes(job.status)
+  const jobs = response.jobs.filter(job => record(job) && positiveInteger(job.id)
+    && job.status === 'completed' && job.conclusion !== 'skipped'
     && (!Object.hasOwn(job, 'run_id') || job.run_id === run.id)
     && (!Object.hasOwn(job, 'run_attempt') || job.run_attempt === run.attempt));
-  return job?.id ?? null;
+  let testedBaseSha = null;
+  for (const { id } of jobs.slice(0, MAX_JOB_LOGS)) {
+    const base = testedBaseFromLog(logFor(id), run.headSha);
+    if (base === undefined) continue;
+    if (base === null || (testedBaseSha !== null && testedBaseSha !== base)) return null;
+    testedBaseSha = base;
+  }
+  return testedBaseSha;
 }
 
 const ACTIONS_PAGE_SIZE = 100;
@@ -480,8 +491,7 @@ function ciEvidence(head, listing, jobsFor, logFor) {
     if ((latest.get(run.workflow)?.id ?? 0) < run.id) latest.set(run.workflow, run);
   }
   for (const run of latest.values()) {
-    const jobId = jobIdForRun(jobsFor(run), run);
-    if (jobId !== null) run.testedBaseSha = testedBaseFromLog(logFor(jobId), run.headSha);
+    run.testedBaseSha = testedBaseForRun(jobsFor(run), run, logFor);
   }
   return { ciRuns, ciRunsTruncated };
 }
