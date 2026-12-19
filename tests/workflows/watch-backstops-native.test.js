@@ -348,6 +348,85 @@ test('owner parking during delivery prevents the child wake', () => {
   expect(replayed.childMessages[0]).toEqual([]);
 });
 
+const firstTick = '2026-11-27T00:00:05.000Z';
+const secondTick = '2026-11-27T00:05:05.000Z';
+
+function expectGapWake(replayed, at) {
+  const wakes = replayed.agents.filter((agent) => agent.at === at);
+  expect(wakes.map(({ options }) => options.thread.threadId))
+    .toEqual([replayed.ownerId]);
+  expect(wakes[0].options.brief.split('\n')).toEqual([
+    `AXSTACK-WAKE axstack-watch-backstops@2 run ${replayed.runId}`,
+    `Owner ${replayed.ownerId} slot 1`,
+  ]);
+}
+
+for (const prefix of ['wake-slot-', 'wake-readback-']) {
+  test('unreadable history in ' + prefix + ' sends only an owner gap wake', () => {
+    const replayed = replay({
+      rounds: 2, writer: true, children: [{ hold: 'read' }],
+      hideDuringStep: { prefix, nth: 1, messagesOnly: true },
+    });
+    expectGapWake(replayed, firstTick);
+    const resumed = replayed.agents.filter(({ at }) => at === secondTick);
+    expect(resumed.map(({ options }) => options.thread.threadId))
+      .toEqual([replayed.ownerId, replayed.childIds[0]]);
+    expect(resumed[0].options.brief).toContain('Screen ' + replayed.childIds[0]);
+  });
+}
+
+test('a missing owner projection defers the bounce until its screen arrives', () => {
+  const replayed = replay({
+    rounds: 2, writer: true, children: [{ hold: 'read' }],
+    hideDuringStep: { prefix: 'wake-readback-', nth: 1 },
+  });
+  expect(replayed.agents.filter(({ at }) => at === firstTick)).toEqual([]);
+  expect(replayed.agents.map(({ options }) => options.thread.threadId))
+    .toEqual([replayed.ownerId, replayed.childIds[0]]);
+  expect(replayed.ownerMessages[0]).toContain('Screen ' + replayed.childIds[0]);
+});
+
+test('an activity gap with a child sends a single IDs-only wake', () => {
+  const replayed = replay({ activityGap: true, children: [{ hold: 'read' }] });
+  expectGapWake(replayed, firstTick);
+  expect(replayed.slots[0].keys).toEqual([]);
+  expect(replayed.childMessages[0]).toEqual([]);
+});
+
+test('a replacement run with unreadable history cannot repeat sent keys', () => {
+  const replayed = replay({
+    failAck: true, rerun: 1, replaceRun: true, children: [{ hold: 'push' }],
+    hideDuringStep: { prefix: 'wake-slot-', nth: 1, attempt: 2, messagesOnly: true },
+  });
+  expect(replayed.results[0].reason).toContain('failure after send');
+  expect(replayed.result.decision).toBe('complete');
+  expect(replayed.ownerMessages).toHaveLength(2);
+  expect(replayed.ownerMessages[1].split('\n')).toHaveLength(2);
+  expect(keys(replayed, 'Screen')).toHaveLength(1);
+  expect(keys(replayed, 'Card')).toHaveLength(1);
+});
+
+test('a native send receipt preserves its key when readback loses the window', () => {
+  const replayed = replay({
+    rounds: 2, writer: true, trimHistory: true, children: [{ hold: 'push' }],
+    dropHistoryAfterSend: true,
+  });
+  expect(replayed.result.decision).toBe('complete');
+  expect(keys(replayed, 'Screen')).toHaveLength(1);
+  expect(keys(replayed, 'Card')).toHaveLength(1);
+});
+
+test('unknown owner history at child recheck delays a confirmed bounce', () => {
+  const replayed = replay({
+    rounds: 3, writer: true, dropChildDuringDelivery: true,
+    children: [{ hold: 'read' }],
+    hideDuringStep: { prefix: 'recheck-child-', nth: 2, messagesOnly: true },
+  });
+  expect(replayed.childMessages[0]).toHaveLength(1);
+  expect(replayed.agents.at(-1).at).toBe('2026-11-27T00:10:05.000Z');
+  expect(keys(replayed, 'Screen')).toHaveLength(1);
+});
+
 test('an unsent card is recomputed after owner history becomes readable', () => {
   const replayed = replay({
     rounds: 2, children: [{ hold: 'push' }, {}],
