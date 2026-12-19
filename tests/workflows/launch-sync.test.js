@@ -135,6 +135,15 @@ test('the sync adds no net prose to t3-runtime.md', () => {
   expect(readFileSync(runtimePath).byteLength).toBeLessThanOrEqual(MAIN_RUNTIME_BYTES);
 });
 
+test('runtime guidance keeps colocation and the current driver checks', () => {
+  const runtime = readFileSync(runtimePath, 'utf8');
+  expect(runtime).toContain('Colocate workers pending rollout.');
+  expect(runtime).toContain('`axstack load --json`');
+  expect(runtime).toContain('`t3_environment_links`, project');
+  expect(runtime).not.toContain('worker-placement.md');
+  expect(cancelsAndNamesTask(stepFour())).toBe(true);
+});
+
 test('a mismatched launch is cancelled, verified and left as an open decision naming the task', () => {
   expect(namedSync(stepFour())).toEqual(SYNC);
   const dir = tempDir();
