@@ -117,7 +117,7 @@ function complete(from, head, round = 1, lab = 'anthropic') {
     verdict: 'one', splitPoints: [], reason: 'one fixture change',
   } }));
   const body = `<!-- axstack-review r=${round} sha=${head} lab=${lab} base=${from} scope=full digest=${digest} -->`;
-  return { pr: { url, ...metadata(head), baseRefOid: from, baseTipOid: from, ciRuns: [ciRun(head, from)],
+  return { pr: { url, ...metadata(head), baseRefOid: from, baseTipOid: from, ciRuns: [ciRun(head, from)], ciRunsTruncated: false,
     comments: [{ body }] }, flags: ['--evidence', file] };
 }
 
@@ -179,8 +179,22 @@ test('fresh CI passes for the latest pull_request run per workflow and exact hea
   } });
 });
 
+test.each([
+  { truncated: true, ciRunsTruncated: false },
+  { ciRunsTruncated: 'true' }, { ciRunsTruncated: 1 }, { ciRunsTruncated: null }, {},
+])('CI freshness requires complete snapshot flags (%j)', flags => {
+  const term = facts(safe, { baseTipOid: base, ciRuns: [ciRun(safe, base)], ...flags }).data.terms['ci-fresh'];
+  expect(term.status).toBe('unknown');
+});
+
+test('CI freshness rejects a whitespace-only workflow name', () => {
+  const ciRuns = [ciRun(safe, base, { workflow: ' ' })];
+  const term = facts(safe, { baseTipOid: base, ciRuns, ciRunsTruncated: false }).data.terms['ci-fresh'];
+  expect(term).toMatchObject({ status: 'unknown', evidence: { reason: 'malformed CI run' } });
+});
+
 test('CI freshness is unknown when evidence is truncated, missing, or for another head or event', () => {
-  const pr = { baseTipOid: base, ciRuns: [ciRun(safe, base)] };
+  const pr = { baseTipOid: base, ciRuns: [ciRun(safe, base)], ciRunsTruncated: false };
   for (const change of [
     { ciRunsTruncated: true }, { ciRuns: undefined }, { ciRuns: {} }, { ciRuns: [null] },
     { ciRuns: [ciRun(safe, base, { id: 1 }), ciRun(safe, undefined, { id: 2 })] },
@@ -212,7 +226,7 @@ test('CI freshness rejects malformed runs before filtering by event or head', ()
     { testedBaseSha: [base] }, { testedBaseSha: `${base}\n` },
   ]) {
     const ciRuns = [ciRun(safe, base), ciRun(risk, base, { event: 'push', ...change })];
-    const term = facts(safe, { baseTipOid: base, ciRuns }).data.terms['ci-fresh'];
+    const term = facts(safe, { baseTipOid: base, ciRuns, ciRunsTruncated: false }).data.terms['ci-fresh'];
     expect(term.status, JSON.stringify(change)).toBe('unknown');
   }
 });
