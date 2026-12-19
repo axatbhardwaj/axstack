@@ -8,8 +8,8 @@ import { FILES, contextFiles, requireSafe } from './context-files.js';
 import { observeInventory } from './context-inventory.js';
 import { decodeJournal } from './context-journal.js';
 import {
-  PENDING, atDirectory, directoryNames, finishWriter, internalStages,
-  nameOf, parentOf,
+  ContextRecoveryError, PENDING, atDirectory, directoryNames, finishWriter,
+  internalStages, nameOf, parentOf,
 } from './context-lock.js';
 import { BACKUPS, sameFile } from './context-state.js';
 import { hashContent } from './manifest.js';
@@ -132,7 +132,7 @@ function collect(home, journal, tolerant) {
   try {
     files = contextFiles(home);
   } catch {
-    throw new Error('Cannot safely observe HOME');
+    throw new ContextRecoveryError('Cannot safely observe HOME');
   }
   const paths = journal.entries.map(row => row.path);
   const dirs = journal.dirs.map(row => row.path);
@@ -140,7 +140,13 @@ function collect(home, journal, tolerant) {
   try {
     return observeInventory(files, paths, dirs, sync);
   } catch (error) {
-    if (!tolerant || sync) throw error;
+    if (!tolerant || sync) {
+      const gap = [...paths, ...dirs].map(path =>
+        `Cannot safely observe ${path || 'HOME'}`,
+      ).find(message => message === error.message);
+      if (gap) throw new ContextRecoveryError(gap);
+      throw error;
+    }
     // A held live writer can still undo independent entries before returning.
     const observed = { files: new Map(), dirs: new Map(), listings: new Map() };
     for (const [kind, names] of [['files', paths], ['dirs', dirs]]) {
@@ -202,8 +208,10 @@ export function inspectTransaction(home, journal, tolerant = false, expected = j
 
 export function requireImage(observed, expectedState) {
   if (observed.state === expectedState) return;
-  throw new Error(observed.foreign.length ? reconciliation(observed.foreign) :
-    'Context transaction images changed');
+  if (observed.foreign.length) {
+    throw new ContextRecoveryError(reconciliation(observed.foreign));
+  }
+  throw new Error('Context transaction images changed');
 }
 
 export function reconciliation(paths) {
@@ -216,8 +224,17 @@ export function reconciliation(paths) {
 }
 
 export function readJournal(home, raw) {
-  const files = contextFiles(home);
-  return decodeJournal(home, raw, hash => files.read(`${BACKUPS}/${hash}`)?.text);
+  let path = PENDING;
+  try {
+    const files = contextFiles(home);
+    return decodeJournal(home, raw, hash => {
+      // The decoder validates the journal and hash before requesting bytes.
+      path = `${BACKUPS}/${hash}`;
+      return files.read(path)?.text;
+    });
+  } catch {
+    throw ContextRecoveryError.at(path);
+  }
 }
 
 function expectRaw(verifyLock, raw) {
@@ -363,7 +380,7 @@ export function rollbackJournal(home, journal, verify, tolerant = false) {
   for (const row of journal.dirs.toReversed()) {
     if (!row.before) restore(row, true);
   }
-  if (gaps.size) throw new Error(reconciliation([...gaps]));
+  if (gaps.size) throw new ContextRecoveryError(reconciliation([...gaps]));
   requireImage(observe(), 'before');
 }
 
@@ -390,5 +407,11 @@ export function inspectInternalStages(home, writer) {
   const files = contextFiles(home);
   return internalStages(writer.owner.txId)
     .map(path => ({ path, directory: false, images: null }))
-    .filter(stage => readStage(files, stage));
+    .filter(stage => {
+      try {
+        return readStage(files, stage);
+      } catch {
+        throw ContextRecoveryError.at(stage.path);
+      }
+    });
 }
