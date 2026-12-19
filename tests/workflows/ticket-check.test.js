@@ -81,6 +81,18 @@ test('readable names stay quiet even with a version prefix', () => {
   expect(withDiagram(plan)).toMatchObject({ exitCode: 0, err: '' });
 });
 
+// The last name starts with Cyrillic capital Te (U+0422).
+test.each(['ABCD1', 'A1234', 'step-1', 'x2y', 'Т1'])(
+  'boundary name %s stays quiet as a ticket and requirement', (id) => {
+    const plan = single();
+    plan.requirements = [id];
+    plan.tickets = [concept(id, id)];
+    const { exitCode, err } = withDiagram(plan);
+    expect(exitCode).toBe(0);
+    expect(err).toBe('');
+  },
+);
+
 test('one requirement can have two distinct tickets, including a root with no dependencies', () => {
   const { exitCode, out, err } = withDiagram(draft());
   expect(exitCode).toBe(0);
