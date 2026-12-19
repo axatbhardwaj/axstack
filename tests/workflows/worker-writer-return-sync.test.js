@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import {
-  cpSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync,
+  appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { makeTempRoot } from '../installer/helpers.js';
@@ -16,6 +16,10 @@ const hash = (bytes) => Bun.CryptoHasher.hash('sha256', bytes, 'hex');
 const origin = 'https://github.com/example/disposable.git';
 const move = ['new/in.txt', 'old/in.txt'];
 const version = (file) => hash(readFileSync(file));
+const quarantineVersion = (dir) => hash(JSON.stringify([
+  ['placement-quarantine.js', version(dir + 'placement-quarantine.js')],
+  ['lib/strict-input.js', version(dir + 'lib/strict-input.js')],
+]));
 const iso = (ms) => new Date(ms).toISOString();
 const json = (file, value) =>
   writeFileSync(file, JSON.stringify(value), { mode: 0o600 });
@@ -97,7 +101,7 @@ function fixture(paths = move, id = 'writer-move', trusted = scripts, previous) 
     projectId: attempt.target.projectId,
     repository: 'github.com/example/disposable', defaultTip: base,
     exporter: version(transfer),
-    quarantine: version(trusted + 'placement-quarantine.js'),
+    quarantine: quarantineVersion(trusted),
     host: Bun.spawnSync(['/usr/bin/hostname', '-s']).stdout.toString().trim(),
     observedAt: iso(now - 5_000), expiresAt: iso(now + 50_000),
     isolatedAccess: true, commitCount: 1,
@@ -362,6 +366,41 @@ test('a disposable package missing its trusted runner cannot reach final compari
   expect(rejected.stderr.toString()).toContain('placement-transfer.js');
   expect(existsSync(dir + '.placement-return')).toBe(false);
   expect(readdirSync(dir + '/objects/pack')).toEqual([]);
+});
+
+test('a change only to strict-input invalidates the installed quarantine proof', () => {
+  const copy = disposablePackage();
+  const f = fixture(move, 'writer-move', copy);
+  const start = f.begin();
+  const tip = f.commit();
+  const frame = f.peer('export', tip);
+  const dir = f.quarantine();
+  appendFileSync(copy + 'lib/strict-input.js', '\n// Fixture version drift.\n');
+
+  const rejected = f.verify(start, frame, f.projection(tip), dir);
+  expect(rejected.exitCode, rejected.stdout.toString()).toBe(2);
+  expect(report(rejected)).toMatchObject({
+    status: 'hold', reason: 'installed-version-mismatch',
+  });
+  expect(report(rejected).final).toBeUndefined();
+  expect(existsSync(dir + '.placement-return')).toBe(false);
+  expect(packs(dir)).toEqual([]);
+});
+
+test('an entry-only quarantine digest cannot verify writer start', () => {
+  const f = fixture();
+  const frame = f.peer('inspect');
+  const legacy = version(scripts + 'placement-quarantine.js');
+  f.request.proof.quarantine = legacy;
+  f.request.transfer.route.quarantine = legacy;
+  f.request.transfer.route.proof = hash(JSON.stringify(f.request.proof));
+  json(f.requestFile, f.request);
+
+  const rejected = f.start(frame);
+  expect(rejected.exitCode, rejected.stdout.toString()).toBe(2);
+  expect(report(rejected)).toMatchObject({
+    status: 'hold', reason: 'installed-version-mismatch',
+  });
 });
 
 test('an unsettled bounded call retains the quarantine and optional group evidence', () => {
@@ -660,7 +699,9 @@ test('draft guidance follows the shipped command order and retains rollout gates
     expect(draft).toContain(phrase);
   }
   for (const guide of [docs, read('docs/host-operations.md')]) {
-    expect(guide).toContain("Keep workers on their driver's host pending rollout.");
+    expect(guide).toContain(
+      "Keep workers on their driver's host pending rollout, because routes need proof.",
+    );
     expect(guide).not.toContain('worker-placement.md');
   }
   const transferHelp = run(scripts + 'placement-transfer.js',
@@ -678,7 +719,7 @@ test('draft guidance follows the shipped command order and retains rollout gates
   }
   for (const option of ['check-start', 'verify', '--request', '--projection',
     '--frame', '--start', '--git-dir', 'Exit 0', 'Exit 2', 'scratch',
-    '.placement-return']) {
+    '.placement-return', 'lib/strict-input.js', 'no JSON stdout']) {
     expect(verifierHelp.stdout.toString()).toContain(option);
   }
   expect(launchHelp.stdout.toString()).toContain('compare-initial, compare-final');
