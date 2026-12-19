@@ -171,3 +171,8 @@ test('literal comment markers in code do not hide later views', () => {
     expect(check(c4 + sample + '\n' + state + sequence).code).toBe(0);
   }
 });
+
+test('ignore prose inside a second multiline comment', () => {
+  reject(valid.replace('State explains the reservation.', '<!-- a --> <!--\nHidden prose\n-->'),
+    'state diagram needs');
+});
