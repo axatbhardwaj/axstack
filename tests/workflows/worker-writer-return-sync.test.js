@@ -245,7 +245,7 @@ function fixture(paths = move, id = 'writer-move', trusted = scripts, previous) 
     const dir = root + '/' + name;
     mkdirSync(dir, { mode: 0o700 });
     git(dir, 'init', '-q', '--bare', '--template=', '--object-format=sha1');
-    git(dir, 'fetch', '-q', repo, 'refs/heads/main');
+    git(dir, 'fetch', '-q', repo, base);
     return dir;
   };
   const verify = (startFile, frame, witness, dir, file = verifier, env = fixtureEnv) => {
@@ -318,6 +318,105 @@ test('wrong published tip, missing proof and drift each hold before work', () =>
   expect(report(drift)).toMatchObject({ status: 'hold',
     reason: 'initial-comparison-failed', initial: { ok: false } });
   expect(f.git(f.worktree, 'rev-parse', 'HEAD')).toBe(f.base);
+});
+
+function renewProof(f, defaultTip) {
+  const renewed = structuredClone(f.request);
+  const now = Date.now();
+  Object.assign(renewed.proof, {
+    defaultTip, observedAt: iso(now), expiresAt: iso(now + 50_000),
+  });
+  renewed.transfer.route.proof = hash(JSON.stringify(renewed.proof));
+  return renewed;
+}
+
+test.each([['unchanged', false], ['advanced', true]])(
+  'a refreshed default-tip proof verifies the original return with %s main',
+  (_label, advance) => {
+    const f = fixture();
+    const start = f.begin();
+    if (advance) f.git(f.repo, 'commit', '--allow-empty', '-qm', 'main advanced');
+    const defaultTip = f.git(f.repo, 'rev-parse', 'refs/heads/main');
+    expect(defaultTip === f.base).toBe(!advance);
+    json(f.requestFile, renewProof(f, defaultTip));
+    if (advance) {
+      // Check-start still requires the current tip for a new writer.
+      const newStart = f.start(f.peer('inspect'));
+      expect(newStart.exitCode).toBe(2);
+      expect(report(newStart).reason).toBe('route-version-or-published-base-unverified');
+    }
+
+    const tip = f.commit();
+    const verified = f.verify(start, f.peer('export', tip), f.projection(tip), f.quarantine());
+    expect(verified.exitCode, verified.stdout.toString()).toBe(0);
+    expect(report(verified)).toMatchObject({
+      status: 'accepted', quarantine: { start: f.base, tip },
+    });
+  },
+);
+
+test('default-tip renewal requires a current proof digest and the original start binding', () => {
+  const f = fixture();
+  const start = f.begin();
+  f.git(f.repo, 'commit', '--allow-empty', '-qm', 'main advanced');
+  const defaultTip = f.git(f.repo, 'rev-parse', 'refs/heads/main');
+  const renewed = renewProof(f, defaultTip);
+  const tip = f.commit();
+  const frame = f.peer('export', tip);
+  const projection = f.projection(tip);
+  const dir = f.quarantine();
+
+  const staleDigest = structuredClone(renewed);
+  staleDigest.transfer.route.proof = f.request.transfer.route.proof;
+  json(f.requestFile, staleDigest);
+  const refusedDigest = f.verify(start, frame, projection, dir);
+  expect(refusedDigest.exitCode).toBe(2);
+  expect(report(refusedDigest).reason).toBe('route-version-or-published-base-unverified');
+
+  const wrongTip = renewProof(f, 'refs/heads/main');
+  json(f.requestFile, wrongTip);
+  const refusedTip = f.verify(start, frame, projection, dir);
+  expect(refusedTip.exitCode).toBe(2);
+  expect(report(refusedTip).reason).toBe('route-version-or-published-base-unverified');
+
+  const expired = structuredClone(renewed);
+  const now = Date.now();
+  expired.proof.observedAt = iso(now - 70_000);
+  expired.proof.expiresAt = iso(now - 10_000);
+  expired.transfer.route.proof = hash(JSON.stringify(expired.proof));
+  json(f.requestFile, expired);
+  const refusedTime = f.verify(start, frame, projection, dir);
+  expect(refusedTime.exitCode).toBe(2);
+  expect(report(refusedTime).reason).toBe('route-version-or-published-base-unverified');
+
+  const changedParent = structuredClone(renewed);
+  changedParent.attempt.parent.runId = 'different-driver-run';
+  json(f.requestFile, changedParent);
+  const refusedParent = f.verify(start, frame, projection, dir);
+  expect(refusedParent.exitCode).toBe(2);
+  expect(report(refusedParent).reason).toBe('verified-start-required');
+
+  renewed.transfer.route.scratchRoot = f.root + '/other-scratch';
+  json(f.requestFile, renewed);
+  const drift = f.verify(start, frame, projection, dir);
+  expect(drift.exitCode).toBe(2);
+  expect(report(drift).reason).toBe('verified-start-required');
+  expect(existsSync(dir + '.placement-return')).toBe(false);
+  expect(packs(dir)).toEqual([]);
+});
+
+test('a directory reservation does not widen the quarantine file allowlist', () => {
+  const f = fixture(['new', 'old']);
+  const start = f.begin();
+  const tip = f.commit();
+  const dir = f.quarantine();
+  const rejected = f.verify(start, f.peer('export', tip), f.projection(tip, move), dir);
+  expect(rejected.exitCode).toBe(2);
+  expect(report(rejected)).toMatchObject({
+    status: 'rejected', reason: 'out-of-scope-path',
+  });
+  expect(report(rejected).final).toBeUndefined();
+  expect(packs(dir)).toEqual([]);
 });
 
 test('a report with a different tip holds and a rejected bundle stops before final comparison', () => {
@@ -695,7 +794,8 @@ test('draft guidance follows the shipped command order and retains rollout gates
   expect(draft).toMatch(/Rank[^.]+reserve[^.]+recheck[^.]+sav[^.]+submit/);
   for (const phrase of ['inert fixtures', 'core.md', 'rollout consent',
     'distinct-host overlap trial', 'verified capacity source',
-    'stop new remote placement', 'retain receipts and writer objects']) {
+    'stop new remote placement', 'retain receipts and writer objects',
+    'exact file paths', 'both endpoints', 'currently observed default tip']) {
     expect(draft).toContain(phrase);
   }
   for (const guide of [docs, read('docs/host-operations.md')]) {
@@ -719,7 +819,8 @@ test('draft guidance follows the shipped command order and retains rollout gates
   }
   for (const option of ['check-start', 'verify', '--request', '--projection',
     '--frame', '--start', '--git-dir', 'Exit 0', 'Exit 2', 'scratch',
-    '.placement-return', 'lib/strict-input.js', 'no JSON stdout']) {
+    '.placement-return', 'lib/strict-input.js', 'no JSON stdout',
+    'exact writer file paths', 'default branch advanced']) {
     expect(verifierHelp.stdout.toString()).toContain(option);
   }
   expect(launchHelp.stdout.toString()).toContain('compare-initial, compare-final');
