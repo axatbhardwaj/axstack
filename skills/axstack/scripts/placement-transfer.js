@@ -40,7 +40,7 @@ const batchCheck =
   '--batch-check=%(objectname) %(objecttype) %(objectsize)';
 
 class Hold extends Error {}
-class Unsettled extends Hold {}
+class Unsettled extends Hold { code = 'GIT_UNSETTLED'; }
 
 function requireFact(condition, reason) {
   if (!condition) throw new Hold(reason);
@@ -234,6 +234,9 @@ async function checkBare(gitDir) {
   const local = await optionalText(`${gitDir}/config`, 1024);
   requireFact(local === bareConfig,
     'untrusted or unsupported bare config');
+  requireFact(await absent(`${gitDir}/.gitconfig`) &&
+    await absent(`${gitDir}/git/config`),
+  'unexpected global config in trusted Git directory');
   const forbidden = [
     'commondir', 'config.worktree', 'shallow', 'info/grafts',
     'objects/info/alternates', 'objects/info/http-alternates',
@@ -352,9 +355,8 @@ export async function runTrustedGit(input) {
       stderr: 'pipe',
       env: {
         ...env,
-        HOME: gitDir,
+        HOME: gitDir, XDG_CONFIG_HOME: gitDir,
         GIT_CONFIG_NOSYSTEM: '1',
-        GIT_CONFIG_GLOBAL: '/dev/null',
         GIT_ATTR_NOSYSTEM: '1',
         GIT_ALLOW_PROTOCOL: '',
         GIT_NO_LAZY_FETCH: '1',
