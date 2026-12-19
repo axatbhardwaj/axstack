@@ -384,12 +384,13 @@ function spec(markdown) {
 
 const fenced = source => `~~~mermaid\n${source}\n~~~\n`;
 
-test('spec requires an ELK flowchart in the first Mermaid fence', () => {
+test('spec rejects an isolated ticket map and unreadable input holds', () => {
+  expect(invoke('--spec', `${scratch}/absent.md`).exitCode).toBe(2);
   expect(spec('# no diagram').exitCode).toBe(1);
   expect(spec(fenced('sequenceDiagram') + fenced(diagram)).exitCode).toBe(1);
   const fallback = diagram.replace('  layout: elk\n', '').replace('flowchart TB', 'flowchart TB\n%% layout-fallback: legacy');
   expect(spec(fenced(fallback) + fenced(diagram)).exitCode).toBe(1);
-  expect(spec(`~~~js\nx\n~~~\n${fenced(diagram)}`)).toMatchObject({ exitCode: 0, out: 'Spec diagram ok.\n' });
+  expect(spec(`~~~js\nx\n~~~\n${fenced(diagram)}`).exitCode).toBe(1);
 });
 
 test('pass overview errors through to the caller', () => {
