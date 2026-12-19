@@ -542,8 +542,8 @@ function preflight(ownerId, binding, entry, lease, runId, tick, bounce) {
       return "gap";
     if (owner.hold || owner.gaps.length)
       return false;
-    const visible = foldKeys(null, ownerId, texts, true).screens[child];
-    if (!visible || visible !== (facts.payload?.screens[0]?.fingerprint ?? facts.acked.screens[child]))
+    const proof = foldKeys(prior, ownerId, texts, true).screens[child];
+    if (!proof || proof !== (facts.payload.screens[0]?.fingerprint ?? facts.acked.screens[child]))
       return false;
     yield* verifyClaim(lease, runId, tick);
     return true;
