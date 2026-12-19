@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { TASK_CLASSES } from '../../src/host-placement.js';
 
 const now = '2026-01-01T12:00:00Z';
@@ -36,9 +37,9 @@ function checkViewOutput(args, { code, out }) {
   }
 }
 
-function fleet(args, input = '') {
-  const result = Bun.spawnSync([process.execPath, 'bin/axstack.js', 'fleet', ...args], {
-    cwd: import.meta.dir + '/../..', stdin: Buffer.from(input),
+function fleet(args, input = '', cwd = import.meta.dir + '/../..') {
+  const result = Bun.spawnSync([process.execPath, import.meta.dir + '/../../bin/axstack.js', 'fleet', ...args], {
+    cwd, stdin: Buffer.from(input),
   });
   const output = { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };
   if (args[0] === 'view') checkViewOutput(args, output);
@@ -68,6 +69,24 @@ test('view keeps task order within each host and signals any missing fact', () =
   expect(rows.map(({ host, task }) => [host, task])).toEqual(
     ['z', 'a'].flatMap(host => TASK_CLASSES.map(task => [host, task])));
   expect(rows).toContainEqual({ host: 'z', task: 'gpu', state: 'unknown', reason: 'gpu is unknown' });
+});
+
+test('view reports every task for a deeply nested host and continues to the next host', () => {
+  const deep = sample('deep');
+  deep.card.nested = 'nested fixture';
+  const nested = '{"child":'.repeat(60_000) + '0' + '}'.repeat(60_000);
+  const input = JSON.stringify({ ...snapshot, hosts: [deep, sample('good')] })
+    .replace('"nested fixture"', nested);
+  const result = fleet(['view', '--snapshot', '-', '--now', now, '--json'], input);
+
+  expect(result).toMatchObject({ code: 2, err: '' });
+  const { rows } = JSON.parse(result.out);
+  expect(rows.filter(row => row.host === 'deep')).toEqual(TASK_CLASSES.map(task => ({
+    host: 'deep', task, state: 'unknown', reason: 'malformed input',
+  })));
+  expect(rows).toContainEqual({
+    host: 'good', task: 'gpu', state: 'eligible', reason: 'required facts observed',
+  });
 });
 
 test('view uses seconds and includes the freshness boundary', () => {
@@ -119,6 +138,18 @@ test('fleet advertises view and retains facts and brief routing', () => {
   expect(fleet(['brief']).err).toContain('missing --spec');
 });
 
+test('fleet facts accepts a snapshot file named view', () => {
+  const dir = mkdtempSync((process.env.TMPDIR ?? '/tmp') + '/fleet-view-');
+  try {
+    writeFileSync(dir + '/view', JSON.stringify(snapshot));
+    expect(fleet(['facts', '--snapshot', 'view'], '', dir)).toEqual({
+      code: 2, out: 'rows n/a\n', err: '',
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('host filtering keeps every exact match in snapshot order', () => {
   const hosts = [sample('a', false), sample('ab'), sample('a')];
   const result = view(hosts, '--host', 'a', '--task', 'gpu', '--json');
@@ -127,6 +158,12 @@ test('host filtering keeps every exact match in snapshot order', () => {
     { host: 'a', task: 'gpu', state: 'excluded', reason: 'gpu is false' },
     { host: 'a', task: 'gpu', state: 'eligible', reason: 'required facts observed' },
   ]);
+});
+
+test('host filtering does not match the display name for a missing host', () => {
+  const result = view([sample(undefined)], '--host', '_invalid', '--task', 'gpu', '--json');
+  expect(result.code).toBe(2);
+  expect(JSON.parse(result.out)).toEqual({ rows: [] });
 });
 
 test('view defaults to a 60 second freshness window', () => {
