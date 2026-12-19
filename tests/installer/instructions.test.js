@@ -22,7 +22,9 @@ describe('owned instruction block primitives', () => {
     expect(block).toContain('installed `axstack` skill');
     expect(block).toContain('`references/t3-runtime.md`');
     expect(block).toContain('project availability');
-    expect(block).toContain("Keep workers on their driver's host pending rollout.");
+    expect(block).toContain(
+      "Keep workers on their driver's host pending rollout, because routes need proof.",
+    );
     expect(block).not.toMatch(/\]\([^)]*t3-runtime\.md\)/);
     expect(renderInstructionBlock.length).toBe(0);
     expect(block).not.toMatch(/opus|claude|codex/i);
