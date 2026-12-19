@@ -2,10 +2,9 @@
 
 ## Placement and ownership
 
-This thread owns the request. Find drivers across projects and linked
-hosts via `t3_thread_list` and `t3_thread_read`. Reuse matching drivers even from another project
-and coordinate shared contracts and infrastructure with owners first, because
-streams can compete.
+This thread owns the request. Find and reuse matching drivers across projects
+and linked hosts via `t3_thread_list` and `t3_thread_read`. Coordinate shared
+contracts and infrastructure with owners first, because streams can compete.
 
 Check `axstack load --json`, `t3_environment_links`, project, tools, host policy,
 thermal limits and sustained CPU, RAM and I/O pressure before placing.
@@ -77,8 +76,7 @@ Keep secrets and private data out of tasks.
 
 Workers stay in scope and return proof, gaps and SHA without delegating,
 pushing, publishing or merging, because grants are bounded.
-Children return pending PR waits to their parent in `wait=`, because only
-the root watches PRs.
+Children report pending PRs to their parent in `wait=`, so that the root can watch.
 Drivers coordinate children and forge actions only by explicit brief.
 Each driver's last line uses `axstack-status/1`, so that parents can read state.
 Hold for the owner only with `consent`, `credential` or `irreversible` and
@@ -94,7 +92,7 @@ quota and load for `axstack fleet facts --snapshot FILE`, because state drifts.
 Only the root watches PRs and relays events down each hop once per ID, so that
 wakes stay unique.
 
-Follow delegate `next` without polling. Cancel unwanted tasks with
+Follow delegate `next`. Cancel unwanted tasks with
 `task_cancel`. Reconcile runs, effects and ownership before retrying after
 restart, because Antigravity stop notices can leave T3 children running.
 Refresh backstop `streams.json` from live T3 ownership, because lists age.
