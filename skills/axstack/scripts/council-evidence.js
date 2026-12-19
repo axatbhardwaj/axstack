@@ -22,6 +22,7 @@ const filler = String.raw`(?:(?:[a-z]+|v?\d+(?:\.\d+)*)${separator}+){0,3}`;
 const LEAKS = [
   /^[-*># \t]*(model|provider|lab|author|seat)\**\s*[:=]/im,
   /^\s*#*\s*proposal [ABC] by\s+/im,
+  /run:thread:/i,
   /t3-thread:\/\//i,
   new RegExp(String.raw`\b(as|I am|I'm)\s+(an?\s+)?${vendors}\b`, 'i'),
   new RegExp(String.raw`\bCo-Authored-By(?:[ \t]*:|[ \t]+${attributionName})`, 'i'),
@@ -146,30 +147,60 @@ export function checkEvidence(evidence, expected = {}) {
   return { action: 'valid', phase, budget, errors, outsideLabPoints: outsideLabPoints(proposals, judges) };
 }
 
+function slices(packet) {
+  const parts = [];
+  let text = '';
+  let size = 0;
+  for (const point of packet) {
+    const bytes = Buffer.byteLength(point);
+    if (size + bytes > 1024) {
+      parts.push(text);
+      text = '';
+      size = 0;
+    }
+    text += point;
+    size += bytes;
+  }
+  parts.push(text);
+  return parts.map((text, i) => ({ index: i + 1, total: parts.length, text }));
+}
+
+function readJson(path) {
+  try {
+    const source = decodeUtf8(readFileSync(path));
+    return source === null ? null : JSON.parse(source);
+  } catch {
+    // Keep file paths and private packet text out of diagnostics.
+    return null;
+  }
+}
+
 const HELP = `Usage: bun council-evidence.js preflight INPUT.json
-Reads one local UTF-8 JSON object with {packet, packetDigest, proposals: [{run}, {run}, {run}]}.
+       bun council-evidence.js slice INPUT.json INDEX
+       bun council-evidence.js verify INPUT.json OUTPUTS.json
+All commands preflight the same private local UTF-8 JSON object with {packet, packetDigest, proposals: [{run}, {run}, {run}]}.
 Supply the exact frozen packet text with verbatim seatRules and its lowercase SHA-256.
 Copy the three distinct, completed proposal run IDs from T3 history.
-Exit 0 prints only the verified packet digest. Exit 1 holds and prints a diagnostic to stderr.
+slice prints one anonymous JSON object {index,total,text} with at most 1024 UTF-8 payload bytes.
+Start at decimal INDEX 1 and export through total. Share only these objects with judges.
+verify compares a local UTF-8 JSON array of one judge's actual ordered T3 tool outputs
+(parsed slice objects, never reconstructed from source or reported digests) to the frozen packet.
+On success preflight and verify print only the verified packet digest. Exit 1 holds and prints a diagnostic to stderr.
 Offline and read-only. This checks supplied data and grants no approval or proof of T3 execution.
 --help prints this help.`;
 
-function preflight(args) {
+function main(args) {
   if (args.length === 1 && args[0] === '--help') {
     console.log(HELP);
     return 0;
   }
-  if (args.length !== 2 || args[0] !== 'preflight') {
-    console.error('expected preflight INPUT.json (see --help)');
+  const [command, input, arg] = args;
+  if (!(command === 'preflight' && args.length === 2)
+    && !(['slice', 'verify'].includes(command) && args.length === 3)) {
+    console.error('expected preflight, slice or verify (see --help)');
     return 1;
   }
-  let evidence;
-  try {
-    const source = decodeUtf8(readFileSync(args[1]));
-    evidence = source === null ? null : JSON.parse(source);
-  } catch {
-    // Keep file paths and private packet text out of diagnostics.
-  }
+  const evidence = readJson(input);
   if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence)) {
     console.error('preflight input must be a readable UTF-8 JSON object');
     return 1;
@@ -188,8 +219,27 @@ function preflight(args) {
     console.error(errors.join('\n'));
     return 1;
   }
+  if (command === 'slice') {
+    const part = slices(packet)[Number(arg) - 1];
+    if (!part || String(part.index) !== arg) {
+      console.error('expected a one-based slice index within the packet');
+      return 1;
+    }
+    console.log(JSON.stringify(part));
+    return 0;
+  }
+  if (command === 'verify') {
+    const outputs = readJson(arg);
+    const parts = slices(packet);
+    if (!Array.isArray(outputs) || outputs.length !== parts.length
+      || parts.some(({ index, total, text }, i) => outputs[i]?.index !== index
+        || outputs[i].total !== total || outputs[i].text !== text)) {
+      console.error('judge outputs do not match the ordered frozen slices');
+      return 1;
+    }
+  }
   console.log(evidence.packetDigest);
   return 0;
 }
 
-if (import.meta.main) process.exitCode = preflight(process.argv.slice(2));
+if (import.meta.main) process.exitCode = main(process.argv.slice(2));

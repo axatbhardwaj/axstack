@@ -1,49 +1,54 @@
 ---
 name: axstack-council
-description: Use for substantive planning, a requested comparison of independent designs or automatic review or repair recovery. Three blind proposals, always judged by three blind judges.
+description: Use for substantive planning, independent comparisons or automatic review or repair recovery.
 ---
 
 # Council
 
 Follow [contracts](../axstack/references/contracts.md) and
 [T3 preflight](../axstack/references/t3-runtime.md#preflight-and-binding).
-Run only the phases a task needs, because a fully specified change goes
-straight to implementation. For recovery require a changed approach and
-red-to-green regression evidence before fresh independent review, because
-advice needs validation. Council never grants approval or resets rounds, because
-[limits](../axstack-implement/SKILL.md#3-publish-and-review) still apply.
+Run needed phases only. Recovery requires a changed approach and red-to-green
+regression proof before fresh independent review, because advice needs proof.
+Council never grants approval or resets [rounds](../axstack-implement/SKILL.md#3-publish-and-review).
 
-1. Draft one brief with the question, source revision, acceptance criteria,
-   exclusions, evidence pointers, output budget and return format. Ask for a
-   proposal, trade-offs, strongest objection, likely failure
-   and the cheapest discriminating check.
+1. Draft one brief with question, revision, criteria, exclusions, evidence,
+   output budget and format. Request proposal, trade-offs, strongest objection,
+   likely failure and cheapest discriminating check.
 2. Run `axstack dispatch --council --phase P --capabilities "$CAPS" --json`
-   with `scout`, `research`, `alignment`, `spec` (default), `tickets` or
-   `recovery`. Add `--budget` for budget research and `--tokens` for a Haiku
-   seat. Hold a missing seat on exit 2 and report the gap, because an incomplete
-   panel cannot support the comparison. Disclose any returned Fable fallback.
-3. Include `seatRules` verbatim in the brief and packet and have each seat
-   follow them, because draft effort can bias decisions. Freeze the brief
-   and record its SHA-256.
-   Pass each `proposals[].delegateArgs` to a separate read-only
-   `delegate_task` in parallel with the identical brief. Never disclose other
-   proposals, seats or interim results.
-4. Every phase is always judged. Strip names, model credits, run links and
-   metadata. Shuffle privately, label A, B and C, and freeze the packet.
-   In private JSON put the exact `packet`, SHA-256 `packetDigest`, and `proposals`
-   with the three completed `run` IDs verified in T3. From this skill directory
-   run `bun ../axstack/scripts/council-evidence.js preflight "$INPUT"` with the
-   absolute path to that JSON.
-   Require exit 0 and the matching digest before dispatching three fresh judges,
-   because attribution leaks bias judgment. On a leak redact, reshuffle, refreeze
-   with a new digest and recheck, because the verdict covers one frozen packet.
-   Give each judge the same checked packet and `judgeRubric` via
-   `judges[].delegateArgs`. Require a forced rank without ties, objections with
-   evidence and the strongest idea to keep. No numerical scores.
-5. Record both digests, labels and runs per `axstack dispatch --help`.
+   for `scout`, `research`, `alignment`, `spec` (default), `tickets` or
+   `recovery`. Use `--budget` for budget research and `--tokens` for Haiku.
+   Hold missing seats on exit 2, because quorum matters. Disclose Fable fallback.
+3. Seats must apply `seatRules` verbatim in brief and packet, because effort
+   biases votes.
+   Freeze and send one brief to three parallel blind read-only `delegate_task`
+   calls via `proposals[].delegateArgs`. Hide seats and interim results.
+4. Always judge. Strip names, model credits, run links and metadata.
+   Privately shuffle, label A/B/C and freeze. Keep `packet`, SHA-256
+   `packetDigest` and `proposals` with three T3-verified completed `run` IDs
+   in private JSON.
+   Require `bun ../axstack/scripts/council-evidence.js preflight INPUT`
+   exit 0 and matching digest before three fresh judges, because leaks bias ranks.
+   Redact leaks, reshuffle, refreeze and recheck, because anonymity matters.
+   Invalidate all judgments on packet change, because ranks depend on inputs.
+   Export `slice INPUT N` (1 through total) and share only anonymous slices
+   and `judgeRubric` via `judges[].delegateArgs`, because INPUT identifies runs.
+   Require one read per slice and `verify INPUT OUTPUTS` success on each judge's
+   actual T3 outputs per `--help` or mark that seat missing, because hashes
+   hide truncation.
+   Require strict rank, evidenced objections and strongest idea without scores.
+5. Record SHA-256 digests, labels and runs per `axstack dispatch --help`.
    Match models, effort, brief and packet to six completed T3 runs even
    after `evidenceCheck` exits 0, because records cannot prove execution.
-   Hold on gaps. Never treat a plan as completed calls.
-6. Check decisive claims against primary evidence. A reproducible failure
-   defeats a favorable vote. Ignore same-lab endorsements. Report the decision,
-   dissent, user decisions and gaps in T3 evidence, not in the parent.
+   Never treat a plan as completed calls.
+6. Verify decisive claims at source. Reproduction beats votes. Ignore same-lab
+   endorsements. Log outcome, dissent, user decisions and gaps in T3 evidence only.
+
+Log and count every attempt in T3 across restarts and automatically renew
+internal pacing without asking, because counters track usage. Respect quota,
+spend, credentials and consent, because renewal grants no authority.
+Retain verified seats only on matching digests and bindings, because retries cost calls.
+Retry only missing or truncated seats once on identical verified inputs after
+correcting the cause, because unchanged failures recur. Without progress
+stop and report blocker and objective resume condition, because gaps block
+synthesis. Resume only on verified progress such as restored quota
+or repaired transport, because a restart alone changes nothing.
