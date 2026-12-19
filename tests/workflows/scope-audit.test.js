@@ -56,6 +56,7 @@ for (const [label, change] of [
   ['fractional', (_, vote) => vote.cost.prs = 0.1],
   ['missing cost', (_, vote) => delete vote.cost.reviewRounds],
   ['unsupported proceed', (_, vote) => vote.need = 'none'],
+  ['unsupported ask', (_, vote) => Object.assign(vote, { need: 'none', verdict: 'ask-axat' })],
   ['flag', (_, vote) => vote.need = true],
   ['prose', (_, vote) => vote.need = { kind: 'external', ref: 'could happen' }],
   ['hypothetical owner', (_, vote) => vote.need = { kind: 'external', ref: 'alex_octo' }],
@@ -80,13 +81,38 @@ test('derive decisions from evidence, ignoring stored answers', () => {
   Object.assign(first, drop);
   expect(verdict(input)).toBe('proceed');
   Object.assign(second, ask);
-  expect(verdict(input)).toBe('ask-axat');
+  expect(verdict(input)).toBe('escalate');
   Object.assign(third, ask);
-  expect(verdict(input)).toBe('ask-axat');
+  expect(verdict(input)).toBe('escalate');
   Object.assign(second, drop);
-  expect(verdict(input)).toBe('drop');
+  expect(verdict(input)).toBe('escalate');
   Object.assign(third, drop);
   expect(verdict(input)).toBe('drop');
+});
+
+test('a covered ask cannot skip validation of the remaining seats', () => {
+  const input = proof();
+  input.votes[0].verdict = 'ask-axat';
+  input.votes[2].status = 'running';
+  expect(evaluateScopeAudit(input)).toEqual({ verdict: 'hold', reason: 'invalid seat or run for codex' });
+});
+
+test('a hypothetical enterprise managed owner cannot proceed outside the approved scope', () => {
+  const ticket = {
+    id: 'support-managed-owners', revision: 'approved', source: 'finding',
+    acceptanceChecks: ['Accept a hypothetical alex_octo owner with no known affected repository or record'],
+  };
+  const { scopeAudit } = audited({ tickets: [ticket] });
+  const decide = answer => {
+    const votes = scopeAudit.votes[ticket.id].map(vote => ({ ...vote, ...answer }));
+    return verdict({ ...scopeAudit, ticket, votes });
+  };
+  expect(decide({ verdict: 'proceed' })).toBe('hold');
+  expect(decide({ verdict: 'proceed', need: 'none' })).toBe('hold');
+  expect(decide({ verdict: 'proceed', need: { kind: 'external', ref: 'alex_octo' } })).toBe('hold');
+  expect(decide({ verdict: 'proceed', need: external, specLine: 'none' })).toBe('hold');
+  expect(decide({ verdict: 'ask-axat', need: external, specLine: 'none' })).toBe('escalate');
+  expect(decide({ verdict: 'drop', need: 'none', specLine: 'none' })).toBe('drop');
 });
 
 test('external evidence must identify a separate path or link', () => {

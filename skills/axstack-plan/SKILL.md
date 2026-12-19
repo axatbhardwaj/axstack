@@ -91,14 +91,12 @@ read-only T3 tasks at medium, so that each judges independently. Bind
 antigravity/gemini-helium (thought_level), claudeAgent/claude-sonnet-5-5
 (effort) and codex/gpt-6.2-sol (reasoningEffort). Request one JSON vote per
 ticket following `--help` with its binding, exact line, need and costs.
-Drop without need, ask-axat for need outside scope and proceed for covered
-need, so that unsupported work stops. Verify three distinct completed runs,
-identical inputs and cited sources before recording votes, because offline
-checks cannot establish truth or relevance.
+Drop without need, ask-axat for an open scope decision and proceed for
+covered need, so that unsupported work stops. Verify three distinct
+completed runs, identical inputs and cited sources before recording votes,
+because offline checks cannot establish truth or relevance.
 
-Log drops and refusals outside the map in one line and batch asks and splits
-with costs and evidence to the orchestrator, so that Axat sees open decisions.
-Read Axat’s original T3 reply for that proposal and pin an approved amendment
-before re-auditing the revised map, because a copied answer grants nothing.
+Follow [scope escalation](../axstack-council/references/scope-escalation.md) on any `escalate` result, because Council checks delivery against the approved goal.
+Log drops and refusals outside the map in one line, because they block handoff.
 Reuse votes only for identical ticket and spec digests and revision, because
 even one new acceptance condition can expand scope.

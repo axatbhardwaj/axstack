@@ -58,7 +58,7 @@ function checkAnswer(vote, ticket, lines, approvalRef) {
   } else if (need?.kind !== 'external' || !reference(need.ref) || need.ref === approvalRef) {
     return false;
   }
-  return verdict === (covered ? 'proceed' : 'ask-axat');
+  return verdict === 'ask-axat' || (covered && verdict === 'proceed');
 }
 
 export function evaluateScopeAudit(proof) {
@@ -80,7 +80,9 @@ export function evaluateScopeAudit(proof) {
     }
     if (!checkAnswer(vote, ticket, lines, approvalRef)) return hold(`invalid answer for ${provider}`);
   }
-  if (votes.every(vote => vote.need === 'none')) return { verdict: 'drop' };
-  const majority = votes.find(a => votes.filter(b => b.verdict === a.verdict).length >= 2);
-  return { verdict: majority?.verdict ?? 'ask-axat' };
+  if (votes.some(vote => vote.verdict === 'ask-axat')) {
+    return { verdict: 'escalate', reason: 'escalate to Council' };
+  }
+  const proceeds = votes.filter(vote => vote.verdict === 'proceed').length;
+  return { verdict: proceeds >= 2 ? 'proceed' : 'drop' };
 }

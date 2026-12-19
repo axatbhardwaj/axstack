@@ -27,6 +27,7 @@ Use approvalRef only for quoted planned work. External references must differ.
 Use https:// or t3-thread:// links or slash-separated paths.
 Seats (each option medium): antigravity gemini-helium thought_level,
 claudeAgent claude-sonnet-5-5 effort, codex gpt-6.2-sol reasoningEffort.
+Any valid ask-axat vote yields escalate to Council after all votes validate.
 Normal and changed-path checks require every ticket to proceed.
 
 Prefer readable ticket and requirement ids, because opaque codes hide intent.
@@ -63,7 +64,7 @@ For admission match designDiagram exactly after CRLF normalization and trimming 
 Status columns must match ^[ACDMRTUXB]+\d*$.
 --spec checks the first Mermaid fence for an ELK flowchart and runs
 mermaid-check.js --overview on the document.
-Exit 0 for success or help, 1 for invalid input, 2 for usage, unreadable
+Exit 0 for success or help, 1 for failed checks, 2 for usage, unreadable
 input or unavailable renderer.
 Side effects: reads supplied files, measures diagrams with local Pele and
 runs the local overview checker for --spec. Makes no file writes or network calls.`;

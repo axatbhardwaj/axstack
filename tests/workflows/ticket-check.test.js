@@ -693,7 +693,7 @@ test('blind input includes the full ticket and excludes earlier answers and map 
   expect(check(map, '--audit-packet').exitCode).toBe(1);
 });
 
-for (const state of ['edited acceptance', 'changed source', 'missing seat', 'drop', 'ask-axat']) {
+for (const state of ['edited acceptance', 'changed source', 'missing seat', 'drop']) {
   test(`normal and path checks reject ${state} anywhere in the map`, () => {
     const plan = audited({ ...draft(), designDiagram: diagram });
     const votes = plan.scopeAudit.votes.T2;
@@ -703,7 +703,7 @@ for (const state of ['edited acceptance', 'changed source', 'missing seat', 'dro
     else for (const vote of votes) {
       vote.verdict = state;
       vote.specLine = 'none';
-      vote.need = state === 'drop' ? 'none' : { kind: 'external', ref: 'logs/failure.txt' };
+      vote.need = 'none';
     }
     const file = `${scratch}/owned`;
     writeFileSync(file, 'T1/a');
@@ -714,3 +714,20 @@ for (const state of ['edited acceptance', 'changed source', 'missing seat', 'dro
     }
   });
 }
+
+test.each(['covered', 'outside scope'])('one %s ask escalates normal and path checks to Council', coverage => {
+  const plan = audited({ ...draft(), designDiagram: diagram });
+  const vote = plan.scopeAudit.votes.T2[0];
+  vote.verdict = 'ask-axat';
+  if (coverage === 'outside scope') {
+    vote.specLine = 'none';
+    vote.need = { kind: 'external', ref: 'logs/failure.txt' };
+  }
+  const file = `${scratch}/owned`;
+  writeFileSync(file, 'T1/a');
+  for (const result of [check(plan), check(plan, '--ticket', 'T1', '--changed', file)]) {
+    expect(result.err).toContain('scope audit "T2": escalate to Council');
+    expect(result.exitCode).toBe(1);
+    expect(result.out).toBe('');
+  }
+});

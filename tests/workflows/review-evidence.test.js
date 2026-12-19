@@ -213,16 +213,31 @@ test('missing either rename side or a deletion holds scope even with valid votes
   }
 });
 
-test.each(['ask-axat', 'drop'])('scope audit holds %s despite a copied approval', verdict => {
+test('scope audit holds a drop despite a copied approval', () => {
   const record = audit();
   for (const vote of record.votes) {
-    vote.verdict = verdict;
+    vote.verdict = 'drop';
     vote.specLine = 'none';
-    vote.need = verdict === 'drop' ? 'none' : { kind: 'external', ref: 'records/report.md' };
+    vote.need = 'none';
   }
   const result = facts(snapshot(), complete({ ...record, approved: true }));
   expect(result.code).toBe(2);
-  expect(result.terms['scope-audit']).toMatchObject({ status: 'fail', evidence: { verdict } });
+  expect(result.terms['scope-audit']).toMatchObject({ status: 'fail', evidence: { verdict: 'drop' } });
+});
+
+test.each(['covered', 'outside scope'])('scope audit escalates one %s ask despite a copied approval', coverage => {
+  const record = audit();
+  const vote = record.votes[0];
+  vote.verdict = 'ask-axat';
+  if (coverage === 'outside scope') {
+    vote.specLine = 'none';
+    vote.need = { kind: 'external', ref: 'records/report.md' };
+  }
+  const result = facts(snapshot(), complete({ ...record, approved: true }));
+  expect(result.terms['scope-audit']).toMatchObject({
+    status: 'fail', evidence: { verdict: 'escalate', reason: 'escalate to Council' },
+  });
+  expect(result.code).toBe(2);
 });
 
 test('an otherwise complete snapshot holds without a scope verdict', () => {
