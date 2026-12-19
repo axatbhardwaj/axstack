@@ -95,6 +95,7 @@ function checkPacket(line) {
 
 const attributionCases = [
   ['see run-p2 for logs', 'held'],
+  ['see run:thread:prior-attempt:ordinal:1 for logs', 'held'],
   ['model: gpt-6.3-astra', 'held'],
   ['As Claude, I propose', 'held'],
   ['I am Gemini', 'held'],
