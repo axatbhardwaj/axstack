@@ -1,15 +1,15 @@
-import { afterEach, expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import {
   chmod,
   lstat,
   mkdir,
-  mkdtemp,
   readFile,
   readdir,
   rm,
   symlink,
   writeFile,
 } from 'node:fs/promises';
+import { makeTempRoot } from '../installer/helpers.js';
 import {
   exportBundle,
   inspectCheckout,
@@ -25,14 +25,12 @@ const script = new URL(
   '../../skills/axstack/scripts/placement-transfer.js',
   import.meta.url,
 ).pathname;
-const roots = new Set();
-
-function git(repo, ...args) {
+function runFixtureGit(config, repo, ...args) {
   const result = Bun.spawnSync(['/usr/bin/git', '-C', repo, ...args], {
     env: {
       PATH: '/usr/bin:/bin',
       GIT_CONFIG_NOSYSTEM: '1',
-      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_GLOBAL: config,
       GIT_AUTHOR_NAME: 'Fixture',
       GIT_COMMITTER_NAME: 'Fixture',
       GIT_AUTHOR_EMAIL: 'fixture@example.com',
@@ -46,8 +44,10 @@ function git(repo, ...args) {
 }
 
 async function fixture() {
-  const root = await mkdtemp(`${process.env.TMPDIR}/placement-`);
-  roots.add(root);
+  const root = makeTempRoot('placement-');
+  const config = `${root}/gitconfig`;
+  const git = (repo, ...args) => runFixtureGit(config, repo, ...args);
+  await writeFile(config, '', { mode: 0o600 });
   const repo = `${root}/repo`;
   const worktree = `${root}/checkout`;
   const scratch = `${root}/scratch`;
@@ -102,17 +102,11 @@ async function fixture() {
       scratchRoot: scratch,
     },
   };
-  return { input, root, repo, worktree, scratch, gitDir };
+  return { input, root, repo, worktree, scratch, gitDir, git };
 }
 
-afterEach(async () => {
-  for (const root of roots)
-    await rm(root, { recursive: true, force: true });
-  roots.clear();
-});
-
 test('observes clean packed HEAD and exact starting base', async () => {
-  const { input, repo, scratch } = await fixture();
+  const { input, repo, scratch, git } = await fixture();
   git(repo, 'pack-refs', '--all');
   git(repo, 'gc', '--prune=now');
   expect(await inspectCheckout(input)).toMatchObject({
@@ -180,7 +174,7 @@ test('exports one v2 ref and ignores worker config', async () => {
 });
 
 test('holds dirty data or wrong identity', async () => {
-  const { input, worktree, scratch } = await fixture();
+  const { input, worktree, scratch, git } = await fixture();
   for (const route of [
     { isolation: { ...input.route.isolation, snapshot: false } },
     { proof: '' },
@@ -241,7 +235,7 @@ test('settled export failures clean scratch', async () => {
 });
 
 test('a killed exporter leaves scratch reserved', async () => {
-  const { input, worktree, scratch } = await fixture();
+  const { input, worktree, scratch, git } = await fixture();
   for (let i = 0; i < 32; i++) {
     await writeFile(`${worktree}/fixture-${i}`, `fixture ${i}\n`);
   }
@@ -347,7 +341,7 @@ test('pull pins SSH and rejects invalid frames', async () => {
 });
 
 test('runner constrains quarantine argv', async () => {
-  const { input, repo, root } = await fixture();
+  const { input, repo, root, git } = await fixture();
   const gitDir = `${root}/isolated`;
   await mkdir(gitDir, { mode: 0o700 });
   git(repo, 'clone', '--bare', '--no-local', repo, gitDir);
@@ -363,7 +357,7 @@ test('runner constrains quarantine argv', async () => {
   }
   const call = (args, stdin, maxBytes = 8192) =>
     runTrustedGit({ gitDir, args, stdin, maxBytes, limits });
-  const result = await call(['cat-file', '-t', input.tip]);
+  const result = await call(args);
   expect(result.stdout).toBeInstanceOf(Uint8Array);
   expect(result.stderr).toBeInstanceOf(Uint8Array);
   expect(result.exitCode).toBe(0);
@@ -372,42 +366,47 @@ test('runner constrains quarantine argv', async () => {
   const missing = await call(['cat-file', '-t', 'e'.repeat(40)]);
   expect(missing.exitCode).not.toBe(0);
   expect(missing.limitsApplied).toBe(true);
-  const walk = [
-    'rev-list', '--objects', '--no-object-names',
-    input.tip,
-    `^${input.base}`,
-  ];
+  const spawn = spyOn(Bun, 'spawn').mockReturnValue({
+    stdout: new Blob([]).stream(), stderr: new Blob([]).stream(),
+    exited: Promise.resolve(137), signalCode: 'SIGKILL',
+  });
+  try {
+    await expect(call(args)).rejects
+      .toMatchObject({ code: 'GIT_UNSETTLED' });
+  } finally {
+    spawn.mockRestore();
+  }
+  const walk = ['rev-list', '--objects', '--no-object-names',
+    input.tip, `^${input.base}`];
   const objects = decoder.decode((await call(walk)).stdout);
   expect(objects).toContain(input.tip);
-  const sizes = [
-    'cat-file',
-    '--batch-check=%(objectname) %(objecttype) %(objectsize)',
-  ];
+  const sizes = ['cat-file',
+    '--batch-check=%(objectname) %(objecttype) %(objectsize)'];
   expect(
     decoder.decode((await call(sizes, encoder.encode(objects))).stdout),
   ).toMatch(new RegExp(`${input.tip} commit [0-9]+\n`));
-  const diff = [
-    'diff-tree', '-r', '-t', '--raw', '-z', '--no-renames',
-    '--no-commit-id',
-    input.base,
-    input.tip,
-    '--',
-  ];
+  const diff = ['diff-tree', '-r', '-t', '--raw', '-z', '--no-renames',
+    '--no-commit-id', input.base, input.tip, '--'];
   expect(decoder.decode((await call(diff)).stdout)).toContain(
     'work.txt\0',
   );
-  await expect(
-    call(['-c', 'core.hooksPath=/tmp', ...walk]),
-  ).rejects.toThrow();
+  await expect(call(['-c', 'core.hooksPath=/tmp', ...walk]))
+    .rejects.toThrow();
   await expect(call(['cat-file', '-t', 'HEAD'])).rejects.toThrow();
-  await expect(
-    call(['cat-file', '-t', `${input.tip}\n`]),
-  ).rejects.toThrow();
+  await expect(call(['cat-file', '-t', `${input.tip}\n`]))
+    .rejects.toThrow();
   await expect(call(sizes, encoder.encode('HEAD\n'))).rejects.toThrow();
   await expect(call(walk, undefined, 1)).rejects.toThrow(/bound/);
   await chmod(gitDir, 0o777);
   await expect(call(walk)).rejects.toThrow(/permissions/);
   await chmod(gitDir, 0o700);
+  await mkdir(`${gitDir}/git`);
+  for (const relative of ['.gitconfig', 'git/config']) {
+    const path = `${gitDir}/${relative}`;
+    await writeFile(path, '[color]\n ui = auto\n');
+    await expect(call(walk)).rejects.toThrow(/global config/);
+    await rm(path);
+  }
   const config = `${gitDir}/config`;
   await writeFile(config, '[include]\n path = /dev/null\n', {
     flag: 'a',
@@ -416,7 +415,7 @@ test('runner constrains quarantine argv', async () => {
 });
 
 test('exports exact objects across a move', async () => {
-  const { input, repo, worktree, root } = await fixture();
+  const { input, repo, worktree, root, git } = await fixture();
   git(worktree, 'reset', '--hard', input.base);
   await mkdir(`${worktree}/docs`);
   await writeFile(
