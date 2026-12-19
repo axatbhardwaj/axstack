@@ -10,7 +10,9 @@ mkdir "$TMPDIR/gate-repo"
 git -C "$TMPDIR/gate-repo" init -q -b main
 git -C "$TMPDIR/gate-repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm 'chore: init'
 gate_facts() {
-  (cd / && bun --no-env-file "$REPO/bin/axstack.js" pr facts --repo "$TMPDIR/gate-repo" --base "$1" --head HEAD --json)
+  local base=$1
+  shift
+  (cd / && bun --no-env-file "$REPO/bin/axstack.js" pr facts --repo "$TMPDIR/gate-repo" --base "$base" --head HEAD "$@" --json)
 }
 BASE=$(git -C "$TMPDIR/gate-repo" rev-parse HEAD)
 printf 'hello\n' > "$TMPDIR/gate-repo/README.md"
@@ -27,7 +29,7 @@ mkdir -p "$TMPDIR/gate-repo/tests/workflows"
 printf '{}\n' > "$TMPDIR/gate-repo/tests/workflows/prose-budget.json"
 git -C "$TMPDIR/gate-repo" add tests/workflows/prose-budget.json
 git -C "$TMPDIR/gate-repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'chore: touch prose budget path'
-gate_facts "$SANDBOX_BASE" > "$EVIDENCE/pr-gate-prose.json"
+gate_facts "$SANDBOX_BASE" --stops "$REPO/.axstack/stops.json" > "$EVIDENCE/pr-gate-prose.json"
 (cd /; bun --no-env-file "$REPO/skills/axstack/scripts/pr-shape.js" --repo "$TMPDIR/gate-repo" --base "$SANDBOX_BASE" --head HEAD) > "$EVIDENCE/pr-shape-sandbox.json"
 PROSE_HEAD=$(git -C "$TMPDIR/gate-repo" rev-parse HEAD)
 mkdir "$TMPDIR/gate-repo/.axstack"
@@ -102,4 +104,4 @@ printf '%s\n' "$STATUS" > "$EVIDENCE/reports-tests-exit.txt"
 test "$STATUS" -eq 0
 ```
 
-Proof: `axstack pr facts` passes clean single-file Conventional Commits and prose-budget edits. It holds a policy edit (`exit 2`) until the trusted base opts in and reports the enhanced review match after opt-in. `pr-shape` measures additions and `sandbox-path`. `evidence-inspector` reports open limitations read-only. `wait-record` and `capture` (`command-capture`) pass offline fixtures.
+Proof: `axstack pr facts` passes clean single-file Conventional Commits and passes prose-budget edits against the repository stops. It holds a policy edit (`exit 2`) until the trusted base opts in and reports the enhanced review match after opt-in. `pr-shape` measures additions and `sandbox-path`. `evidence-inspector` reports open limitations read-only. `wait-record` and `capture` (`command-capture`) pass offline fixtures.
