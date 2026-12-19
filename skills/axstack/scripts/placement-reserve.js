@@ -41,7 +41,9 @@ function historyItems(history, driver, now) {
   const { boundary, pages } = history ?? {};
   const items = [];
   const tail = [];
-  const incomplete = () => ({ items, tail, complete: false });
+  const incomplete = () => ({
+    items, tail, complete: false, caughtUp: false,
+  });
   const position = boundary?.position;
   if ((position !== -1 && !count(position))
     || !count(boundary?.observedAt) || boundary.observedAt > now
@@ -74,12 +76,16 @@ function historyItems(history, driver, now) {
       if (item.position <= position) items.push(item);
       else tail.push(item);
     }
-    if (next > position) {
-      const pinned = (items.at(-1)?.itemId ?? null) === boundary.itemId;
-      const complete = pinned && index === pages.length - 1;
-      return { items, tail, complete };
+    const pinned = next > position;
+    if (index === pages.length - 1) {
+      const complete = pinned
+        && (items.at(-1)?.itemId ?? null) === boundary.itemId;
+      const caughtUp = complete && next === itemCount && !read.hasMore;
+      return { items, tail, complete, caughtUp };
     }
-    if (!read.hasMore || read.items.length === 0) return incomplete();
+    if (read.items.length === 0 || (!pinned && !read.hasMore)) {
+      return incomplete();
+    }
   }
   return incomplete();
 }
@@ -212,7 +218,7 @@ function collectTransitions(items, driver, verifiedRuns, through) {
       }
       rows.set(key, {
         reservation: record, item, at, recheck: null, saves: [],
-        calls: [], conflict: false,
+        calls: [], possibleLaunch: false, conflict: false,
       });
     } else if (!row) {
       unmatched = true;
@@ -252,6 +258,25 @@ function collectTransitions(items, driver, verifiedRuns, through) {
   return { rows, unmatched, identities };
 }
 
+function hasTaskId(output) {
+  const pending = [output];
+  while (pending.length) {
+    const value = pending.pop();
+    if (typeof value === 'string') {
+      if (/\btaskId\b/.test(value)) return true;
+      if (/^\s*[{["]/.test(value)) {
+        try {
+          pending.push(JSON.parse(value));
+        } catch { /* Error text. */ }
+      }
+    } else if (object(value) || Array.isArray(value)) {
+      if (Object.hasOwn(value, 'taskId')) return true;
+      for (const child of Object.values(value)) pending.push(child);
+    }
+  }
+  return false;
+}
+
 function rawCall(item) {
   if (item.type !== 'dynamic_tool') return null;
   const text = typeof item.text === 'string' ? item.text : '';
@@ -280,6 +305,8 @@ function rawCall(item) {
     marker, reservationId,
     clientRequestId: id(clientRequestId) ? clientRequestId : null,
     input: tool.input,
+    rejected: item.status === 'failed' && tool.output?.isError === true
+      && !hasTaskId(tool.output),
     unknown: item.textTruncated !== false || markerLines.length > 1
       || reservationLines.length > 1
       || (marker != null && !id(marker))
@@ -299,7 +326,7 @@ function matchesCall(input, attempt) {
     });
 }
 
-function attachCalls(items, rows, identities, driver) {
+function attachCalls(items, rows, identities, driver, position) {
   let complete = true;
   const uncertainTargets = [];
   for (const item of items) {
@@ -321,7 +348,10 @@ function attachCalls(items, rows, identities, driver) {
     for (const row of matches) {
       const saved = row.saves[0];
       const attempt = saved?.record.attempt;
-      if (local) row.calls.push(item);
+      if (local) {
+        if (item.position <= position) row.calls.push(item);
+        row.possibleLaunch ||= !call.rejected;
+      }
       if (call.unknown || !local || matches.size !== 1
         || row.calls.length > 1 || !isSavedAttempt(attempt)
         || attempt.marker !== call.marker
@@ -379,6 +409,24 @@ function closure(row, proofs, items) {
   });
 }
 
+function retainedLaunch(attempt, { evidence, at, report }) {
+  const parent = evidence?.parentHistory;
+  const matchingParent = ['environmentId', 'threadId', 'runId']
+    .every((key) => parent?.[key] === attempt.parent[key]);
+  const hasLinkedRecord = (page) => Array.isArray(page?.records)
+    && page.records.some((row) => row?.marker === attempt.marker
+      || row?.clientRequestId === attempt.clientRequestId);
+  if (report.original || (matchingParent && Array.isArray(parent.pages)
+    && parent.pages.some(hasLinkedRecord))) return true;
+
+  // An old capture can rule out nonlaunch without releasing capacity.
+  const atCapture = reconcileLaunch(attempt, evidence,
+    new Date(at).toISOString());
+  return Boolean(atCapture.original) || atCapture.terms.some((term) =>
+    term.state === 'fail'
+    && ['peer-search', 'search'].includes(term.term));
+}
+
 function reconcile(row, observations, items, now, verifyNonlaunch) {
   if (!row.saves.length || row.conflict) return {};
   const saved = row.saves[0];
@@ -397,7 +445,7 @@ function reconcile(row, observations, items, now, verifyNonlaunch) {
         && timestamp(item.updatedAt) <= at)) return { conflict: true };
     const report = reconcileLaunch(attempt, observation.evidence,
       new Date(now).toISOString(), verifyNonlaunch);
-    reports.push({ report, at, end });
+    reports.push({ report, at, end, evidence: observation.evidence });
   }
   reports.sort((a, b) => a.at - b.at);
   const last = reports.at(-1);
@@ -406,7 +454,10 @@ function reconcile(row, observations, items, now, verifyNonlaunch) {
     && (state === 'nonlaunch'
       || (settledEffects && ['terminal', 'stopped'].includes(state)));
   const prior = reports.slice(0, -1);
-  const conflict = prior.some(({ report }) =>
+  const nonlaunchConflict = last.report.state === 'nonlaunch'
+    && (row.possibleLaunch || prior.some((observation) =>
+      retainedLaunch(attempt, observation)));
+  const conflict = nonlaunchConflict || prior.some(({ report }) =>
     (settled(report) && (!settled(last.report)
       || report.state !== last.report.state))
     || (report.ok && report.original && last.report.ok
@@ -458,13 +509,14 @@ function capacityCount(limit, cover, rows, scope, credit, now, maxAge) {
 }
 
 function only(rows, matches) {
+  if (!Array.isArray(rows)) return null;
   const matching = rows.filter(matches);
   return matching.length === 1 ? matching[0] : null;
 }
 
 function accountCapacity(evidence, coverage, rows, credit, now) {
   const slots = (evidence.slots ?? []).map((slot) => {
-    const cover = only(coverage.slots, (row) =>
+    const cover = only(coverage?.slots, (row) =>
       equal(row?.scope, slot.scope));
     const valid = cover && slot.limit === cover.limit
       && slot.occupied === cover.occupied && slot.reserved === 0
@@ -474,7 +526,7 @@ function accountCapacity(evidence, coverage, rows, credit, now) {
       credit, now, MAX_AGE) : null;
   });
   const pools = (evidence.quotaPools ?? []).map((pool) => capacityCount(
-    pool, only(coverage.pools, (row) => row?.id === pool.id), rows,
+    pool, only(coverage?.pools, (row) => row?.id === pool.id), rows,
     { quotaPoolId: pool.id }, credit, now, 90_000));
   return {
     slots: slots.filter(Boolean), pools: pools.filter(Boolean),
@@ -503,11 +555,19 @@ export function derivePlacement({
   const cutoff = history?.boundary?.observedAt;
   const fresh = count(cutoff) && now - cutoff < MAX_AGE;
   const items = new Map(view.items.map((item) => [item.itemId, item]));
+  const runsKnown = Array.isArray(verifiedRuns);
   const { rows, unmatched, identities } = collectTransitions(
-    view.items, driver, verifiedRuns, cutoff,
+    view.items, driver, runsKnown ? verifiedRuns : [], cutoff,
   );
-  const calls = attachCalls(view.items, rows, identities, driver);
-  const complete = calls.complete && view.complete && !unmatched;
+  // Later calls can disprove a release while accounting stays pinned.
+  const calls = attachCalls([...view.items, ...view.tail], rows,
+    identities, driver, view.items.length - 1);
+  const complete = runsKnown && calls.complete && view.complete
+    && !unmatched;
+  const relevantTail = view.tail.some((item) =>
+    placementRecord(item, driver) || rawCall(item));
+  const canRelease = complete && fresh && view.caughtUp
+    && !relevantTail;
   const reservations = [...rows].map(([id, row]) => {
     const closed = closure(row, closures, items);
     const receipt = complete && fresh
@@ -515,7 +575,7 @@ export function derivePlacement({
       : {};
     const conflict = row.conflict || receipt.conflict === true
       || (closed && (row.saves.length > 0 || row.calls.length > 0));
-    const released = complete && fresh && !conflict
+    const released = canRelease && !conflict
       && (closed || receipt.released);
     return {
       id, reservation: row.reservation, itemId: row.item.itemId,
@@ -554,12 +614,10 @@ export function derivePlacement({
       scope.paths.some((b) => overlap(a, b))));
   const scoped = driver.environmentId === evidence.local.environmentId
     && driver.threadId === scope.parentThreadId;
-  const newlyObserved = forReservation != null
-    && view.tail.some((item) =>
-      placementRecord(item, driver) || rawCall(item));
   const hold = !complete ? 'placement history incomplete or unmatched'
     : !fresh ? 'placement history stale'
-    : newlyObserved ? 'placement activity advanced beyond cutoff'
+    : relevantTail ? 'placement activity advanced beyond cutoff'
+    : !view.caughtUp ? 'placement activity tail unverified'
     : !scoped ? 'placement driver mismatch'
     : forReservation != null && !credit ? 'reservation unavailable'
     : overlapping ? 'assignment overlaps a charged reservation'
