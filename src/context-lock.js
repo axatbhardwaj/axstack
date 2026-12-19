@@ -12,6 +12,12 @@ const rescueAge = 60_000;
 export const parentOf = path => path.substring(0, path.lastIndexOf('/'));
 export const nameOf = path => path.slice(path.lastIndexOf('/') + 1);
 
+export class ContextRecoveryError extends Error {
+  static at(path) {
+    return new ContextRecoveryError(`Cannot safely recover ${path}`);
+  }
+}
+
 export function atDirectory(files, path, operation) {
   const stat = files.inspect(path);
   requireSafe(stat?.isDirectory());
@@ -77,9 +83,14 @@ export function readWriter(files) {
   requireSafe(owners.length <= 1);
   const owner = owners[0] ?? null;
   requireSafe(extra.every(path => owner && path === internalStages(owner.txId)[1]));
-  const raw = contents.read(PENDING)?.text ?? null;
+  let raw;
+  try {
+    raw = contents.read(PENDING)?.text ?? null;
+    requireSafe(owner || raw === null);
+  } catch {
+    throw ContextRecoveryError.at(PENDING);
+  }
   files.inspect(LOCK);
-  requireSafe(owner || raw === null);
   return { owner, claims, extra, raw, mtimeMs: stat.mtimeMs };
 }
 
