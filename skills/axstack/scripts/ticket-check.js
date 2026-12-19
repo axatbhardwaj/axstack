@@ -62,12 +62,13 @@ For admission match designDiagram exactly after CRLF normalization and trimming 
 --ticket ID --changed FILE checks name-only or TAB-separated git diff
 --name-status -M paths, including both sides of renames and copies.
 Status columns must match ^[ACDMRTUXB]+\d*$.
---spec checks the first Mermaid fence for an ELK flowchart and runs
-mermaid-check.js --overview on the document.
+--spec runs mermaid-check.js --spec for three explained diagrams in separate
+sections: an ELK C4 container flowchart TB first, then state and sequence
+in either order. Include a transition and labeled alt/else message paths.
 Exit 0 for success or help, 1 for failed checks, 2 for usage, unreadable
 input or unavailable renderer.
 Side effects: reads supplied files, measures diagrams with local Pele and
-runs the local overview checker for --spec. Makes no file writes or network calls.`;
+runs the local Mermaid checker for --spec. Makes no file writes or network calls.`;
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isText = (value) => typeof value === 'string' && value.trim() !== '';
@@ -522,47 +523,13 @@ async function checkChanged(draft, id, file) {
   return 0;
 }
 
-function firstMermaid(markdown) {
-  let marker;
-  let source;
-  for (const line of markdown.split(/\r?\n/)) {
-    if (!marker) {
-      const open = line.match(/^\s*(?:(?:[-+*]|\d+[.)])\s+)?(\x60{3,}|~{3,})(.*)$/);
-      if (!open || (open[1][0] === '\x60' && open[2].includes('\x60'))) continue;
-      marker = open[1];
-      if (/^mermaid(?:\s|$)/i.test(open[2].trim())) source = [];
-    } else if (line.trim().startsWith(marker) && [...line.trim()].every(char => char === marker[0])) {
-      if (source) return source;
-      marker = undefined;
-    } else if (source) {
-      source.push(line.trim());
-    }
-  }
-  return [];
-}
-
 async function checkSpec(file) {
-  let lines;
-  try {
-    lines = firstMermaid(await Bun.file(file).text());
-  } catch {
-    console.error('Could not read --spec file.');
-    return 2;
-  }
-  const start = lines.findIndex(Boolean);
-  const end = lines.indexOf('---', start + 1);
-  const header = lines.slice(end + 1).find(line => line && !line.startsWith('%%'));
-  if (lines[start] !== '---' || end < 0 || !/^flowchart\b/.test(header ?? '') ||
-      !lines.slice(start + 1, end).some(line => /^layout:\s*(elk|"elk"|'elk')$/.test(line))) {
-    console.error('First Mermaid fence must be a flowchart with layout: elk in front matter.');
-    return 1;
-  }
   const checker = `${import.meta.dir}/mermaid-check.js`;
   if (!await Bun.file(checker).exists()) {
     console.error('hold: renderer unavailable');
     return 2;
   }
-  const result = Bun.spawnSync([process.execPath, checker, '--overview', file]);
+  const result = Bun.spawnSync([process.execPath, checker, '--spec', file]);
   process.stderr.write(result.stderr);
   if (result.exitCode === 3) console.error('hold: renderer unavailable');
   if (result.exitCode !== 0) return result.exitCode === 1 ? 1 : 2;
