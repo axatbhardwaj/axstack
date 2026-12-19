@@ -40,12 +40,12 @@ Preserve the scroll frame and Fit checkbox without JavaScript.
 
 ## Check the exact bytes
 
-1. Save final UTF-8 bytes and SHA-256. Inspect loaded resource attributes
-   including srcset, CSS imports and URLs, requests, sockets and meta refresh.
-   Reject external loads. Allow local SVG fragments such as `url(#id)`.
-   The reviewer checks [image evidence](../../axstack/scripts/image-evidence.js) on the
-   exact page with Playwright MCP observations. Verify load and decode,
-   including lazy, CSS and dynamic images. Unknown resources stay unverified.
+1. Save UTF-8 bytes and SHA-256. Block on the [glass check](../scripts/inline-glass-check.js)
+   exit 2 or 3, because opacity hides the theme. Check srcset, CSS imports,
+   URLs, requests, sockets and meta refresh. Reject external loads. Allow `url(#id)`.
+   Reviewers use [image evidence](../../axstack/scripts/image-evidence.js) with
+   Playwright MCP on those bytes. Verify images load and decode, including
+   lazy, CSS and dynamic. Unknowns stay unverified.
 2. The driver runs `html_preview` at 728px dark and 360px light. Inspect both
    screenshots, the requested override if any, layout, contrast, overflow,
    height, word count, absence of network requests and zero console errors.
