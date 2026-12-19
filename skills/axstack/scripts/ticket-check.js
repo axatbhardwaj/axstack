@@ -62,7 +62,7 @@ For admission match designDiagram exactly after CRLF normalization and trimming 
 --ticket ID --changed FILE checks name-only or TAB-separated git diff
 --name-status -M paths, including both sides of renames and copies.
 Status columns must match ^[ACDMRTUXB]+\d*$.
---spec runs mermaid-check.js --spec for three explained diagrams in separate
+--spec checks and renders three explained diagrams in separate
 sections: an ELK C4 container flowchart TB first, then state and sequence
 in either order. Include a transition and labeled alt/else message paths.
 Exit 0 for success or help, 1 for failed checks, 2 for usage, unreadable
@@ -524,15 +524,30 @@ async function checkChanged(draft, id, file) {
 }
 
 async function checkSpec(file) {
-  const checker = `${import.meta.dir}/mermaid-check.js`;
-  if (!await Bun.file(checker).exists()) {
+  if (!/\.(?:md|markdown)$/i.test(file)) return 2;
+  const checker = await import('./mermaid-check.js').catch(() => null);
+  if (!checker) {
     console.error('hold: renderer unavailable');
     return 2;
   }
-  const result = Bun.spawnSync([process.execPath, checker, '--spec', file]);
-  process.stderr.write(result.stderr);
-  if (result.exitCode === 3) console.error('hold: renderer unavailable');
-  if (result.exitCode !== 0) return result.exitCode === 1 ? 1 : 2;
+  let source;
+  try {
+    source = await Bun.file(file).text();
+  } catch (error) {
+    console.error(`${file}: ${error.message}`);
+    return 2;
+  }
+  let spec;
+  try {
+    spec = checker.scanSpec(source);
+    if (spec.errors.length) throw new Error(spec.errors.join('\n'));
+  } catch (error) {
+    console.error(`${file}: ${error.message}`);
+    return 1;
+  }
+  const code = await checker.renderSpec(file, spec.blocks);
+  if (code === 3) console.error('hold: renderer unavailable');
+  if (code !== 0) return code === 1 ? 1 : 2;
   console.log('Spec diagram ok.');
   return 0;
 }
