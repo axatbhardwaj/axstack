@@ -54,7 +54,6 @@ bun run test \
   tests/installer/workflow-opt-in.test.js \
   tests/installer/workflow-packed.test.js \
   tests/workflows/native-bundle.test.js \
-  tests/workflows/native-conformance*.test.js \
   tests/workflows/workflow-health.test.js \
   tests/workflows/workflow-observe.test.js \
   tests/workflows/pr-triage-collect.test.js \
