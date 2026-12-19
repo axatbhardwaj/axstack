@@ -84,6 +84,16 @@ function optionsFor(args) {
   return /\.(?:mmd|md|markdown)$/i.test(options.path) ? options : undefined;
 }
 
+function hasProse(markdown) {
+  const omit = () => '';
+  const text = Bun.markdown.render(markdown, {
+    code: omit, codespan: omit, heading: omit, image: omit, html: omit,
+  });
+  return /[\p{L}\p{N}]/u.test(text
+    .replace(/<(code|pre)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<[^>]*>/g, ''));
+}
+
 function markdownBlocks(markdown, spec) {
   const blocks = [];
   const lines = markdown.split(/(?<=\n)/);
@@ -104,6 +114,7 @@ function markdownBlocks(markdown, spec) {
       }
       continue;
     }
+    if (spec && /^(?: {4}| {0,3}\t)/.test(text)) continue;
     if (spec && (comment || text.trimStart().startsWith('<!--'))) {
       comment = !text.includes('-->');
       continue;
@@ -111,10 +122,8 @@ function markdownBlocks(markdown, spec) {
     const opening = text.match(/^([ \t]*(?:(?:[-+*]|\d+[.)])[ \t]+)?)(`{3,}|~{3,})(.*)$/);
     if (!opening || (opening[2][0] === '`' && opening[3].includes('`'))) {
       if (!spec) continue;
-      if (/^ {0,3}#{1,6}\s+\S/.test(text)) section = { prose: false };
-      else if (section && !/^(?: {4}|\t)/.test(text) && /[\p{L}\p{N}]/u.test(text.replace(/<!--.*?-->|`[^`]*`/g, ''))) {
-        section.prose = true;
-      }
+      if (/^ {0,3}#{1,6}\s+\S/.test(text)) section = { text: '' };
+      else if (section) section.text += line;
       continue;
     }
     fence = {
@@ -126,6 +135,13 @@ function markdownBlocks(markdown, spec) {
     };
   }
   if (fence?.mermaid) throw new Error(`unclosed Mermaid fence at line ${fence.line}`);
+  if (spec) {
+    for (const block of blocks) {
+      if (block.section) block.section.prose ??= hasProse(block.section.text);
+      block.metadata = sourceHeader(block.source);
+      block.kind = specKind(block.metadata.type);
+    }
+  }
   return blocks;
 }
 
@@ -322,10 +338,7 @@ function checkLayout(body, headerIndex, type, elk) {
   throw new Error('layout rule: use config.layout: elk or omit layout and put exactly one %% layout-fallback: <reason> immediately after the diagram header');
 }
 
-function sourceRules(source, extraType, block) {
-  const init = source.match(/%%\s*\{\s*(init|initialize)\b/i);
-  if (init) throw new Error(`${init[1]} directive is forbidden`);
-
+function sourceHeader(source) {
   const lines = source.split(/\r?\n/);
   const opening = lines.findIndex((line) => line.trim());
   const frontmatter = lines[opening] === '---';
@@ -335,7 +348,14 @@ function sourceRules(source, extraType, block) {
   const body = lines.slice(closing + 1);
   const headerIndex = body.findIndex((line) => line.trim() && !line.trimStart().startsWith('%%'));
   const type = body[headerIndex]?.trim().split(/[\s;]/)[0];
-  if (block) block.kind = specKind(type);
+  return { lines, opening, closing, frontmatter, body, headerIndex, type };
+}
+
+function sourceRules(source, extraType, metadata) {
+  const init = source.match(/%%\s*\{\s*(init|initialize)\b/i);
+  if (init) throw new Error(`${init[1]} directive is forbidden`);
+
+  const { lines, opening, closing, frontmatter, body, headerIndex, type } = metadata ?? sourceHeader(source);
   if (!TYPES.has(type) && (!type || type !== extraType)) {
     throw new Error(`unsupported diagram type: ${type ?? '(empty)'}`);
   }
@@ -370,9 +390,11 @@ function sourceRules(source, extraType, block) {
   return { type, elk, fallback, accentStrokes, header: body[headerIndex] };
 }
 
+const overviewDirection = 'overview block 1 must be a flowchart TB unless a dense overview uses LR';
+
 function overviewWarnings(type, model, dense) {
   if (type !== 'flowchart' || (model.direction !== 'TB' && !(dense && model.direction === 'LR'))) {
-    throw new Error('overview block 1 must be a flowchart TB unless a dense overview uses LR');
+    throw new Error(overviewDirection);
   }
   if (!dense && !model.subgraphs.length) throw new Error('overview block 1 must have at least one subgraph');
 
@@ -518,6 +540,21 @@ function embeddedSvg(svg, accentStrokes) {
       accentStrokes.has(value.trim().toLowerCase()) ? `${separator}stroke:var(--_c)` : declaration)}"`);
 }
 
+export function scanSpec(source) {
+  const blocks = markdownBlocks(source, true);
+  const errors = specErrors(blocks);
+  const first = blocks[0]?.metadata;
+  if (errors.length && first?.type === 'flowchart' &&
+      !/^\s*flowchart\s+TB\b/.test(first.body[first.headerIndex])) {
+    errors.unshift(overviewDirection);
+  }
+  return { blocks, errors };
+}
+
+export function renderSpec(path, blocks) {
+  return renderBlocks(optionsFor(['--spec', path]), blocks, true);
+}
+
 async function main(args) {
   if (args.length === 1 && args[0] === '--help') {
     console.log(HELP);
@@ -538,8 +575,13 @@ async function main(args) {
   }
   let blocks;
   try {
-    blocks = /\.mmd$/i.test(options.path) ? [{ source, line: 1, firstLine: 1 }] : markdownBlocks(source, options.spec);
-    if (!blocks.length && options.spec) throw new Error(specErrors(blocks).join('\n'));
+    if (options.spec) {
+      const spec = scanSpec(source);
+      if (spec.errors.length) throw new Error(spec.errors.join('\n'));
+      blocks = spec.blocks;
+    } else {
+      blocks = /\.mmd$/i.test(options.path) ? [{ source, line: 1, firstLine: 1 }] : markdownBlocks(source, false);
+    }
     if (!blocks.length && options.overview) throw new Error('overview block 1 is missing');
     if (!blocks.length && options.expect) throw new Error('no Mermaid fences found');
   } catch (error) {
@@ -551,6 +593,10 @@ async function main(args) {
     return 0;
   }
 
+  return renderBlocks(options, blocks);
+}
+
+async function renderBlocks(options, blocks, quiet = false) {
   let pele;
   try {
     pele = await loadRenderer(options.renderer);
@@ -568,7 +614,7 @@ async function main(args) {
     const number = index + 1;
     const where = `${options.path} block ${number} (line ${block.line})`;
     try {
-      const { type, elk, fallback, accentStrokes, header } = sourceRules(block.source, options.extraType, options.spec ? block : undefined);
+      const { type, elk, fallback, accentStrokes, header } = sourceRules(block.source, options.extraType, block.metadata);
       const model = parseDiagram(pele, block.source, type);
       const overview = options.overview && index === 0 && (!options.spec || type === 'flowchart');
       const overEdgeLimit = edgeCount(model) > DENSE_EDGES;
@@ -593,13 +639,8 @@ async function main(args) {
       failed = true;
     }
   }
-  if (options.spec) {
-    for (const error of specErrors(blocks)) {
-      console.error(`${options.path}: ${error}`);
-      failed = true;
-    }
-  }
   if (failed) return 1;
+  if (quiet) return 0;
 
   try {
     const browserViews = exporting ? views.filter(({ type }) => ELK_TYPES.has(type)) : [];
